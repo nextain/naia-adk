@@ -176,6 +176,57 @@ describe("AxDashboardEmbed", () => {
     ctl.setSelection({ text: "x", top: 0, left: 0 })
     assert.equal(ctl.getState().selection, null)
   })
+  it("closeDoc clears open doc and returns to doc list; back button wired", async () => {
+    const calls = { prompts: [], previews: [], recorded: [] }
+    const adapter = makeAdapter(calls)
+    const ctl: any = createAxEmbedController({ adapter })
+    await ctl.openDoc("notes/spec.md")
+    assert.match(html(ctl, "en", adapter), /Hello body/)
+    await ctl.closeDoc()
+    assert.equal(ctl.getState().doc, null)
+    assert.equal(ctl.getState().tab, "docs")
+    // back button click
+    await ctl.openDoc("notes/spec.md")
+    const back = find(tree(ctl, "en", adapter), "embed-doc-back")
+    assert.ok(back)
+    await back.props.onClick()
+    assert.equal(ctl.getState().doc, null)
+    assert.equal(ctl.getState().tab, "docs")
+    const out = html(ctl, "en", adapter)
+    assert.doesNotMatch(out, /Hello body/)
+    assert.doesNotMatch(out, /data-testid="embed-doc"/)
+    assert.match(out, /page\.html/)
+  })
+
+  it("setTab(\"docs\") while a doc is open clears doc", async () => {
+    const calls = { prompts: [], previews: [], recorded: [] }
+    const adapter = makeAdapter(calls)
+    const ctl = createAxEmbedController({ adapter })
+    await ctl.openDoc("notes/spec.md")
+    await ctl.setTab("docs")
+    assert.equal(ctl.getState().doc, null)
+    assert.equal(ctl.getState().tab, "docs")
+    assert.doesNotMatch(html(ctl, "en", adapter), /Hello body/)
+  })
+
+  it("closeDoc cancels in-flight slow openDoc (seq token)", async () => {
+    const calls = { prompts: [], previews: [], recorded: [] }
+    const base = makeAdapter(calls)
+    let resolveSlow!: (v: string) => void
+    const adapter: AxDashboardAdapter = {
+      ...base,
+      docs: { ...base.docs, readDoc: (p: string) => (p === "slow.md" ? new Promise<string>((r) => { resolveSlow = r }) : Promise.resolve("x")) },
+    }
+    const ctl: any = createAxEmbedController({ adapter })
+    const pending = ctl.openDoc("slow.md")
+    await ctl.closeDoc()
+    resolveSlow("slow content")
+    await pending
+    assert.equal(ctl.getState().doc, null)
+    assert.equal(ctl.getState().tab, "docs")
+    assert.equal(ctl.getState().loading, false)
+  })
+
   it("out-of-order openDoc: stale slow A.md result never overwrites newer B.md", async () => {
     const calls = { prompts: [], previews: [], recorded: [] }
     const base = makeAdapter(calls)
