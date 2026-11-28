@@ -26,6 +26,7 @@ export interface AxEmbedController {
   subscribe(listener: () => void): () => void
   setTab(tab: EmbedTabId): Promise<void>
   openDoc(path: string): Promise<void>
+  closeDoc(): Promise<void>
   setSelection(sel: EmbedSelection | null): void
   askAgent(): void
   openPreview(): void
@@ -66,13 +67,21 @@ export function createAxEmbedController(opts: { adapter: AxDashboardAdapter; ini
     if (tab === "schedule") return guard("tab:schedule", async () => ({ schedule: await adapter.schedule.loadSchedule() }))
     return guard("tab:decisions", async () => ({ decisions: await adapter.decisions.loadDecisions() }))
   }
+  // Cancels any in-flight openDoc (seq bump), clears the open doc and returns to the doc list.
+  const closeDoc = async () => {
+    seqs.set("doc", (seqs.get("doc") ?? 0) + 1)
+    set({ tab: "docs", doc: null, selection: null, loading: false, error: null })
+    await loadTab("docs")
+  }
   return {
     getState: () => state,
     subscribe(l) { listeners.add(l); return () => { listeners.delete(l) } },
     async setTab(tab) {
+      if (tab === "docs") return closeDoc()
       set({ tab, selection: null })
       await loadTab(tab)
     },
+    closeDoc,
     async openDoc(path) {
       set({ tab: "docs", selection: null })
       await guard("doc", async () => ({

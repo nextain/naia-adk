@@ -69,7 +69,7 @@ export function AxDashboardEmbedView({ state, locale, controller, adapter }: Emb
       body = (
         <div data-testid="embed-doc" className="space-y-3">
           <div className="flex items-center gap-2">
-            <button type="button" className={btn} onClick={() => controller.setTab("docs")} data-testid="embed-doc-back">{t("embed.back")}</button>
+            <button type="button" className={btn} onClick={() => controller.closeDoc()} data-testid="embed-doc-back">{t("embed.back")}</button>
             <span className="text-xs font-mono text-neutral-400">{path}</span>
             {html && adapter.onOpenHtmlPreview && (
               <button type="button" className={btn} data-testid="embed-open-preview" onClick={() => controller.openPreview()}>{t("embed.openPreview")}</button>
