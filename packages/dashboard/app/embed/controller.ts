@@ -44,19 +44,27 @@ export function createAxEmbedController(opts: { adapter: AxDashboardAdapter; ini
     state = { ...state, ...patch }
     for (const l of [...listeners]) l()
   }
-  const guard = async (fn: () => Promise<Partial<EmbedState>>) => {
+  // Monotonic sequence token per async key: only the latest call for a key may commit state.
+  const seqs = new Map<string, number>()
+  const guard = async (key: string, fn: () => Promise<Partial<EmbedState>>) => {
+    const seq = (seqs.get(key) ?? 0) + 1
+    seqs.set(key, seq)
+    const isStale = () => seqs.get(key) !== seq
     set({ loading: true, error: null })
     try {
-      set({ ...(await fn()), loading: false })
+      const patch = await fn()
+      if (isStale()) return
+      set({ ...patch, loading: false })
     } catch (e) {
+      if (isStale()) return
       set({ loading: false, error: e instanceof Error ? e.message : String(e) })
     }
   }
   const loadTab = async (tab: EmbedTabId) => {
-    if (tab === "docs") return guard(async () => ({ tree: await adapter.docs.listTree() }))
-    if (tab === "work") return guard(async () => ({ ledger: await adapter.work.loadLedger() }))
-    if (tab === "schedule") return guard(async () => ({ schedule: await adapter.schedule.loadSchedule() }))
-    return guard(async () => ({ decisions: await adapter.decisions.loadDecisions() }))
+    if (tab === "docs") return guard("tab:docs", async () => ({ tree: await adapter.docs.listTree() }))
+    if (tab === "work") return guard("tab:work", async () => ({ ledger: await adapter.work.loadLedger() }))
+    if (tab === "schedule") return guard("tab:schedule", async () => ({ schedule: await adapter.schedule.loadSchedule() }))
+    return guard("tab:decisions", async () => ({ decisions: await adapter.decisions.loadDecisions() }))
   }
   return {
     getState: () => state,
@@ -67,7 +75,7 @@ export function createAxEmbedController(opts: { adapter: AxDashboardAdapter; ini
     },
     async openDoc(path) {
       set({ tab: "docs", selection: null })
-      await guard(async () => ({
+      await guard("doc", async () => ({
         doc: { path, content: await adapter.docs.readDoc(path) },
         tree: state.tree ?? (await adapter.docs.listTree()),
       }))
