@@ -576,4 +576,10 @@ export const ko = {
   "common.copyFailed": "복사 실패",
   "common.download": "내려받기",
   "common.open": "열기",
+  "embed.askNaia": "나이아에게 묻기",
+  "embed.openPreview": "미리보기 열기",
+  "embed.noItems": "항목 없음",
+  "embed.openDoc": "문서 열기",
+  "embed.back": "목록으로",
+  "embed.loading": "불러오는 중...",
 } satisfies TranslationDict

@@ -578,5 +578,11 @@ export type TranslationKey =
   | "common.copyFailed"
   | "common.download"
   | "common.open"
+  | "embed.askNaia"
+  | "embed.openPreview"
+  | "embed.noItems"
+  | "embed.openDoc"
+  | "embed.back"
+  | "embed.loading"
 
 export type TranslationDict = Record<TranslationKey, string>

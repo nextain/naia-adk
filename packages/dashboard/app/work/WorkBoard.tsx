@@ -20,6 +20,7 @@ import {
   type WorkBoardTab,
 } from "./work-ledger-view.ts"
 import { formatMessage, tFor } from "../i18n/index.ts"
+import { LedgerCardView, ResultLinksListView, statusBadgeClass, type RenderLedgerLink } from "./LedgerCardView.tsx"
 import { useLocale, useOptionalLocale, useT } from "../i18n/provider.tsx"
 
 export interface WorkBoardProps {
@@ -35,162 +36,19 @@ export interface WorkBoardProps {
   onRefresh?: () => void
 }
 
-export function statusBadgeClass(status: LedgerStatus): string {
-  switch (status) {
-    case "open":
-      return "border-blue-800/80 bg-blue-950/60 text-blue-300"
-    case "waiting_human":
-      return "border-amber-800/80 bg-amber-950/60 text-amber-300"
-    case "escalated_human":
-      return "border-rose-700/80 bg-rose-950/70 text-rose-300"
-    case "done":
-      return "border-emerald-800/80 bg-emerald-950/60 text-emerald-300"
-    case "dropped":
-      return "border-neutral-700 bg-neutral-900 text-neutral-400"
-  }
-}
+const nextLink: RenderLedgerLink = ({ href, className, testId, children }) => (
+  <Link href={href} data-testid={testId} className={className}>{children}</Link>
+)
+
+export { statusBadgeClass }
 
 export function ResultLinksList({ item, locale: localeProp }: { item: LedgerCardItem; locale?: Parameters<typeof tFor>[0] }) {
   const ctxLocale = useOptionalLocale()
-  const locale = ctxLocale ?? localeProp ?? "ko"
-  const t = tFor(locale)
-  if (!item.resultLinks || item.resultLinks.length === 0) return null
-  return (
-    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-      {item.resultLinks.map((link, idx) => {
-        if (link.kind === "doc" && link.href) {
-          return (
-            <Link
-              key={`${item.id}-res-${idx}`}
-              href={link.href}
-              data-testid={`ledger-result-doc-${item.id}`}
-              className="inline-flex items-center gap-1 rounded border border-emerald-800/70 bg-emerald-950/40 px-2 py-0.5 text-[11px] text-emerald-300 hover:bg-emerald-900/50 transition-colors"
-            >
-              <FileText className="w-3 h-3 shrink-0" />
-              <span className="truncate max-w-[220px]">{link.label}</span>
-            </Link>
-          )
-        }
-        if (link.kind === "url" && isSafeHttpUrl(link.href)) {
-          return (
-            <a
-              key={`${item.id}-res-${idx}`}
-              href={link.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid={`ledger-result-url-${item.id}`}
-              className="inline-flex items-center gap-1 rounded border border-emerald-800/70 bg-emerald-950/40 px-2 py-0.5 text-[11px] text-emerald-300 hover:bg-emerald-900/50 transition-colors"
-            >
-              <ExternalLink className="w-3 h-3 shrink-0" />
-              <span className="truncate max-w-[220px]">{link.label}</span>
-            </a>
-          )
-        }
-        return (
-          <span
-            key={`${item.id}-res-${idx}`}
-            className="inline-flex items-center gap-1 rounded border border-neutral-800 bg-neutral-900 px-2 py-0.5 text-[11px] text-neutral-400"
-            title={t("work.outsideDocs")}
-          >
-            <FileText className="w-3 h-3 shrink-0" />
-            <span className="truncate max-w-[220px]">{link.label}</span>
-          </span>
-        )
-      })}
-    </div>
-  )
+  return <ResultLinksListView item={item} locale={ctxLocale ?? localeProp ?? "ko"} renderLink={nextLink} />
 }
 
 function LedgerCard({ item, nowMs, locale }: { item: LedgerCardItem; nowMs?: number; locale: Parameters<typeof tFor>[0] }) {
-  const t = tFor(locale)
-  const dueText = formatDueLabel(item.due, item.overdue, nowMs, "Asia/Seoul", locale)
-  return (
-    <article
-      data-testid={`ledger-card-${item.id}`}
-      data-overdue={item.overdue ? "true" : "false"}
-      data-role={item.role}
-      className={`rounded-lg border p-3 space-y-2 transition-colors ${
-        item.overdue
-          ? "border-rose-700/80 bg-rose-950/20"
-          : "border-neutral-800 bg-neutral-900/50 hover:border-neutral-700"
-      }`}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span
-            data-testid={`ledger-role-${item.id}`}
-            className="inline-flex items-center rounded-full border border-neutral-700 bg-neutral-800 px-2 py-0.5 text-[11px] font-semibold text-neutral-100"
-          >
-            {item.role}
-          </span>
-          <span
-            data-testid={`ledger-status-${item.id}`}
-            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusBadgeClass(item.status)}`}
-          >
-            {ledgerStatusLabel(item.status, locale)}
-          </span>
-          {item.workerName && (
-            <span
-              data-testid={`ledger-worker-${item.id}`}
-              title={item.workerName}
-              className="inline-flex items-center rounded-full border border-violet-700/80 bg-violet-950/60 px-2 py-0.5 text-[11px] font-semibold text-violet-200"
-            >
-              {item.workerName}
-            </span>
-          )}
-          {item.overdue && (
-            <span
-              data-testid={`ledger-overdue-${item.id}`}
-              className="inline-flex items-center gap-1 rounded-full border border-rose-600/80 bg-rose-950/70 px-2 py-0.5 text-[11px] font-semibold text-rose-300"
-            >
-              <AlertTriangle className="w-3 h-3" />
-              {t("work.overdueBadge")}
-            </span>
-          )}
-        </div>
-        <span className={`text-[11px] font-mono ${item.overdue ? "text-rose-300 font-semibold" : "text-neutral-400"}`}>
-          {dueText}
-        </span>
-      </div>
-
-      <div className="text-sm font-medium text-white break-words">{item.title}</div>
-
-      {item.note && (
-        <p className="text-xs text-neutral-400 break-words whitespace-pre-wrap">{item.note}</p>
-      )}
-
-      <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
-        {isSafeHttpUrl(item.sourceUrl) ? (
-          <a
-            href={item.sourceUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid={`ledger-source-link-${item.id}`}
-            className="inline-flex items-center gap-1 rounded border border-blue-800/70 bg-blue-950/40 px-2 py-0.5 text-blue-300 hover:bg-blue-900/50 transition-colors"
-          >
-            <ExternalLink className="w-3 h-3" />
-            {t("work.viewSource")}
-          </a>
-        ) : item.channel ? (
-          <span className="text-neutral-500">{formatMessage(t("work.channel"), { name: item.channel })}</span>
-        ) : null}
-        <span className="text-neutral-500 font-mono truncate max-w-[160px]" title={item.id}>
-          {item.id}
-        </span>
-        {item.status === "waiting_human" && (
-          <Link
-            href={`/decisions?item=${encodeURIComponent(`work:${item.role}:${item.id}`)}`}
-            data-testid={`ledger-decisions-link-${item.id}`}
-            className="inline-flex items-center gap-1 rounded border border-amber-800/70 bg-amber-950/40 px-2 py-0.5 text-amber-300 hover:bg-amber-900/50 transition-colors"
-          >
-            {t("work.viewInDecisions")}
-          </Link>
-        )}
-      </div>
-
-      <ResultLinksList item={item} />
-    </article>
-  )
+  return <LedgerCardView item={item} nowMs={nowMs} locale={locale} renderLink={nextLink} />
 }
 
 export function WorkBoard({
