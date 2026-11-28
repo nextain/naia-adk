@@ -4,7 +4,7 @@ import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { AxDashboardAdapter } from "./adapter.ts"
 import { createAxEmbedController } from "./controller.ts"
-import { AxDashboardEmbedView } from "./AxDashboardEmbed.tsx"
+import { AxDashboardEmbed, AxDashboardEmbedView } from "./AxDashboardEmbed.tsx"
 import * as embedIndex from "./index.ts"
 import type { LedgerCardItem } from "../work/work-ledger-view.ts"
 
@@ -175,5 +175,91 @@ describe("AxDashboardEmbed", () => {
     assert.equal(find(tree(ctl, "en", adapter), "embed-open-preview"), null)
     ctl.setSelection({ text: "x", top: 0, left: 0 })
     assert.equal(ctl.getState().selection, null)
+  })
+  it("out-of-order openDoc: stale slow A.md result never overwrites newer B.md", async () => {
+    const calls = { prompts: [], previews: [], recorded: [] }
+    const base = makeAdapter(calls)
+    let resolveA!: (v: string) => void
+    const adapter: AxDashboardAdapter = {
+      ...base,
+      docs: { ...base.docs, readDoc: (p: string) => (p === "A.md" ? new Promise<string>((r) => { resolveA = r }) : Promise.resolve("B content")) },
+    }
+    const ctl = createAxEmbedController({ adapter })
+    const a = ctl.openDoc("A.md")
+    await ctl.openDoc("B.md")
+    assert.deepEqual(ctl.getState().doc, { path: "B.md", content: "B content" })
+    resolveA("A stale content")
+    await a
+    assert.deepEqual(ctl.getState().doc, { path: "B.md", content: "B content" })
+    assert.equal(ctl.getState().loading, false)
+    assert.equal(ctl.getState().error, null)
+  })
+
+  it("out-of-order openDoc: stale A.md rejection does not set error over clean B.md", async () => {
+    const calls = { prompts: [], previews: [], recorded: [] }
+    const base = makeAdapter(calls)
+    let rejectA!: (e: Error) => void
+    const adapter: AxDashboardAdapter = {
+      ...base,
+      docs: { ...base.docs, readDoc: (p: string) => (p === "A.md" ? new Promise<string>((_, r) => { rejectA = r }) : Promise.resolve("B content")) },
+    }
+    const ctl = createAxEmbedController({ adapter })
+    const a = ctl.openDoc("A.md")
+    await ctl.openDoc("B.md")
+    rejectA(new Error("stale boom"))
+    await a
+    assert.equal(ctl.getState().doc?.path, "B.md")
+    assert.equal(ctl.getState().doc?.content, "B content")
+    assert.equal(ctl.getState().error, null)
+    assert.equal(ctl.getState().loading, false)
+  })
+
+  it("DOM wiring: onMouseUp selection inside [data-embed-doc-body] opens popup and prompts agent", async () => {
+    const calls = { prompts: [] as any[], previews: [], recorded: [] }
+    const adapter = makeAdapter(calls)
+    const bodyNode = {}
+    const body = { contains: (n: unknown) => n === bodyNode }
+    const root = { querySelector: (q: string) => (q === "[data-embed-doc-body]" ? body : null) }
+    const rect = { top: 100, left: 50, right: 150, bottom: 120, width: 100, height: 20 }
+    const fakeSel = (anchor: unknown) => ({
+      rangeCount: 1, anchorNode: anchor, toString: () => "  Hello body  ",
+      getRangeAt: () => ({ getClientRects: () => [rect], getBoundingClientRect: () => rect }),
+    })
+    const g = globalThis as any
+    const prevWindow = g.window
+    const R = React as any
+    const internals = R.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE
+    const prevH = internals.H
+    let ctlRef: ReturnType<typeof createAxEmbedController> | null = null
+    internals.H = {
+      useMemo: (f: () => any) => { ctlRef = f(); return ctlRef },
+      useRef: () => ({ current: root }),
+      useSyncExternalStore: (_s: any, get: () => any) => get(),
+      useEffect: () => {},
+    }
+    try {
+      g.window = { innerWidth: 1024, innerHeight: 768, getSelection: () => fakeSel(bodyNode) }
+      const el: any = AxDashboardEmbed({ adapter, locale: "en" })
+      const ctl = ctlRef!
+      await ctl.openDoc("notes/spec.md")
+      el.props.onMouseUp()
+      const sel = ctl.getState().selection
+      assert.ok(sel)
+      assert.equal(sel!.text, "Hello body")
+      const btn = find(tree(ctl, "en", adapter), "embed-ask-naia")
+      assert.ok(btn)
+      btn.props.onClick()
+      assert.equal(calls.prompts.length, 1)
+      assert.equal(calls.prompts[0].text, "Hello body")
+      assert.equal(calls.prompts[0].docPath, "notes/spec.md")
+      // selection outside doc body clears
+      g.window.getSelection = () => fakeSel({})
+      ctl.setSelection({ text: "x", top: 0, left: 0 })
+      el.props.onMouseUp()
+      assert.equal(ctl.getState().selection, null)
+    } finally {
+      internals.H = prevH
+      g.window = prevWindow
+    }
   })
 })
