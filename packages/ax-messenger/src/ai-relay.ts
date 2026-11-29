@@ -115,8 +115,9 @@ type Row = {
   audited?: boolean
   outputSize?: number
   finishedAt?: number
+  threadRootEventId?: string
 }
-type Input = { roomId: string; eventId: string; sender: string; timestamp: number; body: string }
+type Input = { roomId: string; eventId: string; sender: string; timestamp: number; body: string; threadRootEventId?: string }
 export type AxProcessIdentityStatus = "alive" | "dead" | "unknown"
 export type AxBootIdStatus = "same" | "different" | "unknown"
 
@@ -1153,7 +1154,17 @@ export function createSessionRelay(options: Options) {
   }
   async function forward(input: Input): Promise<void> {
     const inputSize = countInputChars(input.body), at = now(), callId = randomBytes(8).toString("hex")
-    const row: Row = { orgId, roomId: input.roomId, eventId: input.eventId, sender: input.sender, callId, at, inputSize, state: "pending" }
+    const row: Row = {
+      orgId,
+      roomId: input.roomId,
+      eventId: input.eventId,
+      sender: input.sender,
+      callId,
+      at,
+      inputSize,
+      state: "pending",
+      ...(input.threadRootEventId ? { threadRootEventId: input.threadRootEventId } : {}),
+    }
     if (inputSize > limits.maxInputSize) {
       await usage(row, "rejected-input")
       throw new AxMessengerError({ kind: "too-large", userMessage: AX_AI_INPUT_TOO_LONG_MESSAGE, detail: "relay input limit" })
@@ -1245,7 +1256,15 @@ export function createSessionRelay(options: Options) {
   async function finish(row: Row, status: Row["state"], body?: string, observedOutputSize = body === undefined ? 0 : countInputChars(body)) {
     if (body !== undefined) {
       const txnId = `axrelay-${createHash("sha256").update(`${orgId}\n${row.eventId}`).digest("hex")}`
-      await sendText(row.roomId, body, txnId, { "m.relates_to": { "m.in_reply_to": { event_id: row.eventId } } })
+      const relatesTo = row.threadRootEventId
+        ? {
+            rel_type: "m.thread",
+            event_id: row.threadRootEventId,
+            is_falling_back: true,
+            "m.in_reply_to": { event_id: row.eventId },
+          }
+        : { "m.in_reply_to": { event_id: row.eventId } }
+      await sendText(row.roomId, body, txnId, { "m.relates_to": relatesTo })
     }
     row.state = status
     row.outputSize = observedOutputSize
