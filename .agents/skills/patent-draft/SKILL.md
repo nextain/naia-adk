@@ -1,148 +1,148 @@
 ---
 name: patent-draft
-description: 특허 초안 생성 요청 시 반드시 사용. KIPO(한국특허청) 전자출원 양식 기반 특허 명세서 초안을 생성한다. 코드 분석 결과, 발명 아이디어, 또는 기존 기술 설명으로부터 출원 가능한 명세서 초안을 작성. "특허", "patent", "출원", "명세서", "청구항" 키워드 시 트리거.
+description: Must be used when asked to generate a patent draft. Generates a KIPO (Korean Intellectual Property Office) e-filing format patent specification draft from code analysis results, invention ideas, or existing technical descriptions. Triggered by keywords such as "patent", "filing", "specification", or "claims".
 argument-hint: "[slug or description]"
 ---
 
 # patent-draft
 
-## 목적
+## Purpose
 
-KIPO 전자출원 양식에 맞는 특허 명세서 초안을 생성한다. 한글 발명의 명칭과 영문 발명의 명칭을 모두 포함하며, patent-history.json에 등록까지 자동 처리한다.
+Generates a patent specification draft conforming to KIPO (Korean Intellectual Property Office) e-filing format. Includes both the local-language and English titles of the invention and automatically registers the entry in `patent-history.json`.
 
-## 워크플로우
+## Workflow
 
-### Step 1: 입력 확인
+### Step 1: Confirm Inputs
 
-사용자로부터 다음 정보를 확인한다:
-- 발명 대상 (코드베이스 경로, 기술 설명, 또는 아이디어)
-- 발명자 (기본값: <YOUR_CEO_NAME>)
-- 출원인 (기본값: naia-corp)
+Confirm the following details from the user:
+- Invention target (codebase path, technical description, or idea)
+- Inventor (default: `<YOUR_CEO_NAME>`)
+- Applicant (default: `naia-corp`)
 
-### Step 2: 코드/기술 분석
+### Step 2: Code/Technical Analysis
 
-대상 코드베이스 또는 기술 설명을 분석하여 특허 가능한 핵심 구성요소를 도출한다.
+Analyze the target codebase or technical description to extract patentable core technical elements.
 
-### Step 3: 초안 생성
+### Step 3: Draft Generation
 
-아래 KIPO 양식 템플릿에 따라 초안을 생성한다.
+Generate the draft following the KIPO format template below.
 
-### Step 4: patent-history.json 등록
+### Step 4: Register in `patent-history.json`
 
-`docs-business/05. 특허/patent-history.json`에 새 후보를 추가한다. `name`과 `name_en` 모두 필수.
+Add the new candidate to `docs-business/05. patents/patent-history.json`. Both `name` and `name_en` are required.
 
-### Step 5: PDF 렌더링
+### Step 5: PDF Rendering
 
-`docs-business/05. 특허/_render-pdf.mjs`로 PDF를 생성한다.
+Generate the PDF using `docs-business/05. patents/_render-pdf.mjs`:
 
 ```bash
-cd docs-business/05. 특허 && node _render-pdf.mjs <slug>/patent-draft.md
+cd "docs-business/05. patents" && node _render-pdf.mjs <slug>/patent-draft.md
 ```
 
-## KIPO 양식 템플릿
+## KIPO Format Template
 
 ```markdown
-## 【발명의 명칭】
+## [Title of Invention]
 
-{한글 발명의 명칭}
+{Korean Title of Invention}
 
 {English Title of Invention}
 
-## 【출원인】
+## [Applicant]
 
 naia-corp
 
-## 【발명자】
+## [Inventor]
 
 <YOUR_CEO_NAME>
 
-## 【기술분야】
+## [Technical Field]
 
-본 발명은 ... 에 관한 것으로, 더욱 구체적으로는 ...
+The present invention relates to ..., and more particularly to ...
 
-## 【배경기술】
+## [Background Art]
 
-### 현재 ... 의 한계
-
-...
-
-### 기존 ... 의 한계
+### Limitations of Current ...
 
 ...
 
-## 【발명의 내용】
-
-### 【해결하려는 과제】
-
-본 발명은 ... 문제를 해결하고자 한다.
-
-### 【과제의 해결 수단】
-
-본 발명은 ... 시스템 및 방법을 제공한다.
-
-### 【발명의 효과】
-
-본 발명에 의하면 ...
-
-## 【도면의 간단한 설명】
-
-- 도 1: ...
-- 도 2: ...
-
-## 【발명을 실시하기 위한 구체적인 내용】
-
-### 1. 시스템 전체 구성
+### Limitations of Conventional ...
 
 ...
 
-### 2. 핵심 모듈 상세
+## [Summary of the Invention]
+
+### [Technical Problem]
+
+The present invention aims to solve the problem of ...
+
+### [Technical Solution]
+
+The present invention provides a system and method for ...
+
+### [Advantageous Effects]
+
+According to the present invention, ...
+
+## [Brief Description of Drawings]
+
+- FIG. 1: ...
+- FIG. 2: ...
+
+## [Detailed Description of the Invention]
+
+### 1. Overall System Architecture
 
 ...
 
-### 3. 실시예
+### 2. Core Module Details
 
 ...
 
-## 【특허청구범위】
-
-### [청구항 1] (독립항)
+### 3. Embodiments
 
 ...
 
-### [청구항 2] (종속항)
+## [Claims]
+
+### [Claim 1] (Independent Claim)
 
 ...
 
-## 【요약서】
-
-### 【요약】
+### [Claim 2] (Dependent Claim)
 
 ...
 
-### 【대표도】
+## [Abstract]
 
-도 1
+### [Summary]
+
+...
+
+### [Representative Drawing]
+
+FIG. 1
 ```
 
-## 영문 제목 작성 규칙
+## English Title Drafting Rules
 
-- 한글 명칭의 직역이 아닌, 영문 특허 관행에 맞는 자연스러운 표현 사용
-- "System and Method for ..." 또는 "... System and Method" 패턴 권장
-- 핵심 기술 키워드를 반드시 포함
-- patent-history.json의 `name_en` 필드에 반드시 기록
+- Use natural phrasing following English patent drafting conventions rather than a literal translation
+- Recommended patterns: `"System and Method for ..."` or `"... System and Method"`
+- Always include core technical keywords
+- Always record the English title in the `name_en` field of `patent-history.json`
 
 ## Key Files
 
-| 파일 | 용도 |
-|------|------|
-| `docs-business/05. 특허/patent-history.json` | 특허 후보 DB (SoT) — `name`과 `name_en` 필수 |
-| `docs-business/05. 특허/{slug}/patent-draft.md` | 초안 저장 경로 |
-| `docs-business/05. 특허/_render-pdf.mjs` | PDF 렌더링 스크립트 |
-| `docs-business/05. 특허/DASHBOARD.md` | 특허 현황 대시보드 |
+| File | Purpose |
+|------|---------|
+| `docs-business/05. patents/patent-history.json` | Patent candidate DB (SoT) — requires both `name` and `name_en` |
+| `docs-business/05. patents/{slug}/patent-draft.md` | Draft output path |
+| `docs-business/05. patents/_render-pdf.mjs` | PDF rendering script |
+| `docs-business/05. patents/DASHBOARD.md` | Patent status dashboard |
 
-## 참고
+## Notes
 
-- 【발명의 명칭】 섹션에 한글과 영문을 모두 기재 (KIPO 전자출원 시 영문명 입력란 존재)
-- 청구항의 종속항 헤더는 본문 텍스트로 작성 (마크다운 헤딩 X)
-- Mermaid 다이어그램으로 시스템 구성도, 플로우차트 작성
-- 기존 초안 참고: `docs-business/05. 특허/patent-pipeline/patent-pipeline-draft.md`
+- Include both Korean and English titles in the `[Title of Invention]` section (KIPO e-filing includes a dedicated English title field)
+- Write dependent claim headers as body text rather than markdown headings
+- Use Mermaid diagrams for system architecture diagrams and flowcharts
+- Reference existing draft: `docs-business/05. patents/patent-pipeline/patent-pipeline-draft.md`

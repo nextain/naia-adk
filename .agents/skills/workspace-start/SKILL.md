@@ -1,74 +1,74 @@
 ---
 name: workspace-start
-description: 사람이 이 작업 공간에서 일을 시작할 때 반드시 먼저 사용합니다. "시작하자", "오늘 일 시작", "설정해 줘", "온보딩", "대시보드 열어 줘", "최신으로 받아 줘" 같은 말이나 세션의 첫 업무 요청이 오면, 회사 연결·최신 받기·대시보드 띄우기를 AI가 알아서 끝내고 주소를 알려 줍니다. 사람이 명령을 치게 하지 않습니다.
-argument-hint: "[회사 문서 저장소 주소]"
+description: Always use first when a human starts working in this workspace. On prompts like "let's start", "start today's work", "set up", "onboarding", "open the dashboard", "pull latest", or the first task request of a session, the AI handles company linking, pulling latest changes, and starting the dashboard automatically, then reports the URL. Never make the human type commands.
+argument-hint: "[company-docs-repo-url]"
 ---
 
-# 작업 공간 시작
+# Workspace Start
 
-## 목적
+## Purpose
 
-사람은 AI와 이야기하며 일합니다. 설정, 최신 내용 받기, 대시보드 띄우기는 AI가 대신합니다. 이 스킬은 그 순서를 정합니다. 끝나면 사람은 브라우저 주소 하나와 첫 문서만 받습니다.
+The human works by talking with the AI. Setup, pulling the latest content, and launching the dashboard are handled by the AI. This skill defines that exact sequence. At the end, the human receives only a single browser URL and the first document to read.
 
-## 순서
+## Sequence
 
-### 1. 맨 위 폴더인지 확인
+### 1. Verify Top-Level Directory
 
-현재 폴더에 `AGENTS.md`와 `package.json`이 있고, `package.json`에 `adk:setup` 스크립트가 있어야 합니다. `projects/` 안에서 띄워졌다면 사람에게 맨 위 폴더에서 다시 띄워 달라고 한 줄로 알립니다.
+Confirm that the current directory contains `AGENTS.md` and `package.json`, and that `package.json` defines an `adk:setup` script. If launched from inside `projects/`, tell the human in one line to restart from the top-level workspace directory.
 
-### 2. 필요한 도구 확인
+### 2. Check Required Tools
 
-`git --version`, `node -v`(22 이상), `pnpm -v`(9 이상)를 확인합니다. 세 명령은 하나씩 따로 실행하고, `&&`로 묶거나 다른 명령을 덧붙이지 않습니다. `.claude/settings.json`이 이 모양 그대로만 미리 허용해 두었기 때문입니다. 빠진 것이 있으면 무엇을 설치해야 하는지 알리고, 설치 명령을 실행해도 되는지 사람에게 묻습니다. 사람의 허락 없이 시스템에 무언가를 설치하지 않습니다.
+Check `git --version`, `node -v` (22+), and `pnpm -v` (9+). Run each of the three commands separately—do not chain them with `&&` or append anything else, because `.claude/settings.json` pre-approves them only in this exact form. If anything is missing, state what needs to be installed and ask the human for permission before running any install command. Never install anything on the system without explicit human approval.
 
-### 3. 회사 연결
+### 3. Connect Company Repository
 
-`data-company/*/adk-company.json`이 하나도 없으면 아직 회사 문서를 받지 않은 상태입니다. 파일이 있는지는 셸 명령이 아니라 파일 찾기 도구(Glob)로 확인합니다.
+If no `data-company/*/adk-company.json` exists, company docs have not been fetched yet. Check for the file using the Glob tool, not a shell command.
 
-1. 사람에게 회사 문서 저장소 주소를 묻습니다. 인자로 받았으면 묻지 않습니다.
-2. `pnpm install`을 실행합니다.
-3. `pnpm adk:setup -- --company <주소>`를 실행합니다.
-4. 저장소를 받지 못했다면(권한 없음 등) 오류 한 줄과 함께, 누구에게 어떤 권한을 받아야 하는지 사람에게 알립니다.
+1. Ask the human for the company documentation repository URL (skip if already provided as an argument).
+2. Run `pnpm install`.
+3. Run `pnpm adk:setup -- --company <url>`.
+4. If cloning/fetching fails (e.g., missing permissions), report the one-line error along with whom to ask and what permission is needed.
 
-### 4. 최신 받기
+### 4. Pull Latest
 
-회사 연결이 이미 되어 있으면 `pnpm adk:setup -- --pull`을 실행합니다. 고치던 파일이 있어서 건너뛴 저장소가 있으면, 그 저장소 이름과 이유를 짧게 알립니다. 건너뛴 저장소를 강제로 되돌리거나 덮어쓰지 않습니다.
+If the company repository is already connected, run `pnpm adk:setup -- --pull`. If any repo is skipped due to local modifications, briefly report the repo name and reason. Never force-reset or overwrite skipped repositories.
 
-### 5. 대시보드 띄우기
+### 5. Launch Dashboard
 
-1. `curl -sI http://localhost:3142/docs`로 `/docs`가 응답하는지 확인합니다.
-2. 응답하면, 그 대시보드가 이 작업 공간의 것인지 확인합니다. 다른 폴더에서 띄운 대시보드가 같은 포트를 쓰고 있을 수 있기 때문입니다.
-   1. `pwd -P`로 현재 폴더의 실제 경로를 얻습니다.
-   2. `curl -s http://localhost:3142/api/portal/workspace`가 돌려준 `root`와 비교합니다.
-   3. 이 응답이 JSON이 아니면(예전 버전이거나 다른 프로그램) `curl -s http://localhost:3141/api/health`의 `root`와 비교합니다.
-   4. 같으면 이미 떠 있는 것이니 새로 띄우지 않습니다.
-   5. 다르거나 확인할 수 없으면, 새로 띄우지도 끄지도 않습니다. 사람에게 한 줄로 알립니다. 예: "3142에는 다른 작업 공간(<root>)의 대시보드가 떠 있습니다. 그 대시보드를 끄지 않았습니다. 이 작업 공간 것을 보려면 그 프로그램을 먼저 닫아 주세요."
-3. 응답하지 않으면 맨 위 폴더에서 `./start.sh`(Windows는 `start.bat`)를 백그라운드로 실행합니다. 명령 뒤에 `&`나 출력 돌리기를 붙이지 말고, 도구의 백그라운드 실행 기능을 씁니다.
-4. `/docs`가 응답할 때까지 최대 1분 기다린 뒤, 2번과 같은 방법으로 이 작업 공간의 대시보드인지 확인합니다.
-5. 3141이나 3142 포트를 다른 프로그램이 쓰고 있으면, 그 프로그램을 끄지 않습니다. `ss -ltnpH "sport = :<포트>"`로 어떤 프로그램이 쓰고 있는지만 사람에게 알립니다.
+1. Run `curl -sI http://localhost:3142/docs` to check whether `/docs` responds.
+2. If it responds, verify that the running dashboard belongs to this workspace (another folder's dashboard may be occupying the same port):
+   1. Run `pwd -P` to get the real path of the current directory.
+   2. Compare it against the `root` field returned by `curl -s http://localhost:3142/api/portal/workspace`.
+   3. If that response is not JSON (older version or a different program), compare against `root` from `curl -s http://localhost:3141/api/health`.
+   4. If it matches, the dashboard is already running—do not start a second instance.
+   5. If it does not match or cannot be verified, do not start a new instance and do not stop the existing one. Inform the human in one line, e.g.: "Port 3142 is running a dashboard from another workspace (`<root>`). I left it running—please close it first if you want to view this workspace's dashboard."
+3. If it does not respond, run `./start.sh` (or `start.bat` on Windows) in the background from the top-level directory. Do not append `&` or output redirection—use the tool's native background execution feature.
+4. Wait up to 1 minute for `/docs` to respond, then verify workspace ownership using step 2.
+5. If another program occupies port 3141 or 3142, do not kill it. Run `ss -ltnpH "sport = :<port>"` and simply report which program is using the port.
 
-### 6. 사람에게 알리기
+### 6. Report to the Human
 
-짧게 세 가지만 말합니다. 5단계에서 다른 작업 공간의 대시보드였다면 주소 대신 그 안내 한 줄을 전합니다.
+Report only three concise items (if step 5 found another workspace's dashboard, replace the URL with that one-line notice):
 
-- 대시보드 주소 `http://localhost:3142/docs`. "작업" 탭에서 진행 상황을 볼 수 있다는 것도 함께 알립니다.
-- 처음 온 사람이면 읽을 첫 문서. `adk-company.json`의 `docs.include` 첫 폴더에서 이름순으로 맨 앞 문서이고, 문서 이름을 그대로 알려 줍니다.
-- "무엇을 할지 말씀해 주세요."
+- Dashboard URL `http://localhost:3142/docs`, noting that progress can be viewed under the "Tasks" tab.
+- For first-time users, the first document to read: the first file alphabetically inside the first folder listed in `adk-company.json`'s `docs.include`, reported by its exact filename.
+- "What would you like to work on?"
 
-명령어 목록이나 설정 과정의 긴 출력은 보여 주지 않습니다.
+Do not dump command lists or verbose setup logs.
 
-## 미리 허용된 명령
+## Pre-Approved Commands
 
-기본 권한에서도 사람에게 승인을 묻지 않도록 `.claude/settings.json`이 아래 명령만 그대로 허용합니다. 같은 일을 할 때는 이 모양 그대로 씁니다.
+To avoid prompting the human under default permissions, `.claude/settings.json` pre-approves only these exact command shapes. Use them verbatim when performing these checks:
 
 - `git --version`, `node -v`, `pnpm -v`, `pwd -P`
 - `pnpm install`
-- `pnpm adk:setup -- --company <주소>`, `pnpm adk:setup -- --pull`
+- `pnpm adk:setup -- --company <url>`, `pnpm adk:setup -- --pull`
 - `./start.sh`
 - `curl -sI http://localhost:3142/docs`
 - `curl -s http://localhost:3142/api/portal/workspace`, `curl -s http://localhost:3141/api/health`
-- `ss -ltnpH "sport = :<포트>"`
+- `ss -ltnpH "sport = :<port>"`
 
-## 이후 일하는 방식
+## Working Model Afterward
 
-- 사람이 말로 맡긴 일은 회사 절차에 따라 AI가 처리합니다. 다른 기기나 다른 AI에게 넘길 일은 AI가 작업 대기열에 올립니다.
-- 사람이 정해야 할 일이 생기면 AI가 문서로 정리하고 확인을 요청합니다. 요청은 작업 탭 "확인 필요" 칸에 뜹니다.
+- Tasks requested verbally by the human are executed by the AI following company procedures. Work for other machines or other AIs is placed into the task queue.
+- When a human decision is needed, the AI documents it and requests confirmation. Requests appear in the "Needs Review" section of the Tasks tab.

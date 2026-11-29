@@ -1,175 +1,173 @@
 ---
 name: press-release
-description: 보도자료 작성·기자 조사·개인화 발송·결과 수집·인사이트 도출 전체 워크플로우. "보도자료", "press release", "기자 발송", "PR 배포" 요청 시 사용.
+description: End-to-end press release workflow covering drafting, journalist research, personalized distribution, result collection, and insight generation. Use when asked for press releases, journalist outreach, or PR distribution.
 ---
 
-# Press Release — 보도자료 배포 워크플로우
+# Press Release — PR Distribution Workflow
 
-## 목적
+## Purpose
 
-보도자료 작성부터 기자 발송, 결과 수집, 인사이트 도출까지 풀 사이클 PR 워크플로우.
+Full-cycle PR workflow from press release preparation through journalist distribution, result collection, and post-campaign insights.
 
-## 워크플로우
+## Workflow
 
-### Phase 1: 준비 (Prepare)
+### Phase 1: Prepare
 
-1. **보도자료 확인**: 조직의 보도자료 원문 보관 위치에서 원문 확인 (경로는 조직마다 다르다)
-2. **이메일 템플릿 생성/수정**: `scripts/press-release/template.html`
-3. **제목 설정**: `scripts/press-release/subject.txt`
+1. **Verify press release**: Check the original press release text in the organization's press release repository (the path varies by organization).
+2. **Create/update email template**: `scripts/press-release/template.html`
+3. **Set subject line**: `scripts/press-release/subject.txt`
 
-### Phase 2: 기자 조사 (Research)
+### Phase 2: Research Journalists
 
-1. WebSearch로 최근 1개월 내 유사 주제 기사 검색
-2. 기자명, 매체, 이메일, 취재 분야 수집
-3. `scripts/press-release/contacts.json`에 3개 그룹으로 분류:
-   - `priority`: 주제 직접 관련 기자 (개인 이메일)
-   - `general`: 관련 분야 기자 (개인 이메일)
-   - `outlet_general`: 매체 대표 메일 (편집부)
-4. **이메일 주소 검증**: 기자명과 이메일 ID 일치 여부 확인 (불일치 시 flag)
+1. Use WebSearch to find articles on similar topics published within the past month.
+2. Collect journalist name, media outlet, email address, and beat/coverage area.
+3. Classify contacts into 3 groups in `scripts/press-release/contacts.json`:
+   - `priority`: Journalists directly covering the topic (personal email)
+   - `general`: Journalists in adjacent beats (personal email)
+   - `outlet_general`: General editorial desk email addresses
+4. **Verify email addresses**: Check whether the journalist's name matches the email handle (flag any mismatches).
 
-### Phase 3: 개인화 검증 (Personalize & Review)
+### Phase 3: Personalize & Review
 
-1. `node send.js preview` — 전체 수신자 + 개인화 인사 미리보기
-2. 개인화 규칙:
-   - 기자: `{이름} 기자님께, {note} 취재하고 계신 것으로 파악되어 {SENDER_NAME}에서 개인화하여 보내드리는 보도자료입니다.`
-   - 편집부: `{매체} 담당자님께, 보도자료를 보내드립니다.`
-   - 연락처 안내 포함
-3. **AI 피어 리뷰** (3종 병렬):
-   - 기자 UX 관점: 제목, 개인화, 요약, 본문 구조
-   - PR 전문가 관점: 형식, 뉴스 가치, CTA, 법적 이슈
-   - 기술 관점: SMTP, 이미지, 스팸 필터, 코드 품질
-4. 리뷰 결과 반영
+1. `node send.js preview` — Preview all recipients and personalized greetings.
+2. Personalization rules:
+   - Journalist: `Dear {name}, we noticed your coverage of {note} and are sharing this personalized press release from {SENDER_NAME}.`
+   - Editorial desk: `Dear {outlet} Editorial Team, please find our latest press release below.`
+   - Include reply contact details.
+3. **AI Peer Review** (3 perspectives in parallel):
+   - Journalist UX perspective: subject line, personalization, summary, body structure
+   - PR specialist perspective: format, newsworthiness, CTA, legal considerations
+   - Technical perspective: SMTP, images, spam filters, code quality
+4. Incorporate review feedback.
 
-### Phase 4: 테스트 발송 (Test)
+### Phase 4: Test Send
 
-1. `node send.js test` — `TEST_RECIPIENT`(미지정 시 `SMTP_USER`)로 테스트
-2. 확인 항목:
-   - [ ] 이미지 표시 (로고, 본문 사진)
-   - [ ] 개인화 치환 정상
-   - [ ] 모바일 렌더링
-   - [ ] 정크 메일 분류 여부
-   - [ ] SPF/DKIM pass 확인 (메일 헤더 → Authentication-Results)
+1. `node send.js test` — Send a test email to `TEST_RECIPIENT` (defaults to `SMTP_USER`).
+2. Checklist:
+   - [ ] Images render properly (logo, body photos)
+   - [ ] Personalization tokens substitute cleanly
+   - [ ] Mobile rendering looks clean
+   - [ ] Not routed to spam/junk folder
+   - [ ] SPF/DKIM pass verified (email headers → `Authentication-Results`)
 
-### Phase 5: 발송 (Send)
+### Phase 5: Send
 
-- **로컬**: `node send.js send --delay 30`
-- **클라우드**: Cloud Run Job `press-release-send` 실행
-- **예약**: Cloud Scheduler 설정 (cron + Asia/Seoul timezone)
-- 발송 후 Scheduler 즉시 pause하여 중복 방지
+- **Local**: `node send.js send --delay 30`
+- **Cloud**: Execute Cloud Run Job `press-release-send`
+- **Scheduled**: Configure Cloud Scheduler (cron + `Asia/Seoul` timezone)
+- Immediately pause the Scheduler after sending to prevent duplicate sends.
 
-### Phase 6: 결과 수집 (Collect)
+### Phase 6: Collect Results
 
-발송 후 24시간, 72시간, 7일 시점에 확인:
+Check at 24 hours, 72 hours, and 7 days post-send:
 
-#### 6-1. 발송 결과
-```
+#### 6-1. Delivery Logs
+```bash
 gcloud logging read "resource.type=cloud_run_job AND resource.labels.job_name=press-release-send" \
   --project project-a8b18af5-b980-43e7-8ec --limit 30 \
   --format="table(timestamp,textPayload)" --freshness=24h
 ```
-- 성공/실패 건수
-- 반송(bounce) 이메일 주소 → contacts.json에서 제거 또는 수정
+- Success/failure counts
+- Bounced email addresses → remove or fix in `contacts.json`
 
-#### 6-2. 반송 메일 확인
-- 발신 계정 받은편지함에서 "배달되지 않음" 메일 수집
-- 반송 원인 분류: 주소 없음 / 메일함 가득 / 스팸 차단
-- contacts.json 업데이트 (잘못된 주소 제거, 대체 주소 조사)
+#### 6-2. Bounce Check
+- Collect undeliverable / delivery failure notifications from the sender inbox.
+- Categorize bounce reasons: address not found / mailbox full / spam block.
+- Update `contacts.json` (remove invalid addresses, research replacements).
 
-#### 6-3. 기사 게재 확인
-- WebSearch: `"{조직명}" site:매체도메인` (발송 후 24h~7일)
-- 게재된 기사 링크 수집 → `scripts/press-release/results.json`에 기록:
+#### 6-3. Coverage Tracking
+- WebSearch: `"{organization_name}" site:<outlet-domain>` (24h to 7 days after send).
+- Record published article links in `scripts/press-release/results.json`:
 ```json
 {
   "campaign": "2026-04-13-naia-corp-mou",
   "sent": 17, "bounced": 2, "articles": [
-    { "outlet": "매체명", "url": "기사URL", "date": "2026-04-14", "journalist": "기자명" }
+    { "outlet": "Outlet Name", "url": "https://example.com/article", "date": "2026-04-14", "journalist": "Journalist Name" }
   ]
 }
 ```
 
-#### 6-4. 자동 회신 분류
-- 부재중 자동 회신 → 무시 (발송 성공으로 간주)
-- 세일/광고 자동 회신 → 매체 대표 메일의 일반 현상, 무시
-- 기자 직접 회신 → 즉시 대응 필요 (담당자에게 알림)
+#### 6-4. Auto-Reply Classification
+- Out-of-office auto-replies → ignore (count as delivered)
+- Sales/advertising auto-replies → normal for general outlet emails, ignore
+- Direct journalist replies → requires immediate follow-up (notify owner)
 
-### Phase 7: 인사이트 (Insights)
+### Phase 7: Insights
 
-| 지표 | 측정 방법 |
-|------|----------|
-| 도달률 | (발송 - 반송) / 발송 |
-| 게재율 | 게재 기사 수 / 발송 수 |
-| 매체별 반응 | 어떤 그룹(priority/general/outlet)이 게재율 높은지 |
-| 제목 효과 | 열람 추적 불가 → 게재 여부로 간접 측정 |
-| 기자 DB 품질 | 반송률로 측정, 30% 초과 시 DB 재조사 필요 |
+| Metric | Calculation / Method |
+|--------|----------------------|
+| Delivery rate | `(sent - bounced) / sent` |
+| Pickup rate | `published articles / sent` |
+| Group performance | Which group (`priority` / `general` / `outlet_general`) achieved the highest pickup rate |
+| Subject effectiveness | Open tracking unavailable → infer indirectly from pickup rate |
+| Contact DB quality | Measured by bounce rate; re-verify DB if > 30% |
 
-인사이트를 `scripts/press-release/results.json`에 누적 → 다음 캠페인에 반영:
-- 게재한 기자 → priority로 승격
-- 반송된 주소 → 제거 또는 재조사
-- 무반응 매체 대표 메일 → 개별 기자 이메일 조사
+Accumulate insights in `scripts/press-release/results.json` and feed them into the next campaign:
+- Journalists who published coverage → promote to `priority`
+- Bounced addresses → remove or re-research
+- Unresponsive general desk emails → research individual journalist emails
 
-## 설정
+## Configuration
 
-이 스킬은 조직 고유 값을 코드에 담지 않는다. `.env`(gitignore) 또는 환경변수로 준다.
+This skill stores no organization-specific values in code. Supply them via `.env` (gitignored) or environment variables:
 
-| 변수 | 쓰임 | 미지정 시 |
-|------|------|-----------|
-| `SMTP_HOST` / `SMTP_PORT` | 발송 서버 | `smtp.gmail.com` / `587` |
-| `SMTP_USER` / `SMTP_PASS` | 발송 계정 | 없으면 발송 불가 |
-| `SENDER_NAME` | From 표시 이름. 인사말에도 쓰인다 | `Press Office` |
-| `SENDER_EMAIL` | From 주소 | `SMTP_USER` |
-| `CONTACT_EMAIL` | 본문 인사말의 회신처 | `SENDER_EMAIL`. 둘 다 없으면 회신처 문구가 빠진다 |
-| `TEST_RECIPIENT` | `send.js test` 수신자 | `SMTP_USER` |
-| `CLOUD_URL` | 클라우드 발송 엔드포인트 | 없으면 클라우드 발송을 거부하고 이유를 알린다 |
-| `PRESS_SECRET` | 그 엔드포인트 인증값 | 빈 값 |
+| Variable | Purpose | Default if unset |
+|----------|---------|------------------|
+| `SMTP_HOST` / `SMTP_PORT` | Outbound mail server | `smtp.gmail.com` / `587` |
+| `SMTP_USER` / `SMTP_PASS` | Sender credentials | Cannot send if unset |
+| `SENDER_NAME` | `From` display name (also used in greeting) | `Press Office` |
+| `SENDER_EMAIL` | `From` address | `SMTP_USER` |
+| `CONTACT_EMAIL` | Reply contact shown in body greeting | `SENDER_EMAIL` (omitted if both unset) |
+| `TEST_RECIPIENT` | Recipient for `send.js test` | `SMTP_USER` |
+| `CLOUD_URL` | Cloud send endpoint | Refuses cloud send and explains why |
+| `PRESS_SECRET` | Auth token for cloud endpoint | Empty |
 
-`template.html` 과 `subject.txt` 는 자리표시자로 배포된다. 발송 전에 자기 내용으로
-바꾼다. `template.html` 의 `{{name}} 기자님께,` 와 `{{greeting}}` 두 토큰은 `send.js`
-가 치환하므로 지우지 않는다.
+`template.html` and `subject.txt` ship as placeholders. Replace them with your own content before sending. Do not remove the `{{name}}` and `{{greeting}}` tokens in `template.html`, as `send.js` substitutes them at send time.
 
 ## Key Files
 
-| 파일 | 용도 |
-|------|------|
-| `scripts/press-release/send.js` | 로컬 발송 스크립트 |
-| `scripts/press-release/send-cloud.js` | Cloud Run API 호출 |
-| `scripts/press-release/contacts.json` | 기자 DB |
-| `scripts/press-release/template.html` | 이메일 HTML 템플릿 |
-| `scripts/press-release/subject.txt` | 제목 |
-| `scripts/press-release/results.json` | 캠페인 결과 기록 (발송 후 생성) |
-| `scripts/press-release/check-replies.js` | IMAP으로 반송/회신/자동회신 수집 |
-| `scripts/press-release/sent-log.json` | 중복 발송 방지 lock (자동 생성) |
-| `scripts/press-release/.env` | SMTP/IMAP 인증 (gitignore) |
-| `.claude/hooks/email-send-guard.js` | 외부 이메일 발송 차단 하네스 |
-| 조직의 보도자료 보관 위치 | 보도자료 원문 |
-| `CLOUD_URL` 이 가리키는 엔드포인트 | Cloud Run API 엔드포인트 |
+| File | Purpose |
+|------|---------|
+| `scripts/press-release/send.js` | Local send script |
+| `scripts/press-release/send-cloud.js` | Cloud Run API invoker |
+| `scripts/press-release/contacts.json` | Journalist contact database |
+| `scripts/press-release/template.html` | HTML email template |
+| `scripts/press-release/subject.txt` | Email subject line |
+| `scripts/press-release/results.json` | Campaign result log (generated post-send) |
+| `scripts/press-release/check-replies.js` | IMAP collector for bounces, replies, and auto-replies |
+| `scripts/press-release/sent-log.json` | Duplicate-send prevention lock (auto-generated) |
+| `scripts/press-release/.env` | SMTP/IMAP credentials (gitignored) |
+| `.claude/hooks/email-send-guard.js` | External email send guard harness |
+| Organization press release repository | Source press release document |
+| Endpoint at `CLOUD_URL` | Cloud Run API endpoint |
 
 ## Cloud Infrastructure
 
-| 리소스 | 이름 | 용도 |
-|--------|------|------|
-| Cloud Run Job | `press-release-send` | 실제 발송 |
-| Cloud Run Job | `press-release-test` | 테스트 발송 |
-| Cloud Scheduler | `press-release-MMDD` | 예약 발송 트리거 |
-| GCP Project | `project-a8b18af5-b980-43e7-8ec` | Naia-OS 프로젝트 |
-| Region | `asia-northeast3` | 서울 |
+| Resource | Name | Purpose |
+|----------|------|---------|
+| Cloud Run Job | `press-release-send` | Production send |
+| Cloud Run Job | `press-release-test` | Test send |
+| Cloud Scheduler | `press-release-MMDD` | Scheduled send trigger |
+| GCP Project | `project-a8b18af5-b980-43e7-8ec` | Naia-OS project |
+| Region | `asia-northeast3` | Seoul |
 
-## 주의사항
+## Precautions
 
-- **중복 발송 금지**: 발송 후 Scheduler 즉시 pause
-- **새벽 발송 지양**: 08:30~09:30 KST 권장 (기자 이메일 확인 시간)
-- **이메일 주소 검증**: 기자명과 이메일 ID 불일치 시 발송 전 확인
-- **정크 메일 대응**: 첫 발송 시 도메인 평판 부족으로 정크 분류 가능. 자기 도메인 링크 포함으로 도메인 신뢰도 구축
-- **수신거부**: 템플릿 하단에 수신거부 링크 필수 (정보통신망법)
-- **매체 선별**: 주제와 무관하거나 관계상 제외할 매체는 배포 전에 명시적으로 정한다
+- **No duplicate sends**: Pause the Scheduler immediately after sending.
+- **Avoid off-hours sends**: 08:30–09:30 KST is recommended (when journalists check email).
+- **Verify email addresses**: Confirm mismatches between journalist names and email handles before sending.
+- **Spam/junk mitigation**: New domains may land in junk due to low reputation. Include links to your own domain to build domain trust.
+- **Unsubscribe link**: Required in the template footer under South Korea's Information and Communications Network Act.
+- **Outlet screening**: Explicitly exclude irrelevant outlets or those unsuitable due to business relationships before distribution.
 
-## 운영 시 주의 — 실제 캠페인에서 나온 것들
+## Operational Lessons from Live Campaigns
 
-| 항목 | 내용 |
-|------|------|
-| 예약 발송 | Scheduler 는 권한을 부여한 순간 즉시 재시도한다. Job 생성과 Scheduler 생성을 분리하고, Scheduler 는 최종 확인 뒤에 enable 한다. 그러지 않으면 예약 시각과 무관하게 새벽에 나갈 수 있다 |
-| 중복 발송 | 위 재시도 + dedup 을 실 데이터로 시험하면 같은 수신자에게 여러 통이 간다. `sent-log.json` 의 캠페인 id 만으로는 늦다 |
-| **테스트 원칙** | **실 데이터(기자 리스트)로 절대 테스트하지 않는다.** `test` 명령 또는 `--test-only` 플래그만 쓴다. 이 원칙을 어겨 실제 기자에게 중복 발송된 사고가 있었다 |
-| 이메일 정확도 | 검색으로 수집한 기자 이메일은 반송이 난다. 발송 전 기자명과 이메일 ID 일치를 확인하고, 반송은 정상 범위로 계획한다 |
-| 정크 분류 | 신규 도메인 + 심야 발송 + HTML 메일 조합은 정크로 분류되기 쉽다. SPF/DKIM 을 먼저 맞추고 업무 시간에 보낸다 |
-| CID 이미지 | Cloud Run 에서는 CID 첨부가 불가하다. 이미지는 절대 URL 로 참조한다 |
-| 발송 차단 하네스 | 외부 발송 명령을 가로채는 가드를 두고, 테스트 시 수신자를 자기 주소로 리다이렉트한다 |
+| Topic | Details |
+|-------|---------|
+| Scheduled sends | Cloud Scheduler immediately retries the moment IAM permissions are granted. Separate Job creation from Scheduler creation, and only enable the Scheduler after final review—otherwise emails may go out overnight regardless of the scheduled time. |
+| Duplicate sends | Testing retries + dedup against live data causes multiple emails to hit the same recipient. Relying solely on campaign IDs in `sent-log.json` is not enough. |
+| **Testing rule** | **Never test against live data (the journalist list).** Use only the `test` command or `--test-only` flag. Violating this rule previously caused duplicate sends to real journalists. |
+| Email accuracy | Journalist emails gathered via web search will have bounces. Verify name-to-handle alignment before sending and plan for a normal bounce rate. |
+| Junk filtering | A new domain + late-night send + HTML email is frequently flagged as junk. Configure SPF/DKIM first and send during business hours. |
+| CID images | CID attachments are not supported on Cloud Run. Reference images via absolute URLs. |
+| Send guard harness | Maintain a guard that intercepts outbound send commands and redirects recipients to your own address during testing. |
