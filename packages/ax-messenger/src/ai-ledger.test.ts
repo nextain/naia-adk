@@ -689,3 +689,34 @@ test("PR-3: bindTaskId 후 findByEventId와 findByTaskId 양방향 조회 일치
     }
   })
 })
+
+test("mapCallRow는 알 수 없거나 손상된 state 값을 reserved로 강제 변환하지 않고 오류를 던진다", async () => {
+  await withDir(async (dir) => {
+    const ledger = openAiLedger(dir, LIMITS)
+    try {
+      const res = await ledger.reserve({
+        callId: "call-corrupt-1",
+        orgId: "org-corrupt",
+        eventId: "$evt-corrupt-1",
+        at: 3_000_000,
+      })
+      assert.equal(res.ok, true)
+    } finally {
+      ledger.close()
+    }
+
+    const rawDb = new DatabaseSync(axLedgerPathFor(dir))
+    rawDb.prepare("UPDATE calls SET state = ? WHERE call_id = ?").run("corrupted-unknown-state", "call-corrupt-1")
+    rawDb.close()
+
+    const reopened = openAiLedger(dir, LIMITS)
+    try {
+      assert.throws(
+        () => reopened.findByEventId("org-corrupt", "$evt-corrupt-1"),
+        /corrupted-unknown-state/,
+      )
+    } finally {
+      reopened.close()
+    }
+  })
+})
