@@ -1,0 +1,30 @@
+/* Scoped Tailwind v4 stylesheet for the embed shell.
+   Theme tokens + utilities only: preflight is intentionally NOT imported, so a
+   host's own global reset/stylesheet is never clobbered. Palette: neutral-950/900/800 dark. */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@source "../embed";
+@source "../work";
+@source "../docs";
+
+@layer base {
+  .ax-embed {
+    color-scheme: dark;
+    background-color: var(--color-neutral-950);
+    color: var(--color-neutral-100);
+    font-family: var(--font-sans);
+    box-sizing: border-box;
+  }
+  .ax-embed *,
+  .ax-embed *::before,
+  .ax-embed *::after {
+    box-sizing: border-box;
+    border-width: 0;
+    border-style: solid;
+    border-color: var(--color-neutral-800);
+  }
+  .ax-embed button { cursor: pointer; font: inherit; color: inherit; background: transparent; }
+  .ax-embed pre { white-space: pre-wrap; }
+}

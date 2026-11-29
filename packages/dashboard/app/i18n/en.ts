@@ -577,4 +577,10 @@ export const en = {
   "common.copyFailed": "Copy failed",
   "common.download": "Download",
   "common.open": "Open",
+  "embed.askNaia": "Ask Naia",
+  "embed.openPreview": "Open preview",
+  "embed.noItems": "No items",
+  "embed.openDoc": "Open document",
+  "embed.back": "Back to list",
+  "embed.loading": "Loading...",
 } satisfies TranslationDict
