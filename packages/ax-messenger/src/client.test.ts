@@ -402,3 +402,64 @@ test("직접 길 출입구에 관리 함수가 없다", () => {
   assert.ok("AxMessengerClient" in main)
   assert.ok("messageFromEvent" in main)
 })
+
+test("sendText에 txnId를 지정하면 sendEvent 경로를 사용하고 네트워크 오류 후 재시도 시 동일 txnId로 중복 없이 전송한다", async () => {
+  const calls: Array<{ roomId: string; type: string; content: Record<string, unknown>; txnId?: string }> = []
+  let failOnce = true
+  const client = AxMessengerClient.fromSession(SESSION, fakeClient({
+    sendEvent: async (roomId: string, type: string, content: Record<string, unknown>, txnId?: string) => {
+      calls.push({ roomId, type, content, txnId })
+      if (failOnce) {
+        failOnce = false
+        throw Object.assign(new Error("network down"), { code: "ECONNRESET" })
+      }
+    },
+  }))
+  await assert.rejects(
+    client.sendText("!r:tenant.example.invalid", "멱등 메시지", { txnId: "txn-001" }),
+    (error: unknown) => error instanceof AxMessengerError && error.kind === "network",
+  )
+  assert.equal(client.getOutbox().length, 1)
+  await client.sendText("!r:tenant.example.invalid", "멱등 메시지", { txnId: "txn-001" })
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].type, "m.room.message")
+  assert.equal(calls[0].txnId, "txn-001")
+  assert.equal(calls[1].txnId, "txn-001")
+  assert.equal(client.getOutbox().length, 0)
+})
+
+test("오프라인 아웃박스 큐는 네트워크 실패 메시지를 보관하고 sync 재연결 시 FIFO 순서와 원 txnId로 flush한다", async () => {
+  const events = new EventEmitter()
+  let online = false
+  const delivered: Array<{ body: string; txnId?: string }> = []
+  const client = AxMessengerClient.fromSession(SESSION, fakeClient({
+    on: events.on.bind(events),
+    off: events.off.bind(events),
+    getRooms: () => [],
+    startClient: async () => undefined,
+    stopClient: () => undefined,
+    sendEvent: async (_roomId: string, _type: string, content: Record<string, unknown>, txnId?: string) => {
+      if (!online) throw Object.assign(new Error("offline"), { code: "ENETUNREACH" })
+      delivered.push({ body: String(content.body), txnId })
+    },
+  }))
+  await client.start()
+  await assert.rejects(
+    client.sendText("!r:tenant.example.invalid", "첫째", { txnId: "txn-a" }),
+    (error: unknown) => error instanceof AxMessengerError && error.kind === "network",
+  )
+  await assert.rejects(
+    client.sendText("!r:tenant.example.invalid", "둘째", { txnId: "txn-b" }),
+    (error: unknown) => error instanceof AxMessengerError && error.kind === "network",
+  )
+  assert.deepEqual(client.getOutbox().map((item) => item.txnId), ["txn-a", "txn-b"])
+  online = true
+  events.emit("sync")
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(delivered, [
+    { body: "첫째", txnId: "txn-a" },
+    { body: "둘째", txnId: "txn-b" },
+  ])
+  assert.equal(client.getOutbox().length, 0)
+  client.stop()
+})
