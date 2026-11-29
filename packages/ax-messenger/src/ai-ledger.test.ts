@@ -612,3 +612,80 @@ test("쓰기 잠금이 풀리지 않으면 총 기한 안에 닫힘으로 간다
     }
   })
 })
+
+test("PR-3: 기존 ai-ledger.sqlite 스키마에서 task_id 컬럼 무손실 마이그레이션", async () => {
+  await withDir(async (dir) => {
+    const dbPath = axLedgerPathFor(dir)
+    const legacy = new DatabaseSync(dbPath)
+    legacy.exec(
+      "CREATE TABLE calls (" +
+        "call_id TEXT PRIMARY KEY, " +
+        "org_id TEXT NOT NULL, " +
+        "event_id TEXT, " +
+        "reserved_at INTEGER NOT NULL, " +
+        "state TEXT NOT NULL, " +
+        "input_size INTEGER, " +
+        "max_output_tokens INTEGER, " +
+        "provider TEXT, " +
+        "usage_input_tokens INTEGER, " +
+        "usage_output_tokens INTEGER, " +
+        "usage_total_tokens INTEGER, " +
+        "updated_at INTEGER NOT NULL, " +
+        "UNIQUE(org_id, event_id)" +
+        ");",
+    )
+    legacy
+      .prepare(
+        "INSERT INTO calls(call_id, org_id, event_id, reserved_at, state, updated_at) VALUES(?, ?, ?, ?, 'success', ?);",
+      )
+      .run("legacy-call-1", "org-legacy", "$legacy-evt-1", 1_000_000, 1_000_000)
+    legacy.close()
+
+    const ledger = openAiLedger(dir, LIMITS)
+    try {
+      const beforeBind = ledger.findByEventId("org-legacy", "$legacy-evt-1")
+      assert.ok(beforeBind, "기존 호출 행이 보존되어야 한다")
+      assert.equal(beforeBind.callId, "legacy-call-1")
+      assert.equal(beforeBind.taskId, null)
+
+      await ledger.bindTaskId("legacy-call-1", "task-legacy-1")
+      const byEvent = ledger.findByEventId("org-legacy", "$legacy-evt-1")
+      const byTask = ledger.findByTaskId("task-legacy-1")
+      assert.deepEqual(byEvent, byTask)
+      assert.equal(byTask?.callId, "legacy-call-1")
+      assert.equal(byTask?.taskId, "task-legacy-1")
+    } finally {
+      ledger.close()
+    }
+  })
+})
+
+test("PR-3: bindTaskId 후 findByEventId와 findByTaskId 양방향 조회 일치", async () => {
+  await withDir(async (dir) => {
+    const ledger = openAiLedger(dir, LIMITS)
+    try {
+      const res = await ledger.reserve({
+        callId: "call-trace-1",
+        orgId: "org-a",
+        eventId: "$evt-trace-1",
+        at: 2_000_000,
+      })
+      assert.equal(res.ok, true)
+      await ledger.bindTaskId("call-trace-1", "wl-task-42")
+
+      const byEvent = ledger.findByEventId("org-a", "$evt-trace-1")
+      const byTask = ledger.findByTaskId("wl-task-42")
+      assert.ok(byEvent)
+      assert.ok(byTask)
+      assert.deepEqual(byEvent, byTask)
+      assert.equal(byEvent.callId, "call-trace-1")
+      assert.equal(byEvent.orgId, "org-a")
+      assert.equal(byEvent.eventId, "$evt-trace-1")
+      assert.equal(byEvent.taskId, "wl-task-42")
+      assert.equal(ledger.findByTaskId("non-existent-task"), null)
+      assert.equal(ledger.findByEventId("org-a", "$missing"), null)
+    } finally {
+      ledger.close()
+    }
+  })
+})
