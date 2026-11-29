@@ -1,300 +1,276 @@
 ---
 name: project-migration
 description: >
-  기존 프로젝트/디렉토리를 (A) 자체 정본 GitHub 레포 + submodule 구조로 분리(extract)하거나,
-  (B) naia-template-project의 self-trust 하네스 표준을 기존 코드에 점진 적용(harden)한다.
-  in-place submodule 변환의 위험(.git 손상)을 피하는 push-first → 재clone 패턴과
-  Windows lock·gitignore force-add·bash 경로 함정 대응을 내장.
-  "프로젝트를 별도 레포로 분리", "submodule로 등록", "기존 디렉토리를 레포로", "하네스 적용/마이그레이션" 요청 시 반드시 사용.
-argument-hint: "[대상 경로] [extract|harden]"
+  Migrate an existing project or directory by either (A) extracting it into its own
+  canonical GitHub repository + submodule structure (extract), or (B) incrementally
+  applying naia-template-project's self-trust harness standard to existing code (harden).
+  Built-in push-first -> re-clone pattern avoids in-place submodule conversion risks
+  (.git corruption) and handles Windows locks, gitignore force-add, and bash path pitfalls.
+  Always use when asked to "extract project to separate repo", "register as submodule",
+  "convert existing directory to repo", or "apply/migrate harness".
+argument-hint: "[target-path] [extract|harden]"
 ---
 
 # project-migration
 
-## 목적
+## Purpose
 
-이미 존재하는 프로젝트/디렉토리를 표준 구조로 옮긴다. 두 모드:
+Migrate an existing project or directory into the standard structure. Two modes:
 
-- **Mode A — extract**: 워크스페이스 하위 디렉토리를 **자체 정본 GitHub 레포**로 떼어내고,
-  원래 자리에 **submodule**로 다시 mount.
-- **Mode B — harden**: 기존 프로젝트에 [[project-create]]가 쓰는 self-trust 하네스
-  (F12/F13 구조 강제 hooks, SDLC 게이트, CI, 멀티툴 mirror)를 **점진 도입**.
+- **Mode A — extract**: Extract a workspace subdirectory into its **own canonical GitHub repository** and remount it as a **submodule** in its original location.
+- **Mode B — harden**: Incrementally introduce the self-trust harness used by [[project-create]] (F12/F13 structural enforcement hooks, SDLC gates, CI, multi-tool mirrors) into an existing project.
 
-두 모드는 함께 쓸 수 있다 (먼저 harden → 그다음 extract).
+Both modes can be combined (harden first → then extract).
 
-**핵심 원칙 (이 세션 실전 교훈 — 위반 금지)**
-1. **push-first**: 정본을 GitHub에 먼저 올린 뒤 로컬을 만진다. 원격이 SoT면 로컬 사고가 나도 무손실 복구된다.
-2. **in-place 변환 금지**: 기존 디렉토리를 그대로 submodule로 바꾸지 않는다. push 후 **로컬 삭제 → `git submodule add` 재clone**. (in-place 시도 중 rename/lock으로 `.git`이 비는 손상이 실측됨.)
-3. **force-add 컨벤션**: `projects/`가 `.gitignore`로 무시되면 `git submodule add --force` + `!path` 표식(문서용). 부모 디렉토리가 제외되면 `!`는 실제 재포함이 안 됨 — 표식일 뿐, 추적은 force-add가 담당.
-4. **AI는 외부 신규 레포 push를 우회하지 않는다**: mass-export guard가 막으면 사용자에게 명령을 제시하고 직접 실행 요청.
+**Core Principles (Lessons from production — never violate)**
+1. **push-first**: Push the canonical repository to GitHub before touching local files. Once the remote is the SoT, any local mishap can be recovered without data loss.
+2. **No in-place conversion**: Never convert an existing directory into a submodule in place. Push first, then **delete locally → re-clone via `git submodule add`**. (In-place attempts caused empty/corrupted `.git` directories due to rename/lock failures.)
+3. **force-add convention**: If `projects/` is ignored by `.gitignore`, use `git submodule add --force` + a `!path` marker (for documentation). When a parent directory is ignored, `!` does not actually re-include it — it is a documentation marker only; tracking is handled by `--force`.
+4. **AI never bypasses external new-repo push guards**: If the mass-export guard blocks a push, present the command to the user and ask them to run it directly.
 
-## Mode A — extract (정본 레포 + submodule)
+## Mode A — extract (Canonical Repo + Submodule)
 
-### A0 — 사전 점검 (read-only, GATE)
-- 대상 디렉토리 경로, 새 레포명(`<owner>/<name>`), visibility 확인.
-- 대상이 부모 레포에 **추적 중인지** 확인: `git ls-files <path> | head`.
-  - 추적 중이면: 먼저 부모에서 `git rm -r --cached <path>` 후 commit (gitlink 전환 준비).
-  - 무시 중(예: `projects/`)이면: 그대로 진행, 나중에 `--force`.
-- **[GATE]** 계획 보고 후 승인 대기.
+### A0 — Pre-flight Check (read-only, GATE)
+- Confirm target directory path, new repo name (`<owner>/<name>`), and visibility.
+- Check whether the target is **tracked** by the parent repo: `git ls-files <path> | head`.
+  - If tracked: first run `git rm -r --cached <path>` in the parent and commit (prepares gitlink transition).
+  - If ignored (e.g., `projects/`): proceed as-is, and use `--force` later.
+- **[GATE]** Report the plan and wait for approval.
 
-### A1 — 대상에 독립 이력 부여 + push (정본 확보)
+### A1 — Give Target Independent History + Push (Secure Canonical Copy)
 ```bash
 cd <path>
-git init -b main            # 이미 repo면 생략
-git add -A && git commit -m "feat: <name> 초기 분리"
+git init -b main            # skip if already a repo
+git add -A && git commit -m "feat: initial extraction of <name>"
 ```
-원격 생성 + push는 **사용자 직접** (mass-export guard):
+Remote creation + push must be run **directly by the user** (mass-export guard):
 ```
 !cd /d/<...>/<path> && gh repo create <owner>/<name> --<visibility> --source=. --remote=origin --push
 ```
-> Windows `!`는 bash → 백슬래시 경로(`D:\...`)가 escape로 깨진다. **forward-slash**(`/d/...`) 사용.
-> PowerShell이면 `&&` 대신 `;`.
+> On Windows, `!` invokes bash → backslash paths (`D:\...`) break due to escaping. Use **forward slashes** (`/d/...`).
+> In PowerShell, use `;` instead of `&&`.
 
-push 성공(`main -> main`) 확인. **이 시점부터 정본은 원격에 안전.**
+Confirm push succeeded (`main -> main`). **From this point on, the canonical copy is safe on the remote.**
 
-### A2 — 로컬 삭제 → submodule 재clone (in-place 변환 금지)
-부모 워크스페이스 루트에서:
+### A2 — Delete Locally → Re-clone as Submodule (No In-Place Conversion)
+From the parent workspace root:
 ```bash
-rm -rf <path>     # 또는 PowerShell: Remove-Item -LiteralPath <path> -Recurse -Force
+rm -rf <path>     # or in PowerShell: Remove-Item -LiteralPath <path> -Recurse -Force
 ```
-> **lock 대응**: `Permission denied`/`access rights`가 나면 그 디렉토리를 cwd로 잡은
-> 셸(`!`로 `cd` 했던 세션)이나 IDE가 lock 중이다. 셸을 다른 경로로 옮기거나(`!cd /d/<repo-root>`)
-> IDE 폴더를 닫은 뒤 재시도. 정본은 원격에 있으므로 삭제는 안전.
+> **Handling locks**: If `Permission denied`/`access rights` occurs, a shell whose cwd is inside that directory (e.g., a session that ran `!cd` into it) or an IDE is holding a lock. Move the shell elsewhere (`!cd /d/<repo-root>`) or close the IDE folder, then retry. Deleting locally is safe because the canonical copy is on the remote.
 
 ```bash
-git submodule add --force <repo-url> <path>     # 무시 경로면 --force
+git submodule add --force <repo-url> <path>     # --force if under an ignored path
 ```
-재clone된 `<path>`의 HEAD가 push한 커밋과 일치하는지 확인:
+Verify that the re-cloned `<path>` HEAD matches the pushed commit:
 ```bash
-git -C <path> rev-parse HEAD     # push한 해시와 동일해야 함
+git -C <path> rev-parse HEAD     # must match the pushed commit hash
 ```
 
-### A3 — gitignore 표식 + 부모 commit
-부모 `.gitignore`가 상위 디렉토리(예: `projects/`)를 무시하면, 의도를 명시하는 표식 추가:
+### A3 — gitignore Marker + Parent Commit
+If the parent `.gitignore` ignores the parent directory (e.g., `projects/`), add a marker documenting the intent:
 ```
 projects/
-!projects/<name>        # 문서용 표식 (실제 추적은 submodule gitlink가 담당)
+!projects/<name>        # documentation marker (actual tracking is handled by the submodule gitlink)
 ```
-부모 레포 commit (관련 파일만 — 무관한 WIP 제외):
+Commit in the parent repo (related files only — exclude unrelated WIP):
 ```bash
-git add .gitignore .gitmodules <path>      # <path> add가 ignore로 막히면 이미 staged됐는지 확인 후 제외
+git add .gitignore .gitmodules <path>      # if adding <path> fails due to ignore rules, verify it is already staged and omit it
 git commit -m "chore(projects): register <name> as submodule"
 ```
-> `git add <path>`가 `paths are ignored` 에러로 **명령 전체를 중단**시키면,
-> gitlink는 `submodule add --force`로 이미 staged된 상태다. `<path>`를 빼고 나머지만 add.
+> If `git add <path>` aborts the **entire command** with a `paths are ignored` error,
+> the gitlink is already staged from `submodule add --force`. Omit `<path>` and stage only the other files.
 
-### A4 — 검증·보고
+### A4 — Verify & Report
 ```bash
 git diff --cached --stat              # .gitmodules + gitlink(mode 160000) + .gitignore
-git submodule status <path>           # 등록 확인
+git submodule status <path>           # verify registration
 ```
-보고: 레포 URL, gitlink 해시, 부모 commit 해시.
+Report: repo URL, gitlink hash, and parent commit hash.
 
-## Mode B — harden (self-trust 하네스 점진 도입)
+## Mode B — harden (Incremental Self-Trust Harness Adoption)
 
-### B0 — 현황 스캔 (GATE)
-- 기존 루트 디렉토리/파일 목록 수집 + **표준(F12/F13)과 양방향 대조**:
-  - (a) 프로젝트에 **있는데 표준에 없는** 항목 → B1 처분 분류
-  - (b) 표준에 **있는데 프로젝트에 없는** 항목 → **채움** 대상
-- **보안 스캔 선행**: 키·토큰·시크릿·개인정보가 추적 경로에 있는지 먼저 검사 (B1 보안 격리). 유출 위험이 최우선.
-- **[GATE]** 처분표(항목 × 처분) + 채움 목록 + 보안 발견 + 도입할 hook/CI 를 보고하고 **승인 대기**. 승인 전 enforcement 금지.
+### B0 — Current-State Scan (GATE)
+- Collect the existing root directory/file list and run a **two-way diff against the standard (F12/F13)**:
+  - (a) Present in the project **but not in the standard** → classify disposition in B1
+  - (b) Present in the standard **but missing in the project** → **backfill** targets
+- **Security scan first**: Check whether keys, tokens, secrets, or personal data exist in tracked paths (B1 security quarantine). Preventing leaks is top priority.
+- **[GATE]** Report the disposition table (item × disposition) + backfill list + security findings + hooks/CI to be introduced, and **wait for approval**. No enforcement before approval.
 
-### B1 — ⚠️ 루트 항목 처분 (삭제·유출 방지)
-> `structure-guard` / `enforce-root-structure.sh --fix`는 **미등록 루트 파일/디렉토리를 삭제**한다.
-> 하네스를 켜기 **전에** 모든 비표준 항목을 처분하고 누락 표준 항목을 채운다.
-> 처분 누락 = 삭제 사고 / 보안 항목 방치 = 유출 사고.
-> ⚠️ 단, enforce 는 **gitignore 된 루트 항목은 스킵**한다(구조 표준은 *추적되는* 트리만 관할 — 로컬
->   캐시·`*.db`·격리 실물 오삭제 방지). 즉 위험 대상 = **추적 중이거나 gitignore 안 된** 미등록 루트 항목.
->   이미 gitignore 된 로컬 산출물은 처분 안 해도 enforce 가 안 건드린다(추적 제외만 확인).
+### B1 — ⚠️ Root Item Disposition (Prevent Deletion & Leaks)
+> `structure-guard` / `enforce-root-structure.sh --fix` **deletes unregistered root files/directories**.
+> Before turning on the harness, dispose of all non-standard items and backfill missing standard items.
+> Missed disposition = accidental deletion / unhandled security item = data leak.
+> ⚠️ Note: `enforce` **skips gitignored root items** (the structural standard governs only the *tracked* tree — preventing accidental deletion of local caches, `*.db`, or quarantined files on disk). Thus at-risk targets are **tracked or non-gitignored** unregistered root items. Already-gitignored local artifacts will not be touched by `enforce` (just confirm they are untracked).
 
-**B1.0 — 누락 자산 동적 산출 + 시드 (고정 목록 쓰지 말 것 — 프로젝트마다 다름)**
-> harden 의 본질 = **"표준에 있는데 대상에 없는 것을 채운다"**. 채울 대상은 F12/F13 뿐 아니라
-> 하네스 자산 전체(hooks·scripts·CI·테스트·docs·rules 키 등)이며 **프로젝트마다 다르다.**
-> 따라서 **무엇을 채울지 목록을 스킬에 박지 않는다. 템플릿과 대상을 대조해 매번 산출한다.**
+**B1.0 — Dynamically Compute & Seed Missing Assets (Do Not Hardcode a Fixed List — Varies by Project)**
+> The essence of harden is **"fill in what exists in the standard but is missing from the target"**. Targets include not just F12/F13, but the entire harness asset set (hooks, scripts, CI, tests, docs, rules keys, etc.), which **varies by project**.
+> Therefore, **do not hardcode a backfill list in this skill. Always compute it by diffing the template against the target.**
 
-**누락 = (템플릿 표준 자산) − (대상에 이미 있는 것).** 파일 트리 차집합으로 동적 산출:
+**Missing = (Template standard assets) − (What the target already has).** Compute dynamically via git tree set difference:
 ```bash
-# 임시 clone 한 template($TPL) 와 대상($TGT) 을 git 트리로 대조
+# Compare a temp-cloned template ($TPL) and target ($TGT) by git file tree
 comm -23 <(cd "$TPL" && git ls-files | sort) <(cd "$TGT" && git ls-files | sort)
-#   → 템플릿에만 있는 항목 = 누락(채움) 후보. 프로젝트별로 결과가 다르다.
+#   -> items only in template = missing (backfill) candidates. Results vary per project.
 ```
-이 차집합을 **처분 5가지로 분류** (대부분 "채움"; 대상 성격상 불요한 것만 제외/문의).
-파일은 복사하되, **대상에도 이미 있는 설정 파일(`agents-rules.json` 등)은 key 단위 union merge**
-(덮어쓰기 금지 — 고정 key 목록 없이 차집합으로):
+Classify this diff into the **5 dispositions** (mostly "backfill"; exclude/ask only when clearly unnecessary for the target's nature).
+Copy missing files, but for **config files that already exist in the target (`agents-rules.json`, etc.), perform a key-level union merge** (never overwrite — compute via key diff rather than a fixed key list):
 ```python
 tgt = json.load(open(target_rules)); tpl = json.load(open(tpl_rules))
-for k in tpl:                        # 템플릿의 모든 표준 key 순회 (하드코딩 X)
-    if k not in tgt: tgt[k] = tpl[k]    # 대상에 없는 key 만 시드. 있으면 대상 값 보존
+for k in tpl:                        # iterate all standard template keys (no hardcoding)
+    if k not in tgt: tgt[k] = tpl[k]    # seed only keys missing from target; preserve existing target values
 ```
-> 결과: 대상 고유 내용 100% 보존 + 표준 골격(F12/F13/forbidden_actions/self_trust_config 등) 채워짐.
-> F12/F13 은 템플릿 표준값으로 시드됨 → B1 처분표의 "고유 등록"·"정렬" 항목을 그 위에 반영.
-> **검증**: 시드 전 대상 key 전부가 시드 후에도 존재(보존)하는지 diff.
+> Result: 100% of target-specific content is preserved + standard skeleton (F12/F13/`forbidden_actions`/`self_trust_config`, etc.) is seeded.
+> F12/F13 are seeded with template defaults → then apply the "unique registration" and "align" items from the B1 disposition table on top.
+> **Verification**: Diff before and after seeding to confirm every pre-existing target key is preserved.
 
-**처분 6가지** — 모든 항목을 빠짐없이(상호배타·전수) 아래 중 하나로:
+**6 Dispositions** — classify every item exhaustively and mutually exclusively into one of the following:
 
-| 처분 | 언제 | 처리 | 자동 / 문의 |
-|------|------|------|------------|
-| **채움** | 표준엔 있는데 프로젝트에 **없는** 필수 요소 (`src/`, `LICENSE`, 멀티툴 mirror 등) | 표준 자산 생성/복사 | **자동** (표준이 정한 것) |
-| **정렬** | 표준과 의미 같고 이름/위치만 다름 (`benchmarks`→`benchmark`, `tests`→`src/test`) | `git mv` + 코드 경로 참조 갱신 | **제안 후 사용자 승인** (자동 mv 금지 — 빌드/히스토리 위험, 의도된 비표준일 수 있음) |
-| **고유 등록** | 표준엔 없지만 프로젝트 고유·필수 자산 (`data/`, `_imports/`, 연구 산출물) | `agents-rules.json` F12/F13 에 추가 + note 이유 기록 | 명백하면 **자동**, 애매하면 **문의** |
-| **추적 제외** | 추적 불필요 산출물·캐시 (`ckpts/`, `*.npy`, `node_modules`) | `.gitignore` (+ 필요시 고유 등록 병행) | **자동** |
-| **보안 격리** ★ | 키·토큰·시크릿·개인정보(음성/얼굴 등) | **반드시 gitignore 된 위치에만 존재**. 추적 중이면 즉시 `git rm --cached` + `.gitignore` 등록 후 표준 시크릿 위치(`data-private/`, 그 자체가 gitignore)로 이동. **이미 push 됐으면 history purge(filter-repo)+force push** | **항상 사용자 보고** (유출은 사용자 결정·게이트) |
-| **보류 격리** ★ | **방치 의심** 회색 자산 — 빌드 미연결(workspaces·참조 0) + 커밋 정체(한두 커밋 뒤 방치)인 과거 AI 스캐폴드/잔재인데 **지금 지우기도 유지하기도 애매**한 것 | `node scripts/quarantine.mjs add <경로> --reason "…" [--retention <개월>]` → `quarantine/<name>/` 이동(`git rm --cached`=이력·디스크 보존) + `MANIFEST.json`(추적) 정책 기록. 만료 시 cron 자동 압축, 삭제는 사용자 처분 | **사용자 처분** (보관기간·압축은 격리 시 선택. 5분류 강제 양자택일이 오판 부르는 경우의 도피처) |
+| Disposition | When | Action | Auto / Ask |
+|-------------|------|--------|------------|
+| **Backfill** | Required standard element **missing** from the project (`src/`, `LICENSE`, multi-tool mirrors, etc.) | Create/copy standard asset | **Auto** (mandated by standard) |
+| **Align** | Same meaning as standard, only name/location differs (`benchmarks`→`benchmark`, `tests`→`src/test`) | `git mv` + update code path references | **Propose & get user approval** (no auto `mv` — build/history risk; non-standard naming may be intentional) |
+| **Register Unique** | Not in standard, but essential project-specific asset (`data/`, `_imports/`, research outputs) | Add to `agents-rules.json` F12/F13 + document rationale in `note` | **Auto** if obvious, **Ask** if ambiguous |
+| **Untrack** | Artifacts/caches that should not be tracked (`ckpts/`, `*.npy`, `node_modules`) | Add to `.gitignore` (+ register unique if needed) | **Auto** |
+| **Security Quarantine** ★ | Keys, tokens, secrets, personal data (voice/face, etc.) | **Must exist only in a gitignored location**. If tracked, immediately `git rm --cached` + add to `.gitignore` and move to standard secrets location (`data-private/`, itself gitignored). **If already pushed, purge history (`filter-repo`) + force push** | **Always report to user** (leaks require user decision & gate) |
+| **Hold Quarantine** ★ | **Suspected abandoned** gray-area assets — unlinked from build (0 workspace/root references) + stalled commits (abandoned after 1–2 commits), e.g., old AI scaffolds/remnants that are **awkward to either delete or keep right now** | `node scripts/quarantine.mjs add <path> --reason "…" [--retention <months>]` → move to `quarantine/<name>/` (`git rm --cached` = preserves history & disk) + record policy in `MANIFEST.json` (tracked). Cron auto-compresses on expiry; deletion is user-gated | **User disposition** (retention & compression chosen at quarantine time; escape hatch when forcing a binary keep/delete risks misjudgment) |
 
-**처분 원칙**:
-- **누락은 채운다** — 표준이 정한 것이므로 임의 판단 아님, 자동 채움.
-- **임의 결정이 진짜 어려운 항목만 사용자에게 문의** — 명백한 건(채움·추적제외·명백한 고유등록) AI 가 진행, 애매한 것(정렬 전부·의도 불명 고유등록)만 게이트. *매 항목 다 묻지 않는다.*
-- **정렬은 제안만, 실행은 승인** — 기존 프로젝트를 AI 가 함부로 `git mv` 하면 소실/빌드붕괴. "정렬 권장하되 프로젝트 의도 우선". (정렬 vs 고유등록 갈리면 정렬 우선 — 표준 명칭으로 맞춰야 템플릿 테스트와 정합.)
-- **보안 격리는 무조건 우선·보고** — 보안 데이터 위치 표준 = `data-private/`(추적 제외) 또는 외부 시크릿 매니저. 추적 경로에 키/개인정보 발견 시 다른 모든 처분보다 먼저 격리.
-- **보류 격리는 "방치 의심"에만** — 객관 신호로 확인하라(빌드 미연결 = workspaces/루트참조 0, 커밋 정체 = `git log --oneline -- <path>` 한두 건 후 멈춤, placeholder 마커). **AI 가 "죽었다" 단정해 지우지 않는다**(안 만든 걸 못 지움). 격리는 비파괴(이력·디스크 보존)라 안전한 default — 정렬/고유등록/제거 사이에서 결정이 갈리면 격리해두고 사용자 처분으로 넘긴다. cf [[feedback_training_stop_is_user_gated]](정지/제거 = 사용자 게이트).
-- **단위(granularity)**: 디렉터리 전체로 처분할지 내부 파일별로 쪼갤지 모호하면 — 디렉터리에 혼재(고유자산 + 시크릿 등)면 **파일 단위로 분리 처분**.
+**Disposition Principles**:
+- **Always backfill what is missing** — defined by the standard, not arbitrary judgment; backfill automatically.
+- **Ask the user only when a decision is genuinely ambiguous** — AI handles obvious cases (backfill, untrack, clear unique registrations) and gates only ambiguous ones (all alignments, unclear unique registrations). *Do not ask about every single item.*
+- **Propose alignments, execute only after approval** — unilateral `git mv` on an existing project risks data loss or broken builds. "Recommend alignment, but respect project intent." (When torn between align vs. register unique, prefer align — matching standard names keeps template tests consistent.)
+- **Security quarantine always takes top priority and must be reported** — standard location for sensitive data = `data-private/` (gitignored) or an external secret manager. If keys/PII are found in tracked paths, quarantine them before any other disposition.
+- **Use hold quarantine only for "suspected abandoned" assets** — verify with objective signals (unlinked from build = 0 workspace/root refs, stalled commits = `git log --oneline -- <path>` stops after 1–2 commits, placeholder markers). **AI must never declare code "dead" and delete it** (cannot delete what it didn't create). Quarantine is non-destructive (preserves history and disk), making it a safe default — when uncertain between align, register unique, and remove, quarantine it and hand disposition to the user. cf. [[feedback_training_stop_is_user_gated]] (stop/removal = user-gated).
+- **Granularity**: If unsure whether to dispose of a directory as a whole or split by file — when a directory mixes categories (e.g., unique assets + secrets), **dispose at the file level**.
 
-**특정 항목 결정 규칙** (매번 묻지 말 것 — 아래는 결정됨):
+**Fixed Rules for Specific Items** (do not ask every time — already decided):
 
-| 항목 | 규칙 |
+| Item | Rule |
 |------|------|
-| `LICENSE` | **무조건 채움** (visibility 무관 필수 — 없으면 법적 모호). 내용: 공개=Apache-2.0 / **비공개=proprietary(All Rights Reserved, Nextain Inc.)** / 특허 출원 전이면 비공개라도 proprietary (오픈은 PoC·특허 후 결정). |
-| `package.json` | **하네스 도입 시 채움** — 대상이 python 등 non-node 라도, **self-trust 하네스(`src/test/*.test.mjs`, `scripts/ci-verify-*.mjs`) 가 node 라서** 실행·CI 에 필요. "node 코드 없으니 불요"는 틀림. |
-| 멀티툴 mirror (`OPENCODE.md`, `CODEX.md` 등) | **채움** — `AGENTS.md` SoT 에서 `sync-harness-mirrors.sh` 로 생성 (B3). |
-| `benchmarks`→`benchmark`, `tests`→`src/test` | **정렬** (표준 명칭). 코드 경로 참조 갱신 동반. |
-| `data/`, `_imports/`, 연구 산출물 | **고유 등록** (F12). 표준에 없는 게 정상인 프로젝트 자산. |
-| `ckpts/`, 대용량 `*.npy`/모델 | **추적 제외** (+ 필요시 F12 등록 — 삭제 방지). |
-| 방치 의심 스캐폴드 (빌드 미연결 + 커밋 정체 + placeholder) | **보류 격리** (`quarantine.mjs add`). 지우지도 표준에 편입하지도 말고 정책 기록 후 사용자 처분. |
+| `LICENSE` | **Always backfill** (required regardless of visibility — absence creates legal ambiguity). Content: public = Apache-2.0 / **private = proprietary (All Rights Reserved, `<Organization>`)** / before patent filing, use proprietary even if private (open-sourcing decided after PoC/patent). |
+| `package.json` | **Backfill when adopting harness** — even if the target is Python or another non-Node language, **the self-trust harness (`src/test/*.test.mjs`, `scripts/ci-verify-*.mjs`) runs on Node**, so `package.json` is required for execution and CI. Saying "no Node code so unnecessary" is wrong. |
+| Multi-tool mirrors (`OPENCODE.md`, `CODEX.md`, etc.) | **Backfill** — generated from `AGENTS.md` SoT via `sync-harness-mirrors.sh` (B3). |
+| `benchmarks`→`benchmark`, `tests`→`src/test` | **Align** (standard names). Accompany with code path reference updates. |
+| `data/`, `_imports/`, research outputs | **Register Unique** (F12). Project assets legitimately outside the standard. |
+| `ckpts/`, large `*.npy`/models | **Untrack** (+ register in F12 if needed to prevent deletion). |
+| Suspected abandoned scaffolds (unlinked from build + stalled commits + placeholders) | **Hold Quarantine** (`quarantine.mjs add`). Neither delete nor absorb into the standard; record policy and defer to user disposition. |
 
-> ⚠️ 모든 처분(채움·보안격리 포함)을 **enforcement(--fix) 이전에** 끝낸다.
-> 순서: 보안격리 → 채움 → 정렬(승인 후) → 고유등록 → 추적제외 권장 (보안 먼저).
+> ⚠️ Complete all dispositions (including backfill and security quarantine) **before running enforcement (`--fix`)**.
+> Recommended order: Security Quarantine → Backfill → Align (after approval) → Register Unique → Untrack (security first).
 
-### B2 — 하네스 자산 복사 (advisory 모드)
-> ⚠️ **정본 신선도 (stale-clone 방지, 실전 finding)**: harden 은 template 의 **최신 정본**을 받아야 한다.
-> template 에 **아직 push 안 된 로컬 개선**(새 테스트·F12 항목·규칙 등)이 있으면, origin clone 은
-> 구버전이라 harden 이 그 개선을 **누락**한다 (검증 단계서 "왜 이 테스트가 없지" 로 드러남).
-> 따라서 **둘 중 하나**:
-> 1. template 로컬 개선을 **먼저 origin 에 push** 한 뒤 clone, 또는
-> 2. clone 대신 **로컬 authoritative copy**(예: alpha-adk submodule `projects/naia-template-project`,
->    개선이 반영된 working tree)를 `$TPL` 로 사용.
-> 시작 전 `git -C <template-local> status` 로 unpushed/uncommitted 개선 유무를 확인하라.
+### B2 — Copy Harness Assets (Advisory Mode)
+> ⚠️ **Canonical freshness (prevent stale clones — production finding)**: `harden` must pull the **latest canonical** template.
+> If the template has **unpushed local improvements** (new tests, F12 entries, rules, etc.), cloning from `origin` fetches an older version and `harden` **misses those improvements** (surfacing during verification as "why is this test missing?").
+> Therefore, do **one of two things**:
+> 1. **Push local template improvements to `origin` first**, then clone; or
+> 2. Instead of cloning, use the **local authoritative copy** (e.g., `alpha-adk` submodule `projects/naia-template-project` with the working-tree improvements) as `$TPL`.
+> Before starting, run `git -C <template-local> status` to check for unpushed/uncommitted improvements.
 
-정본 template 을 가져온다 (절대경로 박지 말 것 — `mktemp` 변수). **신선도 확인 후**:
+Fetch the canonical template (do not hardcode absolute paths — use a `mktemp` variable). **After verifying freshness**:
 ```bash
-# (A) origin 이 최신이면: clone
+# (A) If origin is up to date: clone
 TPL="$(mktemp -d)"; git clone --depth 1 https://github.com/nextain/naia-template-project.git "$TPL"
-# (B) 로컬에 unpushed 개선이 있으면: 그 로컬 정본을 $TPL 로 (clone 대신)
-#     TPL=<template 로컬 authoritative copy 경로>
-TGT=<대상 프로젝트 루트>
+# (B) If local has unpushed improvements: use that local canonical copy as $TPL (instead of clone)
+#     TPL=<path to local authoritative template copy>
+TGT=<target project root>
 ```
-**복사 대상 = B1.0 차집합(누락 자산)** — 고정 목록이 아니라 `comm -23` 결과를 복사한다:
+**Copy targets = B1.0 diff (missing assets)** — copy the `comm -23` output rather than a fixed list:
 ```bash
 comm -23 <(cd "$TPL" && git ls-files|sort) <(cd "$TGT" && git ls-files|sort) \
   | while read f; do mkdir -p "$TGT/$(dirname "$f")"; cp "$TPL/$f" "$TGT/$f"; done
 ```
-> 전형적 누락 자산(참고용 예시 — 실제는 차집합이 결정): self-trust hooks(`charter/structure/sdlc-gate/completion-evidence-guard`/`quarantine-notice` + `lib/self-trust-core`),
-> `scripts/ci-verify-*`·`enforce-root-structure.sh`·`sync-harness-mirrors.sh`·`check-doc-graph.mjs`·`mirror-translate.mjs`·`gen-lists.mjs`·`verify-watch.sh`(주기 검증 러너)·`quarantine.mjs`(보류 격리),
-> `quarantine/{MANIFEST.json,README.md}`(격리 정책 seed), `.github/workflows/`, `src/test/*.test.mjs`, `docs/{README,project-structure,threat-model,llm-roles}`.
-> ⚠️ **복제 제외(base 전용, payload 아님)**: `README.md`(base 소개), `about-docs/`(표준 자체 메타), `README.template.md`.
->   대상에 README 가 없으면 base 의 `README.template.md` 를 치환해 README.md 로. 있으면 **기존 README 보존**(덮어쓰기 금지).
-> 대상에 **이미 있는 설정 파일(`agents-rules.json` 등)은 덮어쓰지 말고 B1.0 union merge** 적용.
+> Typical missing assets (illustrative examples — actual list is determined by the diff): self-trust hooks (`charter`/`structure`/`sdlc-gate`/`completion-evidence-guard`/`quarantine-notice` + `lib/self-trust-core`),
+> `scripts/ci-verify-*`, `enforce-root-structure.sh`, `sync-harness-mirrors.sh`, `check-doc-graph.mjs`, `mirror-translate.mjs`, `gen-lists.mjs`, `verify-watch.sh` (periodic verification runner), `quarantine.mjs` (hold quarantine),
+> `quarantine/{MANIFEST.json,README.md}` (quarantine policy seed), `.github/workflows/`, `src/test/*.test.mjs`, `docs/{README,project-structure,threat-model,llm-roles}`.
+> ⚠️ **Exclude from copy (base-only, not payload)**: `README.md` (base intro), `about-docs/` (meta docs for the standard itself), `README.template.md`.
+>   If the target has no `README.md`, substitute the base `README.template.md` as `README.md`. If it already has one, **preserve the existing `README.md`** (do not overwrite).
+> For **config files that already exist in the target (`agents-rules.json`, etc.), do not overwrite — apply B1.0 union merge**.
 
-처음엔 **advisory**(검사만, `--fix` 없이)로 돌려 위반을 보고. 통과·사용자 승인 후 enforcement 전환.
+Run in **advisory** mode first (check only, without `--fix`) and report violations. Switch to enforcement only after checks pass and the user approves.
 
-### B3 — 문서·컨텍스트 갱신 + mirror 표준화
-> **구조를 바꿨으면 문서도 바꿔야 마이그레이션이다.** 정렬(rename)·채움·등록·제외로 바뀐 구조가
-> 기존 README·entry(AGENTS.md)·컨텍스트와 **불일치**하면 마이그레이션 미완. (예: 문서가 옛 `benchmarks/`·
-> `tests/`·"License 미정"을 그대로 말하면 실제와 어긋남.)
+### B3 — Update Docs & Context + Standardize Mirrors
+> **If you changed the structure, you must also update the docs for the migration to be complete.** If the updated structure (renames, backfills, unique registrations, untracking) disagrees with the existing `README`, entry (`AGENTS.md`), or context files, the migration is incomplete. (E.g., docs still mentioning old `benchmarks/`, `tests/`, or "License TBD" contradict reality.)
 
-**B3.1 — 기존 문서/컨텍스트를 새 구조로 갱신** (mirror 생성 *전에*, SoT 부터):
-- entry SoT(`AGENTS.md`)의 구조/디렉터리 트리·License·하네스 항목을 **harden 결과와 일치**시킴
-  (정렬된 이름, 채워진 자산, 등록된 고유 dir, 실제 LICENSE).
-- `README*`·`.agents/context/project-index.yaml`·기타 구조 언급 문서를 동일 갱신.
-- **보류 격리한 게 있으면 컨텍스트가 알게** — `project-index.yaml` 에 `quarantine/MANIFEST.json` 포인터를
-  둬서 세션이 "백업 자산이 있었다"를 인지하게 한다(template 표준엔 이미 포함). 격리 자산은 `git rm --cached`
-  라 추적에선 사라지지만 manifest(추적)가 존재 사실을 보존.
-- 점검: 정렬 전 이름(`benchmarks`/`tests` 등)·"미정"류 잔존 문구를 grep 으로 0 확인.
+**B3.1 — Update existing docs/context to match the new structure** (*before* generating mirrors, starting from the SoT):
+- Align the structure/directory tree, License, and harness entries in the entry SoT (`AGENTS.md`) with the **harden result** (aligned names, backfilled assets, registered unique dirs, actual `LICENSE`).
+- Apply the same updates to `README*`, `.agents/context/project-index.yaml`, and any other docs referencing structure.
+- **Make hold-quarantined items visible to context** — include a `quarantine/MANIFEST.json` pointer in `project-index.yaml` so future sessions know backup assets exist (already included in the template standard). Quarantined assets disappear from git tracking via `git rm --cached`, while the tracked manifest preserves the record of their existence.
+- Verify: `grep` for pre-alignment names (`benchmarks`/`tests`, etc.) and stale "TBD" phrases returns 0 matches.
 
-**B3.1b — `docs/README.md` 허브 (문서 고립 방지)**: `docs/` 의 **큐레이트 문서(날짜 없는 참조 문서)는
-전부 `docs/README.md` 에서 도달 가능**해야 한다 (`check-doc-graph` 가 강제). 허브가 없으면 만든다.
-- 날짜형 작업 기록(`*-YYYY-MM-DD.md`, 검토·진행 메모)은 `docs/progress/` 로 모아 **디렉터리 면제**
-  (`--exempt progress`) 대상으로 둔다. ⚠️ 파일명 날짜로 면제하지 않는다 — 큐레이트 문서가 파일명에
-  날짜를 넣어도 면제되면 안 되므로 **디렉터리** 기준.
-- 점검: `node scripts/check-doc-graph.mjs docs README.md --exempt progress` → 고립 0.
+**B3.1b — `docs/README.md` Hub (Prevent Orphaned Docs)**: Every **curated document (undated reference doc) under `docs/` must be reachable from `docs/README.md`** (enforced by `check-doc-graph`). Create the hub if missing.
+- Place dated work logs (`*-YYYY-MM-DD.md`, review/progress notes) in `docs/progress/` so they fall under the **directory exemption** (`--exempt progress`). ⚠️ Do not exempt by filename date — curated docs that happen to contain a date in their filename must not be exempted, so exemption is strictly **directory-based**.
+- Verify: `node scripts/check-doc-graph.mjs docs README.md --exempt progress` → 0 orphans.
 
-**B3.2 — mirror 생성 + scope**: `AGENTS.md`를 SoT로 `bash scripts/sync-harness-mirrors.sh`로
-CLAUDE/GEMINI/OPENCODE/CODEX 생성 (멀티툴 mirror — 표준 F13 의 OPENCODE.md/CODEX.md 채움 포함).
-- `.agents → .users` 컨텍스트 미러 scope = **`.agents/context/**` 의 `yaml/yml/md` 만**.
-  `.json` 정책/상태 파일(`agents-rules.json`·`process-status.json` = charter)은 **미러 제외** —
-  작은 모델이 charter JSON 을 번역하면 제어 구조(BLOCK/ACTIVE)·의미가 왜곡(silent pollution).
-  charter 의 사람용 얼굴 = 진입점 MD(`AGENTS.md` 등, 그 자체로 사람 가독).
-- `.agents/reviews/**`·`.agents/progress/**`(휘발성 AI 작업물)도 미러 제외.
-repo_type에 맞는 mirror pattern은 [[repo-structure-standard.yaml]] 참조.
-> mirror 일치는 B4 의 `m13-mirror.test.mjs` 가 검증. 문서 갱신 누락은 B4 ③(구조·doc-graph)·수동 grep 으로 잡는다.
+**B3.2 — Mirror Generation + Scope**: Using `AGENTS.md` as SoT, run `bash scripts/sync-harness-mirrors.sh` to generate CLAUDE/GEMINI/OPENCODE/CODEX (multi-tool mirrors — includes backfilling `OPENCODE.md`/`CODEX.md` per standard F13).
+- `.agents → .users` context mirror scope = **only `yaml/yml/md` under `.agents/context/**`**.
+  `.json` policy/state files (`agents-rules.json`, `process-status.json` = charter) are **excluded from mirroring** — having a small model translate charter JSON risks distorting control structures (`BLOCK`/`ACTIVE`) and semantics (silent pollution). The human-readable face of the charter is the entry Markdown (`AGENTS.md`, etc., already human-readable).
+- `.agents/reviews/**` and `.agents/progress/**` (ephemeral AI working outputs) are also excluded from mirroring.
+See [[repo-structure-standard.yaml]] for mirror patterns by `repo_type`.
+> Mirror consistency is verified by `m13-mirror.test.mjs` in B4. Missed doc updates are caught by B4 ③ (structure/doc-graph) and manual `grep`.
 
-### B4 — 최종 검증 = 단계1: 검출 스크립트 **수동** 실행 → drift 0 (전부 통과해야 harden 완료)
-harden 은 아래 **4축 전부 green** 이어야 "완료". 일부만 돌리고 "됐다" 금지.
-> 마이그레이션 = **2단계**. **단계1(여기, 수동)**: 검출 스크립트를 손으로 돌려 drift 를 전부 surface →
-> 큰 모델이 cross-check 동반 수정 → 0 violation. **단계2(B5)**: 깨끗해지면 주기 검증을 백그라운드로 켠다.
+### B4 — Final Verification = Phase 1: Run Detection Scripts **Manually** → 0 Drift (All Must Pass)
+`harden` is only "done" when **all 4 axes below are green**. Never run only a subset and declare completion.
+> Migration has **2 phases**. **Phase 1 (here, manual)**: run detection scripts manually to surface all drift → a large model fixes issues with cross-checking → 0 violations. **Phase 2 (B5)**: once clean, enable periodic background verification.
 
-**① 하네스 단위 테스트** (`src/test/*.test.mjs` — 각 파일 직접 실행, `node --test` 아님):
+**① Harness unit tests** (`src/test/*.test.mjs` — run each file directly, NOT `node --test`):
 ```bash
-fail=0; for t in src/test/*.test.mjs; do node "$t" || fail=1; done; [ $fail -eq 0 ] && echo "✓ 테스트"
+fail=0; for t in src/test/*.test.mjs; do node "$t" || fail=1; done; [ $fail -eq 0 ] && echo "✓ tests"
 ```
-**② CI 게이트 전체** — CI(`self-trust-gates.yml`)가 실제 강제하는 검증기. 로컬서도 통과 확인:
+**② All CI gates** — the exact verifiers enforced by CI (`self-trust-gates.yml`); verify locally too:
 ```bash
-# 변경 파일 목록(FILES)으로 — CI 워크플로가 부르는 검증기 그대로
+# Against the list of changed files (FILES) — exact same verifiers called by the CI workflow
 node scripts/ci-verify-structure.mjs "${FILES[@]}"
 node scripts/ci-verify-sdlc.mjs "${FILES[@]}"
 node scripts/ci-verify-charter.mjs "${FILES[@]}"
 git log -1 --format=%B | node scripts/ci-verify-completion.mjs "${FILES[@]}"
 ```
-**③ 구조 + 문서그래프 + 미러 + 누락 재확인** (채움 완전성 + B3 문서/미러 갱신):
+**③ Structure + Doc Graph + Mirrors + Missing-Asset Recheck** (backfill completeness + B3 doc/mirror updates):
 ```bash
-bash scripts/enforce-root-structure.sh                 # 루트 구조 위반 0 (삭제 없이 검사만)
-node scripts/check-doc-graph.mjs docs README.md --exempt progress   # 문서 고립·깨진링크 0
-# 컨텍스트 미러 stale 0 (scope = context yaml/md, json=charter 제외):
+bash scripts/enforce-root-structure.sh                 # 0 root structure violations (check-only, no deletion)
+node scripts/check-doc-graph.mjs docs README.md --exempt progress   # 0 orphaned docs / broken links
+# 0 stale context mirrors (scope = context yaml/md; json = charter excluded):
 for f in $(find .agents/context -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.md' \)); do
-  node scripts/mirror-translate.mjs "$f" --check; done   # 전부 up-to-date 여야
-comm -23 <(cd "$TPL" && git ls-files|sort) <(git ls-files|sort)   # 채움 후 잔여 누락 = 0 (예외만 남아야)
-grep -rnE "<정렬전이름>|미정|TODO 구조" AGENTS.md README* .agents/context/ docs/ 2>/dev/null   # 옛 구조 문구 0
+  node scripts/mirror-translate.mjs "$f" --check; done   # all must be up-to-date
+comm -23 <(cd "$TPL" && git ls-files|sort) <(git ls-files|sort)   # remaining missing after backfill = 0 (only documented exceptions)
+grep -rnE "<pre-align-name>|TBD|TODO structure" AGENTS.md README* .agents/context/ docs/ 2>/dev/null   # 0 stale structure references
 ```
-> 위 검출 한 방에: `bash scripts/verify-watch.sh once` (단계2 러너를 단계1 검출에도 재사용 — exit 0 이어야).
-**④ 소실·유출 0 검증** (안전 — 가장 중요):
+> Run all of the above in one shot: `bash scripts/verify-watch.sh once` (reuses the Phase 2 runner for Phase 1 detection — must exit 0).
+**④ Zero Data Loss / Zero Leak Verification** (safety — highest priority):
 ```bash
-git ls-files | grep -icE '\.env$|secret|key|개인정보 패턴'   # 추적 시크릿 = 0
-# harden 전 자산 목록과 비교 — 코드/데이터 파일 수가 줄지 않았는지 (정렬 rename 제외)
+git ls-files | grep -icE '\.env$|secret|key|<pii-pattern>'   # tracked secrets = 0
+# Compare against pre-harden asset inventory — confirm code/data file count did not drop (excluding alignment renames)
 ```
-> 4축 중 하나라도 실패 = harden **미완**. 통과해야 enforcement(--fix)·push.
-> mirror(B3)는 `m13-mirror.test.mjs`가 ①에서 검증 (AGENTS=CLAUDE=GEMINI… 일치).
+> Failure on any of the 4 axes = `harden` **incomplete**. All 4 must pass before enforcement (`--fix`) and push.
+> Mirrors (B3) are verified by `m13-mirror.test.mjs` in ① (`AGENTS` = `CLAUDE` = `GEMINI`… match).
 
-### B5 — 마이그레이션 완료 후 = 단계2: 주기 검증 백그라운드 활성화
-단계1(B4)에서 drift 0 을 달성한 *뒤에만* 켠다. 도구가 있어도 wired 안 하면 다시 drift 가 쌓인다.
+### B5 — Post-Migration = Phase 2: Enable Periodic Background Verification
+Turn this on *only after* achieving 0 drift in Phase 1 (B4). Having tools without wiring them lets drift accumulate again.
 ```bash
-bash scripts/verify-watch.sh accept     # 현재(깨끗) 상태를 baseline 으로 승인 → 이후 신규(delta)만 보고
-bash scripts/verify-watch.sh start      # 백그라운드 sleep-loop (flock 중복방지·PID·로그 rotation)
-# 재부팅에도 지속하려면(권장 영속 옵션):
-bash scripts/verify-watch.sh cron       # 출력된 crontab 줄을 crontab -e 에 추가 (sleep-loop 은 재부팅 시 죽음)
+bash scripts/verify-watch.sh accept     # accept current (clean) state as baseline -> report only new deltas afterward
+bash scripts/verify-watch.sh start      # background sleep-loop (flock deduplication, PID, log rotation)
+# To persist across reboots (recommended persistent option):
+bash scripts/verify-watch.sh cron       # add the printed crontab line via crontab -e (sleep-loop dies on reboot)
 ```
-**원칙 (불변)**:
-- **검출·보고만 자동.** 자동 수정 절대 금지 — 작은 모델/자동 수정은 맥락 소실로 정합성을 깬다.
-  신규 drift 발견 시 **사람/큰 모델 세션**이 cross-check 동반해 수정한다.
-- enforce 는 러너가 **`--fix` 없이(읽기전용)만** 호출 — 백그라운드에서 `rm -rf` 절대 안 돈다.
-- **보류 격리 라이프사이클도 cron 이 처리** — 러너가 `quarantine.mjs check` 를 부른다. 만료(`review_by` 경과)
-  항목은 **자동 압축(tar.gz, 비파괴)**까지만 하고 `pending_notice` 로 표시, **삭제는 절대 안 한다**.
-  대기 항목은 `SessionStart` hook(`quarantine-notice.js`)이 **첫 세션 진입 시 surface** → AI 가 **권한 유저에게
-  삭제/연장/복원 질의** → 승인 후에만 `quarantine.mjs purge`. (백그라운드 자동 삭제 금지 + 파괴는 사람 게이트.)
-- 보고는 **baseline 대비 delta(신규)만** → alert fatigue 방지. 같은 위반 반복 기록 안 함.
-- 가시 채널 = `.agents/work/verify-status.txt`(최신, 덮어씀). 세션 시작 시/사람이 이걸 본다.
-- ⚠️ phase 진입·active_phase 변경 같은 **게이트 항목은 러너가 "지적"만** — 자율 판정 금지(사용자 게이트).
+**Invariants (Immutable)**:
+- **Automate detection and reporting only.** Never auto-fix — small models or automated fixes break consistency due to lost context. When new drift is detected, a **human or large-model session** fixes it with cross-checking.
+- The runner invokes `enforce` **without `--fix` (read-only only)** — `rm -rf` never runs in the background.
+- **Cron also handles the hold-quarantine lifecycle** — the runner calls `quarantine.mjs check`. Expired items (past `review_by`) are **auto-compressed only (`tar.gz`, non-destructive)** and flagged as `pending_notice`; they are **never auto-deleted**. Pending items are surfaced on the **first session start** by the `SessionStart` hook (`quarantine-notice.js`) → AI asks an **authorized user whether to delete, extend, or restore** → `quarantine.mjs purge` runs only after approval. (No background auto-deletion + destructive actions are human-gated.)
+- Reports cover **only deltas (new issues) vs. baseline** → prevents alert fatigue; identical violations are not logged repeatedly.
+- Visible channel = `.agents/work/verify-status.txt` (latest snapshot, overwritten). Checked by humans and at session start.
+- ⚠️ **Gated items** such as phase entry or `active_phase` transitions are **flagged only** by the runner — never decided autonomously (user-gated).
 
 ## Key Files
 
-| 파일 | 용도 |
-|------|------|
-| `nextain/naia-template-project` (GitHub) | harden 자산 복사원 (B2에서 임시 clone) |
-| `.agents/context/repo-structure-standard.yaml` | repo_type → mirror/구조 SoT |
-| `<parent>/.gitmodules` | submodule 등록 결과 |
-| `<parent>/.gitignore` | force-add 표식 위치 |
+| File | Purpose |
+|------|---------|
+| `nextain/naia-template-project` (GitHub) | Source of harden assets (temp-cloned in B2) |
+| `.agents/context/repo-structure-standard.yaml` | `repo_type` → mirror/structure SoT |
+| `<parent>/.gitmodules` | Submodule registration result |
+| `<parent>/.gitignore` | Location of force-add marker |
 
-## 참고
+## Notes
 
-- extract와 [[project-create]] Step 6은 같은 "submodule 등록" 서브절차를 공유한다.
-- behind/ahead 상태에서 마이그레이션 commit을 쌓으면 이후 merge가 복잡해진다 — 가능하면 upstream sync를 먼저.
-- 부모가 그 자체로 submodule이면(예: alpha-adk 안의 naia-adk) `.git`은 gitfile이고 실제 gitdir는 `<super>/.git/modules/...`다. modules 경로를 찾을 땐 `git rev-parse --git-dir` 사용.
-- skills 표현 모델: skills 는 `.users/` 에 per-item 미러하지 않는다. SoT = `.agents/skills/`, 사람용은 **단일 색인** `.users/skills-list.md`. 이 파일 수정 후 `node scripts/gen-lists.mjs skills` 로 색인 재생성.
+- `extract` and [[project-create]] Step 6 share the same "register submodule" sub-procedure.
+- Stacking migration commits while behind/ahead of upstream complicates later merges — sync upstream first whenever possible.
+- If the parent itself is a submodule (e.g., `naia-adk` inside `alpha-adk`), `.git` is a gitfile and the real gitdir lives at `<super>/.git/modules/...`. Use `git rev-parse --git-dir` to locate the modules path.
+- Skills representation model: skills are NOT mirrored per-item into `.users/`. SoT = `.agents/skills/`; the human-facing view is a **single index** at `.users/skills-list.md`. After editing this file, regenerate the index with `node scripts/gen-lists.mjs skills`.

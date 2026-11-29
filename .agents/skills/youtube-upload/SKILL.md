@@ -1,85 +1,77 @@
 ---
 name: youtube-upload
-description: YouTube에 영상을 자막·썸네일·제목/설명/태그까지 자동 업로드할 때 반드시 사용. 밋업/발표/콘텐츠 영상을 YouTube Data API v3로 올린다. "유튜브 올려", "youtube 업로드", "영상 게시" 등 요청 시 사용.
+description: Always use when automatically uploading a video to YouTube with subtitles, thumbnail, and metadata (title/description/tags). Uploads meetup, talk, and content videos via YouTube Data API v3. Trigger on requests like "upload to YouTube", "youtube upload", or "publish video".
 license: Apache-2.0
 ---
 
 # YouTube Upload
 
-## 목적
+## Purpose
 
-YouTube Data API v3로 영상 + 자막(srt) + 썸네일 + 메타(제목/설명/태그)를 한 번에 자동 업로드한다. 한국어 자막을 올리면 유튜브가 100여 개 언어로 자동 번역한다. 정기 콘텐츠 업로드에 재사용.
+Automatically upload a video + subtitles (`.srt`) + thumbnail + metadata (title/description/tags) in one step via YouTube Data API v3. Uploading Korean subtitles enables YouTube to auto-translate into 100+ languages. Reusable for recurring content uploads.
 
-> 인증 파일은 사용자 홈의 `.youtube/` 폴더에 둔다(`client_secret.json`, `token.json`). ADK 루트 밖이며 절대 커밋 금지.
+> Store credential files in the user's home `.youtube/` folder (`client_secret.json`, `token.json`). This is outside the ADK root and must never be committed.
 
-## 사전 준비
+## Prerequisites
 
-두 갈래다. **OAuth 클라이언트를 한 번도 만든 적이 없으면** 아래 "처음 만들 때"를,
-**다른 PC 에서 이미 쓰고 있으면** "다른 PC 에서 이어 쓸 때"를 따른다. 뒤엣것을
-모르면 새 기계마다 Console 을 다시 거치게 되고, 실제로 그렇게 막힌 적이 있다.
+There are two paths. If you have **never created an OAuth client before**, follow "First-time setup". If you are **already using it on another PC**, follow "Continuing on another PC". Skipping the second path forces you to go through Google Cloud Console again on every new machine, which has caused blockers in the past.
 
-### 처음 만들 때 (계정당 1회)
+### First-Time Setup (once per account)
 
-1. **Google Cloud Console** → "YouTube Data API v3" 사용 설정
-2. **OAuth 동의 화면** 구성 → 본인 유튜브 계정을 **테스트 사용자**로 추가 (미검증 앱 필수)
-3. **사용자 인증 정보** → **OAuth 클라이언트 ID** → **데스크톱 앱** → `client_secret.json` 다운로드
-4. 홈의 `.youtube/` 폴더에 배치
-5. **볼트에도 넣는다** — `data-private` 의 `key/youtube-client-secret.json` 으로
-   복사한 뒤 다시 잠근다(`secret-vault` 스킬). 이 한 번이 다음 기계를 살린다.
-6. 인증 실행: `python scripts/youtube_auth.py` — 브라우저 로그인 1회 → 홈의 `.youtube/token.json` 저장
+1. **Google Cloud Console** -> Enable **YouTube Data API v3**
+2. Configure **OAuth consent screen** -> Add your own YouTube account as a **Test user** (required for unverified apps)
+3. **Credentials** -> **OAuth client ID** -> **Desktop app** -> Download `client_secret.json`
+4. Place it in your home `.youtube/` folder
+5. **Also store it in the vault** — copy it to `data-private` as `key/youtube-client-secret.json`, then lock the vault again (`secret-vault` skill). Doing this once saves setup on every future machine.
+6. Run authentication: `python scripts/youtube_auth.py` — one-time browser login -> saves `.youtube/token.json` in your home folder
 
-### 다른 PC 에서 이어 쓸 때 (기계당 1회)
+### Continuing on Another PC (once per machine)
 
-1. `data-private` 볼트를 연다(`secret-vault` 스킬, 비밀번호는 사람이 직접 입력).
-2. `key/youtube-client-secret.json` → 그 PC 홈의 `.youtube/client_secret.json` 으로 복사.
-3. `python scripts/youtube_auth.py` — 브라우저 로그인 1회. `token.json` 은 기계마다
-   새로 만든다. 토큰은 볼트에 넣지 않는다 — 클라이언트는 앱 식별자지만 토큰은
-   계정 접근 그 자체다.
+1. Unlock the `data-private` vault (`secret-vault` skill; the human enters the password directly).
+2. Copy `key/youtube-client-secret.json` -> `~/.youtube/client_secret.json` on that machine.
+3. Run `python scripts/youtube_auth.py` — one-time browser login. Generate a fresh `token.json` per machine. Never put tokens in the vault — the client secret identifies the app, whereas the token grants direct account access.
 
-Console 을 다시 거칠 필요는 없다. 클라이언트는 앱 하나에 하나면 된다.
+No need to revisit Google Cloud Console. One OAuth client per app is enough.
 
-## 워크플로우
+## Workflow
 
-### Step 1: 메타 파일 준비
-`description.md` 에 아래 섹션으로 작성 (스킬이 파싱):
+### Step 1: Prepare the Metadata File
+Write `description.md` with the following sections (parsed by the skill):
 ```
-## 제목
-영상 제목 한 줄
-## 설명
-여러 줄 설명 + 챕터(00:00 ...) + 링크
-## 태그
-태그1, 태그2, 태그3
+## Title
+One-line video title
+## Description
+Multi-line description + chapters (00:00 ...) + links
+## Tags
+tag1, tag2, tag3
 ```
 
-### Step 2: 업로드
+### Step 2: Upload
 ```bash
 python scripts/youtube_upload.py \
   --video final.mp4 --srt ko.srt --thumb thumb.jpg \
   --desc description.md --privacy unlisted
 ```
-**처음엔 `--privacy unlisted`** 로 올려 검토 후 유튜브 스튜디오에서 public 전환.
+**Always start with `--privacy unlisted`**, review the upload, then switch to `public` in YouTube Studio or via script.
 
 ## Key Files
 
-| 파일 | 용도 |
-|------|------|
-| `scripts/youtube_auth.py` | OAuth 인증 (기계당 1회, 브라우저 로그인) |
-| `scripts/youtube_upload.py` | 영상+자막+썸네일+메타 업로드 |
-| `scripts/youtube_privacy.py` | 올린 뒤 공개범위 전환 (unlisted → public 등) |
+| File | Purpose |
+|------|---------|
+| `scripts/youtube_auth.py` | OAuth authentication (once per machine, browser login) |
+| `scripts/youtube_upload.py` | Upload video + subtitles + thumbnail + metadata |
+| `scripts/youtube_privacy.py` | Change visibility after upload (`unlisted` -> `public`, etc.) |
 
-공개범위 전환은 스튜디오에서 손으로 해도 되지만, 여러 개를 한꺼번에 바꿀 때는
-스크립트가 낫다. 현재 상태를 먼저 읽어 `madeForKids` 같은 다른 필드를 보존하고
-`privacyStatus` 만 바꾼다.
+You can change visibility manually in YouTube Studio, but the script is better for batch updates. It reads the current status first to preserve other fields such as `madeForKids` and updates only `privacyStatus`.
 
 ```bash
 python scripts/youtube_privacy.py --ids VIDEO_ID1 VIDEO_ID2 --privacy public
 ```
 
-## 참고
+## Notes
 
-- 인증 파일(홈의 `.youtube/`)은 **절대 커밋 금지**. 공유는 볼트로만 한다.
-- 링크로 돌려 볼 영상은 `unlisted`(일부 공개)다. `private`(비공개)는 지정한 Google
-  계정만 볼 수 있어 링크를 받아도 열리지 않는다.
-- 자막 srt(한국어)가 유튜브 다국어 자동 번역의 소스가 된다
-- 의존성: `pip install --user google-api-python-client google-auth-oauthlib`
-- category 28 = Science & Technology (기본)
+- **Never commit** credential files (home `.youtube/`). Share only via the vault.
+- Use `unlisted` for videos shared by link. `private` videos are visible only to explicitly specified Google accounts and will not open via link alone.
+- The Korean `.srt` subtitle file serves as the source for YouTube's automatic multilingual translation.
+- Dependencies: `pip install --user google-api-python-client google-auth-oauthlib`
+- Default category: `28` = Science & Technology

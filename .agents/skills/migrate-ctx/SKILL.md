@@ -1,148 +1,147 @@
 ---
 name: migrate-ctx
 description: >
-  기존 .agents/context/*.yaml 파일을 ctx 섹션 포맷(stable ID + tags + metadata)으로 마이그레이션.
-  컨텍스트 유실 방지가 최우선 — content는 기계적 복사, AI 재작성 금지.
-  "컨텍스트 파일 분할", "ctx 마이그레이션", "lessons-learned 분할", "context 구조화" 요청 시 반드시 사용.
-argument-hint: "[대상 파일 또는 디렉토리]"
+  Migrates existing .agents/context/*.yaml files to the ctx section format (stable ID + tags + metadata).
+  Preventing context loss is the top priority — content is copied mechanically with zero AI rewriting.
+  Always use on requests like "split context file", "ctx migration", "split lessons-learned", or "structure context".
+argument-hint: "[target file or directory]"
 ---
 
 # migrate-ctx
 
-## 목적
+## Purpose
 
-기존 대용량 YAML 컨텍스트 파일을 토픽별 작은 파일로 분할하고, ctx 섹션 포맷(stable ID, tags, related, updated_at)을 추가하여 AI가 필요한 섹션만 정밀하게 로드할 수 있게 한다.
+Split large existing YAML context files into smaller topic-based files and add the ctx section format (stable ID, tags, related, updated_at) so AI can load only the needed sections with precision.
 
-**핵심 원칙**: 컨텍스트 유실 = 절대 금지.
-- content 블록은 원본 byte-for-byte 복사 (AI 재작성/요약/paraphrase 금지)
-- 메타데이터(id, title, tags, related)만 AI가 생성 가능
-- 원본 파일은 검증 5개 체크 모두 통과 + 사용자 승인 후에만 삭제
+**Core Principle**: Zero context loss — strictly enforced.
+- Copy content blocks byte-for-byte from the source (no AI rewriting, summarizing, or paraphrasing)
+- AI may generate metadata only (`id`, `title`, `tags`, `related`)
+- Delete the original file only after all 5 verification checks pass AND the user explicitly approves
 
-## 전제조건
+## Prerequisites
 
-- 반드시 `ctx-migration` 브랜치에서 실행 (main 브랜치에서 직접 작업 금지)
-- Git checkpoint 커밋이 완료된 상태여야 함
+- Must run on the `ctx-migration` branch (never work directly on `main`)
+- A Git checkpoint commit must already be in place
 
-## 섹션 포맷
+## Section Format
 
 ```yaml
 # .agents/context/{topic}.yaml
-id: {project}:{topic}              # stable ID, 영문 소문자 + 언더스코어
-title: "{섹션 제목}"
-tags: [tag1, tag2, tag3]           # 검색 키워드
-related: [{project}:{other_id}]    # 연관 섹션 IDs
+id: {project}:{topic}              # stable ID, lowercase English + underscores
+title: "{Section Title}"
+tags: [tag1, tag2, tag3]           # search keywords
+related: [{project}:{other_id}]    # related section IDs
 updated_at: "YYYY-MM-DD"
-# 이하 원본 YAML 내용 그대로 (entries, content 등)
+# Original YAML content verbatim below (entries, content, etc.)
 ```
 
-## 워크플로우
+## Workflow
 
-### Step 1 — 분석 (read-only, 사용자 보고)
+### Step 1 — Analysis (read-only, report to user)
 
-1. 대상 파일 읽기 (전체)
-2. 논리적 섹션 경계 식별 (topic, project, issue_type 등 기준)
-3. 사용자에게 보고:
-   - 제안하는 분할 파일 목록 (파일명, 항목 수)
-   - 각 파일의 예상 ID
-   - 원본 파일 총 라인 수 / 분할 후 예상 라인 수
-4. **[GATE]** 사용자 확인 대기
+1. Read the entire target file
+2. Identify logical section boundaries (by topic, project, issue_type, etc.)
+3. Report to the user:
+   - Proposed list of split files (filenames, entry counts)
+   - Proposed ID for each file
+   - Original total line count vs. expected line counts after splitting
+4. **[GATE]** Wait for user confirmation
 
-### Step 2 — 드라이런 (preview)
+### Step 2 — Dry Run (preview)
 
-1. 실제 파일 작성 없이 변환 결과를 콘솔에 출력
-2. 각 분할 파일의 헤더 (id, title, tags, related, updated_at)만 보여줌
-3. 원본 entries 수 vs 분할 후 합산 entries 수 비교
-4. **[GATE]** 사용자 확인 대기
+1. Print the conversion preview to the console without writing any files
+2. Show only the header (`id`, `title`, `tags`, `related`, `updated_at`) for each split file
+3. Compare original entry count vs. summed entry count across split files
+4. **[GATE]** Wait for user confirmation
 
-### Step 3 — 변환 실행 (결정론적)
+### Step 3 — Execute Conversion (deterministic)
 
-**content 처리 규칙 (절대 준수):**
+**Content handling rules (strictly mandatory):**
 ```
-원본 YAML entries/content → 분할 파일에 verbatim 복사
-AI 재작성 금지: 오탈자 수정도 하지 않음 (원본 그대로)
-AI 생성 허용: id, title, tags, related, updated_at (메타데이터만)
+Original YAML entries/content -> copy verbatim into split files
+No AI rewriting: do not even fix typos (keep original exact)
+AI generation allowed only for: id, title, tags, related, updated_at (metadata only)
 ```
 
-각 분할 파일 작성:
+Write each split file:
 ```yaml
-# Auto-split from {원본파일명} on YYYY-MM-DD
+# Auto-split from {original_filename} on YYYY-MM-DD
 # ctx-section-format: v1
 id: {project}:{topic}
 title: "..."
 tags: [...]
 related: [...]
 updated_at: "YYYY-MM-DD"
-source: "{원본파일명} (migrated)"
+source: "{original_filename} (migrated)"
 
 version: 1
 entries:
-  # 원본 entries 그대로 복사 ↓
+  # Copy original entries verbatim below
   - ...
 ```
 
-원본 파일은 그대로 유지 (삭제 금지).
+Keep the original file untouched (do not delete yet).
 
-### Step 4 — 검증 (자동, 5개 모두 통과 필수)
+### Step 4 — Verification (automated, all 5 checks must pass)
 
 ```bash
-# Check 1: ID 유일성
+# Check 1: ID uniqueness
 grep -rh "^id:" .agents/context/ | sort | uniq -d
-# → 출력 없어야 함
+# -> must produce no output
 
-# Check 2: Content diff 검증 (핵심)
-# 각 분할 파일의 entries 수 vs 원본 entries 수 확인
-# entries 합산이 원본과 일치해야 함
-grep -c "  - date:" {분할파일들} | awk -F: '{sum+=$2} END{print sum}'
-grep -c "  - date:" {원본파일} | awk -F: '{print $2}'
-# → 두 수가 일치해야 함
+# Check 2: Content diff verification (critical)
+# Verify entry count across split files matches original entry count
+grep -c "  - date:" {split_files} | awk -F: '{sum+=$2} END{print sum}'
+grep -c "  - date:" {original_file} | awk -F: '{print $2}'
+# -> both numbers must match
 
-# Check 3: 교차 참조
-# related[] 내 모든 ID가 실제 파일에 존재하는지 확인
-# (각 분할 파일의 related 목록을 추출하여 id 목록과 대조)
+# Check 3: Cross-references
+# Verify every ID in related[] exists in an actual file
+# (extract related lists from each split file and cross-check against all IDs)
 
-# Check 4: 검색 smoke test
-grep -l "{핵심_키워드}" .agents/context/ | head -3
-# → 분할된 파일에서 찾아져야 함
+# Check 4: Search smoke test
+grep -l "{core_keyword}" .agents/context/ | head -3
+# -> must be found in the split files
 
-# Check 5: 하네스 발동 확인
-# 분할 파일 중 하나를 1자 수정 후 저장 → cascade-check.js 로그 확인
-# → "[Harness] You edited .agents/context/..." 메시지 출력돼야 함
-# → 수정 되돌림
+# Check 5: Harness trigger check
+# Edit 1 character in one split file and save -> check cascade-check.js log
+# -> must output "[Harness] You edited .agents/context/..."
+# -> revert the test edit
 ```
 
-**검증 실패 시**: 분할 파일 삭제, 원본 유지, 실패 항목 보고 후 중단.
+**On verification failure**: Delete the split files, preserve the original file, report the failed check(s), and stop.
 
-**검증 결과 보고 형식:**
+**Verification report format:**
 ```
-✅ Check 1: ID 유일성 — {분할파일 수}개 파일, {섹션 수}개 ID, 중복 없음
-✅ Check 2: Content diff — 원본 {N}개 항목 = 분할 합산 {N}개 항목
-✅ Check 3: 교차 참조 — {K}개 related 링크 모두 유효
-✅ Check 4: Smoke test — "{키워드}" → {파일명} 에서 발견
-✅ Check 5: 하네스 발동 — cascade-check.js 정상 출력 확인
+PASS Check 1: ID uniqueness — {N} files, {M} IDs, no duplicates
+PASS Check 2: Content diff — original {N} entries = split total {N} entries
+PASS Check 3: Cross-references — all {K} related links valid
+PASS Check 4: Smoke test — "{keyword}" found in {filename}
+PASS Check 5: Harness trigger — cascade-check.js output confirmed
 ```
 
-### Step 5 — 사용자 최종 승인 후 원본 삭제
+### Step 5 — Delete Original After Final User Approval
 
-**[GATE]** 5개 체크 결과 사용자에게 보고 후 승인 대기.
+**[GATE]** Report all 5 check results to the user and wait for approval.
 
-승인 후:
-1. 원본 파일 삭제
-2. `project-index.yaml`의 `on_demand_loading` 섹션 업데이트
-3. `.gitignore`에 `.agents/context/.ctx-index.json` 추가 (없으면)
-4. AGENTS.md / CLAUDE.md / GEMINI.md에 ctx on_demand_loading 가이드 추가
+After approval:
+1. Delete the original file
+2. Update the `on_demand_loading` section in `project-index.yaml`
+3. Add `.agents/context/.ctx-index.json` to `.gitignore` (if not already present)
+4. Add the ctx `on_demand_loading` guide to `AGENTS.md` / `CLAUDE.md` / `GEMINI.md`
 
 ## Key Files
 
-| 파일 | 용도 |
-|------|------|
-| `.agents/context/*.yaml` | 분할 대상 원본 파일 |
-| `.agents/context/.ctx-index.json` | 자동 생성 인덱스 (gitignore) |
-| `.agents/context/project-index.yaml` | on_demand_loading 섹션 추가 대상 |
-| `.claude/hooks/ctx-index-rebuild.js` | 파일 수정 시 인덱스 자동 재빌드 훅 |
+| File | Purpose |
+|------|---------|
+| `.agents/context/*.yaml` | Source files to split |
+| `.agents/context/.ctx-index.json` | Auto-generated index (gitignored) |
+| `.agents/context/project-index.yaml` | Target for adding `on_demand_loading` section |
+| `.claude/hooks/ctx-index-rebuild.js` | Hook that auto-rebuilds the index on file edits |
 
-## 참고
+## Notes
 
-- `agents-rules.json`은 절대 분할 금지 (SoT, 24개 파일이 직접 참조)
-- `cascade-check.js`는 수정 금지 (순수 advisory 역할 보존)
-- 모든 작업은 `ctx-migration` 브랜치에서만 진행
-- 롤백: `git checkout main` (branch 버림)
+- Never split `agents-rules.json` (SoT, directly referenced by 24 files)
+- Never modify `cascade-check.js` (preserve its purely advisory role)
+- Perform all work exclusively on the `ctx-migration` branch
+- Rollback: `git checkout main` (discard the branch)
