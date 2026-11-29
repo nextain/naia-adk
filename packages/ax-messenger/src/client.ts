@@ -230,7 +230,8 @@ export class AxMessengerClient {
           flushed += 1
         } catch (error) {
           if (isAxMessengerError(error) && error.kind === "network") break
-          throw error
+          // Drop non-network poison items so subsequent queued messages are not starved.
+          this.removeOutboxItem(item.txnId)
         }
       }
       return flushed
