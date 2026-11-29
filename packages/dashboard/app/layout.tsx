@@ -11,10 +11,10 @@ export const viewport: Viewport = {
 import "./globals.css"
 import { Nav } from "./components/Nav"
 import { MainArea } from "./components/MainArea"
+import { NextI18nProvider, NextLinkProvider } from "./components/NextLinkProvider"
 import { buildThemeInitScript } from "./theme-prefs"
 import { buildLocaleInitScript } from "./i18n/index.ts"
 import { getRequestLocale } from "./i18n/server"
-import { I18nProvider } from "./i18n/provider.tsx"
 import type { Locale } from "./i18n/types.ts"
 import { loadWorkspaceSettingsSnapshot } from "./workspace-settings"
 
@@ -46,10 +46,12 @@ export default async function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: buildLocaleInitScript() }} />
       </head>
       <body className="bg-neutral-950 text-neutral-100 antialiased">
-        <I18nProvider initialLocale={locale}>
-          <Nav workspaceDisplayName={workspaceDisplayName} />
-          <MainArea>{children}</MainArea>
-        </I18nProvider>
+        <NextI18nProvider initialLocale={locale}>
+          <NextLinkProvider>
+            <Nav workspaceDisplayName={workspaceDisplayName} />
+            <MainArea>{children}</MainArea>
+          </NextLinkProvider>
+        </NextI18nProvider>
       </body>
     </html>
   )

@@ -1,8 +1,8 @@
 "use client"
 
 import React, { useMemo, useState } from "react"
-import Link from "next/link"
-import { ExternalLink, FileText, RefreshCw, AlertTriangle } from "lucide-react"
+import { DashboardLink as Link } from "../components/LinkContext.tsx"
+import { ExternalLink, FileText, RefreshCw, AlertTriangle } from "../components/icons.tsx"
 import {
   detailStatusFilters,
   filterLedgerCards,
@@ -34,6 +34,7 @@ export interface WorkBoardProps {
   initialQuery?: string
   nowMs?: number
   onRefresh?: () => void
+  renderLink?: RenderLedgerLink
 }
 
 const nextLink: RenderLedgerLink = ({ href, className, testId, children }) => (
@@ -42,13 +43,31 @@ const nextLink: RenderLedgerLink = ({ href, className, testId, children }) => (
 
 export { statusBadgeClass }
 
-export function ResultLinksList({ item, locale: localeProp }: { item: LedgerCardItem; locale?: Parameters<typeof tFor>[0] }) {
+export function ResultLinksList({
+  item,
+  locale: localeProp,
+  renderLink = nextLink,
+}: {
+  item: LedgerCardItem
+  locale?: Parameters<typeof tFor>[0]
+  renderLink?: RenderLedgerLink
+}) {
   const ctxLocale = useOptionalLocale()
-  return <ResultLinksListView item={item} locale={ctxLocale ?? localeProp ?? "ko"} renderLink={nextLink} />
+  return <ResultLinksListView item={item} locale={ctxLocale ?? localeProp ?? "ko"} renderLink={renderLink} />
 }
 
-function LedgerCard({ item, nowMs, locale }: { item: LedgerCardItem; nowMs?: number; locale: Parameters<typeof tFor>[0] }) {
-  return <LedgerCardView item={item} nowMs={nowMs} locale={locale} renderLink={nextLink} />
+function LedgerCard({
+  item,
+  nowMs,
+  locale,
+  renderLink = nextLink,
+}: {
+  item: LedgerCardItem
+  nowMs?: number
+  locale: Parameters<typeof tFor>[0]
+  renderLink?: RenderLedgerLink
+}) {
+  return <LedgerCardView item={item} nowMs={nowMs} locale={locale} renderLink={renderLink} />
 }
 
 export function WorkBoard({
@@ -62,6 +81,7 @@ export function WorkBoard({
   initialQuery = "",
   nowMs,
   onRefresh,
+  renderLink = nextLink,
 }: WorkBoardProps) {
   const [activeTab, setActiveTab] = useState<WorkBoardTab>(initialTab)
   const [selectedRole, setSelectedRole] = useState<string>(initialRole)
@@ -313,7 +333,7 @@ export function WorkBoard({
               {summaryColumns.processingItems.length === 0 ? (
                 <p className="py-4 text-center text-xs text-neutral-500">{t("work.emptyProcessing")}</p>
               ) : (
-                summaryColumns.processingItems.map((item) => <LedgerCard key={`${item.role}:${item.id}`} item={item} nowMs={nowMs} locale={locale} />)
+                summaryColumns.processingItems.map((item) => <LedgerCard key={`${item.role}:${item.id}`} item={item} nowMs={nowMs} locale={locale} renderLink={renderLink} />)
               )}
             </div>
           </section>
@@ -332,7 +352,7 @@ export function WorkBoard({
               {summaryColumns.openItems.length === 0 ? (
                 <p className="py-6 text-center text-xs text-neutral-500">{t("work.emptyOpen")}</p>
               ) : (
-                summaryColumns.openItems.map((item) => <LedgerCard key={`${item.role}:${item.id}`} item={item} nowMs={nowMs} locale={locale} />)
+                summaryColumns.openItems.map((item) => <LedgerCard key={`${item.role}:${item.id}`} item={item} nowMs={nowMs} locale={locale} renderLink={renderLink} />)
               )}
             </div>
           </section>
@@ -351,7 +371,7 @@ export function WorkBoard({
               {summaryColumns.waitingItems.length === 0 ? (
                 <p className="py-6 text-center text-xs text-neutral-500">{t("work.emptyWaiting")}</p>
               ) : (
-                summaryColumns.waitingItems.map((item) => <LedgerCard key={`${item.role}:${item.id}`} item={item} nowMs={nowMs} locale={locale} />)
+                summaryColumns.waitingItems.map((item) => <LedgerCard key={`${item.role}:${item.id}`} item={item} nowMs={nowMs} locale={locale} renderLink={renderLink} />)
               )}
             </div>
           </section>
@@ -370,7 +390,7 @@ export function WorkBoard({
               {summaryColumns.recentDoneItems.length === 0 ? (
                 <p className="py-6 text-center text-xs text-neutral-500">{t("work.emptyDone")}</p>
               ) : (
-                summaryColumns.recentDoneItems.map((item) => <LedgerCard key={`${item.role}:${item.id}`} item={item} nowMs={nowMs} locale={locale} />)
+                summaryColumns.recentDoneItems.map((item) => <LedgerCard key={`${item.role}:${item.id}`} item={item} nowMs={nowMs} locale={locale} renderLink={renderLink} />)
               )}
             </div>
           </section>
@@ -471,7 +491,7 @@ export function WorkBoard({
                         )}
                       </td>
                       <td className="px-3 py-2.5 align-top min-w-[180px]">
-                        {item.resultLinks.length > 0 ? <ResultLinksList item={item} locale={locale} /> : <span className="text-neutral-500">-</span>}
+                        {item.resultLinks.length > 0 ? <ResultLinksList item={item} locale={locale} renderLink={renderLink} /> : <span className="text-neutral-500">-</span>}
                       </td>
                     </tr>
                   ))

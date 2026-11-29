@@ -437,7 +437,7 @@ describe("AxDashboardEmbed", () => {
     // FolderGrid rendered in main pane (contains breadcrumb nav & grid cards for root folder 'notes')
     const ssrFolder = html(ctl, "ko", adapter)
     assert.match(ssrFolder, /grid-cols-2/, "FolderGrid grid layout rendered")
-    assert.match(ssrFolder, /aria-label="폴더 위치"/, "FolderGrid breadcrumb nav rendered")
+    assert.match(ssrFolder, /aria-label="폴더 경로"/, "FolderGrid breadcrumb nav rendered")
 
     // Search filters tree entries
     searchInput.props.onChange({ target: { value: "page.html" } })
