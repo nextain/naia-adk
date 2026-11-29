@@ -1,12 +1,15 @@
 import React from "react"
 import type { Metadata } from "next"
 import { loadWorkspaceSettingsSnapshot } from "../settings-data.ts"
-import { getWorkspaceDisplayName, resolveAdkWorkspaceRoot } from "@naia-adk/core/src/workspace-settings"
+import { loadWorkspaceSettingsSnapshot as loadDisplayNameSnapshot } from "../../workspace-settings"
 import { LLMSettingsView } from "./llm-settings-view.tsx"
 import { getRequestLocale } from "../../i18n/server"
 
+export const dynamic = "force-dynamic"
+
 export async function generateMetadata(): Promise<Metadata> {
-  return { title: `LLM Settings — ${getWorkspaceDisplayName(resolveAdkWorkspaceRoot(process.cwd()))}` }
+  const { workspaceDisplayName } = await loadDisplayNameSnapshot()
+  return { title: `LLM Settings — ${workspaceDisplayName}` }
 }
 
 export default async function LLMSettingsPage() {

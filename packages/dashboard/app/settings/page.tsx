@@ -1,7 +1,9 @@
 import React from "react"
 import { getServerHealth, loadWorkspaceSettingsSnapshot } from "./settings-data.ts"
-import { SettingsView } from "./settings-view.tsx"
+import { SettingsViewRouted } from "./settings-view.tsx"
 import { getRequestLocale } from "../i18n/server"
+
+export const dynamic = "force-dynamic"
 
 export default async function SettingsPage() {
   const [snapshot, health, locale] = await Promise.all([
@@ -10,5 +12,5 @@ export default async function SettingsPage() {
     getRequestLocale(),
   ])
 
-  return <SettingsView snapshot={snapshot} health={health} locale={locale} />
+  return <SettingsViewRouted snapshot={snapshot} health={health} locale={locale} />
 }

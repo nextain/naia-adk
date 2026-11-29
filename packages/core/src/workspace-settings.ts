@@ -1,6 +1,32 @@
 import fs from "node:fs"
 import path from "node:path"
+import crypto from "node:crypto"
 import YAML from "yaml"
+
+export const DEFAULT_DISPLAY_NAME = "Naia ADK"
+export const DISPLAY_NAME_MAX = 80
+
+export type DisplayNameSource = "override-file" | "env" | "adk-json" | "default"
+
+export interface WorkspaceSettingsOptions {
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>
+  overrideFile?: string
+}
+
+export interface WorkspaceDisplayNameSnapshot {
+  workspaceDisplayName: string
+  displayNameSource: DisplayNameSource
+  displayNameEditable: boolean
+}
+
+export class DisplayNameError extends Error {
+  readonly code: "invalid" | "unsafe-path" | "io"
+  constructor(code: "invalid" | "unsafe-path" | "io", message: string) {
+    super(message)
+    this.name = "DisplayNameError"
+    this.code = code
+  }
+}
 
 export type RunnerId = "agy" | "muse" | "claude" | "codex" | "opencode" | "naia-os"
 
@@ -126,6 +152,8 @@ export interface WorkspaceConfigFileItem {
 export interface WorkspaceSettingsSnapshot {
   roleBindings?: TierRoleBindingItem[]
   workspaceDisplayName?: string
+  displayNameSource?: DisplayNameSource
+  displayNameEditable?: boolean
   runners: WorkspaceRunnerStatus[]
   tierProfile: WorkspaceTierProfileStatus
   reviewModels: WorkspaceReviewModelsStatus
@@ -138,6 +166,7 @@ export interface InspectWorkspaceSettingsOptions {
   homeDir?: string
   env?: Record<string, string | undefined>
   fallbackMarkersDir?: string
+  overrideFile?: string
 }
 
 const PLACEHOLDER_RE = /<[A-Z0-9_][^>]*>|\{\{[^}]*\}\}|^(?:MODEL_ID|CLI_ID)$/i
@@ -301,19 +330,127 @@ function safeDisplayPath(root: string, requested: string): string {
   return path.basename(requested) || "tier-profile.json"
 }
 
-function safeDisplayName(root: string, opts?: InspectWorkspaceSettingsOptions): string {
+/** Returns trimmed name, or null when invalid. */
+function normalizeDisplayName(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  if (/[\0\r\n]/.test(value)) return null
+  const v = value.trim()
+  if (v.length < 1 || v.length > DISPLAY_NAME_MAX) return null
+  return v
+}
+
+function overrideFileOf(opts?: WorkspaceSettingsOptions): string | undefined {
   const env = opts?.env ?? process.env
-  const value = typeof env.NAIA_ADK_DISPLAY_NAME === "string" ? env.NAIA_ADK_DISPLAY_NAME : (() => {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(path.join(root, "adk.json"), "utf-8"))
-      return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>).name : undefined
-    } catch {
-      return undefined
+  const f = opts?.overrideFile ?? env.NAIA_WORKSPACE_SETTINGS_OVERRIDE_FILE
+  return f && f.trim() ? f : undefined
+}
+
+function readJsonObject(file: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf-8"))
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null
+  } catch {
+    return null
+  }
+}
+
+function isPathInside(parent: string, child: string): boolean {
+  const rel = path.relative(parent, child)
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))
+}
+
+/** Resolve adk.json real path; throws when it is a symlink escaping root. */
+function safeAdkJsonPath(root: string): string | null {
+  const file = path.join(root, "adk.json")
+  let real: string
+  try {
+    real = fs.realpathSync(file)
+  } catch {
+    return null
+  }
+  if (!isPathInside(fs.realpathSync(root), real)) {
+    throw new DisplayNameError("unsafe-path", "adk.json resolves outside workspace root")
+  }
+  return real
+}
+
+export function getWorkspaceSettingsSnapshot(
+  root: string,
+  opts?: WorkspaceSettingsOptions,
+): WorkspaceDisplayNameSnapshot {
+  const env = opts?.env ?? process.env
+  const override = overrideFileOf(opts)
+  if (override) {
+    const parsed = readJsonObject(override)
+    if (parsed === null && fs.existsSync(override)) {
+      console.warn("[naia] workspace settings override file is unreadable or not a JSON object; falling back")
     }
-  })()
-  return typeof value === "string" && value.trim() && value.trim().length <= 80 && !/[\0\r\n]/.test(value)
-    ? value.trim()
-    : "Naia ADK"
+    const n = normalizeDisplayName(parsed?.displayName)
+    if (n) return { workspaceDisplayName: n, displayNameSource: "override-file", displayNameEditable: true }
+  }
+  const envName = normalizeDisplayName(env.NAIA_ADK_DISPLAY_NAME)
+  let adkOk = false
+  let adkName: string | null = null
+  try {
+    const real = safeAdkJsonPath(root)
+    if (real) {
+      adkOk = true
+      adkName = normalizeDisplayName(readJsonObject(real)?.name)
+    }
+  } catch {
+    adkOk = false
+  }
+  // Env wins over adk.json at read time, so adk.json edits would be invisible
+  // unless an override file is configured.
+  const editable = Boolean(override) || (adkOk && !envName)
+  if (envName) return { workspaceDisplayName: envName, displayNameSource: "env", displayNameEditable: editable }
+  if (adkName) return { workspaceDisplayName: adkName, displayNameSource: "adk-json", displayNameEditable: editable }
+  return { workspaceDisplayName: DEFAULT_DISPLAY_NAME, displayNameSource: "default", displayNameEditable: editable }
+}
+
+export function safeDisplayName(root: string, opts?: WorkspaceSettingsOptions): string {
+  return getWorkspaceSettingsSnapshot(root, opts).workspaceDisplayName
+}
+
+function atomicWrite(file: string, data: string, mode: number): void {
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`
+  try {
+    fs.writeFileSync(tmp, data, { mode })
+    fs.chmodSync(tmp, mode)
+    fs.renameSync(tmp, file)
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }) } catch {}
+    throw new DisplayNameError("io", (e as Error).message)
+  }
+}
+
+export function saveWorkspaceDisplayName(
+  root: string,
+  displayName: unknown,
+  opts?: WorkspaceSettingsOptions,
+): { workspaceDisplayName: string; displayNameSource: "override-file" | "adk-json" } {
+  const name = normalizeDisplayName(displayName)
+  if (name === null) {
+    throw new DisplayNameError("invalid", `displayName must be 1..${DISPLAY_NAME_MAX} chars without NUL/CR/LF`)
+  }
+  const override = overrideFileOf(opts)
+  if (override) {
+    let st: fs.Stats | null = null
+    try { st = fs.lstatSync(override) } catch {}
+    if (st?.isSymbolicLink()) throw new DisplayNameError("unsafe-path", "override file must not be a symlink")
+    atomicWrite(override, JSON.stringify({ displayName: name }) + "\n", 0o640)
+    return { workspaceDisplayName: name, displayNameSource: "override-file" }
+  }
+  const real = safeAdkJsonPath(root)
+  if (!real) throw new DisplayNameError("io", "adk.json not found")
+  const json = readJsonObject(real)
+  if (!json) throw new DisplayNameError("io", "adk.json is not a JSON object")
+  json.name = name
+  const mode = fs.statSync(real).mode & 0o777
+  atomicWrite(real, JSON.stringify(json, null, 2) + "\n", mode || 0o644)
+  return { workspaceDisplayName: name, displayNameSource: "adk-json" }
 }
 
 function inspectTierProfile(root: string, opts?: InspectWorkspaceSettingsOptions): WorkspaceTierProfileStatus & { roleBindings: TierRoleBindingItem[] } {
@@ -851,9 +988,12 @@ export function inspectWorkspaceSettings(
   opts?: InspectWorkspaceSettingsOptions,
 ): WorkspaceSettingsSnapshot {
   const tierProfile = inspectTierProfile(root, opts)
+  const displayName = getWorkspaceSettingsSnapshot(root, opts)
   return {
     runners: inspectRunners(root, opts),
-    workspaceDisplayName: safeDisplayName(root, opts),
+    workspaceDisplayName: displayName.workspaceDisplayName,
+    displayNameSource: displayName.displayNameSource,
+    displayNameEditable: displayName.displayNameEditable,
     roleBindings: tierProfile.roleBindings,
     tierProfile,
     reviewModels: inspectReviewModels(root),

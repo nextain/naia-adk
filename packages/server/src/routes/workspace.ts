@@ -7,6 +7,8 @@ import {
   buildFileTree,
   resolveIndexPresence,
   inspectWorkspaceSettings,
+  saveWorkspaceDisplayName,
+  DisplayNameError,
 } from "@naia-adk/core"
 
 export const workspaceRoutes: FastifyPluginCallback = (app, _opts, done) => {
@@ -20,6 +22,29 @@ export const workspaceRoutes: FastifyPluginCallback = (app, _opts, done) => {
 
   app.get("/settings", async () => {
     return inspectWorkspaceSettings(root)
+  })
+
+  app.patch("/settings/display-name", async (req, reply) => {
+    const trust = (req as any).trust
+    if (trust?.trusted !== true || trust?.originOk !== true) {
+      return reply.code(403).send({ error: "Forbidden" })
+    }
+    const body = req.body as { displayName?: unknown } | null
+    if (!body || typeof body !== "object" || typeof body.displayName !== "string") {
+      return reply.code(400).send({ error: "displayName (string) required" })
+    }
+    try {
+      const r = saveWorkspaceDisplayName(root, body.displayName)
+      return { workspaceDisplayName: r.workspaceDisplayName, displayNameSource: r.displayNameSource }
+    } catch (e) {
+      if (e instanceof DisplayNameError && e.code === "invalid") {
+        return reply.code(400).send({ error: e.message })
+      }
+      if (e instanceof DisplayNameError && e.code === "unsafe-path") {
+        return reply.code(403).send({ error: "Forbidden" })
+      }
+      return reply.code(500).send({ error: "Failed to save display name" })
+    }
   })
 
   app.get("/index", async () => {
