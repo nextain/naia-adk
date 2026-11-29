@@ -43,19 +43,110 @@ function makeAdapter(calls: { prompts: any[]; previews: any[]; recorded: any[] }
   }
 }
 
-// Expand function components (hook-free view layer) into a plain element tree.
+// Expand function components (supporting hooks + Context) into a plain element tree.
+function createTestHarness() {
+  const stateByPath = new Map<string, Array<{ value: unknown }>>()
+  const contextStack = new Map<unknown, unknown[]>()
+  const R = React as any
+  const internals = R.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE
+
+  function renderTree(rootEl: any): any {
+    const prevH = internals.H
+    try {
+      function expandNode(node: any, path: string): any {
+        if (node == null || typeof node !== "object") return node
+        if (Array.isArray(node)) return node.map((n, i) => expandNode(n, `${path}.${i}`))
+        // React Context.Provider (React 19: Context itself or Context.Provider)
+        const t = node.type
+        const isProvider =
+          t &&
+          typeof t === "object" &&
+          (t.$$typeof === Symbol.for("react.provider") || t.$$typeof === Symbol.for("react.context"))
+        if (isProvider) {
+          const ctx = t._context ?? t
+          const stack = contextStack.get(ctx) ?? []
+          stack.push(node.props?.value)
+          contextStack.set(ctx, stack)
+          try {
+            return expandNode(node.props?.children, `${path}.ctx`)
+          } finally {
+            stack.pop()
+          }
+        }
+        if (typeof t === "function") {
+          const slots = stateByPath.get(path) ?? []
+          stateByPath.set(path, slots)
+          let idx = 0
+          internals.H = {
+            useState(initial: unknown) {
+              const i = idx++
+              if (!slots[i]) {
+                slots[i] = { value: typeof initial === "function" ? (initial as () => unknown)() : initial }
+              }
+              const slot = slots[i]
+              return [
+                slot.value,
+                (next: unknown) => {
+                  slot.value = typeof next === "function" ? (next as (p: unknown) => unknown)(slot.value) : next
+                },
+              ]
+            },
+            useRef(initial: unknown) {
+              const i = idx++
+              if (!slots[i]) slots[i] = { value: { current: initial } }
+              return slots[i].value
+            },
+            useMemo(fn: () => unknown) {
+              return fn()
+            },
+            useCallback(fn: unknown) {
+              return fn
+            },
+            useEffect() {},
+            useLayoutEffect() {},
+            useId: () => `id-${path}`,
+            useContext(ctx: any) {
+              const stack = contextStack.get(ctx)
+              if (stack && stack.length > 0) return stack[stack.length - 1]
+              return ctx?._currentValue
+            },
+          }
+          const out = t({ ...node.props })
+          return expandNode(out, `${path}.fn`)
+        }
+        const children = node.props?.children
+        return {
+          ...node,
+          props: {
+            ...node.props,
+            children: children === undefined ? undefined : expandNode(children, `${path}.c`),
+          },
+        }
+      }
+      return expandNode(rootEl, "r")
+    } finally {
+      internals.H = prevH
+    }
+  }
+
+  return { renderTree }
+}
+
 function expand(node: any): any {
-  if (node == null || typeof node !== "object") return node
-  if (Array.isArray(node)) return node.map(expand)
-  if (typeof node.type === "function") return expand(node.type({ ...node.props }))
-  const children = node.props?.children
-  return { ...node, props: { ...node.props, children: children === undefined ? undefined : expand(children) } }
+  return createTestHarness().renderTree(node)
 }
 function find(node: any, testId: string): any {
   if (node == null || typeof node !== "object") return null
   if (Array.isArray(node)) { for (const n of node) { const r = find(n, testId); if (r) return r } return null }
   if (node.props?.["data-testid"] === testId) return node
   return find(node.props?.children, testId)
+}
+function findAll(node: any, pred: (n: any) => boolean, out: any[] = []): any[] {
+  if (node == null || typeof node !== "object") return out
+  if (Array.isArray(node)) { for (const n of node) findAll(n, pred, out); return out }
+  if (pred(node)) out.push(node)
+  findAll(node.props?.children, pred, out)
+  return out
 }
 const html = (ctl: ReturnType<typeof createAxEmbedController>, locale: "ko" | "en", adapter: AxDashboardAdapter) =>
   renderToStaticMarkup(<AxDashboardEmbedView state={ctl.getState()} locale={locale} controller={ctl} adapter={adapter} />)
@@ -312,5 +403,192 @@ describe("AxDashboardEmbed", () => {
       internals.H = prevH
       g.window = prevWindow
     }
+  })
+
+  it("docs tab renders FolderGrid + 2-pane sidebar + search filter + DocMarkdown + edit/save", async () => {
+    const calls = { prompts: [], previews: [], recorded: [] }
+    const savedDocs: Array<{ path: string; content: string }> = []
+    const base = makeAdapter(calls)
+    const adapter: AxDashboardAdapter = {
+      ...base,
+      docs: {
+        ...base.docs,
+        readDoc: async (p: string) =>
+          p.endsWith(".html")
+            ? "<h1>hi</h1>"
+            : "# Spec Title\n\n| ColA | ColB |\n| --- | --- |\n| v1 | v2 |\n",
+        writeDoc: async (path: string, content: string) => {
+          savedDocs.push({ path, content })
+        },
+      },
+    }
+    const ctl = createAxEmbedController({ adapter })
+    await ctl.setTab("docs")
+
+    const h = createTestHarness()
+    const render = () => h.renderTree(<AxDashboardEmbedView state={ctl.getState()} locale="ko" controller={ctl} adapter={adapter} />)
+    let root = render()
+
+    // 2-pane sidebar with search input and doc tree
+    assert.ok(find(root, "embed-doc-tree"), "sidebar tree rendered")
+    const searchInput = find(root, "embed-doc-search")
+    assert.ok(searchInput, "sidebar search input rendered")
+
+    // FolderGrid rendered in main pane (contains breadcrumb nav & grid cards for root folder 'notes')
+    const ssrFolder = html(ctl, "ko", adapter)
+    assert.match(ssrFolder, /grid-cols-2/, "FolderGrid grid layout rendered")
+    assert.match(ssrFolder, /aria-label="폴더 위치"/, "FolderGrid breadcrumb nav rendered")
+
+    // Search filters tree entries
+    searchInput.props.onChange({ target: { value: "page.html" } })
+    root = render()
+    assert.ok(find(root, "embed-doc-notes/page.html"), "matching file visible in filtered tree")
+    assert.equal(find(root, "embed-doc-notes/spec.md"), null, "non-matching file hidden in filtered tree")
+
+    // Reset search and navigate into folder via FolderGrid link
+    searchInput.props.onChange({ target: { value: "" } })
+    root = render()
+    const folderLinks = findAll(root, (n) => n.type === "a" && typeof n.props?.href === "string" && n.props.href.includes("path=notes"))
+    assert.ok(folderLinks.length > 0, "FolderGrid renders folder link for notes")
+    folderLinks[0].props.onClick({ preventDefault() {} })
+    root = render()
+    const fileLinks = findAll(root, (n) => n.type === "a" && typeof n.props?.href === "string" && n.props.href.includes("spec.md"))
+    assert.ok(fileLinks.length > 0, "navigating into notes folder shows spec.md in FolderGrid")
+
+    // Open doc -> renders canonical DocMarkdown with heading id & GFM table
+    await ctl.openDoc("notes/spec.md")
+    const docHtml = html(ctl, "ko", adapter)
+    assert.match(docHtml, /data-testid="doc-markdown"/, "canonical DocMarkdown rendered")
+    assert.match(docHtml, /<table/, "GFM table rendered by DocMarkdown")
+    assert.match(docHtml, /id="spec-title"/, "DocMarkdown heading anchor rendered")
+
+    // Edit & save calls adapter.docs.writeDoc
+    root = render()
+    const editBtn = find(root, "embed-doc-edit-toggle")
+    assert.ok(editBtn, "edit toggle button rendered when writeDoc exists")
+    editBtn.props.onClick()
+    root = render()
+    const editor = find(root, "embed-doc-editor")
+    assert.ok(editor, "textarea editor rendered in edit mode")
+    editor.props.onChange({ target: { value: "# Updated Spec" } })
+    root = render()
+    const saveBtn = find(root, "embed-doc-save")
+    assert.ok(saveBtn, "save button rendered in edit mode")
+    await saveBtn.props.onClick()
+    assert.deepEqual(savedDocs, [{ path: "notes/spec.md", content: "# Updated Spec" }])
+  })
+
+  it("work tab renders canonical WorkBoard KPI/columns/filters and keeps embed-work-summary", async () => {
+    const calls = { prompts: [], previews: [], recorded: [] }
+    const adapter = makeAdapter(calls)
+    const ctl = createAxEmbedController({ adapter })
+    await ctl.setTab("work")
+
+    const out = html(ctl, "ko", adapter)
+    assert.match(out, /data-testid="embed-work-summary"/, "keeps embed-work-summary")
+    assert.match(out, /data-testid="work-ledger-board"/, "renders canonical WorkBoard")
+    assert.match(out, /data-testid="work-kpi-processing"/, "renders WorkBoard processing KPI")
+    assert.match(out, /data-testid="summary-todo-count"/, "renders WorkBoard todo KPI")
+    assert.match(out, /data-testid="work-tab-summary"/, "renders WorkBoard view tabs")
+    assert.match(out, /data-testid="role-filter-all"/, "renders WorkBoard role filters")
+    assert.match(out, /data-testid="work-search-input"/, "renders WorkBoard search input")
+  })
+
+  it("schedule tab renders ScheduleCalendarGrid, month nav, event detail modal, add form, and keeps list", async () => {
+    const calls = { prompts: [], previews: [], recorded: [] }
+    const savedItems: any[] = []
+    const base = makeAdapter(calls)
+    const adapter: AxDashboardAdapter = {
+      ...base,
+      schedule: {
+        ...base.schedule,
+        saveScheduleItem: async (item) => {
+          savedItems.push(item)
+        },
+      },
+    }
+    const ctl = createAxEmbedController({ adapter })
+    await ctl.setTab("schedule")
+
+    const h = createTestHarness()
+    const render = () => h.renderTree(<AxDashboardEmbedView state={ctl.getState()} locale="ko" controller={ctl} adapter={adapter} />)
+    let root = render()
+
+    // Canonical ScheduleCalendarGrid + event bar + backward-compat list
+    assert.ok(find(root, "schedule-calendar-grid"), "ScheduleCalendarGrid rendered")
+    const eventBar = find(root, "calendar-event-personal-s1")
+    assert.ok(eventBar, "event bar rendered on calendar grid for s1")
+    assert.ok(find(root, "embed-schedule-s1"), "keeps embed-schedule-s1 list item")
+    assert.ok(find(root, "embed-schedule-doc-s1"), "keeps embed-schedule-doc-s1 button")
+
+    // Month navigation changes month label
+    const monthLabelBefore = find(root, "embed-schedule-month-label")?.props?.children
+    const nextBtn = find(root, "embed-schedule-next")
+    const prevBtn = find(root, "embed-schedule-prev")
+    assert.ok(prevBtn && nextBtn, "prev/next month buttons rendered")
+    nextBtn.props.onClick()
+    root = render()
+    const monthLabelAfter = find(root, "embed-schedule-month-label")?.props?.children
+    assert.notEqual(monthLabelAfter, monthLabelBefore, "clicking next month updates month label")
+    prevBtn.props.onClick()
+    root = render()
+
+    // Clicking event bar opens detail modal
+    find(root, "calendar-event-personal-s1").props.onClick()
+    root = render()
+    assert.ok(find(root, "embed-schedule-detail-modal"), "event detail modal opened")
+
+    // Clicking add button opens add form and saves via saveScheduleItem
+    const addBtn = find(root, "embed-schedule-add-btn")
+    assert.ok(addBtn, "add schedule button rendered")
+    addBtn.props.onClick()
+    root = render()
+    assert.ok(find(root, "embed-schedule-add-modal"), "add schedule modal opened")
+    find(root, "embed-schedule-add-title").props.onChange({ target: { value: "Sprint Demo" } })
+    find(root, "embed-schedule-add-start").props.onChange({ target: { value: "2026-12-03T14:00" } })
+    find(root, "embed-schedule-add-end").props.onChange({ target: { value: "2026-12-03T15:00" } })
+    root = render()
+    await find(root, "embed-schedule-add-submit").props.onClick({ preventDefault() {} })
+    assert.equal(savedItems.length, 1)
+    assert.equal(savedItems[0].title, "Sprint Demo")
+  })
+
+  it("decisions tab renders summary KPI, verdict filter pills, and decision cards", async () => {
+    const calls = { prompts: [], previews: [], recorded: [] }
+    const base = makeAdapter(calls)
+    const adapter: AxDashboardAdapter = {
+      ...base,
+      decisions: {
+        ...base.decisions,
+        loadDecisions: async () => [
+          { id: "d1", code: "D-1", toolName: "write", target: "a.md", payloadHash: "abc", verdict: "allow", decidedAt: "2026-11-28T00:00:00Z" },
+          { id: "d2", code: "D-2", toolName: "exec", target: "rm", payloadHash: "def", verdict: "deny", decidedAt: "2026-11-28T01:00:00Z" },
+        ],
+      },
+    }
+    const ctl = createAxEmbedController({ adapter })
+    await ctl.setTab("decisions")
+
+    const h = createTestHarness()
+    const render = () => h.renderTree(<AxDashboardEmbedView state={ctl.getState()} locale="ko" controller={ctl} adapter={adapter} />)
+    let root = render()
+
+    assert.ok(find(root, "embed-decisions-summary"), "decisions summary strip rendered")
+    assert.ok(find(root, "embed-decision-d1"), "d1 card rendered")
+    assert.ok(find(root, "embed-decision-d2"), "d2 card rendered")
+
+    const approvedPill = find(root, "embed-decision-filter-approved")
+    const rejectedPill = find(root, "embed-decision-filter-rejected")
+    assert.ok(approvedPill && rejectedPill, "verdict filter pills rendered")
+
+    approvedPill.props.onClick()
+    root = render()
+    assert.ok(find(root, "embed-decision-d1"), "d1 visible under approved filter")
+    assert.equal(find(root, "embed-decision-d2"), null, "d2 hidden under approved filter")
+
+    rejectedPill.props.onClick()
+    root = render()
+    assert.equal(find(root, "embed-decision-d1"), null, "d1 hidden under rejected filter")
+    assert.ok(find(root, "embed-decision-d2"), "d2 visible under rejected filter")
   })
 })

@@ -5,7 +5,15 @@ import { describe, it } from "node:test"
 import { fileURLToPath } from "node:url"
 
 const dir = fileURLToPath(new URL(".", import.meta.url))
-const FORBIDDEN = [/^next(\/|$)/, /^node:/, /^@mdxeditor(\/|$)/, /^lexical(\/|$)/, /^@lexical(\/|$)/]
+const FORBIDDEN = [
+  /^next(\/|$)/,
+  /^node:/,
+  /^@mdxeditor(\/|$)/,
+  /^lexical(\/|$)/,
+  /^@lexical(\/|$)/,
+  /^lucide-react(\/|$)/,
+  /^@radix-ui(\/|$)/,
+]
 
 function sources(root: string): string[] {
   const out: string[] = []
