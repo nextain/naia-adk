@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation"
 import type { ServerHealthSnapshot, WorkspaceSettingsSnapshot } from "./settings-data.ts"
 import { formatMessage, tFor } from "../i18n/index.ts"
 import { useOptionalLocale } from "../i18n/provider.tsx"
-import type { Locale, MessageKey } from "../i18n/types.ts"
+import type { Locale, TranslationKey } from "../i18n/types.ts"
 
 export const DISPLAY_NAME_ENDPOINT = "/api/workspace/settings/display-name"
 
@@ -93,7 +93,7 @@ export function SettingsView({ snapshot, health = null, locale: localeProp, refr
                 className="text-xs px-2 py-0.5 rounded bg-neutral-800 text-neutral-400"
                 title={t("settings.displayName.source")}
               >
-                {t(`settings.displayName.source.${displayNameSource}` as MessageKey)}
+                {t(`settings.displayName.source.${displayNameSource}` as TranslationKey)}
               </span>
             </span>
           </div>
