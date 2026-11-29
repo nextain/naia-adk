@@ -463,3 +463,39 @@ test("오프라인 아웃박스 큐는 네트워크 실패 메시지를 보관�
   assert.equal(client.getOutbox().length, 0)
   client.stop()
 })
+
+test("flushOutbox는 비네트워크 오류(403 등) 포이즌 항목을 제거하고 후속 항목을 FIFO 순서로 계속 전송한다", async () => {
+  let online = false
+  const delivered: Array<{ body: string; txnId?: string }> = []
+  const client = AxMessengerClient.fromSession(SESSION, fakeClient({
+    sendEvent: async (_roomId: string, _type: string, content: Record<string, unknown>, txnId?: string) => {
+      if (!online) throw Object.assign(new Error("offline"), { code: "ECONNREFUSED" })
+      if (txnId === "txn-poison") {
+        throw { httpStatus: 403, errcode: "M_FORBIDDEN", message: "forbidden" }
+      }
+      delivered.push({ body: String(content.body), txnId })
+    },
+  }))
+  await assert.rejects(
+    client.sendText("!r:tenant.example.invalid", "포이즌", { txnId: "txn-poison" }),
+    (error: unknown) => error instanceof AxMessengerError && error.kind === "network",
+  )
+  await assert.rejects(
+    client.sendText("!r:tenant.example.invalid", "정상1", { txnId: "txn-valid-1" }),
+    (error: unknown) => error instanceof AxMessengerError && error.kind === "network",
+  )
+  await assert.rejects(
+    client.sendText("!r:tenant.example.invalid", "정상2", { txnId: "txn-valid-2" }),
+    (error: unknown) => error instanceof AxMessengerError && error.kind === "network",
+  )
+  assert.deepEqual(client.getOutbox().map((item) => item.txnId), ["txn-poison", "txn-valid-1", "txn-valid-2"])
+
+  online = true
+  const flushed = await client.flushOutbox()
+  assert.equal(flushed, 2)
+  assert.deepEqual(delivered, [
+    { body: "정상1", txnId: "txn-valid-1" },
+    { body: "정상2", txnId: "txn-valid-2" },
+  ])
+  assert.equal(client.getOutbox().length, 0)
+})
