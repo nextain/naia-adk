@@ -2,7 +2,7 @@
 
 **IMPORTANT: Execute these steps NOW. Do not wait for user confirmation.**
 
-Your task is to fully populate the `.agents/` and `.users/` directories with real project context. The template files have been created - you must now fill them with actual project data.
+Your task is to fully populate the `.agents/` directory with real project context. The template files have been created - you must now fill them with actual project data.
 
 ## STEP 1: Project Investigation (Execute Immediately)
 
@@ -21,12 +21,9 @@ Edit `.agents/context/agents-rules.json` with actual project data:
 - `architecture_rules`: Protected directories, modification rules
 - `workflows.index`: Relevant workflows for this project
 
-## STEP 3: Fill agents-rules.md
+## STEP 3: Verify Entry Points
 
-Edit `.users/context/agents-rules.md` with human-readable explanation:
-- Detailed project description (in team's native language)
-- Development guidelines and conventions
-- Architecture decisions and rationale
+Ensure `AGENTS.md` is the canonical index and `CLAUDE.md` / `GEMINI.md` are one-line `@AGENTS.md` imports.
 
 ## STEP 4: Update AGENTS.md and CLAUDE.md
 
@@ -54,25 +51,15 @@ Edit `.agents/context/ai-work-index.yaml` with:
 ├── skills/
 └── hooks/
 
-.users/                     # Human-readable (native language)
-├── context/
-│   ├── agents-rules.md     # ← Fill with detailed explanation
-│   └── ai-work-index.md
-├── workflows/
-├── skills/
-└── hooks/
-
 AGENTS.md                   # ← Update as entry point
-CLAUDE.md                   # ← Update as entry point (same as AGENTS.md)
+CLAUDE.md                   # ← One-line @AGENTS.md import
 ```
 
 ## Constraints
 
 - Do NOT invent facts - only use confirmed sources from the project
-- `.agents/` content in English (token-optimized)
-- `.users/` content in team's native language (detailed)
-- 1:1 mirroring: `.users/` structure mirrors `.agents/` exactly
-- `AGENTS.md` and `CLAUDE.md` must have identical content
+- `.agents/` is the single source of truth (English, JSON/YAML)
+- `CLAUDE.md` and `GEMINI.md` stay one-line `@AGENTS.md` imports
 - If data is missing or unclear, ASK the user before writing
 
 ## Migration Note
@@ -81,7 +68,6 @@ If existing `AGENTS.md` or `CLAUDE.md` files were detected with legacy content,
 migration guidance will be appended below. In that case:
 1. Extract rules from existing files
 2. Migrate to `.agents/context/agents-rules.json` (JSON format)
-3. Migrate detailed explanations to `.users/context/agents-rules.md`
-4. Update AGENTS.md/CLAUDE.md to be entry points only
+3. Update AGENTS.md/CLAUDE.md to be entry points only
 
 **START EXECUTION NOW - Begin with Step 1: Read the project files.**

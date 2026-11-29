@@ -46,7 +46,7 @@ Inspect the skills listed in the **Target Verification Skills** section above.
 First, distinguish and cross-check two sets:
 
 - **Catalog set**: actual `.agents/skills/verify-*/SKILL.md` = `.agents/context/skills-index.yaml`
-  = `.users/skills-list.md` = `.claude/skills/verify-*` pointers
+  = `.claude/skills/verify-*` pointers
 - **Execution set**: the catalog minus the orchestrator `verify-implementation` itself
   = this list = **Registered Verification Skills** in `/manage-skills`
 

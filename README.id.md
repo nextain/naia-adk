@@ -45,11 +45,7 @@ kerja lain dengan `pnpm serve -- --root /path/to/workspace`.
 
 Ia memberi agen AI seperangkat direktori dengan tempat tetap untuk segalanya,
 sehingga agen bisa langsung bekerja. Konteks untuk AI tinggal di `.agents/`
-(Inggris, JSON/YAML). Panduan yang dibaca manusia tinggal di `.users/context/`
-(Korea) dan `.users/context/en/` (Inggris). Cermin itu sebagian, bukan salinan
-penuh — hanya berisi dokumen yang perlu dibaca manusia (misalnya, skill bersifat
-kanonis di bawah `.agents/skills/`, dan hanya sebagian yang dicerminkan ke
-`.users/skills/`). Skill, data, dan proyek semuanya punya lokasi tetap, sehingga
+(Inggris, JSON/YAML). Skill, data, dan proyek semuanya punya lokasi tetap, sehingga
 ruang kerja tampak sama apa pun perkakas yang membukanya.
 
 ### Dasbor dan API
@@ -207,7 +203,7 @@ tempat berhenti.
 ### Format adalah kontrak
 
 Jantung Naia ADK bukan perkakas tertentu melainkan sebuah **format**. Tata letak
-direktori (`.agents/`, `.users/`, `skills/`, `data-*/`) dan skema file
+direktori (`.agents/`, `skills/`, `work/`, `projects/`, `data-*/`) dan skema file
 (`agents-rules.json`, `SKILL.md`) adalah kesepakatan tetap, dan perkakas apa pun
 yang dapat membaca kesepakatan itu dapat memakai ruang kerja yang sama. Claude
 Code, Codex, opencode, naia-agent, agy, dan muse masing-masing membaca ruang kerja
@@ -262,15 +258,12 @@ opsional.
 
 ## Struktur
 
-Repo terbagi menjadi kode runtime (`packages/`), aturan dan konteks (`.agents/`,
-`.users/`), skill (`skills/`, `.agents/skills/`), dan direktori data yang diisi
+Repo terbagi menjadi kode runtime (`packages/`), aturan dan konteks (`.agents/`), skill (`skills/`, `.agents/skills/`), dan direktori data yang diisi
 tiap fork.
 
 | Directory | Purpose |
 |-----------|---------|
 | `.agents/` | Konteks untuk AI (Inggris, JSON/YAML) — satu-satunya sumber kebenaran untuk aturan |
-| `.users/context/` | Panduan yang dibaca manusia (Korea, Markdown) |
-| `.users/context/en/` | Cermin Inggris yang dibaca manusia (Markdown) |
 | `.claude/` | Konfigurasi Claude Code, hook, symlink skill |
 | `skills/` | Skill operasional/runtime (disajikan API dasbor) |
 | `scripts/` | Skrip utilitas |

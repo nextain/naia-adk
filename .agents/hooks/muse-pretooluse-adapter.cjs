@@ -657,7 +657,7 @@ function interpretClaudeOutput(rawStdout, museInput, hookLabel, eventName = "Pre
 		parsed = JSON.parse(trimmed);
 	} catch {
 		if (!STRICT_FAIL_CLOSED_EVENTS.has(eventName)) {
-			// Advisory PostToolUse/Stop scripts (e.g. sync-entry-points, context-translation-batch) log plain text on exit 0.
+			// Advisory PostToolUse/Stop scripts (e.g. sync-entry-points) log plain text on exit 0.
 			return { action: "allow", systemMessage: trimmed };
 		}
 		return { action: "halt", output: haltOutput(eventName, `[muse-gate-adapter] Gate "${hookLabel}" returned non-JSON stdout (fail-closed).`) };

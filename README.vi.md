@@ -44,10 +44,7 @@ làm việc khác bằng `pnpm serve -- --root /path/to/workspace`.
 
 Nó trao cho tác tử AI một bộ thư mục với vị trí cố định cho mọi thứ, để tác tử có
 thể bắt đầu làm việc ngay. Ngữ cảnh dành cho AI nằm ở `.agents/` (tiếng Anh,
-JSON/YAML). Hướng dẫn cho người đọc nằm ở `.users/context/` (tiếng Hàn) và
-`.users/context/en/` (tiếng Anh). Tấm gương này là một phần, không phải bản sao
-đầy đủ — nó chỉ giữ những tài liệu con người cần đọc (ví dụ, skill có dạng chính
-tắc dưới `.agents/skills/`, và chỉ một số được phản chiếu sang `.users/skills/`).
+JSON/YAML).
 Skill, dữ liệu và dự án đều có vị trí chỉ định, nên không gian làm việc trông
 giống nhau dù công cụ nào mở nó.
 
@@ -196,7 +193,7 @@ phí ước tính trước và có thể tiếp tục từ chỗ dừng.
 ### Định dạng chính là hợp đồng
 
 Trái tim Naia ADK không phải công cụ cụ thể nào mà là một **định dạng**. Bố cục
-thư mục (`.agents/`, `.users/`, `skills/`, `data-*/`) và lược đồ tệp
+thư mục (`.agents/`, `skills/`, `work/`, `projects/`, `data-*/`) và lược đồ tệp
 (`agents-rules.json`, `SKILL.md`) là thỏa thuận cố định, và công cụ nào đọc được
 thỏa thuận đó đều dùng được cùng không gian làm việc. Claude Code, Codex,
 opencode, naia-agent, agy và muse mỗi bên đọc cùng một không gian mà không nhúng
@@ -247,15 +244,12 @@ chọn.
 
 ## Cấu trúc
 
-Repo chia thành mã runtime (`packages/`), quy tắc và ngữ cảnh (`.agents/`,
-`.users/`), skill (`skills/`, `.agents/skills/`), và thư mục dữ liệu mỗi fork tự
+Repo chia thành mã runtime (`packages/`), quy tắc và ngữ cảnh (`.agents/`), skill (`skills/`, `.agents/skills/`), và thư mục dữ liệu mỗi fork tự
 điền.
 
 | Directory | Purpose |
 |-----------|---------|
 | `.agents/` | Ngữ cảnh cho AI (tiếng Anh, JSON/YAML) — nguồn sự thật duy nhất cho quy tắc |
-| `.users/context/` | Hướng dẫn cho người đọc (tiếng Hàn, Markdown) |
-| `.users/context/en/` | Gương tiếng Anh cho người đọc (Markdown) |
 | `.claude/` | Cấu hình Claude Code, hook, symlink skill |
 | `skills/` | Skill vận hành/runtime (API bảng điều khiển phục vụ) |
 | `scripts/` | Kịch bản tiện ích |

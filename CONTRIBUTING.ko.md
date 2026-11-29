@@ -5,8 +5,7 @@
 # Naia ADK 기여 가이드
 
 Naia ADK에 기여하는 방법을 안내합니다. AI 에이전트와, AI 도구를 쓰는 사람 모두를 위한
-문서입니다. AI가 참조하는 원본 규칙은 [`.agents/context/`](.agents/context/)에, 사람이 읽는
-자세한 미러는 [`.users/context/`](.users/context/)에 있습니다.
+문서입니다. 규칙과 컨텍스트의 단일 진실 공급원(SoT)은 [`.agents/context/`](.agents/context/)에 있습니다.
 
 ## 언어
 
@@ -76,16 +75,15 @@ type(scope): description
 
 스킬은 YAML frontmatter가 있는 `SKILL.md` 한 파일로 정의합니다.
 
-- **위치** — `.agents/skills/{스킬명}/SKILL.md` (원본)
-- **미러** — 사람이 읽어야 하는 스킬은 `.users/skills/{스킬명}/SKILL.md`에 미러를 둡니다. 모든 스킬을 미러하지는 않으며, 지금은 일부만 미러돼 있습니다.
+- **위치** — `.agents/skills/{스킬명}/SKILL.md` (단일 원본)
 - **이름** — kebab-case, 접미사 없이 (예: `review-pass`, `merge-worktree`)
 - **등록** — 추가한 뒤 `/manage-skills`를 실행해 진입점 문서에 등록합니다.
 - **검증** — 실제 세션에서 `/스킬명`으로 직접 호출해 확인합니다.
 
 ## 컨텍스트 기여
 
-`.agents/`가 원본이고 `.users/`는 사람이 읽는 미러입니다. 규칙 파일을 바꾸면 미러도 함께
-업데이트합니다(전파 순서: self → parent → siblings → children → mirror).
+`.agents/`가 규칙과 컨텍스트의 단일 진실 공급원(SoT)입니다. 규칙 파일을 바꾸면 관련 컨텍스트에
+일관되게 반영합니다(전파 순서: self → parent → siblings → children).
 
 AI 컨텍스트 파일에 의도한 라이선스는 CC-BY-SA 4.0입니다([`.agents/context/contributing.yaml`](.agents/context/contributing.yaml)의 `license` 항목). 다만 현재 대부분의 컨텍스트 파일은 `Copyright 2026 Nextain Inc.` 형태의 헤더만 달고 있어 파일별 SPDX 헤더 표기와는 아직 일치하지 않습니다. 새 파일을 추가할 때는 기존 파일의 헤더 관례를 그대로 따르세요.
 

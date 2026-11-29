@@ -201,10 +201,9 @@ Run in **advisory** mode first (check only, without `--fix`) and report violatio
 - Place dated work logs (`*-YYYY-MM-DD.md`, review/progress notes) in `docs/progress/` so they fall under the **directory exemption** (`--exempt progress`). ⚠️ Do not exempt by filename date — curated docs that happen to contain a date in their filename must not be exempted, so exemption is strictly **directory-based**.
 - Verify: `node scripts/check-doc-graph.mjs docs README.md --exempt progress` → 0 orphans.
 
-**B3.2 — Mirror Generation + Scope**: Using `AGENTS.md` as SoT, run `bash scripts/sync-harness-mirrors.sh` to generate CLAUDE/GEMINI/OPENCODE/CODEX (multi-tool mirrors — includes backfilling `OPENCODE.md`/`CODEX.md` per standard F13).
-- `.agents → .users` context mirror scope = **only `yaml/yml/md` under `.agents/context/**`**.
-  `.json` policy/state files (`agents-rules.json`, `process-status.json` = charter) are **excluded from mirroring** — having a small model translate charter JSON risks distorting control structures (`BLOCK`/`ACTIVE`) and semantics (silent pollution). The human-readable face of the charter is the entry Markdown (`AGENTS.md`, etc., already human-readable).
-- `.agents/reviews/**` and `.agents/progress/**` (ephemeral AI working outputs) are also excluded from mirroring.
+**B3.2 — Entry-Point Generation + Scope**: Using `AGENTS.md` as SoT, run `bash scripts/sync-harness-mirrors.sh` to generate CLAUDE/GEMINI/OPENCODE/CODEX (multi-tool entry points — includes backfilling `OPENCODE.md`/`CODEX.md` per standard F13).
+- `.agents/` is the single source of truth for rules and context (no `.users/` mirror).
+- `.agents/reviews/**` and `.agents/progress/**` remain ephemeral AI working outputs.
 See [[repo-structure-standard.yaml]] for mirror patterns by `repo_type`.
 > Mirror consistency is verified by `m13-mirror.test.mjs` in B4. Missed doc updates are caught by B4 ③ (structure/doc-graph) and manual `grep`.
 
@@ -273,4 +272,4 @@ bash scripts/verify-watch.sh cron       # add the printed crontab line via cront
 - `extract` and [[project-create]] Step 6 share the same "register submodule" sub-procedure.
 - Stacking migration commits while behind/ahead of upstream complicates later merges — sync upstream first whenever possible.
 - If the parent itself is a submodule (e.g., `naia-adk` inside `alpha-adk`), `.git` is a gitfile and the real gitdir lives at `<super>/.git/modules/...`. Use `git rev-parse --git-dir` to locate the modules path.
-- Skills representation model: skills are NOT mirrored per-item into `.users/`. SoT = `.agents/skills/`; the human-facing view is a **single index** at `.users/skills-list.md`. After editing this file, regenerate the index with `node scripts/gen-lists.mjs skills`.
+- Skills representation model: `.agents/skills/` is the single source of truth (no `.users/` per-item mirror). Optionally regenerate `.agents/skills-list.md` with `node scripts/gen-lists.mjs skills`.

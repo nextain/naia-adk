@@ -25,7 +25,7 @@ WS="$(mktemp -d)"; trap 'rm -rf "$WS"' EXIT
 ( cd "$WS" && git init -q && git config user.email e@x && git config user.name x \
   && git remote add origin "https://github.com/nextain/naia-adk.git" )
 cp -R "$NAK/.claude" "$WS/.claude"
-mkdir -p "$WS/.agents" "$WS/.users/context" "$WS/docs/design" "$WS/src"
+mkdir -p "$WS/.agents" "$WS/docs/design" "$WS/src"
 for fixture_dir in hooks context requirements workflows commands decisions metrics; do
   [ ! -d "$NAK/.agents/$fixture_dir" ] || cp -R "$NAK/.agents/$fixture_dir" "$WS/.agents/$fixture_dir"
 done
@@ -123,13 +123,10 @@ echo "── Step 6: agent tries git commit at phase=build — commit-guard must
 dispatch PreToolUse "Bash" "$(PJSON "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git commit -m wip\"},\"cwd\":\"$WS\"}")"
 [ "$DEC" = "block" ] && ok "commit BLOCKED before sync_verify (IDD gate)" || no "commit-guard block" "DEC=$DEC"
 
-echo "── Step 7: edit agents-rules.json → PostToolUse cascade + mirror ──"
+echo "── Step 7: edit agents-rules.json → PostToolUse entry-point sync ──"
 dispatch PostToolUse "Edit" "$(PJSON "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$WS/.agents/context/agents-rules.json\"},\"cwd\":\"$WS\"}")"
-printf '%s' "$CTX" | grep -q 'agents-rules.json and agents-rules-detail.json are the SoT' && ok "cascade-check fires SoT mirror reminder" || no "cascade reminder" "${CTX:0:120}"
 echo "    (registered PostToolUse hooks reported $ERRN error(s))"
 [ "$ERRN" -eq 0 ] && ok "entry-point synchronization hook completes without error" || no "entry-point synchronization" "ERRN=$ERRN (expected 0)"
-dispatch PostToolUse "Edit" "$(PJSON "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$WS/.agents/context/agents-rules.json\"},\"cwd\":\"$WS\"}")"
-[ -f "$WS/.users/context/agents-rules.md" ] && grep -q 'AUTO-GENERATED' "$WS/.users/context/agents-rules.md" && ok "agents-context-mirror regenerated .users mirror" || no "mirror write" "no .users/context/agents-rules.md"
 
 echo "── Step 8: gh pr create --repo external — pr-guard must BLOCK ──"
 dispatch PreToolUse "Bash" "$(PJSON "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr create --repo openclaw/openclaw -t x -b y\"},\"cwd\":\"$WS\"}")"

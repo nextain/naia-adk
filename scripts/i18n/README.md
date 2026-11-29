@@ -6,23 +6,13 @@ Small-model KO→EN translation for the **hand-curated** root context docs.
 
 ## Why this exists
 
-Two different doc-mirror conventions live in this workspace:
+In `naia-adk`, `.agents/` is the single source of truth for agent rules and
+context (the legacy `.users/` dual-context mirror has been removed).
 
-- **ADK series** (`naia-adk`, `naia-business-adk`, `naia-corp-adk`):
-  `.users/context/*.md` is a *mechanical* JSON→MD render of
-  `.agents/context/*.json`, kept in sync by the wired
-  `agents-context-mirror.js` PostToolUse hook. Same language, no translation.
-  **Not handled here** — it is self-maintaining.
-
-- **Root `alpha-adk`**: `.users/context/*.md` is **hand-curated** Korean
-  human documentation (governance / philosophy / rules guides, with a
-  Copyright banner — *not* a hook render). Its English counterpart
-  `.users/context/en/*.md` had **no automation** and drifted (only
-  `contributing.md` + `philosophy.md` existed, ~28 days stale).
-
-This pipeline is the "translate on context update via a small model" step:
-it regenerates `.users/context/en/<name>.md` from the Korean source with a
-small LLM, pinning NAIA terminology and preserving Markdown structure.
+This pipeline translates hand-curated Korean Markdown documents (configurable
+via `I18N_SRC_DIR` and `I18N_DST_DIR`, defaulting to `docs/context` →
+`docs/context/en`) into English with a small LLM, pinning NAIA terminology and
+preserving Markdown structure.
 
 ## Usage
 
@@ -34,7 +24,7 @@ python3 scripts/i18n/translate-ctx.py --dry-run  # show what would run
 python3 scripts/i18n/translate-ctx.py --only philosophy,readme
 ```
 
-Idempotent: a content-hash sidecar (`.users/context/en/.translate-state.json`)
+Idempotent: a content-hash sidecar (`<I18N_DST_DIR>/.translate-state.json`)
 records source and output hashes per managed file; unchanged sources are skipped.
 Re-running after editing a Korean doc re-translates only that doc. Deleting or
 renaming a managed source also removes its stale English output and receipt;
@@ -56,13 +46,8 @@ it is injected into every prompt.
 
 ## Wiring
 
-Claude Code and Codex use the same portable Node hook. PostToolUse only
-queues changed `.users/context/*.md` names in sorted, deduplicated form;
-it never calls a model per edit. Queue updates and translation execution use
-separate atomic locks, so concurrent edits remain enqueueable while only one
-translator drains every claimed batch. A failed batch keeps the previous
-English files intact and merges its claim back for retry. Stop routes the
-batch through Haiku 4.5, Codex Luna (low reasoning), then Sonnet. Every
+Invoke `python3 scripts/i18n/translate-ctx.py` directly (with `I18N_SRC_DIR` /
+`I18N_DST_DIR` when translating a hand-curated Markdown directory). Every
 adapter is built by the shared shell-free invocation helper and receives the
 prompt on stdin rather than in command-line arguments.
 

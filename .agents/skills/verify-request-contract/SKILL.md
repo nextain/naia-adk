@@ -98,7 +98,7 @@ Examples must pass not only AJV structural validation but also the runtime valid
 ```powershell
 node .claude/hooks/sync-entry-points.js --check
 node .claude/hooks/test/run-sync-entry-points-test.cjs
-node -e "const fs=require('fs');const a=fs.readFileSync('.agents/skills/verify-request-contract/SKILL.md'),u=fs.readFileSync('.users/skills/verify-request-contract/SKILL.md');if(!a.equals(u)||fs.readFileSync('.claude/skills/verify-request-contract','utf8').trim()!=='../../.agents/skills/verify-request-contract')process.exit(1)"
+node -e "const fs=require('fs');if(fs.readFileSync('.claude/skills/verify-request-contract','utf8').trim()!=='../../.agents/skills/verify-request-contract')process.exit(1)"
 git check-ignore .agents/harness/units/probe .agents/harness/quarantine/probe .agents/harness/receipts-v2/probe .agents/harness/claims/probe .agents/harness/locks/probe .claude/git-push-approved.marker
 ```
 
@@ -166,7 +166,6 @@ On FAIL, fix the failing invariant and files, then re-run everything from step 1
 | `.agents/requirements/sources/USR-*-code-complexity-*.json` | Original user authority artifacts for the complexity waiver policy |
 | `.agents/requirements/RCI-*.yaml` | Request contract integrity requirements and per-stage review traces |
 | `.agents/requirements/_index.yaml` | RCI ID, title, and status index |
-| `.users/context/request-contract.md` | Downstream operations guide |
 | `.agents/skills/review-pass/SKILL.md` | Full-bundle adversarial review protocol |
 | `.agents/skills/review-pass/scripts/{review-preflight,measure-complexity}.mjs` | Repository-wide changed-complexity executable preflight gate |
 | `packages/artifacts-spec/schemas/request-contract.schema.json` | Shared contract schema |

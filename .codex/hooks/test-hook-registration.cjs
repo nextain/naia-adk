@@ -33,7 +33,6 @@ const postToolHooks = registry.hooks.PostToolUse.flatMap((entry) => entry.hooks 
 const resultHook = postToolHooks.find((hook) => hook.statusMessage === "Checking subagent result contract");
 const stopHooks = registry.hooks.Stop.flatMap((entry) => entry.hooks || []);
 const stopContractHook = stopHooks.find((hook) => /request-contract\.cjs/.test(hook.command));
-const stopTranslationHook = stopHooks.find((hook) => /context-translation-batch\.cjs/.test(hook.command));
 const stopRecoveryHook = stopHooks.find((hook) => /session-contract-recovery\.cjs/.test(hook.command));
 const allHooks = Object.values(registry.hooks).flatMap((entries) => entries.flatMap((entry) => entry.hooks || []));
 assert.ok(spawnHook);
@@ -42,16 +41,12 @@ assert.ok(costHook);
 assert.ok(enforcingHook);
 assert.ok(resultHook);
 assert.ok(stopContractHook);
-assert.ok(stopTranslationHook);
 assert.ok(stopRecoveryHook);
-assert.equal(stopHooks.length, 3, "Stop must retain the contract gate, retryable context translation flush, and recovery lease");
+assert.equal(stopHooks.length, 2, "Stop must retain the contract gate and recovery lease");
 assert.match(stopContractHook.command, /stop_hook_unavailable/);
 assert.match(stopContractHook.command, /exit 0/);
 assert.match(decodeWindowsCommand(stopContractHook.commandWindows), /stop_hook_unavailable/);
 assert.match(decodeWindowsCommand(stopContractHook.commandWindows), /exit 0/);
-assert.match(stopTranslationHook.command, /--flush/);
-assert.match(stopTranslationHook.command, /exit 0/);
-assert.match(decodeWindowsCommand(stopTranslationHook.commandWindows), /exit 0/);
 assert.ok(contextBudgetEntry,"retained-context budget guard must remain registered");
 assert.equal(contextBudgetEntry.matcher,undefined,"context budget applies to every pre-tool event");
 assert.equal(sessionContractEntry.matcher,"Bash|shell_command|exec_command|(?:.*[.:/]exec_command)|(?:.*[.:/]shell_command)|Edit|Write|NotebookEdit|apply_patch");
@@ -191,14 +186,6 @@ try {
   });
   assert.equal(stopWithoutAdapter.status, 0, stopWithoutAdapter.stderr);
   assert.equal(JSON.parse(stopWithoutAdapter.stdout).decision, "block");
-
-  const translationWithoutRoot = spawnSync("sh", ["-c", stopTranslationHook.command], {
-    cwd: scratch,
-    env: noInheritedEnvironment,
-    input: stopInput,
-    encoding: "utf8",
-  });
-  assert.equal(translationWithoutRoot.status, 0, translationWithoutRoot.stderr);
  }
 
   const isolatedCodexHook = path.join(scratch, "isolated-codex", ".codex", "hooks", "request-contract.cjs");

@@ -131,10 +131,8 @@ test("DSO-003 active operator pages honor the requested limit beyond the observe
 	assert.equal(payload.jobs.at(-1).jobId, "active-cli-299");
 });
 
-test("DSO-012 backend selection instructions require cutover for existing registrations in both mirrors", () => {
+test("DSO-012 backend selection instructions require cutover for existing registrations", () => {
 	const english = readFileSync(new URL("../SKILL.md", import.meta.url), "utf8");
-	const korean = readFileSync(new URL("../../../../.users/skills/manage-discord-sessions/SKILL.md", import.meta.url), "utf8");
 	assert.match(english, /For an existing registration, changing `backend\.selected` is a managed runtime change and must use the verified candidate cutover procedure/);
 	assert.doesNotMatch(english, /After changing `backend\.selected`, run `service install` again/);
-	assert.match(korean, /기존 등록의 `backend\.selected` 변경은 관리 런타임 전환이므로, 일반 `service install`이나 restart로 덮어쓰지 말고 아래의 검증된 후보 cutover 절차를 사용합니다/);
 });

@@ -61,7 +61,6 @@ for (const name of canonicalTestNames) {
 const supportedAdapterNames = ["agy", "claude", "codex", "grok", "opencode"];
 const configTexts = [
 	fs.readFileSync(path.join(canonical, "references", "configuration-and-requirements.md"), "utf8"),
-	fs.readFileSync(path.join(root, ".users", "skills", "review-pass", "references", "configuration-and-requirements.md"), "utf8"),
 ];
 for (const configText of configTexts) {
 	assert.doesNotMatch(configText, /\bgemini\b/, "unsupported gemini adapter must not appear in review configuration");
@@ -77,20 +76,8 @@ for (const configText of configTexts) {
 const consensusContract = fs.readFileSync(path.join(canonical, "references", "consensus-and-convergence.md"), "utf8");
 const invocationContract = fs.readFileSync(path.join(canonical, "references", "invocation-and-output.md"), "utf8");
 const deliveryContract = fs.readFileSync(path.join(canonical, "references", "reporting-and-delivery.md"), "utf8");
-const userConsensusContract = fs.readFileSync(path.join(root, ".users", "skills", "review-pass", "references", "consensus-and-convergence.md"), "utf8");
-const humanSummary = fs.readFileSync(path.join(root, ".users", "skills", "review-pass", "SKILL.md"), "utf8");
 
-const gracefulDegradationSection = (text) => {
-	const match = text.match(/^## 7\. Graceful Degradation\n[\s\S]*?(?=^## 8\.)/m);
-	assert.ok(match, "review-pass graceful degradation section must be present");
-	return match[0];
-};
-assert.equal(
-	gracefulDegradationSection(userConsensusContract),
-	gracefulDegradationSection(consensusContract),
-	".users review-pass graceful degradation must match the canonical contract",
-);
-
+assert.match(consensusContract, /^## 7\. Graceful Degradation\n[\s\S]*?(?=^## 8\.)/m, "review-pass graceful degradation section must be present");
 assert.match(consensusContract, /Only `ACCEPTED` enters auto-fix/);
 assert.match(consensusContract, /`REJECTED` is recorded without modification/);
 assert.match(consensusContract, /`UNRESOLVED` blocks CLEAN and release eligibility/);
@@ -98,7 +85,5 @@ assert.match(invocationContract, /evidence_status: ACCEPTED \| REJECTED \| UNRES
 assert.match(invocationContract, /evidence_checked: string\[\]/);
 assert.match(deliveryContract, /Consensus alone never authorizes a modification/);
 assert.match(deliveryContract, /evidence-`UNRESOLVED` finding/);
-assert.match(humanSummary, /`ACCEPTED`인 결함만 자동 수정/);
-assert.match(humanSummary, /`UNRESOLVED`는 Clean을 차단/);
 
 console.log("review-pass distribution parity: PASS");

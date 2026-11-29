@@ -20,8 +20,6 @@ SCRIPT_SOURCE = SCRIPT.read_text("utf-8")
 CLI_SOURCE = Path(__file__).with_name("cli_invocation.py").read_text("utf-8")
 PROCESS_SOURCE = Path(__file__).with_name("cli_process.py").read_text("utf-8")
 SUBPROCESS_SOURCE = SCRIPT_SOURCE + CLI_SOURCE + PROCESS_SOURCE
-EN_REPO_STRUCTURE = SCRIPT.parents[2] / ".users" / "context" / "en" / "repo-structure-standard.md"
-assert "(Korean mirror)" not in EN_REPO_STRUCTURE.read_text("utf-8"), "English mirror title incorrectly labels itself Korean"
 
 for required_cli_guard in ["build_cli_invocation", "parse_cli_route", "call_cli_adapter", '"--no-session-persistence"', '"--setting-sources"',
                            '"--skip-git-repo-check"', 'model_reasoning_effort=',

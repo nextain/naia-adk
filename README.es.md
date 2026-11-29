@@ -46,11 +46,7 @@ espacio de trabajo con `pnpm serve -- --root /path/to/workspace`.
 
 Le da a un agente de IA un conjunto de directorios con lugares fijos para todo,
 para que pueda empezar a trabajar de inmediato. El contexto orientado a la IA vive
-en `.agents/` (inglés, JSON/YAML). Las guías legibles por personas viven en
-`.users/context/` (coreano) y `.users/context/en/` (inglés). Ese espejo es
-parcial, no una copia completa — solo contiene los documentos que una persona
-necesita leer (por ejemplo, los skills son canónicos bajo `.agents/skills/`, y
-solo algunos se reflejan en `.users/skills/`). Los skills, los datos y los
+en `.agents/` (inglés, JSON/YAML). Los skills, los datos y los
 proyectos tienen ubicaciones designadas, así que el espacio de trabajo se ve igual
 sin importar qué herramienta lo abra.
 
@@ -215,7 +211,7 @@ se detuvo.
 ### El formato es el contrato
 
 El corazón de Naia ADK no es una herramienta concreta sino un **formato**. La
-disposición de directorios (`.agents/`, `.users/`, `skills/`, `data-*/`) y los
+disposición de directorios (`.agents/`, `skills/`, `work/`, `projects/`, `data-*/`) y los
 esquemas de archivos (`agents-rules.json`, `SKILL.md`) son un acuerdo fijo, y
 cualquier herramienta capaz de leer ese acuerdo puede consumir el mismo espacio de
 trabajo. Claude Code, Codex, opencode, naia-agent, agy y muse leen cada uno el
@@ -272,14 +268,12 @@ colaboración organizacional, es opcional.
 ## Estructura
 
 El repositorio se divide en código de runtime (`packages/`), reglas y contexto
-(`.agents/`, `.users/`), skills (`skills/`, `.agents/skills/`) y los directorios
+(`.agents/`), skills (`skills/`, `.agents/skills/`) y los directorios
 de datos que cada fork rellena.
 
 | Directory | Purpose |
 |-----------|---------|
 | `.agents/` | Contexto para la IA (inglés, JSON/YAML) — única fuente de verdad de las reglas |
-| `.users/context/` | Guías legibles por personas (coreano, Markdown) |
-| `.users/context/en/` | Espejo legible en inglés (Markdown) |
 | `.claude/` | Config de Claude Code, hooks, enlaces de skills |
 | `skills/` | Skills operativos/de runtime (servidos por la API del panel) |
 | `scripts/` | Scripts de utilidades |

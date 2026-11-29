@@ -95,7 +95,7 @@ export const ISSUE_DRIVEN_DEVELOPMENT_WORKFLOW: WorkflowSpec = {
     { id: "review", name: "Review (TWO consecutive passes)", isGate: false, iterativeReview: true },
     { id: "test", name: "E2E Test", isGate: false },
     { id: "post-test-review", name: "Post-test Review", isGate: false, iterativeReview: true },
-    { id: "sync", name: "Sync (.agents/ ↔ .users/)", isGate: true },
+    { id: "sync", name: "Sync (.agents/ SoT)", isGate: true },
     { id: "report", name: "Report", isGate: false },
     { id: "commit", name: "Commit + PR", isGate: false },
     { id: "close", name: "Close (gate)", isGate: true },

@@ -64,8 +64,6 @@ FAIL criteria:
 |---|---|
 | `packages/benchmark-contract/**` | Schemas, runner, adapters, grader, tests |
 | `.agents/context/development-model-routing.yaml` | AI canonical routing and promotion contract |
-| `.users/context/development-model-routing.md` | Korean user mirror |
-| `.users/context/en/development-model-routing.md` | English user mirror |
 
 ## Exceptions
 

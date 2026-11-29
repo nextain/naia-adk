@@ -8,7 +8,7 @@
 # stdin schema) under REAL conditions: real `git init` repos with real
 # remotes (pr/commit/git-push execSync paths), real .claude markers /
 # design-doc-unlock, real contracts + progress + registry bindings, real
-# deploy config+approvals, real .agents/.users dirs.
+# deploy config+approvals, real .agents dirs.
 #
 # Assertions are EFFECTIVE-behavior, not byte-parity: a SHOULD-block case
 # must yield the block decision Claude acts on; SHOULD-pass must NOT block;
@@ -188,25 +188,11 @@ fire prod-gateway-guard "$(J "$(printf '{"tool_name":"Write","tool_input":{"file
 fire prod-gateway-guard "$(J "$(printf '{"tool_name":"Edit","tool_input":{"file_path":".env.local","new_string":"K=%s"}}' "$SENTINEL_KEY")")"; a_block "pgg block: prod key in .env.local (Edit new_string)"
 unset PROD_MASTER_KEY_SHA256
 
-# ── cascade-check (PostToolUse) ─────────────────────────────────────────────
+# ── cascade-check (PostToolUse — no-op after .users/ deprecation) ───────────
 echo "cascade-check:"
 fire cascade-check "$(J '{"tool_name":"Bash","tool_input":{"file_path":"x"}}')";                              a_pass  "ccg pass: non-Edit/Write"
 fire cascade-check "$(J '{"tool_name":"Edit","tool_input":{"file_path":"src/app.ts"}}')";                     a_pass  "ccg pass: unrelated file (no reminder)"
-fire cascade-check "$(J '{"tool_name":"Edit","tool_input":{"file_path":"x/.agents/context/agents-rules.json"}}')"; a_has "ccg ctx: agents-rules.json SoT reminder" "agents-rules.json and agents-rules-detail.json are the SoT"
-fire cascade-check "$(J '{"tool_name":"Write","tool_input":{"file_path":"x/.agents/context/project-index.yaml"}}')"; a_has "ccg ctx: triple-mirror reminder" "Triple-mirror rule"
-
-# ── agents-context-mirror (real .agents/.users → real md write) ─────────────
-echo "agents-context-mirror:"
-ACM="$ROOT/acm"; mkdir -p "$ACM/.agents/context" "$ACM/.users/context"
-printf '{"a":1,"b":{"c":"x"}}' > "$ACM/.agents/context/proj.json"
-fire agents-context-mirror "$(J '{"tool_input":{"file_path":""}}')";                                          a_pass  "acm pass: no fp"
-fire agents-context-mirror "$(J '{"tool_input":{"file_path":"src/x.ts"}}')";                                  a_pass  "acm pass: non-target"
-OUT="$(printf '{"tool_input":{"file_path":"%s/.agents/context/proj.json"}}' "$ACM" | node "$HOOKS/agents-context-mirror.js" 2>/dev/null)"
-{ printf '%s' "$OUT"|grep -q '"systemMessage"' && [ -f "$ACM/.users/context/proj.md" ] && grep -q 'AUTO-GENERATED' "$ACM/.users/context/proj.md"; } && ok || bad "acm write: real md generated + systemMessage"
-# no .users dir → skip (no write, no crash)
-ACM2="$ROOT/acm2"; mkdir -p "$ACM2/.agents/context"; printf '{"x":1}' > "$ACM2/.agents/context/p.json"
-OUT="$(printf '{"tool_input":{"file_path":"%s/.agents/context/p.json"}}' "$ACM2" | node "$HOOKS/agents-context-mirror.js" 2>/dev/null)"; RC=$?
-{ [ "$RC" = 0 ] && [ ! -f "$ACM2/.users/context/p.md" ]; } && ok || bad "acm skip: no .users dir → no write"
+fire cascade-check "$(J '{"tool_name":"Edit","tool_input":{"file_path":"x/.agents/context/agents-rules.json"}}')"; a_pass "ccg pass: .agents/ SoT (no mirror reminder)"
 
 # ── session-inject (UserPromptSubmit; real contract bindings/unbound/optout) ─
 echo "session-inject:"

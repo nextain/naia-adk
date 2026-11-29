@@ -45,11 +45,7 @@ Der Server-CLI akzeptiert `--port`, `--host` und `--root`; zeige z. B. mit
 
 Es gibt einem KI-Agenten eine Verzeichnisstruktur mit festen Plätzen für alles, sodass
 er sofort losarbeiten kann. KI-seitiger Kontext liegt in `.agents/` (Englisch,
-JSON/YAML). Menschenlesbare Anleitungen liegen in `.users/context/` (Koreanisch)
-und `.users/context/en/` (Englisch). Dieser Spiegel ist partiell, keine
-vollständige Kopie — er enthält nur die Dokumente, die ein Mensch lesen muss
-(Skills sind z. B. kanonisch unter `.agents/skills/`, nur einige sind nach
-`.users/skills/` gespiegelt). Skills, Daten und Projekte haben alle feste Orte,
+JSON/YAML). Skills, Daten und Projekte haben alle feste Orte,
 sodass der Workspace gleich aussieht, egal welches Tool ihn öffnet.
 
 ### Dashboard und API
@@ -210,7 +206,7 @@ sie stoppte.
 ### Das Format ist der Vertrag
 
 Das Herz von Naia ADK ist kein bestimmtes Tool, sondern ein **Format**. Das
-Verzeichnislayout (`.agents/`, `.users/`, `skills/`, `data-*/`) und die
+Verzeichnislayout (`.agents/`, `skills/`, `work/`, `projects/`, `data-*/`) und die
 Dateischemas (`agents-rules.json`, `SKILL.md`) sind eine feste Vereinbarung, und
 jedes Tool, das diese Vereinbarung lesen kann, kann denselben Workspace
 konsumieren. Claude Code, Codex, opencode, naia-agent, agy und muse lesen je
@@ -267,14 +263,12 @@ Kollaboration brauchst, ist optional.
 ## Struktur
 
 Das Repo gliedert sich in Runtime-Code (`packages/`), Regeln und Kontext
-(`.agents/`, `.users/`), Skills (`skills/`, `.agents/skills/`) und die
+(`.agents/`), Skills (`skills/`, `.agents/skills/`) und die
 Datenverzeichnisse, die jeder Fork füllt.
 
 | Directory | Purpose |
 |-----------|---------|
 | `.agents/` | KI-seitiger Kontext (Englisch, JSON/YAML) — Single Source of Truth für Regeln |
-| `.users/context/` | Menschenlesbare Anleitungen (Koreanisch, Markdown) |
-| `.users/context/en/` | Englischer menschenlesbarer Spiegel (Markdown) |
 | `.claude/` | Claude-Code-Konfiguration, Hooks, Skill-Symlinks |
 | `skills/` | Operative/Runtime-Skills (von der Dashboard-API serviert) |
 | `scripts/` | Hilfsskripte |

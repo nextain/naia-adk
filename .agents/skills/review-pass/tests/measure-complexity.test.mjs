@@ -207,13 +207,13 @@ test("normative skill references cannot bypass executable instruction measuremen
 	} finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("human-facing skill mirrors are governed source", () => {
-	const root = mkdtempSync(join(tmpdir(), "review-user-skill-mirror-"));
+test("canonical skill references are governed source", () => {
+	const root = mkdtempSync(join(tmpdir(), "review-agent-skill-ref-"));
 	try {
 		execFileSync("git", ["-C", root, "init", "-q"]);
 		execFileSync("git", ["-C", root, "config", "user.email", "test@example.invalid"]);
 		execFileSync("git", ["-C", root, "config", "user.name", "Complexity Test"]);
-		const references = join(root, ".users/skills/example/references");
+		const references = join(root, ".agents/skills/example/references");
 		mkdirSync(references, { recursive: true });
 		writeFileSync(join(references, "policy.md"), content(10));
 		execFileSync("git", ["-C", root, "add", "."]);
@@ -223,7 +223,7 @@ test("human-facing skill mirrors are governed source", () => {
 		const result = spawnSync(process.execPath, [script, "--root", root, "--base", "HEAD", "--json"], { encoding: "utf8" });
 		assert.equal(result.status, 2);
 		const report = JSON.parse(result.stdout);
-		assert.equal(report.files.find((file) => file.path === ".users/skills/example/references/policy.md")?.status, "REFACTOR_REQUIRED");
+		assert.equal(report.files.find((file) => file.path === ".agents/skills/example/references/policy.md")?.status, "REFACTOR_REQUIRED");
 	} finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -330,15 +330,10 @@ test("review pass makes deterministic complexity a pre-review Clean blocker", ()
 		readFileSync(resolve(root, ".agents/skills/review-pass/SKILL.md"), "utf8"),
 		...referenceFiles.map((file) => readFileSync(resolve(root, ".agents/skills/review-pass/references", file), "utf8")),
 	].join("\n");
-	const mirror = [
-		readFileSync(resolve(root, ".users/skills/review-pass/SKILL.md"), "utf8"),
-		...referenceFiles.map((file) => readFileSync(resolve(root, ".users/skills/review-pass/references", file), "utf8")),
-	].join("\n");
 	assert.match(skill, /review-preflight\.mjs --root \{repo\} --base \{baseline_ref\} --json/);
 	assert.match(skill, /Execute the mandatory repository-wide preflight command shown above/);
 	assert.match(skill, /waiver_claim_mismatch/);
 	assert.match(skill, /source:USR-NNN#sha256:<digest>/);
 	assert.match(skill, /complexitySha256/);
 	assert.match(skill, /unwaived deterministic refactor requirement remains/);
-	assert.match(mirror, /waiver_claim_mismatch/);
 });

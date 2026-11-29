@@ -43,14 +43,10 @@ just one of them, use `pnpm dev:server` (→ 3141) or `pnpm dev:dashboard`
 ### The workspace scaffold
 
 It gives an AI agent a set of directories with fixed places for everything, so it
-can start working immediately. AI-facing context lives in `.agents/` (English,
-JSON/YAML). Human-readable guides live in `.users/context/` (Korean) and
-`.users/context/en/` (English).
-That mirror is partial, not a full copy — it holds the documents a human needs
-to read (for example, skills are canonical under `.agents/skills/`, and only some
-are mirrored into `.users/skills/`). Skills, data, and projects all have
-designated locations, so the workspace looks the same no matter which tool opens
-it.
+can start working immediately. Rules and context live in `.agents/` (English,
+JSON/YAML) as the single source of truth. Skills, data, general working
+documents (`work/`), and project repositories (`projects/`) all have designated
+locations, so the workspace looks the same no matter which tool opens it.
 
 ### Dashboard and API
 
@@ -207,7 +203,7 @@ translation shows the estimated cost first and can resume from where it stopped.
 ### The format is the contract
 
 The heart of Naia ADK is not a particular tool but a **format**. The directory
-layout (`.agents/`, `.users/`, `skills/`, `data-*/`) and the file schemas
+layout (`.agents/`, `skills/`, `work/`, `projects/`, `data-*/`) and the file schemas
 (`agents-rules.json`, `SKILL.md`) are a fixed agreement, and any tool that can
 read that agreement can consume the same workspace. Claude Code, Codex, opencode,
 naia-agent, agy, and muse each read the same workspace without embedding one
@@ -261,19 +257,17 @@ for when you need organizational collaboration, is optional.
 ## Structure
 
 The repository divides into runtime code (`packages/`), rules and context
-(`.agents/`, `.users/`), skills (`skills/`, `.agents/skills/`), and the data
-directories each fork fills in.
+(`.agents/`), skills (`skills/`, `.agents/skills/`), canonical documentation
+(`docs/`), and the workspace/data directories each fork fills in.
 
 | Directory | Purpose |
 |-----------|---------|
-| `.agents/` | AI-facing context (English, JSON/YAML) — single source of truth for rules |
-| `.users/context/` | Human-readable guides (Korean, Markdown) |
-| `.users/context/en/` | English human-readable mirror (Markdown) |
+| `.agents/` | Rules and context (English, JSON/YAML) — single source of truth |
 | `.claude/` | Claude Code config, hooks, skill symlinks |
 | `skills/` | Operational/runtime skills (served by the dashboard API) |
 | `scripts/` | Utility scripts |
 | `templates/` | Document templates |
-| `docs/` | Architecture docs, design specs |
+| `docs/` | Canonical shared documentation, architecture docs, design specs |
 | `packages/` | Runtime packages (pnpm workspace) |
 | `config/` | Example worker-tier profiles and deploy config |
 
@@ -322,14 +316,15 @@ architecture.
 
 ### Data directories (gitignored, filled per fork)
 
-These four never get committed. Whoever forks the repo fills in their own data.
+These directories never get committed (only their `README.md` files are tracked). Whoever forks the repo fills in their own data.
 
 | Directory | Scope | Content |
 |-----------|-------|---------|
 | `data-company/` | Company | Company-wide docs, shared resources |
 | `data-teams/` | Team | Team documents (strategy, accounting, etc.) |
 | `data-private/` | Personal | Personal data, env files, private docs |
-| `projects/` | Personal | Project repos (submodules) |
+| `work/` | Workspace | Default folder for non-project general business documents, drafts, and session materials (distinct from `.agents/work/` internal runtime state) |
+| `projects/` | Personal / Team | Code and collaboration project repositories (submodules/clones) |
 
 ### Two skill trees
 

@@ -192,12 +192,6 @@ const reviewSkill = fs.readFileSync(path.join(root, ".agents", "skills", "review
 const reviewConsensus = fs.readFileSync(path.join(root, ".agents", "skills", "review-pass", "references", "consensus-and-convergence.md"), "utf8");
 assert.match(reviewConsensus, /Do not turn CONTESTED into an automatic user prompt/);
 assert.match(reviewConsensus, /Only a remaining material\s+decision pauses for user input/);
-const verifySkillMirror = fs.readFileSync(path.join(root, ".users", "skills", "verify-implementation", "SKILL.md"), "utf8");
-assert.match(verifySkillMirror, /범위 내 구현·테스트·문서 정합성 결함은 반복 승인 없이 자동 수정/);
-assert.match(verifySkillMirror, /AskUserQuestion.*대상이 아닙니다/s);
-const reviewSkillMirror = fs.readFileSync(path.join(root, ".users", "skills", "review-pass", "SKILL.md"), "utf8");
-assert.match(reviewSkillMirror, /CONTESTED.*즉시 사용자 질문으로 바꾸지 않습니다/s);
-assert.match(reviewSkillMirror, /독립 중재자\(arbiter\)를 우선 실행/);
 
 assert.match(rules.ai_workflow.dead_code_safety.rules.join("\n"), /bounded recoverable deletion is already authorized/);
 assert.match(rules.conventions.git_workflow.owned_repo_posting_authority, /does not require a second approval/);

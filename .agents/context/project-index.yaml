@@ -12,17 +12,10 @@ workspace:
   repo: nextain/naia-adk
   visibility: public
 
-# 서브모듈 정의
-# 이 워크스페이스가 담은 서브모듈. 포크가 자기 것을 채운다.
-# 형태: <이름>: { path, type, description, repo, visibility, rulesEntrypoint, status }
+# 포크가 채우는 항목: <이름>: { path, type, description, repo, visibility, rulesEntrypoint, status }
 submodules: {}
-
-# 이 워크스페이스 안에 체크아웃된 프로젝트. 포크가 자기 것을 채운다.
-# 형태: <이름>: { path, type, description, repo, visibility, rulesEntrypoint, status }
 local_projects: {}
-
-# 체크아웃하지 않고 GitHub 에만 두는 저장소. 포크가 자기 것을 채운다.
-# 형태: <이름>: { type, description, repo, visibility, usedBy, status }
+# GitHub 전용 저장소: <이름>: { type, description, repo, visibility, usedBy, status }
 github_only_repos: {}
 
 # 회사 문서. `pnpm adk:setup -- --company <주소>`가 받아 둔다.

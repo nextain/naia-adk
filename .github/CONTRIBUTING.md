@@ -66,8 +66,8 @@ skills, context standards, the server, and the dashboard. Fork-specific data (un
 | Type | Difficulty | Where to start |
 |---|---|---|
 | Bug report | low | [GitHub Issues](https://github.com/nextain/naia-adk/issues) with repro steps |
-| Docs | low | [`README.md`](../README.md), [`docs/`](../docs/), [`.users/`](../.users/) |
-| Translation | low | [`.users/`](../.users/) language mirrors |
+| Docs | low | [`README.md`](../README.md), [`docs/`](../docs/) |
+| Translation | low | Localized `README.*.md` and `docs/` guides |
 | Skills | medium | [`skills/`](../skills/) — reusable AI procedures |
 | Dashboard / server | medium–high | [`packages/dashboard`](../packages/dashboard), [`packages/server`](../packages/server) |
 | Context / governance | medium | [`.agents/`](../.agents/) — one good context file prevents 100 low-quality AI PRs |
@@ -120,6 +120,6 @@ Assisted-by: Claude Code
 ## 8. License
 
 - **Source code** — [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
-- **AI context** (`.agents/`, `.users/`) — [CC-BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+- **AI context** (`.agents/`) — [CC-BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
 
 By contributing, you agree your contribution is licensed under these terms.
