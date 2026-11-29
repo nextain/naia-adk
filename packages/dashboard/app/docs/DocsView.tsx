@@ -24,6 +24,7 @@ import {
   type FavoriteItem,
   type FileKind,
   type FolderGridEntry,
+  type Source,
 } from "./kinds"
 import {
   archiveBadgeLabel,
@@ -76,15 +77,7 @@ import { LinkedCardsPanel } from "./LinkedCardsPanel"
 import type { LedgerCardItem } from "../work/work-ledger-view"
 
 export type TreeNode = DocTreeNode
-
-export interface Source {
-  id: string
-  title: string
-  tree: TreeNode[]
-  tab?: DocTab
-  missing?: boolean
-  readOnly?: boolean
-}
+export type { Source } from "./kinds"
 
 export interface SearchHit {
   source: string

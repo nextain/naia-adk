@@ -1,7 +1,7 @@
 "use client"
 
 import React from "react"
-import Link from "next/link"
+import { DashboardLink as Link } from "../components/LinkContext.tsx"
 import {
   Folder,
   Star,
@@ -11,7 +11,7 @@ import {
   FileCode,
   File as FileIcon,
   BookOpen,
-} from "lucide-react"
+} from "../components/icons.tsx"
 import {
   createBreadcrumbs,
   formatFileSize,

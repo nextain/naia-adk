@@ -1,7 +1,6 @@
 "use client"
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
-import { useRouter } from "next/navigation"
 import type { Locale, TranslationKey } from "./types.ts"
 import { LOCALE_COOKIE, LOCALE_STORAGE_KEY, formatMessage, getDict, isLocale, parseLocale, tFor } from "./index.ts"
 
@@ -118,24 +117,18 @@ export function useActiveLocale(): Locale {
 
 export function I18nProvider({
   initialLocale = "ko",
+  onLocaleChange,
   children,
 }: {
   initialLocale?: Locale
+  onLocaleChange?: (locale: Locale) => void
   children: React.ReactNode
 }) {
   const normalizedInitial: Locale = isLocale(initialLocale) ? initialLocale : "ko"
   const [locale, setLocaleState] = useState<Locale>(normalizedInitial)
   const prevInitialRef = useRef<Locale>(normalizedInitial)
-
-  let router: { refresh: () => void } | null = null
-  try {
-    // Safe when rendered outside the Next router (unit render tests).
-    router = useRouter() as unknown as { refresh: () => void }
-  } catch {
-    router = null
-  }
-  const routerRef = useRef(router)
-  routerRef.current = router
+  const onLocaleChangeRef = useRef(onLocaleChange)
+  onLocaleChangeRef.current = onLocaleChange
 
   useEffect(() => {
     if (prevInitialRef.current !== normalizedInitial) {
@@ -164,9 +157,9 @@ export function I18nProvider({
     setLocaleState(next)
     persistLocale(next)
     try {
-      routerRef.current?.refresh()
+      onLocaleChangeRef.current?.(next)
     } catch {
-      // Refresh outside the Next router must never throw.
+      // Locale change callback must never throw.
     }
   }, [])
 

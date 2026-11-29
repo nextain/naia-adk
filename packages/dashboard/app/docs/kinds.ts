@@ -2,6 +2,17 @@
 
 import type { Locale } from "../i18n/types.ts"
 import { formatMessage, getDict } from "../i18n/index.ts"
+import type { DocTreeNode } from "./markdown.ts"
+import type { DocTab } from "./tabs.ts"
+
+export interface Source {
+  id: string
+  title: string
+  tree: DocTreeNode[]
+  tab?: DocTab
+  missing?: boolean
+  readOnly?: boolean
+}
 
 export type FileKind = "doc" | "image" | "video" | "audio" | "pdf" | "text" | "other"
 

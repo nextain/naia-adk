@@ -44,6 +44,8 @@ export interface AxDashboardAdapter {
     writeDoc?(path: string, content: string): Promise<void>
     listNotes?(path: string): Promise<DocNoteItem[]>
     addNote?(path: string, note: string): Promise<void>
+    onUploadFile?(files: FileList | File[]): Promise<void> | void
+    onDownloadDoc?(path: string): Promise<void> | void
   }
   work: {
     loadLedger(): Promise<EmbedLedger>

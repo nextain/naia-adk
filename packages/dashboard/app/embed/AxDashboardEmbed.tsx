@@ -1,16 +1,20 @@
-// Single-source dashboard shell for browser hosts. Reuses the canonical pure
-// modules and shared Next-free components; all data comes from the injected adapter.
-import React, { useEffect, useMemo, useRef, useSyncExternalStore } from "react"
-import Markdown from "react-markdown"
-import remarkGfm from "remark-gfm"
+// Single-source dashboard shell for browser hosts. Reuses the canonical
+// ax.nextain.io components (FolderGrid, DocMarkdown, WorkBoard,
+// ScheduleCalendarGrid) with zero next/* or host-missing dependencies.
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { topNavTabLabel } from "../components/nav-tabs.ts"
-import { formatMessage, tFor, type Locale } from "../i18n/index.ts"
+import { LinkProvider } from "../components/LinkContext.tsx"
+import { I18nProvider } from "../i18n/provider.tsx"
+import { tFor, type Locale } from "../i18n/index.ts"
 import { computeMemoButtonPosition } from "../docs/selection-popup.ts"
-import { splitFrontmatter, type DocTreeNode } from "../docs/markdown.ts"
-import { sortLedgerCards } from "../work/work-ledger-view.ts"
-import { LedgerCardView, type RenderLedgerLink } from "../work/LedgerCardView.tsx"
+import { WorkBoard } from "../work/WorkBoard.tsx"
+import type { LedgerPayload } from "../work/work-ledger-view.ts"
+import type { RenderLedgerLink } from "../work/LedgerCardView.tsx"
 import { EMBED_TABS, type AxDashboardAdapter, type EmbedTabId } from "./adapter.ts"
-import { createAxEmbedController, isHtmlPath, type AxEmbedController, type EmbedState } from "./controller.ts"
+import { createAxEmbedController, type AxEmbedController, type EmbedState } from "./controller.ts"
+import { EmbedDocsPane, isDirectoryInTree } from "./EmbedDocsPane.tsx"
+import { EmbedSchedulePane } from "./EmbedSchedulePane.tsx"
+import { EmbedDecisionsPane } from "./EmbedDecisionsPane.tsx"
 
 export interface AxDashboardEmbedProps {
   adapter: AxDashboardAdapter
@@ -19,20 +23,11 @@ export interface AxDashboardEmbedProps {
   className?: string
 }
 
-const btn = "rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-100 hover:bg-neutral-700"
-
 function hrefDocPath(href: string): string | null {
   const q = href.indexOf("?")
-  if (!href.startsWith("/docs") || q < 0) return null
-  return new URLSearchParams(href.slice(q + 1)).get("path")
-}
-
-function flattenFiles(nodes: DocTreeNode[], depth = 0, out: Array<{ node: DocTreeNode; depth: number }> = []) {
-  for (const node of nodes) {
-    out.push({ node, depth })
-    if (node.type === "directory" && node.children) flattenFiles(node.children, depth + 1, out)
-  }
-  return out
+  if (!href.startsWith("/docs")) return null
+  if (q < 0) return ""
+  return new URLSearchParams(href.slice(q + 1)).get("path") ?? ""
 }
 
 export interface EmbedViewProps {
@@ -42,137 +37,151 @@ export interface EmbedViewProps {
   adapter: AxDashboardAdapter
 }
 
-/** Hook-free presentational view (also directly testable). */
+/** Presentational view wrapping canonical ax.nextain.io 4-tab components. */
 export function AxDashboardEmbedView({ state, locale, controller, adapter }: EmbedViewProps) {
   const t = tFor(locale)
+  const [currentFolder, setCurrentFolder] = useState("")
+
+  const handleLinkNavigate = (href: string): boolean => {
+    if (href.startsWith("/docs")) {
+      const targetPath = hrefDocPath(href) ?? ""
+      if (!targetPath || isDirectoryInTree(state.tree, targetPath)) {
+        setCurrentFolder(targetPath)
+        if (state.tab !== "docs" || state.doc) void controller.closeDoc()
+      } else {
+        void controller.openDoc(targetPath)
+      }
+      return false
+    }
+    if (href.startsWith("/decisions")) {
+      void controller.setTab("decisions")
+      return false
+    }
+    return true
+  }
+
   const renderLink: RenderLedgerLink = ({ href, className, testId, children }) => (
     <a
       href={href}
       data-testid={testId}
       className={className}
       onClick={(e) => {
-        const docPath = hrefDocPath(href)
-        if (docPath) { e?.preventDefault?.(); void controller.openDoc(docPath) }
-        else if (href.startsWith("/decisions")) { e?.preventDefault?.(); void controller.setTab("decisions") }
+        if (!handleLinkNavigate(href)) {
+          e?.preventDefault?.()
+        }
       }}
     >
       {children}
     </a>
   )
-  const empty = <p className="text-sm text-neutral-500">{t("embed.noItems")}</p>
+
+  const ledgerPayload: LedgerPayload | null = useMemo(() => {
+    if (!state.ledger) return null
+    const roles = Array.from(new Set(state.ledger.items.map((item) => item.role))).sort()
+    const now = new Date()
+    const todayDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`
+    return {
+      view: "board",
+      configured: true,
+      available: true,
+      observedAt: now.toISOString(),
+      todayDate,
+      timezone: "Asia/Seoul",
+      warnings: [],
+      roles,
+      items: state.ledger.items,
+      summary: state.ledger.summary,
+      filteredSummary: state.ledger.summary,
+      maxSubagents: state.ledger.maxSubagents ?? null,
+    }
+  }, [state.ledger])
 
   let body: React.ReactNode = null
   if (state.tab === "docs") {
-    if (state.doc) {
-      const { path, content } = state.doc
-      const html = isHtmlPath(path)
-      body = (
-        <div data-testid="embed-doc" className="space-y-3">
-          <div className="flex items-center gap-2">
-            <button type="button" className={btn} onClick={() => controller.closeDoc()} data-testid="embed-doc-back">{t("embed.back")}</button>
-            <span className="text-xs font-mono text-neutral-400">{path}</span>
-            {html && adapter.onOpenHtmlPreview && (
-              <button type="button" className={btn} data-testid="embed-open-preview" onClick={() => controller.openPreview()}>{t("embed.openPreview")}</button>
-            )}
-          </div>
-          {html ? (
-            <pre className="overflow-auto rounded border border-neutral-800 bg-neutral-900 p-3 text-xs text-neutral-300">{content}</pre>
-          ) : (
-            <div data-embed-doc-body className="prose-invert text-sm text-neutral-200">
-              <Markdown remarkPlugins={[remarkGfm]}>{splitFrontmatter(content).body}</Markdown>
-            </div>
-          )}
-          {adapter.renderDocExtra?.(path)}
-        </div>
-      )
-    } else if (!state.tree || state.tree.length === 0) {
-      body = state.tree ? <p className="text-sm text-neutral-500">{t("docs.noDocs")}</p> : null
-    } else {
-      body = (
-        <ul data-testid="embed-doc-tree" className="space-y-0.5 text-sm">
-          {flattenFiles(state.tree).map(({ node, depth }) => (
-            <li key={node.path} style={{ paddingLeft: depth * 12 }}>
-              {node.type === "directory" ? (
-                <span className="text-neutral-500">{node.name}/</span>
-              ) : (
-                <button type="button" data-testid={`embed-doc-${node.path}`} className="text-left text-neutral-200 hover:text-white" onClick={() => void controller.openDoc(node.path)}>{node.name}</button>
-              )}
-            </li>
-          ))}
-        </ul>
-      )
-    }
+    body = (
+      <EmbedDocsPane
+        state={state}
+        locale={locale}
+        controller={controller}
+        adapter={adapter}
+        currentFolder={currentFolder}
+        onChangeFolder={setCurrentFolder}
+        onNavigateHref={handleLinkNavigate}
+      />
+    )
   } else if (state.tab === "work") {
-    const items = state.ledger ? sortLedgerCards(state.ledger.items, locale) : null
     const s = state.ledger?.summary
-    body = !items ? null : items.length === 0 ? empty : (
-      <div className="space-y-2">
-        {s && <p data-testid="embed-work-summary" className="text-xs text-neutral-400">{`${t("work.title")}: ${s.total}`}</p>}
-        {items.map((item) => <LedgerCardView key={item.id} item={item} locale={locale} renderLink={renderLink} />)}
+    body = !ledgerPayload ? null : (
+      <div className="space-y-3">
+        {s && (
+          <p data-testid="embed-work-summary" className="text-xs text-neutral-400">
+            {`${t("work.title")}: ${s.total}`}
+          </p>
+        )}
+        <WorkBoard
+          status="ready"
+          ledger={ledgerPayload}
+          hasBoard={false}
+          renderLink={renderLink}
+          onRefresh={() => void controller.reload()}
+        />
       </div>
     )
   } else if (state.tab === "schedule") {
-    body = !state.schedule ? null : state.schedule.length === 0 ? empty : (
-      <ul className="space-y-2">
-        {state.schedule.map((it) => (
-          <li key={it.id} data-testid={`embed-schedule-${it.id}`} className="rounded-lg border border-neutral-800 bg-neutral-900/50 p-3">
-            <div className="text-sm font-medium text-white">{it.title}</div>
-            <div className="text-[11px] font-mono text-neutral-400">{it.start}{it.end ? ` ~ ${it.end}` : ""}</div>
-            {it.memo && <p className="text-xs text-neutral-400 whitespace-pre-wrap">{it.memo}</p>}
-            {it.docPath && (
-              <button type="button" className={`${btn} mt-1`} data-testid={`embed-schedule-doc-${it.id}`} onClick={() => void controller.openDoc(it.docPath!)}>{t("embed.openDoc")}</button>
-            )}
-          </li>
-        ))}
-      </ul>
+    body = !state.schedule ? null : (
+      <EmbedSchedulePane
+        items={state.schedule}
+        locale={locale}
+        controller={controller}
+        adapter={adapter}
+      />
     )
   } else {
-    body = !state.decisions ? null : state.decisions.length === 0 ? empty : (
-      <ul className="space-y-2">
-        {state.decisions.map((d) => (
-          <li key={d.id} data-testid={`embed-decision-${d.id}`} className="rounded-lg border border-neutral-800 bg-neutral-900/50 p-3 text-xs">
-            <div className="flex gap-2"><span className="font-mono text-neutral-100">{d.code}</span><span className="font-semibold text-amber-300">{d.verdict}</span></div>
-            <div className="text-neutral-300">{d.toolName} · {d.target}</div>
-            <div className="font-mono text-neutral-500">{d.payloadHash} · {d.decidedAt}</div>
-          </li>
-        ))}
-      </ul>
+    body = !state.decisions ? null : (
+      <EmbedDecisionsPane decisions={state.decisions} locale={locale} />
     )
   }
 
   return (
-    <div data-ax-embed className="ax-embed bg-neutral-950 text-neutral-100 min-h-full p-3 space-y-3">
-      <nav role="tablist" className="flex gap-1 border-b border-neutral-800 pb-2">
-        {EMBED_TABS.map((id) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={state.tab === id}
-            data-testid={`embed-tab-${id}`}
-            className={`rounded px-3 py-1 text-sm ${state.tab === id ? "bg-neutral-800 text-white" : "text-neutral-400 hover:text-neutral-200"}`}
-            onClick={() => void controller.setTab(id)}
-          >
-            {topNavTabLabel(id, locale)}
-          </button>
-        ))}
-      </nav>
-      {state.error && <p role="alert" className="text-sm text-rose-300">{state.error}</p>}
-      {state.loading && !body && <p className="text-sm text-neutral-500">{t("embed.loading")}</p>}
-      {body}
-      {state.selection && adapter.onPromptAgent && (
-        <button
-          type="button"
-          data-testid="embed-ask-naia"
-          style={{ position: "fixed", top: state.selection.top, left: state.selection.left }}
-          className="z-50 rounded border border-blue-700 bg-blue-950 px-3 py-1.5 text-xs text-blue-200 shadow"
-          onMouseDown={(e) => e?.preventDefault?.()}
-          onClick={() => controller.askAgent()}
-        >
-          {t("embed.askNaia")}
-        </button>
-      )}
-    </div>
+    <I18nProvider initialLocale={locale}>
+      <LinkProvider onNavigate={handleLinkNavigate}>
+        <div data-ax-embed className="ax-embed bg-neutral-950 text-neutral-100 min-h-full p-3 space-y-3">
+          <nav role="tablist" className="flex flex-wrap gap-1 border-b border-neutral-800 pb-2">
+            {EMBED_TABS.map((id) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={state.tab === id}
+                data-testid={`embed-tab-${id}`}
+                className={`rounded px-3 py-1 text-sm ${state.tab === id ? "bg-neutral-800 text-white" : "text-neutral-400 hover:text-neutral-200"}`}
+                onClick={() => {
+                  if (id === "docs") setCurrentFolder("")
+                  void controller.setTab(id)
+                }}
+              >
+                {topNavTabLabel(id, locale)}
+              </button>
+            ))}
+          </nav>
+          {state.error && <p role="alert" className="text-sm text-rose-300">{state.error}</p>}
+          {state.loading && !body && <p className="text-sm text-neutral-500">{t("embed.loading")}</p>}
+          {body}
+          {state.selection && adapter.onPromptAgent && (
+            <button
+              type="button"
+              data-testid="embed-ask-naia"
+              style={{ position: "fixed", top: state.selection.top, left: state.selection.left }}
+              className="z-50 rounded border border-blue-700 bg-blue-950 px-3 py-1.5 text-xs text-blue-200 shadow"
+              onMouseDown={(e) => e?.preventDefault?.()}
+              onClick={() => controller.askAgent()}
+            >
+              {t("embed.askNaia")}
+            </button>
+          )}
+        </div>
+      </LinkProvider>
+    </I18nProvider>
   )
 }
 

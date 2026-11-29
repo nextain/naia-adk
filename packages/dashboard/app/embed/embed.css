@@ -8,6 +8,9 @@
 @source "../embed";
 @source "../work";
 @source "../docs";
+@source "../schedule";
+@source "../decisions";
+@source "../components";
 
 @layer base {
   .ax-embed {

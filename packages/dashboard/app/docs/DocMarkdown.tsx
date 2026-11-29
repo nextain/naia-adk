@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useEffect, useRef, useState } from "react"
-import Link from "next/link"
+import { DashboardLink as Link } from "../components/LinkContext.tsx"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import {
@@ -12,7 +12,7 @@ import {
   WIKI_HREF_PREFIX,
 } from "./markdown"
 import { docHref, inferTab, type DocTab } from "./tabs"
-import type { Source } from "./DocsView"
+import type { Source } from "./kinds"
 import { copyTextToClipboard, extractPreText } from "./clipboard"
 import { useT } from "../i18n/provider.tsx"
 
