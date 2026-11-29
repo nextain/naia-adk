@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import crypto from "node:crypto"
 import Fastify from "fastify"
 import {
   canApprove,
@@ -9,7 +10,7 @@ import {
 } from "../src/publish-identity.js"
 
 const env = { PUBLISH_GATEWAY_SCOPE: "test-gate", PUBLISH_APPROVER_IDS: "test-gate:owner-one", PUBLISH_GATEWAY_OVERWRITE_CONFIRMED: "1" }
-const proxySecret = "isolated-publish-proxy-secret"
+const proxySecret = crypto.randomBytes(16).toString("hex")
 
 function request(headers: Record<string, string | string[] | undefined> = {}): PublishIdentityRequest {
   const all = {
