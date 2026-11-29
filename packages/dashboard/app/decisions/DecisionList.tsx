@@ -1,7 +1,7 @@
 "use client"
 
 import React from "react"
-import Link from "next/link"
+import { DashboardLink as Link } from "../components/LinkContext.tsx"
 import { searchResultHref } from "../docs/tabs.ts"
 import { parseDecisionSection, plainDecisionText, type DecisionConfig, type DecisionRow } from "./decisions.ts"
 import { formatMessage, tFor } from "../i18n/index.ts"

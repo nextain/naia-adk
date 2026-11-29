@@ -25,6 +25,7 @@ export interface AxEmbedController {
   getState(): EmbedState
   subscribe(listener: () => void): () => void
   setTab(tab: EmbedTabId): Promise<void>
+  reload(): Promise<void>
   openDoc(path: string): Promise<void>
   closeDoc(): Promise<void>
   setSelection(sel: EmbedSelection | null): void
@@ -80,6 +81,17 @@ export function createAxEmbedController(opts: { adapter: AxDashboardAdapter; ini
       if (tab === "docs") return closeDoc()
       set({ tab, selection: null })
       await loadTab(tab)
+    },
+    async reload() {
+      if (state.tab === "docs" && state.doc) {
+        const docPath = state.doc.path
+        await guard("doc", async () => ({
+          doc: { path: docPath, content: await adapter.docs.readDoc(docPath) },
+          tree: await adapter.docs.listTree(),
+        }))
+        return
+      }
+      await loadTab(state.tab)
     },
     closeDoc,
     async openDoc(path) {
