@@ -7,7 +7,7 @@ import {
   type MatrixClient,
   type Room,
 } from "matrix-js-sdk"
-import { AxMessengerError, invalidInput, isAxMessengerError, toAxError } from "./errors.js"
+import { AxMessengerError, invalidInput, isAxMessengerError, sanitizeForLog, toAxError } from "./errors.js"
 import type { AxChatMessage, AxFile, AxOutboxItem, AxParticipant, AxRoomSummary, AxSession, AxTextOptions } from "./types.js"
 
 type ClientLogger = NonNullable<Parameters<typeof createClient>[0]["logger"]>
@@ -231,6 +231,8 @@ export class AxMessengerClient {
         } catch (error) {
           if (isAxMessengerError(error) && error.kind === "network") break
           // Drop non-network poison items so subsequent queued messages are not starved.
+          const detail = isAxMessengerError(error) ? error.detail : toAxError(error, "").detail
+          console.warn(sanitizeForLog(`ax-outbox: drop poison txnId=${item.txnId} ${detail}`, 300))
           this.removeOutboxItem(item.txnId)
         }
       }

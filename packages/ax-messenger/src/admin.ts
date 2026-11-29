@@ -266,7 +266,9 @@ function adminClient(session: AxSession, deps?: AxAdminDeps) {
 
 function checkRoomId(roomId: string): string {
   const value = (roomId ?? "").trim()
-  if (!value) throw invalidInput("대화방 아이디를 확인해 주세요.")
+  if (!/^![^:\s]+:[^\s]+$/.test(value)) {
+    throw invalidInput("대화방 아이디를 확인해 주세요.")
+  }
   return value
 }
 
