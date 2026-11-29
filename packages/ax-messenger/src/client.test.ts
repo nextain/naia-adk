@@ -499,3 +499,44 @@ test("flushOutbox는 비네트워크 오류(403 등) 포이즌 항목을 제거�
   ])
   assert.equal(client.getOutbox().length, 0)
 })
+
+test("flushOutbox는 포이즌 항목 제거 전 비밀값을 마스킹한 경고 로그를 남긴다", async () => {
+  let online = false
+  const warnings: string[] = []
+  const origWarn = console.warn
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map((arg) => String(arg)).join(" "))
+  }
+  try {
+    const client = AxMessengerClient.fromSession(SESSION, fakeClient({
+      sendEvent: async (_roomId: string, _eventType: string, _content: Record<string, unknown>, txnId?: string) => {
+        if (!online) {
+          throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })
+        }
+        if (txnId === "txn-poison-log") {
+          throw Object.assign(
+            new Error("M_FORBIDDEN Bearer syt_secret_token_999 access_token=tok_secret_123"),
+            { httpStatus: 403, errcode: "M_FORBIDDEN" },
+          )
+        }
+        return {}
+      },
+    }))
+
+    await assert.rejects(
+      client.sendText("!r:tenant.example.invalid", "포이즌-로그", { txnId: "txn-poison-log" }),
+      (error: unknown) => error instanceof AxMessengerError && error.kind === "network",
+    )
+
+    online = true
+    const flushed = await client.flushOutbox()
+    assert.equal(flushed, 0)
+    assert.equal(client.getOutbox().length, 0)
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0], /txn-poison-log/)
+    assert.doesNotMatch(warnings[0], /syt_secret_token_999/)
+    assert.doesNotMatch(warnings[0], /tok_secret_123/)
+  } finally {
+    console.warn = origWarn
+  }
+})

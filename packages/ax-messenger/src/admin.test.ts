@@ -505,3 +505,46 @@ test("공통 계정 공용 방과 비공개 그룹 방 ACL 분리(조회·변경
     ["!private:tenant.example.invalid", "@shared-account:tenant.example.invalid", "비공개 그룹 방 접근 분리"],
   ])
 })
+
+test("checkRoomId는 !local:server 형식이 아닌 roomId를 Matrix 호출 없이 invalid-input으로 거부한다", async () => {
+  let called = 0
+  const createClient = (() => ({
+    getStateEvent: async () => {
+      called += 1
+      return {}
+    },
+    sendStateEvent: async () => {
+      called += 1
+      return {}
+    },
+    kick: async () => {
+      called += 1
+      return {}
+    },
+    stopClient: () => {},
+  })) as unknown as typeof import("matrix-js-sdk").createClient
+
+  const invalidRoomIds = [
+    "nope",
+    "room:tenant.example.invalid",
+    "!no-server",
+    "!has space:tenant.example.invalid",
+    "   ",
+  ]
+
+  for (const roomId of invalidRoomIds) {
+    await assert.rejects(
+      getRoomPowerLevels(SESSION, roomId, { createClient }),
+      (error: unknown) => error instanceof AxMessengerError && error.kind === "invalid-input",
+    )
+    await assert.rejects(
+      setRoomPowerLevels(SESSION, roomId, { invite: 50 }, { createClient }),
+      (error: unknown) => error instanceof AxMessengerError && error.kind === "invalid-input",
+    )
+    await assert.rejects(
+      kickUser(SESSION, roomId, "@member:tenant.example.invalid", "reason", { createClient }),
+      (error: unknown) => error instanceof AxMessengerError && error.kind === "invalid-input",
+    )
+  }
+  assert.equal(called, 0)
+})
