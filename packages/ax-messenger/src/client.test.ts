@@ -439,7 +439,7 @@ test("오프라인 아웃박스 큐는 네트워크 실패 메시지를 보관�
     startClient: async () => undefined,
     stopClient: () => undefined,
     sendEvent: async (_roomId: string, _type: string, content: Record<string, unknown>, txnId?: string) => {
-      if (!online) throw Object.assign(new Error("offline"), { code: "ENETUNREACH" })
+      if (!online) throw Object.assign(new Error("offline"), { code: "ECONNREFUSED" })
       delivered.push({ body: String(content.body), txnId })
     },
   }))

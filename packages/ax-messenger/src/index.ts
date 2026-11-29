@@ -16,6 +16,7 @@ export type { AxErrorKind } from "./errors.js"
 export type {
   AxChatMessage,
   AxFile,
+  AxOutboxItem,
   AxParticipant,
   AxRoomSummary,
   AxSession,
