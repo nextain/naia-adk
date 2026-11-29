@@ -357,14 +357,17 @@ export function openAiLedger(dir: string, limits: AxLedgerLimits, deps?: AxLedge
   function mapCallRow(row: Record<string, unknown> | undefined): AxLedgerCallRow | null {
     if (!row || typeof row["call_id"] !== "string" || typeof row["org_id"] !== "string") return null
     const rawState = row["state"]
-    const state: AxLedgerCallState =
-      rawState === "success" ||
-      rawState === "usage-missing" ||
-      rawState === "output-overflow" ||
-      rawState === "usage-store-failed" ||
-      rawState === "provider-failed"
-        ? rawState
-        : "reserved"
+    if (
+      rawState !== "reserved" &&
+      rawState !== "success" &&
+      rawState !== "usage-missing" &&
+      rawState !== "output-overflow" &&
+      rawState !== "usage-store-failed" &&
+      rawState !== "provider-failed"
+    ) {
+      throw new Error(`알 수 없는 원장 호출 상태입니다: ${String(rawState)}`)
+    }
+    const state: AxLedgerCallState = rawState
     return {
       callId: row["call_id"] as string,
       orgId: row["org_id"] as string,
