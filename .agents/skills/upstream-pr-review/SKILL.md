@@ -38,34 +38,34 @@ output:
 
 ## Purpose
 
-PR 발송 *전* 의 internal pre-flight check. **floor, not ceiling**.
+Internal pre-flight check *before* submitting a PR. **Floor, not ceiling**.
 
-이 skill 이 PASS 했다고 PR 가 merge-ready 인 것 아님. 단지 다음 reject 사유를 *미리* catch:
+A PASS from this skill does not mean a PR is merge-ready. It catches the following rejection reasons *in advance*:
 
-- AI-slop signals (commit history iteration, AI co-author leak, rubric ID 가 PR-facing surface 에 leak)
-- Scope creep (무관 file, fork-internal noise, 거대 PR)
+- AI-slop signals (commit history iteration noise, AI co-author leaks, rubric IDs leaking onto PR-facing surfaces)
+- Scope creep (unrelated files, fork-internal noise, oversized PRs)
 - Dead code / commit hygiene
-- Project PR template 미준수
+- Non-compliance with the project's PR template
 
-이 skill 이 *답하지 않는 것*:
-- *whether to submit at all* — 협업 상대 우선/대기, fork-stage 적절성. 사람 판단.
-- *architectural fit* — maintainer 가 이 model/feature 를 원하는지, 다른 design 을 선호하는지. skill 모름.
-- *non-GitHub feedback* — Slack/Discord/이메일. skill 보지 못함.
-- *novel reject 사유* — adversarial peer review 필요. skill 은 *floor* 임.
+What this skill *does not answer*:
+- *Whether to submit at all* — collaborator priority/coordination, fork-stage readiness. Requires human judgment.
+- *Architectural fit* — whether the maintainer wants this model/feature or prefers another design. The skill cannot know.
+- *Non-GitHub feedback* — Slack/Discord/email. The skill cannot see these channels.
+- *Novel rejection reasons* — requires adversarial peer review. This skill is a *floor*.
 
 ## Architecture
 
-**Layer 1 (this skill)**: 범용 OSS PR review mechanics + 15 generic IDs.
+**Layer 1 (this skill)**: Generic OSS PR review mechanics + 15 generic IDs.
 
-**Layer 2 (per-fork extension)**: 각 fork 안에 별도 skill 로 구성. 이 skill 이 Layer 2 의 *bootstrap* 도 안내.
+**Layer 2 (per-fork extension)**: Configured as a separate skill inside each fork. This skill also guides *bootstrapping* Layer 2.
 
 ```
 <fork>/.claude/skills/upstream-pr-review-<project>/
 ├── SKILL.md                    # extends Layer 1, project lens
 ├── project-understanding.md    # PR template, CONTRIBUTING, model guide, sibling patterns
-├── ai-slop-rejections.md       # closed PR 의 maintainer reject quote (AI-related)
-├── project-rubric.yaml         # 위 두 자료에서 도출된 프로젝트-specific IDs
-└── overrides.yaml              # disable / sticky-pass / severity 변경
+├── ai-slop-rejections.md       # maintainer rejection quotes from closed PRs (AI-related)
+├── project-rubric.yaml         # project-specific IDs derived from the two files above
+└── overrides.yaml              # disable / sticky-pass / severity overrides
 ```
 
 ## Invocation
@@ -77,13 +77,13 @@ PR 발송 *전* 의 internal pre-flight check. **floor, not ceiling**.
 /upstream-pr-review audit --target upstream/main --head HEAD
 ```
 
-진행:
-1. Layer 1 의 `core-rubric.yaml` 로드.
-2. 현재 fork 의 Layer 2 skill (`<fork>/.claude/skills/upstream-pr-review-*/project-rubric.yaml`) 로드 (있으면).
-3. `<fork>/.../overrides.yaml` 적용 (있으면).
-4. 각 ID 의 `evidence` 수집 → `pass` / `fail_signals` 와 비교 → `PASS` / `FAIL` / `UNKNOWN`.
-5. Output: **FAIL-only by default**. `--full` 으로 matrix 전체.
-6. Severity → action: `blocker` FAIL = 발송 차단 권고. `major` FAIL = 경고. `minor` FAIL / UNKNOWN = info.
+Steps:
+1. Load Layer 1's `core-rubric.yaml`.
+2. Load the current fork's Layer 2 skill (`<fork>/.claude/skills/upstream-pr-review-*/project-rubric.yaml`) if present.
+3. Apply `<fork>/.../overrides.yaml` if present.
+4. Collect `evidence` for each ID -> compare against `pass` / `fail_signals` -> mark `PASS` / `FAIL` / `UNKNOWN`.
+5. Output: **FAIL-only by default**. Pass `--full` for the complete matrix.
+6. Severity -> action: `blocker` FAIL = recommend blocking submission. `major` FAIL = warning. `minor` FAIL / UNKNOWN = info.
 
 ### bootstrap-extension mode
 
@@ -91,22 +91,22 @@ PR 발송 *전* 의 internal pre-flight check. **floor, not ceiling**.
 /upstream-pr-review bootstrap-extension --upstream vllm-project/vllm-omni
 ```
 
-새 fork 에서 Layer 2 skill 골격 생성:
-1. Tier 1 자료 수집 (PR template, CONTRIBUTING, contributing/ docs).
-2. Tier 3 raw archive 시작 (closed PR comments — verbatim, *NO rule extraction*).
-3. `project-understanding.md` + `ai-slop-rejections.md` (빈 골격 또는 초안) 작성.
-4. **dry-run preview**. 사용자가 manually `project-rubric.yaml` 작성 (Layer 2 skill 의 핵심).
+Generates a Layer 2 skill skeleton in a new fork:
+1. Collect Tier 1 materials (PR template, CONTRIBUTING, contributing/ docs).
+2. Start Tier 3 raw archive (closed PR comments — verbatim, *NO rule extraction*).
+3. Create `project-understanding.md` + `ai-slop-rejections.md` (empty skeleton or draft).
+4. **Dry-run preview**. The user manually authors `project-rubric.yaml` (the core of the Layer 2 skill).
 
 ## Output policy (invisibility)
 
-- 이 skill 의 모든 output (rubric IDs, fail_signals 표현, "AISLOP-3" 같은 internal vocabulary) 은 **PR-facing surface 에 절대 안 나타남**.
-- AISLOP-3 가 self-test: PR description / commit message / review reply 에 IDs 가 leak 됐는지 자동 검사.
-- skill 출력 = terminal/log only.
+- None of this skill's outputs (rubric IDs, `fail_signals` phrasing, or internal vocabulary like `"AISLOP-3"`) may **ever appear on any PR-facing surface**.
+- `AISLOP-3` self-tests by automatically checking whether IDs leaked into the PR description, commit messages, or review replies.
+- Skill output = terminal/log only.
 
 ## Workflows
 
-- `workflows/audit.md` — 단계별 audit
-- `workflows/extension-bootstrap.md` — Layer 2 skill 생성
+- `workflows/audit.md` — step-by-step audit
+- `workflows/extension-bootstrap.md` — Layer 2 skill creation
 
 ## See also
 

@@ -1,41 +1,37 @@
 ---
 name: verify-product-preservation
-description: 기존 제품의 경로·진입점·내비게이션·사용자 여정·운영 표면이 기능 추가 뒤에도 유지되는지 기준 버전과 보존 계약으로 검증합니다. 기존 프로젝트의 기능 추가·통합·리팩터링 후, planning/integration 리뷰와 release 전에 반드시 사용합니다.
+description: Verifies against a baseline revision and preservation contract that existing product routes, entrypoints, navigation, user journeys, and operational surfaces remain intact after feature additions. Must be used after feature additions, integrations, or refactors on existing projects, and before planning/integration reviews and releases.
 ---
 
-# 제품 보존 검증
+# Product Preservation Verification
 
-## 목적
+## Purpose
 
-다음을 파일 존재가 아니라 실제 도달 가능성으로 검증합니다.
+Verifies the following through actual reachability rather than mere file existence:
 
-1. 원요청과 파생 요구사항의 권한 구분
-2. 변경 전 제품 표면과 현재 제품 표면 비교
-3. 승인 없는 교체·제거·숨김 탐지
-4. 거짓 양성 테스트와 검토 전용 배포 차단
+1. Authority separation between original requests and derived requirements
+2. Comparison of pre-change product surfaces against current product surfaces
+3. Detection of unapproved replacement, removal, or hiding
+4. Blocking false-positive tests and review-only deployments
 
-## 필수 입력
+## Required Inputs
 
-- 변경 전 immutable commit/tree인 `preservation.baseline_ref`
-- 원요청 source artifact 또는 governed request-contract bundle
-- top-level `preservation.version`, `preservation.baseline_ref`, `preservation.intent`,
-  `preservation.surfaces`, `preservation.vendor_sources`를 담은 request contract
-- immutable baseline에서 전체 surface exact-set을 독립 산출하고 before/current capability probe를 실행하는 preservation adapter
-- 실제 entry 실행 뒤 runner/command/exit/result/subject를 서명하는 allowlisted trusted adapter-runner receipt
-- vendor origin repository identity·immutable commit/tree·origin tree digest attestation
-- 각 surface의 `id`, `directive_id`, `kind`, `locator`, `disposition`,
-  `baseline_paths`, `current_paths`, `baseline_evidence_id`, `current_evidence_id`
-- 현재 변경 ref, planning 네 역할과 integration의 새 네 역할 review 결과
+- `preservation.baseline_ref`: the immutable pre-change commit/tree
+- Original request source artifact or governed request-contract bundle
+- Request contract containing top-level `preservation.version`, `preservation.baseline_ref`, `preservation.intent`, `preservation.surfaces`, and `preservation.vendor_sources`
+- Preservation adapter that independently derives the full surface exact-set from the immutable baseline and runs before/current capability probes
+- Allowlisted trusted adapter-runner receipt signing runner/command/exit/result/subject after actual entry execution
+- Vendor origin repository identity, immutable commit/tree, and origin tree digest attestation
+- For each surface: `id`, `directive_id`, `kind`, `locator`, `disposition`, `baseline_paths`, `current_paths`, `baseline_evidence_id`, `current_evidence_id`
+- Current change ref, plus review results from the 4 planning roles and 4 new integration roles
 
-`disposition`은 schema와 동일한 lowercase
-`preserve|extend|replace|remove|disable|redirect|migrate` 중 하나입니다.
-`preservation.intent`는 `add|integrate|extend|modify|migrate|replace|remove` 중 하나입니다.
-`replace|remove|disable|redirect|migrate`에는 해당 surface의 실제 diff와 일치하는
-`expected_diff_digest`와 유효한 `authority_id`가 모두 필요합니다.
+`disposition` must be one of the schema lowercase values: `preserve|extend|replace|remove|disable|redirect|migrate`.
+`preservation.intent` must be one of `add|integrate|extend|modify|migrate|replace|remove`.
+`replace|remove|disable|redirect|migrate` require both an `expected_diff_digest` matching the actual surface diff and a valid `authority_id`.
 
 ## Workflow
 
-### 1. 입력과 기준 버전 검증
+### 1. Validate Inputs and Baseline Revision
 
 ```bash
 git cat-file -e <preservation.baseline_ref>^{commit}
@@ -44,37 +40,35 @@ git status --short
 
 PASS:
 
-- 기준 버전이 immutable Git object로 존재합니다.
-- 원요청 source, preservation contract, 현재 ref가 모두 식별됩니다.
-- 외부 소스는 attested origin repository+commit/tree에서 계산한 digest와 수정본이 구분됩니다.
+- The baseline revision exists as an immutable Git object.
+- Original request source, preservation contract, and current ref are all identified.
+- External sources distinguish the digest computed from the attested origin repository+commit/tree from any modified version.
 
 FAIL:
 
-- AI 요약이나 수정 가능한 이슈 본문만 원요청 근거로 사용합니다.
-- 외부 원본 인수와 재작성을 같은 신규 파일 상태로만 남겨 원본 대비 diff를 재현할 수 없습니다.
-- URL/commit 형식과 local subtree digest만으로 vendor origin을 증명했다고 주장합니다.
+- Uses only an AI summary or mutable issue body as original-request authority.
+- Leaves an external vendor import and rewrite in a single new-file state so the diff against the original cannot be reproduced.
+- Claims to prove vendor origin using only URL/commit formatting and a local subtree digest.
 
-### 2. 표면과 권한 완전성 검증
+### 2. Validate Surface and Authority Completeness
 
-preservation contract를 보기 전/독립적으로 프로젝트 adapter가 immutable baseline에서 전체 표면
-exact-set을 산출하게 하고, 그 집합과 contract surface 집합이 정확히 같은지 확인합니다.
+Have the project adapter independently derive the full surface exact-set from the immutable baseline without consulting the preservation contract, and verify that this set matches the contract surface set exactly:
 
-- UI route/navigation/entry와 사용자 여정(해당하는 경우)
-- API, CLI command, library export, data/schema contract
-- background job, package/deployment target, 운영·복구·handoff 경로
-- 적용되지 않는 종류의 N/A 근거
+- UI routes, navigation, entries, and user journeys (where applicable)
+- APIs, CLI commands, library exports, and data/schema contracts
+- Background jobs, package/deployment targets, and operations/recovery/handoff paths
+- N/A rationale for inapplicable kinds
 
-PASS: adapter-derived exact-set의 모든 표면에 lowercase `disposition`, 기준/현재 경로와 trusted-runner 증거 ID가 있습니다.
+PASS: Every surface in the adapter-derived exact-set has a lowercase `disposition`, baseline/current paths, and trusted-runner evidence IDs.
 
 FAIL:
 
-- 누락 표면이 있습니다.
-- contract 작성자가 선택한 subset을 baseline inventory로 다시 사용합니다.
-- `replace|remove|disable|redirect|migrate`에 exact user authority를 가리키는
-  `authority_id` 또는 실제 변경을 고정한 `expected_diff_digest`가 없습니다.
-- AI가 작성한 REQ·이슈 댓글·요약을 사용자 승인으로 사용합니다.
+- Any surface is missing.
+- A subset selected by the contract author is reused as the baseline inventory.
+- `replace|remove|disable|redirect|migrate` lacks an `authority_id` pointing to exact user authority or an `expected_diff_digest` pinning the actual change.
+- An AI-authored REQ, issue comment, or summary is used as user approval.
 
-### 3. 구조적·기능적 삭제 탐지
+### 3. Detect Structural and Functional Deletion
 
 ```bash
 git diff --name-status <preservation.baseline_ref>...HEAD
@@ -82,64 +76,49 @@ git diff --summary <preservation.baseline_ref>...HEAD
 git diff <preservation.baseline_ref>...HEAD -- . ':!*.lock'
 ```
 
-다음을 CRITICAL preservation finding으로 기록합니다.
+Record any of the following as a CRITICAL preservation finding:
 
-- 삭제, 대규모 축약, root redirect, route shadowing
-- 기존 navigation/entry script 연결 제거
-- 파일은 남았지만 정상 경로에서 도달할 수 없는 기능
-- 기존 사이트 대신 별도 앱 URL을 대표 handoff URL로 전달
-- vendor 원본을 별도 baseline 없이 재작성
+- Deletions, large-scale truncation, root redirects, or route shadowing
+- Removal of existing navigation or entry script links
+- Features whose files remain but are unreachable through normal paths
+- Handing off a separate app URL as the primary URL in place of the existing site
+- Rewriting a vendor original without a separate baseline
 
-승인 없는 항목은 단일 발견만으로 veto이며 합의 투표로 기각하지 않습니다.
+An unapproved item is a veto on a single finding and cannot be dismissed by consensus vote.
 
-### 4. before/after probe 실행
+### 4. Execute Before/After Probes
 
-각 표면의 `baseline_evidence_id`와 `current_evidence_id`가 가리키는 capability probe를
-allowlisted trusted adapter runner로 각각 기준 버전과 현재 버전에서 실행합니다. `baseline_paths`와 `current_paths`는 실제
-workspace path와 일치해야 하며 `remove`가 아니면 `current_paths`가 비어 있으면 안 됩니다.
-각 evidence의 `locator`와 `digest`가 가리키는 probe JSON은 `version: 1`, 동일한
-`surface_id`, `phase: baseline|current`, 실제 표면 파일 집합의 `subject_digest`, boolean
-`reachable`, 중복 없는 string `capabilities`, `execution.runner/executed_at/command_digest/result_digest`를
-가져야 합니다. baseline probe는 현재 작업 폴더가 아니라 `baseline_ref` Git 객체에서 읽습니다.
-probe JSON을 에이전트가 직접 작성하거나 기존 JSON의 필드·digest만 맞추는 것은 FAIL입니다.
-receipt는 runner executable digest, 실제 command, exit code, result digest, subject digest를
-서명해야 합니다. adapter는 표면 종류에 맞는 실제 entry를 실행합니다. 웹 표면이면 실제 서버와 브라우저로
-route/navigation/완료 상태/console error/desktop-mobile을 비교하고, API·CLI·library·schema·
-job·operations 표면이면 각각의 실제 호출·import·validation·job entry로 관찰 결과를 검증합니다.
+Run the capability probes referenced by each surface's `baseline_evidence_id` and `current_evidence_id` on the baseline and current versions respectively via an allowlisted trusted adapter runner. `baseline_paths` and `current_paths` must match actual workspace paths, and `current_paths` must not be empty unless `disposition` is `remove`.
+Each probe JSON referenced by an evidence `locator` and `digest` must contain `version: 1`, matching `surface_id`, `phase: baseline|current`, `subject_digest` of the actual surface file set, boolean `reachable`, deduplicated string `capabilities`, and `execution.runner/executed_at/command_digest/result_digest`. Baseline probes read from the `baseline_ref` Git object rather than the current working directory.
+An agent authoring probe JSON directly or merely matching fields/digests of an existing JSON is FAIL.
+The receipt must sign the runner executable digest, actual command, exit code, result digest, and subject digest. The adapter must execute the real entry appropriate to the surface kind: for web surfaces, compare routes, navigation, completion states, console errors, and desktop/mobile views via a real server and browser; for API, CLI, library, schema, job, and operations surfaces, verify observed results via actual invocation, import, validation, or job entry execution.
 
 PASS:
 
-- `preserve`: 관찰 가능한 기존 동작이 동일합니다.
-- `extend`: 기존 동작이 유지되고 새 동작만 추가됩니다.
-- `replace|remove|disable|redirect|migrate`: `authority_id`의 승인 범위와
-  `expected_diff_digest`가 실제 surface diff와 정확히 일치합니다.
-- 모든 `vendor_sources`는 `disposition: import|preserve`, 정확한 directive/authority, attested
-  origin repository identity와 immutable commit/tree, origin tree에서 계산한 digest를 가집니다.
-  `import`는 baseline에 없고 attested origin/current digest가 일치하며, `preserve`는
-  origin/baseline/current가 동일합니다. 현재 runtime의 ref 형식+local digest 검사만으로는 부족합니다.
+- `preserve`: observable existing behavior is identical.
+- `extend`: existing behavior is preserved and only new behavior is added.
+- `replace|remove|disable|redirect|migrate`: the approval scope of `authority_id` and `expected_diff_digest` exactly match the actual surface diff.
+- All `vendor_sources` have `disposition: import|preserve`, exact directive/authority, attested origin repository identity and immutable commit/tree, and a digest computed from the origin tree. `import` is absent from baseline and matches attested origin/current digest; `preserve` has identical origin/baseline/current. The current runtime's ref-format plus local-digest check alone is insufficient.
 
-### 5. 테스트의 거짓 양성 검사
+### 5. Inspect Tests for False Positives
 
-변경된 테스트와 baseline 회귀 테스트를 함께 읽습니다.
+Read modified tests alongside baseline regression tests.
 
-FAIL 신호:
+FAIL signals:
 
-- 기존 entry/script/route가 없음을 승인 없이 assert합니다.
-- 새 URL만 완주하고 기존 포털·navigation·handoff를 검사하지 않습니다.
-- mock/API 직접 호출은 통과하지만 실제 사용자 경로는 실행하지 않습니다.
-- 많은 테스트 통과 수를 preservation evidence로 대신합니다.
+- Asserts the absence of existing entries, scripts, or routes without approval.
+- Completes only the new URL without checking the existing portal, navigation, or handoff.
+- Passes via mocks or direct API calls without exercising real user paths.
+- Substitutes a high count of passing tests for preservation evidence.
 
-### 6. 전달 상태 판정
+### 6. Determine Delivery State
 
-| 조건 | 결과 |
-|------|------|
-| planning×4, integration×4, exact baseline inventory, trusted probe receipt, vendor-origin attestation, 권한, project external-side-effect gate가 모두 구현·current/CLEAN | `RELEASE_ELIGIBLE` |
-| 하나라도 누락·미구현(PENDING)·실패·veto·NOT_CLEAN | `REVIEW_ONLY` |
+| Condition | Result |
+|-----------|--------|
+| planningx4, integrationx4, exact baseline inventory, trusted probe receipts, vendor-origin attestation, authority, and project external-side-effect gate are all implemented and current/CLEAN | `RELEASE_ELIGIBLE` |
+| Any item is missing, unimplemented (PENDING), failed, vetoed, or NOT_CLEAN | `REVIEW_ONLY` |
 
-`REVIEW_ONLY` checkpoint는 local commit까지만 허용합니다. 원격 review branch push는 exact
-signed checkpoint-publication operation이 구현·검증될 때까지 금지합니다. merge, deploy,
-release, issue close, 완료 표현은 실패입니다. 내장 release-command regex는 보조 탐지이며
-프로젝트 adapter가 모든 external side effect를 엄격히 선언·차단해야 합니다.
+A `REVIEW_ONLY` checkpoint permits only local commits. Pushing to a remote review branch is forbidden until an exact signed checkpoint-publication operation is implemented and verified. Merge, deploy, release, issue close, and completion claims are failures. Built-in release-command regexes are auxiliary detection only; the project adapter must strictly declare and block all external side effects.
 
 ### 7. Discord session orchestration regression
 
@@ -222,7 +201,7 @@ FAIL:
   or Windows first install mutates launchers while a supervisor-only residue
   exists.
 
-## 출력
+## Output
 
 ```markdown
 | Surface | Baseline | Disposition | Current probe | Authority | Result |
@@ -236,32 +215,32 @@ Delivery: RELEASE_ELIGIBLE | REVIEW_ONLY
 
 ## Exceptions
 
-- greenfield surface는 현재 runtime/schema에서 명시적으로 미지원이며 `preservation_inventory_invalid`로 차단합니다. surface별 absent-baseline 계약과 음성 테스트가 구현되기 전에는 예외로 인정하지 않습니다.
-- 파일 이동 뒤 기존 URL·navigation·journey가 동일하고 probe가 통과한 경우
-- 생성물·lock 파일이 제품 표면, 계약, 테스트 기준, release 설정 역할을 하지 않는 경우
+- Greenfield surfaces are explicitly unsupported in the current runtime/schema and are blocked with `preservation_inventory_invalid`. They are not accepted as exceptions until a per-surface absent-baseline contract and negative tests are implemented.
+- File moves where existing URLs, navigation, and journeys remain identical and probes pass.
+- Generated artifacts or lock files that do not act as product surfaces, contracts, test baselines, or release configurations.
 
-## 현재 구현 경계
+## Current Implementation Boundaries
 
-- runtime은 stage와 role별 evidence-view digest를 기록하고 planning×4를 첫 mutation 전에 봉인하며, 구현 변경 뒤 현재 work revision에 대한 integration×4를 새로 요구합니다.
-- **PENDING:** probe JSON shape/digest 검사는 trusted execution receipt가 아닙니다.
-- **PENDING:** vendor `source_ref` 형식과 local tree digest는 named origin tree attestation이 아닙니다.
-- **PENDING:** built-in release regex는 모든 external side effect를 열거하지 않습니다.
-- **PENDING:** planning inventory와 구현 후 signed completion inventory가 아직 분리되지 않아 실제 변경 수명주기를 release 증명으로 사용할 수 없습니다.
-- **PENDING:** 선택된 incident directive는 전체 초기 지시·수정 이력을 대신하지 않습니다. 별도 incident-history artifact와 comparison/convergence receipt가 필요합니다.
+- The runtime records per-stage and per-role evidence-view digests, seals planningx4 before the first mutation, and requires fresh integrationx4 reviews on the current work revision after implementation changes.
+- **PENDING:** Probe JSON shape/digest checks are not trusted execution receipts.
+- **PENDING:** Vendor `source_ref` formatting and local tree digests are not named origin tree attestations.
+- **PENDING:** Built-in release regexes do not enumerate all external side effects.
+- **PENDING:** Planning inventory and post-implementation signed completion inventory are not yet separated, so the actual change lifecycle cannot be used as release proof.
+- **PENDING:** Selected incident directives do not substitute for full initial directive and amendment history. A separate incident-history artifact and comparison/convergence receipt are required.
 
-따라서 현재 보존 review가 CLEAN이어도 runtime은 `REVIEW_ONLY`로만 기록하고, Stop 성공 proof와 모든 shell/publication을 차단합니다.
+Therefore, even when the current preservation review is CLEAN, the runtime records only `REVIEW_ONLY` and blocks Stop success proofs and all shell/publication actions.
 
-위 항목이 구현·적대 테스트되기 전에는 이 스킬이 `RELEASE_ELIGIBLE`을 반환할 수 없습니다.
+Until the items above are implemented and adversarially tested, this skill cannot return `RELEASE_ELIGIBLE`.
 
 ## Related Files
 
 | File | Purpose |
 |------|---------|
-| `.agents/workflows/issue-driven-development.yaml` | baseline·preservation·delivery gate |
-| `.agents/skills/review-pass/SKILL.md` | 역할 분리 리뷰와 preservation veto |
-| `.agents/requirements/_template.yaml` | source authority와 preservation trace 기본값 |
-| `.agents/skills/verify-implementation/SKILL.md` | 통합 검증 등록 |
-| `.agents/skills/manage-skills/SKILL.md` | 역할 기반 검증 커버리지 등록 |
+| `.agents/workflows/issue-driven-development.yaml` | Baseline, preservation, and delivery gates |
+| `.agents/skills/review-pass/SKILL.md` | Role-separated review and preservation veto |
+| `.agents/requirements/_template.yaml` | Defaults for source authority and preservation trace |
+| `.agents/skills/verify-implementation/SKILL.md` | Unified verification registration |
+| `.agents/skills/manage-skills/SKILL.md` | Role-based verification coverage registration |
 | `.agents/skills/manage-discord-sessions/` | Discord execution profile, watchdog, and deterministic regressions |
 | `scripts/run-discord-session-tests.cjs` | Canonical path/revision/runtime and temporary inode preflight for the full Discord suite |
 | `scripts/validate-requirement-evidence-levels.cjs` | Source-obligation and fixture-versus-installed-runtime evidence gate |

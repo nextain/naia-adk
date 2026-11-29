@@ -1,49 +1,49 @@
 ---
 name: verify-hardcoded-strings
-description: "UI 컴포넌트에서 하드코딩된 문자열(비영어 텍스트, 에러 메시지)을 탐지합니다. naia-os shell 수정 후 반드시 실행."
+description: "Detects hardcoded strings (non-English text, error messages) in UI components. Must be run after modifying the naia-os shell."
 disable-model-invocation: true
 ---
 
-# Hardcoded String 검증
+# Hardcoded String Verification
 
-## 목적
+## Purpose
 
-naia-os shell UI 컴포넌트에서 사용자에게 보이는 하드코딩 문자열을 탐지합니다.
+Detects user-visible hardcoded strings in `naia-os` shell UI components.
 
 ## Workflow
 
-### Step 1: 비영어 하드코딩 탐지
+### Step 1: Detect Non-English Hardcoded Strings
 
 ```bash
-# .tsx/.ts 파일에서 하드코딩 한국어 탐지 (i18n 함수 사용 없이)
+# Detect hardcoded Korean text in .tsx/.ts files (without i18n functions)
 grep -rn '[ㄱ-ㅎㅏ-ㅣ가-힣]' shell/src --include="*.tsx" --include="*.ts" | grep -v 'i18n\|t(\|useTranslation\|\.json\|\/\/\|\/\*\|\.test\.'
 ```
 
-### Step 2: 에러 메시지 하드코딩 탐지
+### Step 2: Detect Hardcoded Error Messages
 
 ```bash
-# throw new Error / console.error 에 하드코딩 메시지가 있는지
+# Check for hardcoded messages in throw new Error / console.error
 grep -rn 'throw new Error("' shell/src --include="*.ts" --include="*.tsx"
 ```
 
-사용자에게 보이는 에러 메시지는 i18n 키를 통해야 함.
+User-visible error messages must go through i18n keys.
 
-### Step 3: 결과 보고
+### Step 3: Report Results
 
-- **PASS**: 하드코딩 문자열 없음
-- **FAIL**: 하드코딩 문자열 발견 시 파일:라인과 함께 보고
+- **PASS**: Zero hardcoded strings
+- **FAIL**: Report any hardcoded strings found with `file:line`
 
 ## Exceptions
 
-- 테스트 파일(`.test.ts`, `.test.tsx`, `.spec.ts`)
-- 스토리북 파일(`.stories.tsx`)
-- 타입 정의 파일(`.d.ts`)
-- CSS/스타일 파일 내 `content` 속성
-- 개발자 도구용 로그 (debug 레벨)
+- Test files (`.test.ts`, `.test.tsx`, `.spec.ts`)
+- Storybook files (`.stories.tsx`)
+- Type definition files (`.d.ts`)
+- `content` properties in CSS/style files
+- Developer tool logs (debug level)
 
-## PASS/FAIL 기준
+## PASS/FAIL Criteria
 
-| 조건 | 결과 |
-|------|------|
-| 탐지된 하드코딩 문자열 0개 | PASS |
-| 1개 이상 발견 | FAIL |
+| Condition | Result |
+|-----------|--------|
+| 0 hardcoded strings detected | PASS |
+| 1 or more found | FAIL |

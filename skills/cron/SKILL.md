@@ -31,7 +31,7 @@ input_schema:
   invoke:
     type: object
     required: false
-    description: "Skill invocation envelope (NOT shell command). RCE 방지."
+    description: "Skill invocation envelope (NOT shell command). Prevents RCE."
     properties:
       skill:
         type: string
@@ -46,12 +46,12 @@ author: "naia-adk"
 
 # cron
 
-**Tier T3 (deny-by-default)** — 시간 기반 자동 실행은 사전 승인 절차가 더 엄격해야.
+**Tier T3 (deny-by-default)** — time-based automated execution requires stricter pre-approval.
 
-## 보안 정책 (P0-1 fix)
+## Security Policy (P0-1 fix)
 
-- ❌ **Shell command 직접 실행 금지** — `command: string` 필드 제거됨
-- ✓ **Skill invocation 만** — `invoke: { skill: "name", args: {...} }` 형태로 다른 naia skill 호출
-- ✓ Target skill의 tier 정책 cascade (예: cron으로 T2 skill 호출 → T2 approval 추가 발생)
+- ❌ **No direct shell command execution** — the `command: string` field has been removed
+- ✓ **Skill invocation only** — invokes another naia skill via `invoke: { skill: "name", args: {...} }`
+- ✓ Target skill tier policy cascades (e.g., invoking a T2 skill via `cron` triggers an additional T2 approval)
 
-Spec only — 실행은 naia-agent supervisor. Phase 4.0 spec; Phase 4.2 wires execution + cascade tier check.
+Spec only — executed by `naia-agent` supervisor. Phase 4.0 spec; Phase 4.2 wires execution and cascading tier checks.

@@ -187,7 +187,7 @@ assert.match(researchWorkflow, /authorized Charter is the active scope boundary/
 assert.match(researchWorkflow, /internal checkpoint inside an authorized Charter/);
 assert.doesNotMatch(researchWorkflow, /User-confirmed research state|Gates \(user confirmation required\)/);
 const verifySkill = fs.readFileSync(path.join(root, ".agents", "skills", "verify-implementation", "SKILL.md"), "utf8");
-assert.match(verifySkill, /범위 내 구현·테스트·문서 정합성 결함은 반복 승인 없이 자동 수정/);
+assert.match(verifySkill, /In-scope implementation, test, and documentation consistency defects are auto-fixed without repeated approval/);
 const reviewSkill = fs.readFileSync(path.join(root, ".agents", "skills", "review-pass", "SKILL.md"), "utf8");
 const reviewConsensus = fs.readFileSync(path.join(root, ".agents", "skills", "review-pass", "references", "consensus-and-convergence.md"), "utf8");
 assert.match(reviewConsensus, /Do not turn CONTESTED into an automatic user prompt/);

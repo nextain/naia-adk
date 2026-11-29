@@ -1,37 +1,37 @@
 ---
 name: webapp-testing
-description: Playwright로 로컬 웹 앱을 테스트합니다. app.naia-corp.example, www.naia-corp.example, edu.naia-corp.example 등 Next.js 앱의 E2E 테스트, UI 동작 검증, 스크린샷 캡처, 콘솔 로그 확인 시 반드시 사용. 사용자에게 수동 테스트를 시키지 말고 이 스킬로 AI가 직접 검증할 것.
+description: Tests local web apps with Playwright. Always use for E2E testing, UI behavior verification, screenshot capture, and console log inspection on Next.js apps such as app.naia-corp.example, www.naia-corp.example, and edu.naia-corp.example. Never ask the user to test manually — verify directly with this skill.
 ---
 
-# 웹 앱 테스트
+# Web App Testing
 
-Playwright Python 스크립트로 로컬 웹 앱을 직접 테스트합니다.
+Test local web apps directly using Playwright Python scripts.
 
-**헬퍼 스크립트:**
-- `.agents/skills/webapp-testing/scripts/with_server.py` — 서버 시작 → 포트 ready 대기 → 테스트 실행 → 서버 정리
+**Helper script:**
+- `.agents/skills/webapp-testing/scripts/with_server.py` — starts server -> waits for port ready -> runs test -> cleans up server
 
-**규칙:** 스크립트는 읽지 말고 실행만 할 것 (`--help` 먼저 실행).
+**Rule:** Do not read the script; run it directly (run `--help` first).
 
 ```bash
 python .agents/skills/webapp-testing/scripts/with_server.py --help
 ```
 
-## 의사결정 트리
+## Decision Tree
 
 ```
-테스트 대상 → 정적 HTML?
-    ├─ Yes → 파일 직접 Read → 셀렉터 파악 → Playwright 스크립트 작성
-    └─ No (동적 앱) → 서버가 이미 실행 중?
-        ├─ No → python .agents/skills/webapp-testing/scripts/with_server.py --help 실행 후 사용
-        └─ Yes → Reconnaissance-then-action 패턴 사용
+Target to test -> Static HTML?
+    ├─ Yes -> Read file directly -> Identify selectors -> Write Playwright script
+    └─ No (Dynamic app) -> Is server already running?
+        ├─ No -> Run `python .agents/skills/webapp-testing/scripts/with_server.py --help` and use it
+        └─ Yes -> Use the Reconnaissance-then-Action pattern
 ```
 
-## Reconnaissance-then-Action 패턴
+## Reconnaissance-then-Action Pattern
 
-서버가 실행 중일 때:
-1. `page.wait_for_load_state('networkidle')` 대기 (동적 앱 필수)
-2. 스크린샷 또는 DOM 확인으로 셀렉터 발견
-3. 발견된 셀렉터로 액션 실행
+When the server is already running:
+1. Wait for `page.wait_for_load_state('networkidle')` (required for dynamic apps)
+2. Discover selectors via screenshot or DOM inspection
+3. Execute actions using the discovered selectors
 
 ```python
 from playwright.sync_api import sync_playwright
@@ -40,34 +40,34 @@ with sync_playwright() as p:
     browser = p.chromium.launch(headless=True)
     page = browser.new_page()
     page.goto('http://localhost:3000')
-    page.wait_for_load_state('networkidle')  # 필수: JS 실행 대기
+    page.wait_for_load_state('networkidle')  # Required: wait for JS execution
 
-    # 1. 탐색
+    # 1. Reconnaissance
     page.screenshot(path='/tmp/inspect.png', full_page=True)
     buttons = page.locator('button').all()
 
-    # 2. 액션
-    page.click('text=로그인')
+    # 2. Action
+    page.click('text=Sign in')
     browser.close()
 ```
 
-## with_server.py 사용법
+## Using with_server.py
 
 ```bash
-# Next.js 단일 서버
+# Single Next.js server
 python .agents/skills/webapp-testing/scripts/with_server.py \
   --server "cd \"$WORKSPACE/your-web-app\" && npm run dev" \
   --port 3000 --timeout 90 \
   -- python /tmp/test_script.py
 
-# 백엔드 + 프론트엔드
+# Backend + Frontend
 python .agents/skills/webapp-testing/scripts/with_server.py \
   --server "cd backend && python server.py" --port 8000 \
   --server "cd frontend && npm run dev" --port 3000 --timeout 90 \
   -- python /tmp/test_script.py
 ```
 
-## 콘솔 로그 캡처
+## Capturing Console Logs
 
 ```python
 from playwright.sync_api import sync_playwright
@@ -81,25 +81,25 @@ with sync_playwright() as p:
 
     page.goto('http://localhost:3000')
     page.wait_for_load_state('networkidle')
-    # 액션 수행 후
+    # After performing actions
     print('\n'.join(console_logs))
     browser.close()
 ```
 
-## 프로젝트별 참고
+## Project-Specific Notes
 
-| 프로젝트 | 명령어 | 포트 | timeout |
-|---------|--------|------|---------|
-| app.naia-corp.example | `npm run dev` | 3000 | 90s |
-| www.naia-corp.example | `npm run dev` | 3000 | 60s |
-| edu.naia-corp.example | `npm run dev` | 3000 | 60s |
-| naia-os (Tauri) | tauri-driver 필요 — Tauri 공식 문서 참고 | - | - |
+| Project | Command | Port | Timeout |
+|---------|---------|------|---------|
+| `app.naia-corp.example` | `npm run dev` | 3000 | 90s |
+| `www.naia-corp.example` | `npm run dev` | 3000 | 60s |
+| `edu.naia-corp.example` | `npm run dev` | 3000 | 60s |
+| `naia-os` (Tauri) | Requires `tauri-driver` — see official Tauri docs | - | - |
 
-**naia-os Tauri 테스트**: 일반 Playwright headless 불가. `tauri-driver`로 WebDriver 서버를 실행하고 Playwright가 해당 포트에 연결하는 방식. 포트/설정은 [Tauri testing 문서](https://tauri.app/ko/develop/tests/webdriver/) 참고.
+**Testing `naia-os` (Tauri)**: Standard headless Playwright does not work. Start a WebDriver server with `tauri-driver` and connect Playwright to that port. See the [Tauri testing documentation](https://tauri.app/ko/develop/tests/webdriver/) for ports and configuration.
 
-## 주의사항
+## Caveats
 
-- `networkidle` 없이 동적 앱 DOM 읽으면 빈 결과 나옴
-- Next.js cold start는 90초 이상 걸릴 수 있음 — `--timeout 90` 이상 권장
-- app.naia-corp.example는 DB(Prisma + PostgreSQL)와 `.env` 필요 — 없으면 사용자에게 요청
-- 스크린샷은 `/tmp/`에 저장
+- Reading the DOM of a dynamic app without `networkidle` yields empty results.
+- Next.js cold starts can take 90+ seconds — `--timeout 90` or higher is recommended.
+- `app.naia-corp.example` requires a database (Prisma + PostgreSQL) and `.env` — ask the user if missing.
+- Save screenshots under `/tmp/`.

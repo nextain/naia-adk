@@ -1,100 +1,100 @@
 ---
 name: copyright-reg
-description: 어문저작권 등록 서류 생성. 업무상저작물 확인서 PDF(naia-corp 브랜딩) + 저작권등록신청명세서 내용란 초안을 생성합니다. "저작권 등록", "업무상저작물 확인서", "copyright" 등 요청 시 사용.
-argument-hint: "[저작물 제호 | 저작물 PDF 경로]"
+description: Generate literary copyright registration documents for the Korea Copyright Commission (KCC). Produces a branded Work Made for Hire Confirmation PDF (naia-corp branding) and a draft Description section for the Copyright Registration Application Specification. Use when asked for copyright registration, work-made-for-hire confirmation, or KCC filing documents.
+argument-hint: "[work-title | work-pdf-path]"
 ---
 
-# Copyright Registration — 어문저작권 등록 서류 생성
+# Copyright Registration — Literary Copyright Filing Documents (KCC)
 
-## 개요
+## Overview
 
-저작물 정보 → 업무상저작물 확인서 PDF + 저작권등록신청명세서 내용란 초안 생성
+Work metadata -> Work Made for Hire Confirmation PDF + draft Description section for the Copyright Registration Application Specification.
 
-## 사전 조건
+## Prerequisites
 
-- `md-to-pdf` 글로벌 설치 (`npm i -g md-to-pdf`)
-- 회사 정보: `docs-business/01. 회사 정보/base-info.md`, `team.md`
-- 인감/서명: `docs-business/07.증명서/nextain-인감.png`, `<YOUR_CEO_NAME>-서명.png`
-- 로고: `www.naia-corp.example/public/assets/logos/nextain-light-logo.png`
+- `md-to-pdf` installed globally (`npm i -g md-to-pdf`)
+- Company info: `docs-business/01-company-info/base-info.md`, `team.md`
+- Corporate seal / signature: `docs-business/07-certificates/company-seal.png`, `<YOUR_CEO_NAME>-signature.png`
+- Logo: `www.naia-corp.example/public/assets/logos/company-light-logo.png`
 
-## 워크플로우
+## Workflow
 
-### Step 1: 저작물 정보 파싱
+### Step 1: Parse Work Metadata
 
-사용자가 제공한 저작물 정보를 정리:
+Organize the work details provided by the user:
 
 ```
-제호: (저작물 제목)
-종류: 어문저작물 / 음악저작물 / 미술저작물 / 영상저작물 등
-저작자: naia-corp (업무상저작물인 경우)
-확인자: (실제 창작에 참여한 직원)
-창작연월일: YYYY-MM-DD
+Title: (title of the work)
+Category: Literary work / Musical work / Artistic work / Cinematographic work, etc.
+Author: naia-corp (for works made for hire)
+Confirming Creator(s): (employees who actually participated in creating the work)
+Creation Date: YYYY-MM-DD
 ```
 
-회사 정보는 `docs-business/01. 회사 정보/base-info.md`, `team.md` 참조.
+Reference `docs-business/01-company-info/base-info.md` and `team.md` for company details.
 
-### Step 2: 업무상저작물 확인서 생성
+### Step 2: Generate Work Made for Hire Confirmation
 
-템플릿: `docs-business/08.저작권/업무상저작물확인서_AI코딩가이드북.md`
-CSS: `docs-business/08.저작권/확인서.css`
+Template: `docs-business/08-copyright/work-made-for-hire-template.md`
+CSS: `docs-business/08-copyright/certificate.css`
 
-1. 템플릿을 복사하여 저작물 정보로 치환
-2. md-to-pdf로 PDF 변환:
+1. Copy the template and substitute the work metadata.
+2. Convert to PDF with `md-to-pdf`:
 
 ```bash
-cd naia-adk && npx md-to-pdf "docs-business/08.저작권/{출력파일}.md"
+cd naia-adk && npx md-to-pdf "docs-business/08-copyright/{output-file}.md"
 ```
 
-포함 요소:
-- nextain 로고 (상단)
-- 저작물 정보 테이블 (제호, 종류, 저작자)
-- 확인 문구 + 발급일
-- 법인인감 + "naia-corp 대표이사 <YOUR_CEO_NAME>"
-- 확인자 정보 테이블 (성명, 직함, 서명, 전화번호, 주민등록번호, 주소)
-- 안내문 (한국저작권위원회 공식 양식)
-- 회사 정보 푸터
+Required elements:
+- Company logo (header)
+- Work information table (title, category, author)
+- Confirmation statement + issue date
+- Corporate seal + "naia-corp CEO <YOUR_CEO_NAME>"
+- Confirming creator table (name, title, signature, phone number, resident registration number, address)
+- Official notice text (Korea Copyright Commission / KCC standard form)
+- Company info footer
 
-### Step 3: 저작권등록신청명세서 내용란 작성
+### Step 3: Draft the Application Specification Description
 
-GAI 활용 저작물인 경우 3구분 작성 (1000자 이내, 3000바이트):
-
-```
-① 신청물 전체 개요: 장르, 주제, 구성, 표현 요소 등
-② 활용된 GAI 산출물: 사용 도구, 산출 과정, 역할 및 비중
-③ 인간의 창작적 표현 부분: 구체적 창작 기여 항목 나열
-```
-
-참고: `docs-business/08.저작권/생성형 인공지능 활용 저작물의 저작권 등록 안내서.pdf`
-- p.48-49 작성례 참조
-
-### Step 4: 사용자 확인 (gate)
-
-생성된 PDF + 내용란 초안을 사용자에게 보여주고 확인:
-- "확인서 PDF와 내용란 초안을 확인해주세요."
-- 수정 요청 시 반영 후 재생성
-
-### Step 5: 출력 정리
-
-출력 디렉토리: `docs-business/08.저작권/`
+For works utilizing Generative AI (GAI), structure the description into 3 sections (within 1,000 characters / 3,000 bytes):
 
 ```
-docs-business/08.저작권/
-├── 확인서.css                          # naia-corp 브랜딩 CSS (공용)
-├── 업무상저작물확인서_{제호약칭}.md     # 확인서 소스
-├── 업무상저작물확인서_{제호약칭}.pdf    # 확인서 PDF (제출용)
-└── 생성형 인공지능 활용 저작물의 저작권 등록 안내서.pdf  # 참고
+1. Overall summary of the submitted work: genre, theme, structure, expressive elements, etc.
+2. GAI outputs utilized: tools used, generation process, role, and proportion
+3. Human creative expression: itemized list of specific human creative contributions
 ```
 
-## 등록 절차 안내
+Reference: `docs-business/08-copyright/kcc-gai-copyright-registration-guide.pdf` (Korea Copyright Commission Guide on Copyright Registration of Works Using Generative AI)
+- Refer to sample descriptions on pp. 48–49.
 
-1. **신청**: www.cros.or.kr (온라인) 또는 우편/방문
-2. **제출물**: 저작권등록신청명세서(온라인 폼) + 복제물 PDF + 업무상저작물 확인서 PDF
-3. **수수료**: 어문저작물 권리등록 약 24,000원
-4. **시기**: 창작 후 1년 이내 등록 시 창작연월일 추정력 인정
+### Step 4: User Review (GATE)
 
-## 주의사항
+Present the generated PDF and draft description to the user for review:
+- "Please review the confirmation PDF and the draft description."
+- Apply any requested revisions and regenerate.
 
-- GAI 산출물 자체는 등록 불가 — 인간의 창작적 기여가 있는 부분만 등록 가능
-- 허위 등록 시 저작권법 제136조에 의해 처벌 가능 (3년 이하 징역 / 3천만원 이하 벌금)
-- 업무상저작물 확인서의 확인자 = 실제 창작에 참여한 직원만 기재 (GAI 기재 불가)
-- 주민등록번호 포함 문서이므로 git 커밋 시 주의 (PDF는 .gitignore 권장)
+### Step 5: Organize Outputs
+
+Output directory: `docs-business/08-copyright/`
+
+```
+docs-business/08-copyright/
+├── certificate.css                                # naia-corp branding CSS (shared)
+├── work-made-for-hire_<short-title>.md            # confirmation Markdown source
+├── work-made-for-hire_<short-title>.pdf           # confirmation PDF (for submission)
+└── kcc-gai-copyright-registration-guide.pdf       # KCC reference guide
+```
+
+## Filing Procedure (Korea Copyright Commission / KCC)
+
+1. **Submit**: Online at `www.cros.or.kr` (CROS — Copyright Registration Online System), or by mail / in person.
+2. **Required files**: Copyright Registration Application Specification (online form) + work copy PDF + Work Made for Hire Confirmation PDF.
+3. **Fee**: Approximately KRW 24,000 for literary work rights registration.
+4. **Timing**: Registering within 1 year of creation grants legal presumption of the creation date.
+
+## Precautions
+
+- Raw GAI outputs themselves cannot be registered — only portions with human creative contribution are eligible.
+- False registration is punishable under Article 136 of the Korean Copyright Act (up to 3 years imprisonment or a fine up to KRW 30 million).
+- Confirming creators on the Work Made for Hire Confirmation must list only employees who actually participated in creation (never list a GAI tool).
+- Because the document contains resident registration numbers (PII), exercise caution with git commits (adding the PDF to `.gitignore` is recommended).

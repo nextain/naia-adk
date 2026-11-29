@@ -1,97 +1,97 @@
 ---
 name: proposal-writing
-description: 공모·지원사업·입찰·투자·협력 제안서와 사업계획서를 공식 양식에 맞춰 작성한다. 공고문/PDF/HWP/HWPX/DOCX 양식 분석, 회사·프로젝트 근거 수집, 제안 흐름 작성, 외부 조사 기반 보강, 심사자 관점의 적대 검토, 미확인 정보 질문, 원본 HWP 양식의 HWPX 변환·납품이 필요할 때 사용한다. "제안서 작성", "사업계획서 써줘", "지원서 양식 채워줘", "공고 읽고 신청서 작성", "심사 기준으로 제안서 보강" 요청에 사용한다.
+description: Writes grant, funding, bid, investment, and partnership proposals and business plans conforming to official templates. Use when analyzing announcements or PDF/HWP/HWPX/DOCX forms, gathering company/project evidence, drafting proposal narratives, strengthening content with external research, conducting adversarial reviewer checks, listing unverified questions, or converting and delivering original HWP templates as HWPX. Triggered by requests like "write a proposal", "draft a business plan", "fill out the application form", "read the RFP and write the application", or "strengthen the proposal against evaluation criteria".
 ---
 
-# 제안서 작성
+# Proposal Writing
 
-공식 양식을 역으로 분석한 뒤, 출처가 확인된 사실만으로 제안서를 작성하고 심사자 관점의 검토와 보강을 반복한다. 확인되지 않은 정보는 추측하지 말고 빈칸과 사용자 확인 목록으로 남긴다.
+Reverse-engineer the official template, draft the proposal strictly from verified facts, and iterate through reviewer-perspective critiques and evidence-backed refinements. Never guess unverified information—leave placeholders and collect them in a user confirmation list.
 
-## 불변 규칙
+## Invariant Rules
 
-1. 수치, 실적, 고객, 매출, 인력, 투자, 특허, 인증, 계약, 일정, 제품 상태를 지어내지 않는다.
-2. 계획·목표·예상을 달성 실적으로 바꾸지 않는다.
-3. 회사·프로젝트 내부 자료를 먼저 찾고, 외부 조사가 가능한 시장·정책·경쟁 정보만 신뢰할 수 있는 출처로 보강한다.
-4. 모든 핵심 주장에 근거 상태를 붙인다: `내부 확인`, `외부 확인`, `사용자 제공`, `계산`, `미확인`.
-5. 미확인 값은 `[[확인 필요: 질문]]`으로 표시하고 최종 사용자 확인 목록에 모은다.
-6. 공식 양식의 순서, 제목, 표, 분량, 제출 형식, 필수 증빙을 임의로 바꾸지 않는다.
-7. 공고가 원본 HWP 사용을 강제하면 HWPX는 검토·이식용으로만 만들고, 제출 형식 위험을 사용자에게 명시한다.
+1. Never fabricate figures, track records, customers, revenue, headcount, investments, patents, certifications, contracts, schedules, or product status.
+2. Never present plans, targets, or projections as achieved results.
+3. Search internal company and project materials first; use reliable external sources only for market, policy, and competitive information that can be externally verified.
+4. Tag every core claim with an evidence status: `internal_verified`, `external_verified`, `user_provided`, `calculated`, or `unverified`.
+5. Mark unverified values with `[[NEEDS CONFIRMATION: question]]` and collect them in the final user confirmation list.
+6. Never arbitrarily alter the official template's section order, headings, tables, length limits, submission format, or required attachments.
+7. If the announcement mandates the original HWP format, produce HWPX only for review and porting, and explicitly warn the user of the submission format risk.
 
-## 시작 전
+## Before Starting
 
-- HWP/HWPX/PDF/DOCX/XLSX/PPTX는 먼저 `read-doc` 스킬로 읽는다.
-- PDF 추출 결과가 비거나 깨지면 모든 페이지를 이미지로 렌더링하여 육안 판독 또는 OCR을 수행한다.
-- 작업 저장소의 `AGENTS.md`와 필수 컨텍스트를 먼저 읽는다.
-- 같은 사업의 기존 초안, 회사 현황, IR, 특허·인증, 재무·인력 증빙을 확인한다.
-- 작업 산출물 형식은 [work-products.md](references/work-products.md)를 따른다.
+- Read HWP/HWPX/PDF/DOCX/XLSX/PPTX files first using the `read-doc` skill.
+- If PDF text extraction is empty or garbled, render all pages as images and perform visual inspection or OCR.
+- Read the workspace's `AGENTS.md` and required context files first.
+- Check existing drafts for the same program, company profiles, IR decks, patents/certifications, and financial/headcount proof documents.
+- Follow [work-products.md](references/work-products.md) for working artifact formats.
 
-## 1. 양식을 마크다운으로 분해
+## 1. Decompose the Template into Markdown
 
-공고와 작성 양식을 빠짐없이 마크다운으로 옮긴다. 원문의 순서와 계층, 표 열, 체크박스, 분량 제한, 증빙 요구를 보존한다. 각 항목에 심사 질문, 필요한 사실·수치, 평가 관점, 내부·외부·사용자 자료 후보, 필수 증빙을 기록한다. 양식에서 유추한 평가 관점은 `추론`이라고 표시한다.
+Transcribe the announcement and application form completely into Markdown. Preserve the original order, hierarchy, table columns, checkboxes, length limits, and attachment requirements. For each section, record the evaluation question, required facts/figures, scoring criteria, candidate internal/external/user sources, and required proof documents. Label any evaluation criterion inferred from the form as `inferred`.
 
-산출물: `양식 지도`와 `조사 질문 목록`.
+Outputs: `Template Map` and `Research Question List`.
 
-## 2. 회사와 프로젝트 정보 수집
+## 2. Gather Company and Project Information
 
-1. 회사 컨텍스트, 기존 제안서, IR, 제품 문서, 계약·매출·인력·특허·인증 자료를 검색한다.
-2. 프로젝트의 현재 상태, 검증 결과, 고객 가치, 일정, 담당 인력, 비용과 위험을 수집한다.
-3. 시장 규모, 정책, 경쟁사, 산업 동향은 최신 외부 자료로 조사하고 출처 URL과 확인일을 기록한다.
-4. 충돌하는 값은 임의로 하나를 고르지 말고 충돌 상태로 표시한다.
-5. 양식 항목별 후보를 `근거 장부`에 연결한다.
+1. Search company context, prior proposals, IR materials, product docs, and contract, revenue, headcount, patent, and certification records.
+2. Collect the project's current status, validation results, customer value, schedule, assigned personnel, costs, and risks.
+3. Research market size, policy, competitors, and industry trends using up-to-date external sources, recording source URLs and verification dates.
+4. Do not arbitrarily pick one value when sources conflict; mark the discrepancy as a conflict.
+5. Link candidate facts for each form item in the `Evidence Ledger`.
 
-민감한 내부 자료는 공개 검색이나 외부 서비스에 전송하지 않는다.
+Never send sensitive internal materials to public search engines or external services.
 
-## 3. 간략한 제안서 흐름 작성
+## 3. Draft a Concise Proposal Narrative
 
-공식 양식 순서 안에서 `회사·문제 맥락 → 검증된 역량 → 제안 내용 → 차별성 → 실행 가능성 → 측정 가능한 목표 → 지원 필요성·기대효과` 흐름을 만든다. 각 단락의 핵심 주장, 근거, 남은 빈칸을 표시하고 근거가 부족한 항목은 문장으로 메우지 않는다.
+Within the official template order, build the flow: `Company & Problem Context -> Proven Capabilities -> Proposed Solution -> Differentiation -> Execution Feasibility -> Measurable Targets -> Need for Support & Expected Impact`. Mark each paragraph's core claim, evidence, and remaining gaps; do not paper over missing evidence with filler prose.
 
-## 4. 데이터에 기반하여 보강
+## 4. Strengthen with Data
 
-- 가장 강한 내부 근거를 우선 배치하고 관련 없는 실적은 덜어낸다.
-- 숫자는 단위·기준연도·산식·출처를 함께 기록한다.
-- 외부 자료는 원 출처 또는 공공·공식 자료를 우선한다.
-- 경쟁 비교는 동일 기준으로 작성하고 확인할 수 없는 우월 표현을 쓰지 않는다.
-- 목표치는 기준값, 달성 수단, 측정 방법을 함께 제시한다.
+- Place the strongest internal evidence first and trim irrelevant track records.
+- Record units, reference years, formulas, and sources alongside all numbers.
+- Prefer primary sources or public/official publications for external data.
+- Build competitive comparisons on identical criteria and avoid unverifiable claims of superiority.
+- Pair every target metric with its baseline value, means of achievement, and measurement method.
 
-## 5. 심사자 관점으로 적대 검토
+## 5. Adversarial Reviewer Critique
 
-다음을 처음 보는 심사자처럼 검사한다.
+Inspect the draft as a first-time evaluator:
 
-- 자격·제출 요건과 양식 항목을 모두 충족하는가
-- 핵심 주장이 증거로 뒷받침되는가
-- 기술·사업 차별성이 구체적이고 비교 가능한가
-- 인력·일정·예산·목표가 현실적인가
-- 회사 현황, 표, 본문, 첨부 증빙의 숫자가 일치하는가
-- 지원 필요성과 지원 후 성과의 인과관계가 분명한가
-- 과장, 모호한 표현, 근거 없는 최상급이 있는가
-- 예상 반론에 답했는가
+- Are all eligibility, submission, and template requirements met?
+- Is every core claim backed by evidence?
+- Is technical and business differentiation concrete and comparable?
+- Are staffing, schedule, budget, and targets realistic?
+- Do numbers match across company overview, tables, body text, and attached proof documents?
+- Is the causal link between the requested support and post-support outcomes clear?
+- Are there exaggerations, vague statements, or unsupported superlatives?
+- Are likely evaluator objections addressed?
 
-발견 사항을 `차단`, `중요`, `경미`로 분류하고 위치, 문제, 필요한 근거, 수정 방향을 기록한다.
+Classify findings as `blocking`, `major`, or `minor`, recording location, issue, required evidence, and revision direction.
 
-## 6. 조사·보강 반복
+## 6. Iterate Research and Refinement
 
-검토 결과를 `내부 자료로 해결`, `외부 조사로 해결`, `사용자 확인 필요`로 나눈다. 근거 장부와 원고를 갱신한 뒤 다음 조건을 모두 만족할 때까지 적대 검토를 반복한다.
+Sort review findings into `resolve via internal materials`, `resolve via external research`, and `requires user confirmation`. Update the evidence ledger and draft, then repeat the adversarial review until all of the following hold:
 
-- 근거 없는 확정적 주장이 없다.
-- 모든 양식 항목이 작성되었거나 `미확인`으로 명시되었다.
-- 모든 수치가 출처 또는 계산식을 가진다.
-- `차단` 사항이 없고, 남은 `중요` 사항은 사용자만 답할 수 있는 질문으로 정리되었다.
+- Zero unsupported definitive claims remain.
+- Every template item is completed or explicitly marked `unverified`.
+- Every figure has a source or calculation formula.
+- Zero `blocking` findings remain, and all remaining `major` items are organized into questions only the user can answer.
 
-사용자 질문에는 `필요한 이유`, `들어갈 항목`, `답의 단위·형식`을 함께 제시한다.
+For each user question, specify `why it is needed`, `target section`, and `expected unit/format`.
 
-## 7. 원본 양식 기반 HWPX 납품
+## 7. HWPX Delivery Based on Original Template
 
-1. 원본 HWP를 복사본 HWPX로 변환하여 표·스타일·머리말·쪽 구성을 보존한다.
-2. Windows에서 한컴오피스와 `FilePathCheckerModuleExample` 보안 모듈이 설치·등록되어 있으면 다음 스크립트를 사용한다. 모듈이 없거나 등록 경로가 깨져 있으면 자동화하지 말고 수동 이식 경로를 사용한다.
+1. Convert the original HWP to a working HWPX copy to preserve tables, styles, headers, and page layout.
+2. On Windows, if Hancom Office and the `FilePathCheckerModuleExample` security module are installed and registered, use the script below. If the module is missing or its registration path is broken, do not automate—use the manual porting path instead.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/convert_hwp_to_hwpx.ps1 `
-  -SourcePath "공식양식.hwp" -OutputPath "제안서_작성본.hwpx"
+  -SourcePath "official-template.hwp" -OutputPath "proposal-draft.hwpx"
 ```
 
-3. 변환본에 확정된 내용만 이식한다.
-4. `read-doc`으로 재추출하여 제목 순서, 표, 핵심 문장, 숫자, 빈칸을 원고와 비교한다.
-5. 가능하면 전 페이지를 PDF 또는 이미지로 렌더링해 잘림, 표 넘침, 글꼴, 페이지 수를 확인한다.
-6. HWPX, 근거 장부, 미확인 질문 목록, 제출 전 점검 결과를 함께 납품한다.
+3. Port only finalized content into the converted file.
+4. Re-extract using `read-doc` and compare heading order, tables, key sentences, figures, and blanks against the draft.
+5. Where possible, render all pages to PDF or images to inspect clipping, table overflow, fonts, and page count.
+6. Deliver the HWPX, Evidence Ledger, Unverified Questions List, and Pre-submission Checklist together.
 
-자동 변환이 불가능하면 원본 HWP를 훼손하지 말고, 완성 원고와 셀별 이식 지시서를 제공한다.
+If automated conversion is impossible, never alter the original HWP; provide the completed manuscript and cell-by-cell porting instructions instead.

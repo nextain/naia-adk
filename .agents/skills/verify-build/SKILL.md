@@ -1,50 +1,50 @@
 ---
 name: verify-build
-description: "프로젝트 빌드 명령을 실행하여 컴파일/타입체크 에러가 없는지 확인합니다. 빌드 phase 완료 후, PR 전 반드시 실행."
+description: "Runs the project build command to verify there are no compile or type-check errors. Must be run after completing the build phase and before opening a PR."
 disable-model-invocation: true
 ---
 
-# Build 검증
+# Build Verification
 
-## 목적
+## Purpose
 
-코드가 빌드/컴파일/타입체크 에러 없이 통과하는지 확인합니다.
+Verifies that the codebase passes build, compilation, and type-checking without errors.
 
 ## Workflow
 
-### Step 1: 프로젝트 타입 감지
+### Step 1: Detect Project Type
 
-현재 디렉토리 구조로 프로젝트 타입을 판별:
+Determine the project type from the current directory structure:
 
-| 파일 | 프로젝트 타입 | 빌드 명령 |
-|------|-------------|-----------|
+| File | Project Type | Build Command |
+|------|--------------|---------------|
 | `package.json` + `tsconfig.json` | Node.js + TypeScript | `pnpm exec tsc --noEmit` |
-| `package.json` (빌드 스크립트 있음) | Node.js | `pnpm build` |
+| `package.json` (with build script) | Node.js | `pnpm build` |
 | `Cargo.toml` | Rust | `cargo build` |
 | `pyproject.toml` / `setup.py` | Python | `python -m py_compile <changed_files>` |
 
-### Step 2: 빌드 실행
+### Step 2: Run Build
 
-감지된 명령을 실행. exit code 0 = PASS, non-zero = FAIL.
+Execute the detected command. Exit code `0` = PASS, non-zero = FAIL.
 
-Tauri 프로젝트(naia-os)의 경우:
+For Tauri projects (`naia-os`):
 1. `cd shell && pnpm exec tsc --noEmit`
 2. `cd shell && pnpm build`
 
-### Step 3: 결과 보고
+### Step 3: Report Results
 
-- **PASS**: 빌드 성공 (exit code 0)
-- **FAIL**: 빌드 실패 시 에러 출력 포함
+- **PASS**: Build succeeded (exit code 0)
+- **FAIL**: Include error output on build failure
 
 ## Exceptions
 
-- `node_modules/`가 없는 경우: `pnpm install` 먼저 실행 후 빌드
-- WSL/Linux 전용 빌드 타겟은 Windows에서 스킵 (환경 변수로 제어)
+- If `node_modules/` is missing: run `pnpm install` first, then build
+- WSL/Linux-only build targets are skipped on Windows (controlled via environment variable)
 
-## PASS/FAIL 기준
+## PASS/FAIL Criteria
 
-| 조건 | 결과 |
-|------|------|
-| exit code 0, 에러 없음 | PASS |
-| exit code non-zero | FAIL |
-| 타입 에러 있음 | FAIL |
+| Condition | Result |
+|-----------|--------|
+| Exit code 0, no errors | PASS |
+| Non-zero exit code | FAIL |
+| Type errors present | FAIL |

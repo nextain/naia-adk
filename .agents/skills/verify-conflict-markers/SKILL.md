@@ -1,51 +1,51 @@
 ---
 name: verify-conflict-markers
-description: "Staged 및 추적 파일에서 git conflict marker(<<<<<<<, =======, >>>>>>>)를 탐지합니다. 커밋 전, 빌드 전, PR 전 반드시 실행."
+description: "Detects git conflict markers (<<<<<<<, =======, >>>>>>>) in staged and tracked files. Must be run before committing, building, or opening a PR."
 disable-model-invocation: true
 ---
 
-# Conflict Marker 검증
+# Conflict Marker Verification
 
-## 목적
+## Purpose
 
-코드에 남아있는 git conflict marker를 탐지하여 빌드 에러와 파싱 오류를 사전에 방지합니다.
+Detects leftover git conflict markers in code to prevent build errors and parsing failures in advance.
 
 ## Workflow
 
-### Step 1: Staged 파일 스캔
+### Step 1: Scan Staged Files
 
 ```bash
 git diff --cached --name-only
 ```
 
-스테이징된 각 파일에 대해:
+For each staged file:
 
 ```bash
 git show :"<file>" | grep -n "^<<<<<<<\|^=======\|^>>>>>>>"
 ```
 
-### Step 2: 전체 워킹 트리 스캔
+### Step 2: Scan Entire Working Tree
 
 ```bash
 git diff --name-only HEAD
 ```
 
-수정된(미스테이징 포함) 파일에서도 conflict marker가 있는지 확인.
+Check modified files (including unstaged changes) for conflict markers as well.
 
-### Step 3: 결과 보고
+### Step 3: Report Results
 
-- **PASS**: conflict marker가 없음
-- **FAIL**: marker 발견 시 파일:라인 목록 출력
+- **PASS**: No conflict markers found
+- **FAIL**: Output a `file:line` list of all markers found
 
 ## Exceptions
 
-- `.gitignore`에 등록된 파일은 검사 제외
-- 바이너리 파일은 grep 오류 시 스킵
-- 마크다운 파일 내에서 conflict marker를 **설명**하는 코드 블록은 제외 (``` 로 감싸진 블록 내부)
+- Files listed in `.gitignore` are excluded
+- Skip binary files on grep errors
+- Exclude code blocks in markdown files that **illustrate** conflict markers (inside fenced ```` ``` ```` blocks)
 
-## PASS/FAIL 기준
+## PASS/FAIL Criteria
 
-| 조건 | 결과 |
-|------|------|
-| 0개 marker 발견 | PASS |
-| 1개 이상 marker 발견 | FAIL |
+| Condition | Result |
+|-----------|--------|
+| 0 markers found | PASS |
+| 1 or more markers found | FAIL |

@@ -1,26 +1,26 @@
 ---
 name: payroll
-description: 급여명세서 PDF 생성 + 이메일 발송. 급여 데이터를 받아 A4 PDF를 만들고 각 사원에게 이메일로 발송합니다. "급여명세서", "급여 보내기", "payroll" 등 급여 관련 요청 시 사용.
-argument-hint: "[YYYY-MM | 데이터를 직접 입력]"
+description: Generates A4 pay stub PDFs and emails them to each employee from payroll data. Use for payroll-related requests such as "pay stub", "send payroll", or "payroll".
+argument-hint: "[YYYY-MM | enter payroll data directly]"
 ---
 
-# Payroll — 급여명세서 PDF 생성 + 이메일 발송
+# Payroll — Pay Stub PDF Generation + Email Delivery
 
-## 개요
+## Overview
 
-사원 급여 데이터 → A4 PDF 급여명세서 생성 → 이메일 발송 (Office 365 SMTP)
+Employee payroll data -> A4 PDF pay stub generation -> Email delivery (Office 365 SMTP)
 
-## 사전 설치
+## Prerequisites
 
 ```bash
 pip install reportlab
 ```
 
-## 워크플로우
+## Workflow
 
-### Step 1: 데이터 파싱
+### Step 1: Parse Payroll Data
 
-사용자가 제공한 급여 데이터(테이블, 텍스트 등)를 아래 JSON 구조로 변환:
+Convert the user-provided payroll data (table, text, etc.) into the following JSON structure:
 
 ```json
 {
@@ -36,16 +36,16 @@ pip install reportlab
   "employees": [
     {
       "code": 1,
-      "name": "사원명",
+      "name": "Employee Name",
       "email": "<EMPLOYEE_EMAIL>",
       "hire_date": "2026-03-11",
       "items": {
-        "기본급": 3000000,
-        "식대": 135483
+        "Base Salary": 3000000,
+        "Meal Allowance": 135483
       },
       "deductions": {
-        "국민연금": 135000,
-        "건강보험": 111900
+        "National Pension": 135000,
+        "Health Insurance": 111900
       },
       "total_pay": 3135483,
       "total_deduction": 246900,
@@ -55,52 +55,52 @@ pip install reportlab
 }
 ```
 
-회사 정보는 `docs-business/01. 회사 정보/base-info.md` 참조.
+Refer to `docs-business/01. company-info/base-info.md` for company details.
 
-### Step 2: PDF 생성 (dry-run)
+### Step 2: Generate PDFs (dry-run)
 
-먼저 dry-run으로 PDF만 생성하여 확인:
+First run with `--dry-run` to generate PDFs only for verification:
 
 ```bash
 python .agents/skills/payroll/scripts/send_payroll.py \
   --data '<JSON>' \
-  --output-dir 'docs-business/06. 급여/YYYY-MM/' \
+  --output-dir 'docs-business/06. payroll/YYYY-MM/' \
   --dry-run
 ```
 
-출력 디렉토리: `docs-business/06. 급여/{YYYY-MM}/`
+Output directory: `docs-business/06. payroll/{YYYY-MM}/`
 
-### Step 3: 사용자 확인 (gate)
+### Step 3: User Confirmation (gate)
 
-생성된 PDF 경로를 사용자에게 보여주고 확인 요청:
-- "PDF를 확인하시겠습니까? 확인 후 이메일 발송하겠습니다."
-- 사용자가 확인하면 Step 4 진행
+Show the generated PDF paths to the user and ask for confirmation:
+- "Would you like to review the PDFs? I will send the emails once you confirm."
+- Proceed to Step 4 after user confirmation.
 
-### Step 4: 이메일 발송
+### Step 4: Send Emails
 
 ```bash
 python .agents/skills/payroll/scripts/send_payroll.py \
   --data '<JSON>' \
-  --output-dir 'docs-business/06. 급여/YYYY-MM/'
+  --output-dir 'docs-business/06. payroll/YYYY-MM/'
 ```
 
-SMTP 인증:
-- `SMTP_USER` 환경변수 (미지정 시 발송하지 않음)
-- `SMTP_PASS` 환경변수 (필수)
+SMTP authentication:
+- `SMTP_USER` environment variable (emails are not sent if unset)
+- `SMTP_PASS` environment variable (required)
 
-없으면 사용자에게 안내: "SMTP_PASS 환경변수를 설정해주세요."
+If missing, inform the user: "Please set the `SMTP_PASS` environment variable."
 
-### Step 5: 결과 보고
+### Step 5: Report Results
 
-| 사원 | 이메일 | PDF | 발송 |
-|------|--------|-----|------|
+| Employee | Email | PDF | Sent |
+|----------|-------|-----|------|
 | ... | ... | ... | O/X |
 
-## 에러 처리
+## Error Handling
 
-| 에러 | 조치 |
-|------|------|
-| reportlab 미설치 | `pip install reportlab` 안내 |
-| SMTP_PASS 미설정 | dry-run으로 PDF만 생성, 환경변수 설정 안내 |
-| 폰트 없음 | `sudo dnf install google-noto-sans-cjk-fonts` 안내 |
-| 이메일 실패 | 에러 메시지 표시, PDF는 보존됨 |
+| Error | Action |
+|-------|--------|
+| `reportlab` not installed | Instruct user to run `pip install reportlab` |
+| `SMTP_PASS` not set | Generate PDFs only via `--dry-run` and prompt user to set the env var |
+| Missing font | Instruct user to run `sudo dnf install google-noto-sans-cjk-fonts` |
+| Email send failure | Display the error message; generated PDFs are preserved |

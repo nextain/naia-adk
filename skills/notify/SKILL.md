@@ -14,7 +14,7 @@ input_schema:
   channel:
     type: string
     required: true
-    description: "Channel id with adapter prefix (e.g. discord:general, slack:#dev). Host에 등록된 adapter만 허용 (Phase 4.2 enum 검증)."
+    description: "Channel id with adapter prefix (e.g. discord:general, slack:#dev). Only host-registered adapters allowed (Phase 4.2 enum validation)."
   message:
     type: string
     required: true
@@ -28,28 +28,28 @@ input_schema:
   attachments:
     type: "path[]"
     required: false
-    description: "File paths to attach (host에서 path traversal 검증)"
+    description: "File paths to attach (path traversal validated by host)"
 tags: ["channel", "messaging", "T3"]
 author: "naia-adk"
 ---
 
 # notify
 
-**Tier T3 (deny-by-default)** — 외부 채널로 데이터 송신은 privacy/data-residency risk.
+**Tier T3 (deny-by-default)** — sending data to external channels carries privacy and data-residency risks.
 
-## 보안 정책 (P1-1 fix from paranoid review)
+## Security Policy (P1-1 fix from paranoid review)
 
-- ⚠ **데이터 누출 위험**: Discord/Slack/GoogleChat 등 third-party 서버에 message 송신
-- ✓ **channel은 host adapter 등록 list 검증** (naia-os/gateway가 supported_channels 제공, Phase 4.2)
-- attachments 는 host에서 path traversal 검증
+- ⚠ **Data leak risk**: transmits messages to third-party servers such as Discord, Slack, or Google Chat
+- ✓ **`channel` is validated against the host adapter registry** (`naia-os/gateway` provides `supported_channels`, Phase 4.2)
+- `attachments` undergo path traversal validation on the host
 
-## supported channels (host 책임)
+## Supported Channels (Host Responsibility)
 
-naia-os/gateway가 제공하는 adapter 목록:
+Adapter list provided by `naia-os/gateway`:
 - `discord:*` — Discord channel
 - `slack:*` — Slack channel
 - `google-chat:*` — Google Chat space
 
-Phase 4.2에서 host가 spec에 supported_channels enum 동적 wire (Reference P0-2 fix).
+In Phase 4.2, the host dynamically wires the `supported_channels` enum into the spec (Reference P0-2 fix).
 
-Spec only — 실행은 naia-agent supervisor → naia-os/gateway adapter dispatch.
+Spec only — execution dispatches from `naia-agent` supervisor → `naia-os/gateway` adapter.
