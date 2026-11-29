@@ -1,26 +1,135 @@
 "use client"
 
-import React from "react"
+import React, { useState } from "react"
+import { useRouter } from "next/navigation"
 import type { ServerHealthSnapshot, WorkspaceSettingsSnapshot } from "./settings-data.ts"
 import { formatMessage, tFor } from "../i18n/index.ts"
 import { useOptionalLocale } from "../i18n/provider.tsx"
-import type { Locale } from "../i18n/types.ts"
+import type { Locale, MessageKey } from "../i18n/types.ts"
+
+export const DISPLAY_NAME_ENDPOINT = "/api/workspace/settings/display-name"
+
+export interface SubmitResult {
+  ok: boolean
+  workspaceDisplayName?: string
+  displayNameSource?: "override-file" | "env" | "adk-json" | "default"
+  error?: "invalid" | "failed"
+}
+
+export async function submitDisplayName(
+  value: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<SubmitResult> {
+  const name = value.trim()
+  if (name.length < 1 || name.length > 80 || /[\0\r\n]/.test(name)) {
+    return { ok: false, error: "invalid" }
+  }
+  try {
+    const res = await fetchImpl(DISPLAY_NAME_ENDPOINT, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ displayName: name }),
+    })
+    if (!res.ok) return { ok: false, error: res.status === 400 ? "invalid" : "failed" }
+    const data = await res.json()
+    return {
+      ok: true,
+      workspaceDisplayName: data.workspaceDisplayName,
+      displayNameSource: data.displayNameSource,
+    }
+  } catch {
+    return { ok: false, error: "failed" }
+  }
+}
+
+type DisplayNameStatus = "idle" | "saving" | "success" | "error-invalid" | "error-failed"
 
 export interface SettingsViewProps {
   snapshot: WorkspaceSettingsSnapshot
   health?: ServerHealthSnapshot | null
   locale?: Locale
+  refresh?: () => void
 }
 
-export function SettingsView({ snapshot, health = null, locale: localeProp }: SettingsViewProps) {
+export function SettingsView({ snapshot, health = null, locale: localeProp, refresh }: SettingsViewProps) {
   const ctxLocale = useOptionalLocale()
   const locale = ctxLocale ?? localeProp ?? "ko"
   const { runners, tierProfile, reviewModels, configFiles } = snapshot
   const t = tFor(locale)
+  const displayName = snapshot.workspaceDisplayName ?? "Naia ADK"
+  const displayNameSource = snapshot.displayNameSource ?? "default"
+  const editable = snapshot.displayNameEditable === true
+  const [nameInput, setNameInput] = useState(displayName)
+  const [saveStatus, setSaveStatus] = useState<DisplayNameStatus>("idle")
+
+  async function onDisplayNameSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!editable || saveStatus === "saving") return
+    setSaveStatus("saving")
+    const r = await submitDisplayName(nameInput)
+    if (r.ok) {
+      setSaveStatus("success")
+      refresh?.()
+    } else {
+      setSaveStatus(r.error === "invalid" ? "error-invalid" : "error-failed")
+    }
+  }
 
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-bold">{t("settings.title")}</h1>
+
+      <section className="space-y-3" aria-labelledby="workspace-identity">
+        <h2 id="workspace-identity" className="text-lg font-semibold text-neutral-300">
+          {t("settings.displayName.title")}
+        </h2>
+        <div className="p-4 rounded-lg border border-neutral-800 space-y-3">
+          <p className="text-sm text-neutral-400">{t("settings.displayName.description")}</p>
+          <div className="flex items-center justify-between">
+            <span className="text-neutral-400">{t("settings.displayName.current")}</span>
+            <span className="flex items-center gap-2">
+              <strong data-testid="current-display-name">{displayName}</strong>
+              <span
+                className="text-xs px-2 py-0.5 rounded bg-neutral-800 text-neutral-400"
+                title={t("settings.displayName.source")}
+              >
+                {t(`settings.displayName.source.${displayNameSource}` as MessageKey)}
+              </span>
+            </span>
+          </div>
+          <form onSubmit={onDisplayNameSubmit} className="flex flex-wrap items-center gap-2">
+            <label htmlFor="display-name-input" className="sr-only">
+              {t("settings.displayName.inputLabel")}
+            </label>
+            <input
+              id="display-name-input"
+              type="text"
+              value={nameInput}
+              maxLength={80}
+              disabled={!editable}
+              onChange={(e) => {
+                setNameInput(e.target.value)
+                if (saveStatus !== "saving") setSaveStatus("idle")
+              }}
+              className="flex-1 min-w-48 px-3 py-1.5 rounded-md bg-neutral-900 border border-neutral-700 text-sm disabled:opacity-50"
+            />
+            <button
+              type="submit"
+              disabled={!editable || saveStatus === "saving"}
+              className="px-3 py-1.5 rounded-md text-sm bg-neutral-800 hover:bg-neutral-700 disabled:opacity-50"
+            >
+              {saveStatus === "saving" ? t("settings.displayName.saving") : t("settings.displayName.save")}
+            </button>
+          </form>
+          {!editable && <p className="text-xs text-neutral-500">{t("settings.displayName.readOnly")}</p>}
+          <p role="status" aria-live="polite" className="text-xs min-h-4">
+            {saveStatus === "saving" && <span className="text-neutral-400">{t("settings.displayName.saving")}</span>}
+            {saveStatus === "success" && <span className="text-green-400">{t("settings.displayName.saved")}</span>}
+            {saveStatus === "error-invalid" && <span className="text-red-400">{t("settings.displayName.invalid")}</span>}
+            {saveStatus === "error-failed" && <span className="text-red-400">{t("settings.displayName.failed")}</span>}
+          </p>
+        </div>
+      </section>
 
       <div>
         <h2 className="text-lg font-semibold mb-3 text-neutral-300">{t("settings.llm")}</h2>
@@ -349,4 +458,9 @@ export function SettingsView({ snapshot, health = null, locale: localeProp }: Se
       </div>
     </div>
   )
+}
+
+export function SettingsViewRouted(props: Omit<SettingsViewProps, "refresh">) {
+  const router = useRouter()
+  return <SettingsView {...props} refresh={() => router.refresh()} />
 }
