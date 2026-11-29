@@ -21,10 +21,7 @@ policy:
     학계용어와 약자는 첫 등장 시 한국어 풀이 + 괄호로 원문 표기를 동반한다.
 
   why: |
-    1. 우리 신조어가 본문에 가득하면 사용자 본인도 못 알아본다 (2026-05-28 B2B 미팅 사고).
-    2. 학계용어를 풀이 없이 쓰면 일반 청중은 부담스러워한다.
-    3. 표준 용어와 신조어가 섞이면 신뢰성이 떨어진다.
-    4. 컨텍스트는 미래의 AI/사람 모두에게 읽힌다 — "지금 우리"만 아는 단어는 빠르게 무용해진다.
+    신조어·풀이 없는 학계용어는 사용자·청중·미래 AI 모두의 이해와 신뢰를 떨어뜨린다.
 
   three_category_classification:
     standard_terms_keep_as_is:
@@ -129,10 +126,7 @@ gates:
 
 definitions:
   _why: |
-    policy 는 "어떻게 쓰나"(신조어 금지·풀이 규칙), definitions 는 "무슨 뜻인가"(용어의 정의).
-    둘은 다르다. 정의가 없으면 사람도 AI 도 추측하고, 추측이 코드가 되면 드리프트다.
-    사고 실례 — 2026-07-13: AI 가 `FE` 를 "Frontend" 로 오독해 엉뚱한 계약을 작성.
-    (그 전에 UC/FE 를 논의했으나 "너무 길어서" 사전에 못 들어갔던 것이 원인.)
+    policy 는 표기 규칙, definitions 는 용어 정의. 정의 없는 약어는 추측과 오독을 부른다(예: `FE` 를 Frontend 로 오독).
 
   rules:
     - "여기 없는 약어는 문서·이슈·커밋에 쓰지 않는다. 새 약어는 **먼저 여기 추가**한다."
@@ -159,10 +153,7 @@ definitions:
 
   layer_notation:
     _why: |
-      `L1`/`L2`/`L3` 와 "three-layer" 가 이 저장소에서 **서로 다른 세 축**으로 쓰인다.
-      축을 밝히지 않은 "L2" 는 추측을 부르고, 추측이 계약이 되면 드리프트다.
-      사고 실례 — 2026-08-15: 축을 구분하지 않아 유저 접점 게이트웨이(오케스트레이션 L3)를
-      "1레이어 제품" 으로 오기했고, 그 정의 위에서 2 주간 잘못된 층을 측정했다.
+      `L1`/`L2`/`L3` 와 "three-layer" 는 이 저장소에서 서로 다른 세 축으로 쓰이므로 축 없이 쓰면 오독된다.
 
     axes:
       - axis: "오케스트레이션 층위 (orchestration layer)"
@@ -198,9 +189,3 @@ cross_references:
   related_files:
     - ".agents/context/writing-style.json (K-Startup SNS persona — 별 SoT, 어조 정책)"
     - ".agents/context/contributing.yaml (커밋·이슈 규칙)"
-
-revision_history:
-  - date: "2026-07-12"
-    note: "Issue/UC/FE/UCT/FT 정의와 UC-FE 다대다 추적 관계 추가."
-  - date: "2026-05-28"
-    note: "신조어 금지 정책을 외부 표면 → 내부 컨텍스트까지 확장. 사용자 명시 지시 (Phase 0 review 시점)."

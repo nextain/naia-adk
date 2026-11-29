@@ -95,10 +95,10 @@ def display_path(path: Path) -> str:
 
 
 def is_mechanical_mirror(text: str) -> bool:
-    """True if the source is an AUTO-GENERATED render of a JSON SoT.
+    """True if the source is an AUTO-GENERATED render from the .agents/ single-SoT pipeline.
 
-    Those files (ADK-convention mirror, e.g. `writing-style.md`) are
-    re-derived by agents-context-mirror.js and must NOT be hand/LLM
+    Mechanically generated renders (e.g. `writing-style.md`) are derived
+    directly from `.agents/context/` JSON sources and must NOT be hand/LLM
     translated — that would be the wrong layer. Only hand-curated docs
     are translation targets here.
     """
