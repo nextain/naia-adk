@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest"
+import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from "vitest"
 import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
@@ -288,5 +288,80 @@ describe("workspace-settings inspector & GET /api/workspace/settings", () => {
     } finally {
       await app.close()
     }
+  })
+})
+
+const DISPLAY_NAME_SECRET = "test-secret"
+const DISPLAY_NAME_TRUSTED = {
+  host: "localhost:3141",
+  "x-naia-proxy-secret": DISPLAY_NAME_SECRET,
+  "x-naia-peer": "127.0.0.1",
+  "x-naia-origin-ok": "1",
+  "content-type": "application/json",
+}
+const DISPLAY_NAME_URL = "/api/workspace/settings/display-name"
+
+describe("workspace settings display-name API", () => {
+  let root: string
+  let app: Awaited<ReturnType<typeof createServer>>
+  const adk = () => path.join(root, "adk.json")
+  beforeAll(async () => {
+    delete process.env.NAIA_ADK_DISPLAY_NAME
+    delete process.env.NAIA_WORKSPACE_SETTINGS_OVERRIDE_FILE
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "ws-api-"))
+    app = await createServer({ root, port: 3141, host: "127.0.0.1" })
+    ;(app as any).proxySecret = DISPLAY_NAME_SECRET
+  })
+  afterAll(async () => {
+    await app.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+  const reset = () => fs.writeFileSync(adk(), JSON.stringify({ id: "x", name: "Base" }))
+
+  it("GET /settings returns snapshot", async () => {
+    reset()
+    const res = await app.inject({ method: "GET", url: "/api/workspace/settings", headers: DISPLAY_NAME_TRUSTED })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toMatchObject({
+      workspaceDisplayName: "Base",
+      displayNameSource: "adk-json",
+      displayNameEditable: true,
+    })
+  })
+  it("PATCH trusted saves and returns 200", async () => {
+    reset()
+    const res = await app.inject({ method: "PATCH", url: DISPLAY_NAME_URL, headers: DISPLAY_NAME_TRUSTED, payload: { displayName: " Renamed " } })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({ workspaceDisplayName: "Renamed", displayNameSource: "adk-json" })
+    expect(JSON.parse(fs.readFileSync(adk(), "utf-8"))).toEqual({ id: "x", name: "Renamed" })
+  })
+  it.each([
+    [{ displayName: "" }],
+    [{ displayName: "a\nb" }],
+    [{ displayName: "x".repeat(81) }],
+    [{ displayName: 5 }],
+    [{}],
+  ])("PATCH invalid body %j -> 400, file unchanged", async (payload) => {
+    reset()
+    const res = await app.inject({ method: "PATCH", url: DISPLAY_NAME_URL, headers: DISPLAY_NAME_TRUSTED, payload: payload as any })
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(fs.readFileSync(adk(), "utf-8")).name).toBe("Base")
+  })
+  it("PATCH cross-site (no origin-ok) -> 403", async () => {
+    reset()
+    const res = await app.inject({
+      method: "PATCH", url: DISPLAY_NAME_URL,
+      headers: { ...DISPLAY_NAME_TRUSTED, "x-naia-origin-ok": "0" }, payload: { displayName: "Evil" },
+    })
+    expect(res.statusCode).toBe(403)
+    expect(JSON.parse(fs.readFileSync(adk(), "utf-8")).name).toBe("Base")
+  })
+  it("PATCH untrusted (bad secret / no secret) -> 403", async () => {
+    reset()
+    for (const h of [{ ...DISPLAY_NAME_TRUSTED, "x-naia-proxy-secret": "bad" }, { host: "localhost:3141", "content-type": "application/json" }]) {
+      const res = await app.inject({ method: "PATCH", url: DISPLAY_NAME_URL, headers: h, payload: { displayName: "Evil" } })
+      expect(res.statusCode).toBe(403)
+    }
+    expect(JSON.parse(fs.readFileSync(adk(), "utf-8")).name).toBe("Base")
   })
 })

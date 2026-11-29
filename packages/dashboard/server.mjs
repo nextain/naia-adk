@@ -411,6 +411,8 @@ export function handleShortLink(req, res, rawPathname, opts = {}) {
  * - envOrPublicOpts / explicitPublicOpts: 기존 3인자 호출(env 또는 publicOpts)과
  *   4인자 호출(customEnv, publicOpts) 모두 지원한다.
  */
+const DISPLAY_NAME_PATH = "/api/workspace/settings/display-name"
+
 export function createRequestHandler(nextHandler, shortLinkOpts = {}, envOrPublicOpts = process.env, explicitPublicOpts = null) {
   const thirdIsPublic = Boolean(
     envOrPublicOpts &&
@@ -509,6 +511,20 @@ export function createRequestHandler(nextHandler, shortLinkOpts = {}, envOrPubli
       const apiPort = Number(env.NAIA_API_PORT) || 3141
       const secret = readProxySecret(apiPort)
       proxyToApi(req, res, forwardPath, apiPort, secret, null, env)
+      return
+    }
+
+    // 2b. 작업 공간 표시 이름 저장(PATCH)만 API로 넘긴다. 다른 /api/workspace* 경로는 넘기지 않는다.
+    if (rawPathname === DISPLAY_NAME_PATH) {
+      if ((req.method || "GET").toUpperCase() !== "PATCH") {
+        res.statusCode = 405
+        res.setHeader("allow", "PATCH")
+        res.setHeader("content-type", "application/json; charset=utf-8")
+        res.end(JSON.stringify({ error: "Method Not Allowed" }))
+        return
+      }
+      const apiPort = Number(env.NAIA_API_PORT) || 3141
+      proxyToApi(req, res, DISPLAY_NAME_PATH, apiPort, readProxySecret(apiPort), null, env)
       return
     }
 
