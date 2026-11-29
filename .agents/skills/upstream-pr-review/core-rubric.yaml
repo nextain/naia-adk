@@ -34,9 +34,9 @@ items:
   - id: SCOPE-3
     title: "No fork-internal artifacts in PR"
     evidence: "list of changed files vs fork-noise-paths.yaml"
-    pass: "no .agents/, .users/, MEMORY.md, internal docs"
+    pass: "no .agents/, MEMORY.md, internal docs"
     fail_signals:
-      - ".agents/, .users/, MEMORY.md, CLAUDE.md modified"
+      - ".agents/, MEMORY.md, CLAUDE.md modified"
       - "fork-only README variants (README.ko.md, README.upstream.md)"
       - "internal tooling not part of project (e.g., diagnose_*.py)"
     severity: blocker

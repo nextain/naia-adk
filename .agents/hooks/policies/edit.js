@@ -91,58 +91,8 @@ function prodGateway(data) {
 	return null;
 }
 
-/** cascade-check (PostToolUse) — mirror reminders */
-function cascadeCheck(data) {
-	const filePath = data.tool_input?.file_path || data.parameters?.file_path || "";
-	const reminders = [];
-	const normalized = filePath.replace(/\\/g, "/");
-	const agentsMatch = normalized.match(/\.agents\/context\/([^/]+)\.(yaml|json)$/);
-	if (agentsMatch) {
-		const baseName = agentsMatch[1];
-		reminders.push(
-			`[Harness] You edited .agents/context/${baseName}.${agentsMatch[2]}. ` +
-				`Triple-mirror rule: also update .users/context/${baseName}.md and .users/context/en/${baseName}.md if they exist.`,
-		);
-	}
-	const usersKoMatch = normalized.match(/\.users\/context\/([^/]+)\.md$/);
-	if (usersKoMatch && !normalized.includes("/en/")) {
-		const baseName = usersKoMatch[1];
-		reminders.push(
-			`[Harness] You edited .users/context/${baseName}.md. ` +
-				`Triple-mirror rule: also update .agents/context/${baseName}.yaml (or .json) and .users/context/en/${baseName}.md if they exist.`,
-		);
-	}
-	const usersEnMatch = normalized.match(/\.users\/context\/en\/([^/]+)\.md$/);
-	if (usersEnMatch) {
-		const baseName = usersEnMatch[1];
-		reminders.push(
-			`[Harness] You edited .users/context/en/${baseName}.md. ` +
-				`Triple-mirror rule: also update .agents/context/${baseName}.yaml (or .json) and .users/context/${baseName}.md if they exist.`,
-		);
-	}
-	const agentsSkillMatch = normalized.match(/\.agents\/skills\/([^/]+)\/SKILL\.md$/);
-	if (agentsSkillMatch) {
-		const skillName = agentsSkillMatch[1];
-		reminders.push(
-			`[Harness] You edited .agents/skills/${skillName}/SKILL.md. ` +
-				`Mirror rule: also update .users/skills/${skillName}/SKILL.md if it exists.`,
-		);
-	}
-	const usersSkillMatch = normalized.match(/\.users\/skills\/([^/]+)\/SKILL\.md$/);
-	if (usersSkillMatch) {
-		const skillName = usersSkillMatch[1];
-		reminders.push(
-			`[Harness] You edited .users/skills/${skillName}/SKILL.md. ` +
-				`Mirror rule: also update .agents/skills/${skillName}/SKILL.md if it exists.`,
-		);
-	}
-	if (/(?:^|\/)agents-rules(?:-detail)?\.json$/.test(normalized)) {
-		reminders.push(
-			"[Harness] agents-rules.json and agents-rules-detail.json are the SoT. " +
-				"You MUST update .users/context/agents-rules.md and .users/context/en/agents-rules.md to match.",
-		);
-	}
-	if (reminders.length > 0) return { postContext: reminders.join("\n") };
+/** cascade-check (PostToolUse) — no-op since .users/ dual-context mirror was deprecated in favor of .agents/ SoT */
+function cascadeCheck(_data) {
 	return null;
 }
 

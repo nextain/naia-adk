@@ -29,7 +29,6 @@ const EXTRA_SCOPE_FILES = [
 	".agents/requirements/_index.yaml",
 	".agents/skills/manage-skills/SKILL.md",
 	".agents/skills/review-pass/SKILL.md",
-	".users/context/harness.md",
 	"packages/benchmark-contract/baselines/development-composition-profiles.json",
 	"packages/benchmark-contract/src/development-profiles.mjs",
 	"packages/benchmark-contract/test/development-profiles.test.mjs",

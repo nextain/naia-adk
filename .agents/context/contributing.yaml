@@ -40,9 +40,7 @@ context:
   rules:
     - "All .agents/ YAML files must have SPDX header"
     - "All .agents/ JSON files must have _license field"
-    - "All .users/ MD files must have HTML license comment"
-    - "Maintain 1:1 mirroring between .agents/ and .users/"
-    - "SoT lives in .agents/ — .users/ is the human-readable mirror"
+    - "SoT lives in .agents/ (single source of truth; no .users/ mirror)"
   cascade:
     description: "When modifying context, propagate changes"
     order: ["self", "parent", "siblings", "children", "mirror"]
@@ -63,7 +61,6 @@ philosophy:
 skills:
   format: "Claude Code skill format (SKILL.md with YAML frontmatter)"
   location: ".agents/skills/{skill-name}/SKILL.md"
-  mirror_location: ".users/skills/{skill-name}/SKILL.md (symlink or copy)"
   rules:
     - "Each skill needs SKILL.md at .agents/skills/{name}/SKILL.md with name/description frontmatter"
     - "Naming: kebab-case without prefix (e.g. review-pass, merge-worktree)"
@@ -86,7 +83,3 @@ language:
   code_and_context: "English"
   responses_and_logs: "Korean (한국어)"
   commit_messages: "English"
-
-mirrors:
-  korean: ".users/context/contributing.md"
-  english: ".users/context/en/contributing.md"

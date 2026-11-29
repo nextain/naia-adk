@@ -19,7 +19,7 @@ Fixed acronyms / coined terms:
 `gitlink`, `submodule`, `hook`, `harness`, `pi substrate`.
 
 Paths / filenames verbatim:
-`.agents/`, `.users/`, `.agents/context/`, `projects/<name>/`,
+`.agents/`, `.agents/context/`, `projects/<name>/`, `work/`,
 `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `agents-rules.json`,
 `.ctx-index.json`, any `*.md` / `*.json` / `*.yaml` path.
 

@@ -136,7 +136,6 @@ An organization-family fork such as `naia-business-adk` can provide a workspace 
 │   ├── workflows/             ← Workflow definitions
 │   ├── commands/              ← Slash commands
 │   └── hooks/                 ← Lifecycle hooks
-├── .users/                    ← Human-readable mirror (Korean)
 ├── .claude/                   ← Claude Code settings
 ├── data-company/              ← T2: Company general data
 │   ├── docs-{company}/        ← Company docs (submodule)

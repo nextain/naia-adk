@@ -14,5 +14,4 @@ that discover `AGENTS.en.md`.
 - [Project index](.agents/context/project-index.yaml)
 - [Skills index](.agents/context/skills-index.yaml)
 - [Repository structure standard](.agents/context/repo-structure-standard.yaml)
-- [English human guides](.users/context/en/)
 - [Contribution guide](CONTRIBUTING.md)

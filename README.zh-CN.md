@@ -34,9 +34,7 @@ pnpm dev        # 同时启动 API 服务器(:3141) 和仪表盘(:3142)
 
 ### 工作区脚手架
 
-为了让 AI 智能体能立刻开始工作，它提供一组位置固定的目录。AI 读取的上下文放在 `.agents/`(英文，JSON/YAML)，
-给人读的文档放在 `.users/context/`(韩文)和 `.users/context/en/`(英文)。这个镜像并不是完整复制，而是以
-人需要阅读的核心文档为主的部分镜像(例如技能以 `.agents/skills/` 为原本，`.users/skills/` 中只有一部分)。
+为了让 AI 智能体能立刻开始工作，它提供一组位置固定的目录。AI 读取的上下文放在 `.agents/`(英文，JSON/YAML)（单一事实来源）。
 技能、数据、项目都有固定的位置，所以无论用哪个工具打开，看到的结构都一样。
 
 ### 仪表盘与 API
@@ -152,7 +150,7 @@ bash .agents/skills/secret-vault/scripts/vault.sh sync     # 只提交 key.age �
 
 ### 格式即契约
 
-Naia ADK 的核心不是某个特定工具，而是**格式**。目录布局(`.agents/`、`.users/`、`skills/`、`data-*/`)和
+Naia ADK 的核心不是某个特定工具，而是**格式**。目录布局(`.agents/`、`skills/`、`work/`、`projects/`、`data-*/`)和
 文件模式(`agents-rules.json`、`SKILL.md`)是既定的约定，任何能读懂这套约定的工具都可以使用同一个工作区。
 Claude Code、Codex、opencode、naia-agent、agy、muse 无需内嵌彼此的代码，就能各自读取同一个工作区。所以无论更换工具
 还是混用多个工具，工作区都照常运作。
@@ -192,14 +190,12 @@ PJ 是处理多项目上下文漂移、调用成本和 Discord 运营边界的�
 
 ## 结构
 
-仓库大致分为运行时代码(`packages/`)、规则与上下文(`.agents/`、`.users/`)、技能(`skills/`、
+仓库大致分为运行时代码(`packages/`)、规则与上下文(`.agents/`)、技能(`skills/`、
 `.agents/skills/`)，以及每个 fork 自行填充的数据目录。
 
 | 目录 | 用途 |
 |-----------|---------|
 | `.agents/` | 面向 AI 的上下文(英文，JSON/YAML)— 规则的唯一事实来源 |
-| `.users/context/` | 给人读的文档(韩文，Markdown) |
-| `.users/context/en/` | 给人读的英文镜像(Markdown) |
 | `.claude/` | Claude Code 配置、钩子、技能符号链接 |
 | `skills/` | 运维/运行时技能(由仪表盘 API 提供) |
 | `scripts/` | 实用脚本 |

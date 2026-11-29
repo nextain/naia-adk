@@ -89,7 +89,3 @@ roadmap:
     rule: |
       This is the order in which products grow the three-layer structure, not a mapping
       of products onto layers. Each product eventually carries L3, L2, and L1 itself.
-
-mirrors:
-  korean: ".users/context/philosophy.md"
-  english: ".users/context/en/philosophy.md"
