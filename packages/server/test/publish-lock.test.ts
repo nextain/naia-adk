@@ -215,7 +215,7 @@ describe("게시 자료의 공통 잠금과 비공개 경로", () => {
     fs.mkdirSync(company, { recursive: true })
     fs.writeFileSync(path.join(company, "adk-company.json"), JSON.stringify({ schemaVersion: 1, title: "회사", docs: { include: [] }, repos: [{ id: "private-alias", path: "docs/vault", remote: "https://example.com/test.git", docs: { include: ["reviews"] } }] }))
     app = await createServer({ root, port: 3175, host: "127.0.0.1" })
-    const secret = "publish-private-path-test"
+    const secret = crypto.randomBytes(16).toString("hex")
     ;(app as any).proxySecret = secret
     const headers = { host: "localhost:3175", "x-naia-proxy-secret": secret, "x-naia-peer": "127.0.0.1", "x-naia-local": "1", "x-naia-origin-ok": "1" }
     for (const [source, relative] of [["adk", "vault/reviews/receipt.md"], ["adk", "alias/reviews/receipt.md"], ["private-alias", "reviews/receipt.md"], ["adk", "signing-key.md"]]) {
