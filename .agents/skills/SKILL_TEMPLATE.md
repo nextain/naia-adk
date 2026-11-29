@@ -97,6 +97,6 @@ SKILL.md 500줄 이하 유지. 초과 시 하위 파일로 분리:
 - 항상 필요하지는 않은 상세 문서 (예: 포맷 레퍼런스, API 명세)
 - 300줄 이상이면 TOC 포함
 
-### Mirroring Policy
-이 파일 수정 시 `.users/skills/[skill-name]/SKILL.md`도 동일하게 업데이트.
+### Source of Truth
+`.agents/skills/[skill-name]/SKILL.md` is the single source of truth (no `.users/` mirror).
 -->

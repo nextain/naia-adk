@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 # Copyright 2026 Nextain Inc. All rights reserved.
-"""Context-doc translator — KO `.users/context/*.md` → EN `.users/context/en/*.md`.
+"""Context-doc translator — KO Markdown docs → EN Markdown docs.
 
-The `.users/context/*.md` files at the alpha-adk root are *hand-curated*
-human docs (NOT mechanical mirrors — that is the ADK-series convention).
-Their English counterparts have no automation, so they drift. This script
-is the "small-model translation on context update" pipeline: it translates
-each Korean source with a small LLM, pins NAIA terminology via a glossary,
-preserves markdown/code structure, and is idempotent via a content-hash
-sidecar (only changed sources are re-translated).
+This script translates hand-curated Korean Markdown documents into English
+with a small LLM, pinning NAIA terminology via a glossary, preserving
+markdown/code structure, and remaining idempotent via a content-hash sidecar
+(only changed sources are re-translated). `.agents/` is the single source of
+truth for agent rules; pass `I18N_SRC_DIR` and `I18N_DST_DIR` when translating
+a hand-curated Markdown directory.
 
 Backends (no API key needed for the CLI path — matches the workspace
 convention established by naia-sing/scripts/translate.py):
@@ -23,8 +22,8 @@ convention established by naia-sing/scripts/translate.py):
         (OpenAI-compatible; point at naia-serve for fully-local/private)
 
 Env / flags:
-    I18N_SRC_DIR   default .users/context
-    I18N_DST_DIR   default .users/context/en
+    I18N_SRC_DIR   default docs/context
+    I18N_DST_DIR   default docs/context/en
     I18N_GLOSSARY  default scripts/i18n/glossary.md
     --force        re-translate even if source hash unchanged
     --only NAME    translate only <NAME>.md (repeatable, comma-ok)
@@ -55,8 +54,8 @@ from cli_process import run_cli_process
 from cli_invocation import build_cli_invocation
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SRC_DIR = REPO_ROOT / os.environ.get("I18N_SRC_DIR", ".users/context")
-DST_DIR = REPO_ROOT / os.environ.get("I18N_DST_DIR", ".users/context/en")
+SRC_DIR = REPO_ROOT / os.environ.get("I18N_SRC_DIR", "docs/context")
+DST_DIR = REPO_ROOT / os.environ.get("I18N_DST_DIR", "docs/context/en")
 GLOSSARY = REPO_ROOT / os.environ.get("I18N_GLOSSARY", "scripts/i18n/glossary.md")
 STATE_FILE = DST_DIR / ".translate-state.json"
 

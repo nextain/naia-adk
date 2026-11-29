@@ -396,7 +396,7 @@
         "default": "When requirements conflict with code: candidate→code wins, human→REQ wins."
       },
       "retrofitted_requirements": "Always status: candidate. Require explicit human promotion to active/verified.",
-      "dual_mirror": "Requirements live in .agents/requirements/ ONLY (no .users/ mirror). Use title_ko field for Korean title.",
+      "single_source_of_truth": "Requirements live in .agents/requirements/ as the single source of truth. Use title_ko field for Korean title.",
       "trace_format": "Use file + symbol references. Never hardcode line numbers (they rot immediately)."
     }
   },
@@ -531,10 +531,13 @@
     "onRulesChange": {
       "trigger": ".agents/context/agents-rules.json or .agents/context/agents-rules-detail.json changed",
       "propagateTo": [
-        "mirror"
+        "self",
+        "parent",
+        "siblings",
+        "children"
       ],
       "actions": [
-        "Sync update .users/context/agents-rules.md (1:1 mirroring)"
+        "Keep .agents/context/agents-rules.json and agents-rules-detail.json consistent as the single source of truth"
       ]
     },
     "onEntryPointChange": {
@@ -553,8 +556,7 @@
         "1. self — complete own changes",
         "2. parent — update parent context",
         "3. siblings — update referencing sibling modules",
-        "4. children — update referencing child modules",
-        "5. mirror — sync .users/"
+        "4. children — update referencing child modules"
       ]
     }
   },

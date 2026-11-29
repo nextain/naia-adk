@@ -101,6 +101,10 @@ data-teams/
 data-private/
 !data-private/README.md
 
+# Non-project general business documents, drafts, and session materials (per fork)
+work/*
+!work/README.md
+
 # Project repositories (cloned per fork)
 # `projects/` 로 적으면 디렉터리 자체가 제외돼 아래 부정 규칙이 먹지 않는다.
 # `projects/*` 로 적어야 직계 자식에 대한 부정이 실제로 적용된다.

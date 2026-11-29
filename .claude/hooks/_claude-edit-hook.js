@@ -7,10 +7,7 @@
  * the original per-hook envelope (G-OC01 part1 Slice 3, scope A).
  *
  * Sibling of _claude-bash-guard.js; the Bash helper is left untouched
- * (S2 frozen). agents-context-mirror.js is intentionally NOT adapted —
- * it uses a distinct synchronous fd-0 stdin + console.log envelope with
- * no machinery shared with the others; forcing it in would risk
- * byte-identity for zero reuse value (documented scope-A decision).
+ * (S2 frozen).
  *
  * policy(data) → falsy = pass (exit0, no output)
  *   { allow: true }      → {"decision":"allow"}            (design-doc unlock)

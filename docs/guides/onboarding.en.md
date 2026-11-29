@@ -19,8 +19,10 @@ receive two more things:
 
 - Company documents go under `data-company/`. Onboarding, company
   introductions, and work procedures live there.
-- Shared collaboration projects go under `projects/`. The work queue and work
-  board live there.
+- Shared code and collaboration project repositories go under `projects/`. The
+  work queue and work board live there.
+- Non-project general business documents, drafts, and session materials go under
+  `work/` (distinct from `.agents/work/`, which is internal agent runtime state).
 
 Always launch AI from the top folder (the one where you received naia-adk).
 That way the AI sees the company documents and the collaboration projects at

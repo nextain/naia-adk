@@ -5,8 +5,8 @@
 # Contributing to Naia ADK
 
 How to contribute to Naia ADK, for AI agents and for people using AI tools.
-The rules AI agents refer to live in [`.agents/context/`](.agents/context/);
-the detailed human-readable mirror lives in [`.users/context/`](.users/context/).
+The canonical rules and context live in [`.agents/context/`](.agents/context/)
+as the single source of truth.
 
 ## Language
 
@@ -80,10 +80,7 @@ Types: `feat`, `fix`, `refactor`, `docs`, `chore`, `test`.
 
 A skill is defined by a single `SKILL.md` file with YAML frontmatter.
 
-- **Location** — `.agents/skills/{skill-name}/SKILL.md` (source of truth)
-- **Mirror** — skills humans need to read are mirrored at
-  `.users/skills/{skill-name}/SKILL.md`. Not every skill is mirrored; only
-  some are today.
+- **Location** — `.agents/skills/{skill-name}/SKILL.md` (single source of truth)
 - **Names** — kebab-case, no prefix (e.g. `review-pass`, `merge-worktree`)
 - **Registration** — after adding one, run `/manage-skills` to register it in
   the entrypoint docs.
@@ -91,9 +88,9 @@ A skill is defined by a single `SKILL.md` file with YAML frontmatter.
 
 ## Context contributions
 
-`.agents/` is the source and `.users/` is the human-readable mirror. When you
-change a rules file, update the mirror together (propagation order:
-self → parent → siblings → children → mirror).
+`.agents/` is the single source of truth for rules and context. When you
+change a rules file, propagate updates consistently across related context
+files (propagation order: self → parent → siblings → children).
 
 The intended license for AI context files is CC-BY-SA 4.0 (the `license` entry
 in [`.agents/context/contributing.yaml`](.agents/context/contributing.yaml)).

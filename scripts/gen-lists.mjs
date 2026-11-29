@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * gen-lists — `.agents/<kind>/` (SoT) 에서 `.users/<kind>-list.md` (사람용 단일 색인)를 결정론 생성.
+ * gen-lists — `.agents/<kind>/` (SoT) 에서 `.agents/<kind>-list.md` (단일 색인)를 결정론 생성.
  *   kind ∈ { skills, hooks, commands, workflows }.
  *
- * ⚠️ 모델: 각 kind 는 `.agents/<kind>/` 가 SoT. 사람용은 **색인 한 장**(<kind>-list.md).
- *   `.users/<kind>/<name>/...` 처럼 per-item 복사·번역은 하지 않는다 (중복·drift 원인).
+ * ⚠️ 모델: 각 kind 는 `.agents/<kind>/` 가 단일 진실 공급원(SoT)이다.
+ *   별도 per-item 복사·번역은 하지 않고 색인 한 장(<kind>-list.md)만 생성한다.
  *
  * 사용:
  *   node scripts/gen-lists.mjs [kind...]          # 지정 kind 생성 (기본 4종 전부)
@@ -69,8 +69,7 @@ export function buildList(kind, root = ROOT) {
 	}
 	const header = `# ${TITLE[kind] || kind} 목록
 
-> **SoT**: \`.agents/${kind}/\`. 이 파일은 **사람용 단일 색인**이다.
-> ⚠️ per-item 복사(\`.users/${kind}/...\`)는 하지 않는다 — 이 색인 한 장만 둔다.
+> **SoT**: \`.agents/${kind}/\`. 이 파일은 단일 색인이다.
 > 갱신: \`node scripts/gen-lists.mjs ${kind}\` (결정론 생성).
 
 | 이름 | 파일 | 설명 |
@@ -90,7 +89,7 @@ if (isMain) {
 	const targets = kinds.length ? kinds : KINDS;
 	let stale = 0;
 	for (const kind of targets) {
-		const out = path.join(ROOT, ".users", `${kind}-list.md`);
+		const out = path.join(ROOT, ".agents", `${kind}-list.md`);
 		const content = buildList(kind);
 		const cur = fs.existsSync(out) ? fs.readFileSync(out, "utf8") : null;
 		if (check) {
@@ -100,7 +99,7 @@ if (isMain) {
 			fs.mkdirSync(path.dirname(out), { recursive: true });
 			fs.writeFileSync(out, content);
 			const n = (content.match(/^\| (?!_|이름|---)/gm) || []).length;
-			console.log(`[lists] ${kind}: 생성 → .users/${kind}-list.md (${n}개)`);
+			console.log(`[lists] ${kind}: 생성 → .agents/${kind}-list.md (${n}개)`);
 		}
 	}
 	process.exit(check && stale ? 1 : 0);

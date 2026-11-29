@@ -46,11 +46,7 @@ trabalho com `pnpm serve -- --root /path/to/workspace`.
 
 Ele dá ao agente de IA um conjunto de diretórios com lugares fixos para tudo,
 para que ele possa começar a trabalhar imediatamente. O contexto voltado à IA vive
-em `.agents/` (inglês, JSON/YAML). Os guias legíveis por pessoas vivem em
-`.users/context/` (coreano) e `.users/context/en/` (inglês). Esse espelho é
-parcial, não uma cópia completa — contém só os documentos que uma pessoa precisa
-ler (por exemplo, os skills são canônicos sob `.agents/skills/`, e só alguns são
-refletidos em `.users/skills/`). Skills, dados e projetos têm lugares designados,
+em `.agents/` (inglês, JSON/YAML). Skills, dados e projetos têm lugares designados,
 então o espaço de trabalho parece o mesmo não importa qual ferramenta o abra.
 
 ### Painel e API
@@ -208,7 +204,7 @@ parou.
 ### O formato é o contrato
 
 O coração do Naia ADK não é uma ferramenta específica, mas um **formato**. O
-layout de diretórios (`.agents/`, `.users/`, `skills/`, `data-*/`) e os esquemas
+layout de diretórios (`.agents/`, `skills/`, `work/`, `projects/`, `data-*/`) e os esquemas
 de arquivos (`agents-rules.json`, `SKILL.md`) são um acordo fixo, e qualquer
 ferramenta capaz de ler esse acordo pode consumir o mesmo espaço de trabalho.
 Claude Code, Codex, opencode, naia-agent, agy e muse leem cada um o mesmo espaço
@@ -263,14 +259,12 @@ colaboração organizacional, é opcional.
 ## Estrutura
 
 O repositório se divide em código de runtime (`packages/`), regras e contexto
-(`.agents/`, `.users/`), skills (`skills/`, `.agents/skills/`) e os diretórios
+(`.agents/`), skills (`skills/`, `.agents/skills/`) e os diretórios
 de dados que cada fork preenche.
 
 | Directory | Purpose |
 |-----------|---------|
 | `.agents/` | Contexto voltado à IA (inglês, JSON/YAML) — fonte única da verdade para regras |
-| `.users/context/` | Guias legíveis por pessoas (coreano, Markdown) |
-| `.users/context/en/` | Espelho legível em inglês (Markdown) |
 | `.claude/` | Config do Claude Code, hooks, symlinks de skills |
 | `skills/` | Skills operacionais/de runtime (servidos pela API do painel) |
 | `scripts/` | Scripts utilitários |

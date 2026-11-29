@@ -9,15 +9,6 @@
 set -euo pipefail
 
 SKILLS_DIR="${1:-.agents/skills}"
-USERS_SKILLS_DIR="${SKILLS_DIR/.agents/.users}"
-
-# Guard: if .agents is not in path, mirror check would compare to self
-if [ "$USERS_SKILLS_DIR" = "$SKILLS_DIR" ]; then
-  echo "WARNING: skills dir '$SKILLS_DIR' does not contain '.agents/' — mirror checks will be skipped"
-  SKIP_MIRROR=true
-else
-  SKIP_MIRROR=false
-fi
 EXIT_CODE=0
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -122,35 +113,6 @@ for skill_dir in "$SKILLS_DIR"/*/; do
   done
 
   # --- Mirror check ---
-  if $SKIP_MIRROR; then
-    warn "mirror check skipped (no .agents/ in path)"
-    continue
-  fi
-  users_file="$USERS_SKILLS_DIR/$skill_name/SKILL.md"
-  if [ -L "$users_file" ]; then
-    # Symlink — check target exists and points to correct .agents/ skill
-    if [ ! -e "$users_file" ]; then
-      fail "mirror: broken symlink at $users_file"
-    else
-      link_target=$(readlink -f "$users_file")
-      expected_target=$(readlink -f "$skill_file")
-      if [ "$link_target" = "$expected_target" ]; then
-        pass "mirror: symlink OK → $skill_file"
-      else
-        fail "mirror: symlink points to '$link_target', expected '$expected_target'"
-      fi
-    fi
-  elif [ -f "$users_file" ]; then
-    # Regular file — check frontmatter name matches
-    users_name=$(awk '/^---$/{n++; next} n==1{print} n>=2{exit}' "$users_file" | sed -n 's/^name: *//p' | head -1 | sed 's/[[:space:]]*$//')
-    if [ "$users_name" = "$fm_name" ]; then
-      pass "mirror: .users/ name matches"
-    else
-      fail "mirror: .users/ name '$users_name' != .agents/ name '$fm_name'"
-    fi
-  else
-    warn "No .users/ mirror found at $users_file"
-  fi
 done
 
 echo ""

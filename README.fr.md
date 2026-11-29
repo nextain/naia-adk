@@ -47,11 +47,7 @@ pointez-le vers un autre espace de travail avec
 
 Il donne à un agent IA un ensemble de répertoires avec des emplacements fixes pour
 tout, afin qu'il puisse commencer à travailler immédiatement. Le contexte destiné à
-l'IA vit dans `.agents/` (anglais, JSON/YAML). Les guides lisibles par les humains
-vivent dans `.users/context/` (coréen) et `.users/context/en/` (anglais).
-Ce miroir est partiel, pas une copie complète — il ne contient que les documents
-qu'une personne a besoin de lire (par exemple, les skills sont canoniques sous
-`.agents/skills/`, et seuls certains sont reflétés dans `.users/skills/`). Les
+l'IA vit dans `.agents/` (anglais, JSON/YAML). Les
 skills, les données et les projets ont tous des emplacements désignés, si bien que
 l'espace de travail se ressemble quel que soit l'outil qui l'ouvre.
 
@@ -218,7 +214,7 @@ reprendre où elle s'est arrêtée.
 ### Le format est le contrat
 
 Le cœur de Naia ADK n'est pas un outil particulier mais un **format**. La disposition
-des répertoires (`.agents/`, `.users/`, `skills/`, `data-*/`) et les schémas de
+des répertoires (`.agents/`, `skills/`, `work/`, `projects/`, `data-*/`) et les schémas de
 fichiers (`agents-rules.json`, `SKILL.md`) sont un accord fixe, et tout outil
 capable de lire cet accord peut consommer le même espace de travail. Claude Code,
 Codex, opencode, naia-agent, agy et muse lisent chacun le même espace de travail
@@ -276,15 +272,12 @@ avez besoin de collaboration organisationnelle, est optionnel.
 
 ## Structure
 
-Le dépôt se divise en code runtime (`packages/`), règles et contexte (`.agents/`,
-`.users/`), skills (`skills/`, `.agents/skills/`), et les répertoires de données
+Le dépôt se divise en code runtime (`packages/`), règles et contexte (`.agents/`), skills (`skills/`, `.agents/skills/`), et les répertoires de données
 que chaque fork remplit.
 
 | Directory | Purpose |
 |-----------|---------|
 | `.agents/` | Contexte destiné à l'IA (anglais, JSON/YAML) — source unique de vérité pour les règles |
-| `.users/context/` | Guides lisibles par les humains (coréen, Markdown) |
-| `.users/context/en/` | Miroir lisible en anglais (Markdown) |
 | `.claude/` | Config Claude Code, hooks, liens symboliques de skills |
 | `skills/` | Skills opérationnels/runtime (servis par l'API du tableau de bord) |
 | `scripts/` | Scripts utilitaires |

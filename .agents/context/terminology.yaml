@@ -3,7 +3,7 @@ _copyright: "Copyright 2026 Nextain Inc. All rights reserved."
 # Terminology & Communication Policy — naia-adk 표준
 #
 # 적용 범위:
-#   - 모든 문서 (docs/, README, AGENTS.md, CLAUDE.md, GEMINI.md, .users/ mirror)
+#   - 모든 문서 (docs/, README, AGENTS.md, CLAUDE.md, GEMINI.md, .agents/context/)
 #   - 코드 주석 (인라인 + 모듈 docstring)
 #   - JSON/YAML 안의 prose 텍스트 (description, why, notes)
 #   - PR / Issue 본문 / 커밋 메시지의 자연어 부분
