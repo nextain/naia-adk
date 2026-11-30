@@ -788,4 +788,135 @@ describe("AxDashboardEmbed", () => {
     await ctl.setTab("docs")
     assert.deepEqual(activeChanges[activeChanges.length - 1], { tab: "docs", docPath: null })
   })
+
+  it("3-pane layout: right side panel is sticky side-by-side sibling, collapsible, 2-tab (notes/cards), and left tree collapses on desktop", async () => {
+    const calls = { prompts: [], previews: [], recorded: [] }
+    let ledgerLoads = 0
+    const base = makeAdapter(calls)
+    const adapter: AxDashboardAdapter = {
+      ...base,
+      docs: {
+        ...base.docs,
+        listNotes: async () => [
+          {
+            id: "n1",
+            source: "workspace",
+            path: "notes/spec.md",
+            quote: null,
+            body: "Side panel note",
+            status: "open",
+            reply: null,
+            createdAt: "2026-11-30T09:00:00Z",
+            updatedAt: "2026-11-30T09:00:00Z",
+            resolvedAt: null,
+          },
+        ],
+        addNote: async () => {},
+      },
+      work: {
+        loadLedger: async () => {
+          ledgerLoads++
+          return {
+            items: [
+              card({ id: "c-linked", title: "Linked spec task", status: "open", role: "minho", dueDate: "2026-12-05" }),
+              card({ id: "c-other", title: "Unrelated open task", status: "open", role: "alpha", resultLinks: [] }),
+              card({ id: "c-done", title: "Done task", status: "done", role: "alpha", resultLinks: [] }),
+            ],
+            summary: { total: 3, todoCount: 2, open: 2, waiting_human: 0, escalated_human: 0, done: 1, dropped: 0, overdue: 0 },
+          }
+        },
+      },
+    }
+
+    const ctl = createAxEmbedController({ adapter })
+    await ctl.openDoc("notes/spec.md")
+    assert.ok(ledgerLoads >= 1, "lazily loads work ledger on doc open before visiting Work tab")
+
+    const h = createTestHarness()
+    const render = () => h.renderTree(<AxDashboardEmbedView state={ctl.getState()} locale="ko" controller={ctl} adapter={adapter} />)
+    let root = render()
+
+    // 1) Side panel renders as a sticky side-by-side sibling of doc body inside an md:flex-row container
+    const sidePanel = find(root, "embed-doc-side-panel")
+    assert.ok(sidePanel, "embed-doc-side-panel rendered by default when notes/work available")
+    const sidePanelClass = String(sidePanel.props?.className ?? "")
+    assert.match(sidePanelClass, /\bmd:sticky\b/, "side panel has md:sticky")
+    assert.match(sidePanelClass, /\bmd:w-72\b/, "side panel has md:w-72")
+    assert.match(sidePanelClass, /\blg:w-80\b/, "side panel has lg:w-80")
+
+    // Verify side panel is a direct sibling inside a container with md:flex-row (not stacked unconditionally)
+    const flexContainers = findAll(
+      root,
+      (n) =>
+        typeof n.props?.className === "string" &&
+        /\bmd:flex-row\b/.test(n.props.className) &&
+        Boolean(find(n, "embed-doc-side-panel")) &&
+        Boolean(find(n, "doc-markdown")),
+    )
+    assert.ok(flexContainers.length > 0, "doc body and side panel share an md:flex-row flex container")
+    const docAndSideFlex = flexContainers[flexContainers.length - 1]
+    const directChildren = Array.isArray(docAndSideFlex.props?.children)
+      ? docAndSideFlex.props.children.flat().filter(Boolean)
+      : [docAndSideFlex.props?.children].filter(Boolean)
+    assert.ok(
+      directChildren.some((c: any) => c?.props?.["data-testid"] === "embed-doc-side-panel"),
+      "embed-doc-side-panel is a direct sibling inside the md:flex-row container",
+    )
+
+    // 2) Side panel toggle collapses and expands with aria-expanded
+    const sideToggle = find(root, "embed-docs-side-panel-toggle")
+    assert.ok(sideToggle, "embed-docs-side-panel-toggle rendered")
+    assert.equal(sideToggle.props["aria-expanded"], true)
+    sideToggle.props.onClick()
+    root = render()
+    assert.equal(find(root, "embed-doc-side-panel"), null, "side panel collapses when toggled off")
+    assert.equal(find(root, "embed-docs-side-panel-toggle").props["aria-expanded"], false)
+    find(root, "embed-docs-side-panel-toggle").props.onClick()
+    root = render()
+    assert.ok(find(root, "embed-doc-side-panel"), "side panel expands when toggled back on")
+    assert.equal(find(root, "embed-docs-side-panel-toggle").props["aria-expanded"], true)
+
+    // 3) 2-tab switching between notes and work cards
+    const tablist = find(root, "embed-docs-side-tabs")
+    const notesTab = find(root, "embed-docs-side-tab-notes")
+    const cardsTab = find(root, "embed-docs-side-tab-cards")
+    assert.ok(tablist && notesTab && cardsTab, "2-tab side panel header rendered")
+    assert.equal(tablist.props.role, "tablist")
+    assert.equal(notesTab.props["aria-selected"], true)
+    assert.equal(cardsTab.props["aria-selected"], false)
+    assert.ok(find(root, "embed-doc-notes"), "notes panel visible on notes tab")
+    assert.equal(find(root, "embed-doc-cards"), null, "cards panel hidden on notes tab")
+
+    cardsTab.props.onClick()
+    root = render()
+    assert.equal(find(root, "embed-docs-side-tab-notes").props["aria-selected"], false)
+    assert.equal(find(root, "embed-docs-side-tab-cards").props["aria-selected"], true)
+    assert.equal(find(root, "embed-doc-notes"), null, "notes panel hidden on cards tab")
+    const cardsPanel = find(root, "embed-doc-cards")
+    assert.ok(cardsPanel, "cards panel visible on cards tab")
+    assert.ok(find(cardsPanel, "embed-doc-card-c-linked"), "linked work card displayed for notes/spec.md")
+    assert.equal(find(cardsPanel, "embed-doc-card-c-other"), null, "non-linked card omitted when linked cards exist")
+
+    // Fallback to open cards when no card links to the open doc
+    await ctl.openDoc("notes/page.html")
+    root = render()
+    const fallbackCards = find(root, "embed-doc-cards")
+    assert.ok(fallbackCards, "cards panel still visible on cards tab for page.html")
+    assert.ok(find(fallbackCards, "embed-doc-card-c-other"), "open ledger cards shown as fallback when none linked")
+    assert.equal(find(fallbackCards, "embed-doc-card-c-done"), null, "done cards excluded from open fallback")
+
+    // 4) Desktop tree collapse toggle collapses and expands left tree sidebar with aria-expanded
+    const treeToggle = find(root, "embed-docs-tree-toggle")
+    assert.ok(treeToggle, "embed-docs-tree-toggle rendered")
+    assert.equal(treeToggle.props["aria-expanded"], true)
+    assert.match(String(find(root, "embed-docs-sidebar").props?.className ?? ""), /\bmd:block\b/)
+    treeToggle.props.onClick()
+    root = render()
+    assert.equal(find(root, "embed-docs-tree-toggle").props["aria-expanded"], false)
+    assert.match(String(find(root, "embed-docs-sidebar").props?.className ?? ""), /\bmd:hidden\b/)
+    find(root, "embed-docs-tree-toggle").props.onClick()
+    root = render()
+    assert.equal(find(root, "embed-docs-tree-toggle").props["aria-expanded"], true)
+    assert.match(String(find(root, "embed-docs-sidebar").props?.className ?? ""), /\bmd:block\b/)
+  })
 })
