@@ -130,6 +130,14 @@ export function createAxEmbedController(opts: {
       return { notes: [], notesError: e instanceof Error ? e.message : String(e) }
     }
   }
+  const loadLedgerLazy = async (): Promise<Partial<EmbedState>> => {
+    if (state.ledger !== null || !adapter.work?.loadLedger) return {}
+    try {
+      return { ledger: await adapter.work.loadLedger() }
+    } catch {
+      return {}
+    }
+  }
   const loadTab = async (tab: EmbedTabId): Promise<boolean> => {
     if (tab === "docs") return guard("tab:docs", async () => ({ tree: await adapter.docs.listTree() }))
     if (tab === "work") return guard("tab:work", async () => ({ ledger: await adapter.work.loadLedger() }))
@@ -143,10 +151,12 @@ export function createAxEmbedController(opts: {
       const content = await adapter.docs.readDoc(path)
       const tree = state.tree ?? (await adapter.docs.listTree())
       const notesPatch = await loadNotesForPath(path)
+      const ledgerPatch = await loadLedgerLazy()
       return {
         doc: { path, content },
         tree,
         ...notesPatch,
+        ...ledgerPatch,
       }
     })
     if (committed) notifyActiveChange()
