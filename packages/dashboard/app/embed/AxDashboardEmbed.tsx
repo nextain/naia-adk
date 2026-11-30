@@ -20,6 +20,7 @@ export interface AxDashboardEmbedProps {
   adapter: AxDashboardAdapter
   locale?: Locale
   initialTab?: EmbedTabId
+  initialDocPath?: string
   className?: string
 }
 
@@ -186,8 +187,8 @@ export function AxDashboardEmbedView({ state, locale, controller, adapter }: Emb
 }
 
 /** Stateful wrapper: wires the controller store and DOM text selection. */
-export function AxDashboardEmbed({ adapter, locale = "ko", initialTab = "docs", className }: AxDashboardEmbedProps) {
-  const controller = useMemo(() => createAxEmbedController({ adapter, initialTab }), [adapter, initialTab])
+export function AxDashboardEmbed({ adapter, locale = "ko", initialTab = "docs", initialDocPath, className }: AxDashboardEmbedProps) {
+  const controller = useMemo(() => createAxEmbedController({ adapter, initialTab, initialDocPath }), [adapter, initialTab, initialDocPath])
   const state = useSyncExternalStore(controller.subscribe, controller.getState, controller.getState)
   const rootRef = useRef<HTMLDivElement>(null)
   useEffect(() => { void controller.setTab(initialTab) }, [controller, initialTab])
