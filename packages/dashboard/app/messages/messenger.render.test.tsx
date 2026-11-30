@@ -217,4 +217,30 @@ describe("대화 화면 (메신저 1차)", () => {
     const queued = render(<MessageItem message={{ ...m("q1"), delivery_status: "queued" } as any} now={now} />)
     assert.ok(queued.includes('data-testid="msg-queued-badge"'))
   })
+
+  it("PR-4 polish: Composer retains pendingTxnId on pure retry, but resets it on text/file edit", async () => {
+    const mod = (await import("./Composer.tsx")) as any
+    assert.equal(typeof mod.setDraftText, "function")
+    assert.equal(typeof mod.setDraftFiles, "function")
+    assert.equal(typeof mod.resolveSendTxnId, "function")
+
+    const initial = mod.createComposerDraft("hello")
+    const firstTxn = mod.resolveSendTxnId(initial)
+    assert.equal(typeof firstTxn, "string")
+    const afterFailedSend = { ...initial, pendingTxnId: firstTxn, error: "failed" }
+    // Pure retry reuses pendingTxnId
+    assert.equal(mod.resolveSendTxnId(afterFailedSend), firstTxn)
+
+    // Editing text resets pendingTxnId to undefined, yielding a fresh txn_id
+    const afterTextEdit = mod.setDraftText(afterFailedSend, "hello edited")
+    assert.equal(afterTextEdit.pendingTxnId, undefined)
+    const freshTxn = mod.resolveSendTxnId(afterTextEdit)
+    assert.notEqual(freshTxn, firstTxn)
+
+    // Editing files also resets pendingTxnId to undefined
+    const afterFailed2 = { ...afterTextEdit, pendingTxnId: freshTxn }
+    const afterFileEdit = mod.setDraftFiles(afterFailed2, (prev: any[]) => [...prev, { id: "att-1", name: "a.txt" }])
+    assert.equal(afterFileEdit.pendingTxnId, undefined)
+    assert.notEqual(mod.resolveSendTxnId(afterFileEdit), freshTxn)
+  })
 })
