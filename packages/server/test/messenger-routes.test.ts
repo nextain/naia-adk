@@ -429,3 +429,45 @@ describe('messenger file permissions',()=>{
   fs.rmSync(root,{recursive:true,force:true})
  })
 })
+describe('messenger PR-4 bridge (thread_root_id, txn_id, task_id)',()=>{
+ it('passes through thread_root_id and task_id on POST and GET',async()=>{
+  const {app,headers,url,post}=await fixture()
+  const channel=encodeURIComponent('업무-요청')
+  const root=(await post('root message')).json()
+  const replyRes=await app.inject({
+   method:'POST',
+   url:`${url}/channels/${channel}/messages`,
+   headers,
+   payload:{body:'threaded reply',thread_root_id:root.id,task_id:'TASK-2026-001'}
+  })
+  expect(replyRes.statusCode).toBe(200)
+  const reply=replyRes.json()
+  expect(reply.thread_root_id).toBe(root.id)
+  expect(reply.task_id).toBe('TASK-2026-001')
+  const list=(await app.inject({url:`${url}/channels/${channel}/messages`,headers})).json().messages
+  const listed=list.find((m:any)=>m.id===reply.id)
+  expect(listed.thread_root_id).toBe(root.id)
+  expect(listed.task_id).toBe('TASK-2026-001')
+ })
+ it('deduplicates retries with the same txn_id idempotently',async()=>{
+  const {app,headers,url}=await fixture()
+  const channel=encodeURIComponent('업무-요청')
+  const payload={body:'idempotent post',txn_id:'txn-retry-001'}
+  const first=await app.inject({method:'POST',url:`${url}/channels/${channel}/messages`,headers,payload})
+  const second=await app.inject({method:'POST',url:`${url}/channels/${channel}/messages`,headers,payload})
+  expect(first.statusCode).toBe(200)
+  expect(second.statusCode).toBe(200)
+  expect(second.json().id).toBe(first.json().id)
+  expect(second.json().txn_id).toBe('txn-retry-001')
+  const list=(await app.inject({url:`${url}/channels/${channel}/messages`,headers})).json().messages
+  expect(list.filter((m:any)=>m.body==='idempotent post')).toHaveLength(1)
+ })
+ it('rejects invalid task_id or txn_id payloads with 400',async()=>{
+  const {app,headers,url}=await fixture()
+  const channel=encodeURIComponent('업무-요청')
+  const badTask=await app.inject({method:'POST',url:`${url}/channels/${channel}/messages`,headers,payload:{body:'hi',task_id:'<script>alert(1)</script>'}})
+  expect(badTask.statusCode).toBe(400)
+  const badTxn=await app.inject({method:'POST',url:`${url}/channels/${channel}/messages`,headers,payload:{body:'hi',txn_id:'bad txn/id'}})
+  expect(badTxn.statusCode).toBe(400)
+ })
+})
