@@ -386,10 +386,10 @@ export async function postMessage(
   fetchFn: typeof fetch = fetch,
   opts?: PostMessageOptions,
 ): Promise<Message> {
-  const payload: Record<string, unknown> = { body }
+  const txnId = opts?.txnId || generateTxnId()
+  const payload: Record<string, unknown> = { body, txn_id: txnId }
   if (replyToId) payload.reply_to_id = replyToId
   if (opts?.threadRootId) payload.thread_root_id = opts.threadRootId
-  if (opts?.txnId) payload.txn_id = opts.txnId
   if (opts?.taskId) payload.task_id = opts.taskId
   if (attachmentIds.length) payload.attachment_ids = attachmentIds
   const res = await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}/messages`), jsonInit("POST", payload))
@@ -404,12 +404,12 @@ export async function postMessage(
       // ignore empty body on 202
     }
     return normalizeMessage({
-      id: data.id || opts?.txnId || generateTxnId(),
+      id: data.id || txnId,
       channel_id: channelId,
       body,
       reply_to_id: replyToId,
       thread_root_id: opts?.threadRootId ?? replyToId,
-      txn_id: opts?.txnId ?? null,
+      txn_id: txnId,
       ...data,
       delivery_status: "queued",
     })
@@ -487,11 +487,20 @@ export function sortMessages(list: Message[]): Message[] {
 }
 
 export function upsertMessage(list: Message[], msg: Message): Message[] {
-  const i = list.findIndex((m) => m.id === msg.id)
+  let i = list.findIndex((m) => m.id === msg.id)
+  if (i < 0 && msg.txn_id) {
+    i = list.findIndex((m) => m.delivery_status === "queued" && m.txn_id === msg.txn_id)
+  }
   if (i < 0) return sortMessages([...list, msg])
   const next = [...list]
-  next[i] = { ...next[i], ...msg }
-  return next
+  const prev = next[i]
+  const replacedQueued = prev.delivery_status === "queued" && prev.id !== msg.id
+  next[i] = {
+    ...prev,
+    ...msg,
+    delivery_status: msg.delivery_status ?? (replacedQueued ? "sent" : prev.delivery_status),
+  }
+  return sortMessages(next)
 }
 
 // 스레드: 맨 위 글(thread_root_id 없음)만 본문 목록에 두고 답글은 묶는다.

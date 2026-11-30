@@ -71,7 +71,11 @@ describe("메신저 REST 호출 모양(약속)", () => {
     assert.equal(calls[1][0], "/api/portal/messenger/channels/c1/messages?before=m5&limit=50")
     const created = await postMessage("c1", "hi", "m1", [], fake)
     assert.equal(created.id, "m9")
-    assert.deepEqual(JSON.parse(String(calls[2][1]?.body)), { body: "hi", reply_to_id: "m1" })
+    const postedBody = JSON.parse(String(calls[2][1]?.body))
+    assert.equal(postedBody.body, "hi")
+    assert.equal(postedBody.reply_to_id, "m1")
+    assert.equal(typeof postedBody.txn_id, "string")
+    assert.ok(postedBody.txn_id.length >= 8)
     await toggleReaction("m1", "👍", false, fake)
     assert.equal(calls[3][0], "/api/portal/messenger/messages/m1/reactions")
     assert.equal(calls[3][1]?.method, "POST")
@@ -90,7 +94,11 @@ describe("메신저 REST 호출 모양(약속)", () => {
       return Response.json({ id: "m9", channel_id: "c1", body: "" })
     }) as unknown as typeof fetch
     await postMessage("c1", "", null, ["a1"], fake)
-    assert.deepEqual(sent, { body: "", attachment_ids: ["a1"] })
+    const sentObj = sent as Record<string, unknown>
+    assert.equal(sentObj.body, "")
+    assert.deepEqual(sentObj.attachment_ids, ["a1"])
+    assert.equal(typeof sentObj.txn_id, "string")
+    assert.ok((sentObj.txn_id as string).length >= 8)
   })
 
   describe("직접 링크 대상까지 이전 페이지 불러오기", () => {
