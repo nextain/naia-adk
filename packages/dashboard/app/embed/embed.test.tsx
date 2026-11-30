@@ -591,4 +591,201 @@ describe("AxDashboardEmbed", () => {
     assert.equal(find(root, "embed-decision-d1"), null, "d1 hidden under rejected filter")
     assert.ok(find(root, "embed-decision-d2"), "d2 visible under rejected filter")
   })
+
+  it("docs notes panel: hidden when listNotes/addNote absent, renders sorted notes + add + toggle + error surfacing", async () => {
+    const calls = { prompts: [], previews: [], recorded: [] }
+    const base = makeAdapter(calls)
+
+    // 1) Neither listNotes nor addNote -> Notes panel not rendered
+    const ctlNoNotes = createAxEmbedController({ adapter: base })
+    await ctlNoNotes.openDoc("notes/spec.md")
+    assert.equal(find(tree(ctlNoNotes, "en", base), "embed-doc-notes"), null, "notes panel hidden when adapter lacks listNotes/addNote")
+
+    // 2) With listNotes, addNote, toggleNoteDone
+    let notesStore: Array<{
+      id: string; source: string; path: string; quote: string | null; body: string
+      status: "open" | "resolved"; reply: string | null; createdAt: string; updatedAt: string; resolvedAt: string | null
+    }> = [
+      { id: "n-done", source: "workspace", path: "notes/spec.md", quote: null, body: "Resolved first", status: "resolved", reply: null, createdAt: "2026-11-29T10:00:00Z", updatedAt: "2026-11-29T10:00:00Z", resolvedAt: "2026-11-29T11:00:00Z" },
+      { id: "n-old", source: "workspace", path: "notes/spec.md", quote: null, body: "Older open note", status: "open", reply: null, createdAt: "2026-11-28T09:00:00Z", updatedAt: "2026-11-28T09:00:00Z", resolvedAt: null },
+      { id: "n-new", source: "workspace", path: "notes/spec.md", quote: null, body: "Newer open note", status: "open", reply: null, createdAt: "2026-11-29T09:00:00Z", updatedAt: "2026-11-29T09:00:00Z", resolvedAt: null },
+    ]
+    const added: Array<{ path: string; note: string }> = []
+    const toggled: Array<{ path: string; noteId: string }> = []
+    let failAdd = false
+    const adapter: AxDashboardAdapter = {
+      ...base,
+      docs: {
+        ...base.docs,
+        listNotes: async () => notesStore.map((n) => ({ ...n })),
+        addNote: async (path, note) => {
+          if (failAdd) throw new Error("Disk quota exceeded")
+          added.push({ path, note })
+          notesStore = [
+            ...notesStore,
+            { id: `n-${added.length}`, source: "workspace", path, quote: null, body: note, status: "open", reply: null, createdAt: "2026-11-30T01:00:00Z", updatedAt: "2026-11-30T01:00:00Z", resolvedAt: null },
+          ]
+        },
+        toggleNoteDone: async (path, noteId) => {
+          toggled.push({ path, noteId })
+          notesStore = notesStore.map((n) =>
+            n.id === noteId ? { ...n, status: n.status === "open" ? "resolved" : "open" } : n,
+          )
+        },
+      },
+    }
+
+    const ctl = createAxEmbedController({ adapter })
+    await ctl.openDoc("notes/spec.md")
+
+    const h = createTestHarness()
+    const render = () => h.renderTree(<AxDashboardEmbedView state={ctl.getState()} locale="en" controller={ctl} adapter={adapter} />)
+    let root = render()
+
+    const panel = find(root, "embed-doc-notes")
+    assert.ok(panel, "notes panel rendered when listNotes/addNote provided")
+    const ssr = html(ctl, "en", adapter)
+    assert.match(ssr, /2 open|open.*2|2/, "shows open note count")
+    // Open notes sorted newest first before resolved notes
+    const idxNew = ssr.indexOf("Newer open note")
+    const idxOld = ssr.indexOf("Older open note")
+    const idxDone = ssr.indexOf("Resolved first")
+    assert.ok(idxNew >= 0 && idxOld > idxNew && idxDone > idxOld, "notes sorted open-first, newest-first")
+
+    // Empty / whitespace submit does not call addNote
+    const input = find(root, "embed-doc-note-input")
+    const submit = find(root, "embed-doc-note-submit")
+    assert.ok(input && submit, "note input and submit button rendered")
+    input.props.onChange({ target: { value: "   " } })
+    root = render()
+    await find(root, "embed-doc-note-submit").props.onClick({ preventDefault() {} })
+    assert.equal(added.length, 0, "whitespace-only note not submitted")
+
+    // Non-empty submit calls addNote(path, trimmed), clears input, refreshes listNotes
+    find(root, "embed-doc-note-input").props.onChange({ target: { value: "  Check section 2  " } })
+    root = render()
+    await find(root, "embed-doc-note-submit").props.onClick({ preventDefault() {} })
+    root = render()
+    assert.deepEqual(added, [{ path: "notes/spec.md", note: "Check section 2" }])
+    assert.equal(find(root, "embed-doc-note-input").props.value, "", "input cleared after submit")
+    assert.ok(find(root, "embed-doc-note-toggle-n-1"), "newly added note appears after listNotes refresh")
+
+    // Toggle done calls toggleNoteDone and refreshes
+    const toggleBtn = find(root, "embed-doc-note-toggle-n-new")
+    assert.ok(toggleBtn, "per-note toggle button rendered when toggleNoteDone provided")
+    await toggleBtn.props.onClick()
+    root = render()
+    assert.deepEqual(toggled, [{ path: "notes/spec.md", noteId: "n-new" }])
+
+    // Error surfacing: addNote failure is rendered visibly, never swallowed
+    failAdd = true
+    find(root, "embed-doc-note-input").props.onChange({ target: { value: "Will fail" } })
+    root = render()
+    await find(root, "embed-doc-note-submit").props.onClick({ preventDefault() {} })
+    root = render()
+    const alerts = findAll(root, (n) => n.props?.role === "alert" || n.props?.["data-testid"] === "embed-doc-notes-error")
+    assert.ok(alerts.length > 0, "note error rendered visibly")
+    assert.match(JSON.stringify(alerts), /Disk quota exceeded/, "error message surfaced")
+  })
+
+  it("initial doc auto-open: initialDocPath, root index/Welcome/README priority, top-level docs dir, no reopen after closeDoc", async () => {
+    const calls = { prompts: [], previews: [], recorded: [] }
+    const base = makeAdapter(calls)
+
+    // 1) Explicit initialDocPath auto-opens once; closeDoc clears and does not re-auto-open
+    const ctl1 = createAxEmbedController({ adapter: base, initialDocPath: "notes/spec.md" } as any)
+    await ctl1.setTab("docs")
+    assert.equal(ctl1.getState().doc?.path, "notes/spec.md", "initialDocPath auto-opened on first docs load")
+    await ctl1.closeDoc()
+    assert.equal(ctl1.getState().doc, null, "closeDoc clears doc without re-auto-opening")
+    await ctl1.setTab("docs")
+    assert.equal(ctl1.getState().doc, null, "subsequent setTab('docs') does not re-auto-open")
+
+    // 2) Root priority: index.md > Welcome.md > README.md (case-insensitive)
+    const adapterWelcome: AxDashboardAdapter = {
+      ...base,
+      docs: {
+        ...base.docs,
+        listTree: async () => [
+          { name: "README.md", path: "README.md", type: "file", kind: "doc" },
+          { name: "welcome.MD", path: "welcome.MD", type: "file", kind: "doc" },
+        ],
+        readDoc: async (p) => `# ${p}`,
+      },
+    }
+    const ctl2 = createAxEmbedController({ adapter: adapterWelcome })
+    await ctl2.setTab("docs")
+    assert.equal(ctl2.getState().doc?.path, "welcome.MD", "Welcome.md wins over README.md case-insensitively")
+
+    const adapterIndex: AxDashboardAdapter = {
+      ...base,
+      docs: {
+        ...base.docs,
+        listTree: async () => [
+          { name: "Welcome.md", path: "Welcome.md", type: "file", kind: "doc" },
+          { name: "INDEX.md", path: "INDEX.md", type: "file", kind: "doc" },
+        ],
+        readDoc: async (p) => `# ${p}`,
+      },
+    }
+    const ctl3 = createAxEmbedController({ adapter: adapterIndex })
+    await ctl3.setTab("docs")
+    assert.equal(ctl3.getState().doc?.path, "INDEX.md", "index.md wins over Welcome.md")
+
+    // 3) Root has only directories -> search direct children of top-level docs directory
+    const adapterDocsDir: AxDashboardAdapter = {
+      ...base,
+      docs: {
+        ...base.docs,
+        listTree: async () => [
+          { name: "notes", path: "notes", type: "directory", children: [{ name: "a.md", path: "notes/a.md", type: "file", kind: "doc" }] },
+          { name: "docs", path: "docs", type: "directory", children: [{ name: "Welcome.md", path: "docs/Welcome.md", type: "file", kind: "doc" }] },
+        ],
+        readDoc: async (p) => `# ${p}`,
+      },
+    }
+    const ctl4 = createAxEmbedController({ adapter: adapterDocsDir })
+    await ctl4.setTab("docs")
+    assert.equal(ctl4.getState().doc?.path, "docs/Welcome.md", "auto-opens docs/Welcome.md when root has only directories")
+    await ctl4.closeDoc()
+    assert.equal(ctl4.getState().doc, null, "closeDoc returns to FolderGrid without re-auto-opening")
+  })
+
+  it("onActiveDocChange invoked on auto-open, openDoc, closeDoc, and setTab", async () => {
+    const calls = { prompts: [], previews: [], recorded: [] }
+    const activeChanges: Array<{ tab: string; docPath: string | null }> = []
+    const base = makeAdapter(calls)
+    const adapter: AxDashboardAdapter = {
+      ...base,
+      docs: {
+        ...base.docs,
+        listTree: async () => [
+          { name: "Welcome.md", path: "Welcome.md", type: "file", kind: "doc" },
+          { name: "notes", path: "notes", type: "directory", children: [
+            { name: "spec.md", path: "notes/spec.md", type: "file", kind: "doc" },
+          ] },
+        ],
+        readDoc: async (p) => `# ${p}`,
+      },
+      onActiveDocChange: (info) => {
+        activeChanges.push(info)
+      },
+    } as AxDashboardAdapter
+
+    const ctl = createAxEmbedController({ adapter })
+    await ctl.setTab("docs")
+    assert.deepEqual(activeChanges[activeChanges.length - 1], { tab: "docs", docPath: "Welcome.md" })
+
+    await ctl.closeDoc()
+    assert.deepEqual(activeChanges[activeChanges.length - 1], { tab: "docs", docPath: null })
+
+    await ctl.setTab("work")
+    assert.deepEqual(activeChanges[activeChanges.length - 1], { tab: "work", docPath: null })
+
+    await ctl.openDoc("notes/spec.md")
+    assert.deepEqual(activeChanges[activeChanges.length - 1], { tab: "docs", docPath: "notes/spec.md" })
+
+    await ctl.setTab("docs")
+    assert.deepEqual(activeChanges[activeChanges.length - 1], { tab: "docs", docPath: null })
+  })
 })
