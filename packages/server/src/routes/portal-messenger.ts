@@ -150,7 +150,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       }
     }
     // A message may be attachments only; the uploads were checked above.
-    const message = store.createMessage(
+    const { message, existed } = store.createMessageWithStatus(
       id(req),
       actor(req),
       body.body,
@@ -158,6 +158,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       (body.attachment_ids?.length ?? 0) > 0,
       { threadRootId: body.thread_root_id, txnId: body.txn_id, taskId: body.task_id },
     )
+    if (existed) return message
     if (body.attachment_ids !== undefined) {
       for (const attachmentId of body.attachment_ids) store.db.prepare('UPDATE attachments SET message_id=? WHERE id=?').run(message.id,attachmentId)
     }

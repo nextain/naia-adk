@@ -179,21 +179,21 @@ export class MessengerStore {
     return row ? this.message(String(row.id), author) : undefined;
   }
   /** allowEmptyBody: the caller has already checked the attachments this message carries. */
-  createMessage(
+  createMessageWithStatus(
     channelId: string,
     author: MessengerAuthor,
     body: string,
     replyTo?: string,
     allowEmptyBody = false,
     opts?: { threadRootId?: string; txnId?: string; taskId?: string },
-  ): MessengerMessage {
+  ): { message: MessengerMessage; existed: boolean } {
     if (typeof body !== 'string' || (!allowEmptyBody && !body.trim()) || [...body].length > 64000) fail('Invalid message body');
     if (!this.db.prepare('SELECT id FROM channels WHERE id=?').get(channelId)) fail('Channel not found',404);
     if (opts?.txnId !== undefined && !SAFE_BRIDGE_ID_RE.test(opts.txnId)) fail('Invalid txn_id');
     if (opts?.taskId !== undefined && !SAFE_BRIDGE_ID_RE.test(opts.taskId)) fail('Invalid task_id');
     if (opts?.txnId) {
       const existing = this.findMessageByTxn(channelId, author, opts.txnId);
-      if (existing) return existing;
+      if (existing) return { message: existing, existed: true };
     }
     const parent = replyTo ? this.message(replyTo,author) : undefined;
     if (replyTo && (!parent || parent.channel_id !== channelId)) fail('Invalid reply target');
@@ -209,14 +209,16 @@ export class MessengerStore {
         .run(id,channelId,author.id,author.kind,body,replyTo ?? null,threadRootId,this.now(),opts?.txnId ?? null,opts?.taskId ?? null);
     } catch (err: unknown) {
       const e = err as { code?: string; errcode?: number; message?: string } | null;
+      const errMsg = String(e?.message ?? '');
       const isTxnUnique = Boolean(
         opts?.txnId &&
         (e?.code === 'SQLITE_CONSTRAINT_UNIQUE' || e?.code === 'ERR_SQLITE_ERROR' || e?.errcode === 2067) &&
-        String(e?.message ?? '').includes('UNIQUE constraint failed'),
+        errMsg.includes('UNIQUE constraint failed') &&
+        (errMsg.includes('txn_id') || errMsg.includes('messenger_messages_txn')),
       );
       if (isTxnUnique) {
         const existing = this.findMessageByTxn(channelId, author, opts!.txnId!);
-        if (existing) return existing;
+        if (existing) return { message: existing, existed: true };
       }
       throw err;
     }
@@ -229,7 +231,18 @@ export class MessengerStore {
       }
       if (target) this.db.prepare('INSERT OR IGNORE INTO approvals(message_id,plan_code,step_code) VALUES (?,?,?)').run(target,codes[1],codes[2]);
     }
-    return this.message(id,author)!;
+    return { message: this.message(id,author)!, existed: false };
+  }
+  /** allowEmptyBody: the caller has already checked the attachments this message carries. */
+  createMessage(
+    channelId: string,
+    author: MessengerAuthor,
+    body: string,
+    replyTo?: string,
+    allowEmptyBody = false,
+    opts?: { threadRootId?: string; txnId?: string; taskId?: string },
+  ): MessengerMessage {
+    return this.createMessageWithStatus(channelId, author, body, replyTo, allowEmptyBody, opts).message;
   }
   react(messageId: string, author: MessengerAuthor, emoji: string, remove = false) {
     if (typeof emoji !== 'string' || !emoji.trim() || Buffer.byteLength(emoji) > 32) fail('Invalid emoji');
