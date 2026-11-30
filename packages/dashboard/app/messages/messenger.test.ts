@@ -402,13 +402,42 @@ describe("PR-4 bridge: idempotent txn_id, thread_root_id, task_id, 403 & 202", (
     assert.equal(calls[0].task_id, "TASK-42")
     assert.equal((first as any).task_id, "TASK-42")
 
-    // Generates valid unique txn_ids and preserves backward-compatible payload when omitted
+    // Generates valid unique txn_ids and auto-generates txn_id when omitted
     const gen1 = (mod as any).generateTxnId()
     const gen2 = (mod as any).generateTxnId()
     assert.equal(typeof gen1, "string")
     assert.ok(gen1.length >= 8 && gen1 !== gen2)
     await mod.postMessage("c1", "legacy-call", null, [], mockFetch)
-    assert.equal(calls[1].txn_id, undefined)
+    assert.equal(typeof calls[1].txn_id, "string")
+    assert.ok((calls[1].txn_id as string).length >= 8)
+    assert.notEqual(calls[1].txn_id, "txn-fixed-1")
+  })
+
+  it("deduplicates queued 202 entry by txn_id when real delivered message arrives", async () => {
+    const mod = await import("./messenger.ts")
+    const queued = mod.normalizeMessage({
+      id: "txn-dedup-1",
+      channel_id: "c1",
+      author_id: "owner",
+      author_kind: "human",
+      body: "offline msg",
+      txn_id: "txn-dedup-1",
+      delivery_status: "queued",
+      created_at: "2026-11-30T00:00:00.000Z",
+    })
+    const delivered = mod.normalizeMessage({
+      id: "01JREALSERVERID0000000001",
+      channel_id: "c1",
+      author_id: "owner",
+      author_kind: "human",
+      body: "offline msg",
+      txn_id: "txn-dedup-1",
+      created_at: "2026-11-30T00:00:01.000Z",
+    })
+    const merged = mod.upsertMessage([queued], delivered)
+    assert.equal(merged.length, 1)
+    assert.equal(merged[0].id, "01JREALSERVERID0000000001")
+    assert.notEqual(merged[0].delivery_status, "queued")
   })
 
   it("surfaces 403 ACL error as non-secret forbidden error and 202 as queued", async () => {
