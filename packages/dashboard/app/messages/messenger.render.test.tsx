@@ -201,4 +201,20 @@ describe("대화 화면 (메신저 1차)", () => {
     const html = render(<MessageItem message={m("x")} onReply={() => undefined} onReact={() => undefined} now={now} />)
     assert.ok(html.includes('data-testid="msg-reaction-add"') && html.includes('data-testid="msg-reply"'))
   })
+
+  it("PR-4: 안전한 task_id 배지 링크를 표시하고 XSS 값은 무시한다", () => {
+    const withTask = render(<MessageItem message={{ ...m("t1"), task_id: "TASK-2026-009" } as any} now={now} />)
+    assert.ok(withTask.includes('data-testid="msg-task-link"'))
+    assert.ok(withTask.includes('href="/work?task=TASK-2026-009"'))
+    assert.ok(withTask.includes("TASK-2026-009"))
+
+    const withXss = render(<MessageItem message={{ ...m("t2"), task_id: '"><script>alert(1)</script>' } as any} now={now} />)
+    assert.ok(!withXss.includes('data-testid="msg-task-link"'))
+    assert.ok(!withXss.includes("<script>"))
+  })
+
+  it("PR-4: 오프라인 대기열(queued) 상태 배지를 표시한다", () => {
+    const queued = render(<MessageItem message={{ ...m("q1"), delivery_status: "queued" } as any} now={now} />)
+    assert.ok(queued.includes('data-testid="msg-queued-badge"'))
+  })
 })
