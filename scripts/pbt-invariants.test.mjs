@@ -15,8 +15,18 @@ function pick(rng, arr) {
   return arr[Math.floor(rng() * arr.length)];
 }
 
-test("PBT-1 NoPathTraversal: traversal & sensitive files are always blocked across random paths", () => {
+test("PBT-1 NoPathTraversal: traversal & sensitive files are always blocked and safe paths allowed", () => {
   const rng = createRng(SEED);
+  // Non-vacuous positive checks: legitimate workspace files must be allowed
+  const ok1 = sanitizeWorkspacePath("/workspace/work/vibe/report.md");
+  assert.equal(ok1.allowed, true);
+  assert.equal(ok1.path, "work/vibe/report.md");
+  const ok2 = sanitizeWorkspacePath("projects/./docs/note.md");
+  assert.equal(ok2.allowed, true);
+  assert.equal(ok2.path, "projects/docs/note.md");
+  assert.equal(sanitizeWorkspacePath("work/../.env").allowed, false);
+  assert.equal(sanitizeWorkspacePath(null).allowed, false);
+
   const prefixes = ["", "/", "/workspace/", "work/", "projects/", "work/vibe/", "projects/docs/"];
   const segments = ["..", "../..", ".env", ".env.local", "AGENTS.md", "naia-settings/config.json", ".git/HEAD", "report.md", "대시보드.html", "a\\..\\b"];
   for (let i = 0; i < TRIALS; i++) {
@@ -56,14 +66,18 @@ test("PBT-3 Idempotence: repeated idempotency-key debits & terminal transitions 
     const ledger = new CreditLedger(initial);
     const amt = Math.floor(rng() * 50) + 1;
     const key = `idem-${i}`;
+    assert.equal(ledger.debit(-5, `neg-${i}`).ok, false);
+    assert.equal(ledger.credit(-5).ok, false);
     const first = ledger.debit(amt, key);
+    assert.equal(first.ok, true);
+    assert.equal(first.deduplicated, false);
     const afterFirst = ledger.balance;
+    assert.equal(afterFirst, initial - amt);
     for (let retry = 0; retry < 4; retry++) {
       const again = ledger.debit(amt, key);
       assert.equal(again.deduplicated, true);
       assert.equal(ledger.balance, afterFirst);
     }
-    assert.equal(first.ok, true);
     assert.equal(transitionCardStatus("done", "open"), "done");
     assert.equal(transitionCardStatus("dropped", "in_progress"), "dropped");
   }
@@ -98,6 +112,9 @@ test("PBT-5 Metamorphic: token-order, case, and whitespace perturbations return 
     title: `${pick(rng, vocab)} ${pick(rng, vocab)}`,
     tags: `${pick(rng, vocab)} ${pick(rng, vocab)}`,
   }));
+  // Non-vacuous filter checks: empty query returns all; non-existent token returns 0
+  assert.equal(filterItems(items, "").length, items.length);
+  assert.equal(filterItems(items, "nonexistent_token_xyz").length, 0);
   for (let i = 0; i < TRIALS; i++) {
     const t1 = pick(rng, vocab);
     const t2 = pick(rng, vocab);
