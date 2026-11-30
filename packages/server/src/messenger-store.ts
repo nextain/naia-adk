@@ -204,8 +204,22 @@ export class MessengerStore {
       threadRootId = root.thread_root_id ?? root.id;
     }
     const id = ulid(this.now());
-    this.db.prepare('INSERT INTO messages(id,channel_id,author_id,author_kind,body,reply_to_id,thread_root_id,created_at,edited_at,txn_id,task_id) VALUES (?,?,?,?,?,?,?,?,NULL,?,?)')
-      .run(id,channelId,author.id,author.kind,body,replyTo ?? null,threadRootId,this.now(),opts?.txnId ?? null,opts?.taskId ?? null);
+    try {
+      this.db.prepare('INSERT INTO messages(id,channel_id,author_id,author_kind,body,reply_to_id,thread_root_id,created_at,edited_at,txn_id,task_id) VALUES (?,?,?,?,?,?,?,?,NULL,?,?)')
+        .run(id,channelId,author.id,author.kind,body,replyTo ?? null,threadRootId,this.now(),opts?.txnId ?? null,opts?.taskId ?? null);
+    } catch (err: unknown) {
+      const e = err as { code?: string; errcode?: number; message?: string } | null;
+      const isTxnUnique = Boolean(
+        opts?.txnId &&
+        (e?.code === 'SQLITE_CONSTRAINT_UNIQUE' || e?.code === 'ERR_SQLITE_ERROR' || e?.errcode === 2067) &&
+        String(e?.message ?? '').includes('UNIQUE constraint failed'),
+      );
+      if (isTxnUnique) {
+        const existing = this.findMessageByTxn(channelId, author, opts!.txnId!);
+        if (existing) return existing;
+      }
+      throw err;
+    }
     const codes = body.match(/\b(PLAN-[A-Z0-9]{6})\s+(STEP-[A-Z0-9]{6})\b/);
     if (codes) {
       let target = channelId === APPROVAL_CHANNEL && isApprovalForm(body) ? id : undefined;
