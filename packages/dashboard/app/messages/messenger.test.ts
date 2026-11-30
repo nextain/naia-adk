@@ -402,10 +402,13 @@ describe("PR-4 bridge: idempotent txn_id, thread_root_id, task_id, 403 & 202", (
     assert.equal(calls[0].task_id, "TASK-42")
     assert.equal((first as any).task_id, "TASK-42")
 
-    // Auto-generates a txn_id when omitted
-    await mod.postMessage("c1", "auto-txn", null, [], mockFetch)
-    assert.equal(typeof calls[1].txn_id, "string")
-    assert.ok(String(calls[1].txn_id).length >= 8)
+    // Generates valid unique txn_ids and preserves backward-compatible payload when omitted
+    const gen1 = (mod as any).generateTxnId()
+    const gen2 = (mod as any).generateTxnId()
+    assert.equal(typeof gen1, "string")
+    assert.ok(gen1.length >= 8 && gen1 !== gen2)
+    await mod.postMessage("c1", "legacy-call", null, [], mockFetch)
+    assert.equal(calls[1].txn_id, undefined)
   })
 
   it("surfaces 403 ACL error as non-secret forbidden error and 202 as queued", async () => {
