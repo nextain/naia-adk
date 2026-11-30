@@ -243,4 +243,40 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.equal(afterFileEdit.pendingTxnId, undefined)
     assert.notEqual(mod.resolveSendTxnId(afterFileEdit), freshTxn)
   })
+
+  it("PR-4 fix: Composer textarea onChange wires setText through setDraftText to reset pendingTxnId", async () => {
+    const mod = (await import("./Composer.tsx")) as any
+    let draft = { ...mod.createComposerDraft("initial"), pendingTxnId: "txn-before-edit" }
+    const update = (next: any) => {
+      draft = typeof next === "function" ? next(draft) : next
+    }
+    let capturedTree: React.ReactElement | null = null
+    function Harness() {
+      capturedTree = Composer({
+        placeholder: "쓰기",
+        onSend: async () => undefined,
+        draftControl: { draft, update },
+      })
+      return capturedTree
+    }
+    render(<Harness />)
+    const findElement = (node: React.ReactNode, pred: (el: React.ReactElement) => boolean): React.ReactElement | null => {
+      if (!node || typeof node !== "object") return null
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findElement(item, pred)
+          if (hit) return hit
+        }
+        return null
+      }
+      if (!React.isValidElement(node)) return null
+      if (pred(node)) return node
+      return findElement((node.props as { children?: React.ReactNode }).children, pred)
+    }
+    const textarea = findElement(capturedTree, (el) => el.type === "textarea" && (el.props as any)["data-testid"] === "composer-input")
+    assert.ok(textarea, "composer-input textarea should be rendered")
+    ;(textarea.props as any).onChange({ target: { value: "edited text", selectionStart: 11 } })
+    assert.equal(draft.text, "edited text")
+    assert.equal(draft.pendingTxnId, undefined, "Composer setText must reset pendingTxnId via setDraftText")
+  })
 })

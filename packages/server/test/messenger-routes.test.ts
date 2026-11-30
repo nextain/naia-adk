@@ -4,6 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { createServer } from '../src/server.js'
+import { MessengerStore } from '../src/messenger-store.js'
+import { MessengerWatch } from '../src/messenger-watch.js'
 // Fixture roles; a real install names its own in NAIA_MESSENGER_ROLES (default: naia).
 process.env.NAIA_MESSENGER_ROLES = 'coder,planner,reviewer,writer,naia,designer'
 // Approval documents must live on this dashboard.
@@ -469,5 +471,44 @@ describe('messenger PR-4 bridge (thread_root_id, txn_id, task_id)',()=>{
   expect(badTask.statusCode).toBe(400)
   const badTxn=await app.inject({method:'POST',url:`${url}/channels/${channel}/messages`,headers,payload:{body:'hi',txn_id:'bad txn/id'}})
   expect(badTxn.statusCode).toBe(400)
+ })
+ it('returns existing row without re-running watch.onMessage or publish on UNIQUE race inside createMessage',async()=>{
+  const {app,headers,url}=await fixture()
+  const channel=encodeURIComponent('업무-요청')
+  const payload={body:'race post @coder',txn_id:'txn-route-race-001'}
+  const first=await app.inject({method:'POST',url:`${url}/channels/${channel}/messages`,headers,payload})
+  expect(first.statusCode).toBe(200)
+
+  const origFind=MessengerStore.prototype.findMessageByTxn
+  const origAddEvent=MessengerStore.prototype.addEvent
+  const origOnMessage=MessengerWatch.prototype.onMessage
+  let findCalls=0
+  let addEventCalls=0
+  let onMessageCalls=0
+  MessengerStore.prototype.findMessageByTxn=function(channelId,author,txnId){
+   findCalls++
+   if(findCalls<=2) return undefined
+   return origFind.call(this,channelId,author,txnId)
+  }
+  MessengerStore.prototype.addEvent=function(type,data){
+   addEventCalls++
+   return origAddEvent.call(this,type,data)
+  }
+  MessengerWatch.prototype.onMessage=function(message){
+   onMessageCalls++
+   return origOnMessage.call(this,message)
+  }
+  try{
+   const second=await app.inject({method:'POST',url:`${url}/channels/${channel}/messages`,headers,payload})
+   expect(second.statusCode).toBe(200)
+   expect(second.json().id).toBe(first.json().id)
+   expect(second.json().txn_id).toBe('txn-route-race-001')
+   expect(onMessageCalls).toBe(0)
+   expect(addEventCalls).toBe(0)
+  }finally{
+   MessengerStore.prototype.findMessageByTxn=origFind
+   MessengerStore.prototype.addEvent=origAddEvent
+   MessengerWatch.prototype.onMessage=origOnMessage
+  }
  })
 })
