@@ -44,6 +44,7 @@ export interface AxDashboardAdapter {
     writeDoc?(path: string, content: string): Promise<void>
     listNotes?(path: string): Promise<DocNoteItem[]>
     addNote?(path: string, note: string): Promise<void>
+    toggleNoteDone?(path: string, noteId: string): Promise<void>
     onUploadFile?(files: FileList | File[]): Promise<void> | void
     onDownloadDoc?(path: string): Promise<void> | void
   }
@@ -63,6 +64,8 @@ export interface AxDashboardAdapter {
   onPromptAgent?(prompt: { text: string; docPath?: string; section?: string }): void
   /** Open a generated HTML artifact in a host browser / preview proxy / iframe viewer. */
   onOpenHtmlPreview?(target: { path: string; url?: string; content?: string }): void
+  /** Notifies host whenever the active tab or open document path changes. */
+  onActiveDocChange?(info: { tab: EmbedTabId; docPath: string | null }): void
   /** Extension slot for host-specific doc viewers/actions. */
   renderDocExtra?(docPath: string): ReactNode
 }

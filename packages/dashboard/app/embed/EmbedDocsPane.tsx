@@ -1,12 +1,13 @@
-import React, { useMemo, useRef, useState } from "react"
+import React, { useEffect, useMemo, useRef, useState } from "react"
 import { FolderGrid } from "../docs/FolderGrid.tsx"
 import { DocMarkdown } from "../docs/DocMarkdown.tsx"
-import { inferKindFromPath, type FolderGridEntry } from "../docs/kinds.ts"
+import { inferKindFromPath, sortNotes, type DocNoteItem, type FolderGridEntry } from "../docs/kinds.ts"
 import type { DocTreeNode } from "../docs/markdown.ts"
 import { tFor, type Locale } from "../i18n/index.ts"
 import {
   ArrowLeft,
   BookOpen,
+  Check,
   ChevronDown,
   ChevronRight,
   Download,
@@ -126,7 +127,90 @@ export function EmbedDocsPane({
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState("")
   const [saving, setSaving] = useState(false)
+  const [localNotes, setLocalNotes] = useState<{ path: string; items: DocNoteItem[] } | null>(null)
+  const [localNoteError, setLocalNoteError] = useState<{ path: string; message: string } | null>(null)
+  const [noteInput, setNoteInput] = useState("")
+  const [noteBusy, setNoteBusy] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const docPath = state.doc?.path ?? null
+  const hasNotesFeature = Boolean(adapter.docs.listNotes || adapter.docs.addNote)
+
+  useEffect(() => {
+    if (!docPath || !adapter.docs.listNotes) return
+    if (state.notes !== null || state.notesError !== null) return
+    let cancelled = false
+    adapter.docs.listNotes(docPath).then(
+      (items) => {
+        if (!cancelled) {
+          setLocalNotes({ path: docPath, items })
+          setLocalNoteError(null)
+        }
+      },
+      (err) => {
+        if (!cancelled) {
+          setLocalNoteError({ path: docPath, message: err instanceof Error ? err.message : String(err) })
+        }
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [docPath, adapter.docs.listNotes, state.notes, state.notesError])
+
+  const activeNotes: DocNoteItem[] = useMemo(() => {
+    if (!docPath) return []
+    const raw = localNotes && localNotes.path === docPath ? localNotes.items : (state.notes ?? [])
+    return sortNotes(raw)
+  }, [docPath, localNotes, state.notes])
+
+  const activeNoteError =
+    docPath && localNoteError && localNoteError.path === docPath
+      ? localNoteError.message
+      : state.notesError
+
+  const openNoteCount = useMemo(
+    () => activeNotes.filter((n) => n.status === "open").length,
+    [activeNotes],
+  )
+
+  const refreshNotes = async (path: string) => {
+    if (!adapter.docs.listNotes) return
+    const items = await adapter.docs.listNotes(path)
+    setLocalNotes({ path, items })
+  }
+
+  const handleAddNote = async (e?: { preventDefault?: () => void }) => {
+    e?.preventDefault?.()
+    if (!docPath || !adapter.docs.addNote) return
+    const trimmed = noteInput.trim()
+    if (!trimmed) return
+    setNoteBusy(true)
+    setLocalNoteError(null)
+    try {
+      await adapter.docs.addNote(docPath, trimmed)
+      setNoteInput("")
+      await refreshNotes(docPath)
+    } catch (err) {
+      setLocalNoteError({ path: docPath, message: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setNoteBusy(false)
+    }
+  }
+
+  const handleToggleNote = async (noteId: string) => {
+    if (!docPath || !adapter.docs.toggleNoteDone) return
+    setNoteBusy(true)
+    setLocalNoteError(null)
+    try {
+      await adapter.docs.toggleNoteDone(docPath, noteId)
+      await refreshNotes(docPath)
+    } catch (err) {
+      setLocalNoteError({ path: docPath, message: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setNoteBusy(false)
+    }
+  }
 
   const tree = state.tree ?? []
   const filteredTree = useMemo(() => filterTree(tree, searchQuery), [tree, searchQuery])
@@ -195,7 +279,7 @@ export function EmbedDocsPane({
               </button>
               <button
                 type="button"
-                data-testid={`embed-doc-${node.path}`}
+                data-testid={`embed-doc-dir-${node.path}`}
                 onClick={() => {
                   setEditing(false)
                   onChangeFolder(node.path)
@@ -427,6 +511,112 @@ export function EmbedDocsPane({
                       onNavigate={onNavigateHref}
                     />
                   </div>
+                )}
+
+                {hasNotesFeature && (
+                  <section
+                    data-testid="embed-doc-notes"
+                    className="rounded-lg border border-neutral-800 bg-neutral-900/60 p-3 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-neutral-200">
+                        {locale === "en" ? "Notes" : t("docs.notesTab")}
+                      </h3>
+                      <span
+                        data-testid="embed-doc-notes-count"
+                        className="rounded bg-neutral-800 px-2 py-0.5 text-[11px] font-medium text-neutral-300"
+                      >
+                        {locale === "en" ? `${openNoteCount} open` : `열림 ${openNoteCount}`}
+                      </span>
+                    </div>
+
+                    {activeNoteError && (
+                      <p
+                        role="alert"
+                        data-testid="embed-doc-notes-error"
+                        className="rounded border border-rose-800/70 bg-rose-950/50 px-2.5 py-1.5 text-xs text-rose-200"
+                      >
+                        {activeNoteError}
+                      </p>
+                    )}
+
+                    {activeNotes.length === 0 ? (
+                      <p className="text-xs text-neutral-500">{t("embed.noItems")}</p>
+                    ) : (
+                      <ul className="space-y-1.5">
+                        {activeNotes.map((note) => {
+                          const isDone = note.status === "resolved"
+                          return (
+                            <li
+                              key={note.id}
+                              data-testid={`embed-doc-note-${note.id}`}
+                              className="flex items-start justify-between gap-2 rounded border border-neutral-800 bg-neutral-950/70 px-2.5 py-2 text-xs"
+                            >
+                              <div className="min-w-0 flex-1 space-y-1">
+                                {note.quote && (
+                                  <p className="border-l-2 border-neutral-700 pl-2 text-[11px] text-neutral-400 truncate">
+                                    {note.quote}
+                                  </p>
+                                )}
+                                <p className={isDone ? "line-through text-neutral-500 whitespace-pre-wrap break-words" : "text-neutral-200 whitespace-pre-wrap break-words"}>
+                                  {note.body}
+                                </p>
+                                {note.reply && (
+                                  <p className="text-[11px] text-blue-300/90 whitespace-pre-wrap break-words">
+                                    {note.reply}
+                                  </p>
+                                )}
+                              </div>
+                              {adapter.docs.toggleNoteDone && (
+                                <button
+                                  type="button"
+                                  data-testid={`embed-doc-note-toggle-${note.id}`}
+                                  disabled={noteBusy}
+                                  onClick={() => handleToggleNote(note.id)}
+                                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] shrink-0 transition-colors disabled:opacity-50 ${
+                                    isDone
+                                      ? "border-neutral-700 bg-neutral-900 text-neutral-400 hover:text-neutral-200"
+                                      : "border-emerald-800/70 bg-emerald-950/50 text-emerald-300 hover:bg-emerald-900/60"
+                                  }`}
+                                >
+                                  <Check className="w-3 h-3" />
+                                  <span>
+                                    {isDone
+                                      ? (locale === "en" ? "Reopen" : "다시 열기")
+                                      : (locale === "en" ? "Done" : "완료")}
+                                  </span>
+                                </button>
+                              )}
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    )}
+
+                    {adapter.docs.addNote && (
+                      <div className="space-y-1.5 pt-1 border-t border-neutral-800/80">
+                        <textarea
+                          data-testid="embed-doc-note-input"
+                          value={noteInput}
+                          onChange={(e) => setNoteInput(e.target.value)}
+                          rows={2}
+                          placeholder={locale === "en" ? "Add a note..." : "메모를 입력하세요..."}
+                          className="w-full rounded border border-neutral-800 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100 placeholder:text-neutral-500 focus:border-neutral-600 focus:outline-none"
+                        />
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            data-testid="embed-doc-note-submit"
+                            disabled={noteBusy || !noteInput.trim()}
+                            onClick={(e) => handleAddNote(e)}
+                            className="inline-flex items-center gap-1 rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+                          >
+                            {locale === "en" ? "Add note" : "메모 추가"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </section>
                 )}
 
                 {adapter.renderDocExtra?.(path)}
