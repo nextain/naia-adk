@@ -7,7 +7,9 @@ import {
   messageAuthorLabel,
   checkAttachment,
   composerKeyAction,
+  describeSendError,
   formatBytes,
+  generateTxnId,
   getMessengerStrings,
   mentionCandidates,
   mentionQueryAt,
@@ -20,7 +22,7 @@ export interface ComposerProps {
   placeholder: string
   replyTo?: Message | null
   onCancelReply?: () => void
-  onSend: (body: string, attachmentIds: string[]) => Promise<void>
+  onSend: (body: string, attachmentIds: string[], txnId?: string) => Promise<{ queued?: boolean } | void>
   onUpload?: (file: File) => Promise<Attachment>
   initialText?: string
   testId?: string
@@ -33,6 +35,8 @@ export interface ComposerDraft {
   caret: number
   files: Attachment[]
   error: string | null
+  queuedNotice?: boolean
+  pendingTxnId?: string | null
   sending: boolean
   uploading: number
   pick: number
@@ -40,14 +44,14 @@ export interface ComposerDraft {
 }
 
 export function createComposerDraft(initialText = ""): ComposerDraft {
-  return { text: initialText, textRevision: 0, caret: initialText.length, files: [], error: null, sending: false, uploading: 0, pick: 0, mentionClosed: false }
+  return { text: initialText, textRevision: 0, caret: initialText.length, files: [], error: null, queuedNotice: false, pendingTxnId: null, sending: false, uploading: 0, pick: 0, mentionClosed: false }
 }
 
 export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload, initialText = "", testId = "composer", draftControl }: ComposerProps) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
   const [localDraft, setLocalDraft] = useState(() => createComposerDraft(initialText))
-  const { text, textRevision, caret, files, error, sending, uploading, pick, mentionClosed } = draftControl?.draft ?? localDraft
+  const { text, textRevision, caret, files, error, queuedNotice, pendingTxnId, sending, uploading, pick, mentionClosed } = draftControl?.draft ?? localDraft
   const setDraft = draftControl?.update ?? setLocalDraft
   const setText = (value: string) => setDraft((p) => ({ ...p, text: value, textRevision: p.textRevision + 1 }))
   const setCaret = (value: number) => setDraft((p) => ({ ...p, caret: value }))
@@ -78,14 +82,22 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
   const send = async () => {
     const body = text.trim()
     if ((!body && files.length === 0) || sending || uploading > 0) return
-    setSending(true)
-    setError(null)
+    const txnId = pendingTxnId || generateTxnId()
+    setDraft((p) => ({ ...p, sending: true, error: null, queuedNotice: false, pendingTxnId: txnId }))
     try {
       const submittedIds = files.map((f) => f.id)
-      await onSend(body, submittedIds)
-      setDraft((p) => ({ ...p, text: p.textRevision === textRevision ? "" : p.text, caret: p.textRevision === textRevision ? 0 : p.caret, files: p.files.filter((f) => !submittedIds.includes(f.id)) }))
-    } catch {
-      setError(S.sendFailed)
+      const res = await onSend(body, submittedIds, txnId)
+      const isQueued = Boolean(res && typeof res === "object" && res.queued)
+      setDraft((p) => ({
+        ...p,
+        text: p.textRevision === textRevision ? "" : p.text,
+        caret: p.textRevision === textRevision ? 0 : p.caret,
+        files: p.files.filter((f) => !submittedIds.includes(f.id)),
+        pendingTxnId: null,
+        queuedNotice: isQueued,
+      }))
+    } catch (err) {
+      setError(describeSendError(err, locale))
     } finally {
       setSending(false)
     }
@@ -231,6 +243,11 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
       </div>
       <div className="mt-1 hidden sm:block text-[11px] text-neutral-500">{S.keyHint}</div>
       {uploading > 0 && <div role="status" className="mt-1 text-xs text-neutral-400">{S.uploading}</div>}
+      {queuedNotice && (
+        <div role="status" data-testid="composer-queued" className="mt-1 text-xs text-amber-300">
+          {locale === "en" ? "Queued offline. Will send when reconnected." : "오프라인 대기열에 저장되었습니다. 연결되면 전송됩니다."}
+        </div>
+      )}
       {error && (
         <div role="status" className="mt-1 text-xs text-red-400">
           {error}

@@ -46,6 +46,9 @@ export interface Message {
   body: string
   reply_to_id: string | null
   thread_root_id: string | null
+  txn_id?: string | null
+  task_id?: string | null
+  delivery_status?: "sent" | "queued"
   created_at: string
   edited_at?: string | null
   reactions: Reaction[]
@@ -331,19 +334,87 @@ const jsonInit = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 })
 
+const SAFE_TASK_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
+
+export function safeTaskId(raw: unknown): string | null {
+  if (typeof raw !== "string") return null
+  const trimmed = raw.trim()
+  return SAFE_TASK_ID_RE.test(trimmed) ? trimmed : null
+}
+
+export function taskHref(taskId: unknown): string | null {
+  const safe = safeTaskId(taskId)
+  return safe ? `/work?task=${encodeURIComponent(safe)}` : null
+}
+
+export function generateTxnId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `txn-${crypto.randomUUID()}`
+  }
+  return `txn-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+export class MessengerApiError extends Error {
+  readonly status: number
+  readonly kind: "forbidden" | "http"
+  constructor(status: number, kind: "forbidden" | "http", message: string) {
+    super(message)
+    this.name = "MessengerApiError"
+    this.status = status
+    this.kind = kind
+  }
+}
+
+export function describeSendError(err: unknown, locale: Locale = "ko"): string {
+  if (err instanceof MessengerApiError && err.status === 403) {
+    return locale === "en" ? "You do not have permission to post in this channel." : "이 채널에 글을 쓸 권한이 없습니다."
+  }
+  return getMessengerStrings(locale).sendFailed
+}
+
+export interface PostMessageOptions {
+  threadRootId?: string | null
+  txnId?: string | null
+  taskId?: string | null
+}
+
 export async function postMessage(
   channelId: string,
   body: string,
   replyToId: string | null,
   attachmentIds: string[] = [],
   fetchFn: typeof fetch = fetch,
+  opts?: PostMessageOptions,
 ): Promise<Message> {
   const payload: Record<string, unknown> = { body }
   if (replyToId) payload.reply_to_id = replyToId
+  if (opts?.threadRootId) payload.thread_root_id = opts.threadRootId
+  if (opts?.txnId) payload.txn_id = opts.txnId
+  if (opts?.taskId) payload.task_id = opts.taskId
   if (attachmentIds.length) payload.attachment_ids = attachmentIds
-  const data = await readJson<Message>(
-    await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}/messages`), jsonInit("POST", payload)),
-  )
+  const res = await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}/messages`), jsonInit("POST", payload))
+  if (res.status === 403) {
+    throw new MessengerApiError(403, "forbidden", "Forbidden")
+  }
+  if (res.status === 202) {
+    let data: Partial<Message> & { id?: string } = {}
+    try {
+      data = (await res.json()) as Partial<Message> & { id?: string }
+    } catch {
+      // ignore empty body on 202
+    }
+    return normalizeMessage({
+      id: data.id || opts?.txnId || generateTxnId(),
+      channel_id: channelId,
+      body,
+      reply_to_id: replyToId,
+      thread_root_id: opts?.threadRootId ?? replyToId,
+      txn_id: opts?.txnId ?? null,
+      ...data,
+      delivery_status: "queued",
+    })
+  }
+  const data = await readJson<Message>(res)
   return normalizeMessage(data)
 }
 
