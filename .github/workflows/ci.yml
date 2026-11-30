@@ -96,6 +96,8 @@ jobs:
         run: python .agents/skills/translate-doc/tests/test_naia_translate.py
       - name: Natural writing skill linter tests
         run: node --test .agents/skills/natural-writing/tests/lint-writing.test.mjs
+      - name: Verification Harness v2 (PBT, DST, Idle-Stuck Guard, Mutation Check)
+        run: pnpm test:verification-harness
       - name: Doc and test sync check (PR diff advisory)
         if: github.event_name == 'pull_request'
         continue-on-error: true
