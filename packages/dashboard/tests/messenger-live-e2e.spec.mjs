@@ -1,0 +1,379 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { spawn, spawnSync } from "node:child_process"
+import fs from "node:fs"
+import net from "node:net"
+import os from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
+const DASHBOARD_DIR = path.resolve(__dirname, "..")
+const REPO_ROOT = path.resolve(DASHBOARD_DIR, "../..")
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer()
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address()
+      srv.close(() => resolve(addr.port))
+    })
+    srv.on("error", reject)
+  })
+}
+
+async function waitForHttp(url, timeoutMs = 60000) {
+  const deadline = Date.now() + timeoutMs
+  let lastErr = null
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url)
+      if (res.ok) return res.status
+      lastErr = new Error(`HTTP ${res.status} from ${url}`)
+    } catch (err) {
+      lastErr = err
+    }
+    await new Promise((r) => setTimeout(r, 300))
+  }
+  throw new Error(`Timed out waiting for ${url}: ${lastErr?.message || lastErr}`)
+}
+
+async function stopChild(child) {
+  if (!child || child.exitCode !== null) return
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      try { child.kill("SIGKILL") } catch {}
+      resolve()
+    }, 5000)
+    child.once("exit", () => {
+      clearTimeout(timer)
+      resolve()
+    })
+    try { child.kill("SIGTERM") } catch {
+      clearTimeout(timer)
+      resolve()
+    }
+  })
+}
+
+const PLAYWRIGHT_SCENARIO = String.raw`
+import json
+import os
+import sys
+from playwright.sync_api import sync_playwright
+
+base_url = sys.argv[1]
+screenshot_dir = sys.argv[2]
+gate_secret = sys.argv[3]
+os.makedirs(screenshot_dir, exist_ok=True)
+
+console_errors = []
+page_errors = []
+http_5xx = []
+steps_log = []
+
+def log_step(msg):
+    print(f"[E2E] {msg}", flush=True)
+    steps_log.append(msg)
+
+with sync_playwright() as p:
+    browser = p.chromium.launch(headless=True)
+    context = browser.new_context(
+        viewport={"width": 1440, "height": 900},
+        extra_http_headers={
+            "x-naia-gate-secret": gate_secret,
+            "x-ax-account-key": "alice",
+            "x-ax-user": "Alice",
+        },
+    )
+    page = context.new_page()
+
+    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.on("response", lambda res: http_5xx.append(f"{res.status} {res.url}") if res.status >= 500 else None)
+
+    # 1. Initial /messages load & channel list
+    log_step("1. Navigate to /messages and verify channel list")
+    page.goto(f"{base_url}/messages", wait_until="domcontentloaded", timeout=30000)
+    page.wait_for_selector('[data-testid="messenger"]', timeout=20000)
+    page.wait_for_selector('[data-testid="channel-item"]', timeout=20000)
+    initial_channels = page.locator('[data-testid="channel-item"]').count()
+    assert initial_channels >= 1, f"Expected >=1 channel, got {initial_channels}"
+    log_step(f"   Loaded {initial_channels} channels")
+
+    # 2. Create private channel
+    log_step("2. Create private channel via + 새 채널")
+    page.locator('[data-testid="new-channel-btn"]').click()
+    page.wait_for_selector('[data-testid="create-channel-form"]', timeout=10000)
+    page.locator('[data-testid="create-channel-name"]').fill("secret-e2e-room")
+    page.locator('[data-testid="create-channel-visibility"]').select_option("private")
+    page.locator('[data-testid="create-channel-submit"]').click()
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="messenger-channel-title"]');
+            return el && el.textContent && el.textContent.includes('secret-e2e-room');
+        }""",
+        timeout=15000,
+    )
+    log_step("   Switched to private channel secret-e2e-room")
+
+    # 3. Open 멤버·설정 and invite bob
+    log_step("3. Open channel settings and invite bob")
+    page.locator('[data-testid="channel-settings-btn"]').click()
+    page.wait_for_selector('[data-testid="channel-settings-panel"]', timeout=10000)
+    page.locator('[data-testid="channel-invite-id"]').fill("bob")
+    page.locator('[data-testid="channel-invite-submit"]').click()
+    page.wait_for_function(
+        """() => {
+            const items = Array.from(document.querySelectorAll('[data-testid="channel-member-item"]'));
+            return items.some(el => (el.textContent || '').includes('bob'));
+        }""",
+        timeout=15000,
+    )
+    log_step("   Invited bob and verified in member list")
+    # Close settings panel by toggling button
+    page.locator('[data-testid="channel-settings-btn"]').click()
+
+    # 4. Send message + thread reply + @bob mention
+    log_step("4. Send main message, thread reply, and @bob mention")
+    main_msg_text = "e2e-main-message-alpha"
+    page.locator('[data-testid="composer-input"]').first.fill(main_msg_text)
+    page.locator('[data-testid="composer-send"]').first.click()
+    page.wait_for_function(
+        """(txt) => {
+            const items = Array.from(document.querySelectorAll('[data-testid="msg-item"]'));
+            return items.some(el => (el.textContent || '').includes(txt));
+        }""",
+        arg=main_msg_text,
+        timeout=15000,
+    )
+    # Reply in thread with @bob mention
+    main_item = page.locator('[data-testid="msg-item"]', has_text=main_msg_text).first
+    main_item.hover()
+    main_item.locator('[data-testid="msg-reply"]').click()
+    page.wait_for_selector('[data-testid="thread-panel"]', timeout=10000)
+    reply_text = "hello @bob thread-reply-beta"
+    thread_panel = page.locator('[data-testid="thread-panel"]')
+    thread_panel.locator('[data-testid="composer-input"]').fill(reply_text)
+    thread_panel.locator('[data-testid="composer-send"]').click()
+    page.wait_for_function(
+        """(txt) => {
+            const panel = document.querySelector('[data-testid="thread-panel"]');
+            return panel && (panel.textContent || '').includes(txt);
+        }""",
+        arg="thread-reply-beta",
+        timeout=15000,
+    )
+    log_step("   Sent main message and @bob thread reply")
+
+    # 5. Inline edit main message -> verify (수정됨)
+    log_step("5. Inline edit message and verify (수정됨)")
+    edited_text = "e2e-main-message-edited-gamma"
+    main_item = page.locator('[data-testid="msg-item"]', has_text=main_msg_text).first
+    main_item.hover()
+    main_item.locator('[data-testid="msg-edit"]').click()
+    page.wait_for_selector('[data-testid="msg-edit-form"]', timeout=10000)
+    page.locator('[data-testid="msg-edit-input"]').fill(edited_text)
+    page.locator('[data-testid="msg-edit-save"]').click()
+    page.wait_for_function(
+        """(txt) => {
+            const items = Array.from(document.querySelectorAll('[data-testid="msg-item"]'));
+            return items.some(el => (el.textContent || '').includes(txt) && el.querySelector('[data-testid="msg-edited-badge"]'));
+        }""",
+        arg=edited_text,
+        timeout=15000,
+    )
+    log_step("   Message edited and (수정됨) badge visible")
+
+    # 6. Pin message -> verify pinned-messages-bar
+    log_step("6. Pin edited message and verify pinned-messages-bar")
+    edited_item = page.locator('[data-testid="msg-item"]', has_text=edited_text).first
+    edited_item.hover()
+    edited_item.locator('button[aria-label="고정"]').click()
+    page.wait_for_selector('[data-testid="pinned-messages-bar"]', timeout=15000)
+    pin_bar_text = page.locator('[data-testid="pinned-messages-bar"]').text_content() or ""
+    assert edited_text in pin_bar_text, f"Expected pinned bar to contain edited text, got: {pin_bar_text}"
+    log_step("   Pinned message visible in pinned-messages-bar")
+
+    # Capture main screenshot before DM/delete
+    main_shot = os.path.join(screenshot_dir, "e2e-messages-main.png")
+    page.screenshot(path=main_shot, full_page=False)
+    os.chmod(main_shot, 0o644)
+
+    # 7. Create 1:1 DM with bob and send message
+    log_step("7. Create 1:1 DM with bob and send message")
+    page.locator('[data-testid="new-dm-btn"]').click()
+    page.wait_for_selector('[data-testid="create-dm-form"]', timeout=10000)
+    page.locator('[data-testid="create-dm-peer-id"]').fill("bob")
+    page.locator('[data-testid="create-dm-submit"]').click()
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="messenger-channel-title"]');
+            return el && el.textContent && el.textContent.includes('bob');
+        }""",
+        timeout=15000,
+    )
+    dm_text = "e2e-dm-message-delta"
+    page.locator('[data-testid="messenger-main"] [data-testid="composer-input"]').fill(dm_text)
+    page.locator('[data-testid="messenger-main"] [data-testid="composer-send"]').click()
+    page.wait_for_function(
+        """(txt) => {
+            const main = document.querySelector('[data-testid="messenger-main"]');
+            return main && (main.textContent || '').includes(txt);
+        }""",
+        arg=dm_text,
+        timeout=15000,
+    )
+    log_step("   Created DM with bob and sent message")
+
+    # 8. Search message and click result to navigate back
+    log_step("8. Search for edited message and click result")
+    page.locator('[data-testid="message-search-input"]').fill("edited-gamma")
+    page.locator('[data-testid="message-search-input"]').press("Enter")
+    page.wait_for_selector('[data-testid="message-search-result-item"]', timeout=15000)
+    page.locator('[data-testid="message-search-result-item"]').first.click()
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="messenger-channel-title"]');
+            return el && el.textContent && el.textContent.includes('secret-e2e-room');
+        }""",
+        timeout=15000,
+    )
+    log_step("   Search result navigated back to secret-e2e-room")
+
+    # 9. Soft delete message -> verify 삭제된 메시지입니다 + pin auto-removed -> reload and verify persistence
+    log_step("9. Soft delete pinned message, verify auto-unpin, and reload page")
+    target_item = page.locator('[data-testid="msg-item"]', has_text=edited_text).first
+    target_item.hover()
+    target_item.locator('[data-testid="msg-delete"]').click()
+    page.wait_for_selector('[data-testid="msg-deleted"]', timeout=15000)
+    deleted_text = page.locator('[data-testid="msg-deleted"]').first.text_content() or ""
+    assert "삭제된 메시지입니다" in deleted_text, f"Expected deleted placeholder, got: {deleted_text}"
+    page.wait_for_function(
+        """() => !document.querySelector('[data-testid="pinned-messages-bar"]')""",
+        timeout=15000,
+    )
+    log_step("   Soft delete verified and pin auto-removed")
+
+    # Reload and verify persistence
+    page.reload(wait_until="domcontentloaded", timeout=30000)
+    page.wait_for_selector('[data-testid="messenger"]', timeout=20000)
+    page.wait_for_selector('[data-testid="channel-item"]', timeout=20000)
+
+    # Verify private channel & DM still exist in sidebar
+    sidebar_text = page.locator('[data-testid="channel-list"]').text_content() or ""
+    assert "secret-e2e-room" in sidebar_text, f"Private channel missing after reload: {sidebar_text}"
+    assert "bob" in sidebar_text, f"DM with bob missing after reload: {sidebar_text}"
+
+    # Ensure we are on secret-e2e-room
+    page.locator('[data-testid="channel-item"]', has_text="secret-e2e-room").first.click()
+    page.wait_for_selector('[data-testid="msg-deleted"]', timeout=15000)
+    assert page.locator('[data-testid="pinned-messages-bar"]').count() == 0, "Pin bar should remain empty after reload"
+
+    reload_shot = os.path.join(screenshot_dir, "e2e-messages-after-reload.png")
+    page.screenshot(path=reload_shot, full_page=False)
+    os.chmod(reload_shot, 0o644)
+    log_step("   Post-reload persistence verified and screenshot saved")
+
+    browser.close()
+
+result = {
+    "console_errors": console_errors,
+    "page_errors": page_errors,
+    "http_5xx": http_5xx,
+    "steps": steps_log,
+}
+print("E2E_RESULT_JSON:" + json.dumps(result, ensure_ascii=False), flush=True)
+if console_errors or page_errors or http_5xx:
+    sys.exit(1)
+`
+
+test("ADK Messenger live browser E2E (real server + real dashboard + Playwright Chromium)", { timeout: 180000 }, async () => {
+  const apiPort = await getFreePort()
+  const dashPort = await getFreePort()
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "ax-msg-live-e2e-"))
+  const dataDir = path.join(tmpBase, "data")
+  const xdgDir = path.join(tmpBase, "xdg")
+  const gateSecretFile = path.join(tmpBase, "gate-secret")
+  const gateSecret = "e2e-gate-secret-0123456789abcdef"
+  fs.mkdirSync(dataDir, { recursive: true })
+  fs.mkdirSync(xdgDir, { recursive: true })
+  fs.writeFileSync(gateSecretFile, gateSecret + "\n", { mode: 0o600 })
+  const screenshotDir = process.env.E2E_SCREENSHOT_DIR || path.join(tmpBase, "out")
+
+  let serverProc = null
+  let dashProc = null
+  const serverLogs = []
+  const dashLogs = []
+
+  try {
+    serverProc = spawn(
+      process.execPath,
+      ["--import", "tsx", "packages/server/src/cli.ts", "serve", "--host", "127.0.0.1", "--port", String(apiPort), "--root", dataDir],
+      {
+        cwd: REPO_ROOT,
+        env: {
+          ...process.env,
+          XDG_RUNTIME_DIR: xdgDir,
+          NAIA_MESSENGER_ENABLED: "1",
+          NAIA_MESSENGER_DB: path.join(dataDir, "messenger.db"),
+          NAIA_MESSENGER_WAKE_SPOOL_DIR: path.join(dataDir, "wake-spool"),
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    )
+    serverProc.stdout.on("data", (d) => serverLogs.push(d.toString()))
+    serverProc.stderr.on("data", (d) => serverLogs.push(d.toString()))
+
+    await waitForHttp(`http://127.0.0.1:${apiPort}/api/health`, 20000)
+
+    dashProc = spawn(
+      process.execPath,
+      ["server.mjs", "-p", String(dashPort), "-H", "127.0.0.1"],
+      {
+        cwd: DASHBOARD_DIR,
+        env: {
+          ...process.env,
+          NODE_ENV: "development",
+          XDG_RUNTIME_DIR: xdgDir,
+          NAIA_GATE_SECRET_FILE: gateSecretFile,
+          NAIA_API_PORT: String(apiPort),
+          NAIA_DASHBOARD_PORT: String(dashPort),
+          NAIA_DASHBOARD_HOST: "127.0.0.1",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    )
+    dashProc.stdout.on("data", (d) => dashLogs.push(d.toString()))
+    dashProc.stderr.on("data", (d) => dashLogs.push(d.toString()))
+
+    await waitForHttp(`http://127.0.0.1:${dashPort}/messages`, 60000)
+
+    const py = spawnSync(
+      "python3",
+      ["-c", PLAYWRIGHT_SCENARIO, `http://127.0.0.1:${dashPort}`, screenshotDir, gateSecret],
+      { encoding: "utf8", timeout: 120000 },
+    )
+
+    if (py.stdout) process.stdout.write(py.stdout)
+    if (py.stderr) process.stderr.write(py.stderr)
+
+    assert.equal(
+      py.status,
+      0,
+      `Playwright E2E failed (exit=${py.status}).\n--- SERVER LOGS ---\n${serverLogs.join("").slice(-1500)}\n--- DASHBOARD LOGS ---\n${dashLogs.join("").slice(-1500)}`,
+    )
+
+    const markerLine = (py.stdout || "").split(/\r?\n/).find((l) => l.startsWith("E2E_RESULT_JSON:"))
+    assert.ok(markerLine, "Missing E2E_RESULT_JSON output from Playwright runner")
+    const summary = JSON.parse(markerLine.slice("E2E_RESULT_JSON:".length))
+    assert.deepEqual(summary.console_errors, [], `Expected 0 console.error, got: ${JSON.stringify(summary.console_errors)}`)
+    assert.deepEqual(summary.page_errors, [], `Expected 0 pageerror, got: ${JSON.stringify(summary.page_errors)}`)
+    assert.deepEqual(summary.http_5xx, [], `Expected 0 HTTP 5xx, got: ${JSON.stringify(summary.http_5xx)}`)
+  } finally {
+    await stopChild(dashProc)
+    await stopChild(serverProc)
+    fs.rmSync(tmpBase, { recursive: true, force: true })
+  }
+})
