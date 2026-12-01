@@ -120,6 +120,23 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   const id = (req: FastifyRequest) => (req.params as any).id as string
   const publish = (type:string,data:unknown) => store.addEvent(type,data)
   app.get('/channels', async req => store.channels(actor(req)))
+  app.post('/dms', async (req, reply) => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid DM payload')
+    const dm = store.openOrCreateDm(actor(req), body.peerId, body.peerKind)
+    if (dm.created) {
+      publish('channel', { action: 'created', channel_id: dm.id, channel: dm })
+    }
+    return reply.code(dm.created ? 201 : 200).send(dm)
+  })
+  app.get('/messages/search', async req => {
+    const q = req.query as any
+    const query = typeof q?.q === 'string' ? q.q : ''
+    const channelId = typeof q?.channelId === 'string' && q.channelId.trim() ? q.channelId.trim() : undefined
+    const limit = q?.limit === undefined ? undefined : Number(q.limit)
+    const results = store.searchMessages(actor(req), { query, channelId, limit })
+    return { results }
+  })
   app.post('/channels', async (req, reply) => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
