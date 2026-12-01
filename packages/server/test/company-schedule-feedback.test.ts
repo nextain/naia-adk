@@ -503,4 +503,152 @@ describe("FT-schedule-comments: 회사 일정 댓글 저장소", () => {
       }
     })
   })
+
+  describe("통합: 월 경계(과거·미래 월) 직접 수정·삭제 회귀", () => {
+    let root: string
+    let app: Awaited<ReturnType<typeof createServer>>
+    let stateDir: string
+    let pastMdId: string
+    let futureMdId: string
+    let pastRegId: string
+    let futureRegId: string
+
+    beforeAll(async () => {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), "adk-sched-boundary-"))
+      fs.mkdirSync(path.join(root, "docs", "common", "alpha"), { recursive: true })
+      fs.mkdirSync(path.join(root, "docs", "common", "team"), { recursive: true })
+      fs.writeFileSync(
+        path.join(root, "docs", "common", "alpha", "schedule.md"),
+        `| 날짜 | 일정 | 담당 | 상태 |
+|---|---|---|---|
+| 2026-11-10 09:00~10:00 | 과거 월 마크다운 일정 | 알파 | 확정 |
+| 2027-01-15 15:00~16:00 | 미래 월 마크다운 일정 | 민호 | 예정 |
+`,
+        "utf-8",
+      )
+      fs.writeFileSync(
+        path.join(root, "docs", "common", "team", "regular-schedule.yaml"),
+        `items:
+  - id: monthly-check
+    title: 월간 정기 점검
+    state: 있음
+    time: "10:00"
+    repeat:
+      every: month
+      day: 15
+`,
+        "utf-8",
+      )
+
+      stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "adk-sched-boundary-state-"))
+      process.env.NAIA_SCHEDULE_COMMENTS_DIR = path.join(stateDir, "comments")
+      process.env.NAIA_SCHEDULE_OVERRIDES_FILE = path.join(stateDir, "overrides.json")
+      app = await makeApp(root)
+
+      const pastList = readCompanySchedules({
+        adkRoot: root,
+        from: "2026-11-01",
+        to: "2026-11-30",
+        env: process.env,
+      })
+      const futureList = readCompanySchedules({
+        adkRoot: root,
+        from: "2027-01-01",
+        to: "2027-01-31",
+        env: process.env,
+      })
+      pastMdId = pastList.items.find((it) => it.title.includes("과거 월 마크다운 일정"))!.id
+      futureMdId = futureList.items.find((it) => it.title.includes("미래 월 마크다운 일정"))!.id
+      pastRegId = pastList.items.find((it) => it.id === "company:reg:monthly-check:2026-11-15")!.id
+      futureRegId = futureList.items.find((it) => it.id === "company:reg:monthly-check:2027-01-15")!.id
+    })
+
+    afterAll(async () => {
+      delete process.env.NAIA_SCHEDULE_COMMENTS_DIR
+      delete process.env.NAIA_SCHEDULE_OVERRIDES_FILE
+      await app.close()
+      fs.rmSync(root, { recursive: true, force: true })
+      fs.rmSync(stateDir, { recursive: true, force: true })
+    })
+
+    it("과거 월·미래 월 마크다운 일정도 PATCH·DELETE가 200이고 삭제 후 재조회/중복삭제는 404다", async () => {
+      for (const { id, from, to, nextTitle } of [
+        { id: pastMdId, from: "2026-11-01", to: "2026-11-30", nextTitle: "과거 월 수정 완료" },
+        { id: futureMdId, from: "2027-01-01", to: "2027-01-31", nextTitle: "미래 월 수정 완료" },
+      ]) {
+        const patchRes = await app.inject({
+          method: "PATCH",
+          url: `/api/portal/schedule/company/${encodeURIComponent(id)}`,
+          headers: { ...TRUSTED_HEADERS, "content-type": "application/json" },
+          payload: JSON.stringify({ title: nextTitle }),
+        })
+        expect(patchRes.statusCode).toBe(200)
+
+        const afterPatch = readCompanySchedules({ adkRoot: root, from, to, env: process.env })
+        expect(afterPatch.items.find((it) => it.id === id)?.title).toBe(nextTitle)
+
+        const delRes = await app.inject({
+          method: "DELETE",
+          url: `/api/portal/schedule/company/${encodeURIComponent(id)}`,
+          headers: TRUSTED_HEADERS,
+        })
+        expect(delRes.statusCode).toBe(200)
+
+        const patchAfterDel = await app.inject({
+          method: "PATCH",
+          url: `/api/portal/schedule/company/${encodeURIComponent(id)}`,
+          headers: { ...TRUSTED_HEADERS, "content-type": "application/json" },
+          payload: JSON.stringify({ title: "삭제 후 재수정" }),
+        })
+        expect(patchAfterDel.statusCode).toBe(404)
+
+        const delAgain = await app.inject({
+          method: "DELETE",
+          url: `/api/portal/schedule/company/${encodeURIComponent(id)}`,
+          headers: TRUSTED_HEADERS,
+        })
+        expect(delAgain.statusCode).toBe(404)
+      }
+    })
+
+    it("과거 월·미래 월 정기 일정도 PATCH·DELETE가 200이고 삭제 후 재수정·중복삭제는 404다", async () => {
+      for (const { id, from, to, nextTitle } of [
+        { id: pastRegId, from: "2026-11-01", to: "2026-11-30", nextTitle: "11월 정기 수정" },
+        { id: futureRegId, from: "2027-01-01", to: "2027-01-31", nextTitle: "1월 정기 수정" },
+      ]) {
+        const patchRes = await app.inject({
+          method: "PATCH",
+          url: `/api/portal/schedule/company/${encodeURIComponent(id)}`,
+          headers: { ...TRUSTED_HEADERS, "content-type": "application/json" },
+          payload: JSON.stringify({ title: nextTitle }),
+        })
+        expect(patchRes.statusCode).toBe(200)
+
+        const afterPatch = readCompanySchedules({ adkRoot: root, from, to, env: process.env })
+        expect(afterPatch.items.find((it) => it.id === id)?.title).toBe(nextTitle)
+
+        const delRes = await app.inject({
+          method: "DELETE",
+          url: `/api/portal/schedule/company/${encodeURIComponent(id)}`,
+          headers: TRUSTED_HEADERS,
+        })
+        expect(delRes.statusCode).toBe(200)
+
+        const patchAfterDel = await app.inject({
+          method: "PATCH",
+          url: `/api/portal/schedule/company/${encodeURIComponent(id)}`,
+          headers: { ...TRUSTED_HEADERS, "content-type": "application/json" },
+          payload: JSON.stringify({ title: "삭제 후 재수정" }),
+        })
+        expect(patchAfterDel.statusCode).toBe(404)
+
+        const delAgain = await app.inject({
+          method: "DELETE",
+          url: `/api/portal/schedule/company/${encodeURIComponent(id)}`,
+          headers: TRUSTED_HEADERS,
+        })
+        expect(delAgain.statusCode).toBe(404)
+      }
+    })
+  })
 })
