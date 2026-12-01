@@ -169,16 +169,10 @@ export class MessengerStore {
     return Boolean(this.db.prepare("SELECT id FROM channels WHERE id=? AND ((kind='channel' AND visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=channels.id AND member_id=? AND member_kind=?))").get(channelId,reader.id,reader.kind));
   }
   isChannelAdmin(channelId: string, actor: MessengerAuthor): boolean {
-    const ch = this.db.prepare('SELECT id,kind,visibility FROM channels WHERE id=?').get(channelId) as any;
+    const ch = this.db.prepare('SELECT id,kind FROM channels WHERE id=?').get(channelId) as any;
     if (!ch || ch.kind !== 'channel') return false;
     const row = this.db.prepare('SELECT role FROM channel_members WHERE channel_id=? AND member_id=? AND member_kind=?').get(channelId, actor.id, actor.kind) as any;
-    if (row?.role === 'admin') return true;
-    // Backward compatibility: legacy default public channels with no explicit admins allow human management.
-    if (ch.visibility === 'public' && actor.kind === 'human') {
-      const adminCount = Number((this.db.prepare("SELECT count(*) AS cnt FROM channel_members WHERE channel_id=? AND role='admin'").get(channelId) as any)?.cnt ?? 0);
-      if (adminCount === 0) return true;
-    }
-    return false;
+    return row?.role === 'admin';
   }
   private validateChannelName(name: unknown): string {
     if (typeof name !== 'string') fail('Invalid channel name', 400);
