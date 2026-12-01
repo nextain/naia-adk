@@ -512,3 +512,61 @@ describe('messenger PR-4 bridge (thread_root_id, txn_id, task_id)',()=>{
   }
  })
 })
+
+describe('messenger PR-5 channels, settings & member roles',()=>{
+ it('creates public/private channels, enforces private access, updates settings, manages members, and protects last admin',async()=>{
+  const {app,headers,url}=await fixture()
+  const bob={...headers,'x-ax-account-key':'bob-human'}
+
+  // 1. Create public and private channels
+  const badName=await app.inject({method:'POST',url:`${url}/channels`,headers,payload:{name:'   ',visibility:'public'}})
+  expect(badName.statusCode).toBe(400)
+
+  const pubRes=await app.inject({method:'POST',url:`${url}/channels`,headers,payload:{id:'team-pub',name:'팀-공개',visibility:'public'}})
+  expect([200,201]).toContain(pubRes.statusCode)
+  expect(pubRes.json().visibility).toBe('public')
+
+  const dupRes=await app.inject({method:'POST',url:`${url}/channels`,headers,payload:{id:'team-pub',name:'중복',visibility:'public'}})
+  expect(dupRes.statusCode).toBe(409)
+
+  const privRes=await app.inject({method:'POST',url:`${url}/channels`,headers,payload:{id:'team-priv',name:'팀-비공개',visibility:'private'}})
+  expect([200,201]).toContain(privRes.statusCode)
+  expect(privRes.json().visibility).toBe('private')
+
+  // Private channel hidden from non-member bob
+  const bobChannels=await app.inject({url:`${url}/channels`,headers:bob})
+  expect(bobChannels.json().some((c:any)=>c.id==='team-priv')).toBe(false)
+  expect((await app.inject({url:`${url}/channels/team-priv/messages`,headers:bob})).statusCode).toBe(403)
+  expect((await app.inject({url:`${url}/channels/team-priv/members`,headers:bob})).statusCode).toBe(403)
+
+  // 2. Creator is automatically admin in GET /channels/:id/members
+  const members1=await app.inject({url:`${url}/channels/team-priv/members`,headers})
+  expect(members1.statusCode).toBe(200)
+  expect(members1.json().members).toHaveLength(1)
+  expect(members1.json().members[0]).toMatchObject({memberId:'test-human',role:'admin'})
+  expect(typeof members1.json().members[0].addedAt).toBe('number')
+
+  // 3. Admin invites bob as member -> bob can now access private channel
+  const inviteRes=await app.inject({method:'POST',url:`${url}/channels/team-priv/members`,headers,payload:{memberId:'bob-human',role:'member'}})
+  expect([200,201]).toContain(inviteRes.statusCode)
+  expect((await app.inject({url:`${url}/channels/team-priv/messages`,headers:bob})).statusCode).toBe(200)
+
+  // 4. Normal member bob cannot PATCH channel, invite, or remove
+  expect((await app.inject({method:'PATCH',url:`${url}/channels/team-priv`,headers:bob,payload:{name:'바꾸기'}})).statusCode).toBe(403)
+  expect((await app.inject({method:'POST',url:`${url}/channels/team-priv/members`,headers:bob,payload:{memberId:'carol-human',role:'member'}})).statusCode).toBe(403)
+  expect((await app.inject({method:'DELETE',url:`${url}/channels/team-priv/members/test-human`,headers:bob})).statusCode).toBe(403)
+
+  // 5. Admin can PATCH channel name & visibility
+  const patchRes=await app.inject({method:'PATCH',url:`${url}/channels/team-priv`,headers,payload:{name:'팀-전환',visibility:'public'}})
+  expect(patchRes.statusCode).toBe(200)
+  expect(patchRes.json()).toMatchObject({id:'team-priv',name:'팀-전환',visibility:'public'})
+
+  // 6. Last admin removal is rejected with 409 (or 400)
+  const lastAdminDel=await app.inject({method:'DELETE',url:`${url}/channels/team-priv/members/test-human`,headers})
+  expect([400,409]).toContain(lastAdminDel.statusCode)
+
+  // Admin can remove normal member bob
+  const delBob=await app.inject({method:'DELETE',url:`${url}/channels/team-priv/members/bob-human`,headers})
+  expect(delBob.statusCode).toBe(200)
+ })
+})

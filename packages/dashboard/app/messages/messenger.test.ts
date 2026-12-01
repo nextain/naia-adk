@@ -483,4 +483,49 @@ describe("PR-4 bridge: idempotent txn_id, thread_root_id, task_id, 403 & 202", (
     assert.equal(mod.safeTaskId("../etc/passwd"), null)
     assert.equal(mod.taskHref("<img onerror=1>"), null)
   })
+
+  it("PR-5: createChannel, updateChannel, fetchChannelMembers, addChannelMember, removeChannelMember helpers", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    const calls: Array<{ url: string; method: string; body?: any }> = []
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? "GET"
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined
+      calls.push({ url, method, body })
+      if (method === "POST" && url.endsWith("/channels")) {
+        return new Response(JSON.stringify({ id: "ch-1", name: body.name, kind: "channel", visibility: body.visibility ?? "public", unread: 0, my_role: "admin" }), { status: 201 })
+      }
+      if (method === "PATCH" && url.endsWith("/channels/ch-1")) {
+        return new Response(JSON.stringify({ id: "ch-1", name: body.name, kind: "channel", visibility: body.visibility, unread: 0, my_role: "admin" }), { status: 200 })
+      }
+      if (method === "GET" && url.endsWith("/channels/ch-1/members")) {
+        return new Response(JSON.stringify({ members: [{ memberId: "owner", role: "admin", addedAt: 1000 }] }), { status: 200 })
+      }
+      if (method === "POST" && url.endsWith("/channels/ch-1/members")) {
+        return new Response(JSON.stringify({ memberId: body.memberId, role: body.role ?? "member", addedAt: 2000 }), { status: 201 })
+      }
+      if (method === "DELETE" && url.endsWith("/channels/ch-1/members/bob")) {
+        return new Response(JSON.stringify({ removed: true, memberId: "bob" }), { status: 200 })
+      }
+      return new Response("not found", { status: 404 })
+    }) as typeof fetch
+
+    const created = await mod.createChannel({ name: "새-채널", visibility: "private" }, fakeFetch)
+    assert.equal(created.id, "ch-1")
+    assert.equal(created.visibility, "private")
+
+    const updated = await mod.updateChannel("ch-1", { name: "변경-채널", visibility: "public" }, fakeFetch)
+    assert.equal(updated.name, "변경-채널")
+    assert.equal(updated.visibility, "public")
+
+    const members = await mod.fetchChannelMembers("ch-1", fakeFetch)
+    assert.equal(members.length, 1)
+    assert.equal(members[0].memberId, "owner")
+
+    const added = await mod.addChannelMember("ch-1", { memberId: "bob", role: "member" }, fakeFetch)
+    assert.equal(added.memberId, "bob")
+
+    await mod.removeChannelMember("ch-1", "bob", fakeFetch)
+    assert.equal(calls.length, 5)
+  })
 })

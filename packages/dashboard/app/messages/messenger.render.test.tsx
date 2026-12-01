@@ -279,4 +279,58 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.equal(draft.text, "edited text")
     assert.equal(draft.pendingTxnId, undefined, "Composer setText must reset pendingTxnId via setDraftText")
   })
+
+  it("PR-5: 새 채널 버튼/폼과 멤버·설정 패널의 관리자 vs 일반 멤버 권한별 UI 렌더링", () => {
+    const adminState: MessengerState = {
+      ...state(),
+      channels: [
+        { id: "sec", name: "보안방", kind: "channel", visibility: "private", my_role: "admin", unread: 0 } as any,
+      ],
+      messages: { sec: [] },
+    }
+    const members = [
+      { memberId: "owner", role: "admin" as const, addedAt: 1000 },
+      { memberId: "bob", role: "member" as const, addedAt: 2000 },
+    ]
+    const adminHtml = render(
+      <MessengerView
+        initialState={adminState}
+        initialChannelId="sec"
+        initialPanel={{ kind: "channel-settings" } as any}
+        initialChannelMembers={members as any}
+        initialShowCreateChannel={true as any}
+        disableStream
+        now={now}
+      />,
+    )
+    assert.ok(adminHtml.includes('data-testid="new-channel-btn"'), "새 채널 버튼이 있어야 한다")
+    assert.ok(adminHtml.includes('data-testid="create-channel-form"'), "새 채널 생성 폼이 있어야 한다")
+    assert.ok(adminHtml.includes('data-testid="channel-settings-btn"'), "멤버·설정 버튼이 있어야 한다")
+    assert.ok(adminHtml.includes('data-testid="channel-settings-panel"'), "멤버·설정 패널이 열려 있어야 한다")
+    assert.ok(adminHtml.includes("관리자") && adminHtml.includes("멤버"), "역할 배지가 표시되어야 한다")
+    assert.ok(adminHtml.includes('data-testid="channel-edit-form"'), "관리자에게는 채널 수정 폼이 보여야 한다")
+    assert.ok(adminHtml.includes('data-testid="channel-invite-form"'), "관리자에게는 멤버 초대 폼이 보여야 한다")
+    assert.ok(adminHtml.includes('data-testid="channel-member-remove"'), "관리자에게는 멤버 제거 버튼이 보여야 한다")
+
+    const memberState: MessengerState = {
+      ...adminState,
+      channels: [
+        { id: "sec", name: "보안방", kind: "channel", visibility: "private", my_role: "member", unread: 0 } as any,
+      ],
+    }
+    const memberHtml = render(
+      <MessengerView
+        initialState={memberState}
+        initialChannelId="sec"
+        initialPanel={{ kind: "channel-settings" } as any}
+        initialChannelMembers={members as any}
+        disableStream
+        now={now}
+      />,
+    )
+    assert.ok(memberHtml.includes('data-testid="channel-settings-panel"'), "일반 멤버도 멤버 목록 패널은 볼 수 있다")
+    assert.ok(!memberHtml.includes('data-testid="channel-edit-form"'), "일반 멤버에게는 채널 수정 폼이 숨겨져야 한다")
+    assert.ok(!memberHtml.includes('data-testid="channel-invite-form"'), "일반 멤버에게는 멤버 초대 폼이 숨겨져야 한다")
+    assert.ok(!memberHtml.includes('data-testid="channel-member-remove"'), "일반 멤버에게는 멤버 제거 버튼이 숨겨져야 한다")
+  })
 })

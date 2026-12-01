@@ -232,3 +232,60 @@ describe('messenger file permissions', () => {
     expect(second.txn_id).toBe('txn-race-001');
   });
 });
+
+describe('MessengerStore PR-5 channels, members & admin roles', () => {
+  it('creates public/private channels, auto-registers creator as admin, and enforces private visibility', () => {
+    const s = store();
+    const other = { id: 'bob', kind: 'human' as const };
+    const pub = (s as any).createChannel({ id: 'eng-pub', name: '개발-공개', visibility: 'public' }, human);
+    expect(pub.id).toBe('eng-pub');
+    expect(pub.visibility).toBe('public');
+    expect(pub.my_role).toBe('admin');
+
+    const priv = (s as any).createChannel({ id: 'eng-priv', name: '개발-비공개', visibility: 'private' }, human);
+    expect(priv.id).toBe('eng-priv');
+    expect(priv.visibility).toBe('private');
+    expect(s.canAccess('eng-priv', human)).toBe(true);
+    expect(s.canAccess('eng-priv', other)).toBe(false);
+    expect(s.channels(other).some((c: any) => c.id === 'eng-priv')).toBe(false);
+    expect(s.channels(human).some((c: any) => c.id === 'eng-priv')).toBe(true);
+
+    expect(() => (s as any).createChannel({ id: 'eng-priv', name: '중복' }, human)).toThrow(/already exists/i);
+    expect(() => (s as any).createChannel({ name: '   ' }, human)).toThrow();
+    expect(() => (s as any).createChannel({ name: 'bad-vis', visibility: 'secret' as any }, human)).toThrow();
+  });
+
+  it('enforces admin-only updates, member invites, and last-admin protection', () => {
+    const s = store();
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+    (s as any).createChannel({ id: 'sec-room', name: '보안방', visibility: 'private' }, human);
+
+    // Invite bob as normal member
+    const added = (s as any).addChannelMember('sec-room', { memberId: 'bob', role: 'member' }, human);
+    expect(added.memberId).toBe('bob');
+    expect(added.role).toBe('member');
+    expect(s.canAccess('sec-room', bob)).toBe(true);
+
+    // Bob (normal member) cannot update channel, invite, or remove
+    expect(() => (s as any).updateChannel('sec-room', { name: '해킹' }, bob)).toThrow(/admin/i);
+    expect(() => (s as any).addChannelMember('sec-room', { memberId: 'carol', role: 'member' }, bob)).toThrow(/admin/i);
+    expect(() => (s as any).removeChannelMember('sec-room', { memberId: 'owner' }, bob)).toThrow(/admin/i);
+
+    // Admin can update name and visibility
+    const updated = (s as any).updateChannel('sec-room', { name: '보안방-개명', visibility: 'public' }, human);
+    expect(updated.name).toBe('보안방-개명');
+    expect(updated.visibility).toBe('public');
+    expect(s.canAccess('sec-room', carol)).toBe(true);
+
+    // Last admin cannot be removed
+    expect(() => (s as any).removeChannelMember('sec-room', { memberId: 'owner' }, human)).toThrow(/last.*admin/i);
+
+    // Promoting bob to admin allows removing owner
+    (s as any).addChannelMember('sec-room', { memberId: 'bob', role: 'admin' }, human);
+    const removed = (s as any).removeChannelMember('sec-room', { memberId: 'owner' }, human);
+    expect(removed.removed).toBe(true);
+    const members = (s as any).listChannelMembers('sec-room', bob);
+    expect(members.map((m: any) => ({ memberId: m.memberId, role: m.role }))).toEqual([{ memberId: 'bob', role: 'admin' }]);
+  });
+});
