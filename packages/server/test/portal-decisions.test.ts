@@ -4,7 +4,7 @@ import path from "node:path"
 import os from "node:os"
 import { createServer } from "../src/server.js"
 import { MessengerStore } from "../src/messenger-store.js"
-import { appendDecisionAudit, backfillMissingApprovalAudits, messengerApprovalAuditEntry } from "../src/decisions-service.js"
+import { appendDecisionAudit, backfillMissingApprovalAudits, collectDecisions, messengerApprovalAuditEntry } from "../src/decisions-service.js"
 
 const APPROVAL_BODY = [
   "1. 제목: [승인 요청] 새 문서 발행",
@@ -591,4 +591,107 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
       store.close()
     }
   }
+
+  it("propagates work-wait doc/url/sourceUrl links by priority and falls back to quote for detail", async () => {
+    const rootW = fs.mkdtempSync(path.join(os.tmpdir(), "adk-decisions-work-links-"))
+    try {
+      fs.mkdirSync(path.join(rootW, "docs"), { recursive: true })
+      fs.writeFileSync(path.join(rootW, "docs", "spec.md"), "# Spec\n", "utf-8")
+      fs.mkdirSync(path.join(rootW, "config"), { recursive: true })
+      fs.writeFileSync(
+        path.join(rootW, "config", "work-ledger.json"),
+        JSON.stringify({ version: 1, provider: { type: "discord", guild_id: "1" }, roles: [{ role: "helper" }] }),
+      )
+      fs.mkdirSync(path.join(rootW, ".agents", "work", "ledger"), { recursive: true })
+      fs.writeFileSync(
+        path.join(rootW, ".agents", "work", "ledger", "helper.json"),
+        JSON.stringify({
+          version: 1,
+          role: "helper",
+          report: { every_min: 60, channel: "10", last_msg_id: null, last_at: null },
+          publication: { max_subagents: 3 },
+          items: [
+            {
+              id: "card-doc",
+              title: "문서 결과 링크 우선",
+              from: { channel: "10", msg_id: "11", quote: "인용문" },
+              due: null,
+              status: "waiting_human",
+              worker: null,
+              checked_at: null,
+              note: "문서 검토 요청",
+              result: ["https://external.example.test/second", "docs/spec.md"],
+            },
+            {
+              id: "card-url",
+              title: "외부 URL 결과 링크 차선",
+              from: { channel: "10", msg_id: "12", quote: "" },
+              due: null,
+              status: "waiting_human",
+              worker: null,
+              checked_at: null,
+              note: "외부 링크 검토",
+              result: ["javascript:alert(1)", "https://external.example.test/report"],
+            },
+            {
+              id: "card-source",
+              title: "원글 링크 폴백 및 quote detail",
+              from: { channel: "10", msg_id: "13", quote: "원글 인용 맥락입니다" },
+              due: null,
+              status: "waiting_human",
+              worker: null,
+              checked_at: null,
+              note: "",
+              result: [],
+            },
+            {
+              id: "card-none",
+              title: "링크 없음",
+              from: { channel: "", msg_id: "", quote: "" },
+              due: null,
+              status: "waiting_human",
+              worker: null,
+              checked_at: null,
+              note: "",
+              result: [],
+            },
+          ],
+        }),
+      )
+
+      const snap = await collectDecisions(rootW, { env: {} })
+      const byId = new Map(snap.pending.map((i) => [i.id, i]))
+
+      const docItem = byId.get("work:helper:card-doc")
+      expect(docItem).toBeDefined()
+      expect(docItem?.source).toBe("adk")
+      expect(docItem?.path).toBe("spec.md")
+      expect(docItem?.url).toContain("/docs?")
+      expect(docItem?.url).toContain("source=adk")
+      expect(docItem?.url).toContain("path=spec.md")
+      expect(docItem?.detail).toBe("문서 검토 요청")
+
+      const urlItem = byId.get("work:helper:card-url")
+      expect(urlItem).toBeDefined()
+      expect(urlItem?.source).toBeNull()
+      expect(urlItem?.path).toBeNull()
+      expect(urlItem?.url).toBe("https://external.example.test/report")
+
+      const sourceItem = byId.get("work:helper:card-source")
+      expect(sourceItem).toBeDefined()
+      expect(sourceItem?.source).toBeNull()
+      expect(sourceItem?.path).toBeNull()
+      expect(sourceItem?.url).toBe("https://discord.com/channels/1/10/13")
+      expect(sourceItem?.detail).toBe("원글 인용 맥락입니다")
+
+      const noneItem = byId.get("work:helper:card-none")
+      expect(noneItem).toBeDefined()
+      expect(noneItem?.source).toBeNull()
+      expect(noneItem?.path).toBeNull()
+      expect(noneItem?.url).toBeNull()
+      expect(noneItem?.detail).toBeNull()
+    } finally {
+      fs.rmSync(rootW, { recursive: true, force: true })
+    }
+  })
 })
