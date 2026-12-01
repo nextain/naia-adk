@@ -333,4 +333,32 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.ok(!memberHtml.includes('data-testid="channel-invite-form"'), "일반 멤버에게는 멤버 초대 폼이 숨겨져야 한다")
     assert.ok(!memberHtml.includes('data-testid="channel-member-remove"'), "일반 멤버에게는 멤버 제거 버튼이 숨겨져야 한다")
   })
+
+  it("PR-6: 사이드바 다이렉트 메시지 섹션·+ 새 DM 폼과 상단 메시지 검색 입력·결과 렌더링", () => {
+    const dmState: MessengerState = {
+      ...state(),
+      channels: [
+        { id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0 },
+        { id: "dm:alice:bob", name: "bob", kind: "dm", visibility: "private", unread: 2 },
+      ],
+      messages: { 자유: [], "dm:alice:bob": [] },
+    }
+    const html = render(
+      <MessengerView
+        initialState={dmState}
+        initialChannelId="자유"
+        initialShowCreateDm={true as any}
+        initialSearchResults={[
+          { id: "m-hit-1", channel_id: "dm:alice:bob", author: "bob", body: "검색된 DM 메시지", created_at: 1700000000000, thread_root_id: null },
+        ] as any}
+        disableStream
+        now={now}
+      />,
+    )
+    assert.ok(html.includes('data-testid="new-dm-btn"'), "+ 새 DM 버튼이 있어야 한다")
+    assert.ok(html.includes('data-testid="create-dm-form"'), "+ 새 DM 생성 폼이 있어야 한다")
+    assert.ok(html.includes('data-testid="message-search-input"'), "메시지 검색 입력창이 있어야 한다")
+    assert.ok(html.includes('data-testid="message-search-results"'), "메시지 검색 결과 패널이 있어야 한다")
+    assert.ok(html.includes("검색된 DM 메시지"), "검색 결과 본문이 렌더링되어야 한다")
+  })
 })
