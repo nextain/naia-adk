@@ -14,6 +14,8 @@ import {
   channelLabel,
   createChannel,
   decideApproval,
+  deleteMessage,
+  editMessage,
   fetchChannelMembers,
   fetchMentions,
   getMessengerStrings,
@@ -52,7 +54,7 @@ import {
 } from "./messenger"
 import { useLocale } from "../i18n/provider.tsx"
 
-const STREAM_EVENTS: StreamEventType[] = ["message", "attachment", "reaction", "read", "approval", "alert", "channel", "channel_member"]
+const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "attachment", "reaction", "read", "approval", "alert", "channel", "channel_member"]
 const PAGE_SIZE = 50
 const SIDE_WIDTH_KEY = "messages.sideWidth"
 
@@ -66,6 +68,7 @@ export type SidePanel =
 export interface MessengerViewProps {
   initialChannelId?: string | null
   initialMessageId?: string | null
+  viewerId?: string | null
   // 시험용: 주면 처음 불러오기를 건너뛴다.
   initialState?: MessengerState
   initialPanel?: SidePanel
@@ -513,6 +516,7 @@ export function ChannelSettingsPanel({
 export function MessengerView({
   initialChannelId = null,
   initialMessageId = null,
+  viewerId = null,
   initialState,
   initialPanel = null,
   initialChannelMembers,
@@ -850,9 +854,29 @@ export function MessengerView({
       setMentionsError("멘션 목록을 불러오지 못했습니다.")
     }
   }
+  const handleEditMessage = async (m: Message, body: string) => {
+    const updated = await editMessage(m.id, body, f)
+    setState((s) => ({
+      ...s,
+      messages: {
+        ...s.messages,
+        [m.channel_id]: upsertMessage(s.messages[m.channel_id] ?? [], updated),
+      },
+    }))
+  }
+  const handleDeleteMessage = async (m: Message) => {
+    const deleted = await deleteMessage(m.id, f)
+    setState((s) => ({
+      ...s,
+      messages: {
+        ...s.messages,
+        [m.channel_id]: upsertMessage(s.messages[m.channel_id] ?? [], deleted),
+      },
+    }))
+  }
   const actions = {
     onReact: react, onReply: openThread, onOpenThread: openThread, onOpenDoc: openDoc, onDecide: decide,
-    onAddToSchedule: openScheduleAdd,
+    onAddToSchedule: openScheduleAdd, onEdit: handleEditMessage, onDelete: handleDeleteMessage,
   }
   const visibleAlerts = state.alerts.filter((a) => !hidden.has(`${a.message_id}-${a.target_id ?? ""}`))
 
@@ -1170,6 +1194,8 @@ export function MessengerView({
               <MessageItem
                 key={m.id}
                 message={m}
+                viewerId={viewerId}
+                isChannelAdmin={activeChannel?.my_role === "admin"}
                 now={now}
                 replyCount={replies.get(m.id)?.length ?? 0}
                 highlighted={m.id === focusId}
