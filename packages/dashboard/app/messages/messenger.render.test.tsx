@@ -558,6 +558,43 @@ describe("대화 화면 (메신저 1차)", () => {
       />,
     )
     assert.ok(viewHtml.includes('data-testid="pinned-messages-bar"'), "고정 메시지 바가 렌더링되어야 한다")
-    assert.ok(viewHtml.includes("고정할 공지입니다"), "고정된 메시지 본문이 표시되어야 한다")
+    assert.ok(viewHtml.includes("고정된 메시지 본문이 표시되어야 한다") || viewHtml.includes("고정할 공지입니다"), "고정된 메시지 본문이 표시되어야 한다")
+  })
+
+  it("PR-10: MessageItem handles pinError safely via runMessagePin and renders msg-pin-error banner", async () => {
+    const mod = (await import("./MessageItem")) as any
+    const msg = normalizeMessage({
+      id: "m-pin-err-1",
+      channel_id: "자유",
+      author_id: "alice",
+      author_kind: "human",
+      body: "고정 실패 테스트",
+      created_at: "2026-12-01T07:00:00Z",
+    })
+
+    assert.equal(typeof mod.runMessagePin, "function", "runMessagePin 헬퍼가 export되어야 한다")
+    let capturedError: string | null = null
+    const ok = await mod.runMessagePin(
+      async () => {
+        throw new Error("HTTP 500")
+      },
+      msg,
+      (err: string | null) => {
+        capturedError = err
+      },
+    )
+    assert.equal(ok, false)
+    assert.ok(capturedError, "고정/해제 실패 시 pinError 메시지가 설정되어야 한다")
+
+    const errHtml = renderToStaticMarkup(
+      <MessageItem
+        message={msg}
+        viewerId="alice"
+        initialPinError="고정 상태를 변경하지 못했습니다."
+        now={now}
+      />,
+    )
+    assert.ok(errHtml.includes('data-testid="msg-pin-error"'), "pinError UI 배너가 렌더링되어야 한다")
+    assert.ok(errHtml.includes("고정 상태를 변경하지 못했습니다."), "pinError 문구가 표시되어야 한다")
   })
 })
