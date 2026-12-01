@@ -288,4 +288,17 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
     const members = (s as any).listChannelMembers('sec-room', bob);
     expect(members.map((m: any) => ({ memberId: m.memberId, role: m.role }))).toEqual([{ memberId: 'bob', role: 'admin' }]);
   });
+
+  it('rejects non-member admin actions and privatization on zero-admin legacy public channels', () => {
+    const s = store();
+    const stranger = { id: 'stranger', kind: 'human' as const };
+    expect(s.isChannelAdmin('업무-요청', stranger)).toBe(false);
+    expect(() => s.updateChannel('업무-요청', { visibility: 'private' }, stranger)).toThrow(/admin/i);
+    expect(() => s.updateChannel('업무-요청', { name: '탈취' }, stranger)).toThrow(/admin/i);
+    expect(() => s.addChannelMember('업무-요청', { memberId: 'stranger', role: 'admin' }, stranger)).toThrow(/admin/i);
+    // Legacy channel remains public and accessible
+    const ch = s.channels(stranger).find((c: any) => c.id === '업무-요청') as any;
+    expect(ch?.visibility).toBe('public');
+    expect(ch?.my_role ?? null).toBeNull();
+  });
 });

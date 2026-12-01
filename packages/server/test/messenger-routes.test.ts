@@ -568,5 +568,12 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
   // Admin can remove normal member bob
   const delBob=await app.inject({method:'DELETE',url:`${url}/channels/team-priv/members/bob-human`,headers})
   expect(delBob.statusCode).toBe(200)
+
+  // 7. Non-member cannot PATCH or invite on zero-admin legacy public channel (prevents dead-state privatization)
+  const legacyUrl=`${url}/channels/${encodeURIComponent('업무-요청')}`
+  expect((await app.inject({method:'PATCH',url:legacyUrl,headers:bob,payload:{visibility:'private'}})).statusCode).toBe(403)
+  expect((await app.inject({method:'POST',url:`${legacyUrl}/members`,headers:bob,payload:{memberId:'bob-human',role:'admin'}})).statusCode).toBe(403)
+  const afterLegacy=await app.inject({url:`${url}/channels`,headers:bob})
+  expect(afterLegacy.json().find((c:any)=>c.id==='업무-요청')?.visibility).toBe('public')
  })
 })
