@@ -239,4 +239,34 @@ describe("WorkBoard render", () => {
     assert.ok(detailHtml.includes('data-testid="detail-row-card-run-1"'))
     assert.ok(!detailHtml.includes('data-testid="detail-row-card-wait"'))
   })
+
+  it("highlights the target card and defaults detail status to all when initialCardId is provided", () => {
+    const detailHtml = renderToStaticMarkup(
+      <WorkBoard
+        status="ready"
+        ledger={sampleLedger}
+        hasBoard={true}
+        initialTab="detail"
+        initialRole="jina"
+        initialCardId="card-done"
+      />,
+    )
+    // card-done is status="done"; without initialDetailStatus="all" it would be hidden by default "todo" filter.
+    assert.ok(detailHtml.includes('data-testid="detail-row-card-done"'))
+    assert.ok(detailHtml.includes('data-highlighted="true"'))
+    assert.ok(detailHtml.includes("ring-2 ring-amber-400/80 border-amber-500/80"))
+
+    const summaryHtml = renderToStaticMarkup(
+      <WorkBoard
+        status="ready"
+        ledger={sampleLedger}
+        hasBoard={true}
+        initialTab="summary"
+        initialCardId="card-wait"
+      />,
+    )
+    assert.ok(summaryHtml.includes('data-testid="ledger-card-card-wait"'))
+    assert.ok(summaryHtml.includes('data-highlighted="true"'))
+    assert.ok(summaryHtml.includes("ring-2 ring-amber-400/80 border-amber-500/80"))
+  })
 })

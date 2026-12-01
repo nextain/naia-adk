@@ -97,9 +97,61 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     assert.ok(html.includes('data-testid="decision-ack-work:helper:w1"'))
     assert.ok(html.includes('href="/decisions"'))
     assert.ok(html.includes("전체 페이지 열기"))
-    // 작업 대기 항목의 "작업 보드에서 보기"는 /work로 가고 /decisions가 아니다.
-    assert.ok(html.includes('href="/work"'))
+    // 작업 대기 항목의 "작업 보드에서 보기"는 개별 카드 딥링크(/work?tab=detail&role=...&card=...)로 간다.
+    assert.ok(html.includes('href="/work?tab=detail&amp;role=helper&amp;card=w1"'))
     assert.ok(html.includes("작업 보드에서 보기"))
+  })
+
+  it("작업 대기 항목에 문서 링크가 있으면 작업보드 보기 앞에 문서 보기 링크를 함께 표시한다", () => {
+    const workDocSnapshot: DecisionsSnapshot = {
+      pending: [
+        {
+          id: "work:helper:card-doc",
+          decisionId: "helper:card-doc",
+          kind: "work",
+          status: "pending",
+          title: "내부 문서 검토",
+          detail: "계획서 확인 부탁",
+          source: "adk",
+          path: "common/plan.md",
+          url: "/docs?tab=common&source=adk&path=common%2Fplan.md",
+          actor: "helper",
+          method: "work-wait",
+          createdAt: null,
+          updatedAt: null,
+        },
+        {
+          id: "work:helper:card-ext",
+          decisionId: "helper:card-ext",
+          kind: "work",
+          status: "pending",
+          title: "외부 링크 검토",
+          detail: "외부 문서 확인",
+          source: null,
+          path: null,
+          url: "https://example.test/doc",
+          actor: "helper",
+          method: "work-wait",
+          createdAt: null,
+          updatedAt: null,
+        },
+      ],
+      history: [],
+      counts: { total: 2, approvals: 0, notes: 0, workWaits: 2, publish: 0 },
+      warnings: [],
+    }
+    const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={workDocSnapshot} />)
+    const docLinkIdx = html.indexOf('href="/docs?source=adk&amp;path=common%2Fplan.md"')
+    const workLinkIdx = html.indexOf('href="/work?tab=detail&amp;role=helper&amp;card=card-doc"')
+    assert.ok(docLinkIdx > -1, "internal doc link must be rendered")
+    assert.ok(workLinkIdx > -1, "individual work card deep link must be rendered")
+    assert.ok(docLinkIdx < workLinkIdx, "doc link must appear before work board link")
+    assert.ok(html.includes("문서에서 열기"))
+
+    assert.ok(html.includes('href="https://example.test/doc"'))
+    assert.ok(html.includes('target="_blank"'))
+    assert.ok(html.includes('rel="noopener noreferrer"'))
+    assert.ok(html.includes('href="/work?tab=detail&amp;role=helper&amp;card=card-ext"'))
   })
 
   it("닫힌 서랍은 그려지지 않는다", () => {
