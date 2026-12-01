@@ -149,29 +149,29 @@ describe('PR-12: persistence E2E, migrate skipped counter, and container packagi
       headers: { ...aliceHeaders, 'content-type': 'application/json' },
       body: JSON.stringify({ name: 'secret-ops', visibility: 'private' }),
     })
-    expect(chRes.status).toBe(200)
+    expect(chRes.status).toBe(201)
     const privateCh = (await chRes.json()) as { id: string; name: string; visibility: string }
     expect(privateCh.visibility).toBe('private')
 
     for (const member of [
-      { member_id: 'bob', member_kind: 'human' },
-      { member_id: 'coder', member_kind: 'agent' },
+      { memberId: 'bob', memberKind: 'human' },
+      { memberId: 'coder', memberKind: 'agent' },
     ]) {
       const invRes = await fetch(`${inst1.baseUrl}/channels/${encodeURIComponent(privateCh.id)}/members`, {
         method: 'POST',
         headers: { ...aliceHeaders, 'content-type': 'application/json' },
         body: JSON.stringify(member),
       })
-      expect(invRes.status).toBe(200)
+      expect(invRes.status).toBe(201)
     }
 
     // (2) Create 1:1 DM between alice and bob + send DM message
-    const dmRes = await fetch(`${inst1.baseUrl}/dm`, {
+    const dmRes = await fetch(`${inst1.baseUrl}/dms`, {
       method: 'POST',
       headers: { ...aliceHeaders, 'content-type': 'application/json' },
-      body: JSON.stringify({ target: 'bob' }),
+      body: JSON.stringify({ peerId: 'bob', peerKind: 'human' }),
     })
-    expect(dmRes.status).toBe(200)
+    expect(dmRes.status).toBe(201)
     const dmCh = (await dmRes.json()) as { id: string }
     const dmMsgRes = await fetch(`${inst1.baseUrl}/channels/${encodeURIComponent(dmCh.id)}/messages`, {
       method: 'POST',
@@ -227,7 +227,7 @@ describe('PR-12: persistence E2E, migrate skipped counter, and container packagi
 
     // (4) Edit root message + pin it
     const editRes = await fetch(
-      `${inst1.baseUrl}/channels/${encodeURIComponent(privateCh.id)}/messages/${encodeURIComponent(rootMsg.id)}`,
+      `${inst1.baseUrl}/messages/${encodeURIComponent(rootMsg.id)}`,
       {
         method: 'PATCH',
         headers: { ...aliceHeaders, 'content-type': 'application/json' },
@@ -237,7 +237,7 @@ describe('PR-12: persistence E2E, migrate skipped counter, and container packagi
     expect(editRes.status).toBe(200)
 
     const pinRes = await fetch(
-      `${inst1.baseUrl}/channels/${encodeURIComponent(privateCh.id)}/messages/${encodeURIComponent(rootMsg.id)}/pin`,
+      `${inst1.baseUrl}/channels/${encodeURIComponent(privateCh.id)}/pins/${encodeURIComponent(rootMsg.id)}`,
       {
         method: 'POST',
         headers: aliceHeaders,
@@ -255,7 +255,7 @@ describe('PR-12: persistence E2E, migrate skipped counter, and container packagi
         deviceLabel: 'Bob Phone',
       }),
     })
-    expect(pushRes.status).toBe(200)
+    expect(pushRes.status).toBe(201)
 
     // (6) Run Discord dump migration via adk-msg CLI
     const dumpPath = path.join(tmpVolDir, 'migrate-dump.json')
@@ -298,8 +298,8 @@ describe('PR-12: persistence E2E, migrate skipped counter, and container packagi
       headers: bobHeaders,
     })
     expect(membersRes.status).toBe(200)
-    const membersBody = (await membersRes.json()) as { members: Array<{ member_id: string }> }
-    const memberIds = membersBody.members.map((m) => m.member_id)
+    const membersBody = (await membersRes.json()) as { members: Array<{ memberId?: string; member_id?: string }> }
+    const memberIds = membersBody.members.map((m) => m.memberId ?? m.member_id)
     expect(memberIds).toContain('bob')
     expect(memberIds).toContain('coder')
 
@@ -354,11 +354,13 @@ describe('PR-12: persistence E2E, migrate skipped counter, and container packagi
     const pushAfterRes = await fetch(`${inst2.baseUrl}/push/subscriptions`, { headers: bobHeaders })
     expect(pushAfterRes.status).toBe(200)
     const pushAfterBody = (await pushAfterRes.json()) as {
-      subscriptions: Array<{ endpoint: string; deviceLabel?: string | null }>
+      subscriptions: Array<{ endpoint: string; deviceLabel?: string | null; device_label?: string | null }>
     }
     expect(
       pushAfterBody.subscriptions.some(
-        (s) => s.endpoint === 'https://push.example.com/sub/bob-device-1' && s.deviceLabel === 'Bob Phone',
+        (s) =>
+          s.endpoint === 'https://push.example.com/sub/bob-device-1' &&
+          (s.deviceLabel ?? s.device_label) === 'Bob Phone',
       ),
     ).toBe(true)
 

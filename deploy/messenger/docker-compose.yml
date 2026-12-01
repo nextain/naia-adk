@@ -1,0 +1,38 @@
+services:
+  naia-adk-messenger:
+    build:
+      context: ../..
+      dockerfile: deploy/messenger/Dockerfile
+    image: naia-adk/messenger:latest
+    container_name: naia-adk-messenger
+    restart: unless-stopped
+    ports:
+      - "${NAIA_MESSENGER_PORT:-3141}:3141"
+    environment:
+      NODE_ENV: production
+      PORT: "3141"
+      HOST: "${NAIA_MESSENGER_HOST:-127.0.0.1}"
+      NAIA_MESSENGER_ENABLED: "${NAIA_MESSENGER_ENABLED:-1}"
+      NAIA_MESSENGER_DB: "/data/messenger.db"
+      NAIA_MESSENGER_WAKE_SPOOL_DIR: "/data/wake-spool"
+      NAIA_MESSENGER_ROLES: "${NAIA_MESSENGER_ROLES:-coder,planner,reviewer,writer,naia,designer}"
+      NAIA_DASHBOARD_PUBLIC_URL: "${NAIA_DASHBOARD_PUBLIC_URL:-http://localhost:3242}"
+      NAIA_MESSENGER_TOKENS_FILE: "${NAIA_MESSENGER_TOKENS_FILE:-/data/tokens.json}"
+    volumes:
+      - messenger_data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3141/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  messenger_data:
+    driver: local

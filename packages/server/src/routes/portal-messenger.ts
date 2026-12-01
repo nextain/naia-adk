@@ -239,7 +239,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT) throw failure(400,'Invalid limit')
     return {messages:store.messages(id(req),actor(req),q.before,limit)}
   })
-  app.post('/channels/:id/messages', {bodyLimit: 1024*1024}, async req => {
+  app.post('/channels/:id/messages', {bodyLimit: 1024*1024}, async (req, reply) => {
     const body = req.body as any
     if (
       !body ||
@@ -251,7 +251,10 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     ) throw failure(400,'Invalid message')
     if (body.txn_id) {
       const existing = store.findMessageByTxn(id(req), actor(req), body.txn_id)
-      if (existing) return existing
+      if (existing) {
+        reply.header('x-messenger-existed', '1')
+        return existing
+      }
     }
     if (body.attachment_ids !== undefined) {
       if (!Array.isArray(body.attachment_ids) || body.attachment_ids.length > 20 || body.attachment_ids.some((value:unknown)=>typeof value !== 'string')) throw failure(400,'Invalid attachments')
@@ -269,7 +272,10 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       (body.attachment_ids?.length ?? 0) > 0,
       { threadRootId: body.thread_root_id, txnId: body.txn_id, taskId: body.task_id },
     )
-    if (existed) return message
+    if (existed) {
+      reply.header('x-messenger-existed', '1')
+      return message
+    }
     if (body.attachment_ids !== undefined) {
       for (const attachmentId of body.attachment_ids) store.db.prepare('UPDATE attachments SET message_id=? WHERE id=?').run(message.id,attachmentId)
     }
