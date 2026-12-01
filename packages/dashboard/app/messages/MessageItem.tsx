@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useState } from "react"
-import { CalendarPlus, CornerDownRight, FileText, MessageSquare, Paperclip, SmilePlus } from "lucide-react"
+import { CalendarPlus, CornerDownRight, FileText, MessageSquare, Paperclip, Pencil, SmilePlus, Trash2 } from "lucide-react"
 import { copyTextToClipboard } from "../docs/clipboard"
 import { MessageBody } from "./MessageBody"
 import {
@@ -28,12 +28,16 @@ export interface MessageActions {
   onDecide?: (m: Message, decision: "approve" | "reject") => Promise<void> | void
   /** "일정에 넣기": 보는 사람 본인의 개인 일정에 이 글로 한 줄을 만든다(사람 화면에서만). */
   onAddToSchedule?: (m: Message) => void
+  onEdit?: (m: Message, body: string) => Promise<void> | void
+  onDelete?: (m: Message) => Promise<void> | void
 }
 
 export interface MessageItemProps extends MessageActions {
   message: Message
   replyCount?: number
+  viewerId?: string | null
   viewerKind?: "human" | "agent"
+  isChannelAdmin?: boolean
   highlighted?: boolean
   now?: Date
   compact?: boolean
@@ -249,7 +253,9 @@ export function ApprovalCard({
 export function MessageItem({
   message,
   replyCount = 0,
+  viewerId,
   viewerKind = "human",
+  isChannelAdmin = false,
   highlighted = false,
   now,
   compact = false,
@@ -259,10 +265,36 @@ export function MessageItem({
   onOpenDoc,
   onDecide,
   onAddToSchedule,
+  onEdit,
+  onDelete,
 }: MessageItemProps) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
-  const addToSchedule = viewerKind === "human" ? onAddToSchedule : undefined
+  const [editing, setEditing] = useState(false)
+  const [editBody, setEditBody] = useState(message.body)
+  const [editBusy, setEditBusy] = useState(false)
+  const [editError, setEditError] = useState<string | null>(null)
+  const isDeleted = Boolean(message.deleted_at)
+  const isEdited = Boolean(message.edited_at) && !isDeleted
+  const isMine = Boolean(viewerId && message.author_id === viewerId && message.author_kind === viewerKind)
+  const canEdit = !isDeleted && isMine && Boolean(onEdit)
+  const canDelete = !isDeleted && (isMine || isChannelAdmin) && Boolean(onDelete)
+  const addToSchedule = viewerKind === "human" && !isDeleted ? onAddToSchedule : undefined
+
+  const submitEdit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!onEdit || !editBody.trim() || editBusy) return
+    setEditBusy(true)
+    setEditError(null)
+    try {
+      await onEdit(message, editBody)
+      setEditing(false)
+    } catch {
+      setEditError("수정하지 못했습니다.")
+    } finally {
+      setEditBusy(false)
+    }
+  }
   return (
     <article
       id={`msg-${message.id}`}
@@ -282,6 +314,11 @@ export function MessageItem({
           <time dateTime={message.created_at} className="text-xs text-neutral-500">
             {formatMessageTime(message.created_at, now, locale)}
           </time>
+          {isEdited && (
+            <span data-testid="msg-edited-badge" className="text-[11px] text-neutral-500">
+              (수정됨)
+            </span>
+          )}
           {(() => {
             const tid = safeTaskId(message.task_id)
             const href = tid ? taskHref(tid) : null
@@ -304,7 +341,44 @@ export function MessageItem({
             </span>
           )}
         </div>
-        {message.approval ? (
+        {isDeleted ? (
+          <p data-testid="msg-deleted" className="mt-0.5 text-sm italic text-neutral-500">
+            삭제된 메시지입니다
+          </p>
+        ) : editing ? (
+          <form data-testid="msg-edit-form" onSubmit={submitEdit} className="mt-1 space-y-1.5">
+            <textarea
+              data-testid="msg-edit-input"
+              value={editBody}
+              onChange={(e) => setEditBody(e.target.value)}
+              rows={2}
+              className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 text-sm text-neutral-100 focus:border-blue-600 focus:outline-none"
+            />
+            {editError && <p className="text-xs text-red-400">{editError}</p>}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="submit"
+                data-testid="msg-edit-save"
+                disabled={editBusy || !editBody.trim()}
+                className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+              >
+                저장
+              </button>
+              <button
+                type="button"
+                data-testid="msg-edit-cancel"
+                onClick={() => {
+                  setEditing(false)
+                  setEditBody(message.body)
+                  setEditError(null)
+                }}
+                className="rounded-md px-2.5 py-1 text-xs text-neutral-400 hover:text-white"
+              >
+                취소
+              </button>
+            </div>
+          </form>
+        ) : message.approval ? (
           <ApprovalCard message={message} viewerKind={viewerKind} onDecide={onDecide} onOpenDoc={onOpenDoc} />
         ) : (
           <MessageBody body={message.body} onOpenDoc={onOpenDoc} />
@@ -346,8 +420,36 @@ export function MessageItem({
           )}
         </div>
       </div>
-      {(onReply || addToSchedule) && (
+      {(onReply || addToSchedule || canEdit || canDelete) && (
         <div className="absolute right-2 top-1 flex gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 max-sm:opacity-100">
+          {canEdit && (
+            <button
+              type="button"
+              data-testid="msg-edit"
+              title="수정"
+              aria-label="수정"
+              onClick={() => {
+                setEditBody(message.body)
+                setEditError(null)
+                setEditing(true)
+              }}
+              className="p-1 rounded-md text-neutral-500 hover:text-blue-200 hover:bg-neutral-800"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {canDelete && (
+            <button
+              type="button"
+              data-testid="msg-delete"
+              title="삭제"
+              aria-label="삭제"
+              onClick={() => void onDelete?.(message)}
+              className="p-1 rounded-md text-neutral-500 hover:text-red-300 hover:bg-neutral-800"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
           {addToSchedule && (
             <button
               type="button"

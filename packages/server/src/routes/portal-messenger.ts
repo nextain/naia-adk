@@ -227,6 +227,18 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     }
     return result
   })
+  app.patch('/messages/:id', async req => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object' || typeof body.body !== 'string') throw failure(400, 'Invalid message body')
+    const updated = store.editMessage(actor(req), id(req), body.body)
+    publish('message_updated', updated)
+    return updated
+  })
+  app.delete('/messages/:id', async req => {
+    const deleted = store.deleteMessage(actor(req), id(req))
+    publish('message_deleted', deleted)
+    return deleted
+  })
   app.post('/messages/:id/reactions', async req => {
     const emoji = (req.body as any)?.emoji
     if (typeof emoji !== 'string') throw failure(400,'Invalid emoji')
@@ -346,7 +358,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       for (const event of store.eventsAfter(cursor) as any[]) {
         cursor = Number(event.id)
         if (event.data?.channel_id && !store.canAccess(event.data.channel_id,who)) continue
-        const data = ['message','reaction','approval','attachment'].includes(event.type) && event.data?.id ? store.message(event.data.id,who) : event.data
+        const data = ['message','message_updated','message_deleted','reaction','approval','attachment'].includes(event.type) && event.data?.id ? store.message(event.data.id,who) : event.data
         reply.raw.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(data)}\n\n`)
         cursor = Number(event.id)
       }
