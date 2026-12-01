@@ -15,6 +15,18 @@ export interface Channel {
   visibility?: ChannelVisibility
   my_role?: ChannelMemberRole | null
   unread: number
+  unread_mentions_count?: number
+}
+export interface MentionItem {
+  message_id: string
+  channel_id: string
+  author: string
+  author_id?: string
+  author_kind?: "human" | "agent"
+  body: string
+  created_at: number | string
+  thread_root_id: string | null
+  unread: boolean
 }
 export interface ChannelMember {
   memberId: string
@@ -298,7 +310,11 @@ export async function loadChannels(fetchFn: typeof fetch = fetch): Promise<Chann
     await fetchFn(messengerUrl("/channels"), { cache: "no-store" }),
   )
   const list = Array.isArray(data) ? data : data.channels
-  return (list ?? []).map((c) => ({ ...c, unread: Number(c.unread) || 0 }))
+  return (list ?? []).map((c) => ({
+    ...c,
+    unread: Number(c.unread) || 0,
+    unread_mentions_count: Number(c.unread_mentions_count) || 0,
+  }))
 }
 
 export async function createChannel(
@@ -371,6 +387,21 @@ export async function searchMessages(
     await fetchFn(messengerUrl(`/messages/search?${q}`), { cache: "no-store" }),
   )
   return Array.isArray(data) ? data : (data.results ?? [])
+}
+
+export async function fetchMentions(
+  unreadOnly?: boolean,
+  limit?: number,
+  fetchFn: typeof fetch = fetch,
+): Promise<MentionItem[]> {
+  const q = new URLSearchParams()
+  if (unreadOnly !== undefined) q.set("unreadOnly", unreadOnly ? "true" : "false")
+  if (limit !== undefined) q.set("limit", String(limit))
+  const qs = q.toString()
+  const data = await readJson<{ mentions?: MentionItem[] } | MentionItem[]>(
+    await fetchFn(messengerUrl(`/mentions${qs ? `?${qs}` : ""}`), { cache: "no-store" }),
+  )
+  return Array.isArray(data) ? data : (data.mentions ?? [])
 }
 
 export async function loadRoles(fetchFn: typeof fetch = fetch): Promise<MentionRole[]> {

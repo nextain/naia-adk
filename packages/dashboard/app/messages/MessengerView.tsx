@@ -15,6 +15,7 @@ import {
   createChannel,
   decideApproval,
   fetchChannelMembers,
+  fetchMentions,
   getMessengerStrings,
   loadAlerts,
   loadChannels,
@@ -42,6 +43,7 @@ import {
   type ChannelMember,
   type ChannelMemberRole,
   type ChannelVisibility,
+  type MentionItem,
   type Message,
   type MessengerAlert,
   type MessengerState,
@@ -71,6 +73,8 @@ export interface MessengerViewProps {
   initialShowCreateChannel?: boolean
   initialShowCreateDm?: boolean
   initialSearchResults?: SearchResultItem[]
+  initialMentions?: MentionItem[]
+  initialShowMentions?: boolean
   fetchFn?: typeof fetch
   disableStream?: boolean
   now?: Date
@@ -239,6 +243,11 @@ export function ChannelList({
                     >
                       <Icon className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
                       <span className="min-w-0 flex-1 truncate">{c.kind === "dm" ? channelLabel(c) : c.name}</span>
+                      {(c.unread_mentions_count ?? 0) > 0 && !active && (
+                        <span data-testid="channel-unread-mentions" className="min-w-5 px-1.5 rounded-full bg-rose-600 text-white text-[11px] leading-5 text-center font-semibold">
+                          @{c.unread_mentions_count! > 99 ? "99+" : c.unread_mentions_count}
+                        </span>
+                      )}
                       {c.unread > 0 && !active && (
                         <span data-testid="channel-unread" className="min-w-5 px-1.5 rounded-full bg-blue-600 text-white text-[11px] leading-5 text-center font-semibold">
                           {c.unread > 99 ? "99+" : c.unread}
@@ -510,6 +519,8 @@ export function MessengerView({
   initialShowCreateChannel = false,
   initialShowCreateDm = false,
   initialSearchResults,
+  initialMentions,
+  initialShowMentions = false,
   fetchFn,
   disableStream = false,
   now,
@@ -538,6 +549,9 @@ export function MessengerView({
   const [searchResults, setSearchResults] = useState<SearchResultItem[]>(initialSearchResults ?? [])
   const [searchOpen, setSearchOpen] = useState(Boolean(initialSearchResults?.length))
   const [searchError, setSearchError] = useState<string | null>(null)
+  const [mentions, setMentions] = useState<MentionItem[]>(initialMentions ?? [])
+  const [mentionsOpen, setMentionsOpen] = useState(initialShowMentions)
+  const [mentionsError, setMentionsError] = useState<string | null>(null)
   const [channelMembers, setChannelMembers] = useState<ChannelMember[]>(initialChannelMembers ?? [])
   const wide = useIsWide()
   const listRef = useRef<HTMLDivElement>(null)
@@ -645,7 +659,7 @@ export function MessengerView({
   // 읽음 표시: 보고 있는 채널의 마지막 글
   useEffect(() => {
     if (!activeId || !lastId || initialState) return
-    setState((s) => ({ ...s, channels: s.channels.map((c) => (c.id === activeId ? { ...c, unread: 0 } : c)) }))
+    setState((s) => ({ ...s, channels: s.channels.map((c) => (c.id === activeId ? { ...c, unread: 0, unread_mentions_count: 0 } : c)) }))
     void markRead(activeId, lastId, f).catch(() => undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, lastId])
@@ -822,6 +836,18 @@ export function MessengerView({
     } catch {
       setSearchError("검색하지 못했습니다.")
       setSearchOpen(true)
+    }
+  }
+  const handleToggleMentions = async () => {
+    const nextOpen = !mentionsOpen
+    setMentionsOpen(nextOpen)
+    if (!nextOpen) return
+    setMentionsError(null)
+    try {
+      const list = await fetchMentions(false, 20, f)
+      setMentions(list)
+    } catch {
+      setMentionsError("멘션 목록을 불러오지 못했습니다.")
     }
   }
   const actions = {
@@ -1009,6 +1035,56 @@ export function MessengerView({
               </button>
             )}
             <div className="relative ml-auto flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="mentions-inbox-btn"
+                onClick={() => void handleToggleMentions()}
+                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+              >
+                <span>@ 멘션</span>
+              </button>
+              {mentionsOpen && (
+                <div
+                  data-testid="mentions-inbox-panel"
+                  className="absolute right-0 top-9 z-40 w-80 max-h-80 overflow-y-auto rounded-md border border-neutral-700 bg-neutral-950 shadow-xl"
+                >
+                  <div className="flex items-center justify-between border-b border-neutral-800 px-2.5 py-1.5 text-xs text-neutral-400">
+                    <span>내 멘션함 ({mentions.length})</span>
+                    <button type="button" onClick={() => setMentionsOpen(false)} className="text-neutral-500 hover:text-white">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {mentionsError && <p className="px-2.5 py-2 text-xs text-red-300">{mentionsError}</p>}
+                  {!mentionsError && mentions.length === 0 && (
+                    <p className="px-2.5 py-3 text-xs text-neutral-500">나를 멘션한 메시지가 없습니다.</p>
+                  )}
+                  <ul className="divide-y divide-neutral-800">
+                    {mentions.map((item) => (
+                      <li key={item.message_id}>
+                        <button
+                          type="button"
+                          data-testid="mention-inbox-item"
+                          onClick={() => {
+                            selectChannel(item.channel_id, item.message_id)
+                            setMentionsOpen(false)
+                            void refreshChannels()
+                          }}
+                          className="w-full px-2.5 py-2 text-left hover:bg-neutral-900"
+                        >
+                          <div className="flex items-center justify-between text-[11px] text-neutral-500">
+                            <span className="truncate font-medium text-neutral-300">{item.author}</span>
+                            <span className="truncate">
+                              {item.channel_id}
+                              {item.unread ? " · 미읽음" : ""}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 line-clamp-2 text-xs text-neutral-200">{item.body}</div>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <form data-testid="message-search-form" onSubmit={handleSearch} className="relative flex items-center">
                 <Search className="pointer-events-none absolute left-2 w-3.5 h-3.5 text-neutral-500" />
                 <input

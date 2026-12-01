@@ -137,6 +137,13 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const results = store.searchMessages(actor(req), { query, channelId, limit })
     return { results }
   })
+  app.get('/mentions', async req => {
+    const q = req.query as any
+    const unreadOnly = q?.unreadOnly === 'true' || q?.unreadOnly === '1'
+    const limit = q?.limit === undefined ? undefined : Number(q.limit)
+    const mentions = store.listMentions(actor(req), { unreadOnly, limit })
+    return { mentions }
+  })
   app.post('/channels', async (req, reply) => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
