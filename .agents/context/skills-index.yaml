@@ -57,7 +57,7 @@ skills:
     trigger: "보도자료, press release, 기자 발송, PR 배포"
     what: "보도자료 작성 → 기자 조사 → 개인화 발송 → 결과 수집 → 인사이트"
     arg: null
-    scripts: []  # 실제 스크립트는 scripts/press-release/ (워크스페이스 레벨)
+    scripts: []
 
   project-create:
     trigger: "새 프로젝트 생성, 새 레포 scaffold, 프로젝트 부트스트랩, template-project로 시작"
@@ -103,7 +103,6 @@ skills:
 
   manage-discord-sessions:
     trigger: "Discord 설정, Codex/Claude 백그라운드 작업 상태, 실시간 활동, 멈춤 진단, 재부팅 복구, idle history rotation"
-    # Wake/observer/schedule guides: docs/guides/wake-completion-contract.md
     what: "ADK 내부 SQLite에서 Discord AI 작업의 서비스 신선도·활동·검증 증거를 조회하고, 이후 Gateway/재부팅 복구를 같은 계약으로 관리"
     arg: null
     scripts: [scripts/manage-discord-sessions.sh]
@@ -275,3 +274,7 @@ skills:
     notes: "코드·URL·인용 보호. 대외 글은 긍정문으로 쓰고 사람이 확인한다."
 
   transcribe: {}
+
+  create-verification-skill:
+    trigger: "create-verification-skill, verify-<app>, local verification skill"
+    what: "Inspect repo (Surface/Run/Drive/Observe/Isolate) to create/maintain verify-<app> skill"

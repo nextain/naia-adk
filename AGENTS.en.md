@@ -15,4 +15,5 @@ that discover `AGENTS.en.md`.
 - [Skills index](.agents/context/skills-index.yaml)
 - [Repository structure standard](.agents/context/repo-structure-standard.yaml)
 - [PQC-first development security policy](docs/guides/pqc-security-policy.en.md)
+- [Evidence-first code review](docs/guides/evidence-first-review.en.md) and [Engineering playbooks](docs/guides/engineering-playbooks.en.md)
 - [Contribution guide](CONTRIBUTING.md)
