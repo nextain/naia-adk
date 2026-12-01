@@ -200,6 +200,18 @@ function readNoteItems(root: string): { pending: DecisionItem[]; history: Decisi
 
 // --- work-ledger waiting_human --------------------------------------------------
 
+function isSafeHttpUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
 async function readWorkWaitItems(root: string): Promise<{ pending: DecisionItem[]; history: DecisionItem[] }> {
   const pending: DecisionItem[] = []
   const history: DecisionItem[] = []
@@ -207,16 +219,38 @@ async function readWorkWaitItems(root: string): Promise<{ pending: DecisionItem[
     const res = await queryPortalWorkLedger(root, {})
     for (const item of res.items ?? []) {
       if (item.status !== "waiting_human") continue
+      const links = Array.isArray(item.resultLinks) ? item.resultLinks : []
+      const docLink = links.find(
+        (l) =>
+          l.kind === "doc" &&
+          typeof l.source === "string" &&
+          l.source.trim().length > 0 &&
+          typeof l.path === "string" &&
+          l.path.trim().length > 0,
+      )
+      const urlLink = !docLink ? links.find((l) => l.kind === "url" && isSafeHttpUrl(l.href)) : undefined
+      let source: string | null = null
+      let docPath: string | null = null
+      let url: string | null = null
+      if (docLink) {
+        source = docLink.source
+        docPath = docLink.path
+        url = docLink.href ?? null
+      } else if (urlLink && urlLink.href) {
+        url = urlLink.href
+      } else if (isSafeHttpUrl(item.sourceUrl)) {
+        url = item.sourceUrl
+      }
       pending.push({
         id: `work:${item.role}:${item.id}`,
         decisionId: `${item.role}:${item.id}`,
         kind: "work",
         status: "pending",
         title: oneLine(item.title, 160) || item.id,
-        detail: oneLine(item.note ?? "", 240) || null,
-        source: null,
-        path: null,
-        url: null,
+        detail: oneLine(item.note?.trim() ? item.note : item.quote ?? "", 240) || null,
+        source,
+        path: docPath,
+        url,
         actor: item.workerName ?? null,
         method: "work-wait",
         createdAt: item.createdAt ?? null,

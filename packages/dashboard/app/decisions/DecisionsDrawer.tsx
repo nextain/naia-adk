@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import { X } from "lucide-react"
 import {
+  decisionDocHref,
   decisionHref,
   fetchDecisions,
   resolveDecisionItem,
@@ -54,6 +55,7 @@ function DecisionRow({
 }) {
   const t = useT()
   const href = decisionHref(item)
+  const docLink = item.kind === "work" ? decisionDocHref(item) : null
   return (
     <div
       data-testid={`decision-row-${item.id}`}
@@ -69,6 +71,28 @@ function DecisionRow({
       </div>
       {item.detail && <p className="text-xs text-neutral-400 line-clamp-2 break-words">{item.detail}</p>}
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
+        {docLink &&
+          (docLink.external ? (
+            <a
+              href={docLink.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid={`decision-doc-link-${item.id}`}
+              className="text-[11px] text-emerald-400 underline hover:text-emerald-300"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {t("work.viewSource")}
+            </a>
+          ) : (
+            <Link
+              href={docLink.href}
+              data-testid={`decision-doc-link-${item.id}`}
+              className="text-[11px] text-emerald-400 underline hover:text-emerald-300"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {t("dec.openInDocs")}
+            </Link>
+          ))}
         {href && (
           <Link
             href={href}

@@ -92,7 +92,19 @@ export function ResultLinksListView({ item, locale = "ko", renderLink = defaultR
   )
 }
 
-export function LedgerCardView({ item, nowMs, locale, renderLink = defaultRenderLink }: { item: LedgerCardItem; nowMs?: number; locale: Locale; renderLink?: RenderLedgerLink }) {
+export function LedgerCardView({
+  item,
+  nowMs,
+  locale,
+  highlighted = false,
+  renderLink = defaultRenderLink,
+}: {
+  item: LedgerCardItem
+  nowMs?: number
+  locale: Locale
+  highlighted?: boolean
+  renderLink?: RenderLedgerLink
+}) {
   const t = tFor(locale)
   const dueText = formatDueLabel(item.due, item.overdue, nowMs, "Asia/Seoul", locale)
   return (
@@ -100,10 +112,13 @@ export function LedgerCardView({ item, nowMs, locale, renderLink = defaultRender
       data-testid={`ledger-card-${item.id}`}
       data-overdue={item.overdue ? "true" : "false"}
       data-role={item.role}
+      data-highlighted={highlighted ? "true" : undefined}
       className={`rounded-lg border p-3 space-y-2 transition-colors ${
-        item.overdue
-          ? "border-rose-700/80 bg-rose-950/20"
-          : "border-neutral-800 bg-neutral-900/50 hover:border-neutral-700"
+        highlighted
+          ? "ring-2 ring-amber-400/80 border-amber-500/80 bg-amber-950/20"
+          : item.overdue
+            ? "border-rose-700/80 bg-rose-950/20"
+            : "border-neutral-800 bg-neutral-900/50 hover:border-neutral-700"
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5">
