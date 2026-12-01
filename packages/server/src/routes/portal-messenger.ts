@@ -120,6 +120,37 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   const id = (req: FastifyRequest) => (req.params as any).id as string
   const publish = (type:string,data:unknown) => store.addEvent(type,data)
   app.get('/channels', async req => store.channels(actor(req)))
+  app.post('/channels', async (req, reply) => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
+    const created = store.createChannel({ id: body.id, name: body.name, visibility: body.visibility }, actor(req))
+    publish('channel', { action: 'created', channel_id: created.id, channel: created })
+    return reply.code(201).send(created)
+  })
+  app.patch('/channels/:id', async req => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
+    const updated = store.updateChannel(id(req), { name: body.name, visibility: body.visibility }, actor(req))
+    publish('channel', { action: 'updated', channel_id: updated.id, channel: updated })
+    return updated
+  })
+  app.get('/channels/:id/members', async req => {
+    return { members: store.listChannelMembers(id(req), actor(req)) }
+  })
+  app.post('/channels/:id/members', async (req, reply) => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid member payload')
+    const member = store.addChannelMember(id(req), { memberId: body.memberId, memberKind: body.memberKind, role: body.role }, actor(req))
+    publish('channel_member', { action: 'added', channel_id: id(req), member })
+    return reply.code(201).send(member)
+  })
+  app.delete('/channels/:id/members/:memberId', async req => {
+    const params = req.params as any
+    const q = req.query as any
+    const result = store.removeChannelMember(id(req), { memberId: params.memberId, memberKind: q?.memberKind }, actor(req))
+    publish('channel_member', { action: 'removed', channel_id: id(req), memberId: result.memberId, memberKind: result.memberKind })
+    return result
+  })
   // The roles @mentions and DMs reach, so the dashboard offers the same list the server wakes.
   app.get('/roles', async req => { actor(req); return { roles: messengerRoles() } })
   app.get('/channels/:id/messages', async req => {

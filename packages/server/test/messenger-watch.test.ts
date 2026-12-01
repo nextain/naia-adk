@@ -78,8 +78,8 @@ describe('messenger wake and response watch', () => {
   it('quotes a channel id with shell characters in the reply command', () => {
     const s = setup()
     // Only a DM member is woken, so the fixture DM has coder in it.
-    s.store.db.prepare("INSERT INTO channels VALUES (?, 'dm', 'dm', 0)").run("dm:o'neil$(id):coder")
-    s.store.db.prepare("INSERT INTO channel_members VALUES (?, 'coder', 'agent')").run("dm:o'neil$(id):coder")
+    s.store.db.prepare("INSERT INTO channels(id,name,kind,created_at) VALUES (?, 'dm', 'dm', 0)").run("dm:o'neil$(id):coder")
+    s.store.db.prepare("INSERT INTO channel_members(channel_id,member_id,member_kind) VALUES (?, 'coder', 'agent')").run("dm:o'neil$(id):coder")
     s.watch.onMessage({ id: 'm1', channel_id: "dm:o'neil$(id):coder", author_id: 'naia', author_kind: 'agent', body: '@coder 보세요', created_at: 1 })
     const name = fs.readdirSync(s.spool)[0]
     expect(JSON.parse(fs.readFileSync(path.join(s.spool, name), 'utf8')).body).toContain(`post 'dm:o'\\''neil$(id):coder' 'm1' reply.md)`)
