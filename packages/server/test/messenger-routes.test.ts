@@ -686,4 +686,69 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
   expect(mentionsAllAfter.json().mentions).toHaveLength(1)
   expect(mentionsAllAfter.json().mentions[0].unread).toBe(false)
  })
+
+ it('PR-8: PATCH /messages/:id and DELETE /messages/:id permissions, mention resync, search/mention exclusion, and idempotency', async () => {
+  const {app,url,headers}=await fixture()
+  const bob={...headers,'x-ax-account-key':'bob-human'}
+  const carol={...headers,'x-ax-account-key':'carol-human'}
+
+  // Create private channel where test-human is admin and bob-human is member
+  await app.inject({method:'POST',url:`${url}/channels`,headers,payload:{id:'pr8-room',name:'PR8방',visibility:'private'}})
+  await app.inject({method:'POST',url:`${url}/channels/pr8-room/members`,headers,payload:{memberId:'bob-human',role:'member'}})
+
+  // Bob posts a message mentioning test-human with trailing punctuation
+  const postRes=await app.inject({method:'POST',url:`${url}/channels/pr8-room/messages`,headers:bob,payload:{body:'@test-human. original-needle'}})
+  expect(postRes.statusCode).toBe(200)
+  const msg=postRes.json()
+
+  // Trailing punctuation @test-human. was parsed as test-human
+  const menBefore=await app.inject({url:`${url}/mentions?unreadOnly=false`,headers})
+  expect(menBefore.json().mentions.some((m:any)=>m.message_id===msg.id)).toBe(true)
+
+  // PATCH: non-existent -> 404
+  expect((await app.inject({method:'PATCH',url:`${url}/messages/no-such-msg`,headers:bob,payload:{body:'x'}})).statusCode).toBe(404)
+  // PATCH: non-member (carol) -> 403
+  expect((await app.inject({method:'PATCH',url:`${url}/messages/${msg.id}`,headers:carol,payload:{body:'x'}})).statusCode).toBe(403)
+  // PATCH: channel admin (test-human) cannot edit bob's message -> 403
+  expect((await app.inject({method:'PATCH',url:`${url}/messages/${msg.id}`,headers,payload:{body:'x'}})).statusCode).toBe(403)
+  // PATCH: empty body -> 400
+  expect((await app.inject({method:'PATCH',url:`${url}/messages/${msg.id}`,headers:bob,payload:{body:'   '}})).statusCode).toBe(400)
+
+  // PATCH: author (bob) succeeds, sets edited_at, resyncs mentions (removes test-human)
+  const patchRes=await app.inject({method:'PATCH',url:`${url}/messages/${msg.id}`,headers:bob,payload:{body:'updated-needle without mention'}})
+  expect(patchRes.statusCode).toBe(200)
+  expect(patchRes.json().body).toBe('updated-needle without mention')
+  expect(patchRes.json().edited_at).toBeTruthy()
+
+  const menAfterEdit=await app.inject({url:`${url}/mentions?unreadOnly=false`,headers})
+  expect(menAfterEdit.json().mentions.some((m:any)=>m.message_id===msg.id)).toBe(false)
+
+  // DELETE: non-existent -> 404
+  expect((await app.inject({method:'DELETE',url:`${url}/messages/no-such-msg`,headers:bob})).statusCode).toBe(404)
+  // DELETE: non-member (carol) -> 403
+  expect((await app.inject({method:'DELETE',url:`${url}/messages/${msg.id}`,headers:carol})).statusCode).toBe(403)
+  // Add carol as regular member; carol still cannot delete bob's message -> 403
+  await app.inject({method:'POST',url:`${url}/channels/pr8-room/members`,headers,payload:{memberId:'carol-human',role:'member'}})
+  expect((await app.inject({method:'DELETE',url:`${url}/messages/${msg.id}`,headers:carol})).statusCode).toBe(403)
+
+  // DELETE: channel admin (test-human) CAN soft-delete bob's message
+  const delRes=await app.inject({method:'DELETE',url:`${url}/messages/${msg.id}`,headers})
+  expect(delRes.statusCode).toBe(200)
+  expect(delRes.json().deleted_at).toBeTruthy()
+  expect(delRes.json().body).toBe('')
+
+  // Duplicate DELETE is idempotent (200, same deleted_at)
+  const delAgain=await app.inject({method:'DELETE',url:`${url}/messages/${msg.id}`,headers})
+  expect(delAgain.statusCode).toBe(200)
+  expect(delAgain.json().deleted_at).toBe(delRes.json().deleted_at)
+
+  // PATCH on soft-deleted message -> 409 (or 400)
+  const patchDeleted=await app.inject({method:'PATCH',url:`${url}/messages/${msg.id}`,headers:bob,payload:{body:'revive'}})
+  expect([400,409]).toContain(patchDeleted.statusCode)
+
+  // Search excludes soft-deleted message
+  const searchAfterDel=await app.inject({url:`${url}/messages/search?q=updated-needle`,headers})
+  expect(searchAfterDel.statusCode).toBe(200)
+  expect(searchAfterDel.json().results).toHaveLength(0)
+ })
 })

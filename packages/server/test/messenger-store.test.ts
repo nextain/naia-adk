@@ -436,4 +436,85 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
     const limited = (s as any).listMentions(bob, { unreadOnly: false, limit: 1 });
     expect(limited).toHaveLength(1);
   });
+
+  it('PR-8: extractMentions trims trailing punctuation like @bob. while preserving internal dots/hyphens', async () => {
+    const mod = await import('../src/messenger-store.js') as any;
+    expect(mod.extractMentions('@bob. 확인해줘 @alice.. @carol-_ (@bob.1)')).toEqual(['bob', 'alice', 'carol', 'bob.1']);
+  });
+
+  it('PR-8: editMessage enforces author-only 403, 404, 400 empty body, 409 deleted, and resyncs mentions', () => {
+    const s = store();
+    const alice = { id: 'alice', kind: 'human' as const };
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+
+    s.createChannel({ id: 'team-edit', name: '팀방', visibility: 'private' }, alice);
+    s.addChannelMember('team-edit', { memberId: 'bob', role: 'member' }, alice);
+    const msg = s.createMessage('team-edit', bob, '@alice 처음 내용');
+
+    // Non-existent message -> 404
+    expect(() => (s as any).editMessage(bob, 'no-such-id', '수정')).toThrow();
+    // Non-member -> 403
+    expect(() => (s as any).editMessage(carol, msg.id, '침입')).toThrow();
+    // Channel admin (alice) cannot edit bob's message -> 403
+    expect(() => (s as any).editMessage(alice, msg.id, '관리자 수정 시도')).toThrow();
+    // Empty/whitespace body -> 400
+    expect(() => (s as any).editMessage(bob, msg.id, '   ')).toThrow();
+
+    // Author edits message: updates body, sets edited_at, resyncs mentions (alice removed, carol added)
+    const edited = (s as any).editMessage(bob, msg.id, '@carol 수정된 내용');
+    expect(edited.body).toBe('@carol 수정된 내용');
+    expect(edited.edited_at).toBeTruthy();
+    expect(s.listMentions(alice, { unreadOnly: false }).some((m: any) => m.message_id === msg.id)).toBe(false);
+    // Add carol to channel to verify mention was recorded for carol
+    s.addChannelMember('team-edit', { memberId: 'carol', role: 'member' }, alice);
+    expect(s.listMentions(carol, { unreadOnly: false }).some((m: any) => m.message_id === msg.id)).toBe(true);
+
+    // Soft-deleted message cannot be edited -> 409/400
+    (s as any).deleteMessage(bob, msg.id);
+    expect(() => (s as any).editMessage(bob, msg.id, '삭제 후 수정')).toThrow();
+  });
+
+  it('PR-8: deleteMessage allows author or channel admin only, preserves row, is idempotent, and excludes from search & mentions', () => {
+    const s = store();
+    const alice = { id: 'alice', kind: 'human' as const };
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+    const dave = { id: 'dave', kind: 'human' as const };
+
+    s.createChannel({ id: 'team-del', name: '삭제방', visibility: 'private' }, alice);
+    s.addChannelMember('team-del', { memberId: 'bob', role: 'member' }, alice);
+    s.addChannelMember('team-del', { memberId: 'carol', role: 'member' }, alice);
+
+    const m1 = s.createMessage('team-del', bob, '@carol unique-secret-token-1');
+    const m2 = s.createMessage('team-del', bob, '@carol unique-secret-token-2');
+
+    // Non-existent -> 404
+    expect(() => (s as any).deleteMessage(bob, 'missing-id')).toThrow();
+    // Non-member -> 403
+    expect(() => (s as any).deleteMessage(dave, m1.id)).toThrow();
+    // Another regular member (carol) -> 403
+    expect(() => (s as any).deleteMessage(carol, m1.id)).toThrow();
+
+    // Author (bob) deletes m1
+    const del1 = (s as any).deleteMessage(bob, m1.id);
+    expect(del1.deleted_at).toBeTruthy();
+    expect(del1.body).toBe('');
+    const firstDeletedAt = del1.deleted_at;
+
+    // Idempotent duplicate delete preserves deleted_at
+    const del1Again = (s as any).deleteMessage(bob, m1.id);
+    expect(del1Again.deleted_at).toBe(firstDeletedAt);
+
+    // Channel admin (alice) can delete bob's m2
+    const del2 = (s as any).deleteMessage(alice, m2.id);
+    expect(del2.deleted_at).toBeTruthy();
+    expect(del2.body).toBe('');
+
+    // Search & mentions completely exclude soft-deleted messages
+    expect(s.searchMessages(alice, { query: 'unique-secret-token' })).toHaveLength(0);
+    expect(s.listMentions(carol, { unreadOnly: false })).toHaveLength(0);
+    // Row is still preserved in channel messages list (for thread structure)
+    expect(s.messages('team-del', alice).some((m: any) => m.id === m1.id && m.deleted_at)).toBe(true);
+  });
 });
