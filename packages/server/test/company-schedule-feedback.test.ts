@@ -19,7 +19,7 @@ import {
   validateScheduleCommentBody,
   type ScheduleComment,
 } from "../src/company-schedule-feedback.js"
-import { readCompanySchedules } from "../src/company-schedule.js"
+import { findCompanyScheduleItemById, readCompanySchedules } from "../src/company-schedule.js"
 
 const SCHEDULE_MD = `| 날짜 | 일정 | 담당 | 상태 |
 |---|---|---|---|
@@ -649,6 +649,26 @@ describe("FT-schedule-comments: 회사 일정 댓글 저장소", () => {
         })
         expect(delAgain.statusCode).toBe(404)
       }
+    })
+
+    it("findCompanyScheduleItemById는 today 기준 ±1년 밖 정기 일정을 차단한다", () => {
+      const today = new Date("2026-12-01T00:00:00Z")
+      expect(
+        findCompanyScheduleItemById({
+          adkRoot: root,
+          id: "company:reg:monthly-check:2027-06-15",
+          env: process.env,
+          today,
+        })?.startDate,
+      ).toBe("2027-06-15")
+      expect(
+        findCompanyScheduleItemById({
+          adkRoot: root,
+          id: "company:reg:monthly-check:2029-01-15",
+          env: process.env,
+          today,
+        }),
+      ).toBeNull()
     })
   })
 })
