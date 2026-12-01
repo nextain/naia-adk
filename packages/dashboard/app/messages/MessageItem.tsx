@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useState } from "react"
-import { CalendarPlus, CornerDownRight, FileText, MessageSquare, Paperclip, Pencil, SmilePlus, Trash2 } from "lucide-react"
+import { CalendarPlus, CornerDownRight, FileText, MessageSquare, Paperclip, Pencil, Pin, PinOff, SmilePlus, Trash2 } from "lucide-react"
 import { copyTextToClipboard } from "../docs/clipboard"
 import { MessageBody } from "./MessageBody"
 import {
@@ -30,6 +30,8 @@ export interface MessageActions {
   onAddToSchedule?: (m: Message) => void
   onEdit?: (m: Message, body: string) => Promise<void> | void
   onDelete?: (m: Message) => Promise<void> | void
+  onPin?: (m: Message) => Promise<void> | void
+  onUnpin?: (m: Message) => Promise<void> | void
 }
 
 export interface MessageItemProps extends MessageActions {
@@ -38,9 +40,28 @@ export interface MessageItemProps extends MessageActions {
   viewerId?: string | null
   viewerKind?: "human" | "agent"
   isChannelAdmin?: boolean
+  canPin?: boolean
+  isPinned?: boolean
+  initialDeleteError?: string | null
   highlighted?: boolean
   now?: Date
   compact?: boolean
+}
+
+export async function runMessageDelete(
+  onDelete: ((m: Message) => Promise<void> | void) | undefined,
+  message: Message,
+  setDeleteError: (err: string | null) => void,
+): Promise<boolean> {
+  if (!onDelete) return false
+  setDeleteError(null)
+  try {
+    await onDelete(message)
+    return true
+  } catch {
+    setDeleteError("삭제하지 못했습니다.")
+    return false
+  }
 }
 
 function Avatar({ id, kind }: { id: string; kind: "human" | "agent" }) {
@@ -256,6 +277,9 @@ export function MessageItem({
   viewerId,
   viewerKind = "human",
   isChannelAdmin = false,
+  canPin,
+  isPinned = false,
+  initialDeleteError = null,
   highlighted = false,
   now,
   compact = false,
@@ -267,6 +291,8 @@ export function MessageItem({
   onAddToSchedule,
   onEdit,
   onDelete,
+  onPin,
+  onUnpin,
 }: MessageItemProps) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
@@ -274,12 +300,25 @@ export function MessageItem({
   const [editBody, setEditBody] = useState(message.body)
   const [editBusy, setEditBusy] = useState(false)
   const [editError, setEditError] = useState<string | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(initialDeleteError)
   const isDeleted = Boolean(message.deleted_at)
   const isEdited = Boolean(message.edited_at) && !isDeleted
   const isMine = Boolean(viewerId && message.author_id === viewerId && message.author_kind === viewerKind)
   const canEdit = !isDeleted && isMine && Boolean(onEdit)
   const canDelete = !isDeleted && (isMine || isChannelAdmin) && Boolean(onDelete)
+  const allowPin = !isDeleted && (canPin ?? (isMine || isChannelAdmin)) && Boolean(isPinned ? onUnpin : onPin)
   const addToSchedule = viewerKind === "human" && !isDeleted ? onAddToSchedule : undefined
+
+  const handleDelete = async () => {
+    if (!onDelete || deleteBusy) return
+    setDeleteBusy(true)
+    try {
+      await runMessageDelete(onDelete, message, setDeleteError)
+    } finally {
+      setDeleteBusy(false)
+    }
+  }
 
   const submitEdit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -405,6 +444,11 @@ export function MessageItem({
             )}
           </div>
         )}
+        {deleteError && (
+          <p role="alert" data-testid="msg-delete-error" className="mt-1 text-xs text-red-400">
+            {deleteError}
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <ReactionBar message={message} onReact={onReact} />
           {!compact && replyCount > 0 && (
@@ -420,8 +464,22 @@ export function MessageItem({
           )}
         </div>
       </div>
-      {(onReply || addToSchedule || canEdit || canDelete) && (
+      {(onReply || addToSchedule || canEdit || canDelete || allowPin) && (
         <div className="absolute right-2 top-1 flex gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 max-sm:opacity-100">
+          {allowPin && (
+            <button
+              type="button"
+              data-testid={isPinned ? "msg-unpin" : "msg-pin"}
+              title={isPinned ? "고정 해제" : "고정"}
+              aria-label={isPinned ? "고정 해제" : "고정"}
+              onClick={() => {
+                void Promise.resolve(isPinned ? onUnpin?.(message) : onPin?.(message)).catch(() => undefined)
+              }}
+              className={`p-1 rounded-md hover:bg-neutral-800 ${isPinned ? "text-amber-300 hover:text-amber-200" : "text-neutral-500 hover:text-amber-200"}`}
+            >
+              {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+            </button>
+          )}
           {canEdit && (
             <button
               type="button"
@@ -444,8 +502,9 @@ export function MessageItem({
               data-testid="msg-delete"
               title="삭제"
               aria-label="삭제"
-              onClick={() => void onDelete?.(message)}
-              className="p-1 rounded-md text-neutral-500 hover:text-red-300 hover:bg-neutral-800"
+              disabled={deleteBusy}
+              onClick={() => void handleDelete()}
+              className="p-1 rounded-md text-neutral-500 hover:text-red-300 hover:bg-neutral-800 disabled:opacity-50"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
