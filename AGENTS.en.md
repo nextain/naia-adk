@@ -14,4 +14,5 @@ that discover `AGENTS.en.md`.
 - [Project index](.agents/context/project-index.yaml)
 - [Skills index](.agents/context/skills-index.yaml)
 - [Repository structure standard](.agents/context/repo-structure-standard.yaml)
+- [PQC-first development security policy](docs/guides/pqc-security-policy.en.md)
 - [Contribution guide](CONTRIBUTING.md)
