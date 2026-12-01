@@ -517,4 +517,71 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
     // Row is still preserved in channel messages list (for thread structure)
     expect(s.messages('team-del', alice).some((m: any) => m.id === m1.id && m.deleted_at)).toBe(true);
   });
+
+  it('PR-9: pinMessage, unpinMessage, listChannelPins permissions, idempotency, ordering, and soft-delete auto-unpin', () => {
+    const s = store();
+    const alice = { id: 'alice', kind: 'human' as const };
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+    const dave = { id: 'dave', kind: 'human' as const };
+
+    s.createChannel({ id: 'team-pin', name: '고정방', visibility: 'private' }, alice);
+    s.addChannelMember('team-pin', { memberId: 'bob', role: 'member' }, alice);
+    s.addChannelMember('team-pin', { memberId: 'carol', role: 'member' }, alice);
+    s.createChannel({ id: 'other-pin', name: '다른방', visibility: 'private' }, alice);
+
+    const m1 = s.createMessage('team-pin', bob, '첫 번째 고정 메시지');
+    const m2 = s.createMessage('team-pin', bob, '두 번째 고정 메시지');
+    const mDel = s.createMessage('team-pin', bob, '삭제될 메시지');
+    const mOther = s.createMessage('other-pin', alice, '다른 채널 메시지');
+    s.deleteMessage(bob, mDel.id);
+
+    // Non-member -> 403
+    expect(() => (s as any).pinMessage(dave, 'team-pin', m1.id)).toThrow();
+    expect(() => (s as any).listChannelPins(dave, 'team-pin')).toThrow();
+    // Another regular member (carol) -> 403
+    expect(() => (s as any).pinMessage(carol, 'team-pin', m1.id)).toThrow();
+    // Missing message or wrong channel -> 404
+    expect(() => (s as any).pinMessage(alice, 'team-pin', 'no-such-msg')).toThrow();
+    expect(() => (s as any).pinMessage(alice, 'team-pin', mOther.id)).toThrow();
+    // Soft-deleted message -> 409/400
+    expect(() => (s as any).pinMessage(bob, 'team-pin', mDel.id)).toThrow();
+
+    // Author (bob) pins m1; idempotent re-pin produces no duplicate
+    const p1 = (s as any).pinMessage(bob, 'team-pin', m1.id);
+    expect(p1.message_id).toBe(m1.id);
+    expect(p1.channel_id).toBe('team-pin');
+    const p1Again = (s as any).pinMessage(bob, 'team-pin', m1.id);
+    expect(p1Again.message_id).toBe(m1.id);
+
+    // Channel admin (alice) pins bob's m2
+    const p2 = (s as any).pinMessage(alice, 'team-pin', m2.id);
+    expect(p2.message_id).toBe(m2.id);
+
+    // listChannelPins returns newest pinned first (pinned_at DESC)
+    const pins = (s as any).listChannelPins(carol, 'team-pin');
+    expect(pins).toHaveLength(2);
+    expect(pins[0].message_id).toBe(m2.id);
+    expect(pins[1].message_id).toBe(m1.id);
+    expect(pins[0].pinned_by).toBe('alice');
+    expect(pins[0].author).toBe('bob');
+    expect(pins[0].body).toBe('두 번째 고정 메시지');
+
+    // DM participant can pin peer's message
+    const dm = s.openOrCreateDm(alice, 'bob', 'human');
+    const dmMsg = s.createMessage(dm.id, alice, 'DM 고정 테스트');
+    const dmPin = (s as any).pinMessage(bob, dm.id, dmMsg.id);
+    expect(dmPin.message_id).toBe(dmMsg.id);
+
+    // Unpin permissions & idempotency
+    expect(() => (s as any).unpinMessage(dave, 'team-pin', m1.id)).toThrow();
+    expect(() => (s as any).unpinMessage(carol, 'team-pin', m1.id)).toThrow();
+    expect((s as any).unpinMessage(bob, 'team-pin', m1.id).unpinned).toBe(true);
+    expect((s as any).unpinMessage(bob, 'team-pin', m1.id).unpinned).toBe(true);
+
+    // Soft-deleting a pinned message automatically removes it from channel_pins
+    s.deleteMessage(bob, m2.id);
+    const pinsAfterDelete = (s as any).listChannelPins(alice, 'team-pin');
+    expect(pinsAfterDelete).toHaveLength(0);
+  });
 });
