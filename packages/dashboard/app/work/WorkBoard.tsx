@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useMemo, useState } from "react"
+import React, { useEffect, useMemo, useState } from "react"
 import { DashboardLink as Link } from "../components/LinkContext.tsx"
 import { ExternalLink, FileText, RefreshCw, AlertTriangle } from "../components/icons.tsx"
 import {
@@ -29,6 +29,7 @@ export interface WorkBoardProps {
   hasBoard: boolean | null
   initialTab?: WorkBoardTab
   initialRole?: string
+  initialCardId?: string
   initialDetailStatus?: DetailStatusFilter
   initialOverdueOnly?: boolean
   initialQuery?: string
@@ -60,14 +61,16 @@ function LedgerCard({
   item,
   nowMs,
   locale,
+  highlighted = false,
   renderLink = nextLink,
 }: {
   item: LedgerCardItem
   nowMs?: number
   locale: Parameters<typeof tFor>[0]
+  highlighted?: boolean
   renderLink?: RenderLedgerLink
 }) {
-  return <LedgerCardView item={item} nowMs={nowMs} locale={locale} renderLink={renderLink} />
+  return <LedgerCardView item={item} nowMs={nowMs} locale={locale} highlighted={highlighted} renderLink={renderLink} />
 }
 
 export function WorkBoard({
@@ -76,7 +79,8 @@ export function WorkBoard({
   hasBoard,
   initialTab = "summary",
   initialRole = "",
-  initialDetailStatus = "todo",
+  initialCardId = "",
+  initialDetailStatus,
   initialOverdueOnly = false,
   initialQuery = "",
   nowMs,
@@ -85,7 +89,9 @@ export function WorkBoard({
 }: WorkBoardProps) {
   const [activeTab, setActiveTab] = useState<WorkBoardTab>(initialTab)
   const [selectedRole, setSelectedRole] = useState<string>(initialRole)
-  const [detailStatus, setDetailStatus] = useState<DetailStatusFilter>(initialDetailStatus)
+  const [detailStatus, setDetailStatus] = useState<DetailStatusFilter>(
+    initialDetailStatus ?? (initialCardId ? "all" : "todo"),
+  )
   const [overdueOnly, setOverdueOnly] = useState<boolean>(initialOverdueOnly)
   const [query, setQuery] = useState<string>(initialQuery)
   const locale = useLocale()
@@ -106,6 +112,20 @@ export function WorkBoard({
     () => filterLedgerCards(items, { role: selectedRole, statusFilter: detailStatus, overdueOnly, query, locale }),
     [items, selectedRole, detailStatus, overdueOnly, query, locale],
   )
+
+  useEffect(() => {
+    if (!initialCardId || status !== "ready" || typeof document === "undefined") return
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(initialCardId)
+        : initialCardId.replace(/["\\]/g, "\\$&")
+    const el =
+      document.querySelector(`[data-testid="ledger-card-${escaped}"]`) ??
+      document.querySelector(`[data-testid="detail-row-${escaped}"]`)
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "center" })
+    }
+  }, [initialCardId, status, activeTab, detailItems.length])
 
   if (status === "loading") {
     return (
@@ -333,7 +353,16 @@ export function WorkBoard({
               {summaryColumns.processingItems.length === 0 ? (
                 <p className="py-4 text-center text-xs text-neutral-500">{t("work.emptyProcessing")}</p>
               ) : (
-                summaryColumns.processingItems.map((item) => <LedgerCard key={`${item.role}:${item.id}`} item={item} nowMs={nowMs} locale={locale} renderLink={renderLink} />)
+                summaryColumns.processingItems.map((item) => (
+                  <LedgerCard
+                    key={`${item.role}:${item.id}`}
+                    item={item}
+                    nowMs={nowMs}
+                    locale={locale}
+                    highlighted={Boolean(initialCardId && item.id === initialCardId)}
+                    renderLink={renderLink}
+                  />
+                ))
               )}
             </div>
           </section>
@@ -352,7 +381,16 @@ export function WorkBoard({
               {summaryColumns.openItems.length === 0 ? (
                 <p className="py-6 text-center text-xs text-neutral-500">{t("work.emptyOpen")}</p>
               ) : (
-                summaryColumns.openItems.map((item) => <LedgerCard key={`${item.role}:${item.id}`} item={item} nowMs={nowMs} locale={locale} renderLink={renderLink} />)
+                summaryColumns.openItems.map((item) => (
+                  <LedgerCard
+                    key={`${item.role}:${item.id}`}
+                    item={item}
+                    nowMs={nowMs}
+                    locale={locale}
+                    highlighted={Boolean(initialCardId && item.id === initialCardId)}
+                    renderLink={renderLink}
+                  />
+                ))
               )}
             </div>
           </section>
@@ -371,7 +409,16 @@ export function WorkBoard({
               {summaryColumns.waitingItems.length === 0 ? (
                 <p className="py-6 text-center text-xs text-neutral-500">{t("work.emptyWaiting")}</p>
               ) : (
-                summaryColumns.waitingItems.map((item) => <LedgerCard key={`${item.role}:${item.id}`} item={item} nowMs={nowMs} locale={locale} renderLink={renderLink} />)
+                summaryColumns.waitingItems.map((item) => (
+                  <LedgerCard
+                    key={`${item.role}:${item.id}`}
+                    item={item}
+                    nowMs={nowMs}
+                    locale={locale}
+                    highlighted={Boolean(initialCardId && item.id === initialCardId)}
+                    renderLink={renderLink}
+                  />
+                ))
               )}
             </div>
           </section>
@@ -390,7 +437,16 @@ export function WorkBoard({
               {summaryColumns.recentDoneItems.length === 0 ? (
                 <p className="py-6 text-center text-xs text-neutral-500">{t("work.emptyDone")}</p>
               ) : (
-                summaryColumns.recentDoneItems.map((item) => <LedgerCard key={`${item.role}:${item.id}`} item={item} nowMs={nowMs} locale={locale} renderLink={renderLink} />)
+                summaryColumns.recentDoneItems.map((item) => (
+                  <LedgerCard
+                    key={`${item.role}:${item.id}`}
+                    item={item}
+                    nowMs={nowMs}
+                    locale={locale}
+                    highlighted={Boolean(initialCardId && item.id === initialCardId)}
+                    renderLink={renderLink}
+                  />
+                ))
               )}
             </div>
           </section>
@@ -444,11 +500,20 @@ export function WorkBoard({
                     </td>
                   </tr>
                 ) : (
-                  detailItems.map((item) => (
+                  detailItems.map((item) => {
+                    const highlighted = Boolean(initialCardId && item.id === initialCardId)
+                    return (
                     <tr
                       key={`${item.role}:${item.id}`}
                       data-testid={`detail-row-${item.id}`}
-                      className={item.overdue ? "bg-rose-950/15" : "hover:bg-neutral-900/40"}
+                      data-highlighted={highlighted ? "true" : undefined}
+                      className={
+                        highlighted
+                          ? "ring-2 ring-amber-400/80 border-amber-500/80 bg-amber-950/25"
+                          : item.overdue
+                            ? "bg-rose-950/15"
+                            : "hover:bg-neutral-900/40"
+                      }
                     >
                       <td className="px-3 py-2.5 align-top whitespace-nowrap">
                         <span className="inline-flex rounded-full border border-neutral-700 bg-neutral-800 px-2 py-0.5 font-semibold text-neutral-100">
@@ -494,7 +559,8 @@ export function WorkBoard({
                         {item.resultLinks.length > 0 ? <ResultLinksList item={item} locale={locale} renderLink={renderLink} /> : <span className="text-neutral-500">-</span>}
                       </td>
                     </tr>
-                  ))
+                    )
+                  })
                 )}
               </tbody>
             </table>

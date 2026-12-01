@@ -617,10 +617,9 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
               from: { channel: "10", msg_id: "11", quote: "인용문" },
               due: null,
               status: "waiting_human",
-              worker: null,
+              worker: { name: "w-doc", result: "docs/spec.md" },
               checked_at: null,
-              note: "문서 검토 요청",
-              result: ["https://external.example.test/second", "docs/spec.md"],
+              note: "문서 검토 요청 https://external.example.test/second",
             },
             {
               id: "card-url",
@@ -628,10 +627,9 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
               from: { channel: "10", msg_id: "12", quote: "" },
               due: null,
               status: "waiting_human",
-              worker: null,
+              worker: { name: "w-url", result: "https://external.example.test/report" },
               checked_at: null,
               note: "외부 링크 검토",
-              result: ["javascript:alert(1)", "https://external.example.test/report"],
             },
             {
               id: "card-source",
@@ -642,7 +640,6 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
               worker: null,
               checked_at: null,
               note: "",
-              result: [],
             },
             {
               id: "card-none",
@@ -653,7 +650,6 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
               worker: null,
               checked_at: null,
               note: "",
-              result: [],
             },
           ],
         }),
@@ -669,7 +665,7 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
       expect(docItem?.url).toContain("/docs?")
       expect(docItem?.url).toContain("source=adk")
       expect(docItem?.url).toContain("path=spec.md")
-      expect(docItem?.detail).toBe("문서 검토 요청")
+      expect(docItem?.detail).toBe("문서 검토 요청 https://external.example.test/second")
 
       const urlItem = byId.get("work:helper:card-url")
       expect(urlItem).toBeDefined()

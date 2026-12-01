@@ -10,6 +10,7 @@ function WorkPageContent() {
   const searchParams = useSearchParams()
   const initialTab = normalizeWorkTab(searchParams?.get("tab"), searchParams?.get("view"))
   const initialRole = searchParams?.get("role") ?? ""
+  const initialCardId = searchParams?.get("card") ?? ""
 
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
   const [ledger, setLedger] = useState<LedgerPayload | null>(null)
@@ -45,12 +46,13 @@ function WorkPageContent() {
 
   return (
     <WorkBoard
-      key={`${initialTab}:${initialRole}`}
+      key={`${initialTab}:${initialRole}:${initialCardId}`}
       status={status}
       ledger={ledger}
       hasBoard={hasBoard}
       initialTab={initialTab}
       initialRole={initialRole}
+      initialCardId={initialCardId}
       onRefresh={() => void loadData()}
     />
   )

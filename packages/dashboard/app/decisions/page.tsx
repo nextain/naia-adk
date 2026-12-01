@@ -4,6 +4,7 @@ import React, { Suspense, useCallback, useEffect, useMemo, useState } from "reac
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import {
+  decisionDocHref,
   decisionHref,
   fetchDecisions,
   resolveDecisionItem,
@@ -67,6 +68,7 @@ function DecisionsRow({
 }) {
   const t = useT()
   const href = decisionHref(item)
+  const docLink = item.kind === "work" ? decisionDocHref(item) : null
   return (
     <div
       data-testid={`decision-row-${item.id}`}
@@ -89,6 +91,26 @@ function DecisionsRow({
         {item.updatedAt && <span>{new Date(item.updatedAt).toLocaleString()}</span>}
       </div>
       <div className="flex flex-wrap items-center gap-2 pt-1">
+        {docLink &&
+          (docLink.external ? (
+            <a
+              href={docLink.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid={`decision-doc-link-${item.id}`}
+              className="text-xs text-emerald-400 underline hover:text-emerald-300"
+            >
+              {t("work.viewSource")}
+            </a>
+          ) : (
+            <Link
+              href={docLink.href}
+              data-testid={`decision-doc-link-${item.id}`}
+              className="text-xs text-emerald-400 underline hover:text-emerald-300"
+            >
+              {t("dec.openInDocs")}
+            </Link>
+          ))}
         {href && (
           <Link href={href} className="text-xs text-blue-400 underline hover:text-blue-300">
             {item.kind === "work" ? t("dec.viewWork") : t("dec.openInDocs")}

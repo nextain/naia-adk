@@ -106,13 +106,46 @@ export function groupDecisionsByKind(items: DecisionItem[]): Record<DecisionKind
   return groups
 }
 
-// Deep link for an item: doc notes open in `/docs`, work waits in `/work`.
+export function workCardHref(item: DecisionItem): string {
+  const parsePair = (raw: string): { role: string; cardId: string } | null => {
+    const sep = raw.indexOf(":")
+    if (sep <= 0 || sep >= raw.length - 1) return null
+    const role = raw.slice(0, sep).trim()
+    const cardId = raw.slice(sep + 1).trim()
+    return role && cardId ? { role, cardId } : null
+  }
+  const fromId = item.id.startsWith("work:") ? parsePair(item.id.slice("work:".length)) : null
+  const pair = fromId ?? parsePair(item.decisionId ?? "")
+  if (!pair) return "/work"
+  return `/work?tab=detail&role=${encodeURIComponent(pair.role)}&card=${encodeURIComponent(pair.cardId)}`
+}
+
+export function decisionDocHref(item: DecisionItem): { href: string; external: boolean } | null {
+  if (item.source && item.path) {
+    return {
+      href: `/docs?source=${encodeURIComponent(item.source)}&path=${encodeURIComponent(item.path)}`,
+      external: false,
+    }
+  }
+  if (typeof item.url === "string") {
+    const u = item.url.trim()
+    if (u.startsWith("/") && !u.startsWith("//")) {
+      return { href: u, external: false }
+    }
+    if (/^https?:\/\//i.test(u)) {
+      return { href: u, external: true }
+    }
+  }
+  return null
+}
+
+// Deep link for an item: doc notes open in `/docs`, work waits in individual `/work` cards.
 export function decisionHref(item: DecisionItem): string | null {
   if (item.kind === "note" && item.source && item.path) {
     return `/docs?source=${encodeURIComponent(item.source)}&path=${encodeURIComponent(item.path)}`
   }
   if (item.kind === "work") {
-    return "/work"
+    return workCardHref(item)
   }
   // 게시 확인 항목은 서버가 계산한 /docs 딥링크(요청판 바로 열기)를 그대로 쓴다.
   if ((item.kind === "publish" || item.kind === "publish_review") && item.url) {
