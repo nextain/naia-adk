@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { AlertTriangle, ChevronLeft, Hash, Lock, Plus, Settings, User, X } from "lucide-react"
+import { AlertTriangle, ChevronLeft, Hash, Lock, Plus, Search, Settings, User, X } from "lucide-react"
 import { PanelResizer } from "../docs/PanelResizer"
 import { Composer, createComposerDraft, type ComposerDraft } from "./Composer"
 import { DocPreview } from "./DocPreview"
@@ -26,9 +26,11 @@ import {
   markRead,
   messagesHref,
   messengerUrl,
+  openDm,
   optimisticReaction,
   postMessage,
   reconnectDelay,
+  searchMessages,
   streamPath,
   splitThreads,
   threadRootOf,
@@ -43,6 +45,7 @@ import {
   type Message,
   type MessengerAlert,
   type MessengerState,
+  type SearchResultItem,
   type StreamEventType,
 } from "./messenger"
 import { useLocale } from "../i18n/provider.tsx"
@@ -66,6 +69,8 @@ export interface MessengerViewProps {
   initialPanel?: SidePanel
   initialChannelMembers?: ChannelMember[]
   initialShowCreateChannel?: boolean
+  initialShowCreateDm?: boolean
+  initialSearchResults?: SearchResultItem[]
   fetchFn?: typeof fetch
   disableStream?: boolean
   now?: Date
@@ -503,6 +508,8 @@ export function MessengerView({
   initialPanel = null,
   initialChannelMembers,
   initialShowCreateChannel = false,
+  initialShowCreateDm = false,
+  initialSearchResults,
   fetchFn,
   disableStream = false,
   now,
@@ -524,6 +531,13 @@ export function MessengerView({
   const [newChannelName, setNewChannelName] = useState("")
   const [newChannelVisibility, setNewChannelVisibility] = useState<ChannelVisibility>("public")
   const [createChannelError, setCreateChannelError] = useState<string | null>(null)
+  const [showCreateDm, setShowCreateDm] = useState(initialShowCreateDm)
+  const [newDmPeerId, setNewDmPeerId] = useState("")
+  const [createDmError, setCreateDmError] = useState<string | null>(null)
+  const [searchQuery, setSearchQuery] = useState("")
+  const [searchResults, setSearchResults] = useState<SearchResultItem[]>(initialSearchResults ?? [])
+  const [searchOpen, setSearchOpen] = useState(Boolean(initialSearchResults?.length))
+  const [searchError, setSearchError] = useState<string | null>(null)
   const [channelMembers, setChannelMembers] = useState<ChannelMember[]>(initialChannelMembers ?? [])
   const wide = useIsWide()
   const listRef = useRef<HTMLDivElement>(null)
@@ -778,6 +792,38 @@ export function MessengerView({
       setCreateChannelError("채널을 만들지 못했습니다.")
     }
   }
+  const handleCreateDm = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!newDmPeerId.trim()) return
+    setCreateDmError(null)
+    try {
+      const dm = await openDm(newDmPeerId.trim(), f)
+      setState((s) => ({ ...s, channels: [...s.channels.filter((c) => c.id !== dm.id), dm] }))
+      setNewDmPeerId("")
+      setShowCreateDm(false)
+      selectChannel(dm)
+    } catch {
+      setCreateDmError("DM을 열지 못했습니다.")
+    }
+  }
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const q = searchQuery.trim()
+    if (!q) {
+      setSearchResults([])
+      setSearchOpen(false)
+      return
+    }
+    setSearchError(null)
+    try {
+      const results = await searchMessages(q, undefined, 20, f)
+      setSearchResults(results)
+      setSearchOpen(true)
+    } catch {
+      setSearchError("검색하지 못했습니다.")
+      setSearchOpen(true)
+    }
+  }
   const actions = {
     onReact: react, onReply: openThread, onOpenThread: openThread, onOpenDoc: openDoc, onDecide: decide,
     onAddToSchedule: openScheduleAdd,
@@ -852,18 +898,51 @@ export function MessengerView({
           data-testid="messenger-sidebar"
           className={`${showListOnly ? "flex w-full" : "hidden"} sm:flex sm:w-60 shrink-0 flex-col border-r border-neutral-800 bg-neutral-950 min-h-0`}
         >
-          <div className="flex items-center justify-between px-3 pt-3 pb-1">
+          <div className="flex items-center justify-between gap-1 px-3 pt-3 pb-1">
             <span className="text-base font-bold text-white">{S.title}</span>
-            <button
-              type="button"
-              data-testid="new-channel-btn"
-              onClick={() => setShowCreateChannel((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
-            >
-              <Plus className="w-3 h-3" />
-              <span>새 채널</span>
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="new-dm-btn"
+                onClick={() => setShowCreateDm((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+              >
+                <Plus className="w-3 h-3" />
+                <span>새 DM</span>
+              </button>
+              <button
+                type="button"
+                data-testid="new-channel-btn"
+                onClick={() => setShowCreateChannel((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+              >
+                <Plus className="w-3 h-3" />
+                <span>새 채널</span>
+              </button>
+            </div>
           </div>
+          {showCreateDm && (
+            <form data-testid="create-dm-form" onSubmit={handleCreateDm} className="mx-2 my-2 space-y-2 rounded-md border border-neutral-800 bg-neutral-900/60 p-2">
+              <div className="text-[11px] font-semibold text-neutral-400">다이렉트 메시지</div>
+              <input
+                type="text"
+                data-testid="create-dm-peer-id"
+                value={newDmPeerId}
+                onChange={(e) => setNewDmPeerId(e.target.value)}
+                placeholder="상대 아이디 (예: bob)"
+                className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+              />
+              {createDmError && <p className="text-[11px] text-red-300">{createDmError}</p>}
+              <div className="flex items-center gap-1.5">
+                <button type="submit" data-testid="create-dm-submit" className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500">
+                  대화 열기
+                </button>
+                <button type="button" onClick={() => setShowCreateDm(false)} className="rounded px-2 py-1 text-xs text-neutral-400 hover:text-white">
+                  취소
+                </button>
+              </div>
+            </form>
+          )}
           {showCreateChannel && (
             <form data-testid="create-channel-form" onSubmit={handleCreateChannel} className="mx-2 my-2 space-y-2 rounded-md border border-neutral-800 bg-neutral-900/60 p-2">
               <input
@@ -929,14 +1008,65 @@ export function MessengerView({
                 <span>멤버·설정</span>
               </button>
             )}
-            <span
-              data-testid="messenger-stream-status"
-              title={status === "live" ? S.live : S.reconnecting}
-              className={`ml-auto inline-flex items-center gap-1.5 text-xs ${status === "live" ? "text-neutral-500" : "text-amber-300"}`}
-            >
-              <span className={`w-2 h-2 rounded-full ${status === "live" ? "bg-emerald-500" : "bg-amber-400 animate-pulse"}`} />
-              <span className={status === "live" ? "max-sm:hidden" : ""}>{status === "live" ? S.live : S.reconnecting}</span>
-            </span>
+            <div className="relative ml-auto flex items-center gap-2">
+              <form data-testid="message-search-form" onSubmit={handleSearch} className="relative flex items-center">
+                <Search className="pointer-events-none absolute left-2 w-3.5 h-3.5 text-neutral-500" />
+                <input
+                  type="search"
+                  data-testid="message-search-input"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="메시지 검색"
+                  className="w-36 sm:w-52 rounded-md border border-neutral-800 bg-neutral-900 pl-7 pr-2 py-1 text-xs text-neutral-100 placeholder:text-neutral-500 focus:border-neutral-600 focus:outline-none"
+                />
+              </form>
+              {searchOpen && (
+                <div
+                  data-testid="message-search-results"
+                  className="absolute right-0 top-9 z-40 w-80 max-h-80 overflow-y-auto rounded-md border border-neutral-700 bg-neutral-950 shadow-xl"
+                >
+                  <div className="flex items-center justify-between border-b border-neutral-800 px-2.5 py-1.5 text-xs text-neutral-400">
+                    <span>검색 결과 ({searchResults.length})</span>
+                    <button type="button" onClick={() => setSearchOpen(false)} className="text-neutral-500 hover:text-white">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {searchError && <p className="px-2.5 py-2 text-xs text-red-300">{searchError}</p>}
+                  {!searchError && searchResults.length === 0 && (
+                    <p className="px-2.5 py-3 text-xs text-neutral-500">일치하는 메시지가 없습니다.</p>
+                  )}
+                  <ul className="divide-y divide-neutral-800">
+                    {searchResults.map((item) => (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          data-testid="message-search-result-item"
+                          onClick={() => {
+                            selectChannel(item.channel_id, item.id)
+                            setSearchOpen(false)
+                          }}
+                          className="w-full px-2.5 py-2 text-left hover:bg-neutral-900"
+                        >
+                          <div className="flex items-center justify-between text-[11px] text-neutral-500">
+                            <span className="truncate font-medium text-neutral-300">{item.author}</span>
+                            <span className="truncate">{item.channel_id}</span>
+                          </div>
+                          <div className="mt-0.5 line-clamp-2 text-xs text-neutral-200">{item.body}</div>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <span
+                data-testid="messenger-stream-status"
+                title={status === "live" ? S.live : S.reconnecting}
+                className={`inline-flex items-center gap-1.5 text-xs ${status === "live" ? "text-neutral-500" : "text-amber-300"}`}
+              >
+                <span className={`w-2 h-2 rounded-full ${status === "live" ? "bg-emerald-500" : "bg-amber-400 animate-pulse"}`} />
+                <span className={status === "live" ? "max-sm:hidden" : ""}>{status === "live" ? S.live : S.reconnecting}</span>
+              </span>
+            </div>
           </header>
 
           <div

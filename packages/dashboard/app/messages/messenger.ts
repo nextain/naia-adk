@@ -22,6 +22,16 @@ export interface ChannelMember {
   role: ChannelMemberRole
   addedAt: number
 }
+export interface SearchResultItem {
+  id: string
+  channel_id: string
+  author: string
+  author_id?: string
+  author_kind?: "human" | "agent"
+  body: string
+  created_at: number | string
+  thread_root_id: string | null
+}
 
 export interface Reaction {
   emoji: string
@@ -339,6 +349,28 @@ export async function removeChannelMember(
     { method: "DELETE" },
   )
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
+}
+
+export async function openDm(peerId: string, fetchFn: typeof fetch = fetch): Promise<Channel> {
+  const res = await fetchFn(messengerUrl("/dms"), jsonInit("POST", { peerId }))
+  const data = await readJson<Channel>(res)
+  return { ...data, unread: Number(data.unread) || 0 }
+}
+
+export async function searchMessages(
+  query: string,
+  channelId?: string | null,
+  limit?: number,
+  fetchFn: typeof fetch = fetch,
+): Promise<SearchResultItem[]> {
+  const q = new URLSearchParams()
+  q.set("q", query)
+  if (channelId) q.set("channelId", channelId)
+  if (limit !== undefined) q.set("limit", String(limit))
+  const data = await readJson<{ results?: SearchResultItem[] } | SearchResultItem[]>(
+    await fetchFn(messengerUrl(`/messages/search?${q}`), { cache: "no-store" }),
+  )
+  return Array.isArray(data) ? data : (data.results ?? [])
 }
 
 export async function loadRoles(fetchFn: typeof fetch = fetch): Promise<MentionRole[]> {

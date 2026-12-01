@@ -578,8 +578,7 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
  })
 
  it('PR-6: POST /dms canonical reuse, 3rd-party 403 isolation, and GET /messages/search permission/wildcard safety', async () => {
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'msg-pr6-'))
-  const {app,url,headers}=await makeApp(dir)
+  const {app,url,headers}=await fixture()
   const bob={...headers,'x-ax-account-key':'bob-human'}
   const carol={...headers,'x-ax-account-key':'carol-human'}
 
