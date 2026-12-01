@@ -583,5 +583,7 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
     s.deleteMessage(bob, m2.id);
     const pinsAfterDelete = (s as any).listChannelPins(alice, 'team-pin');
     expect(pinsAfterDelete).toHaveLength(0);
+    const rawPinCount = Number((s.db.prepare('SELECT count(*) AS cnt FROM channel_pins WHERE message_id=?').get(m2.id) as any)?.cnt ?? 0);
+    expect(rawPinCount).toBe(0);
   });
 });

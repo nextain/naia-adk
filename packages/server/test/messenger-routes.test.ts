@@ -753,7 +753,7 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
  })
 
  it('PR-9: channel pins GET/POST/DELETE, permissions, idempotency, soft-delete auto-unpin, and pin_updated SSE', async () => {
-  const { app, headers } = await build()
+  const { app, url, headers } = await fixture()
   const bob = { ...headers, 'x-ax-account-key': 'bob-human' }
   const carol = { ...headers, 'x-ax-account-key': 'carol-human' }
   const dave = { ...headers, 'x-ax-account-key': 'dave-human' }
