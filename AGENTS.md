@@ -17,6 +17,7 @@ descendant workspaces. Those are two possible lineages, not one required chain.
 - Work instructions and execution records: `docs/guides/work-ledger.md`, `docs/guides/regular-schedule-ledger.md`
 - Session health: `docs/guides/session-health.md`
 - Architecture fit and original request check before fixes: `docs/guides/architecture-fit-before-fix.md`
+- PQC-first development security policy: `docs/guides/pqc-security-policy.md`, `docs/guides/pqc-security-policy.en.md`
 - Fork-specific additions belong in `FORK.md`, not this shared entrypoint.
 
 ## Mandatory Reads
