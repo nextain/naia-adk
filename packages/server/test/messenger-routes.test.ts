@@ -576,4 +576,62 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
   const afterLegacy=await app.inject({url:`${url}/channels`,headers:bob})
   expect(afterLegacy.json().find((c:any)=>c.id==='업무-요청')?.visibility).toBe('public')
  })
+
+ it('PR-6: POST /dms canonical reuse, 3rd-party 403 isolation, and GET /messages/search permission/wildcard safety', async () => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'msg-pr6-'))
+  const {app,url,headers}=await makeApp(dir)
+  const bob={...headers,'x-ax-account-key':'bob-human'}
+  const carol={...headers,'x-ax-account-key':'carol-human'}
+
+  // 1. Self or empty peerId -> 400
+  expect((await app.inject({method:'POST',url:`${url}/dms`,headers,payload:{peerId:'test-human'}})).statusCode).toBe(400)
+  expect((await app.inject({method:'POST',url:`${url}/dms`,headers,payload:{peerId:'   '}})).statusCode).toBe(400)
+
+  // 2. A -> B creates 1:1 private DM; B -> A reuses same DM
+  const dm1=await app.inject({method:'POST',url:`${url}/dms`,headers,payload:{peerId:'bob-human'}})
+  expect([200,201]).toContain(dm1.statusCode)
+  expect(dm1.json()).toMatchObject({kind:'dm',visibility:'private'})
+  const dmId=dm1.json().id
+
+  const dm2=await app.inject({method:'POST',url:`${url}/dms`,headers:bob,payload:{peerId:'test-human'}})
+  expect(dm2.statusCode).toBe(200)
+  expect(dm2.json().id).toBe(dmId)
+
+  // 3. 3rd-party carol cannot see DM in /channels or read/post messages
+  const carolChs=await app.inject({url:`${url}/channels`,headers:carol})
+  expect(carolChs.json().some((c:any)=>c.id===dmId)).toBe(false)
+  expect((await app.inject({url:`${url}/channels/${encodeURIComponent(dmId)}/messages`,headers:carol})).statusCode).toBe(403)
+  expect((await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent(dmId)}/messages`,headers:carol,payload:{body:'intrude'}})).statusCode).toBe(403)
+
+  // 4. Inviting 3rd party to DM is rejected (400 or 403)
+  const inviteDm=await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent(dmId)}/members`,headers,payload:{memberId:'carol-human',role:'member'}})
+  expect([400,403]).toContain(inviteDm.statusCode)
+
+  // 5. Search messages: permission isolation + LIKE wildcard escaping + empty q 400
+  await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent('자유')}/messages`,headers,payload:{body:'Public Needle_50% item'}})
+  await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent('자유')}/messages`,headers,payload:{body:'Plain message no wildcards'}})
+  await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent(dmId)}/messages`,headers,payload:{body:'Secret DM Needle_50% item'}})
+
+  expect((await app.inject({url:`${url}/messages/search?q=%20%20`,headers})).statusCode).toBe(400)
+
+  // Participant sees both DM and public
+  const aliceSearch=await app.inject({url:`${url}/messages/search?q=${encodeURIComponent('needle_50%')}`,headers})
+  expect(aliceSearch.statusCode).toBe(200)
+  expect(aliceSearch.json().results).toHaveLength(2)
+
+  // Carol sees only public, never DM
+  const carolSearch=await app.inject({url:`${url}/messages/search?q=${encodeURIComponent('needle')}`,headers:carol})
+  expect(carolSearch.statusCode).toBe(200)
+  expect(carolSearch.json().results).toHaveLength(1)
+  expect(carolSearch.json().results[0].channel_id).toBe('자유')
+
+  // Carol searching inside inaccessible DM channelId -> 403
+  const carolDmSearch=await app.inject({url:`${url}/messages/search?q=Secret&channelId=${encodeURIComponent(dmId)}`,headers:carol})
+  expect(carolDmSearch.statusCode).toBe(403)
+
+  // Wildcard '%' does not match plain message
+  const pctSearch=await app.inject({url:`${url}/messages/search?q=${encodeURIComponent('%')}`,headers:carol})
+  expect(pctSearch.statusCode).toBe(200)
+  expect(pctSearch.json().results).toHaveLength(1)
+ })
 })

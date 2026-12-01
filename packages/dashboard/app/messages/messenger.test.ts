@@ -528,4 +528,35 @@ describe("PR-4 bridge: idempotent txn_id, thread_root_id, task_id, 403 & 202", (
     await mod.removeChannelMember("ch-1", "bob", fakeFetch)
     assert.equal(calls.length, 5)
   })
+
+  it("PR-6: openDm and searchMessages helpers", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    const calls: Array<{ url: string; method: string; body?: any }> = []
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? "GET"
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined
+      calls.push({ url, method, body })
+      if (method === "POST" && url.endsWith("/dms")) {
+        return new Response(JSON.stringify({ id: "dm:alice:bob", name: "bob", kind: "dm", visibility: "private", unread: 0 }), { status: 201 })
+      }
+      if (method === "GET" && url.includes("/messages/search?")) {
+        return new Response(JSON.stringify({
+          results: [{ id: "m1", channel_id: "dm:alice:bob", author: "bob", body: "hello search", created_at: 1700000000000, thread_root_id: null }],
+        }), { status: 200 })
+      }
+      return new Response("not found", { status: 404 })
+    }) as typeof fetch
+
+    const dm = await mod.openDm("bob", fakeFetch)
+    assert.equal(dm.id, "dm:alice:bob")
+    assert.equal(dm.kind, "dm")
+
+    const results = await mod.searchMessages("hello", "dm:alice:bob", 10, fakeFetch)
+    assert.equal(results.length, 1)
+    assert.equal(results[0].id, "m1")
+    assert.ok(calls[1].url.includes("q=hello"))
+    assert.ok(calls[1].url.includes("channelId=dm%3Aalice%3Abob"))
+    assert.ok(calls[1].url.includes("limit=10"))
+  })
 })
