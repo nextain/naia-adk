@@ -43,6 +43,7 @@ export interface MessageItemProps extends MessageActions {
   canPin?: boolean
   isPinned?: boolean
   initialDeleteError?: string | null
+  initialPinError?: string | null
   highlighted?: boolean
   now?: Date
   compact?: boolean
@@ -60,6 +61,22 @@ export async function runMessageDelete(
     return true
   } catch {
     setDeleteError("삭제하지 못했습니다.")
+    return false
+  }
+}
+
+export async function runMessagePin(
+  action: ((m: Message) => Promise<void> | void) | undefined,
+  message: Message,
+  setPinError: (err: string | null) => void,
+): Promise<boolean> {
+  if (!action) return false
+  setPinError(null)
+  try {
+    await action(message)
+    return true
+  } catch {
+    setPinError("고정 상태를 변경하지 못했습니다.")
     return false
   }
 }
@@ -280,6 +297,7 @@ export function MessageItem({
   canPin,
   isPinned = false,
   initialDeleteError = null,
+  initialPinError = null,
   highlighted = false,
   now,
   compact = false,
@@ -302,6 +320,8 @@ export function MessageItem({
   const [editError, setEditError] = useState<string | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(initialDeleteError)
+  const [pinBusy, setPinBusy] = useState(false)
+  const [pinError, setPinError] = useState<string | null>(initialPinError)
   const isDeleted = Boolean(message.deleted_at)
   const isEdited = Boolean(message.edited_at) && !isDeleted
   const isMine = Boolean(viewerId && message.author_id === viewerId && message.author_kind === viewerKind)
@@ -317,6 +337,17 @@ export function MessageItem({
       await runMessageDelete(onDelete, message, setDeleteError)
     } finally {
       setDeleteBusy(false)
+    }
+  }
+
+  const handlePin = async () => {
+    const action = isPinned ? onUnpin : onPin
+    if (!action || pinBusy) return
+    setPinBusy(true)
+    try {
+      await runMessagePin(action, message, setPinError)
+    } finally {
+      setPinBusy(false)
     }
   }
 
@@ -449,6 +480,11 @@ export function MessageItem({
             {deleteError}
           </p>
         )}
+        {pinError && (
+          <p role="alert" data-testid="msg-pin-error" className="mt-1 text-xs text-red-400">
+            {pinError}
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <ReactionBar message={message} onReact={onReact} />
           {!compact && replyCount > 0 && (
@@ -472,10 +508,9 @@ export function MessageItem({
               data-testid={isPinned ? "msg-unpin" : "msg-pin"}
               title={isPinned ? "고정 해제" : "고정"}
               aria-label={isPinned ? "고정 해제" : "고정"}
-              onClick={() => {
-                void Promise.resolve(isPinned ? onUnpin?.(message) : onPin?.(message)).catch(() => undefined)
-              }}
-              className={`p-1 rounded-md hover:bg-neutral-800 ${isPinned ? "text-amber-300 hover:text-amber-200" : "text-neutral-500 hover:text-amber-200"}`}
+              disabled={pinBusy}
+              onClick={() => void handlePin()}
+              className={`p-1 rounded-md hover:bg-neutral-800 disabled:opacity-50 ${isPinned ? "text-amber-300 hover:text-amber-200" : "text-neutral-500 hover:text-amber-200"}`}
             >
               {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
             </button>
