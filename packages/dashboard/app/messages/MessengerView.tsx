@@ -8,6 +8,7 @@ import { DocPreview } from "./DocPreview"
 import { MessageItem } from "./MessageItem"
 import { ScheduleAddPanel } from "./ScheduleAddPanel"
 import {
+  MESSENGER_API,
   addChannelMember,
   alertTextFor,
   applyStreamEvent,
@@ -538,6 +539,8 @@ export function MessengerView({
   const locale = useLocale()
   const S = getMessengerStrings(locale)
   const f = fetchFn ?? ((...args: Parameters<typeof fetch>) => fetch(...args))
+  const [resolvedViewerId, setResolvedViewerId] = useState<string | null>(viewerId)
+  const effectiveViewerId = viewerId ?? resolvedViewerId
   const [state, setState] = useState<MessengerState>(initialState ?? { channels: [], messages: {}, alerts: [] })
   const [activeId, setActiveId] = useState<string | null>(initialChannelId ?? null)
   const [focusId, setFocusId] = useState<string | null>(initialMessageId)
@@ -548,6 +551,26 @@ export function MessengerView({
   const [hasMore, setHasMore] = useState<Record<string, boolean>>({})
   const [hidden, setHidden] = useState<Set<string>>(new Set())
   const [sideWidth, setSideWidth] = useState(440)
+  useEffect(() => {
+    if (viewerId || initialState) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await f(`${MESSENGER_API}/me`)
+        if (!res.ok || cancelled) return
+        const data = (await res.json()) as { id?: string }
+        if (!cancelled && typeof data?.id === "string" && data.id) {
+          setResolvedViewerId(data.id)
+        }
+      } catch {
+        // Ignore if /me is unavailable in test doubles
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [viewerId, initialState])
+
   const [showCreateChannel, setShowCreateChannel] = useState(initialShowCreateChannel)
   const [newChannelName, setNewChannelName] = useState("")
   const [newChannelVisibility, setNewChannelVisibility] = useState<ChannelVisibility>("public")
@@ -1253,12 +1276,12 @@ export function MessengerView({
               <MessageItem
                 key={m.id}
                 message={m}
-                viewerId={viewerId}
+                viewerId={effectiveViewerId}
                 isChannelAdmin={activeChannel?.my_role === "admin"}
                 canPin={
                   activeChannel?.kind === "dm" ||
                   activeChannel?.my_role === "admin" ||
-                  Boolean(viewerId && m.author_id === viewerId && m.author_kind === "human")
+                  Boolean(effectiveViewerId && m.author_id === effectiveViewerId && m.author_kind === "human")
                 }
                 isPinned={pinnedIds.has(m.id)}
                 now={now}

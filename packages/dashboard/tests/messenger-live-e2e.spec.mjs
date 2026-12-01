@@ -89,7 +89,16 @@ with sync_playwright() as p:
     )
     page = context.new_page()
 
-    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    def on_console(msg):
+        if msg.type != "error":
+            return
+        loc_url = (msg.location or {}).get("url", "")
+        # Optional Matrix nav-bar probe intentionally returns 404 when Matrix backend is disabled
+        if loc_url.endswith("/api/ax-messenger/status"):
+            return
+        console_errors.append(f"{msg.text} ({loc_url})" if loc_url else msg.text)
+
+    page.on("console", on_console)
     page.on("pageerror", lambda err: page_errors.append(str(err)))
     page.on("response", lambda res: http_5xx.append(f"{res.status} {res.url}") if res.status >= 500 else None)
 
