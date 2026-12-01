@@ -39,6 +39,7 @@ import { isLedgerRequestAllowed, queryPortalWorkLedger, type LedgerQueryParams }
 import { messengerEnabled } from "./portal-messenger.js"
 import {
   clampDateRange,
+  findCompanyScheduleItemById,
   parseStatesQueryParam,
   readCompanySchedules,
 } from "../company-schedule.js"
@@ -1479,8 +1480,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     if (!isValidScheduleItemId(id)) {
       return reply.code(400).send({ error: "Invalid schedule id" })
     }
-    const current = readCompanySchedules({ adkRoot: root })
-    const existing = current.items.find((item) => item.id === id)
+    const existing = findCompanyScheduleItemById({ adkRoot: root, id, env: process.env })
     if (!existing) {
       return reply.code(404).send({ error: "Schedule not found" })
     }
@@ -1553,8 +1553,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     if (!isValidScheduleItemId(id)) {
       return reply.code(400).send({ error: "Invalid schedule id" })
     }
-    const current = readCompanySchedules({ adkRoot: root })
-    if (!current.items.some((item) => item.id === id)) {
+    const existing = findCompanyScheduleItemById({ adkRoot: root, id, env: process.env })
+    if (!existing) {
       return reply.code(404).send({ error: "Schedule not found" })
     }
     const now = new Date().toISOString()

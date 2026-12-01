@@ -9,6 +9,7 @@ import {
 
 export const MAX_COMPANY_SCHEDULE_BYTES = 2 * 1024 * 1024
 export const MAX_COMPANY_RANGE_DAYS = 62
+export const MAX_REGULAR_LOOKUP_WINDOW_DAYS = 366
 
 export const DEFAULT_COMPANY_SCHEDULE_CANDIDATES = [
   "docs/common/alpha/schedule.md",
@@ -1140,6 +1141,83 @@ export function readCompanySchedules(options: ReadCompanyScheduleOptions): Compa
       regularDocPath: regularDoc?.sourceDocPath ?? null,
     },
   }
+}
+
+export interface FindCompanyScheduleItemOptions {
+  adkRoot: string
+  id: string
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>
+  today?: Date
+  includeCanceled?: boolean
+  allowedRegularStates?: readonly string[]
+}
+
+/**
+ * ID로 회사 일정(오버레이 적용 후 미삭제 항목)을 월 경계 제한 없이 단건 조회한다.
+ * - 마크다운 일정은 날짜 범위 필터 없이 전체를 읽는다(연도 미기재 시 today 기준 연도).
+ * - 정기 일정은 ID 끝의 YYYY-MM-DD를 today 기준 ±1년(366일) 이내로 검증한 뒤
+ *   해당 1일 구간만 안전하게 투영한다.
+ */
+export function findCompanyScheduleItemById(
+  options: FindCompanyScheduleItemOptions,
+): CompanyScheduleItem | null {
+  const env = options.env ?? process.env
+  const todayDate =
+    options.today instanceof Date && Number.isFinite(options.today.getTime())
+      ? options.today
+      : new Date()
+  const todayStr = formatUtcDate(todayDate)
+  const fallbackYear = Number(todayStr.slice(0, 4))
+
+  let rawItem: CompanyScheduleItem | undefined
+
+  if (options.id.startsWith("company:reg:")) {
+    const dateMatch = options.id.match(/:(\d{4}-\d{2}-\d{2})$/)
+    const targetDate = dateMatch?.[1]
+    if (!targetDate || !isValidDateStr(targetDate)) {
+      return null
+    }
+    if (Math.abs(daysBetween(todayStr, targetDate)) > MAX_REGULAR_LOOKUP_WINDOW_DAYS) {
+      return null
+    }
+    const regularDoc = resolveAndReadSource(
+      options.adkRoot,
+      env.NAIA_REGULAR_SCHEDULE_FILE,
+      DEFAULT_REGULAR_SCHEDULE_CANDIDATES,
+      [".yaml", ".yml"],
+    )
+    if (regularDoc) {
+      const regItems = parseRegularScheduleYaml(regularDoc.content, {
+        sourceDocPath: regularDoc.sourceDocPath,
+        from: targetDate,
+        to: targetDate,
+        allowedStates: options.allowedRegularStates,
+      })
+      rawItem = regItems.find((item) => item.id === options.id)
+    }
+  } else {
+    const companyDoc = resolveAndReadSource(
+      options.adkRoot,
+      env.NAIA_COMPANY_SCHEDULE_FILE,
+      DEFAULT_COMPANY_SCHEDULE_CANDIDATES,
+      [".md"],
+    )
+    if (companyDoc) {
+      const mdItems = parseCompanyScheduleMarkdown(companyDoc.content, {
+        sourceDocPath: companyDoc.sourceDocPath,
+        fallbackYear,
+        includeCanceled: options.includeCanceled,
+      })
+      rawItem = mdItems.find((item) => item.id === options.id)
+    }
+  }
+
+  if (!rawItem) {
+    return null
+  }
+
+  const applied = applyScheduleOverrides([rawItem], readScheduleOverrides(options.adkRoot, env))
+  return applied[0] ?? null
 }
 
 /**
