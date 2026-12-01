@@ -1,6 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import {
+  formatDiscordMessageBody,
+  sortDiscordMessages,
+  type DiscordMessage,
+} from './messenger-migrate.js'
 
 export interface AdkMsgConfig {
   baseUrl: string
@@ -268,6 +273,7 @@ export async function runAdkMsgCli(argv: string[], io: AdkMsgIo): Promise<number
         '  mentions [--unread]',
         '  wait [--timeout-ms N]',
         '  approve <approvalId> <approve|reject> [note]',
+        '  migrate <channelId> <dumpJsonPath>',
       ].join('\n') + '\n',
     )
     return 0
@@ -403,6 +409,49 @@ export async function runAdkMsgCli(argv: string[], io: AdkMsgIo): Promise<number
           payload,
         )
         io.stdout(`${res.id}\t${res.approval?.status ?? decision}\n`)
+        return 0
+      }
+
+      case 'migrate': {
+        const [channelId, dumpJsonPath] = rest
+        if (!channelId || !dumpJsonPath) {
+          throw new AdkMsgError('Usage: adk-msg migrate <channelId> <dumpJsonPath>')
+        }
+        const raw = fs.readFileSync(dumpJsonPath, 'utf8')
+        const parsed = JSON.parse(raw) as unknown
+        if (!Array.isArray(parsed)) {
+          throw new AdkMsgError('Discord dump JSON must be an array of messages')
+        }
+        const sorted = sortDiscordMessages(parsed as DiscordMessage[])
+        const idMap = new Map<string, string>()
+        const threadRootMap = new Map<string, string>()
+        let imported = 0
+        for (const msg of sorted) {
+          const discordId = String(msg.id ?? '').trim()
+          if (!discordId) continue
+          const body = formatDiscordMessageBody(msg)
+          const refId = msg.message_reference?.message_id
+            ? String(msg.message_reference.message_id).trim()
+            : ''
+          const mappedThreadRootId = refId ? (threadRootMap.get(refId) ?? idMap.get(refId)) : undefined
+          const payload: Record<string, unknown> = {
+            body,
+            txn_id: `discord:${discordId}`,
+          }
+          if (mappedThreadRootId) {
+            payload.thread_root_id = mappedThreadRootId
+          }
+          const created = await apiJson<{ id: string; thread_root_id?: string | null }>(
+            config,
+            'POST',
+            `/channels/${encodeURIComponent(channelId)}/messages`,
+            payload,
+          )
+          idMap.set(discordId, created.id)
+          threadRootMap.set(discordId, created.thread_root_id ?? created.id)
+          imported += 1
+        }
+        io.stdout(`imported=${imported} total=${sorted.length}\n`)
         return 0
       }
 
