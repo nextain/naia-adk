@@ -361,4 +361,40 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.ok(html.includes('data-testid="message-search-results"'), "메시지 검색 결과 패널이 있어야 한다")
     assert.ok(html.includes("검색된 DM 메시지"), "검색 결과 본문이 렌더링되어야 한다")
   })
+
+  it("PR-7: 채널 사이드바 @N 멘션 배지 및 헤더 @ 멘션 버튼·멘션함 패널 렌더링", () => {
+    const mentionState: MessengerState = {
+      ...state(),
+      channels: [
+        { id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0, unread_mentions_count: 0 } as any,
+        { id: "업무-요청", name: "업무-요청", kind: "channel", visibility: "public", unread: 4, unread_mentions_count: 2 } as any,
+      ],
+      messages: { 자유: [], "업무-요청": [] },
+    }
+    const html = render(
+      <MessengerView
+        initialState={mentionState}
+        initialChannelId="자유"
+        initialShowMentions={true as any}
+        initialMentions={[
+          {
+            message_id: "m-men-1",
+            channel_id: "업무-요청",
+            author: "alice",
+            body: "@demo2 확인 부탁해",
+            created_at: 1700000000000,
+            thread_root_id: null,
+            unread: true,
+          },
+        ] as any}
+        disableStream
+        now={now}
+      />,
+    )
+    assert.ok(html.includes('data-testid="channel-unread-mentions"'), "채널 사이드바에 @N 멘션 배지가 있어야 한다")
+    assert.ok(html.includes("@2"), "채널 사이드바에 @2 멘션 수가 표시되어야 한다")
+    assert.ok(html.includes('data-testid="mentions-inbox-btn"'), "헤더에 @ 멘션 버튼이 있어야 한다")
+    assert.ok(html.includes('data-testid="mentions-inbox-panel"'), "멘션함 패널이 렌더링되어야 한다")
+    assert.ok(html.includes("@demo2 확인 부탁해"), "멘션함 패널에 멘션 본문이 표시되어야 한다")
+  })
 })

@@ -382,4 +382,58 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
     const clamped = (s as any).searchMessages(alice, { query: 'alpha', limit: 1 });
     expect(clamped).toHaveLength(1);
   });
+
+  it('PR-7: extractMentions parses @mentions with dedup/lowercase and avoids email/mid-word false positives', async () => {
+    const mod = await import('../src/messenger-store.js') as any;
+    expect(typeof mod.extractMentions).toBe('function');
+    expect(mod.extractMentions('@demo2 확인 부탁해 @alpha-1 @DEMO2 (@bob.1)')).toEqual(['demo2', 'alpha-1', 'bob.1']);
+    expect(mod.extractMentions('contact user@nextain.io or foo@bar.com and word@mid')).toEqual([]);
+    expect(mod.extractMentions('[@naia] email user@nextain.io\n@coder_1')).toEqual(['naia', 'coder_1']);
+  });
+
+  it('PR-7: stores mentions, enforces permission isolation in listMentions, and updates unread_mentions_count with read cursor', () => {
+    const s = store();
+    const alice = { id: 'alice', kind: 'human' as const };
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+
+    // Public channel mention of bob by alice
+    const pubMention = s.createMessage('자유', alice, '@bob 확인 부탁해');
+    // Self-mention by bob should NOT count as unread mention
+    s.createMessage('자유', bob, '@bob 셀프 메모');
+    // Private channel (alice only) mentioning bob -> MUST NOT leak to bob
+    s.createChannel({ id: 'priv-only-alice', name: '비밀방', visibility: 'private' }, alice);
+    s.createMessage('priv-only-alice', alice, '@bob 비공개 채널 멘션');
+    // DM between alice and carol mentioning bob -> MUST NOT leak to bob
+    const dmAC = s.openOrCreateDm(alice, 'carol');
+    s.createMessage(dmAC.id, alice, '@bob 타인 DM 멘션');
+
+    // bob's channels should have unread_mentions_count === 1 on 자유
+    const bobChBefore = s.channels(bob).find((c: any) => c.id === '자유') as any;
+    expect(bobChBefore.unread_mentions_count).toBe(1);
+
+    // listMentions for bob: only public channel mentions (no private/other-DM leak)
+    const bobMentions = (s as any).listMentions(bob, { unreadOnly: true });
+    expect(bobMentions).toHaveLength(1);
+    expect(bobMentions[0]).toMatchObject({
+      message_id: pubMention.id,
+      channel_id: '자유',
+      author: 'alice',
+      body: '@bob 확인 부탁해',
+      thread_root_id: null,
+      unread: true,
+    });
+
+    // After bob marks 자유 as read, unreadOnly=true is empty and unread_mentions_count resets to 0
+    s.markRead('자유', bob, pubMention.id);
+    const bobChAfter = s.channels(bob).find((c: any) => c.id === '자유') as any;
+    expect(bobChAfter.unread_mentions_count).toBe(0);
+    expect((s as any).listMentions(bob, { unreadOnly: true })).toHaveLength(0);
+    const bobAll = (s as any).listMentions(bob, { unreadOnly: false });
+    expect(bobAll.find((m: any) => m.message_id === pubMention.id)?.unread).toBe(false);
+
+    // limit clamping
+    const limited = (s as any).listMentions(bob, { unreadOnly: false, limit: 1 });
+    expect(limited).toHaveLength(1);
+  });
 });
