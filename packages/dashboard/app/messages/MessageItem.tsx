@@ -18,7 +18,7 @@ import {
   taskHref,
   type Message,
 } from "./messenger"
-import { useLocale } from "../i18n/provider.tsx"
+import { useLocale, useT } from "../i18n/provider.tsx"
 
 export interface MessageActions {
   onReact?: (m: Message, emoji: string) => void
@@ -53,6 +53,7 @@ export async function runMessageDelete(
   onDelete: ((m: Message) => Promise<void> | void) | undefined,
   message: Message,
   setDeleteError: (err: string | null) => void,
+  errorMessage = "삭제하지 못했습니다.",
 ): Promise<boolean> {
   if (!onDelete) return false
   setDeleteError(null)
@@ -60,7 +61,7 @@ export async function runMessageDelete(
     await onDelete(message)
     return true
   } catch {
-    setDeleteError("삭제하지 못했습니다.")
+    setDeleteError(errorMessage)
     return false
   }
 }
@@ -69,6 +70,7 @@ export async function runMessagePin(
   action: ((m: Message) => Promise<void> | void) | undefined,
   message: Message,
   setPinError: (err: string | null) => void,
+  errorMessage = "고정 상태를 변경하지 못했습니다.",
 ): Promise<boolean> {
   if (!action) return false
   setPinError(null)
@@ -76,7 +78,7 @@ export async function runMessagePin(
     await action(message)
     return true
   } catch {
-    setPinError("고정 상태를 변경하지 못했습니다.")
+    setPinError(errorMessage)
     return false
   }
 }
@@ -166,6 +168,7 @@ export function ApprovalCard({
 }) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
+  const t = useT()
   const approval = message.approval!
   const form = parseApprovalForm(message.body, approval)
   const [busy, setBusy] = useState(false)
@@ -314,6 +317,7 @@ export function MessageItem({
 }: MessageItemProps) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
+  const t = useT()
   const [editing, setEditing] = useState(false)
   const [editBody, setEditBody] = useState(message.body)
   const [editBusy, setEditBusy] = useState(false)
@@ -334,7 +338,7 @@ export function MessageItem({
     if (!onDelete || deleteBusy) return
     setDeleteBusy(true)
     try {
-      await runMessageDelete(onDelete, message, setDeleteError)
+      await runMessageDelete(onDelete, message, setDeleteError, t("msg.deleteFailed"))
     } finally {
       setDeleteBusy(false)
     }
@@ -345,7 +349,7 @@ export function MessageItem({
     if (!action || pinBusy) return
     setPinBusy(true)
     try {
-      await runMessagePin(action, message, setPinError)
+      await runMessagePin(action, message, setPinError, t("msg.pinFailed"))
     } finally {
       setPinBusy(false)
     }
@@ -360,7 +364,7 @@ export function MessageItem({
       await onEdit(message, editBody)
       setEditing(false)
     } catch {
-      setEditError("수정하지 못했습니다.")
+      setEditError(t("msg.editFailed"))
     } finally {
       setEditBusy(false)
     }
@@ -386,7 +390,7 @@ export function MessageItem({
           </time>
           {isEdited && (
             <span data-testid="msg-edited-badge" className="text-[11px] text-neutral-500">
-              (수정됨)
+              {t("msg.edited")}
             </span>
           )}
           {(() => {
@@ -413,7 +417,7 @@ export function MessageItem({
         </div>
         {isDeleted ? (
           <p data-testid="msg-deleted" className="mt-0.5 text-sm italic text-neutral-500">
-            삭제된 메시지입니다
+            {t("msg.deleted")}
           </p>
         ) : editing ? (
           <form data-testid="msg-edit-form" onSubmit={submitEdit} className="mt-1 space-y-1.5">
@@ -432,7 +436,7 @@ export function MessageItem({
                 disabled={editBusy || !editBody.trim()}
                 className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
               >
-                저장
+                {t("msg.save")}
               </button>
               <button
                 type="button"
@@ -444,7 +448,7 @@ export function MessageItem({
                 }}
                 className="rounded-md px-2.5 py-1 text-xs text-neutral-400 hover:text-white"
               >
-                취소
+                {S.cancel}
               </button>
             </div>
           </form>
@@ -506,8 +510,8 @@ export function MessageItem({
             <button
               type="button"
               data-testid={isPinned ? "msg-unpin" : "msg-pin"}
-              title={isPinned ? "고정 해제" : "고정"}
-              aria-label={isPinned ? "고정 해제" : "고정"}
+              title={isPinned ? t("msg.unpin") : t("msg.pin")}
+              aria-label={isPinned ? t("msg.unpin") : t("msg.pin")}
               disabled={pinBusy}
               onClick={() => void handlePin()}
               className={`p-1 rounded-md hover:bg-neutral-800 disabled:opacity-50 ${isPinned ? "text-amber-300 hover:text-amber-200" : "text-neutral-500 hover:text-amber-200"}`}
@@ -519,8 +523,8 @@ export function MessageItem({
             <button
               type="button"
               data-testid="msg-edit"
-              title="수정"
-              aria-label="수정"
+              title={t("msg.edit")}
+              aria-label={t("msg.edit")}
               onClick={() => {
                 setEditBody(message.body)
                 setEditError(null)
@@ -535,8 +539,8 @@ export function MessageItem({
             <button
               type="button"
               data-testid="msg-delete"
-              title="삭제"
-              aria-label="삭제"
+              title={t("msg.delete")}
+              aria-label={t("msg.delete")}
               disabled={deleteBusy}
               onClick={() => void handleDelete()}
               className="p-1 rounded-md text-neutral-500 hover:text-red-300 hover:bg-neutral-800 disabled:opacity-50"
