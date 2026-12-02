@@ -64,12 +64,12 @@ function buildHeaders(config: AdkMsgConfig, extra?: Record<string, string>): Rec
   return headers
 }
 
-async function apiJson<T>(
+async function apiJsonWithHeaders<T>(
   config: AdkMsgConfig,
   method: string,
   routePath: string,
   body?: unknown,
-): Promise<T> {
+): Promise<{ data: T; headers: Headers }> {
   const fetchFn = getFetch(config)
   const headers = buildHeaders(config, body !== undefined ? { 'content-type': 'application/json' } : undefined)
   const res = await fetchFn(`${normalizedBaseUrl(config)}${routePath}`, {
@@ -94,7 +94,17 @@ async function apiJson<T>(
     }
     throw new AdkMsgError(`HTTP ${res.status}: ${detail}`, res.status)
   }
-  return (await res.json()) as T
+  return { data: (await res.json()) as T, headers: res.headers }
+}
+
+async function apiJson<T>(
+  config: AdkMsgConfig,
+  method: string,
+  routePath: string,
+  body?: unknown,
+): Promise<T> {
+  const { data } = await apiJsonWithHeaders<T>(config, method, routePath, body)
+  return data
 }
 
 async function uploadAttachment(config: AdkMsgConfig, filePath: string): Promise<{ id: string; name: string }> {
@@ -426,6 +436,7 @@ export async function runAdkMsgCli(argv: string[], io: AdkMsgIo): Promise<number
         const idMap = new Map<string, string>()
         const threadRootMap = new Map<string, string>()
         let imported = 0
+        let skipped = 0
         for (const msg of sorted) {
           const discordId = String(msg.id ?? '').trim()
           if (!discordId) continue
@@ -441,7 +452,10 @@ export async function runAdkMsgCli(argv: string[], io: AdkMsgIo): Promise<number
           if (mappedThreadRootId) {
             payload.thread_root_id = mappedThreadRootId
           }
-          const created = await apiJson<{ id: string; thread_root_id?: string | null }>(
+          const { data: created, headers: resHeaders } = await apiJsonWithHeaders<{
+            id: string
+            thread_root_id?: string | null
+          }>(
             config,
             'POST',
             `/channels/${encodeURIComponent(channelId)}/messages`,
@@ -449,9 +463,13 @@ export async function runAdkMsgCli(argv: string[], io: AdkMsgIo): Promise<number
           )
           idMap.set(discordId, created.id)
           threadRootMap.set(discordId, created.thread_root_id ?? created.id)
-          imported += 1
+          if (resHeaders.get('x-messenger-existed') === '1') {
+            skipped += 1
+          } else {
+            imported += 1
+          }
         }
-        io.stdout(`imported=${imported} total=${sorted.length}\n`)
+        io.stdout(`migrated channel=${channelId} imported=${imported} skipped=${skipped}\n`)
         return 0
       }
 
