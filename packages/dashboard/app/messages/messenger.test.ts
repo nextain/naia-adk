@@ -559,4 +559,49 @@ describe("PR-4 bridge: idempotent txn_id, thread_root_id, task_id, 403 & 202", (
     assert.ok(calls[1].url.includes("channelId=dm%3Aalice%3Abob"))
     assert.ok(calls[1].url.includes("limit=10"))
   })
+
+  it("PR-7: fetchMentions helper and Channel.unread_mentions_count normalization", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    const calls: string[] = []
+    const fakeFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      calls.push(url)
+      if (url.includes("/mentions")) {
+        return new Response(
+          JSON.stringify({
+            mentions: [
+              {
+                message_id: "m-mention-1",
+                channel_id: "자유",
+                author: "alice",
+                body: "@bob 확인 부탁해",
+                created_at: 1700000000000,
+                thread_root_id: null,
+                unread: true,
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.endsWith("/channels")) {
+        return new Response(
+          JSON.stringify([{ id: "자유", name: "자유", kind: "channel", unread: 3, unread_mentions_count: 2 }]),
+          { status: 200 },
+        )
+      }
+      return new Response("not found", { status: 404 })
+    }) as typeof fetch
+
+    const mentions = await mod.fetchMentions(true, 15, fakeFetch)
+    assert.equal(mentions.length, 1)
+    assert.equal(mentions[0].message_id, "m-mention-1")
+    assert.equal(mentions[0].unread, true)
+    assert.ok(calls[0].includes("/mentions"))
+    assert.ok(calls[0].includes("unreadOnly=true"))
+    assert.ok(calls[0].includes("limit=15"))
+
+    const channels = await mod.loadChannels(fakeFetch)
+    assert.equal(channels[0].unread_mentions_count, 2)
+  })
 })

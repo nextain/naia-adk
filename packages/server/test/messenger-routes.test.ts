@@ -633,4 +633,57 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
   expect(pctSearch.statusCode).toBe(200)
   expect(pctSearch.json().results).toHaveLength(1)
  })
+
+ it('PR-7: GET /mentions permission isolation, unreadOnly/limit, and GET /channels unread_mentions_count reset on read', async () => {
+  const {app,url,headers}=await fixture()
+  const bob={...headers,'x-ax-account-key':'bob-human'}
+  const carol={...headers,'x-ax-account-key':'carol-human'}
+
+  // Public mention of bob-human by test-human
+  const pubRes=await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent('자유')}/messages`,headers,payload:{body:'@bob-human 공지 확인해줘'}})
+  expect(pubRes.statusCode).toBe(200)
+  const pubMsg=pubRes.json()
+
+  // Private channel (test-human only) mentioning bob-human -> must never leak
+  await app.inject({method:'POST',url:`${url}/channels`,headers,payload:{id:'priv-mention-test',name:'비공개',visibility:'private'}})
+  await app.inject({method:'POST',url:`${url}/channels/priv-mention-test/messages`,headers,payload:{body:'@bob-human 비밀방 멘션'}})
+
+  // DM between test-human and carol-human mentioning bob-human -> must never leak
+  const dmRes=await app.inject({method:'POST',url:`${url}/dms`,headers,payload:{peerId:'carol-human'}})
+  const dmId=dmRes.json().id
+  await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent(dmId)}/messages`,headers,payload:{body:'@bob-human 남의 DM 멘션'}})
+
+  // GET /channels reports unread_mentions_count = 1 for bob-human on 자유
+  const chBefore=await app.inject({url:`${url}/channels`,headers:bob})
+  expect(chBefore.statusCode).toBe(200)
+  expect(chBefore.json().find((c:any)=>c.id==='자유')?.unread_mentions_count).toBe(1)
+
+  // GET /mentions?unreadOnly=true returns only the accessible public mention
+  const mentionsUnread=await app.inject({url:`${url}/mentions?unreadOnly=true&limit=10`,headers:bob})
+  expect(mentionsUnread.statusCode).toBe(200)
+  expect(mentionsUnread.json().mentions).toHaveLength(1)
+  expect(mentionsUnread.json().mentions[0]).toMatchObject({
+   message_id:pubMsg.id,
+   channel_id:'자유',
+   author:'test-human',
+   body:'@bob-human 공지 확인해줘',
+   unread:true,
+  })
+
+  // Mark 자유 as read -> unreadOnly=true becomes empty, unread_mentions_count becomes 0
+  const readRes=await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent('자유')}/read`,headers:bob,payload:{last_message_id:pubMsg.id}})
+  expect(readRes.statusCode).toBe(200)
+
+  const chAfter=await app.inject({url:`${url}/channels`,headers:bob})
+  expect(chAfter.json().find((c:any)=>c.id==='자유')?.unread_mentions_count).toBe(0)
+
+  const mentionsUnreadAfter=await app.inject({url:`${url}/mentions?unreadOnly=true`,headers:bob})
+  expect(mentionsUnreadAfter.statusCode).toBe(200)
+  expect(mentionsUnreadAfter.json().mentions).toHaveLength(0)
+
+  const mentionsAllAfter=await app.inject({url:`${url}/mentions?unreadOnly=false`,headers:bob})
+  expect(mentionsAllAfter.statusCode).toBe(200)
+  expect(mentionsAllAfter.json().mentions).toHaveLength(1)
+  expect(mentionsAllAfter.json().mentions[0].unread).toBe(false)
+ })
 })
