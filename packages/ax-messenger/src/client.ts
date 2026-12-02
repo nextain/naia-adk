@@ -7,8 +7,8 @@ import {
   type MatrixClient,
   type Room,
 } from "matrix-js-sdk"
-import { AxMessengerError, invalidInput, isAxMessengerError, toAxError } from "./errors.js"
-import type { AxChatMessage, AxFile, AxParticipant, AxRoomSummary, AxSession, AxTextOptions } from "./types.js"
+import { AxMessengerError, invalidInput, isAxMessengerError, sanitizeForLog, toAxError } from "./errors.js"
+import type { AxChatMessage, AxFile, AxOutboxItem, AxParticipant, AxRoomSummary, AxSession, AxTextOptions } from "./types.js"
 
 type ClientLogger = NonNullable<Parameters<typeof createClient>[0]["logger"]>
 const silentLogger: ClientLogger = {
@@ -35,7 +35,12 @@ export function normalizeSession(session: AxSession): AxSession {
 export function messageFromEvent(event: MatrixEvent, roomId: string): AxChatMessage | null {
   const content = event.getContent()
   if (event.getType() !== EventType.RoomMessage || typeof content?.body !== "string") return null
-  const replyId = event.replyEventId
+  const relatesTo = content["m.relates_to"]
+  const threadRootEventId =
+    relatesTo?.rel_type === "m.thread" && typeof relatesTo.event_id === "string" && relatesTo.event_id
+      ? relatesTo.event_id
+      : undefined
+  const replyId = event.replyEventId ?? relatesTo?.["m.in_reply_to"]?.event_id
   const mentions = content["m.mentions"]?.user_ids
   // 인용 fallback은 원문 증거가 아니다. 관계가 있을 때만 표준 접두부를 제거한다.
   const body = replyId ? content.body.replace(/^(?:> [^\n]*(?:\n|$))+\n?/, "") : content.body
@@ -50,6 +55,7 @@ export function messageFromEvent(event: MatrixEvent, roomId: string): AxChatMess
     mimeType: content.info?.mimetype,
     size: content.info?.size,
     ...(typeof replyId === "string" && replyId ? { replyToEventId: replyId } : {}),
+    ...(threadRootEventId ? { threadRootEventId } : {}),
     ...(Array.isArray(mentions) && mentions.every((id: unknown) => typeof id === "string")
       ? { mentionUserIds: [...mentions] as string[] } : {}),
   }
@@ -60,6 +66,8 @@ export class AxMessengerClient {
   private generation = 0
   private readonly messageListeners: Array<(event: MatrixEvent) => void> = []
   private readonly syncListeners: Array<() => void> = []
+  private readonly outbox: AxOutboxItem[] = []
+  private flushingOutbox = false
 
   private constructor(
     readonly session: AxSession,
@@ -155,6 +163,7 @@ export class AxMessengerClient {
     }
     const listener = () => {
       if (generation !== this.generation) return
+      void this.flushOutbox().catch(() => { /* Retry on the next sync. */ })
       void this.acceptInvites().then(() => {
         if (generation === this.generation) onRoomsChanged?.()
       })
@@ -202,6 +211,37 @@ export class AxMessengerClient {
     }))
   }
 
+  getOutbox(): readonly AxOutboxItem[] {
+    return this.outbox.map((item) => ({
+      ...item,
+      ...(item.options ? { options: { ...item.options } } : {}),
+    }))
+  }
+
+  async flushOutbox(): Promise<number> {
+    if (this.flushingOutbox || this.outbox.length === 0) return 0
+    this.flushingOutbox = true
+    let flushed = 0
+    try {
+      while (this.outbox.length > 0) {
+        const item = this.outbox[0]
+        try {
+          await this.sendText(item.roomId, item.body, { ...item.options, txnId: item.txnId })
+          flushed += 1
+        } catch (error) {
+          if (isAxMessengerError(error) && error.kind === "network") break
+          // Drop non-network poison items so subsequent queued messages are not starved.
+          const detail = isAxMessengerError(error) ? error.detail : toAxError(error, "").detail
+          console.warn(sanitizeForLog(`ax-outbox: drop poison txnId=${item.txnId} ${detail}`, 300))
+          this.removeOutboxItem(item.txnId)
+        }
+      }
+      return flushed
+    } finally {
+      this.flushingOutbox = false
+    }
+  }
+
   // FE-ax1-02-05 보내기. 429·413 갈래는 kind로 구분해 돌려준다.
   async sendText(roomId: string, body: string, options?: AxTextOptions): Promise<void> {
     const text = (body ?? "").trim()
@@ -211,6 +251,14 @@ export class AxMessengerClient {
     if (mentionIds !== undefined && (!Array.isArray(mentionIds) ||
       !mentionIds.every((id) => typeof id === "string" && /^@[^\s:]+:[^\s]+$/.test(id)))) {
       throw invalidInput("멘션할 사용자 아이디를 확인해 주세요.")
+    }
+    const threadRootId = options?.threadRootEventId
+    if (threadRootId !== undefined && (typeof threadRootId !== "string" || !/^\$\S+$/.test(threadRootId))) {
+      throw invalidInput("스레드 원문을 확인해 주세요.")
+    }
+    const txnId = options?.txnId
+    if (txnId !== undefined && (typeof txnId !== "string" || !txnId.trim())) {
+      throw invalidInput("전송 식별자를 확인해 주세요.")
     }
     const replyId = options?.replyToEventId
     try {
@@ -231,7 +279,31 @@ export class AxMessengerClient {
           throw invalidInput("답할 원문을 확인해 주세요.")
         }
       }
-      if (replyId || mentionIds?.length) {
+      const relatesTo = threadRootId
+        ? {
+            rel_type: "m.thread",
+            event_id: threadRootId,
+            is_falling_back: true,
+            "m.in_reply_to": { event_id: replyId ?? threadRootId },
+          }
+        : replyId
+          ? { "m.in_reply_to": { event_id: replyId } }
+          : undefined
+      if (txnId) {
+        const original = replyEvent && messageFromEvent(replyEvent, roomId)
+        const quoted = original?.body.replace(/\r\n?/g, "\n").split("\n")
+        const replyBody = quoted && replyEvent
+          ? `> <${replyEvent.getSender()}> ${quoted.join("\n> ")}\n\n${text}`
+          : text
+        const content: Record<string, unknown> = {
+          msgtype: MsgType.Text,
+          body: replyBody,
+          ...(mentionIds?.length ? { "m.mentions": { user_ids: [...new Set(mentionIds)] } } : {}),
+          ...(relatesTo ? { "m.relates_to": relatesTo } : {}),
+        }
+        await this.matrix.sendEvent(roomId, EventType.RoomMessage, content as never, txnId)
+        this.removeOutboxItem(txnId)
+      } else if (replyId || threadRootId || mentionIds?.length) {
         const original = replyEvent && messageFromEvent(replyEvent, roomId)
         const quoted = original?.body.replace(/\r\n?/g, "\n").split("\n")
         const replyBody = quoted && replyEvent
@@ -241,14 +313,18 @@ export class AxMessengerClient {
           msgtype: MsgType.Text,
           body: replyBody,
           "m.mentions": mentionIds?.length ? { user_ids: [...new Set(mentionIds)] } : {},
-          ...(replyId ? { "m.relates_to": { "m.in_reply_to": { event_id: replyId } } } : {}),
+          ...(relatesTo ? { "m.relates_to": relatesTo } : {}),
         })
       } else {
         await this.matrix.sendTextMessage(roomId, text)
       }
     } catch (error) {
       if (isAxMessengerError(error)) throw error
-      throw toAxError(error, "메시지를 보내지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
+      const axError = toAxError(error, "메시지를 보내지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
+      if (txnId && axError.kind === "network") {
+        this.enqueueOutbox({ roomId, body: text, options: { ...options, txnId }, txnId })
+      }
+      throw axError
     }
   }
 
@@ -341,6 +417,16 @@ export class AxMessengerClient {
       lastMessage: latest ? messageFromEvent(latest, room.roomId)?.body : undefined,
       lastMessageAt: latest?.getTs(),
     }
+  }
+
+  private enqueueOutbox(item: AxOutboxItem): void {
+    if (this.outbox.some((existing) => existing.txnId === item.txnId)) return
+    this.outbox.push(item)
+  }
+
+  private removeOutboxItem(txnId: string): void {
+    const index = this.outbox.findIndex((item) => item.txnId === txnId)
+    if (index >= 0) this.outbox.splice(index, 1)
   }
 
   private async acceptInvites(): Promise<void> {

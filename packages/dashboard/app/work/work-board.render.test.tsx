@@ -269,4 +269,22 @@ describe("WorkBoard render", () => {
     assert.ok(summaryHtml.includes('data-highlighted="true"'))
     assert.ok(summaryHtml.includes("ring-2 ring-amber-400/80 border-amber-500/80"))
   })
+
+  it("renders focus banner and filters by valid focusTaskId, ignoring XSS values", () => {
+    const focused = renderToStaticMarkup(
+      <WorkBoard status="ready" ledger={sampleLedger} hasBoard={false} focusTaskId="card-overdue" />,
+    )
+    assert.ok(focused.includes('data-testid="work-focus-task"'))
+    assert.ok(focused.includes("card-overdue"))
+    assert.ok(focused.includes("장부 보드 연동"))
+    assert.ok(!focused.includes("일정 화면 연결"))
+
+    const xss = renderToStaticMarkup(
+      <WorkBoard status="ready" ledger={sampleLedger} hasBoard={false} focusTaskId='"><script>alert(1)</script>' />,
+    )
+    assert.ok(!xss.includes('data-testid="work-focus-task"'))
+    assert.ok(!xss.includes("<script>"))
+    assert.ok(xss.includes("장부 보드 연동"))
+    assert.ok(xss.includes("일정 화면 연결"))
+  })
 })

@@ -134,6 +134,14 @@ export function normalizeWorkTab(tabParam?: string | null, viewParam?: string | 
   return "summary"
 }
 
+const SAFE_WORK_TASK_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
+
+export function normalizeWorkTask(taskParam?: string | null): string | null {
+  if (typeof taskParam !== "string") return null
+  const trimmed = taskParam.trim()
+  return SAFE_WORK_TASK_ID_RE.test(trimmed) ? trimmed : null
+}
+
 export function isSafeHttpUrl(url: string | null | undefined): url is string {
   return typeof url === "string" && /^https?:\/\//i.test(url.trim())
 }

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
 import test from "node:test"
 import { createClient, MatrixEvent } from "matrix-js-sdk"
+import { createSessionRelay, loadRelayConfig, relayName } from "./ai-relay.js"
+import { openAiLedger } from "./ai-ledger.js"
+import { createAiFileStore } from "./ai-store.js"
 import { AxMessengerClient, messageFromEvent, type MatrixClient } from "./index.js"
 
 const roomId = "!shared:local"
@@ -233,4 +239,83 @@ test("조회 실패와 조회 중 세션 종료 또는 탈퇴는 발송하지 �
   fetchEvent = async () => { client.stop(); return event("$old", alice, { msgtype: "m.text", body: "원문" }).event }
   await assert.rejects(client.sendText(roomId, "답", { replyToEventId: "$old" }))
   assert.equal(sends, 0)
+})
+
+test("m.thread 관계 수신 시 threadRootEventId와 replyToEventId를 함께 추출한다", () => {
+  const received = event("$thread-reply", bob, {
+    msgtype: "m.text",
+    body: "> <@alice:local> 스레드 원문\n\n스레드 답글",
+    "m.relates_to": {
+      rel_type: "m.thread",
+      event_id: "$thread-root",
+      is_falling_back: true,
+      "m.in_reply_to": { event_id: "$prev-msg" },
+    },
+  })
+  const parsed = messageFromEvent(received, roomId)
+  assert.equal(parsed?.body, "스레드 답글")
+  assert.equal(parsed?.threadRootEventId, "$thread-root")
+  assert.equal(parsed?.replyToEventId, "$prev-msg")
+})
+
+test("sendText는 threadRootEventId와 replyToEventId로 m.thread 페이로드를 전송한다", async () => {
+  const prev = event("$prev-msg", alice, { msgtype: "m.text", body: "이전 글" })
+  let sent: Record<string, unknown> | undefined
+  const client = AxMessengerClient.fromSession(session(bob), {
+    getRoom: () => ({ getMyMembership: () => "join", getLiveTimeline: () => ({ getEvents: () => [prev] }) }),
+    sendMessage: async (_room: string, content: Record<string, unknown>) => { sent = content },
+  } as unknown as MatrixClient)
+  await client.sendText(roomId, "스레드 이어쓰기", {
+    threadRootEventId: "$thread-root",
+    replyToEventId: "$prev-msg",
+  })
+  assert.deepEqual(sent?.["m.relates_to"], {
+    rel_type: "m.thread",
+    event_id: "$thread-root",
+    is_falling_back: true,
+    "m.in_reply_to": { event_id: "$prev-msg" },
+  })
+})
+
+test("ai-relay는 스레드 내 질문에 답할 때 threadRootEventId를 유지해 회신한다", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ax-relay-thread-"))
+  const limits = { rateLimitMaxCalls: 20, rateLimitWindowMs: 100000, maxInputSize: 100, maxOutputTokens: 20 }
+  const ledger = openAiLedger(path.join(dir, "usage"), limits)
+  const store = createAiFileStore(path.join(dir, "usage"))
+  const sent: Array<{ room: string; body: string; txn: string; content: Record<string, unknown> }> = []
+  const now = Date.now()
+  try {
+    const relay = createSessionRelay({
+      dataDir: dir,
+      orgId: "org",
+      limits,
+      ledger,
+      store,
+      config: loadRelayConfig({ AX_AI_RELAY_STABLE_MS: "0", AX_AI_RELAY_TIMEOUT_MS: "1000" }),
+      now: () => now,
+      sendText: async (room, body, txn, content) => { sent.push({ room, body, txn, content }) },
+    })
+    await relay.init()
+    await relay.forward({
+      roomId,
+      eventId: "$q-thread",
+      sender: alice,
+      timestamp: now,
+      body: "스레드 질문",
+      threadRootEventId: "$thread-root",
+    })
+    const replyPath = path.join(dir, "relay", "replies", `${relayName("$q-thread")}.md`)
+    await writeFile(replyPath, "스레드 답변", "utf8")
+    await relay.poll()
+    assert.equal(sent.length, 1)
+    assert.deepEqual(sent[0].content["m.relates_to"], {
+      rel_type: "m.thread",
+      event_id: "$thread-root",
+      is_falling_back: true,
+      "m.in_reply_to": { event_id: "$q-thread" },
+    })
+  } finally {
+    ledger.close()
+    await rm(dir, { recursive: true, force: true })
+  }
 })

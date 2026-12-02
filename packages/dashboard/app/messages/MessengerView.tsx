@@ -254,7 +254,7 @@ export interface ThreadPanelProps {
     onAddToSchedule: (m: Message) => void
   }
   onClose: () => void
-  onSend: (body: string, attachmentIds: string[]) => Promise<void>
+  onSend: (body: string, attachmentIds: string[], txnId?: string) => Promise<{ queued?: boolean } | void>
   onUpload: (file: File) => Promise<import("./messenger").Attachment>
   draftControl?: { draft: ComposerDraft; update: React.Dispatch<React.SetStateAction<ComposerDraft>> }
 }
@@ -491,11 +491,12 @@ export function MessengerView({
     writeUrl(messagesHref(id, messageId))
   }
 
-  const send = async (body: string, attachmentIds: string[], replyTo: string | null) => {
+  const send = async (body: string, attachmentIds: string[], replyTo: string | null, txnId?: string) => {
     if (!activeId) return
-    const msg = await postMessage(activeId, body, replyTo, attachmentIds, f)
+    const msg = await postMessage(activeId, body, replyTo, attachmentIds, f, { threadRootId: replyTo, txnId })
     stickRef.current = true
     setState((s) => ({ ...s, messages: { ...s.messages, [msg.channel_id || activeId]: upsertMessage(s.messages[msg.channel_id || activeId] ?? [], { ...msg, channel_id: msg.channel_id || activeId }) } }))
+    return { queued: msg.delivery_status === "queued" }
   }
 
   const react = async (m: Message, emoji: string) => {
@@ -579,7 +580,7 @@ export function MessengerView({
         actions={actions}
         draftControl={{ draft: threadDrafts[draftKey] ?? createComposerDraft(), update: updateThreadDraft(draftKey) }}
         onClose={() => setPanel(null)}
-        onSend={(body, ids) => send(body, ids, threadRoot.id)}
+        onSend={(body, ids, txnId) => send(body, ids, threadRoot.id, txnId)}
         onUpload={upload}
       />
     ) : null
@@ -670,7 +671,7 @@ export function MessengerView({
             <Composer
               key={activeChannel.id}
               placeholder={S.placeholder(channelLabel(activeChannel).replace("# ", "#"))}
-              onSend={(body, ids) => send(body, ids, null)}
+              onSend={(body, ids, txnId) => send(body, ids, null, txnId)}
               onUpload={upload}
             />
           )}

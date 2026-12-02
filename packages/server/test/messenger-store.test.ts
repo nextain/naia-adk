@@ -215,4 +215,20 @@ describe('messenger file permissions', () => {
     const byAgent = s.createMessage('자유', { id: 'owner', kind: 'agent' }, '에이전트');
     expect(s.message(byAgent.id, human)?.author_name).toBeNull();
   });
+  it('returns existing row cleanly on SQLITE_CONSTRAINT_UNIQUE race for txn_id', () => {
+    const s = store();
+    const first = s.createMessage('자유', human, 'race-body', undefined, false, { txnId: 'txn-race-001' });
+    const realFind = s.findMessageByTxn.bind(s);
+    let skipped = false;
+    s.findMessageByTxn = (channelId, author, txnId) => {
+      if (!skipped) {
+        skipped = true;
+        return undefined;
+      }
+      return realFind(channelId, author, txnId);
+    };
+    const second = s.createMessage('자유', human, 'race-body', undefined, false, { txnId: 'txn-race-001' });
+    expect(second.id).toBe(first.id);
+    expect(second.txn_id).toBe('txn-race-001');
+  });
 });

@@ -201,4 +201,82 @@ describe("대화 화면 (메신저 1차)", () => {
     const html = render(<MessageItem message={m("x")} onReply={() => undefined} onReact={() => undefined} now={now} />)
     assert.ok(html.includes('data-testid="msg-reaction-add"') && html.includes('data-testid="msg-reply"'))
   })
+
+  it("PR-4: 안전한 task_id 배지 링크를 표시하고 XSS 값은 무시한다", () => {
+    const withTask = render(<MessageItem message={{ ...m("t1"), task_id: "TASK-2026-009" } as any} now={now} />)
+    assert.ok(withTask.includes('data-testid="msg-task-link"'))
+    assert.ok(withTask.includes('href="/work?task=TASK-2026-009"'))
+    assert.ok(withTask.includes("TASK-2026-009"))
+
+    const withXss = render(<MessageItem message={{ ...m("t2"), task_id: '"><script>alert(1)</script>' } as any} now={now} />)
+    assert.ok(!withXss.includes('data-testid="msg-task-link"'))
+    assert.ok(!withXss.includes("<script>"))
+  })
+
+  it("PR-4: 오프라인 대기열(queued) 상태 배지를 표시한다", () => {
+    const queued = render(<MessageItem message={{ ...m("q1"), delivery_status: "queued" } as any} now={now} />)
+    assert.ok(queued.includes('data-testid="msg-queued-badge"'))
+  })
+
+  it("PR-4 polish: Composer retains pendingTxnId on pure retry, but resets it on text/file edit", async () => {
+    const mod = (await import("./Composer.tsx")) as any
+    assert.equal(typeof mod.setDraftText, "function")
+    assert.equal(typeof mod.setDraftFiles, "function")
+    assert.equal(typeof mod.resolveSendTxnId, "function")
+
+    const initial = mod.createComposerDraft("hello")
+    const firstTxn = mod.resolveSendTxnId(initial)
+    assert.equal(typeof firstTxn, "string")
+    const afterFailedSend = { ...initial, pendingTxnId: firstTxn, error: "failed" }
+    // Pure retry reuses pendingTxnId
+    assert.equal(mod.resolveSendTxnId(afterFailedSend), firstTxn)
+
+    // Editing text resets pendingTxnId to undefined, yielding a fresh txn_id
+    const afterTextEdit = mod.setDraftText(afterFailedSend, "hello edited")
+    assert.equal(afterTextEdit.pendingTxnId, undefined)
+    const freshTxn = mod.resolveSendTxnId(afterTextEdit)
+    assert.notEqual(freshTxn, firstTxn)
+
+    // Editing files also resets pendingTxnId to undefined
+    const afterFailed2 = { ...afterTextEdit, pendingTxnId: freshTxn }
+    const afterFileEdit = mod.setDraftFiles(afterFailed2, (prev: any[]) => [...prev, { id: "att-1", name: "a.txt" }])
+    assert.equal(afterFileEdit.pendingTxnId, undefined)
+    assert.notEqual(mod.resolveSendTxnId(afterFileEdit), freshTxn)
+  })
+
+  it("PR-4 fix: Composer textarea onChange wires setText through setDraftText to reset pendingTxnId", async () => {
+    const mod = (await import("./Composer.tsx")) as any
+    let draft = { ...mod.createComposerDraft("initial"), pendingTxnId: "txn-before-edit" }
+    const update = (next: any) => {
+      draft = typeof next === "function" ? next(draft) : next
+    }
+    let capturedTree: React.ReactElement | null = null
+    function Harness() {
+      capturedTree = Composer({
+        placeholder: "쓰기",
+        onSend: async () => undefined,
+        draftControl: { draft, update },
+      })
+      return capturedTree
+    }
+    render(<Harness />)
+    const findElement = (node: React.ReactNode, pred: (el: React.ReactElement) => boolean): React.ReactElement | null => {
+      if (!node || typeof node !== "object") return null
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findElement(item, pred)
+          if (hit) return hit
+        }
+        return null
+      }
+      if (!React.isValidElement(node)) return null
+      if (pred(node)) return node
+      return findElement((node.props as { children?: React.ReactNode }).children, pred)
+    }
+    const textarea = findElement(capturedTree, (el) => el.type === "textarea" && (el.props as any)["data-testid"] === "composer-input")
+    assert.ok(textarea, "composer-input textarea should be rendered")
+    ;(textarea.props as any).onChange({ target: { value: "edited text", selectionStart: 11 } })
+    assert.equal(draft.text, "edited text")
+    assert.equal(draft.pendingTxnId, undefined, "Composer setText must reset pendingTxnId via setDraftText")
+  })
 })
