@@ -34,6 +34,15 @@ export interface MentionItem {
   thread_root_id: string | null;
   unread: boolean;
 }
+export interface PinnedMessageItem {
+  message_id: string;
+  channel_id: string;
+  pinned_by: string;
+  pinned_at: string;
+  author: string;
+  body: string;
+  created_at: number;
+}
 export function extractMentions(body: string): string[] {
   if (typeof body !== 'string' || !body) return [];
   const seen = new Set<string>();
@@ -138,7 +147,9 @@ export class MessengerStore {
       CREATE TABLE IF NOT EXISTS human_names(id TEXT PRIMARY KEY,name TEXT NOT NULL,updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS messenger_events(id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT NOT NULL,data TEXT NOT NULL,created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS message_mentions(message_id TEXT NOT NULL REFERENCES messages(id),channel_id TEXT NOT NULL REFERENCES channels(id),mentioned_id TEXT NOT NULL,PRIMARY KEY(message_id,mentioned_id));
-      CREATE INDEX IF NOT EXISTS messenger_mentions_target ON message_mentions(mentioned_id,channel_id);`);
+      CREATE INDEX IF NOT EXISTS messenger_mentions_target ON message_mentions(mentioned_id,channel_id);
+      CREATE TABLE IF NOT EXISTS channel_pins(channel_id TEXT NOT NULL,message_id TEXT NOT NULL,pinned_by TEXT NOT NULL,pinned_at TEXT NOT NULL,PRIMARY KEY(channel_id,message_id));
+      CREATE INDEX IF NOT EXISTS messenger_channel_pins_order ON channel_pins(channel_id,pinned_at DESC);`);
     this.migrateMemberKind();
     this.migrateKindColumn('reactions','author_kind',`CREATE TABLE reactions(message_id TEXT NOT NULL REFERENCES messages(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),emoji TEXT NOT NULL,PRIMARY KEY(message_id,author_id,author_kind,emoji))`,'message_id,author_id,emoji');
     this.migrateKindColumn('read_cursors','reader_kind',`CREATE TABLE read_cursors(channel_id TEXT NOT NULL REFERENCES channels(id),reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL REFERENCES messages(id),updated_at INTEGER NOT NULL,PRIMARY KEY(channel_id,reader_id,reader_kind))`,'channel_id,reader_id,last_message_id,updated_at');
@@ -586,6 +597,7 @@ export class MessengerStore {
         const ts = this.now();
         this.db.prepare("UPDATE messages SET body='', deleted_at=? WHERE id=?").run(ts, messageId);
         this.db.prepare('DELETE FROM message_mentions WHERE message_id=?').run(messageId);
+        this.db.prepare('DELETE FROM channel_pins WHERE message_id=?').run(messageId);
       }
       this.db.exec('COMMIT');
     } catch (error) {
@@ -593,6 +605,82 @@ export class MessengerStore {
       throw error;
     }
     return this.message(messageId, actor)!;
+  }
+  pinMessage(actor: MessengerAuthor, channelId: string, messageId: string): PinnedMessageItem {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const ch = this.db.prepare('SELECT id,kind FROM channels WHERE id=?').get(channelId) as any;
+      if (!ch || !this.canAccess(channelId, actor)) fail('Channel membership required', 403);
+      const row = this.db.prepare('SELECT id,channel_id,author_id,author_kind,body,created_at,deleted_at FROM messages WHERE id=?').get(messageId) as any;
+      if (!row || String(row.channel_id) !== channelId) fail('Message not found', 404);
+      const isDm = String(ch.kind) === 'dm';
+      const isAuthor = String(row.author_id) === actor.id && String(row.author_kind) === actor.kind;
+      const isAdmin = this.isChannelAdmin(channelId, actor);
+      if (!isDm && !isAuthor && !isAdmin) {
+        fail('Only the message author or channel admin can pin this message', 403);
+      }
+      if (row.deleted_at !== null && row.deleted_at !== undefined) {
+        fail('Cannot pin a deleted message', 409);
+      }
+      let existing = this.db.prepare('SELECT channel_id,message_id,pinned_by,pinned_at FROM channel_pins WHERE channel_id=? AND message_id=?').get(channelId, messageId) as any;
+      if (!existing) {
+        const pinnedAt = new Date(this.now()).toISOString();
+        this.db.prepare('INSERT INTO channel_pins(channel_id,message_id,pinned_by,pinned_at) VALUES (?,?,?,?)').run(channelId, messageId, actor.id, pinnedAt);
+        existing = { channel_id: channelId, message_id: messageId, pinned_by: actor.id, pinned_at: pinnedAt };
+      }
+      this.db.exec('COMMIT');
+      return {
+        message_id: String(existing.message_id),
+        channel_id: String(existing.channel_id),
+        pinned_by: String(existing.pinned_by),
+        pinned_at: String(existing.pinned_at),
+        author: String(row.author_id),
+        body: String(row.body),
+        created_at: Number(row.created_at),
+      };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  unpinMessage(actor: MessengerAuthor, channelId: string, messageId: string): { unpinned: boolean; channel_id: string; message_id: string } {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const ch = this.db.prepare('SELECT id,kind FROM channels WHERE id=?').get(channelId) as any;
+      if (!ch || !this.canAccess(channelId, actor)) fail('Channel membership required', 403);
+      const row = this.db.prepare('SELECT id,channel_id,author_id,author_kind FROM messages WHERE id=?').get(messageId) as any;
+      const isDm = String(ch.kind) === 'dm';
+      const isAuthor = Boolean(row && String(row.channel_id) === channelId && String(row.author_id) === actor.id && String(row.author_kind) === actor.kind);
+      const isAdmin = this.isChannelAdmin(channelId, actor);
+      if (!isDm && !isAuthor && !isAdmin) {
+        fail('Only the message author or channel admin can unpin this message', 403);
+      }
+      this.db.prepare('DELETE FROM channel_pins WHERE channel_id=? AND message_id=?').run(channelId, messageId);
+      this.db.exec('COMMIT');
+      return { unpinned: true, channel_id: channelId, message_id: messageId };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  listChannelPins(actor: MessengerAuthor, channelId: string): PinnedMessageItem[] {
+    if (!this.canAccess(channelId, actor)) fail('Channel membership required', 403);
+    const rows = this.db.prepare(`
+      SELECT p.message_id, p.channel_id, p.pinned_by, p.pinned_at, m.author_id AS author, m.body, m.created_at
+      FROM channel_pins p
+      JOIN messages m ON m.id = p.message_id
+      WHERE p.channel_id = ? AND m.deleted_at IS NULL
+      ORDER BY p.pinned_at DESC, p.rowid DESC
+    `).all(channelId) as any[];
+    return rows.map(r => ({
+      message_id: String(r.message_id),
+      channel_id: String(r.channel_id),
+      pinned_by: String(r.pinned_by),
+      pinned_at: String(r.pinned_at),
+      author: String(r.author),
+      body: String(r.body),
+      created_at: Number(r.created_at),
+    }));
   }
   react(messageId: string, author: MessengerAuthor, emoji: string, remove = false) {
     if (typeof emoji !== 'string' || !emoji.trim() || Buffer.byteLength(emoji) > 32) fail('Invalid emoji');

@@ -464,4 +464,137 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.ok(deletedHtml.includes("삭제된 메시지입니다"), "deleted_at이 있으면 삭제된 메시지입니다가 표시되어야 한다")
     assert.ok(!deletedHtml.includes('data-testid="msg-edit"'), "삭제된 메시지에는 수정 버튼이 없어야 한다")
   })
+
+  it("PR-9: MessageItem renders pin/unpin buttons and handles deleteError safely; MessengerView renders pinned-messages-bar", async () => {
+    const mod = (await import("./MessageItem")) as any
+    const msg = normalizeMessage({
+      id: "m-pin-1",
+      channel_id: "자유",
+      author_id: "alice",
+      author_kind: "human",
+      body: "고정할 공지입니다",
+      created_at: "2026-12-01T07:00:00Z",
+    })
+
+    // Pin button when not pinned
+    const unpinnedHtml = renderToStaticMarkup(
+      <MessageItem
+        message={msg}
+        viewerId="alice"
+        canPin={true}
+        isPinned={false}
+        onPin={() => undefined}
+        onUnpin={() => undefined}
+        now={now}
+      />,
+    )
+    assert.ok(unpinnedHtml.includes('data-testid="msg-pin"'), "고정 버튼이 렌더링되어야 한다")
+    assert.ok(unpinnedHtml.includes("고정"), "고정 라벨이 있어야 한다")
+
+    // Unpin button when pinned
+    const pinnedHtml = renderToStaticMarkup(
+      <MessageItem
+        message={msg}
+        viewerId="alice"
+        canPin={true}
+        isPinned={true}
+        onPin={() => undefined}
+        onUnpin={() => undefined}
+        now={now}
+      />,
+    )
+    assert.ok(pinnedHtml.includes('data-testid="msg-unpin"'), "고정 해제 버튼이 렌더링되어야 한다")
+    assert.ok(pinnedHtml.includes("고정 해제"), "고정 해제 라벨이 있어야 한다")
+
+    // deleteError handling: runMessageDelete catches rejection without unhandled rejection
+    assert.equal(typeof mod.runMessageDelete, "function", "runMessageDelete 헬퍼가 export되어야 한다")
+    let capturedError: string | null = null
+    const ok = await mod.runMessageDelete(
+      async () => {
+        throw new Error("HTTP 500")
+      },
+      msg,
+      (err: string | null) => {
+        capturedError = err
+      },
+    )
+    assert.equal(ok, false)
+    assert.ok(capturedError, "삭제 실패 시 deleteError 메시지가 설정되어야 한다")
+
+    const errHtml = renderToStaticMarkup(
+      <MessageItem
+        message={msg}
+        viewerId="alice"
+        initialDeleteError="삭제하지 못했습니다."
+        now={now}
+      />,
+    )
+    assert.ok(errHtml.includes('data-testid="msg-delete-error"'), "deleteError UI 배너가 렌더링되어야 한다")
+
+    // MessengerView renders pinned-messages-bar
+    const state: MessengerState = {
+      channels: [{ id: "자유", name: "자유", kind: "channel", unread: 0, my_role: "admin" }],
+      messages: { 자유: [msg] },
+      alerts: [],
+    }
+    const viewHtml = renderToStaticMarkup(
+      <MessengerView
+        initialChannelId="자유"
+        viewerId="alice"
+        initialState={state}
+        initialPins={[
+          {
+            message_id: "m-pin-1",
+            channel_id: "자유",
+            pinned_by: "alice",
+            pinned_at: "2026-12-01T07:05:00Z",
+            author: "alice",
+            body: "고정할 공지입니다",
+            created_at: "2026-12-01T07:00:00Z",
+          },
+        ]}
+        disableStream
+        now={now}
+      />,
+    )
+    assert.ok(viewHtml.includes('data-testid="pinned-messages-bar"'), "고정 메시지 바가 렌더링되어야 한다")
+    assert.ok(viewHtml.includes("고정된 메시지 본문이 표시되어야 한다") || viewHtml.includes("고정할 공지입니다"), "고정된 메시지 본문이 표시되어야 한다")
+  })
+
+  it("PR-10: MessageItem handles pinError safely via runMessagePin and renders msg-pin-error banner", async () => {
+    const mod = (await import("./MessageItem")) as any
+    const msg = normalizeMessage({
+      id: "m-pin-err-1",
+      channel_id: "자유",
+      author_id: "alice",
+      author_kind: "human",
+      body: "고정 실패 테스트",
+      created_at: "2026-12-01T07:00:00Z",
+    })
+
+    assert.equal(typeof mod.runMessagePin, "function", "runMessagePin 헬퍼가 export되어야 한다")
+    let capturedError: string | null = null
+    const ok = await mod.runMessagePin(
+      async () => {
+        throw new Error("HTTP 500")
+      },
+      msg,
+      (err: string | null) => {
+        capturedError = err
+      },
+    )
+    assert.equal(ok, false)
+    assert.ok(capturedError, "고정/해제 실패 시 pinError 메시지가 설정되어야 한다")
+
+    const errHtml = renderToStaticMarkup(
+      <MessageItem
+        message={msg}
+        viewerId="alice"
+        initialPinError="고정 상태를 변경하지 못했습니다."
+        now={now}
+      />,
+    )
+    assert.ok(errHtml.includes('data-testid="msg-pin-error"'), "pinError UI 배너가 렌더링되어야 한다")
+    assert.ok(errHtml.includes("고정 상태를 변경하지 못했습니다."), "pinError 문구가 표시되어야 한다")
+  })
 })

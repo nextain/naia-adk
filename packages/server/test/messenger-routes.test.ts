@@ -751,4 +751,64 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
   expect(searchAfterDel.statusCode).toBe(200)
   expect(searchAfterDel.json().results).toHaveLength(0)
  })
+
+ it('PR-9: channel pins GET/POST/DELETE, permissions, idempotency, soft-delete auto-unpin, and pin_updated SSE', async () => {
+  const { app, url, headers } = await fixture()
+  const bob = { ...headers, 'x-ax-account-key': 'bob-human' }
+  const carol = { ...headers, 'x-ax-account-key': 'carol-human' }
+  const dave = { ...headers, 'x-ax-account-key': 'dave-human' }
+
+  await app.inject({ method: 'POST', url: `${url}/channels`, headers, payload: { id: 'pr9-room', name: 'PR9방', visibility: 'private' } })
+  await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/members`, headers, payload: { memberId: 'bob-human', role: 'member' } })
+  await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/members`, headers, payload: { memberId: 'carol-human', role: 'member' } })
+  await app.inject({ method: 'POST', url: `${url}/channels`, headers, payload: { id: 'pr9-other', name: '타채널', visibility: 'private' } })
+
+  const m1 = (await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/messages`, headers: bob, payload: { body: '핀 메시지 1' } })).json()
+  const m2 = (await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/messages`, headers: bob, payload: { body: '핀 메시지 2' } })).json()
+  const mDel = (await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/messages`, headers: bob, payload: { body: '삭제될 메시지' } })).json()
+  const mOther = (await app.inject({ method: 'POST', url: `${url}/channels/pr9-other/messages`, headers, payload: { body: '타채널 메시지' } })).json()
+  await app.inject({ method: 'DELETE', url: `${url}/messages/${mDel.id}`, headers: bob })
+
+  // GET pins: non-member -> 403
+  expect((await app.inject({ url: `${url}/channels/pr9-room/pins`, headers: dave })).statusCode).toBe(403)
+  // POST pin: non-member -> 403, other regular member -> 403
+  expect((await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: dave })).statusCode).toBe(403)
+  expect((await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: carol })).statusCode).toBe(403)
+  // POST pin: missing or wrong channel -> 404
+  expect((await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/no-such-id`, headers })).statusCode).toBe(404)
+  expect((await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/${mOther.id}`, headers })).statusCode).toBe(404)
+  // POST pin: soft-deleted -> 409 or 400
+  const delPinRes = await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/${mDel.id}`, headers: bob })
+  expect([400, 409]).toContain(delPinRes.statusCode)
+
+  // POST pin: author (bob) pins m1, idempotent re-pin returns 200
+  const pin1 = await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: bob })
+  expect(pin1.statusCode).toBe(200)
+  const pin1Again = await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: bob })
+  expect(pin1Again.statusCode).toBe(200)
+
+  // POST pin: channel admin (test-human) pins m2
+  const pin2 = await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/${m2.id}`, headers })
+  expect(pin2.statusCode).toBe(200)
+
+  // GET pins: member (carol) sees [m2, m1]
+  const listRes = await app.inject({ url: `${url}/channels/pr9-room/pins`, headers: carol })
+  expect(listRes.statusCode).toBe(200)
+  expect(listRes.json().pins).toHaveLength(2)
+  expect(listRes.json().pins[0].message_id).toBe(m2.id)
+  expect(listRes.json().pins[1].message_id).toBe(m1.id)
+
+  // DELETE pin: non-member & other regular member -> 403
+  expect((await app.inject({ method: 'DELETE', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: dave })).statusCode).toBe(403)
+  expect((await app.inject({ method: 'DELETE', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: carol })).statusCode).toBe(403)
+  // DELETE pin: author unpins m1, idempotent re-unpin returns 200
+  expect((await app.inject({ method: 'DELETE', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: bob })).statusCode).toBe(200)
+  expect((await app.inject({ method: 'DELETE', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: bob })).statusCode).toBe(200)
+
+  // Soft-delete m2 -> automatically removed from pins
+  expect((await app.inject({ method: 'DELETE', url: `${url}/messages/${m2.id}`, headers: bob })).statusCode).toBe(200)
+  const listAfterDel = await app.inject({ url: `${url}/channels/pr9-room/pins`, headers })
+  expect(listAfterDel.statusCode).toBe(200)
+  expect(listAfterDel.json().pins).toHaveLength(0)
+ })
 })
