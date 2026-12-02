@@ -39,7 +39,7 @@ export function extractMentions(body: string): string[] {
   const seen = new Set<string>();
   const re = /(?:^|[\s(\[{])@([a-zA-Z0-9._-]+)/g;
   for (const match of body.matchAll(re)) {
-    const id = match[1].toLowerCase();
+    const id = match[1].replace(/[._-]+$/, '').toLowerCase();
     if (id) seen.add(id);
   }
   return Array.from(seen);
@@ -50,7 +50,7 @@ export interface MessengerMessage {
   author_name: string | null;
   body: string; reply_to_id: string | null; thread_root_id: string | null;
   txn_id?: string | null; task_id?: string | null;
-  created_at: number; edited_at: number | null;
+  created_at: number; edited_at: number | null; deleted_at?: number | null;
   reactions: { emoji: string; count: number; mine: boolean }[];
   attachments: Record<string, unknown>[];
   approval: { plan_code: string; step_code: string; status: string } | null;
@@ -128,7 +128,7 @@ export class MessengerStore {
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS channels(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('channel','dm')),visibility TEXT NOT NULL DEFAULT 'public' CHECK(visibility IN ('public','private')),created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS channel_members(channel_id TEXT NOT NULL REFERENCES channels(id),member_id TEXT NOT NULL,member_kind TEXT NOT NULL CHECK(member_kind IN ('human','agent')),role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('admin','member')),added_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(channel_id,member_id,member_kind));
-      CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,channel_id TEXT NOT NULL REFERENCES channels(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),body TEXT NOT NULL CHECK(length(body)<=64000),reply_to_id TEXT REFERENCES messages(id),thread_root_id TEXT REFERENCES messages(id),created_at INTEGER NOT NULL,edited_at INTEGER);
+      CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,channel_id TEXT NOT NULL REFERENCES channels(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),body TEXT NOT NULL CHECK(length(body)<=64000),reply_to_id TEXT REFERENCES messages(id),thread_root_id TEXT REFERENCES messages(id),created_at INTEGER NOT NULL,edited_at INTEGER,deleted_at INTEGER);
       CREATE INDEX IF NOT EXISTS messenger_messages_channel ON messages(channel_id,id);
       CREATE TABLE IF NOT EXISTS reactions(message_id TEXT NOT NULL REFERENCES messages(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),emoji TEXT NOT NULL,PRIMARY KEY(message_id,author_id,author_kind,emoji));
       CREATE TABLE IF NOT EXISTS read_cursors(channel_id TEXT NOT NULL REFERENCES channels(id),reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL REFERENCES messages(id),updated_at INTEGER NOT NULL,PRIMARY KEY(channel_id,reader_id,reader_kind));
@@ -143,6 +143,7 @@ export class MessengerStore {
     this.migrateKindColumn('reactions','author_kind',`CREATE TABLE reactions(message_id TEXT NOT NULL REFERENCES messages(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),emoji TEXT NOT NULL,PRIMARY KEY(message_id,author_id,author_kind,emoji))`,'message_id,author_id,emoji');
     this.migrateKindColumn('read_cursors','reader_kind',`CREATE TABLE read_cursors(channel_id TEXT NOT NULL REFERENCES channels(id),reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL REFERENCES messages(id),updated_at INTEGER NOT NULL,PRIMARY KEY(channel_id,reader_id,reader_kind))`,'channel_id,reader_id,last_message_id,updated_at');
     this.migrateBridgeColumns();
+    this.migrateMessageColumns();
     this.migrateChannelColumns();
     for (const name of ['업무-요청', '사내-인프라', '자유']) {
       this.db.prepare('INSERT OR IGNORE INTO channels(id,name,kind,created_at) VALUES (?,?,?,?)').run(name, name, 'channel', now());
@@ -183,6 +184,11 @@ export class MessengerStore {
     if (!cols.some(c => c.name === 'txn_id')) this.db.exec('ALTER TABLE messages ADD COLUMN txn_id TEXT');
     if (!cols.some(c => c.name === 'task_id')) this.db.exec('ALTER TABLE messages ADD COLUMN task_id TEXT');
     this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS messenger_messages_txn ON messages(channel_id,author_id,author_kind,txn_id) WHERE txn_id IS NOT NULL');
+  }
+  private migrateMessageColumns() {
+    const cols = this.db.prepare('PRAGMA table_info(messages)').all();
+    if (!cols.some(c => c.name === 'edited_at')) this.db.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER');
+    if (!cols.some(c => c.name === 'deleted_at')) this.db.exec('ALTER TABLE messages ADD COLUMN deleted_at INTEGER');
   }
   private migrateChannelColumns() {
     const chCols = this.db.prepare('PRAGMA table_info(channels)').all();
@@ -376,6 +382,7 @@ export class MessengerStore {
       JOIN messages m ON m.id = mm.message_id
       JOIN channels c ON c.id = m.channel_id
       WHERE mm.mentioned_id = ?
+        AND m.deleted_at IS NULL
         AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?))
         ${unreadOnly ? "AND NOT (m.author_id=? AND m.author_kind=?) AND m.id > COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=m.channel_id AND reader_id=? AND reader_kind=?), '')" : ''}
       ORDER BY m.id DESC
@@ -411,8 +418,8 @@ export class MessengerStore {
     const escaped = q.replace(/[\\%_]/g, '\\$&');
     const pattern = `%${escaped}%`;
     const rows = (opts.channelId
-      ? this.db.prepare(`SELECT id,channel_id,author_id,author_kind,body,created_at,thread_root_id FROM messages WHERE channel_id=? AND lower(body) LIKE lower(?) ESCAPE '\\' ORDER BY id DESC LIMIT ?`).all(opts.channelId, pattern, limit)
-      : this.db.prepare(`SELECT m.id,m.channel_id,m.author_id,m.author_kind,m.body,m.created_at,m.thread_root_id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?)) AND lower(m.body) LIKE lower(?) ESCAPE '\\' ORDER BY m.id DESC LIMIT ?`).all(actor.id, actor.kind, pattern, limit)
+      ? this.db.prepare(`SELECT id,channel_id,author_id,author_kind,body,created_at,thread_root_id FROM messages WHERE channel_id=? AND deleted_at IS NULL AND lower(body) LIKE lower(?) ESCAPE '\\' ORDER BY id DESC LIMIT ?`).all(opts.channelId, pattern, limit)
+      : this.db.prepare(`SELECT m.id,m.channel_id,m.author_id,m.author_kind,m.body,m.created_at,m.thread_root_id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.deleted_at IS NULL AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?)) AND lower(m.body) LIKE lower(?) ESCAPE '\\' ORDER BY m.id DESC LIMIT ?`).all(actor.id, actor.kind, pattern, limit)
     ) as any[];
     return rows
       .filter(r => this.canAccess(String(r.channel_id), actor))
@@ -531,6 +538,61 @@ export class MessengerStore {
     opts?: { threadRootId?: string; txnId?: string; taskId?: string },
   ): MessengerMessage {
     return this.createMessageWithStatus(channelId, author, body, replyTo, allowEmptyBody, opts).message;
+  }
+  editMessage(actor: MessengerAuthor, messageId: string, body: string): MessengerMessage {
+    if (typeof body !== 'string' || !body.trim() || [...body].length > 64000) fail('Invalid message body', 400);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT id,channel_id,author_id,author_kind,deleted_at FROM messages WHERE id=?').get(messageId) as any;
+      if (!row) fail('Message not found', 404);
+      const channelId = String(row.channel_id);
+      if (!this.canAccess(channelId, actor)) fail('Channel membership required', 403);
+      if (String(row.author_id) !== actor.id || String(row.author_kind) !== actor.kind) {
+        fail('Only the message author can edit this message', 403);
+      }
+      if (row.deleted_at !== null && row.deleted_at !== undefined) {
+        fail('Cannot edit a deleted message', 409);
+      }
+      const ts = this.now();
+      this.db.prepare('UPDATE messages SET body=?, edited_at=? WHERE id=?').run(body, ts, messageId);
+      this.db.prepare('DELETE FROM message_mentions WHERE message_id=?').run(messageId);
+      const mentions = extractMentions(body);
+      if (mentions.length > 0) {
+        const insertMention = this.db.prepare('INSERT OR IGNORE INTO message_mentions(message_id,channel_id,mentioned_id) VALUES (?,?,?)');
+        for (const mentionedId of mentions) {
+          insertMention.run(messageId, channelId, mentionedId);
+        }
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    return this.message(messageId, actor)!;
+  }
+  deleteMessage(actor: MessengerAuthor, messageId: string): MessengerMessage {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT id,channel_id,author_id,author_kind,deleted_at FROM messages WHERE id=?').get(messageId) as any;
+      if (!row) fail('Message not found', 404);
+      const channelId = String(row.channel_id);
+      if (!this.canAccess(channelId, actor)) fail('Channel membership required', 403);
+      const isAuthor = String(row.author_id) === actor.id && String(row.author_kind) === actor.kind;
+      const isAdmin = this.isChannelAdmin(channelId, actor);
+      if (!isAuthor && !isAdmin) {
+        fail('Only the author or channel admin can delete this message', 403);
+      }
+      if (row.deleted_at === null || row.deleted_at === undefined) {
+        const ts = this.now();
+        this.db.prepare("UPDATE messages SET body='', deleted_at=? WHERE id=?").run(ts, messageId);
+        this.db.prepare('DELETE FROM message_mentions WHERE message_id=?').run(messageId);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    return this.message(messageId, actor)!;
   }
   react(messageId: string, author: MessengerAuthor, emoji: string, remove = false) {
     if (typeof emoji !== 'string' || !emoji.trim() || Buffer.byteLength(emoji) > 32) fail('Invalid emoji');
