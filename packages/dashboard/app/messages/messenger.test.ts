@@ -655,4 +655,67 @@ describe("PR-4 bridge: idempotent txn_id, thread_root_id, task_id, 403 & 202", (
     assert.equal(afterDelete.state.messages["자유"][0].body, "")
     assert.equal(afterDelete.state.messages["자유"][0].deleted_at, "2026-12-01T00:02:00Z")
   })
+
+  it("PR-9: fetchChannelPins, pinMessage, unpinMessage, and pin_updated SSE event", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    const calls: Array<{ url: string; method: string }> = []
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? "GET"
+      calls.push({ url, method })
+      if (method === "GET" && url.includes("/channels/") && url.endsWith("/pins")) {
+        return new Response(
+          JSON.stringify({
+            pins: [
+              {
+                message_id: "m-1",
+                channel_id: "자유",
+                pinned_by: "alice",
+                pinned_at: "2026-12-01T00:05:00Z",
+                author: "alice",
+                body: "공지 메시지",
+                created_at: 1700000000000,
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (method === "POST" && url.includes("/pins/m-1")) {
+        return new Response(
+          JSON.stringify({ message_id: "m-1", channel_id: "자유", pinned_by: "alice", pinned_at: "2026-12-01T00:05:00Z" }),
+          { status: 200 },
+        )
+      }
+      if (method === "DELETE" && url.includes("/pins/m-1")) {
+        return new Response(JSON.stringify({ unpinned: true, channel_id: "자유", message_id: "m-1" }), { status: 200 })
+      }
+      return new Response("not found", { status: 404 })
+    }) as typeof fetch
+
+    const pins = await mod.fetchChannelPins("자유", fakeFetch)
+    assert.equal(pins.length, 1)
+    assert.equal(pins[0].message_id, "m-1")
+    assert.equal(calls[0].method, "GET")
+
+    const pinned = await mod.pinMessage("자유", "m-1", fakeFetch)
+    assert.equal(pinned.message_id, "m-1")
+    assert.equal(calls[1].method, "POST")
+
+    await mod.unpinMessage("자유", "m-1", fakeFetch)
+    assert.equal(calls[2].method, "DELETE")
+
+    const initialState = {
+      channels: [{ id: "자유", name: "자유", kind: "channel", unread: 0 }],
+      messages: { 자유: [] },
+      alerts: [],
+    }
+    const ev = mod.applyStreamEvent(
+      initialState,
+      "pin_updated",
+      { channel_id: "자유", message_id: "m-1", action: "pinned" },
+      { activeChannelId: "자유", viewerId: "alice" },
+    )
+    assert.equal(ev.refetchPins, "자유")
+  })
 })

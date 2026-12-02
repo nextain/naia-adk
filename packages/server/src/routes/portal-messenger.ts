@@ -175,6 +175,21 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     publish('channel_member', { action: 'removed', channel_id: id(req), memberId: result.memberId, memberKind: result.memberKind })
     return result
   })
+  app.get('/channels/:id/pins', async req => {
+    return { pins: store.listChannelPins(actor(req), id(req)) }
+  })
+  app.post('/channels/:id/pins/:messageId', async req => {
+    const params = req.params as any
+    const pin = store.pinMessage(actor(req), id(req), String(params.messageId))
+    publish('pin_updated', { channel_id: id(req), message_id: pin.message_id, action: 'pinned', pin })
+    return pin
+  })
+  app.delete('/channels/:id/pins/:messageId', async req => {
+    const params = req.params as any
+    const result = store.unpinMessage(actor(req), id(req), String(params.messageId))
+    publish('pin_updated', { channel_id: id(req), message_id: result.message_id, action: 'unpinned' })
+    return result
+  })
   // The roles @mentions and DMs reach, so the dashboard offers the same list the server wakes.
   app.get('/roles', async req => { actor(req); return { roles: messengerRoles() } })
   app.get('/channels/:id/messages', async req => {

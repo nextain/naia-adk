@@ -28,6 +28,15 @@ export interface MentionItem {
   thread_root_id: string | null
   unread: boolean
 }
+export interface PinnedMessageItem {
+  message_id: string
+  channel_id: string
+  pinned_by: string
+  pinned_at: string
+  author: string
+  body: string
+  created_at: number | string
+}
 export interface ChannelMember {
   memberId: string
   memberKind?: "human" | "agent"
@@ -567,6 +576,46 @@ export async function deleteMessage(
   return normalizeMessage(data)
 }
 
+export async function fetchChannelPins(
+  channelId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<PinnedMessageItem[]> {
+  const data = await readJson<{ pins?: PinnedMessageItem[] } | PinnedMessageItem[]>(
+    await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}/pins`), { cache: "no-store" }),
+  )
+  return Array.isArray(data) ? data : (data.pins ?? [])
+}
+
+export async function pinMessage(
+  channelId: string,
+  messageId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<PinnedMessageItem> {
+  const res = await fetchFn(
+    messengerUrl(`/channels/${encodeURIComponent(channelId)}/pins/${encodeURIComponent(messageId)}`),
+    { method: "POST" },
+  )
+  if (res.status === 403) {
+    throw new MessengerApiError(403, "forbidden", "Forbidden")
+  }
+  return readJson<PinnedMessageItem>(res)
+}
+
+export async function unpinMessage(
+  channelId: string,
+  messageId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<void> {
+  const res = await fetchFn(
+    messengerUrl(`/channels/${encodeURIComponent(channelId)}/pins/${encodeURIComponent(messageId)}`),
+    { method: "DELETE" },
+  )
+  if (res.status === 403) {
+    throw new MessengerApiError(403, "forbidden", "Forbidden")
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+}
+
 export async function toggleReaction(
   messageId: string,
   emoji: string,
@@ -676,7 +725,7 @@ export function splitThreads(list: Message[]): { roots: Message[]; replies: Map<
 }
 
 // SSE 이벤트 반영. 서버가 보내는 모양이 약속보다 넓을 수 있어 아는 필드만 쓴다.
-export type StreamEventType = "message" | "message_updated" | "message_deleted" | "attachment" | "reaction" | "read" | "approval" | "alert" | "channel" | "channel_member"
+export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "channel" | "channel_member"
 
 export interface MessengerState {
   channels: Channel[]
@@ -689,8 +738,12 @@ export function applyStreamEvent(
   type: StreamEventType,
   data: any,
   ctx: { activeChannelId: string | null; viewerId?: string | null },
-): { state: MessengerState; refetchChannel?: string; refetchChannels?: boolean } {
+): { state: MessengerState; refetchChannel?: string; refetchChannels?: boolean; refetchPins?: string } {
   if (!data || typeof data !== "object") return { state }
+  if (type === "pin_updated") {
+    const channelId = typeof data.channel_id === "string" ? data.channel_id : undefined
+    return { state, refetchPins: channelId }
+  }
   if (type === "message") {
     const msg = normalizeMessage(data)
     const list = state.messages[msg.channel_id]
@@ -707,8 +760,9 @@ export function applyStreamEvent(
   if (type === "message_updated" || type === "message_deleted") {
     const msg = normalizeMessage(data)
     const list = state.messages[msg.channel_id]
-    if (!list) return { state }
-    return { state: { ...state, messages: { ...state.messages, [msg.channel_id]: upsertMessage(list, msg) } } }
+    const refetchPins = type === "message_deleted" && msg.channel_id ? msg.channel_id : undefined
+    if (!list) return { state, refetchPins }
+    return { state: { ...state, messages: { ...state.messages, [msg.channel_id]: upsertMessage(list, msg) } }, refetchPins }
   }
   if (type === "attachment") {
     // 이미 받은 글에 첨부가 붙었다는 알림이라 안 읽은 수는 건드리지 않는다.

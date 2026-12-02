@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { AlertTriangle, ChevronLeft, Hash, Lock, Plus, Search, Settings, User, X } from "lucide-react"
+import { AlertTriangle, ChevronLeft, Hash, Lock, Pin, Plus, Search, Settings, User, X } from "lucide-react"
 import { PanelResizer } from "../docs/PanelResizer"
 import { Composer, createComposerDraft, type ComposerDraft } from "./Composer"
 import { DocPreview } from "./DocPreview"
@@ -17,11 +17,13 @@ import {
   deleteMessage,
   editMessage,
   fetchChannelMembers,
+  fetchChannelPins,
   fetchMentions,
   getMessengerStrings,
   loadAlerts,
   loadChannels,
   loadRoles,
+  pinMessage,
   removeChannelMember,
   setMentionRoles,
   loadMessages,
@@ -38,6 +40,7 @@ import {
   splitThreads,
   threadRootOf,
   toggleReaction,
+  unpinMessage,
   updateChannel,
   uploadAttachment,
   upsertMessage,
@@ -49,12 +52,13 @@ import {
   type Message,
   type MessengerAlert,
   type MessengerState,
+  type PinnedMessageItem,
   type SearchResultItem,
   type StreamEventType,
 } from "./messenger"
 import { useLocale } from "../i18n/provider.tsx"
 
-const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "attachment", "reaction", "read", "approval", "alert", "channel", "channel_member"]
+const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "channel", "channel_member"]
 const PAGE_SIZE = 50
 const SIDE_WIDTH_KEY = "messages.sideWidth"
 
@@ -78,6 +82,7 @@ export interface MessengerViewProps {
   initialSearchResults?: SearchResultItem[]
   initialMentions?: MentionItem[]
   initialShowMentions?: boolean
+  initialPins?: PinnedMessageItem[]
   fetchFn?: typeof fetch
   disableStream?: boolean
   now?: Date
@@ -525,6 +530,7 @@ export function MessengerView({
   initialSearchResults,
   initialMentions,
   initialShowMentions = false,
+  initialPins,
   fetchFn,
   disableStream = false,
   now,
@@ -556,6 +562,7 @@ export function MessengerView({
   const [mentions, setMentions] = useState<MentionItem[]>(initialMentions ?? [])
   const [mentionsOpen, setMentionsOpen] = useState(initialShowMentions)
   const [mentionsError, setMentionsError] = useState<string | null>(null)
+  const [pins, setPins] = useState<PinnedMessageItem[]>(initialPins ?? [])
   const [channelMembers, setChannelMembers] = useState<ChannelMember[]>(initialChannelMembers ?? [])
   const wide = useIsWide()
   const listRef = useRef<HTMLDivElement>(null)
@@ -691,6 +698,25 @@ export function MessengerView({
     if (root && messages.some((x) => x.id === root)) setPanel({ kind: "thread", rootId: root })
   }, [focusId, messages])
 
+  const refreshPins = useCallback(
+    async (channelId: string) => {
+      try {
+        const list = await fetchChannelPins(channelId, f)
+        if (activeRef.current === channelId) setPins(list)
+      } catch {
+        // ignore pin fetch errors
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fetchFn],
+  )
+
+  useEffect(() => {
+    if (!activeId || initialPins) return
+    setPins([])
+    void refreshPins(activeId)
+  }, [activeId, initialPins, refreshPins])
+
   const status = useMessengerStream(
     !disableStream,
     (type, data) => {
@@ -701,11 +727,15 @@ export function MessengerView({
       const result = applyStreamEvent(stateRef.current, type, data, ctx)
       if (result.refetchChannel) void refreshMessages(result.refetchChannel)
       if (result.refetchChannels) void refreshChannels()
+      if (result.refetchPins && result.refetchPins === activeRef.current) void refreshPins(result.refetchPins)
     },
     () => {
       // 다시 붙으면 놓친 글을 채운다.
       void refreshChannels()
-      if (activeRef.current) void refreshMessages(activeRef.current)
+      if (activeRef.current) {
+        void refreshMessages(activeRef.current)
+        void refreshPins(activeRef.current)
+      }
       loadAlerts(f)
         .then((alerts) => setState((s) => ({ ...s, alerts })))
         .catch(() => undefined)
@@ -873,10 +903,21 @@ export function MessengerView({
         [m.channel_id]: upsertMessage(s.messages[m.channel_id] ?? [], deleted),
       },
     }))
+    setPins((prev) => prev.filter((p) => p.message_id !== m.id))
   }
+  const handlePinMessage = async (m: Message) => {
+    const pinned = await pinMessage(m.channel_id, m.id, f)
+    setPins((prev) => [pinned, ...prev.filter((p) => p.message_id !== pinned.message_id)])
+  }
+  const handleUnpinMessage = async (m: Message) => {
+    await unpinMessage(m.channel_id, m.id, f)
+    setPins((prev) => prev.filter((p) => p.message_id !== m.id))
+  }
+  const pinnedIds = useMemo(() => new Set(pins.map((p) => p.message_id)), [pins])
   const actions = {
     onReact: react, onReply: openThread, onOpenThread: openThread, onOpenDoc: openDoc, onDecide: decide,
     onAddToSchedule: openScheduleAdd, onEdit: handleEditMessage, onDelete: handleDeleteMessage,
+    onPin: handlePinMessage, onUnpin: handleUnpinMessage,
   }
   const visibleAlerts = state.alerts.filter((a) => !hidden.has(`${a.message_id}-${a.target_id ?? ""}`))
 
@@ -1169,6 +1210,24 @@ export function MessengerView({
             </div>
           </header>
 
+          {pins.length > 0 && (
+            <div
+              data-testid="pinned-messages-bar"
+              className="flex items-center gap-2 border-b border-neutral-800 bg-neutral-900/70 px-3 sm:px-4 py-1.5 text-xs text-neutral-300"
+            >
+              <Pin className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+              <span className="shrink-0 font-semibold text-amber-300">고정 ({pins.length})</span>
+              <button
+                type="button"
+                onClick={() => activeId && selectChannel(activeId, pins[0].message_id)}
+                className="min-w-0 flex-1 truncate text-left text-neutral-200 hover:text-white"
+              >
+                <span className="mr-1.5 font-medium text-neutral-400">{pins[0].author}:</span>
+                {pins[0].body}
+              </button>
+            </div>
+          )}
+
           <div
             ref={listRef}
             data-testid="message-list"
@@ -1196,6 +1255,12 @@ export function MessengerView({
                 message={m}
                 viewerId={viewerId}
                 isChannelAdmin={activeChannel?.my_role === "admin"}
+                canPin={
+                  activeChannel?.kind === "dm" ||
+                  activeChannel?.my_role === "admin" ||
+                  Boolean(viewerId && m.author_id === viewerId && m.author_kind === "human")
+                }
+                isPinned={pinnedIds.has(m.id)}
                 now={now}
                 replyCount={replies.get(m.id)?.length ?? 0}
                 highlighted={m.id === focusId}
