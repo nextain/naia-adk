@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
@@ -305,7 +306,7 @@ test("ADK Messenger live browser E2E (real server + real dashboard + Playwright 
   const dataDir = path.join(tmpBase, "data")
   const xdgDir = path.join(tmpBase, "xdg")
   const gateSecretFile = path.join(tmpBase, "gate-secret")
-  const gateSecret = "e2e-gate-secret-0123456789abcdef"
+  const gateSecret = crypto.randomBytes(16).toString("hex")
   fs.mkdirSync(dataDir, { recursive: true })
   fs.mkdirSync(xdgDir, { recursive: true })
   fs.writeFileSync(gateSecretFile, gateSecret + "\n", { mode: 0o600 })
