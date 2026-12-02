@@ -43,6 +43,22 @@ export interface PinnedMessageItem {
   body: string;
   created_at: number;
 }
+export interface PushSubscriptionPublic {
+  id: string;
+  actor: string;
+  endpoint: string;
+  device_label: string | null;
+  created_at: string;
+}
+export interface PushSubscriptionRaw {
+  id: string;
+  actor: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  deviceLabel: string | null;
+  created_at: string;
+}
 export function extractMentions(body: string): string[] {
   if (typeof body !== 'string' || !body) return [];
   const seen = new Set<string>();
@@ -149,7 +165,8 @@ export class MessengerStore {
       CREATE TABLE IF NOT EXISTS message_mentions(message_id TEXT NOT NULL REFERENCES messages(id),channel_id TEXT NOT NULL REFERENCES channels(id),mentioned_id TEXT NOT NULL,PRIMARY KEY(message_id,mentioned_id));
       CREATE INDEX IF NOT EXISTS messenger_mentions_target ON message_mentions(mentioned_id,channel_id);
       CREATE TABLE IF NOT EXISTS channel_pins(channel_id TEXT NOT NULL,message_id TEXT NOT NULL,pinned_by TEXT NOT NULL,pinned_at TEXT NOT NULL,PRIMARY KEY(channel_id,message_id));
-      CREATE INDEX IF NOT EXISTS messenger_channel_pins_order ON channel_pins(channel_id,pinned_at DESC);`);
+      CREATE INDEX IF NOT EXISTS messenger_channel_pins_order ON channel_pins(channel_id,pinned_at DESC);
+      CREATE TABLE IF NOT EXISTS push_subscriptions(id TEXT PRIMARY KEY,actor TEXT NOT NULL,endpoint TEXT NOT NULL,p256dh TEXT NOT NULL,auth TEXT NOT NULL,device_label TEXT,created_at TEXT NOT NULL,UNIQUE(actor,endpoint));`);
     this.migrateMemberKind();
     this.migrateKindColumn('reactions','author_kind',`CREATE TABLE reactions(message_id TEXT NOT NULL REFERENCES messages(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),emoji TEXT NOT NULL,PRIMARY KEY(message_id,author_id,author_kind,emoji))`,'message_id,author_id,emoji');
     this.migrateKindColumn('read_cursors','reader_kind',`CREATE TABLE read_cursors(channel_id TEXT NOT NULL REFERENCES channels(id),reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL REFERENCES messages(id),updated_at INTEGER NOT NULL,PRIMARY KEY(channel_id,reader_id,reader_kind))`,'channel_id,reader_id,last_message_id,updated_at');
@@ -716,5 +733,106 @@ export class MessengerStore {
   }
   eventsAfter(id: number) {
     return this.db.prepare('SELECT id,type,data FROM messenger_events WHERE id>? ORDER BY id').all(id).map(row => ({id:Number(row.id),type:String(row.type),data:JSON.parse(String(row.data)) as unknown}));
+  }
+  upsertPushSubscription(
+    actor: string,
+    input: { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } | null; deviceLabel?: unknown },
+  ): { subscription: PushSubscriptionPublic; created: boolean } {
+    if (typeof input?.endpoint !== 'string') fail('Invalid push endpoint', 400);
+    const endpoint = input.endpoint.trim();
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(endpoint);
+    } catch {
+      fail('Invalid push endpoint URL', 400);
+    }
+    if (parsedUrl.protocol !== 'https:' || !parsedUrl.hostname) {
+      fail('Push endpoint must use https://', 400);
+    }
+    const p256dh = typeof input?.keys?.p256dh === 'string' ? input.keys.p256dh.trim() : '';
+    const auth = typeof input?.keys?.auth === 'string' ? input.keys.auth.trim() : '';
+    if (!p256dh || !auth) {
+      fail('Push subscription keys (p256dh, auth) are required', 400);
+    }
+    const rawLabel = typeof input?.deviceLabel === 'string' ? input.deviceLabel.trim() : '';
+    const deviceLabel = rawLabel ? rawLabel.slice(0, 128) : null;
+
+    const existing = this.db
+      .prepare('SELECT id, created_at FROM push_subscriptions WHERE actor=? AND endpoint=?')
+      .get(actor, endpoint) as { id: string; created_at: string } | undefined;
+
+    if (existing) {
+      this.db
+        .prepare('UPDATE push_subscriptions SET p256dh=?, auth=?, device_label=? WHERE id=?')
+        .run(p256dh, auth, deviceLabel, existing.id);
+      return {
+        created: false,
+        subscription: {
+          id: existing.id,
+          actor,
+          endpoint,
+          device_label: deviceLabel,
+          created_at: existing.created_at,
+        },
+      };
+    }
+
+    const id = ulid(this.now());
+    const createdAt = new Date(this.now()).toISOString();
+    this.db
+      .prepare(
+        'INSERT INTO push_subscriptions(id, actor, endpoint, p256dh, auth, device_label, created_at) VALUES (?,?,?,?,?,?,?)',
+      )
+      .run(id, actor, endpoint, p256dh, auth, deviceLabel, createdAt);
+    return {
+      created: true,
+      subscription: {
+        id,
+        actor,
+        endpoint,
+        device_label: deviceLabel,
+        created_at: createdAt,
+      },
+    };
+  }
+  listPushSubscriptions(actor: string): PushSubscriptionPublic[] {
+    const rows = this.db
+      .prepare(
+        'SELECT id, actor, endpoint, device_label, created_at FROM push_subscriptions WHERE actor=? ORDER BY created_at DESC, id DESC',
+      )
+      .all(actor) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      actor: String(r.actor),
+      endpoint: String(r.endpoint),
+      device_label: r.device_label === null || r.device_label === undefined ? null : String(r.device_label),
+      created_at: String(r.created_at),
+    }));
+  }
+  listRawPushSubscriptionsForActors(actors: string[]): PushSubscriptionRaw[] {
+    const unique = Array.from(new Set(actors.map((a) => a.trim()).filter(Boolean)));
+    if (unique.length === 0) return [];
+    const placeholders = unique.map(() => '?').join(',');
+    const rows = this.db
+      .prepare(
+        `SELECT id, actor, endpoint, p256dh, auth, device_label, created_at FROM push_subscriptions WHERE actor IN (${placeholders}) ORDER BY created_at DESC, id DESC`,
+      )
+      .all(...unique) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      actor: String(r.actor),
+      endpoint: String(r.endpoint),
+      p256dh: String(r.p256dh),
+      auth: String(r.auth),
+      deviceLabel: r.device_label === null || r.device_label === undefined ? null : String(r.device_label),
+      created_at: String(r.created_at),
+    }));
+  }
+  deletePushSubscription(actor: string, endpoint: string): { deleted: boolean } {
+    if (typeof endpoint !== 'string' || !endpoint.trim()) fail('Invalid push endpoint', 400);
+    const res = this.db
+      .prepare('DELETE FROM push_subscriptions WHERE actor=? AND endpoint=?')
+      .run(actor, endpoint.trim());
+    return { deleted: Number(res.changes) > 0 };
   }
 }

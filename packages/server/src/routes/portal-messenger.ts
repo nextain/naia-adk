@@ -3,11 +3,30 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import type { ServerResponse } from 'node:http'
-import { MessengerStore, MAX_LIST_LIMIT, SAFE_BRIDGE_ID_RE, approvalDocWarning } from '../messenger-store.js'
+import {
+  MessengerStore,
+  MAX_LIST_LIMIT,
+  SAFE_BRIDGE_ID_RE,
+  approvalDocWarning,
+  extractMentions,
+  type PushSubscriptionRaw,
+} from '../messenger-store.js'
 import { appendDecisionAudit, assertDecisionAuditWritable, backfillApprovalAuditForMessage, messengerApprovalAuditEntry } from '../decisions-service.js'
 import { MessengerWatch } from '../messenger-watch.js'
 import { validateAttachment, parseMultipartAttachment, MAX_ATTACHMENT_BYTES } from '../messenger-attachments.js'
 import { messengerRoles } from '../messenger-roles.js'
+
+export interface PushNotificationPayload {
+  title: string
+  body: string
+  channelId: string
+  messageId: string
+  author: string
+}
+
+export interface PushNotifier {
+  send(subscription: PushSubscriptionRaw, payload: PushNotificationPayload): Promise<void> | void
+}
 
 export interface MessengerOptions {
   dbPath?: string; now?: () => number; dashboardUrl?: string; tokensFile?: string
@@ -19,6 +38,8 @@ export interface MessengerOptions {
   identityRecheckMs?: number
   /** Shared with /api/portal; set to false when the messenger cannot start. */
   status?: { enabled: boolean }
+  /** Optional async Web Push notifier invoked on @mentions and DMs. */
+  pushNotifier?: PushNotifier
 }
 const DEFAULT_UPLOAD_QUOTA_BYTES = 500 * 1024 * 1024
 const ORPHAN_UPLOAD_MS = 24 * 3600_000
@@ -144,6 +165,26 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const mentions = store.listMentions(actor(req), { unreadOnly, limit })
     return { mentions }
   })
+  app.post('/push/subscriptions', async (req, reply) => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid push subscription payload')
+    const { subscription, created } = store.upsertPushSubscription(actor(req).id, {
+      endpoint: body.endpoint,
+      keys: body.keys,
+      deviceLabel: body.deviceLabel,
+    })
+    return reply.code(created ? 201 : 200).send(subscription)
+  })
+  app.get('/push/subscriptions', async req => {
+    return { subscriptions: store.listPushSubscriptions(actor(req).id) }
+  })
+  app.delete('/push/subscriptions', async req => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object' || typeof body.endpoint !== 'string') {
+      throw failure(400, 'Invalid push subscription delete payload')
+    }
+    return store.deletePushSubscription(actor(req).id, body.endpoint)
+  })
   app.post('/channels', async (req, reply) => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
@@ -235,6 +276,50 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     watch.onMessage(message)
     const result = store.message(message.id,actor(req))!
     publish('message',result)
+    if (opts.pushNotifier) {
+      const ch = store.db
+        .prepare('SELECT id, name, kind, visibility FROM channels WHERE id=?')
+        .get(result.channel_id) as { id: string; name: string; kind: string; visibility: string } | undefined
+      if (ch) {
+        const targets = new Set<string>()
+        const authorLower = result.author_id.toLowerCase()
+        const memberRows = store.db
+          .prepare('SELECT member_id FROM channel_members WHERE channel_id=?')
+          .all(result.channel_id) as Array<{ member_id: string }>
+        const memberIds = new Set(memberRows.map((r) => String(r.member_id)))
+        const memberIdsLower = new Set(memberRows.map((r) => String(r.member_id).toLowerCase()))
+
+        if (ch.kind === 'dm') {
+          for (const memberId of memberIds) {
+            if (memberId.toLowerCase() !== authorLower) targets.add(memberId)
+          }
+        }
+        for (const mentioned of extractMentions(result.body)) {
+          if (mentioned === authorLower) continue
+          if (ch.visibility === 'private' || ch.kind === 'dm') {
+            if (!memberIdsLower.has(mentioned)) continue
+          }
+          targets.add(mentioned)
+        }
+        if (targets.size > 0) {
+          const subs = store.listRawPushSubscriptionsForActors(Array.from(targets))
+          const payload: PushNotificationPayload = {
+            title: ch.kind === 'dm' ? `DM from ${result.author_id}` : `#${ch.name} (${result.author_id})`,
+            body: result.body.slice(0, 200),
+            channelId: result.channel_id,
+            messageId: result.id,
+            author: result.author_id,
+          }
+          for (const sub of subs) {
+            Promise.resolve()
+              .then(() => opts.pushNotifier!.send(sub, payload))
+              .catch((err) => {
+                app.log.warn({ err: String((err as any)?.message ?? err), endpoint: sub.endpoint }, 'Web push notification failed')
+              })
+          }
+        }
+      }
+    }
     const codes = result.body.match(/\b(PLAN-[A-Z0-9]{6})\s+(STEP-[A-Z0-9]{6})\b/)
     if (codes && !result.approval) {
       const form = store.db.prepare('SELECT a.message_id FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND m.author_id=? AND m.author_kind=? AND a.plan_code=? AND a.step_code=? ORDER BY m.id DESC LIMIT 1').get(result.channel_id,result.author_id,result.author_kind,codes[1],codes[2])
