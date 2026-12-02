@@ -71,7 +71,11 @@ describe("메신저 REST 호출 모양(약속)", () => {
     assert.equal(calls[1][0], "/api/portal/messenger/channels/c1/messages?before=m5&limit=50")
     const created = await postMessage("c1", "hi", "m1", [], fake)
     assert.equal(created.id, "m9")
-    assert.deepEqual(JSON.parse(String(calls[2][1]?.body)), { body: "hi", reply_to_id: "m1" })
+    const postedBody = JSON.parse(String(calls[2][1]?.body))
+    assert.equal(postedBody.body, "hi")
+    assert.equal(postedBody.reply_to_id, "m1")
+    assert.equal(typeof postedBody.txn_id, "string")
+    assert.ok(postedBody.txn_id.length >= 8)
     await toggleReaction("m1", "👍", false, fake)
     assert.equal(calls[3][0], "/api/portal/messenger/messages/m1/reactions")
     assert.equal(calls[3][1]?.method, "POST")
@@ -90,7 +94,11 @@ describe("메신저 REST 호출 모양(약속)", () => {
       return Response.json({ id: "m9", channel_id: "c1", body: "" })
     }) as unknown as typeof fetch
     await postMessage("c1", "", null, ["a1"], fake)
-    assert.deepEqual(sent, { body: "", attachment_ids: ["a1"] })
+    const sentObj = sent as Record<string, unknown>
+    assert.equal(sentObj.body, "")
+    assert.deepEqual(sentObj.attachment_ids, ["a1"])
+    assert.equal(typeof sentObj.txn_id, "string")
+    assert.ok((sentObj.txn_id as string).length >= 8)
   })
 
   describe("직접 링크 대상까지 이전 페이지 불러오기", () => {
@@ -362,5 +370,117 @@ describe("messageAuthorLabel", () => {
     assert.equal(messageAuthorLabel({ author_id: "kim", author_name: "김 대리" }), "김 대리")
     assert.equal(messageAuthorLabel({ author_id: "kim", author_name: null }), "kim")
     assert.notEqual(messageAuthorLabel({ author_id: "coder" }), "")
+  })
+})
+
+describe("PR-4 bridge: idempotent txn_id, thread_root_id, task_id, 403 & 202", () => {
+  it("generates or preserves txn_id and passes thread_root_id/task_id in postMessage", async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const mockFetch = (async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}"))
+      calls.push(body)
+      return new Response(
+        JSON.stringify({
+          id: "m-1",
+          channel_id: "c1",
+          author_id: "u1",
+          author_kind: "human",
+          body: body.body,
+          reply_to_id: body.reply_to_id ?? null,
+          thread_root_id: body.thread_root_id ?? null,
+          txn_id: body.txn_id ?? null,
+          task_id: body.task_id ?? null,
+          created_at: "2026-11-30T00:00:00Z",
+          reactions: [],
+          attachments: [],
+          approval: null,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )
+    }) as typeof fetch
+
+    const mod = await import("./messenger.ts")
+    const first = await (mod.postMessage as any)("c1", "hello", null, [], mockFetch, {
+      threadRootId: "root-1",
+      txnId: "txn-fixed-1",
+      taskId: "TASK-42",
+    })
+    assert.equal(calls[0].txn_id, "txn-fixed-1")
+    assert.equal(calls[0].thread_root_id, "root-1")
+    assert.equal(calls[0].task_id, "TASK-42")
+    assert.equal((first as any).task_id, "TASK-42")
+
+    // Generates valid unique txn_ids and auto-generates txn_id when omitted
+    const gen1 = (mod as any).generateTxnId()
+    const gen2 = (mod as any).generateTxnId()
+    assert.equal(typeof gen1, "string")
+    assert.ok(gen1.length >= 8 && gen1 !== gen2)
+    await mod.postMessage("c1", "legacy-call", null, [], mockFetch)
+    assert.equal(typeof calls[1].txn_id, "string")
+    assert.ok((calls[1].txn_id as string).length >= 8)
+    assert.notEqual(calls[1].txn_id, "txn-fixed-1")
+  })
+
+  it("deduplicates queued 202 entry by txn_id when real delivered message arrives", async () => {
+    const mod = await import("./messenger.ts")
+    const queued = mod.normalizeMessage({
+      id: "txn-dedup-1",
+      channel_id: "c1",
+      author_id: "owner",
+      author_kind: "human",
+      body: "offline msg",
+      txn_id: "txn-dedup-1",
+      delivery_status: "queued",
+      created_at: "2026-11-30T00:00:00.000Z",
+    })
+    const delivered = mod.normalizeMessage({
+      id: "01JREALSERVERID0000000001",
+      channel_id: "c1",
+      author_id: "owner",
+      author_kind: "human",
+      body: "offline msg",
+      txn_id: "txn-dedup-1",
+      created_at: "2026-11-30T00:00:01.000Z",
+    })
+    const merged = mod.upsertMessage([queued], delivered)
+    assert.equal(merged.length, 1)
+    assert.equal(merged[0].id, "01JREALSERVERID0000000001")
+    assert.notEqual(merged[0].delivery_status, "queued")
+  })
+
+  it("surfaces 403 ACL error as non-secret forbidden error and 202 as queued", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    const fetch403 = (async () =>
+      new Response(JSON.stringify({ error: "secret-internal-token-xyz" }), { status: 403 })) as typeof fetch
+    let caught: unknown = null
+    try {
+      await mod.postMessage("c1", "denied", null, [], fetch403)
+    } catch (e) {
+      caught = e
+    }
+    assert.ok(caught instanceof mod.MessengerApiError)
+    assert.equal((caught as any).status, 403)
+    assert.equal((caught as any).kind, "forbidden")
+    const msgKo = mod.describeSendError(caught, "ko")
+    assert.ok(msgKo.includes("권한"))
+    assert.ok(!msgKo.includes("secret-internal-token-xyz"))
+
+    const fetch202 = (async () =>
+      new Response(
+        JSON.stringify({ id: "q-1", channel_id: "c1", body: "offline", txn_id: "txn-q" }),
+        { status: 202, headers: { "content-type": "application/json" } },
+      )) as typeof fetch
+    const queued = await mod.postMessage("c1", "offline", null, [], fetch202, { txnId: "txn-q" })
+    assert.equal(queued.delivery_status, "queued")
+  })
+
+  it("validates safeTaskId and taskHref strictly against XSS", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    assert.equal(mod.safeTaskId("TASK-2026_01:a"), "TASK-2026_01:a")
+    assert.equal(mod.taskHref("TASK-2026_01:a"), "/work?task=TASK-2026_01%3Aa")
+    assert.equal(mod.safeTaskId("<script>alert(1)</script>"), null)
+    assert.equal(mod.safeTaskId("javascript:alert(1)"), null)
+    assert.equal(mod.safeTaskId("../etc/passwd"), null)
+    assert.equal(mod.taskHref("<img onerror=1>"), null)
   })
 })

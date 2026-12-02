@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import type { ServerResponse } from 'node:http'
-import { MessengerStore, MAX_LIST_LIMIT, approvalDocWarning } from '../messenger-store.js'
+import { MessengerStore, MAX_LIST_LIMIT, SAFE_BRIDGE_ID_RE, approvalDocWarning } from '../messenger-store.js'
 import { appendDecisionAudit, assertDecisionAuditWritable, backfillApprovalAuditForMessage, messengerApprovalAuditEntry } from '../decisions-service.js'
 import { MessengerWatch } from '../messenger-watch.js'
 import { validateAttachment, parseMultipartAttachment, MAX_ATTACHMENT_BYTES } from '../messenger-attachments.js'
@@ -130,7 +130,18 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   })
   app.post('/channels/:id/messages', {bodyLimit: 1024*1024}, async req => {
     const body = req.body as any
-    if (!body || typeof body.body !== 'string' || (body.reply_to_id !== undefined && typeof body.reply_to_id !== 'string')) throw failure(400,'Invalid message')
+    if (
+      !body ||
+      typeof body.body !== 'string' ||
+      (body.reply_to_id !== undefined && typeof body.reply_to_id !== 'string') ||
+      (body.thread_root_id !== undefined && typeof body.thread_root_id !== 'string') ||
+      (body.txn_id !== undefined && (typeof body.txn_id !== 'string' || !SAFE_BRIDGE_ID_RE.test(body.txn_id))) ||
+      (body.task_id !== undefined && (typeof body.task_id !== 'string' || !SAFE_BRIDGE_ID_RE.test(body.task_id)))
+    ) throw failure(400,'Invalid message')
+    if (body.txn_id) {
+      const existing = store.findMessageByTxn(id(req), actor(req), body.txn_id)
+      if (existing) return existing
+    }
     if (body.attachment_ids !== undefined) {
       if (!Array.isArray(body.attachment_ids) || body.attachment_ids.length > 20 || body.attachment_ids.some((value:unknown)=>typeof value !== 'string')) throw failure(400,'Invalid attachments')
       for (const attachmentId of body.attachment_ids) {
@@ -139,7 +150,15 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       }
     }
     // A message may be attachments only; the uploads were checked above.
-    const message = store.createMessage(id(req),actor(req),body.body,body.reply_to_id,(body.attachment_ids?.length ?? 0) > 0)
+    const { message, existed } = store.createMessageWithStatus(
+      id(req),
+      actor(req),
+      body.body,
+      body.reply_to_id,
+      (body.attachment_ids?.length ?? 0) > 0,
+      { threadRootId: body.thread_root_id, txnId: body.txn_id, taskId: body.task_id },
+    )
+    if (existed) return message
     if (body.attachment_ids !== undefined) {
       for (const attachmentId of body.attachment_ids) store.db.prepare('UPDATE attachments SET message_id=? WHERE id=?').run(message.id,attachmentId)
     }

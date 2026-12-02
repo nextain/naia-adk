@@ -10,11 +10,13 @@ export interface MessengerMessage {
   /** A person's latest display name; null for agents and for people the gate has not named. */
   author_name: string | null;
   body: string; reply_to_id: string | null; thread_root_id: string | null;
+  txn_id?: string | null; task_id?: string | null;
   created_at: number; edited_at: number | null;
   reactions: { emoji: string; count: number; mine: boolean }[];
   attachments: Record<string, unknown>[];
   approval: { plan_code: string; step_code: string; status: string } | null;
 }
+export const SAFE_BRIDGE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 function fail(message: string, statusCode = 400): never { throw Object.assign(new Error(message), { statusCode }); }
 const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 let previousTime = -1;
@@ -99,6 +101,7 @@ export class MessengerStore {
     this.migrateMemberKind();
     this.migrateKindColumn('reactions','author_kind',`CREATE TABLE reactions(message_id TEXT NOT NULL REFERENCES messages(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),emoji TEXT NOT NULL,PRIMARY KEY(message_id,author_id,author_kind,emoji))`,'message_id,author_id,emoji');
     this.migrateKindColumn('read_cursors','reader_kind',`CREATE TABLE read_cursors(channel_id TEXT NOT NULL REFERENCES channels(id),reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL REFERENCES messages(id),updated_at INTEGER NOT NULL,PRIMARY KEY(channel_id,reader_id,reader_kind))`,'channel_id,reader_id,last_message_id,updated_at');
+    this.migrateBridgeColumns();
     for (const name of ['업무-요청', '사내-인프라', '자유']) {
       this.db.prepare('INSERT OR IGNORE INTO channels VALUES (?,?,?,?)').run(name, name, 'channel', now());
     }
@@ -133,6 +136,12 @@ export class MessengerStore {
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
+  private migrateBridgeColumns() {
+    const cols = this.db.prepare('PRAGMA table_info(messages)').all();
+    if (!cols.some(c => c.name === 'txn_id')) this.db.exec('ALTER TABLE messages ADD COLUMN txn_id TEXT');
+    if (!cols.some(c => c.name === 'task_id')) this.db.exec('ALTER TABLE messages ADD COLUMN task_id TEXT');
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS messenger_messages_txn ON messages(channel_id,author_id,author_kind,txn_id) WHERE txn_id IS NOT NULL');
+  }
   close() { this.db.close(); }
   canAccess(channelId: string, reader: MessengerAuthor): boolean {
     return Boolean(this.db.prepare("SELECT id FROM channels WHERE id=? AND (kind='channel' OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=channels.id AND member_id=? AND member_kind=?))").get(channelId,reader.id,reader.kind));
@@ -165,14 +174,54 @@ export class MessengerStore {
     const rows = this.db.prepare('SELECT id FROM messages WHERE channel_id=? AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?').all(channelId,before ?? null,before ?? null,Math.max(1,Math.min(MAX_LIST_LIMIT,Math.trunc(limit) || 50)));
     return rows.reverse().map(row => this.message(String(row.id),reader)!);
   }
+  findMessageByTxn(channelId: string, author: MessengerAuthor, txnId: string): MessengerMessage | undefined {
+    const row = this.db.prepare('SELECT id FROM messages WHERE channel_id=? AND author_id=? AND author_kind=? AND txn_id=?').get(channelId, author.id, author.kind, txnId);
+    return row ? this.message(String(row.id), author) : undefined;
+  }
   /** allowEmptyBody: the caller has already checked the attachments this message carries. */
-  createMessage(channelId: string, author: MessengerAuthor, body: string, replyTo?: string, allowEmptyBody = false): MessengerMessage {
+  createMessageWithStatus(
+    channelId: string,
+    author: MessengerAuthor,
+    body: string,
+    replyTo?: string,
+    allowEmptyBody = false,
+    opts?: { threadRootId?: string; txnId?: string; taskId?: string },
+  ): { message: MessengerMessage; existed: boolean } {
     if (typeof body !== 'string' || (!allowEmptyBody && !body.trim()) || [...body].length > 64000) fail('Invalid message body');
     if (!this.db.prepare('SELECT id FROM channels WHERE id=?').get(channelId)) fail('Channel not found',404);
+    if (opts?.txnId !== undefined && !SAFE_BRIDGE_ID_RE.test(opts.txnId)) fail('Invalid txn_id');
+    if (opts?.taskId !== undefined && !SAFE_BRIDGE_ID_RE.test(opts.taskId)) fail('Invalid task_id');
+    if (opts?.txnId) {
+      const existing = this.findMessageByTxn(channelId, author, opts.txnId);
+      if (existing) return { message: existing, existed: true };
+    }
     const parent = replyTo ? this.message(replyTo,author) : undefined;
     if (replyTo && (!parent || parent.channel_id !== channelId)) fail('Invalid reply target');
+    let threadRootId: string | null = parent ? parent.thread_root_id ?? parent.id : null;
+    if (!threadRootId && opts?.threadRootId) {
+      const root = this.message(opts.threadRootId, author);
+      if (!root || root.channel_id !== channelId) fail('Invalid thread root');
+      threadRootId = root.thread_root_id ?? root.id;
+    }
     const id = ulid(this.now());
-    this.db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,NULL)').run(id,channelId,author.id,author.kind,body,replyTo ?? null,parent ? parent.thread_root_id ?? parent.id : null,this.now());
+    try {
+      this.db.prepare('INSERT INTO messages(id,channel_id,author_id,author_kind,body,reply_to_id,thread_root_id,created_at,edited_at,txn_id,task_id) VALUES (?,?,?,?,?,?,?,?,NULL,?,?)')
+        .run(id,channelId,author.id,author.kind,body,replyTo ?? null,threadRootId,this.now(),opts?.txnId ?? null,opts?.taskId ?? null);
+    } catch (err: unknown) {
+      const e = err as { code?: string; errcode?: number; message?: string } | null;
+      const errMsg = String(e?.message ?? '');
+      const isTxnUnique = Boolean(
+        opts?.txnId &&
+        (e?.code === 'SQLITE_CONSTRAINT_UNIQUE' || e?.code === 'ERR_SQLITE_ERROR' || e?.errcode === 2067) &&
+        errMsg.includes('UNIQUE constraint failed') &&
+        (errMsg.includes('txn_id') || errMsg.includes('messenger_messages_txn')),
+      );
+      if (isTxnUnique) {
+        const existing = this.findMessageByTxn(channelId, author, opts!.txnId!);
+        if (existing) return { message: existing, existed: true };
+      }
+      throw err;
+    }
     const codes = body.match(/\b(PLAN-[A-Z0-9]{6})\s+(STEP-[A-Z0-9]{6})\b/);
     if (codes) {
       let target = channelId === APPROVAL_CHANNEL && isApprovalForm(body) ? id : undefined;
@@ -182,7 +231,18 @@ export class MessengerStore {
       }
       if (target) this.db.prepare('INSERT OR IGNORE INTO approvals(message_id,plan_code,step_code) VALUES (?,?,?)').run(target,codes[1],codes[2]);
     }
-    return this.message(id,author)!;
+    return { message: this.message(id,author)!, existed: false };
+  }
+  /** allowEmptyBody: the caller has already checked the attachments this message carries. */
+  createMessage(
+    channelId: string,
+    author: MessengerAuthor,
+    body: string,
+    replyTo?: string,
+    allowEmptyBody = false,
+    opts?: { threadRootId?: string; txnId?: string; taskId?: string },
+  ): MessengerMessage {
+    return this.createMessageWithStatus(channelId, author, body, replyTo, allowEmptyBody, opts).message;
   }
   react(messageId: string, author: MessengerAuthor, emoji: string, remove = false) {
     if (typeof emoji !== 'string' || !emoji.trim() || Buffer.byteLength(emoji) > 32) fail('Invalid emoji');

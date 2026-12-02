@@ -14,6 +14,8 @@ import {
   getMessengerStrings,
   parseApprovalForm,
   REACTION_EMOJIS,
+  safeTaskId,
+  taskHref,
   type Message,
 } from "./messenger"
 import { useLocale } from "../i18n/provider.tsx"
@@ -280,6 +282,27 @@ export function MessageItem({
           <time dateTime={message.created_at} className="text-xs text-neutral-500">
             {formatMessageTime(message.created_at, now, locale)}
           </time>
+          {(() => {
+            const tid = safeTaskId(message.task_id)
+            const href = tid ? taskHref(tid) : null
+            return tid && href ? (
+              <a
+                href={href}
+                data-testid="msg-task-link"
+                className="px-1.5 rounded bg-indigo-950/70 border border-indigo-800/70 text-[10px] leading-4 text-indigo-300 hover:text-indigo-100 hover:border-indigo-600 transition-colors"
+              >
+                {tid}
+              </a>
+            ) : null
+          })()}
+          {message.delivery_status === "queued" && (
+            <span
+              data-testid="msg-queued-badge"
+              className="px-1.5 rounded bg-amber-950/70 border border-amber-800/70 text-[10px] leading-4 text-amber-300"
+            >
+              {locale === "en" ? "Queued" : "전송 대기 중"}
+            </span>
+          )}
         </div>
         {message.approval ? (
           <ApprovalCard message={message} viewerKind={viewerKind} onDecide={onDecide} onOpenDoc={onOpenDoc} />

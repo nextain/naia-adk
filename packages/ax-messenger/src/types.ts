@@ -25,11 +25,21 @@ export type AxChatMessage = {
   size?: number
   mentionUserIds?: string[]
   replyToEventId?: string
+  threadRootEventId?: string
 }
 
 export type AxTextOptions = {
   mentionUserIds?: string[]
   replyToEventId?: string
+  threadRootEventId?: string
+  txnId?: string
+}
+
+export type AxOutboxItem = {
+  roomId: string
+  body: string
+  options?: AxTextOptions
+  txnId: string
 }
 
 export type AxParticipant = {

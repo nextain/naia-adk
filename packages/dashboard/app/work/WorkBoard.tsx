@@ -10,6 +10,7 @@ import {
   isProcessingWorkerItem,
   isSafeHttpUrl,
   ledgerStatusLabel,
+  normalizeWorkTask,
   splitSummaryColumns,
   summarizeRoles,
   workBoardTabs,
@@ -33,6 +34,7 @@ export interface WorkBoardProps {
   initialDetailStatus?: DetailStatusFilter
   initialOverdueOnly?: boolean
   initialQuery?: string
+  focusTaskId?: string | null
   nowMs?: number
   onRefresh?: () => void
   renderLink?: RenderLedgerLink
@@ -83,17 +85,21 @@ export function WorkBoard({
   initialDetailStatus,
   initialOverdueOnly = false,
   initialQuery = "",
+  focusTaskId = null,
   nowMs,
   onRefresh,
   renderLink = nextLink,
 }: WorkBoardProps) {
+  const safeFocusTask = normalizeWorkTask(focusTaskId)
   const [activeTab, setActiveTab] = useState<WorkBoardTab>(initialTab)
   const [selectedRole, setSelectedRole] = useState<string>(initialRole)
   const [detailStatus, setDetailStatus] = useState<DetailStatusFilter>(
     initialDetailStatus ?? (initialCardId ? "all" : "todo"),
   )
   const [overdueOnly, setOverdueOnly] = useState<boolean>(initialOverdueOnly)
-  const [query, setQuery] = useState<string>(initialQuery)
+  const [query, setQuery] = useState<string>(initialQuery || safeFocusTask || "")
+  const [dismissedFocus, setDismissedFocus] = useState<boolean>(false)
+  const activeFocusTask = !dismissedFocus ? safeFocusTask : null
   const locale = useLocale()
   const t = useT()
   const tabs = workBoardTabs(locale)
@@ -199,6 +205,29 @@ export function WorkBoard({
           )}
         </div>
       </div>
+
+      {/* 작업 포커스 배너 (?task=) */}
+      {activeFocusTask && (
+        <div
+          data-testid="work-focus-task"
+          className="flex items-center justify-between gap-2 rounded-lg border border-blue-800/70 bg-blue-950/30 px-4 py-2 text-xs text-blue-200"
+        >
+          <span>
+            {locale === "en" ? "Focused task:" : "선택된 작업:"}{" "}
+            <strong className="font-mono text-blue-100">{activeFocusTask}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setDismissedFocus(true)
+              if (query === activeFocusTask) setQuery("")
+            }}
+            className="rounded border border-blue-700/70 px-2 py-0.5 text-[11px] text-blue-200 hover:bg-blue-900/50"
+          >
+            {locale === "en" ? "Clear" : "해제"}
+          </button>
+        </div>
+      )}
 
       {/* 경고 배너 (장부 파일 일부 읽기 실패 등) */}
       {(!ledger.available || ledger.warnings.length > 0) && (
