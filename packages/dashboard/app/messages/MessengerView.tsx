@@ -57,7 +57,7 @@ import {
   type SearchResultItem,
   type StreamEventType,
 } from "./messenger"
-import { useLocale } from "../i18n/provider.tsx"
+import { useLocale, useT } from "../i18n/provider.tsx"
 
 const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "channel", "channel_member"]
 const PAGE_SIZE = 50
@@ -177,6 +177,7 @@ export function AlertBanner({
 }) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
+  const t = useT()
   if (alerts.length === 0) return null
   const shown = alerts.slice(0, 3)
   return (
@@ -358,6 +359,7 @@ export function ChannelSettingsPanel({
   onAddMember,
   onRemoveMember,
 }: ChannelSettingsPanelProps) {
+  const t = useT()
   const [name, setName] = useState(channel.name)
   const [visibility, setVisibility] = useState<ChannelVisibility>(channel.visibility ?? "public")
   const [inviteId, setInviteId] = useState("")
@@ -378,7 +380,7 @@ export function ChannelSettingsPanel({
     try {
       await onUpdateChannel({ name: name.trim(), visibility })
     } catch {
-      setError("채널 설정을 저장하지 못했습니다.")
+      setError(t("msg.channelSettingsSaveFailed"))
     } finally {
       setBusy(false)
     }
@@ -393,7 +395,7 @@ export function ChannelSettingsPanel({
       await onAddMember({ memberId: inviteId.trim(), role: inviteRole })
       setInviteId("")
     } catch {
-      setError("멤버를 초대하지 못했습니다.")
+      setError(t("msg.memberInviteFailed"))
     } finally {
       setBusy(false)
     }
@@ -405,20 +407,20 @@ export function ChannelSettingsPanel({
     try {
       await onRemoveMember(memberId)
     } catch {
-      setError("멤버를 제거하지 못했습니다.")
+      setError(t("msg.memberRemoveFailed"))
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <section data-testid="channel-settings-panel" aria-label="멤버·설정" className="flex h-full min-h-0 flex-col bg-neutral-950">
+    <section data-testid="channel-settings-panel" aria-label={t("msg.membersAndSettings")} className="flex h-full min-h-0 flex-col bg-neutral-950">
       <header className="flex items-center gap-2 border-b border-neutral-800 px-3 py-2">
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold text-neutral-100">멤버·설정</div>
+          <div className="text-sm font-semibold text-neutral-100">{t("msg.membersAndSettings")}</div>
           <div className="text-xs text-neutral-500">{channelLabel(channel)}</div>
         </div>
-        <button type="button" aria-label="닫기" onClick={onClose} className="p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-900">
+        <button type="button" aria-label={t("msg.closePanel")} onClick={onClose} className="p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-900">
           <X className="w-4 h-4" />
         </button>
       </header>
@@ -427,13 +429,13 @@ export function ChannelSettingsPanel({
 
         {isAdmin && (
           <form data-testid="channel-edit-form" onSubmit={submitUpdate} className="space-y-2 border-b border-neutral-800 pb-4">
-            <div className="text-xs font-semibold text-neutral-400">채널 설정</div>
+            <div className="text-xs font-semibold text-neutral-400">{t("msg.channelSettings")}</div>
             <input
               type="text"
               data-testid="channel-edit-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="채널 이름"
+              placeholder={t("msg.channelName")}
               className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 text-sm text-neutral-100"
             />
             <select
@@ -442,8 +444,8 @@ export function ChannelSettingsPanel({
               onChange={(e) => setVisibility(e.target.value as ChannelVisibility)}
               className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 text-sm text-neutral-100"
             >
-              <option value="public">공개 채널</option>
-              <option value="private">비공개 채널</option>
+              <option value="public">{t("msg.publicChannel")}</option>
+              <option value="private">{t("msg.privateChannel")}</option>
             </select>
             <button
               type="submit"
@@ -451,13 +453,13 @@ export function ChannelSettingsPanel({
               data-testid="channel-edit-submit"
               className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
             >
-              저장
+              {t("msg.save")}
             </button>
           </form>
         )}
 
         <div className="space-y-2">
-          <div className="text-xs font-semibold text-neutral-400">멤버 ({members.length})</div>
+          <div className="text-xs font-semibold text-neutral-400">{t("msg.membersCount", { count: members.length })}</div>
           <ul className="space-y-1.5">
             {members.map((m) => (
               <li key={`${m.memberId}-${m.memberKind ?? "human"}`} data-testid="channel-member-item" className="flex items-center gap-2 rounded-md border border-neutral-800 px-2.5 py-1.5 text-sm">
@@ -466,7 +468,7 @@ export function ChannelSettingsPanel({
                   data-testid="channel-member-role"
                   className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${m.role === "admin" ? "bg-amber-900/60 text-amber-200" : "bg-neutral-800 text-neutral-300"}`}
                 >
-                  {m.role === "admin" ? "관리자" : "멤버"}
+                  {m.role === "admin" ? t("msg.roleAdmin") : t("msg.roleMember")}
                 </span>
                 {isAdmin && (
                   <button
@@ -476,7 +478,7 @@ export function ChannelSettingsPanel({
                     onClick={() => handleRemove(m.memberId)}
                     className="rounded px-1.5 py-0.5 text-xs text-red-300 hover:bg-red-950/60 disabled:opacity-50"
                   >
-                    제거
+                    {t("msg.remove")}
                   </button>
                 )}
               </li>
@@ -486,13 +488,13 @@ export function ChannelSettingsPanel({
 
         {isAdmin && (
           <form data-testid="channel-invite-form" onSubmit={submitInvite} className="space-y-2 border-t border-neutral-800 pt-4">
-            <div className="text-xs font-semibold text-neutral-400">멤버 초대</div>
+            <div className="text-xs font-semibold text-neutral-400">{t("msg.inviteMember")}</div>
             <input
               type="text"
               data-testid="channel-invite-id"
               value={inviteId}
               onChange={(e) => setInviteId(e.target.value)}
-              placeholder="멤버 아이디"
+              placeholder={t("msg.memberIdPlaceholder")}
               className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 text-sm text-neutral-100"
             />
             <select
@@ -501,8 +503,8 @@ export function ChannelSettingsPanel({
               onChange={(e) => setInviteRole(e.target.value as ChannelMemberRole)}
               className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 text-sm text-neutral-100"
             >
-              <option value="member">멤버</option>
-              <option value="admin">관리자</option>
+              <option value="member">{t("msg.roleMember")}</option>
+              <option value="admin">{t("msg.roleAdmin")}</option>
             </select>
             <button
               type="submit"
@@ -510,7 +512,7 @@ export function ChannelSettingsPanel({
               data-testid="channel-invite-submit"
               className="rounded-md bg-neutral-800 px-3 py-1.5 text-xs font-medium text-neutral-100 hover:bg-neutral-700 disabled:opacity-50"
             >
-              초대
+              {t("msg.invite")}
             </button>
           </form>
         )}
@@ -538,6 +540,7 @@ export function MessengerView({
 }: MessengerViewProps) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
+  const t = useT()
   const f = fetchFn ?? ((...args: Parameters<typeof fetch>) => fetch(...args))
   const [resolvedViewerId, setResolvedViewerId] = useState<string | null>(viewerId)
   const effectiveViewerId = viewerId ?? resolvedViewerId
@@ -860,7 +863,7 @@ export function MessengerView({
       setShowCreateChannel(false)
       selectChannel(created)
     } catch {
-      setCreateChannelError("채널을 만들지 못했습니다.")
+      setCreateChannelError(t("msg.createChannelFailed"))
     }
   }
   const handleCreateDm = async (e: React.FormEvent) => {
@@ -874,7 +877,7 @@ export function MessengerView({
       setShowCreateDm(false)
       selectChannel(dm)
     } catch {
-      setCreateDmError("DM을 열지 못했습니다.")
+      setCreateDmError(t("msg.createDmFailed"))
     }
   }
   const handleSearch = async (e: React.FormEvent) => {
@@ -891,7 +894,7 @@ export function MessengerView({
       setSearchResults(results)
       setSearchOpen(true)
     } catch {
-      setSearchError("검색하지 못했습니다.")
+      setSearchError(t("msg.searchFailed"))
       setSearchOpen(true)
     }
   }
@@ -904,7 +907,7 @@ export function MessengerView({
       const list = await fetchMentions(false, 20, f)
       setMentions(list)
     } catch {
-      setMentionsError("멘션 목록을 불러오지 못했습니다.")
+      setMentionsError(t("msg.mentionsLoadFailed"))
     }
   }
   const handleEditMessage = async (m: Message, body: string) => {
@@ -1022,7 +1025,7 @@ export function MessengerView({
                 className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
               >
                 <Plus className="w-3 h-3" />
-                <span>새 DM</span>
+                <span>{t("msg.newDm")}</span>
               </button>
               <button
                 type="button"
@@ -1031,28 +1034,28 @@ export function MessengerView({
                 className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
               >
                 <Plus className="w-3 h-3" />
-                <span>새 채널</span>
+                <span>{t("msg.newChannel")}</span>
               </button>
             </div>
           </div>
           {showCreateDm && (
             <form data-testid="create-dm-form" onSubmit={handleCreateDm} className="mx-2 my-2 space-y-2 rounded-md border border-neutral-800 bg-neutral-900/60 p-2">
-              <div className="text-[11px] font-semibold text-neutral-400">다이렉트 메시지</div>
+              <div className="text-[11px] font-semibold text-neutral-400">{t("msg.directMessage")}</div>
               <input
                 type="text"
                 data-testid="create-dm-peer-id"
                 value={newDmPeerId}
                 onChange={(e) => setNewDmPeerId(e.target.value)}
-                placeholder="상대 아이디 (예: bob)"
+                placeholder={t("msg.dmPeerPlaceholder")}
                 className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
               />
               {createDmError && <p className="text-[11px] text-red-300">{createDmError}</p>}
               <div className="flex items-center gap-1.5">
                 <button type="submit" data-testid="create-dm-submit" className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500">
-                  대화 열기
+                  {t("msg.openDm")}
                 </button>
                 <button type="button" onClick={() => setShowCreateDm(false)} className="rounded px-2 py-1 text-xs text-neutral-400 hover:text-white">
-                  취소
+                  {S.cancel}
                 </button>
               </div>
             </form>
@@ -1064,7 +1067,7 @@ export function MessengerView({
                 data-testid="create-channel-name"
                 value={newChannelName}
                 onChange={(e) => setNewChannelName(e.target.value)}
-                placeholder="채널 이름"
+                placeholder={t("msg.channelName")}
                 className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
               />
               <select
@@ -1073,16 +1076,16 @@ export function MessengerView({
                 onChange={(e) => setNewChannelVisibility(e.target.value as ChannelVisibility)}
                 className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
               >
-                <option value="public">공개</option>
-                <option value="private">비공개</option>
+                <option value="public">{t("msg.visibilityPublic")}</option>
+                <option value="private">{t("msg.visibilityPrivate")}</option>
               </select>
               {createChannelError && <p className="text-[11px] text-red-300">{createChannelError}</p>}
               <div className="flex items-center gap-1.5">
                 <button type="submit" data-testid="create-channel-submit" className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500">
-                  만들기
+                  {t("msg.create")}
                 </button>
                 <button type="button" onClick={() => setShowCreateChannel(false)} className="rounded px-2 py-1 text-xs text-neutral-400 hover:text-white">
-                  취소
+                  {S.cancel}
                 </button>
               </div>
             </form>
@@ -1119,7 +1122,7 @@ export function MessengerView({
                 className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
               >
                 <Settings className="w-3.5 h-3.5" />
-                <span>멤버·설정</span>
+                <span>{t("msg.membersAndSettings")}</span>
               </button>
             )}
             <div className="relative ml-auto flex items-center gap-2">
@@ -1129,7 +1132,7 @@ export function MessengerView({
                 onClick={() => void handleToggleMentions()}
                 className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
               >
-                <span>@ 멘션</span>
+                <span>{t("msg.mentionsBtn")}</span>
               </button>
               {mentionsOpen && (
                 <div
@@ -1137,14 +1140,14 @@ export function MessengerView({
                   className="absolute right-0 top-9 z-40 w-80 max-h-80 overflow-y-auto rounded-md border border-neutral-700 bg-neutral-950 shadow-xl"
                 >
                   <div className="flex items-center justify-between border-b border-neutral-800 px-2.5 py-1.5 text-xs text-neutral-400">
-                    <span>내 멘션함 ({mentions.length})</span>
+                    <span>{t("msg.myMentions", { count: mentions.length })}</span>
                     <button type="button" onClick={() => setMentionsOpen(false)} className="text-neutral-500 hover:text-white">
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
                   {mentionsError && <p className="px-2.5 py-2 text-xs text-red-300">{mentionsError}</p>}
                   {!mentionsError && mentions.length === 0 && (
-                    <p className="px-2.5 py-3 text-xs text-neutral-500">나를 멘션한 메시지가 없습니다.</p>
+                    <p className="px-2.5 py-3 text-xs text-neutral-500">{t("msg.mentionsEmpty")}</p>
                   )}
                   <ul className="divide-y divide-neutral-800">
                     {mentions.map((item) => (
@@ -1163,7 +1166,7 @@ export function MessengerView({
                             <span className="truncate font-medium text-neutral-300">{item.author}</span>
                             <span className="truncate">
                               {item.channel_id}
-                              {item.unread ? " · 미읽음" : ""}
+                              {item.unread ? t("msg.unreadSuffix") : ""}
                             </span>
                           </div>
                           <div className="mt-0.5 line-clamp-2 text-xs text-neutral-200">{item.body}</div>
@@ -1180,7 +1183,7 @@ export function MessengerView({
                   data-testid="message-search-input"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="메시지 검색"
+                  placeholder={t("msg.searchPlaceholder")}
                   className="w-36 sm:w-52 rounded-md border border-neutral-800 bg-neutral-900 pl-7 pr-2 py-1 text-xs text-neutral-100 placeholder:text-neutral-500 focus:border-neutral-600 focus:outline-none"
                 />
               </form>
@@ -1190,14 +1193,14 @@ export function MessengerView({
                   className="absolute right-0 top-9 z-40 w-80 max-h-80 overflow-y-auto rounded-md border border-neutral-700 bg-neutral-950 shadow-xl"
                 >
                   <div className="flex items-center justify-between border-b border-neutral-800 px-2.5 py-1.5 text-xs text-neutral-400">
-                    <span>검색 결과 ({searchResults.length})</span>
+                    <span>{t("msg.searchResults", { count: searchResults.length })}</span>
                     <button type="button" onClick={() => setSearchOpen(false)} className="text-neutral-500 hover:text-white">
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
                   {searchError && <p className="px-2.5 py-2 text-xs text-red-300">{searchError}</p>}
                   {!searchError && searchResults.length === 0 && (
-                    <p className="px-2.5 py-3 text-xs text-neutral-500">일치하는 메시지가 없습니다.</p>
+                    <p className="px-2.5 py-3 text-xs text-neutral-500">{t("msg.searchEmpty")}</p>
                   )}
                   <ul className="divide-y divide-neutral-800">
                     {searchResults.map((item) => (
@@ -1239,7 +1242,7 @@ export function MessengerView({
               className="flex items-center gap-2 border-b border-neutral-800 bg-neutral-900/70 px-3 sm:px-4 py-1.5 text-xs text-neutral-300"
             >
               <Pin className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-              <span className="shrink-0 font-semibold text-amber-300">고정 ({pins.length})</span>
+              <span className="shrink-0 font-semibold text-amber-300">{t("msg.pinnedCount", { count: pins.length })}</span>
               <button
                 type="button"
                 onClick={() => activeId && selectChannel(activeId, pins[0].message_id)}
