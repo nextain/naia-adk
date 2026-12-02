@@ -6,11 +6,31 @@ import { formatMessage, getDict } from "../i18n/index.ts"
 export const MESSENGER_API = "/api/portal/messenger"
 
 export type ChannelKind = "channel" | "dm"
+export type ChannelVisibility = "public" | "private"
+export type ChannelMemberRole = "admin" | "member"
 export interface Channel {
   id: string
   name: string
   kind: ChannelKind
+  visibility?: ChannelVisibility
+  my_role?: ChannelMemberRole | null
   unread: number
+}
+export interface ChannelMember {
+  memberId: string
+  memberKind?: "human" | "agent"
+  role: ChannelMemberRole
+  addedAt: number
+}
+export interface SearchResultItem {
+  id: string
+  channel_id: string
+  author: string
+  author_id?: string
+  author_kind?: "human" | "agent"
+  body: string
+  created_at: number | string
+  thread_root_id: string | null
 }
 
 export interface Reaction {
@@ -281,6 +301,78 @@ export async function loadChannels(fetchFn: typeof fetch = fetch): Promise<Chann
   return (list ?? []).map((c) => ({ ...c, unread: Number(c.unread) || 0 }))
 }
 
+export async function createChannel(
+  input: { name: string; visibility?: ChannelVisibility; id?: string },
+  fetchFn: typeof fetch = fetch,
+): Promise<Channel> {
+  const res = await fetchFn(messengerUrl("/channels"), jsonInit("POST", input))
+  const data = await readJson<Channel>(res)
+  return { ...data, unread: Number(data.unread) || 0 }
+}
+
+export async function updateChannel(
+  channelId: string,
+  patch: { name?: string; visibility?: ChannelVisibility },
+  fetchFn: typeof fetch = fetch,
+): Promise<Channel> {
+  const res = await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}`), jsonInit("PATCH", patch))
+  const data = await readJson<Channel>(res)
+  return { ...data, unread: Number(data.unread) || 0 }
+}
+
+export async function fetchChannelMembers(
+  channelId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<ChannelMember[]> {
+  const data = await readJson<{ members?: ChannelMember[] } | ChannelMember[]>(
+    await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}/members`), { cache: "no-store" }),
+  )
+  return Array.isArray(data) ? data : (data.members ?? [])
+}
+
+export async function addChannelMember(
+  channelId: string,
+  input: { memberId: string; role?: ChannelMemberRole; memberKind?: "human" | "agent" },
+  fetchFn: typeof fetch = fetch,
+): Promise<ChannelMember> {
+  const res = await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}/members`), jsonInit("POST", input))
+  return readJson<ChannelMember>(res)
+}
+
+export async function removeChannelMember(
+  channelId: string,
+  memberId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<void> {
+  const res = await fetchFn(
+    messengerUrl(`/channels/${encodeURIComponent(channelId)}/members/${encodeURIComponent(memberId)}`),
+    { method: "DELETE" },
+  )
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+}
+
+export async function openDm(peerId: string, fetchFn: typeof fetch = fetch): Promise<Channel> {
+  const res = await fetchFn(messengerUrl("/dms"), jsonInit("POST", { peerId }))
+  const data = await readJson<Channel>(res)
+  return { ...data, unread: Number(data.unread) || 0 }
+}
+
+export async function searchMessages(
+  query: string,
+  channelId?: string | null,
+  limit?: number,
+  fetchFn: typeof fetch = fetch,
+): Promise<SearchResultItem[]> {
+  const q = new URLSearchParams()
+  q.set("q", query)
+  if (channelId) q.set("channelId", channelId)
+  if (limit !== undefined) q.set("limit", String(limit))
+  const data = await readJson<{ results?: SearchResultItem[] } | SearchResultItem[]>(
+    await fetchFn(messengerUrl(`/messages/search?${q}`), { cache: "no-store" }),
+  )
+  return Array.isArray(data) ? data : (data.results ?? [])
+}
+
 export async function loadRoles(fetchFn: typeof fetch = fetch): Promise<MentionRole[]> {
   const data = await readJson<{ roles?: MentionRole[] }>(await fetchFn(messengerUrl("/roles"), { cache: "no-store" }))
   return Array.isArray(data?.roles) ? data.roles : []
@@ -527,7 +619,7 @@ export function splitThreads(list: Message[]): { roots: Message[]; replies: Map<
 }
 
 // SSE 이벤트 반영. 서버가 보내는 모양이 약속보다 넓을 수 있어 아는 필드만 쓴다.
-export type StreamEventType = "message" | "attachment" | "reaction" | "read" | "approval" | "alert"
+export type StreamEventType = "message" | "attachment" | "reaction" | "read" | "approval" | "alert" | "channel" | "channel_member"
 
 export interface MessengerState {
   channels: Channel[]
@@ -602,6 +694,9 @@ export function applyStreamEvent(
     }
     if (state.alerts.some((a) => a.message_id === data.message_id && a.target_id === data.target_id)) return { state }
     return { state: { ...state, alerts: [...state.alerts, data as MessengerAlert] } }
+  }
+  if (type === "channel" || type === "channel_member") {
+    return { state, refetchChannels: true }
   }
   return { state }
 }

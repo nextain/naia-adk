@@ -232,3 +232,154 @@ describe('messenger file permissions', () => {
     expect(second.txn_id).toBe('txn-race-001');
   });
 });
+
+describe('MessengerStore PR-5 channels, members & admin roles', () => {
+  it('creates public/private channels, auto-registers creator as admin, and enforces private visibility', () => {
+    const s = store();
+    const other = { id: 'bob', kind: 'human' as const };
+    const pub = (s as any).createChannel({ id: 'eng-pub', name: '개발-공개', visibility: 'public' }, human);
+    expect(pub.id).toBe('eng-pub');
+    expect(pub.visibility).toBe('public');
+    expect(pub.my_role).toBe('admin');
+
+    const priv = (s as any).createChannel({ id: 'eng-priv', name: '개발-비공개', visibility: 'private' }, human);
+    expect(priv.id).toBe('eng-priv');
+    expect(priv.visibility).toBe('private');
+    expect(s.canAccess('eng-priv', human)).toBe(true);
+    expect(s.canAccess('eng-priv', other)).toBe(false);
+    expect(s.channels(other).some((c: any) => c.id === 'eng-priv')).toBe(false);
+    expect(s.channels(human).some((c: any) => c.id === 'eng-priv')).toBe(true);
+
+    expect(() => (s as any).createChannel({ id: 'eng-priv', name: '중복' }, human)).toThrow(/already exists/i);
+    expect(() => (s as any).createChannel({ name: '   ' }, human)).toThrow();
+    expect(() => (s as any).createChannel({ name: 'bad-vis', visibility: 'secret' as any }, human)).toThrow();
+  });
+
+  it('enforces admin-only updates, member invites, and last-admin protection', () => {
+    const s = store();
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+    (s as any).createChannel({ id: 'sec-room', name: '보안방', visibility: 'private' }, human);
+
+    // Invite bob as normal member
+    const added = (s as any).addChannelMember('sec-room', { memberId: 'bob', role: 'member' }, human);
+    expect(added.memberId).toBe('bob');
+    expect(added.role).toBe('member');
+    expect(s.canAccess('sec-room', bob)).toBe(true);
+
+    // Bob (normal member) cannot update channel, invite, or remove
+    expect(() => (s as any).updateChannel('sec-room', { name: '해킹' }, bob)).toThrow(/admin/i);
+    expect(() => (s as any).addChannelMember('sec-room', { memberId: 'carol', role: 'member' }, bob)).toThrow(/admin/i);
+    expect(() => (s as any).removeChannelMember('sec-room', { memberId: 'owner' }, bob)).toThrow(/admin/i);
+
+    // Admin can update name and visibility
+    const updated = (s as any).updateChannel('sec-room', { name: '보안방-개명', visibility: 'public' }, human);
+    expect(updated.name).toBe('보안방-개명');
+    expect(updated.visibility).toBe('public');
+    expect(s.canAccess('sec-room', carol)).toBe(true);
+
+    // Last admin cannot be removed
+    expect(() => (s as any).removeChannelMember('sec-room', { memberId: 'owner' }, human)).toThrow(/last.*admin/i);
+
+    // Promoting bob to admin allows removing owner
+    (s as any).addChannelMember('sec-room', { memberId: 'bob', role: 'admin' }, human);
+    const removed = (s as any).removeChannelMember('sec-room', { memberId: 'owner' }, human);
+    expect(removed.removed).toBe(true);
+    const members = (s as any).listChannelMembers('sec-room', bob);
+    expect(members.map((m: any) => ({ memberId: m.memberId, role: m.role }))).toEqual([{ memberId: 'bob', role: 'admin' }]);
+  });
+
+  it('rejects non-member admin actions and privatization on zero-admin legacy public channels', () => {
+    const s = store();
+    const stranger = { id: 'stranger', kind: 'human' as const };
+    expect(s.isChannelAdmin('업무-요청', stranger)).toBe(false);
+    expect(() => s.updateChannel('업무-요청', { visibility: 'private' }, stranger)).toThrow(/admin/i);
+    expect(() => s.updateChannel('업무-요청', { name: '탈취' }, stranger)).toThrow(/admin/i);
+    expect(() => s.addChannelMember('업무-요청', { memberId: 'stranger', role: 'admin' }, stranger)).toThrow(/admin/i);
+    // Legacy channel remains public and accessible
+    const ch = s.channels(stranger).find((c: any) => c.id === '업무-요청') as any;
+    expect(ch?.visibility).toBe('public');
+    expect(ch?.my_role ?? null).toBeNull();
+  });
+
+  it('PR-6: creates and reuses canonical 1:1 private DM channels and blocks 3rd-party access/invites', () => {
+    const s = store();
+    const alice = { id: 'alice', kind: 'human' as const };
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+
+    // Self or empty peerId rejected
+    expect(() => (s as any).openOrCreateDm(alice, 'alice')).toThrow();
+    expect(() => (s as any).openOrCreateDm(alice, '   ')).toThrow();
+
+    // A -> B creates 1:1 private DM
+    const dm1 = (s as any).openOrCreateDm(alice, 'bob');
+    expect(dm1.kind).toBe('dm');
+    expect(dm1.visibility).toBe('private');
+    expect(dm1.id.startsWith('dm:')).toBe(true);
+
+    // B -> A reuses the exact same DM channel without duplication
+    const dm2 = (s as any).openOrCreateDm(bob, 'alice');
+    expect(dm2.id).toBe(dm1.id);
+
+    // Only alice and bob are members
+    const members = s.listChannelMembers(dm1.id, alice);
+    expect(members.map(m => m.memberId).sort()).toEqual(['alice', 'bob']);
+
+    // 3rd party carol cannot see or access DM
+    expect(s.canAccess(dm1.id, carol)).toBe(false);
+    expect(s.channels(carol).some((c: any) => c.id === dm1.id)).toBe(false);
+
+    // Inviting 3rd party or patching DM is rejected
+    expect(() => s.addChannelMember(dm1.id, { memberId: 'carol', role: 'member' }, alice)).toThrow();
+    expect(() => s.updateChannel(dm1.id, { name: 'hacked' }, alice)).toThrow();
+  });
+
+  it('PR-6: searches messages with strict permission isolation, LIKE wildcard escaping, and limit clamping', () => {
+    const s = store();
+    const alice = { id: 'alice', kind: 'human' as const };
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+
+    // Public message
+    const pubMsg = s.createMessage('자유', alice, 'Release Alpha-100% ready');
+    // Private channel (alice only)
+    s.createChannel({ id: 'priv-alice', name: '비밀방', visibility: 'private' }, alice);
+    const privMsg = s.createMessage('priv-alice', alice, 'Secret Alpha-100% token');
+    // DM between alice and bob
+    const dm = (s as any).openOrCreateDm(alice, 'bob');
+    const dmMsg = s.createMessage(dm.id, alice, 'DM Alpha-100% note');
+
+    // Empty query rejected
+    expect(() => (s as any).searchMessages(alice, { query: '   ' })).toThrow();
+
+    // Case-insensitive search: alice sees all 3, newest first
+    const aliceHits = (s as any).searchMessages(alice, { query: 'alpha-100%' });
+    expect(aliceHits.map((r: any) => r.id)).toEqual([dmMsg.id, privMsg.id, pubMsg.id]);
+    expect(aliceHits[0]).toMatchObject({
+      id: dmMsg.id,
+      channel_id: dm.id,
+      author: 'alice',
+      body: 'DM Alpha-100% note',
+      thread_root_id: null,
+    });
+    expect(typeof aliceHits[0].created_at).toBe('number');
+
+    // Carol only sees public message (never private channel or alice-bob DM)
+    const carolHits = (s as any).searchMessages(carol, { query: 'alpha' });
+    expect(carolHits.map((r: any) => r.id)).toEqual([pubMsg.id]);
+
+    // Carol specifying inaccessible channelId gets 403
+    expect(() => (s as any).searchMessages(carol, { query: 'Secret', channelId: 'priv-alice' })).toThrow();
+    expect(() => (s as any).searchMessages(carol, { query: 'DM', channelId: dm.id })).toThrow();
+
+    // LIKE wildcard escaping: '%' must NOT match messages without literal '%'
+    s.createMessage('자유', alice, 'plain message without percent');
+    const pctHits = (s as any).searchMessages(carol, { query: '%' });
+    expect(pctHits.map((r: any) => r.id)).toEqual([pubMsg.id]);
+
+    // Limit clamping (1..50)
+    const clamped = (s as any).searchMessages(alice, { query: 'alpha', limit: 1 });
+    expect(clamped).toHaveLength(1);
+  });
+});
