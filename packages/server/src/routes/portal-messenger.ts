@@ -140,6 +140,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   const actor = (req: FastifyRequest) => (req as any).messengerActor as {id:string,kind:'human'|'agent'}
   const id = (req: FastifyRequest) => (req.params as any).id as string
   const publish = (type:string,data:unknown) => store.addEvent(type,data)
+  app.get('/me', async req => actor(req))
   app.get('/channels', async req => store.channels(actor(req)))
   app.post('/dms', async (req, reply) => {
     const body = req.body as any
