@@ -397,4 +397,71 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.ok(html.includes('data-testid="mentions-inbox-panel"'), "멘션함 패널이 렌더링되어야 한다")
     assert.ok(html.includes("@demo2 확인 부탁해"), "멘션함 패널에 멘션 본문이 표시되어야 한다")
   })
+
+  it("PR-8: MessageItem shows edit/delete for own message, hides for other member, renders (수정됨) and 삭제된 메시지입니다", () => {
+    const now = new Date("2026-12-01T08:00:00Z")
+    const ownMsg = normalizeMessage({
+      id: "m-own",
+      channel_id: "자유",
+      author_id: "alice",
+      author_kind: "human",
+      body: "내 메시지",
+      created_at: "2026-12-01T07:00:00Z",
+      edited_at: "2026-12-01T07:05:00Z",
+    })
+    const ownHtml = renderToStaticMarkup(
+      <MessageItem
+        message={ownMsg}
+        viewerId="alice"
+        onEdit={() => undefined}
+        onDelete={() => undefined}
+        now={now}
+      />,
+    )
+    assert.ok(ownHtml.includes('data-testid="msg-edit"'), "본인 메시지에 수정 버튼이 있어야 한다")
+    assert.ok(ownHtml.includes('data-testid="msg-delete"'), "본인 메시지에 삭제 버튼이 있어야 한다")
+    assert.ok(ownHtml.includes("(수정됨)"), "edited_at이 있으면 (수정됨) 배지가 표시되어야 한다")
+
+    const otherMsg = normalizeMessage({
+      id: "m-other",
+      channel_id: "자유",
+      author_id: "bob",
+      author_kind: "human",
+      body: "남의 메시지",
+      created_at: "2026-12-01T07:00:00Z",
+    })
+    const otherHtml = renderToStaticMarkup(
+      <MessageItem
+        message={otherMsg}
+        viewerId="alice"
+        isChannelAdmin={false}
+        onEdit={() => undefined}
+        onDelete={() => undefined}
+        now={now}
+      />,
+    )
+    assert.ok(!otherHtml.includes('data-testid="msg-edit"'), "타인 메시지에 수정 버튼이 없어야 한다")
+    assert.ok(!otherHtml.includes('data-testid="msg-delete"'), "일반 멤버에게 타인 메시지 삭제 버튼이 없어야 한다")
+
+    const deletedMsg = normalizeMessage({
+      id: "m-del",
+      channel_id: "자유",
+      author_id: "alice",
+      author_kind: "human",
+      body: "",
+      created_at: "2026-12-01T07:00:00Z",
+      deleted_at: "2026-12-01T07:10:00Z",
+    } as any)
+    const deletedHtml = renderToStaticMarkup(
+      <MessageItem
+        message={deletedMsg}
+        viewerId="alice"
+        onEdit={() => undefined}
+        onDelete={() => undefined}
+        now={now}
+      />,
+    )
+    assert.ok(deletedHtml.includes("삭제된 메시지입니다"), "deleted_at이 있으면 삭제된 메시지입니다가 표시되어야 한다")
+    assert.ok(!deletedHtml.includes('data-testid="msg-edit"'), "삭제된 메시지에는 수정 버튼이 없어야 한다")
+  })
 })

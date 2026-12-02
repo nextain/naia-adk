@@ -82,7 +82,8 @@ export interface Message {
   task_id?: string | null
   delivery_status?: "sent" | "queued"
   created_at: string
-  edited_at?: string | null
+  edited_at?: string | number | null
+  deleted_at?: string | number | null
   reactions: Reaction[]
   attachments: Attachment[]
   approval: Approval | null
@@ -541,6 +542,31 @@ export async function postMessage(
   return normalizeMessage(data)
 }
 
+export async function editMessage(
+  messageId: string,
+  body: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<Message> {
+  const res = await fetchFn(messengerUrl(`/messages/${encodeURIComponent(messageId)}`), jsonInit("PATCH", { body }))
+  if (res.status === 403) {
+    throw new MessengerApiError(403, "forbidden", "Forbidden")
+  }
+  const data = await readJson<Message>(res)
+  return normalizeMessage(data)
+}
+
+export async function deleteMessage(
+  messageId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<Message> {
+  const res = await fetchFn(messengerUrl(`/messages/${encodeURIComponent(messageId)}`), { method: "DELETE" })
+  if (res.status === 403) {
+    throw new MessengerApiError(403, "forbidden", "Forbidden")
+  }
+  const data = await readJson<Message>(res)
+  return normalizeMessage(data)
+}
+
 export async function toggleReaction(
   messageId: string,
   emoji: string,
@@ -650,7 +676,7 @@ export function splitThreads(list: Message[]): { roots: Message[]; replies: Map<
 }
 
 // SSE 이벤트 반영. 서버가 보내는 모양이 약속보다 넓을 수 있어 아는 필드만 쓴다.
-export type StreamEventType = "message" | "attachment" | "reaction" | "read" | "approval" | "alert" | "channel" | "channel_member"
+export type StreamEventType = "message" | "message_updated" | "message_deleted" | "attachment" | "reaction" | "read" | "approval" | "alert" | "channel" | "channel_member"
 
 export interface MessengerState {
   channels: Channel[]
@@ -677,6 +703,12 @@ export function applyStreamEvent(
         ? state.channels
         : state.channels.map((c) => (c.id === msg.channel_id ? { ...c, unread: c.unread + 1 } : c))
     return { state: { ...state, messages, channels } }
+  }
+  if (type === "message_updated" || type === "message_deleted") {
+    const msg = normalizeMessage(data)
+    const list = state.messages[msg.channel_id]
+    if (!list) return { state }
+    return { state: { ...state, messages: { ...state.messages, [msg.channel_id]: upsertMessage(list, msg) } } }
   }
   if (type === "attachment") {
     // 이미 받은 글에 첨부가 붙었다는 알림이라 안 읽은 수는 건드리지 않는다.

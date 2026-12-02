@@ -604,4 +604,55 @@ describe("PR-4 bridge: idempotent txn_id, thread_root_id, task_id, 403 & 202", (
     const channels = await mod.loadChannels(fakeFetch)
     assert.equal(channels[0].unread_mentions_count, 2)
   })
+
+  it("PR-8: editMessage/deleteMessage helpers and SSE message_updated/message_deleted state updates", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    const calls: Array<{ url: string; method: string; body?: any }> = []
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? "GET"
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined
+      calls.push({ url, method, body })
+      if (method === "PATCH" && url.endsWith("/messages/m-1")) {
+        return new Response(
+          JSON.stringify({ id: "m-1", channel_id: "자유", author_id: "alice", author_kind: "human", body: body.body, created_at: "2026-12-01T00:00:00Z", edited_at: "2026-12-01T00:01:00Z" }),
+          { status: 200 },
+        )
+      }
+      if (method === "DELETE" && url.endsWith("/messages/m-1")) {
+        return new Response(
+          JSON.stringify({ id: "m-1", channel_id: "자유", author_id: "alice", author_kind: "human", body: "", created_at: "2026-12-01T00:00:00Z", deleted_at: "2026-12-01T00:02:00Z" }),
+          { status: 200 },
+        )
+      }
+      return new Response("not found", { status: 404 })
+    }) as typeof fetch
+
+    const edited = await mod.editMessage("m-1", "수정된 본문", fakeFetch)
+    assert.equal(edited.body, "수정된 본문")
+    assert.equal(edited.edited_at, "2026-12-01T00:01:00Z")
+    assert.equal(calls[0].method, "PATCH")
+
+    const deleted = await mod.deleteMessage("m-1", fakeFetch)
+    assert.equal(deleted.body, "")
+    assert.equal(deleted.deleted_at, "2026-12-01T00:02:00Z")
+    assert.equal(calls[1].method, "DELETE")
+
+    const initialState = {
+      channels: [{ id: "자유", name: "자유", kind: "channel", unread: 0 }],
+      messages: {
+        자유: [
+          mod.normalizeMessage({ id: "m-1", channel_id: "자유", author_id: "alice", author_kind: "human", body: "원본", created_at: "2026-12-01T00:00:00Z" }),
+        ],
+      },
+      alerts: [],
+    }
+    const afterUpdate = mod.applyStreamEvent(initialState, "message_updated", edited, { activeChannelId: "자유", viewerId: "bob" })
+    assert.equal(afterUpdate.state.messages["자유"][0].body, "수정된 본문")
+    assert.equal(afterUpdate.state.messages["자유"][0].edited_at, "2026-12-01T00:01:00Z")
+
+    const afterDelete = mod.applyStreamEvent(afterUpdate.state, "message_deleted", deleted, { activeChannelId: "자유", viewerId: "bob" })
+    assert.equal(afterDelete.state.messages["자유"][0].body, "")
+    assert.equal(afterDelete.state.messages["자유"][0].deleted_at, "2026-12-01T00:02:00Z")
+  })
 })
