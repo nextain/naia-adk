@@ -10,7 +10,7 @@ const tsxLoaderUrl = pathToFileURL(createRequire(entryTs).resolve('tsx')).href
 
 const runner = `
 import { runAdkMsgCli } from ${JSON.stringify(entryTs)};
-const code = await runAdkMsgCli(process.argv.slice(2), {
+const code = await runAdkMsgCli(process.argv.slice(1), {
   stdout: (s) => process.stdout.write(s),
   stderr: (s) => process.stderr.write(s),
 });
