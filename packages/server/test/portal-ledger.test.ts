@@ -27,6 +27,7 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
     // Configured root: docs + view-folders + work-ledger.json + ledgers
     fs.mkdirSync(path.join(configuredRoot, "docs/guides"), { recursive: true })
     fs.writeFileSync(path.join(configuredRoot, "docs/guides/result-doc.md"), "# 결과 보고서\n")
+    fs.writeFileSync(path.join(configuredRoot, "docs/guides/review-plan.md"), "# 검토 계획서\n")
 
     fs.mkdirSync(path.join(configuredRoot, ".agents/work/ledger"), { recursive: true })
     fs.writeFileSync(path.join(reportsDir, ".naia-view"), "")
@@ -74,8 +75,9 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
             due: "2035-05-01T16:00:00Z", // 2035-05-02 KST
             status: "waiting_human",
             worker: null,
+            result: "docs/guides/review-plan.md",
             checked_at: null,
-            note: "",
+            note: "최종 승인 필요",
           },
           {
             id: "m-outside",
@@ -272,5 +274,111 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
     expect(dateKeys).toEqual(["2020-01-01", "2025-01-01", "2025-02-01", "2035-05-01", "2035-05-02"])
     const may2 = body.dates.find((d: any) => d.date === "2035-05-02")
     expect(may2.items.map((i: any) => i.id)).toEqual(["m-wait"])
+  })
+
+  it("gates waiting_human in summary and status=waiting_human filter: excludes subagent and linkless items", async () => {
+    const gateRoot = fs.mkdtempSync(path.join(os.tmpdir(), "adk-ledger-gate-"))
+    let gateApp: Awaited<ReturnType<typeof createServer>> | null = null
+    try {
+      fs.mkdirSync(path.join(gateRoot, "docs/guides"), { recursive: true })
+      fs.writeFileSync(path.join(gateRoot, "docs/guides/approval.md"), "# 승인 문서\n")
+      fs.mkdirSync(path.join(gateRoot, "config"), { recursive: true })
+      fs.writeFileSync(
+        path.join(gateRoot, "config/work-ledger.json"),
+        JSON.stringify({
+          version: 1,
+          provider: { type: "discord", guild_id: "999888777" },
+          roles: [{ role: "minho" }],
+        }),
+      )
+      fs.mkdirSync(path.join(gateRoot, ".agents/work/ledger"), { recursive: true })
+      fs.writeFileSync(
+        path.join(gateRoot, ".agents/work/ledger/minho.json"),
+        JSON.stringify({
+          version: 1,
+          role: "minho",
+          report: { every_min: 60, channel: "100", last_msg_id: null, last_at: null },
+          items: [
+            {
+              id: "subagent-wait",
+              title: "일꾼: 내부 서브작업",
+              from: { channel: "100", msg_id: "301", quote: "" },
+              due: null,
+              status: "waiting_human",
+              worker: { name: "w-sub", result: "docs/guides/approval.md", done_file: "w-sub.done" },
+              checked_at: null,
+              note: "내부 확인",
+            },
+            {
+              id: "parent-child-wait",
+              title: "하위 작업 단위",
+              parent: "epic-100",
+              from: { channel: "100", msg_id: "302", quote: "" },
+              due: null,
+              status: "waiting_human",
+              worker: null,
+              links: ["docs/guides/approval.md"],
+              checked_at: null,
+              note: "하위 확인",
+            },
+            {
+              id: "linkless-wait",
+              title: "문서 링크 없는 단순 확인",
+              from: { channel: "100", msg_id: "303", quote: "" },
+              due: null,
+              status: "waiting_human",
+              worker: null,
+              checked_at: null,
+              note: "링크 없음",
+            },
+            {
+              id: "eligible-wait",
+              title: "업스트림 배포 승인",
+              from: { channel: "100", msg_id: "304", quote: "" },
+              due: null,
+              status: "waiting_human",
+              worker: null,
+              links: ["docs/guides/approval.md"],
+              checked_at: null,
+              note: "최종 승인 필요",
+            },
+          ],
+        }),
+      )
+
+      gateApp = await createServer({ root: gateRoot, port: 3141, host: "127.0.0.1" })
+      ;(gateApp as any).proxySecret = TEST_SECRET
+
+      const allRes = await gateApp.inject({
+        method: "GET",
+        url: "/api/portal/ledger",
+        headers: TRUSTED_HEADERS,
+      })
+      expect(allRes.statusCode).toBe(200)
+      const allBody = JSON.parse(allRes.payload)
+      expect(allBody.summary).toMatchObject({
+        total: 4,
+        waiting_human: 1,
+        open: 3,
+      })
+      expect(allBody.filteredSummary).toMatchObject({
+        total: 4,
+        waiting_human: 1,
+        open: 3,
+      })
+
+      const waitRes = await gateApp.inject({
+        method: "GET",
+        url: "/api/portal/ledger?status=waiting_human",
+        headers: TRUSTED_HEADERS,
+      })
+      expect(waitRes.statusCode).toBe(200)
+      const waitBody = JSON.parse(waitRes.payload)
+      expect(waitBody.items.map((i: any) => i.id)).toEqual(["eligible-wait"])
+      expect(waitBody.filteredSummary.waiting_human).toBe(1)
+    } finally {
+      if (gateApp) await gateApp.close()
+      fs.rmSync(gateRoot, { recursive: true, force: true })
+    }
   })
 })

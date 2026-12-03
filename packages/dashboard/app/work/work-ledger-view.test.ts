@@ -2,13 +2,16 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import {
   detailStatusFilters,
+  effectiveLedgerStatus,
   filterLedgerCards,
   formatDueLabel,
+  isHumanConfirmEligible,
   isProcessingWorkerItem,
   isSafeHttpUrl,
   normalizeWorkTab,
   sortLedgerCards,
   splitSummaryColumns,
+  summarizeLedgerCards,
   summarizeRoles,
   type LedgerCardItem,
 } from "./work-ledger-view.ts"
@@ -54,7 +57,24 @@ describe("work-ledger-view pure helpers", () => {
   it("filters by role, status, overdueOnly, and search query, and splits summary columns", () => {
     const items = [
       card({ id: "a", role: "minho", status: "open", overdue: true, title: "메신저 통합" }),
-      card({ id: "b", role: "jina", status: "waiting_human", overdue: false, title: "화면 검수" }),
+      card({
+        id: "b",
+        role: "jina",
+        status: "waiting_human",
+        overdue: false,
+        title: "화면 검수",
+        note: "검수 승인 요청",
+        resultLinks: [
+          {
+            kind: "doc",
+            label: "review.md",
+            displayPath: "guides/review.md",
+            href: "/docs?tab=common&source=adk&path=guides%2Freview.md",
+            source: "adk",
+            path: "guides/review.md",
+          },
+        ],
+      }),
       card({ id: "c", role: "jina", status: "done", isTodo: false, overdue: false, title: "완료됨" }),
     ]
     assert.deepEqual(filterLedgerCards(items, { role: "jina", statusFilter: "todo" }).map((i) => i.id), ["b"])
@@ -106,5 +126,91 @@ describe("work-ledger-view pure helpers", () => {
     assert.equal(normalizeWorkTab(null, null), "summary")
     assert.equal(isSafeHttpUrl("https://discord.com/channels/1/2/3"), true)
     assert.equal(isSafeHttpUrl("javascript:alert(1)"), false)
+  })
+
+  it("gates waiting_human eligibility: excludes subagent/worker units and linkless items, keeps top-level linked items", () => {
+    const docLink = {
+      kind: "doc" as const,
+      label: "plan.md",
+      displayPath: "common/plan.md",
+      href: "/docs?tab=common&source=adk&path=common%2Fplan.md",
+      source: "adk",
+      path: "common/plan.md",
+    }
+    const urlLink = {
+      kind: "url" as const,
+      label: "example.org/report",
+      displayPath: null,
+      href: "https://example.org/report",
+      source: null,
+      path: null,
+    }
+    const unlinkedOnly = {
+      kind: "unlinked" as const,
+      label: "local-only.md",
+      displayPath: null,
+      href: null,
+      source: null,
+      path: null,
+    }
+
+    const subagentByWorker = { ...card({ id: "w-sub-1", status: "waiting_human", title: "API 수정", resultLinks: [docLink] }), workerName: "minho-worker-1" }
+    const subagentByFlag = { ...card({ id: "sub-flag", status: "waiting_human", title: "내부 작업", resultLinks: [docLink] }), isSubagent: true }
+    const subagentByParent = { ...card({ id: "child-1", status: "waiting_human", title: "하위 스텝", resultLinks: [docLink] }), parentId: "epic-1" }
+    const subagentByPrefix = card({ id: "pref-1", status: "waiting_human", title: "일꾼: 어드민 게시 2단계", resultLinks: [docLink] })
+    const subagentByRound = card({ id: "round-1", status: "waiting_human", title: "사용 통계 회차 3(11/19)", resultLinks: [docLink] })
+    const linklessPlain = card({ id: "no-link", status: "waiting_human", title: "링크 없는 단순 확인", sourceUrl: "https://discord.com/channels/1/2/3", resultLinks: [] })
+    const unlinkedCard = card({ id: "unlinked-1", status: "waiting_human", title: "클릭 불가 링크만 있음", resultLinks: [unlinkedOnly] })
+    const eligibleDoc = card({ id: "real-doc", status: "waiting_human", title: "업스트림 배포 승인", note: "배포 전 검토 필요", resultLinks: [docLink] })
+    const eligibleUrl = card({ id: "real-url", status: "waiting_human", title: "외부 리포트 승인", note: "결과 링크 확인", resultLinks: [urlLink] })
+    const escalated = card({ id: "esc-1", status: "escalated_human", title: "긴급 장애 에스컬레이션", note: "즉시 판단 필요", resultLinks: [] })
+
+    assert.equal(isHumanConfirmEligible(subagentByWorker), false)
+    assert.equal(isHumanConfirmEligible(subagentByFlag), false)
+    assert.equal(isHumanConfirmEligible(subagentByParent), false)
+    assert.equal(isHumanConfirmEligible(subagentByPrefix), false)
+    assert.equal(isHumanConfirmEligible(subagentByRound), false)
+    assert.equal(isHumanConfirmEligible(linklessPlain), false)
+    assert.equal(isHumanConfirmEligible(unlinkedCard), false)
+    assert.equal(isHumanConfirmEligible(eligibleDoc), true)
+    assert.equal(isHumanConfirmEligible(eligibleUrl), true)
+
+    assert.equal(effectiveLedgerStatus(subagentByWorker), "open")
+    assert.equal(effectiveLedgerStatus(linklessPlain), "open")
+    assert.equal(effectiveLedgerStatus(eligibleDoc), "waiting_human")
+    assert.equal(effectiveLedgerStatus(escalated), "escalated_human")
+
+    const all = [
+      subagentByWorker,
+      subagentByFlag,
+      subagentByParent,
+      subagentByPrefix,
+      subagentByRound,
+      linklessPlain,
+      unlinkedCard,
+      eligibleDoc,
+      eligibleUrl,
+      escalated,
+    ]
+    const cols = splitSummaryColumns(all, {})
+    assert.deepEqual(
+      cols.waitingItems.map((i) => i.id).sort(),
+      ["esc-1", "real-doc", "real-url"],
+    )
+    assert.deepEqual(cols.processingItems.map((i) => i.id), ["w-sub-1"])
+    assert.ok(cols.openItems.some((i) => i.id === "no-link"))
+    assert.ok(cols.openItems.some((i) => i.id === "pref-1"))
+
+    const summary = summarizeLedgerCards(all)
+    assert.equal(summary.waiting_human, 2)
+    assert.equal(summary.escalated_human, 1)
+    assert.equal(summary.waiting_human + summary.escalated_human, cols.waitingItems.length)
+    assert.equal(summary.open, 7)
+    assert.equal(summary.processing, 1)
+
+    assert.deepEqual(
+      filterLedgerCards(all, { statusFilter: "waiting_human" }).map((i) => i.id).sort(),
+      ["real-doc", "real-url"],
+    )
   })
 })
