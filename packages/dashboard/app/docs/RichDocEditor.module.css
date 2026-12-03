@@ -15,6 +15,7 @@
   --accentSolid: #a3a3a3;
   --accentText: #e5e5e5;
   --accentTextContrast: #fafafa;
+  width: 100%;
   min-width: 0;
   max-width: 100%;
   color: #e5e5e5;
@@ -48,12 +49,14 @@
 }
 
 .editor :global(.mdxeditor-root-contenteditable) {
+  width: 100%;
   min-width: 0;
   max-width: 100%;
   overflow-x: auto;
 }
 
 .editor .content {
+  width: 100%;
   min-width: 0;
   min-height: 20rem;
   padding: 1rem;
