@@ -86,18 +86,23 @@ See the [role wake registry](role-wake-registry.md) for ledger paths and copy ha
 
 ## Human confirmation gate (`waiting_human`)
 
-The work board and `/api/portal/ledger` summary apply a shared eligibility gate
-(`isHumanConfirmEligible` / `isHumanConfirmEligiblePortalItem`) before counting or
-displaying a `waiting_human` item in the human-confirmation section:
+The work board, `/api/portal/ledger` (`summary`, `filteredSummary`, `items[].status`, and
+`status=waiting_human` filter), and `/api/portal/decisions` (`readWorkWaitItems`) apply a
+shared eligibility gate (`isHumanConfirmEligible` / `isHumanConfirmEligiblePortalItem`)
+before counting, queuing, or displaying a `waiting_human` item as awaiting human confirmation:
 
 - **Subagent / internal worker tasks are excluded**: items carrying subagent or worker
-  metadata (`workerName`, `isSubagent`, `parentId`/`parent`, `kind: "worker"|"subagent"|"subtask"`)
-  or internal subtask prefixes/markers (`일꾼:`, `회차 N`, `worker-`/`subagent-` IDs)
-  are treated as general in-progress (`open` / `processing`) rather than human-confirmation items.
+  metadata (`workerName` / `worker.name`, `isSubagent`, `parentId`/`parent`,
+  `kind: "worker"|"subagent"|"subtask"`) or internal subtask title/ID prefixes
+  (`일꾼:`, `회차 N` / `N회차` title prefix, `worker-`/`subagent-` IDs) are treated as
+  general in-progress (`open` / `processing`) rather than human-confirmation items.
+  Top-level items requiring human confirmation should leave `worker` unset (`null`);
+  round numbers inside a normal top-level title (e.g. `11월 2회차 정산 승인 요청`) are allowed.
 - **Clickable evidence link required**: `waiting_human` items with zero clickable document
   or HTTP(S) result links (`resultLinks`, `links`, `doc`, `result`, `approvalUrl`) are
-  demoted to `open` so linkless internal reminders do not clutter human review queues.
-  Explicit `escalated_human` items remain visible with their reason shown.
-- **Count parity and card evidence**: `summary.waiting_human` and the `WorkBoard` KPI card
-  always match the eligible confirmation list, and each human-confirmation card displays
-  its review reason (`humanAction` / `note`) and clickable evidence links directly under the title.
+  demoted to `open` so linkless internal reminders do not clutter human review queues or
+  `/decisions`. Explicit `escalated_human` items remain visible with their reason shown.
+- **Count parity and card evidence**: `summary.waiting_human`, `items[].status`, `/decisions`
+  `counts.workWaits`, and the `WorkBoard` KPI card stay aligned with the eligible confirmation
+  list, and each human-confirmation card displays its review reason (`humanAction` / `note`)
+  and clickable evidence links directly under the title.

@@ -176,7 +176,7 @@ export function sortWorkLedgerItems(items: WorkLedgerNormalizedItem[]): WorkLedg
 }
 
 const SUBAGENT_TITLE_PREFIX_RE = /^(?:일꾼|서브에이전트|워커|worker|subagent|subtask)\s*[:：\-]|^\[(?:일꾼|서브에이전트|워커|worker|subagent|subtask)\]/i
-const SUBAGENT_ROUND_RE = /(?:회차\s*\d+|\d+\s*회차)/
+const SUBAGENT_ROUND_PREFIX_RE = /^(?:\[\s*)?(?:회차\s*\d+|\d+\s*회차)(?:\s*\]|\s*[:：\-]|\s+|$)/
 const SUBAGENT_ID_PREFIX_RE = /^(?:worker|subagent|subtask|w\d+)[-_:/]/i
 
 export function isSubagentWorkLedgerItem(item: {
@@ -190,7 +190,7 @@ export function isSubagentWorkLedgerItem(item: {
   if (typeof item.workerName === "string" && item.workerName.trim().length > 0) return true
   if (typeof item.parentId === "string" && item.parentId.trim().length > 0) return true
   const title = typeof item.title === "string" ? item.title.trim() : ""
-  if (title && (SUBAGENT_TITLE_PREFIX_RE.test(title) || SUBAGENT_ROUND_RE.test(title))) return true
+  if (title && (SUBAGENT_TITLE_PREFIX_RE.test(title) || SUBAGENT_ROUND_PREFIX_RE.test(title))) return true
   const id = typeof item.id === "string" ? item.id.trim() : ""
   if (id && SUBAGENT_ID_PREFIX_RE.test(id)) return true
   return false

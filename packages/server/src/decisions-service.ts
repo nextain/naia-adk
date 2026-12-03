@@ -19,7 +19,7 @@ import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { withFileLock } from "./file-lock.js"
 import { listNotes, noteAwaiting, readNote, saveNote } from "./notes.js"
-import { queryPortalWorkLedger } from "./work-ledger-portal.js"
+import { isHumanConfirmEligiblePortalItem, queryPortalWorkLedger } from "./work-ledger-portal.js"
 import { MessengerStore } from "./messenger-store.js"
 import { PublishStore } from "./publish-store.js"
 
@@ -218,7 +218,7 @@ async function readWorkWaitItems(root: string): Promise<{ pending: DecisionItem[
   try {
     const res = await queryPortalWorkLedger(root, {})
     for (const item of res.items ?? []) {
-      if (item.status !== "waiting_human") continue
+      if (!isHumanConfirmEligiblePortalItem(item)) continue
       const links = Array.isArray(item.resultLinks) ? item.resultLinks : []
       const docLink = links.find(
         (l) =>
@@ -247,7 +247,7 @@ async function readWorkWaitItems(root: string): Promise<{ pending: DecisionItem[
         kind: "work",
         status: "pending",
         title: oneLine(item.title, 160) || item.id,
-        detail: oneLine(item.note?.trim() ? item.note : item.quote ?? "", 240) || null,
+        detail: oneLine(item.humanAction?.trim() ? item.humanAction : item.note?.trim() ? item.note : item.quote ?? "", 240) || null,
         source,
         path: docPath,
         url,
