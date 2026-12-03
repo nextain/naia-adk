@@ -246,4 +246,111 @@ describe('messenger wake and response watch', () => {
     expect(s.store.eventsAfter(0)).toEqual([])
     expect(s.store.db.prepare('SELECT stage FROM watch_state WHERE message_id=? AND target_id=?').get(message.id, 'coder')?.stage).toBe('none')
   })
+
+  it('wakes configured roles on Korean @label mentions with safe boundaries and deduplicates with @id', () => {
+    const previous = process.env.NAIA_MESSENGER_ROLES
+    process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나,naia:나이아,alpha:알파'
+    try {
+      const s = setup()
+      const m1 = s.post('@지나 확인 부탁 (@민호) @알파, 검토')
+      expect(fs.readdirSync(s.spool).map(name => name.replace(/^.*-route-/, '')).sort()).toEqual([
+        'alpha.json',
+        'jina.json',
+        'minho.json',
+      ])
+      expect(
+        (s.store.db.prepare('SELECT target_id FROM watch_state WHERE message_id=? ORDER BY target_id').all(m1.id) as any[]).map(r => r.target_id),
+      ).toEqual(['alpha', 'jina', 'minho'])
+
+      // Boundary non-matches: partial suffix and email-like prefix must NOT wake
+      const beforeCount = fs.readdirSync(s.spool).length
+      s.post('@지나감 a@지나 user@jina.com foo@민호')
+      expect(fs.readdirSync(s.spool)).toHaveLength(beforeCount)
+
+      // Deduplication: @jina @지나 writes exactly one wake file and one watch_state row
+      const m2 = s.post('@jina @지나 중복 확인')
+      const m2Files = fs.readdirSync(s.spool).filter(name => name.includes(`-${m2.id}-`))
+      expect(m2Files).toHaveLength(1)
+      expect(m2Files[0]).toContain('-route-jina.json')
+      expect(s.store.db.prepare('SELECT target_id FROM watch_state WHERE message_id=?').all(m2.id)).toEqual([{ target_id: 'jina' }])
+    } finally {
+      process.env.NAIA_MESSENGER_ROLES = previous
+    }
+  })
+
+  it('wakes accessible roles on human @everyone/@전체 broadcast but not on agent broadcast', () => {
+    const previous = process.env.NAIA_MESSENGER_ROLES
+    process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나,naia:나이아'
+    try {
+      const s = setup()
+      const human = { id: 'owner', kind: 'human' as const }
+
+      // Public channel human @everyone wakes all roles, deduplicated with explicit mention
+      const m1 = s.post('@everyone @지나 공지 확인', human)
+      const m1Roles = fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${m1.id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+        .sort()
+      expect(m1Roles).toEqual(['jina', 'minho', 'naia'])
+
+      // Public channel human @전체 wakes all roles
+      const m2 = s.post('@전체 회의 시작', human)
+      const m2Roles = fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${m2.id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+        .sort()
+      expect(m2Roles).toEqual(['jina', 'minho', 'naia'])
+
+      // Private channel respects canAccess
+      s.store.createChannel({ id: 'priv-bc', name: '비공개', visibility: 'private' }, human)
+      s.store.addChannelMember('priv-bc', { memberId: 'jina', memberKind: 'agent', role: 'member' }, human)
+      const m3 = s.post('@전체 비공개 공지', human, undefined, 'priv-bc')
+      const m3Roles = fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${m3.id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+        .sort()
+      expect(m3Roles).toEqual(['jina'])
+
+      // Agent @everyone / @전체 must NOT trigger broadcast wakes
+      const beforeAgent = fs.readdirSync(s.spool).length
+      s.post('@everyone 에이전트 방송 금지', { id: 'jina', kind: 'agent' })
+      s.post('@전체 에이전트 방송 금지', { id: 'minho', kind: 'agent' })
+      expect(fs.readdirSync(s.spool)).toHaveLength(beforeAgent)
+    } finally {
+      process.env.NAIA_MESSENGER_ROLES = previous
+    }
+  })
+
+  it('auto-wakes DM agent on human message without @role, deduplicates explicit mention, and never self-wakes agent', () => {
+    const previous = process.env.NAIA_MESSENGER_ROLES
+    process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나'
+    try {
+      const s = setup()
+      const human = { id: 'owner', kind: 'human' as const }
+      s.store.channels(human)
+      const dm = 'dm:owner:jina'
+
+      // Human DM without @role auto-wakes jina only
+      const m1 = s.post('안녕하세요 확인 부탁합니다', human, undefined, dm)
+      const m1Roles = fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${m1.id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+      expect(m1Roles).toEqual(['jina'])
+      expect(s.store.db.prepare('SELECT target_id FROM watch_state WHERE message_id=?').all(m1.id)).toEqual([{ target_id: 'jina' }])
+
+      // Human DM with explicit @지나 deduplicates to 1 wake
+      const m2 = s.post('@지나 안녕하세요', human, undefined, dm)
+      const m2Files = fs.readdirSync(s.spool).filter(name => name.includes(`-${m2.id}-`))
+      expect(m2Files).toHaveLength(1)
+      expect(m2Files[0]).toContain('-route-jina.json')
+
+      // Agent posting in its own DM (even mentioning itself) must NOT self-wake
+      const beforeAgent = fs.readdirSync(s.spool).length
+      s.post('답변입니다', { id: 'jina', kind: 'agent' }, undefined, dm)
+      s.post('@jina @지나 자가호출 금지', { id: 'jina', kind: 'agent' }, undefined, dm)
+      expect(fs.readdirSync(s.spool)).toHaveLength(beforeAgent)
+    } finally {
+      process.env.NAIA_MESSENGER_ROLES = previous
+    }
+  })
 })
