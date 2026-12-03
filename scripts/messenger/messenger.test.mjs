@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClient, watch, validateApproval } from './msg.mjs';
@@ -110,4 +110,14 @@ test('watch accepts CR-only events and flushes final split CR delimiter', async(
  const timeout=setTimeout(()=>controller.abort(),1000);
  await watch(client,{role:'tester',signal:controller.signal,reconnectMs:5,output:line=>{received.push(JSON.parse(line));if(received.length===2)controller.abort();}});
  clearTimeout(timeout);assert.deepEqual(received.map(m=>m.id),['cr1','cr2']);
+});
+
+test('CLI executes main() when invoked via a symlink', async t => {
+ const server=createServer((req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify([{id:'c',name:'자유'}]));});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>server.close());
+ const link=join(temporary(),'msg-link.mjs');
+ symlinkSync(fileURLToPath(new URL('./msg.mjs',import.meta.url)),link);
+ const res=await new Promise(resolve=>{const child=spawn(process.execPath,[link,'channels'],{env:{PATH:process.env.PATH,NAIA_MESSENGER_URL:`http://127.0.0.1:${server.address().port}`,NAIA_MESSENGER_TOKEN:'test-only'}});let stdout='',stderr='';child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);child.on('close',status=>resolve({status,stdout,stderr}));});
+ assert.equal(res.status,0);
+ assert.deepEqual(JSON.parse(res.stdout),[{id:'c',name:'자유'}]);
 });

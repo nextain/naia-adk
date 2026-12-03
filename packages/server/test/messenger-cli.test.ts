@@ -3,6 +3,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { createServer } from '../src/server.js'
 import { runAdkMsgCli, waitForMention, type AdkMsgConfig } from '../src/messenger-cli.js'
 
@@ -234,5 +236,38 @@ describe('adk-msg CLI end-to-end (real Fastify + SQLite)', () => {
     expect(code).not.toBe(0)
     expect(io.getErr()).toContain('401')
     expect(io.getErr()).not.toContain('at ')
+  })
+
+  it('bin/adk-msg.mjs: forwards subcommand and flags intact from non-repo cwd', async () => {
+    const { baseUrl } = await startFixture()
+    const adkMsgBin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../bin/adk-msg.mjs')
+    const env = {
+      ...process.env,
+      ADK_MESSENGER_URL: baseUrl,
+      ADK_MESSENGER_TOKEN: 'token-coder',
+      ADK_MESSENGER_ACTOR: 'coder',
+    }
+    const invoke = (args: string[]) =>
+      new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+        const child = spawn(process.execPath, [adkMsgBin, ...args], { cwd: os.tmpdir(), env })
+        let stdout = ''
+        let stderr = ''
+        child.stdout.on('data', (b) => { stdout += String(b) })
+        child.stderr.on('data', (b) => { stderr += String(b) })
+        child.on('close', (status) => resolve({ status, stdout, stderr }))
+      })
+
+    const chRes = await invoke(['channels'])
+    expect(chRes.status).toBe(0)
+    expect(chRes.stderr).toBe('')
+    expect(chRes.stdout).toContain('업무-요청')
+
+    const readRes = await invoke(['read', '업무-요청', '--limit', '5'])
+    expect(readRes.status).toBe(0)
+    expect(readRes.stderr).toBe('')
+
+    const helpRes = await invoke(['--help'])
+    expect(helpRes.status).toBe(0)
+    expect(helpRes.stdout).toContain('channels')
   })
 })
