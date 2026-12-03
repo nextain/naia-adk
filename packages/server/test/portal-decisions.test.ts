@@ -75,6 +75,7 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
             due: null,
             status: "waiting_human",
             worker: null,
+            links: ["docs/plan.md"],
             checked_at: null,
             note: "검토 바람",
           },
@@ -592,7 +593,7 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
     }
   }
 
-  it("propagates work-wait doc/url/sourceUrl links by priority and falls back to quote for detail", async () => {
+  it("gates work-wait items in decisions and propagates doc/url links and quote detail for eligible items", async () => {
     const rootW = fs.mkdtempSync(path.join(os.tmpdir(), "adk-decisions-work-links-"))
     try {
       fs.mkdirSync(path.join(rootW, "docs"), { recursive: true })
@@ -617,7 +618,8 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
               from: { channel: "10", msg_id: "11", quote: "인용문" },
               due: null,
               status: "waiting_human",
-              worker: { name: "w-doc", result: "docs/spec.md" },
+              worker: null,
+              links: ["docs/spec.md", "https://external.example.test/second"],
               checked_at: null,
               note: "문서 검토 요청 https://external.example.test/second",
             },
@@ -627,14 +629,47 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
               from: { channel: "10", msg_id: "12", quote: "" },
               due: null,
               status: "waiting_human",
-              worker: { name: "w-url", result: "https://external.example.test/report" },
+              worker: null,
+              links: ["https://external.example.test/report"],
               checked_at: null,
               note: "외부 링크 검토",
             },
             {
-              id: "card-source",
-              title: "원글 링크 폴백 및 quote detail",
+              id: "card-quote",
+              title: "문서 링크와 quote detail 폴백",
               from: { channel: "10", msg_id: "13", quote: "원글 인용 맥락입니다" },
+              due: null,
+              status: "waiting_human",
+              worker: null,
+              links: ["docs/spec.md"],
+              checked_at: null,
+              note: "",
+            },
+            {
+              id: "card-worker",
+              title: "담당 일꾼 서브태스크",
+              from: { channel: "10", msg_id: "14", quote: "" },
+              due: null,
+              status: "waiting_human",
+              worker: { name: "w-doc", result: "docs/spec.md" },
+              checked_at: null,
+              note: "내부 작업",
+            },
+            {
+              id: "card-prefix",
+              title: "일꾼: 어드민 게시 2단계",
+              from: { channel: "10", msg_id: "15", quote: "" },
+              due: null,
+              status: "waiting_human",
+              worker: null,
+              links: ["docs/spec.md"],
+              checked_at: null,
+              note: "서브에이전트 접두사",
+            },
+            {
+              id: "card-source-only",
+              title: "원글 링크만 있고 근거 문서 없음",
+              from: { channel: "10", msg_id: "16", quote: "원글만 있음" },
               due: null,
               status: "waiting_human",
               worker: null,
@@ -658,6 +693,12 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
       const snap = await collectDecisions(rootW, { env: {} })
       const byId = new Map(snap.pending.map((i) => [i.id, i]))
 
+      expect(snap.counts.workWaits).toBe(3)
+      expect(byId.has("work:helper:card-worker")).toBe(false)
+      expect(byId.has("work:helper:card-prefix")).toBe(false)
+      expect(byId.has("work:helper:card-source-only")).toBe(false)
+      expect(byId.has("work:helper:card-none")).toBe(false)
+
       const docItem = byId.get("work:helper:card-doc")
       expect(docItem).toBeDefined()
       expect(docItem?.source).toBe("adk")
@@ -673,19 +714,11 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
       expect(urlItem?.path).toBeNull()
       expect(urlItem?.url).toBe("https://external.example.test/report")
 
-      const sourceItem = byId.get("work:helper:card-source")
-      expect(sourceItem).toBeDefined()
-      expect(sourceItem?.source).toBeNull()
-      expect(sourceItem?.path).toBeNull()
-      expect(sourceItem?.url).toBe("https://discord.com/channels/1/10/13")
-      expect(sourceItem?.detail).toBe("원글 인용 맥락입니다")
-
-      const noneItem = byId.get("work:helper:card-none")
-      expect(noneItem).toBeDefined()
-      expect(noneItem?.source).toBeNull()
-      expect(noneItem?.path).toBeNull()
-      expect(noneItem?.url).toBeNull()
-      expect(noneItem?.detail).toBeNull()
+      const quoteItem = byId.get("work:helper:card-quote")
+      expect(quoteItem).toBeDefined()
+      expect(quoteItem?.source).toBe("adk")
+      expect(quoteItem?.path).toBe("spec.md")
+      expect(quoteItem?.detail).toBe("원글 인용 맥락입니다")
     } finally {
       fs.rmSync(rootW, { recursive: true, force: true })
     }
