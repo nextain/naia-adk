@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
-import { basename, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { readFileSync, realpathSync } from 'node:fs';
+import { basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 // 승인 양식의 문서 주소 검사. 서버(packages/server/src/messenger-store.ts approvalDocPattern)와 같은 규칙:
 // 첫 "3. 문서:" 줄만 본다. NAIA_DASHBOARD_PUBLIC_URL 이 있으면 그 원점 아래 /d/ 만, 없으면 아무 https 주소의 /d/.
@@ -124,4 +124,12 @@ export async function main(args = process.argv.slice(2), env = process.env) {
   else throw new Error('msg.mjs post <채널> <답글id|-> <본문파일> [첨부] | read <채널> [--since id] | react <글id> <이모지> | channels | watch --role <역할>');
   console.log(JSON.stringify(result));
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main().catch(error => { console.error(error.message); process.exitCode=1; });
+function isDirectExecution() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+if (isDirectExecution()) main().catch(error => { console.error(error.message); process.exitCode=1; });
