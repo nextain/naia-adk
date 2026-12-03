@@ -372,4 +372,21 @@ describe('messenger wake and response watch', () => {
       process.env.NAIA_MESSENGER_ROLES = previous
     }
   })
+
+  it('ignores non-boundary @everyone/@전체 tokens and wakes other agent on agent-authored Korean @label without watch_state', () => {
+    const previous = process.env.NAIA_MESSENGER_ROLES
+    process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나'
+    try {
+      const s = setup()
+      s.post('user@everyone.com @전체회의 foo@전체')
+      expect(fs.existsSync(s.spool)).toBe(false)
+
+      const m = s.post('@지나 확인 부탁', { id: 'minho', kind: 'agent' })
+      const files = fs.readdirSync(s.spool).filter(name => name.includes(`-${m.id}-`))
+      expect(files.map(name => name.replace(/^.*-route-/, ''))).toEqual(['jina.json'])
+      expect(s.store.db.prepare('SELECT target_id FROM watch_state WHERE message_id=?').all(m.id)).toEqual([])
+    } finally {
+      process.env.NAIA_MESSENGER_ROLES = previous
+    }
+  })
 })
