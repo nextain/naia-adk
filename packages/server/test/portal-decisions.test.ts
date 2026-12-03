@@ -646,6 +646,29 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
               note: "",
             },
             {
+              id: "card-human-action",
+              title: "11월 2회차 정산 승인 요청",
+              from: { channel: "10", msg_id: "17", quote: "원글 인용" },
+              due: null,
+              status: "waiting_human",
+              worker: null,
+              links: ["docs/spec.md"],
+              human_action: "정산 금액 최종 승인 필요",
+              checked_at: null,
+              note: "보조 메모",
+            },
+            {
+              id: "card-round-prefix",
+              title: "회차 3: 내부 수집 정리",
+              from: { channel: "10", msg_id: "18", quote: "" },
+              due: null,
+              status: "waiting_human",
+              worker: null,
+              links: ["docs/spec.md"],
+              checked_at: null,
+              note: "회차 접두사 서브태스크",
+            },
+            {
               id: "card-worker",
               title: "담당 일꾼 서브태스크",
               from: { channel: "10", msg_id: "14", quote: "" },
@@ -693,11 +716,16 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
       const snap = await collectDecisions(rootW, { env: {} })
       const byId = new Map(snap.pending.map((i) => [i.id, i]))
 
-      expect(snap.counts.workWaits).toBe(3)
+      expect(snap.counts.workWaits).toBe(4)
       expect(byId.has("work:helper:card-worker")).toBe(false)
       expect(byId.has("work:helper:card-prefix")).toBe(false)
+      expect(byId.has("work:helper:card-round-prefix")).toBe(false)
       expect(byId.has("work:helper:card-source-only")).toBe(false)
       expect(byId.has("work:helper:card-none")).toBe(false)
+
+      const humanActionItem = byId.get("work:helper:card-human-action")
+      expect(humanActionItem).toBeDefined()
+      expect(humanActionItem?.detail).toBe("정산 금액 최종 승인 필요")
 
       const docItem = byId.get("work:helper:card-doc")
       expect(docItem).toBeDefined()
