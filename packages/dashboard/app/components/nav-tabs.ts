@@ -69,5 +69,7 @@ export function isTopNavTabActive(tab: TopNavTabItem, pathname: string | null): 
 export function mainClassForPath(pathname: string | null): string {
   // The messages screen fills the space under the nav bar; its message list scrolls by itself.
   if (isMessagesPath(pathname) || under(pathname, "/ax/messenger")) return "w-full"
+  // Docs reading and editing use the full viewport width so wide monitors do not waste side margins.
+  if (under(pathname, "/docs")) return "w-full px-4 sm:px-6 py-6"
   return "max-w-7xl mx-auto px-6 py-8"
 }

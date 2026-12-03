@@ -246,7 +246,7 @@ export function RichDocEditorWithComponent({
   )
 
   return (
-    <div data-rich-doc-editor className="h-[600px] min-w-0 max-w-full overflow-y-auto rounded-lg border border-neutral-800 bg-neutral-950">
+    <div data-rich-doc-editor className="h-[600px] w-full min-w-0 max-w-full overflow-y-auto rounded-lg border border-neutral-800 bg-neutral-950">
       {uploadError?.key === documentKey && (
         <div role="alert" className="flex items-start gap-2 border-b border-red-900 bg-red-950/40 px-3 py-2 text-sm text-red-200">
           <span className="min-w-0 flex-1 whitespace-pre-line break-words">{uploadError.message}</span>

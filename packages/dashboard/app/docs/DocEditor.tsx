@@ -260,7 +260,7 @@ export function DocEditor({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="w-full min-w-0 space-y-4">
       {/* 보관 문서 표시 (SP-04) */}
       {isArchived && (
         <div className="px-3 py-2 rounded bg-neutral-900 border border-neutral-800 text-xs text-neutral-400 font-medium">

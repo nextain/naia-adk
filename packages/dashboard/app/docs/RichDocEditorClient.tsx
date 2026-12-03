@@ -68,7 +68,7 @@ export default function RichDocEditorClient({
   }, [])
 
   return (
-    <div className="h-full min-w-0" onPasteCapture={discardRichEditorHtmlPaste}>
+    <div className="h-full w-full min-w-0" onPasteCapture={discardRichEditorHtmlPaste}>
       <MDXEditor
         key={reloadKey}
         ref={editorRef}
