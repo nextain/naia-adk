@@ -7,7 +7,7 @@ const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\
 const BROADCAST_MENTION_RE = /(?<![\p{L}\p{N}_@])@(?:everyone|전체)(?![\p{L}\p{N}_-])/iu
 
 function matchesRoleMention(body: string, role: MessengerRole): boolean {
-  if (new RegExp(`(?<![\\p{L}\\p{N}_@])@${escapeRegExp(role.id)}(?![\\p{L}\\p{N}_-])`, "iu").test(body)) {
+  if (new RegExp(`(?<![A-Za-z0-9_@])@${escapeRegExp(role.id)}(?![A-Za-z0-9_-])`, "i").test(body)) {
     return true
   }
   if (role.label && role.label.toLowerCase() !== role.id.toLowerCase()) {
