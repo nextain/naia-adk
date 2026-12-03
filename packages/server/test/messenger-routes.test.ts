@@ -691,17 +691,14 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
   const prevRoles = process.env.NAIA_MESSENGER_ROLES
   process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나'
   try {
-   const {app,url,headers,tokensFile}=await fixture()
    const jinaToken='jina-agent-token-korean-mention'
-   const hash=crypto.createHash('sha256').update(jinaToken).digest('hex')
-   const existing=JSON.parse(fs.readFileSync(tokensFile,'utf8'))
-   fs.writeFileSync(tokensFile,JSON.stringify({...existing,[hash]:'jina'}))
+   const {app,url,headers}=await fixture({}, {[jinaToken]:'jina'})
 
    const postRes=await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent('자유')}/messages`,headers,payload:{body:'@지나 확인 부탁합니다'}})
    expect(postRes.statusCode).toBe(200)
    const msg=postRes.json()
 
-   const mentionsRes=await app.inject({url:`${url}/mentions?unreadOnly=true`,headers:{'x-ax-agent-token':jinaToken}})
+   const mentionsRes=await app.inject({url:`${url}/mentions?unreadOnly=true`,headers:{host:'localhost:3241','x-ax-agent-token':jinaToken}})
    expect(mentionsRes.statusCode).toBe(200)
    expect(mentionsRes.json().mentions).toHaveLength(1)
    expect(mentionsRes.json().mentions[0]).toMatchObject({

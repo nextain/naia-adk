@@ -1,7 +1,22 @@
 import fs from "node:fs"
 import path from "node:path"
 import crypto from "node:crypto"
-import { messengerRoleIds } from "./messenger-roles.js"
+import { messengerRoles, type MessengerRole } from "./messenger-roles.js"
+
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+const BROADCAST_MENTION_RE = /(?<![\p{L}\p{N}_@])@(?:everyone|전체)(?![\p{L}\p{N}_-])/iu
+
+function matchesRoleMention(body: string, role: MessengerRole): boolean {
+  if (new RegExp(`(?<![\\p{L}\\p{N}_@])@${escapeRegExp(role.id)}(?![\\p{L}\\p{N}_-])`, "iu").test(body)) {
+    return true
+  }
+  if (role.label && role.label.toLowerCase() !== role.id.toLowerCase()) {
+    if (new RegExp(`(?<![\\p{L}\\p{N}_@])@${escapeRegExp(role.label)}(?![\\p{L}\\p{N}_-])`, "iu").test(body)) {
+      return true
+    }
+  }
+  return false
+}
 
 // Same shape as the waiter's timestamp key: the wait cursor picks pending wakes in file-name order.
 export function wakeTimestampKey(date: Date): string {
@@ -71,15 +86,25 @@ export class MessengerWatch {
     if (message.author_kind === "agent") {
       this.cancelAnswered()
     }
-    for (const role of messengerRoleIds()) {
-      // The right edge covers every character a role id may hold, so @foo-bar does not also reach foo.
-      if (!new RegExp(`(?<![A-Za-z0-9_@])@${role}(?![A-Za-z0-9_-])`, "i").test(message.body)) continue
+    const channelRow = this.store.db.prepare("SELECT kind FROM channels WHERE id = ?").get(message.channel_id) as { kind?: string } | undefined
+    const isDm = channelRow?.kind === "dm"
+    const isHuman = message.author_kind === "human"
+    const isBroadcast = isHuman && !isDm && BROADCAST_MENTION_RE.test(message.body)
+    const isDmAutoWake = isHuman && isDm
+    const woken = new Set<string>()
+
+    for (const role of messengerRoles()) {
+      if (woken.has(role.id)) continue
+      if (message.author_kind === "agent" && message.author_id === role.id) continue
+      const mentioned = matchesRoleMention(message.body, role)
+      if (!mentioned && !isBroadcast && !isDmAutoWake) continue
       // A DM reaches only its members, the same rule the API and the stream apply.
-      if (!this.store.canAccess(message.channel_id, { id: role, kind: "agent" })) continue
-      this.wake(message, role)
-      if (message.author_kind === "human") {
+      if (!this.store.canAccess(message.channel_id, { id: role.id, kind: "agent" })) continue
+      woken.add(role.id)
+      this.wake(message, role.id)
+      if (isHuman) {
         this.store.db.prepare("INSERT OR IGNORE INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'none', ?)")
-          .run(message.id, role, this.now())
+          .run(message.id, role.id, this.now())
       }
     }
   }
