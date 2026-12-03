@@ -2,7 +2,12 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest"
 import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
-import { loadWorkLedgers, buildDiscordMessageUrl, formatDateInTimeZone } from "../work-ledger.js"
+import {
+  loadWorkLedgers,
+  buildDiscordMessageUrl,
+  formatDateInTimeZone,
+  isSubagentWorkLedgerItem,
+} from "../work-ledger.js"
 
 describe("work-ledger core loader", () => {
   let tempDir: string
@@ -271,5 +276,95 @@ describe("work-ledger core loader", () => {
     const res = await loadWorkLedgers(tempDir, { env: {}, now })
     expect(res.summary.processing).toBe(0)
     expect(res.maxSubagents).toBeNull()
+  })
+
+  it("classifies subagent/worker items via isSubagentWorkLedgerItem and anchors round prefixes to title start", () => {
+    expect(isSubagentWorkLedgerItem({ id: "t1", title: "대표 승인 요청", isSubagent: true })).toBe(true)
+    expect(isSubagentWorkLedgerItem({ id: "t2", title: "대표 승인 요청", workerName: "w-1" })).toBe(true)
+    expect(isSubagentWorkLedgerItem({ id: "t3", title: "대표 승인 요청", parentId: "epic-1" })).toBe(true)
+    expect(isSubagentWorkLedgerItem({ id: "t4", title: "일꾼: 내부 수집 정리" })).toBe(true)
+    expect(isSubagentWorkLedgerItem({ id: "t5", title: "[subagent] log scan" })).toBe(true)
+    expect(isSubagentWorkLedgerItem({ id: "t6", title: "회차 3: 내부 수집 정리" })).toBe(true)
+    expect(isSubagentWorkLedgerItem({ id: "t7", title: "[2회차] 중간 집계" })).toBe(true)
+    expect(isSubagentWorkLedgerItem({ id: "worker-42", title: "일반 제목" })).toBe(true)
+    expect(isSubagentWorkLedgerItem({ id: "w2_task", title: "일반 제목" })).toBe(true)
+
+    // Mid-title round numbers and normal top-level items must NOT be classified as subagents
+    expect(isSubagentWorkLedgerItem({ id: "t8", title: "11월 2회차 정산 승인 요청" })).toBe(false)
+    expect(isSubagentWorkLedgerItem({ id: "t9", title: "3분기 예산안 최종 승인" })).toBe(false)
+  })
+
+  it("normalizes subagent metadata, parentId, humanAction, and extended evidence links in loadWorkLedgers", async () => {
+    const now = Date.parse("2026-11-18T06:00:00Z")
+    fs.mkdirSync(path.join(tempDir, "config"), { recursive: true })
+    fs.mkdirSync(path.join(tempDir, ".agents/work/ledger"), { recursive: true })
+    fs.writeFileSync(
+      path.join(tempDir, "config/work-ledger.json"),
+      JSON.stringify({
+        version: 1,
+        provider: { type: "discord", guild_id: "111" },
+        roles: [{ role: "minho" }],
+      }),
+    )
+    fs.writeFileSync(
+      path.join(tempDir, ".agents/work/ledger/minho.json"),
+      JSON.stringify({
+        version: 1,
+        role: "minho",
+        items: [
+          {
+            id: "top-approval",
+            title: "11월 2회차 정산 승인 요청",
+            from: { channel: "c1", msg_id: "101", quote: "원글" },
+            due: "2026-11-19T00:00:00Z",
+            status: "waiting_human",
+            worker: null,
+            approval_reason: "정산서 금액 확인 및 최종 승인 필요",
+            doc: "docs/guides/settlement.md",
+            approvalUrl: "https://example.org/approve/2",
+            links: [
+              "docs/guides/extra.md",
+              { href: "https://example.org/detail" },
+            ],
+            checked_at: null,
+            note: "일반 메모",
+          },
+          {
+            id: "child-subtask",
+            title: "내부 하위 정리",
+            from: { channel: "c1", msg_id: "102", quote: "" },
+            due: "2026-11-19T00:00:00Z",
+            status: "waiting_human",
+            worker: null,
+            kind: "subtask",
+            parent_id: "top-approval",
+            drive: { result_file: "docs/guides/sub.md" },
+            checked_at: null,
+            note: "",
+          },
+        ],
+      }),
+    )
+
+    const res = await loadWorkLedgers(tempDir, { env: {}, now })
+    const byId = new Map(res.items.map((i) => [i.id, i]))
+
+    const top = byId.get("top-approval")
+    expect(top).toBeDefined()
+    expect(top?.isSubagent).toBeUndefined()
+    expect(top?.parentId).toBeUndefined()
+    expect(top?.humanAction).toBe("정산서 금액 확인 및 최종 승인 필요")
+    expect(top?.rawResults).toEqual([
+      "docs/guides/settlement.md",
+      "https://example.org/approve/2",
+      "docs/guides/extra.md",
+      "https://example.org/detail",
+    ])
+
+    const child = byId.get("child-subtask")
+    expect(child).toBeDefined()
+    expect(child?.isSubagent).toBe(true)
+    expect(child?.parentId).toBe("top-approval")
+    expect(child?.rawResults).toEqual(["docs/guides/sub.md"])
   })
 })
