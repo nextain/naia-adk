@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
-import {loadDevelopmentProfiles,resolveDevelopmentProfile,selectDevelopmentBinding,selectDevelopmentBindingFromCatalog} from "../src/development-profiles.mjs";
+import {SUPPORTED_RECEIPT_ALGORITHMS,loadDevelopmentProfiles,resolveDevelopmentProfile,selectDevelopmentBinding,selectDevelopmentBindingFromCatalog} from "../src/development-profiles.mjs";
 
 const {catalog,catalog_digest}=loadDevelopmentProfiles();
 assert.match(catalog_digest,/^[a-f0-9]{64}$/u);
@@ -120,6 +120,13 @@ assert.throws(()=>selectDevelopmentBindingFromCatalog(changedGuards,{role:"adver
 const callerIdentityGuard=structuredClone(catalog);
 callerIdentityGuard.guards.sol_specialist.fresh_session_required=false;
 assert.throws(()=>selectDevelopmentBindingFromCatalog(callerIdentityGuard,{role:"analysis"}),/independent Sol specialist guard invalid/);
+assert.ok(Array.isArray(SUPPORTED_RECEIPT_ALGORITHMS)&&SUPPORTED_RECEIPT_ALGORITHMS.includes("ed25519"),"SUPPORTED_RECEIPT_ALGORITHMS must allowlist ed25519");
+assert.equal(selectDevelopmentBindingFromCatalog(structuredClone(catalog),{profileId:"delegated",role:"bounded_worker",boundedScope:true,risk:"medium"}).binding_id,"sol");
+for(const invalidAlgorithm of ["rsa-sha256","none","",null,undefined]){
+	const invalidReceiptAlgCatalog=structuredClone(catalog);
+	invalidReceiptAlgCatalog.bindings.implementation_worker.receipt_algorithm=invalidAlgorithm;
+	assert.throws(()=>selectDevelopmentBindingFromCatalog(invalidReceiptAlgCatalog,{profileId:"delegated",role:"bounded_worker",boundedScope:true,risk:"medium"}),/optional implementation worker activation or rollback identity invalid/,`unsupported receipt_algorithm ${JSON.stringify(invalidAlgorithm)} must be rejected`);
+}
 assert.throws(()=>resolveDevelopmentProfile("future-model-name"),/unknown development composition profile/);
 assert.throws(()=>selectDevelopmentBinding({role:"bounded_worker",boundedScope:true,...exactValidatorEvidence,risk:"medium",availableBindings:[]}),/Balanced requires luna for bounded_worker/);
 assert.throws(()=>selectDevelopmentBinding({role:"bounded_worker",boundedScope:false,risk:"low",availableBindings:["terra"]}),/requires bounded scope/);

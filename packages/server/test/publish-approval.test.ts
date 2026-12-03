@@ -9,7 +9,7 @@ import http from "node:http"
 import { Readable, Writable } from "node:stream"
 import { createServer } from "../src/server.js"
 import { hashBytes, canonicalBytes, type PublishDescriptor } from "../src/publish-bundle.js"
-import { PublishService, verifyApprovalReceipt } from "../src/publish-service.js"
+import { PublishService, SUPPORTED_SIGNING_ALGORITHMS, verifyApprovalReceipt } from "../src/publish-service.js"
 import { PublishStore } from "../src/publish-store.js"
 import * as publishLock from "../src/publish-lock.js"
 import * as portal from "../src/routes/portal.js"
@@ -871,15 +871,43 @@ describe("게시 승인 서버 통합", () => {
       await close(gate); await close(dashboard); clearProxySecretCache(); clearGateSecretCache()
     }
   }, 15_000)
-  it("정상 영수증은 검증되고 서명한 13개 칸 각각의 변조는 거절된다", async () => {
+  it("정상 영수증은 검증되고 서명한 14개 칸 각각의 변조는 거절된다", async () => {
     const { review, view } = await prepared()
     const response = await approve(approvalInput(review, view))
     const receipt = response.json().receipt
-    expect(Object.keys(receipt)).toHaveLength(14)
+    expect(Object.keys(receipt)).toHaveLength(15)
+    expect(receipt.signature_algorithm).toBe("ed25519")
     expect(verifyApprovalReceipt(receipt, { "test-key": publicKey })).toBe(true)
     const started = performance.now()
     for (const field of Object.keys(receipt).filter((key) => key !== "signature")) expect(verifyApprovalReceipt({ ...receipt, [field]: typeof receipt[field] === "string" ? `${receipt[field]}changed` : [] }, { "test-key": publicKey })).toBe(false)
     expect(performance.now() - started).toBeLessThan(1000)
+  })
+  it("암호 민첩성: 허용 서명 알고리즘 목록·signature_algorithm 기록 및 미지원/다운그레이드 알고리즘과 RSA 키 거부", async () => {
+    expect(SUPPORTED_SIGNING_ALGORITHMS).toContain("ed25519")
+    const { review, view } = await prepared()
+    const response = await approve(approvalInput(review, view))
+    expect(response.statusCode, response.body).toBe(201)
+    const receipt = response.json().receipt
+    expect(receipt.signature_algorithm).toBe("ed25519")
+    expect(verifyApprovalReceipt(receipt, { "test-key": publicKey })).toBe(true)
+    for (const badAlg of ["rsa-sha256", "none", ""]) {
+      expect(verifyApprovalReceipt({ ...receipt, signature_algorithm: badAlg as any }, { "test-key": publicKey })).toBe(false)
+    }
+    const rsaKeys = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 })
+    const rsaPublicPem = rsaKeys.publicKey.export({ type: "spki", format: "pem" }).toString()
+    const rsaKeyFile = path.join(directory, "rsa-signing.pem")
+    fs.writeFileSync(rsaKeyFile, rsaKeys.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 })
+    vi.stubEnv("PUBLISH_SIGNING_KEY_FILE", rsaKeyFile)
+    vi.stubEnv("PUBLISH_SIGNING_KEY_ID", "rsa-key")
+    vi.stubEnv("PUBLISH_PUBLIC_KEYS", JSON.stringify({ "rsa-key": rsaPublicPem }))
+    fs.appendFileSync(document, "\nRSA 키 거부 확인")
+    const review2Res = await requestReview("review-key-rsa")
+    expect(review2Res.statusCode, review2Res.body).toBe(201)
+    const review2 = review2Res.json()
+    const view2 = await preview(review2)
+    const rsaApprove = await approve(approvalInput(review2, view2), "approval-key-rsa")
+    expect(rsaApprove.statusCode).toBe(503)
+    expect(rsaApprove.json().code).toBe("SIGNING_KEY_UNAVAILABLE")
   })
   it.each(["task_write", "task_sync", "review_commit"])("할 일 %s 실패는 503이고 확인 대기판과 성공 응답을 남기지 않는다", async (point) => {
     fault = (current) => { if (current === point) throw new Error("injected failure") }
