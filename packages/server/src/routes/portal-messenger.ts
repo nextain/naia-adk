@@ -3,11 +3,30 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import type { ServerResponse } from 'node:http'
-import { MessengerStore, MAX_LIST_LIMIT, approvalDocWarning } from '../messenger-store.js'
+import {
+  MessengerStore,
+  MAX_LIST_LIMIT,
+  SAFE_BRIDGE_ID_RE,
+  approvalDocWarning,
+  extractMentions,
+  type PushSubscriptionRaw,
+} from '../messenger-store.js'
 import { appendDecisionAudit, assertDecisionAuditWritable, backfillApprovalAuditForMessage, messengerApprovalAuditEntry } from '../decisions-service.js'
 import { MessengerWatch } from '../messenger-watch.js'
 import { validateAttachment, parseMultipartAttachment, MAX_ATTACHMENT_BYTES } from '../messenger-attachments.js'
 import { messengerRoles } from '../messenger-roles.js'
+
+export interface PushNotificationPayload {
+  title: string
+  body: string
+  channelId: string
+  messageId: string
+  author: string
+}
+
+export interface PushNotifier {
+  send(subscription: PushSubscriptionRaw, payload: PushNotificationPayload): Promise<void> | void
+}
 
 export interface MessengerOptions {
   dbPath?: string; now?: () => number; dashboardUrl?: string; tokensFile?: string
@@ -19,6 +38,8 @@ export interface MessengerOptions {
   identityRecheckMs?: number
   /** Shared with /api/portal; set to false when the messenger cannot start. */
   status?: { enabled: boolean }
+  /** Optional async Web Push notifier invoked on @mentions and DMs. */
+  pushNotifier?: PushNotifier
 }
 const DEFAULT_UPLOAD_QUOTA_BYTES = 500 * 1024 * 1024
 const ORPHAN_UPLOAD_MS = 24 * 3600_000
@@ -119,7 +140,98 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   const actor = (req: FastifyRequest) => (req as any).messengerActor as {id:string,kind:'human'|'agent'}
   const id = (req: FastifyRequest) => (req.params as any).id as string
   const publish = (type:string,data:unknown) => store.addEvent(type,data)
+  app.get('/me', async req => actor(req))
   app.get('/channels', async req => store.channels(actor(req)))
+  app.post('/dms', async (req, reply) => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid DM payload')
+    const dm = store.openOrCreateDm(actor(req), body.peerId, body.peerKind)
+    if (dm.created) {
+      publish('channel', { action: 'created', channel_id: dm.id, channel: dm })
+    }
+    return reply.code(dm.created ? 201 : 200).send(dm)
+  })
+  app.get('/messages/search', async req => {
+    const q = req.query as any
+    const query = typeof q?.q === 'string' ? q.q : ''
+    const channelId = typeof q?.channelId === 'string' && q.channelId.trim() ? q.channelId.trim() : undefined
+    const limit = q?.limit === undefined ? undefined : Number(q.limit)
+    const results = store.searchMessages(actor(req), { query, channelId, limit })
+    return { results }
+  })
+  app.get('/mentions', async req => {
+    const q = req.query as any
+    const unreadOnly = q?.unreadOnly === 'true' || q?.unreadOnly === '1'
+    const limit = q?.limit === undefined ? undefined : Number(q.limit)
+    const mentions = store.listMentions(actor(req), { unreadOnly, limit })
+    return { mentions }
+  })
+  app.post('/push/subscriptions', async (req, reply) => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid push subscription payload')
+    const { subscription, created } = store.upsertPushSubscription(actor(req).id, {
+      endpoint: body.endpoint,
+      keys: body.keys,
+      deviceLabel: body.deviceLabel,
+    })
+    return reply.code(created ? 201 : 200).send(subscription)
+  })
+  app.get('/push/subscriptions', async req => {
+    return { subscriptions: store.listPushSubscriptions(actor(req).id) }
+  })
+  app.delete('/push/subscriptions', async req => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object' || typeof body.endpoint !== 'string') {
+      throw failure(400, 'Invalid push subscription delete payload')
+    }
+    return store.deletePushSubscription(actor(req).id, body.endpoint)
+  })
+  app.post('/channels', async (req, reply) => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
+    const created = store.createChannel({ id: body.id, name: body.name, visibility: body.visibility }, actor(req))
+    publish('channel', { action: 'created', channel_id: created.id, channel: created })
+    return reply.code(201).send(created)
+  })
+  app.patch('/channels/:id', async req => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
+    const updated = store.updateChannel(id(req), { name: body.name, visibility: body.visibility }, actor(req))
+    publish('channel', { action: 'updated', channel_id: updated.id, channel: updated })
+    return updated
+  })
+  app.get('/channels/:id/members', async req => {
+    return { members: store.listChannelMembers(id(req), actor(req)) }
+  })
+  app.post('/channels/:id/members', async (req, reply) => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid member payload')
+    const member = store.addChannelMember(id(req), { memberId: body.memberId, memberKind: body.memberKind, role: body.role }, actor(req))
+    publish('channel_member', { action: 'added', channel_id: id(req), member })
+    return reply.code(201).send(member)
+  })
+  app.delete('/channels/:id/members/:memberId', async req => {
+    const params = req.params as any
+    const q = req.query as any
+    const result = store.removeChannelMember(id(req), { memberId: params.memberId, memberKind: q?.memberKind }, actor(req))
+    publish('channel_member', { action: 'removed', channel_id: id(req), memberId: result.memberId, memberKind: result.memberKind })
+    return result
+  })
+  app.get('/channels/:id/pins', async req => {
+    return { pins: store.listChannelPins(actor(req), id(req)) }
+  })
+  app.post('/channels/:id/pins/:messageId', async req => {
+    const params = req.params as any
+    const pin = store.pinMessage(actor(req), id(req), String(params.messageId))
+    publish('pin_updated', { channel_id: id(req), message_id: pin.message_id, action: 'pinned', pin })
+    return pin
+  })
+  app.delete('/channels/:id/pins/:messageId', async req => {
+    const params = req.params as any
+    const result = store.unpinMessage(actor(req), id(req), String(params.messageId))
+    publish('pin_updated', { channel_id: id(req), message_id: result.message_id, action: 'unpinned' })
+    return result
+  })
   // The roles @mentions and DMs reach, so the dashboard offers the same list the server wakes.
   app.get('/roles', async req => { actor(req); return { roles: messengerRoles() } })
   app.get('/channels/:id/messages', async req => {
@@ -128,9 +240,23 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT) throw failure(400,'Invalid limit')
     return {messages:store.messages(id(req),actor(req),q.before,limit)}
   })
-  app.post('/channels/:id/messages', {bodyLimit: 1024*1024}, async req => {
+  app.post('/channels/:id/messages', {bodyLimit: 1024*1024}, async (req, reply) => {
     const body = req.body as any
-    if (!body || typeof body.body !== 'string' || (body.reply_to_id !== undefined && typeof body.reply_to_id !== 'string')) throw failure(400,'Invalid message')
+    if (
+      !body ||
+      typeof body.body !== 'string' ||
+      (body.reply_to_id !== undefined && typeof body.reply_to_id !== 'string') ||
+      (body.thread_root_id !== undefined && typeof body.thread_root_id !== 'string') ||
+      (body.txn_id !== undefined && (typeof body.txn_id !== 'string' || !SAFE_BRIDGE_ID_RE.test(body.txn_id))) ||
+      (body.task_id !== undefined && (typeof body.task_id !== 'string' || !SAFE_BRIDGE_ID_RE.test(body.task_id)))
+    ) throw failure(400,'Invalid message')
+    if (body.txn_id) {
+      const existing = store.findMessageByTxn(id(req), actor(req), body.txn_id)
+      if (existing) {
+        reply.header('x-messenger-existed', '1')
+        return existing
+      }
+    }
     if (body.attachment_ids !== undefined) {
       if (!Array.isArray(body.attachment_ids) || body.attachment_ids.length > 20 || body.attachment_ids.some((value:unknown)=>typeof value !== 'string')) throw failure(400,'Invalid attachments')
       for (const attachmentId of body.attachment_ids) {
@@ -139,19 +265,86 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       }
     }
     // A message may be attachments only; the uploads were checked above.
-    const message = store.createMessage(id(req),actor(req),body.body,body.reply_to_id,(body.attachment_ids?.length ?? 0) > 0)
+    const { message, existed } = store.createMessageWithStatus(
+      id(req),
+      actor(req),
+      body.body,
+      body.reply_to_id,
+      (body.attachment_ids?.length ?? 0) > 0,
+      { threadRootId: body.thread_root_id, txnId: body.txn_id, taskId: body.task_id },
+    )
+    if (existed) {
+      reply.header('x-messenger-existed', '1')
+      return message
+    }
     if (body.attachment_ids !== undefined) {
       for (const attachmentId of body.attachment_ids) store.db.prepare('UPDATE attachments SET message_id=? WHERE id=?').run(message.id,attachmentId)
     }
     watch.onMessage(message)
     const result = store.message(message.id,actor(req))!
     publish('message',result)
+    if (opts.pushNotifier) {
+      const ch = store.db
+        .prepare('SELECT id, name, kind, visibility FROM channels WHERE id=?')
+        .get(result.channel_id) as { id: string; name: string; kind: string; visibility: string } | undefined
+      if (ch) {
+        const targets = new Set<string>()
+        const authorLower = result.author_id.toLowerCase()
+        const memberRows = store.db
+          .prepare('SELECT member_id FROM channel_members WHERE channel_id=?')
+          .all(result.channel_id) as Array<{ member_id: string }>
+        const memberIds = new Set(memberRows.map((r) => String(r.member_id)))
+        const memberIdsLower = new Set(memberRows.map((r) => String(r.member_id).toLowerCase()))
+
+        if (ch.kind === 'dm') {
+          for (const memberId of memberIds) {
+            if (memberId.toLowerCase() !== authorLower) targets.add(memberId)
+          }
+        }
+        for (const mentioned of extractMentions(result.body)) {
+          if (mentioned === authorLower) continue
+          if (ch.visibility === 'private' || ch.kind === 'dm') {
+            if (!memberIdsLower.has(mentioned)) continue
+          }
+          targets.add(mentioned)
+        }
+        if (targets.size > 0) {
+          const subs = store.listRawPushSubscriptionsForActors(Array.from(targets))
+          const payload: PushNotificationPayload = {
+            title: ch.kind === 'dm' ? `DM from ${result.author_id}` : `#${ch.name} (${result.author_id})`,
+            body: result.body.slice(0, 200),
+            channelId: result.channel_id,
+            messageId: result.id,
+            author: result.author_id,
+          }
+          for (const sub of subs) {
+            Promise.resolve()
+              .then(() => opts.pushNotifier!.send(sub, payload))
+              .catch((err) => {
+                app.log.warn({ err: String((err as any)?.message ?? err), endpoint: sub.endpoint }, 'Web push notification failed')
+              })
+          }
+        }
+      }
+    }
     const codes = result.body.match(/\b(PLAN-[A-Z0-9]{6})\s+(STEP-[A-Z0-9]{6})\b/)
     if (codes && !result.approval) {
       const form = store.db.prepare('SELECT a.message_id FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND m.author_id=? AND m.author_kind=? AND a.plan_code=? AND a.step_code=? ORDER BY m.id DESC LIMIT 1').get(result.channel_id,result.author_id,result.author_kind,codes[1],codes[2])
       if (form) publish('approval',store.message(String(form.message_id),actor(req)))
     }
     return result
+  })
+  app.patch('/messages/:id', async req => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object' || typeof body.body !== 'string') throw failure(400, 'Invalid message body')
+    const updated = store.editMessage(actor(req), id(req), body.body)
+    publish('message_updated', updated)
+    return updated
+  })
+  app.delete('/messages/:id', async req => {
+    const deleted = store.deleteMessage(actor(req), id(req))
+    publish('message_deleted', deleted)
+    return deleted
   })
   app.post('/messages/:id/reactions', async req => {
     const emoji = (req.body as any)?.emoji
@@ -272,7 +465,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       for (const event of store.eventsAfter(cursor) as any[]) {
         cursor = Number(event.id)
         if (event.data?.channel_id && !store.canAccess(event.data.channel_id,who)) continue
-        const data = ['message','reaction','approval','attachment'].includes(event.type) && event.data?.id ? store.message(event.data.id,who) : event.data
+        const data = ['message','message_updated','message_deleted','reaction','approval','attachment'].includes(event.type) && event.data?.id ? store.message(event.data.id,who) : event.data
         reply.raw.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(data)}\n\n`)
         cursor = Number(event.id)
       }

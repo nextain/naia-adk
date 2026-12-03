@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useState } from "react"
-import { CalendarPlus, CornerDownRight, FileText, MessageSquare, Paperclip, SmilePlus } from "lucide-react"
+import { CalendarPlus, CornerDownRight, FileText, MessageSquare, Paperclip, Pencil, Pin, PinOff, SmilePlus, Trash2 } from "lucide-react"
 import { copyTextToClipboard } from "../docs/clipboard"
 import { MessageBody } from "./MessageBody"
 import {
@@ -14,9 +14,11 @@ import {
   getMessengerStrings,
   parseApprovalForm,
   REACTION_EMOJIS,
+  safeTaskId,
+  taskHref,
   type Message,
 } from "./messenger"
-import { useLocale } from "../i18n/provider.tsx"
+import { useLocale, useT } from "../i18n/provider.tsx"
 
 export interface MessageActions {
   onReact?: (m: Message, emoji: string) => void
@@ -26,15 +28,59 @@ export interface MessageActions {
   onDecide?: (m: Message, decision: "approve" | "reject") => Promise<void> | void
   /** "일정에 넣기": 보는 사람 본인의 개인 일정에 이 글로 한 줄을 만든다(사람 화면에서만). */
   onAddToSchedule?: (m: Message) => void
+  onEdit?: (m: Message, body: string) => Promise<void> | void
+  onDelete?: (m: Message) => Promise<void> | void
+  onPin?: (m: Message) => Promise<void> | void
+  onUnpin?: (m: Message) => Promise<void> | void
 }
 
 export interface MessageItemProps extends MessageActions {
   message: Message
   replyCount?: number
+  viewerId?: string | null
   viewerKind?: "human" | "agent"
+  isChannelAdmin?: boolean
+  canPin?: boolean
+  isPinned?: boolean
+  initialDeleteError?: string | null
+  initialPinError?: string | null
   highlighted?: boolean
   now?: Date
   compact?: boolean
+}
+
+export async function runMessageDelete(
+  onDelete: ((m: Message) => Promise<void> | void) | undefined,
+  message: Message,
+  setDeleteError: (err: string | null) => void,
+  errorMessage = "삭제하지 못했습니다.",
+): Promise<boolean> {
+  if (!onDelete) return false
+  setDeleteError(null)
+  try {
+    await onDelete(message)
+    return true
+  } catch {
+    setDeleteError(errorMessage)
+    return false
+  }
+}
+
+export async function runMessagePin(
+  action: ((m: Message) => Promise<void> | void) | undefined,
+  message: Message,
+  setPinError: (err: string | null) => void,
+  errorMessage = "고정 상태를 변경하지 못했습니다.",
+): Promise<boolean> {
+  if (!action) return false
+  setPinError(null)
+  try {
+    await action(message)
+    return true
+  } catch {
+    setPinError(errorMessage)
+    return false
+  }
 }
 
 function Avatar({ id, kind }: { id: string; kind: "human" | "agent" }) {
@@ -122,6 +168,7 @@ export function ApprovalCard({
 }) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
+  const t = useT()
   const approval = message.approval!
   const form = parseApprovalForm(message.body, approval)
   const [busy, setBusy] = useState(false)
@@ -247,7 +294,13 @@ export function ApprovalCard({
 export function MessageItem({
   message,
   replyCount = 0,
+  viewerId,
   viewerKind = "human",
+  isChannelAdmin = false,
+  canPin,
+  isPinned = false,
+  initialDeleteError = null,
+  initialPinError = null,
   highlighted = false,
   now,
   compact = false,
@@ -257,10 +310,65 @@ export function MessageItem({
   onOpenDoc,
   onDecide,
   onAddToSchedule,
+  onEdit,
+  onDelete,
+  onPin,
+  onUnpin,
 }: MessageItemProps) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
-  const addToSchedule = viewerKind === "human" ? onAddToSchedule : undefined
+  const t = useT()
+  const [editing, setEditing] = useState(false)
+  const [editBody, setEditBody] = useState(message.body)
+  const [editBusy, setEditBusy] = useState(false)
+  const [editError, setEditError] = useState<string | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(initialDeleteError)
+  const [pinBusy, setPinBusy] = useState(false)
+  const [pinError, setPinError] = useState<string | null>(initialPinError)
+  const isDeleted = Boolean(message.deleted_at)
+  const isEdited = Boolean(message.edited_at) && !isDeleted
+  const isMine = Boolean(viewerId && message.author_id === viewerId && message.author_kind === viewerKind)
+  const canEdit = !isDeleted && isMine && Boolean(onEdit)
+  const canDelete = !isDeleted && (isMine || isChannelAdmin) && Boolean(onDelete)
+  const allowPin = !isDeleted && (canPin ?? (isMine || isChannelAdmin)) && Boolean(isPinned ? onUnpin : onPin)
+  const addToSchedule = viewerKind === "human" && !isDeleted ? onAddToSchedule : undefined
+
+  const handleDelete = async () => {
+    if (!onDelete || deleteBusy) return
+    setDeleteBusy(true)
+    try {
+      await runMessageDelete(onDelete, message, setDeleteError, t("msg.deleteFailed"))
+    } finally {
+      setDeleteBusy(false)
+    }
+  }
+
+  const handlePin = async () => {
+    const action = isPinned ? onUnpin : onPin
+    if (!action || pinBusy) return
+    setPinBusy(true)
+    try {
+      await runMessagePin(action, message, setPinError, t("msg.pinFailed"))
+    } finally {
+      setPinBusy(false)
+    }
+  }
+
+  const submitEdit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!onEdit || !editBody.trim() || editBusy) return
+    setEditBusy(true)
+    setEditError(null)
+    try {
+      await onEdit(message, editBody)
+      setEditing(false)
+    } catch {
+      setEditError(t("msg.editFailed"))
+    } finally {
+      setEditBusy(false)
+    }
+  }
   return (
     <article
       id={`msg-${message.id}`}
@@ -280,8 +388,71 @@ export function MessageItem({
           <time dateTime={message.created_at} className="text-xs text-neutral-500">
             {formatMessageTime(message.created_at, now, locale)}
           </time>
+          {isEdited && (
+            <span data-testid="msg-edited-badge" className="text-[11px] text-neutral-500">
+              {t("msg.edited")}
+            </span>
+          )}
+          {(() => {
+            const tid = safeTaskId(message.task_id)
+            const href = tid ? taskHref(tid) : null
+            return tid && href ? (
+              <a
+                href={href}
+                data-testid="msg-task-link"
+                className="px-1.5 rounded bg-indigo-950/70 border border-indigo-800/70 text-[10px] leading-4 text-indigo-300 hover:text-indigo-100 hover:border-indigo-600 transition-colors"
+              >
+                {tid}
+              </a>
+            ) : null
+          })()}
+          {message.delivery_status === "queued" && (
+            <span
+              data-testid="msg-queued-badge"
+              className="px-1.5 rounded bg-amber-950/70 border border-amber-800/70 text-[10px] leading-4 text-amber-300"
+            >
+              {locale === "en" ? "Queued" : "전송 대기 중"}
+            </span>
+          )}
         </div>
-        {message.approval ? (
+        {isDeleted ? (
+          <p data-testid="msg-deleted" className="mt-0.5 text-sm italic text-neutral-500">
+            {t("msg.deleted")}
+          </p>
+        ) : editing ? (
+          <form data-testid="msg-edit-form" onSubmit={submitEdit} className="mt-1 space-y-1.5">
+            <textarea
+              data-testid="msg-edit-input"
+              value={editBody}
+              onChange={(e) => setEditBody(e.target.value)}
+              rows={2}
+              className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 text-sm text-neutral-100 focus:border-blue-600 focus:outline-none"
+            />
+            {editError && <p className="text-xs text-red-400">{editError}</p>}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="submit"
+                data-testid="msg-edit-save"
+                disabled={editBusy || !editBody.trim()}
+                className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+              >
+                {t("msg.save")}
+              </button>
+              <button
+                type="button"
+                data-testid="msg-edit-cancel"
+                onClick={() => {
+                  setEditing(false)
+                  setEditBody(message.body)
+                  setEditError(null)
+                }}
+                className="rounded-md px-2.5 py-1 text-xs text-neutral-400 hover:text-white"
+              >
+                {S.cancel}
+              </button>
+            </div>
+          </form>
+        ) : message.approval ? (
           <ApprovalCard message={message} viewerKind={viewerKind} onDecide={onDecide} onOpenDoc={onOpenDoc} />
         ) : (
           <MessageBody body={message.body} onOpenDoc={onOpenDoc} />
@@ -308,6 +479,16 @@ export function MessageItem({
             )}
           </div>
         )}
+        {deleteError && (
+          <p role="alert" data-testid="msg-delete-error" className="mt-1 text-xs text-red-400">
+            {deleteError}
+          </p>
+        )}
+        {pinError && (
+          <p role="alert" data-testid="msg-pin-error" className="mt-1 text-xs text-red-400">
+            {pinError}
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <ReactionBar message={message} onReact={onReact} />
           {!compact && replyCount > 0 && (
@@ -323,8 +504,50 @@ export function MessageItem({
           )}
         </div>
       </div>
-      {(onReply || addToSchedule) && (
+      {(onReply || addToSchedule || canEdit || canDelete || allowPin) && (
         <div className="absolute right-2 top-1 flex gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 max-sm:opacity-100">
+          {allowPin && (
+            <button
+              type="button"
+              data-testid={isPinned ? "msg-unpin" : "msg-pin"}
+              title={isPinned ? t("msg.unpin") : t("msg.pin")}
+              aria-label={isPinned ? t("msg.unpin") : t("msg.pin")}
+              disabled={pinBusy}
+              onClick={() => void handlePin()}
+              className={`p-1 rounded-md hover:bg-neutral-800 disabled:opacity-50 ${isPinned ? "text-amber-300 hover:text-amber-200" : "text-neutral-500 hover:text-amber-200"}`}
+            >
+              {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+            </button>
+          )}
+          {canEdit && (
+            <button
+              type="button"
+              data-testid="msg-edit"
+              title={t("msg.edit")}
+              aria-label={t("msg.edit")}
+              onClick={() => {
+                setEditBody(message.body)
+                setEditError(null)
+                setEditing(true)
+              }}
+              className="p-1 rounded-md text-neutral-500 hover:text-blue-200 hover:bg-neutral-800"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {canDelete && (
+            <button
+              type="button"
+              data-testid="msg-delete"
+              title={t("msg.delete")}
+              aria-label={t("msg.delete")}
+              disabled={deleteBusy}
+              onClick={() => void handleDelete()}
+              className="p-1 rounded-md text-neutral-500 hover:text-red-300 hover:bg-neutral-800 disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
           {addToSchedule && (
             <button
               type="button"

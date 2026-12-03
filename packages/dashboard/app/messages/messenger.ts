@@ -6,11 +6,52 @@ import { formatMessage, getDict } from "../i18n/index.ts"
 export const MESSENGER_API = "/api/portal/messenger"
 
 export type ChannelKind = "channel" | "dm"
+export type ChannelVisibility = "public" | "private"
+export type ChannelMemberRole = "admin" | "member"
 export interface Channel {
   id: string
   name: string
   kind: ChannelKind
+  visibility?: ChannelVisibility
+  my_role?: ChannelMemberRole | null
   unread: number
+  unread_mentions_count?: number
+}
+export interface MentionItem {
+  message_id: string
+  channel_id: string
+  author: string
+  author_id?: string
+  author_kind?: "human" | "agent"
+  body: string
+  created_at: number | string
+  thread_root_id: string | null
+  unread: boolean
+}
+export interface PinnedMessageItem {
+  message_id: string
+  channel_id: string
+  pinned_by: string
+  pinned_at: string
+  author: string
+  body: string
+  created_at: number | string
+}
+export interface ChannelMember {
+  memberId: string
+  memberKind?: "human" | "agent"
+  role: ChannelMemberRole
+  addedAt: number
+}
+export interface SearchResultItem {
+  id: string
+  channel_id: string
+  author: string
+  author_id?: string
+  author_kind?: "human" | "agent"
+  body: string
+  created_at: number | string
+  thread_root_id: string | null
 }
 
 export interface Reaction {
@@ -46,8 +87,12 @@ export interface Message {
   body: string
   reply_to_id: string | null
   thread_root_id: string | null
+  txn_id?: string | null
+  task_id?: string | null
+  delivery_status?: "sent" | "queued"
   created_at: string
-  edited_at?: string | null
+  edited_at?: string | number | null
+  deleted_at?: string | number | null
   reactions: Reaction[]
   attachments: Attachment[]
   approval: Approval | null
@@ -275,7 +320,98 @@ export async function loadChannels(fetchFn: typeof fetch = fetch): Promise<Chann
     await fetchFn(messengerUrl("/channels"), { cache: "no-store" }),
   )
   const list = Array.isArray(data) ? data : data.channels
-  return (list ?? []).map((c) => ({ ...c, unread: Number(c.unread) || 0 }))
+  return (list ?? []).map((c) => ({
+    ...c,
+    unread: Number(c.unread) || 0,
+    unread_mentions_count: Number(c.unread_mentions_count) || 0,
+  }))
+}
+
+export async function createChannel(
+  input: { name: string; visibility?: ChannelVisibility; id?: string },
+  fetchFn: typeof fetch = fetch,
+): Promise<Channel> {
+  const res = await fetchFn(messengerUrl("/channels"), jsonInit("POST", input))
+  const data = await readJson<Channel>(res)
+  return { ...data, unread: Number(data.unread) || 0 }
+}
+
+export async function updateChannel(
+  channelId: string,
+  patch: { name?: string; visibility?: ChannelVisibility },
+  fetchFn: typeof fetch = fetch,
+): Promise<Channel> {
+  const res = await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}`), jsonInit("PATCH", patch))
+  const data = await readJson<Channel>(res)
+  return { ...data, unread: Number(data.unread) || 0 }
+}
+
+export async function fetchChannelMembers(
+  channelId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<ChannelMember[]> {
+  const data = await readJson<{ members?: ChannelMember[] } | ChannelMember[]>(
+    await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}/members`), { cache: "no-store" }),
+  )
+  return Array.isArray(data) ? data : (data.members ?? [])
+}
+
+export async function addChannelMember(
+  channelId: string,
+  input: { memberId: string; role?: ChannelMemberRole; memberKind?: "human" | "agent" },
+  fetchFn: typeof fetch = fetch,
+): Promise<ChannelMember> {
+  const res = await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}/members`), jsonInit("POST", input))
+  return readJson<ChannelMember>(res)
+}
+
+export async function removeChannelMember(
+  channelId: string,
+  memberId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<void> {
+  const res = await fetchFn(
+    messengerUrl(`/channels/${encodeURIComponent(channelId)}/members/${encodeURIComponent(memberId)}`),
+    { method: "DELETE" },
+  )
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+}
+
+export async function openDm(peerId: string, fetchFn: typeof fetch = fetch): Promise<Channel> {
+  const res = await fetchFn(messengerUrl("/dms"), jsonInit("POST", { peerId }))
+  const data = await readJson<Channel>(res)
+  return { ...data, unread: Number(data.unread) || 0 }
+}
+
+export async function searchMessages(
+  query: string,
+  channelId?: string | null,
+  limit?: number,
+  fetchFn: typeof fetch = fetch,
+): Promise<SearchResultItem[]> {
+  const q = new URLSearchParams()
+  q.set("q", query)
+  if (channelId) q.set("channelId", channelId)
+  if (limit !== undefined) q.set("limit", String(limit))
+  const data = await readJson<{ results?: SearchResultItem[] } | SearchResultItem[]>(
+    await fetchFn(messengerUrl(`/messages/search?${q}`), { cache: "no-store" }),
+  )
+  return Array.isArray(data) ? data : (data.results ?? [])
+}
+
+export async function fetchMentions(
+  unreadOnly?: boolean,
+  limit?: number,
+  fetchFn: typeof fetch = fetch,
+): Promise<MentionItem[]> {
+  const q = new URLSearchParams()
+  if (unreadOnly !== undefined) q.set("unreadOnly", unreadOnly ? "true" : "false")
+  if (limit !== undefined) q.set("limit", String(limit))
+  const qs = q.toString()
+  const data = await readJson<{ mentions?: MentionItem[] } | MentionItem[]>(
+    await fetchFn(messengerUrl(`/mentions${qs ? `?${qs}` : ""}`), { cache: "no-store" }),
+  )
+  return Array.isArray(data) ? data : (data.mentions ?? [])
 }
 
 export async function loadRoles(fetchFn: typeof fetch = fetch): Promise<MentionRole[]> {
@@ -331,20 +467,153 @@ const jsonInit = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 })
 
+const SAFE_TASK_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
+
+export function safeTaskId(raw: unknown): string | null {
+  if (typeof raw !== "string") return null
+  const trimmed = raw.trim()
+  return SAFE_TASK_ID_RE.test(trimmed) ? trimmed : null
+}
+
+export function taskHref(taskId: unknown): string | null {
+  const safe = safeTaskId(taskId)
+  return safe ? `/work?task=${encodeURIComponent(safe)}` : null
+}
+
+export function generateTxnId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `txn-${crypto.randomUUID()}`
+  }
+  return `txn-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+export class MessengerApiError extends Error {
+  readonly status: number
+  readonly kind: "forbidden" | "http"
+  constructor(status: number, kind: "forbidden" | "http", message: string) {
+    super(message)
+    this.name = "MessengerApiError"
+    this.status = status
+    this.kind = kind
+  }
+}
+
+export function describeSendError(err: unknown, locale: Locale = "ko"): string {
+  if (err instanceof MessengerApiError && err.status === 403) {
+    return locale === "en" ? "You do not have permission to post in this channel." : "이 채널에 글을 쓸 권한이 없습니다."
+  }
+  return getMessengerStrings(locale).sendFailed
+}
+
+export interface PostMessageOptions {
+  threadRootId?: string | null
+  txnId?: string | null
+  taskId?: string | null
+}
+
 export async function postMessage(
   channelId: string,
   body: string,
   replyToId: string | null,
   attachmentIds: string[] = [],
   fetchFn: typeof fetch = fetch,
+  opts?: PostMessageOptions,
 ): Promise<Message> {
-  const payload: Record<string, unknown> = { body }
+  const txnId = opts?.txnId || generateTxnId()
+  const payload: Record<string, unknown> = { body, txn_id: txnId }
   if (replyToId) payload.reply_to_id = replyToId
+  if (opts?.threadRootId) payload.thread_root_id = opts.threadRootId
+  if (opts?.taskId) payload.task_id = opts.taskId
   if (attachmentIds.length) payload.attachment_ids = attachmentIds
-  const data = await readJson<Message>(
-    await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}/messages`), jsonInit("POST", payload)),
-  )
+  const res = await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}/messages`), jsonInit("POST", payload))
+  if (res.status === 403) {
+    throw new MessengerApiError(403, "forbidden", "Forbidden")
+  }
+  if (res.status === 202) {
+    let data: Partial<Message> & { id?: string } = {}
+    try {
+      data = (await res.json()) as Partial<Message> & { id?: string }
+    } catch {
+      // ignore empty body on 202
+    }
+    return normalizeMessage({
+      id: data.id || txnId,
+      channel_id: channelId,
+      body,
+      reply_to_id: replyToId,
+      thread_root_id: opts?.threadRootId ?? replyToId,
+      txn_id: txnId,
+      ...data,
+      delivery_status: "queued",
+    })
+  }
+  const data = await readJson<Message>(res)
   return normalizeMessage(data)
+}
+
+export async function editMessage(
+  messageId: string,
+  body: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<Message> {
+  const res = await fetchFn(messengerUrl(`/messages/${encodeURIComponent(messageId)}`), jsonInit("PATCH", { body }))
+  if (res.status === 403) {
+    throw new MessengerApiError(403, "forbidden", "Forbidden")
+  }
+  const data = await readJson<Message>(res)
+  return normalizeMessage(data)
+}
+
+export async function deleteMessage(
+  messageId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<Message> {
+  const res = await fetchFn(messengerUrl(`/messages/${encodeURIComponent(messageId)}`), { method: "DELETE" })
+  if (res.status === 403) {
+    throw new MessengerApiError(403, "forbidden", "Forbidden")
+  }
+  const data = await readJson<Message>(res)
+  return normalizeMessage(data)
+}
+
+export async function fetchChannelPins(
+  channelId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<PinnedMessageItem[]> {
+  const data = await readJson<{ pins?: PinnedMessageItem[] } | PinnedMessageItem[]>(
+    await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}/pins`), { cache: "no-store" }),
+  )
+  return Array.isArray(data) ? data : (data.pins ?? [])
+}
+
+export async function pinMessage(
+  channelId: string,
+  messageId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<PinnedMessageItem> {
+  const res = await fetchFn(
+    messengerUrl(`/channels/${encodeURIComponent(channelId)}/pins/${encodeURIComponent(messageId)}`),
+    { method: "POST" },
+  )
+  if (res.status === 403) {
+    throw new MessengerApiError(403, "forbidden", "Forbidden")
+  }
+  return readJson<PinnedMessageItem>(res)
+}
+
+export async function unpinMessage(
+  channelId: string,
+  messageId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<void> {
+  const res = await fetchFn(
+    messengerUrl(`/channels/${encodeURIComponent(channelId)}/pins/${encodeURIComponent(messageId)}`),
+    { method: "DELETE" },
+  )
+  if (res.status === 403) {
+    throw new MessengerApiError(403, "forbidden", "Forbidden")
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
 }
 
 export async function toggleReaction(
@@ -416,11 +685,20 @@ export function sortMessages(list: Message[]): Message[] {
 }
 
 export function upsertMessage(list: Message[], msg: Message): Message[] {
-  const i = list.findIndex((m) => m.id === msg.id)
+  let i = list.findIndex((m) => m.id === msg.id)
+  if (i < 0 && msg.txn_id) {
+    i = list.findIndex((m) => m.delivery_status === "queued" && m.txn_id === msg.txn_id)
+  }
   if (i < 0) return sortMessages([...list, msg])
   const next = [...list]
-  next[i] = { ...next[i], ...msg }
-  return next
+  const prev = next[i]
+  const replacedQueued = prev.delivery_status === "queued" && prev.id !== msg.id
+  next[i] = {
+    ...prev,
+    ...msg,
+    delivery_status: msg.delivery_status ?? (replacedQueued ? "sent" : prev.delivery_status),
+  }
+  return sortMessages(next)
 }
 
 // 스레드: 맨 위 글(thread_root_id 없음)만 본문 목록에 두고 답글은 묶는다.
@@ -447,7 +725,7 @@ export function splitThreads(list: Message[]): { roots: Message[]; replies: Map<
 }
 
 // SSE 이벤트 반영. 서버가 보내는 모양이 약속보다 넓을 수 있어 아는 필드만 쓴다.
-export type StreamEventType = "message" | "attachment" | "reaction" | "read" | "approval" | "alert"
+export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "channel" | "channel_member"
 
 export interface MessengerState {
   channels: Channel[]
@@ -460,8 +738,12 @@ export function applyStreamEvent(
   type: StreamEventType,
   data: any,
   ctx: { activeChannelId: string | null; viewerId?: string | null },
-): { state: MessengerState; refetchChannel?: string; refetchChannels?: boolean } {
+): { state: MessengerState; refetchChannel?: string; refetchChannels?: boolean; refetchPins?: string } {
   if (!data || typeof data !== "object") return { state }
+  if (type === "pin_updated") {
+    const channelId = typeof data.channel_id === "string" ? data.channel_id : undefined
+    return { state, refetchPins: channelId }
+  }
   if (type === "message") {
     const msg = normalizeMessage(data)
     const list = state.messages[msg.channel_id]
@@ -474,6 +756,13 @@ export function applyStreamEvent(
         ? state.channels
         : state.channels.map((c) => (c.id === msg.channel_id ? { ...c, unread: c.unread + 1 } : c))
     return { state: { ...state, messages, channels } }
+  }
+  if (type === "message_updated" || type === "message_deleted") {
+    const msg = normalizeMessage(data)
+    const list = state.messages[msg.channel_id]
+    const refetchPins = type === "message_deleted" && msg.channel_id ? msg.channel_id : undefined
+    if (!list) return { state, refetchPins }
+    return { state: { ...state, messages: { ...state.messages, [msg.channel_id]: upsertMessage(list, msg) } }, refetchPins }
   }
   if (type === "attachment") {
     // 이미 받은 글에 첨부가 붙었다는 알림이라 안 읽은 수는 건드리지 않는다.
@@ -522,6 +811,9 @@ export function applyStreamEvent(
     }
     if (state.alerts.some((a) => a.message_id === data.message_id && a.target_id === data.target_id)) return { state }
     return { state: { ...state, alerts: [...state.alerts, data as MessengerAlert] } }
+  }
+  if (type === "channel" || type === "channel_member") {
+    return { state, refetchChannels: true }
   }
   return { state }
 }

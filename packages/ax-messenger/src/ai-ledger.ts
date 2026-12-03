@@ -93,6 +93,16 @@ export type AxLedgerGreetingCoverage = {
   sent: number
 }
 
+export type AxLedgerCallRow = {
+  callId: string
+  orgId: string
+  eventId: string | null
+  taskId: string | null
+  reservedAt: number
+  state: AxLedgerCallState
+  updatedAt: number
+}
+
 export type AxLedgerGreetingRow = {
   orgId: string
   roomId: string
@@ -174,6 +184,9 @@ export type AxAiLedger = {
   // 한 거래로 한다. 바쁘면 비동기로 쉬었다가 총 기한 안에서 다시 시도한다.
   reserve(input: AxLedgerReserveInput): Promise<AxLedgerReserveOutcome>
   updateResult(callId: string, state: AxLedgerCallState, usage?: AxLedgerUsage): Promise<void>
+  bindTaskId(callId: string, taskId: string): Promise<void>
+  findByTaskId(taskId: string): AxLedgerCallRow | null
+  findByEventId(orgId: string, eventId: string): AxLedgerCallRow | null
   hasReservation(callId: string, orgId: string, eventId: string): boolean
   // 옛 jsonl 호출 줄 넘기기. 한 거래로 넣으며, 같은 call_id·같은
   // org_id·event_id는 무시한다(INSERT OR IGNORE). 실패하면 던진다.
@@ -278,11 +291,17 @@ export function openAiLedger(dir: string, limits: AxLedgerLimits, deps?: AxLedge
         `usage_output_tokens INTEGER, ` +
         `usage_total_tokens INTEGER, ` +
         `updated_at INTEGER NOT NULL, ` +
+        `task_id TEXT, ` +
         `UNIQUE(org_id, event_id)` +
         `);`,
     )
+    const callColumns = db.prepare(`PRAGMA table_info(calls);`).all() as Record<string, unknown>[]
+    if (!callColumns.some((column) => column["name"] === "task_id")) {
+      db.exec(`ALTER TABLE calls ADD COLUMN task_id TEXT;`)
+    }
     db.exec(`CREATE INDEX IF NOT EXISTS idx_calls_reserved_at ON calls(reserved_at);`)
     db.exec(`CREATE INDEX IF NOT EXISTS idx_calls_org_time ON calls(org_id, reserved_at);`)
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_calls_task_id ON calls(task_id);`)
     // 첫 인사 전용 표. calls 표·빈도 합산과 완전히 따로 논다. 본문 칸 없음.
     // state는 reserved→sent 두 가지다. claimed_at은 재시도 차지 시각,
     // claim_token은 그 차지의 무작위 표다(차지할 때마다 새로 찍는다).
@@ -335,11 +354,81 @@ export function openAiLedger(dir: string, limits: AxLedgerLimits, deps?: AxLedge
     return Date.now() - start >= totalMs
   }
 
+  function mapCallRow(row: Record<string, unknown> | undefined): AxLedgerCallRow | null {
+    if (!row || typeof row["call_id"] !== "string" || typeof row["org_id"] !== "string") return null
+    const rawState = row["state"]
+    if (
+      rawState !== "reserved" &&
+      rawState !== "success" &&
+      rawState !== "usage-missing" &&
+      rawState !== "output-overflow" &&
+      rawState !== "usage-store-failed" &&
+      rawState !== "provider-failed"
+    ) {
+      throw new Error(`알 수 없는 원장 호출 상태입니다: ${String(rawState)}`)
+    }
+    const state: AxLedgerCallState = rawState
+    return {
+      callId: row["call_id"] as string,
+      orgId: row["org_id"] as string,
+      eventId: typeof row["event_id"] === "string" && row["event_id"] ? (row["event_id"] as string) : null,
+      taskId: typeof row["task_id"] === "string" && row["task_id"] ? (row["task_id"] as string) : null,
+      reservedAt: typeof row["reserved_at"] === "number" ? (row["reserved_at"] as number) : 0,
+      state,
+      updatedAt: typeof row["updated_at"] === "number" ? (row["updated_at"] as number) : 0,
+    }
+  }
+
   return {
     path: filePath,
     isNew,
     hasReservation(callId, orgId, eventId) {
       return !!db.prepare("SELECT 1 AS found FROM calls WHERE call_id = ? AND org_id = ? AND event_id = ? LIMIT 1;").get(callId, orgId, eventId)
+    },
+    async bindTaskId(callId: string, taskId: string): Promise<void> {
+      const id = cleanId(callId)
+      const task = cleanId(taskId)
+      if (!id) throw new Error("호출 표지를 확인해 주세요.")
+      if (!task) throw new Error("작업 표지를 확인해 주세요.")
+      const at = now()
+      const start = Date.now()
+      for (;;) {
+        try {
+          const done = db
+            .prepare("UPDATE calls SET task_id = ?, updated_at = ? WHERE call_id = ?;")
+            .run(task, at, id) as { changes?: unknown }
+          const changed = typeof done?.changes === "number" ? done.changes : 0
+          if (changed < 1) throw new Error("AI 원장에서 호출을 찾지 못했습니다.")
+          return
+        } catch (error) {
+          if (isBusyError(error) && !deadlineExceeded(start, AX_LEDGER_RESERVE_DEADLINE_MS)) {
+            await sleepMs(Math.min(RETRY_STEP_MS, Math.max(0, AX_LEDGER_RESERVE_DEADLINE_MS - (Date.now() - start))))
+            continue
+          }
+          throw error
+        }
+      }
+    },
+    findByTaskId(taskId: string): AxLedgerCallRow | null {
+      const task = cleanId(taskId)
+      if (!task) return null
+      const row = db
+        .prepare(
+          "SELECT call_id, org_id, event_id, task_id, reserved_at, state, updated_at FROM calls WHERE task_id = ? LIMIT 1;",
+        )
+        .get(task) as Record<string, unknown> | undefined
+      return mapCallRow(row)
+    },
+    findByEventId(orgId: string, eventId: string): AxLedgerCallRow | null {
+      const org = cleanId(orgId)
+      const event = cleanEventId(eventId)
+      if (!org || !event) return null
+      const row = db
+        .prepare(
+          "SELECT call_id, org_id, event_id, task_id, reserved_at, state, updated_at FROM calls WHERE org_id = ? AND event_id = ? LIMIT 1;",
+        )
+        .get(org, event) as Record<string, unknown> | undefined
+      return mapCallRow(row)
     },
     async reserve(input: AxLedgerReserveInput): Promise<AxLedgerReserveOutcome> {
       const callId = cleanId(input.callId)

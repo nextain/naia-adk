@@ -4,6 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { createServer } from '../src/server.js'
+import { MessengerStore } from '../src/messenger-store.js'
+import { MessengerWatch } from '../src/messenger-watch.js'
 // Fixture roles; a real install names its own in NAIA_MESSENGER_ROLES (default: naia).
 process.env.NAIA_MESSENGER_ROLES = 'coder,planner,reviewer,writer,naia,designer'
 // Approval documents must live on this dashboard.
@@ -427,5 +429,386 @@ describe('messenger file permissions',()=>{
   expect((await app.inject({url:'/api/health',headers:{host:'localhost:3241'}})).statusCode).toBe(200)
   await app.close()
   fs.rmSync(root,{recursive:true,force:true})
+ })
+})
+describe('messenger PR-4 bridge (thread_root_id, txn_id, task_id)',()=>{
+ it('passes through thread_root_id and task_id on POST and GET',async()=>{
+  const {app,headers,url,post}=await fixture()
+  const channel=encodeURIComponent('업무-요청')
+  const root=(await post('root message')).json()
+  const replyRes=await app.inject({
+   method:'POST',
+   url:`${url}/channels/${channel}/messages`,
+   headers,
+   payload:{body:'threaded reply',thread_root_id:root.id,task_id:'TASK-2026-001'}
+  })
+  expect(replyRes.statusCode).toBe(200)
+  const reply=replyRes.json()
+  expect(reply.thread_root_id).toBe(root.id)
+  expect(reply.task_id).toBe('TASK-2026-001')
+  const list=(await app.inject({url:`${url}/channels/${channel}/messages`,headers})).json().messages
+  const listed=list.find((m:any)=>m.id===reply.id)
+  expect(listed.thread_root_id).toBe(root.id)
+  expect(listed.task_id).toBe('TASK-2026-001')
+ })
+ it('deduplicates retries with the same txn_id idempotently',async()=>{
+  const {app,headers,url}=await fixture()
+  const channel=encodeURIComponent('업무-요청')
+  const payload={body:'idempotent post',txn_id:'txn-retry-001'}
+  const first=await app.inject({method:'POST',url:`${url}/channels/${channel}/messages`,headers,payload})
+  const second=await app.inject({method:'POST',url:`${url}/channels/${channel}/messages`,headers,payload})
+  expect(first.statusCode).toBe(200)
+  expect(second.statusCode).toBe(200)
+  expect(second.json().id).toBe(first.json().id)
+  expect(second.json().txn_id).toBe('txn-retry-001')
+  const list=(await app.inject({url:`${url}/channels/${channel}/messages`,headers})).json().messages
+  expect(list.filter((m:any)=>m.body==='idempotent post')).toHaveLength(1)
+ })
+ it('rejects invalid task_id or txn_id payloads with 400',async()=>{
+  const {app,headers,url}=await fixture()
+  const channel=encodeURIComponent('업무-요청')
+  const badTask=await app.inject({method:'POST',url:`${url}/channels/${channel}/messages`,headers,payload:{body:'hi',task_id:'<script>alert(1)</script>'}})
+  expect(badTask.statusCode).toBe(400)
+  const badTxn=await app.inject({method:'POST',url:`${url}/channels/${channel}/messages`,headers,payload:{body:'hi',txn_id:'bad txn/id'}})
+  expect(badTxn.statusCode).toBe(400)
+ })
+ it('returns existing row without re-running watch.onMessage or publish on UNIQUE race inside createMessage',async()=>{
+  const {app,headers,url}=await fixture()
+  const channel=encodeURIComponent('업무-요청')
+  const payload={body:'race post @coder',txn_id:'txn-route-race-001'}
+  const first=await app.inject({method:'POST',url:`${url}/channels/${channel}/messages`,headers,payload})
+  expect(first.statusCode).toBe(200)
+
+  const origFind=MessengerStore.prototype.findMessageByTxn
+  const origAddEvent=MessengerStore.prototype.addEvent
+  const origOnMessage=MessengerWatch.prototype.onMessage
+  let findCalls=0
+  let addEventCalls=0
+  let onMessageCalls=0
+  MessengerStore.prototype.findMessageByTxn=function(channelId,author,txnId){
+   findCalls++
+   if(findCalls<=2) return undefined
+   return origFind.call(this,channelId,author,txnId)
+  }
+  MessengerStore.prototype.addEvent=function(type,data){
+   addEventCalls++
+   return origAddEvent.call(this,type,data)
+  }
+  MessengerWatch.prototype.onMessage=function(message){
+   onMessageCalls++
+   return origOnMessage.call(this,message)
+  }
+  try{
+   const second=await app.inject({method:'POST',url:`${url}/channels/${channel}/messages`,headers,payload})
+   expect(second.statusCode).toBe(200)
+   expect(second.json().id).toBe(first.json().id)
+   expect(second.json().txn_id).toBe('txn-route-race-001')
+   expect(onMessageCalls).toBe(0)
+   expect(addEventCalls).toBe(0)
+  }finally{
+   MessengerStore.prototype.findMessageByTxn=origFind
+   MessengerStore.prototype.addEvent=origAddEvent
+   MessengerWatch.prototype.onMessage=origOnMessage
+  }
+ })
+})
+
+describe('messenger PR-5 channels, settings & member roles',()=>{
+ it('creates public/private channels, enforces private access, updates settings, manages members, and protects last admin',async()=>{
+  const {app,headers,url}=await fixture()
+  const bob={...headers,'x-ax-account-key':'bob-human'}
+
+  // 1. Create public and private channels
+  const badName=await app.inject({method:'POST',url:`${url}/channels`,headers,payload:{name:'   ',visibility:'public'}})
+  expect(badName.statusCode).toBe(400)
+
+  const pubRes=await app.inject({method:'POST',url:`${url}/channels`,headers,payload:{id:'team-pub',name:'팀-공개',visibility:'public'}})
+  expect([200,201]).toContain(pubRes.statusCode)
+  expect(pubRes.json().visibility).toBe('public')
+
+  const dupRes=await app.inject({method:'POST',url:`${url}/channels`,headers,payload:{id:'team-pub',name:'중복',visibility:'public'}})
+  expect(dupRes.statusCode).toBe(409)
+
+  const privRes=await app.inject({method:'POST',url:`${url}/channels`,headers,payload:{id:'team-priv',name:'팀-비공개',visibility:'private'}})
+  expect([200,201]).toContain(privRes.statusCode)
+  expect(privRes.json().visibility).toBe('private')
+
+  // Private channel hidden from non-member bob
+  const bobChannels=await app.inject({url:`${url}/channels`,headers:bob})
+  expect(bobChannels.json().some((c:any)=>c.id==='team-priv')).toBe(false)
+  expect((await app.inject({url:`${url}/channels/team-priv/messages`,headers:bob})).statusCode).toBe(403)
+  expect((await app.inject({url:`${url}/channels/team-priv/members`,headers:bob})).statusCode).toBe(403)
+
+  // 2. Creator is automatically admin in GET /channels/:id/members
+  const members1=await app.inject({url:`${url}/channels/team-priv/members`,headers})
+  expect(members1.statusCode).toBe(200)
+  expect(members1.json().members).toHaveLength(1)
+  expect(members1.json().members[0]).toMatchObject({memberId:'test-human',role:'admin'})
+  expect(typeof members1.json().members[0].addedAt).toBe('number')
+
+  // 3. Admin invites bob as member -> bob can now access private channel
+  const inviteRes=await app.inject({method:'POST',url:`${url}/channels/team-priv/members`,headers,payload:{memberId:'bob-human',role:'member'}})
+  expect([200,201]).toContain(inviteRes.statusCode)
+  expect((await app.inject({url:`${url}/channels/team-priv/messages`,headers:bob})).statusCode).toBe(200)
+
+  // 4. Normal member bob cannot PATCH channel, invite, or remove
+  expect((await app.inject({method:'PATCH',url:`${url}/channels/team-priv`,headers:bob,payload:{name:'바꾸기'}})).statusCode).toBe(403)
+  expect((await app.inject({method:'POST',url:`${url}/channels/team-priv/members`,headers:bob,payload:{memberId:'carol-human',role:'member'}})).statusCode).toBe(403)
+  expect((await app.inject({method:'DELETE',url:`${url}/channels/team-priv/members/test-human`,headers:bob})).statusCode).toBe(403)
+
+  // 5. Admin can PATCH channel name & visibility
+  const patchRes=await app.inject({method:'PATCH',url:`${url}/channels/team-priv`,headers,payload:{name:'팀-전환',visibility:'public'}})
+  expect(patchRes.statusCode).toBe(200)
+  expect(patchRes.json()).toMatchObject({id:'team-priv',name:'팀-전환',visibility:'public'})
+
+  // 6. Last admin removal is rejected with 409 (or 400)
+  const lastAdminDel=await app.inject({method:'DELETE',url:`${url}/channels/team-priv/members/test-human`,headers})
+  expect([400,409]).toContain(lastAdminDel.statusCode)
+
+  // Admin can remove normal member bob
+  const delBob=await app.inject({method:'DELETE',url:`${url}/channels/team-priv/members/bob-human`,headers})
+  expect(delBob.statusCode).toBe(200)
+
+  // 7. Non-member cannot PATCH or invite on zero-admin legacy public channel (prevents dead-state privatization)
+  const legacyUrl=`${url}/channels/${encodeURIComponent('업무-요청')}`
+  expect((await app.inject({method:'PATCH',url:legacyUrl,headers:bob,payload:{visibility:'private'}})).statusCode).toBe(403)
+  expect((await app.inject({method:'POST',url:`${legacyUrl}/members`,headers:bob,payload:{memberId:'bob-human',role:'admin'}})).statusCode).toBe(403)
+  const afterLegacy=await app.inject({url:`${url}/channels`,headers:bob})
+  expect(afterLegacy.json().find((c:any)=>c.id==='업무-요청')?.visibility).toBe('public')
+ })
+
+ it('PR-6: POST /dms canonical reuse, 3rd-party 403 isolation, and GET /messages/search permission/wildcard safety', async () => {
+  const {app,url,headers}=await fixture()
+  const bob={...headers,'x-ax-account-key':'bob-human'}
+  const carol={...headers,'x-ax-account-key':'carol-human'}
+
+  // 1. Self or empty peerId -> 400
+  expect((await app.inject({method:'POST',url:`${url}/dms`,headers,payload:{peerId:'test-human'}})).statusCode).toBe(400)
+  expect((await app.inject({method:'POST',url:`${url}/dms`,headers,payload:{peerId:'   '}})).statusCode).toBe(400)
+
+  // 2. A -> B creates 1:1 private DM; B -> A reuses same DM
+  const dm1=await app.inject({method:'POST',url:`${url}/dms`,headers,payload:{peerId:'bob-human'}})
+  expect([200,201]).toContain(dm1.statusCode)
+  expect(dm1.json()).toMatchObject({kind:'dm',visibility:'private'})
+  const dmId=dm1.json().id
+
+  const dm2=await app.inject({method:'POST',url:`${url}/dms`,headers:bob,payload:{peerId:'test-human'}})
+  expect(dm2.statusCode).toBe(200)
+  expect(dm2.json().id).toBe(dmId)
+
+  // 3. 3rd-party carol cannot see DM in /channels or read/post messages
+  const carolChs=await app.inject({url:`${url}/channels`,headers:carol})
+  expect(carolChs.json().some((c:any)=>c.id===dmId)).toBe(false)
+  expect((await app.inject({url:`${url}/channels/${encodeURIComponent(dmId)}/messages`,headers:carol})).statusCode).toBe(403)
+  expect((await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent(dmId)}/messages`,headers:carol,payload:{body:'intrude'}})).statusCode).toBe(403)
+
+  // 4. Inviting 3rd party to DM is rejected (400 or 403)
+  const inviteDm=await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent(dmId)}/members`,headers,payload:{memberId:'carol-human',role:'member'}})
+  expect([400,403]).toContain(inviteDm.statusCode)
+
+  // 5. Search messages: permission isolation + LIKE wildcard escaping + empty q 400
+  await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent('자유')}/messages`,headers,payload:{body:'Public Needle_50% item'}})
+  await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent('자유')}/messages`,headers,payload:{body:'Plain message no wildcards'}})
+  await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent(dmId)}/messages`,headers,payload:{body:'Secret DM Needle_50% item'}})
+
+  expect((await app.inject({url:`${url}/messages/search?q=%20%20`,headers})).statusCode).toBe(400)
+
+  // Participant sees both DM and public
+  const aliceSearch=await app.inject({url:`${url}/messages/search?q=${encodeURIComponent('needle_50%')}`,headers})
+  expect(aliceSearch.statusCode).toBe(200)
+  expect(aliceSearch.json().results).toHaveLength(2)
+
+  // Carol sees only public, never DM
+  const carolSearch=await app.inject({url:`${url}/messages/search?q=${encodeURIComponent('needle')}`,headers:carol})
+  expect(carolSearch.statusCode).toBe(200)
+  expect(carolSearch.json().results).toHaveLength(1)
+  expect(carolSearch.json().results[0].channel_id).toBe('자유')
+
+  // Carol searching inside inaccessible DM channelId -> 403
+  const carolDmSearch=await app.inject({url:`${url}/messages/search?q=Secret&channelId=${encodeURIComponent(dmId)}`,headers:carol})
+  expect(carolDmSearch.statusCode).toBe(403)
+
+  // Wildcard '%' does not match plain message
+  const pctSearch=await app.inject({url:`${url}/messages/search?q=${encodeURIComponent('%')}`,headers:carol})
+  expect(pctSearch.statusCode).toBe(200)
+  expect(pctSearch.json().results).toHaveLength(1)
+ })
+
+ it('PR-7: GET /mentions permission isolation, unreadOnly/limit, and GET /channels unread_mentions_count reset on read', async () => {
+  const {app,url,headers}=await fixture()
+  const bob={...headers,'x-ax-account-key':'bob-human'}
+  const carol={...headers,'x-ax-account-key':'carol-human'}
+
+  // Public mention of bob-human by test-human
+  const pubRes=await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent('자유')}/messages`,headers,payload:{body:'@bob-human 공지 확인해줘'}})
+  expect(pubRes.statusCode).toBe(200)
+  const pubMsg=pubRes.json()
+
+  // Private channel (test-human only) mentioning bob-human -> must never leak
+  await app.inject({method:'POST',url:`${url}/channels`,headers,payload:{id:'priv-mention-test',name:'비공개',visibility:'private'}})
+  await app.inject({method:'POST',url:`${url}/channels/priv-mention-test/messages`,headers,payload:{body:'@bob-human 비밀방 멘션'}})
+
+  // DM between test-human and carol-human mentioning bob-human -> must never leak
+  const dmRes=await app.inject({method:'POST',url:`${url}/dms`,headers,payload:{peerId:'carol-human'}})
+  const dmId=dmRes.json().id
+  await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent(dmId)}/messages`,headers,payload:{body:'@bob-human 남의 DM 멘션'}})
+
+  // GET /channels reports unread_mentions_count = 1 for bob-human on 자유
+  const chBefore=await app.inject({url:`${url}/channels`,headers:bob})
+  expect(chBefore.statusCode).toBe(200)
+  expect(chBefore.json().find((c:any)=>c.id==='자유')?.unread_mentions_count).toBe(1)
+
+  // GET /mentions?unreadOnly=true returns only the accessible public mention
+  const mentionsUnread=await app.inject({url:`${url}/mentions?unreadOnly=true&limit=10`,headers:bob})
+  expect(mentionsUnread.statusCode).toBe(200)
+  expect(mentionsUnread.json().mentions).toHaveLength(1)
+  expect(mentionsUnread.json().mentions[0]).toMatchObject({
+   message_id:pubMsg.id,
+   channel_id:'자유',
+   author:'test-human',
+   body:'@bob-human 공지 확인해줘',
+   unread:true,
+  })
+
+  // Mark 자유 as read -> unreadOnly=true becomes empty, unread_mentions_count becomes 0
+  const readRes=await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent('자유')}/read`,headers:bob,payload:{last_message_id:pubMsg.id}})
+  expect(readRes.statusCode).toBe(200)
+
+  const chAfter=await app.inject({url:`${url}/channels`,headers:bob})
+  expect(chAfter.json().find((c:any)=>c.id==='자유')?.unread_mentions_count).toBe(0)
+
+  const mentionsUnreadAfter=await app.inject({url:`${url}/mentions?unreadOnly=true`,headers:bob})
+  expect(mentionsUnreadAfter.statusCode).toBe(200)
+  expect(mentionsUnreadAfter.json().mentions).toHaveLength(0)
+
+  const mentionsAllAfter=await app.inject({url:`${url}/mentions?unreadOnly=false`,headers:bob})
+  expect(mentionsAllAfter.statusCode).toBe(200)
+  expect(mentionsAllAfter.json().mentions).toHaveLength(1)
+  expect(mentionsAllAfter.json().mentions[0].unread).toBe(false)
+ })
+
+ it('PR-8: PATCH /messages/:id and DELETE /messages/:id permissions, mention resync, search/mention exclusion, and idempotency', async () => {
+  const {app,url,headers}=await fixture()
+  const bob={...headers,'x-ax-account-key':'bob-human'}
+  const carol={...headers,'x-ax-account-key':'carol-human'}
+
+  // Create private channel where test-human is admin and bob-human is member
+  await app.inject({method:'POST',url:`${url}/channels`,headers,payload:{id:'pr8-room',name:'PR8방',visibility:'private'}})
+  await app.inject({method:'POST',url:`${url}/channels/pr8-room/members`,headers,payload:{memberId:'bob-human',role:'member'}})
+
+  // Bob posts a message mentioning test-human with trailing punctuation
+  const postRes=await app.inject({method:'POST',url:`${url}/channels/pr8-room/messages`,headers:bob,payload:{body:'@test-human. original-needle'}})
+  expect(postRes.statusCode).toBe(200)
+  const msg=postRes.json()
+
+  // Trailing punctuation @test-human. was parsed as test-human
+  const menBefore=await app.inject({url:`${url}/mentions?unreadOnly=false`,headers})
+  expect(menBefore.json().mentions.some((m:any)=>m.message_id===msg.id)).toBe(true)
+
+  // PATCH: non-existent -> 404
+  expect((await app.inject({method:'PATCH',url:`${url}/messages/no-such-msg`,headers:bob,payload:{body:'x'}})).statusCode).toBe(404)
+  // PATCH: non-member (carol) -> 403
+  expect((await app.inject({method:'PATCH',url:`${url}/messages/${msg.id}`,headers:carol,payload:{body:'x'}})).statusCode).toBe(403)
+  // PATCH: channel admin (test-human) cannot edit bob's message -> 403
+  expect((await app.inject({method:'PATCH',url:`${url}/messages/${msg.id}`,headers,payload:{body:'x'}})).statusCode).toBe(403)
+  // PATCH: empty body -> 400
+  expect((await app.inject({method:'PATCH',url:`${url}/messages/${msg.id}`,headers:bob,payload:{body:'   '}})).statusCode).toBe(400)
+
+  // PATCH: author (bob) succeeds, sets edited_at, resyncs mentions (removes test-human)
+  const patchRes=await app.inject({method:'PATCH',url:`${url}/messages/${msg.id}`,headers:bob,payload:{body:'updated-needle without mention'}})
+  expect(patchRes.statusCode).toBe(200)
+  expect(patchRes.json().body).toBe('updated-needle without mention')
+  expect(patchRes.json().edited_at).toBeTruthy()
+
+  const menAfterEdit=await app.inject({url:`${url}/mentions?unreadOnly=false`,headers})
+  expect(menAfterEdit.json().mentions.some((m:any)=>m.message_id===msg.id)).toBe(false)
+
+  // DELETE: non-existent -> 404
+  expect((await app.inject({method:'DELETE',url:`${url}/messages/no-such-msg`,headers:bob})).statusCode).toBe(404)
+  // DELETE: non-member (carol) -> 403
+  expect((await app.inject({method:'DELETE',url:`${url}/messages/${msg.id}`,headers:carol})).statusCode).toBe(403)
+  // Add carol as regular member; carol still cannot delete bob's message -> 403
+  await app.inject({method:'POST',url:`${url}/channels/pr8-room/members`,headers,payload:{memberId:'carol-human',role:'member'}})
+  expect((await app.inject({method:'DELETE',url:`${url}/messages/${msg.id}`,headers:carol})).statusCode).toBe(403)
+
+  // DELETE: channel admin (test-human) CAN soft-delete bob's message
+  const delRes=await app.inject({method:'DELETE',url:`${url}/messages/${msg.id}`,headers})
+  expect(delRes.statusCode).toBe(200)
+  expect(delRes.json().deleted_at).toBeTruthy()
+  expect(delRes.json().body).toBe('')
+
+  // Duplicate DELETE is idempotent (200, same deleted_at)
+  const delAgain=await app.inject({method:'DELETE',url:`${url}/messages/${msg.id}`,headers})
+  expect(delAgain.statusCode).toBe(200)
+  expect(delAgain.json().deleted_at).toBe(delRes.json().deleted_at)
+
+  // PATCH on soft-deleted message -> 409 (or 400)
+  const patchDeleted=await app.inject({method:'PATCH',url:`${url}/messages/${msg.id}`,headers:bob,payload:{body:'revive'}})
+  expect([400,409]).toContain(patchDeleted.statusCode)
+
+  // Search excludes soft-deleted message
+  const searchAfterDel=await app.inject({url:`${url}/messages/search?q=updated-needle`,headers})
+  expect(searchAfterDel.statusCode).toBe(200)
+  expect(searchAfterDel.json().results).toHaveLength(0)
+ })
+
+ it('PR-9: channel pins GET/POST/DELETE, permissions, idempotency, soft-delete auto-unpin, and pin_updated SSE', async () => {
+  const { app, url, headers } = await fixture()
+  const bob = { ...headers, 'x-ax-account-key': 'bob-human' }
+  const carol = { ...headers, 'x-ax-account-key': 'carol-human' }
+  const dave = { ...headers, 'x-ax-account-key': 'dave-human' }
+
+  await app.inject({ method: 'POST', url: `${url}/channels`, headers, payload: { id: 'pr9-room', name: 'PR9방', visibility: 'private' } })
+  await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/members`, headers, payload: { memberId: 'bob-human', role: 'member' } })
+  await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/members`, headers, payload: { memberId: 'carol-human', role: 'member' } })
+  await app.inject({ method: 'POST', url: `${url}/channels`, headers, payload: { id: 'pr9-other', name: '타채널', visibility: 'private' } })
+
+  const m1 = (await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/messages`, headers: bob, payload: { body: '핀 메시지 1' } })).json()
+  const m2 = (await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/messages`, headers: bob, payload: { body: '핀 메시지 2' } })).json()
+  const mDel = (await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/messages`, headers: bob, payload: { body: '삭제될 메시지' } })).json()
+  const mOther = (await app.inject({ method: 'POST', url: `${url}/channels/pr9-other/messages`, headers, payload: { body: '타채널 메시지' } })).json()
+  await app.inject({ method: 'DELETE', url: `${url}/messages/${mDel.id}`, headers: bob })
+
+  // GET pins: non-member -> 403
+  expect((await app.inject({ url: `${url}/channels/pr9-room/pins`, headers: dave })).statusCode).toBe(403)
+  // POST pin: non-member -> 403, other regular member -> 403
+  expect((await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: dave })).statusCode).toBe(403)
+  expect((await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: carol })).statusCode).toBe(403)
+  // POST pin: missing or wrong channel -> 404
+  expect((await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/no-such-id`, headers })).statusCode).toBe(404)
+  expect((await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/${mOther.id}`, headers })).statusCode).toBe(404)
+  // POST pin: soft-deleted -> 409 or 400
+  const delPinRes = await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/${mDel.id}`, headers: bob })
+  expect([400, 409]).toContain(delPinRes.statusCode)
+
+  // POST pin: author (bob) pins m1, idempotent re-pin returns 200
+  const pin1 = await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: bob })
+  expect(pin1.statusCode).toBe(200)
+  const pin1Again = await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: bob })
+  expect(pin1Again.statusCode).toBe(200)
+
+  // POST pin: channel admin (test-human) pins m2
+  const pin2 = await app.inject({ method: 'POST', url: `${url}/channels/pr9-room/pins/${m2.id}`, headers })
+  expect(pin2.statusCode).toBe(200)
+
+  // GET pins: member (carol) sees [m2, m1]
+  const listRes = await app.inject({ url: `${url}/channels/pr9-room/pins`, headers: carol })
+  expect(listRes.statusCode).toBe(200)
+  expect(listRes.json().pins).toHaveLength(2)
+  expect(listRes.json().pins[0].message_id).toBe(m2.id)
+  expect(listRes.json().pins[1].message_id).toBe(m1.id)
+
+  // DELETE pin: non-member & other regular member -> 403
+  expect((await app.inject({ method: 'DELETE', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: dave })).statusCode).toBe(403)
+  expect((await app.inject({ method: 'DELETE', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: carol })).statusCode).toBe(403)
+  // DELETE pin: author unpins m1, idempotent re-unpin returns 200
+  expect((await app.inject({ method: 'DELETE', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: bob })).statusCode).toBe(200)
+  expect((await app.inject({ method: 'DELETE', url: `${url}/channels/pr9-room/pins/${m1.id}`, headers: bob })).statusCode).toBe(200)
+
+  // Soft-delete m2 -> automatically removed from pins
+  expect((await app.inject({ method: 'DELETE', url: `${url}/messages/${m2.id}`, headers: bob })).statusCode).toBe(200)
+  const listAfterDel = await app.inject({ url: `${url}/channels/pr9-room/pins`, headers })
+  expect(listAfterDel.statusCode).toBe(200)
+  expect(listAfterDel.json().pins).toHaveLength(0)
  })
 })

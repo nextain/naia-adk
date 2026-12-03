@@ -6620,3 +6620,94 @@ writeFileSync("answer.md", "깨진복원기록세션답", { mode: 0o600 });
     }
   },
 )
+
+test("PR-3: 멘션 이벤트 수신 시 taskId 발급·양방향 조회 일치 및 릴레이 메타데이터 기록", async () => {
+  const f = await fixture()
+  try {
+    const createdCalls: Array<{ orgId: string; eventId: string; mentionUserIds: string[] }> = []
+    const relay = createSessionRelay({
+      ...f.options,
+      createWorkTask: async (ctx) => {
+        createdCalls.push({ orgId: ctx.orgId, eventId: ctx.eventId, mentionUserIds: ctx.mentionUserIds })
+        return `wl-task-${createdCalls.length}`
+      },
+    })
+    await relay.init()
+
+    await relay.forward({
+      ...f.question("$mention-1", "!room", "@assistant 작업 확인해 주세요"),
+      mentionUserIds: ["@assistant:example.org"],
+    })
+
+    assert.equal(createdCalls.length, 1)
+    assert.deepEqual(createdCalls[0], {
+      orgId: "org",
+      eventId: "$mention-1",
+      mentionUserIds: ["@assistant:example.org"],
+    })
+
+    const byEvent = f.ledger.findByEventId("org", "$mention-1")
+    const byTask = f.ledger.findByTaskId("wl-task-1")
+    assert.ok(byEvent)
+    assert.deepEqual(byEvent, byTask)
+    assert.equal(byEvent.taskId, "wl-task-1")
+
+    const stateRow = JSON.parse(await readFile(f.state("$mention-1"), "utf8"))
+    assert.equal(stateRow.taskId, "wl-task-1")
+    assert.deepEqual(stateRow.mentionUserIds, ["@assistant:example.org"])
+
+    await writeFile(f.reply("$mention-1"), "확인했습니다.")
+    await relay.poll()
+    assert.equal(f.sent.length, 1)
+    assert.deepEqual(f.sent[0]?.content, {
+      "m.relates_to": { "m.in_reply_to": { event_id: "$mention-1" } },
+      "io.nextain.work_ledger": { task_id: "wl-task-1" },
+    })
+  } finally {
+    await f.cleanup()
+  }
+})
+
+test("PR-3: 동일 (orgId, eventId) 재수신 시 기존 taskId 재사용 및 중복 작업 생성 금지", async () => {
+  const f = await fixture()
+  try {
+    let createCount = 0
+    const relay = createSessionRelay({
+      ...f.options,
+      createWorkTask: async () => {
+        createCount += 1
+        return `wl-task-idem-${createCount}`
+      },
+    })
+    await relay.init()
+
+    const ev = {
+      ...f.question("$mention-dup", "!room", "@assistant 중복 테스트"),
+      mentionUserIds: ["@assistant:example.org"],
+    }
+    await relay.forward(ev)
+    assert.equal(createCount, 1)
+
+    // 동일 (orgId, eventId) 재수신 -> duplicate 거부, createWorkTask 재호출 없음, 기존 taskId 유지
+    await assert.rejects(() => relay.forward(ev), { kind: "duplicate" })
+    assert.equal(createCount, 1)
+
+    const byEvent = f.ledger.findByEventId("org", "$mention-dup")
+    assert.ok(byEvent)
+    assert.equal(byEvent.taskId, "wl-task-idem-1")
+    assert.deepEqual(f.ledger.findByTaskId("wl-task-idem-1"), byEvent)
+
+    // staging 복구 경로에서도 이미 바인딩된 taskId가 있으면 재사용하고 createWorkTask를 다시 호출하지 않음
+    const inboxPayload = JSON.parse(await readFile(f.inbox("$mention-dup"), "utf8"))
+    delete inboxPayload.row.taskId
+    const stagePath = path.join(f.dir, "relay", "staging", `${byEvent.callId}.json`)
+    await writeFile(stagePath, `${JSON.stringify(inboxPayload)}\n`, { mode: 0o600 })
+    await relay.poll()
+
+    assert.equal(createCount, 1)
+    const recoveredInbox = JSON.parse(await readFile(f.inbox("$mention-dup"), "utf8"))
+    assert.equal(recoveredInbox.row.taskId, "wl-task-idem-1")
+  } finally {
+    await f.cleanup()
+  }
+})

@@ -1,45 +1,65 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { AlertTriangle, ChevronLeft, Hash, User, X } from "lucide-react"
+import { AlertTriangle, ChevronLeft, Hash, Lock, Pin, Plus, Search, Settings, User, X } from "lucide-react"
 import { PanelResizer } from "../docs/PanelResizer"
 import { Composer, createComposerDraft, type ComposerDraft } from "./Composer"
 import { DocPreview } from "./DocPreview"
 import { MessageItem } from "./MessageItem"
 import { ScheduleAddPanel } from "./ScheduleAddPanel"
 import {
+  MESSENGER_API,
+  addChannelMember,
   alertTextFor,
   applyStreamEvent,
   channelLabel,
+  createChannel,
   decideApproval,
+  deleteMessage,
+  editMessage,
+  fetchChannelMembers,
+  fetchChannelPins,
+  fetchMentions,
   getMessengerStrings,
   loadAlerts,
   loadChannels,
   loadRoles,
+  pinMessage,
+  removeChannelMember,
   setMentionRoles,
   loadMessages,
   loadMessagesThrough,
   markRead,
   messagesHref,
   messengerUrl,
+  openDm,
   optimisticReaction,
   postMessage,
   reconnectDelay,
+  searchMessages,
   streamPath,
   splitThreads,
   threadRootOf,
   toggleReaction,
+  unpinMessage,
+  updateChannel,
   uploadAttachment,
   upsertMessage,
   type Channel,
+  type ChannelMember,
+  type ChannelMemberRole,
+  type ChannelVisibility,
+  type MentionItem,
   type Message,
   type MessengerAlert,
   type MessengerState,
+  type PinnedMessageItem,
+  type SearchResultItem,
   type StreamEventType,
 } from "./messenger"
-import { useLocale } from "../i18n/provider.tsx"
+import { useLocale, useT } from "../i18n/provider.tsx"
 
-const STREAM_EVENTS: StreamEventType[] = ["message", "attachment", "reaction", "read", "approval", "alert"]
+const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "channel", "channel_member"]
 const PAGE_SIZE = 50
 const SIDE_WIDTH_KEY = "messages.sideWidth"
 
@@ -47,14 +67,23 @@ export type SidePanel =
   | { kind: "thread"; rootId: string }
   | { kind: "doc"; key: string }
   | { kind: "schedule"; message: Message }
+  | { kind: "channel-settings" }
   | null
 
 export interface MessengerViewProps {
   initialChannelId?: string | null
   initialMessageId?: string | null
+  viewerId?: string | null
   // 시험용: 주면 처음 불러오기를 건너뛴다.
   initialState?: MessengerState
   initialPanel?: SidePanel
+  initialChannelMembers?: ChannelMember[]
+  initialShowCreateChannel?: boolean
+  initialShowCreateDm?: boolean
+  initialSearchResults?: SearchResultItem[]
+  initialMentions?: MentionItem[]
+  initialShowMentions?: boolean
+  initialPins?: PinnedMessageItem[]
   fetchFn?: typeof fetch
   disableStream?: boolean
   now?: Date
@@ -148,6 +177,7 @@ export function AlertBanner({
 }) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
+  const t = useT()
   if (alerts.length === 0) return null
   const shown = alerts.slice(0, 3)
   return (
@@ -200,7 +230,7 @@ export function ChannelList({
             <ul>
               {g.items.map((c) => {
                 const active = c.id === activeId
-                const Icon = c.kind === "dm" ? User : Hash
+                const Icon = c.kind === "dm" ? User : c.visibility === "private" ? Lock : Hash
                 return (
                   <li key={c.id}>
                     <a
@@ -223,6 +253,11 @@ export function ChannelList({
                     >
                       <Icon className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
                       <span className="min-w-0 flex-1 truncate">{c.kind === "dm" ? channelLabel(c) : c.name}</span>
+                      {(c.unread_mentions_count ?? 0) > 0 && !active && (
+                        <span data-testid="channel-unread-mentions" className="min-w-5 px-1.5 rounded-full bg-rose-600 text-white text-[11px] leading-5 text-center font-semibold">
+                          @{c.unread_mentions_count! > 99 ? "99+" : c.unread_mentions_count}
+                        </span>
+                      )}
                       {c.unread > 0 && !active && (
                         <span data-testid="channel-unread" className="min-w-5 px-1.5 rounded-full bg-blue-600 text-white text-[11px] leading-5 text-center font-semibold">
                           {c.unread > 99 ? "99+" : c.unread}
@@ -254,7 +289,7 @@ export interface ThreadPanelProps {
     onAddToSchedule: (m: Message) => void
   }
   onClose: () => void
-  onSend: (body: string, attachmentIds: string[]) => Promise<void>
+  onSend: (body: string, attachmentIds: string[], txnId?: string) => Promise<{ queued?: boolean } | void>
   onUpload: (file: File) => Promise<import("./messenger").Attachment>
   draftControl?: { draft: ComposerDraft; update: React.Dispatch<React.SetStateAction<ComposerDraft>> }
 }
@@ -305,18 +340,210 @@ export function ThreadPanel({
   )
 }
 
+export interface ChannelSettingsPanelProps {
+  channel: Channel
+  members: ChannelMember[]
+  isAdmin: boolean
+  onClose: () => void
+  onUpdateChannel: (patch: { name?: string; visibility?: ChannelVisibility }) => Promise<void>
+  onAddMember: (input: { memberId: string; role: ChannelMemberRole }) => Promise<void>
+  onRemoveMember: (memberId: string) => Promise<void>
+}
+
+export function ChannelSettingsPanel({
+  channel,
+  members,
+  isAdmin,
+  onClose,
+  onUpdateChannel,
+  onAddMember,
+  onRemoveMember,
+}: ChannelSettingsPanelProps) {
+  const t = useT()
+  const [name, setName] = useState(channel.name)
+  const [visibility, setVisibility] = useState<ChannelVisibility>(channel.visibility ?? "public")
+  const [inviteId, setInviteId] = useState("")
+  const [inviteRole, setInviteRole] = useState<ChannelMemberRole>("member")
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    setName(channel.name)
+    setVisibility(channel.visibility ?? "public")
+  }, [channel.id, channel.name, channel.visibility])
+
+  const submitUpdate = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!name.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      await onUpdateChannel({ name: name.trim(), visibility })
+    } catch {
+      setError(t("msg.channelSettingsSaveFailed"))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submitInvite = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!inviteId.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      await onAddMember({ memberId: inviteId.trim(), role: inviteRole })
+      setInviteId("")
+    } catch {
+      setError(t("msg.memberInviteFailed"))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleRemove = async (memberId: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await onRemoveMember(memberId)
+    } catch {
+      setError(t("msg.memberRemoveFailed"))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section data-testid="channel-settings-panel" aria-label={t("msg.membersAndSettings")} className="flex h-full min-h-0 flex-col bg-neutral-950">
+      <header className="flex items-center gap-2 border-b border-neutral-800 px-3 py-2">
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-semibold text-neutral-100">{t("msg.membersAndSettings")}</div>
+          <div className="text-xs text-neutral-500">{channelLabel(channel)}</div>
+        </div>
+        <button type="button" aria-label={t("msg.closePanel")} onClick={onClose} className="p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-900">
+          <X className="w-4 h-4" />
+        </button>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-4">
+        {error && <p data-testid="channel-settings-error" className="text-xs text-red-300">{error}</p>}
+
+        {isAdmin && (
+          <form data-testid="channel-edit-form" onSubmit={submitUpdate} className="space-y-2 border-b border-neutral-800 pb-4">
+            <div className="text-xs font-semibold text-neutral-400">{t("msg.channelSettings")}</div>
+            <input
+              type="text"
+              data-testid="channel-edit-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t("msg.channelName")}
+              className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 text-sm text-neutral-100"
+            />
+            <select
+              data-testid="channel-edit-visibility"
+              value={visibility}
+              onChange={(e) => setVisibility(e.target.value as ChannelVisibility)}
+              className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 text-sm text-neutral-100"
+            >
+              <option value="public">{t("msg.publicChannel")}</option>
+              <option value="private">{t("msg.privateChannel")}</option>
+            </select>
+            <button
+              type="submit"
+              disabled={busy}
+              data-testid="channel-edit-submit"
+              className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+            >
+              {t("msg.save")}
+            </button>
+          </form>
+        )}
+
+        <div className="space-y-2">
+          <div className="text-xs font-semibold text-neutral-400">{t("msg.membersCount", { count: members.length })}</div>
+          <ul className="space-y-1.5">
+            {members.map((m) => (
+              <li key={`${m.memberId}-${m.memberKind ?? "human"}`} data-testid="channel-member-item" className="flex items-center gap-2 rounded-md border border-neutral-800 px-2.5 py-1.5 text-sm">
+                <span className="min-w-0 flex-1 truncate text-neutral-100">{m.memberId}</span>
+                <span
+                  data-testid="channel-member-role"
+                  className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${m.role === "admin" ? "bg-amber-900/60 text-amber-200" : "bg-neutral-800 text-neutral-300"}`}
+                >
+                  {m.role === "admin" ? t("msg.roleAdmin") : t("msg.roleMember")}
+                </span>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    data-testid="channel-member-remove"
+                    disabled={busy}
+                    onClick={() => handleRemove(m.memberId)}
+                    className="rounded px-1.5 py-0.5 text-xs text-red-300 hover:bg-red-950/60 disabled:opacity-50"
+                  >
+                    {t("msg.remove")}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        {isAdmin && (
+          <form data-testid="channel-invite-form" onSubmit={submitInvite} className="space-y-2 border-t border-neutral-800 pt-4">
+            <div className="text-xs font-semibold text-neutral-400">{t("msg.inviteMember")}</div>
+            <input
+              type="text"
+              data-testid="channel-invite-id"
+              value={inviteId}
+              onChange={(e) => setInviteId(e.target.value)}
+              placeholder={t("msg.memberIdPlaceholder")}
+              className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 text-sm text-neutral-100"
+            />
+            <select
+              data-testid="channel-invite-role"
+              value={inviteRole}
+              onChange={(e) => setInviteRole(e.target.value as ChannelMemberRole)}
+              className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 text-sm text-neutral-100"
+            >
+              <option value="member">{t("msg.roleMember")}</option>
+              <option value="admin">{t("msg.roleAdmin")}</option>
+            </select>
+            <button
+              type="submit"
+              disabled={busy}
+              data-testid="channel-invite-submit"
+              className="rounded-md bg-neutral-800 px-3 py-1.5 text-xs font-medium text-neutral-100 hover:bg-neutral-700 disabled:opacity-50"
+            >
+              {t("msg.invite")}
+            </button>
+          </form>
+        )}
+      </div>
+    </section>
+  )
+}
+
 export function MessengerView({
   initialChannelId = null,
   initialMessageId = null,
+  viewerId = null,
   initialState,
   initialPanel = null,
+  initialChannelMembers,
+  initialShowCreateChannel = false,
+  initialShowCreateDm = false,
+  initialSearchResults,
+  initialMentions,
+  initialShowMentions = false,
+  initialPins,
   fetchFn,
   disableStream = false,
   now,
 }: MessengerViewProps) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
+  const t = useT()
   const f = fetchFn ?? ((...args: Parameters<typeof fetch>) => fetch(...args))
+  const [resolvedViewerId, setResolvedViewerId] = useState<string | null>(viewerId)
+  const effectiveViewerId = viewerId ?? resolvedViewerId
   const [state, setState] = useState<MessengerState>(initialState ?? { channels: [], messages: {}, alerts: [] })
   const [activeId, setActiveId] = useState<string | null>(initialChannelId ?? null)
   const [focusId, setFocusId] = useState<string | null>(initialMessageId)
@@ -327,6 +554,42 @@ export function MessengerView({
   const [hasMore, setHasMore] = useState<Record<string, boolean>>({})
   const [hidden, setHidden] = useState<Set<string>>(new Set())
   const [sideWidth, setSideWidth] = useState(440)
+  useEffect(() => {
+    if (viewerId || initialState) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await f(`${MESSENGER_API}/me`)
+        if (!res.ok || cancelled) return
+        const data = (await res.json()) as { id?: string }
+        if (!cancelled && typeof data?.id === "string" && data.id) {
+          setResolvedViewerId(data.id)
+        }
+      } catch {
+        // Ignore if /me is unavailable in test doubles
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [viewerId, initialState])
+
+  const [showCreateChannel, setShowCreateChannel] = useState(initialShowCreateChannel)
+  const [newChannelName, setNewChannelName] = useState("")
+  const [newChannelVisibility, setNewChannelVisibility] = useState<ChannelVisibility>("public")
+  const [createChannelError, setCreateChannelError] = useState<string | null>(null)
+  const [showCreateDm, setShowCreateDm] = useState(initialShowCreateDm)
+  const [newDmPeerId, setNewDmPeerId] = useState("")
+  const [createDmError, setCreateDmError] = useState<string | null>(null)
+  const [searchQuery, setSearchQuery] = useState("")
+  const [searchResults, setSearchResults] = useState<SearchResultItem[]>(initialSearchResults ?? [])
+  const [searchOpen, setSearchOpen] = useState(Boolean(initialSearchResults?.length))
+  const [searchError, setSearchError] = useState<string | null>(null)
+  const [mentions, setMentions] = useState<MentionItem[]>(initialMentions ?? [])
+  const [mentionsOpen, setMentionsOpen] = useState(initialShowMentions)
+  const [mentionsError, setMentionsError] = useState<string | null>(null)
+  const [pins, setPins] = useState<PinnedMessageItem[]>(initialPins ?? [])
+  const [channelMembers, setChannelMembers] = useState<ChannelMember[]>(initialChannelMembers ?? [])
   const wide = useIsWide()
   const listRef = useRef<HTMLDivElement>(null)
   const stateRef = useRef(state)
@@ -433,7 +696,7 @@ export function MessengerView({
   // 읽음 표시: 보고 있는 채널의 마지막 글
   useEffect(() => {
     if (!activeId || !lastId || initialState) return
-    setState((s) => ({ ...s, channels: s.channels.map((c) => (c.id === activeId ? { ...c, unread: 0 } : c)) }))
+    setState((s) => ({ ...s, channels: s.channels.map((c) => (c.id === activeId ? { ...c, unread: 0, unread_mentions_count: 0 } : c)) }))
     void markRead(activeId, lastId, f).catch(() => undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, lastId])
@@ -461,6 +724,25 @@ export function MessengerView({
     if (root && messages.some((x) => x.id === root)) setPanel({ kind: "thread", rootId: root })
   }, [focusId, messages])
 
+  const refreshPins = useCallback(
+    async (channelId: string) => {
+      try {
+        const list = await fetchChannelPins(channelId, f)
+        if (activeRef.current === channelId) setPins(list)
+      } catch {
+        // ignore pin fetch errors
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fetchFn],
+  )
+
+  useEffect(() => {
+    if (!activeId || initialPins) return
+    setPins([])
+    void refreshPins(activeId)
+  }, [activeId, initialPins, refreshPins])
+
   const status = useMessengerStream(
     !disableStream,
     (type, data) => {
@@ -471,11 +753,15 @@ export function MessengerView({
       const result = applyStreamEvent(stateRef.current, type, data, ctx)
       if (result.refetchChannel) void refreshMessages(result.refetchChannel)
       if (result.refetchChannels) void refreshChannels()
+      if (result.refetchPins && result.refetchPins === activeRef.current) void refreshPins(result.refetchPins)
     },
     () => {
       // 다시 붙으면 놓친 글을 채운다.
       void refreshChannels()
-      if (activeRef.current) void refreshMessages(activeRef.current)
+      if (activeRef.current) {
+        void refreshMessages(activeRef.current)
+        void refreshPins(activeRef.current)
+      }
       loadAlerts(f)
         .then((alerts) => setState((s) => ({ ...s, alerts })))
         .catch(() => undefined)
@@ -491,11 +777,12 @@ export function MessengerView({
     writeUrl(messagesHref(id, messageId))
   }
 
-  const send = async (body: string, attachmentIds: string[], replyTo: string | null) => {
+  const send = async (body: string, attachmentIds: string[], replyTo: string | null, txnId?: string) => {
     if (!activeId) return
-    const msg = await postMessage(activeId, body, replyTo, attachmentIds, f)
+    const msg = await postMessage(activeId, body, replyTo, attachmentIds, f, { threadRootId: replyTo, txnId })
     stickRef.current = true
     setState((s) => ({ ...s, messages: { ...s.messages, [msg.channel_id || activeId]: upsertMessage(s.messages[msg.channel_id || activeId] ?? [], { ...msg, channel_id: msg.channel_id || activeId }) } }))
+    return { queued: msg.delivery_status === "queued" }
   }
 
   const react = async (m: Message, emoji: string) => {
@@ -547,9 +834,116 @@ export function MessengerView({
   const openThread = (m: Message) => setPanel({ kind: "thread", rootId: threadRootOf(m) ?? m.id })
   const upload = (file: File) => uploadAttachment(file, f)
   const openScheduleAdd = (m: Message) => setPanel({ kind: "schedule", message: m })
+  const refreshMembers = useCallback(
+    async (channelId: string) => {
+      try {
+        const list = await fetchChannelMembers(channelId, f)
+        setChannelMembers(list)
+      } catch {
+        setChannelMembers([])
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fetchFn],
+  )
+  useEffect(() => {
+    if (panel?.kind !== "channel-settings" || !activeId || initialChannelMembers) return
+    void refreshMembers(activeId)
+  }, [panel?.kind, activeId, initialChannelMembers, refreshMembers])
+
+  const handleCreateChannel = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!newChannelName.trim()) return
+    setCreateChannelError(null)
+    try {
+      const created = await createChannel({ name: newChannelName.trim(), visibility: newChannelVisibility }, f)
+      setState((s) => ({ ...s, channels: [...s.channels.filter((c) => c.id !== created.id), created] }))
+      setNewChannelName("")
+      setNewChannelVisibility("public")
+      setShowCreateChannel(false)
+      selectChannel(created)
+    } catch {
+      setCreateChannelError(t("msg.createChannelFailed"))
+    }
+  }
+  const handleCreateDm = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!newDmPeerId.trim()) return
+    setCreateDmError(null)
+    try {
+      const dm = await openDm(newDmPeerId.trim(), f)
+      setState((s) => ({ ...s, channels: [...s.channels.filter((c) => c.id !== dm.id), dm] }))
+      setNewDmPeerId("")
+      setShowCreateDm(false)
+      selectChannel(dm)
+    } catch {
+      setCreateDmError(t("msg.createDmFailed"))
+    }
+  }
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const q = searchQuery.trim()
+    if (!q) {
+      setSearchResults([])
+      setSearchOpen(false)
+      return
+    }
+    setSearchError(null)
+    try {
+      const results = await searchMessages(q, undefined, 20, f)
+      setSearchResults(results)
+      setSearchOpen(true)
+    } catch {
+      setSearchError(t("msg.searchFailed"))
+      setSearchOpen(true)
+    }
+  }
+  const handleToggleMentions = async () => {
+    const nextOpen = !mentionsOpen
+    setMentionsOpen(nextOpen)
+    if (!nextOpen) return
+    setMentionsError(null)
+    try {
+      const list = await fetchMentions(false, 20, f)
+      setMentions(list)
+    } catch {
+      setMentionsError(t("msg.mentionsLoadFailed"))
+    }
+  }
+  const handleEditMessage = async (m: Message, body: string) => {
+    const updated = await editMessage(m.id, body, f)
+    setState((s) => ({
+      ...s,
+      messages: {
+        ...s.messages,
+        [m.channel_id]: upsertMessage(s.messages[m.channel_id] ?? [], updated),
+      },
+    }))
+  }
+  const handleDeleteMessage = async (m: Message) => {
+    const deleted = await deleteMessage(m.id, f)
+    setState((s) => ({
+      ...s,
+      messages: {
+        ...s.messages,
+        [m.channel_id]: upsertMessage(s.messages[m.channel_id] ?? [], deleted),
+      },
+    }))
+    setPins((prev) => prev.filter((p) => p.message_id !== m.id))
+  }
+  const handlePinMessage = async (m: Message) => {
+    const pinned = await pinMessage(m.channel_id, m.id, f)
+    setPins((prev) => [pinned, ...prev.filter((p) => p.message_id !== pinned.message_id)])
+  }
+  const handleUnpinMessage = async (m: Message) => {
+    await unpinMessage(m.channel_id, m.id, f)
+    setPins((prev) => prev.filter((p) => p.message_id !== m.id))
+  }
+  const pinnedIds = useMemo(() => new Set(pins.map((p) => p.message_id)), [pins])
   const actions = {
     onReact: react, onReply: openThread, onOpenThread: openThread, onOpenDoc: openDoc, onDecide: decide,
-    onAddToSchedule: openScheduleAdd,
+    onAddToSchedule: openScheduleAdd, onEdit: handleEditMessage, onDelete: handleDeleteMessage,
+    onPin: handlePinMessage, onUnpin: handleUnpinMessage,
   }
   const visibleAlerts = state.alerts.filter((a) => !hidden.has(`${a.message_id}-${a.target_id ?? ""}`))
 
@@ -564,7 +958,30 @@ export function MessengerView({
   }
 
   const sideContent =
-    panel?.kind === "doc" ? (
+    panel?.kind === "channel-settings" && activeChannel && activeChannel.kind !== "dm" ? (
+      <ChannelSettingsPanel
+        key={activeChannel.id}
+        channel={activeChannel}
+        members={channelMembers}
+        isAdmin={activeChannel.my_role === "admin"}
+        onClose={() => setPanel(null)}
+        onUpdateChannel={async (patch) => {
+          const updated = await updateChannel(activeChannel.id, patch, f)
+          setState((s) => ({
+            ...s,
+            channels: s.channels.map((c) => (c.id === activeChannel.id ? { ...c, ...updated } : c)),
+          }))
+        }}
+        onAddMember={async (input) => {
+          await addChannelMember(activeChannel.id, input, f)
+          await refreshMembers(activeChannel.id)
+        }}
+        onRemoveMember={async (memberId) => {
+          await removeChannelMember(activeChannel.id, memberId, f)
+          await refreshMembers(activeChannel.id)
+        }}
+      />
+    ) : panel?.kind === "doc" ? (
       <DocPreview key={panel.key} docKey={panel.key} onClose={() => setPanel(null)} fetchFn={fetchFn} />
     ) : panel?.kind === "schedule" ? (
       <ScheduleAddPanel key={panel.message.id} message={panel.message} onClose={() => setPanel(null)} fetchFn={fetchFn} />
@@ -579,7 +996,7 @@ export function MessengerView({
         actions={actions}
         draftControl={{ draft: threadDrafts[draftKey] ?? createComposerDraft(), update: updateThreadDraft(draftKey) }}
         onClose={() => setPanel(null)}
-        onSend={(body, ids) => send(body, ids, threadRoot.id)}
+        onSend={(body, ids, txnId) => send(body, ids, threadRoot.id, txnId)}
         onUpload={upload}
       />
     ) : null
@@ -598,7 +1015,81 @@ export function MessengerView({
           data-testid="messenger-sidebar"
           className={`${showListOnly ? "flex w-full" : "hidden"} sm:flex sm:w-60 shrink-0 flex-col border-r border-neutral-800 bg-neutral-950 min-h-0`}
         >
-          <div className="px-3 pt-3 pb-1 text-base font-bold text-white">{S.title}</div>
+          <div className="flex items-center justify-between gap-1 px-3 pt-3 pb-1">
+            <span className="text-base font-bold text-white">{S.title}</span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="new-dm-btn"
+                onClick={() => setShowCreateDm((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+              >
+                <Plus className="w-3 h-3" />
+                <span>{t("msg.newDm")}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="new-channel-btn"
+                onClick={() => setShowCreateChannel((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+              >
+                <Plus className="w-3 h-3" />
+                <span>{t("msg.newChannel")}</span>
+              </button>
+            </div>
+          </div>
+          {showCreateDm && (
+            <form data-testid="create-dm-form" onSubmit={handleCreateDm} className="mx-2 my-2 space-y-2 rounded-md border border-neutral-800 bg-neutral-900/60 p-2">
+              <div className="text-[11px] font-semibold text-neutral-400">{t("msg.directMessage")}</div>
+              <input
+                type="text"
+                data-testid="create-dm-peer-id"
+                value={newDmPeerId}
+                onChange={(e) => setNewDmPeerId(e.target.value)}
+                placeholder={t("msg.dmPeerPlaceholder")}
+                className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+              />
+              {createDmError && <p className="text-[11px] text-red-300">{createDmError}</p>}
+              <div className="flex items-center gap-1.5">
+                <button type="submit" data-testid="create-dm-submit" className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500">
+                  {t("msg.openDm")}
+                </button>
+                <button type="button" onClick={() => setShowCreateDm(false)} className="rounded px-2 py-1 text-xs text-neutral-400 hover:text-white">
+                  {S.cancel}
+                </button>
+              </div>
+            </form>
+          )}
+          {showCreateChannel && (
+            <form data-testid="create-channel-form" onSubmit={handleCreateChannel} className="mx-2 my-2 space-y-2 rounded-md border border-neutral-800 bg-neutral-900/60 p-2">
+              <input
+                type="text"
+                data-testid="create-channel-name"
+                value={newChannelName}
+                onChange={(e) => setNewChannelName(e.target.value)}
+                placeholder={t("msg.channelName")}
+                className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+              />
+              <select
+                data-testid="create-channel-visibility"
+                value={newChannelVisibility}
+                onChange={(e) => setNewChannelVisibility(e.target.value as ChannelVisibility)}
+                className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+              >
+                <option value="public">{t("msg.visibilityPublic")}</option>
+                <option value="private">{t("msg.visibilityPrivate")}</option>
+              </select>
+              {createChannelError && <p className="text-[11px] text-red-300">{createChannelError}</p>}
+              <div className="flex items-center gap-1.5">
+                <button type="submit" data-testid="create-channel-submit" className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500">
+                  {t("msg.create")}
+                </button>
+                <button type="button" onClick={() => setShowCreateChannel(false)} className="rounded px-2 py-1 text-xs text-neutral-400 hover:text-white">
+                  {S.cancel}
+                </button>
+              </div>
+            </form>
+          )}
           <div className="min-h-0 flex-1 overflow-y-auto">
             {channelsError && <p className="px-3 py-2 text-xs text-red-300">{S.channelsFailed}</p>}
             <ChannelList channels={state.channels} activeId={activeId} onSelect={(c) => selectChannel(c)} />
@@ -623,15 +1114,145 @@ export function MessengerView({
             <h1 data-testid="messenger-channel-title" className="min-w-0 truncate text-sm font-semibold text-neutral-100">
               {activeChannel ? channelLabel(activeChannel) : ""}
             </h1>
-            <span
-              data-testid="messenger-stream-status"
-              title={status === "live" ? S.live : S.reconnecting}
-              className={`ml-auto inline-flex items-center gap-1.5 text-xs ${status === "live" ? "text-neutral-500" : "text-amber-300"}`}
-            >
-              <span className={`w-2 h-2 rounded-full ${status === "live" ? "bg-emerald-500" : "bg-amber-400 animate-pulse"}`} />
-              <span className={status === "live" ? "max-sm:hidden" : ""}>{status === "live" ? S.live : S.reconnecting}</span>
-            </span>
+            {activeChannel && activeChannel.kind !== "dm" && (
+              <button
+                type="button"
+                data-testid="channel-settings-btn"
+                onClick={() => setPanel((p) => (p?.kind === "channel-settings" ? null : { kind: "channel-settings" }))}
+                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span>{t("msg.membersAndSettings")}</span>
+              </button>
+            )}
+            <div className="relative ml-auto flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="mentions-inbox-btn"
+                onClick={() => void handleToggleMentions()}
+                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+              >
+                <span>{t("msg.mentionsBtn")}</span>
+              </button>
+              {mentionsOpen && (
+                <div
+                  data-testid="mentions-inbox-panel"
+                  className="absolute right-0 top-9 z-40 w-80 max-h-80 overflow-y-auto rounded-md border border-neutral-700 bg-neutral-950 shadow-xl"
+                >
+                  <div className="flex items-center justify-between border-b border-neutral-800 px-2.5 py-1.5 text-xs text-neutral-400">
+                    <span>{t("msg.myMentions", { count: mentions.length })}</span>
+                    <button type="button" onClick={() => setMentionsOpen(false)} className="text-neutral-500 hover:text-white">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {mentionsError && <p className="px-2.5 py-2 text-xs text-red-300">{mentionsError}</p>}
+                  {!mentionsError && mentions.length === 0 && (
+                    <p className="px-2.5 py-3 text-xs text-neutral-500">{t("msg.mentionsEmpty")}</p>
+                  )}
+                  <ul className="divide-y divide-neutral-800">
+                    {mentions.map((item) => (
+                      <li key={item.message_id}>
+                        <button
+                          type="button"
+                          data-testid="mention-inbox-item"
+                          onClick={() => {
+                            selectChannel(item.channel_id, item.message_id)
+                            setMentionsOpen(false)
+                            void refreshChannels()
+                          }}
+                          className="w-full px-2.5 py-2 text-left hover:bg-neutral-900"
+                        >
+                          <div className="flex items-center justify-between text-[11px] text-neutral-500">
+                            <span className="truncate font-medium text-neutral-300">{item.author}</span>
+                            <span className="truncate">
+                              {item.channel_id}
+                              {item.unread ? t("msg.unreadSuffix") : ""}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 line-clamp-2 text-xs text-neutral-200">{item.body}</div>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <form data-testid="message-search-form" onSubmit={handleSearch} className="relative flex items-center">
+                <Search className="pointer-events-none absolute left-2 w-3.5 h-3.5 text-neutral-500" />
+                <input
+                  type="search"
+                  data-testid="message-search-input"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={t("msg.searchPlaceholder")}
+                  className="w-36 sm:w-52 rounded-md border border-neutral-800 bg-neutral-900 pl-7 pr-2 py-1 text-xs text-neutral-100 placeholder:text-neutral-500 focus:border-neutral-600 focus:outline-none"
+                />
+              </form>
+              {searchOpen && (
+                <div
+                  data-testid="message-search-results"
+                  className="absolute right-0 top-9 z-40 w-80 max-h-80 overflow-y-auto rounded-md border border-neutral-700 bg-neutral-950 shadow-xl"
+                >
+                  <div className="flex items-center justify-between border-b border-neutral-800 px-2.5 py-1.5 text-xs text-neutral-400">
+                    <span>{t("msg.searchResults", { count: searchResults.length })}</span>
+                    <button type="button" onClick={() => setSearchOpen(false)} className="text-neutral-500 hover:text-white">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {searchError && <p className="px-2.5 py-2 text-xs text-red-300">{searchError}</p>}
+                  {!searchError && searchResults.length === 0 && (
+                    <p className="px-2.5 py-3 text-xs text-neutral-500">{t("msg.searchEmpty")}</p>
+                  )}
+                  <ul className="divide-y divide-neutral-800">
+                    {searchResults.map((item) => (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          data-testid="message-search-result-item"
+                          onClick={() => {
+                            selectChannel(item.channel_id, item.id)
+                            setSearchOpen(false)
+                          }}
+                          className="w-full px-2.5 py-2 text-left hover:bg-neutral-900"
+                        >
+                          <div className="flex items-center justify-between text-[11px] text-neutral-500">
+                            <span className="truncate font-medium text-neutral-300">{item.author}</span>
+                            <span className="truncate">{item.channel_id}</span>
+                          </div>
+                          <div className="mt-0.5 line-clamp-2 text-xs text-neutral-200">{item.body}</div>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <span
+                data-testid="messenger-stream-status"
+                title={status === "live" ? S.live : S.reconnecting}
+                className={`inline-flex items-center gap-1.5 text-xs ${status === "live" ? "text-neutral-500" : "text-amber-300"}`}
+              >
+                <span className={`w-2 h-2 rounded-full ${status === "live" ? "bg-emerald-500" : "bg-amber-400 animate-pulse"}`} />
+                <span className={status === "live" ? "max-sm:hidden" : ""}>{status === "live" ? S.live : S.reconnecting}</span>
+              </span>
+            </div>
           </header>
+
+          {pins.length > 0 && (
+            <div
+              data-testid="pinned-messages-bar"
+              className="flex items-center gap-2 border-b border-neutral-800 bg-neutral-900/70 px-3 sm:px-4 py-1.5 text-xs text-neutral-300"
+            >
+              <Pin className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+              <span className="shrink-0 font-semibold text-amber-300">{t("msg.pinnedCount", { count: pins.length })}</span>
+              <button
+                type="button"
+                onClick={() => activeId && selectChannel(activeId, pins[0].message_id)}
+                className="min-w-0 flex-1 truncate text-left text-neutral-200 hover:text-white"
+              >
+                <span className="mr-1.5 font-medium text-neutral-400">{pins[0].author}:</span>
+                {pins[0].body}
+              </button>
+            </div>
+          )}
 
           <div
             ref={listRef}
@@ -658,6 +1279,14 @@ export function MessengerView({
               <MessageItem
                 key={m.id}
                 message={m}
+                viewerId={effectiveViewerId}
+                isChannelAdmin={activeChannel?.my_role === "admin"}
+                canPin={
+                  activeChannel?.kind === "dm" ||
+                  activeChannel?.my_role === "admin" ||
+                  Boolean(effectiveViewerId && m.author_id === effectiveViewerId && m.author_kind === "human")
+                }
+                isPinned={pinnedIds.has(m.id)}
                 now={now}
                 replyCount={replies.get(m.id)?.length ?? 0}
                 highlighted={m.id === focusId}
@@ -670,7 +1299,7 @@ export function MessengerView({
             <Composer
               key={activeChannel.id}
               placeholder={S.placeholder(channelLabel(activeChannel).replace("# ", "#"))}
-              onSend={(body, ids) => send(body, ids, null)}
+              onSend={(body, ids, txnId) => send(body, ids, null, txnId)}
               onUpload={upload}
             />
           )}

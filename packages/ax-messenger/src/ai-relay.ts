@@ -115,8 +115,11 @@ type Row = {
   audited?: boolean
   outputSize?: number
   finishedAt?: number
+  threadRootEventId?: string
+  mentionUserIds?: string[]
+  taskId?: string
 }
-type Input = { roomId: string; eventId: string; sender: string; timestamp: number; body: string }
+type Input = { roomId: string; eventId: string; sender: string; timestamp: number; body: string; threadRootEventId?: string; mentionUserIds?: string[]; taskId?: string }
 export type AxProcessIdentityStatus = "alive" | "dead" | "unknown"
 export type AxBootIdStatus = "same" | "different" | "unknown"
 
@@ -173,6 +176,7 @@ type Options = {
   lstatLockFile?: (lockPath: string) => Promise<{ ino?: number; mtimeMs: number }> | { ino?: number; mtimeMs: number };
   readRestoreFile?: (restorePath: string) => Promise<{ body: string } | string> | { body: string } | string;
   readStateFile?: (statePath: string) => Promise<{ body: string }> | { body: string };
+  createWorkTask?: (input: { orgId: string; roomId: string; eventId: string; sender: string; callId: string; mentionUserIds: string[] }) => Promise<string | null | undefined> | string | null | undefined;
   env?: NodeJS.ProcessEnv
 }
 
@@ -1153,7 +1157,23 @@ export function createSessionRelay(options: Options) {
   }
   async function forward(input: Input): Promise<void> {
     const inputSize = countInputChars(input.body), at = now(), callId = randomBytes(8).toString("hex")
-    const row: Row = { orgId, roomId: input.roomId, eventId: input.eventId, sender: input.sender, callId, at, inputSize, state: "pending" }
+    const mentionUserIds = Array.isArray(input.mentionUserIds)
+      ? input.mentionUserIds.map((id) => (typeof id === "string" ? id.trim() : "")).filter(Boolean)
+      : []
+    const initialTaskId = typeof input.taskId === "string" && input.taskId.trim() ? input.taskId.trim() : undefined
+    const row: Row = {
+      orgId,
+      roomId: input.roomId,
+      eventId: input.eventId,
+      sender: input.sender,
+      callId,
+      at,
+      inputSize,
+      state: "pending",
+      ...(input.threadRootEventId ? { threadRootEventId: input.threadRootEventId } : {}),
+      ...(mentionUserIds.length ? { mentionUserIds } : {}),
+      ...(initialTaskId ? { taskId: initialTaskId } : {}),
+    }
     if (inputSize > limits.maxInputSize) {
       await usage(row, "rejected-input")
       throw new AxMessengerError({ kind: "too-large", userMessage: AX_AI_INPUT_TOO_LONG_MESSAGE, detail: "relay input limit" })
@@ -1169,7 +1189,7 @@ export function createSessionRelay(options: Options) {
       }
     } finally { inFlight.delete(callId) }
   }
-  async function deliver(stage: string, row: Row, _input: Input) {
+  async function deliver(stage: string, row: Row, input: Input) {
     const lockState = await inspectSessionLock()
     if (lockState.unreadableDeferred) {
       throw new Error("relay session.lock unreadable; deferring delivery in staging")
@@ -1184,6 +1204,27 @@ export function createSessionRelay(options: Options) {
         await atomic(stage, `${JSON.stringify({ at: now() })}\n`)
         await rename(stage, `${stage}.rejected`)
         throw new AxMessengerError({ kind: result.reason === "duplicate" ? "duplicate" : "rate-limited", userMessage: result.reason === "duplicate" ? AX_AI_FALLBACK_MESSAGE : AX_AI_RATE_LIMIT_MESSAGE, detail: "relay reservation rejected" })
+      }
+    }
+    const existingLedgerRow = ledger.findByEventId(orgId, row.eventId)
+    if (existingLedgerRow?.taskId) {
+      row.taskId = existingLedgerRow.taskId
+    } else {
+      let resolvedTaskId = typeof row.taskId === "string" && row.taskId.trim() ? row.taskId.trim() : ""
+      if (!resolvedTaskId && options.createWorkTask && row.mentionUserIds && row.mentionUserIds.length > 0) {
+        const created = await options.createWorkTask({
+          orgId,
+          roomId: row.roomId,
+          eventId: row.eventId,
+          sender: row.sender,
+          callId: row.callId,
+          mentionUserIds: row.mentionUserIds,
+        })
+        if (typeof created === "string" && created.trim()) resolvedTaskId = created.trim()
+      }
+      if (resolvedTaskId) {
+        await ledger.bindTaskId(row.callId, resolvedTaskId)
+        row.taskId = resolvedTaskId
       }
     }
     const statePath = path.join(states, `${relayName(row.eventId)}.json`)
@@ -1213,6 +1254,9 @@ export function createSessionRelay(options: Options) {
       await save(row)
     } else {
       row.forwardedLogged = existingRow.forwardedLogged
+      if (row.taskId && existingRow.taskId !== row.taskId) {
+        await save(row)
+      }
     }
     const hasCall = await checkAuditJsonl(
       store.callFile,
@@ -1228,6 +1272,9 @@ export function createSessionRelay(options: Options) {
       await save(row)
     }
     const inboxPath = path.join(inbox, `${relayName(row.eventId)}.json`)
+    if (row.taskId) {
+      await atomic(stage, `${JSON.stringify({ ...input, row })}\n`)
+    }
     // stage 파일은 필수 질문 필드와 복구용 메타데이터를 함께 담는다.
     await rename(stage, inboxPath)
     if (config.wakeCommand) {
@@ -1245,7 +1292,19 @@ export function createSessionRelay(options: Options) {
   async function finish(row: Row, status: Row["state"], body?: string, observedOutputSize = body === undefined ? 0 : countInputChars(body)) {
     if (body !== undefined) {
       const txnId = `axrelay-${createHash("sha256").update(`${orgId}\n${row.eventId}`).digest("hex")}`
-      await sendText(row.roomId, body, txnId, { "m.relates_to": { "m.in_reply_to": { event_id: row.eventId } } })
+      const relatesTo = row.threadRootEventId
+        ? {
+            rel_type: "m.thread",
+            event_id: row.threadRootEventId,
+            is_falling_back: true,
+            "m.in_reply_to": { event_id: row.eventId },
+          }
+        : { "m.in_reply_to": { event_id: row.eventId } }
+      const content: Record<string, unknown> = {
+        "m.relates_to": relatesTo,
+        ...(row.taskId ? { "io.nextain.work_ledger": { task_id: row.taskId } } : {}),
+      }
+      await sendText(row.roomId, body, txnId, content)
     }
     row.state = status
     row.outputSize = observedOutputSize
