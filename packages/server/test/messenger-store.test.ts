@@ -215,4 +215,375 @@ describe('messenger file permissions', () => {
     const byAgent = s.createMessage('자유', { id: 'owner', kind: 'agent' }, '에이전트');
     expect(s.message(byAgent.id, human)?.author_name).toBeNull();
   });
+  it('returns existing row cleanly on SQLITE_CONSTRAINT_UNIQUE race for txn_id', () => {
+    const s = store();
+    const first = s.createMessage('자유', human, 'race-body', undefined, false, { txnId: 'txn-race-001' });
+    const realFind = s.findMessageByTxn.bind(s);
+    let skipped = false;
+    s.findMessageByTxn = (channelId, author, txnId) => {
+      if (!skipped) {
+        skipped = true;
+        return undefined;
+      }
+      return realFind(channelId, author, txnId);
+    };
+    const second = s.createMessage('자유', human, 'race-body', undefined, false, { txnId: 'txn-race-001' });
+    expect(second.id).toBe(first.id);
+    expect(second.txn_id).toBe('txn-race-001');
+  });
+});
+
+describe('MessengerStore PR-5 channels, members & admin roles', () => {
+  it('creates public/private channels, auto-registers creator as admin, and enforces private visibility', () => {
+    const s = store();
+    const other = { id: 'bob', kind: 'human' as const };
+    const pub = (s as any).createChannel({ id: 'eng-pub', name: '개발-공개', visibility: 'public' }, human);
+    expect(pub.id).toBe('eng-pub');
+    expect(pub.visibility).toBe('public');
+    expect(pub.my_role).toBe('admin');
+
+    const priv = (s as any).createChannel({ id: 'eng-priv', name: '개발-비공개', visibility: 'private' }, human);
+    expect(priv.id).toBe('eng-priv');
+    expect(priv.visibility).toBe('private');
+    expect(s.canAccess('eng-priv', human)).toBe(true);
+    expect(s.canAccess('eng-priv', other)).toBe(false);
+    expect(s.channels(other).some((c: any) => c.id === 'eng-priv')).toBe(false);
+    expect(s.channels(human).some((c: any) => c.id === 'eng-priv')).toBe(true);
+
+    expect(() => (s as any).createChannel({ id: 'eng-priv', name: '중복' }, human)).toThrow(/already exists/i);
+    expect(() => (s as any).createChannel({ name: '   ' }, human)).toThrow();
+    expect(() => (s as any).createChannel({ name: 'bad-vis', visibility: 'secret' as any }, human)).toThrow();
+  });
+
+  it('enforces admin-only updates, member invites, and last-admin protection', () => {
+    const s = store();
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+    (s as any).createChannel({ id: 'sec-room', name: '보안방', visibility: 'private' }, human);
+
+    // Invite bob as normal member
+    const added = (s as any).addChannelMember('sec-room', { memberId: 'bob', role: 'member' }, human);
+    expect(added.memberId).toBe('bob');
+    expect(added.role).toBe('member');
+    expect(s.canAccess('sec-room', bob)).toBe(true);
+
+    // Bob (normal member) cannot update channel, invite, or remove
+    expect(() => (s as any).updateChannel('sec-room', { name: '해킹' }, bob)).toThrow(/admin/i);
+    expect(() => (s as any).addChannelMember('sec-room', { memberId: 'carol', role: 'member' }, bob)).toThrow(/admin/i);
+    expect(() => (s as any).removeChannelMember('sec-room', { memberId: 'owner' }, bob)).toThrow(/admin/i);
+
+    // Admin can update name and visibility
+    const updated = (s as any).updateChannel('sec-room', { name: '보안방-개명', visibility: 'public' }, human);
+    expect(updated.name).toBe('보안방-개명');
+    expect(updated.visibility).toBe('public');
+    expect(s.canAccess('sec-room', carol)).toBe(true);
+
+    // Last admin cannot be removed
+    expect(() => (s as any).removeChannelMember('sec-room', { memberId: 'owner' }, human)).toThrow(/last.*admin/i);
+
+    // Promoting bob to admin allows removing owner
+    (s as any).addChannelMember('sec-room', { memberId: 'bob', role: 'admin' }, human);
+    const removed = (s as any).removeChannelMember('sec-room', { memberId: 'owner' }, human);
+    expect(removed.removed).toBe(true);
+    const members = (s as any).listChannelMembers('sec-room', bob);
+    expect(members.map((m: any) => ({ memberId: m.memberId, role: m.role }))).toEqual([{ memberId: 'bob', role: 'admin' }]);
+  });
+
+  it('rejects non-member admin actions and privatization on zero-admin legacy public channels', () => {
+    const s = store();
+    const stranger = { id: 'stranger', kind: 'human' as const };
+    expect(s.isChannelAdmin('업무-요청', stranger)).toBe(false);
+    expect(() => s.updateChannel('업무-요청', { visibility: 'private' }, stranger)).toThrow(/admin/i);
+    expect(() => s.updateChannel('업무-요청', { name: '탈취' }, stranger)).toThrow(/admin/i);
+    expect(() => s.addChannelMember('업무-요청', { memberId: 'stranger', role: 'admin' }, stranger)).toThrow(/admin/i);
+    // Legacy channel remains public and accessible
+    const ch = s.channels(stranger).find((c: any) => c.id === '업무-요청') as any;
+    expect(ch?.visibility).toBe('public');
+    expect(ch?.my_role ?? null).toBeNull();
+  });
+
+  it('PR-6: creates and reuses canonical 1:1 private DM channels and blocks 3rd-party access/invites', () => {
+    const s = store();
+    const alice = { id: 'alice', kind: 'human' as const };
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+
+    // Self or empty peerId rejected
+    expect(() => (s as any).openOrCreateDm(alice, 'alice')).toThrow();
+    expect(() => (s as any).openOrCreateDm(alice, '   ')).toThrow();
+
+    // A -> B creates 1:1 private DM
+    const dm1 = (s as any).openOrCreateDm(alice, 'bob');
+    expect(dm1.kind).toBe('dm');
+    expect(dm1.visibility).toBe('private');
+    expect(dm1.id.startsWith('dm:')).toBe(true);
+
+    // B -> A reuses the exact same DM channel without duplication
+    const dm2 = (s as any).openOrCreateDm(bob, 'alice');
+    expect(dm2.id).toBe(dm1.id);
+
+    // Only alice and bob are members
+    const members = s.listChannelMembers(dm1.id, alice);
+    expect(members.map(m => m.memberId).sort()).toEqual(['alice', 'bob']);
+
+    // 3rd party carol cannot see or access DM
+    expect(s.canAccess(dm1.id, carol)).toBe(false);
+    expect(s.channels(carol).some((c: any) => c.id === dm1.id)).toBe(false);
+
+    // Inviting 3rd party or patching DM is rejected
+    expect(() => s.addChannelMember(dm1.id, { memberId: 'carol', role: 'member' }, alice)).toThrow();
+    expect(() => s.updateChannel(dm1.id, { name: 'hacked' }, alice)).toThrow();
+  });
+
+  it('PR-6: searches messages with strict permission isolation, LIKE wildcard escaping, and limit clamping', () => {
+    const s = store();
+    const alice = { id: 'alice', kind: 'human' as const };
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+
+    // Public message
+    const pubMsg = s.createMessage('자유', alice, 'Release Alpha-100% ready');
+    // Private channel (alice only)
+    s.createChannel({ id: 'priv-alice', name: '비밀방', visibility: 'private' }, alice);
+    const privMsg = s.createMessage('priv-alice', alice, 'Secret Alpha-100% token');
+    // DM between alice and bob
+    const dm = (s as any).openOrCreateDm(alice, 'bob');
+    const dmMsg = s.createMessage(dm.id, alice, 'DM Alpha-100% note');
+
+    // Empty query rejected
+    expect(() => (s as any).searchMessages(alice, { query: '   ' })).toThrow();
+
+    // Case-insensitive search: alice sees all 3, newest first
+    const aliceHits = (s as any).searchMessages(alice, { query: 'alpha-100%' });
+    expect(aliceHits.map((r: any) => r.id)).toEqual([dmMsg.id, privMsg.id, pubMsg.id]);
+    expect(aliceHits[0]).toMatchObject({
+      id: dmMsg.id,
+      channel_id: dm.id,
+      author: 'alice',
+      body: 'DM Alpha-100% note',
+      thread_root_id: null,
+    });
+    expect(typeof aliceHits[0].created_at).toBe('number');
+
+    // Carol only sees public message (never private channel or alice-bob DM)
+    const carolHits = (s as any).searchMessages(carol, { query: 'alpha' });
+    expect(carolHits.map((r: any) => r.id)).toEqual([pubMsg.id]);
+
+    // Carol specifying inaccessible channelId gets 403
+    expect(() => (s as any).searchMessages(carol, { query: 'Secret', channelId: 'priv-alice' })).toThrow();
+    expect(() => (s as any).searchMessages(carol, { query: 'DM', channelId: dm.id })).toThrow();
+
+    // LIKE wildcard escaping: '%' must NOT match messages without literal '%'
+    s.createMessage('자유', alice, 'plain message without percent');
+    const pctHits = (s as any).searchMessages(carol, { query: '%' });
+    expect(pctHits.map((r: any) => r.id)).toEqual([pubMsg.id]);
+
+    // Limit clamping (1..50)
+    const clamped = (s as any).searchMessages(alice, { query: 'alpha', limit: 1 });
+    expect(clamped).toHaveLength(1);
+  });
+
+  it('PR-7: extractMentions parses @mentions with dedup/lowercase and avoids email/mid-word false positives', async () => {
+    const mod = await import('../src/messenger-store.js') as any;
+    expect(typeof mod.extractMentions).toBe('function');
+    expect(mod.extractMentions('@demo2 확인 부탁해 @alpha-1 @DEMO2 (@bob.1)')).toEqual(['demo2', 'alpha-1', 'bob.1']);
+    expect(mod.extractMentions('contact user@nextain.io or foo@bar.com and word@mid')).toEqual([]);
+    expect(mod.extractMentions('[@naia] email user@nextain.io\n@coder_1')).toEqual(['naia', 'coder_1']);
+  });
+
+  it('PR-7: stores mentions, enforces permission isolation in listMentions, and updates unread_mentions_count with read cursor', () => {
+    const s = store();
+    const alice = { id: 'alice', kind: 'human' as const };
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+
+    // Public channel mention of bob by alice
+    const pubMention = s.createMessage('자유', alice, '@bob 확인 부탁해');
+    // Self-mention by bob should NOT count as unread mention
+    s.createMessage('자유', bob, '@bob 셀프 메모');
+    // Private channel (alice only) mentioning bob -> MUST NOT leak to bob
+    s.createChannel({ id: 'priv-only-alice', name: '비밀방', visibility: 'private' }, alice);
+    s.createMessage('priv-only-alice', alice, '@bob 비공개 채널 멘션');
+    // DM between alice and carol mentioning bob -> MUST NOT leak to bob
+    const dmAC = s.openOrCreateDm(alice, 'carol');
+    s.createMessage(dmAC.id, alice, '@bob 타인 DM 멘션');
+
+    // bob's channels should have unread_mentions_count === 1 on 자유
+    const bobChBefore = s.channels(bob).find((c: any) => c.id === '자유') as any;
+    expect(bobChBefore.unread_mentions_count).toBe(1);
+
+    // listMentions for bob: only public channel mentions (no private/other-DM leak)
+    const bobMentions = (s as any).listMentions(bob, { unreadOnly: true });
+    expect(bobMentions).toHaveLength(1);
+    expect(bobMentions[0]).toMatchObject({
+      message_id: pubMention.id,
+      channel_id: '자유',
+      author: 'alice',
+      body: '@bob 확인 부탁해',
+      thread_root_id: null,
+      unread: true,
+    });
+
+    // After bob marks 자유 as read, unreadOnly=true is empty and unread_mentions_count resets to 0
+    s.markRead('자유', bob, pubMention.id);
+    const bobChAfter = s.channels(bob).find((c: any) => c.id === '자유') as any;
+    expect(bobChAfter.unread_mentions_count).toBe(0);
+    expect((s as any).listMentions(bob, { unreadOnly: true })).toHaveLength(0);
+    const bobAll = (s as any).listMentions(bob, { unreadOnly: false });
+    expect(bobAll.find((m: any) => m.message_id === pubMention.id)?.unread).toBe(false);
+
+    // limit clamping
+    const limited = (s as any).listMentions(bob, { unreadOnly: false, limit: 1 });
+    expect(limited).toHaveLength(1);
+  });
+
+  it('PR-8: extractMentions trims trailing punctuation like @bob. while preserving internal dots/hyphens', async () => {
+    const mod = await import('../src/messenger-store.js') as any;
+    expect(mod.extractMentions('@bob. 확인해줘 @alice.. @carol-_ (@bob.1)')).toEqual(['bob', 'alice', 'carol', 'bob.1']);
+  });
+
+  it('PR-8: editMessage enforces author-only 403, 404, 400 empty body, 409 deleted, and resyncs mentions', () => {
+    const s = store();
+    const alice = { id: 'alice', kind: 'human' as const };
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+
+    s.createChannel({ id: 'team-edit', name: '팀방', visibility: 'private' }, alice);
+    s.addChannelMember('team-edit', { memberId: 'bob', role: 'member' }, alice);
+    const msg = s.createMessage('team-edit', bob, '@alice 처음 내용');
+
+    // Non-existent message -> 404
+    expect(() => (s as any).editMessage(bob, 'no-such-id', '수정')).toThrow();
+    // Non-member -> 403
+    expect(() => (s as any).editMessage(carol, msg.id, '침입')).toThrow();
+    // Channel admin (alice) cannot edit bob's message -> 403
+    expect(() => (s as any).editMessage(alice, msg.id, '관리자 수정 시도')).toThrow();
+    // Empty/whitespace body -> 400
+    expect(() => (s as any).editMessage(bob, msg.id, '   ')).toThrow();
+
+    // Author edits message: updates body, sets edited_at, resyncs mentions (alice removed, carol added)
+    const edited = (s as any).editMessage(bob, msg.id, '@carol 수정된 내용');
+    expect(edited.body).toBe('@carol 수정된 내용');
+    expect(edited.edited_at).toBeTruthy();
+    expect(s.listMentions(alice, { unreadOnly: false }).some((m: any) => m.message_id === msg.id)).toBe(false);
+    // Add carol to channel to verify mention was recorded for carol
+    s.addChannelMember('team-edit', { memberId: 'carol', role: 'member' }, alice);
+    expect(s.listMentions(carol, { unreadOnly: false }).some((m: any) => m.message_id === msg.id)).toBe(true);
+
+    // Soft-deleted message cannot be edited -> 409/400
+    (s as any).deleteMessage(bob, msg.id);
+    expect(() => (s as any).editMessage(bob, msg.id, '삭제 후 수정')).toThrow();
+  });
+
+  it('PR-8: deleteMessage allows author or channel admin only, preserves row, is idempotent, and excludes from search & mentions', () => {
+    const s = store();
+    const alice = { id: 'alice', kind: 'human' as const };
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+    const dave = { id: 'dave', kind: 'human' as const };
+
+    s.createChannel({ id: 'team-del', name: '삭제방', visibility: 'private' }, alice);
+    s.addChannelMember('team-del', { memberId: 'bob', role: 'member' }, alice);
+    s.addChannelMember('team-del', { memberId: 'carol', role: 'member' }, alice);
+
+    const m1 = s.createMessage('team-del', bob, '@carol unique-secret-token-1');
+    const m2 = s.createMessage('team-del', bob, '@carol unique-secret-token-2');
+
+    // Non-existent -> 404
+    expect(() => (s as any).deleteMessage(bob, 'missing-id')).toThrow();
+    // Non-member -> 403
+    expect(() => (s as any).deleteMessage(dave, m1.id)).toThrow();
+    // Another regular member (carol) -> 403
+    expect(() => (s as any).deleteMessage(carol, m1.id)).toThrow();
+
+    // Author (bob) deletes m1
+    const del1 = (s as any).deleteMessage(bob, m1.id);
+    expect(del1.deleted_at).toBeTruthy();
+    expect(del1.body).toBe('');
+    const firstDeletedAt = del1.deleted_at;
+
+    // Idempotent duplicate delete preserves deleted_at
+    const del1Again = (s as any).deleteMessage(bob, m1.id);
+    expect(del1Again.deleted_at).toBe(firstDeletedAt);
+
+    // Channel admin (alice) can delete bob's m2
+    const del2 = (s as any).deleteMessage(alice, m2.id);
+    expect(del2.deleted_at).toBeTruthy();
+    expect(del2.body).toBe('');
+
+    // Search & mentions completely exclude soft-deleted messages
+    expect(s.searchMessages(alice, { query: 'unique-secret-token' })).toHaveLength(0);
+    expect(s.listMentions(carol, { unreadOnly: false })).toHaveLength(0);
+    // Row is still preserved in channel messages list (for thread structure)
+    expect(s.messages('team-del', alice).some((m: any) => m.id === m1.id && m.deleted_at)).toBe(true);
+  });
+
+  it('PR-9: pinMessage, unpinMessage, listChannelPins permissions, idempotency, ordering, and soft-delete auto-unpin', () => {
+    const s = store();
+    const alice = { id: 'alice', kind: 'human' as const };
+    const bob = { id: 'bob', kind: 'human' as const };
+    const carol = { id: 'carol', kind: 'human' as const };
+    const dave = { id: 'dave', kind: 'human' as const };
+
+    s.createChannel({ id: 'team-pin', name: '고정방', visibility: 'private' }, alice);
+    s.addChannelMember('team-pin', { memberId: 'bob', role: 'member' }, alice);
+    s.addChannelMember('team-pin', { memberId: 'carol', role: 'member' }, alice);
+    s.createChannel({ id: 'other-pin', name: '다른방', visibility: 'private' }, alice);
+
+    const m1 = s.createMessage('team-pin', bob, '첫 번째 고정 메시지');
+    const m2 = s.createMessage('team-pin', bob, '두 번째 고정 메시지');
+    const mDel = s.createMessage('team-pin', bob, '삭제될 메시지');
+    const mOther = s.createMessage('other-pin', alice, '다른 채널 메시지');
+    s.deleteMessage(bob, mDel.id);
+
+    // Non-member -> 403
+    expect(() => (s as any).pinMessage(dave, 'team-pin', m1.id)).toThrow();
+    expect(() => (s as any).listChannelPins(dave, 'team-pin')).toThrow();
+    // Another regular member (carol) -> 403
+    expect(() => (s as any).pinMessage(carol, 'team-pin', m1.id)).toThrow();
+    // Missing message or wrong channel -> 404
+    expect(() => (s as any).pinMessage(alice, 'team-pin', 'no-such-msg')).toThrow();
+    expect(() => (s as any).pinMessage(alice, 'team-pin', mOther.id)).toThrow();
+    // Soft-deleted message -> 409/400
+    expect(() => (s as any).pinMessage(bob, 'team-pin', mDel.id)).toThrow();
+
+    // Author (bob) pins m1; idempotent re-pin produces no duplicate
+    const p1 = (s as any).pinMessage(bob, 'team-pin', m1.id);
+    expect(p1.message_id).toBe(m1.id);
+    expect(p1.channel_id).toBe('team-pin');
+    const p1Again = (s as any).pinMessage(bob, 'team-pin', m1.id);
+    expect(p1Again.message_id).toBe(m1.id);
+
+    // Channel admin (alice) pins bob's m2
+    const p2 = (s as any).pinMessage(alice, 'team-pin', m2.id);
+    expect(p2.message_id).toBe(m2.id);
+
+    // listChannelPins returns newest pinned first (pinned_at DESC)
+    const pins = (s as any).listChannelPins(carol, 'team-pin');
+    expect(pins).toHaveLength(2);
+    expect(pins[0].message_id).toBe(m2.id);
+    expect(pins[1].message_id).toBe(m1.id);
+    expect(pins[0].pinned_by).toBe('alice');
+    expect(pins[0].author).toBe('bob');
+    expect(pins[0].body).toBe('두 번째 고정 메시지');
+
+    // DM participant can pin peer's message
+    const dm = s.openOrCreateDm(alice, 'bob', 'human');
+    const dmMsg = s.createMessage(dm.id, alice, 'DM 고정 테스트');
+    const dmPin = (s as any).pinMessage(bob, dm.id, dmMsg.id);
+    expect(dmPin.message_id).toBe(dmMsg.id);
+
+    // Unpin permissions & idempotency
+    expect(() => (s as any).unpinMessage(dave, 'team-pin', m1.id)).toThrow();
+    expect(() => (s as any).unpinMessage(carol, 'team-pin', m1.id)).toThrow();
+    expect((s as any).unpinMessage(bob, 'team-pin', m1.id).unpinned).toBe(true);
+    expect((s as any).unpinMessage(bob, 'team-pin', m1.id).unpinned).toBe(true);
+
+    // Soft-deleting a pinned message automatically removes it from channel_pins
+    s.deleteMessage(bob, m2.id);
+    const pinsAfterDelete = (s as any).listChannelPins(alice, 'team-pin');
+    expect(pinsAfterDelete).toHaveLength(0);
+    const rawPinCount = Number((s.db.prepare('SELECT count(*) AS cnt FROM channel_pins WHERE message_id=?').get(m2.id) as any)?.cnt ?? 0);
+    expect(rawPinCount).toBe(0);
+  });
 });

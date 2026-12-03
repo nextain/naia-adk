@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto"
-import { createClient, Preset } from "matrix-js-sdk"
+import { createClient, EventType, Preset } from "matrix-js-sdk"
 import { AxMessengerError, invalidInput, isAxMessengerError, sanitizeForLog, toAxError } from "./errors.js"
 import type { AxSession } from "./types.js"
 
@@ -9,6 +9,21 @@ import type { AxSession } from "./types.js"
 export type AxAdminDeps = {
   createClient?: typeof createClient
   fetchImpl?: typeof fetch
+}
+
+export type AxRoomPowerLevels = {
+  users?: Record<string, number>
+  usersDefault?: number
+  eventsDefault?: number
+  stateDefault?: number
+  ban?: number
+  kick?: number
+  redact?: number
+  invite?: number
+}
+
+export type AxCreateRoomOptions = AxAdminDeps & {
+  powerLevels?: AxRoomPowerLevels
 }
 
 export type AxProvisionPendingStep = "login" | "display-name"
@@ -249,15 +264,112 @@ function adminClient(session: AxSession, deps?: AxAdminDeps) {
   })
 }
 
+function checkRoomId(roomId: string): string {
+  const value = (roomId ?? "").trim()
+  if (!/^![^:\s]+:[^\s]+$/.test(value)) {
+    throw invalidInput("대화방 아이디를 확인해 주세요.")
+  }
+  return value
+}
+
+function checkMatrixUserId(userId: string): string {
+  const value = (userId ?? "").trim()
+  if (!/^@[^:\s]+:[^\s]+$/.test(value)) {
+    throw invalidInput("사용자 아이디를 확인해 주세요.")
+  }
+  return value
+}
+
+function checkPowerLevel(value: number): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw invalidInput("권한 레벨은 0 이상의 정수로 입력해 주세요.")
+  }
+  return value
+}
+
+function toMatrixPowerLevelsContent(powerLevels: AxRoomPowerLevels): Record<string, unknown> {
+  if (!powerLevels || typeof powerLevels !== "object") {
+    throw invalidInput("대화방 권한 설정을 확인해 주세요.")
+  }
+  const content: Record<string, unknown> = {}
+  if (powerLevels.users !== undefined) {
+    if (!powerLevels.users || typeof powerLevels.users !== "object" || Array.isArray(powerLevels.users)) {
+      throw invalidInput("대화방 권한 설정을 확인해 주세요.")
+    }
+    const users: Record<string, number> = {}
+    for (const [userId, level] of Object.entries(powerLevels.users)) {
+      users[checkMatrixUserId(userId)] = checkPowerLevel(level)
+    }
+    content["users"] = users
+  }
+  const numericFields: ReadonlyArray<[keyof Omit<AxRoomPowerLevels, "users">, string]> = [
+    ["usersDefault", "users_default"],
+    ["eventsDefault", "events_default"],
+    ["stateDefault", "state_default"],
+    ["ban", "ban"],
+    ["kick", "kick"],
+    ["redact", "redact"],
+    ["invite", "invite"],
+  ]
+  for (const [key, matrixKey] of numericFields) {
+    const value = powerLevels[key]
+    if (value !== undefined) {
+      content[matrixKey] = checkPowerLevel(value)
+    }
+  }
+  return content
+}
+
+function fromMatrixPowerLevelsContent(raw: unknown): AxRoomPowerLevels {
+  const record = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
+  const out: AxRoomPowerLevels = {}
+  const rawUsers = record["users"]
+  if (rawUsers && typeof rawUsers === "object" && !Array.isArray(rawUsers)) {
+    const users: Record<string, number> = {}
+    for (const [userId, level] of Object.entries(rawUsers as Record<string, unknown>)) {
+      if (typeof level === "number" && Number.isFinite(level)) {
+        users[userId] = level
+      }
+    }
+    out.users = users
+  }
+  const numericFields: ReadonlyArray<[string, keyof Omit<AxRoomPowerLevels, "users">]> = [
+    ["users_default", "usersDefault"],
+    ["events_default", "eventsDefault"],
+    ["state_default", "stateDefault"],
+    ["ban", "ban"],
+    ["kick", "kick"],
+    ["redact", "redact"],
+    ["invite", "invite"],
+  ]
+  for (const [matrixKey, key] of numericFields) {
+    const value = record[matrixKey]
+    if (typeof value === "number" && Number.isFinite(value)) {
+      out[key] = value
+    }
+  }
+  return out
+}
+
 // FE-ax1-02-07 뼈대 세우기 방 만들기. 뒤쪽 서버 전용.
 export async function createRoom(
   session: AxSession,
   name: string,
   invitees: string[] = [],
-  deps?: AxAdminDeps,
+  deps?: AxCreateRoomOptions,
 ): Promise<string> {
   const roomName = (name ?? "").trim()
   if (!roomName) throw invalidInput("대화방 이름을 입력해 주세요.")
+  const initialState: Array<{ type: string; state_key: string; content: Record<string, unknown> }> = [
+    { type: "m.room.history_visibility", state_key: "", content: { history_visibility: "shared" } },
+  ]
+  if (deps?.powerLevels !== undefined) {
+    initialState.push({
+      type: "m.room.power_levels",
+      state_key: "",
+      content: toMatrixPowerLevelsContent(deps.powerLevels),
+    })
+  }
   // 통합 시험 종료를 막는 남은 연결을 없애려고 일회성 관리 연결도 바로 끊는다.
   const matrix = adminClient(session, deps)
   try {
@@ -265,14 +377,69 @@ export async function createRoom(
       name: roomName,
       invite: invitees,
       preset: Preset.PrivateChat,
-      initial_state: [
-        { type: "m.room.history_visibility", state_key: "", content: { history_visibility: "shared" } },
-      ],
+      initial_state: initialState,
     })
     return result.room_id
   } catch (error) {
     if (isAxMessengerError(error)) throw error
     throw toAxError(error, "대화방을 만들지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
+  } finally {
+    try { (matrix as unknown as { stopClient?: () => void }).stopClient?.() } catch { /* 정리만 */ }
+  }
+}
+
+export async function setRoomPowerLevels(
+  session: AxSession,
+  roomId: string,
+  powerLevels: AxRoomPowerLevels,
+  deps?: AxAdminDeps,
+): Promise<void> {
+  const checkedRoomId = checkRoomId(roomId)
+  const content = toMatrixPowerLevelsContent(powerLevels)
+  const matrix = adminClient(session, deps)
+  try {
+    await matrix.sendStateEvent(checkedRoomId, EventType.RoomPowerLevels, content, "")
+  } catch (error) {
+    if (isAxMessengerError(error)) throw error
+    throw toAxError(error, "대화방 권한을 설정하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
+  } finally {
+    try { (matrix as unknown as { stopClient?: () => void }).stopClient?.() } catch { /* 정리만 */ }
+  }
+}
+
+export async function getRoomPowerLevels(
+  session: AxSession,
+  roomId: string,
+  deps?: AxAdminDeps,
+): Promise<AxRoomPowerLevels> {
+  const checkedRoomId = checkRoomId(roomId)
+  const matrix = adminClient(session, deps)
+  try {
+    const raw = await matrix.getStateEvent(checkedRoomId, "m.room.power_levels", "")
+    return fromMatrixPowerLevelsContent(raw)
+  } catch (error) {
+    if (isAxMessengerError(error)) throw error
+    throw toAxError(error, "대화방 권한을 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
+  } finally {
+    try { (matrix as unknown as { stopClient?: () => void }).stopClient?.() } catch { /* 정리만 */ }
+  }
+}
+
+export async function kickUser(
+  session: AxSession,
+  roomId: string,
+  userId: string,
+  reason?: string,
+  deps?: AxAdminDeps,
+): Promise<void> {
+  const checkedRoomId = checkRoomId(roomId)
+  const checkedUserId = checkMatrixUserId(userId)
+  const matrix = adminClient(session, deps)
+  try {
+    await matrix.kick(checkedRoomId, checkedUserId, reason?.trim() || undefined)
+  } catch (error) {
+    if (isAxMessengerError(error)) throw error
+    throw toAxError(error, "사용자를 내보내지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
   } finally {
     try { (matrix as unknown as { stopClient?: () => void }).stopClient?.() } catch { /* 정리만 */ }
   }

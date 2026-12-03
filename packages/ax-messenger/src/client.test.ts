@@ -402,3 +402,141 @@ test("직접 길 출입구에 관리 함수가 없다", () => {
   assert.ok("AxMessengerClient" in main)
   assert.ok("messageFromEvent" in main)
 })
+
+test("sendText에 txnId를 지정하면 sendEvent 경로를 사용하고 네트워크 오류 후 재시도 시 동일 txnId로 중복 없이 전송한다", async () => {
+  const calls: Array<{ roomId: string; type: string; content: Record<string, unknown>; txnId?: string }> = []
+  let failOnce = true
+  const client = AxMessengerClient.fromSession(SESSION, fakeClient({
+    sendEvent: async (roomId: string, type: string, content: Record<string, unknown>, txnId?: string) => {
+      calls.push({ roomId, type, content, txnId })
+      if (failOnce) {
+        failOnce = false
+        throw Object.assign(new Error("network down"), { code: "ECONNRESET" })
+      }
+    },
+  }))
+  await assert.rejects(
+    client.sendText("!r:tenant.example.invalid", "멱등 메시지", { txnId: "txn-001" }),
+    (error: unknown) => error instanceof AxMessengerError && error.kind === "network",
+  )
+  assert.equal(client.getOutbox().length, 1)
+  await client.sendText("!r:tenant.example.invalid", "멱등 메시지", { txnId: "txn-001" })
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].type, "m.room.message")
+  assert.equal(calls[0].txnId, "txn-001")
+  assert.equal(calls[1].txnId, "txn-001")
+  assert.equal(client.getOutbox().length, 0)
+})
+
+test("오프라인 아웃박스 큐는 네트워크 실패 메시지를 보관하고 sync 재연결 시 FIFO 순서와 원 txnId로 flush한다", async () => {
+  const events = new EventEmitter()
+  let online = false
+  const delivered: Array<{ body: string; txnId?: string }> = []
+  const client = AxMessengerClient.fromSession(SESSION, fakeClient({
+    on: events.on.bind(events),
+    off: events.off.bind(events),
+    getRooms: () => [],
+    startClient: async () => undefined,
+    stopClient: () => undefined,
+    sendEvent: async (_roomId: string, _type: string, content: Record<string, unknown>, txnId?: string) => {
+      if (!online) throw Object.assign(new Error("offline"), { code: "ECONNREFUSED" })
+      delivered.push({ body: String(content.body), txnId })
+    },
+  }))
+  await client.start()
+  await assert.rejects(
+    client.sendText("!r:tenant.example.invalid", "첫째", { txnId: "txn-a" }),
+    (error: unknown) => error instanceof AxMessengerError && error.kind === "network",
+  )
+  await assert.rejects(
+    client.sendText("!r:tenant.example.invalid", "둘째", { txnId: "txn-b" }),
+    (error: unknown) => error instanceof AxMessengerError && error.kind === "network",
+  )
+  assert.deepEqual(client.getOutbox().map((item) => item.txnId), ["txn-a", "txn-b"])
+  online = true
+  events.emit("sync")
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(delivered, [
+    { body: "첫째", txnId: "txn-a" },
+    { body: "둘째", txnId: "txn-b" },
+  ])
+  assert.equal(client.getOutbox().length, 0)
+  client.stop()
+})
+
+test("flushOutbox는 비네트워크 오류(403 등) 포이즌 항목을 제거하고 후속 항목을 FIFO 순서로 계속 전송한다", async () => {
+  let online = false
+  const delivered: Array<{ body: string; txnId?: string }> = []
+  const client = AxMessengerClient.fromSession(SESSION, fakeClient({
+    sendEvent: async (_roomId: string, _type: string, content: Record<string, unknown>, txnId?: string) => {
+      if (!online) throw Object.assign(new Error("offline"), { code: "ECONNREFUSED" })
+      if (txnId === "txn-poison") {
+        throw { httpStatus: 403, errcode: "M_FORBIDDEN", message: "forbidden" }
+      }
+      delivered.push({ body: String(content.body), txnId })
+    },
+  }))
+  await assert.rejects(
+    client.sendText("!r:tenant.example.invalid", "포이즌", { txnId: "txn-poison" }),
+    (error: unknown) => error instanceof AxMessengerError && error.kind === "network",
+  )
+  await assert.rejects(
+    client.sendText("!r:tenant.example.invalid", "정상1", { txnId: "txn-valid-1" }),
+    (error: unknown) => error instanceof AxMessengerError && error.kind === "network",
+  )
+  await assert.rejects(
+    client.sendText("!r:tenant.example.invalid", "정상2", { txnId: "txn-valid-2" }),
+    (error: unknown) => error instanceof AxMessengerError && error.kind === "network",
+  )
+  assert.deepEqual(client.getOutbox().map((item) => item.txnId), ["txn-poison", "txn-valid-1", "txn-valid-2"])
+
+  online = true
+  const flushed = await client.flushOutbox()
+  assert.equal(flushed, 2)
+  assert.deepEqual(delivered, [
+    { body: "정상1", txnId: "txn-valid-1" },
+    { body: "정상2", txnId: "txn-valid-2" },
+  ])
+  assert.equal(client.getOutbox().length, 0)
+})
+
+test("flushOutbox는 포이즌 항목 제거 전 비밀값을 마스킹한 경고 로그를 남긴다", async () => {
+  let online = false
+  const warnings: string[] = []
+  const origWarn = console.warn
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map((arg) => String(arg)).join(" "))
+  }
+  try {
+    const client = AxMessengerClient.fromSession(SESSION, fakeClient({
+      sendEvent: async (_roomId: string, _eventType: string, _content: Record<string, unknown>, txnId?: string) => {
+        if (!online) {
+          throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })
+        }
+        if (txnId === "txn-poison-log") {
+          throw Object.assign(
+            new Error("M_FORBIDDEN Bearer syt_secret_token_999 access_token=tok_secret_123"),
+            { httpStatus: 403, errcode: "M_FORBIDDEN" },
+          )
+        }
+        return {}
+      },
+    }))
+
+    await assert.rejects(
+      client.sendText("!r:tenant.example.invalid", "포이즌-로그", { txnId: "txn-poison-log" }),
+      (error: unknown) => error instanceof AxMessengerError && error.kind === "network",
+    )
+
+    online = true
+    const flushed = await client.flushOutbox()
+    assert.equal(flushed, 0)
+    assert.equal(client.getOutbox().length, 0)
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0], /txn-poison-log/)
+    assert.doesNotMatch(warnings[0], /syt_secret_token_999/)
+    assert.doesNotMatch(warnings[0], /tok_secret_123/)
+  } finally {
+    console.warn = origWarn
+  }
+})

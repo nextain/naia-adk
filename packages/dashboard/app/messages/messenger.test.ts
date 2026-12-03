@@ -71,7 +71,11 @@ describe("메신저 REST 호출 모양(약속)", () => {
     assert.equal(calls[1][0], "/api/portal/messenger/channels/c1/messages?before=m5&limit=50")
     const created = await postMessage("c1", "hi", "m1", [], fake)
     assert.equal(created.id, "m9")
-    assert.deepEqual(JSON.parse(String(calls[2][1]?.body)), { body: "hi", reply_to_id: "m1" })
+    const postedBody = JSON.parse(String(calls[2][1]?.body))
+    assert.equal(postedBody.body, "hi")
+    assert.equal(postedBody.reply_to_id, "m1")
+    assert.equal(typeof postedBody.txn_id, "string")
+    assert.ok(postedBody.txn_id.length >= 8)
     await toggleReaction("m1", "👍", false, fake)
     assert.equal(calls[3][0], "/api/portal/messenger/messages/m1/reactions")
     assert.equal(calls[3][1]?.method, "POST")
@@ -90,7 +94,11 @@ describe("메신저 REST 호출 모양(약속)", () => {
       return Response.json({ id: "m9", channel_id: "c1", body: "" })
     }) as unknown as typeof fetch
     await postMessage("c1", "", null, ["a1"], fake)
-    assert.deepEqual(sent, { body: "", attachment_ids: ["a1"] })
+    const sentObj = sent as Record<string, unknown>
+    assert.equal(sentObj.body, "")
+    assert.deepEqual(sentObj.attachment_ids, ["a1"])
+    assert.equal(typeof sentObj.txn_id, "string")
+    assert.ok((sentObj.txn_id as string).length >= 8)
   })
 
   describe("직접 링크 대상까지 이전 페이지 불러오기", () => {
@@ -362,5 +370,352 @@ describe("messageAuthorLabel", () => {
     assert.equal(messageAuthorLabel({ author_id: "kim", author_name: "김 대리" }), "김 대리")
     assert.equal(messageAuthorLabel({ author_id: "kim", author_name: null }), "kim")
     assert.notEqual(messageAuthorLabel({ author_id: "coder" }), "")
+  })
+})
+
+describe("PR-4 bridge: idempotent txn_id, thread_root_id, task_id, 403 & 202", () => {
+  it("generates or preserves txn_id and passes thread_root_id/task_id in postMessage", async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const mockFetch = (async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}"))
+      calls.push(body)
+      return new Response(
+        JSON.stringify({
+          id: "m-1",
+          channel_id: "c1",
+          author_id: "u1",
+          author_kind: "human",
+          body: body.body,
+          reply_to_id: body.reply_to_id ?? null,
+          thread_root_id: body.thread_root_id ?? null,
+          txn_id: body.txn_id ?? null,
+          task_id: body.task_id ?? null,
+          created_at: "2026-11-30T00:00:00Z",
+          reactions: [],
+          attachments: [],
+          approval: null,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )
+    }) as typeof fetch
+
+    const mod = await import("./messenger.ts")
+    const first = await (mod.postMessage as any)("c1", "hello", null, [], mockFetch, {
+      threadRootId: "root-1",
+      txnId: "txn-fixed-1",
+      taskId: "TASK-42",
+    })
+    assert.equal(calls[0].txn_id, "txn-fixed-1")
+    assert.equal(calls[0].thread_root_id, "root-1")
+    assert.equal(calls[0].task_id, "TASK-42")
+    assert.equal((first as any).task_id, "TASK-42")
+
+    // Generates valid unique txn_ids and auto-generates txn_id when omitted
+    const gen1 = (mod as any).generateTxnId()
+    const gen2 = (mod as any).generateTxnId()
+    assert.equal(typeof gen1, "string")
+    assert.ok(gen1.length >= 8 && gen1 !== gen2)
+    await mod.postMessage("c1", "legacy-call", null, [], mockFetch)
+    assert.equal(typeof calls[1].txn_id, "string")
+    assert.ok((calls[1].txn_id as string).length >= 8)
+    assert.notEqual(calls[1].txn_id, "txn-fixed-1")
+  })
+
+  it("deduplicates queued 202 entry by txn_id when real delivered message arrives", async () => {
+    const mod = await import("./messenger.ts")
+    const queued = mod.normalizeMessage({
+      id: "txn-dedup-1",
+      channel_id: "c1",
+      author_id: "owner",
+      author_kind: "human",
+      body: "offline msg",
+      txn_id: "txn-dedup-1",
+      delivery_status: "queued",
+      created_at: "2026-11-30T00:00:00.000Z",
+    })
+    const delivered = mod.normalizeMessage({
+      id: "01JREALSERVERID0000000001",
+      channel_id: "c1",
+      author_id: "owner",
+      author_kind: "human",
+      body: "offline msg",
+      txn_id: "txn-dedup-1",
+      created_at: "2026-11-30T00:00:01.000Z",
+    })
+    const merged = mod.upsertMessage([queued], delivered)
+    assert.equal(merged.length, 1)
+    assert.equal(merged[0].id, "01JREALSERVERID0000000001")
+    assert.notEqual(merged[0].delivery_status, "queued")
+  })
+
+  it("surfaces 403 ACL error as non-secret forbidden error and 202 as queued", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    const fetch403 = (async () =>
+      new Response(JSON.stringify({ error: "secret-internal-token-xyz" }), { status: 403 })) as typeof fetch
+    let caught: unknown = null
+    try {
+      await mod.postMessage("c1", "denied", null, [], fetch403)
+    } catch (e) {
+      caught = e
+    }
+    assert.ok(caught instanceof mod.MessengerApiError)
+    assert.equal((caught as any).status, 403)
+    assert.equal((caught as any).kind, "forbidden")
+    const msgKo = mod.describeSendError(caught, "ko")
+    assert.ok(msgKo.includes("권한"))
+    assert.ok(!msgKo.includes("secret-internal-token-xyz"))
+
+    const fetch202 = (async () =>
+      new Response(
+        JSON.stringify({ id: "q-1", channel_id: "c1", body: "offline", txn_id: "txn-q" }),
+        { status: 202, headers: { "content-type": "application/json" } },
+      )) as typeof fetch
+    const queued = await mod.postMessage("c1", "offline", null, [], fetch202, { txnId: "txn-q" })
+    assert.equal(queued.delivery_status, "queued")
+  })
+
+  it("validates safeTaskId and taskHref strictly against XSS", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    assert.equal(mod.safeTaskId("TASK-2026_01:a"), "TASK-2026_01:a")
+    assert.equal(mod.taskHref("TASK-2026_01:a"), "/work?task=TASK-2026_01%3Aa")
+    assert.equal(mod.safeTaskId("<script>alert(1)</script>"), null)
+    assert.equal(mod.safeTaskId("javascript:alert(1)"), null)
+    assert.equal(mod.safeTaskId("../etc/passwd"), null)
+    assert.equal(mod.taskHref("<img onerror=1>"), null)
+  })
+
+  it("PR-5: createChannel, updateChannel, fetchChannelMembers, addChannelMember, removeChannelMember helpers", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    const calls: Array<{ url: string; method: string; body?: any }> = []
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? "GET"
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined
+      calls.push({ url, method, body })
+      if (method === "POST" && url.endsWith("/channels")) {
+        return new Response(JSON.stringify({ id: "ch-1", name: body.name, kind: "channel", visibility: body.visibility ?? "public", unread: 0, my_role: "admin" }), { status: 201 })
+      }
+      if (method === "PATCH" && url.endsWith("/channels/ch-1")) {
+        return new Response(JSON.stringify({ id: "ch-1", name: body.name, kind: "channel", visibility: body.visibility, unread: 0, my_role: "admin" }), { status: 200 })
+      }
+      if (method === "GET" && url.endsWith("/channels/ch-1/members")) {
+        return new Response(JSON.stringify({ members: [{ memberId: "owner", role: "admin", addedAt: 1000 }] }), { status: 200 })
+      }
+      if (method === "POST" && url.endsWith("/channels/ch-1/members")) {
+        return new Response(JSON.stringify({ memberId: body.memberId, role: body.role ?? "member", addedAt: 2000 }), { status: 201 })
+      }
+      if (method === "DELETE" && url.endsWith("/channels/ch-1/members/bob")) {
+        return new Response(JSON.stringify({ removed: true, memberId: "bob" }), { status: 200 })
+      }
+      return new Response("not found", { status: 404 })
+    }) as typeof fetch
+
+    const created = await mod.createChannel({ name: "새-채널", visibility: "private" }, fakeFetch)
+    assert.equal(created.id, "ch-1")
+    assert.equal(created.visibility, "private")
+
+    const updated = await mod.updateChannel("ch-1", { name: "변경-채널", visibility: "public" }, fakeFetch)
+    assert.equal(updated.name, "변경-채널")
+    assert.equal(updated.visibility, "public")
+
+    const members = await mod.fetchChannelMembers("ch-1", fakeFetch)
+    assert.equal(members.length, 1)
+    assert.equal(members[0].memberId, "owner")
+
+    const added = await mod.addChannelMember("ch-1", { memberId: "bob", role: "member" }, fakeFetch)
+    assert.equal(added.memberId, "bob")
+
+    await mod.removeChannelMember("ch-1", "bob", fakeFetch)
+    assert.equal(calls.length, 5)
+  })
+
+  it("PR-6: openDm and searchMessages helpers", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    const calls: Array<{ url: string; method: string; body?: any }> = []
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? "GET"
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined
+      calls.push({ url, method, body })
+      if (method === "POST" && url.endsWith("/dms")) {
+        return new Response(JSON.stringify({ id: "dm:alice:bob", name: "bob", kind: "dm", visibility: "private", unread: 0 }), { status: 201 })
+      }
+      if (method === "GET" && url.includes("/messages/search?")) {
+        return new Response(JSON.stringify({
+          results: [{ id: "m1", channel_id: "dm:alice:bob", author: "bob", body: "hello search", created_at: 1700000000000, thread_root_id: null }],
+        }), { status: 200 })
+      }
+      return new Response("not found", { status: 404 })
+    }) as typeof fetch
+
+    const dm = await mod.openDm("bob", fakeFetch)
+    assert.equal(dm.id, "dm:alice:bob")
+    assert.equal(dm.kind, "dm")
+
+    const results = await mod.searchMessages("hello", "dm:alice:bob", 10, fakeFetch)
+    assert.equal(results.length, 1)
+    assert.equal(results[0].id, "m1")
+    assert.ok(calls[1].url.includes("q=hello"))
+    assert.ok(calls[1].url.includes("channelId=dm%3Aalice%3Abob"))
+    assert.ok(calls[1].url.includes("limit=10"))
+  })
+
+  it("PR-7: fetchMentions helper and Channel.unread_mentions_count normalization", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    const calls: string[] = []
+    const fakeFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      calls.push(url)
+      if (url.includes("/mentions")) {
+        return new Response(
+          JSON.stringify({
+            mentions: [
+              {
+                message_id: "m-mention-1",
+                channel_id: "자유",
+                author: "alice",
+                body: "@bob 확인 부탁해",
+                created_at: 1700000000000,
+                thread_root_id: null,
+                unread: true,
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.endsWith("/channels")) {
+        return new Response(
+          JSON.stringify([{ id: "자유", name: "자유", kind: "channel", unread: 3, unread_mentions_count: 2 }]),
+          { status: 200 },
+        )
+      }
+      return new Response("not found", { status: 404 })
+    }) as typeof fetch
+
+    const mentions = await mod.fetchMentions(true, 15, fakeFetch)
+    assert.equal(mentions.length, 1)
+    assert.equal(mentions[0].message_id, "m-mention-1")
+    assert.equal(mentions[0].unread, true)
+    assert.ok(calls[0].includes("/mentions"))
+    assert.ok(calls[0].includes("unreadOnly=true"))
+    assert.ok(calls[0].includes("limit=15"))
+
+    const channels = await mod.loadChannels(fakeFetch)
+    assert.equal(channels[0].unread_mentions_count, 2)
+  })
+
+  it("PR-8: editMessage/deleteMessage helpers and SSE message_updated/message_deleted state updates", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    const calls: Array<{ url: string; method: string; body?: any }> = []
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? "GET"
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined
+      calls.push({ url, method, body })
+      if (method === "PATCH" && url.endsWith("/messages/m-1")) {
+        return new Response(
+          JSON.stringify({ id: "m-1", channel_id: "자유", author_id: "alice", author_kind: "human", body: body.body, created_at: "2026-12-01T00:00:00Z", edited_at: "2026-12-01T00:01:00Z" }),
+          { status: 200 },
+        )
+      }
+      if (method === "DELETE" && url.endsWith("/messages/m-1")) {
+        return new Response(
+          JSON.stringify({ id: "m-1", channel_id: "자유", author_id: "alice", author_kind: "human", body: "", created_at: "2026-12-01T00:00:00Z", deleted_at: "2026-12-01T00:02:00Z" }),
+          { status: 200 },
+        )
+      }
+      return new Response("not found", { status: 404 })
+    }) as typeof fetch
+
+    const edited = await mod.editMessage("m-1", "수정된 본문", fakeFetch)
+    assert.equal(edited.body, "수정된 본문")
+    assert.equal(edited.edited_at, "2026-12-01T00:01:00Z")
+    assert.equal(calls[0].method, "PATCH")
+
+    const deleted = await mod.deleteMessage("m-1", fakeFetch)
+    assert.equal(deleted.body, "")
+    assert.equal(deleted.deleted_at, "2026-12-01T00:02:00Z")
+    assert.equal(calls[1].method, "DELETE")
+
+    const initialState = {
+      channels: [{ id: "자유", name: "자유", kind: "channel", unread: 0 }],
+      messages: {
+        자유: [
+          mod.normalizeMessage({ id: "m-1", channel_id: "자유", author_id: "alice", author_kind: "human", body: "원본", created_at: "2026-12-01T00:00:00Z" }),
+        ],
+      },
+      alerts: [],
+    }
+    const afterUpdate = mod.applyStreamEvent(initialState, "message_updated", edited, { activeChannelId: "자유", viewerId: "bob" })
+    assert.equal(afterUpdate.state.messages["자유"][0].body, "수정된 본문")
+    assert.equal(afterUpdate.state.messages["자유"][0].edited_at, "2026-12-01T00:01:00Z")
+
+    const afterDelete = mod.applyStreamEvent(afterUpdate.state, "message_deleted", deleted, { activeChannelId: "자유", viewerId: "bob" })
+    assert.equal(afterDelete.state.messages["자유"][0].body, "")
+    assert.equal(afterDelete.state.messages["자유"][0].deleted_at, "2026-12-01T00:02:00Z")
+  })
+
+  it("PR-9: fetchChannelPins, pinMessage, unpinMessage, and pin_updated SSE event", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    const calls: Array<{ url: string; method: string }> = []
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? "GET"
+      calls.push({ url, method })
+      if (method === "GET" && url.includes("/channels/") && url.endsWith("/pins")) {
+        return new Response(
+          JSON.stringify({
+            pins: [
+              {
+                message_id: "m-1",
+                channel_id: "자유",
+                pinned_by: "alice",
+                pinned_at: "2026-12-01T00:05:00Z",
+                author: "alice",
+                body: "공지 메시지",
+                created_at: 1700000000000,
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (method === "POST" && url.includes("/pins/m-1")) {
+        return new Response(
+          JSON.stringify({ message_id: "m-1", channel_id: "자유", pinned_by: "alice", pinned_at: "2026-12-01T00:05:00Z" }),
+          { status: 200 },
+        )
+      }
+      if (method === "DELETE" && url.includes("/pins/m-1")) {
+        return new Response(JSON.stringify({ unpinned: true, channel_id: "자유", message_id: "m-1" }), { status: 200 })
+      }
+      return new Response("not found", { status: 404 })
+    }) as typeof fetch
+
+    const pins = await mod.fetchChannelPins("자유", fakeFetch)
+    assert.equal(pins.length, 1)
+    assert.equal(pins[0].message_id, "m-1")
+    assert.equal(calls[0].method, "GET")
+
+    const pinned = await mod.pinMessage("자유", "m-1", fakeFetch)
+    assert.equal(pinned.message_id, "m-1")
+    assert.equal(calls[1].method, "POST")
+
+    await mod.unpinMessage("자유", "m-1", fakeFetch)
+    assert.equal(calls[2].method, "DELETE")
+
+    const initialState = {
+      channels: [{ id: "자유", name: "자유", kind: "channel", unread: 0 }],
+      messages: { 자유: [] },
+      alerts: [],
+    }
+    const ev = mod.applyStreamEvent(
+      initialState,
+      "pin_updated",
+      { channel_id: "자유", message_id: "m-1", action: "pinned" },
+      { activeChannelId: "자유", viewerId: "alice" },
+    )
+    assert.equal(ev.refetchPins, "자유")
   })
 })

@@ -3,9 +3,12 @@ import test from "node:test"
 import {
   createRoom,
   createUsageCollector,
+  getRoomPowerLevels,
   invite,
+  kickUser,
   provisionAccount,
   setDisplayName,
+  setRoomPowerLevels,
 } from "./admin.js"
 import { AxMessengerError, httpStatusOfAxError } from "./errors.js"
 
@@ -304,4 +307,244 @@ test("사용량 자리는 기록을 쌓고 잘못된 값은 막는다", () => {
     () => collector.record({ kind: "file", bytes: -1 }),
     (error: unknown) => error instanceof AxMessengerError && error.kind === "invalid-input",
   )
+})
+
+// PR-2: Matrix 방 권한(m.room.power_levels) 및 공통 계정 ACL
+test("createRoom은 powerLevels 프리셋을 initial_state의 m.room.power_levels로 포함한다", async () => {
+  let captured: Record<string, unknown> | undefined
+  const createClient = (() => ({
+    createRoom: async (options: Record<string, unknown>) => {
+      captured = options
+      return { room_id: "!acl:tenant.example.invalid" }
+    },
+    stopClient: () => {},
+  })) as unknown as typeof import("matrix-js-sdk").createClient
+
+  const roomId = await createRoom(
+    SESSION,
+    "공용 운영 방",
+    ["@bot:tenant.example.invalid", "@member:tenant.example.invalid"],
+    {
+      createClient,
+      powerLevels: {
+        users: {
+          "@admin:tenant.example.invalid": 100,
+          "@bot:tenant.example.invalid": 50,
+          "@member:tenant.example.invalid": 0,
+        },
+        usersDefault: 0,
+        invite: 50,
+        kick: 50,
+      },
+    },
+  )
+
+  assert.equal(roomId, "!acl:tenant.example.invalid")
+  const initialState = (captured?.["initial_state"] ?? []) as Array<{
+    type: string
+    state_key: string
+    content: Record<string, unknown>
+  }>
+  const powerState = initialState.find((event) => event.type === "m.room.power_levels")
+  assert.ok(powerState, "m.room.power_levels 상태 이벤트가 포함되어야 한다")
+  assert.equal(powerState.state_key, "")
+  assert.deepEqual(powerState.content, {
+    users: {
+      "@admin:tenant.example.invalid": 100,
+      "@bot:tenant.example.invalid": 50,
+      "@member:tenant.example.invalid": 0,
+    },
+    users_default: 0,
+    invite: 50,
+    kick: 50,
+  })
+})
+
+test("setRoomPowerLevels는 음수·비정수·잘못된 Matrix userId를 invalid-input으로 거부한다", async () => {
+  let called = 0
+  const createClient = (() => ({
+    sendStateEvent: async () => {
+      called += 1
+      return {}
+    },
+    stopClient: () => {},
+  })) as unknown as typeof import("matrix-js-sdk").createClient
+
+  const invalidCases = [
+    { users: { "@admin:tenant.example.invalid": -1 } },
+    { users: { "@admin:tenant.example.invalid": 12.5 } },
+    { users: { "invalid-user-id": 50 } },
+    { invite: -10 },
+    { kick: 3.14 },
+  ]
+
+  for (const powerLevels of invalidCases) {
+    await assert.rejects(
+      setRoomPowerLevels(SESSION, "!room:tenant.example.invalid", powerLevels, { createClient }),
+      (error: unknown) => error instanceof AxMessengerError && error.kind === "invalid-input",
+    )
+  }
+  assert.equal(called, 0)
+})
+
+test("권한 없는 세션의 setRoomPowerLevels와 kickUser는 HTTP 403을 forbidden으로 정규화한다", async () => {
+  const forbiddenError = Object.assign(
+    new Error("M_FORBIDDEN Bearer syt_secret_token_999 access_token=tok_secret_123"),
+    { httpStatus: 403, errcode: "M_FORBIDDEN" },
+  )
+  const createClient = (() => ({
+    sendStateEvent: async () => { throw forbiddenError },
+    kick: async () => { throw forbiddenError },
+    stopClient: () => {},
+  })) as unknown as typeof import("matrix-js-sdk").createClient
+
+  await assert.rejects(
+    setRoomPowerLevels(
+      SESSION,
+      "!room:tenant.example.invalid",
+      { users: { "@member:tenant.example.invalid": 0 }, invite: 50, kick: 50 },
+      { createClient },
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof AxMessengerError)
+      assert.equal(error.kind, "forbidden")
+      assert.equal(httpStatusOfAxError(error), 403)
+      assert.doesNotMatch(error.detail, SECRET_RE)
+      assert.doesNotMatch(error.detail, /syt_secret_token_999|tok_secret_123/)
+      return true
+    },
+  )
+
+  await assert.rejects(
+    kickUser(SESSION, "!room:tenant.example.invalid", "@member:tenant.example.invalid", "권한 회수", { createClient }),
+    (error: unknown) => {
+      assert.ok(error instanceof AxMessengerError)
+      assert.equal(error.kind, "forbidden")
+      assert.equal(httpStatusOfAxError(error), 403)
+      assert.doesNotMatch(error.detail, SECRET_RE)
+      assert.doesNotMatch(error.detail, /syt_secret_token_999|tok_secret_123/)
+      return true
+    },
+  )
+})
+
+test("공통 계정 공용 방과 비공개 그룹 방 ACL 분리(조회·변경·추방 및 로그 비밀값 무노출)", async () => {
+  const stateByRoom = new Map<string, Record<string, unknown>>([
+    ["!shared:tenant.example.invalid", {
+      users: {
+        "@admin:tenant.example.invalid": 100,
+        "@shared-account:tenant.example.invalid": 0,
+      },
+      users_default: 0,
+      invite: 50,
+      kick: 50,
+    }],
+    ["!private:tenant.example.invalid", {
+      users: {
+        "@admin:tenant.example.invalid": 100,
+        "@bot:tenant.example.invalid": 50,
+      },
+      users_default: 0,
+      invite: 100,
+      kick: 100,
+    }],
+  ])
+  const kicked: Array<[string, string, string | undefined]> = []
+
+  const createClient = (() => ({
+    getStateEvent: async (roomId: string, eventType: string) => {
+      assert.equal(eventType, "m.room.power_levels")
+      return stateByRoom.get(roomId) ?? {}
+    },
+    sendStateEvent: async (roomId: string, eventType: string, content: Record<string, unknown>) => {
+      assert.equal(eventType, "m.room.power_levels")
+      stateByRoom.set(roomId, content)
+      return { event_id: "$ev1" }
+    },
+    kick: async (roomId: string, userId: string, reason?: string) => {
+      kicked.push([roomId, userId, reason])
+      return {}
+    },
+    stopClient: () => {},
+  })) as unknown as typeof import("matrix-js-sdk").createClient
+
+  const sharedAcl = await getRoomPowerLevels(SESSION, "!shared:tenant.example.invalid", { createClient })
+  const privateAcl = await getRoomPowerLevels(SESSION, "!private:tenant.example.invalid", { createClient })
+
+  assert.equal(sharedAcl.invite, 50)
+  assert.equal(privateAcl.invite, 100)
+  assert.equal(sharedAcl.users?.["@shared-account:tenant.example.invalid"], 0)
+  assert.equal(privateAcl.users?.["@shared-account:tenant.example.invalid"], undefined)
+
+  await setRoomPowerLevels(
+    SESSION,
+    "!private:tenant.example.invalid",
+    {
+      users: {
+        "@admin:tenant.example.invalid": 100,
+        "@bot:tenant.example.invalid": 50,
+      },
+      usersDefault: 0,
+      invite: 50,
+      kick: 50,
+    },
+    { createClient },
+  )
+  const updatedPrivateAcl = await getRoomPowerLevels(SESSION, "!private:tenant.example.invalid", { createClient })
+  assert.equal(updatedPrivateAcl.invite, 50)
+  assert.equal(updatedPrivateAcl.kick, 50)
+
+  await kickUser(
+    SESSION,
+    "!private:tenant.example.invalid",
+    "@shared-account:tenant.example.invalid",
+    "비공개 그룹 방 접근 분리",
+    { createClient },
+  )
+  assert.deepEqual(kicked, [
+    ["!private:tenant.example.invalid", "@shared-account:tenant.example.invalid", "비공개 그룹 방 접근 분리"],
+  ])
+})
+
+test("checkRoomId는 !local:server 형식이 아닌 roomId를 Matrix 호출 없이 invalid-input으로 거부한다", async () => {
+  let called = 0
+  const createClient = (() => ({
+    getStateEvent: async () => {
+      called += 1
+      return {}
+    },
+    sendStateEvent: async () => {
+      called += 1
+      return {}
+    },
+    kick: async () => {
+      called += 1
+      return {}
+    },
+    stopClient: () => {},
+  })) as unknown as typeof import("matrix-js-sdk").createClient
+
+  const invalidRoomIds = [
+    "nope",
+    "room:tenant.example.invalid",
+    "!no-server",
+    "!has space:tenant.example.invalid",
+    "   ",
+  ]
+
+  for (const roomId of invalidRoomIds) {
+    await assert.rejects(
+      getRoomPowerLevels(SESSION, roomId, { createClient }),
+      (error: unknown) => error instanceof AxMessengerError && error.kind === "invalid-input",
+    )
+    await assert.rejects(
+      setRoomPowerLevels(SESSION, roomId, { invite: 50 }, { createClient }),
+      (error: unknown) => error instanceof AxMessengerError && error.kind === "invalid-input",
+    )
+    await assert.rejects(
+      kickUser(SESSION, roomId, "@member:tenant.example.invalid", "reason", { createClient }),
+      (error: unknown) => error instanceof AxMessengerError && error.kind === "invalid-input",
+    )
+  }
+  assert.equal(called, 0)
 })

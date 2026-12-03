@@ -26,6 +26,7 @@ import { DocsView } from "../docs/DocsView.tsx"
 import { DocEditor } from "../docs/DocEditor.tsx"
 import DocsPage from "../docs/page.tsx"
 import { MessengerView } from "../messages/MessengerView.tsx"
+import { MessageItem } from "../messages/MessageItem.tsx"
 import type { MessengerState } from "../messages/messenger.ts"
 import AxMessengerPage from "../ax/messenger/page.tsx"
 
@@ -693,5 +694,78 @@ describe("fx2 finding H1 + H-L4: useEffect locale/t dependencies and DocsViewer 
         app.unmount()
       }
     })
+  })
+
+  it("MessengerView and MessageItem render zero Hangul in en locale (edited, deleted, pinned, actions)", () => {
+    const enHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <div>
+          <MessengerView
+            initialState={{
+              channels: [{ id: "general", name: "general", kind: "channel", visibility: "public", unread: 0 }],
+              messages: {
+                general: [
+                  {
+                    id: "m1",
+                    channel_id: "general",
+                    author_id: "alice",
+                    author_kind: "human",
+                    body: "hello",
+                    created_at: "2026-12-02T00:00:00Z",
+                    edited_at: "2026-12-02T00:01:00Z",
+                    reply_to_id: null,
+                    thread_root_id: null,
+                    approval: null,
+                    attachments: [],
+                    reactions: [],
+                  },
+                  {
+                    id: "m2",
+                    channel_id: "general",
+                    author_id: "alice",
+                    author_kind: "human",
+                    body: "gone",
+                    created_at: "2026-12-02T00:02:00Z",
+                    deleted_at: "2026-12-02T00:03:00Z",
+                    reply_to_id: null,
+                    thread_root_id: null,
+                    approval: null,
+                    attachments: [],
+                    reactions: [],
+                  },
+                ],
+              },
+              alerts: [],
+            }}
+            initialChannelId="general"
+            viewerId="alice"
+          />
+          <MessageItem
+            message={{
+              id: "m3",
+              channel_id: "general",
+              author_id: "alice",
+              author_kind: "human",
+              body: "pinned post",
+              created_at: "2026-12-02T00:00:00Z",
+              edited_at: "2026-12-02T00:01:00Z",
+              reply_to_id: null,
+              thread_root_id: null,
+              approval: null,
+              attachments: [],
+              reactions: [],
+            }}
+            viewerId="alice"
+            isPinned
+            canPin
+            onEdit={async () => {}}
+            onDelete={async () => {}}
+            onPin={async () => {}}
+            onUnpin={async () => {}}
+          />
+        </div>
+      </I18nProvider>,
+    )
+    assert.equal(HANGUL.test(enHtml), false, `en MessengerView/MessageItem must contain zero Hangul, got: ${enHtml.match(/[\uAC00-\uD7A3]+/g)?.join(", ")}`)
   })
 })

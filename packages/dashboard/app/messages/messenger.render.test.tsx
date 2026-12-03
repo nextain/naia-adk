@@ -201,4 +201,400 @@ describe("대화 화면 (메신저 1차)", () => {
     const html = render(<MessageItem message={m("x")} onReply={() => undefined} onReact={() => undefined} now={now} />)
     assert.ok(html.includes('data-testid="msg-reaction-add"') && html.includes('data-testid="msg-reply"'))
   })
+
+  it("PR-4: 안전한 task_id 배지 링크를 표시하고 XSS 값은 무시한다", () => {
+    const withTask = render(<MessageItem message={{ ...m("t1"), task_id: "TASK-2026-009" } as any} now={now} />)
+    assert.ok(withTask.includes('data-testid="msg-task-link"'))
+    assert.ok(withTask.includes('href="/work?task=TASK-2026-009"'))
+    assert.ok(withTask.includes("TASK-2026-009"))
+
+    const withXss = render(<MessageItem message={{ ...m("t2"), task_id: '"><script>alert(1)</script>' } as any} now={now} />)
+    assert.ok(!withXss.includes('data-testid="msg-task-link"'))
+    assert.ok(!withXss.includes("<script>"))
+  })
+
+  it("PR-4: 오프라인 대기열(queued) 상태 배지를 표시한다", () => {
+    const queued = render(<MessageItem message={{ ...m("q1"), delivery_status: "queued" } as any} now={now} />)
+    assert.ok(queued.includes('data-testid="msg-queued-badge"'))
+  })
+
+  it("PR-4 polish: Composer retains pendingTxnId on pure retry, but resets it on text/file edit", async () => {
+    const mod = (await import("./Composer.tsx")) as any
+    assert.equal(typeof mod.setDraftText, "function")
+    assert.equal(typeof mod.setDraftFiles, "function")
+    assert.equal(typeof mod.resolveSendTxnId, "function")
+
+    const initial = mod.createComposerDraft("hello")
+    const firstTxn = mod.resolveSendTxnId(initial)
+    assert.equal(typeof firstTxn, "string")
+    const afterFailedSend = { ...initial, pendingTxnId: firstTxn, error: "failed" }
+    // Pure retry reuses pendingTxnId
+    assert.equal(mod.resolveSendTxnId(afterFailedSend), firstTxn)
+
+    // Editing text resets pendingTxnId to undefined, yielding a fresh txn_id
+    const afterTextEdit = mod.setDraftText(afterFailedSend, "hello edited")
+    assert.equal(afterTextEdit.pendingTxnId, undefined)
+    const freshTxn = mod.resolveSendTxnId(afterTextEdit)
+    assert.notEqual(freshTxn, firstTxn)
+
+    // Editing files also resets pendingTxnId to undefined
+    const afterFailed2 = { ...afterTextEdit, pendingTxnId: freshTxn }
+    const afterFileEdit = mod.setDraftFiles(afterFailed2, (prev: any[]) => [...prev, { id: "att-1", name: "a.txt" }])
+    assert.equal(afterFileEdit.pendingTxnId, undefined)
+    assert.notEqual(mod.resolveSendTxnId(afterFileEdit), freshTxn)
+  })
+
+  it("PR-4 fix: Composer textarea onChange wires setText through setDraftText to reset pendingTxnId", async () => {
+    const mod = (await import("./Composer.tsx")) as any
+    let draft = { ...mod.createComposerDraft("initial"), pendingTxnId: "txn-before-edit" }
+    const update = (next: any) => {
+      draft = typeof next === "function" ? next(draft) : next
+    }
+    let capturedTree: React.ReactElement | null = null
+    function Harness() {
+      capturedTree = Composer({
+        placeholder: "쓰기",
+        onSend: async () => undefined,
+        draftControl: { draft, update },
+      })
+      return capturedTree
+    }
+    render(<Harness />)
+    const findElement = (node: React.ReactNode, pred: (el: React.ReactElement) => boolean): React.ReactElement | null => {
+      if (!node || typeof node !== "object") return null
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findElement(item, pred)
+          if (hit) return hit
+        }
+        return null
+      }
+      if (!React.isValidElement(node)) return null
+      if (pred(node)) return node
+      return findElement((node.props as { children?: React.ReactNode }).children, pred)
+    }
+    const textarea = findElement(capturedTree, (el) => el.type === "textarea" && (el.props as any)["data-testid"] === "composer-input")
+    assert.ok(textarea, "composer-input textarea should be rendered")
+    ;(textarea.props as any).onChange({ target: { value: "edited text", selectionStart: 11 } })
+    assert.equal(draft.text, "edited text")
+    assert.equal(draft.pendingTxnId, undefined, "Composer setText must reset pendingTxnId via setDraftText")
+  })
+
+  it("PR-5: 새 채널 버튼/폼과 멤버·설정 패널의 관리자 vs 일반 멤버 권한별 UI 렌더링", () => {
+    const adminState: MessengerState = {
+      ...state(),
+      channels: [
+        { id: "sec", name: "보안방", kind: "channel", visibility: "private", my_role: "admin", unread: 0 } as any,
+      ],
+      messages: { sec: [] },
+    }
+    const members = [
+      { memberId: "owner", role: "admin" as const, addedAt: 1000 },
+      { memberId: "bob", role: "member" as const, addedAt: 2000 },
+    ]
+    const adminHtml = render(
+      <MessengerView
+        initialState={adminState}
+        initialChannelId="sec"
+        initialPanel={{ kind: "channel-settings" } as any}
+        initialChannelMembers={members as any}
+        initialShowCreateChannel={true as any}
+        disableStream
+        now={now}
+      />,
+    )
+    assert.ok(adminHtml.includes('data-testid="new-channel-btn"'), "새 채널 버튼이 있어야 한다")
+    assert.ok(adminHtml.includes('data-testid="create-channel-form"'), "새 채널 생성 폼이 있어야 한다")
+    assert.ok(adminHtml.includes('data-testid="channel-settings-btn"'), "멤버·설정 버튼이 있어야 한다")
+    assert.ok(adminHtml.includes('data-testid="channel-settings-panel"'), "멤버·설정 패널이 열려 있어야 한다")
+    assert.ok(adminHtml.includes("관리자") && adminHtml.includes("멤버"), "역할 배지가 표시되어야 한다")
+    assert.ok(adminHtml.includes('data-testid="channel-edit-form"'), "관리자에게는 채널 수정 폼이 보여야 한다")
+    assert.ok(adminHtml.includes('data-testid="channel-invite-form"'), "관리자에게는 멤버 초대 폼이 보여야 한다")
+    assert.ok(adminHtml.includes('data-testid="channel-member-remove"'), "관리자에게는 멤버 제거 버튼이 보여야 한다")
+
+    const memberState: MessengerState = {
+      ...adminState,
+      channels: [
+        { id: "sec", name: "보안방", kind: "channel", visibility: "private", my_role: "member", unread: 0 } as any,
+      ],
+    }
+    const memberHtml = render(
+      <MessengerView
+        initialState={memberState}
+        initialChannelId="sec"
+        initialPanel={{ kind: "channel-settings" } as any}
+        initialChannelMembers={members as any}
+        disableStream
+        now={now}
+      />,
+    )
+    assert.ok(memberHtml.includes('data-testid="channel-settings-panel"'), "일반 멤버도 멤버 목록 패널은 볼 수 있다")
+    assert.ok(!memberHtml.includes('data-testid="channel-edit-form"'), "일반 멤버에게는 채널 수정 폼이 숨겨져야 한다")
+    assert.ok(!memberHtml.includes('data-testid="channel-invite-form"'), "일반 멤버에게는 멤버 초대 폼이 숨겨져야 한다")
+    assert.ok(!memberHtml.includes('data-testid="channel-member-remove"'), "일반 멤버에게는 멤버 제거 버튼이 숨겨져야 한다")
+  })
+
+  it("PR-6: 사이드바 다이렉트 메시지 섹션·+ 새 DM 폼과 상단 메시지 검색 입력·결과 렌더링", () => {
+    const dmState: MessengerState = {
+      ...state(),
+      channels: [
+        { id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0 },
+        { id: "dm:alice:bob", name: "bob", kind: "dm", visibility: "private", unread: 2 },
+      ],
+      messages: { 자유: [], "dm:alice:bob": [] },
+    }
+    const html = render(
+      <MessengerView
+        initialState={dmState}
+        initialChannelId="자유"
+        initialShowCreateDm={true as any}
+        initialSearchResults={[
+          { id: "m-hit-1", channel_id: "dm:alice:bob", author: "bob", body: "검색된 DM 메시지", created_at: 1700000000000, thread_root_id: null },
+        ] as any}
+        disableStream
+        now={now}
+      />,
+    )
+    assert.ok(html.includes('data-testid="new-dm-btn"'), "+ 새 DM 버튼이 있어야 한다")
+    assert.ok(html.includes('data-testid="create-dm-form"'), "+ 새 DM 생성 폼이 있어야 한다")
+    assert.ok(html.includes('data-testid="message-search-input"'), "메시지 검색 입력창이 있어야 한다")
+    assert.ok(html.includes('data-testid="message-search-results"'), "메시지 검색 결과 패널이 있어야 한다")
+    assert.ok(html.includes("검색된 DM 메시지"), "검색 결과 본문이 렌더링되어야 한다")
+  })
+
+  it("PR-7: 채널 사이드바 @N 멘션 배지 및 헤더 @ 멘션 버튼·멘션함 패널 렌더링", () => {
+    const mentionState: MessengerState = {
+      ...state(),
+      channels: [
+        { id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0, unread_mentions_count: 0 } as any,
+        { id: "업무-요청", name: "업무-요청", kind: "channel", visibility: "public", unread: 4, unread_mentions_count: 2 } as any,
+      ],
+      messages: { 자유: [], "업무-요청": [] },
+    }
+    const html = render(
+      <MessengerView
+        initialState={mentionState}
+        initialChannelId="자유"
+        initialShowMentions={true as any}
+        initialMentions={[
+          {
+            message_id: "m-men-1",
+            channel_id: "업무-요청",
+            author: "alice",
+            body: "@demo2 확인 부탁해",
+            created_at: 1700000000000,
+            thread_root_id: null,
+            unread: true,
+          },
+        ] as any}
+        disableStream
+        now={now}
+      />,
+    )
+    assert.ok(html.includes('data-testid="channel-unread-mentions"'), "채널 사이드바에 @N 멘션 배지가 있어야 한다")
+    assert.ok(html.includes("@2"), "채널 사이드바에 @2 멘션 수가 표시되어야 한다")
+    assert.ok(html.includes('data-testid="mentions-inbox-btn"'), "헤더에 @ 멘션 버튼이 있어야 한다")
+    assert.ok(html.includes('data-testid="mentions-inbox-panel"'), "멘션함 패널이 렌더링되어야 한다")
+    assert.ok(html.includes("@demo2 확인 부탁해"), "멘션함 패널에 멘션 본문이 표시되어야 한다")
+  })
+
+  it("PR-8: MessageItem shows edit/delete for own message, hides for other member, renders (수정됨) and 삭제된 메시지입니다", () => {
+    const now = new Date("2026-12-01T08:00:00Z")
+    const ownMsg = normalizeMessage({
+      id: "m-own",
+      channel_id: "자유",
+      author_id: "alice",
+      author_kind: "human",
+      body: "내 메시지",
+      created_at: "2026-12-01T07:00:00Z",
+      edited_at: "2026-12-01T07:05:00Z",
+    })
+    const ownHtml = renderToStaticMarkup(
+      <MessageItem
+        message={ownMsg}
+        viewerId="alice"
+        onEdit={() => undefined}
+        onDelete={() => undefined}
+        now={now}
+      />,
+    )
+    assert.ok(ownHtml.includes('data-testid="msg-edit"'), "본인 메시지에 수정 버튼이 있어야 한다")
+    assert.ok(ownHtml.includes('data-testid="msg-delete"'), "본인 메시지에 삭제 버튼이 있어야 한다")
+    assert.ok(ownHtml.includes("(수정됨)"), "edited_at이 있으면 (수정됨) 배지가 표시되어야 한다")
+
+    const otherMsg = normalizeMessage({
+      id: "m-other",
+      channel_id: "자유",
+      author_id: "bob",
+      author_kind: "human",
+      body: "남의 메시지",
+      created_at: "2026-12-01T07:00:00Z",
+    })
+    const otherHtml = renderToStaticMarkup(
+      <MessageItem
+        message={otherMsg}
+        viewerId="alice"
+        isChannelAdmin={false}
+        onEdit={() => undefined}
+        onDelete={() => undefined}
+        now={now}
+      />,
+    )
+    assert.ok(!otherHtml.includes('data-testid="msg-edit"'), "타인 메시지에 수정 버튼이 없어야 한다")
+    assert.ok(!otherHtml.includes('data-testid="msg-delete"'), "일반 멤버에게 타인 메시지 삭제 버튼이 없어야 한다")
+
+    const deletedMsg = normalizeMessage({
+      id: "m-del",
+      channel_id: "자유",
+      author_id: "alice",
+      author_kind: "human",
+      body: "",
+      created_at: "2026-12-01T07:00:00Z",
+      deleted_at: "2026-12-01T07:10:00Z",
+    } as any)
+    const deletedHtml = renderToStaticMarkup(
+      <MessageItem
+        message={deletedMsg}
+        viewerId="alice"
+        onEdit={() => undefined}
+        onDelete={() => undefined}
+        now={now}
+      />,
+    )
+    assert.ok(deletedHtml.includes("삭제된 메시지입니다"), "deleted_at이 있으면 삭제된 메시지입니다가 표시되어야 한다")
+    assert.ok(!deletedHtml.includes('data-testid="msg-edit"'), "삭제된 메시지에는 수정 버튼이 없어야 한다")
+  })
+
+  it("PR-9: MessageItem renders pin/unpin buttons and handles deleteError safely; MessengerView renders pinned-messages-bar", async () => {
+    const mod = (await import("./MessageItem")) as any
+    const msg = normalizeMessage({
+      id: "m-pin-1",
+      channel_id: "자유",
+      author_id: "alice",
+      author_kind: "human",
+      body: "고정할 공지입니다",
+      created_at: "2026-12-01T07:00:00Z",
+    })
+
+    // Pin button when not pinned
+    const unpinnedHtml = renderToStaticMarkup(
+      <MessageItem
+        message={msg}
+        viewerId="alice"
+        canPin={true}
+        isPinned={false}
+        onPin={() => undefined}
+        onUnpin={() => undefined}
+        now={now}
+      />,
+    )
+    assert.ok(unpinnedHtml.includes('data-testid="msg-pin"'), "고정 버튼이 렌더링되어야 한다")
+    assert.ok(unpinnedHtml.includes("고정"), "고정 라벨이 있어야 한다")
+
+    // Unpin button when pinned
+    const pinnedHtml = renderToStaticMarkup(
+      <MessageItem
+        message={msg}
+        viewerId="alice"
+        canPin={true}
+        isPinned={true}
+        onPin={() => undefined}
+        onUnpin={() => undefined}
+        now={now}
+      />,
+    )
+    assert.ok(pinnedHtml.includes('data-testid="msg-unpin"'), "고정 해제 버튼이 렌더링되어야 한다")
+    assert.ok(pinnedHtml.includes("고정 해제"), "고정 해제 라벨이 있어야 한다")
+
+    // deleteError handling: runMessageDelete catches rejection without unhandled rejection
+    assert.equal(typeof mod.runMessageDelete, "function", "runMessageDelete 헬퍼가 export되어야 한다")
+    let capturedError: string | null = null
+    const ok = await mod.runMessageDelete(
+      async () => {
+        throw new Error("HTTP 500")
+      },
+      msg,
+      (err: string | null) => {
+        capturedError = err
+      },
+    )
+    assert.equal(ok, false)
+    assert.ok(capturedError, "삭제 실패 시 deleteError 메시지가 설정되어야 한다")
+
+    const errHtml = renderToStaticMarkup(
+      <MessageItem
+        message={msg}
+        viewerId="alice"
+        initialDeleteError="삭제하지 못했습니다."
+        now={now}
+      />,
+    )
+    assert.ok(errHtml.includes('data-testid="msg-delete-error"'), "deleteError UI 배너가 렌더링되어야 한다")
+
+    // MessengerView renders pinned-messages-bar
+    const state: MessengerState = {
+      channels: [{ id: "자유", name: "자유", kind: "channel", unread: 0, my_role: "admin" }],
+      messages: { 자유: [msg] },
+      alerts: [],
+    }
+    const viewHtml = renderToStaticMarkup(
+      <MessengerView
+        initialChannelId="자유"
+        viewerId="alice"
+        initialState={state}
+        initialPins={[
+          {
+            message_id: "m-pin-1",
+            channel_id: "자유",
+            pinned_by: "alice",
+            pinned_at: "2026-12-01T07:05:00Z",
+            author: "alice",
+            body: "고정할 공지입니다",
+            created_at: "2026-12-01T07:00:00Z",
+          },
+        ]}
+        disableStream
+        now={now}
+      />,
+    )
+    assert.ok(viewHtml.includes('data-testid="pinned-messages-bar"'), "고정 메시지 바가 렌더링되어야 한다")
+    assert.ok(viewHtml.includes("고정된 메시지 본문이 표시되어야 한다") || viewHtml.includes("고정할 공지입니다"), "고정된 메시지 본문이 표시되어야 한다")
+  })
+
+  it("PR-10: MessageItem handles pinError safely via runMessagePin and renders msg-pin-error banner", async () => {
+    const mod = (await import("./MessageItem")) as any
+    const msg = normalizeMessage({
+      id: "m-pin-err-1",
+      channel_id: "자유",
+      author_id: "alice",
+      author_kind: "human",
+      body: "고정 실패 테스트",
+      created_at: "2026-12-01T07:00:00Z",
+    })
+
+    assert.equal(typeof mod.runMessagePin, "function", "runMessagePin 헬퍼가 export되어야 한다")
+    let capturedError: string | null = null
+    const ok = await mod.runMessagePin(
+      async () => {
+        throw new Error("HTTP 500")
+      },
+      msg,
+      (err: string | null) => {
+        capturedError = err
+      },
+    )
+    assert.equal(ok, false)
+    assert.ok(capturedError, "고정/해제 실패 시 pinError 메시지가 설정되어야 한다")
+
+    const errHtml = renderToStaticMarkup(
+      <MessageItem
+        message={msg}
+        viewerId="alice"
+        initialPinError="고정 상태를 변경하지 못했습니다."
+        now={now}
+      />,
+    )
+    assert.ok(errHtml.includes('data-testid="msg-pin-error"'), "pinError UI 배너가 렌더링되어야 한다")
+    assert.ok(errHtml.includes("고정 상태를 변경하지 못했습니다."), "pinError 문구가 표시되어야 한다")
+  })
 })
