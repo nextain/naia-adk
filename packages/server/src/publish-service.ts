@@ -12,10 +12,19 @@ import { FileLockTimeoutError } from "./file-lock.js"
 import { openRegularFile, readRegularFile } from "./publish-files.js"
 import { DocOverlayStore, isValidOverlaySource, overlayDbPath } from "./doc-overlay-store.js"
 
+// Allowlist of supported approval receipt signing algorithms (extendable to e.g. "ml-dsa-65" on Node 24/OpenSSL 3.5+).
+export const SUPPORTED_SIGNING_ALGORITHMS = ["ed25519"] as const
+export type SupportedSigningAlgorithm = (typeof SUPPORTED_SIGNING_ALGORITHMS)[number]
+
+export function isSupportedSigningAlgorithm(algorithm: unknown): algorithm is SupportedSigningAlgorithm {
+  return typeof algorithm === "string" && (SUPPORTED_SIGNING_ALGORITHMS as readonly string[]).includes(algorithm)
+}
+
 export type ApprovalReceipt = {
   receipt_id: string; slug: string; revision_id: string; approved_hash: string; approver_id: string
   approved_at: string; targets: string[]; languages: Record<string, string[]>; date: string
-  media_map_hash: string; preview_hashes: Record<string, Record<string, string>>; action: "approve"; key_id: string; signature: string
+  media_map_hash: string; preview_hashes: Record<string, Record<string, string>>; action: "approve"
+  key_id: string; signature_algorithm?: SupportedSigningAlgorithm; signature: string
 }
 
 export type PublishExportState = "queued" | "sending" | "saved" | "published" | "failed"
@@ -45,7 +54,8 @@ interface PublishExportOperation {
   result: { ok: true; operation_id: string; cell: PublishExportCell; receipt_sha256?: string }
 }
 
-const receiptFields = ["receipt_id", "slug", "revision_id", "approved_hash", "approver_id", "approved_at", "targets", "languages", "date", "media_map_hash", "preview_hashes", "action", "key_id", "signature"].sort()
+const legacyReceiptFields = ["receipt_id", "slug", "revision_id", "approved_hash", "approver_id", "approved_at", "targets", "languages", "date", "media_map_hash", "preview_hashes", "action", "key_id", "signature"].sort()
+const receiptFields = [...legacyReceiptFields, "signature_algorithm"].sort()
 const activeOperations = new Map<string, string>()
 
 function checkInputReadFailure(cause: unknown, field: string): void {
@@ -62,10 +72,17 @@ function processStart(pid: number): string {
 
 export function verifyApprovalReceipt(receipt: ApprovalReceipt, publicKeys: Record<string, string>): boolean {
   try {
-    if (JSON.stringify(Object.keys(receipt).sort()) !== JSON.stringify(receiptFields) || !publicKeys[receipt.key_id] || receipt.action !== "approve") return false
+    const keys = Object.keys(receipt).sort()
+    const hasAlgorithm = Object.prototype.hasOwnProperty.call(receipt, "signature_algorithm")
+    const expectedFields = hasAlgorithm ? receiptFields : legacyReceiptFields
+    if (JSON.stringify(keys) !== JSON.stringify(expectedFields) || !publicKeys[receipt.key_id] || receipt.action !== "approve") return false
+    const algorithm = hasAlgorithm ? receipt.signature_algorithm : "ed25519"
+    if (!isSupportedSigningAlgorithm(algorithm)) return false
+    const publicKey = crypto.createPublicKey(publicKeys[receipt.key_id])
+    if (publicKey.asymmetricKeyType !== algorithm) return false
     const { signature, ...unsigned } = receipt
-    if (!/^[A-Za-z0-9_-]{86}$/.test(signature)) return false
-    return crypto.verify(null, canonicalBytes(unsigned), publicKeys[receipt.key_id], Buffer.from(signature, "base64url"))
+    if (algorithm === "ed25519" ? !/^[A-Za-z0-9_-]{86}$/.test(signature) : !/^[A-Za-z0-9_-]+$/.test(signature)) return false
+    return crypto.verify(null, canonicalBytes(unsigned), publicKey, Buffer.from(signature, "base64url"))
   } catch { return false }
 }
 
@@ -569,7 +586,7 @@ export class PublishService {
     }, this.store.root)
   }
 
-  signingKey(): { key: crypto.KeyObject; keyId: string; publicKeys: Record<string, string> } {
+  signingKey(): { key: crypto.KeyObject; keyId: string; algorithm: SupportedSigningAlgorithm; publicKeys: Record<string, string> } {
     try {
       const file = this.env.PUBLISH_SIGNING_KEY_FILE
       const keyId = this.env.PUBLISH_SIGNING_KEY_ID
@@ -579,10 +596,13 @@ export class PublishService {
       let pem: Buffer
       try { if (stat.mode & 0o077) throw new Error("key permissions"); pem = fs.readFileSync(fd) } finally { fs.closeSync(fd) }
       const key = crypto.createPrivateKey(pem)
-      if (key.asymmetricKeyType !== "ed25519") throw new Error("key type")
+      const algorithm = key.asymmetricKeyType
+      if (!isSupportedSigningAlgorithm(algorithm)) throw new Error("key type")
+      const publicKey = crypto.createPublicKey(publicKeys[keyId])
+      if (publicKey.asymmetricKeyType !== algorithm) throw new Error("key type mismatch")
       const probe = Buffer.from("publish-key-check")
-      if (!crypto.verify(null, probe, publicKeys[keyId], crypto.sign(null, probe, key))) throw new Error("key mismatch")
-      return { key, keyId, publicKeys }
+      if (!crypto.verify(null, probe, publicKey, crypto.sign(null, probe, key))) throw new Error("key mismatch")
+      return { key, keyId, algorithm, publicKeys }
     } catch { throw new PublishError(503, "SIGNING_KEY_UNAVAILABLE", "승인 서명키를 확인하지 못했습니다") }
   }
 
@@ -600,8 +620,8 @@ export class PublishService {
         this.store.syncDir(path.dirname(this.store.file(relative)))
         return { ...existing.result, operation_id: operation.operation_id }
       }
-      const { key: signingKey, keyId } = this.signingKey()
-      const unsigned = { receipt_id: `receipt_${crypto.randomUUID()}`, slug, revision_id: bundle.revision_id, approved_hash: bundle.preview_hash, approver_id: actor, approved_at: new Date().toISOString(), targets: bundle.manifest.targets, languages: bundle.manifest.languages, date: bundle.manifest.date, media_map_hash: bundle.manifest.media_map_hash, preview_hashes: bundle.manifest.preview_hashes, action: "approve" as const, key_id: keyId }
+      const { key: signingKey, keyId, algorithm } = this.signingKey()
+      const unsigned = { receipt_id: `receipt_${crypto.randomUUID()}`, slug, revision_id: bundle.revision_id, approved_hash: bundle.preview_hash, approver_id: actor, approved_at: new Date().toISOString(), targets: bundle.manifest.targets, languages: bundle.manifest.languages, date: bundle.manifest.date, media_map_hash: bundle.manifest.media_map_hash, preview_hashes: bundle.manifest.preview_hashes, action: "approve" as const, key_id: keyId, signature_algorithm: algorithm }
       const receipt = { ...unsigned, signature: crypto.sign(null, canonicalBytes(unsigned), signingKey).toString("base64url") }
       this.persistBundle(bundle)
       const result = { ok: true, state: "approved_waiting_export", operation_id: operation.operation_id, revision_id: bundle.revision_id, approved_hash: bundle.preview_hash, receipt }
