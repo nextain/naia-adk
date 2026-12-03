@@ -2,9 +2,9 @@ import fs from "node:fs"
 import path from "node:path"
 import {
   formatDateInTimeZone,
+  isSubagentWorkLedgerItem,
   loadWorkLedgers,
   resolveTimeZone,
-  summarizeWorkLedgerItems,
   type WorkLedgerNormalizedItem,
   type WorkLedgerStatus,
   type WorkLedgerSummary,
@@ -44,6 +44,9 @@ export interface PublicWorkLedgerItem {
   resultLinks: PublicLedgerResultLink[]
   workerName: string | null
   hasDrive: boolean
+  isSubagent?: boolean
+  parentId?: string | null
+  humanAction?: string
 }
 
 export interface LedgerDueDateBucket {
@@ -337,11 +340,67 @@ function toPublicItem(
     resultLinks,
     workerName: item.workerName,
     hasDrive: item.hasDrive,
+    ...(item.isSubagent ? { isSubagent: true } : {}),
+    ...(item.parentId ? { parentId: item.parentId } : {}),
+    ...(item.humanAction ? { humanAction: item.humanAction } : {}),
   }
 }
 
-export function isProcessingPortalItem(item: Pick<PublicWorkLedgerItem, "status" | "workerName">): boolean {
-  return item.status === "open" && Boolean(item.workerName)
+function hasClickablePortalEvidenceLink(links: PublicLedgerResultLink[]): boolean {
+  return links.some((link) => {
+    if (link.kind === "doc" && typeof link.href === "string" && link.href.trim().length > 0) return true
+    if (link.kind === "url" && typeof link.href === "string" && /^https?:\/\//i.test(link.href.trim())) return true
+    return false
+  })
+}
+
+export function isHumanConfirmEligiblePortalItem(
+  item: Pick<PublicWorkLedgerItem, "id" | "title" | "status" | "workerName" | "resultLinks" | "isSubagent" | "parentId">,
+): boolean {
+  if (item.status !== "waiting_human") return false
+  if (isSubagentWorkLedgerItem(item)) return false
+  return hasClickablePortalEvidenceLink(item.resultLinks)
+}
+
+export function effectivePortalStatus(
+  item: Pick<PublicWorkLedgerItem, "id" | "title" | "status" | "workerName" | "resultLinks" | "isSubagent" | "parentId">,
+): WorkLedgerStatus {
+  if (item.status === "waiting_human" && !isHumanConfirmEligiblePortalItem(item)) {
+    return "open"
+  }
+  return item.status
+}
+
+export function isProcessingPortalItem(
+  item: Pick<PublicWorkLedgerItem, "id" | "title" | "status" | "workerName" | "resultLinks" | "isSubagent" | "parentId">,
+): boolean {
+  return effectivePortalStatus(item) === "open" && Boolean(item.workerName)
+}
+
+function summarizePublicLedgerItems(items: PublicWorkLedgerItem[]): WorkLedgerSummary {
+  const summary: WorkLedgerSummary = {
+    total: items.length,
+    todoCount: 0,
+    open: 0,
+    waiting_human: 0,
+    escalated_human: 0,
+    done: 0,
+    dropped: 0,
+    overdue: 0,
+    processing: 0,
+  }
+  for (const item of items) {
+    const status = effectivePortalStatus(item)
+    if (status === "open") summary.open++
+    else if (status === "waiting_human") summary.waiting_human++
+    else if (status === "escalated_human") summary.escalated_human++
+    else if (status === "done") summary.done++
+    else if (status === "dropped") summary.dropped++
+    if (isProcessingPortalItem(item)) summary.processing++
+    if (item.isTodo) summary.todoCount++
+    if (item.overdue) summary.overdue++
+  }
+  return summary
 }
 
 function parseStatusFilter(rawStatus: string | undefined): {
@@ -465,7 +524,8 @@ export async function queryPortalWorkLedger(
   const filteredItems = allPublicItems.filter((item) => {
     if (roleFilter && item.role !== roleFilter) return false
     if (statusCriterion) {
-      const matchesStatus = statusCriterion.statuses.size > 0 && statusCriterion.statuses.has(item.status)
+      const effectiveStatus = effectivePortalStatus(item)
+      const matchesStatus = statusCriterion.statuses.size > 0 && statusCriterion.statuses.has(effectiveStatus)
       const matchesProcessing = statusCriterion.includeProcessing && isProcessingPortalItem(item)
       if (!matchesStatus && !matchesProcessing) return false
     }
@@ -482,18 +542,9 @@ export async function queryPortalWorkLedger(
     return true
   })
 
-  // Keep filteredSummary accurate on public items using the same status/todo/overdue rules.
-  const filteredSummary: WorkLedgerSummary = {
-    total: filteredItems.length,
-    todoCount: filteredItems.filter((i) => i.isTodo).length,
-    open: filteredItems.filter((i) => i.status === "open").length,
-    waiting_human: filteredItems.filter((i) => i.status === "waiting_human").length,
-    escalated_human: filteredItems.filter((i) => i.status === "escalated_human").length,
-    done: filteredItems.filter((i) => i.status === "done").length,
-    dropped: filteredItems.filter((i) => i.status === "dropped").length,
-    overdue: filteredItems.filter((i) => i.overdue).length,
-    processing: filteredItems.filter((i) => isProcessingPortalItem(i)).length,
-  }
+  // Keep summary and filteredSummary accurate on public items using the same human-confirm eligibility rules.
+  const summary = summarizePublicLedgerItems(allPublicItems)
+  const filteredSummary = summarizePublicLedgerItems(filteredItems)
 
   return {
     configured: loaded.configured,
@@ -503,7 +554,7 @@ export async function queryPortalWorkLedger(
     todayDate,
     timezone,
     roles: loaded.roles,
-    summary: loaded.summary,
+    summary,
     filteredSummary,
     maxSubagents: loaded.maxSubagents,
     ...(view === "due" ? { dates: buildDueBuckets(filteredItems) } : {}),

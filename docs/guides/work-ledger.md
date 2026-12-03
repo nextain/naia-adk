@@ -83,3 +83,21 @@ Per-item alerts and drive execution continue to use the underlying rows.
 Wait-only consumers, in-session liveness wakes, drive notifications
 (`drive.notify.command`), and the Gateway router use separate delivery paths.
 See the [role wake registry](role-wake-registry.md) for ledger paths and copy handling.
+
+## Human confirmation gate (`waiting_human`)
+
+The work board and `/api/portal/ledger` summary apply a shared eligibility gate
+(`isHumanConfirmEligible` / `isHumanConfirmEligiblePortalItem`) before counting or
+displaying a `waiting_human` item in the human-confirmation section:
+
+- **Subagent / internal worker tasks are excluded**: items carrying subagent or worker
+  metadata (`workerName`, `isSubagent`, `parentId`/`parent`, `kind: "worker"|"subagent"|"subtask"`)
+  or internal subtask prefixes/markers (`일꾼:`, `회차 N`, `worker-`/`subagent-` IDs)
+  are treated as general in-progress (`open` / `processing`) rather than human-confirmation items.
+- **Clickable evidence link required**: `waiting_human` items with zero clickable document
+  or HTTP(S) result links (`resultLinks`, `links`, `doc`, `result`, `approvalUrl`) are
+  demoted to `open` so linkless internal reminders do not clutter human review queues.
+  Explicit `escalated_human` items remain visible with their reason shown.
+- **Count parity and card evidence**: `summary.waiting_human` and the `WorkBoard` KPI card
+  always match the eligible confirmation list, and each human-confirmation card displays
+  its review reason (`humanAction` / `note`) and clickable evidence links directly under the title.

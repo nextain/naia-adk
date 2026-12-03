@@ -56,6 +56,9 @@ export interface WorkLedgerNormalizedItem {
   rawResults: string[]
   workerName: string | null
   hasDrive: boolean
+  isSubagent?: boolean
+  parentId?: string | null
+  humanAction?: string
 }
 
 export interface WorkLedgerSummary {
@@ -172,6 +175,27 @@ export function sortWorkLedgerItems(items: WorkLedgerNormalizedItem[]): WorkLedg
   })
 }
 
+const SUBAGENT_TITLE_PREFIX_RE = /^(?:일꾼|서브에이전트|워커|worker|subagent|subtask)\s*[:：\-]|^\[(?:일꾼|서브에이전트|워커|worker|subagent|subtask)\]/i
+const SUBAGENT_ROUND_RE = /(?:회차\s*\d+|\d+\s*회차)/
+const SUBAGENT_ID_PREFIX_RE = /^(?:worker|subagent|subtask|w\d+)[-_:/]/i
+
+export function isSubagentWorkLedgerItem(item: {
+  id?: string | null
+  title?: string | null
+  workerName?: string | null
+  isSubagent?: boolean
+  parentId?: string | null
+}): boolean {
+  if (item.isSubagent === true) return true
+  if (typeof item.workerName === "string" && item.workerName.trim().length > 0) return true
+  if (typeof item.parentId === "string" && item.parentId.trim().length > 0) return true
+  const title = typeof item.title === "string" ? item.title.trim() : ""
+  if (title && (SUBAGENT_TITLE_PREFIX_RE.test(title) || SUBAGENT_ROUND_RE.test(title))) return true
+  const id = typeof item.id === "string" ? item.id.trim() : ""
+  if (id && SUBAGENT_ID_PREFIX_RE.test(id)) return true
+  return false
+}
+
 export function isProcessingWorkLedgerItem(item: Pick<WorkLedgerNormalizedItem, "status" | "workerName">): boolean {
   return item.status === "open" && Boolean(item.workerName)
 }
@@ -230,7 +254,24 @@ function collectRawResultCandidates(raw: Record<string, unknown>): string[] {
   pushUnique(worker?.result)
   pushUnique(raw.result)
   pushUnique(raw.result_path)
+  pushUnique(raw.doc)
+  pushUnique(raw.doc_path)
+  pushUnique(raw.approval_url)
+  pushUnique(raw.approvalUrl)
+  pushUnique(raw.url)
   pushUnique(drive?.result_file)
+  if (Array.isArray(raw.links)) {
+    for (const entry of raw.links) {
+      if (typeof entry === "string") {
+        pushUnique(entry)
+      } else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+        const rec = entry as Record<string, unknown>
+        pushUnique(rec.href)
+        pushUnique(rec.url)
+        pushUnique(rec.path)
+      }
+    }
+  }
   return out
 }
 
@@ -286,6 +327,18 @@ function normalizeRoleLedgerItem(
     : null
   const workerName = nonEmpty(workerObj?.name)
   const hasDrive = item.drive !== undefined && item.drive !== null
+  const rawKind = typeof item.kind === "string" ? item.kind.trim().toLowerCase() : typeof item.type === "string" ? item.type.trim().toLowerCase() : ""
+  const isSubagent =
+    item.isSubagent === true
+    || item.subagent === true
+    || (typeof item.subagent === "string" && item.subagent.trim().length > 0)
+    || (Boolean(item.subagent) && typeof item.subagent === "object")
+    || rawKind === "subagent"
+    || rawKind === "worker"
+    || rawKind === "subtask"
+    || rawKind === "internal_worker"
+  const parentId = nonEmpty(item.parentId) ?? nonEmpty(item.parent_id) ?? nonEmpty(item.parent)
+  const humanAction = nonEmpty(item.humanAction) ?? nonEmpty(item.human_action) ?? nonEmpty(item.approval_reason) ?? ""
   const active = isActiveWorkLedgerStatus(status)
   const overdue = active && dueMs !== null && dueMs < nowMs
 
@@ -308,6 +361,9 @@ function normalizeRoleLedgerItem(
     rawResults: collectRawResultCandidates(item),
     workerName,
     hasDrive,
+    ...(isSubagent ? { isSubagent: true } : {}),
+    ...(parentId ? { parentId } : {}),
+    ...(humanAction ? { humanAction } : {}),
   }
 }
 

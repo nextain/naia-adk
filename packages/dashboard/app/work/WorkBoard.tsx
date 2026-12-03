@@ -5,6 +5,7 @@ import { DashboardLink as Link } from "../components/LinkContext.tsx"
 import { ExternalLink, FileText, RefreshCw, AlertTriangle } from "../components/icons.tsx"
 import {
   detailStatusFilters,
+  effectiveLedgerStatus,
   filterLedgerCards,
   formatDueLabel,
   isProcessingWorkerItem,
@@ -12,6 +13,7 @@ import {
   ledgerStatusLabel,
   normalizeWorkTask,
   splitSummaryColumns,
+  summarizeLedgerCards,
   summarizeRoles,
   workBoardTabs,
   type DetailStatusFilter,
@@ -118,6 +120,10 @@ export function WorkBoard({
     () => filterLedgerCards(items, { role: selectedRole, statusFilter: detailStatus, overdueOnly, query, locale }),
     [items, selectedRole, detailStatus, overdueOnly, query, locale],
   )
+  const boardSummary = useMemo(
+    () => (items.length > 0 ? summarizeLedgerCards(items) : (ledger?.summary ?? summarizeLedgerCards([]))),
+    [items, ledger?.summary],
+  )
 
   useEffect(() => {
     if (!initialCardId || status !== "ready" || typeof document === "undefined") return
@@ -171,9 +177,10 @@ export function WorkBoard({
     )
   }
 
-  const summary = ledger.summary
+  const summary = boardSummary
   const maxSubagents = ledger.maxSubagents ?? null
   const processingCount = summary.processing ?? items.filter((item) => isProcessingWorkerItem(item)).length
+  const waitingCount = summary.waiting_human + summary.escalated_human
 
   return (
     <div data-testid="work-ledger-board" className="space-y-5">
@@ -264,11 +271,11 @@ export function WorkBoard({
         </div>
         <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3">
           <div className="text-xs text-neutral-400">{t("work.open")}</div>
-          <div className="text-2xl font-bold text-blue-300 mt-1">{summary.open}</div>
+          <div data-testid="summary-open-count" className="text-2xl font-bold text-blue-300 mt-1">{summary.open}</div>
         </div>
         <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3">
           <div className="text-xs text-neutral-400">{t("work.waiting")}</div>
-          <div className="text-2xl font-bold text-amber-300 mt-1">{summary.waiting_human}</div>
+          <div data-testid="summary-waiting-count" className="text-2xl font-bold text-amber-300 mt-1">{waitingCount}</div>
         </div>
         <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3">
           <div className="text-xs text-neutral-400">{t("work.doneCancelled")}</div>
@@ -396,7 +403,7 @@ export function WorkBoard({
             </div>
           </section>
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
-          <section className="rounded-lg border border-neutral-800 bg-neutral-950 p-3 space-y-3">
+          <section data-testid="work-open-section" className="rounded-lg border border-neutral-800 bg-neutral-950 p-3 space-y-3">
             <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
               <div>
                 <h2 className="text-sm font-semibold text-white">{t("work.openSection")}</h2>
@@ -424,7 +431,7 @@ export function WorkBoard({
             </div>
           </section>
 
-          <section className="rounded-lg border border-neutral-800 bg-neutral-950 p-3 space-y-3">
+          <section data-testid="work-waiting-section" className="rounded-lg border border-neutral-800 bg-neutral-950 p-3 space-y-3">
             <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
               <div>
                 <h2 className="text-sm font-semibold text-white">{t("work.waitingSection")}</h2>
@@ -452,7 +459,7 @@ export function WorkBoard({
             </div>
           </section>
 
-          <section className="rounded-lg border border-neutral-800 bg-neutral-950 p-3 space-y-3">
+          <section data-testid="work-done-section" className="rounded-lg border border-neutral-800 bg-neutral-950 p-3 space-y-3">
             <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
               <div>
                 <h2 className="text-sm font-semibold text-white">{t("work.recentDone")}</h2>
@@ -531,6 +538,8 @@ export function WorkBoard({
                 ) : (
                   detailItems.map((item) => {
                     const highlighted = Boolean(initialCardId && item.id === initialCardId)
+                    const displayStatus = effectiveLedgerStatus(item)
+                    const detailReason = item.humanAction?.trim() || item.note
                     return (
                     <tr
                       key={`${item.role}:${item.id}`}
@@ -551,8 +560,8 @@ export function WorkBoard({
                       </td>
                       <td className="px-3 py-2.5 align-top whitespace-nowrap">
                         <div className="flex flex-col gap-1 items-start">
-                          <span className={`inline-flex rounded-full border px-2 py-0.5 font-medium ${statusBadgeClass(item.status)}`}>
-                            {ledgerStatusLabel(item.status, locale)}
+                          <span className={`inline-flex rounded-full border px-2 py-0.5 font-medium ${statusBadgeClass(displayStatus)}`}>
+                            {ledgerStatusLabel(displayStatus, locale)}
                           </span>
                           {item.overdue && (
                             <span className="inline-flex rounded-full border border-rose-600/80 bg-rose-950/70 px-2 py-0.5 font-semibold text-rose-300">
@@ -563,7 +572,7 @@ export function WorkBoard({
                       </td>
                       <td className="px-3 py-2.5 align-top min-w-[260px] max-w-[440px]">
                         <div className="font-medium text-white break-words">{item.title}</div>
-                        {item.note && <div className="text-neutral-400 mt-0.5 break-words">{item.note}</div>}
+                        {detailReason && <div className="text-neutral-400 mt-0.5 break-words">{detailReason}</div>}
                         <div className="text-[10px] text-neutral-500 font-mono mt-0.5">{item.id}</div>
                       </td>
                       <td className={`px-3 py-2.5 align-top whitespace-nowrap font-mono ${item.overdue ? "text-rose-300 font-semibold" : "text-neutral-300"}`}>
