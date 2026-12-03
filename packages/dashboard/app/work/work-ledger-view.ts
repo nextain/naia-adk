@@ -31,6 +31,14 @@ export interface LedgerCardItem {
   resultLinks: LedgerResultLink[]
   workerName: string | null
   hasDrive: boolean
+  isSubagent?: boolean
+  parentId?: string | null
+  humanAction?: string
+  links?: Array<string | { href?: string | null; url?: string | null }>
+  doc?: string | null
+  result?: string | null
+  url?: string | null
+  approvalUrl?: string | null
 }
 
 export interface LedgerSummary {
@@ -106,8 +114,136 @@ export function ledgerStatusLabel(status: LedgerStatus, locale: Locale = "ko"): 
   return dict["work.statusDropped"]
 }
 
-export function isProcessingWorkerItem(item: Pick<LedgerCardItem, "status" | "workerName">): boolean {
-  return item.status === "open" && Boolean(item.workerName)
+const SUBAGENT_TITLE_PREFIX_RE = /^(?:일꾼|서브에이전트|워커|worker|subagent|subtask)\s*[:：\-]|^\[(?:일꾼|서브에이전트|워커|worker|subagent|subtask)\]/i
+const SUBAGENT_ROUND_RE = /(?:회차\s*\d+|\d+\s*회차)/
+const SUBAGENT_ID_PREFIX_RE = /^(?:worker|subagent|subtask|w\d+)[-_:/]/i
+
+function isClickableEvidenceHref(href: string | null | undefined): boolean {
+  if (typeof href !== "string") return false
+  const trimmed = href.trim()
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return false
+  if (/^https?:\/\//i.test(trimmed)) return true
+  if ((trimmed.startsWith("/docs?") || trimmed.startsWith("/docs/") || trimmed.startsWith("/d/")) && !trimmed.includes("..")) {
+    return true
+  }
+  return false
+}
+
+export function isSubagentWorkItem(
+  item: Pick<LedgerCardItem, "id" | "title" | "workerName" | "isSubagent" | "parentId"> & {
+    subagent?: unknown
+    parent?: string | null
+    parent_id?: string | null
+    worker?: unknown
+    kind?: string | null
+    type?: string | null
+  },
+): boolean {
+  if (item.isSubagent === true || item.subagent === true) return true
+  if (typeof item.subagent === "string" && item.subagent.trim().length > 0) return true
+  if (item.subagent && typeof item.subagent === "object") return true
+  if (typeof item.workerName === "string" && item.workerName.trim().length > 0) return true
+  if (typeof item.worker === "string" && item.worker.trim().length > 0) return true
+  if (item.worker && typeof item.worker === "object") {
+    const w = item.worker as Record<string, unknown>
+    if (w.name || w.slug || w.id) return true
+  }
+  if (typeof item.parentId === "string" && item.parentId.trim().length > 0) return true
+  if (typeof item.parent === "string" && item.parent.trim().length > 0) return true
+  if (typeof item.parent_id === "string" && item.parent_id.trim().length > 0) return true
+  const rawKind = (item.kind ?? item.type ?? "").trim().toLowerCase()
+  if (rawKind === "subagent" || rawKind === "worker" || rawKind === "subtask" || rawKind === "internal_worker") return true
+  const title = typeof item.title === "string" ? item.title.trim() : ""
+  if (title && (SUBAGENT_TITLE_PREFIX_RE.test(title) || SUBAGENT_ROUND_RE.test(title))) return true
+  const id = typeof item.id === "string" ? item.id.trim() : ""
+  if (id && SUBAGENT_ID_PREFIX_RE.test(id)) return true
+  return false
+}
+
+export function hasClickableEvidenceLink(
+  item: Pick<LedgerCardItem, "resultLinks" | "links" | "doc" | "result" | "url" | "approvalUrl"> & {
+    approval_url?: string | null
+  },
+): boolean {
+  if (Array.isArray(item.resultLinks)) {
+    const hasResolved = item.resultLinks.some((link) => {
+      if (link.kind === "doc" && isClickableEvidenceHref(link.href)) return true
+      if (link.kind === "url" && isSafeHttpUrl(link.href)) return true
+      return false
+    })
+    if (hasResolved) return true
+  }
+  if (isClickableEvidenceHref(item.doc)) return true
+  if (isClickableEvidenceHref(item.result)) return true
+  if (isClickableEvidenceHref(item.url)) return true
+  if (isClickableEvidenceHref(item.approvalUrl)) return true
+  if (isClickableEvidenceHref(item.approval_url)) return true
+  if (Array.isArray(item.links)) {
+    return item.links.some((entry) => {
+      if (typeof entry === "string") return isClickableEvidenceHref(entry)
+      if (entry && typeof entry === "object") {
+        return isClickableEvidenceHref(entry.href) || isClickableEvidenceHref(entry.url)
+      }
+      return false
+    })
+  }
+  return false
+}
+
+export function isHumanConfirmEligible(
+  item: Pick<
+    LedgerCardItem,
+    "id" | "title" | "status" | "workerName" | "resultLinks" | "isSubagent" | "parentId" | "links" | "doc" | "result" | "url" | "approvalUrl"
+  > & {
+    subagent?: unknown
+    parent?: string | null
+    parent_id?: string | null
+    worker?: unknown
+    kind?: string | null
+    type?: string | null
+    approval_url?: string | null
+  },
+): boolean {
+  if (item.status !== "waiting_human") return false
+  if (isSubagentWorkItem(item)) return false
+  return hasClickableEvidenceLink(item)
+}
+
+export function effectiveLedgerStatus(item: LedgerCardItem): LedgerStatus {
+  if (item.status === "waiting_human" && !isHumanConfirmEligible(item)) {
+    return "open"
+  }
+  return item.status
+}
+
+export function isProcessingWorkerItem(item: LedgerCardItem): boolean {
+  return effectiveLedgerStatus(item) === "open" && Boolean(item.workerName)
+}
+
+export function summarizeLedgerCards(items: LedgerCardItem[]): LedgerSummary {
+  const summary: LedgerSummary = {
+    total: items.length,
+    todoCount: 0,
+    open: 0,
+    waiting_human: 0,
+    escalated_human: 0,
+    done: 0,
+    dropped: 0,
+    overdue: 0,
+    processing: 0,
+  }
+  for (const item of items) {
+    const status = effectiveLedgerStatus(item)
+    if (status === "open") summary.open++
+    else if (status === "waiting_human") summary.waiting_human++
+    else if (status === "escalated_human") summary.escalated_human++
+    else if (status === "done") summary.done++
+    else if (status === "dropped") summary.dropped++
+    if (isProcessingWorkerItem(item)) summary.processing = (summary.processing ?? 0) + 1
+    if (item.isTodo) summary.todoCount++
+    if (item.overdue) summary.overdue++
+  }
+  return summary
 }
 
 export function detailStatusFilters(locale: Locale = "ko"): readonly { id: DetailStatusFilter; label: string }[] {
@@ -186,11 +322,12 @@ export function filterLedgerCards(
 
   const filtered = items.filter((item) => {
     if (role && item.role !== role) return false
+    const effectiveStatus = effectiveLedgerStatus(item)
     if (statusFilter === "todo") {
-      if (item.status !== "open" && item.status !== "waiting_human") return false
+      if (effectiveStatus !== "open" && effectiveStatus !== "waiting_human") return false
     } else if (statusFilter === "processing") {
       if (!isProcessingWorkerItem(item)) return false
-    } else if (statusFilter !== "all" && item.status !== statusFilter) {
+    } else if (statusFilter !== "all" && effectiveStatus !== statusFilter) {
       return false
     }
     if (overdueOnly && !item.overdue) return false
@@ -222,8 +359,8 @@ export function splitSummaryColumns(
   })
   const limit = opts.recentDoneLimit ?? 20
   const processingItems = filtered.filter((i) => isProcessingWorkerItem(i))
-  const openItems = filtered.filter((i) => i.status === "open" && !isProcessingWorkerItem(i))
-  const waitingItems = filtered.filter((i) => i.status === "waiting_human" || i.status === "escalated_human")
+  const openItems = filtered.filter((i) => effectiveLedgerStatus(i) === "open" && !isProcessingWorkerItem(i))
+  const waitingItems = filtered.filter((i) => isHumanConfirmEligible(i) || i.status === "escalated_human")
   const recentDoneItems = filtered.filter((i) => i.status === "done" || i.status === "dropped").slice(0, limit)
   return { openItems, waitingItems, recentDoneItems, processingItems }
 }

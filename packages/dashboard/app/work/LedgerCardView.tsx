@@ -1,8 +1,11 @@
 import React from "react"
 import { ExternalLink, FileText, AlertTriangle } from "lucide-react"
 import {
+  effectiveLedgerStatus,
   formatDueLabel,
+  isHumanConfirmEligible,
   isSafeHttpUrl,
+  isSubagentWorkItem,
   ledgerStatusLabel,
   type LedgerCardItem,
   type LedgerStatus,
@@ -107,6 +110,9 @@ export function LedgerCardView({
 }) {
   const t = tFor(locale)
   const dueText = formatDueLabel(item.due, item.overdue, nowMs, "Asia/Seoul", locale)
+  const displayStatus = effectiveLedgerStatus(item)
+  const isHumanConfirmCard = isHumanConfirmEligible(item) || item.status === "escalated_human"
+  const confirmReason = (item.humanAction?.trim() || item.note?.trim() || item.quote?.trim() || "")
   return (
     <article
       data-testid={`ledger-card-${item.id}`}
@@ -131,9 +137,9 @@ export function LedgerCardView({
           </span>
           <span
             data-testid={`ledger-status-${item.id}`}
-            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusBadgeClass(item.status)}`}
+            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusBadgeClass(displayStatus)}`}
           >
-            {ledgerStatusLabel(item.status, locale)}
+            {ledgerStatusLabel(displayStatus, locale)}
           </span>
           {item.workerName && (
             <span
@@ -161,8 +167,36 @@ export function LedgerCardView({
 
       <div className="text-sm font-medium text-white break-words">{item.title}</div>
 
-      {item.note && (
-        <p className="text-xs text-neutral-400 break-words whitespace-pre-wrap">{item.note}</p>
+      {isHumanConfirmCard ? (
+        <div
+          data-testid={`ledger-human-confirm-box-${item.id}`}
+          className={`rounded-md border px-2.5 py-2 space-y-1.5 ${
+            item.status === "escalated_human"
+              ? "border-rose-800/70 bg-rose-950/30"
+              : "border-amber-800/70 bg-amber-950/25"
+          }`}
+        >
+          {confirmReason && (
+            <p
+              data-testid={`ledger-confirm-reason-${item.id}`}
+              className="text-xs text-amber-100 break-words whitespace-pre-wrap"
+            >
+              <span className="font-semibold text-amber-300 mr-1.5">
+                {locale === "en" ? "Review reason:" : "확인 사유:"}
+              </span>
+              {confirmReason}
+            </p>
+          )}
+          {item.resultLinks && item.resultLinks.length > 0 && (
+            <div data-testid={`ledger-confirm-links-${item.id}`}>
+              <ResultLinksListView item={item} locale={locale} renderLink={renderLink} />
+            </div>
+          )}
+        </div>
+      ) : (
+        item.note && (
+          <p className="text-xs text-neutral-400 break-words whitespace-pre-wrap">{item.note}</p>
+        )
       )}
 
       <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
@@ -183,7 +217,7 @@ export function LedgerCardView({
         <span className="text-neutral-500 font-mono truncate max-w-[160px]" title={item.id}>
           {item.id}
         </span>
-        {item.status === "waiting_human" && (
+        {item.status === "waiting_human" && !isSubagentWorkItem(item) && (
           renderLink({
             href: `/decisions?item=${encodeURIComponent(`work:${item.role}:${item.id}`)}`,
             testId: `ledger-decisions-link-${item.id}`,
@@ -193,7 +227,9 @@ export function LedgerCardView({
         )}
       </div>
 
-      <ResultLinksListView item={item} locale={locale} renderLink={renderLink} />
+      {!isHumanConfirmCard && (
+        <ResultLinksListView item={item} locale={locale} renderLink={renderLink} />
+      )}
     </article>
   )
 }
