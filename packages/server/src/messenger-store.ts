@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, constants, fchmodSync, mkdirSync, openSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { messengerRoleIds } from './messenger-roles.js'
+import { messengerRoleIds, messengerRoles, type MessengerRole } from './messenger-roles.js'
 
 export interface MessengerAuthor { id: string; kind: 'human' | 'agent' }
 export type ChannelVisibility = 'public' | 'private';
@@ -59,13 +59,19 @@ export interface PushSubscriptionRaw {
   deviceLabel: string | null;
   created_at: string;
 }
-export function extractMentions(body: string): string[] {
+const escapeMentionRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export function extractMentions(body: string, roles: readonly MessengerRole[] = messengerRoles()): string[] {
   if (typeof body !== 'string' || !body) return [];
   const seen = new Set<string>();
   const re = /(?:^|[\s(\[{])@([a-zA-Z0-9._-]+)/g;
   for (const match of body.matchAll(re)) {
     const id = match[1].replace(/[._-]+$/, '').toLowerCase();
     if (id) seen.add(id);
+  }
+  for (const role of roles) {
+    if (!role.label || role.label.toLowerCase() === role.id.toLowerCase()) continue;
+    const labelRe = new RegExp(`(?<![\\p{L}\\p{N}_@])@${escapeMentionRegExp(role.label)}(?![\\p{L}\\p{N}_-])`, 'iu');
+    if (labelRe.test(body)) seen.add(role.id.toLowerCase());
   }
   return Array.from(seen);
 }
