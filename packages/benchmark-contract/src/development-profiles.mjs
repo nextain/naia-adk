@@ -7,6 +7,11 @@ import { digestCanonical } from "./validate-bundle.mjs";
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
 const catalogPath=path.join(root,"baselines","development-composition-profiles.json");
+// Allowlist of supported receipt signing algorithms (extendable to e.g. "ml-dsa-65" on Node 24/OpenSSL 3.5+).
+export const SUPPORTED_RECEIPT_ALGORITHMS=Object.freeze(["ed25519"]);
+function isSupportedReceiptAlgorithm(algorithm){
+	return typeof algorithm==="string"&&SUPPORTED_RECEIPT_ALGORITHMS.includes(algorithm);
+}
 const riskRank={low:0,medium:1,high:2};
 const balancedRoleExpectation={
 	secretary:["luna","max"],issue_leader:["luna","max"],explorer:["luna","low"],analysis:["sol","medium"],design:["sol","medium"],review:["sol","medium"],
@@ -23,17 +28,21 @@ function canonicalJson(value){
 
 function verifyOptionalWorkerReceipt(definition,receipt,{now=Date.now(),catalogDigest,profileId}={}){
 	try{
+		if(!isSupportedReceiptAlgorithm(definition?.receipt_algorithm))return false;
 		const trustPath=path.join(process.env.CODEX_HOME||path.join(os.homedir(),".codex"),definition.trust_store_relative_path);
 		const stat=fs.statSync(trustPath);
 		if(!stat.isFile()||(stat.mode&0o022)!==0||(typeof process.getuid==="function"&&stat.uid!==process.getuid()))return false;
 		const trust=JSON.parse(fs.readFileSync(trustPath,"utf8"));
 		if(trust?.schema_revision!=="development-worker-trust-v1"||receipt?.schema_revision!=="development-worker-receipt-v1"||typeof receipt.signature!=="string")return false;
+		if(receipt.signature_algorithm!==undefined&&receipt.signature_algorithm!==definition.receipt_algorithm)return false;
 		const payload=receipt.payload,deployment=trust.deployments?.[payload?.deployment_id];
 		if(!deployment||payload?.binding_id!=="implementation_worker"||payload?.profile_identity!==definition.profile_identity||payload?.rollback_binding!==definition.rollback_binding||payload?.catalog_digest!==catalogDigest||payload?.selected_profile_id!==profileId)return false;
 		if(payload?.worker_identity!==deployment.worker_identity||payload?.runtime_model!==deployment.runtime_model||typeof deployment.public_key_pem!=="string")return false;
+		const publicKey=crypto.createPublicKey(deployment.public_key_pem);
+		if(publicKey.asymmetricKeyType!==definition.receipt_algorithm)return false;
 		const issued=Date.parse(payload.issued_at),expires=Date.parse(payload.expires_at);
 		if(!Number.isFinite(issued)||!Number.isFinite(expires)||issued>now||expires<now||expires<=issued||expires-issued>definition.max_receipt_validity_ms)return false;
-		return crypto.verify(null,Buffer.from(canonicalJson(payload)),deployment.public_key_pem,Buffer.from(receipt.signature,"base64"));
+		return crypto.verify(null,Buffer.from(canonicalJson(payload)),publicKey,Buffer.from(receipt.signature,"base64"));
 	}catch{return false;}
 }
 
@@ -53,7 +62,7 @@ function validateCatalog(catalog){
   }
 	if(catalog.delegation_context?.brief_mode!=="isolated_bounded"||catalog.delegation_context?.fork_turns!=="none"||catalog.delegation_context?.fork_context!==false||catalog.delegation_context?.inherit_root_context!==false)throw new Error("delegation context must remain isolated and non-inheriting");
 	const optionalWorker=catalog.bindings.implementation_worker;
-	if(optionalWorker?.profile_identity!=="deployment_local_implementation_worker"||optionalWorker?.activation!=="explicit_available_binding_only"||optionalWorker?.qualification_evidence!=="signed_deployment_local_receipt_v1"||optionalWorker?.receipt_algorithm!=="ed25519"||optionalWorker?.trust_store_relative_path!=="adk-development-worker-trust.json"||optionalWorker?.max_receipt_validity_ms!==2_592_000_000||!catalog.bindings[optionalWorker?.rollback_binding])throw new Error("optional implementation worker activation or rollback identity invalid");
+	if(optionalWorker?.profile_identity!=="deployment_local_implementation_worker"||optionalWorker?.activation!=="explicit_available_binding_only"||optionalWorker?.qualification_evidence!=="signed_deployment_local_receipt_v1"||!isSupportedReceiptAlgorithm(optionalWorker?.receipt_algorithm)||optionalWorker?.trust_store_relative_path!=="adk-development-worker-trust.json"||optionalWorker?.max_receipt_validity_ms!==2_592_000_000||!catalog.bindings[optionalWorker?.rollback_binding])throw new Error("optional implementation worker activation or rollback identity invalid");
   for(const profile of profiles){
     for(const binding of [profile.assignments.orchestrator,profile.assignments.integrator,profile.assignments.bounded_worker,profile.assignments.mechanical_worker,profile.assignments.tester,...profile.assignments.reviewer_pool])if(!catalog.bindings[binding])throw new Error(`${profile.id}: unknown binding ${binding}`);
   }
