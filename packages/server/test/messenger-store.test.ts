@@ -442,6 +442,16 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
     expect(mod.extractMentions('@bob. 확인해줘 @alice.. @carol-_ (@bob.1)')).toEqual(['bob', 'alice', 'carol', 'bob.1']);
   });
 
+  it('extractMentions maps Korean @label mentions to canonical role.id with dedup and safe boundaries', async () => {
+    const mod = await import('../src/messenger-store.js') as any;
+    const roles = [
+      { id: 'jina', label: '지나' },
+      { id: 'minho', label: '민호' },
+    ];
+    expect(mod.extractMentions('@지나 확인 부탁 (@민호) @jina', roles)).toEqual(['jina', 'minho']);
+    expect(mod.extractMentions('@지나감 a@지나 user@jina.com', roles)).toEqual([]);
+  });
+
   it('PR-8: editMessage enforces author-only 403, 404, 400 empty body, 409 deleted, and resyncs mentions', () => {
     const s = store();
     const alice = { id: 'alice', kind: 'human' as const };
