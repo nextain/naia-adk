@@ -332,6 +332,28 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
               note: "링크 없음",
             },
             {
+              id: "round-prefix-wait",
+              title: "회차 3: 내부 수집 정리",
+              from: { channel: "100", msg_id: "305", quote: "" },
+              due: null,
+              status: "waiting_human",
+              worker: null,
+              links: ["docs/guides/approval.md"],
+              checked_at: null,
+              note: "회차 접두사 서브태스크",
+            },
+            {
+              id: "eligible-round-mid",
+              title: "11월 2회차 정산 승인 요청",
+              from: { channel: "100", msg_id: "306", quote: "" },
+              due: null,
+              status: "waiting_human",
+              worker: null,
+              links: ["docs/guides/approval.md"],
+              checked_at: null,
+              note: "정산 승인 필요",
+            },
+            {
               id: "eligible-wait",
               title: "업스트림 배포 승인",
               from: { channel: "100", msg_id: "304", quote: "" },
@@ -357,15 +379,22 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
       expect(allRes.statusCode).toBe(200)
       const allBody = JSON.parse(allRes.payload)
       expect(allBody.summary).toMatchObject({
-        total: 4,
-        waiting_human: 1,
-        open: 3,
+        total: 6,
+        waiting_human: 2,
+        open: 4,
       })
       expect(allBody.filteredSummary).toMatchObject({
-        total: 4,
-        waiting_human: 1,
-        open: 3,
+        total: 6,
+        waiting_human: 2,
+        open: 4,
       })
+      expect(allBody.items.filter((i: any) => i.status === "waiting_human").map((i: any) => i.id).sort()).toEqual([
+        "eligible-round-mid",
+        "eligible-wait",
+      ])
+      expect(allBody.items.find((i: any) => i.id === "subagent-wait")?.status).toBe("open")
+      expect(allBody.items.find((i: any) => i.id === "linkless-wait")?.status).toBe("open")
+      expect(allBody.items.find((i: any) => i.id === "round-prefix-wait")?.status).toBe("open")
 
       const waitRes = await gateApp.inject({
         method: "GET",
@@ -374,8 +403,8 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
       })
       expect(waitRes.statusCode).toBe(200)
       const waitBody = JSON.parse(waitRes.payload)
-      expect(waitBody.items.map((i: any) => i.id)).toEqual(["eligible-wait"])
-      expect(waitBody.filteredSummary.waiting_human).toBe(1)
+      expect(waitBody.items.map((i: any) => i.id).sort()).toEqual(["eligible-round-mid", "eligible-wait"])
+      expect(waitBody.filteredSummary.waiting_human).toBe(2)
     } finally {
       if (gateApp) await gateApp.close()
       fs.rmSync(gateRoot, { recursive: true, force: true })
