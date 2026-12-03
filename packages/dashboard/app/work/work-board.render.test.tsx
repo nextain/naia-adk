@@ -76,12 +76,21 @@ const sampleLedger: LedgerPayload = {
       isTodo: true,
       createdAt: null,
       checkedAt: null,
-      note: "",
+      note: "일정 화면 배치 승인 필요",
       channel: "300",
       msgId: "400",
       quote: "",
       sourceUrl: "https://discord.com/channels/999/300/400",
-      resultLinks: [],
+      resultLinks: [
+        {
+          kind: "doc",
+          label: "schedule-spec.md",
+          displayPath: "guides/schedule-spec.md",
+          href: "/docs?tab=developer&source=adk&path=guides%2Fschedule-spec.md",
+          source: "adk",
+          path: "guides/schedule-spec.md",
+        },
+      ],
       workerName: null,
       hasDrive: false,
     },
@@ -286,5 +295,105 @@ describe("WorkBoard render", () => {
     assert.ok(!xss.includes("<script>"))
     assert.ok(xss.includes("장부 보드 연동"))
     assert.ok(xss.includes("일정 화면 연결"))
+  })
+
+  it("gates human confirm section to eligible top-level items and displays confirm reason + clickable doc link", () => {
+    const gatedLedger: LedgerPayload = {
+      ...sampleLedger,
+      // Deliberately stale server summary (3) to ensure WorkBoard aligns KPI with eligible waitingItems (1)
+      summary: {
+        total: 3,
+        todoCount: 3,
+        open: 0,
+        waiting_human: 3,
+        escalated_human: 0,
+        done: 0,
+        dropped: 0,
+        overdue: 0,
+      },
+      filteredSummary: {
+        total: 3,
+        todoCount: 3,
+        open: 0,
+        waiting_human: 3,
+        escalated_human: 0,
+        done: 0,
+        dropped: 0,
+        overdue: 0,
+      },
+      items: [
+        {
+          ...sampleLedger.items[1],
+          id: "subagent-wait",
+          title: "일꾼: 내부 API 정리",
+          status: "waiting_human",
+          workerName: "w-sub1",
+          note: "서브에이전트 내부 작업",
+          resultLinks: [
+            {
+              kind: "doc",
+              label: "sub.md",
+              displayPath: "common/sub.md",
+              href: "/docs?tab=common&source=adk&path=common%2Fsub.md",
+              source: "adk",
+              path: "common/sub.md",
+            },
+          ],
+        },
+        {
+          ...sampleLedger.items[1],
+          id: "linkless-wait",
+          title: "링크 없는 단순 확인",
+          status: "waiting_human",
+          workerName: null,
+          note: "근거 링크 없음",
+          resultLinks: [],
+        },
+        {
+          ...sampleLedger.items[1],
+          id: "real-wait",
+          title: "업스트림 배포 승인 요청",
+          status: "waiting_human",
+          workerName: null,
+          note: "운영 반영 전 최종 확인 필요",
+          resultLinks: [
+            {
+              kind: "doc",
+              label: "release-plan.md",
+              displayPath: "common/release-plan.md",
+              href: "/docs?tab=common&source=adk&path=common%2Frelease-plan.md",
+              source: "adk",
+              path: "common/release-plan.md",
+            },
+          ],
+        },
+      ],
+    }
+
+    const html = renderToStaticMarkup(
+      <WorkBoard
+        status="ready"
+        ledger={gatedLedger}
+        hasBoard={true}
+        nowMs={Date.parse("2026-11-18T06:00:00Z")}
+      />,
+    )
+
+    // KPI count must equal eligible waiting count (1), not stale 3
+    assert.match(html, /data-testid="summary-waiting-count"[^>]*>1</)
+
+    // Extract waiting section markup to verify only real-wait is in it
+    const waitingMatch = html.match(/data-testid="work-waiting-section"[\s\S]*?<\/section>/)
+    assert.ok(waitingMatch, "work-waiting-section must be rendered")
+    const waitingSectionHtml = waitingMatch[0]
+    assert.ok(waitingSectionHtml.includes('data-testid="ledger-card-real-wait"'))
+    assert.ok(!waitingSectionHtml.includes('data-testid="ledger-card-subagent-wait"'))
+    assert.ok(!waitingSectionHtml.includes('data-testid="ledger-card-linkless-wait"'))
+
+    // Confirm reason and clickable evidence link must be explicitly shown on the waiting card
+    assert.ok(waitingSectionHtml.includes('data-testid="ledger-confirm-reason-real-wait"'))
+    assert.ok(waitingSectionHtml.includes("운영 반영 전 최종 확인 필요"))
+    assert.ok(waitingSectionHtml.includes('data-testid="ledger-confirm-links-real-wait"'))
+    assert.ok(waitingSectionHtml.includes('href="/docs?tab=common&amp;source=adk&amp;path=common%2Frelease-plan.md"'))
   })
 })
