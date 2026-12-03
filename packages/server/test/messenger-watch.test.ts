@@ -353,4 +353,23 @@ describe('messenger wake and response watch', () => {
       process.env.NAIA_MESSENGER_ROLES = previous
     }
   })
+
+  it('preserves ASCII @id boundary when adjacent to Korean text without breaking @label boundary', () => {
+    const previous = process.env.NAIA_MESSENGER_ROLES
+    process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나'
+    try {
+      const s = setup()
+      for (const body of ['@jina확인해줘', '@jina에게 부탁', '한글@jina 부탁']) {
+        const m = s.post(body)
+        const files = fs.readdirSync(s.spool).filter(name => name.includes(`-${m.id}-`))
+        expect(files.map(name => name.replace(/^.*-route-/, ''))).toEqual(['jina.json'])
+      }
+      // ASCII partial suffix / email and Korean @label suffix must still not wake
+      const before = fs.readdirSync(s.spool).length
+      s.post('@jinax @jina_2 @jina-2 user@jina.com @지나감 a@지나')
+      expect(fs.readdirSync(s.spool)).toHaveLength(before)
+    } finally {
+      process.env.NAIA_MESSENGER_ROLES = previous
+    }
+  })
 })
