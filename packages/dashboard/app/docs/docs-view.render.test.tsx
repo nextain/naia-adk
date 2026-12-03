@@ -394,4 +394,38 @@ describe("DocsView 화면 전체 렌더 시험 (검수 2회차 반영)", () => {
     assert.ok(!html.includes("문서 없음"))
     assert.ok(html.includes("불러오는 중"))
   })
+
+  it("문서 작성·열람 영역은 max-w-7xl 제한 없이 가로 전체(w-full)를 사용한다", () => {
+    const htmlEdit = renderToStaticMarkup(
+      <DocsView
+        activeTab="common"
+        sources={dummySources}
+        tabSections={tabSections}
+        currentSource="adk"
+        currentPath="developer/guide.md"
+        viewMode="doc"
+        docContent="# 제목\n\n내용"
+        isEditing={true}
+      />,
+    )
+    assert.ok(!htmlEdit.includes("max-w-7xl"))
+    assert.match(htmlEdit, /<article[^>]*class="[^"]*flex-1[^"]*min-w-0[^"]*w-full[^"]*"/)
+    assert.match(htmlEdit, /data-rich-doc-editor="true"[^>]*class="[^"]*w-full[^"]*min-w-0[^"]*"/)
+
+    const htmlRead = renderToStaticMarkup(
+      <DocsView
+        activeTab="common"
+        sources={dummySources}
+        tabSections={tabSections}
+        currentSource="adk"
+        currentPath="developer/guide.md"
+        viewMode="doc"
+        docContent="# 제목\n\n내용"
+        isEditing={false}
+      />,
+    )
+    assert.ok(!htmlRead.includes("max-w-7xl"))
+    assert.match(htmlRead, /data-testid="doc-body-shell"[^>]*class="[^"]*flex-1[^"]*min-w-0[^"]*w-full[^"]*"/)
+    assert.match(htmlRead, /data-testid="doc-markdown"[^>]*class="[^"]*max-w-none[^"]*"/)
+  })
 })
