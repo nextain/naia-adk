@@ -321,7 +321,7 @@ function toPublicItem(
   timeZone: string,
   resultLinks: PublicLedgerResultLink[],
 ): PublicWorkLedgerItem {
-  return {
+  const base: PublicWorkLedgerItem = {
     id: item.id,
     role: item.role,
     title: item.title,
@@ -343,6 +343,10 @@ function toPublicItem(
     ...(item.isSubagent ? { isSubagent: true } : {}),
     ...(item.parentId ? { parentId: item.parentId } : {}),
     ...(item.humanAction ? { humanAction: item.humanAction } : {}),
+  }
+  return {
+    ...base,
+    status: effectivePortalStatus(base),
   }
 }
 
