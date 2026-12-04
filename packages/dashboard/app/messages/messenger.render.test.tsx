@@ -648,4 +648,32 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.ok(composerHtml.includes('data-testid="reply-target-bar"'), "Composer must render reply-target-bar when replyTo is set")
     assert.ok(composerHtml.includes('data-testid="reply-target-cancel"'), "Composer must render reply-target-cancel button")
   })
+
+  it("Composer renders thumbnail preview for image attachments and MessageBody highlights Hangul/Unicode mentions without matching emails", async () => {
+    const { createComposerDraft } = await import("./Composer")
+    const draft = {
+      ...createComposerDraft(""),
+      files: [
+        { id: "att-img-1", name: "pasted-image-1.png", mime: "image/png", size: 128 },
+        { id: "att-pdf-1", name: "spec.pdf", mime: "application/pdf", size: 1024 },
+      ],
+    }
+    const composerHtml = render(
+      <Composer
+        placeholder="글 쓰기"
+        draftControl={{ draft, update: () => {} }}
+        onSend={async () => {}}
+        onUpload={async () => ({ id: "a", name: "a.png" })}
+      />,
+    )
+    assert.ok(composerHtml.includes('data-testid="composer-attachment-thumb"'), "Image attachment should render composer-attachment-thumb")
+    assert.ok(composerHtml.includes("/api/portal/messenger/attachments/att-img-1"), "Thumbnail src should point to attachment endpoint")
+    assert.equal((composerHtml.match(/data-testid="composer-attachment-thumb"/g) ?? []).length, 1, "Non-image attachment must not render thumbnail")
+
+    const bodyHtml = render(
+      <MessageBody body={"안녕 @지나 @민호 @전체 @everyone @luke 확인 부탁! 메일 a@b.com 과 `@코드멘션`은 제외"} />,
+    )
+    const highlighted = [...bodyHtml.matchAll(/data-testid="msg-mention"[^>]*>([^<]+)</g)].map((x) => x[1])
+    assert.deepEqual(highlighted, ["@지나", "@민호", "@전체", "@everyone", "@luke"])
+  })
 })

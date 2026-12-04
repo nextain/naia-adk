@@ -393,6 +393,51 @@ with sync_playwright() as p:
     assert after_jump < 80, f"Expected near bottom after jump-to-bottom click, got distance={after_jump}"
     log_step(f"   jump-to-bottom-btn scrolled back to bottom (distance={after_jump}) and hid")
 
+    # 11. Clipboard image paste (Ctrl+V) -> upload -> thumbnail preview -> send
+    log_step("11. Paste 1x1 PNG image into composer, verify thumbnail preview, and send")
+    page.evaluate(
+        """() => {
+            const ta = document.querySelector('[data-testid="composer-input"]');
+            if (!ta) throw new Error('composer-input not found');
+            const b64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            const file = new File([bytes], '', { type: 'image/png' });
+            const dt = new DataTransfer();
+            dt.items.add(file);
+            const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+            ta.dispatchEvent(ev);
+        }"""
+    )
+    page.wait_for_selector('[data-testid="composer-attachment-thumb"]', timeout=15000)
+    page.locator('[data-testid="composer-send"]').first.click()
+    page.wait_for_function(
+        """() => !document.querySelector('[data-testid="composer-attachment-thumb"]')""",
+        timeout=15000,
+    )
+    log_step("   Pasted PNG uploaded, previewed with composer-attachment-thumb, and sent")
+
+    # 12. @지 Korean mention autocomplete -> select 지나 -> send -> highlighted msg-mention
+    log_step("12. Type @지 in composer, pick 지나 from mention-list, send, and verify msg-mention")
+    composer = page.locator('[data-testid="composer-input"]').first
+    composer.click()
+    composer.type("@지")
+    page.wait_for_selector('[data-testid="mention-list"]', timeout=10000)
+    mention_list_text = page.locator('[data-testid="mention-list"]').text_content() or ""
+    assert "지나" in mention_list_text, f"Expected 지나 in mention-list, got: {mention_list_text}"
+    page.locator('[data-testid="mention-list"] button', has_text="지나").first.dispatch_event("mousedown")
+    composer.type("확인 부탁드립니다")
+    page.locator('[data-testid="composer-send"]').first.click()
+    page.wait_for_function(
+        """() => {
+            const mentions = Array.from(document.querySelectorAll('[data-testid="msg-mention"]'));
+            return mentions.some(el => (el.textContent || '').trim() === '@지나');
+        }""",
+        timeout=15000,
+    )
+    log_step("   @지 autocomplete inserted @지나 and rendered highlighted msg-mention")
+
     browser.close()
 
 result = {
@@ -436,6 +481,7 @@ test("ADK Messenger live browser E2E (real server + real dashboard + Playwright 
           ...process.env,
           XDG_RUNTIME_DIR: xdgDir,
           NAIA_MESSENGER_ENABLED: "1",
+          NAIA_MESSENGER_ROLES: "jina:지나,minho:민호,naia:나이아",
           NAIA_MESSENGER_DB: path.join(dataDir, "messenger.db"),
           NAIA_MESSENGER_WAKE_SPOOL_DIR: path.join(dataDir, "wake-spool"),
         },
