@@ -1251,6 +1251,34 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.match(html, /Diagram/)
   })
 
+  it("DocPreview memoizes DocMarkdown on [state, tab] so selectedQuote updates do not remount selection DOM", () => {
+    const src = readFileSync(new URL("./DocPreview.tsx", import.meta.url), "utf8")
+    assert.match(
+      src,
+      /const\s+renderedDoc\s*=\s*useMemo\(\s*\(\)\s*=>[\s\S]*?<DocMarkdown\b[\s\S]*?\[state,\s*tab\]/,
+      "DocPreview must memoize <DocMarkdown> with useMemo(..., [state, tab]) to preserve text selection when selectedQuote changes",
+    )
+    assert.match(src, /\{renderedDoc\}/, "DocPreview must render memoized renderedDoc")
+    const html = renderToStaticMarkup(
+      <DocPreview
+        docKey="/d/common/guide.md"
+        onClose={() => {}}
+        onQuoteToChat={() => {}}
+        initialSelectedQuote="Important section"
+        initial={{
+          kind: "ready",
+          source: "adk",
+          path: "common/guide.md",
+          content: "# Important section\n\nBody text here.\n",
+        }}
+      />,
+    )
+    assert.match(html, /data-testid="doc-selection-quote-bar"/)
+    assert.match(html, /data-testid="doc-quote-to-chat-btn"/)
+    assert.match(html, /Important section/)
+    assert.match(html, /Body text here\./)
+  })
+
   it("ChannelList renders active threads indented beneath their parent channel with ko/en i18n strings", () => {
     const channels: Channel[] = [
       { id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0 },
