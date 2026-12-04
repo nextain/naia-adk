@@ -49,6 +49,7 @@ import {
   type ChannelMember,
   type ChannelMemberRole,
   type ChannelVisibility,
+  type MentionCandidate,
   type MentionItem,
   type Message,
   type MessengerAlert,
@@ -292,6 +293,7 @@ export interface ThreadPanelProps {
   onClose: () => void
   onSend: (body: string, attachmentIds: string[], txnId?: string) => Promise<{ queued?: boolean } | void>
   onUpload: (file: File) => Promise<import("./messenger").Attachment>
+  mentionPeople?: readonly MentionCandidate[]
   draftControl?: { draft: ComposerDraft; update: React.Dispatch<React.SetStateAction<ComposerDraft>> }
 }
 
@@ -305,6 +307,7 @@ export function ThreadPanel({
   onClose,
   onSend,
   onUpload,
+  mentionPeople,
   draftControl,
 }: ThreadPanelProps) {
   const S = getMessengerStrings(useLocale())
@@ -334,6 +337,7 @@ export function ThreadPanel({
         testId="thread-composer"
         placeholder={S.threadReplyPlaceholder}
         draftControl={draftControl}
+        mentionPeople={mentionPeople}
         onSend={onSend}
         onUpload={onUpload}
       />
@@ -959,6 +963,21 @@ export function MessengerView({
   }
   const pinnedIds = useMemo(() => new Set(pins.map((p) => p.message_id)), [pins])
   const messageById = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages])
+  const mentionPeople = useMemo<MentionCandidate[]>(() => {
+    const byId = new Map<string, MentionCandidate>()
+    for (const m of messages) {
+      if (m.author_kind === "human" && m.author_id) {
+        const label = m.author_name?.trim() || m.author_id
+        byId.set(m.author_id, { id: m.author_id, label, kind: "human" })
+      }
+    }
+    for (const member of channelMembers) {
+      if (member.memberKind !== "agent" && member.memberId && !byId.has(member.memberId)) {
+        byId.set(member.memberId, { id: member.memberId, label: member.memberId, kind: "human" })
+      }
+    }
+    return Array.from(byId.values())
+  }, [messages, channelMembers])
   const actions = {
     onReact: react, onReply: (m: Message) => setReplyTarget(m), onOpenThread: openThread, onOpenDoc: openDoc, onDecide: decide,
     onAddToSchedule: openScheduleAdd, onEdit: handleEditMessage, onDelete: handleDeleteMessage,
@@ -1017,6 +1036,7 @@ export function MessengerView({
         onClose={() => setPanel(null)}
         onSend={(body, ids, txnId) => send(body, ids, { threadRootId: threadRoot.id, txnId })}
         onUpload={upload}
+        mentionPeople={mentionPeople}
       />
     ) : null
 
@@ -1346,6 +1366,7 @@ export function MessengerView({
               placeholder={S.placeholder(channelLabel(activeChannel).replace("# ", "#"))}
               replyTo={replyTarget}
               onCancelReply={() => setReplyTarget(null)}
+              mentionPeople={mentionPeople}
               onSend={async (body, ids, txnId) => {
                 const res = await send(body, ids, { replyToId: replyTarget?.id ?? null, txnId })
                 setReplyTarget(null)

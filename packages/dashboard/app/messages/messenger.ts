@@ -113,6 +113,13 @@ export interface MentionRole {
   id: string
   label: string
 }
+export interface MentionCandidate extends MentionRole {
+  kind?: "role" | "human" | "broadcast"
+  insertText?: string
+}
+export const BROADCAST_MENTION_CANDIDATES: readonly MentionCandidate[] = [
+  { id: "everyone", label: "전체", kind: "broadcast", insertText: "전체" },
+]
 export const DEFAULT_MENTION_ROLES: readonly MentionRole[] = [{ id: "naia", label: "나이아" }]
 let mentionRoles: readonly MentionRole[] = DEFAULT_MENTION_ROLES
 
@@ -957,14 +964,67 @@ export async function resolveDocLink(
 // 입력창 @역할 자동 완성: 글자 위치 바로 앞의 @조각을 찾는다.
 export function mentionQueryAt(text: string, caret: number): { start: number; query: string } | null {
   const before = text.slice(0, caret)
-  const m = before.match(/(^|[\s(])@([A-Za-z가-힣]{0,12})$/)
+  const m = before.match(/(^|[\s(\[{])@([A-Za-z0-9가-힣ㄱ-ㅎㅏ-ㅣ._-]{0,24})$/)
   if (!m) return null
   return { start: caret - m[2].length - 1, query: m[2].toLowerCase() }
 }
 
-export function mentionCandidates(query: string) {
+const HANGUL_CHOSEONG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+
+function extractChoseong(text: string): string {
+  let out = ""
+  for (const ch of text) {
+    const code = ch.charCodeAt(0)
+    if (code >= 0xac00 && code <= 0xd7a3) {
+      out += HANGUL_CHOSEONG[Math.floor((code - 0xac00) / 588)]
+    } else {
+      out += ch
+    }
+  }
+  return out
+}
+
+export function mentionCandidates(query: string, extras?: readonly MentionCandidate[]): MentionCandidate[] {
   const q = query.toLowerCase()
-  return mentionRoles.filter((r) => r.id.startsWith(q) || r.label.startsWith(query))
+  const hasJamo = /[ㄱ-ㅎ]/.test(q)
+  const includeBroadcast = extras !== undefined || q.length > 0
+  const pool: MentionCandidate[] = [
+    ...mentionRoles.map((r) => ({ ...r, kind: "role" as const })),
+    ...(extras ?? []),
+    ...(includeBroadcast ? BROADCAST_MENTION_CANDIDATES : []),
+  ]
+  const seen = new Set<string>()
+  const deduped: MentionCandidate[] = []
+  for (const item of pool) {
+    const key = item.id.toLowerCase()
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    deduped.push(item)
+  }
+  if (!q) return deduped
+
+  const starts: MentionCandidate[] = []
+  const includes: MentionCandidate[] = []
+  for (const c of deduped) {
+    const idLower = c.id.toLowerCase()
+    const labelLower = c.label.toLowerCase()
+    const cho = hasJamo ? extractChoseong(labelLower) : ""
+    if (idLower.startsWith(q) || labelLower.startsWith(q) || (hasJamo && cho.startsWith(q))) {
+      starts.push(c)
+    } else if (idLower.includes(q) || labelLower.includes(q) || (hasJamo && cho.includes(q))) {
+      includes.push(c)
+    }
+  }
+  return [...starts, ...includes]
+}
+
+export function mentionInsertToken(candidate: MentionCandidate): string {
+  if (candidate.insertText) return candidate.insertText
+  const label = candidate.label.trim()
+  if (label && !/\s/.test(label) && /[^\x00-\x7f]/.test(label)) {
+    return label
+  }
+  return candidate.id
 }
 
 export function applyMention(text: string, start: number, caret: number, roleId: string): { text: string; caret: number } {
