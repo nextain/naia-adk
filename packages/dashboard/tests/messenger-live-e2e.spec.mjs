@@ -869,8 +869,33 @@ with sync_playwright() as p:
     page.locator('[data-testid="channel-item"][data-channel-id="e2e-mgmt-ch"]').wait_for(state="visible", timeout=15000)
     assert "개명된관리채널" in page.locator('[data-testid="channel-item"][data-channel-id="e2e-mgmt-ch"]').inner_text()
 
-    # Open thread, rename thread, verify reload persistence, then delete thread
+    # Open thread in full-width main pane, verify breadcrumb, back-to-channel, collapsible sidebar threads, rename, and delete
     page.locator(f'[data-testid="sidebar-thread-item-{mgmt_th_id}"]').wait_for(state="visible", timeout=10000)
+    # Collapse and expand sidebar threads for e2e-mgmt-ch and verify persistence
+    toggle_btn = page.locator('[data-testid="channel-threads-toggle-e2e-mgmt-ch"]')
+    toggle_btn.wait_for(state="visible", timeout=10000)
+    assert toggle_btn.get_attribute("aria-expanded") == "true"
+    toggle_btn.click()
+    assert toggle_btn.get_attribute("aria-expanded") == "false"
+    page.locator(f'[data-testid="sidebar-thread-item-{mgmt_th_id}"]').wait_for(state="detached", timeout=10000)
+    page.reload(wait_until="domcontentloaded", timeout=30000)
+    toggle_btn = page.locator('[data-testid="channel-threads-toggle-e2e-mgmt-ch"]')
+    toggle_btn.wait_for(state="visible", timeout=15000)
+    assert toggle_btn.get_attribute("aria-expanded") == "false"
+    toggle_btn.click()
+    assert toggle_btn.get_attribute("aria-expanded") == "true"
+    page.locator(f'[data-testid="sidebar-thread-item-{mgmt_th_id}"]').wait_for(state="visible", timeout=10000)
+
+    # Clicking sidebar thread opens full-width main-pane thread view (NOT squeezed side drawer)
+    page.locator(f'[data-testid="sidebar-thread-item-{mgmt_th_id}"]').click()
+    page.locator('[data-testid="thread-main-view"]').wait_for(state="visible", timeout=10000)
+    assert page.locator('[data-testid="messenger-side"]').count() == 0, "Opening thread must NOT open squeezed side drawer"
+    bc_text = page.locator('[data-testid="thread-breadcrumb"]').inner_text()
+    assert "개명된관리채널" in bc_text and "›" in bc_text, f"Expected breadcrumb '# 개명된관리채널 › ...', got {bc_text!r}"
+    # Clicking breadcrumb channel returns to parent channel
+    page.locator('[data-testid="thread-breadcrumb-channel"]').click()
+    page.locator('[data-testid="thread-main-view"]').wait_for(state="hidden", timeout=10000)
+    # Re-open thread to rename and delete
     page.locator(f'[data-testid="sidebar-thread-item-{mgmt_th_id}"]').click()
     page.locator('[data-testid="thread-rename-input"]').wait_for(state="visible", timeout=10000)
     page.locator('[data-testid="thread-rename-input"]').fill("변경된 스레드 제목")

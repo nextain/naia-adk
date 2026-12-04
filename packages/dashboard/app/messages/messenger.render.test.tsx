@@ -1652,4 +1652,83 @@ describe("대화 화면 (메신저 1차)", () => {
       assert.match(threadHtml, /data-testid="thread-delete-btn"/)
     }
   })
+
+  it("renders collapsible channel-threads-toggle in ChannelList and Discord-style breadcrumb in ThreadMainView (ko+en)", async () => {
+    const mod = (await import("./MessengerView")) as any
+    const ch: Channel = { id: "c1", name: "개발", kind: "channel", visibility: "public", unread: 0, my_role: "admin" }
+    const chEmpty: Channel = { id: "c2", name: "자유", kind: "channel", visibility: "public", unread: 0 }
+    const rootMsg: Message = {
+      id: "t1",
+      channel_id: "c1",
+      author_id: "owner",
+      author_kind: "human",
+      body: "배포 논의 시작",
+      thread_title: "배포 논의",
+      created_at: 1000,
+      reactions: [],
+      attachments: [],
+    }
+    const threads = [
+      { id: "t1", channel_id: "c1", title: "배포 논의", body: "배포 논의 시작", owner_agent_id: "jina", reply_count: 2, created_at: 1000 },
+    ]
+
+    assert.equal(typeof mod.ThreadMainView, "function")
+
+    for (const locale of ["ko", "en"] as const) {
+      const clHtml = renderToStaticMarkup(
+        <I18nProvider initialLocale={locale}>
+          <ChannelList
+            channels={[ch, chEmpty]}
+            activeId="c1"
+            onSelect={() => {}}
+            threads={threads}
+            activeThreadId="t1"
+            onSelectThread={() => {}}
+          />
+        </I18nProvider>,
+      )
+      assert.match(clHtml, /data-testid="channel-threads-toggle-c1"/)
+      assert.match(clHtml, /aria-expanded="true"/)
+      assert.doesNotMatch(clHtml, /data-testid="channel-threads-toggle-c2"/)
+      assert.match(clHtml, /data-testid="sidebar-thread-item-t1"/)
+
+      const mainThreadHtml = renderToStaticMarkup(
+        <I18nProvider initialLocale={locale}>
+          <mod.ThreadMainView
+            threadRoot={rootMsg}
+            threadReplies={[]}
+            activeChannel={ch}
+            focusId={null}
+            now={new Date(2000)}
+            actions={{
+              onReact: () => {},
+              onOpenThread: () => {},
+              onOpenDoc: () => {},
+              onDecide: async () => {},
+              onAddToSchedule: () => {},
+            }}
+            onBackToChannel={() => {}}
+            onSend={async () => {}}
+            onUpload={async () => ({ id: "a", name: "a", mime: "text/plain", size: 1 })}
+            onUpdateThreadOwner={async () => {}}
+            onRenameThread={async () => {}}
+            onDeleteThread={async () => {}}
+            workspaceOpen={false}
+            onToggleWorkspace={() => {}}
+          />
+        </I18nProvider>,
+      )
+      assert.match(mainThreadHtml, /data-testid="thread-main-view"/)
+      assert.match(mainThreadHtml, /data-testid="thread-breadcrumb"/)
+      assert.match(mainThreadHtml, /data-testid="thread-breadcrumb-channel"/)
+      assert.match(mainThreadHtml, /# 개발/)
+      assert.match(mainThreadHtml, /›/)
+      assert.match(mainThreadHtml, /배포 논의/)
+      assert.match(mainThreadHtml, /data-testid="thread-owner-select"/)
+      assert.match(mainThreadHtml, /data-testid="thread-rename-input"/)
+      assert.match(mainThreadHtml, /data-testid="thread-rename-save"/)
+      assert.match(mainThreadHtml, /data-testid="thread-delete-btn"/)
+      assert.match(mainThreadHtml, /data-testid="workspace-drawer-toggle"/)
+    }
+  })
 })

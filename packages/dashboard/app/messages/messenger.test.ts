@@ -1238,4 +1238,29 @@ describe("UX Polish helpers (last-channel restore, drag-and-drop, composer histo
     assert.equal(afterChDel.state.messages["ch-1"], undefined)
     assert.equal(afterChDel.state.alerts.length, 0)
   })
+
+  it("persists collapsed sidebar channel threads in localStorage safely", async () => {
+    const mod = (await import("./messenger")) as any
+    assert.equal(mod.COLLAPSED_THREADS_STORAGE_KEY, "naia-messenger-collapsed-threads")
+    assert.equal(typeof mod.loadCollapsedThreadChannels, "function")
+    assert.equal(typeof mod.saveCollapsedThreadChannels, "function")
+
+    const store = new Map<string, string>()
+    const origWindow = (globalThis as any).window
+    ;(globalThis as any).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v) },
+      },
+    }
+    try {
+      assert.deepEqual(mod.loadCollapsedThreadChannels(), {})
+      mod.saveCollapsedThreadChannels({ "ch-1": true, "ch-2": false })
+      assert.deepEqual(mod.loadCollapsedThreadChannels(), { "ch-1": true, "ch-2": false })
+      store.set(mod.COLLAPSED_THREADS_STORAGE_KEY, "{broken-json")
+      assert.deepEqual(mod.loadCollapsedThreadChannels(), {})
+    } finally {
+      ;(globalThis as any).window = origWindow
+    }
+  })
 })
