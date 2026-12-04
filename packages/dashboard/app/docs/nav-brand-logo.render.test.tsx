@@ -57,4 +57,83 @@ describe("Nav 멀티테넌트 브랜드 로고 렌더", () => {
     assert.equal(resolveBrandLogoUrl({ darkUrl: "/api/portal/brand-logo/dark" }, "light"), "/api/portal/brand-logo/dark")
     assert.equal(resolveBrandLogoUrl({ lightUrl: "  " }, "light"), null)
   })
+
+  it("이미지 로드 실패(onError) 시 기존 workspaceDisplayName 텍스트로 폴백한다", () => {
+    const holder = (
+      React as unknown as {
+        __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: { H: unknown }
+      }
+    ).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE
+    const prevDispatcher = holder.H
+    const slots: Array<{ value: unknown }> = []
+    let idx = 0
+    holder.H = {
+      useState(initial: unknown) {
+        const i = idx++
+        if (!slots[i]) {
+          slots[i] = { value: typeof initial === "function" ? (initial as () => unknown)() : initial }
+        }
+        const slot = slots[i]
+        return [
+          slot.value,
+          (next: unknown) => {
+            slot.value = typeof next === "function" ? (next as (p: unknown) => unknown)(slot.value) : next
+          },
+        ]
+      },
+      useContext() {
+        return null
+      },
+      useEffect() {},
+      useRef(initial: unknown) {
+        const i = idx++
+        if (!slots[i]) slots[i] = { value: initial }
+        return slots[i]
+      },
+      useMemo(fn: () => unknown) {
+        return fn()
+      },
+      useCallback(fn: unknown) {
+        return fn
+      },
+    }
+
+    function findElement(node: unknown, predicate: (el: React.ReactElement<any>) => boolean): React.ReactElement<any> | null {
+      if (!node || typeof node !== "object") return null
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const found = findElement(item, predicate)
+          if (found) return found
+        }
+        return null
+      }
+      if (React.isValidElement<any>(node)) {
+        if (predicate(node)) return node
+        return findElement(node.props?.children, predicate)
+      }
+      return null
+    }
+
+    try {
+      const logo = { lightUrl: "/api/portal/brand-logo/light", darkUrl: "/api/portal/brand-logo/dark" }
+      idx = 0
+      const firstTree = Nav({ initialTheme: "light", workspaceDisplayName: "Sample Workspace", brandLogo: logo })
+      const imgEl = findElement(firstTree, (el) => el.type === "img")
+      assert.ok(imgEl, "초기 렌더에는 <img> 요소가 있어야 한다")
+      assert.equal(imgEl.props.src, "/api/portal/brand-logo/light")
+      assert.equal(typeof imgEl.props.onError, "function")
+
+      // Trigger image load failure
+      imgEl.props.onError()
+
+      idx = 0
+      const fallbackTree = Nav({ initialTheme: "light", workspaceDisplayName: "Sample Workspace", brandLogo: logo })
+      assert.equal(findElement(fallbackTree, (el) => el.type === "img"), null, "onError 후에는 <img>가 제거되어야 한다")
+      const brandLink = findElement(fallbackTree, (el) => el.props?.href === "/docs")
+      assert.ok(brandLink)
+      assert.equal(brandLink.props.children, "Sample Workspace")
+    } finally {
+      holder.H = prevDispatcher
+    }
+  })
 })
