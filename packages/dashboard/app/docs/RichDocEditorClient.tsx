@@ -23,6 +23,35 @@ import { discardRichEditorHtmlPaste } from "./rich-editor-html"
 import { RichEditorUploadCancelledError, RichEditorUploadError } from "./rich-editor-upload"
 import { cleanRichEditorMarkdown, RICH_EDITOR_MARKDOWN_OPTIONS } from "./rich-editor-preservation"
 
+export type RichEditorTheme = "light" | "dark"
+
+export function resolveRichEditorClassName(theme: RichEditorTheme, editorClass: string): string {
+  return theme === "light" ? editorClass : `dark-theme ${editorClass}`
+}
+
+function readDocumentTheme(): RichEditorTheme {
+  if (typeof document === "undefined") return "dark"
+  return document.documentElement.dataset.theme === "light" ? "light" : "dark"
+}
+
+export function useDocumentTheme(): RichEditorTheme {
+  const [theme, setTheme] = useState<RichEditorTheme>(readDocumentTheme)
+
+  useEffect(() => {
+    const sync = () => setTheme(readDocumentTheme())
+    sync()
+    if (typeof MutationObserver === "undefined" || typeof document === "undefined") return
+    const observer = new MutationObserver(sync)
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    })
+    return () => observer.disconnect()
+  }, [])
+
+  return theme
+}
+
 export default function RichDocEditorClient({
   markdown,
   onChange,
@@ -32,6 +61,7 @@ export default function RichDocEditorClient({
   imageUploadHandler,
   onImageUploadSettled,
 }: RichDocEditorComponentProps) {
+  const theme = useDocumentTheme()
   const editorRef = useRef<MDXEditorMethods>(null)
   const currentMarkdownRef = useRef(markdown)
   const acceptedMarkdownRef = useRef(markdown)
@@ -84,7 +114,7 @@ export default function RichDocEditorClient({
         onError={onError}
         readOnly={readOnly}
         suppressHtmlProcessing
-        className={`dark-theme ${styles.editor}`}
+        className={resolveRichEditorClassName(theme, styles.editor)}
         contentEditableClassName={styles.content}
         plugins={[
           ...createRichDocEditorPlugins(imagePreviewHandler, () => {
