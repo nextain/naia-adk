@@ -1249,4 +1249,37 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.match(html, /data-testid="doc-preview"/)
     assert.match(html, /Diagram/)
   })
+
+  it("ChannelList renders active threads indented beneath their parent channel with ko/en i18n strings", () => {
+    const channels: Channel[] = [
+      { id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0 },
+      { id: "dm:1", name: "jina", kind: "dm", visibility: "private", unread: 0 },
+    ]
+    const threads = [
+      {
+        id: "t-1",
+        channel_id: "자유",
+        title: "테스트 스레드",
+        body: "첫 메시지",
+        author_id: "alice",
+        reply_count: 3,
+        last_activity_at: 1700000000000,
+      },
+    ]
+    const html = renderToStaticMarkup(
+      <ChannelList
+        channels={channels}
+        activeId="자유"
+        onSelect={() => {}}
+        threads={threads as any}
+        activeThreadId="t-1"
+        onSelectThread={() => {}}
+      />,
+    )
+    assert.match(html, /data-testid="sidebar-thread-item-t-1"/)
+    assert.match(html, /테스트 스레드/)
+    assert.match(html, /↳/)
+    assert.equal(getDict("ko")["msg.newThread" as keyof ReturnType<typeof getDict>], "+ 스레드")
+    assert.equal(getDict("en")["msg.newThread" as keyof ReturnType<typeof getDict>], "+ Thread")
+  })
 })

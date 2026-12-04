@@ -768,4 +768,47 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('creates manual channel threads, lists both manual and message-level threads, and validates DM/title', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'messenger-ch-threads-'));
+    try {
+      const s = new MessengerStore(join(dir, 'messenger.db'));
+      const human = { id: 'owner', kind: 'human' as const };
+      const { message: manualRoot, thread } = s.createChannelThread('자유', human, {
+        title: '배포 체크리스트',
+        body: '오늘 배포 항목 정리',
+      });
+      expect(manualRoot.thread_title).toBe('배포 체크리스트');
+      expect(manualRoot.thread_root_id).toBeNull();
+      expect(thread.title).toBe('배포 체크리스트');
+      expect(thread.reply_count).toBe(0);
+
+      // Message-level thread (reply with threadRootId)
+      const regularMsg = s.createMessage('자유', human, '일반 글에서 시작된 스레드');
+      s.createMessage('자유', human, '첫 번째 답글', undefined, false, { threadRootId: regularMsg.id });
+
+      const listed = s.listChannelThreads(human, '자유');
+      expect(listed.map((t) => t.id).sort()).toEqual([manualRoot.id, regularMsg.id].sort());
+      const manualEntry = listed.find((t) => t.id === manualRoot.id)!;
+      const msgEntry = listed.find((t) => t.id === regularMsg.id)!;
+      expect(manualEntry.title).toBe('배포 체크리스트');
+      expect(manualEntry.reply_count).toBe(0);
+      expect(msgEntry.reply_count).toBe(1);
+
+      const allAccessible = s.listAccessibleThreads(human);
+      expect(allAccessible.some((t) => t.id === manualRoot.id)).toBe(true);
+
+      // Reject empty and >120 char titles
+      expect(() => s.createChannelThread('자유', human, { title: '   ' })).toThrow();
+      expect(() => s.createChannelThread('자유', human, { title: 'a'.repeat(121) })).toThrow();
+
+      // Reject DM channel
+      const dm = s.openOrCreateDm(human, 'jina', 'agent');
+      expect(() => s.createChannelThread(dm.id, human, { title: 'DM 스레드' })).toThrow();
+
+      s.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
