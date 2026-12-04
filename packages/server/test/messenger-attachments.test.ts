@@ -41,4 +41,36 @@ describe('messenger attachment validation', () => {
     expect(() => parseMultipartAttachment('multipart/form-data; boundary=abc', Buffer.from(part))).toThrow('Incomplete')
     expect(() => parseMultipartAttachment('multipart/form-data; boundary=abc', Buffer.from(`${part}\r\n${part}\r\n--abc--\r\n`))).toThrow('Exactly one')
   })
+
+  it.each([
+    ['voice.webm', Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81]), 'audio/webm'],
+    ['voice.ogg', Buffer.from('OggS\x00\x02\x00\x00'), 'audio/ogg'],
+    ['voice.m4a', Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20]), 'audio/mp4'],
+    ['voice.mp4', Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]), 'audio/mp4'],
+    ['voice.mp3', Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00]), 'audio/mpeg'],
+    ['voice-sync.mp3', Buffer.from([0xff, 0xfb, 0x90, 0x64]), 'audio/mpeg'],
+    ['voice.wav', Buffer.from('RIFF\x24\x00\x00\x00WAVEfmt '), 'audio/wav'],
+  ] as const)('accepts allowlisted audio %s and hashes bytes', (name, data, mime) => {
+    expect(validateAttachment(name, data)).toEqual({ mime, sha256: createHash('sha256').update(data).digest('hex') })
+  })
+
+  it('rejects spoofed audio files with 400 AttachmentError', () => {
+    for (const [name, data] of [
+      ['spoof.webm', Buffer.from('not a webm file')],
+      ['spoof.ogg', Buffer.from('not an ogg file')],
+      ['spoof.m4a', Buffer.from('not an m4a file')],
+      ['spoof.mp3', Buffer.from('not an mp3 file')],
+      ['spoof.wav', Buffer.from('RIFF0000WEBP')],
+    ] as const) {
+      let caught: unknown
+      try {
+        validateAttachment(name, data)
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toBeInstanceOf(Error)
+      expect((caught as { statusCode?: number }).statusCode).toBe(400)
+      expect((caught as Error).message).toContain('does not match')
+    }
+  })
 })
