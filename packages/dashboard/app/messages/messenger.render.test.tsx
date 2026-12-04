@@ -676,4 +676,70 @@ describe("대화 화면 (메신저 1차)", () => {
     const highlighted = [...bodyHtml.matchAll(/data-testid="msg-mention"[^>]*>([^<]+)</g)].map((x) => x[1])
     assert.deepEqual(highlighted, ["@지나", "@민호", "@전체", "@everyone", "@luke"])
   })
+
+  it("MessageItem renders circular msg-avatar (image, emoji, fallback) and AvatarSettingsPanel renders self & agent sections in ko/en", async () => {
+    const imgAvatarHtml = render(
+      <MessageItem
+        message={m("av-1")}
+        now={now}
+        avatar={{ actor_id: "owner", actor_kind: "human", image_url: "/api/portal/messenger/avatars/human/owner/image?v=1", emoji: null, updated_at: 1 }}
+      />,
+    )
+    assert.ok(imgAvatarHtml.includes('data-testid="msg-avatar"'), "MessageItem must render data-testid=msg-avatar")
+    assert.ok(imgAvatarHtml.includes("/api/portal/messenger/avatars/human/owner/image?v=1"), "Custom image avatar must render <img>")
+
+    const emojiAvatarHtml = render(
+      <MessageItem
+        message={m("av-2", { author_id: "coder", author_kind: "agent" })}
+        now={now}
+        avatar={{ actor_id: "coder", actor_kind: "agent", image_url: null, emoji: "🤖", updated_at: 2 }}
+      />,
+    )
+    assert.ok(emojiAvatarHtml.includes('data-testid="msg-avatar"') && emojiAvatarHtml.includes("🤖"))
+
+    const { AvatarSettingsPanel } = await import("./AvatarSettingsPanel")
+    const panelHtml = render(
+      <AvatarSettingsPanel
+        me={{ id: "owner", kind: "human" }}
+        roles={[{ id: "coder", label: "코더" }, { id: "planner", label: "플래너" }]}
+        avatars={{}}
+        onUploadSelf={async () => {}}
+        onEmojiSelf={async () => {}}
+        onResetSelf={async () => {}}
+        onUploadAgent={async () => {}}
+        onEmojiAgent={async () => {}}
+        onResetAgent={async () => {}}
+        onClose={() => {}}
+      />,
+    )
+    for (const id of [
+      "avatar-settings-panel",
+      "avatar-self-section",
+      "avatar-self-upload",
+      "avatar-self-reset",
+      "avatar-agents-section",
+      "avatar-agent-row-coder",
+      "avatar-agent-upload-coder",
+    ]) {
+      assert.ok(panelHtml.includes(`data-testid="${id}"`), `Missing ${id}`)
+    }
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const enPanelHtml = render(
+      <I18nProvider initialLocale="en">
+        <AvatarSettingsPanel
+          me={{ id: "owner", kind: "human" }}
+          roles={[{ id: "coder", label: "Coder" }]}
+          avatars={{}}
+          onUploadSelf={async () => {}}
+          onEmojiSelf={async () => {}}
+          onResetSelf={async () => {}}
+          onUploadAgent={async () => {}}
+          onEmojiAgent={async () => {}}
+          onResetAgent={async () => {}}
+          onClose={() => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(enPanelHtml.includes("Icon settings") && enPanelHtml.includes("My icon") && enPanelHtml.includes("Agent icons"))
+  })
 })

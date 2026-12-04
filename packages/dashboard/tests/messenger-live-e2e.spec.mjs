@@ -438,6 +438,40 @@ with sync_playwright() as p:
     )
     log_step("   @지 autocomplete inserted @지나 and rendered highlighted msg-mention")
 
+    # 13. Avatar settings: upload 1x1 PNG for self, set emoji for jina agent, verify img HTTP 200 & reload persistence
+    log_step("13. Open avatar-settings-panel, upload self PNG, set jina emoji, verify img & reload persistence")
+    page.locator('[data-testid="avatar-settings-btn"]').first.click()
+    page.wait_for_selector('[data-testid="avatar-settings-panel"]', timeout=10000)
+    png_bytes = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=")
+    page.locator('[data-testid="avatar-self-upload"]').set_input_files({
+        "name": "self-avatar.png",
+        "mimeType": "image/png",
+        "buffer": png_bytes,
+    })
+    page.wait_for_selector('[data-testid="msg-avatar"] img', timeout=15000)
+    page.locator('[data-testid="avatar-agent-row-jina"] button[data-emoji="🚀"]').first.click()
+    page.wait_for_function(
+        """() => {
+            const imgs = Array.from(document.querySelectorAll('[data-testid="msg-avatar"] img'));
+            return imgs.some(img => img.complete && img.naturalWidth > 0);
+        }""",
+        timeout=15000,
+    )
+    img_src = page.locator('[data-testid="msg-avatar"] img').first.get_attribute("src") or ""
+    assert "/api/portal/messenger/avatars/human/" in img_src, f"Unexpected avatar img src: {img_src}"
+    resp = page.request.get(f"{DASH_URL}{img_src}")
+    assert resp.status == 200, f"Expected 200 for avatar image, got {resp.status}"
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector('[data-testid="msg-avatar"] img', timeout=15000)
+    page.wait_for_function(
+        """() => {
+            const imgs = Array.from(document.querySelectorAll('[data-testid="msg-avatar"] img'));
+            return imgs.some(img => img.complete && img.naturalWidth > 0);
+        }""",
+        timeout=15000,
+    )
+    log_step("   Avatar uploaded, rendered with HTTP 200, and persisted across reload")
+
     browser.close()
 
 result = {
