@@ -17,7 +17,8 @@ import { createServer } from "../src/server.js"
 const APPROVAL_BODY = [
   "1. 제목: [승인 요청] 감사 경로 분리 검증",
   "2. 요약: 읽기 전용 root에서도 승인 해결 가능해야 함",
-  "PLAN-ENV111 STEP-ENV222",
+  "3. 문서: https://docs.example.test/d/env123",
+  "PLAN-ENVAAA STEP-ENVBBB",
 ].join("\n")
 
 function makeTempDir(prefix: string): string {
@@ -48,7 +49,7 @@ describe("NAIA_DECISIONS_AUDIT_FILE env override", () => {
     if (prevAuditEnv === undefined) delete process.env.NAIA_DECISIONS_AUDIT_FILE
     else process.env.NAIA_DECISIONS_AUDIT_FILE = prevAuditEnv
 
-    for (const dir of readonlyDirs.splice(0)) {
+    for (const dir of readonlyDirs.splice(0).reverse()) {
       try {
         fs.chmodSync(dir, 0o755)
       } catch {}
@@ -99,25 +100,34 @@ describe("NAIA_DECISIONS_AUDIT_FILE env override", () => {
     dirsToCleanup.push(root, writableDir)
 
     // Prepare read-only work-ledger fixture under root before chmod 0o555.
+    fs.mkdirSync(path.join(root, "docs"), { recursive: true })
+    fs.writeFileSync(path.join(root, "docs", "plan.md"), "# 확인 문서\n", "utf-8")
     fs.mkdirSync(path.join(root, "config"), { recursive: true })
     fs.writeFileSync(
       path.join(root, "config", "work-ledger.json"),
       JSON.stringify({ version: 1, provider: { type: "discord", guild_id: "1" }, roles: [{ role: "helper" }] }),
       "utf-8",
     )
-    const ledgerDir = path.join(root, "work-ledger")
+    const ledgerDir = path.join(root, ".agents", "work", "ledger")
     fs.mkdirSync(ledgerDir, { recursive: true })
     fs.writeFileSync(
       path.join(ledgerDir, "helper.json"),
       JSON.stringify({
+        version: 1,
         role: "helper",
+        report: { every_min: 60, channel: "10", last_msg_id: null, last_at: null },
+        publication: { max_subagents: 3 },
         items: [
           {
             id: "confirm-1",
             title: "읽기 전용 루트 확인 항목",
+            from: { channel: "10", msg_id: "11", quote: "" },
+            due: null,
             status: "waiting_human",
-            humanConfirmEligible: true,
-            createdAt: "2026-12-04T07:00:00Z",
+            worker: null,
+            links: ["docs/plan.md"],
+            checked_at: null,
+            note: "확인 요청",
           },
         ],
       }),
@@ -127,12 +137,13 @@ describe("NAIA_DECISIONS_AUDIT_FILE env override", () => {
     // Prepare writable messenger DB outside read-only root.
     const dbPath = path.join(writableDir, "messenger.db")
     const store = new MessengerStore(dbPath)
-    store.createChannel({ id: "ch-audit", name: "audit-test" })
-    const msg = store.postMessage("ch-audit", { id: "worker-a", kind: "agent" }, APPROVAL_BODY)
+    const msg = store.createMessage("업무-요청", { id: "boss", kind: "human" }, APPROVAL_BODY)
     store.close()
 
-    fs.chmodSync(root, 0o555)
-    readonlyDirs.push(root)
+    for (const roDir of [path.join(root, ".agents", "work"), path.join(root, ".agents"), root]) {
+      fs.chmodSync(roDir, 0o555)
+      readonlyDirs.push(roDir)
+    }
 
     const auditFile = path.join(writableDir, "decisions-audit.jsonl")
     const env = { NAIA_DECISIONS_AUDIT_FILE: auditFile, NAIA_MESSENGER_DB: dbPath }
@@ -160,7 +171,7 @@ describe("NAIA_DECISIONS_AUDIT_FILE env override", () => {
     expect(snap.history.map((i) => i.id)).toContain("work:helper:confirm-1")
     expect(snap.history.map((i) => i.id)).toContain(`approval:${msg.id}`)
     expect(readAuditLog(root, env).map((e) => e.id)).toEqual(["work:helper:confirm-1", `approval:${msg.id}`])
-    expect(fs.existsSync(path.join(root, ".agents"))).toBe(false)
+    expect(fs.existsSync(path.join(root, ".agents", "work", "state"))).toBe(false)
   })
 
   it("handles POST /api/portal/decisions/:id/resolve with HTTP 200 on a read-only root via process.env.NAIA_DECISIONS_AUDIT_FILE", async () => {
@@ -168,32 +179,44 @@ describe("NAIA_DECISIONS_AUDIT_FILE env override", () => {
     const writableDir = makeTempDir("adk-audit-http-state-")
     dirsToCleanup.push(root, writableDir)
 
+    fs.mkdirSync(path.join(root, "docs"), { recursive: true })
+    fs.writeFileSync(path.join(root, "docs", "plan.md"), "# HTTP 확인 문서\n", "utf-8")
     fs.mkdirSync(path.join(root, "config"), { recursive: true })
     fs.writeFileSync(
       path.join(root, "config", "work-ledger.json"),
       JSON.stringify({ version: 1, provider: { type: "discord", guild_id: "1" }, roles: [{ role: "helper" }] }),
       "utf-8",
     )
-    fs.mkdirSync(path.join(root, "work-ledger"), { recursive: true })
+    const ledgerDir = path.join(root, ".agents", "work", "ledger")
+    fs.mkdirSync(ledgerDir, { recursive: true })
     fs.writeFileSync(
-      path.join(root, "work-ledger", "helper.json"),
+      path.join(ledgerDir, "helper.json"),
       JSON.stringify({
+        version: 1,
         role: "helper",
+        report: { every_min: 60, channel: "10", last_msg_id: null, last_at: null },
+        publication: { max_subagents: 3 },
         items: [
           {
             id: "http-confirm-1",
             title: "HTTP 확인 항목",
+            from: { channel: "10", msg_id: "12", quote: "" },
+            due: null,
             status: "waiting_human",
-            humanConfirmEligible: true,
-            createdAt: "2026-12-04T07:05:00Z",
+            worker: null,
+            links: ["docs/plan.md"],
+            checked_at: null,
+            note: "HTTP 확인 요청",
           },
         ],
       }),
       "utf-8",
     )
 
-    fs.chmodSync(root, 0o555)
-    readonlyDirs.push(root)
+    for (const roDir of [path.join(root, ".agents", "work"), path.join(root, ".agents"), root]) {
+      fs.chmodSync(roDir, 0o555)
+      readonlyDirs.push(roDir)
+    }
 
     const auditFile = path.join(writableDir, "decisions-audit.jsonl")
     process.env.NAIA_DECISIONS_AUDIT_FILE = auditFile
@@ -209,19 +232,20 @@ describe("NAIA_DECISIONS_AUDIT_FILE env override", () => {
     }
     const app = await createServer({
       root,
-      port: 0,
-      portal: { enabled: true, proxySecret: secret },
+      port: 3199,
+      host: "127.0.0.1",
       messenger: { dbPath: path.join(writableDir, "messenger.db") },
     })
+    ;(app as any).proxySecret = secret
     try {
       const res = await app.inject({
         method: "POST",
         url: "/api/portal/decisions/work%3Ahelper%3Ahttp-confirm-1/resolve",
         headers,
-        payload: { action: "acknowledge" },
+        payload: JSON.stringify({ action: "acknowledge" }),
       })
       expect(res.statusCode).toBe(200)
-      expect(res.json()).toMatchObject({ ok: true, item: { id: "work:helper:http-confirm-1", status: "acknowledged" } })
+      expect(JSON.parse(res.body)).toMatchObject({ ok: true, item: { id: "work:helper:http-confirm-1", status: "acknowledged" } })
       expect(fs.existsSync(auditFile)).toBe(true)
     } finally {
       await app.close()

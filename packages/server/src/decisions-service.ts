@@ -80,7 +80,53 @@ export interface DecisionAuditEntry {
   comment: string | null
 }
 
-export function decisionsAuditPath(root: string): string {
+function validateAuditFileOverride(raw: unknown): string {
+  if (typeof raw !== "string") fail("Invalid NAIA_DECISIONS_AUDIT_FILE", 503)
+  const trimmed = raw.trim()
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) fail("Invalid NAIA_DECISIONS_AUDIT_FILE", 503)
+  if (!path.isAbsolute(trimmed)) fail("Invalid NAIA_DECISIONS_AUDIT_FILE", 503)
+  if (trimmed.endsWith("/") || trimmed.endsWith(path.sep)) fail("Invalid NAIA_DECISIONS_AUDIT_FILE", 503)
+  const rawSegments = trimmed.split(/[\\/]/).filter(Boolean)
+  if (rawSegments.length === 0 || rawSegments.includes("..")) fail("Invalid NAIA_DECISIONS_AUDIT_FILE", 503)
+
+  const resolved = path.resolve(trimmed)
+  const rootPrefix = path.parse(resolved).root
+  if (resolved === rootPrefix) fail("Invalid NAIA_DECISIONS_AUDIT_FILE", 503)
+
+  const parentParts = path.dirname(resolved).slice(rootPrefix.length).split(path.sep).filter(Boolean)
+  let current = rootPrefix
+  for (const part of parentParts) {
+    current = path.join(current, part)
+    let st: fs.Stats
+    try {
+      st = fs.lstatSync(current)
+    } catch (err: any) {
+      if (err?.code === "ENOENT") break
+      fail("Invalid NAIA_DECISIONS_AUDIT_FILE", 503)
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) fail("Invalid NAIA_DECISIONS_AUDIT_FILE", 503)
+  }
+
+  for (const candidate of [resolved, `${resolved}.lock`]) {
+    try {
+      const st = fs.lstatSync(candidate)
+      if (st.isSymbolicLink() || !st.isFile()) fail("Invalid NAIA_DECISIONS_AUDIT_FILE", 503)
+    } catch (err: any) {
+      if (err?.code !== "ENOENT") fail("Invalid NAIA_DECISIONS_AUDIT_FILE", 503)
+    }
+  }
+
+  return resolved
+}
+
+export function decisionsAuditPath(
+  root: string,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+): string {
+  const override = env.NAIA_DECISIONS_AUDIT_FILE
+  if (override !== undefined && override !== "") {
+    return validateAuditFileOverride(override)
+  }
   return path.join(root, ".agents", "work", "state", "decisions-audit.jsonl")
 }
 
@@ -382,13 +428,26 @@ function scanPublishReviewItems(
 
 // --- audit log ------------------------------------------------------------------
 
-export function readAuditLog(root: string): DecisionAuditEntry[] {
-  const file = decisionsAuditPath(root)
+export function readAuditLog(
+  root: string,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+): DecisionAuditEntry[] {
+  const file = decisionsAuditPath(root, env)
   let raw: string
+  let fd: number | null = null
   try {
-    raw = fs.readFileSync(file, "utf-8")
-  } catch {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+    if (!fs.fstatSync(fd).isFile()) return []
+    raw = fs.readFileSync(fd, "utf-8")
+  } catch (err: any) {
+    if (err?.code === "ELOOP") fail("Invalid NAIA_DECISIONS_AUDIT_FILE", 503)
     return []
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd)
+      } catch {}
+    }
   }
   const entries: DecisionAuditEntry[] = []
   for (const line of raw.split("\n")) {
@@ -402,10 +461,23 @@ export function readAuditLog(root: string): DecisionAuditEntry[] {
   return entries
 }
 
-function appendAuditLog(root: string, entry: DecisionAuditEntry): void {
-  const file = decisionsAuditPath(root)
+function appendAuditLog(
+  root: string,
+  entry: DecisionAuditEntry,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+): void {
+  const file = decisionsAuditPath(root, env)
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.appendFileSync(file, `${JSON.stringify(entry)}\n`, "utf-8")
+  const fd = fs.openSync(
+    file,
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0),
+    0o600,
+  )
+  try {
+    fs.appendFileSync(fd, `${JSON.stringify(entry)}\n`, "utf-8")
+  } finally {
+    fs.closeSync(fd)
+  }
 }
 
 /** 결정된 메신저 승인 행에서 영구 감사 항목을 만든다(부재 시 backfill용). */
@@ -470,14 +542,14 @@ export async function backfillMissingApprovalAudits(
   const rows = readDecidedApprovalRows(dbPath ?? messengerDbPath(root, env))
   if (rows.length === 0) return 0
   try {
-    return await withFileLock(decisionsAuditPath(root), async () => {
-      const known = new Set(readAuditLog(root).map((e) => e.id))
+    return await withFileLock(decisionsAuditPath(root, env), async () => {
+      const known = new Set(readAuditLog(root, env).map((e) => e.id))
       let added = 0
       for (const row of rows) {
         const entry = decidedRowAuditEntry(row)
         if (!entry || known.has(entry.id)) continue
         try {
-          appendAuditLog(root, entry)
+          appendAuditLog(root, entry, env)
           known.add(entry.id)
           added += 1
         } catch {}
@@ -502,13 +574,13 @@ export async function backfillApprovalAuditForMessage(
 ): Promise<boolean> {
   if (!messageId) return false
   try {
-    return await withFileLock(decisionsAuditPath(root), async () => {
-      if (readAuditLog(root).some((e) => e.id === `approval:${messageId}`)) return false
+    return await withFileLock(decisionsAuditPath(root, env), async () => {
+      if (readAuditLog(root, env).some((e) => e.id === `approval:${messageId}`)) return false
       const rows = readDecidedApprovalRows(dbPath ?? messengerDbPath(root, env), messageId)
       const entry = rows.length > 0 ? decidedRowAuditEntry(rows[0]) : null
       if (!entry) return false
       try {
-        appendAuditLog(root, entry)
+        appendAuditLog(root, entry, env)
         return true
       } catch {
         return false
@@ -526,10 +598,14 @@ export async function backfillApprovalAuditForMessage(
  * 읽기→중복검사→쓰기를 묶는다: 동시 backfill이 같은 id를 먼저 채웠으면
  * 쓰기를 건너뛴다. `appendFileSync` 실패는 그대로 던진다(호출 쪽 500).
  */
-export async function appendDecisionAudit(root: string, entry: DecisionAuditEntry): Promise<void> {
-  await withFileLock(decisionsAuditPath(root), () => {
-    if (readAuditLog(root).some((e) => e.id === entry.id)) return
-    appendAuditLog(root, entry)
+export async function appendDecisionAudit(
+  root: string,
+  entry: DecisionAuditEntry,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+): Promise<void> {
+  await withFileLock(decisionsAuditPath(root, env), () => {
+    if (readAuditLog(root, env).some((e) => e.id === entry.id)) return
+    appendAuditLog(root, entry, env)
   })
 }
 
@@ -539,8 +615,11 @@ export async function appendDecisionAudit(root: string, entry: DecisionAuditEntr
  * 메신저 승인 해결은 이 검사를 먼저 통과해야 커밋된다: 검사를
  * 통과하지 못하면 `decideApproval`을 부르지 않는다.
  */
-export function assertDecisionAuditWritable(root: string): void {
-  const file = decisionsAuditPath(root)
+export function assertDecisionAuditWritable(
+  root: string,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+): void {
+  const file = decisionsAuditPath(root, env)
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true })
   } catch {
@@ -548,10 +627,13 @@ export function assertDecisionAuditWritable(root: string): void {
   }
   try {
     fs.accessSync(path.dirname(file), fs.constants.W_OK)
-    const existing = fs.existsSync(file) ? fs.statSync(file) : null
-    if (existing && !existing.isFile()) fail("Audit log unavailable", 503)
-    const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND, 0o600)
+    const fd = fs.openSync(
+      file,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0),
+      0o600,
+    )
     try {
+      if (!fs.fstatSync(fd).isFile()) fail("Audit log unavailable", 503)
       fs.fsyncSync(fd)
     } finally {
       fs.closeSync(fd)
@@ -662,7 +744,8 @@ export async function collectDecisions(
   // NEVER closed here: the publish store alone decides their pending/history
   // state, so legacy audit rows for `publish:*` ids are ignored in both
   // directions and the inbox can never disagree with the publish state.
-  for (const entry of readAuditLog(root)) {
+  const auditEntries = readAuditLog(root, env)
+  for (const entry of auditEntries) {
     if (typeof entry.id === "string" && entry.id.startsWith("publish:")) continue
     if (historyIds.has(entry.id)) continue
     historyIds.add(entry.id)
@@ -671,7 +754,7 @@ export async function collectDecisions(
 
   // Anything the audit log already resolved drops out of pending.
   const resolvedIds = new Set(
-    readAuditLog(root)
+    auditEntries
       .filter((e) => typeof e.id !== "string" || !e.id.startsWith("publish:"))
       .map((e) => e.id),
   )
@@ -727,13 +810,13 @@ export async function resolveDecisionItem(
     ? opts.comment.trim().slice(0, 2000)
     : null
   const at = new Date().toISOString()
+  const env = opts.env ?? process.env
 
   if (id.startsWith("approval:")) {
     const messageId = id.slice("approval:".length)
     if (!messageId) fail("Unknown decision item", 404)
     // 메신저 승인 게이트와 같은 검증: 로그인 게이트 확인 계정만 사람 행위자다.
     const messengerActor = verifiedMessengerActorName(opts.actor, opts.actorKind ?? "human")
-    const env = opts.env ?? process.env
     const dbPath = opts.dbPath ?? messengerDbPath(root, env)
     if (!fs.existsSync(dbPath)) fail("Messenger unavailable", 503)
     const store = new MessengerStore(dbPath)
@@ -774,7 +857,7 @@ export async function resolveDecisionItem(
         createdAt: msToIso(after.created_at),
         updatedAt: after.decided_at ? msToIso(after.decided_at) : at,
       }
-      await appendDecisionAudit(root, { at, id, decisionId: item.decisionId, kind: "approval", action, outcome: item.status, actor: messengerActor, via, title, comment })
+      await appendDecisionAudit(root, { at, id, decisionId: item.decisionId, kind: "approval", action, outcome: item.status, actor: messengerActor, via, title, comment }, env)
       return item
     } finally {
       try {
@@ -810,7 +893,7 @@ export async function resolveDecisionItem(
       createdAt: existing.createdAt ?? null,
       updatedAt: at,
     }
-    await appendDecisionAudit(root, { at, id, decisionId: item.decisionId, kind: "note", action, outcome: item.status, actor, via, title: item.title, comment })
+    await appendDecisionAudit(root, { at, id, decisionId: item.decisionId, kind: "note", action, outcome: item.status, actor, via, title: item.title, comment }, env)
     return item
   }
 
@@ -829,7 +912,7 @@ export async function resolveDecisionItem(
     if (!found) fail("Unknown decision item", 404)
     const kind: DecisionKind = found.kind
     const item: DecisionItem = { ...found, status: outcome, detail: comment ?? found.detail, actor, updatedAt: at }
-    await appendDecisionAudit(root, { at, id, decisionId: found.decisionId, kind, action, outcome, actor, via, title: found.title, comment })
+    await appendDecisionAudit(root, { at, id, decisionId: found.decisionId, kind, action, outcome, actor, via, title: found.title, comment }, env)
     return item
   }
 
