@@ -1334,6 +1334,7 @@ describe("대화 화면 (메신저 1차)", () => {
   })
 
   it("renders GroupsPageView (ko + en) with existing groups, rename input, member add/remove, delete, and back link", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
     const mod = (await import("./groups/GroupsPageView")) as {
       GroupsPageView?: React.ComponentType<any>
     }

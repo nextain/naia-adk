@@ -1596,19 +1596,13 @@ export function MessengerView({
                 <Plus className="w-3 h-3 shrink-0" />
                 <span className="truncate">{t("msg.newDm")}</span>
               </button>
-              <button
-                type="button"
+              <a
+                href="/messages/groups"
                 data-testid="groups-settings-btn"
-                onClick={() => {
-                  setGroupsOpen(true)
-                  setShowCreateDm(false)
-                  setShowCreateChannel(false)
-                  setAvatarSettingsOpen(false)
-                }}
                 className="inline-flex items-center justify-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white whitespace-nowrap truncate text-center"
               >
                 <span className="truncate">{t("msg.groups")}</span>
-              </button>
+              </a>
               <button
                 type="button"
                 data-testid="avatar-settings-btn"
