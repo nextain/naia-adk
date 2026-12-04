@@ -116,7 +116,7 @@ export class MessengerWatch {
       WHERE original.id = watch_state.message_id AND answer.author_kind = 'agent'
         AND answer.author_id = watch_state.target_id AND answer.id != original.id
         AND (answer.created_at > original.created_at OR (answer.created_at = original.created_at AND answer.id > original.id))
-        AND answer.thread_root_id = COALESCE(original.thread_root_id, original.id)
+        AND (answer.thread_root_id = COALESCE(original.thread_root_id, original.id) OR answer.reply_to_id = original.id)
     ) RETURNING message_id, target_id, stage`).all()
     for (const row of answered) {
       if (row.stage !== "alert30") continue

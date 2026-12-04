@@ -166,11 +166,19 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
   return (
     <div data-testid={testId} className="relative border-t border-neutral-800 bg-neutral-950 px-3 sm:px-4 py-2.5">
       {replyTo && (
-        <div data-testid="composer-reply" className="mb-1.5 flex items-center gap-2 text-xs text-neutral-400">
+        <div data-testid="reply-target-bar" className="mb-1.5 flex items-center justify-between gap-2 rounded-md border border-neutral-800 bg-neutral-900/80 px-2.5 py-1 text-xs text-neutral-400">
           <span className="truncate">
-            {S.replyingTo}: <span className="text-neutral-200">{messageAuthorLabel(replyTo)}</span> · {replyTo.body.split("\n")[0].slice(0, 60)}
+            <span className="font-medium text-neutral-200">{messageAuthorLabel(replyTo)}</span>
+            {locale === "en" ? " — replying to: " : "님에게 답글 작성 중 · "}
+            <span className="text-neutral-400">{replyTo.body.split("\n")[0].slice(0, 60)}</span>
           </span>
-          <button type="button" onClick={onCancelReply} aria-label={S.cancel} className="p-0.5 rounded text-neutral-500 hover:text-white">
+          <button
+            type="button"
+            data-testid="reply-target-cancel"
+            onClick={onCancelReply}
+            aria-label={S.cancel}
+            className="shrink-0 p-0.5 rounded text-neutral-500 hover:text-white"
+          >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>

@@ -620,8 +620,8 @@ describe("대화 화면 (메신저 1차)", () => {
   })
 
   it("inline-reply vs explicit-thread: MessageItem renders msg-reply, msg-thread, and msg-reply-ref; Composer renders reply-target-bar", () => {
-    const parent = msg("p1", { author_id: "owner", author_name: "대표", body: "원본 메시지입니다" })
-    const inlineReply = msg("r1", { author_id: "coder", author_kind: "agent", body: "인라인 답글입니다", reply_to_id: "p1", thread_root_id: null })
+    const parent = m("p1", { author_id: "owner", author_name: "대표", body: "원본 메시지입니다" })
+    const inlineReply = m("r1", { author_id: "coder", author_kind: "agent", body: "인라인 답글입니다", reply_to_id: "p1", thread_root_id: null })
 
     const itemHtml = render(
       <MessageItem

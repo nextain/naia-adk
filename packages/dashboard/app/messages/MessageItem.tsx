@@ -37,6 +37,8 @@ export interface MessageActions {
 export interface MessageItemProps extends MessageActions {
   message: Message
   replyCount?: number
+  replyParent?: Message | null
+  onJumpToMessage?: (messageId: string) => void
   viewerId?: string | null
   viewerKind?: "human" | "agent"
   isChannelAdmin?: boolean
@@ -294,6 +296,8 @@ export function ApprovalCard({
 export function MessageItem({
   message,
   replyCount = 0,
+  replyParent = null,
+  onJumpToMessage,
   viewerId,
   viewerKind = "human",
   isChannelAdmin = false,
@@ -380,6 +384,18 @@ export function MessageItem({
     >
       <Avatar id={message.author_id} kind={message.author_kind} />
       <div className="min-w-0 flex-1">
+        {!compact && message.reply_to_id && !message.thread_root_id && replyParent && (
+          <button
+            type="button"
+            data-testid="msg-reply-ref"
+            onClick={() => onJumpToMessage?.(replyParent.id)}
+            className="mb-0.5 flex max-w-full items-center gap-1 text-left text-xs text-neutral-400 hover:text-neutral-200 transition-colors"
+          >
+            <span aria-hidden="true" className="shrink-0 text-neutral-500">↩</span>
+            <span className="shrink-0 font-medium text-neutral-300">{messageAuthorLabel(replyParent)}:</span>
+            <span className="truncate">{replyParent.deleted_at ? t("msg.deleted") : replyParent.body.split("\n")[0].slice(0, 80)}</span>
+          </button>
+        )}
         <div className="flex items-baseline gap-2 flex-wrap">
           <span className="text-sm font-semibold text-neutral-100">{messageAuthorLabel(message)}</span>
           {message.author_kind === "agent" && (
@@ -504,7 +520,7 @@ export function MessageItem({
           )}
         </div>
       </div>
-      {(onReply || addToSchedule || canEdit || canDelete || allowPin) && (
+      {(onReply || onOpenThread || addToSchedule || canEdit || canDelete || allowPin) && (
         <div className="absolute right-2 top-1 flex gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 max-sm:opacity-100">
           {allowPin && (
             <button
@@ -570,6 +586,18 @@ export function MessageItem({
             className="p-1 rounded-md text-neutral-500 hover:text-neutral-200 hover:bg-neutral-800"
           >
             <CornerDownRight className="w-3.5 h-3.5" />
+          </button>
+          )}
+          {onOpenThread && (
+          <button
+            type="button"
+            data-testid="msg-thread"
+            title={S.thread}
+            aria-label={S.thread}
+            onClick={() => onOpenThread(message)}
+            className="p-1 rounded-md text-neutral-500 hover:text-blue-200 hover:bg-neutral-800"
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
           </button>
           )}
         </div>

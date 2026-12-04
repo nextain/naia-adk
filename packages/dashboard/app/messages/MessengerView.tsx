@@ -320,13 +320,13 @@ export function ThreadPanel({
         </button>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto py-2">
-        <MessageItem message={threadRoot} now={now} compact {...actions} onReply={undefined} />
+        <MessageItem message={threadRoot} now={now} compact {...actions} onReply={undefined} onOpenThread={undefined} />
         <div className="mx-4 my-1 flex items-center gap-2 text-xs text-neutral-500">
           <span>{S.replies(threadReplies.length)}</span>
           <span className="h-px flex-1 bg-neutral-800" />
         </div>
         {threadReplies.map((m) => (
-          <MessageItem key={m.id} message={m} now={now} compact highlighted={m.id === focusId} {...actions} onReply={undefined} />
+          <MessageItem key={m.id} message={m} now={now} compact highlighted={m.id === focusId} {...actions} onReply={undefined} onOpenThread={undefined} />
         ))}
       </div>
       <Composer
@@ -549,6 +549,7 @@ export function MessengerView({
   const [state, setState] = useState<MessengerState>(initialState ?? { channels: [], messages: {}, alerts: [] })
   const [activeId, setActiveId] = useState<string | null>(initialChannelId ?? null)
   const [focusId, setFocusId] = useState<string | null>(initialMessageId)
+  const [replyTarget, setReplyTarget] = useState<Message | null>(null)
   const [panel, setPanel] = useState<SidePanel>(initialPanel)
   const [threadDrafts, setThreadDrafts] = useState<Record<string, ComposerDraft>>({})
   const [loadState, setLoadState] = useState<"idle" | "loading" | "error">(initialState ? "idle" : "loading")
@@ -778,6 +779,7 @@ export function MessengerView({
     const id = typeof c === "string" ? c : c.id
     setActiveId(id)
     setFocusId(messageId)
+    setReplyTarget(null)
     setPanel((p) => (p?.kind === "thread" ? null : p))
     if (!messageId) {
       stickRef.current = true
@@ -786,9 +788,16 @@ export function MessengerView({
     writeUrl(messagesHref(id, messageId))
   }
 
-  const send = async (body: string, attachmentIds: string[], replyTo: string | null, txnId?: string) => {
+  const send = async (
+    body: string,
+    attachmentIds: string[],
+    opts?: { replyToId?: string | null; threadRootId?: string | null; txnId?: string },
+  ) => {
     if (!activeId) return
-    const msg = await postMessage(activeId, body, replyTo, attachmentIds, f, { threadRootId: replyTo, txnId })
+    const msg = await postMessage(activeId, body, opts?.replyToId ?? null, attachmentIds, f, {
+      threadRootId: opts?.threadRootId ?? null,
+      txnId: opts?.txnId,
+    })
     stickRef.current = true
     setState((s) => ({ ...s, messages: { ...s.messages, [msg.channel_id || activeId]: upsertMessage(s.messages[msg.channel_id || activeId] ?? [], { ...msg, channel_id: msg.channel_id || activeId }) } }))
     return { queued: msg.delivery_status === "queued" }
@@ -949,8 +958,9 @@ export function MessengerView({
     setPins((prev) => prev.filter((p) => p.message_id !== m.id))
   }
   const pinnedIds = useMemo(() => new Set(pins.map((p) => p.message_id)), [pins])
+  const messageById = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages])
   const actions = {
-    onReact: react, onReply: openThread, onOpenThread: openThread, onOpenDoc: openDoc, onDecide: decide,
+    onReact: react, onReply: (m: Message) => setReplyTarget(m), onOpenThread: openThread, onOpenDoc: openDoc, onDecide: decide,
     onAddToSchedule: openScheduleAdd, onEdit: handleEditMessage, onDelete: handleDeleteMessage,
     onPin: handlePinMessage, onUnpin: handleUnpinMessage,
   }
@@ -1005,7 +1015,7 @@ export function MessengerView({
         actions={actions}
         draftControl={{ draft: threadDrafts[draftKey] ?? createComposerDraft(), update: updateThreadDraft(draftKey) }}
         onClose={() => setPanel(null)}
-        onSend={(body, ids, txnId) => send(body, ids, threadRoot.id, txnId)}
+        onSend={(body, ids, txnId) => send(body, ids, { threadRootId: threadRoot.id, txnId })}
         onUpload={upload}
       />
     ) : null
@@ -1301,6 +1311,11 @@ export function MessengerView({
                   isPinned={pinnedIds.has(m.id)}
                   now={now}
                   replyCount={replies.get(m.id)?.length ?? 0}
+                  replyParent={m.reply_to_id && !m.thread_root_id ? messageById.get(m.reply_to_id) ?? null : null}
+                  onJumpToMessage={(id) => {
+                    setFocusId(id)
+                    if (activeId) writeUrl(messagesHref(activeId, id))
+                  }}
                   highlighted={m.id === focusId}
                   {...actions}
                 />
@@ -1329,7 +1344,13 @@ export function MessengerView({
             <Composer
               key={activeChannel.id}
               placeholder={S.placeholder(channelLabel(activeChannel).replace("# ", "#"))}
-              onSend={(body, ids, txnId) => send(body, ids, null, txnId)}
+              replyTo={replyTarget}
+              onCancelReply={() => setReplyTarget(null)}
+              onSend={async (body, ids, txnId) => {
+                const res = await send(body, ids, { replyToId: replyTarget?.id ?? null, txnId })
+                setReplyTarget(null)
+                return res
+              }}
               onUpload={upload}
             />
           )}
