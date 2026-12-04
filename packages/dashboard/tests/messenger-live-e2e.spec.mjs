@@ -474,6 +474,49 @@ with sync_playwright() as p:
     )
     log_step("   Avatar uploaded, rendered with HTTP 200, and persisted across reload")
 
+    # 14. AX doc side-panel (/docs?source=...&path=...) & drag-selection quote to chat composer
+    log_step("14. Send /docs?source=adk&path=common/messenger-quickstart.md, open in DocPreview, select text, quote to composer")
+    composer = page.locator('[data-testid="composer-input"]').first
+    composer.click()
+    composer.fill("문서 확인: /docs?source=adk&path=common/messenger-quickstart.md")
+    page.locator('[data-testid="composer-send"]').first.click()
+    doc_link = page.locator('[data-testid="msg-doc-link"][data-doc-key*="/docs?source=adk"]').last
+    doc_link.wait_for(state="visible", timeout=15000)
+    url_before_doc = page.url
+    doc_link.click()
+    page.wait_for_selector('[data-testid="doc-preview"]', timeout=15000)
+    assert "/messages" in page.url, f"Expected to stay on /messages, navigated to {page.url}"
+    assert page.url.split("#")[0] == url_before_doc.split("#")[0], f"Unexpected navigation: {url_before_doc} -> {page.url}"
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="doc-preview"]');
+            return el && (el.textContent || '').includes('나이아 메신저');
+        }""",
+        timeout=15000,
+    )
+    selected_text = page.evaluate(
+        """() => {
+            const preview = document.querySelector('[data-testid="doc-preview"]');
+            const p = preview ? preview.querySelector('p, h1, h2') : null;
+            if (!p || !p.firstChild) return '';
+            const range = document.createRange();
+            range.selectNodeContents(p);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+            return sel.toString().trim();
+        }"""
+    )
+    assert len(selected_text) > 0, "Failed to select text inside doc-preview"
+    quote_btn = page.locator('[data-testid="doc-quote-to-chat-btn"]')
+    quote_btn.wait_for(state="visible", timeout=10000)
+    quote_btn.click()
+    composer_val = page.locator('[data-testid="composer-input"]').first.input_value()
+    assert "[📄" in composer_val, f"Expected doc link header [📄 ...] in composer, got: {composer_val}"
+    assert selected_text[:10] in composer_val, f"Expected selected text '{selected_text[:10]}' in composer, got: {composer_val}"
+    log_step("   DocPreview opened in-place and drag-selection quoted into composer")
+
     browser.close()
 
 result = {

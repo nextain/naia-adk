@@ -742,4 +742,44 @@ describe("대화 화면 (메신저 1차)", () => {
     )
     assert.ok(enPanelHtml.includes("Icon settings") && enPanelHtml.includes("My icon") && enPanelHtml.includes("Agent icons"))
   })
+
+  it("MessageBody renders /docs?source=...&path=... as msg-doc-link and DocPreview renders selection quote bar in ko/en", async () => {
+    const bareBody = "문서 확인: /docs?source=adk&path=common/messenger-quickstart.md"
+    assert.ok(
+      linkifyDocPaths(bareBody).includes("[/docs?source=adk&path=common/messenger-quickstart.md]"),
+      "linkifyDocPaths must linkify bare /docs?source=...&path=... paths",
+    )
+
+    const bodyHtml = render(
+      <MessageBody
+        body="참고: https://ax.nextain.io/docs?source=adk&path=common/messenger-quickstart.md"
+        onOpenDoc={() => {}}
+      />,
+    )
+    assert.ok(bodyHtml.includes('data-testid="msg-doc-link"'), "MessageBody must render /docs?... as msg-doc-link")
+    assert.ok(
+      bodyHtml.includes('data-doc-key="/docs?source=adk&amp;path=common%2Fmessenger-quickstart.md"'),
+      `unexpected doc key in bodyHtml: ${bodyHtml}`,
+    )
+
+    const docProps = {
+      docKey: "/docs?source=adk&path=common%2Fmessenger-quickstart.md",
+      onClose: () => {},
+      onQuoteToChat: () => {},
+      initialSelectedQuote: "SQLite DB와 기본 채널을 만듭니다.",
+      initial: { kind: "ready" as const, source: "adk", path: "common/messenger-quickstart.md", content: "# 빠른 시작\n\nSQLite DB와 기본 채널을 만듭니다." },
+    }
+    const koHtml = render(<DocPreview {...(docProps as React.ComponentProps<typeof DocPreview>)} />)
+    assert.ok(koHtml.includes('data-testid="doc-selection-quote-bar"'), "DocPreview must render doc-selection-quote-bar")
+    assert.ok(koHtml.includes('data-testid="doc-quote-to-chat-btn"'), "DocPreview must render doc-quote-to-chat-btn")
+    assert.ok(koHtml.includes("대화창에 인용"), "Korean quote button label missing")
+
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const enHtml = render(
+      <I18nProvider initialLocale="en">
+        <DocPreview {...(docProps as React.ComponentProps<typeof DocPreview>)} />
+      </I18nProvider>,
+    )
+    assert.ok(enHtml.includes("Quote to chat"), "English quote button label missing")
+  })
 })
