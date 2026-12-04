@@ -190,10 +190,21 @@ export function MessageBody({ body, onOpenDoc }: MessageBodyProps) {
   )
 }
 
-// 맨 /d/키 (호스트 없는 것)는 GFM 자동 링크가 안 되니 링크 글로 바꿔 준다(코드 블록 안은 건드리지 않음).
+// 맨 /d/키 및 /docs?source=...&path=... (호스트 없는 것)는 GFM 자동 링크가 안 되니 링크 글로 바꿔 준다(코드 블록 안은 건드리지 않음).
 export function linkifyDocPaths(body: string): string {
   const parts = body.split(/(```[\s\S]*?```|`[^`\n]*`)/)
   return parts
-    .map((p, i) => (i % 2 === 1 ? p : p.replace(/(^|[\s(])(\/d\/[A-Za-z0-9._~%\-]+(?:\/[A-Za-z0-9._~%\-]+)*)/g, (_m, pre, path) => `${pre}[${path}](${path})`)))
+    .map((p, i) =>
+      i % 2 === 1
+        ? p
+        : p
+            .replace(/(^|[\s(])(\/d\/[A-Za-z0-9._~%\-]+(?:\/[A-Za-z0-9._~%\-]+)*)/g, (_m, pre, path) => `${pre}[${path}](${path})`)
+            .replace(/(^|[\s(])(\/docs\?[^\s)\]]+)/g, (full, pre, raw) => {
+              const trimmed = raw.replace(/[.,;:!?]+$/, "")
+              const trailing = raw.slice(trimmed.length)
+              if (!docLinkKey(trimmed)) return full
+              return `${pre}[${trimmed}](${trimmed})${trailing}`
+            }),
+    )
     .join("")
 }

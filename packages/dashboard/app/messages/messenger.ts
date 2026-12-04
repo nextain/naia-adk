@@ -239,6 +239,9 @@ export interface MessengerStringsExtra {
   avatarBadType: string
   avatarTooBig: string
   avatarPresets: string
+  docQuoteToChat: string
+  docSelectionPreview: string
+  docSelectionClear: string
 }
 
 export type LocalizedMessengerStrings = MessengerStrings & MessengerStringsExtra
@@ -321,6 +324,9 @@ export function getMessengerStrings(locale: Locale = "ko"): LocalizedMessengerSt
     avatarBadType: dict["msg.avatarBadType"],
     avatarTooBig: dict["msg.avatarTooBig"],
     avatarPresets: dict["msg.avatarPresets"],
+    docQuoteToChat: dict["msg.docQuoteToChat"],
+    docSelectionPreview: dict["msg.docSelectionPreview"],
+    docSelectionClear: dict["msg.docSelectionClear"],
   } as unknown as LocalizedMessengerStrings
 }
 
@@ -992,16 +998,58 @@ export function findDocLinks(body: string): DocLinkRef[] {
 }
 
 export function docLinkKey(href: string): string | null {
-  let path = href
+  const cleaned = href.trim().replace(/[.,;:!?]+$/, "")
+  if (!cleaned) return null
+  let u: URL
   try {
-    if (/^https?:\/\//.test(href)) path = new URL(href).pathname
+    u = /^https?:\/\//.test(cleaned) ? new URL(cleaned) : new URL(cleaned, "http://local")
   } catch {
     return null
   }
-  path = path.replace(/[.,;:!?]+$/, "")
-  if (!/^\/d\/[^/]+/.test(path)) return null
-  if (path.split("/").some((s) => s === "." || s === "..")) return null
-  return path
+  const pathname = u.pathname.replace(/[.,;:!?]+$/, "")
+  if (/^\/d\/[^/]+/.test(pathname)) {
+    if (pathname.split("/").some((s) => s === "." || s === "..")) return null
+    return pathname
+  }
+  if (pathname === "/docs") {
+    const source = u.searchParams.get("source")?.trim() ?? ""
+    const path = u.searchParams.get("path")?.trim() ?? ""
+    if (!source || !path) return null
+    if (path.split("/").some((s) => s === "." || s === "..")) return null
+    return `/docs?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`
+  }
+  return null
+}
+
+const MAX_DOC_QUOTE_CHARS = 500
+
+export function formatDocQuoteForChat({
+  docKey,
+  title,
+  quote,
+}: {
+  docKey: string
+  title: string
+  quote: string
+}): string {
+  const safeTitle = (title.trim() || docKey).replace(/[\[\]\r\n]/g, " ")
+  const normalized = quote.replace(/\r\n/g, "\n").trim()
+  const capped =
+    normalized.length > MAX_DOC_QUOTE_CHARS
+      ? `${normalized.slice(0, MAX_DOC_QUOTE_CHARS).trimEnd()}…`
+      : normalized
+  const quotedLines = capped
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n")
+  return `> [📄 ${safeTitle}](${docKey})\n${quotedLines}`
+}
+
+export function appendQuoteToDraft(currentText: string, quoteBlock: string): string {
+  if (currentText.trim().length > 0) {
+    return `${currentText.trimEnd()}\n\n${quoteBlock}\n`
+  }
+  return `${quoteBlock}\n`
 }
 
 // /d/<출처>/<경로> 는 바로 풀고, /d/<키> 는 대시보드 짧은 주소가 넘겨 주는 /docs?source=&path= 에서 푼다.

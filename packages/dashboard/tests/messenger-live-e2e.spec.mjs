@@ -551,6 +551,12 @@ test("ADK Messenger live browser E2E (real server + real dashboard + Playwright 
   const dashLogs = []
 
   try {
+    fs.mkdirSync(path.join(dataDir, "docs", "common"), { recursive: true })
+    fs.writeFileSync(
+      path.join(dataDir, "docs", "common", "messenger-quickstart.md"),
+      "# 나이아 메신저 빠른 시작\n\nSQLite DB와 기본 채널을 만듭니다.\n",
+      "utf8",
+    )
     serverProc = spawn(
       process.execPath,
       ["--import", "tsx", "packages/server/src/cli.ts", "serve", "--host", "127.0.0.1", "--port", String(apiPort), "--root", dataDir],
