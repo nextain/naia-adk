@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { MessengerView, ThreadPanel } from "./MessengerView"
+import { ChannelSettingsPanel, MessengerView, ThreadPanel } from "./MessengerView"
 import { ApprovalCard, MessageItem } from "./MessageItem"
 import { MessageBody, linkifyDocPaths } from "./MessageBody"
 import { Composer } from "./Composer"
@@ -781,5 +781,91 @@ describe("대화 화면 (메신저 1차)", () => {
       </I18nProvider>,
     )
     assert.ok(enHtml.includes("Quote to chat"), "English quote button label missing")
+  })
+
+  it("renders channel-visibility-badge, channel-owner-badge, and ChannelSettingsPanel owner selector in ko and en", async () => {
+    const ownedChannel = {
+      id: "ops-owned",
+      name: "운영",
+      kind: "channel" as const,
+      visibility: "public" as const,
+      owner_agent_id: "jina",
+      unread: 0,
+    }
+    const mentionOnlyChannel = {
+      id: "general-free",
+      name: "자유",
+      kind: "channel" as const,
+      visibility: "public" as const,
+      owner_agent_id: null,
+      unread: 0,
+    }
+    const roles = [
+      { id: "jina", label: "지나" },
+      { id: "minho", label: "민호" },
+    ]
+    const viewOwnedKo = render(
+      <MessengerView
+        initialChannelId="ops-owned"
+        initialState={{
+          channels: [ownedChannel, mentionOnlyChannel],
+          messages: {},
+          alerts: [],
+          roles,
+        }}
+        viewerId="owner"
+      />,
+    )
+    assert.ok(viewOwnedKo.includes('data-testid="channel-visibility-badge"'), "channel-visibility-badge missing")
+    assert.ok(viewOwnedKo.includes('data-testid="channel-owner-badge"'), "channel-owner-badge missing")
+    assert.ok(viewOwnedKo.includes("담당: 지나"), "Expected Korean owner badge label '담당: 지나'")
+
+    const viewMentionOnlyKo = render(
+      <MessengerView
+        initialChannelId="general-free"
+        initialState={{
+          channels: [ownedChannel, mentionOnlyChannel],
+          messages: {},
+          alerts: [],
+          roles,
+        }}
+        viewerId="owner"
+      />,
+    )
+    assert.ok(viewMentionOnlyKo.includes('data-testid="channel-owner-badge"'), "channel-owner-badge missing when unset")
+    assert.ok(viewMentionOnlyKo.includes("멘션 호출"), "Expected Korean mention-only badge label '멘션 호출'")
+
+    const panelKo = render(
+      <ChannelSettingsPanel
+        channel={ownedChannel}
+        members={[]}
+        isAdmin={false}
+        roles={roles}
+        onClose={() => {}}
+        onUpdateChannel={async () => {}}
+        onAddMember={async () => {}}
+        onRemoveMember={async () => {}}
+      />,
+    )
+    assert.ok(panelKo.includes('data-testid="channel-owner-select"'), "channel-owner-select missing")
+    assert.ok(panelKo.includes('data-testid="channel-owner-save"'), "channel-owner-save missing")
+    assert.ok(panelKo.includes("담당 에이전트"), "Korean owner section label missing")
+
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const panelEn = render(
+      <I18nProvider initialLocale="en">
+        <ChannelSettingsPanel
+          channel={ownedChannel}
+          members={[]}
+          isAdmin={false}
+          roles={roles}
+          onClose={() => {}}
+          onUpdateChannel={async () => {}}
+          onAddMember={async () => {}}
+          onRemoveMember={async () => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(panelEn.includes("Owner agent"), "English owner section label missing")
   })
 })

@@ -517,6 +517,33 @@ with sync_playwright() as p:
     assert selected_text[:10] in composer_val, f"Expected selected text '{selected_text[:10]}' in composer, got: {composer_val}"
     log_step("   DocPreview opened in-place and drag-selection quoted into composer")
 
+    # 15. Channel owner agent badge, settings selector, and persistence across reload
+    log_step("15. Assign channel owner agent in settings and verify badge persists across reload")
+    owner_badge = page.locator('[data-testid="channel-owner-badge"]')
+    owner_badge.wait_for(state="visible", timeout=10000)
+    owner_badge.click()
+    owner_select = page.locator('[data-testid="channel-owner-select"]')
+    owner_select.wait_for(state="visible", timeout=10000)
+    owner_select.select_option("jina")
+    page.locator('[data-testid="channel-owner-save"]').click()
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="channel-owner-badge"]');
+            return el && (el.textContent || '').includes('지나');
+        }""",
+        timeout=15000,
+    )
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector('[data-testid="channel-owner-badge"]', timeout=15000)
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="channel-owner-badge"]');
+            return el && (el.textContent || '').includes('지나');
+        }""",
+        timeout=15000,
+    )
+    log_step("   Channel owner agent badge updated immediately and persisted across reload")
+
     browser.close()
 
 result = {

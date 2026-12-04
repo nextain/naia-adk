@@ -394,9 +394,10 @@ export interface ChannelSettingsPanelProps {
   channel: Channel
   members: ChannelMember[]
   isAdmin: boolean
+  roles?: MessengerRole[]
   onClose: () => void
-  onUpdateChannel: (patch: { name?: string; visibility?: ChannelVisibility }) => Promise<void>
-  onAddMember: (input: { memberId: string; role: ChannelMemberRole }) => Promise<void>
+  onUpdateChannel: (patch: { name?: string; visibility?: ChannelVisibility; owner_agent_id?: string | null }) => Promise<void>
+  onAddMember: (input: { memberId: string; role: ChannelMemberRole; memberKind?: "human" | "agent" }) => Promise<void>
   onRemoveMember: (memberId: string) => Promise<void>
 }
 
@@ -404,6 +405,7 @@ export function ChannelSettingsPanel({
   channel,
   members,
   isAdmin,
+  roles = [],
   onClose,
   onUpdateChannel,
   onAddMember,
@@ -412,6 +414,7 @@ export function ChannelSettingsPanel({
   const t = useT()
   const [name, setName] = useState(channel.name)
   const [visibility, setVisibility] = useState<ChannelVisibility>(channel.visibility ?? "public")
+  const [ownerAgentId, setOwnerAgentId] = useState<string>(channel.owner_agent_id ?? "")
   const [inviteId, setInviteId] = useState("")
   const [inviteRole, setInviteRole] = useState<ChannelMemberRole>("member")
   const [error, setError] = useState<string | null>(null)
@@ -420,7 +423,35 @@ export function ChannelSettingsPanel({
   useEffect(() => {
     setName(channel.name)
     setVisibility(channel.visibility ?? "public")
-  }, [channel.id, channel.name, channel.visibility])
+    setOwnerAgentId(channel.owner_agent_id ?? "")
+  }, [channel.id, channel.name, channel.visibility, channel.owner_agent_id])
+
+  const submitOwner = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      await onUpdateChannel({ owner_agent_id: ownerAgentId ? ownerAgentId : null })
+    } catch {
+      setError(t("msg.channelSettingsSaveFailed"))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggleVisibility = async () => {
+    const next: ChannelVisibility = visibility === "public" ? "private" : "public"
+    setBusy(true)
+    setError(null)
+    try {
+      await onUpdateChannel({ visibility: next })
+      setVisibility(next)
+    } catch {
+      setError(t("msg.channelSettingsSaveFailed"))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const submitUpdate = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -477,9 +508,45 @@ export function ChannelSettingsPanel({
       <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-4">
         {error && <p data-testid="channel-settings-error" className="text-xs text-red-300">{error}</p>}
 
+        <form data-testid="channel-owner-form" onSubmit={submitOwner} className="space-y-2 border-b border-neutral-800 pb-4">
+          <div className="text-xs font-semibold text-neutral-400">{t("msg.channelOwner")}</div>
+          <select
+            data-testid="channel-owner-select"
+            value={ownerAgentId}
+            onChange={(e) => setOwnerAgentId(e.target.value)}
+            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 text-sm text-neutral-100"
+          >
+            <option value="">{t("msg.channelOwnerUnassigned")}</option>
+            {roles.map((role) => (
+              <option key={role.id} value={role.id}>
+                {role.label ? `${role.label} (@${role.id})` : `@${role.id}`}
+              </option>
+            ))}
+          </select>
+          <button
+            type="submit"
+            disabled={busy}
+            data-testid="channel-owner-save"
+            className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+          >
+            {t("msg.save")}
+          </button>
+        </form>
+
         {isAdmin && (
           <form data-testid="channel-edit-form" onSubmit={submitUpdate} className="space-y-2 border-b border-neutral-800 pb-4">
-            <div className="text-xs font-semibold text-neutral-400">{t("msg.channelSettings")}</div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-neutral-400">{t("msg.channelSettings")}</div>
+              <button
+                type="button"
+                data-testid="channel-visibility-toggle"
+                disabled={busy}
+                onClick={() => void toggleVisibility()}
+                className="rounded-md border border-neutral-700 px-2 py-0.5 text-[11px] text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
+              >
+                {visibility === "private" ? t("msg.visibilityPrivate") : t("msg.visibilityPublic")}
+              </button>
+            </div>
             <input
               type="text"
               data-testid="channel-edit-name"
@@ -539,6 +606,38 @@ export function ChannelSettingsPanel({
         {isAdmin && (
           <form data-testid="channel-invite-form" onSubmit={submitInvite} className="space-y-2 border-t border-neutral-800 pt-4">
             <div className="text-xs font-semibold text-neutral-400">{t("msg.inviteMember")}</div>
+            {roles.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[11px] text-neutral-500">{t("msg.quickAddAgents")}</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {roles.map((role) => {
+                    const alreadyMember = members.some((m) => m.memberId === role.id && m.memberKind === "agent")
+                    return (
+                      <button
+                        key={role.id}
+                        type="button"
+                        disabled={busy || alreadyMember}
+                        data-testid={`channel-quick-add-${role.id}`}
+                        onClick={async () => {
+                          setBusy(true)
+                          setError(null)
+                          try {
+                            await onAddMember({ memberId: role.id, memberKind: "agent", role: "member" })
+                          } catch {
+                            setError(t("msg.memberInviteFailed"))
+                          } finally {
+                            setBusy(false)
+                          }
+                        }}
+                        className="rounded-md border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-xs text-neutral-200 hover:bg-neutral-800 disabled:opacity-40"
+                      >
+                        + {role.label || role.id}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
             <input
               type="text"
               data-testid="channel-invite-id"
@@ -1088,6 +1187,7 @@ export function MessengerView({
         channel={activeChannel}
         members={channelMembers}
         isAdmin={activeChannel.my_role === "admin"}
+        roles={state.roles?.length ? state.roles : getMentionRoles()}
         onClose={() => setPanel(null)}
         onUpdateChannel={async (patch) => {
           const updated = await updateChannel(activeChannel.id, patch, f)
@@ -1262,17 +1362,49 @@ export function MessengerView({
             <h1 data-testid="messenger-channel-title" className="min-w-0 truncate text-sm font-semibold text-neutral-100">
               {activeChannel ? channelLabel(activeChannel) : ""}
             </h1>
-            {activeChannel && activeChannel.kind !== "dm" && (
-              <button
-                type="button"
-                data-testid="channel-settings-btn"
-                onClick={() => setPanel((p) => (p?.kind === "channel-settings" ? null : { kind: "channel-settings" }))}
-                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
-              >
-                <Settings className="w-3.5 h-3.5" />
-                <span>{t("msg.membersAndSettings")}</span>
-              </button>
-            )}
+            {activeChannel && activeChannel.kind !== "dm" && (() => {
+              const availableRoles = state.roles?.length ? state.roles : getMentionRoles()
+              const ownerRole = activeChannel.owner_agent_id
+                ? availableRoles.find((r) => r.id === activeChannel.owner_agent_id)
+                : undefined
+              const ownerName = ownerRole?.label || activeChannel.owner_agent_id || null
+              const openSettings = () => setPanel((p) => (p?.kind === "channel-settings" ? null : { kind: "channel-settings" }))
+              return (
+                <>
+                  <button
+                    type="button"
+                    data-testid="channel-visibility-badge"
+                    onClick={openSettings}
+                    className="inline-flex items-center rounded-md border border-neutral-800 bg-neutral-900/70 px-2 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                  >
+                    {activeChannel.visibility === "private" ? t("msg.visibilityPrivate") : t("msg.visibilityPublic")}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="channel-owner-badge"
+                    onClick={openSettings}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] hover:text-white ${
+                      ownerName
+                        ? "border-blue-800/80 bg-blue-950/60 text-blue-200 hover:bg-blue-900/60"
+                        : "border-neutral-800 bg-neutral-900/70 text-neutral-400 hover:bg-neutral-800"
+                    }`}
+                  >
+                    {ownerName
+                      ? t("msg.channelOwnerBadge", { name: ownerName })
+                      : t("msg.channelOwnerNone")}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="channel-settings-btn"
+                    onClick={openSettings}
+                    className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                    <span>{t("msg.membersAndSettings")}</span>
+                  </button>
+                </>
+              )
+            })()}
             <div className="relative ml-auto flex items-center gap-2">
               <button
                 type="button"
