@@ -190,14 +190,14 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   app.post('/channels', async (req, reply) => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
-    const created = store.createChannel({ id: body.id, name: body.name, visibility: body.visibility }, actor(req))
+    const created = store.createChannel({ id: body.id, name: body.name, visibility: body.visibility, owner_agent_id: body.owner_agent_id }, actor(req))
     publish('channel', { action: 'created', channel_id: created.id, channel: created })
     return reply.code(201).send(created)
   })
   app.patch('/channels/:id', async req => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
-    const updated = store.updateChannel(id(req), { name: body.name, visibility: body.visibility }, actor(req))
+    const updated = store.updateChannel(id(req), { name: body.name, visibility: body.visibility, owner_agent_id: body.owner_agent_id }, actor(req))
     publish('channel', { action: 'updated', channel_id: updated.id, channel: updated })
     return updated
   })

@@ -86,17 +86,20 @@ export class MessengerWatch {
     if (message.author_kind === "agent") {
       this.cancelAnswered()
     }
-    const channelRow = this.store.db.prepare("SELECT kind FROM channels WHERE id = ?").get(message.channel_id) as { kind?: string } | undefined
+    const channelRow = this.store.db.prepare("SELECT kind, owner_agent_id FROM channels WHERE id = ?").get(message.channel_id) as { kind?: string; owner_agent_id?: string | null } | undefined
     const isDm = channelRow?.kind === "dm"
     const isHuman = message.author_kind === "human"
     const isBroadcast = isHuman && !isDm && BROADCAST_MENTION_RE.test(message.body)
     const isDmAutoWake = isHuman && isDm
     const woken = new Set<string>()
+    const roles = messengerRoles()
+    let explicitMentionedCount = 0
 
-    for (const role of messengerRoles()) {
+    for (const role of roles) {
+      const mentioned = matchesRoleMention(message.body, role)
+      if (mentioned) explicitMentionedCount += 1
       if (woken.has(role.id)) continue
       if (message.author_kind === "agent" && message.author_id === role.id) continue
-      const mentioned = matchesRoleMention(message.body, role)
       if (!mentioned && !isBroadcast && !isDmAutoWake) continue
       // A DM reaches only its members, the same rule the API and the stream apply.
       if (!this.store.canAccess(message.channel_id, { id: role.id, kind: "agent" })) continue
@@ -105,6 +108,19 @@ export class MessengerWatch {
       if (isHuman) {
         this.store.db.prepare("INSERT OR IGNORE INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'none', ?)")
           .run(message.id, role.id, this.now())
+      }
+    }
+
+    const ownerAgentId = typeof channelRow?.owner_agent_id === "string" && channelRow.owner_agent_id.trim()
+      ? channelRow.owner_agent_id.trim()
+      : null
+    if (isHuman && !isDm && !isBroadcast && explicitMentionedCount === 0 && ownerAgentId && !woken.has(ownerAgentId)) {
+      const isConfiguredRole = roles.some(role => role.id === ownerAgentId)
+      if (isConfiguredRole && this.store.canAccess(message.channel_id, { id: ownerAgentId, kind: "agent" })) {
+        woken.add(ownerAgentId)
+        this.wake(message, ownerAgentId)
+        this.store.db.prepare("INSERT OR IGNORE INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'none', ?)")
+          .run(message.id, ownerAgentId, this.now())
       }
     }
   }

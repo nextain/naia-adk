@@ -391,4 +391,37 @@ describe('messenger wake and response watch', () => {
       process.env.NAIA_MESSENGER_ROLES = previous
     }
   })
+
+  it('auto-wakes channel owner_agent_id on unmentioned human messages, respects explicit @mentions, and never auto-wakes on agent messages', () => {
+    const previous = process.env.NAIA_MESSENGER_ROLES
+    process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나,naia:나이아'
+    try {
+      const s = setup()
+      const human = { id: 'owner', kind: 'human' as const }
+      ;(s.store as any).createChannel({ id: 'owner-pub', name: '지나채널', visibility: 'public', owner_agent_id: 'jina' }, human)
+
+      // 1. Human posts without any @mention -> wakes owner_agent_id (jina) and inserts watch_state
+      const m1 = s.post('오늘 배포 일정 확인 부탁합니다', human, undefined, 'owner-pub')
+      const m1Roles = fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${m1.id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+      expect(m1Roles).toEqual(['jina'])
+      expect(s.store.db.prepare('SELECT target_id FROM watch_state WHERE message_id=?').all(m1.id)).toEqual([{ target_id: 'jina' }])
+
+      // 2. Human explicitly mentions @minho in jina's channel -> wakes ONLY minho (not jina)
+      const m2 = s.post('@minho 코드 리뷰 부탁합니다', human, undefined, 'owner-pub')
+      const m2Roles = fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${m2.id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+      expect(m2Roles).toEqual(['minho'])
+
+      // 3. Agent posts without @mention in jina's channel -> NEVER auto-wakes owner_agent_id
+      const beforeAgent = fs.readdirSync(s.spool).length
+      s.post('작업 완료했습니다', { id: 'minho', kind: 'agent' }, undefined, 'owner-pub')
+      s.post('확인했습니다', { id: 'jina', kind: 'agent' }, undefined, 'owner-pub')
+      expect(fs.readdirSync(s.spool)).toHaveLength(beforeAgent)
+    } finally {
+      process.env.NAIA_MESSENGER_ROLES = previous
+    }
+  })
 })

@@ -643,4 +643,49 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('migrates and persists channel owner_agent_id with role validation and human public-channel update', () => {
+    const previous = process.env.NAIA_MESSENGER_ROLES;
+    process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나,naia:나이아';
+    const dir = mkdtempSync(join(tmpdir(), 'messenger-owner-store-'));
+    const dbPath = join(dir, 'messenger.db');
+    try {
+      // Simulate legacy DB without owner_agent_id column
+      const legacy = new DatabaseSync(dbPath);
+      legacy.exec(`
+        CREATE TABLE channels(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'channel',visibility TEXT NOT NULL DEFAULT 'public',created_at INTEGER NOT NULL);
+        INSERT INTO channels(id,name,kind,visibility,created_at) VALUES ('legacy-pub','레거시','channel','public',1700000000000);
+      `);
+      legacy.close();
+
+      const s = new MessengerStore(dbPath, () => 1_700_000_000_000);
+      const human = { id: 'owner', kind: 'human' as const };
+      const chCols = s.db.prepare('PRAGMA table_info(channels)').all() as Array<{ name: string }>;
+      expect(chCols.some(c => c.name === 'owner_agent_id')).toBe(true);
+
+      const legacyCh = s.channels(human).find((c: any) => c.id === 'legacy-pub') as any;
+      expect(legacyCh.owner_agent_id).toBeNull();
+
+      // Create channel with owner_agent_id
+      const created = (s as any).createChannel({ id: 'owned-ch', name: '담당채널', owner_agent_id: 'jina' }, human);
+      expect(created.owner_agent_id).toBe('jina');
+
+      // Invalid role rejected with 400
+      expect(() => (s as any).createChannel({ id: 'bad-ch', name: '오류', owner_agent_id: 'unknown-role' }, human)).toThrow();
+      expect(() => (s as any).updateChannel('owned-ch', { owner_agent_id: 'unknown-role' }, human)).toThrow();
+
+      // Authenticated human can set and clear owner_agent_id on public legacy channel
+      const assigned = (s as any).updateChannel('legacy-pub', { owner_agent_id: 'minho' }, human);
+      expect(assigned.owner_agent_id).toBe('minho');
+      const listed = s.channels(human).find((c: any) => c.id === 'legacy-pub') as any;
+      expect(listed.owner_agent_id).toBe('minho');
+
+      const cleared = (s as any).updateChannel('legacy-pub', { owner_agent_id: null }, human);
+      expect(cleared.owner_agent_id).toBeNull();
+      s.close();
+    } finally {
+      process.env.NAIA_MESSENGER_ROLES = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

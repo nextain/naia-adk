@@ -13,6 +13,7 @@ export interface Channel {
   name: string
   kind: ChannelKind
   visibility?: ChannelVisibility
+  owner_agent_id?: string | null
   my_role?: ChannelMemberRole | null
   unread: number
   unread_mentions_count?: number
@@ -423,7 +424,7 @@ export async function loadChannels(fetchFn: typeof fetch = fetch): Promise<Chann
 }
 
 export async function createChannel(
-  input: { name: string; visibility?: ChannelVisibility; id?: string },
+  input: { name: string; visibility?: ChannelVisibility; owner_agent_id?: string | null; id?: string },
   fetchFn: typeof fetch = fetch,
 ): Promise<Channel> {
   const res = await fetchFn(messengerUrl("/channels"), jsonInit("POST", input))
@@ -433,7 +434,7 @@ export async function createChannel(
 
 export async function updateChannel(
   channelId: string,
-  patch: { name?: string; visibility?: ChannelVisibility },
+  patch: { name?: string; visibility?: ChannelVisibility; owner_agent_id?: string | null },
   fetchFn: typeof fetch = fetch,
 ): Promise<Channel> {
   const res = await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}`), jsonInit("PATCH", patch))
