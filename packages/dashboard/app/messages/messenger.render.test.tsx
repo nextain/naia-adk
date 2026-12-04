@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { AlertBanner, ChannelSettingsPanel, MessengerView, ThreadPanel } from "./MessengerView"
+import { AlertBanner, ChannelList, ChannelSettingsPanel, MessengerView, ThreadPanel } from "./MessengerView"
+import { getDict } from "../i18n/index"
 import { ApprovalCard, MessageItem } from "./MessageItem"
 import { MessageBody, linkifyDocPaths } from "./MessageBody"
 import { Composer } from "./Composer"
@@ -1248,5 +1249,66 @@ describe("대화 화면 (메신저 1차)", () => {
     )
     assert.match(html, /data-testid="doc-preview"/)
     assert.match(html, /Diagram/)
+  })
+
+  it("DocPreview memoizes DocMarkdown on [state, tab] so selectedQuote updates do not remount selection DOM", () => {
+    const src = readFileSync(new URL("./DocPreview.tsx", import.meta.url), "utf8")
+    assert.match(
+      src,
+      /const\s+renderedDoc\s*=\s*useMemo\(\s*\(\)\s*=>[\s\S]*?<DocMarkdown\b[\s\S]*?\[state,\s*tab\]/,
+      "DocPreview must memoize <DocMarkdown> with useMemo(..., [state, tab]) to preserve text selection when selectedQuote changes",
+    )
+    assert.match(src, /\{renderedDoc\}/, "DocPreview must render memoized renderedDoc")
+    const html = renderToStaticMarkup(
+      <DocPreview
+        docKey="/d/common/guide.md"
+        onClose={() => {}}
+        onQuoteToChat={() => {}}
+        initialSelectedQuote="Important section"
+        initial={{
+          kind: "ready",
+          source: "adk",
+          path: "common/guide.md",
+          content: "# Important section\n\nBody text here.\n",
+        }}
+      />,
+    )
+    assert.match(html, /data-testid="doc-selection-quote-bar"/)
+    assert.match(html, /data-testid="doc-quote-to-chat-btn"/)
+    assert.match(html, /Important section/)
+    assert.match(html, /Body text here\./)
+  })
+
+  it("ChannelList renders active threads indented beneath their parent channel with ko/en i18n strings", () => {
+    const channels: Channel[] = [
+      { id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0 },
+      { id: "dm:1", name: "jina", kind: "dm", visibility: "private", unread: 0 },
+    ]
+    const threads = [
+      {
+        id: "t-1",
+        channel_id: "자유",
+        title: "테스트 스레드",
+        body: "첫 메시지",
+        author_id: "alice",
+        reply_count: 3,
+        last_activity_at: 1700000000000,
+      },
+    ]
+    const html = renderToStaticMarkup(
+      <ChannelList
+        channels={channels}
+        activeId="자유"
+        onSelect={() => {}}
+        threads={threads as any}
+        activeThreadId="t-1"
+        onSelectThread={() => {}}
+      />,
+    )
+    assert.match(html, /data-testid="sidebar-thread-item-t-1"/)
+    assert.match(html, /테스트 스레드/)
+    assert.match(html, /↳/)
+    assert.equal(getDict("ko")["msg.newThread" as keyof ReturnType<typeof getDict>], "+ 스레드")
+    assert.equal(getDict("en")["msg.newThread" as keyof ReturnType<typeof getDict>], "+ Thread")
   })
 })

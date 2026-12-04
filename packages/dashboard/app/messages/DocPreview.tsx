@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useCallback, useEffect, useRef, useState } from "react"
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ExternalLink, MessageSquareQuote, X } from "lucide-react"
 import { DocMarkdown } from "../docs/DocMarkdown"
 import { docHref, inferTab } from "../docs/tabs"
@@ -84,6 +84,13 @@ export function DocPreview({
 
   const tab = state.kind === "ready" ? inferTab(state.source, state.path) : "common"
   const title = (state.kind === "ready" ? state.path.split("/").pop() : docKey) || docKey
+  const renderedDoc = useMemo(
+    () =>
+      state.kind === "ready" ? (
+        <DocMarkdown content={state.content} sourceId={state.source} path={state.path} activeTab={tab} />
+      ) : null,
+    [state, tab],
+  )
 
   const handleQuote = () => {
     if (!onQuoteToChat || state.kind !== "ready" || !selectedQuote) return
@@ -152,7 +159,7 @@ export function DocPreview({
       >
         {state.kind === "loading" && <p className="text-sm text-neutral-400">{S.docLoading}</p>}
         {state.kind === "error" && <p className="text-sm text-red-300">{S.docFailed}</p>}
-        {state.kind === "ready" && <DocMarkdown content={state.content} sourceId={state.source} path={state.path} activeTab={tab} />}
+        {renderedDoc}
       </div>
     </section>
   )

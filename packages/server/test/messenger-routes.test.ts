@@ -1163,4 +1163,76 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
     fs.rmSync(dir, { recursive: true, force: true })
   }
  })
+
+ it('supports POST /channels/:id/threads, GET /channels/:id/threads, GET /threads, and rejects DM/empty title', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'messenger-route-threads-'))
+  const dbPath = path.join(dir, 'messenger.db')
+  try {
+    const { app, headers, url } = await fixture({ dbPath })
+    const store = new MessengerStore(dbPath)
+    try {
+
+      // Empty title -> 400
+      const emptyRes = await app.inject({
+        method: 'POST',
+        url: `${url}/channels/${encodeURIComponent('자유')}/threads`,
+        headers,
+        payload: { title: '   ' },
+      })
+      expect(emptyRes.statusCode).toBe(400)
+
+      // DM channel -> 400
+      const dmRes = await app.inject({
+        method: 'POST',
+        url: `${url}/dms`,
+        headers,
+        payload: { peerId: 'jina' },
+      })
+      const dmId = dmRes.json().id
+      const dmThreadRes = await app.inject({
+        method: 'POST',
+        url: `${url}/channels/${encodeURIComponent(dmId)}/threads`,
+        headers,
+        payload: { title: 'DM 불가' },
+      })
+      expect(dmThreadRes.statusCode).toBe(400)
+
+      // Valid manual thread creation -> 201 + SSE events
+      const beforeEvent = store.eventsAfter(0).at(-1)?.id ?? 0
+      const createRes = await app.inject({
+        method: 'POST',
+        url: `${url}/channels/${encodeURIComponent('자유')}/threads`,
+        headers,
+        payload: { title: '릴리즈 논의', body: '이번 주 릴리즈 일정입니다.' },
+      })
+      expect(createRes.statusCode).toBe(201)
+      const created = createRes.json()
+      expect(created.thread.title).toBe('릴리즈 논의')
+      expect(created.message.thread_title).toBe('릴리즈 논의')
+
+      const events = store.eventsAfter(beforeEvent)
+      expect(events.some((e: any) => e.type === 'message' && e.data?.id === created.message.id)).toBe(true)
+      expect(events.some((e: any) => e.type === 'thread_created' && e.data?.thread?.id === created.thread.id)).toBe(true)
+
+      // GET /channels/:id/threads and GET /threads
+      const chThreadsRes = await app.inject({
+        url: `${url}/channels/${encodeURIComponent('자유')}/threads`,
+        headers,
+      })
+      expect(chThreadsRes.statusCode).toBe(200)
+      expect(chThreadsRes.json().threads.some((t: any) => t.id === created.thread.id && t.title === '릴리즈 논의')).toBe(true)
+
+      const allThreadsRes = await app.inject({
+        url: `${url}/threads`,
+        headers,
+      })
+      expect(allThreadsRes.statusCode).toBe(200)
+      expect(allThreadsRes.json().threads.some((t: any) => t.id === created.thread.id)).toBe(true)
+    } finally {
+      store.close()
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+ })
 })
