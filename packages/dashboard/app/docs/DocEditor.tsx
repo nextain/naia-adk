@@ -14,6 +14,16 @@ import {
   setStoredItem,
   type StorageLike,
 } from "./panel-size"
+import {
+  clearDocDraft,
+  DOC_DRAFT_DEBOUNCE_MS,
+  formatDraftSavedAt,
+  getDocDraftMessages,
+  hasRecoverableDraft,
+  loadDocDraft,
+  saveDocDraft,
+  type DocDraft,
+} from "./doc-draft"
 import { RichDocEditor, type RichDocEditorProps } from "./RichDocEditor"
 import { RichEditorPreservationSession } from "./rich-editor-preservation"
 import { docHashFromResponse, normalizeDocHash } from "./doc-hash"
@@ -116,6 +126,7 @@ export interface DocEditorProps {
   onCancel?: () => void
   renderPreview?: (markdown: string) => React.ReactNode
   storage?: StorageLike | null
+  draftDebounceMs?: number
   richEditorComponent?: React.ComponentType<RichDocEditorProps>
 }
 
@@ -133,17 +144,35 @@ export function DocEditor({
   onCancel,
   renderPreview,
   storage,
+  draftDebounceMs = DOC_DRAFT_DEBOUNCE_MS,
   richEditorComponent: RichEditorComponent = RichDocEditor,
 }: DocEditorProps) {
   const locale = useLocale()
   const t = useT()
+  const draftMessages = getDocDraftMessages(locale)
   const [localContent, setLocalContent] = useState(initialContent)
   const content = propContent !== undefined ? propContent : localContent
+  const [savedBaseline, setSavedBaseline] = useState(initialContent)
+  const prevInitialContentRef = useRef(initialContent)
+  if (prevInitialContentRef.current !== initialContent) {
+    prevInitialContentRef.current = initialContent
+    if (savedBaseline !== initialContent) setSavedBaseline(initialContent)
+  }
   const [currentBaseHash, setCurrentBaseHash] = useState(initialBaseHash)
   const [saving, setSaving] = useState(false)
+  const [saveFailed, setSaveFailed] = useState(false)
   const savingRef = useRef(false)
   const latestContent = useRef(content)
   latestContent.current = content
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [recoverableDraft, setRecoverableDraft] = useState<DocDraft | null>(() => {
+    if (storage === undefined) return null
+    const draft = loadDocDraft(source, path, storage)
+    if (hasRecoverableDraft(draft, initialContent) && content === initialContent) {
+      return draft
+    }
+    return null
+  })
   const [pendingUploads, setPendingUploads] = useState(0)
   const pendingUploadsRef = useRef(0)
   const [unpreservedLines, setUnpreservedLines] = useState(0)
@@ -175,7 +204,53 @@ export function DocEditor({
     tabs[nextIndex].click()
   }
 
-  const isDirty = content !== initialContent
+  const isDirty = content !== savedBaseline
+
+  // 마운트 및 문서 변경 시 localStorage 임시저장본 확인
+  useEffect(() => {
+    const draft = loadDocDraft(source, path, storage)
+    if (hasRecoverableDraft(draft, initialContent) && latestContent.current === initialContent) {
+      setRecoverableDraft(draft)
+    } else {
+      setRecoverableDraft(null)
+    }
+  }, [source, path, initialContent, storage])
+
+  // 편집 내용이 원본과 달라지면 디바운스로 localStorage에 자동 임시저장
+  useEffect(() => {
+    if (draftTimerRef.current) {
+      clearTimeout(draftTimerRef.current)
+      draftTimerRef.current = null
+    }
+    if (!isDirty) return
+    const timer = setTimeout(() => {
+      draftTimerRef.current = null
+      saveDocDraft(source, path, { content: latestContent.current, baseHash: currentBaseHash }, storage)
+    }, draftDebounceMs)
+    draftTimerRef.current = timer
+    return () => {
+      clearTimeout(timer)
+      if (draftTimerRef.current === timer) draftTimerRef.current = null
+    }
+  }, [content, isDirty, source, path, currentBaseHash, storage, draftDebounceMs])
+
+  const handleRestoreDraft = () => {
+    if (!recoverableDraft) return
+    const restored = recoverableDraft.content
+    const result = preservationSession.current!.editSource(restored)
+    handleUnpreservedLinesChange(result.unpreservedLines)
+    handleContentChange(result.markdown)
+    setRecoverableDraft(null)
+  }
+
+  const handleDiscardDraft = () => {
+    if (draftTimerRef.current) {
+      clearTimeout(draftTimerRef.current)
+      draftTimerRef.current = null
+    }
+    clearDocDraft(source, path, storage)
+    setRecoverableDraft(null)
+  }
 
   const handleContentChange = (newVal: string) => {
     latestContent.current = newVal
@@ -197,9 +272,10 @@ export function DocEditor({
     setUnpreservedLines(count)
   }
 
-  // 브라우저 닫기/새로고침 시 고친 내용 분실 경고
+  // 브라우저 닫기/새로고침 시 고친 내용 분실 경고 (미저장 변경 또는 저장 실패 상태)
+  const shouldWarnBeforeUnload = isDirty || pendingUploads > 0 || saveFailed
   useEffect(() => {
-    if (!isDirty && pendingUploads === 0) return
+    if (!shouldWarnBeforeUnload) return
 
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault()
@@ -209,7 +285,7 @@ export function DocEditor({
 
     window.addEventListener("beforeunload", handleBeforeUnload)
     return () => window.removeEventListener("beforeunload", handleBeforeUnload)
-  }, [isDirty, pendingUploads, t])
+  }, [shouldWarnBeforeUnload, t])
 
   // [취소] 클릭 시 변경 확인
   const handleCancelClick = () => {
@@ -247,14 +323,27 @@ export function DocEditor({
     setSaving(false)
 
     if (result.ok && result.sha256) {
+      if (draftTimerRef.current) {
+        clearTimeout(draftTimerRef.current)
+        draftTimerRef.current = null
+      }
       setCurrentBaseHash(result.sha256)
+      setSavedBaseline(savedContent)
+      setSaveFailed(false)
+      setRecoverableDraft(null)
       if (latestContent.current === savedContent && pendingUploadsRef.current === 0) {
+        clearDocDraft(source, path, storage)
         setMessage({ text: MSG_SAVED_DOC, type: "success" })
         onSaveSuccess?.(savedContent, result.sha256)
       } else {
+        saveDocDraft(source, path, { content: latestContent.current, baseHash: result.sha256 }, storage)
         setMessage({ text: "저장했습니다. 편집 중인 내용은 다시 저장해 주세요.", type: "success" })
       }
     } else {
+      setSaveFailed(true)
+      if (latestContent.current !== savedBaseline) {
+        saveDocDraft(source, path, { content: latestContent.current, baseHash: currentBaseHash }, storage)
+      }
       setMessage({ text: result.error || "문서를 저장하지 못했습니다.", type: "error" })
     }
   }
@@ -265,6 +354,35 @@ export function DocEditor({
       {isArchived && (
         <div className="px-3 py-2 rounded bg-neutral-900 border border-neutral-800 text-xs text-neutral-400 font-medium">
           {MSG_ARCHIVED_DOC}
+        </div>
+      )}
+
+      {/* 임시저장 복구 배너 */}
+      {recoverableDraft && (
+        <div
+          data-testid="doc-draft-banner"
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded text-xs font-medium border bg-amber-950/40 border-amber-900/60 text-amber-200"
+        >
+          <span>{draftMessages.bannerText(formatDraftSavedAt(recoverableDraft.savedAt, locale))}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="doc-draft-restore"
+              onClick={handleRestoreDraft}
+              className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-medium transition-colors"
+            >
+              {draftMessages.restore}
+            </button>
+            <button
+              type="button"
+              data-testid="doc-draft-discard"
+              onClick={handleDiscardDraft}
+              className="px-2.5 py-1 rounded border border-amber-800/80 hover:bg-amber-900/40 text-amber-200 font-medium transition-colors"
+            >
+              {draftMessages.discard}
+            </button>
+          </div>
         </div>
       )}
 
