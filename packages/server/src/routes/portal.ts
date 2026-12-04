@@ -1653,9 +1653,11 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       try {
         const overlayHit = isValidOverlaySource(sourceId) ? overlayStore.get(sourceId, normPath) : null
         if (overlayHit !== null) {
+          const overlayHash = crypto.createHash("sha256").update(overlayHit.content, "utf-8").digest("hex")
           return reply
             .header("X-Content-Type-Options", "nosniff")
-            .header("ETag", crypto.createHash("sha256").update(overlayHit.content, "utf-8").digest("hex"))
+            .header("ETag", `"${overlayHash}"`)
+            .header("X-Doc-Sha256", overlayHash)
             .header("X-Doc-Source", "overlay")
             .header("X-Overlay-Updated-At", overlayHit.updatedAt)
             .type("text/markdown; charset=utf-8")
@@ -1689,7 +1691,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       const hash = crypto.createHash("sha256").update(buf).digest("hex")
       return reply
         .header("X-Content-Type-Options", "nosniff")
-        .header("ETag", hash)
+        .header("ETag", `"${hash}"`)
+        .header("X-Doc-Sha256", hash)
         .header("X-Doc-Source", "git")
         .type("text/markdown; charset=utf-8")
         .send(content)
@@ -2272,7 +2275,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
           recordDocEditHistory(req, sourceId, normPath, cleanBaseHash, newHash, body.origin)
           const overlaySuccess = () =>
             reply
-              .header("ETag", newHash)
+              .header("ETag", `"${newHash}"`)
+              .header("X-Doc-Sha256", newHash)
               .header("X-Doc-Source", "overlay")
               .header("X-Overlay-Updated-At", overlayUpdatedAt)
               .send({ ok: true, sha256: newHash })
@@ -2488,7 +2492,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
           const newHash = crypto.createHash("sha256").update(fallbackContent, "utf-8").digest("hex")
           recordDocEditHistory(req, sourceId, normPath, cleanBaseHash, newHash, body.origin)
           return reply
-            .header("ETag", newHash)
+            .header("ETag", `"${newHash}"`)
+            .header("X-Doc-Sha256", newHash)
             .header("X-Doc-Source", "overlay")
             .header("X-Overlay-Updated-At", updatedAt)
             .send({ ok: true, sha256: newHash })
