@@ -74,6 +74,42 @@ export function CopyableTable({ children }: { children: React.ReactNode }) {
   )
 }
 
+const MENTION_TOKEN_RE = /(^|[\s(\[{])(@[A-Za-z0-9가-힣._-]{1,24})(?=$|[\s)\].,!?:;'"~`])/g
+
+export function highlightMentions(node: React.ReactNode): React.ReactNode {
+  if (typeof node === "string") {
+    if (!node.includes("@")) return node
+    const out: React.ReactNode[] = []
+    let lastIndex = 0
+    for (const m of node.matchAll(MENTION_TOKEN_RE)) {
+      const idx = m.index ?? 0
+      const prefix = m[1] ?? ""
+      const token = m[2]
+      const tokenStart = idx + prefix.length
+      if (tokenStart > lastIndex) out.push(node.slice(lastIndex, tokenStart))
+      out.push(
+        <span
+          key={`${tokenStart}-${token}`}
+          data-testid="msg-mention"
+          className="rounded bg-blue-500/20 px-1 py-0.5 font-medium text-blue-300"
+        >
+          {token}
+        </span>,
+      )
+      lastIndex = tokenStart + token.length
+    }
+    if (lastIndex === 0) return node
+    if (lastIndex < node.length) out.push(node.slice(lastIndex))
+    return out
+  }
+  if (Array.isArray(node)) {
+    return node.map((child, idx) => (
+      <React.Fragment key={idx}>{highlightMentions(child)}</React.Fragment>
+    ))
+  }
+  return node
+}
+
 export interface MessageBodyProps {
   body: string
   onOpenDoc?: (key: string) => void
@@ -125,21 +161,21 @@ export function MessageBody({ body, onOpenDoc }: MessageBodyProps) {
               </a>
             )
           },
-          p: ({ children }) => <p className="my-1.5 whitespace-pre-wrap">{children}</p>,
+          p: ({ children }) => <p className="my-1.5 whitespace-pre-wrap">{highlightMentions(children)}</p>,
           ul: ({ children }) => <ul className="list-disc pl-5 my-1.5 space-y-0.5">{children}</ul>,
           ol: ({ children }) => <ol className="list-decimal pl-5 my-1.5 space-y-0.5">{children}</ol>,
-          li: ({ children }) => <li className="text-neutral-200">{children}</li>,
-          h1: ({ children }) => <p className="my-2 text-base font-bold text-white">{children}</p>,
-          h2: ({ children }) => <p className="my-2 text-base font-semibold text-neutral-100">{children}</p>,
-          h3: ({ children }) => <p className="my-1.5 font-semibold text-neutral-100">{children}</p>,
+          li: ({ children }) => <li className="text-neutral-200">{highlightMentions(children)}</li>,
+          h1: ({ children }) => <p className="my-2 text-base font-bold text-white">{highlightMentions(children)}</p>,
+          h2: ({ children }) => <p className="my-2 text-base font-semibold text-neutral-100">{highlightMentions(children)}</p>,
+          h3: ({ children }) => <p className="my-1.5 font-semibold text-neutral-100">{highlightMentions(children)}</p>,
           blockquote: ({ children }) => (
-            <blockquote className="border-l-4 border-neutral-700 pl-3 my-2 text-neutral-400">{children}</blockquote>
+            <blockquote className="border-l-4 border-neutral-700 pl-3 my-2 text-neutral-400">{highlightMentions(children)}</blockquote>
           ),
           table: ({ children }) => <CopyableTable>{children}</CopyableTable>,
           th: ({ children }) => (
-            <th className="px-3 py-1.5 bg-neutral-900 text-left text-xs font-semibold text-neutral-300 whitespace-nowrap">{children}</th>
+            <th className="px-3 py-1.5 bg-neutral-900 text-left text-xs font-semibold text-neutral-300 whitespace-nowrap">{highlightMentions(children)}</th>
           ),
-          td: ({ children }) => <td className="px-3 py-1.5 text-sm text-neutral-300 border-t border-neutral-800/80 align-top">{children}</td>,
+          td: ({ children }) => <td className="px-3 py-1.5 text-sm text-neutral-300 border-t border-neutral-800/80 align-top">{highlightMentions(children)}</td>,
           pre: ({ children }) => <FoldableCode>{children}</FoldableCode>,
           code: ({ className, children }) => (
             <code className={className ?? "px-1 py-0.5 rounded bg-neutral-900 border border-neutral-800 text-neutral-200 font-mono text-xs"}>

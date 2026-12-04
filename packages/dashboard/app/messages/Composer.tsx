@@ -4,6 +4,7 @@ import React, { useRef, useState } from "react"
 import { Paperclip, SendHorizontal, X } from "lucide-react"
 import {
   applyMention,
+  attachmentHref,
   messageAuthorLabel,
   checkAttachment,
   composerKeyAction,
@@ -12,11 +13,50 @@ import {
   generateTxnId,
   getMessengerStrings,
   mentionCandidates,
+  mentionInsertToken,
   mentionQueryAt,
   type Attachment,
+  type MentionCandidate,
   type Message,
 } from "./messenger"
 import { useLocale } from "../i18n/provider.tsx"
+
+const IMAGE_MIME_TO_EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+}
+
+const VALID_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i
+
+export function extractPastedImages(
+  clipboardData: Pick<DataTransfer, "items" | "files"> | null | undefined,
+  now: number = Date.now(),
+): File[] {
+  if (!clipboardData) return []
+  const raw: File[] = []
+  if (clipboardData.items && clipboardData.items.length > 0) {
+    for (const item of Array.from(clipboardData.items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile()
+        if (file) raw.push(file)
+      }
+    }
+  }
+  if (raw.length === 0 && clipboardData.files && clipboardData.files.length > 0) {
+    for (const file of Array.from(clipboardData.files)) {
+      if (file.type.startsWith("image/")) raw.push(file)
+    }
+  }
+  return raw.map((file, idx) => {
+    if (file.name && VALID_IMAGE_EXT_RE.test(file.name)) return file
+    const ext = IMAGE_MIME_TO_EXT[file.type.toLowerCase()]
+    if (!ext) return file
+    const suffix = idx > 0 ? `-${idx}` : ""
+    return new File([file], `pasted-image-${now}${suffix}.${ext}`, { type: file.type })
+  })
+}
 
 export interface ComposerProps {
   placeholder: string
@@ -24,6 +64,7 @@ export interface ComposerProps {
   onCancelReply?: () => void
   onSend: (body: string, attachmentIds: string[], txnId?: string) => Promise<{ queued?: boolean } | void>
   onUpload?: (file: File) => Promise<Attachment>
+  mentionPeople?: readonly MentionCandidate[]
   initialText?: string
   testId?: string
   draftControl?: { draft: ComposerDraft; update: React.Dispatch<React.SetStateAction<ComposerDraft>> }
@@ -59,7 +100,7 @@ export function resolveSendTxnId(draft: Pick<ComposerDraft, "pendingTxnId">): st
   return draft.pendingTxnId || generateTxnId()
 }
 
-export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload, initialText = "", testId = "composer", draftControl }: ComposerProps) {
+export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload, mentionPeople, initialText = "", testId = "composer", draftControl }: ComposerProps) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
   const [localDraft, setLocalDraft] = useState(() => createComposerDraft(initialText))
@@ -77,11 +118,11 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
   const fileRef = useRef<HTMLInputElement>(null)
 
   const mention = mentionClosed ? null : mentionQueryAt(text, caret)
-  const candidates = mention ? mentionCandidates(mention.query) : []
+  const candidates = mention ? mentionCandidates(mention.query, mentionPeople ?? []) : []
 
-  const choose = (roleId: string) => {
+  const choose = (candidate: MentionCandidate) => {
     if (!mention) return
-    const next = applyMention(text, mention.start, caret, roleId)
+    const next = applyMention(text, mention.start, caret, mentionInsertToken(candidate))
     setText(next.text)
     setCaret(next.caret)
     setPick(0)
@@ -124,7 +165,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
       }
       if ((e.key === "Enter" || e.key === "Tab") && !e.nativeEvent.isComposing) {
         e.preventDefault()
-        choose(candidates[Math.min(pick, candidates.length - 1)].id)
+        choose(candidates[Math.min(pick, candidates.length - 1)])
         return
       }
       if (e.key === "Escape") {
@@ -139,12 +180,14 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
     }
   }
 
-  const onFiles = async (list: FileList | null) => {
+  const onFiles = async (list: FileList | File[] | null) => {
     if (!list || !onUpload) return
+    const arr = Array.from(list)
+    if (arr.length === 0) return
     setError(null)
     setUploading((n) => n + 1)
     try {
-      for (const f of Array.from(list)) {
+      for (const f of arr) {
         const bad = checkAttachment(f.name, f.size, locale)
         if (bad) {
           setError(bad)
@@ -161,6 +204,16 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
       setUploading((n) => Math.max(0, n - 1))
       if (fileRef.current) fileRef.current.value = ""
     }
+  }
+
+  const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!onUpload) return
+    const images = extractPastedImages(e.clipboardData)
+    if (images.length === 0) return
+    if (!e.clipboardData.getData("text/plain")) {
+      e.preventDefault()
+    }
+    void onFiles(images)
   }
 
   return (
@@ -186,8 +239,17 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
       {files.length > 0 && (
         <div className="mb-1.5 flex flex-wrap gap-1.5">
           {files.map((f) => (
-            <span key={f.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-neutral-800 bg-neutral-900 text-xs text-neutral-300">
-              <Paperclip className="w-3 h-3" />
+            <span key={f.id} className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-neutral-800 bg-neutral-900 text-xs text-neutral-300">
+              {f.mime?.startsWith("image/") ? (
+                <img
+                  data-testid="composer-attachment-thumb"
+                  src={attachmentHref(f)}
+                  alt={f.name}
+                  className="w-6 h-6 rounded object-cover shrink-0 border border-neutral-800"
+                />
+              ) : (
+                <Paperclip className="w-3 h-3" />
+              )}
               {f.name} <span className="text-neutral-500">{formatBytes(f.size)}</span>
               <button type="button" aria-label={`${f.name} ${S.removeFile}`} onClick={() => setFiles((p) => p.filter((x) => x.id !== f.id))} className="text-neutral-500 hover:text-white">
                 <X className="w-3 h-3" />
@@ -204,7 +266,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
                 type="button"
                 onMouseDown={(e) => {
                   e.preventDefault()
-                  choose(r.id)
+                  choose(r)
                 }}
                 className={`w-full text-left px-3 py-1.5 text-sm flex items-center justify-between ${
                   i === pick ? "bg-neutral-800 text-white" : "text-neutral-300 hover:bg-neutral-900"
@@ -248,6 +310,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
           }}
           onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
           className="flex-1 min-w-0 resize-none bg-transparent py-1 text-sm text-neutral-100 placeholder:text-neutral-500 focus:outline-none max-h-40 field-sizing-content"
         />
         <button
