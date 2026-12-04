@@ -1332,4 +1332,78 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.equal(getDict("en")["msg.notifyEnabled" as keyof ReturnType<typeof getDict>], "Alerts on")
     assert.equal(getDict("en")["msg.notifyBlocked" as keyof ReturnType<typeof getDict>], "Alerts blocked")
   })
+
+  it("renders GroupsPageView (ko + en) with existing groups, rename input, member add/remove, delete, and back link", async () => {
+    const mod = (await import("./groups/GroupsPageView")) as {
+      GroupsPageView?: React.ComponentType<any>
+    }
+    assert.equal(typeof mod.GroupsPageView, "function", "GroupsPageView must be exported")
+    const GroupsPageView = mod.GroupsPageView!
+
+    const sampleGroups = [
+      {
+        id: "grp-1",
+        handle: "devteam",
+        name: "개발팀",
+        created_at: "2026-12-04T00:00:00Z",
+        members: [
+          { member_id: "jina", member_kind: "agent" as const },
+          { member_id: "alex", member_kind: "human" as const },
+        ],
+      },
+    ]
+    const sampleRoles = [
+      { id: "jina", label: "지나" },
+      { id: "minho", label: "민호" },
+    ]
+
+    const htmlKo = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <GroupsPageView
+          disableStream
+          initialGroups={sampleGroups}
+          initialRoles={sampleRoles}
+        />
+      </I18nProvider>,
+    )
+    assert.match(htmlKo, /data-testid="groups-page"/)
+    assert.match(htmlKo, /data-testid="groups-page-list"/)
+    assert.match(htmlKo, /data-testid="group-create-form"/)
+    assert.match(htmlKo, /data-testid="groups-back-to-messages"/)
+    assert.match(htmlKo, /href="\/messages"/)
+    assert.match(htmlKo, /대화로 돌아가기/)
+    assert.match(htmlKo, /@devteam/)
+    assert.match(htmlKo, /개발팀/)
+    assert.match(htmlKo, /data-testid="group-rename-input-grp-1"/)
+    assert.match(htmlKo, /data-testid="group-rename-submit-grp-1"/)
+    assert.match(htmlKo, /data-testid="group-remove-member-devteam-jina"/)
+    assert.match(htmlKo, /data-testid="group-quick-add-devteam-minho"/)
+    assert.match(htmlKo, /data-testid="group-delete-devteam"/)
+
+    const htmlEn = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <GroupsPageView
+          disableStream
+          initialGroups={sampleGroups}
+          initialRoles={sampleRoles}
+        />
+      </I18nProvider>,
+    )
+    assert.match(htmlEn, /Back to Messages/)
+    assert.match(htmlEn, /Manage Groups/)
+
+    // Sidebar groups-settings-btn links to /messages/groups
+    const mvHtml = renderToStaticMarkup(
+      <MessengerView
+        disableStream
+        initial={{
+          channels: [{ id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0 }],
+          messages: { 자유: [] },
+          alerts: [],
+        }}
+        initialChannelId="자유"
+      />,
+    )
+    assert.match(mvHtml, /href="\/messages\/groups"[^>]*data-testid="groups-settings-btn"|data-testid="groups-settings-btn"[^>]*href="\/messages\/groups"/)
+  })
 })
