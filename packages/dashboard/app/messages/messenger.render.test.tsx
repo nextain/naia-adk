@@ -1024,4 +1024,173 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.ok(lightBlock.includes("--color-amber-100:"), "--color-amber-100 missing in light theme")
     assert.ok(lightBlock.includes("--color-amber-200:"), "--color-amber-200 missing in light theme")
   })
+
+  it("globals.css defines light-theme WCAG AA contrast tokens for emerald, green, rose, red, blue, and purple", async () => {
+    const { readFileSync } = await import("node:fs")
+    const { resolve } = await import("node:path")
+    const css = readFileSync(resolve(process.cwd(), "packages/dashboard/app/globals.css"), "utf8")
+    const lightBlock = css.slice(css.indexOf('html[data-theme="light"]'))
+    for (const token of [
+      "--color-emerald-100:",
+      "--color-emerald-200:",
+      "--color-green-100:",
+      "--color-green-200:",
+      "--color-rose-100:",
+      "--color-rose-200:",
+      "--color-red-100:",
+      "--color-red-200:",
+      "--color-blue-100:",
+      "--color-purple-100:",
+      "--color-purple-200:",
+    ]) {
+      assert.ok(lightBlock.includes(token), `${token} missing in html[data-theme="light"]`)
+    }
+  })
+
+  it("MessengerView header renders 4 workspace switcher buttons in ko and en", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const htmlKo = render(
+      <MessengerView
+        disableStream
+        initialChannelId="c1"
+        initialState={{
+          channels: [{ id: "c1", name: "자유", kind: "public", unread: 0 }],
+          messages: { c1: [] },
+          alerts: [],
+        }}
+      />,
+    )
+    for (const id of ["workspace-tab-docs", "workspace-tab-schedule", "workspace-tab-decisions", "workspace-tab-work"]) {
+      assert.ok(htmlKo.includes(`data-testid="${id}"`), `${id} missing in MessengerView header`)
+    }
+    assert.ok(htmlKo.includes("문서") && htmlKo.includes("일정") && htmlKo.includes("결정") && htmlKo.includes("작업"), "Korean workspace tab labels missing")
+
+    const htmlEn = render(
+      <I18nProvider initialLocale="en">
+        <MessengerView
+          disableStream
+          initialChannelId="c1"
+          initialState={{
+            channels: [{ id: "c1", name: "general", kind: "public", unread: 0 }],
+            messages: { c1: [] },
+            alerts: [],
+          }}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(htmlEn.includes("Docs") && htmlEn.includes("Schedule") && htmlEn.includes("Decisions") && htmlEn.includes("Work"), "English workspace tab labels missing")
+  })
+
+  it("WorkspaceDrawer renders all 4 tabs with cite buttons and ko/en i18n", async () => {
+    const { WorkspaceDrawer, formatWorkspaceCite } = await import("./WorkspaceDrawer.tsx")
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+
+    const docsHtml = render(
+      <WorkspaceDrawer
+        tab="docs"
+        onTabChange={() => {}}
+        onClose={() => {}}
+        onCiteToChat={() => {}}
+        initialData={{
+          docs: {
+            sources: [{ name: "common", label: "공통" }],
+            source: "common",
+            path: "",
+            folders: ["guides"],
+            files: [{ name: "README.md", path: "README.md" }],
+          },
+        }}
+      />,
+    )
+    assert.ok(docsHtml.includes('data-testid="workspace-drawer"'), "workspace-drawer testid missing")
+    assert.ok(docsHtml.includes("README.md"), "doc file item missing")
+    assert.ok(docsHtml.includes('data-testid="workspace-cite-btn"'), "workspace-cite-btn missing in docs tab")
+    assert.ok(docsHtml.includes("전체 화면 열기"), "Korean Open full page link missing")
+
+    const schedHtml = render(
+      <WorkspaceDrawer
+        tab="schedule"
+        onTabChange={() => {}}
+        onClose={() => {}}
+        onCiteToChat={() => {}}
+        initialData={{
+          schedule: [{ id: "s1", title: "주간 회의", startDate: "2026-12-05", endDate: "2026-12-05" }],
+        }}
+      />,
+    )
+    assert.ok(schedHtml.includes("주간 회의"), "schedule item title missing")
+    assert.ok(schedHtml.includes('data-testid="workspace-cite-btn"'), "cite button missing in schedule tab")
+
+    const decHtml = render(
+      <WorkspaceDrawer
+        tab="decisions"
+        onTabChange={() => {}}
+        onClose={() => {}}
+        onCiteToChat={() => {}}
+        initialData={{
+          decisions: [{ id: "d1", title: "배포 승인", status: "pending", kind: "approval" }],
+        }}
+      />,
+    )
+    assert.ok(decHtml.includes("배포 승인"), "decision item title missing")
+    assert.ok(decHtml.includes('data-testid="workspace-cite-btn"'), "cite button missing in decisions tab")
+
+    const workHtmlEn = render(
+      <I18nProvider initialLocale="en">
+        <WorkspaceDrawer
+          tab="work"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          onCiteToChat={() => {}}
+          initialData={{
+            work: [{ id: "w1", title: "Fix contrast", role: "jina", status: "open" }],
+          }}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(workHtmlEn.includes("Fix contrast"), "work card title missing")
+    assert.ok(workHtmlEn.includes("Open full page"), "English Open full page link missing")
+    assert.ok(workHtmlEn.includes("Cite"), "English Cite label missing")
+
+    const cited = formatWorkspaceCite("schedule", { title: "주간 회의", meta: "2026-12-05" }, "ko")
+    assert.ok(cited.includes("주간 회의") && cited.includes("2026-12-05"), "formatWorkspaceCite output invalid")
+  })
+
+  it("WorkspaceDrawer parsers handle live /api/portal, /api/portal/folder entries, and /api/portal/ledger items", async () => {
+    const mod = await import("./WorkspaceDrawer.tsx")
+    assert.equal(typeof mod.parsePortalSourcesResponse, "function", "parsePortalSourcesResponse export missing")
+    assert.equal(typeof mod.parsePortalFolderResponse, "function", "parsePortalFolderResponse export missing")
+    assert.equal(typeof mod.parsePortalLedgerResponse, "function", "parsePortalLedgerResponse export missing")
+
+    const sourcesParsed = mod.parsePortalSourcesResponse({
+      sources: [{ id: "adk", title: "ADK 문서" }],
+    })
+    assert.deepEqual(sourcesParsed, [{ name: "adk", label: "ADK 문서" }])
+
+    const folderParsed = mod.parsePortalFolderResponse(
+      {
+        entries: [
+          { name: "guides", path: "guides", type: "directory" },
+          { name: "messenger-quickstart.md", path: "messenger-quickstart.md", type: "file", kind: "markdown", size: 120 },
+        ],
+        total: 2,
+        truncated: false,
+      },
+      "",
+    )
+    assert.deepEqual(folderParsed.folders, ["guides"])
+    assert.deepEqual(folderParsed.files, [{ name: "messenger-quickstart.md", path: "messenger-quickstart.md" }])
+
+    const ledgerParsed = mod.parsePortalLedgerResponse({
+      configured: true,
+      available: true,
+      items: [
+        { id: "w1", title: "Open task", role: "jina", status: "in_progress" },
+        { id: "w2", title: "Done task", role: "minho", status: "done" },
+      ],
+    })
+    assert.equal(ledgerParsed.length, 1)
+    assert.equal(ledgerParsed[0].id, "w1")
+    assert.equal(ledgerParsed[0].title, "Open task")
+  })
 })
