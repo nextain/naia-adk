@@ -800,3 +800,58 @@ describe("clipboard image paste & Unicode @mention autocomplete", () => {
     }
   })
 })
+
+describe("AX 문서 사이드패널 링크·인용 도우미", () => {
+  it("docLinkKey recognizes /docs?source=...&path=... (relative and full URL) and rejects traversal or missing params", () => {
+    assert.equal(
+      docLinkKey("/docs?tab=common&source=adk&path=common/messenger-quickstart.md"),
+      "/docs?source=adk&path=common%2Fmessenger-quickstart.md",
+    )
+    assert.equal(
+      docLinkKey("https://ax.nextain.io/docs?source=adk&path=common/messenger-quickstart.md"),
+      "/docs?source=adk&path=common%2Fmessenger-quickstart.md",
+    )
+    assert.equal(docLinkKey("/docs?source=adk&path=../secret.md"), null)
+    assert.equal(docLinkKey("/docs?source=adk"), null)
+    assert.equal(docLinkKey("/docs?path=common/a.md"), null)
+    assert.equal(docLinkKey("/d/adk/common/messenger-quickstart.md"), "/d/adk/common/messenger-quickstart.md")
+    assert.equal(docLinkKey("/d/../etc"), null)
+  })
+
+  it("formatDocQuoteForChat formats doc link header + > quoted lines and caps at 500 chars", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.formatDocQuoteForChat, "function", "formatDocQuoteForChat must be exported")
+    const formatDocQuoteForChat = mod.formatDocQuoteForChat as (args: { docKey: string; title: string; quote: string }) => string
+
+    const formatted = formatDocQuoteForChat({
+      docKey: "/docs?source=adk&path=common%2Fguide.md",
+      title: "guide.md",
+      quote: "  첫째 줄\n둘째 줄  ",
+    })
+    assert.equal(
+      formatted,
+      "> [📄 guide.md](/docs?source=adk&path=common%2Fguide.md)\n> 첫째 줄\n> 둘째 줄",
+    )
+
+    const longQuote = "가".repeat(600)
+    const capped = formatDocQuoteForChat({
+      docKey: "/d/abc",
+      title: "long [doc]",
+      quote: longQuote,
+    })
+    assert.ok(capped.startsWith("> [📄 long  doc ](/d/abc)\n> "), `unexpected header: ${capped.slice(0, 50)}`)
+    assert.ok(capped.endsWith("…"), "long quote must be capped with ellipsis")
+    assert.ok(capped.length < 560, `capped quote too long: ${capped.length}`)
+  })
+
+  it("appendQuoteToDraft preserves existing draft text and adds trailing newline", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.appendQuoteToDraft, "function", "appendQuoteToDraft must be exported")
+    const appendQuoteToDraft = mod.appendQuoteToDraft as (current: string, quoteBlock: string) => string
+
+    const q = "> [📄 a.md](/d/a)\n> hello"
+    assert.equal(appendQuoteToDraft("", q), `${q}\n`)
+    assert.equal(appendQuoteToDraft("   ", q), `${q}\n`)
+    assert.equal(appendQuoteToDraft("검토 부탁드립니다", q), `검토 부탁드립니다\n\n${q}\n`)
+  })
+})
