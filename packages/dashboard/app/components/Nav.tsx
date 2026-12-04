@@ -23,12 +23,29 @@ import {
   writeFontSizeStep,
   writeThemePreference,
   type FontSizeStep,
+  type ResolvedTheme,
   type ThemePreference,
 } from "../theme-prefs"
+
+export interface BrandLogoConfig {
+  lightUrl?: string | null
+  darkUrl?: string | null
+}
+
+export function resolveBrandLogoUrl(
+  brandLogo: BrandLogoConfig | null | undefined,
+  resolvedTheme: ResolvedTheme,
+): string | null {
+  if (!brandLogo) return null
+  const light = typeof brandLogo.lightUrl === "string" && brandLogo.lightUrl.trim() ? brandLogo.lightUrl.trim() : null
+  const dark = typeof brandLogo.darkUrl === "string" && brandLogo.darkUrl.trim() ? brandLogo.darkUrl.trim() : null
+  return resolvedTheme === "light" ? (light ?? dark) : (dark ?? light)
+}
 
 interface PortalData {
   board: { port: number } | null
   messenger?: { enabled: boolean }
+  brandLogo?: BrandLogoConfig | null
 }
 
 export interface NavProps {
@@ -41,6 +58,7 @@ export interface NavProps {
   /** @deprecated The navigation no longer displays ledger todo counts. */
   todoBadgeCount?: number | null
   workspaceDisplayName?: string
+  brandLogo?: BrandLogoConfig | null
 }
 
 const tabClass = (active: boolean) =>
@@ -152,6 +170,7 @@ export function Nav({
   hasAxMessenger: hasAxMessengerProp,
   locale: localeProp,
   workspaceDisplayName = "Naia ADK",
+  brandLogo: brandLogoProp,
 }: NavProps & { locale?: Locale } = {}) {
   const pathname = usePathname() || "/"
   const ctxLocale = useOptionalLocale()
@@ -161,16 +180,20 @@ export function Nav({
   const [fetchedHasLedger, setFetchedHasLedger] = useState<boolean | null>(null)
   const [fetchedHasMessenger, setFetchedHasMessenger] = useState<boolean | null>(null)
   const [fetchedHasAxMessenger, setFetchedHasAxMessenger] = useState(false)
+  const [fetchedBrandLogo, setFetchedBrandLogo] = useState<BrandLogoConfig | null>(null)
+  const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null)
   const [themePref, setThemePref] = useState<ThemePreference>(initialTheme)
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => resolveTheme(initialTheme, true))
   const [fontSize, setFontSize] = useState<FontSizeStep>(initialFontSize)
 
   const hasBoard = hasBoardProp !== undefined ? hasBoardProp : fetchedHasBoard
   const hasLedger = hasLedgerProp !== undefined ? hasLedgerProp : fetchedHasLedger
   const hasMessenger = hasMessengerProp !== undefined ? hasMessengerProp : fetchedHasMessenger
   const hasAxMessenger = hasAxMessengerProp !== undefined ? hasAxMessengerProp : fetchedHasAxMessenger
+  const brandLogo = brandLogoProp !== undefined ? brandLogoProp : fetchedBrandLogo
 
   useEffect(() => {
-    if (hasBoardProp !== undefined && hasMessengerProp !== undefined) return
+    if (hasBoardProp !== undefined && hasMessengerProp !== undefined && brandLogoProp !== undefined) return
     fetch("/api/portal")
       .then((res) => (res.ok ? res.json() : null))
       .then((data: PortalData | null) => {
@@ -181,11 +204,14 @@ export function Nav({
           // Older servers do not send messenger; keep the tab then.
           setFetchedHasMessenger(typeof data?.messenger?.enabled === "boolean" ? data.messenger.enabled : null)
         }
+        if (brandLogoProp === undefined) {
+          setFetchedBrandLogo(data?.brandLogo ?? null)
+        }
       })
       .catch(() => {
         if (hasBoardProp === undefined) setFetchedHasBoard(false)
       })
-  }, [hasBoardProp, hasMessengerProp])
+  }, [hasBoardProp, hasMessengerProp, brandLogoProp])
 
   useEffect(() => {
     if (hasAxMessengerProp !== undefined) return
@@ -215,6 +241,7 @@ export function Nav({
     setThemePref(storedTheme)
     setFontSize(storedFont)
     const resolved = resolveTheme(storedTheme, detectSystemPrefersDark())
+    setResolvedTheme(resolved)
     applyDocumentPreferences(document.documentElement, resolved, storedTheme, storedFont)
   }, [])
 
@@ -226,6 +253,7 @@ export function Nav({
       const mql = window.matchMedia("(prefers-color-scheme: dark)")
       const onChange = () => {
         const resolved = resolveTheme("system", detectSystemPrefersDark())
+        setResolvedTheme(resolved)
         applyDocumentPreferences(document.documentElement, resolved, "system", fontSize)
       }
       if (typeof mql.addEventListener === "function") {
@@ -241,6 +269,7 @@ export function Nav({
     setThemePref(nextPref)
     writeThemePreference(nextPref)
     const resolved = resolveTheme(nextPref, detectSystemPrefersDark())
+    setResolvedTheme(resolved)
     if (typeof document !== "undefined") {
       applyDocumentPreferences(document.documentElement, resolved, nextPref, fontSize)
     }
@@ -260,12 +289,23 @@ export function Nav({
   }
 
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`)
+  const activeLogoUrl = resolveBrandLogoUrl(brandLogo, resolvedTheme)
+  const showBrandLogo = Boolean(activeLogoUrl && failedLogoUrl !== activeLogoUrl)
 
   return (
     <>
     <nav className="sticky top-0 z-10 h-14 border-b border-neutral-800 bg-neutral-950 px-2 sm:px-6 flex items-center gap-1 sm:gap-6 overflow-x-auto">
-      <Link href="/docs" className="font-bold text-[13px] sm:text-lg text-white shrink-0 whitespace-nowrap">
-         {workspaceDisplayName}
+      <Link href="/docs" className="font-bold text-[13px] sm:text-lg text-white shrink-0 whitespace-nowrap flex items-center">
+        {showBrandLogo && activeLogoUrl ? (
+          <img
+            src={activeLogoUrl}
+            alt={workspaceDisplayName}
+            className="h-6 w-auto max-w-[140px] object-contain"
+            onError={() => setFailedLogoUrl(activeLogoUrl)}
+          />
+        ) : (
+          workspaceDisplayName
+        )}
       </Link>
 
       <NavTabs pathname={pathname} hasBoard={hasBoard} hasLedger={hasLedger} hasMessenger={hasMessenger} hasAxMessenger={hasAxMessenger} locale={localeProp} />
