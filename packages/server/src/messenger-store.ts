@@ -67,6 +67,31 @@ export interface MessengerAvatar {
   emoji: string | null;
   updated_at: number;
 }
+export interface MessengerGroupMember {
+  member_id: string;
+  member_kind: 'human' | 'agent';
+}
+export interface MessengerGroup {
+  id: string;
+  handle: string;
+  name: string;
+  members: MessengerGroupMember[];
+  created_at: number;
+}
+const GROUP_HANDLE_RE = /^[\p{L}\p{N}_-]{1,32}$/u;
+const RESERVED_GROUP_HANDLES = new Set(['everyone', '전체']);
+export function matchesGroupMention(body: string, group: Pick<MessengerGroup, 'handle' | 'name'>): boolean {
+  if (!body) return false;
+  if (group.handle) {
+    const handleRe = new RegExp(`(?<![\\p{L}\\p{N}_@])@${escapeMentionRegExp(group.handle)}(?![\\p{L}\\p{N}_-])`, 'iu');
+    if (handleRe.test(body)) return true;
+  }
+  if (group.name && group.name.toLowerCase() !== group.handle.toLowerCase()) {
+    const nameRe = new RegExp(`(?<![\\p{L}\\p{N}_@])@${escapeMentionRegExp(group.name)}(?![\\p{L}\\p{N}_-])`, 'iu');
+    if (nameRe.test(body)) return true;
+  }
+  return false;
+}
 const escapeMentionRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function extractMentions(body: string, roles: readonly MessengerRole[] = messengerRoles()): string[] {
   if (typeof body !== 'string' || !body) return [];
@@ -181,7 +206,9 @@ export class MessengerStore {
       CREATE TABLE IF NOT EXISTS channel_pins(channel_id TEXT NOT NULL,message_id TEXT NOT NULL,pinned_by TEXT NOT NULL,pinned_at TEXT NOT NULL,PRIMARY KEY(channel_id,message_id));
       CREATE INDEX IF NOT EXISTS messenger_channel_pins_order ON channel_pins(channel_id,pinned_at DESC);
       CREATE TABLE IF NOT EXISTS push_subscriptions(id TEXT PRIMARY KEY,actor TEXT NOT NULL,endpoint TEXT NOT NULL,p256dh TEXT NOT NULL,auth TEXT NOT NULL,device_label TEXT,created_at TEXT NOT NULL,UNIQUE(actor,endpoint));
-      CREATE TABLE IF NOT EXISTS messenger_avatars(actor_id TEXT NOT NULL,actor_kind TEXT NOT NULL CHECK(actor_kind IN ('human','agent')),image_path TEXT,mime TEXT,emoji TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(actor_id,actor_kind));`);
+      CREATE TABLE IF NOT EXISTS messenger_avatars(actor_id TEXT NOT NULL,actor_kind TEXT NOT NULL CHECK(actor_kind IN ('human','agent')),image_path TEXT,mime TEXT,emoji TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(actor_id,actor_kind));
+      CREATE TABLE IF NOT EXISTS messenger_groups(id TEXT PRIMARY KEY,handle TEXT NOT NULL UNIQUE,name TEXT NOT NULL,created_by TEXT NOT NULL,created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS messenger_group_members(group_id TEXT NOT NULL REFERENCES messenger_groups(id) ON DELETE CASCADE,member_id TEXT NOT NULL,member_kind TEXT NOT NULL CHECK(member_kind IN ('human','agent')),PRIMARY KEY(group_id,member_id,member_kind));`);
     this.migrateMemberKind();
     this.migrateKindColumn('reactions','author_kind',`CREATE TABLE reactions(message_id TEXT NOT NULL REFERENCES messages(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),emoji TEXT NOT NULL,PRIMARY KEY(message_id,author_id,author_kind,emoji))`,'message_id,author_id,emoji');
     this.migrateKindColumn('read_cursors','reader_kind',`CREATE TABLE read_cursors(channel_id TEXT NOT NULL REFERENCES channels(id),reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL REFERENCES messages(id),updated_at INTEGER NOT NULL,PRIMARY KEY(channel_id,reader_id,reader_kind))`,'channel_id,reader_id,last_message_id,updated_at');
@@ -943,5 +970,171 @@ export class MessengerStore {
     const updatedAt = this.now();
     this.db.prepare('DELETE FROM messenger_avatars WHERE actor_id=? AND actor_kind=?').run(actorId, actorKind);
     return { previousImagePath: prev?.image_path ?? null, updated_at: updatedAt };
+  }
+  private validateGroupHandle(raw: unknown): string {
+    if (typeof raw !== 'string') fail('Invalid group handle', 400);
+    const handle = raw.trim();
+    if (!handle || !GROUP_HANDLE_RE.test(handle)) fail('Invalid group handle', 400);
+    if (RESERVED_GROUP_HANDLES.has(handle.toLowerCase())) fail('Reserved group handle', 400);
+    return handle;
+  }
+  private validateGroupName(raw: unknown): string {
+    if (typeof raw !== 'string') fail('Invalid group name', 400);
+    const name = raw.trim();
+    if (!name || name.length > 48 || /[\x00-\x1f\x7f]/.test(name)) fail('Invalid group name', 400);
+    return name;
+  }
+  private validateGroupMemberInput(raw: unknown): MessengerGroupMember {
+    if (!raw || typeof raw !== 'object') fail('Invalid group member', 400);
+    const obj = raw as Record<string, unknown>;
+    const memberId = typeof obj.member_id === 'string' ? obj.member_id.trim() : '';
+    const memberKind = obj.member_kind === 'human' || obj.member_kind === 'agent' ? obj.member_kind : null;
+    if (!memberId || memberId.length > 64 || /[\s\x00-\x1f\x7f]/.test(memberId) || !memberKind) {
+      fail('Invalid group member', 400);
+    }
+    return { member_id: memberId, member_kind: memberKind };
+  }
+  listGroups(): MessengerGroup[] {
+    const groups = this.db
+      .prepare('SELECT id, handle, name, created_at FROM messenger_groups ORDER BY created_at ASC, id ASC')
+      .all() as Array<Record<string, unknown>>;
+    const members = this.db
+      .prepare('SELECT group_id, member_id, member_kind FROM messenger_group_members ORDER BY member_kind ASC, member_id ASC')
+      .all() as Array<Record<string, unknown>>;
+    const byGroup = new Map<string, MessengerGroupMember[]>();
+    for (const row of members) {
+      const gid = String(row.group_id);
+      const list = byGroup.get(gid) ?? [];
+      list.push({ member_id: String(row.member_id), member_kind: String(row.member_kind) === 'agent' ? 'agent' : 'human' });
+      byGroup.set(gid, list);
+    }
+    return groups.map((g) => {
+      const gid = String(g.id);
+      return {
+        id: gid,
+        handle: String(g.handle),
+        name: String(g.name),
+        members: byGroup.get(gid) ?? [],
+        created_at: Number(g.created_at),
+      };
+    });
+  }
+  getGroup(groupId: string): MessengerGroup | null {
+    const row = this.db
+      .prepare('SELECT id, handle, name, created_at FROM messenger_groups WHERE id=?')
+      .get(groupId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const members = (
+      this.db
+        .prepare('SELECT member_id, member_kind FROM messenger_group_members WHERE group_id=? ORDER BY member_kind ASC, member_id ASC')
+        .all(groupId) as Array<Record<string, unknown>>
+    ).map((m) => ({
+      member_id: String(m.member_id),
+      member_kind: (String(m.member_kind) === 'agent' ? 'agent' : 'human') as 'human' | 'agent',
+    }));
+    return {
+      id: String(row.id),
+      handle: String(row.handle),
+      name: String(row.name),
+      members,
+      created_at: Number(row.created_at),
+    };
+  }
+  createGroup(
+    input: { handle: string; name: string; members?: Array<{ member_id: string; member_kind: string }> },
+    actor: MessengerAuthor,
+  ): MessengerGroup {
+    if (actor.kind !== 'human') fail('Human identity required', 403);
+    const handle = this.validateGroupHandle(input.handle);
+    const name = this.validateGroupName(input.name);
+    const existing = this.db.prepare('SELECT id FROM messenger_groups WHERE LOWER(handle)=LOWER(?)').get(handle);
+    if (existing) fail('Group handle already exists', 409);
+    const members: MessengerGroupMember[] = [];
+    if (input.members !== undefined) {
+      if (!Array.isArray(input.members)) fail('Invalid group members', 400);
+      for (const m of input.members) members.push(this.validateGroupMemberInput(m));
+    }
+    const id = ulid(this.now());
+    const createdAt = this.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare('INSERT INTO messenger_groups(id, handle, name, created_by, created_at) VALUES (?,?,?,?,?)')
+        .run(id, handle, name, actor.id, createdAt);
+      const insertMember = this.db.prepare(
+        'INSERT OR IGNORE INTO messenger_group_members(group_id, member_id, member_kind) VALUES (?,?,?)',
+      );
+      for (const m of members) insertMember.run(id, m.member_id, m.member_kind);
+      this.db.exec('COMMIT');
+    } catch (error: any) {
+      this.db.exec('ROLLBACK');
+      if (String(error?.message ?? '').includes('UNIQUE')) fail('Group handle already exists', 409);
+      throw error;
+    }
+    return this.getGroup(id)!;
+  }
+  updateGroup(groupId: string, patch: { handle?: string; name?: string }, actor: MessengerAuthor): MessengerGroup {
+    if (actor.kind !== 'human') fail('Human identity required', 403);
+    const current = this.getGroup(groupId);
+    if (!current) fail('Group not found', 404);
+    const nextHandle = patch.handle !== undefined ? this.validateGroupHandle(patch.handle) : current.handle;
+    const nextName = patch.name !== undefined ? this.validateGroupName(patch.name) : current.name;
+    if (nextHandle.toLowerCase() !== current.handle.toLowerCase()) {
+      const existing = this.db.prepare('SELECT id FROM messenger_groups WHERE LOWER(handle)=LOWER(?) AND id!=?').get(nextHandle, groupId);
+      if (existing) fail('Group handle already exists', 409);
+    }
+    try {
+      this.db.prepare('UPDATE messenger_groups SET handle=?, name=? WHERE id=?').run(nextHandle, nextName, groupId);
+    } catch (error: any) {
+      if (String(error?.message ?? '').includes('UNIQUE')) fail('Group handle already exists', 409);
+      throw error;
+    }
+    return this.getGroup(groupId)!;
+  }
+  deleteGroup(groupId: string, actor: MessengerAuthor): { id: string; deleted: true } {
+    if (actor.kind !== 'human') fail('Human identity required', 403);
+    const current = this.getGroup(groupId);
+    if (!current) fail('Group not found', 404);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM messenger_group_members WHERE group_id=?').run(groupId);
+      this.db.prepare('DELETE FROM messenger_groups WHERE id=?').run(groupId);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    return { id: groupId, deleted: true };
+  }
+  addGroupMember(
+    groupId: string,
+    input: { member_id: string; member_kind: string },
+    actor: MessengerAuthor,
+  ): MessengerGroupMember {
+    if (actor.kind !== 'human') fail('Human identity required', 403);
+    if (!this.getGroup(groupId)) fail('Group not found', 404);
+    const member = this.validateGroupMemberInput(input);
+    this.db
+      .prepare('INSERT OR IGNORE INTO messenger_group_members(group_id, member_id, member_kind) VALUES (?,?,?)')
+      .run(groupId, member.member_id, member.member_kind);
+    return member;
+  }
+  removeGroupMember(
+    groupId: string,
+    memberId: string,
+    actor: MessengerAuthor,
+    memberKind?: string,
+  ): { group_id: string; member_id: string; deleted: boolean } {
+    if (actor.kind !== 'human') fail('Human identity required', 403);
+    if (!this.getGroup(groupId)) fail('Group not found', 404);
+    const trimmed = typeof memberId === 'string' ? memberId.trim() : '';
+    if (!trimmed) fail('Invalid member id', 400);
+    const res =
+      memberKind === 'human' || memberKind === 'agent'
+        ? this.db
+            .prepare('DELETE FROM messenger_group_members WHERE group_id=? AND member_id=? AND member_kind=?')
+            .run(groupId, trimmed, memberKind)
+        : this.db.prepare('DELETE FROM messenger_group_members WHERE group_id=? AND member_id=?').run(groupId, trimmed);
+    return { group_id: groupId, member_id: trimmed, deleted: Number(res.changes ?? 0) > 0 };
   }
 }

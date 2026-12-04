@@ -282,7 +282,14 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
                   i === pick ? "bg-neutral-800 text-white" : "text-neutral-300 hover:bg-neutral-900"
                 }`}
               >
-                <span>@{r.id}</span>
+                <span className="flex items-center gap-1.5 min-w-0 truncate">
+                  <span>@{r.id}</span>
+                  {r.kind === "group" && (
+                    <span className="rounded bg-blue-950/80 border border-blue-800/60 px-1 py-0 text-[10px] text-blue-300">
+                      {locale === "en" ? "Group" : "그룹"}
+                    </span>
+                  )}
+                </span>
                 <span className="text-xs text-neutral-500">{r.label}</span>
               </button>
             </li>

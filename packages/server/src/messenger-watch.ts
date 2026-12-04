@@ -86,7 +86,7 @@ export class MessengerWatch {
     if (message.author_kind === "agent") {
       this.cancelAnswered()
     }
-    const channelRow = this.store.db.prepare("SELECT kind, owner_agent_id FROM channels WHERE id = ?").get(message.channel_id) as { kind?: string; owner_agent_id?: string | null } | undefined
+    const channelRow = this.store.db.prepare("SELECT kind, visibility, owner_agent_id FROM channels WHERE id = ?").get(message.channel_id) as { kind?: string; visibility?: string; owner_agent_id?: string | null } | undefined
     const isDm = channelRow?.kind === "dm"
     const isHuman = message.author_kind === "human"
     const isBroadcast = isHuman && !isDm && BROADCAST_MENTION_RE.test(message.body)
@@ -95,12 +95,53 @@ export class MessengerWatch {
     const roles = messengerRoles()
     let explicitMentionedCount = 0
 
+    // @everyone / @전체: scope to channel_members when explicit members exist (or channel is private)
+    let broadcastAllowedAgents: Set<string> | null = null
+    if (isBroadcast) {
+      const channelMemberRows = this.store.db
+        .prepare("SELECT member_id, member_kind FROM channel_members WHERE channel_id = ?")
+        .all(message.channel_id) as Array<{ member_id: string; member_kind: string }>
+      if (channelMemberRows.length > 0 || channelRow?.visibility === "private") {
+        broadcastAllowedAgents = new Set(
+          channelMemberRows
+            .filter(r => r.member_kind === "agent")
+            .map(r => String(r.member_id)),
+        )
+      }
+    }
+
+    // Human @<group.handle> / @<group.name> expansion (agent-authored messages do not trigger group wakes)
+    const groupMentionedAgents = new Set<string>()
+    let groupMentionedCount = 0
+    if (isHuman) {
+      let groups: Array<{ id: string; handle: string; name: string }> = []
+      try {
+        groups = this.store.db.prepare("SELECT id, handle, name FROM messenger_groups").all() as Array<{ id: string; handle: string; name: string }>
+      } catch {
+        groups = []
+      }
+      for (const group of groups) {
+        const handleMatched = Boolean(group.handle) && new RegExp(`(?<![\\p{L}\\p{N}_@])@${escapeRegExp(group.handle)}(?![\\p{L}\\p{N}_-])`, "iu").test(message.body)
+        const nameMatched = Boolean(group.name) && group.name.toLowerCase() !== group.handle.toLowerCase() && new RegExp(`(?<![\\p{L}\\p{N}_@])@${escapeRegExp(group.name)}(?![\\p{L}\\p{N}_-])`, "iu").test(message.body)
+        if (!handleMatched && !nameMatched) continue
+        groupMentionedCount += 1
+        const memberRows = this.store.db
+          .prepare("SELECT member_id FROM messenger_group_members WHERE group_id = ? AND member_kind = 'agent'")
+          .all(group.id) as Array<{ member_id: string }>
+        for (const row of memberRows) {
+          groupMentionedAgents.add(String(row.member_id))
+        }
+      }
+    }
+
     for (const role of roles) {
       const mentioned = matchesRoleMention(message.body, role)
       if (mentioned) explicitMentionedCount += 1
       if (woken.has(role.id)) continue
       if (message.author_kind === "agent" && message.author_id === role.id) continue
-      if (!mentioned && !isBroadcast && !isDmAutoWake) continue
+      const broadcastTarget = isBroadcast && (broadcastAllowedAgents === null || broadcastAllowedAgents.has(role.id))
+      const groupTarget = groupMentionedAgents.has(role.id)
+      if (!mentioned && !broadcastTarget && !groupTarget && !isDmAutoWake) continue
       // A DM reaches only its members, the same rule the API and the stream apply.
       if (!this.store.canAccess(message.channel_id, { id: role.id, kind: "agent" })) continue
       woken.add(role.id)
@@ -114,7 +155,7 @@ export class MessengerWatch {
     const ownerAgentId = typeof channelRow?.owner_agent_id === "string" && channelRow.owner_agent_id.trim()
       ? channelRow.owner_agent_id.trim()
       : null
-    if (isHuman && !isDm && !isBroadcast && explicitMentionedCount === 0 && ownerAgentId && !woken.has(ownerAgentId)) {
+    if (isHuman && !isDm && !isBroadcast && explicitMentionedCount === 0 && groupMentionedCount === 0 && ownerAgentId && !woken.has(ownerAgentId)) {
       const isConfiguredRole = roles.some(role => role.id === ownerAgentId)
       if (isConfiguredRole && this.store.canAccess(message.channel_id, { id: ownerAgentId, kind: "agent" })) {
         woken.add(ownerAgentId)

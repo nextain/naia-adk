@@ -424,4 +424,68 @@ describe('messenger wake and response watch', () => {
       process.env.NAIA_MESSENGER_ROLES = previous
     }
   })
+
+  it('wakes group agent members on human @group mention without owner fallback, ignores agent @group, and scopes @everyone to channel members', () => {
+    const previous = process.env.NAIA_MESSENGER_ROLES
+    process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나,naia:나이아'
+    try {
+      const s = setup()
+      const human = { id: 'owner', kind: 'human' as const }
+      const storeAny = s.store as any
+
+      // Create group devteam (개발팀) with minho only
+      storeAny.createGroup(
+        {
+          handle: 'devteam',
+          name: '개발팀',
+          members: [
+            { member_id: 'minho', member_kind: 'agent' },
+            { member_id: 'alice', member_kind: 'human' },
+          ],
+        },
+        human,
+      )
+
+      // Channel with owner_agent_id = naia
+      storeAny.createChannel({ id: 'grp-ch', name: '그룹테스트', visibility: 'public', owner_agent_id: 'naia' }, human)
+
+      // 1. Human mentions @devteam -> wakes minho ONLY (NOT owner naia, NOT jina)
+      const m1 = s.post('@devteam 리뷰 부탁합니다', human, undefined, 'grp-ch')
+      const m1Roles = fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${m1.id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+      expect(m1Roles).toEqual(['minho'])
+
+      // 2. Human mentions Korean group name @개발팀 -> wakes minho ONLY
+      const m2 = s.post('@개발팀 배포 확인', human, undefined, 'grp-ch')
+      const m2Roles = fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${m2.id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+      expect(m2Roles).toEqual(['minho'])
+
+      // 3. Agent mentions @devteam -> does NOT trigger group broadcast wake
+      const beforeAgent = fs.readdirSync(s.spool).length
+      s.post('@devteam 에이전트 호출 테스트', { id: 'jina', kind: 'agent' }, undefined, 'grp-ch')
+      expect(fs.readdirSync(s.spool)).toHaveLength(beforeAgent)
+
+      // 4. @everyone / @전체 on channel with explicit channel_members wakes ONLY channel member agents
+      storeAny.createChannel({ id: 'scoped-pub', name: '멤버제한공개', visibility: 'public' }, human)
+      storeAny.addChannelMember('scoped-pub', { memberId: 'jina', memberKind: 'agent', role: 'member' }, human)
+      const m3 = s.post('@everyone 채널 공지입니다', human, undefined, 'scoped-pub')
+      const m3Roles = fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${m3.id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+      expect(m3Roles).toEqual(['jina'])
+
+      // 5. @전체 on legacy public channel with 0 explicit channel_members falls back to all configured roles
+      const m4 = s.post('@전체 전체 공지입니다', human, undefined, '자유')
+      const m4Roles = fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${m4.id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+        .sort()
+      expect(m4Roles).toEqual(['jina', 'minho', 'naia'])
+    } finally {
+      process.env.NAIA_MESSENGER_ROLES = previous
+    }
+  })
 })
