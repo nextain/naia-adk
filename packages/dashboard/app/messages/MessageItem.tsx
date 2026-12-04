@@ -525,6 +525,26 @@ export function MessageItem({
                 >
                   <img src={attachmentHref(a)} alt={a.name} className="max-h-48 max-w-full rounded-md border border-neutral-800" />
                 </button>
+              ) : a.mime?.startsWith("audio/") ? (
+                <div key={a.id} className="flex flex-col gap-1 w-full max-w-xs">
+                  <audio
+                    controls
+                    preload="metadata"
+                    src={attachmentHref(a)}
+                    data-testid="msg-audio-player"
+                    className="w-full max-w-xs h-9"
+                  />
+                  <a
+                    href={attachmentHref(a)}
+                    download={a.name}
+                    data-testid="msg-attachment"
+                    className="inline-flex items-center gap-1 text-[11px] text-neutral-400 hover:text-neutral-200 truncate"
+                  >
+                    <Download className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{a.name}</span>
+                    {a.size ? <span className="text-neutral-500 shrink-0">{formatBytes(a.size)}</span> : null}
+                  </a>
+                </div>
               ) : (
                 <a
                   key={a.id}

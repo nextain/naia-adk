@@ -22,6 +22,8 @@ const MIME: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
   pdf: 'application/pdf', txt: 'text/plain', md: 'text/markdown',
   csv: 'text/csv', json: 'application/json', zip: 'application/zip',
+  webm: 'audio/webm', ogg: 'audio/ogg', m4a: 'audio/mp4', mp4: 'audio/mp4',
+  mp3: 'audio/mpeg', wav: 'audio/wav',
 }
 
 function starts(data: Buffer, signature: string | number[]): boolean {
@@ -47,6 +49,12 @@ export function validateAttachment(name: string, data: Buffer): { mime: string; 
     case 'webp': valid = starts(data, 'RIFF') && data.subarray(8, 12).toString('ascii') === 'WEBP'; break
     case 'pdf': valid = starts(data, '%PDF-'); break
     case 'zip': valid = starts(data, [80, 75, 3, 4]) || starts(data, [80, 75, 5, 6]) || starts(data, [80, 75, 7, 8]); break
+    case 'webm': valid = starts(data, [0x1a, 0x45, 0xdf, 0xa3]); break
+    case 'ogg': valid = starts(data, 'OggS'); break
+    case 'm4a':
+    case 'mp4': valid = data.length >= 8 && data.subarray(4, 8).toString('ascii') === 'ftyp'; break
+    case 'mp3': valid = starts(data, 'ID3') || starts(data, [0xff, 0xfb]) || starts(data, [0xff, 0xf3]) || starts(data, [0xff, 0xf2]); break
+    case 'wav': valid = starts(data, 'RIFF') && data.subarray(8, 12).toString('ascii') === 'WAVE'; break
     default: {
       try {
         const value = new TextDecoder('utf-8', { fatal: true }).decode(data)
