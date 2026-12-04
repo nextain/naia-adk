@@ -3,15 +3,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AlertTriangle, ArrowDown, ChevronLeft, Hash, Lock, Pin, Plus, Search, Settings, User, X } from "lucide-react"
 import { PanelResizer } from "../docs/PanelResizer"
-import { Composer, createComposerDraft, type ComposerDraft } from "./Composer"
+import { Composer, createComposerDraft, setDraftText, type ComposerDraft } from "./Composer"
 import { DocPreview } from "./DocPreview"
-import { MessageItem } from "./MessageItem"
+import { ActorAvatar, MessageItem } from "./MessageItem"
+import { AvatarSettingsPanel } from "./AvatarSettingsPanel"
 import { ScheduleAddPanel } from "./ScheduleAddPanel"
 import {
   MESSENGER_API,
   addChannelMember,
   alertTextFor,
+  appendQuoteToDraft,
   applyStreamEvent,
+  avatarKey,
   channelLabel,
   createChannel,
   decideApproval,
@@ -20,13 +23,20 @@ import {
   fetchChannelMembers,
   fetchChannelPins,
   fetchMentions,
+  formatDocQuoteForChat,
+  getMentionRoles,
   getMessengerStrings,
   loadAlerts,
+  loadAvatars,
   loadChannels,
   loadRoles,
   pinMessage,
   removeChannelMember,
+  resetAgentAvatar,
+  resetSelfAvatar,
+  setAgentAvatarEmoji,
   setMentionRoles,
+  setSelfAvatarEmoji,
   loadMessages,
   loadMessagesThrough,
   markRead,
@@ -43,15 +53,20 @@ import {
   toggleReaction,
   unpinMessage,
   updateChannel,
+  uploadAgentAvatar,
   uploadAttachment,
+  uploadSelfAvatar,
   upsertMessage,
+  type AvatarMap,
   type Channel,
   type ChannelMember,
   type ChannelMemberRole,
   type ChannelVisibility,
+  type MentionCandidate,
   type MentionItem,
   type Message,
   type MessengerAlert,
+  type MessengerAvatar,
   type MessengerState,
   type PinnedMessageItem,
   type SearchResultItem,
@@ -59,7 +74,7 @@ import {
 } from "./messenger"
 import { useLocale, useT } from "../i18n/provider.tsx"
 
-const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "channel", "channel_member"]
+const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "channel", "channel_member", "avatar_updated"]
 const PAGE_SIZE = 50
 const SIDE_WIDTH_KEY = "messages.sideWidth"
 
@@ -212,10 +227,12 @@ export function ChannelList({
   channels,
   activeId,
   onSelect,
+  avatars,
 }: {
   channels: Channel[]
   activeId: string | null
   onSelect: (c: Channel) => void
+  avatars?: AvatarMap
 }) {
   const S = getMessengerStrings(useLocale())
   const groups: Array<{ title: string; items: Channel[] }> = [
@@ -252,7 +269,16 @@ export function ChannelList({
                             : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
                       }`}
                     >
-                      <Icon className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
+                      {c.kind === "dm" && avatars ? (
+                        <ActorAvatar
+                          id={c.name}
+                          kind="agent"
+                          avatar={avatars[avatarKey("agent", c.name)] ?? avatars[avatarKey("human", c.name)] ?? null}
+                          size="sm"
+                        />
+                      ) : (
+                        <Icon className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
+                      )}
                       <span className="min-w-0 flex-1 truncate">{c.kind === "dm" ? channelLabel(c) : c.name}</span>
                       {(c.unread_mentions_count ?? 0) > 0 && !active && (
                         <span data-testid="channel-unread-mentions" className="min-w-5 px-1.5 rounded-full bg-rose-600 text-white text-[11px] leading-5 text-center font-semibold">
@@ -282,6 +308,7 @@ export interface ThreadPanelProps {
   activeChannel: Channel | null
   focusId: string | null
   now?: Date
+  avatars?: AvatarMap
   actions: {
     onReact: (m: Message, emoji: string) => void
     onOpenThread: (m: Message) => void
@@ -292,6 +319,7 @@ export interface ThreadPanelProps {
   onClose: () => void
   onSend: (body: string, attachmentIds: string[], txnId?: string) => Promise<{ queued?: boolean } | void>
   onUpload: (file: File) => Promise<import("./messenger").Attachment>
+  mentionPeople?: readonly MentionCandidate[]
   draftControl?: { draft: ComposerDraft; update: React.Dispatch<React.SetStateAction<ComposerDraft>> }
 }
 
@@ -301,10 +329,12 @@ export function ThreadPanel({
   activeChannel,
   focusId,
   now,
+  avatars,
   actions,
   onClose,
   onSend,
   onUpload,
+  mentionPeople,
   draftControl,
 }: ThreadPanelProps) {
   const S = getMessengerStrings(useLocale())
@@ -320,13 +350,31 @@ export function ThreadPanel({
         </button>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto py-2">
-        <MessageItem message={threadRoot} now={now} compact {...actions} onReply={undefined} onOpenThread={undefined} />
+        <MessageItem
+          message={threadRoot}
+          avatar={avatars?.[avatarKey(threadRoot.author_kind, threadRoot.author_id)] ?? null}
+          now={now}
+          compact
+          {...actions}
+          onReply={undefined}
+          onOpenThread={undefined}
+        />
         <div className="mx-4 my-1 flex items-center gap-2 text-xs text-neutral-500">
           <span>{S.replies(threadReplies.length)}</span>
           <span className="h-px flex-1 bg-neutral-800" />
         </div>
         {threadReplies.map((m) => (
-          <MessageItem key={m.id} message={m} now={now} compact highlighted={m.id === focusId} {...actions} onReply={undefined} onOpenThread={undefined} />
+          <MessageItem
+            key={m.id}
+            message={m}
+            avatar={avatars?.[avatarKey(m.author_kind, m.author_id)] ?? null}
+            now={now}
+            compact
+            highlighted={m.id === focusId}
+            {...actions}
+            onReply={undefined}
+            onOpenThread={undefined}
+          />
         ))}
       </div>
       <Composer
@@ -334,6 +382,7 @@ export function ThreadPanel({
         testId="thread-composer"
         placeholder={S.threadReplyPlaceholder}
         draftControl={draftControl}
+        mentionPeople={mentionPeople}
         onSend={onSend}
         onUpload={onUpload}
       />
@@ -552,6 +601,8 @@ export function MessengerView({
   const [replyTarget, setReplyTarget] = useState<Message | null>(null)
   const [panel, setPanel] = useState<SidePanel>(initialPanel)
   const [threadDrafts, setThreadDrafts] = useState<Record<string, ComposerDraft>>({})
+  const [mainDrafts, setMainDrafts] = useState<Record<string, ComposerDraft>>({})
+  const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const [loadState, setLoadState] = useState<"idle" | "loading" | "error">(initialState ? "idle" : "loading")
   const [channelsError, setChannelsError] = useState(false)
   const [hasMore, setHasMore] = useState<Record<string, boolean>>({})
@@ -592,6 +643,8 @@ export function MessengerView({
   const [mentionsOpen, setMentionsOpen] = useState(initialShowMentions)
   const [mentionsError, setMentionsError] = useState<string | null>(null)
   const [pins, setPins] = useState<PinnedMessageItem[]>(initialPins ?? [])
+  const [avatars, setAvatars] = useState<AvatarMap>({})
+  const [avatarSettingsOpen, setAvatarSettingsOpen] = useState(false)
   const [channelMembers, setChannelMembers] = useState<ChannelMember[]>(initialChannelMembers ?? [])
   const wide = useIsWide()
   const listRef = useRef<HTMLDivElement>(null)
@@ -750,9 +803,40 @@ export function MessengerView({
     void refreshPins(activeId)
   }, [activeId, initialPins, refreshPins])
 
+  useEffect(() => {
+    if (disableStream && initialState) return
+    let cancelled = false
+    loadAvatars(f)
+      .then((map) => {
+        if (!cancelled) setAvatars(map)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetchFn])
+
+  const applyAvatarUpdate = useCallback((av: MessengerAvatar | null | undefined) => {
+    if (!av || typeof av.actor_id !== "string" || (av.actor_kind !== "human" && av.actor_kind !== "agent")) return
+    const key = avatarKey(av.actor_kind, av.actor_id)
+    setAvatars((prev) => {
+      if (!av.image_url && !av.emoji) {
+        const next = { ...prev }
+        delete next[key]
+        return next
+      }
+      return { ...prev, [key]: av }
+    })
+  }, [])
+
   const status = useMessengerStream(
     !disableStream,
     (type, data) => {
+      if (type === "avatar_updated") {
+        applyAvatarUpdate(data as MessengerAvatar)
+        return
+      }
       // 같은 순간에 이벤트가 여럿 오면(승인 → 코드 글) 앞 이벤트 반영을 덮지 않도록 함수형으로 갱신한다.
       const ctx = { activeChannelId: activeRef.current }
       setState((s) => applyStreamEvent(s, type, data, ctx).state)
@@ -959,6 +1043,21 @@ export function MessengerView({
   }
   const pinnedIds = useMemo(() => new Set(pins.map((p) => p.message_id)), [pins])
   const messageById = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages])
+  const mentionPeople = useMemo<MentionCandidate[]>(() => {
+    const byId = new Map<string, MentionCandidate>()
+    for (const m of messages) {
+      if (m.author_kind === "human" && m.author_id) {
+        const label = m.author_name?.trim() || m.author_id
+        byId.set(m.author_id, { id: m.author_id, label, kind: "human" })
+      }
+    }
+    for (const member of channelMembers) {
+      if (member.memberKind !== "agent" && member.memberId && !byId.has(member.memberId)) {
+        byId.set(member.memberId, { id: member.memberId, label: member.memberId, kind: "human" })
+      }
+    }
+    return Array.from(byId.values())
+  }, [messages, channelMembers])
   const actions = {
     onReact: react, onReply: (m: Message) => setReplyTarget(m), onOpenThread: openThread, onOpenDoc: openDoc, onDecide: decide,
     onAddToSchedule: openScheduleAdd, onEdit: handleEditMessage, onDelete: handleDeleteMessage,
@@ -973,6 +1072,12 @@ export function MessengerView({
     setThreadDrafts((previous) => {
       const current = previous[key] ?? createComposerDraft()
       return { ...previous, [key]: typeof change === "function" ? change(current) : change }
+    })
+  }
+  const updateMainDraft = (channelId: string): React.Dispatch<React.SetStateAction<ComposerDraft>> => (change) => {
+    setMainDrafts((previous) => {
+      const current = previous[channelId] ?? createComposerDraft()
+      return { ...previous, [channelId]: typeof change === "function" ? change(current) : change }
     })
   }
 
@@ -1001,7 +1106,21 @@ export function MessengerView({
         }}
       />
     ) : panel?.kind === "doc" ? (
-      <DocPreview key={panel.key} docKey={panel.key} onClose={() => setPanel(null)} fetchFn={fetchFn} />
+      <DocPreview
+        key={panel.key}
+        docKey={panel.key}
+        onClose={() => setPanel(null)}
+        onQuoteToChat={
+          activeId
+            ? ({ docKey, title, quote }) => {
+                const quoteBlock = formatDocQuoteForChat({ docKey, title, quote })
+                updateMainDraft(activeId)((prev) => setDraftText(prev, appendQuoteToDraft(prev.text, quoteBlock)))
+                setComposerFocusSignal((n) => n + 1)
+              }
+            : undefined
+        }
+        fetchFn={fetchFn}
+      />
     ) : panel?.kind === "schedule" ? (
       <ScheduleAddPanel key={panel.message.id} message={panel.message} onClose={() => setPanel(null)} fetchFn={fetchFn} />
     ) : threadRoot && draftKey ? (
@@ -1012,11 +1131,13 @@ export function MessengerView({
         activeChannel={activeChannel}
         focusId={focusId}
         now={now}
+        avatars={avatars}
         actions={actions}
         draftControl={{ draft: threadDrafts[draftKey] ?? createComposerDraft(), update: updateThreadDraft(draftKey) }}
         onClose={() => setPanel(null)}
         onSend={(body, ids, txnId) => send(body, ids, { threadRootId: threadRoot.id, txnId })}
         onUpload={upload}
+        mentionPeople={mentionPeople}
       />
     ) : null
 
@@ -1037,6 +1158,14 @@ export function MessengerView({
           <div className="flex items-center justify-between gap-1 px-3 pt-3 pb-1">
             <span className="text-base font-bold text-white">{S.title}</span>
             <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="avatar-settings-btn"
+                onClick={() => setAvatarSettingsOpen(true)}
+                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+              >
+                <span>{S.avatarSettings}</span>
+              </button>
               <button
                 type="button"
                 data-testid="new-dm-btn"
@@ -1111,7 +1240,7 @@ export function MessengerView({
           )}
           <div className="min-h-0 flex-1 overflow-y-auto">
             {channelsError && <p className="px-3 py-2 text-xs text-red-300">{S.channelsFailed}</p>}
-            <ChannelList channels={state.channels} activeId={activeId} onSelect={(c) => selectChannel(c)} />
+            <ChannelList channels={state.channels} activeId={activeId} onSelect={(c) => selectChannel(c)} avatars={avatars} />
           </div>
         </aside>
 
@@ -1301,6 +1430,7 @@ export function MessengerView({
                 <MessageItem
                   key={m.id}
                   message={m}
+                  avatar={avatars[avatarKey(m.author_kind, m.author_id)] ?? null}
                   viewerId={effectiveViewerId}
                   isChannelAdmin={activeChannel?.my_role === "admin"}
                   canPin={
@@ -1346,6 +1476,9 @@ export function MessengerView({
               placeholder={S.placeholder(channelLabel(activeChannel).replace("# ", "#"))}
               replyTo={replyTarget}
               onCancelReply={() => setReplyTarget(null)}
+              mentionPeople={mentionPeople}
+              draftControl={{ draft: mainDrafts[activeChannel.id] ?? createComposerDraft(), update: updateMainDraft(activeChannel.id) }}
+              focusSignal={composerFocusSignal}
               onSend={async (body, ids, txnId) => {
                 const res = await send(body, ids, { replyToId: replyTarget?.id ?? null, txnId })
                 setReplyTarget(null)
@@ -1381,6 +1514,20 @@ export function MessengerView({
             </aside>
           ))}
       </div>
+      {avatarSettingsOpen && (
+        <AvatarSettingsPanel
+          me={effectiveViewerId ? { id: effectiveViewerId, kind: "human" } : null}
+          roles={getMentionRoles()}
+          avatars={avatars}
+          onUploadSelf={async (file) => applyAvatarUpdate(await uploadSelfAvatar(file, f))}
+          onEmojiSelf={async (emoji) => applyAvatarUpdate(await setSelfAvatarEmoji(emoji, f))}
+          onResetSelf={async () => applyAvatarUpdate(await resetSelfAvatar(f))}
+          onUploadAgent={async (roleId, file) => applyAvatarUpdate(await uploadAgentAvatar(roleId, file, f))}
+          onEmojiAgent={async (roleId, emoji) => applyAvatarUpdate(await setAgentAvatarEmoji(roleId, emoji, f))}
+          onResetAgent={async (roleId) => applyAvatarUpdate(await resetAgentAvatar(roleId, f))}
+          onClose={() => setAvatarSettingsOpen(false)}
+        />
+      )}
     </div>
   )
 }

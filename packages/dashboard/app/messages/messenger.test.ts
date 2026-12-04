@@ -728,3 +728,130 @@ describe("PR-4 bridge: idempotent txn_id, thread_root_id, task_id, 403 & 202", (
     assert.equal(ev.refetchPins, "자유")
   })
 })
+
+describe("clipboard image paste & Unicode @mention autocomplete", () => {
+  it("extractPastedImages detects items/files and renames extensionless images by MIME", async () => {
+    const { extractPastedImages } = await import("./Composer.tsx")
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+    const unnamedPng = new File([pngBytes], "image", { type: "image/png" })
+    const namedJpg = new File([pngBytes], "photo.jpg", { type: "image/jpeg" })
+    const textItem = { kind: "string", type: "text/plain", getAsFile: () => null }
+    const imgItem1 = { kind: "file", type: "image/png", getAsFile: () => unnamedPng }
+    const imgItem2 = { kind: "file", type: "image/jpeg", getAsFile: () => namedJpg }
+
+    const fromItems = extractPastedImages({ items: [textItem, imgItem1, imgItem2], files: [] } as unknown as DataTransfer, 1700000000000)
+    assert.equal(fromItems.length, 2)
+    assert.equal(fromItems[0].name, "pasted-image-1700000000000.png")
+    assert.equal(fromItems[0].type, "image/png")
+    assert.equal(fromItems[1].name, "photo.jpg")
+
+    const webpFile = new File([pngBytes], "", { type: "image/webp" })
+    const pdfFile = new File([pngBytes], "doc.pdf", { type: "application/pdf" })
+    const fromFiles = extractPastedImages({ items: [], files: [webpFile, pdfFile] } as unknown as DataTransfer, 1700000000001)
+    assert.equal(fromFiles.length, 1)
+    assert.equal(fromFiles[0].name, "pasted-image-1700000000001.webp")
+  })
+
+  it("mentionQueryAt supports Hangul Jamo, syllables, digits, _, -, . and bracket prefixes", () => {
+    assert.deepEqual(mentionQueryAt("@ㅈ", 2), { start: 0, query: "ㅈ" })
+    assert.deepEqual(mentionQueryAt("안녕 @지나", 6), { start: 3, query: "지나" })
+    assert.deepEqual(mentionQueryAt("[@min_1.2-a", 11), { start: 1, query: "min_1.2-a" })
+    assert.equal(mentionQueryAt("a@b.com", 7), null)
+  })
+
+  it("mentionCandidates matches Korean labels, Jamo, human participants, and @전체/@everyone with startsWith priority", async () => {
+    const mod = await import("./messenger.ts")
+    const prev = getMentionRoles()
+    try {
+      setMentionRoles([
+        { id: "jina", label: "지나" },
+        { id: "minho", label: "민호" },
+        { id: "naia", label: "나이아" },
+      ])
+      const extras = [
+        { id: "luke", label: "루크", kind: "human" as const },
+        { id: "jina", label: "지나중복", kind: "human" as const },
+      ]
+      const byJamo = mod.mentionCandidates("ㅈ", extras)
+      assert.ok(byJamo.some((c) => c.id === "jina"), "Jamo ㅈ should match 지나")
+
+      const byKorean = mod.mentionCandidates("지", extras)
+      assert.equal(byKorean[0].id, "jina")
+      assert.equal(byKorean.filter((c) => c.id === "jina").length, 1, "deduplicated by id")
+
+      const byHuman = mod.mentionCandidates("루", extras)
+      assert.equal(byHuman[0].id, "luke")
+
+      const byBroadcast = mod.mentionCandidates("전체", extras)
+      assert.ok(byBroadcast.some((c) => c.id === "everyone"))
+
+      const byBroadcastEn = mod.mentionCandidates("ev", extras)
+      assert.ok(byBroadcastEn.some((c) => c.id === "everyone"))
+
+      // startsWith ranked before includes
+      const ranked = mod.mentionCandidates("아", extras)
+      assert.ok(ranked.some((c) => c.id === "naia"), "substring 아 matches 나이아")
+
+      assert.equal(mod.mentionInsertToken({ id: "jina", label: "지나" }), "지나")
+      assert.equal(mod.mentionInsertToken({ id: "everyone", label: "전체", insertText: "전체" }), "전체")
+      assert.equal(mod.mentionInsertToken({ id: "alice", label: "Alice Smith" }), "alice")
+    } finally {
+      setMentionRoles(prev)
+    }
+  })
+})
+
+describe("AX 문서 사이드패널 링크·인용 도우미", () => {
+  it("docLinkKey recognizes /docs?source=...&path=... (relative and full URL) and rejects traversal or missing params", () => {
+    assert.equal(
+      docLinkKey("/docs?tab=common&source=adk&path=common/messenger-quickstart.md"),
+      "/docs?source=adk&path=common%2Fmessenger-quickstart.md",
+    )
+    assert.equal(
+      docLinkKey("https://ax.nextain.io/docs?source=adk&path=common/messenger-quickstart.md"),
+      "/docs?source=adk&path=common%2Fmessenger-quickstart.md",
+    )
+    assert.equal(docLinkKey("/docs?source=adk&path=../secret.md"), null)
+    assert.equal(docLinkKey("/docs?source=adk"), null)
+    assert.equal(docLinkKey("/docs?path=common/a.md"), null)
+    assert.equal(docLinkKey("/d/adk/common/messenger-quickstart.md"), "/d/adk/common/messenger-quickstart.md")
+    assert.equal(docLinkKey("/d/../etc"), null)
+  })
+
+  it("formatDocQuoteForChat formats doc link header + > quoted lines and caps at 500 chars", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.formatDocQuoteForChat, "function", "formatDocQuoteForChat must be exported")
+    const formatDocQuoteForChat = mod.formatDocQuoteForChat as (args: { docKey: string; title: string; quote: string }) => string
+
+    const formatted = formatDocQuoteForChat({
+      docKey: "/docs?source=adk&path=common%2Fguide.md",
+      title: "guide.md",
+      quote: "  첫째 줄\n둘째 줄  ",
+    })
+    assert.equal(
+      formatted,
+      "> [📄 guide.md](/docs?source=adk&path=common%2Fguide.md)\n> 첫째 줄\n> 둘째 줄",
+    )
+
+    const longQuote = "가".repeat(600)
+    const capped = formatDocQuoteForChat({
+      docKey: "/d/abc",
+      title: "long [doc]",
+      quote: longQuote,
+    })
+    assert.ok(capped.startsWith("> [📄 long  doc ](/d/abc)\n> "), `unexpected header: ${capped.slice(0, 50)}`)
+    assert.ok(capped.endsWith("…"), "long quote must be capped with ellipsis")
+    assert.ok(capped.length < 560, `capped quote too long: ${capped.length}`)
+  })
+
+  it("appendQuoteToDraft preserves existing draft text and adds trailing newline", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.appendQuoteToDraft, "function", "appendQuoteToDraft must be exported")
+    const appendQuoteToDraft = mod.appendQuoteToDraft as (current: string, quoteBlock: string) => string
+
+    const q = "> [📄 a.md](/d/a)\n> hello"
+    assert.equal(appendQuoteToDraft("", q), `${q}\n`)
+    assert.equal(appendQuoteToDraft("   ", q), `${q}\n`)
+    assert.equal(appendQuoteToDraft("검토 부탁드립니다", q), `검토 부탁드립니다\n\n${q}\n`)
+  })
+})

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -611,5 +611,36 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
     expect(pinsAfterDelete).toHaveLength(0);
     const rawPinCount = Number((s.db.prepare('SELECT count(*) AS cnt FROM channel_pins WHERE message_id=?').get(m2.id) as any)?.cnt ?? 0);
     expect(rawPinCount).toBe(0);
+  });
+
+  it('persists human and agent avatars (image, emoji, reset) across store reopen', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'messenger-avatar-store-'));
+    const dbPath = join(dir, 'messenger.db');
+    try {
+      const s1 = new MessengerStore(dbPath, () => 1_700_000_000_000);
+      const imgRes = (s1 as any).setAvatarImage('owner', 'human', '/tmp/human-owner.png', 'image/png');
+      expect(imgRes.avatar.actor_id).toBe('owner');
+      expect(imgRes.avatar.actor_kind).toBe('human');
+      expect(imgRes.avatar.mime).toBe('image/png');
+      expect(imgRes.previousImagePath).toBeNull();
+
+      const emojiRes = (s1 as any).setAvatarEmoji('coder', 'agent', '🤖');
+      expect(emojiRes.avatar.emoji).toBe('🤖');
+      expect(emojiRes.avatar.image_path).toBeNull();
+      expect((s1 as any).listAvatars()).toHaveLength(2);
+      s1.close();
+
+      // Reopen and verify persistence
+      const s2 = new MessengerStore(dbPath, () => 1_700_000_001_000);
+      expect((s2 as any).getAvatar('owner', 'human')?.image_path).toBe('/tmp/human-owner.png');
+      expect((s2 as any).getAvatar('coder', 'agent')?.emoji).toBe('🤖');
+
+      const delRes = (s2 as any).deleteAvatar('owner', 'human');
+      expect(delRes.previousImagePath).toBe('/tmp/human-owner.png');
+      expect((s2 as any).getAvatar('owner', 'human')).toBeNull();
+      s2.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
