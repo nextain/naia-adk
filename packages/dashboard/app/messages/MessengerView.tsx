@@ -401,7 +401,7 @@ export interface ChannelSettingsPanelProps {
   channel: Channel
   members: ChannelMember[]
   isAdmin: boolean
-  roles?: MessengerRole[]
+  roles?: readonly MentionRole[]
   onClose: () => void
   onUpdateChannel: (patch: { name?: string; visibility?: ChannelVisibility; owner_agent_id?: string | null }) => Promise<void>
   onAddMember: (input: { memberId: string; role: ChannelMemberRole; memberKind?: "human" | "agent" }) => Promise<void>
