@@ -648,4 +648,138 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.ok(composerHtml.includes('data-testid="reply-target-bar"'), "Composer must render reply-target-bar when replyTo is set")
     assert.ok(composerHtml.includes('data-testid="reply-target-cancel"'), "Composer must render reply-target-cancel button")
   })
+
+  it("Composer renders thumbnail preview for image attachments and MessageBody highlights Hangul/Unicode mentions without matching emails", async () => {
+    const { createComposerDraft } = await import("./Composer")
+    const draft = {
+      ...createComposerDraft(""),
+      files: [
+        { id: "att-img-1", name: "pasted-image-1.png", mime: "image/png", size: 128 },
+        { id: "att-pdf-1", name: "spec.pdf", mime: "application/pdf", size: 1024 },
+      ],
+    }
+    const composerHtml = render(
+      <Composer
+        placeholder="글 쓰기"
+        draftControl={{ draft, update: () => {} }}
+        onSend={async () => {}}
+        onUpload={async () => ({ id: "a", name: "a.png" })}
+      />,
+    )
+    assert.ok(composerHtml.includes('data-testid="composer-attachment-thumb"'), "Image attachment should render composer-attachment-thumb")
+    assert.ok(composerHtml.includes("/api/portal/messenger/attachments/att-img-1"), "Thumbnail src should point to attachment endpoint")
+    assert.equal((composerHtml.match(/data-testid="composer-attachment-thumb"/g) ?? []).length, 1, "Non-image attachment must not render thumbnail")
+
+    const bodyHtml = render(
+      <MessageBody body={"안녕 @지나 @민호 @전체 @everyone @luke 확인 부탁! 메일 a@b.com 과 `@코드멘션`은 제외"} />,
+    )
+    const highlighted = [...bodyHtml.matchAll(/data-testid="msg-mention"[^>]*>([^<]+)</g)].map((x) => x[1])
+    assert.deepEqual(highlighted, ["@지나", "@민호", "@전체", "@everyone", "@luke"])
+  })
+
+  it("MessageItem renders circular msg-avatar (image, emoji, fallback) and AvatarSettingsPanel renders self & agent sections in ko/en", async () => {
+    const imgAvatarHtml = render(
+      <MessageItem
+        message={m("av-1")}
+        now={now}
+        avatar={{ actor_id: "owner", actor_kind: "human", image_url: "/api/portal/messenger/avatars/human/owner/image?v=1", emoji: null, updated_at: 1 }}
+      />,
+    )
+    assert.ok(imgAvatarHtml.includes('data-testid="msg-avatar"'), "MessageItem must render data-testid=msg-avatar")
+    assert.ok(imgAvatarHtml.includes("/api/portal/messenger/avatars/human/owner/image?v=1"), "Custom image avatar must render <img>")
+
+    const emojiAvatarHtml = render(
+      <MessageItem
+        message={m("av-2", { author_id: "coder", author_kind: "agent" })}
+        now={now}
+        avatar={{ actor_id: "coder", actor_kind: "agent", image_url: null, emoji: "🤖", updated_at: 2 }}
+      />,
+    )
+    assert.ok(emojiAvatarHtml.includes('data-testid="msg-avatar"') && emojiAvatarHtml.includes("🤖"))
+
+    const { AvatarSettingsPanel } = await import("./AvatarSettingsPanel")
+    const panelHtml = render(
+      <AvatarSettingsPanel
+        me={{ id: "owner", kind: "human" }}
+        roles={[{ id: "coder", label: "코더" }, { id: "planner", label: "플래너" }]}
+        avatars={{}}
+        onUploadSelf={async () => {}}
+        onEmojiSelf={async () => {}}
+        onResetSelf={async () => {}}
+        onUploadAgent={async () => {}}
+        onEmojiAgent={async () => {}}
+        onResetAgent={async () => {}}
+        onClose={() => {}}
+      />,
+    )
+    for (const id of [
+      "avatar-settings-panel",
+      "avatar-self-section",
+      "avatar-self-upload",
+      "avatar-self-reset",
+      "avatar-agents-section",
+      "avatar-agent-row-coder",
+      "avatar-agent-upload-coder",
+    ]) {
+      assert.ok(panelHtml.includes(`data-testid="${id}"`), `Missing ${id}`)
+    }
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const enPanelHtml = render(
+      <I18nProvider initialLocale="en">
+        <AvatarSettingsPanel
+          me={{ id: "owner", kind: "human" }}
+          roles={[{ id: "coder", label: "Coder" }]}
+          avatars={{}}
+          onUploadSelf={async () => {}}
+          onEmojiSelf={async () => {}}
+          onResetSelf={async () => {}}
+          onUploadAgent={async () => {}}
+          onEmojiAgent={async () => {}}
+          onResetAgent={async () => {}}
+          onClose={() => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(enPanelHtml.includes("Icon settings") && enPanelHtml.includes("My icon") && enPanelHtml.includes("Agent icons"))
+  })
+
+  it("MessageBody renders /docs?source=...&path=... as msg-doc-link and DocPreview renders selection quote bar in ko/en", async () => {
+    const bareBody = "문서 확인: /docs?source=adk&path=common/messenger-quickstart.md"
+    assert.ok(
+      linkifyDocPaths(bareBody).includes("[/docs?source=adk&path=common/messenger-quickstart.md]"),
+      "linkifyDocPaths must linkify bare /docs?source=...&path=... paths",
+    )
+
+    const bodyHtml = render(
+      <MessageBody
+        body="참고: https://ax.nextain.io/docs?source=adk&path=common/messenger-quickstart.md"
+        onOpenDoc={() => {}}
+      />,
+    )
+    assert.ok(bodyHtml.includes('data-testid="msg-doc-link"'), "MessageBody must render /docs?... as msg-doc-link")
+    assert.ok(
+      bodyHtml.includes('data-doc-key="/docs?source=adk&amp;path=common%2Fmessenger-quickstart.md"'),
+      `unexpected doc key in bodyHtml: ${bodyHtml}`,
+    )
+
+    const docProps = {
+      docKey: "/docs?source=adk&path=common%2Fmessenger-quickstart.md",
+      onClose: () => {},
+      onQuoteToChat: () => {},
+      initialSelectedQuote: "SQLite DB와 기본 채널을 만듭니다.",
+      initial: { kind: "ready" as const, source: "adk", path: "common/messenger-quickstart.md", content: "# 빠른 시작\n\nSQLite DB와 기본 채널을 만듭니다." },
+    }
+    const koHtml = render(<DocPreview {...(docProps as React.ComponentProps<typeof DocPreview>)} />)
+    assert.ok(koHtml.includes('data-testid="doc-selection-quote-bar"'), "DocPreview must render doc-selection-quote-bar")
+    assert.ok(koHtml.includes('data-testid="doc-quote-to-chat-btn"'), "DocPreview must render doc-quote-to-chat-btn")
+    assert.ok(koHtml.includes("대화창에 인용"), "Korean quote button label missing")
+
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const enHtml = render(
+      <I18nProvider initialLocale="en">
+        <DocPreview {...(docProps as React.ComponentProps<typeof DocPreview>)} />
+      </I18nProvider>,
+    )
+    assert.ok(enHtml.includes("Quote to chat"), "English quote button label missing")
+  })
 })

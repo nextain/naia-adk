@@ -59,6 +59,14 @@ export interface PushSubscriptionRaw {
   deviceLabel: string | null;
   created_at: string;
 }
+export interface MessengerAvatar {
+  actor_id: string;
+  actor_kind: 'human' | 'agent';
+  image_path: string | null;
+  mime: string | null;
+  emoji: string | null;
+  updated_at: number;
+}
 const escapeMentionRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function extractMentions(body: string, roles: readonly MessengerRole[] = messengerRoles()): string[] {
   if (typeof body !== 'string' || !body) return [];
@@ -172,7 +180,8 @@ export class MessengerStore {
       CREATE INDEX IF NOT EXISTS messenger_mentions_target ON message_mentions(mentioned_id,channel_id);
       CREATE TABLE IF NOT EXISTS channel_pins(channel_id TEXT NOT NULL,message_id TEXT NOT NULL,pinned_by TEXT NOT NULL,pinned_at TEXT NOT NULL,PRIMARY KEY(channel_id,message_id));
       CREATE INDEX IF NOT EXISTS messenger_channel_pins_order ON channel_pins(channel_id,pinned_at DESC);
-      CREATE TABLE IF NOT EXISTS push_subscriptions(id TEXT PRIMARY KEY,actor TEXT NOT NULL,endpoint TEXT NOT NULL,p256dh TEXT NOT NULL,auth TEXT NOT NULL,device_label TEXT,created_at TEXT NOT NULL,UNIQUE(actor,endpoint));`);
+      CREATE TABLE IF NOT EXISTS push_subscriptions(id TEXT PRIMARY KEY,actor TEXT NOT NULL,endpoint TEXT NOT NULL,p256dh TEXT NOT NULL,auth TEXT NOT NULL,device_label TEXT,created_at TEXT NOT NULL,UNIQUE(actor,endpoint));
+      CREATE TABLE IF NOT EXISTS messenger_avatars(actor_id TEXT NOT NULL,actor_kind TEXT NOT NULL CHECK(actor_kind IN ('human','agent')),image_path TEXT,mime TEXT,emoji TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(actor_id,actor_kind));`);
     this.migrateMemberKind();
     this.migrateKindColumn('reactions','author_kind',`CREATE TABLE reactions(message_id TEXT NOT NULL REFERENCES messages(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),emoji TEXT NOT NULL,PRIMARY KEY(message_id,author_id,author_kind,emoji))`,'message_id,author_id,emoji');
     this.migrateKindColumn('read_cursors','reader_kind',`CREATE TABLE read_cursors(channel_id TEXT NOT NULL REFERENCES channels(id),reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL REFERENCES messages(id),updated_at INTEGER NOT NULL,PRIMARY KEY(channel_id,reader_id,reader_kind))`,'channel_id,reader_id,last_message_id,updated_at');
@@ -842,5 +851,71 @@ export class MessengerStore {
       .prepare('DELETE FROM push_subscriptions WHERE actor=? AND endpoint=?')
       .run(actor, endpoint.trim());
     return { deleted: Number(res.changes) > 0 };
+  }
+  private mapAvatarRow(r: Record<string, unknown>): MessengerAvatar {
+    return {
+      actor_id: String(r.actor_id),
+      actor_kind: String(r.actor_kind) === 'agent' ? 'agent' : 'human',
+      image_path: r.image_path === null || r.image_path === undefined ? null : String(r.image_path),
+      mime: r.mime === null || r.mime === undefined ? null : String(r.mime),
+      emoji: r.emoji === null || r.emoji === undefined ? null : String(r.emoji),
+      updated_at: Number(r.updated_at),
+    };
+  }
+  listAvatars(): MessengerAvatar[] {
+    const rows = this.db
+      .prepare('SELECT actor_id, actor_kind, image_path, mime, emoji, updated_at FROM messenger_avatars ORDER BY actor_kind, actor_id')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapAvatarRow(r));
+  }
+  getAvatar(actorId: string, actorKind: 'human' | 'agent'): MessengerAvatar | null {
+    const row = this.db
+      .prepare('SELECT actor_id, actor_kind, image_path, mime, emoji, updated_at FROM messenger_avatars WHERE actor_id=? AND actor_kind=?')
+      .get(actorId, actorKind) as Record<string, unknown> | undefined;
+    return row ? this.mapAvatarRow(row) : null;
+  }
+  setAvatarImage(actorId: string, actorKind: 'human' | 'agent', imagePath: string, mime: string): { avatar: MessengerAvatar; previousImagePath: string | null } {
+    const prev = this.getAvatar(actorId, actorKind);
+    const updatedAt = this.now();
+    this.db
+      .prepare(
+        `INSERT INTO messenger_avatars(actor_id, actor_kind, image_path, mime, emoji, updated_at)
+         VALUES(?, ?, ?, ?, NULL, ?)
+         ON CONFLICT(actor_id, actor_kind) DO UPDATE SET image_path=excluded.image_path, mime=excluded.mime, emoji=NULL, updated_at=excluded.updated_at`,
+      )
+      .run(actorId, actorKind, imagePath, mime, updatedAt);
+    return {
+      avatar: { actor_id: actorId, actor_kind: actorKind, image_path: imagePath, mime, emoji: null, updated_at: updatedAt },
+      previousImagePath: prev?.image_path ?? null,
+    };
+  }
+  setAvatarEmoji(actorId: string, actorKind: 'human' | 'agent', emoji: string | null): { avatar: MessengerAvatar | null; previousImagePath: string | null; updated_at: number } {
+    const prev = this.getAvatar(actorId, actorKind);
+    const updatedAt = this.now();
+    if (emoji === null) {
+      this.db.prepare('DELETE FROM messenger_avatars WHERE actor_id=? AND actor_kind=?').run(actorId, actorKind);
+      return { avatar: null, previousImagePath: prev?.image_path ?? null, updated_at: updatedAt };
+    }
+    if (typeof emoji !== 'string') fail('Invalid emoji', 400);
+    const trimmed = emoji.trim();
+    if (!trimmed || trimmed.length > 16 || /[\x00-\x1f\x7f]/.test(trimmed)) fail('Invalid emoji', 400);
+    this.db
+      .prepare(
+        `INSERT INTO messenger_avatars(actor_id, actor_kind, image_path, mime, emoji, updated_at)
+         VALUES(?, ?, NULL, NULL, ?, ?)
+         ON CONFLICT(actor_id, actor_kind) DO UPDATE SET image_path=NULL, mime=NULL, emoji=excluded.emoji, updated_at=excluded.updated_at`,
+      )
+      .run(actorId, actorKind, trimmed, updatedAt);
+    return {
+      avatar: { actor_id: actorId, actor_kind: actorKind, image_path: null, mime: null, emoji: trimmed, updated_at: updatedAt },
+      previousImagePath: prev?.image_path ?? null,
+      updated_at: updatedAt,
+    };
+  }
+  deleteAvatar(actorId: string, actorKind: 'human' | 'agent'): { previousImagePath: string | null; updated_at: number } {
+    const prev = this.getAvatar(actorId, actorKind);
+    const updatedAt = this.now();
+    this.db.prepare('DELETE FROM messenger_avatars WHERE actor_id=? AND actor_kind=?').run(actorId, actorKind);
+    return { previousImagePath: prev?.image_path ?? null, updated_at: updatedAt };
   }
 }

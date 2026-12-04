@@ -393,6 +393,130 @@ with sync_playwright() as p:
     assert after_jump < 80, f"Expected near bottom after jump-to-bottom click, got distance={after_jump}"
     log_step(f"   jump-to-bottom-btn scrolled back to bottom (distance={after_jump}) and hid")
 
+    # 11. Clipboard image paste (Ctrl+V) -> upload -> thumbnail preview -> send
+    log_step("11. Paste 1x1 PNG image into composer, verify thumbnail preview, and send")
+    page.evaluate(
+        """() => {
+            const ta = document.querySelector('[data-testid="composer-input"]');
+            if (!ta) throw new Error('composer-input not found');
+            const b64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            const file = new File([bytes], '', { type: 'image/png' });
+            const dt = new DataTransfer();
+            dt.items.add(file);
+            const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+            ta.dispatchEvent(ev);
+        }"""
+    )
+    page.wait_for_selector('[data-testid="composer-attachment-thumb"]', timeout=15000)
+    page.locator('[data-testid="composer-send"]').first.click()
+    page.wait_for_function(
+        """() => !document.querySelector('[data-testid="composer-attachment-thumb"]')""",
+        timeout=15000,
+    )
+    log_step("   Pasted PNG uploaded, previewed with composer-attachment-thumb, and sent")
+
+    # 12. @지 Korean mention autocomplete -> select 지나 -> send -> highlighted msg-mention
+    log_step("12. Type @지 in composer, pick 지나 from mention-list, send, and verify msg-mention")
+    composer = page.locator('[data-testid="composer-input"]').first
+    composer.click()
+    composer.type("@지")
+    page.wait_for_selector('[data-testid="mention-list"]', timeout=10000)
+    mention_list_text = page.locator('[data-testid="mention-list"]').text_content() or ""
+    assert "지나" in mention_list_text, f"Expected 지나 in mention-list, got: {mention_list_text}"
+    page.locator('[data-testid="mention-list"] button', has_text="지나").first.dispatch_event("mousedown")
+    composer.type("확인 부탁드립니다")
+    page.locator('[data-testid="composer-send"]').first.click()
+    page.wait_for_function(
+        """() => {
+            const mentions = Array.from(document.querySelectorAll('[data-testid="msg-mention"]'));
+            return mentions.some(el => (el.textContent || '').trim() === '@지나');
+        }""",
+        timeout=15000,
+    )
+    log_step("   @지 autocomplete inserted @지나 and rendered highlighted msg-mention")
+
+    # 13. Avatar settings: upload 1x1 PNG for self, set emoji for jina agent, verify img HTTP 200 & reload persistence
+    log_step("13. Open avatar-settings-panel, upload self PNG, set jina emoji, verify img & reload persistence")
+    page.locator('[data-testid="avatar-settings-btn"]').first.click()
+    page.wait_for_selector('[data-testid="avatar-settings-panel"]', timeout=10000)
+    import base64
+    png_bytes = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=")
+    page.locator('[data-testid="avatar-self-upload"]').set_input_files({
+        "name": "self-avatar.png",
+        "mimeType": "image/png",
+        "buffer": png_bytes,
+    })
+    page.wait_for_selector('[data-testid="msg-avatar"] img', timeout=15000)
+    page.locator('[data-testid="avatar-agent-row-jina"] button[data-emoji="🚀"]').first.click()
+    page.wait_for_function(
+        """() => {
+            const imgs = Array.from(document.querySelectorAll('[data-testid="msg-avatar"] img'));
+            return imgs.some(img => img.complete && img.naturalWidth > 0);
+        }""",
+        timeout=15000,
+    )
+    img_src = page.locator('[data-testid="msg-avatar"] img').first.get_attribute("src") or ""
+    assert "/api/portal/messenger/avatars/human/" in img_src, f"Unexpected avatar img src: {img_src}"
+    origin = page.evaluate("() => window.location.origin")
+    resp = page.request.get(f"{origin}{img_src}")
+    assert resp.status == 200, f"Expected 200 for avatar image, got {resp.status}"
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector('[data-testid="msg-avatar"] img', timeout=15000)
+    page.wait_for_function(
+        """() => {
+            const imgs = Array.from(document.querySelectorAll('[data-testid="msg-avatar"] img'));
+            return imgs.some(img => img.complete && img.naturalWidth > 0);
+        }""",
+        timeout=15000,
+    )
+    log_step("   Avatar uploaded, rendered with HTTP 200, and persisted across reload")
+
+    # 14. AX doc side-panel (/docs?source=...&path=...) & drag-selection quote to chat composer
+    log_step("14. Send /docs?source=adk&path=common/messenger-quickstart.md, open in DocPreview, select text, quote to composer")
+    composer = page.locator('[data-testid="composer-input"]').first
+    composer.click()
+    composer.fill("문서 확인: /docs?source=adk&path=common/messenger-quickstart.md")
+    page.locator('[data-testid="composer-send"]').first.click()
+    doc_link = page.locator('[data-testid="msg-doc-link"][data-doc-key*="/docs?source=adk"]').last
+    doc_link.wait_for(state="visible", timeout=15000)
+    url_before_doc = page.url
+    doc_link.click()
+    page.wait_for_selector('[data-testid="doc-preview"]', timeout=15000)
+    assert "/messages" in page.url, f"Expected to stay on /messages, navigated to {page.url}"
+    assert page.url.split("#")[0] == url_before_doc.split("#")[0], f"Unexpected navigation: {url_before_doc} -> {page.url}"
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="doc-preview"]');
+            return el && (el.textContent || '').includes('나이아 메신저');
+        }""",
+        timeout=15000,
+    )
+    selected_text = page.evaluate(
+        """() => {
+            const preview = document.querySelector('[data-testid="doc-preview"]');
+            const p = preview ? preview.querySelector('p, h1, h2') : null;
+            if (!p || !p.firstChild) return '';
+            const range = document.createRange();
+            range.selectNodeContents(p);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+            return sel.toString().trim();
+        }"""
+    )
+    assert len(selected_text) > 0, "Failed to select text inside doc-preview"
+    quote_btn = page.locator('[data-testid="doc-quote-to-chat-btn"]')
+    quote_btn.wait_for(state="visible", timeout=10000)
+    quote_btn.click()
+    composer_val = page.locator('[data-testid="composer-input"]').first.input_value()
+    assert "[📄" in composer_val, f"Expected doc link header [📄 ...] in composer, got: {composer_val}"
+    assert selected_text[:10] in composer_val, f"Expected selected text '{selected_text[:10]}' in composer, got: {composer_val}"
+    log_step("   DocPreview opened in-place and drag-selection quoted into composer")
+
     browser.close()
 
 result = {
@@ -427,6 +551,12 @@ test("ADK Messenger live browser E2E (real server + real dashboard + Playwright 
   const dashLogs = []
 
   try {
+    fs.mkdirSync(path.join(dataDir, "docs", "common"), { recursive: true })
+    fs.writeFileSync(
+      path.join(dataDir, "docs", "common", "messenger-quickstart.md"),
+      "# 나이아 메신저 빠른 시작\n\nSQLite DB와 기본 채널을 만듭니다.\n",
+      "utf8",
+    )
     serverProc = spawn(
       process.execPath,
       ["--import", "tsx", "packages/server/src/cli.ts", "serve", "--host", "127.0.0.1", "--port", String(apiPort), "--root", dataDir],
@@ -436,6 +566,7 @@ test("ADK Messenger live browser E2E (real server + real dashboard + Playwright 
           ...process.env,
           XDG_RUNTIME_DIR: xdgDir,
           NAIA_MESSENGER_ENABLED: "1",
+          NAIA_MESSENGER_ROLES: "jina:지나,minho:민호,naia:나이아",
           NAIA_MESSENGER_DB: path.join(dataDir, "messenger.db"),
           NAIA_MESSENGER_WAKE_SPOOL_DIR: path.join(dataDir, "wake-spool"),
         },

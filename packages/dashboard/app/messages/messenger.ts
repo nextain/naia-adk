@@ -105,6 +105,23 @@ export interface MessengerAlert {
   created_at?: string
 }
 
+export interface MessengerAvatar {
+  actor_id: string
+  actor_kind: "human" | "agent"
+  image_url: string | null
+  emoji: string | null
+  updated_at: number
+}
+
+export type AvatarMap = Record<string, MessengerAvatar>
+
+export function avatarKey(kind: "human" | "agent", id: string): string {
+  return `${kind}:${id}`
+}
+
+export const AVATAR_MAX_BYTES = 2 * 1024 * 1024
+export const AVATAR_EMOJI_PRESETS = ["👤", "🧑‍💻", "🚀", "⭐", "🤖", "✨"] as const
+
 // 아이콘 반응 6종(순서 고정)
 export const REACTION_EMOJIS = ["👍", "✅", "👀", "❤️", "🔥", "🎉"] as const
 
@@ -113,6 +130,13 @@ export interface MentionRole {
   id: string
   label: string
 }
+export interface MentionCandidate extends MentionRole {
+  kind?: "role" | "human" | "broadcast"
+  insertText?: string
+}
+export const BROADCAST_MENTION_CANDIDATES: readonly MentionCandidate[] = [
+  { id: "everyone", label: "전체", kind: "broadcast", insertText: "전체" },
+]
 export const DEFAULT_MENTION_ROLES: readonly MentionRole[] = [{ id: "naia", label: "나이아" }]
 let mentionRoles: readonly MentionRole[] = DEFAULT_MENTION_ROLES
 
@@ -206,6 +230,18 @@ export interface MessengerStringsExtra {
   approvalRequest: string
   noTitle: string
   copyOk: string
+  avatarSettings: string
+  avatarSelfSection: string
+  avatarAgentsSection: string
+  avatarUpload: string
+  avatarReset: string
+  avatarSaveFailed: string
+  avatarBadType: string
+  avatarTooBig: string
+  avatarPresets: string
+  docQuoteToChat: string
+  docSelectionPreview: string
+  docSelectionClear: string
 }
 
 export type LocalizedMessengerStrings = MessengerStrings & MessengerStringsExtra
@@ -279,6 +315,18 @@ export function getMessengerStrings(locale: Locale = "ko"): LocalizedMessengerSt
     approvalRequest: dict["msg.approvalRequest"],
     noTitle: dict["msg.noTitle"],
     copyOk: dict["msg.copyOk"],
+    avatarSettings: dict["msg.avatarSettings"],
+    avatarSelfSection: dict["msg.avatarSelfSection"],
+    avatarAgentsSection: dict["msg.avatarAgentsSection"],
+    avatarUpload: dict["msg.avatarUpload"],
+    avatarReset: dict["msg.avatarReset"],
+    avatarSaveFailed: dict["msg.avatarSaveFailed"],
+    avatarBadType: dict["msg.avatarBadType"],
+    avatarTooBig: dict["msg.avatarTooBig"],
+    avatarPresets: dict["msg.avatarPresets"],
+    docQuoteToChat: dict["msg.docQuoteToChat"],
+    docSelectionPreview: dict["msg.docSelectionPreview"],
+    docSelectionClear: dict["msg.docSelectionClear"],
   } as unknown as LocalizedMessengerStrings
 }
 
@@ -313,6 +361,53 @@ export function normalizeMessage(raw: Partial<Message> & { id: string }): Messag
     attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
     approval: raw.approval ?? null,
   }
+}
+
+export async function loadAvatars(fetchFn: typeof fetch = fetch): Promise<AvatarMap> {
+  const data = await readJson<{ avatars?: MessengerAvatar[] }>(
+    await fetchFn(messengerUrl("/avatars"), { cache: "no-store" }),
+  )
+  const map: AvatarMap = {}
+  for (const a of data.avatars ?? []) {
+    if (a && typeof a.actor_id === "string" && (a.actor_kind === "human" || a.actor_kind === "agent")) {
+      map[avatarKey(a.actor_kind, a.actor_id)] = a
+    }
+  }
+  return map
+}
+
+export async function uploadSelfAvatar(file: File, fetchFn: typeof fetch = fetch): Promise<MessengerAvatar> {
+  const form = new FormData()
+  form.append("file", file, file.name)
+  return readJson<MessengerAvatar>(await fetchFn(messengerUrl("/avatars/me"), { method: "POST", body: form }))
+}
+
+export async function setSelfAvatarEmoji(emoji: string | null, fetchFn: typeof fetch = fetch): Promise<MessengerAvatar> {
+  return readJson<MessengerAvatar>(await fetchFn(messengerUrl("/avatars/me"), jsonInit("PUT", { emoji })))
+}
+
+export async function resetSelfAvatar(fetchFn: typeof fetch = fetch): Promise<MessengerAvatar> {
+  return readJson<MessengerAvatar>(await fetchFn(messengerUrl("/avatars/me"), { method: "DELETE" }))
+}
+
+export async function uploadAgentAvatar(roleId: string, file: File, fetchFn: typeof fetch = fetch): Promise<MessengerAvatar> {
+  const form = new FormData()
+  form.append("file", file, file.name)
+  return readJson<MessengerAvatar>(
+    await fetchFn(messengerUrl(`/avatars/agents/${encodeURIComponent(roleId)}`), { method: "POST", body: form }),
+  )
+}
+
+export async function setAgentAvatarEmoji(roleId: string, emoji: string | null, fetchFn: typeof fetch = fetch): Promise<MessengerAvatar> {
+  return readJson<MessengerAvatar>(
+    await fetchFn(messengerUrl(`/avatars/agents/${encodeURIComponent(roleId)}`), jsonInit("PUT", { emoji })),
+  )
+}
+
+export async function resetAgentAvatar(roleId: string, fetchFn: typeof fetch = fetch): Promise<MessengerAvatar> {
+  return readJson<MessengerAvatar>(
+    await fetchFn(messengerUrl(`/avatars/agents/${encodeURIComponent(roleId)}`), { method: "DELETE" }),
+  )
 }
 
 export async function loadChannels(fetchFn: typeof fetch = fetch): Promise<Channel[]> {
@@ -725,7 +820,7 @@ export function splitThreads(list: Message[]): { roots: Message[]; replies: Map<
 }
 
 // SSE 이벤트 반영. 서버가 보내는 모양이 약속보다 넓을 수 있어 아는 필드만 쓴다.
-export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "channel" | "channel_member"
+export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "channel" | "channel_member" | "avatar_updated"
 
 export interface MessengerState {
   channels: Channel[]
@@ -903,16 +998,58 @@ export function findDocLinks(body: string): DocLinkRef[] {
 }
 
 export function docLinkKey(href: string): string | null {
-  let path = href
+  const cleaned = href.trim().replace(/[.,;:!?]+$/, "")
+  if (!cleaned) return null
+  let u: URL
   try {
-    if (/^https?:\/\//.test(href)) path = new URL(href).pathname
+    u = /^https?:\/\//.test(cleaned) ? new URL(cleaned) : new URL(cleaned, "http://local")
   } catch {
     return null
   }
-  path = path.replace(/[.,;:!?]+$/, "")
-  if (!/^\/d\/[^/]+/.test(path)) return null
-  if (path.split("/").some((s) => s === "." || s === "..")) return null
-  return path
+  const pathname = u.pathname.replace(/[.,;:!?]+$/, "")
+  if (/^\/d\/[^/]+/.test(pathname)) {
+    if (pathname.split("/").some((s) => s === "." || s === "..")) return null
+    return pathname
+  }
+  if (pathname === "/docs") {
+    const source = u.searchParams.get("source")?.trim() ?? ""
+    const path = u.searchParams.get("path")?.trim() ?? ""
+    if (!source || !path) return null
+    if (path.split("/").some((s) => s === "." || s === "..")) return null
+    return `/docs?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`
+  }
+  return null
+}
+
+const MAX_DOC_QUOTE_CHARS = 500
+
+export function formatDocQuoteForChat({
+  docKey,
+  title,
+  quote,
+}: {
+  docKey: string
+  title: string
+  quote: string
+}): string {
+  const safeTitle = (title.trim() || docKey).replace(/[\[\]\r\n]/g, " ")
+  const normalized = quote.replace(/\r\n/g, "\n").trim()
+  const capped =
+    normalized.length > MAX_DOC_QUOTE_CHARS
+      ? `${normalized.slice(0, MAX_DOC_QUOTE_CHARS).trimEnd()}…`
+      : normalized
+  const quotedLines = capped
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n")
+  return `> [📄 ${safeTitle}](${docKey})\n${quotedLines}`
+}
+
+export function appendQuoteToDraft(currentText: string, quoteBlock: string): string {
+  if (currentText.trim().length > 0) {
+    return `${currentText.trimEnd()}\n\n${quoteBlock}\n`
+  }
+  return `${quoteBlock}\n`
 }
 
 // /d/<출처>/<경로> 는 바로 풀고, /d/<키> 는 대시보드 짧은 주소가 넘겨 주는 /docs?source=&path= 에서 푼다.
@@ -957,14 +1094,67 @@ export async function resolveDocLink(
 // 입력창 @역할 자동 완성: 글자 위치 바로 앞의 @조각을 찾는다.
 export function mentionQueryAt(text: string, caret: number): { start: number; query: string } | null {
   const before = text.slice(0, caret)
-  const m = before.match(/(^|[\s(])@([A-Za-z가-힣]{0,12})$/)
+  const m = before.match(/(^|[\s(\[{])@([A-Za-z0-9가-힣ㄱ-ㅎㅏ-ㅣ._-]{0,24})$/)
   if (!m) return null
   return { start: caret - m[2].length - 1, query: m[2].toLowerCase() }
 }
 
-export function mentionCandidates(query: string) {
+const HANGUL_CHOSEONG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+
+function extractChoseong(text: string): string {
+  let out = ""
+  for (const ch of text) {
+    const code = ch.charCodeAt(0)
+    if (code >= 0xac00 && code <= 0xd7a3) {
+      out += HANGUL_CHOSEONG[Math.floor((code - 0xac00) / 588)]
+    } else {
+      out += ch
+    }
+  }
+  return out
+}
+
+export function mentionCandidates(query: string, extras?: readonly MentionCandidate[]): MentionCandidate[] {
   const q = query.toLowerCase()
-  return mentionRoles.filter((r) => r.id.startsWith(q) || r.label.startsWith(query))
+  const hasJamo = /[ㄱ-ㅎ]/.test(q)
+  const includeBroadcast = extras !== undefined || q.length > 0
+  const pool: MentionCandidate[] = [
+    ...mentionRoles.map((r) => ({ ...r, kind: "role" as const })),
+    ...(extras ?? []),
+    ...(includeBroadcast ? BROADCAST_MENTION_CANDIDATES : []),
+  ]
+  const seen = new Set<string>()
+  const deduped: MentionCandidate[] = []
+  for (const item of pool) {
+    const key = item.id.toLowerCase()
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    deduped.push(item)
+  }
+  if (!q) return deduped
+
+  const starts: MentionCandidate[] = []
+  const includes: MentionCandidate[] = []
+  for (const c of deduped) {
+    const idLower = c.id.toLowerCase()
+    const labelLower = c.label.toLowerCase()
+    const cho = hasJamo ? extractChoseong(labelLower) : ""
+    if (idLower.startsWith(q) || labelLower.startsWith(q) || (hasJamo && cho.startsWith(q))) {
+      starts.push(c)
+    } else if (idLower.includes(q) || labelLower.includes(q) || (hasJamo && cho.includes(q))) {
+      includes.push(c)
+    }
+  }
+  return [...starts, ...includes]
+}
+
+export function mentionInsertToken(candidate: MentionCandidate): string {
+  if (candidate.insertText) return candidate.insertText
+  const label = candidate.label.trim()
+  if (label && !/\s/.test(label) && /[^\x00-\x7f]/.test(label)) {
+    return label
+  }
+  return candidate.id
 }
 
 export function applyMention(text: string, start: number, caret: number, roleId: string): { text: string; caret: number } {
