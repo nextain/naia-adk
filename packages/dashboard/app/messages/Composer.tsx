@@ -1,7 +1,7 @@
 "use client"
 
-import React, { useRef, useState } from "react"
-import { Paperclip, SendHorizontal, X } from "lucide-react"
+import React, { useEffect, useRef, useState } from "react"
+import { Mic, Paperclip, SendHorizontal, X } from "lucide-react"
 import {
   applyMention,
   attachmentHref,
@@ -56,6 +56,36 @@ export function extractPastedImages(
     const suffix = idx > 0 ? `-${idx}` : ""
     return new File([file], `pasted-image-${now}${suffix}.${ext}`, { type: file.type })
   })
+}
+
+export function pickVoiceMime(
+  isTypeSupported?: (mime: string) => boolean,
+): string {
+  const check =
+    isTypeSupported ??
+    (typeof MediaRecorder !== "undefined" && typeof MediaRecorder.isTypeSupported === "function"
+      ? (m: string) => MediaRecorder.isTypeSupported(m)
+      : () => false)
+  for (const candidate of ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"]) {
+    if (check(candidate)) return candidate
+  }
+  return ""
+}
+
+export function voiceExtensionForMime(mime: string): string {
+  const lower = mime.toLowerCase()
+  if (lower.includes("mp4") || lower.includes("m4a")) return "m4a"
+  if (lower.includes("ogg")) return "ogg"
+  if (lower.includes("wav")) return "wav"
+  if (lower.includes("mpeg") || lower.includes("mp3")) return "mp3"
+  return "webm"
+}
+
+export function formatRecordingTime(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  const mm = String(Math.floor(s / 60)).padStart(2, "0")
+  const ss = String(s % 60).padStart(2, "0")
+  return `${mm}:${ss}`
 }
 
 export interface ComposerProps {
@@ -117,6 +147,122 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
   const setMentionClosed = (value: boolean) => setDraft((p) => ({ ...p, mentionClosed: value }))
   const areaRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const [recording, setRecording] = useState(false)
+  const [recordingSeconds, setRecordingSeconds] = useState(0)
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const streamRef = useRef<MediaStream | null>(null)
+  const chunksRef = useRef<Blob[]>([])
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const cancelVoiceRef = useRef(false)
+  const voiceMimeRef = useRef("")
+
+  const stopVoiceResources = () => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current)
+      timerRef.current = null
+    }
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        track.stop()
+      }
+      streamRef.current = null
+    }
+    recorderRef.current = null
+  }
+
+  useEffect(() => {
+    return () => {
+      cancelVoiceRef.current = true
+      const rec = recorderRef.current
+      if (rec && rec.state !== "inactive") {
+        try {
+          rec.stop()
+        } catch {
+          // ignore
+        }
+      }
+      stopVoiceResources()
+    }
+  }, [])
+
+  const startVoiceRecording = async () => {
+    if (!onUpload || recording || sending || uploading > 0) return
+    setError(null)
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setError(locale === "en" ? "Voice recording is not supported in this browser." : "이 브라우저에서는 음성 녹음을 지원하지 않습니다.")
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const mime = pickVoiceMime()
+      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
+      streamRef.current = stream
+      recorderRef.current = recorder
+      chunksRef.current = []
+      cancelVoiceRef.current = false
+      voiceMimeRef.current = recorder.mimeType || mime || "audio/webm"
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          chunksRef.current.push(ev.data)
+        }
+      }
+      recorder.onstop = async () => {
+        const cancelled = cancelVoiceRef.current
+        const chunks = chunksRef.current
+        const actualMime = voiceMimeRef.current
+        chunksRef.current = []
+        stopVoiceResources()
+        setRecording(false)
+        setRecordingSeconds(0)
+        if (cancelled || chunks.length === 0) return
+        const ext = voiceExtensionForMime(actualMime)
+        const blob = new Blob(chunks, { type: actualMime })
+        const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: actualMime })
+        setUploading((n) => n + 1)
+        try {
+          const uploaded = await onUpload(file)
+          await onSend("", [uploaded.id], generateTxnId())
+        } catch (err) {
+          setError(describeSendError(err, locale))
+        } finally {
+          setUploading((n) => Math.max(0, n - 1))
+        }
+      }
+
+      recorder.start()
+      setRecording(true)
+      setRecordingSeconds(0)
+      timerRef.current = setInterval(() => {
+        setRecordingSeconds((s) => s + 1)
+      }, 1000)
+    } catch {
+      stopVoiceResources()
+      setRecording(false)
+      setRecordingSeconds(0)
+      setError(locale === "en" ? "Microphone permission was denied or unavailable." : "마이크 권한이 거부되었거나 사용할 수 없습니다.")
+    }
+  }
+
+  const cancelVoiceRecording = () => {
+    cancelVoiceRef.current = true
+    const rec = recorderRef.current
+    if (rec && rec.state !== "inactive") {
+      rec.stop()
+    } else {
+      stopVoiceResources()
+      setRecording(false)
+      setRecordingSeconds(0)
+    }
+  }
+
+  const sendVoiceRecording = () => {
+    cancelVoiceRef.current = false
+    const rec = recorderRef.current
+    if (rec && rec.state !== "inactive") {
+      rec.stop()
+    }
+  }
 
   React.useEffect(() => {
     if (!focusSignal) return
@@ -296,6 +442,36 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
           ))}
         </ul>
       )}
+      {recording && (
+        <div
+          data-testid="voice-recording-bar"
+          className="sm:hidden mb-2 flex items-center justify-between gap-2 rounded-lg border border-red-800/70 bg-red-950/40 px-3 py-2"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-red-500 animate-pulse" aria-hidden="true" />
+            <span className="text-sm font-mono font-semibold text-red-200">{formatRecordingTime(recordingSeconds)}</span>
+            <span className="truncate text-xs text-red-300/90">{locale === "en" ? "Recording..." : "녹음 중..."}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="voice-record-cancel"
+              onClick={cancelVoiceRecording}
+              className="rounded-md border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-sm font-medium text-neutral-200 hover:bg-neutral-800"
+            >
+              {locale === "en" ? "Cancel" : "취소"}
+            </button>
+            <button
+              type="button"
+              data-testid="voice-record-send"
+              onClick={sendVoiceRecording}
+              className="rounded-md bg-blue-600 px-3.5 py-1.5 text-sm font-semibold text-white hover:bg-blue-500"
+            >
+              {locale === "en" ? "Send" : "전송"}
+            </button>
+          </div>
+        </div>
+      )}
       <div className="flex items-end gap-2 rounded-lg border border-neutral-800 bg-neutral-900/80 px-2 py-1.5 focus-within:border-neutral-600">
         {onUpload && (
           <>
@@ -310,6 +486,19 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
               <Paperclip className="w-4 h-4" />
             </button>
             <input ref={fileRef} type="file" multiple hidden onChange={(e) => onFiles(e.target.files)} />
+            {!recording && (
+              <button
+                type="button"
+                data-testid="voice-record-btn"
+                aria-label={locale === "en" ? "Record voice message" : "음성 메시지 녹음"}
+                title={locale === "en" ? "Record voice message" : "음성 메시지 녹음"}
+                onClick={() => void startVoiceRecording()}
+                disabled={sending || uploading > 0}
+                className="sm:hidden p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-800 disabled:opacity-40"
+              >
+                <Mic className="w-4 h-4" />
+              </button>
+            )}
           </>
         )}
         <textarea

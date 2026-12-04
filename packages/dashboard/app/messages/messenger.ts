@@ -171,7 +171,7 @@ export function setMentionRoles(roles: unknown): readonly MentionRole[] {
 
 export const CODE_FOLD_LINES = 30
 export const ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024
-export const ATTACHMENT_EXTS = ["png", "jpg", "jpeg", "webp", "gif", "pdf", "txt", "md", "csv", "json", "zip"]
+export const ATTACHMENT_EXTS = ["png", "jpg", "jpeg", "webp", "gif", "pdf", "txt", "md", "csv", "json", "zip", "webm", "ogg", "m4a", "mp4", "mp3", "wav"]
 
 export const MSG = {
   title: "대화",

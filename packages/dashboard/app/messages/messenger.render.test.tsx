@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
@@ -1192,5 +1193,60 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.equal(ledgerParsed.length, 1)
     assert.equal(ledgerParsed[0].id, "w1")
     assert.equal(ledgerParsed[0].title, "Open task")
+  })
+
+  it("Composer renders mobile-only voice-record-btn (sm:hidden) when onUpload is provided", () => {
+    const html = renderToStaticMarkup(
+      <Composer
+        placeholder="메시지 입력"
+        onSend={async () => {}}
+        onUpload={async () => ({ id: "a1", name: "voice.webm", mime: "audio/webm", size: 100 })}
+      />,
+    )
+    assert.match(html, /data-testid="voice-record-btn"/)
+    const btnMatch = html.match(/<button[^>]*data-testid="voice-record-btn"[^>]*>/)
+    assert.ok(btnMatch, "voice-record-btn button tag must exist")
+    assert.match(btnMatch[0], /\bsm:hidden\b/, "voice-record-btn must have sm:hidden class for mobile-only display")
+  })
+
+  it("MessageItem renders inline audio player for audio/* attachments", () => {
+    const msg: Message = {
+      id: "m-voice-1",
+      channel_id: "c1",
+      author_id: "ceo",
+      author_kind: "human",
+      body: "",
+      reply_to_id: null,
+      thread_root_id: null,
+      created_at: "2026-12-04T00:00:00.000Z",
+      reactions: [],
+      attachments: [
+        { id: "att-v1", name: "voice-1700000000.webm", mime: "audio/webm", size: 4096 },
+      ],
+      approval: null,
+    }
+    const html = renderToStaticMarkup(<MessageItem message={msg} />)
+    assert.match(html, /<audio[^>]*data-testid="msg-audio-player"[^>]*>/)
+    assert.match(html, /controls/)
+    assert.match(html, /preload="metadata"/)
+  })
+
+  it("DocPreview uses canonical ../docs/DocMarkdown and renders fenced mermaid blocks without crashing", () => {
+    const src = readFileSync(new URL("./DocPreview.tsx", import.meta.url), "utf8")
+    assert.match(src, /from\s+["']\.\.\/docs\/DocMarkdown["']/, "DocPreview must import canonical DocMarkdown from ../docs/DocMarkdown")
+    const html = renderToStaticMarkup(
+      <DocPreview
+        docKey="/d/common/diagram.md"
+        onClose={() => {}}
+        initial={{
+          kind: "ready",
+          source: "adk",
+          path: "common/diagram.md",
+          content: "# Diagram\n\n```mermaid\ngraph TD\n  A --> B\n```\n",
+        }}
+      />,
+    )
+    assert.match(html, /data-testid="doc-preview"/)
+    assert.match(html, /Diagram/)
   })
 })
