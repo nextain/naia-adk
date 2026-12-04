@@ -67,6 +67,8 @@ import {
   readLastChannelId,
   reconnectDelay,
   resolveInitialChannelId,
+  reorderChannelList,
+  reorderChannels,
   resolveRestoredChannelId,
   saveLastChannelId,
   searchMessages,
@@ -101,7 +103,7 @@ import {
 } from "./messenger"
 import { useLocale, useT } from "../i18n/provider.tsx"
 
-const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "alert_dismissed", "channel", "channel_member", "avatar_updated", "group_updated", "thread_created", "thread_updated"]
+const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "alert_dismissed", "channel", "channel_member", "channels_reordered", "avatar_updated", "group_updated", "thread_created", "thread_updated"]
 const PAGE_SIZE = 50
 const SIDE_WIDTH_KEY = "messages.sideWidth"
 
@@ -274,6 +276,7 @@ export function ChannelList({
   roles,
   activeThreadId,
   onSelectThread,
+  onReorder,
 }: {
   channels: Channel[]
   activeId: string | null
@@ -283,9 +286,12 @@ export function ChannelList({
   roles?: readonly MentionRole[]
   activeThreadId?: string | null
   onSelectThread?: (t: ChannelThread) => void
+  onReorder?: (nextChannels: Channel[], order: string[]) => void
 }) {
   const S = getMessengerStrings(useLocale())
   const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({})
+  const [draggedId, setDraggedId] = useState<string | null>(null)
+  const [dragOverId, setDragOverId] = useState<string | null>(null)
   const regularChannels = channels.filter((c) => c.kind !== "dm")
   const dmChannels = channels.filter((c) => c.kind === "dm")
   const uncategorizedChannels = regularChannels.filter((c) => !c.category || !c.category.trim())
@@ -301,20 +307,59 @@ export function ChannelList({
 
   const renderChannelItem = (c: Channel) => {
     const active = c.id === activeId
+    const isNonDm = c.kind !== "dm"
     const Icon = c.kind === "dm" ? User : c.visibility === "private" ? Lock : Hash
+    const ownerRole = isNonDm && c.owner_agent_id ? roles?.find((r) => r.id === c.owner_agent_id) : undefined
+    const ownerLabel = isNonDm && c.owner_agent_id ? (ownerRole?.label || c.owner_agent_id) : null
+    const isDropTarget = isNonDm && dragOverId === c.id && draggedId !== null && draggedId !== c.id
     return (
       <li key={c.id}>
         <a
           href={messagesHref(c.id)}
           data-testid="channel-item"
           data-channel-id={c.id}
+          draggable={isNonDm}
           aria-current={active ? "page" : undefined}
+          onDragStart={isNonDm ? (e) => {
+            setDraggedId(c.id)
+            try {
+              e.dataTransfer.effectAllowed = "move"
+              e.dataTransfer.setData("text/plain", c.id)
+            } catch {}
+          } : undefined}
+          onDragOver={isNonDm ? (e) => {
+            e.preventDefault()
+            if (dragOverId !== c.id) setDragOverId(c.id)
+          } : undefined}
+          onDragLeave={isNonDm ? () => {
+            if (dragOverId === c.id) setDragOverId(null)
+          } : undefined}
+          onDrop={isNonDm ? (e) => {
+            e.preventDefault()
+            let srcId = draggedId
+            if (!srcId) {
+              try { srcId = e.dataTransfer.getData("text/plain") || null } catch {}
+            }
+            setDraggedId(null)
+            setDragOverId(null)
+            if (!srcId || srcId === c.id) return
+            const nextChannels = reorderChannelList(channels, srcId, c.id)
+            if (nextChannels === channels) return
+            const nextOrder = nextChannels.filter((ch) => ch.kind !== "dm").map((ch) => ch.id)
+            onReorder?.(nextChannels, nextOrder)
+          } : undefined}
+          onDragEnd={isNonDm ? () => {
+            setDraggedId(null)
+            setDragOverId(null)
+          } : undefined}
           onClick={(e) => {
             if (e.metaKey || e.ctrlKey) return
             e.preventDefault()
             onSelect(c)
           }}
           className={`mx-1.5 flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors ${
+            isDropTarget ? "border-t-2 border-blue-500" : ""
+          } ${
             active
               ? "dashboard-selected bg-neutral-800 text-white"
               : c.unread > 0
@@ -333,6 +378,14 @@ export function ChannelList({
             <Icon className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
           )}
           <span className="min-w-0 flex-1 truncate">{c.kind === "dm" ? channelLabel(c) : c.name}</span>
+          {ownerLabel && (
+            <span
+              data-testid={`sidebar-channel-owner-${c.id}`}
+              className="shrink-0 rounded bg-blue-950/70 border border-blue-800/60 px-1 text-[10px] text-blue-200 whitespace-nowrap"
+            >
+              {ownerLabel}
+            </span>
+          )}
           {(c.unread_mentions_count ?? 0) > 0 && !active && (
             <span data-testid="channel-unread-mentions" className="min-w-5 px-1.5 rounded-full bg-rose-600 text-white text-[11px] leading-5 text-center font-semibold">
               @{c.unread_mentions_count! > 99 ? "99+" : c.unread_mentions_count}
@@ -1902,6 +1955,10 @@ export function MessengerView({
               roles={state.roles?.length ? state.roles : getMentionRoles()}
               activeThreadId={panel?.kind === "thread" ? panel.rootId : null}
               onSelectThread={selectSidebarThread}
+              onReorder={(nextChannels, order) => {
+                setState((s) => ({ ...s, channels: nextChannels }))
+                void reorderChannels(order, f).catch(() => {})
+              }}
             />
           </div>
         </aside>

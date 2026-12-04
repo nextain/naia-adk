@@ -195,6 +195,13 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     publish('channel', { action: 'created', channel_id: created.id, channel: created })
     return reply.code(201).send(created)
   })
+  app.post('/channels/reorder', async req => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid reorder payload')
+    const channels = store.reorderChannels(actor(req), body.order)
+    publish('channels_reordered', { order: body.order })
+    return { channels }
+  })
   app.patch('/channels/:id', async req => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')

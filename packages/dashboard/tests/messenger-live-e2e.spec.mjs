@@ -794,8 +794,8 @@ with sync_playwright() as p:
     src_id = non_dm_before[-1]
     dst_id = non_dm_before[0]
     page.evaluate("""([srcId, dstId]) => {
-        const src = document.querySelector(`[data-testid="channel-item"][data-channel-id="${CSS.escape(srcId)}"]`);
-        const dst = document.querySelector(`[data-testid="channel-item"][data-channel-id="${CSS.escape(dstId)}"]`);
+        const src = document.querySelector('[data-testid="channel-item"][data-channel-id="' + CSS.escape(srcId) + '"]');
+        const dst = document.querySelector('[data-testid="channel-item"][data-channel-id="' + CSS.escape(dstId) + '"]');
         if (!src || !dst) throw new Error("Missing drag source or target");
         const dt = new DataTransfer();
         src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
