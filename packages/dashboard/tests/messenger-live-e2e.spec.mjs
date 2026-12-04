@@ -544,32 +544,63 @@ with sync_playwright() as p:
     )
     log_step("   Channel owner agent badge updated immediately and persisted across reload")
 
-    # 16. Mentionable groups: create group, add agent member, @autocomplete, send, and persist across reload
-    log_step("16. Create mentionable group devteam/개발팀, verify @ autocomplete, and persist across reload")
+    # 16. Dedicated /messages/groups page: navigate, create group, add/remove member, rename, reload persistence, return to /messages & @autocomplete
+    log_step("16. Navigate to /messages/groups, create/manage/rename group devteam, verify reload persistence & @ autocomplete")
     groups_btn = page.locator('[data-testid="groups-settings-btn"]')
     groups_btn.wait_for(state="visible", timeout=10000)
     groups_btn.click()
-    page.locator('[data-testid="groups-panel"]').wait_for(state="visible", timeout=10000)
+    page.locator('[data-testid="groups-page"]').wait_for(state="visible", timeout=15000)
+    assert "/messages/groups" in page.url, f"Expected /messages/groups URL, got: {page.url}"
     page.locator('[data-testid="group-handle-input"]').fill("devteam")
     page.locator('[data-testid="group-name-input"]').fill("개발팀")
     page.locator('[data-testid="group-create-submit"]').click()
     page.wait_for_function(
         """() => {
-            const el = document.querySelector('[data-testid="groups-panel"]');
+            const el = document.querySelector('[data-testid="groups-page-list"]');
             return el && (el.textContent || '').includes('@devteam');
         }""",
         timeout=15000,
     )
+    # Add agent member (jina) and human member, then remove human member
     page.locator('[data-testid="group-quick-add-devteam-jina"]').click()
     page.wait_for_function(
         """() => {
-            const el = document.querySelector('[data-testid="groups-panel"]');
+            const el = document.querySelector('[data-testid="groups-page-list"]');
             return el && (el.textContent || '').includes('지나');
         }""",
         timeout=15000,
     )
-    # Close groups panel and test @개발 autocomplete in Composer
-    page.locator('[data-testid="groups-panel-close"]').click()
+    page.locator('[data-testid="group-add-human-input-devteam"]').fill("tempuser")
+    page.locator('[data-testid="group-add-human-submit-devteam"]').click()
+    page.locator('[data-testid="group-remove-member-devteam-tempuser"]').wait_for(state="visible", timeout=15000)
+    page.locator('[data-testid="group-remove-member-devteam-tempuser"]').click()
+    page.locator('[data-testid="group-remove-member-devteam-tempuser"]').wait_for(state="hidden", timeout=15000)
+    # Rename group via inline rename input
+    rename_input = page.locator('[data-testid^="group-rename-input-"]').first
+    rename_input.wait_for(state="visible", timeout=10000)
+    rename_input.fill("개발본부")
+    page.locator('[data-testid^="group-rename-submit-"]').first.click()
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="groups-page-list"]');
+            return el && (el.textContent || '').includes('개발본부');
+        }""",
+        timeout=15000,
+    )
+    # Reload /messages/groups and verify persistence
+    page.reload(wait_until="domcontentloaded")
+    page.locator('[data-testid="groups-page"]').wait_for(state="visible", timeout=15000)
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="groups-page-list"]');
+            return el && (el.textContent || '').includes('@devteam') && (el.textContent || '').includes('개발본부') && (el.textContent || '').includes('지나');
+        }""",
+        timeout=15000,
+    )
+    # Return to /messages via back link and test @개발 autocomplete in Composer
+    page.locator('[data-testid="groups-back-to-messages"]').click()
+    page.locator('[data-testid="composer-input"]').first.wait_for(state="visible", timeout=15000)
+    assert "/messages/groups" not in page.url, f"Expected to return to /messages, got: {page.url}"
     composer = page.locator('[data-testid="composer-input"]').first
     composer.click()
     composer.fill("@개발")
@@ -594,26 +625,7 @@ with sync_playwright() as p:
         }""",
         timeout=15000,
     )
-    # Verify group persists across reload
-    page.reload(wait_until="domcontentloaded")
-    page.wait_for_function(
-        """() => {
-            const el = document.querySelector('[data-testid="channel-owner-badge"]');
-            return el && (el.textContent || '').includes('지나');
-        }""",
-        timeout=15000,
-    )
-    page.locator('[data-testid="groups-settings-btn"]').wait_for(state="visible", timeout=15000)
-    page.locator('[data-testid="groups-settings-btn"]').click()
-    page.locator('[data-testid="groups-panel"]').wait_for(state="visible", timeout=10000)
-    page.wait_for_function(
-        """() => {
-            const el = document.querySelector('[data-testid="groups-panel"]');
-            return el && (el.textContent || '').includes('@devteam') && (el.textContent || '').includes('개발팀');
-        }""",
-        timeout=15000,
-    )
-    log_step("   Mentionable group created, autocompleted via @개발, sent, and persisted across reload")
+    log_step("   Dedicated /messages/groups page verified (create, add/remove member, rename, reload persistence, back to /messages, @ autocomplete)")
 
     log_step("17. Verify sidebar title and action buttons stay single-line (height <= 34)")
     for testid in ["messenger-sidebar-title", "new-channel-btn", "new-dm-btn", "groups-settings-btn", "avatar-settings-btn"]:
