@@ -1214,20 +1214,36 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
       expect(events.some((e: any) => e.type === 'message' && e.data?.id === created.message.id)).toBe(true)
       expect(events.some((e: any) => e.type === 'thread_created' && e.data?.thread?.id === created.thread.id)).toBe(true)
 
-      // GET /channels/:id/threads and GET /threads
+      // Add a reply to the explicit manual thread and a legacy reply chain on a regular message
+      const manualReply = store.createMessage('자유', { id: 'owner', kind: 'human' }, '릴리즈 확인 완료', undefined, false, {
+        threadRootId: created.message.id,
+      })
+      const regularMsg = store.createMessage('자유', { id: 'owner', kind: 'human' }, '일반 메시지 (스레드 아님)')
+      store.createMessage('자유', { id: 'owner', kind: 'human' }, '레거시 답글', undefined, false, {
+        threadRootId: regularMsg.id,
+      })
+
+      // GET /channels/:id/threads and GET /threads — include explicit thread, exclude legacy reply chain
       const chThreadsRes = await app.inject({
         url: `${url}/channels/${encodeURIComponent('자유')}/threads`,
         headers,
       })
       expect(chThreadsRes.statusCode).toBe(200)
-      expect(chThreadsRes.json().threads.some((t: any) => t.id === created.thread.id && t.title === '릴리즈 논의')).toBe(true)
+      const chThreads = chThreadsRes.json().threads
+      expect(chThreads.map((t: any) => t.id)).toEqual([created.thread.id])
+      expect(chThreads[0].title).toBe('릴리즈 논의')
+      expect(chThreads[0].reply_count).toBe(1)
+      expect(chThreads[0].last_activity_at).toBe(manualReply.created_at)
+      expect(chThreads.some((t: any) => t.id === regularMsg.id)).toBe(false)
 
       const allThreadsRes = await app.inject({
         url: `${url}/threads`,
         headers,
       })
       expect(allThreadsRes.statusCode).toBe(200)
-      expect(allThreadsRes.json().threads.some((t: any) => t.id === created.thread.id)).toBe(true)
+      const allThreads = allThreadsRes.json().threads
+      expect(allThreads.map((t: any) => t.id)).toEqual([created.thread.id])
+      expect(allThreads.some((t: any) => t.id === regularMsg.id)).toBe(false)
     } finally {
       store.close()
     }

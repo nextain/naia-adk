@@ -769,7 +769,7 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
     }
   });
 
-  it('creates manual channel threads, lists both manual and message-level threads, and validates DM/title', () => {
+  it('creates manual channel threads, lists only explicitly titled threads (excluding legacy replies), and validates DM/title', () => {
     const dir = mkdtempSync(join(tmpdir(), 'messenger-ch-threads-'));
     try {
       const s = new MessengerStore(join(dir, 'messenger.db'));
@@ -783,20 +783,27 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       expect(thread.title).toBe('배포 체크리스트');
       expect(thread.reply_count).toBe(0);
 
-      // Message-level thread (reply with threadRootId)
-      const regularMsg = s.createMessage('자유', human, '일반 글에서 시작된 스레드');
-      s.createMessage('자유', human, '첫 번째 답글', undefined, false, { threadRootId: regularMsg.id });
+      // Reply inside the explicit manual thread updates reply_count and last_activity_at
+      const manualReply = s.createMessage('자유', human, '체크리스트 1번 완료', undefined, false, { threadRootId: manualRoot.id });
+
+      // Legacy/migrated reply chain (thread_root_id set on reply, but root has thread_title = NULL)
+      const regularMsg = s.createMessage('자유', human, '일반 글에서 시작된 레거시 답글');
+      s.createMessage('자유', human, '첫 번째 레거시 답글', undefined, false, { threadRootId: regularMsg.id });
 
       const listed = s.listChannelThreads(human, '자유');
-      expect(listed.map((t) => t.id).sort()).toEqual([manualRoot.id, regularMsg.id].sort());
-      const manualEntry = listed.find((t) => t.id === manualRoot.id)!;
-      const msgEntry = listed.find((t) => t.id === regularMsg.id)!;
+      expect(listed.map((t) => t.id)).toEqual([manualRoot.id]);
+      const manualEntry = listed[0]!;
       expect(manualEntry.title).toBe('배포 체크리스트');
-      expect(manualEntry.reply_count).toBe(0);
-      expect(msgEntry.reply_count).toBe(1);
+      expect(manualEntry.reply_count).toBe(1);
+      expect(manualEntry.last_activity_at).toBe(manualReply.created_at);
 
       const allAccessible = s.listAccessibleThreads(human);
-      expect(allAccessible.some((t) => t.id === manualRoot.id)).toBe(true);
+      expect(allAccessible.map((t) => t.id)).toEqual([manualRoot.id]);
+
+      // Opening a specific message's thread pane still works for legacy reply chains
+      const legacyThread = s.thread(human, regularMsg.id);
+      expect(legacyThread.root.id).toBe(regularMsg.id);
+      expect(legacyThread.replies).toHaveLength(1);
 
       // Reject empty and >120 char titles
       expect(() => s.createChannelThread('자유', human, { title: '   ' })).toThrow();
