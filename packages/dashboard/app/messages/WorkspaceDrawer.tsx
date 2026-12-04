@@ -78,6 +78,54 @@ export function formatWorkspaceCite(
   return `- [${prefix}] ${label}${suffix}`
 }
 
+export interface PortalFolderEntry {
+  name: string
+  path?: string
+  type?: "file" | "directory"
+}
+
+export function parsePortalFolderResponse(
+  json: {
+    entries?: PortalFolderEntry[]
+    folders?: Array<string | { name: string; path?: string }>
+    files?: Array<string | { name: string; path?: string }>
+  } | null | undefined,
+  folderPath: string,
+): { folders: string[]; files: WorkspaceDocFile[] } {
+  if (Array.isArray(json?.entries)) {
+    const folders: string[] = []
+    const files: WorkspaceDocFile[] = []
+    for (const entry of json.entries) {
+      if (!entry || typeof entry.name !== "string") continue
+      if (entry.type === "directory") {
+        folders.push(entry.name)
+      } else {
+        files.push({
+          name: entry.name,
+          path: entry.path ?? (folderPath ? `${folderPath}/${entry.name}` : entry.name),
+        })
+      }
+    }
+    return { folders, files }
+  }
+  const folders = (Array.isArray(json?.folders) ? json.folders : []).map((f) => (typeof f === "string" ? f : f.name))
+  const files = (Array.isArray(json?.files) ? json.files : []).map((f) => {
+    if (typeof f === "string") {
+      return { name: f, path: folderPath ? `${folderPath}/${f}` : f }
+    }
+    return { name: f.name, path: f.path ?? (folderPath ? `${folderPath}/${f.name}` : f.name) }
+  })
+  return { folders, files }
+}
+
+export function parsePortalLedgerResponse(
+  json: { items?: WorkspaceWorkItem[] } | null | undefined,
+): WorkspaceWorkItem[] {
+  const items = Array.isArray(json?.items) ? json.items : []
+  const open = items.filter((c) => c.status !== "done" && c.status !== "dropped")
+  return open.length > 0 ? open.slice(0, 25) : items.slice(0, 15)
+}
+
 function isoDateOffset(days: number): string {
   const d = new Date()
   d.setDate(d.getDate() + days)
@@ -136,16 +184,11 @@ export function WorkspaceDrawer({
         const res = await fetchFn(`/api/portal/folder?${q.toString()}`, { cache: "no-store" })
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const json = (await res.json()) as {
+          entries?: PortalFolderEntry[]
           folders?: Array<string | { name: string; path?: string }>
           files?: Array<string | { name: string; path?: string }>
         }
-        const folders = (Array.isArray(json.folders) ? json.folders : []).map((f) => (typeof f === "string" ? f : f.name))
-        const files = (Array.isArray(json.files) ? json.files : []).map((f) => {
-          if (typeof f === "string") {
-            return { name: f, path: folderPath ? `${folderPath}/${f}` : f }
-          }
-          return { name: f.name, path: f.path ?? (folderPath ? `${folderPath}/${f.name}` : f.name) }
-        })
+        const { folders, files } = parsePortalFolderResponse(json, folderPath)
         setDocsState((prev) => ({
           sources: sourcesOverride ?? prev.sources,
           source,
@@ -233,12 +276,9 @@ export function WorkspaceDrawer({
     setWorkStatus("loading")
     fetchFn("/api/portal/ledger", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-      .then((json: { cards?: WorkspaceWorkItem[] }) => {
+      .then((json: { items?: WorkspaceWorkItem[] }) => {
         if (!alive) return
-        const cards = Array.isArray(json?.cards) ? json.cards : []
-        const open = cards.filter((c) => c.status !== "done" && c.status !== "dropped")
-        const recent = open.length > 0 ? open.slice(0, 25) : cards.slice(0, 15)
-        setWorkItems(recent)
+        setWorkItems(parsePortalLedgerResponse(json))
         setWorkStatus("ready")
       })
       .catch(() => {
