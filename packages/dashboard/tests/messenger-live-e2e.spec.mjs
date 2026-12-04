@@ -615,6 +615,12 @@ with sync_playwright() as p:
     )
     log_step("   Mentionable group created, autocompleted via @개발, sent, and persisted across reload")
 
+    log_step("17. Verify sidebar title and action buttons stay single-line (height <= 34)")
+    for testid in ["messenger-sidebar-title", "new-channel-btn", "new-dm-btn", "groups-settings-btn", "avatar-settings-btn"]:
+        box = page.locator(f'[data-testid="{testid}"]').first.bounding_box()
+        assert box is not None and box["height"] <= 34, f"{testid} wrapped onto 2 lines: {box}"
+    log_step("   Sidebar title and action buttons all <= 34px height")
+
     browser.close()
 
 result = {
