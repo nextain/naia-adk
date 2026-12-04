@@ -873,4 +873,34 @@ describe("AX 문서 사이드패널 링크·인용 도우미", () => {
     assert.equal(typeof mod.fetchGroups, "function", "fetchGroups must be exported")
     assert.equal(typeof mod.createGroup, "function", "createGroup must be exported")
   })
+
+  it("handles alert_dismissed SSE (single & all), exports dismissAlert/dismissAllAlerts, and resolves last channel", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    assert.equal(typeof mod.dismissAlert, "function", "dismissAlert must be exported")
+    assert.equal(typeof mod.dismissAllAlerts, "function", "dismissAllAlerts must be exported")
+    assert.equal(typeof mod.resolveInitialChannelId, "function", "resolveInitialChannelId must be exported")
+
+    const baseState = {
+      channels: [
+        { id: "c1", name: "업무-요청", kind: "public", unread: 0 },
+        { id: "c2", name: "자유", kind: "public", unread: 0 },
+      ],
+      messages: {},
+      alerts: [
+        { message_id: "m1", channel_id: "c1", target_id: "jina", stage: "alert30", body: "a" },
+        { message_id: "m2", channel_id: "c2", target_id: "minho", stage: "alert30", body: "b" },
+      ],
+    }
+    const afterSingle = mod.applyStreamEvent(baseState, "alert_dismissed", { message_id: "m1", target_id: "jina" })
+    assert.equal(afterSingle.state.alerts.length, 1)
+    assert.equal(afterSingle.state.alerts[0].message_id, "m2")
+
+    const afterAll = mod.applyStreamEvent(baseState, "alert_dismissed", { all: true })
+    assert.equal(afterAll.state.alerts.length, 0)
+
+    // Last channel resolution: saved channel exists -> restore; missing -> fallback to first
+    assert.equal(mod.resolveInitialChannelId(baseState.channels, "c2"), "c2")
+    assert.equal(mod.resolveInitialChannelId(baseState.channels, "deleted-chan"), "c1")
+    assert.equal(mod.resolveInitialChannelId(baseState.channels, null), "c1")
+  })
 })
