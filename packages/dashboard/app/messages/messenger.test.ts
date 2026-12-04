@@ -290,6 +290,15 @@ describe("본문 해석", () => {
     assert.deepEqual(replies.get("m1")?.map((m) => m.id), ["m2"])
   })
 
+  it("인라인 답글(reply_to_id만 있고 thread_root_id는 null)은 본문 목록(roots)에 남고 스레드 replies로 묶이지 않는다", () => {
+    const m1 = msg("m1")
+    const inlineReply = msg("m2", { reply_to_id: "m1", thread_root_id: null })
+    const threadReply = msg("m3", { reply_to_id: null, thread_root_id: "m1" })
+    const { roots, replies } = splitThreads([m1, inlineReply, threadReply])
+    assert.deepEqual(roots.map((m) => m.id), ["m1", "m2"])
+    assert.deepEqual(replies.get("m1")?.map((m) => m.id), ["m3"])
+  })
+
   it("30줄 넘는 코드만 접는다", () => {
     assert.equal(shouldFoldCode(Array(30).fill("x").join("\n") + "\n"), false)
     assert.equal(shouldFoldCode(Array(31).fill("x").join("\n")), true)

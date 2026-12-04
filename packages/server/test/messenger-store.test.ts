@@ -21,7 +21,8 @@ describe('messenger storage', () => {
     expect(s.message(first.id,human)?.body.length).toBe(64000);
     expect(() => s.createMessage('업무-요청',human,'가'.repeat(64001))).toThrow();
     const reply = s.createMessage('업무-요청',human,'답',first.id);
-    expect(reply.thread_root_id).toBe(first.id);
+    expect(reply.reply_to_id).toBe(first.id);
+    expect(reply.thread_root_id).toBeNull();
     s.react(first.id,human,'👍'); s.react(first.id,human,'👍'); s.react(first.id,agent,'👍');
     expect(s.message(first.id,human)?.reactions).toEqual([{emoji:'👍',count:2,mine:true}]);
     s.react(first.id,human,'👍',true);
@@ -31,6 +32,21 @@ describe('messenger storage', () => {
     expect(s.channels(human).find(c => c.id === '업무-요청')?.unread).toBe(0);
     expect(() => s.createMessage('자유',human,'잘못된 답',first.id)).toThrow();
     expect(() => s.markRead('자유',human,first.id)).toThrow();
+  });
+  it('separates inline replies (thread_root_id=null) from explicit threads and inherits thread_root_id inside threads', () => {
+    const s = store();
+    const root = s.createMessage('자유', human, '원본 글');
+    const inlineReply = s.createMessage('자유', agent, '인라인 답글', root.id);
+    expect(inlineReply.reply_to_id).toBe(root.id);
+    expect(inlineReply.thread_root_id).toBeNull();
+
+    const threadReply = s.createMessage('자유', human, '명시적 스레드 답글', undefined, false, { threadRootId: root.id });
+    expect(threadReply.reply_to_id).toBeNull();
+    expect(threadReply.thread_root_id).toBe(root.id);
+
+    const nestedThreadReply = s.createMessage('자유', agent, '스레드 내부 답글', threadReply.id);
+    expect(nestedThreadReply.reply_to_id).toBe(threadReply.id);
+    expect(nestedThreadReply.thread_root_id).toBe(root.id);
   });
   it('allows only human approval of a form and posts its exact codes', () => {
     const s = store();

@@ -113,7 +113,9 @@ describe('messenger wake and response watch', () => {
     expect(s.files()).toEqual([])
     expect(s.files('designer')[0]).toContain('-route-designer.md')
     s.advance(1_800_000); s.watch.tick()
-    s.post('완료', { id: 'designer', kind: 'agent' }, message.id)
+    const inlineAnswer = s.post('완료', { id: 'designer', kind: 'agent' }, message.id)
+    expect(inlineAnswer.reply_to_id).toBe(message.id)
+    expect(inlineAnswer.thread_root_id).toBeNull()
     expect(s.store.db.prepare('SELECT * FROM watch_state').all()).toHaveLength(0)
     expect(s.store.eventsAfter(0)).toEqual([
       expect.objectContaining({ type: 'alert', data: expect.objectContaining({ stage: 'alert30' }) }),
