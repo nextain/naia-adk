@@ -37,6 +37,10 @@ function findNodeByPath(nodes: TreeNode[], targetPath: string): TreeNode | null 
   return null
 }
 
+export function stripEtag(raw: string): string {
+  return raw.trim().replace(/^W\//i, "").replace(/^"(.*)"$/, "$1").trim()
+}
+
 // ── 1. 페이지 데이터 준비 함수 (검수 반영 2·3번) ──────────────────────
 export async function loadDocsViewState(params: {
   tab: DocTab
@@ -121,7 +125,7 @@ export async function loadDocsViewState(params: {
           state.forbidden = true
           state.docError = dict["docs.forbidden"]
         } else if (res.ok) {
-          const etag = res.headers.get("etag")?.replace(/^"(.*)"$/, "$1") ?? ""
+          const etag = stripEtag(res.headers.get("etag") ?? "")
           state.docBaseHash = etag
           state.docContent = await res.text()
         } else {
@@ -187,7 +191,7 @@ export async function loadDocsViewState(params: {
             state.forbidden = true
             state.docError = dict["docs.forbidden"]
           } else if (res.ok) {
-            const etag = res.headers.get("etag")?.replace(/^"(.*)"$/, "$1") ?? ""
+            const etag = stripEtag(res.headers.get("etag") ?? "")
             state.docBaseHash = etag
             state.docContent = await res.text()
           } else {
@@ -222,7 +226,7 @@ export async function loadDocsViewState(params: {
         state.forbidden = true
         state.docError = dict["docs.forbidden"]
       } else if (res.ok) {
-        const etag = res.headers.get("etag")?.replace(/^"(.*)"$/, "$1") ?? ""
+        const etag = stripEtag(res.headers.get("etag") ?? "")
         state.docBaseHash = etag
         state.docContent = await res.text()
       } else {

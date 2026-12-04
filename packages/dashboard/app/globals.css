@@ -52,6 +52,8 @@ html[data-theme="light"] {
   --color-neutral-950: #ffffff;
 
   /* 라이트 테마 강조색 팔레트 (흰 배경 및 밝은 배지 위 WCAG AA 4.5:1 이상) */
+  --color-amber-100: #78350f;
+  --color-amber-200: #78350f;
   --color-amber-300: #92400e;
   --color-amber-400: #92400e;
   --color-amber-500: #92400e;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 import { saveDocument } from "./DocEditor.tsx"
 import { loadDocsViewState } from "./docs-handlers.ts"
@@ -154,7 +155,7 @@ describe("문서 저장 계약 시험 (SP-04, 검수 반영 3번 및 검수 2회
   })
 
   it("globals.css 라이트 테마에 --color-amber-100과 --color-amber-200 대비 토큰이 정의되어 있다", () => {
-    const cssPath = path.resolve(import.meta.dirname, "../globals.css")
+    const cssPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../globals.css")
     const css = fs.readFileSync(cssPath, "utf-8")
     const lightBlockMatch = css.match(/html\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/)
     assert.ok(lightBlockMatch, 'html[data-theme="light"] 블록이 있어야 함')
