@@ -11,17 +11,21 @@ import { ScheduleAddPanel } from "./ScheduleAddPanel"
 import {
   MESSENGER_API,
   addChannelMember,
+  addGroupMember,
   alertTextFor,
   appendQuoteToDraft,
   applyStreamEvent,
   avatarKey,
   channelLabel,
   createChannel,
+  createGroup,
   decideApproval,
+  deleteGroup,
   deleteMessage,
   editMessage,
   fetchChannelMembers,
   fetchChannelPins,
+  fetchGroups,
   fetchMentions,
   formatDocQuoteForChat,
   getMentionRoles,
@@ -32,6 +36,7 @@ import {
   loadRoles,
   pinMessage,
   removeChannelMember,
+  removeGroupMember,
   resetAgentAvatar,
   resetSelfAvatar,
   setAgentAvatarEmoji,
@@ -64,9 +69,11 @@ import {
   type ChannelVisibility,
   type MentionCandidate,
   type MentionItem,
+  type MentionRole,
   type Message,
   type MessengerAlert,
   type MessengerAvatar,
+  type MessengerGroup,
   type MessengerState,
   type PinnedMessageItem,
   type SearchResultItem,
@@ -74,7 +81,7 @@ import {
 } from "./messenger"
 import { useLocale, useT } from "../i18n/provider.tsx"
 
-const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "channel", "channel_member", "avatar_updated"]
+const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "channel", "channel_member", "avatar_updated", "group_updated"]
 const PAGE_SIZE = 50
 const SIDE_WIDTH_KEY = "messages.sideWidth"
 
@@ -744,6 +751,8 @@ export function MessengerView({
   const [pins, setPins] = useState<PinnedMessageItem[]>(initialPins ?? [])
   const [avatars, setAvatars] = useState<AvatarMap>({})
   const [avatarSettingsOpen, setAvatarSettingsOpen] = useState(false)
+  const [groups, setGroups] = useState<MessengerGroup[]>([])
+  const [groupsOpen, setGroupsOpen] = useState(false)
   const [channelMembers, setChannelMembers] = useState<ChannelMember[]>(initialChannelMembers ?? [])
   const wide = useIsWide()
   const listRef = useRef<HTMLDivElement>(null)
@@ -823,6 +832,9 @@ export function MessengerView({
       }
       loadAlerts(f)
         .then((alerts) => alive && setState((s) => ({ ...s, alerts })))
+        .catch(() => undefined)
+      fetchGroups(f)
+        .then((list) => alive && setGroups(list))
         .catch(() => undefined)
     })()
     return () => {
@@ -936,6 +948,12 @@ export function MessengerView({
         applyAvatarUpdate(data as MessengerAvatar)
         return
       }
+      if (type === "group_updated") {
+        fetchGroups(f)
+          .then((list) => setGroups(list))
+          .catch(() => undefined)
+        return
+      }
       // 같은 순간에 이벤트가 여럿 오면(승인 → 코드 글) 앞 이벤트 반영을 덮지 않도록 함수형으로 갱신한다.
       const ctx = { activeChannelId: activeRef.current }
       setState((s) => applyStreamEvent(s, type, data, ctx).state)
@@ -954,6 +972,9 @@ export function MessengerView({
       }
       loadAlerts(f)
         .then((alerts) => setState((s) => ({ ...s, alerts })))
+        .catch(() => undefined)
+      fetchGroups(f)
+        .then((list) => setGroups(list))
         .catch(() => undefined)
     },
   )
@@ -1155,8 +1176,13 @@ export function MessengerView({
         byId.set(member.memberId, { id: member.memberId, label: member.memberId, kind: "human" })
       }
     }
+    for (const g of groups) {
+      if (g.handle && !byId.has(g.handle)) {
+        byId.set(g.handle, { id: g.handle, label: g.name, kind: "group", insertText: g.handle })
+      }
+    }
     return Array.from(byId.values())
-  }, [messages, channelMembers])
+  }, [messages, channelMembers, groups])
   const actions = {
     onReact: react, onReply: (m: Message) => setReplyTarget(m), onOpenThread: openThread, onOpenDoc: openDoc, onDecide: decide,
     onAddToSchedule: openScheduleAdd, onEdit: handleEditMessage, onDelete: handleDeleteMessage,
@@ -1258,6 +1284,14 @@ export function MessengerView({
           <div className="flex items-center justify-between gap-1 px-3 pt-3 pb-1">
             <span className="text-base font-bold text-white">{S.title}</span>
             <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="groups-settings-btn"
+                onClick={() => setGroupsOpen(true)}
+                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+              >
+                <span>{t("msg.groups")}</span>
+              </button>
               <button
                 type="button"
                 data-testid="avatar-settings-btn"
@@ -1660,6 +1694,229 @@ export function MessengerView({
           onClose={() => setAvatarSettingsOpen(false)}
         />
       )}
+      {groupsOpen && (
+        <GroupsPanel
+          groups={groups}
+          roles={getMentionRoles()}
+          onClose={() => setGroupsOpen(false)}
+          onCreateGroup={async (input) => {
+            await createGroup(input, f)
+            setGroups(await fetchGroups(f))
+          }}
+          onDeleteGroup={async (groupId) => {
+            await deleteGroup(groupId, f)
+            setGroups(await fetchGroups(f))
+          }}
+          onAddMember={async (groupId, member) => {
+            await addGroupMember(groupId, member, f)
+            setGroups(await fetchGroups(f))
+          }}
+          onRemoveMember={async (groupId, memberId, memberKind) => {
+            await removeGroupMember(groupId, memberId, memberKind, f)
+            setGroups(await fetchGroups(f))
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+export interface GroupsPanelProps {
+  groups: readonly MessengerGroup[]
+  roles: readonly MentionRole[]
+  onClose: () => void
+  onCreateGroup: (input: { handle: string; name: string }) => Promise<void>
+  onDeleteGroup: (groupId: string) => Promise<void>
+  onAddMember: (groupId: string, member: { member_id: string; member_kind: "human" | "agent" }) => Promise<void>
+  onRemoveMember: (groupId: string, memberId: string, memberKind: "human" | "agent") => Promise<void>
+}
+
+export function GroupsPanel({
+  groups,
+  roles,
+  onClose,
+  onCreateGroup,
+  onDeleteGroup,
+  onAddMember,
+  onRemoveMember,
+}: GroupsPanelProps) {
+  const t = useT()
+  const [handle, setHandle] = useState("")
+  const [name, setName] = useState("")
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [humanInputs, setHumanInputs] = useState<Record<string, string>>({})
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!handle.trim() || !name.trim() || busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await onCreateGroup({ handle: handle.trim(), name: name.trim() })
+      setHandle("")
+      setName("")
+    } catch {
+      setError(t("msg.groupSaveFailed"))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      <div
+        data-testid="groups-panel"
+        className="w-full max-w-lg max-h-[85vh] flex flex-col rounded-xl border border-neutral-800 bg-neutral-950 shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b border-neutral-800 px-4 py-3">
+          <h2 className="text-sm font-semibold text-neutral-100">{t("msg.groups")}</h2>
+          <button
+            type="button"
+            data-testid="groups-panel-close"
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="rounded p-1 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          <form data-testid="group-create-form" onSubmit={handleCreate} className="space-y-2 rounded-lg border border-neutral-800 bg-neutral-900/50 p-3">
+            <div className="text-xs font-semibold text-neutral-300">{t("msg.groupCreate")}</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="text"
+                data-testid="group-handle-input"
+                value={handle}
+                onChange={(e) => setHandle(e.target.value)}
+                placeholder={t("msg.groupHandle")}
+                className="rounded border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100"
+              />
+              <input
+                type="text"
+                data-testid="group-name-input"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={t("msg.groupName")}
+                className="rounded border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100"
+              />
+            </div>
+            {error && <p className="text-xs text-red-400">{error}</p>}
+            <button
+              type="submit"
+              data-testid="group-create-submit"
+              disabled={busy || !handle.trim() || !name.trim()}
+              className="rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-40"
+            >
+              {t("msg.create")}
+            </button>
+          </form>
+
+          {groups.length === 0 ? (
+            <p className="text-xs text-neutral-500">{t("msg.groupEmpty")}</p>
+          ) : (
+            <div className="space-y-3">
+              {groups.map((g) => {
+                const existingAgents = new Set(g.members.filter((m) => m.member_kind === "agent").map((m) => m.member_id))
+                const humanVal = humanInputs[g.id] ?? ""
+                return (
+                  <div key={g.id} className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-sm font-medium text-neutral-100">@{g.handle}</span>
+                        <span className="ml-2 text-xs text-neutral-400">{g.name}</span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`group-delete-${g.handle}`}
+                        onClick={() => void onDeleteGroup(g.id)}
+                        className="rounded border border-neutral-800 px-2 py-0.5 text-[11px] text-neutral-400 hover:border-red-800 hover:text-red-300"
+                      >
+                        {t("msg.groupDelete")}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {g.members.map((m) => {
+                        const roleMatch = m.member_kind === "agent" ? roles.find((r) => r.id === m.member_id) : null
+                        const label = roleMatch ? `${roleMatch.label} (${m.member_id})` : m.member_id
+                        return (
+                          <span
+                            key={`${m.member_kind}:${m.member_id}`}
+                            className="inline-flex items-center gap-1 rounded-full border border-neutral-700 bg-neutral-950 px-2 py-0.5 text-xs text-neutral-200"
+                          >
+                            <span>{label}</span>
+                            <button
+                              type="button"
+                              aria-label={`${m.member_id} ${t("msg.groupDelete")}`}
+                              onClick={() => void onRemoveMember(g.id, m.member_id, m.member_kind)}
+                              className="text-neutral-500 hover:text-white"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        )
+                      })}
+                    </div>
+
+                    {roles.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-[11px] text-neutral-500">{t("msg.quickAddAgents")}</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {roles.map((r) => {
+                            const added = existingAgents.has(r.id)
+                            return (
+                              <button
+                                key={r.id}
+                                type="button"
+                                data-testid={`group-quick-add-${g.handle}-${r.id}`}
+                                disabled={added}
+                                onClick={() => void onAddMember(g.id, { member_id: r.id, member_kind: "agent" })}
+                                className="rounded border border-neutral-700 bg-neutral-950 px-2 py-0.5 text-[11px] text-neutral-300 hover:border-blue-600 hover:text-white disabled:opacity-40"
+                              >
+                                + {r.label} ({r.id})
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        const trimmed = humanVal.trim()
+                        if (!trimmed) return
+                        void onAddMember(g.id, { member_id: trimmed, member_kind: "human" }).then(() => {
+                          setHumanInputs((prev) => ({ ...prev, [g.id]: "" }))
+                        })
+                      }}
+                      className="flex items-center gap-1.5"
+                    >
+                      <input
+                        type="text"
+                        value={humanVal}
+                        onChange={(e) => setHumanInputs((prev) => ({ ...prev, [g.id]: e.target.value }))}
+                        placeholder={t("msg.groupAddHumanPlaceholder")}
+                        className="flex-1 rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!humanVal.trim()}
+                        className="rounded border border-neutral-700 px-2.5 py-1 text-xs text-neutral-200 hover:bg-neutral-800 disabled:opacity-40"
+                      >
+                        +
+                      </button>
+                    </form>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   )
 }

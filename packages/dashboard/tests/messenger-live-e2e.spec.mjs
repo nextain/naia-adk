@@ -577,16 +577,35 @@ with sync_playwright() as p:
     mention_list.wait_for(state="visible", timeout=10000)
     assert "@devteam" in (mention_list.text_content() or ""), f"Expected @devteam in mention-list, got: {mention_list.text_content()}"
     mention_list.locator("button", has_text="@devteam").click()
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="composer-input"]');
+            return el && (el.value || '').includes('@devteam');
+        }""",
+        timeout=10000,
+    )
+    composer.press("End")
     composer.type("그룹 멘션 확인")
     page.locator('[data-testid="composer-send"]').first.click()
     page.wait_for_function(
-        """() => (document.body.textContent || '').includes('@devteam 그룹 멘션 확인')""",
+        """() => {
+            const mentions = Array.from(document.querySelectorAll('[data-testid="msg-mention"]'));
+            return mentions.some(el => (el.textContent || '').trim() === '@devteam') && (document.body.textContent || '').includes('그룹 멘션 확인');
+        }""",
         timeout=15000,
     )
     # Verify group persists across reload
     page.reload(wait_until="domcontentloaded")
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="channel-owner-badge"]');
+            return el && (el.textContent || '').includes('지나');
+        }""",
+        timeout=15000,
+    )
     page.locator('[data-testid="groups-settings-btn"]').wait_for(state="visible", timeout=15000)
     page.locator('[data-testid="groups-settings-btn"]').click()
+    page.locator('[data-testid="groups-panel"]').wait_for(state="visible", timeout=10000)
     page.wait_for_function(
         """() => {
             const el = document.querySelector('[data-testid="groups-panel"]');
