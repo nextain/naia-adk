@@ -813,4 +813,64 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('supports channel category migration, CRUD, trim/null normalization, and 40-char validation', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'messenger-cat-store-'));
+    const dbPath = join(dir, 'messenger.db');
+    try {
+      const store = new MessengerStore(dbPath);
+      const human = { id: 'owner', kind: 'human' as const };
+      const chCols = store.db.prepare('PRAGMA table_info(channels)').all() as Array<{ name: string }>;
+      expect(chCols.some((c) => c.name === 'category')).toBe(true);
+
+      const created = (store as any).createChannel({ id: 'cat-ch', name: '개발채널', category: '  프로젝트  ' }, human);
+      expect(created.category).toBe('프로젝트');
+
+      const listed = store.channels(human) as any[];
+      expect(listed.find((c) => c.id === 'cat-ch')?.category).toBe('프로젝트');
+
+      const updated = (store as any).updateChannel('cat-ch', { category: '   ' }, human);
+      expect(updated.category).toBeNull();
+
+      expect(() => (store as any).createChannel({ id: 'cat-too-long', name: '긴카테고리', category: 'a'.repeat(41) }, human)).toThrow();
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports per-thread owner_agent_id migration, creation, update, and listing', () => {
+    const previous = process.env.NAIA_MESSENGER_ROLES;
+    process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나';
+    const dir = mkdtempSync(join(tmpdir(), 'messenger-thread-owner-'));
+    const dbPath = join(dir, 'messenger.db');
+    try {
+      const store = new MessengerStore(dbPath);
+      const human = { id: 'owner', kind: 'human' as const };
+      const msgCols = store.db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
+      expect(msgCols.some((c) => c.name === 'thread_owner_agent_id')).toBe(true);
+
+      const { thread } = (store as any).createChannelThread('자유', human, {
+        title: '디자인 리뷰',
+        body: '시안 확인 부탁합니다',
+        owner_agent_id: 'jina',
+      });
+      expect(thread.owner_agent_id).toBe('jina');
+
+      const chThreads = store.listChannelThreads(human, '자유') as any[];
+      expect(chThreads.find((t) => t.id === thread.id)?.owner_agent_id).toBe('jina');
+
+      const updated = (store as any).updateChannelThread('자유', thread.id, { owner_agent_id: 'minho' }, human);
+      expect(updated.owner_agent_id).toBe('minho');
+
+      const cleared = (store as any).updateChannelThread('자유', thread.id, { owner_agent_id: '' }, human);
+      expect(cleared.owner_agent_id).toBeNull();
+
+      expect(() => (store as any).createChannelThread('자유', human, { title: '잘못된담당', owner_agent_id: 'invalid-role' })).toThrow();
+      store.close();
+    } finally {
+      process.env.NAIA_MESSENGER_ROLES = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
