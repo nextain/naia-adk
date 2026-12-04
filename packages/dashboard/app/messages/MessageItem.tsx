@@ -13,9 +13,12 @@ import {
   formatMessageTime,
   getMessengerStrings,
   parseApprovalForm,
-  REACTION_EMOJIS,
   safeTaskId,
   taskHref,
+  TEAM_REACTIONS,
+  WORK_REACTIONS,
+  type Channel,
+  type MentionRole,
   type Message,
   type MessengerAvatar,
 } from "./messenger"
@@ -51,6 +54,11 @@ export interface MessageItemProps extends MessageActions {
   now?: Date
   compact?: boolean
   avatar?: MessengerAvatar | null
+  channels?: readonly Channel[]
+  roles?: readonly MentionRole[]
+  onOpenDm?: (peerId: string) => void
+  onOpenAvatarSettings?: () => void
+  initialProfileOpen?: boolean
 }
 
 export async function runMessageDelete(
@@ -97,11 +105,11 @@ export function ActorAvatar({
   id: string
   kind: "human" | "agent"
   avatar?: MessengerAvatar | null
-  size?: "sm" | "md"
+  size?: "sm" | "md" | "lg"
   testId?: string
 }) {
   const label = authorLabel(id).slice(0, 1)
-  const sizeClass = size === "sm" ? "w-5 h-5 text-[11px]" : "w-8 h-8 text-sm"
+  const sizeClass = size === "sm" ? "w-5 h-5 text-[11px]" : size === "lg" ? "w-12 h-12 text-lg" : "w-8 h-8 text-sm"
   const colorClass =
     kind === "agent"
       ? "bg-sky-950 text-sky-300 border border-sky-800/70"
@@ -115,7 +123,7 @@ export function ActorAvatar({
       {avatar?.image_url ? (
         <img src={avatar.image_url} alt="" className="w-full h-full object-cover" />
       ) : avatar?.emoji ? (
-        <span className={size === "sm" ? "text-xs leading-none" : "text-base leading-none"}>{avatar.emoji}</span>
+        <span className={size === "sm" ? "text-xs leading-none" : size === "lg" ? "text-2xl leading-none" : "text-base leading-none"}>{avatar.emoji}</span>
       ) : (
         label
       )}
@@ -127,9 +135,19 @@ function Avatar({ id, kind, avatar }: { id: string; kind: "human" | "agent"; ava
   return <ActorAvatar id={id} kind={kind} avatar={avatar} size="md" testId="msg-avatar" />
 }
 
-export function ReactionBar({ message, onReact }: { message: Message; onReact?: (m: Message, emoji: string) => void }) {
-  const S = getMessengerStrings(useLocale())
-  const [picker, setPicker] = useState(false)
+export function ReactionBar({
+  message,
+  onReact,
+  initialPickerOpen = false,
+}: {
+  message: Message
+  onReact?: (m: Message, emoji: string) => void
+  initialPickerOpen?: boolean
+}) {
+  const locale = useLocale()
+  const t = useT()
+  const S = getMessengerStrings(locale)
+  const [picker, setPicker] = useState(initialPickerOpen)
   const shown = message.reactions.filter((r) => r.count > 0)
   return (
     <div className="mt-1 flex flex-wrap items-center gap-1" data-testid="msg-reactions">
@@ -163,21 +181,60 @@ export function ReactionBar({ message, onReact }: { message: Message; onReact?: 
           <SmilePlus className="w-3.5 h-3.5" />
         </button>
         {picker && (
-          <div role="menu" data-testid="msg-reaction-picker" className="absolute z-10 left-0 bottom-full mb-1 flex gap-0.5 rounded-lg border border-neutral-800 bg-neutral-950 p-1 shadow-xl">
-            {REACTION_EMOJIS.map((e) => (
-              <button
-                key={e}
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setPicker(false)
-                  onReact?.(message, e)
-                }}
-                className="w-8 h-8 rounded-md text-base hover:bg-neutral-800"
-              >
-                {e}
-              </button>
-            ))}
+          <div role="menu" data-testid="msg-reaction-picker" className="absolute z-20 left-0 bottom-full mb-1 w-64 rounded-lg border border-neutral-800 bg-neutral-950 p-2 shadow-xl space-y-2">
+            <div>
+              <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-neutral-400">
+                {t("msg.reactionSectionWork")}
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {WORK_REACTIONS.map((opt) => {
+                  const label = locale === "en" ? opt.labelEn : opt.labelKo
+                  return (
+                    <button
+                      key={opt.emoji}
+                      type="button"
+                      role="menuitem"
+                      title={`${opt.emoji} ${label}`}
+                      aria-label={`${opt.emoji} ${label}`}
+                      onClick={() => {
+                        setPicker(false)
+                        onReact?.(message, opt.emoji)
+                      }}
+                      className="flex flex-col items-center justify-center rounded-md px-1 py-1 hover:bg-neutral-800 transition-colors"
+                    >
+                      <span className="text-base leading-none">{opt.emoji}</span>
+                      <span className="mt-0.5 max-w-full truncate text-[10px] text-neutral-400">{label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+            <div className="border-t border-neutral-800 pt-1.5">
+              <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-neutral-400">
+                {t("msg.reactionSectionTeam")}
+              </div>
+              <div className="flex gap-1">
+                {TEAM_REACTIONS.map((opt) => {
+                  const label = locale === "en" ? opt.labelEn : opt.labelKo
+                  return (
+                    <button
+                      key={opt.emoji}
+                      type="button"
+                      role="menuitem"
+                      title={`${opt.emoji} ${label}`}
+                      aria-label={`${opt.emoji} ${label}`}
+                      onClick={() => {
+                        setPicker(false)
+                        onReact?.(message, opt.emoji)
+                      }}
+                      className="w-8 h-8 rounded-md text-base hover:bg-neutral-800 transition-colors"
+                    >
+                      {opt.emoji}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
           </div>
         )}
       </div>
@@ -337,6 +394,11 @@ export function MessageItem({
   now,
   compact = false,
   avatar,
+  channels,
+  roles,
+  onOpenDm,
+  onOpenAvatarSettings,
+  initialProfileOpen = false,
   onReact,
   onReply,
   onOpenThread,
@@ -351,6 +413,7 @@ export function MessageItem({
   const locale = useLocale()
   const S = getMessengerStrings(locale)
   const t = useT()
+  const [profileOpen, setProfileOpen] = useState(initialProfileOpen)
   const [editing, setEditing] = useState(false)
   const [editBody, setEditBody] = useState(message.body)
   const [editBusy, setEditBusy] = useState(false)
@@ -421,7 +484,95 @@ export function MessageItem({
         highlighted ? "bg-amber-950/30 ring-1 ring-amber-800/60" : ""
       }`}
     >
-      <Avatar id={message.author_id} kind={message.author_kind} avatar={avatar} />
+      <div className="relative shrink-0">
+        <button
+          type="button"
+          data-testid="msg-avatar-btn"
+          aria-label={messageAuthorLabel(message)}
+          aria-expanded={profileOpen}
+          onClick={() => setProfileOpen((v) => !v)}
+          className="rounded-full focus:outline-none focus:ring-2 focus:ring-blue-500"
+        >
+          <Avatar id={message.author_id} kind={message.author_kind} avatar={avatar} />
+        </button>
+        {profileOpen && (() => {
+          const roleInfo = message.author_kind === "agent" ? roles?.find((r) => r.id === message.author_id) : undefined
+          const managedChannels = (channels ?? []).filter((ch) => ch.kind !== "dm" && ch.owner_agent_id === message.author_id)
+          return (
+            <div
+              role="dialog"
+              data-testid="actor-profile-popover"
+              className="absolute left-0 top-10 z-30 w-64 rounded-lg border border-neutral-700 bg-neutral-950 p-3 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ActorAvatar id={message.author_id} kind={message.author_kind} avatar={avatar} size="lg" />
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold text-neutral-100">{messageAuthorLabel(message)}</div>
+                    <div className="truncate text-xs text-neutral-400">@{message.author_id}</div>
+                    <span className={`mt-1 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                      message.author_kind === "agent"
+                        ? "bg-sky-950/80 border border-sky-800/70 text-sky-300"
+                        : "bg-neutral-800 border border-neutral-700 text-neutral-200"
+                    }`}>
+                      {message.author_kind === "agent" ? t("msg.profileAgentBadge") : t("msg.profileHumanBadge")}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label={S.closePanel}
+                  onClick={() => setProfileOpen(false)}
+                  className="p-1 rounded text-neutral-500 hover:text-white"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {roleInfo?.label && (
+                <div className="mt-2 text-xs text-neutral-400">
+                  {roleInfo.label}
+                </div>
+              )}
+              {managedChannels.length > 0 && (
+                <div className="mt-2 border-t border-neutral-800 pt-2">
+                  <div className="text-[11px] font-medium text-neutral-400">{t("msg.profileManagedChannels")}</div>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {managedChannels.map((ch) => (
+                      <span key={ch.id} className="rounded bg-neutral-900 border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300">
+                        #{ch.name}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="mt-3 flex items-center gap-1.5 border-t border-neutral-800 pt-2">
+                <button
+                  type="button"
+                  data-testid="profile-dm-btn"
+                  onClick={() => {
+                    setProfileOpen(false)
+                    onOpenDm?.(message.author_id)
+                  }}
+                  className="flex-1 rounded-md bg-blue-600 px-2 py-1.5 text-xs font-medium text-white hover:bg-blue-500"
+                >
+                  {t("msg.profileDirectMessage")}
+                </button>
+                <button
+                  type="button"
+                  data-testid="profile-avatar-btn"
+                  onClick={() => {
+                    setProfileOpen(false)
+                    onOpenAvatarSettings?.()
+                  }}
+                  className="rounded-md border border-neutral-700 px-2 py-1.5 text-xs text-neutral-200 hover:bg-neutral-800"
+                >
+                  {t("msg.profileEditIcon")}
+                </button>
+              </div>
+            </div>
+          )
+        })()}
+      </div>
       <div className="min-w-0 flex-1">
         {!compact && message.reply_to_id && !message.thread_root_id && replyParent && (
           <button

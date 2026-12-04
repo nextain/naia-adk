@@ -1049,23 +1049,22 @@ describe("대화 화면 (메신저 1차)", () => {
     }
   })
 
-  it("MessengerView header renders 4 workspace switcher buttons in ko and en", async () => {
+  it("MessengerView header renders single workspace-drawer-toggle button in ko and en (no duplicate tabs)", async () => {
     const { I18nProvider } = await import("../i18n/provider.tsx")
     const htmlKo = render(
       <MessengerView
         disableStream
         initialChannelId="c1"
         initialState={{
-          channels: [{ id: "c1", name: "자유", kind: "public", unread: 0 }],
+          channels: [{ id: "c1", name: "자유", kind: "channel", unread: 0 }],
           messages: { c1: [] },
           alerts: [],
         }}
       />,
     )
-    for (const id of ["workspace-tab-docs", "workspace-tab-schedule", "workspace-tab-decisions", "workspace-tab-work"]) {
-      assert.ok(htmlKo.includes(`data-testid="${id}"`), `${id} missing in MessengerView header`)
-    }
-    assert.ok(htmlKo.includes("문서") && htmlKo.includes("일정") && htmlKo.includes("결정") && htmlKo.includes("작업"), "Korean workspace tab labels missing")
+    assert.ok(htmlKo.includes('data-testid="workspace-drawer-toggle"'), "workspace-drawer-toggle missing in MessengerView header")
+    assert.ok(htmlKo.includes("워크스페이스"), "Korean workspace toggle label missing")
+    assert.ok(!htmlKo.includes('data-testid="workspace-tab-docs"'), "workspace-tab-docs must not be duplicated in MessengerView header")
 
     const htmlEn = render(
       <I18nProvider initialLocale="en">
@@ -1073,14 +1072,15 @@ describe("대화 화면 (메신저 1차)", () => {
           disableStream
           initialChannelId="c1"
           initialState={{
-            channels: [{ id: "c1", name: "general", kind: "public", unread: 0 }],
+            channels: [{ id: "c1", name: "general", kind: "channel", unread: 0 }],
             messages: { c1: [] },
             alerts: [],
           }}
         />
       </I18nProvider>,
     )
-    assert.ok(htmlEn.includes("Docs") && htmlEn.includes("Schedule") && htmlEn.includes("Decisions") && htmlEn.includes("Work"), "English workspace tab labels missing")
+    assert.ok(htmlEn.includes('data-testid="workspace-drawer-toggle"'), "workspace-drawer-toggle missing in MessengerView header (en)")
+    assert.ok(htmlEn.includes("Workspace"), "English workspace toggle label missing")
   })
 
   it("WorkspaceDrawer renders all 4 tabs with cite buttons and ko/en i18n", async () => {
@@ -1456,22 +1456,22 @@ describe("대화 화면 (메신저 1차)", () => {
     ] as const) {
       const re = new RegExp(`data-testid="${testid}"[^>]*aria-label="${label}"|aria-label="${label}"[^>]*data-testid="${testid}"`)
       assert.match(htmlEn, re, `${testid} should have en aria-label="${label}"`)
+    }
+  })
+
   it("renders sidebar category headers/dividers, single workspace-drawer-toggle (no duplicate workspace-tab-docs), and mentions-inbox-btn in sidebar", async () => {
     const { I18nProvider } = await import("../i18n/provider.tsx")
     const html = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
         <MessengerView
           disableStream
-          initial={{
+          initialState={{
             channels: [
-              { id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0, category: null } as any,
-              { id: "dev", name: "개발", kind: "channel", visibility: "public", unread: 0, category: "프로젝트" } as any,
+              { id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0, category: null },
+              { id: "dev", name: "개발", kind: "channel", visibility: "public", unread: 0, category: "프로젝트" },
             ],
             messages: { 자유: [] },
             alerts: [],
-            threads: [
-              { id: "t1", channel_id: "자유", title: "스레드1", body: "본문", author_id: "owner", reply_count: 0, last_activity_at: 1000, owner_agent_id: "jina" } as any,
-            ],
             roles: [{ id: "jina", label: "지나" }],
           }}
           initialChannelId="자유"
@@ -1485,7 +1485,73 @@ describe("대화 화면 (메신저 1차)", () => {
     const sidebarEnd = html.indexOf('data-testid="messenger-main"')
     const mentionsIdx = html.indexOf('data-testid="mentions-inbox-btn"')
     assert.ok(mentionsIdx > 0 && mentionsIdx < sidebarEnd, "mentions-inbox-btn should be in left sidebar")
-    // sidebar thread item should show owner badge
-    assert.match(html, /data-testid="sidebar-thread-item-t1"[\s\S]*지나/)
+
+    // ChannelList renders thread owner badge
+    const clHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <ChannelList
+          channels={[{ id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0 }]}
+          activeId="자유"
+          onSelect={() => {}}
+          threads={[
+            { id: "t1", channel_id: "자유", title: "스레드1", body: "본문", author_id: "owner", reply_count: 0, last_activity_at: 1000, owner_agent_id: "jina" },
+          ]}
+          roles={[{ id: "jina", label: "지나" }]}
+        />
+      </I18nProvider>,
+    )
+    assert.match(clHtml, /data-testid="sidebar-thread-item-t1"[\s\S]*지나/)
+  })
+
+  it("renders actor profile popover (human/AI badge, managed channels, DM & Edit Icon buttons) and work-first emoji picker (ko + en)", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const { ReactionBar } = await import("./MessageItem.tsx")
+    const agentMsg = {
+      id: "m-agent",
+      channel_id: "자유",
+      author_id: "jina",
+      author_kind: "agent" as const,
+      body: "안녕하세요",
+      created_at: new Date().toISOString(),
+      reactions: [],
+      attachments: [],
+    }
+    const profileHtmlKo = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={agentMsg}
+          initialProfileOpen
+          channels={[
+            { id: "dev", name: "개발", kind: "channel", visibility: "public", unread: 0, owner_agent_id: "jina" },
+          ]}
+          roles={[{ id: "jina", label: "지나" }]}
+        />
+      </I18nProvider>,
+    )
+    assert.match(profileHtmlKo, /data-testid="actor-profile-popover"/)
+    assert.match(profileHtmlKo, /AI 에이전트/)
+    assert.match(profileHtmlKo, /담당 채널/)
+    assert.match(profileHtmlKo, /#개발/)
+    assert.match(profileHtmlKo, /data-testid="profile-dm-btn"[^>]*>1:1 대화</)
+    assert.match(profileHtmlKo, /data-testid="profile-avatar-btn"[^>]*>아이콘 설정</)
+
+    const pickerKo = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <ReactionBar message={agentMsg} initialPickerOpen />
+      </I18nProvider>,
+    )
+    assert.match(pickerKo, /data-testid="msg-reaction-picker"/)
+    assert.ok(pickerKo.indexOf("업무") < pickerKo.indexOf("소통"), "Work section should appear before Team section (ko)")
+    assert.match(pickerKo, /확인/)
+    assert.match(pickerKo, /좀더 생각해보기/)
+
+    const pickerEn = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <ReactionBar message={agentMsg} initialPickerOpen />
+      </I18nProvider>,
+    )
+    assert.ok(pickerEn.indexOf("Work") < pickerEn.indexOf("Team"), "Work section should appear before Team section (en)")
+    assert.match(pickerEn, /Check/)
+    assert.match(pickerEn, /Think more/)
   })
 })

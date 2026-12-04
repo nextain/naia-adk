@@ -114,6 +114,7 @@ export interface ChannelThreadSummary {
   title: string;
   body: string;
   author_id: string;
+  owner_agent_id?: string | null;
   reply_count: number;
   last_activity_at: number;
 }
@@ -270,6 +271,7 @@ export class MessengerStore {
     if (!cols.some(c => c.name === 'edited_at')) this.db.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER');
     if (!cols.some(c => c.name === 'deleted_at')) this.db.exec('ALTER TABLE messages ADD COLUMN deleted_at INTEGER');
     if (!cols.some(c => c.name === 'thread_title')) this.db.exec('ALTER TABLE messages ADD COLUMN thread_title TEXT');
+    if (!cols.some(c => c.name === 'thread_owner_agent_id')) this.db.exec('ALTER TABLE messages ADD COLUMN thread_owner_agent_id TEXT');
   }
   private migrateChannelColumns() {
     const chCols = this.db.prepare('PRAGMA table_info(channels)').all();
@@ -281,6 +283,9 @@ export class MessengerStore {
     }
     if (!chCols.some(c => c.name === 'owner_agent_id')) {
       this.db.exec('ALTER TABLE channels ADD COLUMN owner_agent_id TEXT');
+    }
+    if (!chCols.some(c => c.name === 'category')) {
+      this.db.exec('ALTER TABLE channels ADD COLUMN category TEXT');
     }
     const memCols = this.db.prepare('PRAGMA table_info(channel_members)').all();
     if (!memCols.some(c => c.name === 'role')) {
@@ -322,10 +327,19 @@ export class MessengerStore {
     if (!messengerRoleIds().includes(trimmed)) fail('Invalid owner_agent_id', 400);
     return trimmed;
   }
-  createChannel(input: { id?: string; name: string; visibility?: ChannelVisibility; owner_agent_id?: string | null }, creator: MessengerAuthor) {
+  private validateChannelCategory(v: unknown): string | null {
+    if (v === null) return null;
+    if (typeof v !== 'string') fail('Invalid channel category', 400);
+    const trimmed = v.trim();
+    if (!trimmed) return null;
+    if ([...trimmed].length > 40 || /[\x00-\x1f\x7f]/.test(trimmed)) fail('Invalid channel category', 400);
+    return trimmed;
+  }
+  createChannel(input: { id?: string; name: string; visibility?: ChannelVisibility; owner_agent_id?: string | null; category?: string | null }, creator: MessengerAuthor) {
     const name = this.validateChannelName(input?.name);
     const visibility = input?.visibility === undefined ? 'public' : this.validateVisibility(input.visibility);
     const ownerAgentId = input?.owner_agent_id === undefined ? null : this.validateOwnerAgentId(input.owner_agent_id);
+    const category = input?.category === undefined ? null : this.validateChannelCategory(input.category);
     let channelId: string;
     if (input?.id !== undefined) {
       if (typeof input.id !== 'string' || !SAFE_BRIDGE_ID_RE.test(input.id)) fail('Invalid channel id', 400);
@@ -339,25 +353,25 @@ export class MessengerStore {
       if (this.db.prepare('SELECT id FROM channels WHERE id=?').get(channelId)) {
         fail('Channel already exists', 409);
       }
-      this.db.prepare('INSERT INTO channels(id,name,kind,visibility,owner_agent_id,created_at) VALUES (?,?,?,?,?,?)').run(channelId, name, 'channel', visibility, ownerAgentId, ts);
+      this.db.prepare('INSERT INTO channels(id,name,kind,visibility,owner_agent_id,category,created_at) VALUES (?,?,?,?,?,?,?)').run(channelId, name, 'channel', visibility, ownerAgentId, category, ts);
       this.db.prepare('INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)').run(channelId, creator.id, creator.kind, 'admin', ts);
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
     }
-    return { id: channelId, name, kind: 'channel' as const, visibility, owner_agent_id: ownerAgentId, created_at: ts, unread: 0, unread_mentions_count: 0, my_role: 'admin' as const };
+    return { id: channelId, name, kind: 'channel' as const, visibility, owner_agent_id: ownerAgentId, category, created_at: ts, unread: 0, unread_mentions_count: 0, my_role: 'admin' as const };
   }
-  updateChannel(channelId: string, patch: { name?: string; visibility?: ChannelVisibility; owner_agent_id?: string | null }, actor: MessengerAuthor) {
-    const ch = this.db.prepare('SELECT id,name,kind,visibility,owner_agent_id,created_at FROM channels WHERE id=?').get(channelId) as any;
+  updateChannel(channelId: string, patch: { name?: string; visibility?: ChannelVisibility; owner_agent_id?: string | null; category?: string | null }, actor: MessengerAuthor) {
+    const ch = this.db.prepare('SELECT id,name,kind,visibility,owner_agent_id,category,created_at FROM channels WHERE id=?').get(channelId) as any;
     if (!ch) fail('Channel not found', 404);
     if (ch.kind !== 'channel') fail('Cannot update DM channel', 400);
-    if (patch?.name === undefined && patch?.visibility === undefined && patch?.owner_agent_id === undefined) {
+    if (patch?.name === undefined && patch?.visibility === undefined && patch?.owner_agent_id === undefined && patch?.category === undefined) {
       fail('No channel fields to update', 400);
     }
     const isAdmin = this.isChannelAdmin(channelId, actor);
-    const ownerOnlyPatch = patch?.name === undefined && patch?.visibility === undefined && patch?.owner_agent_id !== undefined;
-    if (!isAdmin && !(ownerOnlyPatch && actor.kind === 'human' && this.canAccess(channelId, actor))) {
+    const nonAdminAllowedPatch = patch?.name === undefined && patch?.visibility === undefined && (patch?.owner_agent_id !== undefined || patch?.category !== undefined);
+    if (!isAdmin && !(nonAdminAllowedPatch && actor.kind === 'human' && this.canAccess(channelId, actor))) {
       fail('Channel admin required', 403);
     }
     const nextName = patch?.name !== undefined ? this.validateChannelName(patch.name) : String(ch.name);
@@ -365,12 +379,15 @@ export class MessengerStore {
     const nextOwnerAgentId = patch?.owner_agent_id !== undefined
       ? this.validateOwnerAgentId(patch.owner_agent_id)
       : (ch.owner_agent_id ? String(ch.owner_agent_id) : null);
-    this.db.prepare('UPDATE channels SET name=?,visibility=?,owner_agent_id=? WHERE id=?').run(nextName, nextVisibility, nextOwnerAgentId, channelId);
+    const nextCategory = patch?.category !== undefined
+      ? this.validateChannelCategory(patch.category)
+      : (ch.category ? String(ch.category) : null);
+    this.db.prepare('UPDATE channels SET name=?,visibility=?,owner_agent_id=?,category=? WHERE id=?').run(nextName, nextVisibility, nextOwnerAgentId, nextCategory, channelId);
     if (nextVisibility === 'private') {
       this.db.prepare('INSERT OR IGNORE INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)')
         .run(channelId, actor.id, actor.kind, isAdmin ? 'admin' : 'member', this.now());
     }
-    return { id: channelId, name: nextName, kind: 'channel' as const, visibility: nextVisibility, owner_agent_id: nextOwnerAgentId, created_at: Number(ch.created_at), my_role: isAdmin ? ('admin' as const) : null };
+    return { id: channelId, name: nextName, kind: 'channel' as const, visibility: nextVisibility, owner_agent_id: nextOwnerAgentId, category: nextCategory, created_at: Number(ch.created_at), my_role: isAdmin ? ('admin' as const) : null };
   }
   listChannelMembers(channelId: string, actor: MessengerAuthor): ChannelMember[] {
     if (!this.db.prepare('SELECT id FROM channels WHERE id=?').get(channelId)) fail('Channel not found', 404);
@@ -551,7 +568,7 @@ export class MessengerStore {
         this.db.prepare('INSERT OR IGNORE INTO channel_members(channel_id,member_id,member_kind) VALUES (?,?,?)').run(id,role,'agent');
       }
     }
-    return this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,c.owner_agent_id,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE (c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) ORDER BY c.created_at,c.rowid`).all(readerId, reader.kind, readerId, reader.kind, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, readerId, reader.kind, readerId, reader.kind);
+    return this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,c.owner_agent_id,c.category,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE (c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) ORDER BY c.created_at,c.rowid`).all(readerId, reader.kind, readerId, reader.kind, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, readerId, reader.kind, readerId, reader.kind);
   }
   message(id: string, reader: MessengerAuthor): MessengerMessage | undefined {
     const row = this.db.prepare('SELECT * FROM messages WHERE id=?').get(id);
@@ -580,7 +597,7 @@ export class MessengerStore {
     body: string,
     replyTo?: string,
     allowEmptyBody = false,
-    opts?: { threadRootId?: string; threadTitle?: string; txnId?: string; taskId?: string },
+    opts?: { threadRootId?: string; threadTitle?: string; threadOwnerAgentId?: string | null; txnId?: string; taskId?: string },
   ): { message: MessengerMessage; existed: boolean } {
     if (typeof body !== 'string' || (!allowEmptyBody && !body.trim()) || [...body].length > 64000) fail('Invalid message body');
     if (!this.db.prepare('SELECT id FROM channels WHERE id=?').get(channelId)) fail('Channel not found',404);
@@ -602,8 +619,8 @@ export class MessengerStore {
     }
     const id = ulid(this.now());
     try {
-      this.db.prepare('INSERT INTO messages(id,channel_id,author_id,author_kind,body,reply_to_id,thread_root_id,created_at,edited_at,txn_id,task_id,thread_title) VALUES (?,?,?,?,?,?,?,?,NULL,?,?,?)')
-        .run(id,channelId,author.id,author.kind,body,replyTo ?? null,threadRootId,this.now(),opts?.txnId ?? null,opts?.taskId ?? null,opts?.threadTitle ?? null);
+      this.db.prepare('INSERT INTO messages(id,channel_id,author_id,author_kind,body,reply_to_id,thread_root_id,created_at,edited_at,txn_id,task_id,thread_title,thread_owner_agent_id) VALUES (?,?,?,?,?,?,?,?,NULL,?,?,?,?)')
+        .run(id,channelId,author.id,author.kind,body,replyTo ?? null,threadRootId,this.now(),opts?.txnId ?? null,opts?.taskId ?? null,opts?.threadTitle ?? null,opts?.threadOwnerAgentId ?? null);
     } catch (err: unknown) {
       const e = err as { code?: string; errcode?: number; message?: string } | null;
       const errMsg = String(e?.message ?? '');
@@ -651,7 +668,7 @@ export class MessengerStore {
   createChannelThread(
     channelId: string,
     author: MessengerAuthor,
-    input: { title?: unknown; body?: unknown },
+    input: { title?: unknown; body?: unknown; owner_agent_id?: unknown },
   ): { message: MessengerMessage; thread: ChannelThreadSummary } {
     const ch = this.db.prepare('SELECT id, kind FROM channels WHERE id=?').get(channelId) as { id: string; kind: string } | undefined;
     if (!ch) fail('Channel not found', 404);
@@ -661,10 +678,12 @@ export class MessengerStore {
     const trimmedTitle = input.title.trim();
     if (!trimmedTitle || [...trimmedTitle].length > 120) fail('Invalid thread title', 400);
     if (input?.body !== undefined && typeof input.body !== 'string') fail('Invalid thread body', 400);
+    const ownerAgentId = input?.owner_agent_id === undefined ? null : this.validateOwnerAgentId(input.owner_agent_id);
     const trimmedBody = typeof input?.body === 'string' ? input.body.trim() : '';
     const finalBody = trimmedBody || trimmedTitle;
     const { message } = this.createMessageWithStatus(channelId, author, finalBody, undefined, false, {
       threadTitle: trimmedTitle,
+      threadOwnerAgentId: ownerAgentId,
     });
     const thread: ChannelThreadSummary = {
       id: message.id,
@@ -672,10 +691,59 @@ export class MessengerStore {
       title: trimmedTitle,
       body: message.body,
       author_id: message.author_id,
+      owner_agent_id: ownerAgentId,
       reply_count: 0,
       last_activity_at: message.created_at,
     };
     return { message, thread };
+  }
+  updateChannelThread(
+    channelId: string,
+    rootId: string,
+    patch: { owner_agent_id?: unknown; title?: unknown },
+    actor: MessengerAuthor,
+  ): ChannelThreadSummary {
+    const ch = this.db.prepare('SELECT id, kind FROM channels WHERE id=?').get(channelId) as { id: string; kind: string } | undefined;
+    if (!ch) fail('Channel not found', 404);
+    if (!this.canAccess(channelId, actor)) fail('Channel membership required', 403);
+    if (actor.kind !== 'human') fail('Human actor required', 403);
+    if (ch.kind === 'dm') fail('Cannot update thread in DM channel', 400);
+    if (patch?.owner_agent_id === undefined && patch?.title === undefined) {
+      fail('No thread fields to update', 400);
+    }
+    const row = this.db.prepare(
+      'SELECT id, channel_id, thread_title, thread_owner_agent_id, body, author_id, created_at FROM messages WHERE id=? AND channel_id=? AND thread_root_id IS NULL AND deleted_at IS NULL',
+    ).get(rootId, channelId) as any;
+    if (!row) fail('Thread not found', 404);
+    const nextOwner = patch?.owner_agent_id !== undefined
+      ? this.validateOwnerAgentId(patch.owner_agent_id)
+      : (row.thread_owner_agent_id ? String(row.thread_owner_agent_id) : null);
+    let nextTitle = row.thread_title ? String(row.thread_title) : null;
+    if (patch?.title !== undefined) {
+      if (typeof patch.title !== 'string') fail('Invalid thread title', 400);
+      const trimmed = patch.title.trim();
+      if (!trimmed || [...trimmed].length > 120) fail('Invalid thread title', 400);
+      nextTitle = trimmed;
+    }
+    this.db.prepare('UPDATE messages SET thread_owner_agent_id=?, thread_title=? WHERE id=?').run(nextOwner, nextTitle, rootId);
+    const updated = this.db.prepare(`
+      SELECT
+        m.id,
+        m.channel_id,
+        m.thread_title,
+        m.thread_owner_agent_id,
+        m.body,
+        m.author_id,
+        m.created_at,
+        (SELECT count(*) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL) AS reply_count,
+        COALESCE(
+          (SELECT MAX(r.created_at) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL),
+          m.created_at
+        ) AS last_activity_at
+      FROM messages m
+      WHERE m.id = ?
+    `).get(rootId) as any;
+    return this.mapThreadRow(updated);
   }
   private mapThreadRow(r: any): ChannelThreadSummary {
     const rawTitle = r.thread_title ? String(r.thread_title).trim() : '';
@@ -686,6 +754,7 @@ export class MessengerStore {
       title: rawTitle || fallbackTitle,
       body: String(r.body ?? ''),
       author_id: String(r.author_id),
+      owner_agent_id: r.thread_owner_agent_id ? String(r.thread_owner_agent_id) : null,
       reply_count: Number(r.reply_count ?? 0),
       last_activity_at: Number(r.last_activity_at ?? r.created_at ?? 0),
     };
@@ -699,6 +768,7 @@ export class MessengerStore {
         m.id,
         m.channel_id,
         m.thread_title,
+        m.thread_owner_agent_id,
         m.body,
         m.author_id,
         m.created_at,
@@ -723,6 +793,7 @@ export class MessengerStore {
         m.id,
         m.channel_id,
         m.thread_title,
+        m.thread_owner_agent_id,
         m.body,
         m.author_id,
         m.created_at,
