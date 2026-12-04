@@ -1456,6 +1456,36 @@ describe("대화 화면 (메신저 1차)", () => {
     ] as const) {
       const re = new RegExp(`data-testid="${testid}"[^>]*aria-label="${label}"|aria-label="${label}"[^>]*data-testid="${testid}"`)
       assert.match(htmlEn, re, `${testid} should have en aria-label="${label}"`)
-    }
+  it("renders sidebar category headers/dividers, single workspace-drawer-toggle (no duplicate workspace-tab-docs), and mentions-inbox-btn in sidebar", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView
+          disableStream
+          initial={{
+            channels: [
+              { id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0, category: null } as any,
+              { id: "dev", name: "개발", kind: "channel", visibility: "public", unread: 0, category: "프로젝트" } as any,
+            ],
+            messages: { 자유: [] },
+            alerts: [],
+            threads: [
+              { id: "t1", channel_id: "자유", title: "스레드1", body: "본문", author_id: "owner", reply_count: 0, last_activity_at: 1000, owner_agent_id: "jina" } as any,
+            ],
+            roles: [{ id: "jina", label: "지나" }],
+          }}
+          initialChannelId="자유"
+        />
+      </I18nProvider>,
+    )
+    assert.match(html, /data-testid="channel-category-header-프로젝트"/)
+    assert.match(html, /data-testid="workspace-drawer-toggle"/)
+    assert.doesNotMatch(html, /data-testid="workspace-tab-docs"/, "workspace tabs must not be duplicated in channel header when drawer is closed")
+    // mentions-inbox-btn should appear inside the sidebar (before messenger-main)
+    const sidebarEnd = html.indexOf('data-testid="messenger-main"')
+    const mentionsIdx = html.indexOf('data-testid="mentions-inbox-btn"')
+    assert.ok(mentionsIdx > 0 && mentionsIdx < sidebarEnd, "mentions-inbox-btn should be in left sidebar")
+    // sidebar thread item should show owner badge
+    assert.match(html, /data-testid="sidebar-thread-item-t1"[\s\S]*지나/)
   })
 })

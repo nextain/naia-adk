@@ -493,6 +493,44 @@ describe('messenger wake and response watch', () => {
         .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
         .sort()
       expect(m4Roles).toEqual(['jina', 'minho', 'naia'])
+  it('routes unmentioned thread replies to thread_owner_agent_id overriding channel owner, falls back to channel owner when null, and respects explicit @mentions', () => {
+    const previous = process.env.NAIA_MESSENGER_ROLES
+    process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나,naia:나이아'
+    try {
+      const s = setup()
+      const human = { id: 'owner', kind: 'human' as const }
+      ;(s.store as any).createChannel({ id: 'th-route-ch', name: '스레드라우팅', visibility: 'public', owner_agent_id: 'jina' }, human)
+
+      // 1. Thread with thread_owner_agent_id = minho (overrides channel owner jina)
+      const { thread: thMinho } = (s.store as any).createChannelThread('th-route-ch', human, {
+        title: '민호 담당 스레드',
+        owner_agent_id: 'minho',
+      })
+      const r1 = s.store.createMessage('th-route-ch', human, '민호님 확인 부탁합니다', undefined, false, { threadRootId: thMinho.id })
+      s.watch.onMessage(r1)
+      const r1Roles = fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${r1.id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+      expect(r1Roles).toEqual(['minho'])
+
+      // 2. Thread with thread_owner_agent_id = null -> falls back to channel owner (jina)
+      const { thread: thNull } = (s.store as any).createChannelThread('th-route-ch', human, {
+        title: '채널 기본 담당 스레드',
+      })
+      const r2 = s.store.createMessage('th-route-ch', human, '채널 담당자 확인 부탁', undefined, false, { threadRootId: thNull.id })
+      s.watch.onMessage(r2)
+      const r2Roles = fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${r2.id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+      expect(r2Roles).toEqual(['jina'])
+
+      // 3. Explicit @naia inside minho's thread -> wakes ONLY naia
+      const r3 = s.store.createMessage('th-route-ch', human, '@naia 이것만 봐주세요', undefined, false, { threadRootId: thMinho.id })
+      s.watch.onMessage(r3)
+      const r3Roles = fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${r3.id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+      expect(r3Roles).toEqual(['naia'])
     } finally {
       process.env.NAIA_MESSENGER_ROLES = previous
     }

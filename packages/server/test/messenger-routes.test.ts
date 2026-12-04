@@ -1251,4 +1251,81 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
     fs.rmSync(dir, { recursive: true, force: true })
   }
  })
+
+ it('supports channel category in POST/PATCH /channels and per-thread owner_agent_id in POST/PATCH /channels/:id/threads with SSE thread_updated', async () => {
+  const previous = process.env.NAIA_MESSENGER_ROLES
+  process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나'
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'messenger-route-cat-thread-'))
+  const dbPath = path.join(dir, 'messenger.db')
+  try {
+    const { app, headers, url } = await fixture({ dbPath })
+    const store = new MessengerStore(dbPath)
+    try {
+      // Channel category create + patch + validation
+      const chRes = await app.inject({
+        method: 'POST',
+        url: `${url}/channels`,
+        headers,
+        payload: { id: 'cat-route', name: '카테고리방', category: '  핵심업무  ' },
+      })
+      expect(chRes.statusCode).toBe(201)
+      expect(chRes.json().category).toBe('핵심업무')
+
+      const patchChRes = await app.inject({
+        method: 'PATCH',
+        url: `${url}/channels/cat-route`,
+        headers,
+        payload: { category: '' },
+      })
+      expect(patchChRes.statusCode).toBe(200)
+      expect(patchChRes.json().category).toBeNull()
+
+      const badCatRes = await app.inject({
+        method: 'PATCH',
+        url: `${url}/channels/cat-route`,
+        headers,
+        payload: { category: 'x'.repeat(41) },
+      })
+      expect(badCatRes.statusCode).toBe(400)
+
+      // Thread creation with owner_agent_id
+      const tCreate = await app.inject({
+        method: 'POST',
+        url: `${url}/channels/${encodeURIComponent('자유')}/threads`,
+        headers,
+        payload: { title: '스레드 오너 테스트', owner_agent_id: 'jina' },
+      })
+      expect(tCreate.statusCode).toBe(201)
+      const threadId = tCreate.json().thread.id
+      expect(tCreate.json().thread.owner_agent_id).toBe('jina')
+
+      // PATCH thread owner_agent_id -> 200 + SSE thread_updated
+      const beforeEvt = store.eventsAfter(0).at(-1)?.id ?? 0
+      const tPatch = await app.inject({
+        method: 'PATCH',
+        url: `${url}/channels/${encodeURIComponent('자유')}/threads/${encodeURIComponent(threadId)}`,
+        headers,
+        payload: { owner_agent_id: 'minho' },
+      })
+      expect(tPatch.statusCode).toBe(200)
+      expect(tPatch.json().thread.owner_agent_id).toBe('minho')
+      const events = store.eventsAfter(beforeEvt)
+      expect(events.some((e: any) => e.type === 'thread_updated' && e.data?.thread?.id === threadId && e.data?.thread?.owner_agent_id === 'minho')).toBe(true)
+
+      // Invalid owner_agent_id -> 400
+      const badThreadPatch = await app.inject({
+        method: 'PATCH',
+        url: `${url}/channels/${encodeURIComponent('자유')}/threads/${encodeURIComponent(threadId)}`,
+        headers,
+        payload: { owner_agent_id: 'no-such-agent' },
+      })
+      expect(badThreadPatch.statusCode).toBe(400)
+    } finally {
+      store.close()
+    }
+  } finally {
+    process.env.NAIA_MESSENGER_ROLES = previous
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+ })
 })
