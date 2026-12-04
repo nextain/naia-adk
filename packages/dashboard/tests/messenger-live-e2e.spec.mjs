@@ -827,6 +827,86 @@ with sync_playwright() as p:
     )
     log_step(f"   Sidebar owner badge visible and channel reorder persisted across reload ({src_id} -> first)")
 
+    # 24. Channel rename/delete + Thread rename/delete with reload persistence
+    log_step("24. Channel rename/delete and Thread rename/delete with reload persistence")
+    mgmt_ch = page.evaluate("""async () => {
+        const res = await fetch('/api/portal/messenger/channels', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id: 'e2e-mgmt-ch', name: '관리임시채널', visibility: 'public' }),
+        });
+        return { ok: res.ok, status: res.status, data: await res.json() };
+    }""")
+    assert mgmt_ch["ok"], f"Failed to create mgmt channel: {mgmt_ch}"
+    mgmt_th = page.evaluate("""async () => {
+        const res = await fetch('/api/portal/messenger/channels/e2e-mgmt-ch/threads', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ title: '초기 스레드 제목', body: '스레드 첫 글' }),
+        });
+        return { ok: res.ok, status: res.status, data: await res.json() };
+    }""")
+    assert mgmt_th["ok"], f"Failed to create mgmt thread: {mgmt_th}"
+    mgmt_th_id = mgmt_th["data"]["thread"]["id"]
+
+    page.reload(wait_until="domcontentloaded", timeout=30000)
+    page.locator('[data-testid="channel-item"][data-channel-id="e2e-mgmt-ch"]').wait_for(state="visible", timeout=15000)
+    page.locator('[data-testid="channel-item"][data-channel-id="e2e-mgmt-ch"]').click()
+
+    # Rename channel via ChannelSettingsPanel
+    page.locator('[data-testid="channel-settings-btn"]').click()
+    page.locator('[data-testid="channel-rename-input"]').wait_for(state="visible", timeout=10000)
+    page.locator('[data-testid="channel-rename-input"]').fill("개명된관리채널")
+    page.locator('[data-testid="channel-rename-save"]').click()
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="channel-item"][data-channel-id="e2e-mgmt-ch"]');
+            return Boolean(el && el.textContent && el.textContent.includes('개명된관리채널'));
+        }""",
+        timeout=10000,
+    )
+    page.reload(wait_until="domcontentloaded", timeout=30000)
+    page.locator('[data-testid="channel-item"][data-channel-id="e2e-mgmt-ch"]').wait_for(state="visible", timeout=15000)
+    assert "개명된관리채널" in page.locator('[data-testid="channel-item"][data-channel-id="e2e-mgmt-ch"]').inner_text()
+
+    # Open thread, rename thread, verify reload persistence, then delete thread
+    page.locator(f'[data-testid="sidebar-thread-item-{mgmt_th_id}"]').wait_for(state="visible", timeout=10000)
+    page.locator(f'[data-testid="sidebar-thread-item-{mgmt_th_id}"]').click()
+    page.locator('[data-testid="thread-rename-input"]').wait_for(state="visible", timeout=10000)
+    page.locator('[data-testid="thread-rename-input"]').fill("변경된 스레드 제목")
+    page.locator('[data-testid="thread-rename-save"]').click()
+    page.wait_for_function(
+        """(tid) => {
+            const el = document.querySelector('[data-testid="sidebar-thread-item-' + tid + '"]');
+            return Boolean(el && el.textContent && el.textContent.includes('변경된 스레드 제목'));
+        }""",
+        arg=mgmt_th_id,
+        timeout=10000,
+    )
+    page.reload(wait_until="domcontentloaded", timeout=30000)
+    page.locator(f'[data-testid="sidebar-thread-item-{mgmt_th_id}"]').wait_for(state="visible", timeout=15000)
+    assert "변경된 스레드 제목" in page.locator(f'[data-testid="sidebar-thread-item-{mgmt_th_id}"]').inner_text()
+
+    page.locator(f'[data-testid="sidebar-thread-item-{mgmt_th_id}"]').click()
+    page.locator('[data-testid="thread-delete-btn"]').wait_for(state="visible", timeout=10000)
+    page.locator('[data-testid="thread-delete-btn"]').click()
+    page.locator('[data-testid="thread-delete-confirm"]').click()
+    page.locator('[data-testid="thread-panel"]').wait_for(state="hidden", timeout=10000)
+    page.locator(f'[data-testid="sidebar-thread-item-{mgmt_th_id}"]').wait_for(state="detached", timeout=10000)
+
+    # Delete channel via ChannelSettingsPanel (2-step confirm) and verify reload persistence
+    page.locator('[data-testid="channel-item"][data-channel-id="e2e-mgmt-ch"]').click()
+    page.locator('[data-testid="channel-settings-btn"]').click()
+    page.locator('[data-testid="channel-delete-btn"]').wait_for(state="visible", timeout=10000)
+    page.locator('[data-testid="channel-delete-btn"]').click()
+    page.locator('[data-testid="channel-delete-confirm"]').click()
+    page.locator('[data-testid="channel-item"][data-channel-id="e2e-mgmt-ch"]').wait_for(state="detached", timeout=10000)
+    page.reload(wait_until="domcontentloaded", timeout=30000)
+    page.locator('[data-testid="channel-list"]').wait_for(state="visible", timeout=15000)
+    assert page.locator('[data-testid="channel-item"][data-channel-id="e2e-mgmt-ch"]').count() == 0
+    assert page.locator(f'[data-testid="sidebar-thread-item-{mgmt_th_id}"]').count() == 0
+    log_step("   Channel rename/delete and Thread rename/delete persisted across reload")
+
     browser.close()
 
 result = {

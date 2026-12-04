@@ -30,6 +30,8 @@ import {
   createChannelThread,
   createGroup,
   decideApproval,
+  deleteChannel,
+  deleteChannelThread,
   deleteGroup,
   deleteMessage,
   dismissAlert,
@@ -103,7 +105,7 @@ import {
 } from "./messenger"
 import { useLocale, useT } from "../i18n/provider.tsx"
 
-const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "alert_dismissed", "channel", "channel_member", "channels_reordered", "avatar_updated", "group_updated", "thread_created", "thread_updated"]
+const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "alert_dismissed", "channel", "channel_member", "channel_deleted", "channels_reordered", "avatar_updated", "group_updated", "thread_created", "thread_updated", "thread_deleted"]
 const PAGE_SIZE = 50
 const SIDE_WIDTH_KEY = "messages.sideWidth"
 
@@ -500,7 +502,156 @@ export interface ThreadPanelProps {
   roles?: readonly MentionRole[]
   threadOwnerAgentId?: string | null
   onUpdateThreadOwner?: (ownerAgentId: string | null) => Promise<void>
+  onRenameThread?: (title: string) => Promise<void>
+  onDeleteThread?: () => Promise<void>
   draftControl?: { draft: ComposerDraft; update: React.Dispatch<React.SetStateAction<ComposerDraft>> }
+}
+
+function ThreadHeaderControls({
+  threadRoot,
+  activeChannel,
+  roles,
+  threadOwnerAgentId,
+  onUpdateThreadOwner,
+  onRenameThread,
+  onDeleteThread,
+  onClose,
+}: {
+  threadRoot: Message
+  activeChannel: Channel | null
+  roles: readonly MentionRole[]
+  threadOwnerAgentId: string | null
+  onUpdateThreadOwner?: (ownerAgentId: string | null) => Promise<void>
+  onRenameThread?: (title: string) => Promise<void>
+  onDeleteThread?: () => Promise<void>
+  onClose: () => void
+}) {
+  const t = useT()
+  const S = getMessengerStrings(useLocale())
+  const [threadTitle, setThreadTitle] = useState(threadRoot.thread_title ?? "")
+  const [confirmDeleteThread, setConfirmDeleteThread] = useState(false)
+  const [threadBusy, setThreadBusy] = useState(false)
+
+  useEffect(() => {
+    setThreadTitle(threadRoot.thread_title ?? "")
+    setConfirmDeleteThread(false)
+  }, [threadRoot.id, threadRoot.thread_title])
+
+  const submitRenameThread = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!onRenameThread || !threadTitle.trim()) return
+    setThreadBusy(true)
+    try {
+      await onRenameThread(threadTitle.trim())
+    } finally {
+      setThreadBusy(false)
+    }
+  }
+
+  const handleConfirmDeleteThread = async () => {
+    if (!onDeleteThread) return
+    setThreadBusy(true)
+    try {
+      await onDeleteThread()
+    } finally {
+      setThreadBusy(false)
+      setConfirmDeleteThread(false)
+    }
+  }
+
+  return (
+    <header className="flex flex-col gap-1.5 border-b border-neutral-800 px-3 py-2">
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          {onRenameThread && activeChannel?.kind !== "dm" ? (
+            <form onSubmit={submitRenameThread} className="flex items-center gap-1.5">
+              <input
+                type="text"
+                data-testid="thread-rename-input"
+                value={threadTitle}
+                onChange={(e) => setThreadTitle(e.target.value)}
+                maxLength={120}
+                placeholder={t("msg.threadRenamePlaceholder")}
+                aria-label={t("msg.threadRenamePlaceholder")}
+                className="min-w-0 flex-1 rounded border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-sm font-semibold text-neutral-100 placeholder:text-neutral-500"
+              />
+              <button
+                type="submit"
+                data-testid="thread-rename-save"
+                disabled={threadBusy || !threadTitle.trim()}
+                className="shrink-0 rounded bg-blue-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+              >
+                {t("msg.threadRenameSave")}
+              </button>
+            </form>
+          ) : (
+            <div className="truncate text-sm font-semibold text-neutral-100">
+              {threadRoot.thread_title || S.thread}
+            </div>
+          )}
+          {activeChannel && <div className="text-xs text-neutral-500">{channelLabel(activeChannel)}</div>}
+        </div>
+        <button type="button" aria-label={S.closePanel} onClick={onClose} className="shrink-0 p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-900">
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+      {(onUpdateThreadOwner || onDeleteThread) && activeChannel?.kind !== "dm" && (
+        <div className="flex items-center justify-between gap-2">
+          {onUpdateThreadOwner ? (
+            <select
+              data-testid="thread-owner-select"
+              aria-label={t("msg.threadOwnerLabel")}
+              value={threadOwnerAgentId ?? ""}
+              onChange={(e) => void onUpdateThreadOwner(e.target.value || null)}
+              className="shrink-0 max-w-44 rounded border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-xs text-neutral-200"
+            >
+              <option value="">{t("msg.threadOwnerInherit")}</option>
+              {roles.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.label ? `${r.label} (@${r.id})` : `@${r.id}`}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span />
+          )}
+          {onDeleteThread && (
+            confirmDeleteThread ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="thread-delete-confirm"
+                  disabled={threadBusy}
+                  onClick={() => void handleConfirmDeleteThread()}
+                  className="rounded bg-red-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                >
+                  {t("msg.threadDeleteConfirmBtn")}
+                </button>
+                <button
+                  type="button"
+                  disabled={threadBusy}
+                  onClick={() => setConfirmDeleteThread(false)}
+                  className="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800"
+                >
+                  {t("msg.cancel")}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid="thread-delete-btn"
+                disabled={threadBusy}
+                onClick={() => setConfirmDeleteThread(true)}
+                className="shrink-0 rounded border border-red-900/60 px-2 py-0.5 text-xs text-red-300 hover:bg-red-950/60 disabled:opacity-50"
+              >
+                {t("msg.threadDelete")}
+              </button>
+            )
+          )}
+        </div>
+      )}
+    </header>
+  )
 }
 
 export function ThreadPanel({
@@ -518,39 +669,23 @@ export function ThreadPanel({
   roles = [],
   threadOwnerAgentId = null,
   onUpdateThreadOwner,
+  onRenameThread,
+  onDeleteThread,
   draftControl,
 }: ThreadPanelProps) {
-  const t = useT()
   const S = getMessengerStrings(useLocale())
   return (
     <section data-testid="thread-panel" aria-label={S.thread} className="flex h-full min-h-0 flex-col bg-neutral-950">
-      <header className="flex items-center gap-2 border-b border-neutral-800 px-3 py-2">
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-semibold text-neutral-100">
-            {threadRoot.thread_title || S.thread}
-          </div>
-          {activeChannel && <div className="text-xs text-neutral-500">{channelLabel(activeChannel)}</div>}
-        </div>
-        {onUpdateThreadOwner && activeChannel?.kind !== "dm" && (
-          <select
-            data-testid="thread-owner-select"
-            aria-label={t("msg.threadOwnerLabel")}
-            value={threadOwnerAgentId ?? ""}
-            onChange={(e) => void onUpdateThreadOwner(e.target.value || null)}
-            className="shrink-0 max-w-36 rounded border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-xs text-neutral-200"
-          >
-            <option value="">{t("msg.threadOwnerInherit")}</option>
-            {roles.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.label ? `${r.label} (@${r.id})` : `@${r.id}`}
-              </option>
-            ))}
-          </select>
-        )}
-        <button type="button" aria-label={S.closePanel} onClick={onClose} className="shrink-0 p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-900">
-          <X className="w-4 h-4" />
-        </button>
-      </header>
+      <ThreadHeaderControls
+        threadRoot={threadRoot}
+        activeChannel={activeChannel}
+        roles={roles}
+        threadOwnerAgentId={threadOwnerAgentId}
+        onUpdateThreadOwner={onUpdateThreadOwner}
+        onRenameThread={onRenameThread}
+        onDeleteThread={onDeleteThread}
+        onClose={onClose}
+      />
       <div className="min-h-0 flex-1 overflow-y-auto py-2">
         <MessageItem
           message={threadRoot}
@@ -599,6 +734,7 @@ export interface ChannelSettingsPanelProps {
   roles?: readonly MentionRole[]
   onClose: () => void
   onUpdateChannel: (patch: { name?: string; visibility?: ChannelVisibility; owner_agent_id?: string | null; category?: string | null }) => Promise<void>
+  onDeleteChannel?: () => Promise<void>
   onAddMember: (input: { memberId: string; role: ChannelMemberRole; memberKind?: "human" | "agent" }) => Promise<void>
   onRemoveMember: (memberId: string) => Promise<void>
 }
@@ -610,6 +746,7 @@ export function ChannelSettingsPanel({
   roles = [],
   onClose,
   onUpdateChannel,
+  onDeleteChannel,
   onAddMember,
   onRemoveMember,
 }: ChannelSettingsPanelProps) {
@@ -620,6 +757,7 @@ export function ChannelSettingsPanel({
   const [category, setCategory] = useState<string>(channel.category ?? "")
   const [inviteId, setInviteId] = useState("")
   const [inviteRole, setInviteRole] = useState<ChannelMemberRole>("member")
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -628,6 +766,7 @@ export function ChannelSettingsPanel({
     setVisibility(channel.visibility ?? "public")
     setOwnerAgentId(channel.owner_agent_id ?? "")
     setCategory(channel.category ?? "")
+    setConfirmDelete(false)
   }, [channel.id, channel.name, channel.visibility, channel.owner_agent_id, channel.category])
 
   const submitOwner = async (e: React.FormEvent) => {
@@ -750,7 +889,7 @@ export function ChannelSettingsPanel({
         {isAdmin && (
           <form data-testid="channel-edit-form" onSubmit={submitUpdate} className="space-y-2 border-b border-neutral-800 pb-4">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-neutral-400">{t("msg.channelSettings")}</div>
+              <div className="text-xs font-semibold text-neutral-400">{t("msg.channelRenameLabel")}</div>
               <button
                 type="button"
                 data-testid="channel-visibility-toggle"
@@ -763,7 +902,7 @@ export function ChannelSettingsPanel({
             </div>
             <input
               type="text"
-              data-testid="channel-edit-name"
+              data-testid="channel-rename-input"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t("msg.channelName")}
@@ -780,13 +919,64 @@ export function ChannelSettingsPanel({
             </select>
             <button
               type="submit"
-              disabled={busy}
-              data-testid="channel-edit-submit"
+              disabled={busy || !name.trim()}
+              data-testid="channel-rename-save"
               className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
             >
               {t("msg.save")}
             </button>
           </form>
+        )}
+
+        {isAdmin && onDeleteChannel && (
+          <div className="space-y-2 border-b border-neutral-800 pb-4">
+            <div className="text-xs font-semibold text-red-400">{t("msg.channelDelete")}</div>
+            {confirmDelete ? (
+              <div className="space-y-2 rounded-md border border-red-900/60 bg-red-950/30 p-2.5">
+                <p className="text-xs text-red-200">{t("msg.channelDeleteConfirm")}</p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="channel-delete-confirm"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true)
+                      setError(null)
+                      try {
+                        await onDeleteChannel()
+                      } catch {
+                        setError(t("msg.channelDeleteFailed"))
+                      } finally {
+                        setBusy(false)
+                        setConfirmDelete(false)
+                      }
+                    }}
+                    className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                  >
+                    {t("msg.channelDeleteConfirmBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setConfirmDelete(false)}
+                    className="rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:bg-neutral-800"
+                  >
+                    {t("msg.cancel")}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid="channel-delete-btn"
+                disabled={busy}
+                onClick={() => setConfirmDelete(true)}
+                className="rounded-md border border-red-900/70 px-3 py-1.5 text-xs font-medium text-red-300 hover:bg-red-950/60 disabled:opacity-50"
+              >
+                {t("msg.channelDelete")}
+              </button>
+            )}
+          </div>
         )}
 
         <div className="space-y-2">
@@ -1284,12 +1474,42 @@ export function MessengerView({
         return
       }
       if (type === "thread_updated") {
-        const payload = data as { thread?: ChannelThread } | null
-        if (payload?.thread) {
-          const th = payload.thread
-          setThreads((prev) => prev.map((x) => (x.id === th.id ? { ...x, ...th } : x)))
+        const payload = data as { thread?: ChannelThread; id?: string; channel_id?: string; title?: string; owner_agent_id?: string | null } | null
+        const th = payload?.thread
+        const tid = th?.id ?? payload?.id
+        const tcid = th?.channel_id ?? payload?.channel_id
+        const ttitle = th?.title ?? payload?.title
+        if (tid) {
+          setThreads((prev) => prev.map((x) => (x.id === tid ? { ...x, ...(th ?? {}), ...(ttitle !== undefined ? { title: ttitle } : {}) } : x)))
+          if (tcid && ttitle !== undefined) {
+            setState((s) => {
+              const list = s.messages[tcid]
+              if (!list) return s
+              return { ...s, messages: { ...s.messages, [tcid]: list.map((m) => (m.id === tid ? { ...m, thread_title: ttitle } : m)) } }
+            })
+          }
         }
         return
+      }
+      if (type === "thread_deleted") {
+        const payload = data as { id?: string; channel_id?: string } | null
+        if (payload?.id) {
+          setThreads((prev) => prev.filter((x) => x.id !== payload.id))
+          setPanel((p) => (p?.kind === "thread" && p.rootId === payload.id ? null : p))
+        }
+      }
+      if (type === "channel_deleted") {
+        const payload = data as { id?: string } | null
+        if (payload?.id) {
+          const deletedId = payload.id
+          setThreads((prev) => prev.filter((x) => x.channel_id !== deletedId))
+          if (activeRef.current === deletedId) {
+            setPanel(null)
+            const fallback = stateRef.current.channels.find((c) => c.id !== deletedId)
+            if (fallback) selectChannel(fallback.id)
+            else setActiveId(null)
+          }
+        }
       }
       if (type === "message") {
         const msg = data as Message | null
@@ -1646,6 +1866,24 @@ export function MessengerView({
             channels: s.channels.map((c) => (c.id === activeChannel.id ? { ...c, ...updated } : c)),
           }))
         }}
+        onDeleteChannel={async () => {
+          const deletedId = activeChannel.id
+          await deleteChannel(deletedId, f)
+          const remaining = state.channels.filter((c) => c.id !== deletedId)
+          setState((s) => {
+            const { [deletedId]: _removed, ...restMessages } = s.messages
+            return {
+              ...s,
+              channels: s.channels.filter((c) => c.id !== deletedId),
+              messages: restMessages,
+              alerts: s.alerts.filter((a) => a.channel_id !== deletedId),
+            }
+          })
+          setThreads((prev) => prev.filter((x) => x.channel_id !== deletedId))
+          setPanel(null)
+          if (remaining[0]) selectChannel(remaining[0].id)
+          else setActiveId(null)
+        }}
         onAddMember={async (input) => {
           await addChannelMember(activeChannel.id, input, f)
           await refreshMembers(activeChannel.id)
@@ -1717,6 +1955,27 @@ export function MessengerView({
         onUpdateThreadOwner={activeChannel ? async (ownerAgentId) => {
           const res = await updateChannelThread(activeChannel.id, threadRoot.id, { owner_agent_id: ownerAgentId }, f)
           setThreads((prev) => prev.map((x) => (x.id === res.thread.id ? { ...x, ...res.thread } : x)))
+        } : undefined}
+        onRenameThread={activeChannel ? async (title) => {
+          const res = await updateChannelThread(activeChannel.id, threadRoot.id, { title }, f)
+          setThreads((prev) => prev.map((x) => (x.id === res.thread.id ? { ...x, ...res.thread } : x)))
+          setState((s) => {
+            const list = s.messages[activeChannel.id]
+            if (!list) return s
+            return {
+              ...s,
+              messages: {
+                ...s.messages,
+                [activeChannel.id]: list.map((m) => (m.id === threadRoot.id ? { ...m, thread_title: res.thread.title } : m)),
+              },
+            }
+          })
+        } : undefined}
+        onDeleteThread={activeChannel ? async () => {
+          await deleteChannelThread(activeChannel.id, threadRoot.id, f)
+          setThreads((prev) => prev.filter((x) => x.id !== threadRoot.id))
+          setState((s) => applyStreamEvent(s, "thread_deleted", { id: threadRoot.id, channel_id: activeChannel.id }, { activeChannelId: activeChannel.id }).state)
+          setPanel(null)
         } : undefined}
       />
     ) : null

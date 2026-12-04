@@ -425,6 +425,39 @@ export class MessengerStore {
     }
     return { id: channelId, name: nextName, kind: 'channel' as const, visibility: nextVisibility, owner_agent_id: nextOwnerAgentId, category: nextCategory, created_at: Number(ch.created_at), my_role: isAdmin ? ('admin' as const) : null };
   }
+  deleteChannel(actor: MessengerAuthor, channelId: string): { id: string } {
+    const ch = this.db.prepare('SELECT id, kind FROM channels WHERE id=?').get(channelId) as { id: string; kind: string } | undefined;
+    if (!ch) fail('Channel not found', 404);
+    if (ch.kind !== 'channel') fail('Cannot delete DM channel', 400);
+    if (actor.kind !== 'human' || !this.canAccess(channelId, actor) || !this.isChannelAdmin(channelId, actor)) {
+      fail('Channel admin required', 403);
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM watch_state WHERE message_id IN (SELECT id FROM messages WHERE channel_id=?)').run(channelId);
+      this.db.prepare('DELETE FROM approvals WHERE message_id IN (SELECT id FROM messages WHERE channel_id=?)').run(channelId);
+      this.db.prepare('DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE channel_id=?)').run(channelId);
+      this.db.prepare('DELETE FROM message_mentions WHERE channel_id=? OR message_id IN (SELECT id FROM messages WHERE channel_id=?)').run(channelId, channelId);
+      this.db.prepare('DELETE FROM channel_pins WHERE channel_id=? OR message_id IN (SELECT id FROM messages WHERE channel_id=?)').run(channelId, channelId);
+      this.db.prepare('DELETE FROM read_cursors WHERE channel_id=?').run(channelId);
+      const hasUploadOwners = Boolean(
+        this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messenger_upload_owners'").get(),
+      );
+      if (hasUploadOwners) {
+        this.db.prepare('DELETE FROM messenger_upload_owners WHERE attachment_id IN (SELECT id FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE channel_id=?))').run(channelId);
+      }
+      this.db.prepare('DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE channel_id=?)').run(channelId);
+      this.db.prepare('UPDATE messages SET reply_to_id=NULL, thread_root_id=NULL WHERE channel_id=?').run(channelId);
+      this.db.prepare('DELETE FROM messages WHERE channel_id=?').run(channelId);
+      this.db.prepare('DELETE FROM channel_members WHERE channel_id=?').run(channelId);
+      this.db.prepare('DELETE FROM channels WHERE id=?').run(channelId);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    return { id: channelId };
+  }
   listChannelMembers(channelId: string, actor: MessengerAuthor): ChannelMember[] {
     if (!this.db.prepare('SELECT id FROM channels WHERE id=?').get(channelId)) fail('Channel not found', 404);
     if (!this.canAccess(channelId, actor)) fail('Channel membership required', 403);
@@ -780,6 +813,30 @@ export class MessengerStore {
       WHERE m.id = ?
     `).get(rootId) as any;
     return this.mapThreadRow(updated);
+  }
+  deleteChannelThread(actor: MessengerAuthor, channelId: string, rootId: string): { id: string; channel_id: string } {
+    const ch = this.db.prepare('SELECT id, kind FROM channels WHERE id=?').get(channelId) as { id: string; kind: string } | undefined;
+    if (!ch) fail('Channel not found', 404);
+    if (!this.canAccess(channelId, actor)) fail('Channel membership required', 403);
+    if (actor.kind !== 'human') fail('Human actor required', 403);
+    if (ch.kind === 'dm') fail('Cannot delete thread in DM channel', 400);
+    const row = this.db.prepare(
+      'SELECT id FROM messages WHERE id=? AND channel_id=? AND thread_root_id IS NULL AND deleted_at IS NULL',
+    ).get(rootId, channelId) as { id: string } | undefined;
+    if (!row) fail('Thread not found', 404);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const ts = this.now();
+      this.db.prepare("UPDATE messages SET body='', deleted_at=? WHERE channel_id=? AND (id=? OR thread_root_id=?) AND deleted_at IS NULL").run(ts, channelId, rootId, rootId);
+      this.db.prepare('DELETE FROM watch_state WHERE message_id IN (SELECT id FROM messages WHERE channel_id=? AND (id=? OR thread_root_id=?))').run(channelId, rootId, rootId);
+      this.db.prepare('DELETE FROM message_mentions WHERE message_id IN (SELECT id FROM messages WHERE channel_id=? AND (id=? OR thread_root_id=?))').run(channelId, rootId, rootId);
+      this.db.prepare('DELETE FROM channel_pins WHERE message_id IN (SELECT id FROM messages WHERE channel_id=? AND (id=? OR thread_root_id=?))').run(channelId, rootId, rootId);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    return { id: rootId, channel_id: channelId };
   }
   private mapThreadRow(r: any): ChannelThreadSummary {
     const rawTitle = r.thread_title ? String(r.thread_title).trim() : '';

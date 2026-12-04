@@ -934,7 +934,7 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       const ch = store.createChannel({ id: 'temp-room', name: '임시방', visibility: 'public' }, admin);
       const root = store.createMessage(ch.id, admin, '루트 메시지 @naia');
       const reply = store.createMessage(ch.id, admin, '답글 메시지', root.id, false, { threadRootId: root.id });
-      store.toggleReaction(admin, root.id, '👍');
+      store.db.prepare('INSERT INTO reactions(message_id, author_id, author_kind, emoji) VALUES (?,?,?,?)').run(root.id, admin.id, admin.kind, '👍');
       store.pinMessage(admin, ch.id, root.id);
       store.markRead(ch.id, admin, reply.id);
       store.db.prepare('INSERT INTO watch_state(message_id, target_id, stage, updated_at) VALUES (?,?,?,?)').run(root.id, 'naia', 'reminded', Date.now());
@@ -944,7 +944,8 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       expect(() => (store as any).deleteChannel(agent, ch.id)).toThrow(/admin/i);
 
       // DM channel rejected (400)
-      const dm = store.openDm(admin, 'naia');
+      const dm = store.channels(admin).find((c: any) => c.kind === 'dm');
+      expect(dm).toBeTruthy();
       expect(() => (store as any).deleteChannel(admin, dm.id)).toThrow(/DM/i);
 
       // Admin deletes channel cleanly without FK errors
@@ -986,7 +987,7 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       // Human deletes thread
       const deleted = (store as any).deleteChannelThread(human, ch.id, thread.id);
       expect(deleted).toEqual({ id: thread.id, channel_id: ch.id });
-      expect(store.listChannelThreads(ch.id, human).some((t: any) => t.id === thread.id)).toBe(false);
+      expect(store.listChannelThreads(human, ch.id).some((t: any) => t.id === thread.id)).toBe(false);
       const rootRow = store.db.prepare('SELECT deleted_at FROM messages WHERE id=?').get(root.id) as any;
       const replyRow = store.db.prepare('SELECT deleted_at FROM messages WHERE id=?').get(reply.id) as any;
       expect(rootRow?.deleted_at).toBeTruthy();

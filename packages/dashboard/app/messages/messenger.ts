@@ -495,6 +495,14 @@ export async function updateChannel(
   return { ...data, unread: Number(data.unread) || 0 }
 }
 
+export async function deleteChannel(
+  channelId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<{ id: string }> {
+  const res = await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}`), { method: "DELETE" })
+  return readJson<{ id: string }>(res)
+}
+
 export function reorderChannelList(channels: Channel[], draggedId: string, targetId: string): Channel[] {
   if (!draggedId || !targetId || draggedId === targetId) return channels
   const nonDm = channels.filter((c) => c.kind !== "dm")
@@ -631,6 +639,18 @@ export async function updateChannelThread(
     jsonInit("PATCH", patch),
   )
   return readJson<{ thread: ChannelThread }>(res)
+}
+
+export async function deleteChannelThread(
+  channelId: string,
+  rootId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<{ id: string; channel_id: string }> {
+  const res = await fetchFn(
+    messengerUrl(`/channels/${encodeURIComponent(channelId)}/threads/${encodeURIComponent(rootId)}`),
+    { method: "DELETE" },
+  )
+  return readJson<{ id: string; channel_id: string }>(res)
 }
 
 export async function loadMessages(
@@ -1111,7 +1131,7 @@ export function splitThreads(list: Message[]): { roots: Message[]; replies: Map<
 }
 
 // SSE 이벤트 반영. 서버가 보내는 모양이 약속보다 넓을 수 있어 아는 필드만 쓴다.
-export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "alert_dismissed" | "channel" | "channel_member" | "channels_reordered" | "avatar_updated" | "group_updated" | "thread_created" | "thread_updated"
+export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "alert_dismissed" | "channel" | "channel_member" | "channel_deleted" | "channels_reordered" | "avatar_updated" | "group_updated" | "thread_created" | "thread_updated" | "thread_deleted"
 
 export interface MessengerState {
   channels: Channel[]
@@ -1224,6 +1244,28 @@ export function applyStreamEvent(
       })
       .map((c, idx) => (orderMap.has(c.id) ? { ...c, sort_order: idx } : c))
     return { state: { ...state, channels: [...sortedNonDm, ...dms] } }
+  }
+  if (type === "channel_deleted") {
+    const channelId = typeof data.id === "string" ? data.id : undefined
+    if (!channelId) return { state }
+    const channels = state.channels.filter((c) => c.id !== channelId)
+    const { [channelId]: _removed, ...messages } = state.messages
+    const alerts = state.alerts.filter((a) => a.channel_id !== channelId)
+    return { state: { ...state, channels, messages, alerts } }
+  }
+  if (type === "thread_deleted") {
+    const rootId = typeof data.id === "string" ? data.id : undefined
+    const channelId = typeof data.channel_id === "string" ? data.channel_id : undefined
+    if (!rootId || !channelId) return { state }
+    const list = state.messages[channelId]
+    if (!list) return { state }
+    const now = Date.now()
+    const nextList = list.map((m) =>
+      m.id === rootId || m.thread_root_id === rootId
+        ? { ...m, body: "", deleted_at: m.deleted_at ?? now }
+        : m,
+    )
+    return { state: { ...state, messages: { ...state.messages, [channelId]: nextList } } }
   }
   if (type === "channel" || type === "channel_member") {
     return { state, refetchChannels: true }

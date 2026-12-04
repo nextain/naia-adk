@@ -209,6 +209,11 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     publish('channel', { action: 'updated', channel_id: updated.id, channel: updated })
     return updated
   })
+  app.delete('/channels/:id', async req => {
+    const result = store.deleteChannel(actor(req), id(req))
+    publish('channel_deleted', { id: result.id })
+    return result
+  })
   app.get('/channels/:id/members', async req => {
     return { members: store.listChannelMembers(id(req), actor(req)) }
   })
@@ -308,8 +313,14 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       owner_agent_id: body.owner_agent_id,
       title: body.title,
     }, actor(req))
-    publish('thread_updated', { thread })
+    publish('thread_updated', { id: thread.id, channel_id: thread.channel_id, title: thread.title, owner_agent_id: thread.owner_agent_id, thread })
     return { thread }
+  })
+  app.delete('/channels/:id/threads/:rootId', async req => {
+    const params = req.params as any
+    const result = store.deleteChannelThread(actor(req), id(req), String(params.rootId))
+    publish('thread_deleted', { id: result.id, channel_id: result.channel_id })
+    return result
   })
   app.get('/channels/:id/messages', async req => {
     const q = req.query as any
