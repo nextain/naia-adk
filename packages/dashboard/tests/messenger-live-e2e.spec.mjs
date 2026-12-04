@@ -679,20 +679,20 @@ with sync_playwright() as p:
 
     # 20. PWA Manifest, Service Worker, Icons & Notification toggle button
     log_step("20. Verify PWA /manifest.webmanifest, /sw.js, icons, and messenger-notify-btn")
-    manifest_res = page.request.get(f"{BASE_URL}/manifest.webmanifest")
+    manifest_res = page.request.get(f"{base_url}/manifest.webmanifest")
     assert manifest_res.status == 200, f"Expected 200 for /manifest.webmanifest, got {manifest_res.status}"
     manifest_json = manifest_res.json()
     assert manifest_json.get("display") == "standalone", f"Expected display=standalone, got {manifest_json}"
     assert manifest_json.get("start_url") == "/messages", f"Expected start_url=/messages, got {manifest_json}"
     assert isinstance(manifest_json.get("icons"), list) and len(manifest_json["icons"]) >= 2, f"Expected icons in manifest: {manifest_json}"
 
-    sw_res = page.request.get(f"{BASE_URL}/sw.js")
+    sw_res = page.request.get(f"{base_url}/sw.js")
     assert sw_res.status == 200, f"Expected 200 for /sw.js, got {sw_res.status}"
     sw_ct = sw_res.headers.get("content-type", "")
     assert ("javascript" in sw_ct), f"Expected javascript content-type for /sw.js, got {sw_ct}"
 
     for icon_path in ("/icons/icon-192.png", "/icons/icon-512.png"):
-        icon_res = page.request.get(f"{BASE_URL}{icon_path}")
+        icon_res = page.request.get(f"{base_url}{icon_path}")
         assert icon_res.status == 200, f"Expected 200 for {icon_path}, got {icon_res.status}"
 
     notify_btn = page.locator('[data-testid="messenger-notify-btn"]')

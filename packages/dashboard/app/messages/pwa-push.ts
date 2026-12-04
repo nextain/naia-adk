@@ -1,0 +1,178 @@
+import { messengerUrl } from "./messenger"
+
+export type NotificationStatus = "unsupported" | "default" | "granted" | "denied"
+
+export const NOTIFY_OPT_IN_STORAGE_KEY = "naia-messenger-notify-opt-in"
+
+/**
+ * Decodes a base64url-encoded VAPID public key into a Uint8Array suitable for
+ * `PushManager.subscribe({ applicationServerKey })`.
+ */
+export function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4)
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/")
+  const raw =
+    typeof atob === "function"
+      ? atob(base64)
+      : Buffer.from(base64, "base64").toString("binary")
+  const out = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) {
+    out[i] = raw.charCodeAt(i)
+  }
+  return out
+}
+
+export interface IncomingMessageNotifyInput {
+  permission: NotificationStatus
+  visibilityState: string
+  activeChannelId: string | null
+  viewerId: string | null
+  message: {
+    id: string
+    channel_id: string
+    author_id: string
+    author_kind: string
+    author_name?: string | null
+    body: string
+  }
+}
+
+/**
+ * Returns true when an incoming SSE message should trigger an OS/browser
+ * notification: permission must be granted, author must not be the current
+ * human viewer, and either the tab is hidden or the message belongs to a
+ * different channel than the currently active one.
+ */
+export function shouldNotifyIncomingMessage(input: IncomingMessageNotifyInput): boolean {
+  if (input.permission !== "granted") return false
+  if (input.viewerId && input.message.author_kind === "human" && input.message.author_id === input.viewerId) {
+    return false
+  }
+  const isHidden = input.visibilityState === "hidden"
+  const isOtherChannel = Boolean(input.activeChannelId && input.message.channel_id !== input.activeChannelId)
+  return isHidden || isOtherChannel
+}
+
+export interface SubscribePushOptions {
+  fetchFn?: typeof fetch
+  requestPermission?: () => Promise<NotificationPermission>
+  registerServiceWorker?: (scriptUrl: string) => Promise<ServiceWorkerRegistration | null>
+  deviceLabel?: string
+}
+
+export interface SubscribePushResult {
+  permission: NotificationStatus
+  registered: boolean
+  webPush: boolean
+}
+
+export async function subscribeMessengerPush(opts: SubscribePushOptions = {}): Promise<SubscribePushResult> {
+  const fetchFn = opts.fetchFn ?? fetch
+  const requestPermission =
+    opts.requestPermission ??
+    (typeof Notification !== "undefined"
+      ? () => Notification.requestPermission()
+      : async () => "denied" as NotificationPermission)
+
+  const permission = (await requestPermission()) as NotificationStatus
+  if (permission !== "granted") {
+    return { permission, registered: false, webPush: false }
+  }
+
+  let reg: ServiceWorkerRegistration | null = null
+  try {
+    if (opts.registerServiceWorker) {
+      reg = await opts.registerServiceWorker("/sw.js")
+    } else if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+      reg = await navigator.serviceWorker.register("/sw.js")
+    }
+  } catch {
+    reg = null
+  }
+
+  let webPush = false
+  if (reg && "pushManager" in reg && reg.pushManager) {
+    try {
+      const keyRes = await fetchFn(messengerUrl("/push/public-key"), { cache: "no-store" })
+      if (keyRes.ok) {
+        const keyJson = (await keyRes.json()) as {
+          publicKey?: string
+          public_key?: string
+          vapidPublicKey?: string
+        }
+        const vapidKey = keyJson.publicKey || keyJson.public_key || keyJson.vapidPublicKey
+        if (typeof vapidKey === "string" && vapidKey.trim()) {
+          let sub = await reg.pushManager.getSubscription()
+          if (!sub) {
+            sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(vapidKey.trim()) as BufferSource,
+            })
+          }
+          const json = typeof sub.toJSON === "function" ? sub.toJSON() : null
+          const endpoint = json?.endpoint || sub.endpoint
+          const keys = json?.keys
+          if (endpoint && keys?.p256dh && keys?.auth) {
+            const subRes = await fetchFn(messengerUrl("/push/subscriptions"), {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                endpoint,
+                keys: { p256dh: keys.p256dh, auth: keys.auth },
+                deviceLabel: opts.deviceLabel,
+              }),
+            })
+            if (subRes.ok) {
+              webPush = true
+            }
+          }
+        }
+      }
+    } catch {
+      // Gracefully succeed even if VAPID or PushManager is unavailable on this tenant/browser
+    }
+  }
+
+  return { permission: "granted", registered: Boolean(reg), webPush }
+}
+
+export async function showBrowserNotification(params: {
+  title: string
+  body: string
+  url: string
+  onClick?: () => void
+}): Promise<void> {
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return
+  try {
+    if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration("/sw.js")
+      if (reg && typeof reg.showNotification === "function") {
+        await reg.showNotification(params.title, {
+          body: params.body,
+          icon: "/icons/icon-192.png",
+          data: { url: params.url },
+        })
+        return
+      }
+    }
+  } catch {
+    // Fall back to direct Notification constructor
+  }
+  try {
+    const n = new Notification(params.title, {
+      body: params.body,
+      icon: "/icons/icon-192.png",
+    })
+    n.onclick = () => {
+      try {
+        window.focus()
+      } catch {
+        // ignore
+      }
+      params.onClick?.()
+      n.close()
+    }
+  } catch {
+    // ignore browser notification errors
+  }
+}

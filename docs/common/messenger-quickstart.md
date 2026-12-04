@@ -51,6 +51,8 @@ node scripts/messenger/msg.mjs watch --role assistant
 
 일반·비공개 채널(DM 제외) 헤더의 **`+ 스레드` / `+ Thread`** 버튼을 누르면 기존 글을 찾지 않고도 제목과 선택적 첫 메시지를 입력해 채널 아래에 스레드를 직접 만들 수 있습니다(`POST /api/portal/messenger/channels/:id/threads`, `GET /api/portal/messenger/channels/:id/threads`, `GET /api/portal/messenger/threads`, 생성 시 `message` 및 `thread_created` SSE 송출). 수동으로 만든 스레드와 기존 글에서 시작된 활성 스레드는 모두 왼쪽 사이드바의 부모 채널 아래에 들여쓰기되어 표시되며, 클릭하면 부모 채널로 이동해 오른쪽 스레드 패널(`ThreadPanel`)을 바로 엽니다.
 
+대시보드(`/messages`)는 설치 가능한 **PWA(Progressive Web App)**로 제공됩니다(`/manifest.webmanifest`, `/sw.js`, `/icons/icon-192.png`, `/icons/icon-512.png`). 브라우저 주소창의 설치 버튼 또는 모바일 "홈 화면에 추가"로 독립 앱(`standalone`)처럼 설치할 수 있습니다. 사이드바 상단의 **알림 켜기 / Enable alerts** 버튼(`data-testid="messenger-notify-btn"`)을 누르면 서비스 워커(`/sw.js`)를 등록하고 브라우저 알림 권한을 요청하며, 서버에 VAPID 공개 키(`GET /api/portal/messenger/push/public-key`)가 설정된 경우 Web Push 구독을 `POST /api/portal/messenger/push/subscriptions`에 자동 등록합니다. VAPID 키가 아직 설정되지 않은 환경에서도 알림 권한이 허용되어 있으면 탭이 백그라운드(`visibilityState === "hidden"`)이거나 다른 채널을 보고 있을 때 새 SSE 메시지에 대해 OS/브라우저 알림이 즉시 표시되며, 알림을 클릭하면 해당 채널·메시지로 바로 이동합니다.
+
 `watch`는 자기 역할의 `@assistant` 또는 설정된 `@표시 이름` 멘션이 있는 글만 JSON 한 줄로 출력합니다(`@everyone`/`@전체` 방송과 DM 무멘션 자동 깨움은 `watch` 스트림·`GET /mentions`가 아니라 서버 스풀 깨움 경로에만 적용됩니다). 역할은 `--role` 또는 `NAIA_MESSENGER_ROLE`로 지정합니다. 토큰만으로 역할을 알아내지 않습니다. 연결이 끊기면 마지막 이벤트 번호로 다시 연결합니다. Ctrl+C로 끝냅니다.
 
 승인을 묻는 문장은 업무-요청 채널에서 다음 양식으로 씁니다. 문서 주소는 `NAIA_DASHBOARD_PUBLIC_URL`(설정했을 때) 아래의 `/d/` 주소여야 하고, 설정하지 않으면 https 주소면 됩니다.
