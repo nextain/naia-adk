@@ -634,12 +634,17 @@ with sync_playwright() as p:
         drawer.wait_for(state="visible", timeout=10000)
         assert "/messages" in page.url, f"Expected to stay on /messages, got: {page.url}"
         if tab_name == "docs":
+            page.wait_for_function(
+                "() => !!document.querySelector('[data-testid=\"workspace-doc-item\"], [data-testid=\"workspace-doc-folder\"]')",
+                timeout=10000,
+            )
+            if page.locator('[data-testid="workspace-doc-item"]').count() == 0:
+                page.locator('[data-testid="workspace-doc-folder"]').first.click()
             doc_item = page.locator('[data-testid="workspace-doc-item"]').first
             doc_item.wait_for(state="visible", timeout=10000)
             cite_btn = page.locator('[data-testid="workspace-cite-btn"]').first
             cite_btn.wait_for(state="visible", timeout=10000)
             cite_btn.click()
-            composer_box = page.locator('textarea').first
             page.wait_for_function(
                 "() => { const ta = document.querySelector('textarea'); return ta && ta.value.includes('messenger-quickstart.md'); }",
                 timeout=10000,

@@ -1156,10 +1156,16 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.ok(cited.includes("주간 회의") && cited.includes("2026-12-05"), "formatWorkspaceCite output invalid")
   })
 
-  it("WorkspaceDrawer parsers handle live /api/portal/folder entries and /api/portal/ledger items", async () => {
+  it("WorkspaceDrawer parsers handle live /api/portal, /api/portal/folder entries, and /api/portal/ledger items", async () => {
     const mod = await import("./WorkspaceDrawer.tsx")
+    assert.equal(typeof mod.parsePortalSourcesResponse, "function", "parsePortalSourcesResponse export missing")
     assert.equal(typeof mod.parsePortalFolderResponse, "function", "parsePortalFolderResponse export missing")
     assert.equal(typeof mod.parsePortalLedgerResponse, "function", "parsePortalLedgerResponse export missing")
+
+    const sourcesParsed = mod.parsePortalSourcesResponse({
+      sources: [{ id: "adk", title: "ADK 문서" }],
+    })
+    assert.deepEqual(sourcesParsed, [{ name: "adk", label: "ADK 문서" }])
 
     const folderParsed = mod.parsePortalFolderResponse(
       {
