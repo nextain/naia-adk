@@ -711,10 +711,8 @@ export class MessengerStore {
       WHERE m.channel_id = ?
         AND m.deleted_at IS NULL
         AND m.thread_root_id IS NULL
-        AND (
-          m.thread_title IS NOT NULL
-          OR EXISTS (SELECT 1 FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL)
-        )
+        AND m.thread_title IS NOT NULL
+        AND trim(m.thread_title) <> ''
       ORDER BY last_activity_at DESC, m.id DESC
     `).all(channelId) as any[];
     return rows.map((r) => this.mapThreadRow(r));
@@ -742,10 +740,8 @@ export class MessengerStore {
           (c.kind = 'channel' AND c.visibility = 'public')
           OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.member_id = ? AND cm.member_kind = ?)
         )
-        AND (
-          m.thread_title IS NOT NULL
-          OR EXISTS (SELECT 1 FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL)
-        )
+        AND m.thread_title IS NOT NULL
+        AND trim(m.thread_title) <> ''
       ORDER BY last_activity_at DESC, m.id DESC
     `).all(actor.id, actor.kind) as any[];
     return rows.map((r) => this.mapThreadRow(r));

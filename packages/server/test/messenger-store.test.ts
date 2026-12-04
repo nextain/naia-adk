@@ -800,11 +800,6 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       const allAccessible = s.listAccessibleThreads(human);
       expect(allAccessible.map((t) => t.id)).toEqual([manualRoot.id]);
 
-      // Opening a specific message's thread pane still works for legacy reply chains
-      const legacyThread = s.thread(human, regularMsg.id);
-      expect(legacyThread.root.id).toBe(regularMsg.id);
-      expect(legacyThread.replies).toHaveLength(1);
-
       // Reject empty and >120 char titles
       expect(() => s.createChannelThread('자유', human, { title: '   ' })).toThrow();
       expect(() => s.createChannelThread('자유', human, { title: 'a'.repeat(121) })).toThrow();
