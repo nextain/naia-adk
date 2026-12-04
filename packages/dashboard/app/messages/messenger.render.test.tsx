@@ -1407,4 +1407,54 @@ describe("대화 화면 (메신저 1차)", () => {
     )
     assert.match(mvHtml, /href="\/messages\/groups"[^>]*data-testid="groups-settings-btn"|data-testid="groups-settings-btn"[^>]*href="\/messages\/groups"/)
   })
+
+  it("renders compact single-row sidebar icon buttons with localized aria-label and title (ko + en)", () => {
+    const htmlKo = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView
+          disableStream
+          initial={{
+            channels: [{ id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0 }],
+            messages: { 자유: [] },
+            alerts: [],
+          }}
+          initialChannelId="자유"
+        />
+      </I18nProvider>,
+    )
+    for (const [testid, label] of [
+      ["new-channel-btn", "새 채널"],
+      ["new-dm-btn", "새 DM"],
+      ["groups-settings-btn", "그룹"],
+      ["avatar-settings-btn", "아이콘 설정"],
+      ["messenger-notify-btn", "알림 켜기"],
+    ] as const) {
+      const re = new RegExp(`data-testid="${testid}"[^>]*aria-label="${label}"|aria-label="${label}"[^>]*data-testid="${testid}"`)
+      assert.match(htmlKo, re, `${testid} should have ko aria-label="${label}"`)
+    }
+
+    const htmlEn = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <MessengerView
+          disableStream
+          initial={{
+            channels: [{ id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0 }],
+            messages: { 자유: [] },
+            alerts: [],
+          }}
+          initialChannelId="자유"
+        />
+      </I18nProvider>,
+    )
+    for (const [testid, label] of [
+      ["new-channel-btn", "New Channel"],
+      ["new-dm-btn", "New DM"],
+      ["groups-settings-btn", "Groups"],
+      ["avatar-settings-btn", "Icon settings"],
+      ["messenger-notify-btn", "Enable alerts"],
+    ] as const) {
+      const re = new RegExp(`data-testid="${testid}"[^>]*aria-label="${label}"|aria-label="${label}"[^>]*data-testid="${testid}"`)
+      assert.match(htmlEn, re, `${testid} should have en aria-label="${label}"`)
+    }
+  })
 })

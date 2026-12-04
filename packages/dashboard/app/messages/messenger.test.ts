@@ -1081,3 +1081,77 @@ describe("PWA & Push Notifications", () => {
     }
   })
 })
+
+describe("UX Polish helpers (last-channel restore, drag-and-drop, composer history)", () => {
+  it("resolveRestoredChannelId restores saved channel when initialChannelId is null/undefined", async () => {
+    const mod = await import("./messenger.ts") as Record<string, unknown>
+    assert.equal(typeof mod.resolveRestoredChannelId, "function", "resolveRestoredChannelId must be exported")
+    const resolveRestoredChannelId = mod.resolveRestoredChannelId as (
+      channels: Array<{ id: string; name: string; kind: string; unread: number }>,
+      initialChannelId: string | null | undefined,
+      savedId: string | null,
+    ) => string | null
+    const channels = [
+      { id: "업무-요청", name: "업무-요청", kind: "channel", unread: 0 },
+      { id: "자유", name: "자유", kind: "channel", unread: 0 },
+    ]
+    assert.equal(resolveRestoredChannelId(channels, null, "자유"), "자유")
+    assert.equal(resolveRestoredChannelId(channels, undefined, "자유"), "자유")
+    assert.equal(resolveRestoredChannelId(channels, "업무-요청", "자유"), "업무-요청")
+    assert.equal(resolveRestoredChannelId(channels, null, "missing"), "업무-요청")
+  })
+
+  it("hasDraggedFiles detects Files in DataTransfer types", async () => {
+    const mod = await import("./messenger.ts") as Record<string, unknown>
+    assert.equal(typeof mod.hasDraggedFiles, "function", "hasDraggedFiles must be exported")
+    const hasDraggedFiles = mod.hasDraggedFiles as (dt: { types?: ArrayLike<string> | null } | null | undefined) => boolean
+    assert.equal(hasDraggedFiles({ types: ["Files"] }), true)
+    assert.equal(hasDraggedFiles({ types: ["text/plain", "Files"] }), true)
+    assert.equal(hasDraggedFiles({ types: ["text/plain"] }), false)
+    assert.equal(hasDraggedFiles(null), false)
+  })
+
+  it("stepComposerHistory recalls sent messages on ArrowUp and restores draft on ArrowDown", async () => {
+    const mod = await import("./messenger.ts") as Record<string, unknown>
+    assert.equal(typeof mod.stepComposerHistory, "function", "stepComposerHistory must be exported")
+    const stepComposerHistory = mod.stepComposerHistory as (params: {
+      direction: "up" | "down"
+      history: readonly string[]
+      state: { index: number; savedDraft: string }
+      currentText: string
+      selectionStart: number
+      selectionEnd: number
+    }) => { handled: boolean; text: string; caret: number; state: { index: number; savedDraft: string } }
+
+    const history = ["second msg", "first msg"]
+    const init = { index: -1, savedDraft: "" }
+
+    // Non-empty non-history text should NOT be intercepted
+    const ignored = stepComposerHistory({ direction: "up", history, state: init, currentText: "typing...", selectionStart: 9, selectionEnd: 9 })
+    assert.equal(ignored.handled, false)
+
+    // Empty -> ArrowUp recalls newest
+    const r1 = stepComposerHistory({ direction: "up", history, state: init, currentText: "", selectionStart: 0, selectionEnd: 0 })
+    assert.equal(r1.handled, true)
+    assert.equal(r1.text, "second msg")
+    assert.equal(r1.state.index, 0)
+
+    // ArrowUp again recalls older
+    const r2 = stepComposerHistory({ direction: "up", history, state: r1.state, currentText: r1.text, selectionStart: r1.caret, selectionEnd: r1.caret })
+    assert.equal(r2.handled, true)
+    assert.equal(r2.text, "first msg")
+    assert.equal(r2.state.index, 1)
+
+    // ArrowDown moves back to newest
+    const r3 = stepComposerHistory({ direction: "down", history, state: r2.state, currentText: r2.text, selectionStart: r2.caret, selectionEnd: r2.caret })
+    assert.equal(r3.handled, true)
+    assert.equal(r3.text, "second msg")
+    assert.equal(r3.state.index, 0)
+
+    // ArrowDown again restores empty draft
+    const r4 = stepComposerHistory({ direction: "down", history, state: r3.state, currentText: r3.text, selectionStart: r3.caret, selectionEnd: r3.caret })
+    assert.equal(r4.handled, true)
+    assert.equal(r4.text, "")
+    assert.equal(r4.state.index, -1)
+  })
+})
