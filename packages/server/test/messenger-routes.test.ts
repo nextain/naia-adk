@@ -836,4 +836,90 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
   expect(listAfterDel.statusCode).toBe(200)
   expect(listAfterDel.json().pins).toHaveLength(0)
  })
+
+ it('supports personal & agent avatars: upload, magic-byte validation, emoji, reset, SSE, and restart persistence', async () => {
+  const { app, headers, agent, url, root } = await fixture()
+  const png1x1 = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+    'base64',
+  )
+  const makeMultipart = (filename: string, mime: string, body: Buffer) => Buffer.concat([
+    Buffer.from(`--avb\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: ${mime}\r\n\r\n`),
+    body,
+    Buffer.from('\r\n--avb--\r\n'),
+  ])
+
+  // Reject SVG, fake PNG (bad magic bytes), and oversized (>2MB) with 400
+  const svgRes = await app.inject({
+    method: 'POST', url: `${url}/avatars/me`,
+    headers: { ...headers, 'content-type': 'multipart/form-data; boundary=avb' },
+    payload: makeMultipart('evil.svg', 'image/svg+xml', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')),
+  })
+  expect(svgRes.statusCode).toBe(400)
+
+  const fakePngRes = await app.inject({
+    method: 'POST', url: `${url}/avatars/me`,
+    headers: { ...headers, 'content-type': 'multipart/form-data; boundary=avb' },
+    payload: makeMultipart('fake.png', 'image/png', Buffer.from('not-a-real-png-file')),
+  })
+  expect(fakePngRes.statusCode).toBe(400)
+
+  const bigPng = Buffer.concat([png1x1, Buffer.alloc(2 * 1024 * 1024 + 16)])
+  const bigRes = await app.inject({
+    method: 'POST', url: `${url}/avatars/me`,
+    headers: { ...headers, 'content-type': 'multipart/form-data; boundary=avb' },
+    payload: makeMultipart('big.png', 'image/png', bigPng),
+  })
+  expect(bigRes.statusCode).toBe(400)
+
+  // Upload valid PNG for self
+  const upMe = await app.inject({
+    method: 'POST', url: `${url}/avatars/me`,
+    headers: { ...headers, 'content-type': 'multipart/form-data; boundary=avb' },
+    payload: makeMultipart('me.png', 'image/png', png1x1),
+  })
+  expect(upMe.statusCode).toBe(200)
+  const upMeJson = upMe.json()
+  expect(upMeJson.actor_id).toBe('test-human')
+  expect(upMeJson.actor_kind).toBe('human')
+  expect(upMeJson.image_url).toContain('/api/portal/messenger/avatars/human/test-human/image?v=')
+
+  // Serve image with exact Content-Type, nosniff, private cache
+  const imgRes = await app.inject({ url: upMeJson.image_url, headers })
+  expect(imgRes.statusCode).toBe(200)
+  expect(imgRes.headers['content-type']).toBe('image/png')
+  expect(imgRes.headers['x-content-type-options']).toBe('nosniff')
+  expect(imgRes.headers['cache-control']).toBe('private, max-age=60')
+  expect(Buffer.from(imgRes.rawPayload)).toEqual(png1x1)
+
+  // Agent role validation & permissions
+  expect((await app.inject({ method: 'PUT', url: `${url}/avatars/agents/no-such-role`, headers, payload: { emoji: '🤖' } })).statusCode).toBe(404)
+  expect((await app.inject({ method: 'PUT', url: `${url}/avatars/agents/planner`, headers: agent, payload: { emoji: '🤖' } })).statusCode).toBe(403)
+  const selfAgentRes = await app.inject({ method: 'PUT', url: `${url}/avatars/agents/coder`, headers: agent, payload: { emoji: '⚡' } })
+  expect(selfAgentRes.statusCode).toBe(200)
+  expect(selfAgentRes.json().emoji).toBe('⚡')
+
+  // SSE emits avatar_updated
+  const sse = await readStream(app, url, headers, 350, async (host) => {
+    await app.inject({ method: 'PUT', url: `${url}/avatars/agents/planner`, headers: { ...headers, host }, payload: { emoji: '🧭' } })
+  })
+  expect(sse.status).toBe(200)
+  expect(sse.text).toContain('event: avatar_updated')
+  expect(sse.text).toContain('"actor_id":"planner"')
+
+  // Persistence across server restart
+  await app.close()
+  const restarted = await fixture({}, { 'agent-test': 'coder' }, root)
+  const listAfter = await restarted.app.inject({ url: `${url}/avatars`, headers: restarted.headers })
+  expect(listAfter.statusCode).toBe(200)
+  const avatars = listAfter.json().avatars as any[]
+  expect(avatars.find((a) => a.actor_kind === 'human' && a.actor_id === 'test-human')?.image_url).toBeTruthy()
+  expect(avatars.find((a) => a.actor_kind === 'agent' && a.actor_id === 'planner')?.emoji).toBe('🧭')
+
+  // Reset deletes image -> 404
+  const delMe = await restarted.app.inject({ method: 'DELETE', url: `${url}/avatars/me`, headers: restarted.headers })
+  expect(delMe.statusCode).toBe(200)
+  const missingImg = await restarted.app.inject({ url: `${url}/avatars/human/test-human/image`, headers: restarted.headers })
+  expect(missingImg.statusCode).toBe(404)
+ })
 })
