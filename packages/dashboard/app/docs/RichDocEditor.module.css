@@ -1,4 +1,5 @@
 .editor {
+  --basePageBg: #171717;
   --baseBase: #0a0a0a;
   --baseBgSubtle: #171717;
   --baseBg: #171717;
@@ -41,6 +42,48 @@
   border-bottom: 1px solid #404040;
   border-radius: 0;
   background: #171717;
+  color: #e5e5e5;
+}
+
+.editor .toolbar button {
+  color: #e5e5e5;
+}
+
+.editor .toolbar button:hover {
+  background: #262626;
+}
+
+/* Dark theme BlockTypeSelect (Paragraph) dropdown trigger & popup items */
+.editor .toolbar :global([role="combobox"]),
+.editor .toolbar :global([class*="selectTrigger"]) {
+  color: #f5f5f5;
+  background: #262626;
+  border: 1px solid #404040;
+  border-radius: 4px;
+}
+
+.editor .toolbar :global([role="combobox"]:hover),
+.editor .toolbar :global([class*="selectTrigger"]:hover) {
+  background: #333333;
+  border-color: #525252;
+}
+
+.editor :global([role="listbox"]),
+.editor :global([class*="selectContainer"]) {
+  background: #171717;
+  color: #f5f5f5;
+  border: 1px solid #404040;
+}
+
+.editor :global([role="option"]),
+.editor :global([class*="selectItem"]) {
+  color: #f5f5f5;
+}
+
+.editor :global([role="option"][data-highlighted]),
+.editor :global([class*="selectItem"][data-highlighted]) {
+  background: #262626;
+  color: #fafafa;
 }
 
 .toolbar > div {
@@ -156,6 +199,128 @@
 .editor :global([role="dialog"]) input {
   min-width: 0;
   max-width: 100%;
+}
+
+/* Explicit light theme overrides */
+:global(html[data-theme="light"]) .editor {
+  --basePageBg: #ffffff;
+  --baseBase: #ffffff;
+  --baseBgSubtle: #f8fafc;
+  --baseBg: #f8fafc;
+  --baseBgHover: #e2e8f0;
+  --baseBgActive: #cbd5e1;
+  --baseLine: #cbd5e1;
+  --baseBorder: #cbd5e1;
+  --baseBorderHover: #94a3b8;
+  --baseSolid: #475569;
+  --baseSolidHover: #1e293b;
+  --baseText: #27272a;
+  --baseTextContrast: #09090b;
+  --accentBgActive: #e2e8f0;
+  --accentSolid: #2563eb;
+  --accentText: #1d4ed8;
+  --accentTextContrast: #09090b;
+  color: #09090b;
+  background: #ffffff;
+  color-scheme: light;
+}
+
+:global(html[data-theme="light"]) .editor .toolbar {
+  border-bottom-color: #cbd5e1;
+  background: #f8fafc;
+  color: #18181b;
+}
+
+:global(html[data-theme="light"]) .editor .toolbar button {
+  color: #18181b;
+}
+
+:global(html[data-theme="light"]) .editor .toolbar button:hover {
+  background: #e2e8f0;
+}
+
+/* Light theme BlockTypeSelect (Paragraph) dropdown trigger & popup items */
+:global(html[data-theme="light"]) .editor .toolbar :global([role="combobox"]),
+:global(html[data-theme="light"]) .editor .toolbar :global([class*="selectTrigger"]) {
+  color: #09090b;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+}
+
+:global(html[data-theme="light"]) .editor .toolbar :global([role="combobox"]:hover),
+:global(html[data-theme="light"]) .editor .toolbar :global([class*="selectTrigger"]:hover) {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+}
+
+:global(html[data-theme="light"]) .editor :global([role="listbox"]),
+:global(html[data-theme="light"]) .editor :global([class*="selectContainer"]) {
+  background: #ffffff;
+  color: #09090b;
+  border: 1px solid #cbd5e1;
+}
+
+:global(html[data-theme="light"]) .editor :global([role="option"]),
+:global(html[data-theme="light"]) .editor :global([class*="selectItem"]) {
+  color: #09090b;
+}
+
+:global(html[data-theme="light"]) .editor :global([role="option"][data-highlighted]),
+:global(html[data-theme="light"]) .editor :global([class*="selectItem"][data-highlighted]) {
+  background: #f1f5f9;
+  color: #09090b;
+}
+
+:global(html[data-theme="light"]) .editor .content {
+  color: #09090b;
+  background: #ffffff;
+}
+
+:global(html[data-theme="light"]) .editor .content h1,
+:global(html[data-theme="light"]) .editor .content h2,
+:global(html[data-theme="light"]) .editor .content h3,
+:global(html[data-theme="light"]) .editor .content h4,
+:global(html[data-theme="light"]) .editor .content h5,
+:global(html[data-theme="light"]) .editor .content h6 {
+  color: #09090b;
+}
+
+:global(html[data-theme="light"]) .editor .content blockquote {
+  border-left-color: #94a3b8;
+  color: #475569;
+}
+
+:global(html[data-theme="light"]) .editor .content a {
+  color: #1d4ed8;
+}
+
+:global(html[data-theme="light"]) .editor .content img {
+  border-color: #cbd5e1;
+}
+
+:global(html[data-theme="light"]) .editor .content table {
+  color: #09090b;
+  border-color: #cbd5e1;
+}
+
+:global(html[data-theme="light"]) .editor .content td,
+:global(html[data-theme="light"]) .editor .content th {
+  border-color: #cbd5e1;
+}
+
+:global(html[data-theme="light"]) .editor .content hr {
+  border-color: #cbd5e1;
+}
+
+:global(html[data-theme="light"]) .editor .content code {
+  background: #f1f5f9;
+  color: #09090b;
+}
+
+:global(html[data-theme="light"]) .editor .content :global(.cm-editor) {
+  background: #f8fafc;
+  color: #09090b;
+  border: 1px solid #e2e8f0;
 }
 
 @media (max-width: 480px) {
