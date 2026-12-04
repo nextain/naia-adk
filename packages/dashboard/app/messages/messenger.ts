@@ -889,6 +889,7 @@ export interface MessengerState {
   channels: Channel[]
   messages: Record<string, Message[]>
   alerts: MessengerAlert[]
+  roles?: readonly MentionRole[]
 }
 
 export function applyStreamEvent(
