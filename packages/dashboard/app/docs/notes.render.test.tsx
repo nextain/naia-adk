@@ -3,6 +3,15 @@ import { describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { NotesBanner, NotesPanel, createNote, updateNote, deleteNote } from "./NotesPanel.tsx"
+import {
+  applyNoteMention,
+  extractNoteMentions,
+  filterNoteMentionCandidates,
+  getNoteMentionQuery,
+  tokenizeNoteMentions,
+  type NoteMentionCandidate,
+} from "./note-mentions.ts"
+import { LocaleProvider } from "../i18n/provider.tsx"
 import { MSG_FORBIDDEN, MSG_QUOTE_WHOLE_DOC, type DocNoteItem } from "./kinds.ts"
 
 describe("NotesBanner 렌더 시험 (SP-05)", () => {
@@ -150,5 +159,119 @@ describe("Notes API 함수 동작 시험", () => {
     assert.equal(res.ok, true)
     assert.equal(capturedMethod, "DELETE")
     assert.ok(capturedUrl.includes("/api/portal/notes/note-123"))
+  })
+
+  it("createNote: 본문에서 추출한 mentions 배열을 POST 페이로드에 포함한다", async () => {
+    let capturedBody = ""
+    const fakeFetch: typeof fetch = async (_url, init) => {
+      capturedBody = String(init?.body ?? "")
+      return new Response(JSON.stringify({ ok: true, note: { id: "new-id" } }), { status: 201 })
+    }
+
+    const res = await createNote({
+      source: "adk",
+      path: "common/marketing/post.md",
+      quote: null,
+      body: "@나이아 확인 부탁해요. @alpha 도 같이 봐주세요 @naia",
+      fetchFn: fakeFetch,
+    })
+
+    assert.equal(res.ok, true)
+    const parsed = JSON.parse(capturedBody)
+    assert.deepEqual(parsed.mentions, ["naia", "alpha"])
+  })
+})
+
+describe("문서 메모 @멘션 유틸 및 렌더 시험", () => {
+  const customCandidates: NoteMentionCandidate[] = [
+    { id: "naia", nameKo: "나이아", nameEn: "Naia" },
+    { id: "alpha", nameKo: "알파", nameEn: "Alpha" },
+    { id: "ops-bot", nameKo: "운영봇", nameEn: "Ops Bot" },
+  ]
+
+  it("extractNoteMentions: 한글/영문/ID 멘션을 중복 없이 추출하고 이메일은 제외한다", () => {
+    assert.deepEqual(
+      extractNoteMentions("@나이아 검토 후 @Ops @ops-bot 공유 (contact@naia.io 제외)", customCandidates),
+      ["naia", "ops-bot"],
+    )
+    assert.deepEqual(extractNoteMentions("일반 메모입니다", customCandidates), [])
+  })
+
+  it("getNoteMentionQuery / filterNoteMentionCandidates / applyNoteMention 동작", () => {
+    const text = "수정 요청 @나이"
+    const q = getNoteMentionQuery(text, text.length)
+    assert.deepEqual(q, { start: 6, end: 9, query: "나이" })
+
+    const filtered = filterNoteMentionCandidates(q!.query, customCandidates)
+    assert.deepEqual(filtered.map((c) => c.id), ["naia"])
+
+    const applied = applyNoteMention(text, q!.start, q!.end, "나이아")
+    assert.equal(applied.text, "수정 요청 @나이아 ")
+    assert.equal(applied.caret, applied.text.length)
+
+    // 이메일 중간의 @는 트리거하지 않는다
+    assert.equal(getNoteMentionQuery("user@naia", 9), null)
+  })
+
+  it("tokenizeNoteMentions: 멘션 토큰을 분리해 하이라이트 렌더에 사용한다", () => {
+    const segments = tokenizeNoteMentions("확인 @나이아 및 @alpha 부탁", customCandidates)
+    assert.deepEqual(
+      segments.filter((s) => s.type === "mention").map((s) => ({ text: s.text, id: s.mentionId })),
+      [
+        { text: "@나이아", id: "naia" },
+        { text: "@alpha", id: "alpha" },
+      ],
+    )
+  })
+
+  it("NotesPanel 렌더: 본문 @멘션 하이라이트 및 ko/en 자동완성 팝오버 표시", () => {
+    const notesWithMention: DocNoteItem[] = [
+      {
+        id: "m-1",
+        source: "adk",
+        path: "common/marketing/post.md",
+        quote: null,
+        body: "@나이아 문구 다듬어 주세요",
+        status: "open",
+        reply: null,
+        createdAt: "2026-12-04T07:00:00Z",
+        updatedAt: "2026-12-04T07:00:00Z",
+        resolvedAt: null,
+      },
+    ]
+
+    const htmlKo = renderToStaticMarkup(
+      <LocaleProvider initialLocale="ko">
+        <NotesPanel
+          source="adk"
+          path="common/marketing/post.md"
+          notes={notesWithMention}
+          initialWriting={true}
+          initialBody="검토 @"
+          mentionCandidates={customCandidates}
+        />
+      </LocaleProvider>,
+    )
+    assert.ok(htmlKo.includes('data-testid="note-mention-token"'))
+    assert.ok(htmlKo.includes('data-mention-id="naia"'))
+    assert.ok(htmlKo.includes('data-testid="note-mention-popover"'))
+    assert.ok(htmlKo.includes("멘션 대상 선택"))
+    assert.ok(htmlKo.includes("운영봇"))
+
+    const htmlEn = renderToStaticMarkup(
+      <LocaleProvider initialLocale="en">
+        <NotesPanel
+          source="adk"
+          path="common/marketing/post.md"
+          notes={notesWithMention}
+          initialWriting={true}
+          initialBody="Check @ops"
+          mentionCandidates={customCandidates}
+        />
+      </LocaleProvider>,
+    )
+    assert.ok(htmlEn.includes('data-testid="note-mention-popover"'))
+    assert.ok(htmlEn.includes("Select mention target"))
+    assert.ok(htmlEn.includes("Ops Bot"))
   })
 })
