@@ -943,4 +943,84 @@ describe("대화 화면 (메신저 1차)", () => {
     )
     assert.ok(composerEn.includes("Group"), "English Group badge missing in Composer autocomplete")
   })
+
+  it("AlertBanner renders dismiss-all button in ko and en and supports server-persisted dismiss", () => {
+    const alerts = [
+      { message_id: "m1", channel_id: "c1", target_id: "jina", stage: "alert30", body: "@jina 확인" },
+    ]
+    const htmlKo = render(
+      <AlertBanner
+        alerts={alerts}
+        channels={[{ id: "c1", name: "나이아-adk", kind: "public", unread: 0 }]}
+        onOpen={() => {}}
+        onDismiss={() => {}}
+        onDismissAll={() => {}}
+      />,
+    )
+    assert.ok(htmlKo.includes('data-testid="alert-dismiss-all"'), "alert-dismiss-all button missing")
+    assert.ok(htmlKo.includes("모두 닫기"), "Korean dismiss-all label missing")
+
+    const htmlEn = render(
+      <I18nProvider initialLocale="en">
+        <AlertBanner
+          alerts={alerts}
+          channels={[{ id: "c1", name: "naia-adk", kind: "public", unread: 0 }]}
+          onOpen={() => {}}
+          onDismiss={() => {}}
+          onDismissAll={() => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(htmlEn.includes("Dismiss all"), "English dismiss-all label missing")
+  })
+
+  it("Sidebar header keeps title and action buttons single-line (whitespace-nowrap)", () => {
+    const html = render(
+      <MessengerView
+        disableStream
+        initialChannelId="c1"
+        initialState={{
+          channels: [{ id: "c1", name: "자유", kind: "public", unread: 0 }],
+          messages: { c1: [] },
+          alerts: [],
+        }}
+      />,
+    )
+    assert.ok(html.includes('data-testid="messenger-sidebar-title"'), "sidebar title testid missing")
+    assert.ok(html.includes('whitespace-nowrap'), "whitespace-nowrap missing on sidebar header")
+    assert.ok(html.includes('data-testid="messenger-sidebar-actions"'), "sidebar actions container missing")
+  })
+
+  it("MessageItem renders clickable image button for lightbox preview instead of direct download link", () => {
+    const msg = {
+      id: "m-img-1",
+      channel_id: "c1",
+      author_id: "owner",
+      author_kind: "human" as const,
+      author_name: "Owner",
+      body: "스크린샷입니다",
+      created_at: Date.now(),
+      attachments: [
+        { id: "att-1", name: "shot.png", mime: "image/png", size: 1234, url: "/api/portal/messenger/attachments/att-1" },
+      ],
+      reactions: [],
+    }
+    const html = render(
+      <MessageItem
+        message={msg}
+        onReact={() => {}}
+        onReply={() => {}}
+      />,
+    )
+    assert.ok(html.includes('data-testid="msg-image-preview-btn"'), "image preview trigger button missing")
+  })
+
+  it("globals.css defines --color-amber-100 and --color-amber-200 under html[data-theme=\"light\"]", async () => {
+    const { readFileSync } = await import("node:fs")
+    const { resolve } = await import("node:path")
+    const css = readFileSync(resolve(process.cwd(), "packages/dashboard/app/globals.css"), "utf8")
+    const lightBlock = css.slice(css.indexOf('html[data-theme="light"]'))
+    assert.ok(lightBlock.includes("--color-amber-100:"), "--color-amber-100 missing in light theme")
+    assert.ok(lightBlock.includes("--color-amber-200:"), "--color-amber-200 missing in light theme")
+  })
 })

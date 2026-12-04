@@ -162,14 +162,22 @@ describe('messenger wake and response watch', () => {
     expect(s.files('writer')).toHaveLength(2)
     expect(s.files()).toEqual([])
   })
-  it('does not cancel for other roles, channels, or threads', () => {
+  it('does not cancel for other roles or channels', () => {
     const s = setup(); const root = s.post('첫 대화'); s.post('@coder 부탁', undefined, root.id)
-    const other = s.post('다른 대화')
-    s.post('답변', { id: 'coder', kind: 'agent' }, other.id)
     s.post('답변', { id: 'planner', kind: 'agent' }, root.id)
     s.post('답변', { id: 'coder', kind: 'agent' }, undefined, '자유')
     s.advance(1_800_000); s.watch.tick()
     expect(s.store.eventsAfter(0)).toHaveLength(1)
+  })
+  it('cancels watch_state when the requested agent posts any newer channel message after the original message', () => {
+    const s = setup()
+    const message = s.post('@coder 확인 부탁')
+    expect(s.store.db.prepare('SELECT * FROM watch_state WHERE message_id = ?').all(message.id)).toHaveLength(1)
+    s.advance(60_000)
+    // Agent posts a regular channel message (no reply_to_id) in the same channel
+    s.post('확인했습니다!', { id: 'coder', kind: 'agent' })
+    s.watch.tick()
+    expect(s.store.db.prepare('SELECT * FROM watch_state WHERE message_id = ?').all(message.id)).toHaveLength(0)
   })
   it('does not wake or watch a mentioned role that is not a member of the DM', () => {
     const s = setup()
