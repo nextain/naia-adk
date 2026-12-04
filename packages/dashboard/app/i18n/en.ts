@@ -668,6 +668,7 @@ export const en = {
   "msg.groupsPageTitle": "Manage Groups",
   "msg.groupsPageSubtitle": "Create and manage @mentionable groups of people and AI roles.",
   "msg.groupsBackToMessages": "Back to Messages",
+  "msg.dropFilesToAttach": "Drop files to attach",
   "msg.groupRename": "Save name",
   "msg.groupRenamePlaceholder": "New group name",
   "msg.groupNoMembers": "No members yet.",

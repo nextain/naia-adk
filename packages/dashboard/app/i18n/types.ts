@@ -669,6 +669,7 @@ export type TranslationKey =
   | "msg.groupsPageTitle"
   | "msg.groupsPageSubtitle"
   | "msg.groupsBackToMessages"
+  | "msg.dropFilesToAttach"
   | "msg.groupRename"
   | "msg.groupRenamePlaceholder"
   | "msg.groupNoMembers"

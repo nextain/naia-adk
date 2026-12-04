@@ -15,7 +15,9 @@ import {
   mentionCandidates,
   mentionInsertToken,
   mentionQueryAt,
+  stepComposerHistory,
   type Attachment,
+  type ComposerHistoryState,
   type MentionCandidate,
   type Message,
 } from "./messenger"
@@ -99,6 +101,7 @@ export interface ComposerProps {
   testId?: string
   draftControl?: { draft: ComposerDraft; update: React.Dispatch<React.SetStateAction<ComposerDraft>> }
   focusSignal?: number
+  sentHistory?: readonly string[]
 }
 
 export interface ComposerDraft {
@@ -131,10 +134,13 @@ export function resolveSendTxnId(draft: Pick<ComposerDraft, "pendingTxnId">): st
   return draft.pendingTxnId || generateTxnId()
 }
 
-export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload, mentionPeople, initialText = "", testId = "composer", draftControl, focusSignal = 0 }: ComposerProps) {
+export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload, mentionPeople, initialText = "", testId = "composer", draftControl, focusSignal = 0, sentHistory }: ComposerProps) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
   const [localDraft, setLocalDraft] = useState(() => createComposerDraft(initialText))
+  const [localSentHistory, setLocalSentHistory] = useState<string[]>([])
+  const historyStateRef = useRef<ComposerHistoryState>({ index: -1, savedDraft: "" })
+  const effectiveSentHistory = sentHistory && sentHistory.length > 0 ? sentHistory : localSentHistory
   const { text, textRevision, caret, files, error, queuedNotice, pendingTxnId, sending, uploading, pick, mentionClosed } = draftControl?.draft ?? localDraft
   const setDraft = draftControl?.update ?? setLocalDraft
   const setText = (value: string) => setDraft((p) => setDraftText(p, value))
@@ -297,6 +303,10 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
       const submittedIds = files.map((f) => f.id)
       const res = await onSend(body, submittedIds, txnId)
       const isQueued = Boolean(res && typeof res === "object" && res.queued)
+      if (body) {
+        setLocalSentHistory((prev) => [body, ...prev].slice(0, 50))
+      }
+      historyStateRef.current = { index: -1, savedDraft: "" }
       setDraft((p) => ({
         ...p,
         text: p.textRevision === textRevision ? "" : p.text,
@@ -326,6 +336,34 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
       }
       if (e.key === "Escape") {
         setMentionClosed(true)
+        return
+      }
+    }
+    if (
+      (e.key === "ArrowUp" || e.key === "ArrowDown") &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.nativeEvent.isComposing
+    ) {
+      const el = e.currentTarget
+      const res = stepComposerHistory({
+        direction: e.key === "ArrowUp" ? "up" : "down",
+        history: effectiveSentHistory,
+        state: historyStateRef.current,
+        currentText: text,
+        selectionStart: el.selectionStart ?? text.length,
+        selectionEnd: el.selectionEnd ?? text.length,
+      })
+      if (res.handled) {
+        e.preventDefault()
+        historyStateRef.current = res.state
+        setText(res.text)
+        setCaret(res.caret)
+        requestAnimationFrame(() => {
+          areaRef.current?.setSelectionRange(res.caret, res.caret)
+        })
         return
       }
     }
@@ -509,6 +547,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
           value={text}
           placeholder={placeholder}
           onChange={(e) => {
+            historyStateRef.current = { index: -1, savedDraft: "" }
             setText(e.target.value)
             setCaret(e.target.selectionStart ?? e.target.value.length)
             setMentionClosed(false)

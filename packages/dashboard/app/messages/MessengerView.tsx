@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { AlertTriangle, ArrowDown, Bell, BellOff, Calendar, CheckCircle2, ChevronLeft, ClipboardList, FileText, Hash, Lock, Pin, Plus, Search, Settings, User, X } from "lucide-react"
+import { AlertTriangle, ArrowDown, Bell, BellOff, Calendar, CheckCircle2, ChevronLeft, ClipboardList, FileText, Hash, Lock, MessageSquarePlus, Pin, Plus, Search, Settings, Smile, Upload, User, Users, X } from "lucide-react"
 import {
   NOTIFY_OPT_IN_STORAGE_KEY,
   shouldNotifyIncomingMessage,
@@ -10,7 +10,7 @@ import {
   type NotificationStatus,
 } from "./pwa-push"
 import { PanelResizer } from "../docs/PanelResizer"
-import { Composer, createComposerDraft, setDraftText, type ComposerDraft } from "./Composer"
+import { Composer, createComposerDraft, setDraftFiles, setDraftText, type ComposerDraft } from "./Composer"
 import { DocPreview } from "./DocPreview"
 import { WorkspaceDrawer, type WorkspaceTab } from "./WorkspaceDrawer"
 import { ActorAvatar, MessageItem } from "./MessageItem"
@@ -25,6 +25,7 @@ import {
   applyStreamEvent,
   avatarKey,
   channelLabel,
+  checkAttachment,
   createChannel,
   createChannelThread,
   createGroup,
@@ -62,9 +63,11 @@ import {
   openDm,
   optimisticReaction,
   postMessage,
+  hasDraggedFiles,
   readLastChannelId,
   reconnectDelay,
   resolveInitialChannelId,
+  resolveRestoredChannelId,
   saveLastChannelId,
   searchMessages,
   streamPath,
@@ -938,9 +941,10 @@ export function MessengerView({
       const channels = await refreshChannels()
       if (!alive || !channels) return
       if (!activeRef.current && window.matchMedia("(min-width: 640px)").matches) {
-        const nextId = resolveInitialChannelId(channels, initialChannelId ? null : readLastChannelId())
+        const nextId = resolveRestoredChannelId(channels, initialChannelId, readLastChannelId())
         if (nextId) {
           setActiveId(nextId)
+          saveLastChannelId(nextId)
           writeUrl(messagesHref(nextId, null))
         }
       }
@@ -960,6 +964,31 @@ export function MessengerView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Persist last viewed channel whenever activeId changes (including direct URL visits).
+  useEffect(() => {
+    if (activeId) saveLastChannelId(activeId)
+  }, [activeId])
+
+  // Sync client-side navigation to /messages or /messages/<id> (e.g. clicking top-nav 대화 tab).
+  const prevInitialChannelRef = useRef<string | null | undefined>(initialChannelId)
+  useEffect(() => {
+    if (prevInitialChannelRef.current === initialChannelId) return
+    prevInitialChannelRef.current = initialChannelId
+    if (initialChannelId) {
+      setActiveId(initialChannelId)
+      saveLastChannelId(initialChannelId)
+      return
+    }
+    if (stateRef.current.channels.length > 0 && window.matchMedia("(min-width: 640px)").matches) {
+      const nextId = resolveRestoredChannelId(stateRef.current.channels, null, readLastChannelId())
+      if (nextId) {
+        setActiveId(nextId)
+        saveLastChannelId(nextId)
+        writeUrl(messagesHref(nextId, null))
+      }
+    }
+  }, [initialChannelId])
+
   // 채널을 바꾸면 다시 읽는다. 같은 채널에서 고른 글(무응답 알림의 '글 보기' 등)이 아직 없으면 그 글까지 불러온다.
   const shownChannelRef = useRef<string | null>(null)
   useEffect(() => {
@@ -973,6 +1002,48 @@ export function MessengerView({
   }, [activeId, focusId])
 
   const messages = useMemo(() => (activeId ? state.messages[activeId] ?? [] : []), [activeId, state.messages])
+  const sentHistory = useMemo(() => {
+    const out: string[] = []
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]
+      if (m.author_kind !== "human") continue
+      if (effectiveViewerId && m.author_id !== effectiveViewerId) continue
+      const body = m.body?.trim()
+      if (body) out.push(body)
+      if (out.length >= 50) break
+    }
+    return out
+  }, [messages, effectiveViewerId])
+  const [dragActive, setDragActive] = useState(false)
+  const dragDepthRef = useRef(0)
+  const handleDropFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      if (!activeId) return
+      const arr = Array.from(fileList)
+      if (arr.length === 0) return
+      const update = updateMainDraft(activeId)
+      update((p) => ({ ...p, error: null, uploading: p.uploading + 1 }))
+      try {
+        for (const file of arr) {
+          const bad = checkAttachment(file.name, file.size, locale)
+          if (bad) {
+            update((p) => ({ ...p, error: bad }))
+            continue
+          }
+          try {
+            const uploaded = await upload(file)
+            update((p) => setDraftFiles(p, (prev) => [...prev, uploaded]))
+          } catch {
+            update((p) => ({ ...p, error: S.sendFailed }))
+          }
+        }
+      } finally {
+        update((p) => ({ ...p, uploading: Math.max(0, p.uploading - 1) }))
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeId, locale],
+  )
   const { roots, replies } = useMemo(() => splitThreads(messages), [messages])
   const activeChannel = state.channels.find((c) => c.id === activeId) ?? null
   const lastId = messages[messages.length - 1]?.id
@@ -1528,94 +1599,96 @@ export function MessengerView({
           data-testid="messenger-sidebar"
           className={`${showListOnly ? "flex w-full" : "hidden"} sm:flex sm:w-60 shrink-0 flex-col border-r border-neutral-800 bg-neutral-950 min-h-0`}
         >
-          <div className="flex flex-col gap-2 px-3 pt-3 pb-2 border-b border-neutral-800/60">
-            <div className="flex items-center justify-between gap-2">
-              <span data-testid="messenger-sidebar-title" className="text-base font-bold text-white whitespace-nowrap shrink-0">
-                {S.title}
-              </span>
-              <button
-                type="button"
-                data-testid="messenger-notify-btn"
-                onClick={() => void handleEnableNotifications()}
-                disabled={notifyPermission === "denied" || notifyBusy}
-                title={
-                  notifyPermission === "granted"
-                    ? t("msg.notifyEnabled")
-                    : notifyPermission === "denied"
-                      ? t("msg.notifyBlocked")
-                      : t("msg.notifyEnable")
-                }
-                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] whitespace-nowrap transition-colors ${
-                  notifyPermission === "granted"
-                    ? "border-emerald-700/70 bg-emerald-950/60 text-emerald-300"
-                    : notifyPermission === "denied"
-                      ? "border-neutral-800 bg-neutral-900/60 text-neutral-500 cursor-not-allowed"
-                      : "border-neutral-700 bg-neutral-900 text-neutral-200 hover:bg-neutral-800 hover:text-white"
-                }`}
-              >
-                {notifyPermission === "denied" ? (
-                  <BellOff className="w-3 h-3 shrink-0" />
-                ) : (
-                  <Bell className="w-3 h-3 shrink-0" />
-                )}
-                <span>
-                  {notifyPermission === "granted"
-                    ? t("msg.notifyEnabled")
-                    : notifyPermission === "denied"
-                      ? t("msg.notifyBlocked")
-                      : t("msg.notifyEnable")}
-                </span>
-              </button>
-            </div>
-            <div data-testid="messenger-sidebar-actions" className="grid grid-cols-2 gap-1.5">
+          <div className="flex items-center justify-between gap-1.5 px-3 py-2.5 border-b border-neutral-800/60">
+            <span data-testid="messenger-sidebar-title" className="text-base font-bold text-white whitespace-nowrap shrink-0">
+              {S.title}
+            </span>
+            <div data-testid="messenger-sidebar-actions" className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 data-testid="new-channel-btn"
+                title={t("msg.newChannel")}
+                aria-label={t("msg.newChannel")}
                 onClick={() => {
                   setShowCreateChannel((v) => !v)
                   setShowCreateDm(false)
                   setGroupsOpen(false)
                   setAvatarSettingsOpen(false)
                 }}
-                className="inline-flex items-center justify-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white whitespace-nowrap truncate text-center"
+                className="w-7 h-7 inline-flex items-center justify-center rounded-md border border-neutral-800 text-neutral-300 hover:bg-neutral-900 hover:text-white transition-colors"
               >
-                <Plus className="w-3 h-3 shrink-0" />
-                <span className="truncate">{t("msg.newChannel")}</span>
+                <Plus className="w-3.5 h-3.5 shrink-0" />
               </button>
               <button
                 type="button"
                 data-testid="new-dm-btn"
+                title={t("msg.newDm")}
+                aria-label={t("msg.newDm")}
                 onClick={() => {
                   setShowCreateDm((v) => !v)
                   setShowCreateChannel(false)
                   setGroupsOpen(false)
                   setAvatarSettingsOpen(false)
                 }}
-                className="inline-flex items-center justify-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white whitespace-nowrap truncate text-center"
+                className="w-7 h-7 inline-flex items-center justify-center rounded-md border border-neutral-800 text-neutral-300 hover:bg-neutral-900 hover:text-white transition-colors"
               >
-                <Plus className="w-3 h-3 shrink-0" />
-                <span className="truncate">{t("msg.newDm")}</span>
+                <MessageSquarePlus className="w-3.5 h-3.5 shrink-0" />
               </button>
               <a
                 href="/messages/groups"
                 data-testid="groups-settings-btn"
-                className="inline-flex items-center justify-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white whitespace-nowrap truncate text-center"
+                title={t("msg.groups")}
+                aria-label={t("msg.groups")}
+                className="w-7 h-7 inline-flex items-center justify-center rounded-md border border-neutral-800 text-neutral-300 hover:bg-neutral-900 hover:text-white transition-colors"
               >
-                <span className="truncate">{t("msg.groups")}</span>
+                <Users className="w-3.5 h-3.5 shrink-0" />
               </a>
               <button
                 type="button"
                 data-testid="avatar-settings-btn"
+                title={S.avatarSettings}
+                aria-label={S.avatarSettings}
                 onClick={() => {
                   setAvatarSettingsOpen(true)
                   setShowCreateDm(false)
                   setShowCreateChannel(false)
                   setGroupsOpen(false)
                 }}
-                className="inline-flex items-center justify-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white whitespace-nowrap truncate text-center"
+                className="w-7 h-7 inline-flex items-center justify-center rounded-md border border-neutral-800 text-neutral-300 hover:bg-neutral-900 hover:text-white transition-colors"
               >
-                <span className="truncate">{S.avatarSettings}</span>
+                <Smile className="w-3.5 h-3.5 shrink-0" />
               </button>
+              {(() => {
+                const notifyLabel =
+                  notifyPermission === "granted"
+                    ? t("msg.notifyEnabled")
+                    : notifyPermission === "denied"
+                      ? t("msg.notifyBlocked")
+                      : t("msg.notifyEnable")
+                return (
+                  <button
+                    type="button"
+                    data-testid="messenger-notify-btn"
+                    onClick={() => void handleEnableNotifications()}
+                    disabled={notifyPermission === "denied" || notifyBusy}
+                    title={notifyLabel}
+                    aria-label={notifyLabel}
+                    className={`w-7 h-7 inline-flex items-center justify-center rounded-md border transition-colors ${
+                      notifyPermission === "granted"
+                        ? "border-emerald-700/70 bg-emerald-950/60 text-emerald-300"
+                        : notifyPermission === "denied"
+                          ? "border-neutral-800 bg-neutral-900/60 text-neutral-500 cursor-not-allowed"
+                          : "border-neutral-700 bg-neutral-900 text-neutral-200 hover:bg-neutral-800 hover:text-white"
+                    }`}
+                  >
+                    {notifyPermission === "denied" ? (
+                      <BellOff className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Bell className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                  </button>
+                )
+              })()}
             </div>
           </div>
           {showCreateDm && (
@@ -1684,7 +1757,47 @@ export function MessengerView({
           </div>
         </aside>
 
-        <section data-testid="messenger-main" className={`${showListOnly ? "hidden sm:flex" : "flex"} min-w-0 flex-1 flex-col min-h-0`}>
+        <section
+          data-testid="messenger-main"
+          className={`relative ${showListOnly ? "hidden sm:flex" : "flex"} min-w-0 flex-1 flex-col min-h-0`}
+          onDragEnter={(e) => {
+            if (!activeChannel || !hasDraggedFiles(e.dataTransfer)) return
+            e.preventDefault()
+            dragDepthRef.current += 1
+            setDragActive(true)
+          }}
+          onDragOver={(e) => {
+            if (!activeChannel || !hasDraggedFiles(e.dataTransfer)) return
+            e.preventDefault()
+            e.dataTransfer.dropEffect = "copy"
+          }}
+          onDragLeave={(e) => {
+            if (!activeChannel) return
+            e.preventDefault()
+            dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+            if (dragDepthRef.current === 0) setDragActive(false)
+          }}
+          onDrop={(e) => {
+            if (!activeChannel || !hasDraggedFiles(e.dataTransfer)) return
+            e.preventDefault()
+            dragDepthRef.current = 0
+            setDragActive(false)
+            if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+              void handleDropFiles(e.dataTransfer.files)
+            }
+          }}
+        >
+          {dragActive && activeChannel && (
+            <div
+              data-testid="messenger-dropzone-overlay"
+              className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-neutral-950/80 backdrop-blur-xs border-2 border-dashed border-blue-500/80 rounded-lg m-2"
+            >
+              <div className="flex flex-col items-center gap-2 text-blue-300">
+                <Upload className="w-8 h-8" />
+                <span className="text-sm font-medium">{t("msg.dropFilesToAttach")}</span>
+              </div>
+            </div>
+          )}
           <header className="flex items-center gap-2 border-b border-neutral-800 px-3 sm:px-4 h-11 shrink-0">
             <button
               type="button"
@@ -2045,6 +2158,7 @@ export function MessengerView({
               mentionPeople={mentionPeople}
               draftControl={{ draft: mainDrafts[activeChannel.id] ?? createComposerDraft(), update: updateMainDraft(activeChannel.id) }}
               focusSignal={composerFocusSignal}
+              sentHistory={sentHistory}
               onSend={async (body, ids, txnId) => {
                 const res = await send(body, ids, { replyToId: replyTarget?.id ?? null, txnId })
                 setReplyTarget(null)

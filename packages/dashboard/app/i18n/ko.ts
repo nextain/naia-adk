@@ -667,6 +667,7 @@ export const ko = {
   "msg.groupsPageTitle": "그룹 관리",
   "msg.groupsPageSubtitle": "@멘션으로 호출할 사람·AI 역할 그룹을 만들고 멤버를 관리합니다.",
   "msg.groupsBackToMessages": "대화로 돌아가기",
+  "msg.dropFilesToAttach": "파일을 여기에 놓아 첨부",
   "msg.groupRename": "이름 저장",
   "msg.groupRenamePlaceholder": "새 그룹 이름",
   "msg.groupNoMembers": "아직 멤버가 없습니다.",

@@ -1408,7 +1408,8 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.match(mvHtml, /href="\/messages\/groups"[^>]*data-testid="groups-settings-btn"|data-testid="groups-settings-btn"[^>]*href="\/messages\/groups"/)
   })
 
-  it("renders compact single-row sidebar icon buttons with localized aria-label and title (ko + en)", () => {
+  it("renders compact single-row sidebar icon buttons with localized aria-label and title (ko + en)", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
     const htmlKo = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
         <MessengerView
