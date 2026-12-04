@@ -1155,4 +1155,36 @@ describe("대화 화면 (메신저 1차)", () => {
     const cited = formatWorkspaceCite("schedule", { title: "주간 회의", meta: "2026-12-05" }, "ko")
     assert.ok(cited.includes("주간 회의") && cited.includes("2026-12-05"), "formatWorkspaceCite output invalid")
   })
+
+  it("WorkspaceDrawer parsers handle live /api/portal/folder entries and /api/portal/ledger items", async () => {
+    const mod = await import("./WorkspaceDrawer.tsx")
+    assert.equal(typeof mod.parsePortalFolderResponse, "function", "parsePortalFolderResponse export missing")
+    assert.equal(typeof mod.parsePortalLedgerResponse, "function", "parsePortalLedgerResponse export missing")
+
+    const folderParsed = mod.parsePortalFolderResponse(
+      {
+        entries: [
+          { name: "guides", path: "guides", type: "directory" },
+          { name: "messenger-quickstart.md", path: "messenger-quickstart.md", type: "file", kind: "markdown", size: 120 },
+        ],
+        total: 2,
+        truncated: false,
+      },
+      "",
+    )
+    assert.deepEqual(folderParsed.folders, ["guides"])
+    assert.deepEqual(folderParsed.files, [{ name: "messenger-quickstart.md", path: "messenger-quickstart.md" }])
+
+    const ledgerParsed = mod.parsePortalLedgerResponse({
+      configured: true,
+      available: true,
+      items: [
+        { id: "w1", title: "Open task", role: "jina", status: "in_progress" },
+        { id: "w2", title: "Done task", role: "minho", status: "done" },
+      ],
+    })
+    assert.equal(ledgerParsed.length, 1)
+    assert.equal(ledgerParsed[0].id, "w1")
+    assert.equal(ledgerParsed[0].title, "Open task")
+  })
 })

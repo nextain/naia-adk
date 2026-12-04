@@ -633,10 +633,25 @@ with sync_playwright() as p:
         drawer = page.locator('[data-testid="workspace-drawer"]').first
         drawer.wait_for(state="visible", timeout=10000)
         assert "/messages" in page.url, f"Expected to stay on /messages, got: {page.url}"
+        if tab_name == "docs":
+            doc_item = page.locator('[data-testid="workspace-doc-item"]').first
+            doc_item.wait_for(state="visible", timeout=10000)
+            cite_btn = page.locator('[data-testid="workspace-cite-btn"]').first
+            cite_btn.wait_for(state="visible", timeout=10000)
+            cite_btn.click()
+            composer_box = page.locator('textarea').first
+            page.wait_for_function(
+                "() => { const ta = document.querySelector('textarea'); return ta && ta.value.includes('messenger-quickstart.md'); }",
+                timeout=10000,
+            )
+            doc_item.click()
+            page.locator('[data-testid="workspace-doc-back"]').first.wait_for(state="visible", timeout=10000)
+            page.locator('[data-testid="workspace-doc-back"]').first.click()
+            doc_item.wait_for(state="visible", timeout=10000)
     # Close drawer by clicking active tab again
     page.locator('[data-testid="workspace-tab-work"]').first.click()
     page.locator('[data-testid="workspace-drawer"]').wait_for(state="hidden", timeout=10000)
-    log_step("   Workspace Hub 4-tab switcher verified (docs, schedule, decisions, work)")
+    log_step("   Workspace Hub 4-tab switcher verified (docs open+cite, schedule, decisions, work)")
 
     browser.close()
 
