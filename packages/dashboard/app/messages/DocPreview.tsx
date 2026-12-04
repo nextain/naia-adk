@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react"
 import { ExternalLink, MessageSquareQuote, X } from "lucide-react"
-import { DocMarkdown } from "./MessageMarkdown"
+import { DocMarkdown } from "../docs/DocMarkdown"
 import { docHref, inferTab } from "../docs/tabs"
 import { getMessengerStrings, resolveDocLink } from "./messenger"
 import { useLocale } from "../i18n/provider.tsx"
