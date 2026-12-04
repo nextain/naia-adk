@@ -165,7 +165,7 @@ export class MessengerStore {
     if (path !== ':memory:') this.permissionWarning = prepareDbFiles(path);
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
-      CREATE TABLE IF NOT EXISTS channels(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('channel','dm')),visibility TEXT NOT NULL DEFAULT 'public' CHECK(visibility IN ('public','private')),created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS channels(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('channel','dm')),visibility TEXT NOT NULL DEFAULT 'public' CHECK(visibility IN ('public','private')),owner_agent_id TEXT,created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS channel_members(channel_id TEXT NOT NULL REFERENCES channels(id),member_id TEXT NOT NULL,member_kind TEXT NOT NULL CHECK(member_kind IN ('human','agent')),role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('admin','member')),added_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(channel_id,member_id,member_kind));
       CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,channel_id TEXT NOT NULL REFERENCES channels(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),body TEXT NOT NULL CHECK(length(body)<=64000),reply_to_id TEXT REFERENCES messages(id),thread_root_id TEXT REFERENCES messages(id),created_at INTEGER NOT NULL,edited_at INTEGER,deleted_at INTEGER);
       CREATE INDEX IF NOT EXISTS messenger_messages_channel ON messages(channel_id,id);
@@ -241,6 +241,9 @@ export class MessengerStore {
     if (!chCols.some(c => c.name === 'visibility')) {
       this.db.exec("ALTER TABLE channels ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'");
     }
+    if (!chCols.some(c => c.name === 'owner_agent_id')) {
+      this.db.exec('ALTER TABLE channels ADD COLUMN owner_agent_id TEXT');
+    }
     const memCols = this.db.prepare('PRAGMA table_info(channel_members)').all();
     if (!memCols.some(c => c.name === 'role')) {
       this.db.exec("ALTER TABLE channel_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member'");
@@ -273,9 +276,18 @@ export class MessengerStore {
     if (r !== 'admin' && r !== 'member') fail('Invalid role', 400);
     return r;
   }
-  createChannel(input: { id?: string; name: string; visibility?: ChannelVisibility }, creator: MessengerAuthor) {
+  private validateOwnerAgentId(v: unknown): string | null {
+    if (v === null) return null;
+    if (typeof v !== 'string') fail('Invalid owner_agent_id', 400);
+    const trimmed = v.trim();
+    if (!trimmed) return null;
+    if (!messengerRoleIds().includes(trimmed)) fail('Invalid owner_agent_id', 400);
+    return trimmed;
+  }
+  createChannel(input: { id?: string; name: string; visibility?: ChannelVisibility; owner_agent_id?: string | null }, creator: MessengerAuthor) {
     const name = this.validateChannelName(input?.name);
     const visibility = input?.visibility === undefined ? 'public' : this.validateVisibility(input.visibility);
+    const ownerAgentId = input?.owner_agent_id === undefined ? null : this.validateOwnerAgentId(input.owner_agent_id);
     let channelId: string;
     if (input?.id !== undefined) {
       if (typeof input.id !== 'string' || !SAFE_BRIDGE_ID_RE.test(input.id)) fail('Invalid channel id', 400);
@@ -289,25 +301,38 @@ export class MessengerStore {
       if (this.db.prepare('SELECT id FROM channels WHERE id=?').get(channelId)) {
         fail('Channel already exists', 409);
       }
-      this.db.prepare('INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)').run(channelId, name, 'channel', visibility, ts);
+      this.db.prepare('INSERT INTO channels(id,name,kind,visibility,owner_agent_id,created_at) VALUES (?,?,?,?,?,?)').run(channelId, name, 'channel', visibility, ownerAgentId, ts);
       this.db.prepare('INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)').run(channelId, creator.id, creator.kind, 'admin', ts);
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
     }
-    return { id: channelId, name, kind: 'channel' as const, visibility, created_at: ts, unread: 0, unread_mentions_count: 0, my_role: 'admin' as const };
+    return { id: channelId, name, kind: 'channel' as const, visibility, owner_agent_id: ownerAgentId, created_at: ts, unread: 0, unread_mentions_count: 0, my_role: 'admin' as const };
   }
-  updateChannel(channelId: string, patch: { name?: string; visibility?: ChannelVisibility }, actor: MessengerAuthor) {
-    const ch = this.db.prepare('SELECT id,name,kind,visibility,created_at FROM channels WHERE id=?').get(channelId) as any;
+  updateChannel(channelId: string, patch: { name?: string; visibility?: ChannelVisibility; owner_agent_id?: string | null }, actor: MessengerAuthor) {
+    const ch = this.db.prepare('SELECT id,name,kind,visibility,owner_agent_id,created_at FROM channels WHERE id=?').get(channelId) as any;
     if (!ch) fail('Channel not found', 404);
     if (ch.kind !== 'channel') fail('Cannot update DM channel', 400);
-    if (!this.isChannelAdmin(channelId, actor)) fail('Channel admin required', 403);
+    if (patch?.name === undefined && patch?.visibility === undefined && patch?.owner_agent_id === undefined) {
+      fail('No channel fields to update', 400);
+    }
+    const isAdmin = this.isChannelAdmin(channelId, actor);
+    const ownerOnlyPatch = patch?.name === undefined && patch?.visibility === undefined && patch?.owner_agent_id !== undefined;
+    if (!isAdmin && !(ownerOnlyPatch && actor.kind === 'human' && this.canAccess(channelId, actor))) {
+      fail('Channel admin required', 403);
+    }
     const nextName = patch?.name !== undefined ? this.validateChannelName(patch.name) : String(ch.name);
     const nextVisibility = patch?.visibility !== undefined ? this.validateVisibility(patch.visibility) : (String(ch.visibility) as ChannelVisibility);
-    if (patch?.name === undefined && patch?.visibility === undefined) fail('No channel fields to update', 400);
-    this.db.prepare('UPDATE channels SET name=?,visibility=? WHERE id=?').run(nextName, nextVisibility, channelId);
-    return { id: channelId, name: nextName, kind: 'channel' as const, visibility: nextVisibility, created_at: Number(ch.created_at), my_role: 'admin' as const };
+    const nextOwnerAgentId = patch?.owner_agent_id !== undefined
+      ? this.validateOwnerAgentId(patch.owner_agent_id)
+      : (ch.owner_agent_id ? String(ch.owner_agent_id) : null);
+    this.db.prepare('UPDATE channels SET name=?,visibility=?,owner_agent_id=? WHERE id=?').run(nextName, nextVisibility, nextOwnerAgentId, channelId);
+    if (nextVisibility === 'private') {
+      this.db.prepare('INSERT OR IGNORE INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)')
+        .run(channelId, actor.id, actor.kind, isAdmin ? 'admin' : 'member', this.now());
+    }
+    return { id: channelId, name: nextName, kind: 'channel' as const, visibility: nextVisibility, owner_agent_id: nextOwnerAgentId, created_at: Number(ch.created_at), my_role: isAdmin ? ('admin' as const) : null };
   }
   listChannelMembers(channelId: string, actor: MessengerAuthor): ChannelMember[] {
     if (!this.db.prepare('SELECT id FROM channels WHERE id=?').get(channelId)) fail('Channel not found', 404);
@@ -402,6 +427,7 @@ export class MessengerStore {
       name: String(row.name),
       kind: 'dm' as const,
       visibility: 'private' as const,
+      owner_agent_id: null,
       created_at: Number(row.created_at),
       unread: 0,
       unread_mentions_count: 0,
@@ -487,7 +513,7 @@ export class MessengerStore {
         this.db.prepare('INSERT OR IGNORE INTO channel_members(channel_id,member_id,member_kind) VALUES (?,?,?)').run(id,role,'agent');
       }
     }
-    return this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE (c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) ORDER BY c.created_at,c.rowid`).all(readerId, reader.kind, readerId, reader.kind, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, readerId, reader.kind, readerId, reader.kind);
+    return this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,c.owner_agent_id,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE (c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) ORDER BY c.created_at,c.rowid`).all(readerId, reader.kind, readerId, reader.kind, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, readerId, reader.kind, readerId, reader.kind);
   }
   message(id: string, reader: MessengerAuthor): MessengerMessage | undefined {
     const row = this.db.prepare('SELECT * FROM messages WHERE id=?').get(id);

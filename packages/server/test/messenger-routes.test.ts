@@ -927,7 +927,7 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
   const previous = process.env.NAIA_MESSENGER_ROLES
   process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나,naia:나이아'
   try {
-    const { app, headers } = await boot()
+    const { app, headers, url } = await fixture()
 
     // Create channel with valid owner_agent_id
     const created = await app.inject({
@@ -969,7 +969,9 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
     // GET /channels reflects updated owner_agent_id
     const listRes = await app.inject({ url: `${url}/channels`, headers })
     expect(listRes.statusCode).toBe(200)
-    const workCh = listRes.json().channels.find((c: any) => c.id === '업무-요청')
+    const listJson = listRes.json()
+    const channels = Array.isArray(listJson) ? listJson : listJson.channels
+    const workCh = channels.find((c: any) => c.id === '업무-요청')
     expect(workCh?.owner_agent_id).toBe('minho')
 
     // Clearing owner_agent_id to null works
