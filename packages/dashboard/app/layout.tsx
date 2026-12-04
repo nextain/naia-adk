@@ -7,6 +7,7 @@ import type { Metadata, Viewport } from "next"
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
+  themeColor: "#2563eb",
 }
 import "./globals.css"
 import { Nav, type BrandLogoConfig } from "./components/Nav"
@@ -26,6 +27,12 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     title: workspaceDisplayName,
     description: "AI Development Kit Dashboard",
+    manifest: "/manifest.webmanifest",
+    appleWebApp: {
+      capable: true,
+      statusBarStyle: "default",
+      title: "NAIA AX",
+    },
   }
 }
 

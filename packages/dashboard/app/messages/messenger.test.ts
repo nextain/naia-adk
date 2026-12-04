@@ -936,3 +936,148 @@ describe("AX 문서 사이드패널 링크·인용 도우미", () => {
     assert.equal(composerMod.voiceExtensionForMime("audio/ogg"), "ogg")
   })
 })
+
+describe("PWA & Push Notifications", () => {
+  it("urlBase64ToUint8Array decodes base64url VAPID key without padding", async () => {
+    const mod = await import("./pwa-push.ts")
+    const bytes = mod.urlBase64ToUint8Array("AQID_-8")
+    assert.deepEqual(Array.from(bytes), [1, 2, 3, 255, 239])
+  })
+
+  it("shouldNotifyIncomingMessage only fires for granted permission, other authors, and hidden tab or different channel", async () => {
+    const mod = await import("./pwa-push.ts")
+    assert.equal(
+      mod.shouldNotifyIncomingMessage({
+        permission: "granted",
+        visibilityState: "hidden",
+        activeChannelId: "c1",
+        viewerId: "alice",
+        message: { id: "m1", channel_id: "c1", author_id: "bob", author_kind: "human", body: "hi" },
+      }),
+      true,
+    )
+    assert.equal(
+      mod.shouldNotifyIncomingMessage({
+        permission: "granted",
+        visibilityState: "visible",
+        activeChannelId: "c1",
+        viewerId: "alice",
+        message: { id: "m2", channel_id: "c2", author_id: "naia", author_kind: "agent", body: "ping" },
+      }),
+      true,
+    )
+    assert.equal(
+      mod.shouldNotifyIncomingMessage({
+        permission: "granted",
+        visibilityState: "visible",
+        activeChannelId: "c1",
+        viewerId: "alice",
+        message: { id: "m3", channel_id: "c1", author_id: "bob", author_kind: "human", body: "same active visible" },
+      }),
+      false,
+    )
+    assert.equal(
+      mod.shouldNotifyIncomingMessage({
+        permission: "granted",
+        visibilityState: "hidden",
+        activeChannelId: "c1",
+        viewerId: "alice",
+        message: { id: "m4", channel_id: "c1", author_id: "alice", author_kind: "human", body: "own msg" },
+      }),
+      false,
+    )
+    assert.equal(
+      mod.shouldNotifyIncomingMessage({
+        permission: "denied",
+        visibilityState: "hidden",
+        activeChannelId: "c1",
+        viewerId: "alice",
+        message: { id: "m5", channel_id: "c2", author_id: "bob", author_kind: "human", body: "denied" },
+      }),
+      false,
+    )
+  })
+
+  it("subscribeMessengerPush registers SW, subscribes with VAPID key when available, and gracefully succeeds without VAPID", async () => {
+    const mod = await import("./pwa-push.ts")
+    const posted: Array<{ url: string; body: unknown }> = []
+    let registeredPath = ""
+    const fakeSub = {
+      endpoint: "https://push.example.test/sub/1",
+      toJSON: () => ({
+        endpoint: "https://push.example.test/sub/1",
+        keys: { p256dh: "p256dh-val", auth: "auth-val" },
+      }),
+    }
+    const fakeReg = {
+      pushManager: {
+        getSubscription: async () => null,
+        subscribe: async () => fakeSub,
+      },
+    }
+    const resWithVapid = await mod.subscribeMessengerPush({
+      requestPermission: async () => "granted",
+      registerServiceWorker: async (path: string) => {
+        registeredPath = path
+        return fakeReg as any
+      },
+      fetchFn: (async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/push/public-key")) {
+          return new Response(JSON.stringify({ publicKey: "AQID_-8" }), { status: 200 })
+        }
+        posted.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null })
+        return new Response(JSON.stringify({ endpoint: fakeSub.endpoint }), { status: 201 })
+      }) as typeof fetch,
+    })
+    assert.equal(registeredPath, "/sw.js")
+    assert.equal(resWithVapid.permission, "granted")
+    assert.equal(resWithVapid.webPush, true)
+    assert.equal(posted.length, 1)
+    assert.ok(posted[0].url.endsWith("/push/subscriptions"), `expected /push/subscriptions, got ${posted[0].url}`)
+    assert.equal((posted[0].body as any).endpoint, "https://push.example.test/sub/1")
+    assert.deepEqual((posted[0].body as any).keys, { p256dh: "p256dh-val", auth: "auth-val" })
+
+    const resWithoutVapid = await mod.subscribeMessengerPush({
+      requestPermission: async () => "granted",
+      registerServiceWorker: async () => fakeReg as any,
+      fetchFn: (async () => new Response("Not Found", { status: 404 })) as typeof fetch,
+    })
+    assert.equal(resWithoutVapid.permission, "granted")
+    assert.equal(resWithoutVapid.webPush, false)
+  })
+
+  it("manifest.ts, sw.js, and PNG icons (192x192, 512x512) are valid PWA assets", async () => {
+    const fs = await import("node:fs")
+    const manifestMod = await import("../manifest.ts")
+    const m = manifestMod.default()
+    assert.equal(m.name, "NAIA AX")
+    assert.equal(m.short_name, "NAIA AX")
+    assert.equal(m.start_url, "/messages")
+    assert.equal(m.display, "standalone")
+    assert.equal(m.background_color, "#09090b")
+    assert.equal(m.theme_color, "#2563eb")
+    assert.ok(Array.isArray(m.icons) && m.icons.length >= 2)
+    assert.ok(m.icons.some((i: any) => i.src === "/icons/icon-192.png" && i.sizes === "192x192"))
+    assert.ok(m.icons.some((i: any) => i.src === "/icons/icon-512.png" && i.sizes === "512x512"))
+
+    const swSrc = fs.readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8")
+    assert.match(swSrc, /addEventListener\(\s*["']install["']/)
+    assert.match(swSrc, /addEventListener\(\s*["']activate["']/)
+    assert.match(swSrc, /addEventListener\(\s*["']push["']/)
+    assert.match(swSrc, /addEventListener\(\s*["']notificationclick["']/)
+    assert.match(swSrc, /showNotification/)
+
+    for (const [file, size] of [
+      ["../../public/icons/icon-192.png", 192],
+      ["../../public/icons/icon-512.png", 512],
+    ] as const) {
+      const buf = fs.readFileSync(new URL(file, import.meta.url))
+      assert.ok(buf.length > 32, `${file} must be non-empty`)
+      assert.deepEqual(Array.from(buf.subarray(0, 4)), [0x89, 0x50, 0x4e, 0x47], `${file} must have PNG signature`)
+      const width = buf.readUInt32BE(16)
+      const height = buf.readUInt32BE(20)
+      assert.equal(width, size, `${file} width`)
+      assert.equal(height, size, `${file} height`)
+    }
+  })
+})

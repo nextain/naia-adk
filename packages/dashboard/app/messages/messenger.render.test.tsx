@@ -1311,4 +1311,25 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.equal(getDict("ko")["msg.newThread" as keyof ReturnType<typeof getDict>], "+ 스레드")
     assert.equal(getDict("en")["msg.newThread" as keyof ReturnType<typeof getDict>], "+ Thread")
   })
+
+  it("MessengerView renders messenger-notify-btn with ko and en notification labels", () => {
+    const html = renderToStaticMarkup(
+      <MessengerView
+        disableStream
+        initial={{
+          channels: [{ id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0 }],
+          messages: { 자유: [] },
+          alerts: [],
+        }}
+        initialChannelId="자유"
+      />,
+    )
+    assert.match(html, /data-testid="messenger-notify-btn"/)
+    assert.equal(getDict("ko")["msg.notifyEnable" as keyof ReturnType<typeof getDict>], "알림 켜기")
+    assert.equal(getDict("ko")["msg.notifyEnabled" as keyof ReturnType<typeof getDict>], "알림 켜짐")
+    assert.equal(getDict("ko")["msg.notifyBlocked" as keyof ReturnType<typeof getDict>], "알림 차단됨")
+    assert.equal(getDict("en")["msg.notifyEnable" as keyof ReturnType<typeof getDict>], "Enable alerts")
+    assert.equal(getDict("en")["msg.notifyEnabled" as keyof ReturnType<typeof getDict>], "Alerts on")
+    assert.equal(getDict("en")["msg.notifyBlocked" as keyof ReturnType<typeof getDict>], "Alerts blocked")
+  })
 })
