@@ -158,10 +158,33 @@ with sync_playwright() as p:
         arg=main_msg_text,
         timeout=15000,
     )
-    # Reply in thread with @bob mention
+    # Inline reply via msg-reply (stays in main timeline, does NOT open thread-panel)
     main_item = page.locator('[data-testid="msg-item"]', has_text=main_msg_text).first
     main_item.hover()
     main_item.locator('[data-testid="msg-reply"]').click()
+    page.wait_for_selector('[data-testid="reply-target-bar"]', timeout=10000)
+    assert page.locator('[data-testid="thread-panel"]').count() == 0, "Clicking msg-reply must NOT open thread-panel"
+    inline_reply_text = "e2e-inline-reply-delta"
+    page.locator('[data-testid="composer-input"]').first.fill(inline_reply_text)
+    page.locator('[data-testid="composer-send"]').first.click()
+    page.wait_for_function(
+        """(txt) => {
+            const list = document.querySelector('[data-testid="message-list"]');
+            if (!list) return false;
+            const items = Array.from(list.querySelectorAll('[data-testid="msg-item"]'));
+            return items.some(el => (el.textContent || '').includes(txt) && Boolean(el.querySelector('[data-testid="msg-reply-ref"]')));
+        }""",
+        arg=inline_reply_text,
+        timeout=15000,
+    )
+    assert page.locator('[data-testid="thread-panel"]').count() == 0, "Sending inline reply must NOT open thread-panel"
+    assert page.locator('[data-testid="reply-target-bar"]').count() == 0, "Sending inline reply must clear reply-target-bar"
+    log_step("   Sent inline reply in main timeline with msg-reply-ref (no thread-panel)")
+
+    # Explicit thread reply via msg-thread with @bob mention
+    main_item = page.locator('[data-testid="msg-item"]', has_text=main_msg_text).first
+    main_item.hover()
+    main_item.locator('[data-testid="msg-thread"]').click()
     page.wait_for_selector('[data-testid="thread-panel"]', timeout=10000)
     reply_text = "hello @bob thread-reply-beta"
     thread_panel = page.locator('[data-testid="thread-panel"]')

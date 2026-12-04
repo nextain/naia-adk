@@ -618,4 +618,34 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.ok(scrolledUpHtml.includes('data-testid="jump-to-bottom-btn"'), "jump-to-bottom-btn must render when atBottom is false")
     assert.ok(scrolledUpHtml.includes("맨 아래로"), "jump-to-bottom-btn must show 맨 아래로 label")
   })
+
+  it("inline-reply vs explicit-thread: MessageItem renders msg-reply, msg-thread, and msg-reply-ref; Composer renders reply-target-bar", () => {
+    const parent = msg("p1", { author_id: "owner", author_name: "대표", body: "원본 메시지입니다" })
+    const inlineReply = msg("r1", { author_id: "coder", author_kind: "agent", body: "인라인 답글입니다", reply_to_id: "p1", thread_root_id: null })
+
+    const itemHtml = render(
+      <MessageItem
+        message={inlineReply}
+        replyParent={parent as any}
+        onReply={() => {}}
+        onOpenThread={() => {}}
+        now={now}
+      />,
+    )
+    assert.ok(itemHtml.includes('data-testid="msg-reply"'), "MessageItem must render msg-reply button")
+    assert.ok(itemHtml.includes('data-testid="msg-thread"'), "MessageItem must render msg-thread button")
+    assert.ok(itemHtml.includes('data-testid="msg-reply-ref"'), "MessageItem must render msg-reply-ref bar for inline reply")
+    assert.ok(itemHtml.includes("원본 메시지입니다"), "msg-reply-ref must include parent body preview")
+
+    const composerHtml = render(
+      <Composer
+        placeholder="글 쓰기"
+        replyTo={parent}
+        onCancelReply={() => {}}
+        onSend={async () => {}}
+      />,
+    )
+    assert.ok(composerHtml.includes('data-testid="reply-target-bar"'), "Composer must render reply-target-bar when replyTo is set")
+    assert.ok(composerHtml.includes('data-testid="reply-target-cancel"'), "Composer must render reply-target-cancel button")
+  })
 })
