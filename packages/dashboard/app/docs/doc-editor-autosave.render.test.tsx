@@ -376,6 +376,91 @@ test("DocsView 읽기 모드에서도 복구 가능한 임시저장본이 있으
   assert.match(htmlEn, /Discard/)
 })
 
+test("DocsView 읽기 모드에서 storage prop을 생략해도 window.localStorage 폴백으로 한/영 복구 배너를 표시한다", () => {
+  const prevWin = (globalThis as any).window
+  const store = createMemoryStorage()
+  ;(globalThis as any).window = { ...createMockWindow(), localStorage: store }
+  try {
+    const draftContent = "# 프로덕션 page.tsx 배선(storage 미전달) 임시본\n"
+    saveDocDraft("adk", "guides/autosave.md", { content: draftContent, baseHash: BASE_HASH })
+
+    const sources: Source[] = [
+      {
+        id: "adk",
+        title: "ADK",
+        tree: [{ name: "autosave.md", path: "guides/autosave.md", type: "file", kind: "doc" }],
+      },
+    ]
+    const tabSections = sectionsForTab(sources, "common")
+
+    // storage prop 생략 (실제 page.tsx <DocsView> 호출과 동일)
+    const htmlKo = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <DocsView
+          activeTab="common"
+          sources={sources}
+          tabSections={tabSections}
+          currentSource="adk"
+          currentPath="guides/autosave.md"
+          viewMode="doc"
+          docContent={ORIGINAL}
+          docBaseHash={BASE_HASH}
+          isEditing={false}
+          onStartEdit={() => {}}
+          onRestoreDraft={() => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.match(htmlKo, /저장되지 않은 임시본이 있습니다/)
+    assert.match(htmlKo, /doc-draft-restore/)
+    assert.match(htmlKo, /doc-draft-discard/)
+
+    const htmlEn = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <DocsView
+          activeTab="common"
+          sources={sources}
+          tabSections={tabSections}
+          currentSource="adk"
+          currentPath="guides/autosave.md"
+          viewMode="doc"
+          docContent={ORIGINAL}
+          docBaseHash={BASE_HASH}
+          isEditing={false}
+          onStartEdit={() => {}}
+          onRestoreDraft={() => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.match(htmlEn, /Unsaved draft available/)
+    assert.match(htmlEn, /Restore/)
+    assert.match(htmlEn, /Discard/)
+
+    // storage={null} 명시 전달 시에는 window.localStorage로 폴백하지 않음
+    const htmlNull = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <DocsView
+          activeTab="common"
+          sources={sources}
+          tabSections={tabSections}
+          currentSource="adk"
+          currentPath="guides/autosave.md"
+          viewMode="doc"
+          docContent={ORIGINAL}
+          docBaseHash={BASE_HASH}
+          isEditing={false}
+          storage={null}
+          onStartEdit={() => {}}
+          onRestoreDraft={() => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.doesNotMatch(htmlNull, /doc-draft-banner/)
+  } finally {
+    ;(globalThis as any).window = prevWin
+  }
+})
+
 test("localStorage가 SecurityError 또는 QuotaExceededError를 던져도 앱이 깨지지 않고 조용히 폴백한다", async () => {
   const prevWin = (globalThis as any).window
   ;(globalThis as any).window = createMockWindow()
