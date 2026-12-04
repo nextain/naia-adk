@@ -58,7 +58,8 @@ export async function saveDocument(req: SaveDocRequest): Promise<SaveDocResponse
     })
 
     if (res.status === 200) {
-      const etagHeader = res.headers.get("etag")?.replace(/^"(.*)"$/, "$1")
+      const rawEtag = res.headers.get("etag") ?? ""
+      const etagHeader = rawEtag.trim().replace(/^W\//i, "").replace(/^"(.*)"$/, "$1").trim()
       const json = await res.json().catch(() => ({}))
       const newHash = etagHeader || json.sha256
       return {

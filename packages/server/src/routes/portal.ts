@@ -2098,7 +2098,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       }
       if (isPublishPrivatePath(realPath)) return reply.code(404).send({ error: "Document not found" })
 
-      const cleanBaseHash = bodyBaseHash.trim().replace(/^"|"$/g, "")
+      const stripEtag = (raw: string): string =>
+        raw.trim().replace(/^W\//i, "").replace(/^"(.*)"$/, "$1").trim()
+      const cleanBaseHash = stripEtag(bodyBaseHash)
 
       // 오버레이 우선 베이스: 대시보드는 오버레이 우선으로 읽으므로, 오버레이
       // 리비전이 있으면 baseHash는 그 내용을 가리킨다. git 체크아웃이 리셋돼도
