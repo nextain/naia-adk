@@ -849,6 +849,83 @@ export function resolveInitialChannelId(channels: Channel[], savedId: string | n
   return channels[0]?.id ?? null
 }
 
+export function resolveRestoredChannelId(
+  channels: Channel[],
+  initialChannelId: string | null | undefined,
+  savedId: string | null,
+): string | null {
+  if (initialChannelId && channels.some((c) => c.id === initialChannelId)) return initialChannelId
+  return resolveInitialChannelId(channels, savedId)
+}
+
+export function hasDraggedFiles(
+  dataTransfer: { types?: ArrayLike<string> | null } | null | undefined,
+): boolean {
+  if (!dataTransfer?.types) return false
+  return Array.from(dataTransfer.types).includes("Files")
+}
+
+export interface ComposerHistoryState {
+  index: number
+  savedDraft: string
+}
+
+export function stepComposerHistory(params: {
+  direction: "up" | "down"
+  history: readonly string[]
+  state: ComposerHistoryState
+  currentText: string
+  selectionStart: number
+  selectionEnd: number
+}): { handled: boolean; text: string; caret: number; state: ComposerHistoryState } {
+  const { direction, history, state, currentText, selectionStart, selectionEnd } = params
+  const noop = { handled: false, text: currentText, caret: selectionEnd, state }
+
+  if (direction === "up") {
+    if (history.length === 0) return noop
+    if (state.index === -1) {
+      if (currentText !== "") return noop
+      const recalled = history[0] ?? ""
+      return {
+        handled: true,
+        text: recalled,
+        caret: recalled.length,
+        state: { index: 0, savedDraft: currentText },
+      }
+    }
+    if (currentText.includes("\n") && selectionStart > 0) return noop
+    const nextIdx = Math.min(state.index + 1, history.length - 1)
+    const recalled = history[nextIdx] ?? ""
+    return {
+      handled: true,
+      text: recalled,
+      caret: recalled.length,
+      state: { index: nextIdx, savedDraft: state.savedDraft },
+    }
+  }
+
+  // direction === "down"
+  if (state.index === -1) return noop
+  if (currentText.includes("\n") && selectionEnd < currentText.length) return noop
+  if (state.index > 0) {
+    const nextIdx = state.index - 1
+    const recalled = history[nextIdx] ?? ""
+    return {
+      handled: true,
+      text: recalled,
+      caret: recalled.length,
+      state: { index: nextIdx, savedDraft: state.savedDraft },
+    }
+  }
+  const restored = state.savedDraft
+  return {
+    handled: true,
+    text: restored,
+    caret: restored.length,
+    state: { index: -1, savedDraft: "" },
+  }
+}
+
 export async function fetchGroups(fetchFn: typeof fetch = fetch): Promise<MessengerGroup[]> {
   const data = await readJson<{ groups?: MessengerGroup[] }>(await fetchFn(messengerUrl("/groups"), { cache: "no-store" }))
   return Array.isArray(data.groups) ? data.groups : []

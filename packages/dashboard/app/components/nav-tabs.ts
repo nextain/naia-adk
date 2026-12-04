@@ -12,11 +12,11 @@ export interface TopNavTabItem {
 }
 
 export const TOP_NAV_TABS: readonly TopNavTabItem[] = [
-  { id: "docs", label: "문서", href: "/docs", requiresBoard: false },
+  { id: "messages", label: "대화", href: "/messages", requiresBoard: false },
   { id: "schedule", label: "일정", href: "/schedule", requiresBoard: false },
   { id: "decisions", label: "결정", href: "/decisions", requiresBoard: false },
   { id: "work", label: "작업", href: "/work", requiresBoard: true },
-  { id: "messages", label: "대화", href: "/messages", requiresBoard: false },
+  { id: "docs", label: "문서", href: "/docs", requiresBoard: false },
   { id: "ax-messenger", label: "Matrix 대화", href: "/ax/messenger", requiresBoard: false },
 ]
 
