@@ -1554,4 +1554,38 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.match(pickerEn, /Check/)
     assert.match(pickerEn, /Think more/)
   })
+
+  it("renders sidebar-channel-owner badge and draggable attribute on non-DM channels", () => {
+    const channels = [
+      { id: "dev", name: "개발", kind: "channel" as const, visibility: "public" as const, unread: 0, owner_agent_id: "jina" },
+      { id: "general", name: "자유", kind: "channel" as const, visibility: "public" as const, unread: 0, owner_agent_id: null },
+      { id: "dm:owner:jina", name: "owner · jina", kind: "dm" as const, unread: 0 },
+    ]
+    const htmlKo = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <ChannelList
+          channels={channels}
+          activeId="dev"
+          onSelect={() => {}}
+          roles={[{ id: "jina", label: "지나" }]}
+        />
+      </I18nProvider>,
+    )
+    assert.match(htmlKo, /data-testid="sidebar-channel-owner-dev"[^>]*>지나</)
+    assert.doesNotMatch(htmlKo, /data-testid="sidebar-channel-owner-general"/)
+    assert.doesNotMatch(htmlKo, /data-testid="sidebar-channel-owner-dm:owner:jina"/)
+    assert.match(htmlKo, /data-channel-id="dev"[^>]*draggable="true"|draggable="true"[^>]*data-channel-id="dev"/)
+
+    const htmlEn = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <ChannelList
+          channels={channels}
+          activeId="dev"
+          onSelect={() => {}}
+          roles={[{ id: "jina", label: "Jina" }]}
+        />
+      </I18nProvider>,
+    )
+    assert.match(htmlEn, /data-testid="sidebar-channel-owner-dev"[^>]*>Jina</)
+  })
 })

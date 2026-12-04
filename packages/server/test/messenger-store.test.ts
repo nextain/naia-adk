@@ -873,4 +873,52 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('migrates sort_order, orders channels by sort_order ASC, and validates reorderChannels', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'messenger-sort-order-'));
+    const dbPath = join(dir, 'messenger.db');
+    try {
+      const store = new MessengerStore(dbPath);
+      const human = { id: 'owner', kind: 'human' as const };
+      const agent = { id: 'naia', kind: 'agent' as const };
+
+      const chCols = store.db.prepare('PRAGMA table_info(channels)').all() as Array<{ name: string }>;
+      expect(chCols.some((c) => c.name === 'sort_order')).toBe(true);
+
+      const initial = store.channels(human).filter((c: any) => c.kind !== 'dm');
+      expect(initial.length).toBeGreaterThanOrEqual(3);
+      expect(typeof (initial[0] as any).sort_order).toBe('number');
+
+      const created = store.createChannel({ name: '새채널' }, human);
+      const afterCreate = store.channels(human).filter((c: any) => c.kind !== 'dm');
+      expect(afterCreate[afterCreate.length - 1].id).toBe(created.id);
+
+      const reversedIds = [...afterCreate.map((c: any) => c.id)].reverse();
+      const reordered = (store as any).reorderChannels(human, reversedIds);
+      const reorderedNonDm = reordered.filter((c: any) => c.kind !== 'dm');
+      expect(reorderedNonDm.map((c: any) => c.id)).toEqual(reversedIds);
+      expect(reorderedNonDm.map((c: any) => c.sort_order)).toEqual(reversedIds.map((_, i) => i));
+
+      // Non-human actor rejected (403)
+      expect(() => (store as any).reorderChannels(agent, reversedIds)).toThrow();
+      // Empty / non-array / duplicate / unknown / DM rejected (400)
+      expect(() => (store as any).reorderChannels(human, [])).toThrow();
+      expect(() => (store as any).reorderChannels(human, 'bad')).toThrow();
+      expect(() => (store as any).reorderChannels(human, [reversedIds[0], reversedIds[0]])).toThrow();
+      expect(() => (store as any).reorderChannels(human, ['non-existent-ch'])).toThrow();
+      const dm = store.channels(human).find((c: any) => c.kind === 'dm');
+      expect(dm).toBeTruthy();
+      expect(() => (store as any).reorderChannels(human, [dm.id])).toThrow();
+
+      store.close();
+
+      // Reopen DB to verify persistence
+      const reopened = new MessengerStore(dbPath);
+      const persisted = reopened.channels(human).filter((c: any) => c.kind !== 'dm');
+      expect(persisted.map((c: any) => c.id)).toEqual(reversedIds);
+      reopened.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

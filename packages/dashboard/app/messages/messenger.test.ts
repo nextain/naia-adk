@@ -1154,4 +1154,47 @@ describe("UX Polish helpers (last-channel restore, drag-and-drop, composer histo
     assert.equal(r4.text, "")
     assert.equal(r4.state.index, -1)
   })
+
+  it("reorders channels with reorderChannelList, reorderChannels API, and channels_reordered SSE", async () => {
+    const mod = await import("./messenger.ts") as any
+    assert.equal(typeof mod.reorderChannelList, "function", "reorderChannelList should be exported")
+    assert.equal(typeof mod.reorderChannels, "function", "reorderChannels should be exported")
+
+    const channels = [
+      { id: "c1", name: "업무-요청", kind: "channel", unread: 0, sort_order: 0 },
+      { id: "c2", name: "사내-인프라", kind: "channel", unread: 0, sort_order: 1 },
+      { id: "c3", name: "자유", kind: "channel", unread: 0, sort_order: 2 },
+      { id: "dm:owner:jina", name: "owner · jina", kind: "dm", unread: 0, sort_order: 0 },
+    ]
+
+    const moved = mod.reorderChannelList(channels, "c3", "c1")
+    assert.deepEqual(moved.map((c: any) => c.id), ["c3", "c1", "c2", "dm:owner:jina"])
+
+    // Same id or DM id -> unchanged
+    assert.deepEqual(mod.reorderChannelList(channels, "c1", "c1").map((c: any) => c.id), ["c1", "c2", "c3", "dm:owner:jina"])
+    assert.deepEqual(mod.reorderChannelList(channels, "dm:owner:jina", "c1").map((c: any) => c.id), ["c1", "c2", "c3", "dm:owner:jina"])
+
+    // applyStreamEvent handles channels_reordered
+    const res = mod.applyStreamEvent(
+      { channels, messages: {}, alerts: [] },
+      "channels_reordered",
+      { order: ["c2", "c3", "c1"] },
+      { activeChannelId: "c1" },
+    )
+    assert.deepEqual(res.state.channels.map((c: any) => c.id), ["c2", "c3", "c1", "dm:owner:jina"])
+
+    // reorderChannels calls POST /api/portal/messenger/channels/reorder
+    let capturedUrl = ""
+    let capturedInit: any = null
+    const fakeFetch = async (url: string, init: any) => {
+      capturedUrl = url
+      capturedInit = init
+      return new Response(JSON.stringify({ channels: moved }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    const apiRes = await mod.reorderChannels(["c3", "c1", "c2"], fakeFetch)
+    assert.equal(capturedUrl, "/api/portal/messenger/channels/reorder")
+    assert.equal(capturedInit?.method, "POST")
+    assert.deepEqual(JSON.parse(capturedInit?.body), { order: ["c3", "c1", "c2"] })
+    assert.deepEqual(apiRes.map((c: any) => c.id), ["c3", "c1", "c2", "dm:owner:jina"])
+  })
 })
