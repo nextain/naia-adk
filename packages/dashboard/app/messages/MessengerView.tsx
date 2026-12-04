@@ -47,6 +47,7 @@ import {
   loadAlerts,
   loadAvatars,
   loadChannels,
+  loadCollapsedThreadChannels,
   loadRoles,
   loadThreads,
   pinMessage,
@@ -72,6 +73,7 @@ import {
   reorderChannelList,
   reorderChannels,
   resolveRestoredChannelId,
+  saveCollapsedThreadChannels,
   saveLastChannelId,
   searchMessages,
   streamPath,
@@ -291,7 +293,18 @@ export function ChannelList({
   onReorder?: (nextChannels: Channel[], order: string[]) => void
 }) {
   const S = getMessengerStrings(useLocale())
+  const t = useT()
   const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({})
+  const [collapsedThreadChannels, setCollapsedThreadChannels] = useState<Record<string, boolean>>(() =>
+    loadCollapsedThreadChannels(),
+  )
+  const toggleChannelThreads = (channelId: string) => {
+    setCollapsedThreadChannels((prev) => {
+      const next = { ...prev, [channelId]: !prev[channelId] }
+      saveCollapsedThreadChannels(next)
+      return next
+    })
+  }
   const [draggedId, setDraggedId] = useState<string | null>(null)
   const [dragOverId, setDragOverId] = useState<string | null>(null)
   const regularChannels = channels.filter((c) => c.kind !== "dm")
@@ -314,95 +327,109 @@ export function ChannelList({
     const ownerRole = isNonDm && c.owner_agent_id ? roles?.find((r) => r.id === c.owner_agent_id) : undefined
     const ownerLabel = isNonDm && c.owner_agent_id ? (ownerRole?.label || c.owner_agent_id) : null
     const isDropTarget = isNonDm && dragOverId === c.id && draggedId !== null && draggedId !== c.id
+    const chThreads = isNonDm ? (threads ?? []).filter((th) => th.channel_id === c.id) : []
+    const threadsCollapsed = Boolean(collapsedThreadChannels[c.id])
     return (
       <li key={c.id}>
-        <a
-          href={messagesHref(c.id)}
-          data-testid="channel-item"
-          data-channel-id={c.id}
-          draggable={isNonDm}
-          aria-current={active ? "page" : undefined}
-          onDragStart={isNonDm ? (e) => {
-            setDraggedId(c.id)
-            try {
-              e.dataTransfer.effectAllowed = "move"
-              e.dataTransfer.setData("text/plain", c.id)
-            } catch {}
-          } : undefined}
-          onDragOver={isNonDm ? (e) => {
-            e.preventDefault()
-            if (dragOverId !== c.id) setDragOverId(c.id)
-          } : undefined}
-          onDragLeave={isNonDm ? () => {
-            if (dragOverId === c.id) setDragOverId(null)
-          } : undefined}
-          onDrop={isNonDm ? (e) => {
-            e.preventDefault()
-            let srcId = draggedId
-            if (!srcId) {
-              try { srcId = e.dataTransfer.getData("text/plain") || null } catch {}
-            }
-            setDraggedId(null)
-            setDragOverId(null)
-            if (!srcId || srcId === c.id) return
-            const nextChannels = reorderChannelList(channels, srcId, c.id)
-            if (nextChannels === channels) return
-            const nextOrder = nextChannels.filter((ch) => ch.kind !== "dm").map((ch) => ch.id)
-            onReorder?.(nextChannels, nextOrder)
-          } : undefined}
-          onDragEnd={isNonDm ? () => {
-            setDraggedId(null)
-            setDragOverId(null)
-          } : undefined}
-          onClick={(e) => {
-            if (e.metaKey || e.ctrlKey) return
-            e.preventDefault()
-            onSelect(c)
-          }}
-          className={`mx-1.5 flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors ${
-            isDropTarget ? "border-t-2 border-blue-500" : ""
-          } ${
-            active
-              ? "dashboard-selected bg-neutral-800 text-white"
-              : c.unread > 0
-                ? "text-neutral-100 font-semibold hover:bg-neutral-900"
-                : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
-          }`}
-        >
-          {c.kind === "dm" && avatars ? (
-            <ActorAvatar
-              id={c.name}
-              kind="agent"
-              avatar={avatars[avatarKey("agent", c.name)] ?? avatars[avatarKey("human", c.name)] ?? null}
-              size="sm"
-            />
-          ) : (
-            <Icon className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
-          )}
-          <span className="min-w-0 flex-1 truncate">{c.kind === "dm" ? channelLabel(c) : c.name}</span>
-          {ownerLabel && (
-            <span
-              data-testid={`sidebar-channel-owner-${c.id}`}
-              className="shrink-0 rounded bg-blue-950/70 border border-blue-800/60 px-1 text-[10px] text-blue-200 whitespace-nowrap"
+        <div className="mx-1.5 flex items-center gap-0.5">
+          <a
+            href={messagesHref(c.id)}
+            data-testid="channel-item"
+            data-channel-id={c.id}
+            draggable={isNonDm}
+            aria-current={active ? "page" : undefined}
+            onDragStart={isNonDm ? (e) => {
+              setDraggedId(c.id)
+              try {
+                e.dataTransfer.effectAllowed = "move"
+                e.dataTransfer.setData("text/plain", c.id)
+              } catch {}
+            } : undefined}
+            onDragOver={isNonDm ? (e) => {
+              e.preventDefault()
+              if (dragOverId !== c.id) setDragOverId(c.id)
+            } : undefined}
+            onDragLeave={isNonDm ? () => {
+              if (dragOverId === c.id) setDragOverId(null)
+            } : undefined}
+            onDrop={isNonDm ? (e) => {
+              e.preventDefault()
+              let srcId = draggedId
+              if (!srcId) {
+                try { srcId = e.dataTransfer.getData("text/plain") || null } catch {}
+              }
+              setDraggedId(null)
+              setDragOverId(null)
+              if (!srcId || srcId === c.id) return
+              const nextChannels = reorderChannelList(channels, srcId, c.id)
+              if (nextChannels === channels) return
+              const nextOrder = nextChannels.filter((ch) => ch.kind !== "dm").map((ch) => ch.id)
+              onReorder?.(nextChannels, nextOrder)
+            } : undefined}
+            onDragEnd={isNonDm ? () => {
+              setDraggedId(null)
+              setDragOverId(null)
+            } : undefined}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey) return
+              e.preventDefault()
+              onSelect(c)
+            }}
+            className={`flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors ${
+              isDropTarget ? "border-t-2 border-blue-500" : ""
+            } ${
+              active
+                ? "dashboard-selected bg-neutral-800 text-white"
+                : c.unread > 0
+                  ? "text-neutral-100 font-semibold hover:bg-neutral-900"
+                  : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
+            }`}
+          >
+            {c.kind === "dm" && avatars ? (
+              <ActorAvatar
+                id={c.name}
+                kind="agent"
+                avatar={avatars[avatarKey("agent", c.name)] ?? avatars[avatarKey("human", c.name)] ?? null}
+                size="sm"
+              />
+            ) : (
+              <Icon className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
+            )}
+            <span className="min-w-0 flex-1 truncate">{c.kind === "dm" ? channelLabel(c) : c.name}</span>
+            {ownerLabel && (
+              <span
+                data-testid={`sidebar-channel-owner-${c.id}`}
+                className="shrink-0 rounded bg-blue-950/70 border border-blue-800/60 px-1 text-[10px] text-blue-200 whitespace-nowrap"
+              >
+                {ownerLabel}
+              </span>
+            )}
+            {(c.unread_mentions_count ?? 0) > 0 && !active && (
+              <span data-testid="channel-unread-mentions" className="min-w-5 px-1.5 rounded-full bg-rose-600 text-white text-[11px] leading-5 text-center font-semibold">
+                @{c.unread_mentions_count! > 99 ? "99+" : c.unread_mentions_count}
+              </span>
+            )}
+            {c.unread > 0 && !active && (
+              <span data-testid="channel-unread" className="min-w-5 px-1.5 rounded-full bg-blue-600 text-white text-[11px] leading-5 text-center font-semibold">
+                {c.unread > 99 ? "99+" : c.unread}
+              </span>
+            )}
+          </a>
+          {chThreads.length > 0 && (
+            <button
+              type="button"
+              data-testid={`channel-threads-toggle-${c.id}`}
+              aria-expanded={!threadsCollapsed}
+              aria-label={threadsCollapsed ? t("msg.expandChannelThreads") : t("msg.collapseChannelThreads")}
+              title={threadsCollapsed ? t("msg.expandChannelThreads") : t("msg.collapseChannelThreads")}
+              onClick={() => toggleChannelThreads(c.id)}
+              className="shrink-0 rounded p-1 text-neutral-500 hover:bg-neutral-900 hover:text-neutral-200"
             >
-              {ownerLabel}
-            </span>
+              {threadsCollapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
           )}
-          {(c.unread_mentions_count ?? 0) > 0 && !active && (
-            <span data-testid="channel-unread-mentions" className="min-w-5 px-1.5 rounded-full bg-rose-600 text-white text-[11px] leading-5 text-center font-semibold">
-              @{c.unread_mentions_count! > 99 ? "99+" : c.unread_mentions_count}
-            </span>
-          )}
-          {c.unread > 0 && !active && (
-            <span data-testid="channel-unread" className="min-w-5 px-1.5 rounded-full bg-blue-600 text-white text-[11px] leading-5 text-center font-semibold">
-              {c.unread > 99 ? "99+" : c.unread}
-            </span>
-          )}
-        </a>
-        {c.kind !== "dm" && (() => {
-          const chThreads = (threads ?? []).filter((th) => th.channel_id === c.id)
-          if (chThreads.length === 0) return null
-          return (
+        </div>
+        {chThreads.length > 0 && !threadsCollapsed && (
             <ul className="ml-5 mt-0.5 space-y-0.5 border-l border-neutral-800 pl-2 pr-1.5">
               {chThreads.map((th) => {
                 const threadActive = activeThreadId === th.id
@@ -437,8 +464,7 @@ export function ChannelList({
                 )
               })}
             </ul>
-          )
-        })()}
+        )}
       </li>
     )
   }
@@ -724,6 +750,278 @@ export function ThreadPanel({
         onUpload={onUpload}
       />
     </section>
+  )
+}
+
+export interface ThreadMainViewProps extends Omit<ThreadPanelProps, "onClose"> {
+  onBackToChannel: () => void
+  onBackToList?: () => void
+  workspaceOpen?: boolean
+  onToggleWorkspace?: () => void
+  replyTo?: Message | null
+  onCancelReply?: () => void
+  focusSignal?: number
+  sentHistory?: readonly string[]
+  viewerId?: string | null
+  channels?: Channel[]
+  onOpenDm?: (peerId: string) => void
+  onOpenAvatarSettings?: () => void
+  messageById?: Map<string, Message>
+  onJumpToMessage?: (id: string) => void
+}
+
+export function ThreadMainView({
+  threadRoot,
+  threadReplies,
+  activeChannel,
+  focusId,
+  now,
+  avatars,
+  actions,
+  onBackToChannel,
+  onBackToList,
+  onSend,
+  onUpload,
+  mentionPeople,
+  roles = [],
+  threadOwnerAgentId = null,
+  onUpdateThreadOwner,
+  onRenameThread,
+  onDeleteThread,
+  draftControl,
+  workspaceOpen = false,
+  onToggleWorkspace,
+  replyTo = null,
+  onCancelReply,
+  focusSignal,
+  sentHistory,
+  viewerId,
+  channels,
+  onOpenDm,
+  onOpenAvatarSettings,
+  messageById,
+  onJumpToMessage,
+}: ThreadMainViewProps) {
+  const t = useT()
+  const S = getMessengerStrings(useLocale())
+  const [threadTitle, setThreadTitle] = useState(threadRoot.thread_title ?? "")
+  const [confirmDeleteThread, setConfirmDeleteThread] = useState(false)
+  const [threadBusy, setThreadBusy] = useState(false)
+
+  useEffect(() => {
+    setThreadTitle(threadRoot.thread_title ?? "")
+    setConfirmDeleteThread(false)
+  }, [threadRoot.id, threadRoot.thread_title])
+
+  const submitRenameThread = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!onRenameThread || !threadTitle.trim()) return
+    setThreadBusy(true)
+    try {
+      await onRenameThread(threadTitle.trim())
+    } finally {
+      setThreadBusy(false)
+    }
+  }
+
+  const handleConfirmDeleteThread = async () => {
+    if (!onDeleteThread) return
+    setThreadBusy(true)
+    try {
+      await onDeleteThread()
+    } finally {
+      setThreadBusy(false)
+      setConfirmDeleteThread(false)
+    }
+  }
+
+  const displayTitle = threadRoot.thread_title || S.thread
+  const isNonDm = activeChannel?.kind !== "dm"
+
+  return (
+    <div data-testid="thread-main-view" className="flex min-h-0 flex-1 flex-col">
+      <div data-testid="thread-panel" className="flex min-h-0 flex-1 flex-col">
+        <header className="flex flex-wrap items-center gap-2 border-b border-neutral-800 px-3 sm:px-4 py-1.5 min-h-11 shrink-0">
+          {onBackToList && (
+            <button
+              type="button"
+              data-testid="messenger-back"
+              aria-label={S.backToList}
+              onClick={onBackToList}
+              className="sm:hidden -ml-1 p-1 rounded-md text-neutral-400 hover:text-white shrink-0"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+          )}
+          <nav
+            aria-label={S.thread}
+            data-testid="thread-breadcrumb"
+            className="flex min-w-0 items-center gap-1.5 text-sm"
+          >
+            {activeChannel && (
+              <>
+                <button
+                  type="button"
+                  data-testid="thread-breadcrumb-channel"
+                  title={t("msg.backToChannel")}
+                  onClick={onBackToChannel}
+                  className="inline-flex items-center whitespace-nowrap shrink-0 rounded px-1.5 py-0.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors"
+                >
+                  {channelLabel(activeChannel)}
+                </button>
+                <span className="shrink-0 text-neutral-600" aria-hidden="true">›</span>
+              </>
+            )}
+            <span className="min-w-0 truncate font-semibold text-neutral-100">{displayTitle}</span>
+          </nav>
+
+          {onRenameThread && isNonDm && (
+            <form onSubmit={submitRenameThread} className="flex items-center gap-1 shrink-0">
+              <input
+                type="text"
+                data-testid="thread-rename-input"
+                value={threadTitle}
+                onChange={(e) => setThreadTitle(e.target.value)}
+                maxLength={120}
+                placeholder={t("msg.threadRenamePlaceholder")}
+                aria-label={t("msg.threadRenamePlaceholder")}
+                className="w-36 sm:w-44 rounded border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-xs text-neutral-100 placeholder:text-neutral-500"
+              />
+              <button
+                type="submit"
+                data-testid="thread-rename-save"
+                disabled={threadBusy || !threadTitle.trim()}
+                className="whitespace-nowrap shrink-0 rounded bg-blue-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+              >
+                {t("msg.threadRenameSave")}
+              </button>
+            </form>
+          )}
+
+          <div className="ml-auto flex items-center gap-1.5 shrink-0">
+            {onUpdateThreadOwner && isNonDm && (
+              <select
+                data-testid="thread-owner-select"
+                aria-label={t("msg.threadOwnerLabel")}
+                value={threadOwnerAgentId ?? ""}
+                onChange={(e) => void onUpdateThreadOwner(e.target.value || null)}
+                className="whitespace-nowrap shrink-0 max-w-44 rounded border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-xs text-neutral-200"
+              >
+                <option value="">{t("msg.threadOwnerInherit")}</option>
+                {roles.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label ? `${r.label} (@${r.id})` : `@${r.id}`}
+                  </option>
+                ))}
+              </select>
+            )}
+            {onDeleteThread && isNonDm && (
+              confirmDeleteThread ? (
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="thread-delete-confirm"
+                    disabled={threadBusy}
+                    onClick={() => void handleConfirmDeleteThread()}
+                    className="whitespace-nowrap shrink-0 rounded bg-red-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                  >
+                    {t("msg.threadDeleteConfirmBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={threadBusy}
+                    onClick={() => setConfirmDeleteThread(false)}
+                    className="whitespace-nowrap shrink-0 rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800"
+                  >
+                    {t("msg.cancel")}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="thread-delete-btn"
+                  disabled={threadBusy}
+                  onClick={() => setConfirmDeleteThread(true)}
+                  className="whitespace-nowrap shrink-0 rounded border border-red-900/60 px-2 py-0.5 text-xs text-red-300 hover:bg-red-950/60 disabled:opacity-50"
+                >
+                  {t("msg.threadDelete")}
+                </button>
+              )
+            )}
+            {onToggleWorkspace && (
+              <button
+                type="button"
+                data-testid="workspace-drawer-toggle"
+                aria-pressed={workspaceOpen}
+                onClick={onToggleWorkspace}
+                className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                  workspaceOpen
+                    ? "border-neutral-600 bg-neutral-800 text-white"
+                    : "border-neutral-800 bg-neutral-900/60 text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                }`}
+              >
+                <PanelRight className="w-3.5 h-3.5 shrink-0" />
+                <span>{t("msg.workspaceToggle")}</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        <div data-testid="message-list" className="min-h-0 flex-1 overflow-y-auto py-2">
+          <MessageItem
+            message={threadRoot}
+            avatar={avatars?.[avatarKey(threadRoot.author_kind, threadRoot.author_id)] ?? null}
+            channels={channels}
+            roles={roles}
+            onOpenDm={onOpenDm}
+            onOpenAvatarSettings={onOpenAvatarSettings}
+            viewerId={viewerId}
+            isChannelAdmin={activeChannel?.my_role === "admin"}
+            now={now}
+            highlighted={threadRoot.id === focusId}
+            {...actions}
+            onOpenThread={undefined}
+          />
+          <div className="mx-4 my-1 flex items-center gap-2 text-xs text-neutral-500">
+            <span>{S.replies(threadReplies.length)}</span>
+            <span className="h-px flex-1 bg-neutral-800" />
+          </div>
+          {threadReplies.map((m) => (
+            <MessageItem
+              key={m.id}
+              message={m}
+              avatar={avatars?.[avatarKey(m.author_kind, m.author_id)] ?? null}
+              channels={channels}
+              roles={roles}
+              onOpenDm={onOpenDm}
+              onOpenAvatarSettings={onOpenAvatarSettings}
+              viewerId={viewerId}
+              isChannelAdmin={activeChannel?.my_role === "admin"}
+              now={now}
+              replyParent={m.reply_to_id && m.reply_to_id !== threadRoot.id ? messageById?.get(m.reply_to_id) ?? null : null}
+              onJumpToMessage={onJumpToMessage}
+              highlighted={m.id === focusId}
+              {...actions}
+              onOpenThread={undefined}
+            />
+          ))}
+        </div>
+
+        <Composer
+          key={threadRoot.id}
+          testId="thread-composer"
+          placeholder={S.threadReplyPlaceholder}
+          replyTo={replyTo}
+          onCancelReply={onCancelReply}
+          draftControl={draftControl}
+          focusSignal={focusSignal}
+          sentHistory={sentHistory}
+          mentionPeople={mentionPeople}
+          onSend={onSend}
+          onUpload={onUpload}
+        />
+      </div>
+    </div>
   )
 }
 
@@ -1134,7 +1432,10 @@ export function MessengerView({
   const [activeId, setActiveId] = useState<string | null>(initialChannelId ?? null)
   const [focusId, setFocusId] = useState<string | null>(initialMessageId)
   const [replyTarget, setReplyTarget] = useState<Message | null>(null)
-  const [panel, setPanel] = useState<SidePanel>(initialPanel)
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(
+    initialPanel?.kind === "thread" ? initialPanel.rootId : null,
+  )
+  const [panel, setPanel] = useState<SidePanel>(initialPanel?.kind === "thread" ? null : initialPanel)
   const [threadDrafts, setThreadDrafts] = useState<Record<string, ComposerDraft>>({})
   const [mainDrafts, setMainDrafts] = useState<Record<string, ComposerDraft>>({})
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
@@ -1403,7 +1704,7 @@ export function MessengerView({
     if (!focusId) return
     const m = messages.find((x) => x.id === focusId)
     const root = m ? threadRootOf(m) : null
-    if (root && messages.some((x) => x.id === root)) setPanel({ kind: "thread", rootId: root })
+    if (root && messages.some((x) => x.id === root)) setActiveThreadId(root)
   }, [focusId, messages])
 
   const refreshPins = useCallback(
@@ -1495,7 +1796,7 @@ export function MessengerView({
         const payload = data as { id?: string; channel_id?: string } | null
         if (payload?.id) {
           setThreads((prev) => prev.filter((x) => x.id !== payload.id))
-          setPanel((p) => (p?.kind === "thread" && p.rootId === payload.id ? null : p))
+          setActiveThreadId((curr) => (curr === payload.id ? null : curr))
         }
       }
       if (type === "channel_deleted") {
@@ -1580,7 +1881,7 @@ export function MessengerView({
     saveLastChannelId(id)
     setFocusId(messageId)
     setReplyTarget(null)
-    setPanel((p) => (p?.kind === "thread" ? null : p))
+    setActiveThreadId(null)
     if (!messageId) {
       stickRef.current = true
       setAtBottom(true)
@@ -1590,14 +1891,14 @@ export function MessengerView({
 
   const selectSidebarThread = (th: ChannelThread) => {
     setShowCreateThread(false)
+    setReplyTarget(null)
     if (activeId !== th.channel_id) {
       setActiveId(th.channel_id)
       saveLastChannelId(th.channel_id)
       setFocusId(th.id)
-      setReplyTarget(null)
       writeUrl(messagesHref(th.channel_id, th.id))
     }
-    setPanel({ kind: "thread", rootId: th.id })
+    setActiveThreadId(th.id)
   }
 
   const handleCreateThread = async (e: React.FormEvent) => {
@@ -1628,7 +1929,8 @@ export function MessengerView({
       setNewThreadBody("")
       setNewThreadOwner("")
       setShowCreateThread(false)
-      setPanel({ kind: "thread", rootId: message.id })
+      setReplyTarget(null)
+      setActiveThreadId(message.id)
     } catch {
       setCreateThreadError(t("msg.threadCreateFailed"))
     } finally {
@@ -1697,7 +1999,10 @@ export function MessengerView({
   }
 
   const openDoc = (key: string) => setPanel({ kind: "doc", key })
-  const openThread = (m: Message) => setPanel({ kind: "thread", rootId: threadRootOf(m) ?? m.id })
+  const openThread = (m: Message) => {
+    setReplyTarget(null)
+    setActiveThreadId(threadRootOf(m) ?? m.id)
+  }
   const upload = (file: File) => uploadAttachment(file, f)
   const openScheduleAdd = (m: Message) => setPanel({ kind: "schedule", message: m })
   const refreshMembers = useCallback(
@@ -1834,7 +2139,7 @@ export function MessengerView({
   }
   const visibleAlerts = state.alerts.filter((a) => !hidden.has(`${a.message_id}-${a.target_id ?? ""}`))
 
-  const threadRoot = panel?.kind === "thread" ? messages.find((m) => m.id === panel.rootId) ?? null : null
+  const threadRoot = activeThreadId ? messages.find((m) => m.id === activeThreadId) ?? null : null
   const threadReplies = threadRoot ? replies.get(threadRoot.id) ?? [] : []
   const draftKey = threadRoot && activeId ? JSON.stringify([activeId, threadRoot.id]) : null
   const updateThreadDraft = (key: string): React.Dispatch<React.SetStateAction<ComposerDraft>> => (change) => {
@@ -1901,7 +2206,8 @@ export function MessengerView({
         onCiteToChat={
           activeId
             ? (markdown) => {
-                updateMainDraft(activeId)((prev) => setDraftText(prev, appendQuoteToDraft(prev.text, markdown)))
+                const updater = draftKey ? updateThreadDraft(draftKey) : updateMainDraft(activeId)
+                updater((prev) => setDraftText(prev, appendQuoteToDraft(prev.text, markdown)))
                 setComposerFocusSignal((n) => n + 1)
               }
             : undefined
@@ -1910,7 +2216,8 @@ export function MessengerView({
           activeId
             ? ({ docKey, title, quote }) => {
                 const quoteBlock = formatDocQuoteForChat({ docKey, title, quote })
-                updateMainDraft(activeId)((prev) => setDraftText(prev, appendQuoteToDraft(prev.text, quoteBlock)))
+                const updater = draftKey ? updateThreadDraft(draftKey) : updateMainDraft(activeId)
+                updater((prev) => setDraftText(prev, appendQuoteToDraft(prev.text, quoteBlock)))
                 setComposerFocusSignal((n) => n + 1)
               }
             : undefined
@@ -1926,7 +2233,8 @@ export function MessengerView({
           activeId
             ? ({ docKey, title, quote }) => {
                 const quoteBlock = formatDocQuoteForChat({ docKey, title, quote })
-                updateMainDraft(activeId)((prev) => setDraftText(prev, appendQuoteToDraft(prev.text, quoteBlock)))
+                const updater = draftKey ? updateThreadDraft(draftKey) : updateMainDraft(activeId)
+                updater((prev) => setDraftText(prev, appendQuoteToDraft(prev.text, quoteBlock)))
                 setComposerFocusSignal((n) => n + 1)
               }
             : undefined
@@ -1935,49 +2243,6 @@ export function MessengerView({
       />
     ) : panel?.kind === "schedule" ? (
       <ScheduleAddPanel key={panel.message.id} message={panel.message} onClose={() => setPanel(null)} fetchFn={fetchFn} />
-    ) : threadRoot && draftKey ? (
-      <ThreadPanel
-        key={threadRoot.id}
-        threadRoot={threadRoot}
-        threadReplies={threadReplies}
-        activeChannel={activeChannel}
-        focusId={focusId}
-        now={now}
-        avatars={avatars}
-        actions={actions}
-        draftControl={{ draft: threadDrafts[draftKey] ?? createComposerDraft(), update: updateThreadDraft(draftKey) }}
-        onClose={() => setPanel(null)}
-        onSend={(body, ids, txnId) => send(body, ids, { threadRootId: threadRoot.id, txnId })}
-        onUpload={upload}
-        mentionPeople={mentionPeople}
-        roles={state.roles?.length ? state.roles : getMentionRoles()}
-        threadOwnerAgentId={threads.find((th) => th.id === threadRoot.id)?.owner_agent_id ?? null}
-        onUpdateThreadOwner={activeChannel ? async (ownerAgentId) => {
-          const res = await updateChannelThread(activeChannel.id, threadRoot.id, { owner_agent_id: ownerAgentId }, f)
-          setThreads((prev) => prev.map((x) => (x.id === res.thread.id ? { ...x, ...res.thread } : x)))
-        } : undefined}
-        onRenameThread={activeChannel ? async (title) => {
-          const res = await updateChannelThread(activeChannel.id, threadRoot.id, { title }, f)
-          setThreads((prev) => prev.map((x) => (x.id === res.thread.id ? { ...x, ...res.thread } : x)))
-          setState((s) => {
-            const list = s.messages[activeChannel.id]
-            if (!list) return s
-            return {
-              ...s,
-              messages: {
-                ...s.messages,
-                [activeChannel.id]: list.map((m) => (m.id === threadRoot.id ? { ...m, thread_title: res.thread.title } : m)),
-              },
-            }
-          })
-        } : undefined}
-        onDeleteThread={activeChannel ? async () => {
-          await deleteChannelThread(activeChannel.id, threadRoot.id, f)
-          setThreads((prev) => prev.filter((x) => x.id !== threadRoot.id))
-          setState((s) => applyStreamEvent(s, "thread_deleted", { id: threadRoot.id, channel_id: activeChannel.id }, { activeChannelId: activeChannel.id }).state)
-          setPanel(null)
-        } : undefined}
-      />
     ) : null
 
   const showListOnly = !activeId // 좁은 화면: 채널을 고르기 전에는 목록만
@@ -2212,7 +2477,7 @@ export function MessengerView({
               avatars={avatars}
               threads={threads}
               roles={state.roles?.length ? state.roles : getMentionRoles()}
-              activeThreadId={panel?.kind === "thread" ? panel.rootId : null}
+              activeThreadId={activeThreadId}
               onSelectThread={selectSidebarThread}
               onReorder={(nextChannels, order) => {
                 setState((s) => ({ ...s, channels: nextChannels }))
@@ -2263,6 +2528,87 @@ export function MessengerView({
               </div>
             </div>
           )}
+          {threadRoot && activeChannel && draftKey ? (
+            <ThreadMainView
+              key={threadRoot.id}
+              threadRoot={threadRoot}
+              threadReplies={threadReplies}
+              activeChannel={activeChannel}
+              focusId={focusId}
+              now={now}
+              avatars={avatars}
+              actions={actions}
+              channels={state.channels}
+              viewerId={effectiveViewerId}
+              messageById={messageById}
+              onJumpToMessage={(id) => {
+                setFocusId(id)
+                if (activeId) writeUrl(messagesHref(activeId, id))
+              }}
+              onOpenDm={(peerId) => {
+                void openDm(peerId, f).then((dm) => {
+                  setState((s) => ({
+                    ...s,
+                    channels: s.channels.some((c) => c.id === dm.id) ? s.channels : [...s.channels, dm],
+                  }))
+                  selectChannel(dm)
+                }).catch(() => undefined)
+              }}
+              onOpenAvatarSettings={() => setAvatarSettingsOpen(true)}
+              onBackToChannel={() => {
+                setActiveThreadId(null)
+                setReplyTarget(null)
+              }}
+              onBackToList={() => {
+                setActiveId(null)
+                setActiveThreadId(null)
+                writeUrl("/messages")
+              }}
+              draftControl={{ draft: threadDrafts[draftKey] ?? createComposerDraft(), update: updateThreadDraft(draftKey) }}
+              replyTo={replyTarget}
+              onCancelReply={() => setReplyTarget(null)}
+              focusSignal={composerFocusSignal}
+              sentHistory={sentHistory}
+              onSend={async (body, ids, txnId) => {
+                const res = await send(body, ids, { threadRootId: threadRoot.id, replyToId: replyTarget?.id ?? null, txnId })
+                setReplyTarget(null)
+                return res
+              }}
+              onUpload={upload}
+              mentionPeople={mentionPeople}
+              roles={state.roles?.length ? state.roles : getMentionRoles()}
+              threadOwnerAgentId={threads.find((th) => th.id === threadRoot.id)?.owner_agent_id ?? null}
+              onUpdateThreadOwner={async (ownerAgentId) => {
+                const res = await updateChannelThread(activeChannel.id, threadRoot.id, { owner_agent_id: ownerAgentId }, f)
+                setThreads((prev) => prev.map((x) => (x.id === res.thread.id ? { ...x, ...res.thread } : x)))
+              }}
+              onRenameThread={async (title) => {
+                const res = await updateChannelThread(activeChannel.id, threadRoot.id, { title }, f)
+                setThreads((prev) => prev.map((x) => (x.id === res.thread.id ? { ...x, ...res.thread } : x)))
+                setState((s) => {
+                  const list = s.messages[activeChannel.id]
+                  if (!list) return s
+                  return {
+                    ...s,
+                    messages: {
+                      ...s.messages,
+                      [activeChannel.id]: list.map((m) => (m.id === threadRoot.id ? { ...m, thread_title: res.thread.title } : m)),
+                    },
+                  }
+                })
+              }}
+              onDeleteThread={async () => {
+                await deleteChannelThread(activeChannel.id, threadRoot.id, f)
+                setThreads((prev) => prev.filter((x) => x.id !== threadRoot.id))
+                setState((s) => applyStreamEvent(s, "thread_deleted", { id: threadRoot.id, channel_id: activeChannel.id }, { activeChannelId: activeChannel.id }).state)
+                setActiveThreadId(null)
+                setReplyTarget(null)
+              }}
+              workspaceOpen={panel?.kind === "workspace"}
+              onToggleWorkspace={() => setPanel((prev) => (prev?.kind === "workspace" ? null : { kind: "workspace", tab: "docs" }))}
+            />
+          ) : (
+            <>
           <header className="flex items-center gap-2 border-b border-neutral-800 px-3 sm:px-4 h-11 shrink-0">
             <button
               type="button"
@@ -2270,7 +2616,7 @@ export function MessengerView({
               aria-label={S.backToList}
               onClick={() => {
                 setActiveId(null)
-                setPanel((p) => (p?.kind === "thread" ? null : p))
+                setActiveThreadId(null)
                 writeUrl("/messages")
               }}
               className="sm:hidden -ml-1 p-1 rounded-md text-neutral-400 hover:text-white"
@@ -2595,6 +2941,8 @@ export function MessengerView({
               }}
               onUpload={upload}
             />
+          )}
+            </>
           )}
         </section>
 

@@ -198,6 +198,9 @@ with sync_playwright() as p:
         arg="thread-reply-beta",
         timeout=15000,
     )
+    # Return to parent channel via breadcrumb before continuing channel timeline checks
+    page.locator('[data-testid="thread-breadcrumb-channel"]').click()
+    page.locator('[data-testid="thread-main-view"]').wait_for(state="hidden", timeout=10000)
     log_step("   Sent main message and @bob thread reply")
 
     # 5. Inline edit main message -> verify (수정됨)

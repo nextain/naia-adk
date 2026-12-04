@@ -1654,6 +1654,7 @@ describe("대화 화면 (메신저 1차)", () => {
   })
 
   it("renders collapsible channel-threads-toggle in ChannelList and Discord-style breadcrumb in ThreadMainView (ko+en)", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
     const mod = (await import("./MessengerView")) as any
     const ch: Channel = { id: "c1", name: "개발", kind: "channel", visibility: "public", unread: 0, my_role: "admin" }
     const chEmpty: Channel = { id: "c2", name: "자유", kind: "channel", visibility: "public", unread: 0 }
