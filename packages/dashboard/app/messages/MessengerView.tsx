@@ -1,7 +1,14 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { AlertTriangle, ArrowDown, Calendar, CheckCircle2, ChevronLeft, ClipboardList, FileText, Hash, Lock, Pin, Plus, Search, Settings, User, X } from "lucide-react"
+import { AlertTriangle, ArrowDown, Bell, BellOff, Calendar, CheckCircle2, ChevronLeft, ClipboardList, FileText, Hash, Lock, Pin, Plus, Search, Settings, User, X } from "lucide-react"
+import {
+  NOTIFY_OPT_IN_STORAGE_KEY,
+  shouldNotifyIncomingMessage,
+  showBrowserNotification,
+  subscribeMessengerPush,
+  type NotificationStatus,
+} from "./pwa-push"
 import { PanelResizer } from "../docs/PanelResizer"
 import { Composer, createComposerDraft, setDraftText, type ComposerDraft } from "./Composer"
 import { DocPreview } from "./DocPreview"
@@ -766,6 +773,38 @@ export function MessengerView({
   const f = fetchFn ?? ((...args: Parameters<typeof fetch>) => fetch(...args))
   const [resolvedViewerId, setResolvedViewerId] = useState<string | null>(viewerId)
   const effectiveViewerId = viewerId ?? resolvedViewerId
+  const [notifyPermission, setNotifyPermission] = useState<NotificationStatus>("default")
+  const [notifyBusy, setNotifyBusy] = useState(false)
+
+  useEffect(() => {
+    if (typeof Notification === "undefined") {
+      setNotifyPermission("unsupported")
+      return
+    }
+    const perm = Notification.permission as NotificationStatus
+    setNotifyPermission(perm)
+    if (perm === "granted" && typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+      void navigator.serviceWorker.register("/sw.js").catch(() => undefined)
+    }
+  }, [])
+
+  const handleEnableNotifications = useCallback(async () => {
+    if (notifyBusy) return
+    setNotifyBusy(true)
+    try {
+      const res = await subscribeMessengerPush({ fetchFn: f })
+      setNotifyPermission(res.permission)
+      if (res.permission === "granted") {
+        try {
+          window.localStorage.setItem(NOTIFY_OPT_IN_STORAGE_KEY, "1")
+        } catch {
+          // ignore storage errors
+        }
+      }
+    } finally {
+      setNotifyBusy(false)
+    }
+  }, [f, notifyBusy])
   const [state, setState] = useState<MessengerState>(initialState ?? { channels: [], messages: {}, alerts: [] })
   const [activeId, setActiveId] = useState<string | null>(initialChannelId ?? null)
   const [focusId, setFocusId] = useState<string | null>(initialMessageId)
@@ -1044,6 +1083,32 @@ export function MessengerView({
         const msg = data as Message | null
         if (msg?.thread_root_id) {
           void loadThreads(f).then(setThreads).catch(() => undefined)
+        }
+        if (msg && typeof document !== "undefined") {
+          const perm: NotificationStatus =
+            typeof Notification !== "undefined" ? (Notification.permission as NotificationStatus) : "unsupported"
+          if (
+            shouldNotifyIncomingMessage({
+              permission: perm,
+              visibilityState: document.visibilityState,
+              activeChannelId: activeRef.current,
+              viewerId: effectiveViewerId ?? null,
+              message: msg,
+            })
+          ) {
+            const ch = stateRef.current.channels.find((c) => c.id === msg.channel_id)
+            const chName = ch ? channelLabel(ch) : msg.channel_id
+            const sender = msg.author_name?.trim() || msg.author_id
+            const title = ch?.kind === "dm" ? sender : `#${chName} · ${sender}`
+            const body = (msg.body || "").replace(/\s+/g, " ").trim().slice(0, 140)
+            const url = `/messages/${encodeURIComponent(msg.channel_id)}/${encodeURIComponent(msg.id)}`
+            void showBrowserNotification({
+              title,
+              body,
+              url,
+              onClick: () => selectChannel(msg.channel_id, msg.id),
+            })
+          }
         }
       }
       if (type === "message_deleted") {
@@ -1464,10 +1529,43 @@ export function MessengerView({
           className={`${showListOnly ? "flex w-full" : "hidden"} sm:flex sm:w-60 shrink-0 flex-col border-r border-neutral-800 bg-neutral-950 min-h-0`}
         >
           <div className="flex flex-col gap-2 px-3 pt-3 pb-2 border-b border-neutral-800/60">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span data-testid="messenger-sidebar-title" className="text-base font-bold text-white whitespace-nowrap shrink-0">
                 {S.title}
               </span>
+              <button
+                type="button"
+                data-testid="messenger-notify-btn"
+                onClick={() => void handleEnableNotifications()}
+                disabled={notifyPermission === "denied" || notifyBusy}
+                title={
+                  notifyPermission === "granted"
+                    ? t("msg.notifyEnabled")
+                    : notifyPermission === "denied"
+                      ? t("msg.notifyBlocked")
+                      : t("msg.notifyEnable")
+                }
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] whitespace-nowrap transition-colors ${
+                  notifyPermission === "granted"
+                    ? "border-emerald-700/70 bg-emerald-950/60 text-emerald-300"
+                    : notifyPermission === "denied"
+                      ? "border-neutral-800 bg-neutral-900/60 text-neutral-500 cursor-not-allowed"
+                      : "border-neutral-700 bg-neutral-900 text-neutral-200 hover:bg-neutral-800 hover:text-white"
+                }`}
+              >
+                {notifyPermission === "denied" ? (
+                  <BellOff className="w-3 h-3 shrink-0" />
+                ) : (
+                  <Bell className="w-3 h-3 shrink-0" />
+                )}
+                <span>
+                  {notifyPermission === "granted"
+                    ? t("msg.notifyEnabled")
+                    : notifyPermission === "denied"
+                      ? t("msg.notifyBlocked")
+                      : t("msg.notifyEnable")}
+                </span>
+              </button>
             </div>
             <div data-testid="messenger-sidebar-actions" className="grid grid-cols-2 gap-1.5">
               <button
