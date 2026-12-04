@@ -9,12 +9,13 @@ import {
   SAFE_BRIDGE_ID_RE,
   approvalDocWarning,
   extractMentions,
+  type MessengerAvatar,
   type PushSubscriptionRaw,
 } from '../messenger-store.js'
 import { appendDecisionAudit, assertDecisionAuditWritable, backfillApprovalAuditForMessage, messengerApprovalAuditEntry } from '../decisions-service.js'
 import { MessengerWatch } from '../messenger-watch.js'
-import { validateAttachment, parseMultipartAttachment, MAX_ATTACHMENT_BYTES } from '../messenger-attachments.js'
-import { messengerRoles } from '../messenger-roles.js'
+import { validateAttachment, parseMultipartAttachment, parseMultipartAvatar, MAX_ATTACHMENT_BYTES, MAX_AVATAR_BYTES } from '../messenger-attachments.js'
+import { messengerRoleIds, messengerRoles } from '../messenger-roles.js'
 
 export interface PushNotificationPayload {
   title: string
@@ -131,7 +132,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     ;(req as any).messengerActor = who
     if (who.kind === 'human' && who.name) store.rememberHumanName(who.id,who.name)
     const params = req.params as any
-    if (params?.id) {
+    if (params?.id && !req.routeOptions.url?.includes('/avatars/')) {
       const channelId = req.routeOptions.url?.includes('/channels/') ? params.id :
         (store.message(params.id,who)?.channel_id ?? (store.db.prepare('SELECT m.channel_id FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.id=?').get(params.id) as any)?.channel_id)
       if (channelId && !store.canAccess(channelId,who)) throw failure(403,'Channel membership required')
@@ -448,6 +449,92 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     }
     reply.header('Content-Disposition',`attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`).header('X-Content-Type-Options','nosniff').type(file.mime)
     return reply.send(fs.createReadStream(file.path))
+  })
+  const avatarDir = path.join(path.dirname(dbPath), 'avatars')
+  const SAFE_AVATAR_ACTOR_RE = /^[a-z][a-z0-9_-]{0,63}$/
+  const toPublicAvatar = (row: MessengerAvatar) => ({
+    actor_id: row.actor_id,
+    actor_kind: row.actor_kind,
+    image_url: row.image_path ? `/api/portal/messenger/avatars/${row.actor_kind}/${encodeURIComponent(row.actor_id)}/image?v=${row.updated_at}` : null,
+    emoji: row.emoji,
+    updated_at: row.updated_at,
+  })
+  const cleanupAvatarFile = (filePath: string | null, keepPath?: string | null) => {
+    if (!filePath || filePath === keepPath) return
+    try { fs.unlinkSync(filePath) } catch (error: any) { if (error?.code !== 'ENOENT') app.log.warn(error, 'Failed to remove old avatar file') }
+  }
+  const saveAvatarUpload = (actorId: string, actorKind: 'human' | 'agent', req: FastifyRequest) => {
+    if (!SAFE_AVATAR_ACTOR_RE.test(actorId)) throw failure(400, 'Invalid actor id')
+    const { data, mime, ext } = parseMultipartAvatar(String(req.headers['content-type'] ?? ''), req.body as Buffer)
+    fs.mkdirSync(avatarDir, { recursive: true, mode: 0o700 })
+    const target = path.join(avatarDir, `${actorKind}-${actorId}.${ext}`)
+    fs.writeFileSync(target, data, { mode: 0o600 })
+    const { avatar, previousImagePath } = store.setAvatarImage(actorId, actorKind, target, mime)
+    cleanupAvatarFile(previousImagePath, target)
+    const pub = toPublicAvatar(avatar)
+    publish('avatar_updated', pub)
+    return pub
+  }
+  const saveAvatarEmoji = (actorId: string, actorKind: 'human' | 'agent', body: unknown) => {
+    if (!SAFE_AVATAR_ACTOR_RE.test(actorId)) throw failure(400, 'Invalid actor id')
+    if (!body || typeof body !== 'object' || !('emoji' in body)) throw failure(400, 'Invalid emoji payload')
+    const emoji = (body as any).emoji
+    if (emoji !== null && typeof emoji !== 'string') throw failure(400, 'Invalid emoji')
+    const { avatar, previousImagePath, updated_at } = store.setAvatarEmoji(actorId, actorKind, emoji)
+    cleanupAvatarFile(previousImagePath)
+    const pub = avatar ? toPublicAvatar(avatar) : { actor_id: actorId, actor_kind: actorKind, image_url: null, emoji: null, updated_at }
+    publish('avatar_updated', pub)
+    return pub
+  }
+  const resetAvatar = (actorId: string, actorKind: 'human' | 'agent') => {
+    if (!SAFE_AVATAR_ACTOR_RE.test(actorId)) throw failure(400, 'Invalid actor id')
+    const { previousImagePath, updated_at } = store.deleteAvatar(actorId, actorKind)
+    cleanupAvatarFile(previousImagePath)
+    const pub = { actor_id: actorId, actor_kind: actorKind, image_url: null, emoji: null, updated_at }
+    publish('avatar_updated', pub)
+    return pub
+  }
+  const requireAgentAvatarTarget = (req: FastifyRequest): string => {
+    const roleId = String((req.params as any)?.roleId ?? '')
+    if (!SAFE_AVATAR_ACTOR_RE.test(roleId)) throw failure(400, 'Invalid role id')
+    if (!messengerRoleIds().includes(roleId)) throw failure(404, 'Unknown agent role')
+    const who = actor(req)
+    if (who.kind === 'agent' && who.id !== roleId) throw failure(403, 'Agent cannot modify another role avatar')
+    return roleId
+  }
+  app.get('/avatars', async () => ({ avatars: store.listAvatars().map(toPublicAvatar) }))
+  app.get('/avatars/:kind/:id/image', async (req, reply) => {
+    const kind = String((req.params as any)?.kind ?? '')
+    const actorId = String((req.params as any)?.id ?? '')
+    if ((kind !== 'human' && kind !== 'agent') || !SAFE_AVATAR_ACTOR_RE.test(actorId)) throw failure(400, 'Invalid avatar target')
+    const row = store.getAvatar(actorId, kind)
+    if (!row || !row.image_path || !row.mime || !fs.existsSync(row.image_path)) throw failure(404, 'Avatar image not found')
+    reply.header('X-Content-Type-Options', 'nosniff').header('Cache-Control', 'private, max-age=60').type(row.mime)
+    return reply.send(fs.createReadStream(row.image_path))
+  })
+  app.post('/avatars/me', { bodyLimit: MAX_AVATAR_BYTES + 65536 }, async req => {
+    const who = actor(req)
+    return saveAvatarUpload(who.id, who.kind, req)
+  })
+  app.put('/avatars/me', async req => {
+    const who = actor(req)
+    return saveAvatarEmoji(who.id, who.kind, req.body)
+  })
+  app.delete('/avatars/me', async req => {
+    const who = actor(req)
+    return resetAvatar(who.id, who.kind)
+  })
+  app.post('/avatars/agents/:roleId', { bodyLimit: MAX_AVATAR_BYTES + 65536 }, async req => {
+    const roleId = requireAgentAvatarTarget(req)
+    return saveAvatarUpload(roleId, 'agent', req)
+  })
+  app.put('/avatars/agents/:roleId', async req => {
+    const roleId = requireAgentAvatarTarget(req)
+    return saveAvatarEmoji(roleId, 'agent', req.body)
+  })
+  app.delete('/avatars/agents/:roleId', async req => {
+    const roleId = requireAgentAvatarTarget(req)
+    return resetAvatar(roleId, 'agent')
   })
   app.get('/stream', async (req,reply) => {
     const last = req.headers['last-event-id'] ?? (req.query as any)?.last_event_id

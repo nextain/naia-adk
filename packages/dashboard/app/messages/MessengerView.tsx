@@ -5,13 +5,15 @@ import { AlertTriangle, ArrowDown, ChevronLeft, Hash, Lock, Pin, Plus, Search, S
 import { PanelResizer } from "../docs/PanelResizer"
 import { Composer, createComposerDraft, type ComposerDraft } from "./Composer"
 import { DocPreview } from "./DocPreview"
-import { MessageItem } from "./MessageItem"
+import { ActorAvatar, MessageItem } from "./MessageItem"
+import { AvatarSettingsPanel } from "./AvatarSettingsPanel"
 import { ScheduleAddPanel } from "./ScheduleAddPanel"
 import {
   MESSENGER_API,
   addChannelMember,
   alertTextFor,
   applyStreamEvent,
+  avatarKey,
   channelLabel,
   createChannel,
   decideApproval,
@@ -20,13 +22,19 @@ import {
   fetchChannelMembers,
   fetchChannelPins,
   fetchMentions,
+  getMentionRoles,
   getMessengerStrings,
   loadAlerts,
+  loadAvatars,
   loadChannels,
   loadRoles,
   pinMessage,
   removeChannelMember,
+  resetAgentAvatar,
+  resetSelfAvatar,
+  setAgentAvatarEmoji,
   setMentionRoles,
+  setSelfAvatarEmoji,
   loadMessages,
   loadMessagesThrough,
   markRead,
@@ -43,8 +51,11 @@ import {
   toggleReaction,
   unpinMessage,
   updateChannel,
+  uploadAgentAvatar,
   uploadAttachment,
+  uploadSelfAvatar,
   upsertMessage,
+  type AvatarMap,
   type Channel,
   type ChannelMember,
   type ChannelMemberRole,
@@ -53,6 +64,7 @@ import {
   type MentionItem,
   type Message,
   type MessengerAlert,
+  type MessengerAvatar,
   type MessengerState,
   type PinnedMessageItem,
   type SearchResultItem,
@@ -60,7 +72,7 @@ import {
 } from "./messenger"
 import { useLocale, useT } from "../i18n/provider.tsx"
 
-const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "channel", "channel_member"]
+const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "channel", "channel_member", "avatar_updated"]
 const PAGE_SIZE = 50
 const SIDE_WIDTH_KEY = "messages.sideWidth"
 
@@ -213,10 +225,12 @@ export function ChannelList({
   channels,
   activeId,
   onSelect,
+  avatars,
 }: {
   channels: Channel[]
   activeId: string | null
   onSelect: (c: Channel) => void
+  avatars?: AvatarMap
 }) {
   const S = getMessengerStrings(useLocale())
   const groups: Array<{ title: string; items: Channel[] }> = [
@@ -253,7 +267,16 @@ export function ChannelList({
                             : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
                       }`}
                     >
-                      <Icon className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
+                      {c.kind === "dm" && avatars ? (
+                        <ActorAvatar
+                          id={c.name}
+                          kind="agent"
+                          avatar={avatars[avatarKey("agent", c.name)] ?? avatars[avatarKey("human", c.name)] ?? null}
+                          size="sm"
+                        />
+                      ) : (
+                        <Icon className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
+                      )}
                       <span className="min-w-0 flex-1 truncate">{c.kind === "dm" ? channelLabel(c) : c.name}</span>
                       {(c.unread_mentions_count ?? 0) > 0 && !active && (
                         <span data-testid="channel-unread-mentions" className="min-w-5 px-1.5 rounded-full bg-rose-600 text-white text-[11px] leading-5 text-center font-semibold">
@@ -283,6 +306,7 @@ export interface ThreadPanelProps {
   activeChannel: Channel | null
   focusId: string | null
   now?: Date
+  avatars?: AvatarMap
   actions: {
     onReact: (m: Message, emoji: string) => void
     onOpenThread: (m: Message) => void
@@ -303,6 +327,7 @@ export function ThreadPanel({
   activeChannel,
   focusId,
   now,
+  avatars,
   actions,
   onClose,
   onSend,
@@ -323,13 +348,31 @@ export function ThreadPanel({
         </button>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto py-2">
-        <MessageItem message={threadRoot} now={now} compact {...actions} onReply={undefined} onOpenThread={undefined} />
+        <MessageItem
+          message={threadRoot}
+          avatar={avatars?.[avatarKey(threadRoot.author_kind, threadRoot.author_id)] ?? null}
+          now={now}
+          compact
+          {...actions}
+          onReply={undefined}
+          onOpenThread={undefined}
+        />
         <div className="mx-4 my-1 flex items-center gap-2 text-xs text-neutral-500">
           <span>{S.replies(threadReplies.length)}</span>
           <span className="h-px flex-1 bg-neutral-800" />
         </div>
         {threadReplies.map((m) => (
-          <MessageItem key={m.id} message={m} now={now} compact highlighted={m.id === focusId} {...actions} onReply={undefined} onOpenThread={undefined} />
+          <MessageItem
+            key={m.id}
+            message={m}
+            avatar={avatars?.[avatarKey(m.author_kind, m.author_id)] ?? null}
+            now={now}
+            compact
+            highlighted={m.id === focusId}
+            {...actions}
+            onReply={undefined}
+            onOpenThread={undefined}
+          />
         ))}
       </div>
       <Composer
@@ -596,6 +639,8 @@ export function MessengerView({
   const [mentionsOpen, setMentionsOpen] = useState(initialShowMentions)
   const [mentionsError, setMentionsError] = useState<string | null>(null)
   const [pins, setPins] = useState<PinnedMessageItem[]>(initialPins ?? [])
+  const [avatars, setAvatars] = useState<AvatarMap>({})
+  const [avatarSettingsOpen, setAvatarSettingsOpen] = useState(false)
   const [channelMembers, setChannelMembers] = useState<ChannelMember[]>(initialChannelMembers ?? [])
   const wide = useIsWide()
   const listRef = useRef<HTMLDivElement>(null)
@@ -754,9 +799,40 @@ export function MessengerView({
     void refreshPins(activeId)
   }, [activeId, initialPins, refreshPins])
 
+  useEffect(() => {
+    if (disableStream && initialState) return
+    let cancelled = false
+    loadAvatars(f)
+      .then((map) => {
+        if (!cancelled) setAvatars(map)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetchFn])
+
+  const applyAvatarUpdate = useCallback((av: MessengerAvatar | null | undefined) => {
+    if (!av || typeof av.actor_id !== "string" || (av.actor_kind !== "human" && av.actor_kind !== "agent")) return
+    const key = avatarKey(av.actor_kind, av.actor_id)
+    setAvatars((prev) => {
+      if (!av.image_url && !av.emoji) {
+        const next = { ...prev }
+        delete next[key]
+        return next
+      }
+      return { ...prev, [key]: av }
+    })
+  }, [])
+
   const status = useMessengerStream(
     !disableStream,
     (type, data) => {
+      if (type === "avatar_updated") {
+        applyAvatarUpdate(data as MessengerAvatar)
+        return
+      }
       // 같은 순간에 이벤트가 여럿 오면(승인 → 코드 글) 앞 이벤트 반영을 덮지 않도록 함수형으로 갱신한다.
       const ctx = { activeChannelId: activeRef.current }
       setState((s) => applyStreamEvent(s, type, data, ctx).state)
@@ -1031,6 +1107,7 @@ export function MessengerView({
         activeChannel={activeChannel}
         focusId={focusId}
         now={now}
+        avatars={avatars}
         actions={actions}
         draftControl={{ draft: threadDrafts[draftKey] ?? createComposerDraft(), update: updateThreadDraft(draftKey) }}
         onClose={() => setPanel(null)}
@@ -1057,6 +1134,14 @@ export function MessengerView({
           <div className="flex items-center justify-between gap-1 px-3 pt-3 pb-1">
             <span className="text-base font-bold text-white">{S.title}</span>
             <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="avatar-settings-btn"
+                onClick={() => setAvatarSettingsOpen(true)}
+                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+              >
+                <span>{S.avatarSettings}</span>
+              </button>
               <button
                 type="button"
                 data-testid="new-dm-btn"
@@ -1131,7 +1216,7 @@ export function MessengerView({
           )}
           <div className="min-h-0 flex-1 overflow-y-auto">
             {channelsError && <p className="px-3 py-2 text-xs text-red-300">{S.channelsFailed}</p>}
-            <ChannelList channels={state.channels} activeId={activeId} onSelect={(c) => selectChannel(c)} />
+            <ChannelList channels={state.channels} activeId={activeId} onSelect={(c) => selectChannel(c)} avatars={avatars} />
           </div>
         </aside>
 
@@ -1321,6 +1406,7 @@ export function MessengerView({
                 <MessageItem
                   key={m.id}
                   message={m}
+                  avatar={avatars[avatarKey(m.author_kind, m.author_id)] ?? null}
                   viewerId={effectiveViewerId}
                   isChannelAdmin={activeChannel?.my_role === "admin"}
                   canPin={
@@ -1402,6 +1488,20 @@ export function MessengerView({
             </aside>
           ))}
       </div>
+      {avatarSettingsOpen && (
+        <AvatarSettingsPanel
+          me={effectiveViewerId ? { id: effectiveViewerId, kind: "human" } : null}
+          roles={getMentionRoles()}
+          avatars={avatars}
+          onUploadSelf={async (file) => applyAvatarUpdate(await uploadSelfAvatar(file, f))}
+          onEmojiSelf={async (emoji) => applyAvatarUpdate(await setSelfAvatarEmoji(emoji, f))}
+          onResetSelf={async () => applyAvatarUpdate(await resetSelfAvatar(f))}
+          onUploadAgent={async (roleId, file) => applyAvatarUpdate(await uploadAgentAvatar(roleId, file, f))}
+          onEmojiAgent={async (roleId, emoji) => applyAvatarUpdate(await setAgentAvatarEmoji(roleId, emoji, f))}
+          onResetAgent={async (roleId) => applyAvatarUpdate(await resetAgentAvatar(roleId, f))}
+          onClose={() => setAvatarSettingsOpen(false)}
+        />
+      )}
     </div>
   )
 }
