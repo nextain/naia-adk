@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { AlertTriangle, ChevronLeft, Hash, Lock, Pin, Plus, Search, Settings, User, X } from "lucide-react"
+import { AlertTriangle, ArrowDown, ChevronLeft, Hash, Lock, Pin, Plus, Search, Settings, User, X } from "lucide-react"
 import { PanelResizer } from "../docs/PanelResizer"
 import { Composer, createComposerDraft, type ComposerDraft } from "./Composer"
 import { DocPreview } from "./DocPreview"
@@ -84,6 +84,7 @@ export interface MessengerViewProps {
   initialMentions?: MentionItem[]
   initialShowMentions?: boolean
   initialPins?: PinnedMessageItem[]
+  initialAtBottom?: boolean
   fetchFn?: typeof fetch
   disableStream?: boolean
   now?: Date
@@ -534,6 +535,7 @@ export function MessengerView({
   initialMentions,
   initialShowMentions = false,
   initialPins,
+  initialAtBottom = true,
   fetchFn,
   disableStream = false,
   now,
@@ -703,6 +705,7 @@ export function MessengerView({
 
   // 새 글이 오면 바닥에 붙어 있을 때만 따라 내려간다. 주소로 고른 글이 있으면 그 글로.
   const stickRef = useRef(true)
+  const [atBottom, setAtBottom] = useState(initialAtBottom)
   useEffect(() => {
     const el = listRef.current
     if (!el) return
@@ -713,7 +716,10 @@ export function MessengerView({
         return
       }
     }
-    if (stickRef.current) el.scrollTop = el.scrollHeight
+    if (stickRef.current) {
+      el.scrollTop = el.scrollHeight
+      setAtBottom(true)
+    }
   }, [roots.length, activeId, focusId])
 
   // 주소로 고른 글이 답글이면 스레드를 연다.
@@ -773,7 +779,10 @@ export function MessengerView({
     setActiveId(id)
     setFocusId(messageId)
     setPanel((p) => (p?.kind === "thread" ? null : p))
-    stickRef.current = true
+    if (!messageId) {
+      stickRef.current = true
+      setAtBottom(true)
+    }
     writeUrl(messagesHref(id, messageId))
   }
 
@@ -1003,7 +1012,7 @@ export function MessengerView({
 
   const showListOnly = !activeId // 좁은 화면: 채널을 고르기 전에는 목록만
   return (
-    <div data-testid="messenger" className="flex h-[calc(100dvh-var(--dashboard-nav-height))] min-h-0 flex-col">
+    <div data-testid="messenger" className="flex h-[calc(100dvh-var(--dashboard-nav-height,3.5rem))] min-h-0 flex-col overflow-hidden">
       <AlertBanner
         alerts={visibleAlerts}
         channels={state.channels}
@@ -1254,45 +1263,66 @@ export function MessengerView({
             </div>
           )}
 
-          <div
-            ref={listRef}
-            data-testid="message-list"
-            onScroll={(e) => {
-              const el = e.currentTarget
-              stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-            }}
-            className="min-h-0 flex-1 overflow-y-auto py-2"
-          >
-            {activeId && hasMore[activeId] && (
-              <div className="flex justify-center py-1">
-                <button type="button" onClick={loadOlder} className="px-3 py-1 rounded-md text-xs text-neutral-400 hover:text-white hover:bg-neutral-900">
-                  {S.loadMore}
-                </button>
-              </div>
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div
+              ref={listRef}
+              data-testid="message-list"
+              onScroll={(e) => {
+                const el = e.currentTarget
+                const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+                stickRef.current = nearBottom
+                setAtBottom(nearBottom)
+              }}
+              className="min-h-0 flex-1 overflow-y-auto py-2"
+            >
+              {activeId && hasMore[activeId] && (
+                <div className="flex justify-center py-1">
+                  <button type="button" onClick={loadOlder} className="px-3 py-1 rounded-md text-xs text-neutral-400 hover:text-white hover:bg-neutral-900">
+                    {S.loadMore}
+                  </button>
+                </div>
+              )}
+              {loadState === "loading" && messages.length === 0 && <p className="px-4 py-6 text-sm text-neutral-400">{S.loading}</p>}
+              {loadState === "error" && <p className="px-4 py-2 text-sm text-red-300">{S.loadFailed}</p>}
+              {loadState !== "loading" && activeId && messages.length === 0 && loadState !== "error" && (
+                <p className="px-4 py-6 text-sm text-neutral-500">{S.empty}</p>
+              )}
+              {roots.map((m) => (
+                <MessageItem
+                  key={m.id}
+                  message={m}
+                  viewerId={effectiveViewerId}
+                  isChannelAdmin={activeChannel?.my_role === "admin"}
+                  canPin={
+                    activeChannel?.kind === "dm" ||
+                    activeChannel?.my_role === "admin" ||
+                    Boolean(effectiveViewerId && m.author_id === effectiveViewerId && m.author_kind === "human")
+                  }
+                  isPinned={pinnedIds.has(m.id)}
+                  now={now}
+                  replyCount={replies.get(m.id)?.length ?? 0}
+                  highlighted={m.id === focusId}
+                  {...actions}
+                />
+              ))}
+            </div>
+            {!atBottom && (
+              <button
+                type="button"
+                data-testid="jump-to-bottom-btn"
+                aria-label="맨 아래로 이동"
+                onClick={() => {
+                  stickRef.current = true
+                  setAtBottom(true)
+                  const el = listRef.current
+                  if (el) el.scrollTop = el.scrollHeight
+                }}
+                className="absolute bottom-3 right-4 z-20 inline-flex items-center gap-1 rounded-full border border-neutral-700 bg-neutral-900/95 px-3 py-1.5 text-xs font-medium text-neutral-100 shadow-lg hover:bg-neutral-800"
+              >
+                <ArrowDown className="w-3.5 h-3.5" />
+                <span>맨 아래로</span>
+              </button>
             )}
-            {loadState === "loading" && messages.length === 0 && <p className="px-4 py-6 text-sm text-neutral-400">{S.loading}</p>}
-            {loadState === "error" && <p className="px-4 py-2 text-sm text-red-300">{S.loadFailed}</p>}
-            {loadState !== "loading" && activeId && messages.length === 0 && loadState !== "error" && (
-              <p className="px-4 py-6 text-sm text-neutral-500">{S.empty}</p>
-            )}
-            {roots.map((m) => (
-              <MessageItem
-                key={m.id}
-                message={m}
-                viewerId={effectiveViewerId}
-                isChannelAdmin={activeChannel?.my_role === "admin"}
-                canPin={
-                  activeChannel?.kind === "dm" ||
-                  activeChannel?.my_role === "admin" ||
-                  Boolean(effectiveViewerId && m.author_id === effectiveViewerId && m.author_kind === "human")
-                }
-                isPinned={pinnedIds.has(m.id)}
-                now={now}
-                replyCount={replies.get(m.id)?.length ?? 0}
-                highlighted={m.id === focusId}
-                {...actions}
-              />
-            ))}
           </div>
 
           {activeChannel && (
@@ -1325,7 +1355,7 @@ export function MessengerView({
               </aside>
             </>
           ) : (
-            <aside data-testid="messenger-side" className="fixed inset-x-0 bottom-0 top-[var(--dashboard-nav-height)] z-30 min-h-0 bg-neutral-950">
+            <aside data-testid="messenger-side" className="fixed inset-x-0 bottom-0 top-[var(--dashboard-nav-height,3.5rem)] z-30 min-h-0 bg-neutral-950">
               {sideContent}
             </aside>
           ))}
