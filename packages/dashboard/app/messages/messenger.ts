@@ -541,7 +541,7 @@ export async function postMessage(
       channel_id: channelId,
       body,
       reply_to_id: replyToId,
-      thread_root_id: opts?.threadRootId ?? replyToId,
+      thread_root_id: opts?.threadRootId ?? null,
       txn_id: txnId,
       ...data,
       delivery_status: "queued",
@@ -701,9 +701,9 @@ export function upsertMessage(list: Message[], msg: Message): Message[] {
   return sortMessages(next)
 }
 
-// 스레드: 맨 위 글(thread_root_id 없음)만 본문 목록에 두고 답글은 묶는다.
+// 스레드: 맨 위 글(thread_root_id 없음)만 본문 목록에 두고 명시적 스레드 답글만 묶는다.
 export function threadRootOf(m: Message): string | null {
-  return m.thread_root_id || m.reply_to_id || null
+  return m.thread_root_id || null
 }
 
 export function splitThreads(list: Message[]): { roots: Message[]; replies: Map<string, Message[]> } {

@@ -519,11 +519,13 @@ export class MessengerStore {
     }
     const parent = replyTo ? this.message(replyTo,author) : undefined;
     if (replyTo && (!parent || parent.channel_id !== channelId)) fail('Invalid reply target');
-    let threadRootId: string | null = parent ? parent.thread_root_id ?? parent.id : null;
-    if (!threadRootId && opts?.threadRootId) {
+    let threadRootId: string | null = null;
+    if (opts?.threadRootId) {
       const root = this.message(opts.threadRootId, author);
       if (!root || root.channel_id !== channelId) fail('Invalid thread root');
       threadRootId = root.thread_root_id ?? root.id;
+    } else if (parent?.thread_root_id) {
+      threadRootId = parent.thread_root_id;
     }
     const id = ulid(this.now());
     try {
