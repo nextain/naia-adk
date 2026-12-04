@@ -621,6 +621,19 @@ with sync_playwright() as p:
         assert box is not None and box["height"] <= 34, f"{testid} wrapped onto 2 lines: {box}"
     log_step("   Sidebar title and action buttons all <= 34px height")
 
+    log_step("18. Verify Workspace Hub 4-tab switcher opens integrated right drawer without leaving /messages")
+    for tab_name in ["docs", "schedule", "decisions", "work"]:
+        tab_btn = page.locator(f'[data-testid="workspace-tab-{tab_name}"]').first
+        tab_btn.wait_for(state="visible", timeout=10000)
+        tab_btn.click()
+        drawer = page.locator('[data-testid="workspace-drawer"]').first
+        drawer.wait_for(state="visible", timeout=10000)
+        assert "/messages" in page.url, f"Expected to stay on /messages, got: {page.url}"
+    # Close drawer by clicking active tab again
+    page.locator('[data-testid="workspace-tab-work"]').first.click()
+    page.locator('[data-testid="workspace-drawer"]').wait_for(state="hidden", timeout=10000)
+    log_step("   Workspace Hub 4-tab switcher verified (docs, schedule, decisions, work)")
+
     browser.close()
 
 result = {
