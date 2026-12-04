@@ -711,6 +711,52 @@ with sync_playwright() as p:
     notify_btn.wait_for(state="visible", timeout=10000)
     log_step("   PWA manifest, sw.js, PNG icons, and messenger-notify-btn verified")
 
+    # 21. UX Polish: Top nav order, last-channel restore on 대화 tab click, and Composer ArrowUp/ArrowDown history
+    log_step("21. Verify top nav order, last-channel restore on 대화 click, and Composer ArrowUp/ArrowDown history")
+    nav_hrefs = page.evaluate("""() => {
+      return Array.from(document.querySelectorAll('nav a[href]')).map((a) => a.getAttribute('href'))
+    }""")
+    # Index 0 is the brand logo link (/docs); primary top-nav tabs follow it.
+    tab_hrefs = nav_hrefs[1:]
+    msg_idx = next((i for i, h in enumerate(tab_hrefs) if h == "/messages"), -1)
+    sched_idx = next((i for i, h in enumerate(tab_hrefs) if h == "/schedule"), -1)
+    docs_idx = next((i for i, h in enumerate(tab_hrefs) if h == "/docs"), -1)
+    assert msg_idx != -1 and sched_idx != -1 and docs_idx != -1, f"Expected /messages, /schedule, /docs in nav tabs: {tab_hrefs}"
+    assert msg_idx < sched_idx < docs_idx, f"Expected /messages before /schedule before /docs, got {tab_hrefs}"
+
+    # Select non-first channel (자유), send a message, verify ArrowUp/ArrowDown history
+    page.locator('[data-testid="messenger-sidebar"] a', has_text="자유").first.click()
+    page.wait_for_function(
+        "() => (document.querySelector('[data-testid=\"messenger-channel-title\"]')?.textContent || '').includes('자유')",
+        timeout=10000,
+    )
+    hist_msg = "ux-polish-history-check-01"
+    comp = page.locator('[data-testid="composer-input"]')
+    comp.fill(hist_msg)
+    comp.press("Enter")
+    page.get_by_text(hist_msg).first.wait_for(state="visible", timeout=10000)
+    comp.click()
+    comp.press("ArrowUp")
+    assert comp.input_value() == hist_msg, f"Expected ArrowUp to recall {hist_msg!r}, got {comp.input_value()!r}"
+    comp.press("ArrowDown")
+    assert comp.input_value() == "", f"Expected ArrowDown to restore empty draft, got {comp.input_value()!r}"
+
+    # Reload /messages -> must restore 자유 (last viewed channel)
+    page.goto(f"{base_url}/messages", wait_until="domcontentloaded")
+    page.wait_for_function(
+        "() => (document.querySelector('[data-testid=\"messenger-channel-title\"]')?.textContent || '').includes('자유')",
+        timeout=15000,
+    )
+    # Navigate away to /messages/groups and click top-nav 대화 (/messages) -> must restore 자유
+    page.locator('[data-testid="groups-settings-btn"]').first.click()
+    page.wait_for_url("**/messages/groups**", timeout=10000)
+    page.locator('nav a[href="/messages"]').first.click()
+    page.wait_for_function(
+        "() => (document.querySelector('[data-testid=\"messenger-channel-title\"]')?.textContent || '').includes('자유')",
+        timeout=15000,
+    )
+    log_step("   Top nav order, last-channel restore on 대화 tab click, and Composer ArrowUp/ArrowDown history verified")
+
     browser.close()
 
 result = {
