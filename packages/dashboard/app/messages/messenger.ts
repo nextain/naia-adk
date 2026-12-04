@@ -78,6 +78,15 @@ export interface Approval {
   decided_at?: string | null
 }
 
+export interface ChannelThread {
+  id: string
+  channel_id: string
+  title: string
+  body: string
+  author_id: string
+  reply_count: number
+  last_activity_at: number
+}
 export interface Message {
   id: string
   channel_id: string
@@ -88,6 +97,7 @@ export interface Message {
   body: string
   reply_to_id: string | null
   thread_root_id: string | null
+  thread_title?: string | null
   txn_id?: string | null
   task_id?: string | null
   delivery_status?: "sent" | "queued"
@@ -526,6 +536,35 @@ export async function fetchMentions(
 export async function loadRoles(fetchFn: typeof fetch = fetch): Promise<MentionRole[]> {
   const data = await readJson<{ roles?: MentionRole[] }>(await fetchFn(messengerUrl("/roles"), { cache: "no-store" }))
   return Array.isArray(data?.roles) ? data.roles : []
+}
+
+export async function loadThreads(fetchFn: typeof fetch = fetch): Promise<ChannelThread[]> {
+  const data = await readJson<{ threads?: ChannelThread[] }>(
+    await fetchFn(messengerUrl("/threads"), { cache: "no-store" }),
+  )
+  return Array.isArray(data?.threads) ? data.threads : []
+}
+
+export async function loadChannelThreads(
+  channelId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<ChannelThread[]> {
+  const data = await readJson<{ threads?: ChannelThread[] }>(
+    await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}/threads`), { cache: "no-store" }),
+  )
+  return Array.isArray(data?.threads) ? data.threads : []
+}
+
+export async function createChannelThread(
+  channelId: string,
+  input: { title: string; body?: string },
+  fetchFn: typeof fetch = fetch,
+): Promise<{ thread: ChannelThread; message: Message }> {
+  const res = await fetchFn(
+    messengerUrl(`/channels/${encodeURIComponent(channelId)}/threads`),
+    jsonInit("POST", input),
+  )
+  return readJson<{ thread: ChannelThread; message: Message }>(res)
 }
 
 export async function loadMessages(

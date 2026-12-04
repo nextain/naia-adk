@@ -1166,22 +1166,11 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
 
  it('supports POST /channels/:id/threads, GET /channels/:id/threads, GET /threads, and rejects DM/empty title', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'messenger-route-threads-'))
+  const dbPath = path.join(dir, 'messenger.db')
   try {
-    const store = new MessengerStore(path.join(dir, 'messenger.db'))
+    const { app, headers, url } = await fixture({ dbPath })
+    const store = new MessengerStore(dbPath)
     try {
-      const app = fastify()
-      const gateSecret = 'x'.repeat(40)
-      await app.register(registerPortalMessengerRoutes, {
-        prefix: '/api/portal/messenger',
-        store,
-        gateSecret,
-      })
-      const url = '/api/portal/messenger'
-      const headers = {
-        'x-naia-gate-secret': gateSecret,
-        'x-ax-account-key': 'alice',
-        'x-ax-user': 'Alice',
-      }
 
       // Empty title -> 400
       const emptyRes = await app.inject({

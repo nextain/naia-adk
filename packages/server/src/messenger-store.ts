@@ -108,11 +108,21 @@ export function extractMentions(body: string, roles: readonly MessengerRole[] = 
   }
   return Array.from(seen);
 }
+export interface ChannelThreadSummary {
+  id: string;
+  channel_id: string;
+  title: string;
+  body: string;
+  author_id: string;
+  reply_count: number;
+  last_activity_at: number;
+}
 export interface MessengerMessage {
   id: string; channel_id: string; author_id: string; author_kind: 'human' | 'agent';
   /** A person's latest display name; null for agents and for people the gate has not named. */
   author_name: string | null;
   body: string; reply_to_id: string | null; thread_root_id: string | null;
+  thread_title?: string | null;
   txn_id?: string | null; task_id?: string | null;
   created_at: number; edited_at: number | null; deleted_at?: number | null;
   reactions: { emoji: string; count: number; mine: boolean }[];
@@ -259,6 +269,7 @@ export class MessengerStore {
     const cols = this.db.prepare('PRAGMA table_info(messages)').all();
     if (!cols.some(c => c.name === 'edited_at')) this.db.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER');
     if (!cols.some(c => c.name === 'deleted_at')) this.db.exec('ALTER TABLE messages ADD COLUMN deleted_at INTEGER');
+    if (!cols.some(c => c.name === 'thread_title')) this.db.exec('ALTER TABLE messages ADD COLUMN thread_title TEXT');
   }
   private migrateChannelColumns() {
     const chCols = this.db.prepare('PRAGMA table_info(channels)').all();
@@ -569,7 +580,7 @@ export class MessengerStore {
     body: string,
     replyTo?: string,
     allowEmptyBody = false,
-    opts?: { threadRootId?: string; txnId?: string; taskId?: string },
+    opts?: { threadRootId?: string; threadTitle?: string; txnId?: string; taskId?: string },
   ): { message: MessengerMessage; existed: boolean } {
     if (typeof body !== 'string' || (!allowEmptyBody && !body.trim()) || [...body].length > 64000) fail('Invalid message body');
     if (!this.db.prepare('SELECT id FROM channels WHERE id=?').get(channelId)) fail('Channel not found',404);
@@ -591,8 +602,8 @@ export class MessengerStore {
     }
     const id = ulid(this.now());
     try {
-      this.db.prepare('INSERT INTO messages(id,channel_id,author_id,author_kind,body,reply_to_id,thread_root_id,created_at,edited_at,txn_id,task_id) VALUES (?,?,?,?,?,?,?,?,NULL,?,?)')
-        .run(id,channelId,author.id,author.kind,body,replyTo ?? null,threadRootId,this.now(),opts?.txnId ?? null,opts?.taskId ?? null);
+      this.db.prepare('INSERT INTO messages(id,channel_id,author_id,author_kind,body,reply_to_id,thread_root_id,created_at,edited_at,txn_id,task_id,thread_title) VALUES (?,?,?,?,?,?,?,?,NULL,?,?,?)')
+        .run(id,channelId,author.id,author.kind,body,replyTo ?? null,threadRootId,this.now(),opts?.txnId ?? null,opts?.taskId ?? null,opts?.threadTitle ?? null);
     } catch (err: unknown) {
       const e = err as { code?: string; errcode?: number; message?: string } | null;
       const errMsg = String(e?.message ?? '');
@@ -633,9 +644,111 @@ export class MessengerStore {
     body: string,
     replyTo?: string,
     allowEmptyBody = false,
-    opts?: { threadRootId?: string; txnId?: string; taskId?: string },
+    opts?: { threadRootId?: string; threadTitle?: string; txnId?: string; taskId?: string },
   ): MessengerMessage {
     return this.createMessageWithStatus(channelId, author, body, replyTo, allowEmptyBody, opts).message;
+  }
+  createChannelThread(
+    channelId: string,
+    author: MessengerAuthor,
+    input: { title?: unknown; body?: unknown },
+  ): { message: MessengerMessage; thread: ChannelThreadSummary } {
+    const ch = this.db.prepare('SELECT id, kind FROM channels WHERE id=?').get(channelId) as { id: string; kind: string } | undefined;
+    if (!ch) fail('Channel not found', 404);
+    if (!this.canAccess(channelId, author)) fail('Channel membership required', 403);
+    if (ch.kind === 'dm') fail('Cannot create thread in DM channel', 400);
+    if (typeof input?.title !== 'string') fail('Invalid thread title', 400);
+    const trimmedTitle = input.title.trim();
+    if (!trimmedTitle || [...trimmedTitle].length > 120) fail('Invalid thread title', 400);
+    if (input?.body !== undefined && typeof input.body !== 'string') fail('Invalid thread body', 400);
+    const trimmedBody = typeof input?.body === 'string' ? input.body.trim() : '';
+    const finalBody = trimmedBody || trimmedTitle;
+    const { message } = this.createMessageWithStatus(channelId, author, finalBody, undefined, false, {
+      threadTitle: trimmedTitle,
+    });
+    const thread: ChannelThreadSummary = {
+      id: message.id,
+      channel_id: channelId,
+      title: trimmedTitle,
+      body: message.body,
+      author_id: message.author_id,
+      reply_count: 0,
+      last_activity_at: message.created_at,
+    };
+    return { message, thread };
+  }
+  private mapThreadRow(r: any): ChannelThreadSummary {
+    const rawTitle = r.thread_title ? String(r.thread_title).trim() : '';
+    const fallbackTitle = String(r.body ?? '').split(/\r?\n/)[0].trim().slice(0, 80);
+    return {
+      id: String(r.id),
+      channel_id: String(r.channel_id),
+      title: rawTitle || fallbackTitle,
+      body: String(r.body ?? ''),
+      author_id: String(r.author_id),
+      reply_count: Number(r.reply_count ?? 0),
+      last_activity_at: Number(r.last_activity_at ?? r.created_at ?? 0),
+    };
+  }
+  listChannelThreads(actor: MessengerAuthor, channelId: string): ChannelThreadSummary[] {
+    const ch = this.db.prepare('SELECT id FROM channels WHERE id=?').get(channelId);
+    if (!ch) fail('Channel not found', 404);
+    if (!this.canAccess(channelId, actor)) fail('Channel membership required', 403);
+    const rows = this.db.prepare(`
+      SELECT
+        m.id,
+        m.channel_id,
+        m.thread_title,
+        m.body,
+        m.author_id,
+        m.created_at,
+        (SELECT count(*) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL) AS reply_count,
+        COALESCE(
+          (SELECT MAX(r.created_at) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL),
+          m.created_at
+        ) AS last_activity_at
+      FROM messages m
+      WHERE m.channel_id = ?
+        AND m.deleted_at IS NULL
+        AND m.thread_root_id IS NULL
+        AND (
+          m.thread_title IS NOT NULL
+          OR EXISTS (SELECT 1 FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL)
+        )
+      ORDER BY last_activity_at DESC, m.id DESC
+    `).all(channelId) as any[];
+    return rows.map((r) => this.mapThreadRow(r));
+  }
+  listAccessibleThreads(actor: MessengerAuthor): ChannelThreadSummary[] {
+    const rows = this.db.prepare(`
+      SELECT
+        m.id,
+        m.channel_id,
+        m.thread_title,
+        m.body,
+        m.author_id,
+        m.created_at,
+        (SELECT count(*) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL) AS reply_count,
+        COALESCE(
+          (SELECT MAX(r.created_at) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL),
+          m.created_at
+        ) AS last_activity_at
+      FROM messages m
+      JOIN channels c ON c.id = m.channel_id
+      WHERE m.deleted_at IS NULL
+        AND m.thread_root_id IS NULL
+        AND c.kind != 'dm'
+        AND (
+          (c.kind = 'channel' AND c.visibility = 'public')
+          OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.member_id = ? AND cm.member_kind = ?)
+        )
+        AND (
+          m.thread_title IS NOT NULL
+          OR EXISTS (SELECT 1 FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL)
+        )
+      ORDER BY last_activity_at DESC, m.id DESC
+    `).all(actor.id, actor.kind) as any[];
+    return rows.map((r) => this.mapThreadRow(r));
   }
   editMessage(actor: MessengerAuthor, messageId: string, body: string): MessengerMessage {
     if (typeof body !== 'string' || !body.trim() || [...body].length > 64000) fail('Invalid message body', 400);

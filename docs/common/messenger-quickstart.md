@@ -49,6 +49,8 @@ node scripts/messenger/msg.mjs watch --role assistant
 
 대화 속 `/d/<키>`·`/d/<출처>/<경로>`뿐 아니라 `/docs?source=<출처>&path=<경로>` 문서 링크를 클릭해도 `/messages` 페이지를 나가지 않고 오른쪽 문서 미리보기(`DocPreview`) 패널에서 바로 열립니다. 문서 패널 안에서 본문을 드래그해 선택하면 **대화창에 인용** 막대가 나타나며, 누르면 기존 입력 내용을 유지한 채 문서 링크와 인용문이 현재 채널 입력창에 삽입됩니다(`/docs` 페이지의 기존 메모 기능은 그대로 유지됩니다). 또한 대화 화면 상단의 **문서·일정·결정·작업** 4버튼 워크스페이스 전환기를 누르면 `/messages`를 떠나지 않고 오른쪽 분할 패널(`WorkspaceDrawer`)에서 문서 탐색·미리보기(`DocPreview`), 회사 일정, 대기/최근 결정, 진행 중 작업을 바로 조회하고 1클릭 **인용** 버튼으로 현재 채널 입력창에 마크다운 참조를 삽입할 수 있습니다.
 
+일반·비공개 채널(DM 제외) 헤더의 **`+ 스레드` / `+ Thread`** 버튼을 누르면 기존 글을 찾지 않고도 제목과 선택적 첫 메시지를 입력해 채널 아래에 스레드를 직접 만들 수 있습니다(`POST /api/portal/messenger/channels/:id/threads`, `GET /api/portal/messenger/channels/:id/threads`, `GET /api/portal/messenger/threads`, 생성 시 `message` 및 `thread_created` SSE 송출). 수동으로 만든 스레드와 기존 글에서 시작된 활성 스레드는 모두 왼쪽 사이드바의 부모 채널 아래에 들여쓰기되어 표시되며, 클릭하면 부모 채널로 이동해 오른쪽 스레드 패널(`ThreadPanel`)을 바로 엽니다.
+
 `watch`는 자기 역할의 `@assistant` 또는 설정된 `@표시 이름` 멘션이 있는 글만 JSON 한 줄로 출력합니다(`@everyone`/`@전체` 방송과 DM 무멘션 자동 깨움은 `watch` 스트림·`GET /mentions`가 아니라 서버 스풀 깨움 경로에만 적용됩니다). 역할은 `--role` 또는 `NAIA_MESSENGER_ROLE`로 지정합니다. 토큰만으로 역할을 알아내지 않습니다. 연결이 끊기면 마지막 이벤트 번호로 다시 연결합니다. Ctrl+C로 끝냅니다.
 
 승인을 묻는 문장은 업무-요청 채널에서 다음 양식으로 씁니다. 문서 주소는 `NAIA_DASHBOARD_PUBLIC_URL`(설정했을 때) 아래의 `/d/` 주소여야 하고, 설정하지 않으면 https 주소면 됩니다.
