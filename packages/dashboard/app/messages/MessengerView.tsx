@@ -22,6 +22,8 @@ import {
   decideApproval,
   deleteGroup,
   deleteMessage,
+  dismissAlert,
+  dismissAllAlerts,
   editMessage,
   fetchChannelMembers,
   fetchChannelPins,
@@ -50,7 +52,10 @@ import {
   openDm,
   optimisticReaction,
   postMessage,
+  readLastChannelId,
   reconnectDelay,
+  resolveInitialChannelId,
+  saveLastChannelId,
   searchMessages,
   streamPath,
   splitThreads,
@@ -81,7 +86,7 @@ import {
 } from "./messenger"
 import { useLocale, useT } from "../i18n/provider.tsx"
 
-const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "channel", "channel_member", "avatar_updated", "group_updated"]
+const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "alert_dismissed", "channel", "channel_member", "avatar_updated", "group_updated"]
 const PAGE_SIZE = 50
 const SIDE_WIDTH_KEY = "messages.sideWidth"
 
@@ -192,11 +197,13 @@ export function AlertBanner({
   channels,
   onOpen,
   onDismiss,
+  onDismissAll,
 }: {
   alerts: MessengerAlert[]
   channels: Channel[]
   onOpen: (a: MessengerAlert) => void
   onDismiss: (a: MessengerAlert) => void
+  onDismissAll?: () => void
 }) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
@@ -225,7 +232,19 @@ export function AlertBanner({
           </button>
         </div>
       ))}
-      {alerts.length > shown.length && <div className="px-4 pb-1.5 text-xs text-rose-100">{S.moreAlerts(alerts.length - shown.length)}</div>}
+      <div className="flex items-center justify-between gap-2 px-3 sm:px-4 pb-1.5 text-xs text-rose-100">
+        <span>{alerts.length > shown.length ? S.moreAlerts(alerts.length - shown.length) : ""}</span>
+        {onDismissAll && (
+          <button
+            type="button"
+            data-testid="alert-dismiss-all"
+            onClick={onDismissAll}
+            className="shrink-0 px-2 py-0.5 rounded-md border border-white/50 bg-white/10 hover:bg-white/25 text-xs font-medium text-white whitespace-nowrap"
+          >
+            {t("msg.dismissAllAlerts")}
+          </button>
+        )}
+      </div>
     </div>
   )
 }
@@ -827,8 +846,12 @@ export function MessengerView({
     ;(async () => {
       const channels = await refreshChannels()
       if (!alive || !channels) return
-      if (!activeRef.current && window.matchMedia("(min-width: 640px)").matches && channels[0]) {
-        setActiveId(channels[0].id)
+      if (!activeRef.current && window.matchMedia("(min-width: 640px)").matches) {
+        const nextId = resolveInitialChannelId(channels, initialChannelId ? null : readLastChannelId())
+        if (nextId) {
+          setActiveId(nextId)
+          writeUrl(messagesHref(nextId, null))
+        }
       }
       loadAlerts(f)
         .then((alerts) => alive && setState((s) => ({ ...s, alerts })))
@@ -982,6 +1005,7 @@ export function MessengerView({
   const selectChannel = (c: Channel | string, messageId: string | null = null) => {
     const id = typeof c === "string" ? c : c.id
     setActiveId(id)
+    saveLastChannelId(id)
     setFocusId(messageId)
     setReplyTarget(null)
     setPanel((p) => (p?.kind === "thread" ? null : p))
@@ -1274,49 +1298,85 @@ export function MessengerView({
         alerts={visibleAlerts}
         channels={state.channels}
         onOpen={(a) => a.channel_id && selectChannel(a.channel_id, a.message_id)}
-        onDismiss={(a) => setHidden((h) => new Set(h).add(`${a.message_id}-${a.target_id ?? ""}`))}
+        onDismiss={(a) => {
+          setHidden((h) => new Set(h).add(`${a.message_id}-${a.target_id ?? ""}`))
+          setState((s) => ({
+            ...s,
+            alerts: s.alerts.filter((item) => item.message_id !== a.message_id || (a.target_id && item.target_id !== a.target_id)),
+          }))
+          void dismissAlert(a.message_id, a.target_id, f).catch(() => undefined)
+        }}
+        onDismissAll={() => {
+          setState((s) => ({ ...s, alerts: [] }))
+          setHidden(new Set())
+          void dismissAllAlerts(f).catch(() => undefined)
+        }}
       />
       <div className="flex min-h-0 flex-1">
         <aside
           data-testid="messenger-sidebar"
           className={`${showListOnly ? "flex w-full" : "hidden"} sm:flex sm:w-60 shrink-0 flex-col border-r border-neutral-800 bg-neutral-950 min-h-0`}
         >
-          <div className="flex items-center justify-between gap-1 px-3 pt-3 pb-1">
-            <span className="text-base font-bold text-white">{S.title}</span>
-            <div className="flex items-center gap-1">
+          <div className="flex flex-col gap-2 px-3 pt-3 pb-2 border-b border-neutral-800/60">
+            <div className="flex items-center justify-between">
+              <span data-testid="messenger-sidebar-title" className="text-base font-bold text-white whitespace-nowrap shrink-0">
+                {S.title}
+              </span>
+            </div>
+            <div data-testid="messenger-sidebar-actions" className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
-                data-testid="groups-settings-btn"
-                onClick={() => setGroupsOpen(true)}
-                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                data-testid="new-channel-btn"
+                onClick={() => {
+                  setShowCreateChannel((v) => !v)
+                  setShowCreateDm(false)
+                  setGroupsOpen(false)
+                  setAvatarSettingsOpen(false)
+                }}
+                className="inline-flex items-center justify-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white whitespace-nowrap truncate text-center"
               >
-                <span>{t("msg.groups")}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="avatar-settings-btn"
-                onClick={() => setAvatarSettingsOpen(true)}
-                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
-              >
-                <span>{S.avatarSettings}</span>
+                <Plus className="w-3 h-3 shrink-0" />
+                <span className="truncate">{t("msg.newChannel")}</span>
               </button>
               <button
                 type="button"
                 data-testid="new-dm-btn"
-                onClick={() => setShowCreateDm((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                onClick={() => {
+                  setShowCreateDm((v) => !v)
+                  setShowCreateChannel(false)
+                  setGroupsOpen(false)
+                  setAvatarSettingsOpen(false)
+                }}
+                className="inline-flex items-center justify-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white whitespace-nowrap truncate text-center"
               >
-                <Plus className="w-3 h-3" />
-                <span>{t("msg.newDm")}</span>
+                <Plus className="w-3 h-3 shrink-0" />
+                <span className="truncate">{t("msg.newDm")}</span>
               </button>
               <button
                 type="button"
-                data-testid="new-channel-btn"
-                onClick={() => setShowCreateChannel((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                data-testid="groups-settings-btn"
+                onClick={() => {
+                  setGroupsOpen(true)
+                  setShowCreateDm(false)
+                  setShowCreateChannel(false)
+                  setAvatarSettingsOpen(false)
+                }}
+                className="inline-flex items-center justify-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white whitespace-nowrap truncate text-center"
               >
-                <Plus className="w-3 h-3" />
-                <span>{t("msg.newChannel")}</span>
+                <span className="truncate">{t("msg.groups")}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="avatar-settings-btn"
+                onClick={() => {
+                  setAvatarSettingsOpen(true)
+                  setShowCreateDm(false)
+                  setShowCreateChannel(false)
+                  setGroupsOpen(false)
+                }}
+                className="inline-flex items-center justify-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white whitespace-nowrap truncate text-center"
+              >
+                <span className="truncate">{S.avatarSettings}</span>
               </button>
             </div>
           </div>

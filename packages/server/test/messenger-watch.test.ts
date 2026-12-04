@@ -136,7 +136,7 @@ describe('messenger wake and response watch', () => {
     expect(s.store.eventsAfter(0)).toHaveLength(0)
     expect(s.store.db.prepare('SELECT * FROM watch_state').all()).toHaveLength(0)
   })
-  it('keeps watching when the agent posts an unrelated top-level message', () => {
+  it('cancels watching when the agent posts a newer top-level message in the same channel', () => {
     const s = setup()
     s.post('이전 답변', { id: 'coder', kind: 'agent' })
     s.post()
@@ -144,9 +144,10 @@ describe('messenger wake and response watch', () => {
     expect(s.store.db.prepare('SELECT * FROM watch_state').all()).toHaveLength(1)
     s.post('다른 주제', { id: 'coder', kind: 'agent' })
     s.advance(600_000); s.watch.tick()
-    expect(s.files()).toHaveLength(2)
+    expect(s.store.db.prepare('SELECT * FROM watch_state').all()).toHaveLength(0)
+    expect(s.files()).toHaveLength(1)
     s.advance(1_200_000); s.watch.tick()
-    expect(s.store.eventsAfter(0)).toHaveLength(1)
+    expect(s.store.eventsAfter(0)).toHaveLength(0)
   })
   it('rewakes and uses roles.json wakeDir for the target role', () => {
     const s = setup()

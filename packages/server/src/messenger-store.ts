@@ -685,6 +685,7 @@ export class MessengerStore {
         this.db.prepare("UPDATE messages SET body='', deleted_at=? WHERE id=?").run(ts, messageId);
         this.db.prepare('DELETE FROM message_mentions WHERE message_id=?').run(messageId);
         this.db.prepare('DELETE FROM channel_pins WHERE message_id=?').run(messageId);
+        this.db.prepare('DELETE FROM watch_state WHERE message_id=?').run(messageId);
       }
       this.db.exec('COMMIT');
     } catch (error) {
