@@ -273,6 +273,25 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     publish('group_updated', { action: 'member_removed', group_id: id(req), member_id: result.member_id })
     return result
   })
+  app.get('/threads', async req => {
+    return { threads: store.listAccessibleThreads(actor(req)) }
+  })
+  app.get('/channels/:id/threads', async req => {
+    return { threads: store.listChannelThreads(actor(req), id(req)) }
+  })
+  app.post('/channels/:id/threads', async (req, reply) => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid thread payload')
+    const { message, thread } = store.createChannelThread(id(req), actor(req), {
+      title: body.title,
+      body: body.body,
+    })
+    watch.onMessage(message)
+    const result = store.message(message.id, actor(req))!
+    publish('message', result)
+    publish('thread_created', { thread, message: result })
+    return reply.code(201).send({ thread, message: result })
+  })
   app.get('/channels/:id/messages', async req => {
     const q = req.query as any
     const limit = q.limit === undefined ? 50 : Number(q.limit)
