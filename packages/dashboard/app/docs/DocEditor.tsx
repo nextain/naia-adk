@@ -16,6 +16,7 @@ import {
 } from "./panel-size"
 import { RichDocEditor, type RichDocEditorProps } from "./RichDocEditor"
 import { RichEditorPreservationSession } from "./rich-editor-preservation"
+import { docHashFromResponse, normalizeDocHash } from "./doc-hash"
 
 export const EDITOR_MODE_KEY = "docs.editorMode"
 type EditorMode = "rich" | "source"
@@ -58,10 +59,8 @@ export async function saveDocument(req: SaveDocRequest): Promise<SaveDocResponse
     })
 
     if (res.status === 200) {
-      const rawEtag = res.headers.get("etag") ?? ""
-      const etagHeader = rawEtag.trim().replace(/^W\//i, "").replace(/^"(.*)"$/, "$1").trim()
       const json = await res.json().catch(() => ({}))
-      const newHash = etagHeader || json.sha256
+      const newHash = docHashFromResponse(res) || normalizeDocHash(json.sha256)
       return {
         ok: true,
         status: 200,
