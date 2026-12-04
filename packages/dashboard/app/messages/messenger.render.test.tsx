@@ -1,4 +1,7 @@
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
@@ -596,5 +599,23 @@ describe("대화 화면 (메신저 1차)", () => {
     )
     assert.ok(errHtml.includes('data-testid="msg-pin-error"'), "pinError UI 배너가 렌더링되어야 한다")
     assert.ok(errHtml.includes("고정 상태를 변경하지 못했습니다."), "pinError 문구가 표시되어야 한다")
+  })
+
+  it("scroll-fix: globals.css defines --dashboard-nav-height, MessengerView uses fallback + overflow-hidden, and jump-to-bottom-btn toggles with atBottom", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url))
+    const globalsCss = fs.readFileSync(path.resolve(here, "../globals.css"), "utf8")
+    assert.match(globalsCss, /:root\s*\{[\s\S]*--dashboard-nav-height\s*:\s*3\.5rem\s*;/, "globals.css :root must define --dashboard-nav-height: 3.5rem;")
+
+    const defaultHtml = render(<MessengerView initialState={state()} initialChannelId="work" disableStream now={now} />)
+    const rootTag = defaultHtml.match(/<div[^>]*data-testid="messenger"[^>]*>/)?.[0] ?? ""
+    assert.ok(rootTag.includes("h-[calc(100dvh-var(--dashboard-nav-height,3.5rem))]"), `Expected defensive height fallback on messenger root, got: ${rootTag}`)
+    assert.ok(rootTag.includes("overflow-hidden"), `Expected overflow-hidden on messenger root, got: ${rootTag}`)
+    assert.ok(!defaultHtml.includes('data-testid="jump-to-bottom-btn"'), "jump-to-bottom-btn must be hidden when atBottom is true")
+
+    const scrolledUpHtml = render(
+      <MessengerView initialState={state()} initialChannelId="work" initialAtBottom={false as any} disableStream now={now} />,
+    )
+    assert.ok(scrolledUpHtml.includes('data-testid="jump-to-bottom-btn"'), "jump-to-bottom-btn must render when atBottom is false")
+    assert.ok(scrolledUpHtml.includes("맨 아래로"), "jump-to-bottom-btn must show 맨 아래로 label")
   })
 })

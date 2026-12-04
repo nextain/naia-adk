@@ -286,6 +286,90 @@ with sync_playwright() as p:
     os.chmod(reload_shot, 0o644)
     log_step("   Post-reload persistence verified and screenshot saved")
 
+    # 10. Viewport & scroll containment + auto-scroll-to-bottom + jump-to-bottom-btn (1280x720)
+    log_step("10. Seed 45 messages and verify 1280x720 viewport scroll & jump-to-bottom UX")
+    page.set_viewport_size({"width": 1280, "height": 720})
+    page.locator('[data-testid="new-channel-btn"]').click()
+    page.wait_for_selector('[data-testid="create-channel-form"]', timeout=10000)
+    page.locator('[data-testid="create-channel-name"]').fill("scroll-test-room")
+    page.locator('[data-testid="create-channel-submit"]').click()
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="messenger-channel-title"]');
+            return el && el.textContent && el.textContent.includes('scroll-test-room');
+        }""",
+        timeout=15000,
+    )
+    # Seed 45 messages via dashboard portal API using the authenticated page context
+    seeded = page.evaluate(
+        """async () => {
+            const chRes = await fetch('/api/portal/messenger/channels');
+            const chData = await chRes.json();
+            const list = Array.isArray(chData) ? chData : (chData.channels || []);
+            const ch = list.find(c => c.name === 'scroll-test-room' || c.id === 'scroll-test-room');
+            if (!ch) throw new Error('scroll-test-room not found');
+            for (let i = 1; i <= 45; i++) {
+                const res = await fetch(`/api/portal/messenger/channels/${encodeURIComponent(ch.id)}/messages`, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ body: `scroll-seed-message-${String(i).padStart(2, '0')} line1\\nline2` }),
+                });
+                if (!res.ok) throw new Error(`Seed failed at ${i}: HTTP ${res.status}`);
+            }
+            return ch.id;
+        }"""
+    )
+    # Reload /messages and open scroll-test-room fresh
+    page.goto(f"{base_url}/messages", wait_until="domcontentloaded", timeout=30000)
+    page.wait_for_selector('[data-testid="channel-item"]', timeout=20000)
+    page.locator('[data-testid="channel-item"]', has_text="scroll-test-room").first.click()
+    page.wait_for_function(
+        """() => document.querySelectorAll('[data-testid="msg-item"]').length >= 40""",
+        timeout=20000,
+    )
+    page.wait_for_timeout(300)
+
+    scroll_metrics = page.evaluate(
+        """() => {
+            const list = document.querySelector('[data-testid="message-list"]');
+            const composer = document.querySelector('[data-testid="composer-input"]');
+            const cRect = composer ? composer.getBoundingClientRect() : null;
+            return {
+                docScrollHeight: document.documentElement.scrollHeight,
+                innerHeight: window.innerHeight,
+                listScrollHeight: list ? list.scrollHeight : 0,
+                listClientHeight: list ? list.clientHeight : 0,
+                listScrollTop: list ? list.scrollTop : 0,
+                distanceFromBottom: list ? (list.scrollHeight - list.scrollTop - list.clientHeight) : 9999,
+                composerTop: cRect ? cRect.top : -1,
+                composerBottom: cRect ? cRect.bottom : 9999,
+            };
+        }"""
+    )
+    log_step(f"   Scroll metrics (initial): {json.dumps(scroll_metrics)}")
+    assert scroll_metrics["docScrollHeight"] <= scroll_metrics["innerHeight"] + 2, f"Outer page scrolled: {scroll_metrics}"
+    assert scroll_metrics["listScrollHeight"] > scroll_metrics["listClientHeight"], f"Internal message-list not scrollable: {scroll_metrics}"
+    assert scroll_metrics["distanceFromBottom"] < 80, f"Message list did not auto-scroll to bottom: {scroll_metrics}"
+    assert scroll_metrics["composerTop"] >= 0 and scroll_metrics["composerBottom"] <= scroll_metrics["innerHeight"] + 2, f"Composer not visible in initial viewport: {scroll_metrics}"
+    assert page.locator('[data-testid="jump-to-bottom-btn"]').count() == 0, "jump-to-bottom-btn should be hidden at bottom"
+
+    # Scroll up to top -> jump-to-bottom-btn appears
+    page.evaluate("""() => { const l = document.querySelector('[data-testid="message-list"]'); if (l) { l.scrollTop = 0; l.dispatchEvent(new Event('scroll')); } }""")
+    page.wait_for_selector('[data-testid="jump-to-bottom-btn"]', timeout=10000)
+    log_step("   jump-to-bottom-btn appeared after scrolling to top")
+
+    # Click jump-to-bottom-btn -> scrolls back to bottom and hides button
+    page.locator('[data-testid="jump-to-bottom-btn"]').click()
+    page.wait_for_function("""() => !document.querySelector('[data-testid="jump-to-bottom-btn"]')""", timeout=10000)
+    after_jump = page.evaluate(
+        """() => {
+            const l = document.querySelector('[data-testid="message-list"]');
+            return l ? (l.scrollHeight - l.scrollTop - l.clientHeight) : 9999;
+        }"""
+    )
+    assert after_jump < 80, f"Expected near bottom after jump-to-bottom click, got distance={after_jump}"
+    log_step(f"   jump-to-bottom-btn scrolled back to bottom (distance={after_jump}) and hid")
+
     browser.close()
 
 result = {
@@ -293,6 +377,8 @@ result = {
     "page_errors": page_errors,
     "http_5xx": http_5xx,
     "steps": steps_log,
+    "scroll_metrics": scroll_metrics,
+    "after_jump_distance": after_jump,
 }
 print("E2E_RESULT_JSON:" + json.dumps(result, ensure_ascii=False), flush=True)
 if console_errors or page_errors or http_5xx:
