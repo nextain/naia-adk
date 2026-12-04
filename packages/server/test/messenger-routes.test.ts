@@ -987,4 +987,118 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
     process.env.NAIA_MESSENGER_ROLES = previous
   }
  })
+
+ it('supports mentionable groups REST CRUD, duplicate handle 409, human-only guard, and Web Push group expansion', async () => {
+  const previous = process.env.NAIA_MESSENGER_ROLES
+  process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나'
+  try {
+    const sentPushes: Array<{ actor: string; body: string }> = []
+    const { app, headers, agent, url } = await fixture({
+      pushNotifier: {
+        send: (sub, payload) => {
+          sentPushes.push({ actor: sub.actor, body: payload.body })
+        },
+      },
+    })
+
+    // GET /groups starts empty
+    const emptyRes = await app.inject({ url: `${url}/groups`, headers })
+    expect(emptyRes.statusCode).toBe(200)
+    expect(emptyRes.json().groups).toEqual([])
+
+    // Agent cannot create group (403)
+    const agentCreate = await app.inject({
+      method: 'POST',
+      url: `${url}/groups`,
+      headers: agent,
+      payload: { handle: 'devteam', name: '개발팀' },
+    })
+    expect(agentCreate.statusCode).toBe(403)
+
+    // Human creates group
+    const createRes = await app.inject({
+      method: 'POST',
+      url: `${url}/groups`,
+      headers,
+      payload: {
+        handle: 'devteam',
+        name: '개발팀',
+        members: [{ member_id: 'minho', member_kind: 'agent' }],
+      },
+    })
+    expect(createRes.statusCode).toBe(201)
+    const group = createRes.json()
+    expect(group.handle).toBe('devteam')
+    expect(group.name).toBe('개발팀')
+    expect(group.members).toEqual([{ member_id: 'minho', member_kind: 'agent' }])
+
+    // Duplicate handle -> 409
+    const dupRes = await app.inject({
+      method: 'POST',
+      url: `${url}/groups`,
+      headers,
+      payload: { handle: 'devteam', name: '다른개발팀' },
+    })
+    expect(dupRes.statusCode).toBe(409)
+
+    // Add member (human + agent)
+    const addRes = await app.inject({
+      method: 'POST',
+      url: `${url}/groups/${group.id}/members`,
+      headers,
+      payload: { member_id: 'bob', member_kind: 'human' },
+    })
+    expect(addRes.statusCode).toBe(201)
+
+    // Register push subscription for bob and mention @devteam -> bob gets Web Push
+    const bobHeaders = { ...headers, 'x-ax-account-key': 'bob' }
+    await app.inject({
+      method: 'POST',
+      url: `${url}/push/subscriptions`,
+      headers: bobHeaders,
+      payload: { endpoint: 'https://push.example.com/bob', keys: { p256dh: 'k1', auth: 'a1' } },
+    })
+    const postRes = await app.inject({
+      method: 'POST',
+      url: `${url}/channels/${encodeURIComponent('자유')}/messages`,
+      headers,
+      payload: { body: '@devteam 배포 확인 부탁합니다' },
+    })
+    expect(postRes.statusCode).toBe(200)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(sentPushes.some((p) => p.actor === 'bob')).toBe(true)
+
+    // PATCH group
+    const patchRes = await app.inject({
+      method: 'PATCH',
+      url: `${url}/groups/${group.id}`,
+      headers,
+      payload: { handle: 'backend', name: '백엔드팀' },
+    })
+    expect(patchRes.statusCode).toBe(200)
+    expect(patchRes.json().handle).toBe('backend')
+    expect(patchRes.json().name).toBe('백엔드팀')
+
+    // DELETE member
+    const delMemRes = await app.inject({
+      method: 'DELETE',
+      url: `${url}/groups/${group.id}/members/bob`,
+      headers,
+    })
+    expect(delMemRes.statusCode).toBe(200)
+
+    // DELETE group
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `${url}/groups/${group.id}`,
+      headers,
+    })
+    expect(delRes.statusCode).toBe(200)
+
+    const afterRes = await app.inject({ url: `${url}/groups`, headers })
+    expect(afterRes.json().groups).toEqual([])
+  } finally {
+    process.env.NAIA_MESSENGER_ROLES = previous
+  }
+ })
 })

@@ -868,4 +868,79 @@ describe("대화 화면 (메신저 1차)", () => {
     )
     assert.ok(panelEn.includes("Owner agent"), "English owner section label missing")
   })
+
+  it("renders groups-settings-btn, GroupsPanel (ko + en), and Composer @group badge", async () => {
+    const mod = (await import("./MessengerView.tsx")) as any
+    const { Composer } = await import("./Composer.tsx")
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    assert.equal(typeof mod.GroupsPanel, "function", "GroupsPanel must be exported")
+    const GroupsPanel = mod.GroupsPanel
+
+    const groups = [
+      {
+        id: "g1",
+        handle: "devteam",
+        name: "개발팀",
+        members: [{ member_id: "jina", member_kind: "agent" }],
+        created_at: 1700000000000,
+      },
+    ]
+    const roles = [
+      { id: "minho", label: "민호" },
+      { id: "jina", label: "지나" },
+    ]
+
+    const panelKo = render(
+      <GroupsPanel
+        groups={groups}
+        roles={roles}
+        onClose={() => {}}
+        onCreateGroup={async () => {}}
+        onDeleteGroup={async () => {}}
+        onAddMember={async () => {}}
+        onRemoveMember={async () => {}}
+      />,
+    )
+    assert.ok(panelKo.includes('data-testid="groups-panel"'), "groups-panel missing")
+    assert.ok(panelKo.includes('data-testid="group-create-form"'), "group-create-form missing")
+    assert.ok(panelKo.includes("@devteam"), "group handle missing")
+    assert.ok(panelKo.includes("개발팀"), "group name missing")
+
+    const panelEn = render(
+      <I18nProvider initialLocale="en">
+        <GroupsPanel
+          groups={groups}
+          roles={roles}
+          onClose={() => {}}
+          onCreateGroup={async () => {}}
+          onDeleteGroup={async () => {}}
+          onAddMember={async () => {}}
+          onRemoveMember={async () => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(panelEn.includes("Groups"), "English Groups title missing")
+
+    const composerKo = render(
+      <Composer
+        placeholder="write"
+        initialText="@dev"
+        mentionPeople={[{ id: "devteam", label: "개발팀", kind: "group", insertText: "devteam" }]}
+        onSend={async () => {}}
+      />,
+    )
+    assert.ok(composerKo.includes("그룹"), "Korean group badge missing in Composer autocomplete")
+
+    const composerEn = render(
+      <I18nProvider initialLocale="en">
+        <Composer
+          placeholder="write"
+          initialText="@dev"
+          mentionPeople={[{ id: "devteam", label: "개발팀", kind: "group", insertText: "devteam" }]}
+          onSend={async () => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(composerEn.includes("Group"), "English Group badge missing in Composer autocomplete")
+  })
 })
