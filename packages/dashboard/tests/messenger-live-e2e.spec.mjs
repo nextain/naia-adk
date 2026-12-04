@@ -622,6 +622,10 @@ with sync_playwright() as p:
     log_step("   Sidebar title and action buttons all <= 34px height")
 
     log_step("18. Verify Workspace Hub 4-tab switcher opens integrated right drawer without leaving /messages")
+    # Close groups-panel modal left open by step 16
+    if page.locator('[data-testid="groups-panel"]').count() > 0:
+        page.locator('[data-testid="groups-panel"] button').first.click()
+        page.locator('[data-testid="groups-panel"]').wait_for(state="hidden", timeout=10000)
     for tab_name in ["docs", "schedule", "decisions", "work"]:
         tab_btn = page.locator(f'[data-testid="workspace-tab-{tab_name}"]').first
         tab_btn.wait_for(state="visible", timeout=10000)
