@@ -1591,8 +1591,7 @@ describe("대화 화면 (메신저 1차)", () => {
   })
 
   it("renders channel rename/delete controls in ChannelSettingsPanel and thread rename/delete controls in ThreadPanel (ko+en)", async () => {
-    const { renderToStaticMarkup } = await import("react-dom/server")
-    const { I18nProvider } = await import("../i18n/context")
+    const { I18nProvider } = await import("../i18n/provider.tsx")
     const ch = { id: "dev", name: "개발", kind: "channel" as const, visibility: "public" as const, unread: 0, my_role: "admin" as const }
     const rootMsg = {
       id: "root-1",
@@ -1633,7 +1632,7 @@ describe("대화 화면 (메신저 1차)", () => {
             threadReplies={[]}
             activeChannel={ch}
             focusId={null}
-            now={2000}
+            now={new Date(2000)}
             actions={{
               onReact: () => {},
               onDecide: () => {},

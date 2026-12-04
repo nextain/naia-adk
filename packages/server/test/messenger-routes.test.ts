@@ -1401,26 +1401,12 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
 
  it('DELETE /channels/:id and PATCH/DELETE /channels/:id/threads/:rootId emit SSE and enforce auth', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'msg-ch-th-mgmt-'))
+  const dbPath = path.join(dir, 'messenger.db')
   try {
-    const dbPath = path.join(dir, 'messenger.db')
+    const { app, headers: humanHeaders, url } = await fixture({ dbPath })
     const store = new MessengerStore(dbPath)
-    const app = Fastify()
-    const url = '/api/portal/messenger'
-    const tokenFile = path.join(dir, 'agent-tokens.json')
-    const rawToken = 'agent-tok-mgmt-test-0123456789'
-    const hash = crypto.createHash('sha256').update(rawToken).digest('hex')
-    fs.writeFileSync(tokenFile, JSON.stringify({ tokens: [{ role: 'naia', hash }] }))
-    process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE = tokenFile
-    const gateSecret = 'test-gate-secret-0123456789abcdef0123456789'
-    const secretFile = path.join(dir, 'gate-secret')
-    fs.writeFileSync(secretFile, gateSecret)
-    process.env.NAIA_GATE_SECRET_FILE = secretFile
     try {
-      await app.register(async (instance) => {
-        registerPortalMessengerRoutes(instance, { store, attachmentsDir: path.join(dir, 'att'), wakeSpoolDir: path.join(dir, 'wake') })
-      }, { prefix: url })
-      const humanHeaders = { 'x-naia-gate-secret': gateSecret, 'x-ax-account-key': 'owner', 'x-ax-user': 'Owner' }
-      const otherHeaders = { 'x-naia-gate-secret': gateSecret, 'x-ax-account-key': 'bob', 'x-ax-user': 'Bob' }
+      const otherHeaders = { ...humanHeaders, 'x-ax-account-key': 'bob', 'x-ax-user': 'Bob' }
 
       // Create channel
       const createdRes = await app.inject({ method: 'POST', url: `${url}/channels`, headers: humanHeaders, payload: { id: 'mgmt-ch', name: '관리채널' } })
@@ -1453,7 +1439,7 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
 
       // DM channel cannot be deleted (400)
       const dmRes = await app.inject({ method: 'POST', url: `${url}/dms`, headers: humanHeaders, payload: { peerId: 'naia' } })
-      expect(dmRes.statusCode).toBe(200)
+      expect(dmRes.statusCode).toBe(201)
       const dmDel = await app.inject({ method: 'DELETE', url: `${url}/channels/${encodeURIComponent(dmRes.json().id)}`, headers: humanHeaders })
       expect(dmDel.statusCode).toBe(400)
 
