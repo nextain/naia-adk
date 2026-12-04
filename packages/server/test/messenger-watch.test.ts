@@ -493,6 +493,11 @@ describe('messenger wake and response watch', () => {
         .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
         .sort()
       expect(m4Roles).toEqual(['jina', 'minho', 'naia'])
+    } finally {
+      process.env.NAIA_MESSENGER_ROLES = previous
+    }
+  })
+
   it('routes unmentioned thread replies to thread_owner_agent_id overriding channel owner, falls back to channel owner when null, and respects explicit @mentions', () => {
     const previous = process.env.NAIA_MESSENGER_ROLES
     process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나,naia:나이아'

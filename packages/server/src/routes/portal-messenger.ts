@@ -191,14 +191,14 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   app.post('/channels', async (req, reply) => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
-    const created = store.createChannel({ id: body.id, name: body.name, visibility: body.visibility, owner_agent_id: body.owner_agent_id }, actor(req))
+    const created = store.createChannel({ id: body.id, name: body.name, visibility: body.visibility, owner_agent_id: body.owner_agent_id, category: body.category }, actor(req))
     publish('channel', { action: 'created', channel_id: created.id, channel: created })
     return reply.code(201).send(created)
   })
   app.patch('/channels/:id', async req => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
-    const updated = store.updateChannel(id(req), { name: body.name, visibility: body.visibility, owner_agent_id: body.owner_agent_id }, actor(req))
+    const updated = store.updateChannel(id(req), { name: body.name, visibility: body.visibility, owner_agent_id: body.owner_agent_id, category: body.category }, actor(req))
     publish('channel', { action: 'updated', channel_id: updated.id, channel: updated })
     return updated
   })
@@ -285,12 +285,24 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const { message, thread } = store.createChannelThread(id(req), actor(req), {
       title: body.title,
       body: body.body,
+      owner_agent_id: body.owner_agent_id,
     })
     watch.onMessage(message)
     const result = store.message(message.id, actor(req))!
     publish('message', result)
     publish('thread_created', { thread, message: result })
     return reply.code(201).send({ thread, message: result })
+  })
+  app.patch('/channels/:id/threads/:rootId', async req => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid thread payload')
+    const params = req.params as any
+    const thread = store.updateChannelThread(id(req), String(params.rootId), {
+      owner_agent_id: body.owner_agent_id,
+      title: body.title,
+    }, actor(req))
+    publish('thread_updated', { thread })
+    return { thread }
   })
   app.get('/channels/:id/messages', async req => {
     const q = req.query as any

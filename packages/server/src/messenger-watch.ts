@@ -152,16 +152,24 @@ export class MessengerWatch {
       }
     }
 
-    const ownerAgentId = typeof channelRow?.owner_agent_id === "string" && channelRow.owner_agent_id.trim()
+    let effectiveOwnerAgentId: string | null = typeof channelRow?.owner_agent_id === "string" && channelRow.owner_agent_id.trim()
       ? channelRow.owner_agent_id.trim()
       : null
-    if (isHuman && !isDm && !isBroadcast && explicitMentionedCount === 0 && groupMentionedCount === 0 && ownerAgentId && !woken.has(ownerAgentId)) {
-      const isConfiguredRole = roles.some(role => role.id === ownerAgentId)
-      if (isConfiguredRole && this.store.canAccess(message.channel_id, { id: ownerAgentId, kind: "agent" })) {
-        woken.add(ownerAgentId)
-        this.wake(message, ownerAgentId)
+    if (message.thread_root_id) {
+      const rootRow = this.store.db
+        .prepare("SELECT thread_owner_agent_id FROM messages WHERE id = ?")
+        .get(message.thread_root_id) as { thread_owner_agent_id?: string | null } | undefined
+      if (typeof rootRow?.thread_owner_agent_id === "string" && rootRow.thread_owner_agent_id.trim()) {
+        effectiveOwnerAgentId = rootRow.thread_owner_agent_id.trim()
+      }
+    }
+    if (isHuman && !isDm && !isBroadcast && explicitMentionedCount === 0 && groupMentionedCount === 0 && effectiveOwnerAgentId && !woken.has(effectiveOwnerAgentId)) {
+      const isConfiguredRole = roles.some(role => role.id === effectiveOwnerAgentId)
+      if (isConfiguredRole && this.store.canAccess(message.channel_id, { id: effectiveOwnerAgentId, kind: "agent" })) {
+        woken.add(effectiveOwnerAgentId)
+        this.wake(message, effectiveOwnerAgentId)
         this.store.db.prepare("INSERT OR IGNORE INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'none', ?)")
-          .run(message.id, ownerAgentId, this.now())
+          .run(message.id, effectiveOwnerAgentId, this.now())
       }
     }
   }

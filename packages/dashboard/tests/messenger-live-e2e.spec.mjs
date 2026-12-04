@@ -633,11 +633,14 @@ with sync_playwright() as p:
         assert box is not None and box["height"] <= 34, f"{testid} wrapped onto 2 lines: {box}"
     log_step("   Sidebar title and action buttons all <= 34px height")
 
-    log_step("18. Verify Workspace Hub 4-tab switcher opens integrated right drawer without leaving /messages")
+    log_step("18. Verify Workspace Hub toggle opens integrated right drawer without duplicate tabs and without leaving /messages")
     # Close groups-panel modal left open by step 16
     if page.locator('[data-testid="groups-panel"]').count() > 0:
         page.locator('[data-testid="groups-panel"] button').first.click()
         page.locator('[data-testid="groups-panel"]').wait_for(state="hidden", timeout=10000)
+    page.locator('[data-testid="workspace-drawer-toggle"]').first.click()
+    page.locator('[data-testid="workspace-drawer"]').first.wait_for(state="visible", timeout=10000)
+    assert page.locator('[data-testid="workspace-tab-docs"]').count() == 1, f"Expected single workspace-tab-docs, got {page.locator('[data-testid=\"workspace-tab-docs\"]').count()}"
     for tab_name in ["docs", "schedule", "decisions", "work"]:
         tab_btn = page.locator(f'[data-testid="workspace-tab-{tab_name}"]').first
         tab_btn.wait_for(state="visible", timeout=10000)
@@ -665,8 +668,8 @@ with sync_playwright() as p:
             page.locator('[data-testid="workspace-doc-back"]').first.wait_for(state="visible", timeout=10000)
             page.locator('[data-testid="workspace-doc-back"]').first.click()
             doc_item.wait_for(state="visible", timeout=10000)
-    # Close drawer by clicking active tab again
-    page.locator('[data-testid="workspace-tab-work"]').first.click()
+    # Close drawer by clicking workspace-drawer-toggle again
+    page.locator('[data-testid="workspace-drawer-toggle"]').first.click()
     page.locator('[data-testid="workspace-drawer"]').wait_for(state="hidden", timeout=10000)
     log_step("   Workspace Hub 4-tab switcher verified (docs open+cite, schedule, decisions, work)")
 
@@ -756,6 +759,27 @@ with sync_playwright() as p:
         timeout=15000,
     )
     log_step("   Top nav order, last-channel restore on 대화 tab click, and Composer ArrowUp/ArrowDown history verified")
+
+    # 22. UX Polish B: Header de-squishing with right pane open at 1280x720, single workspace-tab-docs, sidebar mentions, and avatar profile popover
+    log_step("22. Verify channel header de-squishing (height <= 36) with WorkspaceDrawer open at 1280x720, single workspace-tab-docs, and avatar profile popover")
+    page.set_viewport_size({"width": 1280, "height": 720})
+    page.locator('[data-testid="workspace-drawer-toggle"]').first.click()
+    page.locator('[data-testid="workspace-drawer"]').first.wait_for(state="visible", timeout=10000)
+    assert page.locator('[data-testid="workspace-tab-docs"]').count() == 1, "workspace-tab-docs must appear only once"
+    header_btns = page.locator('[data-testid="messenger-main"] > header button, [data-testid="messenger-main"] > header [data-testid="messenger-stream-status"]')
+    btn_count = header_btns.count()
+    assert btn_count > 0, "Expected channel header buttons"
+    for i in range(btn_count):
+        el = header_btns.nth(i)
+        if el.is_visible():
+            box = el.bounding_box()
+            assert box is not None and box["height"] <= 36, f"Header button {i} squished vertically: {box}"
+    page.locator('[data-testid="workspace-drawer-toggle"]').first.click()
+    page.locator('[data-testid="workspace-drawer"]').wait_for(state="hidden", timeout=10000)
+    # Click a message avatar to verify actor-profile-popover
+    page.locator('[data-testid="msg-avatar-btn"]').first.click()
+    page.locator('[data-testid="actor-profile-popover"]').first.wait_for(state="visible", timeout=10000)
+    log_step("   Header de-squishing, single workspace-tab-docs, and actor-profile-popover verified")
 
     browser.close()
 

@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { AlertTriangle, ArrowDown, Bell, BellOff, Calendar, CheckCircle2, ChevronLeft, ClipboardList, FileText, Hash, Lock, MessageSquarePlus, Pin, Plus, Search, Settings, Smile, Upload, User, Users, X } from "lucide-react"
+import { AlertTriangle, ArrowDown, AtSign, Bell, BellOff, ChevronDown, ChevronLeft, ChevronRight, Hash, Lock, MessageSquarePlus, PanelRight, Pin, Plus, Search, Settings, Smile, Upload, User, Users, X } from "lucide-react"
 import {
   NOTIFY_OPT_IN_STORAGE_KEY,
   shouldNotifyIncomingMessage,
@@ -76,6 +76,7 @@ import {
   toggleReaction,
   unpinMessage,
   updateChannel,
+  updateChannelThread,
   uploadAgentAvatar,
   uploadAttachment,
   uploadSelfAvatar,
@@ -100,7 +101,7 @@ import {
 } from "./messenger"
 import { useLocale, useT } from "../i18n/provider.tsx"
 
-const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "alert_dismissed", "channel", "channel_member", "avatar_updated", "group_updated", "thread_created"]
+const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "alert_dismissed", "channel", "channel_member", "avatar_updated", "group_updated", "thread_created", "thread_updated"]
 const PAGE_SIZE = 50
 const SIDE_WIDTH_KEY = "messages.sideWidth"
 
@@ -270,6 +271,7 @@ export function ChannelList({
   onSelect,
   avatars,
   threads,
+  roles,
   activeThreadId,
   onSelectThread,
 }: {
@@ -278,105 +280,147 @@ export function ChannelList({
   onSelect: (c: Channel) => void
   avatars?: AvatarMap
   threads?: ChannelThread[]
+  roles?: readonly MentionRole[]
   activeThreadId?: string | null
   onSelectThread?: (t: ChannelThread) => void
 }) {
   const S = getMessengerStrings(useLocale())
-  const groups: Array<{ title: string; items: Channel[] }> = [
-    { title: S.channels, items: channels.filter((c) => c.kind !== "dm") },
-    { title: S.dms, items: channels.filter((c) => c.kind === "dm") },
-  ]
-  return (
-    <nav aria-label={S.channelList} data-testid="channel-list" className="py-2">
-      {groups.map((g) =>
-        g.items.length === 0 ? null : (
-          <div key={g.title} className="mb-3">
-            <div className="px-3 pb-1 text-xs font-semibold text-neutral-500">{g.title}</div>
-            <ul>
-              {g.items.map((c) => {
-                const active = c.id === activeId
-                const Icon = c.kind === "dm" ? User : c.visibility === "private" ? Lock : Hash
+  const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({})
+  const regularChannels = channels.filter((c) => c.kind !== "dm")
+  const dmChannels = channels.filter((c) => c.kind === "dm")
+  const uncategorizedChannels = regularChannels.filter((c) => !c.category || !c.category.trim())
+  const categoryMap = new Map<string, Channel[]>()
+  for (const c of regularChannels) {
+    const cat = c.category?.trim()
+    if (!cat) continue
+    const list = categoryMap.get(cat) ?? []
+    list.push(c)
+    categoryMap.set(cat, list)
+  }
+  const namedCategories = Array.from(categoryMap.entries())
+
+  const renderChannelItem = (c: Channel) => {
+    const active = c.id === activeId
+    const Icon = c.kind === "dm" ? User : c.visibility === "private" ? Lock : Hash
+    return (
+      <li key={c.id}>
+        <a
+          href={messagesHref(c.id)}
+          data-testid="channel-item"
+          data-channel-id={c.id}
+          aria-current={active ? "page" : undefined}
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey) return
+            e.preventDefault()
+            onSelect(c)
+          }}
+          className={`mx-1.5 flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors ${
+            active
+              ? "dashboard-selected bg-neutral-800 text-white"
+              : c.unread > 0
+                ? "text-neutral-100 font-semibold hover:bg-neutral-900"
+                : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
+          }`}
+        >
+          {c.kind === "dm" && avatars ? (
+            <ActorAvatar
+              id={c.name}
+              kind="agent"
+              avatar={avatars[avatarKey("agent", c.name)] ?? avatars[avatarKey("human", c.name)] ?? null}
+              size="sm"
+            />
+          ) : (
+            <Icon className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
+          )}
+          <span className="min-w-0 flex-1 truncate">{c.kind === "dm" ? channelLabel(c) : c.name}</span>
+          {(c.unread_mentions_count ?? 0) > 0 && !active && (
+            <span data-testid="channel-unread-mentions" className="min-w-5 px-1.5 rounded-full bg-rose-600 text-white text-[11px] leading-5 text-center font-semibold">
+              @{c.unread_mentions_count! > 99 ? "99+" : c.unread_mentions_count}
+            </span>
+          )}
+          {c.unread > 0 && !active && (
+            <span data-testid="channel-unread" className="min-w-5 px-1.5 rounded-full bg-blue-600 text-white text-[11px] leading-5 text-center font-semibold">
+              {c.unread > 99 ? "99+" : c.unread}
+            </span>
+          )}
+        </a>
+        {c.kind !== "dm" && (() => {
+          const chThreads = (threads ?? []).filter((th) => th.channel_id === c.id)
+          if (chThreads.length === 0) return null
+          return (
+            <ul className="ml-5 mt-0.5 space-y-0.5 border-l border-neutral-800 pl-2 pr-1.5">
+              {chThreads.map((th) => {
+                const threadActive = activeThreadId === th.id
+                const ownerRole = th.owner_agent_id ? roles?.find((r) => r.id === th.owner_agent_id) : undefined
+                const ownerLabel = ownerRole?.label || th.owner_agent_id || null
                 return (
-                  <li key={c.id}>
-                    <a
-                      href={messagesHref(c.id)}
-                      data-testid="channel-item"
-                      data-channel-id={c.id}
-                      aria-current={active ? "page" : undefined}
-                      onClick={(e) => {
-                        if (e.metaKey || e.ctrlKey) return
-                        e.preventDefault()
-                        onSelect(c)
-                      }}
-                      className={`mx-1.5 flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors ${
-                        active
-                          ? "dashboard-selected bg-neutral-800 text-white"
-                          : c.unread > 0
-                            ? "text-neutral-100 font-semibold hover:bg-neutral-900"
-                            : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
+                  <li key={th.id}>
+                    <button
+                      type="button"
+                      data-testid={`sidebar-thread-item-${th.id}`}
+                      onClick={() => onSelectThread?.(th)}
+                      className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors ${
+                        threadActive
+                          ? "bg-neutral-800 text-white font-medium"
+                          : "text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200"
                       }`}
                     >
-                      {c.kind === "dm" && avatars ? (
-                        <ActorAvatar
-                          id={c.name}
-                          kind="agent"
-                          avatar={avatars[avatarKey("agent", c.name)] ?? avatars[avatarKey("human", c.name)] ?? null}
-                          size="sm"
-                        />
-                      ) : (
-                        <Icon className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
-                      )}
-                      <span className="min-w-0 flex-1 truncate">{c.kind === "dm" ? channelLabel(c) : c.name}</span>
-                      {(c.unread_mentions_count ?? 0) > 0 && !active && (
-                        <span data-testid="channel-unread-mentions" className="min-w-5 px-1.5 rounded-full bg-rose-600 text-white text-[11px] leading-5 text-center font-semibold">
-                          @{c.unread_mentions_count! > 99 ? "99+" : c.unread_mentions_count}
+                      <span className="shrink-0 text-neutral-500" aria-hidden="true">↳</span>
+                      <span className="min-w-0 flex-1 truncate">{th.title || th.body}</span>
+                      {ownerLabel && (
+                        <span className="shrink-0 rounded bg-blue-950/70 border border-blue-800/60 px-1 text-[10px] text-blue-200 whitespace-nowrap">
+                          {ownerLabel}
                         </span>
                       )}
-                      {c.unread > 0 && !active && (
-                        <span data-testid="channel-unread" className="min-w-5 px-1.5 rounded-full bg-blue-600 text-white text-[11px] leading-5 text-center font-semibold">
-                          {c.unread > 99 ? "99+" : c.unread}
+                      {th.reply_count > 0 && (
+                        <span className="shrink-0 rounded-full bg-neutral-800 px-1.5 text-[10px] text-neutral-400">
+                          {th.reply_count}
                         </span>
                       )}
-                    </a>
-                    {c.kind !== "dm" && (() => {
-                      const chThreads = (threads ?? []).filter((th) => th.channel_id === c.id)
-                      if (chThreads.length === 0) return null
-                      return (
-                        <ul className="ml-5 mt-0.5 space-y-0.5 border-l border-neutral-800 pl-2 pr-1.5">
-                          {chThreads.map((th) => {
-                            const threadActive = activeThreadId === th.id
-                            return (
-                              <li key={th.id}>
-                                <button
-                                  type="button"
-                                  data-testid={`sidebar-thread-item-${th.id}`}
-                                  onClick={() => onSelectThread?.(th)}
-                                  className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors ${
-                                    threadActive
-                                      ? "bg-neutral-800 text-white font-medium"
-                                      : "text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200"
-                                  }`}
-                                >
-                                  <span className="shrink-0 text-neutral-500" aria-hidden="true">↳</span>
-                                  <span className="min-w-0 flex-1 truncate">{th.title || th.body}</span>
-                                  {th.reply_count > 0 && (
-                                    <span className="shrink-0 rounded-full bg-neutral-800 px-1.5 text-[10px] text-neutral-400">
-                                      {th.reply_count}
-                                    </span>
-                                  )}
-                                </button>
-                              </li>
-                            )
-                          })}
-                        </ul>
-                      )
-                    })()}
+                    </button>
                   </li>
                 )
               })}
             </ul>
-          </div>
-        ),
+          )
+        })()}
+      </li>
+    )
+  }
+
+  return (
+    <nav aria-label={S.channelList} data-testid="channel-list" className="py-2">
+      {regularChannels.length > 0 && (
+        <div className="mb-3">
+          <div className="px-3 pb-1 text-xs font-semibold text-neutral-500">{S.channels}</div>
+          {uncategorizedChannels.length > 0 && (
+            <ul>{uncategorizedChannels.map(renderChannelItem)}</ul>
+          )}
+          {namedCategories.map(([categoryName, items]) => {
+            const collapsed = Boolean(collapsedCategories[categoryName])
+            return (
+              <div key={categoryName} className="mt-2 border-t border-neutral-800/80 pt-2">
+                <button
+                  type="button"
+                  data-testid={`channel-category-header-${categoryName}`}
+                  aria-expanded={!collapsed}
+                  onClick={() => setCollapsedCategories((prev) => ({ ...prev, [categoryName]: !prev[categoryName] }))}
+                  className="flex w-full items-center gap-1 px-3 pb-1 text-left text-[11px] font-semibold uppercase tracking-wide text-neutral-500 hover:text-neutral-300"
+                >
+                  {collapsed ? <ChevronRight className="w-3 h-3 shrink-0" /> : <ChevronDown className="w-3 h-3 shrink-0" />}
+                  <span className="truncate">{categoryName}</span>
+                </button>
+                {!collapsed && <ul>{items.map(renderChannelItem)}</ul>}
+              </div>
+            )
+          })}
+        </div>
+      )}
+      {dmChannels.length > 0 && (
+        <div className="mb-3 border-t border-neutral-800/80 pt-2">
+          <div className="px-3 pb-1 text-xs font-semibold text-neutral-500">{S.dms}</div>
+          <ul>{dmChannels.map(renderChannelItem)}</ul>
+        </div>
       )}
     </nav>
   )
@@ -400,6 +444,9 @@ export interface ThreadPanelProps {
   onSend: (body: string, attachmentIds: string[], txnId?: string) => Promise<{ queued?: boolean } | void>
   onUpload: (file: File) => Promise<import("./messenger").Attachment>
   mentionPeople?: readonly MentionCandidate[]
+  roles?: readonly MentionRole[]
+  threadOwnerAgentId?: string | null
+  onUpdateThreadOwner?: (ownerAgentId: string | null) => Promise<void>
   draftControl?: { draft: ComposerDraft; update: React.Dispatch<React.SetStateAction<ComposerDraft>> }
 }
 
@@ -415,8 +462,12 @@ export function ThreadPanel({
   onSend,
   onUpload,
   mentionPeople,
+  roles = [],
+  threadOwnerAgentId = null,
+  onUpdateThreadOwner,
   draftControl,
 }: ThreadPanelProps) {
+  const t = useT()
   const S = getMessengerStrings(useLocale())
   return (
     <section data-testid="thread-panel" aria-label={S.thread} className="flex h-full min-h-0 flex-col bg-neutral-950">
@@ -427,7 +478,23 @@ export function ThreadPanel({
           </div>
           {activeChannel && <div className="text-xs text-neutral-500">{channelLabel(activeChannel)}</div>}
         </div>
-        <button type="button" aria-label={S.closePanel} onClick={onClose} className="p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-900">
+        {onUpdateThreadOwner && activeChannel?.kind !== "dm" && (
+          <select
+            data-testid="thread-owner-select"
+            aria-label={t("msg.threadOwnerLabel")}
+            value={threadOwnerAgentId ?? ""}
+            onChange={(e) => void onUpdateThreadOwner(e.target.value || null)}
+            className="shrink-0 max-w-36 rounded border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-xs text-neutral-200"
+          >
+            <option value="">{t("msg.threadOwnerInherit")}</option>
+            {roles.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.label ? `${r.label} (@${r.id})` : `@${r.id}`}
+              </option>
+            ))}
+          </select>
+        )}
+        <button type="button" aria-label={S.closePanel} onClick={onClose} className="shrink-0 p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-900">
           <X className="w-4 h-4" />
         </button>
       </header>
@@ -478,7 +545,7 @@ export interface ChannelSettingsPanelProps {
   isAdmin: boolean
   roles?: readonly MentionRole[]
   onClose: () => void
-  onUpdateChannel: (patch: { name?: string; visibility?: ChannelVisibility; owner_agent_id?: string | null }) => Promise<void>
+  onUpdateChannel: (patch: { name?: string; visibility?: ChannelVisibility; owner_agent_id?: string | null; category?: string | null }) => Promise<void>
   onAddMember: (input: { memberId: string; role: ChannelMemberRole; memberKind?: "human" | "agent" }) => Promise<void>
   onRemoveMember: (memberId: string) => Promise<void>
 }
@@ -497,6 +564,7 @@ export function ChannelSettingsPanel({
   const [name, setName] = useState(channel.name)
   const [visibility, setVisibility] = useState<ChannelVisibility>(channel.visibility ?? "public")
   const [ownerAgentId, setOwnerAgentId] = useState<string>(channel.owner_agent_id ?? "")
+  const [category, setCategory] = useState<string>(channel.category ?? "")
   const [inviteId, setInviteId] = useState("")
   const [inviteRole, setInviteRole] = useState<ChannelMemberRole>("member")
   const [error, setError] = useState<string | null>(null)
@@ -506,14 +574,15 @@ export function ChannelSettingsPanel({
     setName(channel.name)
     setVisibility(channel.visibility ?? "public")
     setOwnerAgentId(channel.owner_agent_id ?? "")
-  }, [channel.id, channel.name, channel.visibility, channel.owner_agent_id])
+    setCategory(channel.category ?? "")
+  }, [channel.id, channel.name, channel.visibility, channel.owner_agent_id, channel.category])
 
   const submitOwner = async (e: React.FormEvent) => {
     e.preventDefault()
     setBusy(true)
     setError(null)
     try {
-      await onUpdateChannel({ owner_agent_id: ownerAgentId ? ownerAgentId : null })
+      await onUpdateChannel({ owner_agent_id: ownerAgentId ? ownerAgentId : null, category: category.trim() || null })
     } catch {
       setError(t("msg.channelSettingsSaveFailed"))
     } finally {
@@ -605,6 +674,16 @@ export function ChannelSettingsPanel({
               </option>
             ))}
           </select>
+          <div className="text-xs font-semibold text-neutral-400 pt-1">{t("msg.channelCategoryLabel")}</div>
+          <input
+            type="text"
+            data-testid="channel-category-input"
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            maxLength={40}
+            placeholder={t("msg.channelCategoryPlaceholder")}
+            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 text-sm text-neutral-100 placeholder:text-neutral-500"
+          />
           <button
             type="submit"
             disabled={busy}
@@ -822,6 +901,7 @@ export function MessengerView({
   const [showCreateThread, setShowCreateThread] = useState(false)
   const [newThreadTitle, setNewThreadTitle] = useState("")
   const [newThreadBody, setNewThreadBody] = useState("")
+  const [newThreadOwner, setNewThreadOwner] = useState("")
   const [createThreadError, setCreateThreadError] = useState<string | null>(null)
   const [creatingThread, setCreatingThread] = useState(false)
   const [hasMore, setHasMore] = useState<Record<string, boolean>>({})
@@ -1150,6 +1230,14 @@ export function MessengerView({
         }
         return
       }
+      if (type === "thread_updated") {
+        const payload = data as { thread?: ChannelThread } | null
+        if (payload?.thread) {
+          const th = payload.thread
+          setThreads((prev) => prev.map((x) => (x.id === th.id ? { ...x, ...th } : x)))
+        }
+        return
+      }
       if (type === "message") {
         const msg = data as Message | null
         if (msg?.thread_root_id) {
@@ -1252,7 +1340,7 @@ export function MessengerView({
     try {
       const { thread, message } = await createChannelThread(
         activeChannel.id,
-        { title: trimmed, body: newThreadBody.trim() || undefined },
+        { title: trimmed, body: newThreadBody.trim() || undefined, owner_agent_id: newThreadOwner || null },
         f,
       )
       setThreads((prev) => [thread, ...prev.filter((x) => x.id !== thread.id)])
@@ -1265,6 +1353,7 @@ export function MessengerView({
       }))
       setNewThreadTitle("")
       setNewThreadBody("")
+      setNewThreadOwner("")
       setShowCreateThread(false)
       setPanel({ kind: "thread", rootId: message.id })
     } catch {
@@ -1570,6 +1659,12 @@ export function MessengerView({
         onSend={(body, ids, txnId) => send(body, ids, { threadRootId: threadRoot.id, txnId })}
         onUpload={upload}
         mentionPeople={mentionPeople}
+        roles={state.roles?.length ? state.roles : getMentionRoles()}
+        threadOwnerAgentId={threads.find((th) => th.id === threadRoot.id)?.owner_agent_id ?? null}
+        onUpdateThreadOwner={activeChannel ? async (ownerAgentId) => {
+          const res = await updateChannelThread(activeChannel.id, threadRoot.id, { owner_agent_id: ownerAgentId }, f)
+          setThreads((prev) => prev.map((x) => (x.id === res.thread.id ? { ...x, ...res.thread } : x)))
+        } : undefined}
       />
     ) : null
 
@@ -1743,6 +1838,59 @@ export function MessengerView({
               </div>
             </form>
           )}
+          <div className="relative border-b border-neutral-800/70 px-2 py-1.5">
+            <button
+              type="button"
+              data-testid="mentions-inbox-btn"
+              onClick={() => void handleToggleMentions()}
+              className="flex w-full items-center gap-1.5 rounded-md border border-neutral-800 bg-neutral-900/60 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-800 hover:text-white whitespace-nowrap"
+            >
+              <AtSign className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+              <span>{t("msg.mentionsBtn")}</span>
+            </button>
+            {mentionsOpen && (
+              <div
+                data-testid="mentions-inbox-panel"
+                className="absolute left-2 right-2 top-10 z-40 max-h-80 overflow-y-auto rounded-md border border-neutral-700 bg-neutral-950 shadow-xl"
+              >
+                <div className="flex items-center justify-between border-b border-neutral-800 px-2.5 py-1.5 text-xs text-neutral-400">
+                  <span>{t("msg.myMentions", { count: mentions.length })}</span>
+                  <button type="button" onClick={() => setMentionsOpen(false)} className="text-neutral-500 hover:text-white">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                {mentionsError && <p className="px-2.5 py-2 text-xs text-red-300">{mentionsError}</p>}
+                {!mentionsError && mentions.length === 0 && (
+                  <p className="px-2.5 py-3 text-xs text-neutral-500">{t("msg.mentionsEmpty")}</p>
+                )}
+                <ul className="divide-y divide-neutral-800">
+                  {mentions.map((item) => (
+                    <li key={item.message_id}>
+                      <button
+                        type="button"
+                        data-testid="mention-inbox-item"
+                        onClick={() => {
+                          selectChannel(item.channel_id, item.message_id)
+                          setMentionsOpen(false)
+                          void refreshChannels()
+                        }}
+                        className="w-full px-2.5 py-2 text-left hover:bg-neutral-900"
+                      >
+                        <div className="flex items-center justify-between text-[11px] text-neutral-500">
+                          <span className="truncate font-medium text-neutral-300">{item.author}</span>
+                          <span className="truncate">
+                            {item.channel_id}
+                            {item.unread ? t("msg.unreadSuffix") : ""}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 line-clamp-2 text-xs text-neutral-200">{item.body}</div>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {channelsError && <p className="px-3 py-2 text-xs text-red-300">{S.channelsFailed}</p>}
             <ChannelList
@@ -1751,6 +1899,7 @@ export function MessengerView({
               onSelect={(c) => selectChannel(c)}
               avatars={avatars}
               threads={threads}
+              roles={state.roles?.length ? state.roles : getMentionRoles()}
               activeThreadId={panel?.kind === "thread" ? panel.rootId : null}
               onSelectThread={selectSidebarThread}
             />
@@ -1828,7 +1977,7 @@ export function MessengerView({
                     type="button"
                     data-testid="channel-visibility-badge"
                     onClick={openSettings}
-                    className="inline-flex items-center rounded-md border border-neutral-800 bg-neutral-900/70 px-2 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                    className="inline-flex items-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 bg-neutral-900/70 px-2 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-800 hover:text-white"
                   >
                     {activeChannel.visibility === "private" ? t("msg.visibilityPrivate") : t("msg.visibilityPublic")}
                   </button>
@@ -1836,7 +1985,7 @@ export function MessengerView({
                     type="button"
                     data-testid="channel-owner-badge"
                     onClick={openSettings}
-                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] hover:text-white ${
+                    className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-0.5 text-[11px] hover:text-white ${
                       ownerName
                         ? "border-blue-800/80 bg-blue-950/60 text-blue-200 hover:bg-blue-900/60"
                         : "border-neutral-800 bg-neutral-900/70 text-neutral-400 hover:bg-neutral-800"
@@ -1853,100 +2002,38 @@ export function MessengerView({
                       setShowCreateThread((v) => !v)
                       setCreateThreadError(null)
                     }}
-                    className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                    className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
                   >
                     <span>{t("msg.newThread")}</span>
                   </button>
                   <button
                     type="button"
                     data-testid="channel-settings-btn"
+                    title={t("msg.membersAndSettings")}
+                    aria-label={t("msg.membersAndSettings")}
                     onClick={openSettings}
-                    className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                    className="inline-flex items-center justify-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 p-1.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
                   >
                     <Settings className="w-3.5 h-3.5" />
-                    <span>{t("msg.membersAndSettings")}</span>
                   </button>
                 </>
               )
             })()}
-            <div className="relative ml-auto flex items-center gap-2">
+            <div className="relative ml-auto flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                data-testid="mentions-inbox-btn"
-                onClick={() => void handleToggleMentions()}
-                className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                data-testid="workspace-drawer-toggle"
+                aria-pressed={panel?.kind === "workspace"}
+                onClick={() => setPanel((prev) => (prev?.kind === "workspace" ? null : { kind: "workspace", tab: "docs" }))}
+                className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                  panel?.kind === "workspace"
+                    ? "border-neutral-600 bg-neutral-800 text-white"
+                    : "border-neutral-800 bg-neutral-900/60 text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                }`}
               >
-                <span>{t("msg.mentionsBtn")}</span>
+                <PanelRight className="w-3.5 h-3.5 shrink-0" />
+                <span>{t("msg.workspaceToggle")}</span>
               </button>
-              {mentionsOpen && (
-                <div
-                  data-testid="mentions-inbox-panel"
-                  className="absolute right-0 top-9 z-40 w-80 max-h-80 overflow-y-auto rounded-md border border-neutral-700 bg-neutral-950 shadow-xl"
-                >
-                  <div className="flex items-center justify-between border-b border-neutral-800 px-2.5 py-1.5 text-xs text-neutral-400">
-                    <span>{t("msg.myMentions", { count: mentions.length })}</span>
-                    <button type="button" onClick={() => setMentionsOpen(false)} className="text-neutral-500 hover:text-white">
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  {mentionsError && <p className="px-2.5 py-2 text-xs text-red-300">{mentionsError}</p>}
-                  {!mentionsError && mentions.length === 0 && (
-                    <p className="px-2.5 py-3 text-xs text-neutral-500">{t("msg.mentionsEmpty")}</p>
-                  )}
-                  <ul className="divide-y divide-neutral-800">
-                    {mentions.map((item) => (
-                      <li key={item.message_id}>
-                        <button
-                          type="button"
-                          data-testid="mention-inbox-item"
-                          onClick={() => {
-                            selectChannel(item.channel_id, item.message_id)
-                            setMentionsOpen(false)
-                            void refreshChannels()
-                          }}
-                          className="w-full px-2.5 py-2 text-left hover:bg-neutral-900"
-                        >
-                          <div className="flex items-center justify-between text-[11px] text-neutral-500">
-                            <span className="truncate font-medium text-neutral-300">{item.author}</span>
-                            <span className="truncate">
-                              {item.channel_id}
-                              {item.unread ? t("msg.unreadSuffix") : ""}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 line-clamp-2 text-xs text-neutral-200">{item.body}</div>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              <div data-testid="workspace-switcher" className="flex items-center gap-0.5 rounded-md border border-neutral-800 bg-neutral-900/60 p-0.5">
-                {(
-                  [
-                    { id: "docs", label: t("msg.wsDocs"), Icon: FileText },
-                    { id: "schedule", label: t("msg.wsSchedule"), Icon: Calendar },
-                    { id: "decisions", label: t("msg.wsDecisions"), Icon: CheckCircle2 },
-                    { id: "work", label: t("msg.wsWork"), Icon: ClipboardList },
-                  ] as const
-                ).map(({ id, label, Icon }) => {
-                  const active = panel?.kind === "workspace" && panel.tab === id
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      data-testid={`workspace-tab-${id}`}
-                      aria-pressed={active}
-                      onClick={() => setPanel((prev) => (prev?.kind === "workspace" && prev.tab === id ? null : { kind: "workspace", tab: id }))}
-                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                        active ? "bg-neutral-700 text-white" : "text-neutral-300 hover:bg-neutral-800 hover:text-white"
-                      }`}
-                    >
-                      <Icon className="w-3 h-3 shrink-0" />
-                      <span className="max-md:hidden">{label}</span>
-                    </button>
-                  )
-                })}
-              </div>
               <form data-testid="message-search-form" onSubmit={handleSearch} className="relative flex items-center">
                 <Search className="pointer-events-none absolute left-2 w-3.5 h-3.5 text-neutral-500" />
                 <input
@@ -1999,10 +2086,10 @@ export function MessengerView({
               <span
                 data-testid="messenger-stream-status"
                 title={status === "live" ? S.live : S.reconnecting}
-                className={`inline-flex items-center gap-1.5 text-xs ${status === "live" ? "text-neutral-500" : "text-amber-300"}`}
+                aria-label={status === "live" ? S.live : S.reconnecting}
+                className="inline-flex items-center justify-center shrink-0 p-1"
               >
                 <span className={`w-2 h-2 rounded-full ${status === "live" ? "bg-emerald-500" : "bg-amber-400 animate-pulse"}`} />
-                <span className={status === "live" ? "max-sm:hidden" : ""}>{status === "live" ? S.live : S.reconnecting}</span>
               </span>
             </div>
           </header>
@@ -2040,6 +2127,20 @@ export function MessengerView({
                 rows={2}
                 className="w-full rounded-md border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-sm text-neutral-100 placeholder:text-neutral-500 focus:border-blue-500 focus:outline-none"
               />
+              <select
+                data-testid="create-thread-owner"
+                aria-label={t("msg.threadOwnerLabel")}
+                value={newThreadOwner}
+                onChange={(e) => setNewThreadOwner(e.target.value)}
+                className="w-full rounded-md border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100 focus:border-blue-500 focus:outline-none"
+              >
+                <option value="">{t("msg.threadOwnerInherit")}</option>
+                {(state.roles?.length ? state.roles : getMentionRoles()).map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label ? `${r.label} (@${r.id})` : `@${r.id}`}
+                  </option>
+                ))}
+              </select>
               {createThreadError && (
                 <p className="text-xs text-red-400">{createThreadError}</p>
               )}
@@ -2110,6 +2211,18 @@ export function MessengerView({
                   key={m.id}
                   message={m}
                   avatar={avatars[avatarKey(m.author_kind, m.author_id)] ?? null}
+                  channels={state.channels}
+                  roles={state.roles?.length ? state.roles : getMentionRoles()}
+                  onOpenDm={(peerId) => {
+                    void openDm(peerId, f).then((dm) => {
+                      setState((s) => ({
+                        ...s,
+                        channels: s.channels.some((c) => c.id === dm.id) ? s.channels : [...s.channels, dm],
+                      }))
+                      selectChannel(dm)
+                    }).catch(() => undefined)
+                  }}
+                  onOpenAvatarSettings={() => setPanel({ kind: "avatars" })}
                   viewerId={effectiveViewerId}
                   isChannelAdmin={activeChannel?.my_role === "admin"}
                   canPin={

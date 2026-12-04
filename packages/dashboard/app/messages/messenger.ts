@@ -14,6 +14,7 @@ export interface Channel {
   kind: ChannelKind
   visibility?: ChannelVisibility
   owner_agent_id?: string | null
+  category?: string | null
   my_role?: ChannelMemberRole | null
   unread: number
   unread_mentions_count?: number
@@ -84,6 +85,7 @@ export interface ChannelThread {
   title: string
   body: string
   author_id: string
+  owner_agent_id?: string | null
   reply_count: number
   last_activity_at: number
 }
@@ -147,7 +149,34 @@ export const AVATAR_MAX_BYTES = 2 * 1024 * 1024
 export const AVATAR_EMOJI_PRESETS = ["👤", "🧑‍💻", "🚀", "⭐", "🤖", "✨"] as const
 
 // 아이콘 반응 6종(순서 고정)
-export const REACTION_EMOJIS = ["👍", "✅", "👀", "❤️", "🔥", "🎉"] as const
+export interface ReactionOption {
+  emoji: string
+  labelKo: string
+  labelEn: string
+}
+
+export const WORK_REACTIONS: readonly ReactionOption[] = [
+  { emoji: "✅", labelKo: "확인", labelEn: "Check" },
+  { emoji: "👍", labelKo: "OK", labelEn: "OK" },
+  { emoji: "❌", labelKo: "NO", labelEn: "NO" },
+  { emoji: "🤔", labelKo: "좀더 생각해보기", labelEn: "Think more" },
+  { emoji: "👀", labelKo: "확인중", labelEn: "Looking" },
+  { emoji: "🔥", labelKo: "긴급", labelEn: "Urgent" },
+  { emoji: "🎉", labelKo: "완료", labelEn: "Done" },
+  { emoji: "🙏", labelKo: "감사", labelEn: "Thanks" },
+] as const
+
+export const TEAM_REACTIONS: readonly ReactionOption[] = [
+  { emoji: "😄", labelKo: "웃음", labelEn: "Smile" },
+  { emoji: "👏", labelKo: "박수", labelEn: "Clap" },
+  { emoji: "💡", labelKo: "아이디어", labelEn: "Idea" },
+  { emoji: "☕", labelKo: "커피", labelEn: "Coffee" },
+] as const
+
+export const REACTION_EMOJIS = [
+  ...WORK_REACTIONS.map((r) => r.emoji),
+  ...TEAM_REACTIONS.map((r) => r.emoji),
+] as const
 
 // @부를 수 있는 역할(약속의 깨움 대상). 서버의 NAIA_MESSENGER_ROLES 를 /roles 로 받아 바꾼다.
 export interface MentionRole {
@@ -457,7 +486,7 @@ export async function createChannel(
 
 export async function updateChannel(
   channelId: string,
-  patch: { name?: string; visibility?: ChannelVisibility; owner_agent_id?: string | null },
+  patch: { name?: string; visibility?: ChannelVisibility; owner_agent_id?: string | null; category?: string | null },
   fetchFn: typeof fetch = fetch,
 ): Promise<Channel> {
   const res = await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}`), jsonInit("PATCH", patch))
@@ -557,7 +586,7 @@ export async function loadChannelThreads(
 
 export async function createChannelThread(
   channelId: string,
-  input: { title: string; body?: string },
+  input: { title: string; body?: string; owner_agent_id?: string | null },
   fetchFn: typeof fetch = fetch,
 ): Promise<{ thread: ChannelThread; message: Message }> {
   const res = await fetchFn(
@@ -565,6 +594,19 @@ export async function createChannelThread(
     jsonInit("POST", input),
   )
   return readJson<{ thread: ChannelThread; message: Message }>(res)
+}
+
+export async function updateChannelThread(
+  channelId: string,
+  rootId: string,
+  patch: { owner_agent_id?: string | null; title?: string },
+  fetchFn: typeof fetch = fetch,
+): Promise<{ thread: ChannelThread }> {
+  const res = await fetchFn(
+    messengerUrl(`/channels/${encodeURIComponent(channelId)}/threads/${encodeURIComponent(rootId)}`),
+    jsonInit("PATCH", patch),
+  )
+  return readJson<{ thread: ChannelThread }>(res)
 }
 
 export async function loadMessages(
@@ -1045,7 +1087,7 @@ export function splitThreads(list: Message[]): { roots: Message[]; replies: Map<
 }
 
 // SSE 이벤트 반영. 서버가 보내는 모양이 약속보다 넓을 수 있어 아는 필드만 쓴다.
-export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "alert_dismissed" | "channel" | "channel_member" | "avatar_updated" | "group_updated" | "thread_created"
+export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "alert_dismissed" | "channel" | "channel_member" | "avatar_updated" | "group_updated" | "thread_created" | "thread_updated"
 
 export interface MessengerState {
   channels: Channel[]
