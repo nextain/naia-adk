@@ -19,6 +19,7 @@ import {
   avatarKey,
   channelLabel,
   createChannel,
+  createChannelThread,
   createGroup,
   decideApproval,
   deleteGroup,
@@ -37,6 +38,7 @@ import {
   loadAvatars,
   loadChannels,
   loadRoles,
+  loadThreads,
   pinMessage,
   removeChannelMember,
   removeGroupMember,
@@ -72,6 +74,7 @@ import {
   type Channel,
   type ChannelMember,
   type ChannelMemberRole,
+  type ChannelThread,
   type ChannelVisibility,
   type MentionCandidate,
   type MentionItem,
@@ -256,11 +259,17 @@ export function ChannelList({
   activeId,
   onSelect,
   avatars,
+  threads,
+  activeThreadId,
+  onSelectThread,
 }: {
   channels: Channel[]
   activeId: string | null
   onSelect: (c: Channel) => void
   avatars?: AvatarMap
+  threads?: ChannelThread[]
+  activeThreadId?: string | null
+  onSelectThread?: (t: ChannelThread) => void
 }) {
   const S = getMessengerStrings(useLocale())
   const groups: Array<{ title: string; items: Channel[] }> = [
@@ -319,6 +328,39 @@ export function ChannelList({
                         </span>
                       )}
                     </a>
+                    {c.kind !== "dm" && (() => {
+                      const chThreads = (threads ?? []).filter((th) => th.channel_id === c.id)
+                      if (chThreads.length === 0) return null
+                      return (
+                        <ul className="ml-5 mt-0.5 space-y-0.5 border-l border-neutral-800 pl-2 pr-1.5">
+                          {chThreads.map((th) => {
+                            const threadActive = activeThreadId === th.id
+                            return (
+                              <li key={th.id}>
+                                <button
+                                  type="button"
+                                  data-testid={`sidebar-thread-item-${th.id}`}
+                                  onClick={() => onSelectThread?.(th)}
+                                  className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors ${
+                                    threadActive
+                                      ? "bg-neutral-800 text-white font-medium"
+                                      : "text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200"
+                                  }`}
+                                >
+                                  <span className="shrink-0 text-neutral-500" aria-hidden="true">↳</span>
+                                  <span className="min-w-0 flex-1 truncate">{th.title || th.body}</span>
+                                  {th.reply_count > 0 && (
+                                    <span className="shrink-0 rounded-full bg-neutral-800 px-1.5 text-[10px] text-neutral-400">
+                                      {th.reply_count}
+                                    </span>
+                                  )}
+                                </button>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      )
+                    })()}
                   </li>
                 )
               })}
@@ -370,7 +412,9 @@ export function ThreadPanel({
     <section data-testid="thread-panel" aria-label={S.thread} className="flex h-full min-h-0 flex-col bg-neutral-950">
       <header className="flex items-center gap-2 border-b border-neutral-800 px-3 py-2">
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold text-neutral-100">{S.thread}</div>
+          <div className="truncate text-sm font-semibold text-neutral-100">
+            {threadRoot.thread_title || S.thread}
+          </div>
           {activeChannel && <div className="text-xs text-neutral-500">{channelLabel(activeChannel)}</div>}
         </div>
         <button type="button" aria-label={S.closePanel} onClick={onClose} className="p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-900">
@@ -732,6 +776,12 @@ export function MessengerView({
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const [loadState, setLoadState] = useState<"idle" | "loading" | "error">(initialState ? "idle" : "loading")
   const [channelsError, setChannelsError] = useState(false)
+  const [threads, setThreads] = useState<ChannelThread[]>([])
+  const [showCreateThread, setShowCreateThread] = useState(false)
+  const [newThreadTitle, setNewThreadTitle] = useState("")
+  const [newThreadBody, setNewThreadBody] = useState("")
+  const [createThreadError, setCreateThreadError] = useState<string | null>(null)
+  const [creatingThread, setCreatingThread] = useState(false)
   const [hasMore, setHasMore] = useState<Record<string, boolean>>({})
   const [hidden, setHidden] = useState<Set<string>>(new Set())
   const [sideWidth, setSideWidth] = useState(440)
@@ -858,6 +908,9 @@ export function MessengerView({
       loadAlerts(f)
         .then((alerts) => alive && setState((s) => ({ ...s, alerts })))
         .catch(() => undefined)
+      loadThreads(f)
+        .then((list) => alive && setThreads(list))
+        .catch(() => undefined)
       fetchGroups(f)
         .then((list) => alive && setGroups(list))
         .catch(() => undefined)
@@ -979,6 +1032,26 @@ export function MessengerView({
           .catch(() => undefined)
         return
       }
+      if (type === "thread_created") {
+        const payload = data as { thread?: ChannelThread; message?: Message } | null
+        if (payload?.thread) {
+          const th = payload.thread
+          setThreads((prev) => [th, ...prev.filter((x) => x.id !== th.id)])
+        }
+        return
+      }
+      if (type === "message") {
+        const msg = data as Message | null
+        if (msg?.thread_root_id) {
+          void loadThreads(f).then(setThreads).catch(() => undefined)
+        }
+      }
+      if (type === "message_deleted") {
+        const deleted = data as { id?: string } | null
+        if (deleted?.id) {
+          setThreads((prev) => prev.filter((x) => x.id !== deleted.id))
+        }
+      }
       // 같은 순간에 이벤트가 여럿 오면(승인 → 코드 글) 앞 이벤트 반영을 덮지 않도록 함수형으로 갱신한다.
       const ctx = { activeChannelId: activeRef.current }
       setState((s) => applyStreamEvent(s, type, data, ctx).state)
@@ -1016,6 +1089,53 @@ export function MessengerView({
       setAtBottom(true)
     }
     writeUrl(messagesHref(id, messageId))
+  }
+
+  const selectSidebarThread = (th: ChannelThread) => {
+    setShowCreateThread(false)
+    if (activeId !== th.channel_id) {
+      setActiveId(th.channel_id)
+      saveLastChannelId(th.channel_id)
+      setFocusId(th.id)
+      setReplyTarget(null)
+      writeUrl(messagesHref(th.channel_id, th.id))
+    }
+    setPanel({ kind: "thread", rootId: th.id })
+  }
+
+  const handleCreateThread = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!activeChannel || activeChannel.kind === "dm") return
+    const trimmed = newThreadTitle.trim()
+    if (!trimmed) {
+      setCreateThreadError(t("msg.threadTitleRequired"))
+      return
+    }
+    setCreatingThread(true)
+    setCreateThreadError(null)
+    try {
+      const { thread, message } = await createChannelThread(
+        activeChannel.id,
+        { title: trimmed, body: newThreadBody.trim() || undefined },
+        f,
+      )
+      setThreads((prev) => [thread, ...prev.filter((x) => x.id !== thread.id)])
+      setState((s) => ({
+        ...s,
+        messages: {
+          ...s.messages,
+          [activeChannel.id]: upsertMessage(s.messages[activeChannel.id] ?? [], message),
+        },
+      }))
+      setNewThreadTitle("")
+      setNewThreadBody("")
+      setShowCreateThread(false)
+      setPanel({ kind: "thread", rootId: message.id })
+    } catch {
+      setCreateThreadError(t("msg.threadCreateFailed"))
+    } finally {
+      setCreatingThread(false)
+    }
   }
 
   const send = async (
@@ -1460,7 +1580,15 @@ export function MessengerView({
           )}
           <div className="min-h-0 flex-1 overflow-y-auto">
             {channelsError && <p className="px-3 py-2 text-xs text-red-300">{S.channelsFailed}</p>}
-            <ChannelList channels={state.channels} activeId={activeId} onSelect={(c) => selectChannel(c)} avatars={avatars} />
+            <ChannelList
+              channels={state.channels}
+              activeId={activeId}
+              onSelect={(c) => selectChannel(c)}
+              avatars={avatars}
+              threads={threads}
+              activeThreadId={panel?.kind === "thread" ? panel.rootId : null}
+              onSelectThread={selectSidebarThread}
+            />
           </div>
         </aside>
 
@@ -1512,6 +1640,17 @@ export function MessengerView({
                     {ownerName
                       ? t("msg.channelOwnerBadge", { name: ownerName })
                       : t("msg.channelOwnerNone")}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="create-thread-btn"
+                    onClick={() => {
+                      setShowCreateThread((v) => !v)
+                      setCreateThreadError(null)
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                  >
+                    <span>{t("msg.newThread")}</span>
                   </button>
                   <button
                     type="button"
@@ -1662,6 +1801,62 @@ export function MessengerView({
               </span>
             </div>
           </header>
+          {showCreateThread && activeChannel && activeChannel.kind !== "dm" && (
+            <form
+              data-testid="create-thread-form"
+              onSubmit={handleCreateThread}
+              className="border-b border-neutral-800 bg-neutral-900/70 px-4 py-3 space-y-2 shrink-0"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-neutral-200">{t("msg.createThreadTitle")}</span>
+                <button
+                  type="button"
+                  data-testid="create-thread-cancel"
+                  onClick={() => setShowCreateThread(false)}
+                  className="text-xs text-neutral-400 hover:text-white"
+                >
+                  {S.cancel}
+                </button>
+              </div>
+              <input
+                type="text"
+                data-testid="create-thread-title"
+                value={newThreadTitle}
+                onChange={(e) => setNewThreadTitle(e.target.value)}
+                placeholder={t("msg.threadTitlePlaceholder")}
+                maxLength={120}
+                className="w-full rounded-md border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-sm text-neutral-100 placeholder:text-neutral-500 focus:border-blue-500 focus:outline-none"
+              />
+              <textarea
+                data-testid="create-thread-body"
+                value={newThreadBody}
+                onChange={(e) => setNewThreadBody(e.target.value)}
+                placeholder={t("msg.threadBodyPlaceholder")}
+                rows={2}
+                className="w-full rounded-md border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-sm text-neutral-100 placeholder:text-neutral-500 focus:border-blue-500 focus:outline-none"
+              />
+              {createThreadError && (
+                <p className="text-xs text-red-400">{createThreadError}</p>
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  data-testid="create-thread-submit"
+                  disabled={creatingThread}
+                  className="rounded-md bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+                >
+                  {t("msg.threadCreateSubmit")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateThread(false)}
+                  className="rounded-md px-2.5 py-1 text-xs text-neutral-400 hover:text-white"
+                >
+                  {S.cancel}
+                </button>
+              </div>
+            </form>
+          )}
 
           {pins.length > 0 && (
             <div

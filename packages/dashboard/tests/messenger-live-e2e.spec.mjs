@@ -658,6 +658,25 @@ with sync_playwright() as p:
     page.locator('[data-testid="workspace-drawer"]').wait_for(state="hidden", timeout=10000)
     log_step("   Workspace Hub 4-tab switcher verified (docs open+cite, schedule, decisions, work)")
 
+    # 19. Manual channel thread creation & sidebar nested thread list persistence
+    log_step("19. Create manual channel thread via + 스레드, verify sidebar nested item, ThreadPane, and reload persistence")
+    page.locator('[data-testid="create-thread-btn"]').click()
+    page.wait_for_selector('[data-testid="create-thread-form"]', timeout=10000)
+    page.locator('[data-testid="create-thread-title"]').fill("테스트 스레드")
+    page.locator('[data-testid="create-thread-body"]').fill("수동 스레드 시작 메시지")
+    page.locator('[data-testid="create-thread-submit"]').click()
+    page.wait_for_selector('[data-testid="thread-panel"]', timeout=10000)
+    sidebar_thread = page.locator('[data-testid^="sidebar-thread-item-"]', has_text="테스트 스레드").first
+    sidebar_thread.wait_for(state="visible", timeout=10000)
+    thread_testid = sidebar_thread.get_attribute("data-testid")
+    page.reload(wait_until="domcontentloaded", timeout=30000)
+    page.wait_for_selector('[data-testid="messenger"]', timeout=20000)
+    reloaded_thread = page.locator(f'[data-testid="{thread_testid}"]')
+    reloaded_thread.wait_for(state="visible", timeout=10000)
+    reloaded_thread.click()
+    page.wait_for_selector('[data-testid="thread-panel"]', timeout=10000)
+    log_step("   Manual channel thread created, listed in sidebar, opened in ThreadPane, and persisted across reload")
+
     browser.close()
 
 result = {
