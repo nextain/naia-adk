@@ -921,4 +921,80 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('deletes channels safely with FK cleanup and rejects DM/non-admin', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'msg-del-ch-'));
+    const dbPath = join(dir, 'messenger.db');
+    try {
+      const store = new MessengerStore(dbPath);
+      const admin = { id: 'owner', kind: 'human' as const };
+      const other = { id: 'bob', kind: 'human' as const };
+      const agent = { id: 'naia', kind: 'agent' as const };
+
+      const ch = store.createChannel({ id: 'temp-room', name: '임시방', visibility: 'public' }, admin);
+      const root = store.createMessage(ch.id, admin, '루트 메시지 @naia');
+      const reply = store.createMessage(ch.id, admin, '답글 메시지', root.id, false, { threadRootId: root.id });
+      store.toggleReaction(admin, root.id, '👍');
+      store.pinMessage(admin, ch.id, root.id);
+      store.markRead(ch.id, admin, reply.id);
+      store.db.prepare('INSERT INTO watch_state(message_id, target_id, stage, updated_at) VALUES (?,?,?,?)').run(root.id, 'naia', 'reminded', Date.now());
+
+      // Non-admin / agent rejected (403)
+      expect(() => (store as any).deleteChannel(other, ch.id)).toThrow(/admin/i);
+      expect(() => (store as any).deleteChannel(agent, ch.id)).toThrow(/admin/i);
+
+      // DM channel rejected (400)
+      const dm = store.openDm(admin, 'naia');
+      expect(() => (store as any).deleteChannel(admin, dm.id)).toThrow(/DM/i);
+
+      // Admin deletes channel cleanly without FK errors
+      const res = (store as any).deleteChannel(admin, ch.id);
+      expect(res).toEqual({ id: ch.id });
+      expect(store.channels(admin).some((c: any) => c.id === ch.id)).toBe(false);
+      expect(store.db.prepare('SELECT count(*) AS n FROM messages WHERE channel_id=?').get(ch.id)).toEqual({ n: 0 });
+      expect(store.db.prepare('SELECT count(*) AS n FROM watch_state WHERE message_id=?').get(root.id)).toEqual({ n: 0 });
+      expect(store.db.prepare('SELECT count(*) AS n FROM channel_members WHERE channel_id=?').get(ch.id)).toEqual({ n: 0 });
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('renames and soft-deletes channel threads with watch_state cleanup', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'msg-del-th-'));
+    const dbPath = join(dir, 'messenger.db');
+    try {
+      const store = new MessengerStore(dbPath);
+      const human = { id: 'owner', kind: 'human' as const };
+      const agent = { id: 'naia', kind: 'agent' as const };
+
+      const ch = store.createChannel({ id: 'th-room', name: '스레드방', visibility: 'public' }, human);
+      const { thread, message: root } = store.createChannelThread(ch.id, human, { title: '초기 제목', body: '본문' });
+      const reply = store.createMessage(ch.id, human, '스레드 답글', root.id, false, { threadRootId: root.id });
+      store.db.prepare('INSERT INTO watch_state(message_id, target_id, stage, updated_at) VALUES (?,?,?,?)').run(root.id, 'naia', 'reminded', Date.now());
+      store.db.prepare('INSERT INTO watch_state(message_id, target_id, stage, updated_at) VALUES (?,?,?,?)').run(reply.id, 'naia', 'reminded', Date.now());
+
+      // Rename thread
+      const renamed = store.updateChannelThread(ch.id, thread.id, { title: '  변경된 제목  ' }, human);
+      expect(renamed.title).toBe('변경된 제목');
+      expect(() => store.updateChannelThread(ch.id, thread.id, { title: '   ' }, human)).toThrow();
+      expect(() => store.updateChannelThread(ch.id, thread.id, { title: 'a'.repeat(121) }, human)).toThrow();
+
+      // Agent cannot delete thread (403)
+      expect(() => (store as any).deleteChannelThread(agent, ch.id, thread.id)).toThrow();
+
+      // Human deletes thread
+      const deleted = (store as any).deleteChannelThread(human, ch.id, thread.id);
+      expect(deleted).toEqual({ id: thread.id, channel_id: ch.id });
+      expect(store.listChannelThreads(ch.id, human).some((t: any) => t.id === thread.id)).toBe(false);
+      const rootRow = store.db.prepare('SELECT deleted_at FROM messages WHERE id=?').get(root.id) as any;
+      const replyRow = store.db.prepare('SELECT deleted_at FROM messages WHERE id=?').get(reply.id) as any;
+      expect(rootRow?.deleted_at).toBeTruthy();
+      expect(replyRow?.deleted_at).toBeTruthy();
+      expect(store.db.prepare('SELECT count(*) AS n FROM watch_state WHERE message_id IN (?,?)').get(root.id, reply.id)).toEqual({ n: 0 });
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

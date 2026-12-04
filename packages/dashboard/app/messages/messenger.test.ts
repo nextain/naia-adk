@@ -1197,4 +1197,45 @@ describe("UX Polish helpers (last-channel restore, drag-and-drop, composer histo
     assert.deepEqual(JSON.parse(capturedInit?.body), { order: ["c3", "c1", "c2"] })
     assert.deepEqual(apiRes.map((c: any) => c.id), ["c3", "c1", "c2", "dm:owner:jina"])
   })
+
+  it("supports deleteChannel, deleteChannelThread, and channel_deleted/thread_deleted SSE events", async () => {
+    const mod = (await import("./messenger")) as any
+    assert.equal(typeof mod.deleteChannel, "function")
+    assert.equal(typeof mod.deleteChannelThread, "function")
+
+    const calls: Array<{ url: string; method?: string }> = []
+    const fakeFetch = async (url: string, init?: any) => {
+      calls.push({ url, method: init?.method })
+      return new Response(JSON.stringify({ id: "ok" }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+
+    await mod.deleteChannel("ch-1", fakeFetch)
+    await mod.deleteChannelThread("ch-1", "root-1", fakeFetch)
+    assert.deepEqual(calls, [
+      { url: "/api/portal/messenger/channels/ch-1", method: "DELETE" },
+      { url: "/api/portal/messenger/channels/ch-1/threads/root-1", method: "DELETE" },
+    ])
+
+    const state = {
+      channels: [
+        { id: "ch-1", name: "하나", kind: "channel" as const, unread: 0 },
+        { id: "ch-2", name: "둘", kind: "channel" as const, unread: 0 },
+      ],
+      messages: {
+        "ch-1": [
+          { id: "root-1", channel_id: "ch-1", author_id: "owner", body: "root", created_at: 1, reactions: [], attachments: [] },
+          { id: "rep-1", channel_id: "ch-1", author_id: "owner", body: "rep", thread_root_id: "root-1", created_at: 2, reactions: [], attachments: [] },
+        ],
+      },
+      alerts: [{ message_id: "root-1", channel_id: "ch-1", target_id: "naia", stage: "reminded" }],
+    }
+
+    const afterThreadDel = mod.applyStreamEvent(state, "thread_deleted", { id: "root-1", channel_id: "ch-1" }, { activeChannelId: "ch-1" })
+    assert.ok(afterThreadDel.state.messages["ch-1"].every((m: any) => Boolean(m.deleted_at)))
+
+    const afterChDel = mod.applyStreamEvent(state, "channel_deleted", { id: "ch-1" }, { activeChannelId: "ch-1" })
+    assert.deepEqual(afterChDel.state.channels.map((c: any) => c.id), ["ch-2"])
+    assert.equal(afterChDel.state.messages["ch-1"], undefined)
+    assert.equal(afterChDel.state.alerts.length, 0)
+  })
 })

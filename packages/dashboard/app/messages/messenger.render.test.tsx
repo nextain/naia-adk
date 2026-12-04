@@ -1589,4 +1589,68 @@ describe("대화 화면 (메신저 1차)", () => {
     )
     assert.match(htmlEn, /data-testid="sidebar-channel-owner-dev"[^>]*>Jina</)
   })
+
+  it("renders channel rename/delete controls in ChannelSettingsPanel and thread rename/delete controls in ThreadPanel (ko+en)", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server")
+    const { I18nProvider } = await import("../i18n/context")
+    const ch = { id: "dev", name: "개발", kind: "channel" as const, visibility: "public" as const, unread: 0, my_role: "admin" as const }
+    const rootMsg = {
+      id: "root-1",
+      channel_id: "dev",
+      author_id: "owner",
+      author_kind: "human" as const,
+      body: "첫 글",
+      thread_title: "배포 스레드",
+      created_at: 1000,
+      reactions: [],
+      attachments: [],
+    }
+
+    for (const locale of ["ko", "en"] as const) {
+      const settingsHtml = renderToStaticMarkup(
+        <I18nProvider initialLocale={locale}>
+          <ChannelSettingsPanel
+            channel={ch}
+            members={[]}
+            isAdmin={true}
+            roles={[]}
+            onClose={() => {}}
+            onUpdateChannel={async () => {}}
+            onDeleteChannel={async () => {}}
+            onAddMember={async () => {}}
+            onRemoveMember={async () => {}}
+          />
+        </I18nProvider>,
+      )
+      assert.match(settingsHtml, /data-testid="channel-rename-input"/)
+      assert.match(settingsHtml, /data-testid="channel-rename-save"/)
+      assert.match(settingsHtml, /data-testid="channel-delete-btn"/)
+
+      const threadHtml = renderToStaticMarkup(
+        <I18nProvider initialLocale={locale}>
+          <ThreadPanel
+            threadRoot={rootMsg}
+            threadReplies={[]}
+            activeChannel={ch}
+            focusId={null}
+            now={2000}
+            actions={{
+              onReact: () => {},
+              onDecide: () => {},
+              onEdit: async () => {},
+              onDelete: async () => {},
+            }}
+            onClose={() => {}}
+            onSend={async () => {}}
+            onUpload={async () => ({ id: "a", name: "a", mime: "text/plain", size: 1 })}
+            onRenameThread={async () => {}}
+            onDeleteThread={async () => {}}
+          />
+        </I18nProvider>,
+      )
+      assert.match(threadHtml, /data-testid="thread-rename-input"/)
+      assert.match(threadHtml, /data-testid="thread-rename-save"/)
+      assert.match(threadHtml, /data-testid="thread-delete-btn"/)
+    }
+  })
 })

@@ -1398,4 +1398,77 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
     fs.rmSync(dir, { recursive: true, force: true })
   }
  })
+
+ it('DELETE /channels/:id and PATCH/DELETE /channels/:id/threads/:rootId emit SSE and enforce auth', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'msg-ch-th-mgmt-'))
+  try {
+    const dbPath = path.join(dir, 'messenger.db')
+    const store = new MessengerStore(dbPath)
+    const app = Fastify()
+    const url = '/api/portal/messenger'
+    const tokenFile = path.join(dir, 'agent-tokens.json')
+    const rawToken = 'agent-tok-mgmt-test-0123456789'
+    const hash = crypto.createHash('sha256').update(rawToken).digest('hex')
+    fs.writeFileSync(tokenFile, JSON.stringify({ tokens: [{ role: 'naia', hash }] }))
+    process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE = tokenFile
+    const gateSecret = 'test-gate-secret-0123456789abcdef0123456789'
+    const secretFile = path.join(dir, 'gate-secret')
+    fs.writeFileSync(secretFile, gateSecret)
+    process.env.NAIA_GATE_SECRET_FILE = secretFile
+    try {
+      await app.register(async (instance) => {
+        registerPortalMessengerRoutes(instance, { store, attachmentsDir: path.join(dir, 'att'), wakeSpoolDir: path.join(dir, 'wake') })
+      }, { prefix: url })
+      const humanHeaders = { 'x-naia-gate-secret': gateSecret, 'x-ax-account-key': 'owner', 'x-ax-user': 'Owner' }
+      const otherHeaders = { 'x-naia-gate-secret': gateSecret, 'x-ax-account-key': 'bob', 'x-ax-user': 'Bob' }
+
+      // Create channel
+      const createdRes = await app.inject({ method: 'POST', url: `${url}/channels`, headers: humanHeaders, payload: { id: 'mgmt-ch', name: '관리채널' } })
+      expect(createdRes.statusCode).toBe(201)
+
+      // Create thread
+      const thRes = await app.inject({ method: 'POST', url: `${url}/channels/mgmt-ch/threads`, headers: humanHeaders, payload: { title: '원래 스레드', body: '첫 글' } })
+      expect(thRes.statusCode).toBe(201)
+      const rootId = thRes.json().thread.id
+
+      // PATCH thread title emits thread_updated with title
+      const beforePatch = store.eventsAfter(0).at(-1)?.id ?? 0
+      const patchTh = await app.inject({ method: 'PATCH', url: `${url}/channels/mgmt-ch/threads/${rootId}`, headers: humanHeaders, payload: { title: '새 스레드 이름' } })
+      expect(patchTh.statusCode).toBe(200)
+      expect(patchTh.json().thread.title).toBe('새 스레드 이름')
+      const patchEvts = store.eventsAfter(beforePatch)
+      expect(patchEvts.some((e: any) => e.type === 'thread_updated' && e.data?.title === '새 스레드 이름' && e.data?.id === rootId)).toBe(true)
+
+      // DELETE thread emits thread_deleted
+      const beforeDelTh = store.eventsAfter(0).at(-1)?.id ?? 0
+      const delTh = await app.inject({ method: 'DELETE', url: `${url}/channels/mgmt-ch/threads/${rootId}`, headers: humanHeaders })
+      expect(delTh.statusCode).toBe(200)
+      expect(delTh.json()).toEqual({ id: rootId, channel_id: 'mgmt-ch' })
+      const delThEvts = store.eventsAfter(beforeDelTh)
+      expect(delThEvts.some((e: any) => e.type === 'thread_deleted' && e.data?.id === rootId && e.data?.channel_id === 'mgmt-ch')).toBe(true)
+
+      // Non-admin cannot delete channel (403)
+      const forbiddenCh = await app.inject({ method: 'DELETE', url: `${url}/channels/mgmt-ch`, headers: otherHeaders })
+      expect(forbiddenCh.statusCode).toBe(403)
+
+      // DM channel cannot be deleted (400)
+      const dmRes = await app.inject({ method: 'POST', url: `${url}/dms`, headers: humanHeaders, payload: { peerId: 'naia' } })
+      expect(dmRes.statusCode).toBe(200)
+      const dmDel = await app.inject({ method: 'DELETE', url: `${url}/channels/${encodeURIComponent(dmRes.json().id)}`, headers: humanHeaders })
+      expect(dmDel.statusCode).toBe(400)
+
+      // Admin deletes channel & emits channel_deleted
+      const beforeDelCh = store.eventsAfter(0).at(-1)?.id ?? 0
+      const delCh = await app.inject({ method: 'DELETE', url: `${url}/channels/mgmt-ch`, headers: humanHeaders })
+      expect(delCh.statusCode).toBe(200)
+      expect(delCh.json()).toEqual({ id: 'mgmt-ch' })
+      const delChEvts = store.eventsAfter(beforeDelCh)
+      expect(delChEvts.some((e: any) => e.type === 'channel_deleted' && e.data?.id === 'mgmt-ch')).toBe(true)
+    } finally {
+      store.close()
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+ })
 })
