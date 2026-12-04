@@ -32,7 +32,7 @@ import {
 } from "../favorites.js"
 import { withFileLock, FileLockTimeoutError } from "../file-lock.js"
 import { isPublishPrivatePath, withPublishLock } from "../publish-lock.js"
-import { openRegularFile } from "../publish-files.js"
+import { openRegularFile, readRegularFile } from "../publish-files.js"
 import { appendDocEditHistory } from "../doc-edit-history.js"
 import { DOC_ASSET_BODY_LIMIT, directoryFdPath, DocAssetError, saveDocAsset } from "../doc-assets.js"
 import { isLedgerRequestAllowed, queryPortalWorkLedger, type LedgerQueryParams } from "../work-ledger-portal.js"
@@ -98,10 +98,86 @@ export interface PortalBoardInfo {
   port: number
 }
 
+export interface PortalBrandLogo {
+  lightUrl?: string
+  darkUrl?: string
+}
+
 export interface PortalResponse {
   sources: PortalSource[]
   board: PortalBoardInfo | null
   messenger?: { enabled: boolean }
+  brandLogo?: PortalBrandLogo
+}
+
+type BrandLogoVariant = "light" | "dark"
+
+const MAX_BRAND_LOGO_BYTES = 5 * 1024 * 1024
+const BRAND_LOGO_SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'"
+
+function isBrandLogoVariant(value: unknown): value is BrandLogoVariant {
+  return value === "light" || value === "dark"
+}
+
+interface ResolvedBrandLogoFile {
+  filePath: string
+  contentType: "image/svg+xml" | "image/png"
+  isSvg: boolean
+}
+
+export function resolveBrandLogoFile(
+  variant: BrandLogoVariant,
+  env: NodeJS.ProcessEnv = process.env,
+): ResolvedBrandLogoFile | null {
+  if (!isBrandLogoVariant(variant)) return null
+  const rawDir = typeof env.NAIA_BRAND_LOGO_DIR === "string" ? env.NAIA_BRAND_LOGO_DIR.trim() : ""
+  if (!rawDir) return null
+
+  let realBaseDir: string
+  try {
+    realBaseDir = fs.realpathSync.native(path.resolve(rawDir))
+    if (!fs.statSync(realBaseDir).isDirectory()) return null
+  } catch {
+    return null
+  }
+
+  const candidates: ReadonlyArray<{
+    fileName: string
+    contentType: "image/svg+xml" | "image/png"
+    isSvg: boolean
+  }> = [
+    { fileName: `logo-${variant}.svg`, contentType: "image/svg+xml", isSvg: true },
+    { fileName: `logo-${variant}.png`, contentType: "image/png", isSvg: false },
+  ]
+
+  for (const candidate of candidates) {
+    const candidatePath = path.join(realBaseDir, candidate.fileName)
+    try {
+      const lstat = fs.lstatSync(candidatePath)
+      if (lstat.isSymbolicLink() || !lstat.isFile() || lstat.nlink !== 1) continue
+      const realFilePath = fs.realpathSync.native(candidatePath)
+      if (!isInside(realFilePath, realBaseDir)) continue
+      return {
+        filePath: realFilePath,
+        contentType: candidate.contentType,
+        isSvg: candidate.isSvg,
+      }
+    } catch {
+      continue
+    }
+  }
+
+  return null
+}
+
+export function resolvePortalBrandLogo(env: NodeJS.ProcessEnv = process.env): PortalBrandLogo | null {
+  const hasLight = resolveBrandLogoFile("light", env) !== null
+  const hasDark = resolveBrandLogoFile("dark", env) !== null
+  if (!hasLight && !hasDark) return null
+  return {
+    ...(hasLight ? { lightUrl: "/api/portal/brand-logo/light" } : {}),
+    ...(hasDark ? { darkUrl: "/api/portal/brand-logo/dark" } : {}),
+  }
 }
 
 export function getFileKind(fileName: string): FileKind {
@@ -1323,7 +1399,37 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
             ...s,
             tree: filterUntrustedTree(s.tree),
           }))
-    return reply.send({ sources: resultSources, board, messenger })
+    const brandLogo = resolvePortalBrandLogo(process.env)
+    return reply.send({
+      sources: resultSources,
+      board,
+      messenger,
+      ...(brandLogo ? { brandLogo } : {}),
+    })
+  })
+
+  // GET /api/portal/brand-logo/:variant (light | dark)
+  app.get("/brand-logo/:variant", async (req, reply) => {
+    const { variant } = req.params as { variant?: string }
+    if (!isBrandLogoVariant(variant)) {
+      return reply.code(400).send({ error: "Invalid brand logo variant" })
+    }
+    const resolved = resolveBrandLogoFile(variant, process.env)
+    if (!resolved) {
+      return reply.code(404).send({ error: "Not found" })
+    }
+    let bytes: Buffer
+    try {
+      bytes = readRegularFile(resolved.filePath, MAX_BRAND_LOGO_BYTES)
+    } catch {
+      return reply.code(404).send({ error: "Not found" })
+    }
+    reply.header("X-Content-Type-Options", "nosniff")
+    reply.header("Cache-Control", "public, max-age=300")
+    if (resolved.isSvg) {
+      reply.header("Content-Security-Policy", BRAND_LOGO_SVG_CSP)
+    }
+    return reply.type(resolved.contentType).send(bytes)
   })
 
   // GET /api/portal/workspace
