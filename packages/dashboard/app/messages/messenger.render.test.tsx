@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { MessengerView, ThreadPanel } from "./MessengerView"
+import { ChannelSettingsPanel, MessengerView, ThreadPanel } from "./MessengerView"
 import { ApprovalCard, MessageItem } from "./MessageItem"
 import { MessageBody, linkifyDocPaths } from "./MessageBody"
 import { Composer } from "./Composer"
@@ -806,9 +806,9 @@ describe("대화 화면 (메신저 1차)", () => {
     ]
     const viewOwnedKo = render(
       <MessengerView
+        initialChannelId="ops-owned"
         initialState={{
           channels: [ownedChannel, mentionOnlyChannel],
-          activeChannelId: "ops-owned",
           messages: {},
           alerts: [],
           roles,
@@ -822,9 +822,9 @@ describe("대화 화면 (메신저 1차)", () => {
 
     const viewMentionOnlyKo = render(
       <MessengerView
+        initialChannelId="general-free"
         initialState={{
           channels: [ownedChannel, mentionOnlyChannel],
-          activeChannelId: "general-free",
           messages: {},
           alerts: [],
           roles,
