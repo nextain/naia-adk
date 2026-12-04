@@ -903,4 +903,36 @@ describe("AX 문서 사이드패널 링크·인용 도우미", () => {
     assert.equal(mod.resolveInitialChannelId(baseState.channels, "deleted-chan"), "c1")
     assert.equal(mod.resolveInitialChannelId(baseState.channels, null), "c1")
   })
+
+  it("allows audio voice extensions in checkAttachment and exports voice recording helpers", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    for (const ext of ["webm", "ogg", "m4a", "mp4", "mp3", "wav"]) {
+      assert.equal(mod.checkAttachment(`voice-123.${ext}`, 1024, "ko"), null, `expected .${ext} to be allowed`)
+    }
+    const composerMod = (await import("./Composer.tsx")) as any
+    assert.equal(typeof composerMod.pickVoiceMime, "function", "pickVoiceMime must be exported")
+    assert.equal(typeof composerMod.voiceExtensionForMime, "function", "voiceExtensionForMime must be exported")
+    assert.equal(typeof composerMod.formatRecordingTime, "function", "formatRecordingTime must be exported")
+
+    assert.equal(composerMod.formatRecordingTime(0), "00:00")
+    assert.equal(composerMod.formatRecordingTime(5), "00:05")
+    assert.equal(composerMod.formatRecordingTime(65), "01:05")
+
+    assert.equal(
+      composerMod.pickVoiceMime((m: string) => m === "audio/webm;codecs=opus" || m === "audio/mp4"),
+      "audio/webm;codecs=opus",
+    )
+    assert.equal(
+      composerMod.pickVoiceMime((m: string) => m === "audio/mp4"),
+      "audio/mp4",
+    )
+    assert.equal(
+      composerMod.pickVoiceMime(() => false),
+      "",
+    )
+
+    assert.equal(composerMod.voiceExtensionForMime("audio/webm;codecs=opus"), "webm")
+    assert.equal(composerMod.voiceExtensionForMime("audio/mp4"), "m4a")
+    assert.equal(composerMod.voiceExtensionForMime("audio/ogg"), "ogg")
+  })
 })
