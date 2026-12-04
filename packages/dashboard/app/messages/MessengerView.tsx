@@ -2222,7 +2222,7 @@ export function MessengerView({
                       selectChannel(dm)
                     }).catch(() => undefined)
                   }}
-                  onOpenAvatarSettings={() => setPanel({ kind: "avatars" })}
+                  onOpenAvatarSettings={() => setAvatarSettingsOpen(true)}
                   viewerId={effectiveViewerId}
                   isChannelAdmin={activeChannel?.my_role === "admin"}
                   canPin={
