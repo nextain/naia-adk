@@ -549,7 +549,7 @@ with sync_playwright() as p:
     groups_btn = page.locator('[data-testid="groups-settings-btn"]')
     groups_btn.wait_for(state="visible", timeout=10000)
     groups_btn.click()
-    page.locator('[data-testid="groups-page"]').wait_for(state="visible", timeout=15000)
+    page.locator('[data-testid="groups-page"][data-ready="true"]').wait_for(state="visible", timeout=25000)
     assert "/messages/groups" in page.url, f"Expected /messages/groups URL, got: {page.url}"
     page.locator('[data-testid="group-handle-input"]').fill("devteam")
     page.locator('[data-testid="group-name-input"]').fill("개발팀")
@@ -589,7 +589,7 @@ with sync_playwright() as p:
     )
     # Reload /messages/groups and verify persistence
     page.reload(wait_until="domcontentloaded")
-    page.locator('[data-testid="groups-page"]').wait_for(state="visible", timeout=15000)
+    page.locator('[data-testid="groups-page"][data-ready="true"]').wait_for(state="visible", timeout=25000)
     page.wait_for_function(
         """() => {
             const el = document.querySelector('[data-testid="groups-page-list"]');

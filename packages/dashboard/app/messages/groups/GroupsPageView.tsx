@@ -195,6 +195,7 @@ export function GroupsPageView({
   return (
     <div
       data-testid="groups-page"
+      data-ready={loading ? "false" : "true"}
       className="min-h-screen bg-neutral-50 text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100"
     >
       <div className="mx-auto max-w-4xl px-4 py-6 sm:px-6 space-y-6">
