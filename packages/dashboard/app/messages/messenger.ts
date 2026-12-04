@@ -15,6 +15,7 @@ export interface Channel {
   visibility?: ChannelVisibility
   owner_agent_id?: string | null
   category?: string | null
+  sort_order?: number
   my_role?: ChannelMemberRole | null
   unread: number
   unread_mentions_count?: number
@@ -492,6 +493,29 @@ export async function updateChannel(
   const res = await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}`), jsonInit("PATCH", patch))
   const data = await readJson<Channel>(res)
   return { ...data, unread: Number(data.unread) || 0 }
+}
+
+export function reorderChannelList(channels: Channel[], draggedId: string, targetId: string): Channel[] {
+  if (!draggedId || !targetId || draggedId === targetId) return channels
+  const nonDm = channels.filter((c) => c.kind !== "dm")
+  const dms = channels.filter((c) => c.kind === "dm")
+  const fromIdx = nonDm.findIndex((c) => c.id === draggedId)
+  const toIdx = nonDm.findIndex((c) => c.id === targetId)
+  if (fromIdx < 0 || toIdx < 0) return channels
+  const nextNonDm = [...nonDm]
+  const [moved] = nextNonDm.splice(fromIdx, 1)
+  nextNonDm.splice(toIdx, 0, moved)
+  return [...nextNonDm.map((c, idx) => ({ ...c, sort_order: idx })), ...dms]
+}
+
+export async function reorderChannels(
+  order: string[],
+  fetchFn: typeof fetch = fetch,
+): Promise<Channel[]> {
+  const res = await fetchFn(messengerUrl("/channels/reorder"), jsonInit("POST", { order }))
+  const data = await readJson<{ channels?: Channel[] } | Channel[]>(res)
+  const list = Array.isArray(data) ? data : (data.channels ?? [])
+  return list.map((c) => ({ ...c, unread: Number(c.unread) || 0 }))
 }
 
 export async function fetchChannelMembers(
@@ -1087,7 +1111,7 @@ export function splitThreads(list: Message[]): { roots: Message[]; replies: Map<
 }
 
 // SSE 이벤트 반영. 서버가 보내는 모양이 약속보다 넓을 수 있어 아는 필드만 쓴다.
-export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "alert_dismissed" | "channel" | "channel_member" | "avatar_updated" | "group_updated" | "thread_created" | "thread_updated"
+export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "alert_dismissed" | "channel" | "channel_member" | "channels_reordered" | "avatar_updated" | "group_updated" | "thread_created" | "thread_updated"
 
 export interface MessengerState {
   channels: Channel[]
@@ -1184,6 +1208,22 @@ export function applyStreamEvent(
         alerts: state.alerts.filter((a) => a.message_id !== data.message_id || (data.target_id && a.target_id !== data.target_id)),
       },
     }
+  }
+  if (type === "channels_reordered") {
+    const order = Array.isArray(data.order) ? data.order.filter((x: unknown): x is string => typeof x === "string") : []
+    if (order.length === 0) return { state }
+    const orderMap = new Map<string, number>()
+    order.forEach((cid, idx) => orderMap.set(cid, idx))
+    const nonDm = state.channels.filter((c) => c.kind !== "dm")
+    const dms = state.channels.filter((c) => c.kind === "dm")
+    const sortedNonDm = [...nonDm]
+      .sort((a, b) => {
+        const ia = orderMap.has(a.id) ? orderMap.get(a.id)! : Number.MAX_SAFE_INTEGER
+        const ib = orderMap.has(b.id) ? orderMap.get(b.id)! : Number.MAX_SAFE_INTEGER
+        return ia - ib
+      })
+      .map((c, idx) => (orderMap.has(c.id) ? { ...c, sort_order: idx } : c))
+    return { state: { ...state, channels: [...sortedNonDm, ...dms] } }
   }
   if (type === "channel" || type === "channel_member") {
     return { state, refetchChannels: true }

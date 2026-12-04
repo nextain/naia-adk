@@ -287,6 +287,9 @@ export class MessengerStore {
     if (!chCols.some(c => c.name === 'category')) {
       this.db.exec('ALTER TABLE channels ADD COLUMN category TEXT');
     }
+    if (!chCols.some(c => c.name === 'sort_order')) {
+      this.db.exec('ALTER TABLE channels ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0');
+    }
     const memCols = this.db.prepare('PRAGMA table_info(channel_members)').all();
     if (!memCols.some(c => c.name === 'role')) {
       this.db.exec("ALTER TABLE channel_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member'");
@@ -348,19 +351,52 @@ export class MessengerStore {
       channelId = `ch-${ulid(this.now()).toLowerCase()}`;
     }
     const ts = this.now();
+    let nextSortOrder = 0;
     this.db.exec('BEGIN IMMEDIATE');
     try {
       if (this.db.prepare('SELECT id FROM channels WHERE id=?').get(channelId)) {
         fail('Channel already exists', 409);
       }
-      this.db.prepare('INSERT INTO channels(id,name,kind,visibility,owner_agent_id,category,created_at) VALUES (?,?,?,?,?,?,?)').run(channelId, name, 'channel', visibility, ownerAgentId, category, ts);
+      const maxRow = this.db.prepare("SELECT COALESCE(MAX(sort_order), -1) AS m FROM channels WHERE kind='channel'").get() as any;
+      nextSortOrder = Number(maxRow?.m ?? -1) + 1;
+      this.db.prepare('INSERT INTO channels(id,name,kind,visibility,owner_agent_id,category,sort_order,created_at) VALUES (?,?,?,?,?,?,?,?)').run(channelId, name, 'channel', visibility, ownerAgentId, category, nextSortOrder, ts);
       this.db.prepare('INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)').run(channelId, creator.id, creator.kind, 'admin', ts);
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
     }
-    return { id: channelId, name, kind: 'channel' as const, visibility, owner_agent_id: ownerAgentId, category, created_at: ts, unread: 0, unread_mentions_count: 0, my_role: 'admin' as const };
+    return { id: channelId, name, kind: 'channel' as const, visibility, owner_agent_id: ownerAgentId, category, sort_order: nextSortOrder, created_at: ts, unread: 0, unread_mentions_count: 0, my_role: 'admin' as const };
+  }
+  reorderChannels(actor: MessengerAuthor, order: unknown) {
+    if (actor.kind !== 'human') fail('Human actor required', 403);
+    if (!Array.isArray(order) || order.length === 0) fail('Invalid channel order', 400);
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const item of order) {
+      if (typeof item !== 'string' || !item.trim()) fail('Invalid channel order', 400);
+      if (seen.has(item)) fail('Duplicate channel id in order', 400);
+      seen.add(item);
+      ids.push(item);
+    }
+    for (const channelId of ids) {
+      const ch = this.db.prepare('SELECT id,kind FROM channels WHERE id=?').get(channelId) as any;
+      if (!ch || ch.kind !== 'channel' || !this.canAccess(channelId, actor)) {
+        fail('Invalid channel id in order', 400);
+      }
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const stmt = this.db.prepare('UPDATE channels SET sort_order=? WHERE id=?');
+      ids.forEach((channelId, idx) => {
+        stmt.run(idx, channelId);
+      });
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    return this.channels(actor);
   }
   updateChannel(channelId: string, patch: { name?: string; visibility?: ChannelVisibility; owner_agent_id?: string | null; category?: string | null }, actor: MessengerAuthor) {
     const ch = this.db.prepare('SELECT id,name,kind,visibility,owner_agent_id,category,created_at FROM channels WHERE id=?').get(channelId) as any;
@@ -568,7 +604,7 @@ export class MessengerStore {
         this.db.prepare('INSERT OR IGNORE INTO channel_members(channel_id,member_id,member_kind) VALUES (?,?,?)').run(id,role,'agent');
       }
     }
-    return this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,c.owner_agent_id,c.category,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE (c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) ORDER BY c.created_at,c.rowid`).all(readerId, reader.kind, readerId, reader.kind, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, readerId, reader.kind, readerId, reader.kind);
+    return this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,c.owner_agent_id,c.category,c.sort_order,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE (c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) ORDER BY c.sort_order ASC,c.created_at ASC,c.rowid ASC`).all(readerId, reader.kind, readerId, reader.kind, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, readerId, reader.kind, readerId, reader.kind);
   }
   message(id: string, reader: MessengerAuthor): MessengerMessage | undefined {
     const row = this.db.prepare('SELECT * FROM messages WHERE id=?').get(id);

@@ -1330,64 +1330,71 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
  })
 
  it('POST /channels/reorder persists order, emits channels_reordered SSE, and validates 400/403', async () => {
-  const { app, store, url, dir } = await makeApp()
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'msg-reorder-route-'))
+  const dbPath = path.join(dir, 'messenger.db')
   try {
-    const humanHeaders = { 'x-naia-gate-verified': '1', 'x-ax-account-key': 'owner' }
-    const agentHeaders = { authorization: 'Bearer test-agent-token' }
+    const { app, headers: humanHeaders, agent, url } = await fixture({ dbPath })
+    const store = new MessengerStore(dbPath)
+    try {
+      const agentHeaders = agent
 
-    const listBefore = await app.inject({ method: 'GET', url: `${url}/channels`, headers: humanHeaders })
-    expect(listBefore.statusCode).toBe(200)
-    const nonDmBefore = listBefore.json().channels.filter((c: any) => c.kind !== 'dm')
-    expect(nonDmBefore.length).toBeGreaterThanOrEqual(3)
-    const dm = listBefore.json().channels.find((c: any) => c.kind === 'dm')
-    const reversed = nonDmBefore.map((c: any) => c.id).reverse()
+      const listBefore = await app.inject({ method: 'GET', url: `${url}/channels`, headers: humanHeaders })
+      expect(listBefore.statusCode).toBe(200)
+      const beforeArr = Array.isArray(listBefore.json()) ? listBefore.json() : listBefore.json().channels
+      const nonDmBefore = beforeArr.filter((c: any) => c.kind !== 'dm')
+      expect(nonDmBefore.length).toBeGreaterThanOrEqual(3)
+      const dm = beforeArr.find((c: any) => c.kind === 'dm')
+      const reversed = nonDmBefore.map((c: any) => c.id).reverse()
 
-    // Agent cannot reorder -> 403
-    const agentRes = await app.inject({
-      method: 'POST',
-      url: `${url}/channels/reorder`,
-      headers: agentHeaders,
-      payload: { order: reversed },
-    })
-    expect(agentRes.statusCode).toBe(403)
+      // Agent cannot reorder -> 403
+      const agentRes = await app.inject({
+        method: 'POST',
+        url: `${url}/channels/reorder`,
+        headers: agentHeaders,
+        payload: { order: reversed },
+      })
+      expect(agentRes.statusCode).toBe(403)
 
-    // Invalid payloads -> 400
-    for (const payload of [
-      { order: [] },
-      { order: 'not-an-array' },
-      { order: [reversed[0], reversed[0]] },
-      { order: ['unknown-channel-id'] },
-      ...(dm ? [{ order: [dm.id] }] : []),
-    ]) {
-      const bad = await app.inject({
+      // Invalid payloads -> 400
+      for (const payload of [
+        { order: [] },
+        { order: 'not-an-array' },
+        { order: [reversed[0], reversed[0]] },
+        { order: ['unknown-channel-id'] },
+        ...(dm ? [{ order: [dm.id] }] : []),
+      ]) {
+        const bad = await app.inject({
+          method: 'POST',
+          url: `${url}/channels/reorder`,
+          headers: humanHeaders,
+          payload,
+        })
+        expect(bad.statusCode).toBe(400)
+      }
+
+      // Valid reorder -> 200 + SSE channels_reordered
+      const beforeEvt = store.eventsAfter(0).at(-1)?.id ?? 0
+      const ok = await app.inject({
         method: 'POST',
         url: `${url}/channels/reorder`,
         headers: humanHeaders,
-        payload,
+        payload: { order: reversed },
       })
-      expect(bad.statusCode).toBe(400)
+      expect(ok.statusCode).toBe(200)
+      expect(ok.json().channels.filter((c: any) => c.kind !== 'dm').map((c: any) => c.id)).toEqual(reversed)
+
+      const events = store.eventsAfter(beforeEvt)
+      expect(events.some((e: any) => e.type === 'channels_reordered' && JSON.stringify(e.data?.order) === JSON.stringify(reversed))).toBe(true)
+
+      // Subsequent GET /channels reflects new order
+      const listAfter = await app.inject({ method: 'GET', url: `${url}/channels`, headers: humanHeaders })
+      expect(listAfter.statusCode).toBe(200)
+      const afterArr = Array.isArray(listAfter.json()) ? listAfter.json() : listAfter.json().channels
+      expect(afterArr.filter((c: any) => c.kind !== 'dm').map((c: any) => c.id)).toEqual(reversed)
+    } finally {
+      store.close()
     }
-
-    // Valid reorder -> 200 + SSE channels_reordered
-    const beforeEvt = store.eventsAfter(0).at(-1)?.id ?? 0
-    const ok = await app.inject({
-      method: 'POST',
-      url: `${url}/channels/reorder`,
-      headers: humanHeaders,
-      payload: { order: reversed },
-    })
-    expect(ok.statusCode).toBe(200)
-    expect(ok.json().channels.filter((c: any) => c.kind !== 'dm').map((c: any) => c.id)).toEqual(reversed)
-
-    const events = store.eventsAfter(beforeEvt)
-    expect(events.some((e: any) => e.type === 'channels_reordered' && JSON.stringify(e.data?.order) === JSON.stringify(reversed))).toBe(true)
-
-    // Subsequent GET /channels reflects new order
-    const listAfter = await app.inject({ method: 'GET', url: `${url}/channels`, headers: humanHeaders })
-    expect(listAfter.statusCode).toBe(200)
-    expect(listAfter.json().channels.filter((c: any) => c.kind !== 'dm').map((c: any) => c.id)).toEqual(reversed)
   } finally {
-    store.close()
     fs.rmSync(dir, { recursive: true, force: true })
   }
  })

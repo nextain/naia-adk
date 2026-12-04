@@ -1555,7 +1555,8 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.match(pickerEn, /Think more/)
   })
 
-  it("renders sidebar-channel-owner badge and draggable attribute on non-DM channels", () => {
+  it("renders sidebar-channel-owner badge and draggable attribute on non-DM channels", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
     const channels = [
       { id: "dev", name: "개발", kind: "channel" as const, visibility: "public" as const, unread: 0, owner_agent_id: "jina" },
       { id: "general", name: "자유", kind: "channel" as const, visibility: "public" as const, unread: 0, owner_agent_id: null },
