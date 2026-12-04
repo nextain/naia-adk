@@ -10,6 +10,7 @@ import { type DocTab } from "./tabs"
 import { formatMessage, getDict } from "../i18n/index.ts"
 import type { Locale } from "../i18n/types.ts"
 import { type Source, type TreeNode } from "./DocsView"
+import { docHashFromResponse } from "./doc-hash"
 
 export interface DocsViewState {
   activeTab: DocTab
@@ -125,8 +126,7 @@ export async function loadDocsViewState(params: {
           state.forbidden = true
           state.docError = dict["docs.forbidden"]
         } else if (res.ok) {
-          const etag = stripEtag(res.headers.get("etag") ?? "")
-          state.docBaseHash = etag
+          state.docBaseHash = docHashFromResponse(res)
           state.docContent = await res.text()
         } else {
           state.docError = formatMessage(dict["docs.docNotFound"], { status: res.status })
@@ -191,8 +191,7 @@ export async function loadDocsViewState(params: {
             state.forbidden = true
             state.docError = dict["docs.forbidden"]
           } else if (res.ok) {
-            const etag = stripEtag(res.headers.get("etag") ?? "")
-            state.docBaseHash = etag
+            state.docBaseHash = docHashFromResponse(res)
             state.docContent = await res.text()
           } else {
             state.docError = formatMessage(dict["docs.docNotFound"], { status: res.status })
@@ -226,8 +225,7 @@ export async function loadDocsViewState(params: {
         state.forbidden = true
         state.docError = dict["docs.forbidden"]
       } else if (res.ok) {
-        const etag = stripEtag(res.headers.get("etag") ?? "")
-        state.docBaseHash = etag
+        state.docBaseHash = docHashFromResponse(res)
         state.docContent = await res.text()
       } else {
         state.docError = formatMessage(dict["docs.docNotFound"], { status: res.status })
