@@ -389,7 +389,7 @@ export function WorkspaceDrawer({
               <button
                 key={id}
                 type="button"
-                data-testid={`workspace-drawer-tab-${id}`}
+                data-testid={`workspace-tab-${id}`}
                 onClick={() => {
                   setSelectedDocKey(null)
                   onTabChange(id)
