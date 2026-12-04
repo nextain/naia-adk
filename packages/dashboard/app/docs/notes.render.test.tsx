@@ -11,7 +11,7 @@ import {
   tokenizeNoteMentions,
   type NoteMentionCandidate,
 } from "./note-mentions.ts"
-import { LocaleProvider } from "../i18n/provider.tsx"
+import { I18nProvider } from "../i18n/provider.tsx"
 import { MSG_FORBIDDEN, MSG_QUOTE_WHOLE_DOC, type DocNoteItem } from "./kinds.ts"
 
 describe("NotesBanner 렌더 시험 (SP-05)", () => {
@@ -241,7 +241,7 @@ describe("문서 메모 @멘션 유틸 및 렌더 시험", () => {
     ]
 
     const htmlKo = renderToStaticMarkup(
-      <LocaleProvider initialLocale="ko">
+      <I18nProvider initialLocale="ko">
         <NotesPanel
           source="adk"
           path="common/marketing/post.md"
@@ -250,7 +250,7 @@ describe("문서 메모 @멘션 유틸 및 렌더 시험", () => {
           initialBody="검토 @"
           mentionCandidates={customCandidates}
         />
-      </LocaleProvider>,
+      </I18nProvider>,
     )
     assert.ok(htmlKo.includes('data-testid="note-mention-token"'))
     assert.ok(htmlKo.includes('data-mention-id="naia"'))
@@ -259,7 +259,7 @@ describe("문서 메모 @멘션 유틸 및 렌더 시험", () => {
     assert.ok(htmlKo.includes("운영봇"))
 
     const htmlEn = renderToStaticMarkup(
-      <LocaleProvider initialLocale="en">
+      <I18nProvider initialLocale="en">
         <NotesPanel
           source="adk"
           path="common/marketing/post.md"
@@ -268,7 +268,7 @@ describe("문서 메모 @멘션 유틸 및 렌더 시험", () => {
           initialBody="Check @ops"
           mentionCandidates={customCandidates}
         />
-      </LocaleProvider>,
+      </I18nProvider>,
     )
     assert.ok(htmlEn.includes('data-testid="note-mention-popover"'))
     assert.ok(htmlEn.includes("Select mention target"))
