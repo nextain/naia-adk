@@ -688,4 +688,68 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('supports mentionable groups CRUD, handle validation, duplicate handle 409, and member management', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'messenger-groups-store-'));
+    const dbPath = join(dir, 'messenger.db');
+    try {
+      const s = new MessengerStore(dbPath, () => 1_700_000_000_000) as any;
+      const human = { id: 'owner', kind: 'human' as const };
+      const agent = { id: 'minho', kind: 'agent' as const };
+
+      // Create group with initial members
+      const created = s.createGroup(
+        {
+          handle: 'devteam',
+          name: '개발팀',
+          members: [{ member_id: 'minho', member_kind: 'agent' }],
+        },
+        human,
+      );
+      expect(created.handle).toBe('devteam');
+      expect(created.name).toBe('개발팀');
+      expect(created.members).toEqual([{ member_id: 'minho', member_kind: 'agent' }]);
+
+      // Duplicate handle -> 409
+      try {
+        s.createGroup({ handle: 'devteam', name: '중복' }, human);
+        expect.unreachable('Expected duplicate handle to throw 409');
+      } catch (err: any) {
+        expect(err.statusCode).toBe(409);
+      }
+
+      // Invalid handles rejected (everyone, 전체, spaces)
+      for (const bad of ['everyone', '전체', 'bad handle', '']) {
+        expect(() => s.createGroup({ handle: bad, name: '잘못된' }, human)).toThrow();
+      }
+
+      // Agent cannot mutate groups
+      expect(() => s.createGroup({ handle: 'ops', name: '운영' }, agent)).toThrow();
+
+      // Add & remove members
+      s.addGroupMember(created.id, { member_id: 'jina', member_kind: 'agent' }, human);
+      s.addGroupMember(created.id, { member_id: 'alice', member_kind: 'human' }, human);
+      let listed = s.listGroups();
+      expect(listed).toHaveLength(1);
+      expect(listed[0].members).toHaveLength(3);
+
+      // Update handle & name
+      const updated = s.updateGroup(created.id, { handle: 'eng', name: '엔지니어링' }, human);
+      expect(updated.handle).toBe('eng');
+      expect(updated.name).toBe('엔지니어링');
+
+      // Remove member
+      s.removeGroupMember(created.id, 'alice', human);
+      listed = s.listGroups();
+      expect(listed[0].members.map((m: any) => m.member_id).sort()).toEqual(['jina', 'minho']);
+
+      // Delete group removes group and its members
+      s.deleteGroup(created.id, human);
+      expect(s.listGroups()).toEqual([]);
+      expect(s.db.prepare('SELECT * FROM messenger_group_members WHERE group_id = ?').all(created.id)).toEqual([]);
+      s.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

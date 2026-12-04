@@ -544,6 +544,77 @@ with sync_playwright() as p:
     )
     log_step("   Channel owner agent badge updated immediately and persisted across reload")
 
+    # 16. Mentionable groups: create group, add agent member, @autocomplete, send, and persist across reload
+    log_step("16. Create mentionable group devteam/개발팀, verify @ autocomplete, and persist across reload")
+    groups_btn = page.locator('[data-testid="groups-settings-btn"]')
+    groups_btn.wait_for(state="visible", timeout=10000)
+    groups_btn.click()
+    page.locator('[data-testid="groups-panel"]').wait_for(state="visible", timeout=10000)
+    page.locator('[data-testid="group-handle-input"]').fill("devteam")
+    page.locator('[data-testid="group-name-input"]').fill("개발팀")
+    page.locator('[data-testid="group-create-submit"]').click()
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="groups-panel"]');
+            return el && (el.textContent || '').includes('@devteam');
+        }""",
+        timeout=15000,
+    )
+    page.locator('[data-testid="group-quick-add-devteam-jina"]').click()
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="groups-panel"]');
+            return el && (el.textContent || '').includes('지나');
+        }""",
+        timeout=15000,
+    )
+    # Close groups panel and test @개발 autocomplete in Composer
+    page.locator('[data-testid="groups-panel-close"]').click()
+    composer = page.locator('[data-testid="composer-input"]').first
+    composer.click()
+    composer.fill("@개발")
+    mention_list = page.locator('[data-testid="mention-list"]')
+    mention_list.wait_for(state="visible", timeout=10000)
+    assert "@devteam" in (mention_list.text_content() or ""), f"Expected @devteam in mention-list, got: {mention_list.text_content()}"
+    mention_list.locator("button", has_text="@devteam").click()
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="composer-input"]');
+            return el && (el.value || '').includes('@devteam');
+        }""",
+        timeout=10000,
+    )
+    composer.press("End")
+    composer.type("그룹 멘션 확인")
+    page.locator('[data-testid="composer-send"]').first.click()
+    page.wait_for_function(
+        """() => {
+            const mentions = Array.from(document.querySelectorAll('[data-testid="msg-mention"]'));
+            return mentions.some(el => (el.textContent || '').trim() === '@devteam') && (document.body.textContent || '').includes('그룹 멘션 확인');
+        }""",
+        timeout=15000,
+    )
+    # Verify group persists across reload
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="channel-owner-badge"]');
+            return el && (el.textContent || '').includes('지나');
+        }""",
+        timeout=15000,
+    )
+    page.locator('[data-testid="groups-settings-btn"]').wait_for(state="visible", timeout=15000)
+    page.locator('[data-testid="groups-settings-btn"]').click()
+    page.locator('[data-testid="groups-panel"]').wait_for(state="visible", timeout=10000)
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="groups-panel"]');
+            return el && (el.textContent || '').includes('@devteam') && (el.textContent || '').includes('개발팀');
+        }""",
+        timeout=15000,
+    )
+    log_step("   Mentionable group created, autocompleted via @개발, sent, and persisted across reload")
+
     browser.close()
 
 result = {

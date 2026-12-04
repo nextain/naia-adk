@@ -114,6 +114,19 @@ export interface MessengerAvatar {
   updated_at: number
 }
 
+export interface MessengerGroupMember {
+  member_id: string
+  member_kind: "human" | "agent"
+}
+
+export interface MessengerGroup {
+  id: string
+  handle: string
+  name: string
+  members: MessengerGroupMember[]
+  created_at: number
+}
+
 export type AvatarMap = Record<string, MessengerAvatar>
 
 export function avatarKey(kind: "human" | "agent", id: string): string {
@@ -132,7 +145,7 @@ export interface MentionRole {
   label: string
 }
 export interface MentionCandidate extends MentionRole {
-  kind?: "role" | "human" | "broadcast"
+  kind?: "role" | "human" | "broadcast" | "group"
   insertText?: string
 }
 export const BROADCAST_MENTION_CANDIDATES: readonly MentionCandidate[] = [
@@ -751,6 +764,55 @@ export async function loadAlerts(fetchFn: typeof fetch = fetch): Promise<Messeng
   return (Array.isArray(data) ? data : data.alerts) ?? []
 }
 
+export async function fetchGroups(fetchFn: typeof fetch = fetch): Promise<MessengerGroup[]> {
+  const data = await readJson<{ groups?: MessengerGroup[] }>(await fetchFn(messengerUrl("/groups"), { cache: "no-store" }))
+  return Array.isArray(data.groups) ? data.groups : []
+}
+
+export async function createGroup(
+  input: { handle: string; name: string; members?: MessengerGroupMember[] },
+  fetchFn: typeof fetch = fetch,
+): Promise<MessengerGroup> {
+  return readJson<MessengerGroup>(await fetchFn(messengerUrl("/groups"), jsonInit("POST", input)))
+}
+
+export async function updateGroup(
+  groupId: string,
+  patch: { handle?: string; name?: string },
+  fetchFn: typeof fetch = fetch,
+): Promise<MessengerGroup> {
+  return readJson<MessengerGroup>(await fetchFn(messengerUrl(`/groups/${encodeURIComponent(groupId)}`), jsonInit("PATCH", patch)))
+}
+
+export async function deleteGroup(groupId: string, fetchFn: typeof fetch = fetch): Promise<void> {
+  const res = await fetchFn(messengerUrl(`/groups/${encodeURIComponent(groupId)}`), { method: "DELETE" })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+}
+
+export async function addGroupMember(
+  groupId: string,
+  member: MessengerGroupMember,
+  fetchFn: typeof fetch = fetch,
+): Promise<MessengerGroupMember> {
+  return readJson<MessengerGroupMember>(
+    await fetchFn(messengerUrl(`/groups/${encodeURIComponent(groupId)}/members`), jsonInit("POST", member)),
+  )
+}
+
+export async function removeGroupMember(
+  groupId: string,
+  memberId: string,
+  memberKind?: "human" | "agent",
+  fetchFn: typeof fetch = fetch,
+): Promise<void> {
+  const qs = memberKind ? `?member_kind=${encodeURIComponent(memberKind)}` : ""
+  const res = await fetchFn(
+    messengerUrl(`/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(memberId)}${qs}`),
+    { method: "DELETE" },
+  )
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+}
+
 export function attachmentHref(a: Attachment): string {
   return a.url || messengerUrl(`/attachments/${encodeURIComponent(a.id)}`)
 }
@@ -821,7 +883,7 @@ export function splitThreads(list: Message[]): { roots: Message[]; replies: Map<
 }
 
 // SSE 이벤트 반영. 서버가 보내는 모양이 약속보다 넓을 수 있어 아는 필드만 쓴다.
-export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "channel" | "channel_member" | "avatar_updated"
+export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "channel" | "channel_member" | "avatar_updated" | "group_updated"
 
 export interface MessengerState {
   channels: Channel[]

@@ -9,6 +9,7 @@ import {
   SAFE_BRIDGE_ID_RE,
   approvalDocWarning,
   extractMentions,
+  matchesGroupMention,
   type MessengerAvatar,
   type PushSubscriptionRaw,
 } from '../messenger-store.js'
@@ -132,7 +133,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     ;(req as any).messengerActor = who
     if (who.kind === 'human' && who.name) store.rememberHumanName(who.id,who.name)
     const params = req.params as any
-    if (params?.id && !req.routeOptions.url?.includes('/avatars/')) {
+    if (params?.id && !req.routeOptions.url?.includes('/avatars/') && !req.routeOptions.url?.includes('/groups/')) {
       const channelId = req.routeOptions.url?.includes('/channels/') ? params.id :
         (store.message(params.id,who)?.channel_id ?? (store.db.prepare('SELECT m.channel_id FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.id=?').get(params.id) as any)?.channel_id)
       if (channelId && !store.canAccess(channelId,who)) throw failure(403,'Channel membership required')
@@ -235,6 +236,43 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   })
   // The roles @mentions and DMs reach, so the dashboard offers the same list the server wakes.
   app.get('/roles', async req => { actor(req); return { roles: messengerRoles() } })
+  app.get('/groups', async req => {
+    actor(req)
+    return { groups: store.listGroups() }
+  })
+  app.post('/groups', async (req, reply) => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid group payload')
+    const group = store.createGroup({ handle: body.handle, name: body.name, members: body.members }, actor(req))
+    publish('group_updated', { action: 'created', group })
+    return reply.code(201).send(group)
+  })
+  app.patch('/groups/:id', async req => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid group payload')
+    const group = store.updateGroup(id(req), { handle: body.handle, name: body.name }, actor(req))
+    publish('group_updated', { action: 'updated', group })
+    return group
+  })
+  app.delete('/groups/:id', async req => {
+    const result = store.deleteGroup(id(req), actor(req))
+    publish('group_updated', { action: 'deleted', group_id: result.id })
+    return result
+  })
+  app.post('/groups/:id/members', async (req, reply) => {
+    const body = req.body as any
+    if (!body || typeof body !== 'object') throw failure(400, 'Invalid group member payload')
+    const member = store.addGroupMember(id(req), { member_id: body.member_id, member_kind: body.member_kind }, actor(req))
+    publish('group_updated', { action: 'member_added', group_id: id(req), member })
+    return reply.code(201).send(member)
+  })
+  app.delete('/groups/:id/members/:memberId', async req => {
+    const params = req.params as any
+    const q = req.query as any
+    const result = store.removeGroupMember(id(req), String(params.memberId), actor(req), typeof q?.member_kind === 'string' ? q.member_kind : undefined)
+    publish('group_updated', { action: 'member_removed', group_id: id(req), member_id: result.member_id })
+    return result
+  })
   app.get('/channels/:id/messages', async req => {
     const q = req.query as any
     const limit = q.limit === undefined ? 50 : Number(q.limit)
@@ -308,6 +346,15 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
             if (!memberIdsLower.has(mentioned)) continue
           }
           targets.add(mentioned)
+        }
+        for (const group of store.listGroups()) {
+          if (!matchesGroupMention(result.body, group)) continue
+          for (const gm of group.members) {
+            const memberLower = gm.member_id.toLowerCase()
+            if (memberLower === authorLower) continue
+            if (!store.canAccess(result.channel_id, { id: gm.member_id, kind: gm.member_kind })) continue
+            targets.add(gm.member_id)
+          }
         }
         if (targets.size > 0) {
           const subs = store.listRawPushSubscriptionsForActors(Array.from(targets))
