@@ -930,6 +930,34 @@ export function saveLastChannelId(channelId: string): void {
   }
 }
 
+export const COLLAPSED_THREADS_STORAGE_KEY = "naia-messenger-collapsed-threads"
+
+export function loadCollapsedThreadChannels(): Record<string, boolean> {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return {}
+    const raw = window.localStorage.getItem(COLLAPSED_THREADS_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
+    const result: Record<string, boolean> = {}
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "boolean") result[k] = v
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
+export function saveCollapsedThreadChannels(map: Record<string, boolean>): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return
+    window.localStorage.setItem(COLLAPSED_THREADS_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function resolveInitialChannelId(channels: Channel[], savedId: string | null): string | null {
   if (savedId && channels.some((c) => c.id === savedId)) return savedId
   return channels[0]?.id ?? null
