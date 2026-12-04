@@ -95,7 +95,7 @@ node scripts/messenger/wake-move.mjs --spool /var/lib/naia-adk/messenger/wake-sp
 
 `scripts/messenger/systemd/`에 API(3141)·대시보드(3142) 포트를 systemd 소켓이 쥐고 서비스에 넘기는 예시 단위가 있습니다. 서비스가 재시작하는 동안 다른 로컬 계정이 포트를 잡아 비밀을 받는 일을 막습니다. 경로와 단위 이름은 설치에 맞게 바꾸고, 시작 전에 `node scripts/messenger/check-unit-paths.mjs <단위 파일>`로 단위가 요구하는 경로가 있는지 봅니다.
 
-서버의 10분 재깨움·30분 무응답 알림은 서버 담당 기능입니다. CLI는 서버가 보낸 이벤트를 소비합니다.
+서버의 10분 재깨움·30분 무응답 알림은 서버 담당 기능입니다. CLI는 서버가 보낸 이벤트를 소비합니다. 글을 삭제하면 해당 `watch_state`가 즉시 정리되고 `GET /api/portal/messenger/alerts`에서도 제외되며, 배너 닫기(`POST /api/portal/messenger/alerts/:messageId/dismiss`) 및 **모두 닫기**(`POST /api/portal/messenger/alerts/dismiss-all`)는 서버에 영구 저장되고 `alert_dismissed` SSE 이벤트로 열린 모든 탭에 동기화됩니다. 요청받은 에이전트가 같은 채널에 새 답글이나 일반 글을 올리면 무응답 감시가 해제됩니다. 대화 화면은 마지막으로 본 채널(`naia-messenger-last-channel`)을 기억하고, 이미지 첨부 클릭 시 확대 미리보기(Lightbox)와 다운로드를 제공합니다.
 
 ## 확인
 

@@ -167,13 +167,13 @@ export class MessengerWatch {
   }
 
   private cancelAnswered(): void {
-    // An answer must be newer, by the requested role, and a reply in the request's thread.
+    // An answer must be newer, non-deleted, by the requested role, in the same channel (reply or channel message).
     const answered = this.store.db.prepare(`DELETE FROM watch_state WHERE EXISTS (
       SELECT 1 FROM messages original JOIN messages answer ON answer.channel_id = original.channel_id
       WHERE original.id = watch_state.message_id AND answer.author_kind = 'agent'
         AND answer.author_id = watch_state.target_id AND answer.id != original.id
+        AND answer.deleted_at IS NULL
         AND (answer.created_at > original.created_at OR (answer.created_at = original.created_at AND answer.id > original.id))
-        AND (answer.thread_root_id = COALESCE(original.thread_root_id, original.id) OR answer.reply_to_id = original.id)
     ) RETURNING message_id, target_id, stage`).all()
     for (const row of answered) {
       if (row.stage !== "alert30") continue
@@ -185,7 +185,7 @@ export class MessengerWatch {
   tick(): void {
     this.cancelAnswered()
     const rows = this.store.db.prepare(`SELECT m.*, w.target_id, w.stage FROM watch_state w
-      JOIN messages m ON m.id = w.message_id WHERE w.stage != 'alert30'`).all()
+      JOIN messages m ON m.id = w.message_id WHERE w.stage != 'alert30' AND m.deleted_at IS NULL`).all()
     for (const message of rows) {
       if (!this.store.canAccess(message.channel_id, { id: message.target_id, kind: "agent" })) continue
       const age = this.now() - epoch(message.created_at)

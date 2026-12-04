@@ -1,7 +1,7 @@
 "use client"
 
-import React, { useState } from "react"
-import { CalendarPlus, CornerDownRight, FileText, MessageSquare, Paperclip, Pencil, Pin, PinOff, SmilePlus, Trash2 } from "lucide-react"
+import React, { useEffect, useState } from "react"
+import { CalendarPlus, CornerDownRight, Download, FileText, MessageSquare, Paperclip, Pencil, Pin, PinOff, SmilePlus, Trash2, X } from "lucide-react"
 import { copyTextToClipboard } from "../docs/clipboard"
 import { MessageBody } from "./MessageBody"
 import {
@@ -359,6 +359,16 @@ export function MessageItem({
   const [deleteError, setDeleteError] = useState<string | null>(initialDeleteError)
   const [pinBusy, setPinBusy] = useState(false)
   const [pinError, setPinError] = useState<string | null>(initialPinError)
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null)
+
+  useEffect(() => {
+    if (!lightboxImage) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxImage(null)
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [lightboxImage])
   const isDeleted = Boolean(message.deleted_at)
   const isEdited = Boolean(message.edited_at) && !isDeleted
   const isMine = Boolean(viewerId && message.author_id === viewerId && message.author_kind === viewerKind)
@@ -506,9 +516,15 @@ export function MessageItem({
           <div className="mt-1.5 flex flex-wrap gap-2">
             {message.attachments.map((a) =>
               a.mime?.startsWith("image/") ? (
-                <a key={a.id} href={attachmentHref(a)} target="_blank" rel="noreferrer">
+                <button
+                  key={a.id}
+                  type="button"
+                  data-testid="msg-image-preview-btn"
+                  onClick={() => setLightboxImage({ url: attachmentHref(a), name: a.name })}
+                  className="block rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-zoom-in"
+                >
                   <img src={attachmentHref(a)} alt={a.name} className="max-h-48 max-w-full rounded-md border border-neutral-800" />
-                </a>
+                </button>
               ) : (
                 <a
                   key={a.id}
@@ -522,6 +538,49 @@ export function MessageItem({
                 </a>
               ),
             )}
+          </div>
+        )}
+        {lightboxImage && (
+          <div
+            data-testid="image-lightbox"
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setLightboxImage(null)}
+            className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/80 p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex flex-col items-center gap-3 max-w-[92vw] max-h-[92vh]"
+            >
+              <div className="flex w-full items-center justify-between gap-4 text-sm text-white">
+                <span className="truncate font-medium">{lightboxImage.name}</span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href={lightboxImage.url}
+                    download={lightboxImage.name}
+                    data-testid="image-lightbox-download"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-white/30 bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/20"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{t("msg.download")}</span>
+                  </a>
+                  <button
+                    type="button"
+                    data-testid="image-lightbox-close"
+                    aria-label={t("msg.closePreview")}
+                    onClick={() => setLightboxImage(null)}
+                    className="rounded-md p-1 text-white hover:bg-white/20"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <img
+                src={lightboxImage.url}
+                alt={lightboxImage.name}
+                className="max-w-[90vw] max-h-[85vh] object-contain rounded-md border border-neutral-700 bg-neutral-950"
+              />
+            </div>
           </div>
         )}
         {deleteError && (

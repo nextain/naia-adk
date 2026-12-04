@@ -764,6 +764,52 @@ export async function loadAlerts(fetchFn: typeof fetch = fetch): Promise<Messeng
   return (Array.isArray(data) ? data : data.alerts) ?? []
 }
 
+export async function dismissAlert(messageId: string, targetId?: string, fetchFn: typeof fetch = fetch): Promise<void> {
+  await readJson(
+    await fetchFn(messengerUrl(`/alerts/${encodeURIComponent(messageId)}/dismiss`), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(targetId ? { target_id: targetId } : {}),
+    }),
+  )
+}
+
+export async function dismissAllAlerts(fetchFn: typeof fetch = fetch): Promise<void> {
+  await readJson(
+    await fetchFn(messengerUrl("/alerts/dismiss-all"), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({}),
+    }),
+  )
+}
+
+export const LAST_CHANNEL_STORAGE_KEY = "naia-messenger-last-channel"
+
+export function readLastChannelId(): string | null {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return null
+    const val = window.localStorage.getItem(LAST_CHANNEL_STORAGE_KEY)
+    return val && val.trim() ? val.trim() : null
+  } catch {
+    return null
+  }
+}
+
+export function saveLastChannelId(channelId: string): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return
+    window.localStorage.setItem(LAST_CHANNEL_STORAGE_KEY, channelId)
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function resolveInitialChannelId(channels: Channel[], savedId: string | null): string | null {
+  if (savedId && channels.some((c) => c.id === savedId)) return savedId
+  return channels[0]?.id ?? null
+}
+
 export async function fetchGroups(fetchFn: typeof fetch = fetch): Promise<MessengerGroup[]> {
   const data = await readJson<{ groups?: MessengerGroup[] }>(await fetchFn(messengerUrl("/groups"), { cache: "no-store" }))
   return Array.isArray(data.groups) ? data.groups : []
@@ -883,7 +929,7 @@ export function splitThreads(list: Message[]): { roots: Message[]; replies: Map<
 }
 
 // SSE 이벤트 반영. 서버가 보내는 모양이 약속보다 넓을 수 있어 아는 필드만 쓴다.
-export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "channel" | "channel_member" | "avatar_updated" | "group_updated"
+export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "alert_dismissed" | "channel" | "channel_member" | "avatar_updated" | "group_updated"
 
 export interface MessengerState {
   channels: Channel[]
@@ -970,6 +1016,16 @@ export function applyStreamEvent(
     }
     if (state.alerts.some((a) => a.message_id === data.message_id && a.target_id === data.target_id)) return { state }
     return { state: { ...state, alerts: [...state.alerts, data as MessengerAlert] } }
+  }
+  if (type === "alert_dismissed") {
+    if (data.all) return { state: { ...state, alerts: [] } }
+    if (!data.message_id) return { state }
+    return {
+      state: {
+        ...state,
+        alerts: state.alerts.filter((a) => a.message_id !== data.message_id || (data.target_id && a.target_id !== data.target_id)),
+      },
+    }
   }
   if (type === "channel" || type === "channel_member") {
     return { state, refetchChannels: true }

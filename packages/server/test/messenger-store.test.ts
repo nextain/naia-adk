@@ -752,4 +752,20 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('deleteMessage immediately clears watch_state rows for the deleted message', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'messenger-del-watch-'));
+    try {
+      const s = new MessengerStore(join(dir, 'messenger.db'));
+      const human = { id: 'owner', kind: 'human' as const };
+      const msg = s.createMessage('업무-요청', human, '@jina 확인 부탁');
+      s.db.prepare("INSERT INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'alert30', ?)").run(msg.id, 'jina', s.now());
+      expect(s.db.prepare('SELECT * FROM watch_state WHERE message_id = ?').all(msg.id)).toHaveLength(1);
+      s.deleteMessage(human, msg.id);
+      expect(s.db.prepare('SELECT * FROM watch_state WHERE message_id = ?').all(msg.id)).toHaveLength(0);
+      s.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
