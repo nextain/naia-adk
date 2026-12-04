@@ -1,10 +1,11 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { AlertTriangle, ArrowDown, ChevronLeft, Hash, Lock, Pin, Plus, Search, Settings, User, X } from "lucide-react"
+import { AlertTriangle, ArrowDown, Calendar, CheckCircle2, ChevronLeft, ClipboardList, FileText, Hash, Lock, Pin, Plus, Search, Settings, User, X } from "lucide-react"
 import { PanelResizer } from "../docs/PanelResizer"
 import { Composer, createComposerDraft, setDraftText, type ComposerDraft } from "./Composer"
 import { DocPreview } from "./DocPreview"
+import { WorkspaceDrawer, type WorkspaceTab } from "./WorkspaceDrawer"
 import { ActorAvatar, MessageItem } from "./MessageItem"
 import { AvatarSettingsPanel } from "./AvatarSettingsPanel"
 import { ScheduleAddPanel } from "./ScheduleAddPanel"
@@ -95,6 +96,7 @@ export type SidePanel =
   | { kind: "doc"; key: string }
   | { kind: "schedule"; message: Message }
   | { kind: "channel-settings" }
+  | { kind: "workspace"; tab: WorkspaceTab }
   | null
 
 export interface MessengerViewProps {
@@ -1255,6 +1257,30 @@ export function MessengerView({
           await refreshMembers(activeChannel.id)
         }}
       />
+    ) : panel?.kind === "workspace" ? (
+      <WorkspaceDrawer
+        tab={panel.tab}
+        onTabChange={(nextTab) => setPanel({ kind: "workspace", tab: nextTab })}
+        onClose={() => setPanel(null)}
+        onCiteToChat={
+          activeId
+            ? (markdown) => {
+                updateMainDraft(activeId)((prev) => setDraftText(prev, appendQuoteToDraft(prev.text, markdown)))
+                setComposerFocusSignal((n) => n + 1)
+              }
+            : undefined
+        }
+        onQuoteDocToChat={
+          activeId
+            ? ({ docKey, title, quote }) => {
+                const quoteBlock = formatDocQuoteForChat({ docKey, title, quote })
+                updateMainDraft(activeId)((prev) => setDraftText(prev, appendQuoteToDraft(prev.text, quoteBlock)))
+                setComposerFocusSignal((n) => n + 1)
+              }
+            : undefined
+        }
+        fetchFn={fetchFn}
+      />
     ) : panel?.kind === "doc" ? (
       <DocPreview
         key={panel.key}
@@ -1550,6 +1576,33 @@ export function MessengerView({
                   </ul>
                 </div>
               )}
+              <div data-testid="workspace-switcher" className="flex items-center gap-0.5 rounded-md border border-neutral-800 bg-neutral-900/60 p-0.5">
+                {(
+                  [
+                    { id: "docs", label: t("msg.wsDocs"), Icon: FileText },
+                    { id: "schedule", label: t("msg.wsSchedule"), Icon: Calendar },
+                    { id: "decisions", label: t("msg.wsDecisions"), Icon: CheckCircle2 },
+                    { id: "work", label: t("msg.wsWork"), Icon: ClipboardList },
+                  ] as const
+                ).map(({ id, label, Icon }) => {
+                  const active = panel?.kind === "workspace" && panel.tab === id
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      data-testid={`workspace-tab-${id}`}
+                      aria-pressed={active}
+                      onClick={() => setPanel((prev) => (prev?.kind === "workspace" && prev.tab === id ? null : { kind: "workspace", tab: id }))}
+                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                        active ? "bg-neutral-700 text-white" : "text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                      }`}
+                    >
+                      <Icon className="w-3 h-3 shrink-0" />
+                      <span className="max-md:hidden">{label}</span>
+                    </button>
+                  )
+                })}
+              </div>
               <form data-testid="message-search-form" onSubmit={handleSearch} className="relative flex items-center">
                 <Search className="pointer-events-none absolute left-2 w-3.5 h-3.5 text-neutral-500" />
                 <input

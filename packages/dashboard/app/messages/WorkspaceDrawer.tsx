@@ -1,0 +1,548 @@
+"use client"
+
+import React, { useCallback, useEffect, useState } from "react"
+import { Calendar, CheckCircle2, ClipboardList, ExternalLink, FileText, Folder, MessageSquareQuote, X } from "lucide-react"
+import { DocPreview, type DocQuotePayload } from "./DocPreview"
+import { useLocale, useT } from "../i18n/provider.tsx"
+import type { Locale } from "../i18n/types.ts"
+
+export type WorkspaceTab = "docs" | "schedule" | "decisions" | "work"
+
+export interface WorkspaceDocSource {
+  name: string
+  label?: string
+}
+
+export interface WorkspaceDocFile {
+  name: string
+  path: string
+}
+
+export interface WorkspaceDocsState {
+  sources: WorkspaceDocSource[]
+  source: string
+  path: string
+  folders: string[]
+  files: WorkspaceDocFile[]
+}
+
+export interface WorkspaceScheduleItem {
+  id: string
+  title: string
+  startDate: string
+  endDate?: string
+  category?: string
+}
+
+export interface WorkspaceDecisionItem {
+  id: string
+  title: string
+  status: string
+  kind?: string
+}
+
+export interface WorkspaceWorkItem {
+  id: string
+  title: string
+  role: string
+  status: string
+  due?: string | null
+}
+
+export interface WorkspaceInitialData {
+  docs?: WorkspaceDocsState
+  schedule?: WorkspaceScheduleItem[]
+  decisions?: WorkspaceDecisionItem[]
+  work?: WorkspaceWorkItem[]
+}
+
+const FULL_PAGE_HREF: Record<WorkspaceTab, string> = {
+  docs: "/docs",
+  schedule: "/schedule",
+  decisions: "/decisions",
+  work: "/work",
+}
+
+export function formatWorkspaceCite(
+  tab: WorkspaceTab,
+  item: { title: string; meta?: string; href?: string },
+  locale: Locale = "ko",
+): string {
+  const prefixMap: Record<WorkspaceTab, string> =
+    locale === "en"
+      ? { docs: "Doc", schedule: "Schedule", decisions: "Decision", work: "Work" }
+      : { docs: "문서", schedule: "일정", decisions: "결정", work: "작업" }
+  const prefix = prefixMap[tab]
+  const label = item.href ? `[${item.title}](${item.href})` : item.title
+  const suffix = item.meta ? ` (${item.meta})` : ""
+  return `- [${prefix}] ${label}${suffix}`
+}
+
+function isoDateOffset(days: number): string {
+  const d = new Date()
+  d.setDate(d.getDate() + days)
+  return d.toISOString().slice(0, 10)
+}
+
+export function WorkspaceDrawer({
+  tab,
+  onTabChange,
+  onClose,
+  onCiteToChat,
+  onQuoteDocToChat,
+  fetchFn = fetch,
+  initialData,
+}: {
+  tab: WorkspaceTab
+  onTabChange: (tab: WorkspaceTab) => void
+  onClose: () => void
+  onCiteToChat?: (markdown: string) => void
+  onQuoteDocToChat?: (payload: DocQuotePayload) => void
+  fetchFn?: typeof fetch
+  initialData?: WorkspaceInitialData
+}) {
+  const locale = useLocale()
+  const t = useT()
+
+  const [selectedDocKey, setSelectedDocKey] = useState<string | null>(null)
+  const [docsState, setDocsState] = useState<WorkspaceDocsState>(
+    initialData?.docs ?? { sources: [], source: "", path: "", folders: [], files: [] },
+  )
+  const [docsStatus, setDocsStatus] = useState<"idle" | "loading" | "ready" | "error">(initialData?.docs ? "ready" : "idle")
+
+  const [scheduleItems, setScheduleItems] = useState<WorkspaceScheduleItem[]>(initialData?.schedule ?? [])
+  const [scheduleStatus, setScheduleStatus] = useState<"idle" | "loading" | "ready" | "error">(
+    initialData?.schedule ? "ready" : "idle",
+  )
+
+  const [decisionItems, setDecisionItems] = useState<WorkspaceDecisionItem[]>(initialData?.decisions ?? [])
+  const [decisionsStatus, setDecisionsStatus] = useState<"idle" | "loading" | "ready" | "error">(
+    initialData?.decisions ? "ready" : "idle",
+  )
+
+  const [workItems, setWorkItems] = useState<WorkspaceWorkItem[]>(initialData?.work ?? [])
+  const [workStatus, setWorkStatus] = useState<"idle" | "loading" | "ready" | "error">(initialData?.work ? "ready" : "idle")
+
+  const loadFolder = useCallback(
+    async (source: string, folderPath: string, sourcesOverride?: WorkspaceDocSource[]) => {
+      if (!source) {
+        setDocsStatus("ready")
+        return
+      }
+      setDocsStatus("loading")
+      try {
+        const q = new URLSearchParams({ source })
+        if (folderPath) q.set("path", folderPath)
+        const res = await fetchFn(`/api/portal/folder?${q.toString()}`, { cache: "no-store" })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const json = (await res.json()) as {
+          folders?: Array<string | { name: string; path?: string }>
+          files?: Array<string | { name: string; path?: string }>
+        }
+        const folders = (Array.isArray(json.folders) ? json.folders : []).map((f) => (typeof f === "string" ? f : f.name))
+        const files = (Array.isArray(json.files) ? json.files : []).map((f) => {
+          if (typeof f === "string") {
+            return { name: f, path: folderPath ? `${folderPath}/${f}` : f }
+          }
+          return { name: f.name, path: f.path ?? (folderPath ? `${folderPath}/${f.name}` : f.name) }
+        })
+        setDocsState((prev) => ({
+          sources: sourcesOverride ?? prev.sources,
+          source,
+          path: folderPath,
+          folders,
+          files,
+        }))
+        setDocsStatus("ready")
+      } catch {
+        setDocsStatus("error")
+      }
+    },
+    [fetchFn],
+  )
+
+  useEffect(() => {
+    if (tab !== "docs" || initialData?.docs || docsStatus !== "idle") return
+    let alive = true
+    setDocsStatus("loading")
+    fetchFn("/api/portal", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((json: { sources?: WorkspaceDocSource[] }) => {
+        if (!alive) return
+        const sources = Array.isArray(json?.sources) ? json.sources : []
+        if (sources.length === 0) {
+          setDocsState({ sources: [], source: "", path: "", folders: [], files: [] })
+          setDocsStatus("ready")
+          return
+        }
+        void loadFolder(sources[0].name, "", sources)
+      })
+      .catch(() => {
+        if (alive) setDocsStatus("error")
+      })
+    return () => {
+      alive = false
+    }
+  }, [tab, initialData?.docs, docsStatus, fetchFn, loadFolder])
+
+  useEffect(() => {
+    if (tab !== "schedule" || initialData?.schedule || scheduleStatus !== "idle") return
+    let alive = true
+    setScheduleStatus("loading")
+    const from = isoDateOffset(-7)
+    const to = isoDateOffset(30)
+    fetchFn(`/api/portal/schedule/company?from=${from}&to=${to}`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((json: { items?: WorkspaceScheduleItem[] }) => {
+        if (!alive) return
+        setScheduleItems(Array.isArray(json?.items) ? json.items : [])
+        setScheduleStatus("ready")
+      })
+      .catch(() => {
+        if (alive) setScheduleStatus("error")
+      })
+    return () => {
+      alive = false
+    }
+  }, [tab, initialData?.schedule, scheduleStatus, fetchFn])
+
+  useEffect(() => {
+    if (tab !== "decisions" || initialData?.decisions || decisionsStatus !== "idle") return
+    let alive = true
+    setDecisionsStatus("loading")
+    fetchFn("/api/portal/decisions", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((json: { pending?: WorkspaceDecisionItem[]; history?: WorkspaceDecisionItem[] }) => {
+        if (!alive) return
+        const pending = Array.isArray(json?.pending) ? json.pending : []
+        const history = Array.isArray(json?.history) ? json.history.slice(0, 10) : []
+        setDecisionItems([...pending, ...history])
+        setDecisionsStatus("ready")
+      })
+      .catch(() => {
+        if (alive) setDecisionsStatus("error")
+      })
+    return () => {
+      alive = false
+    }
+  }, [tab, initialData?.decisions, decisionsStatus, fetchFn])
+
+  useEffect(() => {
+    if (tab !== "work" || initialData?.work || workStatus !== "idle") return
+    let alive = true
+    setWorkStatus("loading")
+    fetchFn("/api/portal/ledger", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((json: { cards?: WorkspaceWorkItem[] }) => {
+        if (!alive) return
+        const cards = Array.isArray(json?.cards) ? json.cards : []
+        const open = cards.filter((c) => c.status !== "done" && c.status !== "dropped")
+        const recent = open.length > 0 ? open.slice(0, 25) : cards.slice(0, 15)
+        setWorkItems(recent)
+        setWorkStatus("ready")
+      })
+      .catch(() => {
+        if (alive) setWorkStatus("error")
+      })
+    return () => {
+      alive = false
+    }
+  }, [tab, initialData?.work, workStatus, fetchFn])
+
+  const tabs: Array<{ id: WorkspaceTab; label: string; Icon: typeof FileText }> = [
+    { id: "docs", label: t("msg.wsDocs"), Icon: FileText },
+    { id: "schedule", label: t("msg.wsSchedule"), Icon: Calendar },
+    { id: "decisions", label: t("msg.wsDecisions"), Icon: CheckCircle2 },
+    { id: "work", label: t("msg.wsWork"), Icon: ClipboardList },
+  ]
+
+  const parentPath = docsState.path.includes("/")
+    ? docsState.path.slice(0, docsState.path.lastIndexOf("/"))
+    : ""
+
+  return (
+    <section
+      data-testid="workspace-drawer"
+      aria-label="Workspace Hub"
+      className="flex h-full min-h-0 flex-col bg-neutral-950"
+    >
+      <header className="flex items-center justify-between gap-1.5 border-b border-neutral-800 px-2.5 py-2">
+        <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
+          {tabs.map(({ id, label, Icon }) => {
+            const active = tab === id
+            return (
+              <button
+                key={id}
+                type="button"
+                data-testid={`workspace-drawer-tab-${id}`}
+                onClick={() => {
+                  setSelectedDocKey(null)
+                  onTabChange(id)
+                }}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                  active
+                    ? "bg-neutral-800 text-white"
+                    : "text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200"
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{label}</span>
+              </button>
+            )
+          })}
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <a
+            href={FULL_PAGE_HREF[tab]}
+            data-testid="workspace-open-full"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white whitespace-nowrap"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span className="max-sm:hidden">{t("msg.wsOpenFullPage")}</span>
+          </a>
+          <button
+            type="button"
+            data-testid="workspace-close"
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="rounded-md p-1 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {tab === "docs" && selectedDocKey ? (
+          <div className="flex h-full min-h-0 flex-col">
+            <div className="border-b border-neutral-800 px-3 py-1.5">
+              <button
+                type="button"
+                data-testid="workspace-doc-back"
+                onClick={() => setSelectedDocKey(null)}
+                className="text-xs text-neutral-300 hover:text-white"
+              >
+                {t("msg.wsBackToList")}
+              </button>
+            </div>
+            <div className="min-h-0 flex-1">
+              <DocPreview
+                docKey={selectedDocKey}
+                onClose={() => setSelectedDocKey(null)}
+                onQuoteToChat={onQuoteDocToChat}
+                fetchFn={fetchFn}
+              />
+            </div>
+          </div>
+        ) : tab === "docs" ? (
+          <div className="p-3 space-y-2.5">
+            {docsState.sources.length > 1 && (
+              <div className="flex flex-wrap gap-1">
+                {docsState.sources.map((src) => (
+                  <button
+                    key={src.name}
+                    type="button"
+                    onClick={() => void loadFolder(src.name, "")}
+                    className={`rounded px-2 py-0.5 text-xs ${
+                      docsState.source === src.name
+                        ? "bg-neutral-800 text-white"
+                        : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
+                    }`}
+                  >
+                    {src.label ?? src.name}
+                  </button>
+                ))}
+              </div>
+            )}
+            {docsState.path && (
+              <button
+                type="button"
+                onClick={() => void loadFolder(docsState.source, parentPath)}
+                className="text-xs text-neutral-400 hover:text-white"
+              >
+                ← ../{parentPath}
+              </button>
+            )}
+            {docsStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
+            {docsStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
+            {docsStatus === "ready" && docsState.folders.length === 0 && docsState.files.length === 0 && (
+              <p className="text-xs text-neutral-500">{t("msg.wsDocsEmpty")}</p>
+            )}
+            <ul className="space-y-1">
+              {docsState.folders.map((folder) => (
+                <li key={`f:${folder}`}>
+                  <button
+                    type="button"
+                    onClick={() => void loadFolder(docsState.source, docsState.path ? `${docsState.path}/${folder}` : folder)}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-900"
+                  >
+                    <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="truncate">{folder}</span>
+                  </button>
+                </li>
+              ))}
+              {docsState.files.map((file) => {
+                const href = `/docs?source=${encodeURIComponent(docsState.source)}&path=${encodeURIComponent(file.path)}`
+                return (
+                  <li
+                    key={`d:${file.path}`}
+                    className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 hover:bg-neutral-900"
+                  >
+                    <button
+                      type="button"
+                      data-testid="workspace-doc-item"
+                      onClick={() => setSelectedDocKey(`${docsState.source}/${file.path}`)}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs text-neutral-100 hover:text-white"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                      <span className="truncate">{file.name}</span>
+                    </button>
+                    {onCiteToChat && (
+                      <button
+                        type="button"
+                        data-testid="workspace-cite-btn"
+                        title={t("msg.wsCiteInChat")}
+                        onClick={() =>
+                          onCiteToChat(formatWorkspaceCite("docs", { title: file.name, href }, locale))
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                      >
+                        <MessageSquareQuote className="w-3 h-3" />
+                        <span>{t("msg.wsCite")}</span>
+                      </button>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        ) : tab === "schedule" ? (
+          <div className="p-3 space-y-2">
+            {scheduleStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
+            {scheduleStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
+            {scheduleStatus === "ready" && scheduleItems.length === 0 && (
+              <p className="text-xs text-neutral-500">{t("msg.wsScheduleEmpty")}</p>
+            )}
+            <ul className="space-y-1.5">
+              {scheduleItems.map((item) => {
+                const dateLabel =
+                  item.endDate && item.endDate !== item.startDate
+                    ? `${item.startDate} ~ ${item.endDate}`
+                    : item.startDate
+                return (
+                  <li
+                    key={item.id}
+                    className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
+                      <div className="mt-0.5 text-[11px] text-neutral-400">{dateLabel}</div>
+                    </div>
+                    {onCiteToChat && (
+                      <button
+                        type="button"
+                        data-testid="workspace-cite-btn"
+                        title={t("msg.wsCiteInChat")}
+                        onClick={() =>
+                          onCiteToChat(formatWorkspaceCite("schedule", { title: item.title, meta: dateLabel }, locale))
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                      >
+                        <MessageSquareQuote className="w-3 h-3" />
+                        <span>{t("msg.wsCite")}</span>
+                      </button>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        ) : tab === "decisions" ? (
+          <div className="p-3 space-y-2">
+            {decisionsStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
+            {decisionsStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
+            {decisionsStatus === "ready" && decisionItems.length === 0 && (
+              <p className="text-xs text-neutral-500">{t("msg.wsDecisionsEmpty")}</p>
+            )}
+            <ul className="space-y-1.5">
+              {decisionItems.map((item) => (
+                <li
+                  key={item.id}
+                  className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <span className="rounded bg-amber-950 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                        {item.status}
+                      </span>
+                      {item.kind && <span className="text-[11px] text-neutral-500">{item.kind}</span>}
+                    </div>
+                  </div>
+                  {onCiteToChat && (
+                    <button
+                      type="button"
+                      data-testid="workspace-cite-btn"
+                      title={t("msg.wsCiteInChat")}
+                      onClick={() =>
+                        onCiteToChat(formatWorkspaceCite("decisions", { title: item.title, meta: item.status }, locale))
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                    >
+                      <MessageSquareQuote className="w-3 h-3" />
+                      <span>{t("msg.wsCite")}</span>
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <div className="p-3 space-y-2">
+            {workStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
+            {workStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
+            {workStatus === "ready" && workItems.length === 0 && (
+              <p className="text-xs text-neutral-500">{t("msg.wsWorkEmpty")}</p>
+            )}
+            <ul className="space-y-1.5">
+              {workItems.map((item) => (
+                <li
+                  key={item.id}
+                  className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <span className="rounded bg-blue-950 px-1.5 py-0.5 text-[10px] font-medium text-blue-200">
+                        {item.role}
+                      </span>
+                      <span className="rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-300">
+                        {item.status}
+                      </span>
+                    </div>
+                  </div>
+                  {onCiteToChat && (
+                    <button
+                      type="button"
+                      data-testid="workspace-cite-btn"
+                      title={t("msg.wsCiteInChat")}
+                      onClick={() =>
+                        onCiteToChat(
+                          formatWorkspaceCite("work", { title: item.title, meta: `${item.role}/${item.status}` }, locale),
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                    >
+                      <MessageSquareQuote className="w-3 h-3" />
+                      <span>{t("msg.wsCite")}</span>
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}
