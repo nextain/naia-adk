@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AlertTriangle, ArrowDown, ChevronLeft, Hash, Lock, Pin, Plus, Search, Settings, User, X } from "lucide-react"
 import { PanelResizer } from "../docs/PanelResizer"
-import { Composer, createComposerDraft, type ComposerDraft } from "./Composer"
+import { Composer, createComposerDraft, setDraftText, type ComposerDraft } from "./Composer"
 import { DocPreview } from "./DocPreview"
 import { ActorAvatar, MessageItem } from "./MessageItem"
 import { AvatarSettingsPanel } from "./AvatarSettingsPanel"
@@ -12,6 +12,7 @@ import {
   MESSENGER_API,
   addChannelMember,
   alertTextFor,
+  appendQuoteToDraft,
   applyStreamEvent,
   avatarKey,
   channelLabel,
@@ -22,6 +23,7 @@ import {
   fetchChannelMembers,
   fetchChannelPins,
   fetchMentions,
+  formatDocQuoteForChat,
   getMentionRoles,
   getMessengerStrings,
   loadAlerts,
@@ -599,6 +601,8 @@ export function MessengerView({
   const [replyTarget, setReplyTarget] = useState<Message | null>(null)
   const [panel, setPanel] = useState<SidePanel>(initialPanel)
   const [threadDrafts, setThreadDrafts] = useState<Record<string, ComposerDraft>>({})
+  const [mainDrafts, setMainDrafts] = useState<Record<string, ComposerDraft>>({})
+  const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const [loadState, setLoadState] = useState<"idle" | "loading" | "error">(initialState ? "idle" : "loading")
   const [channelsError, setChannelsError] = useState(false)
   const [hasMore, setHasMore] = useState<Record<string, boolean>>({})
@@ -1070,6 +1074,12 @@ export function MessengerView({
       return { ...previous, [key]: typeof change === "function" ? change(current) : change }
     })
   }
+  const updateMainDraft = (channelId: string): React.Dispatch<React.SetStateAction<ComposerDraft>> => (change) => {
+    setMainDrafts((previous) => {
+      const current = previous[channelId] ?? createComposerDraft()
+      return { ...previous, [channelId]: typeof change === "function" ? change(current) : change }
+    })
+  }
 
   const sideContent =
     panel?.kind === "channel-settings" && activeChannel && activeChannel.kind !== "dm" ? (
@@ -1096,7 +1106,21 @@ export function MessengerView({
         }}
       />
     ) : panel?.kind === "doc" ? (
-      <DocPreview key={panel.key} docKey={panel.key} onClose={() => setPanel(null)} fetchFn={fetchFn} />
+      <DocPreview
+        key={panel.key}
+        docKey={panel.key}
+        onClose={() => setPanel(null)}
+        onQuoteToChat={
+          activeId
+            ? ({ docKey, title, quote }) => {
+                const quoteBlock = formatDocQuoteForChat({ docKey, title, quote })
+                updateMainDraft(activeId)((prev) => setDraftText(prev, appendQuoteToDraft(prev.text, quoteBlock)))
+                setComposerFocusSignal((n) => n + 1)
+              }
+            : undefined
+        }
+        fetchFn={fetchFn}
+      />
     ) : panel?.kind === "schedule" ? (
       <ScheduleAddPanel key={panel.message.id} message={panel.message} onClose={() => setPanel(null)} fetchFn={fetchFn} />
     ) : threadRoot && draftKey ? (
@@ -1453,6 +1477,8 @@ export function MessengerView({
               replyTo={replyTarget}
               onCancelReply={() => setReplyTarget(null)}
               mentionPeople={mentionPeople}
+              draftControl={{ draft: mainDrafts[activeChannel.id] ?? createComposerDraft(), update: updateMainDraft(activeChannel.id) }}
+              focusSignal={composerFocusSignal}
               onSend={async (body, ids, txnId) => {
                 const res = await send(body, ids, { replyToId: replyTarget?.id ?? null, txnId })
                 setReplyTarget(null)

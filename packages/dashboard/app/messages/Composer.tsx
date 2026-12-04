@@ -68,6 +68,7 @@ export interface ComposerProps {
   initialText?: string
   testId?: string
   draftControl?: { draft: ComposerDraft; update: React.Dispatch<React.SetStateAction<ComposerDraft>> }
+  focusSignal?: number
 }
 
 export interface ComposerDraft {
@@ -100,7 +101,7 @@ export function resolveSendTxnId(draft: Pick<ComposerDraft, "pendingTxnId">): st
   return draft.pendingTxnId || generateTxnId()
 }
 
-export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload, mentionPeople, initialText = "", testId = "composer", draftControl }: ComposerProps) {
+export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload, mentionPeople, initialText = "", testId = "composer", draftControl, focusSignal = 0 }: ComposerProps) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
   const [localDraft, setLocalDraft] = useState(() => createComposerDraft(initialText))
@@ -116,6 +117,15 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
   const setMentionClosed = (value: boolean) => setDraft((p) => ({ ...p, mentionClosed: value }))
   const areaRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+
+  React.useEffect(() => {
+    if (!focusSignal) return
+    const el = areaRef.current
+    if (!el) return
+    el.focus()
+    const end = el.value.length
+    el.setSelectionRange(end, end)
+  }, [focusSignal])
 
   const mention = mentionClosed ? null : mentionQueryAt(text, caret)
   const candidates = mention ? mentionCandidates(mention.query, mentionPeople ?? []) : []
