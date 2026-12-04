@@ -4,9 +4,9 @@ import { isMessagesPath, isTopNavTabActive, mainClassForPath, TOP_NAV_TABS, visi
 
 describe("위 탭", () => {
   it("서버가 메신저를 껐다고 할 때만 대화 탭을 숨긴다", () => {
-    assert.deepEqual(visibleTopNavTabs(true).map((t) => t.id), ["docs", "schedule", "decisions", "work", "messages"])
-    assert.deepEqual(visibleTopNavTabs(null).map((t) => t.id), ["docs", "schedule", "decisions", "work", "messages"])
-    assert.deepEqual(visibleTopNavTabs(false).map((t) => t.id), ["docs", "schedule", "decisions", "work"])
+    assert.deepEqual(visibleTopNavTabs(true).map((t) => t.id), ["messages", "schedule", "decisions", "work", "docs"])
+    assert.deepEqual(visibleTopNavTabs(null).map((t) => t.id), ["messages", "schedule", "decisions", "work", "docs"])
+    assert.deepEqual(visibleTopNavTabs(false).map((t) => t.id), ["schedule", "decisions", "work", "docs"])
   })
   it("일정 탭은 일정 경로와 하위 경로에서만 켜진다", () => {
     const schedule = TOP_NAV_TABS.find((t) => t.id === "schedule")!
