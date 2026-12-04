@@ -854,4 +854,23 @@ describe("AX 문서 사이드패널 링크·인용 도우미", () => {
     assert.equal(appendQuoteToDraft("   ", q), `${q}\n`)
     assert.equal(appendQuoteToDraft("검토 부탁드립니다", q), `검토 부탁드립니다\n\n${q}\n`)
   })
+
+  it("mentionCandidates includes groups, matches by handle/name/Jamo, and inserts @handle", async () => {
+    const mod = (await import("./messenger.ts")) as any
+    const groupCandidates = [
+      { id: "devteam", label: "개발팀", kind: "group", insertText: "devteam" },
+    ]
+    const byHandle = mod.mentionCandidates("dev", groupCandidates)
+    assert.ok(byHandle.some((c: any) => c.id === "devteam" && c.kind === "group"), "Expected @dev to match devteam group")
+
+    const byName = mod.mentionCandidates("개발", groupCandidates)
+    assert.ok(byName.some((c: any) => c.id === "devteam" && c.kind === "group"), "Expected @개발 to match 개발팀 group")
+
+    const byJamo = mod.mentionCandidates("ㄱㅂ", groupCandidates)
+    assert.ok(byJamo.some((c: any) => c.id === "devteam" && c.kind === "group"), "Expected @ㄱㅂ to match 개발팀 group")
+
+    assert.equal(mod.mentionInsertToken(byHandle[0]), "devteam")
+    assert.equal(typeof mod.fetchGroups, "function", "fetchGroups must be exported")
+    assert.equal(typeof mod.createGroup, "function", "createGroup must be exported")
+  })
 })
