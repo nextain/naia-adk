@@ -74,6 +74,12 @@ import {
 } from "./panel-size"
 import { ShortLinkButton } from "./ShortLinkButton"
 import { LinkedCardsPanel } from "./LinkedCardsPanel"
+import {
+  resolveDocOwner,
+  type DocOwnerPathRules,
+  type DocOwnerRoleLabels,
+} from "./doc-owner"
+import type { NoteMentionCandidate } from "./note-mentions"
 import type { LedgerCardItem } from "../work/work-ledger-view"
 
 export type TreeNode = DocTreeNode
@@ -349,6 +355,11 @@ export interface DocsViewProps {
 
   // 결과 문서에 걸린 업무 장부 카드 (문서↔카드 연결)
   linkedCards?: LedgerCardItem[]
+
+  // 멀티테넌트 확장: 문서 담당 규칙/라벨 및 메모 @멘션 후보
+  docOwnerPathRules?: DocOwnerPathRules
+  docOwnerRoleLabels?: DocOwnerRoleLabels
+  noteMentionCandidates?: readonly NoteMentionCandidate[]
 }
 
 export function DocsView({
@@ -411,6 +422,9 @@ export function DocsView({
   starError = null,
   groupFavoriteError = null,
   linkedCards = [],
+  docOwnerPathRules,
+  docOwnerRoleLabels,
+  noteMentionCandidates,
 }: DocsViewProps) {
   const locale = useLocale()
   const t = useT()
@@ -418,6 +432,16 @@ export function DocsView({
   const sourceTitle = currentSourceObj?.title || currentSource || t("docs.sourceFallback")
   const isReadOnly = Boolean(currentSourceObj?.readOnly || currentSource?.startsWith("data:"))
   const canEdit = canEditDoc(currentSource, isReadOnly, currentSourceObj?.missing)
+  const docOwner =
+    viewMode === "doc"
+      ? resolveDocOwner({
+          path: currentPath,
+          markdown: docContent,
+          pathRules: docOwnerPathRules,
+          roleLabels: docOwnerRoleLabels,
+          locale,
+        })
+      : null
   const isArchived = currentPath ? isArchivedDocPath(currentPath) : false
 
   const [forbiddenNotice, setForbiddenNotice] = useState(false)
@@ -1021,6 +1045,16 @@ export function DocsView({
                                 <h1 className="text-xl font-bold text-white truncate">
                                   {getFileName(currentPath || "").replace(/\.md$/i, "")}
                                 </h1>
+                                {docOwner && (
+                                  <span
+                                    data-testid="doc-owner-badge"
+                                    data-owner-id={docOwner.id}
+                                    data-owner-source={docOwner.source}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-950/60 border border-indigo-800/60 text-indigo-200 text-xs font-medium shrink-0"
+                                  >
+                                    {formatMessage(t("docs.ownerBadge"), { owner: docOwner.label })}
+                                  </span>
+                                )}
                                 {onToggleFavorite && (
                                   <button
                                     type="button"
@@ -1180,6 +1214,7 @@ export function DocsView({
                                   onNotesChange={onNotesChange}
                                   forbidden={forbidden}
                                   onNavigate={onNavigate}
+                                  mentionCandidates={noteMentionCandidates}
                                 />
                               </div>
                             </div>}

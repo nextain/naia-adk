@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { MessageSquare, CheckCircle, RotateCcw, X } from "lucide-react"
 import {
@@ -12,9 +12,22 @@ import {
   type DocNoteItem,
 } from "./kinds"
 import { docHref, type DocTab } from "./tabs"
+import {
+  applyNoteMention,
+  candidateDisplayName,
+  candidateInsertToken,
+  DEFAULT_NOTE_MENTION_CANDIDATES,
+  extractNoteMentions,
+  filterNoteMentionCandidates,
+  getNoteMentionQuery,
+  tokenizeNoteMentions,
+  type NoteMentionCandidate,
+} from "./note-mentions"
 import { formatMessage, getDict } from "../i18n/index.ts"
 import { useLocale, useT } from "../i18n/provider.tsx"
 import type { Locale } from "../i18n/types.ts"
+
+export { extractNoteMentions, type NoteMentionCandidate } from "./note-mentions"
 
 // ── API 함수들 ──────────────────────────────────────────────────────────────
 export async function createNote(params: {
@@ -22,11 +35,14 @@ export async function createNote(params: {
   path: string
   quote: string | null
   body: string
+  mentions?: string[]
+  mentionCandidates?: readonly NoteMentionCandidate[]
   fetchFn?: typeof fetch
   locale?: Locale
 }): Promise<{ ok: boolean; status: number; note?: DocNoteItem; error?: string }> {
   const fetcher = params.fetchFn ?? fetch
   const locale = params.locale ?? "ko"
+  const mentions = params.mentions ?? extractNoteMentions(params.body, params.mentionCandidates)
   try {
     const res = await fetcher("/api/portal/notes", {
       method: "POST",
@@ -36,6 +52,7 @@ export async function createNote(params: {
         path: params.path,
         quote: params.quote || null,
         body: params.body,
+        mentions,
       }),
     })
     const json = await res.json().catch(() => ({}))
@@ -179,6 +196,155 @@ export function NotesBanner({ openNotes, tab, onNavigate }: NotesBannerProps) {
   )
 }
 
+// ── @멘션 자동완성 입력창 ──────────────────────────────────────────────────
+interface MentionTextareaProps {
+  value: string
+  onChange: (next: string) => void
+  candidates: readonly NoteMentionCandidate[]
+  disabled?: boolean
+  placeholder?: string
+  className?: string
+}
+
+function MentionTextarea({
+  value,
+  onChange,
+  candidates,
+  disabled = false,
+  placeholder,
+  className,
+}: MentionTextareaProps) {
+  const locale = useLocale()
+  const t = useT()
+  const areaRef = useRef<HTMLTextAreaElement>(null)
+  const [caret, setCaret] = useState(value.length)
+  const [pick, setPick] = useState(0)
+  const [closed, setClosed] = useState(false)
+
+  const activeQuery = closed ? null : getNoteMentionQuery(value, caret)
+  const filtered = activeQuery ? filterNoteMentionCandidates(activeQuery.query, candidates) : []
+  const safePick = filtered.length > 0 ? Math.min(pick, filtered.length - 1) : 0
+
+  const selectCandidate = (candidate: NoteMentionCandidate) => {
+    if (!activeQuery) return
+    const token = candidateInsertToken(candidate, locale)
+    const next = applyNoteMention(value, activeQuery.start, activeQuery.end, token)
+    onChange(next.text)
+    setCaret(next.caret)
+    setPick(0)
+    setClosed(false)
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        areaRef.current?.focus()
+        areaRef.current?.setSelectionRange(next.caret, next.caret)
+      })
+    }
+  }
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (filtered.length === 0) return
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault()
+      setPick((p) => (p + (e.key === "ArrowDown" ? 1 : filtered.length - 1)) % filtered.length)
+      return
+    }
+    if ((e.key === "Enter" || e.key === "Tab") && !e.nativeEvent.isComposing) {
+      e.preventDefault()
+      selectCandidate(filtered[safePick])
+      return
+    }
+    if (e.key === "Escape") {
+      e.preventDefault()
+      setClosed(true)
+    }
+  }
+
+  return (
+    <div className="relative">
+      <textarea
+        ref={areaRef}
+        value={value}
+        onChange={(e) => {
+          onChange(e.target.value)
+          setCaret(e.target.selectionStart ?? e.target.value.length)
+          setPick(0)
+          setClosed(false)
+        }}
+        onClick={(e) => {
+          setCaret(e.currentTarget.selectionStart ?? value.length)
+          setClosed(false)
+        }}
+        onKeyUp={(e) => {
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Escape") {
+            setCaret(e.currentTarget.selectionStart ?? value.length)
+          }
+        }}
+        onKeyDown={handleKeyDown}
+        disabled={disabled}
+        placeholder={placeholder}
+        className={className}
+      />
+
+      {activeQuery && filtered.length > 0 && (
+        <div
+          role="listbox"
+          aria-label={t("docs.mentionPopoverLabel")}
+          data-testid="note-mention-popover"
+          className="absolute left-0 right-0 bottom-full mb-1 z-30 max-h-44 overflow-y-auto rounded-lg border border-neutral-700 bg-neutral-950 shadow-xl py-1"
+        >
+          <div className="px-2.5 py-1 text-[10px] font-medium text-neutral-400 border-b border-neutral-800">
+            {t("docs.mentionPopoverLabel")}
+          </div>
+          {filtered.map((candidate, idx) => {
+            const active = idx === safePick
+            const display = candidateDisplayName(candidate, locale)
+            return (
+              <button
+                key={candidate.id}
+                type="button"
+                role="option"
+                aria-selected={active}
+                data-testid={`note-mention-option-${candidate.id}`}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  selectCandidate(candidate)
+                }}
+                onClick={() => selectCandidate(candidate)}
+                className={`w-full px-2.5 py-1.5 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                  active
+                    ? "bg-indigo-950/80 text-indigo-100"
+                    : "text-neutral-200 hover:bg-neutral-900"
+                }`}
+              >
+                <span className="font-medium truncate">{display}</span>
+                <span className="text-[11px] text-neutral-400 shrink-0">@{candidate.id}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function renderNoteBodyWithMentions(body: string, candidates: readonly NoteMentionCandidate[]) {
+  const segments = tokenizeNoteMentions(body, candidates)
+  return segments.map((seg, idx) =>
+    seg.type === "mention" ? (
+      <span
+        key={`${idx}-${seg.mentionId ?? seg.text}`}
+        data-testid="note-mention-token"
+        data-mention-id={seg.mentionId}
+        className="inline-block px-1 py-0.5 rounded bg-indigo-950/70 border border-indigo-800/60 text-indigo-200 font-medium"
+      >
+        {seg.text}
+      </span>
+    ) : (
+      <React.Fragment key={idx}>{seg.text}</React.Fragment>
+    ),
+  )
+}
+
 // ── 문서 옆 메모 패널 (SP-05) ──────────────────────────────────────────────
 export interface NotesPanelProps {
   source: string
@@ -189,6 +355,9 @@ export interface NotesPanelProps {
   onNotesChange?: () => void
   forbidden?: boolean
   onNavigate?: (targetHref: string) => boolean
+  mentionCandidates?: readonly NoteMentionCandidate[]
+  initialWriting?: boolean
+  initialBody?: string
 }
 
 export function NotesPanel({
@@ -200,12 +369,16 @@ export function NotesPanel({
   onNotesChange,
   forbidden = false,
   onNavigate,
+  mentionCandidates,
+  initialWriting = false,
+  initialBody = "",
 }: NotesPanelProps) {
   const locale = useLocale()
   const t = useT()
-  const [isWriting, setIsWriting] = useState(Boolean(selectedQuote))
+  const resolvedCandidates = mentionCandidates ?? DEFAULT_NOTE_MENTION_CANDIDATES
+  const [isWriting, setIsWriting] = useState(Boolean(selectedQuote) || initialWriting)
   const [quote, setQuote] = useState(selectedQuote || "")
-  const [body, setBody] = useState("")
+  const [body, setBody] = useState(initialBody)
   const [submitting, setSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
@@ -246,6 +419,7 @@ export function NotesPanel({
       path,
       quote: quote.trim() ? quote.trim() : null,
       body: body.trim(),
+      mentionCandidates: resolvedCandidates,
       locale,
     })
 
@@ -331,13 +505,16 @@ export function NotesPanel({
             <span className="italic">{quote.trim() ? quote.trim() : t("docs.wholeDoc")}</span>
           </div>
 
-          <textarea
+          <MentionTextarea
             value={body}
-            onChange={(e) => setBody(e.target.value)}
+            onChange={setBody}
+            candidates={resolvedCandidates}
             disabled={submitting}
             placeholder={t("docs.notePlaceholder")}
             className="w-full h-24 p-2.5 rounded bg-neutral-950 border border-neutral-800 text-xs text-neutral-200 focus:outline-none focus:border-neutral-600 resize-none"
           />
+
+          <p className="text-[11px] text-neutral-500">{t("docs.mentionHint")}</p>
 
           {errorMessage && (
             <p className="text-xs text-amber-400">{errorMessage}</p>
@@ -401,9 +578,10 @@ export function NotesPanel({
               {/* 본문 또는 수정창 */}
               {isEditingThis ? (
                 <div className="space-y-2 pt-1">
-                  <textarea
+                  <MentionTextarea
                     value={editBody}
-                    onChange={(e) => setEditBody(e.target.value)}
+                    onChange={setEditBody}
+                    candidates={resolvedCandidates}
                     className="w-full h-20 p-2 rounded bg-neutral-950 border border-neutral-700 text-xs text-neutral-200"
                   />
                   <div className="flex justify-end gap-1.5">
@@ -424,7 +602,9 @@ export function NotesPanel({
                   </div>
                 </div>
               ) : (
-                <p className="text-neutral-200 whitespace-pre-wrap leading-relaxed">{note.body}</p>
+                <p className="text-neutral-200 whitespace-pre-wrap leading-relaxed">
+                  {renderNoteBodyWithMentions(note.body, resolvedCandidates)}
+                </p>
               )}
 
               {/* AI 답 (있을 때) */}
