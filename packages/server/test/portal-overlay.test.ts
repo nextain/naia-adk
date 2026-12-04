@@ -378,4 +378,26 @@ describe("Portal doc overlay (/api/portal/doc + /api/portal/docs)", () => {
     const publicDecisions = await app.inject({ method: "GET", url: "/api/portal/decisions", headers: { host: "localhost:3141" } })
     expect(publicDecisions.statusCode).toBe(403)
   })
+
+  it("accepts weak ETag W/\"<sha256>\" baseHash on PUT and still returns 409 on wrong hash", async () => {
+    const docPath = path.join(tempRoot, "docs", "weak-etag.md")
+    const initial = "# Weak ETag test\ninitial\n"
+    fs.writeFileSync(docPath, initial, "utf-8")
+    const actualHash = sha256(initial)
+
+    // Wrong hash wrapped in weak ETag must still return 409
+    const wrongPut = await putDocAt("adk", "weak-etag.md", "# conflict\n", `W/"${"0".repeat(64)}"`)
+    expect(wrongPut.statusCode).toBe(409)
+    expect(JSON.parse(wrongPut.body)).toMatchObject({ error: "changed" })
+
+    // Matching hash wrapped in weak ETag W/"..." must succeed with 200
+    const updated1 = "# Weak ETag test\nupdated 1\n"
+    const okPut1 = await putDocAt("adk", "weak-etag.md", updated1, `W/"${actualHash}"`)
+    expect(okPut1.statusCode).toBe(200)
+
+    // Lowercase w/"..." against overlay hash must also succeed with 200
+    const updated2 = "# Weak ETag test\nupdated 2\n"
+    const okPut2 = await putDocAt("adk", "weak-etag.md", updated2, `w/"${sha256(updated1)}"`)
+    expect(okPut2.statusCode).toBe(200)
+  })
 })

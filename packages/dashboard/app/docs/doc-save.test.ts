@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import path from "node:path"
 import { describe, it } from "node:test"
 import { saveDocument } from "./DocEditor.tsx"
+import { loadDocsViewState } from "./docs-handlers.ts"
 import { MSG_CONFLICT_DOC, MSG_FORBIDDEN } from "./kinds.ts"
 
 describe("문서 저장 계약 시험 (SP-04, 검수 반영 3번 및 검수 2회차 반영)", () => {
@@ -98,5 +101,65 @@ describe("문서 저장 계약 시험 (SP-04, 검수 반영 3번 및 검수 2회
     assert.equal(result.status, 403)
     assert.equal(result.forbidden, true)
     assert.equal(result.error, MSG_FORBIDDEN)
+  })
+
+  it("saveDocument는 Cloudflare weak ETag W/\"...\" 응답 헤더에서 순수 해시만 추출한다", async () => {
+    const fakeFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ ok: true, sha256: "abc123def456" }), {
+        status: 200,
+        headers: {
+          etag: 'W/"abc123def456"',
+          "content-type": "application/json",
+        },
+      })
+
+    const result = await saveDocument({
+      source: "adk",
+      path: "guide.md",
+      content: "# 내용",
+      baseHash: "old-hash",
+      fetchFn: fakeFetch,
+    })
+
+    assert.equal(result.ok, true)
+    assert.equal(result.sha256, "abc123def456")
+  })
+
+  it("loadDocsViewState는 GET /api/portal/doc의 weak ETag W/\"...\"에서 순수 해시만 docBaseHash에 저장한다", async () => {
+    const fakeFetch: typeof fetch = async () =>
+      new Response("# 문서 본문", {
+        status: 200,
+        headers: {
+          etag: 'W/"deadbeef01234567"',
+          "content-type": "text/markdown; charset=utf-8",
+        },
+      })
+
+    const state = await loadDocsViewState({
+      tab: "common",
+      source: "adk",
+      path: "guide.md",
+      sources: [
+        {
+          id: "adk",
+          label: "ADK",
+          tree: [{ name: "guide.md", path: "guide.md", type: "file", kind: "doc" }],
+        } as any,
+      ],
+      fetchFn: fakeFetch,
+    })
+
+    assert.equal(state.viewMode, "doc")
+    assert.equal(state.docBaseHash, "deadbeef01234567")
+  })
+
+  it("globals.css 라이트 테마에 --color-amber-100과 --color-amber-200 대비 토큰이 정의되어 있다", () => {
+    const cssPath = path.resolve(import.meta.dirname, "../globals.css")
+    const css = fs.readFileSync(cssPath, "utf-8")
+    const lightBlockMatch = css.match(/html\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/)
+    assert.ok(lightBlockMatch, 'html[data-theme="light"] 블록이 있어야 함')
+    const lightBlock = lightBlockMatch[1]
+    assert.match(lightBlock, /--color-amber-100:\s*#78350f\s*;/)
+    assert.match(lightBlock, /--color-amber-200:\s*#78350f\s*;/)
   })
 })
