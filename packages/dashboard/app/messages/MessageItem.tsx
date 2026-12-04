@@ -17,6 +17,7 @@ import {
   safeTaskId,
   taskHref,
   type Message,
+  type MessengerAvatar,
 } from "./messenger"
 import { useLocale, useT } from "../i18n/provider.tsx"
 
@@ -49,6 +50,7 @@ export interface MessageItemProps extends MessageActions {
   highlighted?: boolean
   now?: Date
   compact?: boolean
+  avatar?: MessengerAvatar | null
 }
 
 export async function runMessageDelete(
@@ -85,18 +87,44 @@ export async function runMessagePin(
   }
 }
 
-function Avatar({ id, kind }: { id: string; kind: "human" | "agent" }) {
+export function ActorAvatar({
+  id,
+  kind,
+  avatar,
+  size = "md",
+  testId,
+}: {
+  id: string
+  kind: "human" | "agent"
+  avatar?: MessengerAvatar | null
+  size?: "sm" | "md"
+  testId?: string
+}) {
   const label = authorLabel(id).slice(0, 1)
+  const sizeClass = size === "sm" ? "w-5 h-5 text-[11px]" : "w-8 h-8 text-sm"
+  const colorClass =
+    kind === "agent"
+      ? "bg-sky-950 text-sky-300 border border-sky-800/70"
+      : "bg-neutral-800 text-neutral-200 border border-neutral-700"
   return (
     <div
       aria-hidden="true"
-      className={`w-8 h-8 shrink-0 rounded-md flex items-center justify-center text-sm font-semibold ${
-        kind === "agent" ? "bg-sky-950 text-sky-300 border border-sky-800/70" : "bg-neutral-800 text-neutral-200 border border-neutral-700"
-      }`}
+      data-testid={testId}
+      className={`${sizeClass} shrink-0 rounded-full overflow-hidden flex items-center justify-center font-semibold ${colorClass}`}
     >
-      {label}
+      {avatar?.image_url ? (
+        <img src={avatar.image_url} alt="" className="w-full h-full object-cover" />
+      ) : avatar?.emoji ? (
+        <span className={size === "sm" ? "text-xs leading-none" : "text-base leading-none"}>{avatar.emoji}</span>
+      ) : (
+        label
+      )}
     </div>
   )
+}
+
+function Avatar({ id, kind, avatar }: { id: string; kind: "human" | "agent"; avatar?: MessengerAvatar | null }) {
+  return <ActorAvatar id={id} kind={kind} avatar={avatar} size="md" testId="msg-avatar" />
 }
 
 export function ReactionBar({ message, onReact }: { message: Message; onReact?: (m: Message, emoji: string) => void }) {
@@ -308,6 +336,7 @@ export function MessageItem({
   highlighted = false,
   now,
   compact = false,
+  avatar,
   onReact,
   onReply,
   onOpenThread,
@@ -382,7 +411,7 @@ export function MessageItem({
         highlighted ? "bg-amber-950/30 ring-1 ring-amber-800/60" : ""
       }`}
     >
-      <Avatar id={message.author_id} kind={message.author_kind} />
+      <Avatar id={message.author_id} kind={message.author_kind} avatar={avatar} />
       <div className="min-w-0 flex-1">
         {!compact && message.reply_to_id && !message.thread_root_id && replyParent && (
           <button

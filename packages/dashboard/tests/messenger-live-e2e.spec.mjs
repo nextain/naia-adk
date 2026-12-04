@@ -442,6 +442,7 @@ with sync_playwright() as p:
     log_step("13. Open avatar-settings-panel, upload self PNG, set jina emoji, verify img & reload persistence")
     page.locator('[data-testid="avatar-settings-btn"]').first.click()
     page.wait_for_selector('[data-testid="avatar-settings-panel"]', timeout=10000)
+    import base64
     png_bytes = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=")
     page.locator('[data-testid="avatar-self-upload"]').set_input_files({
         "name": "self-avatar.png",
@@ -459,7 +460,8 @@ with sync_playwright() as p:
     )
     img_src = page.locator('[data-testid="msg-avatar"] img').first.get_attribute("src") or ""
     assert "/api/portal/messenger/avatars/human/" in img_src, f"Unexpected avatar img src: {img_src}"
-    resp = page.request.get(f"{DASH_URL}{img_src}")
+    origin = page.evaluate("() => window.location.origin")
+    resp = page.request.get(f"{origin}{img_src}")
     assert resp.status == 200, f"Expected 200 for avatar image, got {resp.status}"
     page.reload(wait_until="domcontentloaded")
     page.wait_for_selector('[data-testid="msg-avatar"] img', timeout=15000)

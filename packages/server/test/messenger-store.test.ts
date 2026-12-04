@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -614,8 +614,8 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
   });
 
   it('persists human and agent avatars (image, emoji, reset) across store reopen', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'messenger-avatar-store-'));
-    const dbPath = path.join(dir, 'messenger.db');
+    const dir = mkdtempSync(join(tmpdir(), 'messenger-avatar-store-'));
+    const dbPath = join(dir, 'messenger.db');
     try {
       const s1 = new MessengerStore(dbPath, () => 1_700_000_000_000);
       const imgRes = (s1 as any).setAvatarImage('owner', 'human', '/tmp/human-owner.png', 'image/png');
@@ -640,7 +640,7 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       expect((s2 as any).getAvatar('owner', 'human')).toBeNull();
       s2.close();
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

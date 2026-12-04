@@ -105,6 +105,23 @@ export interface MessengerAlert {
   created_at?: string
 }
 
+export interface MessengerAvatar {
+  actor_id: string
+  actor_kind: "human" | "agent"
+  image_url: string | null
+  emoji: string | null
+  updated_at: number
+}
+
+export type AvatarMap = Record<string, MessengerAvatar>
+
+export function avatarKey(kind: "human" | "agent", id: string): string {
+  return `${kind}:${id}`
+}
+
+export const AVATAR_MAX_BYTES = 2 * 1024 * 1024
+export const AVATAR_EMOJI_PRESETS = ["👤", "🧑‍💻", "🚀", "⭐", "🤖", "✨"] as const
+
 // 아이콘 반응 6종(순서 고정)
 export const REACTION_EMOJIS = ["👍", "✅", "👀", "❤️", "🔥", "🎉"] as const
 
@@ -213,6 +230,15 @@ export interface MessengerStringsExtra {
   approvalRequest: string
   noTitle: string
   copyOk: string
+  avatarSettings: string
+  avatarSelfSection: string
+  avatarAgentsSection: string
+  avatarUpload: string
+  avatarReset: string
+  avatarSaveFailed: string
+  avatarBadType: string
+  avatarTooBig: string
+  avatarPresets: string
 }
 
 export type LocalizedMessengerStrings = MessengerStrings & MessengerStringsExtra
@@ -286,6 +312,15 @@ export function getMessengerStrings(locale: Locale = "ko"): LocalizedMessengerSt
     approvalRequest: dict["msg.approvalRequest"],
     noTitle: dict["msg.noTitle"],
     copyOk: dict["msg.copyOk"],
+    avatarSettings: dict["msg.avatarSettings"],
+    avatarSelfSection: dict["msg.avatarSelfSection"],
+    avatarAgentsSection: dict["msg.avatarAgentsSection"],
+    avatarUpload: dict["msg.avatarUpload"],
+    avatarReset: dict["msg.avatarReset"],
+    avatarSaveFailed: dict["msg.avatarSaveFailed"],
+    avatarBadType: dict["msg.avatarBadType"],
+    avatarTooBig: dict["msg.avatarTooBig"],
+    avatarPresets: dict["msg.avatarPresets"],
   } as unknown as LocalizedMessengerStrings
 }
 
@@ -320,6 +355,53 @@ export function normalizeMessage(raw: Partial<Message> & { id: string }): Messag
     attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
     approval: raw.approval ?? null,
   }
+}
+
+export async function loadAvatars(fetchFn: typeof fetch = fetch): Promise<AvatarMap> {
+  const data = await readJson<{ avatars?: MessengerAvatar[] }>(
+    await fetchFn(messengerUrl("/avatars"), { cache: "no-store" }),
+  )
+  const map: AvatarMap = {}
+  for (const a of data.avatars ?? []) {
+    if (a && typeof a.actor_id === "string" && (a.actor_kind === "human" || a.actor_kind === "agent")) {
+      map[avatarKey(a.actor_kind, a.actor_id)] = a
+    }
+  }
+  return map
+}
+
+export async function uploadSelfAvatar(file: File, fetchFn: typeof fetch = fetch): Promise<MessengerAvatar> {
+  const form = new FormData()
+  form.append("file", file, file.name)
+  return readJson<MessengerAvatar>(await fetchFn(messengerUrl("/avatars/me"), { method: "POST", body: form }))
+}
+
+export async function setSelfAvatarEmoji(emoji: string | null, fetchFn: typeof fetch = fetch): Promise<MessengerAvatar> {
+  return readJson<MessengerAvatar>(await fetchFn(messengerUrl("/avatars/me"), jsonInit("PUT", { emoji })))
+}
+
+export async function resetSelfAvatar(fetchFn: typeof fetch = fetch): Promise<MessengerAvatar> {
+  return readJson<MessengerAvatar>(await fetchFn(messengerUrl("/avatars/me"), { method: "DELETE" }))
+}
+
+export async function uploadAgentAvatar(roleId: string, file: File, fetchFn: typeof fetch = fetch): Promise<MessengerAvatar> {
+  const form = new FormData()
+  form.append("file", file, file.name)
+  return readJson<MessengerAvatar>(
+    await fetchFn(messengerUrl(`/avatars/agents/${encodeURIComponent(roleId)}`), { method: "POST", body: form }),
+  )
+}
+
+export async function setAgentAvatarEmoji(roleId: string, emoji: string | null, fetchFn: typeof fetch = fetch): Promise<MessengerAvatar> {
+  return readJson<MessengerAvatar>(
+    await fetchFn(messengerUrl(`/avatars/agents/${encodeURIComponent(roleId)}`), jsonInit("PUT", { emoji })),
+  )
+}
+
+export async function resetAgentAvatar(roleId: string, fetchFn: typeof fetch = fetch): Promise<MessengerAvatar> {
+  return readJson<MessengerAvatar>(
+    await fetchFn(messengerUrl(`/avatars/agents/${encodeURIComponent(roleId)}`), { method: "DELETE" }),
+  )
 }
 
 export async function loadChannels(fetchFn: typeof fetch = fetch): Promise<Channel[]> {
@@ -732,7 +814,7 @@ export function splitThreads(list: Message[]): { roots: Message[]; replies: Map<
 }
 
 // SSE 이벤트 반영. 서버가 보내는 모양이 약속보다 넓을 수 있어 아는 필드만 쓴다.
-export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "channel" | "channel_member"
+export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "channel" | "channel_member" | "avatar_updated"
 
 export interface MessengerState {
   channels: Channel[]
