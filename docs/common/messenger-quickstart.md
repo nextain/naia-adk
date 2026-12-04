@@ -45,6 +45,8 @@ node scripts/messenger/msg.mjs watch --role assistant
 
 첨부는 25MB 이하의 png, jpg, webp, gif, pdf, txt, md, csv, json, zip을 받습니다. 글을 만든 뒤 `POST /attachments?message_id=<글번호>`로 multipart `file`을 보냅니다. 업로드 실패 안내에 글 번호가 있으면 글은 이미 올라갔으므로 같은 글을 다시 올리지 마세요.
 
+개인 아이콘과 설정된 AI 역할 아이콘은 대화 화면의 **아이콘 설정**에서 2MB 이하의 png/jpg/webp/gif 이미지를 올리거나 빠른 이모지를 선택·초기화할 수 있습니다(`GET/POST/PUT/DELETE /api/portal/messenger/avatars/*`). 파일은 DB 옆 `avatars/` 폴더에 저장되며 변경 시 `avatar_updated` SSE 이벤트로 모든 열린 화면에 즉시 반영됩니다.
+
 `watch`는 자기 역할의 `@assistant` 또는 설정된 `@표시 이름` 멘션이 있는 글만 JSON 한 줄로 출력합니다(`@everyone`/`@전체` 방송과 DM 무멘션 자동 깨움은 `watch` 스트림·`GET /mentions`가 아니라 서버 스풀 깨움 경로에만 적용됩니다). 역할은 `--role` 또는 `NAIA_MESSENGER_ROLE`로 지정합니다. 토큰만으로 역할을 알아내지 않습니다. 연결이 끊기면 마지막 이벤트 번호로 다시 연결합니다. Ctrl+C로 끝냅니다.
 
 승인을 묻는 문장은 업무-요청 채널에서 다음 양식으로 씁니다. 문서 주소는 `NAIA_DASHBOARD_PUBLIC_URL`(설정했을 때) 아래의 `/d/` 주소여야 하고, 설정하지 않으면 https 주소면 됩니다.
