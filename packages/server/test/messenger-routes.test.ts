@@ -1103,55 +1103,64 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
  })
 
  it('filters deleted messages from GET /alerts and supports server-persisted dismiss and dismiss-all', async () => {
-  const { app, store, url } = await makeApp()
-  const headers = { 'x-ax-account-key': 'owner' }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'messenger-alerts-route-'))
+  const dbPath = path.join(dir, 'messenger.db')
+  try {
+    const { app, headers, url, post } = await fixture({ dbPath })
+    const store = new MessengerStore(dbPath)
+    try {
+      // 1. Deleted message must never appear in GET /alerts (even if watch_state row exists)
+      const m1 = (await post('@jina 삭제될 글')).json()
+      store.db.prepare("INSERT INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'alert30', ?)").run(m1.id, 'jina', store.now())
+      expect((await app.inject({ url: `${url}/alerts`, headers })).json()).toHaveLength(1)
 
-  // 1. Deleted message must never appear in GET /alerts (even if watch_state row exists)
-  const m1 = store.createMessage('업무-요청', { id: 'owner', kind: 'human' }, '@jina 삭제될 글')
-  store.db.prepare("INSERT INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'alert30', ?)").run(m1.id, 'jina', store.now())
-  expect((await app.inject({ url: `${url}/alerts`, headers })).json()).toHaveLength(1)
+      const delRes = await app.inject({ method: 'DELETE', url: `${url}/messages/${m1.id}`, headers })
+      expect(delRes.statusCode).toBe(200)
+      expect((await app.inject({ url: `${url}/alerts`, headers })).json()).toHaveLength(0)
 
-  const delRes = await app.inject({ method: 'DELETE', url: `${url}/messages/${m1.id}`, headers })
-  expect(delRes.statusCode).toBe(200)
-  expect((await app.inject({ url: `${url}/alerts`, headers })).json()).toHaveLength(0)
+      // Re-insert orphan watch_state row for the already-deleted message to verify SQL filter `AND m.deleted_at IS NULL`
+      store.db.prepare("INSERT INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'alert30', ?)").run(m1.id, 'jina', store.now())
+      expect((await app.inject({ url: `${url}/alerts`, headers })).json()).toHaveLength(0)
 
-  // Re-insert orphan watch_state row for the already-deleted message to verify SQL filter `AND m.deleted_at IS NULL`
-  store.db.prepare("INSERT INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'alert30', ?)").run(m1.id, 'jina', store.now())
-  expect((await app.inject({ url: `${url}/alerts`, headers })).json()).toHaveLength(0)
+      // 2. POST /alerts/:messageId/dismiss persists dismissal and emits alert_dismissed SSE
+      const m2 = (await post('@jina 닫을 알림')).json()
+      store.db.prepare("INSERT INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'alert30', ?)").run(m2.id, 'jina', store.now())
+      expect((await app.inject({ url: `${url}/alerts`, headers })).json()).toHaveLength(1)
 
-  // 2. POST /alerts/:messageId/dismiss persists dismissal and emits alert_dismissed SSE
-  const m2 = store.createMessage('업무-요청', { id: 'owner', kind: 'human' }, '@jina 닫을 알림')
-  store.db.prepare("INSERT INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'alert30', ?)").run(m2.id, 'jina', store.now())
-  expect((await app.inject({ url: `${url}/alerts`, headers })).json()).toHaveLength(1)
+      const beforeDismissEvent = store.eventsAfter(0).at(-1)?.id ?? 0
+      const dismissRes = await app.inject({
+        method: 'POST',
+        url: `${url}/alerts/${m2.id}/dismiss`,
+        headers,
+        payload: { target_id: 'jina' },
+      })
+      expect(dismissRes.statusCode).toBe(200)
+      expect((await app.inject({ url: `${url}/alerts`, headers })).json()).toHaveLength(0)
+      const dismissEvents = store.eventsAfter(beforeDismissEvent)
+      expect(dismissEvents.some((e: any) => e.type === 'alert_dismissed' && e.data?.message_id === m2.id)).toBe(true)
 
-  const beforeDismissEvent = store.eventsAfter(0).at(-1)?.id ?? 0
-  const dismissRes = await app.inject({
-    method: 'POST',
-    url: `${url}/alerts/${m2.id}/dismiss`,
-    headers,
-    payload: { target_id: 'jina' },
-  })
-  expect(dismissRes.statusCode).toBe(200)
-  expect((await app.inject({ url: `${url}/alerts`, headers })).json()).toHaveLength(0)
-  const dismissEvents = store.eventsAfter(beforeDismissEvent)
-  expect(dismissEvents.some((e: any) => e.type === 'alert_dismissed' && e.data?.message_id === m2.id)).toBe(true)
+      // 3. POST /alerts/dismiss-all clears all accessible alerts and emits alert_dismissed { all: true }
+      const m3 = (await post('@jina 알림 1')).json()
+      const m4 = (await post('@minho 알림 2')).json()
+      store.db.prepare("INSERT INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'alert30', ?)").run(m3.id, 'jina', store.now())
+      store.db.prepare("INSERT INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'alert30', ?)").run(m4.id, 'minho', store.now())
+      expect((await app.inject({ url: `${url}/alerts`, headers })).json()).toHaveLength(2)
 
-  // 3. POST /alerts/dismiss-all clears all accessible alerts and emits alert_dismissed { all: true }
-  const m3 = store.createMessage('업무-요청', { id: 'owner', kind: 'human' }, '@jina 알림 1')
-  const m4 = store.createMessage('자유', { id: 'owner', kind: 'human' }, '@minho 알림 2')
-  store.db.prepare("INSERT INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'alert30', ?)").run(m3.id, 'jina', store.now())
-  store.db.prepare("INSERT INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'alert30', ?)").run(m4.id, 'minho', store.now())
-  expect((await app.inject({ url: `${url}/alerts`, headers })).json()).toHaveLength(2)
-
-  const beforeAllEvent = store.eventsAfter(0).at(-1)?.id ?? 0
-  const dismissAllRes = await app.inject({
-    method: 'POST',
-    url: `${url}/alerts/dismiss-all`,
-    headers,
-  })
-  expect(dismissAllRes.statusCode).toBe(200)
-  expect((await app.inject({ url: `${url}/alerts`, headers })).json()).toHaveLength(0)
-  const allEvents = store.eventsAfter(beforeAllEvent)
-  expect(allEvents.some((e: any) => e.type === 'alert_dismissed' && e.data?.all === true)).toBe(true)
+      const beforeAllEvent = store.eventsAfter(0).at(-1)?.id ?? 0
+      const dismissAllRes = await app.inject({
+        method: 'POST',
+        url: `${url}/alerts/dismiss-all`,
+        headers,
+      })
+      expect(dismissAllRes.statusCode).toBe(200)
+      expect((await app.inject({ url: `${url}/alerts`, headers })).json()).toHaveLength(0)
+      const allEvents = store.eventsAfter(beforeAllEvent)
+      expect(allEvents.some((e: any) => e.type === 'alert_dismissed' && e.data?.all === true)).toBe(true)
+    } finally {
+      store.close()
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
  })
 })

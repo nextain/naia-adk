@@ -464,7 +464,34 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     }
     return result.message
   })
-  app.get('/alerts', async req => store.db.prepare("SELECT w.*,m.channel_id,m.body FROM watch_state w JOIN messages m ON m.id=w.message_id WHERE stage='alert30'").all().filter(row=>store.canAccess(String(row.channel_id),actor(req))))
+  app.get('/alerts', async req => store.db.prepare("SELECT w.*,m.channel_id,m.body FROM watch_state w JOIN messages m ON m.id=w.message_id WHERE w.stage='alert30' AND m.deleted_at IS NULL").all().filter(row=>store.canAccess(String(row.channel_id),actor(req))))
+  app.post('/alerts/dismiss-all', async req => {
+    const who = actor(req)
+    const rows = store.db.prepare("SELECT w.message_id, w.target_id, m.channel_id FROM watch_state w JOIN messages m ON m.id=w.message_id").all() as any[]
+    let dismissed = 0
+    for (const row of rows) {
+      if (!store.canAccess(String(row.channel_id), who)) continue
+      const res = store.db.prepare('DELETE FROM watch_state WHERE message_id=? AND target_id=?').run(row.message_id, row.target_id)
+      dismissed += Number(res.changes ?? 0)
+    }
+    store.addEvent('alert_dismissed', { all: true })
+    return { ok: true, dismissed }
+  })
+  app.post('/alerts/:messageId/dismiss', async req => {
+    const who = actor(req)
+    const messageId = String((req.params as any)?.messageId ?? '').trim()
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as any
+    const targetId = typeof body.target_id === 'string' && body.target_id.trim() ? body.target_id.trim() : undefined
+    const msg = store.db.prepare('SELECT channel_id FROM messages WHERE id=?').get(messageId) as any
+    if (msg && !store.canAccess(String(msg.channel_id), who)) {
+      throw failure(403, 'Channel membership required')
+    }
+    const res = targetId
+      ? store.db.prepare('DELETE FROM watch_state WHERE message_id=? AND target_id=?').run(messageId, targetId)
+      : store.db.prepare('DELETE FROM watch_state WHERE message_id=?').run(messageId)
+    store.addEvent('alert_dismissed', { message_id: messageId, ...(targetId ? { target_id: targetId } : {}) })
+    return { ok: true, dismissed: Number(res.changes ?? 0) }
+  })
   app.addContentTypeParser(/^multipart\/form-data/i,{parseAs:'buffer',bodyLimit:MAX_ATTACHMENT_BYTES+65536},(_req,body,done)=>done(null,body))
   app.post('/attachments',{bodyLimit:MAX_ATTACHMENT_BYTES+65536}, async req => {
     const {name,data} = parseMultipartAttachment(String(req.headers['content-type'] ?? ''),req.body as Buffer)

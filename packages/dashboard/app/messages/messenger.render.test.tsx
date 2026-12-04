@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { ChannelSettingsPanel, MessengerView, ThreadPanel } from "./MessengerView"
+import { AlertBanner, ChannelSettingsPanel, MessengerView, ThreadPanel } from "./MessengerView"
 import { ApprovalCard, MessageItem } from "./MessageItem"
 import { MessageBody, linkifyDocPaths } from "./MessageBody"
 import { Composer } from "./Composer"
@@ -944,7 +944,8 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.ok(composerEn.includes("Group"), "English Group badge missing in Composer autocomplete")
   })
 
-  it("AlertBanner renders dismiss-all button in ko and en and supports server-persisted dismiss", () => {
+  it("AlertBanner renders dismiss-all button in ko and en and supports server-persisted dismiss", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
     const alerts = [
       { message_id: "m1", channel_id: "c1", target_id: "jina", stage: "alert30", body: "@jina 확인" },
     ]
