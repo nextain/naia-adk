@@ -781,6 +781,52 @@ with sync_playwright() as p:
     page.locator('[data-testid="actor-profile-popover"]').first.wait_for(state="visible", timeout=10000)
     log_step("   Header de-squishing, single workspace-tab-docs, and actor-profile-popover verified")
 
+    # 23. Sidebar channel owner badge & drag-and-drop channel reorder persistence across reload
+    log_step("23. Verify sidebar-channel-owner-* badge and drag-and-drop channel reorder persistence across reload")
+    owner_badge = page.locator('[data-testid^="sidebar-channel-owner-"]').first
+    owner_badge.wait_for(state="visible", timeout=10000)
+    non_dm_before = page.evaluate("""() => {
+        return Array.from(document.querySelectorAll('[data-testid="channel-list"] [data-testid="channel-item"]'))
+            .map((el) => el.getAttribute('data-channel-id'))
+            .filter((id) => id && !id.startsWith('dm:'));
+    }""")
+    assert len(non_dm_before) >= 2, f"Need at least 2 non-DM channels to reorder, got: {non_dm_before}"
+    src_id = non_dm_before[-1]
+    dst_id = non_dm_before[0]
+    page.evaluate("""([srcId, dstId]) => {
+        const src = document.querySelector(`[data-testid="channel-item"][data-channel-id="${CSS.escape(srcId)}"]`);
+        const dst = document.querySelector(`[data-testid="channel-item"][data-channel-id="${CSS.escape(dstId)}"]`);
+        if (!src || !dst) throw new Error("Missing drag source or target");
+        const dt = new DataTransfer();
+        src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        src.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    }""", [src_id, dst_id])
+    page.wait_for_function(
+        """(expectedFirst) => {
+            const ids = Array.from(document.querySelectorAll('[data-testid="channel-list"] [data-testid="channel-item"]'))
+                .map((el) => el.getAttribute('data-channel-id'))
+                .filter((id) => id && !id.startsWith('dm:'));
+            return ids[0] === expectedFirst;
+        }""",
+        arg=src_id,
+        timeout=10000,
+    )
+    page.reload(wait_until="domcontentloaded", timeout=30000)
+    page.locator('[data-testid="channel-list"]').wait_for(state="visible", timeout=15000)
+    page.wait_for_function(
+        """(expectedFirst) => {
+            const ids = Array.from(document.querySelectorAll('[data-testid="channel-list"] [data-testid="channel-item"]'))
+                .map((el) => el.getAttribute('data-channel-id'))
+                .filter((id) => id && !id.startsWith('dm:'));
+            return ids[0] === expectedFirst;
+        }""",
+        arg=src_id,
+        timeout=15000,
+    )
+    log_step(f"   Sidebar owner badge visible and channel reorder persisted across reload ({src_id} -> first)")
+
     browser.close()
 
 result = {
