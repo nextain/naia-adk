@@ -968,7 +968,7 @@ export function splitThreads(list: Message[]): { roots: Message[]; replies: Map<
 }
 
 // SSE 이벤트 반영. 서버가 보내는 모양이 약속보다 넓을 수 있어 아는 필드만 쓴다.
-export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "alert_dismissed" | "channel" | "channel_member" | "avatar_updated" | "group_updated"
+export type StreamEventType = "message" | "message_updated" | "message_deleted" | "pin_updated" | "attachment" | "reaction" | "read" | "approval" | "alert" | "alert_dismissed" | "channel" | "channel_member" | "avatar_updated" | "group_updated" | "thread_created"
 
 export interface MessengerState {
   channels: Channel[]
