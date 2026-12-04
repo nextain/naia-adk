@@ -48,6 +48,14 @@ import { FavoritesGroup } from "./Favorites"
 import { FolderGrid } from "./FolderGrid"
 import { FileView } from "./FileView"
 import { DocEditor } from "./DocEditor"
+import {
+  clearDocDraft,
+  formatDraftSavedAt,
+  getDocDraftMessages,
+  hasRecoverableDraft,
+  loadDocDraft,
+  type DocDraft,
+} from "./doc-draft"
 import { DocMarkdown } from "./DocMarkdown"
 import { NotesBanner, NotesPanel } from "./NotesPanel"
 import { PanelResizer } from "./PanelResizer"
@@ -308,6 +316,7 @@ export interface DocsViewProps {
   docError?: string | null
   isEditing?: boolean
   onStartEdit?: () => void
+  onRestoreDraft?: (content: string) => void
   onCancelEdit?: () => void
   onSaveDocSuccess?: (content: string, newHash: string) => void
 
@@ -400,6 +409,7 @@ export function DocsView({
   docError = null,
   isEditing = false,
   onStartEdit,
+  onRestoreDraft,
   onCancelEdit,
   onSaveDocSuccess,
   notes = [],
@@ -449,6 +459,21 @@ export function DocsView({
   const [sidePanelTab, setSidePanelTab] = useState<"notes" | "cards">("notes")
   const [localSelection, setLocalSelection] = useState<string | null>(null)
   const activeSelection = selectionQuote !== null && selectionQuote !== undefined ? selectionQuote : localSelection
+  const draftMessages = getDocDraftMessages(locale)
+  const [readModeDraft, setReadModeDraft] = useState<DocDraft | null>(() => {
+    if (!storage || viewMode !== "doc" || isEditing || !canEdit || !currentSource || !currentPath) return null
+    const draft = loadDocDraft(currentSource, currentPath, storage)
+    return hasRecoverableDraft(draft, docContent) ? draft : null
+  })
+
+  useEffect(() => {
+    if (viewMode !== "doc" || isEditing || !canEdit || !currentSource || !currentPath || !docContent) {
+      setReadModeDraft(null)
+      return
+    }
+    const draft = loadDocDraft(currentSource, currentPath, storage)
+    setReadModeDraft(hasRecoverableDraft(draft, docContent) ? draft : null)
+  }, [viewMode, isEditing, canEdit, currentSource, currentPath, docContent, storage])
 
   // Left document tree collapse (persisted) + resizable widths.
   // 초깃값은 결정적으로 둔다(React #418 하이드레이션 불일치 방지).
@@ -994,6 +1019,47 @@ export function DocsView({
                       ) : (
                         /* 읽기 모드인 경우: 헤더, 마크다운 본문, 메모 패널 */
                         <div className="space-y-6">
+                          {/* 임시저장 복구 배너 (읽기 모드 진입 시) */}
+                          {readModeDraft && canEdit && (
+                            <div
+                              data-testid="doc-draft-banner"
+                              role="status"
+                              className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-lg text-xs font-medium border bg-amber-950/40 border-amber-900/60 text-amber-200"
+                            >
+                              <span>{draftMessages.bannerText(formatDraftSavedAt(readModeDraft.savedAt, locale))}</span>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  data-testid="doc-draft-restore"
+                                  onClick={() => {
+                                    if (forbidden) {
+                                      setForbiddenNotice(true)
+                                      return
+                                    }
+                                    if (onRestoreDraft) onRestoreDraft(readModeDraft.content)
+                                    else onStartEdit?.()
+                                  }}
+                                  className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-medium transition-colors"
+                                >
+                                  {draftMessages.restore}
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="doc-draft-discard"
+                                  onClick={() => {
+                                    if (currentSource && currentPath) {
+                                      clearDocDraft(currentSource, currentPath, storage)
+                                    }
+                                    setReadModeDraft(null)
+                                  }}
+                                  className="px-2.5 py-1 rounded border border-amber-800/80 hover:bg-amber-900/40 text-amber-200 font-medium transition-colors"
+                                >
+                                  {draftMessages.discard}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
                           {/* 저장 성공 안내 문구 (결함 5) */}
                           {saveMessage && (
                             <div className="p-3 rounded-lg bg-emerald-950/40 border border-emerald-900/60 text-emerald-300 text-xs font-medium">

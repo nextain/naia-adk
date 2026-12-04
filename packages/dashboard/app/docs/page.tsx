@@ -477,6 +477,14 @@ function DocsViewer() {
         setPendingUploads(0)
         setSaveMessage(null)
       }}
+      onRestoreDraft={(draftContent) => {
+        if (forbidden) return
+        setIsEditing(true)
+        setEditContent(draftContent)
+        pendingUploadsRef.current = 0
+        setPendingUploads(0)
+        setSaveMessage(null)
+      }}
       onCancelEdit={() => {
         setIsEditing(false)
         setEditContent(null)

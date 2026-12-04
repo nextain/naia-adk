@@ -364,7 +364,10 @@ test("브라우저에 원문 선택이 남아 있어도 첫 렌더 뒤 서식 �
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window")
   Object.defineProperty(globalThis, "window", { configurable: true, value: {
     localStorage: {
-      getItem(key: string) { reads++; return key === EDITOR_MODE_KEY ? "source" : null },
+      getItem(key: string) {
+        if (key === EDITOR_MODE_KEY) reads++
+        return key === EDITOR_MODE_KEY ? "source" : null
+      },
       setItem() {},
     },
   } })
