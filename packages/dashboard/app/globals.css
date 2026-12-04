@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+:root {
+  --dashboard-nav-height: 3.5rem;
+}
+
 html {
   color-scheme: dark;
 }

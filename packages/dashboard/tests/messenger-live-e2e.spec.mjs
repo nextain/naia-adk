@@ -309,12 +309,12 @@ with sync_playwright() as p:
             const ch = list.find(c => c.name === 'scroll-test-room' || c.id === 'scroll-test-room');
             if (!ch) throw new Error('scroll-test-room not found');
             for (let i = 1; i <= 45; i++) {
-                const res = await fetch(`/api/portal/messenger/channels/${encodeURIComponent(ch.id)}/messages`, {
+                const res = await fetch('/api/portal/messenger/channels/' + encodeURIComponent(ch.id) + '/messages', {
                     method: 'POST',
                     headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({ body: `scroll-seed-message-${String(i).padStart(2, '0')} line1\\nline2` }),
+                    body: JSON.stringify({ body: 'scroll-seed-message-' + String(i).padStart(2, '0') + ' body text for scroll height verification' }),
                 });
-                if (!res.ok) throw new Error(`Seed failed at ${i}: HTTP ${res.status}`);
+                if (!res.ok) throw new Error('Seed failed at ' + i + ': HTTP ' + res.status);
             }
             return ch.id;
         }"""
