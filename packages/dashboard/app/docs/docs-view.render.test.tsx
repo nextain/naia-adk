@@ -3,6 +3,7 @@ import { describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { DocsView, type SearchHit, type Source } from "./DocsView.tsx"
+import { LocaleProvider } from "../i18n/provider.tsx"
 import {
   isSafeVisibleText,
   MSG_ARCHIVED_DOC,
@@ -427,5 +428,55 @@ describe("DocsView 화면 전체 렌더 시험 (검수 2회차 반영)", () => {
     assert.ok(!htmlRead.includes("max-w-7xl"))
     assert.match(htmlRead, /data-testid="doc-body-shell"[^>]*class="[^"]*flex-1[^"]*min-w-0[^"]*w-full[^"]*"/)
     assert.match(htmlRead, /data-testid="doc-markdown"[^>]*class="[^"]*max-w-none[^"]*"/)
+  })
+
+  it("문서 뷰어 상단 헤더에 담당 에이전트 배지(ko/en)를 표시하고 미지정 문서는 생략한다", () => {
+    const htmlMarketingKo = renderToStaticMarkup(
+      <LocaleProvider initialLocale="ko">
+        <DocsView
+          activeTab="common"
+          sources={dummySources}
+          tabSections={tabSections}
+          currentSource="adk"
+          currentPath="common/marketing/naia-web-bridge-radio-post-20261204.md"
+          viewMode="doc"
+          docContent="# 라디오 포스트"
+          isEditing={false}
+        />
+      </LocaleProvider>,
+    )
+    assert.ok(htmlMarketingKo.includes('data-testid="doc-owner-badge"'))
+    assert.ok(htmlMarketingKo.includes("담당: 나이아"))
+
+    const htmlFrontmatterEn = renderToStaticMarkup(
+      <LocaleProvider initialLocale="en">
+        <DocsView
+          activeTab="common"
+          sources={dummySources}
+          tabSections={tabSections}
+          currentSource="adk"
+          currentPath="common/marketing/naia-web-bridge-radio-post-20261204.md"
+          viewMode="doc"
+          docContent={"---\nowner: jina\n---\n\n# Radio Post"}
+          isEditing={false}
+        />
+      </LocaleProvider>,
+    )
+    assert.ok(htmlFrontmatterEn.includes('data-testid="doc-owner-badge"'))
+    assert.ok(htmlFrontmatterEn.includes("Owner: Jina"))
+
+    const htmlUnowned = renderToStaticMarkup(
+      <DocsView
+        activeTab="common"
+        sources={dummySources}
+        tabSections={tabSections}
+        currentSource="adk"
+        currentPath="developer/guide.md"
+        viewMode="doc"
+        docContent="# 가이드"
+        isEditing={false}
+      />,
+    )
+    assert.ok(!htmlUnowned.includes('data-testid="doc-owner-badge"'))
   })
 })
