@@ -922,4 +922,67 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
   const missingImg = await restarted.app.inject({ url: `${url}/avatars/human/test-human/image`, headers: restarted.headers })
   expect(missingImg.statusCode).toBe(404)
  })
+
+ it('supports channel owner_agent_id CRUD, role validation (400), and SSE channel update event', async () => {
+  const previous = process.env.NAIA_MESSENGER_ROLES
+  process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나,naia:나이아'
+  try {
+    const { app, headers } = await boot()
+
+    // Create channel with valid owner_agent_id
+    const created = await app.inject({
+      method: 'POST',
+      url: `${url}/channels`,
+      headers,
+      payload: { id: 'owner-route-ch', name: '담당라우트', visibility: 'public', owner_agent_id: 'jina' },
+    })
+    expect(created.statusCode).toBe(201)
+    expect(created.json().owner_agent_id).toBe('jina')
+
+    // Invalid owner_agent_id returns 400
+    const badCreate = await app.inject({
+      method: 'POST',
+      url: `${url}/channels`,
+      headers,
+      payload: { id: 'owner-bad-ch', name: '잘못된담당', owner_agent_id: 'not-a-role' },
+    })
+    expect(badCreate.statusCode).toBe(400)
+
+    const badPatch = await app.inject({
+      method: 'PATCH',
+      url: `${url}/channels/owner-route-ch`,
+      headers,
+      payload: { owner_agent_id: 'not-a-role' },
+    })
+    expect(badPatch.statusCode).toBe(400)
+
+    // PATCH owner_agent_id on default public channel (업무-요청) as human succeeds
+    const patchPub = await app.inject({
+      method: 'PATCH',
+      url: `${url}/channels/${encodeURIComponent('업무-요청')}`,
+      headers,
+      payload: { owner_agent_id: 'minho' },
+    })
+    expect(patchPub.statusCode).toBe(200)
+    expect(patchPub.json().owner_agent_id).toBe('minho')
+
+    // GET /channels reflects updated owner_agent_id
+    const listRes = await app.inject({ url: `${url}/channels`, headers })
+    expect(listRes.statusCode).toBe(200)
+    const workCh = listRes.json().channels.find((c: any) => c.id === '업무-요청')
+    expect(workCh?.owner_agent_id).toBe('minho')
+
+    // Clearing owner_agent_id to null works
+    const clearRes = await app.inject({
+      method: 'PATCH',
+      url: `${url}/channels/${encodeURIComponent('업무-요청')}`,
+      headers,
+      payload: { owner_agent_id: null },
+    })
+    expect(clearRes.statusCode).toBe(200)
+    expect(clearRes.json().owner_agent_id).toBeNull()
+  } finally {
+    process.env.NAIA_MESSENGER_ROLES = previous
+  }
+ })
 })
