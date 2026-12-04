@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useCallback, useEffect, useState } from "react"
+import React, { useCallback, useEffect, useRef, useState } from "react"
 import { Calendar, CheckCircle2, ClipboardList, ExternalLink, FileText, Folder, MessageSquareQuote, X } from "lucide-react"
 import { DocPreview, type DocQuotePayload } from "./DocPreview"
 import { useLocale, useT } from "../i18n/provider.tsx"
@@ -8,9 +8,17 @@ import type { Locale } from "../i18n/types.ts"
 
 export type WorkspaceTab = "docs" | "schedule" | "decisions" | "work"
 
+export interface PortalTreeNode {
+  name: string
+  path?: string
+  type?: "file" | "directory"
+  children?: PortalTreeNode[]
+}
+
 export interface WorkspaceDocSource {
   name: string
   label?: string
+  tree?: PortalTreeNode[]
 }
 
 export interface WorkspaceDocFile {
@@ -82,6 +90,32 @@ export interface PortalFolderEntry {
   name: string
   path?: string
   type?: "file" | "directory"
+}
+
+export function parsePortalSourcesResponse(
+  json: { sources?: Array<{ id?: string; name?: string; title?: string; label?: string; tree?: PortalTreeNode[] }> } | null | undefined,
+): WorkspaceDocSource[] {
+  if (!Array.isArray(json?.sources)) return []
+  return json.sources
+    .map((s) => {
+      const name = typeof s?.id === "string" && s.id ? s.id : typeof s?.name === "string" ? s.name : ""
+      if (!name) return null
+      const label = typeof s?.title === "string" && s.title ? s.title : s?.label
+      const tree = Array.isArray(s?.tree) ? s.tree : undefined
+      return { name, ...(label ? { label } : {}), ...(tree ? { tree } : {}) }
+    })
+    .filter((s): s is WorkspaceDocSource => s !== null)
+}
+
+function listFromTree(tree: PortalTreeNode[], folderPath: string): { folders: string[]; files: WorkspaceDocFile[] } {
+  let nodes = tree
+  if (folderPath) {
+    for (const seg of folderPath.split("/").filter(Boolean)) {
+      const next = nodes.find((n) => n.type === "directory" && n.name === seg)
+      nodes = Array.isArray(next?.children) ? next.children : []
+    }
+  }
+  return parsePortalFolderResponse({ entries: nodes }, folderPath)
 }
 
 export function parsePortalFolderResponse(
@@ -171,6 +205,11 @@ export function WorkspaceDrawer({
   const [workItems, setWorkItems] = useState<WorkspaceWorkItem[]>(initialData?.work ?? [])
   const [workStatus, setWorkStatus] = useState<"idle" | "loading" | "ready" | "error">(initialData?.work ? "ready" : "idle")
 
+  const docsStartedRef = useRef(Boolean(initialData?.docs))
+  const scheduleStartedRef = useRef(Boolean(initialData?.schedule))
+  const decisionsStartedRef = useRef(Boolean(initialData?.decisions))
+  const workStartedRef = useRef(Boolean(initialData?.work))
+
   const loadFolder = useCallback(
     async (source: string, folderPath: string, sourcesOverride?: WorkspaceDocSource[]) => {
       if (!source) {
@@ -182,7 +221,23 @@ export function WorkspaceDrawer({
         const q = new URLSearchParams({ source })
         if (folderPath) q.set("path", folderPath)
         const res = await fetchFn(`/api/portal/folder?${q.toString()}`, { cache: "no-store" })
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        if (!res.ok) {
+          const allSources = sourcesOverride ?? docsState.sources
+          const match = allSources.find((s) => s.name === source)
+          if (match?.tree) {
+            const { folders, files } = listFromTree(match.tree, folderPath)
+            setDocsState((prev) => ({
+              sources: sourcesOverride ?? prev.sources,
+              source,
+              path: folderPath,
+              folders,
+              files,
+            }))
+            setDocsStatus("ready")
+            return
+          }
+          throw new Error(`HTTP ${res.status}`)
+        }
         const json = (await res.json()) as {
           entries?: PortalFolderEntry[]
           folders?: Array<string | { name: string; path?: string }>
@@ -205,14 +260,17 @@ export function WorkspaceDrawer({
   )
 
   useEffect(() => {
-    if (tab !== "docs" || initialData?.docs || docsStatus !== "idle") return
+    if (tab !== "docs" || docsStartedRef.current) return
+    docsStartedRef.current = true
     let alive = true
+    let settled = false
     setDocsStatus("loading")
     fetchFn("/api/portal", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-      .then((json: { sources?: WorkspaceDocSource[] }) => {
+      .then((json: { sources?: Array<{ id?: string; name?: string; title?: string; label?: string; tree?: PortalTreeNode[] }> }) => {
+        settled = true
         if (!alive) return
-        const sources = Array.isArray(json?.sources) ? json.sources : []
+        const sources = parsePortalSourcesResponse(json)
         if (sources.length === 0) {
           setDocsState({ sources: [], source: "", path: "", folders: [], files: [] })
           setDocsStatus("ready")
@@ -221,41 +279,51 @@ export function WorkspaceDrawer({
         void loadFolder(sources[0].name, "", sources)
       })
       .catch(() => {
+        settled = true
         if (alive) setDocsStatus("error")
       })
     return () => {
       alive = false
+      if (!settled) docsStartedRef.current = false
     }
-  }, [tab, initialData?.docs, docsStatus, fetchFn, loadFolder])
+  }, [tab, fetchFn, loadFolder])
 
   useEffect(() => {
-    if (tab !== "schedule" || initialData?.schedule || scheduleStatus !== "idle") return
+    if (tab !== "schedule" || scheduleStartedRef.current) return
+    scheduleStartedRef.current = true
     let alive = true
+    let settled = false
     setScheduleStatus("loading")
     const from = isoDateOffset(-7)
     const to = isoDateOffset(30)
     fetchFn(`/api/portal/schedule/company?from=${from}&to=${to}`, { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((json: { items?: WorkspaceScheduleItem[] }) => {
+        settled = true
         if (!alive) return
         setScheduleItems(Array.isArray(json?.items) ? json.items : [])
         setScheduleStatus("ready")
       })
       .catch(() => {
+        settled = true
         if (alive) setScheduleStatus("error")
       })
     return () => {
       alive = false
+      if (!settled) scheduleStartedRef.current = false
     }
-  }, [tab, initialData?.schedule, scheduleStatus, fetchFn])
+  }, [tab, fetchFn])
 
   useEffect(() => {
-    if (tab !== "decisions" || initialData?.decisions || decisionsStatus !== "idle") return
+    if (tab !== "decisions" || decisionsStartedRef.current) return
+    decisionsStartedRef.current = true
     let alive = true
+    let settled = false
     setDecisionsStatus("loading")
     fetchFn("/api/portal/decisions", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((json: { pending?: WorkspaceDecisionItem[]; history?: WorkspaceDecisionItem[] }) => {
+        settled = true
         if (!alive) return
         const pending = Array.isArray(json?.pending) ? json.pending : []
         const history = Array.isArray(json?.history) ? json.history.slice(0, 10) : []
@@ -263,31 +331,38 @@ export function WorkspaceDrawer({
         setDecisionsStatus("ready")
       })
       .catch(() => {
+        settled = true
         if (alive) setDecisionsStatus("error")
       })
     return () => {
       alive = false
+      if (!settled) decisionsStartedRef.current = false
     }
-  }, [tab, initialData?.decisions, decisionsStatus, fetchFn])
+  }, [tab, fetchFn])
 
   useEffect(() => {
-    if (tab !== "work" || initialData?.work || workStatus !== "idle") return
+    if (tab !== "work" || workStartedRef.current) return
+    workStartedRef.current = true
     let alive = true
+    let settled = false
     setWorkStatus("loading")
     fetchFn("/api/portal/ledger", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((json: { items?: WorkspaceWorkItem[] }) => {
+        settled = true
         if (!alive) return
         setWorkItems(parsePortalLedgerResponse(json))
         setWorkStatus("ready")
       })
       .catch(() => {
+        settled = true
         if (alive) setWorkStatus("error")
       })
     return () => {
       alive = false
+      if (!settled) workStartedRef.current = false
     }
-  }, [tab, initialData?.work, workStatus, fetchFn])
+  }, [tab, fetchFn])
 
   const tabs: Array<{ id: WorkspaceTab; label: string; Icon: typeof FileText }> = [
     { id: "docs", label: t("msg.wsDocs"), Icon: FileText },
@@ -304,7 +379,7 @@ export function WorkspaceDrawer({
     <section
       data-testid="workspace-drawer"
       aria-label="Workspace Hub"
-      className="flex h-full min-h-0 flex-col bg-neutral-950"
+      className="relative z-10 flex h-full min-h-0 flex-col bg-neutral-950"
     >
       <header className="flex items-center justify-between gap-1.5 border-b border-neutral-800 px-2.5 py-2">
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
@@ -413,6 +488,7 @@ export function WorkspaceDrawer({
                 <li key={`f:${folder}`}>
                   <button
                     type="button"
+                    data-testid="workspace-doc-folder"
                     onClick={() => void loadFolder(docsState.source, docsState.path ? `${docsState.path}/${folder}` : folder)}
                     className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-900"
                   >
