@@ -461,7 +461,7 @@ export function DocsView({
   const activeSelection = selectionQuote !== null && selectionQuote !== undefined ? selectionQuote : localSelection
   const draftMessages = getDocDraftMessages(locale)
   const [readModeDraft, setReadModeDraft] = useState<DocDraft | null>(() => {
-    if (!storage || viewMode !== "doc" || isEditing || !canEdit || !currentSource || !currentPath) return null
+    if (viewMode !== "doc" || isEditing || !canEdit || !currentSource || !currentPath) return null
     const draft = loadDocDraft(currentSource, currentPath, storage)
     return hasRecoverableDraft(draft, docContent) ? draft : null
   })
