@@ -146,7 +146,8 @@ describe("Portal doc overlay (/api/portal/doc + /api/portal/docs)", () => {
     expect(get.statusCode).toBe(200)
     expect(get.body).toBe("")
     expect(get.headers["x-doc-source"]).toBe("overlay")
-    expect(get.headers["etag"]).toBe(sha256(""))
+    expect(get.headers["etag"]).toBe(`"${sha256("")}"`)
+    expect(get.headers["x-doc-sha256"]).toBe(sha256(""))
     expect(typeof get.headers["x-overlay-updated-at"]).toBe("string")
     // Baseline was overwritten underneath; editing again from the overlay ETag works.
     fs.writeFileSync(path.join(tempRoot, "docs", "empty.md"), "초기 본문\n", "utf-8")
@@ -399,5 +400,56 @@ describe("Portal doc overlay (/api/portal/doc + /api/portal/docs)", () => {
     const updated2 = "# Weak ETag test\nupdated 2\n"
     const okPut2 = await putDocAt("adk", "weak-etag.md", updated2, `w/"${sha256(updated1)}"`)
     expect(okPut2.statusCode).toBe(200)
+  })
+
+  it("emits X-Doc-Sha256 and RFC 7232 quoted ETag on GET/PUT (git, overlay, read-only fallback) and rejects empty baseHash", async () => {
+    const roDir = path.join(tempRoot, "docs", "etag-ro-sub")
+    fs.mkdirSync(roDir, { recursive: true })
+    const docRel = "etag-ro-sub/etag-contract.md"
+    const docAbs = path.join(tempRoot, "docs", docRel)
+    const initial = "# ETag & X-Doc-Sha256 Contract\ninitial\n"
+    fs.writeFileSync(docAbs, initial, "utf-8")
+    const initialHash = sha256(initial)
+
+    // 1. GET from git baseline: quoted ETag + X-Doc-Sha256
+    const getGit = await getDocAt("adk", docRel)
+    expect(getGit.statusCode).toBe(200)
+    expect(getGit.headers["x-doc-source"]).toBe("git")
+    expect(getGit.headers["x-doc-sha256"]).toBe(initialHash)
+    expect(getGit.headers["etag"]).toBe(`"${initialHash}"`)
+
+    // 2. PUT with empty baseHash must be rejected with 409 changed
+    const emptyBasePut = await putDocAt("adk", docRel, "# empty base\n", "")
+    expect(emptyBasePut.statusCode).toBe(409)
+    expect(JSON.parse(emptyBasePut.body)).toMatchObject({ error: "changed" })
+
+    // 3. PUT writable (git + overlay): quoted ETag + X-Doc-Sha256
+    const updated1 = "# ETag & X-Doc-Sha256 Contract\nupdated 1\n"
+    const hash1 = sha256(updated1)
+    const putWritable = await putDocAt("adk", docRel, updated1, initialHash)
+    expect(putWritable.statusCode).toBe(200)
+    expect(putWritable.headers["x-doc-sha256"]).toBe(hash1)
+    expect(putWritable.headers["etag"]).toBe(`"${hash1}"`)
+
+    // 4. GET from overlay: quoted ETag + X-Doc-Sha256
+    const getOverlay = await getDocAt("adk", docRel)
+    expect(getOverlay.statusCode).toBe(200)
+    expect(getOverlay.headers["x-doc-source"]).toBe("overlay")
+    expect(getOverlay.headers["x-doc-sha256"]).toBe(hash1)
+    expect(getOverlay.headers["etag"]).toBe(`"${hash1}"`)
+
+    // 5. PUT on read-only checkout dir (overlay fallback): quoted ETag + X-Doc-Sha256
+    fs.chmodSync(roDir, 0o555)
+    try {
+      const updated2 = "# ETag & X-Doc-Sha256 Contract\nupdated 2 ro\n"
+      const hash2 = sha256(updated2)
+      const putRo = await putDocAt("adk", docRel, updated2, hash1)
+      expect(putRo.statusCode).toBe(200)
+      expect(putRo.headers["x-doc-source"]).toBe("overlay")
+      expect(putRo.headers["x-doc-sha256"]).toBe(hash2)
+      expect(putRo.headers["etag"]).toBe(`"${hash2}"`)
+    } finally {
+      fs.chmodSync(roDir, 0o755)
+    }
   })
 })
