@@ -14,6 +14,9 @@ describe("문서 저장 계약 시험 (SP-04, 검수 반영 3번 및 검수 2회
     let capturedHeaders: Record<string, string> = {}
     let capturedBody = ""
 
+    const newHash = "a".repeat(64)
+    const oldHash = "b".repeat(64)
+
     const fakeFetch: typeof fetch = async (input, init) => {
       capturedMethod = init?.method ?? ""
       capturedUrl = String(input)
@@ -21,10 +24,11 @@ describe("문서 저장 계약 시험 (SP-04, 검수 반영 3번 및 검수 2회
       capturedHeaders = { ...headers }
       capturedBody = String(init?.body ?? "")
 
-      return new Response(JSON.stringify({ ok: true, sha256: "new-hash-1234" }), {
+      return new Response(JSON.stringify({ ok: true, sha256: newHash }), {
         status: 200,
         headers: {
-          etag: "new-hash-1234",
+          etag: `"${newHash}"`,
+          "x-doc-sha256": newHash,
           "content-type": "application/json",
         },
       })
@@ -34,7 +38,7 @@ describe("문서 저장 계약 시험 (SP-04, 검수 반영 3번 및 검수 2회
       source: "adk",
       path: "guide.md",
       content: "# 새 내용",
-      baseHash: "old-hash-5678",
+      baseHash: oldHash,
       fetchFn: fakeFetch,
     })
 
@@ -52,12 +56,12 @@ describe("문서 저장 계약 시험 (SP-04, 검수 반영 3번 및 검수 2회
     // 본문 검증: content와 baseHash 포함
     const parsedBody = JSON.parse(capturedBody)
     assert.equal(parsedBody.content, "# 새 내용")
-    assert.equal(parsedBody.baseHash, "old-hash-5678")
+    assert.equal(parsedBody.baseHash, oldHash)
 
     // 결과 확인: 200 성공 및 새 sha256 반환
     assert.equal(result.ok, true)
     assert.equal(result.status, 200)
-    assert.equal(result.sha256, "new-hash-1234")
+    assert.equal(result.sha256, newHash)
   })
 
   it("409 changed 응답 시 conflict: true 및 SP-04 충돌 안내 문구 반환", async () => {
@@ -105,11 +109,12 @@ describe("문서 저장 계약 시험 (SP-04, 검수 반영 3번 및 검수 2회
   })
 
   it("saveDocument는 Cloudflare weak ETag W/\"...\" 응답 헤더에서 순수 해시만 추출한다", async () => {
+    const hash = "abc123def456".padEnd(64, "0")
     const fakeFetch: typeof fetch = async () =>
-      new Response(JSON.stringify({ ok: true, sha256: "abc123def456" }), {
+      new Response(JSON.stringify({ ok: true, sha256: hash }), {
         status: 200,
         headers: {
-          etag: 'W/"abc123def456"',
+          etag: `W/"${hash}"`,
           "content-type": "application/json",
         },
       })
@@ -118,20 +123,21 @@ describe("문서 저장 계약 시험 (SP-04, 검수 반영 3번 및 검수 2회
       source: "adk",
       path: "guide.md",
       content: "# 내용",
-      baseHash: "old-hash",
+      baseHash: "1".repeat(64),
       fetchFn: fakeFetch,
     })
 
     assert.equal(result.ok, true)
-    assert.equal(result.sha256, "abc123def456")
+    assert.equal(result.sha256, hash)
   })
 
   it("loadDocsViewState는 GET /api/portal/doc의 weak ETag W/\"...\"에서 순수 해시만 docBaseHash에 저장한다", async () => {
+    const hash = "deadbeef01234567".repeat(4)
     const fakeFetch: typeof fetch = async () =>
       new Response("# 문서 본문", {
         status: 200,
         headers: {
-          etag: 'W/"deadbeef01234567"',
+          etag: `W/"${hash}"`,
           "content-type": "text/markdown; charset=utf-8",
         },
       })
@@ -151,7 +157,112 @@ describe("문서 저장 계약 시험 (SP-04, 검수 반영 3번 및 검수 2회
     })
 
     assert.equal(state.viewMode, "doc")
-    assert.equal(state.docBaseHash, "deadbeef01234567")
+    assert.equal(state.docBaseHash, hash)
+  })
+
+  it("프록시가 ETag를 제거하고 X-Doc-Sha256만 남은 GET /api/portal/doc 응답에서도 loadDocsViewState가 docBaseHash를 채우고 saveDocument로 전달한다", async () => {
+    const initialHash = "ce0331".padEnd(64, "a")
+    const savedHash = "9f8e7d".padEnd(64, "b")
+
+    // (1) 트리 매칭 경로: ETag 누락, X-Doc-Sha256만 존재
+    const stateTree = await loadDocsViewState({
+      tab: "common",
+      source: "adk",
+      path: "guide.md",
+      sources: [
+        {
+          id: "adk",
+          label: "ADK",
+          tree: [{ name: "guide.md", path: "guide.md", type: "file", kind: "doc" }],
+        } as any,
+      ],
+      fetchFn: async () =>
+        new Response("# 프록시 ETag 제거 시뮬레이션", {
+          status: 200,
+          headers: {
+            "x-doc-sha256": initialHash,
+            "content-type": "text/markdown; charset=utf-8",
+          },
+        }),
+    })
+    assert.equal(stateTree.viewMode, "doc")
+    assert.equal(stateTree.docBaseHash, initialHash)
+
+    // (2) 트리 미매칭 + /folder 403 폴백 경로: ETag 누락, X-Doc-Sha256만 존재
+    const stateFolder403 = await loadDocsViewState({
+      tab: "common",
+      source: "adk",
+      path: "common/secret.md",
+      sources: [{ id: "adk", label: "ADK", tree: [] } as any],
+      fetchFn: async (input) => {
+        if (String(input).includes("/api/portal/folder")) {
+          return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403 })
+        }
+        return new Response("# 403 폴백 문서", {
+          status: 200,
+          headers: { "x-doc-sha256": initialHash },
+        })
+      },
+    })
+    assert.equal(stateFolder403.viewMode, "doc")
+    assert.equal(stateFolder403.docBaseHash, initialHash)
+
+    // (3) 트리 미매칭 + /folder 404 폴백 경로: ETag 누락, X-Doc-Sha256만 존재
+    const stateFolder404 = await loadDocsViewState({
+      tab: "common",
+      source: "adk",
+      path: "common/unlisted.md",
+      sources: [{ id: "adk", label: "ADK", tree: [] } as any],
+      fetchFn: async (input) => {
+        if (String(input).includes("/api/portal/folder")) {
+          return new Response(JSON.stringify({ error: "Not Found" }), { status: 404 })
+        }
+        return new Response("# 404 폴백 문서", {
+          status: 200,
+          headers: { "x-doc-sha256": initialHash },
+        })
+      },
+    })
+    assert.equal(stateFolder404.viewMode, "doc")
+    assert.equal(stateFolder404.docBaseHash, initialHash)
+
+    // (4) loadDocsViewState에서 얻은 docBaseHash를 saveDocument로 전달하고,
+    //     PUT 200 응답도 ETag 없이 X-Doc-Sha256만 있을 때 새 sha256을 정상 반환한다.
+    let sentBaseHash = ""
+    const saveRes = await saveDocument({
+      source: "adk",
+      path: "guide.md",
+      content: "# 수정 본문",
+      baseHash: stateTree.docBaseHash,
+      fetchFn: async (_input, init) => {
+        sentBaseHash = JSON.parse(String(init?.body ?? "{}")).baseHash
+        return new Response(JSON.stringify({ ok: true, sha256: "invalid-short" }), {
+          status: 200,
+          headers: {
+            "x-doc-sha256": savedHash,
+            "content-type": "application/json",
+          },
+        })
+      },
+    })
+    assert.equal(sentBaseHash, initialHash)
+    assert.equal(saveRes.ok, true)
+    assert.equal(saveRes.sha256, savedHash)
+
+    // (5) PUT 200 응답에 X-Doc-Sha256과 ETag가 모두 없을 때 json.sha256으로 폴백한다.
+    const fallbackRes = await saveDocument({
+      source: "adk",
+      path: "guide.md",
+      content: "# 수정 본문 2",
+      baseHash: savedHash,
+      fetchFn: async () =>
+        new Response(JSON.stringify({ ok: true, sha256: initialHash.toUpperCase() }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    })
+    assert.equal(fallbackRes.ok, true)
+    assert.equal(fallbackRes.sha256, initialHash)
   })
 
   it("globals.css 라이트 테마에 --color-amber-100과 --color-amber-200 대비 토큰이 정의되어 있다", () => {

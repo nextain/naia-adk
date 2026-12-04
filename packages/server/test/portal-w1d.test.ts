@@ -89,7 +89,8 @@ describe("W1d Integration: 문서 편집·메모·즐겨찾기·쓰기보호·do
       expect(res.statusCode).toBe(200)
       const content = fs.readFileSync(path.join(docsDir, "edit-test.md"))
       const expectedEtag = crypto.createHash("sha256").update(content).digest("hex")
-      expect(res.headers.etag).toBe(expectedEtag)
+      expect(res.headers.etag).toBe(`"${expectedEtag}"`)
+      expect(res.headers["x-doc-sha256"]).toBe(expectedEtag)
     })
 
     it("PUT /doc: baseHash가 불일치하면 409 { error: 'changed' }이고 파일은 그대로다", async () => {
@@ -135,7 +136,8 @@ describe("W1d Integration: 문서 편집·메모·즐겨찾기·쓰기보호·do
 
       expect(res.statusCode).toBe(200)
       const expectedNewHash = crypto.createHash("sha256").update(Buffer.from(newContent, "utf-8")).digest("hex")
-      expect(res.headers.etag).toBe(expectedNewHash)
+      expect(res.headers.etag).toBe(`"${expectedNewHash}"`)
+      expect(res.headers["x-doc-sha256"]).toBe(expectedNewHash)
 
       const savedContent = fs.readFileSync(path.join(docsDir, "edit-test.md"), "utf-8")
       expect(savedContent).toBe(newContent)
