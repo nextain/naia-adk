@@ -93,6 +93,18 @@ import type { LedgerCardItem } from "../work/work-ledger-view"
 export type TreeNode = DocTreeNode
 export type { Source } from "./kinds"
 
+/**
+ * 다중 문서 소스 중 파일이 없는(tree.length === 0) 빈 소스를 자동으로 숨긴다.
+ * 모든 소스가 비어 있거나 소스가 1개뿐이면 빈 상태 정상 렌더를 위해 전체를 유지한다.
+ */
+export function filterVisibleDocSources(sources: readonly Source[]): Source[] {
+  if (sources.length > 1) {
+    const nonEmpty = sources.filter((s) => !Array.isArray(s.tree) || s.tree.length > 0)
+    if (nonEmpty.length > 0) return nonEmpty
+  }
+  return [...sources]
+}
+
 export interface SearchHit {
   source: string
   path: string
@@ -438,10 +450,19 @@ export function DocsView({
 }: DocsViewProps) {
   const locale = useLocale()
   const t = useT()
-  const currentSourceObj = sources.find((s) => s.id === currentSource)
-  const sourceTitle = currentSourceObj?.title || currentSource || t("docs.sourceFallback")
-  const isReadOnly = Boolean(currentSourceObj?.readOnly || currentSource?.startsWith("data:"))
-  const canEdit = canEditDoc(currentSource, isReadOnly, currentSourceObj?.missing)
+  const visibleSources = filterVisibleDocSources(sources)
+  const visibleSourceIds = new Set(visibleSources.map((s) => s.id))
+  const visibleTabSections = tabSections.filter(
+    (section) => visibleSources.length === sources.length || visibleSourceIds.has(section.sourceId),
+  )
+  const activeSource =
+    currentSource && sources.some((s) => s.id === currentSource) && !visibleSourceIds.has(currentSource)
+      ? (visibleSources[0]?.id ?? currentSource)
+      : currentSource
+  const currentSourceObj = visibleSources.find((s) => s.id === activeSource) ?? sources.find((s) => s.id === activeSource)
+  const sourceTitle = currentSourceObj?.title || activeSource || t("docs.sourceFallback")
+  const isReadOnly = Boolean(currentSourceObj?.readOnly || activeSource?.startsWith("data:"))
+  const canEdit = canEditDoc(activeSource, isReadOnly, currentSourceObj?.missing)
   const docOwner =
     viewMode === "doc"
       ? resolveDocOwner({
@@ -461,19 +482,19 @@ export function DocsView({
   const activeSelection = selectionQuote !== null && selectionQuote !== undefined ? selectionQuote : localSelection
   const draftMessages = getDocDraftMessages(locale)
   const [readModeDraft, setReadModeDraft] = useState<DocDraft | null>(() => {
-    if (viewMode !== "doc" || isEditing || !canEdit || !currentSource || !currentPath) return null
-    const draft = loadDocDraft(currentSource, currentPath, storage)
+    if (viewMode !== "doc" || isEditing || !canEdit || !activeSource || !currentPath) return null
+    const draft = loadDocDraft(activeSource, currentPath, storage)
     return hasRecoverableDraft(draft, docContent) ? draft : null
   })
 
   useEffect(() => {
-    if (viewMode !== "doc" || isEditing || !canEdit || !currentSource || !currentPath || !docContent) {
+    if (viewMode !== "doc" || isEditing || !canEdit || !activeSource || !currentPath || !docContent) {
       setReadModeDraft(null)
       return
     }
-    const draft = loadDocDraft(currentSource, currentPath, storage)
+    const draft = loadDocDraft(activeSource, currentPath, storage)
     setReadModeDraft(hasRecoverableDraft(draft, docContent) ? draft : null)
-  }, [viewMode, isEditing, canEdit, currentSource, currentPath, docContent, storage])
+  }, [viewMode, isEditing, canEdit, activeSource, currentPath, docContent, storage])
 
   // Left document tree collapse (persisted) + resizable widths.
   // 초깃값은 결정적으로 둔다(React #418 하이드레이션 불일치 방지).
@@ -645,9 +666,9 @@ export function DocsView({
     return (
       <DocMarkdown
         content={markdown}
-        sourceId={currentSource || ""}
+        sourceId={activeSource || ""}
         path={currentPath || ""}
-        sources={sources}
+        sources={visibleSources}
         activeTab={activeTab}
         sourceTab={sourceTab}
         onNavigate={onNavigate}
@@ -758,10 +779,10 @@ export function DocsView({
               const label = tabLabel(tab, locale)
               const selected = tab === activeTab
               const canRetain =
-                currentSource &&
+                activeSource &&
                 currentPath &&
-                docVisibleInTab(currentSource, currentPath, tab, undefined, sourceTab)
-              const tabHref = canRetain ? docHref(tab, currentSource, currentPath) : docHref(tab)
+                docVisibleInTab(activeSource, currentPath, tab, undefined, sourceTab)
+              const tabHref = canRetain ? docHref(tab, activeSource, currentPath) : docHref(tab)
               return (
                 <Link
                   key={tab}
@@ -787,7 +808,7 @@ export function DocsView({
           <FavoritesGroup
             favorites={favorites}
             tab={activeTab}
-            currentSource={currentSource}
+            currentSource={activeSource}
             currentPath={currentPath}
             errorMessage={groupFavoriteError}
             onRemoveFavorite={onRemoveFavorite}
@@ -795,7 +816,7 @@ export function DocsView({
           />
 
           {/* 섹션별 트리 목록 */}
-          {tabSections.map((section) => {
+          {visibleTabSections.map((section) => {
             const isMissing = section.missing
             const isSectionReadOnly = section.readOnly
 
@@ -825,7 +846,7 @@ export function DocsView({
                         key={node.path}
                         node={node}
                         sourceId={section.sourceId}
-                        currentSource={currentSource}
+                        currentSource={activeSource}
                         currentPath={currentPath}
                         tab={activeTab}
                         defaultOpen={section.sourceId !== "adk"}
@@ -841,7 +862,7 @@ export function DocsView({
           {portalStatus === "error" ? (
             <div className="text-xs text-neutral-400 px-2 py-1">{t("docs.portalLoading")}</div>
           ) : portalStatus === "loading" ? null : (
-            tabSections.length === 0 && <div className="text-xs text-neutral-600 px-2 py-1">{t("docs.noDocs")}</div>
+            visibleTabSections.length === 0 && <div className="text-xs text-neutral-600 px-2 py-1">{t("docs.noDocs")}</div>
           )}
         </aside>
 
@@ -949,7 +970,7 @@ export function DocsView({
                   {/* (1) 폴더 격자 (viewMode === "grid") */}
                   {viewMode === "grid" && (
                 <FolderGrid
-                  sourceId={currentSource || "adk"}
+                  sourceId={activeSource || "adk"}
                   sourceTitle={sourceTitle}
                   path={currentPath || ""}
                   tab={activeTab}
@@ -967,7 +988,7 @@ export function DocsView({
               {/* (2) 파일 보기 (viewMode === "file") */}
               {viewMode === "file" && currentPath && (
                 <FileView
-                  sourceId={currentSource || "adk"}
+                  sourceId={activeSource || "adk"}
                   sourceTitle={sourceTitle}
                   path={currentPath}
                   tab={activeTab}
@@ -1001,8 +1022,8 @@ export function DocsView({
                       {/* 편집 모드인 경우 */}
                       {isEditing ? (
                         <DocEditor
-                          key={`${currentSource || ""}\0${currentPath || ""}`}
-                          source={currentSource || "adk"}
+                          key={`${activeSource || ""}\0${currentPath || ""}`}
+                          source={activeSource || "adk"}
                           path={currentPath || ""}
                           initialContent={docContent}
                           initialBaseHash={docBaseHash}
@@ -1047,8 +1068,8 @@ export function DocsView({
                                   type="button"
                                   data-testid="doc-draft-discard"
                                   onClick={() => {
-                                    if (currentSource && currentPath) {
-                                      clearDocDraft(currentSource, currentPath, storage)
+                                    if (activeSource && currentPath) {
+                                      clearDocDraft(activeSource, currentPath, storage)
                                     }
                                     setReadModeDraft(null)
                                   }}
@@ -1087,7 +1108,7 @@ export function DocsView({
                                       </span>
                                     )
                                   }
-                                  const crumbHref = docHref(activeTab, currentSource, crumb.path)
+                                  const crumbHref = docHref(activeTab, activeSource, crumb.path)
                                   return (
                                     <span key={crumb.path || "root"} className="flex items-center gap-1.5">
                                       <Link
@@ -1141,7 +1162,7 @@ export function DocsView({
                                 {starError && (
                                   <span className="text-xs text-amber-400 font-normal">{starError}</span>
                                 )}
-                                {currentSource && currentPath && <ShortLinkButton source={currentSource} path={currentPath} />}
+                                {activeSource && currentPath && <ShortLinkButton source={activeSource} path={currentPath} />}
                                 <button
                                   type="button"
                                   data-testid="docs-side-panel-toggle"
@@ -1213,9 +1234,9 @@ export function DocsView({
                               {publishReview ? publishReview : (
                               <DocMarkdown
                                 content={docContent || ""}
-                                sourceId={currentSource || ""}
+                                sourceId={activeSource || ""}
                                 path={currentPath || ""}
-                                sources={sources}
+                                sources={visibleSources}
                                 activeTab={activeTab}
                                 sourceTab={sourceTab}
                                 onNavigate={onNavigate}
@@ -1230,7 +1251,7 @@ export function DocsView({
                             )}
                             {memoSheetQuote && (
                               <MobileMemoSheet
-                                source={currentSource || "adk"}
+                                source={activeSource || "adk"}
                                 path={currentPath || ""}
                                 quote={memoSheetQuote}
                                 forbidden={forbidden}
@@ -1269,7 +1290,7 @@ export function DocsView({
                               <div hidden={sidePanelTab !== "cards"}><LinkedCardsPanel cards={linkedCards} hideWhenEmpty={false} /></div>
                               <div hidden={sidePanelTab !== "notes"} className="rounded-lg border border-neutral-800 bg-neutral-900/30 p-4">
                                 <NotesPanel
-                                  source={currentSource || "adk"}
+                                  source={activeSource || "adk"}
                                   path={currentPath || ""}
                                   notes={notes}
                                   selectedQuote={activeSelection ? truncateQuote(activeSelection, 2000) : selectedQuote}
