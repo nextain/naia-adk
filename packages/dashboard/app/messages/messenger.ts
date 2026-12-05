@@ -1804,3 +1804,124 @@ export function createReplySelectHandler(
     focusComposer()
   }
 }
+
+export const MENTIONS_CLEARED_AFTER_KEY = "naia_mentions_cleared_after"
+
+export interface MentionsClearedCursor {
+  clearedAt: number
+  lastMessageId?: string
+}
+
+function parseMentionTimestamp(value: number | string | undefined): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value
+  if (typeof value === "string" && value.trim()) {
+    const asNum = Number(value)
+    if (Number.isFinite(asNum)) return asNum
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return null
+}
+
+function getSafeStorage<T extends Pick<Storage, "getItem"> | Pick<Storage, "setItem">>(
+  storage?: T | null,
+): T | null {
+  if (storage !== undefined) return storage
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      return window.localStorage as unknown as T
+    }
+  } catch {
+    // Ignore restricted/SSR storage access
+  }
+  return null
+}
+
+export function readMentionsClearedAfter(
+  storage?: Pick<Storage, "getItem"> | null,
+): MentionsClearedCursor | null {
+  const s = getSafeStorage(storage)
+  if (!s) return null
+  try {
+    const raw = s.getItem(MENTIONS_CLEARED_AFTER_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<MentionsClearedCursor> | number
+    if (typeof parsed === "number" && Number.isFinite(parsed)) {
+      return { clearedAt: parsed }
+    }
+    if (parsed && typeof parsed === "object" && typeof parsed.clearedAt === "number" && Number.isFinite(parsed.clearedAt)) {
+      return typeof parsed.lastMessageId === "string" && parsed.lastMessageId
+        ? { clearedAt: parsed.clearedAt, lastMessageId: parsed.lastMessageId }
+        : { clearedAt: parsed.clearedAt }
+    }
+  } catch {
+    // Ignore malformed localStorage value
+  }
+  return null
+}
+
+export function writeMentionsClearedAfter(
+  cursor: MentionsClearedCursor,
+  storage?: Pick<Storage, "setItem"> | null,
+): void {
+  const s = getSafeStorage(storage)
+  if (!s) return
+  try {
+    s.setItem(MENTIONS_CLEARED_AFTER_KEY, JSON.stringify(cursor))
+  } catch {
+    // Ignore quota/SSR storage errors
+  }
+}
+
+export function computeMentionsClearedCursor(
+  mentions: ReadonlyArray<Pick<MentionItem, "message_id" | "created_at">>,
+  nowMs: number = Date.now(),
+): MentionsClearedCursor {
+  let clearedAt = nowMs
+  let lastMessageId: string | undefined
+  for (const item of mentions) {
+    const ts = parseMentionTimestamp(item.created_at)
+    if (ts !== null && ts > clearedAt) clearedAt = ts
+    if (item.message_id && (!lastMessageId || item.message_id > lastMessageId)) {
+      lastMessageId = item.message_id
+    }
+  }
+  return lastMessageId ? { clearedAt, lastMessageId } : { clearedAt }
+}
+
+export function filterClearedMentions<T extends Pick<MentionItem, "message_id" | "created_at">>(
+  mentions: ReadonlyArray<T>,
+  cursor: MentionsClearedCursor | null,
+): T[] {
+  if (!cursor) return [...mentions]
+  return mentions.filter((item) => {
+    const ts = parseMentionTimestamp(item.created_at)
+    if (ts !== null) {
+      if (ts > cursor.clearedAt) return true
+      if (ts < cursor.clearedAt) return false
+      return cursor.lastMessageId ? item.message_id > cursor.lastMessageId : false
+    }
+    if (cursor.lastMessageId) {
+      return item.message_id > cursor.lastMessageId
+    }
+    return false
+  })
+}
+
+export function collectUnreadMentionLatestByChannel(
+  mentions: ReadonlyArray<Pick<MentionItem, "message_id" | "channel_id" | "created_at" | "unread">>,
+): Array<{ channelId: string; lastMessageId: string }> {
+  const latestByChannel = new Map<string, { messageId: string; ts: number }>()
+  for (const item of mentions) {
+    if (!item.unread || !item.channel_id || !item.message_id) continue
+    const ts = parseMentionTimestamp(item.created_at) ?? -1
+    const prev = latestByChannel.get(item.channel_id)
+    if (!prev || ts > prev.ts || (ts === prev.ts && item.message_id > prev.messageId)) {
+      latestByChannel.set(item.channel_id, { messageId: item.message_id, ts })
+    }
+  }
+  return Array.from(latestByChannel.entries()).map(([channelId, v]) => ({
+    channelId,
+    lastMessageId: v.messageId,
+  }))
+}
