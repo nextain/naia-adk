@@ -1764,3 +1764,51 @@ describe("areMessageItemPropsEqual", () => {
     )
   })
 })
+
+describe("shouldToggleMessageActionsOnClick", () => {
+  it("toggles on plain message body click and ignores interactive elements, text selection, editing, or deleted messages", async () => {
+    const mod = (await import("./MessageItem.tsx")) as Record<string, unknown>
+    const fn = mod.shouldToggleMessageActionsOnClick as (opts: {
+      closestInteractiveTag: string | null
+      selectedText: string
+      isEditing: boolean
+      isDeleted: boolean
+    }) => boolean
+    assert.equal(typeof fn, "function", "MessageItem must export shouldToggleMessageActionsOnClick")
+
+    assert.equal(
+      fn({ closestInteractiveTag: null, selectedText: "", isEditing: false, isDeleted: false }),
+      true,
+      "plain message body tap/click must return true",
+    )
+    assert.equal(
+      fn({ closestInteractiveTag: null, selectedText: "   ", isEditing: false, isDeleted: false }),
+      true,
+      "whitespace-only selection must still return true",
+    )
+
+    for (const tag of ["A", "BUTTON", "INPUT", "TEXTAREA", "SELECT", "AUDIO", "VIDEO", "SUMMARY", "LABEL", "a", "button"]) {
+      assert.equal(
+        fn({ closestInteractiveTag: tag, selectedText: "", isEditing: false, isDeleted: false }),
+        false,
+        `interactive tag ${tag} must return false`,
+      )
+    }
+
+    assert.equal(
+      fn({ closestInteractiveTag: null, selectedText: "selected text", isEditing: false, isDeleted: false }),
+      false,
+      "non-empty text selection must return false",
+    )
+    assert.equal(
+      fn({ closestInteractiveTag: null, selectedText: "", isEditing: true, isDeleted: false }),
+      false,
+      "editing state must return false",
+    )
+    assert.equal(
+      fn({ closestInteractiveTag: null, selectedText: "", isEditing: false, isDeleted: true }),
+      false,
+      "deleted message must return false",
+    )
+  })
+})
