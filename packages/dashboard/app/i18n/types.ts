@@ -804,5 +804,13 @@ export type TranslationKey =
   | "team.inviteCreatedLabel"
   | "team.membersEmpty"
   | "team.planLabel"
+  | "team.billingTitle"
+  | "team.billingMonthlyCost"
+  | "team.billingBalance"
+  | "team.billingStatusActive"
+  | "team.billingStatusGrace"
+  | "team.billingStatusSoftFrozen"
+  | "team.billingGraceDaysSuffix"
+  | "team.billingSoftFrozenNote"
 
 export type TranslationDict = Record<TranslationKey, string>
