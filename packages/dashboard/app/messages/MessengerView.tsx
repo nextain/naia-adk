@@ -15,7 +15,8 @@ import { PanelResizer } from "../docs/PanelResizer"
 import { Composer, createComposerDraft, setDraftFiles, setDraftText, type ComposerDraft } from "./Composer"
 import { DocPreview } from "./DocPreview"
 import { WorkspaceDrawer, type WorkspaceTab } from "./WorkspaceDrawer"
-import { ActorAvatar, MessageItem } from "./MessageItem"
+import { ActorAvatar, MessageItem, areMessageItemPropsEqual } from "./MessageItem"
+export { areMessageItemPropsEqual }
 import { AvatarSettingsPanel } from "./AvatarSettingsPanel"
 import { ScheduleAddPanel } from "./ScheduleAddPanel"
 import {
@@ -846,6 +847,13 @@ export function ThreadMainView({
   const listRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(initialAtBottom)
   const [atBottom, setAtBottom] = useState(initialAtBottom)
+  const atBottomRef = useRef(initialAtBottom)
+  const setAtBottomSafe = useCallback((next: boolean) => {
+    if (atBottomRef.current !== next) {
+      atBottomRef.current = next
+      setAtBottom(next)
+    }
+  }, [])
   const pendingThreadBottomRef = useRef(!focusId)
   const scrollLockUntilRef = useRef(focusId ? 0 : Date.now() + 250)
   const lastReplyId = threadReplies[threadReplies.length - 1]?.id ?? null
@@ -1107,7 +1115,10 @@ export function ThreadMainView({
               const el = e.currentTarget
               const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
               stickRef.current = nearBottom
-              setAtBottom(nearBottom)
+              if (atBottomRef.current !== nearBottom) {
+                atBottomRef.current = nearBottom
+                setAtBottom(nearBottom)
+              }
             }}
             className="min-h-0 flex-1 overflow-y-auto py-2"
           >
@@ -1930,6 +1941,13 @@ export function MessengerView({
   // 새 글이 오면 바닥에 붙어 있을 때만 따라 내려간다. 주소로 고른 글이 있으면 그 글로.
   const stickRef = useRef(true)
   const [atBottom, setAtBottom] = useState(initialAtBottom)
+  const atBottomRef = useRef(initialAtBottom)
+  const setAtBottomSafe = useCallback((next: boolean) => {
+    if (atBottomRef.current !== next) {
+      atBottomRef.current = next
+      setAtBottom(next)
+    }
+  }, [])
   const pendingChannelBottomRef = useRef(!initialMessageId)
   const scrollLockUntilRef = useRef(initialMessageId ? 0 : Date.now() + 250)
   const prevChannelCtxRef = useRef<{ activeId: string | null; activeThreadId: string | null }>({
@@ -1938,10 +1956,10 @@ export function MessengerView({
   })
   const armChannelBottomScroll = useCallback(() => {
     stickRef.current = true
-    setAtBottom(true)
+    setAtBottomSafe(true)
     pendingChannelBottomRef.current = true
     scrollLockUntilRef.current = Date.now() + 250
-  }, [])
+  }, [setAtBottomSafe])
   useEffect(() => {
     const prev = prevChannelCtxRef.current
     const channelChanged = prev.activeId !== activeId
@@ -2450,15 +2468,45 @@ export function MessengerView({
     }
     return Array.from(byId.values())
   }, [messages, channelMembers, groups])
-  const actions = {
+  const actionsRef = useRef({
     onReact: react,
     onReply: createReplySelectHandler(setReplyTarget, () => setComposerFocusSignal((n) => n + 1)),
     onOpenThread: openThread,
     onOpenDoc: openDoc,
     onDecide: decide,
-    onAddToSchedule: openScheduleAdd, onEdit: handleEditMessage, onDelete: handleDeleteMessage,
-    onPin: handlePinMessage, onUnpin: handleUnpinMessage,
+    onAddToSchedule: openScheduleAdd,
+    onEdit: handleEditMessage,
+    onDelete: handleDeleteMessage,
+    onPin: handlePinMessage,
+    onUnpin: handleUnpinMessage,
+  })
+  actionsRef.current = {
+    onReact: react,
+    onReply: createReplySelectHandler(setReplyTarget, () => setComposerFocusSignal((n) => n + 1)),
+    onOpenThread: openThread,
+    onOpenDoc: openDoc,
+    onDecide: decide,
+    onAddToSchedule: openScheduleAdd,
+    onEdit: handleEditMessage,
+    onDelete: handleDeleteMessage,
+    onPin: handlePinMessage,
+    onUnpin: handleUnpinMessage,
   }
+  const actions = useMemo(
+    () => ({
+      onReact: (m: Message, emoji: string) => actionsRef.current.onReact(m, emoji),
+      onReply: (m: Message) => actionsRef.current.onReply(m),
+      onOpenThread: (m: Message) => actionsRef.current.onOpenThread(m),
+      onOpenDoc: (key: string) => actionsRef.current.onOpenDoc(key),
+      onDecide: (m: Message, decision: "approve" | "reject") => actionsRef.current.onDecide(m, decision),
+      onAddToSchedule: (m: Message) => actionsRef.current.onAddToSchedule(m),
+      onEdit: (m: Message, body: string) => actionsRef.current.onEdit(m, body),
+      onDelete: (m: Message) => actionsRef.current.onDelete(m),
+      onPin: (m: Message) => actionsRef.current.onPin(m),
+      onUnpin: (m: Message) => actionsRef.current.onUnpin(m),
+    }),
+    [],
+  )
   const visibleAlerts = state.alerts.filter((a) => !hidden.has(`${a.message_id}-${a.target_id ?? ""}`))
 
   const activeThreadMeta = activeThreadId ? threads.find((th) => th.id === activeThreadId) ?? null : null
@@ -2484,7 +2532,10 @@ export function MessengerView({
           }
         : null)
     : null
-  const threadReplies = threadRoot ? replies.get(threadRoot.id) ?? [] : []
+  const threadReplies = useMemo(
+    () => (threadRoot ? replies.get(threadRoot.id) ?? [] : []),
+    [threadRoot, replies],
+  )
   const draftKey = threadRoot && activeId ? JSON.stringify([activeId, threadRoot.id]) : null
   const updateThreadDraft = (key: string): React.Dispatch<React.SetStateAction<ComposerDraft>> => (change) => {
     setThreadDrafts((previous) => {
@@ -3253,7 +3304,10 @@ export function MessengerView({
                 const el = e.currentTarget
                 const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
                 stickRef.current = nearBottom
-                setAtBottom(nearBottom)
+                if (atBottomRef.current !== nearBottom) {
+                  atBottomRef.current = nearBottom
+                  setAtBottom(nearBottom)
+                }
               }}
               className="min-h-0 flex-1 overflow-y-auto py-2"
             >
