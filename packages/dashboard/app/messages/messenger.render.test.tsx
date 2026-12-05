@@ -2723,4 +2723,31 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.match(html, /data-testid="thread-main-view"/)
     assert.ok(html.includes("오래된 스레드"))
   })
+
+  it("MessengerView는 fetchFnRef+useCallback으로 f 참조를 안정화하고 스레드 조회 useEffect 의존성에서 f를 제거해 무한 루프를 차단한다", () => {
+    const viewSrc = readFileSync(new URL("./MessengerView.tsx", import.meta.url), "utf8")
+    // 1. Must NOT create a fresh inline wrapper function on every render
+    assert.doesNotMatch(
+      viewSrc,
+      /const\s+f\s*=\s*fetchFn\s*\?\?\s*\(\(\.\.\.args/,
+      "MessengerView must not recreate `f` on every render via `fetchFn ?? ((...args) => fetch(...args))`",
+    )
+    // 2. Must stabilize `f` using fetchFnRef + useCallback(..., [])
+    assert.match(
+      viewSrc,
+      /const\s+fetchFnRef\s*=\s*useRef\s*\(\s*fetchFn\s*\)/,
+      "MessengerView must store latest fetchFn in fetchFnRef",
+    )
+    assert.match(
+      viewSrc,
+      /const\s+f\s*=\s*useCallback\s*\([\s\S]*?fetchFnRef\.current\s*\?\?\s*fetch[\s\S]*?,\s*\[\s*\]\s*\)/,
+      "MessengerView must stabilize `f` with useCallback(..., []) delegating to fetchFnRef.current ?? fetch",
+    )
+    // 3. Thread fetch useEffect must depend only on [activeId, activeThreadId] (no unstable `f` dependency)
+    assert.match(
+      viewSrc,
+      /fetchThreadMessages\s*\(\s*activeId\s*,\s*activeThreadId\s*,\s*f\s*\)[\s\S]*?\}\s*,\s*\[\s*activeId\s*,\s*activeThreadId\s*\]\s*\)/,
+      "fetchThreadMessages useEffect must depend only on [activeId, activeThreadId] so setState re-renders never re-trigger fetchThreadMessages/markThreadRead",
+    )
+  })
 })
