@@ -55,21 +55,30 @@ jobs:
         working-directory: packages/team-mobile
         run: node scripts/generate-capacitor-config.mjs
 
+      - name: Prepare isolated staging directory
+        run: |
+          STAGE_DIR="${{ runner.temp }}/team-mobile-stage"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+          cp packages/team-mobile/capacitor.config.json "$STAGE_DIR/"
+          cp -R packages/team-mobile/www "$STAGE_DIR/www"
+          printf '%s\n' '{"name":"naia-team-mobile-stage","version":"1.0.0","private":true}' > "$STAGE_DIR/package.json"
+
       - name: Install Capacitor CLI and Android platform
-        working-directory: packages/team-mobile
+        working-directory: ${{ runner.temp }}/team-mobile-stage
         run: |
           rm -f capacitor.config.ts
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
-          npx @capacitor/cli add android
-          npx @capacitor/cli sync android
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npx cap add android
+          npx cap sync android
 
       - name: Build Android Debug APK
-        working-directory: packages/team-mobile/android
+        working-directory: ${{ runner.temp }}/team-mobile-stage/android
         run: ./gradlew assembleDebug
 
       - name: Upload Android Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: naia-team-android-debug-apk
-          path: packages/team-mobile/android/app/build/outputs/apk/debug/*.apk
+          path: ${{ runner.temp }}/team-mobile-stage/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
