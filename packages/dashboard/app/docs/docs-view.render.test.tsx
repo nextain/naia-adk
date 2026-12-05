@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { DocsView, type SearchHit, type Source } from "./DocsView.tsx"
+import { DocsView, filterVisibleDocSources, type SearchHit, type Source } from "./DocsView.tsx"
 import { I18nProvider } from "../i18n/provider.tsx"
 import {
   isSafeVisibleText,
@@ -478,5 +478,92 @@ describe("DocsView 화면 전체 렌더 시험 (검수 2회차 반영)", () => {
       />,
     )
     assert.ok(!htmlUnowned.includes('data-testid="doc-owner-badge"'))
+  })
+
+  // ── 7. 빈 0파일 문서 소스 자동 숨김 (WorkspaceDrawer 일관성) ─────────────
+  it("filterVisibleDocSources: 다중 소스 중 빈(tree: []) 소스는 숨기고, 모두 비어 있거나 1개뿐이면 유지한다", () => {
+    const emptyHub: Source = { id: "collab-hub", title: "공동작업 허브", tree: [] }
+    const nonEmptyAdk: Source = {
+      id: "adk",
+      title: "ADK 문서",
+      tree: [{ name: "index.md", path: "index.md", type: "file", kind: "doc" }],
+    }
+    const emptyOther: Source = { id: "empty-other", title: "빈 저장소", tree: [] }
+
+    // 다중 소스 중 파일이 있는 소스가 1개 이상이면 빈 소스 숨김
+    const filtered = filterVisibleDocSources([emptyHub, nonEmptyAdk])
+    assert.deepEqual(
+      filtered.map((s) => s.id),
+      ["adk"],
+    )
+
+    // 모든 소스가 비어 있으면 전체 유지
+    const allEmpty = filterVisibleDocSources([emptyHub, emptyOther])
+    assert.deepEqual(
+      allEmpty.map((s) => s.id),
+      ["collab-hub", "empty-other"],
+    )
+
+    // 소스가 1개뿐이면 비어 있어도 유지
+    const singleEmpty = filterVisibleDocSources([emptyHub])
+    assert.deepEqual(
+      singleEmpty.map((s) => s.id),
+      ["collab-hub"],
+    )
+  })
+
+  it("DocsView 렌더: 다중 소스 중 빈 소스는 숨기고, 선택된 빈 소스는 첫 가시 소스로 폴백하며, 모두 비어 있으면 유지한다", () => {
+    const emptyHub: Source = { id: "collab-hub", title: "공동작업 허브", tree: [], missing: true }
+    const nonEmptyAdk: Source = {
+      id: "adk",
+      title: "ADK 문서",
+      tree: [{ name: "index.md", path: "index.md", type: "file", kind: "doc" }],
+    }
+    const mixedSources = [emptyHub, nonEmptyAdk]
+    const mixedSections = [
+      { sourceId: "collab-hub", title: "공동작업 허브", tree: [], unclassified: false, missing: true },
+      {
+        sourceId: "adk",
+        title: "ADK 문서",
+        tree: [{ name: "index.md", path: "index.md", type: "file" as const, kind: "doc" as const }],
+        unclassified: false,
+      },
+    ]
+
+    // currentSource가 숨겨진 빈 소스("collab-hub")이면 첫 번째 가시 소스("adk")로 폴백
+    const htmlMixed = renderToStaticMarkup(
+      <DocsView
+        activeTab="common"
+        sources={mixedSources}
+        tabSections={mixedSections}
+        currentSource="collab-hub"
+        currentPath=""
+        viewMode="grid"
+        folderData={{ entries: [], total: 0, truncated: false }}
+      />,
+    )
+    assert.ok(!htmlMixed.includes("공동작업 허브"), "빈 소스는 사이드바·헤더에 렌더되지 않아야 한다")
+    assert.ok(htmlMixed.includes("ADK 문서"), "파일이 있는 소스는 렌더되어야 한다")
+
+    // 모든 소스가 비어 있으면 유지(빈 상태 정상 렌더)
+    const emptyOther: Source = { id: "empty-other", title: "빈 저장소", tree: [], missing: true }
+    const allEmptySources = [emptyHub, emptyOther]
+    const allEmptySections = [
+      { sourceId: "collab-hub", title: "공동작업 허브", tree: [], unclassified: false, missing: true },
+      { sourceId: "empty-other", title: "빈 저장소", tree: [], unclassified: false, missing: true },
+    ]
+    const htmlAllEmpty = renderToStaticMarkup(
+      <DocsView
+        activeTab="common"
+        sources={allEmptySources}
+        tabSections={allEmptySections}
+        currentSource="collab-hub"
+        currentPath=""
+        viewMode="grid"
+        folderData={{ entries: [], total: 0, truncated: false }}
+      />,
+    )
+    assert.ok(htmlAllEmpty.includes("공동작업 허브"), "모든 소스가 비어 있을 때는 빈 소스가 유지되어야 한다")
+    assert.ok(htmlAllEmpty.includes("빈 저장소"), "모든 소스가 비어 있을 때는 모든 빈 소스가 유지되어야 한다")
   })
 })
