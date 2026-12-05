@@ -1046,6 +1046,56 @@ describe("PWA & Push Notifications", () => {
     assert.equal(resWithoutVapid.webPush, false)
   })
 
+  it("syncAppUnreadBadge updates OS app badge and document.title and safely no-ops when API is missing", async () => {
+    const mod = (await import("./pwa-push.ts")) as Record<string, any>
+    assert.equal(typeof mod.syncAppUnreadBadge, "function", "syncAppUnreadBadge must be exported")
+    assert.equal(typeof mod.isStandalonePwa, "function", "isStandalonePwa must be exported")
+
+    const setCalls: number[] = []
+    let clearCalls = 0
+    const fakeDoc = { title: "NAIA AX" }
+    const fakeNav = {
+      setAppBadge: (n: number) => {
+        setCalls.push(n)
+        return Promise.resolve()
+      },
+      clearAppBadge: () => {
+        clearCalls += 1
+        return Promise.resolve()
+      },
+    }
+
+    mod.syncAppUnreadBadge(5, fakeDoc, fakeNav)
+    assert.deepEqual(setCalls, [5])
+    assert.equal(fakeDoc.title, "(5) NAIA AX")
+
+    mod.syncAppUnreadBadge(0, fakeDoc, fakeNav)
+    assert.equal(clearCalls, 1)
+    assert.equal(fakeDoc.title, "NAIA AX")
+
+    // Safe no-op when navigator lacks badge API
+    const docOnly = { title: "NAIA AX" }
+    mod.syncAppUnreadBadge(3, docOnly, {})
+    assert.equal(docOnly.title, "(3) NAIA AX")
+    mod.syncAppUnreadBadge(0, docOnly, {})
+    assert.equal(docOnly.title, "NAIA AX")
+
+    // isStandalonePwa checks matchMedia and iOS navigator.standalone
+    assert.equal(mod.isStandalonePwa({ matchMedia: () => ({ matches: true }) }, {}), true)
+    assert.equal(mod.isStandalonePwa({ matchMedia: () => ({ matches: false }) }, { standalone: true }), true)
+    assert.equal(mod.isStandalonePwa({ matchMedia: () => ({ matches: false }) }, { standalone: false }), false)
+  })
+
+  it("layout.tsx sets viewport.viewportFit = 'cover' for standalone mobile PWA ergonomics", async () => {
+    const fs = await import("node:fs")
+    const path = await import("node:path")
+    const layoutSrc = fs.readFileSync(
+      path.resolve(import.meta.dirname, "../layout.tsx"),
+      "utf8",
+    )
+    assert.match(layoutSrc, /viewportFit:\s*["']cover["']/)
+  })
+
   it("manifest.ts, sw.js, and PNG icons (192x192, 512x512) are valid PWA assets", async () => {
     const fs = await import("node:fs")
     const manifestMod = await import("../manifest.ts")
