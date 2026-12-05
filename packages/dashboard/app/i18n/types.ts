@@ -679,6 +679,7 @@ export type TranslationKey =
   | "msg.download"
   | "msg.closePreview"
   | "msg.wsDocs"
+  | "msg.wsDevDocs"
   | "msg.wsSchedule"
   | "msg.workspaceToggle"
   | "msg.profileHumanBadge"

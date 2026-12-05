@@ -2213,4 +2213,83 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.match(bodyMatch[0], /text-\[15px\]/)
     assert.match(bodyMatch[0], /\bsm:text-sm\b/)
   })
+
+  it("WorkspaceDrawer renders workspace-dev-docs-tab (개발 문서 / Dev Docs) only when developer/ folder exists", async () => {
+    const { WorkspaceDrawer } = await import("./WorkspaceDrawer.tsx")
+    const withDevSources = [
+      {
+        name: "docs",
+        label: "문서",
+        tree: [
+          { name: "common", type: "directory" as const },
+          { name: "developer", type: "directory" as const },
+        ],
+      },
+    ]
+
+    const htmlKo = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="docs"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialData={{
+            docs: {
+              sources: withDevSources,
+              source: "docs",
+              path: "developer/product",
+              folders: [],
+              files: [],
+            },
+          }}
+        />
+      </I18nProvider>,
+    )
+    assert.match(htmlKo, /data-testid="workspace-dev-docs-tab"/)
+    assert.match(htmlKo, /개발 문서/)
+    const btnKo = htmlKo.match(/<button[^>]*data-testid="workspace-dev-docs-tab"[^>]*>/)
+    assert.ok(btnKo, "workspace-dev-docs-tab button tag must exist")
+    assert.match(btnKo[0], /bg-neutral-800 text-white/, "dev docs tab must show active style inside developer/ subtree")
+
+    const htmlEn = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <WorkspaceDrawer
+          tab="docs"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialData={{
+            docs: {
+              sources: withDevSources,
+              source: "docs",
+              path: "",
+              folders: ["common", "developer"],
+              files: [],
+            },
+          }}
+        />
+      </I18nProvider>,
+    )
+    assert.match(htmlEn, /data-testid="workspace-dev-docs-tab"/)
+    assert.match(htmlEn, /Dev Docs/)
+
+    const htmlWithoutDev = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="docs"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialData={{
+            docs: {
+              sources: [{ name: "docs", label: "문서", tree: [{ name: "common", type: "directory" }] }],
+              source: "docs",
+              path: "",
+              folders: ["common"],
+              files: [],
+            },
+          }}
+        />
+      </I18nProvider>,
+    )
+    assert.doesNotMatch(htmlWithoutDev, /data-testid="workspace-dev-docs-tab"/)
+  })
 })
