@@ -1676,3 +1676,91 @@ describe("shouldIgnoreScrollEvent", () => {
     assert.equal(atBottom, false, "user scroll-up after lock release must set atBottom=false")
   })
 })
+
+describe("areMessageItemPropsEqual", () => {
+  it("skips re-render for same message with new callback references, and re-renders on UI-affecting prop changes", async () => {
+    const mod = (await import("./MessageItem.tsx")) as Record<string, any>
+    assert.equal(typeof mod.areMessageItemPropsEqual, "function", "areMessageItemPropsEqual must be exported")
+    const cmp = mod.areMessageItemPropsEqual as (prev: any, next: any) => boolean
+
+    const baseMsg = {
+      id: "m1",
+      channel_id: "c1",
+      author_id: "minho",
+      author_kind: "agent" as const,
+      author_name: "민호",
+      body: "hello world",
+      reply_to_id: null,
+      thread_root_id: null,
+      thread_title: null,
+      created_at: "2026-12-05T10:00:00.000Z",
+      edited_at: null,
+      deleted_at: null,
+      reactions: [{ emoji: "👍", count: 1, mine: false }],
+      attachments: [],
+      approval: { status: "pending" as const, decided_by: null, decided_at: null },
+    }
+    const baseNow = new Date("2026-12-05T10:05:00.000Z")
+    const baseProps = {
+      message: baseMsg,
+      replyCount: 2,
+      replyParent: { ...baseMsg, id: "p1", body: "parent" },
+      highlighted: false,
+      isChannelAdmin: false,
+      isPinned: false,
+      avatar: { actor_kind: "agent", actor_id: "minho", emoji: "🤖", image_url: null, updated_at: "2026-12-05T09:00:00Z" },
+      now: baseNow,
+      onReact: () => {},
+      onReply: () => {},
+      onOpenThread: () => {},
+      onOpenDoc: () => {},
+      onEdit: () => {},
+      onDelete: () => {},
+    }
+
+    // (1) Same message + different callback references + same minute bucket -> true (skip re-render)
+    assert.equal(
+      cmp(baseProps, {
+        ...baseProps,
+        message: { ...baseMsg, reactions: [{ emoji: "👍", count: 1, mine: false }], attachments: [] },
+        now: new Date("2026-12-05T10:05:20.000Z"),
+        onReact: () => {},
+        onReply: () => {},
+        onOpenThread: () => {},
+        onOpenDoc: () => {},
+        onEdit: () => {},
+        onDelete: () => {},
+      }),
+      true,
+      "must return true when only callback references or sub-minute now change",
+    )
+
+    // (2) UI-affecting changes -> false (re-render)
+    assert.equal(cmp(baseProps, { ...baseProps, message: { ...baseMsg, body: "updated body" } }), false, "body change must re-render")
+    assert.equal(cmp(baseProps, { ...baseProps, message: { ...baseMsg, edited_at: "2026-12-05T10:06:00Z" } }), false, "edited_at change must re-render")
+    assert.equal(cmp(baseProps, { ...baseProps, message: { ...baseMsg, deleted_at: "2026-12-05T10:06:00Z" } }), false, "deleted_at change must re-render")
+    assert.equal(
+      cmp(baseProps, { ...baseProps, message: { ...baseMsg, reactions: [{ emoji: "👍", count: 2, mine: true }] } }),
+      false,
+      "reactions change must re-render",
+    )
+    assert.equal(
+      cmp(baseProps, { ...baseProps, message: { ...baseMsg, approval: { status: "approved", decided_by: "user", decided_at: "2026-12-05T10:06:00Z" } } }),
+      false,
+      "approval.status change must re-render",
+    )
+    assert.equal(cmp(baseProps, { ...baseProps, highlighted: true }), false, "highlighted change must re-render")
+    assert.equal(cmp(baseProps, { ...baseProps, isChannelAdmin: true }), false, "isChannelAdmin change must re-render")
+    assert.equal(cmp(baseProps, { ...baseProps, replyCount: 3 }), false, "replyCount change must re-render")
+    assert.equal(
+      cmp(baseProps, { ...baseProps, avatar: { ...baseProps.avatar, updated_at: "2026-12-05T10:07:00Z" } }),
+      false,
+      "avatar.updated_at change must re-render",
+    )
+    assert.equal(
+      cmp(baseProps, { ...baseProps, now: new Date("2026-12-06T00:01:00.000Z") }),
+      false,
+      "displayed time bucket change (next day) must re-render",
+    )
+  })
+})

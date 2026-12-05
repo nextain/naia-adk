@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useRef, useState } from "react"
+import React, { useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { scheduleLinkPath } from "@naia-adk/core/src/schedule-link"
 import ReactMarkdown from "react-markdown"
@@ -116,8 +116,8 @@ export interface MessageBodyProps {
 }
 
 export function MessageBody({ body, onOpenDoc }: MessageBodyProps) {
-  return (
-    <div data-testid="msg-body" className="text-[15px] leading-relaxed sm:text-sm text-neutral-200 break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+  const rendered = useMemo(
+    () => (
       <ReactMarkdown
         remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
         components={{
@@ -186,6 +186,12 @@ export function MessageBody({ body, onOpenDoc }: MessageBodyProps) {
       >
         {linkifyDocPaths(body)}
       </ReactMarkdown>
+    ),
+    [body, onOpenDoc],
+  )
+  return (
+    <div data-testid="msg-body" className="text-[15px] leading-relaxed sm:text-sm text-neutral-200 break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+      {rendered}
     </div>
   )
 }
