@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { AlertBanner, ChannelList, ChannelSettingsPanel, MessengerView, ThreadPanel } from "./MessengerView"
+import { AlertBanner, ChannelList, ChannelSettingsPanel, MessengerView, ThreadMainView, ThreadPanel } from "./MessengerView"
+import { I18nProvider } from "../i18n/provider"
 import { getDict } from "../i18n/index"
 import { ApprovalCard, MessageItem } from "./MessageItem"
 import { MessageBody, linkifyDocPaths } from "./MessageBody"
@@ -2098,5 +2099,118 @@ describe("대화 화면 (메신저 1차)", () => {
     for (const expectedId of ["msg-reply", "msg-thread", "msg-pin", "msg-edit", "msg-delete", "msg-add-schedule"]) {
       assert.ok(testIds.includes(expectedId), `msg-actions must keep ${expectedId}`)
     }
+  })
+})
+
+describe("mobile UX — font sizes, thread unread badge, and header mentions shortcut", () => {
+  it("renders thread-unread-badge-* and mobile text-[15px] sm:text-sm in ChannelList", () => {
+    const html = renderToStaticMarkup(
+      <ChannelList
+        channels={[
+          { id: "ch-1", name: "나이아-adk", kind: "channel", unread: 0 },
+        ]}
+        activeId="ch-1"
+        onSelect={() => {}}
+        threads={[
+          {
+            id: "th-1",
+            channel_id: "ch-1",
+            title: "모바일 UX",
+            body: "모바일 UX",
+            reply_count: 2,
+            last_reply_at: "2026-12-05T04:00:00Z",
+          },
+        ]}
+        threadUnreadByRoot={{ "th-1": 3 }}
+        activeThreadId={null}
+        onSelectThread={() => {}}
+      />,
+    )
+    assert.match(html, /data-testid="thread-unread-badge-th-1"/)
+    assert.match(html, />3<\/span>/)
+    assert.match(html, /text-\[15px\][^"]*sm:text-sm/)
+  })
+
+  it("renders header-mentions-btn and header-mentions-badge in ko and en for MessengerView and ThreadMainView", () => {
+    const s = state()
+    s.channels[1] = { ...s.channels[1], unread_mentions_count: 4 }
+
+    const koHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView initialState={s} initialChannelId="work" viewerId="owner" />
+      </I18nProvider>,
+    )
+    assert.match(koHtml, /data-testid="header-mentions-btn"/)
+    assert.match(koHtml, /나에게 온 메시지/)
+    assert.match(koHtml, /data-testid="header-mentions-badge"/)
+    assert.match(koHtml, />4<\/span>/)
+
+    const enHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <MessengerView initialState={s} initialChannelId="work" viewerId="owner" />
+      </I18nProvider>,
+    )
+    assert.match(enHtml, /data-testid="header-mentions-btn"/)
+    assert.match(enHtml, /For Me/)
+    assert.match(enHtml, /data-testid="header-mentions-badge"/)
+
+    const threadHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <ThreadMainView
+          threadRoot={m("m1", { thread_title: "스레드 제목" })}
+          threadReplies={[]}
+          activeChannel={s.channels[0]}
+          focusId={null}
+          now={now}
+          actions={{
+            viewerId: "owner",
+            viewerKind: "human",
+            onReact: () => {},
+            onReply: () => {},
+            onOpenThread: () => {},
+            onDecide: () => {},
+            onOpenDoc: () => {},
+            onAddToSchedule: () => {},
+          }}
+          onBackToChannel={() => {}}
+          onSend={async () => {}}
+          onUpload={async () => ({ id: "a1", name: "a.txt", size: 1, mime: "text/plain" })}
+          onOpenMentions={() => {}}
+          totalUnreadMentions={2}
+        />
+      </I18nProvider>,
+    )
+    assert.match(threadHtml, /data-testid="header-mentions-btn"/)
+    assert.match(threadHtml, /data-testid="header-mentions-badge"/)
+    assert.match(threadHtml, /나에게 온 메시지/)
+  })
+
+  it("uses mobile-friendly font sizes on Composer textarea and MessageItem body", () => {
+    const composerHtml = renderToStaticMarkup(
+      <Composer
+        placeholder="메시지 입력"
+        onSend={async () => {}}
+        onUpload={async () => ({ id: "a1", name: "a.txt", size: 1, mime: "text/plain" })}
+      />,
+    )
+    const textareaMatch = composerHtml.match(/<textarea[^>]*>/)
+    assert.ok(textareaMatch, "Composer must render a textarea")
+    assert.match(textareaMatch[0], /\btext-base\b/)
+    assert.match(textareaMatch[0], /\bsm:text-sm\b/)
+
+    const msgHtml = renderToStaticMarkup(
+      <MessageItem
+        message={m("m-font", { body: "모바일 가독성 테스트" })}
+        viewerId="owner"
+        viewerKind="human"
+        onReply={() => {}}
+        onOpenThread={() => {}}
+        onAddToSchedule={() => {}}
+      />,
+    )
+    const bodyMatch = msgHtml.match(/<div[^>]*data-testid="msg-body"[^>]*>/)
+    assert.ok(bodyMatch, "MessageItem must render msg-body")
+    assert.match(bodyMatch[0], /text-\[15px\]/)
+    assert.match(bodyMatch[0], /\bsm:text-sm\b/)
   })
 })

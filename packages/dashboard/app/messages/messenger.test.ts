@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import {
+  applyIncomingUnread,
   applyMention,
   applyReactionDelta,
   applyStreamEvent,
@@ -1502,5 +1503,76 @@ describe("UX Polish helpers (last-channel restore, drag-and-drop, composer histo
     assert.equal(target?.id, "m-focus-1")
     assert.equal(focusSignal, 1)
     assert.deepEqual(calls, ["reply", "focus"])
+  })
+})
+
+describe("mobile UX — applyIncomingUnread & thread unread isolation", () => {
+  const makeState = (): MessengerState => ({
+    channels: [
+      { id: "ch-1", name: "general", kind: "channel", unread: 0 },
+      { id: "ch-2", name: "dev", kind: "channel", unread: 2 },
+    ],
+    messages: { "ch-1": [], "ch-2": [] },
+    alerts: [],
+    threadUnreadByRoot: {},
+  })
+
+  it("increments threadUnreadByRoot[rootId] for thread messages without polluting parent channel unread", () => {
+    const s0 = makeState()
+    const threadMsg = msg("m-th-1", {
+      channel_id: "ch-1",
+      thread_root_id: "root-1",
+      author_id: "coder",
+      author_kind: "agent",
+    })
+    const s1 = applyIncomingUnread(s0, threadMsg, "owner", "ch-2", null)
+    assert.equal(s1.threadUnreadByRoot?.["root-1"], 1)
+    assert.equal(s1.channels.find((c) => c.id === "ch-1")?.unread, 0)
+  })
+
+  it("does not increment threadUnreadByRoot when viewer is already inside that active thread", () => {
+    const s0 = makeState()
+    const threadMsg = msg("m-th-2", {
+      channel_id: "ch-1",
+      thread_root_id: "root-1",
+      author_id: "coder",
+      author_kind: "agent",
+    })
+    const s1 = applyIncomingUnread(s0, threadMsg, "owner", "ch-1", "root-1")
+    assert.equal(s1.threadUnreadByRoot?.["root-1"] ?? 0, 0)
+    assert.equal(s1.channels.find((c) => c.id === "ch-1")?.unread, 0)
+  })
+
+  it("ignores viewer's own human messages for both thread and channel unread", () => {
+    const s0 = makeState()
+    const ownThreadMsg = msg("m-own-th", {
+      channel_id: "ch-1",
+      thread_root_id: "root-1",
+      author_id: "owner",
+      author_kind: "human",
+    })
+    const ownChannelMsg = msg("m-own-ch", {
+      channel_id: "ch-2",
+      thread_root_id: null,
+      author_id: "owner",
+      author_kind: "human",
+    })
+    const s1 = applyIncomingUnread(s0, ownThreadMsg, "owner", "ch-1", null)
+    const s2 = applyIncomingUnread(s1, ownChannelMsg, "owner", "ch-1", null)
+    assert.equal(s2.threadUnreadByRoot?.["root-1"] ?? 0, 0)
+    assert.equal(s2.channels.find((c) => c.id === "ch-2")?.unread, 2)
+  })
+
+  it("increments channel unread for regular channel messages in an inactive channel", () => {
+    const s0 = makeState()
+    const chMsg = msg("m-ch-1", {
+      channel_id: "ch-2",
+      thread_root_id: null,
+      author_id: "coder",
+      author_kind: "agent",
+    })
+    const s1 = applyIncomingUnread(s0, chMsg, "owner", "ch-1", null)
+    assert.equal(s1.channels.find((c) => c.id === "ch-2")?.unread, 3)
+    assert.deepEqual(s1.threadUnreadByRoot, {})
   })
 })
