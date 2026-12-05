@@ -209,6 +209,167 @@ function readApprovalItems(
   return { pending, history }
 }
 
+// --- channel 2-message approval code parsing (#업무-요청) ---------------------
+
+export interface ChannelApprovalMessageRow {
+  id: string | number
+  author_id: string
+  author_kind: string
+  body: string
+  created_at: number | string | null
+}
+
+const CHANNEL_APPROVAL_CHANNEL_ID = "업무-요청"
+const CHANNEL_APPROVAL_LOOKBACK_LIMIT = 5
+const CHANNEL_APPROVAL_LOOKBACK_WINDOW_MS = 600_000
+const STANDALONE_APPROVAL_CODE_RE = /^[A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,12}){1,4}$/
+const CHANNEL_APPROVAL_TITLE_RE = /^(?:1\.\s*)?제목:\s*(.+)$/m
+const CHANNEL_APPROVAL_URL_RE = /^(?:\d+\.\s*)?문서:\s*(https?:\/\/\S+)$/m
+const CHANNEL_APPROVAL_REJECT_RE = /반려|거절|취소|reject|deny/i
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function rowCreatedAtMs(value: unknown): number | null {
+  if (typeof value === "number") return Number.isSafeInteger(value) && value > 0 ? value : null
+  if (typeof value === "string") {
+    const trimmed = value.trim()
+    if (!trimmed) return null
+    const asNum = Number(trimmed)
+    if (Number.isSafeInteger(asNum) && asNum > 0) return asNum
+    const parsed = Date.parse(trimmed)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+  }
+  return null
+}
+
+function firstNonEmptyLine(text: string): string {
+  return (
+    text
+      .split("\n")
+      .map((line) => line.trim())
+      .find(Boolean) ?? ""
+  )
+}
+
+export function parseChannelCodeApprovals(
+  rows: readonly ChannelApprovalMessageRow[],
+): { pending: DecisionItem[]; history: DecisionItem[] } {
+  const pending: DecisionItem[] = []
+  const history: DecisionItem[] = []
+  const seenCodes = new Set<string>()
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]
+    if (!row || row.author_kind !== "agent") continue
+    const code = String(row.body ?? "").trim()
+    if (!STANDALONE_APPROVAL_CODE_RE.test(code)) continue
+    if (seenCodes.has(code)) continue
+    seenCodes.add(code)
+
+    const reqMs = rowCreatedAtMs(row.created_at)
+    const reqIso = reqMs !== null ? msToIso(reqMs) : null
+
+    // Find preceding message from the same agent within 5 messages and 10 minutes.
+    let titleRowBody: string | null = null
+    let fallbackBody: string | null = null
+    let sameAuthorChecked = 0
+    for (let j = i - 1; j >= 0 && sameAuthorChecked < CHANNEL_APPROVAL_LOOKBACK_LIMIT; j -= 1) {
+      const prev = rows[j]
+      if (!prev) continue
+      const prevMs = rowCreatedAtMs(prev.created_at)
+      if (reqMs !== null && prevMs !== null && reqMs - prevMs > CHANNEL_APPROVAL_LOOKBACK_WINDOW_MS) {
+        break
+      }
+      if (prev.author_kind !== "agent" || prev.author_id !== row.author_id) continue
+      sameAuthorChecked += 1
+      const prevBody = String(prev.body ?? "")
+      if (CHANNEL_APPROVAL_TITLE_RE.test(prevBody)) {
+        titleRowBody = prevBody
+        break
+      }
+      if (fallbackBody === null && !STANDALONE_APPROVAL_CODE_RE.test(prevBody.trim())) {
+        fallbackBody = prevBody
+      }
+    }
+
+    const contextBody = titleRowBody ?? fallbackBody ?? ""
+    const titleMatch = contextBody.match(CHANNEL_APPROVAL_TITLE_RE)
+    const rawTitle = titleMatch ? titleMatch[1].trim() : firstNonEmptyLine(contextBody)
+    const urlMatch = contextBody.match(CHANNEL_APPROVAL_URL_RE)
+    const url = urlMatch && isSafeHttpUrl(urlMatch[1]) ? urlMatch[1].trim() : null
+
+    const codeTokenRe = new RegExp(`(?<![A-Z0-9-])${escapeRegExp(code)}(?![A-Z0-9-])`)
+    let status: "pending" | "approved" | "rejected" = "pending"
+    let actor = String(row.author_id ?? "")
+    let updatedAt = reqIso
+
+    for (let k = i + 1; k < rows.length; k += 1) {
+      const cand = rows[k]
+      // Security invariant: ONLY human messages may approve or reject a code.
+      if (!cand || cand.author_kind !== "human") continue
+      const candMs = rowCreatedAtMs(cand.created_at)
+      if (reqMs !== null && candMs !== null && candMs < reqMs) continue
+      const candBody = String(cand.body ?? "")
+      if (!codeTokenRe.test(candBody)) continue
+      status = CHANNEL_APPROVAL_REJECT_RE.test(candBody) ? "rejected" : "approved"
+      actor = String(cand.author_id ?? "")
+      updatedAt = (candMs !== null ? msToIso(candMs) : null) ?? reqIso
+      break
+    }
+
+    const item: DecisionItem = {
+      id: `channel-approval:${code}`,
+      decisionId: code,
+      kind: "approval",
+      status,
+      title: oneLine(rawTitle, 160) || code,
+      detail: `${code} · ${CHANNEL_APPROVAL_CHANNEL_ID}`,
+      source: `messenger:${CHANNEL_APPROVAL_CHANNEL_ID}`,
+      path: null,
+      url,
+      actor,
+      method: "approval-code",
+      createdAt: reqIso,
+      updatedAt,
+    }
+    if (status === "pending") pending.push(item)
+    else history.push(item)
+  }
+
+  return { pending, history }
+}
+
+function readChannelCodeApprovalItems(
+  root: string,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined>,
+  dbPathOverride?: string,
+): { pending: DecisionItem[]; history: DecisionItem[] } {
+  const dbPath = dbPathOverride ?? messengerDbPath(root, env)
+  if (!fs.existsSync(dbPath)) return { pending: [], history: [] }
+  let db: DatabaseSync | null = null
+  try {
+    db = new DatabaseSync(dbPath)
+    db.exec("PRAGMA busy_timeout=5000")
+    const rows = db
+      .prepare(
+        `SELECT id, author_id, author_kind, body, created_at
+         FROM messages
+         WHERE channel_id = ? AND deleted_at IS NULL
+         ORDER BY id ASC`,
+      )
+      .all(CHANNEL_APPROVAL_CHANNEL_ID) as unknown as ChannelApprovalMessageRow[]
+    return parseChannelCodeApprovals(rows)
+  } catch {
+    return { pending: [], history: [] }
+  } finally {
+    try {
+      db?.close()
+    } catch {}
+  }
+}
+
 // --- doc notes ---------------------------------------------------------------
 
 function readNoteItems(root: string): { pending: DecisionItem[]; history: DecisionItem[] } {
@@ -719,6 +880,13 @@ export async function collectDecisions(
 ): Promise<DecisionsSnapshot> {
   const env = opts.env ?? process.env
   const approvals = readApprovalItems(root, env, opts.dbPath)
+  const channelApprovals = readChannelCodeApprovalItems(root, env, opts.dbPath)
+  const approvalDecisionIds = new Set<string>([
+    ...approvals.pending.map((item) => item.decisionId),
+    ...approvals.history.map((item) => item.decisionId),
+  ])
+  const channelPending = channelApprovals.pending.filter((item) => !approvalDecisionIds.has(item.decisionId))
+  const channelHistory = channelApprovals.history.filter((item) => !approvalDecisionIds.has(item.decisionId))
   // 결정됐는데 감사 기록에서 빠진 승인은 여기서 치유한다: 커밋 뒤
   // 쓰기 실패(500) 뒤의 첫 읽기·재시도가 DB 제거 전에 영구 기록을 살린다.
   try {
@@ -731,13 +899,13 @@ export async function collectDecisions(
   const seen = new Set<string>()
   const pending: DecisionItem[] = []
   // Priority order keeps the richest record when sources overlap on one linkage id.
-  for (const item of [...approvals.pending, ...notes.pending, ...work.pending, ...publish.pending]) {
+  for (const item of [...approvals.pending, ...channelPending, ...notes.pending, ...work.pending, ...publish.pending]) {
     if (seen.has(item.decisionId)) continue
     seen.add(item.decisionId)
     pending.push(item)
   }
 
-  const history: DecisionItem[] = [...approvals.history, ...notes.history, ...work.history, ...publish.history]
+  const history: DecisionItem[] = [...approvals.history, ...channelHistory, ...notes.history, ...work.history, ...publish.history]
   const historyIds = new Set(history.map((h) => h.id))
 
   // Audit-only resolutions (acknowledged work waits, ...). Publish reviews are
