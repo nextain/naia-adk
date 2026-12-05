@@ -1576,3 +1576,49 @@ describe("mobile UX — applyIncomingUnread & thread unread isolation", () => {
     assert.deepEqual(s1.threadUnreadByRoot, {})
   })
 })
+
+describe("findDeveloperDocsTarget", () => {
+  it("returns { source, path: 'developer' } when a source root tree has a developer directory", async () => {
+    const mod = await import("./WorkspaceDrawer.tsx")
+    assert.equal(typeof mod.findDeveloperDocsTarget, "function", "findDeveloperDocsTarget export missing")
+
+    assert.deepEqual(
+      mod.findDeveloperDocsTarget([
+        { name: "company", label: "회사 문서", tree: [{ name: "guide.md", type: "file" }] },
+        {
+          name: "docs",
+          label: "문서",
+          tree: [
+            { name: "common", type: "dir" },
+            { name: "developer", type: "dir" },
+          ],
+        },
+      ]),
+      { source: "docs", path: "developer" },
+    )
+
+    assert.deepEqual(
+      mod.findDeveloperDocsTarget([
+        {
+          name: "tenant-docs",
+          tree: [{ name: "developer", type: "directory" }],
+        },
+      ]),
+      { source: "tenant-docs", path: "developer" },
+    )
+  })
+
+  it("returns null when no source has a root developer directory", async () => {
+    const mod = await import("./WorkspaceDrawer.tsx")
+    assert.equal(typeof mod.findDeveloperDocsTarget, "function", "findDeveloperDocsTarget export missing")
+
+    assert.equal(
+      mod.findDeveloperDocsTarget([
+        { name: "docs", tree: [{ name: "developer", type: "file" }, { name: "guides", type: "dir" }] },
+        { name: "empty", tree: [] },
+      ]),
+      null,
+    )
+    assert.equal(mod.findDeveloperDocsTarget([]), null)
+  })
+})
