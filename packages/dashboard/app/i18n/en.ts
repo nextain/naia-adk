@@ -678,6 +678,7 @@ export const en = {
   "msg.download": "Download",
   "msg.closePreview": "Close preview",
   "msg.wsDocs": "Docs",
+  "msg.wsDevDocs": "Dev Docs",
   "msg.wsSchedule": "Schedule",
   "msg.workspaceToggle": "Workspace",
   "msg.profileHumanBadge": "Human",
