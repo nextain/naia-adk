@@ -1422,4 +1422,46 @@ describe("UX Polish helpers (last-channel restore, drag-and-drop, composer histo
     const matched = matchBacklinkWorkItems(work, queries)
     assert.deepEqual(matched.map((w) => w.id), ["W-1", "W-3"])
   })
+
+  it("shouldAutoScrollToBottom forces scroll for own messages, respects nearBottom, and suppresses on focusId", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.shouldAutoScrollToBottom, "function")
+    const shouldAutoScrollToBottom = mod.shouldAutoScrollToBottom as (opts: {
+      isOwnMessage?: boolean
+      nearBottom: boolean
+      focusId?: string | null
+    }) => boolean
+
+    assert.equal(shouldAutoScrollToBottom({ isOwnMessage: true, nearBottom: false }), true)
+    assert.equal(shouldAutoScrollToBottom({ isOwnMessage: true, nearBottom: false, focusId: "m-1" }), true)
+    assert.equal(shouldAutoScrollToBottom({ isOwnMessage: false, nearBottom: true }), true)
+    assert.equal(shouldAutoScrollToBottom({ isOwnMessage: false, nearBottom: false }), false)
+    assert.equal(shouldAutoScrollToBottom({ isOwnMessage: false, nearBottom: true, focusId: "m-1" }), false)
+    assert.equal(shouldAutoScrollToBottom({ nearBottom: true, focusId: null }), true)
+  })
+
+  it("scrollContainerToBottom scrolls immediately and re-adjusts on next animation frame", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.scrollContainerToBottom, "function")
+    const scrollContainerToBottom = mod.scrollContainerToBottom as (
+      el: { scrollTop: number; scrollHeight: number } | null | undefined,
+      scheduleFrame?: (cb: () => void) => unknown,
+    ) => void
+
+    assert.doesNotThrow(() => scrollContainerToBottom(null))
+
+    const el = { scrollTop: 0, scrollHeight: 400 }
+    const queued: Array<() => void> = []
+    scrollContainerToBottom(el, (cb) => {
+      queued.push(cb)
+      return 1
+    })
+    assert.equal(el.scrollTop, 400)
+    assert.equal(queued.length, 1)
+
+    // Simulate layout/markdown/image height growth before next frame
+    el.scrollHeight = 680
+    queued[0]()
+    assert.equal(el.scrollTop, 680)
+  })
 })

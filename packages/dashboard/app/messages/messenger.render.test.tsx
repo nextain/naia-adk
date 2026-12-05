@@ -1974,4 +1974,58 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.match(enHtml, /Linked Chats &amp; Work/)
     assert.match(enHtml, /data-testid="doc-backlinks-empty"/)
   })
+
+  it("ThreadMainView renders thread-message-list container and thread-jump-to-bottom-btn when scrolled up (ko+en)", async () => {
+    const mod = (await import("./MessengerView.tsx")) as Record<string, unknown>
+    const ThreadMainView = mod.ThreadMainView as React.ComponentType<Record<string, unknown>>
+    const threadRoot = makeMsg({ id: "t-root", body: "Root message", thread_title: "Scroll Thread" })
+    const threadReplies = [makeMsg({ id: "t-r1", body: "Reply 1", thread_root_id: "t-root" })]
+    const activeChannel = { id: "ch-1", name: "general", kind: "public", unread: 0 }
+    const baseProps = {
+      threadRoot,
+      threadReplies,
+      activeChannel,
+      focusId: null,
+      now: Date.now(),
+      avatars: {},
+      actions: {
+        onReact: () => {},
+        onDecide: () => {},
+        onEdit: () => {},
+        onDelete: () => {},
+        onPin: () => {},
+        onReply: () => {},
+        onOpenDoc: () => {},
+      },
+      onBackToChannel: () => {},
+      onSend: async () => ({ queued: false }),
+      onUpload: async () => ({ id: "a1", filename: "f", content_type: "text/plain", size_bytes: 1, url: "/a1" }),
+      mentionPeople: [],
+    }
+
+    const atBottomHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <ThreadMainView {...baseProps} />
+      </I18nProvider>,
+    )
+    assert.match(atBottomHtml, /data-testid="thread-message-list"/)
+    assert.doesNotMatch(atBottomHtml, /data-testid="thread-jump-to-bottom-btn"/)
+
+    const scrolledUpKoHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <ThreadMainView {...baseProps} initialAtBottom={false} />
+      </I18nProvider>,
+    )
+    assert.match(scrolledUpKoHtml, /data-testid="thread-message-list"/)
+    assert.match(scrolledUpKoHtml, /data-testid="thread-jump-to-bottom-btn"/)
+    assert.match(scrolledUpKoHtml, /맨 아래로/)
+
+    const scrolledUpEnHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <ThreadMainView {...baseProps} initialAtBottom={false} />
+      </I18nProvider>,
+    )
+    assert.match(scrolledUpEnHtml, /data-testid="thread-jump-to-bottom-btn"/)
+    assert.match(scrolledUpEnHtml, /Jump to bottom/)
+  })
 })
