@@ -5,7 +5,11 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { createServer } from '../server.js'
-import { computeAutoModelRouting } from './portal-teams.js'
+import {
+  computeAutoModelRouting,
+  checkAirlockSecretPath,
+  getTeamPlanCapabilities,
+} from './portal-teams.js'
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -432,5 +436,220 @@ describe('portal-teams bridge pairing, nodes, and heartbeat API', () => {
       payload: {},
     })
     expect(missingHb.statusCode).toBe(404)
+  })
+})
+
+describe('checkAirlockSecretPath & getTeamPlanCapabilities', () => {
+  it('blocks secret paths and credential patterns across all plans while allowing normal markdown', () => {
+    expect(checkAirlockSecretPath('.ssh/id_rsa')).toMatchObject({ blocked: true })
+    expect(checkAirlockSecretPath('config/keys/prod.pem')).toMatchObject({ blocked: true })
+    expect(checkAirlockSecretPath('personal/data-private/notes.md')).toMatchObject({ blocked: true })
+    expect(
+      checkAirlockSecretPath('docs/readme.md', '-----BEGIN RSA PRIVATE KEY-----\nMIIE...')
+    ).toMatchObject({ blocked: true })
+    expect(checkAirlockSecretPath('docs/readme.md', 'OPENAI_API_KEY=sk-proj-abc123456')).toMatchObject({
+      blocked: true,
+    })
+    expect(checkAirlockSecretPath('docs/readme.md', 'TOKEN=ghp_1234567890abcdef')).toMatchObject({
+      blocked: true,
+    })
+    expect(checkAirlockSecretPath('docs/readme.md', 'GOOGLE_KEY=AIzaSyDummyKey12345')).toMatchObject({
+      blocked: true,
+    })
+
+    expect(checkAirlockSecretPath('docs/guide.md', '# Team Guide\nHello world')).toEqual({
+      blocked: false,
+    })
+  })
+
+  it('returns accurate Starter, Pro, Team, and Enterprise plan capabilities', () => {
+    expect(getTeamPlanCapabilities('starter')).toMatchObject({
+      maxSeats: 1,
+      maxBridgeNodes: 1,
+      threeTierDrawer: false,
+      orgAirlockPolicy: false,
+      sharedAdminPool: false,
+      basicSecretGuard: true,
+    })
+    expect(getTeamPlanCapabilities('pro')).toMatchObject({
+      maxSeats: 3,
+      maxBridgeNodes: 3,
+      customDomainIncluded: true,
+      threeTierDrawer: false,
+      orgAirlockPolicy: false,
+      sharedAdminPool: false,
+      basicSecretGuard: true,
+    })
+    expect(getTeamPlanCapabilities('team')).toMatchObject({
+      maxSeats: 5,
+      maxBridgeNodes: -1,
+      customDomainIncluded: true,
+      threeTierDrawer: true,
+      orgAirlockPolicy: true,
+      sharedAdminPool: true,
+      basicSecretGuard: true,
+    })
+    expect(getTeamPlanCapabilities('enterprise')).toMatchObject({
+      maxSeats: -1,
+      maxBridgeNodes: -1,
+      customDomainIncluded: true,
+      threeTierDrawer: true,
+      orgAirlockPolicy: true,
+      sharedAdminPool: true,
+      basicSecretGuard: true,
+    })
+  })
+})
+
+describe('portal-teams invites and members API', () => {
+  it('seeds owner on team create, creates one-time SHA-256 invites (admin-only), enforces 410 on reuse/expiry, and manages member roles/status', async () => {
+    const { app, dbPath, ownerHeaders, memberHeaders, adminHeaders } = await fixture()
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams',
+      headers: ownerHeaders,
+      payload: {
+        name: 'Invite Lab',
+        slug: 'invite-lab',
+        execution_mode: 'local_bridge',
+        preset: 'product',
+      },
+    })
+    expect(created.statusCode).toBe(201)
+
+    // Creator is automatically seeded as owner/active
+    const initialMembers = await app.inject({
+      method: 'GET',
+      url: '/api/portal/teams/invite-lab/members',
+      headers: ownerHeaders,
+    })
+    expect(initialMembers.statusCode).toBe(200)
+    expect(initialMembers.json().members).toEqual([
+      expect.objectContaining({
+        team_slug: 'invite-lab',
+        user_id: 'alice-owner',
+        role: 'owner',
+        status: 'active',
+      }),
+    ])
+
+    // Non-admin cannot create invite -> 403
+    const forbiddenInvite = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/invite-lab/invites',
+      headers: memberHeaders,
+      payload: { role: 'member' },
+    })
+    expect(forbiddenInvite.statusCode).toBe(403)
+
+    // Owner creates one-time invite -> 201 + DB stores only SHA-256 hash
+    const inviteRes = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/invite-lab/invites',
+      headers: ownerHeaders,
+      payload: { role: 'member' },
+    })
+    expect(inviteRes.statusCode).toBe(201)
+    const inviteBody = inviteRes.json()
+    expect(typeof inviteBody.invite_id).toBe('string')
+    expect(typeof inviteBody.invite_token).toBe('string')
+    expect(inviteBody.invite_token.length).toBeGreaterThanOrEqual(24)
+    expect(inviteBody.invite_url).toContain('/team/invite-lab')
+    expect(inviteBody.role).toBe('member')
+    expect(typeof inviteBody.expires_at).toBe('number')
+
+    const db = new DatabaseSync(dbPath)
+    const inviteRow = db.prepare('SELECT token_hash, used_at FROM team_invites WHERE id = ?').get(inviteBody.invite_id) as {
+      token_hash: string
+      used_at: number | null
+    }
+    db.close()
+    const expectedHash = crypto.createHash('sha256').update(inviteBody.invite_token).digest('hex')
+    expect(inviteRow.token_hash).toBe(expectedHash)
+    expect(inviteRow.token_hash).not.toBe(inviteBody.invite_token)
+    expect(inviteRow.used_at).toBeNull()
+
+    // Invalid invite token -> 401
+    const badAccept = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/invite-lab/invites/accept',
+      headers: memberHeaders,
+      payload: { invite_token: 'invalid-token-1234567890' },
+    })
+    expect(badAccept.statusCode).toBe(401)
+
+    // Valid invite accept -> 200 + adds member
+    const accepted = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/invite-lab/invites/accept',
+      headers: memberHeaders,
+      payload: { invite_token: inviteBody.invite_token },
+    })
+    expect(accepted.statusCode).toBe(200)
+    expect(accepted.json().member).toMatchObject({
+      team_slug: 'invite-lab',
+      user_id: 'bob-member',
+      role: 'member',
+      status: 'active',
+    })
+
+    // Reusing the same invite token -> 410 Gone
+    const reused = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/invite-lab/invites/accept',
+      headers: adminHeaders,
+      payload: { invite_token: inviteBody.invite_token },
+    })
+    expect(reused.statusCode).toBe(410)
+
+    // Expired invite -> 410 Gone
+    const expiredInvite = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/invite-lab/invites',
+      headers: ownerHeaders,
+      payload: { role: 'member', expires_in_ms: -1000 },
+    })
+    expect(expiredInvite.statusCode).toBe(201)
+    const expiredAccept = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/invite-lab/invites/accept',
+      headers: adminHeaders,
+      payload: { invite_token: expiredInvite.json().invite_token },
+    })
+    expect(expiredAccept.statusCode).toBe(410)
+
+    // Non-admin PATCH member -> 403
+    const forbiddenPatch = await app.inject({
+      method: 'PATCH',
+      url: '/api/portal/teams/invite-lab/members/bob-member',
+      headers: memberHeaders,
+      payload: { role: 'admin' },
+    })
+    expect(forbiddenPatch.statusCode).toBe(403)
+
+    // Owner PATCH member role & status -> 200
+    const patched = await app.inject({
+      method: 'PATCH',
+      url: '/api/portal/teams/invite-lab/members/bob-member',
+      headers: ownerHeaders,
+      payload: { role: 'admin', status: 'read_only' },
+    })
+    expect(patched.statusCode).toBe(200)
+    expect(patched.json().member).toMatchObject({
+      team_slug: 'invite-lab',
+      user_id: 'bob-member',
+      role: 'admin',
+      status: 'read_only',
+    })
+
+    // GET members reflects updated role & status
+    const membersAfter = await app.inject({
+      method: 'GET',
+      url: '/api/portal/teams/invite-lab/members',
+      headers: ownerHeaders,
+    })
+    expect(membersAfter.statusCode).toBe(200)
+    expect(membersAfter.json().members).toHaveLength(2)
   })
 })
