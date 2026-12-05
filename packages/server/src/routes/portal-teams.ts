@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify'
 import crypto from 'node:crypto'
+import dns from 'node:dns'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -7,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 export interface PortalTeamsOptions {
   dbPath: string
   now?: () => number
+  resolveCname?: (hostname: string) => Promise<string[]>
 }
 
 export type ExecutionMode = 'local_bridge' | 'onprem_bridge'
@@ -106,6 +108,102 @@ const RESERVED_SLUGS = new Set([
 const EXECUTION_MODES = new Set<ExecutionMode>(['local_bridge', 'onprem_bridge'])
 const TEAM_PRESETS = new Set<TeamPreset>(['solo', 'product', 'marketing', 'custom'])
 const CNAME_TARGET = 'teams.naia.land'
+const DEFAULT_HUB_URL = 'https://www.naia.land'
+const PAIRING_TOKEN_HEX_RE = /^[a-f0-9]{16,128}$/
+const SHELL_UNSAFE_RE = /[\s'"`$;&|<>\\]/
+
+export interface CustomDomainDnsResult {
+  domain: string
+  cname_target: string
+  cname_verified: boolean
+  tls_status: 'active' | 'pending_dns'
+  resolved_records: string[]
+}
+
+export interface OnpremInstallBundle {
+  docker_command: string
+  systemd_command: string
+  env_snippet: string
+  pairing_token: string
+}
+
+export async function verifyCustomDomainDns(
+  domain: string,
+  resolver?: (host: string) => Promise<string[]>
+): Promise<CustomDomainDnsResult> {
+  const normalized = typeof domain === 'string' ? domain.trim().toLowerCase().replace(/\.+$/, '') : ''
+  if (!HOSTNAME_RE.test(normalized)) {
+    return {
+      domain: normalized,
+      cname_target: CNAME_TARGET,
+      cname_verified: false,
+      tls_status: 'pending_dns',
+      resolved_records: [],
+    }
+  }
+  const resolveFn = resolver ?? ((host: string) => dns.promises.resolveCname(host))
+  let rawRecords: string[] = []
+  try {
+    rawRecords = await resolveFn(normalized)
+  } catch {
+    rawRecords = []
+  }
+  const resolved_records = Array.isArray(rawRecords)
+    ? rawRecords
+        .filter((r): r is string => typeof r === 'string')
+        .map((r) => r.trim().toLowerCase().replace(/\.+$/, ''))
+        .filter(Boolean)
+    : []
+  const cname_verified = resolved_records.includes(CNAME_TARGET)
+  return {
+    domain: normalized,
+    cname_target: CNAME_TARGET,
+    cname_verified,
+    tls_status: cname_verified ? 'active' : 'pending_dns',
+    resolved_records,
+  }
+}
+
+export function buildOnpremInstallBundle(params: {
+  slug: string
+  pairingToken: string
+  hubUrl?: string
+}): OnpremInstallBundle {
+  const slug = normalizeSlug(params.slug)
+  if (!SLUG_RE.test(slug)) {
+    throw failure(400, 'Invalid team slug')
+  }
+  const pairingToken = typeof params.pairingToken === 'string' ? params.pairingToken.trim() : ''
+  if (!PAIRING_TOKEN_HEX_RE.test(pairingToken)) {
+    throw failure(400, 'Invalid pairing token format')
+  }
+  const rawHubUrl =
+    typeof params.hubUrl === 'string' && params.hubUrl.trim().length > 0
+      ? params.hubUrl.trim().replace(/\/+$/, '')
+      : DEFAULT_HUB_URL
+  if (SHELL_UNSAFE_RE.test(rawHubUrl)) {
+    throw failure(400, 'Invalid hubUrl')
+  }
+  let parsedUrl: URL
+  try {
+    parsedUrl = new URL(rawHubUrl)
+  } catch {
+    throw failure(400, 'Invalid hubUrl')
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    throw failure(400, 'hubUrl must use http:// or https://')
+  }
+  const hubUrl = rawHubUrl
+  const docker_command = `docker run -d --name naia-bridge-${slug} --restart unless-stopped -e NAIA_TEAM_SLUG=${slug} -e NAIA_PAIRING_TOKEN=${pairingToken} -e NAIA_HUB_URL=${hubUrl} ghcr.io/naia-team/bridge:latest`
+  const systemd_command = `curl -fsSL ${hubUrl}/install/naia-bridge.sh | NAIA_TEAM_SLUG=${slug} NAIA_PAIRING_TOKEN=${pairingToken} NAIA_HUB_URL=${hubUrl} sh`
+  const env_snippet = `NAIA_TEAM_SLUG=${slug}\nNAIA_PAIRING_TOKEN=${pairingToken}\nNAIA_HUB_URL=${hubUrl}`
+  return {
+    docker_command,
+    systemd_command,
+    env_snippet,
+    pairing_token: pairingToken,
+  }
+}
 
 export const DEFAULT_MODEL_ROUTING: ModelRoutingProfile = {
   shared_single_cli: true,
@@ -446,6 +544,8 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
       execution_mode TEXT NOT NULL,
       preset TEXT NOT NULL,
       custom_domain TEXT,
+      custom_domain_verified_at INTEGER,
+      custom_domain_tls_status TEXT NOT NULL DEFAULT 'pending_dns',
       plan TEXT NOT NULL DEFAULT 'starter',
       billing_status TEXT NOT NULL DEFAULT 'active',
       grace_started_at INTEGER,
@@ -496,6 +596,12 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
   }
   if (!existingTenantCols.has('credit_balance')) {
     db.exec('ALTER TABLE team_tenants ADD COLUMN credit_balance INTEGER NOT NULL DEFAULT 0')
+  }
+  if (!existingTenantCols.has('custom_domain_verified_at')) {
+    db.exec('ALTER TABLE team_tenants ADD COLUMN custom_domain_verified_at INTEGER')
+  }
+  if (!existingTenantCols.has('custom_domain_tls_status')) {
+    db.exec("ALTER TABLE team_tenants ADD COLUMN custom_domain_tls_status TEXT NOT NULL DEFAULT 'pending_dns'")
   }
   app.addHook('onClose', async () => {
     try {
@@ -614,7 +720,7 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
     const who = actor(req)
     const row = db
       .prepare(
-        'SELECT slug, name, owner_id, execution_mode, preset, custom_domain, plan, billing_status, grace_started_at, credit_balance, model_routing_json, created_at, updated_at FROM team_tenants WHERE slug = ?'
+        'SELECT slug, name, owner_id, execution_mode, preset, custom_domain, custom_domain_verified_at, custom_domain_tls_status, plan, billing_status, grace_started_at, credit_balance, model_routing_json, created_at, updated_at FROM team_tenants WHERE slug = ?'
       )
       .get(slug) as any
     if (!row) {
@@ -1103,6 +1209,87 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
       grace_days_remaining: evaluated.grace_days_remaining,
       frozen_features: evaluated.frozen_features,
       data_preserved: evaluated.data_preserved,
+    }
+  })
+
+  app.get('/:slug/domain', async (req) => {
+    const slug = normalizeSlug((req.params as any)?.slug)
+    const row = assertTeamAdmin(req, slug)
+    const caps = getTeamPlanCapabilities(String(row.plan || 'starter'))
+    const tlsStatus: 'active' | 'pending_dns' =
+      row.custom_domain_tls_status === 'active' ? 'active' : 'pending_dns'
+    const cnameVerified =
+      tlsStatus === 'active' &&
+      row.custom_domain_verified_at !== null &&
+      row.custom_domain_verified_at !== undefined
+    return {
+      custom_domain: row.custom_domain ? String(row.custom_domain) : null,
+      cname_target: CNAME_TARGET,
+      cname_verified: cnameVerified,
+      tls_status: tlsStatus,
+      plan_eligible: caps.customDomainIncluded,
+    }
+  })
+
+  app.post('/:slug/domain/verify', async (req, reply) => {
+    const slug = normalizeSlug((req.params as any)?.slug)
+    const row = assertTeamAdmin(req, slug)
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>
+
+    let targetDomain = row.custom_domain ? String(row.custom_domain).trim().toLowerCase() : ''
+    if (body.custom_domain !== undefined && body.custom_domain !== null && String(body.custom_domain).trim() !== '') {
+      const candidate = String(body.custom_domain).trim().toLowerCase().replace(/\.+$/, '')
+      if (!HOSTNAME_RE.test(candidate)) {
+        throw failure(400, 'Invalid custom_domain hostname')
+      }
+      targetDomain = candidate
+    }
+    if (!targetDomain) {
+      throw failure(400, 'custom_domain is required')
+    }
+
+    const caps = getTeamPlanCapabilities(String(row.plan || 'starter'))
+    if (!caps.customDomainIncluded && body.custom_domain_addon !== true) {
+      return reply.code(402).send({ error: 'Custom domain requires Pro/Team/Enterprise plan or custom_domain_addon' })
+    }
+
+    const result = await verifyCustomDomainDns(targetDomain, opts.resolveCname)
+    const ts = now()
+    const verifiedAt = result.cname_verified ? ts : null
+    db.prepare(
+      'UPDATE team_tenants SET custom_domain = ?, custom_domain_verified_at = ?, custom_domain_tls_status = ?, updated_at = ? WHERE slug = ?'
+    ).run(result.domain, verifiedAt, result.tls_status, ts, slug)
+
+    return {
+      ok: true,
+      domain: result.domain,
+      cname_target: result.cname_target,
+      cname_verified: result.cname_verified,
+      tls_status: result.tls_status,
+      resolved_records: result.resolved_records,
+    }
+  })
+
+  app.post('/:slug/bridge/onprem-bundle', async (req) => {
+    const slug = normalizeSlug((req.params as any)?.slug)
+    assertTeamAdmin(req, slug)
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>
+    const hubUrl = typeof body.hub_url === 'string' && body.hub_url.trim() ? body.hub_url.trim() : undefined
+
+    const pairingToken = crypto.randomBytes(24).toString('hex')
+    const pairingTokenHash = crypto.createHash('sha256').update(pairingToken).digest('hex')
+    const bundle = buildOnpremInstallBundle({ slug, pairingToken, hubUrl })
+    const ts = now()
+
+    db.prepare(
+      'UPDATE team_tenants SET bridge_pairing_token_hash = ?, updated_at = ? WHERE slug = ?'
+    ).run(pairingTokenHash, ts, slug)
+
+    return {
+      ok: true,
+      slug,
+      mode: 'onprem_bridge' as const,
+      ...bundle,
     }
   })
 }
