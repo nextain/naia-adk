@@ -715,7 +715,9 @@ with sync_playwright() as p:
 
     notify_btn = page.locator('[data-testid="messenger-notify-btn"]')
     notify_btn.wait_for(state="visible", timeout=10000)
-    log_step("   PWA manifest, sw.js, PNG icons, and messenger-notify-btn verified")
+    voice_btn = page.locator('[data-testid="voice-record-btn"]').first
+    voice_btn.wait_for(state="visible", timeout=10000)
+    log_step("   PWA manifest, sw.js, PNG icons, messenger-notify-btn, and desktop voice-record-btn verified")
 
     # 21. UX Polish: Top nav order, last-channel restore on 대화 tab click, and Composer ArrowUp/ArrowDown history
     log_step("21. Verify top nav order, last-channel restore on 대화 click, and Composer ArrowUp/ArrowDown history")
