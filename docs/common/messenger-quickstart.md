@@ -111,6 +111,7 @@ node scripts/messenger/wake-move.mjs --spool /var/lib/naia-adk/messenger/wake-sp
 `NAIA Bridge` 페어링(`POST /api/portal/teams/:slug/bridge/pair`)은 1회용 토큰을 검증·소진한 뒤 감지된 로컬 구독 CLI 풀에서 3층(`high`)·2층 개발(`med`)·2층 독립 리뷰(교차 공급사/교차 모델 계열/격리 세션 폴백)를 자동 계산·저장하며 관리자 설정 카드에서 연결 노드와 라우팅 상태를 확인할 수 있습니다.
 팀원 초대는 관리자(`owner`/`admin`)가 `POST /api/portal/teams/:slug/invites`로 1회용 링크를 발급하고 수락 후 재사용·만료 시 `410`으로 차단하며, 모든 플랜(Starter/Pro/Team/Enterprise)에 기본 시크릿 경로(`.ssh/`, `keys/`, `personal/data-private/`)·키 패턴 업로드 차단 가드가 적용됩니다.
 `NAIA Team` 크레딧 과금(`GET /api/portal/teams/:slug/billing`, `POST .../billing/sync`)은 월 차감(`0 / 5,000 / 10,000 / 30,000 Cr`) 잔액 부족 시 7일 유예(`grace`) 후 데이터 100% 보존 상태로 유료 기능만 일시중지(`soft_frozen`, 초과 멤버 `read_only`)하며 크레딧 재충전 즉시 `active`로 원복합니다.
+관리자(`owner`/`admin`)는 `GET/POST /api/portal/teams/:slug/domain(/verify)`로 커스텀 도메인 `CNAME → teams.naia.land` 및 TLS 상태(`active`/`pending_dns`)를 검증할 수 있으며, `POST /api/portal/teams/:slug/bridge/onprem-bundle`로 24시간 팀 서버(온프레미스)용 Docker/systemd 1줄 설치 명령과 1회용 페어링 토큰(DB에 SHA-256 해시만 저장)을 발급할 수 있습니다.
 
 ```sh
 node --test scripts/messenger/*.test.mjs
