@@ -67,6 +67,8 @@ node scripts/messenger/msg.mjs watch --role assistant
 PLAN-ABC123 STEP-DEF456
 ```
 
+`#업무-요청`에서 승인 버튼뿐 아니라 사람이 승인 코드(`PLAN-... STEP-...`)를 직접 입력하거나 대기 중인 승인 카드에 답글로 `승인`/`반려`를 남긴 기록도 자동으로 해결 처리되어 `결정` 탭 이력(`/api/portal/decisions`)에 반영됩니다.
+
 ## 역할
 
 메신저가 아는 AI 역할은 서버 환경 변수 `NAIA_MESSENGER_ROLES`로 정합니다. `아이디` 또는 `아이디:표시 이름`을 쉼표로 잇습니다. 정하지 않으면 `naia` 하나입니다.
