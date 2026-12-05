@@ -77,7 +77,9 @@ import {
   resolveRestoredChannelId,
   saveCollapsedThreadChannels,
   saveLastChannelId,
+  scrollContainerToBottom,
   searchMessages,
+  shouldAutoScrollToBottom,
   streamPath,
   splitThreads,
   threadRootOf,
@@ -778,6 +780,7 @@ export interface ThreadMainViewProps extends Omit<ThreadPanelProps, "onClose"> {
   onOpenAvatarSettings?: () => void
   messageById?: Map<string, Message>
   onJumpToMessage?: (id: string) => void
+  initialAtBottom?: boolean
 }
 
 export function ThreadMainView({
@@ -811,17 +814,57 @@ export function ThreadMainView({
   onOpenAvatarSettings,
   messageById,
   onJumpToMessage,
+  initialAtBottom = true,
 }: ThreadMainViewProps) {
   const t = useT()
   const S = getMessengerStrings(useLocale())
   const [threadTitle, setThreadTitle] = useState(threadRoot.thread_title ?? "")
   const [confirmDeleteThread, setConfirmDeleteThread] = useState(false)
   const [threadBusy, setThreadBusy] = useState(false)
+  const listRef = useRef<HTMLDivElement>(null)
+  const stickRef = useRef(initialAtBottom)
+  const [atBottom, setAtBottom] = useState(initialAtBottom)
+  const lastReplyId = threadReplies[threadReplies.length - 1]?.id ?? null
 
   useEffect(() => {
     setThreadTitle(threadRoot.thread_title ?? "")
     setConfirmDeleteThread(false)
+    stickRef.current = true
+    setAtBottom(true)
   }, [threadRoot.id, threadRoot.thread_title])
+
+  useEffect(() => {
+    const el = listRef.current
+    if (!el) return
+    const hasThreadFocus = Boolean(
+      focusId && (focusId === threadRoot.id || threadReplies.some((m) => m.id === focusId)),
+    )
+    if (hasThreadFocus && focusId) {
+      const target = document.getElementById(`msg-${focusId}`)
+      if (target) {
+        target.scrollIntoView({ block: "center" })
+        return
+      }
+    }
+    if (shouldAutoScrollToBottom({ nearBottom: stickRef.current, focusId: hasThreadFocus ? focusId : null })) {
+      scrollContainerToBottom(el)
+      setAtBottom(true)
+    }
+  }, [threadRoot.id, threadReplies.length, lastReplyId, focusId])
+
+  const handleSendReply = async (
+    body: string,
+    attachmentIds: string[],
+    opts?: { replyToId?: string | null; txnId?: string },
+  ) => {
+    const res = await onSend(body, attachmentIds, opts)
+    if (shouldAutoScrollToBottom({ isOwnMessage: true, nearBottom: stickRef.current, focusId })) {
+      stickRef.current = true
+      setAtBottom(true)
+      scrollContainerToBottom(listRef.current)
+    }
+    return res
+  }
 
   const submitRenameThread = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -977,30 +1020,21 @@ export function ThreadMainView({
           </div>
         </header>
 
-        <div data-testid="message-list" className="min-h-0 flex-1 overflow-y-auto py-2">
-          <MessageItem
-            message={threadRoot}
-            avatar={avatars?.[avatarKey(threadRoot.author_kind, threadRoot.author_id)] ?? null}
-            channels={channels}
-            roles={roles}
-            onOpenDm={onOpenDm}
-            onOpenAvatarSettings={onOpenAvatarSettings}
-            viewerId={viewerId}
-            isChannelAdmin={activeChannel?.my_role === "admin"}
-            now={now}
-            highlighted={threadRoot.id === focusId}
-            {...actions}
-            onOpenThread={undefined}
-          />
-          <div className="mx-4 my-1 flex items-center gap-2 text-xs text-neutral-500">
-            <span>{S.replies(threadReplies.length)}</span>
-            <span className="h-px flex-1 bg-neutral-800" />
-          </div>
-          {threadReplies.map((m) => (
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div
+            ref={listRef}
+            data-testid="thread-message-list"
+            onScroll={(e) => {
+              const el = e.currentTarget
+              const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+              stickRef.current = nearBottom
+              setAtBottom(nearBottom)
+            }}
+            className="min-h-0 flex-1 overflow-y-auto py-2"
+          >
             <MessageItem
-              key={m.id}
-              message={m}
-              avatar={avatars?.[avatarKey(m.author_kind, m.author_id)] ?? null}
+              message={threadRoot}
+              avatar={avatars?.[avatarKey(threadRoot.author_kind, threadRoot.author_id)] ?? null}
               channels={channels}
               roles={roles}
               onOpenDm={onOpenDm}
@@ -1008,13 +1042,50 @@ export function ThreadMainView({
               viewerId={viewerId}
               isChannelAdmin={activeChannel?.my_role === "admin"}
               now={now}
-              replyParent={m.reply_to_id && m.reply_to_id !== threadRoot.id ? messageById?.get(m.reply_to_id) ?? null : null}
-              onJumpToMessage={onJumpToMessage}
-              highlighted={m.id === focusId}
+              highlighted={threadRoot.id === focusId}
               {...actions}
               onOpenThread={undefined}
             />
-          ))}
+            <div className="mx-4 my-1 flex items-center gap-2 text-xs text-neutral-500">
+              <span>{S.replies(threadReplies.length)}</span>
+              <span className="h-px flex-1 bg-neutral-800" />
+            </div>
+            {threadReplies.map((m) => (
+              <MessageItem
+                key={m.id}
+                message={m}
+                avatar={avatars?.[avatarKey(m.author_kind, m.author_id)] ?? null}
+                channels={channels}
+                roles={roles}
+                onOpenDm={onOpenDm}
+                onOpenAvatarSettings={onOpenAvatarSettings}
+                viewerId={viewerId}
+                isChannelAdmin={activeChannel?.my_role === "admin"}
+                now={now}
+                replyParent={m.reply_to_id && m.reply_to_id !== threadRoot.id ? messageById?.get(m.reply_to_id) ?? null : null}
+                onJumpToMessage={onJumpToMessage}
+                highlighted={m.id === focusId}
+                {...actions}
+                onOpenThread={undefined}
+              />
+            ))}
+          </div>
+          {!atBottom && (
+            <button
+              type="button"
+              data-testid="thread-jump-to-bottom-btn"
+              aria-label={S.jumpToBottom}
+              onClick={() => {
+                stickRef.current = true
+                setAtBottom(true)
+                scrollContainerToBottom(listRef.current)
+              }}
+              className="absolute bottom-3 right-4 z-20 inline-flex items-center gap-1 rounded-full border border-neutral-700 bg-neutral-900/95 px-3 py-1.5 text-xs font-medium text-neutral-100 shadow-lg hover:bg-neutral-800"
+            >
+              <ArrowDown className="w-3.5 h-3.5" />
+              <span>{S.jumpToBottom}</span>
+            </button>
+          )}
         </div>
 
         <Composer
@@ -1027,7 +1098,7 @@ export function ThreadMainView({
           focusSignal={focusSignal}
           sentHistory={sentHistory}
           mentionPeople={mentionPeople}
-          onSend={onSend}
+          onSend={handleSendReply}
           onUpload={onUpload}
         />
       </div>
@@ -1763,6 +1834,7 @@ export function MessengerView({
   const stickRef = useRef(true)
   const [atBottom, setAtBottom] = useState(initialAtBottom)
   useEffect(() => {
+    if (activeThreadId) return
     const el = listRef.current
     if (!el) return
     if (focusId) {
@@ -1772,11 +1844,11 @@ export function MessengerView({
         return
       }
     }
-    if (stickRef.current) {
-      el.scrollTop = el.scrollHeight
+    if (shouldAutoScrollToBottom({ nearBottom: stickRef.current, focusId })) {
+      scrollContainerToBottom(el)
       setAtBottom(true)
     }
-  }, [roots.length, activeId, focusId])
+  }, [roots.length, lastId, activeId, activeThreadId, focusId])
 
   // 주소로 고른 글이 답글이면 스레드를 연다.
   useEffect(() => {
@@ -2027,7 +2099,12 @@ export function MessengerView({
       threadRootId: opts?.threadRootId ?? null,
       txnId: opts?.txnId,
     })
-    stickRef.current = true
+    if (!opts?.threadRootId && shouldAutoScrollToBottom({ isOwnMessage: true, nearBottom: stickRef.current, focusId })) {
+      stickRef.current = true
+      setAtBottom(true)
+      if (focusId) setFocusId(null)
+      scrollContainerToBottom(listRef.current)
+    }
     setState((s) => ({ ...s, messages: { ...s.messages, [msg.channel_id || activeId]: upsertMessage(s.messages[msg.channel_id || activeId] ?? [], { ...msg, channel_id: msg.channel_id || activeId }) } }))
     return { queued: msg.delivery_status === "queued" }
   }
@@ -3005,17 +3082,16 @@ export function MessengerView({
               <button
                 type="button"
                 data-testid="jump-to-bottom-btn"
-                aria-label="맨 아래로 이동"
+                aria-label={S.jumpToBottom}
                 onClick={() => {
                   stickRef.current = true
                   setAtBottom(true)
-                  const el = listRef.current
-                  if (el) el.scrollTop = el.scrollHeight
+                  scrollContainerToBottom(listRef.current)
                 }}
                 className="absolute bottom-3 right-4 z-20 inline-flex items-center gap-1 rounded-full border border-neutral-700 bg-neutral-900/95 px-3 py-1.5 text-xs font-medium text-neutral-100 shadow-lg hover:bg-neutral-800"
               >
                 <ArrowDown className="w-3.5 h-3.5" />
-                <span>맨 아래로</span>
+                <span>{S.jumpToBottom}</span>
               </button>
             )}
           </div>

@@ -1976,17 +1976,45 @@ describe("대화 화면 (메신저 1차)", () => {
   })
 
   it("ThreadMainView renders thread-message-list container and thread-jump-to-bottom-btn when scrolled up (ko+en)", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
     const mod = (await import("./MessengerView.tsx")) as Record<string, unknown>
     const ThreadMainView = mod.ThreadMainView as React.ComponentType<Record<string, unknown>>
-    const threadRoot = makeMsg({ id: "t-root", body: "Root message", thread_title: "Scroll Thread" })
-    const threadReplies = [makeMsg({ id: "t-r1", body: "Reply 1", thread_root_id: "t-root" })]
+    const threadRoot = {
+      id: "t-root",
+      channel_id: "ch-1",
+      author_id: "alice",
+      author_kind: "human" as const,
+      body: "Root message",
+      reply_to_id: null,
+      thread_root_id: null,
+      thread_title: "Scroll Thread",
+      created_at: "2026-12-05T00:00:00Z",
+      reactions: [],
+      attachments: [],
+      approval: null,
+    }
+    const threadReplies = [
+      {
+        id: "t-r1",
+        channel_id: "ch-1",
+        author_id: "alice",
+        author_kind: "human" as const,
+        body: "Reply 1",
+        reply_to_id: "t-root",
+        thread_root_id: "t-root",
+        created_at: "2026-12-05T00:01:00Z",
+        reactions: [],
+        attachments: [],
+        approval: null,
+      },
+    ]
     const activeChannel = { id: "ch-1", name: "general", kind: "public", unread: 0 }
     const baseProps = {
       threadRoot,
       threadReplies,
       activeChannel,
       focusId: null,
-      now: Date.now(),
+      now: new Date("2026-12-05T00:05:00Z"),
       avatars: {},
       actions: {
         onReact: () => {},
