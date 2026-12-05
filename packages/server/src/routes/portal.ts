@@ -80,6 +80,7 @@ export interface PortalTreeNode {
   type: "file" | "directory"
   kind?: FileKind
   size?: number
+  title?: string
   children?: PortalTreeNode[]
   truncated?: boolean
 }
@@ -380,6 +381,92 @@ export function inspectSecureFile(
   }
 }
 
+const MARKDOWN_TITLE_READ_BYTES = 2048
+const MARKDOWN_TITLE_MAX_CHARS = 120
+
+function cleanMarkdownHeading(raw: string): string | undefined {
+  const cleaned = raw
+    .replace(/\s+#+\s*$/, "")
+    .replace(/!?\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/`/g, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/\*\*/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+  if (!cleaned) return undefined
+  return cleaned.length > MARKDOWN_TITLE_MAX_CHARS
+    ? cleaned.slice(0, MARKDOWN_TITLE_MAX_CHARS).trim()
+    : cleaned
+}
+
+export function extractMarkdownTitleFromBuffer(text: string): string | undefined {
+  if (!text) return undefined
+  const normalized = text.startsWith("\uFEFF") ? text.slice(1) : text
+  let body = normalized
+
+  const fmMatch = normalized.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
+  if (fmMatch) {
+    const fmBlock = fmMatch[1]
+    const titleMatch = fmBlock.match(/^title\s*:\s*(.+?)\s*$/m)
+    if (titleMatch) {
+      let fmTitle = titleMatch[1].trim()
+      if (
+        (fmTitle.startsWith('"') && fmTitle.endsWith('"') && fmTitle.length >= 2) ||
+        (fmTitle.startsWith("'") && fmTitle.endsWith("'") && fmTitle.length >= 2)
+      ) {
+        fmTitle = fmTitle.slice(1, -1).trim()
+      }
+      if (fmTitle) {
+        const collapsed = fmTitle.replace(/\s+/g, " ").trim()
+        if (collapsed) {
+          return collapsed.length > MARKDOWN_TITLE_MAX_CHARS
+            ? collapsed.slice(0, MARKDOWN_TITLE_MAX_CHARS).trim()
+            : collapsed
+        }
+      }
+    }
+    body = normalized.slice(fmMatch[0].length)
+  }
+
+  let inFence = false
+  for (const line of body.split(/\r?\n/)) {
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+    const h1Match = line.match(/^#\s+(.+)$/)
+    if (h1Match) {
+      const cleaned = cleanMarkdownHeading(h1Match[1])
+      if (cleaned) return cleaned
+    }
+  }
+
+  return undefined
+}
+
+export function readMarkdownTitle(realPath: string): string | undefined {
+  let fd: number | null = null
+  try {
+    fd = fs.openSync(realPath, "r")
+    const buf = Buffer.allocUnsafe(MARKDOWN_TITLE_READ_BYTES)
+    const bytesRead = fs.readSync(fd, buf, 0, MARKDOWN_TITLE_READ_BYTES, 0)
+    if (bytesRead <= 0) return undefined
+    const text = buf.subarray(0, bytesRead).toString("utf8")
+    return extractMarkdownTitleFromBuffer(text)
+  } catch {
+    return undefined
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd)
+      } catch {}
+    }
+  }
+}
+
 export function buildTree(absBaseDir: string, currentRelDir: string): PortalTreeNode[] {
   const currentAbsDir = path.join(absBaseDir, currentRelDir)
   if (isPublishPrivatePath(currentAbsDir)) return []
@@ -458,12 +545,15 @@ export function buildTree(absBaseDir: string, currentRelDir: string): PortalTree
         continue
       }
       const kind = getFileKind(fileEntry.name)
+      const isMarkdown = kind === "doc" || /\.mdx$/i.test(fileEntry.name)
+      const title = isMarkdown ? readMarkdownTitle(realPath) : undefined
       fileNodes.push({
         name: fileEntry.name,
         path: relPath,
         type: "file",
         kind,
         size: stat.size,
+        ...(title ? { title } : {}),
       })
     } catch {
       // 읽을 수 없는 파일 무시
@@ -1131,6 +1221,7 @@ export interface FolderEntry {
   type: "file" | "directory"
   kind?: FileKind
   size?: number
+  title?: string
   cover?: string
 }
 
@@ -1201,6 +1292,7 @@ interface RawFolderEntry {
   type: "file" | "directory"
   kind?: FileKind
   size?: number
+  title?: string
   absPath?: string
 }
 
@@ -1236,12 +1328,15 @@ function collectFolderEntries(
       if ("error" in secureCheck) continue
       try {
         const kind = getFileKind(dirent.name)
+        const isMarkdown = kind === "doc" || /\.mdx$/i.test(dirent.name)
+        const title = isMarkdown ? readMarkdownTitle(secureCheck.absPath) : undefined
         entries.push({
           name: dirent.name,
           path: entryRelPath,
           type: "file",
           kind,
           size: secureCheck.stat.size,
+          ...(title ? { title } : {}),
         })
       } catch {
         // ignore
@@ -2094,6 +2189,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
           type: "file",
           kind: item.kind,
           size: item.size,
+          ...(item.title ? { title: item.title } : {}),
         })
       }
     }

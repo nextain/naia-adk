@@ -12,6 +12,7 @@ export interface PortalTreeNode {
   name: string
   path?: string
   type?: "file" | "directory" | "dir"
+  title?: string
   children?: PortalTreeNode[]
 }
 
@@ -24,6 +25,7 @@ export interface WorkspaceDocSource {
 export interface WorkspaceDocFile {
   name: string
   path: string
+  title?: string
 }
 
 export interface WorkspaceDocsState {
@@ -90,6 +92,7 @@ export interface PortalFolderEntry {
   name: string
   path?: string
   type?: "file" | "directory"
+  title?: string
 }
 
 export function parsePortalSourcesResponse(
@@ -142,7 +145,7 @@ export function parsePortalFolderResponse(
   json: {
     entries?: PortalFolderEntry[]
     folders?: Array<string | { name: string; path?: string }>
-    files?: Array<string | { name: string; path?: string }>
+    files?: Array<string | { name: string; path?: string; title?: string }>
   } | null | undefined,
   folderPath: string,
 ): { folders: string[]; files: WorkspaceDocFile[] } {
@@ -157,6 +160,7 @@ export function parsePortalFolderResponse(
         files.push({
           name: entry.name,
           path: entry.path ?? (folderPath ? `${folderPath}/${entry.name}` : entry.name),
+          ...(typeof entry.title === "string" && entry.title ? { title: entry.title } : {}),
         })
       }
     }
@@ -167,7 +171,11 @@ export function parsePortalFolderResponse(
     if (typeof f === "string") {
       return { name: f, path: folderPath ? `${folderPath}/${f}` : f }
     }
-    return { name: f.name, path: f.path ?? (folderPath ? `${folderPath}/${f.name}` : f.name) }
+    return {
+      name: f.name,
+      path: f.path ?? (folderPath ? `${folderPath}/${f.name}` : f.name),
+      ...(typeof f.title === "string" && f.title ? { title: f.title } : {}),
+    }
   })
   return { folders, files }
 }
@@ -667,6 +675,8 @@ export function WorkspaceDrawer({
               ))}
               {docsState.files.map((file) => {
                 const href = `/docs?source=${encodeURIComponent(docsState.source)}&path=${encodeURIComponent(file.path)}`
+                const displayLabel = file.title || file.name
+                const tooltipTitle = file.title ? `${file.title} (${file.name})` : file.name
                 return (
                   <li
                     key={`d:${file.path}`}
@@ -675,11 +685,12 @@ export function WorkspaceDrawer({
                     <button
                       type="button"
                       data-testid="workspace-doc-item"
+                      title={tooltipTitle}
                       onClick={() => setSelectedDocKey(`/d/${docsState.source}/${file.path}`)}
                       className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs text-neutral-100 hover:text-white"
                     >
                       <FileText className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                      <span className="truncate">{file.name}</span>
+                      <span className="truncate">{displayLabel}</span>
                     </button>
                     {onCiteToChat && (
                       <button
@@ -687,7 +698,7 @@ export function WorkspaceDrawer({
                         data-testid="workspace-cite-btn"
                         title={t("msg.wsCiteInChat")}
                         onClick={() =>
-                          onCiteToChat(formatWorkspaceCite("docs", { title: file.name, href }, locale))
+                          onCiteToChat(formatWorkspaceCite("docs", { title: displayLabel, href }, locale))
                         }
                         className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
                       >

@@ -85,7 +85,11 @@ function filterTree(nodes: DocTreeNode[], query: string): DocTreeNode[] {
       if (node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q) || filteredChildren.length > 0) {
         out.push({ ...node, children: filteredChildren })
       }
-    } else if (node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q)) {
+    } else if (
+      node.name.toLowerCase().includes(q) ||
+      node.path.toLowerCase().includes(q) ||
+      (typeof node.title === "string" && node.title.toLowerCase().includes(q))
+    ) {
       out.push(node)
     }
   }
@@ -388,11 +392,14 @@ export function EmbedDocsPane({
       }
 
       const isSelected = state.doc?.path === node.path
+      const displayLabel = node.title || node.name
+      const tooltipTitle = node.title ? `${node.title} (${node.name})` : node.name
       return (
         <li key={node.path}>
           <button
             type="button"
             data-testid={`embed-doc-${node.path}`}
+            title={tooltipTitle}
             onClick={() => {
               setEditing(false)
               void controller.openDoc(node.path)
@@ -406,7 +413,7 @@ export function EmbedDocsPane({
             }`}
           >
             <TreeFileIcon node={node} />
-            <span className="truncate">{node.name}</span>
+            <span className="truncate">{displayLabel}</span>
           </button>
         </li>
       )
