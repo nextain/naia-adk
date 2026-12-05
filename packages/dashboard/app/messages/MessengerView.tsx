@@ -342,8 +342,6 @@ export function ChannelList({
     const active = c.id === activeId
     const isNonDm = c.kind !== "dm"
     const Icon = c.kind === "dm" ? User : c.visibility === "private" ? Lock : Hash
-    const ownerRole = isNonDm && c.owner_agent_id ? roles?.find((r) => r.id === c.owner_agent_id) : undefined
-    const ownerLabel = isNonDm && c.owner_agent_id ? (ownerRole?.label || c.owner_agent_id) : null
     const isDropTarget = isNonDm && dragOverId === c.id && draggedId !== null && draggedId !== c.id
     const chThreads = isNonDm ? (threads ?? []).filter((th) => th.channel_id === c.id) : []
     const threadsCollapsed = Boolean(collapsedThreadChannels[c.id])
@@ -414,14 +412,6 @@ export function ChannelList({
               <Icon className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
             )}
             <span className="min-w-0 flex-1 truncate">{c.kind === "dm" ? channelLabel(c) : c.name}</span>
-            {ownerLabel && (
-              <span
-                data-testid={`sidebar-channel-owner-${c.id}`}
-                className="shrink-0 rounded bg-blue-950/70 border border-blue-800/60 px-1 text-[10px] text-blue-200 whitespace-nowrap"
-              >
-                {ownerLabel}
-              </span>
-            )}
             {(c.unread_mentions_count ?? 0) > 0 && !active && (
               <span data-testid="channel-unread-mentions" className="min-w-5 px-1.5 rounded-full bg-rose-600 text-white text-[11px] leading-5 text-center font-semibold">
                 @{c.unread_mentions_count! > 99 ? "99+" : c.unread_mentions_count}
@@ -452,8 +442,6 @@ export function ChannelList({
               {chThreads.map((th) => {
                 const threadActive = activeThreadId === th.id
                 const threadUnread = threadUnreadByRoot?.[th.id] ?? 0
-                const ownerRole = th.owner_agent_id ? roles?.find((r) => r.id === th.owner_agent_id) : undefined
-                const ownerLabel = ownerRole?.label || th.owner_agent_id || null
                 return (
                   <li key={th.id}>
                     <button
@@ -470,11 +458,6 @@ export function ChannelList({
                     >
                       <span className="shrink-0 text-neutral-500" aria-hidden="true">↳</span>
                       <span className="min-w-0 flex-1 truncate">{th.title || th.body}</span>
-                      {ownerLabel && (
-                        <span className="shrink-0 rounded bg-blue-950/70 border border-blue-800/60 px-1 text-[10px] text-blue-200 whitespace-nowrap">
-                          {ownerLabel}
-                        </span>
-                      )}
                       {threadUnread > 0 && !threadActive && (
                         <span
                           data-testid={`thread-unread-badge-${th.id}`}
@@ -946,11 +929,13 @@ export function ThreadMainView({
 
   const displayTitle = threadRoot.thread_title || S.thread
   const isNonDm = activeChannel?.kind !== "dm"
+  const threadOwnerRole = threadOwnerAgentId ? roles.find((r) => r.id === threadOwnerAgentId) : undefined
+  const threadOwnerName = threadOwnerAgentId ? (threadOwnerRole?.label || threadOwnerAgentId) : null
 
   return (
     <div data-testid="thread-main-view" className="flex min-h-0 flex-1 flex-col">
       <div data-testid="thread-panel" className="flex min-h-0 flex-1 flex-col">
-        <header className="flex sm:flex-wrap items-center gap-2 border-b border-neutral-800 px-3 sm:px-4 py-1.5 min-h-11 shrink-0">
+        <header className="flex items-center gap-2 border-b border-neutral-800 px-3 sm:px-4 py-1.5 min-h-11 shrink-0">
           {onBackToList && (
             <button
               type="button"
@@ -983,80 +968,16 @@ export function ThreadMainView({
             )}
             <span className="min-w-0 truncate font-semibold text-neutral-100">{displayTitle}</span>
           </nav>
-
-          {onRenameThread && isNonDm && (
-            <form onSubmit={submitRenameThread} className="hidden sm:flex items-center gap-1 shrink-0">
-              <input
-                type="text"
-                data-testid="thread-rename-input"
-                value={threadTitle}
-                onChange={(e) => setThreadTitle(e.target.value)}
-                maxLength={120}
-                placeholder={t("msg.threadRenamePlaceholder")}
-                aria-label={t("msg.threadRenamePlaceholder")}
-                className="w-36 sm:w-44 rounded border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-xs text-neutral-100 placeholder:text-neutral-500"
-              />
-              <button
-                type="submit"
-                data-testid="thread-rename-save"
-                disabled={threadBusy || !threadTitle.trim()}
-                className="whitespace-nowrap shrink-0 rounded bg-blue-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
-              >
-                {t("msg.threadRenameSave")}
-              </button>
-            </form>
+          {isNonDm && threadOwnerName && (
+            <span
+              data-testid="chat-header-owner"
+              className="hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-blue-800/80 bg-blue-950/60 px-2 py-0.5 text-[11px] text-blue-200"
+            >
+              {t("msg.channelOwnerBadge", { name: threadOwnerName })}
+            </span>
           )}
 
           <div className="relative ml-auto flex items-center gap-1.5 shrink-0">
-            {onUpdateThreadOwner && isNonDm && (
-              <select
-                data-testid="thread-owner-select"
-                aria-label={t("msg.threadOwnerLabel")}
-                value={threadOwnerAgentId ?? ""}
-                onChange={(e) => void onUpdateThreadOwner(e.target.value || null)}
-                className="hidden sm:inline-flex whitespace-nowrap shrink-0 max-w-44 rounded border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-xs text-neutral-200"
-              >
-                <option value="">{t("msg.threadOwnerInherit")}</option>
-                {roles.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.label ? `${r.label} (@${r.id})` : `@${r.id}`}
-                  </option>
-                ))}
-              </select>
-            )}
-            {onDeleteThread && isNonDm && (
-              confirmDeleteThread ? (
-                <div className="hidden sm:flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    data-testid="thread-delete-confirm"
-                    disabled={threadBusy}
-                    onClick={() => void handleConfirmDeleteThread()}
-                    className="whitespace-nowrap shrink-0 rounded bg-red-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
-                  >
-                    {t("msg.threadDeleteConfirmBtn")}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={threadBusy}
-                    onClick={() => setConfirmDeleteThread(false)}
-                    className="whitespace-nowrap shrink-0 rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800"
-                  >
-                    {t("msg.cancel")}
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  data-testid="thread-delete-btn"
-                  disabled={threadBusy}
-                  onClick={() => setConfirmDeleteThread(true)}
-                  className="hidden sm:inline-flex whitespace-nowrap shrink-0 rounded border border-red-900/60 px-2 py-0.5 text-xs text-red-300 hover:bg-red-950/60 disabled:opacity-50"
-                >
-                  {t("msg.threadDelete")}
-                </button>
-              )
-            )}
             {onOpenMentions && (
               <button
                 type="button"
@@ -1103,7 +1024,7 @@ export function ThreadMainView({
               aria-label={t("msg.moreOptions")}
               aria-expanded={mobileMoreOpen}
               onClick={() => setMobileMoreOpen((v) => !v)}
-              className="sm:hidden inline-flex items-center justify-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 bg-neutral-900/60 p-1.5 text-neutral-300 hover:bg-neutral-800 hover:text-white"
+              className="inline-flex items-center justify-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 bg-neutral-900/60 p-1.5 text-neutral-300 hover:bg-neutral-800 hover:text-white"
             >
               <MoreHorizontal className="w-4 h-4" />
             </button>
@@ -1111,7 +1032,7 @@ export function ThreadMainView({
               <div
                 data-testid="mobile-header-more-menu"
                 role="menu"
-                className="sm:hidden absolute right-0 top-9 z-40 w-48 rounded-md border border-neutral-700 bg-neutral-950 py-1 shadow-xl"
+                className="absolute right-0 top-9 z-40 w-60 rounded-md border border-neutral-700 bg-neutral-950 py-1.5 shadow-xl"
               >
                 {onToggleWorkspace && (
                   <button
@@ -1121,25 +1042,97 @@ export function ThreadMainView({
                       onToggleWorkspace()
                       setMobileMoreOpen(false)
                     }}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 hover:bg-neutral-900"
+                    className="sm:hidden flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 hover:bg-neutral-900"
                   >
                     <PanelRight className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
                     <span>{t("msg.workspaceToggle")}</span>
                   </button>
                 )}
-                {onDeleteThread && isNonDm && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={threadBusy}
-                    onClick={() => {
-                      void handleConfirmDeleteThread()
+                {onRenameThread && isNonDm && (
+                  <form
+                    onSubmit={(e) => {
+                      void submitRenameThread(e)
                       setMobileMoreOpen(false)
                     }}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-red-300 hover:bg-red-950/60 disabled:opacity-50"
+                    className="flex items-center gap-1 px-3 py-1.5"
                   >
-                    <span>{t("msg.threadDelete")}</span>
-                  </button>
+                    <input
+                      type="text"
+                      data-testid="thread-rename-input"
+                      value={threadTitle}
+                      onChange={(e) => setThreadTitle(e.target.value)}
+                      maxLength={120}
+                      placeholder={t("msg.threadRenamePlaceholder")}
+                      aria-label={t("msg.threadRenamePlaceholder")}
+                      className="min-w-0 flex-1 rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-xs text-neutral-100 placeholder:text-neutral-500"
+                    />
+                    <button
+                      type="submit"
+                      data-testid="thread-rename-save"
+                      disabled={threadBusy || !threadTitle.trim()}
+                      className="whitespace-nowrap shrink-0 rounded bg-blue-600 px-2 py-1 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+                    >
+                      {t("msg.threadRenameSave")}
+                    </button>
+                  </form>
+                )}
+                {onUpdateThreadOwner && isNonDm && (
+                  <div className="px-3 py-1.5">
+                    <select
+                      data-testid="thread-owner-select"
+                      aria-label={t("msg.threadOwnerLabel")}
+                      value={threadOwnerAgentId ?? ""}
+                      onChange={(e) => {
+                        void onUpdateThreadOwner(e.target.value || null)
+                        setMobileMoreOpen(false)
+                      }}
+                      className="w-full rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-xs text-neutral-200"
+                    >
+                      <option value="">{t("msg.threadOwnerInherit")}</option>
+                      {roles.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.label ? `${r.label} (@${r.id})` : `@${r.id}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {onDeleteThread && isNonDm && (
+                  confirmDeleteThread ? (
+                    <div className="flex items-center gap-1.5 px-3 py-1.5">
+                      <button
+                        type="button"
+                        data-testid="thread-delete-confirm"
+                        disabled={threadBusy}
+                        onClick={() => {
+                          void handleConfirmDeleteThread()
+                          setMobileMoreOpen(false)
+                        }}
+                        className="flex-1 whitespace-nowrap rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                      >
+                        {t("msg.threadDeleteConfirmBtn")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={threadBusy}
+                        onClick={() => setConfirmDeleteThread(false)}
+                        className="whitespace-nowrap rounded border border-neutral-700 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-800"
+                      >
+                        {t("msg.cancel")}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="thread-delete-btn"
+                      disabled={threadBusy}
+                      onClick={() => setConfirmDeleteThread(true)}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-red-300 hover:bg-red-950/60 disabled:opacity-50"
+                    >
+                      <span>{t("msg.threadDelete")}</span>
+                    </button>
+                  )
                 )}
               </div>
             )}
@@ -3102,53 +3095,17 @@ export function MessengerView({
                 ? availableRoles.find((r) => r.id === activeChannel.owner_agent_id)
                 : undefined
               const ownerName = ownerRole?.label || activeChannel.owner_agent_id || null
+              if (!ownerName) return null
               const openSettings = () => setPanel((p) => (p?.kind === "channel-settings" ? null : { kind: "channel-settings" }))
               return (
-                <>
-                  <button
-                    type="button"
-                    data-testid="channel-visibility-badge"
-                    onClick={openSettings}
-                    className="hidden sm:inline-flex items-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 bg-neutral-900/70 px-2 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-800 hover:text-white"
-                  >
-                    {activeChannel.visibility === "private" ? t("msg.visibilityPrivate") : t("msg.visibilityPublic")}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="channel-owner-badge"
-                    onClick={openSettings}
-                    className={`hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-0.5 text-[11px] hover:text-white ${
-                      ownerName
-                        ? "border-blue-800/80 bg-blue-950/60 text-blue-200 hover:bg-blue-900/60"
-                        : "border-neutral-800 bg-neutral-900/70 text-neutral-400 hover:bg-neutral-800"
-                    }`}
-                  >
-                    {ownerName
-                      ? t("msg.channelOwnerBadge", { name: ownerName })
-                      : t("msg.channelOwnerNone")}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="create-thread-btn"
-                    onClick={() => {
-                      setShowCreateThread((v) => !v)
-                      setCreateThreadError(null)
-                    }}
-                    className="hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
-                  >
-                    <span>{t("msg.newThread")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="channel-settings-btn"
-                    title={t("msg.membersAndSettings")}
-                    aria-label={t("msg.membersAndSettings")}
-                    onClick={openSettings}
-                    className="hidden sm:inline-flex items-center justify-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 p-1.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
-                  >
-                    <Settings className="w-3.5 h-3.5" />
-                  </button>
-                </>
+                <button
+                  type="button"
+                  data-testid="chat-header-owner"
+                  onClick={openSettings}
+                  className="hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-blue-800/80 bg-blue-950/60 px-2 py-0.5 text-[11px] text-blue-200 hover:bg-blue-900/60 hover:text-white"
+                >
+                  {t("msg.channelOwnerBadge", { name: ownerName })}
+                </button>
               )
             })()}
             <div className="relative ml-auto flex items-center gap-1.5 shrink-0">
@@ -3205,7 +3162,7 @@ export function MessengerView({
                 aria-label={t("msg.moreOptions")}
                 aria-expanded={mobileMoreOpen}
                 onClick={() => setMobileMoreOpen((v) => !v)}
-                className="sm:hidden inline-flex items-center justify-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 bg-neutral-900/60 p-1.5 text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                className="inline-flex items-center justify-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 bg-neutral-900/60 p-1.5 text-neutral-300 hover:bg-neutral-800 hover:text-white"
               >
                 <MoreHorizontal className="w-4 h-4" />
               </button>
@@ -3213,7 +3170,7 @@ export function MessengerView({
                 <div
                   data-testid="mobile-header-more-menu"
                   role="menu"
-                  className="sm:hidden absolute right-0 top-9 z-40 w-48 rounded-md border border-neutral-700 bg-neutral-950 py-1 shadow-xl"
+                  className="absolute right-0 top-9 z-40 w-48 rounded-md border border-neutral-700 bg-neutral-950 py-1 shadow-xl"
                 >
                   <button
                     type="button"
@@ -3222,7 +3179,7 @@ export function MessengerView({
                       setPanel((prev) => (prev?.kind === "workspace" ? null : { kind: "workspace", tab: "docs" }))
                       setMobileMoreOpen(false)
                     }}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 hover:bg-neutral-900"
+                    className="sm:hidden flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 hover:bg-neutral-900"
                   >
                     <PanelRight className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
                     <span>{t("msg.workspaceToggle")}</span>
@@ -3232,6 +3189,7 @@ export function MessengerView({
                       <button
                         type="button"
                         role="menuitem"
+                        data-testid="create-thread-btn"
                         onClick={() => {
                           setShowCreateThread((v) => !v)
                           setCreateThreadError(null)
@@ -3245,6 +3203,7 @@ export function MessengerView({
                       <button
                         type="button"
                         role="menuitem"
+                        data-testid="channel-settings-btn"
                         onClick={() => {
                           setPanel((p) => (p?.kind === "channel-settings" ? null : { kind: "channel-settings" }))
                           setMobileMoreOpen(false)
