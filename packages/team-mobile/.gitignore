@@ -1,4 +1,4 @@
 www/app-config.json
 capacitor.config.json
-android/
+/android/
 ios/
