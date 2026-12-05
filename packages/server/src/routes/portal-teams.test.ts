@@ -9,6 +9,8 @@ import {
   computeAutoModelRouting,
   checkAirlockSecretPath,
   getTeamPlanCapabilities,
+  computeTeamMonthlyCreditCost,
+  evaluateTeamBillingState,
 } from './portal-teams.js'
 
 const cleanups: (() => Promise<void>)[] = []
@@ -651,5 +653,270 @@ describe('portal-teams invites and members API', () => {
     })
     expect(membersAfter.statusCode).toBe(200)
     expect(membersAfter.json().members).toHaveLength(2)
+  })
+
+  it('recognizes promoted team_members admin (role=admin, status=active) in assertTeamAdmin and blocks owner demotion with 403', async () => {
+    const { app, ownerHeaders, memberHeaders } = await fixture()
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams',
+      headers: ownerHeaders,
+      payload: {
+        name: 'RBAC Guard Lab',
+        slug: 'rbac-guard-lab',
+        execution_mode: 'local_bridge',
+        preset: 'product',
+      },
+    })
+    expect(created.statusCode).toBe(201)
+
+    const inv = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/rbac-guard-lab/invites',
+      headers: ownerHeaders,
+      payload: { role: 'member' },
+    })
+    expect(inv.statusCode).toBe(201)
+
+    const accepted = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/rbac-guard-lab/invites/accept',
+      headers: memberHeaders,
+      payload: { invite_token: inv.json().invite_token },
+    })
+    expect(accepted.statusCode).toBe(200)
+
+    // Promote bob-member to active admin
+    const promoted = await app.inject({
+      method: 'PATCH',
+      url: '/api/portal/teams/rbac-guard-lab/members/bob-member',
+      headers: ownerHeaders,
+      payload: { role: 'admin', status: 'active' },
+    })
+    expect(promoted.statusCode).toBe(200)
+
+    // Promoted member (with x-ax-role: member header) can now access admin-only settings
+    const promotedSettings = await app.inject({
+      method: 'GET',
+      url: '/api/portal/teams/rbac-guard-lab/settings',
+      headers: memberHeaders,
+    })
+    expect(promotedSettings.statusCode).toBe(200)
+
+    // Demoting owner is rejected with 403 (prevents owner-less team)
+    const demoteOwner = await app.inject({
+      method: 'PATCH',
+      url: '/api/portal/teams/rbac-guard-lab/members/alice-owner',
+      headers: memberHeaders,
+      payload: { role: 'member' },
+    })
+    expect(demoteOwner.statusCode).toBe(403)
+  })
+})
+
+describe('computeTeamMonthlyCreditCost and evaluateTeamBillingState', () => {
+  it('computes monthly credit cost for starter/pro/team/enterprise with addons and extra seats', () => {
+    expect(computeTeamMonthlyCreditCost({ plan: 'starter' })).toBe(0)
+    expect(computeTeamMonthlyCreditCost({ plan: 'starter', customDomainAddon: true })).toBe(5000)
+    expect(computeTeamMonthlyCreditCost({ plan: 'starter', customDomainAddon: true, extraSeats: 2 })).toBe(15000)
+    expect(computeTeamMonthlyCreditCost({ plan: 'pro' })).toBe(10000)
+    expect(computeTeamMonthlyCreditCost({ plan: 'pro', extraSeats: 1 })).toBe(15000)
+    expect(computeTeamMonthlyCreditCost({ plan: 'team' })).toBe(30000)
+    expect(computeTeamMonthlyCreditCost({ plan: 'team', extraSeats: 2 })).toBe(40000)
+    expect(computeTeamMonthlyCreditCost({ plan: 'enterprise', extraSeats: 10 })).toBe(0)
+  })
+
+  it('transitions active -> grace (7d) -> soft_frozen -> active on top-up with data_preserved=true', () => {
+    const DAY = 86_400_000
+    const t0 = 1_700_000_000_000
+
+    // Free plan or sufficient credits -> active
+    expect(
+      evaluateTeamBillingState({ monthlyCost: 0, creditBalance: 0, graceStartedAt: null, now: t0 })
+    ).toEqual({
+      status: 'active',
+      grace_days_remaining: null,
+      frozen_features: [],
+      data_preserved: true,
+    })
+    expect(
+      evaluateTeamBillingState({ monthlyCost: 10000, creditBalance: 10000, graceStartedAt: t0, now: t0 + 10 * DAY })
+    ).toEqual({
+      status: 'active',
+      grace_days_remaining: null,
+      frozen_features: [],
+      data_preserved: true,
+    })
+
+    // Insufficient credits, grace just started -> grace (7 days remaining)
+    expect(
+      evaluateTeamBillingState({ monthlyCost: 10000, creditBalance: 2000, graceStartedAt: null, now: t0 })
+    ).toEqual({
+      status: 'grace',
+      grace_days_remaining: 7,
+      frozen_features: [],
+      data_preserved: true,
+    })
+
+    // Day 6.5 (still < 7 days) -> grace (1 day remaining)
+    const day6 = evaluateTeamBillingState({
+      monthlyCost: 10000,
+      creditBalance: 2000,
+      graceStartedAt: t0,
+      now: t0 + 7 * DAY - 1,
+    })
+    expect(day6.status).toBe('grace')
+    expect(day6.grace_days_remaining).toBe(1)
+    expect(day6.frozen_features).toEqual([])
+    expect(day6.data_preserved).toBe(true)
+
+    // Exactly 7 days elapsed -> soft_frozen
+    const day7 = evaluateTeamBillingState({
+      monthlyCost: 10000,
+      creditBalance: 2000,
+      graceStartedAt: t0,
+      now: t0 + 7 * DAY,
+    })
+    expect(day7).toEqual({
+      status: 'soft_frozen',
+      grace_days_remaining: 0,
+      frozen_features: ['custom_domain', 'extra_seats_write', 'extra_bridge_nodes', 'advanced_routing'],
+      data_preserved: true,
+    })
+  })
+})
+
+describe('portal-teams billing & soft-freeze API', () => {
+  it('enforces admin-only sync (403), soft-freezes excess members to read_only after 7d grace, and restores active immediately on top-up', async () => {
+    const { app, dbPath, ownerHeaders, memberHeaders } = await fixture()
+    const DAY = 86_400_000
+    const t0 = 1_700_000_000_000
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams',
+      headers: ownerHeaders,
+      payload: {
+        name: 'Billing Lab',
+        slug: 'billing-lab',
+        execution_mode: 'local_bridge',
+        preset: 'product',
+      },
+    })
+    expect(created.statusCode).toBe(201)
+
+    // Upgrade to pro plan (10,000 Cr/mo) and add bob-member
+    const db = new DatabaseSync(dbPath)
+    db.prepare("UPDATE team_tenants SET plan = 'pro' WHERE slug = ?").run('billing-lab')
+    db.close()
+
+    const inv = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/billing-lab/invites',
+      headers: ownerHeaders,
+      payload: { role: 'member' },
+    })
+    expect(inv.statusCode).toBe(201)
+    const acc = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/billing-lab/invites/accept',
+      headers: memberHeaders,
+      payload: { invite_token: inv.json().invite_token },
+    })
+    expect(acc.statusCode).toBe(200)
+
+    // Non-admin cannot sync billing -> 403
+    const forbiddenSync = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/billing-lab/billing/sync',
+      headers: memberHeaders,
+      payload: { credit_balance: 0, now: t0 },
+    })
+    expect(forbiddenSync.statusCode).toBe(403)
+
+    // Sync with insufficient credits at t0 -> enters grace (7 days)
+    const graceSync = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/billing-lab/billing/sync',
+      headers: ownerHeaders,
+      payload: { credit_balance: 1000, now: t0 },
+    })
+    expect(graceSync.statusCode).toBe(200)
+    expect(graceSync.json()).toMatchObject({
+      monthly_cost: 10000,
+      credit_balance: 1000,
+      billing_status: 'grace',
+      grace_days_remaining: 7,
+      frozen_features: [],
+      data_preserved: true,
+    })
+
+    // GET billing reflects grace state
+    const getBilling = await app.inject({
+      method: 'GET',
+      url: '/api/portal/teams/billing-lab/billing',
+      headers: ownerHeaders,
+    })
+    expect(getBilling.statusCode).toBe(200)
+    expect(getBilling.json()).toMatchObject({
+      monthly_cost: 10000,
+      credit_balance: 1000,
+      data_preserved: true,
+    })
+
+    // Sync at t0 + 7 days -> soft_frozen; non-owner member becomes read_only, owner stays active
+    const frozenSync = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/billing-lab/billing/sync',
+      headers: ownerHeaders,
+      payload: { credit_balance: 1000, now: t0 + 7 * DAY },
+    })
+    expect(frozenSync.statusCode).toBe(200)
+    expect(frozenSync.json()).toMatchObject({
+      billing_status: 'soft_frozen',
+      grace_days_remaining: 0,
+      frozen_features: ['custom_domain', 'extra_seats_write', 'extra_bridge_nodes', 'advanced_routing'],
+      data_preserved: true,
+    })
+
+    const membersFrozen = await app.inject({
+      method: 'GET',
+      url: '/api/portal/teams/billing-lab/members',
+      headers: ownerHeaders,
+    })
+    expect(membersFrozen.json().members).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ user_id: 'alice-owner', role: 'owner', status: 'active' }),
+        expect.objectContaining({ user_id: 'bob-member', role: 'member', status: 'read_only' }),
+      ])
+    )
+
+    // Top-up credits >= 10000 -> immediately active, grace_started_at cleared, read_only member restored to active
+    const restoredSync = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/billing-lab/billing/sync',
+      headers: ownerHeaders,
+      payload: { credit_balance: 30000, now: t0 + 8 * DAY },
+    })
+    expect(restoredSync.statusCode).toBe(200)
+    expect(restoredSync.json()).toMatchObject({
+      billing_status: 'active',
+      grace_days_remaining: null,
+      frozen_features: [],
+      data_preserved: true,
+    })
+
+    const membersRestored = await app.inject({
+      method: 'GET',
+      url: '/api/portal/teams/billing-lab/members',
+      headers: ownerHeaders,
+    })
+    expect(membersRestored.json().members).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ user_id: 'alice-owner', role: 'owner', status: 'active' }),
+        expect.objectContaining({ user_id: 'bob-member', role: 'member', status: 'active' }),
+      ])
+    )
   })
 })

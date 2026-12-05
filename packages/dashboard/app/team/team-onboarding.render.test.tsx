@@ -229,4 +229,88 @@ describe("TeamAdminSettingsPanel (admin-only routing & custom domain)", () => {
     assert.ok(enHtml.includes("admin"))
     assert.ok(enHtml.includes("Pro"))
   })
+
+  it("renders team-billing-card with monthly credit cost and active/grace/soft_frozen badges in ko and en", () => {
+    const koActive = render(
+      <TeamAdminSettingsPanel
+        slug="acme-lab"
+        isAdmin={true}
+        locale="ko"
+        plan="pro"
+        billing={{
+          monthly_cost: 10000,
+          credit_balance: 30000,
+          billing_status: "active",
+          grace_days_remaining: null,
+          frozen_features: [],
+          data_preserved: true,
+        }}
+      />
+    )
+    assert.ok(koActive.includes('data-testid="team-billing-card"'))
+    assert.ok(koActive.includes("10,000 Cr"))
+    assert.ok(koActive.includes("정상"))
+
+    const koGrace = render(
+      <TeamAdminSettingsPanel
+        slug="acme-lab"
+        isAdmin={true}
+        locale="ko"
+        plan="team"
+        billing={{
+          monthly_cost: 30000,
+          credit_balance: 5000,
+          billing_status: "grace",
+          grace_days_remaining: 5,
+          frozen_features: [],
+          data_preserved: true,
+        }}
+      />
+    )
+    assert.ok(koGrace.includes('data-testid="team-billing-card"'))
+    assert.ok(koGrace.includes("30,000 Cr"))
+    assert.ok(koGrace.includes("유예"))
+    assert.ok(koGrace.includes("5"))
+
+    const koFrozen = render(
+      <TeamAdminSettingsPanel
+        slug="acme-lab"
+        isAdmin={true}
+        locale="ko"
+        plan="team"
+        billing={{
+          monthly_cost: 30000,
+          credit_balance: 0,
+          billing_status: "soft_frozen",
+          grace_days_remaining: 0,
+          frozen_features: ["custom_domain", "extra_seats_write"],
+          data_preserved: true,
+        }}
+      />
+    )
+    assert.ok(koFrozen.includes('data-testid="team-billing-card"'))
+    assert.ok(koFrozen.includes("일시중지"))
+    assert.ok(koFrozen.includes("데이터 100% 보존"))
+
+    const enFrozen = render(
+      <TeamAdminSettingsPanel
+        slug="acme-lab"
+        isAdmin={true}
+        locale="en"
+        plan="pro"
+        billing={{
+          monthly_cost: 10000,
+          credit_balance: 0,
+          billing_status: "soft_frozen",
+          grace_days_remaining: 0,
+          frozen_features: ["custom_domain"],
+          data_preserved: true,
+        }}
+      />
+    )
+    assert.ok(enFrozen.includes('data-testid="team-billing-card"'))
+    assert.ok(enFrozen.includes("10,000 Cr"))
+    assert.ok(enFrozen.includes("Soft Frozen"))
+    assert.ok(enFrozen.includes("100% data preserved"))
+  })
 })
