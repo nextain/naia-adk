@@ -1196,7 +1196,7 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.equal(ledgerParsed[0].title, "Open task")
   })
 
-  it("Composer renders mobile-only voice-record-btn (sm:hidden) when onUpload is provided", () => {
+  it("Composer renders voice-record-btn on BOTH desktop and mobile (no sm:hidden) with safe-area bottom padding", () => {
     const html = renderToStaticMarkup(
       <Composer
         placeholder="메시지 입력"
@@ -1207,7 +1207,8 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.match(html, /data-testid="voice-record-btn"/)
     const btnMatch = html.match(/<button[^>]*data-testid="voice-record-btn"[^>]*>/)
     assert.ok(btnMatch, "voice-record-btn button tag must exist")
-    assert.match(btnMatch[0], /\bsm:hidden\b/, "voice-record-btn must have sm:hidden class for mobile-only display")
+    assert.doesNotMatch(btnMatch[0], /\bsm:hidden\b/, "voice-record-btn must NOT have sm:hidden so it works on both desktop and mobile")
+    assert.match(html, /pb-\[max\(0\.5rem,env\(safe-area-inset-bottom\)\)\]/, "Composer must include safe-area-inset-bottom padding")
   })
 
   it("MessageItem renders inline audio player for audio/* attachments", () => {
@@ -1731,5 +1732,54 @@ describe("대화 화면 (메신저 1차)", () => {
       assert.match(mainThreadHtml, /data-testid="thread-delete-btn"/)
       assert.match(mainThreadHtml, /data-testid="workspace-drawer-toggle"/)
     }
+  })
+
+  it("MessengerView renders localized pwa-install-btn (ko + en) when installable", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const fakePrompt = {
+      prompt: async () => {},
+      userChoice: Promise.resolve({ outcome: "accepted" as const }),
+    }
+    const baseState = {
+      channels: [{ id: "자유", name: "자유", kind: "channel" as const, visibility: "public" as const, unread: 0 }],
+      messages: { 자유: [] },
+      alerts: [],
+    }
+    const koHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView
+          disableStream
+          initialState={baseState}
+          initialChannelId="자유"
+          initialInstallPrompt={fakePrompt}
+        />
+      </I18nProvider>,
+    )
+    assert.match(koHtml, /data-testid="pwa-install-btn"/)
+    assert.match(koHtml, /앱 설치/)
+
+    const enHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <MessengerView
+          disableStream
+          initialState={baseState}
+          initialChannelId="자유"
+          initialInstallPrompt={fakePrompt}
+        />
+      </I18nProvider>,
+    )
+    assert.match(enHtml, /data-testid="pwa-install-btn"/)
+    assert.match(enHtml, /Install App/)
+
+    const hiddenHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView
+          disableStream
+          initialState={baseState}
+          initialChannelId="자유"
+        />
+      </I18nProvider>,
+    )
+    assert.doesNotMatch(hiddenHtml, /data-testid="pwa-install-btn"/)
   })
 })
