@@ -2454,4 +2454,54 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.match(html, /data-message-id="m-memo-1"/)
     assert.match(html, /@naia/)
   })
+
+  it("WorkspaceDrawer renders markdown H1 title with filename tooltip and preserves title in parsePortalFolderResponse", async () => {
+    const { WorkspaceDrawer, parsePortalFolderResponse } = await import("./WorkspaceDrawer.tsx")
+    const parsed = parsePortalFolderResponse(
+      {
+        entries: [
+          {
+            name: "28-short-u-links.md",
+            path: "developer/28-short-u-links.md",
+            type: "file",
+            title: "사내 단축 URL 운영 가이드",
+          },
+          {
+            name: "plain.md",
+            path: "developer/plain.md",
+            type: "file",
+          },
+        ],
+      },
+      "developer",
+    )
+    assert.equal(parsed.files[0]?.title, "사내 단축 URL 운영 가이드")
+    assert.equal(parsed.files[1]?.title, undefined)
+
+    const html = render(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="docs"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialData={{
+            docs: {
+              sources: [{ name: "adk", label: "ADK 문서" }],
+              source: "adk",
+              path: "developer",
+              folders: [],
+              files: parsed.files,
+            },
+          }}
+        />
+      </I18nProvider>,
+    )
+
+    assert.ok(html.includes(">사내 단축 URL 운영 가이드<"), "WorkspaceDrawer 파일 행에 한글 title이 렌더링되어야 한다")
+    assert.ok(
+      html.includes('title="사내 단축 URL 운영 가이드 (28-short-u-links.md)"'),
+      "WorkspaceDrawer 파일 행 title 속성에 한글 제목과 영문 파일명이 포함되어야 한다",
+    )
+    assert.ok(html.includes('title="plain.md"'), "title이 없는 파일은 파일명을 tooltip으로 유지해야 한다")
+  })
 })
