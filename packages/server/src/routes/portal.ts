@@ -2678,6 +2678,121 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     },
   )
 
+  // POST /api/portal/doc?source=<id>&path=<relative .md path>
+  // Create a new markdown document inside a writable source + allowed directory.
+  app.post(
+    "/doc",
+    {
+      bodyLimit: 3 * 1024 * 1024,
+    },
+    async (req, reply) => {
+      if (!checkWriteSecurity(req, reply, true)) {
+        return
+      }
+
+      const query = req.query as Record<string, string | undefined>
+      const sourceId = query.source
+      const rawPath = query.path
+
+      if (!sourceId) {
+        return reply.code(400).send({ error: "Missing source" })
+      }
+      if (!rawPath) {
+        return reply.code(400).send({ error: "Missing path" })
+      }
+
+      const normPath = normalizeRelativePath(rawPath)
+      if (!normPath || isHiddenPath(normPath) || !normPath.toLowerCase().endsWith(".md")) {
+        return reply.code(400).send({ error: "Invalid markdown path" })
+      }
+
+      const body = req.body as { content?: unknown } | undefined
+      if (!body || typeof body.content !== "string") {
+        return reply.code(400).send({ error: "Invalid body: content is required" })
+      }
+
+      const contentBuf = Buffer.from(body.content, "utf-8")
+      const MAX_DOC_BYTES = 2 * 1024 * 1024
+      if (contentBuf.byteLength > MAX_DOC_BYTES) {
+        return reply.code(400).send({ error: "Content exceeds 2MB limit" })
+      }
+
+      const source = resolveSourceBase(root, sourceId, getFolderCtx())
+      if (!source) {
+        return reply.code(404).send({ error: "Source not found" })
+      }
+      if (source.readOnly) {
+        return reply.code(403).send({ error: "Source is read-only" })
+      }
+      if (!matchingAllowedDir(source, normPath)) {
+        return reply.code(403).send({ error: "Forbidden" })
+      }
+
+      let realBaseDir: string
+      try {
+        realBaseDir = fs.realpathSync.native(source.baseDir)
+      } catch {
+        return reply.code(404).send({ error: "Source base directory not found" })
+      }
+
+      const parentRelDir = path.posix.dirname(normPath) === "." ? "" : path.posix.dirname(normPath)
+      if (parentRelDir !== "" && isHiddenPath(parentRelDir)) {
+        return reply.code(400).send({ error: "Invalid path" })
+      }
+
+      const absParentDir = parentRelDir === "" ? source.baseDir : path.resolve(source.baseDir, parentRelDir)
+      let realParentDir: string
+      try {
+        realParentDir = fs.realpathSync.native(absParentDir)
+      } catch {
+        return reply.code(404).send({ error: "Parent directory not found" })
+      }
+
+      if (!isInsideOrEqual(realParentDir, realBaseDir)) {
+        return reply.code(403).send({ error: "Parent directory escapes baseDir" })
+      }
+
+      const fileName = path.posix.basename(normPath)
+      const targetPath = path.join(realParentDir, fileName)
+      if (isPublishPrivatePath(targetPath)) {
+        return reply.code(403).send({ error: "Forbidden document path" })
+      }
+
+      const createFlags =
+        fs.constants.O_CREAT |
+        fs.constants.O_EXCL |
+        fs.constants.O_WRONLY |
+        (fs.constants.O_NOFOLLOW || 0)
+
+      return withDocWriteLock(targetPath, async () => {
+        if (isPublishPrivatePath(targetPath)) {
+          return reply.code(403).send({ error: "Forbidden document path" })
+        }
+        let fd: number | null = null
+        try {
+          fd = fs.openSync(targetPath, createFlags, 0o644)
+          fs.writeFileSync(fd, contentBuf)
+          fs.fsyncSync(fd)
+        } catch (err: any) {
+          if (err?.code === "EEXIST") {
+            return reply.code(409).send({ error: "Document already exists" })
+          }
+          return reply.code(500).send({ error: "Failed to create document" })
+        } finally {
+          if (fd !== null) {
+            try {
+              fs.closeSync(fd)
+            } catch {}
+          }
+        }
+        const sha256 = crypto.createHash("sha256").update(contentBuf).digest("hex")
+        reply.header("X-Doc-Sha256", sha256)
+        reply.header("ETag", `"${sha256}"`)
+        return reply.code(201).send({ ok: true, source: sourceId, path: normPath, sha256 })
+      })
+    },
+  )
+
   // POST /api/portal/doc/create?source=adk&path=<relative path to index.md>
   // adk 출처에만 index.md를 만든다.
   app.post(

@@ -1811,4 +1811,104 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.match(html, /data-testid="msg-edit-input"/)
     assert.match(html, /원본 메시지/)
   })
+
+  it("WorkspaceDrawer renders + New Doc button and Expand button in ko and en", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const { WorkspaceDrawer } = await import("./WorkspaceDrawer.tsx")
+    const initialData = {
+      docs: {
+        sources: [{ name: "adk", label: "ADK" }],
+        source: "adk",
+        path: "common",
+        folders: [],
+        files: [{ name: "guide.md", path: "common/guide.md" }],
+      },
+    }
+    const koHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="docs"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          expanded={false}
+          onToggleExpand={() => {}}
+          initialData={initialData}
+        />
+      </I18nProvider>,
+    )
+    assert.match(koHtml, /data-testid="workspace-new-doc-btn"/)
+    assert.match(koHtml, /\+ 새 문서/)
+    assert.match(koHtml, /data-testid="workspace-expand-btn"/)
+    assert.match(koHtml, /넓게 보기/)
+
+    const enHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <WorkspaceDrawer
+          tab="docs"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          expanded={true}
+          onToggleExpand={() => {}}
+          initialData={initialData}
+        />
+      </I18nProvider>,
+    )
+    assert.match(enHtml, /data-testid="workspace-new-doc-btn"/)
+    assert.match(enHtml, /\+ New Doc/)
+    assert.match(enHtml, /data-testid="workspace-expand-btn"/)
+    assert.match(enHtml, /Restore/)
+  })
+
+  it("DocPreview renders Edit button (ko+en), Expand button, and inline editor when initialEditing is true", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const { DocPreview } = await import("./DocPreview.tsx")
+    const readyState = {
+      kind: "ready" as const,
+      source: "adk",
+      path: "common/guide.md",
+      content: "# Hello World",
+      baseHash: "a".repeat(64),
+    }
+    const koHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <DocPreview
+          docKey="adk/common/guide.md"
+          onClose={() => {}}
+          expanded={false}
+          onToggleExpand={() => {}}
+          initial={readyState}
+        />
+      </I18nProvider>,
+    )
+    assert.match(koHtml, /data-testid="doc-preview-edit-btn"/)
+    assert.match(koHtml, /편집/)
+    assert.match(koHtml, /data-testid="workspace-expand-btn"/)
+
+    const enHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <DocPreview
+          docKey="adk/common/guide.md"
+          onClose={() => {}}
+          initial={readyState}
+        />
+      </I18nProvider>,
+    )
+    assert.match(enHtml, /data-testid="doc-preview-edit-btn"/)
+    assert.match(enHtml, /Edit/)
+
+    const editHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <DocPreview
+          docKey="adk/common/guide.md"
+          onClose={() => {}}
+          initial={readyState}
+          initialEditing
+        />
+      </I18nProvider>,
+    )
+    assert.match(editHtml, /data-testid="doc-preview-editor"/)
+    assert.match(editHtml, /data-testid="doc-preview-save-btn"/)
+    assert.match(editHtml, /data-testid="doc-preview-cancel-btn"/)
+    assert.match(editHtml, /# Hello World/)
+  })
 })
