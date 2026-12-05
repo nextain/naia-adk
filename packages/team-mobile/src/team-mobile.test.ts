@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -183,6 +184,57 @@ describe("Android workflow & multi-tenant hygiene", () => {
     assert.match(yml, /NAIA_TEAM_APP_ID/);
     assert.match(yml, /assembleDebug/);
     assert.match(yml, /actions\/upload-artifact@v4/);
+  });
+
+  it("uses preinstalled ANDROID_HOME instead of deprecated setup-android@v3 and removes capacitor.config.ts in CI", () => {
+    const yml = readFileSync(workflowPath, "utf8");
+    assert.doesNotMatch(
+      yml,
+      /android-actions\/setup-android@v3/,
+      "workflow must not use deprecated android-actions/setup-android@v3",
+    );
+    assert.match(
+      yml,
+      /\$\{ANDROID_HOME:-\$ANDROID_SDK_ROOT\}/,
+      "workflow must verify preinstalled ANDROID_HOME / ANDROID_SDK_ROOT",
+    );
+    assert.match(
+      yml,
+      /rm -f capacitor\.config\.ts/,
+      "workflow must remove capacitor.config.ts so Capacitor CLI loads capacitor.config.json without ts-node",
+    );
+  });
+
+  it("generates both capacitor.config.json and www/app-config.json with valid appId and server.url", () => {
+    const scriptPath = path.join(pkgRoot, "scripts", "generate-capacitor-config.mjs");
+    const capConfigPath = path.join(pkgRoot, "capacitor.config.json");
+    const wwwConfigPath = path.join(pkgRoot, "www", "app-config.json");
+
+    try {
+      execFileSync(process.execPath, [scriptPath], {
+        cwd: pkgRoot,
+        env: {
+          ...process.env,
+          NAIA_TEAM_APP_URL: "https://chat.acme.example/",
+          NAIA_TEAM_APP_NAME: "Acme Chat",
+          NAIA_TEAM_APP_ID: "com.acme.chat",
+        },
+        stdio: "pipe",
+      });
+
+      assert.equal(existsSync(capConfigPath), true, "capacitor.config.json must be generated");
+      assert.equal(existsSync(wwwConfigPath), true, "www/app-config.json must be generated");
+
+      const capConfig = JSON.parse(readFileSync(capConfigPath, "utf8"));
+      const wwwConfig = JSON.parse(readFileSync(wwwConfigPath, "utf8"));
+
+      assert.equal(capConfig.appId, "com.acme.chat");
+      assert.equal(capConfig.server?.url, "https://chat.acme.example/messages");
+      assert.deepEqual(capConfig, wwwConfig);
+    } finally {
+      rmSync(capConfigPath, { force: true });
+      rmSync(wwwConfigPath, { force: true });
+    }
   });
 
   it("contains no hardcoded tenant company or domain names", () => {
