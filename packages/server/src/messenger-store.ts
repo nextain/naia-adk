@@ -217,6 +217,8 @@ export class MessengerStore {
       CREATE TABLE IF NOT EXISTS channel_pins(channel_id TEXT NOT NULL,message_id TEXT NOT NULL,pinned_by TEXT NOT NULL,pinned_at TEXT NOT NULL,PRIMARY KEY(channel_id,message_id));
       CREATE INDEX IF NOT EXISTS messenger_channel_pins_order ON channel_pins(channel_id,pinned_at DESC);
       CREATE TABLE IF NOT EXISTS push_subscriptions(id TEXT PRIMARY KEY,actor TEXT NOT NULL,endpoint TEXT NOT NULL,p256dh TEXT NOT NULL,auth TEXT NOT NULL,device_label TEXT,created_at TEXT NOT NULL,UNIQUE(actor,endpoint));
+      CREATE INDEX IF NOT EXISTS messenger_push_subscriptions_actor ON push_subscriptions(actor);
+      CREATE INDEX IF NOT EXISTS messenger_push_subscriptions_endpoint ON push_subscriptions(endpoint);
       CREATE TABLE IF NOT EXISTS messenger_avatars(actor_id TEXT NOT NULL,actor_kind TEXT NOT NULL CHECK(actor_kind IN ('human','agent')),image_path TEXT,mime TEXT,emoji TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(actor_id,actor_kind));
       CREATE TABLE IF NOT EXISTS messenger_groups(id TEXT PRIMARY KEY,handle TEXT NOT NULL UNIQUE,name TEXT NOT NULL,created_by TEXT NOT NULL,created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS messenger_group_members(group_id TEXT NOT NULL REFERENCES messenger_groups(id) ON DELETE CASCADE,member_id TEXT NOT NULL,member_kind TEXT NOT NULL CHECK(member_kind IN ('human','agent')),PRIMARY KEY(group_id,member_id,member_kind));`);
@@ -1172,11 +1174,43 @@ export class MessengerStore {
       created_at: String(r.created_at),
     }));
   }
+  listAllRawPushSubscriptions(excludeActor?: string): PushSubscriptionRaw[] {
+    const excluded = typeof excludeActor === 'string' ? excludeActor.trim().toLowerCase() : '';
+    const rows = (
+      excluded
+        ? this.db
+            .prepare(
+              'SELECT id, actor, endpoint, p256dh, auth, device_label, created_at FROM push_subscriptions WHERE LOWER(actor)!=? ORDER BY created_at DESC, id DESC',
+            )
+            .all(excluded)
+        : this.db
+            .prepare(
+              'SELECT id, actor, endpoint, p256dh, auth, device_label, created_at FROM push_subscriptions ORDER BY created_at DESC, id DESC',
+            )
+            .all()
+    ) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      actor: String(r.actor),
+      endpoint: String(r.endpoint),
+      p256dh: String(r.p256dh),
+      auth: String(r.auth),
+      deviceLabel: r.device_label === null || r.device_label === undefined ? null : String(r.device_label),
+      created_at: String(r.created_at),
+    }));
+  }
   deletePushSubscription(actor: string, endpoint: string): { deleted: boolean } {
     if (typeof endpoint !== 'string' || !endpoint.trim()) fail('Invalid push endpoint', 400);
     const res = this.db
       .prepare('DELETE FROM push_subscriptions WHERE actor=? AND endpoint=?')
       .run(actor, endpoint.trim());
+    return { deleted: Number(res.changes) > 0 };
+  }
+  deletePushSubscriptionByEndpoint(endpoint: string): { deleted: boolean } {
+    if (typeof endpoint !== 'string' || !endpoint.trim()) return { deleted: false };
+    const res = this.db
+      .prepare('DELETE FROM push_subscriptions WHERE endpoint=?')
+      .run(endpoint.trim());
     return { deleted: Number(res.changes) > 0 };
   }
   private mapAvatarRow(r: Record<string, unknown>): MessengerAvatar {

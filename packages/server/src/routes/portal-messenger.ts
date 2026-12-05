@@ -17,6 +17,7 @@ import { appendDecisionAudit, assertDecisionAuditWritable, backfillApprovalAudit
 import { MessengerWatch } from '../messenger-watch.js'
 import { validateAttachment, parseMultipartAttachment, parseMultipartAvatar, MAX_ATTACHMENT_BYTES, MAX_AVATAR_BYTES } from '../messenger-attachments.js'
 import { messengerRoleIds, messengerRoles } from '../messenger-roles.js'
+import { MessengerPushDispatcher, type PushSender } from '../messenger-push.js'
 
 export interface PushNotificationPayload {
   title: string
@@ -42,6 +43,14 @@ export interface MessengerOptions {
   status?: { enabled: boolean }
   /** Optional async Web Push notifier invoked on @mentions and DMs. */
   pushNotifier?: PushNotifier
+  /** Optional injectable VAPID Web Push sender (for tests; defaults to web-push when VAPID env vars are set). */
+  pushSender?: PushSender
+  /** Optional VAPID public key override (defaults to NAIA_PUSH_VAPID_PUBLIC_KEY). */
+  vapidPublicKey?: string
+  /** Optional VAPID private key override (defaults to NAIA_PUSH_VAPID_PRIVATE_KEY). */
+  vapidPrivateKey?: string
+  /** Optional VAPID subject override (defaults to NAIA_PUSH_VAPID_SUBJECT or mailto:noreply@localhost). */
+  vapidSubject?: string
 }
 const DEFAULT_UPLOAD_QUOTA_BYTES = 500 * 1024 * 1024
 const ORPHAN_UPLOAD_MS = 24 * 3600_000
@@ -142,6 +151,19 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   const actor = (req: FastifyRequest) => (req as any).messengerActor as {id:string,kind:'human'|'agent'}
   const id = (req: FastifyRequest) => (req.params as any).id as string
   const publish = (type:string,data:unknown) => store.addEvent(type,data)
+  const pushDispatcher = new MessengerPushDispatcher(store, {
+    sender: opts.pushSender,
+    publicKey: opts.vapidPublicKey,
+    privateKey: opts.vapidPrivateKey,
+    subject: opts.vapidSubject,
+    logger: app.log,
+  })
+  const dispatchBackgroundPush = (message: ReturnType<typeof store.message>) => {
+    if (!message) return
+    void pushDispatcher.dispatchForMessage(message).catch((err) => {
+      app.log.warn({ err: String((err as any)?.message ?? err), messageId: message.id }, 'Background web push dispatch failed')
+    })
+  }
   app.get('/me', async req => actor(req))
   app.get('/channels', async req => store.channels(actor(req)))
   app.post('/dms', async (req, reply) => {
@@ -168,10 +190,16 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const mentions = store.listMentions(actor(req), { unreadOnly, limit })
     return { mentions }
   })
+  app.get('/push/public-key', async req => {
+    actor(req)
+    return { publicKey: pushDispatcher.getPublicKey() }
+  })
   app.post('/push/subscriptions', async (req, reply) => {
+    const who = actor(req)
+    if (who.kind !== 'human') throw failure(403, 'Human session required')
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid push subscription payload')
-    const { subscription, created } = store.upsertPushSubscription(actor(req).id, {
+    const { subscription, created } = store.upsertPushSubscription(who.id, {
       endpoint: body.endpoint,
       keys: body.keys,
       deviceLabel: body.deviceLabel,
@@ -186,7 +214,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (!body || typeof body !== 'object' || typeof body.endpoint !== 'string') {
       throw failure(400, 'Invalid push subscription delete payload')
     }
-    return store.deletePushSubscription(actor(req).id, body.endpoint)
+    return { ok: true, ...store.deletePushSubscription(actor(req).id, body.endpoint) }
   })
   app.post('/channels', async (req, reply) => {
     const body = req.body as any
@@ -303,6 +331,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const result = store.message(message.id, actor(req))!
     publish('message', result)
     publish('thread_created', { thread, message: result })
+    dispatchBackgroundPush(result)
     return reply.code(201).send({ thread, message: result })
   })
   app.patch('/channels/:id/threads/:rootId', async req => {
@@ -371,6 +400,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     watch.onMessage(message)
     const result = store.message(message.id,actor(req))!
     publish('message',result)
+    dispatchBackgroundPush(result)
     if (opts.pushNotifier) {
       const ch = store.db
         .prepare('SELECT id, name, kind, visibility FROM channels WHERE id=?')
