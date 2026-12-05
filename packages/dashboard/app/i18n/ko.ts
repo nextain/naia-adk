@@ -714,6 +714,8 @@ export const ko = {
   "msg.wsLoading": "불러오는 중...",
   "msg.wsError": "불러오지 못했습니다.",
   "msg.wsDocsEmpty": "표시할 문서가 없습니다.",
+  "msg.wsDocSearchPlaceholder": "문서 제목·경로 검색…",
+  "msg.wsDocSearchEmpty": "일치하는 문서가 없습니다.",
   "msg.wsNewDoc": "+ 새 문서",
   "msg.wsNewDocNamePlaceholder": "파일 이름 (예: notes.md)",
   "msg.wsNewDocContentPlaceholder": "마크다운 내용을 입력하세요...",
