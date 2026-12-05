@@ -909,9 +909,9 @@ export function ThreadMainView({
   const handleSendReply = async (
     body: string,
     attachmentIds: string[],
-    opts?: { replyToId?: string | null; txnId?: string },
+    txnId?: string,
   ) => {
-    const res = await onSend(body, attachmentIds, opts)
+    const res = await onSend(body, attachmentIds, txnId)
     if (shouldAutoScrollToBottom({ isOwnMessage: true, nearBottom: stickRef.current, focusId })) {
       stickRef.current = true
       setAtBottom(true)
