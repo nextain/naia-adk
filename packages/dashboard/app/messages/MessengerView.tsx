@@ -81,6 +81,7 @@ import {
   scrollContainerToBottom,
   searchMessages,
   shouldAutoScrollToBottom,
+  shouldIgnoreScrollEvent,
   streamPath,
   splitThreads,
   threadRootOf,
@@ -1895,20 +1896,59 @@ export function MessengerView({
   // 새 글이 오면 바닥에 붙어 있을 때만 따라 내려간다. 주소로 고른 글이 있으면 그 글로.
   const stickRef = useRef(true)
   const [atBottom, setAtBottom] = useState(initialAtBottom)
+  const pendingChannelBottomRef = useRef(!initialMessageId)
+  const scrollLockUntilRef = useRef(initialMessageId ? 0 : Date.now() + 250)
+  const prevChannelCtxRef = useRef<{ activeId: string | null; activeThreadId: string | null }>({
+    activeId,
+    activeThreadId,
+  })
+  const armChannelBottomScroll = useCallback(() => {
+    stickRef.current = true
+    setAtBottom(true)
+    pendingChannelBottomRef.current = true
+    scrollLockUntilRef.current = Date.now() + 250
+  }, [])
+  useEffect(() => {
+    const prev = prevChannelCtxRef.current
+    const channelChanged = prev.activeId !== activeId
+    const returnedFromThread = prev.activeThreadId !== null && activeThreadId === null
+    prevChannelCtxRef.current = { activeId, activeThreadId }
+    if ((channelChanged || returnedFromThread) && activeId && !activeThreadId && !focusId) {
+      armChannelBottomScroll()
+    }
+  }, [activeId, activeThreadId, focusId, armChannelBottomScroll])
   useEffect(() => {
     if (activeThreadId) return
     const el = listRef.current
     if (!el) return
     if (focusId) {
+      pendingChannelBottomRef.current = false
+      scrollLockUntilRef.current = 0
       const target = document.getElementById(`msg-${focusId}`)
       if (target) {
         target.scrollIntoView({ block: "center" })
         return
       }
     }
-    if (shouldAutoScrollToBottom({ nearBottom: stickRef.current, focusId })) {
-      scrollContainerToBottom(el)
-      setAtBottom(true)
+    if (pendingChannelBottomRef.current || shouldAutoScrollToBottom({ nearBottom: stickRef.current, focusId })) {
+      if (roots.length > 0) {
+        stickRef.current = true
+        if (typeof requestAnimationFrame === "function") {
+          scrollContainerToBottom(el, (cb) =>
+            requestAnimationFrame(() => {
+              cb()
+              pendingChannelBottomRef.current = false
+            }),
+          )
+        } else {
+          scrollContainerToBottom(el)
+          pendingChannelBottomRef.current = false
+        }
+        setAtBottom(true)
+      } else if (pendingChannelBottomRef.current) {
+        stickRef.current = true
+        setAtBottom(true)
+      }
     }
   }, [roots.length, lastId, activeId, activeThreadId, focusId])
 
@@ -2100,8 +2140,10 @@ export function MessengerView({
     setReplyTarget(null)
     setActiveThreadId(null)
     if (!messageId) {
-      stickRef.current = true
-      setAtBottom(true)
+      armChannelBottomScroll()
+    } else {
+      pendingChannelBottomRef.current = false
+      scrollLockUntilRef.current = 0
     }
     writeUrl(messagesHref(id, messageId))
   }
@@ -2803,8 +2845,13 @@ export function MessengerView({
               }}
               onOpenAvatarSettings={() => setAvatarSettingsOpen(true)}
               onBackToChannel={() => {
+                if (focusId && threadRoot && focusId === threadRoot.id) {
+                  setFocusId(null)
+                  if (activeId) writeUrl(messagesHref(activeId, null))
+                }
                 setActiveThreadId(null)
                 setReplyTarget(null)
+                armChannelBottomScroll()
               }}
               onBackToList={() => {
                 setActiveId(null)
@@ -3121,6 +3168,15 @@ export function MessengerView({
               ref={listRef}
               data-testid="message-list"
               onScroll={(e) => {
+                if (
+                  shouldIgnoreScrollEvent({
+                    pendingChannelScroll: pendingChannelBottomRef.current,
+                    nowMs: Date.now(),
+                    lockUntilMs: scrollLockUntilRef.current,
+                  })
+                ) {
+                  return
+                }
                 const el = e.currentTarget
                 const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
                 stickRef.current = nearBottom
