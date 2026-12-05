@@ -634,6 +634,7 @@ export const en = {
   "msg.mentionsBtn": "@ Mentions",
   "msg.forMeBtn": "For Me",
   "msg.myMentions": "My Mentions ({count})",
+  "msg.mentionsClear": "Clear",
   "msg.mentionsEmpty": "No messages mentioning you.",
   "msg.unreadSuffix": " · Unread",
   "msg.searchPlaceholder": "Search messages",
