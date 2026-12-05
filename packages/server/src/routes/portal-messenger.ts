@@ -319,6 +319,13 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   app.get('/channels/:id/threads', async req => {
     return { threads: store.listChannelThreads(actor(req), id(req)) }
   })
+  app.get('/channels/:id/threads/:rootId/messages', async req => {
+    const params = req.params as any
+    const q = req.query as any
+    const limit = q?.limit === undefined ? 200 : Number(q.limit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > Math.max(MAX_LIST_LIMIT, 200)) throw failure(400, 'Invalid limit')
+    return store.threadMessages(id(req), String(params.rootId), actor(req), limit)
+  })
   app.post('/channels/:id/threads', async (req, reply) => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid thread payload')
