@@ -77,6 +77,32 @@ export function shouldSaveInlineEditKey(e: InlineEditKeyEventLike): boolean {
   return true
 }
 
+const INTERACTIVE_TAGS = new Set([
+  "A",
+  "BUTTON",
+  "INPUT",
+  "TEXTAREA",
+  "SELECT",
+  "AUDIO",
+  "VIDEO",
+  "SUMMARY",
+  "LABEL",
+])
+
+export function shouldToggleMessageActionsOnClick(opts: {
+  closestInteractiveTag: string | null
+  selectedText: string
+  isEditing: boolean
+  isDeleted: boolean
+}): boolean {
+  if (opts.isEditing || opts.isDeleted) return false
+  if (opts.selectedText.trim().length > 0) return false
+  if (opts.closestInteractiveTag && INTERACTIVE_TAGS.has(opts.closestInteractiveTag.toUpperCase())) {
+    return false
+  }
+  return true
+}
+
 export function handleInlineEditKeyDown(
   e: InlineEditKeyEventLike & { preventDefault: () => void },
   handlers: { onSave: () => void; onCancel: () => void },
@@ -536,6 +562,7 @@ function MessageItemImpl({
   const S = getMessengerStrings(locale)
   const t = useT()
   const [profileOpen, setProfileOpen] = useState(initialProfileOpen)
+  const [actionsOpen, setActionsOpen] = useState(false)
   const [editing, setEditing] = useState(initialEditing)
   const [editBody, setEditBody] = useState(message.body)
   const [editBusy, setEditBusy] = useState(false)
@@ -603,11 +630,22 @@ function MessageItemImpl({
       setEditBusy(false)
     }
   }
+  const handleMessageClick = (e: React.MouseEvent<HTMLElement>) => {
+    const closestInteractiveTag =
+      e.target instanceof Element
+        ? (e.target.closest("a,button,input,textarea,select,audio,video,summary,label")?.tagName ?? null)
+        : null
+    const selectedText = typeof window !== "undefined" ? (window.getSelection()?.toString() ?? "") : ""
+    if (shouldToggleMessageActionsOnClick({ closestInteractiveTag, selectedText, isEditing: editing, isDeleted })) {
+      setActionsOpen((prev) => !prev)
+    }
+  }
   return (
     <article
       id={`msg-${message.id}`}
       data-testid="msg-item"
       data-message-id={message.id}
+      onClick={handleMessageClick}
       className={`group relative flex gap-3 px-3 sm:px-4 py-2 rounded-md transition-colors hover:bg-neutral-900/50 ${
         highlighted ? "bg-amber-950/30 ring-1 ring-amber-800/60" : ""
       }`}
@@ -897,7 +935,17 @@ function MessageItemImpl({
           </p>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <ReactionBar message={message} onReact={onReact} />
+          <ReactionBar
+            message={message}
+            onReact={
+              onReact
+                ? (m, emoji) => {
+                    setActionsOpen(false)
+                    onReact(m, emoji)
+                  }
+                : undefined
+            }
+          />
           {!compact && replyCount > 0 && (
             <button
               type="button"
@@ -913,7 +961,12 @@ function MessageItemImpl({
         {(onReply || onOpenThread || addToSchedule || canEdit || canDelete || allowPin) && (
           <div
             data-testid="msg-actions"
-            className="mt-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 max-sm:opacity-100"
+            data-open={actionsOpen ? "true" : undefined}
+            className={`mt-1 flex-wrap items-center gap-1.5 sm:gap-1 ${
+              actionsOpen
+                ? "flex opacity-100"
+                : "hidden sm:flex sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 max-sm:opacity-100"
+            }`}
           >
             {onReply && (
               <button
@@ -921,10 +974,14 @@ function MessageItemImpl({
                 data-testid="msg-reply"
                 title={S.reply}
                 aria-label={S.reply}
-                onClick={() => onReply(message)}
-                className="p-1 rounded-md text-neutral-500 hover:text-neutral-200 hover:bg-neutral-800"
+                onClick={() => {
+                  setActionsOpen(false)
+                  onReply(message)
+                }}
+                className="inline-flex items-center gap-1 min-h-[40px] px-3 py-2 text-sm sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs rounded-md text-neutral-300 sm:text-neutral-500 hover:text-neutral-200 bg-neutral-900/80 sm:bg-transparent hover:bg-neutral-800"
               >
-                <CornerDownRight className="w-3.5 h-3.5" />
+                <CornerDownRight className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                <span className="sm:hidden">{S.reply}</span>
               </button>
             )}
             {onOpenThread && (
@@ -933,10 +990,14 @@ function MessageItemImpl({
                 data-testid="msg-thread"
                 title={S.thread}
                 aria-label={S.thread}
-                onClick={() => onOpenThread(message)}
-                className="p-1 rounded-md text-neutral-500 hover:text-blue-200 hover:bg-neutral-800"
+                onClick={() => {
+                  setActionsOpen(false)
+                  onOpenThread(message)
+                }}
+                className="inline-flex items-center gap-1 min-h-[40px] px-3 py-2 text-sm sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs rounded-md text-neutral-300 sm:text-neutral-500 hover:text-blue-200 bg-neutral-900/80 sm:bg-transparent hover:bg-neutral-800"
               >
-                <MessageSquare className="w-3.5 h-3.5" />
+                <MessageSquare className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                <span className="sm:hidden">{S.thread}</span>
               </button>
             )}
             {addToSchedule && (
@@ -945,10 +1006,13 @@ function MessageItemImpl({
                 data-testid="msg-add-schedule"
                 title={S.addToSchedule}
                 aria-label={S.addToSchedule}
-                onClick={() => addToSchedule(message)}
-                className="p-1 rounded-md text-neutral-500 hover:text-emerald-200 hover:bg-neutral-800"
+                onClick={() => {
+                  setActionsOpen(false)
+                  addToSchedule(message)
+                }}
+                className="inline-flex items-center gap-1 min-h-[40px] px-3 py-2 text-sm sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs rounded-md text-neutral-300 sm:text-neutral-500 hover:text-emerald-200 bg-neutral-900/80 sm:bg-transparent hover:bg-neutral-800"
               >
-                <CalendarPlus className="w-3.5 h-3.5" />
+                <CalendarPlus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               </button>
             )}
             {allowPin && (
@@ -958,10 +1022,13 @@ function MessageItemImpl({
                 title={isPinned ? t("msg.unpin") : t("msg.pin")}
                 aria-label={isPinned ? t("msg.unpin") : t("msg.pin")}
                 disabled={pinBusy}
-                onClick={() => void handlePin()}
-                className={`p-1 rounded-md hover:bg-neutral-800 disabled:opacity-50 ${isPinned ? "text-amber-300 hover:text-amber-200" : "text-neutral-500 hover:text-amber-200"}`}
+                onClick={() => {
+                  setActionsOpen(false)
+                  void handlePin()
+                }}
+                className={`inline-flex items-center gap-1 min-h-[40px] px-3 py-2 text-sm sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs rounded-md bg-neutral-900/80 sm:bg-transparent hover:bg-neutral-800 disabled:opacity-50 ${isPinned ? "text-amber-300 hover:text-amber-200" : "text-neutral-300 sm:text-neutral-500 hover:text-amber-200"}`}
               >
-                {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+                {isPinned ? <PinOff className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> : <Pin className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
               </button>
             )}
             {canEdit && (
@@ -971,13 +1038,14 @@ function MessageItemImpl({
                 title={t("msg.edit")}
                 aria-label={t("msg.edit")}
                 onClick={() => {
+                  setActionsOpen(false)
                   setEditBody(message.body)
                   setEditError(null)
                   setEditing(true)
                 }}
-                className="p-1 rounded-md text-neutral-500 hover:text-blue-200 hover:bg-neutral-800"
+                className="inline-flex items-center gap-1 min-h-[40px] px-3 py-2 text-sm sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs rounded-md text-neutral-300 sm:text-neutral-500 hover:text-blue-200 bg-neutral-900/80 sm:bg-transparent hover:bg-neutral-800"
               >
-                <Pencil className="w-3.5 h-3.5" />
+                <Pencil className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               </button>
             )}
             {canDelete && (
@@ -987,10 +1055,13 @@ function MessageItemImpl({
                 title={t("msg.delete")}
                 aria-label={t("msg.delete")}
                 disabled={deleteBusy}
-                onClick={() => void handleDelete()}
-                className="p-1 rounded-md text-neutral-500 hover:text-red-300 hover:bg-neutral-800 disabled:opacity-50"
+                onClick={() => {
+                  setActionsOpen(false)
+                  void handleDelete()
+                }}
+                className="inline-flex items-center gap-1 min-h-[40px] px-3 py-2 text-sm sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs rounded-md text-neutral-300 sm:text-neutral-500 hover:text-red-300 bg-neutral-900/80 sm:bg-transparent hover:bg-neutral-800 disabled:opacity-50"
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               </button>
             )}
           </div>
