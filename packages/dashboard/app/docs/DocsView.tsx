@@ -239,12 +239,14 @@ function TreeItem({
 
   // 파일 노드 (7종류 아이콘 및 메모 숫자)
   const isDoc = !node.kind || node.kind === "doc"
-  const displayName = isDoc ? node.name.replace(/\.md$/i, "") : node.name
+  const displayName = node.title || (isDoc ? node.name.replace(/\.md$/i, "") : node.name)
+  const tooltipTitle = node.title ? `${node.title} (${node.name})` : node.name
   const fileHref = docHref(tab, sourceId, node.path)
 
   return (
     <Link
       href={fileHref}
+      title={tooltipTitle}
       onClick={(e) => {
         if (onNavigate && !onNavigate(fileHref)) {
           e.preventDefault()

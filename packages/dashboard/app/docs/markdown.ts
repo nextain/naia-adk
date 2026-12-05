@@ -7,6 +7,7 @@ export interface DocTreeNode {
   type: "file" | "directory"
   kind?: string
   size?: number
+  title?: string
   children?: DocTreeNode[]
   truncated?: boolean
 }
