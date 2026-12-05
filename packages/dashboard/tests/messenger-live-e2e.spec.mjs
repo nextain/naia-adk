@@ -937,6 +937,51 @@ with sync_playwright() as p:
     assert page.locator(f'[data-testid="sidebar-thread-item-{mgmt_th_id}"]').count() == 0
     log_step("   Channel rename/delete and Thread rename/delete persisted across reload")
 
+    # WorkspaceDrawer: 1-click expand/restore + inline New Doc creation + inline DocPreview edit/save
+    log_step("16. WorkspaceDrawer expand/restore, + New Doc, and DocPreview inline edit/save")
+    page.locator('[data-testid="workspace-drawer-toggle"]').click()
+    page.locator('[data-testid="workspace-drawer"]').wait_for(state="visible", timeout=10000)
+    side_box_before = page.locator('[data-testid="messenger-side"]').bounding_box()
+    page.locator('[data-testid="workspace-expand-btn"]').click()
+    page.wait_for_timeout(150)
+    side_box_expanded = page.locator('[data-testid="messenger-side"]').bounding_box()
+    assert side_box_expanded["width"] > side_box_before["width"] + 200, (
+        f"Expected expanded side width > {side_box_before['width'] + 200}, got {side_box_expanded['width']}"
+    )
+    page.locator('[data-testid="workspace-expand-btn"]').click()
+    page.wait_for_timeout(150)
+    side_box_restored = page.locator('[data-testid="messenger-side"]').bounding_box()
+    assert abs(side_box_restored["width"] - side_box_before["width"]) <= 10, (
+        f"Expected restored side width ~{side_box_before['width']}, got {side_box_restored['width']}"
+    )
+
+    page.locator('[data-testid="workspace-new-doc-btn"]').wait_for(state="visible", timeout=10000)
+    page.locator('[data-testid="workspace-new-doc-btn"]').click()
+    page.locator('[data-testid="workspace-new-doc-form"]').wait_for(state="visible", timeout=10000)
+    page.locator('[data-testid="workspace-new-doc-name"]').fill("e2e-inline-note")
+    page.locator('[data-testid="workspace-new-doc-content"]').fill("# E2E Created Doc\n\nInitial content.")
+    page.locator('[data-testid="workspace-new-doc-save"]').click()
+    page.locator('[data-testid="doc-preview"]').wait_for(state="visible", timeout=10000)
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="doc-preview"]');
+            return Boolean(el && el.textContent && el.textContent.includes('E2E Created Doc'));
+        }""",
+        timeout=10000,
+    )
+    page.locator('[data-testid="doc-preview-edit-btn"]').click()
+    page.locator('[data-testid="doc-preview-editor"]').wait_for(state="visible", timeout=10000)
+    page.locator('[data-testid="doc-preview-editor"]').fill("# E2E Updated Doc\n\nEdited inline in messenger.")
+    page.locator('[data-testid="doc-preview-save-btn"]').click()
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="doc-preview"]');
+            return Boolean(el && el.textContent && el.textContent.includes('E2E Updated Doc'));
+        }""",
+        timeout=10000,
+    )
+    log_step("   WorkspaceDrawer expand/restore, + New Doc, and DocPreview inline edit/save succeeded")
+
     browser.close()
 
 result = {
