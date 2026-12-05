@@ -113,24 +113,25 @@ export function TeamWorkspaceShell({
     <div data-testid="team-workspace-page" style={{ display: "flex", flexDirection: "column", height: "100%" }}>
       <header
         data-testid="team-context-header"
+        className="flex flex-wrap items-center justify-between gap-2"
         style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
           padding: "0.5rem 1rem",
           borderBottom: "1px solid var(--border, #d0d7de)",
           background: "var(--surface, #fff)",
           fontSize: "0.9rem",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={{ fontWeight: 700 }}>{dict["team.headerBadge"]}</span>
-          <code>www.naia.land/team/{slug}</code>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="shrink-0" style={{ fontWeight: 700 }}>
+            {dict["team.headerBadge"]}
+          </span>
+          <code className="min-w-0 truncate">www.naia.land/team/{slug}</code>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <div className="flex shrink-0 items-center gap-3">
           <button
             type="button"
             data-testid="team-settings-toggle"
+            className="whitespace-nowrap shrink-0"
             aria-pressed={settingsOpen}
             onClick={() => setSettingsOpen((prev) => !prev)}
             style={{
@@ -146,7 +147,11 @@ export function TeamWorkspaceShell({
           >
             {dict["team.settingsToggle"]}
           </button>
-          <a href="/team/new" style={{ color: "var(--accent, #2563eb)", textDecoration: "none", fontWeight: 600 }}>
+          <a
+            href="/team/new"
+            className="whitespace-nowrap shrink-0"
+            style={{ color: "var(--accent, #2563eb)", textDecoration: "none", fontWeight: 600 }}
+          >
             {dict["team.newTeamLink"]}
           </a>
         </div>
