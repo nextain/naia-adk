@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { describe, it } from "node:test"
-import { isMessagesPath, isTopNavTabActive, mainClassForPath, TOP_NAV_TABS, visibleTopNavTabs } from "./nav-tabs.ts"
+import { DEV_NAV_LINKS, isMessagesPath, isTopNavTabActive, mainClassForPath, TOP_NAV_TABS, visibleTopNavTabs } from "./nav-tabs.ts"
 
 describe("위 탭", () => {
   it("서버가 메신저를 껐다고 할 때만 대화 탭을 숨긴다", () => {
@@ -39,5 +40,13 @@ describe("위 탭", () => {
     assert.equal(mainClassForPath("/decisions"), "max-w-7xl mx-auto px-6 py-8")
     assert.equal(mainClassForPath("/work"), "max-w-7xl mx-auto px-6 py-8")
     assert.equal(mainClassForPath(null), "max-w-7xl mx-auto px-6 py-8")
+  })
+  it("상단 내비게이션과 개발자 바에는 /skills 링크를 노출하지 않는다", () => {
+    assert.ok(!TOP_NAV_TABS.some((t) => t.href === "/skills"))
+    assert.ok(Array.isArray(DEV_NAV_LINKS) && DEV_NAV_LINKS.length > 0)
+    assert.ok(!DEV_NAV_LINKS.some((l) => l.href === "/skills"))
+    assert.ok(DEV_NAV_LINKS.some((l) => l.href === "/settings"))
+    const navSrc = readFileSync(new URL("./Nav.tsx", import.meta.url), "utf8")
+    assert.ok(!navSrc.includes('href="/skills"'), "Nav.tsx must not render a direct /skills link in the top bar")
   })
 })

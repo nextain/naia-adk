@@ -1406,4 +1406,20 @@ describe("UX Polish helpers (last-channel restore, drag-and-drop, composer histo
     assert.equal(normalizeNewDocPath("", "  /draft/spec  "), "draft/spec.md")
     assert.equal(normalizeNewDocPath("", "   "), "")
   })
+
+  it("extractDocBacklinkQueries and matchBacklinkWorkItems match doc path and short key", async () => {
+    const { extractDocBacklinkQueries, matchBacklinkWorkItems } = await import("./DocPreview.tsx")
+    const queries = extractDocBacklinkQueries("3f49de", "common/guide.md")
+    assert.ok(queries.includes("3f49de"))
+    assert.ok(queries.includes("common/guide.md"))
+    assert.ok(queries.includes("guide.md"))
+
+    const work = [
+      { id: "W-1", title: "Review common/guide.md updates", role: "jina", status: "open" },
+      { id: "W-2", title: "Unrelated task", role: "alpha", status: "open" },
+      { id: "W-3", title: "Follow up on /d/3f49de", role: "minho", status: "in_progress" },
+    ]
+    const matched = matchBacklinkWorkItems(work, queries)
+    assert.deepEqual(matched.map((w) => w.id), ["W-1", "W-3"])
+  })
 })

@@ -1911,4 +1911,67 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.match(editHtml, /data-testid="doc-preview-cancel-btn"/)
     assert.match(editHtml, /# Hello World/)
   })
+
+  it("DocPreview renders collapsible doc-backlinks-section with linked chats, work, and empty state (ko+en)", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const { DocPreview } = await import("./DocPreview.tsx")
+    const readyState = {
+      kind: "ready" as const,
+      source: "adk",
+      path: "common/guide.md",
+      content: "# Guide",
+      baseHash: "a".repeat(64),
+    }
+    const backlinks = {
+      messages: [
+        {
+          id: "msg-42",
+          channel_id: "ch-infra",
+          author: "jina",
+          body: "See /d/adk/common/guide.md for details",
+          created_at: 1700000000000,
+          thread_root_id: null,
+        },
+      ],
+      work: [
+        {
+          id: "W-101",
+          title: "Update common/guide.md",
+          role: "jina",
+          status: "open",
+        },
+      ],
+    }
+
+    const koHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <DocPreview
+          docKey="adk/common/guide.md"
+          onClose={() => {}}
+          initial={readyState}
+          initialBacklinks={backlinks}
+        />
+      </I18nProvider>,
+    )
+    assert.match(koHtml, /data-testid="doc-backlinks-section"/)
+    assert.match(koHtml, /연결된 대화 · 작업/)
+    assert.match(koHtml, /data-testid="doc-backlink-msg-msg-42"/)
+    assert.match(koHtml, /href="\/messages\/ch-infra\/msg-42"/)
+    assert.match(koHtml, /data-testid="doc-backlink-work-W-101"/)
+    assert.match(koHtml, /href="\/work\?id=W-101"/)
+
+    const enHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <DocPreview
+          docKey="adk/common/guide.md"
+          onClose={() => {}}
+          initial={readyState}
+          initialBacklinks={{ messages: [], work: [] }}
+        />
+      </I18nProvider>,
+    )
+    assert.match(enHtml, /data-testid="doc-backlinks-section"/)
+    assert.match(enHtml, /Linked Chats &amp; Work/)
+    assert.match(enHtml, /data-testid="doc-backlinks-empty"/)
+  })
 })
