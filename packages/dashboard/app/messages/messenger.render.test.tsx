@@ -2212,7 +2212,7 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.match(html, /text-\[15px\][^"]*sm:text-sm/)
   })
 
-  it("renders header-mentions-btn and header-mentions-badge in ko and en for MessengerView and ThreadMainView", () => {
+  it("removes duplicate header-mentions-btn from MessengerView and ThreadMainView headers and shows unread badge + chevron on sidebar mentions-inbox-btn", () => {
     const s = state()
     s.channels[1] = { ...s.channels[1], unread_mentions_count: 4 }
 
@@ -2221,9 +2221,10 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
         <MessengerView initialState={s} initialChannelId="work" viewerId="owner" />
       </I18nProvider>,
     )
-    assert.match(koHtml, /data-testid="header-mentions-btn"/)
-    assert.match(koHtml, /나에게 온 메시지/)
-    assert.match(koHtml, /data-testid="header-mentions-badge"/)
+    assert.doesNotMatch(koHtml, /data-testid="header-mentions-btn"/)
+    assert.doesNotMatch(koHtml, /data-testid="header-mentions-badge"/)
+    assert.match(koHtml, /data-testid="mentions-inbox-btn"/)
+    assert.match(koHtml, /data-testid="mentions-inbox-badge"/)
     assert.match(koHtml, />4<\/span>/)
 
     const enHtml = renderToStaticMarkup(
@@ -2231,9 +2232,9 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
         <MessengerView initialState={s} initialChannelId="work" viewerId="owner" />
       </I18nProvider>,
     )
-    assert.match(enHtml, /data-testid="header-mentions-btn"/)
-    assert.match(enHtml, /For Me/)
-    assert.match(enHtml, /data-testid="header-mentions-badge"/)
+    assert.doesNotMatch(enHtml, /data-testid="header-mentions-btn"/)
+    assert.match(enHtml, /data-testid="mentions-inbox-btn"/)
+    assert.match(enHtml, /data-testid="mentions-inbox-badge"/)
 
     const threadHtml = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
@@ -2261,9 +2262,8 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
         />
       </I18nProvider>,
     )
-    assert.match(threadHtml, /data-testid="header-mentions-btn"/)
-    assert.match(threadHtml, /data-testid="header-mentions-badge"/)
-    assert.match(threadHtml, /나에게 온 메시지/)
+    assert.doesNotMatch(threadHtml, /data-testid="header-mentions-btn"/)
+    assert.doesNotMatch(threadHtml, /data-testid="header-mentions-badge"/)
   })
 
   it("uses mobile-friendly font sizes on Composer textarea and MessageItem body", () => {
@@ -2749,5 +2749,78 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
       /fetchThreadMessages\s*\(\s*activeId\s*,\s*activeThreadId\s*,\s*f\s*\)[\s\S]*?\}\s*,\s*\[\s*activeId\s*,\s*activeThreadId\s*\]\s*\)/,
       "fetchThreadMessages useEffect must depend only on [activeId, activeThreadId] so setState re-renders never re-trigger fetchThreadMessages/markThreadRead",
     )
+  })
+
+  it("renders mentions-inbox-panel as inline accordion block with max-h-60, clear button (ko/en), and keeps panel open on mention-inbox-item click", async () => {
+    const sampleMentions = [
+      {
+        message_id: "01M100",
+        channel_id: "work",
+        author: "minho",
+        body: "@owner 확인 부탁드립니다",
+        created_at: 1730000000000,
+        thread_root_id: null,
+        unread: true,
+      },
+    ]
+
+    const koHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView
+          initialState={state()}
+          initialChannelId="work"
+          initialShowMentions
+          initialMentions={sampleMentions}
+          disableStream
+        />
+      </I18nProvider>,
+    )
+    const panelMatch = koHtml.match(/<div[^>]*data-testid="mentions-inbox-panel"[^>]*>/)
+    assert.ok(panelMatch, "mentions-inbox-panel must render when open")
+    assert.doesNotMatch(panelMatch[0], /\babsolute\b/, "mentions-inbox-panel must not be an absolute popup")
+    assert.doesNotMatch(panelMatch[0], /\bshadow-xl\b/, "mentions-inbox-panel must not use popup shadow-xl")
+    assert.match(panelMatch[0], /\bmax-h-60\b/, "mentions-inbox-panel must have max-h-60")
+    assert.match(panelMatch[0], /\boverflow-y-auto\b/, "mentions-inbox-panel must be scrollable")
+    assert.match(koHtml, /data-testid="mentions-clear-btn"/)
+    assert.ok(koHtml.includes("비우기"), "ko locale must show 비우기 button")
+
+    const enHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <MessengerView
+          initialState={state()}
+          initialChannelId="work"
+          initialShowMentions
+          initialMentions={sampleMentions}
+          disableStream
+        />
+      </I18nProvider>,
+    )
+    assert.match(enHtml, /data-testid="mentions-clear-btn"/)
+    assert.ok(enHtml.includes("Clear"), "en locale must show Clear button")
+
+    // Empty mentions disables clear button
+    const emptyHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView
+          initialState={state()}
+          initialChannelId="work"
+          initialShowMentions
+          initialMentions={[]}
+          disableStream
+        />
+      </I18nProvider>,
+    )
+    const emptyClearBtn = emptyHtml.match(/<button[^>]*data-testid="mentions-clear-btn"[^>]*>/)
+    assert.ok(emptyClearBtn, "mentions-clear-btn should render in header")
+    assert.match(emptyClearBtn[0], /\bdisabled\b/, "mentions-clear-btn must be disabled when mentions is empty")
+
+    // Clicking mention-inbox-item must NOT close the mentions panel
+    const { readFileSync } = await import("node:fs")
+    const { resolve } = await import("node:path")
+    const src = readFileSync(resolve(process.cwd(), "app/messages/MessengerView.tsx"), "utf8")
+    const itemIdx = src.indexOf('data-testid="mention-inbox-item"')
+    assert.ok(itemIdx > 0, "mention-inbox-item must exist in MessengerView.tsx")
+    const itemBlock = src.slice(itemIdx, itemIdx + 320)
+    assert.doesNotMatch(itemBlock, /setMentionsOpen\(false\)/, "clicking mention-inbox-item must keep mentions panel open")
   })
 })

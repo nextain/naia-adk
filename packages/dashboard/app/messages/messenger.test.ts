@@ -1963,3 +1963,62 @@ describe("describeSendError", () => {
     assert.equal(describeSendError(new Error("boom"), "en"), enFallback)
   })
 })
+
+describe("mentions inbox clear cursor and filtering", () => {
+  it("persists naia_mentions_cleared_after safely and hides cleared mentions while showing newer arrivals", async () => {
+    const mod = await import("./messenger") as Record<string, unknown>
+    assert.equal(mod.MENTIONS_CLEARED_AFTER_KEY, "naia_mentions_cleared_after")
+
+    const readCursor = mod.readMentionsClearedAfter as (storage?: Pick<Storage, "getItem"> | null) => { clearedAt: number; lastMessageId?: string } | null
+    const writeCursor = mod.writeMentionsClearedAfter as (cursor: { clearedAt: number; lastMessageId?: string }, storage?: Pick<Storage, "setItem"> | null) => void
+    const computeCursor = mod.computeMentionsClearedCursor as (mentions: Array<{ message_id: string; channel_id: string; author: string; body: string; created_at: number | string; thread_root_id: string | null; unread: boolean }>, nowMs?: number) => { clearedAt: number; lastMessageId?: string }
+    const filterCleared = mod.filterClearedMentions as <T extends { message_id: string; created_at: number | string }>(mentions: T[], cursor: { clearedAt: number; lastMessageId?: string } | null) => T[]
+    const collectUnread = mod.collectUnreadMentionLatestByChannel as (mentions: Array<{ message_id: string; channel_id: string; created_at: number | string; unread: boolean }>) => Array<{ channelId: string; lastMessageId: string }>
+
+    assert.equal(typeof readCursor, "function")
+    assert.equal(typeof writeCursor, "function")
+    assert.equal(typeof computeCursor, "function")
+    assert.equal(typeof filterCleared, "function")
+    assert.equal(typeof collectUnread, "function")
+
+    // SSR / null storage safety
+    assert.equal(readCursor(null), null)
+    assert.doesNotThrow(() => writeCursor({ clearedAt: 1000 }, null))
+
+    const store = new Map<string, string>()
+    const fakeStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v) },
+    }
+
+    const oldMentions = [
+      { message_id: "01M001", channel_id: "ch-1", author: "a", body: "old 1", created_at: 1000, thread_root_id: null, unread: true },
+      { message_id: "01M002", channel_id: "ch-1", author: "b", body: "old 2", created_at: 2000, thread_root_id: null, unread: true },
+      { message_id: "01M003", channel_id: "ch-2", author: "c", body: "old 3", created_at: 1500, thread_root_id: null, unread: false },
+    ]
+
+    const unreadTargets = collectUnread(oldMentions)
+    assert.deepEqual(unreadTargets, [{ channelId: "ch-1", lastMessageId: "01M002" }])
+
+    const cursor = computeCursor(oldMentions, 1800)
+    assert.equal(cursor.clearedAt, 2000)
+    assert.equal(cursor.lastMessageId, "01M003")
+
+    writeCursor(cursor, fakeStorage)
+    assert.ok(store.has("naia_mentions_cleared_after"))
+    const restored = readCursor(fakeStorage)
+    assert.deepEqual(restored, cursor)
+
+    // Reopening after clear hides all previously cleared mentions
+    assert.deepEqual(filterCleared(oldMentions, restored), [])
+
+    // Newly arrived mentions after clear are shown
+    const withNew = [
+      ...oldMentions,
+      { message_id: "01M004", channel_id: "ch-2", author: "d", body: "new 1", created_at: 2500, thread_root_id: null, unread: true },
+    ]
+    const visible = filterCleared(withNew, restored)
+    assert.equal(visible.length, 1)
+    assert.equal(visible[0].message_id, "01M004")
+  })
+})

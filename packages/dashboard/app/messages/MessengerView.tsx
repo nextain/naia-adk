@@ -29,6 +29,8 @@ import {
   avatarKey,
   channelLabel,
   checkAttachment,
+  collectUnreadMentionLatestByChannel,
+  computeMentionsClearedCursor,
   createChannel,
   createChannelThread,
   createGroup,
@@ -46,6 +48,7 @@ import {
   fetchGroups,
   fetchMentions,
   fetchThreadMessages,
+  filterClearedMentions,
   formatDocQuoteForChat,
   getMentionRoles,
   getMessengerStrings,
@@ -56,8 +59,10 @@ import {
   loadRoles,
   loadThreads,
   pinMessage,
+  readMentionsClearedAfter,
   removeChannelMember,
   removeGroupMember,
+  writeMentionsClearedAfter,
   resetAgentAvatar,
   resetSelfAvatar,
   setAgentAvatarEmoji,
@@ -994,30 +999,6 @@ export function ThreadMainView({
           )}
 
           <div className="relative ml-auto flex items-center gap-1.5 shrink-0">
-            {onOpenMentions && (
-              <button
-                type="button"
-                data-testid="header-mentions-btn"
-                aria-pressed={mentionsOpen}
-                onClick={onOpenMentions}
-                className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
-                  mentionsOpen
-                    ? "border-neutral-600 bg-neutral-800 text-white"
-                    : "border-neutral-800 bg-neutral-900/60 text-neutral-300 hover:bg-neutral-800 hover:text-white"
-                }`}
-              >
-                <AtSign className="w-3.5 h-3.5 shrink-0" />
-                <span>{t("msg.forMeBtn")}</span>
-                {totalUnreadMentions > 0 && (
-                  <span
-                    data-testid="header-mentions-badge"
-                    className="min-w-4 px-1 rounded-full bg-rose-600 text-white text-[10px] leading-4 text-center font-semibold"
-                  >
-                    {totalUnreadMentions > 99 ? "99+" : totalUnreadMentions}
-                  </span>
-                )}
-              </button>
-            )}
             {onToggleWorkspace && (
               <button
                 type="button"
@@ -2531,9 +2512,20 @@ export function MessengerView({
     setMentionsError(null)
     try {
       const list = await fetchMentions(false, 20, f)
-      setMentions(list)
+      setMentions(filterClearedMentions(list, readMentionsClearedAfter()))
     } catch {
       setMentionsError(t("msg.mentionsLoadFailed"))
+    }
+  }
+  const handleClearMentions = async () => {
+    const current = mentions
+    const cursor = computeMentionsClearedCursor(current)
+    writeMentionsClearedAfter(cursor)
+    setMentions([])
+    const targets = collectUnreadMentionLatestByChannel(current)
+    if (targets.length > 0) {
+      await Promise.allSettled(targets.map(({ channelId, lastMessageId }) => markRead(channelId, lastMessageId, f)))
+      void refreshChannels()
     }
   }
   const handleEditMessage = async (m: Message, body: string) => {
@@ -2933,26 +2925,53 @@ export function MessengerView({
               </div>
             </form>
           )}
-          <div className="relative border-b border-neutral-800/70 px-2 py-1.5">
+          <div className="border-b border-neutral-800/70 px-2 py-1.5">
             <button
               type="button"
               data-testid="mentions-inbox-btn"
+              aria-expanded={mentionsOpen}
               onClick={() => void handleToggleMentions()}
               className="flex w-full items-center gap-1.5 rounded-md border border-neutral-800 bg-neutral-900/60 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-800 hover:text-white whitespace-nowrap"
             >
               <AtSign className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
-              <span>{t("msg.mentionsBtn")}</span>
+              <span className="truncate">{t("msg.mentionsBtn")}</span>
+              <span className="ml-auto flex items-center gap-1.5 shrink-0">
+                {totalUnreadMentions > 0 && (
+                  <span
+                    data-testid="mentions-inbox-badge"
+                    className="min-w-4 px-1 rounded-full bg-rose-600 text-white text-[10px] leading-4 text-center font-semibold"
+                  >
+                    {totalUnreadMentions > 99 ? "99+" : totalUnreadMentions}
+                  </span>
+                )}
+                {mentionsOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-neutral-400" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-neutral-400" />
+                )}
+              </span>
             </button>
             {mentionsOpen && (
               <div
                 data-testid="mentions-inbox-panel"
-                className="absolute left-2 right-2 top-10 z-40 max-h-80 overflow-y-auto rounded-md border border-neutral-700 bg-neutral-950 shadow-xl"
+                className="mt-1.5 max-h-60 overflow-y-auto rounded-md border border-neutral-800 bg-neutral-950/90"
               >
-                <div className="flex items-center justify-between border-b border-neutral-800 px-2.5 py-1.5 text-xs text-neutral-400">
-                  <span>{t("msg.myMentions", { count: mentions.length })}</span>
-                  <button type="button" onClick={() => setMentionsOpen(false)} className="text-neutral-500 hover:text-white">
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                <div className="flex items-center justify-between gap-2 border-b border-neutral-800 px-2.5 py-1.5 text-xs text-neutral-400">
+                  <span className="truncate">{t("msg.myMentions", { count: mentions.length })}</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="mentions-clear-btn"
+                      disabled={mentions.length === 0}
+                      onClick={() => void handleClearMentions()}
+                      className="rounded px-1.5 py-0.5 text-[11px] text-neutral-400 hover:bg-neutral-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      {t("msg.mentionsClear")}
+                    </button>
+                    <button type="button" onClick={() => setMentionsOpen(false)} className="text-neutral-500 hover:text-white">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
                 {mentionsError && <p className="px-2.5 py-2 text-xs text-red-300">{mentionsError}</p>}
                 {!mentionsError && mentions.length === 0 && (
@@ -2966,7 +2985,6 @@ export function MessengerView({
                         data-testid="mention-inbox-item"
                         onClick={() => {
                           selectChannel(item.channel_id, item.message_id)
-                          setMentionsOpen(false)
                           void refreshChannels()
                         }}
                         className="w-full px-2.5 py-2 text-left hover:bg-neutral-900"
@@ -3191,28 +3209,6 @@ export function MessengerView({
               )
             })()}
             <div className="relative ml-auto flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                data-testid="header-mentions-btn"
-                aria-pressed={mentionsOpen}
-                onClick={() => void handleToggleMentions()}
-                className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
-                  mentionsOpen
-                    ? "border-neutral-600 bg-neutral-800 text-white"
-                    : "border-neutral-800 bg-neutral-900/60 text-neutral-300 hover:bg-neutral-800 hover:text-white"
-                }`}
-              >
-                <AtSign className="w-3.5 h-3.5 shrink-0" />
-                <span>{t("msg.forMeBtn")}</span>
-                {totalUnreadMentions > 0 && (
-                  <span
-                    data-testid="header-mentions-badge"
-                    className="min-w-4 px-1 rounded-full bg-rose-600 text-white text-[10px] leading-4 text-center font-semibold"
-                  >
-                    {totalUnreadMentions > 99 ? "99+" : totalUnreadMentions}
-                  </span>
-                )}
-              </button>
               <button
                 type="button"
                 data-testid="workspace-drawer-toggle"
