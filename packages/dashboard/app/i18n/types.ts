@@ -633,6 +633,7 @@ export type TranslationKey =
   | "msg.visibilityPrivate"
   | "msg.create"
   | "msg.mentionsBtn"
+  | "msg.forMeBtn"
   | "msg.myMentions"
   | "msg.mentionsEmpty"
   | "msg.unreadSuffix"

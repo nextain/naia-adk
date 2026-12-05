@@ -292,6 +292,7 @@ export function ChannelList({
   threads,
   roles,
   activeThreadId,
+  threadUnreadByRoot,
   onSelectThread,
   onReorder,
 }: {
@@ -302,6 +303,7 @@ export function ChannelList({
   threads?: ChannelThread[]
   roles?: readonly MentionRole[]
   activeThreadId?: string | null
+  threadUnreadByRoot?: Record<string, number>
   onSelectThread?: (t: ChannelThread) => void
   onReorder?: (nextChannels: Channel[], order: string[]) => void
 }) {
@@ -388,7 +390,7 @@ export function ChannelList({
               e.preventDefault()
               onSelect(c)
             }}
-            className={`flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors ${
+            className={`flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-[15px] sm:text-sm transition-colors ${
               isDropTarget ? "border-t-2 border-blue-500" : ""
             } ${
               active
@@ -446,6 +448,7 @@ export function ChannelList({
             <ul className="ml-5 mt-0.5 space-y-0.5 border-l border-neutral-800 pl-2 pr-1.5">
               {chThreads.map((th) => {
                 const threadActive = activeThreadId === th.id
+                const threadUnread = threadUnreadByRoot?.[th.id] ?? 0
                 const ownerRole = th.owner_agent_id ? roles?.find((r) => r.id === th.owner_agent_id) : undefined
                 const ownerLabel = ownerRole?.label || th.owner_agent_id || null
                 return (
@@ -454,10 +457,12 @@ export function ChannelList({
                       type="button"
                       data-testid={`sidebar-thread-item-${th.id}`}
                       onClick={() => onSelectThread?.(th)}
-                      className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors ${
+                      className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[15px] sm:text-sm transition-colors ${
                         threadActive
                           ? "bg-neutral-800 text-white font-medium"
-                          : "text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200"
+                          : threadUnread > 0
+                            ? "text-neutral-100 font-semibold hover:bg-neutral-900"
+                            : "text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200"
                       }`}
                     >
                       <span className="shrink-0 text-neutral-500" aria-hidden="true">↳</span>
@@ -465,6 +470,14 @@ export function ChannelList({
                       {ownerLabel && (
                         <span className="shrink-0 rounded bg-blue-950/70 border border-blue-800/60 px-1 text-[10px] text-blue-200 whitespace-nowrap">
                           {ownerLabel}
+                        </span>
+                      )}
+                      {threadUnread > 0 && !threadActive && (
+                        <span
+                          data-testid={`thread-unread-badge-${th.id}`}
+                          className="min-w-5 px-1.5 rounded-full bg-blue-600 text-white text-[11px] leading-5 text-center font-semibold shrink-0"
+                        >
+                          {threadUnread > 99 ? "99+" : threadUnread}
                         </span>
                       )}
                       {th.reply_count > 0 && (
@@ -771,6 +784,9 @@ export interface ThreadMainViewProps extends Omit<ThreadPanelProps, "onClose"> {
   onBackToList?: () => void
   workspaceOpen?: boolean
   onToggleWorkspace?: () => void
+  mentionsOpen?: boolean
+  totalUnreadMentions?: number
+  onOpenMentions?: () => void
   replyTo?: Message | null
   onCancelReply?: () => void
   focusSignal?: number
@@ -805,6 +821,9 @@ export function ThreadMainView({
   draftControl,
   workspaceOpen = false,
   onToggleWorkspace,
+  mentionsOpen = false,
+  totalUnreadMentions = 0,
+  onOpenMentions,
   replyTo = null,
   onCancelReply,
   focusSignal,
@@ -1001,6 +1020,30 @@ export function ThreadMainView({
                   {t("msg.threadDelete")}
                 </button>
               )
+            )}
+            {onOpenMentions && (
+              <button
+                type="button"
+                data-testid="header-mentions-btn"
+                aria-pressed={mentionsOpen}
+                onClick={onOpenMentions}
+                className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                  mentionsOpen
+                    ? "border-neutral-600 bg-neutral-800 text-white"
+                    : "border-neutral-800 bg-neutral-900/60 text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                }`}
+              >
+                <AtSign className="w-3.5 h-3.5 shrink-0" />
+                <span>{t("msg.forMeBtn")}</span>
+                {totalUnreadMentions > 0 && (
+                  <span
+                    data-testid="header-mentions-badge"
+                    className="min-w-4 px-1 rounded-full bg-rose-600 text-white text-[10px] leading-4 text-center font-semibold"
+                  >
+                    {totalUnreadMentions > 99 ? "99+" : totalUnreadMentions}
+                  </span>
+                )}
+              </button>
             )}
             {onToggleWorkspace && (
               <button
@@ -1547,6 +1590,10 @@ export function MessengerView({
     () => state.channels.reduce((sum, c) => sum + (c.unread || 0), 0),
     [state.channels],
   )
+  const totalUnreadMentions = useMemo(
+    () => state.channels.reduce((sum, c) => sum + (c.unread_mentions_count ?? 0), 0),
+    [state.channels],
+  )
   useEffect(() => {
     syncAppUnreadBadge(totalUnread)
   }, [totalUnread])
@@ -1556,6 +1603,20 @@ export function MessengerView({
   const [activeThreadId, setActiveThreadId] = useState<string | null>(
     initialPanel?.kind === "thread" ? initialPanel.rootId : null,
   )
+  const activeThreadIdRef = useRef<string | null>(activeThreadId)
+  activeThreadIdRef.current = activeThreadId
+  const clearThreadUnread = useCallback((rootId: string) => {
+    setState((s) => {
+      if (!s.threadUnreadByRoot?.[rootId]) return s
+      return {
+        ...s,
+        threadUnreadByRoot: { ...s.threadUnreadByRoot, [rootId]: 0 },
+      }
+    })
+  }, [])
+  useEffect(() => {
+    if (activeThreadId) clearThreadUnread(activeThreadId)
+  }, [activeThreadId, clearThreadUnread])
   const [panel, setPanel] = useState<SidePanel>(initialPanel?.kind === "thread" ? null : initialPanel)
   const [threadDrafts, setThreadDrafts] = useState<Record<string, ComposerDraft>>({})
   const [mainDrafts, setMainDrafts] = useState<Record<string, ComposerDraft>>({})
@@ -2003,7 +2064,11 @@ export function MessengerView({
         }
       }
       // 같은 순간에 이벤트가 여럿 오면(승인 → 코드 글) 앞 이벤트 반영을 덮지 않도록 함수형으로 갱신한다.
-      const ctx = { activeChannelId: activeRef.current }
+      const ctx = {
+        activeChannelId: activeRef.current,
+        activeThreadId: activeThreadIdRef.current,
+        viewerId: resolvedViewerId,
+      }
       setState((s) => applyStreamEvent(s, type, data, ctx).state)
       // 다시 읽을지 판단만 마지막 화면 상태로 한다(모르는 글의 반응·승인).
       const result = applyStreamEvent(stateRef.current, type, data, ctx)
@@ -2051,6 +2116,7 @@ export function MessengerView({
       writeUrl(messagesHref(th.channel_id, th.id))
     }
     setActiveThreadId(th.id)
+    clearThreadUnread(th.id)
   }
 
   const handleCreateThread = async (e: React.FormEvent) => {
@@ -2157,8 +2223,10 @@ export function MessengerView({
 
   const openDoc = (key: string) => setPanel({ kind: "doc", key })
   const openThread = (m: Message) => {
+    const rootId = threadRootOf(m) ?? m.id
     setReplyTarget(null)
-    setActiveThreadId(threadRootOf(m) ?? m.id)
+    setActiveThreadId(rootId)
+    clearThreadUnread(rootId)
   }
   const upload = (file: File) => uploadAttachment(file, f)
   const openScheduleAdd = (m: Message) => setPanel({ kind: "schedule", message: m })
@@ -2656,6 +2724,7 @@ export function MessengerView({
               threads={threads}
               roles={state.roles?.length ? state.roles : getMentionRoles()}
               activeThreadId={activeThreadId}
+              threadUnreadByRoot={state.threadUnreadByRoot}
               onSelectThread={selectSidebarThread}
               onReorder={(nextChannels, order) => {
                 setState((s) => ({ ...s, channels: nextChannels }))
@@ -2784,6 +2853,9 @@ export function MessengerView({
               }}
               workspaceOpen={panel?.kind === "workspace"}
               onToggleWorkspace={() => setPanel((prev) => (prev?.kind === "workspace" ? null : { kind: "workspace", tab: "docs" }))}
+              mentionsOpen={mentionsOpen}
+              totalUnreadMentions={totalUnreadMentions}
+              onOpenMentions={() => void handleToggleMentions()}
             />
           ) : (
             <>
@@ -2860,6 +2932,28 @@ export function MessengerView({
               )
             })()}
             <div className="relative ml-auto flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="header-mentions-btn"
+                aria-pressed={mentionsOpen}
+                onClick={() => void handleToggleMentions()}
+                className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                  mentionsOpen
+                    ? "border-neutral-600 bg-neutral-800 text-white"
+                    : "border-neutral-800 bg-neutral-900/60 text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                }`}
+              >
+                <AtSign className="w-3.5 h-3.5 shrink-0" />
+                <span>{t("msg.forMeBtn")}</span>
+                {totalUnreadMentions > 0 && (
+                  <span
+                    data-testid="header-mentions-badge"
+                    className="min-w-4 px-1 rounded-full bg-rose-600 text-white text-[10px] leading-4 text-center font-semibold"
+                  >
+                    {totalUnreadMentions > 99 ? "99+" : totalUnreadMentions}
+                  </span>
+                )}
+              </button>
               <button
                 type="button"
                 data-testid="workspace-drawer-toggle"
