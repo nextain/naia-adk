@@ -11,7 +11,7 @@ export type WorkspaceTab = "docs" | "schedule" | "decisions" | "work"
 export interface PortalTreeNode {
   name: string
   path?: string
-  type?: "file" | "directory"
+  type?: "file" | "directory" | "dir"
   children?: PortalTreeNode[]
 }
 
@@ -112,11 +112,26 @@ export function parsePortalSourcesResponse(
   return parsed
 }
 
+export function findDeveloperDocsTarget(
+  sources: WorkspaceDocSource[],
+): { source: string; path: string } | null {
+  for (const src of sources) {
+    if (!Array.isArray(src.tree)) continue
+    const hasDeveloperDir = src.tree.some(
+      (node) => (node.type === "dir" || node.type === "directory") && node.name === "developer",
+    )
+    if (hasDeveloperDir) {
+      return { source: src.name, path: "developer" }
+    }
+  }
+  return null
+}
+
 function listFromTree(tree: PortalTreeNode[], folderPath: string): { folders: string[]; files: WorkspaceDocFile[] } {
   let nodes = tree
   if (folderPath) {
     for (const seg of folderPath.split("/").filter(Boolean)) {
-      const next = nodes.find((n) => n.type === "directory" && n.name === seg)
+      const next = nodes.find((n) => (n.type === "directory" || n.type === "dir") && n.name === seg)
       nodes = Array.isArray(next?.children) ? next.children : []
     }
   }
@@ -396,6 +411,12 @@ export function WorkspaceDrawer({
   const parentPath = docsState.path.includes("/")
     ? docsState.path.slice(0, docsState.path.lastIndexOf("/"))
     : ""
+  const devTarget = findDeveloperDocsTarget(docsState.sources)
+  const devDocsActive = Boolean(
+    devTarget &&
+      docsState.source === devTarget.source &&
+      (docsState.path === "developer" || docsState.path.startsWith("developer/")),
+  )
 
   return (
     <section
@@ -489,22 +510,37 @@ export function WorkspaceDrawer({
         ) : tab === "docs" ? (
           <div className="p-3 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              {docsState.sources.length > 1 ? (
+              {docsState.sources.length > 1 || devTarget ? (
                 <div className="flex flex-wrap gap-1 min-w-0">
-                  {docsState.sources.map((src) => (
+                  {docsState.sources.length > 1 &&
+                    docsState.sources.map((src) => (
+                      <button
+                        key={src.name}
+                        type="button"
+                        onClick={() => void loadFolder(src.name, "")}
+                        className={`rounded px-2 py-0.5 text-xs ${
+                          docsState.source === src.name && !devDocsActive
+                            ? "bg-neutral-800 text-white"
+                            : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
+                        }`}
+                      >
+                        {src.label ?? src.name}
+                      </button>
+                    ))}
+                  {devTarget && (
                     <button
-                      key={src.name}
                       type="button"
-                      onClick={() => void loadFolder(src.name, "")}
+                      data-testid="workspace-dev-docs-tab"
+                      onClick={() => void loadFolder(devTarget.source, devTarget.path)}
                       className={`rounded px-2 py-0.5 text-xs ${
-                        docsState.source === src.name
+                        devDocsActive
                           ? "bg-neutral-800 text-white"
                           : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
                       }`}
                     >
-                      {src.label ?? src.name}
+                      {t("msg.wsDevDocs")}
                     </button>
-                  ))}
+                  )}
                 </div>
               ) : (
                 <div />

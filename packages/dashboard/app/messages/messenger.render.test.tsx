@@ -2214,7 +2214,8 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.match(bodyMatch[0], /\bsm:text-sm\b/)
   })
 
-  it("WorkspaceDrawer renders workspace-dev-docs-tab (개발 문서 / Dev Docs) only when developer/ folder exists", () => {
+  it("WorkspaceDrawer renders workspace-dev-docs-tab (개발 문서 / Dev Docs) only when developer/ folder exists", async () => {
+    const { WorkspaceDrawer } = await import("./WorkspaceDrawer.tsx")
     const withDevSources = [
       {
         name: "docs",
