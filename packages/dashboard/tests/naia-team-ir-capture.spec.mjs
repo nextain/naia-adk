@@ -126,6 +126,11 @@ with sync_playwright() as p:
     # 1. /team/new — 5-second Team Onboarding Wizard
     page.goto(f"{base_url}/team/new", wait_until="domcontentloaded", timeout=30000)
     page.wait_for_selector('[data-testid="team-create-form"]', timeout=20000)
+    onboarding_text = page.locator("body").inner_text()
+    assert "내 PC 연결 (기본)" in onboarding_text, "Expected user-friendly local mode label on /team/new"
+    assert "24시간 팀 서버 (온프레미스)" in onboarding_text, "Expected user-friendly on-prem mode label on /team/new"
+    assert "Track A" not in onboarding_text, "Unexpected internal term 'Track A' on /team/new"
+    assert "Track B" not in onboarding_text, "Unexpected internal term 'Track B' on /team/new"
     page.locator('input[type="text"]').nth(0).fill("넥스테인 AX 스튜디오")
     page.locator('input[type="text"]').nth(1).fill("nextain-ax-demo")
     page.wait_for_timeout(600)

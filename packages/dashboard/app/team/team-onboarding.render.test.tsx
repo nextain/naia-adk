@@ -9,12 +9,14 @@ import { TeamWorkspaceShell } from "./TeamWorkspaceShell"
 const render = (el: React.ReactElement) => renderToStaticMarkup(el)
 
 describe("TeamOnboardingWizard (SP-00)", () => {
-  it("renders team-create-form with Track A/B modes and 4 presets in Korean and English", () => {
+  it("renders team-create-form with user-friendly modes (no Track A/B) and 4 presets in Korean and English", () => {
     const koHtml = render(<TeamOnboardingWizard locale="ko" />)
     assert.ok(koHtml.includes('data-testid="team-create-form"'))
     assert.ok(koHtml.includes("www.naia.land/team/"))
-    assert.ok(koHtml.includes("내 PC + NAIA Bridge"))
-    assert.ok(koHtml.includes("온프레미스 서버 + NAIA Bridge"))
+    assert.ok(koHtml.includes("내 PC 연결 (기본)"))
+    assert.ok(koHtml.includes("24시간 팀 서버 (온프레미스)"))
+    assert.ok(!koHtml.includes("Track A"), "ko onboarding UI must not expose internal term 'Track A'")
+    assert.ok(!koHtml.includes("Track B"), "ko onboarding UI must not expose internal term 'Track B'")
     assert.ok(koHtml.includes("1인 기업"))
     assert.ok(koHtml.includes("제품·개발"))
     assert.ok(koHtml.includes("콘텐츠·마케팅"))
@@ -22,8 +24,10 @@ describe("TeamOnboardingWizard (SP-00)", () => {
 
     const enHtml = render(<TeamOnboardingWizard locale="en" />)
     assert.ok(enHtml.includes('data-testid="team-create-form"'))
-    assert.ok(enHtml.includes("My PC + NAIA Bridge"))
-    assert.ok(enHtml.includes("On-prem Server + NAIA Bridge"))
+    assert.ok(enHtml.includes("Connect My PC (Default)"))
+    assert.ok(enHtml.includes("24/7 Team Server (On-Premise)"))
+    assert.ok(!enHtml.includes("Track A"), "en onboarding UI must not expose internal term 'Track A'")
+    assert.ok(!enHtml.includes("Track B"), "en onboarding UI must not expose internal term 'Track B'")
     assert.ok(enHtml.includes("Solo"))
     assert.ok(enHtml.includes("Product"))
     assert.ok(enHtml.includes("Marketing"))
