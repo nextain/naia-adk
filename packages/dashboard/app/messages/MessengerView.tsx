@@ -1,12 +1,14 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { AlertTriangle, ArrowDown, AtSign, Bell, BellOff, ChevronDown, ChevronLeft, ChevronRight, Hash, Lock, MessageSquarePlus, PanelRight, Pin, Plus, Search, Settings, Smile, Upload, User, Users, X } from "lucide-react"
+import { AlertTriangle, ArrowDown, AtSign, Bell, BellOff, ChevronDown, ChevronLeft, ChevronRight, Download, Hash, Lock, MessageSquarePlus, PanelRight, Pin, Plus, Search, Settings, Smile, Upload, User, Users, X } from "lucide-react"
 import {
   NOTIFY_OPT_IN_STORAGE_KEY,
   shouldNotifyIncomingMessage,
   showBrowserNotification,
   subscribeMessengerPush,
+  syncAppUnreadBadge,
+  type BeforeInstallPromptEventLike,
   type NotificationStatus,
 } from "./pwa-push"
 import { PanelResizer } from "../docs/PanelResizer"
@@ -134,6 +136,7 @@ export interface MessengerViewProps {
   initialShowMentions?: boolean
   initialPins?: PinnedMessageItem[]
   initialAtBottom?: boolean
+  initialInstallPrompt?: BeforeInstallPromptEventLike | null
   fetchFn?: typeof fetch
   disableStream?: boolean
   now?: Date
@@ -1386,6 +1389,7 @@ export function MessengerView({
   initialShowMentions = false,
   initialPins,
   initialAtBottom = true,
+  initialInstallPrompt = null,
   fetchFn,
   disableStream = false,
   now,
@@ -1398,6 +1402,37 @@ export function MessengerView({
   const effectiveViewerId = viewerId ?? resolvedViewerId
   const [notifyPermission, setNotifyPermission] = useState<NotificationStatus>("default")
   const [notifyBusy, setNotifyBusy] = useState(false)
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEventLike | null>(initialInstallPrompt)
+
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const onBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault()
+      setInstallPrompt(e as unknown as BeforeInstallPromptEventLike)
+    }
+    const onAppInstalled = () => {
+      setInstallPrompt(null)
+    }
+    window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt)
+    window.addEventListener("appinstalled", onAppInstalled)
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt)
+      window.removeEventListener("appinstalled", onAppInstalled)
+    }
+  }, [])
+
+  const handleInstallPwa = useCallback(async () => {
+    if (!installPrompt) return
+    try {
+      await installPrompt.prompt()
+      const choice = await installPrompt.userChoice
+      if (choice?.outcome === "accepted") {
+        setInstallPrompt(null)
+      }
+    } catch {
+      // ignore prompt errors
+    }
+  }, [installPrompt])
 
   useEffect(() => {
     if (typeof Notification === "undefined") {
@@ -1429,6 +1464,13 @@ export function MessengerView({
     }
   }, [f, notifyBusy])
   const [state, setState] = useState<MessengerState>(initialState ?? { channels: [], messages: {}, alerts: [] })
+  const totalUnread = useMemo(
+    () => state.channels.reduce((sum, c) => sum + (c.unread || 0), 0),
+    [state.channels],
+  )
+  useEffect(() => {
+    syncAppUnreadBadge(totalUnread)
+  }, [totalUnread])
   const [activeId, setActiveId] = useState<string | null>(initialChannelId ?? null)
   const [focusId, setFocusId] = useState<string | null>(initialMessageId)
   const [replyTarget, setReplyTarget] = useState<Message | null>(null)
@@ -2361,6 +2403,19 @@ export function MessengerView({
                   </button>
                 )
               })()}
+              {installPrompt && (
+                <button
+                  type="button"
+                  data-testid="pwa-install-btn"
+                  onClick={() => void handleInstallPwa()}
+                  title={t("msg.installApp")}
+                  aria-label={t("msg.installApp")}
+                  className="h-7 inline-flex items-center gap-1 rounded-md border border-blue-700/70 bg-blue-950/60 px-2 text-[11px] font-medium text-blue-200 hover:bg-blue-900/70 hover:text-white transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3 h-3 shrink-0" />
+                  <span>{t("msg.installApp")}</span>
+                </button>
+              )}
             </div>
           </div>
           {showCreateDm && (

@@ -4,6 +4,71 @@ export type NotificationStatus = "unsupported" | "default" | "granted" | "denied
 
 export const NOTIFY_OPT_IN_STORAGE_KEY = "naia-messenger-notify-opt-in"
 
+export interface BeforeInstallPromptEventLike {
+  prompt: () => Promise<void>
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>
+}
+
+export interface BadgeNavigatorLike {
+  setAppBadge?: (contents?: number) => Promise<void> | void
+  clearAppBadge?: () => Promise<void> | void
+  standalone?: boolean
+}
+
+export interface StandaloneWindowLike {
+  matchMedia?: (query: string) => { matches: boolean }
+}
+
+/**
+ * Returns true when running as an installed standalone PWA (display-mode: standalone
+ * or iOS Safari navigator.standalone).
+ */
+export function isStandalonePwa(
+  win: StandaloneWindowLike | undefined = typeof window !== "undefined" ? window : undefined,
+  nav: Pick<BadgeNavigatorLike, "standalone"> | undefined = typeof navigator !== "undefined"
+    ? (navigator as unknown as BadgeNavigatorLike)
+    : undefined,
+): boolean {
+  try {
+    if (win && typeof win.matchMedia === "function" && win.matchMedia("(display-mode: standalone)").matches) {
+      return true
+    }
+  } catch {
+    // ignore matchMedia errors
+  }
+  return Boolean(nav && nav.standalone === true)
+}
+
+/**
+ * Synchronizes the OS/PWA app icon badge (`navigator.setAppBadge` / `clearAppBadge`)
+ * and browser tab title (`(N) NAIA AX` / `NAIA AX`) with the total unread count.
+ * Safely no-ops when the Badging API is unavailable.
+ */
+export function syncAppUnreadBadge(
+  count: number,
+  doc: { title: string } | undefined = typeof document !== "undefined" ? document : undefined,
+  nav: BadgeNavigatorLike | undefined = typeof navigator !== "undefined"
+    ? (navigator as unknown as BadgeNavigatorLike)
+    : undefined,
+): void {
+  const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
+  if (doc) {
+    doc.title = n > 0 ? `(${n}) NAIA AX` : "NAIA AX"
+  }
+  if (!nav) return
+  try {
+    if (n > 0) {
+      if (typeof nav.setAppBadge === "function") {
+        void Promise.resolve(nav.setAppBadge(n)).catch(() => undefined)
+      }
+    } else if (typeof nav.clearAppBadge === "function") {
+      void Promise.resolve(nav.clearAppBadge()).catch(() => undefined)
+    }
+  } catch {
+    // ignore unsupported/blocked Badging API errors
+  }
+}
+
 /**
  * Decodes a base64url-encoded VAPID public key into a Uint8Array suitable for
  * `PushManager.subscribe({ applicationServerKey })`.

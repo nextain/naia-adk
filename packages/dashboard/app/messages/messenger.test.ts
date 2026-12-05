@@ -1088,9 +1088,8 @@ describe("PWA & Push Notifications", () => {
 
   it("layout.tsx sets viewport.viewportFit = 'cover' for standalone mobile PWA ergonomics", async () => {
     const fs = await import("node:fs")
-    const path = await import("node:path")
     const layoutSrc = fs.readFileSync(
-      path.resolve(import.meta.dirname, "../layout.tsx"),
+      new URL("../layout.tsx", import.meta.url),
       "utf8",
     )
     assert.match(layoutSrc, /viewportFit:\s*["']cover["']/)

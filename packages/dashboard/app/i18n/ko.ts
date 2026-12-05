@@ -531,6 +531,7 @@ export const ko = {
   "msg.notifyEnable": "알림 켜기",
   "msg.notifyEnabled": "알림 켜짐",
   "msg.notifyBlocked": "알림 차단됨",
+  "msg.installApp": "앱 설치",
   "msg.threadTitlePlaceholder": "스레드 제목 (필수)",
   "msg.threadBodyPlaceholder": "첫 메시지 (선택)",
   "msg.threadCreateSubmit": "스레드 만들기",

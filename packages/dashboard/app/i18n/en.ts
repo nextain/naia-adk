@@ -532,6 +532,7 @@ export const en = {
   "msg.notifyEnable": "Enable alerts",
   "msg.notifyEnabled": "Alerts on",
   "msg.notifyBlocked": "Alerts blocked",
+  "msg.installApp": "Install App",
   "msg.threadTitlePlaceholder": "Thread title (required)",
   "msg.threadBodyPlaceholder": "Opening message (optional)",
   "msg.threadCreateSubmit": "Create thread",

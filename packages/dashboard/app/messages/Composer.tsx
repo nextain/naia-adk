@@ -411,7 +411,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
   }
 
   return (
-    <div data-testid={testId} className="relative border-t border-neutral-800 bg-neutral-950 px-3 sm:px-4 py-2.5">
+    <div data-testid={testId} className="relative border-t border-neutral-800 bg-neutral-950 px-3 sm:px-4 pt-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
       {replyTo && (
         <div data-testid="reply-target-bar" className="mb-1.5 flex items-center justify-between gap-2 rounded-md border border-neutral-800 bg-neutral-900/80 px-2.5 py-1 text-xs text-neutral-400">
           <span className="truncate">
@@ -483,7 +483,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
       {recording && (
         <div
           data-testid="voice-recording-bar"
-          className="sm:hidden mb-2 flex items-center justify-between gap-2 rounded-lg border border-red-800/70 bg-red-950/40 px-3 py-2"
+          className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-red-800/70 bg-red-950/40 px-3 py-2"
         >
           <div className="flex items-center gap-2 min-w-0">
             <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-red-500 animate-pulse" aria-hidden="true" />
@@ -532,7 +532,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
                 title={locale === "en" ? "Record voice message" : "음성 메시지 녹음"}
                 onClick={() => void startVoiceRecording()}
                 disabled={sending || uploading > 0}
-                className="sm:hidden p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-800 disabled:opacity-40"
+                className="p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-800 disabled:opacity-40"
               >
                 <Mic className="w-4 h-4" />
               </button>
