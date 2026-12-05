@@ -1388,4 +1388,22 @@ describe("UX Polish helpers (last-channel restore, drag-and-drop, composer histo
     })
     assert.deepEqual(singleEmpty.map((s) => s.name), ["naia-comm"])
   })
+
+  it("clampSidePaneWidth allows dragging up to 85% of wide viewports and enforces min 320 / max>=720", async () => {
+    const { clampSidePaneWidth } = await import("./MessengerView.tsx")
+    assert.equal(clampSidePaneWidth(1190, 1400), 1190)
+    assert.equal(clampSidePaneWidth(1350, 1400), 1190)
+    assert.equal(clampSidePaneWidth(200, 1400), 320)
+    assert.equal(clampSidePaneWidth(720, 800), 720)
+    assert.equal(clampSidePaneWidth(900, 800), 720)
+  })
+
+  it("normalizeNewDocPath auto-appends .md and joins folderPath cleanly", async () => {
+    const { normalizeNewDocPath } = await import("./WorkspaceDrawer.tsx")
+    assert.equal(normalizeNewDocPath("", "meeting-notes"), "meeting-notes.md")
+    assert.equal(normalizeNewDocPath("common", "guide"), "common/guide.md")
+    assert.equal(normalizeNewDocPath("common", "guide.md"), "common/guide.md")
+    assert.equal(normalizeNewDocPath("", "  /draft/spec  "), "draft/spec.md")
+    assert.equal(normalizeNewDocPath("", "   "), "")
+  })
 })
