@@ -788,4 +788,13 @@ export const en = {
   "team.settingsSaved": "Settings saved.",
   "team.headerBadge": "NAIA Team",
   "team.newTeamLink": "New Team",
+  "team.bridgePoolTitle": "Connected NAIA Bridge Nodes & CLI Pool",
+  "team.bridgePoolEmpty": "No NAIA Bridge nodes connected yet.",
+  "team.bridgeOnline": "Online",
+  "team.bridgeOffline": "Offline",
+  "team.bridgeReviewCrossProvider": "Cross-Provider",
+  "team.bridgeReviewCrossFamily": "Cross-Family",
+  "team.bridgeReviewIsolatedFallback": "Isolated Session Fallback",
+  "team.bridgeReviewUnconfigured": "Unconfigured",
+  "team.bridgeAdvisoryAddSecondCli": "Add 1 more CLI to enable cross-provider review",
 } satisfies TranslationDict
