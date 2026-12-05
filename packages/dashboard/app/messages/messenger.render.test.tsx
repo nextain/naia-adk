@@ -2504,4 +2504,30 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     )
     assert.ok(html.includes('title="plain.md"'), "title이 없는 파일은 파일명을 tooltip으로 유지해야 한다")
   })
+
+  it("MessageItem wires shouldToggleMessageActionsOnClick and renders enlarged mobile touch targets (min-h-[40px])", async () => {
+    const mod = (await import("./MessageItem")) as Record<string, unknown>
+    assert.equal(
+      typeof mod.shouldToggleMessageActionsOnClick,
+      "function",
+      "MessageItem must export shouldToggleMessageActionsOnClick",
+    )
+    const html = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={m("tap-1")}
+          viewerId="alice"
+          viewerKind="human"
+          onReply={() => undefined}
+          onOpenThread={() => undefined}
+          onEdit={() => undefined}
+          onDelete={() => undefined}
+          now={now}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(html.includes('data-testid="msg-actions"'), "MessageItem must render msg-actions bar")
+    assert.ok(html.includes('data-testid="msg-reply"'), "MessageItem must render msg-reply button")
+    assert.ok(html.includes("min-h-[40px]"), "MessageItem mobile action buttons must include enlarged touch target min-h-[40px]")
+  })
 })
