@@ -7,7 +7,7 @@ import { describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { AlertBanner, ChannelList, ChannelSettingsPanel, MessengerView, ThreadMainView, ThreadPanel } from "./MessengerView"
-import { LocaleProvider } from "../i18n/provider"
+import { I18nProvider } from "../i18n/provider"
 import { getDict } from "../i18n/index"
 import { ApprovalCard, MessageItem } from "./MessageItem"
 import { MessageBody, linkifyDocPaths } from "./MessageBody"
@@ -2136,9 +2136,9 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     s.channels[1] = { ...s.channels[1], unread_mentions_count: 4 }
 
     const koHtml = renderToStaticMarkup(
-      <LocaleProvider initialLocale="ko">
+      <I18nProvider initialLocale="ko">
         <MessengerView initialState={s} initialChannelId="work" viewerId="owner" />
-      </LocaleProvider>,
+      </I18nProvider>,
     )
     assert.match(koHtml, /data-testid="header-mentions-btn"/)
     assert.match(koHtml, /나에게 온 메시지/)
@@ -2146,16 +2146,16 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.match(koHtml, />4<\/span>/)
 
     const enHtml = renderToStaticMarkup(
-      <LocaleProvider initialLocale="en">
+      <I18nProvider initialLocale="en">
         <MessengerView initialState={s} initialChannelId="work" viewerId="owner" />
-      </LocaleProvider>,
+      </I18nProvider>,
     )
     assert.match(enHtml, /data-testid="header-mentions-btn"/)
     assert.match(enHtml, /For Me/)
     assert.match(enHtml, /data-testid="header-mentions-badge"/)
 
     const threadHtml = renderToStaticMarkup(
-      <LocaleProvider initialLocale="ko">
+      <I18nProvider initialLocale="ko">
         <ThreadMainView
           threadRoot={m("m1", { thread_title: "스레드 제목" })}
           threadReplies={[]}
@@ -2178,7 +2178,7 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
           onOpenMentions={() => {}}
           totalUnreadMentions={2}
         />
-      </LocaleProvider>,
+      </I18nProvider>,
     )
     assert.match(threadHtml, /data-testid="header-mentions-btn"/)
     assert.match(threadHtml, /data-testid="header-mentions-badge"/)
