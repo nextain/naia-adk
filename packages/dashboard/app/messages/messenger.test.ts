@@ -1812,3 +1812,151 @@ describe("shouldToggleMessageActionsOnClick", () => {
     )
   })
 })
+
+describe("postMessage transient retry and error status preservation", () => {
+  it("retries once with the exact same txn_id on 502/503/504/429/408 and succeeds", async () => {
+    for (const status of [502, 503, 504, 429, 408]) {
+      const seenTxnIds: string[] = []
+      const fakeFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { txn_id?: string }
+        seenTxnIds.push(parsed.txn_id ?? "")
+        if (seenTxnIds.length === 1) {
+          return new Response("transient", { status })
+        }
+        return new Response(
+          JSON.stringify({
+            id: `m-${status}`,
+            channel_id: "c1",
+            body: "hello",
+            txn_id: parsed.txn_id,
+            created_at: 1730000000,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )
+      }) as typeof fetch
+
+      const msg = await postMessage("c1", "hello", null, [], fakeFetch, { retryDelayMs: 0 } as Parameters<typeof postMessage>[5])
+      assert.equal(msg.id, `m-${status}`)
+      assert.equal(seenTxnIds.length, 2, `status ${status} must retry exactly once`)
+      assert.ok(seenTxnIds[0].length > 0, "txn_id must be generated")
+      assert.equal(seenTxnIds[1], seenTxnIds[0], `status ${status} retry must reuse identical txn_id`)
+    }
+  })
+
+  it("retries once with the exact same txn_id on network TypeError and succeeds", async () => {
+    const seenTxnIds: string[] = []
+    const fakeFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as { txn_id?: string }
+      seenTxnIds.push(parsed.txn_id ?? "")
+      if (seenTxnIds.length === 1) {
+        throw new TypeError("Failed to fetch")
+      }
+      return new Response(
+        JSON.stringify({
+          id: "m-net",
+          channel_id: "c1",
+          body: "hello",
+          txn_id: parsed.txn_id,
+          created_at: 1730000000,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )
+    }) as typeof fetch
+
+    const msg = await postMessage("c1", "hello", null, [], fakeFetch, { retryDelayMs: 0 } as Parameters<typeof postMessage>[5])
+    assert.equal(msg.id, "m-net")
+    assert.equal(seenTxnIds.length, 2)
+    assert.equal(seenTxnIds[1], seenTxnIds[0])
+  })
+
+  it("does NOT retry on 400/401/403/404 and throws MessengerApiError with preserved status", async () => {
+    for (const status of [400, 401, 403, 404]) {
+      let calls = 0
+      const fakeFetch = (async () => {
+        calls += 1
+        return new Response("client error", { status })
+      }) as typeof fetch
+
+      await assert.rejects(
+        () => postMessage("c1", "hello", null, [], fakeFetch, { retryDelayMs: 0 } as Parameters<typeof postMessage>[5]),
+        (err: unknown) => {
+          assert.ok(err instanceof MessengerApiError, `status ${status} must throw MessengerApiError`)
+          assert.equal(err.status, status)
+          assert.equal(err.kind, status === 403 ? "forbidden" : "http")
+          return true
+        },
+      )
+      assert.equal(calls, 1, `status ${status} must not be retried`)
+    }
+  })
+
+  it("throws MessengerApiError after 1 retry when transient error persists", async () => {
+    let calls = 0
+    const fakeFetch = (async () => {
+      calls += 1
+      return new Response("bad gateway", { status: 502 })
+    }) as typeof fetch
+
+    await assert.rejects(
+      () => postMessage("c1", "hello", null, [], fakeFetch, { retryDelayMs: 0 } as Parameters<typeof postMessage>[5]),
+      (err: unknown) => {
+        assert.ok(err instanceof MessengerApiError)
+        assert.equal(err.status, 502)
+        assert.equal(err.kind, "http")
+        return true
+      },
+    )
+    assert.equal(calls, 2, "transient failure must attempt at most 1 retry (2 total calls)")
+  })
+})
+
+describe("describeSendError", () => {
+  it("returns specific ko and en messages for 401, 403, 429, 502/503/504/408, other HTTP, and network errors", () => {
+    const koFallback = getMessengerStrings("ko").sendFailed
+    const enFallback = getMessengerStrings("en").sendFailed
+
+    // 401
+    const ko401 = describeSendError(new MessengerApiError(401, "http", "Unauthorized"), "ko")
+    const en401 = describeSendError(new MessengerApiError(401, "http", "Unauthorized"), "en")
+    assert.notEqual(ko401, koFallback)
+    assert.notEqual(en401, enFallback)
+    assert.match(ko401, /세션|로그인/)
+    assert.match(en401, /session|sign in|log in/i)
+
+    // 429
+    const ko429 = describeSendError(new MessengerApiError(429, "http", "Too Many Requests"), "ko")
+    const en429 = describeSendError(new MessengerApiError(429, "http", "Too Many Requests"), "en")
+    assert.notEqual(ko429, koFallback)
+    assert.notEqual(en429, enFallback)
+    assert.match(ko429, /요청|잠시/)
+    assert.match(en429, /too many|wait|moment/i)
+
+    // 504 (and 502/503/408)
+    for (const status of [502, 503, 504, 408]) {
+      const koT = describeSendError(new MessengerApiError(status, "http", `HTTP ${status}`), "ko")
+      const enT = describeSendError(new MessengerApiError(status, "http", `HTTP ${status}`), "en")
+      assert.ok(koT.includes(String(status)), `ko message for ${status} must include status code`)
+      assert.ok(enT.includes(String(status)), `en message for ${status} must include status code`)
+      assert.notEqual(koT, koFallback)
+      assert.notEqual(enT, enFallback)
+    }
+
+    // Other HTTP (e.g. 500)
+    const ko500 = describeSendError(new MessengerApiError(500, "http", "Internal"), "ko")
+    const en500 = describeSendError(new MessengerApiError(500, "http", "Internal"), "en")
+    assert.ok(ko500.includes(koFallback) && ko500.includes("HTTP 500"))
+    assert.ok(en500.includes(enFallback) && en500.includes("HTTP 500"))
+
+    // Network TypeError
+    const koNet = describeSendError(new TypeError("Failed to fetch"), "ko")
+    const enNet = describeSendError(new TypeError("Failed to fetch"), "en")
+    assert.notEqual(koNet, koFallback)
+    assert.notEqual(enNet, enFallback)
+    assert.match(koNet, /네트워크|연결/)
+    assert.match(enNet, /network|connection/i)
+
+    // Unknown fallback preserved
+    assert.equal(describeSendError(new Error("boom"), "ko"), koFallback)
+    assert.equal(describeSendError(new Error("boom"), "en"), enFallback)
+  })
+})
