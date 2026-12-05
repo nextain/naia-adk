@@ -311,7 +311,7 @@ describe("대화 화면 (메신저 1차)", () => {
     )
     assert.ok(adminHtml.includes('data-testid="new-channel-btn"'), "새 채널 버튼이 있어야 한다")
     assert.ok(adminHtml.includes('data-testid="create-channel-form"'), "새 채널 생성 폼이 있어야 한다")
-    assert.ok(adminHtml.includes('data-testid="channel-settings-btn"'), "멤버·설정 버튼이 있어야 한다")
+    assert.ok(adminHtml.includes('data-testid="mobile-header-more-btn"'), "더보기 메뉴 버튼이 있어야 한다")
     assert.ok(adminHtml.includes('data-testid="channel-settings-panel"'), "멤버·설정 패널이 열려 있어야 한다")
     assert.ok(adminHtml.includes("관리자") && adminHtml.includes("멤버"), "역할 배지가 표시되어야 한다")
     assert.ok(adminHtml.includes('data-testid="channel-edit-form"'), "관리자에게는 채널 수정 폼이 보여야 한다")
@@ -786,7 +786,7 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.ok(enHtml.includes("Quote to chat"), "English quote button label missing")
   })
 
-  it("renders channel-visibility-badge, channel-owner-badge, and ChannelSettingsPanel owner selector in ko and en", async () => {
+  it("renders chat-header-owner when owner is set, omits when unset, and renders ChannelSettingsPanel owner selector in ko and en", async () => {
     const ownedChannel = {
       id: "ops-owned",
       name: "운영",
@@ -819,8 +819,7 @@ describe("대화 화면 (메신저 1차)", () => {
         viewerId="owner"
       />,
     )
-    assert.ok(viewOwnedKo.includes('data-testid="channel-visibility-badge"'), "channel-visibility-badge missing")
-    assert.ok(viewOwnedKo.includes('data-testid="channel-owner-badge"'), "channel-owner-badge missing")
+    assert.ok(viewOwnedKo.includes('data-testid="chat-header-owner"'), "chat-header-owner missing")
     assert.ok(viewOwnedKo.includes("담당: 지나"), "Expected Korean owner badge label '담당: 지나'")
 
     const viewMentionOnlyKo = render(
@@ -835,8 +834,7 @@ describe("대화 화면 (메신저 1차)", () => {
         viewerId="owner"
       />,
     )
-    assert.ok(viewMentionOnlyKo.includes('data-testid="channel-owner-badge"'), "channel-owner-badge missing when unset")
-    assert.ok(viewMentionOnlyKo.includes("멘션 호출"), "Expected Korean mention-only badge label '멘션 호출'")
+    assert.ok(!viewMentionOnlyKo.includes('data-testid="chat-header-owner"'), "chat-header-owner must be omitted when owner is unset")
 
     const panelKo = render(
       <ChannelSettingsPanel
@@ -1502,7 +1500,8 @@ describe("대화 화면 (메신저 1차)", () => {
         />
       </I18nProvider>,
     )
-    assert.match(clHtml, /data-testid="sidebar-thread-item-t1"[\s\S]*지나/)
+    assert.match(clHtml, /data-testid="sidebar-thread-item-t1"/)
+    assert.doesNotMatch(clHtml, /data-testid="sidebar-thread-item-t1"[\s\S]*지나/)
   })
 
   it("renders actor profile popover (human/AI badge, managed channels, DM & Edit Icon buttons) and work-first emoji picker (ko + en)", async () => {
@@ -1557,7 +1556,7 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.match(pickerEn, /Think more/)
   })
 
-  it("renders sidebar-channel-owner badge and draggable attribute on non-DM channels", async () => {
+  it("omits sidebar-channel-owner badge and keeps draggable attribute on non-DM channels", async () => {
     const { I18nProvider } = await import("../i18n/provider.tsx")
     const channels = [
       { id: "dev", name: "개발", kind: "channel" as const, visibility: "public" as const, unread: 0, owner_agent_id: "jina" },
@@ -1574,7 +1573,7 @@ describe("대화 화면 (메신저 1차)", () => {
         />
       </I18nProvider>,
     )
-    assert.match(htmlKo, /data-testid="sidebar-channel-owner-dev"[^>]*>지나</)
+    assert.doesNotMatch(htmlKo, /data-testid="sidebar-channel-owner-dev"/)
     assert.doesNotMatch(htmlKo, /data-testid="sidebar-channel-owner-general"/)
     assert.doesNotMatch(htmlKo, /data-testid="sidebar-channel-owner-dm:owner:jina"/)
     assert.match(htmlKo, /data-channel-id="dev"[^>]*draggable="true"|draggable="true"[^>]*data-channel-id="dev"/)
@@ -1589,7 +1588,7 @@ describe("대화 화면 (메신저 1차)", () => {
         />
       </I18nProvider>,
     )
-    assert.match(htmlEn, /data-testid="sidebar-channel-owner-dev"[^>]*>Jina</)
+    assert.doesNotMatch(htmlEn, /data-testid="sidebar-channel-owner-dev"/)
   })
 
   it("renders channel rename/delete controls in ChannelSettingsPanel and thread rename/delete controls in ThreadPanel (ko+en)", async () => {
@@ -1701,6 +1700,8 @@ describe("대화 화면 (메신저 1차)", () => {
             threadRoot={rootMsg}
             threadReplies={[]}
             activeChannel={ch}
+            threadOwnerAgentId="jina"
+            roles={[{ id: "jina", label: "지나" }]}
             focusId={null}
             now={new Date(2000)}
             actions={{
@@ -1727,10 +1728,11 @@ describe("대화 화면 (메신저 1차)", () => {
       assert.match(mainThreadHtml, /# 개발/)
       assert.match(mainThreadHtml, /›/)
       assert.match(mainThreadHtml, /배포 논의/)
-      assert.match(mainThreadHtml, /data-testid="thread-owner-select"/)
-      assert.match(mainThreadHtml, /data-testid="thread-rename-input"/)
-      assert.match(mainThreadHtml, /data-testid="thread-rename-save"/)
-      assert.match(mainThreadHtml, /data-testid="thread-delete-btn"/)
+      assert.match(mainThreadHtml, /data-testid="chat-header-owner"/)
+      assert.doesNotMatch(mainThreadHtml, /data-testid="thread-owner-select"/)
+      assert.doesNotMatch(mainThreadHtml, /data-testid="thread-rename-input"/)
+      assert.doesNotMatch(mainThreadHtml, /data-testid="thread-delete-btn"/)
+      assert.match(mainThreadHtml, /data-testid="mobile-header-more-btn"/)
       assert.match(mainThreadHtml, /data-testid="workspace-drawer-toggle"/)
     }
   })
@@ -2531,9 +2533,15 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.ok(html.includes("min-h-[40px]"), "MessageItem mobile action buttons must include enlarged touch target min-h-[40px]")
   })
 
-  it("mobile-header-slim: renders sm:hidden mobile-header-more-btn and hides inline workspace-drawer-toggle on mobile in MessengerView and ThreadMainView (ko+en)", () => {
+  it("ux-declutter: renders PC+mobile mobile-header-more-btn without sm:hidden, moves owner to chat-header-owner, and hides inline workspace-drawer-toggle on mobile (ko+en)", () => {
     const s = state()
     const rootMsg = s.messages.work[0]
+    const roles = [{ id: "jina", label: "지나" }]
+    const ownedState: MessengerState = {
+      ...s,
+      channels: s.channels.map((c, i) => (i === 0 ? { ...c, owner_agent_id: "jina" } : c)),
+      roles,
+    }
 
     for (const [locale, moreLabel] of [
       ["ko", "더보기"],
@@ -2541,16 +2549,18 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     ] as const) {
       const mainHtml = render(
         <I18nProvider initialLocale={locale}>
-          <MessengerView initialState={s} />
+          <MessengerView initialState={ownedState} initialChannelId="work" disableStream now={now} />
         </I18nProvider>,
       )
+      assert.doesNotMatch(mainHtml, /data-testid="sidebar-channel-owner-/, `MessengerView (${locale}) must not render sidebar channel owner badge`)
+      assert.match(mainHtml, /data-testid="chat-header-owner"/, `MessengerView (${locale}) must render chat-header-owner when owner is set`)
       assert.match(
         mainHtml,
         /<button[^>]*data-testid="mobile-header-more-btn"[^>]*>/,
         `MessengerView (${locale}) must render mobile-header-more-btn`,
       )
       const mainMoreBtn = mainHtml.match(/<button[^>]*data-testid="mobile-header-more-btn"[^>]*>/)?.[0] ?? ""
-      assert.match(mainMoreBtn, /\bsm:hidden\b/, `MessengerView (${locale}) mobile-header-more-btn must have sm:hidden`)
+      assert.doesNotMatch(mainMoreBtn, /\bsm:hidden\b/, `MessengerView (${locale}) mobile-header-more-btn must be visible on PC and mobile (no sm:hidden)`)
       assert.ok(
         mainMoreBtn.includes(`aria-label="${moreLabel}"`),
         `MessengerView (${locale}) mobile-header-more-btn must have aria-label="${moreLabel}"`,
@@ -2567,7 +2577,9 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
           <ThreadMainView
             threadRoot={rootMsg}
             threadReplies={[]}
-            activeChannel={s.channels[0]}
+            activeChannel={ownedState.channels[0]}
+            threadOwnerAgentId="jina"
+            roles={roles}
             focusId={null}
             now={now}
             actions={{
@@ -2587,13 +2599,14 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
           />
         </I18nProvider>,
       )
+      assert.match(threadHtml, /data-testid="chat-header-owner"/, `ThreadMainView (${locale}) must render chat-header-owner when owner is set`)
       assert.match(
         threadHtml,
         /<button[^>]*data-testid="mobile-header-more-btn"[^>]*>/,
         `ThreadMainView (${locale}) must render mobile-header-more-btn`,
       )
       const threadMoreBtn = threadHtml.match(/<button[^>]*data-testid="mobile-header-more-btn"[^>]*>/)?.[0] ?? ""
-      assert.match(threadMoreBtn, /\bsm:hidden\b/, `ThreadMainView (${locale}) mobile-header-more-btn must have sm:hidden`)
+      assert.doesNotMatch(threadMoreBtn, /\bsm:hidden\b/, `ThreadMainView (${locale}) mobile-header-more-btn must be visible on PC and mobile (no sm:hidden)`)
       assert.ok(
         threadMoreBtn.includes(`aria-label="${moreLabel}"`),
         `ThreadMainView (${locale}) mobile-header-more-btn must have aria-label="${moreLabel}"`,
