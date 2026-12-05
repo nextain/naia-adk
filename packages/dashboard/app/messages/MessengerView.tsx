@@ -111,7 +111,14 @@ import { useLocale, useT } from "../i18n/provider.tsx"
 
 const STREAM_EVENTS: StreamEventType[] = ["message", "message_updated", "message_deleted", "pin_updated", "attachment", "reaction", "read", "approval", "alert", "alert_dismissed", "channel", "channel_member", "channel_deleted", "channels_reordered", "avatar_updated", "group_updated", "thread_created", "thread_updated", "thread_deleted"]
 const PAGE_SIZE = 50
-const SIDE_WIDTH_KEY = "messages.sideWidth"
+const SIDE_WIDTH_KEY = "naia-messenger-side-width"
+
+export function clampSidePaneWidth(px: number, availableWidth: number): number {
+  const minWidth = 320
+  const maxWidth = Math.max(720, Math.floor(availableWidth * 0.85))
+  if (!Number.isFinite(px)) return 440
+  return Math.min(maxWidth, Math.max(minWidth, Math.round(px)))
+}
 
 export type SidePanel =
   | { kind: "thread"; rootId: string }
@@ -1493,6 +1500,9 @@ export function MessengerView({
   const [hasMore, setHasMore] = useState<Record<string, boolean>>({})
   const [hidden, setHidden] = useState<Set<string>>(new Set())
   const [sideWidth, setSideWidth] = useState(440)
+  const [viewportWidth, setViewportWidth] = useState(1440)
+  const [sideExpanded, setSideExpanded] = useState(false)
+  const prevSideWidthRef = useRef(440)
   useEffect(() => {
     if (viewerId || initialState) return
     let cancelled = false
@@ -1543,9 +1553,36 @@ export function MessengerView({
   focusRef.current = focusId
 
   useEffect(() => {
-    const saved = Number(window.localStorage.getItem(SIDE_WIDTH_KEY))
-    if (saved >= 320 && saved <= 900) setSideWidth(saved)
+    const updateWidth = () => {
+      if (typeof window !== "undefined") setViewportWidth(window.innerWidth)
+    }
+    updateWidth()
+    try {
+      const saved = Number(window.localStorage.getItem(SIDE_WIDTH_KEY))
+      if (Number.isFinite(saved) && saved >= 320) {
+        const vw = typeof window !== "undefined" ? window.innerWidth : 1440
+        setSideWidth(clampSidePaneWidth(saved, vw))
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    window.addEventListener("resize", updateWidth)
+    return () => window.removeEventListener("resize", updateWidth)
   }, [])
+
+  const maxSideWidth = Math.max(720, Math.floor(viewportWidth * 0.85))
+  const toggleSideExpand = useCallback(() => {
+    setSideExpanded((prev) => {
+      if (!prev) {
+        prevSideWidthRef.current = sideWidth
+        setSideWidth(clampSidePaneWidth(Math.floor(viewportWidth * 0.85), viewportWidth))
+        return true
+      }
+      const restored = clampSidePaneWidth(prevSideWidthRef.current || 440, viewportWidth)
+      setSideWidth(restored)
+      return false
+    })
+  }, [sideWidth, viewportWidth])
 
   const refreshChannels = useCallback(async () => {
     try {
@@ -2265,12 +2302,16 @@ export function MessengerView({
             : undefined
         }
         fetchFn={fetchFn}
+        expanded={sideExpanded}
+        onToggleExpand={toggleSideExpand}
       />
     ) : panel?.kind === "doc" ? (
       <DocPreview
         key={panel.key}
         docKey={panel.key}
         onClose={() => setPanel(null)}
+        expanded={sideExpanded}
+        onToggleExpand={toggleSideExpand}
         onQuoteToChat={
           activeId
             ? ({ docKey, title, quote }) => {
@@ -3007,13 +3048,19 @@ export function MessengerView({
               <PanelResizer
                 value={sideWidth}
                 min={320}
-                max={900}
+                max={maxSideWidth}
                 defaultValue={440}
                 mode="right-px"
                 ariaLabel={S.rightPaneWidth}
                 onChange={(v) => {
-                  setSideWidth(v)
-                  window.localStorage.setItem(SIDE_WIDTH_KEY, String(v))
+                  const clamped = clampSidePaneWidth(v, viewportWidth)
+                  setSideWidth(clamped)
+                  setSideExpanded(false)
+                  try {
+                    window.localStorage.setItem(SIDE_WIDTH_KEY, String(clamped))
+                  } catch {
+                    // Ignore storage write errors
+                  }
                 }}
               />
               <aside data-testid="messenger-side" style={{ width: sideWidth }} className="shrink-0 min-h-0 border-l border-neutral-800">
