@@ -22,6 +22,7 @@ export interface FolderGridEntry {
   type: "directory" | "file"
   kind?: FileKind
   size?: number
+  title?: string
   cover?: string
 }
 

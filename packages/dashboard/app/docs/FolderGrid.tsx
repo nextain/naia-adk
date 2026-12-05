@@ -246,8 +246,11 @@ export function FolderGrid({
                     </div>
                   )}
                 </div>
-                <span className="font-medium text-xs text-neutral-200 group-hover:text-white truncate" title={entryName}>
-                  {entryName}
+                <span
+                  className="font-medium text-xs text-neutral-200 group-hover:text-white truncate"
+                  title={entry.title ? `${entry.title} (${entry.name})` : entryName}
+                >
+                  {entry.title || entryName}
                 </span>
                 <span className="text-[10px] text-neutral-500 mt-0.5">{formatFileSize(entry.size)}</span>
               </Link>
