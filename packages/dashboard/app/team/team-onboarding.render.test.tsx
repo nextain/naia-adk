@@ -338,4 +338,29 @@ describe("TeamWorkspaceShell (/team/[slug] admin settings toggle)", () => {
     assert.ok(html.includes('data-testid="team-bridge-pool-card"'))
     assert.ok(html.includes('data-testid="team-invites-section"'))
   })
+
+  it("prevents vertical single-character wrapping on mobile header actions (whitespace-nowrap & shrink-0)", () => {
+    const html = render(<TeamWorkspaceShell slug="nextain-studio" locale="ko" showMessenger={false} />)
+    const headerMatch = html.match(/<header[^>]*data-testid="team-context-header"[^>]*>/)
+    assert.ok(headerMatch, "expected team-context-header")
+    assert.ok(headerMatch[0].includes("flex-wrap"), "header must include flex-wrap")
+    assert.ok(headerMatch[0].includes("items-center"), "header must include items-center")
+    assert.ok(headerMatch[0].includes("justify-between"), "header must include justify-between")
+    assert.ok(headerMatch[0].includes("gap-2"), "header must include gap-2")
+
+    const codeMatch = html.match(/<code[^>]*>www\.naia\.land\/team\/nextain-studio<\/code>/)
+    assert.ok(codeMatch, "expected team slug badge code element")
+    assert.ok(codeMatch[0].includes("min-w-0"), "slug badge must include min-w-0")
+    assert.ok(codeMatch[0].includes("truncate"), "slug badge must include truncate")
+
+    const settingsBtnMatch = html.match(/<button[^>]*data-testid="team-settings-toggle"[^>]*>/)
+    assert.ok(settingsBtnMatch, "expected team-settings-toggle button")
+    assert.ok(settingsBtnMatch[0].includes("whitespace-nowrap"), "team-settings-toggle must include whitespace-nowrap")
+    assert.ok(settingsBtnMatch[0].includes("shrink-0"), "team-settings-toggle must include shrink-0")
+
+    const newTeamLinkMatch = html.match(/<a[^>]*href="\/team\/new"[^>]*>/)
+    assert.ok(newTeamLinkMatch, "expected /team/new link")
+    assert.ok(newTeamLinkMatch[0].includes("whitespace-nowrap"), "/team/new link must include whitespace-nowrap")
+    assert.ok(newTeamLinkMatch[0].includes("shrink-0"), "/team/new link must include shrink-0")
+  })
 })
