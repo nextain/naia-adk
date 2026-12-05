@@ -113,6 +113,8 @@ node scripts/messenger/wake-move.mjs --spool /var/lib/naia-adk/messenger/wake-sp
 `NAIA Team` 크레딧 과금(`GET /api/portal/teams/:slug/billing`, `POST .../billing/sync`)은 월 차감(`0 / 5,000 / 10,000 / 30,000 Cr`) 잔액 부족 시 7일 유예(`grace`) 후 데이터 100% 보존 상태로 유료 기능만 일시중지(`soft_frozen`, 초과 멤버 `read_only`)하며 크레딧 재충전 즉시 `active`로 원복합니다.
 관리자(`owner`/`admin`)는 `GET/POST /api/portal/teams/:slug/domain(/verify)`로 커스텀 도메인 `CNAME → teams.naia.land` 및 TLS 상태(`active`/`pending_dns`)를 검증할 수 있으며, `POST /api/portal/teams/:slug/bridge/onprem-bundle`로 24시간 팀 서버(온프레미스)용 Docker/systemd 1줄 설치 명령과 1회용 페어링 토큰(DB에 SHA-256 해시만 저장)을 발급할 수 있습니다.
 
+`NAIA Team` 모바일 네이티브 앱(`packages/team-mobile`)은 `NAIA_TEAM_APP_URL`·`NAIA_TEAM_APP_NAME`·`NAIA_TEAM_APP_ID` 환경변수로 커스텀 도메인별 앱 설정을 생성하며 루트 URL(`/`)은 자동으로 `/messages` 첫 화면으로 정규화됩니다. GitHub Actions 워크플로(`.github/workflows/team-mobile-android.yml`)를 `workflow_dispatch`로 실행할 때 `app_url`·`app_name`·`app_id`를 입력하면 Android Debug APK 아티팩트가 빌드되며, 다운로드한 APK를 Android 기기에 설치해 즉시 메신저 화면으로 진입할 수 있습니다.
+
 ```sh
 node --test scripts/messenger/*.test.mjs
 ```
