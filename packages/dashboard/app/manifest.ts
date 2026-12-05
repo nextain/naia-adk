@@ -2,8 +2,8 @@ import type { MetadataRoute } from "next"
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "NAIA AX",
-    short_name: "NAIA AX",
+    name: "NAIA Team",
+    short_name: "NAIA Team",
     description: "AI Development Kit Portal & Messenger",
     start_url: "/messages",
     display: "standalone",
