@@ -59,6 +59,39 @@ export interface MessageItemProps extends MessageActions {
   onOpenDm?: (peerId: string) => void
   onOpenAvatarSettings?: () => void
   initialProfileOpen?: boolean
+  initialEditing?: boolean
+}
+
+export interface InlineEditKeyEventLike {
+  key: string
+  shiftKey?: boolean
+  keyCode?: number
+  isComposing?: boolean
+  nativeEvent?: { isComposing?: boolean; keyCode?: number }
+}
+
+export function shouldSaveInlineEditKey(e: InlineEditKeyEventLike): boolean {
+  if (e.key !== "Enter" || e.shiftKey) return false
+  if (e.isComposing || e.nativeEvent?.isComposing) return false
+  if (e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return false
+  return true
+}
+
+export function handleInlineEditKeyDown(
+  e: InlineEditKeyEventLike & { preventDefault: () => void },
+  handlers: { onSave: () => void; onCancel: () => void },
+): "save" | "cancel" | "noop" {
+  if (e.key === "Escape") {
+    e.preventDefault()
+    handlers.onCancel()
+    return "cancel"
+  }
+  if (shouldSaveInlineEditKey(e)) {
+    e.preventDefault()
+    handlers.onSave()
+    return "save"
+  }
+  return "noop"
 }
 
 export async function runMessageDelete(
@@ -399,6 +432,7 @@ export function MessageItem({
   onOpenDm,
   onOpenAvatarSettings,
   initialProfileOpen = false,
+  initialEditing = false,
   onReact,
   onReply,
   onOpenThread,
@@ -414,7 +448,7 @@ export function MessageItem({
   const S = getMessengerStrings(locale)
   const t = useT()
   const [profileOpen, setProfileOpen] = useState(initialProfileOpen)
-  const [editing, setEditing] = useState(false)
+  const [editing, setEditing] = useState(initialEditing)
   const [editBody, setEditBody] = useState(message.body)
   const [editBusy, setEditBusy] = useState(false)
   const [editError, setEditError] = useState<string | null>(null)
@@ -461,8 +495,14 @@ export function MessageItem({
     }
   }
 
-  const submitEdit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const cancelEdit = () => {
+    setEditing(false)
+    setEditBody(message.body)
+    setEditError(null)
+  }
+
+  const submitEdit = async (e?: React.FormEvent) => {
+    e?.preventDefault()
     if (!onEdit || !editBody.trim() || editBusy) return
     setEditBusy(true)
     setEditError(null)
@@ -631,6 +671,14 @@ export function MessageItem({
               data-testid="msg-edit-input"
               value={editBody}
               onChange={(e) => setEditBody(e.target.value)}
+              onKeyDown={(e) => {
+                handleInlineEditKeyDown(e, {
+                  onSave: () => {
+                    void submitEdit()
+                  },
+                  onCancel: cancelEdit,
+                })
+              }}
               rows={2}
               className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2.5 py-1.5 text-sm text-neutral-100 focus:border-blue-600 focus:outline-none"
             />
@@ -647,11 +695,7 @@ export function MessageItem({
               <button
                 type="button"
                 data-testid="msg-edit-cancel"
-                onClick={() => {
-                  setEditing(false)
-                  setEditBody(message.body)
-                  setEditError(null)
-                }}
+                onClick={cancelEdit}
                 className="rounded-md px-2.5 py-1 text-xs text-neutral-400 hover:text-white"
               >
                 {S.cancel}

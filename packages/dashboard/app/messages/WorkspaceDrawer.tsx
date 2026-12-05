@@ -96,7 +96,7 @@ export function parsePortalSourcesResponse(
   json: { sources?: Array<{ id?: string; name?: string; title?: string; label?: string; tree?: PortalTreeNode[] }> } | null | undefined,
 ): WorkspaceDocSource[] {
   if (!Array.isArray(json?.sources)) return []
-  return json.sources
+  const parsed = json.sources
     .map((s) => {
       const name = typeof s?.id === "string" && s.id ? s.id : typeof s?.name === "string" ? s.name : ""
       if (!name) return null
@@ -105,6 +105,11 @@ export function parsePortalSourcesResponse(
       return { name, ...(label ? { label } : {}), ...(tree ? { tree } : {}) }
     })
     .filter((s): s is WorkspaceDocSource => s !== null)
+  if (parsed.length > 1) {
+    const nonEmpty = parsed.filter((s) => !Array.isArray(s.tree) || s.tree.length > 0)
+    if (nonEmpty.length > 0) return nonEmpty
+  }
+  return parsed
 }
 
 function listFromTree(tree: PortalTreeNode[], folderPath: string): { folders: string[]; files: WorkspaceDocFile[] } {
