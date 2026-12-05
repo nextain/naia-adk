@@ -33,8 +33,14 @@ function isDecisionsPath(url) {
   return pathname === "/api/portal/decisions" || pathname.startsWith("/api/portal/decisions/")
 }
 
+function isTeamsPath(url) {
+  if (typeof url !== "string") return false
+  const pathname = url.split("?")[0]
+  return pathname === "/api/portal/teams" || pathname.startsWith("/api/portal/teams/")
+}
+
 function isIdentityForwardPath(url) {
-  return isMessengerApiPath(url) || isDecisionsPath(url)
+  return isMessengerApiPath(url) || isDecisionsPath(url) || isTeamsPath(url)
 }
 
 /**
