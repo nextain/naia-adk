@@ -1963,3 +1963,179 @@ describe("describeSendError", () => {
     assert.equal(describeSendError(new Error("boom"), "en"), enFallback)
   })
 })
+
+describe("WorkspaceDrawer docs helpers (dir parsing, flattenPortalTree, pickDefaultDoc, filterFlattenedDocs, resolveAutoSelectedDocKey)", () => {
+  it("parsePortalFolderResponse classifies both 'directory' and 'dir' entries as folders", async () => {
+    const { parsePortalFolderResponse } = await import("./WorkspaceDrawer.tsx")
+    const parsed = parsePortalFolderResponse(
+      {
+        entries: [
+          { name: "developer", type: "dir" },
+          { name: "common", type: "directory" },
+          { name: "README.md", type: "file", title: "시작 가이드" },
+        ],
+      },
+      "",
+    )
+    assert.deepEqual(parsed.folders, ["developer", "common"])
+    assert.equal(parsed.files.length, 1)
+    assert.equal(parsed.files[0]?.name, "README.md")
+    assert.equal(parsed.files[0]?.title, "시작 가이드")
+  })
+
+  it("flattenPortalTree recursively extracts docs and filters by activeSource", async () => {
+    const mod = (await import("./WorkspaceDrawer.tsx")) as Record<string, unknown>
+    assert.equal(typeof mod.flattenPortalTree, "function", "flattenPortalTree must be exported")
+    const flattenPortalTree = mod.flattenPortalTree as (
+      sources: Array<{ name: string; label?: string; tree?: unknown[] }>,
+      activeSource?: string,
+    ) => Array<{ source: string; name: string; path: string; title?: string }>
+
+    const sources = [
+      {
+        name: "adk",
+        label: "ADK",
+        tree: [
+          { name: "README.md", type: "file", title: "ADK 홈" },
+          {
+            name: "developer",
+            type: "dir",
+            children: [
+              {
+                name: "product",
+                type: "directory",
+                children: [
+                  { name: "guide.md", type: "file", title: "제품 가이드" },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        name: "ops",
+        label: "Ops",
+        tree: [{ name: "runbook.md", type: "file", title: "운영 런북" }],
+      },
+    ]
+
+    const all = flattenPortalTree(sources)
+    assert.equal(all.length, 3)
+    assert.deepEqual(
+      all.map((d) => `${d.source}:${d.path}`),
+      ["adk:README.md", "adk:developer/product/guide.md", "ops:runbook.md"],
+    )
+    assert.equal(all[1]?.title, "제품 가이드")
+
+    const onlyAdk = flattenPortalTree(sources, "adk")
+    assert.equal(onlyAdk.length, 2)
+    assert.ok(onlyAdk.every((d) => d.source === "adk"))
+  })
+
+  it("pickDefaultDoc prefers README.md, then index.md, then first .md file", async () => {
+    const mod = (await import("./WorkspaceDrawer.tsx")) as Record<string, unknown>
+    assert.equal(typeof mod.pickDefaultDoc, "function", "pickDefaultDoc must be exported")
+    const pickDefaultDoc = mod.pickDefaultDoc as (
+      source: { name: string; tree?: unknown[] } | null | undefined,
+    ) => { source: string; name: string; path: string; title?: string } | null
+
+    // 1. README.md preferred over other files and index.md
+    const withReadme = pickDefaultDoc({
+      name: "adk",
+      tree: [
+        { name: "alpha.md", type: "file" },
+        { name: "index.md", type: "file" },
+        { name: "README.md", type: "file", title: "홈" },
+      ],
+    })
+    assert.equal(withReadme?.path, "README.md")
+
+    // 2. index.md preferred when no README.md
+    const withIndex = pickDefaultDoc({
+      name: "adk",
+      tree: [
+        { name: "alpha.md", type: "file" },
+        { name: "index.md", type: "file" },
+      ],
+    })
+    assert.equal(withIndex?.path, "index.md")
+
+    // 3. First .md file when neither README.md nor index.md exists
+    const nestedOnly = pickDefaultDoc({
+      name: "adk",
+      tree: [
+        { name: "notes.txt", type: "file" },
+        {
+          name: "guides",
+          type: "dir",
+          children: [{ name: "intro.md", type: "file", title: "소개" }],
+        },
+      ],
+    })
+    assert.equal(nestedOnly?.path, "guides/intro.md")
+
+    // 4. null when no .md exists
+    assert.equal(pickDefaultDoc({ name: "empty", tree: [{ name: "a.txt", type: "file" }] }), null)
+    assert.equal(pickDefaultDoc(null), null)
+  })
+
+  it("filterFlattenedDocs matches title/name/path case-insensitively and caps at 40", async () => {
+    const mod = (await import("./WorkspaceDrawer.tsx")) as Record<string, unknown>
+    assert.equal(typeof mod.filterFlattenedDocs, "function", "filterFlattenedDocs must be exported")
+    const filterFlattenedDocs = mod.filterFlattenedDocs as (
+      docs: Array<{ source: string; name: string; path: string; title?: string }>,
+      query: string,
+      limit?: number,
+    ) => Array<{ source: string; name: string; path: string; title?: string }>
+
+    const docs = Array.from({ length: 50 }, (_, i) => ({
+      source: "adk",
+      name: `doc-${i}.md`,
+      path: `developer/nested/doc-${i}.md`,
+      title: i === 7 ? "특수 검색 가이드" : `문서 ${i}`,
+    }))
+
+    assert.equal(filterFlattenedDocs(docs, "특수 검색").length, 1)
+    assert.equal(filterFlattenedDocs(docs, "특수 검색")[0]?.path, "developer/nested/doc-7.md")
+    assert.equal(filterFlattenedDocs(docs, "DEVELOPER/NESTED").length, 40)
+    assert.equal(filterFlattenedDocs(docs, "   ").length, 0)
+  })
+
+  it("resolveAutoSelectedDocKey auto-selects default doc only on live portal load when not browsing list", async () => {
+    const mod = (await import("./WorkspaceDrawer.tsx")) as Record<string, unknown>
+    assert.equal(typeof mod.resolveAutoSelectedDocKey, "function", "resolveAutoSelectedDocKey must be exported")
+    const resolveAutoSelectedDocKey = mod.resolveAutoSelectedDocKey as (args: {
+      hasInitialDocs: boolean
+      userBrowsingList: boolean
+      selectedDocKey: string | null
+      source: { name: string; tree?: unknown[] } | null | undefined
+    }) => string | null
+
+    const src = {
+      name: "adk",
+      tree: [{ name: "README.md", type: "file", title: "ADK 홈" }],
+    }
+
+    assert.equal(
+      resolveAutoSelectedDocKey({ hasInitialDocs: false, userBrowsingList: false, selectedDocKey: null, source: src }),
+      "/d/adk/README.md",
+    )
+    assert.equal(
+      resolveAutoSelectedDocKey({ hasInitialDocs: true, userBrowsingList: false, selectedDocKey: null, source: src }),
+      null,
+    )
+    assert.equal(
+      resolveAutoSelectedDocKey({ hasInitialDocs: false, userBrowsingList: true, selectedDocKey: null, source: src }),
+      null,
+    )
+    assert.equal(
+      resolveAutoSelectedDocKey({
+        hasInitialDocs: false,
+        userBrowsingList: false,
+        selectedDocKey: "/d/adk/other.md",
+        source: src,
+      }),
+      "/d/adk/other.md",
+    )
+  })
+})

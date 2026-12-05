@@ -2750,4 +2750,98 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
       "fetchThreadMessages useEffect must depend only on [activeId, activeThreadId] so setState re-renders never re-trigger fetchThreadMessages/markThreadRead",
     )
   })
+
+  it("WorkspaceDrawer renders workspace-doc-search (ko/en), filters deep nested docs, and renders workspace-docs-split 2-pane view when expanded", async () => {
+    const { WorkspaceDrawer } = await import("./WorkspaceDrawer.tsx")
+    const sampleTree = [
+      { name: "README.md", type: "file" as const, title: "워크스페이스 홈" },
+      {
+        name: "developer",
+        type: "dir" as const,
+        children: [
+          {
+            name: "deep",
+            type: "dir" as const,
+            children: [
+              { name: "short-links.md", type: "file" as const, title: "단축 링크 가이드" },
+            ],
+          },
+        ],
+      },
+    ]
+
+    // 1. Search input renders with ko/en placeholder and filters deeply nested doc immediately
+    const koSearchHtml = render(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="docs"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialDocSearch="단축 링크"
+          initialData={{
+            docs: {
+              sources: [{ name: "adk", label: "ADK", tree: sampleTree }],
+              source: "adk",
+              path: "",
+              folders: ["developer"],
+              files: [{ name: "README.md", path: "README.md", title: "워크스페이스 홈" }],
+            },
+          }}
+        />
+      </I18nProvider>,
+    )
+    assert.match(koSearchHtml, /data-testid="workspace-doc-search"/)
+    assert.ok(koSearchHtml.includes("문서 제목·경로 검색…"), "ko search placeholder must render")
+    assert.ok(koSearchHtml.includes("단축 링크 가이드"), "deep nested doc must appear in search results")
+    assert.ok(koSearchHtml.includes("developer/deep/short-links.md"), "deep nested doc path must be visible")
+
+    const enEmptySearchHtml = render(
+      <I18nProvider initialLocale="en">
+        <WorkspaceDrawer
+          tab="docs"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialDocSearch="nonexistent-xyz"
+          initialData={{
+            docs: {
+              sources: [{ name: "adk", label: "ADK", tree: sampleTree }],
+              source: "adk",
+              path: "",
+              folders: ["developer"],
+              files: [{ name: "README.md", path: "README.md", title: "워크스페이스 홈" }],
+            },
+          }}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(enEmptySearchHtml.includes("Search docs by title or path…"), "en search placeholder must render")
+    assert.ok(enEmptySearchHtml.includes("No matching documents."), "en empty search state must render")
+
+    // 2. Expanded mode renders 2-pane workspace-docs-split with both explorer list and DocPreview simultaneously
+    const splitHtml = render(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="docs"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          expanded={true}
+          initialSelectedDocKey="/d/adk/README.md"
+          initialData={{
+            docs: {
+              sources: [{ name: "adk", label: "ADK", tree: sampleTree }],
+              source: "adk",
+              path: "",
+              folders: ["developer"],
+              files: [{ name: "README.md", path: "README.md", title: "워크스페이스 홈" }],
+            },
+          }}
+        />
+      </I18nProvider>,
+    )
+    assert.match(splitHtml, /data-testid="workspace-docs-split"/)
+    assert.match(splitHtml, /w-64 shrink-0 border-r/)
+    assert.match(splitHtml, /data-testid="workspace-doc-search"/)
+    assert.match(splitHtml, /data-testid="workspace-doc-item"/)
+    assert.match(splitHtml, /data-testid="doc-preview"/)
+  })
 })
