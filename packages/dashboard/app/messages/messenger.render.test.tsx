@@ -1828,6 +1828,43 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.doesNotMatch(hiddenHtml, /data-testid="sidebar-pwa-footer"/)
   })
 
+  it("MessengerView renders server-provided thread unread count on initial render and wires ResizeObserver + markThreadRead", async () => {
+    const { readFileSync } = await import("node:fs")
+    const { fileURLToPath } = await import("node:url")
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const baseState = {
+      channels: [{ id: "자유", name: "자유", kind: "channel" as const, visibility: "public" as const, unread: 0 }],
+      messages: { 자유: [] },
+      alerts: [],
+    }
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView
+          disableStream
+          initialState={baseState}
+          initialChannelId="자유"
+          initialThreads={[
+            {
+              id: "th-unread-root-1",
+              channel_id: "자유",
+              title: "미읽음 스레드",
+              body: "루트",
+              author_id: "owner",
+              reply_count: 3,
+              last_activity_at: 1700000000000,
+              unread: 3,
+            } as any,
+          ]}
+        />
+      </I18nProvider>,
+    )
+    assert.match(html, /data-testid="thread-unread-badge-th-unread-root-1"[^>]*>3</)
+
+    const viewSrc = readFileSync(fileURLToPath(new URL("./MessengerView.tsx", import.meta.url)), "utf8")
+    assert.match(viewSrc, /ResizeObserver/, "expected ResizeObserver bottom-scroll tracking in MessengerView.tsx")
+    assert.match(viewSrc, /markThreadRead\(/, "expected markThreadRead call in MessengerView.tsx")
+  })
+
   it("MessageItem renders inline edit textarea when initialEditing is true", async () => {
     const { I18nProvider } = await import("../i18n/provider.tsx")
     const { MessageItem } = await import("./MessageItem.tsx")

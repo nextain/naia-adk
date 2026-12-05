@@ -1061,4 +1061,44 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('separates channel unread from thread unread and persists markThreadRead across reopen', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'msg-th-unread-'));
+    const dbPath = join(dir, 'messenger.db');
+    try {
+      const store = new MessengerStore(dbPath);
+      const human = { id: 'owner', kind: 'human' as const };
+      const agent = { id: 'naia', kind: 'agent' as const };
+      const ch = store.createChannel({ id: 'th-unread-ch', name: '스레드미읽음', visibility: 'public' }, human);
+
+      // Human creates a titled thread and marks the channel read up to the root message
+      const { message: root } = store.createChannelThread(ch.id, human, { title: '긴급 이슈', body: '루트' });
+      store.markRead(ch.id, human, root.id);
+
+      // Agent posts a reply inside the thread
+      const reply1 = store.createMessage(ch.id, agent, '스레드 답글 1', root.id, false, { threadRootId: root.id });
+
+      // Parent channel unread MUST stay 0 (thread replies must not inflate channel unread)
+      const chRow = store.channels(human).find((c: any) => c.id === ch.id) as any;
+      expect(chRow?.unread).toBe(0);
+
+      // Thread listing MUST report unread === 1 for the thread
+      const chThreads = store.listChannelThreads(human, ch.id) as any[];
+      expect(chThreads.find((t) => t.id === root.id)?.unread).toBe(1);
+      const allThreads = store.listAccessibleThreads(human) as any[];
+      expect(allThreads.find((t) => t.id === root.id)?.unread).toBe(1);
+
+      // markThreadRead persists unread === 0 even after reopening the DB
+      (store as any).markThreadRead(ch.id, root.id, human, reply1.id);
+      expect((store.listChannelThreads(human, ch.id) as any[]).find((t) => t.id === root.id)?.unread).toBe(0);
+      store.close();
+
+      const reopened = new MessengerStore(dbPath);
+      expect((reopened.listChannelThreads(human, ch.id) as any[]).find((t) => t.id === root.id)?.unread).toBe(0);
+      expect((reopened.listAccessibleThreads(human) as any[]).find((t) => t.id === root.id)?.unread).toBe(0);
+      reopened.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
