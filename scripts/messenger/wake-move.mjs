@@ -98,7 +98,7 @@ function writeState(file, state) {
 function writeNew(file, content) {
  fs.mkdirSync(path.dirname(file), { recursive: true });
  const temp = `${file}.tmp-${process.pid}-${crypto.randomBytes(5).toString('hex')}`;
- fs.writeFileSync(temp, content, { mode: 0o600, flag: 'wx' });
+ fs.writeFileSync(temp, content, { mode: 0o640, flag: 'wx' });
  try { fs.linkSync(temp, file); return true; }
  catch (error) { if (error?.code === 'EEXIST') return false; throw error; }
  finally { try { fs.unlinkSync(temp); } catch {} }
