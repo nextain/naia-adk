@@ -31,6 +31,7 @@ import {
   createChannel,
   createChannelThread,
   createGroup,
+  createReplySelectHandler,
   decideApproval,
   deleteChannel,
   deleteChannelThread,
@@ -2289,7 +2290,11 @@ export function MessengerView({
     return Array.from(byId.values())
   }, [messages, channelMembers, groups])
   const actions = {
-    onReact: react, onReply: (m: Message) => setReplyTarget(m), onOpenThread: openThread, onOpenDoc: openDoc, onDecide: decide,
+    onReact: react,
+    onReply: createReplySelectHandler(setReplyTarget, () => setComposerFocusSignal((n) => n + 1)),
+    onOpenThread: openThread,
+    onOpenDoc: openDoc,
+    onDecide: decide,
     onAddToSchedule: openScheduleAdd, onEdit: handleEditMessage, onDelete: handleDeleteMessage,
     onPin: handlePinMessage, onUnpin: handleUnpinMessage,
   }
