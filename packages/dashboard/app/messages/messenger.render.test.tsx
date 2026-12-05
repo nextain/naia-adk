@@ -2402,4 +2402,56 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
       "ThreadMainView must not show jump-to-bottom-btn on initial entry",
     )
   })
+
+  it("msg-render-perf: MessageItem uses React.memo with areMessageItemPropsEqual, MessageBody uses useMemo, and MessengerView guards atBottomRef", async () => {
+    const itemMod = (await import("./MessageItem.tsx")) as Record<string, any>
+    const viewMod = (await import("./MessengerView.tsx")) as Record<string, any>
+
+    assert.equal(typeof itemMod.areMessageItemPropsEqual, "function", "MessageItem must export areMessageItemPropsEqual")
+    assert.equal(viewMod.areMessageItemPropsEqual, itemMod.areMessageItemPropsEqual, "MessengerView must re-export areMessageItemPropsEqual")
+    assert.equal(
+      (itemMod.MessageItem as any)?.$$typeof,
+      Symbol.for("react.memo"),
+      "MessageItem must be wrapped with React.memo",
+    )
+    assert.equal(
+      (itemMod.MessageItem as any)?.compare,
+      itemMod.areMessageItemPropsEqual,
+      "MessageItem React.memo must use areMessageItemPropsEqual comparator",
+    )
+
+    const bodySrc = readFileSync(new URL("./MessageBody.tsx", import.meta.url), "utf8")
+    assert.match(bodySrc, /useMemo\(/, "MessageBody must memoize markdown/mention rendering with useMemo")
+
+    const viewSrc = readFileSync(new URL("./MessengerView.tsx", import.meta.url), "utf8")
+    assert.match(viewSrc, /atBottomRef\.current !== nearBottom/, "MessengerView onScroll must guard setAtBottom with atBottomRef")
+
+    // Existing render behavior remains intact
+    const html = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={{
+            id: "m-memo-1",
+            channel_id: "c1",
+            author_id: "minho",
+            author_kind: "agent",
+            author_name: "민호",
+            body: "hello @naia",
+            reply_to_id: null,
+            thread_root_id: null,
+            thread_title: null,
+            created_at: "2026-12-05T10:00:00.000Z",
+            edited_at: null,
+            deleted_at: null,
+            reactions: [],
+            attachments: [],
+            approval: null,
+          }}
+          now={new Date("2026-12-05T10:01:00.000Z")}
+        />
+      </I18nProvider>,
+    )
+    assert.match(html, /data-message-id="m-memo-1"/)
+    assert.match(html, /@naia/)
+  })
 })

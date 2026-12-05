@@ -411,7 +411,95 @@ export function ApprovalCard({
   )
 }
 
-export function MessageItem({
+function areReactionsEqual(
+  a: Message["reactions"] | undefined,
+  b: Message["reactions"] | undefined,
+): boolean {
+  if (a === b) return true
+  const listA = a ?? []
+  const listB = b ?? []
+  if (listA.length !== listB.length) return false
+  for (let i = 0; i < listA.length; i++) {
+    const ra = listA[i]
+    const rb = listB[i]
+    if (ra.emoji !== rb.emoji || ra.count !== rb.count || Boolean(ra.mine) !== Boolean(rb.mine)) {
+      return false
+    }
+  }
+  return true
+}
+
+function areAttachmentsEqual(
+  a: Message["attachments"] | undefined,
+  b: Message["attachments"] | undefined,
+): boolean {
+  if (a === b) return true
+  const listA = a ?? []
+  const listB = b ?? []
+  if (listA.length !== listB.length) return false
+  for (let i = 0; i < listA.length; i++) {
+    if (listA[i].id !== listB[i].id) return false
+  }
+  return true
+}
+
+export function areMessageItemPropsEqual(prev: MessageItemProps, next: MessageItemProps): boolean {
+  const pm = prev.message
+  const nm = next.message
+  if (pm !== nm) {
+    if (
+      pm.id !== nm.id ||
+      pm.body !== nm.body ||
+      pm.edited_at !== nm.edited_at ||
+      pm.deleted_at !== nm.deleted_at ||
+      pm.thread_title !== nm.thread_title ||
+      pm.author_id !== nm.author_id ||
+      pm.author_kind !== nm.author_kind ||
+      pm.author_name !== nm.author_name ||
+      pm.created_at !== nm.created_at ||
+      pm.task_id !== nm.task_id ||
+      pm.delivery_status !== nm.delivery_status ||
+      pm.reply_to_id !== nm.reply_to_id ||
+      pm.thread_root_id !== nm.thread_root_id ||
+      pm.approval?.status !== nm.approval?.status ||
+      pm.approval?.decided_by !== nm.approval?.decided_by ||
+      pm.approval?.decided_at !== nm.approval?.decided_at ||
+      !areReactionsEqual(pm.reactions, nm.reactions) ||
+      !areAttachmentsEqual(pm.attachments, nm.attachments)
+    ) {
+      return false
+    }
+  }
+
+  if (
+    prev.highlighted !== next.highlighted ||
+    prev.isChannelAdmin !== next.isChannelAdmin ||
+    prev.canPin !== next.canPin ||
+    prev.isPinned !== next.isPinned ||
+    prev.viewerId !== next.viewerId ||
+    prev.viewerKind !== next.viewerKind ||
+    prev.compact !== next.compact ||
+    prev.replyCount !== next.replyCount ||
+    prev.replyParent?.id !== next.replyParent?.id ||
+    prev.replyParent?.body !== next.replyParent?.body ||
+    prev.replyParent?.deleted_at !== next.replyParent?.deleted_at ||
+    prev.avatar?.updated_at !== next.avatar?.updated_at ||
+    prev.avatar?.emoji !== next.avatar?.emoji ||
+    prev.avatar?.image_url !== next.avatar?.image_url
+  ) {
+    return false
+  }
+
+  if (prev.now !== next.now) {
+    if (formatMessageTime(pm.created_at, prev.now) !== formatMessageTime(nm.created_at, next.now)) {
+      return false
+    }
+  }
+
+  return true
+}
+
+function MessageItemImpl({
   message,
   replyCount = 0,
   replyParent = null,
@@ -911,3 +999,5 @@ export function MessageItem({
     </article>
   )
 }
+
+export const MessageItem = React.memo(MessageItemImpl, areMessageItemPropsEqual)
