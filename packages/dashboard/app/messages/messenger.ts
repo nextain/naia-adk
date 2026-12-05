@@ -618,6 +618,21 @@ export async function loadChannelThreads(
   return Array.isArray(data?.threads) ? data.threads : []
 }
 
+export async function fetchThreadMessages(
+  channelId: string,
+  rootId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<{ root: Message; messages: Message[] }> {
+  const data = await readJson<{ root?: Message; messages?: Message[] }>(
+    await fetchFn(
+      messengerUrl(`/channels/${encodeURIComponent(channelId)}/threads/${encodeURIComponent(rootId)}/messages`),
+      { cache: "no-store" },
+    ),
+  )
+  if (!data?.root) throw new Error("Thread not found")
+  return { root: data.root, messages: Array.isArray(data.messages) ? data.messages : [] }
+}
+
 export async function createChannelThread(
   channelId: string,
   input: { title: string; body?: string; owner_agent_id?: string | null },

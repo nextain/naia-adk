@@ -1445,4 +1445,26 @@ export class MessengerStore {
         : this.db.prepare('DELETE FROM messenger_group_members WHERE group_id=? AND member_id=?').run(groupId, trimmed);
     return { group_id: groupId, member_id: trimmed, deleted: Number(res.changes ?? 0) > 0 };
   }
+  threadMessages(
+    channelId: string,
+    rootId: string,
+    actor: MessengerAuthor,
+    limit = 200,
+  ): { root: MessengerMessage; messages: MessengerMessage[] } {
+    if (!this.canAccess(channelId, actor)) fail('Channel access denied', 403);
+    const rootRow = this.db
+      .prepare('SELECT id FROM messages WHERE id=? AND channel_id=? AND deleted_at IS NULL')
+      .get(rootId, channelId);
+    if (!rootRow) fail('Thread not found', 404);
+    const root = this.message(rootId, actor);
+    if (!root) fail('Thread not found', 404);
+    const clampedLimit = Math.max(1, Math.min(Math.max(MAX_LIST_LIMIT, 200), Math.trunc(limit) || 200));
+    const replyRows = this.db
+      .prepare(
+        'SELECT id FROM messages WHERE channel_id=? AND id!=? AND (thread_root_id=? OR reply_to_id=?) AND deleted_at IS NULL ORDER BY id ASC LIMIT ?',
+      )
+      .all(channelId, rootId, rootId, rootId, clampedLimit);
+    const messages = replyRows.map((row) => this.message(String(row.id), actor)!).filter(Boolean);
+    return { root, messages };
+  }
 }

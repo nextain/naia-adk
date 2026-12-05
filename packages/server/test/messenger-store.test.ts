@@ -1000,8 +1000,10 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
   });
 
   it('threadMessages returns root and replies even when root is outside latest 50 channel messages, and enforces 403/404', () => {
-    const { store, dir } = openStore();
+    const dir = mkdtempSync(join(tmpdir(), 'msg-th-msgs-'));
+    const dbPath = join(dir, 'messenger.db');
     try {
+      const store = new MessengerStore(dbPath);
       const human = { id: 'owner', kind: 'human' as const };
       const outsider = { id: 'outsider', kind: 'human' as const };
       const pub = store.createChannel({ id: 'busy-ch', name: '바쁜채널', visibility: 'public' }, human);
@@ -1011,7 +1013,7 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       const r1 = store.createMessage(pub.id, human, '첫 답글', root.id, false, { threadRootId: root.id });
       const r2 = store.createMessage(pub.id, human, '둘째 답글', root.id, false, { threadRootId: root.id });
       const rDeleted = store.createMessage(pub.id, human, '삭제될 답글', root.id, false, { threadRootId: root.id });
-      store.deleteMessage(rDeleted.id, human);
+      store.deleteMessage(human, rDeleted.id);
 
       // Push root outside the latest 50 messages
       for (let i = 0; i < 60; i++) {
@@ -1033,7 +1035,7 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       } catch (e) {
         err403 = e;
       }
-      expect(err403?.status).toBe(403);
+      expect(err403?.statusCode).toBe(403);
 
       // Missing root -> 404
       let err404Missing: any;
@@ -1042,7 +1044,7 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       } catch (e) {
         err404Missing = e;
       }
-      expect(err404Missing?.status).toBe(404);
+      expect(err404Missing?.statusCode).toBe(404);
 
       // Deleted root -> 404
       store.deleteChannelThread(human, pub.id, root.id);
@@ -1052,7 +1054,7 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       } catch (e) {
         err404Deleted = e;
       }
-      expect(err404Deleted?.status).toBe(404);
+      expect(err404Deleted?.statusCode).toBe(404);
 
       store.close();
     } finally {
