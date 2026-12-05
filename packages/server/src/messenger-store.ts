@@ -117,6 +117,7 @@ export interface ChannelThreadSummary {
   owner_agent_id?: string | null;
   reply_count: number;
   last_activity_at: number;
+  unread?: number;
 }
 export interface MessengerMessage {
   id: string; channel_id: string; author_id: string; author_kind: 'human' | 'agent';
@@ -243,6 +244,7 @@ export class MessengerStore {
       CREATE INDEX IF NOT EXISTS messenger_messages_channel ON messages(channel_id,id);
       CREATE TABLE IF NOT EXISTS reactions(message_id TEXT NOT NULL REFERENCES messages(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),emoji TEXT NOT NULL,PRIMARY KEY(message_id,author_id,author_kind,emoji));
       CREATE TABLE IF NOT EXISTS read_cursors(channel_id TEXT NOT NULL REFERENCES channels(id),reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL REFERENCES messages(id),updated_at INTEGER NOT NULL,PRIMARY KEY(channel_id,reader_id,reader_kind));
+      CREATE TABLE IF NOT EXISTS thread_read_cursors(thread_root_id TEXT NOT NULL,reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(thread_root_id,reader_id,reader_kind));
       CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY,message_id TEXT REFERENCES messages(id),name TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,sha256 TEXT NOT NULL,path TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS approvals(message_id TEXT PRIMARY KEY REFERENCES messages(id),plan_code TEXT NOT NULL,step_code TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),decided_by TEXT,decided_at INTEGER);
       CREATE TABLE IF NOT EXISTS watch_state(message_id TEXT NOT NULL REFERENCES messages(id),target_id TEXT NOT NULL,stage TEXT NOT NULL DEFAULT 'none',updated_at INTEGER NOT NULL,PRIMARY KEY(message_id,target_id));
@@ -675,7 +677,7 @@ export class MessengerStore {
         this.db.prepare('INSERT OR IGNORE INTO channel_members(channel_id,member_id,member_kind) VALUES (?,?,?)').run(id,role,'agent');
       }
     }
-    return this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,c.owner_agent_id,c.category,c.sort_order,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE (c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) ORDER BY c.sort_order ASC,c.created_at ASC,c.rowid ASC`).all(readerId, reader.kind, readerId, reader.kind, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, readerId, reader.kind, readerId, reader.kind);
+    return this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,c.owner_agent_id,c.category,c.sort_order,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND m.thread_root_id IS NULL AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE (c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) ORDER BY c.sort_order ASC,c.created_at ASC,c.rowid ASC`).all(readerId, reader.kind, readerId, reader.kind, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, readerId, reader.kind, readerId, reader.kind);
   }
   message(id: string, reader: MessengerAuthor): MessengerMessage | undefined {
     const row = this.db.prepare('SELECT * FROM messages WHERE id=?').get(id);
@@ -919,6 +921,7 @@ export class MessengerStore {
       owner_agent_id: r.thread_owner_agent_id ? String(r.thread_owner_agent_id) : null,
       reply_count: Number(r.reply_count ?? 0),
       last_activity_at: Number(r.last_activity_at ?? r.created_at ?? 0),
+      unread: Number(r.unread ?? 0),
     };
   }
   listChannelThreads(actor: MessengerAuthor, channelId: string): ChannelThreadSummary[] {
@@ -938,7 +941,17 @@ export class MessengerStore {
         COALESCE(
           (SELECT MAX(r.created_at) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL),
           m.created_at
-        ) AS last_activity_at
+        ) AS last_activity_at,
+        (SELECT count(*) FROM messages r
+          WHERE r.thread_root_id = m.id
+            AND r.deleted_at IS NULL
+            AND NOT (r.author_id = ? AND r.author_kind = ?)
+            AND r.id > COALESCE(
+              (SELECT last_message_id FROM thread_read_cursors WHERE thread_root_id = m.id AND reader_id = ? AND reader_kind = ?),
+              (SELECT last_message_id FROM read_cursors WHERE channel_id = m.channel_id AND reader_id = ? AND reader_kind = ?),
+              ''
+            )
+        ) AS unread
       FROM messages m
       WHERE m.channel_id = ?
         AND m.deleted_at IS NULL
@@ -946,7 +959,7 @@ export class MessengerStore {
         AND m.thread_title IS NOT NULL
         AND trim(m.thread_title) <> ''
       ORDER BY last_activity_at DESC, m.id DESC
-    `).all(channelId) as any[];
+    `).all(actor.id, actor.kind, actor.id, actor.kind, actor.id, actor.kind, channelId) as any[];
     return rows.map((r) => this.mapThreadRow(r));
   }
   listAccessibleThreads(actor: MessengerAuthor): ChannelThreadSummary[] {
@@ -963,7 +976,17 @@ export class MessengerStore {
         COALESCE(
           (SELECT MAX(r.created_at) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL),
           m.created_at
-        ) AS last_activity_at
+        ) AS last_activity_at,
+        (SELECT count(*) FROM messages r
+          WHERE r.thread_root_id = m.id
+            AND r.deleted_at IS NULL
+            AND NOT (r.author_id = ? AND r.author_kind = ?)
+            AND r.id > COALESCE(
+              (SELECT last_message_id FROM thread_read_cursors WHERE thread_root_id = m.id AND reader_id = ? AND reader_kind = ?),
+              (SELECT last_message_id FROM read_cursors WHERE channel_id = m.channel_id AND reader_id = ? AND reader_kind = ?),
+              ''
+            )
+        ) AS unread
       FROM messages m
       JOIN channels c ON c.id = m.channel_id
       WHERE m.deleted_at IS NULL
@@ -976,7 +999,7 @@ export class MessengerStore {
         AND m.thread_title IS NOT NULL
         AND trim(m.thread_title) <> ''
       ORDER BY last_activity_at DESC, m.id DESC
-    `).all(actor.id, actor.kind) as any[];
+    `).all(actor.id, actor.kind, actor.id, actor.kind, actor.id, actor.kind, actor.id, actor.kind) as any[];
     return rows.map((r) => this.mapThreadRow(r));
   }
   editMessage(actor: MessengerAuthor, messageId: string, body: string): MessengerMessage {
@@ -1121,6 +1144,13 @@ export class MessengerStore {
   markRead(channelId: string, reader: MessengerAuthor, lastId: string) {
     if (this.message(lastId,reader)?.channel_id !== channelId) fail('Invalid read cursor');
     this.db.prepare(`INSERT INTO read_cursors(channel_id,reader_id,reader_kind,last_message_id,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(channel_id,reader_id,reader_kind) DO UPDATE SET last_message_id=MAX(read_cursors.last_message_id,excluded.last_message_id),updated_at=excluded.updated_at`).run(channelId,reader.id,reader.kind,lastId,this.now());
+  }
+  markThreadRead(channelId: string, rootId: string, reader: MessengerAuthor, lastMessageId: string) {
+    if (!this.canAccess(channelId, reader)) fail('Channel membership required', 403);
+    if (typeof lastMessageId !== 'string' || !lastMessageId.trim()) fail('Invalid read cursor');
+    this.db.prepare(
+      `INSERT INTO thread_read_cursors(thread_root_id,reader_id,reader_kind,last_message_id,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(thread_root_id,reader_id,reader_kind) DO UPDATE SET last_message_id=MAX(thread_read_cursors.last_message_id,excluded.last_message_id),updated_at=excluded.updated_at`
+    ).run(rootId, reader.id, reader.kind, lastMessageId, this.now());
   }
   decideApproval(id: string, author: MessengerAuthor, decision: 'approve' | 'reject') {
     if (author.kind !== 'human') fail('Human identity required',403);

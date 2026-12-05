@@ -89,6 +89,7 @@ export interface ChannelThread {
   owner_agent_id?: string | null
   reply_count: number
   last_activity_at: number
+  unread?: number
 }
 export interface Message {
   id: string
@@ -882,6 +883,18 @@ export async function toggleReaction(
 
 export async function markRead(channelId: string, lastMessageId: string, fetchFn: typeof fetch = fetch): Promise<void> {
   await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}/read`), jsonInit("POST", { last_message_id: lastMessageId }))
+}
+
+export async function markThreadRead(
+  channelId: string,
+  rootId: string,
+  lastMessageId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<void> {
+  await fetchFn(
+    messengerUrl(`/channels/${encodeURIComponent(channelId)}/threads/${encodeURIComponent(rootId)}/read`),
+    jsonInit("POST", { last_message_id: lastMessageId }),
+  )
 }
 
 export async function decideApproval(

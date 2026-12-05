@@ -523,6 +523,20 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const data = {channel_id:id(req),reader_id:actor(req).id,reader_kind:actor(req).kind,last_message_id:last}
     publish('read',data); return data
   })
+  app.post('/channels/:id/threads/:rootId/read', async req => {
+    const params = req.params as any
+    const rootId = String(params.rootId)
+    const last = (req.body as any)?.last_message_id
+    if (typeof last !== 'string' || !last.trim()) throw failure(400, 'Invalid read cursor')
+    store.markThreadRead(id(req), rootId, actor(req), last)
+    return {
+      channel_id: id(req),
+      thread_root_id: rootId,
+      reader_id: actor(req).id,
+      reader_kind: actor(req).kind,
+      last_message_id: last,
+    }
+  })
   app.post('/approvals/:id', async (req, reply) => {
     const who = actor(req)
     if (who.kind !== 'human') throw failure(403,'Human approval required')

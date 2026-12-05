@@ -66,6 +66,7 @@ import {
   loadMessages,
   loadMessagesThrough,
   markRead,
+  markThreadRead,
   messagesHref,
   messengerUrl,
   openDm,
@@ -831,6 +832,7 @@ export function ThreadMainView({
   const [threadBusy, setThreadBusy] = useState(false)
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(initialAtBottom)
   const [atBottom, setAtBottom] = useState(initialAtBottom)
   const atBottomRef = useRef(initialAtBottom)
@@ -841,7 +843,7 @@ export function ThreadMainView({
     }
   }, [])
   const pendingThreadBottomRef = useRef(!focusId)
-  const scrollLockUntilRef = useRef(focusId ? 0 : Date.now() + 250)
+  const scrollLockUntilRef = useRef(focusId ? 0 : Date.now() + 600)
   const lastReplyId = threadReplies[threadReplies.length - 1]?.id ?? null
 
   useEffect(() => {
@@ -851,7 +853,7 @@ export function ThreadMainView({
     setAtBottom(true)
     if (!focusId) {
       pendingThreadBottomRef.current = true
-      scrollLockUntilRef.current = Date.now() + 250
+      scrollLockUntilRef.current = Date.now() + 600
     } else {
       pendingThreadBottomRef.current = false
       scrollLockUntilRef.current = 0
@@ -877,7 +879,7 @@ export function ThreadMainView({
       scrollContainerToBottom(el)
       stickRef.current = true
       setAtBottom(true)
-      if (pendingThreadBottomRef.current) {
+      if (pendingThreadBottomRef.current && threadReplies.length > 0) {
         if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
           const rafId = window.requestAnimationFrame(() => {
             scrollContainerToBottom(listRef.current)
@@ -891,6 +893,19 @@ export function ThreadMainView({
       }
     }
   }, [threadRoot.id, threadReplies.length, lastReplyId, focusId])
+
+  useEffect(() => {
+    const contentEl = contentRef.current
+    if (!contentEl || typeof ResizeObserver === "undefined") return
+    const ro = new ResizeObserver(() => {
+      if (focusId) return
+      if (stickRef.current || pendingThreadBottomRef.current) {
+        scrollContainerToBottom(listRef.current)
+      }
+    })
+    ro.observe(contentEl)
+    return () => ro.disconnect()
+  }, [threadRoot.id, focusId])
 
   const handleSendReply = async (
     body: string,
@@ -1164,6 +1179,7 @@ export function ThreadMainView({
             }}
             className="min-h-0 flex-1 overflow-y-auto py-2"
           >
+            <div ref={contentRef}>
             <MessageItem
               message={threadRoot}
               avatar={avatars?.[avatarKey(threadRoot.author_kind, threadRoot.author_id)] ?? null}
@@ -1201,6 +1217,7 @@ export function ThreadMainView({
                 onOpenThread={undefined}
               />
             ))}
+            </div>
           </div>
           {!atBottom && (
             <button
@@ -1675,7 +1692,19 @@ export function MessengerView({
       setNotifyBusy(false)
     }
   }, [f, notifyBusy])
-  const [state, setState] = useState<MessengerState>(initialState ?? { channels: [], messages: {}, alerts: [] })
+  const [state, setState] = useState<MessengerState>(() => {
+    const base: MessengerState = initialState ?? { channels: [], messages: {}, alerts: [] }
+    if (!initialThreads?.length) return base
+    const seeded: Record<string, number> = { ...(base.threadUnreadByRoot ?? {}) }
+    let changed = false
+    for (const th of initialThreads) {
+      if (typeof th.unread === "number" && th.unread > 0 && seeded[th.id] === undefined) {
+        seeded[th.id] = th.unread
+        changed = true
+      }
+    }
+    return changed ? { ...base, threadUnreadByRoot: seeded } : base
+  })
   const totalUnread = useMemo(
     () => state.channels.reduce((sum, c) => sum + (c.unread || 0), 0),
     [state.channels],
@@ -1878,7 +1907,22 @@ export function MessengerView({
         .then((alerts) => alive && setState((s) => ({ ...s, alerts })))
         .catch(() => undefined)
       loadThreads(f)
-        .then((list) => alive && setThreads(list))
+        .then((list) => {
+          if (!alive) return
+          setThreads(list)
+          setState((s) => {
+            const nextMap: Record<string, number> = { ...(s.threadUnreadByRoot ?? {}) }
+            let changed = false
+            for (const th of list) {
+              if (th.id === activeThreadIdRef.current) continue
+              if (typeof th.unread === "number" && th.unread > 0 && nextMap[th.id] !== th.unread) {
+                nextMap[th.id] = th.unread
+                changed = true
+              }
+            }
+            return changed ? { ...s, threadUnreadByRoot: nextMap } : s
+          })
+        })
         .catch(() => undefined)
       fetchGroups(f)
         .then((list) => alive && setGroups(list))
@@ -1982,7 +2026,18 @@ export function MessengerView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, lastId])
 
+  // 읽음 표시: 보고 있는 스레드의 마지막 답글(없으면 루트)
+  const activeThreadReplies = activeThreadId ? replies.get(activeThreadId) : undefined
+  const activeThreadLastMsgId = activeThreadReplies?.[activeThreadReplies.length - 1]?.id ?? activeThreadId
+  useEffect(() => {
+    if (!activeId || !activeThreadId || !activeThreadLastMsgId || initialState) return
+    clearThreadUnread(activeThreadId)
+    void markThreadRead(activeId, activeThreadId, activeThreadLastMsgId, f).catch(() => undefined)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, activeThreadId, activeThreadLastMsgId])
+
   // 새 글이 오면 바닥에 붙어 있을 때만 따라 내려간다. 주소로 고른 글이 있으면 그 글로.
+  const contentRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   const [atBottom, setAtBottom] = useState(initialAtBottom)
   const atBottomRef = useRef(initialAtBottom)
@@ -1993,7 +2048,7 @@ export function MessengerView({
     }
   }, [])
   const pendingChannelBottomRef = useRef(!initialMessageId)
-  const scrollLockUntilRef = useRef(initialMessageId ? 0 : Date.now() + 250)
+  const scrollLockUntilRef = useRef(initialMessageId ? 0 : Date.now() + 600)
   const prevChannelCtxRef = useRef<{ activeId: string | null; activeThreadId: string | null }>({
     activeId,
     activeThreadId,
@@ -2002,7 +2057,7 @@ export function MessengerView({
     stickRef.current = true
     setAtBottomSafe(true)
     pendingChannelBottomRef.current = true
-    scrollLockUntilRef.current = Date.now() + 250
+    scrollLockUntilRef.current = Date.now() + 600
   }, [setAtBottomSafe])
   useEffect(() => {
     const prev = prevChannelCtxRef.current
@@ -2047,6 +2102,20 @@ export function MessengerView({
       }
     }
   }, [roots.length, lastId, activeId, activeThreadId, focusId])
+
+  useEffect(() => {
+    if (activeThreadId) return
+    const contentEl = contentRef.current
+    if (!contentEl || typeof ResizeObserver === "undefined") return
+    const ro = new ResizeObserver(() => {
+      if (focusId) return
+      if (stickRef.current || pendingChannelBottomRef.current) {
+        scrollContainerToBottom(listRef.current)
+      }
+    })
+    ro.observe(contentEl)
+    return () => ro.disconnect()
+  }, [activeId, activeThreadId, focusId])
 
   // 주소로 고른 글이 답글이면 스레드를 연다.
   useEffect(() => {
@@ -2267,6 +2336,10 @@ export function MessengerView({
           for (const m of threadMsgs) next = upsertMessage(next, m)
           return { ...s, messages: { ...s.messages, [activeId]: next } }
         })
+        const lastThreadMsgId = threadMsgs[threadMsgs.length - 1]?.id ?? root.id
+        if (!initialState && lastThreadMsgId) {
+          void markThreadRead(activeId, activeThreadId, lastThreadMsgId, f).catch(() => undefined)
+        }
       })
       .catch(() => undefined)
     return () => {
@@ -3385,6 +3458,7 @@ export function MessengerView({
               }}
               className="min-h-0 flex-1 overflow-y-auto py-2"
             >
+              <div ref={contentRef}>
               {activeId && hasMore[activeId] && (
                 <div className="flex justify-center py-1">
                   <button type="button" onClick={loadOlder} className="px-3 py-1 rounded-md text-xs text-neutral-400 hover:text-white hover:bg-neutral-900">
@@ -3433,6 +3507,7 @@ export function MessengerView({
                   {...actions}
                 />
               ))}
+              </div>
             </div>
             {!atBottom && (
               <button
