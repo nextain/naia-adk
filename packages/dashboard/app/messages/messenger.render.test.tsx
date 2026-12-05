@@ -2292,4 +2292,32 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     )
     assert.doesNotMatch(htmlWithoutDev, /data-testid="workspace-dev-docs-tab"/)
   })
+
+  it("channel-scroll-lock: MessengerView keeps message-list at bottom on channel entry/switch and clears thread focusId on return", () => {
+    const html = render(<MessengerView initialState={state()} initialChannelId="work" disableStream now={now} />)
+    assert.match(html, /data-testid="message-list"/, "message-list container must render")
+    assert.doesNotMatch(
+      html,
+      /data-testid="jump-to-bottom-btn"/,
+      "jump-to-bottom-btn must remain hidden (atBottom=true) on channel entry",
+    )
+
+    const here = path.dirname(fileURLToPath(import.meta.url))
+    const viewSrc = fs.readFileSync(path.resolve(here, "./MessengerView.tsx"), "utf8")
+    assert.match(
+      viewSrc,
+      /shouldIgnoreScrollEvent\(/,
+      "MessengerView message-list onScroll must guard layout-expansion events with shouldIgnoreScrollEvent",
+    )
+    assert.match(
+      viewSrc,
+      /pendingChannelBottomRef/,
+      "MessengerView must track pendingChannelBottomRef for channel entry/switch auto-scroll",
+    )
+    assert.match(
+      viewSrc,
+      /onBackToChannel=\{\(\) => \{[\s\S]*?setFocusId\(null\)/,
+      "onBackToChannel must clear focusId when returning from thread root to main channel",
+    )
+  })
 })

@@ -1622,3 +1622,57 @@ describe("findDeveloperDocsTarget", () => {
     assert.equal(mod.findDeveloperDocsTarget([]), null)
   })
 })
+
+describe("shouldIgnoreScrollEvent", () => {
+  it("ignores layout-expansion scroll events during channel switch lock and allows user scroll-up after release", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.shouldIgnoreScrollEvent, "function", "shouldIgnoreScrollEvent export missing")
+    const shouldIgnoreScrollEvent = mod.shouldIgnoreScrollEvent as (opts: {
+      pendingChannelScroll: boolean
+      nowMs: number
+      lockUntilMs: number
+    }) => boolean
+
+    // Pending channel scroll always ignores scroll events even after time window
+    assert.equal(
+      shouldIgnoreScrollEvent({ pendingChannelScroll: true, nowMs: 2000, lockUntilMs: 1000 }),
+      true,
+    )
+    // Active time lock ignores scroll events even after pending flag clears
+    assert.equal(
+      shouldIgnoreScrollEvent({ pendingChannelScroll: false, nowMs: 1100, lockUntilMs: 1250 }),
+      true,
+    )
+    // Once pending is false and lock expired, scroll events are processed normally
+    assert.equal(
+      shouldIgnoreScrollEvent({ pendingChannelScroll: false, nowMs: 1250, lockUntilMs: 1250 }),
+      false,
+    )
+    assert.equal(
+      shouldIgnoreScrollEvent({ pendingChannelScroll: false, nowMs: 1500, lockUntilMs: 1250 }),
+      false,
+    )
+
+    // Simulate channel switch: scrollTop=0 with growing scrollHeight fires onScroll(nearBottom=false)
+    let stick = true
+    let atBottom = true
+    const onScroll = (nearBottom: boolean, state: { pendingChannelScroll: boolean; nowMs: number; lockUntilMs: number }) => {
+      if (shouldIgnoreScrollEvent(state)) return
+      stick = nearBottom
+      atBottom = nearBottom
+    }
+
+    onScroll(false, { pendingChannelScroll: true, nowMs: 1010, lockUntilMs: 1250 })
+    assert.equal(stick, true, "stick must stay true while pendingChannelScroll is active")
+    assert.equal(atBottom, true, "atBottom must stay true while pendingChannelScroll is active")
+
+    onScroll(false, { pendingChannelScroll: false, nowMs: 1200, lockUntilMs: 1250 })
+    assert.equal(stick, true, "stick must stay true while time lock is active")
+    assert.equal(atBottom, true, "atBottom must stay true while time lock is active")
+
+    // After lock release, user scrolling up sets stick=false and shows jump-to-bottom
+    onScroll(false, { pendingChannelScroll: false, nowMs: 1300, lockUntilMs: 1250 })
+    assert.equal(stick, false, "user scroll-up after lock release must set stick=false")
+    assert.equal(atBottom, false, "user scroll-up after lock release must set atBottom=false")
+  })
+})

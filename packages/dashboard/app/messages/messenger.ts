@@ -1684,6 +1684,17 @@ export function shouldAutoScrollToBottom(opts: AutoScrollOptions): boolean {
   return Boolean(opts.nearBottom)
 }
 
+export interface IgnoreScrollEventOptions {
+  pendingChannelScroll: boolean
+  nowMs: number
+  lockUntilMs: number
+}
+
+/** Ignore layout-expansion onScroll events while a channel switch/entry bottom-scroll lock is active. */
+export function shouldIgnoreScrollEvent(opts: IgnoreScrollEventOptions): boolean {
+  return Boolean(opts.pendingChannelScroll || opts.nowMs < opts.lockUntilMs)
+}
+
 export interface ScrollableContainerLike {
   scrollTop: number
   scrollHeight: number
