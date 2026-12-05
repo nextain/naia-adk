@@ -635,6 +635,7 @@ export type TranslationKey =
   | "msg.mentionsBtn"
   | "msg.forMeBtn"
   | "msg.myMentions"
+  | "msg.mentionsClear"
   | "msg.mentionsEmpty"
   | "msg.unreadSuffix"
   | "msg.searchPlaceholder"
