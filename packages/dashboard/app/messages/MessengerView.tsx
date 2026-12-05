@@ -141,6 +141,7 @@ export interface MessengerViewProps {
   // 시험용: 주면 처음 불러오기를 건너뛴다.
   initialState?: MessengerState
   initialPanel?: SidePanel
+  initialThreads?: ChannelThread[]
   initialChannelMembers?: ChannelMember[]
   initialShowCreateChannel?: boolean
   initialShowCreateDm?: boolean
@@ -1590,6 +1591,7 @@ export function MessengerView({
   viewerId = null,
   initialState,
   initialPanel = null,
+  initialThreads,
   initialChannelMembers,
   initialShowCreateChannel = false,
   initialShowCreateDm = false,
@@ -1711,7 +1713,7 @@ export function MessengerView({
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const [loadState, setLoadState] = useState<"idle" | "loading" | "error">(initialState ? "idle" : "loading")
   const [channelsError, setChannelsError] = useState(false)
-  const [threads, setThreads] = useState<ChannelThread[]>([])
+  const [threads, setThreads] = useState<ChannelThread[]>(initialThreads ?? [])
   const [showCreateThread, setShowCreateThread] = useState(false)
   const [newThreadTitle, setNewThreadTitle] = useState("")
   const [newThreadBody, setNewThreadBody] = useState("")
@@ -2565,7 +2567,7 @@ export function MessengerView({
             reply_to_id: null,
             thread_root_id: null,
             thread_title: activeThreadMeta.title,
-            created_at: now.toISOString(),
+            created_at: now instanceof Date ? now.toISOString() : new Date().toISOString(),
             edited_at: null,
             deleted_at: null,
             reactions: [],
