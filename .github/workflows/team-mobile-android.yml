@@ -41,8 +41,15 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Verify preinstalled Android SDK
+        run: |
+          ANDROID_SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$ANDROID_SDK_DIR" ] || [ ! -d "$ANDROID_SDK_DIR" ]; then
+            echo "Preinstalled Android SDK not found (ANDROID_HOME=${ANDROID_HOME:-}, ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-})" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$ANDROID_SDK_DIR" >> "$GITHUB_ENV"
+          echo "Using preinstalled Android SDK at $ANDROID_SDK_DIR"
 
       - name: Generate Capacitor app configuration
         working-directory: packages/team-mobile
@@ -51,6 +58,7 @@ jobs:
       - name: Install Capacitor CLI and Android platform
         working-directory: packages/team-mobile
         run: |
+          rm -f capacitor.config.ts
           npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
           npx @capacitor/cli add android
           npx @capacitor/cli sync android
