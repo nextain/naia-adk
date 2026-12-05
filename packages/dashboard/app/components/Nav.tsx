@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { isTopNavTabActive, visibleTopNavTabs } from "./nav-tabs"
+import { DEV_NAV_LINKS, isTopNavTabActive, visibleTopNavTabs } from "./nav-tabs"
 import { observeAxMessengerStatus } from "./ax-messenger-status.mjs"
 import { useI18n, useOptionalLocale } from "../i18n/provider.tsx"
 import { tFor } from "../i18n/index.ts"
@@ -315,18 +315,15 @@ export function Nav({
         {/* 개발자용 화면은 뒤로 뺀다. 좁은 화면에서는 숨긴다. */}
         <div className="hidden xl:flex items-center gap-1">
           <span className="px-2 text-xs text-neutral-600 whitespace-nowrap">{t("nav.devTools")}</span>
-          <Link href="/" className={tabClass(pathname === "/")}>
-            {t("nav.overview")}
-          </Link>
-          <Link href="/workspace" className={tabClass(isActive("/workspace"))}>
-            {t("nav.workspace")}
-          </Link>
-          <Link href="/skills" className={tabClass(isActive("/skills"))}>
-            {t("nav.skills")}
-          </Link>
-          <Link href="/settings" className={tabClass(isActive("/settings"))}>
-            {t("nav.settings")}
-          </Link>
+          {DEV_NAV_LINKS.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              className={tabClass(item.exact ? pathname === item.href : isActive(item.href))}
+            >
+              {t(item.labelKey)}
+            </Link>
+          ))}
         </div>
 
         <LocaleSwitcher />

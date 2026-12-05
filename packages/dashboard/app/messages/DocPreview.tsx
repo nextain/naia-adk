@@ -1,11 +1,11 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { ExternalLink, Maximize2, MessageSquareQuote, Minimize2, Pencil, X } from "lucide-react"
+import { ChevronDown, ChevronRight, ClipboardList, ExternalLink, Maximize2, MessageSquare, MessageSquareQuote, Minimize2, Pencil, X } from "lucide-react"
 import { DocMarkdown } from "../docs/DocMarkdown"
 import { saveDocument } from "../docs/DocEditor"
 import { docHref, inferTab } from "../docs/tabs"
-import { getMessengerStrings, resolveDocLink } from "./messenger"
+import { getMessengerStrings, resolveDocLink, searchMessages, type SearchResultItem } from "./messenger"
 import { useLocale, useT } from "../i18n/provider.tsx"
 
 type DocState =
@@ -21,6 +21,46 @@ export interface DocQuotePayload {
   quote: string
 }
 
+export interface DocBacklinkWorkItem {
+  id: string
+  title: string
+  role: string
+  status: string
+  due?: string | null
+  [key: string]: unknown
+}
+
+export interface DocBacklinksData {
+  messages: SearchResultItem[]
+  work: DocBacklinkWorkItem[]
+}
+
+export function extractDocBacklinkQueries(docKey: string, docPath?: string): string[] {
+  const out: string[] = []
+  const push = (v: string | undefined) => {
+    const cleaned = (v ?? "").trim().replace(/^\/d\//, "").replace(/^\/+/, "")
+    if (cleaned.length >= 3 && !out.includes(cleaned)) out.push(cleaned)
+  }
+  push(docKey)
+  push(docPath)
+  if (docPath && docPath.includes("/")) {
+    push(docPath.split("/").pop())
+  }
+  return out
+}
+
+export function matchBacklinkWorkItems(
+  items: readonly DocBacklinkWorkItem[],
+  queries: readonly string[],
+): DocBacklinkWorkItem[] {
+  const needles = queries.map((q) => q.toLowerCase()).filter((q) => q.length >= 3)
+  if (needles.length === 0) return []
+  return items.filter((item) => {
+    const haystack = JSON.stringify(item).toLowerCase()
+    return needles.some((n) => haystack.includes(n))
+  })
+}
+
 // 글 속 /d/<키> 또는 /docs?source=...&path=... 문서를 오른쪽 나뉜 창에서 기존 문서 보기(DocMarkdown)로 보여 준다.
 export function DocPreview({
   docKey,
@@ -32,6 +72,8 @@ export function DocPreview({
   initialEditing = false,
   expanded = false,
   onToggleExpand,
+  initialBacklinks,
+  initialBacklinksOpen = true,
 }: {
   docKey: string
   onClose: () => void
@@ -42,6 +84,8 @@ export function DocPreview({
   initialEditing?: boolean
   expanded?: boolean
   onToggleExpand?: () => void
+  initialBacklinks?: DocBacklinksData
+  initialBacklinksOpen?: boolean
 }) {
   const locale = useLocale()
   const t = useT()
@@ -52,6 +96,9 @@ export function DocPreview({
   const [draftContent, setDraftContent] = useState(initial?.kind === "ready" ? initial.content : "")
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [backlinks, setBacklinks] = useState<DocBacklinksData>(initialBacklinks ?? { messages: [], work: [] })
+  const [backlinksLoading, setBacklinksLoading] = useState(false)
+  const [backlinksOpen, setBacklinksOpen] = useState(initialBacklinksOpen)
   const bodyRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -72,6 +119,34 @@ export function DocPreview({
       alive = false
     }
   }, [docKey, fetchFn, initial])
+
+  const readyPath = state.kind === "ready" ? state.path : undefined
+  useEffect(() => {
+    if (initialBacklinks) return
+    if (!readyPath) return
+    const queries = extractDocBacklinkQueries(docKey, readyPath)
+    if (queries.length === 0) return
+    let alive = true
+    const impl = fetchFn ?? fetch
+    setBacklinksLoading(true)
+    const primaryQuery = queries[0]
+    Promise.all([
+      searchMessages(primaryQuery, undefined, 5, impl).catch(() => [] as SearchResultItem[]),
+      impl("/api/portal/ledger", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : { items: [] }))
+        .then((json: { items?: DocBacklinkWorkItem[] }) =>
+          matchBacklinkWorkItems(Array.isArray(json?.items) ? json.items : [], queries).slice(0, 5),
+        )
+        .catch(() => [] as DocBacklinkWorkItem[]),
+    ]).then(([messages, work]) => {
+      if (!alive) return
+      setBacklinks({ messages, work })
+      setBacklinksLoading(false)
+    })
+    return () => {
+      alive = false
+    }
+  }, [docKey, readyPath, fetchFn, initialBacklinks])
 
   const readSelection = useCallback(() => {
     if (typeof window === "undefined") return
@@ -279,6 +354,78 @@ export function DocPreview({
           {state.kind === "loading" && <p className="text-sm text-neutral-400">{S.docLoading}</p>}
           {state.kind === "error" && <p className="text-sm text-red-300">{S.docFailed}</p>}
           {renderedDoc}
+          {state.kind === "ready" && (
+            <div
+              data-testid="doc-backlinks-section"
+              className="mt-6 border-t border-neutral-800 pt-3"
+            >
+              <button
+                type="button"
+                data-testid="doc-backlinks-toggle"
+                onClick={() => setBacklinksOpen((prev) => !prev)}
+                aria-expanded={backlinksOpen}
+                className="flex w-full items-center gap-1.5 text-left text-xs font-semibold text-neutral-300 hover:text-white"
+              >
+                {backlinksOpen ? <ChevronDown className="w-3.5 h-3.5 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0" />}
+                <span>{t("msg.docBacklinksTitle")}</span>
+                <span className="ml-1 rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] font-normal text-neutral-400">
+                  {backlinks.messages.length + backlinks.work.length}
+                </span>
+              </button>
+              {backlinksOpen && (
+                <div className="mt-2 space-y-2.5 text-xs">
+                  {backlinksLoading ? (
+                    <p className="text-neutral-500">{t("msg.wsLoading")}</p>
+                  ) : backlinks.messages.length === 0 && backlinks.work.length === 0 ? (
+                    <p data-testid="doc-backlinks-empty" className="text-neutral-500">
+                      {t("msg.docBacklinksEmpty")}
+                    </p>
+                  ) : (
+                    <>
+                      {backlinks.messages.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-medium text-neutral-500">{t("msg.docBacklinksChats")}</div>
+                          {backlinks.messages.map((m) => (
+                            <a
+                              key={m.id}
+                              href={`/messages/${encodeURIComponent(m.channel_id)}/${encodeURIComponent(m.id)}`}
+                              data-testid={`doc-backlink-msg-${m.id}`}
+                              className="flex items-start gap-1.5 rounded-md border border-neutral-800/80 bg-neutral-900/50 px-2.5 py-1.5 text-neutral-300 hover:border-neutral-700 hover:text-white transition-colors"
+                            >
+                              <MessageSquare className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400" />
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate font-medium text-neutral-200">{m.author}</div>
+                                <div className="truncate text-[11px] text-neutral-400">{m.body}</div>
+                              </div>
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                      {backlinks.work.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-medium text-neutral-500">{t("msg.docBacklinksWork")}</div>
+                          {backlinks.work.map((w) => (
+                            <a
+                              key={w.id}
+                              href={`/work?id=${encodeURIComponent(w.id)}`}
+                              data-testid={`doc-backlink-work-${w.id}`}
+                              className="flex items-center gap-1.5 rounded-md border border-neutral-800/80 bg-neutral-900/50 px-2.5 py-1.5 text-neutral-300 hover:border-neutral-700 hover:text-white transition-colors"
+                            >
+                              <ClipboardList className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                              <span className="min-w-0 flex-1 truncate text-neutral-200">{w.title}</span>
+                              <span className="shrink-0 rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-400">
+                                {w.status}
+                              </span>
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </section>
