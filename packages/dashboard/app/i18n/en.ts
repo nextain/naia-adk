@@ -632,6 +632,7 @@ export const en = {
   "msg.visibilityPrivate": "Private",
   "msg.create": "Create",
   "msg.mentionsBtn": "@ Mentions",
+  "msg.forMeBtn": "For Me",
   "msg.myMentions": "My Mentions ({count})",
   "msg.mentionsEmpty": "No messages mentioning you.",
   "msg.unreadSuffix": " · Unread",

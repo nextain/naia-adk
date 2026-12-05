@@ -563,7 +563,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
           onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
-          className="flex-1 min-w-0 resize-none bg-transparent py-1 text-sm text-neutral-100 placeholder:text-neutral-500 focus:outline-none max-h-40 field-sizing-content"
+          className="flex-1 min-w-0 resize-none bg-transparent py-1 text-base sm:text-sm text-neutral-100 placeholder:text-neutral-500 focus:outline-none max-h-40 field-sizing-content"
         />
         <button
           type="button"

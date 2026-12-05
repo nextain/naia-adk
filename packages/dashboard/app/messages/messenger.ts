@@ -1168,13 +1168,42 @@ export interface MessengerState {
   messages: Record<string, Message[]>
   alerts: MessengerAlert[]
   roles?: readonly MentionRole[]
+  threadUnreadByRoot?: Record<string, number>
+}
+
+export function applyIncomingUnread(
+  state: MessengerState,
+  msg: Message,
+  viewerId: string | null | undefined,
+  activeChannelId: string | null | undefined,
+  activeThreadId: string | null | undefined,
+): MessengerState {
+  // The dashboard viewer is a person; an agent with the same name is someone else.
+  const mine = Boolean(viewerId && msg.author_id === viewerId && msg.author_kind !== "agent")
+  if (mine) return state
+  if (msg.thread_root_id) {
+    if (activeThreadId === msg.thread_root_id) return state
+    const prevMap = state.threadUnreadByRoot ?? {}
+    return {
+      ...state,
+      threadUnreadByRoot: {
+        ...prevMap,
+        [msg.thread_root_id]: (prevMap[msg.thread_root_id] ?? 0) + 1,
+      },
+    }
+  }
+  if (msg.channel_id === activeChannelId) return state
+  return {
+    ...state,
+    channels: state.channels.map((c) => (c.id === msg.channel_id ? { ...c, unread: c.unread + 1 } : c)),
+  }
 }
 
 export function applyStreamEvent(
   state: MessengerState,
   type: StreamEventType,
   data: any,
-  ctx: { activeChannelId: string | null; viewerId?: string | null },
+  ctx: { activeChannelId: string | null; activeThreadId?: string | null; viewerId?: string | null },
 ): { state: MessengerState; refetchChannel?: string; refetchChannels?: boolean; refetchPins?: string } {
   if (!data || typeof data !== "object") return { state }
   if (type === "pin_updated") {
@@ -1186,13 +1215,11 @@ export function applyStreamEvent(
     const list = state.messages[msg.channel_id]
     const known = list?.some((m) => m.id === msg.id)
     const messages = list ? { ...state.messages, [msg.channel_id]: upsertMessage(list, msg) } : state.messages
-    // The dashboard viewer is a person; an agent with the same name is someone else.
-    const mine = ctx.viewerId && msg.author_id === ctx.viewerId && msg.author_kind !== "agent"
-    const channels =
-      known || mine || msg.channel_id === ctx.activeChannelId
-        ? state.channels
-        : state.channels.map((c) => (c.id === msg.channel_id ? { ...c, unread: c.unread + 1 } : c))
-    return { state: { ...state, messages, channels } }
+    const nextState: MessengerState = { ...state, messages }
+    if (known) return { state: nextState }
+    return {
+      state: applyIncomingUnread(nextState, msg, ctx.viewerId, ctx.activeChannelId, ctx.activeThreadId ?? null),
+    }
   }
   if (type === "message_updated" || type === "message_deleted") {
     const msg = normalizeMessage(data)

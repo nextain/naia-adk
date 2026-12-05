@@ -631,6 +631,7 @@ export const ko = {
   "msg.visibilityPrivate": "비공개",
   "msg.create": "만들기",
   "msg.mentionsBtn": "@ 멘션",
+  "msg.forMeBtn": "나에게 온 메시지",
   "msg.myMentions": "내 멘션함 ({count})",
   "msg.mentionsEmpty": "나를 멘션한 메시지가 없습니다.",
   "msg.unreadSuffix": " · 미읽음",
