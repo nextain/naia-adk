@@ -788,6 +788,7 @@ export const ko = {
   "team.settingsSaved": "설정이 저장되었습니다.",
   "team.headerBadge": "NAIA Team",
   "team.newTeamLink": "새 팀 만들기",
+  "team.settingsToggle": "관리자 설정",
   "team.bridgePoolTitle": "연결된 NAIA Bridge 노드 · CLI 풀",
   "team.bridgePoolEmpty": "연결된 NAIA Bridge 노드가 아직 없습니다.",
   "team.bridgeOnline": "온라인",

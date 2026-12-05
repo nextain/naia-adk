@@ -789,6 +789,7 @@ export const en = {
   "team.settingsSaved": "Settings saved.",
   "team.headerBadge": "NAIA Team",
   "team.newTeamLink": "New Team",
+  "team.settingsToggle": "Team Settings",
   "team.bridgePoolTitle": "Connected NAIA Bridge Nodes & CLI Pool",
   "team.bridgePoolEmpty": "No NAIA Bridge nodes connected yet.",
   "team.bridgeOnline": "Online",
