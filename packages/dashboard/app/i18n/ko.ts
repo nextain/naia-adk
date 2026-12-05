@@ -680,6 +680,7 @@ export const ko = {
   "msg.wsDevDocs": "개발 문서",
   "msg.wsSchedule": "일정",
   "msg.workspaceToggle": "워크스페이스",
+  "msg.moreOptions": "더보기",
   "msg.profileHumanBadge": "사람",
   "msg.profileAgentBadge": "AI 에이전트",
   "msg.profileManagedChannels": "담당 채널",

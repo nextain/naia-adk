@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { AlertTriangle, ArrowDown, AtSign, Bell, BellOff, ChevronDown, ChevronLeft, ChevronRight, Download, Hash, Lock, MessageSquarePlus, PanelRight, Pin, Plus, Search, Settings, Smile, Upload, User, Users, X } from "lucide-react"
+import { AlertTriangle, ArrowDown, AtSign, Bell, BellOff, ChevronDown, ChevronLeft, ChevronRight, Download, Hash, Lock, MessageSquarePlus, MoreHorizontal, PanelRight, Pin, Plus, Search, Settings, Smile, Upload, User, Users, X } from "lucide-react"
 import {
   NOTIFY_OPT_IN_STORAGE_KEY,
   shouldNotifyIncomingMessage,
@@ -586,6 +586,7 @@ function ThreadHeaderControls({
   const [threadTitle, setThreadTitle] = useState(threadRoot.thread_title ?? "")
   const [confirmDeleteThread, setConfirmDeleteThread] = useState(false)
   const [threadBusy, setThreadBusy] = useState(false)
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
 
   useEffect(() => {
     setThreadTitle(threadRoot.thread_title ?? "")
@@ -844,6 +845,7 @@ export function ThreadMainView({
   const [threadTitle, setThreadTitle] = useState(threadRoot.thread_title ?? "")
   const [confirmDeleteThread, setConfirmDeleteThread] = useState(false)
   const [threadBusy, setThreadBusy] = useState(false)
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(initialAtBottom)
   const [atBottom, setAtBottom] = useState(initialAtBottom)
@@ -948,7 +950,7 @@ export function ThreadMainView({
   return (
     <div data-testid="thread-main-view" className="flex min-h-0 flex-1 flex-col">
       <div data-testid="thread-panel" className="flex min-h-0 flex-1 flex-col">
-        <header className="flex flex-wrap items-center gap-2 border-b border-neutral-800 px-3 sm:px-4 py-1.5 min-h-11 shrink-0">
+        <header className="flex sm:flex-wrap items-center gap-2 border-b border-neutral-800 px-3 sm:px-4 py-1.5 min-h-11 shrink-0">
           {onBackToList && (
             <button
               type="button"
@@ -983,7 +985,7 @@ export function ThreadMainView({
           </nav>
 
           {onRenameThread && isNonDm && (
-            <form onSubmit={submitRenameThread} className="flex items-center gap-1 shrink-0">
+            <form onSubmit={submitRenameThread} className="hidden sm:flex items-center gap-1 shrink-0">
               <input
                 type="text"
                 data-testid="thread-rename-input"
@@ -1005,14 +1007,14 @@ export function ThreadMainView({
             </form>
           )}
 
-          <div className="ml-auto flex items-center gap-1.5 shrink-0">
+          <div className="relative ml-auto flex items-center gap-1.5 shrink-0">
             {onUpdateThreadOwner && isNonDm && (
               <select
                 data-testid="thread-owner-select"
                 aria-label={t("msg.threadOwnerLabel")}
                 value={threadOwnerAgentId ?? ""}
                 onChange={(e) => void onUpdateThreadOwner(e.target.value || null)}
-                className="whitespace-nowrap shrink-0 max-w-44 rounded border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-xs text-neutral-200"
+                className="hidden sm:inline-flex whitespace-nowrap shrink-0 max-w-44 rounded border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-xs text-neutral-200"
               >
                 <option value="">{t("msg.threadOwnerInherit")}</option>
                 {roles.map((r) => (
@@ -1024,7 +1026,7 @@ export function ThreadMainView({
             )}
             {onDeleteThread && isNonDm && (
               confirmDeleteThread ? (
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="hidden sm:flex items-center gap-1 shrink-0">
                   <button
                     type="button"
                     data-testid="thread-delete-confirm"
@@ -1049,7 +1051,7 @@ export function ThreadMainView({
                   data-testid="thread-delete-btn"
                   disabled={threadBusy}
                   onClick={() => setConfirmDeleteThread(true)}
-                  className="whitespace-nowrap shrink-0 rounded border border-red-900/60 px-2 py-0.5 text-xs text-red-300 hover:bg-red-950/60 disabled:opacity-50"
+                  className="hidden sm:inline-flex whitespace-nowrap shrink-0 rounded border border-red-900/60 px-2 py-0.5 text-xs text-red-300 hover:bg-red-950/60 disabled:opacity-50"
                 >
                   {t("msg.threadDelete")}
                 </button>
@@ -1085,7 +1087,7 @@ export function ThreadMainView({
                 data-testid="workspace-drawer-toggle"
                 aria-pressed={workspaceOpen}
                 onClick={onToggleWorkspace}
-                className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                className={`hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
                   workspaceOpen
                     ? "border-neutral-600 bg-neutral-800 text-white"
                     : "border-neutral-800 bg-neutral-900/60 text-neutral-300 hover:bg-neutral-800 hover:text-white"
@@ -1094,6 +1096,52 @@ export function ThreadMainView({
                 <PanelRight className="w-3.5 h-3.5 shrink-0" />
                 <span>{t("msg.workspaceToggle")}</span>
               </button>
+            )}
+            <button
+              type="button"
+              data-testid="mobile-header-more-btn"
+              aria-label={t("msg.moreOptions")}
+              aria-expanded={mobileMoreOpen}
+              onClick={() => setMobileMoreOpen((v) => !v)}
+              className="sm:hidden inline-flex items-center justify-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 bg-neutral-900/60 p-1.5 text-neutral-300 hover:bg-neutral-800 hover:text-white"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+            {mobileMoreOpen && (
+              <div
+                data-testid="mobile-header-more-menu"
+                role="menu"
+                className="sm:hidden absolute right-0 top-9 z-40 w-48 rounded-md border border-neutral-700 bg-neutral-950 py-1 shadow-xl"
+              >
+                {onToggleWorkspace && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onToggleWorkspace()
+                      setMobileMoreOpen(false)
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 hover:bg-neutral-900"
+                  >
+                    <PanelRight className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+                    <span>{t("msg.workspaceToggle")}</span>
+                  </button>
+                )}
+                {onDeleteThread && isNonDm && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={threadBusy}
+                    onClick={() => {
+                      void handleConfirmDeleteThread()
+                      setMobileMoreOpen(false)
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-red-300 hover:bg-red-950/60 disabled:opacity-50"
+                  >
+                    <span>{t("msg.threadDelete")}</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </header>
@@ -1570,6 +1618,7 @@ export function MessengerView({
   const effectiveViewerId = viewerId ?? resolvedViewerId
   const [notifyPermission, setNotifyPermission] = useState<NotificationStatus>("default")
   const [notifyBusy, setNotifyBusy] = useState(false)
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEventLike | null>(initialInstallPrompt)
 
   useEffect(() => {
@@ -3060,7 +3109,7 @@ export function MessengerView({
                     type="button"
                     data-testid="channel-visibility-badge"
                     onClick={openSettings}
-                    className="inline-flex items-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 bg-neutral-900/70 px-2 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                    className="hidden sm:inline-flex items-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 bg-neutral-900/70 px-2 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-800 hover:text-white"
                   >
                     {activeChannel.visibility === "private" ? t("msg.visibilityPrivate") : t("msg.visibilityPublic")}
                   </button>
@@ -3068,7 +3117,7 @@ export function MessengerView({
                     type="button"
                     data-testid="channel-owner-badge"
                     onClick={openSettings}
-                    className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-0.5 text-[11px] hover:text-white ${
+                    className={`hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-0.5 text-[11px] hover:text-white ${
                       ownerName
                         ? "border-blue-800/80 bg-blue-950/60 text-blue-200 hover:bg-blue-900/60"
                         : "border-neutral-800 bg-neutral-900/70 text-neutral-400 hover:bg-neutral-800"
@@ -3085,7 +3134,7 @@ export function MessengerView({
                       setShowCreateThread((v) => !v)
                       setCreateThreadError(null)
                     }}
-                    className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                    className="hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-neutral-800 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
                   >
                     <span>{t("msg.newThread")}</span>
                   </button>
@@ -3095,7 +3144,7 @@ export function MessengerView({
                     title={t("msg.membersAndSettings")}
                     aria-label={t("msg.membersAndSettings")}
                     onClick={openSettings}
-                    className="inline-flex items-center justify-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 p-1.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                    className="hidden sm:inline-flex items-center justify-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 p-1.5 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
                   >
                     <Settings className="w-3.5 h-3.5" />
                   </button>
@@ -3130,7 +3179,7 @@ export function MessengerView({
                 data-testid="workspace-drawer-toggle"
                 aria-pressed={panel?.kind === "workspace"}
                 onClick={() => setPanel((prev) => (prev?.kind === "workspace" ? null : { kind: "workspace", tab: "docs" }))}
-                className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                className={`hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
                   panel?.kind === "workspace"
                     ? "border-neutral-600 bg-neutral-800 text-white"
                     : "border-neutral-800 bg-neutral-900/60 text-neutral-300 hover:bg-neutral-800 hover:text-white"
@@ -3139,7 +3188,7 @@ export function MessengerView({
                 <PanelRight className="w-3.5 h-3.5 shrink-0" />
                 <span>{t("msg.workspaceToggle")}</span>
               </button>
-              <form data-testid="message-search-form" onSubmit={handleSearch} className="relative flex items-center">
+              <form data-testid="message-search-form" onSubmit={handleSearch} className="hidden sm:flex relative items-center">
                 <Search className="pointer-events-none absolute left-2 w-3.5 h-3.5 text-neutral-500" />
                 <input
                   type="search"
@@ -3150,6 +3199,65 @@ export function MessengerView({
                   className="w-36 sm:w-52 rounded-md border border-neutral-800 bg-neutral-900 pl-7 pr-2 py-1 text-xs text-neutral-100 placeholder:text-neutral-500 focus:border-neutral-600 focus:outline-none"
                 />
               </form>
+              <button
+                type="button"
+                data-testid="mobile-header-more-btn"
+                aria-label={t("msg.moreOptions")}
+                aria-expanded={mobileMoreOpen}
+                onClick={() => setMobileMoreOpen((v) => !v)}
+                className="sm:hidden inline-flex items-center justify-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 bg-neutral-900/60 p-1.5 text-neutral-300 hover:bg-neutral-800 hover:text-white"
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
+              {mobileMoreOpen && (
+                <div
+                  data-testid="mobile-header-more-menu"
+                  role="menu"
+                  className="sm:hidden absolute right-0 top-9 z-40 w-48 rounded-md border border-neutral-700 bg-neutral-950 py-1 shadow-xl"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setPanel((prev) => (prev?.kind === "workspace" ? null : { kind: "workspace", tab: "docs" }))
+                      setMobileMoreOpen(false)
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 hover:bg-neutral-900"
+                  >
+                    <PanelRight className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+                    <span>{t("msg.workspaceToggle")}</span>
+                  </button>
+                  {activeChannel && activeChannel.kind !== "dm" && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowCreateThread((v) => !v)
+                          setCreateThreadError(null)
+                          setMobileMoreOpen(false)
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 hover:bg-neutral-900"
+                      >
+                        <MessageSquarePlus className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+                        <span>{t("msg.newThread")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPanel((p) => (p?.kind === "channel-settings" ? null : { kind: "channel-settings" }))
+                          setMobileMoreOpen(false)
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 hover:bg-neutral-900"
+                      >
+                        <Settings className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+                        <span>{t("msg.membersAndSettings")}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
               {searchOpen && (
                 <div
                   data-testid="message-search-results"
