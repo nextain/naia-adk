@@ -797,4 +797,10 @@ export const en = {
   "team.bridgeReviewIsolatedFallback": "Isolated Session Fallback",
   "team.bridgeReviewUnconfigured": "Unconfigured",
   "team.bridgeAdvisoryAddSecondCli": "Add 1 more CLI to enable cross-provider review",
+  "team.invitesTitle": "Members & One-Time Invite Links",
+  "team.inviteCreateBtn": "Create Invite Link",
+  "team.inviteCreating": "Creating...",
+  "team.inviteCreatedLabel": "One-Time Invite Link",
+  "team.membersEmpty": "No team members yet.",
+  "team.planLabel": "Plan",
 } satisfies TranslationDict
