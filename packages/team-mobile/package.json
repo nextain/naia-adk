@@ -1,0 +1,13 @@
+{
+  "name": "@naia-adk/team-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "node scripts/generate-capacitor-config.mjs",
+    "test": "node --import tsx --test src/team-mobile.test.ts"
+  }
+}
