@@ -790,6 +790,7 @@ export type TranslationKey =
   | "team.settingsSaved"
   | "team.headerBadge"
   | "team.newTeamLink"
+  | "team.settingsToggle"
   | "team.bridgePoolTitle"
   | "team.bridgePoolEmpty"
   | "team.bridgeOnline"
