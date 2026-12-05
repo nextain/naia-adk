@@ -71,6 +71,17 @@ describe("SettingsView workspace identity", () => {
     assert.ok(html.includes("disabled"))
     assert.ok(html.includes(en["settings.displayName.readOnly"]))
   })
+  it("renders settings-skills-link to /skills in ko and en", () => {
+    const koHtml = renderToStaticMarkup(<SettingsView snapshot={snap} locale="ko" />)
+    assert.match(koHtml, /data-testid="settings-skills-link"/)
+    assert.match(koHtml, /href="\/skills"/)
+    assert.match(koHtml, /에이전트 스킬/)
+
+    const enHtml = renderToStaticMarkup(<SettingsView snapshot={snap} locale="en" />)
+    assert.match(enHtml, /data-testid="settings-skills-link"/)
+    assert.match(enHtml, /href="\/skills"/)
+    assert.match(enHtml, /Agent Skills/)
+  })
 })
 
 describe("submitDisplayName interaction", () => {
