@@ -1,0 +1,217 @@
+import * as webpush from 'web-push'
+import type { MessengerMessage, MessengerStore, PushSubscriptionRaw } from './messenger-store.js'
+
+export const DEFAULT_VAPID_SUBJECT = 'mailto:noreply@localhost'
+export const MAX_PUSH_BODY_LENGTH = 140
+
+export interface VapidConfig {
+  publicKey: string
+  privateKey: string
+  subject: string
+}
+
+export interface WebPushPayload {
+  title: string
+  body: string
+  url: string
+  channel_id: string
+  message_id: string
+}
+
+export interface PushSender {
+  sendNotification(
+    subscription: { endpoint: string; keys: { p256dh: string; auth: string } },
+    payload: string,
+  ): Promise<void>
+}
+
+export interface MessengerPushLogger {
+  warn(obj: Record<string, unknown>, msg: string): void
+}
+
+export interface MessengerPushOptions {
+  env?: NodeJS.ProcessEnv
+  publicKey?: string
+  privateKey?: string
+  subject?: string
+  sender?: PushSender
+  logger?: MessengerPushLogger
+}
+
+export function resolveVapidPublicKey(
+  env: NodeJS.ProcessEnv = process.env,
+  override?: string,
+): string | null {
+  const raw = override !== undefined ? override : env.NAIA_PUSH_VAPID_PUBLIC_KEY
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  return trimmed ? trimmed : null
+}
+
+export function resolveVapidConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  overrides?: { publicKey?: string; privateKey?: string; subject?: string },
+): VapidConfig | null {
+  const publicKey = resolveVapidPublicKey(env, overrides?.publicKey)
+  const rawPrivate = overrides?.privateKey !== undefined ? overrides.privateKey : env.NAIA_PUSH_VAPID_PRIVATE_KEY
+  const privateKey = typeof rawPrivate === 'string' ? rawPrivate.trim() : ''
+  if (!publicKey || !privateKey) return null
+  const rawSubject = overrides?.subject !== undefined ? overrides.subject : env.NAIA_PUSH_VAPID_SUBJECT
+  const subject = typeof rawSubject === 'string' && rawSubject.trim() ? rawSubject.trim() : DEFAULT_VAPID_SUBJECT
+  return { publicKey, privateKey, subject }
+}
+
+export function summarizePushBody(body: string, maxLength: number = MAX_PUSH_BODY_LENGTH): string {
+  const normalized = String(body ?? '').replace(/\s+/g, ' ').trim()
+  if (normalized.length <= maxLength) return normalized
+  return `${normalized.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`
+}
+
+export function buildWebPushPayload(input: {
+  channelId: string
+  channelName: string
+  channelKind: string
+  messageId: string
+  authorLabel: string
+  body: string
+}): WebPushPayload {
+  const title =
+    input.channelKind === 'dm'
+      ? `DM · ${input.authorLabel}`
+      : `#${input.channelName} · ${input.authorLabel}`
+  return {
+    title,
+    body: summarizePushBody(input.body),
+    url: `/messages/${encodeURIComponent(input.channelId)}/${encodeURIComponent(input.messageId)}`,
+    channel_id: input.channelId,
+    message_id: input.messageId,
+  }
+}
+
+export function createWebPushSender(vapid: VapidConfig): PushSender {
+  return {
+    async sendNotification(subscription, payload) {
+      await webpush.sendNotification(subscription, payload, {
+        vapidDetails: {
+          subject: vapid.subject,
+          publicKey: vapid.publicKey,
+          privateKey: vapid.privateKey,
+        },
+      })
+    },
+  }
+}
+
+function extractHttpStatus(error: unknown): number | null {
+  if (!error || typeof error !== 'object') return null
+  const raw = (error as { statusCode?: unknown; status?: unknown }).statusCode
+    ?? (error as { status?: unknown }).status
+  const num = Number(raw)
+  return Number.isInteger(num) ? num : null
+}
+
+export class MessengerPushDispatcher {
+  private readonly store: MessengerStore
+  private readonly env: NodeJS.ProcessEnv
+  private readonly publicKeyOverride?: string
+  private readonly privateKeyOverride?: string
+  private readonly subjectOverride?: string
+  private readonly customSender?: PushSender
+  private readonly logger?: MessengerPushLogger
+
+  constructor(store: MessengerStore, opts: MessengerPushOptions = {}) {
+    this.store = store
+    this.env = opts.env ?? process.env
+    this.publicKeyOverride = opts.publicKey
+    this.privateKeyOverride = opts.privateKey
+    this.subjectOverride = opts.subject
+    this.customSender = opts.sender
+    this.logger = opts.logger
+  }
+
+  getPublicKey(): string | null {
+    return resolveVapidPublicKey(this.env, this.publicKeyOverride)
+  }
+
+  private getActiveSender(): PushSender | null {
+    if (this.customSender) return this.customSender
+    const vapid = resolveVapidConfig(this.env, {
+      publicKey: this.publicKeyOverride,
+      privateKey: this.privateKeyOverride,
+      subject: this.subjectOverride,
+    })
+    if (!vapid) return null
+    return createWebPushSender(vapid)
+  }
+
+  private resolveSubscriptions(
+    channel: { id: string; kind: string; visibility: string },
+    authorId: string,
+  ): PushSubscriptionRaw[] {
+    if (channel.kind === 'dm' || channel.visibility === 'private') {
+      const authorLower = authorId.toLowerCase()
+      const memberRows = this.store.db
+        .prepare('SELECT member_id FROM channel_members WHERE channel_id=?')
+        .all(channel.id) as Array<{ member_id: string }>
+      const recipients = memberRows
+        .map((row) => String(row.member_id))
+        .filter((memberId) => memberId.toLowerCase() !== authorLower)
+      if (recipients.length === 0) return []
+      return this.store.listRawPushSubscriptionsForActors(recipients)
+    }
+    return this.store.listAllRawPushSubscriptions(authorId)
+  }
+
+  async dispatchForMessage(message: MessengerMessage): Promise<void> {
+    const sender = this.getActiveSender()
+    if (!sender) return
+
+    const channel = this.store.db
+      .prepare('SELECT id, name, kind, visibility FROM channels WHERE id=?')
+      .get(message.channel_id) as { id: string; name: string; kind: string; visibility: string } | undefined
+    if (!channel) return
+
+    const subscriptions = this.resolveSubscriptions(channel, message.author_id)
+    if (subscriptions.length === 0) return
+
+    const authorLabel = (message.author_name && message.author_name.trim()) || message.author_id
+    const payload = buildWebPushPayload({
+      channelId: message.channel_id,
+      channelName: channel.name,
+      channelKind: channel.kind,
+      messageId: message.id,
+      authorLabel,
+      body: message.body,
+    })
+    const serialized = JSON.stringify(payload)
+
+    await Promise.allSettled(
+      subscriptions.map(async (sub) => {
+        try {
+          await sender.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              keys: { p256dh: sub.p256dh, auth: sub.auth },
+            },
+            serialized,
+          )
+        } catch (error) {
+          const status = extractHttpStatus(error)
+          if (status === 404 || status === 410) {
+            try {
+              this.store.deletePushSubscriptionByEndpoint(sub.endpoint)
+            } catch (cleanupErr) {
+              this.logger?.warn(
+                { err: String((cleanupErr as any)?.message ?? cleanupErr), endpoint: sub.endpoint },
+                'Failed to delete expired push subscription',
+              )
+            }
+          }
+          this.logger?.warn(
+            { err: String((error as any)?.message ?? error), status, endpoint: sub.endpoint },
+            'VAPID web push notification failed',
+          )
+        }
+      }),
+    )
+  }
+}
