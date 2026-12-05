@@ -147,13 +147,28 @@ with sync_playwright() as p:
         page.locator('[data-testid="workspace-drawer-toggle"]').click()
     page.locator('[data-testid="workspace-drawer"]').wait_for(state="visible", timeout=10000)
     page.wait_for_timeout(400)
-    if page.locator('[data-testid="workspace-doc-folder"]', has_text="common").count() > 0:
-        page.locator('[data-testid="workspace-doc-folder"]', has_text="common").first.click()
+    common_folder = page.locator('[data-testid="workspace-doc-folder"]', has_text="common")
+    if common_folder.count() > 0:
+        common_folder.first.click()
         page.wait_for_timeout(400)
-    if page.locator('[data-testid="workspace-doc-file"]').count() > 0:
-        page.locator('[data-testid="workspace-doc-file"]').first.click()
-        page.locator('[data-testid="doc-preview"]').wait_for(state="visible", timeout=10000)
-        page.wait_for_timeout(300)
+    roadmap_item = page.locator('[data-testid="workspace-doc-item"]', has_text="naia-team-roadmap.md")
+    roadmap_item.first.wait_for(state="visible", timeout=10000)
+    roadmap_item.first.click()
+    edit_btn = page.locator('[data-testid="doc-preview-edit-btn"]')
+    edit_btn.wait_for(state="visible", timeout=10000)
+    assert edit_btn.is_visible(), "Expected doc-preview-edit-btn to be visible after opening naia-team-roadmap.md"
+    page.wait_for_function(
+        """() => {
+            const drawer = document.querySelector('[data-testid="workspace-drawer"]');
+            const text = drawer ? drawer.textContent || '' : '';
+            return text.includes('NAIA Team 2026 Q4 로드맵') && text.includes('단일 크레딧 과금 + 7일 유예');
+        }""",
+        timeout=10000,
+    )
+    drawer_text = page.locator('[data-testid="workspace-drawer"]').inner_text()
+    assert "NAIA Team 2026 Q4 로드맵" in drawer_text, "Expected seeded roadmap title in DocPreview"
+    assert "단일 크레딧 과금 + 7일 유예" in drawer_text, "Expected seeded roadmap body in DocPreview"
+    page.wait_for_timeout(300)
     sc2 = os.path.join(out_dir, "02-team-workspace-messenger.png")
     page.screenshot(path=sc2, full_page=False)
     captured.append(sc2)
