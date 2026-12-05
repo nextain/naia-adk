@@ -5,6 +5,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { createServer } from '../server.js'
+import { computeAutoModelRouting } from './portal-teams.js'
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -240,5 +241,196 @@ describe('portal-teams API', () => {
     expect(fetched.statusCode).toBe(200)
     expect(fetched.json().custom_domain).toBe('team.example.io')
     expect(fetched.json().model_routing.fallback_order).toEqual(['claude', 'codex'])
+  })
+})
+
+describe('computeAutoModelRouting', () => {
+  it('assigns cross-provider review when 2+ CLIs are detected', () => {
+    const routing = computeAutoModelRouting([
+      { cli: 'agy', models: ['gemini-4-pro', 'gemini-4-flash'] },
+      { cli: 'claude', models: ['claude-sonnet-4'] },
+    ])
+    expect(routing).toMatchObject({
+      shared_single_cli: false,
+      tier3: 'agy:high',
+      tier2_dev: 'agy:med',
+      tier2_review: 'claude:review',
+      review_mode: 'cross_provider',
+      fallback_order: ['agy', 'claude'],
+    })
+  })
+
+  it('assigns cross-family review when 1 CLI has 2+ model families', () => {
+    const routing = computeAutoModelRouting([
+      { cli: 'agy', models: ['gemini-4', 'claude-4'] },
+    ])
+    expect(routing).toMatchObject({
+      shared_single_cli: true,
+      tier3: 'agy:gemini-4:high',
+      tier2_dev: 'agy:gemini-4:med',
+      tier2_review: 'agy:claude-4',
+      review_mode: 'cross_family',
+      fallback_order: ['agy'],
+    })
+  })
+
+  it('falls back to isolated session with advisory when 1 CLI has <=1 model', () => {
+    const routing = computeAutoModelRouting([
+      { cli: 'codex', models: ['gpt-5'] },
+    ])
+    expect(routing).toMatchObject({
+      shared_single_cli: true,
+      review_mode: 'isolated_session_fallback',
+      advisory_add_second_cli: true,
+      fallback_order: ['codex'],
+    })
+  })
+
+  it('keeps defaults and marks unconfigured when CLI pool is empty', () => {
+    const routing = computeAutoModelRouting([])
+    expect(routing).toMatchObject({
+      shared_single_cli: true,
+      tier3: 'high',
+      tier2_dev: 'med',
+      tier2_review: 'cross_model',
+      review_mode: 'unconfigured',
+      fallback_order: [],
+    })
+  })
+})
+
+describe('portal-teams bridge pairing, nodes, and heartbeat API', () => {
+  it('pairs a bridge node with one-time token, auto-computes routing, rejects token reuse with 401, lists nodes, and handles heartbeat', async () => {
+    const { app, dbPath, ownerHeaders, memberHeaders } = await fixture()
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams',
+      headers: ownerHeaders,
+      payload: {
+        name: 'Bridge Lab',
+        slug: 'bridge-lab',
+        execution_mode: 'local_bridge',
+        preset: 'product',
+      },
+    })
+    expect(created.statusCode).toBe(201)
+    const { pairing_token } = created.json()
+
+    // Invalid token -> 401
+    const badPair = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/bridge-lab/bridge/pair',
+      headers: ownerHeaders,
+      payload: {
+        pairing_token: 'wrong-token-value-123456',
+        node_name: 'macbook-pro',
+        host_os: 'darwin',
+        cli_pool: [{ cli: 'agy', models: ['gemini-4'] }],
+      },
+    })
+    expect(badPair.statusCode).toBe(401)
+
+    // Valid token -> 201 + auto-computed routing + consumes token
+    const paired = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/bridge-lab/bridge/pair',
+      headers: ownerHeaders,
+      payload: {
+        pairing_token,
+        node_name: 'workstation-01',
+        host_os: 'linux',
+        cli_pool: [
+          { cli: 'agy', models: ['gemini-4-pro'] },
+          { cli: 'claude', models: ['claude-sonnet-4'] },
+        ],
+      },
+    })
+    expect(paired.statusCode).toBe(201)
+    const pairBody = paired.json()
+    expect(pairBody.node).toMatchObject({
+      node_name: 'workstation-01',
+      host_os: 'linux',
+      mode: 'local_bridge',
+      status: 'online',
+      cli_pool: [
+        { cli: 'agy', models: ['gemini-4-pro'] },
+        { cli: 'claude', models: ['claude-sonnet-4'] },
+      ],
+    })
+    expect(typeof pairBody.node.id).toBe('string')
+    expect(pairBody.model_routing).toMatchObject({
+      shared_single_cli: false,
+      tier3: 'agy:high',
+      tier2_dev: 'agy:med',
+      tier2_review: 'claude:review',
+      review_mode: 'cross_provider',
+      fallback_order: ['agy', 'claude'],
+    })
+
+    // Verify token hash is consumed (NULL) in DB
+    const db = new DatabaseSync(dbPath)
+    const tenantRow = db
+      .prepare('SELECT bridge_pairing_token_hash FROM team_tenants WHERE slug = ?')
+      .get('bridge-lab') as { bridge_pairing_token_hash: string | null }
+    db.close()
+    expect(tenantRow.bridge_pairing_token_hash).toBeNull()
+
+    // Reusing the same pairing token -> 401
+    const reuse = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/bridge-lab/bridge/pair',
+      headers: ownerHeaders,
+      payload: {
+        pairing_token,
+        node_name: 'attacker-box',
+        host_os: 'linux',
+        cli_pool: [],
+      },
+    })
+    expect(reuse.statusCode).toBe(401)
+
+    // GET /bridge/nodes returns registered node to member/admin
+    const nodesRes = await app.inject({
+      method: 'GET',
+      url: '/api/portal/teams/bridge-lab/bridge/nodes',
+      headers: memberHeaders,
+    })
+    expect(nodesRes.statusCode).toBe(200)
+    const nodesBody = nodesRes.json()
+    expect(nodesBody.nodes).toHaveLength(1)
+    expect(nodesBody.nodes[0]).toMatchObject({
+      id: pairBody.node.id,
+      node_name: 'workstation-01',
+      host_os: 'linux',
+      mode: 'local_bridge',
+      status: 'online',
+    })
+
+    // POST /heartbeat updates last_seen_at, status, and optional cli_pool
+    const hb = await app.inject({
+      method: 'POST',
+      url: `/api/portal/teams/bridge-lab/bridge/nodes/${pairBody.node.id}/heartbeat`,
+      headers: ownerHeaders,
+      payload: {
+        cli_pool: [
+          { cli: 'agy', models: ['gemini-4-pro'] },
+          { cli: 'claude', models: ['claude-sonnet-4'] },
+          { cli: 'codex', models: ['gpt-5'] },
+        ],
+      },
+    })
+    expect(hb.statusCode).toBe(200)
+    expect(hb.json().node.status).toBe('online')
+    expect(hb.json().node.cli_pool).toHaveLength(3)
+
+    // Non-existent node heartbeat -> 404
+    const missingHb = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/bridge-lab/bridge/nodes/nonexistent-node/heartbeat',
+      headers: ownerHeaders,
+      payload: {},
+    })
+    expect(missingHb.statusCode).toBe(404)
   })
 })

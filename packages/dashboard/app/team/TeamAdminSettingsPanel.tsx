@@ -4,12 +4,35 @@ import React, { useState } from "react"
 import { getDict } from "../i18n/index"
 import type { Locale } from "../i18n/types"
 
+export type TeamReviewMode =
+  | "cross_provider"
+  | "cross_family"
+  | "isolated_session_fallback"
+  | "unconfigured"
+
+export interface TeamCliPoolEntry {
+  cli: string
+  models: string[]
+}
+
+export interface TeamBridgeNode {
+  id: string
+  node_name: string
+  host_os: string
+  mode: string
+  cli_pool: TeamCliPoolEntry[]
+  status: string
+  last_seen_at: number
+}
+
 export interface TeamModelRouting {
   shared_single_cli: boolean
   tier3: string
   tier2_dev: string
   tier2_review: string
   fallback_order: string[]
+  review_mode?: TeamReviewMode
+  advisory_add_second_cli?: boolean
 }
 
 export interface TeamAdminSettingsPanelProps {
@@ -18,6 +41,7 @@ export interface TeamAdminSettingsPanelProps {
   locale?: Locale
   initialRouting?: Partial<TeamModelRouting>
   initialCustomDomain?: string | null
+  initialBridgeNodes?: TeamBridgeNode[]
   onSaved?: (settings: { model_routing: TeamModelRouting; custom_domain: string | null }) => void
 }
 
@@ -27,6 +51,7 @@ export function TeamAdminSettingsPanel({
   locale = "ko",
   initialRouting,
   initialCustomDomain = "",
+  initialBridgeNodes = [],
   onSaved,
 }: TeamAdminSettingsPanelProps) {
   const dict = getDict(locale)
@@ -99,6 +124,18 @@ export function TeamAdminSettingsPanel({
     }
   }
 
+  const reviewMode = initialRouting?.review_mode
+  const reviewModeLabel =
+    reviewMode === "cross_provider"
+      ? dict["team.bridgeReviewCrossProvider"]
+      : reviewMode === "cross_family"
+        ? dict["team.bridgeReviewCrossFamily"]
+        : reviewMode === "isolated_session_fallback"
+          ? dict["team.bridgeReviewIsolatedFallback"]
+          : dict["team.bridgeReviewUnconfigured"]
+  const showSingleModelAdvisory =
+    Boolean(initialRouting?.advisory_add_second_cli) || reviewMode === "isolated_session_fallback"
+
   return (
     <section
       data-testid="team-admin-routing-panel"
@@ -110,6 +147,88 @@ export function TeamAdminSettingsPanel({
       }}
     >
       <h2 style={{ marginTop: 0 }}>{dict["team.adminTitle"]}</h2>
+
+      <div
+        data-testid="team-bridge-pool-card"
+        style={{
+          marginBottom: "1.25rem",
+          padding: "0.95rem 1rem",
+          border: "1px solid var(--border, #d0d7de)",
+          borderRadius: 10,
+          background: "var(--surface-muted, #f6f8fa)",
+        }}
+      >
+        <div style={{ fontWeight: 700, marginBottom: 8 }}>{dict["team.bridgePoolTitle"]}</div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 10, fontSize: 13 }}>
+          <span style={{ padding: "2px 8px", borderRadius: 999, background: "#dbeafe", color: "#1e40af" }}>
+            {dict["team.routingTier3"]}: <strong>{tier3}</strong>
+          </span>
+          <span style={{ padding: "2px 8px", borderRadius: 999, background: "#e0e7ff", color: "#3730a3" }}>
+            {dict["team.routingTier2Dev"]}: <strong>{tier2Dev}</strong>
+          </span>
+          <span style={{ padding: "2px 8px", borderRadius: 999, background: "#dcfce7", color: "#166534" }}>
+            {dict["team.routingTier2Review"]}: <strong>{reviewModeLabel}</strong>
+          </span>
+        </div>
+
+        {showSingleModelAdvisory && (
+          <div
+            data-testid="team-bridge-advisory-badge"
+            style={{
+              marginBottom: 10,
+              padding: "6px 10px",
+              borderRadius: 8,
+              background: "#fef3c7",
+              color: "#92400e",
+              fontSize: 13,
+              fontWeight: 500,
+            }}
+          >
+            {dict["team.bridgeAdvisoryAddSecondCli"]}
+          </div>
+        )}
+
+        {initialBridgeNodes.length === 0 ? (
+          <div style={{ fontSize: 13, color: "var(--text-muted, #57606a)" }}>{dict["team.bridgePoolEmpty"]}</div>
+        ) : (
+          <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 6 }}>
+            {initialBridgeNodes.map((node) => {
+              const online = node.status === "online"
+              return (
+                <li
+                  key={node.id}
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "6px 8px",
+                    borderRadius: 6,
+                    background: "var(--surface, #fff)",
+                    border: "1px solid var(--border, #d0d7de)",
+                    fontSize: 13,
+                  }}
+                >
+                  <strong>{node.node_name}</strong>
+                  <span
+                    style={{
+                      padding: "1px 7px",
+                      borderRadius: 999,
+                      fontSize: 12,
+                      background: online ? "#dcfce7" : "#f1f5f9",
+                      color: online ? "#166534" : "#475569",
+                    }}
+                  >
+                    {online ? dict["team.bridgeOnline"] : dict["team.bridgeOffline"]}
+                  </span>
+                  <span style={{ color: "var(--text-muted, #57606a)" }}>{node.host_os}</span>
+                  <span>{node.cli_pool.map((c) => c.cli).join(", ")}</span>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
       <form onSubmit={handleSave}>
         <div style={{ marginBottom: "0.85rem" }}>
           <label style={{ marginRight: 16, cursor: "pointer" }}>
