@@ -1676,3 +1676,14 @@ export function scrollContainerToBottom(
     })
   }
 }
+
+/** Create an onReply handler that selects the reply target and focuses the composer immediately. */
+export function createReplySelectHandler(
+  setReplyTarget: (m: Message) => void,
+  focusComposer: () => void,
+): (m: Message) => void {
+  return (m: Message) => {
+    setReplyTarget(m)
+    focusComposer()
+  }
+}

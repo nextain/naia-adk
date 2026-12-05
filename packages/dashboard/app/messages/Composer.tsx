@@ -272,11 +272,18 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
 
   React.useEffect(() => {
     if (!focusSignal) return
-    const el = areaRef.current
-    if (!el) return
-    el.focus()
-    const end = el.value.length
-    el.setSelectionRange(end, end)
+    const focusTextarea = () => {
+      const el = areaRef.current
+      if (!el) return
+      el.focus()
+      const end = el.value.length
+      el.setSelectionRange(end, end)
+    }
+    focusTextarea()
+    const rafId = typeof requestAnimationFrame === "function" ? requestAnimationFrame(focusTextarea) : 0
+    return () => {
+      if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId)
+    }
   }, [focusSignal])
 
   const mention = mentionClosed ? null : mentionQueryAt(text, caret)
