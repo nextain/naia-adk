@@ -1,7 +1,7 @@
 "use client"
 
-import React, { useCallback, useEffect, useRef, useState } from "react"
-import { Calendar, CheckCircle2, ClipboardList, ExternalLink, FilePlus2, FileText, Folder, Maximize2, MessageSquareQuote, Minimize2, X } from "lucide-react"
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Calendar, CheckCircle2, ClipboardList, ExternalLink, FilePlus2, FileText, Folder, Maximize2, MessageSquareQuote, Minimize2, Search, X } from "lucide-react"
 import { DocPreview, type DocQuotePayload } from "./DocPreview"
 import { useLocale, useT } from "../i18n/provider.tsx"
 import type { Locale } from "../i18n/types.ts"
@@ -154,7 +154,7 @@ export function parsePortalFolderResponse(
     const files: WorkspaceDocFile[] = []
     for (const entry of json.entries) {
       if (!entry || typeof entry.name !== "string") continue
-      if (entry.type === "directory") {
+      if (entry.type === "directory" || entry.type === "dir") {
         folders.push(entry.name)
       } else {
         files.push({
@@ -188,6 +188,104 @@ export function normalizeNewDocPath(folderPath: string, rawName: string): string
   return prefix ? `${prefix}/${withExt}` : withExt
 }
 
+export interface FlattenedPortalDoc {
+  source: string
+  name: string
+  path: string
+  title?: string
+}
+
+export function flattenPortalTree(
+  sources: WorkspaceDocSource[],
+  activeSource?: string,
+): FlattenedPortalDoc[] {
+  const out: FlattenedPortalDoc[] = []
+  const targetSources = activeSource
+    ? sources.filter((s) => s.name === activeSource)
+    : sources
+
+  const walk = (sourceName: string, nodes: PortalTreeNode[] | undefined, prefix: string) => {
+    if (!Array.isArray(nodes)) return
+    for (const node of nodes) {
+      if (!node || typeof node.name !== "string") continue
+      const fullPath = node.path ?? (prefix ? `${prefix}/${node.name}` : node.name)
+      if (node.type === "directory" || node.type === "dir" || Array.isArray(node.children)) {
+        walk(sourceName, node.children, fullPath)
+      } else {
+        out.push({
+          source: sourceName,
+          name: node.name,
+          path: fullPath,
+          ...(typeof node.title === "string" && node.title ? { title: node.title } : {}),
+        })
+      }
+    }
+  }
+
+  for (const src of targetSources) {
+    if (!src || typeof src.name !== "string") continue
+    walk(src.name, src.tree, "")
+  }
+  return out
+}
+
+export function filterFlattenedDocs(
+  docs: FlattenedPortalDoc[],
+  query: string,
+  limit = 40,
+): FlattenedPortalDoc[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return []
+  const matches: FlattenedPortalDoc[] = []
+  for (const doc of docs) {
+    const haystack = `${doc.title ?? ""} ${doc.name} ${doc.path}`.toLowerCase()
+    if (haystack.includes(q)) {
+      matches.push(doc)
+      if (matches.length >= limit) break
+    }
+  }
+  return matches
+}
+
+export function pickDefaultDoc(
+  source: WorkspaceDocSource | null | undefined,
+): FlattenedPortalDoc | null {
+  if (!source) return null
+  const docs = flattenPortalTree([source])
+  if (docs.length === 0) return null
+
+  const depth = (p: string) => p.split("/").length
+  const readmes = docs
+    .filter((d) => d.name.toLowerCase() === "readme.md")
+    .sort((a, b) => depth(a.path) - depth(b.path))
+  if (readmes.length > 0) return readmes[0]
+
+  const indexes = docs
+    .filter((d) => d.name.toLowerCase() === "index.md")
+    .sort((a, b) => depth(a.path) - depth(b.path))
+  if (indexes.length > 0) return indexes[0]
+
+  const firstMd = docs.find((d) => d.name.toLowerCase().endsWith(".md"))
+  return firstMd ?? null
+}
+
+export function resolveAutoSelectedDocKey({
+  hasInitialDocs,
+  userBrowsingList,
+  selectedDocKey,
+  source,
+}: {
+  hasInitialDocs: boolean
+  userBrowsingList: boolean
+  selectedDocKey: string | null
+  source: WorkspaceDocSource | null | undefined
+}): string | null {
+  if (selectedDocKey) return selectedDocKey
+  if (hasInitialDocs || userBrowsingList) return null
+  const picked = pickDefaultDoc(source)
+  return picked ? `/d/${picked.source}/${picked.path}` : null
+}
+
 export function parsePortalLedgerResponse(
   json: { items?: WorkspaceWorkItem[] } | null | undefined,
 ): WorkspaceWorkItem[] {
@@ -210,6 +308,8 @@ export function WorkspaceDrawer({
   onQuoteDocToChat,
   fetchFn = fetch,
   initialData,
+  initialSelectedDocKey = null,
+  initialDocSearch = "",
   expanded = false,
   onToggleExpand,
 }: {
@@ -220,13 +320,17 @@ export function WorkspaceDrawer({
   onQuoteDocToChat?: (payload: DocQuotePayload) => void
   fetchFn?: typeof fetch
   initialData?: WorkspaceInitialData
+  initialSelectedDocKey?: string | null
+  initialDocSearch?: string
   expanded?: boolean
   onToggleExpand?: () => void
 }) {
   const locale = useLocale()
   const t = useT()
 
-  const [selectedDocKey, setSelectedDocKey] = useState<string | null>(null)
+  const [selectedDocKey, setSelectedDocKey] = useState<string | null>(initialSelectedDocKey)
+  const [userBrowsingList, setUserBrowsingList] = useState(false)
+  const [docSearchQuery, setDocSearchQuery] = useState(initialDocSearch)
   const [newDocOpen, setNewDocOpen] = useState(false)
   const [newDocName, setNewDocName] = useState("")
   const [newDocContent, setNewDocContent] = useState("")
@@ -320,6 +424,15 @@ export function WorkspaceDrawer({
           setDocsState({ sources: [], source: "", path: "", folders: [], files: [] })
           setDocsStatus("ready")
           return
+        }
+        const autoKey = resolveAutoSelectedDocKey({
+          hasInitialDocs: Boolean(initialData?.docs),
+          userBrowsingList: false,
+          selectedDocKey: null,
+          source: sources[0],
+        })
+        if (autoKey) {
+          setSelectedDocKey((prev) => prev ?? autoKey)
         }
         void loadFolder(sources[0].name, "", sources)
       })
@@ -426,6 +539,285 @@ export function WorkspaceDrawer({
       (docsState.path === "developer" || docsState.path.startsWith("developer/")),
   )
 
+  const flattenedDocs = useMemo(
+    () => flattenPortalTree(docsState.sources, docsState.source || undefined),
+    [docsState.sources, docsState.source],
+  )
+  const trimmedSearch = docSearchQuery.trim()
+  const searchResults = useMemo(
+    () => filterFlattenedDocs(flattenedDocs, trimmedSearch, 40),
+    [flattenedDocs, trimmedSearch],
+  )
+
+  const openDoc = useCallback((docKey: string) => {
+    setUserBrowsingList(false)
+    setSelectedDocKey(docKey)
+  }, [])
+
+  const backToDocList = useCallback(() => {
+    setUserBrowsingList(true)
+    setSelectedDocKey(null)
+  }, [])
+
+  const selectedDocLabel = useMemo(() => {
+    if (!selectedDocKey) return ""
+    const stripped = selectedDocKey.replace(/^\/d\/[^/]+\//, "")
+    const match = flattenedDocs.find((d) => `/d/${d.source}/${d.path}` === selectedDocKey)
+    return match?.title ? `${match.title} (${stripped})` : stripped
+  }, [selectedDocKey, flattenedDocs])
+
+  const docsExplorerPane = (
+    <div className="p-3 space-y-2.5">
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-500" />
+        <input
+          type="search"
+          data-testid="workspace-doc-search"
+          value={docSearchQuery}
+          onChange={(e) => setDocSearchQuery(e.target.value)}
+          placeholder={t("msg.wsDocSearchPlaceholder")}
+          className="w-full rounded-md border border-neutral-800 bg-neutral-900/80 py-1.5 pl-7 pr-2 text-xs text-neutral-100 placeholder-neutral-500 focus:border-blue-500 focus:outline-none"
+        />
+      </div>
+      <div className="flex items-center justify-between gap-2">
+        {docsState.sources.length > 1 || devTarget ? (
+          <div className="flex flex-wrap gap-1 min-w-0">
+            {docsState.sources.length > 1 &&
+              docsState.sources.map((src) => (
+                <button
+                  key={src.name}
+                  type="button"
+                  onClick={() => void loadFolder(src.name, "")}
+                  className={`rounded px-2 py-0.5 text-xs ${
+                    docsState.source === src.name && !devDocsActive
+                      ? "bg-neutral-800 text-white"
+                      : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
+                  }`}
+                >
+                  {src.label ?? src.name}
+                </button>
+              ))}
+            {devTarget && (
+              <button
+                type="button"
+                data-testid="workspace-dev-docs-tab"
+                onClick={() => void loadFolder(devTarget.source, devTarget.path)}
+                className={`rounded px-2 py-0.5 text-xs ${
+                  devDocsActive
+                    ? "bg-neutral-800 text-white"
+                    : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
+                }`}
+              >
+                {t("msg.wsDevDocs")}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div />
+        )}
+        {docsState.source && (
+          <button
+            type="button"
+            data-testid="workspace-new-doc-btn"
+            onClick={() => {
+              setNewDocOpen((v) => !v)
+              setNewDocError(null)
+            }}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1 text-xs font-medium text-neutral-200 hover:border-neutral-500 hover:text-white whitespace-nowrap"
+          >
+            <FilePlus2 className="w-3.5 h-3.5" />
+            <span>{t("msg.wsNewDoc")}</span>
+          </button>
+        )}
+      </div>
+      {newDocOpen && docsState.source && (
+        <form
+          data-testid="workspace-new-doc-form"
+          className="space-y-2 rounded-md border border-neutral-800 bg-neutral-900/70 p-2.5"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            const targetPath = normalizeNewDocPath(docsState.path, newDocName)
+            if (!targetPath || creatingDoc) return
+            setCreatingDoc(true)
+            setNewDocError(null)
+            try {
+              const res = await fetchFn(
+                `/api/portal/doc?source=${encodeURIComponent(docsState.source)}&path=${encodeURIComponent(targetPath)}`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ content: newDocContent }),
+                },
+              )
+              if (res.ok) {
+                setNewDocOpen(false)
+                setNewDocName("")
+                setNewDocContent("")
+                await loadFolder(docsState.source, docsState.path)
+                openDoc(`/d/${docsState.source}/${targetPath}`)
+              } else if (res.status === 409) {
+                setNewDocError(t("msg.wsNewDocExists"))
+              } else {
+                setNewDocError(t("msg.wsNewDocCreateFailed"))
+              }
+            } catch {
+              setNewDocError(t("msg.wsNewDocCreateFailed"))
+            } finally {
+              setCreatingDoc(false)
+            }
+          }}
+        >
+          <input
+            type="text"
+            data-testid="workspace-new-doc-name"
+            value={newDocName}
+            onChange={(e) => setNewDocName(e.target.value)}
+            placeholder={t("msg.wsNewDocNamePlaceholder")}
+            className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100 placeholder-neutral-500 focus:border-blue-500 focus:outline-none"
+          />
+          <textarea
+            data-testid="workspace-new-doc-content"
+            rows={5}
+            value={newDocContent}
+            onChange={(e) => setNewDocContent(e.target.value)}
+            placeholder={t("msg.wsNewDocContentPlaceholder")}
+            className="w-full resize-y rounded border border-neutral-700 bg-neutral-950 p-2 font-mono text-xs text-neutral-100 placeholder-neutral-500 focus:border-blue-500 focus:outline-none"
+          />
+          {newDocError && <p className="text-xs text-red-300">{newDocError}</p>}
+          <div className="flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              data-testid="workspace-new-doc-cancel"
+              onClick={() => {
+                setNewDocOpen(false)
+                setNewDocError(null)
+              }}
+              className="rounded border border-neutral-700 px-2.5 py-1 text-xs text-neutral-300 hover:text-white"
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="submit"
+              data-testid="workspace-new-doc-save"
+              disabled={creatingDoc || !newDocName.trim()}
+              className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+            >
+              {creatingDoc ? t("common.saving") : t("common.save")}
+            </button>
+          </div>
+        </form>
+      )}
+      {trimmedSearch ? (
+        searchResults.length === 0 ? (
+          <p className="text-xs text-neutral-500">{t("msg.wsDocSearchEmpty")}</p>
+        ) : (
+          <ul className="space-y-1">
+            {searchResults.map((doc) => {
+              const docKey = `/d/${doc.source}/${doc.path}`
+              const displayLabel = doc.title || doc.name
+              const tooltipTitle = doc.title ? `${doc.title} (${doc.path})` : doc.path
+              const isSelected = selectedDocKey === docKey
+              return (
+                <li
+                  key={`s:${doc.source}:${doc.path}`}
+                  className={`flex items-center justify-between gap-2 rounded-md px-2 py-1.5 ${
+                    isSelected ? "bg-neutral-800/80" : "hover:bg-neutral-900"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    data-testid="workspace-doc-item"
+                    title={tooltipTitle}
+                    onClick={() => openDoc(docKey)}
+                    className="flex min-w-0 flex-1 flex-col text-left text-xs text-neutral-100 hover:text-white"
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <FileText className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                      <span className="truncate">{displayLabel}</span>
+                    </span>
+                    <span className="pl-5 truncate text-[10px] text-neutral-500">{doc.path}</span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )
+      ) : (
+        <>
+          {docsState.path && (
+            <button
+              type="button"
+              onClick={() => void loadFolder(docsState.source, parentPath)}
+              className="text-xs text-neutral-400 hover:text-white"
+            >
+              ← ../{parentPath}
+            </button>
+          )}
+          {docsStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
+          {docsStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
+          {docsStatus === "ready" && docsState.folders.length === 0 && docsState.files.length === 0 && (
+            <p className="text-xs text-neutral-500">{t("msg.wsDocsEmpty")}</p>
+          )}
+          <ul className="space-y-1">
+            {docsState.folders.map((folder) => (
+              <li key={`f:${folder}`}>
+                <button
+                  type="button"
+                  data-testid="workspace-doc-folder"
+                  onClick={() => void loadFolder(docsState.source, docsState.path ? `${docsState.path}/${folder}` : folder)}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-900"
+                >
+                  <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="truncate">{folder}</span>
+                </button>
+              </li>
+            ))}
+            {docsState.files.map((file) => {
+              const docKey = `/d/${docsState.source}/${file.path}`
+              const href = `/docs?source=${encodeURIComponent(docsState.source)}&path=${encodeURIComponent(file.path)}`
+              const displayLabel = file.title || file.name
+              const tooltipTitle = file.title ? `${file.title} (${file.name})` : file.name
+              const isSelected = selectedDocKey === docKey
+              return (
+                <li
+                  key={`d:${file.path}`}
+                  className={`flex items-center justify-between gap-2 rounded-md px-2 py-1.5 ${
+                    isSelected ? "bg-neutral-800/80" : "hover:bg-neutral-900"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    data-testid="workspace-doc-item"
+                    title={tooltipTitle}
+                    onClick={() => openDoc(docKey)}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs text-neutral-100 hover:text-white"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                    <span className="truncate">{displayLabel}</span>
+                  </button>
+                  {onCiteToChat && (
+                    <button
+                      type="button"
+                      data-testid="workspace-cite-btn"
+                      title={t("msg.wsCiteInChat")}
+                      onClick={() =>
+                        onCiteToChat(formatWorkspaceCite("docs", { title: displayLabel, href }, locale))
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                    >
+                      <MessageSquareQuote className="w-3 h-3" />
+                      <span>{t("msg.wsCite")}</span>
+                    </button>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </>
+      )}
+    </div>
+  )
+
   return (
     <section
       data-testid="workspace-drawer"
@@ -492,22 +884,49 @@ export function WorkspaceDrawer({
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {tab === "docs" && selectedDocKey ? (
+        {tab === "docs" && expanded ? (
+          <div data-testid="workspace-docs-split" className="flex h-full min-h-0">
+            <div className="w-64 shrink-0 border-r border-neutral-800 overflow-y-auto">
+              {docsExplorerPane}
+            </div>
+            <div className="flex-1 min-w-0 overflow-y-auto">
+              {selectedDocKey ? (
+                <DocPreview
+                  docKey={selectedDocKey}
+                  onClose={backToDocList}
+                  onQuoteToChat={onQuoteDocToChat}
+                  fetchFn={fetchFn}
+                  expanded={expanded}
+                  onToggleExpand={onToggleExpand}
+                />
+              ) : (
+                <div className="flex h-full items-center justify-center p-4 text-xs text-neutral-500">
+                  {t("msg.wsDocsEmpty")}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : tab === "docs" && selectedDocKey ? (
           <div className="flex h-full min-h-0 flex-col">
-            <div className="border-b border-neutral-800 px-3 py-1.5">
+            <div className="flex items-center justify-between gap-2 border-b border-neutral-800 px-3 py-1.5">
               <button
                 type="button"
                 data-testid="workspace-doc-back"
-                onClick={() => setSelectedDocKey(null)}
-                className="text-xs text-neutral-300 hover:text-white"
+                onClick={backToDocList}
+                className="shrink-0 text-xs text-neutral-300 hover:text-white"
               >
                 {t("msg.wsBackToList")}
               </button>
+              {selectedDocLabel && (
+                <span className="truncate text-xs text-neutral-400" title={selectedDocLabel}>
+                  {selectedDocLabel}
+                </span>
+              )}
             </div>
             <div className="min-h-0 flex-1">
               <DocPreview
                 docKey={selectedDocKey}
-                onClose={() => setSelectedDocKey(null)}
+                onClose={backToDocList}
                 onQuoteToChat={onQuoteDocToChat}
                 fetchFn={fetchFn}
                 expanded={expanded}
@@ -516,201 +935,7 @@ export function WorkspaceDrawer({
             </div>
           </div>
         ) : tab === "docs" ? (
-          <div className="p-3 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              {docsState.sources.length > 1 || devTarget ? (
-                <div className="flex flex-wrap gap-1 min-w-0">
-                  {docsState.sources.length > 1 &&
-                    docsState.sources.map((src) => (
-                      <button
-                        key={src.name}
-                        type="button"
-                        onClick={() => void loadFolder(src.name, "")}
-                        className={`rounded px-2 py-0.5 text-xs ${
-                          docsState.source === src.name && !devDocsActive
-                            ? "bg-neutral-800 text-white"
-                            : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
-                        }`}
-                      >
-                        {src.label ?? src.name}
-                      </button>
-                    ))}
-                  {devTarget && (
-                    <button
-                      type="button"
-                      data-testid="workspace-dev-docs-tab"
-                      onClick={() => void loadFolder(devTarget.source, devTarget.path)}
-                      className={`rounded px-2 py-0.5 text-xs ${
-                        devDocsActive
-                          ? "bg-neutral-800 text-white"
-                          : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
-                      }`}
-                    >
-                      {t("msg.wsDevDocs")}
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div />
-              )}
-              {docsState.source && (
-                <button
-                  type="button"
-                  data-testid="workspace-new-doc-btn"
-                  onClick={() => {
-                    setNewDocOpen((v) => !v)
-                    setNewDocError(null)
-                  }}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1 text-xs font-medium text-neutral-200 hover:border-neutral-500 hover:text-white whitespace-nowrap"
-                >
-                  <FilePlus2 className="w-3.5 h-3.5" />
-                  <span>{t("msg.wsNewDoc")}</span>
-                </button>
-              )}
-            </div>
-            {newDocOpen && docsState.source && (
-              <form
-                data-testid="workspace-new-doc-form"
-                className="space-y-2 rounded-md border border-neutral-800 bg-neutral-900/70 p-2.5"
-                onSubmit={async (e) => {
-                  e.preventDefault()
-                  const targetPath = normalizeNewDocPath(docsState.path, newDocName)
-                  if (!targetPath || creatingDoc) return
-                  setCreatingDoc(true)
-                  setNewDocError(null)
-                  try {
-                    const res = await fetchFn(
-                      `/api/portal/doc?source=${encodeURIComponent(docsState.source)}&path=${encodeURIComponent(targetPath)}`,
-                      {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ content: newDocContent }),
-                      },
-                    )
-                    if (res.ok) {
-                      setNewDocOpen(false)
-                      setNewDocName("")
-                      setNewDocContent("")
-                      await loadFolder(docsState.source, docsState.path)
-                      setSelectedDocKey(`/d/${docsState.source}/${targetPath}`)
-                    } else if (res.status === 409) {
-                      setNewDocError(t("msg.wsNewDocExists"))
-                    } else {
-                      setNewDocError(t("msg.wsNewDocCreateFailed"))
-                    }
-                  } catch {
-                    setNewDocError(t("msg.wsNewDocCreateFailed"))
-                  } finally {
-                    setCreatingDoc(false)
-                  }
-                }}
-              >
-                <input
-                  type="text"
-                  data-testid="workspace-new-doc-name"
-                  value={newDocName}
-                  onChange={(e) => setNewDocName(e.target.value)}
-                  placeholder={t("msg.wsNewDocNamePlaceholder")}
-                  className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100 placeholder-neutral-500 focus:border-blue-500 focus:outline-none"
-                />
-                <textarea
-                  data-testid="workspace-new-doc-content"
-                  rows={5}
-                  value={newDocContent}
-                  onChange={(e) => setNewDocContent(e.target.value)}
-                  placeholder={t("msg.wsNewDocContentPlaceholder")}
-                  className="w-full resize-y rounded border border-neutral-700 bg-neutral-950 p-2 font-mono text-xs text-neutral-100 placeholder-neutral-500 focus:border-blue-500 focus:outline-none"
-                />
-                {newDocError && <p className="text-xs text-red-300">{newDocError}</p>}
-                <div className="flex items-center justify-end gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="workspace-new-doc-cancel"
-                    onClick={() => {
-                      setNewDocOpen(false)
-                      setNewDocError(null)
-                    }}
-                    className="rounded border border-neutral-700 px-2.5 py-1 text-xs text-neutral-300 hover:text-white"
-                  >
-                    {t("common.cancel")}
-                  </button>
-                  <button
-                    type="submit"
-                    data-testid="workspace-new-doc-save"
-                    disabled={creatingDoc || !newDocName.trim()}
-                    className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
-                  >
-                    {creatingDoc ? t("common.saving") : t("common.save")}
-                  </button>
-                </div>
-              </form>
-            )}
-            {docsState.path && (
-              <button
-                type="button"
-                onClick={() => void loadFolder(docsState.source, parentPath)}
-                className="text-xs text-neutral-400 hover:text-white"
-              >
-                ← ../{parentPath}
-              </button>
-            )}
-            {docsStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
-            {docsStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
-            {docsStatus === "ready" && docsState.folders.length === 0 && docsState.files.length === 0 && (
-              <p className="text-xs text-neutral-500">{t("msg.wsDocsEmpty")}</p>
-            )}
-            <ul className="space-y-1">
-              {docsState.folders.map((folder) => (
-                <li key={`f:${folder}`}>
-                  <button
-                    type="button"
-                    data-testid="workspace-doc-folder"
-                    onClick={() => void loadFolder(docsState.source, docsState.path ? `${docsState.path}/${folder}` : folder)}
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-900"
-                  >
-                    <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span className="truncate">{folder}</span>
-                  </button>
-                </li>
-              ))}
-              {docsState.files.map((file) => {
-                const href = `/docs?source=${encodeURIComponent(docsState.source)}&path=${encodeURIComponent(file.path)}`
-                const displayLabel = file.title || file.name
-                const tooltipTitle = file.title ? `${file.title} (${file.name})` : file.name
-                return (
-                  <li
-                    key={`d:${file.path}`}
-                    className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 hover:bg-neutral-900"
-                  >
-                    <button
-                      type="button"
-                      data-testid="workspace-doc-item"
-                      title={tooltipTitle}
-                      onClick={() => setSelectedDocKey(`/d/${docsState.source}/${file.path}`)}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs text-neutral-100 hover:text-white"
-                    >
-                      <FileText className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                      <span className="truncate">{displayLabel}</span>
-                    </button>
-                    {onCiteToChat && (
-                      <button
-                        type="button"
-                        data-testid="workspace-cite-btn"
-                        title={t("msg.wsCiteInChat")}
-                        onClick={() =>
-                          onCiteToChat(formatWorkspaceCite("docs", { title: displayLabel, href }, locale))
-                        }
-                        className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
-                      >
-                        <MessageSquareQuote className="w-3 h-3" />
-                        <span>{t("msg.wsCite")}</span>
-                      </button>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-          </div>
+          docsExplorerPane
         ) : tab === "schedule" ? (
           <div className="p-3 space-y-2">
             {scheduleStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
