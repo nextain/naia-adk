@@ -20,6 +20,18 @@ export const TOP_NAV_TABS: readonly TopNavTabItem[] = [
   { id: "ax-messenger", label: "Matrix 대화", href: "/ax/messenger", requiresBoard: false },
 ]
 
+export interface DevNavLinkItem {
+  href: string
+  labelKey: "nav.overview" | "nav.workspace" | "nav.settings"
+  exact?: boolean
+}
+
+export const DEV_NAV_LINKS: readonly DevNavLinkItem[] = [
+  { href: "/", labelKey: "nav.overview", exact: true },
+  { href: "/workspace", labelKey: "nav.workspace" },
+  { href: "/settings", labelKey: "nav.settings" },
+]
+
 const TOP_NAV_TAB_LABELS: Record<Locale, Record<TopNavTabId, string>> = {
   ko: {
     docs: "문서",
