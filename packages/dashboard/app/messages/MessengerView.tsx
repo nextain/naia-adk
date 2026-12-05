@@ -2804,19 +2804,6 @@ export function MessengerView({
                   </button>
                 )
               })()}
-              {installPrompt && (
-                <button
-                  type="button"
-                  data-testid="pwa-install-btn"
-                  onClick={() => void handleInstallPwa()}
-                  title={t("msg.installApp")}
-                  aria-label={t("msg.installApp")}
-                  className="h-7 inline-flex items-center gap-1 rounded-md border border-blue-700/70 bg-blue-950/60 px-2 text-[11px] font-medium text-blue-200 hover:bg-blue-900/70 hover:text-white transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Download className="w-3 h-3 shrink-0" />
-                  <span>{t("msg.installApp")}</span>
-                </button>
-              )}
             </div>
           </div>
           {showCreateDm && (
@@ -2942,6 +2929,24 @@ export function MessengerView({
               }}
             />
           </div>
+          {installPrompt && (
+            <div
+              data-testid="sidebar-pwa-footer"
+              className="shrink-0 border-t border-neutral-800/70 px-2 py-2"
+            >
+              <button
+                type="button"
+                data-testid="pwa-install-btn"
+                onClick={() => void handleInstallPwa()}
+                title={t("msg.installApp")}
+                aria-label={t("msg.installApp")}
+                className="flex w-full h-8 items-center justify-center gap-1.5 rounded-md border border-blue-700/70 bg-blue-950/60 px-2.5 text-xs font-medium text-blue-200 hover:bg-blue-900/70 hover:text-white transition-colors whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>{t("msg.installApp")}</span>
+              </button>
+            </div>
+          )}
         </aside>
 
         <section
