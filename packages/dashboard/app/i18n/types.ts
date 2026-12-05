@@ -815,5 +815,16 @@ export type TranslationKey =
   | "team.billingStatusSoftFrozen"
   | "team.billingGraceDaysSuffix"
   | "team.billingSoftFrozenNote"
+  | "team.domainVerifyTitle"
+  | "team.domainVerifyBtn"
+  | "team.domainVerifying"
+  | "team.domainTlsActive"
+  | "team.domainTlsPending"
+  | "team.onpremTitle"
+  | "team.onpremDesc"
+  | "team.onpremGenerateBtn"
+  | "team.onpremGenerating"
+  | "team.onpremDockerLabel"
+  | "team.onpremSystemdLabel"
 
 export type TranslationDict = Record<TranslationKey, string>
