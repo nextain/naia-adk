@@ -1464,4 +1464,43 @@ describe("UX Polish helpers (last-channel restore, drag-and-drop, composer histo
     queued[0]()
     assert.equal(el.scrollTop, 680)
   })
+
+  it("createReplySelectHandler sets replyTarget and triggers composer focus immediately", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.createReplySelectHandler, "function")
+    const createReplySelectHandler = mod.createReplySelectHandler as (
+      setReplyTarget: (m: Message) => void,
+      focusComposer: () => void,
+    ) => (m: Message) => void
+
+    const calls: string[] = []
+    let target: Message | null = null
+    let focusSignal = 0
+    const onReply = createReplySelectHandler(
+      (m) => {
+        target = m
+        calls.push("reply")
+      },
+      () => {
+        focusSignal += 1
+        calls.push("focus")
+      },
+    )
+
+    const sample: Message = {
+      id: "m-focus-1",
+      channel_id: "ch-1",
+      thread_root_id: null,
+      author_id: "alice",
+      author_kind: "human",
+      body: "hello",
+      created_at: "2026-12-05T04:00:00Z",
+      reactions: [],
+      attachments: [],
+    }
+    onReply(sample)
+    assert.equal(target?.id, "m-focus-1")
+    assert.equal(focusSignal, 1)
+    assert.deepEqual(calls, ["reply", "focus"])
+  })
 })
