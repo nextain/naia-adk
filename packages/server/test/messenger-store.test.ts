@@ -998,4 +998,67 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('threadMessages returns root and replies even when root is outside latest 50 channel messages, and enforces 403/404', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'msg-th-msgs-'));
+    const dbPath = join(dir, 'messenger.db');
+    try {
+      const store = new MessengerStore(dbPath);
+      const human = { id: 'owner', kind: 'human' as const };
+      const outsider = { id: 'outsider', kind: 'human' as const };
+      const pub = store.createChannel({ id: 'busy-ch', name: '바쁜채널', visibility: 'public' }, human);
+      const priv = store.createChannel({ id: 'priv-ch', name: '비공개채널', visibility: 'private' }, human);
+
+      const { message: root } = store.createChannelThread(pub.id, human, { title: '오래된 스레드', body: '루트 글' });
+      const r1 = store.createMessage(pub.id, human, '첫 답글', root.id, false, { threadRootId: root.id });
+      const r2 = store.createMessage(pub.id, human, '둘째 답글', root.id, false, { threadRootId: root.id });
+      const rDeleted = store.createMessage(pub.id, human, '삭제될 답글', root.id, false, { threadRootId: root.id });
+      store.deleteMessage(human, rDeleted.id);
+
+      // Push root outside the latest 50 messages
+      for (let i = 0; i < 60; i++) {
+        store.createMessage(pub.id, human, `채널 메시지 ${i}`);
+      }
+      const recent50 = store.messages(pub.id, human, undefined, 50);
+      expect(recent50.some((m) => m.id === root.id)).toBe(false);
+
+      const res = (store as any).threadMessages(pub.id, root.id, human);
+      expect(res.root.id).toBe(root.id);
+      expect(res.root.thread_title).toBe('오래된 스레드');
+      expect(res.messages.map((m: any) => m.id)).toEqual([r1.id, r2.id]);
+
+      // Private channel access check -> 403
+      const { message: privRoot } = store.createChannelThread(priv.id, human, { title: '비밀 스레드', body: '비밀' });
+      let err403: any;
+      try {
+        (store as any).threadMessages(priv.id, privRoot.id, outsider);
+      } catch (e) {
+        err403 = e;
+      }
+      expect(err403?.statusCode).toBe(403);
+
+      // Missing root -> 404
+      let err404Missing: any;
+      try {
+        (store as any).threadMessages(pub.id, 'nonexistent-root-id', human);
+      } catch (e) {
+        err404Missing = e;
+      }
+      expect(err404Missing?.statusCode).toBe(404);
+
+      // Deleted root -> 404
+      store.deleteChannelThread(human, pub.id, root.id);
+      let err404Deleted: any;
+      try {
+        (store as any).threadMessages(pub.id, root.id, human);
+      } catch (e) {
+        err404Deleted = e;
+      }
+      expect(err404Deleted?.statusCode).toBe(404);
+
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
