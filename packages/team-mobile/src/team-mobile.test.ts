@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, existsSync, rmSync } from "node:fs";
+import {
+  readFileSync,
+  existsSync,
+  rmSync,
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -234,6 +242,20 @@ describe("Android workflow & multi-tenant hygiene", () => {
     );
   });
 
+  it("copies and runs configure-android-permissions.mjs between cap add android and cap sync android", () => {
+    const yml = readFileSync(workflowPath, "utf8");
+    assert.match(
+      yml,
+      /cp\s+packages\/team-mobile\/scripts\/configure-android-permissions\.mjs\s+"\$STAGE_DIR\/"/,
+      "workflow must copy configure-android-permissions.mjs into $STAGE_DIR",
+    );
+    assert.match(
+      yml,
+      /npx\s+cap\s+add\s+android[\s\S]*?node\s+configure-android-permissions\.mjs\s+android[\s\S]*?npx\s+cap\s+sync\s+android/,
+      "workflow must run node configure-android-permissions.mjs android after npx cap add android and before npx cap sync android",
+    );
+  });
+
   it("generates both capacitor.config.json and www/app-config.json with valid appId and server.url", () => {
     const scriptPath = path.join(pkgRoot, "scripts", "generate-capacitor-config.mjs");
     const capConfigPath = path.join(pkgRoot, "capacitor.config.json");
@@ -272,6 +294,7 @@ describe("Android workflow & multi-tenant hygiene", () => {
       path.join(pkgRoot, "src", "config.ts"),
       path.join(pkgRoot, "capacitor.config.ts"),
       path.join(pkgRoot, "scripts", "generate-capacitor-config.mjs"),
+      path.join(pkgRoot, "scripts", "configure-android-permissions.mjs"),
       path.join(pkgRoot, "www", "index.html"),
     ];
     for (const file of filesToCheck) {
@@ -282,6 +305,96 @@ describe("Android workflow & multi-tenant hygiene", () => {
         /nextain|ax\.nextain\.io/i,
         `hardcoded tenant reference found in ${file}`,
       );
+    }
+  });
+});
+
+describe("configure-android-permissions", () => {
+  const sampleManifest = `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application
+        android:allowBackup="true"
+        android:label="@string/app_name">
+    </application>
+</manifest>
+`;
+
+  const sampleMainActivity = `package land.naia.team;
+
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {}
+`;
+
+  it("patchAndroidManifest inserts RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, and POST_NOTIFICATIONS idempotently before <application", async () => {
+    const { patchAndroidManifest } = await import(
+      "../scripts/configure-android-permissions.mjs"
+    );
+    const once = patchAndroidManifest(sampleManifest);
+    const appIdx = once.indexOf("<application");
+    assert.ok(appIdx > 0, "<application tag must be present");
+
+    for (const perm of [
+      "android.permission.RECORD_AUDIO",
+      "android.permission.MODIFY_AUDIO_SETTINGS",
+      "android.permission.POST_NOTIFICATIONS",
+    ]) {
+      const matches = once.match(new RegExp(`android:name="${perm}"`, "g")) ?? [];
+      assert.equal(matches.length, 1, `expected ${perm} once`);
+      assert.ok(
+        once.indexOf(perm) < appIdx,
+        `expected ${perm} to appear before <application`,
+      );
+    }
+
+    const twice = patchAndroidManifest(once);
+    assert.equal(twice, once, "patchAndroidManifest must be idempotent");
+  });
+
+  it("patchMainActivityJava injects WebChromeClient audio permission bridge idempotently while preserving package declaration", async () => {
+    const { patchMainActivityJava } = await import(
+      "../scripts/configure-android-permissions.mjs"
+    );
+    const once = patchMainActivityJava(sampleMainActivity);
+    assert.match(once, /^package land\.naia\.team;/m);
+    assert.match(once, /NAIA_TEAM_MIC_BRIDGE/);
+    assert.match(once, /RESOURCE_AUDIO_CAPTURE/);
+    assert.match(once, /ActivityCompat\.requestPermissions/);
+    assert.match(once, /onRequestPermissionsResult/);
+    assert.match(once, /BridgeWebChromeClient/);
+
+    const twice = patchMainActivityJava(once);
+    assert.equal(twice, once, "patchMainActivityJava must be idempotent");
+  });
+
+  it("CLI patches AndroidManifest.xml and MainActivity.java in target android directory", () => {
+    const scriptPath = path.join(
+      pkgRoot,
+      "scripts",
+      "configure-android-permissions.mjs",
+    );
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "naia-android-perm-"));
+    try {
+      const mainDir = path.join(tmpDir, "app", "src", "main");
+      const javaDir = path.join(mainDir, "java", "land", "naia", "team");
+      mkdirSync(javaDir, { recursive: true });
+      const manifestPath = path.join(mainDir, "AndroidManifest.xml");
+      const activityPath = path.join(javaDir, "MainActivity.java");
+      writeFileSync(manifestPath, sampleManifest, "utf8");
+      writeFileSync(activityPath, sampleMainActivity, "utf8");
+
+      execFileSync(process.execPath, [scriptPath, tmpDir], { stdio: "pipe" });
+
+      const patchedManifest = readFileSync(manifestPath, "utf8");
+      const patchedActivity = readFileSync(activityPath, "utf8");
+      assert.match(patchedManifest, /android\.permission\.RECORD_AUDIO/);
+      assert.match(patchedManifest, /android\.permission\.MODIFY_AUDIO_SETTINGS/);
+      assert.match(patchedManifest, /android\.permission\.POST_NOTIFICATIONS/);
+      assert.match(patchedActivity, /NAIA_TEAM_MIC_BRIDGE/);
+      assert.match(patchedActivity, /RESOURCE_AUDIO_CAPTURE/);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });
