@@ -1312,4 +1312,80 @@ describe("UX Polish helpers (last-channel restore, drag-and-drop, composer histo
       ;(globalThis as any).window = origWindow
     }
   })
+
+  it("shouldSaveInlineEditKey and handleInlineEditKeyDown handle Enter save, Shift+Enter newline, Escape cancel, and IME guard", async () => {
+    const mod = (await import("./MessageItem.tsx")) as Record<string, any>
+    assert.equal(typeof mod.shouldSaveInlineEditKey, "function", "shouldSaveInlineEditKey must be exported")
+    assert.equal(typeof mod.handleInlineEditKeyDown, "function", "handleInlineEditKeyDown must be exported")
+
+    assert.equal(mod.shouldSaveInlineEditKey({ key: "Enter", shiftKey: false, nativeEvent: { isComposing: false } }), true)
+    assert.equal(mod.shouldSaveInlineEditKey({ key: "Enter", shiftKey: true, nativeEvent: { isComposing: false } }), false)
+    assert.equal(mod.shouldSaveInlineEditKey({ key: "Enter", shiftKey: false, nativeEvent: { isComposing: true } }), false)
+    assert.equal(mod.shouldSaveInlineEditKey({ key: "Enter", shiftKey: false, isComposing: true }), false)
+    assert.equal(mod.shouldSaveInlineEditKey({ key: "Enter", shiftKey: false, keyCode: 229 }), false)
+    assert.equal(mod.shouldSaveInlineEditKey({ key: "Enter", shiftKey: false, nativeEvent: { keyCode: 229 } }), false)
+    assert.equal(mod.shouldSaveInlineEditKey({ key: "Escape", shiftKey: false }), false)
+
+    let saved = 0
+    let cancelled = 0
+    let prevented = 0
+    const mkEvt = (overrides: Record<string, unknown>) => ({
+      key: "Enter",
+      shiftKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault: () => { prevented += 1 },
+      ...overrides,
+    })
+
+    assert.equal(
+      mod.handleInlineEditKeyDown(mkEvt({}), { onSave: () => { saved += 1 }, onCancel: () => { cancelled += 1 } }),
+      "save",
+    )
+    assert.equal(saved, 1)
+    assert.equal(prevented, 1)
+
+    assert.equal(
+      mod.handleInlineEditKeyDown(mkEvt({ shiftKey: true }), { onSave: () => { saved += 1 }, onCancel: () => { cancelled += 1 } }),
+      "noop",
+    )
+    assert.equal(saved, 1)
+    assert.equal(prevented, 1)
+
+    assert.equal(
+      mod.handleInlineEditKeyDown(mkEvt({ nativeEvent: { isComposing: true } }), { onSave: () => { saved += 1 }, onCancel: () => { cancelled += 1 } }),
+      "noop",
+    )
+    assert.equal(saved, 1)
+
+    assert.equal(
+      mod.handleInlineEditKeyDown(mkEvt({ key: "Escape" }), { onSave: () => { saved += 1 }, onCancel: () => { cancelled += 1 } }),
+      "cancel",
+    )
+    assert.equal(cancelled, 1)
+    assert.equal(prevented, 2)
+  })
+
+  it("parsePortalSourcesResponse hides empty 0-file sources when multiple sources exist, but keeps all if all are empty", async () => {
+    const { parsePortalSourcesResponse } = await import("./WorkspaceDrawer.tsx")
+    const mixed = parsePortalSourcesResponse({
+      sources: [
+        { id: "company-docs", title: "회사 문서", tree: [{ name: "readme.md", type: "file" }] },
+        { id: "naia-comm", title: "공동작업 허브", tree: [] },
+      ],
+    })
+    assert.deepEqual(mixed.map((s) => s.name), ["company-docs"])
+
+    const allEmpty = parsePortalSourcesResponse({
+      sources: [
+        { id: "company-docs", title: "회사 문서", tree: [] },
+        { id: "naia-comm", title: "공동작업 허브", tree: [] },
+      ],
+    })
+    assert.deepEqual(allEmpty.map((s) => s.name), ["company-docs", "naia-comm"])
+
+    const singleEmpty = parsePortalSourcesResponse({
+      sources: [{ id: "naia-comm", title: "공동작업 허브", tree: [] }],
+    })
+    assert.deepEqual(singleEmpty.map((s) => s.name), ["naia-comm"])
+  })
 })
