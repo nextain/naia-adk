@@ -173,6 +173,42 @@ export function isApprovalForm(body: string, env: NodeJS.ProcessEnv = process.en
 }
 // Same channel and document rule as scripts/messenger/msg.mjs validateApproval: approval forms live only in this channel.
 export const APPROVAL_CHANNEL = '업무-요청';
+export interface ParsedHumanApprovalText {
+  decision: 'approve' | 'reject';
+  planCode?: string;
+  stepCode?: string;
+}
+export interface ResolvedApprovalResult {
+  messageId: string;
+  decision: 'approve' | 'reject';
+  planCode: string;
+  stepCode: string;
+  body: string;
+}
+const APPROVAL_CODE_PAIR_RE = /\b(PLAN-[A-Z0-9]{6})\s+(STEP-[A-Z0-9]{6})\b/;
+const APPROVAL_REJECT_RE = /(?:반려|거절|취소|\breject(?:ed)?\b|\bdeny\b|\bdenied\b)/i;
+const APPROVAL_APPROVE_RE = /(?:승인|진행|허가|\bapprove(?:d)?\b|\blgtm\b)/i;
+export function parseHumanApprovalText(
+  body: string,
+  hasPendingReplyTarget: boolean,
+): ParsedHumanApprovalText | null {
+  if (typeof body !== 'string') return null;
+  const trimmed = body.trim();
+  if (!trimmed) return null;
+  const codes = trimmed.match(APPROVAL_CODE_PAIR_RE);
+  if (codes) {
+    const decision = APPROVAL_REJECT_RE.test(trimmed) ? 'reject' : 'approve';
+    return { decision, planCode: codes[1], stepCode: codes[2] };
+  }
+  if (!hasPendingReplyTarget) return null;
+  if (/[?？]/.test(trimmed)) return null;
+  const isReject = APPROVAL_REJECT_RE.test(trimmed);
+  const isApprove = APPROVAL_APPROVE_RE.test(trimmed);
+  if (isReject && isApprove) return null;
+  if (isReject) return { decision: 'reject' };
+  if (isApprove) return { decision: 'approve' };
+  return null;
+}
 export const MAX_LIST_LIMIT = 100;
 // The database holds every message and DM: its folder is 0700 and its files 0600 whatever the umask.
 // SQLite gives -wal and -shm the mode of the main file. An existing folder stays as it is, with a warning.
@@ -668,8 +704,8 @@ export class MessengerStore {
     body: string,
     replyTo?: string,
     allowEmptyBody = false,
-    opts?: { threadRootId?: string; threadTitle?: string; threadOwnerAgentId?: string | null; txnId?: string; taskId?: string },
-  ): { message: MessengerMessage; existed: boolean } {
+    opts?: { threadRootId?: string; threadTitle?: string; threadOwnerAgentId?: string | null; txnId?: string; taskId?: string; skipTextApproval?: boolean },
+  ): { message: MessengerMessage; existed: boolean; resolvedApproval?: ResolvedApprovalResult } {
     if (typeof body !== 'string' || (!allowEmptyBody && !body.trim()) || [...body].length > 64000) fail('Invalid message body');
     if (!this.db.prepare('SELECT id FROM channels WHERE id=?').get(channelId)) fail('Channel not found',404);
     if (opts?.txnId !== undefined && !SAFE_BRIDGE_ID_RE.test(opts.txnId)) fail('Invalid txn_id');
@@ -723,7 +759,38 @@ export class MessengerStore {
       }
       if (target) this.db.prepare('INSERT OR IGNORE INTO approvals(message_id,plan_code,step_code) VALUES (?,?,?)').run(target,codes[1],codes[2]);
     }
-    return { message: this.message(id,author)!, existed: false };
+    let resolvedApproval: ResolvedApprovalResult | undefined;
+    if (!opts?.skipTextApproval && author.kind === 'human' && channelId === APPROVAL_CHANNEL && !isApprovalForm(body)) {
+      const pendingReplyRow = replyTo
+        ? (this.db.prepare(
+            "SELECT a.message_id, a.plan_code, a.step_code, m.body FROM approvals a JOIN messages m ON m.id=a.message_id WHERE a.message_id=? AND a.status='pending' AND m.channel_id=?",
+          ).get(replyTo, APPROVAL_CHANNEL) as { message_id: string; plan_code: string; step_code: string; body: string } | undefined)
+        : undefined;
+      const parsed = parseHumanApprovalText(body, Boolean(pendingReplyRow));
+      if (parsed) {
+        const targetRow = parsed.planCode && parsed.stepCode
+          ? (this.db.prepare(
+              "SELECT a.message_id, a.plan_code, a.step_code, m.body FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code=? AND a.status='pending' AND a.message_id!=? ORDER BY a.message_id DESC LIMIT 1",
+            ).get(APPROVAL_CHANNEL, parsed.planCode, parsed.stepCode, id) as { message_id: string; plan_code: string; step_code: string; body: string } | undefined)
+          : pendingReplyRow;
+        if (targetRow) {
+          const nextStatus = parsed.decision === 'approve' ? 'approved' : 'rejected';
+          const changed = this.db.prepare(
+            "UPDATE approvals SET status=?, decided_by=?, decided_at=? WHERE message_id=? AND status='pending'",
+          ).run(nextStatus, author.id, this.now(), targetRow.message_id);
+          if (changed.changes > 0) {
+            resolvedApproval = {
+              messageId: String(targetRow.message_id),
+              decision: parsed.decision,
+              planCode: String(targetRow.plan_code),
+              stepCode: String(targetRow.step_code),
+              body: String(targetRow.body),
+            };
+          }
+        }
+      }
+    }
+    return { message: this.message(id,author)!, existed: false, ...(resolvedApproval ? { resolvedApproval } : {}) };
   }
   /** allowEmptyBody: the caller has already checked the attachments this message carries. */
   createMessage(
@@ -1065,7 +1132,9 @@ export class MessengerStore {
     try {
       const changed = this.db.prepare("UPDATE approvals SET status=?,decided_by=?,decided_at=? WHERE message_id=? AND status='pending'").run(decision === 'approve' ? 'approved' : 'rejected',author.id,this.now(),id);
       if (!changed.changes) fail('Approval already decided',409);
-      const codeMessage = decision === 'approve' ? this.createMessage(message.channel_id,author,`${message.approval.plan_code} ${message.approval.step_code}`) : undefined;
+      const codeMessage = decision === 'approve'
+        ? this.createMessageWithStatus(message.channel_id, author, `${message.approval.plan_code} ${message.approval.step_code}`, undefined, false, { skipTextApproval: true }).message
+        : undefined;
       this.db.exec('COMMIT');
       return {message: this.message(id,author)!, codeMessage};
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
