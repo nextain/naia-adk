@@ -1782,4 +1782,33 @@ describe("대화 화면 (메신저 1차)", () => {
     )
     assert.doesNotMatch(hiddenHtml, /data-testid="pwa-install-btn"/)
   })
+
+  it("MessageItem renders inline edit textarea when initialEditing is true", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const { MessageItem } = await import("./MessageItem.tsx")
+    const msg = {
+      id: "m-edit-1",
+      channel_id: "자유",
+      author_id: "ceo",
+      author_kind: "human" as const,
+      body: "원본 메시지",
+      created_at: new Date().toISOString(),
+      reactions: [],
+      attachments: [],
+    }
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={msg}
+          viewerId="ceo"
+          viewerKind="human"
+          initialEditing
+          onEdit={async () => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.match(html, /data-testid="msg-edit-form"/)
+    assert.match(html, /data-testid="msg-edit-input"/)
+    assert.match(html, /원본 메시지/)
+  })
 })
