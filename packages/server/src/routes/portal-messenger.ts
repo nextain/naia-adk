@@ -382,7 +382,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       }
     }
     // A message may be attachments only; the uploads were checked above.
-    const { message, existed } = store.createMessageWithStatus(
+    const { message, existed, resolvedApproval } = store.createMessageWithStatus(
       id(req),
       actor(req),
       body.body,
@@ -458,6 +458,28 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (codes && !result.approval) {
       const form = store.db.prepare('SELECT a.message_id FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND m.author_id=? AND m.author_kind=? AND a.plan_code=? AND a.step_code=? ORDER BY m.id DESC LIMIT 1').get(result.channel_id,result.author_id,result.author_kind,codes[1],codes[2])
       if (form) publish('approval',store.message(String(form.message_id),actor(req)))
+    }
+    if (resolvedApproval) {
+      const who = actor(req)
+      const approvalMsg = store.message(resolvedApproval.messageId, who)
+      if (approvalMsg) publish('approval', approvalMsg)
+      try {
+        await appendDecisionAudit(root, messengerApprovalAuditEntry({
+          messageId: resolvedApproval.messageId,
+          body: resolvedApproval.body,
+          planCode: resolvedApproval.planCode,
+          stepCode: resolvedApproval.stepCode,
+          action: resolvedApproval.decision,
+          outcome: resolvedApproval.decision === 'approve' ? 'approved' : 'rejected',
+          actor: who.id,
+          via: 'messenger-text',
+        }))
+      } catch (error) {
+        app.log.warn(
+          { messageId: resolvedApproval.messageId, error: String((error as any)?.message ?? error) },
+          'Messenger text approval audit mirror failed',
+        )
+      }
     }
     return result
   })
