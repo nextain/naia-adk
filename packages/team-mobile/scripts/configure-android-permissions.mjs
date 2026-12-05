@@ -1,5 +1,13 @@
 #!/usr/bin/env node
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,6 +18,20 @@ const REQUIRED_PERMISSIONS = [
 ];
 
 const MIC_BRIDGE_MARKER = "NAIA_TEAM_MIC_BRIDGE";
+const BACK_HANDLER_MARKER = "NAIA_TEAM_BACK_HANDLER";
+const LAUNCHER_BG_COLOR = "#171E54";
+const ICON_DENSITIES = [
+  "mipmap-mdpi",
+  "mipmap-hdpi",
+  "mipmap-xhdpi",
+  "mipmap-xxhdpi",
+  "mipmap-xxxhdpi",
+];
+const ICON_FILES = [
+  "ic_launcher.png",
+  "ic_launcher_round.png",
+  "ic_launcher_foreground.png",
+];
 
 /**
  * Idempotently inserts required Android audio and notification permissions
@@ -46,7 +68,10 @@ export function patchAndroidManifest(xml) {
  * @returns {string}
  */
 export function patchMainActivityJava(javaSrc) {
-  if (javaSrc.includes(MIC_BRIDGE_MARKER)) {
+  if (
+    javaSrc.includes(MIC_BRIDGE_MARKER) &&
+    javaSrc.includes(BACK_HANDLER_MARKER)
+  ) {
     return javaSrc;
   }
 
@@ -60,8 +85,11 @@ export function patchMainActivityJava(javaSrc) {
 
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.os.Bundle;
 import android.webkit.PermissionRequest;
 import android.webkit.WebView;
+import android.widget.Toast;
+import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
@@ -69,9 +97,37 @@ import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 
 // ${MIC_BRIDGE_MARKER}
+// ${BACK_HANDLER_MARKER}
 public class MainActivity extends BridgeActivity {
     private static final int AUDIO_PERMISSION_REQUEST_CODE = 1001;
+    private static final long BACK_EXIT_INTERVAL_MS = 2000L;
     private PermissionRequest pendingPermissionRequest;
+    private long lastBackPressedAt = 0L;
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (bridge != null && bridge.getWebView() != null && bridge.getWebView().canGoBack()) {
+                    bridge.getWebView().goBack();
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                if (now - lastBackPressedAt <= BACK_EXIT_INTERVAL_MS) {
+                    finish();
+                } else {
+                    lastBackPressedAt = now;
+                    Toast.makeText(
+                        MainActivity.this,
+                        "한 번 더 누르면 종료됩니다",
+                        Toast.LENGTH_SHORT
+                    ).show();
+                }
+            }
+        });
+    }
 
     @Override
     public void onStart() {
@@ -141,6 +197,46 @@ public class MainActivity extends BridgeActivity {
 `;
 }
 
+/**
+ * Copies pre-rendered Android mipmap launcher icons into the Capacitor Android
+ * project and sets ic_launcher_background.xml to #171E54.
+ *
+ * @param {string} androidDir
+ * @param {string} assetsAndroidDir
+ * @returns {number} Number of PNG files copied.
+ */
+export function applyAndroidIcons(androidDir, assetsAndroidDir) {
+  const resDir = path.join(path.resolve(androidDir), "app", "src", "main", "res");
+  let copiedCount = 0;
+
+  for (const density of ICON_DENSITIES) {
+    const srcDensityDir = path.join(assetsAndroidDir, density);
+    const dstDensityDir = path.join(resDir, density);
+    mkdirSync(dstDensityDir, { recursive: true });
+
+    for (const file of ICON_FILES) {
+      const srcFile = path.join(srcDensityDir, file);
+      if (!existsSync(srcFile)) {
+        throw new Error(`Missing Android icon asset: ${srcFile}`);
+      }
+      copyFileSync(srcFile, path.join(dstDensityDir, file));
+      copiedCount += 1;
+    }
+  }
+
+  const valuesDir = path.join(resDir, "values");
+  mkdirSync(valuesDir, { recursive: true });
+  const bgXmlPath = path.join(valuesDir, "ic_launcher_background.xml");
+  const bgXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">${LAUNCHER_BG_COLOR}</color>
+</resources>
+`;
+  writeFileSync(bgXmlPath, bgXml, "utf8");
+
+  return copiedCount;
+}
+
 function findMainActivityJava(dir) {
   for (const entry of readdirSync(dir)) {
     const fullPath = path.join(dir, entry);
@@ -185,6 +281,18 @@ function main() {
   const activitySrc = readFileSync(mainActivityPath, "utf8");
   const patchedActivity = patchMainActivityJava(activitySrc);
   writeFileSync(mainActivityPath, patchedActivity, "utf8");
+
+  const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidateAssetDirs = [
+    process.argv[3] ? path.resolve(process.argv[3]) : null,
+    path.join(scriptDir, "assets", "android"),
+    path.resolve(scriptDir, "..", "assets", "android"),
+  ].filter(Boolean);
+
+  const assetsAndroidDir = candidateAssetDirs.find((dir) => existsSync(dir));
+  if (assetsAndroidDir) {
+    applyAndroidIcons(resolvedAndroidDir, assetsAndroidDir);
+  }
 }
 
 const isDirectRun =

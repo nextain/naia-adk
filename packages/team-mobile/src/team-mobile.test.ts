@@ -251,6 +251,11 @@ describe("Android workflow & multi-tenant hygiene", () => {
     );
     assert.match(
       yml,
+      /packages\/team-mobile\/assets\/android/,
+      "workflow must copy packages/team-mobile/assets/android into staging directory",
+    );
+    assert.match(
+      yml,
       /npx\s+cap\s+add\s+android[\s\S]*?node\s+configure-android-permissions\.mjs\s+android[\s\S]*?npx\s+cap\s+sync\s+android/,
       "workflow must run node configure-android-permissions.mjs android after npx cap add android and before npx cap sync android",
     );
@@ -352,7 +357,7 @@ public class MainActivity extends BridgeActivity {}
     assert.equal(twice, once, "patchAndroidManifest must be idempotent");
   });
 
-  it("patchMainActivityJava injects WebChromeClient audio permission bridge idempotently while preserving package declaration", async () => {
+  it("patchMainActivityJava injects WebChromeClient audio permission bridge and OnBackPressedCallback idempotently while preserving package declaration", async () => {
     const { patchMainActivityJava } = await import(
       "../scripts/configure-android-permissions.mjs"
     );
@@ -363,9 +368,67 @@ public class MainActivity extends BridgeActivity {}
     assert.match(once, /ActivityCompat\.requestPermissions/);
     assert.match(once, /onRequestPermissionsResult/);
     assert.match(once, /BridgeWebChromeClient/);
+    assert.match(once, /NAIA_TEAM_BACK_HANDLER/);
+    assert.match(once, /OnBackPressedCallback/);
+    assert.match(once, /canGoBack\(\)/);
+    assert.match(once, /goBack\(\)/);
+    assert.match(once, /2000/);
+    assert.match(once, /lastBackPressedAt/);
+    assert.match(once, /finish\(\)/);
+    assert.match(once, /한 번 더 누르면 종료됩니다/);
 
     const twice = patchMainActivityJava(once);
     assert.equal(twice, once, "patchMainActivityJava must be idempotent");
+  });
+
+  it("applyAndroidIcons copies 15 mipmap PNGs across 5 densities and updates ic_launcher_background.xml to #171E54", async () => {
+    const mod = await import("../scripts/configure-android-permissions.mjs");
+    assert.equal(
+      typeof mod.applyAndroidIcons,
+      "function",
+      "applyAndroidIcons must be exported",
+    );
+    const assetsAndroidDir = path.join(pkgRoot, "assets", "android");
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "naia-android-icons-"));
+    try {
+      const resDir = path.join(tmpDir, "app", "src", "main", "res");
+      mkdirSync(path.join(resDir, "values"), { recursive: true });
+      writeFileSync(
+        path.join(resDir, "values", "ic_launcher_background.xml"),
+        `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#FFFFFF</color>\n</resources>\n`,
+        "utf8",
+      );
+
+      const copied = mod.applyAndroidIcons(tmpDir, assetsAndroidDir);
+      assert.equal(copied, 15, "must copy 5 densities x 3 PNG files = 15");
+
+      const densities = [
+        "mipmap-mdpi",
+        "mipmap-hdpi",
+        "mipmap-xhdpi",
+        "mipmap-xxhdpi",
+        "mipmap-xxxhdpi",
+      ];
+      const files = [
+        "ic_launcher.png",
+        "ic_launcher_round.png",
+        "ic_launcher_foreground.png",
+      ];
+      for (const density of densities) {
+        for (const file of files) {
+          const target = path.join(resDir, density, file);
+          assert.equal(existsSync(target), true, `expected ${density}/${file}`);
+        }
+      }
+
+      const bgXml = readFileSync(
+        path.join(resDir, "values", "ic_launcher_background.xml"),
+        "utf8",
+      );
+      assert.match(bgXml, /#171E54/);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("CLI patches AndroidManifest.xml and MainActivity.java in target android directory", () => {
