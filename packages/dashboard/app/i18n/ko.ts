@@ -796,4 +796,10 @@ export const ko = {
   "team.bridgeReviewIsolatedFallback": "격리 세션 폴백",
   "team.bridgeReviewUnconfigured": "미구성",
   "team.bridgeAdvisoryAddSecondCli": "다른 CLI 1개 추가 시 교차 공급사 리뷰 활성화",
+  "team.invitesTitle": "팀원 및 1회용 초대 링크",
+  "team.inviteCreateBtn": "초대 링크 생성",
+  "team.inviteCreating": "생성 중...",
+  "team.inviteCreatedLabel": "1회용 초대 링크",
+  "team.membersEmpty": "등록된 팀원이 없습니다.",
+  "team.planLabel": "플랜",
 } satisfies TranslationDict

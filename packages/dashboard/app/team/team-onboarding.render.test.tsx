@@ -190,4 +190,43 @@ describe("TeamAdminSettingsPanel (admin-only routing & custom domain)", () => {
     assert.ok(enSingleHtml.includes("Isolated Session Fallback"))
     assert.ok(enSingleHtml.includes("Add 1 more CLI to enable cross-provider review"))
   })
+
+  it("renders team-invites-section with member role/status badges, create invite button, and plan badge in ko and en", () => {
+    const koHtml = render(
+      <TeamAdminSettingsPanel
+        slug="acme-lab"
+        isAdmin={true}
+        locale="ko"
+        plan="team"
+        initialMembers={[
+          { user_id: "alice-owner", role: "owner", status: "active" },
+          { user_id: "bob-member", role: "member", status: "read_only" },
+        ]}
+      />
+    )
+    assert.ok(koHtml.includes('data-testid="team-invites-section"'))
+    assert.ok(koHtml.includes('data-testid="team-invite-create-btn"'))
+    assert.ok(koHtml.includes("초대 링크 생성"))
+    assert.ok(koHtml.includes("alice-owner"))
+    assert.ok(koHtml.includes("owner"))
+    assert.ok(koHtml.includes("bob-member"))
+    assert.ok(koHtml.includes("read_only"))
+    assert.ok(koHtml.includes("Team"))
+
+    const enHtml = render(
+      <TeamAdminSettingsPanel
+        slug="acme-lab"
+        isAdmin={true}
+        locale="en"
+        plan="pro"
+        initialMembers={[{ user_id: "carol-admin", role: "admin", status: "active" }]}
+      />
+    )
+    assert.ok(enHtml.includes('data-testid="team-invites-section"'))
+    assert.ok(enHtml.includes('data-testid="team-invite-create-btn"'))
+    assert.ok(enHtml.includes("Create Invite Link"))
+    assert.ok(enHtml.includes("carol-admin"))
+    assert.ok(enHtml.includes("admin"))
+    assert.ok(enHtml.includes("Pro"))
+  })
 })

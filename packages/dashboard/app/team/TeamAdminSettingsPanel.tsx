@@ -35,13 +35,21 @@ export interface TeamModelRouting {
   advisory_add_second_cli?: boolean
 }
 
+export interface TeamMemberItem {
+  user_id: string
+  role: "owner" | "admin" | "member"
+  status: "active" | "read_only"
+}
+
 export interface TeamAdminSettingsPanelProps {
   slug: string
   isAdmin: boolean
   locale?: Locale
+  plan?: string
   initialRouting?: Partial<TeamModelRouting>
   initialCustomDomain?: string | null
   initialBridgeNodes?: TeamBridgeNode[]
+  initialMembers?: TeamMemberItem[]
   onSaved?: (settings: { model_routing: TeamModelRouting; custom_domain: string | null }) => void
 }
 
@@ -49,9 +57,11 @@ export function TeamAdminSettingsPanel({
   slug,
   isAdmin,
   locale = "ko",
+  plan = "starter",
   initialRouting,
   initialCustomDomain = "",
   initialBridgeNodes = [],
+  initialMembers = [],
   onSaved,
 }: TeamAdminSettingsPanelProps) {
   const dict = getDict(locale)
@@ -64,6 +74,8 @@ export function TeamAdminSettingsPanel({
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [creatingInvite, setCreatingInvite] = useState(false)
+  const [inviteUrl, setInviteUrl] = useState<string | null>(null)
 
   if (!isAdmin) {
     return (
@@ -123,6 +135,40 @@ export function TeamAdminSettingsPanel({
       setSaving(false)
     }
   }
+
+  const handleCreateInvite = async () => {
+    setCreatingInvite(true)
+    setError(null)
+    try {
+      const res = await fetch(`/api/portal/teams/${encodeURIComponent(slug)}/invites`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ role: "member" }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(typeof data.error === "string" ? data.error : `HTTP ${res.status}`)
+        return
+      }
+      if (typeof data.invite_url === "string") {
+        setInviteUrl(data.invite_url)
+      }
+    } catch {
+      setError("Network error")
+    } finally {
+      setCreatingInvite(false)
+    }
+  }
+
+  const normalizedPlan = plan.trim().toLowerCase()
+  const planBadgeLabel =
+    normalizedPlan === "enterprise"
+      ? "Enterprise"
+      : normalizedPlan === "team"
+        ? "Team"
+        : normalizedPlan === "pro"
+          ? "Pro"
+          : "Starter"
 
   const reviewMode = initialRouting?.review_mode
   const reviewModeLabel =
@@ -334,6 +380,116 @@ export function TeamAdminSettingsPanel({
           {saving ? dict["common.saving"] : dict["team.saveSettings"]}
         </button>
       </form>
+
+      <div
+        data-testid="team-invites-section"
+        style={{
+          marginTop: "1.25rem",
+          padding: "0.95rem 1rem",
+          border: "1px solid var(--border, #d0d7de)",
+          borderRadius: 10,
+          background: "var(--surface-muted, #f6f8fa)",
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            marginBottom: 10,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <strong style={{ fontSize: 15 }}>{dict["team.invitesTitle"]}</strong>
+            <span
+              data-testid="team-plan-badge"
+              style={{
+                padding: "2px 8px",
+                borderRadius: 999,
+                fontSize: 12,
+                fontWeight: 600,
+                background: "#e0e7ff",
+                color: "#3730a3",
+              }}
+            >
+              {dict["team.planLabel"]}: {planBadgeLabel}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="team-invite-create-btn"
+            disabled={creatingInvite}
+            onClick={handleCreateInvite}
+            style={{
+              padding: "0.4rem 0.85rem",
+              borderRadius: 8,
+              border: "none",
+              background: "var(--accent, #2563eb)",
+              color: "#fff",
+              fontWeight: 600,
+              fontSize: 13,
+              cursor: "pointer",
+            }}
+          >
+            {creatingInvite ? dict["team.inviteCreating"] : dict["team.inviteCreateBtn"]}
+          </button>
+        </div>
+
+        {inviteUrl && (
+          <div style={{ marginBottom: 10, fontSize: 13 }}>
+            <strong>{dict["team.inviteCreatedLabel"]}:</strong> <code>{inviteUrl}</code>
+          </div>
+        )}
+
+        {initialMembers.length === 0 ? (
+          <div style={{ fontSize: 13, color: "var(--text-muted, #57606a)" }}>{dict["team.membersEmpty"]}</div>
+        ) : (
+          <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 6 }}>
+            {initialMembers.map((member) => (
+              <li
+                key={member.user_id}
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "6px 8px",
+                  borderRadius: 6,
+                  background: "var(--surface, #fff)",
+                  border: "1px solid var(--border, #d0d7de)",
+                  fontSize: 13,
+                }}
+              >
+                <strong>{member.user_id}</strong>
+                <span
+                  style={{
+                    padding: "1px 7px",
+                    borderRadius: 999,
+                    fontSize: 12,
+                    background: "#dbeafe",
+                    color: "#1e40af",
+                  }}
+                >
+                  {member.role}
+                </span>
+                <span
+                  style={{
+                    padding: "1px 7px",
+                    borderRadius: 999,
+                    fontSize: 12,
+                    background: member.status === "active" ? "#dcfce7" : "#fef3c7",
+                    color: member.status === "active" ? "#166534" : "#92400e",
+                  }}
+                >
+                  {member.status}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </section>
   )
 }
