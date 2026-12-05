@@ -107,6 +107,7 @@ node scripts/messenger/wake-move.mjs --spool /var/lib/naia-adk/messenger/wake-sp
 
 새 팀 테넌트 온보딩은 `/team/new`에서 팀 이름·슬러그(`www.naia.land/team/{slug}`)·실행 모드(`NAIA Bridge` Track A/B)·프리셋을 선택해 생성하고, 발급된 1회용 페어링 토큰으로 브리지를 연결한 뒤 `/team/{slug}`에서 바로 협업할 수 있습니다(모델 라우팅·커스텀 도메인은 `admin` 전용).
 `NAIA Bridge` 페어링(`POST /api/portal/teams/:slug/bridge/pair`)은 1회용 토큰을 검증·소진한 뒤 감지된 로컬 구독 CLI 풀에서 3층(`high`)·2층 개발(`med`)·2층 독립 리뷰(교차 공급사/교차 모델 계열/격리 세션 폴백)를 자동 계산·저장하며 관리자 설정 카드에서 연결 노드와 라우팅 상태를 확인할 수 있습니다.
+팀원 초대는 관리자(`owner`/`admin`)가 `POST /api/portal/teams/:slug/invites`로 1회용 링크를 발급하고 수락 후 재사용·만료 시 `410`으로 차단하며, 모든 플랜(Starter/Pro/Team/Enterprise)에 기본 시크릿 경로(`.ssh/`, `keys/`, `personal/data-private/`)·키 패턴 업로드 차단 가드가 적용됩니다.
 
 ```sh
 node --test scripts/messenger/*.test.mjs
