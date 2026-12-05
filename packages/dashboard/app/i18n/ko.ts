@@ -677,6 +677,7 @@ export const ko = {
   "msg.download": "다운로드",
   "msg.closePreview": "미리보기 닫기",
   "msg.wsDocs": "문서",
+  "msg.wsDevDocs": "개발 문서",
   "msg.wsSchedule": "일정",
   "msg.workspaceToggle": "워크스페이스",
   "msg.profileHumanBadge": "사람",
