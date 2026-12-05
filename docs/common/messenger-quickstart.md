@@ -107,6 +107,7 @@ node scripts/messenger/wake-move.mjs --spool /var/lib/naia-adk/messenger/wake-sp
 메시지 액션 바(`msg-actions`)는 메시지 본문 바로 아래 행에 인라인 배치되고 **`답글`**(`msg-reply`) 버튼이 맨 첫 번째로 노출되며, 메인 채널과 스레드 화면 모두에서 `답글`을 클릭하면 입력창(`<textarea>`)에 즉시 자동 포커스됩니다.
 모바일·PC에서 메시지 본문을 탭/클릭하면 확대된 터치형 액션 옵션(`답글`·`반응`·`수정` 등)이 열리며(링크·버튼·오디오 클릭 및 텍스트 선택 중에는 방해하지 않음), 액션을 선택하면 자동으로 닫힙니다.
 모바일 화면에서는 메시지 본문·사이드바 채널/스레드 목록(`text-[15px] sm:text-sm`)과 입력창(`text-base sm:text-sm`, iOS 자동 확대 방지) 글씨 크기를 키우고, 스레드 새 메시지는 부모 채널 미읽음 대신 사이드바 해당 스레드 행 배지(`thread-unread-badge-*`)에 분리 표시하며, 메인·스레드 헤더 우측의 **`나에게 온 메시지` / `For Me`**(`header-mentions-btn`) 버튼으로 미읽음 멘션 배지(`header-mentions-badge`)와 `@멘션` 인박스를 한 번에 열 수 있습니다.
+모바일(`< sm`) 상단 헤더에서는 `워크스페이스` 토글과 채널·스레드 보조 옵션을 **`⋯` 더보기**(`mobile-header-more-btn` / `mobile-header-more-menu`) 메뉴로 접어 뒤로가기·제목·나에게 온 메시지·더보기만 1줄로 깔끔하게 표시합니다.
 
 ## 확인
 

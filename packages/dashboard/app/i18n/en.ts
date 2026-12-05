@@ -681,6 +681,7 @@ export const en = {
   "msg.wsDevDocs": "Dev Docs",
   "msg.wsSchedule": "Schedule",
   "msg.workspaceToggle": "Workspace",
+  "msg.moreOptions": "More",
   "msg.profileHumanBadge": "Human",
   "msg.profileAgentBadge": "AI Agent",
   "msg.profileManagedChannels": "Managed channels",
