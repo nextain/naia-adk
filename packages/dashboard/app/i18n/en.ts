@@ -803,4 +803,12 @@ export const en = {
   "team.inviteCreatedLabel": "One-Time Invite Link",
   "team.membersEmpty": "No team members yet.",
   "team.planLabel": "Plan",
+  "team.billingTitle": "NAIA Credits & Billing Status",
+  "team.billingMonthlyCost": "Monthly Credit Cost",
+  "team.billingBalance": "Credit Balance",
+  "team.billingStatusActive": "Active",
+  "team.billingStatusGrace": "7-Day Grace Warning",
+  "team.billingStatusSoftFrozen": "Soft Frozen",
+  "team.billingGraceDaysSuffix": "d left",
+  "team.billingSoftFrozenNote": "100% data preserved · instant restore on top-up",
 } satisfies TranslationDict
