@@ -4,8 +4,11 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
+import Fastify from 'fastify'
 import { createServer } from '../server.js'
+import * as portalTeamsModule from './portal-teams.js'
 import {
+  portalTeamsRoutes,
   computeAutoModelRouting,
   checkAirlockSecretPath,
   getTeamPlanCapabilities,
@@ -918,5 +921,274 @@ describe('portal-teams billing & soft-freeze API', () => {
         expect.objectContaining({ user_id: 'bob-member', role: 'member', status: 'active' }),
       ])
     )
+  })
+})
+
+async function fixtureWithResolver(resolveCname?: (hostname: string) => Promise<string[]>) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-teams-dns-'))
+  const dbPath = path.join(root, 'data-company', 'messenger', 'messenger.db')
+  const app = Fastify()
+  app.addHook('onRequest', async (req) => {
+    ;(req as any).trust = { trusted: true, secretValid: true, originOk: true }
+  })
+  await app.register(portalTeamsRoutes, {
+    prefix: '/api/portal/teams',
+    dbPath,
+    ...(resolveCname ? { resolveCname } : {}),
+  } as any)
+  let closed = false
+  app.addHook('onClose', async () => {
+    closed = true
+  })
+  await app.ready()
+  cleanups.push(async () => {
+    if (!closed) await app.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  const makeHeaders = (accountKey: string, role?: string) => ({
+    host: 'localhost:3241',
+    'x-naia-gate-verified': '1',
+    'x-ax-account-key': accountKey,
+    ...(role ? { 'x-ax-role': role } : {}),
+  })
+
+  return {
+    app,
+    dbPath,
+    ownerHeaders: makeHeaders('alice-owner'),
+    memberHeaders: makeHeaders('bob-member', 'member'),
+    adminHeaders: makeHeaders('carol-admin', 'admin'),
+  }
+}
+
+describe('verifyCustomDomainDns and buildOnpremInstallBundle', () => {
+  it('verifies CNAME matching teams.naia.land (with trailing dot normalization) and handles mismatch/errors', async () => {
+    const verifyCustomDomainDns = (portalTeamsModule as any).verifyCustomDomainDns
+    expect(typeof verifyCustomDomainDns).toBe('function')
+
+    const matched = await verifyCustomDomainDns('team.example.io', async () => ['TEAMS.NAIA.LAND.'])
+    expect(matched).toEqual({
+      domain: 'team.example.io',
+      cname_target: 'teams.naia.land',
+      cname_verified: true,
+      tls_status: 'active',
+      resolved_records: ['teams.naia.land'],
+    })
+
+    const mismatched = await verifyCustomDomainDns('team.example.io', async () => ['other.example.net.'])
+    expect(mismatched).toEqual({
+      domain: 'team.example.io',
+      cname_target: 'teams.naia.land',
+      cname_verified: false,
+      tls_status: 'pending_dns',
+      resolved_records: ['other.example.net'],
+    })
+
+    const dnsError = await verifyCustomDomainDns('team.example.io', async () => {
+      throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+    })
+    expect(dnsError).toEqual({
+      domain: 'team.example.io',
+      cname_target: 'teams.naia.land',
+      cname_verified: false,
+      tls_status: 'pending_dns',
+      resolved_records: [],
+    })
+
+    const invalidHost = await verifyCustomDomainDns('not a valid host!!', async () => ['teams.naia.land'])
+    expect(invalidHost).toMatchObject({
+      cname_target: 'teams.naia.land',
+      cname_verified: false,
+      tls_status: 'pending_dns',
+      resolved_records: [],
+    })
+  })
+
+  it('builds safe 1-line Docker/systemd install commands and rejects unsafe slug/token/hubUrl', () => {
+    const buildOnpremInstallBundle = (portalTeamsModule as any).buildOnpremInstallBundle
+    expect(typeof buildOnpremInstallBundle).toBe('function')
+
+    const token = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'
+    const bundle = buildOnpremInstallBundle({ slug: 'acme-lab', pairingToken: token })
+    expect(bundle.pairing_token).toBe(token)
+    expect(bundle.docker_command).toContain('docker run -d --name naia-bridge-acme-lab')
+    expect(bundle.docker_command).toContain('NAIA_TEAM_SLUG=acme-lab')
+    expect(bundle.docker_command).toContain(`NAIA_PAIRING_TOKEN=${token}`)
+    expect(bundle.docker_command).toContain('NAIA_HUB_URL=https://www.naia.land')
+    expect(bundle.systemd_command).toContain('curl -fsSL https://www.naia.land/install/naia-bridge.sh')
+    expect(bundle.systemd_command).toContain(`NAIA_TEAM_SLUG=acme-lab NAIA_PAIRING_TOKEN=${token}`)
+    expect(bundle.env_snippet).toContain('NAIA_TEAM_SLUG=acme-lab')
+
+    expect(() => buildOnpremInstallBundle({ slug: 'bad;rm -rf /', pairingToken: token })).toThrow()
+    expect(() => buildOnpremInstallBundle({ slug: 'acme-lab', pairingToken: 'not-hex;whoami' })).toThrow()
+    expect(() =>
+      buildOnpremInstallBundle({ slug: 'acme-lab', pairingToken: token, hubUrl: 'javascript:alert(1)' })
+    ).toThrow()
+  })
+})
+
+describe('portal-teams custom domain CNAME/TLS verify API', () => {
+  it('enforces RBAC (403), missing team (404), plan gating (402 on Starter without addon), and persists verified TLS status', async () => {
+    const { app, dbPath, ownerHeaders, memberHeaders } = await fixtureWithResolver(async (host) => {
+      if (host === 'team.example.io') return ['teams.naia.land.']
+      return []
+    })
+
+    // Missing team -> 404
+    const missingGet = await app.inject({
+      method: 'GET',
+      url: '/api/portal/teams/no-such-team/domain',
+      headers: ownerHeaders,
+    })
+    expect(missingGet.statusCode).toBe(404)
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams',
+      headers: ownerHeaders,
+      payload: {
+        name: 'Domain Lab',
+        slug: 'domain-lab',
+        execution_mode: 'local_bridge',
+        preset: 'product',
+      },
+    })
+    expect(created.statusCode).toBe(201)
+
+    // Non-admin -> 403
+    const memberVerify = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/domain-lab/domain/verify',
+      headers: memberHeaders,
+      payload: { custom_domain: 'team.example.io' },
+    })
+    expect(memberVerify.statusCode).toBe(403)
+
+    // Starter plan without custom_domain_addon -> 402
+    const starterVerify = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/domain-lab/domain/verify',
+      headers: ownerHeaders,
+      payload: { custom_domain: 'team.example.io' },
+    })
+    expect(starterVerify.statusCode).toBe(402)
+
+    // Upgrade to pro plan -> verify succeeds with active TLS and persists in GET /:slug/domain
+    const db = new DatabaseSync(dbPath)
+    db.prepare("UPDATE team_tenants SET plan = 'pro' WHERE slug = ?").run('domain-lab')
+    db.close()
+
+    const proVerify = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/domain-lab/domain/verify',
+      headers: ownerHeaders,
+      payload: { custom_domain: 'team.example.io' },
+    })
+    expect(proVerify.statusCode).toBe(200)
+    expect(proVerify.json()).toEqual({
+      ok: true,
+      domain: 'team.example.io',
+      cname_target: 'teams.naia.land',
+      cname_verified: true,
+      tls_status: 'active',
+      resolved_records: ['teams.naia.land'],
+    })
+
+    const getDomain = await app.inject({
+      method: 'GET',
+      url: '/api/portal/teams/domain-lab/domain',
+      headers: ownerHeaders,
+    })
+    expect(getDomain.statusCode).toBe(200)
+    expect(getDomain.json()).toEqual({
+      custom_domain: 'team.example.io',
+      cname_target: 'teams.naia.land',
+      cname_verified: true,
+      tls_status: 'active',
+      plan_eligible: true,
+    })
+  })
+})
+
+describe('portal-teams on-prem 1-line install bundle API', () => {
+  it('enforces RBAC (403), generates Docker/systemd bundle with SHA-256 hash only in DB, and pairs once via bridge/pair (reuse -> 401)', async () => {
+    const { app, dbPath, ownerHeaders, memberHeaders } = await fixtureWithResolver()
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams',
+      headers: ownerHeaders,
+      payload: {
+        name: 'OnPrem Lab',
+        slug: 'onprem-lab',
+        execution_mode: 'onprem_bridge',
+        preset: 'product',
+      },
+    })
+    expect(created.statusCode).toBe(201)
+
+    // Non-admin -> 403
+    const forbidden = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/onprem-lab/bridge/onprem-bundle',
+      headers: memberHeaders,
+      payload: {},
+    })
+    expect(forbidden.statusCode).toBe(403)
+
+    // Admin -> 200 with Docker/systemd 1-line commands
+    const bundleRes = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/onprem-lab/bridge/onprem-bundle',
+      headers: ownerHeaders,
+      payload: {},
+    })
+    expect(bundleRes.statusCode).toBe(200)
+    const body = bundleRes.json()
+    expect(body.ok).toBe(true)
+    expect(body.slug).toBe('onprem-lab')
+    expect(body.mode).toBe('onprem_bridge')
+    expect(body.pairing_token).toMatch(/^[a-f0-9]{48}$/)
+    expect(body.docker_command).toContain('docker run -d --name naia-bridge-onprem-lab')
+    expect(body.systemd_command).toContain('curl -fsSL https://www.naia.land/install/naia-bridge.sh')
+
+    // DB stores only SHA-256 hash, never plaintext token
+    const db = new DatabaseSync(dbPath)
+    const row = db
+      .prepare('SELECT bridge_pairing_token_hash FROM team_tenants WHERE slug = ?')
+      .get('onprem-lab') as { bridge_pairing_token_hash: string }
+    db.close()
+    const expectedHash = crypto.createHash('sha256').update(body.pairing_token).digest('hex')
+    expect(row.bridge_pairing_token_hash).toBe(expectedHash)
+    expect(row.bridge_pairing_token_hash).not.toBe(body.pairing_token)
+
+    // Pair once with issued token -> 201
+    const pairOk = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/onprem-lab/bridge/pair',
+      headers: ownerHeaders,
+      payload: {
+        pairing_token: body.pairing_token,
+        node_name: 'office-server-01',
+        host_os: 'linux',
+        cli_pool: [{ cli: 'claude', models: ['claude-sonnet-4'] }],
+      },
+    })
+    expect(pairOk.statusCode).toBe(201)
+
+    // Reuse same token -> 401
+    const pairReuse = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/onprem-lab/bridge/pair',
+      headers: ownerHeaders,
+      payload: {
+        pairing_token: body.pairing_token,
+        node_name: 'office-server-02',
+        host_os: 'linux',
+        cli_pool: [{ cli: 'claude', models: ['claude-sonnet-4'] }],
+      },
+    })
+    expect(pairReuse.statusCode).toBe(401)
   })
 })
