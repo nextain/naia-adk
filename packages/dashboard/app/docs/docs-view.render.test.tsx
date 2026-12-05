@@ -566,4 +566,58 @@ describe("DocsView 화면 전체 렌더 시험 (검수 2회차 반영)", () => {
     assert.ok(htmlAllEmpty.includes("공동작업 허브"), "모든 소스가 비어 있을 때는 빈 소스가 유지되어야 한다")
     assert.ok(htmlAllEmpty.includes("빈 저장소"), "모든 소스가 비어 있을 때는 모든 빈 소스가 유지되어야 한다")
   })
+
+  it("파일 노드에 한글 title이 있으면 파일명 대신 title을 표시하고 tooltip(title 속성)에 파일명을 포함한다", () => {
+    const titledSources: Source[] = [
+      {
+        id: "adk",
+        title: "ADK 문서",
+        tree: [
+          {
+            name: "28-short-u-links.md",
+            path: "developer/28-short-u-links.md",
+            type: "file",
+            kind: "doc",
+            title: "사내 단축 URL 운영 가이드",
+          },
+          {
+            name: "plain-doc.md",
+            path: "developer/plain-doc.md",
+            type: "file",
+            kind: "doc",
+          },
+        ],
+      },
+    ]
+    const titledSections = [
+      {
+        sourceId: "adk",
+        title: "ADK 문서",
+        tree: titledSources[0].tree,
+        unclassified: false,
+      },
+    ]
+
+    const html = renderToStaticMarkup(
+      <DocsView
+        activeTab="common"
+        sources={titledSources}
+        tabSections={titledSections}
+        currentSource="adk"
+        currentPath="developer/28-short-u-links.md"
+        viewMode="doc"
+        docContent="# 사내 단축 URL 운영 가이드\n\n내용"
+      />,
+    )
+
+    assert.ok(html.includes(">사내 단축 URL 운영 가이드<"), "트리 파일 행에 한글 title이 렌더링되어야 한다")
+    assert.ok(
+      html.includes('title="사내 단축 URL 운영 가이드 (28-short-u-links.md)"'),
+      "title HTML 속성에 한글 제목과 영문 파일명이 함께 포함되어야 한다",
+    )
+    assert.ok(
+      html.includes('title="plain-doc.md"'),
+      "title이 없는 파일은 title HTML 속성에 파일명이 포함되어야 한다",
+    )
+  })
 })
