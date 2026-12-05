@@ -34,6 +34,28 @@ export interface TeamBridgeNode {
   created_at: number
 }
 
+export type TeamMemberRole = 'owner' | 'admin' | 'member'
+export type TeamMemberStatus = 'active' | 'read_only'
+
+export interface TeamMember {
+  team_slug: string
+  user_id: string
+  role: TeamMemberRole
+  status: TeamMemberStatus
+  joined_at: number
+}
+
+export interface TeamPlanCapabilities {
+  plan: 'starter' | 'pro' | 'team' | 'enterprise'
+  maxSeats: number
+  maxBridgeNodes: number
+  customDomainIncluded: boolean
+  threeTierDrawer: boolean
+  orgAirlockPolicy: boolean
+  sharedAdminPool: boolean
+  basicSecretGuard: boolean
+}
+
 export interface ModelRoutingProfile {
   shared_single_cli: boolean
   tier3: string
@@ -104,6 +126,89 @@ const VALID_REVIEW_MODES = new Set<ReviewMode>([
   'isolated_session_fallback',
   'unconfigured',
 ])
+
+const BLOCKED_PATH_PATTERNS: Array<{ re: RegExp; reason: string }> = [
+  { re: /(?:^|\/)\.ssh(?:\/|$)/i, reason: 'blocked_path:.ssh/' },
+  { re: /(?:^|\/)keys(?:\/|$)/i, reason: 'blocked_path:keys/' },
+  { re: /(?:^|\/)personal\/data-private(?:\/|$)/i, reason: 'blocked_path:personal/data-private/' },
+]
+
+const BLOCKED_SECRET_PATTERNS: Array<{ re: RegExp; reason: string }> = [
+  { re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/, reason: 'blocked_secret:private_key' },
+  { re: /(?:^|[^A-Za-z0-9_])sk-[A-Za-z0-9_-]{6,}/, reason: 'blocked_secret:sk_token' },
+  { re: /ghp_[A-Za-z0-9_]{6,}/, reason: 'blocked_secret:ghp_token' },
+  { re: /AIza[0-9A-Za-z_-]{8,}/, reason: 'blocked_secret:aiza_key' },
+]
+
+export function checkAirlockSecretPath(
+  filePath: string,
+  contentSnippet?: string
+): { blocked: boolean; reason?: string } {
+  const normalizedPath = String(filePath ?? '').replace(/\\/g, '/').trim()
+  for (const { re, reason } of BLOCKED_PATH_PATTERNS) {
+    if (re.test(normalizedPath)) {
+      return { blocked: true, reason }
+    }
+  }
+  if (typeof contentSnippet === 'string' && contentSnippet.length > 0) {
+    for (const { re, reason } of BLOCKED_SECRET_PATTERNS) {
+      if (re.test(contentSnippet)) {
+        return { blocked: true, reason }
+      }
+    }
+  }
+  return { blocked: false }
+}
+
+export function getTeamPlanCapabilities(plan: string): TeamPlanCapabilities {
+  const normalized = typeof plan === 'string' ? plan.trim().toLowerCase() : 'starter'
+  switch (normalized) {
+    case 'pro':
+      return {
+        plan: 'pro',
+        maxSeats: 3,
+        maxBridgeNodes: 3,
+        customDomainIncluded: true,
+        threeTierDrawer: false,
+        orgAirlockPolicy: false,
+        sharedAdminPool: false,
+        basicSecretGuard: true,
+      }
+    case 'team':
+      return {
+        plan: 'team',
+        maxSeats: 5,
+        maxBridgeNodes: -1,
+        customDomainIncluded: true,
+        threeTierDrawer: true,
+        orgAirlockPolicy: true,
+        sharedAdminPool: true,
+        basicSecretGuard: true,
+      }
+    case 'enterprise':
+      return {
+        plan: 'enterprise',
+        maxSeats: -1,
+        maxBridgeNodes: -1,
+        customDomainIncluded: true,
+        threeTierDrawer: true,
+        orgAirlockPolicy: true,
+        sharedAdminPool: true,
+        basicSecretGuard: true,
+      }
+    default:
+      return {
+        plan: 'starter',
+        maxSeats: 1,
+        maxBridgeNodes: 1,
+        customDomainIncluded: false,
+        threeTierDrawer: false,
+        orgAirlockPolicy: false,
+        sharedAdminPool: false,
+        basicSecretGuard: true,
+      }
+  }
+}
 
 function sanitizeCliPool(raw: unknown): CliPoolEntry[] {
   if (!Array.isArray(raw)) return []
@@ -285,6 +390,24 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
       status TEXT NOT NULL DEFAULT 'online',
       last_seen_at INTEGER NOT NULL,
       created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS team_members (
+      team_slug TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (team_slug, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS team_invites (
+      id TEXT PRIMARY KEY,
+      team_slug TEXT NOT NULL,
+      token_hash TEXT NOT NULL,
+      role TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER,
+      created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL
     )
   `)
   app.addHook('onClose', async () => {
@@ -379,6 +502,12 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
         bridge_pairing_token_hash, model_routing_json, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, NULL, 'starter', ?, ?, ?, ?)`
     ).run(slug, name, who.id, executionMode, preset, pairingTokenHash, routingJson, ts, ts)
+
+    db.prepare(
+      `INSERT OR IGNORE INTO team_members (
+        team_slug, user_id, role, status, joined_at
+      ) VALUES (?, ?, 'owner', 'active', ?)`
+    ).run(slug, who.id, ts)
 
     const row = db
       .prepare(
@@ -590,5 +719,187 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
 
     const updated = db.prepare('SELECT * FROM team_bridge_nodes WHERE id = ?').get(nodeId)
     return { node: toBridgeNode(updated) }
+  })
+
+  const DEFAULT_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000
+  const ASSIGNABLE_ROLES = new Set(['admin', 'member'])
+  const MEMBER_STATUSES = new Set<TeamMemberStatus>(['active', 'read_only'])
+
+  const toMember = (row: any): TeamMember => ({
+    team_slug: String(row.team_slug),
+    user_id: String(row.user_id),
+    role: row.role as TeamMemberRole,
+    status: row.status as TeamMemberStatus,
+    joined_at: Number(row.joined_at),
+  })
+
+  app.post('/:slug/invites', async (req, reply) => {
+    const slug = normalizeSlug((req.params as any)?.slug)
+    assertTeamAdmin(req, slug)
+    const who = actor(req)
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>
+
+    const role = typeof body.role === 'string' ? body.role.trim().toLowerCase() : 'member'
+    if (!ASSIGNABLE_ROLES.has(role)) {
+      throw failure(400, 'Invalid invite role')
+    }
+
+    const ts = now()
+    const expiresAt =
+      typeof body.expires_at === 'number' && Number.isFinite(body.expires_at)
+        ? Math.floor(body.expires_at)
+        : typeof body.expires_in_ms === 'number' && Number.isFinite(body.expires_in_ms)
+          ? ts + Math.floor(body.expires_in_ms)
+          : ts + DEFAULT_INVITE_TTL_MS
+
+    const inviteId = `inv_${crypto.randomBytes(12).toString('hex')}`
+    const inviteToken = crypto.randomBytes(24).toString('base64url')
+    const tokenHash = crypto.createHash('sha256').update(inviteToken).digest('hex')
+
+    db.prepare(
+      `INSERT INTO team_invites (
+        id, team_slug, token_hash, role, expires_at, used_at, created_by, created_at
+      ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`
+    ).run(inviteId, slug, tokenHash, role, expiresAt, who.id, ts)
+
+    return reply.code(201).send({
+      invite_id: inviteId,
+      invite_token: inviteToken,
+      invite_url: `/team/${slug}/invite?token=${inviteToken}`,
+      role,
+      expires_at: expiresAt,
+    })
+  })
+
+  app.post('/:slug/invites/accept', async (req, reply) => {
+    const slug = normalizeSlug((req.params as any)?.slug)
+    const who = actor(req)
+    const body = req.body as Record<string, unknown> | null
+    const inviteToken = typeof body?.invite_token === 'string' ? body.invite_token.trim() : ''
+    if (!inviteToken) {
+      throw failure(400, 'invite_token is required')
+    }
+
+    const tenant = db.prepare('SELECT 1 FROM team_tenants WHERE slug = ?').get(slug)
+    if (!tenant) {
+      throw failure(404, 'Team not found')
+    }
+
+    const candidateHash = crypto.createHash('sha256').update(inviteToken).digest('hex')
+    const candidateBuf = Buffer.from(candidateHash, 'utf8')
+    const invites = db
+      .prepare('SELECT id, token_hash, role, expires_at, used_at FROM team_invites WHERE team_slug = ?')
+      .all(slug) as Array<{
+      id: string
+      token_hash: string
+      role: string
+      expires_at: number
+      used_at: number | null
+    }>
+
+    let matched: (typeof invites)[number] | null = null
+    for (const inv of invites) {
+      const expectedBuf = Buffer.from(inv.token_hash, 'utf8')
+      if (expectedBuf.length === candidateBuf.length && crypto.timingSafeEqual(expectedBuf, candidateBuf)) {
+        matched = inv
+        break
+      }
+    }
+
+    if (!matched) {
+      return reply.code(401).send({ error: 'Invalid invite token' })
+    }
+
+    const ts = now()
+    if (matched.used_at !== null || matched.expires_at < ts) {
+      return reply.code(410).send({ error: 'Invite token already used or expired' })
+    }
+
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const consumed = db
+        .prepare('UPDATE team_invites SET used_at = ? WHERE id = ? AND used_at IS NULL')
+        .run(ts, matched.id)
+      if (!consumed.changes) {
+        db.exec('ROLLBACK')
+        return reply.code(410).send({ error: 'Invite token already used' })
+      }
+      db.prepare(
+        `INSERT INTO team_members (team_slug, user_id, role, status, joined_at)
+         VALUES (?, ?, ?, 'active', ?)
+         ON CONFLICT(team_slug, user_id) DO UPDATE SET role = excluded.role, status = 'active'`
+      ).run(slug, who.id, matched.role, ts)
+      db.exec('COMMIT')
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        // ignore rollback error
+      }
+      throw err
+    }
+
+    const memberRow = db
+      .prepare('SELECT team_slug, user_id, role, status, joined_at FROM team_members WHERE team_slug = ? AND user_id = ?')
+      .get(slug, who.id)
+    return { member: toMember(memberRow) }
+  })
+
+  app.get('/:slug/members', async (req) => {
+    const slug = normalizeSlug((req.params as any)?.slug)
+    const tenant = db.prepare('SELECT 1 FROM team_tenants WHERE slug = ?').get(slug)
+    if (!tenant) {
+      throw failure(404, 'Team not found')
+    }
+    const rows = db
+      .prepare('SELECT team_slug, user_id, role, status, joined_at FROM team_members WHERE team_slug = ? ORDER BY joined_at ASC')
+      .all(slug)
+    return { members: rows.map(toMember) }
+  })
+
+  app.patch('/:slug/members/:userId', async (req) => {
+    const slug = normalizeSlug((req.params as any)?.slug)
+    assertTeamAdmin(req, slug)
+    const userId = typeof (req.params as any)?.userId === 'string' ? (req.params as any).userId.trim() : ''
+    const existing = db
+      .prepare('SELECT team_slug, user_id, role, status, joined_at FROM team_members WHERE team_slug = ? AND user_id = ?')
+      .get(slug, userId) as any
+    if (!existing) {
+      throw failure(404, 'Team member not found')
+    }
+
+    const body = req.body as Record<string, unknown> | null
+    if (!body || typeof body !== 'object') {
+      throw failure(400, 'Invalid member update payload')
+    }
+
+    let nextRole = String(existing.role)
+    if (body.role !== undefined) {
+      const candidateRole = typeof body.role === 'string' ? body.role.trim().toLowerCase() : ''
+      if (!ASSIGNABLE_ROLES.has(candidateRole)) {
+        throw failure(400, 'Invalid member role')
+      }
+      nextRole = candidateRole
+    }
+
+    let nextStatus = String(existing.status) as TeamMemberStatus
+    if (body.status !== undefined) {
+      const candidateStatus = typeof body.status === 'string' ? body.status.trim().toLowerCase() : ''
+      if (!MEMBER_STATUSES.has(candidateStatus as TeamMemberStatus)) {
+        throw failure(400, 'Invalid member status')
+      }
+      nextStatus = candidateStatus as TeamMemberStatus
+    }
+
+    db.prepare('UPDATE team_members SET role = ?, status = ? WHERE team_slug = ? AND user_id = ?').run(
+      nextRole,
+      nextStatus,
+      slug,
+      userId
+    )
+    const updated = db
+      .prepare('SELECT team_slug, user_id, role, status, joined_at FROM team_members WHERE team_slug = ? AND user_id = ?')
+      .get(slug, userId)
+    return { member: toMember(updated) }
   })
 }

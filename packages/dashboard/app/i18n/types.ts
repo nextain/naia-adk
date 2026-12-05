@@ -798,5 +798,11 @@ export type TranslationKey =
   | "team.bridgeReviewIsolatedFallback"
   | "team.bridgeReviewUnconfigured"
   | "team.bridgeAdvisoryAddSecondCli"
+  | "team.invitesTitle"
+  | "team.inviteCreateBtn"
+  | "team.inviteCreating"
+  | "team.inviteCreatedLabel"
+  | "team.membersEmpty"
+  | "team.planLabel"
 
 export type TranslationDict = Record<TranslationKey, string>
