@@ -533,6 +533,7 @@ export type TranslationKey =
   | "msg.notifyEnable"
   | "msg.notifyEnabled"
   | "msg.notifyBlocked"
+  | "msg.installApp"
   | "msg.threadTitlePlaceholder"
   | "msg.threadBodyPlaceholder"
   | "msg.threadCreateSubmit"

@@ -8,6 +8,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   themeColor: "#2563eb",
+  viewportFit: "cover",
 }
 import "./globals.css"
 import { Nav, type BrandLogoConfig } from "./components/Nav"
