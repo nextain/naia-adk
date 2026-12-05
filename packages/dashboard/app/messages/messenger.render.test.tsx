@@ -2619,4 +2619,29 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
       )
     }
   })
+
+  it("now가 undefined일 때도 최근 50건 밖 스레드(activeThreadMeta 폴백)를 크래시 없이 ThreadMainView로 렌더한다", () => {
+    const html = render(
+      <MessengerView
+        initialState={state()}
+        initialChannelId="work"
+        initialPanel={{ kind: "thread", rootId: "old-thread-outside-50" }}
+        initialThreads={[
+          {
+            id: "old-thread-outside-50",
+            channel_id: "work",
+            title: "오래된 스레드",
+            body: "",
+            author_id: "owner",
+            owner_agent_id: null,
+            reply_count: 3,
+            last_activity_at: 1730000000,
+          },
+        ]}
+        disableStream
+      />,
+    )
+    assert.match(html, /data-testid="thread-main-view"/)
+    assert.ok(html.includes("오래된 스레드"))
+  })
 })
