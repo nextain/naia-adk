@@ -1786,6 +1786,48 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.doesNotMatch(hiddenHtml, /data-testid="pwa-install-btn"/)
   })
 
+  it("MessengerView renders pwa-install-btn in sidebar-pwa-footer, not in sidebar top header", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const fakePrompt = {
+      prompt: async () => {},
+      userChoice: Promise.resolve({ outcome: "accepted" as const }),
+    }
+    const baseState = {
+      channels: [{ id: "자유", name: "자유", kind: "channel" as const, visibility: "public" as const, unread: 0 }],
+      messages: { 자유: [] },
+      alerts: [],
+    }
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView
+          disableStream
+          initialState={baseState}
+          initialChannelId="자유"
+          initialInstallPrompt={fakePrompt}
+        />
+      </I18nProvider>,
+    )
+    const footerIdx = html.indexOf('data-testid="sidebar-pwa-footer"')
+    assert.ok(footerIdx !== -1, "expected sidebar-pwa-footer to be rendered when installable")
+    const installIdx = html.indexOf('data-testid="pwa-install-btn"')
+    assert.ok(installIdx > footerIdx, "expected pwa-install-btn inside sidebar-pwa-footer, not in sidebar top header")
+    const footerHtml = html.slice(footerIdx)
+    assert.match(footerHtml, /data-testid="pwa-install-btn"/)
+    assert.match(footerHtml, /w-full/)
+    assert.match(footerHtml, /justify-center/)
+
+    const hiddenHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView
+          disableStream
+          initialState={baseState}
+          initialChannelId="자유"
+        />
+      </I18nProvider>,
+    )
+    assert.doesNotMatch(hiddenHtml, /data-testid="sidebar-pwa-footer"/)
+  })
+
   it("MessageItem renders inline edit textarea when initialEditing is true", async () => {
     const { I18nProvider } = await import("../i18n/provider.tsx")
     const { MessageItem } = await import("./MessageItem.tsx")
