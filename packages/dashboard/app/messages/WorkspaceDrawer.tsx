@@ -91,7 +91,7 @@ export function formatWorkspaceCite(
 export interface PortalFolderEntry {
   name: string
   path?: string
-  type?: "file" | "directory"
+  type?: "file" | "directory" | "dir"
   title?: string
 }
 
