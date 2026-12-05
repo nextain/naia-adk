@@ -36,6 +36,14 @@ export interface TeamBridgeNode {
 
 export type TeamMemberRole = 'owner' | 'admin' | 'member'
 export type TeamMemberStatus = 'active' | 'read_only'
+export type TeamBillingStatus = 'active' | 'grace' | 'soft_frozen'
+
+export interface TeamBillingState {
+  status: TeamBillingStatus
+  grace_days_remaining: number | null
+  frozen_features: string[]
+  data_preserved: true
+}
 
 export interface TeamMember {
   team_slug: string
@@ -210,6 +218,70 @@ export function getTeamPlanCapabilities(plan: string): TeamPlanCapabilities {
   }
 }
 
+const GRACE_PERIOD_DAYS = 7
+const DAY_MS = 86_400_000
+const GRACE_PERIOD_MS = GRACE_PERIOD_DAYS * DAY_MS
+const SOFT_FROZEN_FEATURES = [
+  'custom_domain',
+  'extra_seats_write',
+  'extra_bridge_nodes',
+  'advanced_routing',
+]
+
+export function computeTeamMonthlyCreditCost(opts: {
+  plan: string
+  extraSeats?: number
+  customDomainAddon?: boolean
+}): number {
+  const normalized = typeof opts.plan === 'string' ? opts.plan.trim().toLowerCase() : 'starter'
+  const extraSeats = Math.max(0, Math.floor(Number(opts.extraSeats ?? 0) || 0))
+  switch (normalized) {
+    case 'pro':
+      return 10000 + extraSeats * 5000
+    case 'team':
+      return 30000 + extraSeats * 5000
+    case 'enterprise':
+      return 0
+    default:
+      return (opts.customDomainAddon ? 5000 : 0) + extraSeats * 5000
+  }
+}
+
+export function evaluateTeamBillingState(opts: {
+  monthlyCost: number
+  creditBalance: number
+  graceStartedAt: number | null
+  now: number
+}): TeamBillingState {
+  if (opts.monthlyCost <= 0 || opts.creditBalance >= opts.monthlyCost) {
+    return {
+      status: 'active',
+      grace_days_remaining: null,
+      frozen_features: [],
+      data_preserved: true,
+    }
+  }
+  if (opts.graceStartedAt === null || opts.now - opts.graceStartedAt < GRACE_PERIOD_MS) {
+    const elapsed = opts.graceStartedAt === null ? 0 : Math.max(0, opts.now - opts.graceStartedAt)
+    const remainingDays = Math.max(
+      1,
+      Math.min(GRACE_PERIOD_DAYS, Math.ceil((GRACE_PERIOD_MS - elapsed) / DAY_MS))
+    )
+    return {
+      status: 'grace',
+      grace_days_remaining: remainingDays,
+      frozen_features: [],
+      data_preserved: true,
+    }
+  }
+  return {
+    status: 'soft_frozen',
+    grace_days_remaining: 0,
+    frozen_features: [...SOFT_FROZEN_FEATURES],
+    data_preserved: true,
+  }
+}
+
 function sanitizeCliPool(raw: unknown): CliPoolEntry[] {
   if (!Array.isArray(raw)) return []
   const result: CliPoolEntry[] = []
@@ -375,6 +447,9 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
       preset TEXT NOT NULL,
       custom_domain TEXT,
       plan TEXT NOT NULL DEFAULT 'starter',
+      billing_status TEXT NOT NULL DEFAULT 'active',
+      grace_started_at INTEGER,
+      credit_balance INTEGER NOT NULL DEFAULT 0,
       bridge_pairing_token_hash TEXT,
       model_routing_json TEXT NOT NULL,
       created_at INTEGER NOT NULL,
@@ -410,6 +485,18 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
       created_at INTEGER NOT NULL
     )
   `)
+  const existingTenantCols = new Set(
+    (db.prepare('PRAGMA table_info(team_tenants)').all() as Array<{ name: string }>).map((c) => c.name)
+  )
+  if (!existingTenantCols.has('billing_status')) {
+    db.exec("ALTER TABLE team_tenants ADD COLUMN billing_status TEXT NOT NULL DEFAULT 'active'")
+  }
+  if (!existingTenantCols.has('grace_started_at')) {
+    db.exec('ALTER TABLE team_tenants ADD COLUMN grace_started_at INTEGER')
+  }
+  if (!existingTenantCols.has('credit_balance')) {
+    db.exec('ALTER TABLE team_tenants ADD COLUMN credit_balance INTEGER NOT NULL DEFAULT 0')
+  }
   app.addHook('onClose', async () => {
     try {
       db.close()
@@ -527,14 +614,19 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
     const who = actor(req)
     const row = db
       .prepare(
-        'SELECT slug, name, owner_id, execution_mode, preset, custom_domain, plan, model_routing_json, created_at, updated_at FROM team_tenants WHERE slug = ?'
+        'SELECT slug, name, owner_id, execution_mode, preset, custom_domain, plan, billing_status, grace_started_at, credit_balance, model_routing_json, created_at, updated_at FROM team_tenants WHERE slug = ?'
       )
       .get(slug) as any
     if (!row) {
       throw failure(404, 'Team not found')
     }
     if (row.owner_id !== who.id && who.role !== 'admin') {
-      throw failure(403, 'Admin or owner permission required')
+      const promotedAdmin = db
+        .prepare("SELECT 1 FROM team_members WHERE team_slug = ? AND user_id = ? AND role = 'admin' AND status = 'active'")
+        .get(slug, who.id)
+      if (!promotedAdmin) {
+        throw failure(403, 'Admin or owner permission required')
+      }
     }
     return row
   }
@@ -875,6 +967,9 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
 
     let nextRole = String(existing.role)
     if (body.role !== undefined) {
+      if (existing.role === 'owner') {
+        throw failure(403, 'Cannot demote team owner')
+      }
       const candidateRole = typeof body.role === 'string' ? body.role.trim().toLowerCase() : ''
       if (!ASSIGNABLE_ROLES.has(candidateRole)) {
         throw failure(400, 'Invalid member role')
@@ -901,5 +996,113 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
       .prepare('SELECT team_slug, user_id, role, status, joined_at FROM team_members WHERE team_slug = ? AND user_id = ?')
       .get(slug, userId)
     return { member: toMember(updated) }
+  })
+
+  const computeTenantMonthlyCost = (row: any): number => {
+    const plan = String(row.plan || 'starter')
+    const caps = getTeamPlanCapabilities(plan)
+    const countRow = db
+      .prepare('SELECT COUNT(*) AS cnt FROM team_members WHERE team_slug = ?')
+      .get(String(row.slug)) as { cnt: number } | undefined
+    const memberCount = Number(countRow?.cnt ?? 0)
+    const extraSeats = caps.maxSeats > 0 ? Math.max(0, memberCount - caps.maxSeats) : 0
+    const customDomainAddon = !caps.customDomainIncluded && Boolean(row.custom_domain)
+    return computeTeamMonthlyCreditCost({ plan, extraSeats, customDomainAddon })
+  }
+
+  app.get('/:slug/billing', async (req) => {
+    const slug = normalizeSlug((req.params as any)?.slug)
+    const row = db
+      .prepare(
+        'SELECT slug, plan, custom_domain, billing_status, grace_started_at, credit_balance FROM team_tenants WHERE slug = ?'
+      )
+      .get(slug) as any
+    if (!row) {
+      throw failure(404, 'Team not found')
+    }
+    const monthlyCost = computeTenantMonthlyCost(row)
+    const creditBalance = Number(row.credit_balance ?? 0)
+    const graceStartedAt = row.grace_started_at === null || row.grace_started_at === undefined ? null : Number(row.grace_started_at)
+    const evaluated = evaluateTeamBillingState({
+      monthlyCost,
+      creditBalance,
+      graceStartedAt,
+      now: now(),
+    })
+    return {
+      slug,
+      plan: String(row.plan || 'starter'),
+      monthly_cost: monthlyCost,
+      credit_balance: creditBalance,
+      billing_status: evaluated.status,
+      grace_started_at: graceStartedAt,
+      grace_days_remaining: evaluated.grace_days_remaining,
+      frozen_features: evaluated.frozen_features,
+      data_preserved: evaluated.data_preserved,
+    }
+  })
+
+  app.post('/:slug/billing/sync', async (req) => {
+    const slug = normalizeSlug((req.params as any)?.slug)
+    const row = assertTeamAdmin(req, slug)
+    const body = req.body as Record<string, unknown> | null
+    if (!body || typeof body !== 'object') {
+      throw failure(400, 'Invalid billing sync payload')
+    }
+    if (typeof body.credit_balance !== 'number' || !Number.isFinite(body.credit_balance) || body.credit_balance < 0) {
+      throw failure(400, 'credit_balance must be a non-negative number')
+    }
+    const creditBalance = Math.floor(body.credit_balance)
+    const evalNow =
+      typeof body.now === 'number' && Number.isFinite(body.now) ? Math.floor(body.now) : now()
+    const monthlyCost = computeTenantMonthlyCost(row)
+    const prevGraceStartedAt =
+      row.grace_started_at === null || row.grace_started_at === undefined ? null : Number(row.grace_started_at)
+
+    const evaluated = evaluateTeamBillingState({
+      monthlyCost,
+      creditBalance,
+      graceStartedAt: prevGraceStartedAt,
+      now: evalNow,
+    })
+    const nextGraceStartedAt =
+      evaluated.status === 'active' ? null : (prevGraceStartedAt ?? evalNow)
+
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.prepare(
+        'UPDATE team_tenants SET billing_status = ?, grace_started_at = ?, credit_balance = ?, updated_at = ? WHERE slug = ?'
+      ).run(evaluated.status, nextGraceStartedAt, creditBalance, evalNow, slug)
+
+      if (evaluated.status === 'soft_frozen') {
+        db.prepare(
+          "UPDATE team_members SET status = 'read_only' WHERE team_slug = ? AND role != 'owner' AND status = 'active'"
+        ).run(slug)
+      } else if (evaluated.status === 'active') {
+        db.prepare(
+          "UPDATE team_members SET status = 'active' WHERE team_slug = ? AND status = 'read_only'"
+        ).run(slug)
+      }
+      db.exec('COMMIT')
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        // ignore rollback error
+      }
+      throw err
+    }
+
+    return {
+      slug,
+      plan: String(row.plan || 'starter'),
+      monthly_cost: monthlyCost,
+      credit_balance: creditBalance,
+      billing_status: evaluated.status,
+      grace_started_at: nextGraceStartedAt,
+      grace_days_remaining: evaluated.grace_days_remaining,
+      frozen_features: evaluated.frozen_features,
+      data_preserved: evaluated.data_preserved,
+    }
   })
 }

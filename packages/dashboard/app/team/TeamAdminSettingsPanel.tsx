@@ -41,11 +41,21 @@ export interface TeamMemberItem {
   status: "active" | "read_only"
 }
 
+export interface TeamBillingInfo {
+  monthly_cost: number
+  credit_balance: number
+  billing_status: "active" | "grace" | "soft_frozen"
+  grace_days_remaining: number | null
+  frozen_features?: string[]
+  data_preserved?: boolean
+}
+
 export interface TeamAdminSettingsPanelProps {
   slug: string
   isAdmin: boolean
   locale?: Locale
   plan?: string
+  billing?: TeamBillingInfo
   initialRouting?: Partial<TeamModelRouting>
   initialCustomDomain?: string | null
   initialBridgeNodes?: TeamBridgeNode[]
@@ -58,6 +68,7 @@ export function TeamAdminSettingsPanel({
   isAdmin,
   locale = "ko",
   plan = "starter",
+  billing,
   initialRouting,
   initialCustomDomain = "",
   initialBridgeNodes = [],
@@ -182,6 +193,33 @@ export function TeamAdminSettingsPanel({
   const showSingleModelAdvisory =
     Boolean(initialRouting?.advisory_add_second_cli) || reviewMode === "isolated_session_fallback"
 
+  const defaultMonthlyCost =
+    normalizedPlan === "team" ? 30000 : normalizedPlan === "pro" ? 10000 : 0
+  const effectiveBilling: TeamBillingInfo = billing ?? {
+    monthly_cost: defaultMonthlyCost,
+    credit_balance: defaultMonthlyCost,
+    billing_status: "active",
+    grace_days_remaining: null,
+    frozen_features: [],
+    data_preserved: true,
+  }
+  const billingBadgeStyle =
+    effectiveBilling.billing_status === "soft_frozen"
+      ? { background: "#fee2e2", color: "#991b1b" }
+      : effectiveBilling.billing_status === "grace"
+        ? { background: "#fef3c7", color: "#92400e" }
+        : { background: "#dcfce7", color: "#166534" }
+  const billingStatusLabel =
+    effectiveBilling.billing_status === "soft_frozen"
+      ? dict["team.billingStatusSoftFrozen"]
+      : effectiveBilling.billing_status === "grace"
+        ? `${dict["team.billingStatusGrace"]}${
+            effectiveBilling.grace_days_remaining != null
+              ? ` (${effectiveBilling.grace_days_remaining}${dict["team.billingGraceDaysSuffix"]})`
+              : ""
+          }`
+        : dict["team.billingStatusActive"]
+
   return (
     <section
       data-testid="team-admin-routing-panel"
@@ -193,6 +231,68 @@ export function TeamAdminSettingsPanel({
       }}
     >
       <h2 style={{ marginTop: 0 }}>{dict["team.adminTitle"]}</h2>
+
+      <div
+        data-testid="team-billing-card"
+        style={{
+          marginBottom: "1.25rem",
+          padding: "0.95rem 1rem",
+          border: "1px solid var(--border, #d0d7de)",
+          borderRadius: 10,
+          background: "var(--surface-muted, #f6f8fa)",
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            marginBottom: 8,
+          }}
+        >
+          <strong>{dict["team.billingTitle"]}</strong>
+          <span
+            data-testid="team-billing-status-badge"
+            style={{
+              padding: "2px 8px",
+              borderRadius: 999,
+              fontSize: 12,
+              fontWeight: 600,
+              ...billingBadgeStyle,
+            }}
+          >
+            {billingStatusLabel}
+          </span>
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 16, fontSize: 13 }}>
+          <span>
+            {dict["team.billingMonthlyCost"]}:{" "}
+            <strong>{effectiveBilling.monthly_cost.toLocaleString("en-US")} Cr</strong>
+          </span>
+          <span>
+            {dict["team.billingBalance"]}:{" "}
+            <strong>{effectiveBilling.credit_balance.toLocaleString("en-US")} Cr</strong>
+          </span>
+        </div>
+        {effectiveBilling.billing_status === "soft_frozen" && (
+          <div
+            data-testid="team-billing-soft-frozen-note"
+            style={{
+              marginTop: 8,
+              padding: "6px 10px",
+              borderRadius: 8,
+              background: "#fef2f2",
+              color: "#991b1b",
+              fontSize: 13,
+              fontWeight: 500,
+            }}
+          >
+            {dict["team.billingSoftFrozenNote"]}
+          </div>
+        )}
+      </div>
 
       <div
         data-testid="team-bridge-pool-card"
