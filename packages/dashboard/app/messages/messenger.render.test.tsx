@@ -2056,4 +2056,49 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.match(scrolledUpEnHtml, /data-testid="thread-jump-to-bottom-btn"/)
     assert.match(scrolledUpEnHtml, /Jump to bottom/)
   })
+
+  it("renders msg-actions inline below message body (not absolute right-2) with msg-reply first", () => {
+    const message: Message = {
+      id: "m-reply-ux",
+      channel_id: "ch-1",
+      thread_root_id: null,
+      author_id: "alice",
+      author_kind: "human",
+      body: "답글 UX 확인 메시지",
+      created_at: "2026-12-05T04:00:00Z",
+      reactions: [],
+      attachments: [],
+    }
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={message}
+          viewerId="alice"
+          viewerKind="human"
+          isChannelAdmin
+          canPin
+          onReply={() => {}}
+          onOpenThread={() => {}}
+          onAddToSchedule={() => {}}
+          onEdit={() => {}}
+          onDelete={() => {}}
+          onPin={() => {}}
+        />
+      </I18nProvider>,
+    )
+    const actionsMatch = html.match(/<div[^>]*data-testid="msg-actions"[^>]*>([\s\S]*?)<\/div>/)
+    assert.ok(actionsMatch, "msg-actions container must be rendered")
+    const actionsTag = actionsMatch[0]
+    assert.doesNotMatch(actionsTag, /\babsolute\b/, "msg-actions must not be absolutely positioned")
+    assert.doesNotMatch(actionsTag, /\bright-2\b/, "msg-actions must not be pinned to right-2")
+    assert.match(actionsTag, /\bmt-1\b/, "msg-actions should be placed in a row below message body")
+    assert.match(actionsTag, /\bmax-sm:opacity-100\b/, "msg-actions must remain visible on mobile")
+
+    const actionsInner = actionsMatch[1]
+    const testIds = Array.from(actionsInner.matchAll(/data-testid="([^"]+)"/g)).map((m) => m[1])
+    assert.equal(testIds[0], "msg-reply", "msg-reply must be the first action button")
+    for (const expectedId of ["msg-reply", "msg-thread", "msg-pin", "msg-edit", "msg-delete", "msg-add-schedule"]) {
+      assert.ok(testIds.includes(expectedId), `msg-actions must keep ${expectedId}`)
+    }
+  })
 })
