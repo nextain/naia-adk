@@ -58,6 +58,7 @@ export interface TeamAdminSettingsPanelProps {
   billing?: TeamBillingInfo
   initialRouting?: Partial<TeamModelRouting>
   initialCustomDomain?: string | null
+  initialDomainStatus?: { cname_verified: boolean; tls_status: "active" | "pending_dns" }
   initialBridgeNodes?: TeamBridgeNode[]
   initialMembers?: TeamMemberItem[]
   onSaved?: (settings: { model_routing: TeamModelRouting; custom_domain: string | null }) => void
@@ -71,6 +72,7 @@ export function TeamAdminSettingsPanel({
   billing,
   initialRouting,
   initialCustomDomain = "",
+  initialDomainStatus,
   initialBridgeNodes = [],
   initialMembers = [],
   onSaved,
@@ -87,6 +89,12 @@ export function TeamAdminSettingsPanel({
   const [error, setError] = useState<string | null>(null)
   const [creatingInvite, setCreatingInvite] = useState(false)
   const [inviteUrl, setInviteUrl] = useState<string | null>(null)
+  const [verifyingDomain, setVerifyingDomain] = useState(false)
+  const [domainStatus, setDomainStatus] = useState<{ cname_verified: boolean; tls_status: "active" | "pending_dns" }>(
+    initialDomainStatus ?? { cname_verified: false, tls_status: "pending_dns" }
+  )
+  const [generatingOnprem, setGeneratingOnprem] = useState(false)
+  const [onpremBundle, setOnpremBundle] = useState<{ docker_command: string; systemd_command: string } | null>(null)
 
   if (!isAdmin) {
     return (
@@ -168,6 +176,58 @@ export function TeamAdminSettingsPanel({
       setError("Network error")
     } finally {
       setCreatingInvite(false)
+    }
+  }
+
+  const handleVerifyDomain = async () => {
+    setVerifyingDomain(true)
+    setError(null)
+    try {
+      const res = await fetch(`/api/portal/teams/${encodeURIComponent(slug)}/domain/verify`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ custom_domain: customDomain.trim() || undefined }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(typeof data.error === "string" ? data.error : `HTTP ${res.status}`)
+        return
+      }
+      setDomainStatus({
+        cname_verified: Boolean(data.cname_verified),
+        tls_status: data.tls_status === "active" ? "active" : "pending_dns",
+      })
+    } catch {
+      setError("Network error")
+    } finally {
+      setVerifyingDomain(false)
+    }
+  }
+
+  const handleGenerateOnprem = async () => {
+    setGeneratingOnprem(true)
+    setError(null)
+    try {
+      const res = await fetch(`/api/portal/teams/${encodeURIComponent(slug)}/bridge/onprem-bundle`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(typeof data.error === "string" ? data.error : `HTTP ${res.status}`)
+        return
+      }
+      if (typeof data.docker_command === "string" && typeof data.systemd_command === "string") {
+        setOnpremBundle({
+          docker_command: data.docker_command,
+          systemd_command: data.systemd_command,
+        })
+      }
+    } catch {
+      setError("Network error")
+    } finally {
+      setGeneratingOnprem(false)
     }
   }
 
@@ -588,6 +648,147 @@ export function TeamAdminSettingsPanel({
               </li>
             ))}
           </ul>
+        )}
+      </div>
+
+      <div
+        data-testid="team-domain-verify-section"
+        style={{
+          marginTop: "1.25rem",
+          padding: "0.95rem 1rem",
+          border: "1px solid var(--border, #d0d7de)",
+          borderRadius: 10,
+          background: "var(--surface-muted, #f6f8fa)",
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            marginBottom: 8,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <strong style={{ fontSize: 15 }}>{dict["team.domainVerifyTitle"]}</strong>
+            <span
+              data-testid="team-domain-tls-badge"
+              style={{
+                padding: "2px 8px",
+                borderRadius: 999,
+                fontSize: 12,
+                fontWeight: 600,
+                background: domainStatus.tls_status === "active" ? "#dcfce7" : "#fef3c7",
+                color: domainStatus.tls_status === "active" ? "#166534" : "#92400e",
+              }}
+            >
+              {domainStatus.tls_status === "active" ? dict["team.domainTlsActive"] : dict["team.domainTlsPending"]}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="team-domain-verify-btn"
+            disabled={verifyingDomain}
+            onClick={handleVerifyDomain}
+            style={{
+              padding: "0.4rem 0.85rem",
+              borderRadius: 8,
+              border: "none",
+              background: "var(--accent, #2563eb)",
+              color: "#fff",
+              fontWeight: 600,
+              fontSize: 13,
+              cursor: "pointer",
+            }}
+          >
+            {verifyingDomain ? dict["team.domainVerifying"] : dict["team.domainVerifyBtn"]}
+          </button>
+        </div>
+        <div style={{ fontSize: 13, color: "var(--text-muted, #57606a)" }}>
+          <code>CNAME → teams.naia.land</code> · {dict["team.customDomainCnameGuide"]}
+        </div>
+      </div>
+
+      <div
+        data-testid="team-onprem-bundle-section"
+        style={{
+          marginTop: "1.25rem",
+          padding: "0.95rem 1rem",
+          border: "1px solid var(--border, #d0d7de)",
+          borderRadius: 10,
+          background: "var(--surface-muted, #f6f8fa)",
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            marginBottom: 8,
+          }}
+        >
+          <strong style={{ fontSize: 15 }}>{dict["team.onpremTitle"]}</strong>
+          <button
+            type="button"
+            data-testid="team-onprem-generate-btn"
+            disabled={generatingOnprem}
+            onClick={handleGenerateOnprem}
+            style={{
+              padding: "0.4rem 0.85rem",
+              borderRadius: 8,
+              border: "none",
+              background: "var(--accent, #2563eb)",
+              color: "#fff",
+              fontWeight: 600,
+              fontSize: 13,
+              cursor: "pointer",
+            }}
+          >
+            {generatingOnprem ? dict["team.onpremGenerating"] : dict["team.onpremGenerateBtn"]}
+          </button>
+        </div>
+        <div style={{ fontSize: 13, color: "var(--text-muted, #57606a)", marginBottom: onpremBundle ? 10 : 0 }}>
+          {dict["team.onpremDesc"]}
+        </div>
+        {onpremBundle && (
+          <div style={{ display: "grid", gap: 8, fontSize: 12 }}>
+            <div>
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>{dict["team.onpremDockerLabel"]}</div>
+              <pre
+                data-testid="team-onprem-docker-cmd"
+                style={{
+                  margin: 0,
+                  padding: "0.5rem 0.75rem",
+                  borderRadius: 6,
+                  background: "var(--surface, #fff)",
+                  border: "1px solid var(--border, #d0d7de)",
+                  overflowX: "auto",
+                }}
+              >
+                <code>{onpremBundle.docker_command}</code>
+              </pre>
+            </div>
+            <div>
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>{dict["team.onpremSystemdLabel"]}</div>
+              <pre
+                data-testid="team-onprem-systemd-cmd"
+                style={{
+                  margin: 0,
+                  padding: "0.5rem 0.75rem",
+                  borderRadius: 6,
+                  background: "var(--surface, #fff)",
+                  border: "1px solid var(--border, #d0d7de)",
+                  overflowX: "auto",
+                }}
+              >
+                <code>{onpremBundle.systemd_command}</code>
+              </pre>
+            </div>
+          </div>
         )}
       </div>
     </section>
