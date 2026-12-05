@@ -11,6 +11,7 @@ import { portalPublishRoutes } from "./routes/portal-publish.js"
 import type { PublishFault } from "./publish-store.js"
 import { loadInstanceConfig } from "./instance-config.js"
 import { portalMessengerRoutes, messengerEnabled, type MessengerOptions } from "./routes/portal-messenger.js"
+import { portalTeamsRoutes } from "./routes/portal-teams.js"
 import {
   validateHost,
   validatePath,
@@ -133,6 +134,7 @@ export async function createServer(config: ServerConfig) {
     messengerDbPath: resolvedMessengerDbPath,
   })
   app.register(portalPublishRoutes, { prefix: "/api/portal/publish", fault: config.publishFault })
+  app.register(portalTeamsRoutes, { prefix: "/api/portal/teams", dbPath: resolvedMessengerDbPath })
 
   if (messengerStatus.enabled) app.register(portalMessengerRoutes, { prefix: "/api/portal/messenger", ...config.messenger, dbPath: resolvedMessengerDbPath, status: messengerStatus })
 
