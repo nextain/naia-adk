@@ -897,6 +897,55 @@ with sync_playwright() as p:
     assert page.locator('[data-testid="messenger-side"]').count() == 0, "Opening thread must NOT open squeezed side drawer"
     bc_text = page.locator('[data-testid="thread-breadcrumb"]').inner_text()
     assert "개명된관리채널" in bc_text and "›" in bc_text, f"Expected breadcrumb '# 개명된관리채널 › ...', got {bc_text!r}"
+
+    # Verify ThreadMainView auto-scrolls to bottom on many messages and after sending while scrolled up
+    for i in range(18):
+        r_post = page.evaluate(
+            """async ({ chId, rootId, idx }) => {
+                const res = await fetch('/api/portal/messenger/channels/' + encodeURIComponent(chId) + '/messages', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({
+                        body: 'Thread scroll test message #' + idx + '\\nLine 2 for height\\nLine 3 for height',
+                        reply_to_id: rootId,
+                        thread_root_id: rootId,
+                    }),
+                });
+                return res.status;
+            }""",
+            {"chId": "e2e-mgmt-ch", "rootId": mgmt_th_id, "idx": i},
+        )
+        assert r_post in (200, 201), f"Failed to post thread reply {i}: {r_post}"
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="thread-message-list"]');
+            return Boolean(el && el.scrollHeight > el.clientHeight + 40 && (el.scrollTop + el.clientHeight >= el.scrollHeight - 2));
+        }""",
+        timeout=15000,
+    )
+    # Scroll up and verify thread-jump-to-bottom-btn appears
+    page.evaluate("""() => {
+        const el = document.querySelector('[data-testid="thread-message-list"]');
+        if (el) { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); }
+    }""")
+    page.locator('[data-testid="thread-jump-to-bottom-btn"]').wait_for(state="visible", timeout=5000)
+    # Sending own reply while scrolled up must force-scroll back to bottom
+    thread_input = page.locator('[data-testid="thread-composer"] textarea')
+    thread_input.fill("Own reply forcing scroll to bottom")
+    thread_input.press("Enter")
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="thread-message-list"]');
+            return Boolean(
+                el &&
+                el.textContent &&
+                el.textContent.includes('Own reply forcing scroll to bottom') &&
+                (el.scrollTop + el.clientHeight >= el.scrollHeight - 2)
+            );
+        }""",
+        timeout=15000,
+    )
+
     # Clicking breadcrumb channel returns to parent channel
     page.locator('[data-testid="thread-breadcrumb-channel"]').click()
     page.locator('[data-testid="thread-main-view"]').wait_for(state="hidden", timeout=10000)
