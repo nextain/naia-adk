@@ -62,6 +62,8 @@ jobs:
           mkdir -p "$STAGE_DIR"
           cp packages/team-mobile/capacitor.config.json "$STAGE_DIR/"
           cp packages/team-mobile/scripts/configure-android-permissions.mjs "$STAGE_DIR/"
+          mkdir -p "$STAGE_DIR/assets"
+          cp -R packages/team-mobile/assets/android "$STAGE_DIR/assets/android"
           cp -R packages/team-mobile/www "$STAGE_DIR/www"
           printf '%s\n' '{"name":"naia-team-mobile-stage","version":"1.0.0","private":true}' > "$STAGE_DIR/package.json"
 
