@@ -789,5 +789,14 @@ export type TranslationKey =
   | "team.settingsSaved"
   | "team.headerBadge"
   | "team.newTeamLink"
+  | "team.bridgePoolTitle"
+  | "team.bridgePoolEmpty"
+  | "team.bridgeOnline"
+  | "team.bridgeOffline"
+  | "team.bridgeReviewCrossProvider"
+  | "team.bridgeReviewCrossFamily"
+  | "team.bridgeReviewIsolatedFallback"
+  | "team.bridgeReviewUnconfigured"
+  | "team.bridgeAdvisoryAddSecondCli"
 
 export type TranslationDict = Record<TranslationKey, string>

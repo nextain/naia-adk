@@ -90,4 +90,104 @@ describe("TeamAdminSettingsPanel (admin-only routing & custom domain)", () => {
     assert.ok(enHtml.includes('data-testid="team-admin-locked"'))
     assert.ok(enHtml.includes("Admin"))
   })
+
+  it("renders team-bridge-pool-card with connected nodes, CLI pool, cross-review badge, and single-model advisory in ko and en", () => {
+    const koCrossHtml = render(
+      <TeamAdminSettingsPanel
+        slug="acme-lab"
+        isAdmin={true}
+        locale="ko"
+        initialRouting={{
+          shared_single_cli: false,
+          tier3: "agy:high",
+          tier2_dev: "agy:med",
+          tier2_review: "claude:review",
+          review_mode: "cross_provider",
+          fallback_order: ["agy", "claude"],
+        }}
+        initialBridgeNodes={[
+          {
+            id: "node-1",
+            node_name: "workstation-01",
+            host_os: "linux",
+            mode: "local_bridge",
+            cli_pool: [
+              { cli: "agy", models: ["gemini-4"] },
+              { cli: "claude", models: ["claude-sonnet-4"] },
+            ],
+            status: "online",
+            last_seen_at: 1796445000000,
+          },
+        ]}
+      />
+    )
+    assert.ok(koCrossHtml.includes('data-testid="team-bridge-pool-card"'))
+    assert.ok(koCrossHtml.includes("workstation-01"))
+    assert.ok(koCrossHtml.includes("linux"))
+    assert.ok(koCrossHtml.includes("agy"))
+    assert.ok(koCrossHtml.includes("claude"))
+    assert.ok(koCrossHtml.includes("교차 공급사"))
+
+    const koSingleHtml = render(
+      <TeamAdminSettingsPanel
+        slug="acme-lab"
+        isAdmin={true}
+        locale="ko"
+        initialRouting={{
+          shared_single_cli: true,
+          tier3: "codex:gpt-5:high",
+          tier2_dev: "codex:gpt-5:med",
+          tier2_review: "codex:isolated_session",
+          review_mode: "isolated_session_fallback",
+          advisory_add_second_cli: true,
+          fallback_order: ["codex"],
+        }}
+        initialBridgeNodes={[
+          {
+            id: "node-2",
+            node_name: "mini-pc",
+            host_os: "darwin",
+            mode: "onprem_bridge",
+            cli_pool: [{ cli: "codex", models: ["gpt-5"] }],
+            status: "offline",
+            last_seen_at: 1796440000000,
+          },
+        ]}
+      />
+    )
+    assert.ok(koSingleHtml.includes('data-testid="team-bridge-pool-card"'))
+    assert.ok(koSingleHtml.includes("격리 세션 폴백"))
+    assert.ok(koSingleHtml.includes("다른 CLI 1개 추가 시 교차 공급사 리뷰 활성화"))
+
+    const enSingleHtml = render(
+      <TeamAdminSettingsPanel
+        slug="acme-lab"
+        isAdmin={true}
+        locale="en"
+        initialRouting={{
+          shared_single_cli: true,
+          tier3: "codex:gpt-5:high",
+          tier2_dev: "codex:gpt-5:med",
+          tier2_review: "codex:isolated_session",
+          review_mode: "isolated_session_fallback",
+          advisory_add_second_cli: true,
+          fallback_order: ["codex"],
+        }}
+        initialBridgeNodes={[
+          {
+            id: "node-2",
+            node_name: "mini-pc",
+            host_os: "darwin",
+            mode: "onprem_bridge",
+            cli_pool: [{ cli: "codex", models: ["gpt-5"] }],
+            status: "offline",
+            last_seen_at: 1796440000000,
+          },
+        ]}
+      />
+    )
+    assert.ok(enSingleHtml.includes('data-testid="team-bridge-pool-card"'))
+    assert.ok(enSingleHtml.includes("Isolated Session Fallback"))
+    assert.ok(enSingleHtml.includes("Add 1 more CLI to enable cross-provider review"))
+  })
 })

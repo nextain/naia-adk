@@ -787,4 +787,13 @@ export const ko = {
   "team.settingsSaved": "설정이 저장되었습니다.",
   "team.headerBadge": "NAIA Team",
   "team.newTeamLink": "새 팀 만들기",
+  "team.bridgePoolTitle": "연결된 NAIA Bridge 노드 · CLI 풀",
+  "team.bridgePoolEmpty": "연결된 NAIA Bridge 노드가 아직 없습니다.",
+  "team.bridgeOnline": "온라인",
+  "team.bridgeOffline": "오프라인",
+  "team.bridgeReviewCrossProvider": "교차 공급사",
+  "team.bridgeReviewCrossFamily": "교차 모델 계열",
+  "team.bridgeReviewIsolatedFallback": "격리 세션 폴백",
+  "team.bridgeReviewUnconfigured": "미구성",
+  "team.bridgeAdvisoryAddSecondCli": "다른 CLI 1개 추가 시 교차 공급사 리뷰 활성화",
 } satisfies TranslationDict
