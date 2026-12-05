@@ -938,8 +938,10 @@ with sync_playwright() as p:
     log_step("   Channel rename/delete and Thread rename/delete persisted across reload")
 
     # WorkspaceDrawer: 1-click expand/restore + inline New Doc creation + inline DocPreview edit/save
-    log_step("16. WorkspaceDrawer expand/restore, + New Doc, and DocPreview inline edit/save")
-    page.locator('[data-testid="workspace-drawer-toggle"]').click()
+    log_step("25. WorkspaceDrawer expand/restore, + New Doc, and DocPreview inline edit/save")
+    page.locator('[data-testid="channel-item"]').first.click()
+    if not page.locator('[data-testid="workspace-drawer"]').is_visible():
+        page.locator('[data-testid="workspace-drawer-toggle"]').click()
     page.locator('[data-testid="workspace-drawer"]').wait_for(state="visible", timeout=10000)
     side_box_before = page.locator('[data-testid="messenger-side"]').bounding_box()
     page.locator('[data-testid="workspace-expand-btn"]').click()
@@ -956,6 +958,9 @@ with sync_playwright() as p:
     )
 
     page.locator('[data-testid="workspace-new-doc-btn"]').wait_for(state="visible", timeout=10000)
+    if page.locator('[data-testid="workspace-doc-folder"]', has_text="common").count() > 0:
+        page.locator('[data-testid="workspace-doc-folder"]', has_text="common").first.click()
+        page.wait_for_timeout(200)
     page.locator('[data-testid="workspace-new-doc-btn"]').click()
     page.locator('[data-testid="workspace-new-doc-form"]').wait_for(state="visible", timeout=10000)
     page.locator('[data-testid="workspace-new-doc-name"]').fill("e2e-inline-note")

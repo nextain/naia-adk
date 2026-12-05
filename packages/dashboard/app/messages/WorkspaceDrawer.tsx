@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useCallback, useEffect, useRef, useState } from "react"
-import { Calendar, CheckCircle2, ClipboardList, ExternalLink, FileText, Folder, MessageSquareQuote, X } from "lucide-react"
+import { Calendar, CheckCircle2, ClipboardList, ExternalLink, FilePlus2, FileText, Folder, Maximize2, MessageSquareQuote, Minimize2, X } from "lucide-react"
 import { DocPreview, type DocQuotePayload } from "./DocPreview"
 import { useLocale, useT } from "../i18n/provider.tsx"
 import type { Locale } from "../i18n/types.ts"
@@ -157,6 +157,14 @@ export function parsePortalFolderResponse(
   return { folders, files }
 }
 
+export function normalizeNewDocPath(folderPath: string, rawName: string): string {
+  const cleaned = rawName.trim().replace(/^\/+/, "").replace(/\/+$/, "")
+  if (!cleaned) return ""
+  const withExt = cleaned.toLowerCase().endsWith(".md") ? cleaned : `${cleaned}.md`
+  const prefix = folderPath.trim().replace(/^\/+/, "").replace(/\/+$/, "")
+  return prefix ? `${prefix}/${withExt}` : withExt
+}
+
 export function parsePortalLedgerResponse(
   json: { items?: WorkspaceWorkItem[] } | null | undefined,
 ): WorkspaceWorkItem[] {
@@ -179,6 +187,8 @@ export function WorkspaceDrawer({
   onQuoteDocToChat,
   fetchFn = fetch,
   initialData,
+  expanded = false,
+  onToggleExpand,
 }: {
   tab: WorkspaceTab
   onTabChange: (tab: WorkspaceTab) => void
@@ -187,11 +197,18 @@ export function WorkspaceDrawer({
   onQuoteDocToChat?: (payload: DocQuotePayload) => void
   fetchFn?: typeof fetch
   initialData?: WorkspaceInitialData
+  expanded?: boolean
+  onToggleExpand?: () => void
 }) {
   const locale = useLocale()
   const t = useT()
 
   const [selectedDocKey, setSelectedDocKey] = useState<string | null>(null)
+  const [newDocOpen, setNewDocOpen] = useState(false)
+  const [newDocName, setNewDocName] = useState("")
+  const [newDocContent, setNewDocContent] = useState("")
+  const [creatingDoc, setCreatingDoc] = useState(false)
+  const [newDocError, setNewDocError] = useState<string | null>(null)
   const [docsState, setDocsState] = useState<WorkspaceDocsState>(
     initialData?.docs ?? { sources: [], source: "", path: "", folders: [], files: [] },
   )
@@ -412,6 +429,19 @@ export function WorkspaceDrawer({
           })}
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {onToggleExpand && (
+            <button
+              type="button"
+              data-testid="workspace-expand-btn"
+              onClick={onToggleExpand}
+              aria-label={expanded ? t("msg.wsRestore") : t("msg.wsExpand")}
+              title={expanded ? t("msg.wsRestore") : t("msg.wsExpand")}
+              className="inline-flex items-center gap-1 rounded-md p-1 text-xs text-neutral-400 hover:bg-neutral-900 hover:text-white"
+            >
+              {expanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              <span className="sr-only">{expanded ? t("msg.wsRestore") : t("msg.wsExpand")}</span>
+            </button>
+          )}
           <a
             href={FULL_PAGE_HREF[tab]}
             data-testid="workspace-open-full"
@@ -451,28 +481,125 @@ export function WorkspaceDrawer({
                 onClose={() => setSelectedDocKey(null)}
                 onQuoteToChat={onQuoteDocToChat}
                 fetchFn={fetchFn}
+                expanded={expanded}
+                onToggleExpand={onToggleExpand}
               />
             </div>
           </div>
         ) : tab === "docs" ? (
           <div className="p-3 space-y-2.5">
-            {docsState.sources.length > 1 && (
-              <div className="flex flex-wrap gap-1">
-                {docsState.sources.map((src) => (
+            <div className="flex items-center justify-between gap-2">
+              {docsState.sources.length > 1 ? (
+                <div className="flex flex-wrap gap-1 min-w-0">
+                  {docsState.sources.map((src) => (
+                    <button
+                      key={src.name}
+                      type="button"
+                      onClick={() => void loadFolder(src.name, "")}
+                      className={`rounded px-2 py-0.5 text-xs ${
+                        docsState.source === src.name
+                          ? "bg-neutral-800 text-white"
+                          : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
+                      }`}
+                    >
+                      {src.label ?? src.name}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div />
+              )}
+              {docsState.source && (
+                <button
+                  type="button"
+                  data-testid="workspace-new-doc-btn"
+                  onClick={() => {
+                    setNewDocOpen((v) => !v)
+                    setNewDocError(null)
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1 text-xs font-medium text-neutral-200 hover:border-neutral-500 hover:text-white whitespace-nowrap"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5" />
+                  <span>{t("msg.wsNewDoc")}</span>
+                </button>
+              )}
+            </div>
+            {newDocOpen && docsState.source && (
+              <form
+                data-testid="workspace-new-doc-form"
+                className="space-y-2 rounded-md border border-neutral-800 bg-neutral-900/70 p-2.5"
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  const targetPath = normalizeNewDocPath(docsState.path, newDocName)
+                  if (!targetPath || creatingDoc) return
+                  setCreatingDoc(true)
+                  setNewDocError(null)
+                  try {
+                    const res = await fetchFn(
+                      `/api/portal/doc?source=${encodeURIComponent(docsState.source)}&path=${encodeURIComponent(targetPath)}`,
+                      {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ content: newDocContent }),
+                      },
+                    )
+                    if (res.ok) {
+                      setNewDocOpen(false)
+                      setNewDocName("")
+                      setNewDocContent("")
+                      await loadFolder(docsState.source, docsState.path)
+                      setSelectedDocKey(`/d/${docsState.source}/${targetPath}`)
+                    } else if (res.status === 409) {
+                      setNewDocError(t("msg.wsNewDocExists"))
+                    } else {
+                      setNewDocError(t("msg.wsNewDocCreateFailed"))
+                    }
+                  } catch {
+                    setNewDocError(t("msg.wsNewDocCreateFailed"))
+                  } finally {
+                    setCreatingDoc(false)
+                  }
+                }}
+              >
+                <input
+                  type="text"
+                  data-testid="workspace-new-doc-name"
+                  value={newDocName}
+                  onChange={(e) => setNewDocName(e.target.value)}
+                  placeholder={t("msg.wsNewDocNamePlaceholder")}
+                  className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100 placeholder-neutral-500 focus:border-blue-500 focus:outline-none"
+                />
+                <textarea
+                  data-testid="workspace-new-doc-content"
+                  rows={5}
+                  value={newDocContent}
+                  onChange={(e) => setNewDocContent(e.target.value)}
+                  placeholder={t("msg.wsNewDocContentPlaceholder")}
+                  className="w-full resize-y rounded border border-neutral-700 bg-neutral-950 p-2 font-mono text-xs text-neutral-100 placeholder-neutral-500 focus:border-blue-500 focus:outline-none"
+                />
+                {newDocError && <p className="text-xs text-red-300">{newDocError}</p>}
+                <div className="flex items-center justify-end gap-1.5">
                   <button
-                    key={src.name}
                     type="button"
-                    onClick={() => void loadFolder(src.name, "")}
-                    className={`rounded px-2 py-0.5 text-xs ${
-                      docsState.source === src.name
-                        ? "bg-neutral-800 text-white"
-                        : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
-                    }`}
+                    data-testid="workspace-new-doc-cancel"
+                    onClick={() => {
+                      setNewDocOpen(false)
+                      setNewDocError(null)
+                    }}
+                    className="rounded border border-neutral-700 px-2.5 py-1 text-xs text-neutral-300 hover:text-white"
                   >
-                    {src.label ?? src.name}
+                    {t("common.cancel")}
                   </button>
-                ))}
-              </div>
+                  <button
+                    type="submit"
+                    data-testid="workspace-new-doc-save"
+                    disabled={creatingDoc || !newDocName.trim()}
+                    className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+                  >
+                    {creatingDoc ? t("common.saving") : t("common.save")}
+                  </button>
+                </div>
+              </form>
             )}
             {docsState.path && (
               <button
@@ -512,7 +639,7 @@ export function WorkspaceDrawer({
                     <button
                       type="button"
                       data-testid="workspace-doc-item"
-                      onClick={() => setSelectedDocKey(`${docsState.source}/${file.path}`)}
+                      onClick={() => setSelectedDocKey(`/d/${docsState.source}/${file.path}`)}
                       className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs text-neutral-100 hover:text-white"
                     >
                       <FileText className="w-3.5 h-3.5 text-blue-400 shrink-0" />
