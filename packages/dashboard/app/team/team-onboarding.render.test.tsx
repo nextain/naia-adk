@@ -318,6 +318,49 @@ describe("TeamAdminSettingsPanel (admin-only routing & custom domain)", () => {
     assert.ok(enFrozen.includes("Soft Frozen"))
     assert.ok(enFrozen.includes("100% data preserved"))
   })
+
+  it("renders domain CNAME/TLS verify and 24/7 on-prem install bundle sections for isAdmin=true (ko/en, no Track A/B) and hides for isAdmin=false", () => {
+    const koHtml = render(
+      <TeamAdminSettingsPanel
+        slug="acme-lab"
+        isAdmin={true}
+        locale="ko"
+        initialCustomDomain="team.example.io"
+        initialDomainStatus={{ cname_verified: true, tls_status: "active" }}
+      />
+    )
+    assert.ok(koHtml.includes('data-testid="team-domain-verify-section"'))
+    assert.ok(koHtml.includes('data-testid="team-domain-tls-badge"'))
+    assert.ok(koHtml.includes('data-testid="team-domain-verify-btn"'))
+    assert.ok(koHtml.includes("teams.naia.land"))
+    assert.ok(koHtml.includes('data-testid="team-onprem-bundle-section"'))
+    assert.ok(koHtml.includes('data-testid="team-onprem-generate-btn"'))
+    assert.ok(koHtml.includes("24시간 팀 서버 (온프레미스)"))
+    assert.ok(!koHtml.includes("Track A"), "ko admin UI must not expose 'Track A'")
+    assert.ok(!koHtml.includes("Track B"), "ko admin UI must not expose 'Track B'")
+
+    const enHtml = render(
+      <TeamAdminSettingsPanel
+        slug="acme-lab"
+        isAdmin={true}
+        locale="en"
+        initialCustomDomain="team.example.io"
+        initialDomainStatus={{ cname_verified: false, tls_status: "pending_dns" }}
+      />
+    )
+    assert.ok(enHtml.includes('data-testid="team-domain-verify-section"'))
+    assert.ok(enHtml.includes('data-testid="team-domain-tls-badge"'))
+    assert.ok(enHtml.includes('data-testid="team-domain-verify-btn"'))
+    assert.ok(enHtml.includes('data-testid="team-onprem-bundle-section"'))
+    assert.ok(enHtml.includes('data-testid="team-onprem-generate-btn"'))
+    assert.ok(enHtml.includes("24/7 Team Server (On-Premise)"))
+    assert.ok(!enHtml.includes("Track A"), "en admin UI must not expose 'Track A'")
+    assert.ok(!enHtml.includes("Track B"), "en admin UI must not expose 'Track B'")
+
+    const memberHtml = render(<TeamAdminSettingsPanel slug="acme-lab" isAdmin={false} locale="ko" />)
+    assert.ok(!memberHtml.includes('data-testid="team-domain-verify-section"'))
+    assert.ok(!memberHtml.includes('data-testid="team-onprem-bundle-section"'))
+  })
 })
 
 describe("TeamWorkspaceShell (/team/[slug] admin settings toggle)", () => {
