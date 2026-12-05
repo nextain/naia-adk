@@ -4,6 +4,7 @@ import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { TeamOnboardingWizard } from "./new/TeamOnboardingWizard"
 import { TeamAdminSettingsPanel } from "./TeamAdminSettingsPanel"
+import { TeamWorkspaceShell } from "./TeamWorkspaceShell"
 
 const render = (el: React.ReactElement) => renderToStaticMarkup(el)
 
@@ -312,5 +313,29 @@ describe("TeamAdminSettingsPanel (admin-only routing & custom domain)", () => {
     assert.ok(enFrozen.includes("10,000 Cr"))
     assert.ok(enFrozen.includes("Soft Frozen"))
     assert.ok(enFrozen.includes("100% data preserved"))
+  })
+})
+
+describe("TeamWorkspaceShell (/team/[slug] admin settings toggle)", () => {
+  it("renders team-settings-toggle button in header for ko and en", () => {
+    const koHtml = render(<TeamWorkspaceShell slug="acme-lab" locale="ko" showMessenger={false} />)
+    assert.ok(koHtml.includes('data-testid="team-context-header"'))
+    assert.ok(koHtml.includes('data-testid="team-settings-toggle"'))
+    assert.ok(koHtml.includes("관리자 설정"))
+    assert.ok(koHtml.includes("www.naia.land/team/acme-lab"))
+
+    const enHtml = render(<TeamWorkspaceShell slug="acme-lab" locale="en" showMessenger={false} />)
+    assert.ok(enHtml.includes('data-testid="team-settings-toggle"'))
+    assert.ok(enHtml.includes("Team Settings"))
+  })
+
+  it("renders TeamAdminSettingsPanel when initialSettingsOpen is true", () => {
+    const html = render(
+      <TeamWorkspaceShell slug="acme-lab" locale="ko" initialSettingsOpen={true} showMessenger={false} />
+    )
+    assert.ok(html.includes('data-testid="team-settings-toggle"'))
+    assert.ok(html.includes('data-testid="team-admin-routing-panel"'))
+    assert.ok(html.includes('data-testid="team-bridge-pool-card"'))
+    assert.ok(html.includes('data-testid="team-invites-section"'))
   })
 })
