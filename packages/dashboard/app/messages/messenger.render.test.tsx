@@ -2320,4 +2320,84 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
       "onBackToChannel must clear focusId when returning from thread root to main channel",
     )
   })
+
+  it("thread-open-scroll: selectSidebarThread clears focusId, fetches out-of-window thread messages, and ThreadMainView locks bottom scroll", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url))
+    const viewSrc = fs.readFileSync(path.resolve(here, "./MessengerView.tsx"), "utf8")
+    const clientSrc = fs.readFileSync(path.resolve(here, "./messenger.ts"), "utf8")
+
+    // 1. fetchThreadMessages helper exists in messenger.ts
+    assert.match(
+      clientSrc,
+      /export async function fetchThreadMessages\(/,
+      "messenger.ts must export fetchThreadMessages helper",
+    )
+    assert.match(
+      clientSrc,
+      /\/channels\/\$\{encodeURIComponent\(channelId\)\}\/threads\/\$\{encodeURIComponent\(rootId\)\}\/messages/,
+      "fetchThreadMessages must call GET /channels/:id/threads/:rootId/messages",
+    )
+
+    // 2. selectSidebarThread always calls setFocusId(null) and never focuses th.id
+    const selectBlock = viewSrc.match(/const selectSidebarThread = \(th: ChannelThread\) => \{[\s\S]*?\n  \}/)?.[0] ?? ""
+    assert.ok(selectBlock.length > 0, "selectSidebarThread must exist in MessengerView.tsx")
+    assert.match(selectBlock, /setFocusId\(null\)/, "selectSidebarThread must always call setFocusId(null)")
+    assert.doesNotMatch(selectBlock, /setFocusId\(th\.id\)/, "selectSidebarThread must not focus thread root id")
+    assert.match(
+      viewSrc,
+      /fetchThreadMessages\(/,
+      "MessengerView must call fetchThreadMessages to load out-of-window threads",
+    )
+
+    // 3. ThreadMainView applies pendingThreadBottomRef + scrollLockUntilRef + shouldIgnoreScrollEvent
+    const threadViewBlock = viewSrc.match(/export function ThreadMainView\([\s\S]*?\n\}/)?.[0] ?? ""
+    assert.ok(threadViewBlock.length > 0, "ThreadMainView must exist")
+    assert.match(
+      threadViewBlock,
+      /pendingThreadBottomRef/,
+      "ThreadMainView must use pendingThreadBottomRef for entry/switch bottom lock",
+    )
+    assert.match(
+      threadViewBlock,
+      /scrollLockUntilRef/,
+      "ThreadMainView must use scrollLockUntilRef for entry/switch bottom lock",
+    )
+    assert.match(
+      threadViewBlock,
+      /shouldIgnoreScrollEvent\(/,
+      "ThreadMainView onScroll must guard layout-expansion events with shouldIgnoreScrollEvent",
+    )
+
+    // 4. ThreadMainView renders with jump-to-bottom-btn hidden on entry
+    const s = state()
+    const rootMsg = s.messages.work[0]
+    const threadHtml = render(
+      <I18nProvider initialLocale="ko">
+        <ThreadMainView
+          threadRoot={rootMsg}
+          threadReplies={[]}
+          activeChannel={s.channels[0]}
+          focusId={null}
+          now={now}
+          actions={{
+            onReact: () => {},
+            onReply: () => {},
+            onOpenDoc: () => {},
+            onDecide: () => {},
+          }}
+          onBackToChannel={() => {}}
+          onSend={async () => ({ message: rootMsg })}
+          onUpload={async () => ({ id: "a1", message_id: null, name: "a.txt", mime: "text/plain", size: 1, sha256: "x" })}
+          mentionPeople={[]}
+          draftControl={{ draft: { body: "", attachments: [], uploading: false, error: null }, update: () => {} }}
+        />
+      </I18nProvider>,
+    )
+    assert.match(threadHtml, /data-testid="thread-main-view"/)
+    assert.doesNotMatch(
+      threadHtml,
+      /data-testid="jump-to-bottom-btn"/,
+      "ThreadMainView must not show jump-to-bottom-btn on initial entry",
+    )
+  })
 })
