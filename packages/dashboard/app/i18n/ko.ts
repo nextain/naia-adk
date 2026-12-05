@@ -802,4 +802,12 @@ export const ko = {
   "team.inviteCreatedLabel": "1회용 초대 링크",
   "team.membersEmpty": "등록된 팀원이 없습니다.",
   "team.planLabel": "플랜",
+  "team.billingTitle": "NAIA 크레딧 · 과금 상태",
+  "team.billingMonthlyCost": "월 차감 크레딧",
+  "team.billingBalance": "보유 크레딧",
+  "team.billingStatusActive": "정상",
+  "team.billingStatusGrace": "7일 유예 경고",
+  "team.billingStatusSoftFrozen": "유료 기능 일시중지",
+  "team.billingGraceDaysSuffix": "일 남음",
+  "team.billingSoftFrozenNote": "데이터 100% 보존 · 충전 즉시 복구",
 } satisfies TranslationDict
