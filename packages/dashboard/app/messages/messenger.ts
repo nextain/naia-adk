@@ -750,17 +750,41 @@ export class MessengerApiError extends Error {
   }
 }
 
+const TRANSIENT_SEND_STATUSES = new Set([408, 429, 502, 503, 504])
+const DEFAULT_SEND_RETRY_DELAY_MS = 300
+
 export function describeSendError(err: unknown, locale: Locale = "ko"): string {
-  if (err instanceof MessengerApiError && err.status === 403) {
-    return locale === "en" ? "You do not have permission to post in this channel." : "이 채널에 글을 쓸 권한이 없습니다."
+  const S = getMessengerStrings(locale)
+  if (err instanceof MessengerApiError) {
+    if (err.status === 403) {
+      return locale === "en" ? "You do not have permission to post in this channel." : "이 채널에 글을 쓸 권한이 없습니다."
+    }
+    if (err.status === 401) {
+      return locale === "en" ? "Your session has expired. Please sign in again." : "세션이 만료되었습니다. 다시 로그인해 주세요."
+    }
+    if (err.status === 429) {
+      return locale === "en" ? "Too many requests. Please wait a moment and try again." : "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요."
+    }
+    if (err.status === 502 || err.status === 503 || err.status === 504 || err.status === 408) {
+      return locale === "en"
+        ? `Server response delayed (HTTP ${err.status}). Please try again.`
+        : `서버 응답이 지연되고 있습니다 (HTTP ${err.status}). 다시 시도해 주세요.`
+    }
+    return `${S.sendFailed} (HTTP ${err.status})`
   }
-  return getMessengerStrings(locale).sendFailed
+  if (err instanceof TypeError) {
+    return locale === "en"
+      ? "Network connection is unstable. Please check your connection and try again."
+      : "네트워크 연결이 불안정합니다. 연결을 확인한 뒤 다시 시도해 주세요."
+  }
+  return S.sendFailed
 }
 
 export interface PostMessageOptions {
   threadRootId?: string | null
   txnId?: string | null
   taskId?: string | null
+  retryDelayMs?: number
 }
 
 export async function postMessage(
@@ -777,9 +801,36 @@ export async function postMessage(
   if (opts?.threadRootId) payload.thread_root_id = opts.threadRootId
   if (opts?.taskId) payload.task_id = opts.taskId
   if (attachmentIds.length) payload.attachment_ids = attachmentIds
-  const res = await fetchFn(messengerUrl(`/channels/${encodeURIComponent(channelId)}/messages`), jsonInit("POST", payload))
-  if (res.status === 403) {
-    throw new MessengerApiError(403, "forbidden", "Forbidden")
+  const url = messengerUrl(`/channels/${encodeURIComponent(channelId)}/messages`)
+  const retryDelayMs = opts?.retryDelayMs ?? DEFAULT_SEND_RETRY_DELAY_MS
+
+  let res: Response | null = null
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      res = await fetchFn(url, jsonInit("POST", payload))
+    } catch (err) {
+      if (attempt === 0) {
+        if (retryDelayMs > 0) await new Promise((r) => setTimeout(r, retryDelayMs))
+        continue
+      }
+      throw err
+    }
+    if (!res.ok && TRANSIENT_SEND_STATUSES.has(res.status) && attempt === 0) {
+      if (retryDelayMs > 0) await new Promise((r) => setTimeout(r, retryDelayMs))
+      continue
+    }
+    break
+  }
+
+  if (!res) {
+    throw new TypeError("Failed to fetch")
+  }
+  if (!res.ok) {
+    throw new MessengerApiError(
+      res.status,
+      res.status === 403 ? "forbidden" : "http",
+      res.status === 403 ? "Forbidden" : `HTTP ${res.status}`,
+    )
   }
   if (res.status === 202) {
     let data: Partial<Message> & { id?: string } = {}

@@ -1625,7 +1625,9 @@ export function MessengerView({
   const locale = useLocale()
   const S = getMessengerStrings(locale)
   const t = useT()
-  const f = fetchFn ?? ((...args: Parameters<typeof fetch>) => fetch(...args))
+  const fetchFnRef = useRef(fetchFn)
+  fetchFnRef.current = fetchFn
+  const f = useCallback((...args: Parameters<typeof fetch>) => (fetchFnRef.current ?? fetch)(...args), [])
   const [resolvedViewerId, setResolvedViewerId] = useState<string | null>(viewerId)
   const effectiveViewerId = viewerId ?? resolvedViewerId
   const [notifyPermission, setNotifyPermission] = useState<NotificationStatus>("default")
@@ -2325,7 +2327,7 @@ export function MessengerView({
   }
 
   useEffect(() => {
-    if (!activeId || !activeThreadId || !f) return
+    if (!activeId || !activeThreadId) return
     let cancelled = false
     void fetchThreadMessages(activeId, activeThreadId, f)
       .then(({ root, messages: threadMsgs }) => {
@@ -2345,7 +2347,7 @@ export function MessengerView({
     return () => {
       cancelled = true
     }
-  }, [activeId, activeThreadId, f])
+  }, [activeId, activeThreadId])
 
   const handleCreateThread = async (e: React.FormEvent) => {
     e.preventDefault()
