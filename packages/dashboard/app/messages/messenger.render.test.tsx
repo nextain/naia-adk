@@ -2070,21 +2070,19 @@ describe("대화 화면 (메신저 1차)", () => {
       attachments: [],
     }
     const html = renderToStaticMarkup(
-      <I18nProvider initialLocale="ko">
-        <MessageItem
-          message={message}
-          viewerId="alice"
-          viewerKind="human"
-          isChannelAdmin
-          canPin
-          onReply={() => {}}
-          onOpenThread={() => {}}
-          onAddToSchedule={() => {}}
-          onEdit={() => {}}
-          onDelete={() => {}}
-          onPin={() => {}}
-        />
-      </I18nProvider>,
+      <MessageItem
+        message={message}
+        viewerId="alice"
+        viewerKind="human"
+        isChannelAdmin
+        canPin
+        onReply={() => {}}
+        onOpenThread={() => {}}
+        onAddToSchedule={() => {}}
+        onEdit={() => {}}
+        onDelete={() => {}}
+        onPin={() => {}}
+      />,
     )
     const actionsMatch = html.match(/<div[^>]*data-testid="msg-actions"[^>]*>([\s\S]*?)<\/div>/)
     assert.ok(actionsMatch, "msg-actions container must be rendered")

@@ -822,89 +822,92 @@ export function MessageItem({
             </button>
           )}
         </div>
+        {(onReply || onOpenThread || addToSchedule || canEdit || canDelete || allowPin) && (
+          <div
+            data-testid="msg-actions"
+            className="mt-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 max-sm:opacity-100"
+          >
+            {onReply && (
+              <button
+                type="button"
+                data-testid="msg-reply"
+                title={S.reply}
+                aria-label={S.reply}
+                onClick={() => onReply(message)}
+                className="p-1 rounded-md text-neutral-500 hover:text-neutral-200 hover:bg-neutral-800"
+              >
+                <CornerDownRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onOpenThread && (
+              <button
+                type="button"
+                data-testid="msg-thread"
+                title={S.thread}
+                aria-label={S.thread}
+                onClick={() => onOpenThread(message)}
+                className="p-1 rounded-md text-neutral-500 hover:text-blue-200 hover:bg-neutral-800"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {addToSchedule && (
+              <button
+                type="button"
+                data-testid="msg-add-schedule"
+                title={S.addToSchedule}
+                aria-label={S.addToSchedule}
+                onClick={() => addToSchedule(message)}
+                className="p-1 rounded-md text-neutral-500 hover:text-emerald-200 hover:bg-neutral-800"
+              >
+                <CalendarPlus className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {allowPin && (
+              <button
+                type="button"
+                data-testid={isPinned ? "msg-unpin" : "msg-pin"}
+                title={isPinned ? t("msg.unpin") : t("msg.pin")}
+                aria-label={isPinned ? t("msg.unpin") : t("msg.pin")}
+                disabled={pinBusy}
+                onClick={() => void handlePin()}
+                className={`p-1 rounded-md hover:bg-neutral-800 disabled:opacity-50 ${isPinned ? "text-amber-300 hover:text-amber-200" : "text-neutral-500 hover:text-amber-200"}`}
+              >
+                {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+              </button>
+            )}
+            {canEdit && (
+              <button
+                type="button"
+                data-testid="msg-edit"
+                title={t("msg.edit")}
+                aria-label={t("msg.edit")}
+                onClick={() => {
+                  setEditBody(message.body)
+                  setEditError(null)
+                  setEditing(true)
+                }}
+                className="p-1 rounded-md text-neutral-500 hover:text-blue-200 hover:bg-neutral-800"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {canDelete && (
+              <button
+                type="button"
+                data-testid="msg-delete"
+                title={t("msg.delete")}
+                aria-label={t("msg.delete")}
+                disabled={deleteBusy}
+                onClick={() => void handleDelete()}
+                className="p-1 rounded-md text-neutral-500 hover:text-red-300 hover:bg-neutral-800 disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
-      {(onReply || onOpenThread || addToSchedule || canEdit || canDelete || allowPin) && (
-        <div className="absolute right-2 top-1 flex gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 max-sm:opacity-100">
-          {allowPin && (
-            <button
-              type="button"
-              data-testid={isPinned ? "msg-unpin" : "msg-pin"}
-              title={isPinned ? t("msg.unpin") : t("msg.pin")}
-              aria-label={isPinned ? t("msg.unpin") : t("msg.pin")}
-              disabled={pinBusy}
-              onClick={() => void handlePin()}
-              className={`p-1 rounded-md hover:bg-neutral-800 disabled:opacity-50 ${isPinned ? "text-amber-300 hover:text-amber-200" : "text-neutral-500 hover:text-amber-200"}`}
-            >
-              {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
-            </button>
-          )}
-          {canEdit && (
-            <button
-              type="button"
-              data-testid="msg-edit"
-              title={t("msg.edit")}
-              aria-label={t("msg.edit")}
-              onClick={() => {
-                setEditBody(message.body)
-                setEditError(null)
-                setEditing(true)
-              }}
-              className="p-1 rounded-md text-neutral-500 hover:text-blue-200 hover:bg-neutral-800"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-            </button>
-          )}
-          {canDelete && (
-            <button
-              type="button"
-              data-testid="msg-delete"
-              title={t("msg.delete")}
-              aria-label={t("msg.delete")}
-              disabled={deleteBusy}
-              onClick={() => void handleDelete()}
-              className="p-1 rounded-md text-neutral-500 hover:text-red-300 hover:bg-neutral-800 disabled:opacity-50"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          )}
-          {addToSchedule && (
-            <button
-              type="button"
-              data-testid="msg-add-schedule"
-              title={S.addToSchedule}
-              aria-label={S.addToSchedule}
-              onClick={() => addToSchedule(message)}
-              className="p-1 rounded-md text-neutral-500 hover:text-emerald-200 hover:bg-neutral-800"
-            >
-              <CalendarPlus className="w-3.5 h-3.5" />
-            </button>
-          )}
-          {onReply && (
-          <button
-            type="button"
-            data-testid="msg-reply"
-            title={S.reply}
-            aria-label={S.reply}
-            onClick={() => onReply(message)}
-            className="p-1 rounded-md text-neutral-500 hover:text-neutral-200 hover:bg-neutral-800"
-          >
-            <CornerDownRight className="w-3.5 h-3.5" />
-          </button>
-          )}
-          {onOpenThread && (
-          <button
-            type="button"
-            data-testid="msg-thread"
-            title={S.thread}
-            aria-label={S.thread}
-            onClick={() => onOpenThread(message)}
-            className="p-1 rounded-md text-neutral-500 hover:text-blue-200 hover:bg-neutral-800"
-          >
-            <MessageSquare className="w-3.5 h-3.5" />
-          </button>
-          )}
-        </div>
-      )}
     </article>
   )
 }
