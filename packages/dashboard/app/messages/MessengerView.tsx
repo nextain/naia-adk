@@ -2523,7 +2523,7 @@ export function MessengerView({
             reply_to_id: null,
             thread_root_id: null,
             thread_title: activeThreadMeta.title,
-            created_at: now,
+            created_at: now.toISOString(),
             edited_at: null,
             deleted_at: null,
             reactions: [],
