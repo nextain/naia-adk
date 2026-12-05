@@ -682,6 +682,7 @@ export type TranslationKey =
   | "msg.wsDevDocs"
   | "msg.wsSchedule"
   | "msg.workspaceToggle"
+  | "msg.moreOptions"
   | "msg.profileHumanBadge"
   | "msg.profileAgentBadge"
   | "msg.profileManagedChannels"

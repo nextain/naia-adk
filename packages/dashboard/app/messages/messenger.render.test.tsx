@@ -2530,4 +2530,80 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.ok(html.includes('data-testid="msg-reply"'), "MessageItem must render msg-reply button")
     assert.ok(html.includes("min-h-[40px]"), "MessageItem mobile action buttons must include enlarged touch target min-h-[40px]")
   })
+
+  it("mobile-header-slim: renders sm:hidden mobile-header-more-btn and hides inline workspace-drawer-toggle on mobile in MessengerView and ThreadMainView (ko+en)", () => {
+    const s = state()
+    const rootMsg = s.messages.work[0]
+
+    for (const [locale, moreLabel] of [
+      ["ko", "더보기"],
+      ["en", "More"],
+    ] as const) {
+      const mainHtml = render(
+        <I18nProvider initialLocale={locale}>
+          <MessengerView initialState={s} />
+        </I18nProvider>,
+      )
+      assert.match(
+        mainHtml,
+        /<button[^>]*data-testid="mobile-header-more-btn"[^>]*>/,
+        `MessengerView (${locale}) must render mobile-header-more-btn`,
+      )
+      const mainMoreBtn = mainHtml.match(/<button[^>]*data-testid="mobile-header-more-btn"[^>]*>/)?.[0] ?? ""
+      assert.match(mainMoreBtn, /\bsm:hidden\b/, `MessengerView (${locale}) mobile-header-more-btn must have sm:hidden`)
+      assert.ok(
+        mainMoreBtn.includes(`aria-label="${moreLabel}"`),
+        `MessengerView (${locale}) mobile-header-more-btn must have aria-label="${moreLabel}"`,
+      )
+      const mainWsBtn = mainHtml.match(/<button[^>]*data-testid="workspace-drawer-toggle"[^>]*>/)?.[0] ?? ""
+      assert.match(
+        mainWsBtn,
+        /\bhidden sm:(?:inline-)?flex\b/,
+        `MessengerView (${locale}) inline workspace-drawer-toggle must be hidden on mobile (hidden sm:inline-flex)`,
+      )
+
+      const threadHtml = render(
+        <I18nProvider initialLocale={locale}>
+          <ThreadMainView
+            threadRoot={rootMsg}
+            threadReplies={[]}
+            activeChannel={s.channels[0]}
+            focusId={null}
+            now={now}
+            actions={{
+              onReact: () => {},
+              onReply: () => {},
+              onOpenDoc: () => {},
+              onDecide: () => {},
+            }}
+            onBackToChannel={() => {}}
+            onBackToList={() => {}}
+            onToggleWorkspace={() => {}}
+            onOpenMentions={() => {}}
+            onSend={async () => ({ message: rootMsg })}
+            onUpload={async () => ({ id: "a1", message_id: null, name: "a.txt", mime: "text/plain", size: 1, sha256: "x" })}
+            mentionPeople={[]}
+            draftControl={{ draft: { text: "", files: [], sending: false, error: null }, update: () => {} }}
+          />
+        </I18nProvider>,
+      )
+      assert.match(
+        threadHtml,
+        /<button[^>]*data-testid="mobile-header-more-btn"[^>]*>/,
+        `ThreadMainView (${locale}) must render mobile-header-more-btn`,
+      )
+      const threadMoreBtn = threadHtml.match(/<button[^>]*data-testid="mobile-header-more-btn"[^>]*>/)?.[0] ?? ""
+      assert.match(threadMoreBtn, /\bsm:hidden\b/, `ThreadMainView (${locale}) mobile-header-more-btn must have sm:hidden`)
+      assert.ok(
+        threadMoreBtn.includes(`aria-label="${moreLabel}"`),
+        `ThreadMainView (${locale}) mobile-header-more-btn must have aria-label="${moreLabel}"`,
+      )
+      const threadWsBtn = threadHtml.match(/<button[^>]*data-testid="workspace-drawer-toggle"[^>]*>/)?.[0] ?? ""
+      assert.match(
+        threadWsBtn,
+        /\bhidden sm:(?:inline-)?flex\b/,
+        `ThreadMainView (${locale}) inline workspace-drawer-toggle must be hidden on mobile (hidden sm:inline-flex)`,
+      )
+    }
+  })
 })
