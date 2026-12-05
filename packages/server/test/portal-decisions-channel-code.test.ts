@@ -1,0 +1,169 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest"
+import fs from "node:fs"
+import path from "node:path"
+import os from "node:os"
+import { DatabaseSync } from "node:sqlite"
+import { MessengerStore } from "../src/messenger-store.js"
+import { collectDecisions, parseChannelCodeApprovals } from "../src/decisions-service.js"
+
+describe("Channel 2-message approval code parsing (#업무-요청 -> /api/portal/decisions)", () => {
+  let tempRoot: string
+  let dbPath: string
+
+  beforeEach(() => {
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "adk-decisions-chcode-"))
+    dbPath = path.join(tempRoot, "data-company", "messenger", "messenger.db")
+  })
+
+  afterEach(() => {
+    fs.rmSync(tempRoot, { recursive: true, force: true })
+  })
+
+  it("collects pending 2-message approval request with title and document URL", async () => {
+    const store = new MessengerStore(dbPath)
+    try {
+      store.createMessage(
+        "업무-요청",
+        { id: "alpha", kind: "agent" },
+        [
+          "1. 제목: [운영 배포] 모바일 앱 빌드 적용",
+          "2. 요약: 배포 승인 부탁합니다",
+          "3. 문서: https://docs.example.test/d/abc123",
+        ].join("\n"),
+      )
+      store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, "PROD-NAIA-MOB-08FD")
+    } finally {
+      store.close()
+    }
+
+    const snap = await collectDecisions(tempRoot, { dbPath })
+    expect(snap.pending).toHaveLength(1)
+    expect(snap.history).toHaveLength(0)
+    expect(snap.counts.approvals).toBe(1)
+    expect(snap.counts.total).toBe(1)
+
+    const item = snap.pending[0]
+    expect(item.id).toBe("channel-approval:PROD-NAIA-MOB-08FD")
+    expect(item.decisionId).toBe("PROD-NAIA-MOB-08FD")
+    expect(item.kind).toBe("approval")
+    expect(item.status).toBe("pending")
+    expect(item.title).toBe("[운영 배포] 모바일 앱 빌드 적용")
+    expect(item.detail).toBe("PROD-NAIA-MOB-08FD · 업무-요청")
+    expect(item.source).toBe("messenger:업무-요청")
+    expect(item.path).toBeNull()
+    expect(item.url).toBe("https://docs.example.test/d/abc123")
+    expect(item.actor).toBe("alpha")
+    expect(item.method).toBe("approval-code")
+    expect(item.createdAt).toBeTruthy()
+    expect(item.updatedAt).toBe(item.createdAt)
+  })
+
+  it("moves request to history as approved when human posts code and deduplicates repeated human entries", async () => {
+    const store = new MessengerStore(dbPath)
+    try {
+      store.createMessage(
+        "업무-요청",
+        { id: "alpha", kind: "agent" },
+        [
+          "제목: [운영 배포] 모바일 앱 빌드 적용",
+          "요약: 승인 요청",
+          "문서: https://docs.example.test/d/abc123",
+        ].join("\n"),
+      )
+      store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, "PROD-NAIA-MOB-08FD")
+      store.createMessage("업무-요청", { id: "reviewer", kind: "human" }, "PROD-NAIA-MOB-08FD")
+      store.createMessage("업무-요청", { id: "reviewer", kind: "human" }, "승인 PROD-NAIA-MOB-08FD")
+    } finally {
+      store.close()
+    }
+
+    const snap = await collectDecisions(tempRoot, { dbPath })
+    expect(snap.pending.find((i) => i.decisionId === "PROD-NAIA-MOB-08FD")).toBeUndefined()
+    expect(snap.counts.approvals).toBe(0)
+
+    const matches = snap.history.filter((i) => i.decisionId === "PROD-NAIA-MOB-08FD")
+    expect(matches).toHaveLength(1)
+    expect(matches[0].id).toBe("channel-approval:PROD-NAIA-MOB-08FD")
+    expect(matches[0].status).toBe("approved")
+    expect(matches[0].actor).toBe("reviewer")
+    expect(matches[0].url).toBe("https://docs.example.test/d/abc123")
+  })
+
+  it("records rejected status when human message includes rejection keywords", async () => {
+    const store = new MessengerStore(dbPath)
+    try {
+      store.createMessage(
+        "업무-요청",
+        { id: "alpha", kind: "agent" },
+        "제목: [정책 변경] 테스트 항목\n문서: https://docs.example.test/d/rej01",
+      )
+      store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, "PROD-TEST-0001")
+      store.createMessage("업무-요청", { id: "reviewer", kind: "human" }, "반려 PROD-TEST-0001")
+    } finally {
+      store.close()
+    }
+
+    const snap = await collectDecisions(tempRoot, { dbPath })
+    expect(snap.pending.find((i) => i.decisionId === "PROD-TEST-0001")).toBeUndefined()
+    const match = snap.history.find((i) => i.decisionId === "PROD-TEST-0001")
+    expect(match).toBeDefined()
+    expect(match?.status).toBe("rejected")
+    expect(match?.actor).toBe("reviewer")
+  })
+
+  it("enforces security invariant: agent messages never approve or reject a pending code", async () => {
+    const store = new MessengerStore(dbPath)
+    try {
+      store.createMessage(
+        "업무-요청",
+        { id: "alpha", kind: "agent" },
+        "제목: [보안 검증] PWA 배포\n문서: https://docs.example.test/d/sec01",
+      )
+      store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, "PROD-AX-PWA-6139")
+      store.createMessage("업무-요청", { id: "beta", kind: "agent" }, "PROD-AX-PWA-6139")
+      store.createMessage("업무-요청", { id: "gamma", kind: "agent" }, "반려 PROD-AX-PWA-6139")
+    } finally {
+      store.close()
+    }
+
+    const snap = await collectDecisions(tempRoot, { dbPath })
+    const pendingItem = snap.pending.find((i) => i.decisionId === "PROD-AX-PWA-6139")
+    expect(pendingItem).toBeDefined()
+    expect(pendingItem?.status).toBe("pending")
+    expect(pendingItem?.actor).toBe("alpha")
+    expect(snap.history.find((i) => i.decisionId === "PROD-AX-PWA-6139")).toBeUndefined()
+  })
+
+  it("handles token boundaries, PLAN/STEP exclusion, 10-minute window, and empty/missing DB safely", async () => {
+    const t0 = 1_700_000_000_000
+    const parsed = parseChannelCodeApprovals([
+      // Preceding message >10 minutes before code -> must not be linked
+      { id: "01", author_id: "alpha", author_kind: "agent", body: "제목: 오래된 요청\n문서: https://docs.example.test/d/old", created_at: t0 },
+      { id: "02", author_id: "alpha", author_kind: "agent", body: "PROD-OLD-0001", created_at: t0 + 600_001 },
+      // Space-separated PLAN/STEP -> excluded (belongs to approvals table)
+      { id: "03", author_id: "alpha", author_kind: "agent", body: "PLAN-ABCDEF STEP-123456", created_at: t0 + 601_000 },
+      // Substring human reply -> must not resolve PROD-OLD-0001
+      { id: "04", author_id: "reviewer", author_kind: "human", body: "PROD-OLD-0001-EXTRA", created_at: t0 + 602_000 },
+    ])
+
+    expect(parsed.history).toHaveLength(0)
+    expect(parsed.pending).toHaveLength(1)
+    expect(parsed.pending[0].decisionId).toBe("PROD-OLD-0001")
+    expect(parsed.pending[0].title).toBe("PROD-OLD-0001")
+    expect(parsed.pending[0].url).toBeNull()
+
+    // Missing DB file returns empty safely
+    const missingSnap = await collectDecisions(tempRoot, { dbPath: path.join(tempRoot, "missing.db") })
+    expect(missingSnap.pending).toHaveLength(0)
+    expect(missingSnap.history).toHaveLength(0)
+
+    // DB without messages table returns empty safely
+    const emptyDbPath = path.join(tempRoot, "empty.db")
+    const emptyDb = new DatabaseSync(emptyDbPath)
+    emptyDb.exec("CREATE TABLE dummy (id INTEGER PRIMARY KEY)")
+    emptyDb.close()
+    const emptySnap = await collectDecisions(tempRoot, { dbPath: emptyDbPath })
+    expect(emptySnap.pending).toHaveLength(0)
+    expect(emptySnap.history).toHaveLength(0)
+  })
+})
