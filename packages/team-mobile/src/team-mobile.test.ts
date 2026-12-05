@@ -205,6 +205,35 @@ describe("Android workflow & multi-tenant hygiene", () => {
     );
   });
 
+  it("builds Android APK in an isolated runner.temp staging directory without running npm install inside packages/team-mobile", () => {
+    const yml = readFileSync(workflowPath, "utf8");
+    assert.match(
+      yml,
+      /\$\{\{\s*runner\.temp\s*\}\}\/team-mobile-stage/,
+      "workflow must stage Capacitor build under ${{ runner.temp }}/team-mobile-stage",
+    );
+    assert.match(
+      yml,
+      /working-directory:\s*\$\{\{\s*runner\.temp\s*\}\}\/team-mobile-stage\b[\s\S]*?npm install[^\n]*@capacitor\/core\s+@capacitor\/cli\s+@capacitor\/android[\s\S]*?npx\s+cap\s+add\s+android[\s\S]*?npx\s+cap\s+sync\s+android/,
+      "workflow must run npm install, npx cap add android, and npx cap sync android inside ${{ runner.temp }}/team-mobile-stage",
+    );
+    assert.match(
+      yml,
+      /working-directory:\s*\$\{\{\s*runner\.temp\s*\}\}\/team-mobile-stage\/android\b[\s\S]*?\.\/gradlew\s+assembleDebug/,
+      "workflow must run ./gradlew assembleDebug inside ${{ runner.temp }}/team-mobile-stage/android",
+    );
+    assert.match(
+      yml,
+      /path:\s*\$\{\{\s*runner\.temp\s*\}\}\/team-mobile-stage\/android\/app\/build\/outputs\/apk\/debug\/\*\.apk/,
+      "workflow must upload APK from ${{ runner.temp }}/team-mobile-stage/android/app/build/outputs/apk/debug/*.apk",
+    );
+    assert.doesNotMatch(
+      yml,
+      /working-directory:\s*packages\/team-mobile\b(?:(?!\n\s*-\s+name:)[\s\S])*?\bnpm\s+install\b/,
+      "workflow must not run npm install inside working-directory: packages/team-mobile",
+    );
+  });
+
   it("generates both capacitor.config.json and www/app-config.json with valid appId and server.url", () => {
     const scriptPath = path.join(pkgRoot, "scripts", "generate-capacitor-config.mjs");
     const capConfigPath = path.join(pkgRoot, "capacitor.config.json");
