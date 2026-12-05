@@ -105,6 +105,8 @@ node scripts/messenger/wake-move.mjs --spool /var/lib/naia-adk/messenger/wake-sp
 
 ## 확인
 
+새 팀 테넌트 온보딩은 `/team/new`에서 팀 이름·슬러그(`www.naia.land/team/{slug}`)·실행 모드(`NAIA Bridge` Track A/B)·프리셋을 선택해 생성하고, 발급된 1회용 페어링 토큰으로 브리지를 연결한 뒤 `/team/{slug}`에서 바로 협업할 수 있습니다(모델 라우팅·커스텀 도메인은 `admin` 전용).
+
 ```sh
 node --test scripts/messenger/*.test.mjs
 ```
