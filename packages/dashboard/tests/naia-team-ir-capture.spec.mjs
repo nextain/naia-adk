@@ -200,6 +200,9 @@ with sync_playwright() as p:
         mpage.locator('[data-testid="channel-item"]').first.click()
     mpage.wait_for_selector('[data-testid="header-mentions-btn"]', state="visible", timeout=15000)
     mpage.wait_for_timeout(500)
+    settings_box = mpage.locator('[data-testid="team-settings-toggle"]').bounding_box()
+    assert settings_box is not None, "Expected team-settings-toggle bounding box on mobile"
+    assert settings_box["height"] <= 36, f"team-settings-toggle wrapped on 390px mobile: height={settings_box['height']}"
     sc4 = os.path.join(out_dir, "04-team-mobile-pwa.png")
     mpage.screenshot(path=sc4, full_page=False)
     captured.append(sc4)
@@ -212,6 +215,7 @@ result = {
     "page_errors": page_errors,
     "http_5xx": http_5xx,
     "captured": captured,
+    "mobile_settings_toggle_height": settings_box["height"],
 }
 print("IR_CAPTURE_JSON:" + json.dumps(result, ensure_ascii=False), flush=True)
 if console_errors or page_errors or http_5xx:
@@ -411,6 +415,10 @@ test("NAIA Team live browser IR screenshot capture (4 real PNGs, 0 errors)", { t
     assert.deepEqual(summary.console_errors, [], `Expected 0 console.error, got: ${JSON.stringify(summary.console_errors)}`)
     assert.deepEqual(summary.page_errors, [], `Expected 0 pageerror, got: ${JSON.stringify(summary.page_errors)}`)
     assert.deepEqual(summary.http_5xx, [], `Expected 0 HTTP 5xx, got: ${JSON.stringify(summary.http_5xx)}`)
+    assert.ok(
+      typeof summary.mobile_settings_toggle_height === "number" && summary.mobile_settings_toggle_height <= 36,
+      `Expected mobile team-settings-toggle height <= 36, got: ${summary.mobile_settings_toggle_height}`,
+    )
 
     const expectedFiles = [
       { name: "01-team-onboarding-wizard.png", width: 1440, height: 900 },
