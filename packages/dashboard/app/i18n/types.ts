@@ -715,6 +715,8 @@ export type TranslationKey =
   | "msg.wsLoading"
   | "msg.wsError"
   | "msg.wsDocsEmpty"
+  | "msg.wsDocSearchPlaceholder"
+  | "msg.wsDocSearchEmpty"
   | "msg.wsNewDoc"
   | "msg.wsNewDocNamePlaceholder"
   | "msg.wsNewDocContentPlaceholder"

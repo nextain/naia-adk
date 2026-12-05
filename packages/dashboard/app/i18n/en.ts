@@ -714,6 +714,8 @@ export const en = {
   "msg.wsLoading": "Loading...",
   "msg.wsError": "Failed to load.",
   "msg.wsDocsEmpty": "No documents to show.",
+  "msg.wsDocSearchPlaceholder": "Search docs by title or path…",
+  "msg.wsDocSearchEmpty": "No matching documents.",
   "msg.wsNewDoc": "+ New Doc",
   "msg.wsNewDocNamePlaceholder": "Filename (e.g. notes.md)",
   "msg.wsNewDocContentPlaceholder": "Write markdown content...",
