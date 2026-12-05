@@ -44,6 +44,7 @@ import {
   fetchChannelPins,
   fetchGroups,
   fetchMentions,
+  fetchThreadMessages,
   formatDocQuoteForChat,
   getMentionRoles,
   getMessengerStrings,
@@ -845,6 +846,8 @@ export function ThreadMainView({
   const listRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(initialAtBottom)
   const [atBottom, setAtBottom] = useState(initialAtBottom)
+  const pendingThreadBottomRef = useRef(!focusId)
+  const scrollLockUntilRef = useRef(focusId ? 0 : Date.now() + 250)
   const lastReplyId = threadReplies[threadReplies.length - 1]?.id ?? null
 
   useEffect(() => {
@@ -852,6 +855,13 @@ export function ThreadMainView({
     setConfirmDeleteThread(false)
     stickRef.current = true
     setAtBottom(true)
+    if (!focusId) {
+      pendingThreadBottomRef.current = true
+      scrollLockUntilRef.current = Date.now() + 250
+    } else {
+      pendingThreadBottomRef.current = false
+      scrollLockUntilRef.current = 0
+    }
   }, [threadRoot.id, threadRoot.thread_title])
 
   useEffect(() => {
@@ -861,15 +871,30 @@ export function ThreadMainView({
       focusId && (focusId === threadRoot.id || threadReplies.some((m) => m.id === focusId)),
     )
     if (hasThreadFocus && focusId) {
+      pendingThreadBottomRef.current = false
+      scrollLockUntilRef.current = 0
       const target = document.getElementById(`msg-${focusId}`)
       if (target) {
         target.scrollIntoView({ block: "center" })
         return
       }
     }
-    if (shouldAutoScrollToBottom({ nearBottom: stickRef.current, focusId: hasThreadFocus ? focusId : null })) {
+    if (pendingThreadBottomRef.current || shouldAutoScrollToBottom({ nearBottom: stickRef.current, focusId: hasThreadFocus ? focusId : null })) {
       scrollContainerToBottom(el)
+      stickRef.current = true
       setAtBottom(true)
+      if (pendingThreadBottomRef.current) {
+        if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+          const rafId = window.requestAnimationFrame(() => {
+            scrollContainerToBottom(listRef.current)
+            stickRef.current = true
+            setAtBottom(true)
+            pendingThreadBottomRef.current = false
+          })
+          return () => window.cancelAnimationFrame(rafId)
+        }
+        pendingThreadBottomRef.current = false
+      }
     }
   }, [threadRoot.id, threadReplies.length, lastReplyId, focusId])
 
@@ -1070,6 +1095,15 @@ export function ThreadMainView({
             ref={listRef}
             data-testid="thread-message-list"
             onScroll={(e) => {
+              if (
+                shouldIgnoreScrollEvent({
+                  pendingChannelScroll: pendingThreadBottomRef.current,
+                  nowMs: Date.now(),
+                  lockUntilMs: scrollLockUntilRef.current,
+                })
+              ) {
+                return
+              }
               const el = e.currentTarget
               const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
               stickRef.current = nearBottom
@@ -2151,15 +2185,32 @@ export function MessengerView({
   const selectSidebarThread = (th: ChannelThread) => {
     setShowCreateThread(false)
     setReplyTarget(null)
-    if (activeId !== th.channel_id) {
-      setActiveId(th.channel_id)
-      saveLastChannelId(th.channel_id)
-      setFocusId(th.id)
-      writeUrl(messagesHref(th.channel_id, th.id))
-    }
+    setFocusId(null)
+    setActiveId(th.channel_id)
+    saveLastChannelId(th.channel_id)
     setActiveThreadId(th.id)
     clearThreadUnread(th.id)
+    writeUrl(messagesHref(th.channel_id, null))
   }
+
+  useEffect(() => {
+    if (!activeId || !activeThreadId || !f) return
+    let cancelled = false
+    void fetchThreadMessages(activeId, activeThreadId, f)
+      .then(({ root, messages: threadMsgs }) => {
+        if (cancelled) return
+        setState((s) => {
+          let next = s.messages[activeId] ?? []
+          next = upsertMessage(next, root)
+          for (const m of threadMsgs) next = upsertMessage(next, m)
+          return { ...s, messages: { ...s.messages, [activeId]: next } }
+        })
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [activeId, activeThreadId, f])
 
   const handleCreateThread = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -2410,7 +2461,29 @@ export function MessengerView({
   }
   const visibleAlerts = state.alerts.filter((a) => !hidden.has(`${a.message_id}-${a.target_id ?? ""}`))
 
-  const threadRoot = activeThreadId ? messages.find((m) => m.id === activeThreadId) ?? null : null
+  const activeThreadMeta = activeThreadId ? threads.find((th) => th.id === activeThreadId) ?? null : null
+  const threadRoot: Message | null = activeThreadId
+    ? messages.find((m) => m.id === activeThreadId) ??
+      (activeThreadMeta && activeId
+        ? {
+            id: activeThreadMeta.id,
+            channel_id: activeThreadMeta.channel_id,
+            author_id: "",
+            author_kind: "human",
+            author_name: null,
+            body: "",
+            reply_to_id: null,
+            thread_root_id: null,
+            thread_title: activeThreadMeta.title,
+            created_at: now,
+            edited_at: null,
+            deleted_at: null,
+            reactions: [],
+            attachments: [],
+            approval: null,
+          }
+        : null)
+    : null
   const threadReplies = threadRoot ? replies.get(threadRoot.id) ?? [] : []
   const draftKey = threadRoot && activeId ? JSON.stringify([activeId, threadRoot.id]) : null
   const updateThreadDraft = (key: string): React.Dispatch<React.SetStateAction<ComposerDraft>> => (change) => {

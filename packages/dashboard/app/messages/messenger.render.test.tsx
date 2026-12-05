@@ -2350,7 +2350,9 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     )
 
     // 3. ThreadMainView applies pendingThreadBottomRef + scrollLockUntilRef + shouldIgnoreScrollEvent
-    const threadViewBlock = viewSrc.match(/export function ThreadMainView\([\s\S]*?\n\}/)?.[0] ?? ""
+    const threadViewStart = viewSrc.indexOf("export function ThreadMainView(")
+    const threadViewEnd = viewSrc.indexOf("export function ", threadViewStart + 1)
+    const threadViewBlock = threadViewStart >= 0 ? viewSrc.slice(threadViewStart, threadViewEnd > 0 ? threadViewEnd : undefined) : ""
     assert.ok(threadViewBlock.length > 0, "ThreadMainView must exist")
     assert.match(
       threadViewBlock,
@@ -2389,7 +2391,7 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
           onSend={async () => ({ message: rootMsg })}
           onUpload={async () => ({ id: "a1", message_id: null, name: "a.txt", mime: "text/plain", size: 1, sha256: "x" })}
           mentionPeople={[]}
-          draftControl={{ draft: { body: "", attachments: [], uploading: false, error: null }, update: () => {} }}
+          draftControl={{ draft: { text: "", files: [], sending: false, error: null }, update: () => {} }}
         />
       </I18nProvider>,
     )
