@@ -296,6 +296,7 @@ export interface MessengerStringsExtra {
   docQuoteToChat: string
   docSelectionPreview: string
   docSelectionClear: string
+  jumpToBottom: string
 }
 
 export type LocalizedMessengerStrings = MessengerStrings & MessengerStringsExtra
@@ -381,6 +382,7 @@ export function getMessengerStrings(locale: Locale = "ko"): LocalizedMessengerSt
     docQuoteToChat: dict["msg.docQuoteToChat"],
     docSelectionPreview: dict["msg.docSelectionPreview"],
     docSelectionClear: dict["msg.docSelectionClear"],
+    jumpToBottom: locale === "en" ? "Jump to bottom" : "맨 아래로",
   } as unknown as LocalizedMessengerStrings
 }
 
@@ -1640,4 +1642,37 @@ export function reconnectDelay(attempt: number): number {
 // 새로 여는 SSE 주소. 받은 마지막 id 가 있으면 그다음부터, 없으면 서버가 지금부터 보낸다(과거 재생 없음).
 export function streamPath(lastEventId: string | null | undefined): string {
   return lastEventId && /^\d+$/.test(lastEventId) ? `/stream?last_event_id=${lastEventId}` : "/stream"
+}
+
+export interface AutoScrollOptions {
+  isOwnMessage?: boolean
+  nearBottom: boolean
+  focusId?: string | null
+}
+
+/** Decide whether a message list should automatically scroll to the bottom. */
+export function shouldAutoScrollToBottom(opts: AutoScrollOptions): boolean {
+  if (opts.isOwnMessage) return true
+  if (opts.focusId) return false
+  return Boolean(opts.nearBottom)
+}
+
+export interface ScrollableContainerLike {
+  scrollTop: number
+  scrollHeight: number
+}
+
+/** Scroll a message container to its bottom immediately and once more on the next animation frame. */
+export function scrollContainerToBottom(
+  el: ScrollableContainerLike | null | undefined,
+  scheduleFrame?: (cb: () => void) => unknown,
+): void {
+  if (!el) return
+  el.scrollTop = el.scrollHeight
+  const raf = scheduleFrame ?? (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null)
+  if (raf) {
+    raf(() => {
+      el.scrollTop = el.scrollHeight
+    })
+  }
 }
