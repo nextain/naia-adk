@@ -2031,11 +2031,15 @@ export function resolveMobileBackAction(state: {
   hasOpenPanel: boolean
   hasActiveThread: boolean
   isMobileChatView: boolean
+  isMobileViewport?: boolean
   nowMs: number
   lastExitPromptMs: number
   exitWindowMs?: number
 }): MobileBackAction {
   if (state.hasOpenPanel) return "close-panel"
+  if (state.isMobileViewport && (state.hasActiveThread || state.isMobileChatView)) {
+    return "show-channel-list"
+  }
   if (state.hasActiveThread) return "close-thread"
   if (state.isMobileChatView) return "show-channel-list"
   const windowMs = state.exitWindowMs ?? 2000
@@ -2043,6 +2047,65 @@ export function resolveMobileBackAction(state: {
     return "allow-exit"
   }
   return "prompt-exit"
+}
+
+export interface UnreadSidebarTarget {
+  kind: "channel" | "thread"
+  id: string
+  channelId: string
+  unread: number
+}
+
+export function collectUnreadSidebarTargets(
+  channels: ReadonlyArray<{ id: string; unread?: number }>,
+  threads: ReadonlyArray<{ id: string; channel_id: string; unread?: number }>,
+  unreadByChannel: Record<string, number> = {},
+  threadUnreadByRoot: Record<string, number> = {},
+): UnreadSidebarTarget[] {
+  const targets: UnreadSidebarTarget[] = []
+  const threadsByChannel = new Map<string, Array<{ id: string; channel_id: string; unread?: number }>>()
+  for (const th of threads) {
+    const list = threadsByChannel.get(th.channel_id)
+    if (list) list.push(th)
+    else threadsByChannel.set(th.channel_id, [th])
+  }
+  const visitedThreadIds = new Set<string>()
+  for (const ch of channels) {
+    const chUnread = unreadByChannel[ch.id] ?? ch.unread ?? 0
+    if (chUnread > 0) {
+      targets.push({ kind: "channel", id: ch.id, channelId: ch.id, unread: chUnread })
+    }
+    const chThreads = threadsByChannel.get(ch.id)
+    if (chThreads) {
+      for (const th of chThreads) {
+        visitedThreadIds.add(th.id)
+        const thUnread = threadUnreadByRoot[th.id] ?? th.unread ?? 0
+        if (thUnread > 0) {
+          targets.push({ kind: "thread", id: th.id, channelId: th.channel_id, unread: thUnread })
+        }
+      }
+    }
+  }
+  for (const th of threads) {
+    if (visitedThreadIds.has(th.id)) continue
+    const thUnread = threadUnreadByRoot[th.id] ?? th.unread ?? 0
+    if (thUnread > 0) {
+      targets.push({ kind: "thread", id: th.id, channelId: th.channel_id, unread: thUnread })
+    }
+  }
+  return targets
+}
+
+export function stepUnreadIndex(
+  currentIdx: number,
+  total: number,
+  direction: "prev" | "next",
+): number {
+  if (total <= 0) return -1
+  if (currentIdx < 0 || currentIdx >= total) {
+    return direction === "next" ? 0 : total - 1
+  }
+  return (currentIdx + (direction === "next" ? 1 : -1) + total) % total
 }
 
 export interface CoalescedRefetchOptions {

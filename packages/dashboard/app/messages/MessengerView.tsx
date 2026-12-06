@@ -20,7 +20,7 @@ import {
   type FontSizeStep,
   type ThemePreference,
 } from "../theme-prefs"
-import { AlertTriangle, ArrowDown, AtSign, Bell, BellOff, ChevronDown, ChevronLeft, ChevronRight, Download, Hash, Lock, MessageSquarePlus, MoreHorizontal, PanelRight, Pin, Plus, Search, Settings, Smile, Upload, User, Users, X } from "lucide-react"
+import { AlertTriangle, ArrowDown, AtSign, Bell, BellOff, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Hash, Lock, MessageSquarePlus, MoreHorizontal, PanelRight, Pin, Plus, Search, Settings, Smile, Upload, User, Users, X } from "lucide-react"
 import {
   NOTIFY_OPT_IN_STORAGE_KEY,
   shouldNotifyIncomingMessage,
@@ -51,7 +51,9 @@ import {
   channelLabel,
   checkAttachment,
   collectUnreadMentionLatestByChannel,
+  collectUnreadSidebarTargets,
   computeMentionsClearedCursor,
+  stepUnreadIndex,
   createChannel,
   createChannelThread,
   createGroup,
@@ -185,6 +187,8 @@ export interface MessengerViewProps {
   initialInstallPrompt?: BeforeInstallPromptEventLike | null
   initialPendingDecisionsCount?: number
   initialDecisionsPopupOpen?: boolean
+  initialExitConfirmOpen?: boolean
+  initialPushPromptOpen?: boolean
   fetchFn?: typeof fetch
   disableStream?: boolean
   now?: Date
@@ -1912,6 +1916,8 @@ export function MessengerView({
   initialInstallPrompt = null,
   initialPendingDecisionsCount,
   initialDecisionsPopupOpen = false,
+  initialExitConfirmOpen = false,
+  initialPushPromptOpen = false,
   fetchFn,
   disableStream = false,
   now,
@@ -1930,15 +1936,37 @@ export function MessengerView({
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEventLike | null>(initialInstallPrompt)
   const [pendingDecisionsCount, setPendingDecisionsCount] = useState<number>(initialPendingDecisionsCount ?? 0)
   const [decisionsPopupOpen, setDecisionsPopupOpen] = useState<boolean>(initialDecisionsPopupOpen)
+  const [pushPromptOpen, setPushPromptOpen] = useState<boolean>(initialPushPromptOpen)
+
+  const shouldShowPushOnboarding = useCallback(() => {
+    if (typeof window === "undefined" || typeof Notification === "undefined") return false
+    if (Notification.permission !== "default") return false
+    try {
+      if (window.localStorage?.getItem("naia_push_prompt_dismissed") === "1") return false
+    } catch {
+      // ignore storage errors
+    }
+    return true
+  }, [])
 
   useEffect(() => {
     if (typeof window === "undefined") return
+    const isStandalone = Boolean(
+      window.matchMedia?.("(display-mode: standalone)")?.matches ||
+        (window.navigator as Navigator & { standalone?: boolean })?.standalone,
+    )
+    if (isStandalone && shouldShowPushOnboarding()) {
+      setPushPromptOpen(true)
+    }
     const onBeforeInstallPrompt = (e: Event) => {
       e.preventDefault()
       setInstallPrompt(e as unknown as BeforeInstallPromptEventLike)
     }
     const onAppInstalled = () => {
       setInstallPrompt(null)
+      if (shouldShowPushOnboarding()) {
+        setPushPromptOpen(true)
+      }
     }
     window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt)
     window.addEventListener("appinstalled", onAppInstalled)
@@ -1946,7 +1974,7 @@ export function MessengerView({
       window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt)
       window.removeEventListener("appinstalled", onAppInstalled)
     }
-  }, [])
+  }, [shouldShowPushOnboarding])
 
   const handleInstallPwa = useCallback(async () => {
     if (!installPrompt) return
@@ -2087,6 +2115,9 @@ export function MessengerView({
   const [mentions, setMentions] = useState<MentionItem[]>(initialMentions ?? [])
   const [mentionsOpen, setMentionsOpen] = useState(initialShowMentions)
   const [mentionsError, setMentionsError] = useState<string | null>(null)
+  const [unreadMentionsCount, setUnreadMentionsCount] = useState<number>(
+    () => (initialMentions ?? []).filter((m) => m.unread).length,
+  )
   const [pins, setPins] = useState<PinnedMessageItem[]>(initialPins ?? [])
   const [avatars, setAvatars] = useState<AvatarMap>({})
   const [avatarSettingsOpen, setAvatarSettingsOpen] = useState(false)
@@ -2095,15 +2126,22 @@ export function MessengerView({
   const [channelMembers, setChannelMembers] = useState<ChannelMember[]>(initialChannelMembers ?? [])
   const wide = useIsWide()
   const [backExitToastOpen, setBackExitToastOpen] = useState(false)
+  const [exitConfirmOpen, setExitConfirmOpen] = useState(initialExitConfirmOpen)
+  const [unreadJumpIdx, setUnreadJumpIdx] = useState(-1)
+  const sidebarScrollRef = useRef<HTMLDivElement>(null)
   const backGuardStateRef = useRef({
     hasOpenPanel: false,
+    hasOpenModal: false,
     hasActiveThread: false,
     isMobileChatView: false,
+    isMobileViewport: false,
   })
   backGuardStateRef.current = {
     hasOpenPanel: panel !== null,
+    hasOpenModal: decisionsPopupOpen || avatarSettingsOpen || groupsOpen || mobileMoreOpen || exitConfirmOpen,
     hasActiveThread: activeThreadId !== null,
     isMobileChatView: !wide && activeId !== null,
+    isMobileViewport: !wide,
   }
   useEffect(() => {
     if (typeof window === "undefined") return
@@ -2111,14 +2149,24 @@ export function MessengerView({
     if (!currentState?.naiaPwaGuard) {
       window.history.pushState({ naiaPwaGuard: true }, "", window.location.href)
     }
-    let lastExitPromptMs = 0
-    let toastTimer: ReturnType<typeof setTimeout> | null = null
     const onPopState = () => {
-      const nowMs = Date.now()
+      const st = backGuardStateRef.current
+      if (st.hasOpenModal) {
+        setDecisionsPopupOpen(false)
+        setAvatarSettingsOpen(false)
+        setGroupsOpen(false)
+        setMobileMoreOpen(false)
+        setExitConfirmOpen(false)
+        window.history.pushState({ naiaPwaGuard: true }, "", window.location.href)
+        return
+      }
       const action = resolveMobileBackAction({
-        ...backGuardStateRef.current,
-        nowMs,
-        lastExitPromptMs,
+        hasOpenPanel: st.hasOpenPanel,
+        hasActiveThread: st.hasActiveThread,
+        isMobileChatView: st.isMobileChatView,
+        isMobileViewport: st.isMobileViewport,
+        nowMs: Date.now(),
+        lastExitPromptMs: 0,
       })
       if (action === "close-panel") {
         setPanel(null)
@@ -2137,25 +2185,30 @@ export function MessengerView({
         window.history.pushState({ naiaPwaGuard: true }, "", window.location.href)
         return
       }
-      if (action === "prompt-exit") {
-        lastExitPromptMs = nowMs
-        setBackExitToastOpen(true)
-        if (toastTimer) clearTimeout(toastTimer)
-        toastTimer = setTimeout(() => {
-          setBackExitToastOpen(false)
-          toastTimer = null
-        }, 2000)
-        window.history.pushState({ naiaPwaGuard: true }, "", window.location.href)
-        return
-      }
       setBackExitToastOpen(false)
+      setExitConfirmOpen(true)
+      window.history.pushState({ naiaPwaGuard: true }, "", window.location.href)
     }
     window.addEventListener("popstate", onPopState)
     return () => {
       window.removeEventListener("popstate", onPopState)
-      if (toastTimer) clearTimeout(toastTimer)
     }
   }, [])
+
+  useEffect(() => {
+    if (disableStream) return
+    let cancelled = false
+    void fetchMentions(true, 50, f)
+      .then((list) => {
+        if (cancelled) return
+        const filtered = filterClearedMentions(list, readMentionsClearedAfter())
+        setUnreadMentionsCount(filtered.filter((m) => m.unread).length)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [disableStream, f, state.channels.length])
   const listRef = useRef<HTMLDivElement>(null)
   const stateRef = useRef(state)
   stateRef.current = state
@@ -2985,6 +3038,7 @@ export function MessengerView({
     const cursor = computeMentionsClearedCursor(current)
     writeMentionsClearedAfter(cursor)
     setMentions([])
+    setUnreadMentionsCount(0)
     const targets = collectUnreadMentionLatestByChannel(current)
     if (targets.length > 0) {
       await Promise.allSettled(targets.map(({ channelId, lastMessageId }) => markRead(channelId, lastMessageId, f)))
@@ -3422,12 +3476,14 @@ export function MessengerView({
               <AtSign className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
               <span className="truncate">{t("msg.mentionsBtn")}</span>
               <span className="ml-auto flex items-center gap-1.5 shrink-0">
-                {totalUnreadMentions > 0 && (
+                {Math.max(totalUnreadMentions, unreadMentionsCount) > 0 && (
                   <span
                     data-testid="mentions-inbox-badge"
                     className="min-w-4 px-1 rounded-full bg-rose-600 text-white text-[10px] leading-4 text-center font-semibold"
                   >
-                    {totalUnreadMentions > 99 ? "99+" : totalUnreadMentions}
+                    {Math.max(totalUnreadMentions, unreadMentionsCount) > 99
+                      ? "99+"
+                      : Math.max(totalUnreadMentions, unreadMentionsCount)}
                   </span>
                 )}
                 {mentionsOpen ? (
@@ -3490,7 +3546,7 @@ export function MessengerView({
               </div>
             )}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div ref={sidebarScrollRef} className="relative min-h-0 flex-1 overflow-y-auto">
             {channelsError && <p className="px-3 py-2 text-xs text-red-300">{S.channelsFailed}</p>}
             <ChannelList
               channels={state.channels}
@@ -3538,6 +3594,57 @@ export function MessengerView({
               </button>
             </div>
           )}
+          {(() => {
+            const unreadTargets = collectUnreadSidebarTargets(
+              state.channels,
+              threads,
+              {},
+              state.threadUnreadByRoot,
+            )
+            if (unreadTargets.length === 0) return null
+            const jumpTo = (dir: "prev" | "next") => {
+              const nextIdx = stepUnreadIndex(unreadJumpIdx, unreadTargets.length, dir)
+              setUnreadJumpIdx(nextIdx)
+              const target = unreadTargets[nextIdx]
+              if (!target || typeof document === "undefined") return
+              const selector =
+                target.kind === "channel"
+                  ? `[data-testid="channel-item-${target.id}"]`
+                  : `[data-testid="sidebar-thread-${target.id}"]`
+              const el = sidebarScrollRef.current?.querySelector(selector) as HTMLElement | null
+              if (el) {
+                el.scrollIntoView({ behavior: "smooth", block: "center" })
+                el.focus?.()
+              }
+            }
+            return (
+              <div
+                data-testid="unread-jump-controls"
+                className="pointer-events-auto absolute bottom-3 right-3 z-20 flex flex-col gap-1 rounded-full border border-neutral-700/90 bg-neutral-900/95 p-1 shadow-lg"
+              >
+                <button
+                  type="button"
+                  data-testid="unread-jump-prev"
+                  title={t("msg.unreadJumpPrev")}
+                  aria-label={t("msg.unreadJumpPrev")}
+                  onClick={() => jumpTo("prev")}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-neutral-200 hover:bg-neutral-800 hover:text-white"
+                >
+                  <ChevronUp className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="unread-jump-next"
+                  title={t("msg.unreadJumpNext")}
+                  aria-label={t("msg.unreadJumpNext")}
+                  onClick={() => jumpTo("next")}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-neutral-200 hover:bg-neutral-800 hover:text-white"
+                >
+                  <ChevronDown className="h-4 w-4" />
+                </button>
+              </div>
+            )
+          })()}
         </aside>
 
         <section
@@ -4138,6 +4245,83 @@ export function MessengerView({
           className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full border border-neutral-700 bg-neutral-900/95 px-4 py-2 text-xs font-medium text-neutral-100 shadow-lg"
         >
           {t("msg.backAgainToExit")}
+        </div>
+      )}
+      {exitConfirmOpen && (
+        <div
+          data-testid="pwa-exit-confirm-modal"
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+        >
+          <div className="w-full max-w-xs rounded-xl border border-neutral-800 bg-neutral-950 p-4 shadow-2xl">
+            <p className="text-sm font-semibold text-neutral-100">{t("msg.pwaExitConfirmTitle")}</p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                data-testid="pwa-exit-cancel-btn"
+                onClick={() => setExitConfirmOpen(false)}
+                className="rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:bg-neutral-800 hover:text-white"
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                data-testid="pwa-exit-confirm-btn"
+                onClick={() => {
+                  setExitConfirmOpen(false)
+                  if (typeof window !== "undefined") window.history.back()
+                }}
+                className="rounded-md bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
+              >
+                {t("msg.pwaExitConfirmAction")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {pushPromptOpen && (
+        <div
+          data-testid="pwa-push-onboarding-prompt"
+          role="dialog"
+          aria-modal="false"
+          className="fixed bottom-4 right-4 z-40 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-blue-500/40 bg-neutral-950/95 p-3.5 shadow-2xl"
+        >
+          <div className="flex items-start gap-2.5">
+            <Bell className="mt-0.5 h-4 w-4 shrink-0 text-blue-400" />
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-semibold text-neutral-100">{t("msg.pwaPushPromptTitle")}</p>
+              <p className="mt-1 text-[11px] leading-relaxed text-neutral-400">{t("msg.pwaPushPromptDesc")}</p>
+              <div className="mt-3 flex justify-end gap-2">
+                <button
+                  type="button"
+                  data-testid="pwa-push-later-btn"
+                  onClick={() => {
+                    try {
+                      window.localStorage?.setItem("naia_push_prompt_dismissed", "1")
+                    } catch {
+                      // ignore
+                    }
+                    setPushPromptOpen(false)
+                  }}
+                  className="rounded-md border border-neutral-700 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                >
+                  {t("msg.pwaPushPromptLater")}
+                </button>
+                <button
+                  type="button"
+                  data-testid="pwa-push-enable-btn"
+                  onClick={() => {
+                    setPushPromptOpen(false)
+                    void handleEnableNotifications()
+                  }}
+                  className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500"
+                >
+                  {t("msg.pwaPushPromptEnable")}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
       <DecisionsDrawer
