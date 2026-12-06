@@ -209,7 +209,7 @@ function readApprovalItems(
   return { pending, history }
 }
 
-// --- channel 2-message approval code parsing (#업무-요청) ---------------------
+// --- channel approval code parsing (#업무-요청: standalone + inline) --------
 
 export interface ChannelApprovalMessageRow {
   id: string | number
@@ -223,6 +223,8 @@ const CHANNEL_APPROVAL_CHANNEL_ID = "업무-요청"
 const CHANNEL_APPROVAL_LOOKBACK_LIMIT = 5
 const CHANNEL_APPROVAL_LOOKBACK_WINDOW_MS = 600_000
 const STANDALONE_APPROVAL_CODE_RE = /^[A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,12}){1,4}$/
+const INLINE_APPROVAL_CODE_RE =
+  /^[ \t]*(?:[-*][ \t]*|\d+\.[ \t]*)?(?:\*\*)?승인[ \t]*코드(?:\*\*)?[ \t]*[:：][ \t]*`?([A-Z0-9][A-Z0-9-]{2,})`?[ \t]*\r?$/m
 const CHANNEL_APPROVAL_TITLE_RE = /^(?:1\.\s*)?제목:\s*(.+)$/m
 const CHANNEL_APPROVAL_URL_RE = /^(?:\d+\.\s*)?문서:\s*(https?:\/\/\S+)$/m
 const CHANNEL_APPROVAL_REJECT_RE = /반려|거절|취소|reject|deny/i
@@ -263,41 +265,67 @@ export function parseChannelCodeApprovals(
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]
     if (!row || row.author_kind !== "agent") continue
-    const code = String(row.body ?? "").trim()
-    if (!STANDALONE_APPROVAL_CODE_RE.test(code)) continue
+    const rawBody = String(row.body ?? "")
+    const trimmedBody = rawBody.trim()
+    let code: string | null = null
+    let isInline = false
+    if (STANDALONE_APPROVAL_CODE_RE.test(trimmedBody)) {
+      code = trimmedBody
+    } else {
+      const inlineMatch = rawBody.match(INLINE_APPROVAL_CODE_RE)
+      if (inlineMatch) {
+        code = inlineMatch[1]
+        isInline = true
+      }
+    }
+    if (!code) continue
     if (seenCodes.has(code)) continue
     seenCodes.add(code)
 
     const reqMs = rowCreatedAtMs(row.created_at)
     const reqIso = reqMs !== null ? msToIso(reqMs) : null
 
-    // Find preceding message from the same agent within 5 messages and 10 minutes.
-    let titleRowBody: string | null = null
-    let fallbackBody: string | null = null
-    let sameAuthorChecked = 0
-    for (let j = i - 1; j >= 0 && sameAuthorChecked < CHANNEL_APPROVAL_LOOKBACK_LIMIT; j -= 1) {
-      const prev = rows[j]
-      if (!prev) continue
-      const prevMs = rowCreatedAtMs(prev.created_at)
-      if (reqMs !== null && prevMs !== null && reqMs - prevMs > CHANNEL_APPROVAL_LOOKBACK_WINDOW_MS) {
-        break
+    let contextBody: string
+    if (isInline && CHANNEL_APPROVAL_TITLE_RE.test(rawBody)) {
+      contextBody = rawBody
+    } else {
+      // Find preceding message from the same agent within 5 messages and 10 minutes.
+      let titleRowBody: string | null = null
+      let fallbackBody: string | null = null
+      let sameAuthorChecked = 0
+      for (let j = i - 1; j >= 0 && sameAuthorChecked < CHANNEL_APPROVAL_LOOKBACK_LIMIT; j -= 1) {
+        const prev = rows[j]
+        if (!prev) continue
+        const prevMs = rowCreatedAtMs(prev.created_at)
+        if (reqMs !== null && prevMs !== null && reqMs - prevMs > CHANNEL_APPROVAL_LOOKBACK_WINDOW_MS) {
+          break
+        }
+        if (prev.author_kind !== "agent" || prev.author_id !== row.author_id) continue
+        sameAuthorChecked += 1
+        const prevBody = String(prev.body ?? "")
+        if (CHANNEL_APPROVAL_TITLE_RE.test(prevBody)) {
+          titleRowBody = prevBody
+          break
+        }
+        if (fallbackBody === null && !STANDALONE_APPROVAL_CODE_RE.test(prevBody.trim())) {
+          fallbackBody = prevBody
+        }
       }
-      if (prev.author_kind !== "agent" || prev.author_id !== row.author_id) continue
-      sameAuthorChecked += 1
-      const prevBody = String(prev.body ?? "")
-      if (CHANNEL_APPROVAL_TITLE_RE.test(prevBody)) {
-        titleRowBody = prevBody
-        break
-      }
-      if (fallbackBody === null && !STANDALONE_APPROVAL_CODE_RE.test(prevBody.trim())) {
-        fallbackBody = prevBody
-      }
+      contextBody = titleRowBody ?? fallbackBody ?? (isInline ? rawBody : "")
     }
 
-    const contextBody = titleRowBody ?? fallbackBody ?? ""
     const titleMatch = contextBody.match(CHANNEL_APPROVAL_TITLE_RE)
-    const rawTitle = titleMatch ? titleMatch[1].trim() : firstNonEmptyLine(contextBody)
-    const urlMatch = contextBody.match(CHANNEL_APPROVAL_URL_RE)
+    const rawTitle = titleMatch
+      ? titleMatch[1].trim()
+      : firstNonEmptyLine(
+          isInline && contextBody === rawBody
+            ? contextBody
+                .split("\n")
+                .filter((line) => !INLINE_APPROVAL_CODE_RE.test(line))
+                .join("\n")
+            : contextBody,
+        )
+    const urlMatch = contextBody.match(CHANNEL_APPROVAL_URL_RE) ?? (isInline ? rawBody.match(CHANNEL_APPROVAL_URL_RE) : null)
     const url = urlMatch && isSafeHttpUrl(urlMatch[1]) ? urlMatch[1].trim() : null
 
     const codeTokenRe = new RegExp(`(?<![A-Z0-9-])${escapeRegExp(code)}(?![A-Z0-9-])`)
