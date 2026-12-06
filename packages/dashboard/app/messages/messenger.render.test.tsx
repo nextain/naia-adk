@@ -3637,24 +3637,33 @@ describe("WorkspaceDrawer schedule legend, spanning cells, milestone highlight, 
 })
 
 describe("voice STT & TTS SSR rendering (Phase 1)", () => {
-  it("Composer renders voice-stt-btn alongside voice-record-btn in both ko and en without sm:hidden", () => {
+  it("Composer renders a single unified voice-record-btn without voice-stt-btn in both ko and en (no sm:hidden)", () => {
     const htmlKo = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
         <Composer placeholder="메시지 입력" onSend={async () => {}} onUpload={async () => ({ id: "a1", name: "a.webm", mime: "audio/webm", size: 10 })} />
       </I18nProvider>,
     )
-    assert.ok(htmlKo.includes('data-testid="voice-record-btn"'), "existing voice-record-btn must be preserved")
-    assert.ok(htmlKo.includes('data-testid="voice-stt-btn"'), "voice-stt-btn must be rendered")
-    assert.ok(!/data-testid="voice-stt-btn"[^>]*sm:hidden/.test(htmlKo), "voice-stt-btn must not have sm:hidden")
-    assert.ok(htmlKo.includes("받아쓰기"), "ko aria-label/title must be localized")
+    assert.ok(htmlKo.includes('data-testid="voice-record-btn"'), "single voice-record-btn must be rendered")
+    assert.ok(!htmlKo.includes('data-testid="voice-stt-btn"'), "duplicate voice-stt-btn must not be rendered")
+    assert.ok(!/data-testid="voice-record-btn"[^>]*sm:hidden/.test(htmlKo), "voice-record-btn must not have sm:hidden")
+    assert.ok(htmlKo.includes("음성 입력"), "ko aria-label/title must be localized")
+
+    const htmlKoNoUpload = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <Composer placeholder="메시지 입력" onSend={async () => {}} />
+      </I18nProvider>,
+    )
+    assert.ok(htmlKoNoUpload.includes('data-testid="voice-record-btn"'), "single voice-record-btn must render even without onUpload for STT")
+    assert.ok(!htmlKoNoUpload.includes('data-testid="voice-stt-btn"'), "voice-stt-btn must not render without onUpload")
 
     const htmlEn = renderToStaticMarkup(
       <I18nProvider initialLocale="en">
         <Composer placeholder="Write a message" onSend={async () => {}} onUpload={async () => ({ id: "a1", name: "a.webm", mime: "audio/webm", size: 10 })} />
       </I18nProvider>,
     )
-    assert.ok(htmlEn.includes('data-testid="voice-stt-btn"'), "voice-stt-btn must render in en")
-    assert.ok(htmlEn.includes("dictation") || htmlEn.includes("Dictation"), "en aria-label/title must be localized")
+    assert.ok(htmlEn.includes('data-testid="voice-record-btn"'), "single voice-record-btn must render in en")
+    assert.ok(!htmlEn.includes('data-testid="voice-stt-btn"'), "duplicate voice-stt-btn must not render in en")
+    assert.ok(htmlEn.includes("Voice input"), "en aria-label/title must be localized")
   })
 
   it("MessageItem renders msg-tts-btn for non-deleted non-empty text and hides it for deleted or code-only messages", () => {
