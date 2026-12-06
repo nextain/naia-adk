@@ -416,10 +416,11 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
     let grpApp: Awaited<ReturnType<typeof createServer>> | null = null
     try {
       const ledgerDir = path.join(grpRoot, ".agents", "work", "ledger")
+      fs.mkdirSync(path.join(grpRoot, "config"), { recursive: true })
       fs.mkdirSync(ledgerDir, { recursive: true })
       fs.writeFileSync(
-        path.join(grpRoot, ".agents", "work", "work-ledger.json"),
-        JSON.stringify({ dir: ".agents/work/ledger", roles: [{ role: "minho" }] }),
+        path.join(grpRoot, "config", "work-ledger.json"),
+        JSON.stringify({ version: 1, provider: { type: "discord", guild_id: "111" }, roles: [{ role: "minho" }] }),
       )
       fs.writeFileSync(
         path.join(ledgerDir, "minho.json"),
@@ -434,7 +435,8 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
         }),
       )
 
-      grpApp = await createServer({ root: grpRoot, port: 0, host: "127.0.0.1" })
+      grpApp = await createServer({ root: grpRoot, port: 3141, host: "127.0.0.1" })
+      ;(grpApp as any).proxySecret = TEST_SECRET
       const res = await grpApp.inject({
         method: "GET",
         url: "/api/portal/ledger",

@@ -2411,3 +2411,66 @@ describe("resolveMobileBackAction priority & double-back exit guard", () => {
     )
   })
 })
+
+describe("Group client helpers (Stage 4)", () => {
+  it("createGroup and updateGroup forward has_docs_box, visibility, and master_agent_id", async () => {
+    const { createGroup, updateGroup } = await import("./messenger.ts")
+    const calls: Array<{ url: string; method?: string; body?: unknown }> = []
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        method: init?.method,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      })
+      return new Response(
+        JSON.stringify({
+          id: "g1",
+          handle: "admin",
+          name: "행정",
+          has_docs_box: true,
+          visibility: "restricted",
+          master_agent_id: "jina",
+          members: [],
+          created_at: 1000,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )
+    }) as typeof fetch
+
+    await createGroup(
+      {
+        handle: "admin",
+        name: "행정",
+        has_docs_box: true,
+        visibility: "restricted",
+        master_agent_id: "jina",
+      },
+      mockFetch,
+    )
+    await updateGroup(
+      "g1",
+      {
+        has_docs_box: false,
+        visibility: "open",
+        master_agent_id: null,
+      },
+      mockFetch,
+    )
+
+    assert.equal(calls.length, 2)
+    assert.equal(calls[0].method, "POST")
+    assert.deepEqual(calls[0].body, {
+      handle: "admin",
+      name: "행정",
+      has_docs_box: true,
+      visibility: "restricted",
+      master_agent_id: "jina",
+    })
+    assert.equal(calls[1].method, "PATCH")
+    assert.deepEqual(calls[1].body, {
+      has_docs_box: false,
+      visibility: "open",
+      master_agent_id: null,
+    })
+  })
+})

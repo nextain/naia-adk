@@ -133,10 +133,15 @@ export interface MessengerGroupMember {
   member_kind: "human" | "agent"
 }
 
+export type MessengerGroupVisibility = "open" | "restricted"
+
 export interface MessengerGroup {
   id: string
   handle: string
   name: string
+  has_docs_box?: boolean
+  visibility?: MessengerGroupVisibility
+  master_agent_id?: string | null
   members: MessengerGroupMember[]
   created_at: number
 }
@@ -1127,7 +1132,14 @@ export async function fetchGroups(fetchFn: typeof fetch = fetch): Promise<Messen
 }
 
 export async function createGroup(
-  input: { handle: string; name: string; members?: MessengerGroupMember[] },
+  input: {
+    handle: string
+    name: string
+    members?: MessengerGroupMember[]
+    has_docs_box?: boolean
+    visibility?: MessengerGroupVisibility
+    master_agent_id?: string | null
+  },
   fetchFn: typeof fetch = fetch,
 ): Promise<MessengerGroup> {
   return readJson<MessengerGroup>(await fetchFn(messengerUrl("/groups"), jsonInit("POST", input)))
@@ -1135,7 +1147,13 @@ export async function createGroup(
 
 export async function updateGroup(
   groupId: string,
-  patch: { handle?: string; name?: string },
+  patch: {
+    handle?: string
+    name?: string
+    has_docs_box?: boolean
+    visibility?: MessengerGroupVisibility
+    master_agent_id?: string | null
+  },
   fetchFn: typeof fetch = fetch,
 ): Promise<MessengerGroup> {
   return readJson<MessengerGroup>(await fetchFn(messengerUrl(`/groups/${encodeURIComponent(groupId)}`), jsonInit("PATCH", patch)))
