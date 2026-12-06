@@ -24,7 +24,10 @@ import {
   shouldAutoOpenFirstDoc,
   tabLabel,
   tabOfDoc,
+  buildDynamicUnitTabs,
+  sectionsForUnitTab,
   type DocTabRule,
+  type PortalUnit,
 } from "./tabs.ts"
 
 const rules: Record<string, Record<string, DocTabRule>> = {
@@ -433,5 +436,118 @@ describe("W1c-2 결함 3: data: 출처의 tab 연동 및 activeTab 계산", () =
       "/docs?tab=brand&source=data%3Abrand&path=guide.md",
       "searchResultHref는 sourceTab이 반영된 href를 반환해야 한다",
     )
+  })
+})
+
+describe("dynamic units tabs (buildDynamicUnitTabs / sectionsForUnitTab)", () => {
+  const fiveUnits: PortalUnit[] = [
+    {
+      id: "base",
+      label: { ko: "기본", en: "Base" },
+      kind: "base",
+      docs: [
+        { source: "company", path: "" },
+        { source: "adk", path: "common" },
+      ],
+    },
+    {
+      id: "dev",
+      label: { ko: "개발", en: "Engineering" },
+      kind: "department",
+      docs: [{ source: "adk", path: "developer" }],
+    },
+    {
+      id: "marketing",
+      label: { ko: "마켓팅", en: "Marketing" },
+      kind: "department",
+      docs: [
+        { source: "adk", path: "brand-marketing" },
+        { source: "company", path: "05. 마케팅" },
+      ],
+    },
+    {
+      id: "business",
+      label: { ko: "사업", en: "Business" },
+      kind: "department",
+      docs: [{ source: "adk", path: "business" }],
+    },
+    {
+      id: "adk",
+      label: { ko: "ADK", en: "ADK" },
+      kind: "platform",
+      docs: [{ source: "adk", path: "guides" }],
+    },
+  ]
+
+  const unitSources = [
+    {
+      id: "company:acme",
+      title: "회사 문서",
+      tree: [
+        { name: "01. 온보딩", path: "01. 온보딩", type: "directory" as const, children: [{ name: "welcome.md", path: "01. 온보딩/welcome.md", type: "file" as const }] },
+        { name: "05. 마케팅", path: "05. 마케팅", type: "directory" as const, children: [{ name: "brand.md", path: "05. 마케팅/brand.md", type: "file" as const }] },
+      ],
+    },
+    {
+      id: "adk",
+      title: "ADK 문서",
+      tree: [
+        { name: "common", path: "common", type: "directory" as const, children: [{ name: "start.md", path: "common/start.md", type: "file" as const }] },
+        { name: "developer", path: "developer", type: "directory" as const, children: [{ name: "arch.md", path: "developer/arch.md", type: "file" as const }] },
+        { name: "brand-marketing", path: "brand-marketing", type: "directory" as const, children: [{ name: "tone.md", path: "brand-marketing/tone.md", type: "file" as const }] },
+        { name: "business", path: "business", type: "directory" as const, children: [{ name: "ir.md", path: "business/ir.md", type: "file" as const }] },
+        { name: "guides", path: "guides", type: "directory" as const, children: [{ name: "ops.md", path: "guides/ops.md", type: "file" as const }] },
+        { name: "orphan.md", path: "orphan.md", type: "file" as const },
+      ],
+    },
+  ]
+
+  it("builds dynamic tabs from units with ko/en labels and falls back to 3 tabs when empty", () => {
+    assert.deepEqual(
+      buildDynamicUnitTabs(fiveUnits, "ko").map((t) => ({ id: t.id, label: t.label })),
+      [
+        { id: "base", label: "기본" },
+        { id: "dev", label: "개발" },
+        { id: "marketing", label: "마켓팅" },
+        { id: "business", label: "사업" },
+        { id: "adk", label: "ADK" },
+      ],
+    )
+    assert.deepEqual(
+      buildDynamicUnitTabs(fiveUnits, "en").map((t) => t.label),
+      ["Base", "Engineering", "Marketing", "Business", "ADK"],
+    )
+    assert.deepEqual(
+      buildDynamicUnitTabs(undefined, "ko").map((t) => t.id),
+      ["common", "brand", "developer"],
+    )
+    assert.deepEqual(
+      buildDynamicUnitTabs([], "en").map((t) => t.id),
+      ["common", "brand", "developer"],
+    )
+  })
+
+  it("classifies docs across 5 units with company:* longest-prefix matching and fail-safe unclassified section", () => {
+    const baseSections = sectionsForUnitTab(unitSources, fiveUnits, "base", "ko")
+    const baseJson = JSON.stringify(baseSections)
+    assert.ok(baseJson.includes("01. 온보딩/welcome.md"))
+    assert.ok(baseJson.includes("common/start.md"))
+    assert.ok(!baseJson.includes("05. 마케팅/brand.md"), "longest prefix must route 05. 마케팅 to marketing unit")
+
+    const mktSections = sectionsForUnitTab(unitSources, fiveUnits, "marketing", "ko")
+    const mktJson = JSON.stringify(mktSections)
+    assert.ok(mktJson.includes("05. 마케팅/brand.md"))
+    assert.ok(mktJson.includes("brand-marketing/tone.md"))
+
+    const adkSections = sectionsForUnitTab(unitSources, fiveUnits, "adk", "ko")
+    const unclassified = adkSections.find((s) => s.unclassified)
+    assert.ok(unclassified, "platform/last unit tab must include unclassified fail-safe section")
+    assert.ok(unclassified.title.startsWith("[분류 안 됨]"))
+    assert.ok(JSON.stringify(unclassified.tree).includes("orphan.md"))
+  })
+
+  it("falls back to legacy 3-tab sectionsForTab when units is undefined", () => {
+    const legacy = sectionsForUnitTab(unitSources, undefined, "common", "ko")
+    assert.ok(JSON.stringify(legacy).includes("common/start.md"))
   })
 })

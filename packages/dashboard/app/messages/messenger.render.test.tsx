@@ -2423,6 +2423,62 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.ok(!htmlDev.includes(">brand-marketing<"), "developer tab must not show brand-marketing folder")
   })
 
+  it("WorkspaceDrawer renders dynamic unit tabs from units[] and filters sections per unit", () => {
+    const unitSources = [
+      {
+        id: "adk",
+        title: "ADK 문서",
+        tree: [
+          {
+            name: "common",
+            path: "common",
+            type: "directory" as const,
+            children: [{ name: "start.md", path: "common/start.md", type: "file" as const, title: "시작" }],
+          },
+          {
+            name: "developer",
+            path: "developer",
+            type: "directory" as const,
+            children: [{ name: "arch.md", path: "developer/arch.md", type: "file" as const, title: "아키텍처" }],
+          },
+          { name: "orphan.md", path: "orphan.md", type: "file" as const, title: "미분류" },
+        ],
+      },
+    ]
+    const dynamicUnits = [
+      { id: "base", label: { ko: "기본", en: "Base" }, kind: "base" as const, docs: [{ source: "adk", path: "common" }] },
+      { id: "dev", label: { ko: "개발", en: "Engineering" }, kind: "department" as const, docs: [{ source: "adk", path: "developer" }] },
+      { id: "adk", label: { ko: "ADK", en: "ADK" }, kind: "platform" as const, docs: [] },
+    ]
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="docs"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialDocTab="dev"
+          initialData={{
+            docs: {
+              sources: unitSources,
+              units: dynamicUnits,
+              source: "adk",
+              path: "",
+              folders: [],
+              files: [],
+            },
+          }}
+        />
+      </I18nProvider>,
+    )
+    assert.match(html, /data-testid="workspace-doc-tab-base"/)
+    assert.match(html, /data-testid="workspace-doc-tab-dev"/)
+    assert.match(html, /data-testid="workspace-doc-tab-adk"/)
+    assert.ok(html.includes(">기본<"))
+    assert.ok(html.includes(">개발<"))
+    assert.ok(html.includes(">developer<"), "dev unit tab must show developer folder")
+    assert.ok(!html.includes(">common<"), "dev unit tab must not show common folder")
+  })
+
   it("channel-scroll-lock: MessengerView keeps message-list at bottom on channel entry/switch and clears thread focusId on return", () => {
     const html = render(<MessengerView initialState={state()} initialChannelId="work" disableStream now={now} />)
     assert.match(html, /data-testid="message-list"/, "message-list container must render")
