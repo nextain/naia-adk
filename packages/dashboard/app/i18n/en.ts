@@ -741,6 +741,7 @@ export const en = {
   "msg.docBacklinksEmpty": "No chats or work items reference this document.",
   "msg.docBacklinksChats": "Chats",
   "msg.docBacklinksWork": "Work",
+  "msg.backAgainToExit": "Press back again to exit.",
   "settings.skills.title": "Agent Skills",
   "settings.skills.description": "Browse internal agent skill definitions and prompts.",
   "settings.skills.open": "Open Skills",
