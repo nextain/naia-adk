@@ -2370,8 +2370,13 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     )
     const bodyMatch = msgHtml.match(/<div[^>]*data-testid="msg-body"[^>]*>/)
     assert.ok(bodyMatch, "MessageItem must render msg-body")
-    assert.match(bodyMatch[0], /text-\[15px\]/)
-    assert.match(bodyMatch[0], /\bsm:text-sm\b/)
+    assert.doesNotMatch(bodyMatch[0], /text-\[15px\]/, "msg-body must not hardcode text-[15px]")
+    assert.doesNotMatch(bodyMatch[0], /\bsm:text-sm\b/, "msg-body must not hardcode sm:text-sm")
+    assert.match(
+      bodyMatch[0],
+      /text-\[length:var\(--naia-body-font-size,16px\)\]/,
+      "msg-body must scale with --naia-body-font-size",
+    )
   })
 
   it("WorkspaceDrawer renders SSOT docTabs (ko/en) without workspace-dev-docs-tab and filters sectionsForTab per tab", async () => {

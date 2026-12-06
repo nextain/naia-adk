@@ -139,6 +139,24 @@ export function fontSizePx(step: FontSizeStep): number {
   return found ? found.px : 16
 }
 
+export function rootFontSizePx(step: FontSizeStep): number {
+  switch (step) {
+    case "sm":
+      return 14
+    case "md":
+      return 15
+    case "lg":
+      return 16
+    case "xl":
+      return 17
+    case "2xl":
+    case "3xl":
+      return 18
+    default:
+      return 15
+  }
+}
+
 export function fontSizeLabel(step: FontSizeStep, locale: Locale = "ko"): string {
   if (locale === "en") {
     const found = EN_FONT_SIZE_LABELS[step]
@@ -187,6 +205,7 @@ export interface DocumentRootLike {
   style?: {
     fontSize?: string
     colorScheme?: string
+    setProperty?: (name: string, value: string) => void
   }
 }
 
@@ -202,7 +221,8 @@ export function applyDocumentPreferences(
     root.setAttribute("data-theme-pref", themePref)
     root.setAttribute("data-font-size", fontSize)
     if (root.style) {
-      root.style.fontSize = `${fontSizePx(fontSize)}px`
+      root.style.fontSize = `${rootFontSizePx(fontSize)}px`
+      root.style.setProperty?.("--naia-body-font-size", `${fontSizePx(fontSize)}px`)
       root.style.colorScheme = resolvedTheme
     }
   } catch {
@@ -212,5 +232,5 @@ export function applyDocumentPreferences(
 
 // 첫 화면이 깜박이지 않도록 <head> 안에서 동기 실행할 짧은 초기화 스크립트.
 export function buildThemeInitScript(): string {
-  return `(function(){try{var d=document.documentElement;var t=null,f=null;try{t=localStorage.getItem("${THEME_STORAGE_KEY}");f=localStorage.getItem("${FONT_SIZE_STORAGE_KEY}");}catch(_){}var pref=(t==="light"||t==="dark"||t==="system")?t:"system";var sysDark=true;try{if(typeof window.matchMedia==="function"){if(window.matchMedia("(prefers-color-scheme: dark)").matches)sysDark=true;else if(window.matchMedia("(prefers-color-scheme: light)").matches)sysDark=false;}}catch(_){}var resolved=pref==="light"?"light":pref==="dark"?"dark":(sysDark?"dark":"light");var step=(f==="sm"||f==="md"||f==="lg"||f==="xl"||f==="2xl"||f==="3xl")?f:"md";var px=step==="sm"?"14px":step==="lg"?"18px":step==="xl"?"20px":step==="2xl"?"24px":step==="3xl"?"28px":"16px";d.setAttribute("data-theme",resolved);d.setAttribute("data-theme-pref",pref);d.setAttribute("data-font-size",step);d.style.fontSize=px;d.style.colorScheme=resolved;}catch(_){}})();`
+  return `(function(){try{var d=document.documentElement;var t=null,f=null;try{t=localStorage.getItem("${THEME_STORAGE_KEY}");f=localStorage.getItem("${FONT_SIZE_STORAGE_KEY}");}catch(_){}var pref=(t==="light"||t==="dark"||t==="system")?t:"system";var sysDark=true;try{if(typeof window.matchMedia==="function"){if(window.matchMedia("(prefers-color-scheme: dark)").matches)sysDark=true;else if(window.matchMedia("(prefers-color-scheme: light)").matches)sysDark=false;}}catch(_){}var resolved=pref==="light"?"light":pref==="dark"?"dark":(sysDark?"dark":"light");var step=(f==="sm"||f==="md"||f==="lg"||f==="xl"||f==="2xl"||f==="3xl")?f:"md";var rootPx=step==="sm"?"14px":step==="md"?"15px":step==="lg"?"16px":step==="xl"?"17px":"18px";var bodyPx=step==="sm"?"14px":step==="lg"?"18px":step==="xl"?"20px":step==="2xl"?"24px":step==="3xl"?"28px":"16px";d.setAttribute("data-theme",resolved);d.setAttribute("data-theme-pref",pref);d.setAttribute("data-font-size",step);d.style.fontSize=rootPx;if(d.style.setProperty)d.style.setProperty("--naia-body-font-size",bodyPx);d.style.colorScheme=resolved;}catch(_){}})();`
 }
