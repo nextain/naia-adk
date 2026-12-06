@@ -2917,3 +2917,67 @@ describe("WorkspaceDrawer milestone, spanning dates, and schedule classification
     )
   })
 })
+
+describe("voice STT & TTS pure helpers (Phase 1)", () => {
+  it("speechLangForLocale maps en -> en-US and others -> ko-KR", async () => {
+    const mod = (await import("./Composer.tsx")) as Record<string, unknown>
+    const speechLangForLocale = mod.speechLangForLocale as (locale: string) => string
+    assert.equal(typeof speechLangForLocale, "function")
+    assert.equal(speechLangForLocale("en"), "en-US")
+    assert.equal(speechLangForLocale("ko"), "ko-KR")
+  })
+
+  it("getSpeechRecognitionCtor safely resolves standard, webkit, or null in SSR", async () => {
+    const mod = (await import("./Composer.tsx")) as Record<string, unknown>
+    const getSpeechRecognitionCtor = mod.getSpeechRecognitionCtor as (win?: unknown) => unknown
+    assert.equal(typeof getSpeechRecognitionCtor, "function")
+    assert.equal(getSpeechRecognitionCtor(), null)
+    assert.equal(getSpeechRecognitionCtor(null), null)
+    assert.equal(getSpeechRecognitionCtor({}), null)
+    class FakeSR {}
+    class FakeWebkitSR {}
+    assert.equal(getSpeechRecognitionCtor({ SpeechRecognition: FakeSR, webkitSpeechRecognition: FakeWebkitSR }), FakeSR)
+    assert.equal(getSpeechRecognitionCtor({ webkitSpeechRecognition: FakeWebkitSR }), FakeWebkitSR)
+  })
+
+  it("mergeTranscript appends cleanly without double spaces and handles empty/newline", async () => {
+    const mod = (await import("./Composer.tsx")) as Record<string, unknown>
+    const mergeTranscript = mod.mergeTranscript as (existing: string, incoming: string) => string
+    assert.equal(typeof mergeTranscript, "function")
+    assert.equal(mergeTranscript("기존 텍스트", "   "), "기존 텍스트")
+    assert.equal(mergeTranscript("", "  안녕하세요  "), "안녕하세요")
+    assert.equal(mergeTranscript("   ", "안녕하세요"), "안녕하세요")
+    assert.equal(mergeTranscript("안녕하세요", "반갑습니다"), "안녕하세요 반갑습니다")
+    assert.equal(mergeTranscript("안녕하세요 ", "반갑습니다"), "안녕하세요 반갑습니다")
+    assert.equal(mergeTranscript("안녕하세요  ", "반갑습니다"), "안녕하세요 반갑습니다")
+    assert.equal(mergeTranscript("첫째 줄\n", "둘째 줄"), "첫째 줄\n둘째 줄")
+  })
+
+  it("stripMarkdownForSpeech removes code blocks, formatting, links/images and collapses whitespace", async () => {
+    const mod = (await import("./MessageItem.tsx")) as Record<string, unknown>
+    const stripMarkdownForSpeech = mod.stripMarkdownForSpeech as (body: string) => string
+    assert.equal(typeof stripMarkdownForSpeech, "function")
+    const md = [
+      "# 제목입니다",
+      "> 인용문 **강조** *기울임* ~~취소~~ __밑줄__",
+      "코드 `inline()` 그리고 [링크 텍스트](https://example.com) ![이미지 설명](https://example.com/a.png)",
+      "```ts",
+      "const hidden = 42",
+      "```",
+      "끝입니다.",
+    ].join("\n")
+    const plain = stripMarkdownForSpeech(md)
+    assert.ok(!plain.includes("```"), "fenced code block delimiter should be removed")
+    assert.ok(!plain.includes("const hidden = 42"), "fenced code block body should be removed")
+    assert.ok(!plain.includes("`"), "inline code backticks should be removed")
+    assert.ok(!plain.includes("https://example.com"), "link/image URLs should be removed")
+    assert.ok(plain.includes("제목입니다"))
+    assert.ok(plain.includes("강조"))
+    assert.ok(plain.includes("inline()"))
+    assert.ok(plain.includes("링크 텍스트"))
+    assert.ok(plain.includes("이미지 설명"))
+    assert.ok(plain.includes("끝입니다."))
+    assert.ok(!/\s{2,}/.test(plain), "multiple spaces must be collapsed")
+    assert.equal(stripMarkdownForSpeech("```js\nonlyCode()\n```"), "")
+  })
+})

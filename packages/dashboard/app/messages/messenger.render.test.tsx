@@ -3604,3 +3604,73 @@ describe("WorkspaceDrawer schedule legend, spanning cells, milestone highlight, 
     )
   })
 })
+
+describe("voice STT & TTS SSR rendering (Phase 1)", () => {
+  it("Composer renders voice-stt-btn alongside voice-record-btn in both ko and en without sm:hidden", () => {
+    const htmlKo = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <Composer placeholder="메시지 입력" onSend={async () => {}} onUpload={async () => ({ id: "a1", name: "a.webm", mime: "audio/webm", size: 10 })} />
+      </I18nProvider>,
+    )
+    assert.ok(htmlKo.includes('data-testid="voice-record-btn"'), "existing voice-record-btn must be preserved")
+    assert.ok(htmlKo.includes('data-testid="voice-stt-btn"'), "voice-stt-btn must be rendered")
+    assert.ok(!/data-testid="voice-stt-btn"[^>]*sm:hidden/.test(htmlKo), "voice-stt-btn must not have sm:hidden")
+    assert.ok(htmlKo.includes("받아쓰기"), "ko aria-label/title must be localized")
+
+    const htmlEn = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <Composer placeholder="Write a message" onSend={async () => {}} onUpload={async () => ({ id: "a1", name: "a.webm", mime: "audio/webm", size: 10 })} />
+      </I18nProvider>,
+    )
+    assert.ok(htmlEn.includes('data-testid="voice-stt-btn"'), "voice-stt-btn must render in en")
+    assert.ok(htmlEn.includes("dictation") || htmlEn.includes("Dictation"), "en aria-label/title must be localized")
+  })
+
+  it("MessageItem renders msg-tts-btn for non-deleted non-empty text and hides it for deleted or code-only messages", () => {
+    const baseMsg = {
+      id: "m-tts-1",
+      channel_id: "ch1",
+      author_id: "naia",
+      author_kind: "agent" as const,
+      author_name: "NAIA",
+      body: "안녕하세요 **테스트** 메시지입니다.",
+      created_at: "2026-12-06T10:00:00.000Z",
+      edited_at: null,
+      deleted_at: null,
+      reply_to_id: null,
+      thread_root_id: null,
+      attachments: [],
+      reactions: [],
+    }
+
+    const htmlKo = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessageItem message={baseMsg} onReply={() => {}} />
+      </I18nProvider>,
+    )
+    assert.ok(htmlKo.includes('data-testid="msg-tts-btn"'), "msg-tts-btn must render for normal message")
+    assert.ok(htmlKo.includes("읽어주기"), "ko TTS label must be present")
+
+    const htmlEn = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <MessageItem message={baseMsg} onReply={() => {}} />
+      </I18nProvider>,
+    )
+    assert.ok(htmlEn.includes('data-testid="msg-tts-btn"'), "msg-tts-btn must render in en")
+    assert.ok(htmlEn.includes("Read aloud"), "en TTS label must be present")
+
+    const htmlDeleted = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessageItem message={{ ...baseMsg, deleted_at: "2026-12-06T10:05:00.000Z" }} onReply={() => {}} />
+      </I18nProvider>,
+    )
+    assert.ok(!htmlDeleted.includes('data-testid="msg-tts-btn"'), "deleted message must not render msg-tts-btn")
+
+    const htmlCodeOnly = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessageItem message={{ ...baseMsg, body: "```ts\nconst x = 1\n```" }} onReply={() => {}} />
+      </I18nProvider>,
+    )
+    assert.ok(!htmlCodeOnly.includes('data-testid="msg-tts-btn"'), "code-only message must not render msg-tts-btn")
+  })
+})
