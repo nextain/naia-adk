@@ -125,7 +125,16 @@ describe("테마(라이트·다크·시스템) 선택·저장 및 초기화 스�
     const script = buildThemeInitScript()
     const runInit = (storedTheme: string | null, storedFont: string | null, prefersDark: boolean, throwStorage = false) => {
       const attrs: Record<string, string> = {}
-      const style: Record<string, string> = {}
+      const customProps: Record<string, string> = {}
+      const style: {
+        fontSize?: string
+        colorScheme?: string
+        setProperty?: (name: string, value: string) => void
+      } = {
+        setProperty(name: string, value: string) {
+          customProps[name] = value
+        },
+      }
       const sandbox = {
         document: {
           documentElement: {
@@ -152,30 +161,39 @@ describe("테마(라이트·다크·시스템) 선택·저장 및 초기화 스�
         },
       }
       vm.runInNewContext(script, sandbox)
-      return { attrs, style }
+      return { attrs, style, customProps }
     }
 
-    // 1) 기본(저장값 없음) + OS 라이트 -> data-theme="light", data-font-size="md"(16px)
+    // 1) 기본(저장값 없음) + OS 라이트 -> data-theme="light", data-font-size="md"(루트 15px, 본문 16px)
     const defaultLight = runInit(null, null, false)
     assert.equal(defaultLight.attrs["data-theme"], "light")
     assert.equal(defaultLight.attrs["data-theme-pref"], "system")
     assert.equal(defaultLight.attrs["data-font-size"], "md")
-    assert.equal(defaultLight.style.fontSize, "16px")
+    assert.equal(defaultLight.style.fontSize, "15px")
+    assert.equal(defaultLight.customProps["--naia-body-font-size"], "16px")
     assert.equal(defaultLight.style.colorScheme, "light")
 
-    // 2) 저장된 light + lg(크게) -> OS가 dark여도 data-theme="light", 18px
+    // 2) 저장된 light + lg(크게) -> OS가 dark여도 data-theme="light", 루트 16px, 본문 18px
     const savedLightLg = runInit("light", "lg", true)
     assert.equal(savedLightLg.attrs["data-theme"], "light")
     assert.equal(savedLightLg.attrs["data-theme-pref"], "light")
     assert.equal(savedLightLg.attrs["data-font-size"], "lg")
-    assert.equal(savedLightLg.style.fontSize, "18px")
+    assert.equal(savedLightLg.style.fontSize, "16px")
+    assert.equal(savedLightLg.customProps["--naia-body-font-size"], "18px")
 
-    // 3) localStorage 접근 예외 시에도 죽지 않고 시스템 테마 및 기본 글자 크기로 폴백
+    // 3) 3xl(최대) -> 루트 fontSize 상한 18px, 본문 --naia-body-font-size 28px
+    const saved3xl = runInit("dark", "3xl", true)
+    assert.equal(saved3xl.attrs["data-font-size"], "3xl")
+    assert.equal(saved3xl.style.fontSize, "18px")
+    assert.equal(saved3xl.customProps["--naia-body-font-size"], "28px")
+
+    // 4) localStorage 접근 예외 시에도 죽지 않고 시스템 테마 및 기본 글자 크기로 폴백
     const blockedStorage = runInit("light", "xl", true, true)
     assert.equal(blockedStorage.attrs["data-theme"], "dark")
     assert.equal(blockedStorage.attrs["data-theme-pref"], "system")
     assert.equal(blockedStorage.attrs["data-font-size"], "md")
-    assert.equal(blockedStorage.style.fontSize, "16px")
+    assert.equal(blockedStorage.style.fontSize, "15px")
+    assert.equal(blockedStorage.customProps["--naia-body-font-size"], "16px")
   })
 })
 
@@ -214,7 +232,16 @@ describe("글자 크기 4단계(작게·보통·크게·아주 크게) 저장 �
     assert.equal(stepFontSize("xl", -1), "lg")
 
     const attrs: Record<string, string> = {}
-    const style: { fontSize?: string; colorScheme?: string } = {}
+    const customProps: Record<string, string> = {}
+    const style: {
+      fontSize?: string
+      colorScheme?: string
+      setProperty?: (name: string, value: string) => void
+    } = {
+      setProperty(name: string, value: string) {
+        customProps[name] = value
+      },
+    }
     applyDocumentPreferences(
       {
         setAttribute(k, v) {
@@ -228,7 +255,8 @@ describe("글자 크기 4단계(작게·보통·크게·아주 크게) 저장 �
     )
     assert.equal(attrs["data-theme"], "light")
     assert.equal(attrs["data-font-size"], "lg")
-    assert.equal(style.fontSize, "18px")
+    assert.equal(style.fontSize, "16px")
+    assert.equal(customProps["--naia-body-font-size"], "18px")
     assert.equal(style.colorScheme, "light")
   })
 
@@ -376,7 +404,28 @@ describe("P0 묶음 A — 글자 크기 상한 확대 (2xl 24px, 3xl 28px)", () 
     assert.ok(initScript.includes('"3xl"') && initScript.includes('"28px"'), "init script must handle 3xl -> 28px")
 
     const css = readFileSync(new URL("../globals.css", import.meta.url), "utf8")
-    assert.match(css, /html\[data-font-size="2xl"\]\s*\{[^}]*font-size:\s*24px/, "globals.css must define 2xl 24px")
-    assert.match(css, /html\[data-font-size="3xl"\]\s*\{[^}]*font-size:\s*28px/, "globals.css must define 3xl 28px")
+    const expectedScale: Array<[string, number, number]> = [
+      ["sm", 14, 14],
+      ["md", 15, 16],
+      ["lg", 16, 18],
+      ["xl", 17, 20],
+      ["2xl", 18, 24],
+      ["3xl", 18, 28],
+    ]
+    for (const [step, rootPx, bodyPx] of expectedScale) {
+      const blockMatch = css.match(new RegExp(`html\\[data-font-size="${step}"\\]\\s*\\{([^}]*)\\}`))
+      assert.ok(blockMatch, `globals.css must define html[data-font-size="${step}"]`)
+      const block = blockMatch[1]
+      const rootMatch = block.match(/(?:^|[\s;])font-size:\s*(\d+)px/)
+      assert.ok(rootMatch, `globals.css ${step} must define root font-size`)
+      const parsedRootPx = Number(rootMatch[1])
+      assert.equal(parsedRootPx, rootPx, `globals.css ${step} root font-size must be ${rootPx}px`)
+      assert.ok(parsedRootPx <= 18, `globals.css ${step} root font-size must be <= 18px`)
+      assert.match(
+        block,
+        new RegExp(`--naia-body-font-size:\\s*${bodyPx}px`),
+        `globals.css ${step} must define --naia-body-font-size: ${bodyPx}px`,
+      )
+    }
   })
 })
