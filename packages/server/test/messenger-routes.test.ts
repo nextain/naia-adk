@@ -1102,6 +1102,69 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
   }
  })
 
+ it('supports Stage 4 group fields (has_docs_box, visibility, master_agent_id) on POST/PATCH /groups with 400 validation', async () => {
+  const { app, headers, url } = await fixture()
+  // Create with Stage 4 fields
+  const createRes = await app.inject({
+    method: 'POST',
+    url: `${url}/groups`,
+    headers,
+    payload: {
+      handle: 'finance',
+      name: '재무',
+      has_docs_box: true,
+      visibility: 'restricted',
+      master_agent_id: ' jina ',
+    },
+  })
+  expect(createRes.statusCode).toBe(201)
+  const created = createRes.json()
+  expect(created.has_docs_box).toBe(true)
+  expect(created.visibility).toBe('restricted')
+  expect(created.master_agent_id).toBe('jina')
+
+  // Reject invalid visibility on POST
+  const badCreate = await app.inject({
+    method: 'POST',
+    url: `${url}/groups`,
+    headers,
+    payload: { handle: 'bad', name: 'Bad', visibility: 'secret' },
+  })
+  expect(badCreate.statusCode).toBe(400)
+
+  // PATCH preserves omitted fields and updates supplied ones
+  const patch1 = await app.inject({
+    method: 'PATCH',
+    url: `${url}/groups/${created.id}`,
+    headers,
+    payload: { name: '재무·행정' },
+  })
+  expect(patch1.statusCode).toBe(200)
+  expect(patch1.json().has_docs_box).toBe(true)
+  expect(patch1.json().visibility).toBe('restricted')
+  expect(patch1.json().master_agent_id).toBe('jina')
+
+  const patch2 = await app.inject({
+    method: 'PATCH',
+    url: `${url}/groups/${created.id}`,
+    headers,
+    payload: { has_docs_box: false, visibility: 'open', master_agent_id: null },
+  })
+  expect(patch2.statusCode).toBe(200)
+  expect(patch2.json().has_docs_box).toBe(false)
+  expect(patch2.json().visibility).toBe('open')
+  expect(patch2.json().master_agent_id).toBeNull()
+
+  // Reject invalid visibility on PATCH
+  const badPatch = await app.inject({
+    method: 'PATCH',
+    url: `${url}/groups/${created.id}`,
+    headers,
+    payload: { visibility: 'internal' },
+  })
+  expect(badPatch.statusCode).toBe(400)
+ })
+
  it('filters deleted messages from GET /alerts and supports server-persisted dismiss and dismiss-all', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'messenger-alerts-route-'))
   const dbPath = path.join(dir, 'messenger.db')
