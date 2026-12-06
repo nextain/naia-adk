@@ -283,14 +283,34 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   app.post('/groups', async (req, reply) => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid group payload')
-    const group = store.createGroup({ handle: body.handle, name: body.name, members: body.members }, actor(req))
+    const group = store.createGroup(
+      {
+        handle: body.handle,
+        name: body.name,
+        members: body.members,
+        has_docs_box: body.has_docs_box,
+        visibility: body.visibility,
+        master_agent_id: body.master_agent_id,
+      },
+      actor(req),
+    )
     publish('group_updated', { action: 'created', group })
     return reply.code(201).send(group)
   })
   app.patch('/groups/:id', async req => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid group payload')
-    const group = store.updateGroup(id(req), { handle: body.handle, name: body.name }, actor(req))
+    const group = store.updateGroup(
+      id(req),
+      {
+        handle: body.handle,
+        name: body.name,
+        has_docs_box: body.has_docs_box,
+        visibility: body.visibility,
+        master_agent_id: body.master_agent_id,
+      },
+      actor(req),
+    )
     publish('group_updated', { action: 'updated', group })
     return group
   })

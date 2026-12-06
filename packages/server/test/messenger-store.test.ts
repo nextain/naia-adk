@@ -753,6 +753,92 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
     }
   });
 
+  it('migrates legacy messenger_groups schema and supports has_docs_box, visibility, and master_agent_id', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'messenger-groups-stage4-'));
+    const dbPath = join(dir, 'messenger.db');
+    try {
+      // Simulate pre-Stage4 DB with legacy messenger_groups columns only
+      const legacy = new DatabaseSync(dbPath);
+      legacy.exec(`
+        CREATE TABLE messenger_groups(
+          id TEXT PRIMARY KEY,
+          handle TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          created_by TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        INSERT INTO messenger_groups(id, handle, name, created_by, created_at)
+        VALUES ('legacy-1', 'legacy', '레거시 그룹', 'owner', 1000);
+      `);
+      legacy.close();
+
+      const s = new MessengerStore(dbPath);
+      const human = { id: 'owner', kind: 'human' as const };
+
+      // Legacy row preserved with safe defaults
+      const migrated = s.getGroup('legacy-1');
+      expect(migrated).not.toBeNull();
+      expect(migrated?.has_docs_box).toBe(false);
+      expect(migrated?.visibility).toBe('open');
+      expect(migrated?.master_agent_id).toBeNull();
+
+      // Create with explicit Stage 4 fields
+      const created = s.createGroup(
+        {
+          handle: 'admin',
+          name: '행정',
+          has_docs_box: true,
+          visibility: 'restricted',
+          master_agent_id: '  jina  ',
+        } as any,
+        human,
+      );
+      expect(created.has_docs_box).toBe(true);
+      expect(created.visibility).toBe('restricted');
+      expect(created.master_agent_id).toBe('jina');
+
+      // listGroups also returns the fields
+      const listed = s.listGroups();
+      const adminRow = listed.find((g) => g.id === created.id);
+      expect(adminRow?.has_docs_box).toBe(true);
+      expect(adminRow?.visibility).toBe('restricted');
+      expect(adminRow?.master_agent_id).toBe('jina');
+
+      // Omitting fields on update preserves existing values
+      const renamedOnly = s.updateGroup(created.id, { name: '행정-세무' }, human);
+      expect(renamedOnly.has_docs_box).toBe(true);
+      expect(renamedOnly.visibility).toBe('restricted');
+      expect(renamedOnly.master_agent_id).toBe('jina');
+
+      // Updating fields & clearing master_agent_id with empty string / null
+      const cleared = s.updateGroup(
+        created.id,
+        { has_docs_box: false, visibility: 'open', master_agent_id: '   ' } as any,
+        human,
+      );
+      expect(cleared.has_docs_box).toBe(false);
+      expect(cleared.visibility).toBe('open');
+      expect(cleared.master_agent_id).toBeNull();
+
+      const reAssigned = s.updateGroup(created.id, { master_agent_id: 'alpha' } as any, human);
+      expect(reAssigned.master_agent_id).toBe('alpha');
+      const nulled = s.updateGroup(created.id, { master_agent_id: null } as any, human);
+      expect(nulled.master_agent_id).toBeNull();
+
+      // Invalid visibility rejected with 400
+      expect(() =>
+        s.createGroup({ handle: 'badvis', name: '잘못된가시성', visibility: 'secret' } as any, human),
+      ).toThrow();
+      expect(() =>
+        s.updateGroup(created.id, { visibility: 'private' } as any, human),
+      ).toThrow();
+
+      s.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('deleteMessage immediately clears watch_state rows for the deleted message', () => {
     const dir = mkdtempSync(join(tmpdir(), 'messenger-del-watch-'));
     try {

@@ -138,4 +138,66 @@ describe("Portal RBAC for restricted units", () => {
       await app.close()
     }
   })
+
+  it("appends a JSONL audit entry to .agents/work/state/docs-rbac-audit.jsonl when GET /api/portal/doc blocks a restricted document", async () => {
+    const auditPath = path.join(root, ".agents", "work", "state", "docs-rbac-audit.jsonl")
+    fs.rmSync(auditPath, { force: true })
+
+    const app = await createServer({ root, port: 0, host: "127.0.0.1" })
+    try {
+      const blockedAnon = await app.inject({
+        method: "GET",
+        url: "/api/portal/doc?source=company:testco&path=finance/payroll.md",
+        headers: {
+          host: "localhost:0",
+          "x-ax-caller-groups": "dev",
+          "x-ax-agent-groups": "dev,finance-team",
+        },
+      })
+      expect(blockedAnon.statusCode).toBe(404)
+
+      const blockedVerified = await app.inject({
+        method: "GET",
+        url: "/api/portal/doc?source=company:testco&path=finance/payroll.md",
+        headers: {
+          host: "localhost:0",
+          "x-naia-gate-verified": "1",
+          "x-ax-account-key": "employee1",
+          "x-ax-caller-groups": "dev",
+          "x-ax-agent-groups": "finance-team",
+        },
+      })
+      expect(blockedVerified.statusCode).toBe(404)
+
+      expect(fs.existsSync(auditPath)).toBe(true)
+      const lines = fs
+        .readFileSync(auditPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+      expect(lines).toHaveLength(2)
+
+      expect(lines[0]).toMatchObject({
+        action: "restricted_doc_denied",
+        caller: "anonymous",
+        source: "company:testco",
+        path: "finance/payroll.md",
+        callerGroups: ["dev"],
+        agentGroups: ["dev", "finance-team"],
+      })
+      expect(typeof lines[0].ts).toBe("string")
+      expect(Number.isFinite(Date.parse(lines[0].ts))).toBe(true)
+
+      expect(lines[1]).toMatchObject({
+        action: "restricted_doc_denied",
+        caller: "employee1",
+        source: "company:testco",
+        path: "finance/payroll.md",
+        callerGroups: ["dev"],
+        agentGroups: ["finance-team"],
+      })
+    } finally {
+      await app.close()
+    }
+  })
 })

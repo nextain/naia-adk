@@ -71,10 +71,14 @@ export interface MessengerGroupMember {
   member_id: string;
   member_kind: 'human' | 'agent';
 }
+export type GroupVisibility = 'open' | 'restricted';
 export interface MessengerGroup {
   id: string;
   handle: string;
   name: string;
+  has_docs_box: boolean;
+  visibility: GroupVisibility;
+  master_agent_id: string | null;
   members: MessengerGroupMember[];
   created_at: number;
 }
@@ -258,7 +262,7 @@ export class MessengerStore {
       CREATE INDEX IF NOT EXISTS messenger_push_subscriptions_actor ON push_subscriptions(actor);
       CREATE INDEX IF NOT EXISTS messenger_push_subscriptions_endpoint ON push_subscriptions(endpoint);
       CREATE TABLE IF NOT EXISTS messenger_avatars(actor_id TEXT NOT NULL,actor_kind TEXT NOT NULL CHECK(actor_kind IN ('human','agent')),image_path TEXT,mime TEXT,emoji TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(actor_id,actor_kind));
-      CREATE TABLE IF NOT EXISTS messenger_groups(id TEXT PRIMARY KEY,handle TEXT NOT NULL UNIQUE,name TEXT NOT NULL,created_by TEXT NOT NULL,created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS messenger_groups(id TEXT PRIMARY KEY,handle TEXT NOT NULL UNIQUE,name TEXT NOT NULL,created_by TEXT NOT NULL,created_at INTEGER NOT NULL,has_docs_box INTEGER NOT NULL DEFAULT 0,visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open','restricted')),master_agent_id TEXT DEFAULT NULL);
       CREATE TABLE IF NOT EXISTS messenger_group_members(group_id TEXT NOT NULL REFERENCES messenger_groups(id) ON DELETE CASCADE,member_id TEXT NOT NULL,member_kind TEXT NOT NULL CHECK(member_kind IN ('human','agent')),PRIMARY KEY(group_id,member_id,member_kind));`);
     this.migrateMemberKind();
     this.migrateKindColumn('reactions','author_kind',`CREATE TABLE reactions(message_id TEXT NOT NULL REFERENCES messages(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),emoji TEXT NOT NULL,PRIMARY KEY(message_id,author_id,author_kind,emoji))`,'message_id,author_id,emoji');
@@ -266,6 +270,7 @@ export class MessengerStore {
     this.migrateBridgeColumns();
     this.migrateMessageColumns();
     this.migrateChannelColumns();
+    this.migrateGroupColumns();
     for (const name of ['업무-요청', '사내-인프라', '자유']) {
       this.db.prepare('INSERT OR IGNORE INTO channels(id,name,kind,created_at) VALUES (?,?,?,?)').run(name, name, 'channel', now());
     }
@@ -336,6 +341,18 @@ export class MessengerStore {
     }
     if (!memCols.some(c => c.name === 'added_at')) {
       this.db.exec('ALTER TABLE channel_members ADD COLUMN added_at INTEGER NOT NULL DEFAULT 0');
+    }
+  }
+  private migrateGroupColumns() {
+    const cols = this.db.prepare('PRAGMA table_info(messenger_groups)').all();
+    if (!cols.some(c => c.name === 'has_docs_box')) {
+      this.db.exec('ALTER TABLE messenger_groups ADD COLUMN has_docs_box INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!cols.some(c => c.name === 'visibility')) {
+      this.db.exec("ALTER TABLE messenger_groups ADD COLUMN visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open','restricted'))");
+    }
+    if (!cols.some(c => c.name === 'master_agent_id')) {
+      this.db.exec('ALTER TABLE messenger_groups ADD COLUMN master_agent_id TEXT DEFAULT NULL');
     }
   }
   close() { this.db.close(); }
@@ -1401,9 +1418,23 @@ export class MessengerStore {
     }
     return { member_id: memberId, member_kind: memberKind };
   }
+  private validateGroupHasDocsBox(raw: unknown): boolean {
+    if (typeof raw !== 'boolean') fail('Invalid group has_docs_box', 400);
+    return raw;
+  }
+  private validateGroupVisibility(raw: unknown): GroupVisibility {
+    if (raw !== 'open' && raw !== 'restricted') fail('Invalid group visibility', 400);
+    return raw;
+  }
+  private validateGroupMasterAgentId(raw: unknown): string | null {
+    if (raw === null) return null;
+    if (typeof raw !== 'string') fail('Invalid master_agent_id', 400);
+    const trimmed = raw.trim();
+    return trimmed ? trimmed : null;
+  }
   listGroups(): MessengerGroup[] {
     const groups = this.db
-      .prepare('SELECT id, handle, name, created_at FROM messenger_groups ORDER BY created_at ASC, id ASC')
+      .prepare('SELECT id, handle, name, has_docs_box, visibility, master_agent_id, created_at FROM messenger_groups ORDER BY created_at ASC, id ASC')
       .all() as Array<Record<string, unknown>>;
     const members = this.db
       .prepare('SELECT group_id, member_id, member_kind FROM messenger_group_members ORDER BY member_kind ASC, member_id ASC')
@@ -1421,6 +1452,9 @@ export class MessengerStore {
         id: gid,
         handle: String(g.handle),
         name: String(g.name),
+        has_docs_box: Number(g.has_docs_box ?? 0) !== 0,
+        visibility: g.visibility === 'restricted' ? 'restricted' : 'open',
+        master_agent_id: typeof g.master_agent_id === 'string' && g.master_agent_id.trim() ? g.master_agent_id.trim() : null,
         members: byGroup.get(gid) ?? [],
         created_at: Number(g.created_at),
       };
@@ -1428,7 +1462,7 @@ export class MessengerStore {
   }
   getGroup(groupId: string): MessengerGroup | null {
     const row = this.db
-      .prepare('SELECT id, handle, name, created_at FROM messenger_groups WHERE id=?')
+      .prepare('SELECT id, handle, name, has_docs_box, visibility, master_agent_id, created_at FROM messenger_groups WHERE id=?')
       .get(groupId) as Record<string, unknown> | undefined;
     if (!row) return null;
     const members = (
@@ -1443,17 +1477,31 @@ export class MessengerStore {
       id: String(row.id),
       handle: String(row.handle),
       name: String(row.name),
+      has_docs_box: Number(row.has_docs_box ?? 0) !== 0,
+      visibility: row.visibility === 'restricted' ? 'restricted' : 'open',
+      master_agent_id: typeof row.master_agent_id === 'string' && row.master_agent_id.trim() ? row.master_agent_id.trim() : null,
       members,
       created_at: Number(row.created_at),
     };
   }
   createGroup(
-    input: { handle: string; name: string; members?: Array<{ member_id: string; member_kind: string }> },
+    input: {
+      handle: string;
+      name: string;
+      members?: Array<{ member_id: string; member_kind: string }>;
+      has_docs_box?: boolean;
+      visibility?: string;
+      master_agent_id?: string | null;
+    },
     actor: MessengerAuthor,
   ): MessengerGroup {
     if (actor.kind !== 'human') fail('Human identity required', 403);
     const handle = this.validateGroupHandle(input.handle);
     const name = this.validateGroupName(input.name);
+    const hasDocsBox = input.has_docs_box !== undefined ? this.validateGroupHasDocsBox(input.has_docs_box) : false;
+    const visibility = input.visibility !== undefined ? this.validateGroupVisibility(input.visibility) : 'open';
+    const masterAgentId =
+      input.master_agent_id !== undefined ? this.validateGroupMasterAgentId(input.master_agent_id) : null;
     const existing = this.db.prepare('SELECT id FROM messenger_groups WHERE LOWER(handle)=LOWER(?)').get(handle);
     if (existing) fail('Group handle already exists', 409);
     const members: MessengerGroupMember[] = [];
@@ -1466,8 +1514,10 @@ export class MessengerStore {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db
-        .prepare('INSERT INTO messenger_groups(id, handle, name, created_by, created_at) VALUES (?,?,?,?,?)')
-        .run(id, handle, name, actor.id, createdAt);
+        .prepare(
+          'INSERT INTO messenger_groups(id, handle, name, created_by, created_at, has_docs_box, visibility, master_agent_id) VALUES (?,?,?,?,?,?,?,?)',
+        )
+        .run(id, handle, name, actor.id, createdAt, hasDocsBox ? 1 : 0, visibility, masterAgentId);
       const insertMember = this.db.prepare(
         'INSERT OR IGNORE INTO messenger_group_members(group_id, member_id, member_kind) VALUES (?,?,?)',
       );
@@ -1480,18 +1530,36 @@ export class MessengerStore {
     }
     return this.getGroup(id)!;
   }
-  updateGroup(groupId: string, patch: { handle?: string; name?: string }, actor: MessengerAuthor): MessengerGroup {
+  updateGroup(
+    groupId: string,
+    patch: {
+      handle?: string;
+      name?: string;
+      has_docs_box?: boolean;
+      visibility?: string;
+      master_agent_id?: string | null;
+    },
+    actor: MessengerAuthor,
+  ): MessengerGroup {
     if (actor.kind !== 'human') fail('Human identity required', 403);
     const current = this.getGroup(groupId);
     if (!current) fail('Group not found', 404);
     const nextHandle = patch.handle !== undefined ? this.validateGroupHandle(patch.handle) : current.handle;
     const nextName = patch.name !== undefined ? this.validateGroupName(patch.name) : current.name;
+    const nextHasDocsBox =
+      patch.has_docs_box !== undefined ? this.validateGroupHasDocsBox(patch.has_docs_box) : current.has_docs_box;
+    const nextVisibility =
+      patch.visibility !== undefined ? this.validateGroupVisibility(patch.visibility) : current.visibility;
+    const nextMasterAgentId =
+      patch.master_agent_id !== undefined ? this.validateGroupMasterAgentId(patch.master_agent_id) : current.master_agent_id;
     if (nextHandle.toLowerCase() !== current.handle.toLowerCase()) {
       const existing = this.db.prepare('SELECT id FROM messenger_groups WHERE LOWER(handle)=LOWER(?) AND id!=?').get(nextHandle, groupId);
       if (existing) fail('Group handle already exists', 409);
     }
     try {
-      this.db.prepare('UPDATE messenger_groups SET handle=?, name=? WHERE id=?').run(nextHandle, nextName, groupId);
+      this.db
+        .prepare('UPDATE messenger_groups SET handle=?, name=?, has_docs_box=?, visibility=?, master_agent_id=? WHERE id=?')
+        .run(nextHandle, nextName, nextHasDocsBox ? 1 : 0, nextVisibility, nextMasterAgentId, groupId);
     } catch (error: any) {
       if (String(error?.message ?? '').includes('UNIQUE')) fail('Group handle already exists', 409);
       throw error;
