@@ -381,6 +381,62 @@ public class MainActivity extends BridgeActivity {}
     assert.equal(twice, once, "patchMainActivityJava must be idempotent");
   });
 
+  it("patchMainActivityJava injects WebView DownloadListener with DownloadManager, CookieManager, scheme guard, and idempotency", async () => {
+    const { patchMainActivityJava } = await import(
+      "../scripts/configure-android-permissions.mjs"
+    );
+    const once = patchMainActivityJava(sampleMainActivity);
+
+    // Marker & listener registration inside onCreate
+    assert.match(once, /NAIA_TEAM_DOWNLOAD_LISTENER/);
+    assert.match(once, /getBridge\(\)\.getWebView\(\)/);
+    assert.match(once, /setDownloadListener\(/);
+
+    // Required Android imports (each present exactly once)
+    for (const imp of [
+      "import android.app.DownloadManager;",
+      "import android.content.Context;",
+      "import android.net.Uri;",
+      "import android.os.Environment;",
+      "import android.webkit.CookieManager;",
+      "import android.webkit.URLUtil;",
+      "import android.widget.Toast;",
+    ]) {
+      const matches = once.match(new RegExp(imp.replaceAll(".", "\\."), "g")) ?? [];
+      assert.equal(matches.length, 1, `expected ${imp} exactly once`);
+    }
+
+    // Scheme guard (http:// and https:// only)
+    assert.match(once, /http:\/\//);
+    assert.match(once, /https:\/\//);
+
+    // DownloadManager, CookieManager, User-Agent, URLUtil, destination, notification, Toast & catch
+    assert.match(once, /DownloadManager\.Request/);
+    assert.match(once, /CookieManager\.getInstance\(\)\.getCookie/);
+    assert.match(once, /addRequestHeader\("Cookie"/);
+    assert.match(once, /addRequestHeader\("User-Agent"/);
+    assert.match(once, /URLUtil\.guessFileName/);
+    assert.match(once, /setMimeType\(mimeType\)/);
+    assert.match(once, /setTitle\(fileName\)/);
+    assert.match(once, /VISIBILITY_VISIBLE_NOTIFY_COMPLETED/);
+    assert.match(once, /Environment\.DIRECTORY_DOWNLOADS/);
+    assert.match(once, /enqueue\(request\)/);
+    assert.match(once, /catch\s*\(\s*Exception\b/);
+
+    // Preserves existing mic bridge and back handler
+    assert.match(once, /BridgeWebChromeClient/);
+    assert.match(once, /OnBackPressedCallback/);
+
+    // Idempotent on second call (no duplicate imports or listener blocks)
+    const twice = patchMainActivityJava(once);
+    assert.equal(twice, once, "patchMainActivityJava must be idempotent");
+    assert.equal(
+      (twice.match(/setDownloadListener\(/g) ?? []).length,
+      1,
+      "setDownloadListener must appear only once after 2nd patch",
+    );
+  });
+
   it("applyAndroidIcons copies 15 mipmap PNGs across 5 densities and updates ic_launcher_background.xml to #171E54", async () => {
     const mod = await import("../scripts/configure-android-permissions.mjs");
     assert.equal(
