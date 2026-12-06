@@ -521,9 +521,10 @@ describe("W1d Integration: 문서 편집·메모·즐겨찾기·쓰기보호·do
       expect(noteAfterResolve.resolvedAt).toBeDefined()
     })
 
-    it("DELETE /notes/:id: 본문 및 Content-Type 없이 삭제 성공하고 파일이 제거된다", async () => {
+    it("DELETE /notes/:id: 본문 및 Content-Type 없이 소프트 삭제되고 일반 조회에서 숨겨지되 원본 파일은 보존된다", async () => {
       const noteFilePath = path.join(tempRoot, ".agents", "work", "doc-notes", `${createdNoteId}.json`)
       expect(fs.existsSync(noteFilePath)).toBe(true)
+      const beforeRaw = JSON.parse(fs.readFileSync(noteFilePath, "utf-8"))
 
       const res = await app.inject({
         method: "DELETE",
@@ -532,7 +533,37 @@ describe("W1d Integration: 문서 편집·메모·즐겨찾기·쓰기보호·do
       })
 
       expect(res.statusCode).toBe(200)
-      expect(fs.existsSync(noteFilePath)).toBe(false)
+      // 원본 파일과 본문은 삭제되지 않고 deletedAt/deletedBy 마킹으로 보존된다
+      expect(fs.existsSync(noteFilePath)).toBe(true)
+      const afterRaw = JSON.parse(fs.readFileSync(noteFilePath, "utf-8"))
+      expect(afterRaw.body).toBe(beforeRaw.body)
+      expect(afterRaw.quote).toBe(beforeRaw.quote)
+      expect(typeof afterRaw.deletedAt).toBe("string")
+      expect(afterRaw.deletedBy).toBeTruthy()
+
+      // 일반 조회(목록·단건)에서는 숨겨지고 중복 삭제는 404
+      const getRes = await app.inject({
+        method: "GET",
+        url: `/api/portal/notes/${createdNoteId}`,
+        headers: TRUSTED_HEADERS,
+      })
+      expect(getRes.statusCode).toBe(404)
+
+      const listRes = await app.inject({
+        method: "GET",
+        url: "/api/portal/notes?source=adk&path=edit-test.md",
+        headers: TRUSTED_HEADERS,
+      })
+      expect(listRes.statusCode).toBe(200)
+      const notes = JSON.parse(listRes.body).notes as Array<{ id: string }>
+      expect(notes.some((n) => n.id === createdNoteId)).toBe(false)
+
+      const delAgain = await app.inject({
+        method: "DELETE",
+        url: `/api/portal/notes/${createdNoteId}`,
+        headers: TRUSTED_HEADERS,
+      })
+      expect(delAgain.statusCode).toBe(404)
     })
   })
 

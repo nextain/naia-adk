@@ -241,15 +241,17 @@ describe("FT-schedule-comments: 회사 일정 댓글 저장소", () => {
       }
     })
 
-    it("DELETE 댓글 삭제 후 목록에서 사라진다", async () => {
+    it("DELETE 댓글 삭제 후 목록에서 사라지지만 디스크 원본은 deleted 마킹으로 보존된다", async () => {
       const post = await app.inject({
         method: "POST",
         url: `/api/portal/schedule/company/${encodeURIComponent(scheduleId)}/comments`,
         headers: { ...TRUSTED_HEADERS, "content-type": "application/json" },
-        payload: JSON.stringify({ body: "지울 댓글" }),
+        payload: JSON.stringify({ body: "지울 댓글 원본 근거" }),
       })
       expect(post.statusCode).toBe(201)
       const created = JSON.parse(post.payload).comment as ScheduleComment
+      const commentPath = path.join(commentsDir, `${created.id}.json`)
+      expect(fs.existsSync(commentPath)).toBe(true)
 
       const del = await app.inject({
         method: "DELETE",
@@ -257,6 +259,24 @@ describe("FT-schedule-comments: 회사 일정 댓글 저장소", () => {
         headers: TRUSTED_HEADERS,
       })
       expect(del.statusCode).toBe(200)
+
+      // 일반 목록에서는 숨겨진다
+      const listRes = await app.inject({
+        method: "GET",
+        url: `/api/portal/schedule/company/${encodeURIComponent(scheduleId)}/comments`,
+        headers: TRUSTED_HEADERS,
+      })
+      expect(listRes.statusCode).toBe(200)
+      const listed = JSON.parse(listRes.payload).comments as ScheduleComment[]
+      expect(listed.some((c) => c.id === created.id)).toBe(false)
+
+      // 디스크 원본 파일과 body는 보존되고 deleted/deletedAt/deletedBy가 기록된다
+      expect(fs.existsSync(commentPath)).toBe(true)
+      const rawOnDisk = JSON.parse(fs.readFileSync(commentPath, "utf-8"))
+      expect(rawOnDisk.body).toBe("지울 댓글 원본 근거")
+      expect(rawOnDisk.deleted).toBe(true)
+      expect(typeof rawOnDisk.deletedAt).toBe("string")
+      expect(rawOnDisk.deletedBy).toBeTruthy()
 
       const again = await app.inject({
         method: "DELETE",
