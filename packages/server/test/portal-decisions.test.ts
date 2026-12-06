@@ -751,4 +751,123 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
       fs.rmSync(rootW, { recursive: true, force: true })
     }
   })
+
+  it("parses single 4-line inline approval code messages alongside legacy 2-message pattern and ignores completion reports", async () => {
+    const rootInline = fs.mkdtempSync(path.join(os.tmpdir(), "adk-decisions-inline-code-"))
+    const dbPath = path.join(rootInline, "data-company", "messenger", "messenger.db")
+    try {
+      const store = new MessengerStore(dbPath)
+      try {
+        // 1. 4-line single message with inline `승인 코드:`
+        store.createMessage(
+          "업무-요청",
+          { id: "alpha", kind: "agent" },
+          [
+            "제목: [운영 배포] 인라인 승인 코드 테스트",
+            "요약: 단일 4줄 양식 승인 요청입니다",
+            "문서: https://docs.example.test/d/inline01",
+            "승인 코드: PROD-AX-INLINE-01",
+          ].join("\n"),
+        )
+        // 2. Markdown bullet + bold + backtick variant
+        store.createMessage(
+          "업무-요청",
+          { id: "alpha", kind: "agent" },
+          [
+            "제목: [운영 배포] 마크다운 인라인 승인 코드",
+            "문서: https://docs.example.test/d/inline02",
+            "- **승인 코드**: `PROD-AX-INLINE-02`",
+          ].join("\n"),
+        )
+        // 3. Inline code without `제목:` falls back to preceding agent message
+        store.createMessage(
+          "업무-요청",
+          { id: "alpha", kind: "agent" },
+          [
+            "제목: [폴백 확인] 직전 메시지 제목 사용",
+            "문서: https://docs.example.test/d/fallback03",
+          ].join("\n"),
+        )
+        store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, "승인 코드: PROD-AX-FALLBACK-03")
+        // 4. Legacy 2-message standalone code pattern
+        store.createMessage(
+          "업무-요청",
+          { id: "alpha", kind: "agent" },
+          [
+            "1. 제목: [운영 배포] 기존 2메시지 패턴",
+            "2. 요약: 단독 코드 메시지 테스트",
+            "3. 문서: https://docs.example.test/d/legacy04",
+          ].join("\n"),
+        )
+        store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, "PROD-AX-LEGACY-04")
+        // 5. Completion report must NOT be misidentified as an approval request
+        store.createMessage(
+          "업무-요청",
+          { id: "alpha", kind: "agent" },
+          [
+            "제목: [반영 완료] 운영 배포 결과",
+            "반영 완료: PROD-AX-DONE-99",
+          ].join("\n"),
+        )
+        // 6. Security invariant: agent echoing the code must NOT approve it
+        store.createMessage("업무-요청", { id: "beta", kind: "agent" }, "PROD-AX-INLINE-01")
+      } finally {
+        store.close()
+      }
+
+      const snapPending = await collectDecisions(rootInline, { dbPath })
+      const pendingByCode = new Map(snapPending.pending.map((item) => [item.decisionId, item]))
+
+      expect(snapPending.counts.approvals).toBe(4)
+      expect(pendingByCode.has("PROD-AX-DONE-99")).toBe(false)
+      expect(snapPending.history).toHaveLength(0)
+
+      const inline1 = pendingByCode.get("PROD-AX-INLINE-01")
+      expect(inline1).toBeDefined()
+      expect(inline1?.id).toBe("channel-approval:PROD-AX-INLINE-01")
+      expect(inline1?.status).toBe("pending")
+      expect(inline1?.title).toBe("[운영 배포] 인라인 승인 코드 테스트")
+      expect(inline1?.url).toBe("https://docs.example.test/d/inline01")
+      expect(inline1?.actor).toBe("alpha")
+
+      const inline2 = pendingByCode.get("PROD-AX-INLINE-02")
+      expect(inline2).toBeDefined()
+      expect(inline2?.title).toBe("[운영 배포] 마크다운 인라인 승인 코드")
+      expect(inline2?.url).toBe("https://docs.example.test/d/inline02")
+
+      const fallback3 = pendingByCode.get("PROD-AX-FALLBACK-03")
+      expect(fallback3).toBeDefined()
+      expect(fallback3?.title).toBe("[폴백 확인] 직전 메시지 제목 사용")
+      expect(fallback3?.url).toBe("https://docs.example.test/d/fallback03")
+
+      const legacy4 = pendingByCode.get("PROD-AX-LEGACY-04")
+      expect(legacy4).toBeDefined()
+      expect(legacy4?.title).toBe("[운영 배포] 기존 2메시지 패턴")
+      expect(legacy4?.url).toBe("https://docs.example.test/d/legacy04")
+
+      // Human replies approve inline1 & legacy4 and reject inline2
+      const store2 = new MessengerStore(dbPath)
+      try {
+        store2.createMessage("업무-요청", { id: "reviewer", kind: "human" }, "PROD-AX-INLINE-01")
+        store2.createMessage("업무-요청", { id: "reviewer", kind: "human" }, "반려 PROD-AX-INLINE-02")
+        store2.createMessage("업무-요청", { id: "reviewer", kind: "human" }, "승인 PROD-AX-LEGACY-04")
+      } finally {
+        store2.close()
+      }
+
+      const snapDecided = await collectDecisions(rootInline, { dbPath })
+      expect(snapDecided.pending.map((i) => i.decisionId)).toEqual(["PROD-AX-FALLBACK-03"])
+      expect(snapDecided.counts.approvals).toBe(1)
+
+      const historyByCode = new Map(snapDecided.history.map((item) => [item.decisionId, item]))
+      expect(historyByCode.get("PROD-AX-INLINE-01")?.status).toBe("approved")
+      expect(historyByCode.get("PROD-AX-INLINE-01")?.actor).toBe("reviewer")
+      expect(historyByCode.get("PROD-AX-INLINE-02")?.status).toBe("rejected")
+      expect(historyByCode.get("PROD-AX-INLINE-02")?.actor).toBe("reviewer")
+      expect(historyByCode.get("PROD-AX-LEGACY-04")?.status).toBe("approved")
+      expect(historyByCode.get("PROD-AX-LEGACY-04")?.actor).toBe("reviewer")
+    } finally {
+      fs.rmSync(rootInline, { recursive: true, force: true })
+    }
+  })
 })
