@@ -2797,7 +2797,7 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.ok(html.includes("min-h-[40px]"), "MessageItem mobile action buttons must include enlarged touch target min-h-[40px]")
   })
 
-  it("ux-declutter: renders PC+mobile mobile-header-more-btn without sm:hidden, moves owner to chat-header-owner, and hides inline workspace-drawer-toggle on mobile (ko+en)", () => {
+  it("ux-declutter: renders PC+mobile mobile-header-more-btn without sm:hidden, moves owner to chat-header-owner, and keeps workspace-drawer-toggle visible on mobile (ko+en)", () => {
     const s = state()
     const rootMsg = s.messages.work[0]
     const roles = [{ id: "jina", label: "지나" }]
@@ -2832,8 +2832,13 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
       const mainWsBtn = mainHtml.match(/<button[^>]*data-testid="workspace-drawer-toggle"[^>]*>/)?.[0] ?? ""
       assert.match(
         mainWsBtn,
+        /\binline-flex\b/,
+        `MessengerView (${locale}) inline workspace-drawer-toggle must be visible on mobile (inline-flex)`,
+      )
+      assert.doesNotMatch(
+        mainWsBtn,
         /\bhidden sm:(?:inline-)?flex\b/,
-        `MessengerView (${locale}) inline workspace-drawer-toggle must be hidden on mobile (hidden sm:inline-flex)`,
+        `MessengerView (${locale}) inline workspace-drawer-toggle must not be hidden on mobile`,
       )
 
       const threadHtml = render(
@@ -2878,8 +2883,13 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
       const threadWsBtn = threadHtml.match(/<button[^>]*data-testid="workspace-drawer-toggle"[^>]*>/)?.[0] ?? ""
       assert.match(
         threadWsBtn,
+        /\binline-flex\b/,
+        `ThreadMainView (${locale}) inline workspace-drawer-toggle must be visible on mobile (inline-flex)`,
+      )
+      assert.doesNotMatch(
+        threadWsBtn,
         /\bhidden sm:(?:inline-)?flex\b/,
-        `ThreadMainView (${locale}) inline workspace-drawer-toggle must be hidden on mobile (hidden sm:inline-flex)`,
+        `ThreadMainView (${locale}) inline workspace-drawer-toggle must not be hidden on mobile`,
       )
     }
   })

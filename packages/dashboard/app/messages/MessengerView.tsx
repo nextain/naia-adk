@@ -52,6 +52,7 @@ import {
   checkAttachment,
   collectUnreadMentionLatestByChannel,
   collectUnreadSidebarTargets,
+  unreadTargetSelector,
   computeMentionsClearedCursor,
   stepUnreadIndex,
   createChannel,
@@ -768,6 +769,8 @@ function ThreadHeaderControls({
   )
 }
 
+export { unreadTargetSelector }
+
 function MessengerSettingsButton({
   onInstallApp,
   canInstallPwa,
@@ -1308,7 +1311,7 @@ export function ThreadMainView({
                 aria-label={t("msg.workspaceToggle")}
                 title={t("msg.workspaceToggle")}
                 onClick={onToggleWorkspace}
-                className={`hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
                   workspaceOpen
                     ? "border-neutral-600 bg-neutral-800 text-white"
                     : "border-neutral-800 bg-neutral-900/60 text-neutral-300 hover:bg-neutral-800 hover:text-white"
@@ -3298,7 +3301,7 @@ export function MessengerView({
       <div className="flex min-h-0 flex-1">
         <aside
           data-testid="messenger-sidebar"
-          className={`${showListOnly ? "flex w-full" : "hidden"} sm:flex sm:w-60 shrink-0 flex-col border-r border-neutral-800 bg-neutral-950 min-h-0`}
+          className={`relative ${showListOnly ? "flex w-full" : "hidden"} sm:flex sm:w-60 shrink-0 flex-col border-r border-neutral-800 bg-neutral-950 min-h-0`}
         >
           <div className="flex items-center justify-between gap-1.5 px-3 py-2.5 border-b border-neutral-800/60">
             <button
@@ -3321,11 +3324,24 @@ export function MessengerView({
               />
             </button>
             <div data-testid="messenger-sidebar-actions" className="flex items-center gap-1 shrink-0">
-              <MessengerSettingsButton
-                compact
-                canInstallPwa={Boolean(installPrompt)}
-                onInstallApp={() => void handleInstallPwa()}
-              />
+              <button
+                type="button"
+                data-testid="mobile-sidebar-workspace-btn"
+                title={t("msg.workspaceToggle")}
+                aria-label={t("msg.workspaceToggle")}
+                onClick={() => setPanel({ kind: "workspace", tab: "docs" })}
+                className="relative sm:hidden w-7 h-7 inline-flex items-center justify-center rounded-md border border-neutral-800 text-neutral-300 hover:bg-neutral-900 hover:text-white transition-colors"
+              >
+                <PanelRight className="w-3.5 h-3.5 shrink-0" />
+                {pendingDecisionsCount > 0 && (
+                  <span
+                    data-testid="mobile-sidebar-workspace-badge"
+                    className="absolute -top-1 -right-1 inline-flex min-w-[14px] h-3.5 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold leading-none text-neutral-950"
+                  >
+                    {pendingDecisionsCount}
+                  </span>
+                )}
+              </button>
               <button
                 type="button"
                 data-testid="new-channel-btn"
@@ -3411,6 +3427,11 @@ export function MessengerView({
                   </button>
                 )
               })()}
+              <MessengerSettingsButton
+                compact
+                canInstallPwa={Boolean(installPrompt)}
+                onInstallApp={() => void handleInstallPwa()}
+              />
             </div>
           </div>
           {showCreateDm && (
@@ -3607,15 +3628,29 @@ export function MessengerView({
               setUnreadJumpIdx(nextIdx)
               const target = unreadTargets[nextIdx]
               if (!target || typeof document === "undefined") return
-              const selector =
-                target.kind === "channel"
-                  ? `[data-testid="channel-item-${target.id}"]`
-                  : `[data-testid="sidebar-thread-${target.id}"]`
-              const el = sidebarScrollRef.current?.querySelector(selector) as HTMLElement | null
-              if (el) {
-                el.scrollIntoView({ behavior: "smooth", block: "center" })
-                el.focus?.()
+              const selector = unreadTargetSelector(target)
+              const focusTarget = () => {
+                const el = sidebarScrollRef.current?.querySelector(selector) as HTMLElement | null
+                if (el) {
+                  el.scrollIntoView({ behavior: "smooth", block: "center" })
+                  el.focus?.()
+                }
               }
+              if (target.kind === "thread" && !sidebarScrollRef.current?.querySelector(selector)) {
+                const toggleBtn = sidebarScrollRef.current?.querySelector(
+                  `[data-testid="channel-threads-toggle-${target.channelId}"]`,
+                ) as HTMLButtonElement | null
+                if (toggleBtn && toggleBtn.getAttribute("aria-expanded") === "false") {
+                  toggleBtn.click()
+                  if (typeof requestAnimationFrame === "function") {
+                    requestAnimationFrame(focusTarget)
+                  } else {
+                    focusTarget()
+                  }
+                  return
+                }
+              }
+              focusTarget()
             }
             return (
               <div
@@ -3822,7 +3857,7 @@ export function MessengerView({
                 aria-label={t("msg.workspaceToggle")}
                 title={t("msg.workspaceToggle")}
                 onClick={() => setPanel((prev) => (prev?.kind === "workspace" ? null : { kind: "workspace", tab: "docs" }))}
-                className={`hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
                   panel?.kind === "workspace"
                     ? "border-neutral-600 bg-neutral-800 text-white"
                     : "border-neutral-800 bg-neutral-900/60 text-neutral-300 hover:bg-neutral-800 hover:text-white"
@@ -3850,12 +3885,6 @@ export function MessengerView({
                   className="w-36 sm:w-52 rounded-md border border-neutral-800 bg-neutral-900 pl-7 pr-2 py-1 text-xs text-neutral-100 placeholder:text-neutral-500 focus:border-neutral-600 focus:outline-none"
                 />
               </form>
-              <div className="sm:hidden">
-                <MessengerSettingsButton
-                  canInstallPwa={Boolean(installPrompt)}
-                  onInstallApp={() => void handleInstallPwa()}
-                />
-              </div>
               <button
                 type="button"
                 data-testid="mobile-header-more-btn"
@@ -3866,6 +3895,12 @@ export function MessengerView({
               >
                 <MoreHorizontal className="w-4 h-4" />
               </button>
+              <div className="sm:hidden">
+                <MessengerSettingsButton
+                  canInstallPwa={Boolean(installPrompt)}
+                  onInstallApp={() => void handleInstallPwa()}
+                />
+              </div>
               {mobileMoreOpen && (
                 <div
                   data-testid="mobile-header-more-menu"
@@ -4190,12 +4225,23 @@ export function MessengerView({
                   }
                 }}
               />
-              <aside data-testid="messenger-side" style={{ width: sideWidth }} className="shrink-0 min-h-0 border-l border-neutral-800">
+              <aside
+                data-testid="messenger-side"
+                style={{ width: sideWidth }}
+                className={`${panel?.kind === "workspace" ? "fixed inset-0 z-40 sm:static sm:inset-auto sm:z-auto" : ""} shrink-0 min-h-0 border-l border-neutral-800 bg-neutral-950`}
+              >
                 {sideContent}
               </aside>
             </>
           ) : (
-            <aside data-testid="messenger-side" className="fixed inset-x-0 bottom-0 top-[var(--dashboard-nav-height,3.5rem)] z-30 min-h-0 bg-neutral-950">
+            <aside
+              data-testid="messenger-side"
+              className={
+                panel?.kind === "workspace"
+                  ? "fixed inset-0 z-40 sm:static sm:inset-auto sm:z-auto min-h-0 bg-neutral-950"
+                  : "fixed inset-x-0 bottom-0 top-[var(--dashboard-nav-height,3.5rem)] z-30 min-h-0 bg-neutral-950"
+              }
+            >
               {sideContent}
             </aside>
           ))}

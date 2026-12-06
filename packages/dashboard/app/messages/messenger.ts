@@ -2056,6 +2056,12 @@ export interface UnreadSidebarTarget {
   unread: number
 }
 
+export function unreadTargetSelector(target: UnreadSidebarTarget): string {
+  return target.kind === "channel"
+    ? `[data-testid="channel-item"][data-channel-id="${target.id}"]`
+    : `[data-testid="sidebar-thread-item-${target.id}"]`
+}
+
 export function collectUnreadSidebarTargets(
   channels: ReadonlyArray<{ id: string; unread?: number }>,
   threads: ReadonlyArray<{ id: string; channel_id: string; unread?: number }>,
