@@ -2295,15 +2295,30 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.match(bodyMatch[0], /\bsm:text-sm\b/)
   })
 
-  it("WorkspaceDrawer renders workspace-dev-docs-tab (개발 문서 / Dev Docs) only when developer/ folder exists", async () => {
+  it("WorkspaceDrawer renders SSOT docTabs (ko/en) without workspace-dev-docs-tab and filters sectionsForTab per tab", async () => {
     const { WorkspaceDrawer } = await import("./WorkspaceDrawer.tsx")
-    const withDevSources = [
+    const { docTabs } = await import("../docs/tabs.ts")
+    const adkSources = [
       {
-        name: "docs",
-        label: "문서",
+        name: "adk",
+        label: "ADK 문서",
         tree: [
-          { name: "common", type: "directory" as const },
-          { name: "developer", type: "directory" as const },
+          {
+            name: "common",
+            type: "directory" as const,
+            children: [{ name: "guide.md", type: "file" as const, title: "공통 가이드" }],
+          },
+          {
+            name: "brand-marketing",
+            type: "directory" as const,
+            children: [{ name: "brand.md", type: "file" as const, title: "브랜드 가이드" }],
+          },
+          {
+            name: "developer",
+            type: "directory" as const,
+            children: [{ name: "arch.md", type: "file" as const, title: "아키텍처" }],
+          },
+          { name: "unclassified.md", type: "file" as const, title: "미분류 문서" },
         ],
       },
     ]
@@ -2316,9 +2331,9 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
           onClose={() => {}}
           initialData={{
             docs: {
-              sources: withDevSources,
-              source: "docs",
-              path: "developer/product",
+              sources: adkSources,
+              source: "adk",
+              path: "",
               folders: [],
               files: [],
             },
@@ -2326,11 +2341,14 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
         />
       </I18nProvider>,
     )
-    assert.match(htmlKo, /data-testid="workspace-dev-docs-tab"/)
-    assert.match(htmlKo, /개발 문서/)
-    const btnKo = htmlKo.match(/<button[^>]*data-testid="workspace-dev-docs-tab"[^>]*>/)
-    assert.ok(btnKo, "workspace-dev-docs-tab button tag must exist")
-    assert.match(btnKo[0], /bg-neutral-800 text-white/, "dev docs tab must show active style inside developer/ subtree")
+    assert.doesNotMatch(htmlKo, /data-testid="workspace-dev-docs-tab"/, "legacy workspace-dev-docs-tab must not render")
+    for (const tabItem of docTabs("ko")) {
+      assert.match(htmlKo, new RegExp(`data-testid="workspace-doc-tab-${tabItem.id}"`))
+      assert.ok(htmlKo.includes(tabItem.label), `ko tab label ${tabItem.label} must render`)
+    }
+    assert.ok(htmlKo.includes(">common<"), "common tab must show common folder")
+    assert.ok(!htmlKo.includes(">brand-marketing<"), "common tab must not show brand-marketing folder")
+    assert.ok(!htmlKo.includes(">developer<"), "common tab must not show developer folder")
 
     const htmlEn = renderToStaticMarkup(
       <I18nProvider initialLocale="en">
@@ -2340,38 +2358,68 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
           onClose={() => {}}
           initialData={{
             docs: {
-              sources: withDevSources,
-              source: "docs",
+              sources: adkSources,
+              source: "adk",
               path: "",
-              folders: ["common", "developer"],
+              folders: [],
               files: [],
             },
           }}
         />
       </I18nProvider>,
     )
-    assert.match(htmlEn, /data-testid="workspace-dev-docs-tab"/)
-    assert.match(htmlEn, /Dev Docs/)
+    assert.doesNotMatch(htmlEn, /data-testid="workspace-dev-docs-tab"/)
+    for (const tabItem of docTabs("en")) {
+      assert.match(htmlEn, new RegExp(`data-testid="workspace-doc-tab-${tabItem.id}"`))
+      assert.ok(htmlEn.includes(tabItem.label), `en tab label ${tabItem.label} must render`)
+    }
 
-    const htmlWithoutDev = renderToStaticMarkup(
+    const htmlBrand = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
         <WorkspaceDrawer
           tab="docs"
           onTabChange={() => {}}
           onClose={() => {}}
+          initialDocTab="brand"
           initialData={{
             docs: {
-              sources: [{ name: "docs", label: "문서", tree: [{ name: "common", type: "directory" }] }],
-              source: "docs",
+              sources: adkSources,
+              source: "adk",
               path: "",
-              folders: ["common"],
+              folders: [],
               files: [],
             },
           }}
         />
       </I18nProvider>,
     )
-    assert.doesNotMatch(htmlWithoutDev, /data-testid="workspace-dev-docs-tab"/)
+    assert.ok(htmlBrand.includes(">brand-marketing<"), "brand tab must show brand-marketing folder")
+    assert.ok(!htmlBrand.includes(">common<"), "brand tab must not show common folder")
+    assert.ok(!htmlBrand.includes(">developer<"), "brand tab must not show developer folder")
+
+    const htmlDev = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="docs"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialDocTab="developer"
+          initialData={{
+            docs: {
+              sources: adkSources,
+              source: "adk",
+              path: "",
+              folders: [],
+              files: [],
+            },
+          }}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(htmlDev.includes(">developer<"), "developer tab must show developer folder")
+    assert.ok(htmlDev.includes("미분류 문서"), "developer tab must show unclassified docs")
+    assert.ok(!htmlDev.includes(">common<"), "developer tab must not show common folder")
+    assert.ok(!htmlDev.includes(">brand-marketing<"), "developer tab must not show brand-marketing folder")
   })
 
   it("channel-scroll-lock: MessengerView keeps message-list at bottom on channel entry/switch and clears thread focusId on return", () => {
