@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Calendar, CheckCircle2, ClipboardList, ExternalLink, FilePlus2, FileText, Folder, Maximize2, MessageSquareQuote, Minimize2, Search, ShieldCheck, X } from "lucide-react"
+import { Building2, Calendar, CheckCircle2, ClipboardList, ExternalLink, FilePlus2, FileText, Flag, Folder, Maximize2, MessageSquareQuote, Minimize2, Search, ShieldCheck, User, X } from "lucide-react"
 import { DocPreview, type DocQuotePayload } from "./DocPreview"
 import {
   DEFAULT_DOC_TAB,
@@ -52,15 +52,21 @@ export interface WorkspaceDocsState {
 
 export type WorkspaceScheduleLayer = "personal" | "company"
 export type WorkspaceScheduleFilter = "all" | "personal" | "company"
+export type WorkspaceScheduleKind = "personal" | "milestone" | "company"
 
 export interface WorkspaceScheduleItem {
   id: string
   title: string
+  start?: string
+  end?: string
   startDate?: string
   start_at?: string
   date?: string
   endDate?: string
+  end_at?: string
   category?: string
+  kind?: string
+  source?: string
   layer?: WorkspaceScheduleLayer
 }
 
@@ -393,21 +399,157 @@ export function buildCalendarMonthGrid(year: number, monthIndex0: number): Calen
   return cells
 }
 
-function extractScheduleDateKey(item: WorkspaceScheduleItem): string {
-  const raw = item.startDate ?? item.start_at ?? item.date ?? ""
+function extractYmd(raw?: string | null): string {
+  if (!raw) return ""
   const m = /^(\d{4}-\d{2}-\d{2})/.exec(raw.trim())
   return m ? m[1] : ""
 }
 
-export function groupScheduleByDate(items: WorkspaceScheduleItem[]): Record<string, WorkspaceScheduleItem[]> {
+function extractScheduleDateKey(item: WorkspaceScheduleItem): string {
+  return extractYmd(item.startDate ?? item.start_at ?? item.start ?? item.date ?? "")
+}
+
+function extractScheduleEndKey(item: WorkspaceScheduleItem): string {
+  return extractYmd(item.endDate ?? item.end_at ?? item.end ?? "")
+}
+
+function parseYmdUtcMs(ymd: string): number {
+  const [y, m, d] = ymd.split("-").map(Number)
+  return Date.UTC(y, m - 1, d)
+}
+
+function formatUtcMsYmd(ms: number): string {
+  const dt = new Date(ms)
+  const y = dt.getUTCFullYear()
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0")
+  const d = String(dt.getUTCDate()).padStart(2, "0")
+  return `${y}-${m}-${d}`
+}
+
+const MILESTONE_TITLE_RE = /\bmilestone\b|마일스톤|\[MS\]|^MS[-\s]?\d|^M\d+\s*[:\-–—]|^\[M\d+\]/i
+
+export function classifyWorkspaceScheduleKind(item: WorkspaceScheduleItem): WorkspaceScheduleKind {
+  const layer = (item.layer ?? "").trim().toLowerCase()
+  const kind = (item.kind ?? "").trim().toLowerCase()
+  const category = (item.category ?? "").trim().toLowerCase()
+  const source = (item.source ?? "").trim().toLowerCase()
+
+  if (layer === "personal" || kind === "personal" || category === "personal" || source === "personal") {
+    return "personal"
+  }
+  if (
+    kind.includes("milestone") ||
+    kind.includes("마일스톤") ||
+    category.includes("milestone") ||
+    category.includes("마일스톤") ||
+    source.includes("milestone") ||
+    source.includes("마일스톤") ||
+    MILESTONE_TITLE_RE.test(item.title ?? "")
+  ) {
+    return "milestone"
+  }
+  return "company"
+}
+
+export function expandScheduleSpanDates(
+  item: WorkspaceScheduleItem,
+  fromYmd?: string,
+  toYmd?: string,
+): string[] {
+  const startYmd = extractScheduleDateKey(item)
+  if (!startYmd) return []
+  const rawEnd = extractScheduleEndKey(item)
+  const endYmd = rawEnd && rawEnd >= startYmd ? rawEnd : startYmd
+
+  const clampFrom = extractYmd(fromYmd)
+  const clampTo = extractYmd(toYmd)
+  const effectiveStart = clampFrom && clampFrom > startYmd ? clampFrom : startYmd
+  const effectiveEnd = clampTo && clampTo < endYmd ? clampTo : endYmd
+  if (effectiveStart > effectiveEnd) return []
+
+  const dates: string[] = []
+  const DAY_MS = 86_400_000
+  const startMs = parseYmdUtcMs(effectiveStart)
+  const endMs = parseYmdUtcMs(effectiveEnd)
+  const maxDays = 366
+  for (let ms = startMs, count = 0; ms <= endMs && count < maxDays; ms += DAY_MS, count += 1) {
+    dates.push(formatUtcMsYmd(ms))
+  }
+  return dates
+}
+
+const SCHEDULE_KIND_ORDER: Record<WorkspaceScheduleKind, number> = {
+  personal: 0,
+  milestone: 1,
+  company: 2,
+}
+
+export function sortWorkspaceScheduleItems(items: readonly WorkspaceScheduleItem[]): WorkspaceScheduleItem[] {
+  return [...items].sort((a, b) => {
+    const rankDiff =
+      SCHEDULE_KIND_ORDER[classifyWorkspaceScheduleKind(a)] - SCHEDULE_KIND_ORDER[classifyWorkspaceScheduleKind(b)]
+    if (rankDiff !== 0) return rankDiff
+    const aStart = (a.startDate ?? a.start_at ?? a.start ?? a.date ?? "").trim()
+    const bStart = (b.startDate ?? b.start_at ?? b.start ?? b.date ?? "").trim()
+    if (aStart !== bStart) return aStart.localeCompare(bStart)
+    return (a.title ?? "").localeCompare(b.title ?? "")
+  })
+}
+
+export function groupScheduleByDate(
+  items: WorkspaceScheduleItem[],
+  fromYmd?: string,
+  toYmd?: string,
+): Record<string, WorkspaceScheduleItem[]> {
   const grouped: Record<string, WorkspaceScheduleItem[]> = {}
   for (const item of items) {
-    const key = extractScheduleDateKey(item)
-    if (!key) continue
-    if (!grouped[key]) grouped[key] = []
-    grouped[key].push(item)
+    const dates = expandScheduleSpanDates(item, fromYmd, toYmd)
+    for (const key of dates) {
+      if (!grouped[key]) grouped[key] = []
+      grouped[key].push(item)
+    }
+  }
+  for (const key of Object.keys(grouped)) {
+    grouped[key] = sortWorkspaceScheduleItems(grouped[key])
   }
   return grouped
+}
+
+function formatScheduleDateLabel(item: WorkspaceScheduleItem): string {
+  const startRaw = (item.startDate ?? item.start_at ?? item.start ?? item.date ?? "").trim()
+  const startYmd = extractScheduleDateKey(item)
+  const endYmd = extractScheduleEndKey(item)
+  if (startYmd && endYmd && endYmd > startYmd) {
+    return `${startYmd.slice(5)} ~ ${endYmd.slice(5)}`
+  }
+  return startRaw
+}
+
+function renderScheduleKindIcon(kind: WorkspaceScheduleKind, className = "w-3 h-3 shrink-0") {
+  if (kind === "personal") return <User className={className} />
+  if (kind === "milestone") return <Flag className={className} />
+  return <Building2 className={className} />
+}
+
+const SCHEDULE_KIND_STYLES: Record<
+  WorkspaceScheduleKind,
+  { badge: string; cellPill: string; legendText: string }
+> = {
+  personal: {
+    badge: "border-emerald-500/40 bg-emerald-950/60 text-emerald-300",
+    cellPill: "bg-emerald-900/70 text-emerald-100",
+    legendText: "text-emerald-300",
+  },
+  milestone: {
+    badge: "border-amber-500/40 bg-amber-950/60 text-amber-300",
+    cellPill: "bg-amber-900/75 text-amber-100",
+    legendText: "text-amber-300",
+  },
+  company: {
+    badge: "border-blue-500/40 bg-blue-950/60 text-blue-300",
+    cellPill: "bg-blue-900/70 text-blue-100",
+    legendText: "text-blue-300",
+  },
 }
 
 function extractYmdPrefix(raw: unknown): string {
@@ -460,15 +602,7 @@ export function filterAndSortWorkspaceSchedule(
     const layer: WorkspaceScheduleLayer = item.layer === "personal" ? "personal" : "company"
     return filter === "all" || layer === filter
   })
-  return [...filtered].sort((a, b) => {
-    const aRank = a.layer === "personal" ? 0 : 1
-    const bRank = b.layer === "personal" ? 0 : 1
-    if (aRank !== bRank) return aRank - bRank
-    const aDate = (a.startDate ?? a.start_at ?? a.date ?? "").trim()
-    const bDate = (b.startDate ?? b.start_at ?? b.date ?? "").trim()
-    if (aDate !== bDate) return aDate.localeCompare(bDate)
-    return a.title.localeCompare(b.title)
-  })
+  return sortWorkspaceScheduleItems(filtered)
 }
 
 const IN_PROGRESS_STATUSES = new Set(["running", "in_progress", "review", "active"])
@@ -543,6 +677,8 @@ export function WorkspaceDrawer({
   initialSelectedDocKey = null,
   initialDocSearch = "",
   initialDocTab,
+  initialScheduleViewMode = "calendar",
+  initialSelectedCalDate,
   expanded = false,
   onToggleExpand,
   pendingDecisionsCount = 0,
@@ -558,6 +694,8 @@ export function WorkspaceDrawer({
   initialSelectedDocKey?: string | null
   initialDocSearch?: string
   initialDocTab?: string
+  initialScheduleViewMode?: "calendar" | "list"
+  initialSelectedCalDate?: string
   expanded?: boolean
   onToggleExpand?: () => void
   pendingDecisionsCount?: number
@@ -596,18 +734,19 @@ export function WorkspaceDrawer({
   const [scheduleStatus, setScheduleStatus] = useState<"idle" | "loading" | "ready" | "error">(
     initialData?.schedule ? "ready" : "idle",
   )
-  const [scheduleViewMode, setScheduleViewMode] = useState<"calendar" | "list">("calendar")
+  const [scheduleViewMode, setScheduleViewMode] = useState<"calendar" | "list">(initialScheduleViewMode)
   const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), [])
   const [calMonth, setCalMonth] = useState<{ year: number; monthIndex0: number }>(() => {
-    const firstKey = initialData?.schedule?.[0] ? extractScheduleDateKey(initialData.schedule[0]) : ""
-    if (firstKey) {
-      const [y, m] = firstKey.split("-").map(Number)
+    const seed = initialSelectedCalDate || (initialData?.schedule?.[0] ? extractScheduleDateKey(initialData.schedule[0]) : "")
+    if (seed) {
+      const [y, m] = seed.split("-").map(Number)
       if (y && m) return { year: y, monthIndex0: m - 1 }
     }
     const now = new Date()
     return { year: now.getFullYear(), monthIndex0: now.getMonth() }
   })
   const [selectedCalDate, setSelectedCalDate] = useState<string>(() => {
+    if (initialSelectedCalDate) return initialSelectedCalDate
     const firstKey = initialData?.schedule?.[0] ? extractScheduleDateKey(initialData.schedule[0]) : ""
     return firstKey || new Date().toISOString().slice(0, 10)
   })
@@ -1507,14 +1646,69 @@ export function WorkspaceDrawer({
         ) : tab === "schedule" ? (
           (() => {
             const visibleScheduleItems = filterAndSortWorkspaceSchedule(scheduleItems, scheduleFilter)
-            const grouped = groupScheduleByDate(visibleScheduleItems)
             const grid = buildCalendarMonthGrid(calMonth.year, calMonth.monthIndex0)
+            const gridFrom = grid[0]?.dateStr
+            const gridTo = grid[grid.length - 1]?.dateStr
+            const grouped = groupScheduleByDate(visibleScheduleItems, gridFrom, gridTo)
             const { ym } = monthRange(calMonth.year, calMonth.monthIndex0)
             const weekdays =
               locale === "en"
                 ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
                 : ["일", "월", "화", "수", "목", "금", "토"]
             const selectedEvents = grouped[selectedCalDate] ?? []
+            const selectedCounts = selectedEvents.reduce(
+              (acc, item) => {
+                acc[classifyWorkspaceScheduleKind(item)] += 1
+                return acc
+              },
+              { personal: 0, milestone: 0, company: 0 } as Record<WorkspaceScheduleKind, number>,
+            )
+            const kindLabel = (kind: WorkspaceScheduleKind): string => {
+              if (kind === "personal") return t("msg.wsScheduleKindPersonal")
+              if (kind === "milestone") return t("msg.wsScheduleKindMilestone")
+              return t("msg.wsScheduleKindCompany")
+            }
+            const renderScheduleRow = (item: WorkspaceScheduleItem) => {
+              const kind = classifyWorkspaceScheduleKind(item)
+              const style = SCHEDULE_KIND_STYLES[kind]
+              const dateLabel = formatScheduleDateLabel(item)
+              return (
+                <li
+                  key={item.id}
+                  data-schedule-kind={kind}
+                  className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
+                >
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
+                    <span
+                      data-testid={`schedule-kind-icon-${kind}`}
+                      title={kindLabel(kind)}
+                      className={`mt-0.5 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${style.badge}`}
+                    >
+                      {renderScheduleKindIcon(kind, "w-3 h-3 shrink-0")}
+                      <span>{kindLabel(kind)}</span>
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
+                      <div className="mt-0.5 text-[11px] text-neutral-400">{dateLabel}</div>
+                    </div>
+                  </div>
+                  {onCiteToChat && (
+                    <button
+                      type="button"
+                      data-testid="workspace-cite-btn"
+                      title={t("msg.wsCiteInChat")}
+                      onClick={() =>
+                        onCiteToChat(formatWorkspaceCite("schedule", { title: item.title, meta: dateLabel }, locale))
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                    >
+                      <MessageSquareQuote className="w-3 h-3" />
+                      <span>{t("msg.wsCite")}</span>
+                    </button>
+                  )}
+                </li>
+              )
+            }
             const shiftMonth = (delta: number) => {
               const d = new Date(Date.UTC(calMonth.year, calMonth.monthIndex0 + delta, 1))
               setCalMonth({ year: d.getUTCFullYear(), monthIndex0: d.getUTCMonth() })
@@ -1613,6 +1807,21 @@ export function WorkspaceDrawer({
                   ))}
                 </div>
 
+                <div
+                  data-testid="workspace-schedule-legend"
+                  className="flex flex-wrap items-center gap-3 rounded-md border border-neutral-800/70 bg-neutral-900/40 px-2.5 py-1 text-[11px]"
+                >
+                  {(["personal", "milestone", "company"] as WorkspaceScheduleKind[]).map((kind) => (
+                    <span
+                      key={kind}
+                      className={`inline-flex items-center gap-1 font-medium ${SCHEDULE_KIND_STYLES[kind].legendText}`}
+                    >
+                      {renderScheduleKindIcon(kind, "w-3 h-3 shrink-0")}
+                      <span>{kindLabel(kind)}</span>
+                    </span>
+                  ))}
+                </div>
+
                 {scheduleStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
                 {scheduleStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
 
@@ -1630,13 +1839,19 @@ export function WorkspaceDrawer({
                         const dayEvents = grouped[cell.dateStr] ?? []
                         const isToday = cell.dateStr === todayStr
                         const isSelected = cell.dateStr === selectedCalDate
+                        const previewEvents = dayEvents.slice(0, 2)
+                        const overflowCount = Math.max(0, dayEvents.length - previewEvents.length)
+                        const tooltip = dayEvents
+                          .map((ev) => `[${kindLabel(classifyWorkspaceScheduleKind(ev))}] ${ev.title}`)
+                          .join("\n")
                         return (
                           <button
                             key={cell.dateStr}
                             type="button"
                             data-testid={`workspace-cal-day-${cell.dateStr}`}
+                            title={tooltip || undefined}
                             onClick={() => setSelectedCalDate(cell.dateStr)}
-                            className={`relative flex flex-col items-center justify-center rounded-md border py-1.5 text-xs transition-colors ${
+                            className={`relative flex min-h-[54px] flex-col items-stretch justify-start rounded-md border p-1 text-left text-xs transition-colors ${
                               isSelected
                                 ? "border-blue-500 bg-blue-950/60 text-white"
                                 : isToday
@@ -1646,135 +1861,81 @@ export function WorkspaceDrawer({
                                     : "border-transparent bg-neutral-950/40 text-neutral-600 hover:bg-neutral-900/40"
                             }`}
                           >
-                            <span>{cell.day}</span>
-                            {dayEvents.length > 0 && (
-                              <span className="mt-0.5 inline-flex items-center gap-0.5">
-                                {dayEvents.some((ev) => ev.layer === "personal") && (
+                            <div className="flex items-center justify-between gap-0.5">
+                              <span className="text-[11px] leading-none">{cell.day}</span>
+                              {dayEvents.length > 0 && (
+                                <span className="inline-flex items-center gap-0.5">
+                                  {dayEvents.some((ev) => ev.layer === "personal") && (
+                                    <span
+                                      data-testid={`workspace-cal-personal-dot-${cell.dateStr}`}
+                                      className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400"
+                                    />
+                                  )}
                                   <span
-                                    data-testid={`workspace-cal-personal-dot-${cell.dateStr}`}
-                                    className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400"
-                                  />
-                                )}
-                                <span
-                                  data-testid={`workspace-cal-badge-${cell.dateStr}`}
-                                  className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-blue-600/80 px-1 text-[10px] font-semibold leading-tight text-white"
-                                >
-                                  {dayEvents.length}
+                                    data-testid={`workspace-cal-badge-${cell.dateStr}`}
+                                    className="inline-flex min-w-[14px] items-center justify-center rounded-full bg-neutral-800/90 px-1 text-[9px] font-semibold leading-tight text-neutral-200"
+                                  >
+                                    {dayEvents.length}
+                                  </span>
                                 </span>
-                              </span>
+                              )}
+                            </div>
+                            {previewEvents.length > 0 && (
+                              <div className="mt-0.5 flex flex-col gap-0.5 overflow-hidden">
+                                {previewEvents.map((ev) => {
+                                  const kind = classifyWorkspaceScheduleKind(ev)
+                                  const startYmd = extractScheduleDateKey(ev)
+                                  const rawEnd = extractScheduleEndKey(ev)
+                                  const endYmd = rawEnd && rawEnd >= startYmd ? rawEnd : startYmd
+                                  const isSpan = Boolean(startYmd && endYmd && endYmd > startYmd)
+                                  const spanRound = !isSpan
+                                    ? "rounded-sm"
+                                    : cell.dateStr === startYmd
+                                      ? "rounded-l-sm rounded-r-none"
+                                      : cell.dateStr === endYmd
+                                        ? "rounded-r-sm rounded-l-none"
+                                        : "rounded-none"
+                                  return (
+                                    <span
+                                      key={ev.id}
+                                      data-schedule-kind={kind}
+                                      className={`flex items-center gap-0.5 truncate px-1 py-0.5 text-[9px] leading-tight ${spanRound} ${SCHEDULE_KIND_STYLES[kind].cellPill}`}
+                                    >
+                                      {renderScheduleKindIcon(kind, "w-2.5 h-2.5 shrink-0")}
+                                      <span className="truncate">{ev.title}</span>
+                                    </span>
+                                  )
+                                })}
+                                {overflowCount > 0 && (
+                                  <span className="text-[9px] leading-none text-neutral-400">+{overflowCount}</span>
+                                )}
+                              </div>
                             )}
                           </button>
                         )
                       })}
                     </div>
-                    <div className="space-y-1.5 border-t border-neutral-800 pt-2">
-                      <div className="text-[11px] font-semibold text-neutral-400">{selectedCalDate}</div>
+                    <div
+                      data-testid="workspace-schedule-selected-day"
+                      className="space-y-1.5 border-t border-neutral-800 pt-2"
+                    >
+                      <div className="text-[11px] font-semibold text-neutral-300">
+                        {`${selectedCalDate} (${t("msg.wsScheduleKindPersonal")} ${selectedCounts.personal} · ${t("msg.wsScheduleKindMilestone")} ${selectedCounts.milestone} · ${t("msg.wsScheduleKindCompany")} ${selectedCounts.company})`}
+                      </div>
                       {selectedEvents.length === 0 ? (
                         <p className="text-xs text-neutral-500">{t("msg.wsCalNoEventsOnDate")}</p>
                       ) : (
-                        <ul className="space-y-1.5">
-                          {selectedEvents.map((item) => {
-                            const startVal = item.startDate ?? item.start_at ?? item.date ?? ""
-                            const dateLabel =
-                              item.endDate && item.endDate !== startVal ? `${startVal} ~ ${item.endDate}` : startVal
-                            return (
-                              <li
-                                key={item.id}
-                                className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5">
-                                    <span
-                                      className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-semibold ${
-                                        item.layer === "personal"
-                                          ? "bg-emerald-950/80 text-emerald-300 border border-emerald-700/60"
-                                          : "bg-blue-950/70 text-blue-300 border border-blue-800/60"
-                                      }`}
-                                    >
-                                      {item.layer === "personal"
-                                        ? t("msg.wsScheduleBadgePersonal")
-                                        : t("msg.wsScheduleBadgeCompany")}
-                                    </span>
-                                    <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
-                                  </div>
-                                  <div className="mt-0.5 text-[11px] text-neutral-400">{dateLabel}</div>
-                                </div>
-                                {onCiteToChat && (
-                                  <button
-                                    type="button"
-                                    data-testid="workspace-cite-btn"
-                                    title={t("msg.wsCiteInChat")}
-                                    onClick={() =>
-                                      onCiteToChat(
-                                        formatWorkspaceCite("schedule", { title: item.title, meta: dateLabel }, locale),
-                                      )
-                                    }
-                                    className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
-                                  >
-                                    <MessageSquareQuote className="w-3 h-3" />
-                                    <span>{t("msg.wsCite")}</span>
-                                  </button>
-                                )}
-                              </li>
-                            )
-                          })}
-                        </ul>
+                        <ul className="space-y-1.5">{selectedEvents.map(renderScheduleRow)}</ul>
                       )}
                     </div>
                   </div>
                 ) : (
-                  <>
+                  <div data-testid="workspace-schedule-list" className="space-y-1.5">
                     {scheduleStatus === "ready" && visibleScheduleItems.length === 0 && (
                       <p className="text-xs text-neutral-500">{t("msg.wsScheduleEmpty")}</p>
                     )}
-                    <ul className="space-y-1.5">
-                      {visibleScheduleItems.map((item) => {
-                        const startVal = item.startDate ?? item.start_at ?? item.date ?? ""
-                        const dateLabel =
-                          item.endDate && item.endDate !== startVal ? `${startVal} ~ ${item.endDate}` : startVal
-                        return (
-                          <li
-                            key={item.id}
-                            className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <span
-                                  className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-semibold ${
-                                    item.layer === "personal"
-                                      ? "bg-emerald-950/80 text-emerald-300 border border-emerald-700/60"
-                                      : "bg-blue-950/70 text-blue-300 border border-blue-800/60"
-                                  }`}
-                                >
-                                  {item.layer === "personal"
-                                    ? t("msg.wsScheduleBadgePersonal")
-                                    : t("msg.wsScheduleBadgeCompany")}
-                                </span>
-                                <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
-                              </div>
-                              <div className="mt-0.5 text-[11px] text-neutral-400">{dateLabel}</div>
-                            </div>
-                            {onCiteToChat && (
-                              <button
-                                type="button"
-                                data-testid="workspace-cite-btn"
-                                title={t("msg.wsCiteInChat")}
-                                onClick={() =>
-                                  onCiteToChat(
-                                    formatWorkspaceCite("schedule", { title: item.title, meta: dateLabel }, locale),
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
-                              >
-                                <MessageSquareQuote className="w-3 h-3" />
-                                <span>{t("msg.wsCite")}</span>
-                              </button>
-                            )}
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  </>
+                    <ul className="space-y-1.5">{visibleScheduleItems.map(renderScheduleRow)}</ul>
+                  </div>
                 )}
               </div>
             )
