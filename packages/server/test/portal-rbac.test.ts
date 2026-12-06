@@ -9,7 +9,7 @@ describe("Portal RBAC for restricted units", () => {
 
   beforeAll(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "adk-portal-rbac-"))
-    const companyDir = path.join(root, "data-company")
+    const companyDir = path.join(root, "data-company", "testco")
     fs.mkdirSync(path.join(companyDir, "dev"), { recursive: true })
     fs.mkdirSync(path.join(companyDir, "finance"), { recursive: true })
 
@@ -55,10 +55,11 @@ describe("Portal RBAC for restricted units", () => {
   })
 
   it("hides restricted unit docs in /api/portal, returns 404 in /api/portal/doc, and excludes from /api/portal/search for unauthorized callers (including Confused Deputy)", async () => {
-    const app = createServer({ root })
+    const app = await createServer({ root, port: 0, host: "127.0.0.1" })
     try {
       // Confused Deputy: caller only in dev, agent in dev + finance-team
       const headers = {
+        host: "localhost:0",
         "x-ax-caller-groups": "dev",
         "x-ax-agent-groups": "dev,finance-team",
       }
@@ -69,21 +70,21 @@ describe("Portal RBAC for restricted units", () => {
       const unitIds = (portalBody.units ?? []).map((u: any) => u.id)
       expect(unitIds).toContain("dev")
       expect(unitIds).not.toContain("admin-finance")
-      const companySource = portalBody.sources.find((s: any) => s.id === "company")
+      const companySource = portalBody.sources.find((s: any) => s.id === "company:testco")
       const treeJson = JSON.stringify(companySource?.tree ?? [])
       expect(treeJson).toContain("guide.md")
       expect(treeJson).not.toContain("payroll.md")
 
       const docBlocked = await app.inject({
         method: "GET",
-        url: "/api/portal/doc?source=company&path=finance/payroll.md",
+        url: "/api/portal/doc?source=company:testco&path=finance/payroll.md",
         headers,
       })
       expect(docBlocked.statusCode).toBe(404)
 
       const docAllowed = await app.inject({
         method: "GET",
-        url: "/api/portal/doc?source=company&path=dev/guide.md",
+        url: "/api/portal/doc?source=company:testco&path=dev/guide.md",
         headers,
       })
       expect(docAllowed.statusCode).toBe(200)
@@ -102,9 +103,10 @@ describe("Portal RBAC for restricted units", () => {
   })
 
   it("allows restricted unit docs when caller ∩ agent intersection includes the unit groupHandle", async () => {
-    const app = createServer({ root })
+    const app = await createServer({ root, port: 0, host: "127.0.0.1" })
     try {
       const headers = {
+        host: "localhost:0",
         "x-ax-caller-groups": "dev,finance-team",
         "x-ax-agent-groups": "dev,finance-team",
       }
@@ -114,12 +116,12 @@ describe("Portal RBAC for restricted units", () => {
       const portalBody = portalRes.json()
       const unitIds = (portalBody.units ?? []).map((u: any) => u.id)
       expect(unitIds).toContain("admin-finance")
-      const companySource = portalBody.sources.find((s: any) => s.id === "company")
+      const companySource = portalBody.sources.find((s: any) => s.id === "company:testco")
       expect(JSON.stringify(companySource?.tree ?? [])).toContain("payroll.md")
 
       const docAllowed = await app.inject({
         method: "GET",
-        url: "/api/portal/doc?source=company&path=finance/payroll.md",
+        url: "/api/portal/doc?source=company:testco&path=finance/payroll.md",
         headers,
       })
       expect(docAllowed.statusCode).toBe(200)

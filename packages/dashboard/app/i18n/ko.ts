@@ -669,6 +669,7 @@ export const ko = {
   "msg.groupSaveFailed": "그룹을 저장하지 못했습니다.",
   "msg.groupsPageTitle": "그룹 관리",
   "msg.groupsPageSubtitle": "@멘션으로 호출할 사람·AI 역할 그룹을 만들고 멤버를 관리합니다.",
+  "msg.groupsTeamGuide": "팀·부서·프로젝트 단위(예: 개발·마케팅·행정/세무)로 그룹을 만들면 문서·@멘션·접근 권한을 함께 관리할 수 있습니다.",
   "msg.groupsBackToMessages": "대화로 돌아가기",
   "msg.dropFilesToAttach": "파일을 여기에 놓아 첨부",
   "msg.groupRename": "이름 저장",
