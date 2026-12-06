@@ -1950,6 +1950,7 @@ export function extractApprovalCodesFromBody(body: string): string[] {
 
 export function formatApprovalCopyTemplate(code: string, locale: Locale = "ko"): string {
   return locale === "en" ? `${code} approve` : `${code} 승인`
+}
 
 export type MobileBackAction =
   | "close-panel"
