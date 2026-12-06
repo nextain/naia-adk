@@ -515,6 +515,102 @@ export function groupScheduleByDate(
   return grouped
 }
 
+export interface CalendarWeekSpanBar {
+  event: WorkspaceScheduleItem
+  startCol: number
+  span: number
+  lane: number
+  continuesLeft: boolean
+  continuesRight: boolean
+  clampedStart: string
+  clampedEnd: string
+}
+
+export function layoutWeekSpanBars(
+  weekCells: CalendarGridCell[],
+  events: WorkspaceScheduleItem[],
+  maxLanes = 3,
+): { bars: CalendarWeekSpanBar[]; hiddenByCol: number[] } {
+  const hiddenByCol = [0, 0, 0, 0, 0, 0, 0]
+  if (weekCells.length === 0 || events.length === 0) {
+    return { bars: [], hiddenByCol }
+  }
+  const weekStart = weekCells[0].dateStr
+  const weekEnd = weekCells[weekCells.length - 1].dateStr
+  const colIndexByDate = new Map<string, number>()
+  for (let i = 0; i < weekCells.length; i += 1) {
+    colIndexByDate.set(weekCells[i].dateStr, i + 1)
+  }
+
+  const candidates: Array<{
+    event: WorkspaceScheduleItem
+    startYmd: string
+    endYmd: string
+    durationMs: number
+  }> = []
+
+  for (const event of events) {
+    const startYmd = extractScheduleDateKey(event)
+    if (!startYmd) continue
+    const rawEnd = extractScheduleEndKey(event)
+    const endYmd = rawEnd && rawEnd >= startYmd ? rawEnd : startYmd
+    if (endYmd <= startYmd) continue
+    if (startYmd > weekEnd || endYmd < weekStart) continue
+    candidates.push({
+      event,
+      startYmd,
+      endYmd,
+      durationMs: parseYmdUtcMs(endYmd) - parseYmdUtcMs(startYmd),
+    })
+  }
+
+  candidates.sort((a, b) => {
+    const rankDiff =
+      SCHEDULE_KIND_ORDER[classifyWorkspaceScheduleKind(a.event)] -
+      SCHEDULE_KIND_ORDER[classifyWorkspaceScheduleKind(b.event)]
+    if (rankDiff !== 0) return rankDiff
+    if (a.startYmd !== b.startYmd) return a.startYmd.localeCompare(b.startYmd)
+    if (a.durationMs !== b.durationMs) return b.durationMs - a.durationMs
+    return (a.event.title ?? "").localeCompare(b.event.title ?? "")
+  })
+
+  const laneEnds: number[] = []
+  const bars: CalendarWeekSpanBar[] = []
+
+  for (const cand of candidates) {
+    const clampedStart = cand.startYmd < weekStart ? weekStart : cand.startYmd
+    const clampedEnd = cand.endYmd > weekEnd ? weekEnd : cand.endYmd
+    const startCol = colIndexByDate.get(clampedStart) ?? 1
+    const endCol = colIndexByDate.get(clampedEnd) ?? weekCells.length
+    const span = Math.max(1, endCol - startCol + 1)
+    const continuesLeft = cand.startYmd < weekStart
+    const continuesRight = cand.endYmd > weekEnd
+
+    let lane = laneEnds.findIndex((lastEnd) => lastEnd < startCol)
+    if (lane === -1) lane = laneEnds.length
+
+    if (lane < maxLanes) {
+      laneEnds[lane] = endCol
+      bars.push({
+        event: cand.event,
+        startCol,
+        span,
+        lane,
+        continuesLeft,
+        continuesRight,
+        clampedStart,
+        clampedEnd,
+      })
+    } else {
+      for (let c = startCol - 1; c < endCol && c < hiddenByCol.length; c += 1) {
+        hiddenByCol[c] += 1
+      }
+    }
+  }
+
+  return { bars, hiddenByCol }
+}
+
 function formatScheduleDateLabel(item: WorkspaceScheduleItem): string {
   const startRaw = (item.startDate ?? item.start_at ?? item.start ?? item.date ?? "").trim()
   const startYmd = extractScheduleDateKey(item)
@@ -1834,84 +1930,134 @@ export function WorkspaceDrawer({
                         </div>
                       ))}
                     </div>
-                    <div className="grid grid-cols-7 gap-1">
-                      {grid.map((cell) => {
-                        const dayEvents = grouped[cell.dateStr] ?? []
-                        const isToday = cell.dateStr === todayStr
-                        const isSelected = cell.dateStr === selectedCalDate
-                        const previewEvents = dayEvents.slice(0, 2)
-                        const overflowCount = Math.max(0, dayEvents.length - previewEvents.length)
-                        const tooltip = dayEvents
-                          .map((ev) => `[${kindLabel(classifyWorkspaceScheduleKind(ev))}] ${ev.title}`)
-                          .join("\n")
+                    <div className="space-y-1">
+                      {Array.from({ length: Math.ceil(grid.length / 7) }, (_, weekIdx) => {
+                        const weekCells = grid.slice(weekIdx * 7, weekIdx * 7 + 7)
+                        const { bars: weekSpanBars, hiddenByCol } = layoutWeekSpanBars(
+                          weekCells,
+                          visibleScheduleItems,
+                        )
                         return (
-                          <button
-                            key={cell.dateStr}
-                            type="button"
-                            data-testid={`workspace-cal-day-${cell.dateStr}`}
-                            title={tooltip || undefined}
-                            onClick={() => setSelectedCalDate(cell.dateStr)}
-                            className={`relative flex min-h-[54px] flex-col items-stretch justify-start rounded-md border p-1 text-left text-xs transition-colors ${
-                              isSelected
-                                ? "border-blue-500 bg-blue-950/60 text-white"
-                                : isToday
-                                  ? "border-amber-500/70 bg-amber-950/30 text-amber-200"
-                                  : cell.inCurrentMonth
-                                    ? "border-neutral-800/80 bg-neutral-900/40 text-neutral-200 hover:bg-neutral-800/70"
-                                    : "border-transparent bg-neutral-950/40 text-neutral-600 hover:bg-neutral-900/40"
-                            }`}
+                          <div
+                            key={weekCells[0]?.dateStr ?? weekIdx}
+                            data-testid={`workspace-cal-week-${weekIdx}`}
+                            className="space-y-0.5"
                           >
-                            <div className="flex items-center justify-between gap-0.5">
-                              <span className="text-[11px] leading-none">{cell.day}</span>
-                              {dayEvents.length > 0 && (
-                                <span className="inline-flex items-center gap-0.5">
-                                  {dayEvents.some((ev) => ev.layer === "personal") && (
-                                    <span
-                                      data-testid={`workspace-cal-personal-dot-${cell.dateStr}`}
-                                      className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400"
-                                    />
-                                  )}
-                                  <span
-                                    data-testid={`workspace-cal-badge-${cell.dateStr}`}
-                                    className="inline-flex min-w-[14px] items-center justify-center rounded-full bg-neutral-800/90 px-1 text-[9px] font-semibold leading-tight text-neutral-200"
-                                  >
-                                    {dayEvents.length}
-                                  </span>
-                                </span>
-                              )}
-                            </div>
-                            {previewEvents.length > 0 && (
-                              <div className="mt-0.5 flex flex-col gap-0.5 overflow-hidden">
-                                {previewEvents.map((ev) => {
-                                  const kind = classifyWorkspaceScheduleKind(ev)
-                                  const startYmd = extractScheduleDateKey(ev)
+                            <div className="grid grid-cols-7 gap-1">
+                              {weekCells.map((cell, colIdx) => {
+                                const dayEvents = grouped[cell.dateStr] ?? []
+                                const singleDayEvents = dayEvents.filter((ev) => {
+                                  const s = extractScheduleDateKey(ev)
                                   const rawEnd = extractScheduleEndKey(ev)
-                                  const endYmd = rawEnd && rawEnd >= startYmd ? rawEnd : startYmd
-                                  const isSpan = Boolean(startYmd && endYmd && endYmd > startYmd)
-                                  const spanRound = !isSpan
-                                    ? "rounded-sm"
-                                    : cell.dateStr === startYmd
-                                      ? "rounded-l-sm rounded-r-none"
-                                      : cell.dateStr === endYmd
-                                        ? "rounded-r-sm rounded-l-none"
-                                        : "rounded-none"
+                                  const e = rawEnd && rawEnd >= s ? rawEnd : s
+                                  return !(s && e && e > s)
+                                })
+                                const isToday = cell.dateStr === todayStr
+                                const isSelected = cell.dateStr === selectedCalDate
+                                const previewEvents = singleDayEvents.slice(0, 2)
+                                const overflowCount =
+                                  Math.max(0, singleDayEvents.length - previewEvents.length) +
+                                  (hiddenByCol[colIdx] ?? 0)
+                                const tooltip = dayEvents
+                                  .map((ev) => `[${kindLabel(classifyWorkspaceScheduleKind(ev))}] ${ev.title}`)
+                                  .join("\n")
+                                return (
+                                  <button
+                                    key={cell.dateStr}
+                                    type="button"
+                                    data-testid={`workspace-cal-day-${cell.dateStr}`}
+                                    title={tooltip || undefined}
+                                    onClick={() => setSelectedCalDate(cell.dateStr)}
+                                    className={`relative flex min-h-[54px] flex-col items-stretch justify-start rounded-md border p-1 text-left text-xs transition-colors ${
+                                      isSelected
+                                        ? "border-blue-500 bg-blue-950/60 text-white"
+                                        : isToday
+                                          ? "border-amber-500/70 bg-amber-950/30 text-amber-200"
+                                          : cell.inCurrentMonth
+                                            ? "border-neutral-800/80 bg-neutral-900/40 text-neutral-200 hover:bg-neutral-800/70"
+                                            : "border-transparent bg-neutral-950/40 text-neutral-600 hover:bg-neutral-900/40"
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-0.5">
+                                      <span className="text-[11px] leading-none">{cell.day}</span>
+                                      {dayEvents.length > 0 && (
+                                        <span className="inline-flex items-center gap-0.5">
+                                          {dayEvents.some((ev) => ev.layer === "personal") && (
+                                            <span
+                                              data-testid={`workspace-cal-personal-dot-${cell.dateStr}`}
+                                              className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400"
+                                            />
+                                          )}
+                                          <span
+                                            data-testid={`workspace-cal-badge-${cell.dateStr}`}
+                                            className="inline-flex min-w-[14px] items-center justify-center rounded-full bg-neutral-800/90 px-1 text-[9px] font-semibold leading-tight text-neutral-200"
+                                          >
+                                            {dayEvents.length}
+                                          </span>
+                                        </span>
+                                      )}
+                                    </div>
+                                    {(previewEvents.length > 0 || overflowCount > 0) && (
+                                      <div className="mt-0.5 flex flex-col gap-0.5 overflow-hidden">
+                                        {previewEvents.map((ev) => {
+                                          const kind = classifyWorkspaceScheduleKind(ev)
+                                          return (
+                                            <span
+                                              key={ev.id}
+                                              data-schedule-kind={kind}
+                                              className={`flex items-center gap-0.5 truncate rounded-sm px-1 py-0.5 text-[9px] leading-tight ${SCHEDULE_KIND_STYLES[kind].cellPill}`}
+                                            >
+                                              {renderScheduleKindIcon(kind, "w-2.5 h-2.5 shrink-0")}
+                                              <span className="truncate">{ev.title}</span>
+                                            </span>
+                                          )
+                                        })}
+                                        {overflowCount > 0 && (
+                                          <span className="text-[9px] leading-none text-neutral-400">
+                                            +{overflowCount}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                            {weekSpanBars.length > 0 && (
+                              <div className="grid grid-cols-7 gap-x-0 gap-y-0.5">
+                                {weekSpanBars.map((bar) => {
+                                  const kind = classifyWorkspaceScheduleKind(bar.event)
+                                  const roundClass =
+                                    !bar.continuesLeft && !bar.continuesRight
+                                      ? "rounded-sm"
+                                      : !bar.continuesLeft
+                                        ? "rounded-l-sm rounded-r-none"
+                                        : !bar.continuesRight
+                                          ? "rounded-r-sm rounded-l-none"
+                                          : "rounded-none"
                                   return (
-                                    <span
-                                      key={ev.id}
+                                    <button
+                                      key={`${bar.event.id}-${weekIdx}`}
+                                      type="button"
+                                      data-testid={`workspace-cal-span-${bar.event.id}`}
+                                      data-span-cols={bar.span}
                                       data-schedule-kind={kind}
-                                      className={`flex items-center gap-0.5 truncate px-1 py-0.5 text-[9px] leading-tight ${spanRound} ${SCHEDULE_KIND_STYLES[kind].cellPill}`}
+                                      title={`[${kindLabel(kind)}] ${bar.event.title}`}
+                                      onClick={() => setSelectedCalDate(bar.clampedStart)}
+                                      style={{
+                                        gridColumn: `${bar.startCol} / span ${bar.span}`,
+                                        gridRow: bar.lane + 1,
+                                      }}
+                                      className={`flex items-center gap-0.5 truncate px-1.5 py-0.5 text-left text-[10px] font-medium leading-tight transition-opacity hover:opacity-90 ${roundClass} ${SCHEDULE_KIND_STYLES[kind].cellPill}`}
                                     >
                                       {renderScheduleKindIcon(kind, "w-2.5 h-2.5 shrink-0")}
-                                      <span className="truncate">{ev.title}</span>
-                                    </span>
+                                      <span className="truncate">{bar.event.title}</span>
+                                    </button>
                                   )
                                 })}
-                                {overflowCount > 0 && (
-                                  <span className="text-[9px] leading-none text-neutral-400">+{overflowCount}</span>
-                                )}
                               </div>
                             )}
-                          </button>
+                          </div>
                         )
                       })}
                     </div>
