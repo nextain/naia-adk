@@ -68,10 +68,10 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     assert.ok(!html.includes('data-testid="decisions-drawer"'))
   })
 
-  it("0건이면 은은하게, 알 수 없으면(hidden) 배지가 없다", () => {
+  it("0건이거나 알 수 없으면(null) 배지를 숨긴다", () => {
     const zero = renderToStaticMarkup(<DecisionsBadge initialCount={0} />)
-    assert.ok(zero.includes("결재/확인 0"))
-    assert.ok(!zero.includes("bg-amber-600"))
+    assert.ok(!zero.includes('data-testid="decisions-badge"'))
+    assert.ok(!zero.includes("결재/확인 0"))
 
     const hidden = renderToStaticMarkup(<DecisionsBadge />)
     assert.ok(!hidden.includes('data-testid="decisions-badge"'))
