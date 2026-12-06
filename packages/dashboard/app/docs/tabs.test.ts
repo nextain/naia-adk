@@ -550,4 +550,11 @@ describe("dynamic units tabs (buildDynamicUnitTabs / sectionsForUnitTab)", () =>
     const legacy = sectionsForUnitTab(unitSources, undefined, "common", "ko")
     assert.ok(JSON.stringify(legacy).includes("common/start.md"))
   })
+
+  it("falls back to fallbackUnclassifiedUnitId when activeUnitId does not match any unit", () => {
+    const ghostSections = sectionsForUnitTab(unitSources, fiveUnits, "ghost-unknown", "ko")
+    const adkSections = sectionsForUnitTab(unitSources, fiveUnits, "adk", "ko")
+    assert.deepEqual(ghostSections, adkSections)
+    assert.ok(ghostSections.some((s) => s.unclassified))
+  })
 })
