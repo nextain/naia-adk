@@ -3273,3 +3273,71 @@ describe("DocPreview in-frame link navigation wiring", () => {
     )
   })
 })
+
+describe("Assistant DM top section & WorkspaceDrawer personal schedule", () => {
+  it("ChannelList renders assistant-dm-section above channels and quick-open button when DM is not yet open", () => {
+    const viewSrc = readFileSync(new URL("./MessengerView.tsx", import.meta.url), "utf8")
+    assert.match(viewSrc, /data-testid="assistant-dm-section"/, "ChannelList must render assistant-dm-section")
+    assert.match(viewSrc, /data-testid="assistant-dm-quick-open"/, "ChannelList must render assistant-dm-quick-open")
+    assert.match(viewSrc, /partitionSidebarDms\(/, "ChannelList must use partitionSidebarDms")
+    assert.match(viewSrc, /naia_pinned_assistant_dm/, "MessengerView must support naia_pinned_assistant_dm localStorage key")
+    const assistantIdx = viewSrc.indexOf('data-testid="assistant-dm-section"')
+    const channelsIdx = viewSrc.indexOf("{regularChannels.length > 0 && (")
+    assert.ok(assistantIdx > 0 && channelsIdx > 0 && assistantIdx < channelsIdx, "assistant-dm-section must appear above regularChannels")
+  })
+
+  it("WorkspaceDrawer normalizes personal schedule, filters, and sorts personal before company", async () => {
+    const drawerMod = await import("./WorkspaceDrawer.tsx") as Record<string, unknown>
+    assert.equal(typeof drawerMod.normalizePersonalScheduleItems, "function", "normalizePersonalScheduleItems must be exported")
+    assert.equal(typeof drawerMod.filterAndSortWorkspaceSchedule, "function", "filterAndSortWorkspaceSchedule must be exported")
+
+    const normalizePersonalScheduleItems = drawerMod.normalizePersonalScheduleItems as (
+      rawItems: unknown,
+      fromYmd: string,
+      toYmd: string,
+    ) => Array<{ id: string; title: string; startDate?: string; endDate?: string; layer?: "personal" | "company" }>
+    const filterAndSortWorkspaceSchedule = drawerMod.filterAndSortWorkspaceSchedule as (
+      items: Array<{ id: string; title: string; startDate?: string; layer?: "personal" | "company" }>,
+      filter: "all" | "personal" | "company",
+    ) => Array<{ id: string; title: string; startDate?: string; layer?: "personal" | "company" }>
+
+    const personal = normalizePersonalScheduleItems(
+      [
+        { id: "p1", title: "치과 예약", start: "2026-12-10T10:00", end: "2026-12-10T11:00", allDay: false, memo: "" },
+        { id: "p2", title: "지난달 일정", start: "2026-11-20", end: "2026-11-20", allDay: true, memo: "" },
+      ],
+      "2026-12-01",
+      "2026-12-31",
+    )
+    assert.equal(personal.length, 1)
+    assert.equal(personal[0].id, "p1")
+    assert.equal(personal[0].layer, "personal")
+
+    const mixed = [
+      { id: "c1", title: "회사 회의", startDate: "2026-12-10T09:00", layer: "company" as const },
+      { id: "p1", title: "치과 예약", startDate: "2026-12-10T10:00", layer: "personal" as const },
+      { id: "c2", title: "주간 점검", startDate: "2026-12-05T09:00" },
+    ]
+    const allSorted = filterAndSortWorkspaceSchedule(mixed, "all")
+    assert.deepEqual(
+      allSorted.map((x) => x.id),
+      ["p1", "c2", "c1"],
+    )
+    assert.deepEqual(
+      filterAndSortWorkspaceSchedule(mixed, "personal").map((x) => x.id),
+      ["p1"],
+    )
+    assert.deepEqual(
+      filterAndSortWorkspaceSchedule(mixed, "company").map((x) => x.id),
+      ["c2", "c1"],
+    )
+
+    const drawerSrc = readFileSync(new URL("./WorkspaceDrawer.tsx", import.meta.url), "utf8")
+    assert.match(drawerSrc, /\/schedule-personal/, "WorkspaceDrawer must fetch /schedule-personal")
+    assert.match(drawerSrc, /Promise\.allSettled/, "WorkspaceDrawer must use Promise.allSettled for graceful fallback")
+    assert.match(drawerSrc, /data-testid="workspace-schedule-filter"/, "WorkspaceDrawer must render workspace-schedule-filter")
+    assert.match(drawerSrc, /data-testid="workspace-schedule-filter-all"/, "WorkspaceDrawer must render all filter button")
+    assert.match(drawerSrc, /data-testid="workspace-schedule-filter-personal"/, "WorkspaceDrawer must render personal filter button")
+    assert.match(drawerSrc, /data-testid="workspace-schedule-filter-company"/, "WorkspaceDrawer must render company filter button")
+  })
+})

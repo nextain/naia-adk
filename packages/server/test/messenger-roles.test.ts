@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { messengerRoleIds, messengerRoles } from '../src/messenger-roles.js'
+import { messengerAssistantRoleId, messengerRoleIds, messengerRoles } from '../src/messenger-roles.js'
 import { messengerRoleIds as wakeMoveRoleIds } from '../../../scripts/messenger/wake-move.mjs'
 
 describe('messenger roles', () => {
@@ -32,5 +32,17 @@ describe('messenger roles', () => {
       const env = { NAIA_MESSENGER_ROLES: raw }
       expect(wakeMoveRoleIds(env, quiet)).toEqual(messengerRoleIds(env, quiet))
     }
+  })
+
+  it('messengerAssistantRoleId returns matching role id from NAIA_MESSENGER_ASSISTANT_ROLE or null', () => {
+    const roles = [
+      { id: 'assistant', label: '비서' },
+      { id: 'reviewer', label: '검토' },
+    ]
+    expect(messengerAssistantRoleId({ NAIA_MESSENGER_ASSISTANT_ROLE: 'assistant' }, roles)).toBe('assistant')
+    expect(messengerAssistantRoleId({ NAIA_MESSENGER_ASSISTANT_ROLE: '  reviewer  ' }, roles)).toBe('reviewer')
+    expect(messengerAssistantRoleId({ NAIA_MESSENGER_ASSISTANT_ROLE: 'unknown' }, roles)).toBeNull()
+    expect(messengerAssistantRoleId({ NAIA_MESSENGER_ASSISTANT_ROLE: '   ' }, roles)).toBeNull()
+    expect(messengerAssistantRoleId({}, roles)).toBeNull()
   })
 })
