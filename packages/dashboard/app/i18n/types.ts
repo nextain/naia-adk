@@ -384,6 +384,8 @@ export type TranslationKey =
   | "dec.resolveFailed"
   | "dec.openInDocs"
   | "dec.viewWork"
+  | "dec.expandDetail"
+  | "dec.collapseDetail"
   | "sched.calendarUnit"
   | "sched.viewMode"
   | "sched.workRange"

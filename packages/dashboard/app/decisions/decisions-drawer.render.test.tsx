@@ -190,4 +190,36 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     assert.ok(!html.includes("decision-approve-publish:"))
     assert.ok(!html.includes("decision-reject-publish:"))
   })
+
+  it("승인 항목에 문서 링크와 긴/여러 줄 본문 전문 보기 토글을 노출한다", () => {
+    const approvalDocSnapshot: DecisionsSnapshot = {
+      pending: [
+        {
+          id: "channel-approval:MAIL-217BBD",
+          decisionId: "MAIL-217BBD",
+          kind: "approval",
+          status: "pending",
+          title: "[메일 발송] 고객 안내문 발송",
+          detail: "1. 제목: [메일 발송] 고객 안내문 발송\n2. 요약: 본문 전체를 확인한 뒤 승인할 수 있어야 합니다.\n3. 문서: https://docs.example.test/d/mail01",
+          source: "messenger:업무-요청",
+          path: null,
+          url: "https://docs.example.test/d/mail01",
+          actor: "alpha",
+          method: "approval-code",
+          createdAt: "2026-12-06T00:00:00.000Z",
+          updatedAt: "2026-12-06T00:00:00.000Z",
+        },
+      ],
+      history: [],
+      counts: { total: 1, approvals: 1, notes: 0, workWaits: 0, publish: 0 },
+      warnings: [],
+    }
+    const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={approvalDocSnapshot} />)
+    assert.ok(html.includes('data-testid="decision-doc-link-channel-approval:MAIL-217BBD"'), "approval doc link must render")
+    assert.ok(html.includes('href="https://docs.example.test/d/mail01"'), "approval doc href must match")
+    assert.ok(html.includes('data-testid="decision-expand-channel-approval:MAIL-217BBD"'), "expand toggle must render for multiline detail")
+    assert.ok(html.includes("전문 보기"), "Korean expand label must render")
+    assert.ok(html.includes("whitespace-pre-wrap"), "multiline detail must preserve whitespace")
+    assert.ok(html.includes('data-testid="decision-approve-channel-approval:MAIL-217BBD"'))
+  })
 })

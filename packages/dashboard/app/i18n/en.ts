@@ -383,6 +383,8 @@ export const en = {
   "dec.resolveFailed": "Could not resolve the item. Try again.",
   "dec.openInDocs": "Open in docs",
   "dec.viewWork": "View in work board",
+  "dec.expandDetail": "Show full",
+  "dec.collapseDetail": "Collapse",
   "sched.calendarUnit": "Calendar unit",
   "sched.viewMode": "View mode",
   "sched.workRange": "Work schedule range",

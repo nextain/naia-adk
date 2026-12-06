@@ -382,6 +382,8 @@ export const ko = {
   "dec.resolveFailed": "처리하지 못했습니다. 다시 시도해 주세요.",
   "dec.openInDocs": "문서에서 열기",
   "dec.viewWork": "작업 보드에서 보기",
+  "dec.expandDetail": "전문 보기",
+  "dec.collapseDetail": "접기",
   "sched.calendarUnit": "달력 단위",
   "sched.viewMode": "보기 방식",
   "sched.workRange": "작업 일정 범위",

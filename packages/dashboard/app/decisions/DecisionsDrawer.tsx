@@ -54,8 +54,10 @@ function DecisionRow({
   onResolve: (id: string, action: DecisionAction) => void
 }) {
   const t = useT()
+  const [expanded, setExpanded] = useState(false)
   const href = decisionHref(item)
-  const docLink = item.kind === "work" ? decisionDocHref(item) : null
+  const docLink = item.kind === "work" || item.kind === "approval" ? decisionDocHref(item) : null
+  const isExpandable = Boolean(item.detail && (item.detail.includes("\n") || item.detail.length > 100))
   return (
     <div
       data-testid={`decision-row-${item.id}`}
@@ -69,7 +71,30 @@ function DecisionRow({
           {item.title}
         </span>
       </div>
-      {item.detail && <p className="text-xs text-neutral-400 line-clamp-2 break-words">{item.detail}</p>}
+      {item.detail && (
+        <div className="space-y-1">
+          <p
+            className={
+              expanded
+                ? "text-xs text-neutral-300 whitespace-pre-wrap break-words"
+                : "text-xs text-neutral-400 line-clamp-3 whitespace-pre-wrap break-words"
+            }
+          >
+            {item.detail}
+          </p>
+          {isExpandable && (
+            <button
+              type="button"
+              data-testid={`decision-expand-${item.id}`}
+              aria-expanded={expanded}
+              onClick={() => setExpanded((v) => !v)}
+              className="text-[11px] text-neutral-400 underline hover:text-neutral-200"
+            >
+              {expanded ? t("dec.collapseDetail") : t("dec.expandDetail")}
+            </button>
+          )}
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
         {docLink &&
           (docLink.external ? (
