@@ -2044,3 +2044,103 @@ export function resolveMobileBackAction(state: {
   }
   return "prompt-exit"
 }
+
+export interface CoalescedRefetchOptions {
+  debounceMs?: number
+  minIntervalMs?: number
+}
+
+export interface CoalescedRefetch<T> {
+  trigger: (immediate?: boolean) => Promise<T | undefined>
+  cancel: () => void
+}
+
+export function createCoalescedRefetch<T>(
+  fn: () => Promise<T>,
+  opts: CoalescedRefetchOptions = {},
+): CoalescedRefetch<T> {
+  const debounceMs = Math.max(0, opts.debounceMs ?? 600)
+  const minIntervalMs = Math.max(0, opts.minIntervalMs ?? 1500)
+  let inFlight: Promise<T | undefined> | null = null
+  let dirty = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let lastCompletedAt = 0
+  let pendingResolvers: Array<(value: T | undefined) => void> = []
+  let generation = 0
+
+  const flushResolvers = (value: T | undefined) => {
+    const list = pendingResolvers
+    pendingResolvers = []
+    for (const resolve of list) resolve(value)
+  }
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+
+  const schedule = (delayMs: number) => {
+    clearTimer()
+    timer = setTimeout(() => {
+      timer = null
+      if (inFlight) {
+        dirty = true
+        return
+      }
+      void execute()
+    }, Math.max(0, delayMs))
+  }
+
+  const execute = (): Promise<T | undefined> => {
+    clearTimer()
+    dirty = false
+    const myGen = generation
+    const p = (async () => {
+      try {
+        return await fn()
+      } finally {
+        lastCompletedAt = Date.now()
+        inFlight = null
+        if (myGen === generation && dirty) {
+          dirty = false
+          schedule(minIntervalMs)
+        }
+      }
+    })()
+    inFlight = p
+    void p.then(
+      (val) => flushResolvers(val),
+      () => flushResolvers(undefined),
+    )
+    return p
+  }
+
+  const trigger = (immediate = false): Promise<T | undefined> => {
+    if (inFlight) {
+      if (!immediate) {
+        dirty = true
+      }
+      return inFlight
+    }
+    if (immediate) {
+      return execute()
+    }
+    const sinceLast = lastCompletedAt > 0 ? Date.now() - lastCompletedAt : Number.POSITIVE_INFINITY
+    const waitMs = Math.max(debounceMs, sinceLast < minIntervalMs ? minIntervalMs - sinceLast : 0)
+    return new Promise<T | undefined>((resolve) => {
+      pendingResolvers.push(resolve)
+      schedule(waitMs)
+    })
+  }
+
+  const cancel = () => {
+    generation++
+    dirty = false
+    clearTimer()
+    flushResolvers(undefined)
+  }
+
+  return { trigger, cancel }
+}
