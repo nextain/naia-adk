@@ -2582,3 +2582,117 @@ describe("assistant DM sidebar pinning and fetchMessengerRoles", () => {
     assert.equal(none.otherDms.length, 3)
   })
 })
+
+describe("createCoalescedRefetch & MessengerView refetch coalescing (P0 429 guard)", () => {
+  it("coalesces 50 consecutive trigger() calls into 1 execution", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.createCoalescedRefetch, "function", "createCoalescedRefetch must be exported")
+    const createCoalescedRefetch = mod.createCoalescedRefetch as <T>(
+      fn: () => Promise<T>,
+      opts?: { debounceMs?: number; minIntervalMs?: number },
+    ) => { trigger: (immediate?: boolean) => Promise<T | undefined>; cancel: () => void }
+
+    let calls = 0
+    const refetch = createCoalescedRefetch(
+      async () => {
+        calls++
+        return calls
+      },
+      { debounceMs: 30, minIntervalMs: 60 },
+    )
+
+    const promises: Array<Promise<number | undefined>> = []
+    for (let i = 0; i < 50; i++) {
+      promises.push(refetch.trigger())
+    }
+    await Promise.all(promises)
+    await new Promise((r) => setTimeout(r, 100))
+    refetch.cancel()
+
+    assert.ok(calls >= 1 && calls <= 2, `expected 1..2 coalesced calls for 50 triggers, got ${calls}`)
+    assert.equal(calls, 1)
+  })
+
+  it("enforces maxConcurrent = 1 during in-flight requests and runs at most 1 trailing refresh", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.createCoalescedRefetch, "function", "createCoalescedRefetch must be exported")
+    const createCoalescedRefetch = mod.createCoalescedRefetch as <T>(
+      fn: () => Promise<T>,
+      opts?: { debounceMs?: number; minIntervalMs?: number },
+    ) => { trigger: (immediate?: boolean) => Promise<T | undefined>; cancel: () => void }
+
+    let active = 0
+    let maxConcurrent = 0
+    let calls = 0
+    const refetch = createCoalescedRefetch(
+      async () => {
+        calls++
+        active++
+        maxConcurrent = Math.max(maxConcurrent, active)
+        await new Promise((r) => setTimeout(r, 35))
+        active--
+        return calls
+      },
+      { debounceMs: 20, minIntervalMs: 40 },
+    )
+
+    const first = refetch.trigger(true)
+    // Fire 10 overlapping triggers while first is in-flight
+    for (let i = 0; i < 10; i++) {
+      void refetch.trigger()
+    }
+    // Immediate trigger while in-flight must also share the same in-flight promise
+    const shared = refetch.trigger(true)
+    const [r1, r2] = await Promise.all([first, shared])
+    assert.equal(r1, 1)
+    assert.equal(r2, 1)
+
+    // Wait for trailing execution after minIntervalMs
+    await new Promise((r) => setTimeout(r, 120))
+    refetch.cancel()
+
+    assert.equal(maxConcurrent, 1, `expected maxConcurrent=1, got ${maxConcurrent}`)
+    assert.equal(calls, 2, `expected 1 immediate + 1 trailing call, got ${calls}`)
+  })
+
+  it("cancel() prevents pending debounced timer from executing", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.createCoalescedRefetch, "function", "createCoalescedRefetch must be exported")
+    const createCoalescedRefetch = mod.createCoalescedRefetch as <T>(
+      fn: () => Promise<T>,
+      opts?: { debounceMs?: number; minIntervalMs?: number },
+    ) => { trigger: (immediate?: boolean) => Promise<T | undefined>; cancel: () => void }
+
+    let calls = 0
+    const refetch = createCoalescedRefetch(
+      async () => {
+        calls++
+        return calls
+      },
+      { debounceMs: 40, minIntervalMs: 80 },
+    )
+
+    const p = refetch.trigger()
+    refetch.cancel()
+    const result = await p
+    await new Promise((r) => setTimeout(r, 80))
+
+    assert.equal(result, undefined)
+    assert.equal(calls, 0, `expected 0 calls after cancel(), got ${calls}`)
+  })
+
+  it("MessengerView.tsx wraps refreshChannels and refreshThreads with createCoalescedRefetch and cancels on unmount", async () => {
+    const { readFileSync } = await import("node:fs")
+    const { fileURLToPath } = await import("node:url")
+    const { dirname, join } = await import("node:path")
+    const viewPath = join(dirname(fileURLToPath(import.meta.url)), "MessengerView.tsx")
+    const src = readFileSync(viewPath, "utf8")
+
+    assert.match(src, /createCoalescedRefetch/, "MessengerView.tsx must use createCoalescedRefetch")
+    assert.match(src, /debounceMs:\s*600/, "MessengerView.tsx must configure debounceMs: 600")
+    assert.match(src, /minIntervalMs:\s*1500/, "MessengerView.tsx must configure minIntervalMs: 1500")
+    assert.match(src, /refreshChannels\(true\)/, "initial mount must call refreshChannels(true)")
+    assert.match(src, /refreshThreads\(true\)/, "initial mount must call refreshThreads(true)")
+    assert.match(src, /\.cancel\(\)/, "MessengerView.tsx must cancel coalesced refetchers on unmount")
+  })
+})
