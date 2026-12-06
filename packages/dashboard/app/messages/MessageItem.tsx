@@ -11,7 +11,6 @@ import {
   messageAuthorLabel,
   docLinkKey,
   extractApprovalCodesFromBody,
-  formatApprovalCopyTemplate,
   formatBytes,
   formatMessageTime,
   getMessengerStrings,
@@ -673,7 +672,10 @@ function MessageItemImpl({
       setSpeaking(false)
     }
   }
-  const approvalCodes = !isDeleted && !editing ? extractApprovalCodesFromBody(message.body) : []
+  const approvalCodes =
+    !isDeleted && !editing && message.author_kind !== "human"
+      ? extractApprovalCodesFromBody(message.body)
+      : []
   const deletePreviewText = (() => {
     const singleLine = message.body.replace(/\s+/g, " ").trim()
     return singleLine.length > 80 ? `${singleLine.slice(0, 80)}…` : singleLine
@@ -962,35 +964,6 @@ function MessageItemImpl({
                 </button>
               )
             })}
-            {(() => {
-              const primaryCode = approvalCodes[0]!
-              const tplKey = `tpl:${primaryCode}`
-              const isCopied = copiedKey === tplKey
-              const tplText = formatApprovalCopyTemplate(primaryCode, locale)
-              return (
-                <button
-                  type="button"
-                  data-testid="msg-copy-approve-template-btn"
-                  title={tplText}
-                  onClick={() => {
-                    void handleCopyApproval(tplKey, tplText)
-                  }}
-                  className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1 rounded-md border border-emerald-800/70 bg-emerald-950/50 text-xs font-medium text-emerald-200 hover:bg-emerald-900/60 transition-colors"
-                >
-                  {isCopied ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      <span>{t("msg.copiedShort")} ✓</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5 shrink-0" />
-                      <span>{t("msg.copyApprovalTemplate")}</span>
-                    </>
-                  )}
-                </button>
-              )
-            })()}
           </div>
         )}
         {!isDeleted && message.attachments.length > 0 && (
