@@ -2268,6 +2268,19 @@ describe("WorkspaceDrawer calendar & work dashboard helpers", () => {
     assert.equal(groupMap["ops"], 2)
     assert.equal(groupMap["qa-team"], 1)
   })
+
+  it("summarizeWorkspaceWork classifies canonical 'open' status as inProgress", async () => {
+    const mod = (await import("./WorkspaceDrawer.tsx")) as Record<string, unknown>
+    const summarizeWorkspaceWork = mod.summarizeWorkspaceWork as (
+      items: Array<{ id: string; title: string; status: string }>,
+    ) => { total: number; inProgress: number; pending: number; done: number; groups: Array<{ key: string; count: number }> }
+
+    const summary = summarizeWorkspaceWork([{ id: "w1", title: "t", status: "open" }])
+    assert.equal(summary.total, 1)
+    assert.equal(summary.inProgress, 1)
+    assert.equal(summary.pending, 0)
+    assert.equal(summary.done, 0)
+  })
 })
 
 describe("Approval code extraction & template helpers", () => {
