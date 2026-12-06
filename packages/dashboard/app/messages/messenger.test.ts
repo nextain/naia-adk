@@ -2981,3 +2981,24 @@ describe("voice STT & TTS pure helpers (Phase 1)", () => {
     assert.equal(stripMarkdownForSpeech("```js\nonlyCode()\n```"), "")
   })
 })
+
+describe("P0 mobile UX hotfix: unreadTargetSelector", () => {
+  it("unreadTargetSelector matches actual sidebar channel and thread DOM attributes", async () => {
+    const mod = (await import("./MessengerView.tsx")) as Record<string, unknown>
+    const unreadTargetSelector = mod.unreadTargetSelector as (target: {
+      kind: "channel" | "thread"
+      id: string
+      channelId: string
+      unread: number
+    }) => string
+    assert.equal(typeof unreadTargetSelector, "function", "unreadTargetSelector must be exported from MessengerView.tsx")
+    assert.equal(
+      unreadTargetSelector({ kind: "channel", id: "ch-work", channelId: "ch-work", unread: 2 }),
+      '[data-testid="channel-item"][data-channel-id="ch-work"]',
+    )
+    assert.equal(
+      unreadTargetSelector({ kind: "thread", id: "th-99", channelId: "ch-work", unread: 1 }),
+      '[data-testid="sidebar-thread-item-th-99"]',
+    )
+  })
+})
