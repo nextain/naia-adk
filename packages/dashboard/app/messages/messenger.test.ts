@@ -2198,3 +2198,73 @@ describe("WorkspaceDrawer docs helpers (dir parsing, flattenPortalTree, pickDefa
     )
   })
 })
+
+describe("WorkspaceDrawer calendar & work dashboard helpers", () => {
+  it("buildCalendarMonthGrid builds Sunday-start 35 or 42 cells with month boundaries", async () => {
+    const mod = (await import("./WorkspaceDrawer.tsx")) as Record<string, unknown>
+    assert.equal(typeof mod.buildCalendarMonthGrid, "function", "buildCalendarMonthGrid must be exported")
+    const buildCalendarMonthGrid = mod.buildCalendarMonthGrid as (
+      year: number,
+      monthIndex0: number,
+    ) => Array<{ dateStr: string; day: number; inCurrentMonth: boolean }>
+
+    // 2026-12: Dec 1 is Tuesday (dow=2), 31 days -> 2+31=33 -> 35 cells
+    const dec2026 = buildCalendarMonthGrid(2026, 11)
+    assert.equal(dec2026.length, 35)
+    assert.equal(dec2026[0]?.dateStr, "2026-11-29")
+    assert.equal(dec2026[0]?.inCurrentMonth, false)
+    assert.equal(dec2026[2]?.dateStr, "2026-12-01")
+    assert.equal(dec2026[2]?.day, 1)
+    assert.equal(dec2026[2]?.inCurrentMonth, true)
+    assert.equal(dec2026[32]?.dateStr, "2026-12-31")
+    assert.equal(dec2026[32]?.inCurrentMonth, true)
+    assert.equal(dec2026[34]?.dateStr, "2027-01-02")
+    assert.equal(dec2026[34]?.inCurrentMonth, false)
+
+    // 2026-08: Aug 1 is Saturday (dow=6), 31 days -> 6+31=37 -> 42 cells
+    const aug2026 = buildCalendarMonthGrid(2026, 7)
+    assert.equal(aug2026.length, 42)
+    assert.equal(aug2026[6]?.dateStr, "2026-08-01")
+    assert.equal(aug2026[6]?.inCurrentMonth, true)
+  })
+
+  it("groupScheduleByDate groups schedule items by YYYY-MM-DD from startDate, start_at, or date", async () => {
+    const mod = (await import("./WorkspaceDrawer.tsx")) as Record<string, unknown>
+    assert.equal(typeof mod.groupScheduleByDate, "function", "groupScheduleByDate must be exported")
+    const groupScheduleByDate = mod.groupScheduleByDate as (
+      items: Array<{ id: string; title: string; startDate?: string; start_at?: string; date?: string }>,
+    ) => Record<string, Array<{ id: string; title: string }>>
+
+    const grouped = groupScheduleByDate([
+      { id: "1", title: "A", startDate: "2026-12-10" },
+      { id: "2", title: "B", start_at: "2026-12-10T14:00:00Z" },
+      { id: "3", title: "C", date: "2026-12-15" },
+    ])
+    assert.equal(grouped["2026-12-10"]?.length, 2)
+    assert.equal(grouped["2026-12-15"]?.length, 1)
+  })
+
+  it("summarizeWorkspaceWork counts statuses and aggregates dynamic groups", async () => {
+    const mod = (await import("./WorkspaceDrawer.tsx")) as Record<string, unknown>
+    assert.equal(typeof mod.summarizeWorkspaceWork, "function", "summarizeWorkspaceWork must be exported")
+    const summarizeWorkspaceWork = mod.summarizeWorkspaceWork as (
+      items: Array<{ id: string; title: string; role: string; status: string; group_id?: string | null; group?: string | null }>,
+    ) => { total: number; inProgress: number; pending: number; done: number; groups: Array<{ key: string; count: number }> }
+
+    const summary = summarizeWorkspaceWork([
+      { id: "w1", title: "T1", role: "dev", status: "running", group_id: "platform" },
+      { id: "w2", title: "T2", role: "dev", status: "review", group: "platform" },
+      { id: "w3", title: "T3", role: "ops", status: "pending" },
+      { id: "w4", title: "T4", role: "qa", status: "completed", group: "qa-team" },
+      { id: "w5", title: "T5", role: "ops", status: "blocked" },
+    ])
+    assert.equal(summary.total, 5)
+    assert.equal(summary.inProgress, 2)
+    assert.equal(summary.pending, 2)
+    assert.equal(summary.done, 1)
+    const groupMap = Object.fromEntries(summary.groups.map((g) => [g.key, g.count]))
+    assert.equal(groupMap["platform"], 2)
+    assert.equal(groupMap["ops"], 2)
+    assert.equal(groupMap["qa-team"], 1)
+  })
+})
