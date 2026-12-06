@@ -2268,3 +2268,45 @@ describe("WorkspaceDrawer calendar & work dashboard helpers", () => {
     assert.equal(groupMap["qa-team"], 1)
   })
 })
+
+describe("Approval code extraction & template helpers", () => {
+  it("extractApprovalCodesFromBody extracts known prefixes and backtick codes, ignores URLs/words, deduplicates and caps at 5", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.extractApprovalCodesFromBody, "function", "extractApprovalCodesFromBody must be exported")
+    const extract = mod.extractApprovalCodesFromBody as (body: string) => string[]
+
+    // Known prefixes + backtick-wrapped code + deduplication
+    const body = [
+      "배포 요청: DEPLOY-86CD51 확인 부탁드립니다.",
+      "메일 발송: MAIL-1A2B3C (중복: DEPLOY-86CD51)",
+      "커스텀 코드: `PLAN-9F8E7D`",
+      "일반 URL: https://example.com/DEPLOY-999999/test?code=MAIL-888888",
+      "일반 단어: well-known, multi-step-1234, foo-bar123",
+    ].join("\n")
+    assert.deepEqual(extract(body), ["DEPLOY-86CD51", "MAIL-1A2B3C", "PLAN-9F8E7D"])
+
+    // Cap at 5 unique codes
+    const many = "DEPLOY-AAAA11 MAIL-BBBB22 APPROVE-CCCC33 ADK-DDDD44 NAIA-EEEE55 AX-FFFF66 PROD-GGGG77"
+    assert.deepEqual(extract(many), [
+      "DEPLOY-AAAA11",
+      "MAIL-BBBB22",
+      "APPROVE-CCCC33",
+      "ADK-DDDD44",
+      "NAIA-EEEE55",
+    ])
+
+    // Empty / non-matching
+    assert.deepEqual(extract(""), [])
+    assert.deepEqual(extract("hello-world test-1234 https://naia.land/d/ADK-123456"), [])
+  })
+
+  it("formatApprovalCopyTemplate formats ko and en approval copy templates", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.formatApprovalCopyTemplate, "function", "formatApprovalCopyTemplate must be exported")
+    const format = mod.formatApprovalCopyTemplate as (code: string, locale?: "ko" | "en") => string
+
+    assert.equal(format("DEPLOY-86CD51", "ko"), "DEPLOY-86CD51 승인")
+    assert.equal(format("DEPLOY-86CD51", "en"), "DEPLOY-86CD51 approve")
+    assert.equal(format("MAIL-1A2B3C"), "MAIL-1A2B3C 승인")
+  })
+})

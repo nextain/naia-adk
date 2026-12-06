@@ -3105,4 +3105,54 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.ok(enWorkHtml.includes("Done"), "en done card must render")
     assert.ok(enWorkHtml.includes("All Groups"), "en all groups chip must render")
   })
+
+  it("MessageItem renders approval code copy bar for detected codes and guards msg-delete behind 2-step confirm modal", async () => {
+    const { MessageItem } = await import("./MessageItem.tsx")
+    const approvalMsg = msg({
+      id: "m-approval-copy",
+      author_id: "me",
+      author_kind: "human",
+      body: "배포 승인 부탁드립니다: DEPLOY-86CD51 및 `PLAN-1A2B3C`",
+    })
+
+    const koHtml = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={approvalMsg}
+          viewerId="me"
+          viewerKind="human"
+          onDelete={() => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.match(koHtml, /data-testid="msg-approval-code-bar"/)
+    assert.match(koHtml, /data-testid="msg-copy-code-btn"/)
+    assert.match(koHtml, /data-testid="msg-copy-approve-template-btn"/)
+    assert.ok(koHtml.includes("DEPLOY-86CD51"), "detected DEPLOY code must render in copy bar")
+    assert.ok(koHtml.includes("PLAN-1A2B3C"), "detected backtick code must render in copy bar")
+
+    const deletedHtml = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={{ ...approvalMsg, deleted_at: "2026-12-06T00:00:00Z" }}
+          viewerId="me"
+          viewerKind="human"
+          onDelete={() => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.doesNotMatch(deletedHtml, /data-testid="msg-approval-code-bar"/)
+
+    const { readFileSync } = await import("node:fs")
+    const { resolve } = await import("node:path")
+    const src = readFileSync(resolve(process.cwd(), "app/messages/MessageItem.tsx"), "utf8")
+    const delIdx = src.indexOf('data-testid="msg-delete"')
+    assert.ok(delIdx > 0, "msg-delete button must exist in MessageItem.tsx")
+    const delBlock = src.slice(delIdx, delIdx + 320)
+    assert.doesNotMatch(delBlock, /handleDelete\(/, "msg-delete click must NOT call handleDelete directly")
+    assert.match(delBlock, /setConfirmDeleteOpen\(true\)/, "msg-delete click must open confirm modal")
+    assert.match(src, /data-testid="msg-delete-confirm-modal"/, "confirm modal must exist")
+    assert.match(src, /data-testid="msg-delete-cancel-btn"/, "confirm modal cancel button must exist")
+    assert.match(src, /data-testid="msg-delete-confirm-btn"/, "confirm modal confirm button must exist")
+  })
 })
