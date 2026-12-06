@@ -16,7 +16,7 @@ import {
 import { appendDecisionAudit, assertDecisionAuditWritable, backfillApprovalAuditForMessage, messengerApprovalAuditEntry } from '../decisions-service.js'
 import { MessengerWatch } from '../messenger-watch.js'
 import { validateAttachment, parseMultipartAttachment, parseMultipartAvatar, MAX_ATTACHMENT_BYTES, MAX_AVATAR_BYTES } from '../messenger-attachments.js'
-import { messengerAssistantRoleId, messengerRoleIds, messengerRoles } from '../messenger-roles.js'
+import { messengerAssistantRoleId, messengerRoleIds, messengerRoles, resolveCompanyAssistantRoleId } from '../messenger-roles.js'
 import { MessengerPushDispatcher, type PushSender } from '../messenger-push.js'
 
 export interface PushNotificationPayload {
@@ -32,6 +32,7 @@ export interface PushNotifier {
 }
 
 export interface MessengerOptions {
+  adkRoot?: string
   dbPath?: string; now?: () => number; dashboardUrl?: string; tokensFile?: string
   /** Folder the API writes wakes into; defaults to NAIA_MESSENGER_WAKE_SPOOL_DIR or wake-spool next to the DB. */
   wakeSpoolDir?: string
@@ -278,7 +279,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   app.get('/roles', async req => {
     actor(req)
     const roles = messengerRoles()
-    return { roles, assistantRoleId: messengerAssistantRoleId(process.env, roles) }
+    return { roles, assistantRoleId: messengerAssistantRoleId(process.env, roles, resolveCompanyAssistantRoleId(opts.adkRoot ?? root)) }
   })
   app.get('/groups', async req => {
     actor(req)
