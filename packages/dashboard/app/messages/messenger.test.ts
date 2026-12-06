@@ -3002,3 +3002,84 @@ describe("P0 mobile UX hotfix: unreadTargetSelector", () => {
     )
   })
 })
+
+describe("WorkspaceDrawer layoutWeekSpanBars", () => {
+  it("lays out 3-day span, week-boundary clamping, overlapping lanes, and excludes single-day events", async () => {
+    const mod = (await import("./WorkspaceDrawer.tsx")) as Record<string, unknown>
+    assert.equal(typeof mod.layoutWeekSpanBars, "function", "layoutWeekSpanBars must be exported from WorkspaceDrawer.tsx")
+    assert.equal(typeof mod.buildCalendarMonthGrid, "function", "buildCalendarMonthGrid must be exported")
+    const buildCalendarMonthGrid = mod.buildCalendarMonthGrid as (y: number, m0: number) => Array<{
+      dateStr: string
+      day: number
+      inCurrentMonth: boolean
+    }>
+    const layoutWeekSpanBars = mod.layoutWeekSpanBars as (
+      weekCells: Array<{ dateStr: string; day: number; inCurrentMonth: boolean }>,
+      events: Array<Record<string, unknown>>,
+      maxLanes?: number,
+    ) => {
+      bars: Array<{
+        event: { id: string }
+        startCol: number
+        span: number
+        lane: number
+        continuesLeft: boolean
+        continuesRight: boolean
+        clampedStart: string
+        clampedEnd: string
+      }>
+      hiddenByCol: number[]
+    }
+
+    // December 2026: week 0 is 2026-11-29 (Sun) .. 2026-12-05 (Sat)
+    // week 1 is 2026-12-06 (Sun) .. 2026-12-12 (Sat)
+    const grid = buildCalendarMonthGrid(2026, 11)
+    const week1 = grid.slice(7, 14)
+    assert.equal(week1[0].dateStr, "2026-12-06")
+    assert.equal(week1[6].dateStr, "2026-12-12")
+
+    const events = [
+      // 3-day event fully inside week1: Mon 2026-12-07 .. Wed 2026-12-09 (cols 2..4, span 3)
+      { id: "ev-3day", title: "전사 워크숍", startDate: "2026-12-07", endDate: "2026-12-09", category: "company" },
+      // Overlapping 2-day event on Tue..Wed (cols 3..4) -> must go to lane 1
+      { id: "ev-overlap", title: "디자인 리뷰", startDate: "2026-12-08", endDate: "2026-12-09", category: "company" },
+      // Cross-week event starting before week1 and ending after week1 -> clamped cols 1..7, continuesLeft & continuesRight
+      { id: "ev-cross", title: "장기 출장", startDate: "2026-12-04", endDate: "2026-12-14", layer: "personal" },
+      // Single-day event -> must be excluded from span bars
+      { id: "ev-single", title: "치과 검진", startDate: "2026-12-07", endDate: "2026-12-07", layer: "personal" },
+    ]
+
+    const { bars, hiddenByCol } = layoutWeekSpanBars(week1, events, 3)
+    assert.equal(bars.length, 3, "single-day event must be excluded")
+    assert.deepEqual(hiddenByCol, [0, 0, 0, 0, 0, 0, 0])
+
+    const crossBar = bars.find((b) => b.event.id === "ev-cross")
+    assert.ok(crossBar, "cross-week event must be present")
+    assert.equal(crossBar.startCol, 1)
+    assert.equal(crossBar.span, 7)
+    assert.equal(crossBar.continuesLeft, true)
+    assert.equal(crossBar.continuesRight, true)
+    assert.equal(crossBar.clampedStart, "2026-12-06")
+    assert.equal(crossBar.clampedEnd, "2026-12-12")
+    assert.equal(crossBar.lane, 0, "personal event sorts first into lane 0")
+
+    const threeDayBar = bars.find((b) => b.event.id === "ev-3day")
+    assert.ok(threeDayBar, "3-day event must be present")
+    assert.equal(threeDayBar.startCol, 2)
+    assert.equal(threeDayBar.span, 3)
+    assert.equal(threeDayBar.continuesLeft, false)
+    assert.equal(threeDayBar.continuesRight, false)
+    assert.equal(threeDayBar.lane, 1)
+
+    const overlapBar = bars.find((b) => b.event.id === "ev-overlap")
+    assert.ok(overlapBar, "overlapping event must be present")
+    assert.equal(overlapBar.startCol, 3)
+    assert.equal(overlapBar.span, 2)
+    assert.equal(overlapBar.lane, 2, "overlapping event must be placed on a distinct lane")
+
+    // Verify maxLanes=2 hides the 3rd overlapping bar and records hiddenByCol on cols 3..4 (0-based indices 2..3)
+    const capped = layoutWeekSpanBars(week1, events, 2)
+    assert.equal(capped.bars.length, 2)
+    assert.deepEqual(capped.hiddenByCol, [0, 0, 1, 1, 0, 0, 0])
+  })
+})
