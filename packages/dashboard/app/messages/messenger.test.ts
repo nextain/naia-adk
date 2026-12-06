@@ -2531,3 +2531,54 @@ describe("Group client helpers (Stage 4)", () => {
     })
   })
 })
+
+describe("assistant DM sidebar pinning and fetchMessengerRoles", () => {
+  it("fetchMessengerRoles preserves roles and assistantRoleId from /roles response", async () => {
+    const mod = await import("./messenger.ts") as Record<string, unknown>
+    assert.equal(typeof mod.fetchMessengerRoles, "function", "fetchMessengerRoles must be exported")
+    const fetchMessengerRoles = mod.fetchMessengerRoles as (
+      fetchFn?: typeof fetch,
+    ) => Promise<{ roles: Array<{ id: string; label: string }>; assistantRoleId: string | null }>
+
+    const mockFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          roles: [
+            { id: "assistant", label: "비서" },
+            { id: "reviewer", label: "검토" },
+          ],
+          assistantRoleId: "assistant",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof fetch
+
+    const res = await fetchMessengerRoles(mockFetch)
+    assert.equal(res.assistantRoleId, "assistant")
+    assert.equal(res.roles.length, 2)
+  })
+
+  it("partitionSidebarDms separates pinned assistant DM without duplicates", async () => {
+    const mod = await import("./messenger.ts") as Record<string, unknown>
+    assert.equal(typeof mod.partitionSidebarDms, "function", "partitionSidebarDms must be exported")
+    const partitionSidebarDms = mod.partitionSidebarDms as (
+      dmChannels: Array<{ id: string; name: string; kind: "dm"; unread: number }>,
+      pinnedAssistantId: string | null | undefined,
+    ) => { pinnedDm: { id: string } | null; otherDms: Array<{ id: string }> }
+
+    const dms = [
+      { id: "dm:reviewer", name: "reviewer", kind: "dm" as const, unread: 0 },
+      { id: "dm:assistant", name: "assistant", kind: "dm" as const, unread: 2 },
+      { id: "dm:ops", name: "ops", kind: "dm" as const, unread: 0 },
+    ]
+    const partitioned = partitionSidebarDms(dms, "assistant")
+    assert.equal(partitioned.pinnedDm?.id, "dm:assistant")
+    assert.deepEqual(
+      partitioned.otherDms.map((d) => d.id),
+      ["dm:reviewer", "dm:ops"],
+    )
+
+    const none = partitionSidebarDms(dms, null)
+    assert.equal(none.pinnedDm, null)
+    assert.equal(none.otherDms.length, 3)
+  })
+})

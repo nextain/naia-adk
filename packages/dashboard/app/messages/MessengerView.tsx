@@ -56,7 +56,10 @@ import {
   loadAvatars,
   loadChannels,
   loadCollapsedThreadChannels,
+  fetchMessengerRoles,
   loadRoles,
+  partitionSidebarDms,
+  PINNED_ASSISTANT_DM_STORAGE_KEY,
   loadThreads,
   resolveMobileBackAction,
   pinMessage,
@@ -306,6 +309,10 @@ export function ChannelList({
   threadUnreadByRoot,
   onSelectThread,
   onReorder,
+  assistantRoleId,
+  pinnedAssistantId,
+  onStartDm,
+  onTogglePinAssistantDm,
 }: {
   channels: Channel[]
   activeId: string | null
@@ -317,6 +324,10 @@ export function ChannelList({
   threadUnreadByRoot?: Record<string, number>
   onSelectThread?: (t: ChannelThread) => void
   onReorder?: (nextChannels: Channel[], order: string[]) => void
+  assistantRoleId?: string | null
+  pinnedAssistantId?: string | null
+  onStartDm?: (peerId: string) => void
+  onTogglePinAssistantDm?: (channelId: string) => void
 }) {
   const S = getMessengerStrings(useLocale())
   const t = useT()
@@ -335,6 +346,12 @@ export function ChannelList({
   const [dragOverId, setDragOverId] = useState<string | null>(null)
   const regularChannels = channels.filter((c) => c.kind !== "dm")
   const dmChannels = channels.filter((c) => c.kind === "dm")
+  const effectivePinnedId = (pinnedAssistantId ?? "").trim() || (assistantRoleId ?? "").trim() || null
+  const { pinnedDm, otherDms } = partitionSidebarDms(dmChannels, effectivePinnedId)
+  const assistantRoleLabel =
+    assistantRoleId && roles?.length
+      ? (roles.find((r) => r.id === assistantRoleId)?.label ?? assistantRoleId)
+      : (assistantRoleId ?? "")
   const uncategorizedChannels = regularChannels.filter((c) => !c.category || !c.category.trim())
   const categoryMap = new Map<string, Channel[]>()
   for (const c of regularChannels) {
@@ -491,6 +508,26 @@ export function ChannelList({
 
   return (
     <nav aria-label={S.channelList} data-testid="channel-list" className="py-2">
+      {(pinnedDm || assistantRoleId) && (
+        <div data-testid="assistant-dm-section" className="mb-3 border-b border-neutral-800/80 pb-2">
+          <div className="px-3 pb-1 text-xs font-semibold text-blue-400">{t("msg.assistantAi")}</div>
+          {pinnedDm ? (
+            <ul>{renderChannelItem(pinnedDm)}</ul>
+          ) : assistantRoleId ? (
+            <div className="mx-1.5">
+              <button
+                type="button"
+                data-testid="assistant-dm-quick-open"
+                onClick={() => onStartDm?.(assistantRoleId)}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[15px] sm:text-sm text-neutral-300 hover:bg-neutral-800/70 hover:text-white transition-colors"
+              >
+                <User className="w-4 h-4 shrink-0 text-blue-400" />
+                <span className="truncate flex-1">{assistantRoleLabel || t("msg.assistantQuickOpen")}</span>
+              </button>
+            </div>
+          ) : null}
+        </div>
+      )}
       {regularChannels.length > 0 && (
         <div className="mb-3">
           <div className="px-3 pb-1 text-xs font-semibold text-neutral-500">{S.channels}</div>
@@ -517,10 +554,10 @@ export function ChannelList({
           })}
         </div>
       )}
-      {dmChannels.length > 0 && (
+      {otherDms.length > 0 && (
         <div className="mb-3 border-t border-neutral-800/80 pt-2">
           <div className="px-3 pb-1 text-xs font-semibold text-neutral-500">{S.dms}</div>
-          <ul>{dmChannels.map(renderChannelItem)}</ul>
+          <ul>{otherDms.map(renderChannelItem)}</ul>
         </div>
       )}
     </nav>
@@ -1918,13 +1955,35 @@ export function MessengerView({
 
   // @ 자동 완성 역할 목록은 서버 설정을 따른다(못 받으면 기본 목록).
   const [, setRolesVersion] = useState(0)
+  const [assistantRoleId, setAssistantRoleId] = useState<string | null>(null)
+  // localStorage key: naia_pinned_assistant_dm (via PINNED_ASSISTANT_DM_STORAGE_KEY)
+  const [pinnedAssistantId, setPinnedAssistantId] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null
+    try {
+      const saved = window.localStorage.getItem(PINNED_ASSISTANT_DM_STORAGE_KEY)
+      return saved && saved.trim() ? saved.trim() : null
+    } catch {
+      return null
+    }
+  })
+  const togglePinAssistantDm = useCallback((channelId: string) => {
+    setPinnedAssistantId((prev) => {
+      const next = prev === channelId ? null : channelId
+      try {
+        if (next) window.localStorage.setItem(PINNED_ASSISTANT_DM_STORAGE_KEY, next)
+        else window.localStorage.removeItem(PINNED_ASSISTANT_DM_STORAGE_KEY)
+      } catch {}
+      return next
+    })
+  }, [])
   useEffect(() => {
     if (disableStream) return
     let alive = true
-    loadRoles(f)
-      .then((roles) => {
+    fetchMessengerRoles(f)
+      .then(({ roles, assistantRoleId: nextAssistantId }) => {
         if (!alive) return
         setMentionRoles(roles)
+        setAssistantRoleId(nextAssistantId)
         setRolesVersion((v) => v + 1)
       })
       .catch(() => undefined)
@@ -3082,6 +3141,18 @@ export function MessengerView({
               onReorder={(nextChannels, order) => {
                 setState((s) => ({ ...s, channels: nextChannels }))
                 void reorderChannels(order, f).catch(() => {})
+              }}
+              assistantRoleId={assistantRoleId}
+              pinnedAssistantId={pinnedAssistantId}
+              onTogglePinAssistantDm={togglePinAssistantDm}
+              onStartDm={(peerId) => {
+                void openDm(peerId, f).then((dm) => {
+                  setState((s) => ({
+                    ...s,
+                    channels: s.channels.some((c) => c.id === dm.id) ? s.channels : [...s.channels, dm],
+                  }))
+                  selectChannel(dm)
+                }).catch(() => undefined)
               }}
             />
           </div>

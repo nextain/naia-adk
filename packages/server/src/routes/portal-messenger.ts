@@ -16,7 +16,7 @@ import {
 import { appendDecisionAudit, assertDecisionAuditWritable, backfillApprovalAuditForMessage, messengerApprovalAuditEntry } from '../decisions-service.js'
 import { MessengerWatch } from '../messenger-watch.js'
 import { validateAttachment, parseMultipartAttachment, parseMultipartAvatar, MAX_ATTACHMENT_BYTES, MAX_AVATAR_BYTES } from '../messenger-attachments.js'
-import { messengerRoleIds, messengerRoles } from '../messenger-roles.js'
+import { messengerAssistantRoleId, messengerRoleIds, messengerRoles } from '../messenger-roles.js'
 import { MessengerPushDispatcher, type PushSender } from '../messenger-push.js'
 
 export interface PushNotificationPayload {
@@ -275,7 +275,11 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     return result
   })
   // The roles @mentions and DMs reach, so the dashboard offers the same list the server wakes.
-  app.get('/roles', async req => { actor(req); return { roles: messengerRoles() } })
+  app.get('/roles', async req => {
+    actor(req)
+    const roles = messengerRoles()
+    return { roles, assistantRoleId: messengerAssistantRoleId(process.env, roles) }
+  })
   app.get('/groups', async req => {
     actor(req)
     return { groups: store.listGroups() }
