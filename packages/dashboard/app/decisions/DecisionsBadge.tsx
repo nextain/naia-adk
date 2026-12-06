@@ -7,9 +7,8 @@ import { formatMessage } from "../i18n/index.ts"
 import { useT } from "../i18n/provider.tsx"
 
 // Single amber human-review badge (`결재/확인 N`) + right-side quick drawer.
-// `null` hides the badge (public domain or unreachable API); `0` shows subtly
-// while keeping the drawer accessible. `initialCount` is a test seam: when set,
-// no network fetch runs on mount.
+// Hidden when `count === null || count === 0`; shown only when `count > 0`.
+// `initialCount` is a test seam: when set, no network fetch runs on mount.
 export function DecisionsBadge({ initialCount }: { initialCount?: number | null }) {
   const t = useT()
   const [count, setCount] = useState<number | null>(initialCount ?? null)
@@ -34,7 +33,7 @@ export function DecisionsBadge({ initialCount }: { initialCount?: number | null 
 
   return (
     <>
-      {count !== null && (
+      {count !== null && count > 0 && (
         <button
           type="button"
           data-testid="decisions-badge"
@@ -42,11 +41,7 @@ export function DecisionsBadge({ initialCount }: { initialCount?: number | null 
           aria-label={formatMessage(t("nav.reviewBadge"), { count })}
           title={t("nav.reviewTitle")}
           aria-expanded={open}
-          className={`whitespace-nowrap px-2 sm:px-3 py-1 sm:py-1.5 rounded-md text-[12px] sm:text-sm font-medium transition-colors ${
-            count > 0
-              ? "bg-amber-600 text-white hover:bg-amber-500"
-              : "border border-amber-900/60 text-amber-400/70 hover:text-amber-300"
-          }`}
+          className="whitespace-nowrap px-2 sm:px-3 py-1 sm:py-1.5 rounded-md text-[12px] sm:text-sm font-medium transition-colors bg-amber-600 text-white hover:bg-amber-500"
         >
           {formatMessage(t("nav.reviewBadge"), { count })}
         </button>

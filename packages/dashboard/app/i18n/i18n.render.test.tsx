@@ -116,13 +116,13 @@ describe("dual-locale chrome: ko shows Korean, en shows zero Korean", () => {
   it("defaults to ko without a provider (backward compatibility)", () => {
     const html = renderToStaticMarkup(<AxMessengerPage />)
     assert.ok(html.includes("Matrix 계정"))
-    const navHtml = renderToStaticMarkup(<Nav initialTheme="light" initialFontSize="md" />)
+    const navHtml = renderToStaticMarkup(<Nav initialTheme="light" initialFontSize="md" initialSettingsOpen={true} />)
     assert.ok(navHtml.includes(">문서<") || navHtml.includes("문서"))
   })
 
   it("Nav renders the EN|KO switcher and localized tabs", () => {
     const koHtml = renderKo(
-      <Nav initialTheme="light" initialFontSize="md" hasBoard={true} hasLedger={false} hasMessenger={true} hasAxMessenger={true} todoBadgeCount={3} />,
+      <Nav initialTheme="light" initialFontSize="md" hasBoard={true} hasLedger={false} hasMessenger={true} hasAxMessenger={true} todoBadgeCount={3} initialSettingsOpen={true} />,
     )
     assert.ok(koHtml.includes('data-testid="locale-switcher"'))
     assert.ok(koHtml.includes('data-testid="locale-btn-en"'))
@@ -132,7 +132,7 @@ describe("dual-locale chrome: ko shows Korean, en shows zero Korean", () => {
     assert.equal(koHtml.includes(">할 일 3<"), false)
 
     const enHtml = renderEn(
-      <Nav initialTheme="light" initialFontSize="md" hasBoard={true} hasLedger={false} hasMessenger={true} hasAxMessenger={true} todoBadgeCount={3} />,
+      <Nav initialTheme="light" initialFontSize="md" hasBoard={true} hasLedger={false} hasMessenger={true} hasAxMessenger={true} todoBadgeCount={3} initialSettingsOpen={true} />,
     )
     assert.ok(enHtml.includes('data-testid="locale-switcher"'))
     assert.ok(enHtml.includes(">Docs<"))
