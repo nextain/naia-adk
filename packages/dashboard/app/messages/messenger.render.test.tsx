@@ -3430,3 +3430,113 @@ describe("Workspace approval badge, popup button, icon-only controls, compact lo
     assert.equal(overviewLink?.href, "/overview", "DEV_NAV_LINKS overview must point to /overview")
   })
 })
+
+describe("P0 묶음 B: unread jump controls, PWA exit confirm modal, and push onboarding prompt", () => {
+  it("renders floating unread jump controls when unread channels exist and hides when none", () => {
+    const s = state()
+    s.channels = s.channels.map((c, idx) => (idx === 0 ? { ...c, unread: 3 } : { ...c, unread: 0 }))
+    const htmlWithUnread = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView initialState={s} initialChannelId="work" disableStream now={now} />
+      </I18nProvider>,
+    )
+    assert.ok(htmlWithUnread.includes('data-testid="unread-jump-controls"'), "must render unread-jump-controls")
+    assert.ok(htmlWithUnread.includes('data-testid="unread-jump-prev"'), "must render unread-jump-prev")
+    assert.ok(htmlWithUnread.includes('data-testid="unread-jump-next"'), "must render unread-jump-next")
+
+    const sNone = state()
+    sNone.channels = sNone.channels.map((c) => ({ ...c, unread: 0 }))
+    const htmlNoUnread = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView initialState={sNone} initialChannelId="work" disableStream now={now} />
+      </I18nProvider>,
+    )
+    assert.ok(!htmlNoUnread.includes('data-testid="unread-jump-controls"'), "must hide unread-jump-controls when 0 unread")
+  })
+
+  it("renders pwa-exit-confirm-modal and pwa-push-onboarding-prompt when open", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView
+          initialState={state()}
+          initialChannelId="work"
+          disableStream
+          now={now}
+          initialExitConfirmOpen
+          initialPushPromptOpen
+        />
+      </I18nProvider>,
+    )
+    assert.ok(html.includes('data-testid="pwa-exit-confirm-modal"'), "must render pwa-exit-confirm-modal")
+    assert.ok(html.includes("앱을 종료할까요?"), "exit modal must show confirmation message")
+    assert.ok(html.includes('data-testid="pwa-push-onboarding-prompt"'), "must render pwa-push-onboarding-prompt")
+    assert.ok(html.includes("알림 켜기"), "push prompt must show enable button")
+    assert.ok(html.includes("나중에"), "push prompt must show later button")
+  })
+})
+
+describe("WorkspaceDrawer schedule legend, spanning cells, milestone highlight, and list icon parity", () => {
+  it("renders legend, spanning multi-day cells, selected day summary, and matching kind icons in calendar & list views", async () => {
+    const { WorkspaceDrawer } = await import("./WorkspaceDrawer")
+    const items = [
+      { id: "c1", title: "전사 워크숍", startDate: "2026-12-06", endDate: "2026-12-08", category: "company" },
+      { id: "m1", title: "v2 출시 마일스톤", startDate: "2026-12-06", kind: "milestone" },
+      { id: "p1", title: "치과 검진", startDate: "2026-12-06", layer: "personal" as const },
+    ]
+
+    const htmlCal = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="schedule"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialSelectedCalDate="2026-12-06"
+          initialData={{ schedule: items }}
+        />
+      </I18nProvider>,
+    )
+
+    assert.ok(htmlCal.includes('data-testid="workspace-schedule-legend"'), "legend must be rendered")
+    assert.ok(htmlCal.includes("개인"), "legend must include personal label")
+    assert.ok(htmlCal.includes("마일스톤"), "legend must include milestone label")
+    assert.ok(htmlCal.includes("회사"), "legend must include company label")
+
+    assert.ok(htmlCal.includes('data-testid="workspace-cal-day-2026-12-06"'), "Dec 6 cell must exist")
+    assert.ok(htmlCal.includes('data-testid="workspace-cal-day-2026-12-07"'), "Dec 7 cell must exist")
+    assert.ok(htmlCal.includes('data-testid="workspace-cal-day-2026-12-08"'), "Dec 8 cell must exist")
+    assert.ok(htmlCal.includes("전사 워크숍"), "calendar cell must show title preview for spanning event")
+
+    assert.ok(htmlCal.includes('data-testid="workspace-schedule-selected-day"'), "selected day section must exist")
+    assert.ok(
+      htmlCal.includes("2026-12-06 (개인 1 · 마일스톤 1 · 회사 1)"),
+      "selected day header must show kind count summary",
+    )
+    assert.ok(htmlCal.includes('data-schedule-kind="personal"'), "selected day list must render personal kind icon/badge")
+    assert.ok(htmlCal.includes('data-schedule-kind="milestone"'), "selected day list must render milestone kind icon/badge")
+    assert.ok(htmlCal.includes('data-schedule-kind="company"'), "selected day list must render company kind icon/badge")
+    assert.ok(htmlCal.includes("12-06 ~ 12-08"), "spanning event must show MM-DD ~ MM-DD range")
+
+    const htmlList = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="schedule"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialScheduleViewMode="list"
+          initialData={{ schedule: items }}
+        />
+      </I18nProvider>,
+    )
+
+    assert.ok(htmlList.includes('data-testid="workspace-schedule-list"'), "list view must render workspace-schedule-list")
+    assert.ok(htmlList.includes('data-schedule-kind="personal"'), "list view must render personal kind icon/badge")
+    assert.ok(htmlList.includes('data-schedule-kind="milestone"'), "list view must render milestone kind icon/badge")
+    assert.ok(htmlList.includes('data-schedule-kind="company"'), "list view must render company kind icon/badge")
+    assert.ok(htmlList.includes("12-06 ~ 12-08"), "list view must show MM-DD ~ MM-DD span range")
+    assert.ok(
+      htmlList.indexOf("치과 검진") < htmlList.indexOf("v2 출시 마일스톤") &&
+        htmlList.indexOf("v2 출시 마일스톤") < htmlList.indexOf("전사 워크숍"),
+      "list view must sort personal -> milestone -> company",
+    )
+  })
+})
