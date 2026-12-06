@@ -19,6 +19,7 @@ const REQUIRED_PERMISSIONS = [
 
 const MIC_BRIDGE_MARKER = "NAIA_TEAM_MIC_BRIDGE";
 const BACK_HANDLER_MARKER = "NAIA_TEAM_BACK_HANDLER";
+const DOWNLOAD_LISTENER_MARKER = "NAIA_TEAM_DOWNLOAD_LISTENER";
 const LAUNCHER_BG_COLOR = "#171E54";
 const ICON_DENSITIES = [
   "mipmap-mdpi",
@@ -70,7 +71,8 @@ export function patchAndroidManifest(xml) {
 export function patchMainActivityJava(javaSrc) {
   if (
     javaSrc.includes(MIC_BRIDGE_MARKER) &&
-    javaSrc.includes(BACK_HANDLER_MARKER)
+    javaSrc.includes(BACK_HANDLER_MARKER) &&
+    javaSrc.includes(DOWNLOAD_LISTENER_MARKER)
   ) {
     return javaSrc;
   }
@@ -84,9 +86,15 @@ export function patchMainActivityJava(javaSrc) {
   return `${packageLine}
 
 import android.Manifest;
+import android.app.DownloadManager;
+import android.content.Context;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
+import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
+import android.webkit.URLUtil;
 import android.webkit.WebView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
@@ -98,6 +106,7 @@ import com.getcapacitor.BridgeWebChromeClient;
 
 // ${MIC_BRIDGE_MARKER}
 // ${BACK_HANDLER_MARKER}
+// ${DOWNLOAD_LISTENER_MARKER}
 public class MainActivity extends BridgeActivity {
     private static final int AUDIO_PERMISSION_REQUEST_CODE = 1001;
     private static final long BACK_EXIT_INTERVAL_MS = 2000L;
@@ -127,6 +136,43 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         });
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+                if (url == null || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+                    return;
+                }
+                try {
+                    DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+                    String cookies = CookieManager.getInstance().getCookie(url);
+                    if (cookies != null && !cookies.isEmpty()) {
+                        request.addRequestHeader("Cookie", cookies);
+                    }
+                    if (userAgent != null && !userAgent.isEmpty()) {
+                        request.addRequestHeader("User-Agent", userAgent);
+                    }
+                    String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
+                    request.setMimeType(mimeType);
+                    request.setTitle(fileName);
+                    request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                    request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
+                    DownloadManager downloadManager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                    if (downloadManager != null) {
+                        downloadManager.enqueue(request);
+                        Toast.makeText(
+                            MainActivity.this,
+                            "다운로드를 시작합니다: " + fileName,
+                            Toast.LENGTH_SHORT
+                        ).show();
+                    }
+                } catch (Exception e) {
+                    Toast.makeText(
+                        MainActivity.this,
+                        "파일 다운로드에 실패했습니다",
+                        Toast.LENGTH_SHORT
+                    ).show();
+                }
+            });
+        }
     }
 
     @Override
