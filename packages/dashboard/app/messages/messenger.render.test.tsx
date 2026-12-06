@@ -3674,3 +3674,45 @@ describe("voice STT & TTS SSR rendering (Phase 1)", () => {
     assert.ok(!htmlCodeOnly.includes('data-testid="msg-tts-btn"'), "code-only message must not render msg-tts-btn")
   })
 })
+
+describe("P0 mobile UX hotfix: settings rightmost, mobile workspace entry, sidebar relative", () => {
+  it("exposes mobile-sidebar-workspace-btn, keeps workspace-drawer-toggle visible on mobile, and adds relative to sidebar", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView initialState={state()} initialChannelId="work" disableStream now={now} />
+      </I18nProvider>,
+    )
+    assert.match(html, /data-testid="mobile-sidebar-workspace-btn"/, "sidebar must render mobile-sidebar-workspace-btn")
+    const wsBtnMatch = html.match(/<button[^>]*data-testid="workspace-drawer-toggle"[^>]*>/)
+    assert.ok(wsBtnMatch, "workspace-drawer-toggle must render")
+    assert.doesNotMatch(wsBtnMatch[0], /\bhidden\s+sm:inline-flex\b/, "workspace-drawer-toggle must not hide on mobile")
+    assert.match(wsBtnMatch[0], /\binline-flex\b/, "workspace-drawer-toggle must use inline-flex")
+
+    const sidebarMatch = html.match(/<aside[^>]*data-testid="messenger-sidebar"[^>]*>/)
+    assert.ok(sidebarMatch, "messenger-sidebar must render")
+    assert.match(sidebarMatch[0], /\brelative\b/, "messenger-sidebar must have relative class for floating unread jump")
+  })
+
+  it("places nav-settings-btn at the rightmost (last) position in both sidebar actions and chat header", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView initialState={state()} initialChannelId="work" disableStream now={now} />
+      </I18nProvider>,
+    )
+    const actionsIdx = html.indexOf('data-testid="messenger-sidebar-actions"')
+    const notifyIdx = html.indexOf('data-testid="messenger-notify-btn"', actionsIdx)
+    const sidebarSettingsIdx = html.indexOf('data-testid="nav-settings-btn"', actionsIdx)
+    assert.ok(actionsIdx >= 0 && notifyIdx > actionsIdx && sidebarSettingsIdx > notifyIdx, "sidebar nav-settings-btn must appear after messenger-notify-btn (rightmost)")
+
+    const mainIdx = html.indexOf('data-testid="messenger-main"')
+    const moreIdx = html.indexOf('data-testid="mobile-header-more-btn"', mainIdx)
+    const chatSettingsIdx = html.indexOf('data-testid="nav-settings-btn"', mainIdx)
+    assert.ok(mainIdx >= 0 && moreIdx > mainIdx && chatSettingsIdx > moreIdx, "chat header nav-settings-btn must appear after mobile-header-more-btn (rightmost)")
+  })
+
+  it("wires mobile full-screen overlay classes for workspace drawer and unreadTargetSelector in MessengerView", () => {
+    const viewSrc = readFileSync(new URL("./MessengerView.tsx", import.meta.url), "utf8")
+    assert.match(viewSrc, /fixed inset-0 z-40 sm:static sm:inset-auto sm:z-auto/, "workspace drawer container must use mobile full-screen overlay classes")
+    assert.match(viewSrc, /unreadTargetSelector\(target\)/, "jumpTo must use unreadTargetSelector(target)")
+  })
+})
