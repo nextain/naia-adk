@@ -701,7 +701,7 @@ export function filterAndSortWorkspaceSchedule(
   return sortWorkspaceScheduleItems(filtered)
 }
 
-const IN_PROGRESS_STATUSES = new Set(["running", "in_progress", "review", "active"])
+const IN_PROGRESS_STATUSES = new Set(["open", "running", "in_progress", "review", "active"])
 const DONE_STATUSES = new Set(["done", "completed", "passed"])
 
 function classifyWorkStatus(status: string): "inProgress" | "pending" | "done" {
