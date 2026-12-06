@@ -2759,3 +2759,161 @@ describe("P0 묶음 A — PWA sw.js/manifest/icons & 다중 하이픈 승인 코
     assert.ok(existsSync(new URL("../../public/icons/icon-any-512.png", import.meta.url)), "icon-any-512.png must exist")
   })
 })
+
+describe("P0 묶음 B: unread jump helpers & mobile viewport back action", () => {
+  it("collectUnreadSidebarTargets collects unread channels and threads in order", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.collectUnreadSidebarTargets, "function", "collectUnreadSidebarTargets must be exported")
+    const collect = mod.collectUnreadSidebarTargets as (
+      channels: Array<{ id: string; name: string; unread?: number }>,
+      threads: Array<{ id: string; channel_id: string; unread?: number }>,
+      unreadByChannel: Record<string, number>,
+      threadUnreadByRoot: Record<string, number>,
+    ) => Array<{ kind: "channel" | "thread"; id: string; channelId: string; unread: number }>
+
+    const targets = collect(
+      [
+        { id: "ch1", name: "general", unread: 0 },
+        { id: "ch2", name: "dev", unread: 3 },
+        { id: "dm1", name: "dm-a", unread: 0 },
+      ],
+      [
+        { id: "th1", channel_id: "ch1", unread: 0 },
+        { id: "th2", channel_id: "ch2", unread: 2 },
+      ],
+      { dm1: 1 },
+      { th1: 4 },
+    )
+    assert.deepEqual(
+      targets.map((t) => `${t.kind}:${t.id}:${t.unread}`),
+      ["thread:th1:4", "channel:ch2:3", "thread:th2:2", "channel:dm1:1"],
+    )
+  })
+
+  it("stepUnreadIndex wraps around for next and prev directions", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.stepUnreadIndex, "function", "stepUnreadIndex must be exported")
+    const step = mod.stepUnreadIndex as (currentIdx: number, total: number, direction: "prev" | "next") => number
+
+    assert.equal(step(0, 0, "next"), -1)
+    assert.equal(step(-1, 3, "next"), 0)
+    assert.equal(step(-1, 3, "prev"), 2)
+    assert.equal(step(0, 3, "next"), 1)
+    assert.equal(step(2, 3, "next"), 0)
+    assert.equal(step(0, 3, "prev"), 2)
+    assert.equal(step(2, 3, "prev"), 1)
+  })
+
+  it("resolveMobileBackAction returns show-channel-list directly from thread on mobile viewport (<640px)", () => {
+    assert.equal(
+      resolveMobileBackAction({
+        hasOpenPanel: false,
+        hasActiveThread: true,
+        isMobileChatView: true,
+        isMobileViewport: true,
+        nowMs: 10_000,
+        lastExitPromptMs: 0,
+      } as Parameters<typeof resolveMobileBackAction>[0]),
+      "show-channel-list",
+    )
+    // Desktop viewport still returns close-thread
+    assert.equal(
+      resolveMobileBackAction({
+        hasOpenPanel: false,
+        hasActiveThread: true,
+        isMobileChatView: false,
+        isMobileViewport: false,
+        nowMs: 10_000,
+        lastExitPromptMs: 0,
+      } as Parameters<typeof resolveMobileBackAction>[0]),
+      "close-thread",
+    )
+  })
+})
+
+describe("WorkspaceDrawer milestone, spanning dates, and schedule classification helpers", () => {
+  it("expandScheduleSpanDates expands multi-day events, clamps to month bounds, and handles single-day events", async () => {
+    const mod = (await import("./WorkspaceDrawer.tsx")) as Record<string, unknown>
+    assert.equal(typeof mod.expandScheduleSpanDates, "function", "expandScheduleSpanDates must be exported")
+    const expandScheduleSpanDates = mod.expandScheduleSpanDates as (
+      item: Record<string, unknown>,
+      fromYmd?: string,
+      toYmd?: string,
+    ) => string[]
+
+    assert.deepEqual(
+      expandScheduleSpanDates(
+        { id: "span-1", title: "워크숍", startDate: "2026-12-03", endDate: "2026-12-06" },
+        "2026-12-01",
+        "2026-12-31",
+      ),
+      ["2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"],
+    )
+    assert.deepEqual(
+      expandScheduleSpanDates(
+        { id: "span-2", title: "출장", start: "2026-11-29T09:00:00Z", end: "2026-12-03T18:00:00Z" },
+        "2026-12-01",
+        "2026-12-31",
+      ),
+      ["2026-12-01", "2026-12-02", "2026-12-03"],
+    )
+    assert.deepEqual(
+      expandScheduleSpanDates({ id: "single-1", title: "회의", date: "2026-12-10" }, "2026-12-01", "2026-12-31"),
+      ["2026-12-10"],
+    )
+    assert.deepEqual(
+      expandScheduleSpanDates(
+        { id: "out-1", title: "이전달", startDate: "2026-11-01", endDate: "2026-11-05" },
+        "2026-12-01",
+        "2026-12-31",
+      ),
+      [],
+    )
+  })
+
+  it("classifyWorkspaceScheduleKind distinguishes personal, milestone, and company schedules without M4 false positives", async () => {
+    const mod = (await import("./WorkspaceDrawer.tsx")) as Record<string, unknown>
+    assert.equal(typeof mod.classifyWorkspaceScheduleKind, "function", "classifyWorkspaceScheduleKind must be exported")
+    const classify = mod.classifyWorkspaceScheduleKind as (
+      item: Record<string, unknown>,
+    ) => "personal" | "milestone" | "company"
+
+    assert.equal(classify({ id: "p1", title: "치과 예약", layer: "personal" }), "personal")
+    assert.equal(classify({ id: "p2", title: "휴가", source: "personal" }), "personal")
+    assert.equal(classify({ id: "m1", title: "v2.0 출시", kind: "milestone" }), "milestone")
+    assert.equal(classify({ id: "m2", title: "베타 오픈", category: "milestone" }), "milestone")
+    assert.equal(classify({ id: "m3", title: "[마일스톤] 알파 완료" }), "milestone")
+    assert.equal(classify({ id: "m4", title: "M1: 런칭" }), "milestone")
+    assert.equal(classify({ id: "c1", title: "주간 회의", category: "meeting" }), "company")
+    // False-positive guard: hardware/product names starting with M<digit> + space
+    assert.equal(classify({ id: "fp1", title: "M4 맥북 구매" }), "company")
+    assert.equal(classify({ id: "fp2", title: "M3 칩셋 검토" }), "company")
+  })
+
+  it("groupScheduleByDate expands multi-day events across cells and sorts personal -> milestone -> company", async () => {
+    const mod = (await import("./WorkspaceDrawer.tsx")) as Record<string, unknown>
+    const groupScheduleByDate = mod.groupScheduleByDate as (
+      items: Array<Record<string, unknown>>,
+      fromYmd?: string,
+      toYmd?: string,
+    ) => Record<string, Array<{ id: string; title: string }>>
+
+    const grouped = groupScheduleByDate(
+      [
+        { id: "c1", title: "회사 행사", startDate: "2026-12-06", endDate: "2026-12-08" },
+        { id: "m1", title: "출시 마일스톤", startDate: "2026-12-07", kind: "milestone" },
+        { id: "p1", title: "개인 일정", startDate: "2026-12-07", layer: "personal" },
+      ],
+      "2026-12-01",
+      "2026-12-31",
+    )
+
+    assert.equal(grouped["2026-12-06"]?.length, 1)
+    assert.equal(grouped["2026-12-07"]?.length, 3)
+    assert.equal(grouped["2026-12-08"]?.length, 1)
+    assert.deepEqual(
+      grouped["2026-12-07"]?.map((e) => e.id),
+      ["p1", "m1", "c1"],
+    )
+  })
+})
