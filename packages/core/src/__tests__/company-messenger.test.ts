@@ -53,13 +53,28 @@ describe("CompanyConfig messenger.assistantRoleId validation", () => {
   })
 
   it("rejects invalid messenger.assistantRoleId values", () => {
-    const badValues: unknown[] = ["", "   ", "Upper", "1start", "has space", "bad.dot", 42, null, ["a"]]
+    const badValues: unknown[] = ["", "   ", "Upper", "1start", "has space", "bad.dot", "a" + "b".repeat(64), 42, null, ["a"]]
     for (const bad of badValues) {
       const res = validateCompanyConfig({ ...base, messenger: { assistantRoleId: bad } })
       expect(res.valid).toBe(false)
       if (!res.valid) {
         expect(res.error).toMatch(/assistantRoleId/)
       }
+    }
+  })
+
+  it("accepts 64-char max-length assistantRoleId and omits messenger when undefined", () => {
+    const maxId = "a" + "b".repeat(63)
+    const resMax = validateCompanyConfig({ ...base, messenger: { assistantRoleId: maxId } })
+    expect(resMax.valid).toBe(true)
+    if (resMax.valid) {
+      expect(resMax.data.messenger).toEqual({ assistantRoleId: maxId })
+    }
+
+    const resOmitted = validateCompanyConfig({ ...base })
+    expect(resOmitted.valid).toBe(true)
+    if (resOmitted.valid) {
+      expect(resOmitted.data.messenger).toBeUndefined()
     }
   })
 })
