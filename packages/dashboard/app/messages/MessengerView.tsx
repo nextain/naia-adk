@@ -58,6 +58,7 @@ import {
   loadCollapsedThreadChannels,
   loadRoles,
   loadThreads,
+  resolveMobileBackAction,
   pinMessage,
   readMentionsClearedAfter,
   removeChannelMember,
@@ -234,7 +235,7 @@ function useIsWide(): boolean {
 
 function writeUrl(href: string) {
   if (typeof window === "undefined") return
-  if (window.location.pathname !== href) window.history.replaceState(null, "", href)
+  if (window.location.pathname !== href) window.history.replaceState(window.history.state, "", href)
 }
 
 export function AlertBanner({
@@ -1779,6 +1780,68 @@ export function MessengerView({
   const [groupsOpen, setGroupsOpen] = useState(false)
   const [channelMembers, setChannelMembers] = useState<ChannelMember[]>(initialChannelMembers ?? [])
   const wide = useIsWide()
+  const [backExitToastOpen, setBackExitToastOpen] = useState(false)
+  const backGuardStateRef = useRef({
+    hasOpenPanel: false,
+    hasActiveThread: false,
+    isMobileChatView: false,
+  })
+  backGuardStateRef.current = {
+    hasOpenPanel: panel !== null,
+    hasActiveThread: activeThreadId !== null,
+    isMobileChatView: !wide && activeId !== null,
+  }
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const currentState = window.history.state as { naiaPwaGuard?: boolean } | null
+    if (!currentState?.naiaPwaGuard) {
+      window.history.pushState({ naiaPwaGuard: true }, "", window.location.href)
+    }
+    let lastExitPromptMs = 0
+    let toastTimer: ReturnType<typeof setTimeout> | null = null
+    const onPopState = () => {
+      const nowMs = Date.now()
+      const action = resolveMobileBackAction({
+        ...backGuardStateRef.current,
+        nowMs,
+        lastExitPromptMs,
+      })
+      if (action === "close-panel") {
+        setPanel(null)
+        window.history.pushState({ naiaPwaGuard: true }, "", window.location.href)
+        return
+      }
+      if (action === "close-thread") {
+        setActiveThreadId(null)
+        window.history.pushState({ naiaPwaGuard: true }, "", window.location.href)
+        return
+      }
+      if (action === "show-channel-list") {
+        setActiveId(null)
+        setActiveThreadId(null)
+        writeUrl("/messages")
+        window.history.pushState({ naiaPwaGuard: true }, "", window.location.href)
+        return
+      }
+      if (action === "prompt-exit") {
+        lastExitPromptMs = nowMs
+        setBackExitToastOpen(true)
+        if (toastTimer) clearTimeout(toastTimer)
+        toastTimer = setTimeout(() => {
+          setBackExitToastOpen(false)
+          toastTimer = null
+        }, 2000)
+        window.history.pushState({ naiaPwaGuard: true }, "", window.location.href)
+        return
+      }
+      setBackExitToastOpen(false)
+    }
+    window.addEventListener("popstate", onPopState)
+    return () => {
+      window.removeEventListener("popstate", onPopState)
+      if (toastTimer) clearTimeout(toastTimer)
+    }
+  }, [])
   const listRef = useRef<HTMLDivElement>(null)
   const stateRef = useRef(state)
   stateRef.current = state
@@ -3614,6 +3677,16 @@ export function MessengerView({
             setGroups(await fetchGroups(f))
           }}
         />
+      )}
+      {backExitToastOpen && (
+        <div
+          data-testid="pwa-back-exit-toast"
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full border border-neutral-700 bg-neutral-900/95 px-4 py-2 text-xs font-medium text-neutral-100 shadow-lg"
+        >
+          {t("msg.backAgainToExit")}
+        </div>
       )}
     </div>
   )

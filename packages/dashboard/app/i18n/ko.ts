@@ -745,6 +745,7 @@ export const ko = {
   "msg.docBacklinksEmpty": "이 문서를 참조한 대화나 작업이 없습니다.",
   "msg.docBacklinksChats": "대화",
   "msg.docBacklinksWork": "작업",
+  "msg.backAgainToExit": "뒤로가기를 한 번 더 누르면 종료됩니다.",
   "settings.skills.title": "에이전트 스킬",
   "settings.skills.description": "내부 에이전트 스킬 목록과 정의를 확인합니다.",
   "settings.skills.open": "스킬 목록 열기",

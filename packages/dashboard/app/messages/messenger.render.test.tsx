@@ -3163,3 +3163,14 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.match(src, /data-testid="msg-delete-confirm-btn"/, "confirm modal confirm button must exist")
   })
 })
+
+describe("MessengerView PWA back-button guard", () => {
+  it("registers naiaPwaGuard history sentinel, popstate handler, and exit toast", () => {
+    const src = readFileSync(new URL("./MessengerView.tsx", import.meta.url), "utf8")
+    assert.match(src, /naiaPwaGuard/, "MessengerView must tag history sentinel with naiaPwaGuard")
+    assert.match(src, /addEventListener\("popstate"/, "MessengerView must listen to popstate")
+    assert.match(src, /resolveMobileBackAction/, "MessengerView must delegate back action to resolveMobileBackAction")
+    assert.match(src, /data-testid="pwa-back-exit-toast"/, "MessengerView must render pwa-back-exit-toast")
+    assert.match(src, /msg\.backAgainToExit/, "MessengerView must use msg.backAgainToExit i18n key")
+  })
+})
