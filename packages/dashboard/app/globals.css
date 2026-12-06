@@ -20,26 +20,32 @@ body {
 
 html[data-font-size="sm"] {
   font-size: 14px;
+  --naia-body-font-size: 14px;
 }
 
 html[data-font-size="md"] {
-  font-size: 16px;
+  font-size: 15px;
+  --naia-body-font-size: 16px;
 }
 
 html[data-font-size="lg"] {
-  font-size: 18px;
+  font-size: 16px;
+  --naia-body-font-size: 18px;
 }
 
 html[data-font-size="xl"] {
-  font-size: 20px;
+  font-size: 17px;
+  --naia-body-font-size: 20px;
 }
 
 html[data-font-size="2xl"] {
-  font-size: 24px;
+  font-size: 18px;
+  --naia-body-font-size: 24px;
 }
 
 html[data-font-size="3xl"] {
-  font-size: 28px;
+  font-size: 18px;
+  --naia-body-font-size: 28px;
 }
 
 html[data-theme="light"] {

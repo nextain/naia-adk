@@ -190,7 +190,7 @@ export function MessageBody({ body, onOpenDoc }: MessageBodyProps) {
     [body, onOpenDoc],
   )
   return (
-    <div data-testid="msg-body" className="text-[15px] leading-relaxed sm:text-sm text-neutral-200 break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+    <div data-testid="msg-body" className="text-[length:var(--naia-body-font-size,16px)] leading-relaxed text-neutral-200 break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
       {rendered}
     </div>
   )
