@@ -1,8 +1,9 @@
 "use client"
 
-import React, { useEffect, useState } from "react"
-import { CalendarPlus, Check, Copy, CornerDownRight, Download, FileText, MessageSquare, Paperclip, Pencil, Pin, PinOff, SmilePlus, Trash2, X } from "lucide-react"
+import React, { useEffect, useRef, useState } from "react"
+import { CalendarPlus, Check, Copy, CornerDownRight, Download, FileText, MessageSquare, Paperclip, Pencil, Pin, PinOff, SmilePlus, Square, Trash2, Volume2, X } from "lucide-react"
 import { copyTextToClipboard } from "../docs/clipboard"
+import { speechLangForLocale } from "./Composer"
 import { MessageBody } from "./MessageBody"
 import {
   attachmentHref,
@@ -70,6 +71,20 @@ export interface InlineEditKeyEventLike {
   keyCode?: number
   isComposing?: boolean
   nativeEvent?: { isComposing?: boolean; keyCode?: number }
+}
+
+export function stripMarkdownForSpeech(body: string): string {
+  if (!body) return ""
+  return body
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/(\*\*|__|~~|\*)/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
 }
 
 export function shouldSaveInlineEditKey(e: InlineEditKeyEventLike): boolean {
@@ -605,6 +620,59 @@ function MessageItemImpl({
   }
 
   const isDeleted = Boolean(message.deleted_at)
+  const [speaking, setSpeaking] = useState(false)
+  const speakingRef = useRef(false)
+  const ttsText = !isDeleted ? stripMarkdownForSpeech(message.body) : ""
+  const canTts = ttsText.length > 0
+
+  useEffect(() => {
+    return () => {
+      if (speakingRef.current && typeof window !== "undefined" && "speechSynthesis" in window && window.speechSynthesis) {
+        try {
+          window.speechSynthesis.cancel()
+        } catch {
+          // ignore
+        }
+      }
+      speakingRef.current = false
+    }
+  }, [])
+
+  const handleToggleTts = () => {
+    if (!canTts) return
+    if (typeof window === "undefined" || !("speechSynthesis" in window) || !window.speechSynthesis) return
+    const synth = window.speechSynthesis
+    if (speakingRef.current) {
+      try {
+        synth.cancel()
+      } catch {
+        // ignore
+      }
+      speakingRef.current = false
+      setSpeaking(false)
+      return
+    }
+    if (typeof SpeechSynthesisUtterance === "undefined") return
+    try {
+      synth.cancel()
+      const utterance = new SpeechSynthesisUtterance(ttsText)
+      utterance.lang = speechLangForLocale(locale)
+      utterance.onend = () => {
+        speakingRef.current = false
+        setSpeaking(false)
+      }
+      utterance.onerror = () => {
+        speakingRef.current = false
+        setSpeaking(false)
+      }
+      speakingRef.current = true
+      setSpeaking(true)
+      synth.speak(utterance)
+    } catch {
+      speakingRef.current = false
+      setSpeaking(false)
+    }
+  }
   const approvalCodes = !isDeleted && !editing ? extractApprovalCodesFromBody(message.body) : []
   const deletePreviewText = (() => {
     const singleLine = message.body.replace(/\s+/g, " ").trim()
@@ -1050,7 +1118,7 @@ function MessageItemImpl({
             </button>
           )}
         </div>
-        {(onReply || onOpenThread || addToSchedule || canEdit || canDelete || allowPin) && (
+        {(onReply || onOpenThread || addToSchedule || canTts || canEdit || canDelete || allowPin) && (
           <div
             data-testid="msg-actions"
             data-open={actionsOpen ? "true" : undefined}
@@ -1105,6 +1173,23 @@ function MessageItemImpl({
                 className="inline-flex items-center gap-1 min-h-[40px] px-3 py-2 text-sm sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs rounded-md text-neutral-300 sm:text-neutral-500 hover:text-emerald-200 bg-neutral-900/80 sm:bg-transparent hover:bg-neutral-800"
               >
                 <CalendarPlus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              </button>
+            )}
+            {canTts && (
+              <button
+                type="button"
+                data-testid="msg-tts-btn"
+                title={speaking ? (locale === "en" ? "Stop" : "중지") : locale === "en" ? "Read aloud" : "읽어주기"}
+                aria-label={speaking ? (locale === "en" ? "Stop" : "중지") : locale === "en" ? "Read aloud" : "읽어주기"}
+                onClick={() => {
+                  setActionsOpen(false)
+                  handleToggleTts()
+                }}
+                className={`inline-flex items-center gap-1 min-h-[40px] px-3 py-2 text-sm sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs rounded-md bg-neutral-900/80 sm:bg-transparent hover:bg-neutral-800 ${
+                  speaking ? "text-blue-300 hover:text-blue-200" : "text-neutral-300 sm:text-neutral-500 hover:text-blue-200"
+                }`}
+              >
+                {speaking ? <Square className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> : <Volume2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
               </button>
             )}
             {allowPin && (
