@@ -284,6 +284,39 @@ describe('messenger REST',()=>{
   expect(await ids(agent as any)).toEqual(['coder','planner','reviewer','writer','naia','designer'])
   expect((await app.inject({url:url+'/roles',headers:{host:'localhost:3241'}})).statusCode).toBeGreaterThanOrEqual(400)
  })
+ it('resolves assistantRoleId from data-company/*/adk-company.json with env override',async()=>{
+  const prevEnv = process.env.NAIA_MESSENGER_ASSISTANT_ROLE
+  delete process.env.NAIA_MESSENGER_ASSISTANT_ROLE
+  try {
+   const {app,headers,url,root}=await fixture()
+   const companyDir = path.join(root, 'data-company', 'tenant-a')
+   fs.mkdirSync(companyDir, { recursive: true })
+   fs.writeFileSync(
+    path.join(companyDir, 'adk-company.json'),
+    JSON.stringify({ schemaVersion: 1, title: 'Tenant A', messenger: { assistantRoleId: 'planner' } }),
+   )
+   const res1 = await app.inject({ url: url + '/roles', headers })
+   expect(res1.statusCode).toBe(200)
+   expect(res1.json().assistantRoleId).toBe('planner')
+
+   process.env.NAIA_MESSENGER_ASSISTANT_ROLE = 'reviewer'
+   const res2 = await app.inject({ url: url + '/roles', headers })
+   expect(res2.statusCode).toBe(200)
+   expect(res2.json().assistantRoleId).toBe('reviewer')
+
+   delete process.env.NAIA_MESSENGER_ASSISTANT_ROLE
+   fs.writeFileSync(
+    path.join(companyDir, 'adk-company.json'),
+    JSON.stringify({ schemaVersion: 1, title: 'Tenant A', messenger: { assistantRoleId: 'nonexistent' } }),
+   )
+   const res3 = await app.inject({ url: url + '/roles', headers })
+   expect(res3.statusCode).toBe(200)
+   expect(res3.json().assistantRoleId).toBeNull()
+  } finally {
+   if (prevEnv === undefined) delete process.env.NAIA_MESSENGER_ASSISTANT_ROLE
+   else process.env.NAIA_MESSENGER_ASSISTANT_ROLE = prevEnv
+  }
+ })
  it('turns the messenger off with NAIA_MESSENGER_ENABLED=0',async()=>{
   const previous=process.env.NAIA_MESSENGER_ENABLED
   process.env.NAIA_MESSENGER_ENABLED='0'
