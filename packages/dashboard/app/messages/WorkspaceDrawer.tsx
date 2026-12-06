@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Calendar, CheckCircle2, ClipboardList, ExternalLink, FilePlus2, FileText, Folder, Maximize2, MessageSquareQuote, Minimize2, Search, X } from "lucide-react"
+import { Calendar, CheckCircle2, ClipboardList, ExternalLink, FilePlus2, FileText, Folder, Maximize2, MessageSquareQuote, Minimize2, Search, ShieldCheck, X } from "lucide-react"
 import { DocPreview, type DocQuotePayload } from "./DocPreview"
 import {
   DEFAULT_DOC_TAB,
@@ -545,6 +545,8 @@ export function WorkspaceDrawer({
   initialDocTab,
   expanded = false,
   onToggleExpand,
+  pendingDecisionsCount = 0,
+  onOpenDecisionsPopup,
 }: {
   tab: WorkspaceTab
   onTabChange: (tab: WorkspaceTab) => void
@@ -558,6 +560,8 @@ export function WorkspaceDrawer({
   initialDocTab?: string
   expanded?: boolean
   onToggleExpand?: () => void
+  pendingDecisionsCount?: number
+  onOpenDecisionsPopup?: () => void
 }) {
   const locale = useLocale()
   const t = useT()
@@ -1309,13 +1313,26 @@ export function WorkspaceDrawer({
     </div>
   )
 
+  const [actionHint, setActionHint] = useState<string | null>(null)
+  const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const showHint = useCallback((label: string) => {
+    setActionHint(label)
+    if (hintTimerRef.current) clearTimeout(hintTimerRef.current)
+    hintTimerRef.current = setTimeout(() => setActionHint(null), 1800)
+  }, [])
+  useEffect(() => {
+    return () => {
+      if (hintTimerRef.current) clearTimeout(hintTimerRef.current)
+    }
+  }, [])
+
   return (
     <section
       data-testid="workspace-drawer"
       aria-label="Workspace Hub"
       className="relative z-10 flex h-full min-h-0 flex-col bg-neutral-950"
     >
-      <header className="flex items-center justify-between gap-1.5 border-b border-neutral-800 px-2.5 py-2">
+      <header className="relative flex items-center justify-between gap-1.5 border-b border-neutral-800 px-2.5 py-2">
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
           {tabs.map(({ id, label, Icon }) => {
             const active = tab === id
@@ -1324,31 +1341,72 @@ export function WorkspaceDrawer({
                 key={id}
                 type="button"
                 data-testid={`workspace-tab-${id}`}
+                aria-label={label}
+                title={label}
+                onMouseEnter={() => showHint(label)}
+                onFocus={() => showHint(label)}
                 onClick={() => {
                   setSelectedDocKey(null)
                   onTabChange(id)
+                  showHint(label)
                 }}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                className={`inline-flex items-center justify-center rounded-md p-1.5 text-xs font-medium transition-colors ${
                   active
                     ? "bg-neutral-800 text-white"
                     : "text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200"
                 }`}
               >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span>{label}</span>
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="sr-only">{label}</span>
               </button>
             )
           })}
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {onOpenDecisionsPopup && (
+            <button
+              type="button"
+              data-testid="workspace-approval-popup-btn"
+              onClick={() => {
+                showHint(t("msg.wsApprovalPopup"))
+                onOpenDecisionsPopup()
+              }}
+              onMouseEnter={() => showHint(t("msg.wsApprovalPopup"))}
+              onFocus={() => showHint(t("msg.wsApprovalPopup"))}
+              aria-label={t("msg.wsApprovalPopup")}
+              title={t("msg.wsApprovalPopup")}
+              className={`relative inline-flex items-center justify-center gap-1 rounded-md p-1.5 text-xs font-medium transition-colors ${
+                pendingDecisionsCount > 0
+                  ? "bg-amber-950/60 text-amber-300 border border-amber-700/70 hover:bg-amber-900/60 hover:text-amber-200"
+                  : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span className="sr-only">{t("msg.wsApprovalPopup")}</span>
+              {pendingDecisionsCount > 0 && (
+                <span
+                  data-testid="workspace-approval-popup-badge"
+                  className="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold leading-none text-neutral-950"
+                >
+                  {pendingDecisionsCount}
+                </span>
+              )}
+            </button>
+          )}
           {onToggleExpand && (
             <button
               type="button"
               data-testid="workspace-expand-btn"
-              onClick={onToggleExpand}
+              onClick={() => {
+                const label = expanded ? t("msg.wsRestore") : t("msg.wsExpand")
+                showHint(label)
+                onToggleExpand()
+              }}
+              onMouseEnter={() => showHint(expanded ? t("msg.wsRestore") : t("msg.wsExpand"))}
+              onFocus={() => showHint(expanded ? t("msg.wsRestore") : t("msg.wsExpand"))}
               aria-label={expanded ? t("msg.wsRestore") : t("msg.wsExpand")}
               title={expanded ? t("msg.wsRestore") : t("msg.wsExpand")}
-              className="inline-flex items-center gap-1 rounded-md p-1 text-xs text-neutral-400 hover:bg-neutral-900 hover:text-white"
+              className="inline-flex items-center justify-center rounded-md p-1.5 text-xs text-neutral-400 hover:bg-neutral-900 hover:text-white"
             >
               {expanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
               <span className="sr-only">{expanded ? t("msg.wsRestore") : t("msg.wsExpand")}</span>
@@ -1357,21 +1415,38 @@ export function WorkspaceDrawer({
           <a
             href={FULL_PAGE_HREF[tab]}
             data-testid="workspace-open-full"
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white whitespace-nowrap"
+            aria-label={t("msg.wsOpenFullPage")}
+            title={t("msg.wsOpenFullPage")}
+            onMouseEnter={() => showHint(t("msg.wsOpenFullPage"))}
+            onFocus={() => showHint(t("msg.wsOpenFullPage"))}
+            className="inline-flex items-center justify-center rounded-md p-1.5 text-xs text-neutral-400 hover:bg-neutral-900 hover:text-white"
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            <span className="max-sm:hidden">{t("msg.wsOpenFullPage")}</span>
+            <span className="sr-only">{t("msg.wsOpenFullPage")}</span>
           </a>
           <button
             type="button"
             data-testid="workspace-close"
             onClick={onClose}
+            onMouseEnter={() => showHint(t("common.close"))}
+            onFocus={() => showHint(t("common.close"))}
             aria-label={t("common.close")}
-            className="rounded-md p-1 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+            title={t("common.close")}
+            className="inline-flex items-center justify-center rounded-md p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
+        {actionHint && (
+          <div
+            data-testid="workspace-action-hint"
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none absolute left-1/2 top-full z-20 mt-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-neutral-700 bg-neutral-900/95 px-2 py-0.5 text-[11px] font-medium text-neutral-100 shadow-lg"
+          >
+            {actionHint}
+          </div>
+        )}
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">

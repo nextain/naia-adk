@@ -273,8 +273,8 @@ export function parseChannelCodeApprovals(
       code = trimmedBody
     } else {
       const inlineMatch = rawBody.match(INLINE_APPROVAL_CODE_RE)
-      if (inlineMatch) {
-        code = inlineMatch[1]
+      if (inlineMatch?.[1]) {
+        code = inlineMatch[1].trim()
         isInline = true
       }
     }
