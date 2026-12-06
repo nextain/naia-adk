@@ -1925,3 +1925,28 @@ export function collectUnreadMentionLatestByChannel(
     lastMessageId: v.messageId,
   }))
 }
+
+export type MobileBackAction =
+  | "close-panel"
+  | "close-thread"
+  | "show-channel-list"
+  | "prompt-exit"
+  | "allow-exit"
+
+export function resolveMobileBackAction(state: {
+  hasOpenPanel: boolean
+  hasActiveThread: boolean
+  isMobileChatView: boolean
+  nowMs: number
+  lastExitPromptMs: number
+  exitWindowMs?: number
+}): MobileBackAction {
+  if (state.hasOpenPanel) return "close-panel"
+  if (state.hasActiveThread) return "close-thread"
+  if (state.isMobileChatView) return "show-channel-list"
+  const windowMs = state.exitWindowMs ?? 2000
+  if (state.lastExitPromptMs > 0 && state.nowMs - state.lastExitPromptMs <= windowMs) {
+    return "allow-exit"
+  }
+  return "prompt-exit"
+}

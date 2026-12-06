@@ -110,6 +110,7 @@ node scripts/messenger/wake-move.mjs --spool /var/lib/naia-adk/messenger/wake-sp
 모바일(`< sm`) 상단 헤더에서는 `워크스페이스` 토글과 채널·스레드 보조 옵션을 **`⋯` 더보기**(`mobile-header-more-btn` / `mobile-header-more-menu`) 메뉴로 접어 뒤로가기·제목·나에게 온 메시지·더보기만 1줄로 깔끔하게 표시합니다.
 사이드바 채널·스레드 트리에서는 담당자 배지를 제거해 제목·미읽음 가독성을 높이고, 담당 에이전트 표시는 채팅창 상단 헤더(`chat-header-owner`)로 단일화하며 PC·모바일 공통으로 채널·스레드 보조 옵션을 상단 **`⋯` 더보기** 메뉴에 통합합니다.
 스레드별 읽음 커서는 서버 DB(`thread_read_cursors`, `POST /api/portal/messenger/channels/:id/threads/:rootId/read`)에 채널 미읽음과 완전 분리되어 영속 저장되며, 메인·스레드 메시지 목록은 `ResizeObserver`로 이미지·마크다운 확장 시에도 최하단 스크롤을 자동 추종합니다.
+모바일 웹·PWA에서는 `popstate` 히스토리 센티넬(`naiaPwaGuard`)로 뒤로가기 버튼/제스처 시 열린 패널 → 스레드 → 채널 목록 순으로 단계 복귀하며, 최상위 루트에서는 2초 내 한 번 더 누를 때만 종료를 허용합니다(`pwa-back-exit-toast`).
 
 ## 확인
 
