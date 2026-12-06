@@ -43,7 +43,7 @@ node scripts/messenger/msg.mjs watch --role assistant
 
 토큰을 환경 변수 대신 파일에서 읽으려면 `--token-file /안전한/위치/토큰.txt`를 붙입니다. 환경 변수 토큰이 있으면 그것을 우선합니다. 채널은 이름이나 번호를 씁니다. `-`는 새 글입니다. `read --since`는 서버의 `before` 페이지를 따라가서 지정 번호보다 뒤인 글만 반환합니다. 표도 본문에 그대로 쓸 수 있습니다.
 
-첨부는 25MB 이하의 png, jpg, webp, gif, pdf, txt, md, csv, json, zip 및 음성 파일(webm, ogg, m4a, mp4, mp3, wav)을 받습니다. 모바일과 PC·PWA 화면 모두에서 한 번 탭해 녹음을 시작하고 **전송**/**취소**로 제어하는 음성 메시지 녹음과 인라인 오디오 재생(`<audio controls>`)을 지원합니다. 글을 만든 뒤 `POST /attachments?message_id=<글번호>`로 multipart `file`을 보냅니다. 업로드 실패 안내에 글 번호가 있으면 글은 이미 올라갔으므로 같은 글을 다시 올리지 마세요.
+첨부는 25MB 이하의 png, jpg, webp, gif, pdf, txt, md, csv, json, zip 및 음성 파일(webm, ogg, m4a, mp4, mp3, wav)을 받습니다. 모바일과 PC·PWA 화면 모두에서 한 번 탭해 녹음을 시작하고 **전송**/**취소**로 제어하는 음성 메시지 녹음과 인라인 오디오 재생(`<audio controls>`)을 지원합니다. 추가로 외부 API 없이 브라우저 표준 Web Speech API(`SpeechRecognition`/`webkitSpeechRecognition`, `speechSynthesis`)를 활용해 입력창의 실시간 음성 받아쓰기(`voice-stt-btn` / `voice-stt-bar` — 인식 결과를 입력창에 즉시 누적해 수정·전송)와 메시지 액션 바의 읽어주기(`msg-tts-btn` — 코드 블록·마크다운 기호를 정리한 본문 TTS 재생·중지)를 지원합니다. 글을 만든 뒤 `POST /attachments?message_id=<글번호>`로 multipart `file`을 보냅니다. 업로드 실패 안내에 글 번호가 있으면 글은 이미 올라갔으므로 같은 글을 다시 올리지 마세요.
 
 개인 아이콘과 설정된 AI 역할 아이콘은 대화 화면의 **아이콘 설정**에서 2MB 이하의 png/jpg/webp/gif 이미지를 올리거나 빠른 이모지를 선택·초기화할 수 있습니다(`GET/POST/PUT/DELETE /api/portal/messenger/avatars/*`). 파일은 DB 옆 `avatars/` 폴더에 저장되며 변경 시 `avatar_updated` SSE 이벤트로 모든 열린 화면에 즉시 반영됩니다.
 

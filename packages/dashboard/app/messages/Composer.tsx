@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useEffect, useRef, useState } from "react"
-import { Mic, Paperclip, SendHorizontal, X } from "lucide-react"
+import { AudioLines, Mic, Paperclip, SendHorizontal, Square, X } from "lucide-react"
 import {
   applyMention,
   attachmentHref,
@@ -22,6 +22,7 @@ import {
   type Message,
 } from "./messenger"
 import { useLocale } from "../i18n/provider.tsx"
+import type { Locale } from "../i18n/types.ts"
 
 const IMAGE_MIME_TO_EXT: Record<string, string> = {
   "image/png": "png",
@@ -88,6 +89,52 @@ export function formatRecordingTime(seconds: number): string {
   const mm = String(Math.floor(s / 60)).padStart(2, "0")
   const ss = String(s % 60).padStart(2, "0")
   return `${mm}:${ss}`
+}
+
+export interface SpeechRecognitionResultLike {
+  isFinal: boolean
+  0?: { transcript?: string }
+}
+
+export interface SpeechRecognitionEventLike {
+  resultIndex?: number
+  results: ArrayLike<SpeechRecognitionResultLike>
+}
+
+export interface SpeechRecognitionLike {
+  lang: string
+  continuous: boolean
+  interimResults: boolean
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null
+  onerror: ((ev: { error?: string }) => void) | null
+  onend: (() => void) | null
+  start: () => void
+  stop: () => void
+  abort?: () => void
+}
+
+export type SpeechRecognitionCtorLike = new () => SpeechRecognitionLike
+
+export function speechLangForLocale(locale: Locale): string {
+  return locale === "en" ? "en-US" : "ko-KR"
+}
+
+export function getSpeechRecognitionCtor(win?: unknown): SpeechRecognitionCtorLike | null {
+  const target =
+    win !== undefined ? win : typeof window !== "undefined" ? window : null
+  if (!target || typeof target !== "object") return null
+  const record = target as Record<string, unknown>
+  const ctor = record.SpeechRecognition ?? record.webkitSpeechRecognition ?? null
+  return typeof ctor === "function" ? (ctor as SpeechRecognitionCtorLike) : null
+}
+
+export function mergeTranscript(existing: string, incoming: string): string {
+  const trimmed = incoming.trim()
+  if (!trimmed) return existing
+  if (!existing || existing.trim().length === 0) return trimmed
+  if (existing.endsWith("\n")) return `${existing}${trimmed}`
+  if (/[ \t]$/.test(existing)) return `${existing.replace(/[ \t]+$/, " ")}${trimmed}`
+  return `${existing} ${trimmed}`
 }
 
 export interface ComposerProps {
@@ -161,6 +208,95 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const cancelVoiceRef = useRef(false)
   const voiceMimeRef = useRef("")
+  const [dictating, setDictating] = useState(false)
+  const [interimTranscript, setInterimTranscript] = useState("")
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
+
+  const stopDictation = (abort = false) => {
+    const rec = recognitionRef.current
+    recognitionRef.current = null
+    if (rec) {
+      rec.onresult = null
+      rec.onerror = null
+      rec.onend = null
+      try {
+        if (abort && typeof rec.abort === "function") {
+          rec.abort()
+        } else {
+          rec.stop()
+        }
+      } catch {
+        // ignore
+      }
+    }
+    setDictating(false)
+    setInterimTranscript("")
+  }
+
+  const startDictation = () => {
+    if (dictating) {
+      stopDictation(false)
+      return
+    }
+    if (recording || sending || uploading > 0) return
+    setError(null)
+    const Ctor = getSpeechRecognitionCtor()
+    if (!Ctor) {
+      setError(
+        locale === "en"
+          ? "Live voice dictation is not supported in this browser."
+          : "이 브라우저에서는 실시간 음성 받아쓰기를 지원하지 않습니다.",
+      )
+      return
+    }
+    try {
+      const rec = new Ctor()
+      rec.lang = speechLangForLocale(locale)
+      rec.continuous = true
+      rec.interimResults = true
+      rec.onresult = (ev) => {
+        let finalChunk = ""
+        let interimChunk = ""
+        const startIdx = typeof ev.resultIndex === "number" ? ev.resultIndex : 0
+        for (let i = startIdx; i < ev.results.length; i += 1) {
+          const res = ev.results[i]
+          const transcript = res?.[0]?.transcript ?? ""
+          if (!transcript) continue
+          if (res.isFinal) {
+            finalChunk = mergeTranscript(finalChunk, transcript)
+          } else {
+            interimChunk = mergeTranscript(interimChunk, transcript)
+          }
+        }
+        if (finalChunk) {
+          setDraft((p) => {
+            const nextText = mergeTranscript(p.text, finalChunk)
+            return { ...setDraftText(p, nextText), caret: nextText.length }
+          })
+        }
+        setInterimTranscript(interimChunk)
+      }
+      rec.onerror = () => {
+        stopDictation(true)
+      }
+      rec.onend = () => {
+        recognitionRef.current = null
+        setDictating(false)
+        setInterimTranscript("")
+      }
+      recognitionRef.current = rec
+      setDictating(true)
+      setInterimTranscript("")
+      rec.start()
+    } catch {
+      stopDictation(true)
+      setError(
+        locale === "en"
+          ? "Could not start voice dictation."
+          : "실시간 음성 받아쓰기를 시작할 수 없습니다.",
+      )
+    }
+  }
 
   const stopVoiceResources = () => {
     if (timerRef.current) {
@@ -178,6 +314,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
 
   useEffect(() => {
     return () => {
+      stopDictation(true)
       cancelVoiceRef.current = true
       const rec = recorderRef.current
       if (rec && rec.state !== "inactive") {
@@ -487,6 +624,28 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
           ))}
         </ul>
       )}
+      {dictating && (
+        <div
+          data-testid="voice-stt-bar"
+          className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-blue-800/70 bg-blue-950/40 px-3 py-2"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-blue-400 animate-pulse" aria-hidden="true" />
+            <span className="truncate text-xs text-blue-200">
+              {interimTranscript || (locale === "en" ? "Listening..." : "음성 받아쓰기 중...")}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="voice-stt-stop"
+            onClick={() => stopDictation(false)}
+            className="shrink-0 inline-flex items-center gap-1 rounded-md border border-blue-700/70 bg-neutral-900 px-2.5 py-1 text-xs font-medium text-blue-100 hover:bg-neutral-800"
+          >
+            <Square className="w-3 h-3" />
+            {locale === "en" ? "Stop" : "중지"}
+          </button>
+        </div>
+      )}
       {recording && (
         <div
           data-testid="voice-recording-bar"
@@ -538,13 +697,46 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
                 aria-label={locale === "en" ? "Record voice message" : "음성 메시지 녹음"}
                 title={locale === "en" ? "Record voice message" : "음성 메시지 녹음"}
                 onClick={() => void startVoiceRecording()}
-                disabled={sending || uploading > 0}
+                disabled={sending || uploading > 0 || dictating}
                 className="p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-800 disabled:opacity-40"
               >
                 <Mic className="w-4 h-4" />
               </button>
             )}
           </>
+        )}
+        {!recording && (
+          <button
+            type="button"
+            data-testid="voice-stt-btn"
+            aria-label={
+              dictating
+                ? locale === "en"
+                  ? "Stop voice dictation"
+                  : "음성 받아쓰기 중지"
+                : locale === "en"
+                  ? "Voice dictation"
+                  : "음성 받아쓰기"
+            }
+            title={
+              dictating
+                ? locale === "en"
+                  ? "Stop voice dictation"
+                  : "음성 받아쓰기 중지"
+                : locale === "en"
+                  ? "Voice dictation"
+                  : "음성 받아쓰기"
+            }
+            onClick={startDictation}
+            disabled={sending || uploading > 0}
+            className={`p-1.5 rounded-md disabled:opacity-40 ${
+              dictating
+                ? "text-blue-300 bg-blue-950/70 hover:bg-blue-900/70"
+                : "text-neutral-400 hover:text-white hover:bg-neutral-800"
+            }`}
+          >
+            <AudioLines className="w-4 h-4" />
+          </button>
         )}
         <textarea
           ref={areaRef}
