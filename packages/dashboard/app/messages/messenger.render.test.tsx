@@ -1410,6 +1410,83 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.match(mvHtml, /href="\/messages\/groups"[^>]*data-testid="groups-settings-btn"|data-testid="groups-settings-btn"[^>]*href="\/messages\/groups"/)
   })
 
+  it("renders GroupsPageView docs-box, visibility, and master agent controls and status badges (ko + en)", async () => {
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const { GroupsPageView } = await import("./groups/GroupsPageView")
+
+    const sampleGroups = [
+      {
+        id: "grp-dev",
+        handle: "dev",
+        name: "개발",
+        has_docs_box: true,
+        visibility: "open" as const,
+        master_agent_id: "minho",
+        created_at: 1000,
+        members: [{ member_id: "minho", member_kind: "agent" as const }],
+      },
+      {
+        id: "grp-admin",
+        handle: "admin",
+        name: "행정",
+        has_docs_box: true,
+        visibility: "restricted" as const,
+        master_agent_id: "jina",
+        created_at: 2000,
+        members: [{ member_id: "jina", member_kind: "agent" as const }],
+      },
+      {
+        id: "grp-tf",
+        handle: "tf",
+        name: "임시TF",
+        has_docs_box: false,
+        visibility: "open" as const,
+        master_agent_id: null,
+        created_at: 3000,
+        members: [],
+      },
+    ]
+    const sampleRoles = [
+      { id: "jina", label: "지나" },
+      { id: "minho", label: "민호" },
+    ]
+
+    const htmlKo = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <GroupsPageView disableStream initialGroups={sampleGroups} initialRoles={sampleRoles} />
+      </I18nProvider>,
+    )
+    // Create form controls
+    assert.match(htmlKo, /data-testid="group-create-docs-box"/)
+    assert.match(htmlKo, /data-testid="group-create-visibility"/)
+    assert.match(htmlKo, /data-testid="group-create-master-agent"/)
+    // Badges
+    assert.match(htmlKo, /data-testid="group-docs-badge-dev"/)
+    assert.match(htmlKo, /문서함 · 공개/)
+    assert.match(htmlKo, /data-testid="group-docs-badge-admin"/)
+    assert.match(htmlKo, /문서함 · 격리/)
+    assert.doesNotMatch(htmlKo, /data-testid="group-docs-badge-tf"/)
+    assert.match(htmlKo, /data-testid="group-master-badge-dev"/)
+    assert.match(htmlKo, /마스터: @minho/)
+    assert.match(htmlKo, /data-testid="group-master-badge-admin"/)
+    assert.match(htmlKo, /마스터: @jina/)
+    assert.doesNotMatch(htmlKo, /data-testid="group-master-badge-tf"/)
+    // Per-card edit controls
+    assert.match(htmlKo, /data-testid="group-edit-docs-box-grp-dev"/)
+    assert.match(htmlKo, /data-testid="group-edit-visibility-grp-dev"/)
+    assert.match(htmlKo, /data-testid="group-edit-master-agent-grp-dev"/)
+    assert.match(htmlKo, /data-testid="group-save-settings-grp-dev"/)
+
+    const htmlEn = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <GroupsPageView disableStream initialGroups={sampleGroups} initialRoles={sampleRoles} />
+      </I18nProvider>,
+    )
+    assert.match(htmlEn, /Docs · Open/)
+    assert.match(htmlEn, /Docs · Restricted/)
+    assert.match(htmlEn, /Master: @minho/)
+  })
+
   it("renders compact single-row sidebar icon buttons with localized aria-label and title (ko + en)", async () => {
     const { I18nProvider } = await import("../i18n/provider.tsx")
     const htmlKo = renderToStaticMarkup(

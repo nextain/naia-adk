@@ -56,6 +56,7 @@ export interface WorkLedgerNormalizedItem {
   rawResults: string[]
   workerName: string | null
   hasDrive: boolean
+  group_id?: string | null
   isSubagent?: boolean
   parentId?: string | null
   humanAction?: string
@@ -338,6 +339,7 @@ function normalizeRoleLedgerItem(
     || rawKind === "subtask"
     || rawKind === "internal_worker"
   const parentId = nonEmpty(item.parentId) ?? nonEmpty(item.parent_id) ?? nonEmpty(item.parent)
+  const groupId = nonEmpty(item.group_id) ?? nonEmpty(item.group)
   const humanAction = nonEmpty(item.humanAction) ?? nonEmpty(item.human_action) ?? nonEmpty(item.approval_reason) ?? ""
   const active = isActiveWorkLedgerStatus(status)
   const overdue = active && dueMs !== null && dueMs < nowMs
@@ -361,6 +363,7 @@ function normalizeRoleLedgerItem(
     rawResults: collectRawResultCandidates(item),
     workerName,
     hasDrive,
+    group_id: groupId,
     ...(isSubagent ? { isSubagent: true } : {}),
     ...(parentId ? { parentId } : {}),
     ...(humanAction ? { humanAction } : {}),

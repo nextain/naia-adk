@@ -1523,22 +1523,62 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     }
   }
 
-  function resolveEffectiveUnitsForRequest(
+  function resolveEffectiveUnitsContextForRequest(
     req: FastifyRequest,
     units: CompanyUnitConfig[] | undefined,
-  ): Set<string> | null {
+  ): {
+    effectiveUnitIds: Set<string>
+    caller: string
+    callerGroups: string[]
+    agentGroups: string[]
+  } | null {
     if (!units || units.length === 0 || !units.some((u) => u.visibility === "restricted")) {
       return null
     }
+    const verifiedAccount = verifiedMessengerAccount(req)
     const headerCallerGroups = parseGroupHeader(req.headers["x-ax-caller-groups"])
     const callerGroupHandles =
-      headerCallerGroups !== undefined ? headerCallerGroups : readCallerGroupsFromMessengerDb(verifiedMessengerAccount(req))
+      headerCallerGroups !== undefined ? headerCallerGroups : readCallerGroupsFromMessengerDb(verifiedAccount)
     const agentGroupHandles = parseGroupHeader(req.headers["x-ax-agent-groups"])
-    return resolveEffectiveUnitIds({
+    const effectiveUnitIds = resolveEffectiveUnitIds({
       units,
       callerGroupHandles,
       ...(agentGroupHandles !== undefined ? { agentGroupHandles } : {}),
     })
+    return {
+      effectiveUnitIds,
+      caller: verifiedAccount ?? "anonymous",
+      callerGroups: callerGroupHandles,
+      agentGroups: agentGroupHandles ?? [],
+    }
+  }
+
+  function resolveEffectiveUnitsForRequest(
+    req: FastifyRequest,
+    units: CompanyUnitConfig[] | undefined,
+  ): Set<string> | null {
+    return resolveEffectiveUnitsContextForRequest(req, units)?.effectiveUnitIds ?? null
+  }
+
+  function appendDocsRbacAuditLog(entry: {
+    action: "restricted_doc_denied"
+    caller: string
+    source: string
+    path: string
+    callerGroups: string[]
+    agentGroups: string[]
+  }): void {
+    try {
+      const auditPath = path.join(root, ".agents", "work", "state", "docs-rbac-audit.jsonl")
+      fs.mkdirSync(path.dirname(auditPath), { recursive: true })
+      const line = JSON.stringify({
+        ts: new Date().toISOString(),
+        ...entry,
+      })
+      fs.appendFileSync(auditPath, `${line}\n`, "utf8")
+    } catch {
+      // Best-effort audit logging must never break API responses.
+    }
   }
 
   function filterRestrictedTree(
@@ -1938,8 +1978,16 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     }
 
     const { units } = getSourcesAndBoard(root, getFolderCtx())
-    const effectiveUnitIds = resolveEffectiveUnitsForRequest(req, units)
-    if (effectiveUnitIds && units && isDocPathRestrictedForCaller(sourceId, normPath, units, effectiveUnitIds)) {
+    const rbacCtx = resolveEffectiveUnitsContextForRequest(req, units)
+    if (rbacCtx && units && isDocPathRestrictedForCaller(sourceId, normPath, units, rbacCtx.effectiveUnitIds)) {
+      appendDocsRbacAuditLog({
+        action: "restricted_doc_denied",
+        caller: rbacCtx.caller,
+        source: sourceId,
+        path: normPath,
+        callerGroups: rbacCtx.callerGroups,
+        agentGroups: rbacCtx.agentGroups,
+      })
       return reply.code(404).send({ error: "Document not found" })
     }
 

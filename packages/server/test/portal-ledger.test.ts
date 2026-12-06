@@ -410,4 +410,47 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
       fs.rmSync(gateRoot, { recursive: true, force: true })
     }
   })
+
+  it("passes through normalized group_id (from group_id or group, or null) in /api/portal/ledger items", async () => {
+    const grpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "adk-portal-ledger-group-"))
+    let grpApp: Awaited<ReturnType<typeof createServer>> | null = null
+    try {
+      const ledgerDir = path.join(grpRoot, ".agents", "work", "ledger")
+      fs.mkdirSync(path.join(grpRoot, "config"), { recursive: true })
+      fs.mkdirSync(ledgerDir, { recursive: true })
+      fs.writeFileSync(
+        path.join(grpRoot, "config", "work-ledger.json"),
+        JSON.stringify({ version: 1, provider: { type: "discord", guild_id: "111" }, roles: [{ role: "minho" }] }),
+      )
+      fs.writeFileSync(
+        path.join(ledgerDir, "minho.json"),
+        JSON.stringify({
+          version: 1,
+          role: "minho",
+          items: [
+            { id: "grp-1", title: "개발 태스크", status: "open", group_id: " dev " },
+            { id: "grp-2", title: "마케팅 태스크", status: "open", group: "marketing-ops" },
+            { id: "grp-3", title: "미지정 태스크", status: "open" },
+          ],
+        }),
+      )
+
+      grpApp = await createServer({ root: grpRoot, port: 3141, host: "127.0.0.1" })
+      ;(grpApp as any).proxySecret = TEST_SECRET
+      const res = await grpApp.inject({
+        method: "GET",
+        url: "/api/portal/ledger",
+        headers: TRUSTED_HEADERS,
+      })
+      expect(res.statusCode).toBe(200)
+      const body = JSON.parse(res.payload)
+      const byId = new Map<string, any>(body.items.map((i: any) => [i.id, i]))
+      expect(byId.get("grp-1")?.group_id).toBe("dev")
+      expect(byId.get("grp-2")?.group_id).toBe("marketing-ops")
+      expect(byId.get("grp-3")?.group_id).toBeNull()
+    } finally {
+      if (grpApp) await grpApp.close()
+      fs.rmSync(grpRoot, { recursive: true, force: true })
+    }
+  })
 })
