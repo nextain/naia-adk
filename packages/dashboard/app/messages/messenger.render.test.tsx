@@ -3174,3 +3174,25 @@ describe("MessengerView PWA back-button guard", () => {
     assert.match(src, /msg\.backAgainToExit/, "MessengerView must use msg.backAgainToExit i18n key")
   })
 })
+
+describe("DocPreview in-frame link navigation wiring", () => {
+  it("WorkspaceDrawer and MessengerView pass onNavigateDoc and DocPreview intercepts links via resolveInFrameDocKey", () => {
+    const docPreviewSrc = readFileSync(new URL("./DocPreview.tsx", import.meta.url), "utf8")
+    const drawerSrc = readFileSync(new URL("./WorkspaceDrawer.tsx", import.meta.url), "utf8")
+    const viewSrc = readFileSync(new URL("./MessengerView.tsx", import.meta.url), "utf8")
+
+    assert.match(docPreviewSrc, /export function resolveInFrameDocKey\(/, "DocPreview must export resolveInFrameDocKey")
+    assert.match(docPreviewSrc, /onNavigateDoc\?:\s*\(nextDocKey:\s*string\)\s*=>\s*void/, "DocPreview must accept optional onNavigateDoc prop")
+    assert.match(docPreviewSrc, /resolveInFrameDocKey\(/, "DocPreview click handler must call resolveInFrameDocKey")
+    assert.match(docPreviewSrc, /data-testid="doc-preview-back-btn"/, "DocPreview must render doc-preview-back-btn for history back")
+
+    const drawerMatches = drawerSrc.match(/onNavigateDoc=\{\(nextKey\)\s*=>\s*setSelectedDocKey\(nextKey\)\}/g) ?? []
+    assert.ok(drawerMatches.length >= 2, "WorkspaceDrawer must pass onNavigateDoc to both DocPreview render branches")
+
+    assert.match(
+      viewSrc,
+      /onNavigateDoc=\{\(nextKey\)\s*=>\s*setPanel\(\{\s*kind:\s*"doc",\s*key:\s*nextKey\s*\}\)\}/,
+      "MessengerView must pass onNavigateDoc to standalone DocPreview",
+    )
+  })
+})

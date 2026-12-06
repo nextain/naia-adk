@@ -2411,3 +2411,60 @@ describe("resolveMobileBackAction priority & double-back exit guard", () => {
     )
   })
 })
+
+describe("resolveInFrameDocKey (DocPreview in-frame link navigation)", () => {
+  it("resolves /docs?source&path, /d/<key>, relative .md, parent ../, and rejects root-escape / external / anchor links", async () => {
+    const { resolveInFrameDocKey } = await import("./DocPreview.tsx")
+    // 1. /docs?source=adk&path=business%2F01.md -> /d/adk/business/01.md
+    assert.equal(
+      resolveInFrameDocKey("/docs?source=adk&path=business%2F01.md", "adk", "README.md"),
+      "/d/adk/business/01.md",
+    )
+    // Same-origin absolute /docs URL
+    assert.equal(
+      resolveInFrameDocKey(
+        "https://dashboard.example.com/docs?source=adk&path=business%2F01.md#intro",
+        "adk",
+        "README.md",
+        "https://dashboard.example.com",
+      ),
+      "/d/adk/business/01.md",
+    )
+    // 2. /d/abc123 -> /d/abc123 (hash stripped)
+    assert.equal(resolveInFrameDocKey("/d/abc123", "adk", "README.md"), "/d/abc123")
+    assert.equal(resolveInFrameDocKey("/d/abc123#sec", "adk", "README.md"), "/d/abc123")
+    assert.equal(resolveInFrameDocKey("/d/adk/../secret.md", "adk", "README.md"), null)
+    // 3. Relative markdown link
+    assert.equal(
+      resolveInFrameDocKey("01-personal.md", "adk", "business/교육프로그램/00-index.md"),
+      "/d/adk/business/교육프로그램/01-personal.md",
+    )
+    assert.equal(
+      resolveInFrameDocKey("./sub/a.md#section-1", "adk", "business/교육프로그램/00-index.md"),
+      "/d/adk/business/교육프로그램/sub/a.md",
+    )
+    // 4. Parent relative link & root escape rejection
+    assert.equal(
+      resolveInFrameDocKey("../common/a.md", "adk", "business/교육프로그램/00-index.md"),
+      "/d/adk/business/common/a.md",
+    )
+    assert.equal(
+      resolveInFrameDocKey("../../../etc/passwd", "adk", "business/교육프로그램/00-index.md"),
+      null,
+    )
+    assert.equal(
+      resolveInFrameDocKey("../../../etc/passwd.md", "adk", "business/교육프로그램/00-index.md"),
+      null,
+    )
+    // 5. External URL, #anchor, empty, mailto/tel/javascript -> null
+    assert.equal(
+      resolveInFrameDocKey("https://example.com/a.md", "adk", "README.md", "https://dashboard.example.com"),
+      null,
+    )
+    assert.equal(resolveInFrameDocKey("#anchor", "adk", "README.md"), null)
+    assert.equal(resolveInFrameDocKey("", "adk", "README.md"), null)
+    assert.equal(resolveInFrameDocKey("mailto:test@example.com", "adk", "README.md"), null)
+    assert.equal(resolveInFrameDocKey("tel:010-0000-0000", "adk", "README.md"), null)
+    assert.equal(resolveInFrameDocKey("javascript:alert(1)", "adk", "README.md"), null)
+  })
+})
