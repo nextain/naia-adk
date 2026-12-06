@@ -988,7 +988,7 @@ describe("대화 화면 (메신저 1차)", () => {
         }}
       />,
     )
-    assert.ok(html.includes('data-testid="messenger-sidebar-title"'), "sidebar title testid missing")
+    assert.ok(html.includes('data-testid="messenger-sidebar-brand-icon"'), "sidebar brand icon testid missing")
     assert.ok(html.includes('whitespace-nowrap'), "whitespace-nowrap missing on sidebar header")
     assert.ok(html.includes('data-testid="messenger-sidebar-actions"'), "sidebar actions container missing")
   })

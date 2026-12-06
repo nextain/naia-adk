@@ -223,6 +223,7 @@ const CHANNEL_APPROVAL_CHANNEL_ID = "업무-요청"
 const CHANNEL_APPROVAL_LOOKBACK_LIMIT = 5
 const CHANNEL_APPROVAL_LOOKBACK_WINDOW_MS = 600_000
 const STANDALONE_APPROVAL_CODE_RE = /^[A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,12}){1,4}$/
+const INLINE_APPROVAL_CODE_RE = /^승인 코드:\s*([A-Z0-9][A-Z0-9-]{2,})$/m
 const CHANNEL_APPROVAL_TITLE_RE = /^(?:1\.\s*)?제목:\s*(.+)$/m
 const CHANNEL_APPROVAL_URL_RE = /^(?:\d+\.\s*)?문서:\s*(https?:\/\/\S+)$/m
 const CHANNEL_APPROVAL_REJECT_RE = /반려|거절|취소|reject|deny/i
@@ -263,34 +264,49 @@ export function parseChannelCodeApprovals(
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]
     if (!row || row.author_kind !== "agent") continue
-    const code = String(row.body ?? "").trim()
-    if (!STANDALONE_APPROVAL_CODE_RE.test(code)) continue
+    const rawBody = String(row.body ?? "")
+    const trimmedBody = rawBody.trim()
+    let code: string | null = null
+    let isInline = false
+    if (STANDALONE_APPROVAL_CODE_RE.test(trimmedBody)) {
+      code = trimmedBody
+    } else {
+      const inlineMatch = rawBody.match(INLINE_APPROVAL_CODE_RE)
+      if (inlineMatch?.[1]) {
+        code = inlineMatch[1].trim()
+        isInline = true
+      }
+    }
+    if (!code) continue
     if (seenCodes.has(code)) continue
     seenCodes.add(code)
 
     const reqMs = rowCreatedAtMs(row.created_at)
     const reqIso = reqMs !== null ? msToIso(reqMs) : null
 
-    // Find preceding message from the same agent within 5 messages and 10 minutes.
-    let titleRowBody: string | null = null
-    let fallbackBody: string | null = null
-    let sameAuthorChecked = 0
-    for (let j = i - 1; j >= 0 && sameAuthorChecked < CHANNEL_APPROVAL_LOOKBACK_LIMIT; j -= 1) {
-      const prev = rows[j]
-      if (!prev) continue
-      const prevMs = rowCreatedAtMs(prev.created_at)
-      if (reqMs !== null && prevMs !== null && reqMs - prevMs > CHANNEL_APPROVAL_LOOKBACK_WINDOW_MS) {
-        break
-      }
-      if (prev.author_kind !== "agent" || prev.author_id !== row.author_id) continue
-      sameAuthorChecked += 1
-      const prevBody = String(prev.body ?? "")
-      if (CHANNEL_APPROVAL_TITLE_RE.test(prevBody)) {
-        titleRowBody = prevBody
-        break
-      }
-      if (fallbackBody === null && !STANDALONE_APPROVAL_CODE_RE.test(prevBody.trim())) {
-        fallbackBody = prevBody
+    // Find context (title/url): for inline code messages, check the same message first;
+    // otherwise look back up to 5 messages from the same agent within 10 minutes.
+    let titleRowBody: string | null = isInline && CHANNEL_APPROVAL_TITLE_RE.test(rawBody) ? rawBody : null
+    let fallbackBody: string | null = isInline ? rawBody : null
+    if (titleRowBody === null) {
+      let sameAuthorChecked = 0
+      for (let j = i - 1; j >= 0 && sameAuthorChecked < CHANNEL_APPROVAL_LOOKBACK_LIMIT; j -= 1) {
+        const prev = rows[j]
+        if (!prev) continue
+        const prevMs = rowCreatedAtMs(prev.created_at)
+        if (reqMs !== null && prevMs !== null && reqMs - prevMs > CHANNEL_APPROVAL_LOOKBACK_WINDOW_MS) {
+          break
+        }
+        if (prev.author_kind !== "agent" || prev.author_id !== row.author_id) continue
+        sameAuthorChecked += 1
+        const prevBody = String(prev.body ?? "")
+        if (CHANNEL_APPROVAL_TITLE_RE.test(prevBody)) {
+          titleRowBody = prevBody
+          break
+        }
+        if (fallbackBody === null && !STANDALONE_APPROVAL_CODE_RE.test(prevBody.trim())) {
+          fallbackBody = prevBody
+        }
       }
     }
 

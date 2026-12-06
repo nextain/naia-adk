@@ -724,6 +724,7 @@ export type TranslationKey =
   | "msg.expandChannelThreads"
   | "msg.backToChannel"
   | "msg.wsDecisions"
+  | "msg.wsApprovalPopup"
   | "msg.wsWork"
   | "msg.wsOpenFullPage"
   | "msg.wsCite"

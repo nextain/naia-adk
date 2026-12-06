@@ -722,6 +722,7 @@ export const ko = {
   "msg.expandChannelThreads": "스레드 목록 펼치기",
   "msg.backToChannel": "채널로 돌아가기",
   "msg.wsDecisions": "결정",
+  "msg.wsApprovalPopup": "결재/확인",
   "msg.wsWork": "작업",
   "msg.wsOpenFullPage": "전체 화면 열기",
   "msg.wsCite": "인용",

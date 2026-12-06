@@ -27,7 +27,7 @@ export interface DevNavLinkItem {
 }
 
 export const DEV_NAV_LINKS: readonly DevNavLinkItem[] = [
-  { href: "/", labelKey: "nav.overview", exact: true },
+  { href: "/overview", labelKey: "nav.overview", exact: true },
   { href: "/workspace", labelKey: "nav.workspace" },
   { href: "/settings", labelKey: "nav.settings" },
 ]
