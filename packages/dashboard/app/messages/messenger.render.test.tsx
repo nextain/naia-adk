@@ -3273,3 +3273,92 @@ describe("DocPreview in-frame link navigation wiring", () => {
     )
   })
 })
+
+describe("Workspace approval badge, popup button, icon-only controls, compact logo, and root redirect", () => {
+  it("shows workspace-toggle-approval-badge on workspace-drawer-toggle only when pendingDecisionsCount > 0", () => {
+    const htmlWithPending = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView
+          initialState={state()}
+          initialChannelId="work"
+          initialPendingDecisionsCount={3}
+          disableStream
+          now={now}
+        />
+      </I18nProvider>,
+    )
+    assert.match(htmlWithPending, /data-testid="workspace-drawer-toggle"/)
+    assert.match(htmlWithPending, /data-testid="workspace-toggle-approval-badge"/)
+    assert.match(htmlWithPending, /data-testid="workspace-toggle-approval-badge"[^>]*>3<\/span>/)
+
+    const htmlWithZero = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView
+          initialState={state()}
+          initialChannelId="work"
+          initialPendingDecisionsCount={0}
+          disableStream
+          now={now}
+        />
+      </I18nProvider>,
+    )
+    assert.match(htmlWithZero, /data-testid="workspace-drawer-toggle"/)
+    assert.doesNotMatch(
+      htmlWithZero,
+      /data-testid="workspace-toggle-approval-badge"/,
+      "workspace-toggle-approval-badge must not render when pendingDecisionsCount is 0",
+    )
+  })
+
+  it("renders workspace-approval-popup-btn in open WorkspaceDrawer header with icon-only tabs and wires DecisionsDrawer popup", async () => {
+    const { WorkspaceDrawer } = await import("./WorkspaceDrawer.tsx")
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="docs"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          pendingDecisionsCount={2}
+          onOpenDecisionsPopup={() => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.match(html, /data-testid="workspace-approval-popup-btn"/)
+    assert.match(html, /data-testid="workspace-approval-popup-badge"[^>]*>2<\/span>/)
+
+    // Icon-only tabs: visible label is sr-only, button has title and aria-label
+    for (const tabId of ["docs", "schedule", "decisions", "work"]) {
+      const btnMatch = html.match(new RegExp(`<button[^>]*data-testid="workspace-tab-${tabId}"[^>]*>[\\s\\S]*?<\\/button>`))
+      assert.ok(btnMatch, `workspace-tab-${tabId} must render`)
+      assert.match(btnMatch[0], /aria-label="/, `workspace-tab-${tabId} must have aria-label`)
+      assert.match(btnMatch[0], /title="/, `workspace-tab-${tabId} must have title`)
+      assert.match(btnMatch[0], /class="sr-only"/, `workspace-tab-${tabId} must hide text label with sr-only`)
+    }
+
+    // MessengerView wires DecisionsDrawer popup and refreshes via fetchDecisions
+    const viewSrc = readFileSync(new URL("./MessengerView.tsx", import.meta.url), "utf8")
+    assert.match(viewSrc, /<DecisionsDrawer\b/, "MessengerView must render DecisionsDrawer popup")
+    assert.match(viewSrc, /onOpenDecisionsPopup=/, "MessengerView must pass onOpenDecisionsPopup to WorkspaceDrawer")
+    assert.match(viewSrc, /fetchDecisions\(/, "MessengerView must refresh pending count via fetchDecisions()")
+  })
+
+  it("replaces sidebar 대화 title with compact brand icon, removes DecisionsBadge from Nav, and redirects / to /messages", async () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView initialState={state()} initialChannelId="work" disableStream now={now} />
+      </I18nProvider>,
+    )
+    assert.match(html, /data-testid="messenger-sidebar-brand-icon"/)
+    assert.doesNotMatch(html, /data-testid="messenger-sidebar-title"[^>]*>대화<\/span>/)
+
+    const navSrc = readFileSync(new URL("../components/Nav.tsx", import.meta.url), "utf8")
+    assert.doesNotMatch(navSrc, /<DecisionsBadge\b/, "Nav.tsx must not render duplicate DecisionsBadge")
+
+    const pageSrc = readFileSync(new URL("../page.tsx", import.meta.url), "utf8")
+    assert.match(pageSrc, /redirect\(["']\/messages["']\)/, "root app/page.tsx must redirect to /messages")
+
+    const { DEV_NAV_LINKS } = await import("../components/nav-tabs.ts")
+    const overviewLink = DEV_NAV_LINKS.find((l) => l.labelKey === "nav.overview")
+    assert.equal(overviewLink?.href, "/overview", "DEV_NAV_LINKS overview must point to /overview")
+  })
+})
