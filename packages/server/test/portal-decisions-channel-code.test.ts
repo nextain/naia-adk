@@ -4,7 +4,7 @@ import path from "node:path"
 import os from "node:os"
 import { DatabaseSync } from "node:sqlite"
 import { MessengerStore } from "../src/messenger-store.js"
-import { collectDecisions, parseChannelCodeApprovals } from "../src/decisions-service.js"
+import { collectDecisions, parseChannelCodeApprovals, readAuditLog, resolveDecisionItem } from "../src/decisions-service.js"
 
 describe("Channel 2-message approval code parsing (#업무-요청 -> /api/portal/decisions)", () => {
   let tempRoot: string
@@ -210,5 +210,127 @@ describe("Channel 2-message approval code parsing (#업무-요청 -> /api/portal
     expect(parsed.history).toHaveLength(1)
     expect(parsed.history[0].decisionId).toBe("PROD-INLINE-8810")
     expect(parsed.history[0].status).toBe("approved")
+  })
+
+  it("extracts /docs/ relative URL and preserves multiline detail (up to 2000 chars) on channel approval items", () => {
+    const t0 = 1_700_000_000_000
+    const longBody = [
+      "1. 제목: [메일 발송] 고객 안내문 발송 승인",
+      "2. 요약: 첫 번째 줄 요약입니다.",
+      "두 번째 줄 상세 설명입니다.",
+      "3. 문서: /docs?source=adk&path=drafts%2Fmail.md",
+      "승인 코드: MAIL-217BBD",
+    ].join("\n")
+    const parsed = parseChannelCodeApprovals([
+      {
+        id: "m-doc-1",
+        author_id: "alpha",
+        author_kind: "agent",
+        body: longBody,
+        created_at: t0,
+      },
+    ])
+    expect(parsed.pending).toHaveLength(1)
+    expect(parsed.pending[0].url).toBe("/docs?source=adk&path=drafts%2Fmail.md")
+    expect(parsed.pending[0].detail).toContain("첫 번째 줄 요약입니다.\n두 번째 줄 상세 설명입니다.")
+    expect((parsed.pending[0].detail ?? "").length).toBeLessThanOrEqual(2000)
+  })
+
+  it("resolves pending #업무-요청 channel-approval and approval:<messageId> items via resolveDecisionItem, posting human code reply and SSE event", async () => {
+    let codeMsgId = ""
+    let rejectMsgId = ""
+    const store = new MessengerStore(dbPath)
+    try {
+      store.createMessage(
+        "업무-요청",
+        { id: "alpha", kind: "agent" },
+        [
+          "1. 제목: [메일 발송] 파트너 안내",
+          "2. 요약: 최종 초안 확인 후 발송 승인 요청",
+          "3. 문서: https://docs.example.test/d/mail01",
+        ].join("\n"),
+      )
+      const codeMsg = store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, "MAIL-217BBD")
+      codeMsgId = String(codeMsg.id)
+
+      store.createMessage(
+        "업무-요청",
+        { id: "alpha", kind: "agent" },
+        "1. 제목: [배포] 테스트 반려 건\n3. 문서: https://docs.example.test/d/rej02",
+      )
+      const rejMsg = store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, "PROD-AX-REJ02")
+      rejectMsgId = String(rejMsg.id)
+    } finally {
+      store.close()
+    }
+
+    // Security gate: agent cannot approve
+    await expect(
+      resolveDecisionItem(tempRoot, "channel-approval:MAIL-217BBD", {
+        action: "approve",
+        actor: "alpha",
+        actorKind: "agent",
+        dbPath,
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 })
+
+    // Pending approval cannot be acknowledged
+    await expect(
+      resolveDecisionItem(tempRoot, "channel-approval:MAIL-217BBD", {
+        action: "acknowledge",
+        actor: "reviewer",
+        actorKind: "human",
+        dbPath,
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 })
+
+    // Approve via channel-approval:<code>
+    const approved = await resolveDecisionItem(tempRoot, "channel-approval:MAIL-217BBD", {
+      action: "approve",
+      actor: "reviewer",
+      actorKind: "human",
+      dbPath,
+    })
+    expect(approved.status).toBe("approved")
+    expect(approved.decisionId).toBe("MAIL-217BBD")
+    expect(approved.actor).toBe("reviewer")
+
+    // Reject via approval:<messageId> fallback (not in approvals table)
+    const rejected = await resolveDecisionItem(tempRoot, `approval:${rejectMsgId}`, {
+      action: "reject",
+      actor: "reviewer",
+      actorKind: "human",
+      dbPath,
+    })
+    expect(rejected.status).toBe("rejected")
+    expect(rejected.decisionId).toBe("PROD-AX-REJ02")
+    expect(rejected.actor).toBe("reviewer")
+
+    // Verify messages and SSE events were recorded in DB
+    const db = new DatabaseSync(dbPath)
+    try {
+      const humanReplies = db
+        .prepare("SELECT author_id, author_kind, body FROM messages WHERE channel_id = '업무-요청' AND author_kind = 'human' ORDER BY id ASC")
+        .all() as Array<{ author_id: string; author_kind: string; body: string }>
+      expect(humanReplies.map((r) => r.body)).toEqual(["MAIL-217BBD", "반려 PROD-AX-REJ02"])
+      expect(humanReplies.every((r) => r.author_id === "reviewer")).toBe(true)
+
+      const events = db.prepare("SELECT type, payload FROM events WHERE type = 'message'").all() as Array<{ type: string; payload: string }>
+      expect(events.some((e) => e.payload.includes("MAIL-217BBD"))).toBe(true)
+      expect(events.some((e) => e.payload.includes("반려 PROD-AX-REJ02"))).toBe(true)
+    } finally {
+      db.close()
+    }
+
+    // Verify audit log and subsequent collectDecisions
+    const audit = readAuditLog(tempRoot)
+    expect(audit.some((e) => e.decisionId === "MAIL-217BBD" && e.outcome === "approved")).toBe(true)
+    expect(audit.some((e) => e.decisionId === "PROD-AX-REJ02" && e.outcome === "rejected")).toBe(true)
+
+    const afterSnap = await collectDecisions(tempRoot, { dbPath })
+    expect(afterSnap.pending).toHaveLength(0)
+    expect(afterSnap.history.some((i) => i.decisionId === "MAIL-217BBD" && i.status === "approved")).toBe(true)
+    expect(afterSnap.history.some((i) => i.decisionId === "PROD-AX-REJ02" && i.status === "rejected")).toBe(true)
+    expect(codeMsgId).toBeTruthy()
   })
 })
