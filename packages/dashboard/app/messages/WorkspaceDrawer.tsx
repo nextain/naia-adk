@@ -53,7 +53,9 @@ export interface WorkspaceDocsState {
 export interface WorkspaceScheduleItem {
   id: string
   title: string
-  startDate: string
+  startDate?: string
+  start_at?: string
+  date?: string
   endDate?: string
   category?: string
 }
@@ -71,6 +73,9 @@ export interface WorkspaceWorkItem {
   role: string
   status: string
   due?: string | null
+  group_id?: string | null
+  group?: string | null
+  owner?: string | null
 }
 
 export interface WorkspaceInitialData {
@@ -357,10 +362,109 @@ export function parsePortalLedgerResponse(
   return open.length > 0 ? open.slice(0, 25) : items.slice(0, 15)
 }
 
-function isoDateOffset(days: number): string {
-  const d = new Date()
-  d.setDate(d.getDate() + days)
-  return d.toISOString().slice(0, 10)
+export interface CalendarGridCell {
+  dateStr: string
+  day: number
+  inCurrentMonth: boolean
+}
+
+export function buildCalendarMonthGrid(year: number, monthIndex0: number): CalendarGridCell[] {
+  const firstOfMonth = new Date(Date.UTC(year, monthIndex0, 1))
+  const startDow = firstOfMonth.getUTCDay()
+  const daysInMonth = new Date(Date.UTC(year, monthIndex0 + 1, 0)).getUTCDate()
+  const totalCells = Math.max(35, Math.ceil((startDow + daysInMonth) / 7) * 7)
+  const cells: CalendarGridCell[] = []
+  for (let i = 0; i < totalCells; i++) {
+    const d = new Date(Date.UTC(year, monthIndex0, 1 - startDow + i))
+    const y = d.getUTCFullYear()
+    const m = d.getUTCMonth()
+    const day = d.getUTCDate()
+    const dateStr = `${y}-${String(m + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`
+    cells.push({
+      dateStr,
+      day,
+      inCurrentMonth: y === year && m === monthIndex0,
+    })
+  }
+  return cells
+}
+
+function extractScheduleDateKey(item: WorkspaceScheduleItem): string {
+  const raw = item.startDate ?? item.start_at ?? item.date ?? ""
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(raw.trim())
+  return m ? m[1] : ""
+}
+
+export function groupScheduleByDate(items: WorkspaceScheduleItem[]): Record<string, WorkspaceScheduleItem[]> {
+  const grouped: Record<string, WorkspaceScheduleItem[]> = {}
+  for (const item of items) {
+    const key = extractScheduleDateKey(item)
+    if (!key) continue
+    if (!grouped[key]) grouped[key] = []
+    grouped[key].push(item)
+  }
+  return grouped
+}
+
+const IN_PROGRESS_STATUSES = new Set(["running", "in_progress", "review", "active"])
+const DONE_STATUSES = new Set(["done", "completed", "passed"])
+
+function classifyWorkStatus(status: string): "inProgress" | "pending" | "done" {
+  const norm = (status ?? "").trim().toLowerCase()
+  if (IN_PROGRESS_STATUSES.has(norm)) return "inProgress"
+  if (DONE_STATUSES.has(norm)) return "done"
+  return "pending"
+}
+
+function resolveWorkGroupKey(item: WorkspaceWorkItem): string {
+  return (item.group_id || item.group || item.role || item.owner || "").trim()
+}
+
+export function summarizeWorkspaceWork(items: WorkspaceWorkItem[]): {
+  total: number
+  inProgress: number
+  pending: number
+  done: number
+  groups: Array<{ key: string; count: number }>
+} {
+  let inProgress = 0
+  let pending = 0
+  let done = 0
+  const groupCounts = new Map<string, number>()
+
+  for (const item of items) {
+    const bucket = classifyWorkStatus(item.status)
+    if (bucket === "inProgress") inProgress += 1
+    else if (bucket === "done") done += 1
+    else pending += 1
+
+    const gKey = resolveWorkGroupKey(item)
+    if (gKey) {
+      groupCounts.set(gKey, (groupCounts.get(gKey) ?? 0) + 1)
+    }
+  }
+
+  const groups = Array.from(groupCounts.entries())
+    .map(([key, count]) => ({ key, count }))
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key))
+
+  return {
+    total: items.length,
+    inProgress,
+    pending,
+    done,
+    groups,
+  }
+}
+
+function monthRange(year: number, monthIndex0: number): { from: string; to: string; ym: string } {
+  const mm = String(monthIndex0 + 1).padStart(2, "0")
+  const lastDay = new Date(Date.UTC(year, monthIndex0 + 1, 0)).getUTCDate()
+  return {
+    from: `${year}-${mm}-01`,
+    to: `${year}-${mm}-${String(lastDay).padStart(2, "0")}`,
+    ym: `${year}-${mm}`,
+  }
 }
 
 export function WorkspaceDrawer({
@@ -422,6 +526,21 @@ export function WorkspaceDrawer({
   const [scheduleStatus, setScheduleStatus] = useState<"idle" | "loading" | "ready" | "error">(
     initialData?.schedule ? "ready" : "idle",
   )
+  const [scheduleViewMode, setScheduleViewMode] = useState<"calendar" | "list">("calendar")
+  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), [])
+  const [calMonth, setCalMonth] = useState<{ year: number; monthIndex0: number }>(() => {
+    const firstKey = initialData?.schedule?.[0] ? extractScheduleDateKey(initialData.schedule[0]) : ""
+    if (firstKey) {
+      const [y, m] = firstKey.split("-").map(Number)
+      if (y && m) return { year: y, monthIndex0: m - 1 }
+    }
+    const now = new Date()
+    return { year: now.getFullYear(), monthIndex0: now.getMonth() }
+  })
+  const [selectedCalDate, setSelectedCalDate] = useState<string>(() => {
+    const firstKey = initialData?.schedule?.[0] ? extractScheduleDateKey(initialData.schedule[0]) : ""
+    return firstKey || new Date().toISOString().slice(0, 10)
+  })
 
   const [decisionItems, setDecisionItems] = useState<WorkspaceDecisionItem[]>(initialData?.decisions ?? [])
   const [decisionsStatus, setDecisionsStatus] = useState<"idle" | "loading" | "ready" | "error">(
@@ -430,9 +549,13 @@ export function WorkspaceDrawer({
 
   const [workItems, setWorkItems] = useState<WorkspaceWorkItem[]>(initialData?.work ?? [])
   const [workStatus, setWorkStatus] = useState<"idle" | "loading" | "ready" | "error">(initialData?.work ? "ready" : "idle")
+  const [workStatusFilter, setWorkStatusFilter] = useState<"all" | "inProgress" | "pending" | "done">("all")
+  const [workGroupFilter, setWorkGroupFilter] = useState<string | null>(null)
 
   const docsStartedRef = useRef(Boolean(initialData?.docs))
-  const scheduleStartedRef = useRef(Boolean(initialData?.schedule))
+  const scheduleLoadedMonthRef = useRef<string | null>(
+    initialData?.schedule ? monthRange(calMonth.year, calMonth.monthIndex0).ym : null,
+  )
   const decisionsStartedRef = useRef(Boolean(initialData?.decisions))
   const workStartedRef = useRef(Boolean(initialData?.work))
 
@@ -546,13 +669,13 @@ export function WorkspaceDrawer({
   }, [tab, fetchFn, loadFolder])
 
   useEffect(() => {
-    if (tab !== "schedule" || scheduleStartedRef.current) return
-    scheduleStartedRef.current = true
+    if (tab !== "schedule") return
+    const { from, to, ym } = monthRange(calMonth.year, calMonth.monthIndex0)
+    if (scheduleLoadedMonthRef.current === ym) return
+    scheduleLoadedMonthRef.current = ym
     let alive = true
     let settled = false
     setScheduleStatus("loading")
-    const from = isoDateOffset(-7)
-    const to = isoDateOffset(30)
     fetchFn(`/api/portal/schedule/company?from=${from}&to=${to}`, { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((json: { items?: WorkspaceScheduleItem[] }) => {
@@ -567,9 +690,9 @@ export function WorkspaceDrawer({
       })
     return () => {
       alive = false
-      if (!settled) scheduleStartedRef.current = false
+      if (!settled) scheduleLoadedMonthRef.current = null
     }
-  }, [tab, fetchFn])
+  }, [tab, fetchFn, calMonth.year, calMonth.monthIndex0])
 
   useEffect(() => {
     if (tab !== "decisions" || decisionsStartedRef.current) return
@@ -1221,46 +1344,216 @@ export function WorkspaceDrawer({
         ) : tab === "docs" ? (
           docsExplorerPane
         ) : tab === "schedule" ? (
-          <div className="p-3 space-y-2">
-            {scheduleStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
-            {scheduleStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
-            {scheduleStatus === "ready" && scheduleItems.length === 0 && (
-              <p className="text-xs text-neutral-500">{t("msg.wsScheduleEmpty")}</p>
-            )}
-            <ul className="space-y-1.5">
-              {scheduleItems.map((item) => {
-                const dateLabel =
-                  item.endDate && item.endDate !== item.startDate
-                    ? `${item.startDate} ~ ${item.endDate}`
-                    : item.startDate
-                return (
-                  <li
-                    key={item.id}
-                    className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
-                      <div className="mt-0.5 text-[11px] text-neutral-400">{dateLabel}</div>
-                    </div>
-                    {onCiteToChat && (
+          (() => {
+            const grouped = groupScheduleByDate(scheduleItems)
+            const grid = buildCalendarMonthGrid(calMonth.year, calMonth.monthIndex0)
+            const { ym } = monthRange(calMonth.year, calMonth.monthIndex0)
+            const weekdays =
+              locale === "en"
+                ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+                : ["일", "월", "화", "수", "목", "금", "토"]
+            const selectedEvents = grouped[selectedCalDate] ?? []
+            const shiftMonth = (delta: number) => {
+              const d = new Date(Date.UTC(calMonth.year, calMonth.monthIndex0 + delta, 1))
+              setCalMonth({ year: d.getUTCFullYear(), monthIndex0: d.getUTCMonth() })
+            }
+            const goToday = () => {
+              const now = new Date()
+              setCalMonth({ year: now.getFullYear(), monthIndex0: now.getMonth() })
+              setSelectedCalDate(todayStr)
+            }
+            return (
+              <div className="p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex rounded-md border border-neutral-800 bg-neutral-900/60 p-0.5">
+                    <button
+                      type="button"
+                      data-testid="workspace-schedule-view-calendar"
+                      onClick={() => setScheduleViewMode("calendar")}
+                      className={`rounded px-2 py-0.5 text-xs font-medium ${
+                        scheduleViewMode === "calendar"
+                          ? "bg-neutral-800 text-white"
+                          : "text-neutral-400 hover:text-neutral-200"
+                      }`}
+                    >
+                      {t("msg.wsCalView")}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="workspace-schedule-view-list"
+                      onClick={() => setScheduleViewMode("list")}
+                      className={`rounded px-2 py-0.5 text-xs font-medium ${
+                        scheduleViewMode === "list"
+                          ? "bg-neutral-800 text-white"
+                          : "text-neutral-400 hover:text-neutral-200"
+                      }`}
+                    >
+                      {t("msg.wsListView")}
+                    </button>
+                  </div>
+                  {scheduleViewMode === "calendar" && (
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        data-testid="workspace-cite-btn"
-                        title={t("msg.wsCiteInChat")}
-                        onClick={() =>
-                          onCiteToChat(formatWorkspaceCite("schedule", { title: item.title, meta: dateLabel }, locale))
-                        }
-                        className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                        data-testid="workspace-cal-prev"
+                        onClick={() => shiftMonth(-1)}
+                        className="rounded border border-neutral-800 px-1.5 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800 hover:text-white"
                       >
-                        <MessageSquareQuote className="w-3 h-3" />
-                        <span>{t("msg.wsCite")}</span>
+                        ◀
                       </button>
+                      <span className="min-w-[64px] text-center text-xs font-medium text-neutral-100">{ym}</span>
+                      <button
+                        type="button"
+                        data-testid="workspace-cal-today"
+                        onClick={goToday}
+                        className="rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                      >
+                        {t("msg.wsCalToday")}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="workspace-cal-next"
+                        onClick={() => shiftMonth(1)}
+                        className="rounded border border-neutral-800 px-1.5 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                      >
+                        ▶
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {scheduleStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
+                {scheduleStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
+
+                {scheduleViewMode === "calendar" ? (
+                  <div data-testid="workspace-schedule-calendar" className="space-y-2.5">
+                    <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-medium text-neutral-400">
+                      {weekdays.map((wd) => (
+                        <div key={wd} className="py-1">
+                          {wd}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-7 gap-1">
+                      {grid.map((cell) => {
+                        const dayEvents = grouped[cell.dateStr] ?? []
+                        const isToday = cell.dateStr === todayStr
+                        const isSelected = cell.dateStr === selectedCalDate
+                        return (
+                          <button
+                            key={cell.dateStr}
+                            type="button"
+                            data-testid={`workspace-cal-day-${cell.dateStr}`}
+                            onClick={() => setSelectedCalDate(cell.dateStr)}
+                            className={`relative flex flex-col items-center justify-center rounded-md border py-1.5 text-xs transition-colors ${
+                              isSelected
+                                ? "border-blue-500 bg-blue-950/60 text-white"
+                                : isToday
+                                  ? "border-amber-500/70 bg-amber-950/30 text-amber-200"
+                                  : cell.inCurrentMonth
+                                    ? "border-neutral-800/80 bg-neutral-900/40 text-neutral-200 hover:bg-neutral-800/70"
+                                    : "border-transparent bg-neutral-950/40 text-neutral-600 hover:bg-neutral-900/40"
+                            }`}
+                          >
+                            <span>{cell.day}</span>
+                            {dayEvents.length > 0 && (
+                              <span
+                                data-testid={`workspace-cal-badge-${cell.dateStr}`}
+                                className="mt-0.5 inline-flex min-w-[16px] items-center justify-center rounded-full bg-blue-600/80 px-1 text-[10px] font-semibold leading-tight text-white"
+                              >
+                                {dayEvents.length}
+                              </span>
+                            )}
+                          </button>
+                        )
+                      })}
+                    </div>
+                    <div className="space-y-1.5 border-t border-neutral-800 pt-2">
+                      <div className="text-[11px] font-semibold text-neutral-400">{selectedCalDate}</div>
+                      {selectedEvents.length === 0 ? (
+                        <p className="text-xs text-neutral-500">{t("msg.wsCalNoEventsOnDate")}</p>
+                      ) : (
+                        <ul className="space-y-1.5">
+                          {selectedEvents.map((item) => {
+                            const startVal = item.startDate ?? item.start_at ?? item.date ?? ""
+                            const dateLabel =
+                              item.endDate && item.endDate !== startVal ? `${startVal} ~ ${item.endDate}` : startVal
+                            return (
+                              <li
+                                key={item.id}
+                                className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
+                                  <div className="mt-0.5 text-[11px] text-neutral-400">{dateLabel}</div>
+                                </div>
+                                {onCiteToChat && (
+                                  <button
+                                    type="button"
+                                    data-testid="workspace-cite-btn"
+                                    title={t("msg.wsCiteInChat")}
+                                    onClick={() =>
+                                      onCiteToChat(
+                                        formatWorkspaceCite("schedule", { title: item.title, meta: dateLabel }, locale),
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                                  >
+                                    <MessageSquareQuote className="w-3 h-3" />
+                                    <span>{t("msg.wsCite")}</span>
+                                  </button>
+                                )}
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {scheduleStatus === "ready" && scheduleItems.length === 0 && (
+                      <p className="text-xs text-neutral-500">{t("msg.wsScheduleEmpty")}</p>
                     )}
-                  </li>
-                )
-              })}
-            </ul>
-          </div>
+                    <ul className="space-y-1.5">
+                      {scheduleItems.map((item) => {
+                        const startVal = item.startDate ?? item.start_at ?? item.date ?? ""
+                        const dateLabel =
+                          item.endDate && item.endDate !== startVal ? `${startVal} ~ ${item.endDate}` : startVal
+                        return (
+                          <li
+                            key={item.id}
+                            className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
+                              <div className="mt-0.5 text-[11px] text-neutral-400">{dateLabel}</div>
+                            </div>
+                            {onCiteToChat && (
+                              <button
+                                type="button"
+                                data-testid="workspace-cite-btn"
+                                title={t("msg.wsCiteInChat")}
+                                onClick={() =>
+                                  onCiteToChat(
+                                    formatWorkspaceCite("schedule", { title: item.title, meta: dateLabel }, locale),
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                              >
+                                <MessageSquareQuote className="w-3 h-3" />
+                                <span>{t("msg.wsCite")}</span>
+                              </button>
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  </>
+                )}
+              </div>
+            )
+          })()
         ) : tab === "decisions" ? (
           <div className="p-3 space-y-2">
             {decisionsStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
@@ -1302,49 +1595,141 @@ export function WorkspaceDrawer({
             </ul>
           </div>
         ) : (
-          <div className="p-3 space-y-2">
-            {workStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
-            {workStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
-            {workStatus === "ready" && workItems.length === 0 && (
-              <p className="text-xs text-neutral-500">{t("msg.wsWorkEmpty")}</p>
-            )}
-            <ul className="space-y-1.5">
-              {workItems.map((item) => (
-                <li
-                  key={item.id}
-                  className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
-                    <div className="mt-1 flex items-center gap-1.5">
-                      <span className="rounded bg-blue-950 px-1.5 py-0.5 text-[10px] font-medium text-blue-200">
-                        {item.role}
-                      </span>
-                      <span className="rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-300">
-                        {item.status}
-                      </span>
-                    </div>
+          (() => {
+            const summary = summarizeWorkspaceWork(workItems)
+            const filteredWork = workItems.filter((item) => {
+              if (workStatusFilter !== "all" && classifyWorkStatus(item.status) !== workStatusFilter) {
+                return false
+              }
+              if (workGroupFilter && resolveWorkGroupKey(item) !== workGroupFilter) {
+                return false
+              }
+              return true
+            })
+            const statusCards: Array<{
+              key: "all" | "inProgress" | "pending" | "done"
+              label: string
+              count: number
+              tone: string
+            }> = [
+              { key: "all", label: t("msg.wsWorkTotal"), count: summary.total, tone: "text-neutral-100" },
+              { key: "inProgress", label: t("msg.wsWorkInProgress"), count: summary.inProgress, tone: "text-blue-300" },
+              { key: "pending", label: t("msg.wsWorkPending"), count: summary.pending, tone: "text-amber-300" },
+              { key: "done", label: t("msg.wsWorkDone"), count: summary.done, tone: "text-emerald-300" },
+            ]
+            return (
+              <div className="p-3 space-y-2.5">
+                {workStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
+                {workStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
+                <div data-testid="workspace-work-dashboard" className="space-y-2">
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {statusCards.map((card) => {
+                      const active = workStatusFilter === card.key
+                      return (
+                        <button
+                          key={card.key}
+                          type="button"
+                          data-testid={`workspace-work-stat-${card.key}`}
+                          onClick={() =>
+                            setWorkStatusFilter((prev) => (prev === card.key && card.key !== "all" ? "all" : card.key))
+                          }
+                          className={`rounded-md border px-2 py-1.5 text-left transition-colors ${
+                            active
+                              ? "border-blue-500 bg-blue-950/40"
+                              : "border-neutral-800/80 bg-neutral-900/40 hover:bg-neutral-800/60"
+                          }`}
+                        >
+                          <div className="truncate text-[10px] text-neutral-400">{card.label}</div>
+                          <div className={`mt-0.5 text-sm font-semibold ${card.tone}`}>{card.count}</div>
+                        </button>
+                      )
+                    })}
                   </div>
-                  {onCiteToChat && (
+                  <div className="flex flex-wrap gap-1">
                     <button
                       type="button"
-                      data-testid="workspace-cite-btn"
-                      title={t("msg.wsCiteInChat")}
-                      onClick={() =>
-                        onCiteToChat(
-                          formatWorkspaceCite("work", { title: item.title, meta: `${item.role}/${item.status}` }, locale),
-                        )
-                      }
-                      className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                      data-testid="workspace-work-group-all"
+                      onClick={() => setWorkGroupFilter(null)}
+                      className={`rounded-full px-2 py-0.5 text-[11px] ${
+                        workGroupFilter === null
+                          ? "bg-neutral-700 text-white"
+                          : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
+                      }`}
                     >
-                      <MessageSquareQuote className="w-3 h-3" />
-                      <span>{t("msg.wsCite")}</span>
+                      {t("msg.wsWorkAllGroups")}
                     </button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
+                    {summary.groups.map((g) => {
+                      const active = workGroupFilter === g.key
+                      return (
+                        <button
+                          key={g.key}
+                          type="button"
+                          data-testid={`workspace-work-group-${g.key}`}
+                          onClick={() => setWorkGroupFilter((prev) => (prev === g.key ? null : g.key))}
+                          className={`rounded-full px-2 py-0.5 text-[11px] ${
+                            active
+                              ? "bg-blue-700 text-white"
+                              : "bg-neutral-900 text-neutral-300 hover:bg-neutral-800"
+                          }`}
+                        >
+                          {g.key} ({g.count})
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+                {workStatus === "ready" && filteredWork.length === 0 && (
+                  <p className="text-xs text-neutral-500">{t("msg.wsWorkEmpty")}</p>
+                )}
+                <ul className="space-y-1.5">
+                  {filteredWork.map((item) => {
+                    const groupLabel = resolveWorkGroupKey(item)
+                    return (
+                      <li
+                        key={item.id}
+                        className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            {groupLabel && (
+                              <span className="rounded bg-blue-950 px-1.5 py-0.5 text-[10px] font-medium text-blue-200">
+                                {groupLabel}
+                              </span>
+                            )}
+                            {item.role && item.role !== groupLabel && (
+                              <span className="rounded bg-neutral-800/80 px-1.5 py-0.5 text-[10px] text-neutral-300">
+                                {item.role}
+                              </span>
+                            )}
+                            <span className="rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-300">
+                              {item.status}
+                            </span>
+                          </div>
+                        </div>
+                        {onCiteToChat && (
+                          <button
+                            type="button"
+                            data-testid="workspace-cite-btn"
+                            title={t("msg.wsCiteInChat")}
+                            onClick={() =>
+                              onCiteToChat(
+                                formatWorkspaceCite("work", { title: item.title, meta: `${item.role}/${item.status}` }, locale),
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                          >
+                            <MessageSquareQuote className="w-3 h-3" />
+                            <span>{t("msg.wsCite")}</span>
+                          </button>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            )
+          })()
         )}
       </div>
     </section>
