@@ -166,4 +166,49 @@ describe("Channel 2-message approval code parsing (#업무-요청 -> /api/portal
     expect(emptySnap.pending).toHaveLength(0)
     expect(emptySnap.history).toHaveLength(0)
   })
+
+  it("recognizes inline multiline '승인 코드: <CODE>' pattern inside a single agent message", () => {
+    const t0 = 1_700_000_000_000
+    const parsed = parseChannelCodeApprovals([
+      {
+        id: "m-inline-1",
+        author_id: "alpha",
+        author_kind: "agent",
+        body: [
+          "1. 제목: [긴급 배포] 워크스페이스 결재 배지 적용",
+          "2. 요약: UI 반영 승인 요청드립니다",
+          "3. 문서: https://docs.example.test/d/inline01",
+          "승인 코드: PROD-INLINE-9921",
+        ].join("\n"),
+        created_at: t0,
+      },
+      {
+        id: "m-inline-2",
+        author_id: "alpha",
+        author_kind: "agent",
+        body: [
+          "제목: [완료 건] 이전 배포",
+          "승인 코드: PROD-INLINE-8810",
+        ].join("\n"),
+        created_at: t0 + 1000,
+      },
+      {
+        id: "m-inline-3",
+        author_id: "owner",
+        author_kind: "human",
+        body: "승인 PROD-INLINE-8810",
+        created_at: t0 + 2000,
+      },
+    ])
+
+    expect(parsed.pending).toHaveLength(1)
+    expect(parsed.pending[0].decisionId).toBe("PROD-INLINE-9921")
+    expect(parsed.pending[0].title).toBe("[긴급 배포] 워크스페이스 결재 배지 적용")
+    expect(parsed.pending[0].url).toBe("https://docs.example.test/d/inline01")
+    expect(parsed.pending[0].status).toBe("pending")
+
+    expect(parsed.history).toHaveLength(1)
+    expect(parsed.history[0].decisionId).toBe("PROD-INLINE-8810")
+    expect(parsed.history[0].status).toBe("approved")
+  })
 })
