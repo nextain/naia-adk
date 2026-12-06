@@ -129,7 +129,7 @@ describe("Nav 멀티테넌트 브랜드 로고 렌더", () => {
       idx = 0
       const fallbackTree = Nav({ initialTheme: "light", workspaceDisplayName: "Sample Workspace", brandLogo: logo })
       assert.equal(findElement(fallbackTree, (el) => el.type === "img"), null, "onError 후에는 <img>가 제거되어야 한다")
-      const brandLink = findElement(fallbackTree, (el) => el.props?.href === "/docs")
+      const brandLink = findElement(fallbackTree, (el) => el.props?.href === "/messages")
       assert.ok(brandLink)
       assert.equal(brandLink.props.children, "Sample Workspace")
     } finally {
