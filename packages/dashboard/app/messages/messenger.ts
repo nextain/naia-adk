@@ -1925,3 +1925,29 @@ export function collectUnreadMentionLatestByChannel(
     lastMessageId: v.messageId,
   }))
 }
+
+const APPROVAL_CODE_SCAN_RE =
+  /`([A-Z]{2,12}-[A-Z0-9]{4,16})`|(?<![A-Za-z0-9_/-])((?:DEPLOY|MAIL|APPROVE|ADK|NAIA|AX|PROD|RELEASE|SEND|PAY|PUBLISH|EXEC)-[A-Z0-9]{4,16})(?![A-Za-z0-9_-])/g
+
+/**
+ * Extracts up to 5 unique approval codes from a message body.
+ * Strips URLs first to prevent false positives on URL paths/query params.
+ */
+export function extractApprovalCodesFromBody(body: string): string[] {
+  if (!body) return []
+  const cleaned = body.replace(/https?:\/\/\S+/gi, " ")
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const m of cleaned.matchAll(APPROVAL_CODE_SCAN_RE)) {
+    const code = m[1] ?? m[2]
+    if (!code || seen.has(code)) continue
+    seen.add(code)
+    result.push(code)
+    if (result.length >= 5) break
+  }
+  return result
+}
+
+export function formatApprovalCopyTemplate(code: string, locale: Locale = "ko"): string {
+  return locale === "en" ? `${code} approve` : `${code} 승인`
+}
