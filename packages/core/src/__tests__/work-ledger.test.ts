@@ -369,14 +369,18 @@ describe("work-ledger core loader", () => {
   })
 
   it("normalizes optional group_id from group_id or group field (trimmed, null when omitted)", async () => {
-    const ledgerDir = path.join(tempDir, "ledgers")
-    fs.mkdirSync(ledgerDir, { recursive: true })
+    fs.mkdirSync(path.join(tempDir, "config"), { recursive: true })
+    fs.mkdirSync(path.join(tempDir, ".agents/work/ledger"), { recursive: true })
     fs.writeFileSync(
-      path.join(tempDir, "work-ledger.json"),
-      JSON.stringify({ dir: "ledgers", roles: [{ role: "minho" }] }),
+      path.join(tempDir, "config/work-ledger.json"),
+      JSON.stringify({
+        version: 1,
+        provider: { type: "discord", guild_id: "111" },
+        roles: [{ role: "minho" }],
+      }),
     )
     fs.writeFileSync(
-      path.join(ledgerDir, "minho.json"),
+      path.join(tempDir, ".agents/work/ledger/minho.json"),
       JSON.stringify({
         version: 1,
         role: "minho",

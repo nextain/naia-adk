@@ -44,6 +44,7 @@ export interface PublicWorkLedgerItem {
   resultLinks: PublicLedgerResultLink[]
   workerName: string | null
   hasDrive: boolean
+  group_id?: string | null
   isSubagent?: boolean
   parentId?: string | null
   humanAction?: string
@@ -340,6 +341,7 @@ function toPublicItem(
     resultLinks,
     workerName: item.workerName,
     hasDrive: item.hasDrive,
+    group_id: item.group_id ?? null,
     ...(item.isSubagent ? { isSubagent: true } : {}),
     ...(item.parentId ? { parentId: item.parentId } : {}),
     ...(item.humanAction ? { humanAction: item.humanAction } : {}),

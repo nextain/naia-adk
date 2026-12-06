@@ -16,6 +16,7 @@ import {
   type MentionRole,
   type MessengerGroup,
   type MessengerGroupMember,
+  type MessengerGroupVisibility,
 } from "../messenger"
 
 export interface GroupsPageViewProps {
@@ -23,8 +24,23 @@ export interface GroupsPageViewProps {
   initialRoles?: MentionRole[]
   disableStream?: boolean
   fetchFn?: typeof fetch
-  onCreateGroup?: (input: { handle: string; name: string }) => Promise<void>
-  onUpdateGroup?: (groupId: string, patch: { name?: string; handle?: string }) => Promise<void>
+  onCreateGroup?: (input: {
+    handle: string
+    name: string
+    has_docs_box?: boolean
+    visibility?: MessengerGroupVisibility
+    master_agent_id?: string | null
+  }) => Promise<void>
+  onUpdateGroup?: (
+    groupId: string,
+    patch: {
+      name?: string
+      handle?: string
+      has_docs_box?: boolean
+      visibility?: MessengerGroupVisibility
+      master_agent_id?: string | null
+    },
+  ) => Promise<void>
   onDeleteGroup?: (groupId: string) => Promise<void>
   onAddMember?: (groupId: string, member: MessengerGroupMember) => Promise<void>
   onRemoveMember?: (groupId: string, memberId: string, memberKind: "human" | "agent") => Promise<void>
@@ -49,9 +65,15 @@ export function GroupsPageView({
   const [loading, setLoading] = useState(initialGroups === undefined)
   const [handle, setHandle] = useState("")
   const [name, setName] = useState("")
+  const [createHasDocsBox, setCreateHasDocsBox] = useState(false)
+  const [createVisibility, setCreateVisibility] = useState<MessengerGroupVisibility>("open")
+  const [createMasterAgentId, setCreateMasterAgentId] = useState("")
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [renameInputs, setRenameInputs] = useState<Record<string, string>>({})
+  const [settingsDrafts, setSettingsDrafts] = useState<
+    Record<string, { has_docs_box: boolean; visibility: MessengerGroupVisibility; master_agent_id: string }>
+  >({})
   const [humanInputs, setHumanInputs] = useState<Record<string, string>>({})
 
   const refreshGroups = useCallback(async () => {
@@ -103,15 +125,51 @@ export function GroupsPageView({
     if (!trimmedHandle || !trimmedName || busy) return
     setBusy(true)
     setError(null)
+    const payload = {
+      handle: trimmedHandle,
+      name: trimmedName,
+      has_docs_box: createHasDocsBox,
+      visibility: createVisibility,
+      master_agent_id: createMasterAgentId.trim() || null,
+    }
     try {
       if (onCreateGroup) {
-        await onCreateGroup({ handle: trimmedHandle, name: trimmedName })
+        await onCreateGroup(payload)
       } else {
-        await createGroup({ handle: trimmedHandle, name: trimmedName }, f)
+        await createGroup(payload, f)
         await refreshGroups()
       }
       setHandle("")
       setName("")
+      setCreateHasDocsBox(false)
+      setCreateVisibility("open")
+      setCreateMasterAgentId("")
+    } catch {
+      setError(t("msg.groupSaveFailed"))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleSaveSettings = async (
+    groupId: string,
+    draft: { has_docs_box: boolean; visibility: MessengerGroupVisibility; master_agent_id: string },
+  ) => {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    const patch = {
+      has_docs_box: draft.has_docs_box,
+      visibility: draft.visibility,
+      master_agent_id: draft.master_agent_id.trim() || null,
+    }
+    try {
+      if (onUpdateGroup) {
+        await onUpdateGroup(groupId, patch)
+      } else {
+        await updateGroup(groupId, patch, f)
+        await refreshGroups()
+      }
     } catch {
       setError(t("msg.groupSaveFailed"))
     } finally {
@@ -245,6 +303,46 @@ export function GroupsPageView({
                 className="rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
               />
             </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <label className="inline-flex items-center gap-2 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs font-medium text-neutral-800 dark:border-neutral-800 dark:bg-neutral-950/60 dark:text-neutral-200">
+                <input
+                  type="checkbox"
+                  data-testid="group-create-docs-box"
+                  checked={createHasDocsBox}
+                  onChange={(e) => setCreateHasDocsBox(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-neutral-300 text-blue-600 focus:ring-blue-500"
+                />
+                <span>{t("msg.groupDocsBox")}</span>
+              </label>
+              <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300">
+                <span className="shrink-0 font-medium">{t("msg.groupVisibility")}</span>
+                <select
+                  data-testid="group-create-visibility"
+                  value={createVisibility}
+                  onChange={(e) => setCreateVisibility(e.target.value === "restricted" ? "restricted" : "open")}
+                  className="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                >
+                  <option value="open">{t("msg.groupVisibilityOpen")}</option>
+                  <option value="restricted">{t("msg.groupVisibilityRestricted")}</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300">
+                <span className="shrink-0 font-medium">{t("msg.groupMasterAgent")}</span>
+                <select
+                  data-testid="group-create-master-agent"
+                  value={createMasterAgentId}
+                  onChange={(e) => setCreateMasterAgentId(e.target.value)}
+                  className="min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                >
+                  <option value="">{t("msg.groupMasterNone")}</option>
+                  {roles.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.label} (@{r.id})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
             {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
             <div>
               <button
@@ -275,6 +373,13 @@ export function GroupsPageView({
                 )
                 const renameVal = renameInputs[g.id] ?? g.name
                 const humanVal = humanInputs[g.id] ?? ""
+                const settingsDraft = settingsDrafts[g.id] ?? {
+                  has_docs_box: Boolean(g.has_docs_box),
+                  visibility: g.visibility === "restricted" ? "restricted" : "open",
+                  master_agent_id: g.master_agent_id ?? "",
+                }
+                const hasCustomMasterOption =
+                  Boolean(settingsDraft.master_agent_id) && !roles.some((r) => r.id === settingsDraft.master_agent_id)
                 return (
                   <article
                     key={g.id}
@@ -284,13 +389,35 @@ export function GroupsPageView({
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-base font-semibold text-neutral-900 dark:text-neutral-100">
                               @{g.handle}
                             </span>
                             <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
                               {t("msg.groupMembers")} {g.members.length}
                             </span>
+                            {g.has_docs_box && (
+                              <span
+                                data-testid={`group-docs-badge-${g.handle}`}
+                                className={
+                                  g.visibility === "restricted"
+                                    ? "rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                                    : "rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-medium text-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
+                                }
+                              >
+                                {g.visibility === "restricted"
+                                  ? t("msg.groupBadgeDocsRestricted")
+                                  : t("msg.groupBadgeDocsOpen")}
+                              </span>
+                            )}
+                            {g.master_agent_id && (
+                              <span
+                                data-testid={`group-master-badge-${g.handle}`}
+                                className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                              >
+                                {t("msg.groupBadgeMaster")}: @{g.master_agent_id}
+                              </span>
+                            )}
                           </div>
                           <p className="mt-0.5 truncate text-xs text-neutral-600 dark:text-neutral-400">{g.name}</p>
                         </div>
@@ -329,6 +456,85 @@ export function GroupsPageView({
                         >
                           {t("msg.groupRename")}
                         </button>
+                      </form>
+
+                      <form
+                        data-testid={`group-settings-form-${g.id}`}
+                        onSubmit={(e) => {
+                          e.preventDefault()
+                          void handleSaveSettings(g.id, settingsDraft)
+                        }}
+                        className="space-y-2 rounded-lg border border-neutral-100 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-950/40"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="inline-flex items-center gap-1.5 text-xs text-neutral-800 dark:text-neutral-200">
+                            <input
+                              type="checkbox"
+                              data-testid={`group-edit-docs-box-${g.id}`}
+                              checked={settingsDraft.has_docs_box}
+                              onChange={(e) =>
+                                setSettingsDrafts((prev) => ({
+                                  ...prev,
+                                  [g.id]: { ...settingsDraft, has_docs_box: e.target.checked },
+                                }))
+                              }
+                              className="h-3.5 w-3.5 rounded border-neutral-300 text-blue-600 focus:ring-blue-500"
+                            />
+                            <span>{t("msg.groupDocsBox")}</span>
+                          </label>
+                          <select
+                            data-testid={`group-edit-visibility-${g.id}`}
+                            aria-label={t("msg.groupVisibility")}
+                            value={settingsDraft.visibility}
+                            onChange={(e) =>
+                              setSettingsDrafts((prev) => ({
+                                ...prev,
+                                [g.id]: {
+                                  ...settingsDraft,
+                                  visibility: e.target.value === "restricted" ? "restricted" : "open",
+                                },
+                              }))
+                            }
+                            className="rounded-md border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                          >
+                            <option value="open">{t("msg.groupVisibilityOpen")}</option>
+                            <option value="restricted">{t("msg.groupVisibilityRestricted")}</option>
+                          </select>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <select
+                            data-testid={`group-edit-master-agent-${g.id}`}
+                            aria-label={t("msg.groupMasterAgent")}
+                            value={settingsDraft.master_agent_id}
+                            onChange={(e) =>
+                              setSettingsDrafts((prev) => ({
+                                ...prev,
+                                [g.id]: { ...settingsDraft, master_agent_id: e.target.value },
+                              }))
+                            }
+                            className="min-w-0 flex-1 rounded-md border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                          >
+                            <option value="">
+                              {t("msg.groupMasterAgent")}: {t("msg.groupMasterNone")}
+                            </option>
+                            {hasCustomMasterOption && (
+                              <option value={settingsDraft.master_agent_id}>@{settingsDraft.master_agent_id}</option>
+                            )}
+                            {roles.map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.label} (@{r.id})
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="submit"
+                            data-testid={`group-save-settings-${g.id}`}
+                            disabled={busy}
+                            className="shrink-0 rounded-md border border-neutral-300 bg-neutral-100 px-2.5 py-1 text-xs font-medium text-neutral-800 hover:bg-neutral-200 disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+                          >
+                            {t("msg.groupSaveSettings")}
+                          </button>
+                        </div>
                       </form>
 
                       <div className="space-y-1.5">
