@@ -3108,12 +3108,19 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
 
   it("MessageItem renders approval code copy bar for detected codes and guards msg-delete behind 2-step confirm modal", async () => {
     const { MessageItem } = await import("./MessageItem.tsx")
-    const approvalMsg = msg({
+    const approvalMsg = {
       id: "m-approval-copy",
+      channel_id: "work",
       author_id: "me",
-      author_kind: "human",
+      author_kind: "human" as const,
       body: "배포 승인 부탁드립니다: DEPLOY-86CD51 및 `PLAN-1A2B3C`",
-    })
+      reply_to_id: null,
+      thread_root_id: null,
+      created_at: "2026-12-06T00:00:00Z",
+      attachments: [],
+      reactions: [],
+      approval: null,
+    }
 
     const koHtml = render(
       <I18nProvider initialLocale="ko">

@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useEffect, useState } from "react"
-import { CalendarPlus, CornerDownRight, Download, FileText, MessageSquare, Paperclip, Pencil, Pin, PinOff, SmilePlus, Trash2, X } from "lucide-react"
+import { CalendarPlus, Check, Copy, CornerDownRight, Download, FileText, MessageSquare, Paperclip, Pencil, Pin, PinOff, SmilePlus, Trash2, X } from "lucide-react"
 import { copyTextToClipboard } from "../docs/clipboard"
 import { MessageBody } from "./MessageBody"
 import {
@@ -9,6 +9,8 @@ import {
   authorLabel,
   messageAuthorLabel,
   docLinkKey,
+  extractApprovalCodesFromBody,
+  formatApprovalCopyTemplate,
   formatBytes,
   formatMessageTime,
   getMessengerStrings,
@@ -569,6 +571,8 @@ function MessageItemImpl({
   const [editError, setEditError] = useState<string | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(initialDeleteError)
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [pinBusy, setPinBusy] = useState(false)
   const [pinError, setPinError] = useState<string | null>(initialPinError)
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null)
@@ -581,7 +585,31 @@ function MessageItemImpl({
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [lightboxImage])
+
+  useEffect(() => {
+    if (!confirmDeleteOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setConfirmDeleteOpen(false)
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [confirmDeleteOpen])
+
+  const handleCopyApproval = async (key: string, text: string) => {
+    const ok = await copyTextToClipboard(text).catch(() => false)
+    if (!ok) return
+    setCopiedKey(key)
+    window.setTimeout(() => {
+      setCopiedKey((prev) => (prev === key ? null : prev))
+    }, 2000)
+  }
+
   const isDeleted = Boolean(message.deleted_at)
+  const approvalCodes = !isDeleted && !editing ? extractApprovalCodesFromBody(message.body) : []
+  const deletePreviewText = (() => {
+    const singleLine = message.body.replace(/\s+/g, " ").trim()
+    return singleLine.length > 80 ? `${singleLine.slice(0, 80)}…` : singleLine
+  })()
   const isEdited = Boolean(message.edited_at) && !isDeleted
   const isMine = Boolean(viewerId && message.author_id === viewerId && message.author_kind === viewerKind)
   const canEdit = !isDeleted && isMine && Boolean(onEdit)
@@ -833,6 +861,70 @@ function MessageItemImpl({
         ) : (
           <MessageBody body={message.body} onOpenDoc={onOpenDoc} />
         )}
+        {approvalCodes.length > 0 && (
+          <div
+            data-testid="msg-approval-code-bar"
+            className="mt-1.5 flex flex-wrap items-center gap-1.5"
+          >
+            {approvalCodes.map((code) => {
+              const codeKey = `code:${code}`
+              const isCopied = copiedKey === codeKey
+              return (
+                <button
+                  key={code}
+                  type="button"
+                  data-testid="msg-copy-code-btn"
+                  title={`${t("msg.copyApprovalCode")}: ${code}`}
+                  onClick={() => {
+                    void handleCopyApproval(codeKey, code)
+                  }}
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1 rounded-md border border-neutral-700 bg-neutral-900/90 text-xs font-mono text-neutral-200 hover:bg-neutral-800 hover:border-neutral-600 transition-colors"
+                >
+                  {isCopied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span className="font-sans text-emerald-300">{t("msg.copiedShort")} ✓</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                      <span>{code}</span>
+                    </>
+                  )}
+                </button>
+              )
+            })}
+            {(() => {
+              const primaryCode = approvalCodes[0]!
+              const tplKey = `tpl:${primaryCode}`
+              const isCopied = copiedKey === tplKey
+              const tplText = formatApprovalCopyTemplate(primaryCode, locale)
+              return (
+                <button
+                  type="button"
+                  data-testid="msg-copy-approve-template-btn"
+                  title={tplText}
+                  onClick={() => {
+                    void handleCopyApproval(tplKey, tplText)
+                  }}
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1 rounded-md border border-emerald-800/70 bg-emerald-950/50 text-xs font-medium text-emerald-200 hover:bg-emerald-900/60 transition-colors"
+                >
+                  {isCopied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span>{t("msg.copiedShort")} ✓</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t("msg.copyApprovalTemplate")}</span>
+                    </>
+                  )}
+                </button>
+              )
+            })()}
+          </div>
+        )}
         {message.attachments.length > 0 && (
           <div className="mt-1.5 flex flex-wrap gap-2">
             {message.attachments.map((a) =>
@@ -1057,13 +1149,59 @@ function MessageItemImpl({
                 disabled={deleteBusy}
                 onClick={() => {
                   setActionsOpen(false)
-                  void handleDelete()
+                  setConfirmDeleteOpen(true)
                 }}
                 className="inline-flex items-center gap-1 min-h-[40px] px-3 py-2 text-sm sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs rounded-md text-neutral-300 sm:text-neutral-500 hover:text-red-300 bg-neutral-900/80 sm:bg-transparent hover:bg-neutral-800 disabled:opacity-50"
               >
                 <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               </button>
             )}
+          </div>
+        )}
+        {confirmDeleteOpen && (
+          <div
+            data-testid="msg-delete-confirm-modal"
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setConfirmDeleteOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-lg border border-neutral-700 bg-neutral-900 p-4 shadow-xl space-y-3"
+            >
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-neutral-100">{t("msg.deleteConfirmTitle")}</h3>
+                <p className="text-xs text-neutral-400">{t("msg.deleteConfirmDesc")}</p>
+              </div>
+              {deletePreviewText && (
+                <p className="rounded-md border border-neutral-800 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-300 truncate">
+                  {deletePreviewText}
+                </p>
+              )}
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  data-testid="msg-delete-cancel-btn"
+                  onClick={() => setConfirmDeleteOpen(false)}
+                  className="min-h-[40px] rounded-md border border-neutral-700 px-3.5 py-2 text-xs font-medium text-neutral-200 hover:bg-neutral-800"
+                >
+                  {S.cancel}
+                </button>
+                <button
+                  type="button"
+                  data-testid="msg-delete-confirm-btn"
+                  disabled={deleteBusy}
+                  onClick={() => {
+                    setConfirmDeleteOpen(false)
+                    void handleDelete()
+                  }}
+                  className="min-h-[40px] rounded-md bg-red-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                >
+                  {t("msg.delete")}
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
