@@ -602,9 +602,59 @@ export async function fetchMentions(
   return Array.isArray(data) ? data : (data.mentions ?? [])
 }
 
+export const PINNED_ASSISTANT_DM_STORAGE_KEY = "naia_pinned_assistant_dm"
+
+export interface MessengerRolesResponse {
+  roles: MentionRole[]
+  assistantRoleId: string | null
+}
+
+export async function fetchMessengerRoles(fetchFn: typeof fetch = fetch): Promise<MessengerRolesResponse> {
+  const data = await readJson<{ roles?: MentionRole[]; assistantRoleId?: string | null }>(
+    await fetchFn(messengerUrl("/roles"), { cache: "no-store" }),
+  )
+  const roles = Array.isArray(data?.roles) ? data.roles : []
+  const rawAssistant = typeof data?.assistantRoleId === "string" ? data.assistantRoleId.trim() : ""
+  const assistantRoleId = rawAssistant && roles.some((r) => r.id === rawAssistant) ? rawAssistant : null
+  return { roles, assistantRoleId }
+}
+
 export async function loadRoles(fetchFn: typeof fetch = fetch): Promise<MentionRole[]> {
-  const data = await readJson<{ roles?: MentionRole[] }>(await fetchFn(messengerUrl("/roles"), { cache: "no-store" }))
-  return Array.isArray(data?.roles) ? data.roles : []
+  const { roles } = await fetchMessengerRoles(fetchFn)
+  return roles
+}
+
+function dmMatchesAssistantId(channel: Channel, assistantId: string): boolean {
+  const norm = assistantId.trim().toLowerCase()
+  if (!norm) return false
+  const idLower = channel.id.trim().toLowerCase()
+  const nameLower = channel.name.trim().toLowerCase()
+  return (
+    idLower === norm ||
+    idLower === `dm:${norm}` ||
+    idLower.endsWith(`:${norm}`) ||
+    nameLower === norm
+  )
+}
+
+export function partitionSidebarDms(
+  dmChannels: readonly Channel[],
+  pinnedAssistantId: string | null | undefined,
+): { pinnedDm: Channel | null; otherDms: Channel[] } {
+  const target = (pinnedAssistantId ?? "").trim()
+  if (!target) {
+    return { pinnedDm: null, otherDms: [...dmChannels] }
+  }
+  let pinnedDm: Channel | null = null
+  const otherDms: Channel[] = []
+  for (const ch of dmChannels) {
+    if (!pinnedDm && dmMatchesAssistantId(ch, target)) {
+      pinnedDm = ch
+    } else {
+      otherDms.push(ch)
+    }
+  }
+  return { pinnedDm, otherDms }
 }
 
 export async function loadThreads(fetchFn: typeof fetch = fetch): Promise<ChannelThread[]> {
