@@ -2696,3 +2696,65 @@ describe("createCoalescedRefetch & MessengerView refetch coalescing (P0 429 guar
     assert.match(src, /\.cancel\(\)/, "MessengerView.tsx must cancel coalesced refetchers on unmount")
   })
 })
+
+describe("P0 묶음 A — PWA sw.js/manifest/icons & 다중 하이픈 승인 코드", () => {
+  it("extractApprovalCodesFromBody는 다중 하이픈 승인 코드와 DEV 프리픽스를 추출한다", () => {
+    const body =
+      "승인 요청:\nMAIL-AIEAS-1206\nDEV-AIEAS-1206\nPROD-AX-20261206\n`CUSTOM-MULTI-99`"
+    const codes = extractApprovalCodesFromBody(body)
+    assert.deepEqual(codes, [
+      "MAIL-AIEAS-1206",
+      "DEV-AIEAS-1206",
+      "PROD-AX-20261206",
+      "CUSTOM-MULTI-99",
+    ])
+  })
+
+  it("sw.js는 navigate 요청을 event.respondWith로 가로채지 않고 push·notificationclick 리스너를 보존한다", async () => {
+    const { readFileSync } = await import("node:fs")
+    const { runInNewContext } = await import("node:vm")
+    const swSrc = readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8")
+    const listeners = new Map<string, (event: unknown) => void>()
+    const sandbox = {
+      self: {
+        addEventListener: (type: string, fn: (event: unknown) => void) => listeners.set(type, fn),
+        skipWaiting: () => {},
+        clients: { claim: () => Promise.resolve(), matchAll: () => Promise.resolve([]), openWindow: () => Promise.resolve() },
+        registration: { showNotification: () => Promise.resolve() },
+      },
+      URL,
+      fetch: () => Promise.resolve({ ok: true }),
+    }
+    runInNewContext(swSrc, sandbox)
+    assert.ok(listeners.has("fetch"), "fetch listener must exist")
+    assert.ok(listeners.has("push"), "push listener must be preserved")
+    assert.ok(listeners.has("notificationclick"), "notificationclick listener must be preserved")
+
+    let responded = false
+    listeners.get("fetch")!({
+      request: { url: "https://example.com/messages", mode: "navigate" },
+      respondWith: () => {
+        responded = true
+      },
+    })
+    assert.equal(responded, false, "navigate request must NOT be intercepted with event.respondWith")
+  })
+
+  it("manifest.ts는 id/scope/색상과 maskable·any 분리 아이콘을 등록하고 icon-any 파일이 존재한다", async () => {
+    const { existsSync } = await import("node:fs")
+    const { default: manifest } = await import("../manifest.ts")
+    const m = manifest()
+    assert.equal(m.id, "/messages")
+    assert.equal(m.scope, "/")
+    assert.equal(m.background_color, "#0b1220")
+    assert.equal(m.theme_color, "#0b1220")
+    const icons = m.icons ?? []
+    const findIcon = (src: string) => icons.find((i) => i.src === src)
+    assert.equal(findIcon("/icons/icon-192.png")?.purpose, "maskable")
+    assert.equal(findIcon("/icons/icon-512.png")?.purpose, "maskable")
+    assert.equal(findIcon("/icons/icon-any-192.png")?.purpose, "any")
+    assert.equal(findIcon("/icons/icon-any-512.png")?.purpose, "any")
+    assert.ok(existsSync(new URL("../../public/icons/icon-any-192.png", import.meta.url)), "icon-any-192.png must exist")
+    assert.ok(existsSync(new URL("../../public/icons/icon-any-512.png", import.meta.url)), "icon-any-512.png must exist")
+  })
+})

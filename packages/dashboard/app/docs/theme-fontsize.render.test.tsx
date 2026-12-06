@@ -351,3 +351,28 @@ describe("Nav 및 RootLayout 렌더·WCAG AA 대비 시험", () => {
     }
   })
 })
+
+describe("P0 묶음 A — 글자 크기 상한 확대 (2xl 24px, 3xl 28px)", () => {
+  it("theme-prefs는 2xl(24px)과 3xl(28px) 단계를 지원하고 globals.css에도 정의된다", async () => {
+    const { readFileSync } = await import("node:fs")
+    const prefs = await import("../theme-prefs.ts")
+    assert.equal(prefs.isFontSizeStep("2xl"), true)
+    assert.equal(prefs.isFontSizeStep("3xl"), true)
+    assert.equal(prefs.fontSizePx("2xl"), 24)
+    assert.equal(prefs.fontSizePx("3xl"), 28)
+    assert.equal(prefs.stepFontSize("xl", 1), "2xl")
+    assert.equal(prefs.stepFontSize("2xl", 1), "3xl")
+    assert.equal(prefs.stepFontSize("3xl", 1), "3xl")
+    assert.ok(prefs.fontSizeLabel("2xl", "ko").length > 0)
+    assert.ok(prefs.fontSizeLabel("3xl", "ko").length > 0)
+    assert.ok(prefs.fontSizeLabel("2xl", "en").length > 0)
+    assert.ok(prefs.fontSizeLabel("3xl", "en").length > 0)
+    const initScript = prefs.buildThemeInitScript()
+    assert.ok(initScript.includes('"2xl"') && initScript.includes('"24px"'), "init script must handle 2xl -> 24px")
+    assert.ok(initScript.includes('"3xl"') && initScript.includes('"28px"'), "init script must handle 3xl -> 28px")
+
+    const css = readFileSync(new URL("../globals.css", import.meta.url), "utf8")
+    assert.match(css, /html\[data-font-size="2xl"\]\s*\{[^}]*font-size:\s*24px/, "globals.css must define 2xl 24px")
+    assert.match(css, /html\[data-font-size="3xl"\]\s*\{[^}]*font-size:\s*28px/, "globals.css must define 3xl 28px")
+  })
+})
