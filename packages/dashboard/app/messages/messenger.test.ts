@@ -27,6 +27,7 @@ import {
   reconnectDelay,
   streamPath,
   resolveDocLink,
+  resolveMobileBackAction,
   shouldFoldCode,
   splitThreads,
   tableToTsv,
@@ -2266,5 +2267,105 @@ describe("WorkspaceDrawer calendar & work dashboard helpers", () => {
     assert.equal(groupMap["platform"], 2)
     assert.equal(groupMap["ops"], 2)
     assert.equal(groupMap["qa-team"], 1)
+  })
+})
+
+describe("resolveMobileBackAction priority & double-back exit guard", () => {
+  it("prioritizes close-panel > close-thread > show-channel-list > prompt-exit > allow-exit", () => {
+    assert.equal(
+      resolveMobileBackAction({
+        hasOpenPanel: true,
+        hasActiveThread: true,
+        isMobileChatView: true,
+        nowMs: 10_000,
+        lastExitPromptMs: 9_500,
+      }),
+      "close-panel",
+    )
+    assert.equal(
+      resolveMobileBackAction({
+        hasOpenPanel: false,
+        hasActiveThread: true,
+        isMobileChatView: true,
+        nowMs: 10_000,
+        lastExitPromptMs: 9_500,
+      }),
+      "close-thread",
+    )
+    assert.equal(
+      resolveMobileBackAction({
+        hasOpenPanel: false,
+        hasActiveThread: false,
+        isMobileChatView: true,
+        nowMs: 10_000,
+        lastExitPromptMs: 9_500,
+      }),
+      "show-channel-list",
+    )
+    assert.equal(
+      resolveMobileBackAction({
+        hasOpenPanel: false,
+        hasActiveThread: false,
+        isMobileChatView: false,
+        nowMs: 10_000,
+        lastExitPromptMs: 0,
+      }),
+      "prompt-exit",
+    )
+    assert.equal(
+      resolveMobileBackAction({
+        hasOpenPanel: false,
+        hasActiveThread: false,
+        isMobileChatView: false,
+        nowMs: 11_500,
+        lastExitPromptMs: 10_000,
+      }),
+      "allow-exit",
+    )
+    assert.equal(
+      resolveMobileBackAction({
+        hasOpenPanel: false,
+        hasActiveThread: false,
+        isMobileChatView: false,
+        nowMs: 12_000,
+        lastExitPromptMs: 10_000,
+      }),
+      "allow-exit",
+    )
+    assert.equal(
+      resolveMobileBackAction({
+        hasOpenPanel: false,
+        hasActiveThread: false,
+        isMobileChatView: false,
+        nowMs: 12_001,
+        lastExitPromptMs: 10_000,
+      }),
+      "prompt-exit",
+    )
+  })
+
+  it("honors custom exitWindowMs", () => {
+    assert.equal(
+      resolveMobileBackAction({
+        hasOpenPanel: false,
+        hasActiveThread: false,
+        isMobileChatView: false,
+        nowMs: 10_800,
+        lastExitPromptMs: 10_000,
+        exitWindowMs: 1000,
+      }),
+      "allow-exit",
+    )
+    assert.equal(
+      resolveMobileBackAction({
+        hasOpenPanel: false,
+        hasActiveThread: false,
+        isMobileChatView: false,
+        nowMs: 11_001,
+        lastExitPromptMs: 10_000,
+        exitWindowMs: 1000,
+      }),
+      "prompt-exit",
+    )
   })
 })
