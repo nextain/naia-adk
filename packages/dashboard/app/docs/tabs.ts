@@ -332,3 +332,131 @@ export function firstCurrentDoc(tree: DocTreeNode[]): string | null {
   }
   return walk(tree) ?? fallback
 }
+
+// ── 동적 조직 단위(units[]) 탭 SSOT ──────────────────────────────────────────
+
+export interface PortalUnitDocBinding {
+  source: string
+  path: string
+}
+
+export interface PortalUnit {
+  id: string
+  label: string | { ko: string; en: string }
+  kind: "personal" | "base" | "department" | "platform"
+  roles?: string[]
+  docs?: PortalUnitDocBinding[]
+  skills?: string[]
+  visibility?: "open" | "restricted"
+  defaultChannels?: string[]
+}
+
+export function unitLabel(unit: PortalUnit, locale: Locale = "ko"): string {
+  if (typeof unit.label === "string") return unit.label
+  return locale === "en" ? unit.label.en : unit.label.ko
+}
+
+export function buildDynamicUnitTabs(
+  units: readonly PortalUnit[] | null | undefined,
+  locale: Locale = "ko",
+): Array<{ id: string; label: string }> {
+  if (!units || units.length === 0) {
+    return docTabs(locale)
+  }
+  return units.map((u) => ({ id: u.id, label: unitLabel(u, locale) }))
+}
+
+function unitSourceMatches(ruleSource: string, sourceId: string): { matched: boolean; exact: boolean } {
+  if (ruleSource === sourceId) return { matched: true, exact: true }
+  if (ruleSource === "company" && sourceId.startsWith("company:")) return { matched: true, exact: false }
+  return { matched: false, exact: false }
+}
+
+export function classifyDocByUnits(
+  sourceId: string,
+  docPath: string,
+  units: readonly PortalUnit[],
+): string | null {
+  let bestUnitId: string | null = null
+  let bestScore = -1
+  let bestExact = false
+
+  for (const unit of units) {
+    for (const binding of unit.docs ?? []) {
+      const srcMatch = unitSourceMatches(binding.source, sourceId)
+      if (!srcMatch.matched) continue
+      const clean = binding.path.replace(/\/+$/, "")
+      let matched = false
+      let score = -1
+      if (clean === "") {
+        matched = true
+        score = 0
+      } else if (docPath === clean || docPath.startsWith(`${clean}/`)) {
+        matched = true
+        score = clean.length + 1
+      }
+      if (matched && (score > bestScore || (score === bestScore && srcMatch.exact && !bestExact))) {
+        bestScore = score
+        bestExact = srcMatch.exact
+        bestUnitId = unit.id
+      }
+    }
+  }
+  return bestUnitId
+}
+
+export function fallbackUnclassifiedUnitId(units: readonly PortalUnit[]): string {
+  for (let i = units.length - 1; i >= 0; i--) {
+    if (units[i].kind === "platform") return units[i].id
+  }
+  return units[units.length - 1].id
+}
+
+export function sectionsForUnitTab(
+  sources: TabSourceItem[],
+  units: readonly PortalUnit[] | null | undefined,
+  activeUnitId: string,
+  locale: Locale = "ko",
+): TabSection[] {
+  if (!units || units.length === 0) {
+    const legacyTab: DocTab = isDocTab(activeUnitId) ? activeUnitId : DEFAULT_DOC_TAB
+    return sectionsForTab(sources, legacyTab, DOC_TAB_RULES, locale)
+  }
+
+  const sections: TabSection[] = []
+  for (const source of sources) {
+    const tree = orderArchiveLast(
+      pruneTree(source.tree, (p) => classifyDocByUnits(source.id, p, units) === activeUnitId),
+    )
+    if (tree.length > 0) {
+      sections.push({
+        sourceId: source.id,
+        title: source.title,
+        tree,
+        unclassified: false,
+        ...(source.missing ? { missing: true } : {}),
+        ...(source.readOnly ? { readOnly: true } : {}),
+      })
+    }
+  }
+
+  if (activeUnitId === fallbackUnclassifiedUnitId(units)) {
+    for (const source of sources) {
+      if (source.id.startsWith("data:")) continue
+      const tree = orderArchiveLast(
+        pruneTree(source.tree, (p) => classifyDocByUnits(source.id, p, units) === null),
+      )
+      if (tree.length > 0) {
+        sections.push({
+          sourceId: source.id,
+          title: `${unclassifiedPrefix(locale)}${source.title}`,
+          tree,
+          unclassified: true,
+          ...(source.readOnly ? { readOnly: true } : {}),
+        })
+      }
+    }
+  }
+
+  return sections
+}

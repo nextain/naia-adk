@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyPluginCallback, FastifyRequest, FastifyRep
 import fs from "node:fs"
 import path from "node:path"
 import crypto from "node:crypto"
-import { validateCompanyConfig, type CompanyConfig } from "@naia-adk/core"
+import { validateCompanyConfig, type CompanyConfig, type CompanyUnitConfig } from "@naia-adk/core"
 import {
   readViewFoldersFile,
   evaluateViewFolder,
@@ -109,6 +109,7 @@ export interface PortalResponse {
   board: PortalBoardInfo | null
   messenger?: { enabled: boolean }
   brandLogo?: PortalBrandLogo
+  units?: CompanyUnitConfig[]
 }
 
 type BrandLogoVariant = "light" | "dark"
@@ -621,10 +622,12 @@ export function getSourcesAndBoard(
   sources: PortalSource[]
   resolvedSources: Map<string, ResolvedSource>
   board: PortalBoardInfo | null
+  units?: CompanyUnitConfig[]
 } {
   const sources: PortalSource[] = []
   const resolvedSources = new Map<string, ResolvedSource>()
   let boardInfo: PortalBoardInfo | null = null
+  let units: CompanyUnitConfig[] | undefined
 
   // 1. ADK docs
   const adkDocsDir = path.join(adkRoot, "docs")
@@ -723,6 +726,9 @@ export function getSourcesAndBoard(
     if (!boardInfo && config.board && config.board.port) {
       boardInfo = { port: config.board.port }
     }
+    if (!units && Array.isArray(config.units) && config.units.length > 0) {
+      units = config.units
+    }
   }
 
   // 3. View folders (data:<id>)
@@ -779,7 +785,7 @@ export function getSourcesAndBoard(
     })
   }
 
-  return { sources, resolvedSources, board: boardInfo }
+  return { sources, resolvedSources, board: boardInfo, ...(units ? { units } : {}) }
 }
 
 // 트리를 만들지 않고 출처 id에서 허용 폴더 목록만 푼다. 파일·글자·폴더·편집·메모 API가 쓴다.
@@ -1484,7 +1490,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
   app.get("/", async (req, reply) => {
     // The dashboard hides its messages tab when NAIA_MESSENGER_ENABLED turns the messenger routes off or they failed to start.
     const messenger = { enabled: opts?.messengerStatus?.enabled ?? messengerEnabled() }
-    const { sources, board } = getSourcesAndBoard(root, getFolderCtx())
+    const { sources, board, units } = getSourcesAndBoard(root, getFolderCtx())
     const isTrusted = (req as any).trust?.trusted === true
     const resultSources = isTrusted
       ? sources
@@ -1500,6 +1506,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       board,
       messenger,
       ...(brandLogo ? { brandLogo } : {}),
+      ...(units && units.length > 0 ? { units } : {}),
     })
   })
 

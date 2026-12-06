@@ -9,8 +9,10 @@ import {
   firstCurrentDoc,
   searchApiUrl,
   sectionsForTab,
+  sectionsForUnitTab,
   shouldAutoOpenFirstDoc,
   type DocTab,
+  type PortalUnit,
 } from "./tabs"
 import {
   canEditDoc,
@@ -32,6 +34,7 @@ import type { LedgerCardItem } from "../work/work-ledger-view"
 interface PortalResponse {
   sources: Source[]
   board: { port: number } | null
+  units?: PortalUnit[]
 }
 
 function DocsViewer() {
@@ -403,7 +406,13 @@ function DocsViewer() {
     else setGroupFavoriteError(res.error || t("docs.favRemoveFailed"))
   }
 
-  const tabSections = sectionsForTab(sources, activeTab, undefined, locale)
+  const portalUnits = portal?.units && portal.units.length > 0 ? portal.units : undefined
+  const activeUnitId = portalUnits
+    ? (portalUnits.some((u) => u.id === tabParam) ? tabParam! : portalUnits[0].id)
+    : undefined
+  const tabSections = portalUnits && activeUnitId
+    ? sectionsForUnitTab(sources, portalUnits, activeUnitId, locale)
+    : sectionsForTab(sources, activeTab, undefined, locale)
   const hasCompanySource = sources.some((s) => s.id.startsWith("company:"))
 
   const publish = useDocumentPublish({
@@ -417,6 +426,8 @@ function DocsViewer() {
     <DocsView
       portalStatus={portalStatus}
       activeTab={activeTab}
+      units={portalUnits}
+      activeUnitId={activeUnitId}
       sources={sources}
       tabSections={tabSections}
       currentSource={sourceParam}
