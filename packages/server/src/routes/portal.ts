@@ -2,7 +2,14 @@ import type { FastifyInstance, FastifyPluginCallback, FastifyRequest, FastifyRep
 import fs from "node:fs"
 import path from "node:path"
 import crypto from "node:crypto"
-import { validateCompanyConfig, type CompanyConfig, type CompanyUnitConfig } from "@naia-adk/core"
+import { DatabaseSync } from "node:sqlite"
+import {
+  validateCompanyConfig,
+  resolveEffectiveUnitIds,
+  isDocPathRestrictedForCaller,
+  type CompanyConfig,
+  type CompanyUnitConfig,
+} from "@naia-adk/core"
 import {
   readViewFoldersFile,
   evaluateViewFolder,
@@ -1486,13 +1493,84 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     return account
   }
 
+  function parseGroupHeader(raw: unknown): string[] | undefined {
+    const val = Array.isArray(raw) ? raw[0] : raw
+    if (typeof val !== "string") return undefined
+    return val
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+  }
+
+  function readCallerGroupsFromMessengerDb(accountKey: string | null): string[] {
+    const dbPath = opts?.messengerDbPath
+    if (!dbPath || !accountKey || !fs.existsSync(dbPath)) return []
+    let db: DatabaseSync | null = null
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true })
+      const rows = db
+        .prepare(
+          "SELECT g.handle FROM messenger_groups g JOIN messenger_group_members m ON m.group_id = g.id WHERE m.member_id = ? AND m.member_kind = 'human'",
+        )
+        .all(accountKey) as Array<{ handle?: unknown }>
+      return rows.map((r) => (typeof r.handle === "string" ? r.handle : "")).filter(Boolean)
+    } catch {
+      return []
+    } finally {
+      try {
+        db?.close()
+      } catch {}
+    }
+  }
+
+  function resolveEffectiveUnitsForRequest(
+    req: FastifyRequest,
+    units: CompanyUnitConfig[] | undefined,
+  ): Set<string> | null {
+    if (!units || units.length === 0 || !units.some((u) => u.visibility === "restricted")) {
+      return null
+    }
+    const headerCallerGroups = parseGroupHeader(req.headers["x-ax-caller-groups"])
+    const callerGroupHandles =
+      headerCallerGroups !== undefined ? headerCallerGroups : readCallerGroupsFromMessengerDb(verifiedMessengerAccount(req))
+    const agentGroupHandles = parseGroupHeader(req.headers["x-ax-agent-groups"])
+    return resolveEffectiveUnitIds({
+      units,
+      callerGroupHandles,
+      ...(agentGroupHandles !== undefined ? { agentGroupHandles } : {}),
+    })
+  }
+
+  function filterRestrictedTree(
+    sourceId: string,
+    nodes: PortalTreeNode[],
+    units: CompanyUnitConfig[],
+    effectiveUnitIds: ReadonlySet<string>,
+  ): PortalTreeNode[] {
+    const out: PortalTreeNode[] = []
+    for (const node of nodes) {
+      if (node.type === "file") {
+        if (!isDocPathRestrictedForCaller(sourceId, node.path, units, effectiveUnitIds)) {
+          out.push(node)
+        }
+      } else {
+        const children = filterRestrictedTree(sourceId, node.children ?? [], units, effectiveUnitIds)
+        if (children.length > 0) {
+          out.push({ ...node, children })
+        }
+      }
+    }
+    return out
+  }
+
   // GET /api/portal
   app.get("/", async (req, reply) => {
     // The dashboard hides its messages tab when NAIA_MESSENGER_ENABLED turns the messenger routes off or they failed to start.
     const messenger = { enabled: opts?.messengerStatus?.enabled ?? messengerEnabled() }
     const { sources, board, units } = getSourcesAndBoard(root, getFolderCtx())
     const isTrusted = (req as any).trust?.trusted === true
-    const resultSources = isTrusted
+    const effectiveUnitIds = resolveEffectiveUnitsForRequest(req, units)
+    const baseSources = isTrusted
       ? sources
       : sources
           .filter((s) => !isDataSourceId(s.id))
@@ -1500,13 +1578,22 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
             ...s,
             tree: filterUntrustedTree(s.tree),
           }))
+    const resultSources =
+      effectiveUnitIds && units
+        ? baseSources.map((s) => ({
+            ...s,
+            tree: filterRestrictedTree(s.id, s.tree, units, effectiveUnitIds),
+          }))
+        : baseSources
+    const visibleUnits =
+      effectiveUnitIds && units ? units.filter((u) => effectiveUnitIds.has(u.id)) : units
     const brandLogo = resolvePortalBrandLogo(process.env)
     return reply.send({
       sources: resultSources,
       board,
       messenger,
       ...(brandLogo ? { brandLogo } : {}),
-      ...(units && units.length > 0 ? { units } : {}),
+      ...(visibleUnits && visibleUnits.length > 0 ? { units: visibleUnits } : {}),
     })
   })
 
@@ -1816,10 +1903,18 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
   // GET /api/portal/search?q=<검색어>[&archived=1]
   app.get("/search", async (req, reply) => {
     const query = req.query as Record<string, unknown>
-    const { sources, resolvedSources } = getSourcesAndBoard(root, getFolderCtx())
+    const { sources, resolvedSources, units } = getSourcesAndBoard(root, getFolderCtx())
     const isTrusted = (req as any).trust?.trusted === true
     const targetSources = isTrusted ? sources : sources.filter((s) => !isDataSourceId(s.id))
-    return reply.send(searchDocs(targetSources, resolvedSources, query.q, includeArchivedParam(query.archived)))
+    const effectiveUnitIds = resolveEffectiveUnitsForRequest(req, units)
+    const filteredSources =
+      effectiveUnitIds && units
+        ? targetSources.map((s) => ({
+            ...s,
+            tree: filterRestrictedTree(s.id, s.tree, units, effectiveUnitIds),
+          }))
+        : targetSources
+    return reply.send(searchDocs(filteredSources, resolvedSources, query.q, includeArchivedParam(query.archived)))
   })
 
   // GET /api/portal/doc?source=<id>&path=<relative path>
@@ -1840,6 +1935,12 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     const normPath = normalizeRelativePath(rawPath)
     if (!normPath || isHiddenPath(normPath) || !normPath.toLowerCase().endsWith(".md")) {
       return reply.code(404).send({ error: "File not found or not markdown" })
+    }
+
+    const { units } = getSourcesAndBoard(root, getFolderCtx())
+    const effectiveUnitIds = resolveEffectiveUnitsForRequest(req, units)
+    if (effectiveUnitIds && units && isDocPathRestrictedForCaller(sourceId, normPath, units, effectiveUnitIds)) {
+      return reply.code(404).send({ error: "Document not found" })
     }
 
     // 출처·폴더 경계를 먼저 확인한다. 출처가 사라지거나 허용 폴더가

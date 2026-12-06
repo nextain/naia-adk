@@ -671,6 +671,7 @@ export type TranslationKey =
   | "msg.groupSaveFailed"
   | "msg.groupsPageTitle"
   | "msg.groupsPageSubtitle"
+  | "msg.groupsTeamGuide"
   | "msg.groupsBackToMessages"
   | "msg.dropFilesToAttach"
   | "msg.groupRename"

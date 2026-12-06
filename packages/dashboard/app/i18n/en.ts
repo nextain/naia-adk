@@ -670,6 +670,7 @@ export const en = {
   "msg.groupSaveFailed": "Could not save group.",
   "msg.groupsPageTitle": "Manage Groups",
   "msg.groupsPageSubtitle": "Create and manage @mentionable groups of people and AI roles.",
+  "msg.groupsTeamGuide": "Organize groups by team, department, or project (e.g., Dev, Marketing, Admin/Tax) to manage docs, @mentions, and access permissions together.",
   "msg.groupsBackToMessages": "Back to Messages",
   "msg.dropFilesToAttach": "Drop files to attach",
   "msg.groupRename": "Save name",

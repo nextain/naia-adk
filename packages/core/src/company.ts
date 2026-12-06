@@ -42,6 +42,7 @@ export interface CompanyUnitConfig {
   id: string
   label: string | { ko: string; en: string }
   kind: CompanyUnitKind
+  groupHandle?: string
   roles?: string[]
   docs?: UnitDocBinding[]
   skills?: string[]
@@ -485,6 +486,15 @@ export function validateCompanyConfig(
           }
         }
       }
+
+      if (u.groupHandle !== undefined) {
+        if (typeof u.groupHandle !== "string" || !/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,31}$/u.test(u.groupHandle)) {
+          return {
+            valid: false,
+            error: `adk-company.json: units[${i}].groupHandle must be 1-32 letters/digits/_/- without spaces or path characters`,
+          }
+        }
+      }
     }
   }
 
@@ -530,6 +540,60 @@ export function resolveUnitSkillsAndPolicy(
       customGates: Array.from(gateSet),
     },
   }
+}
+
+export function resolveEffectiveUnitIds(params: {
+  units: readonly CompanyUnitConfig[]
+  callerGroupHandles: readonly string[]
+  agentGroupHandles?: readonly string[]
+  callerIsAdmin?: boolean
+}): Set<string> {
+  const callerSet = new Set(params.callerGroupHandles.map((g) => g.trim()).filter(Boolean))
+  const hasAgent = params.agentGroupHandles !== undefined
+  const effectiveGroups = hasAgent
+    ? new Set(params.agentGroupHandles!.map((g) => g.trim()).filter((g) => g !== "" && callerSet.has(g)))
+    : callerSet
+
+  const allowed = new Set<string>()
+  for (const unit of params.units) {
+    if (unit.visibility !== "restricted") {
+      allowed.add(unit.id)
+      continue
+    }
+    const requiredHandle = unit.groupHandle ?? unit.id
+    if (effectiveGroups.has(requiredHandle) || (params.callerIsAdmin === true && !hasAgent)) {
+      allowed.add(unit.id)
+    }
+  }
+  return allowed
+}
+
+export function isDocPathRestrictedForCaller(
+  sourceId: string,
+  docPath: string,
+  units: readonly CompanyUnitConfig[],
+  effectiveUnitIds: ReadonlySet<string>,
+): boolean {
+  const normDocPath = docPath.replace(/\\/g, "/").replace(/^\/+/, "")
+  for (const unit of units) {
+    if (unit.visibility !== "restricted") continue
+    if (effectiveUnitIds.has(unit.id)) continue
+    if (!unit.docs || unit.docs.length === 0) continue
+
+    for (const rule of unit.docs) {
+      const sourceMatches =
+        rule.source === sourceId || (rule.source === "company" && sourceId.startsWith("company:"))
+      if (!sourceMatches) continue
+      const rulePath = rule.path.replace(/\\/g, "/").replace(/^\/+/, "")
+      if (rulePath === "") return true
+      if (rulePath.endsWith("/")) {
+        if (normDocPath.startsWith(rulePath)) return true
+      } else if (normDocPath === rulePath || normDocPath.startsWith(`${rulePath}/`)) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 export function parseCompanyConfig(

@@ -217,6 +217,13 @@ export function GroupsPageView({
           </div>
         </header>
 
+        <div
+          data-testid="groups-team-guide"
+          className="rounded-lg border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200"
+        >
+          {t("msg.groupsTeamGuide")}
+        </div>
+
         <section className="rounded-xl border border-neutral-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-900/60">
           <form data-testid="group-create-form" onSubmit={handleCreate} className="space-y-3">
             <h2 className="text-sm font-semibold text-neutral-800 dark:text-neutral-200">{t("msg.groupCreate")}</h2>

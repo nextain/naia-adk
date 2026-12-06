@@ -25,6 +25,8 @@ export {
   validateCompanyConfig,
   parseCompanyConfig,
   resolveUnitSkillsAndPolicy,
+  resolveEffectiveUnitIds,
+  isDocPathRestrictedForCaller,
 } from "./company.js"
 export * from "./work-ledger.js"
 export * from "./negative-prompts.js"
