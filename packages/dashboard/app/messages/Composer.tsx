@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useEffect, useRef, useState } from "react"
-import { AudioLines, Mic, Paperclip, SendHorizontal, Square, X } from "lucide-react"
+import { Mic, Paperclip, SendHorizontal, Square, X } from "lucide-react"
 import {
   applyMention,
   attachmentHref,
@@ -407,6 +407,27 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
     }
   }
 
+  const handleVoiceButtonClick = () => {
+    if (dictating) {
+      stopDictation(false)
+      return
+    }
+    if (recording || sending || uploading > 0) return
+    if (getSpeechRecognitionCtor()) {
+      startDictation()
+      return
+    }
+    if (onUpload) {
+      void startVoiceRecording()
+      return
+    }
+    setError(
+      locale === "en"
+        ? "Voice input is not supported in this browser."
+        : "이 브라우저에서는 음성 입력을 지원하지 않습니다.",
+    )
+  }
+
   React.useEffect(() => {
     if (!focusSignal) return
     const focusTextarea = () => {
@@ -690,44 +711,31 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
               <Paperclip className="w-4 h-4" />
             </button>
             <input ref={fileRef} type="file" multiple hidden onChange={(e) => onFiles(e.target.files)} />
-            {!recording && (
-              <button
-                type="button"
-                data-testid="voice-record-btn"
-                aria-label={locale === "en" ? "Record voice message" : "음성 메시지 녹음"}
-                title={locale === "en" ? "Record voice message" : "음성 메시지 녹음"}
-                onClick={() => void startVoiceRecording()}
-                disabled={sending || uploading > 0 || dictating}
-                className="p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-800 disabled:opacity-40"
-              >
-                <Mic className="w-4 h-4" />
-              </button>
-            )}
           </>
         )}
         {!recording && (
           <button
             type="button"
-            data-testid="voice-stt-btn"
+            data-testid="voice-record-btn"
             aria-label={
               dictating
                 ? locale === "en"
-                  ? "Stop voice dictation"
-                  : "음성 받아쓰기 중지"
+                  ? "Stop voice input"
+                  : "음성 입력 중지"
                 : locale === "en"
-                  ? "Voice dictation"
-                  : "음성 받아쓰기"
+                  ? "Voice input (dictation / recording)"
+                  : "음성 입력 (받아쓰기 · 녹음)"
             }
             title={
               dictating
                 ? locale === "en"
-                  ? "Stop voice dictation"
-                  : "음성 받아쓰기 중지"
+                  ? "Stop voice input"
+                  : "음성 입력 중지"
                 : locale === "en"
-                  ? "Voice dictation"
-                  : "음성 받아쓰기"
+                  ? "Voice input (dictation / recording)"
+                  : "음성 입력 (받아쓰기 · 녹음)"
             }
-            onClick={startDictation}
+            onClick={handleVoiceButtonClick}
             disabled={sending || uploading > 0}
             className={`p-1.5 rounded-md disabled:opacity-40 ${
               dictating
@@ -735,7 +743,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
                 : "text-neutral-400 hover:text-white hover:bg-neutral-800"
             }`}
           >
-            <AudioLines className="w-4 h-4" />
+            <Mic className="w-4 h-4" />
           </button>
         )}
         <textarea
