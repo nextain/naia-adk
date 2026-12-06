@@ -35,3 +35,14 @@ export function messengerRoles(env: NodeJS.ProcessEnv = process.env, warn: (mess
 export function messengerRoleIds(env: NodeJS.ProcessEnv = process.env, warn: (message: string) => void = console.warn): string[] {
   return messengerRoles(env, warn).map((role) => role.id)
 }
+
+// Optional assistant role ID configured via NAIA_MESSENGER_ASSISTANT_ROLE.
+// Returns the trimmed ID only when it exists in the active roles list; otherwise null.
+export function messengerAssistantRoleId(
+  env: NodeJS.ProcessEnv = process.env,
+  roles: readonly MessengerRole[] = messengerRoles(env),
+): string | null {
+  const raw = (env.NAIA_MESSENGER_ASSISTANT_ROLE ?? "").trim()
+  if (!raw) return null
+  return roles.some((role) => role.id === raw) ? raw : null
+}

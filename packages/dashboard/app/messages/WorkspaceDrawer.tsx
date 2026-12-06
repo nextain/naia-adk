@@ -50,6 +50,9 @@ export interface WorkspaceDocsState {
   files: WorkspaceDocFile[]
 }
 
+export type WorkspaceScheduleLayer = "personal" | "company"
+export type WorkspaceScheduleFilter = "all" | "personal" | "company"
+
 export interface WorkspaceScheduleItem {
   id: string
   title: string
@@ -58,6 +61,7 @@ export interface WorkspaceScheduleItem {
   date?: string
   endDate?: string
   category?: string
+  layer?: WorkspaceScheduleLayer
 }
 
 export interface WorkspaceDecisionItem {
@@ -406,6 +410,67 @@ export function groupScheduleByDate(items: WorkspaceScheduleItem[]): Record<stri
   return grouped
 }
 
+function extractYmdPrefix(raw: unknown): string {
+  if (typeof raw !== "string") return ""
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(raw.trim())
+  return m ? m[1] : ""
+}
+
+export function normalizePersonalScheduleItems(
+  rawItems: unknown,
+  fromYmd: string,
+  toYmd: string,
+): WorkspaceScheduleItem[] {
+  if (!Array.isArray(rawItems)) return []
+  const out: WorkspaceScheduleItem[] = []
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== "object") continue
+    const rec = raw as Record<string, unknown>
+    const id = typeof rec.id === "string" ? rec.id.trim() : ""
+    const title = typeof rec.title === "string" ? rec.title.trim() : ""
+    const startRaw =
+      typeof rec.start === "string"
+        ? rec.start.trim()
+        : typeof rec.startDate === "string"
+          ? rec.startDate.trim()
+          : typeof rec.date === "string"
+            ? rec.date.trim()
+            : ""
+    const startYmd = extractYmdPrefix(startRaw)
+    if (!id || !title || !startYmd) continue
+    const endRaw = typeof rec.end === "string" ? rec.end.trim() : typeof rec.endDate === "string" ? rec.endDate.trim() : ""
+    const endYmd = extractYmdPrefix(endRaw) || startYmd
+    if (endYmd < fromYmd || startYmd > toYmd) continue
+    out.push({
+      id,
+      title,
+      startDate: startRaw,
+      endDate: endRaw || undefined,
+      layer: "personal",
+    })
+  }
+  return out
+}
+
+export function filterAndSortWorkspaceSchedule(
+  items: readonly WorkspaceScheduleItem[],
+  filter: WorkspaceScheduleFilter = "all",
+): WorkspaceScheduleItem[] {
+  const filtered = items.filter((item) => {
+    const layer: WorkspaceScheduleLayer = item.layer === "personal" ? "personal" : "company"
+    return filter === "all" || layer === filter
+  })
+  return [...filtered].sort((a, b) => {
+    const aRank = a.layer === "personal" ? 0 : 1
+    const bRank = b.layer === "personal" ? 0 : 1
+    if (aRank !== bRank) return aRank - bRank
+    const aDate = (a.startDate ?? a.start_at ?? a.date ?? "").trim()
+    const bDate = (b.startDate ?? b.start_at ?? b.date ?? "").trim()
+    if (aDate !== bDate) return aDate.localeCompare(bDate)
+    return a.title.localeCompare(b.title)
+  })
+}
+
 const IN_PROGRESS_STATUSES = new Set(["running", "in_progress", "review", "active"])
 const DONE_STATUSES = new Set(["done", "completed", "passed"])
 
@@ -523,6 +588,7 @@ export function WorkspaceDrawer({
   const [docsStatus, setDocsStatus] = useState<"idle" | "loading" | "ready" | "error">(initialData?.docs ? "ready" : "idle")
 
   const [scheduleItems, setScheduleItems] = useState<WorkspaceScheduleItem[]>(initialData?.schedule ?? [])
+  const [scheduleFilter, setScheduleFilter] = useState<WorkspaceScheduleFilter>("all")
   const [scheduleStatus, setScheduleStatus] = useState<"idle" | "loading" | "ready" | "error">(
     initialData?.schedule ? "ready" : "idle",
   )
@@ -676,12 +742,30 @@ export function WorkspaceDrawer({
     let alive = true
     let settled = false
     setScheduleStatus("loading")
-    fetchFn(`/api/portal/schedule/company?from=${from}&to=${to}`, { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-      .then((json: { items?: WorkspaceScheduleItem[] }) => {
+    Promise.allSettled([
+      fetchFn(`/api/portal/schedule/company?from=${from}&to=${to}`, { cache: "no-store" }).then((res) =>
+        res.ok ? (res.json() as Promise<{ items?: WorkspaceScheduleItem[] }>) : Promise.reject(new Error(`HTTP ${res.status}`)),
+      ),
+      fetchFn("/schedule-personal", { cache: "no-store" }).then((res) =>
+        res.ok ? (res.json() as Promise<{ items?: unknown[] }>) : Promise.reject(new Error(`HTTP ${res.status}`)),
+      ),
+    ])
+      .then(([companyRes, personalRes]) => {
         settled = true
         if (!alive) return
-        setScheduleItems(Array.isArray(json?.items) ? json.items : [])
+        const companyOk = companyRes.status === "fulfilled"
+        const personalOk = personalRes.status === "fulfilled"
+        if (!companyOk && !personalOk) {
+          setScheduleStatus("error")
+          return
+        }
+        const companyItems: WorkspaceScheduleItem[] =
+          companyOk && Array.isArray(companyRes.value?.items)
+            ? companyRes.value.items.map((item) => ({ ...item, layer: item.layer ?? "company" }))
+            : []
+        const personalItems: WorkspaceScheduleItem[] =
+          personalOk ? normalizePersonalScheduleItems(personalRes.value?.items, from, to) : []
+        setScheduleItems([...personalItems, ...companyItems])
         setScheduleStatus("ready")
       })
       .catch(() => {
@@ -1347,7 +1431,8 @@ export function WorkspaceDrawer({
           docsExplorerPane
         ) : tab === "schedule" ? (
           (() => {
-            const grouped = groupScheduleByDate(scheduleItems)
+            const visibleScheduleItems = filterAndSortWorkspaceSchedule(scheduleItems, scheduleFilter)
+            const grouped = groupScheduleByDate(visibleScheduleItems)
             const grid = buildCalendarMonthGrid(calMonth.year, calMonth.monthIndex0)
             const { ym } = monthRange(calMonth.year, calMonth.monthIndex0)
             const weekdays =
@@ -1424,6 +1509,35 @@ export function WorkspaceDrawer({
                   )}
                 </div>
 
+                <div
+                  data-testid="workspace-schedule-filter"
+                  className="inline-flex rounded-md border border-neutral-800 bg-neutral-900/60 p-0.5"
+                >
+                  {(
+                    [
+                      ["all", "workspace-schedule-filter-all", "msg.wsScheduleFilterAll"],
+                      ["personal", "workspace-schedule-filter-personal", "msg.wsScheduleFilterPersonal"],
+                      ["company", "workspace-schedule-filter-company", "msg.wsScheduleFilterCompany"],
+                    ] as const
+                  ).map(([key, testId, labelKey]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      data-testid={testId}
+                      onClick={() => setScheduleFilter(key)}
+                      className={`rounded px-2 py-0.5 text-xs font-medium ${
+                        scheduleFilter === key
+                          ? key === "personal"
+                            ? "bg-emerald-700/80 text-white"
+                            : "bg-neutral-800 text-white"
+                          : "text-neutral-400 hover:text-neutral-200"
+                      }`}
+                    >
+                      {t(labelKey)}
+                    </button>
+                  ))}
+                </div>
+
                 {scheduleStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
                 {scheduleStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
 
@@ -1459,11 +1573,19 @@ export function WorkspaceDrawer({
                           >
                             <span>{cell.day}</span>
                             {dayEvents.length > 0 && (
-                              <span
-                                data-testid={`workspace-cal-badge-${cell.dateStr}`}
-                                className="mt-0.5 inline-flex min-w-[16px] items-center justify-center rounded-full bg-blue-600/80 px-1 text-[10px] font-semibold leading-tight text-white"
-                              >
-                                {dayEvents.length}
+                              <span className="mt-0.5 inline-flex items-center gap-0.5">
+                                {dayEvents.some((ev) => ev.layer === "personal") && (
+                                  <span
+                                    data-testid={`workspace-cal-personal-dot-${cell.dateStr}`}
+                                    className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400"
+                                  />
+                                )}
+                                <span
+                                  data-testid={`workspace-cal-badge-${cell.dateStr}`}
+                                  className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-blue-600/80 px-1 text-[10px] font-semibold leading-tight text-white"
+                                >
+                                  {dayEvents.length}
+                                </span>
                               </span>
                             )}
                           </button>
@@ -1486,7 +1608,20 @@ export function WorkspaceDrawer({
                                 className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
                               >
                                 <div className="min-w-0 flex-1">
-                                  <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-semibold ${
+                                        item.layer === "personal"
+                                          ? "bg-emerald-950/80 text-emerald-300 border border-emerald-700/60"
+                                          : "bg-blue-950/70 text-blue-300 border border-blue-800/60"
+                                      }`}
+                                    >
+                                      {item.layer === "personal"
+                                        ? t("msg.wsScheduleBadgePersonal")
+                                        : t("msg.wsScheduleBadgeCompany")}
+                                    </span>
+                                    <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
+                                  </div>
                                   <div className="mt-0.5 text-[11px] text-neutral-400">{dateLabel}</div>
                                 </div>
                                 {onCiteToChat && (
@@ -1514,11 +1649,11 @@ export function WorkspaceDrawer({
                   </div>
                 ) : (
                   <>
-                    {scheduleStatus === "ready" && scheduleItems.length === 0 && (
+                    {scheduleStatus === "ready" && visibleScheduleItems.length === 0 && (
                       <p className="text-xs text-neutral-500">{t("msg.wsScheduleEmpty")}</p>
                     )}
                     <ul className="space-y-1.5">
-                      {scheduleItems.map((item) => {
+                      {visibleScheduleItems.map((item) => {
                         const startVal = item.startDate ?? item.start_at ?? item.date ?? ""
                         const dateLabel =
                           item.endDate && item.endDate !== startVal ? `${startVal} ~ ${item.endDate}` : startVal
@@ -1528,7 +1663,20 @@ export function WorkspaceDrawer({
                             className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
                           >
                             <div className="min-w-0 flex-1">
-                              <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-semibold ${
+                                    item.layer === "personal"
+                                      ? "bg-emerald-950/80 text-emerald-300 border border-emerald-700/60"
+                                      : "bg-blue-950/70 text-blue-300 border border-blue-800/60"
+                                  }`}
+                                >
+                                  {item.layer === "personal"
+                                    ? t("msg.wsScheduleBadgePersonal")
+                                    : t("msg.wsScheduleBadgeCompany")}
+                                </span>
+                                <div className="truncate text-xs font-medium text-neutral-100">{item.title}</div>
+                              </div>
                               <div className="mt-0.5 text-[11px] text-neutral-400">{dateLabel}</div>
                             </div>
                             {onCiteToChat && (
