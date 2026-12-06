@@ -3726,3 +3726,38 @@ describe("P0 mobile UX hotfix: settings rightmost, mobile workspace entry, sideb
     assert.match(viewSrc, /unreadTargetSelector\(target\)/, "jumpTo must use unreadTargetSelector(target)")
   })
 })
+
+describe("WorkspaceDrawer calendar week-row continuous span bars", () => {
+  it("renders multi-day event as a single spanning bar inside workspace-cal-week-* with grid-column span", async () => {
+    const { WorkspaceDrawer } = await import("./WorkspaceDrawer")
+    const items = [
+      { id: "span-ws", title: "전사 워크숍", startDate: "2026-12-07", endDate: "2026-12-09", category: "company" },
+      { id: "single-p", title: "치과 검진", startDate: "2026-12-07", layer: "personal" as const },
+    ]
+
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="schedule"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialSelectedCalDate="2026-12-07"
+          initialData={{ schedule: items }}
+        />
+      </I18nProvider>,
+    )
+
+    assert.ok(html.includes('data-testid="workspace-cal-week-0"'), "week 0 wrapper must exist")
+    assert.ok(html.includes('data-testid="workspace-cal-week-1"'), "week 1 wrapper must exist")
+    assert.ok(html.includes('data-testid="workspace-cal-span-span-ws"'), "spanning bar must have workspace-cal-span-<id>")
+    assert.ok(html.includes('data-span-cols="3"'), "spanning bar must expose data-span-cols=3")
+    assert.match(
+      html,
+      /data-testid="workspace-cal-span-span-ws"[^>]*style="[^"]*grid-column:\s*2\s*\/\s*span 3/,
+      "spanning bar must position across columns 2 / span 3",
+    )
+    assert.ok(html.includes('data-testid="workspace-cal-day-2026-12-07"'), "day cell testid must be preserved")
+    assert.ok(html.includes('data-testid="workspace-cal-badge-2026-12-07"'), "day badge testid must be preserved")
+    assert.ok(html.includes('data-testid="workspace-cal-personal-dot-2026-12-07"'), "personal dot testid must be preserved")
+  })
+})
