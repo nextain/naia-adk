@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   readFileSync,
   existsSync,
@@ -514,6 +515,124 @@ public class MainActivity extends BridgeActivity {}
       assert.match(patchedActivity, /RESOURCE_AUDIO_CAPTURE/);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("NAIA Team v3 icon assets", () => {
+  const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  function inspectPng(filePath: string): { width: number; height: number; sha256: string; size: number } {
+    const buf = readFileSync(filePath);
+    assert.ok(buf.length >= 24, `PNG file too small: ${filePath}`);
+    assert.equal(
+      buf.subarray(0, 8).equals(PNG_SIGNATURE),
+      true,
+      `invalid PNG signature in ${filePath}`,
+    );
+    assert.equal(
+      buf.subarray(12, 16).toString("ascii"),
+      "IHDR",
+      `missing IHDR chunk in ${filePath}`,
+    );
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    const sha256 = createHash("sha256").update(buf).digest("hex");
+    return { width, height, sha256, size: buf.length };
+  }
+
+  it("replaces master icon-1024 and PWA icon-192/512 with v3 valid PNGs of exact dimensions", () => {
+    const checks = [
+      {
+        file: path.join(pkgRoot, "assets", "icon-1024.png"),
+        width: 1024,
+        height: 1024,
+        oldSha256: "bddbfb08a34051b2fa99d946f577a4ec0b977a6fa0ad3943fe2a3f3c0b5bc5c0",
+      },
+      {
+        file: path.join(repoRoot, "packages", "dashboard", "public", "icons", "icon-192.png"),
+        width: 192,
+        height: 192,
+        oldSha256: "39b82d100e6adcb4399502eb36b024ab8495dbc027513c0fe38e040ff8850ac5",
+      },
+      {
+        file: path.join(repoRoot, "packages", "dashboard", "public", "icons", "icon-512.png"),
+        width: 512,
+        height: 512,
+        oldSha256: "edfecc5e61b3f2860336921b568d4d86513192394b29644a69c48761d03969c1",
+      },
+    ];
+
+    for (const c of checks) {
+      const info = inspectPng(c.file);
+      assert.equal(info.width, c.width, `width mismatch for ${c.file}`);
+      assert.equal(info.height, c.height, `height mismatch for ${c.file}`);
+      assert.notEqual(
+        info.sha256,
+        c.oldSha256,
+        `icon still matches legacy v2 hash: ${c.file}`,
+      );
+    }
+  });
+
+  it("regenerates all 15 Android mipmap PNGs as non-empty valid PNGs preserving exact density dimensions", () => {
+    const expected: Record<string, { launcher: number; foreground: number; oldLauncher: string; oldRound: string; oldForeground: string }> = {
+      "mipmap-mdpi": {
+        launcher: 48,
+        foreground: 108,
+        oldLauncher: "5a8fc1da3e26cd9fbfb085f76c3e349d582867abd75183892c60f377636f4a8f",
+        oldRound: "ea318d37e22375c2e79e1476ec6393bb657a3ef6822f606a8defa38885b824e8",
+        oldForeground: "a07712e615a0a5cb8dc60c0ae59a032f27e869033b4e286eb697a92caab9a779",
+      },
+      "mipmap-hdpi": {
+        launcher: 72,
+        foreground: 162,
+        oldLauncher: "181008faeeff469c610f2753aa379188e85e49c29bf8f37caea9f0e6dc15d2b6",
+        oldRound: "4beaf22313e9d18f6b02ad5e8f24ad627f5273c230c5c5fc1aa2314de93e3e56",
+        oldForeground: "97c063e6f95b71ac8d2790b5dc8081d2846cc66de294667f34b208059d2298a5",
+      },
+      "mipmap-xhdpi": {
+        launcher: 96,
+        foreground: 216,
+        oldLauncher: "e72e4d55e7e1ed364a9814cce41ffd2303dab31f7ee59df9088e88a7dd9283b1",
+        oldRound: "729fb9a38d4991266de2b2e37ffb522b92fb46a827a61ea7c2030891a8ef9625",
+        oldForeground: "883a5683a285c1a1c452189a4e7338a936f514ad1a7267b4182308ca011282c9",
+      },
+      "mipmap-xxhdpi": {
+        launcher: 144,
+        foreground: 324,
+        oldLauncher: "f543653a332aece58c61e4a3233c3f98f68adebe76822c24086470458127cf37",
+        oldRound: "35e7a979930d1955b24263af1f1214d54b5765afe700b7fdccf685de2d5cadc0",
+        oldForeground: "3d1db6e8234ee18f4d1de6240e6ff7c083c8a7f272edd6ad3aa5205e4fc044b8",
+      },
+      "mipmap-xxxhdpi": {
+        launcher: 192,
+        foreground: 432,
+        oldLauncher: "39b82d100e6adcb4399502eb36b024ab8495dbc027513c0fe38e040ff8850ac5",
+        oldRound: "96a944f926bff49f72398905226ad506db928a48c67b07e2a84008782a3bfeaf",
+        oldForeground: "1097ef344e8108f7f3610b941edfb17b22725f04a5df39452041e3b5747fdcad",
+      },
+    };
+
+    const androidDir = path.join(pkgRoot, "assets", "android");
+    for (const [density, spec] of Object.entries(expected)) {
+      const files = [
+        { name: "ic_launcher.png", dim: spec.launcher, oldSha: spec.oldLauncher },
+        { name: "ic_launcher_round.png", dim: spec.launcher, oldSha: spec.oldRound },
+        { name: "ic_launcher_foreground.png", dim: spec.foreground, oldSha: spec.oldForeground },
+      ];
+      for (const f of files) {
+        const target = path.join(androidDir, density, f.name);
+        const info = inspectPng(target);
+        assert.ok(info.size > 0, `empty PNG: ${density}/${f.name}`);
+        assert.equal(info.width, f.dim, `width mismatch for ${density}/${f.name}`);
+        assert.equal(info.height, f.dim, `height mismatch for ${density}/${f.name}`);
+        assert.notEqual(
+          info.sha256,
+          f.oldSha,
+          `mipmap still matches legacy v2 hash: ${density}/${f.name}`,
+        );
+      }
     }
   });
 });
