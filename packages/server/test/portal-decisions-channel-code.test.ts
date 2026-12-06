@@ -48,7 +48,7 @@ describe("Channel 2-message approval code parsing (#업무-요청 -> /api/portal
     expect(item.kind).toBe("approval")
     expect(item.status).toBe("pending")
     expect(item.title).toBe("[운영 배포] 모바일 앱 빌드 적용")
-    expect(item.detail).toBe("PROD-NAIA-MOB-08FD · 업무-요청")
+    expect(item.detail).toContain("2. 요약: 배포 승인 부탁합니다")
     expect(item.source).toBe("messenger:업무-요청")
     expect(item.path).toBeNull()
     expect(item.url).toBe("https://docs.example.test/d/abc123")
@@ -315,9 +315,9 @@ describe("Channel 2-message approval code parsing (#업무-요청 -> /api/portal
       expect(humanReplies.map((r) => r.body)).toEqual(["MAIL-217BBD", "반려 PROD-AX-REJ02"])
       expect(humanReplies.every((r) => r.author_id === "reviewer")).toBe(true)
 
-      const events = db.prepare("SELECT type, payload FROM events WHERE type = 'message'").all() as Array<{ type: string; payload: string }>
-      expect(events.some((e) => e.payload.includes("MAIL-217BBD"))).toBe(true)
-      expect(events.some((e) => e.payload.includes("반려 PROD-AX-REJ02"))).toBe(true)
+      const events = db.prepare("SELECT type, data FROM messenger_events WHERE type = 'message'").all() as Array<{ type: string; data: string }>
+      expect(events.some((e) => e.data.includes("MAIL-217BBD"))).toBe(true)
+      expect(events.some((e) => e.data.includes("반려 PROD-AX-REJ02"))).toBe(true)
     } finally {
       db.close()
     }

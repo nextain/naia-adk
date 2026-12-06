@@ -187,10 +187,10 @@ function readApprovalItems(
         kind: "approval",
         status: row.status === "approved" ? "approved" : row.status === "rejected" ? "rejected" : "pending",
         title: oneLine(rawTitle.replace(/^\[|\]$/g, "")) || `${String(row.plan_code)} ${String(row.step_code)}`,
-        detail: `${String(row.plan_code)} ${String(row.step_code)} · ${oneLine(String(row.channel_id ?? ""), 80)}`,
+        detail: formatApprovalDetail(body, `${String(row.plan_code)} ${String(row.step_code)} · ${oneLine(String(row.channel_id ?? ""), 80)}`),
         source: `messenger:${String(row.channel_id ?? "")}`,
         path: null,
-        url: null,
+        url: extractApprovalDocUrl(body),
         actor: row.decided_by ? String(row.decided_by) : String(row.author_id ?? ""),
         method: "approval-code",
         createdAt: msToIso(row.created_at),
@@ -226,8 +226,32 @@ const STANDALONE_APPROVAL_CODE_RE = /^[A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,12}){1,4
 const INLINE_APPROVAL_CODE_RE =
   /^[ \t]*(?:[-*][ \t]*|\d+\.[ \t]*)?(?:\*\*)?승인[ \t]*코드(?:\*\*)?[ \t]*[:：][ \t]*`?([A-Z0-9][A-Z0-9-]{2,})`?[ \t]*\r?$/m
 const CHANNEL_APPROVAL_TITLE_RE = /^(?:1\.\s*)?제목:\s*(.+)$/m
-const CHANNEL_APPROVAL_URL_RE = /^(?:\d+\.\s*)?문서:\s*(https?:\/\/\S+)$/m
+const CHANNEL_APPROVAL_URL_RE = /^(?:\d+\.\s*)?문서:\s*(\S+)$/m
+const CHANNEL_APPROVAL_INLINE_URL_RE = /(https?:\/\/[^\s)>"'<>]+\/d\/[^\s)>"'<>]+|\/docs(?:\/|\?)[^\s)>"'<>]+)/
 const CHANNEL_APPROVAL_REJECT_RE = /반려|거절|취소|reject|deny/i
+const APPROVAL_DETAIL_MAX_LEN = 2000
+
+function isSafeDocUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  if ((trimmed.startsWith("/docs") || trimmed.startsWith("/d/")) && !trimmed.startsWith("//")) return true
+  return isSafeHttpUrl(trimmed)
+}
+
+function extractApprovalDocUrl(body: string): string | null {
+  const labeled = body.match(CHANNEL_APPROVAL_URL_RE)
+  if (labeled?.[1] && isSafeDocUrl(labeled[1])) return labeled[1].trim()
+  const inline = body.match(CHANNEL_APPROVAL_INLINE_URL_RE)
+  if (inline?.[1] && isSafeDocUrl(inline[1])) return inline[1].trim()
+  return null
+}
+
+function formatApprovalDetail(body: string, fallback: string): string {
+  const trimmed = String(body ?? "").trim()
+  if (!trimmed) return fallback
+  return trimmed.length > APPROVAL_DETAIL_MAX_LEN ? trimmed.slice(0, APPROVAL_DETAIL_MAX_LEN) : trimmed
+}
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
@@ -255,11 +279,14 @@ function firstNonEmptyLine(text: string): string {
   )
 }
 
-export function parseChannelCodeApprovals(
-  rows: readonly ChannelApprovalMessageRow[],
-): { pending: DecisionItem[]; history: DecisionItem[] } {
-  const pending: DecisionItem[] = []
-  const history: DecisionItem[] = []
+interface ParsedChannelCodeApproval {
+  item: DecisionItem
+  code: string
+  messageId: string
+}
+
+function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessageRow[]): ParsedChannelCodeApproval[] {
+  const entries: ParsedChannelCodeApproval[] = []
   const seenCodes = new Set<string>()
 
   for (let i = 0; i < rows.length; i += 1) {
@@ -325,8 +352,7 @@ export function parseChannelCodeApprovals(
                 .join("\n")
             : contextBody,
         )
-    const urlMatch = contextBody.match(CHANNEL_APPROVAL_URL_RE) ?? (isInline ? rawBody.match(CHANNEL_APPROVAL_URL_RE) : null)
-    const url = urlMatch && isSafeHttpUrl(urlMatch[1]) ? urlMatch[1].trim() : null
+    const url = extractApprovalDocUrl(contextBody) ?? (isInline ? extractApprovalDocUrl(rawBody) : null)
 
     const codeTokenRe = new RegExp(`(?<![A-Z0-9-])${escapeRegExp(code)}(?![A-Z0-9-])`)
     let status: "pending" | "approved" | "rejected" = "pending"
@@ -353,7 +379,7 @@ export function parseChannelCodeApprovals(
       kind: "approval",
       status,
       title: oneLine(rawTitle, 160) || code,
-      detail: `${code} · ${CHANNEL_APPROVAL_CHANNEL_ID}`,
+      detail: formatApprovalDetail(contextBody, `${code} · ${CHANNEL_APPROVAL_CHANNEL_ID}`),
       source: `messenger:${CHANNEL_APPROVAL_CHANNEL_ID}`,
       path: null,
       url,
@@ -362,10 +388,21 @@ export function parseChannelCodeApprovals(
       createdAt: reqIso,
       updatedAt,
     }
-    if (status === "pending") pending.push(item)
-    else history.push(item)
+    entries.push({ item, code, messageId: String(row.id) })
   }
 
+  return entries
+}
+
+export function parseChannelCodeApprovals(
+  rows: readonly ChannelApprovalMessageRow[],
+): { pending: DecisionItem[]; history: DecisionItem[] } {
+  const pending: DecisionItem[] = []
+  const history: DecisionItem[] = []
+  for (const entry of parseChannelCodeApprovalsDetailed(rows)) {
+    if (entry.item.status === "pending") pending.push(entry.item)
+    else history.push(entry.item)
+  }
   return { pending, history }
 }
 
@@ -1008,52 +1045,99 @@ export async function resolveDecisionItem(
   const at = new Date().toISOString()
   const env = opts.env ?? process.env
 
-  if (id.startsWith("approval:")) {
-    const messageId = id.slice("approval:".length)
-    if (!messageId) fail("Unknown decision item", 404)
+  if (id.startsWith("approval:") || id.startsWith("channel-approval:")) {
+    const isChannelApprovalId = id.startsWith("channel-approval:")
+    const key = isChannelApprovalId ? id.slice("channel-approval:".length).trim() : id.slice("approval:".length)
+    if (!key) fail("Unknown decision item", 404)
     // 메신저 승인 게이트와 같은 검증: 로그인 게이트 확인 계정만 사람 행위자다.
     const messengerActor = verifiedMessengerActorName(opts.actor, opts.actorKind ?? "human")
     const dbPath = opts.dbPath ?? messengerDbPath(root, env)
     if (!fs.existsSync(dbPath)) fail("Messenger unavailable", 503)
     const store = new MessengerStore(dbPath)
     try {
-      const before = store.db.prepare("SELECT status, plan_code, step_code FROM approvals WHERE message_id=?").get(messageId) as any
-      if (!before) fail("Unknown decision item", 404)
-      if (action === "acknowledge" && before.status === "pending") {
-        // 보류 중인 승인은 approve/reject로만 닫는다. acknowledge로는
-        // 보관함에서 숨기면서 메신저 쪽이 pending으로 남는 일이 없게 한다.
+      if (!isChannelApprovalId) {
+        const before = store.db.prepare("SELECT status, plan_code, step_code FROM approvals WHERE message_id=?").get(key) as any
+        if (before) {
+          if (action === "acknowledge" && before.status === "pending") {
+            // 보류 중인 승인은 approve/reject로만 닫는다. acknowledge로는
+            // 보관함에서 숨기면서 메신저 쪽이 pending으로 남는 일이 없게 한다.
+            fail("Pending approvals require approve or reject", 400)
+          }
+          if (action === "acknowledge") {
+            // 이미 끝난 승인에 대한 확인: 승인 코드 쓰기 없이 감사 기록만 남긴다.
+          } else if (before.status === "pending") {
+            // 메신저 쪽 해결과 같은 쓰기 + 같은 SSE 방출(DB 사건 기록).
+            const decided = store.decideApproval(key, { id: messengerActor, kind: "human" }, action)
+            store.addEvent("approval", decided.message)
+            if (decided.codeMessage) store.addEvent("message", decided.codeMessage)
+          }
+          const after = store.db.prepare(
+            `SELECT a.status, a.decided_by, a.decided_at, a.plan_code, a.step_code, m.channel_id, m.author_id, m.body, m.created_at
+             FROM approvals a JOIN messages m ON m.id = a.message_id WHERE a.message_id=?`,
+          ).get(key) as any
+          const titleMatch = String(after.body ?? "").match(/^1\.\s*제목:\s*(.+)$/m)
+          const title = oneLine((titleMatch ? titleMatch[1].trim() : String(after.body ?? "").split("\n").find(Boolean)) || key)
+          const item: DecisionItem = {
+            id,
+            decisionId: `${String(after.plan_code)}/${String(after.step_code)}`,
+            kind: "approval",
+            status: action === "acknowledge" ? "acknowledged" : after.status === "approved" ? "approved" : after.status === "rejected" ? "rejected" : outcome,
+            title,
+            detail: comment,
+            source: `messenger:${String(after.channel_id ?? "")}`,
+            path: null,
+            url: extractApprovalDocUrl(String(after.body ?? "")),
+            actor: messengerActor,
+            method: "approval-code",
+            createdAt: msToIso(after.created_at),
+            updatedAt: after.decided_at ? msToIso(after.decided_at) : at,
+          }
+          await appendDecisionAudit(root, { at, id, decisionId: item.decisionId, kind: "approval", action, outcome: item.status, actor: messengerActor, via, title, comment }, env)
+          return item
+        }
+      }
+
+      // Fallback / channel-approval:<code>: resolve #업무-요청 text-format approval request.
+      const rows = store.db
+        .prepare(
+          `SELECT id, author_id, author_kind, body, created_at
+           FROM messages
+           WHERE channel_id = ? AND deleted_at IS NULL
+           ORDER BY id ASC`,
+        )
+        .all(CHANNEL_APPROVAL_CHANNEL_ID) as unknown as ChannelApprovalMessageRow[]
+      const parsed = parseChannelCodeApprovalsDetailed(rows)
+      const matched = isChannelApprovalId
+        ? parsed.find((entry) => entry.code === key)
+        : parsed.find((entry) => entry.messageId === key)
+      if (!matched) fail("Unknown decision item", 404)
+      if (action === "acknowledge" && matched.item.status === "pending") {
         fail("Pending approvals require approve or reject", 400)
       }
-      if (action === "acknowledge") {
-        // 이미 끝난 승인에 대한 확인: 승인 코드 쓰기 없이 감사 기록만 남긴다.
-      } else if (before.status === "pending") {
-        // 메신저 쪽 해결과 같은 쓰기 + 같은 SSE 방출(DB 사건 기록).
-        const decided = store.decideApproval(messageId, { id: messengerActor, kind: "human" }, action)
-        store.addEvent("approval", decided.message)
-        if (decided.codeMessage) store.addEvent("message", decided.codeMessage)
+      if (action !== "acknowledge" && matched.item.status === "pending") {
+        const replyBody = action === "approve" ? matched.code : `반려 ${matched.code}`
+        const posted = store.createMessage(CHANNEL_APPROVAL_CHANNEL_ID, { id: messengerActor, kind: "human" }, replyBody)
+        store.addEvent("message", posted)
       }
-      const after = store.db.prepare(
-        `SELECT a.status, a.decided_by, a.decided_at, a.plan_code, a.step_code, m.channel_id, m.author_id, m.body, m.created_at
-         FROM approvals a JOIN messages m ON m.id = a.message_id WHERE a.message_id=?`,
-      ).get(messageId) as any
-      const titleMatch = String(after.body ?? "").match(/^1\.\s*제목:\s*(.+)$/m)
-      const title = oneLine((titleMatch ? titleMatch[1].trim() : String(after.body ?? "").split("\n").find(Boolean)) || messageId)
+      const nextStatus: DecisionStatus =
+        action === "acknowledge"
+          ? "acknowledged"
+          : matched.item.status === "pending"
+            ? outcome
+            : matched.item.status
       const item: DecisionItem = {
+        ...matched.item,
         id,
-        decisionId: `${String(after.plan_code)}/${String(after.step_code)}`,
-        kind: "approval",
-        status: action === "acknowledge" ? "acknowledged" : after.status === "approved" ? "approved" : after.status === "rejected" ? "rejected" : outcome,
-        title,
-        detail: comment,
-        source: `messenger:${String(after.channel_id ?? "")}`,
-        path: null,
-        url: null,
+        status: nextStatus,
+        detail: comment ?? matched.item.detail,
         actor: messengerActor,
-        method: "approval-code",
-        createdAt: msToIso(after.created_at),
-        updatedAt: after.decided_at ? msToIso(after.decided_at) : at,
+        updatedAt: at,
       }
-      await appendDecisionAudit(root, { at, id, decisionId: item.decisionId, kind: "approval", action, outcome: item.status, actor: messengerActor, via, title, comment }, env)
+      await appendDecisionAudit(
+        root,
+        { at, id, decisionId: matched.code, kind: "approval", action, outcome: item.status, actor: messengerActor, via, title: matched.item.title, comment },
+        env,
+      )
       return item
     } finally {
       try {
