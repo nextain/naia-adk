@@ -1368,6 +1368,7 @@ describe("대화 화면 (메신저 1차)", () => {
       </I18nProvider>,
     )
     assert.match(htmlKo, /data-testid="groups-page"/)
+    assert.match(htmlKo, /data-testid="groups-team-guide"/)
     assert.match(htmlKo, /data-testid="groups-page-list"/)
     assert.match(htmlKo, /data-testid="group-create-form"/)
     assert.match(htmlKo, /data-testid="groups-back-to-messages"/)
@@ -1392,6 +1393,7 @@ describe("대화 화면 (메신저 1차)", () => {
     )
     assert.match(htmlEn, /Back to Messages/)
     assert.match(htmlEn, /Manage Groups/)
+    assert.match(htmlEn, /data-testid="groups-team-guide"/)
 
     // Sidebar groups-settings-btn links to /messages/groups
     const mvHtml = renderToStaticMarkup(

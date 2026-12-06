@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest"
 import {
   validateCompanyConfig,
   resolveUnitSkillsAndPolicy,
+  resolveEffectiveUnitIds,
+  isDocPathRestrictedForCaller,
   type CompanyUnitConfig,
 } from "../index.js"
 
@@ -220,5 +222,129 @@ describe("CompanyConfig units[] validation", () => {
     expect(unknown.skills).toEqual(["s1", "s2"])
     expect(unknown.approvalPolicy.externalSend).toBe("require_approval")
     expect(unknown.approvalPolicy.prodDeploy).toBe("require_approval")
+  })
+
+  it("validates unit groupHandle (allows valid handles, rejects spaces/slashes/empty)", () => {
+    const valid = validateCompanyConfig({
+      schemaVersion: 1,
+      title: "Team",
+      units: [
+        { id: "dev", label: "Dev", kind: "department", groupHandle: "dev-team_1" },
+        { id: "finance", label: "Finance", kind: "department", visibility: "restricted", groupHandle: "재무팀" },
+      ],
+    })
+    expect(valid.valid).toBe(true)
+
+    for (const badHandle of ["", "   ", "bad handle", "a/b", "../secret", "a\\b"]) {
+      const res = validateCompanyConfig({
+        schemaVersion: 1,
+        title: "Team",
+        units: [{ id: "finance", label: "Finance", kind: "department", groupHandle: badHandle }],
+      })
+      expect(res.valid).toBe(false)
+    }
+  })
+
+  it("resolveEffectiveUnitIds enforces caller ∩ agent intersection and prevents Confused Deputy", () => {
+    const units: CompanyUnitConfig[] = [
+      { id: "base", label: "Base", kind: "base", visibility: "open" },
+      { id: "dev", label: "Dev", kind: "department" }, // default open
+      {
+        id: "admin-finance",
+        label: "Admin Finance",
+        kind: "department",
+        visibility: "restricted",
+        groupHandle: "admin-finance",
+        docs: [{ source: "company", path: "finance/" }],
+      },
+      {
+        id: "hr-unit",
+        label: "HR",
+        kind: "department",
+        visibility: "restricted",
+        groupHandle: "hr-team",
+        docs: [{ source: "company", path: "hr/" }],
+      },
+    ]
+
+    // 1. Open units are always allowed even for caller with no groups
+    const emptyCaller = resolveEffectiveUnitIds({ units, callerGroupHandles: [] })
+    expect(emptyCaller.has("base")).toBe(true)
+    expect(emptyCaller.has("dev")).toBe(true)
+    expect(emptyCaller.has("admin-finance")).toBe(false)
+    expect(emptyCaller.has("hr-unit")).toBe(false)
+
+    // 2. Restricted unit is allowed for direct member of its groupHandle
+    const financeMember = resolveEffectiveUnitIds({
+      units,
+      callerGroupHandles: ["base", "admin-finance"],
+    })
+    expect(financeMember.has("admin-finance")).toBe(true)
+    expect(financeMember.has("hr-unit")).toBe(false)
+
+    // 3. Confused Deputy prevention: regular employee calls high-privilege AI
+    const confusedDeputy = resolveEffectiveUnitIds({
+      units,
+      callerGroupHandles: ["base", "dev"],
+      agentGroupHandles: ["base", "dev", "admin-finance"],
+    })
+    expect(confusedDeputy.has("base")).toBe(true)
+    expect(confusedDeputy.has("dev")).toBe(true)
+    expect(confusedDeputy.has("admin-finance")).toBe(false)
+
+    // 4. Authorized caller invoking authorized AI is allowed
+    const authorizedAgentCall = resolveEffectiveUnitIds({
+      units,
+      callerGroupHandles: ["base", "admin-finance"],
+      agentGroupHandles: ["base", "admin-finance"],
+    })
+    expect(authorizedAgentCall.has("admin-finance")).toBe(true)
+
+    // 5. Admin direct view allowed, but admin invoking restricted-less AI is blocked by intersection
+    const adminDirect = resolveEffectiveUnitIds({
+      units,
+      callerGroupHandles: ["base"],
+      callerIsAdmin: true,
+    })
+    expect(adminDirect.has("admin-finance")).toBe(true)
+    expect(adminDirect.has("hr-unit")).toBe(true)
+
+    const adminWithLowAgent = resolveEffectiveUnitIds({
+      units,
+      callerGroupHandles: ["base", "admin-finance"],
+      agentGroupHandles: ["base", "dev"],
+      callerIsAdmin: true,
+    })
+    expect(adminWithLowAgent.has("admin-finance")).toBe(false)
+  })
+
+  it("isDocPathRestrictedForCaller blocks matching restricted unit docs and allows open/authorized docs", () => {
+    const units: CompanyUnitConfig[] = [
+      {
+        id: "dev",
+        label: "Dev",
+        kind: "department",
+        visibility: "open",
+        docs: [{ source: "company", path: "dev/" }],
+      },
+      {
+        id: "admin-finance",
+        label: "Finance",
+        kind: "department",
+        visibility: "restricted",
+        groupHandle: "finance-team",
+        docs: [{ source: "company", path: "finance/" }],
+      },
+    ]
+
+    const nonFinance = resolveEffectiveUnitIds({ units, callerGroupHandles: ["dev"] })
+    expect(isDocPathRestrictedForCaller("company", "finance/payroll.md", units, nonFinance)).toBe(true)
+    expect(isDocPathRestrictedForCaller("company", "finance/2026/tax.md", units, nonFinance)).toBe(true)
+    expect(isDocPathRestrictedForCaller("company", "finance-public/readme.md", units, nonFinance)).toBe(false)
+    expect(isDocPathRestrictedForCaller("company", "dev/guide.md", units, nonFinance)).toBe(false)
+    expect(isDocPathRestrictedForCaller("docs", "finance/payroll.md", units, nonFinance)).toBe(false)
+
+    const financeAuthorized = resolveEffectiveUnitIds({ units, callerGroupHandles: ["finance-team"] })
+    expect(isDocPathRestrictedForCaller("company", "finance/payroll.md", units, financeAuthorized)).toBe(false)
   })
 })
