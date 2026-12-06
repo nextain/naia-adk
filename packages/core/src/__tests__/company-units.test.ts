@@ -128,4 +128,97 @@ describe("CompanyConfig units[] validation", () => {
     // customGates is deduplicated union
     expect(resolved.approvalPolicy.customGates).toEqual(["pii-check", "ci-green"])
   })
+
+  it("rejects invalid template, kind, visibility, label, and approvalPolicy values", () => {
+    expect(
+      validateCompanyConfig({
+        schemaVersion: 1,
+        title: "Acme",
+        template: "enterprise",
+      }).valid,
+    ).toBe(false)
+
+    expect(
+      validateCompanyConfig({
+        schemaVersion: 1,
+        title: "Acme",
+        units: [{ id: "dev", label: "Dev", kind: "team" }],
+      }).valid,
+    ).toBe(false)
+
+    expect(
+      validateCompanyConfig({
+        schemaVersion: 1,
+        title: "Acme",
+        units: [{ id: "dev", label: "Dev", kind: "department", visibility: "private" }],
+      }).valid,
+    ).toBe(false)
+
+    expect(
+      validateCompanyConfig({
+        schemaVersion: 1,
+        title: "Acme",
+        units: [{ id: "dev", label: { ko: "개발", en: "" }, kind: "department" }],
+      }).valid,
+    ).toBe(false)
+
+    expect(
+      validateCompanyConfig({
+        schemaVersion: 1,
+        title: "Acme",
+        units: [
+          {
+            id: "dev",
+            label: "Dev",
+            kind: "department",
+            approvalPolicy: { externalSend: "allow" },
+          },
+        ],
+      }).valid,
+    ).toBe(false)
+  })
+
+  it("enforces deny-overrides on prodDeploy and handles base/unknown unitIds", () => {
+    const unitsWithLockedDeploy: CompanyUnitConfig[] = [
+      {
+        id: "base",
+        label: "Base",
+        kind: "base",
+        skills: ["s1", "s2"],
+        approvalPolicy: {
+          externalSend: "require_approval",
+          prodDeploy: "require_approval",
+          customGates: ["g1"],
+        },
+      },
+      {
+        id: "ops",
+        label: "Ops",
+        kind: "department",
+        skills: ["s2", "s3"],
+        approvalPolicy: {
+          externalSend: "inherit",
+          prodDeploy: "inherit",
+          customGates: ["g1", "g2"],
+        },
+      },
+    ]
+
+    const ops = resolveUnitSkillsAndPolicy(unitsWithLockedDeploy, "ops")
+    expect(ops.skills).toEqual(["s1", "s2", "s3"])
+    expect(ops.approvalPolicy).toEqual({
+      externalSend: "require_approval",
+      prodDeploy: "require_approval",
+      customGates: ["g1", "g2"],
+    })
+
+    const baseOnly = resolveUnitSkillsAndPolicy(unitsWithLockedDeploy, "base")
+    expect(baseOnly.skills).toEqual(["s1", "s2"])
+    expect(baseOnly.approvalPolicy.customGates).toEqual(["g1"])
+
+    const unknown = resolveUnitSkillsAndPolicy(unitsWithLockedDeploy, "nonexistent")
+    expect(unknown.skills).toEqual(["s1", "s2"])
+    expect(unknown.approvalPolicy.externalSend).toBe("require_approval")
+    expect(unknown.approvalPolicy.prodDeploy).toBe("require_approval")
+  })
 })
