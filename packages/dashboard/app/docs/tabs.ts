@@ -423,10 +423,14 @@ export function sectionsForUnitTab(
     return sectionsForTab(sources, legacyTab, DOC_TAB_RULES, locale)
   }
 
+  const resolvedUnitId = units.some((u) => u.id === activeUnitId)
+    ? activeUnitId
+    : fallbackUnclassifiedUnitId(units)
+
   const sections: TabSection[] = []
   for (const source of sources) {
     const tree = orderArchiveLast(
-      pruneTree(source.tree, (p) => classifyDocByUnits(source.id, p, units) === activeUnitId),
+      pruneTree(source.tree, (p) => classifyDocByUnits(source.id, p, units) === resolvedUnitId),
     )
     if (tree.length > 0) {
       sections.push({
@@ -440,7 +444,7 @@ export function sectionsForUnitTab(
     }
   }
 
-  if (activeUnitId === fallbackUnclassifiedUnitId(units)) {
+  if (resolvedUnitId === fallbackUnclassifiedUnitId(units)) {
     for (const source of sources) {
       if (source.id.startsWith("data:")) continue
       const tree = orderArchiveLast(
