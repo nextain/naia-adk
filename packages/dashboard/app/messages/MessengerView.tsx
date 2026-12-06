@@ -2797,9 +2797,9 @@ export function MessengerView({
       />
     ) : panel?.kind === "doc" ? (
       <DocPreview
-        key={panel.key}
         docKey={panel.key}
         onClose={() => setPanel(null)}
+        onNavigateDoc={(nextKey) => setPanel({ kind: "doc", key: nextKey })}
         expanded={sideExpanded}
         onToggleExpand={toggleSideExpand}
         onQuoteToChat={
