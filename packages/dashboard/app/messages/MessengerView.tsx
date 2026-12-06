@@ -1,6 +1,25 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import Link from "next/link"
+import { LocaleSwitcher } from "../components/Nav"
+import { DEV_NAV_LINKS, settingsMenuNavLinks } from "../components/nav-tabs"
+import {
+  DEFAULT_FONT_SIZE_STEP,
+  DEFAULT_THEME_PREFERENCE,
+  applyDocumentPreferences,
+  detectSystemPrefersDark,
+  fontSizeSteps,
+  readFontSizeStep,
+  readThemePreference,
+  resolveTheme,
+  stepFontSize,
+  themeOptions,
+  writeFontSizeStep,
+  writeThemePreference,
+  type FontSizeStep,
+  type ThemePreference,
+} from "../theme-prefs"
 import { AlertTriangle, ArrowDown, AtSign, Bell, BellOff, ChevronDown, ChevronLeft, ChevronRight, Download, Hash, Lock, MessageSquarePlus, MoreHorizontal, PanelRight, Pin, Plus, Search, Settings, Smile, Upload, User, Users, X } from "lucide-react"
 import {
   NOTIFY_OPT_IN_STORAGE_KEY,
@@ -574,6 +593,8 @@ export interface ThreadPanelProps {
   threadReplies: Message[]
   activeChannel: Channel | null
   focusId: string | null
+  messageById?: Map<string, Message>
+  onJumpToMessage?: (id: string) => void
   now?: Date
   avatars?: AvatarMap
   actions: {
@@ -743,6 +764,229 @@ function ThreadHeaderControls({
   )
 }
 
+function MessengerSettingsButton({
+  onInstallApp,
+  canInstallPwa,
+  compact = false,
+}: {
+  onInstallApp?: () => void
+  canInstallPwa?: boolean
+  compact?: boolean
+}) {
+  const locale = useLocale()
+  const t = useT()
+  const [open, setOpen] = useState(false)
+  const [themePref, setThemePref] = useState<ThemePreference>(DEFAULT_THEME_PREFERENCE)
+  const [fontSize, setFontSize] = useState<FontSizeStep>(DEFAULT_FONT_SIZE_STEP)
+  const containerRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const storedTheme = readThemePreference()
+    const storedFont = readFontSizeStep()
+    setThemePref(storedTheme)
+    setFontSize(storedFont)
+    const resolved = resolveTheme(storedTheme, detectSystemPrefersDark())
+    applyDocumentPreferences(document.documentElement, resolved, storedTheme, storedFont)
+  }, [])
+
+  useEffect(() => {
+    if (!open || typeof document === "undefined") return
+    const onPointerDown = (event: MouseEvent) => {
+      const container = containerRef.current
+      if (container && event.target instanceof Node && !container.contains(event.target)) {
+        setOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false)
+    }
+    document.addEventListener("mousedown", onPointerDown)
+    document.addEventListener("keydown", onKeyDown)
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown)
+      document.removeEventListener("keydown", onKeyDown)
+    }
+  }, [open])
+
+  const selectTheme = (nextPref: ThemePreference) => {
+    setThemePref(nextPref)
+    writeThemePreference(nextPref)
+    const resolved = resolveTheme(nextPref, detectSystemPrefersDark())
+    if (typeof document !== "undefined") {
+      applyDocumentPreferences(document.documentElement, resolved, nextPref, fontSize)
+    }
+  }
+
+  const selectFontSize = (nextStep: FontSizeStep) => {
+    setFontSize(nextStep)
+    writeFontSizeStep(nextStep)
+    const resolved = resolveTheme(themePref, detectSystemPrefersDark())
+    if (typeof document !== "undefined") {
+      applyDocumentPreferences(document.documentElement, resolved, themePref, nextStep)
+    }
+  }
+
+  const menuNavLinks = settingsMenuNavLinks(true, false, locale)
+
+  return (
+    <div ref={containerRef} className="relative">
+      <button
+        type="button"
+        data-testid="nav-settings-btn"
+        aria-label={t("nav.settingsMenuAria")}
+        title={t("nav.settingsMenu")}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={() => setOpen((v) => !v)}
+        className={
+          compact
+            ? "w-7 h-7 inline-flex items-center justify-center rounded-md border border-neutral-800 text-neutral-300 hover:bg-neutral-900 hover:text-white transition-colors"
+            : "inline-flex items-center justify-center whitespace-nowrap shrink-0 rounded-md border border-neutral-800 bg-neutral-900/60 p-1.5 text-neutral-300 hover:bg-neutral-800 hover:text-white transition-colors"
+        }
+      >
+        <span aria-hidden="true" className="text-xs leading-none">⚙️</span>
+      </button>
+      {open && (
+        <div
+          data-testid="nav-settings-menu"
+          role="dialog"
+          aria-label={t("nav.settingsMenuAria")}
+          className="absolute right-0 mt-2 w-72 sm:w-80 rounded-lg border border-neutral-800 bg-neutral-950 shadow-2xl p-3 space-y-3 z-50"
+        >
+          <div className="space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">
+              {t("nav.displaySettings")}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <LocaleSwitcher />
+              <div
+                role="group"
+                aria-label={t("nav.themeGroup")}
+                className="inline-flex items-center rounded-md border border-neutral-800 bg-neutral-900 p-0.5"
+              >
+                {themeOptions(locale).map((opt) => {
+                  const active = themePref === opt.value
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => selectTheme(opt.value)}
+                      aria-label={opt.ariaLabel}
+                      aria-pressed={active}
+                      data-testid={`theme-btn-${opt.value}`}
+                      className={`px-1.5 sm:px-2 py-1 rounded text-[11px] sm:text-[12px] leading-none font-medium transition-colors whitespace-nowrap ${
+                        active ? "bg-neutral-800 text-white" : "text-neutral-400 hover:text-white"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
+              <div
+                role="group"
+                aria-label={t("nav.fontGroup")}
+                className="inline-flex items-center rounded-md border border-neutral-800 bg-neutral-900 p-0.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => selectFontSize(stepFontSize(fontSize, -1))}
+                  disabled={fontSize === "sm"}
+                  aria-label={t("nav.fontDecrease")}
+                  title={t("nav.fontDecreaseTitle")}
+                  data-testid="font-size-dec"
+                  className="px-1.5 sm:px-2 py-1 rounded text-[11px] sm:text-[12px] leading-none font-semibold text-neutral-200 hover:text-white hover:bg-neutral-800 disabled:text-neutral-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  A−
+                </button>
+                <select
+                  value={fontSize}
+                  onChange={(e) => selectFontSize(e.target.value as FontSizeStep)}
+                  aria-label={t("nav.fontStepSelect")}
+                  data-testid="font-size-select"
+                  className="w-[46px] sm:w-auto appearance-none bg-transparent px-1 sm:px-1.5 py-1 text-[11px] sm:text-[12px] leading-none font-medium text-neutral-200 text-center cursor-pointer focus:outline-none"
+                >
+                  {fontSizeSteps(locale).map((step) => (
+                    <option key={step.value} value={step.value} className="bg-neutral-900 text-neutral-100">
+                      {step.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => selectFontSize(stepFontSize(fontSize, 1))}
+                  disabled={fontSize === "3xl"}
+                  aria-label={t("nav.fontIncrease")}
+                  title={t("nav.fontIncreaseTitle")}
+                  data-testid="font-size-inc"
+                  className="px-1.5 sm:px-2 py-1 rounded text-[11px] sm:text-[12px] leading-none font-semibold text-neutral-200 hover:text-white hover:bg-neutral-800 disabled:text-neutral-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  A+
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="border-t border-neutral-800 pt-2.5">
+            <button
+              type="button"
+              data-testid="settings-app-install-btn"
+              onClick={() => {
+                if (canInstallPwa && onInstallApp) {
+                  onInstallApp()
+                } else if (typeof window !== "undefined") {
+                  window.location.href = "/settings"
+                }
+                setOpen(false)
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-md border border-blue-700/70 bg-blue-950/60 px-2.5 py-1.5 text-xs font-medium text-blue-200 hover:bg-blue-900/70 hover:text-white transition-colors"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>{t("nav.appInstall")}</span>
+            </button>
+          </div>
+
+          <div className="border-t border-neutral-800 pt-2.5 space-y-1.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">
+              {t("nav.quickLinks")}
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              {menuNavLinks.map((item) => (
+                <Link
+                  key={item.id}
+                  href={item.href}
+                  onClick={() => setOpen(false)}
+                  className="px-2.5 py-1.5 rounded-md text-xs font-medium text-neutral-300 hover:text-white hover:bg-neutral-900 transition-colors"
+                >
+                  {item.label}
+                </Link>
+              ))}
+            </div>
+          </div>
+
+          <div className="border-t border-neutral-800 pt-2.5 space-y-1.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">
+              {t("nav.devTools")}
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {DEV_NAV_LINKS.map((item) => (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setOpen(false)}
+                  className="px-2.5 py-1.5 rounded-md text-xs font-medium text-neutral-400 hover:text-white hover:bg-neutral-900 transition-colors"
+                >
+                  {t(item.labelKey)}
+                </Link>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function ThreadPanel({
   threadRoot,
   threadReplies,
@@ -761,6 +1005,8 @@ export function ThreadPanel({
   onRenameThread,
   onDeleteThread,
   draftControl,
+  messageById,
+  onJumpToMessage,
 }: ThreadPanelProps) {
   const S = getMessengerStrings(useLocale())
   return (
@@ -796,6 +1042,12 @@ export function ThreadPanel({
             avatar={avatars?.[avatarKey(m.author_kind, m.author_id)] ?? null}
             now={now}
             compact
+            replyParent={
+              m.reply_to_id && m.reply_to_id !== threadRoot.id
+                ? messageById?.get(m.reply_to_id) ?? threadReplies.find((r) => r.id === m.reply_to_id) ?? null
+                : null
+            }
+            onJumpToMessage={onJumpToMessage}
             highlighted={m.id === focusId}
             {...actions}
             onReply={undefined}
@@ -1246,7 +1498,11 @@ export function ThreadMainView({
                 viewerId={viewerId}
                 isChannelAdmin={activeChannel?.my_role === "admin"}
                 now={now}
-                replyParent={m.reply_to_id && m.reply_to_id !== threadRoot.id ? messageById?.get(m.reply_to_id) ?? null : null}
+                replyParent={
+                  m.reply_to_id && m.reply_to_id !== threadRoot.id
+                    ? messageById?.get(m.reply_to_id) ?? threadReplies.find((r) => r.id === m.reply_to_id) ?? null
+                    : null
+                }
                 onJumpToMessage={onJumpToMessage}
                 highlighted={m.id === focusId}
                 {...actions}
@@ -2966,7 +3222,7 @@ export function MessengerView({
 
   const showListOnly = !activeId // 좁은 화면: 채널을 고르기 전에는 목록만
   return (
-    <div data-testid="messenger" className="flex h-[calc(100dvh-var(--dashboard-nav-height,3.5rem))] min-h-0 flex-col overflow-hidden">
+    <div data-testid="messenger" className="flex h-dvh min-h-0 flex-col overflow-hidden">
       <AlertBanner
         alerts={visibleAlerts}
         channels={state.channels}
@@ -2991,19 +3247,31 @@ export function MessengerView({
           className={`${showListOnly ? "flex w-full" : "hidden"} sm:flex sm:w-60 shrink-0 flex-col border-r border-neutral-800 bg-neutral-950 min-h-0`}
         >
           <div className="flex items-center justify-between gap-1.5 px-3 py-2.5 border-b border-neutral-800/60">
-            <span
+            <button
+              type="button"
               data-testid="messenger-sidebar-brand-icon"
               aria-label={S.title}
               title={S.title}
-              className="inline-flex items-center justify-center shrink-0"
+              onClick={() => {
+                setPanel(null)
+                if (typeof window !== "undefined" && window.innerWidth < 640) {
+                  setActiveId(null)
+                }
+              }}
+              className="inline-flex items-center justify-center shrink-0 rounded-md hover:opacity-85 transition-opacity"
             >
               <img
                 src="/icons/icon-192.png"
                 alt={S.title}
                 className="h-6 w-6 rounded-md object-contain"
               />
-            </span>
+            </button>
             <div data-testid="messenger-sidebar-actions" className="flex items-center gap-1 shrink-0">
+              <MessengerSettingsButton
+                compact
+                canInstallPwa={Boolean(installPrompt)}
+                onInstallApp={() => void handleInstallPwa()}
+              />
               <button
                 type="button"
                 data-testid="new-channel-btn"
@@ -3475,6 +3743,12 @@ export function MessengerView({
                   className="w-36 sm:w-52 rounded-md border border-neutral-800 bg-neutral-900 pl-7 pr-2 py-1 text-xs text-neutral-100 placeholder:text-neutral-500 focus:border-neutral-600 focus:outline-none"
                 />
               </form>
+              <div className="sm:hidden">
+                <MessengerSettingsButton
+                  canInstallPwa={Boolean(installPrompt)}
+                  onInstallApp={() => void handleInstallPwa()}
+                />
+              </div>
               <button
                 type="button"
                 data-testid="mobile-header-more-btn"

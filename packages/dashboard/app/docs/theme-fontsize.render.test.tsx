@@ -184,13 +184,15 @@ describe("글자 크기 4단계(작게·보통·크게·아주 크게) 저장 �
     const storage = createMemoryStorage()
     assert.equal(readFontSizeStep(storage), DEFAULT_FONT_SIZE_STEP)
     assert.equal(DEFAULT_FONT_SIZE_STEP, "md")
-    assert.equal(FONT_SIZE_STEPS.length, 4)
+    assert.equal(FONT_SIZE_STEPS.length, 6)
 
-    const expected: Array<[ "sm" | "md" | "lg" | "xl", number, string ]> = [
+    const expected: Array<["sm" | "md" | "lg" | "xl" | "2xl" | "3xl", number, string]> = [
       ["sm", 14, "작게"],
       ["md", 16, "보통"],
       ["lg", 18, "크게"],
       ["xl", 20, "아주 크게"],
+      ["2xl", 24, "더 크게"],
+      ["3xl", 28, "최대"],
     ]
     for (const [step, px, label] of expected) {
       assert.equal(writeFontSizeStep(step, storage), true)
@@ -206,7 +208,9 @@ describe("글자 크기 4단계(작게·보통·크게·아주 크게) 저장 �
     assert.equal(stepFontSize("sm", 1), "md")
     assert.equal(stepFontSize("md", 1), "lg")
     assert.equal(stepFontSize("lg", 1), "xl")
-    assert.equal(stepFontSize("xl", 1), "xl")
+    assert.equal(stepFontSize("xl", 1), "2xl")
+    assert.equal(stepFontSize("2xl", 1), "3xl")
+    assert.equal(stepFontSize("3xl", 1), "3xl")
     assert.equal(stepFontSize("xl", -1), "lg")
 
     const attrs: Record<string, string> = {}

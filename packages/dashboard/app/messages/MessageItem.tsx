@@ -768,7 +768,7 @@ function MessageItemImpl({
         })()}
       </div>
       <div className="min-w-0 flex-1">
-        {!compact && message.reply_to_id && !message.thread_root_id && replyParent && (
+        {!compact && message.reply_to_id && message.reply_to_id !== message.thread_root_id && replyParent && (
           <button
             type="button"
             data-testid="msg-reply-ref"
@@ -925,7 +925,7 @@ function MessageItemImpl({
             })()}
           </div>
         )}
-        {message.attachments.length > 0 && (
+        {!isDeleted && message.attachments.length > 0 && (
           <div className="mt-1.5 flex flex-wrap gap-2">
             {message.attachments.map((a) =>
               a.mime?.startsWith("image/") ? (

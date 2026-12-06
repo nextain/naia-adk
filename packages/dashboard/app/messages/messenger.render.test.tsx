@@ -611,7 +611,7 @@ describe("대화 화면 (메신저 1차)", () => {
 
     const defaultHtml = render(<MessengerView initialState={state()} initialChannelId="work" disableStream now={now} />)
     const rootTag = defaultHtml.match(/<div[^>]*data-testid="messenger"[^>]*>/)?.[0] ?? ""
-    assert.ok(rootTag.includes("h-[calc(100dvh-var(--dashboard-nav-height,3.5rem))]"), `Expected defensive height fallback on messenger root, got: ${rootTag}`)
+    assert.ok(rootTag.includes("h-dvh"), `Expected h-dvh on messenger root, got: ${rootTag}`)
     assert.ok(rootTag.includes("overflow-hidden"), `Expected overflow-hidden on messenger root, got: ${rootTag}`)
     assert.ok(!defaultHtml.includes('data-testid="jump-to-bottom-btn"'), "jump-to-bottom-btn must be hidden when atBottom is true")
 

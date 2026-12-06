@@ -1108,8 +1108,8 @@ describe("PWA & Push Notifications", () => {
     assert.equal(m.short_name, "NAIA Team")
     assert.equal(m.start_url, "/messages")
     assert.equal(m.display, "standalone")
-    assert.equal(m.background_color, "#09090b")
-    assert.equal(m.theme_color, "#2563eb")
+    assert.equal(m.background_color, "#0b1220")
+    assert.equal(m.theme_color, "#0b1220")
     assert.ok(Array.isArray(m.icons) && m.icons.length >= 2)
     assert.ok(m.icons.some((i: any) => i.src === "/icons/icon-192.png" && i.sizes === "192x192"))
     assert.ok(m.icons.some((i: any) => i.src === "/icons/icon-512.png" && i.sizes === "512x512"))
@@ -2698,7 +2698,8 @@ describe("createCoalescedRefetch & MessengerView refetch coalescing (P0 429 guar
 })
 
 describe("P0 묶음 A — PWA sw.js/manifest/icons & 다중 하이픈 승인 코드", () => {
-  it("extractApprovalCodesFromBody는 다중 하이픈 승인 코드와 DEV 프리픽스를 추출한다", () => {
+  it("extractApprovalCodesFromBody는 다중 하이픈 승인 코드와 DEV 프리픽스를 추출한다", async () => {
+    const { extractApprovalCodesFromBody } = await import("./messenger.ts")
     const body =
       "승인 요청:\nMAIL-AIEAS-1206\nDEV-AIEAS-1206\nPROD-AX-20261206\n`CUSTOM-MULTI-99`"
     const codes = extractApprovalCodesFromBody(body)
