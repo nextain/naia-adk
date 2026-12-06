@@ -29,6 +29,16 @@ export interface ScheduleComment {
   action: ScheduleCommentAction
   body: string
   createdAt: string
+  deleted?: boolean
+  deletedAt?: string | null
+  deletedBy?: string | null
+}
+
+export function isScheduleCommentDeleted(
+  comment: Pick<ScheduleComment, "deleted" | "deletedAt"> | null | undefined,
+): boolean {
+  if (!comment) return false
+  return comment.deleted === true || (typeof comment.deletedAt === "string" && comment.deletedAt.trim().length > 0)
 }
 
 export interface ScheduleOverridePatch {
@@ -170,6 +180,9 @@ function isValidCommentRecord(value: unknown, expectedId?: string): value is Sch
     return false
   }
   if (typeof v.createdAt !== "string" || !v.createdAt) return false
+  if (v.deleted !== undefined && typeof v.deleted !== "boolean") return false
+  if (v.deletedAt !== undefined && v.deletedAt !== null && typeof v.deletedAt !== "string") return false
+  if (v.deletedBy !== undefined && v.deletedBy !== null && typeof v.deletedBy !== "string") return false
   return true
 }
 
@@ -217,20 +230,33 @@ export function readScheduleComment(
   adkRoot: string,
   commentId: string,
   env?: ScheduleEnv,
+  opts?: { includeDeleted?: boolean },
 ): ScheduleComment | null {
   if (!isValidScheduleCommentId(commentId)) return null
   const filePath = getScheduleCommentFilePath(adkRoot, commentId, env)
-  return readJsonSecure<ScheduleComment>(
+  const comment = readJsonSecure<ScheduleComment>(
     filePath,
     SCHEDULE_COMMENT_MAX_BYTES,
     (v): v is ScheduleComment => isValidCommentRecord(v, commentId),
   )
+  if (!comment) return null
+  if (!opts?.includeDeleted && isScheduleCommentDeleted(comment)) return null
+  return comment
+}
+
+export function readScheduleCommentForAudit(
+  adkRoot: string,
+  commentId: string,
+  env?: ScheduleEnv,
+): ScheduleComment | null {
+  return readScheduleComment(adkRoot, commentId, env, { includeDeleted: true })
 }
 
 export function listScheduleComments(
   adkRoot: string,
   scheduleId: string,
   env?: ScheduleEnv,
+  opts?: { includeDeleted?: boolean },
 ): ScheduleComment[] {
   if (!isValidScheduleItemId(scheduleId)) return []
   const dir = getScheduleCommentsDir(adkRoot, env)
@@ -251,6 +277,7 @@ export function listScheduleComments(
       (v): v is ScheduleComment => isValidCommentRecord(v, id),
     )
     if (!comment) continue
+    if (!opts?.includeDeleted && isScheduleCommentDeleted(comment)) continue
     if (comment.scheduleId !== scheduleId) continue
     comments.push(comment)
   }
@@ -283,13 +310,22 @@ export function deleteScheduleComment(
   adkRoot: string,
   commentId: string,
   env?: ScheduleEnv,
+  deletedBy?: string,
 ): boolean {
   if (!isValidScheduleCommentId(commentId)) return false
-  const filePath = getScheduleCommentFilePath(adkRoot, commentId, env)
   const existing = readScheduleComment(adkRoot, commentId, env)
   if (!existing) return false
   try {
-    fs.unlinkSync(filePath)
+    const actor = typeof deletedBy === "string" && deletedBy.trim()
+      ? deletedBy.trim().slice(0, 128)
+      : "dashboard"
+    const softDeleted: ScheduleComment = {
+      ...existing,
+      deleted: true,
+      deletedAt: new Date().toISOString(),
+      deletedBy: actor,
+    }
+    saveScheduleComment(adkRoot, softDeleted, env)
     return true
   } catch {
     return false

@@ -430,7 +430,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     dispatchBackgroundPush(result)
     if (opts.pushNotifier) {
       const ch = store.db
-        .prepare('SELECT id, name, kind, visibility FROM channels WHERE id=?')
+        .prepare('SELECT id, name, kind, visibility FROM channels WHERE id=? AND deleted_at IS NULL')
         .get(result.channel_id) as { id: string; name: string; kind: string; visibility: string } | undefined
       if (ch) {
         const targets = new Set<string>()

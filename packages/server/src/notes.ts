@@ -23,6 +23,12 @@ export interface DocNote {
   reply: string | null
   resolvedAt: string | null
   awaiting?: NoteAwaiting | null
+  deletedAt?: string | null
+  deletedBy?: string | null
+}
+
+export function isNoteDeleted(note: Pick<DocNote, "deletedAt"> | null | undefined): boolean {
+  return Boolean(note && typeof note.deletedAt === "string" && note.deletedAt.trim().length > 0)
 }
 
 export function isValidNoteAwaiting(value: unknown): value is NoteAwaiting {
@@ -165,9 +171,19 @@ export function readNoteSecure(
   }
 }
 
-export function readNote(adkRoot: string, id: string): DocNote | null {
+export function readNote(
+  adkRoot: string,
+  id: string,
+  opts?: { includeDeleted?: boolean },
+): DocNote | null {
   const res = readNoteSecure(adkRoot, id, false)
-  return res.ok ? res.note : null
+  if (!res.ok) return null
+  if (!opts?.includeDeleted && isNoteDeleted(res.note)) return null
+  return res.note
+}
+
+export function readNoteForAudit(adkRoot: string, id: string): DocNote | null {
+  return readNote(adkRoot, id, { includeDeleted: true })
 }
 
 export function saveNote(adkRoot: string, note: DocNote): void {
@@ -185,14 +201,23 @@ export function saveNote(adkRoot: string, note: DocNote): void {
   fs.renameSync(tempPath, filePath)
 }
 
-export function deleteNote(adkRoot: string, id: string): boolean {
+export function deleteNote(adkRoot: string, id: string, deletedBy?: string): boolean {
   if (!isValidNoteId(id)) return false
-  const filePath = getNoteFilePath(adkRoot, id)
   const existing = readNote(adkRoot, id)
   if (!existing) return false
 
   try {
-    fs.unlinkSync(filePath)
+    const now = new Date().toISOString()
+    const actor = typeof deletedBy === "string" && deletedBy.trim()
+      ? deletedBy.trim().slice(0, 128)
+      : "dashboard"
+    const softDeleted: DocNote = {
+      ...existing,
+      updatedAt: now,
+      deletedAt: now,
+      deletedBy: actor,
+    }
+    saveNote(adkRoot, softDeleted)
     return true
   } catch {
     return false
@@ -201,7 +226,7 @@ export function deleteNote(adkRoot: string, id: string): boolean {
 
 export function listNotes(
   adkRoot: string,
-  filter?: { source?: string; path?: string; status?: string },
+  filter?: { source?: string; path?: string; status?: string; includeDeleted?: boolean },
 ): DocNote[] {
   const dir = getNotesDir(adkRoot)
   if (!fs.existsSync(dir)) return []
@@ -223,6 +248,7 @@ export function listNotes(
     if (!res.ok) continue
 
     const note = res.note
+    if (!filter?.includeDeleted && isNoteDeleted(note)) continue
     if (filter?.source && note.source !== filter.source) continue
     if (filter?.path && note.path !== filter.path) continue
     if (filter?.status && note.status !== filter.status) continue
