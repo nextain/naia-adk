@@ -3429,4 +3429,68 @@ describe("Workspace approval badge, popup button, icon-only controls, compact lo
     const overviewLink = DEV_NAV_LINKS.find((l) => l.labelKey === "nav.overview")
     assert.equal(overviewLink?.href, "/overview", "DEV_NAV_LINKS overview must point to /overview")
   })
+
+  it("P0 묶음 A: MessengerView는 h-dvh 단일 헤더 + nav-settings-btn + settings-app-install-btn을 렌더링한다", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView initialState={state()} initialChannelId="work" disableStream now={now} />
+      </I18nProvider>,
+    )
+    assert.match(html, /data-testid="messenger"[^>]*class="[^"]*\bh-dvh\b/, "MessengerView container must use h-dvh")
+    assert.doesNotMatch(html, /calc\(100dvh-var\(--dashboard-nav-height/, "MessengerView must not subtract removed nav height")
+    assert.match(html, /data-testid="nav-settings-btn"/, "MessengerView must render nav-settings-btn")
+
+    const viewSrc = readFileSync(new URL("./MessengerView.tsx", import.meta.url), "utf8")
+    assert.match(viewSrc, /data-testid="settings-app-install-btn"/, "Settings popover must include settings-app-install-btn")
+  })
+
+  it("P0 묶음 A: 스레드 내 특정 메시지 답글은 msg-reply-ref를 표시하고, 삭제된 보이스 메시지는 첨부/오디오를 숨긴다", () => {
+    const parentMsg = {
+      id: "m-reply-1",
+      channel_id: "work",
+      author_kind: "human" as const,
+      author_id: "u1",
+      author_name: "Alice",
+      body: "스레드 안의 첫 답글",
+      reply_to_id: "m-root",
+      thread_root_id: "m-root",
+      task_id: null,
+      created_at: now.toISOString(),
+      edited_at: null,
+      deleted_at: null,
+      reactions: [],
+      attachments: [],
+      approval: null,
+    }
+    const childReply = {
+      ...parentMsg,
+      id: "m-reply-2",
+      body: "특정 메시지에 대한 답글",
+      reply_to_id: "m-reply-1",
+      thread_root_id: "m-root",
+    }
+    const htmlReply = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessageItem message={childReply} replyParent={parentMsg} now={now} />
+      </I18nProvider>,
+    )
+    assert.match(htmlReply, /data-testid="msg-reply-ref"/, "스레드 내 특정 메시지 답글은 msg-reply-ref를 표시해야 한다")
+
+    const deletedVoiceMsg = {
+      ...parentMsg,
+      id: "m-voice-del",
+      body: "",
+      deleted_at: now.toISOString(),
+      attachments: [
+        { id: "att-1", message_id: "m-voice-del", name: "voice.webm", mime: "audio/webm", size: 1234 },
+      ],
+    }
+    const htmlDeleted = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessageItem message={deletedVoiceMsg} now={now} />
+      </I18nProvider>,
+    )
+    assert.doesNotMatch(htmlDeleted, /data-testid="msg-audio-player"/, "삭제된 보이스 메시지는 오디오 플레이어를 숨겨야 한다")
+    assert.doesNotMatch(htmlDeleted, /data-testid="msg-attachment"/, "삭제된 메시지는 첨부 링크를 숨겨야 한다")
+  })
 })

@@ -41,4 +41,23 @@ describe("Nav 미니멀 상단 바 + 설정 드로어", () => {
       assert.ok(html.includes(`href="${href}"`), `설정 메뉴에 ${href} 링크가 포함되어야 한다`)
     }
   })
+
+  it("/messages 경로에서는 전역 상단 <nav>를 렌더링하지 않고 비-메신저 경로에서는 유지한다", () => {
+    const msgHtml = renderToStaticMarkup(
+      <Nav initialTheme="dark" hasBoard={true} hasMessenger={true} pathnameOverride="/messages" />,
+    )
+    assert.equal(msgHtml, "", "/messages에서는 Nav가 null을 반환해야 한다")
+
+    const subMsgHtml = renderToStaticMarkup(
+      <Nav initialTheme="dark" hasBoard={true} hasMessenger={true} pathnameOverride="/messages/general" />,
+    )
+    assert.equal(subMsgHtml, "", "/messages/* 하위 경로에서도 Nav가 null을 반환해야 한다")
+
+    for (const path of ["/docs", "/overview", "/settings"]) {
+      const otherHtml = renderToStaticMarkup(
+        <Nav initialTheme="dark" hasBoard={true} hasMessenger={true} pathnameOverride={path} />,
+      )
+      assert.ok(otherHtml.includes("<nav"), `${path}에서는 기존 미니멀 <nav>를 유지해야 한다`)
+    }
+  })
 })
