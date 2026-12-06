@@ -1995,7 +1995,7 @@ export function collectUnreadMentionLatestByChannel(
 }
 
 const APPROVAL_CODE_SCAN_RE =
-  /`([A-Z]{2,12}-[A-Z0-9]{4,16})`|(?<![A-Za-z0-9_/-])((?:DEPLOY|MAIL|APPROVE|ADK|NAIA|AX|PROD|RELEASE|SEND|PAY|PUBLISH|EXEC)-[A-Z0-9]{4,16})(?![A-Za-z0-9_-])/g
+  /`([A-Z]{2,12}(?:-[A-Z0-9]{2,16}){1,4})`|(?<![A-Za-z0-9_/-])((?:DEPLOY|MAIL|APPROVE|ADK|NAIA|AX|PROD|DEV|RELEASE|SEND|PAY|PUBLISH|EXEC)(?:-[A-Z0-9]{2,16}){1,4})(?![A-Za-z0-9_-])/g
 
 /**
  * Extracts up to 5 unique approval codes from a message body.

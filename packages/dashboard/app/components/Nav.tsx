@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { DEV_NAV_LINKS, isTopNavTabActive, settingsMenuNavLinks, visibleTopNavTabs } from "./nav-tabs"
+import { DEV_NAV_LINKS, isMessagesPath, isTopNavTabActive, settingsMenuNavLinks, visibleTopNavTabs } from "./nav-tabs"
 import { observeAxMessengerStatus } from "./ax-messenger-status.mjs"
 import { useI18n, useOptionalLocale } from "../i18n/provider.tsx"
 import { tFor } from "../i18n/index.ts"
@@ -59,6 +59,7 @@ export interface NavProps {
   workspaceDisplayName?: string
   brandLogo?: BrandLogoConfig | null
   initialSettingsOpen?: boolean
+  pathnameOverride?: string
 }
 
 const tabClass = (active: boolean) =>
@@ -172,8 +173,10 @@ export function Nav({
   workspaceDisplayName = "Naia ADK",
   brandLogo: brandLogoProp,
   initialSettingsOpen = false,
+  pathnameOverride,
 }: NavProps & { locale?: Locale } = {}) {
-  const pathname = usePathname() || "/"
+  const routerPathname = usePathname()
+  const pathname = pathnameOverride ?? routerPathname ?? "/"
   const ctxLocale = useOptionalLocale()
   const locale = ctxLocale ?? localeProp ?? "ko"
   const t = tFor(locale)
@@ -318,6 +321,10 @@ export function Nav({
   const menuNavLinks = settingsMenuNavLinks(hasBoard, hasAxMessenger, locale)
   const boardDisabledTitle = t("nav.boardDisabled")
 
+  if (isMessagesPath(pathname)) {
+    return null
+  }
+
   return (
     <>
     <nav className="sticky top-0 z-20 h-14 border-b border-neutral-800 bg-neutral-950 px-2 sm:px-6 flex items-center gap-2 sm:gap-4">
@@ -425,7 +432,7 @@ export function Nav({
                     <button
                       type="button"
                       onClick={() => adjustFontSize(1)}
-                      disabled={fontSize === "xl"}
+                      disabled={fontSize === "3xl"}
                       aria-label={t("nav.fontIncrease")}
                       title={t("nav.fontIncreaseTitle")}
                       data-testid="font-size-inc"

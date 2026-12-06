@@ -34,6 +34,14 @@ html[data-font-size="xl"] {
   font-size: 20px;
 }
 
+html[data-font-size="2xl"] {
+  font-size: 24px;
+}
+
+html[data-font-size="3xl"] {
+  font-size: 28px;
+}
+
 html[data-theme="light"] {
   color-scheme: light;
 

@@ -5,7 +5,7 @@ import type { Locale } from "./i18n/types.ts"
 
 export type ThemePreference = "light" | "dark" | "system"
 export type ResolvedTheme = "light" | "dark"
-export type FontSizeStep = "sm" | "md" | "lg" | "xl"
+export type FontSizeStep = "sm" | "md" | "lg" | "xl" | "2xl" | "3xl"
 
 export const THEME_STORAGE_KEY = "naia-adk-theme"
 export const FONT_SIZE_STORAGE_KEY = "naia-adk-font-size"
@@ -32,9 +32,11 @@ export const FONT_SIZE_STEPS: ReadonlyArray<{
   { value: "md", label: "보통", px: 16 },
   { value: "lg", label: "크게", px: 18 },
   { value: "xl", label: "아주 크게", px: 20 },
+  { value: "2xl", label: "더 크게", px: 24 },
+  { value: "3xl", label: "최대", px: 28 },
 ]
 
-const FONT_STEP_ORDER: ReadonlyArray<FontSizeStep> = ["sm", "md", "lg", "xl"]
+const FONT_STEP_ORDER: ReadonlyArray<FontSizeStep> = ["sm", "md", "lg", "xl", "2xl", "3xl"]
 
 export interface StorageLike {
   getItem(key: string): string | null
@@ -57,7 +59,7 @@ export function isThemePreference(value: unknown): value is ThemePreference {
 }
 
 export function isFontSizeStep(value: unknown): value is FontSizeStep {
-  return value === "sm" || value === "md" || value === "lg" || value === "xl"
+  return value === "sm" || value === "md" || value === "lg" || value === "xl" || value === "2xl" || value === "3xl"
 }
 
 export function readThemePreference(storage: Pick<StorageLike, "getItem"> | null = defaultStorage()): ThemePreference {
@@ -151,6 +153,8 @@ export const EN_FONT_SIZE_LABELS: Record<FontSizeStep, string> = {
   md: "Medium",
   lg: "Large",
   xl: "Extra large",
+  "2xl": "2X large",
+  "3xl": "3X large",
 }
 
 export const EN_THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string; ariaLabel: string }> = [
@@ -208,5 +212,5 @@ export function applyDocumentPreferences(
 
 // 첫 화면이 깜박이지 않도록 <head> 안에서 동기 실행할 짧은 초기화 스크립트.
 export function buildThemeInitScript(): string {
-  return `(function(){try{var d=document.documentElement;var t=null,f=null;try{t=localStorage.getItem("${THEME_STORAGE_KEY}");f=localStorage.getItem("${FONT_SIZE_STORAGE_KEY}");}catch(_){}var pref=(t==="light"||t==="dark"||t==="system")?t:"system";var sysDark=true;try{if(typeof window.matchMedia==="function"){if(window.matchMedia("(prefers-color-scheme: dark)").matches)sysDark=true;else if(window.matchMedia("(prefers-color-scheme: light)").matches)sysDark=false;}}catch(_){}var resolved=pref==="light"?"light":pref==="dark"?"dark":(sysDark?"dark":"light");var step=(f==="sm"||f==="md"||f==="lg"||f==="xl")?f:"md";var px=step==="sm"?"14px":step==="lg"?"18px":step==="xl"?"20px":"16px";d.setAttribute("data-theme",resolved);d.setAttribute("data-theme-pref",pref);d.setAttribute("data-font-size",step);d.style.fontSize=px;d.style.colorScheme=resolved;}catch(_){}})();`
+  return `(function(){try{var d=document.documentElement;var t=null,f=null;try{t=localStorage.getItem("${THEME_STORAGE_KEY}");f=localStorage.getItem("${FONT_SIZE_STORAGE_KEY}");}catch(_){}var pref=(t==="light"||t==="dark"||t==="system")?t:"system";var sysDark=true;try{if(typeof window.matchMedia==="function"){if(window.matchMedia("(prefers-color-scheme: dark)").matches)sysDark=true;else if(window.matchMedia("(prefers-color-scheme: light)").matches)sysDark=false;}}catch(_){}var resolved=pref==="light"?"light":pref==="dark"?"dark":(sysDark?"dark":"light");var step=(f==="sm"||f==="md"||f==="lg"||f==="xl"||f==="2xl"||f==="3xl")?f:"md";var px=step==="sm"?"14px":step==="lg"?"18px":step==="xl"?"20px":step==="2xl"?"24px":step==="3xl"?"28px":"16px";d.setAttribute("data-theme",resolved);d.setAttribute("data-theme-pref",pref);d.setAttribute("data-font-size",step);d.style.fontSize=px;d.style.colorScheme=resolved;}catch(_){}})();`
 }
