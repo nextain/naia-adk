@@ -7,7 +7,6 @@ import { DEV_NAV_LINKS, isTopNavTabActive, settingsMenuNavLinks, visibleTopNavTa
 import { observeAxMessengerStatus } from "./ax-messenger-status.mjs"
 import { useI18n, useOptionalLocale } from "../i18n/provider.tsx"
 import { tFor } from "../i18n/index.ts"
-import { DecisionsBadge } from "../decisions/DecisionsBadge.tsx"
 import type { Locale } from "../i18n/types.ts"
 import {
   DEFAULT_FONT_SIZE_STEP,
@@ -336,8 +335,6 @@ export function Nav({
       </Link>
 
       <div className="ml-auto flex items-center gap-1.5 sm:gap-3 shrink-0">
-        <DecisionsBadge />
-
         <div ref={settingsContainerRef} className="relative">
           <button
             type="button"

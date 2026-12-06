@@ -728,6 +728,7 @@ export const en = {
   "msg.expandChannelThreads": "Expand threads",
   "msg.backToChannel": "Back to channel",
   "msg.wsDecisions": "Decisions",
+  "msg.wsApprovalPopup": "Approvals",
   "msg.wsWork": "Work",
   "msg.wsOpenFullPage": "Open full page",
   "msg.wsCite": "Cite",

@@ -15,6 +15,8 @@ import { PanelResizer } from "../docs/PanelResizer"
 import { Composer, createComposerDraft, setDraftFiles, setDraftText, type ComposerDraft } from "./Composer"
 import { DocPreview } from "./DocPreview"
 import { WorkspaceDrawer, type WorkspaceTab } from "./WorkspaceDrawer"
+import { DecisionsDrawer } from "../decisions/DecisionsDrawer.tsx"
+import { fetchDecisions } from "../decisions/decisions-client.ts"
 import { ActorAvatar, MessageItem, areMessageItemPropsEqual } from "./MessageItem"
 export { areMessageItemPropsEqual }
 import { AvatarSettingsPanel } from "./AvatarSettingsPanel"
@@ -161,6 +163,8 @@ export interface MessengerViewProps {
   initialPins?: PinnedMessageItem[]
   initialAtBottom?: boolean
   initialInstallPrompt?: BeforeInstallPromptEventLike | null
+  initialPendingDecisionsCount?: number
+  initialDecisionsPopupOpen?: boolean
   fetchFn?: typeof fetch
   disableStream?: boolean
   now?: Date
@@ -816,6 +820,7 @@ export interface ThreadMainViewProps extends Omit<ThreadPanelProps, "onClose"> {
   onBackToList?: () => void
   workspaceOpen?: boolean
   onToggleWorkspace?: () => void
+  pendingDecisionsCount?: number
   mentionsOpen?: boolean
   totalUnreadMentions?: number
   onOpenMentions?: () => void
@@ -853,6 +858,7 @@ export function ThreadMainView({
   draftControl,
   workspaceOpen = false,
   onToggleWorkspace,
+  pendingDecisionsCount = 0,
   mentionsOpen = false,
   totalUnreadMentions = 0,
   onOpenMentions,
@@ -1042,6 +1048,8 @@ export function ThreadMainView({
                 type="button"
                 data-testid="workspace-drawer-toggle"
                 aria-pressed={workspaceOpen}
+                aria-label={t("msg.workspaceToggle")}
+                title={t("msg.workspaceToggle")}
                 onClick={onToggleWorkspace}
                 className={`hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
                   workspaceOpen
@@ -1050,7 +1058,15 @@ export function ThreadMainView({
                 }`}
               >
                 <PanelRight className="w-3.5 h-3.5 shrink-0" />
-                <span>{t("msg.workspaceToggle")}</span>
+                <span className="sr-only">{t("msg.workspaceToggle")}</span>
+                {pendingDecisionsCount > 0 && (
+                  <span
+                    data-testid="workspace-toggle-approval-badge"
+                    className="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold leading-none text-neutral-950"
+                  >
+                    {pendingDecisionsCount}
+                  </span>
+                )}
               </button>
             )}
             <button
@@ -1637,6 +1653,8 @@ export function MessengerView({
   initialPins,
   initialAtBottom = true,
   initialInstallPrompt = null,
+  initialPendingDecisionsCount,
+  initialDecisionsPopupOpen = false,
   fetchFn,
   disableStream = false,
   now,
@@ -1653,6 +1671,8 @@ export function MessengerView({
   const [notifyBusy, setNotifyBusy] = useState(false)
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEventLike | null>(initialInstallPrompt)
+  const [pendingDecisionsCount, setPendingDecisionsCount] = useState<number>(initialPendingDecisionsCount ?? 0)
+  const [decisionsPopupOpen, setDecisionsPopupOpen] = useState<boolean>(initialDecisionsPopupOpen)
 
   useEffect(() => {
     if (typeof window === "undefined") return
@@ -2276,9 +2296,36 @@ export function MessengerView({
     })
   }, [])
 
+  const refreshDecisionsCount = useCallback(async () => {
+    try {
+      const res = await fetchDecisions(f)
+      if (res.ok) {
+        const count =
+          typeof res.snapshot.counts?.total === "number"
+            ? res.snapshot.counts.total
+            : (res.snapshot.pending?.length ?? 0)
+        setPendingDecisionsCount(count)
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, [f])
+
+  useEffect(() => {
+    if (disableStream || initialPendingDecisionsCount !== undefined) return
+    void refreshDecisionsCount()
+    const timer = setInterval(() => {
+      void refreshDecisionsCount()
+    }, 60_000)
+    return () => clearInterval(timer)
+  }, [disableStream, initialPendingDecisionsCount, refreshDecisionsCount])
+
   const status = useMessengerStream(
     !disableStream,
     (type, data) => {
+      if (type === "message" || type === "approval") {
+        void refreshDecisionsCount()
+      }
       if (type === "avatar_updated") {
         applyAvatarUpdate(data as MessengerAvatar)
         return
@@ -2853,6 +2900,8 @@ export function MessengerView({
         fetchFn={fetchFn}
         expanded={sideExpanded}
         onToggleExpand={toggleSideExpand}
+        pendingDecisionsCount={pendingDecisionsCount}
+        onOpenDecisionsPopup={() => setDecisionsPopupOpen(true)}
       />
     ) : panel?.kind === "doc" ? (
       <DocPreview
@@ -2904,8 +2953,17 @@ export function MessengerView({
           className={`${showListOnly ? "flex w-full" : "hidden"} sm:flex sm:w-60 shrink-0 flex-col border-r border-neutral-800 bg-neutral-950 min-h-0`}
         >
           <div className="flex items-center justify-between gap-1.5 px-3 py-2.5 border-b border-neutral-800/60">
-            <span data-testid="messenger-sidebar-title" className="text-base font-bold text-white whitespace-nowrap shrink-0">
-              {S.title}
+            <span
+              data-testid="messenger-sidebar-brand-icon"
+              aria-label={S.title}
+              title={S.title}
+              className="inline-flex items-center justify-center shrink-0"
+            >
+              <img
+                src="/icons/icon-192.png"
+                alt={S.title}
+                className="h-6 w-6 rounded-md object-contain"
+              />
             </span>
             <div data-testid="messenger-sidebar-actions" className="flex items-center gap-1 shrink-0">
               <button
@@ -3300,6 +3358,7 @@ export function MessengerView({
               }}
               workspaceOpen={panel?.kind === "workspace"}
               onToggleWorkspace={() => setPanel((prev) => (prev?.kind === "workspace" ? null : { kind: "workspace", tab: "docs" }))}
+              pendingDecisionsCount={pendingDecisionsCount}
               mentionsOpen={mentionsOpen}
               totalUnreadMentions={totalUnreadMentions}
               onOpenMentions={() => void handleToggleMentions()}
@@ -3347,6 +3406,8 @@ export function MessengerView({
                 type="button"
                 data-testid="workspace-drawer-toggle"
                 aria-pressed={panel?.kind === "workspace"}
+                aria-label={t("msg.workspaceToggle")}
+                title={t("msg.workspaceToggle")}
                 onClick={() => setPanel((prev) => (prev?.kind === "workspace" ? null : { kind: "workspace", tab: "docs" }))}
                 className={`hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
                   panel?.kind === "workspace"
@@ -3355,7 +3416,15 @@ export function MessengerView({
                 }`}
               >
                 <PanelRight className="w-3.5 h-3.5 shrink-0" />
-                <span>{t("msg.workspaceToggle")}</span>
+                <span className="sr-only">{t("msg.workspaceToggle")}</span>
+                {pendingDecisionsCount > 0 && (
+                  <span
+                    data-testid="workspace-toggle-approval-badge"
+                    className="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold leading-none text-neutral-950"
+                  >
+                    {pendingDecisionsCount}
+                  </span>
+                )}
               </button>
               <form data-testid="message-search-form" onSubmit={handleSearch} className="hidden sm:flex relative items-center">
                 <Search className="pointer-events-none absolute left-2 w-3.5 h-3.5 text-neutral-500" />
@@ -3759,6 +3828,11 @@ export function MessengerView({
           {t("msg.backAgainToExit")}
         </div>
       )}
+      <DecisionsDrawer
+        open={decisionsPopupOpen}
+        onClose={() => setDecisionsPopupOpen(false)}
+        onChanged={() => void refreshDecisionsCount()}
+      />
     </div>
   )
 }
