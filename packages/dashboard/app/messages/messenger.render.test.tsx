@@ -3193,13 +3193,13 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.ok(enWorkHtml.includes("All Groups"), "en all groups chip must render")
   })
 
-  it("MessageItem renders approval code copy bar for detected codes and guards msg-delete behind 2-step confirm modal", async () => {
+  it("MessageItem renders approval code copy bar only for non-human messages without duplicate template button and guards msg-delete behind 2-step confirm modal", async () => {
     const { MessageItem } = await import("./MessageItem.tsx")
-    const approvalMsg = {
+    const agentApprovalMsg = {
       id: "m-approval-copy",
       channel_id: "work",
-      author_id: "me",
-      author_kind: "human" as const,
+      author_id: "naia",
+      author_kind: "agent" as const,
       body: "배포 승인 부탁드립니다: DEPLOY-86CD51 및 `PLAN-1A2B3C`",
       reply_to_id: null,
       thread_root_id: null,
@@ -3212,7 +3212,7 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     const koHtml = render(
       <I18nProvider initialLocale="ko">
         <MessageItem
-          message={approvalMsg}
+          message={agentApprovalMsg}
           viewerId="me"
           viewerKind="human"
           onDelete={() => {}}
@@ -3221,14 +3221,30 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     )
     assert.match(koHtml, /data-testid="msg-approval-code-bar"/)
     assert.match(koHtml, /data-testid="msg-copy-code-btn"/)
-    assert.match(koHtml, /data-testid="msg-copy-approve-template-btn"/)
+    assert.doesNotMatch(koHtml, /data-testid="msg-copy-approve-template-btn"/)
     assert.ok(koHtml.includes("DEPLOY-86CD51"), "detected DEPLOY code must render in copy bar")
     assert.ok(koHtml.includes("PLAN-1A2B3C"), "detected backtick code must render in copy bar")
+
+    const humanApprovalReplyHtml = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={{ ...agentApprovalMsg, id: "m-approval-human", author_id: "me", author_kind: "human" as const }}
+          viewerId="me"
+          viewerKind="human"
+          onDelete={() => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.doesNotMatch(
+      humanApprovalReplyHtml,
+      /data-testid="msg-approval-code-bar"/,
+      "human-authored messages must not render msg-approval-code-bar",
+    )
 
     const deletedHtml = render(
       <I18nProvider initialLocale="ko">
         <MessageItem
-          message={{ ...approvalMsg, deleted_at: "2026-12-06T00:00:00Z" }}
+          message={{ ...agentApprovalMsg, deleted_at: "2026-12-06T00:00:00Z" }}
           viewerId="me"
           viewerKind="human"
           onDelete={() => {}}
