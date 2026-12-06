@@ -2371,7 +2371,8 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.doesNotMatch(htmlEn, /data-testid="workspace-dev-docs-tab"/)
     for (const tabItem of docTabs("en")) {
       assert.match(htmlEn, new RegExp(`data-testid="workspace-doc-tab-${tabItem.id}"`))
-      assert.ok(htmlEn.includes(tabItem.label), `en tab label ${tabItem.label} must render`)
+      const escapedLabel = tabItem.label.replace(/&/g, "&amp;")
+      assert.ok(htmlEn.includes(escapedLabel), `en tab label ${tabItem.label} must render`)
     }
 
     const htmlBrand = renderToStaticMarkup(
