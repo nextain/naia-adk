@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { ChevronDown, ChevronRight, ClipboardList, ExternalLink, Maximize2, MessageSquare, MessageSquareQuote, Minimize2, Pencil, X } from "lucide-react"
+import { ArrowLeft, ChevronDown, ChevronRight, ClipboardList, ExternalLink, Maximize2, MessageSquare, MessageSquareQuote, Minimize2, Pencil, X } from "lucide-react"
 import { DocMarkdown } from "../docs/DocMarkdown"
 import { saveDocument } from "../docs/DocEditor"
 import { docHref, inferTab } from "../docs/tabs"
@@ -61,10 +61,100 @@ export function matchBacklinkWorkItems(
   })
 }
 
+function hasParentTraversal(raw: string): boolean {
+  const check = (value: string) => value.split("/").some((seg) => seg === "..")
+  if (check(raw)) return true
+  try {
+    return check(decodeURIComponent(raw))
+  } catch {
+    return true
+  }
+}
+
+export function resolveInFrameDocKey(
+  rawHref: string,
+  currentSource: string,
+  currentPath: string,
+  currentOrigin?: string,
+): string | null {
+  const trimmed = rawHref.trim()
+  if (!trimmed || trimmed.startsWith("#")) return null
+  if (/^(mailto|tel|javascript):/i.test(trimmed)) return null
+
+  let candidate = trimmed
+  if (/^https?:\/\//i.test(trimmed)) {
+    let parsed: URL
+    try {
+      parsed = new URL(trimmed)
+    } catch {
+      return null
+    }
+    if (!currentOrigin || parsed.origin !== currentOrigin) return null
+    candidate = `${parsed.pathname}${parsed.search}`
+  } else if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith("//")) {
+    return null
+  }
+
+  const hashIdx = candidate.indexOf("#")
+  const withoutHash = hashIdx >= 0 ? candidate.slice(0, hashIdx) : candidate
+  if (!withoutHash) return null
+
+  if (withoutHash.startsWith("/d/")) {
+    const queryIdx = withoutHash.indexOf("?")
+    const pathname = queryIdx >= 0 ? withoutHash.slice(0, queryIdx) : withoutHash
+    const rest = pathname.slice(3)
+    if (!rest || hasParentTraversal(rest)) return null
+    return pathname
+  }
+
+  if (withoutHash === "/docs" || withoutHash.startsWith("/docs?") || withoutHash.startsWith("/docs/?")) {
+    const queryIdx = withoutHash.indexOf("?")
+    if (queryIdx < 0) return null
+    const params = new URLSearchParams(withoutHash.slice(queryIdx + 1))
+    const source = (params.get("source") ?? "").trim()
+    const docPath = (params.get("path") ?? "").trim().replace(/^\/+/, "")
+    if (!source || !docPath) return null
+    if (source.includes("/") || hasParentTraversal(source) || hasParentTraversal(docPath)) return null
+    return `/d/${source}/${docPath}`
+  }
+
+  if (withoutHash.startsWith("/")) return null
+
+  const queryIdx = withoutHash.indexOf("?")
+  const rawRel = queryIdx >= 0 ? withoutHash.slice(0, queryIdx) : withoutHash
+  let decodedRel: string
+  try {
+    decodedRel = decodeURIComponent(rawRel)
+  } catch {
+    decodedRel = rawRel
+  }
+  if (!/\.md$/i.test(decodedRel)) return null
+
+  const source = currentSource.trim()
+  if (!source || source.includes("/") || hasParentTraversal(source)) return null
+
+  const baseSegments = currentPath.split("/").filter(Boolean)
+  baseSegments.pop()
+
+  for (const seg of decodedRel.split("/")) {
+    if (!seg || seg === ".") continue
+    if (seg === "..") {
+      if (baseSegments.length === 0) return null
+      baseSegments.pop()
+    } else {
+      baseSegments.push(seg)
+    }
+  }
+
+  if (baseSegments.length === 0) return null
+  return `/d/${source}/${baseSegments.join("/")}`
+}
+
 // 글 속 /d/<키> 또는 /docs?source=...&path=... 문서를 오른쪽 나뉜 창에서 기존 문서 보기(DocMarkdown)로 보여 준다.
 export function DocPreview({
   docKey,
   onClose,
+  onNavigateDoc,
   onQuoteToChat,
   fetchFn,
   initial,
@@ -77,6 +167,7 @@ export function DocPreview({
 }: {
   docKey: string
   onClose: () => void
+  onNavigateDoc?: (nextDocKey: string) => void
   onQuoteToChat?: (payload: DocQuotePayload) => void
   fetchFn?: typeof fetch
   initial?: DocState
@@ -90,6 +181,9 @@ export function DocPreview({
   const locale = useLocale()
   const t = useT()
   const S = getMessengerStrings(locale)
+  const [internalDocKey, setInternalDocKey] = useState(docKey)
+  const [docHistory, setDocHistory] = useState<string[]>([])
+  const activeDocKey = onNavigateDoc ? docKey : internalDocKey
   const [state, setState] = useState<DocState>(initial ?? { kind: "loading" })
   const [selectedQuote, setSelectedQuote] = useState(initialSelectedQuote)
   const [editing, setEditing] = useState(initialEditing)
@@ -102,13 +196,17 @@ export function DocPreview({
   const bodyRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    setInternalDocKey(docKey)
+  }, [docKey])
+
+  useEffect(() => {
     if (initial) return
     let alive = true
     setState({ kind: "loading" })
     setSelectedQuote("")
     setEditing(false)
     setSaveError(null)
-    resolveDocLink(docKey, fetchFn ?? fetch)
+    resolveDocLink(activeDocKey, fetchFn ?? fetch)
       .then((d) => {
         if (!alive) return
         setState({ kind: "ready", ...d })
@@ -118,13 +216,13 @@ export function DocPreview({
     return () => {
       alive = false
     }
-  }, [docKey, fetchFn, initial])
+  }, [activeDocKey, fetchFn, initial])
 
   const readyPath = state.kind === "ready" ? state.path : undefined
   useEffect(() => {
     if (initialBacklinks) return
     if (!readyPath) return
-    const queries = extractDocBacklinkQueries(docKey, readyPath)
+    const queries = extractDocBacklinkQueries(activeDocKey, readyPath)
     if (queries.length === 0) return
     let alive = true
     const impl = fetchFn ?? fetch
@@ -146,7 +244,7 @@ export function DocPreview({
     return () => {
       alive = false
     }
-  }, [docKey, readyPath, fetchFn, initialBacklinks])
+  }, [activeDocKey, readyPath, fetchFn, initialBacklinks])
 
   const readSelection = useCallback(() => {
     if (typeof window === "undefined") return
@@ -177,7 +275,7 @@ export function DocPreview({
   }, [])
 
   const tab = state.kind === "ready" ? inferTab(state.source, state.path) : "common"
-  const title = (state.kind === "ready" ? state.path.split("/").pop() : docKey) || docKey
+  const title = (state.kind === "ready" ? state.path.split("/").pop() : activeDocKey) || activeDocKey
   const renderedDoc = useMemo(
     () =>
       state.kind === "ready" ? (
@@ -186,10 +284,47 @@ export function DocPreview({
     [state, tab],
   )
 
+  const handleDocContentClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
+      if (state.kind !== "ready") return
+      const target = e.target as HTMLElement | null
+      const anchor = target?.closest?.("a")
+      if (!anchor) return
+      const rawHref = anchor.getAttribute("href") ?? ""
+      const currentOrigin = typeof window !== "undefined" ? window.location.origin : undefined
+      const nextKey = resolveInFrameDocKey(rawHref, state.source, state.path, currentOrigin)
+      if (!nextKey) return
+      e.preventDefault()
+      e.stopPropagation()
+      if (nextKey === activeDocKey) return
+      setDocHistory((prev) => [...prev, activeDocKey])
+      if (onNavigateDoc) {
+        onNavigateDoc(nextKey)
+      } else {
+        setInternalDocKey(nextKey)
+      }
+    },
+    [state, activeDocKey, onNavigateDoc],
+  )
+
+  const handleBackDoc = useCallback(() => {
+    setDocHistory((prev) => {
+      if (prev.length === 0) return prev
+      const prevKey = prev[prev.length - 1]
+      if (onNavigateDoc) {
+        onNavigateDoc(prevKey)
+      } else {
+        setInternalDocKey(prevKey)
+      }
+      return prev.slice(0, -1)
+    })
+  }, [onNavigateDoc])
+
   const handleQuote = () => {
     if (!onQuoteToChat || state.kind !== "ready" || !selectedQuote) return
     onQuoteToChat({
-      docKey,
+      docKey: activeDocKey,
       title,
       source: state.source,
       path: state.path,
@@ -245,9 +380,21 @@ export function DocPreview({
   return (
     <section data-testid="doc-preview" aria-label={S.docPreview} className="flex h-full min-h-0 flex-col bg-neutral-950">
       <header className="flex items-center gap-1.5 border-b border-neutral-800 px-3 py-2">
+        {docHistory.length > 0 && (
+          <button
+            type="button"
+            data-testid="doc-preview-back-btn"
+            onClick={handleBackDoc}
+            aria-label={locale === "en" ? "Previous document" : "이전 문서"}
+            title={locale === "en" ? "Previous document" : "이전 문서"}
+            className="inline-flex shrink-0 items-center justify-center rounded-md p-1.5 text-neutral-300 hover:bg-neutral-900 hover:text-white"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+        )}
         <div className="min-w-0 flex-1">
           <div className="text-xs text-neutral-500">{S.docPreview}</div>
-          <div className="truncate text-sm font-semibold text-neutral-100" title={state.kind === "ready" ? state.path : docKey}>
+          <div className="truncate text-sm font-semibold text-neutral-100" title={state.kind === "ready" ? state.path : activeDocKey}>
             {title}
           </div>
         </div>
@@ -353,7 +500,7 @@ export function DocPreview({
         >
           {state.kind === "loading" && <p className="text-sm text-neutral-400">{S.docLoading}</p>}
           {state.kind === "error" && <p className="text-sm text-red-300">{S.docFailed}</p>}
-          {renderedDoc}
+          <div onClick={handleDocContentClick}>{renderedDoc}</div>
           {state.kind === "ready" && (
             <div
               data-testid="doc-backlinks-section"
