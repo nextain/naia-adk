@@ -1791,7 +1791,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       const deleted = await withFileLock(filePath, () => {
         const existing = readScheduleComment(root, commentId, process.env)
         if (!existing || existing.scheduleId !== id) return false
-        deleteScheduleComment(root, commentId, process.env)
+        const actor = verifiedMessengerAccount(req) ?? dashboardActor(req)
+        deleteScheduleComment(root, commentId, process.env, actor)
         return true
       })
       if (!deleted) {
@@ -3521,7 +3522,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         if (!existing) {
           return false
         }
-        deleteNote(root, id)
+        const actor = verifiedMessengerAccount(req) ?? dashboardActor(req)
+        deleteNote(root, id, actor)
         return true
       })
 

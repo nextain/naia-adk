@@ -34,3 +34,13 @@ Environment=NAIA_DECISIONS_AUDIT_FILE=/var/lib/portal-state/decisions-audit.json
 
 - 상위 디렉터리가 아직 없으면 최초 쓰기 또는 사전 검사 시 자동 생성된다.
 - 파일은 `0o600` 권한으로 생성되며, 동시 쓰기 직렬화를 위한 잠금 파일(`/var/lib/portal-state/decisions-audit.jsonl.lock`)도 같은 쓰기 가능 디렉터리에 생성된다.
+
+## 결정·승인 3대 근거 불변 소프트 숨김 계약
+
+결정·승인 로그의 3대 근거(① 메신저 대화 ② 문서 메모 ③ 일정 사람 의견)는 사용자가 삭제하더라도 **화면·일반 조회에서만 숨김 처리하고 저장소 원본 본문은 지우지 않는 불변 감사 로그 구조**를 따른다.
+
+| 근거 저장소 | 소프트 숨김 마킹 | 일반 조회 동작 | 감사/원본 조회 |
+| --- | --- | --- | --- |
+| 메신저 메시지·스레드·채널 (`MessengerStore`) | `messages.deleted_at` / `deleted_by`, `channels.deleted_at` / `deleted_by` (SQLite 원본 `body` 및 행 보존) | `message()`/`messages()`는 삭제 행의 `body`를 `''`로 마스킹; `channels()`/`canAccess()`/`searchMessages()`/`listAccessibleThreads()`는 삭제 채널·메시지 제외 | `getMessageAuditRecord(id)` · `listDeletedMessagesForAudit(opts)` |
+| 문서 메모 (`notes.ts`, `.agents/work/doc-notes/*.json`) | `deletedAt` / `deletedBy` 기록 (JSON 원본 파일 및 `body`/`quote`/`reply` 보존) | `readNote()`/`listNotes()` 및 포털 `/api/portal/notes` 조회에서 제외 | `readNoteForAudit(root, id)` 또는 `{ includeDeleted: true }` |
+| 일정 사람 의견 (`company-schedule-feedback.ts`, `schedule-comments/*.json`) | `deleted: true`, `deletedAt` / `deletedBy` 기록 (JSON 원본 파일 및 `body` 보존) | `readScheduleComment()`/`listScheduleComments()` 및 포털 조회에서 제외 | `readScheduleCommentForAudit(root, id, env)` 또는 `{ includeDeleted: true }` |
