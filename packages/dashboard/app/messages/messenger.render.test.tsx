@@ -3024,7 +3024,8 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.match(splitHtml, /data-testid="doc-preview"/)
   })
 
-  it("renders WorkspaceDrawer schedule calendar view and work dashboard view (ko/en)", () => {
+  it("renders WorkspaceDrawer schedule calendar view and work dashboard view (ko/en)", async () => {
+    const { WorkspaceDrawer } = await import("./WorkspaceDrawer.tsx")
     const sampleSchedule = [
       { id: "s1", title: "주간 동기화", startDate: "2026-12-10" },
       { id: "s2", title: "배포 점검", startDate: "2026-12-10" },
