@@ -2309,6 +2309,8 @@ describe("Approval code extraction & template helpers", () => {
     assert.equal(format("DEPLOY-86CD51", "ko"), "DEPLOY-86CD51 승인")
     assert.equal(format("DEPLOY-86CD51", "en"), "DEPLOY-86CD51 approve")
     assert.equal(format("MAIL-1A2B3C"), "MAIL-1A2B3C 승인")
+  })
+})
 
 describe("resolveMobileBackAction priority & double-back exit guard", () => {
   it("prioritizes close-panel > close-thread > show-channel-list > prompt-exit > allow-exit", () => {
