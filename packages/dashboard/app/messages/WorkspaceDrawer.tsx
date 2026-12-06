@@ -1301,6 +1301,7 @@ export function WorkspaceDrawer({
                 <DocPreview
                   docKey={selectedDocKey}
                   onClose={backToDocList}
+                  onNavigateDoc={(nextKey) => setSelectedDocKey(nextKey)}
                   onQuoteToChat={onQuoteDocToChat}
                   fetchFn={fetchFn}
                   expanded={expanded}
@@ -1334,6 +1335,7 @@ export function WorkspaceDrawer({
               <DocPreview
                 docKey={selectedDocKey}
                 onClose={backToDocList}
+                onNavigateDoc={(nextKey) => setSelectedDocKey(nextKey)}
                 onQuoteToChat={onQuoteDocToChat}
                 fetchFn={fetchFn}
                 expanded={expanded}
