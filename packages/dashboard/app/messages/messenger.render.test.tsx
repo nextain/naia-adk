@@ -3025,4 +3025,84 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.match(splitHtml, /data-testid="workspace-doc-item"/)
     assert.match(splitHtml, /data-testid="doc-preview"/)
   })
+
+  it("renders WorkspaceDrawer schedule calendar view and work dashboard view (ko/en)", async () => {
+    const { WorkspaceDrawer } = await import("./WorkspaceDrawer.tsx")
+    const sampleSchedule = [
+      { id: "s1", title: "주간 동기화", startDate: "2026-12-10" },
+      { id: "s2", title: "배포 점검", startDate: "2026-12-10" },
+      { id: "s3", title: "월말 회고", startDate: "2026-12-20" },
+    ]
+    const koScheduleHtml = render(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="schedule"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          onCiteToChat={() => {}}
+          initialData={{ schedule: sampleSchedule }}
+        />
+      </I18nProvider>,
+    )
+    assert.match(koScheduleHtml, /data-testid="workspace-schedule-view-calendar"/)
+    assert.match(koScheduleHtml, /data-testid="workspace-schedule-view-list"/)
+    assert.match(koScheduleHtml, /data-testid="workspace-schedule-calendar"/)
+    assert.match(koScheduleHtml, /data-testid="workspace-cal-day-2026-12-10"/)
+    assert.match(koScheduleHtml, /data-testid="workspace-cal-badge-2026-12-10"/)
+    assert.ok(koScheduleHtml.includes("달력"), "ko calendar toggle label must render")
+    assert.ok(koScheduleHtml.includes("목록"), "ko list toggle label must render")
+
+    const enScheduleHtml = render(
+      <I18nProvider initialLocale="en">
+        <WorkspaceDrawer
+          tab="schedule"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialData={{ schedule: sampleSchedule }}
+        />
+      </I18nProvider>,
+    )
+    assert.match(enScheduleHtml, /data-testid="workspace-schedule-calendar"/)
+    assert.ok(enScheduleHtml.includes("Calendar"), "en calendar toggle label must render")
+    assert.ok(enScheduleHtml.includes("List"), "en list toggle label must render")
+
+    const sampleWork = [
+      { id: "w1", title: "API 마이그레이션", role: "dev", status: "in_progress", group_id: "backend" },
+      { id: "w2", title: "문서 검수", role: "ops", status: "pending", group: "docs-team" },
+      { id: "w3", title: "릴리스 배포", role: "dev", status: "done", group_id: "backend" },
+    ]
+    const koWorkHtml = render(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="work"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          onCiteToChat={() => {}}
+          initialData={{ work: sampleWork }}
+        />
+      </I18nProvider>,
+    )
+    assert.match(koWorkHtml, /data-testid="workspace-work-dashboard"/)
+    assert.ok(koWorkHtml.includes("진행 중"), "ko in-progress card must render")
+    assert.ok(koWorkHtml.includes("대기"), "ko pending card must render")
+    assert.ok(koWorkHtml.includes("완료"), "ko done card must render")
+    assert.ok(koWorkHtml.includes("전체 그룹"), "ko all groups chip must render")
+    assert.ok(koWorkHtml.includes("backend"), "dynamic group chip must render")
+
+    const enWorkHtml = render(
+      <I18nProvider initialLocale="en">
+        <WorkspaceDrawer
+          tab="work"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialData={{ work: sampleWork }}
+        />
+      </I18nProvider>,
+    )
+    assert.match(enWorkHtml, /data-testid="workspace-work-dashboard"/)
+    assert.ok(enWorkHtml.includes("In Progress"), "en in-progress card must render")
+    assert.ok(enWorkHtml.includes("Pending"), "en pending card must render")
+    assert.ok(enWorkHtml.includes("Done"), "en done card must render")
+    assert.ok(enWorkHtml.includes("All Groups"), "en all groups chip must render")
+  })
 })
