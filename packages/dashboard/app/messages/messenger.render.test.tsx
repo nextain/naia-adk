@@ -2423,11 +2423,12 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.ok(!htmlDev.includes(">brand-marketing<"), "developer tab must not show brand-marketing folder")
   })
 
-  it("WorkspaceDrawer renders dynamic unit tabs from units[] and filters sections per unit", () => {
+  it("WorkspaceDrawer renders dynamic unit tabs from units[] and filters sections per unit", async () => {
+    const { WorkspaceDrawer } = await import("./WorkspaceDrawer")
     const unitSources = [
       {
-        id: "adk",
-        title: "ADK 문서",
+        name: "adk",
+        label: "ADK 문서",
         tree: [
           {
             name: "common",

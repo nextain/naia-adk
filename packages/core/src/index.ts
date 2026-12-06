@@ -11,11 +11,20 @@ export type {
   CompanyRepoConfig,
   CompanyRepoDocsConfig,
   CompanyBoardConfig,
+  CompanyTemplate,
+  CompanyUnitKind,
+  CompanyUnitVisibility,
+  ApprovalPolicyMode,
+  UnitDocBinding,
+  UnitApprovalPolicy,
+  CompanyUnitConfig,
+  ResolvedUnitSkillsAndPolicy,
 } from "./company.js"
 export {
   COMPANY_CONFIG_SCHEMA,
   validateCompanyConfig,
   parseCompanyConfig,
+  resolveUnitSkillsAndPolicy,
 } from "./company.js"
 export * from "./work-ledger.js"
 export * from "./negative-prompts.js"

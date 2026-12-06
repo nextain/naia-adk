@@ -6,10 +6,11 @@ import { DocPreview, type DocQuotePayload } from "./DocPreview"
 import {
   DEFAULT_DOC_TAB,
   DOC_TAB_RULES,
-  docTabs,
+  buildDynamicUnitTabs,
   inferTab,
-  sectionsForTab,
+  sectionsForUnitTab,
   type DocTab,
+  type PortalUnit,
   type TabSection,
   type TabSourceItem,
 } from "../docs/tabs.ts"
@@ -42,6 +43,7 @@ export interface WorkspaceDocFile {
 
 export interface WorkspaceDocsState {
   sources: WorkspaceDocSource[]
+  units?: PortalUnit[]
   source: string
   path: string
   folders: string[]
@@ -384,7 +386,7 @@ export function WorkspaceDrawer({
   initialData?: WorkspaceInitialData
   initialSelectedDocKey?: string | null
   initialDocSearch?: string
-  initialDocTab?: DocTab
+  initialDocTab?: string
   expanded?: boolean
   onToggleExpand?: () => void
 }) {
@@ -394,8 +396,11 @@ export function WorkspaceDrawer({
   const [selectedDocKey, setSelectedDocKey] = useState<string | null>(initialSelectedDocKey)
   const [userBrowsingList, setUserBrowsingList] = useState(false)
   const [docSearchQuery, setDocSearchQuery] = useState(initialDocSearch)
-  const [activeDocTab, setActiveDocTab] = useState<DocTab>(() => {
+  const [activeDocTab, setActiveDocTab] = useState<string>(() => {
     if (initialDocTab) return initialDocTab
+    if (initialData?.docs?.units && initialData.docs.units.length > 0) {
+      return initialData.docs.units[0].id
+    }
     if (initialSelectedDocKey) {
       const m = /^\/d\/([^/]+)\/(.+)$/.exec(initialSelectedDocKey)
       if (m) return inferTab(m[1], m[2], DEFAULT_DOC_TAB, DOC_TAB_RULES)
@@ -488,16 +493,22 @@ export function WorkspaceDrawer({
     setDocsStatus("loading")
     fetchFn("/api/portal", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-      .then((json: { sources?: Array<{ id?: string; name?: string; title?: string; label?: string; tree?: PortalTreeNode[] }> }) => {
+      .then((json: { sources?: Array<{ id?: string; name?: string; title?: string; label?: string; tree?: PortalTreeNode[] }>; units?: PortalUnit[] }) => {
         settled = true
         if (!alive) return
         const sources = parsePortalSourcesResponse(json)
+        const portalUnits = Array.isArray(json?.units) && json.units.length > 0 ? json.units : undefined
+        const resolvedTab =
+          portalUnits && !portalUnits.some((u) => u.id === activeDocTab) ? portalUnits[0].id : activeDocTab
+        if (resolvedTab !== activeDocTab) {
+          setActiveDocTab(resolvedTab)
+        }
         if (sources.length === 0) {
-          setDocsState({ sources: [], source: "", path: "", folders: [], files: [] })
+          setDocsState({ sources: [], ...(portalUnits ? { units: portalUnits } : {}), source: "", path: "", folders: [], files: [] })
           setDocsStatus("ready")
           return
         }
-        const initialSections = sectionsForTab(toTabSourceItems(sources), activeDocTab, DOC_TAB_RULES, locale)
+        const initialSections = sectionsForUnitTab(toTabSourceItems(sources), portalUnits, resolvedTab, locale)
         const pickedFromSections = !initialData?.docs ? pickDefaultDocFromSections(initialSections) : null
         const autoKey = pickedFromSections
           ? `/d/${pickedFromSections.source}/${pickedFromSections.path}`
@@ -513,6 +524,7 @@ export function WorkspaceDrawer({
         if (sources.some((s) => Array.isArray(s.tree))) {
           setDocsState({
             sources,
+            ...(portalUnits ? { units: portalUnits } : {}),
             source: initialSections[0]?.sourceId ?? sources[0].name,
             path: "",
             folders: [],
@@ -622,10 +634,10 @@ export function WorkspaceDrawer({
   const hasTrees = useMemo(() => docsState.sources.some((s) => Array.isArray(s.tree)), [docsState.sources])
   const tabSources = useMemo(() => toTabSourceItems(docsState.sources), [docsState.sources])
   const tabSections = useMemo(
-    () => sectionsForTab(tabSources, activeDocTab, DOC_TAB_RULES, locale),
-    [tabSources, activeDocTab, locale],
+    () => sectionsForUnitTab(tabSources, docsState.units, activeDocTab, locale),
+    [tabSources, docsState.units, activeDocTab, locale],
   )
-  const activeDocTabs = useMemo(() => docTabs(locale), [locale])
+  const activeDocTabs = useMemo(() => buildDynamicUnitTabs(docsState.units, locale), [docsState.units, locale])
   const activeDrillSection = useMemo(
     () =>
       drilldown
@@ -637,11 +649,11 @@ export function WorkspaceDrawer({
   const newDocFolderPath = drilldown?.path ?? (hasTrees ? "" : docsState.path)
 
   const handleDocTabChange = useCallback(
-    (nextTab: DocTab) => {
+    (nextTab: string) => {
       setActiveDocTab(nextTab)
       setDrilldown(null)
       setDocSearchQuery("")
-      const nextSections = sectionsForTab(tabSources, nextTab, DOC_TAB_RULES, locale)
+      const nextSections = sectionsForUnitTab(tabSources, docsState.units, nextTab, locale)
       setDocsState((prev) => ({
         ...prev,
         source: nextSections[0]?.sourceId ?? prev.source,
@@ -652,7 +664,7 @@ export function WorkspaceDrawer({
         setSelectedDocKey(picked ? `/d/${picked.source}/${picked.path}` : null)
       }
     },
-    [tabSources, locale, userBrowsingList],
+    [tabSources, docsState.units, locale, userBrowsingList],
   )
 
   const flattenedDocs = useMemo(

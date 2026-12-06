@@ -28,6 +28,9 @@ import {
 } from "./kinds"
 import {
   archiveBadgeLabel,
+  buildDynamicUnitTabs,
+  classifyDocByUnits,
+  type PortalUnit,
   docHref,
   docVisibleInTab,
   isArchiveDirName,
@@ -276,6 +279,8 @@ function TreeItem({
 // ── DocsView Props ──────────────────────────────────────────────────────────
 export interface DocsViewProps {
   activeTab: DocTab
+  units?: PortalUnit[]
+  activeUnitId?: string
   sources: Source[]
   tabSections: TabSection[]
   currentSource: string | null
@@ -387,6 +392,8 @@ export interface DocsViewProps {
 
 export function DocsView({
   activeTab,
+  units,
+  activeUnitId,
   sources,
   tabSections,
   currentSource,
@@ -776,35 +783,70 @@ export function DocsView({
             </button>
           </div>
           {/* 탭 버튼 */}
-          <div role="tablist" aria-label={t("docs.tabsLabel")} className="grid grid-cols-3 gap-1 p-1 rounded-md bg-neutral-900 border border-neutral-800">
-            {(["common", "brand", "developer"] as DocTab[]).map((tab) => {
-              const label = tabLabel(tab, locale)
-              const selected = tab === activeTab
-              const canRetain =
-                activeSource &&
-                currentPath &&
-                docVisibleInTab(activeSource, currentPath, tab, undefined, sourceTab)
-              const tabHref = canRetain ? docHref(tab, activeSource, currentPath) : docHref(tab)
-              return (
-                <Link
-                  key={tab}
-                  role="tab"
-                  aria-selected={selected}
-                  href={tabHref}
-                  onClick={(e) => {
-                    if (onNavigate && !onNavigate(tabHref)) {
-                      e.preventDefault()
-                    }
-                  }}
-                  className={`text-center py-1.5 rounded text-sm transition-colors ${
-                    selected ? "bg-neutral-700 text-white font-semibold" : "text-neutral-400 hover:text-white"
-                  }`}
-                >
-                  {label}
-                </Link>
-              )
-            })}
-          </div>
+          {units && units.length > 0 ? (
+            <div role="tablist" aria-label={t("docs.tabsLabel")} className="flex flex-wrap gap-1 p-1 rounded-md bg-neutral-900 border border-neutral-800">
+              {buildDynamicUnitTabs(units, locale).map((unitTab) => {
+                const effectiveActive = activeUnitId ?? units[0].id
+                const selected = unitTab.id === effectiveActive
+                const canRetain =
+                  activeSource &&
+                  currentPath &&
+                  classifyDocByUnits(activeSource, currentPath, units) === unitTab.id
+                const tabHref = canRetain
+                  ? `/docs?tab=${encodeURIComponent(unitTab.id)}&source=${encodeURIComponent(activeSource)}&path=${encodeURIComponent(currentPath)}`
+                  : `/docs?tab=${encodeURIComponent(unitTab.id)}`
+                return (
+                  <Link
+                    key={unitTab.id}
+                    role="tab"
+                    data-testid={`docs-unit-tab-${unitTab.id}`}
+                    aria-selected={selected}
+                    href={tabHref}
+                    onClick={(e) => {
+                      if (onNavigate && !onNavigate(tabHref)) {
+                        e.preventDefault()
+                      }
+                    }}
+                    className={`px-2.5 py-1.5 rounded text-sm transition-colors whitespace-nowrap ${
+                      selected ? "bg-neutral-700 text-white font-semibold" : "text-neutral-400 hover:text-white"
+                    }`}
+                  >
+                    {unitTab.label}
+                  </Link>
+                )
+              })}
+            </div>
+          ) : (
+            <div role="tablist" aria-label={t("docs.tabsLabel")} className="grid grid-cols-3 gap-1 p-1 rounded-md bg-neutral-900 border border-neutral-800">
+              {(["common", "brand", "developer"] as DocTab[]).map((tab) => {
+                const label = tabLabel(tab, locale)
+                const selected = tab === activeTab
+                const canRetain =
+                  activeSource &&
+                  currentPath &&
+                  docVisibleInTab(activeSource, currentPath, tab, undefined, sourceTab)
+                const tabHref = canRetain ? docHref(tab, activeSource, currentPath) : docHref(tab)
+                return (
+                  <Link
+                    key={tab}
+                    role="tab"
+                    aria-selected={selected}
+                    href={tabHref}
+                    onClick={(e) => {
+                      if (onNavigate && !onNavigate(tabHref)) {
+                        e.preventDefault()
+                      }
+                    }}
+                    className={`text-center py-1.5 rounded text-sm transition-colors ${
+                      selected ? "bg-neutral-700 text-white font-semibold" : "text-neutral-400 hover:text-white"
+                    }`}
+                  >
+                    {label}
+                  </Link>
+                )
+              })}
+            </div>
+          )}
 
           {/* 트리 맨 위 즐겨찾기 묶음 (SP-01) */}
           <FavoritesGroup
