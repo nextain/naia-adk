@@ -67,6 +67,54 @@ export function visibleTopNavTabs(
   return topNavTabs(locale).filter(tab => (tab.id !== "messages" || hasMessenger !== false) && (tab.id !== "ax-messenger" || hasAxMessenger === true))
 }
 
+export type SettingsMenuNavLinkId = "groups" | "docs" | "schedule" | "decisions" | "work" | "ax-messenger"
+
+export interface SettingsMenuNavLinkItem {
+  id: SettingsMenuNavLinkId
+  label: string
+  href: string
+  requiresBoard: boolean
+  disabled?: boolean
+}
+
+const SETTINGS_MENU_LABELS: Record<Locale, Record<SettingsMenuNavLinkId, string>> = {
+  ko: {
+    groups: "그룹 관리",
+    docs: "문서",
+    schedule: "일정",
+    decisions: "결정",
+    work: "작업",
+    "ax-messenger": "Matrix 대화",
+  },
+  en: {
+    groups: "Groups",
+    docs: "Docs",
+    schedule: "Schedule",
+    decisions: "Decisions",
+    work: "Work",
+    "ax-messenger": "Matrix Chat",
+  },
+}
+
+export function settingsMenuNavLinks(
+  hasBoard: boolean | null | undefined,
+  hasAxMessenger?: boolean | null,
+  locale: Locale = "ko",
+): readonly SettingsMenuNavLinkItem[] {
+  const labels = SETTINGS_MENU_LABELS[locale === "en" ? "en" : "ko"]
+  const links: SettingsMenuNavLinkItem[] = [
+    { id: "groups", label: labels.groups, href: "/messages/groups", requiresBoard: false },
+    { id: "docs", label: labels.docs, href: "/docs", requiresBoard: false },
+    { id: "schedule", label: labels.schedule, href: "/schedule", requiresBoard: false },
+    { id: "decisions", label: labels.decisions, href: "/decisions", requiresBoard: false },
+    { id: "work", label: labels.work, href: "/work", requiresBoard: true, disabled: hasBoard === false },
+  ]
+  if (hasAxMessenger === true) {
+    links.push({ id: "ax-messenger", label: labels["ax-messenger"], href: "/ax/messenger", requiresBoard: false })
+  }
+  return links
+}
+
 const under = (pathname: string | null, href: string) =>
   pathname !== null && (pathname === href || pathname.startsWith(`${href}/`))
 

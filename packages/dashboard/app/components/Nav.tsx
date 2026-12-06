@@ -1,9 +1,9 @@
 "use client"
 
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { DEV_NAV_LINKS, isTopNavTabActive, visibleTopNavTabs } from "./nav-tabs"
+import { DEV_NAV_LINKS, isTopNavTabActive, settingsMenuNavLinks, visibleTopNavTabs } from "./nav-tabs"
 import { observeAxMessengerStatus } from "./ax-messenger-status.mjs"
 import { useI18n, useOptionalLocale } from "../i18n/provider.tsx"
 import { tFor } from "../i18n/index.ts"
@@ -59,6 +59,7 @@ export interface NavProps {
   todoBadgeCount?: number | null
   workspaceDisplayName?: string
   brandLogo?: BrandLogoConfig | null
+  initialSettingsOpen?: boolean
 }
 
 const tabClass = (active: boolean) =>
@@ -171,6 +172,7 @@ export function Nav({
   locale: localeProp,
   workspaceDisplayName = "Naia ADK",
   brandLogo: brandLogoProp,
+  initialSettingsOpen = false,
 }: NavProps & { locale?: Locale } = {}) {
   const pathname = usePathname() || "/"
   const ctxLocale = useOptionalLocale()
@@ -185,6 +187,8 @@ export function Nav({
   const [themePref, setThemePref] = useState<ThemePreference>(initialTheme)
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => resolveTheme(initialTheme, true))
   const [fontSize, setFontSize] = useState<FontSizeStep>(initialFontSize)
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(initialSettingsOpen)
+  const settingsContainerRef = useRef<HTMLDivElement | null>(null)
 
   const hasBoard = hasBoardProp !== undefined ? hasBoardProp : fetchedHasBoard
   const hasLedger = hasLedgerProp !== undefined ? hasLedgerProp : fetchedHasLedger
@@ -288,14 +292,37 @@ export function Nav({
     selectFontSize(stepFontSize(fontSize, direction))
   }
 
+  useEffect(() => {
+    if (!settingsOpen || typeof document === "undefined") return
+    const onPointerDown = (event: MouseEvent) => {
+      const container = settingsContainerRef.current
+      if (container && event.target instanceof Node && !container.contains(event.target)) {
+        setSettingsOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setSettingsOpen(false)
+      }
+    }
+    document.addEventListener("mousedown", onPointerDown)
+    document.addEventListener("keydown", onKeyDown)
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown)
+      document.removeEventListener("keydown", onKeyDown)
+    }
+  }, [settingsOpen])
+
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`)
   const activeLogoUrl = resolveBrandLogoUrl(brandLogo, resolvedTheme)
   const showBrandLogo = Boolean(activeLogoUrl && failedLogoUrl !== activeLogoUrl)
+  const menuNavLinks = settingsMenuNavLinks(hasBoard, hasAxMessenger, locale)
+  const boardDisabledTitle = t("nav.boardDisabled")
 
   return (
     <>
-    <nav className="sticky top-0 z-10 h-14 border-b border-neutral-800 bg-neutral-950 px-2 sm:px-6 flex items-center gap-1 sm:gap-6 overflow-x-auto">
-      <Link href="/docs" className="font-bold text-[13px] sm:text-lg text-white shrink-0 whitespace-nowrap flex items-center">
+    <nav className="sticky top-0 z-20 h-14 border-b border-neutral-800 bg-neutral-950 px-2 sm:px-6 flex items-center gap-2 sm:gap-4">
+      <Link href="/messages" className="font-bold text-[13px] sm:text-lg text-white shrink-0 whitespace-nowrap flex items-center">
         {showBrandLogo && activeLogoUrl ? (
           <img
             src={activeLogoUrl}
@@ -308,92 +335,173 @@ export function Nav({
         )}
       </Link>
 
-      <NavTabs pathname={pathname} hasBoard={hasBoard} hasLedger={hasLedger} hasMessenger={hasMessenger} hasAxMessenger={hasAxMessenger} locale={localeProp} />
-
-      <div className="ml-auto flex items-center gap-1 sm:gap-3 shrink-0">
+      <div className="ml-auto flex items-center gap-1.5 sm:gap-3 shrink-0">
         <DecisionsBadge />
-        {/* 개발자용 화면은 뒤로 뺀다. 좁은 화면에서는 숨긴다. */}
-        <div className="hidden xl:flex items-center gap-1">
-          <span className="px-2 text-xs text-neutral-600 whitespace-nowrap">{t("nav.devTools")}</span>
-          {DEV_NAV_LINKS.map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              className={tabClass(item.exact ? pathname === item.href : isActive(item.href))}
+
+        <div ref={settingsContainerRef} className="relative">
+          <button
+            type="button"
+            data-testid="nav-settings-btn"
+            aria-label={t("nav.settingsMenuAria")}
+            aria-expanded={settingsOpen}
+            aria-haspopup="dialog"
+            onClick={() => setSettingsOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 rounded-md border text-[12px] sm:text-sm font-medium transition-colors ${
+              settingsOpen
+                ? "border-neutral-600 bg-neutral-800 text-white"
+                : "border-neutral-800 bg-neutral-900 text-neutral-300 hover:text-white hover:bg-neutral-800"
+            }`}
+          >
+            <span aria-hidden="true">⚙️</span>
+            <span>{t("nav.settingsMenu")}</span>
+          </button>
+
+          {settingsOpen && (
+            <div
+              data-testid="nav-settings-menu"
+              role="dialog"
+              aria-label={t("nav.settingsMenuAria")}
+              className="absolute right-0 mt-2 w-72 sm:w-80 rounded-lg border border-neutral-800 bg-neutral-950 shadow-2xl p-3 space-y-3 z-30"
             >
-              {t(item.labelKey)}
-            </Link>
-          ))}
-        </div>
+              {/* 화면 설정: 언어, 테마, 글자 크기 */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">
+                  {t("nav.displaySettings")}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <LocaleSwitcher locale={localeProp} />
 
-        <LocaleSwitcher />
+                  <div
+                    role="group"
+                    aria-label={t("nav.themeGroup")}
+                    className="inline-flex items-center rounded-md border border-neutral-800 bg-neutral-900 p-0.5"
+                  >
+                    {themeOptions(locale).map((opt) => {
+                      const active = themePref === opt.value
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => selectTheme(opt.value)}
+                          aria-label={opt.ariaLabel}
+                          aria-pressed={active}
+                          data-testid={`theme-btn-${opt.value}`}
+                          className={`px-1.5 sm:px-2 py-1 rounded text-[11px] sm:text-[12px] leading-none font-medium transition-colors whitespace-nowrap ${
+                            active ? "bg-neutral-800 text-white" : "text-neutral-400 hover:text-white"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      )
+                    })}
+                  </div>
 
-        {/* 화면 테마(라이트·다크·시스템)와 글자 크기(4단계)는 좁은 화면에서도 항상 보인다. */}
-        <div
-          role="group"
-          aria-label={t("nav.themeGroup")}
-          className="inline-flex items-center rounded-md border border-neutral-800 bg-neutral-900 p-0.5"
-        >
-          {themeOptions(locale).map((opt) => {
-            const active = themePref === opt.value
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => selectTheme(opt.value)}
-                aria-label={opt.ariaLabel}
-                aria-pressed={active}
-                data-testid={`theme-btn-${opt.value}`}
-                className={`px-1 sm:px-2 py-1 rounded text-[11px] sm:text-[12px] leading-none font-medium transition-colors whitespace-nowrap ${
-                  active ? "bg-neutral-800 text-white" : "text-neutral-400 hover:text-white"
-                }`}
-              >
-                {opt.label}
-              </button>
-            )
-          })}
-        </div>
+                  <div
+                    role="group"
+                    aria-label={t("nav.fontGroup")}
+                    className="inline-flex items-center rounded-md border border-neutral-800 bg-neutral-900 p-0.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => adjustFontSize(-1)}
+                      disabled={fontSize === "sm"}
+                      aria-label={t("nav.fontDecrease")}
+                      title={t("nav.fontDecreaseTitle")}
+                      data-testid="font-size-dec"
+                      className="px-1.5 sm:px-2 py-1 rounded text-[11px] sm:text-[12px] leading-none font-semibold text-neutral-200 hover:text-white hover:bg-neutral-800 disabled:text-neutral-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                    >
+                      A−
+                    </button>
+                    <select
+                      value={fontSize}
+                      onChange={(e) => selectFontSize(e.target.value as FontSizeStep)}
+                      aria-label={t("nav.fontStepSelect")}
+                      data-testid="font-size-select"
+                      className="w-[46px] sm:w-auto appearance-none bg-transparent px-1 sm:px-1.5 py-1 text-[11px] sm:text-[12px] leading-none font-medium text-neutral-200 text-center cursor-pointer focus:outline-none"
+                    >
+                      {fontSizeSteps(locale).map((step) => (
+                        <option key={step.value} value={step.value} className="bg-neutral-900 text-neutral-100">
+                          {step.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => adjustFontSize(1)}
+                      disabled={fontSize === "xl"}
+                      aria-label={t("nav.fontIncrease")}
+                      title={t("nav.fontIncreaseTitle")}
+                      data-testid="font-size-inc"
+                      className="px-1.5 sm:px-2 py-1 rounded text-[11px] sm:text-[12px] leading-none font-semibold text-neutral-200 hover:text-white hover:bg-neutral-800 disabled:text-neutral-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                    >
+                      A+
+                    </button>
+                  </div>
+                </div>
+              </div>
 
-        <div
-          role="group"
-          aria-label={t("nav.fontGroup")}
-          className="inline-flex items-center rounded-md border border-neutral-800 bg-neutral-900 p-0.5"
-        >
-          <button
-            type="button"
-            onClick={() => adjustFontSize(-1)}
-            disabled={fontSize === "sm"}
-            aria-label={t("nav.fontDecrease")}
-            title={t("nav.fontDecreaseTitle")}
-            data-testid="font-size-dec"
-            className="px-1 sm:px-2 py-1 rounded text-[11px] sm:text-[12px] leading-none font-semibold text-neutral-200 hover:text-white hover:bg-neutral-800 disabled:text-neutral-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-          >
-            A−
-          </button>
-          <select
-            value={fontSize}
-            onChange={(e) => selectFontSize(e.target.value as FontSizeStep)}
-            aria-label={t("nav.fontStepSelect")}
-            data-testid="font-size-select"
-            className="w-[38px] sm:w-auto appearance-none bg-transparent px-0.5 sm:px-1.5 py-1 text-[11px] sm:text-[12px] leading-none font-medium text-neutral-200 text-center cursor-pointer focus:outline-none"
-          >
-            {fontSizeSteps(locale).map((step) => (
-              <option key={step.value} value={step.value} className="bg-neutral-900 text-neutral-100">
-                {step.label}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={() => adjustFontSize(1)}
-            disabled={fontSize === "xl"}
-            aria-label={t("nav.fontIncrease")}
-            title={t("nav.fontIncreaseTitle")}
-            data-testid="font-size-inc"
-            className="px-1 sm:px-2 py-1 rounded text-[11px] sm:text-[12px] leading-none font-semibold text-neutral-200 hover:text-white hover:bg-neutral-800 disabled:text-neutral-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-          >
-            A+
-          </button>
+              {/* 페이지 바로가기 */}
+              <div className="border-t border-neutral-800 pt-2.5 space-y-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">
+                  {t("nav.quickLinks")}
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {menuNavLinks.map((item) => {
+                    if (item.requiresBoard && hasBoard === false && hasLedger !== true) {
+                      return (
+                        <span
+                          key={item.id}
+                          aria-disabled="true"
+                          title={boardDisabledTitle}
+                          className="px-2.5 py-1.5 rounded-md text-xs font-medium text-neutral-600 cursor-not-allowed"
+                        >
+                          {item.label}
+                        </span>
+                      )
+                    }
+                    const active = isActive(item.href)
+                    return (
+                      <Link
+                        key={item.id}
+                        href={item.href}
+                        onClick={() => setSettingsOpen(false)}
+                        aria-current={active ? "page" : undefined}
+                        className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                          active ? "bg-neutral-800 text-white" : "text-neutral-300 hover:text-white hover:bg-neutral-900"
+                        }`}
+                      >
+                        {item.label}
+                      </Link>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {/* 개발자 도구 */}
+              <div className="border-t border-neutral-800 pt-2.5 space-y-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">
+                  {t("nav.devTools")}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {DEV_NAV_LINKS.map((item) => {
+                    const active = item.exact ? pathname === item.href : isActive(item.href)
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        onClick={() => setSettingsOpen(false)}
+                        className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                          active ? "bg-neutral-800 text-white" : "text-neutral-400 hover:text-white hover:bg-neutral-900"
+                        }`}
+                      >
+                        {t(item.labelKey)}
+                      </Link>
+                    )
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </nav>
