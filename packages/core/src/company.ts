@@ -60,6 +60,10 @@ export interface ResolvedUnitSkillsAndPolicy {
   }
 }
 
+export interface CompanyMessengerConfig {
+  assistantRoleId?: string
+}
+
 export interface CompanyConfig {
   schemaVersion: 1
   title: string
@@ -68,6 +72,7 @@ export interface CompanyConfig {
   repos?: CompanyRepoConfig[]
   board?: CompanyBoardConfig
   units?: CompanyUnitConfig[]
+  messenger?: CompanyMessengerConfig
 }
 
 export const COMPANY_CONFIG_SCHEMA = {
@@ -179,6 +184,17 @@ export const COMPANY_CONFIG_SCHEMA = {
         },
       },
     },
+    messenger: {
+      type: "object",
+      description: "Optional messenger configuration for this tenant",
+      properties: {
+        assistantRoleId: {
+          type: "string",
+          pattern: "^[a-z][a-z0-9_-]{0,63}$",
+          description: "Optional dedicated assistant role ID pinned in messenger",
+        },
+      },
+    },
   },
 } as const
 
@@ -187,6 +203,7 @@ const VALID_UNIT_KINDS = new Set<string>(["personal", "base", "department", "pla
 const VALID_UNIT_VISIBILITIES = new Set<string>(["open", "restricted"])
 const VALID_APPROVAL_MODES = new Set<string>(["require_approval", "inherit"])
 const UNIT_ID_REGEX = /^[a-z0-9][a-z0-9-]{0,31}$/
+const MESSENGER_ROLE_ID_REGEX = /^[a-z][a-z0-9_-]{0,63}$/
 
 function isAllowedUnitDocSource(source: string, repoIds: Set<string>): boolean {
   if (source === "adk" || source === "company") return true
@@ -498,7 +515,35 @@ export function validateCompanyConfig(
     }
   }
 
-  return { valid: true, data: obj as unknown as CompanyConfig }
+  let normalizedMessenger: CompanyMessengerConfig | undefined
+  if (obj.messenger !== undefined) {
+    if (typeof obj.messenger !== "object" || obj.messenger === null || Array.isArray(obj.messenger)) {
+      return { valid: false, error: "adk-company.json: messenger must be an object" }
+    }
+    const m = obj.messenger as Record<string, unknown>
+    normalizedMessenger = {}
+    if (m.assistantRoleId !== undefined) {
+      if (typeof m.assistantRoleId !== "string") {
+        return {
+          valid: false,
+          error: "adk-company.json: messenger.assistantRoleId must be a non-empty role ID matching /^[a-z][a-z0-9_-]{0,63}$/",
+        }
+      }
+      const trimmed = m.assistantRoleId.trim()
+      if (!trimmed || !MESSENGER_ROLE_ID_REGEX.test(trimmed)) {
+        return {
+          valid: false,
+          error: "adk-company.json: messenger.assistantRoleId must match /^[a-z][a-z0-9_-]{0,63}$/",
+        }
+      }
+      normalizedMessenger.assistantRoleId = trimmed
+    }
+  }
+
+  const data: CompanyConfig = normalizedMessenger !== undefined
+    ? { ...(obj as unknown as CompanyConfig), messenger: normalizedMessenger }
+    : (obj as unknown as CompanyConfig)
+  return { valid: true, data }
 }
 
 export function resolveUnitSkillsAndPolicy(

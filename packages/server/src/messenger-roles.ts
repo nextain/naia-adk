@@ -1,3 +1,7 @@
+import fs from "node:fs"
+import path from "node:path"
+import { validateCompanyConfig } from "@naia-adk/core"
+
 // AI roles the messenger knows: who gets a DM channel, who an @mention wakes, and who the dashboard offers.
 // A fork names its roles in NAIA_MESSENGER_ROLES as "id" or "id:label", comma separated, e.g. "coder:코더,reviewer".
 // scripts/messenger/wake-move.mjs reads the same variable with the same rules.
@@ -36,13 +40,47 @@ export function messengerRoleIds(env: NodeJS.ProcessEnv = process.env, warn: (me
   return messengerRoles(env, warn).map((role) => role.id)
 }
 
-// Optional assistant role ID configured via NAIA_MESSENGER_ASSISTANT_ROLE.
-// Returns the trimmed ID only when it exists in the active roles list; otherwise null.
+// Scans data-company/*/adk-company.json in alphabetical order and returns the first valid messenger.assistantRoleId.
+export function resolveCompanyAssistantRoleId(adkRoot?: string): string | null {
+  if (!adkRoot) return null
+  const dataCompanyDir = path.join(adkRoot, "data-company")
+  let entries: fs.Dirent[]
+  try {
+    entries = fs.readdirSync(dataCompanyDir, { withFileTypes: true })
+  } catch {
+    return null
+  }
+  const subdirs = entries
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  for (const dir of subdirs) {
+    const configPath = path.join(dataCompanyDir, dir, "adk-company.json")
+    try {
+      const rawText = fs.readFileSync(configPath, "utf8")
+      const parsed = JSON.parse(rawText)
+      const validation = validateCompanyConfig(parsed)
+      if (!validation.valid) continue
+      const roleId = validation.data.messenger?.assistantRoleId?.trim()
+      if (roleId) return roleId
+    } catch {
+      continue
+    }
+  }
+  return null
+}
+
+// Optional assistant role ID configured via NAIA_MESSENGER_ASSISTANT_ROLE or adk-company.json fallback.
+// Priority: (1) env.NAIA_MESSENGER_ASSISTANT_ROLE -> (2) fallbackRoleId -> (3) null.
+// Returns the selected ID only when it exists in the active roles list; otherwise null.
 export function messengerAssistantRoleId(
   env: NodeJS.ProcessEnv = process.env,
   roles: readonly MessengerRole[] = messengerRoles(env),
+  fallbackRoleId?: string | null,
 ): string | null {
-  const raw = (env.NAIA_MESSENGER_ASSISTANT_ROLE ?? "").trim()
-  if (!raw) return null
-  return roles.some((role) => role.id === raw) ? raw : null
+  const envRole = (env.NAIA_MESSENGER_ASSISTANT_ROLE ?? "").trim()
+  const fallback = (fallbackRoleId ?? "").trim()
+  const candidate = envRole || fallback
+  if (!candidate) return null
+  return roles.some((role) => role.id === candidate) ? candidate : null
 }
