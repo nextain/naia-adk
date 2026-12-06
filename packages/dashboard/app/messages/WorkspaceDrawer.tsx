@@ -3,6 +3,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Calendar, CheckCircle2, ClipboardList, ExternalLink, FilePlus2, FileText, Folder, Maximize2, MessageSquareQuote, Minimize2, Search, X } from "lucide-react"
 import { DocPreview, type DocQuotePayload } from "./DocPreview"
+import {
+  DEFAULT_DOC_TAB,
+  DOC_TAB_RULES,
+  docTabs,
+  inferTab,
+  sectionsForTab,
+  type DocTab,
+  type TabSection,
+  type TabSourceItem,
+} from "../docs/tabs.ts"
+import type { DocTreeNode } from "../docs/markdown.ts"
 import { useLocale, useT } from "../i18n/provider.tsx"
 import type { Locale } from "../i18n/types.ts"
 
@@ -20,6 +31,7 @@ export interface WorkspaceDocSource {
   name: string
   label?: string
   tree?: PortalTreeNode[]
+  tab?: DocTab
 }
 
 export interface WorkspaceDocFile {
@@ -96,7 +108,7 @@ export interface PortalFolderEntry {
 }
 
 export function parsePortalSourcesResponse(
-  json: { sources?: Array<{ id?: string; name?: string; title?: string; label?: string; tree?: PortalTreeNode[] }> } | null | undefined,
+  json: { sources?: Array<{ id?: string; name?: string; title?: string; label?: string; tab?: DocTab; tree?: PortalTreeNode[] }> } | null | undefined,
 ): WorkspaceDocSource[] {
   if (!Array.isArray(json?.sources)) return []
   const parsed = json.sources
@@ -105,7 +117,8 @@ export function parsePortalSourcesResponse(
       if (!name) return null
       const label = typeof s?.title === "string" && s.title ? s.title : s?.label
       const tree = Array.isArray(s?.tree) ? s.tree : undefined
-      return { name, ...(label ? { label } : {}), ...(tree ? { tree } : {}) }
+      const tab = s?.tab
+      return { name, ...(label ? { label } : {}), ...(tree ? { tree } : {}), ...(tab ? { tab } : {}) }
     })
     .filter((s): s is WorkspaceDocSource => s !== null)
   if (parsed.length > 1) {
@@ -113,6 +126,54 @@ export function parsePortalSourcesResponse(
     if (nonEmpty.length > 0) return nonEmpty
   }
   return parsed
+}
+
+function normalizePortalTreeToDocTree(nodes: PortalTreeNode[], prefix = ""): DocTreeNode[] {
+  const out: DocTreeNode[] = []
+  for (const node of nodes) {
+    if (!node || typeof node.name !== "string") continue
+    const fullPath = node.path ?? (prefix ? `${prefix}/${node.name}` : node.name)
+    const isDir = node.type === "directory" || node.type === "dir" || Array.isArray(node.children)
+    if (isDir) {
+      out.push({
+        name: node.name,
+        path: fullPath,
+        type: "directory",
+        children: normalizePortalTreeToDocTree(node.children ?? [], fullPath),
+      })
+    } else {
+      out.push({
+        name: node.name,
+        path: fullPath,
+        type: "file",
+        ...(typeof node.title === "string" && node.title ? { title: node.title } : {}),
+      })
+    }
+  }
+  return out
+}
+
+function toTabSourceItems(sources: WorkspaceDocSource[]): TabSourceItem[] {
+  return sources
+    .filter((s) => Array.isArray(s.tree))
+    .map((s) => ({
+      id: s.name,
+      title: s.label ?? s.name,
+      tree: normalizePortalTreeToDocTree(s.tree ?? []),
+      ...(s.tab ? { tab: s.tab } : {}),
+    }))
+}
+
+export function pickDefaultDocFromSections(sections: TabSection[]): FlattenedPortalDoc | null {
+  for (const sec of sections) {
+    const picked = pickDefaultDoc({
+      name: sec.sourceId,
+      label: sec.title,
+      tree: sec.tree as unknown as PortalTreeNode[],
+    })
+    if (picked) return picked
+  }
+  return null
 }
 
 export function findDeveloperDocsTarget(
@@ -310,6 +371,7 @@ export function WorkspaceDrawer({
   initialData,
   initialSelectedDocKey = null,
   initialDocSearch = "",
+  initialDocTab,
   expanded = false,
   onToggleExpand,
 }: {
@@ -322,6 +384,7 @@ export function WorkspaceDrawer({
   initialData?: WorkspaceInitialData
   initialSelectedDocKey?: string | null
   initialDocSearch?: string
+  initialDocTab?: DocTab
   expanded?: boolean
   onToggleExpand?: () => void
 }) {
@@ -331,6 +394,15 @@ export function WorkspaceDrawer({
   const [selectedDocKey, setSelectedDocKey] = useState<string | null>(initialSelectedDocKey)
   const [userBrowsingList, setUserBrowsingList] = useState(false)
   const [docSearchQuery, setDocSearchQuery] = useState(initialDocSearch)
+  const [activeDocTab, setActiveDocTab] = useState<DocTab>(() => {
+    if (initialDocTab) return initialDocTab
+    if (initialSelectedDocKey) {
+      const m = /^\/d\/([^/]+)\/(.+)$/.exec(initialSelectedDocKey)
+      if (m) return inferTab(m[1], m[2], DEFAULT_DOC_TAB, DOC_TAB_RULES)
+    }
+    return DEFAULT_DOC_TAB
+  })
+  const [drilldown, setDrilldown] = useState<{ sourceId: string; unclassified: boolean; path: string } | null>(null)
   const [newDocOpen, setNewDocOpen] = useState(false)
   const [newDocName, setNewDocName] = useState("")
   const [newDocContent, setNewDocContent] = useState("")
@@ -425,16 +497,31 @@ export function WorkspaceDrawer({
           setDocsStatus("ready")
           return
         }
-        const autoKey = resolveAutoSelectedDocKey({
-          hasInitialDocs: Boolean(initialData?.docs),
-          userBrowsingList: false,
-          selectedDocKey: null,
-          source: sources[0],
-        })
+        const initialSections = sectionsForTab(toTabSourceItems(sources), activeDocTab, DOC_TAB_RULES, locale)
+        const pickedFromSections = !initialData?.docs ? pickDefaultDocFromSections(initialSections) : null
+        const autoKey = pickedFromSections
+          ? `/d/${pickedFromSections.source}/${pickedFromSections.path}`
+          : resolveAutoSelectedDocKey({
+              hasInitialDocs: Boolean(initialData?.docs),
+              userBrowsingList: false,
+              selectedDocKey: null,
+              source: sources[0],
+            })
         if (autoKey) {
           setSelectedDocKey((prev) => prev ?? autoKey)
         }
-        void loadFolder(sources[0].name, "", sources)
+        if (sources.some((s) => Array.isArray(s.tree))) {
+          setDocsState({
+            sources,
+            source: initialSections[0]?.sourceId ?? sources[0].name,
+            path: "",
+            folders: [],
+            files: [],
+          })
+          setDocsStatus("ready")
+        } else {
+          void loadFolder(sources[0].name, "", sources)
+        }
       })
       .catch(() => {
         settled = true
@@ -532,16 +619,45 @@ export function WorkspaceDrawer({
   const parentPath = docsState.path.includes("/")
     ? docsState.path.slice(0, docsState.path.lastIndexOf("/"))
     : ""
-  const devTarget = findDeveloperDocsTarget(docsState.sources)
-  const devDocsActive = Boolean(
-    devTarget &&
-      docsState.source === devTarget.source &&
-      (docsState.path === "developer" || docsState.path.startsWith("developer/")),
+  const hasTrees = useMemo(() => docsState.sources.some((s) => Array.isArray(s.tree)), [docsState.sources])
+  const tabSources = useMemo(() => toTabSourceItems(docsState.sources), [docsState.sources])
+  const tabSections = useMemo(
+    () => sectionsForTab(tabSources, activeDocTab, DOC_TAB_RULES, locale),
+    [tabSources, activeDocTab, locale],
+  )
+  const activeDocTabs = useMemo(() => docTabs(locale), [locale])
+  const activeDrillSection = useMemo(
+    () =>
+      drilldown
+        ? tabSections.find((s) => s.sourceId === drilldown.sourceId && s.unclassified === drilldown.unclassified) ?? null
+        : null,
+    [drilldown, tabSections],
+  )
+  const newDocSource = drilldown?.sourceId ?? tabSections[0]?.sourceId ?? docsState.source
+  const newDocFolderPath = drilldown?.path ?? (hasTrees ? "" : docsState.path)
+
+  const handleDocTabChange = useCallback(
+    (nextTab: DocTab) => {
+      setActiveDocTab(nextTab)
+      setDrilldown(null)
+      setDocSearchQuery("")
+      const nextSections = sectionsForTab(tabSources, nextTab, DOC_TAB_RULES, locale)
+      setDocsState((prev) => ({
+        ...prev,
+        source: nextSections[0]?.sourceId ?? prev.source,
+        path: "",
+      }))
+      if (!userBrowsingList) {
+        const picked = pickDefaultDocFromSections(nextSections)
+        setSelectedDocKey(picked ? `/d/${picked.source}/${picked.path}` : null)
+      }
+    },
+    [tabSources, locale, userBrowsingList],
   )
 
   const flattenedDocs = useMemo(
-    () => flattenPortalTree(docsState.sources, docsState.source || undefined),
-    [docsState.sources, docsState.source],
+    () => flattenPortalTree(docsState.sources),
+    [docsState.sources],
   )
   const trimmedSearch = docSearchQuery.trim()
   const searchResults = useMemo(
@@ -580,42 +696,24 @@ export function WorkspaceDrawer({
         />
       </div>
       <div className="flex items-center justify-between gap-2">
-        {docsState.sources.length > 1 || devTarget ? (
-          <div className="flex flex-wrap gap-1 min-w-0">
-            {docsState.sources.length > 1 &&
-              docsState.sources.map((src) => (
-                <button
-                  key={src.name}
-                  type="button"
-                  onClick={() => void loadFolder(src.name, "")}
-                  className={`rounded px-2 py-0.5 text-xs ${
-                    docsState.source === src.name && !devDocsActive
-                      ? "bg-neutral-800 text-white"
-                      : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
-                  }`}
-                >
-                  {src.label ?? src.name}
-                </button>
-              ))}
-            {devTarget && (
-              <button
-                type="button"
-                data-testid="workspace-dev-docs-tab"
-                onClick={() => void loadFolder(devTarget.source, devTarget.path)}
-                className={`rounded px-2 py-0.5 text-xs ${
-                  devDocsActive
-                    ? "bg-neutral-800 text-white"
-                    : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
-                }`}
-              >
-                {t("msg.wsDevDocs")}
-              </button>
-            )}
-          </div>
-        ) : (
-          <div />
-        )}
-        {docsState.source && (
+        <div className="flex flex-wrap gap-1 min-w-0">
+          {activeDocTabs.map((docTab) => (
+            <button
+              key={docTab.id}
+              type="button"
+              data-testid={`workspace-doc-tab-${docTab.id}`}
+              onClick={() => handleDocTabChange(docTab.id)}
+              className={`rounded px-2 py-0.5 text-xs ${
+                activeDocTab === docTab.id
+                  ? "bg-neutral-800 text-white"
+                  : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
+              }`}
+            >
+              {docTab.label}
+            </button>
+          ))}
+        </div>
+        {newDocSource && (
           <button
             type="button"
             data-testid="workspace-new-doc-btn"
@@ -630,19 +728,19 @@ export function WorkspaceDrawer({
           </button>
         )}
       </div>
-      {newDocOpen && docsState.source && (
+      {newDocOpen && newDocSource && (
         <form
           data-testid="workspace-new-doc-form"
           className="space-y-2 rounded-md border border-neutral-800 bg-neutral-900/70 p-2.5"
           onSubmit={async (e) => {
             e.preventDefault()
-            const targetPath = normalizeNewDocPath(docsState.path, newDocName)
+            const targetPath = normalizeNewDocPath(newDocFolderPath, newDocName)
             if (!targetPath || creatingDoc) return
             setCreatingDoc(true)
             setNewDocError(null)
             try {
               const res = await fetchFn(
-                `/api/portal/doc?source=${encodeURIComponent(docsState.source)}&path=${encodeURIComponent(targetPath)}`,
+                `/api/portal/doc?source=${encodeURIComponent(newDocSource)}&path=${encodeURIComponent(targetPath)}`,
                 {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
@@ -653,8 +751,8 @@ export function WorkspaceDrawer({
                 setNewDocOpen(false)
                 setNewDocName("")
                 setNewDocContent("")
-                await loadFolder(docsState.source, docsState.path)
-                openDoc(`/d/${docsState.source}/${targetPath}`)
+                await loadFolder(newDocSource, newDocFolderPath)
+                openDoc(`/d/${newDocSource}/${targetPath}`)
               } else if (res.status === 409) {
                 setNewDocError(t("msg.wsNewDocExists"))
               } else {
@@ -742,6 +840,180 @@ export function WorkspaceDrawer({
             })}
           </ul>
         )
+      ) : hasTrees ? (
+        <>
+          {docsStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
+          {docsStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
+          {activeDrillSection && drilldown ? (
+            (() => {
+              const drillParent = drilldown.path.includes("/")
+                ? drilldown.path.slice(0, drilldown.path.lastIndexOf("/"))
+                : ""
+              const { folders, files } = listFromTree(
+                activeDrillSection.tree as unknown as PortalTreeNode[],
+                drilldown.path,
+              )
+              return (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (drillParent) {
+                        setDrilldown({ ...drilldown, path: drillParent })
+                        setDocsState((prev) => ({ ...prev, source: drilldown.sourceId, path: drillParent }))
+                      } else {
+                        setDrilldown(null)
+                        setDocsState((prev) => ({ ...prev, source: drilldown.sourceId, path: "" }))
+                      }
+                    }}
+                    className="text-xs text-neutral-400 hover:text-white"
+                  >
+                    ← ../{drillParent}
+                  </button>
+                  {folders.length === 0 && files.length === 0 && (
+                    <p className="text-xs text-neutral-500">{t("msg.wsDocsEmpty")}</p>
+                  )}
+                  <ul className="space-y-1">
+                    {folders.map((folder) => {
+                      const nextPath = `${drilldown.path}/${folder}`
+                      return (
+                        <li key={`f:${drilldown.sourceId}:${nextPath}`}>
+                          <button
+                            type="button"
+                            data-testid="workspace-doc-folder"
+                            onClick={() => {
+                              setDrilldown({ ...drilldown, path: nextPath })
+                              setDocsState((prev) => ({ ...prev, source: drilldown.sourceId, path: nextPath }))
+                            }}
+                            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-900"
+                          >
+                            <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            <span className="truncate">{folder}</span>
+                          </button>
+                        </li>
+                      )
+                    })}
+                    {files.map((file) => {
+                      const docKey = `/d/${drilldown.sourceId}/${file.path}`
+                      const href = `/docs?source=${encodeURIComponent(drilldown.sourceId)}&path=${encodeURIComponent(file.path)}`
+                      const displayLabel = file.title || file.name
+                      const tooltipTitle = file.title ? `${file.title} (${file.name})` : file.name
+                      const isSelected = selectedDocKey === docKey
+                      return (
+                        <li
+                          key={`d:${drilldown.sourceId}:${file.path}`}
+                          className={`flex items-center justify-between gap-2 rounded-md px-2 py-1.5 ${
+                            isSelected ? "bg-neutral-800/80" : "hover:bg-neutral-900"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            data-testid="workspace-doc-item"
+                            title={tooltipTitle}
+                            onClick={() => openDoc(docKey)}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs text-neutral-100 hover:text-white"
+                          >
+                            <FileText className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                            <span className="truncate">{displayLabel}</span>
+                          </button>
+                          {onCiteToChat && (
+                            <button
+                              type="button"
+                              data-testid="workspace-cite-btn"
+                              title={t("msg.wsCiteInChat")}
+                              onClick={() =>
+                                onCiteToChat(formatWorkspaceCite("docs", { title: displayLabel, href }, locale))
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                            >
+                              <MessageSquareQuote className="w-3 h-3" />
+                              <span>{t("msg.wsCite")}</span>
+                            </button>
+                          )}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </>
+              )
+            })()
+          ) : docsStatus === "ready" && tabSections.length === 0 ? (
+            <p className="text-xs text-neutral-500">{t("msg.wsDocsEmpty")}</p>
+          ) : (
+            <div className="space-y-3">
+              {tabSections.map((section) => {
+                const { folders, files } = listFromTree(section.tree as unknown as PortalTreeNode[], "")
+                return (
+                  <div key={`sec:${section.sourceId}:${section.unclassified ? "u" : "c"}`} className="space-y-1">
+                    <div className="px-1 text-[11px] font-semibold text-neutral-400">{section.title}</div>
+                    <ul className="space-y-1">
+                      {folders.map((folder) => (
+                        <li key={`f:${section.sourceId}:${folder}`}>
+                          <button
+                            type="button"
+                            data-testid="workspace-doc-folder"
+                            onClick={() => {
+                              setDrilldown({
+                                sourceId: section.sourceId,
+                                unclassified: section.unclassified,
+                                path: folder,
+                              })
+                              setDocsState((prev) => ({ ...prev, source: section.sourceId, path: folder }))
+                            }}
+                            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-neutral-200 hover:bg-neutral-900"
+                          >
+                            <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            <span className="truncate">{folder}</span>
+                          </button>
+                        </li>
+                      ))}
+                      {files.map((file) => {
+                        const docKey = `/d/${section.sourceId}/${file.path}`
+                        const href = `/docs?source=${encodeURIComponent(section.sourceId)}&path=${encodeURIComponent(file.path)}`
+                        const displayLabel = file.title || file.name
+                        const tooltipTitle = file.title ? `${file.title} (${file.name})` : file.name
+                        const isSelected = selectedDocKey === docKey
+                        return (
+                          <li
+                            key={`d:${section.sourceId}:${file.path}`}
+                            className={`flex items-center justify-between gap-2 rounded-md px-2 py-1.5 ${
+                              isSelected ? "bg-neutral-800/80" : "hover:bg-neutral-900"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              data-testid="workspace-doc-item"
+                              title={tooltipTitle}
+                              onClick={() => openDoc(docKey)}
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs text-neutral-100 hover:text-white"
+                            >
+                              <FileText className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                              <span className="truncate">{displayLabel}</span>
+                            </button>
+                            {onCiteToChat && (
+                              <button
+                                type="button"
+                                data-testid="workspace-cite-btn"
+                                title={t("msg.wsCiteInChat")}
+                                onClick={() =>
+                                  onCiteToChat(formatWorkspaceCite("docs", { title: displayLabel, href }, locale))
+                                }
+                                className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                              >
+                                <MessageSquareQuote className="w-3 h-3" />
+                                <span>{t("msg.wsCite")}</span>
+                              </button>
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </>
       ) : (
         <>
           {docsState.path && (
