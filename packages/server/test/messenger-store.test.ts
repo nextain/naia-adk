@@ -1034,13 +1034,16 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       expect(dm).toBeTruthy();
       expect(() => (store as any).deleteChannel(admin, dm.id)).toThrow(/DM/i);
 
-      // Admin deletes channel cleanly without FK errors
+      // Admin soft-deletes channel cleanly without FK errors, preserving rows for audit
       const res = (store as any).deleteChannel(admin, ch.id);
       expect(res).toEqual({ id: ch.id });
       expect(store.channels(admin).some((c: any) => c.id === ch.id)).toBe(false);
-      expect(store.db.prepare('SELECT count(*) AS n FROM messages WHERE channel_id=?').get(ch.id)).toEqual({ n: 0 });
+      expect(store.canAccess(ch.id, admin)).toBe(false);
+      const chRow = store.db.prepare('SELECT deleted_at, deleted_by FROM channels WHERE id=?').get(ch.id) as any;
+      expect(chRow?.deleted_at).toBeTruthy();
+      expect(chRow?.deleted_by).toBe(admin.id);
+      expect(store.db.prepare('SELECT count(*) AS n FROM messages WHERE channel_id=? AND deleted_at IS NOT NULL').get(ch.id)).toEqual({ n: 2 });
       expect(store.db.prepare('SELECT count(*) AS n FROM watch_state WHERE message_id=?').get(root.id)).toEqual({ n: 0 });
-      expect(store.db.prepare('SELECT count(*) AS n FROM channel_members WHERE channel_id=?').get(ch.id)).toEqual({ n: 0 });
       store.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1186,5 +1189,135 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe('immutable soft-delete audit preservation', () => {
+    it('deleteMessage preserves original body in SQLite with deleted_at/deleted_by while masking general reads and excluding search', () => {
+      const s = store();
+      const admin = { id: 'admin-1', kind: 'human' as const };
+      const member = { id: 'member-1', kind: 'human' as const };
+      const ch = s.createChannel({ id: 'audit-msg-ch', name: '감사방', visibility: 'public' }, admin);
+      const originalBody = '결정 근거 원문: 예산 1,000만원 승인 요청';
+      const msg = s.createMessage(ch.id, member, originalBody);
+
+      const deleted = s.deleteMessage(admin, msg.id);
+      expect(deleted.deleted_at).toBeTruthy();
+      expect(deleted.body).toBe('');
+
+      // General message() and messages() mask body as ''
+      expect(s.message(msg.id, admin)?.body).toBe('');
+      expect(s.messages(ch.id, admin).find((m) => m.id === msg.id)?.body).toBe('');
+      // Search excludes soft-deleted message
+      expect(s.searchMessages(admin, { query: '1,000만원' })).toHaveLength(0);
+
+      // Raw SQLite row preserves original body + deleted_at + deleted_by
+      const raw = s.db.prepare('SELECT body, deleted_at, deleted_by FROM messages WHERE id=?').get(msg.id) as any;
+      expect(raw.body).toBe(originalBody);
+      expect(raw.deleted_at).toBeTruthy();
+      expect(raw.deleted_by).toBe(admin.id);
+
+      // Audit helper returns original body + deletion metadata
+      const audit = (s as any).getMessageAuditRecord(msg.id);
+      expect(audit).toMatchObject({
+        id: msg.id,
+        channel_id: ch.id,
+        body: originalBody,
+        deleted_by: admin.id,
+      });
+      expect(audit.deleted_at).toBeTruthy();
+
+      const deletedList = (s as any).listDeletedMessagesForAudit({ channelId: ch.id });
+      expect(deletedList.some((r: any) => r.id === msg.id && r.body === originalBody && r.deleted_by === admin.id)).toBe(true);
+    });
+
+    it('deleteChannelThread preserves original root and reply bodies in SQLite with deleted_by', () => {
+      const s = store();
+      const human = { id: 'owner-1', kind: 'human' as const };
+      const ch = s.createChannel({ id: 'audit-th-ch', name: '스레드감사방', visibility: 'public' }, human);
+      const { message: root } = s.createChannelThread(ch.id, human, { title: '계약 검토', body: '루트 원본 내용' });
+      const reply = s.createMessage(ch.id, human, '답글 원본 내용', root.id, false, { threadRootId: root.id });
+
+      s.deleteChannelThread(human, ch.id, root.id);
+
+      const rawRoot = s.db.prepare('SELECT body, deleted_at, deleted_by FROM messages WHERE id=?').get(root.id) as any;
+      const rawReply = s.db.prepare('SELECT body, deleted_at, deleted_by FROM messages WHERE id=?').get(reply.id) as any;
+      expect(rawRoot.body).toBe('루트 원본 내용');
+      expect(rawRoot.deleted_at).toBeTruthy();
+      expect(rawRoot.deleted_by).toBe(human.id);
+      expect(rawReply.body).toBe('답글 원본 내용');
+      expect(rawReply.deleted_at).toBeTruthy();
+      expect(rawReply.deleted_by).toBe(human.id);
+
+      // General reads mask body and hide thread
+      expect(s.message(root.id, human)?.body).toBe('');
+      expect(s.message(reply.id, human)?.body).toBe('');
+      expect(s.listChannelThreads(human, ch.id)).toHaveLength(0);
+      expect(s.searchMessages(human, { query: '원본 내용' })).toHaveLength(0);
+    });
+
+    it('deleteChannel soft-hides channel and preserves channel/message rows and original body for audit', () => {
+      const s = store();
+      const admin = { id: 'admin-ch', kind: 'human' as const };
+      const ch = s.createChannel({ id: 'audit-del-ch', name: '폐쇄채널', visibility: 'public' }, admin);
+      const { message: root } = s.createChannelThread(ch.id, admin, { title: '중요 안건', body: '채널 삭제 전 중요 기록' });
+      const reply = s.createMessage(ch.id, admin, '채널 삭제 전 답글 기록', root.id, false, { threadRootId: root.id });
+
+      s.deleteChannel(admin, ch.id);
+
+      // Hidden from normal channel/thread/search queries
+      expect(s.channels(admin).some((c: any) => c.id === ch.id)).toBe(false);
+      expect((s as any).listChannels(admin).some((c: any) => c.id === ch.id)).toBe(false);
+      expect((s as any).getChannel(ch.id)).toBeNull();
+      expect(s.canAccess(ch.id, admin)).toBe(false);
+      expect(s.searchMessages(admin, { query: '채널 삭제 전' })).toHaveLength(0);
+      expect(s.listAccessibleThreads(admin).some((t) => t.channel_id === ch.id)).toBe(false);
+
+      // Preserved in SQLite with deleted_at/deleted_by and original bodies
+      const chRow = s.db.prepare('SELECT id, deleted_at, deleted_by FROM channels WHERE id=?').get(ch.id) as any;
+      expect(chRow?.deleted_at).toBeTruthy();
+      expect(chRow?.deleted_by).toBe(admin.id);
+
+      const rawRoot = s.db.prepare('SELECT body, deleted_at, deleted_by FROM messages WHERE id=?').get(root.id) as any;
+      const rawReply = s.db.prepare('SELECT body, deleted_at, deleted_by FROM messages WHERE id=?').get(reply.id) as any;
+      expect(rawRoot.body).toBe('채널 삭제 전 중요 기록');
+      expect(rawRoot.deleted_at).toBeTruthy();
+      expect(rawRoot.deleted_by).toBe(admin.id);
+      expect(rawReply.body).toBe('채널 삭제 전 답글 기록');
+      expect(rawReply.deleted_at).toBeTruthy();
+      expect(rawReply.deleted_by).toBe(admin.id);
+
+      // Audit helper sees both message and channel deletion metadata
+      const audit = (s as any).getMessageAuditRecord(root.id);
+      expect(audit.body).toBe('채널 삭제 전 중요 기록');
+      expect(audit.channel_deleted_at).toBeTruthy();
+      expect(audit.channel_deleted_by).toBe(admin.id);
+    });
+
+    it('migrates legacy SQLite DB without messages.deleted_by or channels.deleted_at/deleted_by without data loss', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'msg-mig-softdel-'));
+      const dbPath = join(dir, 'messenger.db');
+      try {
+        const legacy = new DatabaseSync(dbPath);
+        legacy.exec(`
+          CREATE TABLE channels(id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, visibility TEXT NOT NULL DEFAULT 'public', owner_agent_id TEXT, created_at INTEGER NOT NULL);
+          CREATE TABLE channel_members(channel_id TEXT NOT NULL REFERENCES channels(id), member_id TEXT NOT NULL, member_kind TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member', added_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(channel_id,member_id,member_kind));
+          CREATE TABLE messages(id TEXT PRIMARY KEY, channel_id TEXT NOT NULL REFERENCES channels(id), author_id TEXT NOT NULL, author_kind TEXT NOT NULL, body TEXT NOT NULL, reply_to_id TEXT, thread_root_id TEXT, created_at INTEGER NOT NULL, edited_at INTEGER, deleted_at INTEGER);
+        `);
+        legacy.prepare("INSERT INTO channels(id,name,kind,visibility,created_at) VALUES ('legacy-ch','레거시','channel','public',1000)").run();
+        legacy.prepare("INSERT INTO messages(id,channel_id,author_id,author_kind,body,created_at) VALUES ('m-legacy','legacy-ch','u1','human','레거시 원문',1000)").run();
+        legacy.close();
+
+        const upgraded = new MessengerStore(dbPath);
+        const msgCols = upgraded.db.prepare('PRAGMA table_info(messages)').all().map((c: any) => c.name);
+        const chCols = upgraded.db.prepare('PRAGMA table_info(channels)').all().map((c: any) => c.name);
+        expect(msgCols).toContain('deleted_by');
+        expect(chCols).toContain('deleted_at');
+        expect(chCols).toContain('deleted_by');
+        expect(upgraded.message('m-legacy', { id: 'u1', kind: 'human' })?.body).toBe('레거시 원문');
+        upgraded.close();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 });
