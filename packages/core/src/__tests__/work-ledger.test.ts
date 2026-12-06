@@ -367,4 +367,45 @@ describe("work-ledger core loader", () => {
     expect(child?.parentId).toBe("top-approval")
     expect(child?.rawResults).toEqual(["docs/guides/sub.md"])
   })
+
+  it("normalizes optional group_id from group_id or group field (trimmed, null when omitted)", async () => {
+    const ledgerDir = path.join(tempDir, "ledgers")
+    fs.mkdirSync(ledgerDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(tempDir, "work-ledger.json"),
+      JSON.stringify({ dir: "ledgers", roles: [{ role: "minho" }] }),
+    )
+    fs.writeFileSync(
+      path.join(ledgerDir, "minho.json"),
+      JSON.stringify({
+        version: 1,
+        role: "minho",
+        items: [
+          {
+            id: "with-group-id",
+            title: "개발 작업",
+            status: "open",
+            group_id: "  dev  ",
+          },
+          {
+            id: "with-group-alias",
+            title: "마케팅 작업",
+            status: "open",
+            group: " marketing-ops ",
+          },
+          {
+            id: "without-group",
+            title: "미지정 작업",
+            status: "open",
+          },
+        ],
+      }),
+    )
+
+    const res = await loadWorkLedgers(tempDir, { env: {}, now: Date.parse("2026-12-06T00:00:00Z") })
+    const byId = new Map(res.items.map((i) => [i.id, i]))
+    expect(byId.get("with-group-id")?.group_id).toBe("dev")
+    expect(byId.get("with-group-alias")?.group_id).toBe("marketing-ops")
+    expect(byId.get("without-group")?.group_id).toBeNull()
+  })
 })
