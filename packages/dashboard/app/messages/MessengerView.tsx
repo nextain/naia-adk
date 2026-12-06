@@ -42,6 +42,7 @@ import {
   deleteChannelThread,
   deleteGroup,
   deleteMessage,
+  createCoalescedRefetch,
   dismissAlert,
   dismissAllAlerts,
   editMessage,
@@ -1939,18 +1940,72 @@ export function MessengerView({
     })
   }, [sideWidth, viewportWidth])
 
-  const refreshChannels = useCallback(async () => {
-    try {
-      const channels = await loadChannels(f)
-      setChannelsError(false)
-      setState((s) => ({ ...s, channels }))
-      return channels
-    } catch {
-      setChannelsError(true)
-      return null
-    }
+  const channelsRefetch = useMemo(
+    () =>
+      createCoalescedRefetch(
+        async () => {
+          try {
+            const channels = await loadChannels(f)
+            setChannelsError(false)
+            setState((s) => ({ ...s, channels }))
+            return channels
+          } catch {
+            setChannelsError(true)
+            return null
+          }
+        },
+        { debounceMs: 600, minIntervalMs: 1500 },
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetchFn])
+    [fetchFn],
+  )
+
+  const threadsRefetch = useMemo(
+    () =>
+      createCoalescedRefetch(
+        async () => {
+          try {
+            const list = await loadThreads(f)
+            setThreads(list)
+            setState((s) => {
+              const nextMap: Record<string, number> = { ...(s.threadUnreadByRoot ?? {}) }
+              let changed = false
+              for (const th of list) {
+                if (th.id === activeThreadIdRef.current) continue
+                if (typeof th.unread === "number" && th.unread > 0 && nextMap[th.id] !== th.unread) {
+                  nextMap[th.id] = th.unread
+                  changed = true
+                }
+              }
+              return changed ? { ...s, threadUnreadByRoot: nextMap } : s
+            })
+            return list
+          } catch {
+            return null
+          }
+        },
+        { debounceMs: 600, minIntervalMs: 1500 },
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fetchFn],
+  )
+
+  useEffect(() => {
+    return () => {
+      channelsRefetch.cancel()
+      threadsRefetch.cancel()
+    }
+  }, [channelsRefetch, threadsRefetch])
+
+  const refreshChannels = useCallback(
+    (immediate = false) => channelsRefetch.trigger(immediate),
+    [channelsRefetch],
+  )
+
+  const refreshThreads = useCallback(
+    (immediate = false) => threadsRefetch.trigger(immediate),
+    [threadsRefetch],
+  )
 
   const refreshMessages = useCallback(
     async (channelId: string) => {
@@ -2018,7 +2073,7 @@ export function MessengerView({
     if (initialState) return
     let alive = true
     ;(async () => {
-      const channels = await refreshChannels()
+      const channels = await refreshChannels(true)
       if (!alive || !channels) return
       if (!activeRef.current && window.matchMedia("(min-width: 640px)").matches) {
         const nextId = resolveRestoredChannelId(channels, initialChannelId, readLastChannelId())
@@ -2031,24 +2086,7 @@ export function MessengerView({
       loadAlerts(f)
         .then((alerts) => alive && setState((s) => ({ ...s, alerts })))
         .catch(() => undefined)
-      loadThreads(f)
-        .then((list) => {
-          if (!alive) return
-          setThreads(list)
-          setState((s) => {
-            const nextMap: Record<string, number> = { ...(s.threadUnreadByRoot ?? {}) }
-            let changed = false
-            for (const th of list) {
-              if (th.id === activeThreadIdRef.current) continue
-              if (typeof th.unread === "number" && th.unread > 0 && nextMap[th.id] !== th.unread) {
-                nextMap[th.id] = th.unread
-                changed = true
-              }
-            }
-            return changed ? { ...s, threadUnreadByRoot: nextMap } : s
-          })
-        })
-        .catch(() => undefined)
+      void refreshThreads(true)
       fetchGroups(f)
         .then((list) => alive && setGroups(list))
         .catch(() => undefined)
@@ -2385,7 +2423,7 @@ export function MessengerView({
       if (type === "message") {
         const msg = data as Message | null
         if (msg?.thread_root_id) {
-          void loadThreads(f).then(setThreads).catch(() => undefined)
+          void refreshThreads()
         }
         if (msg && typeof document !== "undefined") {
           const perm: NotificationStatus =
