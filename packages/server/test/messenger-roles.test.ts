@@ -61,6 +61,9 @@ describe('messenger roles', () => {
     expect(messengerAssistantRoleId({ NAIA_MESSENGER_ASSISTANT_ROLE: 'unknown' }, roles, 'assistant')).toBeNull()
     // Fallback not in roles returns null
     expect(messengerAssistantRoleId({}, roles, 'missing_role')).toBeNull()
+    // Null or blank fallback returns null
+    expect(messengerAssistantRoleId({}, roles, null)).toBeNull()
+    expect(messengerAssistantRoleId({}, roles, '   ')).toBeNull()
   })
 
   it('resolveCompanyAssistantRoleId reads first valid data-company/*/adk-company.json alphabetically', () => {
@@ -69,6 +72,11 @@ describe('messenger roles', () => {
     try {
       expect(resolveCompanyAssistantRoleId(tmp)).toBeNull()
       const dc = path.join(tmp, 'data-company')
+      fs.mkdirSync(dc, { recursive: true })
+      expect(resolveCompanyAssistantRoleId(tmp)).toBeNull()
+      // Non-directory files and empty subdirs are safely skipped
+      fs.writeFileSync(path.join(dc, '00-readme.txt'), 'ignore me')
+      fs.mkdirSync(path.join(dc, '00-empty-dir'), { recursive: true })
       fs.mkdirSync(path.join(dc, '01-broken-json'), { recursive: true })
       fs.writeFileSync(path.join(dc, '01-broken-json', 'adk-company.json'), '{not-json')
       fs.mkdirSync(path.join(dc, '02-invalid-cfg'), { recursive: true })
