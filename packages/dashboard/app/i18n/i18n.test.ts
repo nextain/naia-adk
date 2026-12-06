@@ -43,6 +43,11 @@ describe("i18n dictionary parity (en / ko)", () => {
       assert.ok(ko[key].length > 0, key)
     }
   })
+
+  it("msg.backAgainToExit is defined in both ko and en", () => {
+    assert.equal(ko["msg.backAgainToExit"], "뒤로가기를 한 번 더 누르면 종료됩니다.")
+    assert.equal(en["msg.backAgainToExit"], "Press back again to exit.")
+  })
 })
 
 describe("locale parsing and precedence", () => {

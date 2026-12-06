@@ -747,6 +747,7 @@ export type TranslationKey =
   | "msg.docBacklinksEmpty"
   | "msg.docBacklinksChats"
   | "msg.docBacklinksWork"
+  | "msg.backAgainToExit"
   | "settings.skills.title"
   | "settings.skills.description"
   | "settings.skills.open"
