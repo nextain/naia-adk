@@ -79,7 +79,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     try {
       fs.mkdirSync(wakeSpoolDir, { recursive: true, mode: 0o700 })
       fs.accessSync(wakeSpoolDir, fs.constants.W_OK)
-      watch = new MessengerWatch(store, wakeSpoolDir, opts.now, opts.dashboardUrl ?? process.env.NAIA_DASHBOARD_PUBLIC_URL ?? 'http://localhost:3242')
+      watch = new MessengerWatch(store, wakeSpoolDir, opts.now, opts.dashboardUrl ?? process.env.NAIA_DASHBOARD_PUBLIC_URL ?? 'http://localhost:3242', { adkRoot: root })
       store.db.exec('CREATE TABLE IF NOT EXISTS messenger_upload_owners(attachment_id TEXT PRIMARY KEY REFERENCES attachments(id), author_id TEXT NOT NULL, author_kind TEXT NOT NULL, created_at INTEGER)')
       if (!store.db.prepare('PRAGMA table_info(messenger_upload_owners)').all().some((column:any)=>column.name==='created_at')) {
         // Earlier uploads have no time; give them a full grace period from this start.

@@ -1,6 +1,7 @@
 "use strict";
 // Approval CLI responsibility: cli.
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
@@ -66,7 +67,7 @@ switch (cmd) {
         if (lib.readPlanSnapshot(abs)?.sha !== sha) throw new Error("Preparation plan changed");
         const review = lib.reviewProblems(gatesDir, sha, planRoot);
         const engineCommit = registration ? registration.engine.commit : execFileSync("/usr/bin/git", ["-c", "core.fsmonitor=false", "-C", ROOT, "rev-parse", "HEAD"], {
-            env: { HOME: "/home/nextain", PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, encoding: "utf8", timeout: 5000 }).trim();
+            env: { HOME: process.env.HOME || os.homedir(), PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, encoding: "utf8", timeout: 5000 }).trim();
         const output = { purpose: "plan-preparation/v1", plan_sha256: sha, plan_root: planRoot,
             engine_root: ROOT, engine_commit: engineCommit, engine_entry_sha256: BOOT_ENTRY_SHA,
             executor_manifest_sha256: sha256(JSON.stringify([...STARTUP_EXECUTOR_SHAS].sort())),

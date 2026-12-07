@@ -16,7 +16,7 @@ import {
   applyNoteMention,
   candidateDisplayName,
   candidateInsertToken,
-  DEFAULT_NOTE_MENTION_CANDIDATES,
+  getDefaultNoteMentionCandidates,
   extractNoteMentions,
   filterNoteMentionCandidates,
   getNoteMentionQuery,
@@ -375,7 +375,7 @@ export function NotesPanel({
 }: NotesPanelProps) {
   const locale = useLocale()
   const t = useT()
-  const resolvedCandidates = mentionCandidates ?? DEFAULT_NOTE_MENTION_CANDIDATES
+  const resolvedCandidates = mentionCandidates ?? getDefaultNoteMentionCandidates()
   const [isWriting, setIsWriting] = useState(Boolean(selectedQuote) || initialWriting)
   const [quote, setQuote] = useState(selectedQuote || "")
   const [body, setBody] = useState(initialBody)
