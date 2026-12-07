@@ -1,0 +1,119 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  DEFAULT_BANNED_PHRASES,
+  checkPostGuard,
+  assertPostGuard,
+  hasMarkdownTable,
+  extractBannedPhrasesFromConfig,
+} from './post-guard.mjs';
+import { createClient } from './msg.mjs';
+
+test('post-guard blocks default praise/flattery phrases and allows dry factual text', () => {
+  for (const phrase of ['매의 눈', '100% 정확히', '완벽합니다', '초고속']) {
+    const res = checkPostGuard(`확인 결과 ${phrase} 처리되었습니다.`);
+    assert.equal(res.ok, false, `must block banned phrase: ${phrase}`);
+    assert.equal(res.violations[0].kind, 'banned_phrase');
+    assert.equal(res.violations[0].match, phrase);
+    assert.throws(() => assertPostGuard(`결과: ${phrase}`), /post-guard 차단/);
+  }
+  assert.ok(DEFAULT_BANNED_PHRASES.length >= 4);
+
+  const clean = checkPostGuard('원인: 스키마 누락. 조치: 검증 추가 및 테스트 12건 통과.');
+  assert.equal(clean.ok, true);
+  assert.equal(clean.violations.length, 0);
+});
+
+test('post-guard ignores fenced code blocks', () => {
+  const withCode = '코드 예시:\n```js\nconst sample = "완벽합니다";\n| a | b |\n| --- | --- |\n| 1 | 2 |\n```\n끝.';
+  const res = checkPostGuard(withCode, { blockTables: true });
+  assert.equal(res.ok, true);
+});
+
+test('post-guard loads banned_phrases from NegativePromptsConfig file and respects enabled_scopes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'post-guard-np-'));
+  try {
+    const cfgPath = join(dir, 'negative-prompts.json');
+    const cfg = {
+      schemaVersion: 1,
+      scopes: {
+        internal: { banned_phrases: ['신화급 속도', '최고의 결정'] },
+        external: { banned_phrases: ['내부 전용 문구'] },
+      },
+      enabled_scopes: ['internal'],
+    };
+    writeFileSync(cfgPath, JSON.stringify(cfg));
+
+    assert.deepEqual(extractBannedPhrasesFromConfig(cfg), ['신화급 속도', '최고의 결정']);
+
+    const blocked = checkPostGuard('신화급 속도로 완료', { env: { NAIA_NEGATIVE_PROMPTS_FILE: cfgPath } });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.violations[0].match, '신화급 속도');
+
+    // Disabled scope phrase should not trigger when enabled_scopes excludes it
+    const allowed = checkPostGuard('내부 전용 문구 테스트', { env: { NAIA_NEGATIVE_PROMPTS_FILE: cfgPath } });
+    assert.equal(allowed.ok, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('post-guard blocks markdown tables only when configured', () => {
+  const tableMsg = '요약:\n| 항목 | 결과 |\n| --- | --- |\n| 빌드 | 통과 |';
+  assert.equal(hasMarkdownTable(tableMsg), true);
+  assert.equal(checkPostGuard(tableMsg, { env: {} }).ok, true);
+  assert.equal(checkPostGuard(tableMsg, { blockTables: true }).ok, false);
+  assert.equal(checkPostGuard(tableMsg, { env: { NAIA_POST_GUARD_BLOCK_TABLES: '1' } }).ok, false);
+});
+
+test('msg.mjs client.post enforces post-guard before hitting the server', async (t) => {
+  let postHits = 0;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const p = url.pathname.replace('/api/portal/messenger', '');
+    res.setHeader('Content-Type', 'application/json');
+    if (p === '/channels') return res.end(JSON.stringify([{ id: 'c1', name: '일반' }]));
+    if (p === '/channels/c1/messages' && req.method === 'POST') {
+      postHits++;
+      return res.end(JSON.stringify({ id: 'm1', body: 'ok' }));
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+
+  const dir = mkdtempSync(join(tmpdir(), 'post-guard-msg-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const client = createClient({
+    url: `http://127.0.0.1:${server.address().port}`,
+    token: 'tok-test',
+    env: {},
+  });
+
+  const badFile = join(dir, 'bad.md');
+  writeFileSync(badFile, '정말 매의 눈이십니다! 100% 정확히 맞았습니다.');
+  await assert.rejects(() => client.post('일반', '-', badFile), /post-guard 차단/);
+  assert.equal(postHits, 0, 'blocked message must not be sent to server');
+
+  const tableFile = join(dir, 'table.md');
+  writeFileSync(tableFile, '| A | B |\n| --- | --- |\n| 1 | 2 |');
+  const strictClient = createClient({
+    url: `http://127.0.0.1:${server.address().port}`,
+    token: 'tok-test',
+    env: { NAIA_POST_GUARD_BLOCK_TABLES: '1' },
+  });
+  await assert.rejects(() => strictClient.post('일반', '-', tableFile), /마크다운 표/);
+  assert.equal(postHits, 0, 'blocked table message must not be sent to server');
+
+  const okFile = join(dir, 'ok.md');
+  writeFileSync(okFile, '원인 확인 완료. 수정 반영 후 테스트 통과.');
+  const sent = await client.post('일반', '-', okFile);
+  assert.equal(sent.id, 'm1');
+  assert.equal(postHits, 1);
+});

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync } from "node:fs";
 import {
+  access,
+  constants,
   mkdir,
   open,
   readFile,
@@ -172,6 +174,64 @@ async function resultAddress(root, value) {
   const info = await stat(address).catch(() => null);
   if (!info?.isFile() || info.size === 0) throw new Error(`Result file is missing or empty: ${address}`);
   return address;
+}
+export function findUnfinishedDependencies(ledger, item) {
+  const deps = Array.isArray(item?.depends_on) ? item.depends_on : [];
+  if (!deps.length) return [];
+  const unfinished = [];
+  for (const depId of deps) {
+    const dep = ledger?.items?.find((candidate) => candidate.id === depId);
+    if (!dep) unfinished.push(`${depId}(missing)`);
+    else if (dep.status !== "done") unfinished.push(`${depId}(${dep.status})`);
+  }
+  return unfinished;
+}
+export function assertDependenciesDone(ledger, item, { force = false } = {}) {
+  const unfinished = findUnfinishedDependencies(ledger, item);
+  if (force) return unfinished;
+  if (unfinished.length > 0) {
+    const err = new Error(
+      `ERR_UNFINISHED_DEPENDENCIES: card ${item.id} has unfinished dependencies: ${unfinished.join(", ")}. Pass --force to override.`,
+    );
+    err.code = "ERR_UNFINISHED_DEPENDENCIES";
+    throw err;
+  }
+  return [];
+}
+export async function validateCardBasis(root, item) {
+  if (item?.basis === undefined || item?.basis === null) return { ok: true };
+  const raw = String(item.basis).trim();
+  if (!raw) return { ok: true };
+  const tokens = raw
+    .split(/[\s,]+/)
+    .map((t) => t.replace(/^[(["'`]+|[)\]"'`,;]+$/g, ""))
+    .filter(Boolean);
+  const nonUrlTokens = tokens.filter((t) => !/^https?:\/\//i.test(t));
+  if (nonUrlTokens.length === 0) {
+    const err = new Error(
+      `ERR_INVALID_BASIS: card ${item.id ?? "(unknown)"} has URL-only basis without a local path: ${raw}`,
+    );
+    err.code = "ERR_INVALID_BASIS";
+    throw err;
+  }
+  const candidates = nonUrlTokens.length === tokens.length ? [raw] : nonUrlTokens;
+  for (const candidate of candidates) {
+    const resolved = path.resolve(root, candidate);
+    try {
+      const info = await stat(resolved);
+      if (info.isFile()) {
+        await access(resolved, constants.R_OK);
+        return { ok: true, path: resolved };
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  const err = new Error(
+    `ERR_INVALID_BASIS: card ${item.id ?? "(unknown)"} basis is not a readable local file: ${raw}`,
+  );
+  err.code = "ERR_INVALID_BASIS";
+  throw err;
 }
 export const isWorkerItem = (item) => item?.kind === "worker";
 export function validUnitName(value) {
@@ -354,6 +414,8 @@ export function validateLedger(ledger, role) {
       (item.basis !== undefined && typeof item.basis !== "string") ||
       (item.origin_sha256 !== undefined && !oneLine(item.origin_sha256)) ||
       (item.wait_until !== undefined && !validDate(item.wait_until)) ||
+      (item.recheck_at !== undefined && !validDate(item.recheck_at)) ||
+      (item.request_ref !== undefined && !oneLine(item.request_ref)) ||
       (item.worker !== null &&
         (!item.worker ||
           typeof item.worker.done_file !== "string" ||
@@ -782,6 +844,36 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       }
       return [];
     };
+    const STRUCTURED_VERIFICATION_TIERS = new Set(["T2", "T3", "IT", "E2E"]);
+    const assertPostworkVerification = async (targetItem, ledgerState, resultPathOrUrl) => {
+      if (o.force === true || !targetItem.verification_tier) return;
+      const tier = String(targetItem.verification_tier).trim().toUpperCase();
+      if (!STRUCTURED_VERIFICATION_TIERS.has(tier)) return;
+      const trackedId = targetItem.drive?.run?.worker_id;
+      const passedWorker = ledgerState.items.find(
+        (w) =>
+          isWorkerItem(w) &&
+          w.status === "done" &&
+          w.postwork_gate?.passed === true &&
+          (w.parent === targetItem.id || (trackedId && w.id === trackedId)),
+      );
+      if (passedWorker) return;
+      if (typeof resultPathOrUrl === "string" && resultPathOrUrl && !/^https?:\/\//i.test(resultPathOrUrl)) {
+        try {
+          const body = await readFile(resultPathOrUrl, "utf8");
+          const { hasStructuredVerificationEvidence } = await import("./worker-run.mjs");
+          const workCwd = targetItem.drive?.cwd ? path.resolve(root, targetItem.drive.cwd) : root;
+          if (hasStructuredVerificationEvidence(body, { workCwd })) return;
+        } catch {
+          // fall through to rejection
+        }
+      }
+      const err = new Error(
+        `ERR_POSTWORK_VERIFICATION_MISSING: card ${targetItem.id} (${tier}) requires structured verification evidence or a passed worker postwork_gate before closing. Pass --force to override.`,
+      );
+      err.code = "ERR_POSTWORK_VERIFICATION_MISSING";
+      throw err;
+    };
     if (command === "confirm") {
       if (!driven(item)) throw new Error("confirm requires an item with an instruction file");
       const targetStatus = o.as ?? "dropped";
@@ -800,6 +892,9 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
         targetStatus === "done"
           ? assertNoUnfinishedChildren(item)
           : findUnfinishedChildren(item).map((c) => `${c.id}(${c.status})`);
+      if (targetStatus === "done") {
+        assertDependenciesDone(l, item, { force: o.force === true });
+      }
       close(item, targetStatus, { by: "owner", ...ownerRecord });
       if (o.reason) item.note = o.reason;
       if (targetStatus === "dropped") {
@@ -837,7 +932,9 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
         throw new Error("A scheduled worker requires its successful terminal receipt");
       }
       const overriddenChildren = assertNoUnfinishedChildren(item);
+      assertDependenciesDone(l, item, { force: o.force === true });
       const address = await resultAddress(root, o.result);
+      await assertPostworkVerification(item, l, address);
       close(item, "done", { by: "result", result: address });
       if (o.reason) item.note = o.reason;
       if (o.force === true) {
@@ -898,19 +995,34 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       if (item.status === "escalated_human") {
         throw new Error(`사람에게 올림(escalated_human) 상태인 카드(${item.id})는 waiting_human으로 전환할 수 없습니다`);
       }
-      if (o.until !== undefined && !validDate(o.until)) {
-        throw new Error("wait requires valid --until (UTC ISO)");
+      const recheckAt = o["recheck-at"] ?? o.until;
+      if (o["recheck-at"] !== undefined && o.until !== undefined && o["recheck-at"] !== o.until) {
+        throw new Error("wait --until and --recheck-at must match when both are provided");
+      }
+      if (recheckAt !== undefined && !validDate(recheckAt)) {
+        throw new Error("wait requires valid --until / --recheck-at (UTC ISO)");
+      }
+      const requestRef = o["request-ref"] !== undefined ? String(o["request-ref"]).trim() : undefined;
+      if (requestRef !== undefined && !oneLine(requestRef)) {
+        throw new Error("wait requires non-empty single-line --request-ref");
       }
       const at = new Date(clock()).toISOString();
       item.status = "waiting_human";
       item.checked_at = at;
-      if (o.until !== undefined) item.wait_until = o.until;
+      if (recheckAt !== undefined) {
+        item.wait_until = recheckAt;
+        item.recheck_at = recheckAt;
+      }
+      if (requestRef !== undefined) {
+        item.request_ref = requestRef;
+      }
       const waitEvent = {
         type: "ledger.wait",
         at,
         status: "waiting_human",
         ...(o.reason?.trim() ? { reason: o.reason.trim() } : {}),
-        ...(o.until !== undefined ? { until: o.until } : {}),
+        ...(recheckAt !== undefined ? { until: recheckAt, recheck_at: recheckAt } : {}),
+        ...(requestRef !== undefined ? { request_ref: requestRef } : {}),
       };
       (item.events ??= []).push(waitEvent);
       notifyEvent = {
@@ -920,7 +1032,8 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
         title: item.title,
         status: "waiting_human",
         reason: o.reason?.trim() || "",
-        ...(o.until !== undefined ? { until: o.until } : {}),
+        ...(recheckAt !== undefined ? { until: recheckAt, recheck_at: recheckAt } : {}),
+        ...(requestRef !== undefined ? { request_ref: requestRef } : {}),
         at,
       };
     } else if (command === "touch") item.checked_at = new Date().toISOString();
@@ -992,11 +1105,14 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
         return item.id;
       }
       const overriddenChildren = assertNoUnfinishedChildren(item);
+      assertDependenciesDone(l, item, { force: o.force === true });
       if (item.status === "escalated_human" && !humanResult)
         throw new Error(`사람에게 올림(escalated_human) 상태인 카드(${item.id})를 닫으려면 --human-msg-id <확인 답글 ID>가 필요합니다`);
       if (o.result === undefined && !humanResult)
         throw new Error("done requires --result <file or URL> or --human-msg-id <confirmation ID>");
-      item.result = o.result === undefined ? humanResult : await resultAddress(root, o.result);
+      const resolvedResult = o.result === undefined ? humanResult : await resultAddress(root, o.result);
+      await assertPostworkVerification(item, l, resolvedResult);
+      item.result = resolvedResult;
       if (humanResult) item.human_msg_id = humanAck;
       else delete item.human_msg_id;
       if (item.status === "dropped" && item.drop_count === undefined) {
@@ -1026,7 +1142,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
     if (startedItem) try { process.kill(-startedItem.drive.run.pid, "SIGKILL"); } catch { /* already gone */ }
     throw error;
   });
-  if (["add", "due", "done", "drop", "confirm"].includes(command) && config.due_timer?.enabled === true) {
+  if (["add", "due", "wait", "done", "drop", "confirm"].includes(command) && config.due_timer?.enabled === true) {
     try {
       const { reconcileCurrent } = await import("./due-timer.mjs");
       const warnings = await reconcileCurrent({ root, config, roles: [role], clock, runner, configPath: o.config ? configFile : undefined });

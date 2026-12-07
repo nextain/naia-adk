@@ -17,6 +17,7 @@ import {
   evaluatePostworkGate,
   execWorkerRun,
   finishWorkerRun,
+  hasStructuredVerificationEvidence,
   listWorkerRuns,
   reconcileWorkerRuns,
   startWorkerRun,
@@ -1309,4 +1310,239 @@ test("reconcileWorkerRuns enforces evaluatePostworkGate when verification_tier i
   assert.equal(goodRow.status, "done");
   assert.equal(goodRow.postwork_gate?.passed, true);
   assert.equal(goodRow.postwork_gate?.verification_tier, "IT");
+});
+
+test("startWorkerRun refuses unfinished depends_on and invalid basis, and allows valid readable basis + done dep", async () => {
+  const { root } = await setup();
+  const resDep = path.join(root, "results", "dep-done.md");
+  await mkdir(path.dirname(resDep), { recursive: true });
+  await writeFile(resDep, "dep done\n");
+
+  const basisFile = path.join(root, "docs", "basis-adr.md");
+  await mkdir(path.dirname(basisFile), { recursive: true });
+  await writeFile(basisFile, "# ADR\n");
+
+  await ledgerMain(
+    ["add", "--root", root, "--role", "minho", "--id", "dep-1", "--title", "Dep 1", "--due", "2026-11-18T12:00:00Z", "--channel", "ch-1", "--msg-id", "self-d1"],
+    { now },
+  );
+  await ledgerMain(
+    [
+      "add", "--root", root, "--role", "minho", "--id", "card-dep-block",
+      "--title", "Depends on dep-1", "--due", "2026-11-18T12:00:00Z", "--channel", "ch-1", "--msg-id", "self-d2",
+      "--depends-on", "dep-1", "--basis", "docs/basis-adr.md",
+    ],
+    { now },
+  );
+  await ledgerMain(
+    [
+      "add", "--root", root, "--role", "minho", "--id", "card-url-basis",
+      "--title", "URL-only basis", "--due", "2026-11-18T12:00:00Z", "--channel", "ch-1", "--msg-id", "self-b1",
+      "--basis", "https://example.com/only-url",
+    ],
+    { now },
+  );
+  await ledgerMain(
+    [
+      "add", "--root", root, "--role", "minho", "--id", "card-missing-basis",
+      "--title", "Missing local basis", "--due", "2026-11-18T12:00:00Z", "--channel", "ch-1", "--msg-id", "self-b2",
+      "--basis", "docs/nonexistent.md",
+    ],
+    { now },
+  );
+
+  await assert.rejects(
+    startWorkerRun(
+      { root, role: "minho", parent: "card-dep-block", name: "w-dep", result: "results/out1.md", dry: true },
+      ["echo", "ok"],
+      { now },
+    ),
+    (err) => err?.code === "ERR_UNFINISHED_DEPENDENCIES",
+  );
+  await assert.rejects(
+    startWorkerRun(
+      { root, role: "minho", parent: "card-url-basis", name: "w-url", result: "results/out2.md", dry: true },
+      ["echo", "ok"],
+      { now },
+    ),
+    (err) => err?.code === "ERR_INVALID_BASIS",
+  );
+  await assert.rejects(
+    startWorkerRun(
+      { root, role: "minho", parent: "card-missing-basis", name: "w-miss", result: "results/out3.md", dry: true },
+      ["echo", "ok"],
+      { now },
+    ),
+    (err) => err?.code === "ERR_INVALID_BASIS",
+  );
+
+  // Close dep-1 -> card-dep-block (with readable local basis) now passes dry start
+  await ledgerMain(["done", "dep-1", "--root", root, "--role", "minho", "--result", resDep], { now });
+  const ok = await startWorkerRun(
+    { root, role: "minho", parent: "card-dep-block", name: "w-dep-ok", result: "results/out-ok.md", dry: true },
+    ["echo", "ok"],
+    { now },
+  );
+  assert.equal(ok.event, "worker-dry");
+});
+
+test("reconcileWorkerRuns evaluates postwork-gate for non-unit PID workers and hasStructuredVerificationEvidence rejects synthetic/mismatched SHAs", async () => {
+  // 1) Synthetic all-zero SHA rejected in both markdown and JSON receipts
+  assert.equal(
+    hasStructuredVerificationEvidence("Done.\n- command: `node --test`\n- exit_code: 0\n- commit_sha: 0000000\n"),
+    false,
+  );
+  assert.equal(
+    hasStructuredVerificationEvidence('```json\n{"command":"node --test","exit_code":0,"commit_sha":"0000000"}\n```'),
+    false,
+  );
+
+  // 2) Inside a real git repo, SHA must match HEAD
+  const gitRoot = await mkdtemp(path.join(os.tmpdir(), "worker-git-sha-"));
+  roots.push(gitRoot);
+  await execFileAsync("git", ["init"], { cwd: gitRoot });
+  await execFileAsync("git", ["config", "user.email", "test@example.invalid"], { cwd: gitRoot });
+  await execFileAsync("git", ["config", "user.name", "Test"], { cwd: gitRoot });
+  await writeFile(path.join(gitRoot, "a.txt"), "hello\n");
+  await execFileAsync("git", ["add", "a.txt"], { cwd: gitRoot });
+  await execFileAsync("git", ["commit", "-m", "init"], { cwd: gitRoot });
+  const { stdout: headOut } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: gitRoot });
+  const headSha = headOut.trim();
+  const shortHead = headSha.slice(0, 8);
+  const wrongSha = shortHead === "deadbeef" ? "cafebabe" : "deadbeef";
+
+  assert.equal(
+    hasStructuredVerificationEvidence(`- command: \`node --test\`\n- exit_code: 0\n- commit_sha: ${wrongSha}\n`, { workCwd: gitRoot }),
+    false,
+  );
+  assert.equal(
+    hasStructuredVerificationEvidence(`- command: \`node --test\`\n- exit_code: 0\n- commit_sha: ${shortHead}\n`, { workCwd: gitRoot }),
+    true,
+  );
+
+  // 3) Non-unit PID worker reconciliation runs evaluatePostworkGate
+  const { root, config } = await setup();
+  const pidResBad = path.join(root, "results", "pid-bad.md");
+  await mkdir(path.dirname(pidResBad), { recursive: true });
+  await writeFile(pidResBad, "Finished without structured verification.\n");
+
+  await changeLedger(root, "minho", (l) => {
+    l.items.push({
+      id: "w-pid-bad",
+      kind: "worker",
+      role: "minho",
+      name: "w-pid-bad",
+      title: "Non-unit PID worker",
+      from: { msg_id: "-", channel: "", quote: "" },
+      note: "",
+      due: "2026-11-18T12:00:00Z",
+      checked_at: null,
+      parent: null,
+      unit: null,
+      tool: "codex",
+      status: "running",
+      started: "2026-11-18T05:00:00Z",
+      ended: null,
+      result: pidResBad,
+      exit: null,
+      pid: 999999,
+      start_token: "dead-token",
+      cwd: root,
+      launch_pending: false,
+      verification_tier: "T2",
+      worker: null,
+    });
+  });
+
+  const rec = await reconcileWorkerRuns({
+    root,
+    config,
+    pidProbe: () => false,
+    now: now + 60_000,
+  });
+  assert.equal(rec.closed.length, 1);
+  const row = (await readLedger(root, "minho")).items.find((i) => i.id === "w-pid-bad");
+  assert.equal(row.status, "failed");
+  assert.equal(row.reason, "postwork-verification-missing");
+  assert.equal(row.postwork_gate?.passed, false);
+  assert.equal(row.postwork_gate?.verification_tier, "T2");
+});
+
+test("startWorkerRun injects [Required Skills] into {prompt_file} BEFORE resolveWorkerStep for --prompt argv workers", async () => {
+  const { root } = await setup({ tier_profile: "config/profile.json", roles: [{ role: "minho" }] });
+  await mkdir(path.join(root, ".agents", "context"), { recursive: true });
+  await mkdir(path.join(root, ".agents", "skills", "file-skill"), { recursive: true });
+  await writeFile(path.join(root, ".agents", "skills", "file-skill", "SKILL.md"), "---\nname: file-skill\n---\n");
+  await writeFile(
+    path.join(root, ".agents", "context", "skills-index.yaml"),
+    "skills:\n  file-skill:\n    trigger: test\n    what: prompt-file skill\n",
+  );
+
+  // Worker CLI reads the file passed via --prompt {prompt_file} (NOT stdin)
+  const cli = path.join(root, "prompt-file-cli.cjs");
+  await writeFile(
+    cli,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const idx = process.argv.indexOf("--prompt");
+const promptPath = idx >= 0 ? process.argv[idx + 1] : "";
+const promptText = promptPath ? fs.readFileSync(promptPath, "utf8") : "";
+process.stdout.write(JSON.stringify({ promptPath, promptText }) + "\\n");
+`,
+    { mode: 0o700 },
+  );
+  await writeFile(
+    path.join(root, "config", "profile.json"),
+    JSON.stringify({
+      tiers: {
+        2: {
+          candidates: [
+            {
+              id: "pf-cap",
+              cli,
+              model: "m1",
+              family: "f1",
+              result_mode: "stdout",
+              argv: ["{cli}", "--model", "{model}", "--prompt", "{prompt_file}"],
+            },
+          ],
+        },
+      },
+      worker_steps: { implementation: { tier: 2, candidate: "pf-cap" } },
+    }),
+  );
+
+  await ledgerMain(
+    [
+      "add", "--root", root, "--role", "minho", "--id", "card-pf-skills",
+      "--title", "Prompt file skills card", "--due", "2026-11-18T12:00:00Z",
+      "--channel", "ch-1", "--msg-id", "self-pfs-1",
+      "--required-skills", "file-skill",
+    ],
+    { now },
+  );
+
+  const origPrompt = path.join(root, "orig-prompt.md");
+  await writeFile(origPrompt, "Implement via prompt file\n");
+  const resultFile = path.join(root, "results", "pf-out.json");
+  const run = await startWorkerRun(
+    {
+      root,
+      role: "minho",
+      parent: "card-pf-skills",
+      name: "pf-worker",
+      prompt: origPrompt,
+      result: resultFile,
+      foreground: true,
+    },
+    [],
+    { now },
+  );
+  assert.equal(run.status, "done");
+  const captured = JSON.parse(await readFile(resultFile, "utf8"));
+  assert.notEqual(captured.promptPath, origPrompt);
+  assert.match(captured.promptText, /^\[Required Skills\]\n- file-skill \(\.agents\/skills\/file-skill\/SKILL\.md\)/);
+  assert.match(captured.promptText, /Implement via prompt file/);
+  // Ensure [Required Skills] is injected exactly once (no duplication)
+  assert.equal((captured.promptText.match(/\[Required Skills\]/g) || []).length, 1);
 });
