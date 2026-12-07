@@ -220,7 +220,7 @@ describe("오류 및 상태 문구 매핑", () => {
     assert.equal(MSG_READ_ONLY, "보기 전용")
     assert.equal(MSG_NOT_FOUND, "찾을 수 없음")
     assert.equal(MSG_TRUNCATED_TEXT, "앞 1MB만 보입니다")
-    assert.equal(getOpenNotesBannerText(3), "열린 메모 3건 · AI에게 '메모 처리해'라고 말하면 처리합니다")
+    assert.equal(getOpenNotesBannerText(3), "미처리 문서 메모 3건 · 클릭해서 확인")
   })
 })
 

@@ -36,7 +36,7 @@ describe("NotesBanner 렌더 시험 (SP-05)", () => {
       },
     ]
     const html = renderToStaticMarkup(<NotesBanner openNotes={notes} tab="common" />)
-    assert.ok(html.includes("열린 메모 1건 · AI에게 &#x27;메모 처리해&#x27;라고 말하면 처리합니다"))
+    assert.ok(html.includes("미처리 문서 메모 1건 · 클릭해서 확인"))
   })
 })
 

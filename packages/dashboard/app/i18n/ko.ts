@@ -215,7 +215,7 @@ export const ko = {
   "docs.readOnly": "보기 전용",
   "docs.notFound": "찾을 수 없음",
   "docs.wholeDoc": "문서 전체",
-  "docs.openNotesBanner": "열린 메모 {count}건 · AI에게 '메모 처리해'라고 말하면 처리합니다",
+  "docs.openNotesBanner": "미처리 문서 메모 {count}건 · 클릭해서 확인",
   "docs.readOnlyDoc": "이 출처는 보기 전용이라 문서를 고칠 수 없습니다",
   "docs.saveFailed": "문서를 저장하지 못했습니다. 다시 시도해 주세요.",
   "docs.favoritesFailed": "즐겨찾기를 변경하지 못했습니다. 다시 시도해 주세요.",

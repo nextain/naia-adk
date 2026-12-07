@@ -216,7 +216,7 @@ export const en = {
   "docs.readOnly": "Read only",
   "docs.notFound": "Not found",
   "docs.wholeDoc": "Whole document",
-  "docs.openNotesBanner": "{count} open notes - tell the AI to process memos to handle them",
+  "docs.openNotesBanner": "{count} open document notes · Click to review",
   "docs.readOnlyDoc": "This source is read-only, so the doc cannot be edited",
   "docs.saveFailed": "Could not save the doc. Please try again.",
   "docs.favoritesFailed": "Could not update favorites. Please try again.",
