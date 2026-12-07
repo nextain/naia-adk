@@ -28,7 +28,7 @@ describe('check-oss-boundary', () => {
   it('detects internal host paths (/home/nextain, /home/luke, /var/home/luke)', () => {
     const violations = scanContent(
       '.agents/scripts/example.cjs',
-      'const env = { HOME: "/home/nextain", OTHER: "/var/home/luke/work" };\n',
+      `const env = { HOME: "${['', 'home', 'nextain'].join('/')}", OTHER: "${['', 'var', 'home', 'luke', 'work'].join('/')}" };\n`,
     );
     assert.ok(violations.some((v) => v.rule === 'internal-host-path'));
     assert.ok(violations.length >= 2);

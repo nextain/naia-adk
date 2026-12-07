@@ -475,7 +475,11 @@ export function readMarkdownTitle(realPath: string): string | undefined {
   }
 }
 
-export function buildTree(absBaseDir: string, currentRelDir: string): PortalTreeNode[] {
+export function buildTree(
+  absBaseDir: string,
+  currentRelDir: string,
+  options?: { skipTitles?: boolean },
+): PortalTreeNode[] {
   const currentAbsDir = path.join(absBaseDir, currentRelDir)
   if (isPublishPrivatePath(currentAbsDir)) return []
   if (!fs.existsSync(currentAbsDir)) return []
@@ -512,7 +516,7 @@ export function buildTree(absBaseDir: string, currentRelDir: string): PortalTree
     }
 
     const relPath = currentRelDir ? `${currentRelDir}/${dirEntry.name}` : dirEntry.name
-    const children = buildTree(absBaseDir, relPath)
+    const children = buildTree(absBaseDir, relPath, options)
     // 파일 하나라도 있는 폴더는 넣는다.
     if (children.length > 0) {
       nonEmptyDirCount++
@@ -554,7 +558,7 @@ export function buildTree(absBaseDir: string, currentRelDir: string): PortalTree
       }
       const kind = getFileKind(fileEntry.name)
       const isMarkdown = kind === "doc" || /\.mdx$/i.test(fileEntry.name)
-      const title = isMarkdown ? readMarkdownTitle(realPath) : undefined
+      const title = !options?.skipTitles && isMarkdown ? readMarkdownTitle(realPath) : undefined
       fileNodes.push({
         name: fileEntry.name,
         path: relPath,
@@ -625,6 +629,7 @@ function loadCompanyConfigs(adkRoot: string): Array<{
 export function getSourcesAndBoard(
   adkRoot: string,
   context?: FolderCheckContext,
+  options?: { skipTitles?: boolean },
 ): {
   sources: PortalSource[]
   resolvedSources: Map<string, ResolvedSource>
@@ -639,7 +644,7 @@ export function getSourcesAndBoard(
   // 1. ADK docs
   const adkDocsDir = path.join(adkRoot, "docs")
   if (fs.existsSync(adkDocsDir)) {
-    const adkTree = buildTree(adkDocsDir, "")
+    const adkTree = buildTree(adkDocsDir, "", options)
     const truncated = adkTree.length > 500
     sources.push({
       id: "adk",
@@ -664,7 +669,7 @@ export function getSourcesAndBoard(
     const companyTree: PortalTreeNode[] = []
 
     for (const inc of includeDirs) {
-      const incTree = buildTree(companyDir, inc)
+      const incTree = buildTree(companyDir, inc, options)
       if (incTree.length > 0) {
         const truncated = incTree.length > 500
         companyTree.push({
@@ -700,7 +705,7 @@ export function getSourcesAndBoard(
 
         if (fs.existsSync(repoAbsDir)) {
           for (const inc of repoIncludeDirs) {
-            const incTree = buildTree(repoAbsDir, inc)
+            const incTree = buildTree(repoAbsDir, inc, options)
             if (incTree.length > 0) {
               const truncated = incTree.length > 500
               repoTree.push({
@@ -770,7 +775,7 @@ export function getSourcesAndBoard(
     }
 
     const realPath = evalResult.realPath
-    const folderTree = buildTree(realPath, "")
+    const folderTree = buildTree(realPath, "", options)
     const truncated = folderTree.length > 500
 
     sources.push({
@@ -1996,7 +2001,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
   // GET /api/portal/search?q=<검색어>[&archived=1]
   app.get("/search", async (req, reply) => {
     const query = req.query as Record<string, unknown>
-    const { sources, resolvedSources, units: configUnits } = getSourcesAndBoard(root, getFolderCtx())
+    const { sources, resolvedSources, units: configUnits } = getSourcesAndBoard(root, getFolderCtx(), { skipTitles: true })
     const units = resolvePortalUnits(configUnits)
     const isTrusted = (req as any).trust?.trusted === true
     const targetSources = isTrusted ? sources : sources.filter((s) => !isDataSourceId(s.id))
@@ -2031,7 +2036,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(404).send({ error: "File not found or not markdown" })
     }
 
-    const { units: configUnits } = getSourcesAndBoard(root, getFolderCtx())
+    const { units: configUnits } = getSourcesAndBoard(root, getFolderCtx(), { skipTitles: true })
     const units = resolvePortalUnits(configUnits)
     const rbacCtx = resolveEffectiveUnitsContextForRequest(req, units)
     if (rbacCtx && units && isDocPathRestrictedForCaller(sourceId, normPath, units, rbacCtx.effectiveUnitIds)) {
