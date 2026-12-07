@@ -7,11 +7,12 @@ Status: current baseline
 Baseline: public repository `ed104d328ff7870908d326df840e4b98a1718a03`
 Scope: common
 
-# Naia ADK development method — common/interfaces first, parallel development, integration/regression
+# Naia ADK development method — design 2-clean freeze, common/interfaces first, parallel development, integration/regression, and post-implementation 2-clean audit loop
 
-This document defines the **single canonical development order** Naia ADK
-follows when designing, implementing, verifying, and integrating services
-and features, plus the discipline of updating docs and tests together.
+This document defines the **single canonical zero-drift development order** Naia
+ADK follows when designing, implementing, verifying, integrating, and
+post-auditing services and features, plus the discipline of updating docs and
+tests together.
 
 ## Background
 
@@ -38,12 +39,14 @@ per-commit check scripts.
 
 ```mermaid
 flowchart TD
-    S0["0. Freeze the original text & check the existing structure<br/>(existing_first · architecture_fit)"] --> S1
-    S1["Stage 1: finalize·implement·test common parts & interfaces first<br/>(PC → SP/UC → RQ → FE boundaries, API·data shapes·contracts)"] --> G1{"Common & interface<br/>tests/reviews pass?"}
+    S0["Stages 0–1 (Design): gap analysis vs original goal & adversarial design review<br/>(existing_first · architecture_fit · design-review-depth.md · Anti-Bloat)"] --> G0{"Design 2 consecutive clean?<br/>(0 CRITICAL / 0 arch-contract HIGH,<br/>cap 2–3 rounds / max 5)"}
+    G0 -->|"No"| S0
+    G0 -->|"Yes: FREEZE"| S1["Stage 1 (Foundation): finalize·implement·test common parts & interfaces first<br/>(PC → SP/UC → RQ → FE boundaries, API·data shapes·contracts)"]
+    S1 --> G1{"Common & interface<br/>tests/reviews pass?"}
     G1 -->|"No"| S1
-    G1 -->|"Yes"| P1["Stage 2 branch A (worktree A + ledger line A)<br/>subagents·workers: implementation + docs + unit/contract tests"]
-    G1 -->|"Yes"| P2["Stage 2 branch B (worktree B + ledger line B)<br/>subagents·workers: implementation + docs + unit/contract tests"]
-    G1 -->|"Yes"| P3["Stage 2 branch N (worktree N + ledger line N)<br/>subagents·workers: implementation + docs + unit/contract tests"]
+    G1 -->|"Yes"| P1["Stage 2 branch A (worktree A + ledger line A)<br/>layer-2 workers: RED→GREEN + mutation check + cross-model code review"]
+    G1 -->|"Yes"| P2["Stage 2 branch B (worktree B + ledger line B)<br/>layer-2 workers: RED→GREEN + mutation check + cross-model code review"]
+    G1 -->|"Yes"| P3["Stage 2 branch N (worktree N + ledger line N)<br/>layer-2 workers: RED→GREEN + mutation check + cross-model code review"]
     P1 --> S3
     P2 --> S3
     P3 --> S3
@@ -51,28 +54,40 @@ flowchart TD
     IT --> REG["Regression tests (zero new failures vs baseline)"]
     REG -->|"Fail"| FIX["Root-cause analysis → root fix → scoped tests → freeze candidate, full regression once"]
     FIX --> REG
-    REG -->|"Pass"| DONE["Docs·tests committed together (--sync-check passes)"]
+    REG -->|"Pass"| S4["Stage 4: Post-Implementation Adversarial Audit Loop<br/>Original goal/frozen design ↔ merged code·real CI·regression tests·runtime callers (> 0)·review-preflight<br/>Classify every item: CLOSED / PARTIAL / OPEN"]
+    S4 --> G4{"OPEN 0 + all CI green +<br/>2 consecutive clean? (max 5 rounds)"}
+    G4 -->|"No (OPEN > 0 or CI fail)"| FIXN["Issue & merge remediation cards (FIX-N) → re-run adversarial audit"]
+    FIXN --> S4
+    G4 -->|"Yes"| DONE["Docs·tests committed together (--sync-check passes) & declare 100% done"]
 ```
 
 ---
 
-## 1. The 3-stage development order
+## 1. The 4-stage zero-drift development order
 
-### Stage 1: finalize, implement, and test common parts and interfaces first
+### Stages 0–1 (Design): gap analysis → adversarial design review → 2-clean `FREEZE`
 
-Before parallel development starts, fix and verify the **common parts** and
-**boundary interfaces** every branch depends on.
+Before implementation or parallel development starts, run a gap analysis
+against the original goal, **freeze (`FREEZE`) the design and work plan after
+2 consecutive clean rounds**, and then finalize and verify the **common parts**
+and **boundary interfaces** every branch depends on.
 
-1. **Fix boundaries from top-level planning down to design**:
-   - In the `top-level planning (PC) → screens/scenarios (SP/UC) →
-     requirements (RQ) → feature design (FE)` order, first separate and
-     define the common modules and inter-branch boundary interfaces.
+1. **Gap analysis and adversarial design review**:
    - For work on an existing feature, first read the existing implementation
      (`existing_first`) and freeze the
      [pre-change parent structure and original-request fit](architecture-fit-before-fix.md)
      (`original_request`, `parent_structure`, `acceptance_rationale`) plus
      what to preserve (`preserves`).
-2. **Interface specification items**:
+   - Enumerate gaps against the verbatim original goal, then run adversarial
+     design review per `design-review-depth.md` (architecture, contracts,
+     security, state machines, schemas, **Anti-Bloat**, round cap 2–3 / max 5).
+   - **`FREEZE` gate**: freeze the design and task plan only after achieving
+     **2 consecutive clean rounds (`0 CRITICAL / 0 arch-contract HIGH`)**.
+2. **Fix boundaries from top-level planning down to design**:
+   - In the `top-level planning (PC) → screens/scenarios (SP/UC) →
+     requirements (RQ) → feature design (FE)` order, first separate and
+     define the common modules and inter-branch boundary interfaces.
+3. **Interface specification items**:
    - **API shape**: function/endpoint/CLI command names, arguments/parameters,
      return formats.
    - **Data shape (schemas)**: input/output objects and JSON/YAML schemas,
@@ -80,7 +95,7 @@ Before parallel development starts, fix and verify the **common parts** and
    - **Contracts and failure rules**: pre/post conditions, error codes and
      exception handling, structured debug logging and retention policy
      ([debug mode and logging principles](debug-logging.md)).
-3. **Early implementation and test freeze**:
+4. **Early implementation and test freeze**:
    - Implement common utilities, schemas, types, and port-adapter boundaries
      first and pass unit and contract tests on them.
    - Do not open parallel branches while the boundary is unstable. Start the
@@ -110,10 +125,14 @@ and service branches in parallel, using **subagents** and
 3. **Dependency control**:
    - Work depending on an earlier branch's results starts only after that
      branch's tests and reviews pass.
-4. **Per-branch completeness**:
+4. **Per-branch completeness and cross-model code review**:
    - Each parallel branch carries its **feature code + doc updates + unit and
-     contract tests** through, verifying interface-contract conformance, before
-     handing off to integration.
+     contract tests (`RED→GREEN` failing test first + mutation verification)**
+     through, verifying interface-contract conformance.
+   - Every task card must pass cross-model code review
+     ([evidence-first review](evidence-first-review.en.md),
+     `evidence-first-review`: `interrogate` + `blast-radius`) by a reviewer
+     distinct from the implementer before handing off to integration.
 
 ### Stage 3: integration → integration tests → regression tests
 
@@ -135,6 +154,46 @@ and service branches in parallel, using **subagents** and
      in this order: read the raw failure → judge validity → repair the root
      cause → run the failed items and directly affected scope → freeze the
      final candidate and run one full regression (`rules/qa-and-debug-logging.md`).
+
+### Stage 4: Post-Implementation Adversarial Audit Loop (Final Completion Gate)
+
+Even after all task cards are merged and Stage 3 integration/regression tests
+pass, do not declare completion yet. Run an independent **Post-Implementation
+Adversarial Audit Loop** as the final completion gate to prove **zero-drift**
+against the original goal.
+
+1. **Exhaustive cross-check by an independent auditor**:
+   - An auditor independent of the implementers compares the **verbatim
+     original goal and frozen (`FREEZE`) design** 1:1 against five live
+     surfaces:
+     1. **Merged code**: every required behavior, contract, security invariant,
+        and state transition is implemented without silent omission or bypass.
+     2. **Real CI workflows**: required build, test, and security gates are
+        wired into actual CI definitions and pass green.
+     3. **Permanent regression tests**: core requirements and failure modes are
+        locked down by permanent regression tests.
+     4. **Runtime callers (`> 0`)**: newly introduced core modules and handlers
+        have real non-test runtime callers (`> 0`), not dead or test-only code.
+     5. **Structural complexity (`review-preflight`)**:
+        `.agents/skills/review-pass/scripts/review-preflight.mjs` reports no
+        unresolved refactor requirement or mismatched waiver.
+2. **Honest 3-way classification**:
+   - Classify every audited item honestly into one of:
+     - `CLOSED`: merged code, real CI, permanent regression tests, and runtime
+       callers all satisfy the original goal and frozen design.
+     - `PARTIAL`: core code, CI, and tests are complete, and only external
+       environment or host cutover steps remain (record exact rationale and
+       cutover preconditions).
+     - `OPEN`: any gap remains in core implementation, real CI wiring,
+       permanent regression tests, runtime callers, or complexity gates.
+3. **Remediation loop (`FIX-N`) and final completion gate**:
+   - Whenever `OPEN > 0` or any CI check fails, issue and merge remediation
+     cards (`FIX-N`), then run a **2nd post-implementation adversarial audit
+     (re-audit)**.
+   - Never declare **"100% done"** until **`OPEN 0` + all CI green +
+     2 consecutive clean rounds** (or convergence within the hard cap of
+     **5 rounds**). If the 5-round cap is reached without convergence, report
+     all remaining `OPEN` items with evidence as incomplete.
 
 ---
 
@@ -201,7 +260,8 @@ node scripts/oss-readiness.mjs .
 
 | Area | Existing place | What this document adds |
 |---|---|---|
-| Global rules | `.agents/context/agents-rules.json` (`conventions.development_approach`, `detail.sections["ai_workflow.documentation_impact_policy"]`) | The 3-stage order (common/interface first → parallel branches → integration/IT/regression), chain completeness, and the one-line same-commit co-change rule + a link to this document |
+| Global rules | `.agents/context/agents-rules.json` (`conventions.development_approach`, `conventions.zero_drift_audit_loop`, `detail.sections["ai_workflow.documentation_impact_policy"]`) | The 4-stage zero-drift order (design 2-clean freeze → common/interface first & parallel branches → serial integration/IT/regression → post-implementation adversarial 2-clean audit loop), chain completeness, and the one-line same-commit co-change rule + a link to this document |
+| Integration review skill | `.agents/skills/review-pass/references/stage-profiles.md`, `consensus-and-convergence.md` | Adds `post_implementation_audit_loop` lens (`CLOSED`/`PARTIAL`/`OPEN` classification, `FIX` loop on `OPEN > 0`, 2-clean re-audit, max 5 rounds) under `integration` |
 | Contribution · role assignment | `.agents/context/contributing.yaml`, `.agents/context/development-model-routing.yaml` | Parallel-branch worktrees + ledger lines, dependency control, serial integration/regression |
 | Workflows | `.agents/workflows/issue-driven-development.yaml`, `.agents/workflows/development-cycle.yaml` | Branch-parallel work procedures for the single-issue 13-stage Build/Review/Test/Sync flow, with common/interface-first sequencing |
 | Rule catalog | `rules/evidence-driven-process.md`, `rules/qa-and-debug-logging.md` | Binds the `PC → SP/UC → RQ → FE → UT/IT/E2E → QC` chain and failure-first verification/regression procedures |
@@ -209,15 +269,24 @@ node scripts/oss-readiness.mjs .
 
 ---
 
-## 5. Pre-start and pre-integration checklist
+## 5. Pre-start, pre-integration, and completion checklist
 
-- [ ] Stage 1: are the common modules and interfaces (API · data shapes ·
-  contracts) finalized, implemented, and tested from `PC → SP/UC → RQ → FE`?
+- [ ] Stages 0–1 (Design): did gap analysis and adversarial design review
+  (`design-review-depth.md`, Anti-Bloat) reach **2 consecutive clean rounds
+  (`0 CRITICAL / 0 arch-contract HIGH`)** to `FREEZE` the design, and are the
+  common modules and interfaces (API · data shapes · contracts) implemented and
+  tested from `PC → SP/UC → RQ → FE`?
 - [ ] Stage 2: does every parallel branch have its own `git worktree` and
-  `work-ledger` line and run through subagents/workers?
+  `work-ledger` line, run through layer-2 workers with `RED→GREEN` + mutation
+  verification, and pass cross-model code review (`evidence-first-review`)?
 - [ ] Stage 3: were branches integrated serially with contract drift
   (`conform`), integration tests (`IT`/`E2E`), and regression tests (zero new
   failures) passing?
+- [ ] Stage 4 (Post-Implementation Adversarial Audit Loop): did an independent
+  auditor compare original goal/frozen design against merged code, real CI,
+  permanent regression tests, runtime callers (`> 0`), and `review-preflight`,
+  classify every item as `CLOSED`/`PARTIAL`/`OPEN`, and reach **`OPEN 0` + all
+  CI green + 2 consecutive clean rounds** (within max 5 rounds)?
 - [ ] Co-update: does
   `node scripts/check-guide-freshness.mjs --sync-check --commit HEAD` confirm
   the matching docs, tests, and links changed in the same commit as the

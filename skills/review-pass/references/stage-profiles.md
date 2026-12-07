@@ -86,12 +86,14 @@ replacement role names and must not be recorded as role coverage.
   3. `baseline_preservation` — Check: every `preserve|extend` evidence pair matches baseline behavior; every `replace|remove|disable|redirect|migrate` has exact `authority_id`, matching `expected_diff_digest`, and valid current paths except for `remove`
   4. `authority_release` — Check: incident history is resolved, review evidence is current, and NOT CLEAN work is restricted to REVIEW_ONLY
   5. `complexity_release` — Check: no unwaived deterministic refactor requirement remains and every surviving waiver claim matches current hash-bound code
+  6. `post_implementation_audit_loop` — Check: after merging all cards, independently cross-check original goal and frozen design against merged code, real CI workflows, permanent regression tests, non-test runtime callers (`> 0`), and `review-preflight`; classify every item honestly as `CLOSED` / `PARTIAL` (environment/host cutover only) / `OPEN` (core/CI/test/caller gap); if `OPEN > 0` or CI fails, issue and merge `FIX-N` cards and run a 2-clean re-audit before declaring completion
 - **Lenses (without REQ-IDs)**:
   1. `source_to_release` — (same as above; source authority is required even without REQ-IDs)
   2. `cross_stage_consistency` — (same as above)
   3. `baseline_preservation` — (same as above)
   4. `authority_release` — (same as above)
   5. `complexity_release` — (same as above)
+  6. `post_implementation_audit_loop` — (same as above; zero-drift post-implementation audit is mandatory even without REQ-IDs)
 
 Integration issues new stage-bound receipts for the same four canonical roles. Planning role
 receipts do not count toward integration coverage.

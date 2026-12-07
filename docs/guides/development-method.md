@@ -5,9 +5,9 @@
 기준판: 공개 저장소 `ed104d328ff7870908d326df840e4b98a1718a03`
 범위: 공통
 
-# Naia ADK 개발 방법 — 공통·인터페이스 선행, 병렬 동시 개발, 통합·회귀
+# Naia ADK 개발 방법 — 설계 2-클린 동결, 공통·인터페이스 선행 병렬 개발, 통합·회귀, 사후 적대감사 2-클린 루프
 
-이 문서는 Naia ADK에서 서비스와 기능을 설계·구현·검증·통합할 때 따르는 **단일 정본 개발 순서**와 **문서·시험 동시 갱신 규율**을 정의한다.
+이 문서는 Naia ADK에서 서비스와 기능을 설계·구현·검증·통합·사후 감사할 때 따르는 **단일 정본 개발 순서(목표 이탈 없음, zero-drift)**와 **문서·시험 동시 갱신 규율**을 정의한다.
 
 ## 배경
 
@@ -26,12 +26,14 @@
 
 ```mermaid
 flowchart TD
-    S0["0. 원문 고정 & 기존 구조 확인<br/>(existing_first · architecture_fit)"] --> S1
-    S1["1단계: 공통·인터페이스 우선 확정·구현·시험<br/>(PC → SP/UC → RQ → FE 경계, API·자료 모양·계약)"] --> G1{"공통·인터페이스<br/>시험·검수 통과?"}
+    S0["0~1단계(설계): 원문 대비 갭 분석 & 설계 적대 리뷰<br/>(existing_first · architecture_fit · design-review-depth.md · Anti-Bloat)"] --> G0{"설계 2연속 클린?<br/>(0 CRITICAL / 0 arch-contract HIGH,<br/>라운드 상한 2~3 / 최대 5)"}
+    G0 -->|"아니오"| S0
+    G0 -->|"예: FREEZE"| S1["1단계(선행 구현): 공통·인터페이스 확정·구현·시험<br/>(PC → SP/UC → RQ → FE 경계, API·자료 모양·계약)"]
+    S1 --> G1{"공통·인터페이스<br/>시험·검수 통과?"}
     G1 -->|"아니오"| S1
-    G1 -->|"예"| P1["2단계 갈래 A (worktree A + 장부 줄 A)<br/>서브에이전트·일꾼: 구현 + 문서 + 단위/계약 시험"]
-    G1 -->|"예"| P2["2단계 갈래 B (worktree B + 장부 줄 B)<br/>서브에이전트·일꾼: 구현 + 문서 + 단위/계약 시험"]
-    G1 -->|"예"| P3["2단계 갈래 N (worktree N + 장부 줄 N)<br/>서브에이전트·일꾼: 구현 + 문서 + 단위/계약 시험"]
+    G1 -->|"예"| P1["2단계 갈래 A (worktree A + 장부 줄 A)<br/>2층 일꾼: RED→GREEN + 변이 검증 + 교차 모델 코드 리뷰"]
+    G1 -->|"예"| P2["2단계 갈래 B (worktree B + 장부 줄 B)<br/>2층 일꾼: RED→GREEN + 변이 검증 + 교차 모델 코드 리뷰"]
+    G1 -->|"예"| P3["2단계 갈래 N (worktree N + 장부 줄 N)<br/>2층 일꾼: RED→GREEN + 변이 검증 + 교차 모델 코드 리뷰"]
     P1 --> S3
     P2 --> S3
     P3 --> S3
@@ -39,25 +41,32 @@ flowchart TD
     IT --> REG["회귀 시험 (기존 기능 새 실패 0건)"]
     REG -->|"실패"| FIX["원인 분석 → 근본 수리 → 영향 범위 시험 → 후보 고정 후 전체 회귀 1회"]
     FIX --> REG
-    REG -->|"통과"| DONE["문서·시험 동시 커밋 (--sync-check 통과)"]
+    REG -->|"통과"| S4["4단계: 사후 독립 적대감사 루프 (Post-Implementation Adversarial Audit Loop)<br/>원문/동결 설계서 ↔ 실코드·실CI·영구 회귀 시험·런타임 실호출처(>0)·review-preflight<br/>전 항목 CLOSED / PARTIAL / OPEN 분류"]
+    S4 --> G4{"OPEN 0건 + 전 CI 그린 +<br/>2연속 클린? (상한 5라운드)"}
+    G4 -->|"아니오 (OPEN > 0 또는 CI 실패)"| FIXN["보강 카드(FIX-N) 발행·병합 → 사후 적대감사 재실행"]
+    FIXN --> S4
+    G4 -->|"예"| DONE["문서·시험 동시 커밋 (--sync-check 통과) & 100% 완료 선언"]
 ```
 
 ---
 
-## 1. 3단계 개발 순서
+## 1. 4단계 개발 순서 (설계 2-클린 → 구현 → 사후 적대감사 2-클린, zero-drift)
 
-### 1단계: 공통·인터페이스 먼저 확정·구현·시험
+### 0~1단계(설계): 갭 분석 → 설계 적대 리뷰 → 2연속 클린 동결(`FREEZE`)
 
-병렬 개발에 들어가기 전에 모든 갈래가 기대는 **공통 부분**과 **경계 인터페이스**를 먼저 고정하고 검증한다.
+구현과 병렬 개발에 들어가기 전에 초기 목표 원문과 현재 코드베이스 사이의 갭을 분석하고, **설계·작업계획을 2연속 클린으로 동결(`FREEZE`)**한 뒤 **공통 부분**과 **경계 인터페이스**를 먼저 고정·검증한다.
 
-1. **상위 기획부터 설계까지 경계 확정**:
-   - `상위 기획(PC) → 화면·시나리오(SP/UC) → 요구사항(RQ) → 기능 설계(FE)` 순서에서 공통 모듈과 갈래 간 경계 인터페이스를 먼저 떼어 정의한다.
+1. **초기 목표 원문 대비 갭 분석 및 설계 적대 리뷰**:
    - 기존 기능이 있는 작업이면 고치기 전에 기존 구현을 먼저 읽고(`existing_first`), [고치기 전 상위 구조·최초 요구 적합성](architecture-fit-before-fix.md)(`original_request`, `parent_structure`, `acceptance_rationale`)과 보존 대상(`preserves`)을 고정한다.
-2. **인터페이스 명세 항목**:
+   - 초기 목표 원문 대비 갭을 항목화한 뒤 `design-review-depth.md` 기준으로 설계 적대 리뷰(아키텍처·계약·보안·상태기계·스키마, **Anti-Bloat**, 라운드 상한 2~3 / 최대 5)를 수행한다.
+   - **동결(`FREEZE`) 게이트**: **2연속 클린(`0 CRITICAL / 0 arch-contract HIGH`)**을 달성해야 설계서와 작업계획을 동결(`FREEZE`)하고 구현 단계로 넘어간다.
+2. **상위 기획부터 설계까지 경계 확정**:
+   - `상위 기획(PC) → 화면·시나리오(SP/UC) → 요구사항(RQ) → 기능 설계(FE)` 순서에서 공통 모듈과 갈래 간 경계 인터페이스를 먼저 떼어 정의한다.
+3. **인터페이스 명세 항목**:
    - **API 모양**: 함수·엔드포인트·CLI 명령 이름, 인자/매개변수, 반환 형식.
    - **자료 모양(스키마)**: 입출력 객체·JSON/YAML 스키마, 필수/선택 필드, 기본값, 허용 상태·전이.
    - **계약 및 실패 규약**: 선행·후행 조건, 오류 코드/예외 처리 방식, 구조화 디버그 로그·보존 정책([디버그 모드와 로그 원칙](debug-logging.md)).
-3. **선행 구현 및 시험 고정**:
+4. **선행 구현 및 시험 고정**:
    - 공통 유틸리티·스키마·타입·포트 어댑터 경계를 먼저 구현하고 단위·계약 시험으로 통과시킨다.
    - 경계가 불안정하면 병렬 갈래를 열지 않는다. 1단계의 시험과 계획/계약 검토가 통과한 뒤에 2단계 갈래를 동시에 시작한다.
 
@@ -72,19 +81,40 @@ flowchart TD
    - 조정 세션(3층)은 직접 대량 구현하지 않고, 갈래별 문제·원인·수용 조건·모듈 분리 권한·검증 방법을 명시한 지시서로 2층 일꾼이나 서브에이전트에게 위임한다(`.agents/context/development-model-routing.yaml`, `docs/guides/lead-write-guard.md`).
 3. **의존성 통제**:
    - 선행 갈래 결과에 기대는 작업은 선행 갈래의 시험·검수 통과 뒤에 착수한다.
-4. **갈래 내 완결**:
-   - 각 병렬 갈래는 인터페이스 계약 준수 확인과 함께 해당 갈래의 **기능 코드 + 문서 갱신 + 단위/계약 시험**을 빠짐없이 작성·통과시킨 뒤 통합으로 넘긴다.
+4. **갈래 내 완결 및 카드별 교차 모델 코드 리뷰**:
+   - 각 병렬 갈래는 인터페이스 계약 준수 확인과 함께 해당 갈래의 **기능 코드 + 문서 갱신 + 단위/계약 시험(`RED→GREEN` 선행 실패 커밋 및 변이 검증)**을 빠짐없이 작성·통과시킨다.
+   - 모든 작업 카드는 구현자와 다른 모델의 교차 코드 리뷰([근거 우선 리뷰](evidence-first-review.md), `evidence-first-review`: `interrogate` + `blast-radius`)를 통과한 뒤 통합으로 넘긴다.
 
 ### 3단계: 통합 → 통합 시험 → 회귀 시험
 
 1. **직렬 통합 및 사전 검사**:
    - 병렬 개발을 마친 갈래는 한 번에 섞지 않고 **갈래마다 하나씩 직렬로 통합·검수**한다.
-   - 통합 시 복잡도 게이트(`.agents/skills/review-pass/scripts/review-preflight.mjs`)와 계약-코드 드리프트 검사(`scripts/conform/oracle.py`)로 인터페이스 이탈(`signature-drift`, `contract-only`, `code-only`)이 없는지 확인한다.
+   - 통합 시 복잡도 게이트(`.agents/skills/review-pass/scripts/review-preflight.mjs`)와 계약-코드 이탈 검사(`scripts/conform/oracle.py`)로 인터페이스 이탈(`signature-drift`, `contract-only`, `code-only`)이 없는지 확인한다.
 2. **통합 시험(`IT`) 및 사용자 여정 시험(`E2E`)**:
    - 껍데기 호출이 아니라 실제로 연결된 경로(서버/CLI/API/저장소/상태 저장)로 통합 시험(`IT`)과 사용자 여정 시험(`E2E`)을 실행한다.
 3. **회귀 시험 및 실패 우선 수리**:
    - 통합 후 기존 전체 시험 묶음을 실행해 기준선 대비 **새 실패 `0건`**을 확인한다.
    - 실패가 나면 전체 시험을 진단 도구로 반복 실행하지 않고 `실패 원문 확인·타당성 판단 → 근본 원인 수리 → 실패 항목·직접 영향 범위 선택 시험 → 최종 후보 고정 후 전체 회귀 1회` 순서로 닫는다(`rules/qa-and-debug-logging.md`).
+
+### 4단계: 사후 독립 적대감사 루프 (Post-Implementation Adversarial Audit Loop, 최종 완료 게이트)
+
+모든 작업 카드 병합과 3단계 통합·회귀 시험을 마친 뒤에도 바로 완료를 선언하지 않고, **구현자와 독립된 감사관**이 초기 목표 대비 이탈 없음(`zero-drift`)을 전수 검증하는 사후 적대감사 루프를 최종 완료 게이트로 실행한다.
+
+1. **전수 대조 대상**:
+   - **초기 목표 원문 및 동결(`FREEZE`) 설계서**를 기준으로 다음 다섯 가지를 1:1 대조한다:
+     1. **실제 병합 코드**: 요구 기능·계약·보안·상태 전이가 우회·생략 없이 구현됐는지.
+     2. **실제 CI 워크플로**: 필수 빌드·시험·보안 게이트가 실제 CI 정의에 연결돼 그린으로 통과하는지.
+     3. **실제 영구 회귀 테스트**: 핵심 요구와 결함 시나리오가 영구 회귀 시험으로 고정됐는지.
+     4. **런타임 실호출처**: 새로 만든 핵심 모듈·핸들러가 테스트 외 실제 런타임 호출처(`> 0`)에 연결돼 죽은 코드가 아닌지.
+     5. **구조 복잡도(`review-preflight`)**: `.agents/skills/review-pass/scripts/review-preflight.mjs` 기준 미해소 리팩터링 요구나 허위 예외(waiver)가 없는지.
+2. **정직한 3분류 판정**:
+   - 감사 대상 모든 항목을 다음 셋 중 하나로 빠짐없이 분류한다:
+     - `CLOSED`: 초기 목표·동결 설계서대로 실제 코드·실 CI·영구 회귀 시험·런타임 실호출처가 모두 검증 완료됨.
+     - `PARTIAL`: 코어 코드·CI·시험은 완료됐으나 외부 환경·호스트 컷오버 등 저장소 밖 운영 절차만 남음(사유·잔여 조건 명시).
+     - `OPEN`: 코어 구현, 실제 CI 연결, 영구 회귀 시험, 런타임 실호출처, 복잡도 게이트 중 하나라도 갭이 남아 있음.
+3. **보강 루프(`FIX-N`) 및 최종 완료 선언 기준**:
+   - `OPEN > 0` 또는 CI 실패가 남으면 보강 카드(`FIX-N`)를 발행·구현·병합한 뒤 **사후 적대감사 2차(재감사)**를 수행한다.
+   - **`OPEN 0건` + 전 CI 그린 + 2연속 클린(또는 상한 5라운드 내 수렴)**을 달성하기 전에는 절대로 **"100% 완료"**를 선언하지 않는다. 상한 5라운드 내 미수렴 시 잔여 `OPEN` 항목과 근거를 그대로 공개하고 미완료 상태로 보고한다.
 
 ---
 
@@ -135,7 +165,8 @@ node scripts/oss-readiness.mjs .
 
 | 구분 | 기존 위치 | 이 문서가 보완한 내용 |
 |---|---|---|
-| 전역 규칙 | `.agents/context/agents-rules.json` (`conventions.development_approach`, `detail.sections["ai_workflow.documentation_impact_policy"]`) | 3단계 개발 순서(공통·인터페이스 선행 → 병렬 → 통합/IT/회귀), 사슬 완결, 같은 커밋 동시 수정 한 줄 규율 + 이 문서 링크 |
+| 전역 규칙 | `.agents/context/agents-rules.json` (`conventions.development_approach`, `conventions.zero_drift_audit_loop`, `detail.sections["ai_workflow.documentation_impact_policy"]`) | 4단계 개발 순서(설계 2-클린 동결 → 공통·인터페이스 선행 병렬 → 직렬 통합/IT/회귀 → 사후 독립 적대감사 2-클린 루프), 사슬 완결, 같은 커밋 동시 수정 한 줄 규율 + 이 문서 링크 |
+| 통합 리뷰 스킬 | `.agents/skills/review-pass/references/stage-profiles.md`, `consensus-and-convergence.md` | `integration` 단계 `post_implementation_audit_loop` 렌즈(`CLOSED`/`PARTIAL`/`OPEN` 분류, `OPEN > 0` 시 `FIX` 루프 후 2연속 클린 재감사, 상한 5라운드) 반영 |
 | 기여·역할 배정 | `.agents/context/contributing.yaml`, `.agents/context/development-model-routing.yaml` | 병렬 갈래별 worktree + 장부 줄, 의존성 통제, 직렬 통합·회귀 반영 |
 | 워크플로 | `.agents/workflows/issue-driven-development.yaml`, `.agents/workflows/development-cycle.yaml` | 단일 이슈 13단계의 Build/Review/Test/Sync 흐름에 공통·인터페이스 선행 및 갈래별 병렬 작업 절차 연결 |
 | 규칙 카탈로그 | `rules/evidence-driven-process.md`, `rules/qa-and-debug-logging.md` | `PC → SP/UC → RQ → FE → UT/IT/E2E → QC` 사슬 및 실패 우선 검증·회귀 절차와 결합 |
@@ -143,9 +174,10 @@ node scripts/oss-readiness.mjs .
 
 ---
 
-## 5. 착수·통합 전 점검표
+## 5. 착수·통합·완료 전 점검표
 
-- [ ] 1단계: `PC → SP/UC → RQ → FE`에서 공통 모듈과 인터페이스(API·자료 모양·계약)를 먼저 확정·구현·시험했는가?
-- [ ] 2단계: 병렬 갈래마다 독립 `git worktree`와 `work-ledger` 줄을 두고 서브에이전트·일꾼으로 실행했는가?
-- [ ] 3단계: 갈래를 직렬로 통합하며 계약 드리프트(`conform`), 통합 시험(`IT`/`E2E`), 회귀 시험(새 실패 0건)을 통과했는가?
+- [ ] 0~1단계(설계): 초기 목표 원문 대비 갭 분석과 설계 적대 리뷰(`design-review-depth.md`, Anti-Bloat)를 거쳐 **2연속 클린(`0 CRITICAL / 0 arch-contract HIGH`)**으로 설계를 동결(`FREEZE`)하고, `PC → SP/UC → RQ → FE` 공통 모듈·인터페이스를 선행 구현·시험했는가?
+- [ ] 2단계: 병렬 갈래마다 독립 `git worktree`와 `work-ledger` 줄을 두고 2층 일꾼으로 `RED→GREEN`·변이 검증·교차 모델 코드 리뷰(`evidence-first-review`)를 통과했는가?
+- [ ] 3단계: 갈래를 직렬로 통합하며 계약 이탈(`conform`), 통합 시험(`IT`/`E2E`), 회귀 시험(새 실패 0건)을 통과했는가?
+- [ ] 4단계(사후 적대감사 루프): 구현자와 독립된 감사관이 원문/동결 설계서 ↔ 실코드·실CI·영구 회귀 시험·런타임 실호출처(`> 0`)·`review-preflight`를 전수 대조해 `CLOSED`/`PARTIAL`/`OPEN`으로 분류하고, `OPEN 0건` + 전 CI 그린 + 2연속 클린(상한 5라운드 내)을 달성했는가?
 - [ ] 동시 갱신: `node scripts/check-guide-freshness.mjs --sync-check --commit HEAD`로 기능 코드 변경에 대응하는 문서·시험·링크가 같은 커밋에 포함됐는지 확인했는가?
