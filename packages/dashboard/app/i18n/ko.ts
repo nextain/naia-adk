@@ -241,6 +241,7 @@ export const ko = {
   "docs.docPath": "문서 경로",
   "docs.folderPath": "폴더 경로",
   "docs.filePath": "파일 경로",
+  "docs.goParentFolder": "상위 폴더로 이동",
   "docs.fitWidth": "화면 폭에 맞추기",
   "docs.actualSize": "원본 크기로 보기",
   "docs.fitWidthTitle": "클릭하면 화면 폭에 맞춥니다",

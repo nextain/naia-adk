@@ -242,6 +242,7 @@ export const en = {
   "docs.docPath": "Doc path",
   "docs.folderPath": "Folder path",
   "docs.filePath": "File path",
+  "docs.goParentFolder": "Go to parent folder",
   "docs.fitWidth": "Fit to width",
   "docs.actualSize": "View at actual size",
   "docs.fitWidthTitle": "Click to fit to width",
