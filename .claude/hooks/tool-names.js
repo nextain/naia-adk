@@ -21,7 +21,7 @@ const FILE_MUTATION = ["write", "edit", "multiedit", "notebookedit", "apply_patc
 
 /** 호스트 도구 이름을 `shell`, `file-mutation`, 또는 원래 잎 이름으로 옮긴다. */
 function normalizedToolName(name) {
-	const leaf = String(name || "").split(/[.:/]/).pop().toLowerCase();
+	const leaf = String(name || "").split(/(?:[.:/]|__)/).pop().toLowerCase();
 	if (SHELL.includes(leaf)) return "shell";
 	if (FILE_MUTATION.includes(leaf)) return "file-mutation";
 	return leaf;

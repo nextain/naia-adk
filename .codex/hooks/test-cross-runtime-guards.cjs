@@ -1331,6 +1331,104 @@ async function main() {
 					},
 				}, { cwd: ws });
 				assert.match(dupDiffRes?.block || "", /foo_copy\.js/, "edit.duplicateCodeFile must block diff payload creating duplicate file");
+
+				// 16. [R16 HIGH-1, MEDIUM-1, LOW-1]
+				// 16a. [HIGH-1] session-contract-gate.cjs unwraps chained clauses, wrappers, and inline sh -c / bash -c
+				const r16BoundBlockedCommands = [
+					"echo ok && cp -t docs src/a.js",
+					"true; mv src/a.js README.md",
+					"env cp -t docs src/a.js",
+					"env cp -t .agents/hooks/ src/a.js",
+					"VAR=1 cp -t /tmp/outside src/a.js",
+					"command cp src/a.js .agents/hooks/pwn.js",
+					"timeout 10 mv src/a.js /tmp/outside.js",
+					"nice touch .agents/session-contracts/pwn.json",
+					"nohup sed -i s/a/b/ .agents/hooks/x.js",
+					"env ln -s -t /tmp/outside src/a.js",
+					"env aws s3 cp a s3://b/c",
+					"env git add .agents/hooks/x.js",
+					'bash -c "cp -t .agents/hooks src/a.js"',
+				];
+				for (const cmd of r16BoundBlockedCommands) {
+					const res = sessionContractGate.decide({
+						cwd: ws,
+						session_id: "ses-r16-bound",
+						tool_name: "Bash",
+						tool_input: { command: cmd },
+					}, env, boundDeps);
+					assert.equal(res?.decision, "block", `bound session-contract-gate must block R16 probe: ${cmd}`);
+				}
+
+				assert.equal(
+					sessionContractGate.unboundOrdinaryShellAllowed("Bash", { command: "true; mv src/a.js README.md" }, ws),
+					false,
+					"unboundOrdinaryShellAllowed must reject chained mv",
+				);
+
+				const r16UnboundBlockedCommands = [
+					"env cp -t .agents/hooks/ src/a.js",
+					"VAR=1 cp -t /tmp/outside src/a.js",
+					"command cp src/a.js .agents/hooks/pwn.js",
+					"timeout 10 mv src/a.js /tmp/outside.js",
+					"nice touch .agents/session-contracts/pwn.json",
+					"nohup sed -i s/a/b/ .agents/hooks/x.js",
+					"env ln -s -t /tmp/outside src/a.js",
+					"env aws s3 cp a s3://b/c",
+					"env git add .agents/hooks/x.js",
+					'bash -c "cp -t .agents/hooks src/a.js"',
+				];
+				for (const cmd of r16UnboundBlockedCommands) {
+					assert.equal(
+						sessionContractGate.routineCommandAllowed("Bash", { command: cmd }, ws),
+						false,
+						`routineCommandAllowed must reject R16 probe: ${cmd}`,
+					);
+					assert.equal(
+						sessionContractGate.unboundOrdinaryShellAllowed("Bash", { command: cmd }, ws),
+						false,
+						`unboundOrdinaryShellAllowed must reject R16 probe: ${cmd}`,
+					);
+					const res = sessionContractGate.decide({
+						cwd: ws,
+						session_id: "ses-unbound-r16",
+						tool_name: "Bash",
+						tool_input: { command: cmd },
+					}, env, deps);
+					assert.equal(res?.decision, "block", `unbound session-contract-gate must block R16 probe: ${cmd}`);
+				}
+
+				// 16b. [MEDIUM-1] plan-review-write-targets.js reads input.diff and unquotes quoted unified-diff paths with spaces
+				const planReviewTargets = require(path.resolve(__dirname, "../../.claude/hooks/lib/plan-review-write-targets.js"));
+				const r16DiffExtracted = planReviewTargets.extractWriteTargets({
+					isShell: false,
+					toolInput: {
+						diff: [
+							'diff --git "a/src/a b.js" "b/src/a b.js"',
+							'--- "a/src/a b.js"',
+							'+++ "b/src/a b.js"',
+							"@@ -1 +1 @@",
+							"-old",
+							"+new",
+						].join("\n"),
+					},
+					cwd: ws,
+				});
+				assert.equal(r16DiffExtracted.unresolvedMutation, false, "plan-review-write-targets must resolve input.diff");
+				assert.deepEqual(
+					r16DiffExtracted.targets.map((t) => path.relative(ws, t.path).replace(/\\/g, "/")),
+					["src/a b.js"],
+					"plan-review-write-targets must cleanly unquote quoted diff paths with spaces",
+				);
+
+				// 16c. [LOW-1] _claude-edit-hook.js uses isFileMutationTool so search_replace, functions.Edit, mcp__fs__Write execute policy
+				for (const aliasTool of ["search_replace", "functions.Edit", "mcp__fs__Write"]) {
+					const aliasRes = runClaudeHook("design-doc-guard.js", {
+						tool_name: aliasTool,
+						tool_input: { file_path: path.join(ws, "docs/design/PLAN.md"), content: "# edit" },
+					});
+					assert.equal(aliasRes?.decision, "block", `design-doc-guard.js must block ${aliasTool} targeting docs/design/`);
+					assert.match(aliasRes.reason, /설계 문서 편집 차단/);
+				}
 			}
 		}
 

@@ -16,6 +16,7 @@ const {
 	SHELLS,
 	SHELL_ALT,
 } = require("./effective-argv.js");
+const { extractPatchPaths } = require("../../../.agents/hooks/policies/edit.js");
 
 const SHEBANG_SHELL_RE = new RegExp(`^#!\\s*/.*\\b(?:${SHELL_ALT})\\b`);
 
@@ -68,25 +69,7 @@ function repoRootOf(targetPath) {
 }
 
 function patchPaths(text) {
-	const out = [];
-	for (const line of String(text || "").split(/\r?\n/)) {
-		const codexMatch = line.match(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/) || line.match(/^\*\*\* Move to: (.+)$/);
-		if (codexMatch) {
-			out.push(codexMatch[1].trim());
-			continue;
-		}
-		const gitDiff = line.match(/^diff --git a\/(\S+) b\/(\S+)$/);
-		if (gitDiff) {
-			if (gitDiff[1] !== "/dev/null") out.push(gitDiff[1]);
-			if (gitDiff[2] !== "/dev/null") out.push(gitDiff[2]);
-			continue;
-		}
-		const unified = line.match(/^(?:\+\+\+|---) (?:[ab]\/)?([^\t\r\n]+)$/);
-		if (unified && unified[1] !== "/dev/null") {
-			out.push(unified[1].trim());
-		}
-	}
-	return out;
+	return extractPatchPaths(text);
 }
 
 function splitTopLevel(str, sep) {
@@ -678,7 +661,7 @@ function extractWriteTargets({ isShell, toolInput, cwd }) {
 			}
 		}
 	}
-	for (const patchBody of [input.input, input.patch, input.patchText, input.command, input.patch_text]) {
+	for (const patchBody of [input.input, input.patch, input.patchText, input.diff, input.command, input.patch_text]) {
 		for (const p of patchPaths(patchBody)) {
 			targets.push({ path: path.resolve(baseCwd, p), wholeRepo: false });
 		}
