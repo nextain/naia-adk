@@ -57,7 +57,7 @@ function clientRegistrySupports(cwd, client) {
 	if (client === "codex") shellMatchers.push("exec_command", "(?:.*[.:/]exec_command)", "(?:.*[.:/]shell_command)", "run_terminal_command");
 	const editMatchers = client === "codex"
 		? ["Edit", "MultiEdit", "Write", "NotebookEdit", "apply_patch", "search_replace"]
-		: ["Edit", "Write", "NotebookEdit", "apply_patch"];
+		: ["Edit", "MultiEdit", "Write", "NotebookEdit", "apply_patch"];
 	const preToolMatcher = [...new Set([...shellMatchers, ...editMatchers])].join("|");
 	const seen = [];
 	for (const [registeredEvent, entries] of Object.entries(registry.hooks)) {

@@ -123,7 +123,7 @@ function fixture() {
 				};
 			const matcher = directory === ".codex"
 				? "Bash|shell_command|exec_command|(?:.*[.:/]exec_command)|(?:.*[.:/]shell_command)|run_terminal_command|Edit|MultiEdit|Write|NotebookEdit|apply_patch|search_replace"
-				: "Bash|shell_command|Edit|Write|NotebookEdit|apply_patch";
+				: "Bash|shell_command|Edit|MultiEdit|Write|NotebookEdit|apply_patch";
 			return [eventName, [{ ...(eventName === "PreToolUse" ? { matcher } : {}), hooks: [hook] }]];
 		}));
 		fs.writeFileSync(path.join(cwd, directory, file), JSON.stringify({ hooks }));

@@ -22,7 +22,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|shell_command|Edit|Write|NotebookEdit|apply_patch",
+        "matcher": "Bash|shell_command|Edit|MultiEdit|Write|NotebookEdit|apply_patch",
         "hooks": [
           {
             "type": "command",
