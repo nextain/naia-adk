@@ -100,18 +100,34 @@ function reserved(p) {
 	return `[Harness] 보호 경로 차단: ${p}\n\n이 경로는 사람 전용입니다. 에이전트는 읽기·쓰기·실행을 할 수 없습니다.\n필요하면 사용자에게 직접 처리해 달라고 요청하세요.`;
 }
 
+const TARGET_PATH_KEYS = [
+	"file_path",
+	"filePath",
+	"path",
+	"target_file",
+	"filepath",
+	"file",
+	"filename",
+	"notebook_path",
+];
+
 function candidatePaths(data) {
 	const input = (data && (data.tool_input || data.parameters)) || {};
-	const paths = [input.file_path, input.filePath, input.path, input.notebook_path]
-		.filter((value) => typeof value === "string" && value.length > 0);
+	const paths = [];
+	for (const key of TARGET_PATH_KEYS) {
+		const value = input[key];
+		if (typeof value === "string" && value.length > 0) paths.push(value);
+	}
 	if (Array.isArray(input.edits)) {
 		for (const item of input.edits) {
 			if (!item || typeof item !== "object") continue;
-			const p = item.file_path ?? item.filePath ?? item.path;
-			if (typeof p === "string" && p.length > 0) paths.push(p);
+			for (const key of TARGET_PATH_KEYS) {
+				const p = item[key];
+				if (typeof p === "string" && p.length > 0) paths.push(p);
+			}
 		}
 	}
-	return paths;
+	return [...new Set(paths)];
 }
 
 function pathMatchesTarget(absPath, root, entry) {

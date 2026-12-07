@@ -40,9 +40,43 @@ const DEFAULT_AGENT_BANNED_PHRASES = [
   '정말 감사합니다',
 ] as const
 
-const FENCED_CODE_RE = /(^|\r?\n)([ \t]*)(`{3,}|~{3,})[^\r\n]*\r?\n(?:[\s\S]*?\r?\n)?[ \t]*\3[ \t]*(?=\r?\n|$)/g
+const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})(.*)$/
 const MARKDOWN_TABLE_RE = /^[ \t]*\|?.+\|.+\r?\n[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/m
 const PRECEDING_WORD_CHAR_RE = /[가-힣A-Za-z0-9]/
+
+function stripClosedFencedCodeBlocks(text: string): string {
+  const lines = String(text ?? '').split(/\r?\n/)
+  const out: string[] = []
+  let openChar: string | null = null
+  let openLen = 0
+  let fenceBuf: string[] = []
+
+  for (const line of lines) {
+    if (openChar === null) {
+      const m = line.match(FENCE_OPEN_RE)
+      if (m && !(m[1][0] === '`' && m[2].includes('`'))) {
+        openChar = m[1][0]
+        openLen = m[1].length
+        fenceBuf = [line]
+      } else {
+        out.push(line)
+      }
+    } else {
+      fenceBuf.push(line)
+      const trimmed = line.replace(/^[ \t]+|[ \t]+$/g, '')
+      if (trimmed.length >= openLen && [...trimmed].every((ch) => ch === openChar)) {
+        openChar = null
+        openLen = 0
+        fenceBuf = []
+      }
+    }
+  }
+
+  if (openChar !== null && fenceBuf.length > 0) {
+    out.push(...fenceBuf)
+  }
+  return out.join('\n')
+}
 
 function containsBannedPhrase(text: string, phrase: string): boolean {
   if (!phrase) return false
@@ -58,7 +92,7 @@ function containsBannedPhrase(text: string, phrase: string): boolean {
 }
 
 export function evaluateAgentPostGuard(content: string, guardOpts?: MessengerPostGuardOptions, env: NodeJS.ProcessEnv = process.env): string[] {
-  const stripped = content.replace(FENCED_CODE_RE, '$1')
+  const stripped = stripClosedFencedCodeBlocks(content)
   const phrases: string[] = []
   if (guardOpts?.useDefaults !== false) phrases.push(...DEFAULT_AGENT_BANNED_PHRASES)
   if (Array.isArray(guardOpts?.bannedPhrases)) phrases.push(...guardOpts.bannedPhrases)
