@@ -365,6 +365,24 @@ independent arbitration and source-evidence verification run. Only a remaining m
 decision pauses for user input, after which the same loop iteration resumes.
 All prior state (known_issues, review_log, consecutive_clean) is preserved.
 
+### 6.7 Post-Implementation Adversarial Audit Loop (`integration`)
+
+At `integration`, `post_implementation_audit_loop` enforces zero-drift convergence against the
+verbatim original goal and frozen (`FREEZE`) design before completion can be declared:
+
+1. **Exhaustive audit**: Compare original goal / frozen design against merged code, real CI
+   workflows, permanent regression tests, non-test runtime callers (`> 0`), and `review-preflight`.
+2. **Item classification**: Mark every requirement `CLOSED`, `PARTIAL` (external environment or
+   host cutover only), or `OPEN` (core/CI/test/runtime-caller/complexity gap).
+3. **Convergence gate**:
+   - If `OPEN > 0` or any real CI check fails, reset `consecutive_clean = 0`, issue and merge
+     remediation cards (`FIX-N`), and re-run the adversarial audit.
+   - Completion (`100% done`) requires **`OPEN 0` + all real CI green + 2-clean** (2 consecutive
+     clean audit rounds).
+   - **Hard round cap**: capped at **5 rounds** (`max_rounds: 5` for the post-implementation audit
+     loop). If still unconverged after 5 rounds, stop as `NOT_CLEAN` and report all remaining
+     `OPEN` items with primary evidence.
+
 ---
 
 ## 7. Graceful Degradation
