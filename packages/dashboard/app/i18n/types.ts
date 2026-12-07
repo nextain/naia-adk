@@ -243,6 +243,7 @@ export type TranslationKey =
   | "docs.docPath"
   | "docs.folderPath"
   | "docs.filePath"
+  | "docs.goParentFolder"
   | "docs.fitWidth"
   | "docs.actualSize"
   | "docs.fitWidthTitle"
