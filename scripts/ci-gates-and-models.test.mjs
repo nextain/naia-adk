@@ -84,3 +84,34 @@ test('ci.yml isolates E2E, native harness, registered gate, and verification har
     );
   }
 });
+
+test('ci.yml harness-gates runs all 7 regression tests and skills-index ghost check', () => {
+  const yaml = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const jobs = parseTopLevelCiJobs(yaml);
+  const harnessGates = jobs.get('harness-gates');
+  assert.ok(harnessGates, 'ci.yml must define a harness-gates job');
+
+  // Collect all commands executed by harness-gates (expanding pnpm script references).
+  const scripts = pkg.scripts || {};
+  let expanded = harnessGates;
+  for (const [name, cmd] of Object.entries(scripts)) {
+    if (harnessGates.includes(`pnpm ${name}`) || harnessGates.includes(`pnpm run ${name}`)) {
+      expanded += `\n${cmd}`;
+    }
+  }
+
+  const requiredTests = [
+    'tests/design-review-depth.test.mjs',
+    'scripts/ci-gates-and-models.test.mjs',
+    '.claude/hooks/test/beh-stop-readiness.test.cjs',
+    '.agents/skills/review-pass/tests/invoke-reviewer-cli.test.mjs',
+    'scripts/goal-stall-watch.test.mjs',
+    'scripts/work-ledger/quint-invariants.test.mjs',
+    'scripts/check-skills-index.test.mjs',
+  ];
+  for (const rel of requiredTests) {
+    assert.ok(expanded.includes(rel), `harness-gates must execute ${rel}`);
+  }
+  assert.ok(expanded.includes('scripts/check-skills-index.mjs'), 'harness-gates must execute scripts/check-skills-index.mjs');
+});

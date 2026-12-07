@@ -127,6 +127,10 @@ jobs:
           NODE
       - name: Native harness, session isolation, and request-contract gates
         run: pnpm test:harness-native
+      - name: Harness regression tests
+        run: pnpm test:harness-regressions
+      - name: Skills index ghost check (R1-6)
+        run: pnpm check:skills-index
       - name: Approval plan deploy gate and registered executor
         run: pnpm test:registered-gate
       - name: Naia account document translation adapter

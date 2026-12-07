@@ -10,7 +10,7 @@
  * Escape (always available, by design — self-hosted enforcement only raises
  * cost/visibility, plan §0): dispose each item, OR release the session
  * (`rm .claude/beh-on` / BEH=off / `.claude/no-harness`), OR user-auth reset
- * (`.claude/beh-reset`). Fail-safe: any error → exit 0 (never trap on a bug).
+ * (`.claude/beh-reset`). Fail-closed on runtime/schema error when enabled.
  * Opt-in per session (`.claude/beh-on`).
  */
 const fs = require("fs");
@@ -32,37 +32,63 @@ const UNFINISHED_LEDGER_STATUSES = new Set([
 	"failed",
 ]);
 
-function countOpenWorkLedgerCards(cwd, data) {
-	const candidates = [];
+function inspectWorkLedgers(cwd, data) {
+	const explicit = [];
 	if (typeof data.work_ledger_path === "string" && data.work_ledger_path.trim()) {
-		candidates.push(path.resolve(cwd, data.work_ledger_path.trim()));
+		explicit.push(path.resolve(cwd, data.work_ledger_path.trim()));
 	}
 	if (typeof process.env.ADK_WORK_LEDGER_PATH === "string" && process.env.ADK_WORK_LEDGER_PATH.trim()) {
-		candidates.push(path.resolve(cwd, process.env.ADK_WORK_LEDGER_PATH.trim()));
+		explicit.push(path.resolve(cwd, process.env.ADK_WORK_LEDGER_PATH.trim()));
 	}
-	candidates.push(path.join(cwd, ".agents", "work-ledger", "ledger.json"));
 
-	let count = 0;
+	const candidates = [...explicit];
+	const corruptFiles = [];
+	if (explicit.length === 0) {
+		const workLedgerDir = path.join(cwd, ".agents", "work", "ledger");
+		if (fs.existsSync(workLedgerDir)) {
+			try {
+				const entries = fs
+					.readdirSync(workLedgerDir, { withFileTypes: true })
+					.filter((ent) => ent.isFile() && ent.name.endsWith(".json"))
+					.sort((a, b) => a.name.localeCompare(b.name));
+				for (const ent of entries) {
+					candidates.push(path.join(workLedgerDir, ent.name));
+				}
+			} catch (err) {
+				corruptFiles.push({ file: workLedgerDir, error: err && err.message ? err.message : String(err) });
+			}
+		}
+		candidates.push(path.join(cwd, ".agents", "work-ledger", "ledger.json"));
+	}
+
+	let openCount = 0;
 	const seen = new Set();
 	for (const filePath of candidates) {
 		if (seen.has(filePath) || !fs.existsSync(filePath)) continue;
 		seen.add(filePath);
 		try {
 			const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-			const items = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
-			for (const item of items) {
-				if (item && UNFINISHED_LEDGER_STATUSES.has(item.status)) count += 1;
+			if (parsed === null || typeof parsed !== "object") {
+				corruptFiles.push({ file: filePath, error: "ledger JSON must be an object or array" });
+				continue;
 			}
-		} catch {
-			/* ignore unreadable ledger */
+			const items = Array.isArray(parsed) ? parsed : Array.isArray(parsed.items) ? parsed.items : null;
+			if (!items) {
+				corruptFiles.push({ file: filePath, error: "ledger JSON missing items array" });
+				continue;
+			}
+			for (const item of items) {
+				if (item && UNFINISHED_LEDGER_STATUSES.has(item.status)) openCount += 1;
+			}
+		} catch (err) {
+			corruptFiles.push({ file: filePath, error: err && err.message ? err.message : String(err) });
 		}
 	}
-	return count;
+	return { openCount, corruptFiles };
 }
 
-function buildStopReadinessState(cwd, data, progress) {
+function buildStopReadinessState(cwd, data, progress, workLedgerCount) {
 	const undisposedScopeCount = (progress.scope_items || []).filter((it) => !beh.DISPOSED.has(it.state)).length;
-	const workLedgerCount = countOpenWorkLedgerCards(cwd, data);
 	const merged = {
 		...(progress.stop_readiness && typeof progress.stop_readiness === "object" ? progress.stop_readiness : {}),
 		...(data.stop_readiness && typeof data.stop_readiness === "object" ? data.stop_readiness : {}),
@@ -156,10 +182,20 @@ async function main() {
 		data.stop_readiness_policy && typeof data.stop_readiness_policy === "object"
 			? data.stop_readiness_policy
 			: stopReadiness.DEFAULT_STOP_READINESS_POLICY;
-	const stopEval = stopReadiness.evaluateStopReadiness(buildStopReadinessState(cwd, data, progress), stopPolicy);
+	const workLedger = inspectWorkLedgers(cwd, data);
+	const stopEval = stopReadiness.evaluateStopReadiness(
+		buildStopReadinessState(cwd, data, progress, workLedger.openCount),
+		stopPolicy,
+	);
 	const stopDecision = stopReadiness.formatStopHookDecision(stopEval);
 
-	if (result.blockTermination || result.hardStop || completion.incomplete.length > 0 || !stopEval.allowStop) {
+	if (
+		result.blockTermination ||
+		result.hardStop ||
+		completion.incomplete.length > 0 ||
+		!stopEval.allowStop ||
+		workLedger.corruptFiles.length > 0
+	) {
 		const reasons = [
 			result.hardStop ? result.hardStopReason : "[BEH] 종료 차단 (termination gate).",
 			...result.injects.filter((i) => i.invariant === "blocked_termination").map((i) => i.message),
@@ -167,6 +203,9 @@ async function main() {
 		];
 		if (!stopEval.allowStop && stopDecision.reason) {
 			reasons.push(`[STOP-READINESS] ${stopDecision.reason}`);
+		}
+		for (const corrupt of workLedger.corruptFiles) {
+			reasons.push(`[STOP-READINESS] unreadable/corrupt work-ledger: ${corrupt.file} (${corrupt.error})`);
 		}
 		reasons.push(
 			"해제: 각 항목 disposition(done/deferred/abandoned) + 유효 검증 receipt | 세션 해제(rm .claude/beh-on) | 사용자 reset(touch .claude/beh-reset).",
@@ -180,4 +219,12 @@ async function main() {
 	}
 	process.exit(0); //  allow stop
 }
-main().catch(() => process.exit(0));
+main().catch((err) => {
+	const detail = err && err.message ? err.message : String(err || "unknown error");
+	const reason = [
+		`[BEH] 종료 차단 (fail-closed): ${detail}`,
+		"해제: 오류 원인 수정 | 세션 해제(rm .claude/beh-on) | 사용자 reset(touch .claude/beh-reset).",
+	].join("\n");
+	process.stdout.write(JSON.stringify({ decision: "block", reason }));
+	process.exit(0);
+});
