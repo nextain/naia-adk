@@ -49,6 +49,17 @@ test('post-guard does NOT strip unclosed code fences (single-message bypass regr
   const resTable = checkPostGuard(unclosedTable, { blockTables: true });
   assert.equal(resTable.ok, false, 'unclosed fence must not hide markdown table');
   assert.equal(resTable.violations[0].kind, 'markdown_table');
+
+  // Unclosed 4-backtick opener wrapping an inner 3-backtick block must NOT strip the inner lines
+  const unclosedNested = '````md\n```\n완벽합니다!\n```';
+  const resNested = checkPostGuard(unclosedNested);
+  assert.equal(resNested.ok, false, 'unclosed 4-backtick fence with inner 3-backtick lines must not strip banned phrase');
+  assert.equal(resNested.violations[0].match, '완벽합니다');
+
+  // Properly closed 4-backtick fence wrapping an inner 3-backtick block IS stripped
+  const closedNested = '````md\n```\n완벽합니다!\n```\n````';
+  const resClosedNested = checkPostGuard(closedNested);
+  assert.equal(resClosedNested.ok, true, 'properly closed 4-backtick fence should be stripped');
 });
 
 test('post-guard loads banned_phrases from NegativePromptsConfig file and respects enabled_scopes', () => {

@@ -680,6 +680,79 @@ async function main() {
 			});
 			assert.equal(wfOk.status, 0, wfOk.stderr);
 			assert.equal(wfOk.stdout.trim(), "", "web-fetch-guard.js must allow safe https URL");
+
+			// 11. [R11 HIGH-1 & MEDIUM-1 & MEDIUM-2] URL/token isolation, web_fetch parity, target_file parity
+			const { checkWebFetchGuard } = require(path.join(ROOT, ".agents", "hooks", "policies", "web-fetch.js"));
+			const prodHost = ["naia-gateway-999999", "us-central1", "run", "app"].join(".");
+			const devHost = ["naia-gateway-dev-1", "us-central1", "run", "app"].join(".");
+
+			// 11a. All 8 R11 HIGH-1 probes: 6 web-fetch hostname isolation + 2 edit.js delimiter isolation
+			const webFetchBypassProbes = [
+				`https://${prodHost}?env=naia-gateway-dev-1`,
+				`https://${prodHost}#naia-gateway-dev-1`,
+				`https://${prodHost}/naia-gateway-dev-1`,
+				`https://naia-gateway-dev-1@${prodHost}/`,
+				"http://169.254.169.254?meta",
+				"http://user@169.254.169.254/",
+			];
+			for (const probeUrl of webFetchBypassProbes) {
+				const hit = checkWebFetchGuard({ url: probeUrl });
+				assert.ok(hit && hit.reason, `checkWebFetchGuard must block R11 probe: ${probeUrl}`);
+			}
+			assert.equal(checkWebFetchGuard({ url: `https://${devHost}/health` }), null, "dev gateway URL must remain allowed in checkWebFetchGuard");
+
+			const editDelimiterProbes = [
+				`URLS=https://${devHost}|https://${prodHost}\n`,
+				`GATEWAY_URL=https://naia-gateway-dev-1@${prodHost}/\n`,
+			];
+			for (const probeContent of editDelimiterProbes) {
+				const hit = editPolicies.prodGateway({
+					tool_input: {
+						file_path: path.join(ws, ".env.local"),
+						content: probeContent,
+					},
+				});
+				assert.match(hit?.block || "", /prod 게이트웨이/, `prodGateway must block R11 delimiter probe: ${probeContent.trim()}`);
+			}
+
+			// 11b. [R11 MEDIUM-1] web_fetch tool-name normalization in session-contract-gate
+			const wfLower = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r11",
+				tool_name: "web_fetch",
+				tool_input: { url: `https://${prodHost}?env=naia-gateway-dev-1` },
+			}, env, deps);
+			assert.equal(wfLower?.decision, "block", "session-contract-gate must block web_fetch tool name");
+			assert.match(wfLower.reason, /prod 게이트웨이/);
+
+			// 11c. [R11 MEDIUM-2] target_file key on prodGateway and designDoc
+			const targetFileProd = editPolicies.prodGateway({
+				tool_input: {
+					target_file: path.join(ws, ".env.local"),
+					content: `GATEWAY_URL=https://${prodHost}\n`,
+				},
+			});
+			assert.match(targetFileProd?.block || "", /prod 게이트웨이/, "prodGateway must inspect target_file");
+
+			const targetFileDesign = editPolicies.designDoc({
+				cwd: ws,
+				tool_input: {
+					target_file: path.join(ws, "docs", "design", "spec.md"),
+					content: "# changed\n",
+				},
+			}, { unlockFile: designUnlock });
+			assert.match(targetFileDesign?.block || "", /설계 문서 편집 차단/, "designDoc must inspect target_file");
+
+			const targetFileSessionDesign = sessionContractGate.decide({
+				cwd: ws,
+				session_id: null,
+				tool_name: "Edit",
+				tool_input: {
+					target_file: path.join(ws, "docs", "design", "spec.md"),
+					new_string: "# changed\n",
+				},
+			}, env, deps);
+			assert.equal(targetFileSessionDesign?.decision, "block", "session-contract-gate must inspect target_file for designDoc");
 		}
 
 		console.log("test-cross-runtime-guards: PASS");

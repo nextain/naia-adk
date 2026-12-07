@@ -41,6 +41,7 @@ function normalizedToolName(name) {
 	// `run_terminal_command` and `search_replace` are Grok Build's names for Bash and Edit/Write.
 	if (["bash", "shell_command", "exec_command", "run_terminal_command"].includes(leaf)) return "shell";
 	if (["write", "edit", "multiedit", "notebookedit", "apply_patch", "search_replace"].includes(leaf)) return "file-mutation";
+	if (leaf === "web_fetch" || leaf === "webfetch" || /__web_?fetch$/.test(leaf)) return "webfetch";
 	return leaf;
 }
 
@@ -266,15 +267,32 @@ function entrypointMutationOutsideHelper(toolName, toolInput, cwd) {
 	return mentionsEntry && mutates;
 }
 
+const TARGET_PATH_KEYS = [
+	"file_path",
+	"filePath",
+	"path",
+	"target_file",
+	"filepath",
+	"file",
+	"filename",
+	"notebook_path",
+];
+
 function fileMutationTargets(toolInput) {
 	const targets = [];
-	const directPath = toolInput?.file_path || toolInput?.filePath || toolInput?.path;
-	if (directPath) targets.push(directPath);
-	if (Array.isArray(toolInput?.edits)) {
-		for (const item of toolInput.edits) {
-			if (!item || typeof item !== "object") continue;
-			const p = item.file_path ?? item.filePath ?? item.path;
+	if (toolInput && typeof toolInput === "object") {
+		for (const key of TARGET_PATH_KEYS) {
+			const p = toolInput[key];
 			if (typeof p === "string" && p.length > 0) targets.push(p);
+		}
+		if (Array.isArray(toolInput.edits)) {
+			for (const item of toolInput.edits) {
+				if (!item || typeof item !== "object") continue;
+				for (const key of TARGET_PATH_KEYS) {
+					const p = item[key];
+					if (typeof p === "string" && p.length > 0) targets.push(p);
+				}
+			}
 		}
 	}
 	for (const target of patchTargets(toolInput)) {

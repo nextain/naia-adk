@@ -31,17 +31,31 @@ function extractPatchPaths(raw) {
 	return paths;
 }
 
+const TARGET_PATH_KEYS = [
+	"file_path",
+	"filePath",
+	"path",
+	"target_file",
+	"filepath",
+	"file",
+	"filename",
+	"notebook_path",
+];
+
 function extractTargetPaths(data) {
 	const input = data?.tool_input || data?.parameters || {};
 	const paths = [];
-	for (const p of [input.file_path, input.filePath, input.path]) {
+	for (const key of TARGET_PATH_KEYS) {
+		const p = input[key];
 		if (typeof p === "string" && p.length > 0) paths.push(p);
 	}
 	if (Array.isArray(input.edits)) {
 		for (const e of input.edits) {
 			if (!e || typeof e !== "object") continue;
-			const p = e.file_path ?? e.filePath ?? e.path;
-			if (typeof p === "string" && p.length > 0) paths.push(p);
+			for (const key of TARGET_PATH_KEYS) {
+				const p = e[key];
+				if (typeof p === "string" && p.length > 0) paths.push(p);
+			}
 		}
 	}
 	for (const patchField of [input.patch, input.patchText, input.command, input.input]) {
@@ -146,10 +160,17 @@ function prodGateway(data) {
 		"800749e91c9a52d265927d03d0b4281052da96c898a7607d3feb9c969e6230de";
 	const sha256 = (s) => createHash("sha256").update(s, "utf8").digest("hex");
 	const contentToCheck = extractEditContent(data);
-	const nonDevContent = contentToCheck.replace(/naia-gateway-dev-[^\s"'`<>,;)\]]*/gi, "");
-	const hasProdUrl =
-		/naia-gateway-\d{6,}\.[a-z0-9-]+\.run\.app/i.test(nonDevContent) &&
-		nonDevContent.toLowerCase().includes(PROD_GATEWAY_HOST_FRAGMENT.toLowerCase());
+	const PROD_GATEWAY_URL_RE = /naia-gateway-\d{6,}\.[a-z0-9-]+\.run\.app/i;
+	const prodHostFragLower = PROD_GATEWAY_HOST_FRAGMENT.toLowerCase();
+	const gatewayTokens = contentToCheck.match(/naia-gateway-[a-z0-9-]+(?:\.[a-z0-9-]+)*/gi) || [];
+	const hasProdUrl = gatewayTokens.some((token) => {
+		const lower = token.toLowerCase();
+		return (
+			!lower.startsWith("naia-gateway-dev-") &&
+			PROD_GATEWAY_URL_RE.test(token) &&
+			lower.includes(prodHostFragLower)
+		);
+	});
 	const hasProdKey = [...contentToCheck.matchAll(/[A-Za-z0-9_-]{20,}/g)].some(
 		(m) => sha256(m[0]) === PROD_MASTER_KEY_SHA256,
 	);

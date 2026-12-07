@@ -20,7 +20,7 @@
         { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/.claude/hooks/gcs-guard.js\"" },
         { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/templates/claude-user-profile/hooks/guard-runpod-create.cjs\"" }
       ] },
-      { "matcher": "Edit|MultiEdit|Write", "hooks": [
+      { "matcher": "Edit|MultiEdit|Write|NotebookEdit", "hooks": [
         { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/.claude/hooks/prod-gateway-guard.js\"" }
       ] },
       { "matcher": "Bash|Edit|Write|NotebookEdit|MultiEdit|apply_patch", "hooks": [
@@ -32,6 +32,9 @@
       ] },
       { "matcher": "Task|Agent|Workflow", "hooks": [
         { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/templates/claude-user-profile/hooks/subagent-model-guard.cjs\"" }
+      ] },
+      { "matcher": "WebFetch", "hooks": [
+        { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/.claude/hooks/web-fetch-guard.js\"" }
       ] },
       { "hooks": [
         { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/templates/claude-user-profile/hooks/cost-guard.cjs\" PreToolUse" }

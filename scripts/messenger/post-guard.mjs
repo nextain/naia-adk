@@ -16,9 +16,43 @@ export const DEFAULT_BANNED_PHRASES = Object.freeze([
   '정말 감사합니다',
 ]);
 
-const FENCED_CODE_RE = /(^|\r?\n)([ \t]*)(`{3,}|~{3,})[^\r\n]*\r?\n(?:[\s\S]*?\r?\n)?[ \t]*\3[ \t]*(?=\r?\n|$)/g;
+const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
 const MARKDOWN_TABLE_RE = /^[ \t]*\|?.+\|.+\r?\n[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/m;
 const PRECEDING_WORD_CHAR_RE = /[가-힣A-Za-z0-9]/;
+
+export function stripClosedFencedCodeBlocks(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const out = [];
+  let openChar = null;
+  let openLen = 0;
+  let fenceBuf = [];
+
+  for (const line of lines) {
+    if (openChar === null) {
+      const m = line.match(FENCE_OPEN_RE);
+      if (m && !(m[1][0] === '`' && m[2].includes('`'))) {
+        openChar = m[1][0];
+        openLen = m[1].length;
+        fenceBuf = [line];
+      } else {
+        out.push(line);
+      }
+    } else {
+      fenceBuf.push(line);
+      const trimmed = line.replace(/^[ \t]+|[ \t]+$/g, '');
+      if (trimmed.length >= openLen && [...trimmed].every((ch) => ch === openChar)) {
+        openChar = null;
+        openLen = 0;
+        fenceBuf = [];
+      }
+    }
+  }
+
+  if (openChar !== null && fenceBuf.length > 0) {
+    out.push(...fenceBuf);
+  }
+  return out.join('\n');
+}
 
 export function containsBannedPhrase(text, phrase) {
   if (!phrase) return false;
@@ -34,7 +68,7 @@ export function containsBannedPhrase(text, phrase) {
 }
 
 export function stripFencedCodeBlocks(content) {
-  return String(content ?? '').replace(FENCED_CODE_RE, '$1');
+  return stripClosedFencedCodeBlocks(content);
 }
 
 export function hasMarkdownTable(content) {
