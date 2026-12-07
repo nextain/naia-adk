@@ -635,11 +635,20 @@ export class MessengerStore {
     const limit = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 20));
     const unreadOnly = Boolean(opts?.unreadOnly);
     const targetId = actor.id.toLowerCase();
+    const unreadCond = `NOT (m.author_id=? AND m.author_kind=?)
+            AND m.id > MAX(
+              COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=m.channel_id AND reader_id=? AND reader_kind=?), ''),
+              CASE
+                WHEN m.thread_root_id IS NOT NULL
+                THEN COALESCE((SELECT last_message_id FROM thread_read_cursors WHERE thread_root_id=m.thread_root_id AND reader_id=? AND reader_kind=?), '')
+                ELSE ''
+              END
+            )`;
+    const unreadParams = [actor.id, actor.kind, actor.id, actor.kind, actor.id, actor.kind];
     const rows = this.db.prepare(`
       SELECT m.id AS message_id, m.channel_id, m.author_id, m.author_kind, m.body, m.created_at, m.thread_root_id,
         CASE
-          WHEN NOT (m.author_id=? AND m.author_kind=?)
-            AND m.id > COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=m.channel_id AND reader_id=? AND reader_kind=?), '')
+          WHEN ${unreadCond}
           THEN 1 ELSE 0
         END AS is_unread
       FROM message_mentions mm
@@ -649,13 +658,13 @@ export class MessengerStore {
         AND c.deleted_at IS NULL
         AND m.deleted_at IS NULL
         AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?))
-        ${unreadOnly ? "AND NOT (m.author_id=? AND m.author_kind=?) AND m.id > COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=m.channel_id AND reader_id=? AND reader_kind=?), '')" : ''}
+        ${unreadOnly ? `AND ${unreadCond}` : ''}
       ORDER BY m.id DESC
       LIMIT ?
     `).all(
       ...(unreadOnly
-        ? [actor.id, actor.kind, actor.id, actor.kind, targetId, actor.id, actor.kind, actor.id, actor.kind, actor.id, actor.kind, limit]
-        : [actor.id, actor.kind, actor.id, actor.kind, targetId, actor.id, actor.kind, limit])
+        ? [...unreadParams, targetId, actor.id, actor.kind, ...unreadParams, limit]
+        : [...unreadParams, targetId, actor.id, actor.kind, limit])
     ) as any[];
     return rows
       .filter(r => this.canAccess(String(r.channel_id), actor))
