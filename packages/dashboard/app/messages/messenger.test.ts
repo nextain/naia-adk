@@ -3174,4 +3174,65 @@ describe("Composer draft clear & error recovery helpers", () => {
     assert.equal(preserved.error, "네트워크 오류")
     assert.equal(preserved.sending, false)
   })
+
+  it("isImeEchoDuringSend distinguishes IME composition echo from explicit user re-edit during send (FE-19)", async () => {
+    const mod = (await import("./Composer.tsx")) as Record<string, unknown>
+    assert.equal(
+      typeof mod.isImeEchoDuringSend,
+      "function",
+      "isImeEchoDuringSend must be exported from Composer.tsx",
+    )
+    const isImeEchoDuringSend = mod.isImeEchoDuringSend as (params: {
+      composing: boolean
+      inputType?: string
+      sendTickCleared: boolean
+      nextText: string
+      sentBody: string
+    }) => boolean
+
+    // Active IME composition -> IME echo
+    assert.equal(
+      isImeEchoDuringSend({
+        composing: true,
+        inputType: "insertText",
+        sendTickCleared: true,
+        nextText: "안녕하세요",
+        sentBody: "안녕하세요",
+      }),
+      true,
+    )
+    // insertCompositionText inputType -> IME echo
+    assert.equal(
+      isImeEchoDuringSend({
+        composing: false,
+        inputType: "insertCompositionText",
+        sendTickCleared: true,
+        nextText: "안녕하세요",
+        sentBody: "안녕하세요",
+      }),
+      true,
+    )
+    // Same-tick echo of identical sentBody before sendTickCleared -> IME echo
+    assert.equal(
+      isImeEchoDuringSend({
+        composing: false,
+        inputType: "insertText",
+        sendTickCleared: false,
+        nextText: "  안녕하세요  ",
+        sentBody: "안녕하세요",
+      }),
+      true,
+    )
+    // FE-19: user explicitly re-typed the exact same sentence after send tick cleared -> NOT IME echo
+    assert.equal(
+      isImeEchoDuringSend({
+        composing: false,
+        inputType: "insertText",
+        sendTickCleared: true,
+        nextText: "같은 문장",
+        sentBody: "같은 문장",
+      }),
+      false,
+    )
+  })
 })
