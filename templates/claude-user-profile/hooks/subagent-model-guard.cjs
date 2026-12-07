@@ -8,19 +8,20 @@ const os = require("node:os");
 const path = require("node:path");
 
 const POLICY_FILE = "subagent-model-policy.json";
-const OFF_VALUES = new Set(["off", "0", "false", "no"]);
 const DEFAULT_POLICY = Object.freeze({
 	allowedModels: Object.freeze(["haiku", "sonnet"]),
 	requireExplicitModel: true,
 	requireBrief: true,
 	overrideFile: "allow-upper-subagent-until",
 	maxOverrideHours: 24,
+	allowOverride: true,
 });
 const TARGET_TOOLS = new Set(["agent", "task", "workflow"]);
 const MAX_DATE_MS = 8.64e15;
 
-function disabled(env = process.env) {
-	return OFF_VALUES.has(String(env.CLAUDE_SUBAGENT_MODEL_GUARD || "").trim().toLowerCase());
+// Env-var bypasses (e.g. CLAUDE_SUBAGENT_MODEL_GUARD=off) are intentionally disallowed.
+function disabled() {
+	return false;
 }
 
 function isTargetTool(toolName) {
@@ -56,6 +57,7 @@ function normalizePolicy(value) {
 			: DEFAULT_POLICY.requireBrief,
 		overrideFile: normalizeOverrideFile(parsed.overrideFile),
 		maxOverrideHours,
+		allowOverride: typeof parsed.allowOverride === "boolean" ? parsed.allowOverride : DEFAULT_POLICY.allowOverride,
 	};
 }
 
@@ -131,6 +133,17 @@ function parseIsoTimestamp(value) {
 }
 
 function readOverride(overridePath, now, maxOverrideHours) {
+	let stat;
+	try {
+		stat = fs.lstatSync(overridePath);
+	} catch {
+		return { active: false, state: "missing" };
+	}
+	if (stat.isSymbolicLink()) return { active: false, state: "symlink" };
+	if (!stat.isFile()) return { active: false, state: "invalid" };
+	if (process.platform !== "win32" && (stat.mode & 0o002) !== 0) {
+		return { active: false, state: "world_writable" };
+	}
 	let raw;
 	try {
 		raw = fs.readFileSync(overridePath, "utf8");
@@ -165,6 +178,7 @@ function overrideCandidates(policy, home) {
 }
 
 function findActiveOverride(policy, { home, env, now }) {
+	if (policy.allowOverride === false) return null;
 	const homeDirectory = path.resolve(home || env.HOME || os.homedir());
 	const results = overrideCandidates(policy, homeDirectory)
 		.map((filePath) => ({ filePath, ...readOverride(filePath, now, policy.maxOverrideHours) }))

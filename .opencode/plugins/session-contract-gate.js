@@ -9,9 +9,10 @@
  * `decide()`) and its verdict is applied by throwing, which is how an
  * opencode plugin blocks a tool.
  *
- * What is governed: `bash`, `edit`, `multiedit`, `write`, `apply_patch`.
- * Read-only tools (`read`, `glob`, `grep`, `webfetch`, …) never reach the
- * gate. `task` is handled by the worker fan-out guard, not here.
+ * What is governed: `bash`, `edit`, `multiedit`, `write`, `apply_patch`, `webfetch`.
+ * Read-only local tools (`read`, `glob`, `grep`, `notebookread`) are checked
+ * against protected-paths before returning. `task` is handled by the worker
+ * fan-out guard, not here.
  *
  * Compaction: opencode announces a finished compaction through
  * `experimental.compaction.autocontinue`. The session baseline epoch is
@@ -66,6 +67,9 @@ export function toGateEvent(input, args, directory) {
 	} else if (tool === "apply_patch") {
 		toolName = "apply_patch";
 		toolInput = { ...a, patch: a.patchText ?? a.patch ?? a.input };
+	} else if (tool === "webfetch") {
+		toolName = "WebFetch";
+		toolInput = { ...a, url: a.url ?? a.uri ?? "" };
 	} else {
 		return null;
 	}

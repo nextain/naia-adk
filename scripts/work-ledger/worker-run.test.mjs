@@ -10,10 +10,11 @@ import { changeLedger, main as ledgerMain, readLedger, validateLedger } from "./
 import { watch } from "./ledger-watch.mjs";
 import { plan as planDueTimers, reconcileCurrent } from "./due-timer.mjs";
 import { approveFixture } from "./due-test-helper.mjs";
-import { tick as driveTick } from "./drive.mjs";
+import { tick as driveTick, validateCardRequiredSkills } from "./drive.mjs";
 import { isInitialCapacityRefusal, openWorkerPrompt, readNativeResult, requireFreshInvocation } from "./native-session-result.mjs";
 import {
   detectTool,
+  evaluatePostworkGate,
   execWorkerRun,
   finishWorkerRun,
   listWorkerRuns,
@@ -1122,4 +1123,46 @@ test("CLI execution: worker-run.mjs start/finish/list/reconcile with injected fa
   assert.equal(reconciled.closed.length, 1);
   assert.equal(reconciled.closed[0].status, "failed");
   assert.equal(reconciled.closed[0].reason, "unit-missing");
+});
+
+test("R1-4/R1-6 wiring: required_skills validation and postwork-gate (verification_tier + review-preflight)", async () => {
+  const { root } = await setup();
+  await mkdir(path.join(root, ".agents", "context"), { recursive: true });
+  await mkdir(path.join(root, ".agents", "skills", "demo-skill"), { recursive: true });
+  await writeFile(path.join(root, ".agents", "skills", "demo-skill", "SKILL.md"), "---\nname: demo-skill\n---\n");
+  await writeFile(
+    path.join(root, ".agents", "context", "skills-index.yaml"),
+    "skills:\n  demo-skill:\n    trigger: demo\n    what: demo skill\n",
+  );
+
+  // drive.mjs required_skills gate
+  assert.equal(validateCardRequiredSkills(root, { required_skills: ["demo-skill"] }).ok, true);
+  assert.throws(
+    () => validateCardRequiredSkills(root, { required_skills: ["demo-skill", "ghost-skill"] }),
+    /ERR_MISSING_REQUIRED_SKILLS/,
+  );
+
+  // worker-run.mjs startWorkerRun rejects missing required_skills
+  await assert.rejects(
+    () => startWorkerRun(
+      { root, role: "minho", name: "skills-fail", result: "results/sf.md", "required-skills": "ghost-skill", dry: true },
+      ["echo", "hi"],
+      { now },
+    ),
+    /ERR_MISSING_REQUIRED_SKILLS/,
+  );
+
+  // postwork-gate: T2 without verification receipt fails closed; with receipt passes
+  const resNoVerif = path.join(root, "results", "no-verif.md");
+  await mkdir(path.dirname(resNoVerif), { recursive: true });
+  await writeFile(resNoVerif, "Implemented feature.\n");
+  const blocked = await evaluatePostworkGate({ workCwd: root, resultPath: resNoVerif, verificationTier: "T2" });
+  assert.equal(blocked.passed, false);
+  assert.equal(blocked.reason, "postwork-verification-missing");
+
+  const resWithVerif = path.join(root, "results", "with-verif.md");
+  await writeFile(resWithVerif, "Implemented feature.\n\n## Verification\n- unit tests PASS\n");
+  const allowed = await evaluatePostworkGate({ workCwd: root, resultPath: resWithVerif, verificationTier: "T2" });
+  assert.equal(allowed.passed, true);
+  assert.equal(allowed.verification_tier, "T2");
 });

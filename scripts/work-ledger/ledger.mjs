@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
 import { assertLedgerOwner } from "../lib/work-ledger-owner.mjs";
+import { createNotifier } from "../notify.mjs";
 import { configuredHumans, createAdapter, verifyCardCancellation, verifyCardReply } from "./messenger.mjs";
 export function safeName(value) {
   if (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(value))
@@ -442,7 +443,56 @@ export function parseArgs(args) {
   }
   return { opts, positional };
 }
-export async function main(args = process.argv.slice(2), { runner, now, clock = now === undefined ? Date.now : () => now, warn = console.warn, fetchImpl, env = process.env, sleep, freeGb } = {}) {
+async function notifyLedgerEvent(
+  event,
+  { config = {}, roleConfig, notifier, env = process.env, fetchImpl, sleep, warn = console.warn } = {},
+) {
+  const parts = [
+    `[work-ledger] ${event.type} role=${event.role} item=${event.item_id} status=${event.status}`,
+    event.reason ? `reason=${event.reason}` : "",
+    event.unfinished_children?.length
+      ? `unfinished_children=${event.unfinished_children.join(",")}`
+      : "",
+  ].filter(Boolean);
+  const content = `${parts.join(" ")}\n${JSON.stringify(event)}`;
+  const channelId =
+    roleConfig?.report?.channel ||
+    config.notify?.channelId ||
+    config.notify?.channel ||
+    env.ADK_WORK_LEDGER_NOTIFY_CHANNEL ||
+    undefined;
+  let activeNotifier = notifier;
+  if (!activeNotifier) {
+    try {
+      if (config.notify) {
+        const token = config.notify.tokenEnv ? env[config.notify.tokenEnv] : env.DISCORD_BOT_TOKEN;
+        activeNotifier = createNotifier(config.notify, { token, env, fetchImpl, sleep });
+      } else if (channelId && env.NAIA_MESSENGER_URL && env.NAIA_MESSENGER_TOKEN) {
+        activeNotifier = createNotifier({ kind: "messenger", channel: channelId }, { env, fetchImpl, sleep });
+      } else if (channelId && env.DISCORD_BOT_TOKEN) {
+        activeNotifier = createNotifier({ kind: "discord" }, { token: env.DISCORD_BOT_TOKEN, env, fetchImpl, sleep });
+      } else {
+        return { sent: false, reason: "no-notify-target-configured", event };
+      }
+    } catch (error) {
+      warn(`notify: 설정 오류 (${error.message})`);
+      return { sent: false, error: error.message, event };
+    }
+  }
+  try {
+    const receipt = await activeNotifier.send({
+      stage: event.type,
+      channelId,
+      content,
+      event,
+    });
+    return { sent: true, receipt, event };
+  } catch (error) {
+    warn(`notify: 못 보냄 (${error.message})`);
+    return { sent: false, error: error.message, event };
+  }
+}
+export async function main(args = process.argv.slice(2), { runner, now, clock = now === undefined ? Date.now : () => now, warn = console.warn, fetchImpl, env = process.env, sleep, freeGb, notifier } = {}) {
   const {
     opts: o,
     positional: [command, id],
@@ -524,6 +574,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
   }
   let startedItem;
   let escalationError = null;
+  let notifyEvent = null;
   const result = await changeLedger(root, role, async (l) => {
     if (roleConfig?.report) {
       if (l.report.every_min === 0 && roleConfig.report.every_min !== undefined) l.report.every_min = roleConfig.report.every_min;
@@ -644,10 +695,38 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       return text;
     }
     if (command === "attach") return drive.attach(item, o.pid, clock(), { root, config, role });
+    const UNFINISHED_CHILD_STATUSES = new Set([
+      "open",
+      "running",
+      "waiting_human",
+      "escalated_human",
+      "failed",
+    ]);
+    const findUnfinishedChildren = (parentItem) =>
+      l.items.filter(
+        (child) =>
+          child.id !== parentItem.id &&
+          (child.parent === parentItem.id || child.parent_id === parentItem.id) &&
+          UNFINISHED_CHILD_STATUSES.has(child.status),
+      );
+    const assertNoUnfinishedChildren = (parentItem) => {
+      const unfinished = findUnfinishedChildren(parentItem);
+      if (o.force === true) return unfinished.map((c) => `${c.id}(${c.status})`);
+      if (unfinished.length > 0) {
+        const list = unfinished.map((c) => `${c.id}(${c.status})`).join(", ");
+        const err = new Error(
+          `ERR_UNFINISHED_CHILDREN: cannot close card ${parentItem.id} while child items remain unfinished: ${list}. Pass --force to override.`,
+        );
+        err.code = "ERR_UNFINISHED_CHILDREN";
+        throw err;
+      }
+      return [];
+    };
     if (command === "confirm") {
       if (!driven(item)) throw new Error("confirm requires an item with an instruction file");
+      const targetStatus = o.as ?? "dropped";
       const source = humanInstructionSource(item);
-      if ((o.as ?? "dropped") === "dropped" && source) {
+      if (targetStatus === "dropped" && source) {
         if (closedProperly(item)) {
           if (item.status === "dropped" && item.drive.closed.by === "owner" &&
               item.drive.closed.channel === o.channel && item.drive.closed.msg_id === o["msg-id"]) return item.id;
@@ -657,45 +736,59 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
         cancellation.assertBound(item, l.items, source);
         ownerRecord = cancellation.record;
       }
-      close(item, o.as ?? "dropped", { by: "owner", ...ownerRecord });
+      const overriddenChildren = targetStatus === "done" ? assertNoUnfinishedChildren(item) : [];
+      close(item, targetStatus, { by: "owner", ...ownerRecord });
       if (o.reason) item.note = o.reason;
+      if (targetStatus === "dropped") {
+        notifyEvent = {
+          type: "ledger.drop",
+          role,
+          item_id: item.id,
+          title: item.title,
+          status: "dropped",
+          reason: o.reason?.trim() || "",
+          forced: false,
+          at: item.checked_at,
+        };
+      } else if (o.force === true) {
+        notifyEvent = {
+          type: "ledger.force_close",
+          role,
+          item_id: item.id,
+          title: item.title,
+          status: "done",
+          reason: o.reason?.trim() || "",
+          forced: true,
+          unfinished_children: overriddenChildren,
+          at: item.checked_at,
+        };
+      }
       return item.id;
     }
     // An item with an instruction closes only on a result address or an owner confirmation.
     if (driven(item) && command === "drop")
       throw new Error("drop is not available for an item with an instruction file. Close with: done <id> --result <file or URL>, or confirm <id> --channel <id> --msg-id <id> (owner confirmation)");
-    const UNFINISHED_CHILD_STATUSES = new Set([
-      "open",
-      "running",
-      "waiting_human",
-      "escalated_human",
-      "failed",
-    ]);
-    const assertNoUnfinishedChildren = (parentItem) => {
-      if (o.force === true) return;
-      const unfinished = l.items.filter(
-        (child) =>
-          child.id !== parentItem.id &&
-          (child.parent === parentItem.id || child.parent_id === parentItem.id) &&
-          UNFINISHED_CHILD_STATUSES.has(child.status),
-      );
-      if (unfinished.length > 0) {
-        const list = unfinished.map((c) => `${c.id}(${c.status})`).join(", ");
-        const err = new Error(
-          `ERR_UNFINISHED_CHILDREN: cannot close card ${parentItem.id} while child items remain unfinished: ${list}. Pass --force to override.`,
-        );
-        err.code = "ERR_UNFINISHED_CHILDREN";
-        throw err;
-      }
-    };
     if (driven(item) && command === "done") {
       if ((item.drive.profiled || item.drive.run?.profile) && !(await import("./drive.mjs")).verifiedDriveResult(item, l)) {
         throw new Error("A scheduled worker requires its successful terminal receipt");
       }
-      assertNoUnfinishedChildren(item);
+      const overriddenChildren = assertNoUnfinishedChildren(item);
       const address = await resultAddress(root, o.result);
       close(item, "done", { by: "result", result: address });
       if (o.reason) item.note = o.reason;
+      if (o.force === true) {
+        notifyEvent = {
+          type: "ledger.force_close",
+          role,
+          item_id: item.id,
+          title: item.title,
+          status: "done",
+          reason: o.reason?.trim() || "",
+          forced: true,
+          unfinished_children: overriddenChildren,
+          at: item.checked_at,
+        };
+      }
       return item.id;
     }
     // Its due time is what starts the worker, so a command cannot push it away.
@@ -770,6 +863,16 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       }
       item.status = "dropped";
       item.drop_count = currentDrops + 1;
+      notifyEvent = {
+        type: "ledger.drop",
+        role,
+        item_id: item.id,
+        title: item.title,
+        status: "dropped",
+        reason: o.reason?.trim() || "",
+        forced: false,
+        at: new Date(clock()).toISOString(),
+      };
     } else {
       if (item.status === "dropped") {
         if (item.drop_confirmation)
@@ -786,7 +889,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
           throw new Error("Item is already closed with different evidence");
         return item.id;
       }
-      assertNoUnfinishedChildren(item);
+      const overriddenChildren = assertNoUnfinishedChildren(item);
       if (item.status === "escalated_human" && !humanResult)
         throw new Error(`사람에게 올림(escalated_human) 상태인 카드(${item.id})를 닫으려면 --human-msg-id <확인 답글 ID>가 필요합니다`);
       if (o.result === undefined && !humanResult)
@@ -800,6 +903,19 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       item.status = "done";
       item.completed_at = new Date(clock()).toISOString();
       item.checked_at = item.completed_at;
+      if (o.force === true) {
+        notifyEvent = {
+          type: "ledger.force_close",
+          role,
+          item_id: item.id,
+          title: item.title,
+          status: "done",
+          reason: o.reason?.trim() || "",
+          forced: true,
+          unfinished_children: overriddenChildren,
+          at: item.completed_at,
+        };
+      }
     }
     if (o.reason) item.note = o.reason;
     return item.id;
@@ -814,6 +930,9 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       const warnings = await reconcileCurrent({ root, config, roles: [role], clock, runner, configPath: o.config ? configFile : undefined });
       for (const warning of warnings) warn(`timer: 못 걺 (${warning})`);
     } catch (error) { warn(`timer: 못 걺 (${error.message})`); }
+  }
+  if (notifyEvent) {
+    await notifyLedgerEvent(notifyEvent, { config, roleConfig, notifier, env, fetchImpl, sleep, warn });
   }
   if (escalationError) throw escalationError;
   return result;

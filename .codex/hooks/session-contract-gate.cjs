@@ -16,7 +16,9 @@ let sessionBaseline = null;
 try { sessionBaseline = require("../../.agents/harness/session-baseline.cjs"); } catch { sessionBaseline = null; }
 const sessionRecovery = require("../../.agents/harness/session-contract-recovery.cjs");
 const bashPolicies = require("../../.agents/hooks/policies/bash.js");
+const editPolicies = require("../../.agents/hooks/policies/edit.js");
 const protectedPaths = require("../../.agents/hooks/policies/protected-paths.js");
+const { spawnSync } = require("node:child_process");
 const {
 	executableReadCommand,
 	explicitlyScopedRead,
@@ -1231,6 +1233,125 @@ function touchesOwnBindingFiles(command) {
 		|| /\.session-map\.json/.test(source);
 }
 
+const PROD_DEPLOY_COMMAND = /\bvercel\b.*(?:--prod|--production)\b|\bgcloud(?:\s+(?:alpha|beta|preview|--[a-z0-9-]+(?:=\S+|\s+\S+)?|-q))*\s+(?:run\s+(?:deploy|services?\s+(?:update|replace))|app\s+deploy|builds?\s+submit)\b|\bdocker(?:\s+(?:--?[a-zA-Z0-9-]+(?:=\S+|\s+\S+)?))*\s+(?:image\s+)?push\s+\S*(?:pkg\.dev|gcr\.io)\b/;
+const GCS_CLI_COMMAND = /\b(gsutil|gcloud\s+(?:alpha\s+|beta\s+)?storage|rclone)\b/;
+const GCS_VALID_RISK = new Set(["archive", "prod"]);
+
+function checkDeployGuard(command, cwd, env = process.env) {
+	if (!PROD_DEPLOY_COMMAND.test(String(command || ""))) return null;
+	const localGuard = path.join(cwd, ".claude", "hooks", "deploy-guard.js");
+	const adkGuard = path.resolve(__dirname, "..", "..", ".claude", "hooks", "deploy-guard.js");
+	const guardScript = fs.existsSync(localGuard) ? localGuard : adkGuard;
+	if (!fs.existsSync(guardScript)) {
+		return { reason: "[Harness] Deployment policy module is unavailable (fail-closed)." };
+	}
+	const res = spawnSync(process.execPath, [guardScript], {
+		input: JSON.stringify({ tool_name: "Bash", cwd, tool_input: { command } }),
+		cwd,
+		env: { ...env, CLAUDE_PROJECT_DIR: cwd },
+		encoding: "utf8",
+		timeout: 10000,
+	});
+	if (res.error || res.status !== 0) {
+		return { reason: "[Harness] Deployment policy could not be verified (fail-closed)." };
+	}
+	const out = String(res.stdout || "").trim();
+	if (!out) return null;
+	try {
+		const parsed = JSON.parse(out);
+		if (parsed && parsed.decision === "block") {
+			return { reason: parsed.reason || "[Harness] Deployment blocked (fail-closed)." };
+		}
+		return null;
+	} catch {
+		return { reason: "[Harness] Deployment policy output invalid (fail-closed)." };
+	}
+}
+
+function checkGcsGuard(command, cwd, env = process.env) {
+	const cmd = String(command || "");
+	if (!GCS_CLI_COMMAND.test(cmd)) return null;
+	const roleMode = fs.existsSync(path.join(cwd, ".naia-role.json"));
+	const hooksDir = roleMode && env.NAIA_ADK_ROOT
+		? path.resolve(env.NAIA_ADK_ROOT, ".claude", "hooks")
+		: path.resolve(cwd, ".claude", "hooks");
+	const markerRequired = roleMode || fs.existsSync(path.join(hooksDir, "gcs-guard.required"));
+
+	let raw = null;
+	let parseError = false;
+	let missing = false;
+	try {
+		raw = fs.readFileSync(path.join(hooksDir, "gcs-guard.config.json"), "utf8");
+	} catch (e) {
+		if (e && e.code === "ENOENT") missing = true;
+		else parseError = true;
+	}
+	let cfg = null;
+	if (raw !== null) {
+		try { cfg = JSON.parse(raw); } catch { parseError = true; }
+	}
+	const buckets = cfg && cfg.buckets;
+	const keys = buckets && typeof buckets === "object" ? Object.keys(buckets) : [];
+	const validSchema = keys.length > 0 && keys.every((k) => GCS_VALID_RISK.has(buckets[k]));
+
+	if (markerRequired && (missing || parseError || !validSchema)) {
+		const why = missing ? "config 파일 없음(gcs-guard.config.json)"
+			: parseError ? "config JSON 파손"
+			: "config 비었거나 risk class 오타(archive|prod 만 허용)";
+		return { reason: `[GCS Guard] 가드 설정 오류로 GCS 명령을 차단합니다 (fail-closed)\n사유: ${why}` };
+	}
+
+	const bucketPat = (names) => {
+		if (!names.length) return null;
+		const alt = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+		return new RegExp(`(gs://|storage\\.googleapis\\.com/(storage/v1/b/)?|gcs:)(${alt})\\b`);
+	};
+	const allKeys = validSchema ? keys : [];
+	const archiveKeys = validSchema ? keys.filter((k) => buckets[k] === "archive") : [];
+	const prodPat = bucketPat(allKeys);
+	const archivePat = bucketPat(archiveKeys);
+
+	if (/gsutil\s+lifecycle\s+(set|del)\b/.test(cmd) || /gcloud\s+storage\s+buckets\s+update\s+.*--lifecycle/.test(cmd)) {
+		return { reason: "[GCS Guard] Lifecycle Rule 변경 차단 — 버킷/규칙/이유 확인 필요." };
+	}
+	if (/gcloud\s+storage\s+rsync/.test(cmd) && /\s-n\b/.test(cmd) && !/--dry-run/.test(cmd)) {
+		return { reason: "[GCS Guard] `gcloud storage rsync -n` 은 dry-run이 아닙니다 (`--dry-run` 사용 필요)." };
+	}
+	if (/gsutil\s+(-m\s+)?rewrite\s+(-[a-z]+\s+)*-s\s+\w+\s+.*\/\*\*/.test(cmd) || /gcloud\s+storage\s+objects\s+update\s+.*--storage-class.*--recursive/.test(cmd)) {
+		return { reason: "[GCS Guard] 대량 storage class 변경 차단 — retrieval+early deletion fee." };
+	}
+	if (!validSchema) return null;
+	if (prodPat && prodPat.test(cmd) && (/gcloud\s+storage\s+buckets\s+(add|remove)-iam-policy-binding/.test(cmd) || /gcloud\s+storage\s+buckets\s+set-iam-policy/.test(cmd) || /gsutil\s+iam\s+set/.test(cmd))) {
+		return { reason: "[GCS Guard] 운영 버킷 IAM 변경 차단 — GCP 콘솔에서 직접 수행하세요." };
+	}
+	if (archivePat && archivePat.test(cmd) && /\b(cp|cat|rsync|copy|sync|mv|move|du)\b/.test(cmd)) {
+		return { reason: "[GCS Guard] ARCHIVE 버킷 데이터 접근 차단 (retrieval 비용)." };
+	}
+	if (archivePat && archivePat.test(cmd) && /\bls\b/.test(cmd) && (/\s-[a-zA-Z]*r/.test(cmd) || /--recursive/.test(cmd) || /\*\*/.test(cmd))) {
+		return { reason: "[GCS Guard] ARCHIVE 버킷 재귀 ls 차단 (Class B 비용)." };
+	}
+	if (prodPat && prodPat.test(cmd) && !/--dry-run/.test(cmd) && /(gcloud\s+(?:alpha\s+|beta\s+)?storage\s+(rsync|(cp|mv)\s+.*--recursive)|gsutil\s+(-m\s+)?(cp|rsync|mv)\s+(-[a-zA-Z]*\s+)*-r|rclone\s+(copy|sync|move))/.test(cmd)) {
+		return { reason: "[GCS Guard] 운영 버킷 대량 transfer 확인 필요 — 대상/방향/예상비용 보고 후 확인." };
+	}
+	return null;
+}
+
+function checkWebFetchGuard(toolInput, env = process.env) {
+	const rawUrl = String(toolInput?.url || toolInput?.uri || "").trim();
+	if (!rawUrl) return null;
+	if (/^file:/i.test(rawUrl)) {
+		return { reason: "⛔ [HARNESS] WebFetch file:// 프로토콜 차단 — 로컬 파일은 Read 도구를 사용하세요." };
+	}
+	if (/\/\/(?:169\.254\.169\.254|metadata\.google\.internal|metadata\.goog)(?:[:/]|$)/i.test(rawUrl)) {
+		return { reason: "⛔ [HARNESS] WebFetch 클라우드 메타데이터 엔드포인트 접근 차단." };
+	}
+	const prodHostFrag = env.PROD_GATEWAY_HOST_FRAGMENT || "naia-gateway-";
+	if (/naia-gateway-\d{6,}\.[a-z0-9-]+\.run\.app/i.test(rawUrl) && rawUrl.includes(prodHostFrag) && !/naia-gateway-dev-/i.test(rawUrl)) {
+		return { reason: "⛔ [HARNESS] WebFetch prod 게이트웨이 접근 차단." };
+	}
+	return null;
+}
+
 function decide(data = {}, env = process.env, dependencies = {}) {
 	const resolveHookProjectRoot = dependencies.resolveHookProjectRoot || sessionContract.resolveHookProjectRoot;
 	const resolveSessionContract = dependencies.resolveSessionContract || sessionContract.resolveSessionContract;
@@ -1255,6 +1376,8 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 			bashPolicies.emailSend(shellCmd),
 			bashPolicies.prGuard(shellCmd, shellData),
 			bashPolicies.commit(shellCmd, shellData),
+			checkDeployGuard(shellCmd, cwd, env),
+			checkGcsGuard(shellCmd, cwd, env),
 		];
 		for (const hit of sharedChecks) {
 			if (hit && hit.reason) return { decision: "block", reason: hit.reason };
@@ -1262,10 +1385,19 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 	} else if (normTool === "file-mutation") {
 		const directProt = protectedPaths.editPath({ ...data, cwd, tool_input: toolInput }, { cwd });
 		if (directProt && directProt.block) return { decision: "block", reason: directProt.block };
+		const directProdGw = editPolicies.prodGateway({ ...data, cwd, tool_input: toolInput });
+		if (directProdGw && directProdGw.block) return { decision: "block", reason: directProdGw.block };
+		const patchBody = String(toolInput.content || toolInput.new_string || toolInput.patch || toolInput.input || "");
 		for (const target of fileMutationTargets(toolInput)) {
 			const targetProt = protectedPaths.editPath({ cwd, tool_input: { file_path: target } }, { cwd });
 			if (targetProt && targetProt.block) return { decision: "block", reason: targetProt.block };
+			const targetProdGw = editPolicies.prodGateway({ cwd, tool_input: { file_path: target, content: patchBody } });
+			if (targetProdGw && targetProdGw.block) return { decision: "block", reason: targetProdGw.block };
 		}
+	} else if (normTool === "webfetch") {
+		const fetchHit = checkWebFetchGuard(toolInput, env);
+		if (fetchHit && fetchHit.reason) return { decision: "block", reason: fetchHit.reason };
+		return null;
 	} else if (normTool === "read" || normTool === "notebookread" || normTool === "grep" || normTool === "glob") {
 		const readNameMap = { read: "Read", notebookread: "NotebookRead", grep: "Grep", glob: "Glob" };
 		const readProt = protectedPaths.readPath({ tool_name: readNameMap[normTool], cwd, tool_input: toolInput }, { cwd });

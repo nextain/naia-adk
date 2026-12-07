@@ -23,7 +23,7 @@ function readStdin() {
 	}
 }
 
-function brief(cwd, source, managed) {
+function brief(cwd, source, managed, adkRoot = process.env.NAIA_ADK_ROOT || ADK_ROOT) {
 	let role = {};
 	if (managed) {
 		role = { role: managed.role, read: [path.join(managed.workspace, "adk.json")] };
@@ -31,8 +31,9 @@ function brief(cwd, source, managed) {
 		try { role = JSON.parse(fs.readFileSync(path.join(cwd, ".naia-role.json"), "utf8")); } catch {}
 	}
 	const read = (Array.isArray(role.read) ? role.read : []).filter((p) => typeof p === "string");
-	const mandatory = MANDATORY.map((p) => path.join(ADK_ROOT, p));
-	const fork = path.join(ADK_ROOT, "FORK.md");
+	const rootDir = path.resolve(adkRoot || ADK_ROOT);
+	const mandatory = MANDATORY.map((p) => path.join(rootDir, p));
+	const fork = path.join(rootDir, "FORK.md");
 	if (fs.existsSync(fork)) mandatory.push(fork);
 	const head = source === "compact"
 		? "맥락이 압축됐습니다. 다음 행동 전에 아래를 다시 읽으십시오."
@@ -50,8 +51,9 @@ async function main() {
 	const input = readStdin();
 	const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
 	const { roleHandoff } = await import("../../scripts/work-ledger/role-handoff.mjs");
-	const handoff = await roleHandoff({ root: process.env.NAIA_ADK_ROOT || ADK_ROOT, cwd, checkClaudeMemory: true });
-	const text = [brief(cwd, input.source, handoff?.data), handoff?.text].filter(Boolean).join("\n\n");
+	const rootDir = process.env.NAIA_ADK_ROOT || ADK_ROOT;
+	const handoff = await roleHandoff({ root: rootDir, cwd, checkClaudeMemory: true });
+	const text = [brief(cwd, input.source, handoff?.data, rootDir), handoff?.text].filter(Boolean).join("\n\n");
 	process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } }));
 }
 

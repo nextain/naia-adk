@@ -27,6 +27,8 @@ import { measureMinFreeGb } from "../lib/disk-free.mjs";
 import { assertLedgerOwner } from "../lib/work-ledger-owner.mjs";
 import { publishScheduledCompletion } from "./completion-wake.mjs";
 import { previousScheduledRegistration, registerWorker } from "../work-watch.mjs";
+import { validateRequiredSkills } from "../check-skills-index.mjs";
+import { evaluateReviewPreflight } from "../../.agents/skills/review-pass/scripts/review-preflight.mjs";
 
 const CLOSED = ["done", "dropped"];
 const isObject = (value) =>
@@ -128,10 +130,36 @@ function driveWorkerAlive(item, ledger) {
   return worker?.status === "running" && worker.start_token && processStart(worker.pid) === worker.start_token;
 }
 
+export function validateCardRequiredSkills(root, item, explicitSkills) {
+  const raw = explicitSkills !== undefined ? explicitSkills : item?.required_skills;
+  const list = typeof raw === "string"
+    ? raw.split(",").map((s) => s.trim()).filter(Boolean)
+    : Array.isArray(raw)
+      ? raw
+      : [];
+  if (!list.length) return { ok: true, missing: [], invalid: [] };
+  const result = validateRequiredSkills(root, list);
+  if (!result.ok) {
+    const err = new Error(
+      `ERR_MISSING_REQUIRED_SKILLS: missing or unindexed required skills: ${[...result.missing, ...result.invalid.map(String)].join(", ")}`,
+    );
+    err.code = "ERR_MISSING_REQUIRED_SKILLS";
+    throw err;
+  }
+  return result;
+}
+
+export function runDriveReviewPreflight(workDir, baseRef) {
+  return evaluateReviewPreflight({ root: workDir, base: baseRef });
+}
+
 export function verifiedDriveResult(item, ledger) {
   if (!item.drive?.run?.worker_id) return !(item.drive?.profiled || item.drive?.run?.profile);
   const worker = trackedWorker(ledger, item);
-  return Boolean(worker?.profile_started_at && worker.status === "done" && worker.exit === 0);
+  if (!worker?.profile_started_at || worker.status !== "done" || worker.exit !== 0) return false;
+  if (worker.postwork_gate && worker.postwork_gate.passed !== true) return false;
+  if (worker.review_preflight && worker.review_preflight.verdict === "NOT_CLEAN") return false;
+  return true;
 }
 
 async function hasContent(file) {
@@ -179,6 +207,7 @@ export async function register({ root, config, role, ledger, opts, now, card, wo
   }
   const problem = await instructionProblem(prompt);
   if (problem) throw new Error(`Registration refused: ${problem}: ${prompt}`);
+  validateCardRequiredSkills(root, card, opts["required-skills"]);
   if (resultFile === prompt)
     throw new Error("Result file must differ from the instruction file");
   if (existsSync(resultFile))
@@ -336,6 +365,7 @@ export async function start({ root, config, configPath, role, item, ledger, now,
   }
   const problem = await instructionProblem(item.drive.prompt);
   if (problem) throw new Error(`${problem}: ${item.drive.prompt}`);
+  validateCardRequiredSkills(root, item);
   const free = await freeGbImpl(cfg.diskPath);
   if (free < cfg.minFreeGb)
     throw new Error(`Free space ${free.toFixed(2)} GB is below ${cfg.minFreeGb} GB`);
@@ -537,6 +567,12 @@ export async function tick({ root, config, configPath, now = Date.now(), dry = f
             const problem = await instructionProblem(d.prompt);
             if (problem) {
               alert(item, "instruction-missing", `${problem}: ${d.prompt}`);
+              continue;
+            }
+            try {
+              validateCardRequiredSkills(root, item);
+            } catch (error) {
+              alert(item, "launch-failed", error.message);
               continue;
             }
             free ??= await freeGbImpl(cfg.diskPath);
