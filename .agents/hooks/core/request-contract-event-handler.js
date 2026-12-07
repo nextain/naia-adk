@@ -54,8 +54,11 @@ function clientRegistrySupports(cwd, client) {
 	if (!registry || !registry.hooks || typeof registry.hooks !== "object") return false;
 	const adapterPath = client === "claude" ? ".claude/hooks/request-contract.js" : ".codex/hooks/request-contract.cjs";
 	const shellMatchers = configuredShellTools(config);
-	if (client === "codex") shellMatchers.push("exec_command", "(?:.*[.:/]exec_command)", "(?:.*[.:/]shell_command)");
-	const preToolMatcher = [...new Set([...shellMatchers, "Edit", "Write", "NotebookEdit", "apply_patch"])].join("|");
+	if (client === "codex") shellMatchers.push("exec_command", "(?:.*[.:/]exec_command)", "(?:.*[.:/]shell_command)", "run_terminal_command");
+	const editMatchers = client === "codex"
+		? ["Edit", "MultiEdit", "Write", "NotebookEdit", "apply_patch", "search_replace"]
+		: ["Edit", "Write", "NotebookEdit", "apply_patch"];
+	const preToolMatcher = [...new Set([...shellMatchers, ...editMatchers])].join("|");
 	const seen = [];
 	for (const [registeredEvent, entries] of Object.entries(registry.hooks)) {
 		if (!Array.isArray(entries)) continue;

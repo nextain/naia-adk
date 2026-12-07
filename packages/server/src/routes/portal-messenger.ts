@@ -42,6 +42,20 @@ const DEFAULT_AGENT_BANNED_PHRASES = [
 
 const FENCED_CODE_RE = /(^|\r?\n)([ \t]*)(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:\r?\n[ \t]*\3[ \t]*(?=\r?\n|$)|$)/g
 const MARKDOWN_TABLE_RE = /^[ \t]*\|?.+\|.+\r?\n[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/m
+const PRECEDING_WORD_CHAR_RE = /[가-힣A-Za-z0-9]/
+
+function containsBannedPhrase(text: string, phrase: string): boolean {
+  if (!phrase) return false
+  let idx = text.indexOf(phrase)
+  while (idx !== -1) {
+    const prev = idx > 0 ? text[idx - 1] : ''
+    if (!prev || !PRECEDING_WORD_CHAR_RE.test(prev)) {
+      return true
+    }
+    idx = text.indexOf(phrase, idx + 1)
+  }
+  return false
+}
 
 function evaluateAgentPostGuard(content: string, guardOpts?: MessengerPostGuardOptions, env: NodeJS.ProcessEnv = process.env): string[] {
   const stripped = content.replace(FENCED_CODE_RE, '$1')
@@ -69,7 +83,7 @@ function evaluateAgentPostGuard(content: string, guardOpts?: MessengerPostGuardO
     const phrase = raw.trim()
     if (!phrase || seen.has(phrase)) continue
     seen.add(phrase)
-    if (stripped.includes(phrase)) violations.push(`금지 표현 포함: "${phrase}"`)
+    if (containsBannedPhrase(stripped, phrase)) violations.push(`금지 표현 포함: "${phrase}"`)
   }
   const blockTables = guardOpts?.blockTables ?? /^(1|true|on|yes|enforce)$/i.test((env.NAIA_POST_GUARD_BLOCK_TABLES ?? '').trim())
   if (blockTables && MARKDOWN_TABLE_RE.test(stripped)) {
@@ -417,10 +431,33 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (!Number.isInteger(limit) || limit < 1 || limit > Math.max(MAX_LIST_LIMIT, 200)) throw failure(400, 'Invalid limit')
     return store.threadMessages(id(req), String(params.rootId), actor(req), limit)
   })
+  const enforceAgentPostGuard = (req: FastifyRequest, who: { kind: string }, content: string) => {
+    if (who.kind !== 'agent') return
+    const guardHeader = typeof req.headers['x-ax-post-guard'] === 'string' ? req.headers['x-ax-post-guard'].trim().toLowerCase() : ''
+    const disabledByOpt = opts.postGuard?.enabled === false
+    const disabledByEnv = /^(0|false|off)$/i.test((process.env.NAIA_MESSENGER_POST_GUARD ?? '').trim())
+    const guardEnforced = guardHeader === 'enforce' || (!disabledByOpt && !disabledByEnv)
+    if (!guardEnforced) return
+    let violations: string[]
+    try {
+      violations = evaluateAgentPostGuard(content, opts.postGuard)
+    } catch (err: any) {
+      throw failure(500, `Post guard policy error: ${String(err?.message ?? err)}`)
+    }
+    if (violations.length > 0) {
+      throw failure(422, `Post guard blocked message: ${violations.join('; ')}`)
+    }
+  }
   app.post('/channels/:id/threads', async (req, reply) => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid thread payload')
-    const { message, thread } = store.createChannelThread(id(req), actor(req), {
+    const who = actor(req)
+    const threadContent = [
+      typeof body.title === 'string' ? body.title : '',
+      typeof body.body === 'string' ? body.body : '',
+    ].filter(Boolean).join('\n')
+    if (threadContent) enforceAgentPostGuard(req, who, threadContent)
+    const { message, thread } = store.createChannelThread(id(req), who, {
       title: body.title,
       body: body.body,
       owner_agent_id: body.owner_agent_id,
@@ -466,24 +503,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       (body.task_id !== undefined && (typeof body.task_id !== 'string' || !SAFE_BRIDGE_ID_RE.test(body.task_id)))
     ) throw failure(400,'Invalid message')
     const who = actor(req)
-    if (who.kind === 'agent') {
-      const guardHeader = typeof req.headers['x-ax-post-guard'] === 'string' ? req.headers['x-ax-post-guard'].trim().toLowerCase() : ''
-      const guardEnforced = guardHeader === 'enforce'
-        || opts.postGuard?.enabled === true
-        || Boolean(opts.postGuard?.policyPath || opts.postGuard?.negativePromptsConfig)
-        || /^(1|true|on|enforce)$/i.test((process.env.NAIA_MESSENGER_POST_GUARD ?? '').trim())
-      if (guardEnforced) {
-        let violations: string[]
-        try {
-          violations = evaluateAgentPostGuard(body.body, opts.postGuard)
-        } catch (err: any) {
-          throw failure(500, `Post guard policy error: ${String(err?.message ?? err)}`)
-        }
-        if (violations.length > 0) {
-          throw failure(422, `Post guard blocked message: ${violations.join('; ')}`)
-        }
-      }
-    }
+    enforceAgentPostGuard(req, who, body.body)
     if (body.txn_id) {
       const existing = store.findMessageByTxn(id(req), actor(req), body.txn_id)
       if (existing) {

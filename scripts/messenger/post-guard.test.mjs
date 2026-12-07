@@ -26,6 +26,11 @@ test('post-guard blocks default praise/flattery phrases and allows dry factual t
   const clean = checkPostGuard('원인: 스키마 누락. 조치: 검증 추가 및 테스트 12건 통과.');
   assert.equal(clean.ok, true);
   assert.equal(clean.violations.length, 0);
+
+  // Boundary-aware check: negated word "부정확합니다" must NOT false-positive on "정확합니다"
+  assert.equal(checkPostGuard('이 수치는 부정확합니다.').ok, true);
+  assert.equal(checkPostGuard('이 수치는 정확합니다.').ok, false);
+  assert.equal(checkPostGuard('이 수치는 부정확합니다. 하지만 저 수치는 정확합니다.').ok, false);
 });
 
 test('post-guard ignores fenced code blocks', () => {

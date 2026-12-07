@@ -1183,11 +1183,20 @@ test("R1-4/R1-6 wiring: required_skills validation and postwork-gate (verificati
   const resReceiptJson = path.join(root, "results", "receipt-json.md");
   await writeFile(
     resReceiptJson,
-    'Implemented feature.\n\n```json\n{"command":"node --test","exit_code":0,"status":"PASS"}\n```\n',
+    'Implemented feature.\n\n```json\n{"command":"node --test","exit_code":0,"status":"PASS","commit_sha":"726ebdc9"}\n```\n',
   );
   const allowedJson = await evaluatePostworkGate({ workCwd: root, resultPath: resReceiptJson, verificationTier: "E2E" });
   assert.equal(allowedJson.passed, true);
   assert.equal(allowedJson.verification_tier, "E2E");
+
+  // Regression: JSON receipt without commit_sha must be rejected by both hasStructuredVerificationEvidence and evaluatePostworkGate
+  const fakeJsonNoSha = '{"command":"echo fake","exit_code":0}';
+  assert.equal(hasStructuredVerificationEvidence(fakeJsonNoSha), false);
+  const resNoShaJson = path.join(root, "results", "receipt-no-sha.md");
+  await writeFile(resNoShaJson, `Implemented feature.\n\n\`\`\`json\n${fakeJsonNoSha}\n\`\`\`\n`);
+  const blockedNoSha = await evaluatePostworkGate({ workCwd: root, resultPath: resNoShaJson, verificationTier: "T2" });
+  assert.equal(blockedNoSha.passed, false);
+  assert.equal(blockedNoSha.reason, "postwork-verification-missing");
 });
 
 test("worker-run injects required_skills into prompt context and LEDGER_REQUIRED_SKILLS env", async () => {
@@ -1338,7 +1347,6 @@ test("startWorkerRun refuses unfinished depends_on and invalid basis, and allows
     [
       "add", "--root", root, "--role", "minho", "--id", "card-url-basis",
       "--title", "URL-only basis", "--due", "2026-11-18T12:00:00Z", "--channel", "ch-1", "--msg-id", "self-b1",
-      "--basis", "https://example.com/only-url",
     ],
     { now },
   );
@@ -1346,10 +1354,13 @@ test("startWorkerRun refuses unfinished depends_on and invalid basis, and allows
     [
       "add", "--root", root, "--role", "minho", "--id", "card-missing-basis",
       "--title", "Missing local basis", "--due", "2026-11-18T12:00:00Z", "--channel", "ch-1", "--msg-id", "self-b2",
-      "--basis", "docs/nonexistent.md",
     ],
     { now },
   );
+  await changeLedger(root, "minho", (l) => {
+    l.items.find((i) => i.id === "card-url-basis").basis = "https://example.com/only-url";
+    l.items.find((i) => i.id === "card-missing-basis").basis = "docs/nonexistent.md";
+  });
 
   await assert.rejects(
     startWorkerRun(

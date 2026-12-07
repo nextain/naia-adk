@@ -432,6 +432,7 @@ test("drop emits structured ledger.drop notification and is non-fatal when notif
 
 test("add persists optional metadata fields (required_skills, preflight_base, verification_tier, depends_on, basis, origin_sha256)", async () => {
   const root = await setup();
+  await writeFile(path.join(root, "ADR-042"), "# ADR-042\n");
   await main(
     [
       "add",
@@ -811,4 +812,56 @@ test("done enforces structured verification evidence for T2/T3/IT/E2E unless pas
   );
   await main(["done", "tier-card-3", "--root", root, "--role", "alpha", "--result", badRes, "--force"], { now });
   assert.equal((await readLedger(root, "alpha")).items.find((i) => i.id === "tier-card-3").status, "done");
+});
+
+test("validateCardBasis handles comma-separated local paths and is enforced on ledger add and ledger done", async () => {
+  const root = await setup();
+  await writeFile(path.join(root, "a.md"), "# A\n");
+  await writeFile(path.join(root, "b.md"), "# B\n");
+  const resFile = path.join(root, "done.md");
+  await writeFile(resFile, "done\n");
+
+  // Valid comma-separated local paths pass on add and done
+  await main(
+    [
+      "add", "--root", root, "--role", "alpha", "--id", "basis-multi-ok",
+      "--title", "Multi basis", "--due", FUTURE, "--channel", "100", "--msg-id", "self-bm-1",
+      "--basis", "a.md, b.md",
+    ],
+    { now },
+  );
+  await main(["done", "basis-multi-ok", "--root", root, "--role", "alpha", "--result", resFile], { now });
+  assert.equal((await readLedger(root, "alpha")).items.find((i) => i.id === "basis-multi-ok").status, "done");
+
+  // Comma-separated with one missing local path fails on add
+  await assert.rejects(
+    main(
+      [
+        "add", "--root", root, "--role", "alpha", "--id", "basis-multi-bad",
+        "--title", "Bad multi basis", "--due", FUTURE, "--channel", "100", "--msg-id", "self-bm-2",
+        "--basis", "a.md, missing.md",
+      ],
+      { now },
+    ),
+    (err) => err?.code === "ERR_INVALID_BASIS",
+  );
+
+  // Invalid basis mutated after add is rejected on done unless --force
+  await main(
+    [
+      "add", "--root", root, "--role", "alpha", "--id", "basis-done-check",
+      "--title", "Basis done check", "--due", FUTURE, "--channel", "100", "--msg-id", "self-bm-3",
+      "--basis", "a.md",
+    ],
+    { now },
+  );
+  await changeLedger(root, "alpha", (l) => {
+    l.items.find((i) => i.id === "basis-done-check").basis = "https://example.com/only-url";
+  });
+  await assert.rejects(
+    main(["done", "basis-done-check", "--root", root, "--role", "alpha", "--result", resFile], { now }),
+    (err) => err?.code === "ERR_INVALID_BASIS",
+  );
+  await main(["done", "basis-done-check", "--root", root, "--role", "alpha", "--result", resFile, "--force"], { now });
+  assert.equal((await readLedger(root, "alpha")).items.find((i) => i.id === "basis-done-check").status, "done");
 });

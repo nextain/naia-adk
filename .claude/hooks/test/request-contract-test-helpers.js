@@ -122,7 +122,7 @@ function fixture() {
 					commandWindows: windowsEncodedCommand(`${WINDOWS_QUIET_PREFIX}${codexWindowsRootResolution} $registry=Join-Path $root.Trim() \".codex/hooks.json\"; if (-not (Test-Path -LiteralPath $registry)) { exit 0 }; $hook=Join-Path $root.Trim() \"${adapterPath}\"; if (-not (Test-Path -LiteralPath $hook)) { Write-Error \"Configured Codex hook is missing: $hook\"; exit 1 }; node $hook ${eventName}`),
 				};
 			const matcher = directory === ".codex"
-				? "Bash|shell_command|exec_command|(?:.*[.:/]exec_command)|(?:.*[.:/]shell_command)|Edit|Write|NotebookEdit|apply_patch"
+				? "Bash|shell_command|exec_command|(?:.*[.:/]exec_command)|(?:.*[.:/]shell_command)|run_terminal_command|Edit|MultiEdit|Write|NotebookEdit|apply_patch|search_replace"
 				: "Bash|shell_command|Edit|Write|NotebookEdit|apply_patch";
 			return [eventName, [{ ...(eventName === "PreToolUse" ? { matcher } : {}), hooks: [hook] }]];
 		}));

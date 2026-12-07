@@ -172,7 +172,7 @@ async function deploy(command, data, opts) {
 			hit.service === "vercel:prod" ||
 			hit.service === "gcloud:app:default" ||
 			hit.service === "gcloud:builds:submit" ||
-			hit.service.startsWith("gcloud:run:")
+			(hit.service.startsWith("gcloud:run:") && !hit.service.startsWith("gcloud:run:jobs:"))
 		);
 	};
 
