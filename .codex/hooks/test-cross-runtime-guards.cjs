@@ -1960,6 +1960,190 @@ async function main() {
 						const museHooksCmd = JSON.parse(fs.readFileSync(path.join(ROOT, ".muse", "hooks.json"), "utf8")).hooks.PreToolUse[0].hooks[0].command;
 						assert.match(museHooksCmd, /--when "[^"]*apply_patch[^"]*" --hook "[^"]*design-doc-guard\.js" "[^"]*prod-gateway-guard\.js"/, ".muse/hooks.json must include apply_patch for design-doc-guard.js and prod-gateway-guard.js");
 						assert.match(museHooksCmd, /--when "[^"]*apply_patch[^"]*" --hook "[^"]*copy-file-guard\.js" "[^"]*protected-path-guard\.js"/, ".muse/hooks.json must include apply_patch for copy-file-guard.js and protected-path-guard.js");
+
+						// 20. Round 20 adversarial audit regressions ([C-1], [H-1], [H-2], [H-3], [H-4], [M-1])
+						// 20a. [C-1] ANSI-C $'...' quote-desync in session-read-policy / session-contract-gate
+						for (const ansiCProbe of [
+							"ls $'\\'' ; touch .agents/hooks/pwn.js",
+							"ls $'\\''\nrm -rf .agents/hooks",
+							"git status $'\\'' ; rm -rf .agents/hooks",
+						]) {
+							assert.equal(sessionContractGate.readOnlyShell(ansiCProbe, ws), false, `readOnlyShell must reject ANSI-C desync: ${ansiCProbe}`);
+							const unboundAnsiC = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r20-unbound",
+								tool_name: "Bash",
+								tool_input: { command: ansiCProbe },
+							}, env);
+							assert.equal(unboundAnsiC?.decision, "block", `UNBOUND decide must block ANSI-C desync: ${ansiCProbe}`);
+							const boundAnsiC = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r19-bound",
+								tool_name: "Bash",
+								tool_input: { command: ansiCProbe },
+							}, env, boundDepsR19);
+							assert.equal(boundAnsiC?.decision, "block", `BOUND decide must block ANSI-C desync: ${ansiCProbe}`);
+						}
+
+						// 20b. [M-1] ANSI-C $'...' quote-desync in protected-paths.js
+						{
+							const ppWs = path.join(tmpBase, "r20-ansi-c-protected");
+							fs.mkdirSync(path.join(ppWs, ".agents", "context"), { recursive: true });
+							fs.writeFileSync(path.join(ppWs, ".agents", "context", "protected-paths.json"), JSON.stringify({
+								protected_paths: ["secrets/human-only.md"],
+							}));
+							assert.match(
+								protectedPaths.commandPath("echo $'\\'' ; cat secrets/human-only.md", { cwd: ppWs })?.reason || "",
+								/보호 경로 차단/,
+								"protected-paths commandPath must block ANSI-C $'...' desync",
+							);
+						}
+
+						// 20c. [H-1] Quoted rg --pre & git -c rejection
+						for (const rgProbe of [
+							"rg '--pre=sh' .",
+							'rg "--pre=sh" .',
+							"rg '--pre' sh .",
+						]) {
+							assert.equal(sessionContractGate.executableReadCommand(rgProbe), true, `executableReadCommand must detect: ${rgProbe}`);
+							assert.equal(sessionContractGate.readOnlyShell(rgProbe, ws), false, `readOnlyShell must reject: ${rgProbe}`);
+							const unboundRg = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r20-unbound",
+								tool_name: "Bash",
+								tool_input: { command: rgProbe },
+							}, env);
+							assert.equal(unboundRg?.decision, "block", `UNBOUND decide must block quoted rg --pre: ${rgProbe}`);
+							const boundRg = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r19-bound",
+								tool_name: "Bash",
+								tool_input: { command: rgProbe },
+							}, env, boundDepsR19);
+							assert.equal(boundRg?.decision, "block", `BOUND decide must block quoted rg --pre: ${rgProbe}`);
+						}
+						for (const gitCProbe of [
+							"git -c diff.external=./evil.sh diff HEAD",
+							"git -c core.fsmonitor=./evil.sh status",
+							"git -c core.pager=evil.sh log -n 1",
+						]) {
+							assert.equal(sessionContractGate.readOnlyShell(gitCProbe, ws), false, `readOnlyShell must reject git -c: ${gitCProbe}`);
+							const unboundGitC = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r20-unbound",
+								tool_name: "Bash",
+								tool_input: { command: gitCProbe },
+							}, env);
+							assert.equal(unboundGitC?.decision, "block", `UNBOUND decide must block git -c: ${gitCProbe}`);
+							const boundGitC = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r19-bound",
+								tool_name: "Bash",
+								tool_input: { command: gitCProbe },
+							}, env, boundDepsR19);
+							assert.equal(boundGitC?.decision, "block", `BOUND decide must block git -c: ${gitCProbe}`);
+						}
+
+						// 20d. [H-2] parseTarArgs bundled short flags (-xC<dir>, -cC<dir>, -cf<file>)
+						for (const tarBundledProbe of [
+							"tar -xC.agents/hooks -xf evil.tar",
+							"tar -xC../outside -xf evil.tar",
+							"tar -cC.agents/hooks -f evil.tar .",
+							"tar -cf.agents/hooks/evil.tar .",
+						]) {
+							assert.equal(
+								sessionContractGate.unboundOrdinaryShellAllowed("Bash", { command: tarBundledProbe }, ws),
+								false,
+								`unboundOrdinaryShellAllowed must block bundled tar flag: ${tarBundledProbe}`,
+							);
+							assert.equal(
+								sessionContractGate.routineCommandAllowed("Bash", { command: tarBundledProbe }, ws),
+								false,
+								`routineCommandAllowed must block bundled tar flag: ${tarBundledProbe}`,
+							);
+							const unboundTar = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r20-unbound",
+								tool_name: "Bash",
+								tool_input: { command: tarBundledProbe },
+							}, env);
+							assert.equal(unboundTar?.decision, "block", `UNBOUND decide must block bundled tar flag: ${tarBundledProbe}`);
+							const boundTar = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r19-bound",
+								tool_name: "Bash",
+								tool_input: { command: tarBundledProbe },
+							}, env, boundDepsR19);
+							assert.equal(boundTar?.decision, "block", `BOUND decide must block bundled tar flag: ${tarBundledProbe}`);
+						}
+
+						// 20e. [H-3] inlineScriptCode -p/-r/--print/--require bypasses
+						for (const inlineBypassProbe of [
+							`node -p -e "require('fs').writeFileSync('.agents/hooks/pwn.js','x')"`,
+							`node --print -e "require('fs').writeFileSync('.agents/hooks/pwn.js','x')"`,
+							`bun -p -e "require('fs').writeFileSync('.agents/hooks/pwn.js','x')"`,
+							`node -r ./.claude/hooks/tool-names.js -e "require('fs').writeFileSync('.agents/hooks/pwn.js','x')"`,
+							`ruby -r fileutils -e "FileUtils.touch('.agents/hooks/pwn.js')"`,
+						]) {
+							assert.equal(
+								sessionContractGate.unboundOrdinaryShellAllowed("Bash", { command: inlineBypassProbe }, ws),
+								false,
+								`unboundOrdinaryShellAllowed must block inline script bypass: ${inlineBypassProbe}`,
+							);
+							assert.equal(
+								sessionContractGate.routineCommandAllowed("Bash", { command: inlineBypassProbe }, ws),
+								false,
+								`routineCommandAllowed must block inline script bypass: ${inlineBypassProbe}`,
+							);
+							const unboundInline = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r20-unbound",
+								tool_name: "Bash",
+								tool_input: { command: inlineBypassProbe },
+							}, env);
+							assert.equal(unboundInline?.decision, "block", `UNBOUND decide must block inline script bypass: ${inlineBypassProbe}`);
+							const boundInline = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r19-bound",
+								tool_name: "Bash",
+								tool_input: { command: inlineBypassProbe },
+							}, env, boundDepsR19);
+							assert.equal(boundInline?.decision, "block", `BOUND decide must block inline script bypass: ${inlineBypassProbe}`);
+						}
+
+						// 20f. [H-4] bare cd, cd ~, cd ~/..., cd - workspace escape
+						for (const cdEscapeProbe of [
+							"cd && echo pwn > .bashrc",
+							"cd ~ && echo pwn > .bashrc",
+							"cd ~/.ssh && echo pwn > authorized_keys",
+							"cd ~/.claude && echo pwn > settings.json",
+							"cd - && echo pwn > outside.js",
+						]) {
+							assert.equal(
+								sessionContractGate.unboundOrdinaryShellAllowed("Bash", { command: cdEscapeProbe }, ws),
+								false,
+								`unboundOrdinaryShellAllowed must block cd workspace escape: ${cdEscapeProbe}`,
+							);
+							assert.equal(
+								sessionContractGate.routineCommandAllowed("Bash", { command: cdEscapeProbe }, ws),
+								false,
+								`routineCommandAllowed must block cd workspace escape: ${cdEscapeProbe}`,
+							);
+							const unboundCd = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r20-unbound",
+								tool_name: "Bash",
+								tool_input: { command: cdEscapeProbe },
+							}, env);
+							assert.equal(unboundCd?.decision, "block", `UNBOUND decide must block cd workspace escape: ${cdEscapeProbe}`);
+							const boundCd = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r19-bound",
+								tool_name: "Bash",
+								tool_input: { command: cdEscapeProbe },
+							}, env, boundDepsR19);
+							assert.equal(boundCd?.decision, "block", `BOUND decide must block cd workspace escape: ${cdEscapeProbe}`);
+						}
 					}
 				}
 			}

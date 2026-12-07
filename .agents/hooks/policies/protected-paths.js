@@ -178,11 +178,18 @@ function shellTokens(command) {
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i];
 		if (quote) {
-			if (ch === quote) quote = null;
-			else if (ch === "\\" && quote === '"' && i + 1 < text.length) token += text[++i];
-			else token += ch;
+			if (quote === "$'") {
+				if (ch === "'") quote = null;
+				else if (ch === "\\" && i + 1 < text.length) token += text[++i];
+				else token += ch;
+			} else {
+				if (ch === quote) quote = null;
+				else if (ch === "\\" && quote === '"' && i + 1 < text.length) token += text[++i];
+				else token += ch;
+			}
 			continue;
 		}
+		if (ch === "$" && text[i + 1] === "'") { quote = "$'"; hasToken = true; i++; continue; }
 		if (ch === '"' || ch === "'") { quote = ch; hasToken = true; continue; }
 		if (ch === "\\" && i + 1 < text.length) { token += text[++i]; hasToken = true; continue; }
 		if (ch === " " || ch === "\t") { pushToken(); continue; }
