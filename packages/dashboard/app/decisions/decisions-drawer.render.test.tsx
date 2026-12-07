@@ -243,11 +243,11 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
         },
         {
           id: "approval:body-1",
-          decisionId: "PLAN-AAAAAA",
+          decisionId: "DEPLOY-2026-01",
           kind: "approval",
           status: "pending",
-          title: "계획 승인 요청",
-          detail: "코드 PLAN-AAAAAA 확인 부탁드립니다",
+          title: "배포 승인 요청",
+          detail: "코드 DEPLOY-2026-01 확인 부탁드립니다",
           source: "messenger:업무-요청",
           path: null,
           url: null,
@@ -293,7 +293,7 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     }
 
     assert.equal(extractDecisionApprovalCode(codeSnapshot.pending[0]!), "DEV-AIEAS-PR190")
-    assert.equal(extractDecisionApprovalCode(codeSnapshot.pending[1]!), "PLAN-AAAAAA")
+    assert.equal(extractDecisionApprovalCode(codeSnapshot.pending[1]!), "DEPLOY-2026-01")
     assert.equal(extractDecisionApprovalCode(codeSnapshot.pending[2]!), null)
     assert.equal(extractDecisionApprovalCode(codeSnapshot.pending[3]!), null)
 
@@ -301,7 +301,7 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     assert.ok(html.includes('data-testid="decision-copy-code-channel-approval:DEV-AIEAS-PR190"'), "channel-approval copy button must render")
     assert.ok(html.includes("DEV-AIEAS-PR190"), "channel-approval code text must render")
     assert.ok(html.includes('data-testid="decision-copy-code-approval:body-1"'), "body-extracted approval copy button must render")
-    assert.ok(html.includes("PLAN-AAAAAA"), "body-extracted code text must render")
+    assert.ok(html.includes("DEPLOY-2026-01"), "body-extracted code text must render")
     assert.ok(!html.includes('data-testid="decision-copy-code-note:n1"'), "note item must not render copy button")
     assert.ok(!html.includes('data-testid="decision-copy-code-work:helper:w2"'), "work item must not render copy button")
   })

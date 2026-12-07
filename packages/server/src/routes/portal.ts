@@ -1502,6 +1502,55 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       .filter(Boolean)
   }
 
+  function readDocsUnitsFromMessengerDb(dbPath: string | undefined): CompanyUnitConfig[] {
+    if (!dbPath || !fs.existsSync(dbPath)) return []
+    let db: DatabaseSync | null = null
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true })
+      const rows = db
+        .prepare(
+          "SELECT handle, name, visibility, master_agent_id FROM messenger_groups WHERE has_docs_box = 1 ORDER BY created_at ASC, id ASC",
+        )
+        .all() as Array<{
+        handle?: unknown
+        name?: unknown
+        visibility?: unknown
+        master_agent_id?: unknown
+      }>
+      const out: CompanyUnitConfig[] = []
+      for (const row of rows) {
+        const handle = typeof row.handle === "string" ? row.handle.trim() : ""
+        if (!handle) continue
+        const label = typeof row.name === "string" && row.name.trim() ? row.name : handle
+        const visibility = row.visibility === "restricted" ? "restricted" : "open"
+        out.push({
+          id: handle,
+          label,
+          kind: "department",
+          visibility,
+          docs: [
+            { source: "adk", path: handle },
+            { source: "adk", path: `common/${handle}` },
+            { source: "company", path: handle },
+          ],
+        })
+      }
+      return out
+    } catch {
+      return []
+    } finally {
+      try {
+        db?.close()
+      } catch {}
+    }
+  }
+
+  function resolvePortalUnits(configUnits: CompanyUnitConfig[] | undefined): CompanyUnitConfig[] | undefined {
+    if (configUnits && configUnits.length > 0) return configUnits
+    const dbUnits = readDocsUnitsFromMessengerDb(opts?.messengerDbPath)
+    return dbUnits.length > 0 ? dbUnits : undefined
+  }
+
   function readCallerGroupsFromMessengerDb(accountKey: string | null): string[] {
     const dbPath = opts?.messengerDbPath
     if (!dbPath || !accountKey || !fs.existsSync(dbPath)) return []
@@ -1607,7 +1656,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
   app.get("/", async (req, reply) => {
     // The dashboard hides its messages tab when NAIA_MESSENGER_ENABLED turns the messenger routes off or they failed to start.
     const messenger = { enabled: opts?.messengerStatus?.enabled ?? messengerEnabled() }
-    const { sources, board, units } = getSourcesAndBoard(root, getFolderCtx())
+    const { sources, board, units: configUnits } = getSourcesAndBoard(root, getFolderCtx())
+    const units = resolvePortalUnits(configUnits)
     const isTrusted = (req as any).trust?.trusted === true
     const effectiveUnitIds = resolveEffectiveUnitsForRequest(req, units)
     const baseSources = isTrusted
@@ -1944,7 +1994,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
   // GET /api/portal/search?q=<검색어>[&archived=1]
   app.get("/search", async (req, reply) => {
     const query = req.query as Record<string, unknown>
-    const { sources, resolvedSources, units } = getSourcesAndBoard(root, getFolderCtx())
+    const { sources, resolvedSources, units: configUnits } = getSourcesAndBoard(root, getFolderCtx())
+    const units = resolvePortalUnits(configUnits)
     const isTrusted = (req as any).trust?.trusted === true
     const targetSources = isTrusted ? sources : sources.filter((s) => !isDataSourceId(s.id))
     const effectiveUnitIds = resolveEffectiveUnitsForRequest(req, units)
@@ -1978,7 +2029,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(404).send({ error: "File not found or not markdown" })
     }
 
-    const { units } = getSourcesAndBoard(root, getFolderCtx())
+    const { units: configUnits } = getSourcesAndBoard(root, getFolderCtx())
+    const units = resolvePortalUnits(configUnits)
     const rbacCtx = resolveEffectiveUnitsContextForRequest(req, units)
     if (rbacCtx && units && isDocPathRestrictedForCaller(sourceId, normPath, units, rbacCtx.effectiveUnitIds)) {
       appendDocsRbacAuditLog({

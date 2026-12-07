@@ -184,6 +184,7 @@ export interface MessengerViewProps {
   initialMentions?: MentionItem[]
   initialShowMentions?: boolean
   initialPins?: PinnedMessageItem[]
+  initialGroups?: MessengerGroup[]
   initialAtBottom?: boolean
   initialInstallPrompt?: BeforeInstallPromptEventLike | null
   initialPendingDecisionsCount?: number
@@ -1915,6 +1916,7 @@ export function MessengerView({
   initialMentions,
   initialShowMentions = false,
   initialPins,
+  initialGroups,
   initialAtBottom = true,
   initialInstallPrompt = null,
   initialPendingDecisionsCount,
@@ -2124,7 +2126,7 @@ export function MessengerView({
   const [pins, setPins] = useState<PinnedMessageItem[]>(initialPins ?? [])
   const [avatars, setAvatars] = useState<AvatarMap>({})
   const [avatarSettingsOpen, setAvatarSettingsOpen] = useState(false)
-  const [groups, setGroups] = useState<MessengerGroup[]>([])
+  const [groups, setGroups] = useState<MessengerGroup[]>(initialGroups ?? [])
   const [groupsOpen, setGroupsOpen] = useState(false)
   const [channelMembers, setChannelMembers] = useState<ChannelMember[]>(initialChannelMembers ?? [])
   const wide = useIsWide()
@@ -3680,6 +3682,24 @@ export function MessengerView({
               </div>
             )
           })()}
+          <div className="shrink-0 border-t border-neutral-800/80 px-2 py-2">
+            <a
+              href="/messages/groups"
+              data-testid="sidebar-groups-nav-link"
+              className="flex w-full items-center gap-2 rounded-md border border-neutral-800 bg-neutral-900/60 px-2.5 py-1.5 text-xs font-medium text-neutral-200 hover:bg-neutral-800 hover:text-white transition-colors"
+            >
+              <Users className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+              <span className="truncate">{t("nav.groups")}</span>
+              {groups.length > 0 && (
+                <span
+                  data-testid="sidebar-groups-count"
+                  className="ml-auto min-w-5 rounded-full bg-neutral-800 px-1.5 py-0.5 text-center text-[10px] font-semibold text-neutral-200"
+                >
+                  {groups.length}
+                </span>
+              )}
+            </a>
+          </div>
         </aside>
 
         <section

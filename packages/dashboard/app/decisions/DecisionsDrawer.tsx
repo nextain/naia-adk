@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
-import { X } from "lucide-react"
+import { Check, Copy, X } from "lucide-react"
 import {
   decisionDocHref,
   decisionHref,
@@ -13,7 +13,21 @@ import {
   type DecisionKind,
   type DecisionsSnapshot,
 } from "./decisions-client"
+import { copyTextToClipboard } from "../docs/clipboard"
+import { extractApprovalCodesFromBody } from "../messages/messenger"
 import { useT } from "../i18n/provider.tsx"
+
+export function extractDecisionApprovalCode(item: DecisionItem): string | null {
+  if (item.id.startsWith("channel-approval:")) {
+    const code = item.id.slice("channel-approval:".length).trim()
+    return code || null
+  }
+  const fromDetail = extractApprovalCodesFromBody(item.detail ?? "")
+  if (fromDetail.length > 0) return fromDetail[0]!
+  const fromTitle = extractApprovalCodesFromBody(item.title ?? "")
+  if (fromTitle.length > 0) return fromTitle[0]!
+  return null
+}
 
 export type DecisionTabFilter = "" | DecisionKind
 
@@ -55,9 +69,19 @@ function DecisionRow({
 }) {
   const t = useT()
   const [expanded, setExpanded] = useState(false)
+  const [copied, setCopied] = useState(false)
   const href = decisionHref(item)
   const docLink = item.kind === "work" || item.kind === "approval" ? decisionDocHref(item) : null
   const isExpandable = Boolean(item.detail && (item.detail.includes("\n") || item.detail.length > 100))
+  const approvalCode = item.kind === "approval" ? extractDecisionApprovalCode(item) : null
+  const handleCopyCode = async () => {
+    if (!approvalCode) return
+    const ok = await copyTextToClipboard(approvalCode)
+    if (ok) {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    }
+  }
   return (
     <div
       data-testid={`decision-row-${item.id}`}
@@ -93,6 +117,31 @@ function DecisionRow({
               {expanded ? t("dec.collapseDetail") : t("dec.expandDetail")}
             </button>
           )}
+        </div>
+      )}
+      {approvalCode && (
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <code className="rounded border border-amber-800/60 bg-amber-950/40 px-1.5 py-0.5 font-mono text-[11px] text-amber-200">
+            {approvalCode}
+          </code>
+          <button
+            type="button"
+            data-testid={`decision-copy-code-${item.id}`}
+            onClick={() => void handleCopyCode()}
+            className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-800 px-1.5 py-0.5 text-[11px] font-medium text-neutral-200 hover:bg-neutral-700 hover:text-white"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3 w-3 text-emerald-400" />
+                <span>{t("common.copied")} ✓</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3" />
+                <span>{approvalCode}</span>
+              </>
+            )}
+          </button>
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
