@@ -2233,7 +2233,7 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.match(scrolledUpEnHtml, /Jump to bottom/)
   })
 
-  it("renders msg-actions floating top-right on desktop (sm:absolute) and inline on mobile with msg-reply first", () => {
+  it("renders msg-actions inline at bottom inside msg-footer (never absolute/top-right) with msg-reply first", () => {
     const message: Message = {
       id: "m-reply-ux",
       channel_id: "ch-1",
@@ -2265,10 +2265,9 @@ describe("대화 화면 (메신저 1차)", () => {
     const actionsMatch = html.match(/<div[^>]*data-testid="msg-actions"[^>]*>([\s\S]*?)<\/div>/)
     assert.ok(actionsMatch, "msg-actions container must be rendered")
     const actionsTag = actionsMatch[0]
-    assert.match(actionsTag, /\bsm:absolute\b/, "msg-actions must float at top-right on desktop (sm:absolute)")
-    assert.match(actionsTag, /\bsm:right-3\b/, "msg-actions must use sm:right-3 on desktop")
-    assert.match(actionsTag, /\bmt-1\b/, "msg-actions keeps mt-1 for mobile inline layout")
-    assert.match(actionsTag, /\bsm:mt-0\b/, "msg-actions resets margin-top on desktop")
+    assert.doesNotMatch(actionsTag, /\b(?:sm:)?absolute\b/, "msg-actions must stay inline at bottom (never absolute)")
+    assert.doesNotMatch(actionsTag, /\bsm:right-3\b/, "msg-actions must not float at top-right")
+    assert.doesNotMatch(actionsTag, /\bsm:top-1\.5\b/, "msg-actions must not float at top")
     assert.match(actionsTag, /\bmax-sm:opacity-100\b/, "msg-actions must remain visible on mobile")
 
     const actionsInner = actionsMatch[1]
@@ -4029,7 +4028,7 @@ describe("WorkspaceDrawer calendar week-row continuous span bars", () => {
     assert.ok(html.includes(">2<"), "sidebar groups count badge must display 2")
   })
 
-  it("MessageItem: 데스크톱 액션 바(msg-actions)는 우측 상단 플로팅(sm:absolute)이고 리액션·댓글은 1줄을 유지한다", () => {
+  it("MessageItem: 하단 1줄 푸터(msg-footer) 안에 [액션 아이콘] -> [이모티콘 리액션] -> [댓글] 순서로 합쳐 렌더한다", () => {
     const msg = m("m-footer-1row", {
       body: "테스트 메시지입니다",
       reactions: [{ emoji: "👍", count: 1, mine: false }],
@@ -4053,28 +4052,20 @@ describe("WorkspaceDrawer calendar week-row continuous span bars", () => {
       </I18nProvider>,
     )
 
+    const footerIdx = html.indexOf('data-testid="msg-footer"')
+    const actionsIdx = html.indexOf('data-testid="msg-actions"')
+    const reactionsIdx = html.indexOf('data-testid="msg-reactions"')
+    const threadOpenIdx = html.indexOf('data-testid="msg-thread-open"')
+    assert.ok(footerIdx >= 0, "msg-footer single-row wrapper must render")
+    assert.ok(footerIdx < actionsIdx && actionsIdx < reactionsIdx && reactionsIdx < threadOpenIdx, "bottom row order must be msg-actions -> msg-reactions -> msg-thread-open inside msg-footer")
+
     const actionsTag = html.match(/<div[^>]*data-testid="msg-actions"[^>]*>/)?.[0] ?? ""
     assert.ok(actionsTag.length > 0, "msg-actions must render")
-    for (const cls of [
-      "sm:absolute",
-      "sm:right-3",
-      "sm:top-1.5",
-      "sm:z-10",
-      "sm:mt-0",
-      "sm:rounded-md",
-      "sm:border",
-      "sm:border-neutral-800",
-      "sm:bg-neutral-900/95",
-      "sm:px-1",
-      "sm:py-0.5",
-      "sm:shadow-md",
-      "hidden",
-      "sm:flex",
-    ]) {
-      assert.ok(actionsTag.includes(cls), `msg-actions must include ${cls}`)
-    }
+    assert.doesNotMatch(actionsTag, /\b(?:sm:)?absolute\b/, "msg-actions must never float absolute")
+    assert.ok(actionsTag.includes("hidden") && actionsTag.includes("sm:flex"), "msg-actions keeps responsive visibility classes")
 
     for (const tid of [
+      "msg-footer",
       "msg-reactions",
       "msg-thread-open",
       "msg-actions",
@@ -4088,17 +4079,6 @@ describe("WorkspaceDrawer calendar week-row continuous span bars", () => {
     ]) {
       assert.ok(html.includes(`data-testid="${tid}"`), `must preserve data-testid="${tid}"`)
     }
-
-    // Without reactions or replies, the footer wrapper should not add mt-1 spacing
-    const emptyMsg = m("m-footer-empty", { body: "빈 푸터 테스트", reactions: [] })
-    const emptyHtml = render(
-      <I18nProvider initialLocale="ko">
-        <MessageItem message={emptyMsg} replyCount={0} viewerId="owner" viewerKind="human" onReply={() => {}} now={now} />
-      </I18nProvider>,
-    )
-    const reactionsTag = emptyHtml.match(/<div[^>]*data-testid="msg-reactions"[^>]*>/)?.[0] ?? ""
-    assert.ok(reactionsTag.length > 0, "msg-reactions must still render")
-    assert.ok(!reactionsTag.includes("mt-1"), "msg-reactions must not force mt-1 when there are no reactions")
   })
 })
 
