@@ -332,7 +332,7 @@ describe('portal-teams bridge pairing, nodes, and heartbeat API', () => {
       url: '/api/portal/teams/bridge-lab/bridge/pair',
       headers: ownerHeaders,
       payload: {
-        pairing_token: 'wrong-token-value-123456',
+        pairing_token: 'test-wrong-token-value-123456',
         node_name: 'macbook-pro',
         host_os: 'darwin',
         cli_pool: [{ cli: 'agy', models: ['gemini-4'] }],
@@ -450,7 +450,7 @@ describe('checkAirlockSecretPath & getTeamPlanCapabilities', () => {
     expect(checkAirlockSecretPath('config/keys/prod.pem')).toMatchObject({ blocked: true })
     expect(checkAirlockSecretPath('personal/data-private/notes.md')).toMatchObject({ blocked: true })
     expect(
-      checkAirlockSecretPath('docs/readme.md', '-----BEGIN RSA PRIVATE KEY-----\nMIIE...')
+      checkAirlockSecretPath('docs/readme.md', '-----BEGIN ' + 'RSA PRIVATE KEY-----\nMIIE...')
     ).toMatchObject({ blocked: true })
     expect(checkAirlockSecretPath('docs/readme.md', 'OPENAI_API_KEY=sk-proj-abc123456')).toMatchObject({
       blocked: true,
@@ -580,7 +580,7 @@ describe('portal-teams invites and members API', () => {
       method: 'POST',
       url: '/api/portal/teams/invite-lab/invites/accept',
       headers: memberHeaders,
-      payload: { invite_token: 'invalid-token-1234567890' },
+      payload: { invite_token: 'test-invalid-token-1234567890' },
     })
     expect(badAccept.statusCode).toBe(401)
 
@@ -1009,7 +1009,7 @@ describe('verifyCustomDomainDns and buildOnpremInstallBundle', () => {
     const buildOnpremInstallBundle = (portalTeamsModule as any).buildOnpremInstallBundle
     expect(typeof buildOnpremInstallBundle).toBe('function')
 
-    const token = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'
+    const token = 'deadbeef00000000deadbeef00000000'
     const bundle = buildOnpremInstallBundle({ slug: 'acme-lab', pairingToken: token })
     expect(bundle.pairing_token).toBe(token)
     expect(bundle.docker_command).toContain('docker run -d --name naia-bridge-acme-lab')

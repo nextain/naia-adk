@@ -103,7 +103,7 @@ describe('messenger storage', () => {
     expect(isApprovalForm(form)).toBe(true);
   });
   it('accepts no approval form when NAIA_DASHBOARD_PUBLIC_URL is set but not an https origin, and says so', () => {
-    for (const bad of ['http://localhost:3242', 'https://dashboard.example.com/sub', 'dashboard.example.com', 'https://a@evil.test']) {
+    for (const bad of ['http://localhost:3242', 'https://dashboard.example.com/sub', 'dashboard.example.com', 'https://a@evil.example.com']) {
       const env = { NAIA_DASHBOARD_PUBLIC_URL: bad };
       expect(isApprovalForm(form.replace('dashboard.example.com', 'evil.test'), env)).toBe(false);
       expect(isApprovalForm(form, env)).toBe(false);
@@ -403,8 +403,8 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
     const mod = await import('../src/messenger-store.js') as any;
     expect(typeof mod.extractMentions).toBe('function');
     expect(mod.extractMentions('@demo2 확인 부탁해 @alpha-1 @DEMO2 (@bob.1)')).toEqual(['demo2', 'alpha-1', 'bob.1']);
-    expect(mod.extractMentions('contact user@nextain.io or foo@bar.com and word@mid')).toEqual([]);
-    expect(mod.extractMentions('[@naia] email user@nextain.io\n@coder_1')).toEqual(['naia', 'coder_1']);
+    expect(mod.extractMentions('contact user@example.org or foo@example.com and word@mid')).toEqual([]);
+    expect(mod.extractMentions('[@naia] email user@example.org\n@coder_1')).toEqual(['naia', 'coder_1']);
   });
 
   it('PR-7: stores mentions, enforces permission isolation in listMentions, and updates unread_mentions_count with read cursor', () => {
@@ -465,7 +465,7 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       { id: 'minho', label: '민호' },
     ];
     expect(mod.extractMentions('@지나 확인 부탁 (@민호) @jina', roles)).toEqual(['jina', 'minho']);
-    expect(mod.extractMentions('@지나감 a@지나 user@jina.com', roles)).toEqual([]);
+    expect(mod.extractMentions('@지나감 a@지나 user@example.net', roles)).toEqual([]);
   });
 
   it('PR-8: editMessage enforces author-only 403, 404, 400 empty body, 409 deleted, and resyncs mentions', () => {

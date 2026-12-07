@@ -17,7 +17,7 @@ describe("NAIA_DOC_NOTES_DIR env override (R3-C2 ReadOnlyPaths fix)", () => {
   let stateNotesDir: string
   let app: Awaited<ReturnType<typeof createServer>>
 
-  const TEST_SECRET = "cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe"
+  const TEST_SECRET = "deadbeef00000000deadbeef00000000deadbeef00000000deadbeef00000000"
   const TRUSTED_HEADERS = {
     host: "localhost:3149",
     "x-naia-proxy-secret": TEST_SECRET,

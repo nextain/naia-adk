@@ -724,7 +724,7 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
   const prevRoles = process.env.NAIA_MESSENGER_ROLES
   process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나'
   try {
-   const jinaToken='jina-agent-token-korean-mention'
+   const jinaToken='test-jina-agent-token-korean-mention'
    const {app,url,headers}=await fixture({}, {[jinaToken]:'jina'})
 
    const postRes=await app.inject({method:'POST',url:`${url}/channels/${encodeURIComponent('자유')}/messages`,headers,payload:{body:'@지나 확인 부탁합니다'}})
