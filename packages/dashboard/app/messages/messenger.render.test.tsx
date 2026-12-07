@@ -3271,7 +3271,7 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     const { MessageItem } = await import("./MessageItem.tsx")
     const agentApprovalMsg = {
       id: "m-approval-copy",
-      channel_id: "work",
+      channel_id: "업무-요청",
       author_id: "naia",
       author_kind: "agent" as const,
       body: "배포 승인 부탁드립니다: DEPLOY-86CD51 및 `PLAN-1A2B3C`",
@@ -3340,7 +3340,7 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.match(src, /data-testid="msg-delete-confirm-btn"/, "confirm modal confirm button must exist")
   })
 
-  it("MessageItem suppresses msg-approval-code-bar in general channels without approval context and renders it for #업무-요청 or explicit approval code context", async () => {
+  it("MessageItem suppresses msg-approval-code-bar in general channels and renders it only for #업무-요청 or message.approval", async () => {
     const { MessageItem } = await import("./MessageItem.tsx")
     const baseMsg = {
       id: "m-approval-fp",
@@ -3374,13 +3374,13 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
       "placeholder code in general channel must not render msg-approval-code-bar",
     )
 
-    const generalNoContextHtml = render(
+    const generalApprovalTextHtml = render(
       <I18nProvider initialLocale="ko">
         <MessageItem
           message={{
             ...baseMsg,
             id: "m-approval-fp-2",
-            body: "기술 논의 중 `DEPLOY-86CD51` 예시 문자열 언급",
+            body: "승인 코드: DEPLOY-86CD51 및 화면 `SCR-04` 논의",
           }}
           viewerId="me"
           viewerKind="human"
@@ -3388,9 +3388,29 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
       </I18nProvider>,
     )
     assert.doesNotMatch(
-      generalNoContextHtml,
+      generalApprovalTextHtml,
       /data-testid="msg-approval-code-bar"/,
-      "code without approval context in general channel must not render msg-approval-code-bar",
+      "general channel must never render msg-approval-code-bar even with approval keywords",
+    )
+
+    const workChannelTechIdHtml = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={{
+            ...baseMsg,
+            id: "m-approval-fp-3",
+            channel_id: "업무-요청",
+            body: "화면 `SCR-04` 확인 부탁드립니다.",
+          }}
+          viewerId="me"
+          viewerKind="human"
+        />
+      </I18nProvider>,
+    )
+    assert.doesNotMatch(
+      workChannelTechIdHtml,
+      /data-testid="msg-approval-code-bar"/,
+      "non-approval technical ID like SCR-04 must not render msg-approval-code-bar even in #업무-요청",
     )
 
     const workChannelHtml = render(
@@ -3409,20 +3429,28 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     )
     assert.match(workChannelHtml, /data-testid="msg-approval-code-bar"/)
 
-    const explicitContextHtml = render(
+    const explicitApprovalObjHtml = render(
       <I18nProvider initialLocale="ko">
         <MessageItem
           message={{
             ...baseMsg,
             id: "m-approval-ok-2",
             body: "승인 코드: DEPLOY-86CD51",
+            approval: {
+              id: "apr-1",
+              status: "pending",
+              requested_by: "naia",
+              requested_at: "2026-12-07T00:00:00Z",
+              decided_by: null,
+              decided_at: null,
+            },
           }}
           viewerId="me"
           viewerKind="human"
         />
       </I18nProvider>,
     )
-    assert.match(explicitContextHtml, /data-testid="msg-approval-code-bar"/)
+    assert.match(explicitApprovalObjHtml, /data-testid="msg-approval-code-bar"/)
   })
 })
 
