@@ -60,7 +60,25 @@ export function toGateEvent(input, args, directory) {
 		toolInput = { command: a.command, ...(a.workdir ? { workdir: a.workdir } : {}) };
 	} else if (tool === "edit" || tool === "multiedit") {
 		toolName = "Edit";
-		toolInput = { ...a, file_path: a.filePath ?? a.file_path };
+		const normalizedNewString = a.new_string ?? a.newString ?? a.newText;
+		const edits = Array.isArray(a.edits)
+			? a.edits.map((item) => {
+				if (!item || typeof item !== "object") return item;
+				const itemPath = item.file_path ?? item.filePath ?? item.path;
+				const itemNewString = item.new_string ?? item.newString ?? item.newText;
+				return {
+					...item,
+					...(itemPath !== undefined ? { file_path: itemPath } : {}),
+					...(itemNewString !== undefined ? { new_string: itemNewString } : {}),
+				};
+			})
+			: undefined;
+		toolInput = {
+			...a,
+			file_path: a.filePath ?? a.file_path,
+			...(normalizedNewString !== undefined ? { new_string: normalizedNewString } : {}),
+			...(edits ? { edits } : {}),
+		};
 	} else if (tool === "write") {
 		toolName = "Write";
 		toolInput = { ...a, file_path: a.filePath ?? a.file_path };

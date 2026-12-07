@@ -15,20 +15,61 @@ const { existsSync } = fs;
 const path = require("path");
 const { createHash } = require("crypto");
 
+function extractTargetPaths(data) {
+	const input = data?.tool_input || data?.parameters || {};
+	const paths = [];
+	for (const p of [input.file_path, input.filePath, input.path]) {
+		if (typeof p === "string" && p.length > 0) paths.push(p);
+	}
+	if (Array.isArray(input.edits)) {
+		for (const e of input.edits) {
+			if (!e || typeof e !== "object") continue;
+			const p = e.file_path ?? e.filePath ?? e.path;
+			if (typeof p === "string" && p.length > 0) paths.push(p);
+		}
+	}
+	return paths;
+}
+
+function extractEditContent(data) {
+	const input = data?.tool_input || data?.parameters || {};
+	const parts = [];
+	for (const field of [
+		input.content,
+		input.new_string,
+		input.newString,
+		input.newText,
+		input.patch,
+		input.command,
+	]) {
+		if (typeof field === "string" && field.length > 0) parts.push(field);
+	}
+	if (Array.isArray(input.edits)) {
+		for (const e of input.edits) {
+			if (!e || typeof e !== "object") continue;
+			const val = e.new_string ?? e.newString ?? e.newText ?? e.content;
+			if (typeof val === "string" && val.length > 0) parts.push(val);
+		}
+	}
+	return parts.join("\n");
+}
+
 /** design-doc-guard. opts.unlockFile REQUIRED (adapter: resolve(__dirname,"..","design-doc-unlock")). */
 function designDoc(data, opts) {
-	const filePath = data.tool_input?.file_path || data.parameters?.file_path || "";
-	const normalized = filePath.replace(/\\/g, "/");
-	const hasDesignExt = /\.(md|txt|yaml|json)$/.test(normalized);
-	const isDesignDoc =
-		(/\/docs\/design\//.test(normalized) && hasDesignExt) ||
-		(/\/design\//.test(normalized) && hasDesignExt) ||
-		(/\/spec\//.test(normalized) && hasDesignExt);
-	if (!isDesignDoc) return null;
+	const matchedPath = extractTargetPaths(data).find((filePath) => {
+		const normalized = filePath.replace(/\\/g, "/");
+		const hasDesignExt = /\.(md|txt|yaml|json)$/.test(normalized);
+		return (
+			(/\/docs\/design\//.test(normalized) && hasDesignExt) ||
+			(/\/design\//.test(normalized) && hasDesignExt) ||
+			(/\/spec\//.test(normalized) && hasDesignExt)
+		);
+	});
+	if (!matchedPath) return null;
 	if (existsSync(opts.unlockFile)) return { allow: true };
 	return {
 		block:
-			`[Harness] 설계 문서 편집 차단: ${filePath}\n` +
+			`[Harness] 설계 문서 편집 차단: ${matchedPath}\n` +
 			"\n" +
 			"설계 문서에서 AI의 역할은 기본적으로 리뷰어입니다.\n" +
 			"현재 사용자의 범위가 정해진 요청이 이 문서의 작성·수정·기록을 명시했다면\n" +
@@ -49,11 +90,14 @@ function designDoc(data, opts) {
 
 /** prod-gateway-guard */
 function prodGateway(data) {
-	const filePath = data.tool_input?.file_path || "";
-	const isEnvLocal =
-		filePath.endsWith(".env.local") ||
-		filePath.endsWith("/.env") ||
-		filePath === ".env";
+	const isEnvLocal = extractTargetPaths(data).some((p) => {
+		const normalized = p.replace(/\\/g, "/");
+		return (
+			normalized.endsWith(".env.local") ||
+			normalized.endsWith("/.env") ||
+			normalized === ".env"
+		);
+	});
 	if (!isEnvLocal) return null;
 	// Prod gateway host/key are NOT embedded as literals (this file is public).
 	// URL is matched by its stable host prefix; the key is matched by SHA-256
@@ -65,8 +109,7 @@ function prodGateway(data) {
 		process.env.PROD_MASTER_KEY_SHA256 ||
 		"800749e91c9a52d265927d03d0b4281052da96c898a7607d3feb9c969e6230de";
 	const sha256 = (s) => createHash("sha256").update(s, "utf8").digest("hex");
-	const contentToCheck =
-		data.tool_input?.content || data.tool_input?.new_string || "";
+	const contentToCheck = extractEditContent(data);
 	const hasProdUrl =
 		/naia-gateway-\d{6,}\.[a-z0-9-]+\.run\.app/.test(contentToCheck) &&
 		contentToCheck.includes(PROD_GATEWAY_HOST_FRAGMENT) &&
