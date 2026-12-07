@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest"
 import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
+import crypto from "node:crypto"
 import { createServer } from "../src/server.js"
 import {
   getNotesDir,
@@ -140,5 +141,94 @@ describe("NAIA_DOC_NOTES_DIR env override (R3-C2 ReadOnlyPaths fix)", () => {
     expect(listRes.statusCode).toBe(200)
     const listed = listRes.json()
     expect(listed.notes?.some((n: any) => n.id === created.note.id)).toBe(true)
+  })
+
+  it("PATCH /api/portal/notes/:id allows X-AX-Agent-Token for reply-only updates and blocks status/body/quote edits", async () => {
+    const httpNotesDir = path.join(stateNotesDir, "agent-reply-notes")
+    process.env[ENV_KEY] = httpNotesDir
+    const rawAgentToken = "test-agent-token-for-note-reply"
+    const tokenHash = crypto.createHash("sha256").update(rawAgentToken).digest("hex")
+    const tokensFile = path.join(stateNotesDir, "agent-tokens.json")
+    fs.writeFileSync(tokensFile, JSON.stringify({ [tokenHash]: "alpha" }), "utf-8")
+    const prevTokensFile = process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
+    process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE = tokensFile
+
+    try {
+      const createRes = await app.inject({
+        method: "POST",
+        url: "/api/portal/notes",
+        headers: {
+          ...TRUSTED_HEADERS,
+          "content-type": "application/json",
+        },
+        payload: {
+          source: "adk",
+          path: "hello.md",
+          body: "Please update section 1",
+          awaiting: "agent",
+        },
+      })
+      expect(createRes.statusCode).toBe(201)
+      const noteId = createRes.json().note.id as string
+
+      // 1. Invalid agent token -> 401
+      const badTokenRes = await app.inject({
+        method: "PATCH",
+        url: `/api/portal/notes/${noteId}`,
+        headers: {
+          host: "localhost:3149",
+          "x-ax-agent-token": "wrong-token",
+          "content-type": "application/json",
+        },
+        payload: { reply: "nope" },
+      })
+      expect(badTokenRes.statusCode).toBe(401)
+
+      // 2. Agent attempting status=resolved -> 403
+      const resolveRes = await app.inject({
+        method: "PATCH",
+        url: `/api/portal/notes/${noteId}`,
+        headers: {
+          host: "localhost:3149",
+          "x-ax-agent-token": rawAgentToken,
+          "content-type": "application/json",
+        },
+        payload: { reply: "done", status: "resolved" },
+      })
+      expect(resolveRes.statusCode).toBe(403)
+
+      // 3. Agent attempting body edit -> 403
+      const bodyEditRes = await app.inject({
+        method: "PATCH",
+        url: `/api/portal/notes/${noteId}`,
+        headers: {
+          host: "localhost:3149",
+          "x-ax-agent-token": rawAgentToken,
+          "content-type": "application/json",
+        },
+        payload: { body: "tampered", reply: "done" },
+      })
+      expect(bodyEditRes.statusCode).toBe(403)
+
+      // 4. Valid agent reply-only patch -> 200, awaiting flips to human, status stays open
+      const okRes = await app.inject({
+        method: "PATCH",
+        url: `/api/portal/notes/${noteId}`,
+        headers: {
+          host: "localhost:3149",
+          "x-ax-agent-token": rawAgentToken,
+          "content-type": "application/json",
+        },
+        payload: { reply: "문서 1절 수정 반영 완료했습니다." },
+      })
+      expect(okRes.statusCode).toBe(200)
+      const updated = okRes.json().note
+      expect(updated.reply).toBe("문서 1절 수정 반영 완료했습니다.")
+      expect(updated.status).toBe("open")
+      expect(updated.awaiting).toBe("human")
+    } finally {
+      if (prevTokensFile === undefined) delete process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
+      else process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE = prevTokensFile
+    }
   })
 })
