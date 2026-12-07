@@ -3109,6 +3109,7 @@ describe("Composer draft clear & error recovery helpers", () => {
       currentDraft: { text: string; textRevision: number },
       sentTextRevision: number,
       sentBody: string,
+      userEditedSinceSend?: boolean,
     ) => boolean
 
     // Same textRevision -> clear
@@ -3120,6 +3121,10 @@ describe("Composer draft clear & error recovery helpers", () => {
     assert.equal(shouldClearDraftAfterSend({ text: "", textRevision: 4 }, 3, "안녕하세요"), true)
     // User typed a completely different new message during send -> preserve
     assert.equal(shouldClearDraftAfterSend({ text: "다음 메시지입니다", textRevision: 4 }, 3, "안녕하세요"), false)
+    // FE-19: user explicitly re-typed the exact same sentence while send was in flight -> preserve
+    assert.equal(shouldClearDraftAfterSend({ text: "같은 문장", textRevision: 4 }, 3, "같은 문장", true), false)
+    // Even with userEditedSinceSend=true, an empty draft is still cleared
+    assert.equal(shouldClearDraftAfterSend({ text: "", textRevision: 4 }, 3, "같은 문장", true), true)
   })
 
   it("restoreDraftOnSendError restores failed body/files/txnId when empty, and preserves new text when user kept typing", async () => {
