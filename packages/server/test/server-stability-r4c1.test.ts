@@ -104,7 +104,7 @@ describe("R4-C1: @naia-adk/server event-loop stability & SQLite concurrency", ()
     cleanups.push(() => store.close())
 
     const author = { id: "alice", kind: "human" as const }
-    const channelId = "general"
+    const channelId = store.createChannel({ name: "savepoint-test" }, author).id
 
     // Insert one valid unattached attachment
     store.db

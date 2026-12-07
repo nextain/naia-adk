@@ -2,7 +2,6 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import type { ServerResponse } from 'node:http'
 import {
   MessengerStore,
   MAX_LIST_LIMIT,
@@ -96,9 +95,14 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     app.all('/*', unavailable)
     return
   }
-  const streams = new Set<ServerResponse>()
-  const stopStreams = () => {for (const stream of streams) stream.end();streams.clear()}
-  app.server.on('messengerShutdown',stopStreams)
+  const streams = new Set<() => void>()
+  const stopStreams = () => {
+    for (const closeStream of Array.from(streams)) {
+      try { closeStream() } catch {}
+    }
+    streams.clear()
+  }
+  app.server.on('messengerShutdown', stopStreams)
   const attachmentDir = path.join(path.dirname(dbPath), 'attachments')
   const envQuota = Number(process.env.NAIA_MESSENGER_UPLOAD_QUOTA_BYTES)
   const uploadQuota = opts.uploadQuotaBytes ?? (Number.isSafeInteger(envQuota) && envQuota > 0 ? envQuota : DEFAULT_UPLOAD_QUOTA_BYTES)
@@ -420,14 +424,16 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       body.body,
       body.reply_to_id,
       (body.attachment_ids?.length ?? 0) > 0,
-      { threadRootId: body.thread_root_id, txnId: body.txn_id, taskId: body.task_id },
+      {
+        threadRootId: body.thread_root_id,
+        txnId: body.txn_id,
+        taskId: body.task_id,
+        attachmentIds: body.attachment_ids,
+      },
     )
     if (existed) {
       reply.header('x-messenger-existed', '1')
       return message
-    }
-    if (body.attachment_ids !== undefined) {
-      for (const attachmentId of body.attachment_ids) store.db.prepare('UPDATE attachments SET message_id=? WHERE id=?').run(message.id,attachmentId)
     }
     watch.onMessage(message)
     const result = store.message(message.id,actor(req))!
@@ -764,38 +770,97 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const newest = store.lastEventId()
     const who = actor(req)
     reply.hijack()
-    streams.add(reply.raw)
-    reply.raw.once('close',()=>streams.delete(reply.raw))
-    reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive','X-Accel-Buffering':'no'})
-    reply.raw.write(': connected\n\n')
+    let closed = false
+    let poll: ReturnType<typeof setInterval> | undefined
+    let keepalive: ReturnType<typeof setInterval> | undefined
+    let recheck: ReturnType<typeof setInterval> | undefined
+    const cleanup = () => {
+      if (closed) return
+      closed = true
+      if (poll) { clearInterval(poll); poll = undefined }
+      if (keepalive) { clearInterval(keepalive); keepalive = undefined }
+      if (recheck) { clearInterval(recheck); recheck = undefined }
+      streams.delete(shutdown)
+      app.server.removeListener('close', shutdown)
+    }
+    const shutdown = () => {
+      cleanup()
+      try {
+        if (!reply.raw.writableEnded && !reply.raw.destroyed) reply.raw.end()
+      } catch {}
+    }
+    streams.add(shutdown)
+    reply.raw.on('close', cleanup)
+    reply.raw.on('error', (error) => {
+      app.log.warn(error, 'Messenger SSE stream error')
+      shutdown()
+    })
+    app.server.once('close', shutdown)
+    try {
+      reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive','X-Accel-Buffering':'no'})
+      reply.raw.write(': connected\n\n')
+    } catch (error) {
+      app.log.warn(error, 'Messenger SSE initial write failed')
+      shutdown()
+      return
+    }
     let cursor = last === undefined ? newest : Math.min(Number(last),newest)
     const flush = () => {
-      for (const event of store.eventsAfter(cursor) as any[]) {
-        cursor = Number(event.id)
-        if (event.data?.channel_id && !store.canAccess(event.data.channel_id,who)) continue
-        const data = ['message','message_updated','message_deleted','reaction','approval','attachment'].includes(event.type) && event.data?.id ? store.message(event.data.id,who) : event.data
-        reply.raw.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(data)}\n\n`)
-        cursor = Number(event.id)
+      if (closed || reply.raw.destroyed || reply.raw.writableEnded) {
+        cleanup()
+        return
+      }
+      try {
+        for (const event of store.eventsAfter(cursor) as any[]) {
+          if (closed || reply.raw.destroyed || reply.raw.writableEnded) {
+            cleanup()
+            return
+          }
+          cursor = Number(event.id)
+          if (event.data?.channel_id && !store.canAccess(event.data.channel_id,who)) continue
+          const data = ['message','message_updated','message_deleted','reaction','approval','attachment'].includes(event.type) && event.data?.id ? store.message(event.data.id,who) : event.data
+          reply.raw.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(data)}\n\n`)
+          cursor = Number(event.id)
+        }
+      } catch (error) {
+        app.log.error(error, 'Messenger SSE flush failed')
+        shutdown()
       }
     }
     flush()
-    const poll = setInterval(flush,250)
-    const keepalive = setInterval(()=>reply.raw.write(': keepalive\n\n'),15000)
+    if (closed) return
+    poll = setInterval(flush,250)
+    keepalive = setInterval(() => {
+      if (closed || reply.raw.destroyed || reply.raw.writableEnded) {
+        cleanup()
+        return
+      }
+      try {
+        reply.raw.write(': keepalive\n\n')
+      } catch (error) {
+        app.log.error(error, 'Messenger SSE keepalive failed')
+        shutdown()
+      }
+    },15000)
     // A revoked or reassigned agent token ends the open stream.
-    const recheck = who.kind === 'agent' ? setInterval(()=>{
-      let current: {id:string,kind:string} | undefined
-      try { current = identity(req) } catch {}
-      if (current?.id !== who.id || current?.kind !== who.kind) shutdown()
+    recheck = who.kind === 'agent' ? setInterval(() => {
+      if (closed || reply.raw.destroyed || reply.raw.writableEnded) {
+        cleanup()
+        return
+      }
+      try {
+        let current: {id:string,kind:string} | undefined
+        try { current = identity(req) } catch {}
+        if (current?.id !== who.id || current?.kind !== who.kind) shutdown()
+      } catch (error) {
+        app.log.error(error, 'Messenger SSE recheck failed')
+        shutdown()
+      }
     },opts.identityRecheckMs ?? 5000) : undefined
-    const cleanup = () => {clearInterval(poll);clearInterval(keepalive);if (recheck) clearInterval(recheck)}
-    reply.raw.on('close',cleanup)
-    const shutdown = () => {cleanup();reply.raw.end()}
-    app.server.once('close',shutdown)
-    reply.raw.once('close',()=>app.server.removeListener('close',shutdown))
   })
   const timer = setInterval(()=> {try {watch.tick()} catch(error) {app.log.error(error,'Messenger watch failed')}},15000)
   timer.unref()
   const orphanTimer = setInterval(()=> {try {removeOrphanUploads()} catch(error) {app.log.error(error,'Messenger orphan cleanup failed')}},3600_000)
   orphanTimer.unref()
-  app.addHook('onClose',async ()=>{app.server.removeListener('messengerShutdown',stopStreams);clearInterval(timer);clearInterval(orphanTimer);store.close()})
+  app.addHook('onClose',async ()=>{stopStreams();app.server.removeListener('messengerShutdown',stopStreams);clearInterval(timer);clearInterval(orphanTimer);store.close()})
 }
