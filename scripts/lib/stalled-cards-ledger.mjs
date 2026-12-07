@@ -9,6 +9,7 @@ export { readWorkLedgerMeta };
 const OPEN_STATUSES = new Set(['open', '진행 중']);
 const HUMAN_WAIT_STATUSES = new Set([
   'waiting_human',
+  'escalated_human',
   'blocked-human',
   'blocked_human',
   'human-approval-wait',

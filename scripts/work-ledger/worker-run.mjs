@@ -706,6 +706,22 @@ export async function startWorkerRun(
   let selection;
   let prompt;
   const reviewOf = opts["review-of"];
+  function findDuplicateActiveWorker(ledger) {
+    if (!parent || !ledger?.items) return null;
+    return ledger.items.find(
+      (item) => isWorkerItem(item) && item.parent === parent && item.status === "running" && item.id !== id,
+    ) ?? null;
+  }
+  function assertNoDuplicateActiveWorker(ledger) {
+    const active = findDuplicateActiveWorker(ledger);
+    if (active) {
+      const err = new Error(
+        `ERR_DUPLICATE_ACTIVE_WORKER: parent card ${parent} already has an active running worker (${active.id})`,
+      );
+      err.code = "ERR_DUPLICATE_ACTIVE_WORKER";
+      throw err;
+    }
+  }
   function cardContext(ledger) {
     const card = ledger?.items.find(item => item.id === parent && (!requireParent || !isWorkerItem(item)));
     if (requireParent && !card) throw new Error(`Parent item not found: ${parent}`);
@@ -729,28 +745,31 @@ export async function startWorkerRun(
   } else if (!Array.isArray(command) || !command.length) {
     throw new Error("worker-run requires -- <command...>");
   }
-  if (requireParent) {
+  if (requireParent || (parent && !supervised)) {
     const ledger = await readLedger(root, role).catch(error => {
       if (error.code === "ENOENT") return null;
       throw error;
     });
-    const { card, step, producer } = cardContext(ledger);
-    if (profileFile) {
-      selection = resolveWorkerStep(profileFile, step, { workDir: workCwd, prompt, result: resultPath, role, card, producer: producer?.profile });
-      if (opts["expected-profile"] !== undefined && opts["expected-profile"] !== selection.binding.profile_sha256) {
-        throw new Error("Installed profile changed after scheduling");
+    if (requireParent) {
+      const { card, step, producer } = cardContext(ledger);
+      if (profileFile) {
+        selection = resolveWorkerStep(profileFile, step, { workDir: workCwd, prompt, result: resultPath, role, card, producer: producer?.profile });
+        if (opts["expected-profile"] !== undefined && opts["expected-profile"] !== selection.binding.profile_sha256) {
+          throw new Error("Installed profile changed after scheduling");
+        }
+        checkIndependentReviewer(producer?.profile, selection.binding);
+        if (producer) {
+          const previous = await realpath(producer.result);
+          const target = await realpath(resultPath).catch(error => {
+            if (error.code === "ENOENT") return null;
+            throw error;
+          });
+          if (target === previous) throw new Error("Review output must be distinct from the producer result");
+        }
+        command = selection.command;
       }
-      checkIndependentReviewer(producer?.profile, selection.binding);
-      if (producer) {
-        const previous = await realpath(producer.result);
-        const target = await realpath(resultPath).catch(error => {
-          if (error.code === "ENOENT") return null;
-          throw error;
-        });
-        if (target === previous) throw new Error("Review output must be distinct from the producer result");
-      }
-      command = selection.command;
     }
+    if (!supervised) assertNoDuplicateActiveWorker(ledger);
   }
   const tool = selection ? detectTool([selection.binding.cli]) : detectTool(command, opts.tool);
   const foreground = opts.foreground === true;
@@ -815,6 +834,7 @@ export async function startWorkerRun(
       }
     }
     if (l.items.some((i) => i.id === id)) throw new Error("Duplicate id");
+    assertNoDuplicateActiveWorker(l);
     const { card: parentItem, step, producer } = cardContext(l);
     if (selection) {
       if (step !== selection.binding.step) throw new Error("Card step changed before worker start");
