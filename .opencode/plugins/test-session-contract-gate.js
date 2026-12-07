@@ -32,6 +32,12 @@ const webfetch = toGateEvent({ tool: "webfetch", sessionID: "s", callID: "c" }, 
 assert.equal(webfetch.tool_name, "WebFetch");
 assert.equal(webfetch.tool_input.url, "https://example.com");
 
+// ── namespaced tool normalization (R22 [MEDIUM-3]) ──
+assert.equal(toGateEvent({ tool: "mcp__shell__bash", sessionID: "s", callID: "c" }, { command: "ls" }, "/repo").tool_name, "Bash");
+assert.equal(toGateEvent({ tool: "functions.bash", sessionID: "s", callID: "c" }, { command: "ls" }, "/repo").tool_name, "Bash");
+assert.equal(toGateEvent({ tool: "mcp__fs__edit", sessionID: "s", callID: "c" }, { filePath: "/repo/a.txt", newString: "x" }, "/repo").tool_name, "Edit");
+assert.equal(toGateEvent({ tool: "mcp__fs__read", sessionID: "s", callID: "c" }, { filePath: "/repo/a.txt" }, "/repo"), null, "namespaced read is handled by protected-paths, not toGateEvent");
+
 // ── verdict application with an injected gate ──
 {
 	const seen = [];
@@ -110,6 +116,34 @@ assert.equal(webfetch.tool_input.url, "https://example.com");
 			}),
 			/보호 경로 차단/,
 			"opencode multiedit with edits[].filePath protected path must be blocked",
+		);
+		await assert.rejects(
+			hooks["tool.execute.before"]({ tool: "mcp__shell__bash", sessionID: "ses_unbound", callID: "c7" }, {
+				args: { command: "rm -rf .agents/context/agents-rules.json" },
+			}),
+			/HARNESS/,
+			"namespaced mcp__shell__bash must be guarded identically to bash",
+		);
+		await assert.rejects(
+			hooks["tool.execute.before"]({ tool: "functions.bash", sessionID: "ses_unbound", callID: "c8" }, {
+				args: { command: "rm -rf .agents/context/agents-rules.json" },
+			}),
+			/HARNESS/,
+			"namespaced functions.bash must be guarded identically to bash",
+		);
+		await assert.rejects(
+			hooks["tool.execute.before"]({ tool: "mcp__fs__edit", sessionID: "ses_unbound", callID: "c9" }, {
+				args: { filePath: ".secret.txt", oldString: "a", newString: "b" },
+			}),
+			/보호 경로 차단/,
+			"namespaced mcp__fs__edit must be guarded identically to edit",
+		);
+		await assert.rejects(
+			hooks["tool.execute.before"]({ tool: "mcp__fs__read", sessionID: "ses_unbound", callID: "c10" }, {
+				args: { filePath: ".secret.txt" },
+			}),
+			/보호 경로 차단/,
+			"namespaced mcp__fs__read must be guarded by protected-paths identically to read",
 		);
 	} finally {
 		fs.rmSync(scratch, { recursive: true, force: true });

@@ -252,6 +252,14 @@ function entrypointMutationOutsideHelper(toolName, toolInput, cwd) {
 	if (readOnlyShell(command, cwd)) return false;
 	const dedicatedHelper = /^node\s+(?:"[^"]*\/\.claude\/hooks\/sync-entry-points\.js"|(?:[^\s"']*\/)?\.claude\/hooks\/sync-entry-points\.js)\s+--apply\s+(?:"[^"]+"|'[^']+'|\S+)\s*$/;
 	if (dedicatedHelper.test(command)) return false;
+	const downloadHitsEntrypoint = collectUnwrappedStatements(command).some(({ tokens, chdirs = [] }) => {
+		if (!tokens.length) return false;
+		const head = commandHead(tokens[0]);
+		if (head !== "curl" && head !== "wget") return false;
+		const stmtCwd = resolveChdirsCwd(cwd, chdirs);
+		return parseDownloadOutputTargets(head, tokens.slice(1)).some((target) => entrypointTarget(target, stmtCwd));
+	});
+	if (downloadHitsEntrypoint) return true;
 	const mentionsEntry = [...ENTRY_POINTS].some((name) =>
 		new RegExp(`(?:^|[\\s/\\\\'\"])+${name.replace(".", "\\.")}(?:$|[\\s'\"]+)`).test(command),
 	);
@@ -527,6 +535,137 @@ function parseTarArgs(tokens) {
 	return { dirs, files, positionals, isCreate, isExtract, isList };
 }
 
+const CURL_SHORT_VALUE_FLAGS = new Set(["H", "X", "d", "u", "A", "e", "b", "c", "F", "T", "w", "m", "K", "E", "x", "U", "r", "t", "z", "D", "C", "Q", "Y", "y", "P"]);
+const WGET_SHORT_VALUE_FLAGS = new Set(["i", "B", "t", "w", "Q", "T", "U", "e", "l", "A", "R", "D", "I", "X"]);
+
+function parseDownloadOutputTargets(head, args) {
+	if (head !== "curl" && head !== "wget") return [];
+	if (!Array.isArray(args) || args.length === 0) return [];
+	const stripQuotes = (v) => String(v || "").replace(/^(?:"|')|(?:"|')$/g, "");
+	const targets = [];
+	const positionals = [];
+	let outputDir = null;
+	let remoteName = false;
+	let afterDoubleDash = false;
+	const pushTarget = (raw) => {
+		const val = stripQuotes(raw);
+		if (!val || val === "-" || nonFileSink(val)) return;
+		targets.push(val);
+	};
+
+	for (let i = 0; i < args.length; i += 1) {
+		const token = stripQuotes(args[i]);
+		if (!token) continue;
+		if (!afterDoubleDash) {
+			if (token === "--") { afterDoubleDash = true; continue; }
+			if (head === "curl") {
+				if (token === "--output") {
+					if (i + 1 < args.length) pushTarget(args[++i]);
+					continue;
+				}
+				if (token.startsWith("--output=")) {
+					pushTarget(token.slice("--output=".length));
+					continue;
+				}
+				if (token === "--output-dir") {
+					if (i + 1 < args.length) {
+						const dir = stripQuotes(args[++i]);
+						if (dir) { outputDir = dir; pushTarget(dir); }
+					}
+					continue;
+				}
+				if (token.startsWith("--output-dir=")) {
+					const dir = stripQuotes(token.slice("--output-dir=".length));
+					if (dir) { outputDir = dir; pushTarget(dir); }
+					continue;
+				}
+				if (token === "--remote-name" || token === "--remote-name-all") {
+					remoteName = true;
+					continue;
+				}
+				if (token.startsWith("--")) continue;
+				if (token.startsWith("-") && token.length > 1) {
+					const flags = token.slice(1);
+					for (let k = 0; k < flags.length; k += 1) {
+						const ch = flags[k];
+						if (ch === "o") {
+							if (k + 1 < flags.length) pushTarget(flags.slice(k + 1));
+							else if (i + 1 < args.length) pushTarget(args[++i]);
+							break;
+						}
+						if (ch === "O") {
+							remoteName = true;
+							continue;
+						}
+						if (CURL_SHORT_VALUE_FLAGS.has(ch)) {
+							if (k + 1 >= flags.length && i + 1 < args.length) i += 1;
+							break;
+						}
+					}
+					continue;
+				}
+			} else if (head === "wget") {
+				if (token === "--output-document") {
+					if (i + 1 < args.length) pushTarget(args[++i]);
+					continue;
+				}
+				if (token.startsWith("--output-document=")) {
+					pushTarget(token.slice("--output-document=".length));
+					continue;
+				}
+				if (token === "--directory-prefix") {
+					if (i + 1 < args.length) {
+						const dir = stripQuotes(args[++i]);
+						if (dir) { outputDir = dir; pushTarget(dir); }
+					}
+					continue;
+				}
+				if (token.startsWith("--directory-prefix=")) {
+					const dir = stripQuotes(token.slice("--directory-prefix=".length));
+					if (dir) { outputDir = dir; pushTarget(dir); }
+					continue;
+				}
+				if (token.startsWith("--")) continue;
+				if (token.startsWith("-") && token.length > 1) {
+					const flags = token.slice(1);
+					for (let k = 0; k < flags.length; k += 1) {
+						const ch = flags[k];
+						if (ch === "O" || ch === "o" || ch === "a") {
+							if (k + 1 < flags.length) pushTarget(flags.slice(k + 1));
+							else if (i + 1 < args.length) pushTarget(args[++i]);
+							break;
+						}
+						if (ch === "P") {
+							const dir = k + 1 < flags.length ? stripQuotes(flags.slice(k + 1)) : (i + 1 < args.length ? stripQuotes(args[++i]) : "");
+							if (dir) { outputDir = dir; pushTarget(dir); }
+							break;
+						}
+						if (WGET_SHORT_VALUE_FLAGS.has(ch)) {
+							if (k + 1 >= flags.length && i + 1 < args.length) i += 1;
+							break;
+						}
+					}
+					continue;
+				}
+			}
+		}
+		positionals.push(token);
+	}
+
+	if (head === "curl" && remoteName) {
+		if (positionals.length === 0) {
+			pushTarget(outputDir || ".");
+		} else {
+			for (const url of positionals) {
+				const cleanUrl = url.split(/[?#]/)[0].replace(/\/+$/, "");
+				const base = path.posix.basename(cleanUrl) || ".";
+				pushTarget(outputDir ? path.join(outputDir, base) : base);
+			}
+		}
+	}
+	return targets;
+}
+
 const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression)\b|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|__import__|importlib)\b|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
 
 function decodeDataUrlSnippet(value) {
@@ -538,7 +677,11 @@ function decodeDataUrlSnippet(value) {
 	const payload = raw.slice(comma + 1);
 	try {
 		if (/;base64(?:$|;)/.test(meta)) {
-			return { opaque: false, code: Buffer.from(payload, "base64").toString("utf8") };
+			const decoded = decodeURIComponent(payload).replace(/\s+/g, "");
+			if (!/^[A-Za-z0-9+/]*={0,2}$/.test(decoded) || decoded.length % 4 === 1) {
+				return { opaque: true, code: "" };
+			}
+			return { opaque: false, code: Buffer.from(decoded, "base64").toString("utf8") };
 		}
 		return { opaque: false, code: decodeURIComponent(payload) };
 	} catch {
@@ -630,7 +773,6 @@ function inlineScriptCode(tokens) {
 				break;
 			}
 		}
-		if (!tok.startsWith("-")) break;
 	}
 	if (opaque) return { opaque: true, code: "" };
 	return snippets.length > 0 ? { opaque: false, code: snippets.join("\n") } : null;
@@ -716,6 +858,12 @@ function legacyGovernanceScanTargets(command) {
 			continue;
 		}
 		const head = commandHead(tokens[0]);
+		if (head === "curl" || head === "wget") {
+			const dlTargets = parseDownloadOutputTargets(head, tokens.slice(1));
+			for (const t of dlTargets) targets.push(applyChdirs(t, chdirs));
+			allTargets.push(...targets);
+			continue;
+		}
 		if (!MUTATING_HEADS.has(head)) {
 			if (head !== "git" || statementMutationTargets(stmt).length === 0) {
 				allTargets.push(...targets);
@@ -851,6 +999,11 @@ function statementMutationTargets({ raw, tokens, chdirs = [], redirChdirs = [] }
 	if (tokens.length === 0) return targets;
 	const head = commandHead(tokens[0]);
 	if (SCRIPT_INTERPRETERS.has(head)) return targets;
+	if (head === "curl" || head === "wget") {
+		const dlTargets = parseDownloadOutputTargets(head, tokens.slice(1));
+		if (dlTargets.length > 0) return targets.concat(dlTargets.map((t) => applyChdirs(t, chdirs)));
+		return targets;
+	}
 	if (MUTATING_HEADS.has(head)) {
 		if (head === "tar") {
 			const { dirs, files, positionals, isCreate, isExtract } = parseTarArgs(tokens.slice(1));
@@ -1090,6 +1243,38 @@ function extractCommandSubstitutions(source) {
 const HTTP_WRITE_COMMAND = /\bcurl\b[^;&|\n]*(?:(?:-X\s*|--request(?:=|\s+))(?:POST|PUT|PATCH|DELETE)\b|-[dFT](?:\s*|(?=\S))|--(?:data(?:-ascii|-binary|-raw|-urlencode)?|form(?:-string)?|json|upload-file)(?:=|\s+))|\bwget\b[^;&|\n]*(?:--(?:post-data|post-file|body-data|body-file)(?:=|\s+)|--method(?:=|\s+)(?:POST|PUT|PATCH|DELETE)\b)/i;
 const AWS_EFFECT_COMMAND = /(?:^|[;&|\n]\s*)aws\s+(?:s3\s+(?:cp|mv|rm|sync|mb|rb)\b|[\w-]+\s+(?:create|delete|put|update|run|terminate|start|stop|deploy|invoke|attach|detach|modify)-?)/i;
 
+const DANGEROUS_INJECTION_ENV_VARS = new Set([
+	"NODE_OPTIONS",
+	"PYTHONSTARTUP",
+	"PYTHONPATH",
+	"RUBYOPT",
+	"PERL5OPT",
+	"BASH_ENV",
+	"ENV",
+	"LD_PRELOAD",
+]);
+
+function dangerousEnvInjection(envAssignments) {
+	if (!Array.isArray(envAssignments) || envAssignments.length === 0) return false;
+	for (const assignment of envAssignments) {
+		const text = String(assignment || "");
+		const eq = text.indexOf("=");
+		if (eq <= 0) continue;
+		const name = text.slice(0, eq).toUpperCase();
+		if (!DANGEROUS_INJECTION_ENV_VARS.has(name)) continue;
+		const value = text.slice(eq + 1).replace(/^(?:"|')|(?:"|')$/g, "").trim();
+		if (!value) continue;
+		if (name === "NODE_OPTIONS") {
+			if (/(?:^|\s)(?:--import|--loader|--experimental-loader|--require|-r|--preload|--eval|-e|--print|-p)(?:=|\s|$)|data:/i.test(value)) {
+				return true;
+			}
+			continue;
+		}
+		return true;
+	}
+	return false;
+}
+
 /**
  * Hard-to-undo shapes the deny lists miss: words spliced from quotes, request
  * bodies in attached or equals form, cloud CLI effects, writes that land
@@ -1099,44 +1284,54 @@ const AWS_EFFECT_COMMAND = /(?:^|[;&|\n]\s*)aws\s+(?:s3\s+(?:cp|mv|rm|sync|mb|rb
 function routineEscapeRefused(command, cwd) {
 	const policyCommand = shellPolicyCommand(joinQuoteSplicedWords(command));
 	if (HTTP_WRITE_COMMAND.test(policyCommand) || AWS_EFFECT_COMMAND.test(policyCommand)) return true;
-	const outside = (target) => !ordinaryUnboundTarget(path.sep === "/" ? String(target).replace(/\\/g, "/") : target, cwd);
-	for (const { raw, tokens, unwrapped, chdirs = [] } of collectUnwrappedStatements(policyCommand)) {
-		const stmtCwd = resolveChdirsCwd(cwd, chdirs);
-		const outsideStmt = (target) => !ordinaryUnboundTarget(path.sep === "/" ? String(target).replace(/\\/g, "/") : target, stmtCwd);
-		if (executableReadCommand(unwrapped) || executableReadCommand(raw)) return true;
-		if (unsafeGitConfigFlag(unwrapped) || unsafeGitConfigFlag(raw)) return true;
-		if (HTTP_WRITE_COMMAND.test(unwrapped) || AWS_EFFECT_COMMAND.test(unwrapped)) return true;
-		if (mutatingInlineScriptStatement(tokens)) return true;
-		if (tokens.length > 0 && commandHead(tokens[0]) === "tar") {
-			const { dirs, files, isCreate, isExtract } = parseTarArgs(tokens.slice(1));
-			if (dirs.some((dir) => outsideStmt(dir))) return true;
-			if (isExtract && dirs.length === 0 && outsideStmt(".")) return true;
-			if (isCreate && files.some((file) => outsideStmt(file))) return true;
+	const statementSets = policyCommand === command
+		? [collectUnwrappedStatements(command)]
+		: [collectUnwrappedStatements(command), collectUnwrappedStatements(policyCommand)];
+	for (const statements of statementSets) {
+		for (const { raw, tokens, unwrapped, chdirs = [], envAssignments = [] } of statements) {
+			const stmtCwd = resolveChdirsCwd(cwd, chdirs);
+			const outsideStmt = (target) => !ordinaryUnboundTarget(path.sep === "/" ? String(target).replace(/\\/g, "/") : target, stmtCwd);
+			if (dangerousEnvInjection(envAssignments)) return true;
+			if (tokens.length > 1 && commandHead(tokens[0]) === "export" && dangerousEnvInjection(tokens.slice(1))) return true;
+			if (executableReadCommand(unwrapped) || executableReadCommand(raw)) return true;
+			if (unsafeGitConfigFlag(unwrapped) || unsafeGitConfigFlag(raw)) return true;
+			if (HTTP_WRITE_COMMAND.test(unwrapped) || AWS_EFFECT_COMMAND.test(unwrapped)) return true;
+			if (mutatingInlineScriptStatement(tokens)) return true;
+			if (tokens.length > 0 && commandHead(tokens[0]) === "tar") {
+				const { dirs, files, isCreate, isExtract } = parseTarArgs(tokens.slice(1));
+				if (dirs.some((dir) => outsideStmt(dir))) return true;
+				if (isExtract && dirs.length === 0 && outsideStmt(".")) return true;
+				if (isCreate && files.some((file) => outsideStmt(file))) return true;
+			}
+			if (tokens.length > 0 && commandHead(tokens[0]) === "ln") {
+				const { targetDirs, positionals } = parseGnuTargetDirectoryArgs(tokens.slice(1));
+				if (targetDirs.length > 0) {
+					if (targetDirs.some((dir) => outsideStmt(dir))) return true;
+				} else if (positionals.length >= 2 && outsideStmt(positionals.at(-1))) {
+					return true;
+				}
+			}
+			if (tokens.length > 0 && (commandHead(tokens[0]) === "curl" || commandHead(tokens[0]) === "wget")) {
+				const dlTargets = parseDownloadOutputTargets(commandHead(tokens[0]), tokens.slice(1));
+				if (dlTargets.some((target) => outsideStmt(target))) return true;
+			}
+			for (const source of [unwrapped, raw]) {
+				for (const match of source.matchAll(/\bcurl\b[^;&|\n]*?\s(?:--output-dir(?:=|\s+)|--output(?:=|\s+)|-o(?:\s+|(?=\S)))("[^"]+"|'[^']+'|[^\s;&|]+)/gi)) {
+					if (outsideStmt(match[1])) return true;
+				}
+				for (const match of source.matchAll(/\bwget\b[^;&|\n]*?\s(?:--output-document(?:=|\s+)|-O(?:\s+|(?=\S)))("[^"]+"|'[^']+'|[^\s;&|]+)/gi)) {
+					if (match[1] !== "-" && outsideStmt(match[1])) return true;
+				}
+				for (const match of source.matchAll(/\b(set-content|add-content|out-file|new-item|copy-item|move-item)\b\s+([^;&|\n]+)/gi)) {
+					const words = shellWords(match[2]);
+					const named = match[2].match(/-(?:literalpath|filepath|path|destination)(?:\s+|=)("[^"]+"|'[^']+'|\S+)/i);
+					const positional = words.filter((word, index) => !word.startsWith("-") && (index === 0 || !words[index - 1].startsWith("-")));
+					const target = named?.[1] || (/^(?:copy|move)-item$/i.test(match[1]) ? positional.at(-1) : positional[0]);
+					if (!target || outsideStmt(target)) return true;
+				}
+			}
+			if (commitCarriesDeletion(unwrapped, stmtCwd)) return true;
 		}
-		if (tokens.length > 0 && commandHead(tokens[0]) === "ln") {
-			const { targetDirs, positionals } = parseGnuTargetDirectoryArgs(tokens.slice(1));
-			if (targetDirs.length > 0) {
-				if (targetDirs.some((dir) => outsideStmt(dir))) return true;
-			} else if (positionals.length >= 2 && outsideStmt(positionals.at(-1))) {
-				return true;
-			}
-		}
-		for (const source of [unwrapped, raw]) {
-			for (const match of source.matchAll(/\bcurl\b[^;&|\n]*?\s(?:--output-dir(?:=|\s+)|--output(?:=|\s+)|-o(?:\s+|(?=\S)))("[^"]+"|'[^']+'|[^\s;&|]+)/gi)) {
-				if (outsideStmt(match[1])) return true;
-			}
-			for (const match of source.matchAll(/\bwget\b[^;&|\n]*?\s(?:--output-document(?:=|\s+)|-O(?:\s+|(?=\S)))("[^"]+"|'[^']+'|[^\s;&|]+)/gi)) {
-				if (match[1] !== "-" && outsideStmt(match[1])) return true;
-			}
-			for (const match of source.matchAll(/\b(set-content|add-content|out-file|new-item|copy-item|move-item)\b\s+([^;&|\n]+)/gi)) {
-				const words = shellWords(match[2]);
-				const named = match[2].match(/-(?:literalpath|filepath|path|destination)(?:\s+|=)("[^"]+"|'[^']+'|\S+)/i);
-				const positional = words.filter((word, index) => !word.startsWith("-") && (index === 0 || !words[index - 1].startsWith("-")));
-				const target = named?.[1] || (/^(?:copy|move)-item$/i.test(match[1]) ? positional.at(-1) : positional[0]);
-				if (!target || outsideStmt(target)) return true;
-			}
-		}
-		if (commitCarriesDeletion(unwrapped, stmtCwd)) return true;
 	}
 	return false;
 }
@@ -1152,11 +1347,37 @@ function joinQuoteSplicedWords(command) {
 
 function commitCarriesDeletion(statement, cwd) {
 	const words = shellWords(statement);
-	if (path.basename(String(words[0] || "")).replace(/\.exe$/i, "").toLowerCase() !== "git") return false;
+	if (path.basename(String(words[0] || "").replace(/^\\+/, "")).replace(/\.exe$/i, "").toLowerCase() !== "git") return false;
 	let gitCwd = cwd;
 	let index = 1;
+	const gitOptsWithValue = new Set(["-C", "--git-dir", "--work-tree", "--namespace", "-c", "--config-env", "--exec-path", "--super-prefix"]);
 	while (index < words.length && words[index].startsWith("-")) {
-		if (words[index] === "-C" && words[index + 1]) { gitCwd = path.resolve(gitCwd, words[index + 1]); index += 2; continue; }
+		const word = words[index];
+		if (word === "-C" && words[index + 1]) {
+			gitCwd = path.resolve(gitCwd, words[index + 1]);
+			index += 2;
+			continue;
+		}
+		if (/^-C.+$/.test(word)) {
+			gitCwd = path.resolve(gitCwd, word.slice(2));
+			index += 1;
+			continue;
+		}
+		if (word === "--work-tree" && words[index + 1]) {
+			gitCwd = path.resolve(gitCwd, words[index + 1]);
+			index += 2;
+			continue;
+		}
+		if (word.startsWith("--work-tree=")) {
+			const wt = word.slice("--work-tree=".length);
+			if (wt) gitCwd = path.resolve(gitCwd, wt);
+			index += 1;
+			continue;
+		}
+		if (gitOptsWithValue.has(word)) {
+			index += 2;
+			continue;
+		}
 		index += 1;
 	}
 	if (words[index] !== "commit") return false;
@@ -1304,11 +1525,14 @@ function wrapperFlagTakesValue(head, flag) {
 	return Boolean(opts && opts.has(flag));
 }
 
-function unwrapStatement(tokens, peeledHeads = null, chdirs = null) {
+function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignments = null) {
 	let rest = cleanStatementTokens(tokens);
 	for (let depth = 0; depth < 8 && rest.length; depth += 1) {
 		rest = cleanStatementTokens(rest);
-		while (rest.length && ASSIGNMENT.test(rest[0])) rest.shift();
+		while (rest.length && ASSIGNMENT.test(rest[0])) {
+			const assignment = rest.shift();
+			if (Array.isArray(envAssignments)) envAssignments.push(assignment);
+		}
 		if (!rest.length) break;
 		const head = commandHead(rest[0]);
 		if (!WRAPPER_HEADS.has(head)) break;
@@ -1318,6 +1542,10 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null) {
 		while (rest.length && (rest[0].startsWith("-") || ASSIGNMENT.test(rest[0]))) {
 			const flag = rest.shift();
 			if (flag === "--") break;
+			if (ASSIGNMENT.test(flag)) {
+				if (Array.isArray(envAssignments)) envAssignments.push(flag);
+				continue;
+			}
 			if (head === "env") {
 				if (flag === "-C" || flag === "--chdir") {
 					const dirArg = rest.shift();
@@ -1361,6 +1589,16 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null) {
 				}
 			}
 			if (head === "systemd-run") {
+				if (flag === "-E" || flag === "--setenv") {
+					const envArg = rest.shift();
+					if (envArg && Array.isArray(envAssignments)) envAssignments.push(envArg);
+					continue;
+				}
+				if (flag.startsWith("--setenv=")) {
+					const envArg = flag.slice("--setenv=".length);
+					if (envArg && Array.isArray(envAssignments)) envAssignments.push(envArg);
+					continue;
+				}
 				if (flag === "--working-directory") {
 					const dirArg = rest.shift();
 					if (dirArg && Array.isArray(chdirs)) chdirs.push(dirArg);
@@ -1459,12 +1697,13 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 	for (const raw of splitShellStatements(command)) {
 		const wrapperHeads = [];
 		const localChdirs = [];
-		const tokens = unwrapStatement(shellTokens(raw), wrapperHeads, localChdirs);
+		const envAssignments = [];
+		const tokens = unwrapStatement(shellTokens(raw), wrapperHeads, localChdirs, envAssignments);
 		const chdirs = [...currentChdirs, ...localChdirs];
 		const redirChdirs = [...currentChdirs];
 		const chdir = chdirs.length ? applyChdirs(".", chdirs) : null;
 		const unwrapped = tokens.join(" ");
-		results.push({ raw, tokens, unwrapped, wrapperHeads, chdirs, redirChdirs, chdir });
+		results.push({ raw, tokens, unwrapped, wrapperHeads, chdirs, redirChdirs, chdir, envAssignments });
 		if (depth < 4) {
 			for (const sub of extractCommandSubstitutions(raw)) {
 				results.push(...collectUnwrappedStatements(sub, depth + 1, currentChdirs));
@@ -1683,7 +1922,7 @@ function shellPolicyCommand(command) {
 				result += step.escapedChar;
 			}
 		} else if (step.kind === "quoted-escape" && step.escapedChar !== null) {
-			if (prevQuote === '"' && /[$`\\\n]/.test(step.escapedChar)) {
+			if (prevQuote === '"' && /[$`\n]/.test(step.escapedChar)) {
 				result += step.escapedChar;
 			} else {
 				result += source.slice(index, step.nextIndex);
@@ -1778,9 +2017,11 @@ function unboundOrdinaryShellAllowed(toolName, toolInput, cwd) {
 	// resolved project across every unwrapped statement (including wrapper
 	// prefixes like `env`, `VAR=1`, `command`, `timeout`, `nice`, `nohup` and
 	// inline `sh -c`/`bash -c` scripts).
-	for (const { raw, tokens, unwrapped, chdirs = [], redirChdirs = [] } of collectUnwrappedStatements(policyCommand)) {
+	for (const { raw, tokens, unwrapped, chdirs = [], redirChdirs = [], envAssignments = [] } of collectUnwrappedStatements(policyCommand)) {
 		const stmtCwd = resolveChdirsCwd(cwd, chdirs);
 		const redirCwd = resolveChdirsCwd(cwd, redirChdirs);
+		if (dangerousEnvInjection(envAssignments)) return false;
+		if (tokens.length > 1 && commandHead(tokens[0]) === "export" && dangerousEnvInjection(tokens.slice(1))) return false;
 		if (/\.agents[\\/]harness[\\/]session-contract-recovery\.cjs\b/i.test(unwrapped)) return false;
 		if (bashPolicies.destructiveGit(unwrapped) || bashPolicies.catastrophicDelete(unwrapped) || bashPolicies.gitPush(unwrapped)) return false;
 		if (DELETION_RE.test(unwrapped) || REMOTE_AUTH_RE.test(unwrapped) || NETWORK_WRITE_RE.test(unwrapped) || HTTP_WRITE_COMMAND.test(unwrapped) || CLOUD_CLI_RE.test(unwrapped)) return false;
@@ -1838,6 +2079,9 @@ function unboundOrdinaryShellAllowed(toolName, toolInput, cwd) {
 			if (dirs.some((dir) => !ordinaryUnboundTarget(dir, stmtCwd))) return false;
 			if (isExtract && dirs.length === 0 && !ordinaryUnboundTarget(".", stmtCwd)) return false;
 			if (isCreate && files.some((file) => !ordinaryUnboundTarget(file, stmtCwd))) return false;
+		} else if (head === "curl" || head === "wget") {
+			const dlTargets = parseDownloadOutputTargets(head, args);
+			if (dlTargets.some((target) => !ordinaryUnboundTarget(target, stmtCwd))) return false;
 		} else if (head === "git") {
 			let idx = 1;
 			const optsWithVal = new Set(["-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"]);
