@@ -1074,44 +1074,17 @@ function MessageItemImpl({
             {pinError}
           </p>
         )}
-        <div
-          className={`flex flex-wrap items-center gap-2${
-            message.reactions.some((r) => r.count > 0) || (!compact && replyCount > 0) ? " mt-1" : ""
-          }`}
-        >
-          <ReactionBar
-            message={message}
-            onReact={
-              onReact
-                ? (m, emoji) => {
-                    setActionsOpen(false)
-                    onReact(m, emoji)
-                  }
-                : undefined
-            }
-          />
-          {!compact && replyCount > 0 && (
-            <button
-              type="button"
-              data-testid="msg-thread-open"
-              onClick={() => onOpenThread?.(message)}
-              className="inline-flex items-center gap-1 text-xs text-blue-300 hover:text-blue-200"
+        <div data-testid="msg-footer" className="mt-1 flex flex-wrap items-center gap-1.5 sm:gap-2">
+          {(onReply || onOpenThread || addToSchedule || canTts || canEdit || canDelete || allowPin) && (
+            <div
+              data-testid="msg-actions"
+              data-open={actionsOpen ? "true" : undefined}
+              className={`flex-wrap items-center gap-1.5 sm:gap-1 ${
+                actionsOpen
+                  ? "flex opacity-100"
+                  : "hidden sm:flex sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 max-sm:opacity-100"
+              }`}
             >
-              <MessageSquare className="w-3.5 h-3.5" />
-              {S.replies(replyCount)}
-            </button>
-          )}
-        </div>
-        {(onReply || onOpenThread || addToSchedule || canTts || canEdit || canDelete || allowPin) && (
-          <div
-            data-testid="msg-actions"
-            data-open={actionsOpen ? "true" : undefined}
-            className={`mt-1 flex-wrap items-center gap-1.5 sm:gap-1 sm:absolute sm:right-3 sm:top-1.5 sm:z-10 sm:mt-0 sm:rounded-md sm:border sm:border-neutral-800 sm:bg-neutral-900/95 sm:px-1 sm:py-0.5 sm:shadow-md ${
-              actionsOpen
-                ? "flex opacity-100"
-                : "hidden sm:flex sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 max-sm:opacity-100"
-            }`}
-          >
             {onReply && (
               <button
                 type="button"
@@ -1226,7 +1199,30 @@ function MessageItemImpl({
               </button>
             )}
           </div>
-        )}
+          )}
+          <ReactionBar
+            message={message}
+            onReact={
+              onReact
+                ? (m, emoji) => {
+                    setActionsOpen(false)
+                    onReact(m, emoji)
+                  }
+                : undefined
+            }
+          />
+          {!compact && replyCount > 0 && (
+            <button
+              type="button"
+              data-testid="msg-thread-open"
+              onClick={() => onOpenThread?.(message)}
+              className="inline-flex items-center gap-1 text-xs text-blue-300 hover:text-blue-200"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              {S.replies(replyCount)}
+            </button>
+          )}
+        </div>
         {confirmDeleteOpen && (
           <div
             data-testid="msg-delete-confirm-modal"
