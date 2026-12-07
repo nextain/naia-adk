@@ -181,6 +181,43 @@ export function resolveSendTxnId(draft: Pick<ComposerDraft, "pendingTxnId">): st
   return draft.pendingTxnId || generateTxnId()
 }
 
+export function shouldClearDraftAfterSend(
+  currentDraft: Pick<ComposerDraft, "text" | "textRevision">,
+  sentTextRevision: number,
+  sentBody: string,
+): boolean {
+  if (currentDraft.textRevision === sentTextRevision) return true
+  const trimmed = currentDraft.text.trim()
+  if (trimmed === sentBody || trimmed === "") return true
+  return false
+}
+
+export function restoreDraftOnSendError(
+  currentDraft: ComposerDraft,
+  failedBody: string,
+  failedFiles: readonly Attachment[],
+  failedTxnId: string,
+  errorMessage: string,
+): ComposerDraft {
+  if (currentDraft.text.trim() === "") {
+    return {
+      ...currentDraft,
+      text: failedBody,
+      textRevision: currentDraft.textRevision + 1,
+      caret: failedBody.length,
+      files: [...failedFiles],
+      pendingTxnId: failedTxnId,
+      error: errorMessage,
+      sending: false,
+    }
+  }
+  return {
+    ...currentDraft,
+    error: errorMessage,
+    sending: false,
+  }
+}
+
 export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload, mentionPeople, initialText = "", testId = "composer", draftControl, focusSignal = 0, sentHistory }: ComposerProps) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
@@ -200,6 +237,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
   const setMentionClosed = (value: boolean) => setDraft((p) => ({ ...p, mentionClosed: value }))
   const areaRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const sendingRef = useRef(false)
   const [recording, setRecording] = useState(false)
   const [recordingSeconds, setRecordingSeconds] = useState(0)
   const recorderRef = useRef<MediaRecorder | null>(null)
@@ -460,29 +498,50 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
   }
 
   const send = async () => {
+    if (sendingRef.current) return
     const body = text.trim()
     if ((!body && files.length === 0) || sending || uploading > 0) return
+    sendingRef.current = true
     const txnId = resolveSendTxnId({ pendingTxnId })
-    setDraft((p) => ({ ...p, sending: true, error: null, queuedNotice: false, pendingTxnId: txnId }))
+    const sentTextRevision = textRevision
+    const submittedFiles = [...files]
+    const submittedIds = submittedFiles.map((f) => f.id)
+    setDraft((p) => ({
+      ...p,
+      text: "",
+      caret: 0,
+      files: [],
+      sending: true,
+      error: null,
+      queuedNotice: false,
+      pendingTxnId: txnId,
+    }))
+    if (areaRef.current) {
+      areaRef.current.value = ""
+    }
     try {
-      const submittedIds = files.map((f) => f.id)
       const res = await onSend(body, submittedIds, txnId)
       const isQueued = Boolean(res && typeof res === "object" && res.queued)
       if (body) {
         setLocalSentHistory((prev) => [body, ...prev].slice(0, 50))
       }
       historyStateRef.current = { index: -1, savedDraft: "" }
-      setDraft((p) => ({
-        ...p,
-        text: p.textRevision === textRevision ? "" : p.text,
-        caret: p.textRevision === textRevision ? 0 : p.caret,
-        files: p.files.filter((f) => !submittedIds.includes(f.id)),
-        pendingTxnId: null,
-        queuedNotice: isQueued,
-      }))
+      setDraft((p) => {
+        const clear = shouldClearDraftAfterSend(p, sentTextRevision, body)
+        return {
+          ...p,
+          text: clear ? "" : p.text,
+          caret: clear ? 0 : p.caret,
+          files: p.files.filter((f) => !submittedIds.includes(f.id)),
+          pendingTxnId: null,
+          queuedNotice: isQueued,
+        }
+      })
     } catch (err) {
-      setError(describeSendError(err, locale))
+      const errorMessage = describeSendError(err, locale)
+      setDraft((p) => restoreDraftOnSendError(p, body, submittedFiles, txnId, errorMessage))
     } finally {
+      sendingRef.current = false
       setSending(false)
     }
   }
