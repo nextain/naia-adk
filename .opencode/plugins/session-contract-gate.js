@@ -51,12 +51,16 @@ function extractFilePath(obj) {
 	return obj.filePath ?? obj.file_path ?? obj.path ?? obj.target_file ?? obj.filepath ?? obj.file ?? obj.filename ?? obj.notebook_path;
 }
 
+function normalizeOpencodeToolName(tool) {
+	return String(tool || "").trim().toLowerCase().split(/(?:[.:/]|__)/).pop() || "";
+}
+
 /**
  * Translate an opencode tool call into the gate's payload.
  * Returns null for tools the gate does not govern.
  */
 export function toGateEvent(input, args, directory) {
-	const tool = String(input?.tool || "").toLowerCase();
+	const tool = normalizeOpencodeToolName(input?.tool);
 	const a = args && typeof args === "object" ? args : {};
 	let toolName = null;
 	let toolInput = null;
@@ -127,7 +131,7 @@ export const SessionContractGate = async ({ directory }, options = {}) => {
 	const root = options.root || findHarnessRoot(directory);
 	return {
 		"tool.execute.before": async (input, output) => {
-			const toolLower = String(input?.tool || "").toLowerCase();
+			const toolLower = normalizeOpencodeToolName(input?.tool);
 			if (OPENCODE_READ_TOOLS[toolLower]) {
 				let pp = options.protectedPaths || null;
 				if (!pp && root) {
@@ -141,7 +145,7 @@ export const SessionContractGate = async ({ directory }, options = {}) => {
 				}
 				if (pp) {
 					const a = output?.args && typeof output.args === "object" ? output.args : {};
-					const toolInput = { ...a, file_path: a.filePath ?? a.file_path };
+					const toolInput = { ...a, file_path: extractFilePath(a) };
 					const cwd = path.resolve(directory || process.cwd());
 					const hit = pp.readPath({ tool_name: OPENCODE_READ_TOOLS[toolLower], cwd, tool_input: toolInput }, { cwd });
 					if (hit && hit.block) throw new Error(hit.block);

@@ -220,7 +220,7 @@ function gitCommandRest(tokens) {
 function routineMutationRefused(command) {
 	const tokens = commandWords(command);
 	if (tokens.length === 0) return false;
-	const head = path.basename(tokens[0]).replace(/\.(exe|cmd)$/i, "").toLowerCase();
+	const head = path.basename(String(tokens[0] || "").replace(/^\\+/, "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
 	const rest = head === "git"
 		? gitCommandRest(tokens)
 		: tokens.slice(1)
