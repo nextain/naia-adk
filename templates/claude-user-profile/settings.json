@@ -27,10 +27,10 @@
         { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/.claude/hooks/lead-write-guard.js\"" },
         { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/.claude/hooks/plan-review-write-guard.js\"" }
       ] },
-      { "matcher": "Task|Agent", "hooks": [
+      { "matcher": "Task|Agent|Workflow|functions\\.(?:Task|Agent|Workflow)|mcp__.*(?:Task|Agent|Workflow|task|agent|workflow|spawn_agent)", "hooks": [
         { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/.claude/hooks/subagent-spawn-guard.js\"" }
       ] },
-      { "matcher": "Task|Agent|Workflow|mcp__.*(?:Task|Agent|Workflow|workflow)", "hooks": [
+      { "matcher": "Task|Agent|Workflow|functions\\.(?:Task|Agent|Workflow)|mcp__.*(?:Task|Agent|Workflow|task|agent|workflow|spawn_agent)", "hooks": [
         { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/templates/claude-user-profile/hooks/subagent-model-guard.cjs\"" }
       ] },
       { "matcher": "WebFetch|web_fetch|webfetch|mcp__.*web_?fetch", "hooks": [
@@ -43,11 +43,11 @@
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/templates/claude-user-profile/hooks/cost-guard.cjs\" UserPromptSubmit" }] }],
     "PostToolUse": [
       { "hooks": [{ "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/templates/claude-user-profile/hooks/cost-guard.cjs\" PostToolUse" }] },
-      { "matcher": "Task|Agent", "hooks": [{ "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/.claude/hooks/subagent-spawn-guard.js\" PostToolUse" }] }
+      { "matcher": "Task|Agent|Workflow|functions\\.(?:Task|Agent|Workflow)|mcp__.*(?:Task|Agent|Workflow|task|agent|workflow|spawn_agent)", "hooks": [{ "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/.claude/hooks/subagent-spawn-guard.js\" PostToolUse" }] }
     ],
     "PostToolUseFailure": [
       { "hooks": [{ "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/templates/claude-user-profile/hooks/cost-guard.cjs\" PostToolUseFailure" }] },
-      { "matcher": "Task|Agent", "hooks": [{ "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/.claude/hooks/subagent-spawn-guard.js\" PostToolUseFailure" }] }
+      { "matcher": "Task|Agent|Workflow|functions\\.(?:Task|Agent|Workflow)|mcp__.*(?:Task|Agent|Workflow|task|agent|workflow|spawn_agent)", "hooks": [{ "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/.claude/hooks/subagent-spawn-guard.js\" PostToolUseFailure" }] }
     ],
     "SubagentStop": [
       { "hooks": [{ "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/.claude/hooks/subagent-spawn-guard.js\" SubagentStop" }] }

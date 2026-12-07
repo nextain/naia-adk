@@ -459,3 +459,24 @@ test("beh-stop fails closed on dangling symlink at legacy .agents/work-ledger/le
 		fs.rmSync(cwd, { recursive: true, force: true });
 	}
 });
+
+test("beh-stop fails closed when .agents/work/ledger directory itself is a dangling symlink", () => {
+	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "beh-stop-dangling-dir-"));
+	try {
+		fs.mkdirSync(path.join(cwd, ".claude"), { recursive: true });
+		fs.writeFileSync(path.join(cwd, ".claude", "beh-on"), "");
+		fs.mkdirSync(path.join(cwd, ".agents", "work"), { recursive: true });
+		fs.symlinkSync(path.join(cwd, "missing-ledger-dir-target"), path.join(cwd, ".agents", "work", "ledger"));
+
+		const out = execFileSync(process.execPath, [HOOK_PATH], {
+			input: JSON.stringify({ cwd, session_id: SID, hook_event_name: "Stop" }),
+			encoding: "utf8",
+		});
+		assert.ok(out.trim().length > 0, "dangling .agents/work/ledger symlink must not fail open");
+		const parsed = JSON.parse(out);
+		assert.equal(parsed.decision, "block");
+		assert.match(parsed.reason, /corrupt|unreadable|ENOENT/i);
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
+});

@@ -148,7 +148,7 @@
         ]
       },
       {
-        "matcher": "Task|Agent",
+        "matcher": "Task|Agent|Workflow|functions\\.(?:Task|Agent|Workflow)|mcp__.*(?:Task|Agent|Workflow|task|agent|workflow|spawn_agent)",
         "hooks": [
           {
             "type": "command",
@@ -245,7 +245,7 @@
         ]
       },
       {
-        "matcher": "Task|Agent",
+        "matcher": "Task|Agent|Workflow|functions\\.(?:Task|Agent|Workflow)|mcp__.*(?:Task|Agent|Workflow|task|agent|workflow|spawn_agent)",
         "hooks": [
           {
             "type": "command",
@@ -256,7 +256,7 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "Task|Agent",
+        "matcher": "Task|Agent|Workflow|functions\\.(?:Task|Agent|Workflow)|mcp__.*(?:Task|Agent|Workflow|task|agent|workflow|spawn_agent)",
         "hooks": [
           {
             "type": "command",

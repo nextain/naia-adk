@@ -201,11 +201,25 @@ function splitStatements(source) {
 	const statements = [];
 	let current = "";
 	let quote = null;
-	for (const character of String(source || "")) {
-		if (quote) { current += character; if (character === quote) quote = null; continue; }
+	const text = String(source || "");
+	for (let i = 0; i < text.length; i += 1) {
+		const character = text[i];
+		if (quote) {
+			current += character;
+			if (quote === '"' && character === "\\" && i + 1 < text.length) {
+				current += text[++i];
+				continue;
+			}
+			if (character === quote) quote = null;
+			continue;
+		}
+		if (character === "\\" && i + 1 < text.length) {
+			current += character + text[++i];
+			continue;
+		}
 		if (character === '"' || character === "'") { quote = character; current += character; continue; }
-		// && and || join statements; a chain of reads is still a read.
-		if (character === ";" || character === "|" || character === "&") { statements.push(current); current = ""; continue; }
+		// &&, ||, and newlines join statements; a chain of reads is still a read.
+		if (character === ";" || character === "|" || character === "&" || character === "\n" || character === "\r") { statements.push(current); current = ""; continue; }
 		current += character;
 	}
 	statements.push(current);
