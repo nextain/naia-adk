@@ -3469,9 +3469,42 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     }
   })
 
-  // PATCH /api/portal/notes/:id (FE 6장)
+  function authenticateAgentNoteReply(req: FastifyRequest, reply: FastifyReply): string | null {
+    const token = req.headers["x-ax-agent-token"]
+    if (typeof token !== "string" || !token || token.includes(",")) {
+      reply.code(401).send({ error: "Invalid agent token" })
+      return null
+    }
+    const tokenPath = process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
+    let roles: Record<string, string> = {}
+    try {
+      if (!tokenPath) throw new Error("missing tokens file")
+      roles = JSON.parse(fs.readFileSync(tokenPath, "utf8"))
+    } catch {
+      reply.code(503).send({ error: "Agent authentication unavailable" })
+      return null
+    }
+    const role = roles[crypto.createHash("sha256").update(token).digest("hex")]
+    if (typeof role !== "string" || !/^[a-z][a-z0-9_-]{0,63}$/.test(role)) {
+      reply.code(401).send({ error: "Invalid agent token" })
+      return null
+    }
+    const contentType = req.headers["content-type"]
+    if (!contentType || !contentType.toLowerCase().includes("application/json")) {
+      reply.code(415).send({ error: "Unsupported Media Type" })
+      return null
+    }
+    return role
+  }
+
+  // PATCH /api/portal/notes/:id (FE 6장; 에이전트 토큰은 reply 작성 전용 허용)
   app.patch("/notes/:id", async (req, reply) => {
-    if (!checkWriteSecurity(req, reply, true)) {
+    const isAgentRequest = req.headers["x-ax-agent-token"] !== undefined
+    if (isAgentRequest) {
+      if (!authenticateAgentNoteReply(req, reply)) {
+        return
+      }
+    } else if (!checkWriteSecurity(req, reply, true)) {
       return
     }
 
@@ -3490,6 +3523,15 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
 
     if (!body || typeof body !== "object") {
       return reply.code(400).send({ error: "Invalid request body" })
+    }
+
+    if (isAgentRequest) {
+      if (body.body !== undefined || body.quote !== undefined || body.status !== undefined) {
+        return reply.code(403).send({ error: "Agents may only post replies on notes" })
+      }
+      if (body.reply === undefined) {
+        return reply.code(400).send({ error: "Agent patch must include reply" })
+      }
     }
 
     if (body.awaiting !== undefined && body.awaiting !== null && !isValidNoteAwaiting(body.awaiting)) {
@@ -3543,6 +3585,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
 
         if (body.awaiting !== undefined) {
           existing.awaiting = body.awaiting === null ? null : (body.awaiting as NoteAwaiting)
+        } else if (isAgentRequest && typeof body.reply === "string" && body.reply.trim().length > 0) {
+          existing.awaiting = "human"
         }
 
         existing.updatedAt = new Date().toISOString()
