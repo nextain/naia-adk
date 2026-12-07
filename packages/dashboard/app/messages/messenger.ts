@@ -1995,11 +1995,10 @@ export function collectUnreadMentionLatestByChannel(
 }
 
 const APPROVAL_CODE_SCAN_RE =
-  /`([A-Z]{2,12}(?:-[A-Z0-9]{2,16}){1,4})`|(?<![A-Za-z0-9_/-])((?:DEPLOY|MAIL|APPROVE|ADK|NAIA|AX|PROD|DEV|RELEASE|SEND|PAY|PUBLISH|EXEC)(?:-[A-Z0-9]{2,16}){1,4})(?![A-Za-z0-9_-])/g
+  /(?<![A-Za-z0-9_/-])((?:DEPLOY|MAIL|APPROVE|ADK|NAIA|AX|PROD|DEV|RELEASE|SEND|PAY|PUBLISH|EXEC|PLAN|STEP)(?:-[A-Z0-9]{2,16}){1,4})(?![A-Za-z0-9_-])/g
 
 const PLACEHOLDER_APPROVAL_WORDS = new Set(["EXAMPLE", "SAMPLE", "DUMMY", "PLACEHOLDER", "TEST"])
 const REPEATED_PLACEHOLDER_SEGMENT_RE = /^([XYZ09])\1{3,}$/
-const APPROVAL_CODE_CONTEXT_RE = /(?:승인|결재)\s*(?:코드|요청|부탁)|approval\s*code/i
 
 export function isPlaceholderApprovalCode(code: string): boolean {
   const segments = code.toUpperCase().split("-")
@@ -2009,16 +2008,12 @@ export function isPlaceholderApprovalCode(code: string): boolean {
 }
 
 export function hasApprovalCodeContext(
-  body: string,
+  _body: string,
   opts?: { channelId?: string | null; hasApproval?: boolean },
 ): boolean {
   if (opts?.hasApproval === true) return true
   if (opts?.channelId === "업무-요청") return true
-  if (!body) return false
-  const plainText = body
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/`[^`]*`/g, " ")
-  return APPROVAL_CODE_CONTEXT_RE.test(plainText)
+  return false
 }
 
 /**
@@ -2033,7 +2028,7 @@ export function extractApprovalCodesFromBody(body: string): string[] {
   const seen = new Set<string>()
   const result: string[] = []
   for (const m of cleaned.matchAll(APPROVAL_CODE_SCAN_RE)) {
-    const code = m[1] ?? m[2]
+    const code = m[1]
     if (!code || seen.has(code) || isPlaceholderApprovalCode(code)) continue
     seen.add(code)
     result.push(code)
