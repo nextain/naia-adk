@@ -71,6 +71,38 @@ describe('portal-messenger agent post-guard (default-on)', () => {
     expect(res.body).toContain('완벽합니다')
   })
 
+  it('blocks agent POST /channels/:id/threads when unclosed code fence in title tries to mask banned phrase in body', async () => {
+    const { app, agentHeaders, channelPath } = await fixture()
+    const res = await app.inject({
+      method: 'POST',
+      url: `${channelPath}/threads`,
+      headers: agentHeaders,
+      payload: { title: '```txt', body: '완벽합니다!' },
+    })
+    expect(res.statusCode).toBe(422)
+    expect(res.body).toContain('완벽합니다')
+  })
+
+  it('blocks agent PATCH /messages/:id containing banned praise phrase with HTTP 422', async () => {
+    const { app, agentHeaders, channelPath } = await fixture()
+    const created = await app.inject({
+      method: 'POST',
+      url: `${channelPath}/messages`,
+      headers: agentHeaders,
+      payload: { body: '초안 보고' },
+    })
+    expect(created.statusCode).toBe(200)
+    const messageId = JSON.parse(created.body).id
+    const edited = await app.inject({
+      method: 'PATCH',
+      url: `/api/portal/messenger/messages/${encodeURIComponent(messageId)}`,
+      headers: agentHeaders,
+      payload: { body: '완벽합니다.' },
+    })
+    expect(edited.statusCode).toBe(422)
+    expect(edited.body).toContain('완벽합니다')
+  })
+
   it('does not false-positive on negated word "부정확합니다" for both messages and threads', async () => {
     const { app, agentHeaders, channelPath } = await fixture()
     const msgRes = await app.inject({

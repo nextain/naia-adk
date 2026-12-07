@@ -198,3 +198,47 @@ test("repository locking serializes concurrent genesis and quarantine writers", 
 	fs.unlinkSync(worker);
 	fs.unlinkSync(coordinator);
 });
+
+test("handleEvent blocks unbound MultiEdit, search_replace, and run_terminal_command as mutating tools", () => {
+	const fx = fixture();
+	start(fx, "codex");
+	for (const toolName of [
+		"MultiEdit",
+		"tools.MultiEdit",
+		"search_replace",
+		"grok:search_replace",
+		"run_terminal_command",
+		"grok:run_terminal_command",
+	]) {
+		assert.equal(core.mutationFromEvent({ toolName }), true, `${toolName} must be classified as mutating`);
+		const result = core.handleEvent({
+			client: "codex",
+			clientVersion: CLIENT_VERSIONS.codex,
+			eventName: "PreToolUse",
+			sessionId: "S1",
+			cwd: fx.cwd,
+			toolName,
+			toolUseId: `unbound-${toolName}`,
+			toolInput: toolName.includes("run_terminal_command")
+				? { command: "echo hi" }
+				: { file_path: path.join(fx.cwd, "src", "product.txt") },
+		});
+		assert.equal(result.kind, "block", `unbound ${toolName} must be blocked by request-contract`);
+		assert.equal(result.code, "request_contract_unbound", `unbound ${toolName} must fail with request_contract_unbound`);
+	}
+	assert.equal(core.isShellTool({ toolName: "run_terminal_command" }), true, "run_terminal_command must be classified as shell");
+	assert.equal(core.isShellTool({ toolName: "grok:run_terminal_command" }), true, "namespaced run_terminal_command must be classified as shell");
+	assert.equal(core.mutationFromEvent({ toolName: "Read" }), false, "Read must remain non-mutating");
+	const readRes = core.handleEvent({
+		client: "codex",
+		clientVersion: CLIENT_VERSIONS.codex,
+		eventName: "PreToolUse",
+		sessionId: "S1",
+		cwd: fx.cwd,
+		toolName: "Read",
+		toolUseId: "read-only-1",
+		toolInput: { file_path: path.join(fx.cwd, "src", "product.txt") },
+	});
+	assert.equal(readRes.kind, "allow");
+	assert.equal(readRes.code, "request_contract_pretool_read_only");
+});
