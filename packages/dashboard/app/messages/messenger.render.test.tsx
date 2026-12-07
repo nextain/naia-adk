@@ -4024,4 +4024,76 @@ describe("WorkspaceDrawer calendar week-row continuous span bars", () => {
     assert.ok(html.includes('data-testid="sidebar-groups-count"'), "sidebar groups count badge must render when groups.length > 0")
     assert.ok(html.includes(">2<"), "sidebar groups count badge must display 2")
   })
+
+  it("MessageItem: 데스크톱 액션 바(msg-actions)는 우측 상단 플로팅(sm:absolute)이고 리액션·댓글은 1줄을 유지한다", () => {
+    const msg = m("m-footer-1row", {
+      body: "테스트 메시지입니다",
+      reactions: [{ emoji: "👍", count: 1, mine: false }],
+    })
+    const html = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={msg}
+          replyCount={3}
+          viewerId="owner"
+          viewerKind="human"
+          onReact={() => {}}
+          onReply={() => {}}
+          onOpenThread={() => {}}
+          onAddToSchedule={() => {}}
+          onPin={() => {}}
+          onEdit={() => {}}
+          onDelete={() => {}}
+          now={now}
+        />
+      </I18nProvider>,
+    )
+
+    const actionsTag = html.match(/<div[^>]*data-testid="msg-actions"[^>]*>/)?.[0] ?? ""
+    assert.ok(actionsTag.length > 0, "msg-actions must render")
+    for (const cls of [
+      "sm:absolute",
+      "sm:right-3",
+      "sm:top-1.5",
+      "sm:z-10",
+      "sm:mt-0",
+      "sm:rounded-md",
+      "sm:border",
+      "sm:border-neutral-800",
+      "sm:bg-neutral-900/95",
+      "sm:px-1",
+      "sm:py-0.5",
+      "sm:shadow-md",
+      "hidden",
+      "sm:flex",
+    ]) {
+      assert.ok(actionsTag.includes(cls), `msg-actions must include ${cls}`)
+    }
+
+    for (const tid of [
+      "msg-reactions",
+      "msg-thread-open",
+      "msg-actions",
+      "msg-reply",
+      "msg-thread",
+      "msg-add-schedule",
+      "msg-tts-btn",
+      "msg-pin",
+      "msg-edit",
+      "msg-delete",
+    ]) {
+      assert.ok(html.includes(`data-testid="${tid}"`), `must preserve data-testid="${tid}"`)
+    }
+
+    // Without reactions or replies, the footer wrapper should not add mt-1 spacing
+    const emptyMsg = m("m-footer-empty", { body: "빈 푸터 테스트", reactions: [] })
+    const emptyHtml = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem message={emptyMsg} replyCount={0} viewerId="owner" viewerKind="human" onReply={() => {}} now={now} />
+      </I18nProvider>,
+    )
+    const reactionsTag = emptyHtml.match(/<div[^>]*data-testid="msg-reactions"[^>]*>/)?.[0] ?? ""
+    assert.ok(reactionsTag.length > 0, "msg-reactions must still render")
+    assert.ok(!reactionsTag.includes("mt-1"), "msg-reactions must not force mt-1 when there are no reactions")
+  })
 })
