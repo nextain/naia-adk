@@ -2200,6 +2200,16 @@ export function MessengerView({
     }
   }, [])
 
+  const syncUnreadMentionsCount = useCallback(() => {
+    if (disableStream) return
+    void fetchMentions(true, 50, f)
+      .then((list) => {
+        const filtered = filterClearedMentions(list, readMentionsClearedAfter())
+        setUnreadMentionsCount(filtered.filter((m) => m.unread).length)
+      })
+      .catch(() => undefined)
+  }, [disableStream, f])
+
   useEffect(() => {
     if (disableStream) return
     let cancelled = false
@@ -2499,7 +2509,15 @@ export function MessengerView({
   useEffect(() => {
     if (!activeId || !lastId || initialState) return
     setState((s) => ({ ...s, channels: s.channels.map((c) => (c.id === activeId ? { ...c, unread: 0, unread_mentions_count: 0 } : c)) }))
-    void markRead(activeId, lastId, f).catch(() => undefined)
+    setMentions((prev) => {
+      const next = markChannelMentionsReadInList(prev, activeId)
+      const removed = prev.filter((m) => m.unread).length - next.filter((m) => m.unread).length
+      if (removed > 0) setUnreadMentionsCount((c) => Math.max(0, c - removed))
+      return next
+    })
+    void markRead(activeId, lastId, f)
+      .then(() => syncUnreadMentionsCount())
+      .catch(() => undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, lastId])
 
@@ -2509,7 +2527,15 @@ export function MessengerView({
   useEffect(() => {
     if (!activeId || !activeThreadId || !activeThreadLastMsgId || initialState) return
     clearThreadUnread(activeThreadId)
-    void markThreadRead(activeId, activeThreadId, activeThreadLastMsgId, f).catch(() => undefined)
+    setMentions((prev) => {
+      const next = markChannelMentionsReadInList(prev, activeId, activeThreadId)
+      const removed = prev.filter((m) => m.unread).length - next.filter((m) => m.unread).length
+      if (removed > 0) setUnreadMentionsCount((c) => Math.max(0, c - removed))
+      return next
+    })
+    void markThreadRead(activeId, activeThreadId, activeThreadLastMsgId, f)
+      .then(() => syncUnreadMentionsCount())
+      .catch(() => undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, activeThreadId, activeThreadLastMsgId])
 
@@ -3549,15 +3575,20 @@ export function MessengerView({
                         type="button"
                         data-testid="mention-inbox-item"
                         onClick={() => {
+                          if (item.unread) {
+                            setMentions((prev) => markChannelMentionsReadInList(prev, item.channel_id, item.thread_root_id))
+                            setUnreadMentionsCount((c) => Math.max(0, c - 1))
+                          }
                           selectChannel(item.channel_id, item.message_id)
                           void refreshChannels()
+                          syncUnreadMentionsCount()
                         }}
                         className="w-full px-2.5 py-2 text-left hover:bg-neutral-900"
                       >
                         <div className="flex items-center justify-between text-[11px] text-neutral-500">
                           <span className="truncate font-medium text-neutral-300">{item.author}</span>
                           <span className="truncate">
-                            {item.channel_id}
+                            {resolveMentionChannelLabel(item.channel_id, state.channels)}
                             {item.unread ? t("msg.unreadSuffix") : ""}
                           </span>
                         </div>
@@ -4597,4 +4628,30 @@ export function GroupsPanel({
       </div>
     </div>
   )
+}
+
+export function markChannelMentionsReadInList(
+  mentions: readonly MentionItem[],
+  channelId: string,
+  threadRootId?: string | null,
+): MentionItem[] {
+  return mentions.map((item) => {
+    if (!item.unread || item.channel_id !== channelId) return item
+    if (threadRootId) {
+      if (item.thread_root_id === threadRootId || item.message_id === threadRootId) {
+        return { ...item, unread: false }
+      }
+      return item
+    }
+    return { ...item, unread: false }
+  })
+}
+
+export function resolveMentionChannelLabel(
+  channelId: string,
+  channels: readonly Pick<Channel, "id" | "name" | "kind">[],
+): string {
+  const ch = channels.find((c) => c.id === channelId)
+  if (!ch) return channelId
+  return ch.kind === "dm" ? ch.name : `#${ch.name}`
 }
