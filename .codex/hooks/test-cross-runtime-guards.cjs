@@ -107,6 +107,22 @@ async function main() {
 			assert.equal(rolePush.status, 0, rolePush.stderr);
 			const roleOut = rolePush.stdout.trim() ? JSON.parse(rolePush.stdout.trim()) : null;
 			assert.equal(roleOut?.decision, "block", "remote-identity-gate.cjs must fail-closed in roleMode when ADK policy is missing");
+
+			// run_terminal_command (and namespaced variants) must be evaluated and block public repo creation
+			for (const toolName of ["run_terminal_command", "grok:run_terminal_command"]) {
+				const pubCreate = spawnSync(process.execPath, [REMOTE_GATE_PATH], {
+					input: JSON.stringify({
+						tool_name: toolName,
+						cwd: tmpBase,
+						tool_input: { command: "gh repo create nextain/demo-public-leak --public" },
+					}),
+					encoding: "utf8",
+					cwd: tmpBase,
+				});
+				assert.equal(pubCreate.status, 0, pubCreate.stderr);
+				const pubOut = pubCreate.stdout.trim() ? JSON.parse(pubCreate.stdout.trim()) : null;
+				assert.equal(pubOut?.decision, "block", `remote-identity-gate.cjs must block ${toolName} with gh repo create --public`);
+			}
 		}
 
 		// 4. .codex/hooks/session-contract-gate.cjs: enforces protected-paths, bash-git, bash-external

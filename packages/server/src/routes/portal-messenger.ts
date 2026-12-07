@@ -452,11 +452,8 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid thread payload')
     const who = actor(req)
-    const threadContent = [
-      typeof body.title === 'string' ? body.title : '',
-      typeof body.body === 'string' ? body.body : '',
-    ].filter(Boolean).join('\n')
-    if (threadContent) enforceAgentPostGuard(req, who, threadContent)
+    if (typeof body.title === 'string' && body.title) enforceAgentPostGuard(req, who, body.title)
+    if (typeof body.body === 'string' && body.body) enforceAgentPostGuard(req, who, body.body)
     const { message, thread } = store.createChannelThread(id(req), who, {
       title: body.title,
       body: body.body,
@@ -625,7 +622,9 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   app.patch('/messages/:id', async req => {
     const body = req.body as any
     if (!body || typeof body !== 'object' || typeof body.body !== 'string') throw failure(400, 'Invalid message body')
-    const updated = store.editMessage(actor(req), id(req), body.body)
+    const who = actor(req)
+    enforceAgentPostGuard(req, who, body.body)
+    const updated = store.editMessage(who, id(req), body.body)
     publish('message_updated', updated)
     return updated
   })

@@ -19,7 +19,11 @@ try {
 	process.exit(0);
 }
 
-const SHELL_TOOL_NAMES = new Set(["shell", "shell_command", "bash", "exec", "exec_command", "local_shell", "container.exec"]);
+const SHELL_TOOL_NAMES = new Set(["shell", "shell_command", "bash", "exec", "exec_command", "local_shell", "container.exec", "run_terminal_command"]);
+
+function normalizedToolLeaf(name) {
+	return String(name || "").trim().split(/[.:/]/).pop().toLowerCase();
+}
 
 function commandFrom(toolInput) {
 	if (!toolInput || typeof toolInput !== "object") return "";
@@ -96,7 +100,8 @@ async function main() {
 		process.exit(0);
 	}
 	const name = String(data.tool_name || "").trim().toLowerCase();
-	if (!SHELL_TOOL_NAMES.has(name) && !/shell|exec|bash/.test(name)) process.exit(0);
+	const leaf = normalizedToolLeaf(name);
+	if (!SHELL_TOOL_NAMES.has(name) && !SHELL_TOOL_NAMES.has(leaf) && !/shell|exec|bash/.test(leaf)) process.exit(0);
 	const command = commandFrom(data.tool_input);
 	let result = null;
 	try {

@@ -93,8 +93,13 @@ function exactScriptWord(word, expected, cwd) {
 	}
 }
 
+function normalizedToolLeaf(toolName) {
+	return String(toolName || "").trim().split(/[.:/]/).pop().toLowerCase();
+}
+
 function governedControlCommand(event, cwd, unit) {
-	if (!unit || event.toolName !== "Bash") return false;
+	const leaf = normalizedToolLeaf(event.toolName);
+	if (!unit || !["bash", "shell_command", "exec_command", "run_terminal_command"].includes(leaf)) return false;
 	const words = safeShellWords(event.toolInput && event.toolInput.command);
 	if (!words || words.length < 3 || !trustedNodeWord(words[0], cwd)) return false;
 	const operatorScript = path.join(cwd, "scripts", "request-contract.cjs");
@@ -160,7 +165,8 @@ function governedApplyPatchControlInput(event, cwd, unit) {
 
 function governedControlInput(event, cwd, unit) {
 	if (governedApplyPatchControlInput(event, cwd, unit)) return true;
-	if (!unit || !["Write", "Edit"].includes(event.toolName)) return false;
+	const leaf = normalizedToolLeaf(event.toolName);
+	if (!unit || !["write", "edit", "multiedit", "search_replace"].includes(leaf)) return false;
 	const candidate = event.toolInput && (event.toolInput.file_path || event.toolInput.path);
 	if (!candidate) return false;
 	const absolute = path.resolve(cwd, candidate);
@@ -180,15 +186,15 @@ function configuredShellTools(config = null) {
 
 function isShellTool(event, config = null) {
 	const toolName = String(event.toolName || "");
+	const leaf = normalizedToolLeaf(toolName);
 	return configuredShellTools(config).includes(toolName)
-		|| toolName === "exec_command"
-		|| /(?:^|[.:/])(?:exec_command|shell_command)$/u.test(toolName);
+		|| ["exec_command", "shell_command", "run_terminal_command"].includes(leaf);
 }
 
 function mutationFromEvent(event, cwd = null, unit = null, config = null) {
 	if (cwd && governedControlEvent(event, cwd, unit)) return false;
-	const tool = String(event.toolName || "");
-	if (["Edit", "Write", "NotebookEdit", "apply_patch"].includes(tool)) return true;
+	const leaf = normalizedToolLeaf(event.toolName);
+	if (["edit", "multiedit", "write", "notebookedit", "apply_patch", "search_replace"].includes(leaf)) return true;
 	if (isShellTool(event, config)) return true;
 	return false;
 }
