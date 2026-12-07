@@ -1156,14 +1156,76 @@ describe("UX Polish helpers (last-channel restore, drag-and-drop, composer histo
     assert.equal(resolveRestoredChannelId(channels, null, "missing"), "업무-요청")
   })
 
-  it("hasDraggedFiles detects Files in DataTransfer types", async () => {
+  it("hasDraggedFiles detects Files in DataTransfer types, files, and items", async () => {
     const mod = await import("./messenger.ts") as Record<string, unknown>
     assert.equal(typeof mod.hasDraggedFiles, "function", "hasDraggedFiles must be exported")
-    const hasDraggedFiles = mod.hasDraggedFiles as (dt: { types?: ArrayLike<string> | null } | null | undefined) => boolean
+    const hasDraggedFiles = mod.hasDraggedFiles as (dt: {
+      types?: ArrayLike<string> | null
+      files?: ArrayLike<unknown> | null
+      items?: ArrayLike<{ kind?: string | null }> | null
+    } | null | undefined) => boolean
     assert.equal(hasDraggedFiles({ types: ["Files"] }), true)
+    assert.equal(hasDraggedFiles({ types: ["files"] }), true)
+    assert.equal(hasDraggedFiles({ types: ["application/x-moz-file"] }), true)
     assert.equal(hasDraggedFiles({ types: ["text/plain", "Files"] }), true)
+    assert.equal(hasDraggedFiles({ types: ["text/plain"], files: [{}] }), true)
+    assert.equal(hasDraggedFiles({ types: [], items: [{ kind: "file" }] }), true)
+    assert.equal(hasDraggedFiles({ types: [], items: [{ kind: "string" }] }), false)
     assert.equal(hasDraggedFiles({ types: ["text/plain"] }), false)
     assert.equal(hasDraggedFiles(null), false)
+  })
+
+  it("extractDroppedFiles prefers dataTransfer.files and falls back to file items", async () => {
+    const mod = await import("./messenger.ts") as Record<string, unknown>
+    assert.equal(typeof mod.extractDroppedFiles, "function", "extractDroppedFiles must be exported")
+    const extractDroppedFiles = mod.extractDroppedFiles as (dt: {
+      files?: ArrayLike<File> | null
+      items?: ArrayLike<{ kind?: string | null; getAsFile?: () => File | null }> | null
+    } | null | undefined) => File[]
+
+    const f1 = new File(["a"], "a.txt", { type: "text/plain" })
+    const f2 = new File(["b"], "b.png", { type: "image/png" })
+    assert.deepEqual(extractDroppedFiles({ files: [f1, f2] }), [f1, f2])
+    assert.deepEqual(
+      extractDroppedFiles({
+        files: [],
+        items: [
+          { kind: "string", getAsFile: () => f1 },
+          { kind: "file", getAsFile: () => f2 },
+          { kind: "file", getAsFile: () => null },
+        ],
+      }),
+      [f2],
+    )
+    assert.deepEqual(extractDroppedFiles(null), [])
+    assert.deepEqual(extractDroppedFiles({}), [])
+  })
+
+  it("resolveDropDraftTarget routes thread view drops to thread draft and channel drops to main draft", async () => {
+    const mod = await import("./messenger.ts") as Record<string, unknown>
+    assert.equal(typeof mod.resolveDropDraftTarget, "function", "resolveDropDraftTarget must be exported")
+    const resolveDropDraftTarget = mod.resolveDropDraftTarget as (params: {
+      activeId: string | null | undefined
+      threadRootId: string | null | undefined
+      draftKey: string | null | undefined
+    }) => { kind: "thread" | "main"; key: string } | null
+
+    assert.deepEqual(
+      resolveDropDraftTarget({ activeId: "ch-1", threadRootId: "msg-1", draftKey: '["ch-1","msg-1"]' }),
+      { kind: "thread", key: '["ch-1","msg-1"]' },
+    )
+    assert.deepEqual(
+      resolveDropDraftTarget({ activeId: "ch-1", threadRootId: null, draftKey: null }),
+      { kind: "main", key: "ch-1" },
+    )
+    assert.deepEqual(
+      resolveDropDraftTarget({ activeId: "ch-1", threadRootId: "msg-1", draftKey: null }),
+      { kind: "main", key: "ch-1" },
+    )
+    assert.equal(
+      resolveDropDraftTarget({ activeId: null, threadRootId: null, draftKey: null }),
+      null,
+    )
   })
 
   it("stepComposerHistory recalls sent messages on ArrowUp and restores draft on ArrowDown", async () => {
