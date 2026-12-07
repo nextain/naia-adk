@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { acquireLock, validatePendingSubmission } from '../role-wake.mjs';
 import { verifiedActiveMention } from './active-mention.mjs';
-import { screenState } from './composer-screen.mjs';
+import { classifyComposerScreen, screenState } from './composer-screen.mjs';
 export { screenState };
 
 export const payloadHash = text => createHash('sha256').update(text).digest('hex');
@@ -38,10 +38,18 @@ export function resolveAgentProcess(foreground, processes, registeredPid = null)
   return null;
 }
 
+const SUPPORTED_SESSION_KINDS = new Map([
+  ['codex', new Set(['codex-jsonl'])],
+  ['agy', new Set(['agy-session', 'agy-jsonl', 'agy'])],
+  ['claude', new Set(['claude-jsonl', 'claude-session', 'claude'])],
+  ['opencode', new Set(['opencode-jsonl', 'opencode-session', 'opencode'])],
+  ['muse', new Set(['muse-jsonl', 'muse-session', 'muse'])],
+]);
+
 export function validateBinding(session, agent, native) {
   if (session?.registration_error) return /^[a-z_]{1,64}$/.test(session.registration_error) ? session.registration_error : 'registration_unavailable';
   if (native?.error) return native.error === 'session_unbound' ? 'session_unbound' : 'native_unreadable';
-  if (session?.kind !== 'codex-jsonl' || agent?.tool !== 'codex') return 'unsupported';
+  if (!SUPPORTED_SESSION_KINDS.get(agent?.tool)?.has(session?.kind)) return 'unsupported';
   if (!session.thread_id || !session.native_path || !session.cwd || !session.process_start || !Number.isInteger(session.pid)) return 'session_unbound';
   if (agent.pid !== session.pid || native.process_start !== session.process_start) return 'process_mismatch';
   if (native.thread_id !== session.thread_id) return 'thread_mismatch';
@@ -167,7 +175,7 @@ export async function deliverInput({ role, key, text, sourceMessageId = null, so
     const steering = Boolean(activeTurn);
     if (!steering) {
       if (native.state !== 'idle') return finish(75, native.state === 'active' ? 'screen_busy' : 'native_state_unknown');
-      const screen = screenState(inspected.screen);
+      const screen = classifyComposerScreen(inspected.screen, agent.tool);
       if (screen !== 'idle') return finish(75, screen === 'busy' ? 'screen_busy' : screen);
     } else {
       record.active_turn_id = activeTurn;
@@ -272,7 +280,7 @@ export async function verifyInput({ role, key, transportSha256, profile, stateDi
       return { ...projection, reason: before.active_transport ? 'steer_waiting_native' : 'native_ack_pending', code: 75 };
     }
     return { ...projection, status: 'accepted', code: 0, reason: 'submitted_ack',
-      receipt: `codex-jsonl:${ack.thread_id}:${ack.offset}:${before.payload_hash}`, evidence: {
+      receipt: `${profile.session.kind}:${ack.thread_id}:${ack.offset}:${before.payload_hash}`, evidence: {
       source_sha256: before.source_sha256, payload_sha256: before.payload_hash,
       first_at: before.first_at, native_user_ack: ack, ...(before.active_turn_id && { gateway_wake_sha256: before.gateway_wake_sha256, active_turn_id: before.active_turn_id }),
     } };

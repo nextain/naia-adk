@@ -2239,7 +2239,8 @@ test('P0-3 R9-H1: verify_submission expires stale submission after TTL and does 
   assert.equal(deliver(registry, f.deps, { only: 'role-a' }).roles['role-a'].deferred, 1);
   f.state.now += 61_000; // exceed 60s stale_submission_seconds
   const r2 = deliver(registry, f.deps, { only: 'role-a' }).roles['role-a'];
-  assert.equal(r2.delivered, 1, 'stale submission should be archived and retried');
+  assert.equal(r2.delivered, 2, 'stale submission and previously backed-off item should both deliver');
+  assert.equal(readLedger(registry, registry.roles[0]).has('0002-stale.md'), true);
   assert.ok(fs.existsSync(path.join(registry.stateDir, 'submissions-stale')));
 });
 

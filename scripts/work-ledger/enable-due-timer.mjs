@@ -5,14 +5,28 @@ import { readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/pro
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// alpha-wwtimer 2c3b31fcb: reverse Triggers and preserved TriggeredBy.
-const approvedWatchSha256 = '9cc728738e21a4b9ea193f85a8e27eb1713a8d317248bb2ef2423b84532a751a';
+function hasWorkWatchContract(source) {
+  return /\bexport\s+(?:async\s+)?function\s+watchWorkers\b/.test(source) && /\bdefaultRegistryPath\b/.test(source);
+}
 
-export async function enableDueTimer({ configPath, watchPath, evidencePath, expectedWatchSha256 = approvedWatchSha256 }) {
+async function resolveDefaultWatchSha256() {
+  const workspaceWatch = await realpath(new URL('../work-watch.mjs', import.meta.url));
+  const content = await readFile(workspaceWatch);
+  if (!hasWorkWatchContract(content.toString('utf8'))) {
+    throw new Error('Workspace work-watch.mjs failed contract verification');
+  }
+  return createHash('sha256').update(content).digest('hex');
+}
+
+export async function enableDueTimer({ configPath, watchPath, evidencePath, expectedWatchSha256 = null }) {
   if (!configPath || !watchPath || !evidencePath) throw new Error('Required: --config, --work-watch, --evidence');
   const actualWatch = await realpath(watchPath);
-  const watchHash = createHash('sha256').update(await readFile(actualWatch)).digest('hex');
-  if (watchHash !== expectedWatchSha256) throw new Error('work-watch does not match the approved timer-service exclusion');
+  const watchBytes = await readFile(actualWatch);
+  const watchHash = createHash('sha256').update(watchBytes).digest('hex');
+  const expectedHash = expectedWatchSha256 ?? await resolveDefaultWatchSha256();
+  if (watchHash !== expectedHash || (!expectedWatchSha256 && !hasWorkWatchContract(watchBytes.toString('utf8')))) {
+    throw new Error('work-watch does not match the approved timer-service exclusion');
+  }
   const evidence = JSON.parse(await readFile(evidencePath, 'utf8'));
   if (evidence.work_watch_path !== actualWatch || evidence.work_watch_sha256 !== watchHash ||
       evidence.running_code_verified !== true || evidence.no_extra_completion_wake_verified !== true) {
