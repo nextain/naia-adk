@@ -17,7 +17,6 @@ import {
 } from "lucide-react"
 import {
   canEditDoc,
-  createBreadcrumbs,
   getFileName,
   truncateQuote,
   type DocNoteItem,
@@ -26,6 +25,7 @@ import {
   type FolderGridEntry,
   type Source,
 } from "./kinds"
+import { DocBreadcrumb, getAncestorFolderPaths } from "./DocBreadcrumb"
 import {
   archiveBadgeLabel,
   buildDynamicUnitTabs,
@@ -138,6 +138,12 @@ function TreeNodeKindIcon({ kind }: { kind?: FileKind | string }) {
 }
 
 // ── 트리 아이템 컴포넌트 ───────────────────────────────────────────────────
+interface FocusedFolder {
+  sourceId: string
+  path: string
+  seq: number
+}
+
 function TreeItem({
   node,
   sourceId,
@@ -148,6 +154,8 @@ function TreeItem({
   defaultOpen = true,
   noteCounts,
   onNavigate,
+  expandedPathSet,
+  focusedFolder,
 }: {
   node: TreeNode
   sourceId: string
@@ -158,12 +166,29 @@ function TreeItem({
   defaultOpen?: boolean
   noteCounts?: Record<string, number>
   onNavigate?: (targetHref: string) => boolean
+  expandedPathSet?: ReadonlySet<string>
+  focusedFolder?: FocusedFolder | null
 }) {
   const archivedBadge = useT()("docs.archivedBadge")
   const isArchive = node.type === "directory" && isArchiveDirName(node.name)
   const containsCurrent = currentSource === sourceId && Boolean(currentPath?.startsWith(`${node.path}/`))
   const isSelected = currentSource === sourceId && currentPath === node.path
-  const [open, setOpen] = useState((defaultOpen && !isArchive) || containsCurrent || isSelected)
+  const isExpandedByFocus = focusedFolder?.sourceId === sourceId && expandedPathSet?.has(node.path) === true
+  const isFocusedFolder = focusedFolder?.sourceId === sourceId && focusedFolder.path === node.path
+  const [open, setOpen] = useState((defaultOpen && !isArchive) || containsCurrent || isSelected || isExpandedByFocus)
+  const dirRowRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (containsCurrent || isSelected || isExpandedByFocus) {
+      setOpen(true)
+    }
+  }, [containsCurrent, isSelected, isExpandedByFocus, focusedFolder?.seq])
+
+  useEffect(() => {
+    if (isFocusedFolder && dirRowRef.current?.scrollIntoView) {
+      dirRowRef.current.scrollIntoView({ block: "nearest", behavior: "smooth" })
+    }
+  }, [isFocusedFolder, focusedFolder?.seq])
 
   // 열린 메모 숫자 (SP-01)
   const countKey = `${sourceId}\u0000${node.path}`
@@ -173,10 +198,11 @@ function TreeItem({
     const dirHref = docHref(tab, sourceId, node.path)
     // 폴더를 누르면 펼치고 동시에 그 폴더의 격자를 연다 (SP-01, 검수 반영 2번)
     return (
-      <div className="text-sm">
+      <div className="text-sm" data-tree-dir-path={node.path} data-tree-expanded={open ? "true" : "false"}>
         <div
+          ref={dirRowRef}
           className={`flex items-center justify-between py-1 px-2 rounded hover:bg-neutral-800 transition-colors ${
-            isSelected ? "bg-neutral-800 text-white font-medium" : "text-neutral-300 hover:text-white"
+            isSelected || isFocusedFolder ? "bg-neutral-800 text-white font-medium" : "text-neutral-300 hover:text-white"
           }`}
           style={{ paddingLeft: `${Math.max(level * 12 + 8, 8)}px` }}
         >
@@ -232,6 +258,8 @@ function TreeItem({
                 defaultOpen={defaultOpen && !isArchive}
                 noteCounts={noteCounts}
                 onNavigate={onNavigate}
+                expandedPathSet={expandedPathSet}
+                focusedFolder={focusedFolder}
               />
             ))}
           </div>
@@ -368,6 +396,8 @@ export interface DocsViewProps {
 
   // 이동 가드 (결함 4)
   onNavigate?: (targetHref: string) => boolean
+  // 브레드크럼 상위 폴더 선택/확장 콜백
+  onSelectFolder?: (sourceId: string, folderPath: string) => void
 
   // 편집 본문 및 변경 콜백 (결함 1·4 보강)
   editContent?: string | null
@@ -444,6 +474,7 @@ export function DocsView({
   selectionQuote = null,
   onQuoteSelect,
   onNavigate,
+  onSelectFolder,
   editContent = null,
   onChangeEditContent,
   onUploadPendingChange,
@@ -485,6 +516,8 @@ export function DocsView({
   const isArchived = currentPath ? isArchivedDocPath(currentPath) : false
 
   const [forbiddenNotice, setForbiddenNotice] = useState(false)
+  const [focusedFolder, setFocusedFolder] = useState<FocusedFolder | null>(null)
+  const expandedPathSet = focusedFolder ? new Set(getAncestorFolderPaths(focusedFolder.path)) : undefined
   const [sidePanelOpen, setSidePanelOpen] = useState(true)
   const [sidePanelTab, setSidePanelTab] = useState<"notes" | "cards">("notes")
   const [localSelection, setLocalSelection] = useState<string | null>(null)
@@ -523,6 +556,19 @@ export function DocsView({
     const next = !treeCollapsed
     setTreeCollapsed(next)
     setStoredItem(TREE_COLLAPSED_KEY, next ? "1" : "0", storage)
+  }
+  const handleSelectFolder = (sourceId: string, folderPath: string) => {
+    setFocusedFolder((prev) => ({ sourceId, path: folderPath, seq: (prev?.seq ?? 0) + 1 }))
+    const isNarrow =
+      typeof window !== "undefined" &&
+      Boolean(window.matchMedia?.("(max-width: 767px)").matches)
+    if (isNarrow) {
+      if (!mobileTreeOpen) onToggleMobileTree?.()
+    } else if (treeCollapsed) {
+      setTreeCollapsed(false)
+      setStoredItem(TREE_COLLAPSED_KEY, "0", storage)
+    }
+    onSelectFolder?.(sourceId, folderPath)
   }
   const [treeWidth, setTreeWidth] = useState<number>(() => {
     if (initialTreeWidth !== undefined) {
@@ -896,6 +942,8 @@ export function DocsView({
                         defaultOpen={section.sourceId !== "adk"}
                         noteCounts={noteCounts}
                         onNavigate={onNavigate}
+                        expandedPathSet={expandedPathSet}
+                        focusedFolder={focusedFolder}
                       />
                     ))}
                   </div>
@@ -1142,35 +1190,14 @@ export function DocsView({
                           {/* 문서 상단 헤더: breadcrumbs, 제목, 별, [편집] */}
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-neutral-800">
                             <div className="space-y-1 min-w-0">
-                              <nav aria-label={t("docs.docPath")} className="flex items-center gap-1.5 text-xs text-neutral-400 flex-wrap">
-                                {createBreadcrumbs(sourceTitle, currentPath || "").map((crumb, idx, arr) => {
-                                  const isLast = idx === arr.length - 1
-                                  if (isLast) {
-                                    return (
-                                      <span key={crumb.path || "root"} className="font-medium text-neutral-200 truncate">
-                                        {crumb.name}
-                                      </span>
-                                    )
-                                  }
-                                  const crumbHref = docHref(activeTab, activeSource, crumb.path)
-                                  return (
-                                    <span key={crumb.path || "root"} className="flex items-center gap-1.5">
-                                      <Link
-                                        href={crumbHref}
-                                        onClick={(e) => {
-                                          if (onNavigate && !onNavigate(crumbHref)) {
-                                            e.preventDefault()
-                                          }
-                                        }}
-                                        className="hover:text-neutral-200 transition-colors truncate"
-                                      >
-                                        {crumb.name}
-                                      </Link>
-                                      <span className="text-neutral-600">/</span>
-                                    </span>
-                                  )
-                                })}
-                              </nav>
+                              <DocBreadcrumb
+                                sourceId={activeSource || "adk"}
+                                sourceTitle={sourceTitle}
+                                path={currentPath || ""}
+                                tab={activeTab}
+                                onNavigate={onNavigate}
+                                onSelectFolder={handleSelectFolder}
+                              />
 
                               <div data-testid="doc-title-row" className="flex flex-wrap items-center gap-2 min-w-0">
                                 <h1 className="text-xl font-bold text-white truncate">
