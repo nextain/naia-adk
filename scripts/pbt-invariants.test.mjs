@@ -6,6 +6,7 @@ import {
   CreditLedger,
   transitionCardStatus,
   filterItems,
+  runCoreLedgerInvariants,
 } from "./pbt-invariants.mjs";
 
 const SEED = Number(process.env.SEED || 0x20261201);
@@ -122,4 +123,15 @@ test("PBT-5 Metamorphic: token-order, case, and whitespace perturbations return 
     const r2 = filterItems(items, `  ${t2.toUpperCase()}   ${t1.toUpperCase()}  `).map((x) => x.id);
     assert.deepEqual(r1, r2, `seed=${SEED + 4} metamorphic mismatch for ${t1}/${t2}`);
   }
+});
+
+test("PBT-6 Core Modules (R3-H2): real ledger.mjs, worker-run.mjs, and stalled-cards-ledger.mjs enforce invariants", async () => {
+  const report = await runCoreLedgerInvariants({ seed: SEED, trials: 12 });
+  assert.equal(report.ok, true, `core PBT failed: ${JSON.stringify(report)}`);
+  assert.ok(report.duplicateWorkerRejected >= 1, "expected real duplicate active worker rejection");
+  assert.equal(report.maxConcurrentActiveWorkers, 1, "active running workers per parent card must never exceed 1");
+  assert.ok(report.terminalTransitionsBlocked >= 1, "expected real terminal card monotonic rejection");
+  assert.equal(report.terminalReversions, 0, "terminal card must never revert or flip");
+  assert.ok(report.escalatedHumanParsed >= 1, "expected real escalated_human parsing coverage");
+  assert.equal(report.escalatedHumanErrors, 0, "escalated_human cards must not fail validation or drop sibling open cards");
 });
