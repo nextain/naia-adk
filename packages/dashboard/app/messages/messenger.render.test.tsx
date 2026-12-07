@@ -4175,4 +4175,16 @@ describe("remarkSafeBr 안전 <br> 줄바꿈 렌더", () => {
     assert.match(publishHtml, EXPECTED_BR_RE)
     assert.ok(!publishHtml.includes("<script>") && !publishHtml.includes("onerror="))
   })
+
+  it("트림: (https://ax.nextain.io/d/4e3b56)과 및 한글 조사가 붙은 URL에서 )과 이하를 링크에서 분리한다", () => {
+    const html = render(
+      <MessageBody body="최신 5분 스크립트 정본(https://ax.nextain.io/d/4e3b56)과 1:1 동기화 완료 및 https://ax.nextain.io/d/4e3b56에서 확인 (균형 괄호 https://en.wikipedia.org/wiki/Foo_(bar) 유지)" />,
+    )
+    assert.ok(html.includes('href="https://ax.nextain.io/d/4e3b56"'), html)
+    assert.ok(!html.includes('href="https://ax.nextain.io/d/4e3b56)'), html)
+    assert.ok(!html.includes("4e3b56)%EA%B3%BC"), html)
+    assert.ok(html.includes("</a>)과"), html)
+    assert.ok(html.includes("</a>에서"), html)
+    assert.ok(html.includes('href="https://en.wikipedia.org/wiki/Foo_(bar)"'), html)
+  })
 })
