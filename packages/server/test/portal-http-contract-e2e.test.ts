@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest"
 import fs from "node:fs"
+import http from "node:http"
 import path from "node:path"
 import os from "node:os"
 import { DatabaseSync } from "node:sqlite"
@@ -129,12 +130,24 @@ describe("Portal Real Fastify HTTP Contract E2E (R3-H2)", () => {
     })
     expect(badHost.statusCode).toBe(421)
 
-    const traversal = await app.inject({
-      method: "GET",
-      url: "/api/portal/%2e%2e/secret",
-      headers: trustedHeaders(),
+    const traversalStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: Number(new URL(baseUrl).port),
+          path: "/api/portal/brand-logo/%2e%2e",
+          method: "GET",
+          headers: trustedHeaders(),
+        },
+        (res) => {
+          res.resume()
+          resolve(res.statusCode ?? 0)
+        },
+      )
+      req.on("error", reject)
+      req.end()
     })
-    expect(traversal.statusCode).toBe(400)
+    expect(traversalStatus).toBe(400)
   })
 
   it("3a. channel-approval: decisions routes enforce 401/403 permissions and allow verified human approval (blocks 64c73676 403 regression)", async () => {
@@ -205,8 +218,24 @@ describe("Portal Real Fastify HTTP Contract E2E (R3-H2)", () => {
     const unauthChannels = await fetch(`${baseUrl}/api/portal/messenger/channels`)
     expect(unauthChannels.status).toBe(403)
 
+    // Trusted proxy without login gate verification -> 401
+    const noGateChannels = await fetch(`${baseUrl}/api/portal/messenger/channels`, {
+      headers: trustedHeaders(),
+    })
+    expect(noGateChannels.status).toBe(401)
+
+    // Create a public channel for E2E message/thread/attachment roundtrip
+    const chanRes = await fetch(`${baseUrl}/api/portal/messenger/channels`, {
+      method: "POST",
+      headers: humanGateHeaders("alice", { "content-type": "application/json" }),
+      body: JSON.stringify({ name: "e2e-contract", visibility: "public" }),
+    })
+    expect(chanRes.status).toBe(201)
+    const chan = (await chanRes.json()) as { id: string }
+    const chanId = encodeURIComponent(chan.id)
+
     // Create a channel message
-    const msgPost = await fetch(`${baseUrl}/api/portal/messenger/channels/general/messages`, {
+    const msgPost = await fetch(`${baseUrl}/api/portal/messenger/channels/${chanId}/messages`, {
       method: "POST",
       headers: humanGateHeaders("alice", { "content-type": "application/json" }),
       body: JSON.stringify({ body: "Real HTTP E2E message" }),
@@ -215,7 +244,7 @@ describe("Portal Real Fastify HTTP Contract E2E (R3-H2)", () => {
     const createdMsg = (await msgPost.json()) as { id: string; body: string }
     expect(createdMsg.body).toBe("Real HTTP E2E message")
 
-    const msgList = await fetch(`${baseUrl}/api/portal/messenger/channels/general/messages`, {
+    const msgList = await fetch(`${baseUrl}/api/portal/messenger/channels/${chanId}/messages`, {
       headers: humanGateHeaders("alice"),
     })
     expect(msgList.status).toBe(200)
@@ -223,7 +252,7 @@ describe("Portal Real Fastify HTTP Contract E2E (R3-H2)", () => {
     expect(listed.messages.some((m) => m.id === createdMsg.id)).toBe(true)
 
     // Create and read a thread
-    const threadPost = await fetch(`${baseUrl}/api/portal/messenger/channels/general/threads`, {
+    const threadPost = await fetch(`${baseUrl}/api/portal/messenger/channels/${chanId}/threads`, {
       method: "POST",
       headers: humanGateHeaders("alice", { "content-type": "application/json" }),
       body: JSON.stringify({ title: "E2E Thread", body: "Thread root body" }),
@@ -232,13 +261,25 @@ describe("Portal Real Fastify HTTP Contract E2E (R3-H2)", () => {
     const threadData = (await threadPost.json()) as { thread: { id: string; title: string }; message: { id: string } }
     expect(threadData.thread.title).toBe("E2E Thread")
 
+    // Post a reply inside the thread and verify GET /threads/:rootId/messages
+    const threadReply = await fetch(`${baseUrl}/api/portal/messenger/channels/${chanId}/messages`, {
+      method: "POST",
+      headers: humanGateHeaders("alice", { "content-type": "application/json" }),
+      body: JSON.stringify({ body: "Thread reply body", thread_root_id: threadData.thread.id }),
+    })
+    expect(threadReply.status).toBe(200)
+
     const threadMsgs = await fetch(
-      `${baseUrl}/api/portal/messenger/channels/general/threads/${encodeURIComponent(threadData.thread.id)}/messages`,
+      `${baseUrl}/api/portal/messenger/channels/${chanId}/threads/${encodeURIComponent(threadData.thread.id)}/messages`,
       { headers: humanGateHeaders("alice") },
     )
     expect(threadMsgs.status).toBe(200)
-    const threadMsgsBody = (await threadMsgs.json()) as { messages: Array<{ id: string; body: string }> }
-    expect(threadMsgsBody.messages.some((m) => m.body === "Thread root body")).toBe(true)
+    const threadMsgsBody = (await threadMsgs.json()) as {
+      root?: { id: string; body: string }
+      messages: Array<{ id: string; body: string }>
+    }
+    expect(threadMsgsBody.root?.body ?? threadMsgsBody.messages[0]?.body).toBe("Thread root body")
+    expect(threadMsgsBody.messages.some((m) => m.body === "Thread reply body")).toBe(true)
 
     // Upload an attachment via multipart/form-data, check ownership 403, then attach to message and download
     const boundary = "----AdkE2eBoundary987654"
@@ -262,7 +303,7 @@ describe("Portal Real Fastify HTTP Contract E2E (R3-H2)", () => {
     expect(otherDownload.status).toBe(403)
 
     // Attach upload to a message by the owner -> 200
-    const attachedMsg = await fetch(`${baseUrl}/api/portal/messenger/channels/general/messages`, {
+    const attachedMsg = await fetch(`${baseUrl}/api/portal/messenger/channels/${chanId}/messages`, {
       method: "POST",
       headers: humanGateHeaders("alice", { "content-type": "application/json" }),
       body: JSON.stringify({ body: "Message with attachment", attachment_ids: [uploaded.id] }),
