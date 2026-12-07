@@ -1662,6 +1662,135 @@ async function main() {
 						assert.equal(subagentSpawnGuard.isSpawn(spawnTool), true, `subagent-spawn-guard.isSpawn must return true for ${spawnTool}`);
 					}
 				}
+
+				// 18. Round 18 adversarial audit regressions
+				{
+					// 18a. [HIGH-1] session-contract-gate.cjs: per-wrapper option tables, env -C dir propagation,
+					//      timeout inf / nice +10, eval / $() / $'...' / \" / <<< in BOTH UNBOUND and BOUND(src/**)
+					const r18BoundDeps = {
+						resolveSessionContract: () => ({
+							status: "BOUND",
+							reason: "bound",
+							projectRoot: ws,
+							contract: {
+								id: "r18-bound",
+								allowed_paths: ["src/**"],
+								target_ownership: ["src/**"],
+								allowed_shell_commands: [],
+							},
+							progress: {},
+						}),
+					};
+					const r18Probes = [
+						"env -C .agents/hooks touch pwn.js",
+						"env --chdir=.agents/hooks tee pwn.js",
+						"setsid -w rm README.md",
+						"xargs -p rm README.md",
+						"flock -n /tmp/l rm README.md",
+						"systemd-run --user rm README.md",
+						"command -p rm README.md",
+						"timeout inf rm README.md",
+						"nice +10 rm README.md",
+						'eval "rm README.md"',
+						'echo "$(rm README.md)"',
+						"bash -c $'rm README.md'",
+						'bash -c "echo \\"hi\\"; rm README.md"',
+						'sh <<< "rm README.md"',
+					];
+					for (const cmd of r18Probes) {
+						for (const [label, useDeps, sid] of [
+							["UNBOUND", deps, "ses-r18-unbound"],
+							["BOUND(src/**)", r18BoundDeps, "ses-r18-bound"],
+						]) {
+							const res = sessionContractGate.decide({
+								cwd: ws,
+								session_id: sid,
+								tool_name: "Bash",
+								tool_input: { command: cmd },
+							}, env, useDeps);
+							assert.equal(res?.decision, "block", `${label} session-contract-gate must block R18 probe: ${cmd}`);
+						}
+					}
+
+					// Benign wrapped routine commands must stay allowed
+					assert.equal(
+						sessionContractGate.routineCommandAllowed("Bash", { command: "timeout inf npm test" }, ws),
+						true,
+						"timeout inf npm test must remain allowed",
+					);
+					assert.equal(
+						sessionContractGate.routineCommandAllowed("Bash", { command: "nice +10 npm test" }, ws),
+						true,
+						"nice +10 npm test must remain allowed",
+					);
+
+					// 18b. [HIGH-2] effective-argv.js + plan-review-write-targets.js:
+					//      nested `env -C .. sh -c "touch plan-review-r1.md"` and parent-cwd redirection `env -C gates echo pwn > plan-review-r1.md`
+					const r18Repo = path.join(tmpBase, "r18-plan-review-repo");
+					fs.mkdirSync(path.join(r18Repo, ".git"), { recursive: true });
+					fs.mkdirSync(path.join(r18Repo, ".agents", "state"), { recursive: true });
+					fs.mkdirSync(path.join(r18Repo, "gates"), { recursive: true });
+					fs.writeFileSync(
+						path.join(r18Repo, ".agents", "state", "plan-review.lock"),
+						JSON.stringify({
+							pid: 1,
+							startedAt: new Date().toISOString(),
+							expiresAt: new Date(Date.now() + 60_000).toISOString(),
+							planPath: "docs/plan/PLAN.md",
+						}),
+					);
+					const prGuard = path.join(ROOT, ".claude", "hooks", "plan-review-write-guard.js");
+					for (const [label, runCwd, cmd] of [
+						["nested env -C .. sh -c", path.join(r18Repo, "gates"), 'env -C .. sh -c "touch plan-review-r1.md"'],
+						["parent-cwd redir env -C gates", r18Repo, "env -C gates echo pwn > plan-review-r1.md"],
+					]) {
+						const prRes = spawnSync(process.execPath, [prGuard], {
+							input: JSON.stringify({ cwd: runCwd, tool_name: "Bash", tool_input: { command: cmd } }),
+							cwd: runCwd,
+							encoding: "utf8",
+						});
+						assert.equal(prRes.status, 0, prRes.stderr);
+						const prOut = prRes.stdout.trim() ? JSON.parse(prRes.stdout.trim()) : null;
+						assert.equal(prOut?.decision, "block", `plan-review-write-guard.js must block R18 [HIGH-2] (${label}): ${cmd}`);
+					}
+
+					// 18c. [MEDIUM-1] templates/claude-user-profile/hooks/subagent-model-guard.cjs:
+					//      namespaced Workflow tools must be blocked by evaluate() just like bare Workflow
+					const r18Home = path.join(tmpBase, "r18-subagent-home");
+					fs.mkdirSync(path.join(r18Home, ".claude"), { recursive: true });
+					const r18PolicyPath = path.join(r18Home, ".claude", "subagent-model-policy.json");
+					fs.copyFileSync(path.join(ROOT, "templates", "claude-user-profile", "subagent-model.policy.example.json"), r18PolicyPath);
+					if (process.platform !== "win32") fs.chmodSync(r18PolicyPath, 0o600);
+					const subagentModelGuardR18 = require(path.join(ROOT, "templates", "claude-user-profile", "hooks", "subagent-model-guard.cjs"));
+					for (const wfTool of ["Workflow", "functions.Workflow", "mcp__wf__Workflow", "mcp__wf__workflow"]) {
+						const wfEval = subagentModelGuardR18.evaluate({
+							toolName: wfTool,
+							toolInput: { model: "haiku", prompt: "상위 목표: 테스트\n막히면 올림: 즉시 보고" },
+							cwd: ws,
+							home: r18Home,
+							env: { HOME: r18Home, NAIA_SUBAGENT_MODEL_POLICY: r18PolicyPath },
+						});
+						assert.ok(wfEval && wfEval.reason, `subagent-model-guard.evaluate must block ${wfTool}`);
+						assert.match(wfEval.reason, /여러 하위 작업 묶음 실행/);
+					}
+
+					// 18d. [MEDIUM-2] .codex/hooks/remote-identity-gate.cjs: MCP __ split for run_terminal_command
+					const codexRemoteGate = path.join(ROOT, ".codex", "hooks", "remote-identity-gate.cjs");
+					for (const toolName of ["exec_command", "mcp__custom__run_terminal_command"]) {
+						const rgRes = spawnSync(process.execPath, [codexRemoteGate], {
+							input: JSON.stringify({
+								cwd: ws,
+								tool_name: toolName,
+								tool_input: { command: "gh repo create nextain/r18-public-leak --public" },
+							}),
+							cwd: ws,
+							encoding: "utf8",
+						});
+						assert.equal(rgRes.status, 0, rgRes.stderr);
+						const rgOut = rgRes.stdout.trim() ? JSON.parse(rgRes.stdout.trim()) : null;
+						assert.equal(rgOut?.decision, "block", `.codex/hooks/remote-identity-gate.cjs must block ${toolName}`);
+					}
+				}
 			}
 		}
 

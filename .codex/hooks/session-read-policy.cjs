@@ -24,9 +24,105 @@ const DYNAMIC_SHELL = [
 ];
 const SHELL_INTERPRETERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "ash"]);
 
+function decodeAnsiCEscape(source, index) {
+	const next = source[index + 1];
+	if (next === undefined) return { char: "\\", advance: 1 };
+	if (next === "n") return { char: "\n", advance: 2 };
+	if (next === "r") return { char: "\r", advance: 2 };
+	if (next === "t") return { char: "\t", advance: 2 };
+	if (next === "a") return { char: "\x07", advance: 2 };
+	if (next === "b") return { char: "\b", advance: 2 };
+	if (next === "e" || next === "E") return { char: "\x1b", advance: 2 };
+	if (next === "f") return { char: "\f", advance: 2 };
+	if (next === "v") return { char: "\v", advance: 2 };
+	if (next === "'" || next === '"' || next === "\\" || next === "?") return { char: next, advance: 2 };
+	if (next === "x") {
+		const hex = source.slice(index + 2, index + 4).match(/^[0-9a-fA-F]{1,2}/);
+		if (hex) return { char: String.fromCharCode(parseInt(hex[0], 16)), advance: 2 + hex[0].length };
+	}
+	if (next === "u" || next === "U") {
+		const len = next === "u" ? 4 : 8;
+		const hex = source.slice(index + 2, index + 2 + len).match(/^[0-9a-fA-F]+/);
+		if (hex) {
+			try { return { char: String.fromCodePoint(parseInt(hex[0], 16)), advance: 2 + hex[0].length }; } catch { /* fall through */ }
+		}
+	}
+	if (/^[0-7]$/.test(next)) {
+		const oct = source.slice(index + 1, index + 4).match(/^[0-7]{1,3}/);
+		if (oct) return { char: String.fromCharCode(parseInt(oct[0], 8) & 0xff), advance: 1 + oct[0].length };
+	}
+	return { char: next, advance: 2 };
+}
+
 function shellTokens(source) {
-	const tokens = String(source || "").match(/"[^"]*"|'[^']*'|\S+/g) || [];
-	return tokens.map((token) => token.replace(/^(?:"|')|(?:"|')$/g, ""));
+	const text = String(source || "");
+	const tokens = [];
+	let current = "";
+	let hasToken = false;
+	for (let i = 0; i < text.length; ) {
+		const ch = text[i];
+		if (/\s/.test(ch)) {
+			if (hasToken) {
+				tokens.push(current);
+				current = "";
+				hasToken = false;
+			}
+			i += 1;
+			continue;
+		}
+		if (ch === "$" && text[i + 1] === "'") {
+			hasToken = true;
+			i += 2;
+			while (i < text.length && text[i] !== "'") {
+				if (text[i] === "\\") {
+					const decoded = decodeAnsiCEscape(text, i);
+					current += decoded.char;
+					i += decoded.advance;
+					continue;
+				}
+				current += text[i];
+				i += 1;
+			}
+			if (text[i] === "'") i += 1;
+			continue;
+		}
+		if (ch === "'") {
+			hasToken = true;
+			i += 1;
+			while (i < text.length && text[i] !== "'") {
+				current += text[i];
+				i += 1;
+			}
+			if (text[i] === "'") i += 1;
+			continue;
+		}
+		if (ch === '"') {
+			hasToken = true;
+			i += 1;
+			while (i < text.length && text[i] !== '"') {
+				if (text[i] === "\\" && i + 1 < text.length && /["\\$`]/.test(text[i + 1])) {
+					current += text[i + 1];
+					i += 2;
+					continue;
+				}
+				current += text[i];
+				i += 1;
+			}
+			if (text[i] === '"') i += 1;
+			continue;
+		}
+		if (ch === "\\" && i + 1 < text.length && /[\s"'\\]/.test(text[i + 1])) {
+			hasToken = true;
+			current += text[i + 1];
+			i += 2;
+			continue;
+		}
+		hasToken = true;
+		current += ch;
+		i += 1;
+	}
+	if (hasToken) tokens.push(current);
+	return tokens;
 }
 
 /**
@@ -120,7 +216,8 @@ function wrappedEnvironmentCommand(statement) {
 	const tokens = shellTokens(statement);
 	if (!/^env(?:\.exe|\.cmd)?$/i.test(tokens[0] || "")) return false;
 	return tokens.slice(1).some((token) =>
-		!token.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token),
+		/^-S|^--split-string(?:=|$)/.test(token) ||
+		(!token.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)),
 	);
 }
 

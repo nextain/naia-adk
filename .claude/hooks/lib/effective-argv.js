@@ -125,8 +125,8 @@ function parseShellClauses(command) {
 
 function shellState(inherited, dir) {
 	const initial = {};
-	return { dir, dirKnown: true, vars: {...initial}, exported: {...initial}, autoExport:false, uncertain:false,
-		...inherited, vars:{...(inherited ? inherited.vars : initial)}, exported:{...(inherited ? inherited.exported : initial)}, exportFlags:{...inherited?.exportFlags}, explicitExports:{...inherited?.explicitExports}, readonly:{...inherited?.readonly}, fds:new Map(inherited?.fds || []) };
+	return { dirKnown: true, vars: {...initial}, exported: {...initial}, autoExport:false, uncertain:false,
+		...inherited, dir: dir ?? inherited?.dir, vars:{...(inherited ? inherited.vars : initial)}, exported:{...(inherited ? inherited.exported : initial)}, exportFlags:{...inherited?.exportFlags}, explicitExports:{...inherited?.explicitExports}, readonly:{...inherited?.readonly}, fds:new Map(inherited?.fds || []) };
 }
 
 // Every body entry uses this function: files, source, -c, stdin (heredoc,
@@ -1074,12 +1074,12 @@ function parseGnuTargetDirectoryArgs(rest, skipRedirects = false) {
  * tee 의 파일, cp·mv·install·ln 의 목적지. cat·tee 가 heredoc 본문을 쓰면 그 본문이 파일 글이다(>> 는 지금 글 뒤에 붙음).
  * 같은 명령 안에서 쓴 뒤 실행하는 스크립트는 훅이 보는 순간의 파일 글과 실제로 도는 글이 다르다(설계 검수 17회차 뒤 자체 점검).
  */
-function writtenPaths(argv, dir, root, dirKnown, heredocs, prior = new Map()) {
+function writtenPaths(argv, dir, root, dirKnown, heredocs, prior = new Map(), redirDir = dir, redirDirKnown = dirKnown) {
 	const out = [];
 	const head = path.basename(argv[0] || "");
 	const body = (head === "cat" || head === "tee") && heredocs && heredocs.length ? heredocs.join("\n") : null;
-	const add = (w, append) => {
-		const r = resolvePathWord(w, dir, root, dirKnown);
+	const add = (w, append, baseDir = dir, baseKnown = dirKnown) => {
+		const r = resolvePathWord(w, baseDir, root, baseKnown);
 		if (!r) return;
 		if (body === null) out.push([r, null]);
 		else if (!append) out.push([r, body]);
@@ -1094,11 +1094,11 @@ function writtenPaths(argv, dir, root, dirKnown, heredocs, prior = new Map()) {
 		const span = redirectSpan(argv, i);
 		if (!span) continue;
 		const m = argv[i].match(/^(?:\d+|&)?(<<<|<<-?|<>|<&|>&|>\||>>|>|<)(.*)$/);
-		if (m && /^(?:>|>>|>\||<>)$/.test(m[1])) add(span === 2 ? argv[i + 1] : m[2], m[1] === ">>" || m[1] === "<>");
+		if (m && /^(?:>|>>|>\||<>)$/.test(m[1])) add(span === 2 ? argv[i + 1] : m[2], m[1] === ">>" || m[1] === "<>", redirDir, redirDirKnown);
 		// >& 파일 은 &> 파일 과 같은 쓰기다. >&2·>&-·2>&1 같은 번호 복제·닫기만 뺀다(운영 승인 관문 적대 검수 18회차).
 		else if (m && m[1] === ">&") {
 			const w = span === 2 ? argv[i + 1] : m[2];
-			if (w && !/^\d+-?$|^-$/.test(w)) add(w, false);
+			if (w && !/^\d+-?$|^-$/.test(w)) add(w, false, redirDir, redirDirKnown);
 		}
 		i += span - 1;
 	}
@@ -1802,6 +1802,8 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 			const { argv } = e;
 			const prefixAssigns = e.assigns.map(a => a.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (_,a,b) => shellValue(st,a || b)));
 			const assigns = [...Object.entries(st.exported).filter(([k,v])=>v !== null && st.explicitExports[k]).map(([k, v]) => `${k}=${v}`), ...prefixAssigns];
+			const redirDir = st.dir;
+			const redirDirKnown = st.dirKnown;
 			let dir = st.dir;
 			let dirKnown = st.dirKnown;
 			if (e.envChdirs && e.envChdirs.length) {
@@ -1839,7 +1841,7 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 				const lead = argv.slice(0, target).map(quoteArg);
 				const tail = argv.slice(target + 1).map(quoteArg);
 				const program = dyn.program !== undefined ? dyn.program : dyn.words.map((v) => [...lead, v, ...tail].join(" ")).join("\n");
-				out.push(...effectiveCommands(program, dir, depth + 1, `${root}\n${program}`, false, shellBodyState({...st,prefixAssigns}, head === "source" || head === "." ? "source" : "exec")));
+				out.push(...effectiveCommands(program, dir, depth + 1, `${root}\n${program}`, false, shellBodyState({...st, dir, dirKnown, prefixAssigns}, head === "source" || head === "." ? "source" : "exec")));
 				prev = { ...e, dir, dirKnown };
 				continue;
 			}
@@ -1858,7 +1860,7 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 				prev = null;
 				continue;
 			}
-			const entry = { argv, assigns, prefixAssigns, dir, dirKnown, shellPath: st.vars.PATH ?? undefined, shellState: shellBodyState(st,"source"), environment: {...st.exported}, clause, heredocs:e.heredocs, heredocFds:e.heredocFds, piped: e.piped, ...(spawned ? { spawned: true } : {}), ...(e.guess ? { guess: true } : {}) };
+			const entry = { argv, assigns, prefixAssigns, dir, dirKnown, ...(e.envChdirs && e.envChdirs.length ? { redirDir, redirDirKnown } : {}), shellPath: st.vars.PATH ?? undefined, shellState: shellBodyState({ ...st, dir, dirKnown }, "source"), environment: {...st.exported}, clause, heredocs:e.heredocs, heredocFds:e.heredocFds, piped: e.piped, ...(spawned ? { spawned: true } : {}), ...(e.guess ? { guess: true } : {}) };
 			out.push(entry);
 			if (shellCommand) {
 				const body = argv[shellInvocation(argv).command];
@@ -1932,7 +1934,7 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 					if (spawned) out.push(...effectiveCommands(spawned, dir, depth + 1, `${root}\n${spawned}`, true, shellBodyState({...entry,bodyText:programText,generatedInline:interp.text !== undefined},"generated")));
 				} else if (swPath && written.has(swPath)) out.push(...effectiveCommands(programText, dir, depth + 1, `${root}\n${programText}`,false,shellBodyState(entry,/^(?:source|\.)$/.test(argv[0]) ? "source" : "file")));
 			}
-			for (const [w, text] of writtenPaths(argv, dir, root, dirKnown, e.heredocs, written)) {
+			for (const [w, text] of writtenPaths(argv, dir, root, dirKnown, e.heredocs, written, redirDir, redirDirKnown)) {
 				const before = written.has(w) ? written.get(w) : readLocal(w, "/");
 				written.set(w, text);
 				if (text !== null && /^g?sed$/.test(head)) writtenBy.set(w, { edited: true, known: true, before: before || "", blob: "" });

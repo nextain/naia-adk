@@ -366,8 +366,23 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 		t.push({ path: prefix || dir || fallbackCwd, wholeRepo: true });
 	};
 
+	const redirDir = clause.redirDir || dir;
+	const redirDirKnown = clause.redirDir !== undefined ? clause.redirDirKnown : clause.dirKnown;
+	const addRedir = (w, wholeRepo = false) => {
+		if (!w || (isPipedXargs && /\{\}/.test(w))) return;
+		const a = /[$`]/.test(String(w))
+			? null
+			: (resolvePathWord(w, redirDir, command, redirDirKnown) || (path.isAbsolute(w) ? w : redirDirKnown === false ? null : path.resolve(redirDir, w)));
+		if (a) {
+			t.push({ path: a, wholeRepo });
+			return;
+		}
+		const prefix = staticPrefixBeforeExpansion(w, redirDir);
+		t.push({ path: prefix || redirDir || fallbackCwd, wholeRepo: true });
+	};
+
 	const heredocs = clause.heredocs || (clause.clause && clause.clause.heredocs);
-	for (const [p] of writtenPaths(argv, dir, command, clause.dirKnown, heredocs)) {
+	for (const [p] of writtenPaths(argv, dir, command, clause.dirKnown, heredocs, new Map(), redirDir, redirDirKnown)) {
 		if (p && p !== "/dev/null") t.push({ path: p, wholeRepo: false });
 	}
 	// 동적 리다이렉션(> $OUT 등) 보강
@@ -375,10 +390,10 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 		const tok = String(argv[i] || "");
 		if (/^(?:\d*>>?|\d*&>>?)$/.test(tok) && argv[i + 1]) {
 			const next = String(argv[i + 1]);
-			if (next !== "/dev/null" && !/^&\d+$/.test(next) && /[$`]/.test(next)) add(next, true);
+			if (next !== "/dev/null" && !/^&\d+$/.test(next) && /[$`]/.test(next)) addRedir(next, true);
 		} else if (/^(?:\d*>>?|\d*&>>?)(?!&\d)(.+)$/.test(tok)) {
 			const rest = tok.replace(/^(?:\d*>>?|\d*&>>?)/, "");
-			if (rest && rest !== "/dev/null" && /[$`]/.test(rest)) add(rest, true);
+			if (rest && rest !== "/dev/null" && /[$`]/.test(rest)) addRedir(rest, true);
 		}
 	}
 

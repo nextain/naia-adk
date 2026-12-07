@@ -125,7 +125,7 @@ export function evaluateAgentPostGuard(content: string, guardOpts?: MessengerPos
     if (containsBannedPhrase(stripped, phrase)) violations.push(`금지 표현 포함: "${phrase}"`)
   }
   const blockTables = guardOpts?.blockTables ?? /^(1|true|on|yes|enforce)$/i.test((env.NAIA_POST_GUARD_BLOCK_TABLES ?? '').trim())
-  if (blockTables && MARKDOWN_TABLE_RE.test(stripped)) {
+  if (blockTables && MARKDOWN_TABLE_RE.test(stripped.replace(ZERO_WIDTH_RE, ''))) {
     violations.push('마크다운 표 사용 금지 정책에 의해 차단됨')
   }
   return violations

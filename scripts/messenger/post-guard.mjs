@@ -77,7 +77,7 @@ export function stripFencedCodeBlocks(content) {
 }
 
 export function hasMarkdownTable(content) {
-  return MARKDOWN_TABLE_RE.test(stripFencedCodeBlocks(content));
+  return MARKDOWN_TABLE_RE.test(stripFencedCodeBlocks(content).replace(ZERO_WIDTH_RE, ''));
 }
 
 /**
