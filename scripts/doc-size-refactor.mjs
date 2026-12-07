@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(process.env.DOC_SIZE_ROOT || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
 const tmpRoot = process.env.TMPDIR || os.tmpdir();
 const model = process.env.DOC_SIZE_CODEX || 'codex';
-const MODEL_NAME = process.env.DOC_SIZE_MODEL || 'gpt-6.1-terra';
+const MODEL_NAME = process.env.DOC_SIZE_MODEL || 'gpt-5.6-luna';
 const effort = process.env.DOC_SIZE_EFFORT || 'xhigh';
 const maxBytes = Number(process.env.DOC_SIZE_MAX_BYTES || 102400);
 const maxLines = Number(process.env.DOC_SIZE_MAX_LINES || 2000);

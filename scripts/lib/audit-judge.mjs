@@ -156,7 +156,7 @@ export async function judge({ bundle, config = {}, prompt, executable, timeout =
     if (sha256(instruction).slice(0, safeBundle.promptHash.length) !== safeBundle.promptHash) throw Error('prompt hash mismatch');
     const request = `${instruction}\n\n${json}\n`;
     if (Buffer.byteLength(request, 'utf8') > MAX_BUNDLE_BYTES) throw Error('audit request exceeds 20KB');
-    const model = config.judge?.model ?? (runner === 'codex' ? 'gpt-6.1-terra' : 'carbon');
+    const model = config.judge?.model ?? (runner === 'codex' ? 'gpt-5.6-luna' : 'carbon');
     const effort = config.judge?.effort ?? 'xhigh';
     if (!/^[a-zA-Z0-9._-]+$/.test(model) || !/^[a-zA-Z0-9._-]+$/.test(effort)) throw Error('invalid model configuration');
     const args = runner === 'codex' ? ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-m', model, '-c', `model_reasoning_effort=${effort}`, '-'] : ['--model', model];
