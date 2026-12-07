@@ -20,7 +20,7 @@ function buildMultipart(boundary: string, filename: string, contentType: string,
 }
 
 describe("Portal Real Fastify HTTP Contract E2E (R3-H2)", () => {
-  const TEST_SECRET = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  const TEST_SECRET = "deadbeef00000000deadbeef00000000deadbeef00000000deadbeef00000000"
   let tempRoot: string
   let dbPath: string
   let notesDir: string
