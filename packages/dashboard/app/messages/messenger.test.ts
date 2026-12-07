@@ -3096,3 +3096,77 @@ describe("WorkspaceDrawer layoutWeekSpanBars", () => {
     assert.deepEqual(capped.hiddenByCol, [0, 0, 1, 1, 0, 0, 0])
   })
 })
+
+describe("Composer draft clear & error recovery helpers", () => {
+  it("shouldClearDraftAfterSend clears on matching textRevision or IME-delayed identical body, but preserves new user input", async () => {
+    const mod = (await import("./Composer.tsx")) as Record<string, unknown>
+    assert.equal(
+      typeof mod.shouldClearDraftAfterSend,
+      "function",
+      "shouldClearDraftAfterSend must be exported from Composer.tsx",
+    )
+    const shouldClearDraftAfterSend = mod.shouldClearDraftAfterSend as (
+      currentDraft: { text: string; textRevision: number },
+      sentTextRevision: number,
+      sentBody: string,
+    ) => boolean
+
+    // Same textRevision -> clear
+    assert.equal(shouldClearDraftAfterSend({ text: "안녕하세요", textRevision: 3 }, 3, "안녕하세요"), true)
+    // IME compositionend / delayed onChange incremented textRevision, but text matches sentBody -> must still clear
+    assert.equal(shouldClearDraftAfterSend({ text: "안녕하세요", textRevision: 4 }, 3, "안녕하세요"), true)
+    assert.equal(shouldClearDraftAfterSend({ text: "  안녕하세요  ", textRevision: 5 }, 3, "안녕하세요"), true)
+    // Empty draft after optimistic clear -> clear
+    assert.equal(shouldClearDraftAfterSend({ text: "", textRevision: 4 }, 3, "안녕하세요"), true)
+    // User typed a completely different new message during send -> preserve
+    assert.equal(shouldClearDraftAfterSend({ text: "다음 메시지입니다", textRevision: 4 }, 3, "안녕하세요"), false)
+  })
+
+  it("restoreDraftOnSendError restores failed body/files/txnId when empty, and preserves new text when user kept typing", async () => {
+    const mod = (await import("./Composer.tsx")) as Record<string, unknown>
+    assert.equal(
+      typeof mod.restoreDraftOnSendError,
+      "function",
+      "restoreDraftOnSendError must be exported from Composer.tsx",
+    )
+    const createComposerDraft = mod.createComposerDraft as (initialText?: string) => {
+      text: string
+      textRevision: number
+      caret: number
+      files: Array<{ id: string; name: string; size: number; mime: string }>
+      error: string | null
+      queuedNotice?: boolean
+      pendingTxnId?: string | null
+      sending: boolean
+      uploading: number
+      pick: number
+      mentionClosed: boolean
+    }
+    const restoreDraftOnSendError = mod.restoreDraftOnSendError as (
+      currentDraft: ReturnType<typeof createComposerDraft>,
+      failedBody: string,
+      failedFiles: readonly { id: string; name: string; size: number; mime: string }[],
+      failedTxnId: string,
+      errorMessage: string,
+    ) => ReturnType<typeof createComposerDraft>
+
+    const sampleFiles = [{ id: "att-1", name: "spec.pdf", size: 1024, mime: "application/pdf" }]
+
+    // Empty draft -> restore failedBody, failedFiles, failedTxnId, and set error
+    const emptyDraft = { ...createComposerDraft(""), sending: true, pendingTxnId: "txn-1" }
+    const restored = restoreDraftOnSendError(emptyDraft, "전송 실패 메시지", sampleFiles, "txn-1", "네트워크 오류")
+    assert.equal(restored.text, "전송 실패 메시지")
+    assert.equal(restored.caret, "전송 실패 메시지".length)
+    assert.deepEqual(restored.files, sampleFiles)
+    assert.equal(restored.pendingTxnId, "txn-1")
+    assert.equal(restored.error, "네트워크 오류")
+    assert.equal(restored.sending, false)
+
+    // User already typed a new message -> preserve new text, only set error
+    const typingDraft = { ...createComposerDraft("새로 작성 중인 글"), sending: true, pendingTxnId: null }
+    const preserved = restoreDraftOnSendError(typingDraft, "전송 실패 메시지", sampleFiles, "txn-1", "네트워크 오류")
+    assert.equal(preserved.text, "새로 작성 중인 글")
+    assert.equal(preserved.error, "네트워크 오류")
+    assert.equal(preserved.sending, false)
+  })
+})
