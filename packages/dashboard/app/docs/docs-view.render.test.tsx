@@ -431,53 +431,60 @@ describe("DocsView 화면 전체 렌더 시험 (검수 2회차 반영)", () => {
   })
 
   it("문서 뷰어 상단 헤더에 담당 에이전트 배지(ko/en)를 표시하고 미지정 문서는 생략한다", () => {
-    const htmlMarketingKo = renderToStaticMarkup(
-      <I18nProvider initialLocale="ko">
+    const prev = process.env.NAIA_MESSENGER_ROLES
+    process.env.NAIA_MESSENGER_ROLES = "naia:나이아,planner:플래너"
+    try {
+      const htmlNaiaKo = renderToStaticMarkup(
+        <I18nProvider initialLocale="ko">
+          <DocsView
+            activeTab="common"
+            sources={dummySources}
+            tabSections={tabSections}
+            currentSource="adk"
+            currentPath="common/naia/radio-post.md"
+            viewMode="doc"
+            docContent="# 라디오 포스트"
+            isEditing={false}
+          />
+        </I18nProvider>,
+      )
+      assert.ok(htmlNaiaKo.includes('data-testid="doc-owner-badge"'))
+      assert.ok(htmlNaiaKo.includes("담당: 나이아"))
+
+      const htmlFrontmatterEn = renderToStaticMarkup(
+        <I18nProvider initialLocale="en">
+          <DocsView
+            activeTab="common"
+            sources={dummySources}
+            tabSections={tabSections}
+            currentSource="adk"
+            currentPath="common/naia/radio-post.md"
+            viewMode="doc"
+            docContent={"---\nowner: planner\n---\n\n# Radio Post"}
+            isEditing={false}
+          />
+        </I18nProvider>,
+      )
+      assert.ok(htmlFrontmatterEn.includes('data-testid="doc-owner-badge"'))
+      assert.ok(htmlFrontmatterEn.includes("Owner: Planner"))
+
+      const htmlUnowned = renderToStaticMarkup(
         <DocsView
           activeTab="common"
           sources={dummySources}
           tabSections={tabSections}
           currentSource="adk"
-          currentPath="common/marketing/naia-web-bridge-radio-post-20261204.md"
+          currentPath="developer/guide.md"
           viewMode="doc"
-          docContent="# 라디오 포스트"
+          docContent="# 가이드"
           isEditing={false}
-        />
-      </I18nProvider>,
-    )
-    assert.ok(htmlMarketingKo.includes('data-testid="doc-owner-badge"'))
-    assert.ok(htmlMarketingKo.includes("담당: 나이아"))
-
-    const htmlFrontmatterEn = renderToStaticMarkup(
-      <I18nProvider initialLocale="en">
-        <DocsView
-          activeTab="common"
-          sources={dummySources}
-          tabSections={tabSections}
-          currentSource="adk"
-          currentPath="common/marketing/naia-web-bridge-radio-post-20261204.md"
-          viewMode="doc"
-          docContent={"---\nowner: jina\n---\n\n# Radio Post"}
-          isEditing={false}
-        />
-      </I18nProvider>,
-    )
-    assert.ok(htmlFrontmatterEn.includes('data-testid="doc-owner-badge"'))
-    assert.ok(htmlFrontmatterEn.includes("Owner: Jina"))
-
-    const htmlUnowned = renderToStaticMarkup(
-      <DocsView
-        activeTab="common"
-        sources={dummySources}
-        tabSections={tabSections}
-        currentSource="adk"
-        currentPath="developer/guide.md"
-        viewMode="doc"
-        docContent="# 가이드"
-        isEditing={false}
-      />,
-    )
-    assert.ok(!htmlUnowned.includes('data-testid="doc-owner-badge"'))
+        />,
+      )
+      assert.ok(!htmlUnowned.includes('data-testid="doc-owner-badge"'))
+    } finally {
+      if (prev === undefined) delete process.env.NAIA_MESSENGER_ROLES
+      else process.env.NAIA_MESSENGER_ROLES = prev
+    }
   })
 
   // ── 7. 빈 0파일 문서 소스 자동 숨김 (WorkspaceDrawer 일관성) ─────────────

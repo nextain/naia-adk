@@ -531,6 +531,7 @@ test('fault 3: watcher-unit-health wakes role on failed or N consecutive failure
     wakeDir,
     stateFile,
     candidatesFile,
+    patterns: ['naia-*', 'minho-*'],
     failureThreshold: 2,
     escalationAfterStreak: 2,
     repeatMinutes: 30,

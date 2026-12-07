@@ -20,13 +20,43 @@ export interface NoteMentionSegment {
   mentionId?: string
 }
 
-export const DEFAULT_NOTE_MENTION_CANDIDATES: readonly NoteMentionCandidate[] = [
-  { id: "naia", nameKo: "나이아", nameEn: "Naia" },
-  { id: "alpha", nameKo: "알파", nameEn: "Alpha" },
-  { id: "minho", nameKo: "민호", nameEn: "Minho" },
-  { id: "jina", nameKo: "지나", nameEn: "Jina" },
-  { id: "jun", nameKo: "준", nameEn: "Jun" },
-]
+const ROLE_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/
+
+function readEnvRolesRaw(env?: Record<string, string | undefined>): string {
+  if (env) return String(env.NAIA_MESSENGER_ROLES ?? "").trim()
+  if (typeof process !== "undefined" && process.env) {
+    return String(process.env.NAIA_MESSENGER_ROLES ?? "").trim()
+  }
+  return ""
+}
+
+function capitalizeId(id: string): string {
+  return id ? id[0].toUpperCase() + id.slice(1) : id
+}
+
+export const DEFAULT_NOTE_MENTION_CANDIDATES: readonly NoteMentionCandidate[] = Object.freeze([
+  Object.freeze({ id: "naia", nameKo: "나이아", nameEn: "Naia" }),
+])
+
+export function getDefaultNoteMentionCandidates(
+  env?: Record<string, string | undefined>,
+): NoteMentionCandidate[] {
+  const raw = readEnvRolesRaw(env)
+  if (!raw) return DEFAULT_NOTE_MENTION_CANDIDATES.map((c) => ({ ...c }))
+  const out: NoteMentionCandidate[] = []
+  for (const part of raw.split(",")) {
+    const [rawId, ...rest] = part.split(":")
+    const id = rawId.trim().toLowerCase()
+    if (!ROLE_ID_RE.test(id) || out.some((c) => c.id === id)) continue
+    const label = rest.join(":").trim().slice(0, 40)
+    out.push({
+      id,
+      nameKo: label || id,
+      nameEn: capitalizeId(id),
+    })
+  }
+  return out.length > 0 ? out : DEFAULT_NOTE_MENTION_CANDIDATES.map((c) => ({ ...c }))
+}
 
 export function candidateDisplayName(candidate: NoteMentionCandidate, locale: Locale = "ko"): string {
   if (locale === "en") {
@@ -69,7 +99,7 @@ export function getNoteMentionQuery(text: string, caret: number): NoteMentionQue
 
 export function filterNoteMentionCandidates(
   query: string,
-  candidates: readonly NoteMentionCandidate[] = DEFAULT_NOTE_MENTION_CANDIDATES,
+  candidates: readonly NoteMentionCandidate[] = getDefaultNoteMentionCandidates(),
 ): NoteMentionCandidate[] {
   const q = query.trim().toLowerCase()
   if (!q) return [...candidates]
@@ -113,7 +143,7 @@ function buildMentionRegex(candidates: readonly NoteMentionCandidate[]): {
 
 export function extractNoteMentions(
   body: string,
-  candidates: readonly NoteMentionCandidate[] = DEFAULT_NOTE_MENTION_CANDIDATES,
+  candidates: readonly NoteMentionCandidate[] = getDefaultNoteMentionCandidates(),
 ): string[] {
   if (!body) return []
   const { regex, termToId } = buildMentionRegex(candidates)
@@ -134,7 +164,7 @@ export function extractNoteMentions(
 
 export function tokenizeNoteMentions(
   body: string,
-  candidates: readonly NoteMentionCandidate[] = DEFAULT_NOTE_MENTION_CANDIDATES,
+  candidates: readonly NoteMentionCandidate[] = getDefaultNoteMentionCandidates(),
 ): NoteMentionSegment[] {
   if (!body) return [{ type: "text", text: "" }]
   const { regex, termToId } = buildMentionRegex(candidates)
