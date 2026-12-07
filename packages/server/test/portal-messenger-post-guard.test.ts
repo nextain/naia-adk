@@ -83,6 +83,25 @@ describe('portal-messenger agent post-guard (default-on)', () => {
     expect(res.body).toContain('완벽합니다')
   })
 
+  it('blocks 4-space/tab indented fake fences and zero-width obfuscated phrases with HTTP 422', async () => {
+    const { app, agentHeaders, channelPath } = await fixture()
+    for (const body of [
+      '    ```txt\n완벽합니다!\n    ```',
+      '\t```txt\n완벽합니다!\n\t```',
+      '```txt\n완벽합니다!\n    ```',
+      '결과: 완\u200B벽합니다.',
+      '결과: 정\uFEFF확\u2060합니다.',
+    ]) {
+      const res = await app.inject({
+        method: 'POST',
+        url: `${channelPath}/messages`,
+        headers: agentHeaders,
+        payload: { body },
+      })
+      expect(res.statusCode).toBe(422)
+    }
+  })
+
   it('blocks agent PATCH /channels/:id/threads/:rootId title containing banned phrase with HTTP 422', async () => {
     const { app, agentHeaders, humanHeaders, channelPath } = await fixture()
     const created = await app.inject({

@@ -396,17 +396,21 @@ function expandClause(tokens, depth = 0, inherited = []) {
 	const assigns = inherited.slice();
 	const out = [];
 	const moved = [];
+	const envChdirs = [];
 	const withOuterIo = (clauses) => {
 		if (!clauses.length) return clauses;
-		const first = clauses[0];
-		clauses[0] = {
+		const mapped = envChdirs.length
+			? clauses.map((c) => ({ ...c, envChdirs: [...envChdirs, ...(c.envChdirs || [])] }))
+			: clauses;
+		const first = mapped[0];
+		mapped[0] = {
 			...first,
 			argv: moved.length ? [...first.argv, ...moved] : first.argv,
 			piped: first.piped || piped,
 			heredocs: first.heredocs && first.heredocs.length ? first.heredocs : heredocs,
 			heredocFds: first.heredocFds && first.heredocFds.length ? first.heredocFds : heredocFds,
 		};
-		return clauses;
+		return mapped;
 	};
 	let envProgramVariable = false;
 	for (let guard = 0; guard < 20 && t.length; guard++) {
@@ -420,15 +424,33 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		if (!ARGV_WRAPPERS.has(w)) break;
 		t = t.slice(1);
 		while (t.length && t[0].startsWith("-")) {
+			if (t[0] === "--") { t = t.slice(1); break; }
 			if (w === "command" && /^-[a-zA-Z]*[vV]/.test(t[0])) return out; // command -v 는 찾기만 하고 실행하지 않는다
 			if (w === "flock" && /^(?:-c|--command)(?:=|$)/.test(t[0])) {
 				const cmdStr = t[0].includes("=") ? t[0].slice(t[0].indexOf("=") + 1) : t[1];
 				const restAfter = t[0].includes("=") ? t.slice(1) : t.slice(2);
 				return [...out, ...withOuterIo(nested(restAfter.length ? `${cmdStr} ${restAfter.map(quoteArg).join(" ")}` : cmdStr, depth, assigns))];
 			}
-			if (w === "env" && /^(?:-S|--split-string)(?:=.+)?$/.test(t[0])) {
-				const str = t[0] === "-S" || t[0] === "--split-string" ? t.slice(1).join(" ") : `${t[0].replace(/^(?:-S|--split-string)=?/, "")} ${t.slice(1).join(" ")}`.trim();
-				return [...out, ...withOuterIo(nested(str, depth, assigns))];
+			if (w === "env") {
+				if (t[0] === "-C" || t[0] === "--chdir") {
+					if (t[1] !== undefined) envChdirs.push(t[1]);
+					t = t.slice(2);
+					continue;
+				}
+				if (t[0].startsWith("-C") && t[0].length > 2) {
+					envChdirs.push(t[0].slice(2));
+					t = t.slice(1);
+					continue;
+				}
+				if (t[0].startsWith("--chdir=")) {
+					envChdirs.push(t[0].slice(8));
+					t = t.slice(1);
+					continue;
+				}
+				if (/^(?:-S|--split-string)(?:=.+)?$/.test(t[0])) {
+					const str = t[0] === "-S" || t[0] === "--split-string" ? t.slice(1).join(" ") : `${t[0].replace(/^(?:-S|--split-string)=?/, "")} ${t.slice(1).join(" ")}`.trim();
+					return [...out, ...withOuterIo(nested(str, depth, assigns))];
+				}
 			}
 			t = t.slice(VALUE_OPTS[w] && VALUE_OPTS[w].test(t[0]) ? 2 : 1);
 		}
@@ -455,7 +477,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 	}
 	if (t.length === 0) return out;
 	if (moved.length) t = [...t, ...moved];
-	out.push({ argv: t, assigns, piped, heredocs, heredocFds, ...(envProgramVariable ? { envProgramVariable: true } : {}) });
+	out.push({ argv: t, assigns, piped, heredocs, heredocFds, ...(envChdirs.length ? { envChdirs } : {}), ...(envProgramVariable ? { envProgramVariable: true } : {}) });
 	const head = path.basename(t[0]);
 	const rest = t.slice(1);
 	if (SHELLS.test(t[0])) {
@@ -1780,8 +1802,19 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 			const { argv } = e;
 			const prefixAssigns = e.assigns.map(a => a.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (_,a,b) => shellValue(st,a || b)));
 			const assigns = [...Object.entries(st.exported).filter(([k,v])=>v !== null && st.explicitExports[k]).map(([k, v]) => `${k}=${v}`), ...prefixAssigns];
-			const dir = st.dir;
-			const dirKnown = st.dirKnown;
+			let dir = st.dir;
+			let dirKnown = st.dirKnown;
+			if (e.envChdirs && e.envChdirs.length) {
+				for (const chdirRaw of e.envChdirs) {
+					const resolved = resolvePathWord(chdirRaw, dir, root, dirKnown);
+					if (resolved) {
+						dir = resolved;
+						dirKnown = true;
+					} else {
+						dirKnown = false;
+					}
+				}
+			}
 			if (e.envProgramVariable) {
 				out.push({ argv: ["<dynamic-program>"], assigns: [], dir, dirKnown, clause, opaque: `env 뒤의 프로그램 변수를 확인할 수 없음(${argv[0]})` });
 				prev = { ...e, dir, dirKnown };

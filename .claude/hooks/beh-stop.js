@@ -66,14 +66,23 @@ function scanWorkLedgerDir(workLedgerDir, candidates, corruptFiles) {
 			.readdirSync(workLedgerDir, { withFileTypes: true })
 			.filter(
 				(ent) =>
-					ent.isFile() &&
+					(ent.isFile() || ent.isSymbolicLink()) &&
 					ent.name.endsWith(".json") &&
 					!ent.name.startsWith(".") &&
 					ent.name !== "watch-state.json",
 			)
 			.sort((a, b) => a.name.localeCompare(b.name));
 		for (const ent of entries) {
-			candidates.push(path.join(workLedgerDir, ent.name));
+			const full = path.join(workLedgerDir, ent.name);
+			if (ent.isSymbolicLink()) {
+				try {
+					if (!fs.statSync(full).isFile()) continue;
+				} catch (err) {
+					corruptFiles.push({ file: full, error: err && err.message ? err.message : String(err) });
+					continue;
+				}
+			}
+			candidates.push(full);
 		}
 	} catch (err) {
 		corruptFiles.push({ file: workLedgerDir, error: err && err.message ? err.message : String(err) });

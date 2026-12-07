@@ -40,9 +40,11 @@ const DEFAULT_AGENT_BANNED_PHRASES = [
   '정말 감사합니다',
 ] as const
 
-const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})(.*)$/
+const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/
+const FENCE_CLOSE_RE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/
 const MARKDOWN_TABLE_RE = /^[ \t]*\|?.+\|.+\r?\n[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/m
 const PRECEDING_WORD_CHAR_RE = /[가-힣A-Za-z0-9]/
+const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF\u2060]/g
 
 function stripClosedFencedCodeBlocks(text: string): string {
   const lines = String(text ?? '').split(/\r?\n/)
@@ -63,8 +65,8 @@ function stripClosedFencedCodeBlocks(text: string): string {
       }
     } else {
       fenceBuf.push(line)
-      const trimmed = line.replace(/^[ \t]+|[ \t]+$/g, '')
-      if (trimmed.length >= openLen && [...trimmed].every((ch) => ch === openChar)) {
+      const closeMatch = line.match(FENCE_CLOSE_RE)
+      if (closeMatch && closeMatch[1][0] === openChar && closeMatch[1].length >= openLen) {
         openChar = null
         openLen = 0
         fenceBuf = []
@@ -80,13 +82,16 @@ function stripClosedFencedCodeBlocks(text: string): string {
 
 function containsBannedPhrase(text: string, phrase: string): boolean {
   if (!phrase) return false
-  let idx = text.indexOf(phrase)
+  const normalizedText = String(text ?? '').replace(ZERO_WIDTH_RE, '')
+  const normalizedPhrase = String(phrase).replace(ZERO_WIDTH_RE, '')
+  if (!normalizedPhrase) return false
+  let idx = normalizedText.indexOf(normalizedPhrase)
   while (idx !== -1) {
-    const prev = idx > 0 ? text[idx - 1] : ''
+    const prev = idx > 0 ? normalizedText[idx - 1] : ''
     if (!prev || !PRECEDING_WORD_CHAR_RE.test(prev)) {
       return true
     }
-    idx = text.indexOf(phrase, idx + 1)
+    idx = normalizedText.indexOf(normalizedPhrase, idx + 1)
   }
   return false
 }

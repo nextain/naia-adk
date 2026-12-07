@@ -38,7 +38,7 @@ const HARNESS_CONFIG_DIRS = [".claude", ".codex", ".pi"];
 const ENTRY_POINTS = new Set(["AGENTS.md", "CLAUDE.md", "GEMINI.md"]);
 
 function normalizedToolName(name) {
-	const leaf = String(name || "").split(/[.:/]/).pop().toLowerCase();
+	const leaf = String(name || "").split(/(?:[.:/]|__)/).pop().toLowerCase();
 	// `run_terminal_command` and `search_replace` are Grok Build's names for Bash and Edit/Write.
 	if (["bash", "shell_command", "exec_command", "run_terminal_command"].includes(leaf)) return "shell";
 	if (["write", "edit", "multiedit", "notebookedit", "apply_patch", "search_replace"].includes(leaf)) return "file-mutation";
@@ -51,7 +51,7 @@ function patchTargets(toolInput) {
 }
 
 function rawToolName(name) {
-	return String(name || "").split(/[.:/]/).pop().toLowerCase();
+	return String(name || "").split(/(?:[.:/]|__)/).pop().toLowerCase();
 }
 
 function safeJson(value) {
@@ -792,7 +792,21 @@ function routineCommandAllowed(toolName, toolInput, cwd) {
  * to out-guess a shell.
  */
 const SHELL_INTERPRETERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "ash"]);
-const WRAPPER_HEADS = new Set(["command", "env", "chrt", "nice", "nohup", "stdbuf", "timeout", "ionice", "exec", "builtin", "time"]);
+const WRAPPER_HEADS = new Set([
+	"command", "env", "chrt", "nice", "nohup", "stdbuf", "timeout", "ionice", "exec", "builtin", "time",
+	"setsid", "busybox", "toybox", "sudo", "doas", "flock", "xargs", "systemd-run",
+]);
+const SHELL_RESERVED_TOKENS = new Set([
+	"{", "}", "(", ")", "!", "if", "then", "else", "elif", "fi",
+	"do", "done", "while", "until", "for", "case", "in", "esac",
+]);
+const WRAPPER_LONG_VALUE_OPTS = new Set([
+	"--unset", "--chdir", "--kill-after", "--signal", "--adjustment",
+	"--format", "--output", "--split-string", "--user", "--group",
+	"--property", "--unit", "--setenv", "--working-directory", "--timeout",
+	"--conflict-exit-code", "--command", "--max-args", "--max-procs", "--arg-file",
+]);
+const WRAPPER_SHORT_VALUE_OPTS = /^-(?:C|u|S|k|s|n|c|p|P|o|e|a|f|I|L|d|g|h|w|E)$/;
 const HIDDEN_HEAD = /\$\(|`|(?:^|[\s;&|])(?:eval|xargs)\b/i;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
@@ -802,24 +816,104 @@ function commandHead(token) {
 	return path.basename(bare).replace(/\.(exe|cmd)$/i, "").toLowerCase();
 }
 
-function unwrapStatement(tokens) {
-	const rest = [...tokens];
+function cleanStatementTokens(tokens) {
+	const cleaned = tokens
+		.map((token) => {
+			let value = String(token || "");
+			value = value.replace(/;+$/, "");
+			if (!value.includes("{")) value = value.replace(/}+$/, "");
+			return value;
+		})
+		.filter(Boolean);
+	while (cleaned.length && SHELL_RESERVED_TOKENS.has(cleaned[0])) cleaned.shift();
+	while (cleaned.length && (cleaned[cleaned.length - 1] === "}" || cleaned[cleaned.length - 1] === ";")) {
+		cleaned.pop();
+	}
+	return cleaned;
+}
+
+function wrapperFlagTakesValue(head, flag) {
+	if (WRAPPER_LONG_VALUE_OPTS.has(flag)) return true;
+	// `-i` takes a value for `stdbuf` (`stdbuf -i 0 cmd`), whereas `env -i` and `sudo -i` take none.
+	if (flag === "-i") return head === "stdbuf";
+	if (head === "env" && flag === "-u") return true;
+	if (head === "sudo" && (flag === "-s" || flag === "-n")) return false;
+	if (head === "doas" && (flag === "-s" || flag === "-n")) return false;
+	if (head === "exec" && flag === "-c") return false;
+	return WRAPPER_SHORT_VALUE_OPTS.test(flag);
+}
+
+function unwrapStatement(tokens, peeledHeads = null) {
+	let rest = cleanStatementTokens(tokens);
 	for (let depth = 0; depth < 8 && rest.length; depth += 1) {
+		rest = cleanStatementTokens(rest);
 		while (rest.length && ASSIGNMENT.test(rest[0])) rest.shift();
 		if (!rest.length) break;
 		const head = commandHead(rest[0]);
 		if (!WRAPPER_HEADS.has(head)) break;
+		if (Array.isArray(peeledHeads)) peeledHeads.push(head);
 		rest.shift();
+		let flockCommandHandled = false;
 		while (rest.length && (rest[0].startsWith("-") || ASSIGNMENT.test(rest[0]))) {
 			const flag = rest.shift();
 			if (flag === "--") break;
-			// `-n 5`, `-u NAME`, `-s KILL`, `-o L`: the value belongs to the flag.
-			// `-i` and friends take none, so the token after them is the command.
-			if (/^-(?:n|u|S|k|s|o|e)$/.test(flag) && rest.length && !rest[0].startsWith("-")) rest.shift();
+			if (head === "env") {
+				if (flag === "-S" || flag === "--split-string") {
+					const splitArg = rest.shift();
+					if (splitArg) rest.unshift(...shellTokens(splitArg));
+					continue;
+				}
+				if (flag.startsWith("--split-string=")) {
+					const splitArg = flag.slice("--split-string=".length);
+					if (splitArg) rest.unshift(...shellTokens(splitArg));
+					continue;
+				}
+				if (flag.startsWith("-S") && flag.length > 2) {
+					rest.unshift(...shellTokens(flag.slice(2)));
+					continue;
+				}
+			}
+			if (head === "flock") {
+				if (flag === "-c" || flag === "--command") {
+					const cmdArg = rest.shift();
+					if (cmdArg) {
+						rest = shellTokens(cmdArg);
+						flockCommandHandled = true;
+					}
+					break;
+				}
+				if (flag.startsWith("--command=")) {
+					const cmdArg = flag.slice("--command=".length);
+					if (cmdArg) {
+						rest = shellTokens(cmdArg);
+						flockCommandHandled = true;
+					}
+					break;
+				}
+			}
+			if (wrapperFlagTakesValue(head, flag) && rest.length && !rest[0].startsWith("-")) rest.shift();
+		}
+		if (head === "flock" && !flockCommandHandled && rest.length > 1) {
+			rest.shift(); // lock file or fd
+			while (rest.length && rest[0].startsWith("-")) {
+				const flag = rest.shift();
+				if (flag === "--") break;
+				if (flag === "-c" || flag === "--command") {
+					const cmdArg = rest.shift();
+					if (cmdArg) rest = shellTokens(cmdArg);
+					break;
+				}
+				if (flag.startsWith("--command=")) {
+					const cmdArg = flag.slice("--command=".length);
+					if (cmdArg) rest = shellTokens(cmdArg);
+					break;
+				}
+				if (wrapperFlagTakesValue(head, flag) && rest.length && !rest[0].startsWith("-")) rest.shift();
+			}
 		}
 		if ((head === "timeout" || head === "chrt" || head === "ionice") && rest.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(rest[0])) rest.shift();
 	}
-	return rest;
+	return cleanStatementTokens(rest);
 }
 
 function inlineShellProgram(tokens) {
@@ -830,7 +924,10 @@ function inlineShellProgram(tokens) {
 		const attached = token.match(/^--(?:command|execute)=(.*)$/);
 		if (attached) return [attached[1], ...tokens.slice(index + 1)].join(" ");
 		if (/^-[A-Za-z]*c[A-Za-z]*$/.test(token) || token === "--command" || token === "--execute") {
-			return tokens.slice(index + 1).join(" ");
+			let start = index + 1;
+			while (start < tokens.length && tokens[start] === "--") start += 1;
+			if (start >= tokens.length) return null;
+			return tokens.slice(start).join(" ");
 		}
 	}
 	return null;
@@ -839,16 +936,18 @@ function inlineShellProgram(tokens) {
 /**
  * Recursively split a shell command into statements, peel transparent wrappers
  * (`env`, `VAR=1`, `command`, `nice`, `nohup`, `timeout`, `chrt`, `ionice`,
- * `exec`, `builtin`, `time`), and expand inline `sh -c` / `bash -lc` scripts
- * up to bounded depth so mutation/governance/routine checks inspect every
- * effective command.
+ * `exec`, `builtin`, `time`, `setsid`, `busybox`, `toybox`, `sudo`, `doas`,
+ * `flock`, `xargs`, `systemd-run`), and expand inline `sh -c` / `bash -lc`
+ * scripts up to bounded depth so mutation/governance/routine checks inspect
+ * every effective command.
  */
 function collectUnwrappedStatements(command, depth = 0) {
 	const results = [];
 	for (const raw of splitShellStatements(command)) {
-		const tokens = unwrapStatement(shellTokens(raw));
+		const wrapperHeads = [];
+		const tokens = unwrapStatement(shellTokens(raw), wrapperHeads);
 		const unwrapped = tokens.join(" ");
-		results.push({ raw, tokens, unwrapped });
+		results.push({ raw, tokens, unwrapped, wrapperHeads });
 		if (depth < 4 && tokens.length > 0) {
 			const program = inlineShellProgram(tokens);
 			if (program) {
@@ -872,29 +971,22 @@ function refusedSubcommandHit(head, rest, refusedSubcommands) {
 
 function refusedStatement(statement, policy) {
 	const { refusedHeads, refusedSubcommands, patterns } = policy;
-	const tokens = unwrapStatement(shellTokens(statement));
-	if (!tokens.length) return false;
-	const unwrapped = tokens.join(" ");
-	if (patterns.some((expression) => expression.test(unwrapped))) return true;
-	if (routineMutationRefused(unwrapped)) return true;
-	const head = commandHead(tokens[0]);
-	if (refusedHeads.has(head)) return true;
-	if (refusedSubcommandHit(head, tokens.slice(1), refusedSubcommands)) return true;
-	if (SHELL_INTERPRETERS.has(head)) {
-		// `bash -c 'prog'`, `sh --command "prog"`, `bash --execute='prog'`: the
-		// program is everything after the flag, however it was quoted.
-		const program = inlineShellProgram(tokens);
-		if (program) {
-			const dequoted = program.replace(/\\(["'])/g, "$1").replace(/^(["'])([\s\S]*)\1$/, "$2");
-			if (splitShellStatements(dequoted).some((inner) => refusedStatement(inner, policy))) return true;
-		}
-	}
-	if (HIDDEN_HEAD.test(statement) || ambiguousShellWrapper(statement)) {
-		for (let index = 1; index < tokens.length; index += 1) {
-			const candidate = commandHead(tokens[index]);
-			if (refusedHeads.has(candidate)) return true;
-			if (refusedSubcommandHit(candidate, tokens.slice(index + 1), refusedSubcommands)) return true;
-			if (routineMutationRefused(tokens.slice(index).join(" "))) return true;
+	for (const entry of collectUnwrappedStatements(statement)) {
+		const { raw, tokens, unwrapped, wrapperHeads = [] } = entry;
+		if (wrapperHeads.some((head) => refusedHeads.has(head))) return true;
+		if (!tokens.length) continue;
+		if (patterns.some((expression) => expression.test(unwrapped))) return true;
+		if (routineMutationRefused(unwrapped)) return true;
+		const head = commandHead(tokens[0]);
+		if (refusedHeads.has(head)) return true;
+		if (refusedSubcommandHit(head, tokens.slice(1), refusedSubcommands)) return true;
+		if (HIDDEN_HEAD.test(raw) || ambiguousShellWrapper(raw)) {
+			for (let index = 1; index < tokens.length; index += 1) {
+				const candidate = commandHead(tokens[index]);
+				if (refusedHeads.has(candidate)) return true;
+				if (refusedSubcommandHit(candidate, tokens.slice(index + 1), refusedSubcommands)) return true;
+				if (routineMutationRefused(tokens.slice(index).join(" "))) return true;
+			}
 		}
 	}
 	return false;

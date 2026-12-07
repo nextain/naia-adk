@@ -18,6 +18,14 @@
 
 const fs = require("fs");
 const path = require("path");
+let isShellTool;
+try {
+	({ isShellTool } = require("./tool-names.js"));
+} catch {
+	isShellTool = (name) => ["bash", "shell_command", "exec_command", "run_terminal_command"].includes(
+		String(name || "").split(/(?:[.:/]|__)/).pop().toLowerCase(),
+	);
+}
 
 const VALID_RISK = new Set(["archive", "prod"]);
 
@@ -92,7 +100,7 @@ async function main() {
 		}
 		process.exit(0);
 	}
-	if ((data.tool_name || "") !== "Bash") process.exit(0);
+	if (!isShellTool(data.tool_name || "")) process.exit(0);
 
 	const command = data.tool_input?.command || "";
 	const pol = loadPolicy();
