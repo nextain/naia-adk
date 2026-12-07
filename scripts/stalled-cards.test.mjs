@@ -474,3 +474,54 @@ test('stalled-cards-ledger skips kind:"worker" rows even past due while waking n
   assert.equal(wakes.length, 1);
   assert.match(wakes[0].name, /-stalled-webgpu-15-route-role-a\.md$/);
 });
+
+test('R5-H1: escalated_human status is accepted as valid human-wait without blinding sibling open cards', async () => {
+  const f = await cardWakeFixture({ cardDue: '2030-01-03T04:00:00Z', createdHoursAgo: 3, status: 'open' });
+  f.ledger.items.push({
+    id: 'esc-human-1',
+    title: 'Escalated human approval card',
+    from: { channel: 'origin-ch-1', msg_id: 'm-esc-1', quote: 'escalated' },
+    due: '2030-01-01T10:00:00Z',
+    created_at: new Date(now - 5 * 3600000).toISOString(),
+    status: 'escalated_human',
+    worker: null,
+    checked_at: null,
+    note: 'escalated after defer limit',
+  });
+  await f.saveJsonLedger();
+
+  const res = await f.run();
+  assert.equal(res.rows[0].ledgerKnown, true);
+  assert.deepEqual(res.rows[0].errors, []);
+  assert.equal(res.rows[0].cards.length, 2);
+  const esc = res.rows[0].cards.find(c => c.id === 'esc-human-1');
+  assert.equal(esc.isHumanWait, true);
+  assert.equal(esc.isOpen, false);
+  assert.equal(esc.stalled, false);
+  // Sibling open card must still be detected and woken.
+  assert.equal(res.wakes.length, 1);
+  assert.equal(res.wakes[0].cardId, 'webgpu-15');
+});
+
+test('R3-H2: stalled-cards and session-health invoke inspectStuckCardContext on stalled cards with partial RESULT or unchecked items', async () => {
+  const f = await cardWakeFixture({ cardDue: '2030-01-03T04:00:00Z', createdHoursAgo: 3, status: 'open' });
+  const resultFile = join(f.dir, 'RESULT-partial.md');
+  await writeFile(resultFile, '결과: 일부(남은 작업 있음)\n\n## Remaining\n- [ ] Run final integration check\n');
+  const oldMtime = new Date(now - 3 * 3600000);
+  await utimes(resultFile, oldMtime, oldMtime);
+  f.ledger.items[0].worker = { name: 'w1', result: resultFile, done_file: join(f.dir, 'done.txt') };
+  await f.saveJsonLedger();
+
+  const res = await f.run();
+  const card = res.rows[0].cards.find(c => c.id === 'webgpu-15');
+  assert.ok(card.stuckContext, 'evaluateCardStall should attach stuckContext from inspectStuckCardContext');
+  assert.equal(card.stuckContext.canParkIdle, false);
+  assert.equal(card.stuckContext.partialFlag, true);
+  assert.ok(card.stuckContext.unexecuted.some(u => /Run final integration check/.test(u)));
+
+  // Wake body and session health report must surface the unexecuted-items warning.
+  const wakes = await f.readWakes();
+  assert.equal(wakes.length, 1);
+  assert.match(wakes[0].body, /UNEXECUTED_ITEMS_REMAINING/);
+  assert.match(res.report, /UNEXECUTED_ITEMS_REMAINING/);
+});
