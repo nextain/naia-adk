@@ -226,7 +226,7 @@ export function ReactionBar({
   const [picker, setPicker] = useState(initialPickerOpen)
   const shown = message.reactions.filter((r) => r.count > 0)
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-1" data-testid="msg-reactions">
+    <div className="flex flex-wrap items-center gap-1" data-testid="msg-reactions">
       {shown.map((r) => (
         <button
           key={r.emoji}
@@ -1074,7 +1074,11 @@ function MessageItemImpl({
             {pinError}
           </p>
         )}
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          className={`flex flex-wrap items-center gap-2${
+            message.reactions.some((r) => r.count > 0) || (!compact && replyCount > 0) ? " mt-1" : ""
+          }`}
+        >
           <ReactionBar
             message={message}
             onReact={
@@ -1091,7 +1095,7 @@ function MessageItemImpl({
               type="button"
               data-testid="msg-thread-open"
               onClick={() => onOpenThread?.(message)}
-              className="mt-1 inline-flex items-center gap-1 text-xs text-blue-300 hover:text-blue-200"
+              className="inline-flex items-center gap-1 text-xs text-blue-300 hover:text-blue-200"
             >
               <MessageSquare className="w-3.5 h-3.5" />
               {S.replies(replyCount)}
@@ -1102,7 +1106,7 @@ function MessageItemImpl({
           <div
             data-testid="msg-actions"
             data-open={actionsOpen ? "true" : undefined}
-            className={`mt-1 flex-wrap items-center gap-1.5 sm:gap-1 ${
+            className={`mt-1 flex-wrap items-center gap-1.5 sm:gap-1 sm:absolute sm:right-3 sm:top-1.5 sm:z-10 sm:mt-0 sm:rounded-md sm:border sm:border-neutral-800 sm:bg-neutral-900/95 sm:px-1 sm:py-0.5 sm:shadow-md ${
               actionsOpen
                 ? "flex opacity-100"
                 : "hidden sm:flex sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 max-sm:opacity-100"
