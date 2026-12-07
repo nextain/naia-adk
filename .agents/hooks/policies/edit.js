@@ -34,15 +34,29 @@ function extractTargetPaths(data) {
 function extractEditContent(data) {
 	const input = data?.tool_input || data?.parameters || {};
 	const parts = [];
+	const extractPatchAddedLines = (raw) => {
+		if (!raw.includes("*** Begin Patch") && !raw.includes("@@")) return raw;
+		const added = [];
+		for (const line of raw.split(/\r?\n/)) {
+			if (line.startsWith("+") && !line.startsWith("+++")) {
+				added.push(line.slice(1));
+			}
+		}
+		return added.join("\n");
+	};
 	for (const field of [
 		input.content,
 		input.new_string,
 		input.newString,
 		input.newText,
-		input.patch,
-		input.command,
 	]) {
 		if (typeof field === "string" && field.length > 0) parts.push(field);
+	}
+	for (const patchField of [input.patch, input.command, input.input]) {
+		if (typeof patchField === "string" && patchField.length > 0) {
+			const extracted = extractPatchAddedLines(patchField);
+			if (extracted.length > 0) parts.push(extracted);
+		}
 	}
 	if (Array.isArray(input.edits)) {
 		for (const e of input.edits) {
@@ -110,10 +124,10 @@ function prodGateway(data) {
 		"800749e91c9a52d265927d03d0b4281052da96c898a7607d3feb9c969e6230de";
 	const sha256 = (s) => createHash("sha256").update(s, "utf8").digest("hex");
 	const contentToCheck = extractEditContent(data);
+	const nonDevContent = contentToCheck.replace(/naia-gateway-dev-[^\s"'`<>]*/gi, "");
 	const hasProdUrl =
-		/naia-gateway-\d{6,}\.[a-z0-9-]+\.run\.app/.test(contentToCheck) &&
-		contentToCheck.includes(PROD_GATEWAY_HOST_FRAGMENT) &&
-		!/naia-gateway-dev-/.test(contentToCheck);
+		/naia-gateway-\d{6,}\.[a-z0-9-]+\.run\.app/.test(nonDevContent) &&
+		nonDevContent.includes(PROD_GATEWAY_HOST_FRAGMENT);
 	const hasProdKey = [...contentToCheck.matchAll(/[A-Za-z0-9_-]{20,}/g)].some(
 		(m) => sha256(m[0]) === PROD_MASTER_KEY_SHA256,
 	);
