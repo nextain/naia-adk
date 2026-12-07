@@ -106,7 +106,9 @@ import {
   openDm,
   optimisticReaction,
   postMessage,
+  extractDroppedFiles,
   hasDraggedFiles,
+  resolveDropDraftTarget,
   readLastChannelId,
   reconnectDelay,
   resolveInitialChannelId,
@@ -2473,34 +2475,32 @@ export function MessengerView({
   }, [messages, effectiveViewerId])
   const [dragActive, setDragActive] = useState(false)
   const dragDepthRef = useRef(0)
-  const handleDropFiles = useCallback(
-    async (fileList: FileList | File[]) => {
-      if (!activeId) return
-      const arr = Array.from(fileList)
-      if (arr.length === 0) return
-      const update = updateMainDraft(activeId)
-      update((p) => ({ ...p, error: null, uploading: p.uploading + 1 }))
-      try {
-        for (const file of arr) {
-          const bad = checkAttachment(file.name, file.size, locale)
-          if (bad) {
-            update((p) => ({ ...p, error: bad }))
-            continue
-          }
-          try {
-            const uploaded = await upload(file)
-            update((p) => setDraftFiles(p, (prev) => [...prev, uploaded]))
-          } catch {
-            update((p) => ({ ...p, error: S.sendFailed }))
-          }
-        }
-      } finally {
-        update((p) => ({ ...p, uploading: Math.max(0, p.uploading - 1) }))
+  useEffect(() => {
+    const handleWindowDragOver = (e: DragEvent) => {
+      if (hasDraggedFiles(e.dataTransfer)) {
+        e.preventDefault()
       }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeId, locale],
-  )
+    }
+    const handleWindowDrop = (e: DragEvent) => {
+      if (hasDraggedFiles(e.dataTransfer)) {
+        e.preventDefault()
+      }
+      dragDepthRef.current = 0
+      setDragActive(false)
+    }
+    const handleWindowDragEnd = () => {
+      dragDepthRef.current = 0
+      setDragActive(false)
+    }
+    window.addEventListener("dragover", handleWindowDragOver)
+    window.addEventListener("drop", handleWindowDrop)
+    window.addEventListener("dragend", handleWindowDragEnd)
+    return () => {
+      window.removeEventListener("dragover", handleWindowDragOver)
+      window.removeEventListener("drop", handleWindowDrop)
+      window.removeEventListener("dragend", handleWindowDragEnd)
+    }
+  }, [])
   const { roots, replies } = useMemo(() => splitThreads(messages), [messages])
   const activeChannel = state.channels.find((c) => c.id === activeId) ?? null
   const lastId = messages[messages.length - 1]?.id
@@ -3208,6 +3208,39 @@ export function MessengerView({
       return { ...previous, [channelId]: typeof change === "function" ? change(current) : change }
     })
   }
+  const handleDropFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const target = resolveDropDraftTarget({
+        activeId,
+        threadRootId: threadRoot?.id ?? null,
+        draftKey,
+      })
+      if (!target) return
+      const arr = Array.from(fileList)
+      if (arr.length === 0) return
+      const update = target.kind === "thread" ? updateThreadDraft(target.key) : updateMainDraft(target.key)
+      update((p) => ({ ...p, error: null, uploading: p.uploading + 1 }))
+      try {
+        for (const file of arr) {
+          const bad = checkAttachment(file.name, file.size, locale)
+          if (bad) {
+            update((p) => ({ ...p, error: bad }))
+            continue
+          }
+          try {
+            const uploaded = await upload(file)
+            update((p) => setDraftFiles(p, (prev) => [...prev, uploaded]))
+          } catch {
+            update((p) => ({ ...p, error: S.sendFailed }))
+          }
+        }
+      } finally {
+        update((p) => ({ ...p, uploading: Math.max(0, p.uploading - 1) }))
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeId, threadRoot?.id, draftKey, locale],
+  )
 
   const sideContent =
     panel?.kind === "channel-settings" && activeChannel && activeChannel.kind !== "dm" ? (
@@ -3754,12 +3787,15 @@ export function MessengerView({
             if (dragDepthRef.current === 0) setDragActive(false)
           }}
           onDrop={(e) => {
-            if (!activeChannel || !hasDraggedFiles(e.dataTransfer)) return
+            if (!activeChannel) return
+            const files = extractDroppedFiles(e.dataTransfer)
+            if (!hasDraggedFiles(e.dataTransfer) && files.length === 0) return
             e.preventDefault()
+            e.stopPropagation()
             dragDepthRef.current = 0
             setDragActive(false)
-            if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-              void handleDropFiles(e.dataTransfer.files)
+            if (files.length > 0) {
+              void handleDropFiles(files)
             }
           }}
         >
