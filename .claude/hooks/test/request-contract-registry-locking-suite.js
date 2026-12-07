@@ -229,6 +229,24 @@ test("handleEvent blocks unbound MultiEdit, search_replace, and run_terminal_com
 	assert.equal(core.isShellTool({ toolName: "run_terminal_command" }), true, "run_terminal_command must be classified as shell");
 	assert.equal(core.isShellTool({ toolName: "grok:run_terminal_command" }), true, "namespaced run_terminal_command must be classified as shell");
 	assert.equal(core.mutationFromEvent({ toolName: "Read" }), false, "Read must remain non-mutating");
+	// Claude client also blocks unbound MultiEdit and matches MultiEdit in .claude/settings.json
+	const fxClaude = fixture();
+	start(fxClaude, "claude");
+	const claudeSettings = JSON.parse(fs.readFileSync(path.join(fxClaude.cwd, ".claude", "settings.json"), "utf8"));
+	const claudePreMatcher = claudeSettings.hooks.PreToolUse[0].matcher.split("|");
+	assert.ok(claudePreMatcher.includes("MultiEdit"), "Claude PreToolUse matcher must include MultiEdit");
+	const claudeMultiEdit = core.handleEvent({
+		client: "claude",
+		clientVersion: CLIENT_VERSIONS.claude,
+		eventName: "PreToolUse",
+		sessionId: "S1",
+		cwd: fxClaude.cwd,
+		toolName: "MultiEdit",
+		toolUseId: "unbound-claude-multiedit",
+		toolInput: { file_path: path.join(fxClaude.cwd, "src", "product.txt") },
+	});
+	assert.equal(claudeMultiEdit.kind, "block");
+	assert.equal(claudeMultiEdit.code, "request_contract_unbound");
 	const readRes = core.handleEvent({
 		client: "codex",
 		clientVersion: CLIENT_VERSIONS.codex,

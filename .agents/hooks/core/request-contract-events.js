@@ -143,7 +143,7 @@ function governedControlCommand(event, cwd, unit) {
 }
 
 function governedApplyPatchControlInput(event, cwd, unit) {
-	if (!unit || event.toolName !== "apply_patch") return false;
+	if (!unit || normalizedToolLeaf(event.toolName) !== "apply_patch") return false;
 	const patch = event.toolInput && event.toolInput.command;
 	if (typeof patch !== "string" || patch.includes("\0")) return false;
 	const lines = patch.replace(/\r\n/g, "\n").split("\n");

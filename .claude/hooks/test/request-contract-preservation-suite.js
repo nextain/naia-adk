@@ -343,7 +343,7 @@ test("preservation blocks shell indirection and release-regex false positives un
 	fs.writeFileSync(configPath, JSON.stringify(config));
 	const settingsPath = path.join(fx.cwd, ".claude", "settings.json");
 	const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-	settings.hooks.PreToolUse[0].matcher = "Bash|shell_command|PowerShell|Edit|Write|NotebookEdit|apply_patch";
+	settings.hooks.PreToolUse[0].matcher = "Bash|shell_command|PowerShell|Edit|MultiEdit|Write|NotebookEdit|apply_patch";
 	fs.writeFileSync(settingsPath, JSON.stringify(settings));
 	fixtureGuard.fixtureGit(fx.cwd, ["add", ".agents/context/request-contract.json", ".claude/settings.json"]);
 	pinLifecyclePreservationProbes(fx);
