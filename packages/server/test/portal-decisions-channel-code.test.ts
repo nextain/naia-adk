@@ -3,6 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import { DatabaseSync } from "node:sqlite"
+import { createServer } from "../src/server.js"
 import { MessengerStore } from "../src/messenger-store.js"
 import { collectDecisions, parseChannelCodeApprovals, readAuditLog, resolveDecisionItem } from "../src/decisions-service.js"
 
@@ -332,5 +333,103 @@ describe("Channel 2-message approval code parsing (#업무-요청 -> /api/portal
     expect(afterSnap.history.some((i) => i.decisionId === "MAIL-217BBD" && i.status === "approved")).toBe(true)
     expect(afterSnap.history.some((i) => i.decisionId === "PROD-AX-REJ02" && i.status === "rejected")).toBe(true)
     expect(codeMsgId).toBeTruthy()
+  })
+})
+
+describe("POST /api/portal/decisions/channel-approval:<code>/resolve HTTP route", () => {
+  const TEST_SECRET = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+  const WRITE_HEADERS = {
+    host: "localhost:3141",
+    "x-naia-proxy-secret": TEST_SECRET,
+    "x-naia-peer": "127.0.0.1",
+    "x-naia-local": "127.0.0.1",
+    "x-naia-origin-ok": "1",
+    "content-type": "application/json",
+  }
+  const GATE_HEADERS = {
+    ...WRITE_HEADERS,
+    "x-naia-gate-verified": "1",
+    "x-ax-account-key": "reviewer",
+  }
+
+  let tempRoot: string
+  let dbPath: string
+  let app: Awaited<ReturnType<typeof createServer>>
+
+  beforeEach(async () => {
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "adk-decisions-chroute-"))
+    dbPath = path.join(tempRoot, "data-company", "messenger", "messenger.db")
+    const store = new MessengerStore(dbPath)
+    try {
+      store.createMessage(
+        "업무-요청",
+        { id: "alpha", kind: "agent" },
+        [
+          "1. 제목: [테스트] 채널 승인 코드 라우트 검증",
+          "2. 요약: 승인 버튼 클릭 테스트",
+          "3. 문서: https://docs.example.test/d/route01",
+        ].join("\n"),
+      )
+      store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, "TEST-CODE-1")
+    } finally {
+      store.close()
+    }
+    app = await createServer({ root: tempRoot, port: 3141, host: "127.0.0.1" })
+    ;(app as any).proxySecret = TEST_SECRET
+  })
+
+  afterEach(async () => {
+    await app.close()
+    fs.rmSync(tempRoot, { recursive: true, force: true })
+  })
+
+  it("approves channel-approval:TEST-CODE-1 with verified gate headers and records human code message in #업무-요청", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/portal/decisions/${encodeURIComponent("channel-approval:TEST-CODE-1")}/resolve`,
+      headers: GATE_HEADERS,
+      payload: JSON.stringify({ action: "approve" }),
+    })
+    expect(res.statusCode).toBe(200)
+    const body = JSON.parse(res.body)
+    expect(body.ok).toBe(true)
+    expect(body.item.status).toBe("approved")
+    expect(body.item.decisionId).toBe("TEST-CODE-1")
+    expect(body.item.actor).toBe("reviewer")
+
+    const db = new DatabaseSync(dbPath)
+    try {
+      const replies = db
+        .prepare("SELECT author_id, author_kind, body FROM messages WHERE channel_id = '업무-요청' AND author_kind = 'human'")
+        .all() as Array<{ author_id: string; author_kind: string; body: string }>
+      expect(replies).toHaveLength(1)
+      expect(replies[0]).toEqual({ author_id: "reviewer", author_kind: "human", body: "TEST-CODE-1" })
+    } finally {
+      db.close()
+    }
+  })
+
+  it("rejects unverified request without gate headers with HTTP 401", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/portal/decisions/${encodeURIComponent("channel-approval:TEST-CODE-1")}/resolve`,
+      headers: WRITE_HEADERS,
+      payload: JSON.stringify({ action: "approve" }),
+    })
+    expect(res.statusCode).toBe(401)
+  })
+
+  it("rejects channel-approval:TEST-CODE-1 with action 'reject' and returns HTTP 200 with rejected status", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/portal/decisions/${encodeURIComponent("channel-approval:TEST-CODE-1")}/resolve`,
+      headers: GATE_HEADERS,
+      payload: JSON.stringify({ action: "reject" }),
+    })
+    expect(res.statusCode).toBe(200)
+    const body = JSON.parse(res.body)
+    expect(body.ok).toBe(true)
+    expect(body.item.status).toBe("rejected")
+    expect(body.item.decisionId).toBe("TEST-CODE-1")
   })
 })
