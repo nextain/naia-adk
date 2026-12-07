@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gatewayMention, originFile } from './lib/active-mention.mjs';
-import { DiscordGatewaySession } from '../.agents/skills/manage-discord-sessions/helper/discord-gateway.mjs';
+import { DiscordGatewaySession } from './lib/discord-gateway.mjs';
 
 const snowflake = value => typeof value === 'string' && /^\d{17,20}$/.test(value);
 function atomic(file, value) {

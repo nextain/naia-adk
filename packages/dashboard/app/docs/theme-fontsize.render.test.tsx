@@ -273,7 +273,7 @@ describe("글자 크기 4단계(작게·보통·크게·아주 크게) 저장 �
 
 describe("Nav 및 RootLayout 렌더·WCAG AA 대비 시험", () => {
   it("Nav 오른쪽에 테마 단추(라이트·다크·시스템)와 글자 크기 단추(A−·단계 선택·A+)가 한국어 이름표와 aria-label로 렌더된다", () => {
-    const html = renderToStaticMarkup(<Nav initialTheme="light" initialFontSize="sm" />)
+    const html = renderToStaticMarkup(<Nav initialTheme="light" initialFontSize="sm" initialSettingsOpen={true} />)
 
     // 한국어 이름표 및 aria-label 확인
     assert.match(html, /aria-label="테마 선택"/)
@@ -294,10 +294,10 @@ describe("Nav 및 RootLayout 렌더·WCAG AA 대비 시험", () => {
     assert.match(html, /<button[^>]*disabled=""[^>]*data-testid="font-size-dec"/)
     assert.doesNotMatch(html, /<button[^>]*disabled=""[^>]*data-testid="font-size-inc"/)
 
-    // 최대 단계(xl)에서는 A+ 단추가 비활성화된다
-    const htmlXl = renderToStaticMarkup(<Nav initialTheme="dark" initialFontSize="xl" />)
-    assert.match(htmlXl, /<button[^>]*disabled=""[^>]*data-testid="font-size-inc"/)
-    assert.doesNotMatch(htmlXl, /<button[^>]*disabled=""[^>]*data-testid="font-size-dec"/)
+    // 최대 단계(3xl)에서는 A+ 단추가 비활성화된다
+    const htmlMax = renderToStaticMarkup(<Nav initialTheme="dark" initialFontSize="3xl" initialSettingsOpen={true} />)
+    assert.match(htmlMax, /<button[^>]*disabled=""[^>]*data-testid="font-size-inc"/)
+    assert.doesNotMatch(htmlMax, /<button[^>]*disabled=""[^>]*data-testid="font-size-dec"/)
 
     // 보이는 텍스트 안전성 검사
     const textTokens = html

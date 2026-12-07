@@ -38,7 +38,6 @@
     "test:context-budget": "node scripts/test-context-budget.mjs",
     "test:context-translation": "python scripts/i18n/test-translate-ctx.py",
     "check:context-translation": "python scripts/i18n/translate-ctx.py --check",
-    "test:natural-writing": "node --test .agents/skills/natural-writing/tests/lint-writing.test.mjs",
     "test:registered-gate": "node --test .claude/hooks/test/run-approval-plan-gate-test.cjs .claude/hooks/test/run-gate-config-pin-test.cjs .claude/hooks/test/run-plan-preparation-test.cjs .claude/hooks/test/run-plan-reviewer-rotation-test.cjs .claude/hooks/test/run-plugin-plan-context-test.cjs .claude/hooks/test/run-registered-executor-v3-test.cjs .claude/hooks/test/run-bash-policy-module-preservation-test.cjs .claude/hooks/test/run-plan-command-coverage-test.cjs .claude/hooks/test/run-registered-source-closure-test.cjs .claude/hooks/test/run-registered-compatibility-test.cjs"
   },
   "dependencies": {
