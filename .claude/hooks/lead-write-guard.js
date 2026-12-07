@@ -12,7 +12,7 @@
 const fs = require("fs");
 const path = require("path");
 const { isFileMutationTool, isShellTool } = require("./tool-names.js");
-const { effectiveCommands, writtenPaths, interpreterProgram, gitClauseDirectory, resolvePathWord, SHELLS, SHELL_ALT, checkDetachedWorkerCommand } = require("./lib/effective-argv.js");
+const { effectiveCommands, parseGnuTargetDirectoryArgs, writtenPaths, interpreterProgram, gitClauseDirectory, resolvePathWord, SHELLS, SHELL_ALT, checkDetachedWorkerCommand } = require("./lib/effective-argv.js");
 const SHEBANG_SHELL_RE = new RegExp(`^#!\\s*/.*\\b(?:${SHELL_ALT})\\b`);
 const guard = require("./lib/lead-guard.js");
 
@@ -511,7 +511,10 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 			t.push({ path: base ? path.resolve(outDir, base) : outDir, wholeWorktreeRemove: false });
 		}
 	}
-	if (head === "mv") nonFlags(argv, 1, new Set(["-S", "--suffix"])).forEach((w) => add(w));
+	if (head === "mv") {
+		nonFlags(argv, 1, new Set(["-S", "--suffix"])).forEach((w) => add(w));
+		for (const td of parseGnuTargetDirectoryArgs(argv.slice(1), true).targetDirs) add(td);
+	}
 	if (head === "sed" || head === "perl" || head === "ruby" || head === "awk" || head === "gawk") {
 		const inplace = argv.slice(1).some((a) => (head === "awk" || head === "gawk") ? /^inplace$/.test(a) : /^(--in-place(=.*)?|-[A-Za-z]*i.*)$/.test(a));
 		if (inplace) {
