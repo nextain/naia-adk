@@ -376,15 +376,15 @@ describe("업무 장부(work-ledger) → 통합 일정(/schedule) 투영 및 딥
         hasLedger: true,
         hasMessenger: true,
         todoBadgeCount: 4,
+        initialSettingsOpen: true,
       }),
     )
 
     for (const tabId of ["docs", "schedule", "decisions", "work", "messages"]) {
-      assert.ok(html.includes(`data-testid="nav-tab-${tabId}"`), `missing tab ${tabId}`)
+      assert.ok(html.includes(`href="/${tabId}"`), `missing tab ${tabId}`)
     }
-    const workTabMatch = html.match(/<a[^>]*data-testid="nav-tab-work"[^>]*>/)
+    const workTabMatch = html.match(/<a[^>]*href="\/work"[^>]*>/)
     assert.ok(workTabMatch, "작업 탭은 span이 아니라 활성 <a> 링크여야 한다")
-    assert.ok(workTabMatch[0].includes('href="/work"'))
 
     assert.equal(html.includes('data-testid="nav-todo-badge"'), false)
     assert.equal(html.includes(">할 일 4<"), false)

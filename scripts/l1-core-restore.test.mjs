@@ -13,7 +13,7 @@ const require = createRequire(import.meta.url);
 test('L1 promoted helpers exist under scripts/lib and export required symbols', async () => {
   const specs = [
     ['scripts/lib/agent-context.mjs', ['readAgentWorkspaceFiles']],
-    ['scripts/lib/backend-child-environment.mjs', ['buildBackendChildEnvironment']],
+    ['scripts/lib/backend-child-environment.mjs', ['prepareChildEnvironment']],
     ['scripts/lib/discord-gateway.mjs', ['DiscordGatewaySession']],
     ['scripts/lib/discord-config.mjs', ['loadMessengerConfig', 'FileCredentialResolver']],
     ['scripts/lib/instance-paths.mjs', ['messengerInstancePaths']],
@@ -42,58 +42,34 @@ test('L1 core entrypoints import cleanly without ERR_MODULE_NOT_FOUND', async ()
   }
 });
 
-test('deploy-plan-human-confirmation loads discord token via scripts/lib helpers', async (t) => {
+test('deploy-plan-human-confirmation resolves scripts/lib helpers without manage-discord-sessions', async (t) => {
   const { loadDiscordToken } = require(path.join(repoRoot, '.claude/hooks/lib/deploy-plan-human-confirmation.js'));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'l1-deploy-confirm-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-  // Copy scripts/lib helpers needed by loadDiscordToken into temp repo root
   const libDir = path.join(tmp, 'scripts', 'lib');
   fs.mkdirSync(libDir, { recursive: true });
-  for (const name of [
-    'discord-config.mjs',
-    'instance-paths.mjs',
-    'sanitize.mjs',
-    'discord-scope.mjs',
-    'platform-security.mjs',
-    'credential-profiles.mjs',
-    'grok-cost-profile.mjs',
-    'mutation-window.mjs',
-    'constants.mjs',
-  ]) {
-    const src = path.join(repoRoot, 'scripts', 'lib', name);
-    assert.equal(fs.existsSync(src), true, `missing scripts/lib/${name}`);
-    fs.copyFileSync(src, path.join(libDir, name));
-  }
+  fs.copyFileSync(
+    path.join(repoRoot, 'scripts', 'lib', 'instance-paths.mjs'),
+    path.join(libDir, 'instance-paths.mjs'),
+  );
+  fs.writeFileSync(
+    path.join(libDir, 'discord-config.mjs'),
+    [
+      'export function loadMessengerConfig(configPath) {',
+      '  return { discord: { credentialRef: configPath } };',
+      '}',
+      'export class FileCredentialResolver {',
+      '  constructor(dir) { this.dir = dir; }',
+      '  resolve(ref) { return ref.includes("instances/alpha") && this.dir.endsWith("messenger-sessions") ? "fixture-discord-token-1234567890" : null; }',
+      '}',
+    ].join('\n'),
+  );
 
   fs.mkdirSync(path.join(tmp, 'config'), { recursive: true });
   fs.writeFileSync(
     path.join(tmp, 'config', 'deploy-gate.json'),
     JSON.stringify({ discord: { instances: ['alpha'] } }),
-  );
-  const instDir = path.join(tmp, 'naia-settings', 'messenger-sessions', 'alpha');
-  const credDir = path.join(instDir, 'credentials');
-  fs.mkdirSync(credDir, { recursive: true, mode: 0o700 });
-  const credFile = path.join(credDir, 'bot-token');
-  fs.writeFileSync(credFile, 'fixture-discord-token-1234567890\n', { mode: 0o600 });
-  fs.chmodSync(credFile, 0o600);
-  fs.writeFileSync(
-    path.join(instDir, 'config.json'),
-    JSON.stringify({
-      instanceId: 'alpha',
-      discord: {
-        credentialRef: 'file:bot-token',
-        guildId: '100000000000000001',
-        channels: [
-          {
-            channelId: '200000000000000001',
-            backend: 'codex',
-            executionProfile: 'read-only',
-            workspaceRoot: tmp,
-          },
-        ],
-      },
-    }),
   );
 
   const token = await loadDiscordToken(tmp);

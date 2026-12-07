@@ -14,7 +14,7 @@ import { MessageBody, linkifyDocPaths } from "./MessageBody"
 import { Composer } from "./Composer"
 import { DocPreview } from "./DocPreview"
 import { NavTabs } from "../components/Nav"
-import { normalizeMessage, setMentionRoles, type MessengerState } from "./messenger"
+import { normalizeMessage, setMentionRoles, type Channel, type Message, type MessengerState } from "./messenger"
 
 setMentionRoles([
   { id: "coder", label: "코더" },
@@ -953,7 +953,7 @@ describe("대화 화면 (메신저 1차)", () => {
     const htmlKo = render(
       <AlertBanner
         alerts={alerts}
-        channels={[{ id: "c1", name: "나이아-adk", kind: "public", unread: 0 }]}
+        channels={[{ id: "c1", name: "나이아-adk", kind: "channel", visibility: "public", unread: 0 }]}
         onOpen={() => {}}
         onDismiss={() => {}}
         onDismissAll={() => {}}
@@ -966,7 +966,7 @@ describe("대화 화면 (메신저 1차)", () => {
       <I18nProvider initialLocale="en">
         <AlertBanner
           alerts={alerts}
-          channels={[{ id: "c1", name: "naia-adk", kind: "public", unread: 0 }]}
+          channels={[{ id: "c1", name: "naia-adk", kind: "channel", visibility: "public", unread: 0 }]}
           onOpen={() => {}}
           onDismiss={() => {}}
           onDismissAll={() => {}}
@@ -982,7 +982,7 @@ describe("대화 화면 (메신저 1차)", () => {
         disableStream
         initialChannelId="c1"
         initialState={{
-          channels: [{ id: "c1", name: "자유", kind: "public", unread: 0 }],
+          channels: [{ id: "c1", name: "자유", kind: "channel", visibility: "public", unread: 0 }],
           messages: { c1: [] },
           alerts: [],
         }}
@@ -1001,11 +1001,14 @@ describe("대화 화면 (메신저 1차)", () => {
       author_kind: "human" as const,
       author_name: "Owner",
       body: "스크린샷입니다",
-      created_at: Date.now(),
+      created_at: new Date().toISOString(),
       attachments: [
         { id: "att-1", name: "shot.png", mime: "image/png", size: 1234, url: "/api/portal/messenger/attachments/att-1" },
       ],
       reactions: [],
+      reply_to_id: null,
+      thread_root_id: null,
+      approval: null,
     }
     const html = render(
       <MessageItem
@@ -1018,18 +1021,14 @@ describe("대화 화면 (메신저 1차)", () => {
   })
 
   it("globals.css defines --color-amber-100 and --color-amber-200 under html[data-theme=\"light\"]", async () => {
-    const { readFileSync } = await import("node:fs")
-    const { resolve } = await import("node:path")
-    const css = readFileSync(resolve(process.cwd(), "packages/dashboard/app/globals.css"), "utf8")
+    const css = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../globals.css"), "utf8")
     const lightBlock = css.slice(css.indexOf('html[data-theme="light"]'))
     assert.ok(lightBlock.includes("--color-amber-100:"), "--color-amber-100 missing in light theme")
     assert.ok(lightBlock.includes("--color-amber-200:"), "--color-amber-200 missing in light theme")
   })
 
   it("globals.css defines light-theme WCAG AA contrast tokens for emerald, green, rose, red, blue, and purple", async () => {
-    const { readFileSync } = await import("node:fs")
-    const { resolve } = await import("node:path")
-    const css = readFileSync(resolve(process.cwd(), "packages/dashboard/app/globals.css"), "utf8")
+    const css = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../globals.css"), "utf8")
     const lightBlock = css.slice(css.indexOf('html[data-theme="light"]'))
     for (const token of [
       "--color-emerald-100:",
@@ -1172,11 +1171,11 @@ describe("대화 화면 (메신저 1차)", () => {
       {
         entries: [
           { name: "guides", path: "guides", type: "directory" },
-          { name: "messenger-quickstart.md", path: "messenger-quickstart.md", type: "file", kind: "markdown", size: 120 },
+          { name: "messenger-quickstart.md", path: "messenger-quickstart.md", type: "file" },
         ],
         total: 2,
         truncated: false,
-      },
+      } as any,
       "",
     )
     assert.deepEqual(folderParsed.folders, ["guides"])
@@ -1189,7 +1188,7 @@ describe("대화 화면 (메신저 1차)", () => {
         { id: "w1", title: "Open task", role: "jina", status: "in_progress" },
         { id: "w2", title: "Done task", role: "minho", status: "done" },
       ],
-    })
+    } as any)
     assert.equal(ledgerParsed.length, 1)
     assert.equal(ledgerParsed[0].id, "w1")
     assert.equal(ledgerParsed[0].title, "Open task")
@@ -1316,7 +1315,7 @@ describe("대화 화면 (메신저 1차)", () => {
     const html = renderToStaticMarkup(
       <MessengerView
         disableStream
-        initial={{
+        initialState={{
           channels: [{ id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0 }],
           messages: { 자유: [] },
           alerts: [],
@@ -1399,7 +1398,7 @@ describe("대화 화면 (메신저 1차)", () => {
     const mvHtml = renderToStaticMarkup(
       <MessengerView
         disableStream
-        initial={{
+        initialState={{
           channels: [{ id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0 }],
           messages: { 자유: [] },
           alerts: [],
@@ -1493,7 +1492,7 @@ describe("대화 화면 (메신저 1차)", () => {
       <I18nProvider initialLocale="ko">
         <MessengerView
           disableStream
-          initial={{
+          initialState={{
             channels: [{ id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0 }],
             messages: { 자유: [] },
             alerts: [],
@@ -1517,7 +1516,7 @@ describe("대화 화면 (메신저 1차)", () => {
       <I18nProvider initialLocale="en">
         <MessengerView
           disableStream
-          initial={{
+          initialState={{
             channels: [{ id: "자유", name: "자유", kind: "channel", visibility: "public", unread: 0 }],
             messages: { 자유: [] },
             alerts: [],
@@ -1595,6 +1594,9 @@ describe("대화 화면 (메신저 1차)", () => {
       created_at: new Date().toISOString(),
       reactions: [],
       attachments: [],
+      reply_to_id: null,
+      thread_root_id: null,
+      approval: null,
     }
     const profileHtmlKo = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
@@ -1680,9 +1682,12 @@ describe("대화 화면 (메신저 1차)", () => {
       author_kind: "human" as const,
       body: "첫 글",
       thread_title: "배포 스레드",
-      created_at: 1000,
+      created_at: new Date(1000).toISOString(),
       reactions: [],
       attachments: [],
+      reply_to_id: null,
+      thread_root_id: null,
+      approval: null,
     }
 
     for (const locale of ["ko", "en"] as const) {
@@ -1715,9 +1720,10 @@ describe("대화 화면 (메신저 1차)", () => {
             now={new Date(2000)}
             actions={{
               onReact: () => {},
-              onDecide: () => {},
-              onEdit: async () => {},
-              onDelete: async () => {},
+              onOpenThread: () => {},
+              onOpenDoc: () => {},
+              onDecide: async () => {},
+              onAddToSchedule: () => {},
             }}
             onClose={() => {}}
             onSend={async () => {}}
@@ -1745,13 +1751,16 @@ describe("대화 화면 (메신저 1차)", () => {
       author_kind: "human",
       body: "배포 논의 시작",
       thread_title: "배포 논의",
-      created_at: 1000,
+      created_at: new Date(1000).toISOString(),
       reactions: [],
       attachments: [],
+      reply_to_id: null,
+      thread_root_id: null,
+      approval: null,
     }
     const threads = [
       { id: "t1", channel_id: "c1", title: "배포 논의", body: "배포 논의 시작", owner_agent_id: "jina", reply_count: 2, created_at: 1000 },
-    ]
+    ] as any
 
     assert.equal(typeof mod.ThreadMainView, "function")
 
@@ -1956,6 +1965,9 @@ describe("대화 화면 (메신저 1차)", () => {
       created_at: new Date().toISOString(),
       reactions: [],
       attachments: [],
+      reply_to_id: null,
+      thread_root_id: null,
+      approval: null,
     }
     const html = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
@@ -2222,6 +2234,7 @@ describe("대화 화면 (메신저 1차)", () => {
     const message: Message = {
       id: "m-reply-ux",
       channel_id: "ch-1",
+      reply_to_id: null,
       thread_root_id: null,
       author_id: "alice",
       author_kind: "human",
@@ -2229,6 +2242,7 @@ describe("대화 화면 (메신저 1차)", () => {
       created_at: "2026-12-05T04:00:00Z",
       reactions: [],
       attachments: [],
+      approval: null,
     }
     const html = renderToStaticMarkup(
       <MessageItem
@@ -2278,8 +2292,7 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
             title: "모바일 UX",
             body: "모바일 UX",
             reply_count: 2,
-            last_reply_at: "2026-12-05T04:00:00Z",
-          },
+          } as any,
         ]}
         threadUnreadByRoot={{ "th-1": 3 }}
         activeThreadId={null}
@@ -2324,12 +2337,9 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
           focusId={null}
           now={now}
           actions={{
-            viewerId: "owner",
-            viewerKind: "human",
             onReact: () => {},
-            onReply: () => {},
             onOpenThread: () => {},
-            onDecide: () => {},
+            onDecide: async () => {},
             onOpenDoc: () => {},
             onAddToSchedule: () => {},
           }}
@@ -2654,15 +2664,16 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
           now={now}
           actions={{
             onReact: () => {},
-            onReply: () => {},
+            onOpenThread: () => {},
             onOpenDoc: () => {},
-            onDecide: () => {},
+            onDecide: async () => {},
+            onAddToSchedule: () => {},
           }}
           onBackToChannel={() => {}}
-          onSend={async () => ({ message: rootMsg })}
+          onSend={async () => {}}
           onUpload={async () => ({ id: "a1", message_id: null, name: "a.txt", mime: "text/plain", size: 1, sha256: "x" })}
           mentionPeople={[]}
-          draftControl={{ draft: { text: "", files: [], sending: false, error: null }, update: () => {} }}
+          draftControl={{ draft: { text: "", textRevision: 0, caret: 0, files: [], uploading: 0, sending: false, error: null, pick: 0, mentionClosed: false }, update: () => {} }}
         />
       </I18nProvider>,
     )
@@ -2858,18 +2869,19 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
             now={now}
             actions={{
               onReact: () => {},
-              onReply: () => {},
+              onOpenThread: () => {},
               onOpenDoc: () => {},
-              onDecide: () => {},
+              onDecide: async () => {},
+              onAddToSchedule: () => {},
             }}
             onBackToChannel={() => {}}
             onBackToList={() => {}}
             onToggleWorkspace={() => {}}
             onOpenMentions={() => {}}
-            onSend={async () => ({ message: rootMsg })}
+            onSend={async () => {}}
             onUpload={async () => ({ id: "a1", message_id: null, name: "a.txt", mime: "text/plain", size: 1, sha256: "x" })}
             mentionPeople={[]}
-            draftControl={{ draft: { text: "", files: [], sending: false, error: null }, update: () => {} }}
+            draftControl={{ draft: { text: "", textRevision: 0, caret: 0, files: [], uploading: 0, sending: false, error: null, pick: 0, mentionClosed: false }, update: () => {} }}
           />
         </I18nProvider>,
       )
@@ -3862,6 +3874,7 @@ describe("voice STT & TTS SSR rendering (Phase 1)", () => {
       thread_root_id: null,
       attachments: [],
       reactions: [],
+      approval: null,
     }
 
     const htmlKo = renderToStaticMarkup(
