@@ -106,8 +106,10 @@ test("apply adds env, absolute hooks and the rule block, keeping existing settin
   fs.writeFileSync(path.join(home, ".claude", "settings.json"), JSON.stringify(existing))
   fs.writeFileSync(path.join(home, ".claude", "CLAUDE.md"), "# mine\n")
   const result = run({ mode: "apply", home, adkRoot: root }, new Date("2026-11-05T06:00:00Z"))
-  assert.equal(result.changed.length, 3)
+  assert.equal(result.changed.length, 5)
   assert.ok(result.changed.includes(path.join(home, ".config", "muse", "settings.json")))
+  assert.ok(result.changed.includes(path.join(home, ".gemini", "GEMINI.md")))
+  assert.ok(result.changed.includes(path.join(home, ".config", "opencode", "AGENTS.md")))
   const s = read(path.join(home, ".claude", "settings.json"))
   assert.equal(s.model, "opus")
   assert.equal(s.env.KEEP, "1")
@@ -504,6 +506,54 @@ test("--target claude leaves ~/.config/muse untouched", () => {
   assert.equal(result.changed.includes(path.join(home, ".claude", "settings.json")), true)
   assert.equal(fs.existsSync(path.join(home, ".config", "muse", "settings.json")), false)
   assert.deepEqual(run({ mode: "check", home, adkRoot: root, target: "claude" }).drift, [])
+})
+
+test("--target agy applies ~/.gemini/GEMINI.md, preserves user rules, and detects drift", async () => {
+  const home = tmpHome()
+  const agyFile = path.join(home, ".gemini", "GEMINI.md")
+  fs.mkdirSync(path.dirname(agyFile), { recursive: true })
+  fs.writeFileSync(agyFile, "# custom agy rules\n")
+
+  const applied = run({ mode: "apply", home, adkRoot: root, target: "agy" }, new Date("2026-11-15T05:00:00Z"))
+  assert.deepEqual(applied.changed, [agyFile])
+  assert.equal(fs.existsSync(path.join(home, ".claude")), false)
+  assert.ok(fs.existsSync(`${agyFile}.bak-20261115T050000`))
+  const content = fs.readFileSync(agyFile, "utf8")
+  assert.ok(content.startsWith("# custom agy rules\n"))
+  assert.match(content, /naia-adk claude-user-profile: begin/)
+  assert.deepEqual(run({ mode: "check", home, adkRoot: root, target: "agy" }).drift, [])
+
+  // Drift detection and CLI restore
+  fs.writeFileSync(agyFile, content.replace("naia-adk claude-user-profile: begin -->\n", "naia-adk claude-user-profile: begin -->\n# tampered\n"))
+  assert.deepEqual(run({ mode: "check", home, adkRoot: root, target: "agy" }).drift, [agyFile])
+  const cliApply = await nodeProcess([path.join(root, "scripts/adk-user-profile.mjs"), "apply", "--home", home, "--target", "agy"])
+  assert.equal(cliApply.status, 0, cliApply.stderr || cliApply.stdout)
+  const cliCheck = await nodeProcess([path.join(root, "scripts/adk-user-profile.mjs"), "check", "--home", home, "--target", "agy"])
+  assert.equal(cliCheck.status, 0, cliCheck.stderr || cliCheck.stdout)
+})
+
+test("--target opencode applies ~/.config/opencode/AGENTS.md, preserves user rules, and detects drift", async () => {
+  const home = tmpHome()
+  const opencodeFile = path.join(home, ".config", "opencode", "AGENTS.md")
+  fs.mkdirSync(path.dirname(opencodeFile), { recursive: true })
+  fs.writeFileSync(opencodeFile, "# custom opencode rules\n")
+
+  const applied = run({ mode: "apply", home, adkRoot: root, target: "opencode" }, new Date("2026-11-15T05:00:00Z"))
+  assert.deepEqual(applied.changed, [opencodeFile])
+  assert.equal(fs.existsSync(path.join(home, ".claude")), false)
+  assert.ok(fs.existsSync(`${opencodeFile}.bak-20261115T050000`))
+  const content = fs.readFileSync(opencodeFile, "utf8")
+  assert.ok(content.startsWith("# custom opencode rules\n"))
+  assert.match(content, /naia-adk claude-user-profile: begin/)
+  assert.deepEqual(run({ mode: "check", home, adkRoot: root, target: "opencode" }).drift, [])
+
+  // Drift detection and CLI restore
+  fs.writeFileSync(opencodeFile, "# wiped\n")
+  assert.deepEqual(run({ mode: "check", home, adkRoot: root, target: "opencode" }).drift, [opencodeFile])
+  const cliApply = await nodeProcess([path.join(root, "scripts/adk-user-profile.mjs"), "apply", "--home", home, "--target", "opencode"])
+  assert.equal(cliApply.status, 0, cliApply.stderr || cliApply.stdout)
+  const cliCheck = await nodeProcess([path.join(root, "scripts/adk-user-profile.mjs"), "check", "--home", home, "--target", "opencode"])
+  assert.equal(cliCheck.status, 0, cliCheck.stderr || cliCheck.stdout)
 })
 
 test("Claude and Codex recover the same installed role's memory and open cards across a provider change", async () => {

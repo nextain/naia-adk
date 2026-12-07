@@ -1152,7 +1152,7 @@ test("R1-4/R1-6 wiring: required_skills validation and postwork-gate (verificati
     /ERR_MISSING_REQUIRED_SKILLS/,
   );
 
-  // postwork-gate: T2 without verification receipt fails closed; with receipt passes
+  // postwork-gate: T2/T3/IT/E2E reject bare heading without structured receipt; structured evidence passes
   const resNoVerif = path.join(root, "results", "no-verif.md");
   await mkdir(path.dirname(resNoVerif), { recursive: true });
   await writeFile(resNoVerif, "Implemented feature.\n");
@@ -1160,9 +1160,153 @@ test("R1-4/R1-6 wiring: required_skills validation and postwork-gate (verificati
   assert.equal(blocked.passed, false);
   assert.equal(blocked.reason, "postwork-verification-missing");
 
-  const resWithVerif = path.join(root, "results", "with-verif.md");
-  await writeFile(resWithVerif, "Implemented feature.\n\n## Verification\n- unit tests PASS\n");
-  const allowed = await evaluatePostworkGate({ workCwd: root, resultPath: resWithVerif, verificationTier: "T2" });
-  assert.equal(allowed.passed, true);
-  assert.equal(allowed.verification_tier, "T2");
+  const resBareHeading = path.join(root, "results", "bare-heading.md");
+  await writeFile(resBareHeading, "Implemented feature.\n\n## Verification\n- unit tests PASS\n");
+  for (const tier of ["T2", "T3", "IT", "E2E"]) {
+    const bareBlocked = await evaluatePostworkGate({ workCwd: root, resultPath: resBareHeading, verificationTier: tier });
+    assert.equal(bareBlocked.passed, false, `${tier} must reject bare heading without command + commit/receipt JSON`);
+    assert.equal(bareBlocked.reason, "postwork-verification-missing");
+  }
+
+  const resStructuredMd = path.join(root, "results", "structured-md.md");
+  await writeFile(
+    resStructuredMd,
+    "Implemented feature.\n\n## Verification\n- command: `pnpm test`\n- exit_code: 0 (PASS)\n- commit: 726ebdc9\n",
+  );
+  for (const tier of ["T2", "T3", "IT", "E2E"]) {
+    const allowed = await evaluatePostworkGate({ workCwd: root, resultPath: resStructuredMd, verificationTier: tier });
+    assert.equal(allowed.passed, true, `${tier} must accept structured markdown receipt`);
+    assert.equal(allowed.verification_tier, tier);
+  }
+
+  const resReceiptJson = path.join(root, "results", "receipt-json.md");
+  await writeFile(
+    resReceiptJson,
+    'Implemented feature.\n\n```json\n{"command":"node --test","exit_code":0,"status":"PASS"}\n```\n',
+  );
+  const allowedJson = await evaluatePostworkGate({ workCwd: root, resultPath: resReceiptJson, verificationTier: "E2E" });
+  assert.equal(allowedJson.passed, true);
+  assert.equal(allowedJson.verification_tier, "E2E");
+});
+
+test("worker-run injects required_skills into prompt context and LEDGER_REQUIRED_SKILLS env", async () => {
+  const { root } = await setup({ tier_profile: "config/profile.json", roles: [{ role: "minho" }] });
+  await mkdir(path.join(root, ".agents", "context"), { recursive: true });
+  await mkdir(path.join(root, ".agents", "skills", "demo-skill"), { recursive: true });
+  await writeFile(path.join(root, ".agents", "skills", "demo-skill", "SKILL.md"), "---\nname: demo-skill\n---\n");
+  await writeFile(
+    path.join(root, ".agents", "context", "skills-index.yaml"),
+    "skills:\n  demo-skill:\n    trigger: demo\n    what: demo skill\n",
+  );
+
+  const cli = path.join(root, "capture-cli.cjs");
+  await writeFile(
+    cli,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const stdin = fs.readFileSync(0, "utf8");
+const out = JSON.stringify({ stdin, envSkills: process.env.LEDGER_REQUIRED_SKILLS || "" });
+console.log(out);
+`,
+    { mode: 0o700 },
+  );
+  await writeFile(
+    path.join(root, "config", "profile.json"),
+    JSON.stringify({
+      tiers: {
+        2: {
+          candidates: [
+            { id: "cap", cli, model: "m1", family: "f1", result_mode: "stdout", argv: ["{cli}", "{model}"] },
+          ],
+        },
+      },
+      worker_steps: { implementation: { tier: 2, candidate: "cap" } },
+    }),
+  );
+
+  await ledgerMain(
+    [
+      "add", "--root", root, "--role", "minho", "--id", "card-skills-1",
+      "--title", "Skills injection card", "--due", "2026-11-18T12:00:00Z",
+      "--channel", "ch-1", "--msg-id", "self-skills-1",
+      "--required-skills", "demo-skill",
+    ],
+    { now },
+  );
+
+  const promptFile = path.join(root, "prompt.md");
+  await writeFile(promptFile, "Original task instructions\n");
+  const resultFile = path.join(root, "results", "skills-out.json");
+  const run = await startWorkerRun(
+    {
+      root,
+      role: "minho",
+      parent: "card-skills-1",
+      name: "skills-worker",
+      prompt: promptFile,
+      result: resultFile,
+      foreground: true,
+    },
+    [],
+    { now },
+  );
+  assert.equal(run.status, "done");
+  const captured = JSON.parse(await readFile(resultFile, "utf8"));
+  assert.match(captured.stdin, /\[Required Skills\]/);
+  assert.match(captured.stdin, /demo-skill/);
+  assert.match(captured.stdin, /Original task instructions/);
+  assert.equal(captured.envSkills, "demo-skill");
+});
+
+test("reconcileWorkerRuns enforces evaluatePostworkGate when verification_tier is set", async () => {
+  const { root, config } = await setup();
+  const fake = systemdFake();
+
+  const resBad = path.join(root, "results", "rec-bad.md");
+  const resGood = path.join(root, "results", "rec-good.md");
+  await mkdir(path.dirname(resBad), { recursive: true });
+
+  const wBad = await startWorkerRun(
+    { root, role: "minho", name: "rec-bad", result: resBad, id: "w-rec-bad", "verification-tier": "T2" },
+    ["codex", "exec"],
+    { runner: fake.runner, now },
+  );
+  const wGood = await startWorkerRun(
+    { root, role: "minho", name: "rec-good", result: resGood, id: "w-rec-good", "verification-tier": "IT" },
+    ["codex", "exec"],
+    { runner: fake.runner, now },
+  );
+
+  // Both units exit 0 and write result files, but w-rec-bad lacks structured verification evidence
+  await writeFile(resBad, "Done without structured verification.\n## Verification\n- looks good\n");
+  await writeFile(resGood, "Done.\n\n## Verification\n- command: `node --test`\n- exit_code: 0\n- commit: abc1234\n");
+  for (const unit of [wBad.unit, wGood.unit]) {
+    fake.units.set(unit, {
+      LoadState: "loaded",
+      ActiveState: "inactive",
+      SubState: "dead",
+      Result: "success",
+      ExecMainPID: "0",
+      ExecMainStatus: "0",
+    });
+  }
+
+  const rec = await reconcileWorkerRuns({
+    root,
+    config,
+    runner: fake.runner,
+    pidProbe: () => false,
+    now: now + 60_000,
+  });
+  assert.equal(rec.closed.length, 2);
+
+  const ledger = await readLedger(root, "minho");
+  const badRow = ledger.items.find((i) => i.id === "w-rec-bad");
+  const goodRow = ledger.items.find((i) => i.id === "w-rec-good");
+  assert.equal(badRow.status, "failed");
+  assert.equal(badRow.reason, "postwork-verification-missing");
+  assert.equal(badRow.postwork_gate?.passed, false);
+  assert.equal(goodRow.status, "done");
+  assert.equal(goodRow.postwork_gate?.passed, true);
+  assert.equal(goodRow.postwork_gate?.verification_tier, "IT");
 });

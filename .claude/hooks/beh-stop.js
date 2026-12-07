@@ -32,6 +32,27 @@ const UNFINISHED_LEDGER_STATUSES = new Set([
 	"failed",
 ]);
 
+function scanWorkLedgerDir(workLedgerDir, candidates, corruptFiles) {
+	if (!fs.existsSync(workLedgerDir)) return;
+	try {
+		const entries = fs
+			.readdirSync(workLedgerDir, { withFileTypes: true })
+			.filter(
+				(ent) =>
+					ent.isFile() &&
+					ent.name.endsWith(".json") &&
+					!ent.name.startsWith(".") &&
+					ent.name !== "watch-state.json",
+			)
+			.sort((a, b) => a.name.localeCompare(b.name));
+		for (const ent of entries) {
+			candidates.push(path.join(workLedgerDir, ent.name));
+		}
+	} catch (err) {
+		corruptFiles.push({ file: workLedgerDir, error: err && err.message ? err.message : String(err) });
+	}
+}
+
 function inspectWorkLedgers(cwd, data) {
 	const explicit = [];
 	if (typeof data.work_ledger_path === "string" && data.work_ledger_path.trim()) {
@@ -44,21 +65,17 @@ function inspectWorkLedgers(cwd, data) {
 	const candidates = [...explicit];
 	const corruptFiles = [];
 	if (explicit.length === 0) {
-		const workLedgerDir = path.join(cwd, ".agents", "work", "ledger");
-		if (fs.existsSync(workLedgerDir)) {
-			try {
-				const entries = fs
-					.readdirSync(workLedgerDir, { withFileTypes: true })
-					.filter((ent) => ent.isFile() && ent.name.endsWith(".json"))
-					.sort((a, b) => a.name.localeCompare(b.name));
-				for (const ent of entries) {
-					candidates.push(path.join(workLedgerDir, ent.name));
-				}
-			} catch (err) {
-				corruptFiles.push({ file: workLedgerDir, error: err && err.message ? err.message : String(err) });
-			}
-		}
+		scanWorkLedgerDir(path.join(cwd, ".agents", "work", "ledger"), candidates, corruptFiles);
 		candidates.push(path.join(cwd, ".agents", "work-ledger", "ledger.json"));
+		if (
+			fs.existsSync(path.join(cwd, ".naia-role.json")) &&
+			typeof process.env.NAIA_ADK_ROOT === "string" &&
+			process.env.NAIA_ADK_ROOT.trim()
+		) {
+			const adkRoot = path.resolve(cwd, process.env.NAIA_ADK_ROOT.trim());
+			scanWorkLedgerDir(path.join(adkRoot, ".agents", "work", "ledger"), candidates, corruptFiles);
+			candidates.push(path.join(adkRoot, ".agents", "work-ledger", "ledger.json"));
+		}
 	}
 
 	let openCount = 0;
@@ -127,7 +144,17 @@ async function main() {
 	let data = {};
 	try {
 		data = JSON.parse(input || "{}");
-	} catch {
+		if (data === null || typeof data !== "object" || Array.isArray(data)) {
+			throw new Error("stdin JSON must be an object");
+		}
+	} catch (err) {
+		if (!beh.behEnabled(process.cwd(), process.env)) process.exit(0);
+		const detail = err && err.message ? err.message : String(err || "invalid stdin JSON");
+		const reason = [
+			`[BEH] 종료 차단 (fail-closed): malformed Stop hook stdin JSON (${detail})`,
+			"해제: 정상 JSON 입력 재시도 | 세션 해제(rm .claude/beh-on) | 사용자 reset(touch .claude/beh-reset).",
+		].join("\n");
+		process.stdout.write(JSON.stringify({ decision: "block", reason }));
 		process.exit(0);
 	}
 	const cwd = data.cwd || process.cwd();

@@ -76,12 +76,18 @@ export function validateConfig(c) {
   for (const r of c.roles) {
     if (!isObject(r) || typeof r.id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(r.id) || ids.has(r.id)) throw Error('unique safe role id required');
     ids.add(r.id);
-    if (typeof r.workspace !== 'string' || !isAbsolute(r.workspace) || !r.window || !['tmux', 'herdr', 'snapshot'].includes(r.adapter?.kind)) throw Error('invalid role adapter');
+    if (typeof r.workspace !== 'string' || !isAbsolute(r.workspace) || !r.window || !['tmux', 'herdr', 'snapshot', 'remote', 'heartbeat'].includes(r.adapter?.kind)) throw Error('invalid role adapter');
     if (r.workFiles !== undefined && !Array.isArray(r.workFiles)) throw Error('workFiles must be an array');
     for (const p of r.workFiles ?? []) if (typeof p !== 'string' || !isAbsolute(p)) throw Error('absolute evidence path required');
     for (const key of ['sessionLog', 'wakeDir', 'ledgerFile']) if (r[key] != null && (typeof r[key] !== 'string' || !isAbsolute(r[key]))) throw Error('absolute evidence path required');
     if (r.reportChannel !== undefined && (typeof r.reportChannel !== 'string' || !r.reportChannel.trim() || /[\r\n]/.test(r.reportChannel))) throw Error('invalid report channel');
     if (r.adapter.kind === 'snapshot' && (typeof r.adapter.path !== 'string' || !isAbsolute(r.adapter.path))) throw Error('absolute snapshot path required');
+    if (r.adapter.kind === 'heartbeat' && (typeof r.adapter.path !== 'string' || !isAbsolute(r.adapter.path))) throw Error('absolute heartbeat path required');
+    if (r.adapter.kind === 'remote') {
+      if (r.adapter.path !== undefined && (typeof r.adapter.path !== 'string' || !isAbsolute(r.adapter.path))) throw Error('absolute heartbeat path required');
+      if (!r.adapter.path && typeof r.adapter.probe !== 'function' && (typeof r.adapter.host !== 'string' || !r.adapter.host.trim())) throw Error('remote adapter requires path, host, or probe');
+    }
+    if ((r.adapter.kind === 'remote' || r.adapter.kind === 'heartbeat') && r.adapter.staleMinutes !== undefined && !(Number.isFinite(r.adapter.staleMinutes) && r.adapter.staleMinutes > 0)) throw Error('positive thresholds required');
     if (r.adapter.kind === 'herdr' && (!Array.isArray(r.adapter.command) || !r.adapter.command.length || r.adapter.command.some(x => typeof x !== 'string'))) throw Error('herdr command argv required');
   }
   for (const [key, fallback] of [['idleMinutes', 30], ['staleHours', 2], ['staleMinutes', 90], ['repeatMinutes', 30], ['escalateMinutes', 30], ['waitMaxHours', 24]]) if (!(Number.isFinite(c[key] ?? fallback) && (c[key] ?? fallback) > 0)) throw Error('positive thresholds required');
@@ -127,8 +133,36 @@ function pendingWork(config, role, response) {
   return pending;
 }
 
-export async function collectWindow(role) {
+export async function collectWindow(role, opts = {}) {
   const a = role.adapter;
+  if (a.kind === 'remote' || a.kind === 'heartbeat') {
+    let raw;
+    if (typeof a.probe === 'function') {
+      raw = await a.probe(role, opts);
+    } else if (typeof opts.remoteProbe === 'function') {
+      raw = await opts.remoteProbe(role, opts);
+    } else if (a.path) {
+      try { raw = await json(a.path); } catch (e) { if (e.code === 'ENOENT') return undefined; throw e; }
+      if (isObject(raw?.roles) && Object.hasOwn(raw.roles, role.id)) raw = raw.roles[role.id];
+      else if (isObject(raw?.hosts) && Object.hasOwn(raw.hosts, role.window)) raw = raw.hosts[role.window];
+    } else {
+      throw Error('remote probe unavailable');
+    }
+    if (!raw) return undefined;
+    if (!isObject(raw) || typeof raw.alive !== 'boolean') throw Error('invalid heartbeat evidence');
+    const lastSeenMs = typeof raw.lastSeenAt === 'number' && Number.isFinite(raw.lastSeenAt)
+      ? raw.lastSeenAt
+      : raw.lastSeenAt != null ? time(raw.lastSeenAt) : null;
+    if (raw.lastSeenAt != null && lastSeenMs === null) throw Error('invalid heartbeat timestamp');
+    return {
+      aiRunning: raw.alive,
+      output: typeof raw.output === 'string' ? raw.output : '',
+      authExpired: raw.authExpired === true,
+      lastSeenAt: lastSeenMs,
+      host: typeof raw.host === 'string' ? raw.host : (a.host ?? null),
+      remote: true,
+    };
+  }
   if (a.kind !== 'tmux') {
     const data = a.kind === 'snapshot' ? await json(a.path) : JSON.parse(await command(a.command[0], a.command.slice(1)));
     if (!Array.isArray(data.windows)) throw Error('invalid adapter snapshot');
@@ -225,12 +259,25 @@ export async function observeRole(config, role, previous, now, response, windowP
   const anomalies = [], errors = [];
   let alive = 'unknown', compact = 'unknown', tasks = [], progress = null, progressSources = [], rules = { status: 'unknown', diffs: [] };
   try {
-    const w = await windowProbe(role);
+    const w = await windowProbe(role, { now, remoteProbe: extra.remoteProbe });
     const logAt = role.sessionLog ? await optionalStat(role.sessionLog) : null;
     if (logAt != null && logAt <= now) record.lastActivity = Math.max(record.lastActivity ?? 0, logAt);
-    if (w) { const h = hash(w.output); if (h !== record.outputHash) record.lastActivity = now; record.outputHash = h; }
-    const screenStatus = w ? classifyComposerScreen(w.output, role.tool ?? 'codex') : 'unknown';
-    alive = !w ? 'missing' : screenStatus === 'auth-expired' ? 'auth-expired' : !w.aiRunning ? 'empty' : now - (record.lastActivity ?? record.firstAt) >= (config.idleMinutes ?? 30) * 60000 ? 'stopped' : 'alive';
+    if (w?.remote) {
+      if (w.lastSeenAt != null && w.lastSeenAt <= now) record.lastActivity = Math.max(record.lastActivity ?? 0, w.lastSeenAt);
+      const staleThresholdMs = (role.adapter?.staleMinutes ?? config.idleMinutes ?? 30) * 60000;
+      const screenStatus = w.output ? classifyComposerScreen(w.output, role.tool ?? 'codex') : 'unknown';
+      alive = (w.authExpired || screenStatus === 'auth-expired')
+        ? 'auth-expired'
+        : !w.aiRunning
+          ? 'empty'
+          : (w.lastSeenAt == null || now - w.lastSeenAt >= staleThresholdMs)
+            ? 'stopped'
+            : 'alive';
+    } else {
+      if (w) { const h = hash(w.output); if (h !== record.outputHash) record.lastActivity = now; record.outputHash = h; }
+      const screenStatus = w ? classifyComposerScreen(w.output, role.tool ?? 'codex') : 'unknown';
+      alive = !w ? 'missing' : screenStatus === 'auth-expired' ? 'auth-expired' : !w.aiRunning ? 'empty' : now - (record.lastActivity ?? record.firstAt) >= (config.idleMinutes ?? 30) * 60000 ? 'stopped' : 'alive';
+    }
     if (role.sessionLog) { try { compact = compactEvidence(await readFile(role.sessionLog, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; } }
   } catch { errors.push('window/session evidence unavailable'); }
   const evidence = [];
@@ -309,7 +356,7 @@ export async function observeRole(config, role, previous, now, response, windowP
 }
 
 export const atomic = async (path, text) => { await mkdir(dirname(path), { recursive: true, mode: 0o700 }); const tmp = `${path}.${process.pid}.tmp`; await writeFile(tmp, text, { mode: 0o600 }); await rename(tmp, path); };
-export async function runHealth(config, { now = Date.now(), dry = false, fetchImpl = fetch, token, windowProbe, unitProbe, workWatchUnitProbe, workWatchPidProbe, log = e => console.log(JSON.stringify(e)), notifier, env = process.env } = {}) {
+export async function runHealth(config, { now = Date.now(), dry = false, fetchImpl = fetch, token, windowProbe, remoteProbe, unitProbe, workWatchUnitProbe, workWatchPidProbe, log = e => console.log(JSON.stringify(e)), notifier, env = process.env } = {}) {
   validateConfig(config);
   if (config.notifications && !dry && !notifier && (notifyKind(config.notify) === 'discord' ? !token : !env[config.notify.tokenEnv ?? 'NAIA_MESSENGER_TOKEN'])) throw Error('notification token missing');
   notifier ??= createNotifier(config.notify, { token, env, fetchImpl, names: Object.fromEntries(config.roles.map(r => [r.botId, r.id])) });
@@ -333,7 +380,7 @@ export async function runHealth(config, { now = Date.now(), dry = false, fetchIm
     const rows = [], wakes = []; let previews = 0, wakePreviews = 0, degraded = responseError;
     for (const role of config.roles) {
       const previous = state.roles[role.id];
-      const result = await observeRole(config, role, previous, now, response, windowProbe, { meta, metaError });
+      const result = await observeRole(config, role, previous, now, response, windowProbe, { meta, metaError, remoteProbe });
       if (responseError && !result.errors.includes('response evidence unavailable')) result.errors.push('response evidence unavailable');
       rows.push(result); degraded ||= !!result.errors.length || !!result.anomalies.length;
       const rec = result.record; state.roles[role.id] = rec;
@@ -397,7 +444,7 @@ export async function runHealth(config, { now = Date.now(), dry = false, fetchIm
     }
     let watcherUnits;
     const wuOpts = resolveWatcherUnitOptions(config);
-    const liveWatcherDefault = config.watcherUnits !== undefined || Boolean(unitProbe) || config.roles.some(r => r.adapter.kind !== 'snapshot');
+    const liveWatcherDefault = config.watcherUnits !== undefined || Boolean(unitProbe) || config.roles.some(r => !['snapshot', 'remote', 'heartbeat'].includes(r.adapter.kind));
     if (wuOpts && liveWatcherDefault) {
       state.watcherUnits ??= {};
       watcherUnits = await checkWatcherUnits({ stateFile: config.stateFile, ...wuOpts }, { unitState: state.watcherUnits, now, dry, unitProbe, fetchImpl, token, notifications: config.notifications, saveState: save, log: emit });

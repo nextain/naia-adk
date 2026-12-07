@@ -9,7 +9,11 @@
     {"name": "planning", "why": "extra reads for feature-level planning or review", "max_bytes": 16000,
      "files": [".agents/requirements/_index.yaml", ".agents/context/skills-index.yaml"]},
     {"name": "rules-detail", "why": "full rule text read on demand (#56)", "max_bytes": 48000,
-     "files": [".agents/context/agents-rules-detail.json"]}
+     "files": [".agents/context/agents-rules-detail.json"]},
+    {"name": "harness", "why": "harness policy and hook configuration read on demand", "max_bytes": 32000,
+     "files": [".agents/context/harness.yaml"]},
+    {"name": "model-routing", "why": "development model routing policy read on demand", "max_bytes": 25000,
+     "files": [".agents/context/development-model-routing.yaml"]}
   ],
   "optional_sets": [
     {"name": "role-now", "why": "active role mission files (now/*.md or docs/common/team/now/*.md in instance forks)", "max_bytes": 24000, "max_bytes_per_file": 8000,

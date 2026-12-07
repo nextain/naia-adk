@@ -198,13 +198,25 @@ async function main() {
 			);
 
 			// 6. R3-C1 parity: deploy-guard, gcs-guard, prod-gateway-guard, and webfetch in both codex & opencode
-			const deployBlock = sessionContractGate.decide({
-				cwd: ws,
-				session_id: "ses-r3c1",
-				tool_name: "Bash",
-				tool_input: { command: "gcloud builds submit --tag gcr.io/demo/app" },
-			}, env, deps);
-			assert.equal(deployBlock?.decision, "block", "session-contract-gate must block unapproved prod deploy");
+			fs.writeFileSync(path.join(ws, "deploy-prod.sh"), "#!/usr/bin/env bash\necho prod deploy\n");
+			for (const cmd of [
+				"gcloud builds submit --tag gcr.io/demo/app",
+				"fly deploy",
+				"wrangler deploy",
+				"kubectl apply -f prod.yaml",
+				"gcloud run jobs deploy nightly-job",
+				"ssh prod-host systemctl restart app",
+				"bash ./deploy-prod.sh",
+			]) {
+				const deployBlock = sessionContractGate.decide({
+					cwd: ws,
+					session_id: "ses-r3c1",
+					tool_name: "Bash",
+					tool_input: { command: cmd },
+				}, env, deps);
+				assert.equal(deployBlock?.decision, "block", `session-contract-gate must block unapproved prod deploy: ${cmd}`);
+				assert.match(deployBlock.reason, /\[Harness\]/, `deploy-guard must produce [Harness] block for: ${cmd}`);
+			}
 
 			const gcsLifecycle = sessionContractGate.decide({
 				cwd: ws,

@@ -14,7 +14,7 @@ const DEFAULT_POLICY = Object.freeze({
 	requireBrief: true,
 	overrideFile: "allow-upper-subagent-until",
 	maxOverrideHours: 24,
-	allowOverride: true,
+	allowOverride: false,
 });
 const TARGET_TOOLS = new Set(["agent", "task", "workflow"]);
 const MAX_DATE_MS = 8.64e15;
@@ -141,8 +141,8 @@ function readOverride(overridePath, now, maxOverrideHours) {
 	}
 	if (stat.isSymbolicLink()) return { active: false, state: "symlink" };
 	if (!stat.isFile()) return { active: false, state: "invalid" };
-	if (process.platform !== "win32" && (stat.mode & 0o002) !== 0) {
-		return { active: false, state: "world_writable" };
+	if (process.platform !== "win32" && (stat.mode & 0o022) !== 0) {
+		return { active: false, state: (stat.mode & 0o002) !== 0 ? "world_writable" : "group_writable" };
 	}
 	let raw;
 	try {

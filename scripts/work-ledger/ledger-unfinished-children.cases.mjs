@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { main, readLedger, changeLedger } from "./ledger.mjs";
+import { main, notifyLedgerEvent, readLedger, changeLedger } from "./ledger.mjs";
 import { now, setup } from "./ledger-test-fixture.mjs";
 
 const FUTURE = "2026-11-08T15:00:00Z";
@@ -423,4 +423,208 @@ test("drop emits structured ledger.drop notification and is non-fatal when notif
   const dropped = (await readLedger(root, "alpha")).items.find((i) => i.id === "drop-notify-2");
   assert.equal(dropped.status, "dropped");
   assert.ok(warnings.some((w) => w.includes("network down")));
+  assert.ok(Array.isArray(dropped.notify_pending) && dropped.notify_pending.length === 1);
+  assert.equal(dropped.notify_pending[0].type, "ledger.drop");
+  assert.match(dropped.notify_pending[0].reason, /network down/);
+});
+
+test("add persists optional metadata fields (required_skills, preflight_base, verification_tier, depends_on, basis, origin_sha256)", async () => {
+  const root = await setup();
+  await main(
+    [
+      "add",
+      "--root", root,
+      "--role", "alpha",
+      "--id", "meta-card-1",
+      "--title", "Card with full metadata",
+      "--due", FUTURE,
+      "--channel", "100",
+      "--msg-id", "self-meta-1",
+      "--required-skills", "review-pass, short-link",
+      "--preflight-base", "origin/main",
+      "--verification-tier", "t2",
+      "--depends-on", "dep-a, dep-b",
+      "--basis", "ADR-042",
+      "--origin-sha256", "deadbeef0123456789",
+    ],
+    { now },
+  );
+
+  const card = (await readLedger(root, "alpha")).items.find((i) => i.id === "meta-card-1");
+  assert.deepEqual(card.required_skills, ["review-pass", "short-link"]);
+  assert.equal(card.preflight_base, "origin/main");
+  assert.equal(card.verification_tier, "T2");
+  assert.deepEqual(card.depends_on, ["dep-a", "dep-b"]);
+  assert.equal(card.basis, "ADR-042");
+  assert.equal(card.origin_sha256, "deadbeef0123456789");
+});
+
+test("wait subcommand marks card waiting_human with reason/until/event and rejects terminal cards", async () => {
+  const root = await setup();
+  const resFile = path.join(root, "done-res.md");
+  await writeFile(resFile, "done\n");
+
+  await main(
+    [
+      "add",
+      "--root", root,
+      "--role", "alpha",
+      "--id", "wait-card-1",
+      "--title", "Waiting for human approval",
+      "--due", FUTURE,
+      "--channel", "100",
+      "--msg-id", "self-wait-1",
+    ],
+    { now },
+  );
+
+  const untilIso = "2026-11-09T09:00:00Z";
+  const sent = [];
+  await main(
+    [
+      "wait",
+      "wait-card-1",
+      "--root", root,
+      "--role", "alpha",
+      "--reason", "awaiting CEO sign-off",
+      "--until", untilIso,
+    ],
+    {
+      now,
+      notifier: { async send(payload) { sent.push(payload); return { id: "notify-wait-1" }; } },
+    },
+  );
+
+  const waited = (await readLedger(root, "alpha")).items.find((i) => i.id === "wait-card-1");
+  assert.equal(waited.status, "waiting_human");
+  assert.equal(waited.note, "awaiting CEO sign-off");
+  assert.equal(waited.wait_until, untilIso);
+  assert.ok(Array.isArray(waited.events) && waited.events.length === 1);
+  assert.equal(waited.events[0].type, "ledger.wait");
+  assert.equal(waited.events[0].reason, "awaiting CEO sign-off");
+  assert.equal(waited.events[0].until, untilIso);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].event.type, "ledger.wait");
+
+  // Close the card, then verify wait rejects terminal transition
+  await main(
+    ["done", "wait-card-1", "--root", root, "--role", "alpha", "--result", resFile],
+    { now },
+  );
+  await assert.rejects(
+    main(["wait", "wait-card-1", "--root", root, "--role", "alpha", "--reason", "too late"], { now }),
+    (err) => err?.code === "ERR_TERMINAL_CARD_MONOTONIC",
+  );
+});
+
+test("drop and confirm --as dropped include unfinished_children in ledger.drop payload", async () => {
+  const root = await setup();
+  const promptFile = path.join(root, "drop-prompt.md");
+  await writeFile(promptFile, "do work\n");
+  await mkdir(path.join(root, "config"), { recursive: true });
+  await writeFile(
+    path.join(root, "config", "work-ledger.json"),
+    JSON.stringify({
+      provider: { type: "discord", token_env: "TEST_TOKEN" },
+      roles: [{ role: "alpha", humans: ["900"], wake_dir: path.join(root, "wake") }],
+      drive: {
+        enabled: true,
+        owner_ids: ["900"],
+        models: ["gpt-5.4"],
+        worker: { command: [process.execPath, "-e", "process.exit(0)"] },
+      },
+    }),
+  );
+
+  // Plain drop with unfinished child
+  await main(
+    ["add", "--root", root, "--role", "alpha", "--id", "drop-parent-1", "--title", "Parent", "--due", FUTURE, "--channel", "100", "--msg-id", "self-dp1"],
+    { now },
+  );
+  await main(
+    ["add", "--root", root, "--role", "alpha", "--id", "drop-child-1", "--parent", "drop-parent-1", "--title", "Child", "--due", FUTURE, "--channel", "100", "--msg-id", "self-dc1"],
+    { now },
+  );
+  const dropSent = [];
+  await main(
+    ["drop", "drop-parent-1", "--root", root, "--role", "alpha", "--reason", "cancelled"],
+    { now, notifier: { async send(p) { dropSent.push(p); return { id: "n1" }; } } },
+  );
+  assert.equal(dropSent.length, 1);
+  assert.equal(dropSent[0].event.type, "ledger.drop");
+  assert.deepEqual(dropSent[0].event.unfinished_children, ["drop-child-1(open)"]);
+  assert.match(dropSent[0].content, /unfinished_children=drop-child-1\(open\)/);
+
+  // Driven confirm --as dropped with unfinished child
+  await main(
+    [
+      "add", "--root", root, "--role", "alpha", "--id", "driven-drop-p", "--title", "Driven Parent",
+      "--due", FUTURE, "--channel", "100", "--msg-id", "self-ddp",
+      "--prompt", promptFile, "--result-file", path.join(root, "drop-out.md"), "--model", "gpt-5.4",
+    ],
+    { now },
+  );
+  await main(
+    ["add", "--root", root, "--role", "alpha", "--id", "driven-drop-c", "--parent", "driven-drop-p", "--title", "Child", "--due", FUTURE, "--channel", "100", "--msg-id", "self-ddc"],
+    { now },
+  );
+  const fetchImpl = async () => ({
+    status: 200,
+    ok: true,
+    headers: { get: () => null },
+    text: async () => "",
+    json: async () => ({ id: "701", author: { id: "900" }, content: "driven-drop-p 취소 확인" }),
+  });
+  const confirmSent = [];
+  await main(
+    ["confirm", "driven-drop-p", "--as", "dropped", "--root", root, "--role", "alpha", "--channel", "100", "--msg-id", "701"],
+    {
+      now,
+      fetchImpl,
+      env: { TEST_TOKEN: "tok" },
+      sleep: async () => {},
+      notifier: { async send(p) { confirmSent.push(p); return { id: "n2" }; } },
+    },
+  );
+  assert.equal(confirmSent.length, 1);
+  assert.equal(confirmSent[0].event.type, "ledger.drop");
+  assert.deepEqual(confirmSent[0].event.unfinished_children, ["driven-drop-c(open)"]);
+});
+
+test("notifyLedgerEvent records notify_pending when unconfigured and respects Discord provider over NAIA_MESSENGER_URL", async () => {
+  const root = await setup();
+  await main(
+    ["add", "--root", root, "--role", "alpha", "--id", "unconf-drop", "--title", "Unconfigured notify", "--due", FUTURE, "--channel", "100", "--msg-id", "self-ud1"],
+    { now },
+  );
+  await main(
+    ["drop", "unconf-drop", "--root", root, "--role", "alpha", "--reason", "no target"],
+    { now, env: {} },
+  );
+  const dropped = (await readLedger(root, "alpha")).items.find((i) => i.id === "unconf-drop");
+  assert.ok(Array.isArray(dropped.notify_pending) && dropped.notify_pending.length === 1);
+  assert.equal(dropped.notify_pending[0].reason, "no-notify-target-configured");
+
+  // Discord provider.type === "discord" must NOT be overridden by NAIA_MESSENGER_URL
+  const requestedUrls = [];
+  const res = await notifyLedgerEvent(
+    { type: "ledger.drop", role: "alpha", item_id: "x1", status: "dropped", reason: "test", at: new Date(now).toISOString() },
+    {
+      config: { provider: { type: "discord", token_env: "CUSTOM_DISCORD_TOKEN" } },
+      roleConfig: { report: { channel: "123456789" } },
+      env: {
+        CUSTOM_DISCORD_TOKEN: "discord-tok",
+        NAIA_MESSENGER_URL: "https://messenger.example.test",
+        NAIA_MESSENGER_TOKEN: "messenger-tok",
+      },
+      fetchImpl: async (url) => {
+        requestedUrls.push(String(url));
+        return { ok: true, status: 200, json: async () => ({ id: "discord-msg-1" }) };
+      },
+      sleep: async () => {},
+    },
+  );
+  assert.equal(res.sent, true);
+  assert.equal(requestedUrls.length, 1);
+  assert.match(requestedUrls[0], /^https:\/\/discord\.com\/api\/v10\/channels\/123456789\/messages$/);
 });

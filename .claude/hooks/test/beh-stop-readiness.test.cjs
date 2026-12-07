@@ -228,3 +228,104 @@ test("beh-stop preserves BEH termination gate reasons when stop_readiness_policy
 		fs.rmSync(cwd, { recursive: true, force: true });
 	}
 });
+
+test("beh-stop skips watch-state.json and dot-files in .agents/work/ledger/", () => {
+	const { cwd } = makeFixture({
+		items: [{ id: "a", state: "deferred", milestones: [] }],
+	});
+	try {
+		const roleLedgerDir = path.join(cwd, ".agents", "work", "ledger");
+		fs.mkdirSync(roleLedgerDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(roleLedgerDir, "watch-state.json"),
+			JSON.stringify({ version: 1, last_run: "2026-12-07T00:00:00Z", wakes: {} }),
+		);
+		fs.writeFileSync(path.join(roleLedgerDir, ".tmp-lock.json"), "{ invalid");
+		fs.writeFileSync(
+			path.join(roleLedgerDir, "minho.json"),
+			JSON.stringify({ version: 1, role: "minho", items: [{ id: "c1", status: "done" }] }),
+		);
+
+		const out = fireStop({ cwd, session_id: SID, hook_event_name: "Stop" });
+		assert.equal(out.trim(), "", "watch-state.json and dot-files must not cause Stop deadlock");
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("beh-stop fails closed on malformed stdin JSON when BEH is enabled in cwd", () => {
+	const { cwd } = makeFixture({
+		items: [{ id: "a", state: "deferred", milestones: [] }],
+	});
+	const plainDir = fs.mkdtempSync(path.join(os.tmpdir(), "beh-stop-plain-"));
+	try {
+		const blockedOut = execFileSync(process.execPath, [HOOK_PATH], {
+			cwd,
+			input: "{ malformed json",
+			encoding: "utf8",
+		});
+		assert.ok(blockedOut.trim().length > 0, "malformed stdin must fail closed when BEH is enabled");
+		const parsed = JSON.parse(blockedOut);
+		assert.equal(parsed.decision, "block");
+		assert.match(parsed.reason, /malformed Stop hook stdin JSON|fail-closed/i);
+
+		const plainOut = execFileSync(process.execPath, [HOOK_PATH], {
+			cwd: plainDir,
+			input: "{ malformed json",
+			encoding: "utf8",
+		});
+		assert.equal(plainOut.trim(), "", "malformed stdin should exit 0 when BEH is disabled");
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+		fs.rmSync(plainDir, { recursive: true, force: true });
+	}
+});
+
+test("beh-stop scans central $NAIA_ADK_ROOT/.agents/work/ledger/*.json when .naia-role.json exists in cwd", () => {
+	const { cwd } = makeFixture({
+		items: [{ id: "a", state: "deferred", milestones: [] }],
+	});
+	const adkRoot = fs.mkdtempSync(path.join(os.tmpdir(), "beh-stop-adk-root-"));
+	try {
+		fs.writeFileSync(path.join(cwd, ".naia-role.json"), JSON.stringify({ role: "minho", read: [] }));
+		const centralLedgerDir = path.join(adkRoot, ".agents", "work", "ledger");
+		fs.mkdirSync(centralLedgerDir, { recursive: true });
+		fs.writeFileSync(path.join(centralLedgerDir, "watch-state.json"), JSON.stringify({ wakes: {} }));
+		const centralLedger = path.join(centralLedgerDir, "minho.json");
+		fs.writeFileSync(
+			centralLedger,
+			JSON.stringify({
+				version: 1,
+				role: "minho",
+				items: [{ id: "central-1", status: "open" }],
+			}),
+		);
+
+		const blockedOut = execFileSync(process.execPath, [HOOK_PATH], {
+			input: JSON.stringify({ cwd, session_id: SID, hook_event_name: "Stop" }),
+			env: { ...process.env, NAIA_ADK_ROOT: adkRoot },
+			encoding: "utf8",
+		});
+		const parsed = JSON.parse(blockedOut);
+		assert.equal(parsed.decision, "block");
+		assert.match(parsed.reason, /1 open ledger item still pending/);
+
+		fs.writeFileSync(
+			centralLedger,
+			JSON.stringify({
+				version: 1,
+				role: "minho",
+				items: [{ id: "central-1", status: "done" }],
+			}),
+		);
+		const allowOut = execFileSync(process.execPath, [HOOK_PATH], {
+			input: JSON.stringify({ cwd, session_id: SID, hook_event_name: "Stop" }),
+			env: { ...process.env, NAIA_ADK_ROOT: adkRoot },
+			encoding: "utf8",
+		});
+		assert.equal(allowOut.trim(), "");
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+		fs.rmSync(adkRoot, { recursive: true, force: true });
+	}
+});

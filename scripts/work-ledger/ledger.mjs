@@ -347,6 +347,13 @@ export function validateLedger(ledger, role) {
       (item.intake_messages !== undefined && (!Array.isArray(item.intake_messages) ||
         !item.intake_messages.every(e => oneLine(e?.channel) && oneLine(e.msg_id) && validDate(e.at) &&
           (e.pending === undefined || (oneLine(e.pending?.title) && validDate(e.pending.due)))))) ||
+      (item.required_skills !== undefined && (!Array.isArray(item.required_skills) || !item.required_skills.every(oneLine))) ||
+      (item.preflight_base !== undefined && !oneLine(item.preflight_base)) ||
+      (item.verification_tier !== undefined && !oneLine(item.verification_tier)) ||
+      (item.depends_on !== undefined && (!Array.isArray(item.depends_on) || !item.depends_on.every((d) => typeof d === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(d)))) ||
+      (item.basis !== undefined && typeof item.basis !== "string") ||
+      (item.origin_sha256 !== undefined && !oneLine(item.origin_sha256)) ||
+      (item.wait_until !== undefined && !validDate(item.wait_until)) ||
       (item.worker !== null &&
         (!item.worker ||
           typeof item.worker.done_file !== "string" ||
@@ -443,7 +450,7 @@ export function parseArgs(args) {
   }
   return { opts, positional };
 }
-async function notifyLedgerEvent(
+export async function notifyLedgerEvent(
   event,
   { config = {}, roleConfig, notifier, env = process.env, fetchImpl, sleep, warn = console.warn } = {},
 ) {
@@ -461,22 +468,51 @@ async function notifyLedgerEvent(
     config.notify?.channel ||
     env.ADK_WORK_LEDGER_NOTIFY_CHANNEL ||
     undefined;
+  const providerType = config.provider?.type;
+  const discordTokenEnv = config.notify?.tokenEnv || config.provider?.token_env || "DISCORD_BOT_TOKEN";
+  const discordToken = env[discordTokenEnv] || env.DISCORD_BOT_TOKEN;
+  const makePending = (reason) => ({
+    type: event.type,
+    at: event.at || new Date().toISOString(),
+    reason,
+    event,
+  });
   let activeNotifier = notifier;
   if (!activeNotifier) {
     try {
       if (config.notify) {
-        const token = config.notify.tokenEnv ? env[config.notify.tokenEnv] : env.DISCORD_BOT_TOKEN;
-        activeNotifier = createNotifier(config.notify, { token, env, fetchImpl, sleep });
+        activeNotifier = createNotifier(config.notify, { token: discordToken, env, fetchImpl, sleep });
+      } else if (providerType === "discord") {
+        if (channelId && discordToken) {
+          activeNotifier = createNotifier({ kind: "discord" }, { token: discordToken, env, fetchImpl, sleep });
+        } else {
+          return {
+            sent: false,
+            reason: "no-notify-target-configured",
+            event,
+            notify_pending: makePending("no-notify-target-configured"),
+          };
+        }
       } else if (channelId && env.NAIA_MESSENGER_URL && env.NAIA_MESSENGER_TOKEN) {
         activeNotifier = createNotifier({ kind: "messenger", channel: channelId }, { env, fetchImpl, sleep });
-      } else if (channelId && env.DISCORD_BOT_TOKEN) {
-        activeNotifier = createNotifier({ kind: "discord" }, { token: env.DISCORD_BOT_TOKEN, env, fetchImpl, sleep });
+      } else if (channelId && discordToken) {
+        activeNotifier = createNotifier({ kind: "discord" }, { token: discordToken, env, fetchImpl, sleep });
       } else {
-        return { sent: false, reason: "no-notify-target-configured", event };
+        return {
+          sent: false,
+          reason: "no-notify-target-configured",
+          event,
+          notify_pending: makePending("no-notify-target-configured"),
+        };
       }
     } catch (error) {
       warn(`notify: 설정 오류 (${error.message})`);
-      return { sent: false, error: error.message, event };
+      return {
+        sent: false,
+        error: error.message,
+        event,
+        notify_pending: makePending(error.message),
+      };
     }
   }
   try {
@@ -489,7 +525,12 @@ async function notifyLedgerEvent(
     return { sent: true, receipt, event };
   } catch (error) {
     warn(`notify: 못 보냄 (${error.message})`);
-    return { sent: false, error: error.message, event };
+    return {
+      sent: false,
+      error: error.message,
+      event,
+      notify_pending: makePending(error.message),
+    };
   }
 }
 export async function main(args = process.argv.slice(2), { runner, now, clock = now === undefined ? Date.now : () => now, warn = console.warn, fetchImpl, env = process.env, sleep, freeGb, notifier } = {}) {
@@ -623,6 +664,19 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
         throw new Error("Worker requires --worker-name --result --done-file");
       const parentId = o["parent-id"] || o.parent ? safeName(o["parent-id"] || o.parent) : undefined;
       if (parentId === itemId) throw new Error("parent_id cannot equal item id");
+      const requiredSkills = o["required-skills"] !== undefined
+        ? String(o["required-skills"]).split(",").map((s) => s.trim()).filter(Boolean)
+        : [];
+      const dependsOn = o["depends-on"] !== undefined
+        ? String(o["depends-on"]).split(",").map((s) => s.trim()).filter(Boolean).map(safeName)
+        : [];
+      const preflightBase = o["preflight-base"] !== undefined ? String(o["preflight-base"]).trim() : undefined;
+      if (preflightBase !== undefined && !oneLine(preflightBase)) throw new Error("Invalid --preflight-base");
+      const verificationTier = o["verification-tier"] !== undefined ? String(o["verification-tier"]).trim().toUpperCase() : undefined;
+      if (verificationTier !== undefined && !oneLine(verificationTier)) throw new Error("Invalid --verification-tier");
+      const basis = o.basis !== undefined ? String(o.basis).trim() : undefined;
+      const originSha256 = o["origin-sha256"] !== undefined ? String(o["origin-sha256"]).trim() : undefined;
+      if (originSha256 !== undefined && !oneLine(originSha256)) throw new Error("Invalid --origin-sha256");
       const card = {
         id: itemId,
         ...(roleConfig?.handoff ? { group: safeName(roleConfig.handoff.group) } : {}),
@@ -630,6 +684,12 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
         title: o.title,
         from: { channel: o.channel, msg_id: normalizedMsgId, quote: o.quote || "" },
         ...(workerStep ? { worker_step: workerStep } : {}),
+        ...(requiredSkills.length ? { required_skills: requiredSkills } : {}),
+        ...(preflightBase ? { preflight_base: preflightBase } : {}),
+        ...(verificationTier ? { verification_tier: verificationTier } : {}),
+        ...(dependsOn.length ? { depends_on: dependsOn } : {}),
+        ...(basis ? { basis } : {}),
+        ...(originSha256 ? { origin_sha256: originSha256 } : {}),
         due: o.due,
         created_at: new Date(clock()).toISOString(),
         status: "open",
@@ -677,8 +737,8 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       l.report.last_at = new Date().toISOString();
       return "보고 기록";
     }
-    if (!["done", "drop", "touch", "due", "adopt", "start", "attach", "confirm"].includes(command))
-      throw new Error("Commands: add due done drop touch report list adopt start attach confirm drive");
+    if (!["done", "drop", "touch", "due", "wait", "adopt", "start", "attach", "confirm"].includes(command))
+      throw new Error("Commands: add due done drop wait touch report list adopt start attach confirm drive");
     const item = find(l);
     if (isWorkerItem(item) && command !== "touch")
       throw new Error(`Worker run item (${item.id}) is managed by worker-run.mjs`);
@@ -736,7 +796,10 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
         cancellation.assertBound(item, l.items, source);
         ownerRecord = cancellation.record;
       }
-      const overriddenChildren = targetStatus === "done" ? assertNoUnfinishedChildren(item) : [];
+      const unfinishedChildren =
+        targetStatus === "done"
+          ? assertNoUnfinishedChildren(item)
+          : findUnfinishedChildren(item).map((c) => `${c.id}(${c.status})`);
       close(item, targetStatus, { by: "owner", ...ownerRecord });
       if (o.reason) item.note = o.reason;
       if (targetStatus === "dropped") {
@@ -748,6 +811,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
           status: "dropped",
           reason: o.reason?.trim() || "",
           forced: false,
+          unfinished_children: unfinishedChildren,
           at: item.checked_at,
         };
       } else if (o.force === true) {
@@ -759,7 +823,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
           status: "done",
           reason: o.reason?.trim() || "",
           forced: true,
-          unfinished_children: overriddenChildren,
+          unfinished_children: unfinishedChildren,
           at: item.checked_at,
         };
       }
@@ -769,7 +833,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
     if (driven(item) && command === "drop")
       throw new Error("drop is not available for an item with an instruction file. Close with: done <id> --result <file or URL>, or confirm <id> --channel <id> --msg-id <id> (owner confirmation)");
     if (driven(item) && command === "done") {
-      if ((item.drive.profiled || item.drive.run?.profile) && !(await import("./drive.mjs")).verifiedDriveResult(item, l)) {
+      if ((item.drive.profiled || item.drive.run?.profile || item.preflight_base) && !(await import("./drive.mjs")).verifiedDriveResult(item, l, { root })) {
         throw new Error("A scheduled worker requires its successful terminal receipt");
       }
       const overriddenChildren = assertNoUnfinishedChildren(item);
@@ -823,6 +887,42 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       item.due = o.due;
       if (item.due_assumed === true) delete item.due_assumed;
       if (isDefer) item.defer_count = (item.defer_count ?? 0) + 1;
+    } else if (command === "wait") {
+      if (["done", "dropped"].includes(item.status)) {
+        const err = new Error(
+          `ERR_TERMINAL_CARD_MONOTONIC: item ${item.id} is already closed (${item.status}) and cannot transition to waiting_human`,
+        );
+        err.code = "ERR_TERMINAL_CARD_MONOTONIC";
+        throw err;
+      }
+      if (item.status === "escalated_human") {
+        throw new Error(`사람에게 올림(escalated_human) 상태인 카드(${item.id})는 waiting_human으로 전환할 수 없습니다`);
+      }
+      if (o.until !== undefined && !validDate(o.until)) {
+        throw new Error("wait requires valid --until (UTC ISO)");
+      }
+      const at = new Date(clock()).toISOString();
+      item.status = "waiting_human";
+      item.checked_at = at;
+      if (o.until !== undefined) item.wait_until = o.until;
+      const waitEvent = {
+        type: "ledger.wait",
+        at,
+        status: "waiting_human",
+        ...(o.reason?.trim() ? { reason: o.reason.trim() } : {}),
+        ...(o.until !== undefined ? { until: o.until } : {}),
+      };
+      (item.events ??= []).push(waitEvent);
+      notifyEvent = {
+        type: "ledger.wait",
+        role,
+        item_id: item.id,
+        title: item.title,
+        status: "waiting_human",
+        reason: o.reason?.trim() || "",
+        ...(o.until !== undefined ? { until: o.until } : {}),
+        at,
+      };
     } else if (command === "touch") item.checked_at = new Date().toISOString();
     else if (command === "drop") {
       const currentDrops =
@@ -861,6 +961,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
         item.checked_at = new Date(clock()).toISOString();
         item.drop_confirmation = { ...cancellation.record, at: item.checked_at };
       }
+      const unfinishedChildren = findUnfinishedChildren(item).map((c) => `${c.id}(${c.status})`);
       item.status = "dropped";
       item.drop_count = currentDrops + 1;
       notifyEvent = {
@@ -871,6 +972,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
         status: "dropped",
         reason: o.reason?.trim() || "",
         forced: false,
+        unfinished_children: unfinishedChildren,
         at: new Date(clock()).toISOString(),
       };
     } else {
@@ -932,7 +1034,22 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
     } catch (error) { warn(`timer: 못 걺 (${error.message})`); }
   }
   if (notifyEvent) {
-    await notifyLedgerEvent(notifyEvent, { config, roleConfig, notifier, env, fetchImpl, sleep, warn });
+    const notifyResult = await notifyLedgerEvent(notifyEvent, { config, roleConfig, notifier, env, fetchImpl, sleep, warn });
+    if (!notifyResult?.sent) {
+      const pendingEntry = notifyResult?.notify_pending ?? {
+        type: notifyEvent.type,
+        at: notifyEvent.at || new Date(clock()).toISOString(),
+        reason: notifyResult?.error || notifyResult?.reason || "notify-failed",
+        event: notifyEvent,
+      };
+      await changeLedger(root, role, (l) => {
+        const target = l.items.find((i) => i.id === notifyEvent.item_id);
+        if (!target) return;
+        (target.notify_pending ??= []).push(pendingEntry);
+      }).catch((err) => {
+        warn(`notify_pending 기록 실패: ${err.message}`);
+      });
+    }
   }
   if (escalationError) throw escalationError;
   return result;

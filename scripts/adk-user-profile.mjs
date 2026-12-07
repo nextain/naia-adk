@@ -253,8 +253,8 @@ export function run(args, now = new Date()) {
   if (!VALID_TARGETS.has(target)) throw new Error(`invalid target: ${target}`)
   const includesClaude = target === "all" || target === "claude"
   const includesMuse = target === "all" || target === "muse"
-  const includesAgy = target === "agy"
-  const includesOpencode = target === "opencode"
+  const includesAgy = target === "all" || target === "agy"
+  const includesOpencode = target === "all" || target === "opencode"
   const instanceRoot = args.instanceRoot ?? args.adkRoot
   const registered = loadRegisteredDeployHooks(args)
   if (includesClaude) assertRegisteredInstallNotHeld(args.home)
