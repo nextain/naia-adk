@@ -7,7 +7,7 @@ import { now, setup } from "./ledger-test-fixture.mjs";
 
 const FUTURE = "2026-11-08T15:00:00Z";
 
-for (const blockingStatus of ["waiting_human", "escalated_human", "failed"]) {
+for (const blockingStatus of ["waiting_human", "escalated_human"]) {
   test(`done blocks closing parent card when a child card is ${blockingStatus} unless --force is passed`, async () => {
     const root = await setup();
     const resFile = path.join(root, `parent-res-${blockingStatus}.md`);
@@ -70,6 +70,72 @@ for (const blockingStatus of ["waiting_human", "escalated_human", "failed"]) {
     assert.equal(closed.status, "done");
   });
 }
+
+test("done blocks closing parent card when a child worker item is failed unless --force is passed", async () => {
+  const root = await setup();
+  const resFile = path.join(root, "parent-res-failed.md");
+  await writeFile(resFile, "parent done\n");
+
+  const parentId = "parent-failed";
+  const childId = "worker-failed-1";
+
+  await main(
+    [
+      "add",
+      "--root", root,
+      "--role", "alpha",
+      "--id", parentId,
+      "--title", "Parent (failed worker)",
+      "--due", FUTURE,
+      "--channel", "100",
+      "--msg-id", "self-p-failed",
+    ],
+    { now },
+  );
+
+  await changeLedger(root, "alpha", (l) => {
+    l.items.push({
+      id: childId,
+      kind: "worker",
+      role: "alpha",
+      name: "worker-failed-1",
+      title: "Failed child worker",
+      from: { msg_id: "self-w-failed", channel: "100", quote: "" },
+      note: "failed worker",
+      due: FUTURE,
+      checked_at: null,
+      parent: parentId,
+      unit: null,
+      tool: "codex",
+      status: "failed",
+      started: "2026-11-08T11:00:00Z",
+      ended: "2026-11-08T11:05:00Z",
+      result: null,
+      exit: 1,
+      worker: null,
+    });
+  });
+
+  await assert.rejects(
+    main(
+      ["done", parentId, "--root", root, "--role", "alpha", "--result", resFile],
+      { now },
+    ),
+    (err) =>
+      err?.code === "ERR_UNFINISHED_CHILDREN" &&
+      err.message.includes(`${childId}(failed)`),
+  );
+
+  const stillOpen = (await readLedger(root, "alpha")).items.find((i) => i.id === parentId);
+  assert.equal(stillOpen.status, "open");
+
+  await main(
+    ["done", parentId, "--root", root, "--role", "alpha", "--result", resFile, "--force"],
+    { now },
+  );
+  const closed = (await readLedger(root, "alpha")).items.find((i) => i.id === parentId);
+  assert.equal(closed.status, "done");
+});
 
 test("done allows closing parent card when all child cards are done or dropped", async () => {
   const root = await setup();

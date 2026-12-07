@@ -664,13 +664,20 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
     // An item with an instruction closes only on a result address or an owner confirmation.
     if (driven(item) && command === "drop")
       throw new Error("drop is not available for an item with an instruction file. Close with: done <id> --result <file or URL>, or confirm <id> --channel <id> --msg-id <id> (owner confirmation)");
+    const UNFINISHED_CHILD_STATUSES = new Set([
+      "open",
+      "running",
+      "waiting_human",
+      "escalated_human",
+      "failed",
+    ]);
     const assertNoUnfinishedChildren = (parentItem) => {
       if (o.force === true) return;
       const unfinished = l.items.filter(
         (child) =>
           child.id !== parentItem.id &&
           (child.parent === parentItem.id || child.parent_id === parentItem.id) &&
-          (child.status === "open" || child.status === "running"),
+          UNFINISHED_CHILD_STATUSES.has(child.status),
       );
       if (unfinished.length > 0) {
         const list = unfinished.map((c) => `${c.id}(${c.status})`).join(", ");
