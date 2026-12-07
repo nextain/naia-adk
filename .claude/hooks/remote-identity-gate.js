@@ -11,6 +11,14 @@
 
 const fs = require("fs");
 const path = require("path");
+let isShellTool;
+try {
+	({ isShellTool } = require("./tool-names.js"));
+} catch {
+	isShellTool = (name) => ["bash", "shell_command", "exec_command", "run_terminal_command"].includes(
+		String(name || "").split(/(?:[.:/]|__)/).pop().toLowerCase(),
+	);
+}
 const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 const roleMode = fs.existsSync(path.join(projectDir, ".naia-role.json"));
 let core;
@@ -82,7 +90,7 @@ async function main() {
 		process.stdout.write(JSON.stringify({ decision: "block", reason: "[Harness] Remote identity input could not be parsed (fail-closed)." }));
 		process.exit(0);
 	}
-	if ((data.tool_name || "") !== "Bash") process.exit(0);
+	if (!isShellTool(data.tool_name || "")) process.exit(0);
 	const command = data.tool_input?.command || "";
 	let result = null;
 	try { result = evaluateProfile(command, data.cwd || process.cwd()); }

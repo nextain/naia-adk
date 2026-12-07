@@ -17,6 +17,15 @@
  * opts.failClosedReason — the block reason used when failClosed.
  */
 
+let isShellTool;
+try {
+	({ isShellTool } = require("./tool-names.js"));
+} catch {
+	isShellTool = (name) => ["bash", "shell_command", "exec_command", "run_terminal_command"].includes(
+		String(name || "").split(/(?:[.:/]|__)/).pop().toLowerCase(),
+	);
+}
+
 async function runBashGuard(policy, opts) {
 	const failClosed = opts.failClosed !== false;
 	const failReason = opts.failClosedReason || "[Harness] Command policy could not be verified (fail-closed).";
@@ -37,7 +46,7 @@ async function runBashGuard(policy, opts) {
 	}
 
 	const toolName = data.tool_name || "";
-	if (toolName !== "Bash") {
+	if (!isShellTool(toolName)) {
 		process.exit(0);
 	}
 

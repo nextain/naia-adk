@@ -60,6 +60,27 @@ test('post-guard does NOT strip unclosed code fences (single-message bypass regr
   const closedNested = '````md\n```\n완벽합니다!\n```\n````';
   const resClosedNested = checkPostGuard(closedNested);
   assert.equal(resClosedNested.ok, true, 'properly closed 4-backtick fence should be stripped');
+
+  // CommonMark: 4+ space or tab-indented fence is NOT a fenced code block
+  for (const indented of [
+    '    ```txt\n완벽합니다!\n    ```',
+    '\t```txt\n완벽합니다!\n\t```',
+    '```txt\n완벽합니다!\n    ```',
+  ]) {
+    const resIndented = checkPostGuard(indented);
+    assert.equal(resIndented.ok, false, `indented fence must not hide banned phrase: ${JSON.stringify(indented)}`);
+    assert.equal(resIndented.violations[0].match, '완벽합니다');
+  }
+
+  // Zero-width characters inserted into banned phrases must be stripped before matching
+  for (const obfuscated of [
+    '결과: 완\u200B벽합니다.',
+    '결과: 매의\u200C 눈',
+    '결과: 정\uFEFF확\u2060합니다.',
+  ]) {
+    const resZw = checkPostGuard(obfuscated);
+    assert.equal(resZw.ok, false, `zero-width obfuscated phrase must be blocked: ${JSON.stringify(obfuscated)}`);
+  }
 });
 
 test('post-guard loads banned_phrases from NegativePromptsConfig file and respects enabled_scopes', () => {

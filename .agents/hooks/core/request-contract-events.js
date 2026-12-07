@@ -94,7 +94,7 @@ function exactScriptWord(word, expected, cwd) {
 }
 
 function normalizedToolLeaf(toolName) {
-	return String(toolName || "").trim().split(/[.:/]/).pop().toLowerCase();
+	return String(toolName || "").trim().split(/(?:[.:/]|__)/).pop().toLowerCase();
 }
 
 function governedControlCommand(event, cwd, unit) {
@@ -224,7 +224,7 @@ function isShellTool(event, config = null) {
 	const toolName = String(event.toolName || "");
 	const leaf = normalizedToolLeaf(toolName);
 	return configuredShellTools(config).includes(toolName)
-		|| ["exec_command", "shell_command", "run_terminal_command"].includes(leaf);
+		|| ["bash", "exec_command", "shell_command", "run_terminal_command"].includes(leaf);
 }
 
 function mutationFromEvent(event, cwd = null, unit = null, config = null) {

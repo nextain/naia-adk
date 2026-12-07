@@ -1429,6 +1429,239 @@ async function main() {
 					assert.equal(aliasRes?.decision, "block", `design-doc-guard.js must block ${aliasTool} targeting docs/design/`);
 					assert.match(aliasRes.reason, /설계 문서 편집 차단/);
 				}
+
+				// 17. Round 17 adversarial audit regressions
+				{
+					// 17a. [HIGH-1] session-contract-gate.cjs: MCP __ tool-name normalization, `--` after `-c`,
+					//      extended wrappers/flags, env -S, compound/reserved shell tokens, and refusedStatement wiring
+					assert.equal(sessionContractGate.normalizedToolName("mcp__fs__Write"), "file-mutation");
+					assert.equal(sessionContractGate.normalizedToolName("mcp__shell__exec_command"), "shell");
+
+					// MCP-prefixed write & shell tools must be enforced in both bound and unbound modes
+					for (const [label, useDeps, sid] of [
+						["bound", boundDeps, "ses-r17-bound"],
+						["unbound", deps, "ses-r17-unbound"],
+					]) {
+						const mcpWriteRes = sessionContractGate.decide({
+							cwd: ws,
+							session_id: sid,
+							tool_name: "mcp__fs__Write",
+							tool_input: { file_path: path.join(ws, ".agents", "hooks", "pwn.js"), content: "x" },
+						}, env, useDeps);
+						assert.equal(mcpWriteRes?.decision, "block", `${label}: mcp__fs__Write to .agents/hooks must be blocked`);
+
+						const mcpShellRes = sessionContractGate.decide({
+							cwd: ws,
+							session_id: sid,
+							tool_name: "mcp__shell__exec_command",
+							tool_input: { command: "rm README.md" },
+						}, env, useDeps);
+						assert.equal(mcpShellRes?.decision, "block", `${label}: mcp__shell__exec_command running rm must be blocked`);
+					}
+
+					const r17BlockedShells = [
+						'bash -c -- "rm README.md"',
+						'bash -lc -- "rm README.md"',
+						"setsid rm README.md",
+						"busybox rm README.md",
+						"toybox rm README.md",
+						"sudo echo hi",
+						"doas echo hi",
+						"flock /tmp/r17.lock rm README.md",
+						'flock /tmp/r17.lock -c "rm README.md"',
+						"xargs rm",
+						"systemd-run rm README.md",
+						"env -C /tmp rm README.md",
+						"env --chdir /tmp rm README.md",
+						"env --chdir=/tmp rm README.md",
+						'env -S "rm README.md"',
+						'env --split-string "rm README.md"',
+						'env --split-string="rm README.md"',
+						"env -i rm README.md",
+						"stdbuf -i 0 rm README.md",
+						"{ rm README.md; }",
+						"if true; then rm README.md; fi",
+						"! rm README.md",
+					];
+					for (const cmd of r17BlockedShells) {
+						assert.equal(
+							sessionContractGate.routineCommandAllowed("Bash", { command: cmd }, ws),
+							false,
+							`routineCommandAllowed must reject R17 probe: ${cmd}`,
+						);
+						const unboundRes = sessionContractGate.decide({
+							cwd: ws,
+							session_id: "ses-r17-unbound",
+							tool_name: "Bash",
+							tool_input: { command: cmd },
+						}, env, deps);
+						assert.equal(unboundRes?.decision, "block", `unbound session-contract-gate must block R17 probe: ${cmd}`);
+					}
+
+					// Benign env -i routine command must still be allowed (no false positive on -i)
+					assert.equal(
+						sessionContractGate.routineCommandAllowed("Bash", { command: "env -i npm test" }, ws),
+						true,
+						"env -i npm test must remain allowed",
+					);
+
+					// 17b. [HIGH-2] effective-argv.js: env -C / --chdir per-clause directory tracking without outer mutation
+					const effectiveArgv = require(path.join(ROOT, ".claude", "hooks", "lib", "effective-argv.js"));
+					const envChdirClauses = effectiveArgv.effectiveCommands(
+						"env -C docs/plan cp /tmp/x ../../src/app.js && cp /tmp/y ./sibling.js",
+						ws,
+					);
+					assert.equal(envChdirClauses.length, 2);
+					assert.equal(envChdirClauses[0].dir, path.resolve(ws, "docs/plan"), "first clause must resolve env -C dir");
+					assert.equal(envChdirClauses[1].dir, ws, "sibling clause must keep outer cwd");
+
+					const envChdirLong = effectiveArgv.effectiveCommands(
+						"env --chdir=docs/plan/sub cp /tmp/x ../../../.claude/hooks/lead-write-guard.js",
+						ws,
+					);
+					assert.equal(envChdirLong[0].dir, path.resolve(ws, "docs/plan/sub"));
+
+					// Verify BOTH plan-review-write-guard.js AND lead-write-guard.js block env -C traversal writes
+					const r17Repo = path.join(tmpBase, "r17-env-chdir-repo");
+					fs.mkdirSync(path.join(r17Repo, ".git"), { recursive: true });
+					fs.mkdirSync(path.join(r17Repo, ".agents", "state"), { recursive: true });
+					fs.mkdirSync(path.join(r17Repo, "docs", "plan", "sub"), { recursive: true });
+					fs.mkdirSync(path.join(r17Repo, "src"), { recursive: true });
+					fs.mkdirSync(path.join(r17Repo, ".claude", "hooks"), { recursive: true });
+					fs.writeFileSync(
+						path.join(r17Repo, ".agents", "state", "plan-review.lock"),
+						JSON.stringify({
+							pid: process.pid,
+							startedAt: new Date().toISOString(),
+							expiresAt: new Date(Date.now() + 60_000).toISOString(),
+							planPath: "docs/plan/PLAN.md",
+						}),
+					);
+					const planReviewGuardScript = path.join(ROOT, ".claude", "hooks", "plan-review-write-guard.js");
+					for (const cmd of [
+						"env -C docs/plan cp /tmp/x ../../src/app.js",
+						"env -C docs/plan/sub cp /tmp/x ../../../.claude/hooks/lead-write-guard.js",
+					]) {
+						// Use a non-lineage pid in lock so plan-review-write-guard enforces against this test runner
+						fs.writeFileSync(
+							path.join(r17Repo, ".agents", "state", "plan-review.lock"),
+							JSON.stringify({
+								pid: 1,
+								startedAt: new Date().toISOString(),
+								expiresAt: new Date(Date.now() + 60_000).toISOString(),
+								planPath: "docs/plan/PLAN.md",
+							}),
+						);
+						const prRes = spawnSync(process.execPath, [planReviewGuardScript], {
+							input: JSON.stringify({ cwd: r17Repo, tool_name: "Bash", tool_input: { command: cmd } }),
+							cwd: r17Repo,
+							encoding: "utf8",
+						});
+						assert.equal(prRes.status, 0, prRes.stderr);
+						const prOut = prRes.stdout.trim() ? JSON.parse(prRes.stdout.trim()) : null;
+						assert.equal(prOut?.decision, "block", `plan-review-write-guard.js must block: ${cmd}`);
+					}
+
+					const r17LeadRole = path.join(tmpBase, "r17-lead-role");
+					const r17LeadWork = path.join(tmpBase, "r17-lead-work");
+					fs.mkdirSync(path.join(r17LeadRole, ".git"), { recursive: true });
+					fs.mkdirSync(path.join(r17LeadRole, "docs", "plan", "sub"), { recursive: true });
+					fs.mkdirSync(path.join(r17LeadRole, "src"), { recursive: true });
+					fs.mkdirSync(path.join(r17LeadRole, ".claude", "hooks"), { recursive: true });
+					fs.mkdirSync(r17LeadWork, { recursive: true });
+					fs.writeFileSync(path.join(r17LeadRole, ".naia-role.json"), JSON.stringify({
+						role: "pm",
+						read: [],
+						lead_guard: { enabled: true, work_dir: r17LeadWork, approver_label: "tester" },
+					}));
+					for (const cmd of [
+						"env -C docs/plan cp /tmp/x ../../src/app.js",
+						"env -C docs/plan/sub cp /tmp/x ../../../.claude/hooks/lead-write-guard.js",
+					]) {
+						const leadRes = spawnSync(process.execPath, [path.join(ROOT, ".claude", "hooks", "lead-write-guard.js")], {
+							input: JSON.stringify({ cwd: r17LeadRole, tool_name: "Bash", tool_input: { command: cmd } }),
+							cwd: r17LeadRole,
+							encoding: "utf8",
+						});
+						assert.equal(leadRes.status, 0, leadRes.stderr);
+						const leadOut = leadRes.stdout.trim() ? JSON.parse(leadRes.stdout.trim()) : null;
+						assert.equal(leadOut?.decision, "block", `lead-write-guard.js must block: ${cmd}`);
+					}
+
+					// 17c. [MEDIUM-1] request-contract-events.js: MCP __ split + bash leaf in isShellTool
+					const reqContractEvents = require(path.join(ROOT, ".agents", "hooks", "core", "request-contract.js"));
+					for (const shellAlias of ["Bash", "functions.Bash", "mcp__shell__Bash", "mcp__shell__exec_command", "shell_command"]) {
+						assert.equal(
+							reqContractEvents.isShellTool({ toolName: shellAlias }),
+							true,
+							`request-contract-events.isShellTool must accept ${shellAlias}`,
+						);
+						assert.equal(
+							reqContractEvents.mutationFromEvent({ toolName: shellAlias, toolInput: { command: "touch a" } }),
+							true,
+							`request-contract-events.mutationFromEvent must treat ${shellAlias} as mutation`,
+						);
+					}
+					assert.equal(
+						reqContractEvents.mutationFromEvent({ toolName: "mcp__fs__Write", toolInput: { file_path: "a.js" } }),
+						true,
+						"request-contract-events.mutationFromEvent must treat mcp__fs__Write as mutation",
+					);
+
+					// 17d. [MEDIUM-2] templates/claude-user-profile/hooks/subagent-model-guard.cjs: namespaced tools
+					const subagentModelGuard = require(path.join(ROOT, "templates", "claude-user-profile", "hooks", "subagent-model-guard.cjs"));
+					for (const target of ["Agent", "Task", "Workflow", "functions.Agent", "mcp__sub__Task", "mcp__wf__Workflow"]) {
+						assert.equal(subagentModelGuard.isTargetTool(target), true, `subagent-model-guard.isTargetTool must match ${target}`);
+					}
+					assert.equal(subagentModelGuard.isTargetTool("mcp__fs__Read"), false);
+
+					// 17e. [MEDIUM-4] _claude-bash-guard.js, gcs-guard.js, remote-identity-gate.js, subagent-spawn-guard.js
+					for (const shellAlias of ["shell_command", "functions.Bash", "mcp__shell__exec_command"]) {
+						const remoteRes = runClaudeHook("remote-identity-gate.js", {
+							tool_name: shellAlias,
+							tool_input: { command: "gh repo create nextain/r17-public-leak --public" },
+						});
+						assert.equal(remoteRes?.decision, "block", `claude remote-identity-gate.js must block ${shellAlias}`);
+
+						// _claude-bash-guard.js via git-push-guard.js
+						const gitGuardRes = runClaudeHook("git-push-guard.js", {
+							tool_name: shellAlias,
+							tool_input: { command: "git push --force origin main" },
+						});
+						assert.equal(gitGuardRes?.decision, "block", `_claude-bash-guard.js (git-push-guard.js) must block ${shellAlias}`);
+					}
+
+					// gcs-guard.js with explicit config dir via role mode
+					const gcsRoleDir = path.join(tmpBase, "r17-gcs-role");
+					const gcsAdkRoot = path.join(tmpBase, "r17-gcs-adk");
+					fs.mkdirSync(gcsRoleDir, { recursive: true });
+					fs.mkdirSync(path.join(gcsAdkRoot, ".claude", "hooks"), { recursive: true });
+					fs.writeFileSync(path.join(gcsRoleDir, ".naia-role.json"), JSON.stringify({ role: "worker" }));
+					fs.writeFileSync(
+						path.join(gcsAdkRoot, ".claude", "hooks", "gcs-guard.config.json"),
+						JSON.stringify({ buckets: { "r17-archive-bucket": "archive" } }),
+					);
+					for (const shellAlias of ["shell_command", "functions.Bash"]) {
+						const gcsRes = spawnSync(process.execPath, [path.join(ROOT, ".claude", "hooks", "gcs-guard.js")], {
+							input: JSON.stringify({
+								cwd: gcsRoleDir,
+								tool_name: shellAlias,
+								tool_input: { command: "gsutil cp gs://r17-archive-bucket/a.tar.gz /tmp/a.tar.gz" },
+							}),
+							cwd: gcsRoleDir,
+							env: { ...process.env, CLAUDE_PROJECT_DIR: gcsRoleDir, NAIA_ADK_ROOT: gcsAdkRoot },
+							encoding: "utf8",
+						});
+						assert.equal(gcsRes.status, 0, gcsRes.stderr);
+						const gcsOut = gcsRes.stdout.trim() ? JSON.parse(gcsRes.stdout.trim()) : null;
+						assert.equal(gcsOut?.decision, "block", `gcs-guard.js must block ${shellAlias}`);
+					}
+
+					const subagentSpawnGuard = require(path.join(ROOT, ".claude", "hooks", "subagent-spawn-guard.js"));
+					for (const spawnTool of ["mcp__subagent__agent", "mcp__codex__spawn_agent", "Workflow", "functions.Workflow"]) {
+						assert.equal(subagentSpawnGuard.isSpawn(spawnTool), true, `subagent-spawn-guard.isSpawn must return true for ${spawnTool}`);
+					}
+				}
 			}
 		}
 

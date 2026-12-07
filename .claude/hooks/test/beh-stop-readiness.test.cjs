@@ -370,3 +370,47 @@ test("beh-stop fails closed when core BEH modules fail to load and .claude/beh-o
 		fs.rmSync(plainDir, { recursive: true, force: true });
 	}
 });
+
+test("beh-stop inspects symlinked open ledger files and fails closed on dangling symlink ledgers", () => {
+	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "beh-stop-symlink-cwd-"));
+	const external = fs.mkdtempSync(path.join(os.tmpdir(), "beh-stop-symlink-ext-"));
+	try {
+		fs.mkdirSync(path.join(cwd, ".claude"), { recursive: true });
+		fs.writeFileSync(path.join(cwd, ".claude", "beh-on"), "");
+		const ledgerDir = path.join(cwd, ".agents", "work", "ledger");
+		fs.mkdirSync(ledgerDir, { recursive: true });
+
+		const realLedger = path.join(external, "real-ledger.json");
+		fs.writeFileSync(
+			realLedger,
+			JSON.stringify({
+				version: 1,
+				role: "minho",
+				items: [{ id: "sym-1", status: "open" }],
+			}),
+		);
+		const symlinkLedger = path.join(ledgerDir, "linked.json");
+		fs.symlinkSync(realLedger, symlinkLedger);
+
+		const blockedOut = execFileSync(process.execPath, [HOOK_PATH], {
+			input: JSON.stringify({ cwd, session_id: SID, hook_event_name: "Stop" }),
+			encoding: "utf8",
+		});
+		const blocked = JSON.parse(blockedOut);
+		assert.equal(blocked.decision, "block");
+		assert.match(blocked.reason, /1 open ledger item still pending/);
+
+		// Removing the symlink target leaves a dangling symlink -> must fail-closed
+		fs.unlinkSync(realLedger);
+		const danglingOut = execFileSync(process.execPath, [HOOK_PATH], {
+			input: JSON.stringify({ cwd, session_id: SID, hook_event_name: "Stop" }),
+			encoding: "utf8",
+		});
+		const dangling = JSON.parse(danglingOut);
+		assert.equal(dangling.decision, "block");
+		assert.match(dangling.reason, /corrupt|unreadable/i);
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+		fs.rmSync(external, { recursive: true, force: true });
+	}
+});

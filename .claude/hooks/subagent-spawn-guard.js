@@ -27,6 +27,7 @@ const OPT_IN_FILE = "allow-subagents";
 const SPAWN_TOOLS = new Set([
 	"task",
 	"agent",
+	"workflow",
 	"spawn_agent",
 	"multi_agent_v1",
 	"multi_agent_v1__spawn_agent",
@@ -70,9 +71,9 @@ function disabled(env) {
 }
 
 function isSpawn(toolName) {
-	// Hosts namespace the same tool differently (functions.multi_agent_v1).
+	// Hosts namespace the same tool differently (functions.multi_agent_v1, mcp__subagent__agent).
 	const value = String(toolName || "").trim().toLowerCase();
-	return SPAWN_TOOLS.has(value) || SPAWN_TOOLS.has(value.split(/[.:/]/).pop());
+	return SPAWN_TOOLS.has(value) || SPAWN_TOOLS.has(value.split(/(?:[.:/]|__)/).pop());
 }
 
 function normalizeId(value) {

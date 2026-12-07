@@ -25,7 +25,8 @@ function disabled() {
 }
 
 function isTargetTool(toolName) {
-	return TARGET_TOOLS.has(String(toolName || "").trim().toLowerCase());
+	const leaf = String(toolName || "").trim().toLowerCase().split(/(?:[.:/]|__)/).pop();
+	return TARGET_TOOLS.has(leaf);
 }
 
 function normalizeOverrideFile(value) {
