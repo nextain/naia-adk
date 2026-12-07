@@ -13,3 +13,5 @@ jobs:
         with: { node-version: '22' }
       - name: OSS-readiness hard gate (secrets/PII/paths/leaks)
         run: node scripts/oss-readiness.mjs .
+      - name: OSS boundary check (internal paths/rosters/Discord IDs)
+        run: node scripts/check-oss-boundary.mjs

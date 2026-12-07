@@ -3,67 +3,87 @@ import { describe, it } from "node:test"
 import {
   DEFAULT_DOC_OWNER_PATH_RULES,
   DEFAULT_DOC_OWNER_ROLE_LABELS,
+  getDefaultDocOwnerPathRules,
+  getDefaultDocOwnerRoleLabels,
   resolveDocOwner,
 } from "./doc-owner.ts"
 
 describe("resolveDocOwner (문서 담당 에이전트 해석)", () => {
+  it("기본값은 중립(naia)만 포함하며 NAIA_MESSENGER_ROLES에서 동적으로 로스터를 로드한다", () => {
+    assert.deepEqual(DEFAULT_DOC_OWNER_PATH_RULES, { naia: "naia" })
+    assert.deepEqual(DEFAULT_DOC_OWNER_ROLE_LABELS, { naia: { ko: "나이아", en: "Naia" } })
+
+    const dynamicRules = getDefaultDocOwnerPathRules({ NAIA_MESSENGER_ROLES: "planner:플래너,coder:코더" })
+    const dynamicLabels = getDefaultDocOwnerRoleLabels({ NAIA_MESSENGER_ROLES: "planner:플래너,coder:코더" })
+    assert.deepEqual(dynamicRules, { planner: "planner", coder: "coder" })
+    assert.deepEqual(dynamicLabels, {
+      planner: { ko: "플래너", en: "Planner" },
+      coder: { ko: "코더", en: "Coder" },
+    })
+  })
+
   it("YAML frontmatter의 owner > agent > author 순서로 경로 규칙보다 우선한다", () => {
-    const mdOwner = `---\ntitle: 테스트\nowner: jina\nagent: alpha\nauthor: minho\n---\n\n# 본문`
+    const roleLabels = {
+      planner: { ko: "플래너", en: "Planner" },
+      lead: { ko: "리드", en: "Lead" },
+      builder: { ko: "빌더", en: "Builder" },
+    }
+    const mdOwner = `---\ntitle: 테스트\nowner: planner\nagent: lead\nauthor: builder\n---\n\n# 본문`
     const resOwner = resolveDocOwner({
-      path: "common/marketing/post.md",
+      path: "common/naia/post.md",
       markdown: mdOwner,
+      roleLabels,
       locale: "ko",
     })
-    assert.deepEqual(resOwner, { id: "jina", label: "지나", source: "frontmatter" })
+    assert.deepEqual(resOwner, { id: "planner", label: "플래너", source: "frontmatter" })
 
-    const mdAgent = `---\nagent: alpha\nauthor: minho\n---\n\n# 본문`
+    const mdAgent = `---\nagent: lead\nauthor: builder\n---\n\n# 본문`
     const resAgent = resolveDocOwner({
-      path: "common/minho/plan.md",
+      path: "common/builder/plan.md",
       markdown: mdAgent,
+      roleLabels,
       locale: "en",
     })
-    assert.deepEqual(resAgent, { id: "alpha", label: "Alpha", source: "frontmatter" })
+    assert.deepEqual(resAgent, { id: "lead", label: "Lead", source: "frontmatter" })
 
-    const mdAuthor = `---\nauthor: "@minho"\n---\n\n# 본문`
+    const mdAuthor = `---\nauthor: "@builder"\n---\n\n# 본문`
     const resAuthor = resolveDocOwner({
       path: "common/naia/note.md",
       markdown: mdAuthor,
+      roleLabels,
       locale: "ko",
     })
-    assert.deepEqual(resAuthor, { id: "minho", label: "민호", source: "frontmatter" })
+    assert.deepEqual(resAuthor, { id: "builder", label: "빌더", source: "frontmatter" })
   })
 
-  it("frontmatter가 없으면 기본 pathRules로 담당 에이전트를 결정한다", () => {
-    assert.equal(DEFAULT_DOC_OWNER_PATH_RULES.marketing, "naia")
-    assert.equal(DEFAULT_DOC_OWNER_PATH_RULES["brand-marketing"], "naia")
+  it("frontmatter가 없으면 NAIA_MESSENGER_ROLES 또는 주입된 pathRules로 담당 에이전트를 결정한다", () => {
+    const prev = process.env.NAIA_MESSENGER_ROLES
+    process.env.NAIA_MESSENGER_ROLES = "naia:나이아,builder:빌더,reviewer:리뷰어"
+    try {
+      const naiaRes = resolveDocOwner({
+        path: "common/naia/radio-post.md",
+        markdown: "# 초안",
+        locale: "ko",
+      })
+      assert.deepEqual(naiaRes, { id: "naia", label: "나이아", source: "path" })
 
-    const marketingRes = resolveDocOwner({
-      path: "common/marketing/naia-web-bridge-radio-post-20261204.md",
-      markdown: "# 마케팅 초안",
-      locale: "ko",
-    })
-    assert.deepEqual(marketingRes, { id: "naia", label: "나이아", source: "path" })
+      const builderRes = resolveDocOwner({
+        path: "common/builder/plan.md",
+        markdown: "# 계획",
+        locale: "ko",
+      })
+      assert.deepEqual(builderRes, { id: "builder", label: "빌더", source: "path" })
 
-    const brandMktRes = resolveDocOwner({
-      path: "common/brand-marketing/campaign.md",
-      markdown: "# 캠페인",
-      locale: "en",
-    })
-    assert.deepEqual(brandMktRes, { id: "naia", label: "Naia", source: "path" })
-
-    const minhoRes = resolveDocOwner({
-      path: "common/minho/ax-doc-owner-note-mention-plan-20261204.md",
-      markdown: "# 계획",
-      locale: "ko",
-    })
-    assert.deepEqual(minhoRes, { id: "minho", label: "민호", source: "path" })
-
-    const junRes = resolveDocOwner({
-      path: "jun/weekly.md",
-      markdown: "# 주간 보고",
-      locale: "en",
-    })
-    assert.deepEqual(junRes, { id: "jun", label: "Jun", source: "path" })
+      const reviewerRes = resolveDocOwner({
+        path: "reviewer/weekly.md",
+        markdown: "# 주간 보고",
+        locale: "en",
+      })
+      assert.deepEqual(reviewerRes, { id: "reviewer", label: "Reviewer", source: "path" })
+    } finally {
+      if (prev === undefined) delete process.env.NAIA_MESSENGER_ROLES
+      else process.env.NAIA_MESSENGER_ROLES = prev
+    }
   })
 
   it("멀티테넌트 커스텀 pathRules와 roleLabels 주입을 지원한다", () => {

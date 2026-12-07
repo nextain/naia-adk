@@ -168,17 +168,24 @@ describe("Notes API 함수 동작 시험", () => {
       return new Response(JSON.stringify({ ok: true, note: { id: "new-id" } }), { status: 201 })
     }
 
-    const res = await createNote({
-      source: "adk",
-      path: "common/marketing/post.md",
-      quote: null,
-      body: "@나이아 확인 부탁해요. @alpha 도 같이 봐주세요 @naia",
-      fetchFn: fakeFetch,
-    })
+    const prev = process.env.NAIA_MESSENGER_ROLES
+    process.env.NAIA_MESSENGER_ROLES = "naia:나이아,planner:플래너"
+    try {
+      const res = await createNote({
+        source: "adk",
+        path: "common/naia/post.md",
+        quote: null,
+        body: "@나이아 확인 부탁해요. @planner 도 같이 봐주세요 @naia",
+        fetchFn: fakeFetch,
+      })
 
-    assert.equal(res.ok, true)
-    const parsed = JSON.parse(capturedBody)
-    assert.deepEqual(parsed.mentions, ["naia", "alpha"])
+      assert.equal(res.ok, true)
+      const parsed = JSON.parse(capturedBody)
+      assert.deepEqual(parsed.mentions, ["naia", "planner"])
+    } finally {
+      if (prev === undefined) delete process.env.NAIA_MESSENGER_ROLES
+      else process.env.NAIA_MESSENGER_ROLES = prev
+    }
   })
 })
 

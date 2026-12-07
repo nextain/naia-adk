@@ -11,7 +11,7 @@
     "project",
     "group"
   ],
-  "owner": "nextain",
+  "owner": "community",
   "responsible_human": "maintainer",
   "base_commit": "0.1.0",
   "paths": {
@@ -39,7 +39,7 @@
     "denied_roots": [
       "keys",
       "data-private",
-      "naia-settings/.keys"
+      ".keys"
     ],
     "actions": [
       "read",

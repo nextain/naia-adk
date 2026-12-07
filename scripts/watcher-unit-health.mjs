@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Watcher systemd unit failure monitor (`naia-*` / `minho-*`).
+ * Watcher systemd unit failure monitor (configured unit patterns, e.g. `naia-*`).
  *
  * - Inspects `systemd --user` watcher units matching configured patterns
- *   (default `['naia-*', 'minho-*']`, excluding transient worker units `*-worker-*`).
+ *   (default `['naia-*']` or `NAIA_WATCHER_UNIT_PATTERNS`, excluding transient worker units `*-worker-*`).
  * - Tracks consecutive failure count (`streak`) in state file (protected by `withPidLock`).
  * - When a unit is `failed` (`activeState === 'failed'`) OR reaches `N` consecutive
  *   failures (`streak >= failureThreshold`, default `N = 2`): writes a wake file into
@@ -29,8 +29,15 @@ const execFileAsync = promisify(execFile);
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const digest = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 24);
 
-export const DEFAULT_PATTERNS = ['naia-*', 'minho-*'];
+export const DEFAULT_PATTERNS = ['naia-*'];
 export const DEFAULT_EXCLUDE_PATTERNS = ['*-worker-*', 'worker-*'];
+
+export function resolveDefaultPatterns(env = process.env) {
+  const raw = String(env?.NAIA_WATCHER_UNIT_PATTERNS ?? '').trim();
+  if (!raw) return [...DEFAULT_PATTERNS];
+  const parsed = raw.split(',').map((p) => p.trim()).filter(Boolean);
+  return parsed.length > 0 ? parsed : [...DEFAULT_PATTERNS];
+}
 
 function globToRegExp(glob) {
   const escaped = String(glob)
@@ -223,7 +230,7 @@ export async function checkWatcherUnits(config, {
   log = () => {},
 } = {}) {
   validateWatcherUnitConfig(config);
-  const patterns = config.patterns ?? DEFAULT_PATTERNS;
+  const patterns = config.patterns ?? resolveDefaultPatterns();
   const excludePatterns = config.excludePatterns ?? DEFAULT_EXCLUDE_PATTERNS;
   const failureThreshold = config.failureThreshold ?? 2;
   const escalationAfterStreak = config.escalationAfterStreak ?? 2; // > 2 means 3+ consecutive checks

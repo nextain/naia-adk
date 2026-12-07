@@ -37,7 +37,7 @@
   "architecture_rules": {
     "modification_levels": {
       "L1_independent": "docs-work-logs (personal folders)",
-      "L2_conditional": "docs-nextain, docs-business, example.com, project-any-llm"
+      "L2_conditional": "docs-org, docs-business, example.com, project-any-llm"
     }
   },
   "ai_workflow": {

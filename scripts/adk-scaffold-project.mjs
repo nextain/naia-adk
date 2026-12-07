@@ -125,6 +125,8 @@ export function scaffoldAdkInstance({
   name = null,
   owner,
   responsibleHuman,
+  roles = null,
+  readerInstance = null,
 }) {
   if (kind === 'project') {
     return scaffoldProjectAdk({ targetDir, name: name || id, id, owner, responsibleHuman });
@@ -212,6 +214,16 @@ export function scaffoldAdkInstance({
     };
     fs.writeFileSync(path.join(resolvedTarget, 'agent.json'), JSON.stringify(agentJson, null, 2) + '\n', 'utf8');
   } else if (effectiveKind === 'group') {
+    const rawEnvRoles = String(process.env.NAIA_MESSENGER_ROLES ?? '').trim();
+    const envRoles = rawEnvRoles
+      ? rawEnvRoles.split(',').map((part) => part.split(':')[0].trim()).filter(Boolean)
+      : [];
+    const effectiveRoles = Array.isArray(roles) && roles.length > 0
+      ? roles.map((r) => String(r).trim()).filter(Boolean)
+      : envRoles.length > 0
+        ? envRoles
+        : ['lead', 'builder', 'reviewer', 'assistant'];
+    const effectiveReaderInstance = String(readerInstance || effectiveRoles[0] || 'lead').trim();
     baseManifest.permissions.allowed_roots.push('agents', 'projects');
     baseManifest.group_config = {
       members: [{ user_id: String(responsibleHuman).trim(), access: 'owner' }],
@@ -229,7 +241,7 @@ export function scaffoldAdkInstance({
     }
     fs.writeFileSync(
       path.join(resolvedTarget, 'channels.yaml'),
-      `schemaVersion: 1\ncompany: ${String(owner).trim()}\nroles: [minho, jina, alpha, naia]\nservers:\n  - key: internal\n    channels: []\n  - key: customer\n    channels: []\n`,
+      `schemaVersion: 1\ncompany: ${String(owner).trim()}\nroles: [${effectiveRoles.join(', ')}]\nservers:\n  - key: internal\n    channels: []\n  - key: customer\n    channels: []\n`,
       'utf8',
     );
     fs.writeFileSync(
@@ -246,7 +258,7 @@ export function scaffoldAdkInstance({
             },
           },
           allowedUserIds: ['9000000000000000001'],
-          readerInstance: 'minho',
+          readerInstance: effectiveReaderInstance,
         },
         null,
         2,
@@ -274,6 +286,8 @@ function parseArgs(argv) {
     else if (a === '--responsible' || a === '--responsible-human') opts.responsibleHuman = argv[++i];
     else if (a === '--description') opts.description = argv[++i];
     else if (a === '--date') opts.date = argv[++i];
+    else if (a === '--roles') opts.roles = String(argv[++i] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a === '--reader-instance') opts.readerInstance = argv[++i];
   }
   return opts;
 }
