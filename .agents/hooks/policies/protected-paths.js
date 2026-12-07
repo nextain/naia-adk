@@ -28,29 +28,72 @@ function normalizeList(list) {
 }
 
 function readList(dir) {
+	const file = path.join(dir, POLICY_RELATIVE);
+	if (!fs.existsSync(file)) return null;
 	try {
-		const parsed = JSON.parse(fs.readFileSync(path.join(dir, POLICY_RELATIVE), "utf8"));
-		return parsed && typeof parsed === "object" ? normalizeList(parsed.protected_paths) : null;
-	} catch {
-		return null;
+		const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Array.isArray(parsed.protected_paths)) {
+			return { error: `invalid protected-paths policy schema: ${file}` };
+		}
+		return { list: normalizeList(parsed.protected_paths) };
+	} catch (err) {
+		return { error: `failed to read/parse protected-paths policy (${file}): ${(err && err.message) || err}` };
 	}
 }
 
-/** Nearest policy file from cwd upward, then this workspace. → { root, list } (empty list when none). */
+/** Resolve symlinks via fs.realpathSync, falling back to the nearest existing ancestor for not-yet-created paths. */
+function realPathWithAncestor(targetPath) {
+	const resolved = path.resolve(targetPath);
+	try {
+		return fs.realpathSync(resolved);
+	} catch {
+		const tail = [];
+		let cur = resolved;
+		for (;;) {
+			const parent = path.dirname(cur);
+			if (parent === cur) return resolved;
+			tail.unshift(path.basename(cur));
+			cur = parent;
+			try {
+				const realBase = fs.realpathSync(cur);
+				return path.join(realBase, ...tail);
+			} catch {
+				// continue walking upward
+			}
+		}
+	}
+}
+
+function slash(p) {
+	return p.replace(/\\/g, "/");
+}
+
+function policyError(msg) {
+	return `[Harness] 보호 경로 정책 오류 (fail-closed): ${msg}\n\n.agents/context/protected-paths.json 을 읽거나 해석할 수 없어 안전을 위해 차단합니다.`;
+}
+
+/** Nearest policy file from cwd upward, then this workspace. → { root, list, error? } (empty list when no policy file exists). */
 function loadProtectedPaths(cwd, opts) {
 	if (opts && Array.isArray(opts.protectedPaths)) {
 		return { root: path.resolve((opts.root || cwd || process.cwd())), list: normalizeList(opts.protectedPaths) };
 	}
 	let cur = path.resolve(cwd || process.cwd());
 	for (;;) {
-		const list = readList(cur);
-		if (list) return { root: cur, list };
+		const found = readList(cur);
+		if (found) {
+			if (found.error) return { root: cur, list: [], error: found.error };
+			return { root: cur, list: found.list };
+		}
 		const parent = path.dirname(cur);
 		if (parent === cur) break;
 		cur = parent;
 	}
-	const list = readList(WORKSPACE_ROOT);
-	return list ? { root: WORKSPACE_ROOT, list } : { root: WORKSPACE_ROOT, list: [] };
+	const found = readList(WORKSPACE_ROOT);
+	if (found) {
+		if (found.error) return { root: WORKSPACE_ROOT, list: [], error: found.error };
+		return { root: WORKSPACE_ROOT, list: found.list };
+	}
+	return { root: WORKSPACE_ROOT, list: [] };
 }
 
 function reserved(p) {
@@ -63,17 +106,28 @@ function candidatePaths(data) {
 		.filter((value) => typeof value === "string" && value.length > 0);
 }
 
+function pathMatchesTarget(absPath, root, entry) {
+	const logicalAbs = slash(path.resolve(absPath));
+	const logicalTarget = slash(path.resolve(root, entry));
+	if (logicalAbs === logicalTarget || logicalAbs.startsWith(`${logicalTarget}/`) || logicalAbs.endsWith(`/${entry}`)) {
+		return true;
+	}
+	const realAbs = slash(realPathWithAncestor(absPath));
+	const realTarget = slash(realPathWithAncestor(path.resolve(root, entry)));
+	return realAbs === realTarget || realAbs.startsWith(`${realTarget}/`) || realAbs.endsWith(`/${entry}`);
+}
+
 /** An entry matches a file when it is that file, a directory containing it, or a trailing path segment of it. */
 function editPath(data, opts) {
 	const cwd = (data && data.cwd) || (opts && opts.cwd) || process.cwd();
-	const { root, list } = loadProtectedPaths(cwd, opts);
+	const loaded = loadProtectedPaths(cwd, opts);
+	if (loaded.error) return { block: policyError(loaded.error) };
+	const { root, list } = loaded;
 	if (!list.length) return null;
 	for (const file of candidatePaths(data)) {
 		const abs = path.resolve(cwd, file);
-		const slashed = abs.replace(/\\/g, "/");
 		for (const entry of list) {
-			const target = path.resolve(root, entry).replace(/\\/g, "/");
-			if (slashed === target || slashed.startsWith(`${target}/`) || slashed.endsWith(`/${entry}`)) {
+			if (pathMatchesTarget(abs, root, entry)) {
 				return { block: reserved(entry) };
 			}
 		}
@@ -143,13 +197,12 @@ function underTarget(abs, target) {
 function matchesEntry(token, cwd, root, entry) {
 	const slashed = token.replace(/\\/g, "/");
 	if (slashed.includes(entry)) return true;
-	const target = path.resolve(root, entry).replace(/\\/g, "/");
 	// `--opt=value` and redirections keep the operand after the last `=`, `<` or `>`.
 	const operands = new Set([slashed, slashed.slice(slashed.search(/[=<>][^=<>]*$/) + 1)]);
 	for (const operand of operands) {
 		if (!operand || operand.startsWith("-") || /[$`]/.test(operand)) continue;
-		const abs = path.resolve(cwd, operand).replace(/\\/g, "/");
-		if (underTarget(abs, target) || abs.endsWith(`/${entry}`)) return true;
+		const abs = path.resolve(cwd, operand);
+		if (pathMatchesTarget(abs, root, entry)) return true;
 	}
 	return false;
 }
@@ -183,7 +236,9 @@ function scanCommand(command, cwd, root, list, depth) {
 
 function commandPath(command, opts) {
 	const cwd = path.resolve((opts && opts.cwd) || process.cwd());
-	const { root, list } = loadProtectedPaths(cwd, opts);
+	const loaded = loadProtectedPaths(cwd, opts);
+	if (loaded.error) return { reason: policyError(loaded.error) };
+	const { root, list } = loaded;
 	if (!list.length) return null;
 	const entry = scanCommand(command, cwd, root, list, 0);
 	return entry ? { reason: reserved(entry) } : null;
@@ -201,19 +256,31 @@ function readPath(data, opts) {
 	const tool = (data && data.tool_name) || "";
 	if (!READ_TOOLS.has(tool)) return null;
 	const cwd = path.resolve((data && data.cwd) || (opts && opts.cwd) || process.cwd());
-	const { root, list } = loadProtectedPaths(cwd, opts);
+	const loaded = loadProtectedPaths(cwd, opts);
+	if (loaded.error) return { block: policyError(loaded.error) };
+	const { root, list } = loaded;
 	if (!list.length) return null;
 	const input = (data && (data.tool_input || data.parameters)) || {};
-	const targets = list.map((entry) => ({ entry, target: path.resolve(root, entry).replace(/\\/g, "/") }));
-	const hit = (abs) => targets.find(({ entry, target }) => underTarget(abs, target) || abs.endsWith(`/${entry}`));
+	const targets = list.map((entry) => ({
+		entry,
+		target: slash(path.resolve(root, entry)),
+		realTarget: slash(realPathWithAncestor(path.resolve(root, entry))),
+	}));
+	const hit = (abs) => {
+		const logicalAbs = slash(path.resolve(abs));
+		const realAbs = slash(realPathWithAncestor(abs));
+		return targets.find(({ entry, target, realTarget }) =>
+			underTarget(logicalAbs, target) || logicalAbs.endsWith(`/${entry}`) ||
+			underTarget(realAbs, realTarget) || realAbs.endsWith(`/${entry}`));
+	};
 	if (tool === "Read" || tool === "NotebookRead") {
 		for (const file of candidatePaths(data)) {
-			const found = hit(path.resolve(cwd, file).replace(/\\/g, "/"));
+			const found = hit(path.resolve(cwd, file));
 			if (found) return { block: reserved(found.entry) };
 		}
 		return null;
 	}
-	const base = path.resolve(cwd, typeof input.path === "string" && input.path ? input.path : ".").replace(/\\/g, "/");
+	const base = path.resolve(cwd, typeof input.path === "string" && input.path ? input.path : ".");
 	const inside = hit(base);
 	if (inside) return { block: reserved(inside.entry) };
 	// Glob's `pattern` and Grep's `glob` are file patterns; Grep's `pattern` is a regex over contents.
@@ -222,15 +289,17 @@ function readPath(data, opts) {
 		const text = filePattern.replace(/\\/g, "/");
 		const named = targets.find(({ entry }) => text.includes(entry));
 		if (named) return { block: reserved(named.entry) };
-		const abs = path.resolve(base, text).replace(/\\/g, "/");
-		const globbed = hit(abs.replace(/[*?[{].*$/, "").replace(/\/$/, ""));
+		const abs = path.resolve(base, text);
+		const globbed = hit(slash(abs).replace(/[*?[{].*$/, "").replace(/\/$/, ""));
 		if (globbed) return { block: reserved(globbed.entry) };
 	}
 	if (tool === "Grep" && (input.output_mode || "files_with_matches") === "content") {
-		const above = targets.find(({ target }) => underTarget(target, base));
+		const logicalBase = slash(base);
+		const realBase = slash(realPathWithAncestor(base));
+		const above = targets.find(({ target, realTarget }) => underTarget(target, logicalBase) || underTarget(realTarget, realBase));
 		if (above) return { block: reserved(above.entry) };
 	}
 	return null;
 }
 
-module.exports = { editPath, readPath, commandPath, loadProtectedPaths, structureText, POLICY_RELATIVE };
+module.exports = { editPath, readPath, commandPath, loadProtectedPaths, realPathWithAncestor, structureText, POLICY_RELATIVE };

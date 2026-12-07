@@ -449,9 +449,13 @@ function onTool(envelope) {
 	const tail = hold.exhausted
 		? " 이 예약은 소진됐습니다. 더 돌 필요가 없으면 scheduler_delete 로 지우십시오."
 		: "";
+	const permissionDecisionReason = `[scheduled-task-gate] ${hold.identity}: ${hold.reason} 이번 회차는 아무 일도 하지 말고 한 줄로 끝내십시오.${tail}`;
 	process.stdout.write(`${JSON.stringify({
-		decision: "deny",
-		reason: `[scheduled-task-gate] ${hold.identity}: ${hold.reason} 이번 회차는 아무 일도 하지 말고 한 줄로 끝내십시오.${tail}`,
+		hookSpecificOutput: {
+			hookEventName: "PreToolUse",
+			permissionDecision: "deny",
+			permissionDecisionReason,
+		},
 	})}\n`);
 }
 

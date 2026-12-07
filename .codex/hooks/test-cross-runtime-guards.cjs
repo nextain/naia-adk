@@ -1,0 +1,210 @@
+#!/usr/bin/env node
+"use strict";
+
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const ROOT = path.resolve(__dirname, "..", "..");
+const protectedPaths = require(path.join(ROOT, ".agents", "hooks", "policies", "protected-paths.js"));
+const sessionContractGate = require(path.join(ROOT, ".codex", "hooks", "session-contract-gate.cjs"));
+const REMOTE_GATE_PATH = path.join(ROOT, ".codex", "hooks", "remote-identity-gate.cjs");
+
+async function main() {
+	const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "r3c1-cross-guards-"));
+	try {
+		// 1. protected-paths.js: malformed policy file must fail-closed (not silently [])
+		{
+			const ws = path.join(tmpBase, "malformed-policy");
+			fs.mkdirSync(path.join(ws, ".agents", "context"), { recursive: true });
+			fs.writeFileSync(path.join(ws, ".agents", "context", "protected-paths.json"), "{ invalid json");
+
+			const loaded = protectedPaths.loadProtectedPaths(ws, {});
+			assert.ok(loaded.error, "malformed protected-paths.json must set error on loadProtectedPaths");
+
+			const editRes = protectedPaths.editPath({ cwd: ws, tool_input: { file_path: path.join(ws, "README.md") } }, { cwd: ws });
+			assert.ok(editRes && editRes.block, "editPath must fail-closed on malformed policy");
+
+			const readRes = protectedPaths.readPath({ tool_name: "Read", cwd: ws, tool_input: { file_path: path.join(ws, "README.md") } }, { cwd: ws });
+			assert.ok(readRes && readRes.block, "readPath must fail-closed on malformed policy");
+
+			const cmdRes = protectedPaths.commandPath("cat README.md", { cwd: ws });
+			assert.ok(cmdRes && cmdRes.reason, "commandPath must fail-closed on malformed policy");
+		}
+
+		// 2. protected-paths.js: symlink escape (file symlink + dir symlink with non-existent child)
+		{
+			const ws = path.join(tmpBase, "symlink-escape");
+			fs.mkdirSync(path.join(ws, ".agents", "context"), { recursive: true });
+			fs.mkdirSync(path.join(ws, "secrets"), { recursive: true });
+			fs.mkdirSync(path.join(ws, "private-dir"), { recursive: true });
+			fs.writeFileSync(path.join(ws, "secrets", "human-only.md"), "top secret");
+			fs.writeFileSync(path.join(ws, ".agents", "context", "protected-paths.json"), JSON.stringify({
+				protected_paths: ["secrets/human-only.md", "private-dir"],
+			}));
+
+			const fileLink = path.join(ws, "harmless-link.md");
+			fs.symlinkSync(path.join(ws, "secrets", "human-only.md"), fileLink);
+
+			const dirLink = path.join(ws, "harmless-dir");
+			fs.symlinkSync(path.join(ws, "private-dir"), dirLink);
+			const nonExistentViaLink = path.join(dirLink, "brand-new.txt");
+
+			assert.match(
+				protectedPaths.editPath({ cwd: ws, tool_input: { file_path: fileLink } }, { cwd: ws })?.block || "",
+				/보호 경로 차단/,
+				"editPath must block symlink to protected file",
+			);
+			assert.match(
+				protectedPaths.editPath({ cwd: ws, tool_input: { file_path: nonExistentViaLink } }, { cwd: ws })?.block || "",
+				/보호 경로 차단/,
+				"editPath must block non-existent child under symlinked protected dir",
+			);
+			assert.match(
+				protectedPaths.readPath({ tool_name: "Read", cwd: ws, tool_input: { file_path: fileLink } }, { cwd: ws })?.block || "",
+				/보호 경로 차단/,
+				"readPath must block Read through symlink to protected file",
+			);
+			assert.match(
+				protectedPaths.commandPath(`cat ${fileLink}`, { cwd: ws })?.reason || "",
+				/보호 경로 차단/,
+				"commandPath must block shell access through symlink to protected file",
+			);
+			assert.match(
+				protectedPaths.commandPath(`touch ${nonExistentViaLink}`, { cwd: ws })?.reason || "",
+				/보호 경로 차단/,
+				"commandPath must block shell write through symlinked protected dir",
+			);
+		}
+
+		// 3. .codex/hooks/remote-identity-gate.cjs: fail-closed on malformed JSON and roleMode policy verification
+		{
+			const malformed = spawnSync(process.execPath, [REMOTE_GATE_PATH], {
+				input: "{not-json",
+				encoding: "utf8",
+				cwd: tmpBase,
+			});
+			assert.equal(malformed.status, 0, malformed.stderr);
+			const out = malformed.stdout.trim() ? JSON.parse(malformed.stdout.trim()) : null;
+			assert.equal(out?.decision, "block", "remote-identity-gate.cjs must fail-closed on malformed JSON");
+
+			// roleMode (.naia-role.json exists) with missing ADK project-index.yaml must fail-closed on git push
+			const roleDir = path.join(tmpBase, "role-missing-policy");
+			fs.mkdirSync(roleDir, { recursive: true });
+			fs.writeFileSync(path.join(roleDir, ".naia-role.json"), JSON.stringify({ role: "worker" }));
+			const rolePush = spawnSync(process.execPath, [REMOTE_GATE_PATH], {
+				input: JSON.stringify({
+					tool_name: "shell_command",
+					cwd: roleDir,
+					tool_input: { command: "git push origin main" },
+				}),
+				encoding: "utf8",
+				cwd: roleDir,
+				env: { ...process.env, NAIA_ADK_ROOT: roleDir, CLAUDE_PROJECT_DIR: roleDir },
+			});
+			assert.equal(rolePush.status, 0, rolePush.stderr);
+			const roleOut = rolePush.stdout.trim() ? JSON.parse(rolePush.stdout.trim()) : null;
+			assert.equal(roleOut?.decision, "block", "remote-identity-gate.cjs must fail-closed in roleMode when ADK policy is missing");
+		}
+
+		// 4. .codex/hooks/session-contract-gate.cjs: enforces protected-paths, bash-git, bash-external
+		{
+			const ws = path.join(tmpBase, "session-gate-policies");
+			fs.mkdirSync(path.join(ws, ".agents", "context"), { recursive: true });
+			fs.mkdirSync(path.join(ws, ".codex"), { recursive: true });
+			fs.writeFileSync(path.join(ws, ".agents", "context", "agents-rules.json"), "{}");
+			fs.writeFileSync(path.join(ws, ".codex", "hooks.json"), "{}");
+			fs.writeFileSync(path.join(ws, ".agents", "context", "protected-paths.json"), JSON.stringify({
+				protected_paths: ["secrets/human-only.md"],
+			}));
+			const env = { ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "" };
+			const deps = { resolveHookProjectRoot: () => ws };
+
+			// protected-paths via shell & file mutation
+			const protCmd = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r3c1",
+				tool_name: "Bash",
+				tool_input: { command: "cat secrets/human-only.md" },
+			}, env, deps);
+			assert.equal(protCmd?.decision, "block", "session-contract-gate must block protected-paths shell command");
+			assert.match(protCmd.reason, /보호 경로 차단/);
+
+			const protEdit = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r3c1",
+				tool_name: "Write",
+				tool_input: { file_path: path.join(ws, "secrets", "human-only.md"), content: "x" },
+			}, env, deps);
+			assert.equal(protEdit?.decision, "block", "session-contract-gate must block protected-paths file mutation");
+			assert.match(protEdit.reason, /보호 경로 차단/);
+
+			// bash-git: destructiveGit & gitPush --force
+			const resetHard = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r3c1",
+				tool_name: "Bash",
+				tool_input: { command: "git reset --hard HEAD~1" },
+			}, env, deps);
+			assert.equal(resetHard?.decision, "block", "session-contract-gate must block destructiveGit");
+			assert.match(resetHard.reason, /파괴적 git/);
+
+			const forcePush = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r3c1",
+				tool_name: "Bash",
+				tool_input: { command: "git push --force origin main" },
+			}, env, deps);
+			assert.equal(forcePush?.decision, "block", "session-contract-gate must block force push");
+
+			// bash-external: emailSend & prGuard --admin
+			const email = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r3c1",
+				tool_name: "Bash",
+				tool_input: { command: "node send.js send" },
+			}, env, deps);
+			assert.equal(email?.decision, "block", "session-contract-gate must block emailSend");
+			assert.match(email.reason, /외부 이메일 발송 차단/);
+
+			const prAdmin = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r3c1",
+				tool_name: "Bash",
+				tool_input: { command: "gh pr merge 12 --admin" },
+			}, env, deps);
+			assert.equal(prAdmin?.decision, "block", "session-contract-gate must block gh pr merge --admin");
+			assert.match(prAdmin.reason, /관리자 우회 병합 차단/);
+
+			// 5. .opencode/plugins/session-contract-gate.js: blocks protected-paths read too!
+			const { SessionContractGate } = await import(path.join(ROOT, ".opencode", "plugins", "session-contract-gate.js"));
+			const hooks = await SessionContractGate({ directory: ws }, {
+				root: ROOT,
+				gate: sessionContractGate,
+				env,
+				dependencies: deps,
+			});
+			await assert.rejects(
+				hooks["tool.execute.before"]({ tool: "read", sessionID: "ses-r3c1", callID: "c1" }, { args: { filePath: path.join(ws, "secrets", "human-only.md") } }),
+				/보호 경로 차단/,
+				"opencode session-contract-gate plugin must block protected-paths reads",
+			);
+			await assert.rejects(
+				hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses-r3c1", callID: "c2" }, { args: { command: "git reset --hard" } }),
+				/파괴적 git/,
+				"opencode session-contract-gate plugin must block destructiveGit",
+			);
+		}
+
+		console.log("test-cross-runtime-guards: PASS");
+	} finally {
+		fs.rmSync(tmpBase, { recursive: true, force: true });
+	}
+}
+
+main().catch((err) => {
+	console.error(err);
+	process.exit(1);
+});
