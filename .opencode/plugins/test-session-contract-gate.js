@@ -20,6 +20,9 @@ assert.equal(edit.tool_input.file_path, "/repo/a.txt", "opencode filePath become
 assert.equal(toGateEvent({ tool: "multiedit", sessionID: "s", callID: "c" }, { filePath: "/repo/a.txt" }, "/repo").tool_name, "Edit");
 assert.equal(toGateEvent({ tool: "write", sessionID: "s", callID: "c" }, { filePath: "/repo/a.txt", content: "" }, "/repo").tool_name, "Write");
 assert.equal(toGateEvent({ tool: "apply_patch", sessionID: "s", callID: "c" }, { patchText: "*** Begin Patch" }, "/repo").tool_input.patch, "*** Begin Patch");
+const webfetch = toGateEvent({ tool: "webfetch", sessionID: "s", callID: "c" }, { url: "https://example.com" }, "/repo");
+assert.equal(webfetch.tool_name, "WebFetch");
+assert.equal(webfetch.tool_input.url, "https://example.com");
 
 // ── verdict application with an injected gate ──
 {

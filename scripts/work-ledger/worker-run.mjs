@@ -4,10 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, open, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkIndependentReviewer, commandDigest, resolveWorkerStep, workerProfilePath } from "./worker-profile.mjs";
 import { isInitialCapacityRefusal, isNativeResult, openWorkerPrompt, readNativeResult } from "./native-session-result.mjs";
+import { validateRequiredSkills } from "../check-skills-index.mjs";
+import { evaluateReviewPreflight } from "../../.agents/skills/review-pass/scripts/review-preflight.mjs";
 import {
   changeLedger,
   isWorkerItem,
@@ -304,6 +306,91 @@ function recordWorkerEnd(ledger, worker, ended) {
   }
 }
 
+function parseRequiredSkillsList(raw) {
+  if (typeof raw === "string") return raw.split(",").map((s) => s.trim()).filter(Boolean);
+  if (Array.isArray(raw)) return raw;
+  return [];
+}
+
+function assertRequiredSkillsAvailable(root, skills) {
+  const list = parseRequiredSkillsList(skills);
+  if (!list.length) return;
+  const check = validateRequiredSkills(root, list);
+  if (!check.ok) {
+    const err = new Error(
+      `ERR_MISSING_REQUIRED_SKILLS: missing or unindexed required skills: ${[...check.missing, ...check.invalid.map(String)].join(", ")}`,
+    );
+    err.code = "ERR_MISSING_REQUIRED_SKILLS";
+    throw err;
+  }
+}
+
+export async function evaluatePostworkGate({
+  workCwd,
+  resultPath,
+  preflightBase = null,
+  verificationTier = null,
+  verificationReceipt = null,
+} = {}) {
+  let reviewPreflight = null;
+  if (preflightBase) {
+    try {
+      const report = evaluateReviewPreflight({ root: workCwd, base: preflightBase });
+      reviewPreflight = {
+        verdict: report.verdict,
+        reason: report.reason,
+        complexity_sha256: report.complexitySha256,
+      };
+      if (report.verdict === "NOT_CLEAN") {
+        return {
+          passed: false,
+          reason: "review-preflight-not-clean",
+          verification_tier: verificationTier || null,
+          review_preflight: reviewPreflight,
+        };
+      }
+    } catch (error) {
+      return {
+        passed: false,
+        reason: `review-preflight-error:${error.message}`,
+        verification_tier: verificationTier || null,
+        review_preflight: null,
+      };
+    }
+  }
+
+  if (verificationTier) {
+    const tier = String(verificationTier).trim().toUpperCase();
+    const requiresReceipt = tier === "T2" || tier === "T3";
+    if (requiresReceipt) {
+      let hasReceipt = Boolean(typeof verificationReceipt === "string" && verificationReceipt.trim());
+      if (!hasReceipt && resultPath) {
+        try {
+          const body = await readFile(resultPath, "utf8");
+          hasReceipt = /(?:^|\n)#{1,3}\s+Verification\b|\bverification_tier\s*[:=]|\bverification_receipt\s*[:=]/im.test(body);
+        } catch {
+          hasReceipt = false;
+        }
+      }
+      if (!hasReceipt) {
+        return {
+          passed: false,
+          reason: "postwork-verification-missing",
+          verification_tier: tier,
+          review_preflight: reviewPreflight,
+        };
+      }
+    }
+  }
+
+  return {
+    passed: true,
+    reason: null,
+    verification_tier: verificationTier ? String(verificationTier).trim().toUpperCase() : null,
+    review_preflight: reviewPreflight,
+  };
+}
+
 export async function finishWorkerRun(
   opts,
   { now, clock = now === undefined ? Date.now : () => now } = {},
@@ -363,6 +450,24 @@ export async function finishWorkerRun(
   }
 
   const endedIso = new Date(clock()).toISOString();
+  const preflightBase = opts["preflight-base"] ?? opts.preflightBase ?? existing.preflight_base ?? null;
+  const verificationTier = opts["verification-tier"] ?? opts.verificationTier ?? existing.verification_tier ?? null;
+  const verificationReceipt = opts["verification-receipt"] ?? opts.verificationReceipt ?? opts["postwork-receipt"] ?? null;
+  let postworkGate = null;
+  if (nextStatus === "done" && (preflightBase || verificationTier)) {
+    postworkGate = await evaluatePostworkGate({
+      workCwd,
+      resultPath: effectiveResult,
+      preflightBase,
+      verificationTier,
+      verificationReceipt,
+    });
+    if (!postworkGate.passed) {
+      nextStatus = "failed";
+      nextReason = postworkGate.reason;
+    }
+  }
+
   return changeLedger(root, role, async (l) => {
     const item = l.items.find((i) => i.id === id);
     if (!item) throw new Error(`Unknown worker run: ${id}`);
@@ -381,6 +486,17 @@ export async function finishWorkerRun(
     item.exit = exitCode;
     item.reason = nextReason;
     item.launch_pending = false;
+    if (postworkGate) {
+      item.postwork_gate = {
+        passed: postworkGate.passed,
+        checked_at: endedIso,
+        ...(postworkGate.verification_tier ? { verification_tier: postworkGate.verification_tier } : {}),
+        ...(postworkGate.reason ? { reason: postworkGate.reason } : {}),
+      };
+      if (postworkGate.review_preflight) {
+        item.review_preflight = postworkGate.review_preflight;
+      }
+    }
     delete item.sensor_controller;
     delete item.dispatch_controller;
     if (effectiveResult !== existing.result) item.result = effectiveResult;
@@ -745,11 +861,18 @@ export async function startWorkerRun(
   } else if (!Array.isArray(command) || !command.length) {
     throw new Error("worker-run requires -- <command...>");
   }
+  if (opts["required-skills"] !== undefined) {
+    assertRequiredSkillsAvailable(root, opts["required-skills"]);
+  }
   if (requireParent || (parent && !supervised)) {
     const ledger = await readLedger(root, role).catch(error => {
       if (error.code === "ENOENT") return null;
       throw error;
     });
+    const parentCard = ledger?.items.find((item) => item.id === parent && !isWorkerItem(item));
+    if (parentCard?.required_skills) {
+      assertRequiredSkillsAvailable(root, parentCard.required_skills);
+    }
     if (requireParent) {
       const { card, step, producer } = cardContext(ledger);
       if (profileFile) {
@@ -865,6 +988,8 @@ export async function startWorkerRun(
         ? { dispatch_controller: { pid: process.pid, start_token: processStart(process.pid) } } : {}),
       ...(supervised ? { supervisor: { id: requestId, dispatch: supervised, attempt } } : {}),
       ...(selection ? { profile: selection.binding, prompt, ...(foreground ? { exec_claimed_at: startedIso } : {}), ...(reviewOf ? { review_of: reviewOf } : {}) } : {}),
+      ...((opts["preflight-base"] ?? parentItem?.preflight_base) ? { preflight_base: String(opts["preflight-base"] ?? parentItem.preflight_base) } : {}),
+      ...((opts["verification-tier"] ?? parentItem?.verification_tier) ? { verification_tier: String(opts["verification-tier"] ?? parentItem.verification_tier).trim().toUpperCase() } : {}),
       from: {
         channel: parentItem?.from?.channel || roleConfig?.report?.channel || "",
         msg_id: selection ? parentItem.from.msg_id : "-",

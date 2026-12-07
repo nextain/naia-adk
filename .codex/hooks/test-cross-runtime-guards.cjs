@@ -196,6 +196,127 @@ async function main() {
 				/파괴적 git/,
 				"opencode session-contract-gate plugin must block destructiveGit",
 			);
+
+			// 6. R3-C1 parity: deploy-guard, gcs-guard, prod-gateway-guard, and webfetch in both codex & opencode
+			const deployBlock = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r3c1",
+				tool_name: "Bash",
+				tool_input: { command: "gcloud builds submit --tag gcr.io/demo/app" },
+			}, env, deps);
+			assert.equal(deployBlock?.decision, "block", "session-contract-gate must block unapproved prod deploy");
+
+			const gcsLifecycle = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r3c1",
+				tool_name: "Bash",
+				tool_input: { command: "gsutil lifecycle set rules.json gs://demo-bucket" },
+			}, env, deps);
+			assert.equal(gcsLifecycle?.decision, "block", "session-contract-gate must block GCS lifecycle mutation");
+			assert.match(gcsLifecycle.reason, /GCS Guard/);
+
+			const gcsRsyncN = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r3c1",
+				tool_name: "Bash",
+				tool_input: { command: "gcloud storage rsync -n ./dist gs://demo-bucket" },
+			}, env, deps);
+			assert.equal(gcsRsyncN?.decision, "block", "session-contract-gate must block gcloud storage rsync -n");
+
+			fs.mkdirSync(path.join(ws, ".claude", "hooks"), { recursive: true });
+			fs.writeFileSync(path.join(ws, ".claude", "hooks", "gcs-guard.required"), "");
+			const gcsFailClosed = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r3c1",
+				tool_name: "Bash",
+				tool_input: { command: "gsutil ls gs://any-bucket" },
+			}, env, deps);
+			assert.equal(gcsFailClosed?.decision, "block", "session-contract-gate must fail-closed on missing gcs-guard.config.json when required");
+			fs.writeFileSync(path.join(ws, ".claude", "hooks", "gcs-guard.config.json"), JSON.stringify({
+				buckets: { "cold-archive-bucket": "archive" },
+			}));
+			const gcsArchiveRead = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r3c1",
+				tool_name: "Bash",
+				tool_input: { command: "gsutil cp gs://cold-archive-bucket/file.bin ." },
+			}, env, deps);
+			assert.equal(gcsArchiveRead?.decision, "block", "session-contract-gate must block archive bucket read");
+
+			const syntheticProdGwUrl = "https://" + ["naia-gateway-123456789", "us-central1", "run.app"].join(".");
+			const prodGwEdit = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r3c1",
+				tool_name: "Write",
+				tool_input: {
+					file_path: path.join(ws, ".env.local"),
+					content: `GATEWAY_URL=${syntheticProdGwUrl}\n`,
+				},
+			}, env, deps);
+			assert.equal(prodGwEdit?.decision, "block", "session-contract-gate must block prod gateway URL in .env.local");
+			assert.match(prodGwEdit.reason, /prod 게이트웨이/);
+
+			// opencode parity for deploy, gcs, prod-gateway, and webfetch
+			await assert.rejects(
+				hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses-r3c1", callID: "c3" }, { args: { command: "gsutil lifecycle set r.json gs://b" } }),
+				/GCS Guard/,
+				"opencode must block GCS lifecycle mutation",
+			);
+			await assert.rejects(
+				hooks["tool.execute.before"]({ tool: "write", sessionID: "ses-r3c1", callID: "c4" }, {
+					args: { filePath: path.join(ws, ".env.local"), content: `GATEWAY_URL=${syntheticProdGwUrl}\n` },
+				}),
+				/prod 게이트웨이/,
+				"opencode must block prod gateway URL in .env.local",
+			);
+			await assert.rejects(
+				hooks["tool.execute.before"]({ tool: "webfetch", sessionID: "ses-r3c1", callID: "c5" }, { args: { url: "file:///etc/passwd" } }),
+				/WebFetch/,
+				"opencode webfetch must block file:// URLs",
+			);
+			await assert.rejects(
+				hooks["tool.execute.before"]({ tool: "webfetch", sessionID: "ses-r3c1", callID: "c6" }, { args: { url: "http://169.254.169.254/latest/meta-data" } }),
+				/메타데이터/,
+				"opencode webfetch must block metadata endpoints",
+			);
+			await hooks["tool.execute.before"]({ tool: "webfetch", sessionID: "ses-r3c1", callID: "c7" }, { args: { url: "https://example.com/docs" } });
+		}
+
+		// 7. R2-C3: subagent-model-guard env bypass removed & symlink override rejected
+		{
+			const guard = require(path.join(ROOT, "templates", "claude-user-profile", "hooks", "subagent-model-guard.cjs"));
+			assert.equal(guard.disabled({ CLAUDE_SUBAGENT_MODEL_GUARD: "off" }), false, "env bypass must be disabled");
+			const ws = path.join(tmpBase, "model-guard-hardening");
+			fs.mkdirSync(path.join(ws, ".claude"), { recursive: true });
+			const policyPath = path.join(ws, ".claude", "subagent-model-policy.json");
+			fs.writeFileSync(policyPath, JSON.stringify({
+				allowedModels: ["haiku", "sonnet"],
+				requireExplicitModel: true,
+				requireBrief: true,
+				overrideFile: "allow-upper-subagent-until",
+				maxOverrideHours: 24,
+			}));
+			const envBypassRes = guard.evaluate({
+				toolName: "Agent",
+				toolInput: { model: "opus", prompt: "상위 목표: test\n막히면 올림: report" },
+				cwd: ws,
+				home: ws,
+				env: { CLAUDE_SUBAGENT_MODEL_GUARD: "off", NAIA_SUBAGENT_MODEL_POLICY: policyPath },
+			});
+			assert.ok(envBypassRes && envBypassRes.reason, "CLAUDE_SUBAGENT_MODEL_GUARD=off must NOT bypass model guard");
+
+			// Symlinked override file must be rejected
+			const targetFile = path.join(ws, "real-ts.txt");
+			fs.writeFileSync(targetFile, new Date(Date.now() + 3600000).toISOString());
+			fs.symlinkSync(targetFile, path.join(ws, ".claude", "allow-upper-subagent-until"));
+			const symRes = guard.evaluate({
+				toolName: "Agent",
+				toolInput: { model: "opus", prompt: "상위 목표: test\n막히면 올림: report" },
+				cwd: ws,
+				home: ws,
+				env: { NAIA_SUBAGENT_MODEL_POLICY: policyPath },
+			});
+			assert.ok(symRes && symRes.reason, "symlinked override file must NOT bypass model guard");
 		}
 
 		console.log("test-cross-runtime-guards: PASS");

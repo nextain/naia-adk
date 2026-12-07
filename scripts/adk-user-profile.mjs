@@ -4,8 +4,8 @@
 // env keys, absolute-path hooks for role sessions, and the compaction summary
 // rule block in ~/.claude/CLAUDE.md. Idempotent; existing settings are kept.
 //
-//   node scripts/adk-user-profile.mjs apply [--home <dir>] [--adk-root <dir>] [--instance-root <dir>] [--target all|claude|codex|muse] [--registered-deploy-hooks <file> --registered-deploy-hooks-sha256 <hex>]
-//   node scripts/adk-user-profile.mjs check [--home <dir>] [--adk-root <dir>] [--instance-root <dir>] [--target all|claude|codex|muse] [--registered-deploy-hooks <file> --registered-deploy-hooks-sha256 <hex>]
+//   node scripts/adk-user-profile.mjs apply [--home <dir>] [--adk-root <dir>] [--instance-root <dir>] [--target all|claude|codex|muse|agy|opencode] [--registered-deploy-hooks <file> --registered-deploy-hooks-sha256 <hex>]
+//   node scripts/adk-user-profile.mjs check [--home <dir>] [--adk-root <dir>] [--instance-root <dir>] [--target all|claude|codex|muse|agy|opencode] [--registered-deploy-hooks <file> --registered-deploy-hooks-sha256 <hex>]
 import fs from "node:fs"
 import os from "node:os"
 import { HANDOFF_CONTEXT_TOKENS, roleWorkspace } from "./work-ledger/role-handoff.mjs"
@@ -19,7 +19,7 @@ const BEGIN = "<!-- naia-adk claude-user-profile: begin -->"
 const END = "<!-- naia-adk claude-user-profile: end -->"
 const HOOK = ".claude/hooks/role-compact-brief.js"
 const MUSE_ADAPTER = ".agents/hooks/muse-pretooluse-adapter.cjs"
-const VALID_TARGETS = new Set(["all", "claude", "codex", "muse"])
+export const VALID_TARGETS = new Set(["all", "claude", "codex", "muse", "agy", "opencode"])
 const scriptRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const require = createRequire(import.meta.url)
 
@@ -47,7 +47,7 @@ export function parseArgs(raw) {
     else throw new Error(`unknown argument: ${raw[i]}`)
   }
   if (!["apply", "check"].includes(args.mode) || !VALID_TARGETS.has(args.target)) {
-    throw new Error("usage: adk-user-profile.mjs apply|check [--home <dir>] [--adk-root <dir>] [--instance-root <dir>] [--target all|claude|codex|muse] [--registered-deploy-hooks <file> --registered-deploy-hooks-sha256 <hex>]")
+    throw new Error("usage: adk-user-profile.mjs apply|check [--home <dir>] [--adk-root <dir>] [--instance-root <dir>] [--target all|claude|codex|muse|agy|opencode] [--registered-deploy-hooks <file> --registered-deploy-hooks-sha256 <hex>]")
   }
   if (Object.hasOwn(args, "registeredDeployHooks") || Object.hasOwn(args, "registeredDeployHooksSha256")) {
     if (!args.registeredDeployHooks || !/^[a-f0-9]{64}$/.test(args.registeredDeployHooksSha256 ?? "") || !["claude", "codex"].includes(args.target)) throw new Error("registered deploy descriptor: paired file/SHA256 and explicit --target claude or codex required")
@@ -57,11 +57,13 @@ export function parseArgs(raw) {
   args.adkRoot = path.resolve(args.adkRoot)
   // Hook code runs from the ADK root; hooks read instance settings (deploy, gcs, identity) from NAIA_ADK_ROOT.
   args.instanceRoot = path.resolve(args.instanceRoot ?? args.adkRoot)
-  if (args.target !== "codex" && !fs.existsSync(path.join(args.instanceRoot, ".claude"))) throw new Error(`missing instance .claude: ${args.instanceRoot}`)
+  if (!["codex", "agy", "opencode"].includes(args.target) && !fs.existsSync(path.join(args.instanceRoot, ".claude"))) throw new Error(`missing instance .claude: ${args.instanceRoot}`)
   const xdgConfig = !args.homeExplicit && process.env.XDG_CONFIG_HOME
     ? path.resolve(process.env.XDG_CONFIG_HOME)
     : path.join(args.home, ".config")
   args.museSettingsFile = path.join(xdgConfig, "muse", "settings.json")
+  args.agyRulesFile = path.join(args.home, ".gemini", "GEMINI.md")
+  args.opencodeRulesFile = path.join(xdgConfig, "opencode", "AGENTS.md")
   const codexDir = (!args.homeExplicit && process.env.CODEX_HOME) || path.join(args.home, ".codex")
   args.codexHooksFile = path.resolve(codexDir, "hooks.json")
   return args
@@ -251,11 +253,15 @@ export function run(args, now = new Date()) {
   if (!VALID_TARGETS.has(target)) throw new Error(`invalid target: ${target}`)
   const includesClaude = target === "all" || target === "claude"
   const includesMuse = target === "all" || target === "muse"
+  const includesAgy = target === "agy"
+  const includesOpencode = target === "opencode"
   const instanceRoot = args.instanceRoot ?? args.adkRoot
   const registered = loadRegisteredDeployHooks(args)
   if (includesClaude) assertRegisteredInstallNotHeld(args.home)
   else if (registered && target === "codex") assertRegisteredInstallNotHeld(args.home, "codex")
   const museSettingsFile = args.museSettingsFile ?? path.join(args.home, ".config", "muse", "settings.json")
+  const agyRulesFile = args.agyRulesFile ?? path.join(args.home, ".gemini", "GEMINI.md")
+  const opencodeRulesFile = args.opencodeRulesFile ?? path.join(args.home, ".config", "opencode", "AGENTS.md")
 
   const drift = []
   const errors = []
@@ -312,7 +318,7 @@ export function run(args, now = new Date()) {
     }
   }
 
-  const installedRoles = target === "muse" ? [] : (JSON.parse(readOptional(path.join(instanceRoot, "config", "work-ledger.json")) ?? "{}").roles ?? [])
+  const installedRoles = ["muse", "agy", "opencode"].includes(target) ? [] : (JSON.parse(readOptional(path.join(instanceRoot, "config", "work-ledger.json")) ?? "{}").roles ?? [])
   const localMemorySettings = new Map()
   if (includesClaude) {
     for (const role of installedRoles.filter(entry => entry.handoff)) {
@@ -372,6 +378,25 @@ export function run(args, now = new Date()) {
     nextMuseSettings = `${JSON.stringify(mergeMuseSettings(current, museProfile.settings), null, 2)}\n`
     if (currentMuse === null || JSON.stringify(JSON.parse(currentMuse)) !== JSON.stringify(JSON.parse(nextMuseSettings))) drift.push(museSettingsFile)
   }
+  let nextAgyRule
+  let nextOpencodeRule
+  if (includesAgy || includesOpencode) {
+    const sharedRule = fs.readFileSync(path.join(args.adkRoot, "templates", "claude-user-profile", "CLAUDE.md"), "utf8").trim()
+    if (includesAgy) {
+      try { nextAgyRule = mergeRule(readOptional(agyRulesFile), sharedRule) } catch (e) {
+        if (args.mode === "check") return { drift: [agyRulesFile], error: e.message }
+        throw e
+      }
+      if (readOptional(agyRulesFile) !== nextAgyRule) drift.push(agyRulesFile)
+    }
+    if (includesOpencode) {
+      try { nextOpencodeRule = mergeRule(readOptional(opencodeRulesFile), sharedRule) } catch (e) {
+        if (args.mode === "check") return { drift: [opencodeRulesFile], error: e.message }
+        throw e
+      }
+      if (readOptional(opencodeRulesFile) !== nextOpencodeRule) drift.push(opencodeRulesFile)
+    }
+  }
 
   if (args.mode === "check") {
     if (!fs.existsSync(process.execPath)) drift.push(process.execPath)
@@ -408,6 +433,12 @@ export function run(args, now = new Date()) {
   } else if (codexFile && drift.includes(codexFile) && writeWithBackup(codexFile, nextCodex, stamp)) changed.push(codexFile)
   if (includesMuse && drift.includes(museSettingsFile) && writeWithBackup(museSettingsFile, nextMuseSettings, stamp)) {
     changed.push(museSettingsFile)
+  }
+  if (includesAgy && drift.includes(agyRulesFile) && writeWithBackup(agyRulesFile, nextAgyRule, stamp)) {
+    changed.push(agyRulesFile)
+  }
+  if (includesOpencode && drift.includes(opencodeRulesFile) && writeWithBackup(opencodeRulesFile, nextOpencodeRule, stamp)) {
+    changed.push(opencodeRulesFile)
   }
   return { drift, changed, overridden }
 }

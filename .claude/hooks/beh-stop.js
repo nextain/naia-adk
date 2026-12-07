@@ -177,23 +177,32 @@ async function main() {
 	}
 	const completion = rcpt.evaluateCompletion({ items: doneItems, receipts, currentClosureById });
 
-	const stopReadiness = await loadStopReadiness();
-	const stopPolicy =
-		data.stop_readiness_policy && typeof data.stop_readiness_policy === "object"
-			? data.stop_readiness_policy
-			: stopReadiness.DEFAULT_STOP_READINESS_POLICY;
 	const workLedger = inspectWorkLedgers(cwd, data);
-	const stopEval = stopReadiness.evaluateStopReadiness(
-		buildStopReadinessState(cwd, data, progress, workLedger.openCount),
-		stopPolicy,
-	);
-	const stopDecision = stopReadiness.formatStopHookDecision(stopEval);
+	let stopEval = { allowStop: true };
+	let stopDecision = { allowStop: true, reason: "", escalations: [] };
+	let stopReadinessError = null;
+	try {
+		const stopReadiness = await loadStopReadiness();
+		const stopPolicy =
+			data.stop_readiness_policy !== undefined
+				? data.stop_readiness_policy
+				: stopReadiness.DEFAULT_STOP_READINESS_POLICY;
+		stopEval = stopReadiness.evaluateStopReadiness(
+			buildStopReadinessState(cwd, data, progress, workLedger.openCount),
+			stopPolicy,
+		);
+		stopDecision = stopReadiness.formatStopHookDecision(stopEval);
+	} catch (err) {
+		stopEval = { allowStop: false };
+		stopReadinessError = err && err.message ? err.message : String(err || "unknown stop-readiness error");
+	}
 
 	if (
 		result.blockTermination ||
 		result.hardStop ||
 		completion.incomplete.length > 0 ||
 		!stopEval.allowStop ||
+		Boolean(stopReadinessError) ||
 		workLedger.corruptFiles.length > 0
 	) {
 		const reasons = [
@@ -201,7 +210,9 @@ async function main() {
 			...result.injects.filter((i) => i.invariant === "blocked_termination").map((i) => i.message),
 			...completion.incomplete.map((c) => `[BEH] 완료주장 무효 — 항목 "${c.item}": ${c.reason} (plan §3.2).`),
 		];
-		if (!stopEval.allowStop && stopDecision.reason) {
+		if (stopReadinessError) {
+			reasons.push(`[STOP-READINESS] fail-closed error: ${stopReadinessError}`);
+		} else if (!stopEval.allowStop && stopDecision.reason) {
 			reasons.push(`[STOP-READINESS] ${stopDecision.reason}`);
 		}
 		for (const corrupt of workLedger.corruptFiles) {

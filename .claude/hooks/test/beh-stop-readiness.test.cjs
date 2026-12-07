@@ -207,3 +207,24 @@ test("beh-stop fails closed with decision=block when stop_readiness_policy has a
 		fs.rmSync(cwd, { recursive: true, force: true });
 	}
 });
+
+test("beh-stop preserves BEH termination gate reasons when stop_readiness_policy is malformed", () => {
+	const { cwd } = makeFixture({
+		items: [{ id: "open-item", state: "in_progress", milestones: [] }],
+	});
+	try {
+		const out = fireStop({
+			cwd,
+			session_id: SID,
+			hook_event_name: "Stop",
+			stop_readiness_policy: "not-an-object",
+		});
+		assert.ok(out.trim().length > 0, "malformed policy must fail closed");
+		const parsed = JSON.parse(out);
+		assert.equal(parsed.decision, "block");
+		assert.match(parsed.reason, /\[BEH\] 종료 차단/);
+		assert.match(parsed.reason, /\[STOP-READINESS\] fail-closed error:/);
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
+});
