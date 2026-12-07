@@ -2314,6 +2314,49 @@ describe("Approval code extraction & template helpers", () => {
     assert.deepEqual(extract("hello-world test-1234 https://naia.land/d/ADK-123456"), [])
   })
 
+  it("extractApprovalCodesFromBody ignores placeholder codes and fenced code blocks while preserving valid codes", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    const extract = mod.extractApprovalCodesFromBody as (body: string) => string[]
+
+    assert.deepEqual(
+      extract("기존 `ChatApprovalCard.tsx`가 무클릭 코드 입력(`APPROVE-XXXXXXXX`) 전용이라"),
+      [],
+    )
+    assert.deepEqual(extract("예시: `DEPLOY-XXXX`, `APPROVE-000000`, `DEPLOY-EXAMPLE`"), [])
+    assert.deepEqual(extract("```\nDEPLOY-86CD51\n```"), [])
+    assert.deepEqual(
+      extract("승인 코드: DEPLOY-86CD51, PROD-WEB-PICKLE-AF29, `PLAN-1A2B3C`, MAIL-217BBD"),
+      ["DEPLOY-86CD51", "PROD-WEB-PICKLE-AF29", "PLAN-1A2B3C", "MAIL-217BBD"],
+    )
+  })
+
+  it("hasApprovalCodeContext requires approval object, #업무-요청 channel, or plain-text approval context", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.hasApprovalCodeContext, "function", "hasApprovalCodeContext must be exported")
+    const hasCtx = mod.hasApprovalCodeContext as (
+      body: string,
+      opts?: { channelId?: string | null; hasApproval?: boolean },
+    ) => boolean
+
+    assert.equal(
+      hasCtx("기존 `ChatApprovalCard.tsx`가 무클릭 코드 입력(`APPROVE-XXXXXXXX`) 전용이라", {
+        channelId: "ch-01m8zaxqsrnavcmhse98g1sgng",
+        hasApproval: false,
+      }),
+      false,
+    )
+    assert.equal(
+      hasCtx("예시 `승인 코드` 언급", {
+        channelId: "ch-01m8zaxqsrnavcmhse98g1sgng",
+        hasApproval: false,
+      }),
+      false,
+    )
+    assert.equal(hasCtx("DEPLOY-86CD51", { channelId: "업무-요청" }), true)
+    assert.equal(hasCtx("DEPLOY-86CD51", { channelId: "general", hasApproval: true }), true)
+    assert.equal(hasCtx("승인 코드: DEPLOY-86CD51", { channelId: "ch-01m8zaxqsrnavcmhse98g1sgng" }), true)
+  })
+
   it("formatApprovalCopyTemplate formats ko and en approval copy templates", async () => {
     const mod = (await import("./messenger.ts")) as Record<string, unknown>
     assert.equal(typeof mod.formatApprovalCopyTemplate, "function", "formatApprovalCopyTemplate must be exported")

@@ -3339,6 +3339,91 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.match(src, /data-testid="msg-delete-cancel-btn"/, "confirm modal cancel button must exist")
     assert.match(src, /data-testid="msg-delete-confirm-btn"/, "confirm modal confirm button must exist")
   })
+
+  it("MessageItem suppresses msg-approval-code-bar in general channels without approval context and renders it for #업무-요청 or explicit approval code context", async () => {
+    const { MessageItem } = await import("./MessageItem.tsx")
+    const baseMsg = {
+      id: "m-approval-fp",
+      channel_id: "ch-01m8zaxqsrnavcmhse98g1sgng",
+      author_id: "naia",
+      author_kind: "agent" as const,
+      reply_to_id: null,
+      thread_root_id: null,
+      created_at: "2026-12-07T00:00:00Z",
+      attachments: [],
+      reactions: [],
+      approval: null,
+    }
+
+    const generalPlaceholderHtml = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={{
+            ...baseMsg,
+            id: "m-approval-fp-1",
+            body: "기존 `ChatApprovalCard.tsx`가 무클릭 코드 입력(`APPROVE-XXXXXXXX`) 전용이라",
+          }}
+          viewerId="me"
+          viewerKind="human"
+        />
+      </I18nProvider>,
+    )
+    assert.doesNotMatch(
+      generalPlaceholderHtml,
+      /data-testid="msg-approval-code-bar"/,
+      "placeholder code in general channel must not render msg-approval-code-bar",
+    )
+
+    const generalNoContextHtml = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={{
+            ...baseMsg,
+            id: "m-approval-fp-2",
+            body: "기술 논의 중 `DEPLOY-86CD51` 예시 문자열 언급",
+          }}
+          viewerId="me"
+          viewerKind="human"
+        />
+      </I18nProvider>,
+    )
+    assert.doesNotMatch(
+      generalNoContextHtml,
+      /data-testid="msg-approval-code-bar"/,
+      "code without approval context in general channel must not render msg-approval-code-bar",
+    )
+
+    const workChannelHtml = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={{
+            ...baseMsg,
+            id: "m-approval-ok-1",
+            channel_id: "업무-요청",
+            body: "`DEPLOY-86CD51` 확인 부탁드립니다.",
+          }}
+          viewerId="me"
+          viewerKind="human"
+        />
+      </I18nProvider>,
+    )
+    assert.match(workChannelHtml, /data-testid="msg-approval-code-bar"/)
+
+    const explicitContextHtml = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={{
+            ...baseMsg,
+            id: "m-approval-ok-2",
+            body: "승인 코드: DEPLOY-86CD51",
+          }}
+          viewerId="me"
+          viewerKind="human"
+        />
+      </I18nProvider>,
+    )
+    assert.match(explicitContextHtml, /data-testid="msg-approval-code-bar"/)
+  })
 })
 
 describe("MessengerView PWA back-button guard", () => {
