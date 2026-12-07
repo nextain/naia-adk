@@ -2110,3 +2110,147 @@ test('a route received at idle prevents a second owner request when its Gateway 
     assert.equal(disposition.status, equivalent ? 'duplicate' : 'conflicting-copy'); assert.equal(disposition.submission, undefined);
   }
 });
+
+test('P0-3 R10-H1: handOver injects ADK_WAKE_AUTOMATED=1, role, and original source metadata on single and merged wakes, and records deterministic exit/stderr', t => {
+  const f = setup(t);
+  const registry = f.load();
+  deliver(registry, f.deps);
+  f.put('role-a', '0001-222222222222222222-gw.md');
+  f.put('role-a', '0002-222222222222222222-route-role-a.md');
+  const seenEnvs = [];
+  f.deps.run = (bin, args, options) => {
+    if (bin === '/opt/deliver') seenEnvs.push({ args, env: options?.env ?? {} });
+    return '';
+  };
+  const res = deliver(registry, f.deps, { only: 'role-a' }).roles['role-a'];
+  assert.equal(res.delivered, 1);
+  assert.equal(seenEnvs.length, 1);
+  assert.equal(seenEnvs[0].env.ADK_WAKE_AUTOMATED, '1');
+  assert.equal(seenEnvs[0].env.ADK_WAKE_ROLE, 'role-a');
+  assert.ok(seenEnvs[0].env.ADK_WAKE_SOURCE_FILE.includes('222222222222222222'));
+  assert.ok(seenEnvs[0].env.ADK_WAKE_SOURCE_FILES.includes('0001-222222222222222222-gw.md'));
+  assert.ok(seenEnvs[0].env.ADK_WAKE_SOURCE_FILES.includes('0002-222222222222222222-route-role-a.md'));
+
+  // Deterministic exit code 3 + stderr recorded in failed-*.json
+  f.put('role-a', '0003-deterministic.md');
+  f.deps.run = (bin) => {
+    if (bin === '/opt/deliver') {
+      const err = new Error('manual guard blocked');
+      err.status = 3;
+      err.stderr = 'blocked by manual operator guard';
+      throw err;
+    }
+    return '';
+  };
+  deliver(registry, f.deps, { only: 'role-a' });
+  const failures = readFailures(registry, registry.roles[0]);
+  assert.equal(failures['0003-deterministic.md'].last_status, 3);
+  assert.match(failures['0003-deterministic.md'].last_stderr, /manual operator guard/);
+  assert.equal(failures['0003-deterministic.md'].deterministic, true);
+});
+
+test('P0-3 R3-C3: deferred (exit 75) skips only that item and delivers subsequent queued items (no HOL blocking)', t => {
+  const f = setup(t);
+  const registry = f.load();
+  deliver(registry, f.deps);
+  f.put('role-a', '0001-first-deferred.md');
+  f.put('role-a', '0002-second-ready.md');
+  const deliveredFiles = [];
+  f.deps.run = (bin, args) => {
+    if (bin === '/opt/deliver') {
+      if (args[1].includes('0001-first-deferred.md')) {
+        throw Object.assign(new Error('deferred'), { status: 75 });
+      }
+      deliveredFiles.push(path.basename(args[1]));
+    }
+    return '';
+  };
+  const res = deliver(registry, f.deps, { only: 'role-a' }).roles['role-a'];
+  assert.equal(res.deferred, 1);
+  assert.equal(res.delivered, 1);
+  assert.deepEqual(deliveredFiles, ['0002-second-ready.md']);
+});
+
+test('P0-3 R3-C3: permanent failures exceeding max_retry_attempts are quarantined to deadletter/ and alert in inspect()', t => {
+  const f = setup(t);
+  f.doc.delivery.max_retry_attempts = 3;
+  f.write();
+  const registry = f.load();
+  deliver(registry, f.deps);
+  f.put('role-a', 'poison.md');
+  f.deps.run = (bin) => {
+    if (bin === '/opt/deliver') {
+      throw Object.assign(new Error('permanent failure'), { status: 2, stderr: 'bad payload' });
+    }
+    return '';
+  };
+  for (let i = 0; i < 3; i += 1) {
+    deliver(registry, f.deps, { only: 'role-a' });
+    f.state.now += 600_000;
+  }
+  const deadDir = path.join(registry.stateDir, 'deadletter', 'role-a');
+  assert.ok(fs.existsSync(deadDir), 'deadletter dir should exist');
+  const deadFiles = fs.readdirSync(deadDir);
+  assert.ok(deadFiles.some(name => name.includes('poison.md')), 'poison item should be quarantined');
+  assert.equal(readLedger(registry, registry.roles[0]).has('poison.md'), true);
+  assert.equal(readFailures(registry, registry.roles[0])['poison.md'], undefined);
+  const report = inspect(registry, f.deps);
+  assert.ok(report.findings.some(item => item.code === 'delivery-deadletter' && item.role === 'role-a'));
+});
+
+test('P0-3 R9-H1: verify_submission expires stale submission after TTL and does not misclassify non-75 deliveryError as deferred', t => {
+  const f = setup(t);
+  f.doc.delivery.stale_submission_seconds = 60;
+  f.doc.roles['role-a'].verify_submission = ['/opt/verify', '{role}', '{pane}'];
+  f.write();
+  const registry = f.load();
+  deliver(registry, f.deps, { only: 'role-a' });
+
+  // Case 1: non-75 deliveryError (ENOENT) must NOT be deferred or leave submissionFile behind
+  f.put('role-a', '0001-enoent.md');
+  f.deps.run = (bin) => {
+    if (bin === '/opt/deliver') throw Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' });
+    if (bin === '/opt/verify') return '';
+    return '';
+  };
+  const r1 = deliver(registry, f.deps, { only: 'role-a' }).roles['role-a'];
+  assert.equal(r1.deferred ?? 0, 0, 'ENOENT must not be classified as deferred');
+  assert.equal(r1.failed, 1);
+  assert.equal(fs.existsSync(path.join(registry.stateDir, 'submissions', 'role-a.json')), false);
+
+  // Case 2: stale pending submission expires after stale_submission_seconds and unblocks queue
+  f.state.now += 120_000;
+  f.put('role-a', '0002-stale.md');
+  let deliverCalls = 0;
+  f.deps.run = (bin, args, options) => {
+    if (bin === '/opt/deliver') {
+      deliverCalls += 1;
+      if (deliverCalls === 1) return '';
+      return '';
+    }
+    if (bin === '/opt/verify') {
+      if (deliverCalls === 1) return ''; // unconfirmed first attempt
+      const env = options.env;
+      return JSON.stringify({ status: 'accepted', attempt: env.ADK_WAKE_ATTEMPT, sha256: env.ADK_WAKE_PAYLOAD_SHA256,
+        role: env.ADK_WAKE_ROLE, pane: env.ADK_WAKE_PANE, session: 'new-sess', receipt: 'ok-2' });
+    }
+    return '';
+  };
+  assert.equal(deliver(registry, f.deps, { only: 'role-a' }).roles['role-a'].deferred, 1);
+  f.state.now += 61_000; // exceed 60s stale_submission_seconds
+  const r2 = deliver(registry, f.deps, { only: 'role-a' }).roles['role-a'];
+  assert.equal(r2.delivered, 2, 'stale submission and previously backed-off item should both deliver');
+  assert.equal(readLedger(registry, registry.roles[0]).has('0002-stale.md'), true);
+  assert.ok(fs.existsSync(path.join(registry.stateDir, 'submissions-stale')));
+});
+
+test('P0-3 R3-C3: detectTool follows wrapper descendant process tree (sudo/bash/role-start.sh -> agy/claude/muse)', () => {
+  const known = ['agy', 'claude', 'codex', 'opencode', 'muse'];
+  const fg = [{ pid: 100, argv: ['sudo', '-u', 'alpha', 'bash', '/opt/kit/role-start.sh'] }];
+  const allProcs = [
+    { pid: 100, ppid: 1, args: 'sudo -u alpha bash /opt/kit/role-start.sh' },
+    { pid: 101, ppid: 100, args: 'bash /opt/kit/role-start.sh' },
+    { pid: 102, ppid: 101, args: '/usr/local/bin/agy --role alpha' },
+  ];
+  assert.deepEqual(detectTool(fg, known, allProcs), { alive: true, tool: 'agy' });
+});

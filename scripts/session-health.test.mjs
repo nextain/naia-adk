@@ -451,3 +451,34 @@ test('messenger setup failure from a bad environment URL is rejected and sent ag
   stages = JSON.parse(await readFile(f.c.stateFile, 'utf8')).roles['role-a'].episodes.stalled.stages;
   assert.equal(stages.nudge.status, 'confirmed'); assert.equal(posts.length, 1);
 });
+
+test('P0-3 R3-C3: tmux descendant detection recognizes agy and muse by default', async () => {
+  const f = await fixture();
+  const bin = join(f.dir, 'bin');
+  await mkdir(bin);
+  const { chmod } = await import('node:fs/promises');
+  const tmux = join(bin, 'tmux'), ps = join(bin, 'ps');
+  await writeFile(tmux, '#!/bin/sh\nif [ "$1" = list-panes ]; then printf "agent\\t100\\n"; else printf "output"; fi\n');
+  await chmod(tmux, 0o700);
+  const before = process.env.PATH;
+  process.env.PATH = `${bin}:${before}`;
+  try {
+    for (const comm of ['agy', 'muse', 'muse-bin-1.4']) {
+      await writeFile(ps, `#!/bin/sh\nprintf "100 1 bash\\n101 100 ${comm}\\n"\n`);
+      await chmod(ps, 0o700);
+      const role = { ...f.c.roles[0], adapter: { kind: 'tmux' } };
+      assert.equal((await collectWindow(role)).aiRunning, true, `should detect ${comm}`);
+    }
+  } finally { process.env.PATH = before; }
+});
+
+test('P0-3 R3-H1: auth-expired screen output flags auth-expired anomaly and alerts operator', async () => {
+  const f = await fixture();
+  await f.run(); // establish baseline
+  await writeFile(f.snapshot, JSON.stringify({ windows: [{ name: 'agent', aiRunning: true, output: 'Error: Login expired. Please log in again.\n❯ ' }] }));
+  const r = await f.run({ now: now + 60_000 });
+  assert.equal(r.rows[0].alive, 'auth-expired');
+  assert.ok(r.rows[0].anomalies.includes('auth-expired'));
+  assert.equal(r.degraded, true);
+  assert.ok(f.sent.some(s => s.content.includes('auth-expired')));
+});
