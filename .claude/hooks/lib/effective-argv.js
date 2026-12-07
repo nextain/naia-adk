@@ -1059,11 +1059,45 @@ function writtenPaths(argv, dir, root, dirKnown, heredocs, prior = new Map()) {
 			out.push([r, now === null || !ed.apply ? null : ed.apply(now)]);
 		}
 	}
-	if (/^(?:cp|mv|install|ln)$/.test(head) && args.length >= 2) {
-		const dest = resolvePathWord(args[args.length - 1], dir, root, dirKnown);
-		if (dest) {
-			out.push([dest, null]);
-			for (const src of args.slice(0, -1)) out.push([path.join(dest, path.basename(src)), null]);
+	if (/^(?:cp|mv|install|ln)$/.test(head)) {
+		let targetDirWord = null;
+		const sources = [];
+		let afterDoubleDash = false;
+		const rest = argv.slice(1);
+		for (let i = 0; i < rest.length; i++) {
+			const span = redirectSpan(rest, i);
+			if (span) { i += span - 1; continue; }
+			const a = rest[i];
+			if (!afterDoubleDash) {
+				if (a === "--") { afterDoubleDash = true; continue; }
+				if (a === "-t" || a === "--target-directory" || /^-[A-Za-z]+t$/.test(a)) {
+					if (i + 1 < rest.length) { targetDirWord = rest[++i]; }
+					continue;
+				}
+				if (a.startsWith("--target-directory=")) {
+					targetDirWord = a.slice("--target-directory=".length);
+					continue;
+				}
+				if (/^-t.+/.test(a)) {
+					targetDirWord = a.slice(2);
+					continue;
+				}
+				if (a.startsWith("-")) continue;
+			}
+			sources.push(a);
+		}
+		if (targetDirWord !== null) {
+			const dest = resolvePathWord(targetDirWord, dir, root, dirKnown);
+			if (dest) {
+				out.push([dest, null]);
+				for (const src of sources) out.push([path.join(dest, path.basename(src)), null]);
+			}
+		} else if (sources.length >= 2) {
+			const dest = resolvePathWord(sources[sources.length - 1], dir, root, dirKnown);
+			if (dest) {
+				out.push([dest, null]);
+				for (const src of sources.slice(0, -1)) out.push([path.join(dest, path.basename(src)), null]);
+			}
 		}
 	}
 	return out;

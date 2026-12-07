@@ -735,7 +735,9 @@ test("E2E-4: subagent-model-guard.cjs enforces allowOverride=false default, reje
       overrideFile: "allow-upper-subagent-until",
       maxOverrideHours: 24,
     }),
+    { mode: 0o600 },
   );
+  fs.chmodSync(policyPath, 0o600);
   fs.writeFileSync(overridePath, `${futureIso}\n`, { mode: 0o600 });
   fs.chmodSync(overridePath, 0o600);
 
@@ -759,7 +761,9 @@ test("E2E-4: subagent-model-guard.cjs enforces allowOverride=false default, reje
       maxOverrideHours: 24,
       allowOverride: true,
     }),
+    { mode: 0o600 },
   );
+  fs.chmodSync(policyPath, 0o600);
   fs.chmodSync(overridePath, 0o660);
 
   const groupWritableRes = runNode(SUBAGENT_MODEL_GUARD, [], {

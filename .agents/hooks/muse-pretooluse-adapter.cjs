@@ -279,14 +279,14 @@ function parseArgs(argv) {
 	return opts;
 }
 
-/** Normalize one unified diff header path (`a/foo.ts` / `b/foo.ts` / `/dev/null`). */
+const { unquoteGitPath, parseDiffGitHeader } = require("./policies/edit.js");
+
+/** Normalize one unified diff header path (`a/foo.ts` / `b/foo.ts` / C-quoted / `/dev/null`). */
 function normalizeDiffPath(rawHeaderPath, prefix) {
-	const stripped = String(rawHeaderPath || "").split("\t")[0].trim().replace(/^"(.*)"$/, "$1");
-	if (!stripped || stripped === "/dev/null") return "";
-	return stripped.startsWith(prefix) ? stripped.slice(prefix.length) : stripped;
+	return unquoteGitPath(rawHeaderPath, prefix);
 }
 
-/** Parse Codex-style or unified-diff apply_patch text into per-file operations for edit guards. */
+/** Parse Codex-style and/or unified-diff apply_patch text into per-file operations for edit guards. */
 function expandPatchOperations(patchText) {
 	const normalized = String(patchText || "").replace(/\r\n/g, "\n");
 	if (!normalized.trim()) return [];
@@ -329,15 +329,17 @@ function expandPatchOperations(patchText) {
 		const header = line.match(/^\*\*\* (Add|Update|Delete) File:\s+(.+?)\s*$/);
 		if (header) {
 			flushCodex();
-			current = { kind: header[1], target: header[2], originalTarget: header[2], added: [] };
+			const target = unquoteGitPath(header[2], "");
+			if (target) current = { kind: header[1], target, originalTarget: target, added: [] };
 			continue;
 		}
 		const move = line.match(/^\*\*\* Move to:\s+(.+?)\s*$/);
 		if (move && current) {
-			current.target = move[1];
+			const moved = unquoteGitPath(move[1], "");
+			if (moved) current.target = moved;
 			continue;
 		}
-		if (line === "*** End Patch" || line.startsWith("*** End of File")) {
+		if (line === "*** End Patch" || line.startsWith("*** End of File") || line.startsWith("diff --git ")) {
 			flushCodex();
 			continue;
 		}
@@ -346,30 +348,34 @@ function expandPatchOperations(patchText) {
 		}
 	}
 	flushCodex();
-	if (ops.length > 0) return ops;
 
-	// Unified diff fallback (`--- a/old` + `+++ b/new`, including `+++ /dev/null` deletions).
+	// Unified diff parser runs unconditionally so mixed Codex + unified-diff patches,
+	// pure renames (`rename from`/`rename to`), and empty-file deletions (`deleted file mode`)
+	// are never dropped.
 	let uSection = null;
 	const flushUnified = () => {
 		if (!uSection) return;
-		const { oldTarget, newTarget, added, removed } = uSection;
-		if (!oldTarget && newTarget) {
+		const { oldTarget, newTarget, isDelete, isNew, added, removed } = uSection;
+		if (isDelete || (oldTarget && !newTarget)) {
+			const delTarget = oldTarget || newTarget;
+			if (delTarget) {
+				ops.push({
+					tool_name: "Edit",
+					tool_input: { file_path: delTarget, path: delTarget, old_string: removed.join("\n"), new_string: "" },
+				});
+				ops.push({
+					tool_name: "apply_patch",
+					tool_input: {
+						patch: `*** Begin Patch\n*** Delete File: ${delTarget}\n*** End Patch`,
+						file_path: delTarget,
+						path: delTarget,
+					},
+				});
+			}
+		} else if (isNew || (!oldTarget && newTarget)) {
 			ops.push({
 				tool_name: "Write",
 				tool_input: { file_path: newTarget, path: newTarget, content: added.join("\n") },
-			});
-		} else if (oldTarget && !newTarget) {
-			ops.push({
-				tool_name: "Edit",
-				tool_input: { file_path: oldTarget, path: oldTarget, old_string: removed.join("\n"), new_string: "" },
-			});
-			ops.push({
-				tool_name: "apply_patch",
-				tool_input: {
-					patch: `*** Begin Patch\n*** Delete File: ${oldTarget}\n*** End Patch`,
-					file_path: oldTarget,
-					path: oldTarget,
-				},
 			});
 		} else if (newTarget) {
 			ops.push({
@@ -390,19 +396,82 @@ function expandPatchOperations(patchText) {
 		const line = lines[i];
 		if (line.startsWith("diff --git ")) {
 			flushUnified();
+			const parsed = parseDiffGitHeader(line);
+			if (parsed && (parsed.aPath || parsed.bPath)) {
+				uSection = {
+					oldTarget: parsed.aPath,
+					newTarget: parsed.bPath,
+					isDelete: false,
+					isNew: false,
+					sawMinusPlus: false,
+					added: [],
+					removed: [],
+				};
+			}
+			continue;
+		}
+		if (/^deleted file mode\b/.test(line)) {
+			if (uSection) {
+				uSection.isDelete = true;
+				uSection.newTarget = "";
+			}
+			continue;
+		}
+		if (/^new file mode\b/.test(line)) {
+			if (uSection) {
+				uSection.isNew = true;
+				uSection.oldTarget = "";
+			}
+			continue;
+		}
+		const renFrom = line.match(/^rename from\s+(.+?)\s*$/);
+		if (renFrom) {
+			const fromPath = unquoteGitPath(renFrom[1], "");
+			if (fromPath) {
+				if (!uSection) {
+					uSection = { oldTarget: fromPath, newTarget: "", isDelete: false, isNew: false, sawMinusPlus: false, added: [], removed: [] };
+				} else {
+					uSection.oldTarget = fromPath;
+				}
+			}
+			continue;
+		}
+		const renTo = line.match(/^rename to\s+(.+?)\s*$/);
+		if (renTo) {
+			const toPath = unquoteGitPath(renTo[1], "");
+			if (toPath) {
+				if (!uSection) {
+					uSection = { oldTarget: "", newTarget: toPath, isDelete: false, isNew: false, sawMinusPlus: false, added: [], removed: [] };
+				} else {
+					uSection.newTarget = toPath;
+				}
+			}
 			continue;
 		}
 		const minusMatch = line.match(/^---\s+(.+)$/);
 		const nextLine = i + 1 < lines.length ? lines[i + 1] : "";
 		const plusMatch = minusMatch ? nextLine.match(/^\+\+\+\s+(.+)$/) : null;
 		if (minusMatch && plusMatch) {
-			flushUnified();
-			uSection = {
-				oldTarget: normalizeDiffPath(minusMatch[1], "a/"),
-				newTarget: normalizeDiffPath(plusMatch[1], "b/"),
-				added: [],
-				removed: [],
-			};
+			const oldTarget = normalizeDiffPath(minusMatch[1], "a/");
+			const newTarget = normalizeDiffPath(plusMatch[1], "b/");
+			if (uSection && !uSection.sawMinusPlus) {
+				uSection.oldTarget = oldTarget;
+				uSection.newTarget = newTarget;
+				uSection.sawMinusPlus = true;
+				if (oldTarget && !newTarget) uSection.isDelete = true;
+				if (!oldTarget && newTarget) uSection.isNew = true;
+			} else {
+				flushUnified();
+				uSection = {
+					oldTarget,
+					newTarget,
+					isDelete: Boolean(oldTarget && !newTarget),
+					isNew: Boolean(!oldTarget && newTarget),
+					sawMinusPlus: true,
+					added: [],
+					removed: [],
+				};
+			}
 			i += 1;
 			continue;
 		}
@@ -410,7 +479,7 @@ function expandPatchOperations(patchText) {
 		if (standalonePlus) {
 			const target = normalizeDiffPath(standalonePlus[1], "b/");
 			if (target) {
-				uSection = { oldTarget: target, newTarget: target, added: [], removed: [] };
+				uSection = { oldTarget: target, newTarget: target, isDelete: false, isNew: false, sawMinusPlus: true, added: [], removed: [] };
 			}
 			continue;
 		}

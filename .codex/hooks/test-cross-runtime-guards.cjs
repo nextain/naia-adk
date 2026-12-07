@@ -996,6 +996,168 @@ async function main() {
 					},
 				}, { cwd: ws });
 				assert.match(dupPatchRes?.block || "", /foo_v2\.js/, "edit.duplicateCodeFile must block apply_patch patchText adding foo_v2.js when sibling foo.js exists");
+
+				// 14. Round 14 regression tests:
+				// 14a. [HIGH-1/HIGH-2/LOW-3] Quoted unified-diff paths, rename from/to, deleted file mode, diff key, relative design doc
+				const quotedDesignPatch = [
+					'diff --git "a/docs/design/my spec.md" "b/docs/design/my spec.md"',
+					'--- "a/docs/design/my spec.md"',
+					'+++ "b/docs/design/my spec.md"',
+					"@@ -1 +1 @@",
+					"-old",
+					"+new",
+				].join("\n");
+				const quotedDesignDirect = editPolicies.designDoc({
+					cwd: ws,
+					tool_input: { diff: quotedDesignPatch },
+				}, { unlockFile: designUnlock });
+				assert.match(quotedDesignDirect?.block || "", /설계 문서 편집 차단/, "edit.designDoc must block quoted relative docs/design/ path via diff key");
+
+				const relDesignDirect = editPolicies.designDoc({
+					cwd: ws,
+					tool_input: { file_path: "docs/design/spec.md", content: "x" },
+				}, { unlockFile: designUnlock });
+				assert.match(relDesignDirect?.block || "", /설계 문서 편집 차단/, "edit.designDoc must block relative docs/design/spec.md directly");
+
+				const quotedRenamePatch = [
+					'diff --git "a/docs/design/old spec.md" "b/docs/design/new spec.md"',
+					"similarity index 100%",
+					'rename from "docs/design/old spec.md"',
+					'rename to "docs/design/new spec.md"',
+				].join("\n");
+				const boundQuotedRename = sessionContractGate.decide({
+					cwd: ws,
+					session_id: "ses-r13",
+					tool_name: "apply_patch",
+					tool_input: { diff: quotedRenamePatch },
+				}, env, deps);
+				assert.equal(boundQuotedRename?.decision, "block", "bound session-contract-gate must block quoted unified-diff rename of design doc");
+
+				const emptyDeletePatch = [
+					"diff --git a/src-r13-dup/empty.txt b/src-r13-dup/empty.txt",
+					"deleted file mode 100644",
+					"index e69de29..0000000",
+				].join("\n");
+				assert.equal(
+					sessionContractGate.unboundOrdinaryMutationAllowed("apply_patch", { diff: emptyDeletePatch }, ws),
+					false,
+					"unboundOrdinaryMutationAllowed must reject deleted file mode empty-file deletion",
+				);
+				const unboundEmptyDelete = sessionContractGate.decide({
+					cwd: ws,
+					session_id: "ses-unbound-r14",
+					tool_name: "apply_patch",
+					tool_input: { diff: emptyDeletePatch },
+				}, env, deps);
+				assert.equal(unboundEmptyDelete?.decision, "block", "unbound session-contract-gate must block deleted file mode empty-file deletion");
+
+				// 14b. [MEDIUM-2] protectedPaths.editPath blocks apply_patch (Codex + quoted unified-diff + diff key)
+				const protWs = path.join(tmpBase, "r14-protected-patch");
+				fs.mkdirSync(path.join(protWs, ".agents", "context"), { recursive: true });
+				fs.writeFileSync(path.join(protWs, ".agents", "context", "protected-paths.json"), JSON.stringify({
+					protected_paths: ["secrets/human-only.md"],
+				}));
+				const protCodex = protectedPaths.editPath({
+					cwd: protWs,
+					tool_name: "apply_patch",
+					tool_input: { patch: "*** Begin Patch\n*** Update File: secrets/human-only.md\n+leak\n*** End Patch" },
+				}, { cwd: protWs });
+				assert.match(protCodex?.block || "", /보호 경로 차단/, "protectedPaths.editPath must block Codex apply_patch");
+
+				const protQuotedDiff = protectedPaths.editPath({
+					cwd: protWs,
+					tool_name: "apply_patch",
+					tool_input: { diff: 'diff --git "a/secrets/human-only.md" "b/secrets/human-only.md"\ndeleted file mode 100644\n' },
+				}, { cwd: protWs });
+				assert.match(protQuotedDiff?.block || "", /보호 경로 차단/, "protectedPaths.editPath must block quoted unified-diff apply_patch via diff key");
+
+				// 14c. [MEDIUM-1 & HIGH-2] lead-write-guard blocks cp/install/ln -t/--target-directory and quoted apply_patch diff
+				const leadGuardScript = path.join(ROOT, ".claude", "hooks", "lead-write-guard.js");
+				const leadRoleDir = path.join(tmpBase, "r14-lead-role");
+				const leadRepoDir = path.join(tmpBase, "r14-lead-repo");
+				const leadWorkDir = path.join(tmpBase, "r14-lead-work");
+				fs.mkdirSync(leadRoleDir, { recursive: true });
+				fs.mkdirSync(path.join(leadRepoDir, ".git"), { recursive: true });
+				fs.mkdirSync(path.join(leadRepoDir, "src"), { recursive: true });
+				fs.mkdirSync(leadWorkDir, { recursive: true });
+				fs.writeFileSync(path.join(leadRoleDir, ".naia-role.json"), JSON.stringify({
+					role: "pm",
+					read: [],
+					lead_guard: { enabled: true, work_dir: leadWorkDir, approver_label: "tester" },
+				}));
+				const runLeadGuard = (payload) => {
+					const res = spawnSync(process.execPath, [leadGuardScript], {
+						input: JSON.stringify({ cwd: leadRoleDir, ...payload }),
+						cwd: leadRoleDir,
+						encoding: "utf8",
+					});
+					assert.equal(res.status, 0, res.stderr);
+					return res.stdout.trim() ? JSON.parse(res.stdout.trim()) : null;
+				};
+				for (const cmd of [
+					`cp -t ${leadRepoDir}/src /tmp/x.js`,
+					`cp -t${leadRepoDir}/src /tmp/x.js`,
+					`cp --target-directory=${leadRepoDir}/src /tmp/x.js`,
+					`install -t ${leadRepoDir}/src /tmp/x.js`,
+					`ln -s -t ${leadRepoDir}/src /tmp/x.js`,
+				]) {
+					const out = runLeadGuard({ tool_name: "Bash", tool_input: { command: cmd } });
+					assert.equal(out?.decision, "block", `lead-write-guard must block GNU -t command: ${cmd}`);
+				}
+				const leadQuotedPatch = runLeadGuard({
+					tool_name: "apply_patch",
+					tool_input: {
+						diff: `diff --git "a/${leadRepoDir}/src/app.js" "b/${leadRepoDir}/src/app.js"\n--- "a/${leadRepoDir}/src/app.js"\n+++ "b/${leadRepoDir}/src/app.js"\n@@ -1 +1 @@\n-0\n+1\n`,
+					},
+				});
+				assert.equal(leadQuotedPatch?.decision, "block", "lead-write-guard must block quoted unified-diff apply_patch via diff key");
+
+				// 14d. [LOW-1] lead-guard.js honors CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME, CODEX_HOME, CLAUDE.md, GEMINI.md
+				const customClaude = path.join(tmpBase, "custom-claude");
+				const customXdg = path.join(tmpBase, "custom-xdg");
+				const customCodex = path.join(tmpBase, "custom-codex");
+				const customEnv = {
+					...process.env,
+					CLAUDE_CONFIG_DIR: customClaude,
+					XDG_CONFIG_HOME: customXdg,
+					CODEX_HOME: customCodex,
+				};
+				for (const envTarget of [
+					path.join(customClaude, "settings.json"),
+					path.join(customClaude, "CLAUDE.md"),
+					path.join(home, ".claude", "CLAUDE.md"),
+					path.join(home, ".gemini", "GEMINI.md"),
+					path.join(customXdg, "muse", "settings.json"),
+					path.join(customXdg, "opencode", "opencode.json"),
+					path.join(customCodex, "hooks.json"),
+				]) {
+					const cls = leadGuard.classify(envTarget, fakeRole, { env: customEnv });
+					assert.equal(cls.ok, false, `lead-guard must protect ${envTarget}`);
+					assert.equal(cls.rule, "self:protected-path", `lead-guard rule for ${envTarget}`);
+				}
+
+				// 14e. [LOW-2] subagent-model-guard.cjs rejects symlinked and group/world-writable policy files
+				if (process.platform !== "win32") {
+					const modelGuard = require(path.join(ROOT, "templates", "claude-user-profile", "hooks", "subagent-model-guard.cjs"));
+					const mgDir = path.join(tmpBase, "r14-model-guard");
+					fs.mkdirSync(mgDir, { recursive: true });
+					const realPolicy = path.join(mgDir, "real-policy.json");
+					fs.copyFileSync(path.join(ROOT, "templates", "claude-user-profile", "subagent-model.policy.example.json"), realPolicy);
+					fs.chmodSync(realPolicy, 0o644);
+					const okPolicy = modelGuard.readPolicy({ env: { NAIA_SUBAGENT_MODEL_POLICY: realPolicy }, cwd: mgDir });
+					assert.equal(okPolicy.invalid, false, "0o644 regular policy file must be valid");
+
+					const symPolicy = path.join(mgDir, "symlink-policy.json");
+					fs.symlinkSync(realPolicy, symPolicy);
+					const badSym = modelGuard.readPolicy({ env: { NAIA_SUBAGENT_MODEL_POLICY: symPolicy }, cwd: mgDir });
+					assert.equal(badSym.invalid, true, "symlinked subagent-model-policy.json must be rejected as invalid");
+
+					const writablePolicy = path.join(mgDir, "writable-policy.json");
+					fs.copyFileSync(realPolicy, writablePolicy);
+					fs.chmodSync(writablePolicy, 0o664);
+					const badMode = modelGuard.readPolicy({ env: { NAIA_SUBAGENT_MODEL_POLICY: writablePolicy }, cwd: mgDir });
+					assert.equal(badMode.invalid, true, "group-writable subagent-model-policy.json must be rejected as invalid");
+				}
 			}
 		}
 

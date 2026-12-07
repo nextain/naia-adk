@@ -221,19 +221,39 @@ function classify(target, role, opts = {}) {
 	const real = realPathLoose(target);
 	const home = os.homedir();
 	const env = (opts && opts.env) || process.env;
+	const claudeDirs = [path.join(home, ".claude")];
+	if (typeof env.CLAUDE_CONFIG_DIR === "string" && env.CLAUDE_CONFIG_DIR.trim()) {
+		claudeDirs.push(path.resolve(env.CLAUDE_CONFIG_DIR.trim()));
+	}
+	const configDirs = [path.join(home, ".config")];
+	if (typeof env.XDG_CONFIG_HOME === "string" && env.XDG_CONFIG_HOME.trim()) {
+		configDirs.push(path.resolve(env.XDG_CONFIG_HOME.trim()));
+	}
+	const codexDirs = [path.join(home, ".codex")];
+	if (typeof env.CODEX_HOME === "string" && env.CODEX_HOME.trim()) {
+		codexDirs.push(path.resolve(env.CODEX_HOME.trim()));
+	}
 	const selfProtected = [
-		path.join(home, ".claude", "settings.json"), path.join(home, ".claude", "settings.local.json"), path.join(home, ".claude", "hooks"),
-		realPathLoose(path.join(home, ".claude", "subagent-model-policy.json")),
-		realPathLoose(path.join(home, ".claude", "allow-upper-subagent-until")),
-		realPathLoose(path.join(home, ".claude", "cost-guard")),
-		realPathLoose(path.join(home, ".config", "muse", "settings.json")),
-		realPathLoose(path.join(home, ".codex", "hooks.json")),
-		realPathLoose(path.join(home, ".config", "opencode")),
+		...claudeDirs.flatMap((dir) => [
+			path.join(dir, "settings.json"),
+			path.join(dir, "settings.local.json"),
+			path.join(dir, "CLAUDE.md"),
+			path.join(dir, "hooks"),
+			path.join(dir, "subagent-model-policy.json"),
+			path.join(dir, "allow-upper-subagent-until"),
+			path.join(dir, "cost-guard"),
+		]),
+		...configDirs.flatMap((dir) => [
+			path.join(dir, "muse", "settings.json"),
+			path.join(dir, "opencode"),
+		]),
+		...codexDirs.map((dir) => path.join(dir, "hooks.json")),
+		path.join(home, ".gemini", "GEMINI.md"),
 		STATE_DIR,
-		realPathLoose(path.join(ADK_ROOT, "config", "tier-profile.json")),
-		realPathLoose(tierProfilePath(env, role)),
-		...(Array.isArray(role.cfg.protect) ? role.cfg.protect.filter((p) => typeof p === "string" && path.isAbsolute(p)).map(realPathLoose) : []),
-	];
+		path.join(ADK_ROOT, "config", "tier-profile.json"),
+		tierProfilePath(env, role),
+		...(Array.isArray(role.cfg.protect) ? role.cfg.protect.filter((p) => typeof p === "string" && path.isAbsolute(p)) : []),
+	].map(realPathLoose);
 	if (path.basename(real) === ROLE_FILE) return { ok: false, rule: "self:role-file" };
 	if (selfProtected.some((p) => inside(real, p))) return { ok: false, rule: "self:protected-path" };
 	const repo = repoRootOf(real);

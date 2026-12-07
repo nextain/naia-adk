@@ -88,7 +88,7 @@
         ]
       },
       {
-        "matcher": "Edit|MultiEdit|Write|NotebookEdit",
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit|apply_patch",
         "hooks": [
           {
             "type": "command",
@@ -123,7 +123,7 @@
         ]
       },
       {
-        "matcher": "Edit|Write|NotebookEdit|MultiEdit",
+        "matcher": "Edit|Write|NotebookEdit|MultiEdit|apply_patch",
         "hooks": [
           {
             "type": "command",

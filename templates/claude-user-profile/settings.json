@@ -20,7 +20,7 @@
         { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/.claude/hooks/gcs-guard.js\"" },
         { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/templates/claude-user-profile/hooks/guard-runpod-create.cjs\"" }
       ] },
-      { "matcher": "Edit|MultiEdit|Write|NotebookEdit", "hooks": [
+      { "matcher": "Edit|MultiEdit|Write|NotebookEdit|apply_patch", "hooks": [
         { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/.claude/hooks/prod-gateway-guard.js\"" }
       ] },
       { "matcher": "Bash|Edit|Write|NotebookEdit|MultiEdit|apply_patch", "hooks": [
