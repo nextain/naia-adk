@@ -12,7 +12,7 @@
         ]
       },
       {
-        "matcher": "Bash|shell_command|exec_command|(?:.*[.:/]exec_command)|(?:.*[.:/]shell_command)|run_terminal_command|Edit|MultiEdit|Write|NotebookEdit|apply_patch|search_replace|WebFetch|web_fetch|webfetch|Read|NotebookRead|Grep|Glob",
+        "matcher": "Bash|shell_command|exec_command|(?:.*[.:/]exec_command)|(?:.*[.:/]shell_command)|run_terminal_command|Edit|MultiEdit|Write|NotebookEdit|apply_patch|search_replace|WebFetch|web_fetch|webfetch|mcp__.*web_?fetch|Read|NotebookRead|Grep|Glob",
         "hooks": [
           {
             "type": "command",

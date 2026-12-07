@@ -660,21 +660,28 @@ function extractWriteTargets({ isShell, toolInput, cwd }) {
 	}
 
 	const targets = [];
-	const direct = input.file_path || input.notebook_path || input.path || input.target_file;
-	if (typeof direct === "string" && direct.trim()) {
-		targets.push({ path: path.resolve(baseCwd, direct.trim()), wholeRepo: false });
+	const PATH_KEYS = ["file_path", "filePath", "path", "target_file", "filepath", "file", "filename", "notebook_path"];
+	for (const key of PATH_KEYS) {
+		const direct = input[key];
+		if (typeof direct === "string" && direct.trim()) {
+			targets.push({ path: path.resolve(baseCwd, direct.trim()), wholeRepo: false });
+		}
 	}
 	if (Array.isArray(input.edits)) {
 		for (const item of input.edits) {
-			const ep = item && (item.file_path || item.path || item.target_file);
-			if (typeof ep === "string" && ep.trim()) {
-				targets.push({ path: path.resolve(baseCwd, ep.trim()), wholeRepo: false });
+			if (!item || typeof item !== "object") continue;
+			for (const key of PATH_KEYS) {
+				const ep = item[key];
+				if (typeof ep === "string" && ep.trim()) {
+					targets.push({ path: path.resolve(baseCwd, ep.trim()), wholeRepo: false });
+				}
 			}
 		}
 	}
-	const patchBody = input.input || input.patch || input.command || input.patch_text;
-	for (const p of patchPaths(patchBody)) {
-		targets.push({ path: path.resolve(baseCwd, p), wholeRepo: false });
+	for (const patchBody of [input.input, input.patch, input.patchText, input.command, input.patch_text]) {
+		for (const p of patchPaths(patchBody)) {
+			targets.push({ path: path.resolve(baseCwd, p), wholeRepo: false });
+		}
 	}
 	return { targets, unresolvedMutation: targets.length === 0 };
 }

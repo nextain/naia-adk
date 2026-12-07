@@ -25,11 +25,15 @@ function isMetadataHost(hostname) {
 
 function isProdGatewayHost(hostname, prodHostFrag) {
 	if (!hostname) return false;
-	if (hostname.startsWith("naia-gateway-dev-") || hostname.startsWith("naia-gateway-dev.")) {
-		return false;
+	const normalizedHost = hostname.toLowerCase().replace(/\.+$/, "");
+	const prodHostFragLower = String(prodHostFrag || "").trim().toLowerCase();
+	if (prodHostFragLower && prodHostFragLower !== "naia-gateway-") {
+		if (normalizedHost.includes(prodHostFragLower)) return true;
 	}
-	if (hostname.includes("naia-gateway-")) return true;
-	if (prodHostFrag && hostname.includes(prodHostFrag)) return true;
+	const labels = normalizedHost.split(".");
+	if (labels.some((label) => /^naia-gateway-(?!dev(?:-|$))/i.test(label))) {
+		return true;
+	}
 	return false;
 }
 
@@ -49,7 +53,7 @@ function checkWebFetchGuard(toolInput, env = process.env) {
 		if (parsed.protocol === "file:") {
 			return { reason: "⛔ [HARNESS] WebFetch file:// 프로토콜 차단 — 로컬 파일은 Read 도구를 사용하세요." };
 		}
-		const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+		const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
 		if (isMetadataHost(hostname)) {
 			return { reason: "⛔ [HARNESS] WebFetch 클라우드 메타데이터 엔드포인트 접근 차단." };
 		}
@@ -68,6 +72,9 @@ function checkWebFetchGuard(toolInput, env = process.env) {
 	}
 	const tokens = rawUrl.match(PROD_GATEWAY_TOKEN_RE) || [];
 	if (tokens.some((tok) => isProdGatewayHost(tok.toLowerCase(), prodHostFrag))) {
+		return { reason: "⛔ [HARNESS] WebFetch prod 게이트웨이 접근 차단." };
+	}
+	if (prodHostFrag && prodHostFrag !== "naia-gateway-" && rawUrl.toLowerCase().includes(prodHostFrag)) {
 		return { reason: "⛔ [HARNESS] WebFetch prod 게이트웨이 접근 차단." };
 	}
 	return null;

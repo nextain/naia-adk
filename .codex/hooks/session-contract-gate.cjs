@@ -46,7 +46,7 @@ function normalizedToolName(name) {
 }
 
 function patchTargets(toolInput) {
-	const patch = String(toolInput?.patch ?? toolInput?.patchText ?? toolInput?.command ?? toolInput?.input ?? "");
+	const patch = patchSource(toolInput);
 	const targets = [];
 	for (const match of patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File:\s+(.+?)\s*$/gm)) {
 		targets.push(match[1]);
@@ -58,7 +58,7 @@ function patchTargets(toolInput) {
 		const candidate = match[1].trim();
 		if (candidate && candidate !== "/dev/null") targets.push(candidate);
 	}
-	return targets;
+	return [...new Set(targets)];
 }
 
 function rawToolName(name) {
@@ -70,7 +70,9 @@ function safeJson(value) {
 }
 
 function patchSource(toolInput) {
-	return String(toolInput?.patch ?? toolInput?.command ?? toolInput?.input ?? "");
+	return [toolInput?.patch, toolInput?.patchText, toolInput?.command, toolInput?.input]
+		.filter((v) => typeof v === "string" && v.length > 0)
+		.join("\n");
 }
 
 function reconstructSingleFilePatch(toolInput, cwd) {
@@ -1454,6 +1456,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 			toolInput.newString,
 			toolInput.newText,
 			toolInput.new_str,
+			toolInput.new_source,
 			toolInput.patch,
 			toolInput.patchText,
 			toolInput.input,
@@ -1462,7 +1465,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		if (Array.isArray(toolInput.edits)) {
 			for (const e of toolInput.edits) {
 				if (!e || typeof e !== "object") continue;
-				const v = e.new_string ?? e.newString ?? e.newText ?? e.new_str ?? e.content;
+				const v = e.new_string ?? e.newString ?? e.newText ?? e.new_str ?? e.new_source ?? e.content;
 				if (typeof v === "string" && v.length > 0) patchBodyParts.push(v);
 			}
 		}

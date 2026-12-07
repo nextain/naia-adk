@@ -600,9 +600,23 @@ function main() {
 			targets.push(...clauseTargets(clause, command, 0, new Set(), clauses, i));
 		}
 	} else {
-		const p = input.file_path || input.notebook_path || input.path || input.target_file;
-		if (p) targets.push({ path: path.resolve(cwd, p), wholeWorktreeRemove: false });
-		for (const q of patchPaths(input.input || input.patch || input.command || input.patch_text)) targets.push({ path: path.resolve(cwd, q), wholeWorktreeRemove: false });
+		const PATH_KEYS = ["file_path", "filePath", "path", "target_file", "filepath", "file", "filename", "notebook_path"];
+		for (const key of PATH_KEYS) {
+			const p = input[key];
+			if (typeof p === "string" && p.trim()) targets.push({ path: path.resolve(cwd, p.trim()), wholeWorktreeRemove: false });
+		}
+		if (Array.isArray(input.edits)) {
+			for (const item of input.edits) {
+				if (!item || typeof item !== "object") continue;
+				for (const key of PATH_KEYS) {
+					const ep = item[key];
+					if (typeof ep === "string" && ep.trim()) targets.push({ path: path.resolve(cwd, ep.trim()), wholeWorktreeRemove: false });
+				}
+			}
+		}
+		for (const patchField of [input.input, input.patch, input.patchText, input.command, input.patch_text]) {
+			for (const q of patchPaths(patchField)) targets.push({ path: path.resolve(cwd, q), wholeWorktreeRemove: false });
+		}
 	}
 	for (const target of targets) {
 		const r = guard.classify(target.path, lead, target.wholeWorktreeRemove ? { wholeWorktreeRemove: true } : undefined);

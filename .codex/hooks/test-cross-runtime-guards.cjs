@@ -753,6 +753,138 @@ async function main() {
 				},
 			}, env, deps);
 			assert.equal(targetFileSessionDesign?.decision, "block", "session-contract-gate must inspect target_file for designDoc");
+
+			// 12. [R12 HIGH-1..4 & MEDIUM-1] FQDN trailing dot, dev-prefix spoofing, custom PROD_GATEWAY_HOST_FRAGMENT,
+			// apply_patch patchText unbound delete, NotebookEdit new_source, and OpenCode adapter parity
+			{
+				// 12a. [R12 HIGH-1] FQDN trailing dot metadata bypass
+				for (const fqdnMetaUrl of [
+					"http://metadata.google.internal./computeMetadata/v1/",
+					"http://metadata.goog./",
+				]) {
+					const fqdnHit = checkWebFetchGuard({ url: fqdnMetaUrl });
+					assert.ok(fqdnHit && fqdnHit.reason, `checkWebFetchGuard must block FQDN trailing-dot metadata URL: ${fqdnMetaUrl}`);
+					assert.match(fqdnHit.reason, /메타데이터/);
+				}
+
+				// 12b. [R12 HIGH-2] naia-gateway-dev- prefix spoofing & custom PROD_GATEWAY_HOST_FRAGMENT
+				const spoofedProdHost = ["naia-gateway-dev-1", "naia-gateway-123456", "us-central1", "run", "app"].join(".");
+				const legitDevHost = ["naia-gateway-dev-123456", "us-central1", "run", "app"].join(".");
+				const spoofFetchHit = checkWebFetchGuard({ url: `https://${spoofedProdHost}/api` });
+				assert.ok(spoofFetchHit && spoofFetchHit.reason, "checkWebFetchGuard must block dev-prefix spoofed prod host");
+				assert.match(spoofFetchHit.reason, /prod 게이트웨이/);
+				assert.equal(checkWebFetchGuard({ url: `https://${legitDevHost}/api` }), null, "legitimate dev gateway host must remain allowed");
+
+				const spoofEditHit = editPolicies.prodGateway({
+					tool_input: {
+						file_path: path.join(ws, ".env.local"),
+						content: `GATEWAY_URL=https://${spoofedProdHost}/\n`,
+					},
+				});
+				assert.match(spoofEditHit?.block || "", /prod 게이트웨이/, "prodGateway must block dev-prefix spoofed prod host");
+				assert.equal(
+					editPolicies.prodGateway({
+						tool_input: {
+							file_path: path.join(ws, ".env.local"),
+							content: `GATEWAY_URL=https://${legitDevHost}/\n`,
+						},
+					}),
+					null,
+					"prodGateway must allow legitimate dev gateway host",
+				);
+
+				const customFrag = "custom-prod-gw.internal";
+				const customFetchHit = checkWebFetchGuard(
+					{ url: `https://${customFrag}/v1/chat` },
+					{ PROD_GATEWAY_HOST_FRAGMENT: customFrag },
+				);
+				assert.ok(customFetchHit && customFetchHit.reason, "checkWebFetchGuard must block custom PROD_GATEWAY_HOST_FRAGMENT");
+				const customMalformedHit = checkWebFetchGuard(
+					{ url: `ht!tp://${customFrag}/v1/chat` },
+					{ PROD_GATEWAY_HOST_FRAGMENT: customFrag },
+				);
+				assert.ok(customMalformedHit && customMalformedHit.reason, "checkWebFetchGuard malformed fallback must block custom PROD_GATEWAY_HOST_FRAGMENT");
+
+				const prevProdFrag = process.env.PROD_GATEWAY_HOST_FRAGMENT;
+				try {
+					process.env.PROD_GATEWAY_HOST_FRAGMENT = customFrag;
+					const customEditHit = editPolicies.prodGateway({
+						tool_input: {
+							file_path: path.join(ws, ".env.local"),
+							content: `GATEWAY_URL=https://${customFrag}/v1\n`,
+						},
+					});
+					assert.match(customEditHit?.block || "", /prod 게이트웨이/, "prodGateway must block custom PROD_GATEWAY_HOST_FRAGMENT");
+				} finally {
+					if (prevProdFrag === undefined) delete process.env.PROD_GATEWAY_HOST_FRAGMENT;
+					else process.env.PROD_GATEWAY_HOST_FRAGMENT = prevProdFrag;
+				}
+
+				// 12c. [R12 HIGH-3] unbound apply_patch deletion via patchText must be blocked
+				const patchTextDelete = [
+					"*** Begin Patch",
+					"*** Delete File: README.md",
+					"*** End Patch",
+				].join("\n");
+				assert.equal(
+					sessionContractGate.unboundOrdinaryMutationAllowed("apply_patch", { patchText: patchTextDelete }, ws),
+					false,
+					"unboundOrdinaryMutationAllowed must reject apply_patch deletion via patchText",
+				);
+				const dualFieldDelete = {
+					patch: "*** Begin Patch\n*** Update File: README.md\n@@\n-a\n+b\n*** End Patch",
+					patchText: patchTextDelete,
+				};
+				assert.equal(
+					sessionContractGate.unboundOrdinaryMutationAllowed("apply_patch", dualFieldDelete, ws),
+					false,
+					"unboundOrdinaryMutationAllowed must reject dual-field apply_patch smuggling a Delete File in patchText",
+				);
+
+				// 12d. [R12 HIGH-4] NotebookEdit new_source must NOT bypass prodGateway
+				const nbProdEdit = editPolicies.prodGateway({
+					tool_input: {
+						notebook_path: path.join(ws, ".env.local"),
+						new_source: `GATEWAY_URL=https://${prodHost}\n`,
+					},
+				});
+				assert.match(nbProdEdit?.block || "", /prod 게이트웨이/, "prodGateway must inspect NotebookEdit new_source");
+
+				const nbProdGate = sessionContractGate.decide({
+					cwd: ws,
+					session_id: "ses-r12",
+					tool_name: "NotebookEdit",
+					tool_input: {
+						notebook_path: path.join(ws, ".env.local"),
+						new_source: `GATEWAY_URL=https://${prodHost}\n`,
+					},
+				}, env, deps);
+				assert.equal(nbProdGate?.decision, "block", "session-contract-gate must block NotebookEdit new_source prod gateway");
+				assert.match(nbProdGate.reason, /prod 게이트웨이/);
+
+				// 12e. [R12 MEDIUM-1] OpenCode web_fetch, mcp__*__web_fetch, and notebookedit parity
+				await assert.rejects(
+					hooks["tool.execute.before"]({ tool: "web_fetch", sessionID: "ses-r12", callID: "c12-1" }, {
+						args: { url: `https://${spoofedProdHost}/api` },
+					}),
+					/prod 게이트웨이/,
+					"opencode web_fetch must block spoofed prod gateway URL",
+				);
+				await assert.rejects(
+					hooks["tool.execute.before"]({ tool: "mcp__custom__web_fetch", sessionID: "ses-r12", callID: "c12-2" }, {
+						args: { url: "http://metadata.google.internal./computeMetadata/v1/" },
+					}),
+					/메타데이터/,
+					"opencode mcp__*__web_fetch must block metadata URL",
+				);
+				await assert.rejects(
+					hooks["tool.execute.before"]({ tool: "notebookedit", sessionID: "ses-r12", callID: "c12-3" }, {
+						args: { notebook_path: path.join(ws, ".env.local"), new_source: `GATEWAY_URL=https://${prodHost}\n` },
+					}),
+					/prod 게이트웨이/,
+					"opencode notebookedit must block prod gateway URL in new_source",
+				);
+			}
 		}
 
 		console.log("test-cross-runtime-guards: PASS");

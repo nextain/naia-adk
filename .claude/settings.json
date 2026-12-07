@@ -157,7 +157,7 @@
         ]
       },
       {
-        "matcher": "WebFetch",
+        "matcher": "WebFetch|web_fetch|webfetch|mcp__.*web_?fetch",
         "hooks": [
           {
             "type": "command",

@@ -46,6 +46,11 @@ export function findHarnessRoot(directory) {
 	}
 }
 
+function extractFilePath(obj) {
+	if (!obj || typeof obj !== "object") return undefined;
+	return obj.filePath ?? obj.file_path ?? obj.path ?? obj.target_file ?? obj.filepath ?? obj.file ?? obj.filename ?? obj.notebook_path;
+}
+
 /**
  * Translate an opencode tool call into the gate's payload.
  * Returns null for tools the gate does not govern.
@@ -64,7 +69,7 @@ export function toGateEvent(input, args, directory) {
 		const edits = Array.isArray(a.edits)
 			? a.edits.map((item) => {
 				if (!item || typeof item !== "object") return item;
-				const itemPath = item.file_path ?? item.filePath ?? item.path;
+				const itemPath = item.file_path ?? item.filePath ?? item.path ?? item.target_file ?? item.filepath ?? item.file ?? item.filename ?? item.notebook_path;
 				const itemNewString = item.new_string ?? item.newString ?? item.newText;
 				return {
 					...item,
@@ -75,17 +80,26 @@ export function toGateEvent(input, args, directory) {
 			: undefined;
 		toolInput = {
 			...a,
-			file_path: a.filePath ?? a.file_path,
+			file_path: extractFilePath(a),
 			...(normalizedNewString !== undefined ? { new_string: normalizedNewString } : {}),
 			...(edits ? { edits } : {}),
 		};
 	} else if (tool === "write") {
 		toolName = "Write";
-		toolInput = { ...a, file_path: a.filePath ?? a.file_path };
+		toolInput = { ...a, file_path: extractFilePath(a) };
+	} else if (tool === "notebookedit") {
+		toolName = "NotebookEdit";
+		const nbPath = a.notebook_path ?? extractFilePath(a);
+		const newSource = a.new_source ?? a.newSource ?? a.content;
+		toolInput = {
+			...a,
+			...(nbPath !== undefined ? { notebook_path: nbPath, file_path: nbPath } : {}),
+			...(newSource !== undefined ? { new_source: newSource } : {}),
+		};
 	} else if (tool === "apply_patch") {
 		toolName = "apply_patch";
 		toolInput = { ...a, patch: a.patchText ?? a.patch ?? a.input };
-	} else if (tool === "webfetch") {
+	} else if (tool === "webfetch" || tool === "web_fetch" || /__web_?fetch$/i.test(tool)) {
 		toolName = "WebFetch";
 		toolInput = { ...a, url: a.url ?? a.uri ?? "" };
 	} else {
