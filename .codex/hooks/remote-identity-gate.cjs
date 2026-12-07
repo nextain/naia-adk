@@ -22,7 +22,7 @@ try {
 const SHELL_TOOL_NAMES = new Set(["shell", "shell_command", "bash", "exec", "exec_command", "local_shell", "container.exec", "run_terminal_command"]);
 
 function normalizedToolLeaf(name) {
-	return String(name || "").trim().split(/[.:/]/).pop().toLowerCase();
+	return String(name || "").trim().split(/(?:[.:/]|__)/).pop().toLowerCase();
 }
 
 function commandFrom(toolInput) {

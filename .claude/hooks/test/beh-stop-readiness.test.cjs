@@ -414,3 +414,48 @@ test("beh-stop inspects symlinked open ledger files and fails closed on dangling
 		fs.rmSync(external, { recursive: true, force: true });
 	}
 });
+
+test("beh-stop fails closed on dangling symlink at legacy .agents/work-ledger/ledger.json, work_ledger_path, and ADK_WORK_LEDGER_PATH", () => {
+	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "beh-stop-dangling-legacy-"));
+	try {
+		fs.mkdirSync(path.join(cwd, ".claude"), { recursive: true });
+		fs.writeFileSync(path.join(cwd, ".claude", "beh-on"), "");
+
+		// 1. Legacy .agents/work-ledger/ledger.json dangling symlink
+		const legacyDir = path.join(cwd, ".agents", "work-ledger");
+		fs.mkdirSync(legacyDir, { recursive: true });
+		const legacyLink = path.join(legacyDir, "ledger.json");
+		fs.symlinkSync(path.join(cwd, "does-not-exist-legacy.json"), legacyLink);
+		const legacyOut = execFileSync(process.execPath, [HOOK_PATH], {
+			input: JSON.stringify({ cwd, session_id: SID, hook_event_name: "Stop" }),
+			encoding: "utf8",
+		});
+		const legacyParsed = JSON.parse(legacyOut);
+		assert.equal(legacyParsed.decision, "block");
+		assert.match(legacyParsed.reason, /corrupt|unreadable/i);
+		fs.unlinkSync(legacyLink);
+
+		// 2. Explicit work_ledger_path dangling symlink
+		const explicitLink = path.join(cwd, "explicit-dangling.json");
+		fs.symlinkSync(path.join(cwd, "does-not-exist-explicit.json"), explicitLink);
+		const explicitOut = execFileSync(process.execPath, [HOOK_PATH], {
+			input: JSON.stringify({ cwd, session_id: SID, hook_event_name: "Stop", work_ledger_path: explicitLink }),
+			encoding: "utf8",
+		});
+		const explicitParsed = JSON.parse(explicitOut);
+		assert.equal(explicitParsed.decision, "block");
+		assert.match(explicitParsed.reason, /corrupt|unreadable/i);
+
+		// 3. ADK_WORK_LEDGER_PATH dangling symlink
+		const envOut = execFileSync(process.execPath, [HOOK_PATH], {
+			input: JSON.stringify({ cwd, session_id: SID, hook_event_name: "Stop" }),
+			env: { ...process.env, ADK_WORK_LEDGER_PATH: explicitLink },
+			encoding: "utf8",
+		});
+		const envParsed = JSON.parse(envOut);
+		assert.equal(envParsed.decision, "block");
+		assert.match(envParsed.reason, /corrupt|unreadable/i);
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
+});

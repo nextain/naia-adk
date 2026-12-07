@@ -323,4 +323,16 @@ describe('portal-messenger agent post-guard (default-on)', () => {
     })
     expect(resEnvOff.statusCode).toBe(200)
   })
+
+  it('blocks zero-width obfuscated Markdown tables when blockTables is enabled', async () => {
+    const { app, agentHeaders, channelPath } = await fixture({ postGuard: { blockTables: true } })
+    const res = await app.inject({
+      method: 'POST',
+      url: `${channelPath}/messages`,
+      headers: agentHeaders,
+      payload: { body: '| A | B |\n|\u200B --- |\uFEFF --- |\n| 1 | 2 |' },
+    })
+    expect(res.statusCode).toBe(422)
+    expect(res.body).toContain('마크다운 표')
+  })
 })

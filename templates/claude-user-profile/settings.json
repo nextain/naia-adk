@@ -30,7 +30,7 @@
       { "matcher": "Task|Agent", "hooks": [
         { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/.claude/hooks/subagent-spawn-guard.js\"" }
       ] },
-      { "matcher": "Task|Agent|Workflow", "hooks": [
+      { "matcher": "Task|Agent|Workflow|mcp__.*(?:Task|Agent|Workflow|workflow)", "hooks": [
         { "type": "command", "command": "\"{{NODE}}\" \"{{ADK_ROOT}}/templates/claude-user-profile/hooks/subagent-model-guard.cjs\"" }
       ] },
       { "matcher": "WebFetch|web_fetch|webfetch|mcp__.*web_?fetch", "hooks": [

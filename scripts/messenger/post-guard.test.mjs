@@ -166,3 +166,11 @@ test('msg.mjs client.post enforces post-guard before hitting the server', async 
   assert.equal(sent.id, 'm1');
   assert.equal(postHits, 1);
 });
+
+test('hasMarkdownTable and checkPostGuard catch zero-width obfuscated Markdown tables', () => {
+  const zwTable = '| A | B |\n|\u200B --- |\uFEFF --- |\n| 1 | 2 |';
+  assert.equal(hasMarkdownTable(zwTable), true);
+  const res = checkPostGuard(zwTable, { blockTables: true });
+  assert.equal(res.ok, false);
+  assert.ok(res.violations.some((v) => v.kind === 'markdown_table'), `expected table violation, got: ${JSON.stringify(res.violations)}`);
+});

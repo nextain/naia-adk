@@ -24,9 +24,12 @@ function disabled() {
 	return false;
 }
 
+function toolLeaf(toolName) {
+	return String(toolName || "").trim().toLowerCase().split(/(?:[.:/]|__)/).pop();
+}
+
 function isTargetTool(toolName) {
-	const leaf = String(toolName || "").trim().toLowerCase().split(/(?:[.:/]|__)/).pop();
-	return TARGET_TOOLS.has(leaf);
+	return TARGET_TOOLS.has(toolLeaf(toolName));
 }
 
 function normalizeOverrideFile(value) {
@@ -210,6 +213,7 @@ function formatOverridePath(policy, home) {
 function evaluate({ toolName, toolInput = {}, cwd = process.cwd(), home, env = process.env, now = Date.now() } = {}) {
 	if (disabled(env) || !isTargetTool(toolName)) return null;
 	const tool = String(toolName).trim();
+	const leaf = toolLeaf(tool);
 	const input = toolInput && typeof toolInput === "object" && !Array.isArray(toolInput) ? toolInput : {};
 	const policy = readPolicy({ cwd, home, env });
 	if (policy.invalid) return { reason: "[SUBAGENT MODEL GUARD] 하위 모델 정책 파일이 없거나 잘못되어 거부했습니다." };
@@ -222,7 +226,7 @@ function evaluate({ toolName, toolInput = {}, cwd = process.cwd(), home, env = p
 	const urgentHint = `긴급 예외는 ${overridePath}에 허용 시간 이내의 ISO 시각 한 줄을 적으세요.`;
 	const implementationHint = "구현·검수는 바깥 모델 대본으로 진행하세요.";
 
-	if (tool.toLowerCase() === "workflow") {
+	if (leaf === "workflow") {
 		if (!override) {
 			return {
 				reason: `[SUBAGENT MODEL GUARD] 여러 하위 작업 묶음 실행은 긴급 예외 때만 허용됩니다. 일반 하위 작업은 Agent/Task에 model ${policy.allowedModels.join("/")}과 상위 목표: 및 막히면 올림: 줄을 지정하세요. ${urgentHint} ${implementationHint}`,

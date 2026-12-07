@@ -117,7 +117,12 @@ function inspectWorkLedgers(cwd, data) {
 	let openCount = 0;
 	const seen = new Set();
 	for (const filePath of candidates) {
-		if (seen.has(filePath) || !fs.existsSync(filePath)) continue;
+		if (seen.has(filePath)) continue;
+		try {
+			fs.lstatSync(filePath);
+		} catch {
+			continue;
+		}
 		seen.add(filePath);
 		try {
 			const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
