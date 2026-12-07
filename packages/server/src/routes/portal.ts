@@ -3781,7 +3781,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     const body = req.body as { action?: unknown; comment?: unknown } | undefined
     let actor = dashboardActor(req)
     let actorKind = "dashboard"
-    if (id.startsWith("approval:")) {
+    if (id.startsWith("approval:") || id.startsWith("channel-approval:")) {
       const verified = verifiedMessengerAccount(req)
       if (!verified) {
         return reply.code(401).send({ error: "Human identity required" })

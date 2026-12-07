@@ -370,7 +370,7 @@ describe("POST /api/portal/decisions/channel-approval:<code>/resolve HTTP route"
           "3. 문서: https://docs.example.test/d/route01",
         ].join("\n"),
       )
-      store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, "TEST-CODE-1")
+      store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, "TEST-CODE-01")
     } finally {
       store.close()
     }
@@ -383,10 +383,10 @@ describe("POST /api/portal/decisions/channel-approval:<code>/resolve HTTP route"
     fs.rmSync(tempRoot, { recursive: true, force: true })
   })
 
-  it("approves channel-approval:TEST-CODE-1 with verified gate headers and records human code message in #업무-요청", async () => {
+  it("approves channel-approval:TEST-CODE-01 with verified gate headers and records human code message in #업무-요청", async () => {
     const res = await app.inject({
       method: "POST",
-      url: `/api/portal/decisions/${encodeURIComponent("channel-approval:TEST-CODE-1")}/resolve`,
+      url: `/api/portal/decisions/${encodeURIComponent("channel-approval:TEST-CODE-01")}/resolve`,
       headers: GATE_HEADERS,
       payload: JSON.stringify({ action: "approve" }),
     })
@@ -394,7 +394,7 @@ describe("POST /api/portal/decisions/channel-approval:<code>/resolve HTTP route"
     const body = JSON.parse(res.body)
     expect(body.ok).toBe(true)
     expect(body.item.status).toBe("approved")
-    expect(body.item.decisionId).toBe("TEST-CODE-1")
+    expect(body.item.decisionId).toBe("TEST-CODE-01")
     expect(body.item.actor).toBe("reviewer")
 
     const db = new DatabaseSync(dbPath)
@@ -403,7 +403,7 @@ describe("POST /api/portal/decisions/channel-approval:<code>/resolve HTTP route"
         .prepare("SELECT author_id, author_kind, body FROM messages WHERE channel_id = '업무-요청' AND author_kind = 'human'")
         .all() as Array<{ author_id: string; author_kind: string; body: string }>
       expect(replies).toHaveLength(1)
-      expect(replies[0]).toEqual({ author_id: "reviewer", author_kind: "human", body: "TEST-CODE-1" })
+      expect(replies[0]).toEqual({ author_id: "reviewer", author_kind: "human", body: "TEST-CODE-01" })
     } finally {
       db.close()
     }
@@ -412,17 +412,17 @@ describe("POST /api/portal/decisions/channel-approval:<code>/resolve HTTP route"
   it("rejects unverified request without gate headers with HTTP 401", async () => {
     const res = await app.inject({
       method: "POST",
-      url: `/api/portal/decisions/${encodeURIComponent("channel-approval:TEST-CODE-1")}/resolve`,
+      url: `/api/portal/decisions/${encodeURIComponent("channel-approval:TEST-CODE-01")}/resolve`,
       headers: WRITE_HEADERS,
       payload: JSON.stringify({ action: "approve" }),
     })
     expect(res.statusCode).toBe(401)
   })
 
-  it("rejects channel-approval:TEST-CODE-1 with action 'reject' and returns HTTP 200 with rejected status", async () => {
+  it("rejects channel-approval:TEST-CODE-01 with action 'reject' and returns HTTP 200 with rejected status", async () => {
     const res = await app.inject({
       method: "POST",
-      url: `/api/portal/decisions/${encodeURIComponent("channel-approval:TEST-CODE-1")}/resolve`,
+      url: `/api/portal/decisions/${encodeURIComponent("channel-approval:TEST-CODE-01")}/resolve`,
       headers: GATE_HEADERS,
       payload: JSON.stringify({ action: "reject" }),
     })
@@ -430,6 +430,6 @@ describe("POST /api/portal/decisions/channel-approval:<code>/resolve HTTP route"
     const body = JSON.parse(res.body)
     expect(body.ok).toBe(true)
     expect(body.item.status).toBe("rejected")
-    expect(body.item.decisionId).toBe("TEST-CODE-1")
+    expect(body.item.decisionId).toBe("TEST-CODE-01")
   })
 })
