@@ -42,8 +42,14 @@ function recordReview(directory, sessionId, record) {
     });
   } catch {}
 }
+function isActiveHold(held, nowSeconds) {
+  if (!held || typeof held !== "object" || Array.isArray(held)) return false;
+  if (held.active === false) return false;
+  if (Number.isFinite(held.until) && held.until <= nowSeconds) return false;
+  return true;
+}
 function reviewOutput(state, event, codes, nowSeconds, metrics) {
-  state.held = null; // Retire legacy blocking holds, preserving all observations.
+  if (state.held && !isActiveHold(state.held, nowSeconds)) state.held = null;
   const risks = [...new Set(codes)].sort().slice(0, 24);
   const previous = state.review;
   const previousCodes = previous?.risk_codes?.join("|") || "";
@@ -121,7 +127,7 @@ function inspectMeter(meter, policy, identity, nowSeconds) {
   for (const item of Object.values(quotaKnown ? windows : {})) {
     if (item === null) continue;
     if (!item || !Number.isFinite(item.utilization) || item.utilization < 0 || item.utilization > 100) { codes.push("quota_unknown"); continue; }
-    if (verified && emailKnown && item.utilization >= 100) codes.push("quota_near_limit"); // Provider decides actual model availability; never preemptively halt on a usage snapshot.
+    if (verified && emailKnown && item.utilization >= 100) return { codes: [...codes, "quota_near_limit"], hardStop: "계정 사용 한도 100% 도달", hostKnown: false };
     if (item.utilization >= policy.limits.quotaUtilization) codes.push("quota_near_limit");
   }
   if (meter.quota?.reason === "rapid_quota_increase" || meter.quota?.warnings?.includes("rapid_quota_increase")) codes.push("rapid_quota");
@@ -167,7 +173,7 @@ function establishTurn(state, input, transcript, nowSeconds) {
   const baseline = transcript.responses.filter(x => x.first_offset < boundary).map(x => x.id);
   if (baseline.length > 512) return { unknown: true };
   state.turn = { key, started_at: nowSeconds, start_offset: boundary, transcript_identity: transcript.identity, baseline_ids: baseline, responses: {}, stop_observed_at: null };
-  state.held = null;
+  if (state.held && !isActiveHold(state.held, nowSeconds)) state.held = null;
   return { started: true, ambiguous: !match || match.kind === "native_user_correlated" };
 }
 function observeTurn(state, transcript) {
@@ -201,6 +207,7 @@ function evaluate(input, options = {}) {
   try { configDir = realConfigDir(env, home); } catch { return unverifiedAdvice(event, "config_unknown", requestedPolicy, input.session_id, nowSeconds); }
   const { policy, directory } = loaded;
   if (!policy.allowedConfigDirs.includes(configDir)) return halt(event, "실행 설정 디렉터리가 정책 범위와 다름");
+  if (unsupportedEnvironment(env)) return halt(event, "설정된 OAuth 계정 밖의 API 환경");
   const identity = runtimeIdentity(configDir, env);
   const meterRead = readJson(path.join(directory, "meter.json"), MAX_METER_BYTES);
   const meter = meterRead.status === "known" ? meterRead.data : null;
@@ -210,6 +217,13 @@ function evaluate(input, options = {}) {
     ? readTranscript(input.transcript_path, { nowSeconds })
     : { status: "unknown", responses: [], provenance: [], current_context_tokens: null };
   const result = withSession(path.join(directory, "state"), input.session_id, state => {
+    if (meterCheck.quotaKnown && !meterCheck.hardStop && !meterCheck.codes.length) {
+      state.held = null;
+    } else if (isActiveHold(state.held, nowSeconds)) {
+      return halt(event, state.held.reason || "세션 보류 상태 유지");
+    } else if (state.held) {
+      state.held = null;
+    }
     let promptResult;
     if (event === "UserPromptSubmit" && !compactRecovery(prompt)) promptResult = Number.isSafeInteger(transcript.end_offset) ? establishTurn(state, input, transcript, nowSeconds) : { unknown: true };
     const codes = [...meterCheck.codes];

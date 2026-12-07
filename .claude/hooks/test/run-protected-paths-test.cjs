@@ -120,7 +120,10 @@ const found = policy.loadProtectedPaths(path.join(ws, "deep", "dir"), {});
 assert.strictEqual(found.root, ws);
 assert.deepStrictEqual(found.list, ["keys", "keys/win.txt"]);
 fs.writeFileSync(policyFile, "{ not json");
-assert.deepStrictEqual(policy.loadProtectedPaths(path.join(ws, "deep"), {}).list.filter((p) => p.startsWith("keys")), []);
+const malformedLoaded = policy.loadProtectedPaths(path.join(ws, "deep"), {});
+assert.ok(malformedLoaded.error, "malformed policy file must report an error (fail-closed)");
+assert.ok(policy.editPath({ cwd: path.join(ws, "deep"), tool_input: { file_path: path.join(ws, "deep", "x.txt") } }, {})?.block, "malformed policy fails closed on edit");
+assert.ok(policy.commandPath("cat x.txt", { cwd: path.join(ws, "deep") })?.reason, "malformed policy fails closed on command");
 
 // ── adapters: real hook processes ──
 const run = (hook, payload, cwd) => {
