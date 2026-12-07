@@ -3,7 +3,7 @@ import { describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { DecisionsBadge } from "./DecisionsBadge"
-import { DecisionsDrawer } from "./DecisionsDrawer"
+import { DecisionsDrawer, extractDecisionApprovalCode } from "./DecisionsDrawer"
 import type { DecisionsSnapshot } from "./decisions-client"
 
 const snapshot: DecisionsSnapshot = {
@@ -221,5 +221,88 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     assert.ok(html.includes("전문 보기"), "Korean expand label must render")
     assert.ok(html.includes("whitespace-pre-wrap"), "multiline detail must preserve whitespace")
     assert.ok(html.includes('data-testid="decision-approve-channel-approval:MAIL-217BBD"'))
+  })
+
+  it("승인 항목(channel-approval: 및 본문 코드)에 승인 코드 원클릭 복사 버튼을 렌더링하고 note/work에는 렌더링하지 않는다", () => {
+    const codeSnapshot: DecisionsSnapshot = {
+      pending: [
+        {
+          id: "channel-approval:DEV-AIEAS-PR190",
+          decisionId: "DEV-AIEAS-PR190",
+          kind: "approval",
+          status: "pending",
+          title: "PR190 배포 승인",
+          detail: "운영 반영 요청",
+          source: "messenger:업무-요청",
+          path: null,
+          url: null,
+          actor: "alpha",
+          method: "approval-code",
+          createdAt: "2026-12-07T00:00:00.000Z",
+          updatedAt: "2026-12-07T00:00:00.000Z",
+        },
+        {
+          id: "approval:body-1",
+          decisionId: "PLAN-AAAAAA",
+          kind: "approval",
+          status: "pending",
+          title: "계획 승인 요청",
+          detail: "코드 PLAN-AAAAAA 확인 부탁드립니다",
+          source: "messenger:업무-요청",
+          path: null,
+          url: null,
+          actor: "boss",
+          method: "approval-code",
+          createdAt: "2026-12-07T00:00:00.000Z",
+          updatedAt: "2026-12-07T00:00:00.000Z",
+        },
+        {
+          id: "note:n1",
+          decisionId: "n1",
+          kind: "note",
+          status: "pending",
+          title: "일반 메모",
+          detail: "코드 없음",
+          source: "adk",
+          path: null,
+          url: null,
+          actor: null,
+          method: "memo",
+          createdAt: "2026-12-07T00:00:00.000Z",
+          updatedAt: "2026-12-07T00:00:00.000Z",
+        },
+        {
+          id: "work:helper:w2",
+          decisionId: "helper:w2",
+          kind: "work",
+          status: "pending",
+          title: "작업 대기",
+          detail: "검토 필요",
+          source: null,
+          path: null,
+          url: null,
+          actor: "helper",
+          method: "work-wait",
+          createdAt: null,
+          updatedAt: null,
+        },
+      ],
+      history: [],
+      counts: { total: 4, approvals: 2, notes: 1, workWaits: 1, publish: 0 },
+      warnings: [],
+    }
+
+    assert.equal(extractDecisionApprovalCode(codeSnapshot.pending[0]!), "DEV-AIEAS-PR190")
+    assert.equal(extractDecisionApprovalCode(codeSnapshot.pending[1]!), "PLAN-AAAAAA")
+    assert.equal(extractDecisionApprovalCode(codeSnapshot.pending[2]!), null)
+    assert.equal(extractDecisionApprovalCode(codeSnapshot.pending[3]!), null)
+
+    const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={codeSnapshot} />)
+    assert.ok(html.includes('data-testid="decision-copy-code-channel-approval:DEV-AIEAS-PR190"'), "channel-approval copy button must render")
+    assert.ok(html.includes("DEV-AIEAS-PR190"), "channel-approval code text must render")
+    assert.ok(html.includes('data-testid="decision-copy-code-approval:body-1"'), "body-extracted approval copy button must render")
+    assert.ok(html.includes("PLAN-AAAAAA"), "body-extracted code text must render")
+    assert.ok(!html.includes('data-testid="decision-copy-code-note:n1"'), "note item must not render copy button")
+    assert.ok(!html.includes('data-testid="decision-copy-code-work:helper:w2"'), "work item must not render copy button")
   })
 })

@@ -3790,4 +3790,46 @@ describe("WorkspaceDrawer calendar week-row continuous span bars", () => {
     assert.ok(html.includes('data-testid="workspace-cal-badge-2026-12-07"'), "day badge testid must be preserved")
     assert.ok(html.includes('data-testid="workspace-cal-personal-dot-2026-12-07"'), "personal dot testid must be preserved")
   })
+
+  it("MessengerView 사이드바에 가시적인 그룹 관리 링크와 그룹 수 배지가 렌더링된다", () => {
+    const html = render(
+      <I18nProvider initialLocale="ko">
+        <MessengerView
+          initialState={state()}
+          initialChannelId="work"
+          initialGroups={[
+            {
+              id: "g1",
+              handle: "dev",
+              name: "개발팀",
+              created_by: "admin",
+              created_at: 1000,
+              has_docs_box: 1,
+              visibility: "open",
+              master_agent_id: null,
+              members: [],
+            },
+            {
+              id: "g2",
+              handle: "ops",
+              name: "운영팀",
+              created_by: "admin",
+              created_at: 2000,
+              has_docs_box: 0,
+              visibility: "open",
+              master_agent_id: null,
+              members: [],
+            },
+          ]}
+          disableStream
+          now={now}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(html.includes('data-testid="sidebar-groups-nav-link"'), "sidebar groups nav link must render")
+    assert.ok(html.includes('href="/messages/groups"'), "sidebar groups nav link must point to /messages/groups")
+    assert.ok(html.includes("그룹 관리"), "sidebar groups nav link must display Korean label")
+    assert.ok(html.includes('data-testid="sidebar-groups-count"'), "sidebar groups count badge must render when groups.length > 0")
+    assert.ok(html.includes(">2<"), "sidebar groups count badge must display 2")
+  })
 })
