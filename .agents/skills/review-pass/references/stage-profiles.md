@@ -23,6 +23,7 @@ project overrides or `--light`:
 ### planning
 - **Reviewers**: 4 separated role executions (tool-independent; roles are not optional)
 - **Convergence**: the general two-Clean floor plus one Clean first verdict from each of the four planning roles; any evidence change invalidates the affected stage (`--light` forbidden)
+- **Round Cap & Handoff**: default 2–3 rounds, hard cap 5 rounds (extend past 5 only when a newly demonstrated `CRITICAL` architecture, security, contract, or schema defect is proven); immediately `FREEZE` at `0 CRITICAL` and 0 architecture/contract-level `HIGH` and hand off to implementation, cross-model code review (`evidence-first-review`), and regression tests
 - **Arbiter**: none (CONTESTED → inline user prompt, loop resumes)
 - **Lenses (with REQ-IDs)**:
   1. `source_fidelity` — Check: independently extract obligations from original source before seeing derived REQs; every human directive is covered and every derived REQ is entailed
@@ -30,12 +31,14 @@ project overrides or `--light`:
   3. `feasibility` — Check: technical approach is realistic; no assumed-but-unverified capabilities; effort estimate matches scope
   4. `preservation_setup` — Check: baseline is immutable; every product surface has a disposition and probe; destructive dispositions carry exact user authority
   5. `architecture_fit` (`FINDING-ARCHITECTURE-FIT`) — Check against shared `.claude/hooks/lib/deploy-plan.js` (`architectureFitProblems`): the target (worker directive, PR description, or plan) states (a) `original_request` (최초 요구 원문, min 10 chars, non-template), (b) `parent_structure` (붙는 플랫폼·ADK·제품 상위 구조, min 8 chars, non-template, never only a single server/service key/file name), and (c) `acceptance_rationale` (상위 구조 수용 방식·기존 확장 또는 새 공통 층 근거, min 10 chars, non-template, not a one-off band-aid); if any field is missing, blank, `<...>` placeholder, narrow server/file-only, or the design drifts from the original request/parent structure, emit a blocking finding and `NOT_CLEAN` (`fit_is_sufficient: false`)
+  6. `design_review_depth` — Check against `docs/guides/design-review-depth.md`: restrict blocking findings to In-Scope boundaries (architecture/module responsibilities, API/IPC/CLI contracts, security/auth/isolation/Origin-CORS, state/concurrency/idempotency invariants, storage schema/migration, preservation authority); defer Out-of-Scope items (line-number patch lists, UI/copy/naming details, local micro-refactors, unchanged-section re-audits) as non-blocking `[IMPL-NOTE]` entries; apply Anti-Bloat / simplification-first (`existing_first`, `architecture_fit_before_fix`, 1-line rationale if a new exception is unavoidable); enforce the 2–3 default / 5 max round cap
 - **Lenses (without REQ-IDs)**:
   1. `source_fidelity` — (same as above; source authority is required even without REQ-IDs)
   2. `design_coherence` — (same as above)
   3. `feasibility` — (same as above)
   4. `preservation_setup` — (same as above)
   5. `architecture_fit` — (same as above; mandatory before implementation even without REQ-IDs)
+  6. `design_review_depth` — (same as above; mandatory before implementation even without REQ-IDs)
 
 These lenses are checks distributed across the four canonical roles in section 1.1; they are not
 replacement role names and must not be recorded as role coverage.
