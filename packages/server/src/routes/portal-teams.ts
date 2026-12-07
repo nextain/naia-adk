@@ -4,11 +4,13 @@ import dns from 'node:dns'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { messengerEnabled } from './portal-messenger.js'
 
 export interface PortalTeamsOptions {
   dbPath: string
   now?: () => number
   resolveCname?: (hostname: string) => Promise<string[]>
+  messengerStatus?: { enabled: boolean }
 }
 
 export type ExecutionMode = 'local_bridge' | 'onprem_bridge'
@@ -534,74 +536,104 @@ function resolveHumanActor(req: FastifyRequest): { id: string; role: string } {
 export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (app, opts) => {
   const dbPath = opts.dbPath
   const now = opts.now ?? Date.now
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 })
-  const db = new DatabaseSync(dbPath)
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS team_tenants (
-      slug TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      owner_id TEXT NOT NULL,
-      execution_mode TEXT NOT NULL,
-      preset TEXT NOT NULL,
-      custom_domain TEXT,
-      custom_domain_verified_at INTEGER,
-      custom_domain_tls_status TEXT NOT NULL DEFAULT 'pending_dns',
-      plan TEXT NOT NULL DEFAULT 'starter',
-      billing_status TEXT NOT NULL DEFAULT 'active',
-      grace_started_at INTEGER,
-      credit_balance INTEGER NOT NULL DEFAULT 0,
-      bridge_pairing_token_hash TEXT,
-      model_routing_json TEXT NOT NULL,
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS team_bridge_nodes (
-      id TEXT PRIMARY KEY,
-      team_slug TEXT NOT NULL,
-      node_name TEXT NOT NULL,
-      host_os TEXT NOT NULL,
-      mode TEXT NOT NULL,
-      cli_pool_json TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'online',
-      last_seen_at INTEGER NOT NULL,
-      created_at INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS team_members (
-      team_slug TEXT NOT NULL,
-      user_id TEXT NOT NULL,
-      role TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'active',
-      joined_at INTEGER NOT NULL,
-      PRIMARY KEY (team_slug, user_id)
-    );
-    CREATE TABLE IF NOT EXISTS team_invites (
-      id TEXT PRIMARY KEY,
-      team_slug TEXT NOT NULL,
-      token_hash TEXT NOT NULL,
-      role TEXT NOT NULL,
-      expires_at INTEGER NOT NULL,
-      used_at INTEGER,
-      created_by TEXT NOT NULL,
-      created_at INTEGER NOT NULL
+  const registerUnavailable = (reason: string) => {
+    const unavailable = async (_req: FastifyRequest, reply: any) =>
+      reply.code(503).send({ error: 'Teams unavailable', reason })
+    app.all('/', unavailable)
+    app.all('/*', unavailable)
+  }
+
+  const enabled = opts.messengerStatus ? opts.messengerStatus.enabled : messengerEnabled()
+  if (!enabled) {
+    app.log.info({ dbPath }, 'Teams disabled: messenger is disabled')
+    registerUnavailable('messenger_disabled')
+    return
+  }
+
+  let db: DatabaseSync
+  try {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 })
+    db = new DatabaseSync(dbPath)
+    try {
+      db.exec('PRAGMA busy_timeout = 5000;')
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS team_tenants (
+          slug TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          owner_id TEXT NOT NULL,
+          execution_mode TEXT NOT NULL,
+          preset TEXT NOT NULL,
+          custom_domain TEXT,
+          custom_domain_verified_at INTEGER,
+          custom_domain_tls_status TEXT NOT NULL DEFAULT 'pending_dns',
+          plan TEXT NOT NULL DEFAULT 'starter',
+          billing_status TEXT NOT NULL DEFAULT 'active',
+          grace_started_at INTEGER,
+          credit_balance INTEGER NOT NULL DEFAULT 0,
+          bridge_pairing_token_hash TEXT,
+          model_routing_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS team_bridge_nodes (
+          id TEXT PRIMARY KEY,
+          team_slug TEXT NOT NULL,
+          node_name TEXT NOT NULL,
+          host_os TEXT NOT NULL,
+          mode TEXT NOT NULL,
+          cli_pool_json TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'online',
+          last_seen_at INTEGER NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS team_members (
+          team_slug TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'active',
+          joined_at INTEGER NOT NULL,
+          PRIMARY KEY (team_slug, user_id)
+        );
+        CREATE TABLE IF NOT EXISTS team_invites (
+          id TEXT PRIMARY KEY,
+          team_slug TEXT NOT NULL,
+          token_hash TEXT NOT NULL,
+          role TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          used_at INTEGER,
+          created_by TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        )
+      `)
+      const existingTenantCols = new Set(
+        (db.prepare('PRAGMA table_info(team_tenants)').all() as Array<{ name: string }>).map((c) => c.name)
+      )
+      if (!existingTenantCols.has('billing_status')) {
+        db.exec("ALTER TABLE team_tenants ADD COLUMN billing_status TEXT NOT NULL DEFAULT 'active'")
+      }
+      if (!existingTenantCols.has('grace_started_at')) {
+        db.exec('ALTER TABLE team_tenants ADD COLUMN grace_started_at INTEGER')
+      }
+      if (!existingTenantCols.has('credit_balance')) {
+        db.exec('ALTER TABLE team_tenants ADD COLUMN credit_balance INTEGER NOT NULL DEFAULT 0')
+      }
+      if (!existingTenantCols.has('custom_domain_verified_at')) {
+        db.exec('ALTER TABLE team_tenants ADD COLUMN custom_domain_verified_at INTEGER')
+      }
+      if (!existingTenantCols.has('custom_domain_tls_status')) {
+        db.exec("ALTER TABLE team_tenants ADD COLUMN custom_domain_tls_status TEXT NOT NULL DEFAULT 'pending_dns'")
+      }
+    } catch (initErr) {
+      try { db.close() } catch {}
+      throw initErr
+    }
+  } catch (error: any) {
+    app.log.warn(
+      { code: error?.code, dbPath, message: String(error?.message ?? error) },
+      'Teams disabled: database initialization failed',
     )
-  `)
-  const existingTenantCols = new Set(
-    (db.prepare('PRAGMA table_info(team_tenants)').all() as Array<{ name: string }>).map((c) => c.name)
-  )
-  if (!existingTenantCols.has('billing_status')) {
-    db.exec("ALTER TABLE team_tenants ADD COLUMN billing_status TEXT NOT NULL DEFAULT 'active'")
-  }
-  if (!existingTenantCols.has('grace_started_at')) {
-    db.exec('ALTER TABLE team_tenants ADD COLUMN grace_started_at INTEGER')
-  }
-  if (!existingTenantCols.has('credit_balance')) {
-    db.exec('ALTER TABLE team_tenants ADD COLUMN credit_balance INTEGER NOT NULL DEFAULT 0')
-  }
-  if (!existingTenantCols.has('custom_domain_verified_at')) {
-    db.exec('ALTER TABLE team_tenants ADD COLUMN custom_domain_verified_at INTEGER')
-  }
-  if (!existingTenantCols.has('custom_domain_tls_status')) {
-    db.exec("ALTER TABLE team_tenants ADD COLUMN custom_domain_tls_status TEXT NOT NULL DEFAULT 'pending_dns'")
+    registerUnavailable('db_init_failed')
+    return
   }
   app.addHook('onClose', async () => {
     try {

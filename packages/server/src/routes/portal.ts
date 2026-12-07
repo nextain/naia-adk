@@ -1507,6 +1507,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     let db: DatabaseSync | null = null
     try {
       db = new DatabaseSync(dbPath, { readOnly: true })
+      db.exec("PRAGMA busy_timeout = 5000")
       const rows = db
         .prepare(
           "SELECT handle, name, visibility, master_agent_id FROM messenger_groups WHERE has_docs_box = 1 ORDER BY created_at ASC, id ASC",
@@ -1557,6 +1558,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     let db: DatabaseSync | null = null
     try {
       db = new DatabaseSync(dbPath, { readOnly: true })
+      db.exec("PRAGMA busy_timeout = 5000")
       const rows = db
         .prepare(
           "SELECT g.handle FROM messenger_groups g JOIN messenger_group_members m ON m.group_id = g.id WHERE m.member_id = ? AND m.member_kind = 'human'",
