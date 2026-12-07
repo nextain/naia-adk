@@ -1012,6 +1012,41 @@ function scriptWord(argv, dir, root, dirKnown, afterWriters) {
 	return undefined;
 }
 
+function parseGnuTargetDirectoryArgs(rest, skipRedirects = false) {
+	const targetDirs = [];
+	const positionals = [];
+	let afterDoubleDash = false;
+	for (let i = 0; i < rest.length; i++) {
+		if (skipRedirects) {
+			const span = redirectSpan(rest, i);
+			if (span) { i += span - 1; continue; }
+		}
+		const a = String(rest[i] || "");
+		if (!afterDoubleDash) {
+			if (a === "--") { afterDoubleDash = true; continue; }
+			if (a === "--target-directory" || /^-[A-Za-su-z]*t$/.test(a)) {
+				if (i + 1 < rest.length) { targetDirs.push(String(rest[++i])); }
+				continue;
+			}
+			if (a.startsWith("--target-directory=")) {
+				const dirWord = a.slice("--target-directory=".length);
+				if (dirWord) targetDirs.push(dirWord);
+				continue;
+			}
+			if (!a.startsWith("--")) {
+				const tm = a.match(/^-[A-Za-su-z]*t(.+)$/);
+				if (tm) {
+					targetDirs.push(tm[1]);
+					continue;
+				}
+			}
+			if (a.startsWith("-")) continue;
+		}
+		positionals.push(a);
+	}
+	return { targetDirs, positionals };
+}
+
 /**
  * 이 절이 쓰는 파일과 그 글. [경로, 글|null] 목록(경로를 풀 수 있는 것만). 쓰기 리다이렉션(>, >>, >|, &>, <>)의 대상,
  * tee 의 파일, cp·mv·install·ln 의 목적지. cat·tee 가 heredoc 본문을 쓰면 그 본문이 파일 글이다(>> 는 지금 글 뒤에 붙음).
@@ -1060,37 +1095,14 @@ function writtenPaths(argv, dir, root, dirKnown, heredocs, prior = new Map()) {
 		}
 	}
 	if (/^(?:cp|mv|install|ln)$/.test(head)) {
-		let targetDirWord = null;
-		const sources = [];
-		let afterDoubleDash = false;
-		const rest = argv.slice(1);
-		for (let i = 0; i < rest.length; i++) {
-			const span = redirectSpan(rest, i);
-			if (span) { i += span - 1; continue; }
-			const a = rest[i];
-			if (!afterDoubleDash) {
-				if (a === "--") { afterDoubleDash = true; continue; }
-				if (a === "-t" || a === "--target-directory" || /^-[A-Za-z]+t$/.test(a)) {
-					if (i + 1 < rest.length) { targetDirWord = rest[++i]; }
-					continue;
+		const { targetDirs, positionals: sources } = parseGnuTargetDirectoryArgs(argv.slice(1), true);
+		if (targetDirs.length > 0) {
+			for (const targetDirWord of targetDirs) {
+				const dest = resolvePathWord(targetDirWord, dir, root, dirKnown);
+				if (dest) {
+					out.push([dest, null]);
+					for (const src of sources) out.push([path.join(dest, path.basename(src)), null]);
 				}
-				if (a.startsWith("--target-directory=")) {
-					targetDirWord = a.slice("--target-directory=".length);
-					continue;
-				}
-				if (/^-t.+/.test(a)) {
-					targetDirWord = a.slice(2);
-					continue;
-				}
-				if (a.startsWith("-")) continue;
-			}
-			sources.push(a);
-		}
-		if (targetDirWord !== null) {
-			const dest = resolvePathWord(targetDirWord, dir, root, dirKnown);
-			if (dest) {
-				out.push([dest, null]);
-				for (const src of sources) out.push([path.join(dest, path.basename(src)), null]);
 			}
 		} else if (sources.length >= 2) {
 			const dest = resolvePathWord(sources[sources.length - 1], dir, root, dirKnown);
@@ -3594,6 +3606,7 @@ module.exports = {
 	redirectSpan,
 	resolvePathWord,
 	GATED_SIGNAL,
+	parseGnuTargetDirectoryArgs,
 	writtenPaths,
 	interpreterProgram,
 	gitClauseDirectory,

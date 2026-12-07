@@ -1158,6 +1158,179 @@ async function main() {
 					const badMode = modelGuard.readPolicy({ env: { NAIA_SUBAGENT_MODEL_POLICY: writablePolicy }, cwd: mgDir });
 					assert.equal(badMode.invalid, true, "group-writable subagent-model-policy.json must be rejected as invalid");
 				}
+
+				// 15. Round 15 regression tests:
+				// 15a. [HIGH-1] _claude-edit-hook.js allows apply_patch so all 4 Claude edit hooks execute policy and BLOCK
+				const runClaudeHook = (scriptName, payload, hookCwd = ws) => {
+					const hookPath = path.join(ROOT, ".claude", "hooks", scriptName);
+					const res = spawnSync(process.execPath, [hookPath], {
+						input: JSON.stringify({ cwd: hookCwd, ...payload }),
+						cwd: hookCwd,
+						encoding: "utf8",
+					});
+					assert.equal(res.status, 0, `${scriptName} stderr: ${res.stderr}`);
+					return res.stdout.trim() ? JSON.parse(res.stdout.trim()) : null;
+				};
+
+				const r15ProdPatch = runClaudeHook("prod-gateway-guard.js", {
+					tool_name: "apply_patch",
+					tool_input: {
+						patch: [
+							"*** Begin Patch",
+							"*** Update File: .env.local",
+							"@@",
+							`-GATEWAY_URL=${devGwUrl}`,
+							`+GATEWAY_URL=${lowerProdGwUrl}`,
+							"*** End Patch",
+						].join("\n"),
+					},
+				});
+				assert.equal(r15ProdPatch?.decision, "block", "prod-gateway-guard.js must block apply_patch adding prod gateway URL");
+				assert.match(r15ProdPatch.reason, /prod 게이트웨이/);
+
+				const r15DesignPatch = runClaudeHook("design-doc-guard.js", {
+					tool_name: "apply_patch",
+					tool_input: {
+						patchText: [
+							"*** Begin Patch",
+							"*** Update File: docs/design/spec.md",
+							"@@",
+							"-# Old",
+							"+# New",
+							"*** End Patch",
+						].join("\n"),
+					},
+				});
+				assert.equal(r15DesignPatch?.decision, "block", "design-doc-guard.js must block apply_patch targeting docs/design/");
+				assert.match(r15DesignPatch.reason, /설계 문서 편집 차단/);
+
+				const r15ProtectedPatch = runClaudeHook("protected-path-guard.js", {
+					tool_name: "apply_patch",
+					tool_input: {
+						patch: [
+							"*** Begin Patch",
+							"*** Update File: secrets/human-only.md",
+							"@@",
+							"-safe",
+							"+leak",
+							"*** End Patch",
+						].join("\n"),
+					},
+				}, protWs);
+				assert.equal(r15ProtectedPatch?.decision, "block", "protected-path-guard.js must block apply_patch targeting protected path");
+				assert.match(r15ProtectedPatch.reason, /보호 경로 차단/);
+
+				const r15CopyPatch = runClaudeHook("copy-file-guard.js", {
+					tool_name: "apply_patch",
+					tool_input: {
+						patchText: [
+							"*** Begin Patch",
+							"*** Add File: src-r13-dup/foo_v2.js",
+							"+export const x = 2;",
+							"*** End Patch",
+						].join("\n"),
+					},
+				});
+				assert.equal(r15CopyPatch?.decision, "block", "copy-file-guard.js must block apply_patch creating duplicate code file");
+				assert.match(r15CopyPatch.reason, /foo_v2\.js/);
+
+				// 15b. [HIGH-2 & MEDIUM-1] Unified GNU -t / --target-directory extraction (attached -t<dir>, combined -vt<dir>)
+				// lead-write-guard.js: cp/mv/install/ln with combined & attached forms
+				for (const cmd of [
+					`cp -vt${leadRepoDir}/src /tmp/x.js`,
+					`mv -t ${leadRepoDir}/src /tmp/x.js`,
+					`mv -t${leadRepoDir}/src /tmp/x.js`,
+					`mv -vt${leadRepoDir}/src /tmp/x.js`,
+					`mv --target-directory=${leadRepoDir}/src /tmp/x.js`,
+					`install -vt${leadRepoDir}/src /tmp/x.js`,
+					`ln -svt${leadRepoDir}/src /tmp/x.js`,
+				]) {
+					const out = runLeadGuard({ tool_name: "Bash", tool_input: { command: cmd } });
+					assert.equal(out?.decision, "block", `lead-write-guard must block GNU target-dir command: ${cmd}`);
+				}
+
+				// session-contract-gate.cjs: bound session (scoped to src/) blocks all out-of-scope GNU -t commands
+				const boundDeps = {
+					resolveHookProjectRoot: () => ws,
+					resolveSessionContract: () => ({
+						status: "BOUND",
+						reason: "bound",
+						projectRoot: ws,
+						progress: null,
+						contract: {
+							id: "r15-contract",
+							scope_paths: ["src/"],
+							allowed_paths: ["src/"],
+							allowed_shell_commands: [],
+						},
+					}),
+				};
+				const r15BoundBlockedCommands = [
+					"cp -t docs src/a.js",
+					"cp --target-directory=docs src/a.js",
+					"cp -tdocs src/a.js",
+					"cp -vt/tmp/outside README.md",
+					"mv -t docs src/a.js",
+					"install -t docs src/a.js",
+					"ln -s -t docs src/a.js",
+					"cp -t.agents/hooks/ src/a.js",
+					"ln -s -t .agents/hooks README.md",
+				];
+				for (const cmd of r15BoundBlockedCommands) {
+					const res = sessionContractGate.decide({
+						cwd: ws,
+						session_id: "ses-r15-bound",
+						tool_name: "Bash",
+						tool_input: { command: cmd },
+					}, env, boundDeps);
+					assert.equal(res?.decision, "block", `bound session-contract-gate must block out-of-scope GNU -t command: ${cmd}`);
+				}
+
+				// session-contract-gate.cjs: unbound session blocks outside-project and governed GNU -t commands
+				const r15UnboundBlockedCommands = [
+					"cp -vt/tmp/outside README.md",
+					"cp -vt/tmp/outside a.js b.js",
+					"cp -t /tmp/outside src/a.js",
+					"cp --target-directory=/tmp/outside src/a.js",
+					"cp -t/tmp/outside src/a.js",
+					"mv -t /tmp/outside src/a.js",
+					"mv -vt/tmp/outside src/a.js",
+					"install -t /tmp/outside src/a.js",
+					"ln -s -t /tmp/outside src/a.js",
+					"cp -t.agents/hooks/ src/a.js",
+					"ln -s -t .agents/hooks README.md",
+				];
+				for (const cmd of r15UnboundBlockedCommands) {
+					assert.equal(
+						sessionContractGate.routineCommandAllowed("Bash", { command: cmd }, ws),
+						false,
+						`routineCommandAllowed must reject GNU -t command: ${cmd}`,
+					);
+					const res = sessionContractGate.decide({
+						cwd: ws,
+						session_id: "ses-unbound-r15",
+						tool_name: "Bash",
+						tool_input: { command: cmd },
+					}, env, deps);
+					assert.equal(res?.decision, "block", `unbound session-contract-gate must block GNU -t command: ${cmd}`);
+				}
+
+				// 15c. [LOW-1] edit.duplicateCodeFile blocks diff payload creating a duplicate file
+				const dupDiffRes = editPolicies.duplicateCodeFile({
+					cwd: ws,
+					tool_name: "apply_patch",
+					tool_input: {
+						diff: [
+							"diff --git a/src-r13-dup/foo_copy.js b/src-r13-dup/foo_copy.js",
+							"new file mode 100644",
+							"--- /dev/null",
+							"+++ b/src-r13-dup/foo_copy.js",
+							"@@ -0,0 +1 @@",
+							"+export const x = 2;",
+						].join("\n"),
+					},
+				}, { cwd: ws });
+				assert.match(dupDiffRes?.block || "", /foo_copy\.js/, "edit.duplicateCodeFile must block diff payload creating duplicate file");
 			}
 		}
 

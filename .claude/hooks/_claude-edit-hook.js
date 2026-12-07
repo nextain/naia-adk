@@ -45,7 +45,8 @@ async function runEditHook(policy, opts) {
 		toolName !== "Edit" &&
 		toolName !== "Write" &&
 		toolName !== "NotebookEdit" &&
-		toolName !== "MultiEdit"
+		toolName !== "MultiEdit" &&
+		toolName !== "apply_patch"
 	) {
 		process.exit(0);
 	}

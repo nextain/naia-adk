@@ -634,7 +634,7 @@ function collectCandidatePaths(data) {
 				for (const key of TARGET_PATH_KEYS) add(item[key]);
 			}
 		}
-		for (const raw of [container.patch, container.patchText, container.command, container.input]) {
+		for (const raw of [container.patch, container.patchText, container.diff, container.command, container.input]) {
 			for (const p of extractPatchPaths(raw)) add(p);
 		}
 	}
