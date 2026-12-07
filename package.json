@@ -30,7 +30,7 @@
     "adk:scaffold-project": "node scripts/adk-scaffold-project.mjs",
     "test:request-contract": "node scripts/run-request-contract-tests.cjs",
     "test:harness-native": "node scripts/run-native-harness-tests.cjs",
-    "test:harness-regressions": "node --test .claude/hooks/test/beh-stop-readiness.test.cjs tests/design-review-depth.test.mjs tests/zero-drift-audit-loop.test.mjs scripts/ci-gates-and-models.test.mjs scripts/goal-stall-watch.test.mjs scripts/work-ledger/quint-invariants.test.mjs scripts/check-skills-index.test.mjs && node .agents/skills/review-pass/tests/invoke-reviewer-cli.test.mjs && node .codex/hooks/test-cross-runtime-guards.cjs",
+    "test:harness-regressions": "node --test .claude/hooks/test/beh-stop-readiness.test.cjs tests/design-review-depth.test.mjs tests/zero-drift-audit-loop.test.mjs tests/adk-core-overhaul.e2e.test.mjs scripts/ci-gates-and-models.test.mjs scripts/goal-stall-watch.test.mjs scripts/work-ledger/quint-invariants.test.mjs scripts/check-skills-index.test.mjs && node .agents/skills/review-pass/tests/invoke-reviewer-cli.test.mjs && node .codex/hooks/test-cross-runtime-guards.cjs",
     "check:skills-index": "node scripts/check-skills-index.mjs",
     "test:entry-points": "node .claude/hooks/test/run-sync-entry-points-test.cjs && node .codex/hooks/test-session-contract-gate.cjs",
     "test:routine-approval-policy": "node .claude/hooks/test/run-routine-approval-policy-test.cjs",
