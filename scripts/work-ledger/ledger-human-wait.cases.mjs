@@ -95,9 +95,9 @@ test("unsafe channel and message IDs emit single error wakes without aborting su
 });
 
 test("direct reply only: receipt ack, unrelated role post, parent reply, and partial burst reply keep waking", async () => {
-  const minhoId = "1559779745317789727";
-  const humanId = "865850174651498506";
-  const otherBotId = "1527145187342548992";
+  const minhoId = "900000000000000001";
+  const humanId = "900000000000000002";
+  const otherBotId = "900000000000000003";
   const root = await setup();
   const base = now - 30 * 60000;
   const iso = (offsetSec) => new Date(base + offsetSec * 1000).toISOString();
@@ -106,7 +106,7 @@ test("direct reply only: receipt ack, unrelated role post, parent reply, and par
     roles: [
       {
         role: "minho",
-        channels: ["1560846231406649484"],
+        channels: ["900000000000000101"],
         human_ids: [humanId],
         user_ids: [minhoId],
         answered_by_own_post_after: true,
@@ -125,17 +125,17 @@ test("direct reply only: receipt ack, unrelated role post, parent reply, and par
       return [
         // 1. 대표님 글 뒤 민호가 접수 확인("맡겠습니다") 일반 글만 올림 -> 계속 깨움 (HIGH #1/#2)
         {
-          id: "1569941406775246969",
+          id: "900000000000000201",
           author_id: humanId,
-          channel: "1560846231406649484",
+          channel: "900000000000000101",
           body: `<@${minhoId}> 해당 부분 준비해줘`,
           mentions: [minhoId],
           created_at: iso(10),
         },
         {
-          id: "1569941520973439110",
+          id: "900000000000000202",
           author_id: minhoId,
-          channel: "1560846231406649484",
+          channel: "900000000000000101",
           body: "[PC 민호] 지시 받았습니다. PC 민호가 맡겠습니다.",
           created_at: iso(40),
         },
@@ -157,7 +157,7 @@ test("direct reply only: receipt ack, unrelated role post, parent reply, and par
   assert.deepEqual(
     res.wakes.map((w) => w.id),
     [
-      "human-1569941406775246969",
+      "human-900000000000000201",
       "human-h-parent-follow",
       "human-burst-1",
       "human-burst-2",
@@ -169,7 +169,7 @@ test("direct reply only: receipt ack, unrelated role post, parent reply, and par
   assert.deepEqual(
     res2.wakes.map((w) => w.id),
     [
-      "human-1569941406775246969",
+      "human-900000000000000201",
       "human-h-parent-follow",
       "human-burst-1",
       "human-burst-2",

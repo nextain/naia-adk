@@ -110,10 +110,10 @@ export function generateChannelRolesArtifacts({
   const readerInstance = channelIds.readerInstance;
   const baseWatch = existingWatch || {
     schemaVersion: 1,
-    instance: 'onmam',
+    instance: channelIds.instance || readerInstance || 'default',
     targets: [],
     ...(teamMessengerChannelId ? { teamMessengerChannelId } : {}),
-    lukeUserIds: [...allowedUserIds],
+    allowedUserIds: [...allowedUserIds],
     discordFailWakeAfter: 5,
   };
   const preservedTargets = (Array.isArray(baseWatch.targets) ? baseWatch.targets : []).filter(

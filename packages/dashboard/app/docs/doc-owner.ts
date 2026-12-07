@@ -22,22 +22,66 @@ export interface ResolveDocOwnerInput {
   locale?: Locale
 }
 
-export const DEFAULT_DOC_OWNER_PATH_RULES: Readonly<DocOwnerPathRules> = {
-  alpha: "alpha",
-  minho: "minho",
-  naia: "naia",
-  jina: "jina",
-  jun: "jun",
-  marketing: "naia",
-  "brand-marketing": "naia",
+const ROLE_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/
+
+function readEnvRolesRaw(env?: Record<string, string | undefined>): string {
+  if (env) return String(env.NAIA_MESSENGER_ROLES ?? "").trim()
+  if (typeof process !== "undefined" && process.env) {
+    return String(process.env.NAIA_MESSENGER_ROLES ?? "").trim()
+  }
+  return ""
 }
 
-export const DEFAULT_DOC_OWNER_ROLE_LABELS: Readonly<DocOwnerRoleLabels> = {
-  alpha: { ko: "알파", en: "Alpha" },
-  minho: { ko: "민호", en: "Minho" },
+function capitalizeId(id: string): string {
+  return id ? id[0].toUpperCase() + id.slice(1) : id
+}
+
+export const DEFAULT_DOC_OWNER_PATH_RULES: Readonly<DocOwnerPathRules> = Object.freeze({
+  naia: "naia",
+})
+
+export const DEFAULT_DOC_OWNER_ROLE_LABELS: Readonly<DocOwnerRoleLabels> = Object.freeze({
   naia: { ko: "나이아", en: "Naia" },
-  jina: { ko: "지나", en: "Jina" },
-  jun: { ko: "준", en: "Jun" },
+})
+
+export function parseDocOwnerConfigFromEnv(
+  env?: Record<string, string | undefined>,
+): { pathRules: DocOwnerPathRules; roleLabels: DocOwnerRoleLabels } {
+  const raw = readEnvRolesRaw(env)
+  if (!raw) {
+    return {
+      pathRules: { ...DEFAULT_DOC_OWNER_PATH_RULES },
+      roleLabels: { ...DEFAULT_DOC_OWNER_ROLE_LABELS },
+    }
+  }
+  const pathRules: DocOwnerPathRules = {}
+  const roleLabels: DocOwnerRoleLabels = {}
+  for (const part of raw.split(",")) {
+    const [rawId, ...rest] = part.split(":")
+    const id = rawId.trim().toLowerCase()
+    if (!ROLE_ID_RE.test(id) || pathRules[id]) continue
+    const label = rest.join(":").trim().slice(0, 40)
+    pathRules[id] = id
+    roleLabels[id] = {
+      ko: label || id,
+      en: capitalizeId(id),
+    }
+  }
+  if (Object.keys(pathRules).length === 0) {
+    return {
+      pathRules: { ...DEFAULT_DOC_OWNER_PATH_RULES },
+      roleLabels: { ...DEFAULT_DOC_OWNER_ROLE_LABELS },
+    }
+  }
+  return { pathRules, roleLabels }
+}
+
+export function getDefaultDocOwnerPathRules(env?: Record<string, string | undefined>): DocOwnerPathRules {
+  return parseDocOwnerConfigFromEnv(env).pathRules
+}
+
+export function getDefaultDocOwnerRoleLabels(env?: Record<string, string | undefined>): DocOwnerRoleLabels {
+  return parseDocOwnerConfigFromEnv(env).roleLabels
 }
 
 const FRONTMATTER_KEYS = ["owner", "agent", "author"] as const
@@ -149,8 +193,9 @@ export function resolveDocOwner({
   roleLabels,
   locale = "ko",
 }: ResolveDocOwnerInput): ResolvedDocOwner | null {
+  const envDefaults = parseDocOwnerConfigFromEnv()
   const mergedLabels: DocOwnerRoleLabels = {
-    ...DEFAULT_DOC_OWNER_ROLE_LABELS,
+    ...envDefaults.roleLabels,
     ...(roleLabels ?? {}),
   }
 
@@ -167,7 +212,7 @@ export function resolveDocOwner({
   }
 
   const mergedRules: DocOwnerPathRules = {
-    ...DEFAULT_DOC_OWNER_PATH_RULES,
+    ...envDefaults.pathRules,
     ...(pathRules ?? {}),
   }
   const pathRaw = resolveOwnerFromPath(path, mergedRules)
