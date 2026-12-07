@@ -55,21 +55,118 @@ function guideMessage(target, rule, lead, env = process.env) {
 		+ `허용 경로: 저장소 밖 파일, docs/common/<역할>/, docs/common/team/now/<역할>.md, .agents/progress/, .agents/work/. 긴급 예외는 ${approverLabel} 허락이 있어야 하고 3층이 열 수 없습니다.`;
 }
 
+function readQuotedToken(str, start) {
+	if (str[start] !== '"') return null;
+	let i = start + 1;
+	while (i < str.length) {
+		if (str[i] === "\\" && i + 1 < str.length) { i += 2; continue; }
+		if (str[i] === '"') return { token: str.slice(start, i + 1), end: i + 1 };
+		i += 1;
+	}
+	return null;
+}
+
+function unquoteGitPath(raw, prefix = "") {
+	let s = String(raw || "").split("\t")[0].trim();
+	if (!s) return "";
+	if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+		const inner = s.slice(1, -1);
+		const bytes = [];
+		const escMap = { a: 0x07, b: 0x08, f: 0x0c, n: 0x0a, r: 0x0d, t: 0x09, v: 0x0b, "\\": 0x5c, '"': 0x22 };
+		for (let i = 0; i < inner.length; i += 1) {
+			const ch = inner[i];
+			if (ch === "\\" && i + 1 < inner.length) {
+				const next = inner[i + 1];
+				if (next >= "0" && next <= "7") {
+					let oct = next;
+					let j = i + 2;
+					while (j < inner.length && oct.length < 3 && inner[j] >= "0" && inner[j] <= "7") {
+						oct += inner[j++];
+					}
+					bytes.push(parseInt(oct, 8) & 0xff);
+					i = j - 1;
+					continue;
+				}
+				if (Object.prototype.hasOwnProperty.call(escMap, next)) {
+					bytes.push(escMap[next]);
+				} else {
+					for (const b of Buffer.from(next, "utf8")) bytes.push(b);
+				}
+				i += 1;
+				continue;
+			}
+			for (const b of Buffer.from(ch, "utf8")) bytes.push(b);
+		}
+		s = Buffer.from(bytes).toString("utf8");
+	}
+	if (!s || s === "/dev/null") return "";
+	if (prefix && s.startsWith(prefix)) s = s.slice(prefix.length);
+	return s === "/dev/null" ? "" : s;
+}
+
+function parseDiffGitHeader(line) {
+	if (typeof line !== "string" || !line.startsWith("diff --git ")) return null;
+	const rest = line.slice("diff --git ".length).trim();
+	if (!rest) return null;
+	let rawA = "";
+	let rawB = "";
+	if (rest.startsWith('"')) {
+		const q1 = readQuotedToken(rest, 0);
+		if (!q1) return null;
+		rawA = q1.token;
+		const tail = rest.slice(q1.end).trim();
+		if (tail.startsWith('"')) {
+			const q2 = readQuotedToken(tail, 0);
+			rawB = q2 ? q2.token : tail;
+		} else {
+			rawB = tail;
+		}
+	} else {
+		const quotedSecond = rest.match(/^(.+?)\s+("(?:\\.|[^"\\])*")$/);
+		if (quotedSecond) {
+			rawA = quotedSecond[1];
+			rawB = quotedSecond[2];
+		} else {
+			const abMatch = rest.match(/^(a\/.+?)\s+(b\/.+)$/);
+			if (abMatch) {
+				rawA = abMatch[1];
+				rawB = abMatch[2];
+			} else {
+				const parts = rest.split(/\s+/);
+				if (parts.length >= 2) {
+					rawA = parts[0];
+					rawB = parts.slice(1).join(" ");
+				} else {
+					rawA = rest;
+				}
+			}
+		}
+	}
+	return {
+		aPath: unquoteGitPath(rawA, "a/"),
+		bPath: unquoteGitPath(rawB, "b/"),
+	};
+}
+
 function patchPaths(text) {
 	const out = [];
 	const push = (value) => {
-		const trimmed = String(value || "").trim();
-		if (trimmed && trimmed !== "/dev/null" && !out.includes(trimmed)) out.push(trimmed);
+		if (value && !out.includes(value)) out.push(value);
 	};
-	for (const line of String(text || "").split(/\r?\n/)) {
+	for (const line of String(text || "").replace(/\r\n/g, "\n").split("\n")) {
 		const m = line.match(/^\*\*\* (?:Add|Update|Delete) File:\s+(.+?)\s*$/) || line.match(/^\*\*\* Move to:\s+(.+?)\s*$/);
-		if (m) { push(m[1]); continue; }
-		const plus = line.match(/^\+\+\+\s+(?:b\/)?([^\t\r\n]+?)(?:\t.*)?$/);
-		if (plus) { push(plus[1]); continue; }
-		const minus = line.match(/^---\s+(?:a\/)?([^\t\r\n]+?)(?:\t.*)?$/);
-		if (minus) { push(minus[1]); continue; }
-		const diff = line.match(/^diff --git\s+a\/(.+?)\s+b\/(.+?)\s*$/);
-		if (diff) { push(diff[1]); push(diff[2]); continue; }
+		if (m) { push(unquoteGitPath(m[1], "")); continue; }
+		if (line.startsWith("diff --git ")) {
+			const parsed = parseDiffGitHeader(line);
+			if (parsed) { push(parsed.aPath); push(parsed.bPath); }
+			continue;
+		}
+		const plus = line.match(/^\+\+\+\s+(.+)$/);
+		if (plus) { push(unquoteGitPath(plus[1], "b/")); continue; }
+		const minus = line.match(/^---\s+(.+)$/);
+		if (minus) { push(unquoteGitPath(minus[1], "a/")); continue; }
+		const ren = line.match(/^rename (?:from|to)\s+(.+?)\s*$/);
+		if (ren) { push(unquoteGitPath(ren[1], "")); continue; }
 	}
 	return out;
 }
@@ -624,7 +721,7 @@ function main() {
 				}
 			}
 		}
-		for (const patchField of [input.input, input.patch, input.patchText, input.command, input.patch_text]) {
+		for (const patchField of [input.input, input.patch, input.patchText, input.diff, input.command, input.patch_text]) {
 			for (const q of patchPaths(patchField)) targets.push({ path: path.resolve(cwd, q), wholeWorktreeRemove: false });
 		}
 	}

@@ -46,29 +46,7 @@ function normalizedToolName(name) {
 }
 
 function patchTargets(toolInput) {
-	const patch = patchSource(toolInput);
-	const targets = [];
-	for (const match of patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File:\s+(.+?)\s*$/gm)) {
-		targets.push(match[1]);
-	}
-	for (const match of patch.matchAll(/^\*\*\* Move to:\s+(.+?)\s*$/gm)) {
-		targets.push(match[1]);
-	}
-	for (const match of patch.matchAll(/^\+\+\+\s+(?:b\/)?([^\t\r\n]+?)(?:\t.*)?$/gm)) {
-		const candidate = match[1].trim();
-		if (candidate && candidate !== "/dev/null") targets.push(candidate);
-	}
-	for (const match of patch.matchAll(/^---\s+(?:a\/)?([^\t\r\n]+?)(?:\t.*)?$/gm)) {
-		const candidate = match[1].trim();
-		if (candidate && candidate !== "/dev/null") targets.push(candidate);
-	}
-	for (const match of patch.matchAll(/^diff --git\s+a\/(.+?)\s+b\/(.+?)\s*$/gm)) {
-		const oldPath = match[1].trim();
-		const newPath = match[2].trim();
-		if (oldPath && oldPath !== "/dev/null") targets.push(oldPath);
-		if (newPath && newPath !== "/dev/null") targets.push(newPath);
-	}
-	return [...new Set(targets)];
+	return editPolicies.extractPatchPaths(patchSource(toolInput));
 }
 
 function rawToolName(name) {
@@ -80,7 +58,7 @@ function safeJson(value) {
 }
 
 function patchSource(toolInput) {
-	return [toolInput?.patch, toolInput?.patchText, toolInput?.command, toolInput?.input]
+	return [toolInput?.patch, toolInput?.patchText, toolInput?.diff, toolInput?.command, toolInput?.input]
 		.filter((v) => typeof v === "string" && v.length > 0)
 		.join("\n");
 }
@@ -831,7 +809,11 @@ function unboundOrdinaryMutationAllowed(toolName, toolInput, cwd) {
 	// Deletion is not recoverable from the transcript; it keeps needing a contract.
 	if (raw === "apply_patch") {
 		const patchText = patchSource(toolInput);
-		if (/^\*\*\* Delete File:/m.test(patchText) || /^\+\+\+\s+\/dev\/null(?:\s|$)/m.test(patchText)) return false;
+		if (
+			/^\*\*\* Delete File:/m.test(patchText) ||
+			/^\+\+\+\s+"?\/dev\/null"?(?:\s|$)/m.test(patchText) ||
+			/^deleted file mode\b/m.test(patchText)
+		) return false;
 	}
 	const projectRoot = sessionContract.findProjectRoot(cwd);
 	const targets = fileMutationTargets(toolInput);

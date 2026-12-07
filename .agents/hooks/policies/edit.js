@@ -15,28 +15,136 @@ const { existsSync } = fs;
 const path = require("path");
 const { createHash } = require("crypto");
 
+function readQuotedToken(str, start) {
+	if (str[start] !== '"') return null;
+	let i = start + 1;
+	while (i < str.length) {
+		if (str[i] === "\\" && i + 1 < str.length) { i += 2; continue; }
+		if (str[i] === '"') return { token: str.slice(start, i + 1), end: i + 1 };
+		i += 1;
+	}
+	return null;
+}
+
+function unquoteGitPath(raw, prefix = "") {
+	let s = String(raw || "").split("\t")[0].trim();
+	if (!s) return "";
+	if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+		const inner = s.slice(1, -1);
+		const bytes = [];
+		const escMap = { a: 0x07, b: 0x08, f: 0x0c, n: 0x0a, r: 0x0d, t: 0x09, v: 0x0b, "\\": 0x5c, '"': 0x22 };
+		for (let i = 0; i < inner.length; i += 1) {
+			const ch = inner[i];
+			if (ch === "\\" && i + 1 < inner.length) {
+				const next = inner[i + 1];
+				if (next >= "0" && next <= "7") {
+					let oct = next;
+					let j = i + 2;
+					while (j < inner.length && oct.length < 3 && inner[j] >= "0" && inner[j] <= "7") {
+						oct += inner[j++];
+					}
+					bytes.push(parseInt(oct, 8) & 0xff);
+					i = j - 1;
+					continue;
+				}
+				if (Object.prototype.hasOwnProperty.call(escMap, next)) {
+					bytes.push(escMap[next]);
+				} else {
+					for (const b of Buffer.from(next, "utf8")) bytes.push(b);
+				}
+				i += 1;
+				continue;
+			}
+			for (const b of Buffer.from(ch, "utf8")) bytes.push(b);
+		}
+		s = Buffer.from(bytes).toString("utf8");
+	}
+	if (!s || s === "/dev/null") return "";
+	if (prefix) {
+		if (s.startsWith(prefix)) s = s.slice(prefix.length);
+	}
+	return s === "/dev/null" ? "" : s;
+}
+
+function parseDiffGitHeader(line) {
+	if (typeof line !== "string" || !line.startsWith("diff --git ")) return null;
+	const rest = line.slice("diff --git ".length).trim();
+	if (!rest) return null;
+	let rawA = "";
+	let rawB = "";
+	if (rest.startsWith('"')) {
+		const q1 = readQuotedToken(rest, 0);
+		if (!q1) return null;
+		rawA = q1.token;
+		const tail = rest.slice(q1.end).trim();
+		if (tail.startsWith('"')) {
+			const q2 = readQuotedToken(tail, 0);
+			rawB = q2 ? q2.token : tail;
+		} else {
+			rawB = tail;
+		}
+	} else {
+		const quotedSecond = rest.match(/^(.+?)\s+("(?:\\.|[^"\\])*")$/);
+		if (quotedSecond) {
+			rawA = quotedSecond[1];
+			rawB = quotedSecond[2];
+		} else {
+			const abMatch = rest.match(/^(a\/.+?)\s+(b\/.+)$/);
+			if (abMatch) {
+				rawA = abMatch[1];
+				rawB = abMatch[2];
+			} else {
+				const parts = rest.split(/\s+/);
+				if (parts.length >= 2) {
+					rawA = parts[0];
+					rawB = parts.slice(1).join(" ");
+				} else {
+					rawA = rest;
+				}
+			}
+		}
+	}
+	return {
+		aPath: unquoteGitPath(rawA, "a/"),
+		bPath: unquoteGitPath(rawB, "b/"),
+	};
+}
+
 function extractPatchPaths(raw) {
 	if (typeof raw !== "string" || raw.length === 0) return [];
 	const paths = [];
-	for (const match of raw.matchAll(/^\*\*\* (?:Add|Update|Delete) File:\s+(.+?)\s*$/gm)) {
-		paths.push(match[1]);
-	}
-	for (const match of raw.matchAll(/^\*\*\* Move to:\s+(.+?)\s*$/gm)) {
-		paths.push(match[1]);
-	}
-	for (const match of raw.matchAll(/^\+\+\+\s+(?:b\/)?([^\t\r\n]+?)(?:\t.*)?$/gm)) {
-		const candidate = match[1].trim();
-		if (candidate && candidate !== "/dev/null") paths.push(candidate);
-	}
-	for (const match of raw.matchAll(/^---\s+(?:a\/)?([^\t\r\n]+?)(?:\t.*)?$/gm)) {
-		const candidate = match[1].trim();
-		if (candidate && candidate !== "/dev/null") paths.push(candidate);
-	}
-	for (const match of raw.matchAll(/^diff --git\s+a\/(.+?)\s+b\/(.+?)\s*$/gm)) {
-		const oldPath = match[1].trim();
-		const newPath = match[2].trim();
-		if (oldPath && oldPath !== "/dev/null") paths.push(oldPath);
-		if (newPath && newPath !== "/dev/null") paths.push(newPath);
+	const push = (value) => {
+		if (value && !paths.includes(value)) paths.push(value);
+	};
+	for (const line of raw.replace(/\r\n/g, "\n").split("\n")) {
+		const codex = line.match(/^\*\*\* (?:Add|Update|Delete) File:\s+(.+?)\s*$/) || line.match(/^\*\*\* Move to:\s+(.+?)\s*$/);
+		if (codex) {
+			push(unquoteGitPath(codex[1], ""));
+			continue;
+		}
+		if (line.startsWith("diff --git ")) {
+			const parsed = parseDiffGitHeader(line);
+			if (parsed) {
+				push(parsed.aPath);
+				push(parsed.bPath);
+			}
+			continue;
+		}
+		const plus = line.match(/^\+\+\+\s+(.+)$/);
+		if (plus) {
+			push(unquoteGitPath(plus[1], "b/"));
+			continue;
+		}
+		const minus = line.match(/^---\s+(.+)$/);
+		if (minus) {
+			push(unquoteGitPath(minus[1], "a/"));
+			continue;
+		}
+		const ren = line.match(/^rename (?:from|to)\s+(.+?)\s*$/);
+		if (ren) {
+			push(unquoteGitPath(ren[1], ""));
+			continue;
+		}
 	}
 	return paths;
 }
@@ -68,7 +176,7 @@ function extractTargetPaths(data) {
 			}
 		}
 	}
-	for (const patchField of [input.patch, input.patchText, input.command, input.input]) {
+	for (const patchField of [input.patch, input.patchText, input.diff, input.command, input.input]) {
 		for (const p of extractPatchPaths(patchField)) {
 			paths.push(p);
 		}
@@ -99,7 +207,7 @@ function extractEditContent(data) {
 	]) {
 		if (typeof field === "string" && field.length > 0) parts.push(field);
 	}
-	for (const patchField of [input.patch, input.patchText, input.command, input.input]) {
+	for (const patchField of [input.patch, input.patchText, input.diff, input.command, input.input]) {
 		if (typeof patchField === "string" && patchField.length > 0) {
 			const extracted = extractPatchAddedLines(patchField);
 			if (extracted.length > 0) parts.push(extracted);
@@ -121,9 +229,9 @@ function designDoc(data, opts) {
 		const normalized = filePath.replace(/\\/g, "/");
 		const hasDesignExt = /\.(md|txt|yaml|json)$/.test(normalized);
 		return (
-			(/\/docs\/design\//.test(normalized) && hasDesignExt) ||
-			(/\/design\//.test(normalized) && hasDesignExt) ||
-			(/\/spec\//.test(normalized) && hasDesignExt)
+			(/(?:^|\/)docs\/design\//.test(normalized) && hasDesignExt) ||
+			(/(?:^|\/)design\//.test(normalized) && hasDesignExt) ||
+			(/(?:^|\/)spec\//.test(normalized) && hasDesignExt)
 		);
 	});
 	if (!matchedPath) return null;
@@ -618,6 +726,9 @@ module.exports = {
 	duplicateCodeFile,
 	isVariantStem,
 	stripVariantSuffixes,
+	unquoteGitPath,
+	parseDiffGitHeader,
+	extractPatchPaths,
 	DEFAULT_CODE_EXTENSIONS,
 	DEFAULT_ALLOWED_NUMERIC_STEMS,
 };

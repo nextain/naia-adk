@@ -26,6 +26,7 @@ const writeReadyPolicies = (home) => {
   fs.mkdirSync(path.dirname(costFile(home)), { recursive: true })
   fs.writeFileSync(costFile(home), JSON.stringify({ configDir: path.join(home, ".claude"), expectedEmail: "account@example.invalid" }))
   fs.copyFileSync(path.join(root, "templates/claude-user-profile/subagent-model.policy.example.json"), modelFile(home))
+  if (process.platform !== "win32") fs.chmodSync(modelFile(home), 0o600)
 }
 const readyHome = () => { const home = tmpHome(); writeReadyPolicies(home); return home }
 

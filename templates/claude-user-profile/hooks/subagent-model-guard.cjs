@@ -98,6 +98,13 @@ function readPolicy(options = {}) {
 	const policyPath = findPolicyFile(options);
 	if (!policyPath) return { ...normalizePolicy(null), policyPath: null, invalid: true };
 	try {
+		const stat = fs.lstatSync(policyPath);
+		if (stat.isSymbolicLink() || !stat.isFile()) {
+			return { ...normalizePolicy(null), policyPath, invalid: true };
+		}
+		if (process.platform !== "win32" && (stat.mode & 0o022) !== 0) {
+			return { ...normalizePolicy(null), policyPath, invalid: true };
+		}
 		const parsed = JSON.parse(fs.readFileSync(policyPath, "utf8"));
 		const valid = parsed && typeof parsed === "object" && !Array.isArray(parsed) && !JSON.stringify(parsed).includes("{{") &&
 			Array.isArray(parsed.allowedModels) && parsed.allowedModels.length > 0 && parsed.allowedModels.every(model => typeof model === "string" && model.trim()) &&

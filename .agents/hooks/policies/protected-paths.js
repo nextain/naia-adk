@@ -15,6 +15,7 @@
  */
 const fs = require("fs");
 const path = require("path");
+const { extractPatchPaths } = require("./edit.js");
 
 const POLICY_RELATIVE = path.join(".agents", "context", "protected-paths.json");
 const WORKSPACE_ROOT = path.resolve(__dirname, "..", "..", "..");
@@ -125,6 +126,11 @@ function candidatePaths(data) {
 				const p = item[key];
 				if (typeof p === "string" && p.length > 0) paths.push(p);
 			}
+		}
+	}
+	for (const patchField of [input.patch, input.patchText, input.diff, input.command, input.input]) {
+		for (const p of extractPatchPaths(patchField)) {
+			paths.push(p);
 		}
 	}
 	return [...new Set(paths)];

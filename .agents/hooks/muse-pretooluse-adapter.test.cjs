@@ -99,6 +99,7 @@ function createRoleAdkFixture(t) {
 		path.join(root, "templates/claude-user-profile/subagent-model.policy.example.json"),
 		path.join(home, ".claude/subagent-model-policy.json"),
 	);
+	if (process.platform !== "win32") fs.chmodSync(path.join(home, ".claude/subagent-model-policy.json"), 0o600);
 	fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
 	fs.mkdirSync(path.join(repo, ".agents/context"), { recursive: true });
 	fs.copyFileSync(
@@ -1012,4 +1013,129 @@ test("[R13 LOW-1 & MEDIUM-3] mcp__*__web_fetch with command still hits web-fetch
 		{ cwd: role, env: minimalEnv },
 	));
 	assert.equal(unifiedDelOut?.hookSpecificOutput?.permissionDecision, "deny", "lead-write-guard must block unified-diff deletion of repo file");
+});
+
+test("[R14 HIGH-1/HIGH-2] mixed Codex + unified-diff patches, pure renames, and deleted file mode empty deletions are expanded and guarded", (t) => {
+	const { role, adk, repo } = createRoleAdkFixture(t);
+	const minimalEnv = { PATH: process.env.PATH };
+
+	// 1. Mixed Codex + unified-diff patch: benign Codex hunk + dangerous unified-diff hunks must NOT short-circuit.
+	const mixedProdPatch = [
+		"*** Begin Patch",
+		"*** Update File: notes.txt",
+		"@@",
+		"+hello",
+		"*** End Patch",
+		'diff --git "a/.env.local" "b/.env.local"',
+		'--- "a/.env.local"',
+		'+++ "b/.env.local"',
+		"@@ -1 +1 @@",
+		"+GATEWAY_URL=https://naia-gateway-123456.region" + ".run.app",
+	].join("\n");
+	const mixedOps = expandPatchOperations(mixedProdPatch);
+	assert.ok(mixedOps.some((op) => op.tool_input.file_path === "notes.txt"), "Codex hunk must be preserved");
+	assert.ok(mixedOps.some((op) => op.tool_input.file_path === ".env.local"), "unified-diff hunk after Codex hunk must be preserved");
+
+	const prodOut = parseDecision(runAdapter(
+		["--adk-root", adk, "--expand-patch", "--hook", path.join(root, ".claude/hooks/prod-gateway-guard.js")],
+		JSON.stringify({
+			hook_event_name: "PreToolUse",
+			tool_name: "apply_patch",
+			tool_input: { patch: mixedProdPatch },
+			cwd: role,
+			permission_mode: "bypassPermissions",
+		}),
+		{ cwd: role, env: minimalEnv },
+	));
+	assert.equal(prodOut?.hookSpecificOutput?.permissionDecision, "deny", "prod-gateway-guard must deny mixed Codex + unified-diff patch");
+
+	// 2. Mixed Codex + unified-diff targeting design-doc, protected-paths, and lead-write-guard
+	const mixedDesignPatch = [
+		"*** Begin Patch",
+		"*** Update File: notes.txt",
+		"+ok",
+		"*** End Patch",
+		'diff --git "a/docs/design/plan spec.md" "b/docs/design/plan spec.md"',
+		'--- "a/docs/design/plan spec.md"',
+		'+++ "b/docs/design/plan spec.md"',
+		"@@ -1 +1 @@",
+		"-a",
+		"+b",
+	].join("\n");
+	const designOut = parseDecision(runAdapter(
+		["--adk-root", adk, "--expand-patch", "--hook", path.join(root, ".claude/hooks/design-doc-guard.js")],
+		JSON.stringify({
+			hook_event_name: "PreToolUse",
+			tool_name: "apply_patch",
+			tool_input: { patch: mixedDesignPatch },
+			cwd: repo,
+			permission_mode: "bypassPermissions",
+		}),
+		{ cwd: repo, env: minimalEnv },
+	));
+	assert.equal(designOut?.hookSpecificOutput?.permissionDecision, "deny", "design-doc-guard must deny mixed patch touching docs/design/");
+
+	writeFile(path.join(repo, ".agents/context/protected-paths.json"), { protected_paths: ["secrets/human-only.md"] });
+	const mixedProtectedPatch = [
+		"*** Begin Patch",
+		"*** Update File: notes.txt",
+		"+ok",
+		"*** End Patch",
+		"diff --git a/secrets/human-only.md b/secrets/human-only.md",
+		"deleted file mode 100644",
+		"index e69de29..0000000",
+	].join("\n");
+	const protOut = parseDecision(runAdapter(
+		["--adk-root", adk, "--expand-patch", "--hook", path.join(root, ".claude/hooks/protected-path-guard.js")],
+		JSON.stringify({
+			hook_event_name: "PreToolUse",
+			tool_name: "apply_patch",
+			tool_input: { patch: mixedProtectedPatch },
+			cwd: repo,
+			permission_mode: "bypassPermissions",
+		}),
+		{ cwd: repo, env: minimalEnv },
+	));
+	assert.equal(protOut?.hookSpecificOutput?.permissionDecision, "deny", "protected-path-guard must deny mixed patch with deleted file mode");
+
+	const targetRepoFile = path.join(repo, "src/app.js");
+	const mixedLeadPatch = [
+		"*** Begin Patch",
+		"*** Update File: /tmp/ok.txt",
+		"+ok",
+		"*** End Patch",
+		`diff --git "a/${targetRepoFile}" "b/${targetRepoFile}"`,
+		"similarity index 100%",
+		`rename from "${targetRepoFile}"`,
+		`rename to "${path.join(repo, "src/app-renamed.js")}"`,
+	].join("\n");
+	const leadOut = parseDecision(runAdapter(
+		["--adk-root", adk, "--expand-patch", "--hook", path.join(root, ".claude/hooks/lead-write-guard.js")],
+		JSON.stringify({
+			hook_event_name: "PreToolUse",
+			tool_name: "apply_patch",
+			tool_input: { patch: mixedLeadPatch },
+			cwd: role,
+			permission_mode: "bypassPermissions",
+		}),
+		{ cwd: role, env: minimalEnv },
+	));
+	assert.equal(leadOut?.hookSpecificOutput?.permissionDecision, "deny", "lead-write-guard must deny mixed patch with unified-diff rename of repo file");
+
+	// 3. Pure unified-diff rename and deleted file mode empty deletion expand cleanly
+	const pureRenameOps = expandPatchOperations([
+		'diff --git "a/src/old name.js" "b/src/new name.js"',
+		"similarity index 100%",
+		'rename from "src/old name.js"',
+		'rename to "src/new name.js"',
+	].join("\n"));
+	assert.ok(pureRenameOps.some((op) => op.tool_input.file_path === "src/new name.js"));
+	assert.ok(pureRenameOps.some((op) => op.tool_input.file_path === "src/old name.js"));
+
+	const emptyDelOps = expandPatchOperations([
+		"diff --git a/src/empty.js b/src/empty.js",
+		"deleted file mode 100644",
+		"index e69de29..0000000",
+	].join("\n"));
+	assert.ok(emptyDelOps.some((op) => op.tool_name === "apply_patch" && op.tool_input.file_path === "src/empty.js"));
 });

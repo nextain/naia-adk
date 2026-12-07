@@ -151,6 +151,7 @@ test("subagent model guard blocks missing or corrupt policy and preserves model 
   fs.writeFileSync(policy, "{");
   assert.equal((await invoke("subagent-model-guard.cjs", valid, f, env)).decision, "block");
   fs.copyFileSync(path.join(root, "templates/claude-user-profile/subagent-model.policy.example.json"), policy);
+  if (process.platform !== "win32") fs.chmodSync(policy, 0o600);
   for (const tool_name of ["Task", "Agent"]) {
     assert.equal((await invoke("subagent-model-guard.cjs", { ...valid, tool_name }, f, env)), null);
     for (const tool_input of [
@@ -175,13 +176,15 @@ test("subagent model override defaults to disabled unless policy enables allowOv
   const input = { tool_name: "Agent", tool_input: { model: "opus", prompt: "상위 목표: inspect\n막히면 올림: report" } };
 
   // Default (allowOverride omitted) must refuse override even with a valid marker
-  fs.writeFileSync(policy, JSON.stringify(example));
+  fs.writeFileSync(policy, JSON.stringify(example), { mode: 0o600 });
+  if (process.platform !== "win32") fs.chmodSync(policy, 0o600);
   fs.writeFileSync(marker, new Date(Date.now() + 3600000).toISOString(), { mode: 0o600 });
   fs.chmodSync(marker, 0o600);
   assert.equal((await invoke("subagent-model-guard.cjs", input, f, env)).decision, "block");
 
   // Explicitly enable allowOverride in policy
-  fs.writeFileSync(policy, JSON.stringify({ ...example, allowOverride: true }));
+  fs.writeFileSync(policy, JSON.stringify({ ...example, allowOverride: true }), { mode: 0o600 });
+  if (process.platform !== "win32") fs.chmodSync(policy, 0o600);
   for (const expires of [Date.now() - 60000, Date.now() + 25 * 3600000]) {
     fs.writeFileSync(marker, new Date(expires).toISOString(), { mode: 0o600 });
     fs.chmodSync(marker, 0o600);
