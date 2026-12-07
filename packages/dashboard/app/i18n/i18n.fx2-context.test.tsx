@@ -377,6 +377,8 @@ function withFakeBrowserEnv(fn: () => void | Promise<void>) {
       },
       getAttribute: (k: string) => attrs[k] ?? null,
     },
+    addEventListener() {},
+    removeEventListener() {},
   }
   g.localStorage = storage
   g.window = {
@@ -430,7 +432,7 @@ describe("fx2 finding H1/H2/S1: Context isolation and reactive subscriptions", (
         <Suspense fallback={<span>loading</span>}>
           <SuspendedEn>
             <div>
-              <Nav initialTheme="light" initialFontSize="md" hasBoard={true} hasLedger={true} hasMessenger={true} hasAxMessenger={true} todoBadgeCount={2} />
+              <Nav initialTheme="light" initialFontSize="md" hasBoard={true} hasLedger={true} hasMessenger={true} hasAxMessenger={true} todoBadgeCount={2} initialSettingsOpen={true} />
               <WorkBoard status="ready" ledger={ledger} hasBoard={false} initialTab="summary" onRefresh={() => {}} />
               <HomeTodoSummary initialLedger={ledger} nowMs={Date.parse("2026-11-18T06:00:00Z")} />
               <ScheduleView hasBoard={true} initialAnchorDate="2026-11-18" initialBoardSchedule={emptySchedule} />
@@ -454,7 +456,7 @@ describe("fx2 finding H1/H2/S1: Context isolation and reactive subscriptions", (
     await new Promise((r) => setImmediate(r))
     const koHtml = renderToStaticMarkup(
       <I18nProvider initialLocale="ko">
-        <Nav initialTheme="light" initialFontSize="md" hasBoard={true} hasLedger={true} todoBadgeCount={1} />
+        <Nav initialTheme="light" initialFontSize="md" hasBoard={true} hasLedger={true} todoBadgeCount={1} initialSettingsOpen={true} />
       </I18nProvider>,
     )
     assert.ok(koHtml.includes(">문서<"))
@@ -496,7 +498,7 @@ describe("fx2 finding H1/H2/S1: Context isolation and reactive subscriptions", (
           <div>
             <span data-testid="probe-locale">{locale}</span>
             <span data-testid="probe-docs">{t("nav.docs")}</span>
-            <Nav initialTheme="light" initialFontSize="md" hasBoard={true} hasLedger={false} />
+            <Nav initialTheme="light" initialFontSize="md" hasBoard={true} hasLedger={false} initialSettingsOpen={true} />
             <WorkBoard status="ready" ledger={ledger} hasBoard={false} initialTab="summary" onRefresh={() => {}} />
           </div>
         )

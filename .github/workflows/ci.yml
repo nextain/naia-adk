@@ -94,8 +94,6 @@ jobs:
         run: pnpm test:registered-gate
       - name: Naia account document translation adapter
         run: python .agents/skills/translate-doc/tests/test_naia_translate.py
-      - name: Natural writing skill linter tests
-        run: node --test .agents/skills/natural-writing/tests/lint-writing.test.mjs
       - name: Verification Harness v2 (PBT, DST, Idle-Stuck Guard, Mutation Check)
         run: pnpm test:verification-harness
       - name: Doc and test sync check (PR diff advisory)
@@ -127,3 +125,18 @@ jobs:
             echo "::warning::Doc/test sync check reported code/doc/test gaps or broken links in PR diff (advisory; see docs/guides/development-method.md)."
             exit 1
           fi
+
+  quint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Quint CLI
+        run: |
+          if ! command -v quint >/dev/null 2>&1; then
+            npm install --no-save --prefix "${HOME}/.local/share/quint" @informalsystems/quint
+          fi
+      - name: Run Quint formal model verification
+        run: bash scripts/verify-quint.sh

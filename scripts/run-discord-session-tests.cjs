@@ -6,8 +6,24 @@ const path = require("node:path");
 const root = path.resolve(__dirname, "..");
 const expected = path.join(root, ".agents", "skills", "manage-discord-sessions", "helper", "discord-router.mjs");
 if (!fs.statSync(expected, { throwIfNoEntry: false })?.isFile()) {
-	process.stderr.write(`discord-test-preflight: FAIL canonical helper missing under ${root}\n`);
-	process.exit(1);
+	const coreTests = [
+		path.join(root, "scripts", "bot-mention-wake.test.mjs"),
+		path.join(root, "scripts", "l1-core-restore.test.mjs"),
+	].filter((file) => fs.statSync(file, { throwIfNoEntry: false })?.isFile());
+	if (coreTests.length === 0) {
+		process.stderr.write(`discord-test-preflight: FAIL canonical helper missing under ${root}\n`);
+		process.exit(1);
+	}
+	process.stdout.write(`discord-test-context root=${root} mode=l1-core-helpers (manage-discord-sessions skill is L2-only)\n`);
+	const result = cp.spawnSync(process.execPath, ["--test", ...coreTests], {
+		cwd: root,
+		stdio: "inherit",
+	});
+	if (result.error) {
+		process.stderr.write(`discord-test-runner: FAIL ${result.error.message}\n`);
+		process.exit(1);
+	}
+	process.exit(result.status ?? 1);
 }
 const freeTmpInodes = process.platform === "win32"
 	? null

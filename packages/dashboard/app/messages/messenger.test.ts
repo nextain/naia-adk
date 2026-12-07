@@ -33,6 +33,7 @@ import {
   tableToTsv,
   toggleReaction,
   decideApproval,
+  type Message,
   type MessengerState,
 } from "./messenger.ts"
 import { DEFAULT_MENTION_ROLES, getMentionRoles, setMentionRoles } from "./messenger.ts"
@@ -1495,6 +1496,7 @@ describe("UX Polish helpers (last-channel restore, drag-and-drop, composer histo
     const sample: Message = {
       id: "m-focus-1",
       channel_id: "ch-1",
+      reply_to_id: null,
       thread_root_id: null,
       author_id: "alice",
       author_kind: "human",
@@ -1502,6 +1504,7 @@ describe("UX Polish helpers (last-channel restore, drag-and-drop, composer histo
       created_at: "2026-12-05T04:00:00Z",
       reactions: [],
       attachments: [],
+      approval: null,
     }
     onReply(sample)
     assert.equal(target?.id, "m-focus-1")

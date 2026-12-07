@@ -103,7 +103,11 @@ describe("Matrix 메신저 화면 세션 만료(401) 복귀", () => {
   })
 
   it("/rooms 가 401 을 돌려주면 connected 를 false 로 되돌리고 로그인 폼을 다시 표시한다 (502 는 유지)", async (t) => {
-    let roomsResponse = { ok: true, status: 200, json: async () => ({ rooms: [{ roomId: "!r1:example.invalid", name: "일반" }] }) }
+    let roomsResponse: { ok: boolean; status: number; json: () => Promise<unknown> } = {
+      ok: true,
+      status: 200,
+      json: async () => ({ rooms: [{ roomId: "!r1:example.invalid", name: "일반" }] }),
+    }
     let poll: (() => void) | undefined
     t.mock.method(globalThis, "setInterval", (fn: () => void) => { poll = fn; return 1 })
     t.mock.method(globalThis, "clearInterval", () => {})
