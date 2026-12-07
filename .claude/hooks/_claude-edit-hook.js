@@ -21,6 +21,14 @@
  * opts.failClosedReason — the block reason used when failClosed.
  */
 
+let isFileMutationTool;
+try {
+	({ isFileMutationTool } = require("./tool-names.js"));
+} catch {
+	const FILE_MUTATION = new Set(["write", "edit", "multiedit", "notebookedit", "apply_patch", "search_replace"]);
+	isFileMutationTool = (name) => FILE_MUTATION.has(String(name || "").split(/(?:[.:/]|__)/).pop().toLowerCase());
+}
+
 async function runEditHook(policy, opts) {
 	const failClosed = Boolean(opts && opts.failClosed);
 	const failReason = (opts && opts.failClosedReason) || "[Harness] Edit policy could not be verified (fail-closed).";
@@ -41,13 +49,7 @@ async function runEditHook(policy, opts) {
 	}
 
 	const toolName = data.tool_name || "";
-	if (
-		toolName !== "Edit" &&
-		toolName !== "Write" &&
-		toolName !== "NotebookEdit" &&
-		toolName !== "MultiEdit" &&
-		toolName !== "apply_patch"
-	) {
+	if (!isFileMutationTool(toolName)) {
 		process.exit(0);
 	}
 
