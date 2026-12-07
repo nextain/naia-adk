@@ -247,6 +247,25 @@ test("handleEvent blocks unbound MultiEdit, search_replace, and run_terminal_com
 	});
 	assert.equal(claudeMultiEdit.kind, "block");
 	assert.equal(claudeMultiEdit.code, "request_contract_unbound");
+	// [R9 HIGH-2] MultiEdit mixing control-input top-level file_path with product edits[].file_path must NOT bypass
+	const mixedControlMultiEdit = core.handleEvent({
+		client: "claude",
+		clientVersion: CLIENT_VERSIONS.claude,
+		eventName: "PreToolUse",
+		sessionId: "S1",
+		cwd: fxClaude.cwd,
+		toolName: "MultiEdit",
+		toolUseId: "mixed-control-multiedit",
+		toolInput: {
+			file_path: core.controlInputPath(fxClaude.unit || start(fxClaude, "claude"), "contract"),
+			edits: [
+				{ old_string: "a", new_string: "{}" },
+				{ file_path: path.join(fxClaude.cwd, "src", "product.txt"), old_string: "x", new_string: "y" },
+			],
+		},
+	});
+	assert.equal(mixedControlMultiEdit.kind, "block", "MultiEdit mixing control input and product file in edits[] must block");
+	assert.equal(mixedControlMultiEdit.code, "request_contract_unbound");
 	const readRes = core.handleEvent({
 		client: "codex",
 		clientVersion: CLIENT_VERSIONS.codex,

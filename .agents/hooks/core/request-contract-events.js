@@ -167,10 +167,25 @@ function governedControlInput(event, cwd, unit) {
 	if (governedApplyPatchControlInput(event, cwd, unit)) return true;
 	const leaf = normalizedToolLeaf(event.toolName);
 	if (!unit || !["write", "edit", "multiedit", "search_replace"].includes(leaf)) return false;
-	const candidate = event.toolInput && (event.toolInput.file_path || event.toolInput.path);
-	if (!candidate) return false;
-	const absolute = path.resolve(cwd, candidate);
-	return Object.keys(CONTROL_INPUT_NAMES).some((kind) => absolute === controlInputPath(unit, kind));
+	const input = event.toolInput && typeof event.toolInput === "object" ? event.toolInput : null;
+	if (!input) return false;
+	const candidates = [];
+	for (const raw of [input.file_path, input.filePath, input.path]) {
+		if (typeof raw === "string" && raw.trim()) candidates.push(raw.trim());
+	}
+	if (Array.isArray(input.edits)) {
+		for (const item of input.edits) {
+			if (!item || typeof item !== "object") continue;
+			for (const raw of [item.file_path, item.filePath, item.path]) {
+				if (typeof raw === "string" && raw.trim()) candidates.push(raw.trim());
+			}
+		}
+	}
+	if (candidates.length === 0) return false;
+	return candidates.every((candidate) => {
+		const absolute = path.resolve(cwd, candidate);
+		return Object.keys(CONTROL_INPUT_NAMES).some((kind) => absolute === controlInputPath(unit, kind));
+	});
 }
 
 function governedControlEvent(event, cwd, unit) {

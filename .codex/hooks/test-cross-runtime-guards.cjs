@@ -519,6 +519,41 @@ async function main() {
 			}, env, deps);
 			assert.equal(codexProtEdits?.decision, "block", "Codex session-contract-gate must block MultiEdit edits[].file_path protected path");
 			assert.match(codexProtEdits.reason, /보호 경로 차단/);
+
+			// 9f. [R9 HIGH-1] dev->prod apply_patch & MultiEdit with dev URL + prod URL must STILL block
+			const syntheticDevGwUrl = ["https://naia-gateway-dev-123456", "us-central1", "run", "app"].join(".");
+			const devToProdPatch = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r9",
+				tool_name: "apply_patch",
+				tool_input: {
+					command: [
+						"*** Begin Patch",
+						"*** Update File: .env.local",
+						"@@",
+						`-GATEWAY_URL=${syntheticDevGwUrl}`,
+						`+GATEWAY_URL=${syntheticProdGwUrl}`,
+						"*** End Patch",
+					].join("\n"),
+				},
+			}, env, deps);
+			assert.equal(devToProdPatch?.decision, "block", "apply_patch replacing dev URL with prod URL must block");
+			assert.match(devToProdPatch.reason, /prod 게이트웨이/);
+
+			const mixedMultiEdit = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r9",
+				tool_name: "MultiEdit",
+				tool_input: {
+					file_path: path.join(ws, ".env.local"),
+					edits: [
+						{ old_string: "FOO=1", new_string: `# dev ${syntheticDevGwUrl}` },
+						{ old_string: "GW=x", new_string: `GATEWAY_URL=${syntheticProdGwUrl}` },
+					],
+				},
+			}, env, deps);
+			assert.equal(mixedMultiEdit?.decision, "block", "MultiEdit containing dev URL in edit 0 and prod URL in edit 1 must block");
+			assert.match(mixedMultiEdit.reason, /prod 게이트웨이/);
 		}
 
 		console.log("test-cross-runtime-guards: PASS");
