@@ -3437,10 +3437,9 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
             id: "m-approval-ok-2",
             body: "승인 코드: DEPLOY-86CD51",
             approval: {
-              id: "apr-1",
+              plan_code: "PLAN-1A2B3C",
+              step_code: "STEP-01",
               status: "pending",
-              requested_by: "naia",
-              requested_at: "2026-12-07T00:00:00Z",
               decided_by: null,
               decided_at: null,
             },
