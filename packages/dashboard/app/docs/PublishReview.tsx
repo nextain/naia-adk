@@ -3,6 +3,7 @@
 import React, { useState } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
+import { remarkSafeBr } from "../lib/remark-safe-br"
 import { getPublishApprovedRevision, publishErrorMessage, type PublishApprovedRevision, type PublishIssue, type PublishPreviewResponse, type PublishReceipt, type PublishStatus } from "./publish-client"
 
 const buttonClass = "rounded-md border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs text-neutral-200 hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
@@ -68,7 +69,7 @@ export function publishAssetUrl(preview: PublishPreviewResponse, path: string): 
 
 function PreviewBody({ preview, body }: { preview: PublishPreviewResponse; body: string }) {
   return <div data-testid="publish-preview-body" className="prose prose-invert max-w-none break-words [&_img]:max-w-full [&_table]:block [&_table]:overflow-x-auto [&_pre]:overflow-x-auto">
-    <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]} rehypePlugins={[rehypePublishImages]} components={{
+    <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkSafeBr]} rehypePlugins={[rehypePublishImages]} components={{
       img: ({ src, alt }) => {
         const url = typeof src === "string" ? publishAssetUrl(preview, src) : undefined
         return url ? <img src={url} alt={alt ?? ""} /> : <span className="text-amber-300">고정된 그림을 확인하지 못했습니다: {alt}</span>
