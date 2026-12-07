@@ -520,7 +520,7 @@ try {
 		]) assert.equal(runGate(fixture, "exec_command", { command }), null, `${client} ordinary shell work runs while bound: ${command}`);
 		// What the policy names as hard to undo still needs the contract to declare it verbatim.
 		for (const command of ["rm -rf build", "bash -c 'rm -rf build'", "env rm -rf build", "timeout 60 rm -rf build", "git push --force origin main", "sudo systemctl restart nginx", "echo $(sudo reboot)", "(rm -rf build)"]) {
-			assert.match(runGate(fixture, "exec_command", { command })?.reason, /계약 없이는 실행되지 않는 부류/, `${client} contract-required shell stays refused while bound: ${command}`);
+			assert.match(runGate(fixture, "exec_command", { command })?.reason, /계약 없이는 실행되지 않는 부류|FORCE PUSH 차단/, `${client} contract-required shell stays refused while bound: ${command}`);
 		}
 		assert.equal(runGate(fixture, "Bash", { command: "rg --pre 'codex exec task' needle file" })?.decision, "block", `${client} rg preprocessor model runtime remains blocked`);
 		assert.match(runGate(fixture, "Bash", { command: "rg --pre 'sh -c touch /tmp/escaped' needle file" })?.reason, /전처리기/, `${client} allowlisted rg preprocessor mutation remains blocked`);

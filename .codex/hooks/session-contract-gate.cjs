@@ -16,6 +16,7 @@ let sessionBaseline = null;
 try { sessionBaseline = require("../../.agents/harness/session-baseline.cjs"); } catch { sessionBaseline = null; }
 const sessionRecovery = require("../../.agents/harness/session-contract-recovery.cjs");
 const bashPolicies = require("../../.agents/hooks/policies/bash.js");
+const protectedPaths = require("../../.agents/hooks/policies/protected-paths.js");
 const {
 	executableReadCommand,
 	explicitlyScopedRead,
@@ -1241,11 +1242,35 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 	const toolInput = data.tool_input || {};
 	if (HARNESS_ENV_VARS.some((name) => HARNESS_OFF.has((env[name] || "").trim().toLowerCase()))) return null;
 	if (harnessSwitch.findHarnessMarker({ cwd, configDirs: HARNESS_CONFIG_DIRS })) return null;
-	if (normalizedToolName(toolName) === "shell") {
-		const detachedHit = bashPolicies.detachedWorker(String(toolInput.command || toolInput.cmd || ""), { ...data, cwd }, { env });
-		if (detachedHit && detachedHit.reason) {
-			return { decision: "block", reason: detachedHit.reason };
+	const normTool = normalizedToolName(toolName);
+	if (normTool === "shell") {
+		const shellCmd = String(toolInput.command || toolInput.cmd || "");
+		const shellData = { ...data, cwd };
+		const sharedChecks = [
+			bashPolicies.detachedWorker(shellCmd, shellData, { env }),
+			protectedPaths.commandPath(shellCmd, { cwd }),
+			bashPolicies.catastrophicDelete(shellCmd),
+			bashPolicies.destructiveGit(shellCmd),
+			bashPolicies.gitPush(shellCmd, shellData),
+			bashPolicies.emailSend(shellCmd),
+			bashPolicies.prGuard(shellCmd, shellData),
+			bashPolicies.commit(shellCmd, shellData),
+		];
+		for (const hit of sharedChecks) {
+			if (hit && hit.reason) return { decision: "block", reason: hit.reason };
 		}
+	} else if (normTool === "file-mutation") {
+		const directProt = protectedPaths.editPath({ ...data, cwd, tool_input: toolInput }, { cwd });
+		if (directProt && directProt.block) return { decision: "block", reason: directProt.block };
+		for (const target of fileMutationTargets(toolInput)) {
+			const targetProt = protectedPaths.editPath({ cwd, tool_input: { file_path: target } }, { cwd });
+			if (targetProt && targetProt.block) return { decision: "block", reason: targetProt.block };
+		}
+	} else if (normTool === "read" || normTool === "notebookread" || normTool === "grep" || normTool === "glob") {
+		const readNameMap = { read: "Read", notebookread: "NotebookRead", grep: "Grep", glob: "Glob" };
+		const readProt = protectedPaths.readPath({ tool_name: readNameMap[normTool], cwd, tool_input: toolInput }, { cwd });
+		if (readProt && readProt.block) return { decision: "block", reason: readProt.block };
+		return null;
 	}
 	if (!sessionId) return null;
 	if (!sessionContract.findProjectRoot(cwd)) {

@@ -111,6 +111,9 @@ export const ScheduledTaskGate = async ({ directory }, options = {}) => {
 			if (!said.trim()) return;
 			let verdict;
 			try { verdict = JSON.parse(said); } catch { return; }
+			if (verdict?.hookSpecificOutput?.permissionDecision === "deny") {
+				throw new Error(verdict.hookSpecificOutput.permissionDecisionReason || verdict.reason || "[scheduled-task-gate] blocked");
+			}
 			if (verdict?.decision === "deny") throw new Error(verdict.reason || "[scheduled-task-gate] blocked");
 		},
 	};

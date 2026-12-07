@@ -261,6 +261,7 @@ function validateBrief(task, { env, contract }) {
 function evaluate({
 	toolName,
 	toolInput = {},
+	toolUseId = null,
 	sessionId = null,
 	cwd = process.cwd(),
 	env = process.env,
@@ -292,7 +293,14 @@ function evaluate({
 		// result-envelope restriction below only governs the bound digest path.
 		// Context inheritance stays blocked first either way.
 		if (!contextOk(input, runtime)) return block("explicit fork_context false is required. Add fork_context: false to the spawn arguments, and fork_turns: 'none' only if the runtime exposes that field. Inheriting context is what this refuses; fork_turns none measured 92-95% lower input per child.");
-		const budget = require("../../.claude/hooks/subagent-spawn-guard.js").evaluate({ toolName: "task", sessionId, root: cwd, env });
+		const budget = require("../../.claude/hooks/subagent-spawn-guard.js").evaluate({
+			toolName: "task",
+			toolInput: input,
+			toolUseId,
+			sessionId,
+			root: cwd,
+			env,
+		});
 		return budget ? { decision: "block", reason: budget.reason } : null;
 	}
 	// The collaboration transport has a different mailbox/result envelope. It
@@ -336,13 +344,34 @@ function evaluateResult({
 	toolName,
 	toolInput = {},
 	toolResponse = {},
+	toolUseId = null,
+	agentId = null,
 	sessionId = null,
 	cwd = process.cwd(),
 	env = process.env,
 	contractLookup = null,
 	sessionChainLookup = null,
 } = {}) {
+	if (contractLookup === null && sessionChainLookup === null
+		&& harnessSwitch.harnessDisabled({ cwd, roots: [cwd], env })) return null;
+	if (isSpawn(toolName)) {
+		require("../../.claude/hooks/subagent-spawn-guard.js").handleEvent({
+			hookEventName: "PostToolUse",
+			toolName,
+			toolInput,
+			toolResponse,
+			toolUseId,
+			agentId,
+			sessionId,
+			root: cwd,
+			env,
+		});
+		return null;
+	}
 	if (!isWait(toolName)) return null;
+	const projectRoot = realDirectory(env?.ADK_PROJECT_ROOT) || realDirectory(cwd);
+	const resolved = (contractLookup || ((value) => contracts.resolveExplicitSessionContract(value)))({ cwd: projectRoot || cwd, sessionId });
+	if (resolved?.status !== contracts.STATES.BOUND) return null;
 	if (delegationRuntime(toolName) !== "multi_agent_v1") {
 		return block("this delegation runtime has no registered result-envelope adapter; delegated results denied");
 	}
@@ -356,7 +385,6 @@ function evaluateResult({
 	if (!response.status || typeof response.status !== "object" || Array.isArray(response.status)) {
 		return block("wait_agent result evidence is missing; delegated results denied");
 	}
-	const projectRoot = realDirectory(env?.ADK_PROJECT_ROOT) || realDirectory(cwd);
 	for (const target of input.targets) {
 		const status = response.status[target];
 		if (!status || typeof status !== "object" || Array.isArray(status) || !Object.hasOwn(status, "completed")) continue;
@@ -373,8 +401,6 @@ function evaluateResult({
 		if (child?.sessionId !== target || !child.isSubagent || child.parentId !== sessionId || parent?.sessionId !== sessionId || typeof child.delegatedPrompt !== "string") {
 			return block("completed worker is not a direct child of the bound orchestrator");
 		}
-		const resolved = (contractLookup || ((value) => contracts.resolveExplicitSessionContract(value)))({ cwd: projectRoot || cwd, sessionId });
-		if (resolved?.status !== contracts.STATES.BOUND) return block("completed worker parent contract is not bound");
 		const task = contracts.parseDelegationTask(child.delegatedPrompt);
 		const taskError = contracts.validateDelegationTask(task, resolved.contract, projectRoot);
 		if (taskError) return block(`completed worker task binding is invalid: ${taskError}`);
@@ -393,17 +419,52 @@ async function main() {
 		process.stdout.write(JSON.stringify(block("malformed hook input; denied")));
 		return;
 	}
-	if (!input || typeof input !== "object" || typeof input.tool_name !== "string" || !input.tool_name.trim()) {
+	if (!input || typeof input !== "object") {
 		process.stdout.write(JSON.stringify(block("required hook evidence is missing; denied")));
+		return;
+	}
+	const eventName = typeof input.hook_event_name === "string" && input.hook_event_name
+		? input.hook_event_name
+		: (process.argv[2] || "PreToolUse");
+	const toolUseId = input.tool_use_id || input.toolUseId || null;
+	const agentId = input.agent_id || input.agentId || null;
+	const cwd = input.cwd || process.cwd();
+	if (eventName === "SubagentStop") {
+		require("../../.claude/hooks/subagent-spawn-guard.js").handleEvent({
+			hookEventName: "SubagentStop",
+			agentId,
+			sessionId: input.session_id || null,
+			root: cwd,
+			env: process.env,
+		});
+		return;
+	}
+	if (typeof input.tool_name !== "string" || !input.tool_name.trim()) {
+		process.stdout.write(JSON.stringify(block("required hook evidence is missing; denied")));
+		return;
+	}
+	if (eventName === "PostToolUseFailure") {
+		require("../../.claude/hooks/subagent-spawn-guard.js").handleEvent({
+			hookEventName: "PostToolUseFailure",
+			toolName: input.tool_name,
+			toolInput: input.tool_input,
+			toolUseId,
+			agentId,
+			sessionId: input.session_id || null,
+			root: cwd,
+			env: process.env,
+		});
 		return;
 	}
 	const args = {
 		toolName: input.tool_name,
 		toolInput: input.tool_input,
+		toolUseId,
+		agentId,
 		sessionId: input.session_id,
-		cwd: input.cwd || process.cwd(),
+		cwd,
 	};
-	const result = input.hook_event_name === "PostToolUse"
+	const result = eventName === "PostToolUse"
 		? evaluateResult({ ...args, toolResponse: input.tool_response })
 		: evaluate(args);
 	if (result) process.stdout.write(JSON.stringify(result));

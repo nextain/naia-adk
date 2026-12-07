@@ -62,7 +62,7 @@ function atomicJson(file, data, maxBytes = MAX_STATE_BYTES) {
   } catch { return false; }
   finally { if (temporary) { try { fs.unlinkSync(temporary); } catch {} } }
 }
-function withSession(directory, sessionId, update) {
+function withSession(directory, sessionId, update, lockOptions = {}) {
   const file = sessionPath(directory, sessionId);
   if (!file) return { status: "unknown", reason: "invalid_session_id" };
   const lock = file + ".lock";
@@ -71,7 +71,12 @@ function withSession(directory, sessionId, update) {
   try {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     if (!fs.lstatSync(directory).isDirectory() || fs.realpathSync(directory) !== path.resolve(directory)) return { status: "unknown", reason: "unsafe_state_directory" };
-    lockHandle = acquirePidLockSync(lock, { createParent: false });
+    lockHandle = acquirePidLockSync(lock, {
+      createParent: false,
+      orphanGraceMs: 5_000,
+      unverifiedMaxAgeMs: 15_000,
+      ...lockOptions,
+    });
     const previous = readJson(file);
     if (previous.status !== "known" && previous.status !== "missing") return { status: "unknown", reason: "state_" + previous.reason };
     const state = previous.status === "missing" ? { schema_version: 1, turn: null, held: null } : previous.data;
