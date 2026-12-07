@@ -19,7 +19,7 @@ const INTERPRETERS = new Set(['node', 'python3', 'python']);
 const DEDICATED_CARD_WATCH_VIEWS = new Set(['ledger-watch', 'card-watch']);
 const CARD_WATCH_VIEWS = new Set([...DEDICATED_CARD_WATCH_VIEWS, 'session-health']);
 const VIEW_KINDS = new Set(['l4-roles', 'wake-routes', 'liveness', 'bot-mention-wake', ...CARD_WATCH_VIEWS]);
-const DEFAULTS = { heartbeatMaxAge: 300, maxPerRun: 50, lagSeconds: 600, retryMaxSeconds: 300, deliveredDays: 3, maxBoxFiles: 500, repeatSeconds: 3600, dmBackupMaxAge: 900 };
+const DEFAULTS = { heartbeatMaxAge: 300, maxPerRun: 50, lagSeconds: 600, retryMaxSeconds: 300, maxRetryAttempts: 5, staleSubmissionSeconds: 300, deliveredDays: 3, maxBoxFiles: 500, repeatSeconds: 3600, dmBackupMaxAge: 900 };
 // A role whose session is down fails every file; stop that role for the run after this many in a row.
 const FAIL_STREAK = 3;
 // One run is bounded by max_per_run and the command timeouts; a lock older than this has no running owner.
@@ -62,6 +62,8 @@ export function loadRegistry(file) {
     maxPerRun: positive(doc.delivery.max_per_run, DEFAULTS.maxPerRun, 'delivery.max_per_run'),
     lagSeconds: positive(doc.delivery.lag_seconds, DEFAULTS.lagSeconds, 'delivery.lag_seconds'),
     retryMaxSeconds: positive(doc.delivery.retry_max_seconds, DEFAULTS.retryMaxSeconds, 'delivery.retry_max_seconds'),
+    maxRetryAttempts: positive(doc.delivery.max_retry_attempts, DEFAULTS.maxRetryAttempts, 'delivery.max_retry_attempts'),
+    staleSubmissionSeconds: positive(doc.delivery.stale_submission_seconds, DEFAULTS.staleSubmissionSeconds, 'delivery.stale_submission_seconds'),
     priorityUserIds: doc.delivery.priority_user_ids === undefined ? [] : Array.isArray(doc.delivery.priority_user_ids) && doc.delivery.priority_user_ids.every(id => typeof id === 'string' && SNOWFLAKE.test(id)) ? [...new Set(doc.delivery.priority_user_ids)] : fail('delivery.priority_user_ids must be an array of user ids'),
     baselineSeenFile: doc.delivery.baseline_seen_file === undefined ? null : typeof doc.delivery.baseline_seen_file === 'string' && path.isAbsolute(doc.delivery.baseline_seen_file) ? doc.delivery.baseline_seen_file : fail('delivery.baseline_seen_file must be an absolute path'),
   };
@@ -206,16 +208,42 @@ function programWords(argv) {
 }
 
 // A pane whose foreground is only a shell has no agent, whatever tool the registry names.
-export function detectTool(processes, knownTools) {
+export function detectTool(processes, knownTools, allProcesses = null) {
   let sawProgram = false;
-  for (const proc of processes ?? []) {
-    const argv = Array.isArray(proc.argv) && proc.argv.length ? proc.argv : String(proc.cmdline ?? proc.name ?? '').split(/\s+/).filter(Boolean);
+  const check = (proc, trackProgram) => {
+    const argv = Array.isArray(proc.argv) && proc.argv.length ? proc.argv : String(proc.cmdline ?? proc.args ?? proc.name ?? '').split(/\s+/).filter(Boolean);
     const words = programWords(argv);
     for (const word of words) {
       const tool = knownTools.find(name => word === name || word.startsWith(`${name}-`) || word.startsWith(`${name}.`));
-      if (tool) return { alive: true, tool };
+      if (tool) return tool;
     }
-    if (words.some(word => !SHELLS.has(word) && !INTERPRETERS.has(word))) sawProgram = true;
+    if (trackProgram && words.some(word => !SHELLS.has(word) && !INTERPRETERS.has(word))) sawProgram = true;
+    return null;
+  };
+  for (const proc of processes ?? []) {
+    const tool = check(proc, true);
+    if (tool) return { alive: true, tool };
+  }
+  if (Array.isArray(allProcesses) && allProcesses.length) {
+    const byParent = new Map();
+    for (const proc of allProcesses) {
+      if (!Number.isInteger(proc.ppid)) continue;
+      let list = byParent.get(proc.ppid);
+      if (!list) { list = []; byParent.set(proc.ppid, list); }
+      list.push(proc);
+    }
+    const queue = (processes ?? []).map(proc => proc.pid).filter(Number.isInteger);
+    const seen = new Set(queue);
+    while (queue.length) {
+      const pid = queue.shift();
+      for (const child of byParent.get(pid) ?? []) {
+        if (!Number.isInteger(child.pid) || seen.has(child.pid)) continue;
+        seen.add(child.pid);
+        const tool = check(child, false);
+        if (tool) return { alive: true, tool };
+        queue.push(child.pid);
+      }
+    }
   }
   return sawProgram ? { alive: true, tool: 'unknown' } : { alive: false, tool: 'shell' };
 }
@@ -382,7 +410,16 @@ function handOver(registry, role, entry, deps, prepareSubmission) {
   try {
     const sourceBody = () => entry.sourceBody ?? readBody();
     const header = registry.delivery.workHeader ? workHeader(registry, role, sourceBody, deps.now()) : null;
-    let env;
+    const sourceFiles = Array.isArray(entry.sourceFiles) && entry.sourceFiles.length ? entry.sourceFiles : [entry.name];
+    let env = {
+      ...process.env,
+      ADK_WAKE_AUTOMATED: '1',
+      ADK_WAKE_ROLE: role.id,
+      ADK_WAKE_PANE: role.paneId,
+      ADK_WAKE_SOURCE_FILE: entry.sourceName ?? entry.name,
+      ADK_WAKE_SOURCE_FILES: sourceFiles.join(','),
+      ...(entry.sourceOrigin ? { ADK_WAKE_SOURCE_ORIGIN: entry.sourceOrigin } : {}),
+    };
     if (header !== null || entry.box?.via || prepareSubmission) {
       const original = readBody();
       const payload = header === null ? original : Buffer.concat([Buffer.from(`${header}\n\n`), original]);
@@ -390,10 +427,10 @@ function handOver(registry, role, entry, deps, prepareSubmission) {
       fs.mkdirSync(path.dirname(spooled), { recursive: true, mode: 0o700 });
       fs.writeFileSync(spooled, payload, { mode: 0o600 });
       file = spooled;
-      if (prepareSubmission) env = prepareSubmission(payload, original);
+      if (prepareSubmission) env = { ...env, ...prepareSubmission(payload, original) };
     }
     const [command, ...args] = registry.delivery.command.map(part => part.replaceAll('{role}', role.id).replaceAll('{file}', file));
-    deps.run(command, args, { timeout: 60_000, ...(env && { env }) });
+    deps.run(command, args, { timeout: 60_000, env });
   } finally { if (spooled) fs.rmSync(spooled, { force: true }); }
 }
 
@@ -631,14 +668,22 @@ function deliverRole(registry, role, deps, now, at) {
     const confirmed = submissionReceipt(pendingSubmission.confirmed, pendingSubmission);
     const evidence = confirmed ?? (role.verifySubmission && verifySubmission(role, pendingSubmission, deps));
     if (!evidence) {
-      const remaining = new Set([...pendingSubmission.keys, ...entries.filter(entry => !seen.has(entry.key)).map(entry => entry.key)]);
-      const failures = Object.fromEntries(Object.entries(before).filter(([key]) => remaining.has(key) && !pendingSubmission.keys.includes(key)));
-      if (Object.keys(failures).length !== Object.keys(before).length) atomic(failureFile(registry, role), JSON.stringify(failures));
-      return { ...(baseline === null ? {} : { baseline }), delivered: 0, failed: Object.keys(failures).length,
-        pending: remaining.size, deferred: pendingSubmission.keys.length, ...error,
-        ...(!role.verifySubmission && { error: [...errors, `Restore verify_submission to reconcile the pending input for ${role.id}`].join('; ') }) };
-    }
-    if (evidence.status === 'accepted') {
+      const pendingAt = Date.parse(pendingSubmission.at ?? '');
+      const staleByTtl = Number.isFinite(pendingAt) && now - pendingAt >= registry.delivery.staleSubmissionSeconds * 1000;
+      const paneChanged = pendingSubmission.pane !== role.paneId;
+      if (role.verifySubmission && (staleByTtl || paneChanged)) {
+        const staleFile = path.join(registry.stateDir, 'submissions-stale', `${role.id}-${pendingSubmission.attempt}.json`);
+        atomic(staleFile, JSON.stringify({ ...pendingSubmission, expired_at: at, reason: paneChanged ? 'pane_changed' : 'stale_ttl' }));
+        try { fs.unlinkSync(submissionFile); } catch { /* already gone */ }
+      } else {
+        const remaining = new Set([...pendingSubmission.keys, ...entries.filter(entry => !seen.has(entry.key)).map(entry => entry.key)]);
+        const failures = Object.fromEntries(Object.entries(before).filter(([key]) => remaining.has(key) && !pendingSubmission.keys.includes(key)));
+        if (Object.keys(failures).length !== Object.keys(before).length) atomic(failureFile(registry, role), JSON.stringify(failures));
+        return { ...(baseline === null ? {} : { baseline }), delivered: 0, failed: Object.keys(failures).length,
+          pending: remaining.size, deferred: pendingSubmission.keys.length, ...error,
+          ...(!role.verifySubmission && { error: [...errors, `Restore verify_submission to reconcile the pending input for ${role.id}`].join('; ') }) };
+      }
+    } else if (evidence.status === 'accepted') {
       if (acceptSubmission(pendingSubmission, evidence, Boolean(confirmed))) recovered = 1;
     } else fs.unlinkSync(submissionFile);
   }
@@ -673,9 +718,45 @@ function deliverRole(registry, role, deps, now, at) {
       return BigInt(left.priorityId) > BigInt(right.priorityId) ? -1 : BigInt(left.priorityId) < BigInt(right.priorityId) ? 1 : 0;
     });
   }
-  const noteFailure = key => {
+  let deadlettered = 0;
+  let delivered = recovered, filesDone = 0, deferred = 0, attempts = recovered, streak = 0;
+  const quarantineDeadletter = (member, info) => {
+    const safeName = member.name.replace(/[/\\]/g, '_');
+    const deadDir = path.join(registry.stateDir, 'deadletter', role.id);
+    fs.mkdirSync(deadDir, { recursive: true, mode: 0o700 });
+    try { atomic(path.join(deadDir, safeName), readWakeBytes(member, deps)); } catch { /* unreadable source */ }
+    atomic(path.join(deadDir, `${safeName}.deadletter.json`), JSON.stringify({ role: role.id, key: member.key, name: member.name, quarantined_at: at, ...info }));
+    append([member.key], 'deadletter', null, null, { deadletter: info });
+    seen.add(member.key);
+    delete failures[member.key];
+    deadlettered += 1;
+    filesDone += 1;
+  };
+  const noteFailure = (member, deliveryError) => {
+    const key = member.key;
     const count = (failures[key]?.count ?? 0) + 1;
-    failures[key] = { count, first: failures[key]?.first ?? at, last: at, next: now + Math.min(registry.delivery.retryMaxSeconds, 60 * 2 ** Math.min(count - 1, 20)) * 1000 };
+    const exitCode = Number.isInteger(deliveryError?.status) ? deliveryError.status : null;
+    const errCode = typeof deliveryError?.code === 'string' ? deliveryError.code : null;
+    const rawStderr = typeof deliveryError?.stderr === 'string' ? deliveryError.stderr : Buffer.isBuffer(deliveryError?.stderr) ? deliveryError.stderr.toString('utf8') : '';
+    const lastStderr = rawStderr.trim().slice(0, 500);
+    const lastError = deliveryError ? String(deliveryError?.message ?? deliveryError).split('\n')[0].slice(0, 300) : '';
+    const deterministic = exitCode === 2 || exitCode === 3;
+    const record = {
+      count,
+      first: failures[key]?.first ?? at,
+      last: at,
+      next: now + Math.min(registry.delivery.retryMaxSeconds, 60 * 2 ** Math.min(count - 1, 20)) * 1000,
+      ...(exitCode !== null && { last_status: exitCode }),
+      ...(errCode && { last_code: errCode }),
+      ...(lastStderr && { last_stderr: lastStderr }),
+      ...(lastError && { last_error: lastError }),
+      ...(deterministic && { deterministic: true }),
+    };
+    if (count >= registry.delivery.maxRetryAttempts) {
+      quarantineDeadletter(member, record);
+    } else {
+      failures[key] = record;
+    }
   };
   const handovers = [];
   for (const group of groups) {
@@ -704,7 +785,6 @@ function deliverRole(registry, role, deps, now, at) {
       for (const member of group.members) handovers.push({ members: [member], entry: member, priorityId: group.priorityId });
     }
   }
-  let delivered = recovered, filesDone = 0, deferred = 0, attempts = recovered, streak = 0;
   for (let index = 0; index < handovers.length; index += 1) {
     if (attempts >= registry.delivery.maxPerRun || streak >= FAIL_STREAK) break;
     if (registry.delivery.priorityUserIds.length && priorityStreak >= 3) {
@@ -713,16 +793,20 @@ function deliverRole(registry, role, deps, now, at) {
     }
     const handover = handovers[index];
     attempts += 1;
-    let ok = true, held = false, mergedFile = null, submission = null, evidence = null;
+    let ok = true, held = false, deliveryError = null, mergedFile = null, submission = null, evidence = null;
     const keys = handover.members.map(member => member.key);
     try {
       let entry = handover.entry;
       if (!entry) {
         const dir = path.join(registry.stateDir, 'spool', role.id);
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-        mergedFile = path.join(dir, `${handover.members[0].name.replace(/[/\\]/g, '_')}.merged.md`);
+        const primary = handover.members.find(member => /-gw\.md$/.test(member.name)) ?? handover.members[0];
+        mergedFile = path.join(dir, `${primary.name.replace(/[/\\]/g, '_')}.merged.md`);
         fs.writeFileSync(mergedFile, handover.body, { mode: 0o600 });
-        entry = { ...handover.members[0], file: mergedFile, box: null, raw: null, body: handover.body, sourceBody: handover.sourceBody };
+        const sourceOrigin = handover.members.some(member => /-gw\.md$/.test(member.name)) ? 'gateway'
+          : handover.members.some(member => /-route-/.test(member.name)) ? 'route' : 'merged';
+        entry = { ...primary, file: mergedFile, box: null, raw: null, body: handover.body, sourceBody: handover.sourceBody,
+          sourceName: primary.name, sourceFiles: handover.members.map(member => member.name), sourceOrigin };
       }
       const prepare = role.verifySubmission && ((payload, original) => {
         const gateway = handover.origin && wakeDigest(original) === handover.origin.wake_sha256;
@@ -738,6 +822,7 @@ function deliverRole(registry, role, deps, now, at) {
       handOver(registry, role, entry, deps, prepare);
     } catch (error) {
       ok = false;
+      deliveryError = error;
       held = error?.status === 75;
     } finally {
       if (mergedFile) fs.rmSync(mergedFile, { force: true });
@@ -745,7 +830,11 @@ function deliverRole(registry, role, deps, now, at) {
     if (submission) {
       evidence = verifySubmission(role, submission, deps);
       if (evidence?.status === 'accepted') ok = true;
-      else {
+      else if (deliveryError && deliveryError?.status !== 75) {
+        held = false;
+        ok = false;
+        try { fs.unlinkSync(submissionFile); } catch { /* already gone */ }
+      } else {
         held = !evidence || held || ok;
         ok = false;
         if (evidence) fs.unlinkSync(submissionFile); // Definitively rejected, safe to retry.
@@ -763,18 +852,19 @@ function deliverRole(registry, role, deps, now, at) {
     } else if (held) {
       for (const member of handover.members) delete failures[member.key];
       deferred += handover.members.length;
-      // The consumer is waiting normally. Keep these originals pending and
-      // let the next scheduled pass try them without failure backoff.
-      break;
+      // The consumer is waiting normally. Skip only this item unless an
+      // unconfirmed submission file occupies the role's single verification slot.
+      if (submission && fs.existsSync(submissionFile)) break;
+      continue;
     } else {
-      for (const member of handover.members) noteFailure(member.key);
+      for (const member of handover.members) noteFailure(member, deliveryError);
       streak += 1;
     }
   }
   filesDone += closeCopies();
   for (const key of Object.keys(failures)) if (seen.has(key)) delete failures[key];
   if (JSON.stringify(failures) !== JSON.stringify(before)) atomic(failureFile(registry, role), JSON.stringify(failures));
-  return { ...(baseline === null ? {} : { baseline }), delivered, failed: Object.keys(failures).length, pending: fresh.length - filesDone, ...(deferred ? { deferred } : {}), ...error, ...busy };
+  return { ...(baseline === null ? {} : { baseline }), delivered, failed: Object.keys(failures).length, pending: fresh.length - filesDone, ...(deferred ? { deferred } : {}), ...(deadlettered ? { deadlettered } : {}), ...error, ...busy };
 }
 
 // Hands each new wake file to the instance delivery command, in arrival order.
@@ -891,7 +981,7 @@ export function inspect(registry, deps = defaultDeps(), options) {
   const now = deps.now();
   let processes = null;
   try { processes = deps.processes(); } catch { /* reported per role below */ }
-  const known = [...new Set([...registry.roles.flatMap(role => role.tools), 'claude', 'codex', 'opencode'])];
+  const known = [...new Set([...registry.roles.flatMap(role => role.tools), 'claude', 'codex', 'opencode', 'agy', 'muse'])];
   let heartbeat = null, lastRun = {};
   try { const doc = readJson(heartbeatFile(registry)); heartbeat = Date.parse(doc.at); if (isObject(doc.roles)) lastRun = doc.roles; } catch { /* never ran */ }
   const views = inspectViews(registry, { ...options, now });
@@ -903,7 +993,7 @@ export function inspect(registry, deps = defaultDeps(), options) {
     let pids = [];
     try {
       const fg = deps.paneProcesses(registry.paneBin, role.paneId);
-      Object.assign(row, detectTool(fg, known));
+      Object.assign(row, detectTool(fg, known, processes));
       pids = fg.map(proc => proc.pid).filter(Number.isInteger);
     } catch { add('error', 'pane-unreadable', role.id, `pane ${role.paneId} could not be read`); }
     if (row.alive === false) add('error', 'session-down', role.id, `pane ${role.paneId} runs only a shell`);
@@ -936,6 +1026,10 @@ export function inspect(registry, deps = defaultDeps(), options) {
         if (row.oldestPendingMs && now - row.oldestPendingMs > registry.delivery.lagSeconds * 1000) add('error', 'delivery-lag', role.id, `${pending.length} undelivered, oldest ${Math.round((now - row.oldestPendingMs) / 60000)}m`);
         const failures = Object.entries(readFailures(registry, role)).filter(([key]) => pending.some(entry => entry.key === key));
         if (failures.length) add('error', 'delivery-failed', role.id, `${failures.length} file(s) failing, e.g. ${path.basename(failures[0][0])} (${failures[0][1].count} attempts)`);
+        const deadDir = path.join(registry.stateDir, 'deadletter', role.id);
+        let deadCount = 0;
+        try { deadCount = fs.readdirSync(deadDir).filter(name => name.endsWith('.deadletter.json')).length; } catch { /* none */ }
+        if (deadCount > 0) add('error', 'delivery-deadletter', role.id, `${deadCount} file(s) quarantined in ${deadDir}`);
       }
     }
     if (role.dmChannels.length || role.dmUsers.length) {

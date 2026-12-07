@@ -24,6 +24,40 @@ import { performance } from "node:perf_hooks"
 import { StringDecoder } from "node:string_decoder"
 import { setTimeout as delay } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
+import { acquirePidLock } from "../lib/pid-lock.mjs"
+
+export async function withReclaimGuardForPath(
+  guardPath,
+  action,
+  { retries = 0, retryDelayMs = 25, orphanGraceMs = 30_000 } = {},
+) {
+  let guard = null
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      guard = await acquirePidLock(guardPath, { orphanGraceMs })
+      break
+    } catch (error) {
+      if (error?.code === "EEXIST") {
+        if (attempt < retries) {
+          await delay(retryDelayMs * (attempt + 1))
+          continue
+        }
+        return false
+      }
+      throw error
+    }
+  }
+  if (!guard) return false
+  try {
+    return await action()
+  } finally {
+    try {
+      await guard.release()
+    } catch {
+      /* best-effort safe cleanup on abnormal path */
+    }
+  }
+}
 
 const FIXED_CONFIG_ERROR = "역할 세션 실행 설정이나 인자를 확인해 주세요."
 const FIXED_INSTRUCTION =
@@ -1732,20 +1766,8 @@ export async function main(hooks = {}) {
     })
   }
 
-  async function withReclaimGuard(action) {
-    let guard
-    try {
-      guard = await open(reclaimGuardPath, "wx", 0o600)
-    } catch (error) {
-      if (error?.code === "EEXIST") return false
-      throw error
-    }
-    try {
-      return await action()
-    } finally {
-      await guard.close()
-      await rm(reclaimGuardPath)
-    }
+  async function withReclaimGuard(action, options = {}) {
+    return withReclaimGuardForPath(reclaimGuardPath, action, options)
   }
 
   async function evictStaleLockAndRestore(info) {
@@ -2096,7 +2118,18 @@ export async function main(hooks = {}) {
 
   async function releaseLock() {
     if (lockReleaseAborted) return
-    const released = await withReclaimGuard(releaseLockUnderGuard)
+    let released = false
+    try {
+      released = await withReclaimGuard(releaseLockUnderGuard, { retries: 10, retryDelayMs: 25 })
+    } catch (error) {
+      const code = String(error?.code || "ERELEASE")
+      process.stderr.write(
+        `nextain-ai: relay lock release guard failed actor=runner phase=release-lock code=${code}\n`,
+      )
+      fatalRunnerError = true
+      lockReleaseAborted = true
+      return
+    }
     if (!released) {
       process.stderr.write("nextain-ai: relay lock release deferred reason=reclaim-guard-busy\n")
       fatalRunnerError = true

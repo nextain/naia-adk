@@ -92,3 +92,25 @@ test('Codex CLI reports the clipped styled hint without echoing screen contents'
   const result = JSON.parse(execFileSync(process.execPath, ['scripts/composer-screen.mjs', '--tool', 'codex'], { input: codexFrame('Ask Codex'), encoding: 'utf8' }));
   assert.deepEqual(result, { tool: 'codex', state: 'idle' });
 });
+
+test('P0-3 R3-C3: agy queued input stall (alt+m to send immediately) and multi-tool idle/draft detection', () => {
+  const agyQueued = 'Queued message (press alt+m to send immediately)\n❯ \n────────────────\n  gemini-4 · agy';
+  assert.equal(classifyComposerScreen(agyQueued, 'agy'), 'queued');
+  assert.equal(classifyComposerScreen('❯ Ask Antigravity anything\n────────────────\n  gemini-4', 'agy'), 'idle');
+  assert.equal(classifyComposerScreen('❯ draft text for agy\n────────────────', 'agy'), 'draft');
+  assert.equal(classifyComposerScreen('❯ \n────────────────\n  claude-4', 'claude'), 'idle');
+  assert.equal(classifyComposerScreen('❯ \n────────────────\n  opencode', 'opencode'), 'idle');
+});
+
+test('P0-3 R3-H1: auth-expired detection for Login expired, 401 Unauthorized, and OAuth expiration across tools', () => {
+  for (const screen of [
+    'Error: Login expired. Please log in again.\n❯ ',
+    'HTTP 401 Unauthorized: token has expired',
+    'OAuth token expired — re-authenticate to continue',
+    'Authentication failed: invalid_grant',
+  ]) {
+    for (const tool of ['agy', 'claude', 'codex', 'opencode', 'muse']) {
+      assert.equal(classifyComposerScreen(screen, tool), 'auth-expired', `${tool}: ${screen}`);
+    }
+  }
+});

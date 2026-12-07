@@ -14,6 +14,7 @@ import {
   syncCardWakes,
 } from './lib/stalled-cards.mjs';
 import { acquirePidLock } from './lib/pid-lock.mjs';
+import { classifyComposerScreen } from './lib/composer-screen.mjs';
 import { checkWatcherUnits, validateWatcherUnitConfig } from './watcher-unit-health.mjs';
 import { watchWorkers, defaultRegistryPath } from './work-watch.mjs';
 import { createNotifier, validateNotify, recipientOk, notifyKind } from './notify.mjs';
@@ -146,7 +147,8 @@ export async function collectWindow(role) {
   const processes = (await command('ps', ['-eo', 'pid=,ppid=,comm='])).trim().split('\n').map(x => x.trim().split(/\s+/));
   const descendants = new Set([pid]);
   for (let changed = true; changed;) { changed = false; for (const [p, parent] of processes) if (descendants.has(Number(parent)) && !descendants.has(Number(p))) { descendants.add(Number(p)); changed = true; } }
-  const aiRunning = processes.some(([p, , comm]) => descendants.has(Number(p)) && (role.aiPrograms ?? ['claude', 'codex', 'opencode']).includes(comm));
+  const aiPrograms = role.aiPrograms ?? ['claude', 'codex', 'opencode', 'agy', 'muse'];
+  const aiRunning = processes.some(([p, , comm]) => descendants.has(Number(p)) && aiPrograms.some(prog => comm === prog || comm.startsWith(`${prog}-`)));
   return { aiRunning, output: await command('tmux', ['capture-pane', '-p', '-t', role.window]) };
 }
 
@@ -226,7 +228,8 @@ export async function observeRole(config, role, previous, now, response, windowP
     const logAt = role.sessionLog ? await optionalStat(role.sessionLog) : null;
     if (logAt != null && logAt <= now) record.lastActivity = Math.max(record.lastActivity ?? 0, logAt);
     if (w) { const h = hash(w.output); if (h !== record.outputHash) record.lastActivity = now; record.outputHash = h; }
-    alive = !w ? 'missing' : !w.aiRunning ? 'empty' : now - (record.lastActivity ?? record.firstAt) >= (config.idleMinutes ?? 30) * 60000 ? 'stopped' : 'alive';
+    const screenStatus = w ? classifyComposerScreen(w.output, role.tool ?? 'codex') : 'unknown';
+    alive = !w ? 'missing' : screenStatus === 'auth-expired' ? 'auth-expired' : !w.aiRunning ? 'empty' : now - (record.lastActivity ?? record.firstAt) >= (config.idleMinutes ?? 30) * 60000 ? 'stopped' : 'alive';
     if (role.sessionLog) { try { compact = compactEvidence(await readFile(role.sessionLog, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; } }
   } catch { errors.push('window/session evidence unavailable'); }
   const evidence = [];

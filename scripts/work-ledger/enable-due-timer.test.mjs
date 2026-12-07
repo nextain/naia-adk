@@ -36,3 +36,32 @@ test('W4 enable fails closed without matching watcher and deployment evidence', 
   await enableDueTimer(opts);
   assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), { roles: [], due_timer: { enabled: true, horizon_hours: 24 } });
 });
+
+test('P0-3 R8-H1: enableDueTimer and reconcileCurrent succeed with real workspace work-watch.mjs without expectedWatchSha256 override', async t => {
+  const { reconcileCurrent } = await import('./due-timer.mjs');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'w4-real-watch-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const realWatchPath = await realpath(new URL('../work-watch.mjs', import.meta.url));
+  const watchHash = createHash('sha256').update(await readFile(realWatchPath)).digest('hex');
+  const configPath = path.join(dir, 'work-ledger.json');
+  const evidencePath = path.join(dir, 'evidence.json');
+  await writeFile(configPath, JSON.stringify({ roles: [], due_timer: { enabled: false, horizon_hours: 24 } }));
+  await writeFile(evidencePath, JSON.stringify({
+    work_watch_path: realWatchPath,
+    work_watch_sha256: watchHash,
+    running_code_verified: true,
+    no_extra_completion_wake_verified: true,
+  }));
+  // No expectedWatchSha256 override!
+  await enableDueTimer({ configPath, watchPath: realWatchPath, evidencePath });
+  const saved = JSON.parse(await readFile(configPath, 'utf8'));
+  assert.equal(saved.due_timer.enabled, true);
+  const warnings = await reconcileCurrent({
+    root: dir,
+    config: saved,
+    configPath,
+    roles: [],
+    runner: async () => ({ stdout: '', stderr: '' }),
+  });
+  assert.deepEqual(warnings, []);
+});

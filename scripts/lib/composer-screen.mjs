@@ -29,13 +29,17 @@ export const museComposerHints = [
 const ansi = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))/g;
 const prompt = /^[ \t]*([❯›➜»>])(?:[ \t]+(.*)|$)/;
 const footer = /^(?:[─━═]{3,}|GPT[- ]\d|muse[- ·]|claude[- ·]|gemini[- ·]|\[default\]|tab\s+to\s+queue|\?\s+for\s+shortcuts|\d+%\s+context)/i;
-const placeholder = /^(?:type a message|ask anything|ask codex to do anything|\/usage shows this|메시지를 입력하세요)?$/i;
+const placeholder = /^(?:type a message|type your message|send a message|ask anything|ask codex to do anything|ask antigravity(?: anything)?|ask claude(?: anything)?|ask opencode(?: anything)?|\/usage shows this|메시지를 입력하세요)?$/i;
 const active = /^[ \t]*(?:#[ \t]*)?(?:[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒✶✳✢✻✽✼◈◇•][ \t]+[^\n]*\(\s*\d+(?:\.\d+)?\s*[smh]\b|(?:thinking|working|running|double\s+checking)(?:[.…]|\s*\()|(?:esc|escape)\s+to\s+(?:cancel|interr\w*))/im;
+const authExpired = /(?:\blogin\s+expired\b|\bsession\s+expired\b|\boauth\b[^\n]*\bexpired\b|\bauthentication\s+(?:expired|failed|required)\b|\bplease\s+log\s*in\s+again\b|\b(?:http\s+401|401\s+unauthorized|status(?:\s+code)?[:=\s]+401)\b|\binvalid_grant\b|\brefresh_token\b[^\n]*\bexpired\b)/i;
+const agyQueued = /(?:alt\+m\s+to\s+send\s+immediately|press\s+alt\+m\s+to\s+send)/i;
 const clean = raw => raw.replace(ansi, '');
 
 function ordinaryScreenState(screen) {
   if (typeof screen !== 'string' || !screen.trim()) return 'unknown';
-  const lines = screen.replace(ansi, '').replaceAll('\r', '').split('\n');
+  const stripped = screen.replace(ansi, '').replaceAll('\r', '');
+  if (authExpired.test(stripped)) return 'auth-expired';
+  const lines = stripped.split('\n');
   let index = -1, match;
   for (let i = 0; i < lines.length; i++) {
     const candidate = prompt.exec(lines[i]);
@@ -86,6 +90,8 @@ export function screenState(screen) {
 
 export function classifyComposerScreen(screen, tool) {
   const ordinary = ordinaryScreenState(screen);
+  if (ordinary === 'auth-expired') return 'auth-expired';
+  if (tool === 'agy' && typeof screen === 'string' && agyQueued.test(clean(screen))) return 'queued';
   if (!['muse', 'codex'].includes(tool) || ['busy', 'unknown'].includes(ordinary)) return ordinary;
   const lines = screen.replaceAll('\r', '').split('\n');
   let index = -1, match;
