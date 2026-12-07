@@ -213,3 +213,56 @@ test('adk-disk-gc CLI exits 2 and invokes --notify-cmd when unresolved < --alert
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('adk-disk-gc exits 0 without alert when root free >= alertGib and prunes Stage 1 cache in completed workdirs only', async () => {
+  const root = makeTempDir('adk-gc-ok-');
+  const workRoot = path.join(root, 'work');
+  const cacheDir = path.join(root, 'cache');
+  fs.mkdirSync(workRoot);
+
+  try {
+    // Completed workdir (> 6h old) with node_modules
+    const doneWork = path.join(workRoot, 'task-done-1');
+    fs.mkdirSync(path.join(doneWork, 'node_modules'), { recursive: true });
+    fs.writeFileSync(path.join(doneWork, 'node_modules', 'pkg.js'), 'x');
+    const doneMarker = path.join(doneWork, '.done');
+    fs.writeFileSync(doneMarker, 'ok\n');
+    const eightHoursAgo = Math.floor(Date.now() / 1000) - 8 * 3600;
+    setMtime(doneMarker, eightHoursAgo);
+
+    // Active (protected) workdir with .done and node_modules
+    const activeWork = path.join(workRoot, 'task-active-1');
+    fs.mkdirSync(path.join(activeWork, 'node_modules'), { recursive: true });
+    const activeDone = path.join(activeWork, '.done');
+    fs.writeFileSync(activeDone, 'ok\n');
+    setMtime(activeDone, eightHoursAgo);
+
+    const alerts = [];
+    const plentyStatfs = () => ({ bavail: 300 * 1024 * 1024, bsize: 1024, blocks: 500 * 1024 * 1024 });
+
+    const result = await runDiskGc({
+      workRoot,
+      dataPath: workRoot,
+      rootPath: root,
+      cacheDir,
+      criticalGib: 40,
+      alertGib: 35,
+      dryRun: false,
+      skipPodman: true,
+      statfsSyncImpl: plentyStatfs,
+      notifyImpl: async (payload) => {
+        alerts.push(payload);
+        return { ok: true };
+      },
+      collectActiveImpl: () => ({ active: new Set(['task-active-1']), systemdOk: true, psOk: true }),
+    });
+
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.summary.alert_triggered, false);
+    assert.equal(alerts.length, 0);
+    assert.equal(fs.existsSync(path.join(doneWork, 'node_modules')), false);
+    assert.equal(fs.existsSync(path.join(activeWork, 'node_modules')), true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
