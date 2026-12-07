@@ -5,6 +5,7 @@ import Link from "next/link"
 import { scheduleLinkPath } from "@naia-adk/core/src/schedule-link"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
+import { remarkSafeBr } from "../lib/remark-safe-br"
 import { CodeBlock, isUnsafeMarkdownHref } from "./MessageMarkdown"
 import { copyTextToClipboard } from "../docs/clipboard"
 import { codeLineCount, docLinkKey, getMessengerStrings, shouldFoldCode, tableElementRows, tableToTsv } from "./messenger"
@@ -119,7 +120,7 @@ export function MessageBody({ body, onOpenDoc }: MessageBodyProps) {
   const rendered = useMemo(
     () => (
       <ReactMarkdown
-        remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
+        remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkSafeBr]}
         components={{
           a: ({ href, children }) => {
             const raw = typeof href === "string" ? href : ""

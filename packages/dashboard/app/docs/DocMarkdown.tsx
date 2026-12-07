@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react"
 import { DashboardLink as Link } from "../components/LinkContext.tsx"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
+import { remarkSafeBr } from "../lib/remark-safe-br"
 import {
   convertWikiLinks,
   findWikiTarget,
@@ -444,7 +445,7 @@ export function DocMarkdown({
         </pre>
       )}
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkSafeBr]}
         urlTransform={(url) => url}
         components={{
           a: renderMarkdownLink,

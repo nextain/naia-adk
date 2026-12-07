@@ -6,6 +6,7 @@
 import React, { useEffect, useRef, useState } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
+import { remarkSafeBr } from "../lib/remark-safe-br"
 import { convertWikiLinks, resolveRelativePath, splitFrontmatter, WIKI_HREF_PREFIX } from "../docs/markdown"
 import { copyTextToClipboard, extractPreText } from "../docs/clipboard"
 import { getMessengerStrings } from "./messenger"
@@ -95,7 +96,7 @@ export function DocMarkdown({ content, sourceId, path }: DocMarkdownProps) {
   return (
     <div data-print="doc-body" className="prose prose-invert max-w-none space-y-4 text-neutral-200">
       <ReactMarkdown
-        remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
+        remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkSafeBr]}
         components={{
           a: ({ href, children }) =>
             !href || isUnsafeMarkdownHref(href) || href.startsWith(WIKI_HREF_PREFIX) ? (

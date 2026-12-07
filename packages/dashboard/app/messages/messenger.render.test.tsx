@@ -4112,9 +4112,11 @@ describe("remarkSafeBr 안전 <br> 줄바꿈 렌더", () => {
   const CODE_WITH_BR = "인라인 `<br>` 보존\n\n```html\n<div><br></div>\n```"
   const UNSAFE_HTML = "안전 테스트 <script>alert(1)</script> 및 <img src=x onerror=alert(1)> 끝"
 
+  const EXPECTED_BR_RE = /첫째 줄<br\s*\/>\n?둘째 줄<br\s*\/>\n?셋째 줄<br\s*\/>\n?넷째 줄/
+
   it("MessageBody: 표 셀 <br>/<br/>/<BR />를 <br/> 요소로 렌더하고 리터럴 &lt;br&gt;을 남기지 않는다", () => {
     const html = render(<MessageBody body={TABLE_WITH_BR} />)
-    assert.ok(html.includes("첫째 줄<br/>둘째 줄<br/>셋째 줄<br/>넷째 줄"), `expected <br/> elements in table cell, got: ${html}`)
+    assert.match(html, EXPECTED_BR_RE, `expected <br/> elements in table cell, got: ${html}`)
     assert.ok(!html.includes("&lt;br&gt;") && !html.includes("&lt;br/&gt;") && !html.includes("&lt;BR /&gt;"))
   })
 
@@ -4141,22 +4143,27 @@ describe("remarkSafeBr 안전 <br> 줄바꿈 렌더", () => {
         <MessageDocMarkdown content={combined} sourceId="s1" path="a.md" />
       </I18nProvider>,
     )
-    assert.ok(msgDocHtml.includes("첫째 줄<br/>둘째 줄<br/>셋째 줄<br/>넷째 줄"))
+    assert.match(msgDocHtml, EXPECTED_BR_RE)
     assert.ok(!msgDocHtml.includes("<script>") && !msgDocHtml.includes("<img "))
 
     const docsHtml = render(
       <I18nProvider initialLocale="ko">
-        <DocsDocMarkdown content={combined} sourceId="s1" path="a.md" activeTab="docs" />
+        <DocsDocMarkdown content={combined} sourceId="s1" path="a.md" activeTab="developer" />
       </I18nProvider>,
     )
-    assert.ok(docsHtml.includes("첫째 줄<br/>둘째 줄<br/>셋째 줄<br/>넷째 줄"))
+    assert.match(docsHtml, EXPECTED_BR_RE)
     assert.ok(!docsHtml.includes("<script>") && !docsHtml.includes("<img "))
 
     const publishHtml = render(
       <PublishReview
         preview={{
+          ok: true,
           slug: "test-slug",
+          review_id: "r1",
           revision_id: "rev-1",
+          saved_revision: "rev-1",
+          preview_hash: "h1",
+          frontmatter: {},
           can_approve: false,
           assets: [],
           media_map: {},
@@ -4164,12 +4171,16 @@ describe("remarkSafeBr 안전 <br> 줄바꿈 렌더", () => {
           previews: {
             blog: {
               ko: {
+                site: "blog",
+                language: "ko",
                 title: "제목",
                 summary: "요약",
                 body: combined,
                 targets: ["blog"],
                 languages: { blog: ["ko"] },
                 date: "2026-12-07",
+                frontmatter: {},
+                media_map: {},
               },
             },
           },
@@ -4181,7 +4192,7 @@ describe("remarkSafeBr 안전 <br> 줄바꿈 렌더", () => {
         onApprove={() => {}}
       />,
     )
-    assert.ok(publishHtml.includes("첫째 줄<br/>둘째 줄<br/>셋째 줄<br/>넷째 줄"))
+    assert.match(publishHtml, EXPECTED_BR_RE)
     assert.ok(!publishHtml.includes("<script>") && !publishHtml.includes("onerror="))
   })
 })
