@@ -4,6 +4,7 @@ import { mkdir, open, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { collectRoleCards, parseIsoTime, readWorkLedgerMeta } from './stalled-cards-ledger.mjs';
+import { inspectStuckCardContext } from './idle-stuck-context.mjs';
 
 export { collectRoleCards, readWorkLedgerMeta };
 
@@ -75,7 +76,7 @@ export function resolveCardThresholds(config) {
 /**
  * Evaluate per-card progress evidence (excluding plain Discord replies) and stall state.
  */
-export async function evaluateCardStall({ card, role, record, now, staleMs }) {
+export async function evaluateCardStall({ card, role, record, now, staleMs, nowText = null }) {
   const prevStatuses = record.cardStatuses ?? {};
   const prior = prevStatuses[card.cardKey];
   const nextEvidence = [...card.ledgerEvidence];
@@ -109,6 +110,20 @@ export async function evaluateCardStall({ card, role, record, now, staleMs }) {
   const effectiveAt = latest ? latest.at : fallbackFirst;
   const stalledMs = Math.max(0, now - effectiveAt);
   const stalled = card.isOpen && stalledMs >= staleMs;
+  let stuckContext = null;
+  if (card.isOpen) {
+    let resolvedResultPath = null;
+    for (const resPath of card.resultPaths) {
+      if ((await optionalStat(resPath)) !== null) {
+        resolvedResultPath = resPath;
+        break;
+      }
+    }
+    stuckContext = inspectStuckCardContext({
+      card: { status: card.status, result: resolvedResultPath },
+      nowText,
+    });
+  }
 
   return {
     ...card,
@@ -118,6 +133,7 @@ export async function evaluateCardStall({ card, role, record, now, staleMs }) {
     effectiveAt,
     stalledMs,
     stalled,
+    stuckContext,
   };
 }
 
@@ -159,6 +175,11 @@ export function formatStalledCardWake({ roleId, card, wakeCount, escalateAfterCo
     `결과 경로: ${card.resultPaths.length ? card.resultPaths.join(', ') : '없음'}`,
     `반복 횟수: ${wakeCount}회`,
   ];
+  if (card.stuckContext && !card.stuckContext.canParkIdle && card.stuckContext.formatted) {
+    for (const line of card.stuckContext.formatted.trim().split('\n')) {
+      lines.push(line);
+    }
+  }
   if (wakeCount >= escalateAfterCount) {
     const channel = card.humanChannel ? singleLine(card.humanChannel) : '미설정(장부 사람 채널 확인 필요)';
     lines.push(`보고 대상(사람 채널): ${channel}`);

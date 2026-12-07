@@ -145,3 +145,31 @@ describe("evaluateStopReadiness", () => {
     expect(() => evaluateStopReadiness(CLEAR_STATE, { ...VALID_POLICY, schemaVersion: 9 })).toThrow()
   })
 })
+
+describe("shared hook/CLI stop-readiness contract", () => {
+  it("exports formatStopHookDecision and DEFAULT_STOP_READINESS_POLICY from @naia-adk/core and packages/core/stop-readiness.mjs", async () => {
+    const core = await import("../index.js")
+    expect(typeof core.formatStopHookDecision).toBe("function")
+    expect(core.DEFAULT_STOP_READINESS_POLICY.schemaVersion).toBe(1)
+    expect(core.DEFAULT_STOP_READINESS_POLICY.stop_allowed_only_when_clear).toBe(true)
+
+    const blocked = core.evaluateStopReadiness(
+      { open_ledger_count: 1, unanswered_message_count: 0, needs_infra_fix: true },
+      core.DEFAULT_STOP_READINESS_POLICY,
+    )
+    const hookVerdict = core.formatStopHookDecision(blocked)
+    expect(hookVerdict.decision).toBe("block")
+    expect(hookVerdict.reason).toContain("1 open ledger item")
+    expect(hookVerdict.escalations).toHaveLength(1)
+
+    const clear = core.evaluateStopReadiness(CLEAR_STATE, core.DEFAULT_STOP_READINESS_POLICY)
+    expect(core.formatStopHookDecision(clear).decision).toBe("approve")
+
+    // Pure-ESM runtime bridge for Node hooks/CLI without TypeScript transpilation.
+    const runtimeMod = await import("../../stop-readiness.mjs")
+    expect(typeof runtimeMod.evaluateStopReadiness).toBe("function")
+    expect(typeof runtimeMod.formatStopHookDecision).toBe("function")
+    expect(runtimeMod.evaluateStopReadiness(CLEAR_STATE, runtimeMod.DEFAULT_STOP_READINESS_POLICY)).toEqual(clear)
+    expect(runtimeMod.formatStopHookDecision(blocked)).toEqual(hookVerdict)
+  })
+})

@@ -7,7 +7,7 @@
  */
 import fs from "node:fs";
 
-const PARTIAL_TOKENS = ["부분", "실패", "미실행", "보류", "FAIL", "PARTIAL", "INCOMPLETE", "UNEXECUTED"];
+const PARTIAL_TOKENS = ["부분", "일부", "실패", "미실행", "보류", "FAIL", "PARTIAL", "INCOMPLETE", "UNEXECUTED"];
 
 export function extractUncheckedItems(markdown, limit = 5) {
   if (typeof markdown !== "string" || !markdown.trim()) return [];

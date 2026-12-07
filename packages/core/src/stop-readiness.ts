@@ -219,3 +219,36 @@ export function evaluateStopReadiness(
   const allowStop = policy.stop_allowed_only_when_clear ? reasons.length === 0 : true
   return { allowStop, reasons, escalations }
 }
+
+/** Default strict stop-readiness policy for shared ADK hooks and CLIs. */
+export const DEFAULT_STOP_READINESS_POLICY: StopReadinessPolicy = Object.freeze({
+  schemaVersion: 1,
+  check_open_ledger: true,
+  check_unanswered_messages: true,
+  escalation_routes: Object.freeze({
+    infra_fix_target: "route:infra-fix",
+    human_approval_target: "route:human-approval",
+  }),
+  stop_allowed_only_when_clear: true,
+})
+
+export interface StopHookDecision {
+  decision: "approve" | "block"
+  reason?: string
+  escalations: StopEscalation[]
+}
+
+/**
+ * Format a `StopReadinessResult` into the standard hook/CLI verdict shape
+ * (`{ decision: "approve" | "block", reason?, escalations }`).
+ */
+export function formatStopHookDecision(result: StopReadinessResult): StopHookDecision {
+  if (result.allowStop) {
+    return { decision: "approve", escalations: result.escalations }
+  }
+  return {
+    decision: "block",
+    reason: result.reasons.join("; ") || "stop readiness checks failed",
+    escalations: result.escalations,
+  }
+}

@@ -13,6 +13,7 @@ import {
   resolveCardThresholds,
   syncCardWakes,
 } from './lib/stalled-cards.mjs';
+import { inspectStuckCardContext } from './lib/idle-stuck-context.mjs';
 import { acquirePidLock } from './lib/pid-lock.mjs';
 import { classifyComposerScreen } from './lib/composer-screen.mjs';
 import { checkWatcherUnits, validateWatcherUnitConfig } from './watcher-unit-health.mjs';
@@ -240,6 +241,11 @@ export async function observeRole(config, role, previous, now, response, windowP
     try { meta = await readWorkLedgerMeta(config); }
     catch { metaError = true; }
   }
+  const workFileTexts = [];
+  for (const wf of role.workFiles ?? []) {
+    try { workFileTexts.push(await readFile(wf, 'utf8')); } catch { /* handled in evidence loop */ }
+  }
+  const combinedNowText = workFileTexts.length ? workFileTexts.join('\n') : null;
   let ledgerKnown = !hasLedger, cards = [], schedules = null;
   if (hasLedger) {
     if (metaError) {
@@ -250,7 +256,7 @@ export async function observeRole(config, role, previous, now, response, windowP
       ledgerKnown = collected.ledgerKnown;
       for (const err of collected.errors) errors.push(err);
       for (const card of collected.cards) {
-        cards.push(await evaluateCardStall({ card, role, record, now, staleMs: thresholds.staleMs }));
+        cards.push(await evaluateCardStall({ card, role, record, now, staleMs: thresholds.staleMs, nowText: combinedNowText }));
       }
       for (const c of cards.filter(c => c.isOpen)) tasks.push(`${c.id}: ${c.title}`);
     }
@@ -369,7 +375,14 @@ export async function runHealth(config, { now = Date.now(), dry = false, fetchIm
       if (config.regularSchedule) details.push(`\n${r.role} regular schedule: ${r.schedules === null ? 'unknown' : r.schedules.map(s => `${cell(s.id)}: ${s.status === 'missed' ? '안 돎 (missed)' : s.status} (due ${stamp(s.dueAt)})`).join('; ') || 'no installed schedule'}\n`);
       for (const d of r.rules.diffs) details.push(`\n${r.role}: ${d.path} lines ${d.lines.join(',')} (${d.allowed ? 'allowed' : 'unexpected'}); SHA256 ${d.expected} → ${d.actual}\n`);
       const stalledCards = (r.cards ?? []).filter(c => c.stalled);
-      if (stalledCards.length) details.push(`\n${r.role} stalled cards: ${stalledCards.map(c => `${cell(c.id)} (${Math.floor(c.stalledMs / 60000)}m, last ${stamp(c.lastEvidenceAt)})`).join('; ')}\n`);
+      if (stalledCards.length) {
+        const formatStalled = c => {
+          const ctx = c.stuckContext ?? inspectStuckCardContext({ card: { status: c.status, result: c.resultPaths?.[0] ?? null } });
+          const warnTag = ctx && !ctx.canParkIdle ? ' [UNEXECUTED_ITEMS_REMAINING — DO_NOT_DISMISS_AS_HUMAN_WAIT]' : '';
+          return `${cell(c.id)} (${Math.floor(c.stalledMs / 60000)}m, last ${stamp(c.lastEvidenceAt)})${warnTag}`;
+        };
+        details.push(`\n${r.role} stalled cards: ${stalledCards.map(formatStalled).join('; ')}\n`);
+      }
       if (r.errors.length) details.push(`\n${r.role}: ${r.errors.join('; ')}\n`);
     }
     let workWatch;
