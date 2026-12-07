@@ -115,7 +115,7 @@ test("low disk and the parallel limit start nothing and say so; a role without a
 
 // ---- 닫기 관문 ----
 
-test("an instructed item closed without a record is reopened; an owner message closes it", async () => {
+test("an instructed item closed without a record escalates to escalated_human (no silent reopen); an owner message closes it", async () => {
   const { root, config } = await setup();
   await addDriven(root, "writer", "abcd1234-task", FUTURE);
   await changeLedger(root, "writer", (ledger) => {
@@ -123,9 +123,9 @@ test("an instructed item closed without a record is reopened; an owner message c
     ledger.items[0].note = "새 기한으로 다시 잡음";
   });
   const out = await pass(root, config);
-  assert.deepEqual([out.launched, reasons(out)], [[], ["writer:abcd1234-task:reopened:true"]]);
-  assert.equal((await item(root, "writer", "abcd1234-task")).status, "open");
-  assert.deepEqual((await pass(root, config, now + 30 * MIN)).alerts, [], "one notice per reopening");
+  assert.deepEqual([out.launched, reasons(out)], [[], ["writer:abcd1234-task:escalated_human:true"]]);
+  assert.equal((await item(root, "writer", "abcd1234-task")).status, "escalated_human");
+  assert.deepEqual((await pass(root, config, now + 30 * MIN)).alerts, [], "one notice per escalation");
   const messages = {
     501: { id: "501", author: { id: "777" }, content: "abcd1234 취소" },
     502: { id: "502", author: { id: "900" }, content: "중단하세요" },
@@ -154,7 +154,7 @@ test("an instructed item closed without a record is reopened; an owner message c
   await assert.rejects(confirm("506"), /explicit cancellation/);
   await assert.rejects(confirm("507"), /does not name item abcd1234/);
   await assert.rejects(confirm("599"), /Discord HTTP 404/);
-  assert.equal((await item(root, "writer", "abcd1234-task")).status, "open");
+  assert.equal((await item(root, "writer", "abcd1234-task")).status, "escalated_human");
   assert.equal(await confirm("503"), "abcd1234-task");
   const reads = calls.length;
   assert.equal(await confirm("503"), "abcd1234-task");

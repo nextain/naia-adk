@@ -315,6 +315,7 @@ export function validateLedger(ledger, role) {
   for (const item of ledger.items) {
     safeName(item.id);
     if (item.group !== undefined) safeName(item.group);
+    if (item.parent_id !== undefined && item.parent_id !== null) safeName(item.parent_id);
     if (
       ids.has(item.id) ||
       typeof item.title !== "string" ||
@@ -431,6 +432,7 @@ export function parseArgs(args) {
   const positional = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--dry") opts.dry = true;
+    else if (args[i] === "--force") opts.force = true;
     else if (args[i].startsWith("--")) {
       const key = args[i].slice(2);
       if (!args[i + 1] || args[i + 1].startsWith("--"))
@@ -568,9 +570,12 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
         !(o["worker-name"] && o.result && o["done-file"])
       )
         throw new Error("Worker requires --worker-name --result --done-file");
+      const parentId = o["parent-id"] || o.parent ? safeName(o["parent-id"] || o.parent) : undefined;
+      if (parentId === itemId) throw new Error("parent_id cannot equal item id");
       const card = {
         id: itemId,
         ...(roleConfig?.handoff ? { group: safeName(roleConfig.handoff.group) } : {}),
+        ...(parentId ? { parent_id: parentId } : {}),
         title: o.title,
         from: { channel: o.channel, msg_id: normalizedMsgId, quote: o.quote || "" },
         ...(workerStep ? { worker_step: workerStep } : {}),
@@ -659,7 +664,25 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
     // An item with an instruction closes only on a result address or an owner confirmation.
     if (driven(item) && command === "drop")
       throw new Error("drop is not available for an item with an instruction file. Close with: done <id> --result <file or URL>, or confirm <id> --channel <id> --msg-id <id> (owner confirmation)");
+    const assertNoUnfinishedChildren = (parentItem) => {
+      if (o.force === true) return;
+      const unfinished = l.items.filter(
+        (child) =>
+          child.id !== parentItem.id &&
+          (child.parent === parentItem.id || child.parent_id === parentItem.id) &&
+          (child.status === "open" || child.status === "running"),
+      );
+      if (unfinished.length > 0) {
+        const list = unfinished.map((c) => `${c.id}(${c.status})`).join(", ");
+        const err = new Error(
+          `ERR_UNFINISHED_CHILDREN: cannot close card ${parentItem.id} while child items remain unfinished: ${list}. Pass --force to override.`,
+        );
+        err.code = "ERR_UNFINISHED_CHILDREN";
+        throw err;
+      }
+    };
     if (driven(item) && command === "done") {
+      assertNoUnfinishedChildren(item);
       if ((item.drive.profiled || item.drive.run?.profile) && !(await import("./drive.mjs")).verifiedDriveResult(item, l)) {
         throw new Error("A scheduled worker requires its successful terminal receipt");
       }
@@ -705,9 +728,16 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       const currentDrops =
         item.drop_count ?? (item.status === "dropped" ? 1 : 0);
       const source = humanInstructionSource(item);
+      if (item.status === "done") {
+        const err = new Error(
+          `ERR_TERMINAL_CARD_MONOTONIC: item ${item.id} is already closed (done) and cannot transition to dropped`,
+        );
+        err.code = "ERR_TERMINAL_CARD_MONOTONIC";
+        throw err;
+      }
       if (source) {
-        if (item.status === "done" || item.status === "dropped") {
-          if (item.status === "dropped" && item.drop_confirmation?.msg_id === humanAck &&
+        if (item.status === "dropped") {
+          if (item.drop_confirmation?.msg_id === humanAck &&
               item.drop_confirmation.channel === (o.channel ?? source.channel)) return item.id;
           throw new Error("Item is already closed with different evidence");
         }
@@ -734,14 +764,22 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       item.status = "dropped";
       item.drop_count = currentDrops + 1;
     } else {
-      if (item.status === "dropped" && item.drop_confirmation)
-        throw new Error("Item is already closed by a verified cancellation");
+      if (item.status === "dropped") {
+        if (item.drop_confirmation)
+          throw new Error("Item is already closed by a verified cancellation");
+        const err = new Error(
+          `ERR_TERMINAL_CARD_MONOTONIC: item ${item.id} is already closed (dropped) and cannot transition to done`,
+        );
+        err.code = "ERR_TERMINAL_CARD_MONOTONIC";
+        throw err;
+      }
       if (item.status === "done") {
         if ((o.result !== undefined && item.result !== o.result && item.result !== path.resolve(root, o.result)) ||
             (o["human-msg-id"] !== undefined && item.human_msg_id !== humanAck))
           throw new Error("Item is already closed with different evidence");
         return item.id;
       }
+      assertNoUnfinishedChildren(item);
       if (item.status === "escalated_human" && !humanResult)
         throw new Error(`사람에게 올림(escalated_human) 상태인 카드(${item.id})를 닫으려면 --human-msg-id <확인 답글 ID>가 필요합니다`);
       if (o.result === undefined && !humanResult)

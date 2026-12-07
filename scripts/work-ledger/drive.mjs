@@ -117,6 +117,11 @@ function trackedWorker(ledger, item) {
   return worker;
 }
 
+function findActiveParentWorker(ledger, parentId) {
+  if (!ledger?.items || !parentId) return null;
+  return ledger.items.find((row) => isWorkerItem(row) && row.parent === parentId && row.status === "running") ?? null;
+}
+
 function driveWorkerAlive(item, ledger) {
   if (workerAlive(item.drive.run)) return true;
   const worker = trackedWorker(ledger, item);
@@ -304,9 +309,22 @@ export async function start({ root, config, configPath, role, item, ledger, now,
   roleWakeDir(root, config, role);
   if (!driven(item) || CLOSED.includes(item.status))
     throw new Error("start requires an open item with an instruction file");
-  if (item.drive.run?.worker_id && !ledger) ledger = await readLedger(root, role);
+  if (!ledger) {
+    ledger = await readLedger(root, role).catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+  }
   if (driveWorkerAlive(item, ledger))
     throw new Error(`Worker already running (pid ${item.drive.run.pid})`);
+  const existingActive = findActiveParentWorker(ledger, item.id);
+  if (existingActive) {
+    const err = new Error(
+      `ERR_DUPLICATE_ACTIVE_WORKER: parent card ${item.id} already has an active running worker (${existingActive.id})`,
+    );
+    err.code = "ERR_DUPLICATE_ACTIVE_WORKER";
+    throw err;
+  }
   if (item.drive.run?.worker_id) {
     const tracked = trackedWorker(ledger, item);
     // The runner reserves its ledger row before it can start a native process.
@@ -475,12 +493,12 @@ export async function tick({ root, config, configPath, now = Date.now(), dry = f
           for (const item of active) {
             const d = item.drive;
             if (CLOSED.includes(item.status)) {
-              d.reopened = { from: item.status, at: iso(now) };
-              item.status = "open";
+              d.escalated = { from: item.status, at: iso(now) };
+              item.status = "escalated_human";
               d.closed = null;
             }
-            if (d.reopened)
-              alert(item, "reopened", `${d.reopened.from} 로 닫혔으나 결과 주소나 소유자 확인 기록이 없어 다시 열었음.\n닫기: done ${item.id} --result <결과 주소> 또는 confirm ${item.id} --channel <채널> --msg-id <글>`, d.reopened.at);
+            if (d.escalated)
+              alert(item, "escalated_human", `${d.escalated.from} 로 닫혔으나 결과 주소나 소유자 확인 기록이 없어 사람 확인(escalated_human)으로 전환했음.\n닫기: done ${item.id} --result <결과 주소> 또는 confirm ${item.id} --channel <채널> --msg-id <글>`, d.escalated.at);
             if (item.status !== "open") continue;
             if (driveWorkerAlive(item, ledger)) {
               alert(item, "launched", `기한: ${item.due}\n모델: ${d.model}\n일꾼 pid: ${d.run.pid} (${d.run.attempts}번째)\n지시서: ${d.prompt}\n결과: ${d.result_file}\n기록: ${d.run.log ?? "(없음)"}`, d.run.started_at);
@@ -488,6 +506,7 @@ export async function tick({ root, config, configPath, now = Date.now(), dry = f
                 alert(item, "long-run", `일꾼 pid ${d.run.pid} 가 ${d.run.started_at} 부터 돌고 있음.\n기록: ${d.run.log ?? "(없음)"}`);
               continue;
             }
+            if (findActiveParentWorker(ledger, item.id)) continue;
             if (d.run && !d.run.worker_id) d.run.ended_at ??= iso(now);
             if (d.run?.worker_id) {
               const tracked = trackedWorker(ledger, item);
