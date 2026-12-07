@@ -57,6 +57,33 @@ export function stdinPayload(tool, prompt) {
 
 const OPENCODE_REVIEW_AGENT = "adk-adversarial-review";
 const MAX_REVIEW_OUTPUT_BYTES = 1024 * 1024;
+export const DEFAULT_MAX_ROUNDS = 8;
+export const DEFAULT_PLANNING_MAX_ROUNDS = 5;
+
+function parseOptionalPositiveInt(value, name) {
+	if (value === undefined || value === null || value === "") return undefined;
+	const num = typeof value === "number" ? value : (/^\d+$/.test(String(value).trim()) ? Number(value) : NaN);
+	if (!Number.isInteger(num) || num < 1) throw Object.assign(new Error(`${name} must be a positive integer`), { exitCode: 2 });
+	return num;
+}
+
+export function enforceRoundLimit({ stage, round, maxRounds, planningMaxRounds } = {}) {
+	if (round === undefined || round === null) return;
+	if (typeof round !== "number" || !Number.isInteger(round) || round < 1) {
+		throw Object.assign(new Error(`review round must be a positive integer, got: ${round}`), { exitCode: 2, kind: "max_rounds_exceeded" });
+	}
+	const resolvedMax = parseOptionalPositiveInt(maxRounds, "max_rounds");
+	const resolvedPlanningMax = parseOptionalPositiveInt(planningMaxRounds, "planning_max_rounds");
+	const limit = stage === "planning"
+		? (resolvedPlanningMax ?? resolvedMax ?? DEFAULT_PLANNING_MAX_ROUNDS)
+		: (resolvedMax ?? DEFAULT_MAX_ROUNDS);
+	if (round > limit) {
+		throw Object.assign(
+			new Error(`review round ${round} exceeds max_rounds limit (${limit}) for stage ${stage || "default"}`),
+			{ exitCode: 2, kind: "max_rounds_exceeded" },
+		);
+	}
+}
 
 let childEnvironmentHelpersPromise;
 
@@ -216,7 +243,8 @@ function structuredErrorExcerpt(raw) {
 }
 
 
-export async function invoke({ tool, repo, model, prompt, atomIds = [], startupMs, idleMs, totalMs, executable, killGraceMs = 2000, validateOutput = true, costLog, reviewId, stage, round, reviewerIndex, requireReview = true }) {
+export async function invoke({ tool, repo, model, prompt, atomIds = [], startupMs, idleMs, totalMs, executable, killGraceMs = 2000, validateOutput = true, costLog, reviewId, stage, round, maxRounds, planningMaxRounds, reviewerIndex, requireReview = true }) {
+	enforceRoundLimit({ stage, round, maxRounds, planningMaxRounds });
 	for (const [name, value] of Object.entries({ startupMs, idleMs, totalMs, killGraceMs })) {
 		if (!Number.isFinite(value) || value <= 0 || value > 2_147_483_647) throw new Error(`${name} must be a finite positive timer value`);
 	}
@@ -410,7 +438,10 @@ export async function runCli(argv) {
 	const reviewId = a["review-id"] ?? null;
 	const stage = a.stage ?? null;
 	const round = parseNumOrStr(a.round);
+	const maxRounds = a["max-rounds"] ?? process.env.REVIEW_PASS_MAX_ROUNDS;
+	const planningMaxRounds = a["planning-max-rounds"] ?? process.env.REVIEW_PASS_PLANNING_MAX_ROUNDS;
 	const reviewerIndex = parseNumOrStr(a["reviewer-index"]);
+	enforceRoundLimit({ stage, round, maxRounds, planningMaxRounds });
 
 	try {
 		const { review } = await invoke({
@@ -424,6 +455,8 @@ export async function runCli(argv) {
 			reviewId,
 			stage,
 			round,
+			maxRounds,
+			planningMaxRounds,
 			reviewerIndex,
 			requireReview,
 		});

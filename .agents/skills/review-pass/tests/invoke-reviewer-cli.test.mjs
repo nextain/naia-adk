@@ -205,4 +205,27 @@ assert.equal(isoEntry.outcome, "reviewed");
 assert.equal(isoEntry.verdict, "CLEAN");
 assert.equal(isoEntry.findings_count, 0);
 
+// Hard max_rounds ceiling enforcement: planning <= 5, general stages <= 8 (fail-closed even with --require-review false).
+const planningRound5 = spawnSync(process.execPath, [...cliSuccessArgs.slice(0, -6), "--stage", "planning", "--round", "5", "--reviewer-index", "0"], { encoding: "utf8", env });
+assert.equal(planningRound5.status, 0, `planning round 5 must be allowed: ${planningRound5.stderr}`);
+
+const planningRound6 = spawnSync(process.execPath, [...cliSuccessArgs.slice(0, -6), "--stage", "planning", "--round", "6", "--reviewer-index", "0"], { encoding: "utf8", env });
+assert.notEqual(planningRound6.status, 0, "planning round 6 must fail closed");
+assert.match(planningRound6.stderr, /max_rounds|exceeds/i);
+
+const planningRound6OptOut = spawnSync(process.execPath, [...cliSuccessArgs.slice(0, -6), "--stage", "planning", "--round", "6", "--reviewer-index", "0", "--require-review", "false"], { encoding: "utf8", env });
+assert.notEqual(planningRound6OptOut.status, 0, "planning round 6 must fail closed even with --require-review false");
+assert.match(planningRound6OptOut.stderr, /max_rounds|exceeds/i);
+
+const planningCustomMax = spawnSync(process.execPath, [...cliSuccessArgs.slice(0, -6), "--stage", "planning", "--round", "4", "--planning-max-rounds", "3", "--reviewer-index", "0"], { encoding: "utf8", env });
+assert.notEqual(planningCustomMax.status, 0, "planning round 4 must fail closed when --planning-max-rounds is 3");
+assert.match(planningCustomMax.stderr, /max_rounds|exceeds/i);
+
+const devRound8 = spawnSync(process.execPath, [...cliSuccessArgs.slice(0, -6), "--stage", "development", "--round", "8", "--reviewer-index", "0"], { encoding: "utf8", env });
+assert.equal(devRound8.status, 0, `development round 8 must be allowed: ${devRound8.stderr}`);
+
+const devRound9 = spawnSync(process.execPath, [...cliSuccessArgs.slice(0, -6), "--stage", "development", "--round", "9", "--reviewer-index", "0"], { encoding: "utf8", env });
+assert.notEqual(devRound9.status, 0, "development round 9 must fail closed");
+assert.match(devRound9.stderr, /max_rounds|exceeds/i);
+
 console.log("review invocation CLI tests: PASS");

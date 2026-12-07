@@ -197,3 +197,65 @@ jobs:
           fi
       - name: Run Quint formal model verification
         run: bash scripts/verify-quint.sh
+
+  review-preflight:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run review-preflight complexity gate on PR changed files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          MERGE_BASE="$(git merge-base "$BASE_SHA" "$HEAD_SHA" 2>/dev/null || git merge-base "origin/${BASE_REF}" HEAD)"
+          echo "Running review-preflight against merge-base ${MERGE_BASE}"
+          set +e
+          REPORT_JSON="$(node .agents/skills/review-pass/scripts/review-preflight.mjs --root . --base "$MERGE_BASE" --json)"
+          PREFLIGHT_EXIT=$?
+          set -e
+          if [ "$PREFLIGHT_EXIT" -eq 1 ]; then
+            echo "::error::review-preflight.mjs failed to execute"
+            echo "$REPORT_JSON"
+            exit 1
+          fi
+          MERGE_BASE="$MERGE_BASE" REPORT_JSON="$REPORT_JSON" node <<'NODE'
+          const { execFileSync } = require("node:child_process");
+          const report = JSON.parse(process.env.REPORT_JSON);
+          const addedFiles = new Set(
+            execFileSync("git", ["diff", "--name-only", "--diff-filter=A", `${process.env.MERGE_BASE}..HEAD`], { encoding: "utf8" })
+              .split(/\r?\n/)
+              .filter(Boolean),
+          );
+          const files = Array.isArray(report.complexity?.files) ? report.complexity.files : [];
+          const newRefactor = [];
+          const existingRefactor = [];
+          const warnings = [];
+          for (const item of files) {
+            if (item.status === "REFACTOR_REQUIRED") {
+              if (addedFiles.has(item.path)) newRefactor.push(item);
+              else existingRefactor.push(item);
+            } else if (item.status !== "OK") {
+              warnings.push(item);
+            }
+          }
+          console.log(`review-preflight verdict=${report.verdict} inspected=${files.length} new_refactor=${newRefactor.length} existing_refactor=${existingRefactor.length} warn=${warnings.length}`);
+          for (const item of warnings) {
+            console.log(`::warning file=${item.path}::review-preflight ${item.status} (${item.lines} lines, triggers=${item.triggers.join(",")})`);
+          }
+          for (const item of existingRefactor) {
+            console.log(`::warning file=${item.path}::pre-existing file exceeds complexity threshold (${item.lines} lines, triggers=${item.triggers.join(",")})`);
+          }
+          if (newRefactor.length > 0) {
+            for (const item of newRefactor) {
+              console.log(`::error file=${item.path}::newly added file fails complexity gate REFACTOR_REQUIRED (${item.lines} lines, triggers=${item.triggers.join(",")})`);
+            }
+            process.exit(2);
+          }
+          NODE
