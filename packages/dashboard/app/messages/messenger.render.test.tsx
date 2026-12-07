@@ -11,6 +11,9 @@ import { I18nProvider } from "../i18n/provider"
 import { getDict } from "../i18n/index"
 import { ApprovalCard, MessageItem } from "./MessageItem"
 import { MessageBody, linkifyDocPaths } from "./MessageBody"
+import { DocMarkdown as MessageDocMarkdown } from "./MessageMarkdown"
+import { DocMarkdown as DocsDocMarkdown } from "../docs/DocMarkdown"
+import { PublishReview } from "../docs/PublishReview"
 import { Composer } from "./Composer"
 import { DocPreview } from "./DocPreview"
 import { NavTabs } from "../components/Nav"
@@ -4096,5 +4099,89 @@ describe("WorkspaceDrawer calendar week-row continuous span bars", () => {
     const reactionsTag = emptyHtml.match(/<div[^>]*data-testid="msg-reactions"[^>]*>/)?.[0] ?? ""
     assert.ok(reactionsTag.length > 0, "msg-reactions must still render")
     assert.ok(!reactionsTag.includes("mt-1"), "msg-reactions must not force mt-1 when there are no reactions")
+  })
+})
+
+describe("remarkSafeBr 안전 <br> 줄바꿈 렌더", () => {
+  const TABLE_WITH_BR = [
+    "| 항목 | 설명 |",
+    "|---|---|",
+    "| 줄바꿈 | 첫째 줄<br>둘째 줄<br/>셋째 줄<BR />넷째 줄 |",
+  ].join("\n")
+
+  const CODE_WITH_BR = "인라인 `<br>` 보존\n\n```html\n<div><br></div>\n```"
+  const UNSAFE_HTML = "안전 테스트 <script>alert(1)</script> 및 <img src=x onerror=alert(1)> 끝"
+
+  it("MessageBody: 표 셀 <br>/<br/>/<BR />를 <br/> 요소로 렌더하고 리터럴 &lt;br&gt;을 남기지 않는다", () => {
+    const html = render(<MessageBody body={TABLE_WITH_BR} />)
+    assert.ok(html.includes("첫째 줄<br/>둘째 줄<br/>셋째 줄<br/>넷째 줄"), `expected <br/> elements in table cell, got: ${html}`)
+    assert.ok(!html.includes("&lt;br&gt;") && !html.includes("&lt;br/&gt;") && !html.includes("&lt;BR /&gt;"))
+  })
+
+  it("MessageBody: 인라인 코드와 펜스 코드 블록 안의 <br>은 리터럴 텍스트로 유지한다", () => {
+    const html = render(<MessageBody body={CODE_WITH_BR} />)
+    assert.ok(html.includes("<code") && html.includes("&lt;br&gt;"), `inline/fenced code <br> must stay escaped, got: ${html}`)
+    assert.ok(!html.includes("<code><br/></code>"), "inline code must not contain <br/> element")
+    assert.ok(!html.includes("<pre><code") || !html.includes("<div><br/></div>"), "fenced code must not render <br/> element")
+  })
+
+  it("MessageBody: <script> 및 <img onerror> 등 비-<br> HTML은 여전히 이스케이프(무해화)된다", () => {
+    const html = render(<MessageBody body={UNSAFE_HTML} />)
+    assert.ok(!html.includes("<script>"), "raw <script> must not be rendered")
+    assert.ok(!html.includes("<img "), "raw <img> must not be rendered")
+    assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"))
+    assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"))
+  })
+
+  it("MessageMarkdown(DocMarkdown), docs/DocMarkdown, PublishReview에서도 표 셀 <br> 렌더와 XSS 무해화가 동작한다", () => {
+    const combined = `${TABLE_WITH_BR}\n\n${UNSAFE_HTML}`
+
+    const msgDocHtml = render(
+      <I18nProvider initialLocale="ko">
+        <MessageDocMarkdown content={combined} sourceId="s1" path="a.md" />
+      </I18nProvider>,
+    )
+    assert.ok(msgDocHtml.includes("첫째 줄<br/>둘째 줄<br/>셋째 줄<br/>넷째 줄"))
+    assert.ok(!msgDocHtml.includes("<script>") && !msgDocHtml.includes("<img "))
+
+    const docsHtml = render(
+      <I18nProvider initialLocale="ko">
+        <DocsDocMarkdown content={combined} sourceId="s1" path="a.md" activeTab="docs" />
+      </I18nProvider>,
+    )
+    assert.ok(docsHtml.includes("첫째 줄<br/>둘째 줄<br/>셋째 줄<br/>넷째 줄"))
+    assert.ok(!docsHtml.includes("<script>") && !docsHtml.includes("<img "))
+
+    const publishHtml = render(
+      <PublishReview
+        preview={{
+          slug: "test-slug",
+          revision_id: "rev-1",
+          can_approve: false,
+          assets: [],
+          media_map: {},
+          issues: [],
+          previews: {
+            blog: {
+              ko: {
+                title: "제목",
+                summary: "요약",
+                body: combined,
+                targets: ["blog"],
+                languages: { blog: ["ko"] },
+                date: "2026-12-07",
+              },
+            },
+          },
+        }}
+        view="blog:ko"
+        onChangeView={() => {}}
+        onReload={() => {}}
+        onClose={() => {}}
+        onApprove={() => {}}
+      />,
+    )
+    assert.ok(publishHtml.includes("첫째 줄<br/>둘째 줄<br/>셋째 줄<br/>넷째 줄"))
+    assert.ok(!publishHtml.includes("<script>") && !publishHtml.includes("onerror="))
   })
 })
