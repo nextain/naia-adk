@@ -195,6 +195,18 @@ export function shouldClearDraftAfterSend(
   return false
 }
 
+export function isImeEchoDuringSend(params: {
+  composing: boolean
+  inputType?: string
+  sendTickCleared: boolean
+  nextText: string
+  sentBody: string
+}): boolean {
+  if (params.composing) return true
+  if (params.inputType === "insertCompositionText") return true
+  return !params.sendTickCleared && params.nextText.trim() === params.sentBody
+}
+
 export function restoreDraftOnSendError(
   currentDraft: ComposerDraft,
   failedBody: string,
@@ -839,10 +851,13 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
           onChange={(e) => {
             if (sendingRef.current) {
               const inputType = (e.nativeEvent as InputEvent | undefined)?.inputType
-              const isImeEcho =
-                composingRef.current ||
-                inputType === "insertCompositionText" ||
-                (!sendTickClearedRef.current && e.target.value.trim() === sentBodyRef.current)
+              const isImeEcho = isImeEchoDuringSend({
+                composing: composingRef.current,
+                inputType,
+                sendTickCleared: sendTickClearedRef.current,
+                nextText: e.target.value,
+                sentBody: sentBodyRef.current,
+              })
               if (!isImeEcho) {
                 userEditedSinceSendRef.current = true
               }

@@ -3234,5 +3234,16 @@ describe("Composer draft clear & error recovery helpers", () => {
       }),
       false,
     )
+    // User typed a different message even before send tick cleared -> NOT IME echo
+    assert.equal(
+      isImeEchoDuringSend({
+        composing: false,
+        inputType: "insertText",
+        sendTickCleared: false,
+        nextText: "새 메시지",
+        sentBody: "안녕하세요",
+      }),
+      false,
+    )
   })
 })
