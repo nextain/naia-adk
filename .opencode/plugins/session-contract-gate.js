@@ -31,6 +31,8 @@ const require = createRequire(import.meta.url);
 const GATE_RELATIVE = path.join(".codex", "hooks", "session-contract-gate.cjs");
 const BASELINE_RELATIVE = path.join(".agents", "harness", "session-baseline.cjs");
 const CONTRACT_CORE_RELATIVE = path.join(".agents", "hooks", "core", "session-contract.js");
+const PROTECTED_PATHS_RELATIVE = path.join(".agents", "hooks", "policies", "protected-paths.js");
+const OPENCODE_READ_TOOLS = { read: "Read", notebookread: "NotebookRead", grep: "Grep", glob: "Glob" };
 
 /** Walk up from `directory` to the installed harness root. */
 export function findHarnessRoot(directory) {
@@ -89,6 +91,27 @@ export const SessionContractGate = async ({ directory }, options = {}) => {
 	const root = options.root || findHarnessRoot(directory);
 	return {
 		"tool.execute.before": async (input, output) => {
+			const toolLower = String(input?.tool || "").toLowerCase();
+			if (OPENCODE_READ_TOOLS[toolLower]) {
+				let pp = options.protectedPaths || null;
+				if (!pp && root) {
+					const ppPath = path.join(root, PROTECTED_PATHS_RELATIVE);
+					if (fs.existsSync(ppPath)) {
+						try { pp = require(ppPath); }
+						catch (error) {
+							throw new Error(`[HARNESS] protected-paths policy unavailable: ${error?.message || error}`);
+						}
+					}
+				}
+				if (pp) {
+					const a = output?.args && typeof output.args === "object" ? output.args : {};
+					const toolInput = { ...a, file_path: a.filePath ?? a.file_path };
+					const cwd = path.resolve(directory || process.cwd());
+					const hit = pp.readPath({ tool_name: OPENCODE_READ_TOOLS[toolLower], cwd, tool_input: toolInput }, { cwd });
+					if (hit && hit.block) throw new Error(hit.block);
+				}
+				return;
+			}
 			const event = toGateEvent(input, output?.args, directory);
 			if (!event) return;
 			let gate;

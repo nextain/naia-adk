@@ -1,14 +1,23 @@
 #!/usr/bin/env node
 /**
  * Remote Identity Gate for Codex hosts (PreToolUse on shell tools).
- * Same core as .claude/hooks/remote-identity-gate.js. Not disabled by
- * .codex/no-harness: it guards a hard-to-reverse boundary (public exposure,
- * pushing to a repository other than the catalogued one), like the force-push
- * and destructive-git guards.
+ * Same core and fail-closed roleMode semantics as .claude/hooks/remote-identity-gate.js.
+ * Not disabled by .codex/no-harness: it guards a hard-to-reverse boundary (public
+ * exposure, pushing to a repository other than the catalogued one), like the
+ * force-push and destructive-git guards.
  */
 "use strict";
 
-const core = require("../../.agents/hooks/core/remote-identity.js");
+const fs = require("fs");
+const path = require("path");
+
+let core;
+try {
+	core = require("../../.agents/hooks/core/remote-identity.js");
+} catch {
+	process.stdout.write(JSON.stringify({ decision: "block", reason: "[Harness] Remote identity policy module is unavailable (fail-closed)." }));
+	process.exit(0);
+}
 
 const SHELL_TOOL_NAMES = new Set(["shell", "shell_command", "bash", "exec", "exec_command", "local_shell", "container.exec"]);
 
@@ -21,18 +30,89 @@ function commandFrom(toolInput) {
 	return "";
 }
 
+function evaluateProfile(command, cwd, env = process.env) {
+	const projectDir = env.CLAUDE_PROJECT_DIR || cwd || process.cwd();
+	const roleMode = fs.existsSync(path.join(projectDir, ".naia-role.json"))
+		|| (cwd && fs.existsSync(path.join(cwd, ".naia-role.json")));
+	const explicitRoot = env.NAIA_ADK_ROOT;
+	if (!roleMode) return core.evaluate({ command, cwd });
+	const text = core.stripHeredocs(command);
+	const stripped = text.replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, '""');
+	if (/^\s*(echo|printf)\s/.test(stripped) && !stripped.includes("|")) return null;
+	const git = core.gitInvocations(text).filter((inv) =>
+		["push", "clone"].includes(inv.subcommand) ||
+		(inv.subcommand === "remote" && ["add", "set-url"].includes(inv.args.filter((arg) => !arg.startsWith("-"))[0])));
+	const publicOps = core.ghRepoInvocations(text).filter((inv) => {
+		if (inv.subcommand === "create") return inv.args.includes("--public");
+		if (inv.subcommand !== "edit") return false;
+		const index = inv.args.findIndex((arg) => arg === "--visibility" || arg.startsWith("--visibility="));
+		if (index === -1) return false;
+		const value = inv.args[index].includes("=") ? inv.args[index].split("=")[1] : inv.args[index + 1];
+		return String(value || "").toLowerCase() === "public";
+	});
+	if (!git.length && !publicOps.length) return null;
+	const root = path.resolve(explicitRoot || projectDir);
+	try {
+		const index = fs.readFileSync(path.join(root, ".agents", "context", "project-index.yaml"), "utf8");
+		if (!/^submodules:/m.test(index)) throw new Error("invalid workspace index");
+		const rules = JSON.parse(fs.readFileSync(path.join(root, ".agents", "context", "agents-rules.json"), "utf8"));
+		if (!rules || typeof rules !== "object" || Array.isArray(rules)) throw new Error("invalid rules");
+	} catch {
+		return { decision: "block", reason: "[Harness] Remote operation refused: ADK identity policy is missing or invalid (fail-closed)." };
+	}
+	const deps = { catalogue: core.loadCatalogue(root) };
+	const quote = (value) => "'" + String(value).replace(/'/g, "'\\''") + "'";
+	const base = core.commandDirectory(text, cwd);
+	for (const inv of git) {
+		const dir = inv.chdir ? path.resolve(base, inv.chdir) : base;
+		const isolated = ["git", "-C", dir, inv.subcommand, ...inv.args].map(quote).join(" ");
+		const originalDecision = core.evaluate({ command: isolated, cwd: base });
+		if (originalDecision) return originalDecision;
+		const localDecision = core.evaluate({ command: isolated, cwd: dir });
+		if (localDecision) return localDecision;
+		const decision = core.evaluate({ command: isolated, cwd: root, deps });
+		if (decision) return decision;
+	}
+	for (const inv of publicOps) {
+		const isolated = ["gh", "repo", inv.subcommand, ...inv.args].map(quote).join(" ");
+		const decision = core.evaluate({ command: isolated, cwd: root, deps });
+		if (decision) return decision;
+	}
+	return null;
+}
+
 async function main() {
 	let input = "";
 	for await (const chunk of process.stdin) input += chunk;
 	let data;
-	try { data = JSON.parse(input); } catch { process.exit(0); }
+	try {
+		data = JSON.parse(input);
+	} catch {
+		process.stdout.write(JSON.stringify({ decision: "block", reason: "[Harness] Remote identity input could not be parsed (fail-closed)." }));
+		process.exit(0);
+	}
+	if (!data || typeof data !== "object" || Array.isArray(data)) {
+		process.stdout.write(JSON.stringify({ decision: "block", reason: "[Harness] Remote identity input is invalid (fail-closed)." }));
+		process.exit(0);
+	}
 	const name = String(data.tool_name || "").trim().toLowerCase();
 	if (!SHELL_TOOL_NAMES.has(name) && !/shell|exec|bash/.test(name)) process.exit(0);
 	const command = commandFrom(data.tool_input);
 	let result = null;
-	try { result = core.evaluate({ command, cwd: data.cwd }); } catch { result = null; }
+	try {
+		result = evaluateProfile(command, data.cwd || process.cwd());
+	} catch {
+		result = { decision: "block", reason: "[Harness] ADK identity policy could not be verified (fail-closed)." };
+	}
 	if (result) process.stdout.write(JSON.stringify(result));
 	process.exit(0);
 }
 
-main().catch(() => process.exit(0));
+if (require.main === module) {
+	main().catch(() => {
+		process.stdout.write(JSON.stringify({ decision: "block", reason: "[Harness] ADK identity policy failed unexpectedly (fail-closed)." }));
+		process.exit(0);
+	});
+}
+
+module.exports = { commandFrom, evaluateProfile };

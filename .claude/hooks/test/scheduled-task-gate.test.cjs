@@ -103,7 +103,9 @@ test("R6-H1: OpenCode ScheduledTaskGate supports both hookSpecificOutput.permiss
 
 test("R6-H1: Muse PreToolUse adapter preserves scheduled-task-gate reason without unsupported-decision error", () => {
 	const { dir, stateFile } = makeTempState();
+	const prevState = process.env.NAIA_SCHEDULED_GATE_STATE;
 	try {
+		process.env.NAIA_SCHEDULED_GATE_STATE = stateFile;
 		const env = { ...process.env, NAIA_SCHEDULED_GATE_STATE: stateFile };
 		gate.onPrompt({ prompt: EXHAUSTED_PROMPT, sessionId: "muse-r6h1", runtime: "muse", cwd: ROOT });
 
@@ -126,6 +128,8 @@ test("R6-H1: Muse PreToolUse adapter preserves scheduled-task-gate reason withou
 		// Ensure muse adapter is loadable and understands hookSpecificOutput.permissionDecision
 		assert.equal(typeof museAdapter, "object");
 	} finally {
+		if (prevState === undefined) delete process.env.NAIA_SCHEDULED_GATE_STATE;
+		else process.env.NAIA_SCHEDULED_GATE_STATE = prevState;
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
