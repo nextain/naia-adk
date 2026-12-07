@@ -144,8 +144,13 @@ function governedControlCommand(event, cwd, unit) {
 
 function governedApplyPatchControlInput(event, cwd, unit) {
 	if (!unit || normalizedToolLeaf(event.toolName) !== "apply_patch") return false;
-	const patch = event.toolInput && (event.toolInput.patch ?? event.toolInput.patchText ?? event.toolInput.command ?? event.toolInput.input);
-	if (typeof patch !== "string" || patch.includes("\0")) return false;
+	const rawFields = event.toolInput && typeof event.toolInput === "object"
+		? [event.toolInput.patch, event.toolInput.patchText, event.toolInput.command, event.toolInput.input]
+			.filter((value) => typeof value === "string" && value.length > 0)
+		: [];
+	if (rawFields.length !== 1) return false;
+	const patch = rawFields[0];
+	if (patch.includes("\0")) return false;
 	const lines = patch.replace(/\r\n/g, "\n").split("\n");
 	while (lines.at(-1) === "") lines.pop();
 	if (lines[0] !== "*** Begin Patch" || lines.at(-1) !== "*** End Patch") return false;

@@ -85,6 +85,7 @@ function extractEditContent(data) {
 		input.newString,
 		input.newText,
 		input.new_str,
+		input.new_source,
 	]) {
 		if (typeof field === "string" && field.length > 0) parts.push(field);
 	}
@@ -97,7 +98,7 @@ function extractEditContent(data) {
 	if (Array.isArray(input.edits)) {
 		for (const e of input.edits) {
 			if (!e || typeof e !== "object") continue;
-			const val = e.new_string ?? e.newString ?? e.newText ?? e.new_str ?? e.content;
+			const val = e.new_string ?? e.newString ?? e.newText ?? e.new_str ?? e.new_source ?? e.content;
 			if (typeof val === "string" && val.length > 0) parts.push(val);
 		}
 	}
@@ -161,16 +162,24 @@ function prodGateway(data) {
 	const sha256 = (s) => createHash("sha256").update(s, "utf8").digest("hex");
 	const contentToCheck = extractEditContent(data);
 	const PROD_GATEWAY_URL_RE = /naia-gateway-\d{6,}\.[a-z0-9-]+\.run\.app/i;
-	const prodHostFragLower = PROD_GATEWAY_HOST_FRAGMENT.toLowerCase();
+	const PROD_GATEWAY_LABEL_RE = /^naia-gateway-(?!dev(?:-|$))/i;
+	const prodHostFragLower = PROD_GATEWAY_HOST_FRAGMENT.trim().toLowerCase();
 	const gatewayTokens = contentToCheck.match(/naia-gateway-[a-z0-9-]+(?:\.[a-z0-9-]+)*/gi) || [];
-	const hasProdUrl = gatewayTokens.some((token) => {
-		const lower = token.toLowerCase();
+	const hasCustomProdHost =
+		Boolean(prodHostFragLower) &&
+		prodHostFragLower !== "naia-gateway-" &&
+		contentToCheck.toLowerCase().includes(prodHostFragLower);
+	const hasDefaultProdUrl = gatewayTokens.some((token) => {
+		const lower = token.toLowerCase().replace(/\.+$/, "");
+		const labels = lower.split(".");
+		if (!labels.some((label) => PROD_GATEWAY_LABEL_RE.test(label))) return false;
 		return (
-			!lower.startsWith("naia-gateway-dev-") &&
-			PROD_GATEWAY_URL_RE.test(token) &&
-			lower.includes(prodHostFragLower)
+			PROD_GATEWAY_URL_RE.test(lower) ||
+			lower.endsWith(".run.app") ||
+			labels.some((label) => /^naia-gateway-\d{6,}$/i.test(label))
 		);
 	});
+	const hasProdUrl = hasCustomProdHost || hasDefaultProdUrl;
 	const hasProdKey = [...contentToCheck.matchAll(/[A-Za-z0-9_-]{20,}/g)].some(
 		(m) => sha256(m[0]) === PROD_MASTER_KEY_SHA256,
 	);
@@ -493,18 +502,19 @@ function isVariantStem(newStem, existingStem, sameExt, allowedSet) {
 
 function collectCandidatePaths(data) {
 	const out = [];
-	const primary =
-		data?.tool_input?.file_path ||
-		data?.tool_input?.notebook_path ||
-		data?.tool_input?.path ||
-		data?.parameters?.file_path ||
-		data?.parameters?.notebook_path ||
-		"";
-	if (primary && typeof primary === "string") out.push(primary);
-	if (Array.isArray(data?.tool_input?.edits)) {
-		for (const item of data.tool_input.edits) {
-			const p = item && (item.file_path || item.notebook_path || item.path);
-			if (p && typeof p === "string" && !out.includes(p)) out.push(p);
+	const add = (value) => {
+		if (typeof value === "string" && value.length > 0 && !out.includes(value)) {
+			out.push(value);
+		}
+	};
+	for (const container of [data?.tool_input, data?.parameters]) {
+		if (!container || typeof container !== "object") continue;
+		for (const key of TARGET_PATH_KEYS) add(container[key]);
+		if (Array.isArray(container.edits)) {
+			for (const item of container.edits) {
+				if (!item || typeof item !== "object") continue;
+				for (const key of TARGET_PATH_KEYS) add(item[key]);
+			}
 		}
 	}
 	return out;
