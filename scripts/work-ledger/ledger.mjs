@@ -214,24 +214,41 @@ export async function validateCardBasis(root, item) {
     err.code = "ERR_INVALID_BASIS";
     throw err;
   }
-  const candidates = nonUrlTokens.length === tokens.length ? [raw] : nonUrlTokens;
-  for (const candidate of candidates) {
+  if (nonUrlTokens.length === tokens.length && !raw.includes(",")) {
+    const wholeResolved = path.resolve(root, raw);
+    try {
+      const info = await stat(wholeResolved);
+      if (info.isFile()) {
+        await access(wholeResolved, constants.R_OK);
+        return { ok: true, path: wholeResolved, paths: [wholeResolved] };
+      }
+    } catch {
+      // fall through to per-token validation
+    }
+  }
+  const resolvedPaths = [];
+  for (const candidate of nonUrlTokens) {
     const resolved = path.resolve(root, candidate);
+    let readable = false;
     try {
       const info = await stat(resolved);
       if (info.isFile()) {
         await access(resolved, constants.R_OK);
-        return { ok: true, path: resolved };
+        readable = true;
+        resolvedPaths.push(resolved);
       }
     } catch {
-      // try next candidate
+      // handled below
+    }
+    if (!readable) {
+      const err = new Error(
+        `ERR_INVALID_BASIS: card ${item.id ?? "(unknown)"} basis is not a readable local file: ${candidate}`,
+      );
+      err.code = "ERR_INVALID_BASIS";
+      throw err;
     }
   }
-  const err = new Error(
-    `ERR_INVALID_BASIS: card ${item.id ?? "(unknown)"} basis is not a readable local file: ${raw}`,
-  );
-  err.code = "ERR_INVALID_BASIS";
-  throw err;
+  return { ok: true, path: resolvedPaths[0], paths: resolvedPaths };
 }
 export const isWorkerItem = (item) => item?.kind === "worker";
 export function validUnitName(value) {
@@ -765,6 +782,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
         checked_at: null,
         note: o.note || "",
       };
+      if (basis) await validateCardBasis(root, card);
       if (drive) card.drive = await drive.register({ root, config, role, ledger: l, opts: o, now: clock(), card });
       l.items.push(card);
       return itemId;
@@ -933,6 +951,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       }
       const overriddenChildren = assertNoUnfinishedChildren(item);
       assertDependenciesDone(l, item, { force: o.force === true });
+      if (o.force !== true) await validateCardBasis(root, item);
       const address = await resultAddress(root, o.result);
       await assertPostworkVerification(item, l, address);
       close(item, "done", { by: "result", result: address });
@@ -1106,6 +1125,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       }
       const overriddenChildren = assertNoUnfinishedChildren(item);
       assertDependenciesDone(l, item, { force: o.force === true });
+      if (o.force !== true) await validateCardBasis(root, item);
       if (item.status === "escalated_human" && !humanResult)
         throw new Error(`사람에게 올림(escalated_human) 상태인 카드(${item.id})를 닫으려면 --human-msg-id <확인 답글 ID>가 필요합니다`);
       if (o.result === undefined && !humanResult)

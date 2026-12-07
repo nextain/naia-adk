@@ -141,6 +141,37 @@ test("verifiedDriveResult fails closed when verification_tier is set and worker.
   assert.equal(verifiedDriveResult(item, ledger, { root: "/tmp/work" }), true);
 });
 
+test("verifiedDriveResult evaluates structured verification evidence for unprofiled T2 driven cards", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "drive-unprofiled-t2-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resultFile = path.join(root, "out.md");
+  const item = {
+    id: "card-unprofiled-t2",
+    verification_tier: "T2",
+    drive: {
+      cwd: ".",
+      result_file: resultFile,
+      run: null,
+    },
+  };
+  const ledger = { items: [item] };
+
+  // Missing result file fails closed
+  assert.equal(verifiedDriveResult(item, ledger, { root }), false);
+
+  // Result without structured verification evidence fails closed
+  await writeFile(resultFile, "Completed work.\n## Verification\n- looks good\n");
+  assert.equal(verifiedDriveResult(item, ledger, { root }), false);
+
+  // Result with JSON receipt missing commit_sha fails closed
+  await writeFile(resultFile, '```json\n{"command":"echo fake","exit_code":0}\n```\n');
+  assert.equal(verifiedDriveResult(item, ledger, { root }), false);
+
+  // Result with valid structured receipt passes
+  await writeFile(resultFile, 'Done.\n```json\n{"command":"node --test","exit_code":0,"commit_sha":"726ebdc9"}\n```\n');
+  assert.equal(verifiedDriveResult(item, ledger, { root }), true);
+});
+
 test("drive start and tick refuse launching card with unfinished depends_on or invalid basis", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "drive-dep-basis-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -184,7 +215,6 @@ test("drive start and tick refuse launching card with unfinished depends_on or i
     [
       "add", "--root", root, "--role", "alpha", "--id", "bad-basis-url",
       "--title", "URL-only basis", "--due", pastDue, "--channel", "100", "--msg-id", "self-b1",
-      "--basis", "https://example.com/spec",
       "--prompt", promptFile, "--result-file", path.join(root, "out-url.md"), "--model", "m1",
     ],
     { now },
@@ -193,14 +223,17 @@ test("drive start and tick refuse launching card with unfinished depends_on or i
     [
       "add", "--root", root, "--role", "alpha", "--id", "bad-basis-missing",
       "--title", "Unreadable local basis", "--due", pastDue, "--channel", "100", "--msg-id", "self-b2",
-      "--basis", "docs/does-not-exist.md",
       "--prompt", promptFile, "--result-file", path.join(root, "out-missing.md"), "--model", "m1",
     ],
     { now },
   );
 
   // Direct start() rejects each with the exact error code
-  const { readLedger } = await import("./ledger.mjs");
+  const { changeLedger, readLedger } = await import("./ledger.mjs");
+  await changeLedger(root, "alpha", (l) => {
+    l.items.find((i) => i.id === "bad-basis-url").basis = "https://example.com/spec";
+    l.items.find((i) => i.id === "bad-basis-missing").basis = "docs/does-not-exist.md";
+  });
   const ledger = await readLedger(root, "alpha");
   await assert.rejects(
     start({ root, config, configPath, role: "alpha", item: ledger.items.find((i) => i.id === "blocked-dep"), ledger, now, freeGb: async () => 50 }),

@@ -329,7 +329,7 @@ function assertRequiredSkillsAvailable(root, skills) {
   }
 }
 
-const STRUCTURED_RECEIPT_TIERS = new Set(["T2", "T3", "IT", "E2E"]);
+export const STRUCTURED_RECEIPT_TIERS = new Set(["T2", "T3", "IT", "E2E"]);
 
 function resolveGitHead(workCwd) {
   if (!workCwd || typeof workCwd !== "string") return null;
@@ -368,9 +368,8 @@ function isStructuredReceiptObject(obj, { gitHead = null } = {}) {
     (Array.isArray(obj.commands) && obj.commands.some((c) => typeof c === "string" && c.trim().length > 0));
   if (!hasPass || !hasCmd) return false;
   const shaField = obj.commit_sha ?? obj.commitSha ?? obj.sha ?? obj.commit ?? obj.revision ?? obj.rev;
-  if (shaField !== undefined && shaField !== null && String(shaField).trim() !== "") {
-    if (!isValidCommitSha(String(shaField), gitHead)) return false;
-  }
+  if (shaField === undefined || shaField === null || String(shaField).trim() === "") return false;
+  if (!isValidCommitSha(String(shaField), gitHead)) return false;
   return true;
 }
 

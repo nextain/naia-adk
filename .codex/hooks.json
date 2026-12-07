@@ -23,7 +23,7 @@
         ]
       },
       {
-        "matcher": "Bash|shell_command|exec_command|(?:.*[.:/]exec_command)|(?:.*[.:/]shell_command)|Edit|Write|NotebookEdit|apply_patch",
+        "matcher": "Bash|shell_command|exec_command|(?:.*[.:/]exec_command)|(?:.*[.:/]shell_command)|run_terminal_command|Edit|MultiEdit|Write|NotebookEdit|apply_patch|search_replace",
         "hooks": [
           {
             "type": "command",
@@ -59,7 +59,7 @@
         ]
       },
       {
-        "matcher": "Bash|shell_command|exec_command|(?:.*[.:/]exec_command)|(?:.*[.:/]shell_command)",
+        "matcher": "Bash|shell_command|exec_command|(?:.*[.:/]exec_command)|(?:.*[.:/]shell_command)|run_terminal_command",
         "hooks": [
           {
             "type": "command",
@@ -128,7 +128,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|Write|apply_patch",
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit|apply_patch|search_replace",
         "hooks": [
           {
             "type": "command",

@@ -3,7 +3,7 @@
 // This file holds no ledger of its own: paths, locking, validation and writes
 // all come from ledger.mjs.
 import { mkdir, open, readFile, readdir, stat, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -31,6 +31,7 @@ import { publishScheduledCompletion } from "./completion-wake.mjs";
 import { previousScheduledRegistration, registerWorker } from "../work-watch.mjs";
 import { validateRequiredSkills } from "../check-skills-index.mjs";
 import { evaluateReviewPreflight } from "../../.agents/skills/review-pass/scripts/review-preflight.mjs";
+import { hasStructuredVerificationEvidence, STRUCTURED_RECEIPT_TIERS } from "./worker-run.mjs";
 
 const CLOSED = ["done", "dropped"];
 const isObject = (value) =>
@@ -166,7 +167,25 @@ export function verifiedDriveResult(item, ledger, { root, cfg, preflightRunner =
     return false;
   }
   const effectiveTier = item.verification_tier || worker?.verification_tier || null;
-  if (effectiveTier && worker?.postwork_gate?.passed !== true) return false;
+  if (effectiveTier) {
+    if (worker) {
+      if (worker.postwork_gate?.passed !== true) return false;
+    } else {
+      const tier = String(effectiveTier).trim().toUpperCase();
+      if (STRUCTURED_RECEIPT_TIERS.has(tier)) {
+        const resultFile = item.drive?.result_file;
+        if (!resultFile || typeof resultFile !== "string") return false;
+        const resolvedResult = root ? path.resolve(root, resultFile) : resultFile;
+        const workDir = root ? path.resolve(root, item.drive?.cwd ?? cfg?.cwd ?? ".") : item.drive?.cwd;
+        try {
+          const resultText = readFileSync(resolvedResult, "utf8");
+          if (!hasStructuredVerificationEvidence(resultText, { workCwd: workDir })) return false;
+        } catch {
+          return false;
+        }
+      }
+    }
+  }
   const preflightBase = item.preflight_base || worker?.preflight_base || null;
   if (preflightBase && !worker?.review_preflight) {
     const workDir = worker?.cwd || (root ? path.resolve(root, item.drive?.cwd ?? cfg?.cwd ?? ".") : item.drive?.cwd);

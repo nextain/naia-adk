@@ -47,6 +47,34 @@ test('planning arms, replaces, removes, fires, and ignores another role/root', (
   assert.deepEqual(plan({ root, ledgers: [ledger()], timers: [{ unit, due: '2026-11-12T13:00:00.000Z', originalDue: due }], now }), []);
 });
 
+test('planning arms waiting_human cards with future recheck_at or wait_until instead of disarming them', () => {
+  const unit = unitName(root, 'a', 'wait-job');
+  const recheckAt = '2026-11-12T15:00:00Z';
+  const waitItem = { id: 'wait-job', due, status: 'waiting_human', recheck_at: recheckAt };
+  const planned = plan({ root, ledgers: [ledger([waitItem])], timers: [], now });
+  assert.deepEqual(planned, [{ type: 'arm', unit, role: 'a', id: 'wait-job', due: recheckAt }]);
+
+  // Already armed at recheck_at: no disarm/re-arm churn
+  assert.deepEqual(
+    plan({ root, ledgers: [ledger([waitItem])], timers: [{ unit, due: '2026-11-12T15:00:00.000Z', originalDue: recheckAt }], now }),
+    [],
+  );
+
+  // Fallback to wait_until when recheck_at is absent
+  const waitUntilItem = { id: 'wait-job', due, status: 'waiting_human', wait_until: recheckAt };
+  assert.deepEqual(
+    plan({ root, ledgers: [ledger([waitUntilItem])], timers: [], now }),
+    [{ type: 'arm', unit, role: 'a', id: 'wait-job', due: recheckAt }],
+  );
+
+  // waiting_human without future recheck_at/wait_until disarms existing timer
+  const noRecheck = { id: 'wait-job', due, status: 'waiting_human' };
+  assert.deepEqual(
+    plan({ root, ledgers: [ledger([noRecheck])], timers: [{ unit, due: '2026-11-12T15:00:00.000Z', originalDue: recheckAt }], now }),
+    [{ type: 'disarm', unit }],
+  );
+});
+
 test('names distinguish ambiguous roles, reject unsafe input, and bound long ids and roles', () => {
   assert.notEqual(unitName(root, 'a-b', 'c'), unitName(root, 'a', 'b-c'));
   assert.ok(unitName(root, 'a', 'x'.repeat(300)).length <= 200);

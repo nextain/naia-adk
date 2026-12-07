@@ -50,10 +50,20 @@ export function plan({ root, ledgers, timers, now = Date.now(), horizonMs = 24 *
     for (const item of ledger.items) {
       safeName(item.id);
       if (!validDate(item.due)) throw new Error('Invalid due date (UTC ISO required)');
-      if (isWorkerItem(item) || item.status !== 'open') continue;
+      if (isWorkerItem(item)) continue;
+      let targetDue = null;
+      if (item.status === 'open') {
+        targetDue = item.due;
+      } else if (item.status === 'waiting_human') {
+        const recheck = item.recheck_at ?? item.wait_until;
+        if (recheck && validDate(recheck) && Date.parse(recheck) > now) {
+          targetDue = recheck;
+        }
+      }
+      if (!targetDue) continue;
       const unit = unitName(root, role, item.id);
       if (desired.has(unit)) throw new Error('Duplicate timer identity');
-      desired.set(unit, { unit, role, id: item.id, due: item.due });
+      desired.set(unit, { unit, role, id: item.id, due: targetDue });
     }
   }
   const existing = new Map();
@@ -315,7 +325,12 @@ export async function dueWake({ root, role, id, due, now = Date.now(), source = 
     try { ledger = await readLedger(root, role); }
     catch (error) { if (error.code === 'ENOENT') return false; throw error; }
     const item = ledger.items.find(entry => entry.id === id);
-    if (!item || item.status !== 'open' || item.due !== due) return false;
+    const waitingDue = item?.status === 'waiting_human' ? (item.recheck_at ?? item.wait_until) : null;
+    const isEligible = item && (
+      (item.status === 'open' && item.due === due) ||
+      (item.status === 'waiting_human' && waitingDue === due)
+    );
+    if (!isEligible) return false;
     return withLock(receiptLock(root, file), async () => {
       let receipt;
       try { receipt = JSON.parse(await readFile(file, 'utf8')); }

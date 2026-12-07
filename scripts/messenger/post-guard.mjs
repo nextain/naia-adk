@@ -18,6 +18,20 @@ export const DEFAULT_BANNED_PHRASES = Object.freeze([
 
 const FENCED_CODE_RE = /(^|\r?\n)([ \t]*)(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:\r?\n[ \t]*\3[ \t]*(?=\r?\n|$)|$)/g;
 const MARKDOWN_TABLE_RE = /^[ \t]*\|?.+\|.+\r?\n[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/m;
+const PRECEDING_WORD_CHAR_RE = /[가-힣A-Za-z0-9]/;
+
+export function containsBannedPhrase(text, phrase) {
+  if (!phrase) return false;
+  let idx = text.indexOf(phrase);
+  while (idx !== -1) {
+    const prev = idx > 0 ? text[idx - 1] : '';
+    if (!prev || !PRECEDING_WORD_CHAR_RE.test(prev)) {
+      return true;
+    }
+    idx = text.indexOf(phrase, idx + 1);
+  }
+  return false;
+}
 
 export function stripFencedCodeBlocks(content) {
   return String(content ?? '').replace(FENCED_CODE_RE, '$1');
@@ -94,7 +108,7 @@ export function checkPostGuard(content, options = {}) {
     const phrase = typeof rawPhrase === 'string' ? rawPhrase.trim() : '';
     if (!phrase || seen.has(phrase)) continue;
     seen.add(phrase);
-    if (stripped.includes(phrase)) {
+    if (containsBannedPhrase(stripped, phrase)) {
       violations.push({
         kind: 'banned_phrase',
         match: phrase,

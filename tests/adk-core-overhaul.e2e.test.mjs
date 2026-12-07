@@ -116,6 +116,7 @@ test("E2E-1a: ledger CLI persists add metadata, transitions to waiting_human, an
   assert.equal(depRes.status, 0, depRes.stderr);
 
   // Add main card with full overhaul metadata
+  fs.writeFileSync(path.join(root, "ADR-001"), "# ADR-001\n");
   const addRes = runNode(LEDGER_CLI, [
     "add",
     "--root", root,
