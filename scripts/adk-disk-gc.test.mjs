@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { runDiskGc } from './adk-disk-gc.mjs';
+import { acquirePidLockSync } from './lib/pid-lock.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GC_CLI = path.join(__dirname, 'adk-disk-gc.mjs');
@@ -262,6 +263,60 @@ test('adk-disk-gc exits 0 without alert when root free >= alertGib and prunes St
     assert.equal(alerts.length, 0);
     assert.equal(fs.existsSync(path.join(doneWork, 'node_modules')), false);
     assert.equal(fs.existsSync(path.join(activeWork, 'node_modules')), true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('adk-disk-gc uses shared pid-lock.mjs to skip on live lock and quarantine-recover stale dead-PID lock', async () => {
+  const root = makeTempDir('adk-gc-pidlock-');
+  const workRoot = path.join(root, 'work');
+  const cacheDir = path.join(root, 'cache');
+  const lockFile = path.join(cacheDir, 'gc.lock');
+  fs.mkdirSync(workRoot);
+  fs.mkdirSync(cacheDir);
+
+  try {
+    const plentyStatfs = () => ({ bavail: 300 * 1024 * 1024, bsize: 1024, blocks: 500 * 1024 * 1024 });
+
+    // 1. Live lock held via shared pid-lock.mjs -> adk-disk-gc skips cleanly
+    const liveLock = acquirePidLockSync(lockFile);
+    try {
+      const skipped = await runDiskGc({
+        workRoot,
+        dataPath: workRoot,
+        rootPath: root,
+        cacheDir,
+        dryRun: false,
+        skipPodman: true,
+        statfsSyncImpl: plentyStatfs,
+        collectActiveImpl: () => ({ active: new Set(), systemdOk: true, psOk: true }),
+      });
+      assert.equal(skipped.exitCode, 0);
+      assert.equal(skipped.summary.skipped, true);
+      assert.match(skipped.summary.reason, /holds lock/);
+    } finally {
+      liveLock.release();
+    }
+
+    // 2. Stale dead-PID lock -> shared pid-lock.mjs recovers and records .recovered-locks/recovery.jsonl
+    fs.writeFileSync(lockFile, `${JSON.stringify({ pid: 999999999, started: Date.now() - 60_000 })}\n`);
+    const recovered = await runDiskGc({
+      workRoot,
+      dataPath: workRoot,
+      rootPath: root,
+      cacheDir,
+      dryRun: false,
+      skipPodman: true,
+      statfsSyncImpl: plentyStatfs,
+      collectActiveImpl: () => ({ active: new Set(), systemdOk: true, psOk: true }),
+    });
+    assert.equal(recovered.exitCode, 0);
+    assert.equal(Boolean(recovered.summary.skipped), false);
+    assert.equal(fs.existsSync(lockFile), false, 'lock must be released after run');
+    const recoveryLog = path.join(cacheDir, '.recovered-locks', 'recovery.jsonl');
+    assert.equal(fs.existsSync(recoveryLog), true, 'pid-lock.mjs must record stale lock recovery');
+    assert.match(fs.readFileSync(recoveryLog, 'utf8'), /"deadPid":999999999/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
