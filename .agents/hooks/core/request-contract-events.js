@@ -170,13 +170,29 @@ function governedControlInput(event, cwd, unit) {
 	const input = event.toolInput && typeof event.toolInput === "object" ? event.toolInput : null;
 	if (!input) return false;
 	const candidates = [];
-	for (const raw of [input.file_path, input.filePath, input.path]) {
+	for (const raw of [
+		input.file_path,
+		input.filePath,
+		input.path,
+		input.target_file,
+		input.filepath,
+		input.file,
+		input.filename,
+	]) {
 		if (typeof raw === "string" && raw.trim()) candidates.push(raw.trim());
 	}
 	if (Array.isArray(input.edits)) {
 		for (const item of input.edits) {
 			if (!item || typeof item !== "object") continue;
-			for (const raw of [item.file_path, item.filePath, item.path]) {
+			for (const raw of [
+				item.file_path,
+				item.filePath,
+				item.path,
+				item.target_file,
+				item.filepath,
+				item.file,
+				item.filename,
+			]) {
 				if (typeof raw === "string" && raw.trim()) candidates.push(raw.trim());
 			}
 		}

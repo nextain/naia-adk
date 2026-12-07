@@ -554,6 +554,132 @@ async function main() {
 			}, env, deps);
 			assert.equal(mixedMultiEdit?.decision, "block", "MultiEdit containing dev URL in edit 0 and prod URL in edit 1 must block");
 			assert.match(mixedMultiEdit.reason, /prod 게이트웨이/);
+
+			// 10. [R10 HIGH-1 & MEDIUM-1] case-insensitive prod host, comma-separated dev+prod, new_str,
+			// -prod/+dev remediation patch, designDoc parity, and Claude web-fetch-guard parity
+			const upperProdGwUrl = "https://" + ["NAIA-GATEWAY-999999", "US-CENTRAL1", "RUN", "APP"].join(".");
+			const lowerProdGwUrl = "https://" + ["naia-gateway-999999", "us-central1", "run", "app"].join(".");
+			const devGwUrl = "https://" + ["naia-gateway-dev-123456", "us-central1", "run", "app"].join(".");
+
+			// 10a. Case-insensitive hostname in editPolicies.prodGateway & Codex WebFetch
+			const upperEditRes = editPolicies.prodGateway({
+				tool_input: {
+					file_path: path.join(ws, ".env.local"),
+					content: `GATEWAY_URL=${upperProdGwUrl}\n`,
+				},
+			});
+			assert.match(upperEditRes?.block || "", /prod 게이트웨이/, "prodGateway must match prod hostname case-insensitively");
+
+			const upperFetchRes = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r10",
+				tool_name: "WebFetch",
+				tool_input: { url: upperProdGwUrl },
+			}, env, deps);
+			assert.equal(upperFetchRes?.decision, "block", "WebFetch guard must match prod hostname case-insensitively");
+			assert.match(upperFetchRes.reason, /prod 게이트웨이/);
+
+			// 10b. Comma-separated dev+prod URLs must NOT swallow prod URL
+			const commaSeparatedRes = editPolicies.prodGateway({
+				tool_input: {
+					file_path: path.join(ws, ".env.local"),
+					content: `URLS=${devGwUrl},${lowerProdGwUrl}\n`,
+				},
+			});
+			assert.match(commaSeparatedRes?.block || "", /prod 게이트웨이/, "comma-separated dev+prod URLs must still block prod URL");
+
+			// 10c. new_str field in Edit / Codex session-contract-gate
+			const newStrRes = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r10",
+				tool_name: "Edit",
+				tool_input: {
+					file_path: path.join(ws, ".env.local"),
+					old_str: "GATEWAY_URL=dev",
+					new_str: `GATEWAY_URL=${lowerProdGwUrl}`,
+				},
+			}, env, deps);
+			assert.equal(newStrRes?.decision, "block", "new_str containing prod gateway URL must block");
+			assert.match(newStrRes.reason, /prod 게이트웨이/);
+
+			// 10d. Legitimate -prod/+dev remediation patch on .env.local must NOT be falsely blocked,
+			// while -dev/+prod (including unified diff +++ b/.env.local) MUST be blocked
+			const remediationPatch = sessionContractGate.decide({
+				cwd: ws,
+				session_id: null,
+				tool_name: "apply_patch",
+				tool_input: {
+					command: [
+						"*** Begin Patch",
+						"*** Update File: .env.local",
+						"@@",
+						`-GATEWAY_URL=${lowerProdGwUrl}`,
+						`+GATEWAY_URL=${devGwUrl}`,
+						"*** End Patch",
+					].join("\n"),
+				},
+			}, env, deps);
+			assert.equal(remediationPatch, null, "legitimate -prod/+dev remediation patch on .env.local must be allowed");
+
+			const unifiedDiffProdAdd = sessionContractGate.decide({
+				cwd: ws,
+				session_id: null,
+				tool_name: "apply_patch",
+				tool_input: {
+					patchText: [
+						"--- a/.env.local",
+						"+++ b/.env.local",
+						"@@ -1,1 +1,1 @@",
+						`-GATEWAY_URL=${devGwUrl}`,
+						`+GATEWAY_URL=${lowerProdGwUrl}`,
+					].join("\n"),
+				},
+			}, env, deps);
+			assert.equal(unifiedDiffProdAdd?.decision, "block", "unified diff adding prod URL to .env.local must block");
+			assert.match(unifiedDiffProdAdd.reason, /prod 게이트웨이/);
+
+			// 10e. [R10 MEDIUM-1] designDoc parity in Codex/OpenCode session-contract-gate
+			const designPath = path.join(ws, "docs", "design", "architecture.md");
+			const designBlocked = sessionContractGate.decide({
+				cwd: ws,
+				session_id: null,
+				tool_name: "Write",
+				tool_input: { file_path: designPath, content: "# updated\n" },
+			}, env, deps);
+			assert.equal(designBlocked?.decision, "block", "session-contract-gate must block design doc edits without unlock");
+			assert.match(designBlocked.reason, /설계 문서 편집 차단/);
+
+			const designUnlock = path.join(ws, ".claude", "design-doc-unlock");
+			fs.mkdirSync(path.dirname(designUnlock), { recursive: true });
+			fs.writeFileSync(designUnlock, "");
+			const designUnlocked = sessionContractGate.decide({
+				cwd: ws,
+				session_id: null,
+				tool_name: "Write",
+				tool_input: { file_path: designPath, content: "# updated\n" },
+			}, env, deps);
+			assert.equal(designUnlocked, null, "session-contract-gate must allow design doc edits when .claude/design-doc-unlock exists");
+			fs.unlinkSync(designUnlock);
+
+			// 10f. [R10 MEDIUM-1] Claude/Muse web-fetch-guard.js blocks file:// and prod-gateway URLs
+			const webFetchGuardPath = path.join(ROOT, ".claude", "hooks", "web-fetch-guard.js");
+			for (const badUrl of ["file:///etc/passwd", upperProdGwUrl]) {
+				const wfRes = spawnSync(process.execPath, [webFetchGuardPath], {
+					input: JSON.stringify({ tool_name: "WebFetch", tool_input: { url: badUrl } }),
+					encoding: "utf8",
+					cwd: ws,
+				});
+				assert.equal(wfRes.status, 0, wfRes.stderr);
+				const wfOut = wfRes.stdout.trim() ? JSON.parse(wfRes.stdout.trim()) : null;
+				assert.equal(wfOut?.decision, "block", `web-fetch-guard.js must block ${badUrl}`);
+			}
+			const wfOk = spawnSync(process.execPath, [webFetchGuardPath], {
+				input: JSON.stringify({ tool_name: "WebFetch", tool_input: { url: "https://example.com/docs" } }),
+				encoding: "utf8",
+				cwd: ws,
+			});
+			assert.equal(wfOk.status, 0, wfOk.stderr);
+			assert.equal(wfOk.stdout.trim(), "", "web-fetch-guard.js must allow safe https URL");
 		}
 
 		console.log("test-cross-runtime-guards: PASS");

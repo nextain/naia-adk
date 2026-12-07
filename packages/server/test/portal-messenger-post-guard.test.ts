@@ -43,7 +43,7 @@ async function fixture(messenger: Record<string, unknown> = {}) {
     'x-ax-agent-token': 'agent-test',
   }
   const channelPath = '/api/portal/messenger/channels/' + encodeURIComponent('업무-요청')
-  return { app, humanHeaders, agentHeaders, channelPath }
+  return { app, root, tokensFile, humanHeaders, agentHeaders, channelPath }
 }
 
 describe('portal-messenger agent post-guard (default-on)', () => {
@@ -57,6 +57,86 @@ describe('portal-messenger agent post-guard (default-on)', () => {
     })
     expect(res.statusCode).toBe(422)
     expect(res.body).toContain('완벽합니다')
+  })
+
+  it('blocks single-message unclosed code-fence bypass in POST /channels/:id/messages with HTTP 422', async () => {
+    const { app, agentHeaders, channelPath } = await fixture()
+    const res = await app.inject({
+      method: 'POST',
+      url: `${channelPath}/messages`,
+      headers: agentHeaders,
+      payload: { body: '```txt\n완벽합니다!' },
+    })
+    expect(res.statusCode).toBe(422)
+    expect(res.body).toContain('완벽합니다')
+  })
+
+  it('blocks agent PATCH /channels/:id/threads/:rootId title containing banned phrase with HTTP 422', async () => {
+    const { app, agentHeaders, humanHeaders, channelPath } = await fixture()
+    const created = await app.inject({
+      method: 'POST',
+      url: `${channelPath}/threads`,
+      headers: agentHeaders,
+      payload: { title: '초기 제목', body: '초기 본문' },
+    })
+    expect(created.statusCode).toBe(201)
+    const rootId = JSON.parse(created.body).thread.id
+
+    const blocked = await app.inject({
+      method: 'PATCH',
+      url: `${channelPath}/threads/${encodeURIComponent(rootId)}`,
+      headers: agentHeaders,
+      payload: { title: '완벽합니다 제목' },
+    })
+    expect(blocked.statusCode).toBe(422)
+    expect(blocked.body).toContain('완벽합니다')
+
+    const humanAllowed = await app.inject({
+      method: 'PATCH',
+      url: `${channelPath}/threads/${encodeURIComponent(rootId)}`,
+      headers: humanHeaders,
+      payload: { title: '완벽합니다 제목' },
+    })
+    expect(humanAllowed.statusCode).toBe(200)
+  })
+
+  it('blocks agent PATCH /api/portal/notes/:id reply containing banned phrase with HTTP 422', async () => {
+    const { app, root, tokensFile, humanHeaders, agentHeaders } = await fixture()
+    const prevTokensFile = process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
+    process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE = tokensFile
+    try {
+      fs.mkdirSync(path.join(root, 'docs'), { recursive: true })
+      fs.writeFileSync(path.join(root, 'docs', 'sample.md'), '# Sample\n')
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/portal/notes',
+        headers: { ...humanHeaders, 'content-type': 'application/json' },
+        payload: { source: 'adk', path: 'sample.md', body: '검토 요청' },
+      })
+      expect(created.statusCode).toBe(201)
+      const noteId = JSON.parse(created.body).note.id
+
+      const blocked = await app.inject({
+        method: 'PATCH',
+        url: `/api/portal/notes/${encodeURIComponent(noteId)}`,
+        headers: { ...agentHeaders, 'content-type': 'application/json' },
+        payload: { reply: '매의 눈으로 확인했습니다. 완벽합니다!' },
+      })
+      expect(blocked.statusCode).toBe(422)
+      expect(blocked.body).toContain('Post guard blocked message')
+      expect(blocked.body).toContain('완벽합니다')
+
+      const ok = await app.inject({
+        method: 'PATCH',
+        url: `/api/portal/notes/${encodeURIComponent(noteId)}`,
+        headers: { ...agentHeaders, 'content-type': 'application/json' },
+        payload: { reply: '수정 완료. 테스트 3건 통과.' },
+      })
+      expect(ok.statusCode).toBe(200)
+    } finally {
+      if (prevTokensFile === undefined) delete process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
+      else process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE = prevTokensFile
+    }
   })
 
   it('blocks agent POST /channels/:id/threads containing banned praise phrase with HTTP 422 by default', async () => {

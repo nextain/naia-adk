@@ -40,7 +40,7 @@ const DEFAULT_AGENT_BANNED_PHRASES = [
   '정말 감사합니다',
 ] as const
 
-const FENCED_CODE_RE = /(^|\r?\n)([ \t]*)(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:\r?\n[ \t]*\3[ \t]*(?=\r?\n|$)|$)/g
+const FENCED_CODE_RE = /(^|\r?\n)([ \t]*)(`{3,}|~{3,})[^\r\n]*\r?\n(?:[\s\S]*?\r?\n)?[ \t]*\3[ \t]*(?=\r?\n|$)/g
 const MARKDOWN_TABLE_RE = /^[ \t]*\|?.+\|.+\r?\n[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/m
 const PRECEDING_WORD_CHAR_RE = /[가-힣A-Za-z0-9]/
 
@@ -57,7 +57,7 @@ function containsBannedPhrase(text: string, phrase: string): boolean {
   return false
 }
 
-function evaluateAgentPostGuard(content: string, guardOpts?: MessengerPostGuardOptions, env: NodeJS.ProcessEnv = process.env): string[] {
+export function evaluateAgentPostGuard(content: string, guardOpts?: MessengerPostGuardOptions, env: NodeJS.ProcessEnv = process.env): string[] {
   const stripped = content.replace(FENCED_CODE_RE, '$1')
   const phrases: string[] = []
   if (guardOpts?.useDefaults !== false) phrases.push(...DEFAULT_AGENT_BANNED_PHRASES)
@@ -469,11 +469,13 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   app.patch('/channels/:id/threads/:rootId', async req => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid thread payload')
+    const who = actor(req)
+    if (typeof body.title === 'string' && body.title) enforceAgentPostGuard(req, who, body.title)
     const params = req.params as any
     const thread = store.updateChannelThread(id(req), String(params.rootId), {
       owner_agent_id: body.owner_agent_id,
       title: body.title,
-    }, actor(req))
+    }, who)
     publish('thread_updated', { id: thread.id, channel_id: thread.channel_id, title: thread.title, owner_agent_id: thread.owner_agent_id, thread })
     return { thread }
   })
