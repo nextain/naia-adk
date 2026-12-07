@@ -396,6 +396,131 @@ async function main() {
 			assert.equal(ordinaryWhenOff, null, "CODEX_HARNESS=off still allows ordinary commands");
 		}
 
+		// 9. R8 HIGH-NEW-2: MultiEdit, apply_patch (command), OpenCode newString, and edits[].file_path parity
+		{
+			const editPolicies = require(path.join(ROOT, ".agents", "hooks", "policies", "edit.js"));
+			const prodGwHookPath = path.join(ROOT, ".claude", "hooks", "prod-gateway-guard.js");
+			const ws = path.join(tmpBase, "multiedit-and-patch-guards");
+			fs.mkdirSync(path.join(ws, ".agents", "context"), { recursive: true });
+			fs.mkdirSync(path.join(ws, ".codex"), { recursive: true });
+			fs.writeFileSync(path.join(ws, ".agents", "context", "agents-rules.json"), "{}");
+			fs.writeFileSync(path.join(ws, ".codex", "hooks.json"), "{}");
+			fs.writeFileSync(path.join(ws, ".agents", "context", "protected-paths.json"), JSON.stringify({
+				protected_paths: [".secret.txt"],
+			}));
+			const env = { ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "" };
+			const deps = { resolveHookProjectRoot: () => ws };
+			const syntheticProdGwUrl = "https://" + ["naia-gateway-123456789", "us-central1", "run.app"].join(".");
+
+			// 9a. MultiEdit .env.local with prod gateway URL (edits[].new_string) blocked in Claude
+			const claudeMultiEdit = spawnSync(process.execPath, [prodGwHookPath], {
+				input: JSON.stringify({
+					tool_name: "MultiEdit",
+					cwd: ws,
+					tool_input: {
+						file_path: path.join(ws, ".env.local"),
+						edits: [{ old_string: "GATEWAY_URL=dev", new_string: `GATEWAY_URL=${syntheticProdGwUrl}` }],
+					},
+				}),
+				encoding: "utf8",
+				cwd: ws,
+			});
+			assert.equal(claudeMultiEdit.status, 0, claudeMultiEdit.stderr);
+			const claudeOut = claudeMultiEdit.stdout.trim() ? JSON.parse(claudeMultiEdit.stdout.trim()) : null;
+			assert.equal(claudeOut?.decision, "block", "Claude prod-gateway-guard must block MultiEdit edits[].new_string");
+			assert.match(claudeOut?.reason || "", /prod 게이트웨이/);
+
+			// Also verify editPolicies.prodGateway directly when file_path is only inside edits[]
+			const perItemRes = editPolicies.prodGateway({
+				tool_input: {
+					edits: [{ file_path: path.join(ws, ".env.local"), new_string: `GATEWAY_URL=${syntheticProdGwUrl}` }],
+				},
+			});
+			assert.match(perItemRes?.block || "", /prod 게이트웨이/, "prodGateway must inspect edits[].file_path and edits[].new_string");
+
+			// 9b. MultiEdit .env.local with prod gateway URL blocked in Codex
+			const codexMultiEdit = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r8",
+				tool_name: "MultiEdit",
+				tool_input: {
+					file_path: path.join(ws, ".env.local"),
+					edits: [{ old_string: "GATEWAY_URL=dev", new_string: `GATEWAY_URL=${syntheticProdGwUrl}` }],
+				},
+			}, env, deps);
+			assert.equal(codexMultiEdit?.decision, "block", "Codex session-contract-gate must block MultiEdit prod gateway URL");
+			assert.match(codexMultiEdit.reason, /prod 게이트웨이/);
+
+			// 9c. apply_patch (tool_input.command) .env.local with prod gateway URL blocked in Codex
+			const codexApplyPatchCmd = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r8",
+				tool_name: "apply_patch",
+				tool_input: {
+					command: [
+						"*** Begin Patch",
+						"*** Update File: .env.local",
+						"@@",
+						"-GATEWAY_URL=https://dev.example.com",
+						`+GATEWAY_URL=${syntheticProdGwUrl}`,
+						"*** End Patch",
+					].join("\n"),
+				},
+			}, env, deps);
+			assert.equal(codexApplyPatchCmd?.decision, "block", "Codex session-contract-gate must block apply_patch via tool_input.command");
+			assert.match(codexApplyPatchCmd.reason, /prod 게이트웨이/);
+
+			// 9d. OpenCode edit (newString) and multiedit (edits[].new_string) .env.local blocked
+			const { SessionContractGate } = await import(path.join(ROOT, ".opencode", "plugins", "session-contract-gate.js"));
+			const hooks = await SessionContractGate({ directory: ws }, {
+				root: ROOT,
+				gate: sessionContractGate,
+				env,
+				dependencies: deps,
+			});
+			await assert.rejects(
+				hooks["tool.execute.before"]({ tool: "edit", sessionID: "ses-r8", callID: "c1" }, {
+					args: {
+						filePath: path.join(ws, ".env.local"),
+						oldString: "GATEWAY_URL=dev",
+						newString: `GATEWAY_URL=${syntheticProdGwUrl}`,
+					},
+				}),
+				/prod 게이트웨이/,
+				"OpenCode edit with newString must block prod gateway URL in .env.local",
+			);
+			await assert.rejects(
+				hooks["tool.execute.before"]({ tool: "multiedit", sessionID: "ses-r8", callID: "c2" }, {
+					args: {
+						filePath: path.join(ws, ".env.local"),
+						edits: [{ oldString: "GATEWAY_URL=dev", newString: `GATEWAY_URL=${syntheticProdGwUrl}` }],
+					},
+				}),
+				/prod 게이트웨이/,
+				"OpenCode multiedit with edits[].newString must block prod gateway URL in .env.local",
+			);
+
+			// 9e. protectedPaths.editPath with edits[].file_path: ".secret.txt" blocked
+			const protEdits = protectedPaths.editPath({
+				cwd: ws,
+				tool_input: {
+					edits: [{ file_path: ".secret.txt", old_string: "a", new_string: "b" }],
+				},
+			}, { cwd: ws });
+			assert.match(protEdits?.block || "", /보호 경로 차단/, "protectedPaths.editPath must block edits[].file_path");
+
+			const codexProtEdits = sessionContractGate.decide({
+				cwd: ws,
+				session_id: "ses-r8",
+				tool_name: "MultiEdit",
+				tool_input: {
+					edits: [{ file_path: ".secret.txt", old_string: "a", new_string: "b" }],
+				},
+			}, env, deps);
+			assert.equal(codexProtEdits?.decision, "block", "Codex session-contract-gate must block MultiEdit edits[].file_path protected path");
+			assert.match(codexProtEdits.reason, /보호 경로 차단/);
+		}
+
 		console.log("test-cross-runtime-guards: PASS");
 	} finally {
 		fs.rmSync(tmpBase, { recursive: true, force: true });

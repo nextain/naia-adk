@@ -245,9 +245,7 @@ function entrypointTarget(filePath, cwd) {
 function entrypointMutationOutsideHelper(toolName, toolInput, cwd) {
 	const normalized = normalizedToolName(toolName);
 	if (normalized === "file-mutation") {
-		const directPath = toolInput?.file_path || toolInput?.path;
-		if (directPath) return entrypointTarget(directPath, cwd);
-		return patchTargets(toolInput).some((target) => entrypointTarget(target, cwd));
+		return fileMutationTargets(toolInput).some((target) => entrypointTarget(target, cwd));
 	}
 	if (normalized !== "shell") return false;
 	const command = String(toolInput?.command || "").trim();
@@ -264,9 +262,20 @@ function entrypointMutationOutsideHelper(toolName, toolInput, cwd) {
 }
 
 function fileMutationTargets(toolInput) {
-	const directPath = toolInput?.file_path || toolInput?.path;
-	if (directPath) return [directPath];
-	return patchTargets(toolInput);
+	const targets = [];
+	const directPath = toolInput?.file_path || toolInput?.filePath || toolInput?.path;
+	if (directPath) targets.push(directPath);
+	if (Array.isArray(toolInput?.edits)) {
+		for (const item of toolInput.edits) {
+			if (!item || typeof item !== "object") continue;
+			const p = item.file_path ?? item.filePath ?? item.path;
+			if (typeof p === "string" && p.length > 0) targets.push(p);
+		}
+	}
+	for (const target of patchTargets(toolInput)) {
+		targets.push(target);
+	}
+	return [...new Set(targets)];
 }
 
 /**
@@ -1432,7 +1441,23 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		if (directProt && directProt.block) return { decision: "block", reason: directProt.block };
 		const directProdGw = editPolicies.prodGateway({ ...data, cwd, tool_input: toolInput });
 		if (directProdGw && directProdGw.block) return { decision: "block", reason: directProdGw.block };
-		const patchBody = String(toolInput.content || toolInput.new_string || toolInput.patch || toolInput.input || "");
+		const patchBodyParts = [
+			toolInput.content,
+			toolInput.new_string,
+			toolInput.newString,
+			toolInput.newText,
+			toolInput.patch,
+			toolInput.input,
+			toolInput.command,
+		].filter((v) => typeof v === "string" && v.length > 0);
+		if (Array.isArray(toolInput.edits)) {
+			for (const e of toolInput.edits) {
+				if (!e || typeof e !== "object") continue;
+				const v = e.new_string ?? e.newString ?? e.newText ?? e.content;
+				if (typeof v === "string" && v.length > 0) patchBodyParts.push(v);
+			}
+		}
+		const patchBody = patchBodyParts.join("\n");
 		for (const target of fileMutationTargets(toolInput)) {
 			const targetProt = protectedPaths.editPath({ cwd, tool_input: { file_path: target } }, { cwd });
 			if (targetProt && targetProt.block) return { decision: "block", reason: targetProt.block };

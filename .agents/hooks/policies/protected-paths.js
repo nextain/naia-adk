@@ -102,8 +102,16 @@ function reserved(p) {
 
 function candidatePaths(data) {
 	const input = (data && (data.tool_input || data.parameters)) || {};
-	return [input.file_path, input.filePath, input.path, input.notebook_path]
+	const paths = [input.file_path, input.filePath, input.path, input.notebook_path]
 		.filter((value) => typeof value === "string" && value.length > 0);
+	if (Array.isArray(input.edits)) {
+		for (const item of input.edits) {
+			if (!item || typeof item !== "object") continue;
+			const p = item.file_path ?? item.filePath ?? item.path;
+			if (typeof p === "string" && p.length > 0) paths.push(p);
+		}
+	}
+	return paths;
 }
 
 function pathMatchesTarget(absPath, root, entry) {

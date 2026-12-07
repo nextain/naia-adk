@@ -17,7 +17,15 @@ assert.deepEqual(bash, { cwd: path.resolve("/repo"), session_id: "ses_1", tool_n
 const edit = toGateEvent({ tool: "edit", sessionID: "ses_1", callID: "c2" }, { filePath: "/repo/a.txt", oldString: "a", newString: "b" }, "/repo");
 assert.equal(edit.tool_name, "Edit");
 assert.equal(edit.tool_input.file_path, "/repo/a.txt", "opencode filePath becomes the gate's file_path");
-assert.equal(toGateEvent({ tool: "multiedit", sessionID: "s", callID: "c" }, { filePath: "/repo/a.txt" }, "/repo").tool_name, "Edit");
+assert.equal(edit.tool_input.new_string, "b", "opencode newString becomes the gate's new_string");
+const multiedit = toGateEvent(
+	{ tool: "multiedit", sessionID: "s", callID: "c" },
+	{ filePath: "/repo/a.txt", edits: [{ filePath: "/repo/.env.local", oldString: "x", newString: "y" }] },
+	"/repo",
+);
+assert.equal(multiedit.tool_name, "Edit");
+assert.equal(multiedit.tool_input.edits[0].file_path, "/repo/.env.local", "opencode multiedit edits[].filePath becomes file_path");
+assert.equal(multiedit.tool_input.edits[0].new_string, "y", "opencode multiedit edits[].newString becomes new_string");
 assert.equal(toGateEvent({ tool: "write", sessionID: "s", callID: "c" }, { filePath: "/repo/a.txt", content: "" }, "/repo").tool_name, "Write");
 assert.equal(toGateEvent({ tool: "apply_patch", sessionID: "s", callID: "c" }, { patchText: "*** Begin Patch" }, "/repo").tool_input.patch, "*** Begin Patch");
 const webfetch = toGateEvent({ tool: "webfetch", sessionID: "s", callID: "c" }, { url: "https://example.com" }, "/repo");
@@ -63,6 +71,7 @@ assert.equal(webfetch.tool_input.url, "https://example.com");
 			fs.writeFileSync(target, typeof value === "string" ? value : JSON.stringify(value, null, 2));
 		};
 		write(".agents/context/agents-rules.json", "{}");
+		write(".agents/context/protected-paths.json", { protected_paths: [".secret.txt"] });
 		write(".codex/hooks.json", "{}");
 		write(".agents/session-contracts/.session-map.json", { schema_version: "1.0", bindings: {} });
 		write("notes.md", "hello\n");
@@ -73,12 +82,34 @@ assert.equal(webfetch.tool_input.url, "https://example.com");
 			env: { ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "" },
 			dependencies: { resolveHookProjectRoot: () => scratch, processCwd: scratch },
 		});
+		const syntheticProdGwUrl = "https://" + ["naia-gateway-123456789", "us-central1", "run.app"].join(".");
 		await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_unbound", callID: "c1" }, { args: { command: "git status --short" } });
 		await hooks["tool.execute.before"]({ tool: "edit", sessionID: "ses_unbound", callID: "c2" }, { args: { filePath: path.join(scratch, "notes.md"), oldString: "hello", newString: "bye" } });
 		await assert.rejects(
 			hooks["tool.execute.before"]({ tool: "write", sessionID: "ses_unbound", callID: "c3" }, { args: { filePath: path.join(scratch, ".agents", "context", "agents-rules.json"), content: "{}" } }),
 			/HARNESS/,
 			"an unbound session cannot rewrite governance files through opencode either",
+		);
+		await assert.rejects(
+			hooks["tool.execute.before"]({ tool: "edit", sessionID: "ses_unbound", callID: "c4" }, {
+				args: { filePath: path.join(scratch, ".env.local"), oldString: "GATEWAY_URL=dev", newString: `GATEWAY_URL=${syntheticProdGwUrl}` },
+			}),
+			/prod 게이트웨이/,
+			"opencode edit with newString must block prod gateway URL in .env.local",
+		);
+		await assert.rejects(
+			hooks["tool.execute.before"]({ tool: "multiedit", sessionID: "ses_unbound", callID: "c5" }, {
+				args: { filePath: path.join(scratch, ".env.local"), edits: [{ oldString: "GATEWAY_URL=dev", newString: `GATEWAY_URL=${syntheticProdGwUrl}` }] },
+			}),
+			/prod 게이트웨이/,
+			"opencode multiedit with edits[].newString must block prod gateway URL in .env.local",
+		);
+		await assert.rejects(
+			hooks["tool.execute.before"]({ tool: "multiedit", sessionID: "ses_unbound", callID: "c6" }, {
+				args: { edits: [{ filePath: ".secret.txt", oldString: "a", newString: "b" }] },
+			}),
+			/보호 경로 차단/,
+			"opencode multiedit with edits[].filePath protected path must be blocked",
 		);
 	} finally {
 		fs.rmSync(scratch, { recursive: true, force: true });
