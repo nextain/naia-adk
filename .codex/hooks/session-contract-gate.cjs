@@ -22,6 +22,7 @@ const protectedPaths = require("../../.agents/hooks/policies/protected-paths.js"
 const { checkWebFetchGuard } = require("../../.agents/hooks/policies/web-fetch.js");
 const { spawnSync } = require("node:child_process");
 const {
+	decodeAnsiCEscape,
 	executableReadCommand,
 	explicitlyScopedRead,
 	nestedModelRuntimeCommand,
@@ -29,6 +30,7 @@ const {
 	requestedWorkdirIssue,
 	shellTokens,
 	trustedSessionParserCommand,
+	unsafeGitConfigFlag,
 	unsafeShellCommand,
 } = require("./session-read-policy.cjs");
 const { routineAllowance, routineRefusedSubcommands, routineMutationRefused } = require("./routine-policy.cjs");
@@ -332,36 +334,58 @@ function ambiguousShellWrapper(command) {
 	return /(?:^|[\s;&|])\\[A-Za-z_./-]+(?:\s|$)/.test(source);
 }
 
+/**
+ * Unified POSIX shell quote state stepper shared by all quote-aware scanners
+ * in this gate. Handles ANSI-C `$'...'` with backslash escapes, double quotes
+ * `"..."` with backslash escapes, single quotes `'...'` (no escapes), and
+ * unquoted backslash escapes so `\"` or `\'` outside quotes never flip state.
+ */
+function stepShellQuoteState(source, index, quote) {
+	const ch = source[index];
+	if (quote) {
+		if ((quote === '"' || quote === "$'") && ch === "\\") {
+			if (index + 1 < source.length) {
+				return { kind: "quoted-escape", quote, nextIndex: index + 2, escapedChar: source[index + 1] };
+			}
+			return { kind: "quoted-escape", quote, nextIndex: index + 1, escapedChar: null };
+		}
+		if ((quote === "$'" && ch === "'") || ch === quote) {
+			return { kind: "exit-quote", quote: null, nextIndex: index + 1 };
+		}
+		return { kind: "quoted-char", quote, nextIndex: index + 1 };
+	}
+	if (ch === "\\") {
+		if (index + 1 < source.length) {
+			return { kind: "unquoted-escape", quote: null, nextIndex: index + 2, escapedChar: source[index + 1] };
+		}
+		return { kind: "unquoted-escape", quote: null, nextIndex: index + 1, escapedChar: null };
+	}
+	if (ch === "$" && source[index + 1] === "'") {
+		return { kind: "enter-quote", quote: "$'", nextIndex: index + 2 };
+	}
+	if (ch === "'" || ch === '"') {
+		return { kind: "enter-quote", quote: ch, nextIndex: index + 1 };
+	}
+	return { kind: "unquoted-char", quote: null, nextIndex: index + 1 };
+}
+
 /** Remove quoted data before checking shell control grammar. A search pattern
  * such as `handleRequest\\(` is an argument, not shell grouping syntax. */
 function shellTextOutsideQuotes(command) {
 	const text = String(command || "");
 	let quote = null;
 	let result = "";
-	for (let i = 0; i < text.length; i += 1) {
-		const character = text[i];
-		if (quote) {
-			if ((quote === '"' || quote === "$'") && character === "\\" && i + 1 < text.length) {
-				i += 1;
-				result += "  ";
-				continue;
-			}
-			if ((quote === "$'" && character === "'") || character === quote) quote = null;
-			result += " ";
-			continue;
+	for (let i = 0; i < text.length; ) {
+		const step = stepShellQuoteState(text, i, quote);
+		quote = step.quote;
+		if (step.kind === "unquoted-char") {
+			result += text[i];
+		} else if (step.kind === "unquoted-escape") {
+			result += text.slice(i, step.nextIndex);
+		} else {
+			result += " ".repeat(step.nextIndex - i);
 		}
-		if (character === "$" && text[i + 1] === "'") {
-			quote = "$'";
-			i += 1;
-			result += "  ";
-			continue;
-		}
-		if (character === '"' || character === "'") {
-			quote = character;
-			result += " ";
-			continue;
-		}
-		result += character;
+		i = step.nextIndex;
 	}
 	return result;
 }
@@ -392,6 +416,8 @@ function governanceWriteCommand(command, cwd, projectRoot) {
 	];
 	for (const target of new Set(targets)) {
 		if (!target) continue;
+		const rawTarget = String(target).replace(/^(?:"|')|(?:"|')$/g, "");
+		if (rawTarget.startsWith("~") || rawTarget.includes("$")) return true;
 		let resolved;
 		try { resolved = path.resolve(cwd, target); } catch { continue; }
 		// A mutating command may cross into a sibling project or the parent
@@ -503,6 +529,26 @@ function parseTarArgs(tokens) {
 
 const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression)\b|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|__import__|importlib)\b|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
 
+function decodeDataUrlSnippet(value) {
+	const raw = String(value || "").trim();
+	if (!/^data:/i.test(raw)) return null;
+	const comma = raw.indexOf(",");
+	if (comma < 0) return { opaque: true, code: "" };
+	const meta = raw.slice(5, comma).toLowerCase();
+	const payload = raw.slice(comma + 1);
+	try {
+		if (/;base64(?:$|;)/.test(meta)) {
+			return { opaque: false, code: Buffer.from(payload, "base64").toString("utf8") };
+		}
+		return { opaque: false, code: decodeURIComponent(payload) };
+	} catch {
+		return { opaque: true, code: "" };
+	}
+}
+
+const NODE_LOADER_FLAGS = ["-r", "--require", "--import", "--loader", "--experimental-loader", "--preload"];
+const NODE_LOADER_EQUALS_PREFIXES = ["--require=", "--import=", "--loader=", "--experimental-loader=", "--preload="];
+
 function inlineScriptCode(tokens) {
 	if (!Array.isArray(tokens) || tokens.length < 2) return null;
 	const head = commandHead(tokens[0]);
@@ -529,10 +575,28 @@ function inlineScriptCode(tokens) {
 			}
 			if (tok.startsWith("--eval=")) { snippets.push(tok.slice("--eval=".length)); continue; }
 			if (tok.startsWith("--print=")) { snippets.push(tok.slice("--print=".length)); continue; }
+			const loaderPrefix = NODE_LOADER_EQUALS_PREFIXES.find((prefix) => tok.startsWith(prefix));
+			if (loaderPrefix) {
+				const dataUrl = decodeDataUrlSnippet(tok.slice(loaderPrefix.length));
+				if (dataUrl) {
+					if (dataUrl.opaque) opaque = true;
+					else snippets.push(dataUrl.code);
+				}
+				continue;
+			}
+			if (NODE_LOADER_FLAGS.includes(tok)) {
+				if (i + 1 < tokens.length) {
+					const dataUrl = decodeDataUrlSnippet(tokens[++i]);
+					if (dataUrl) {
+						if (dataUrl.opaque) opaque = true;
+						else snippets.push(dataUrl.code);
+					}
+				}
+				continue;
+			}
 			if ([
-				"-r", "--require", "--import", "--loader", "--experimental-loader",
 				"-C", "--conditions", "--env-file", "--env-file-if-exists",
-				"--input-type", "--title", "--max-old-space-size", "--preload", "--config", "-c",
+				"--input-type", "--title", "--max-old-space-size", "--config", "-c",
 			].includes(tok)) {
 				if (i + 1 < tokens.length) i += 1;
 				continue;
@@ -705,6 +769,21 @@ function shellRedirectionTargets(statement) {
 		while (cursor < source.length) {
 			const character = source[cursor];
 			if (/\s/.test(character) || ";|&<>".includes(character)) break;
+			if (character === "$" && source[cursor + 1] === "'") {
+				cursor += 2;
+				while (cursor < source.length && source[cursor] !== "'") {
+					if (source[cursor] === "\\") {
+						const decoded = decodeAnsiCEscape(source, cursor);
+						value += decoded.char;
+						cursor += decoded.advance;
+						continue;
+					}
+					value += source[cursor];
+					cursor += 1;
+				}
+				if (source[cursor] === "'") cursor += 1;
+				continue;
+			}
 			if (character === "'" || character === '"') {
 				const quote = character;
 				cursor += 1;
@@ -736,31 +815,17 @@ function shellRedirectionTargets(statement) {
 	};
 
 	let quote = null;
-	let escaped = false;
-	for (let index = 0; index < source.length; index += 1) {
-		const character = source[index];
-		if (quote) {
-			if (quote === '"' && escaped) {
-				escaped = false;
-				continue;
-			}
-			if (quote === '"' && character === "\\") {
-				escaped = true;
-				continue;
-			}
-			if (character === quote) quote = null;
+	for (let index = 0; index < source.length; ) {
+		const step = stepShellQuoteState(source, index, quote);
+		quote = step.quote;
+		if (step.kind !== "unquoted-char" || source[index] !== ">") {
+			index = step.nextIndex;
 			continue;
 		}
-		if (character === "'" || character === '"') {
-			quote = character;
+		if (source[index + 1] === "(") {
+			index = step.nextIndex;
 			continue;
 		}
-		if (character === "\\") {
-			index += 1;
-			continue;
-		}
-		if (character !== ">") continue;
-		if (source[index + 1] === "(") continue;
 		let cursor = index + 1;
 		if (source[cursor] === ">") cursor += 1;
 		if (source[cursor] === "|") cursor += 1;
@@ -772,7 +837,7 @@ function shellRedirectionTargets(statement) {
 		while (/\s/.test(source[cursor] || "")) cursor += 1;
 		const word = readWord(cursor);
 		if (word.value && !(duplicateFd && /^\d+$/.test(word.value)) && !nonFileSink(word.value)) targets.push(word.value);
-		if (word.end > index + 1) index = word.end - 1;
+		index = word.end > index + 1 ? word.end : step.nextIndex;
 	}
 	return targets;
 }
@@ -1038,6 +1103,8 @@ function routineEscapeRefused(command, cwd) {
 	for (const { raw, tokens, unwrapped, chdirs = [] } of collectUnwrappedStatements(policyCommand)) {
 		const stmtCwd = resolveChdirsCwd(cwd, chdirs);
 		const outsideStmt = (target) => !ordinaryUnboundTarget(path.sep === "/" ? String(target).replace(/\\/g, "/") : target, stmtCwd);
+		if (executableReadCommand(unwrapped) || executableReadCommand(raw)) return true;
+		if (unsafeGitConfigFlag(unwrapped) || unsafeGitConfigFlag(raw)) return true;
 		if (HTTP_WRITE_COMMAND.test(unwrapped) || AWS_EFFECT_COMMAND.test(unwrapped)) return true;
 		if (mutatingInlineScriptStatement(tokens)) return true;
 		if (tokens.length > 0 && commandHead(tokens[0]) === "tar") {
@@ -1444,6 +1511,8 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 					target = path.join(os.homedir(), target.slice(2));
 				} else if (target && target.startsWith("~")) {
 					target = os.homedir();
+				} else if (target && target.includes("$")) {
+					target = os.homedir();
 				}
 				if (target) {
 					if (head === "pushd") dirStack.push([...currentChdirs]);
@@ -1529,6 +1598,7 @@ function ordinaryUnboundTarget(filePath, cwd) {
 	const projectRoot = sessionContract.findProjectRoot(cwd);
 	if (!projectRoot || !filePath) return false;
 	const raw = String(filePath).replace(/^(?:"|')|(?:"|')$/g, "");
+	if (raw.startsWith("~") || raw.includes("$")) return false;
 	// A Windows-style absolute path on a POSIX host would be resolved as a
 	// relative name inside the project, so it is refused outright. A POSIX
 	// absolute path is the ordinary shape every Claude/opencode file tool sends
@@ -1554,57 +1624,44 @@ function shellWords(source) {
 }
 
 function hasUnquotedShellOperator(command) {
+	const text = String(command || "");
 	let quote = null;
-	let escaped = false;
-	for (let index = 0; index < command.length; index += 1) {
-		const character = command[index];
-		if (escaped) {
-			escaped = false;
-			continue;
+	let trailingEscape = false;
+	for (let index = 0; index < text.length; ) {
+		const step = stepShellQuoteState(text, index, quote);
+		quote = step.quote;
+		if ((step.kind === "unquoted-escape" || step.kind === "quoted-escape") && step.escapedChar === null) {
+			trailingEscape = true;
 		}
-		if (character === "\\" && quote !== "'") {
-			escaped = true;
-			continue;
+		if (step.kind === "unquoted-char") {
+			const character = text[index];
+			if (";&|><`".includes(character) || (character === "$" && text[index + 1] === "(")) return true;
 		}
-		if (quote) {
-			if (character === quote) quote = null;
-			continue;
-		}
-		if (character === "'" || character === '"') {
-			quote = character;
-			continue;
-		}
-		if (";&|><`".includes(character) || (character === "$" && command[index + 1] === "(")) return true;
+		index = step.nextIndex;
 	}
-	return quote !== null || escaped;
+	return quote !== null || trailingEscape;
 }
 
 function hasShellWordQuoteSplice(command) {
+	const text = String(command || "");
 	let quote = null;
-	let escaped = false;
-	for (let index = 0; index < command.length; index += 1) {
-		const character = command[index];
-		if (escaped) {
-			escaped = false;
-			continue;
+	let trailingEscape = false;
+	for (let index = 0; index < text.length; ) {
+		const step = stepShellQuoteState(text, index, quote);
+		quote = step.quote;
+		if ((step.kind === "unquoted-escape" || step.kind === "quoted-escape") && step.escapedChar === null) {
+			trailingEscape = true;
 		}
-		if (character === "\\" && quote !== "'") {
-			escaped = true;
-			continue;
-		}
-		if (quote) {
-			if (character !== quote) continue;
-			quote = null;
-			const next = command[index + 1];
+		if (step.kind === "enter-quote") {
+			const previous = text[index - 1];
+			if (previous && !/[\s=;&|><(]/.test(previous)) return true;
+		} else if (step.kind === "exit-quote") {
+			const next = text[step.nextIndex];
 			if (next && !/[\s;&|><)]/.test(next)) return true;
-			continue;
 		}
-		if (character !== "'" && character !== '"') continue;
-		const previous = command[index - 1];
-		if (previous && !/[\s=;&|><(]/.test(previous)) return true;
-		quote = character;
+		index = step.nextIndex;
 	}
-	return quote !== null || escaped;
+	return quote !== null || trailingEscape;
 }
 
 function shellPolicyCommand(command) {
@@ -1615,27 +1672,26 @@ function shellPolicyCommand(command) {
 	if (/^\s*(?:powershell(?:\.exe)?|pwsh(?:\.exe)?|[a-z]+-[a-z]+)\b/i.test(source)) return source;
 	let result = "";
 	let quote = null;
-	for (let index = 0; index < source.length; index += 1) {
-		const character = source[index];
-		if (character === "'" && quote !== '"') {
-			quote = quote === "'" ? null : "'";
-			result += character;
-			continue;
-		}
-		if (character === '"' && quote !== "'") {
-			quote = quote === '"' ? null : '"';
-			result += character;
-			continue;
-		}
-		if (character === "\\" && quote !== "'" && source[index + 1]) {
-			const next = source[index + 1];
-			if (quote !== '"' || /[$`"\\\n]/.test(next)) {
-				result += next;
-				index += 1;
-				continue;
+	for (let index = 0; index < source.length; ) {
+		const prevQuote = quote;
+		const step = stepShellQuoteState(source, index, quote);
+		quote = step.quote;
+		if (step.kind === "unquoted-escape" && step.escapedChar !== null) {
+			if (step.escapedChar === "'" || step.escapedChar === '"' || step.escapedChar === "\\") {
+				result += source.slice(index, step.nextIndex);
+			} else {
+				result += step.escapedChar;
 			}
+		} else if (step.kind === "quoted-escape" && step.escapedChar !== null) {
+			if (prevQuote === '"' && /[$`\\\n]/.test(step.escapedChar)) {
+				result += step.escapedChar;
+			} else {
+				result += source.slice(index, step.nextIndex);
+			}
+		} else {
+			result += source.slice(index, step.nextIndex);
 		}
-		result += character;
+		index = step.nextIndex;
 	}
 	return result;
 }
@@ -1874,6 +1930,7 @@ function contractAllowsTarget(resolution, filePath, cwd) {
 	const target = path.resolve(cwd, String(filePath));
 	if (!sessionContract.inside(resolution.projectRoot, target)) return false;
 	if (!belongsToResolutionProject(resolution, target)) return false;
+	if (!Array.isArray(resolution.contract?.allowed_paths) || !Array.isArray(resolution.contract?.target_ownership)) return false;
 	const relative = path.relative(resolution.projectRoot, target).replaceAll("\\", "/");
 	return [resolution.contract.allowed_paths, resolution.contract.target_ownership]
 		.every((patterns) => patterns.some((pattern) => contractPathMatches(pattern, relative)));
@@ -2273,7 +2330,12 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 	// a delegated job. It used to be refused outright in favour of a governed
 	// spawn tool, which left unattended sessions unable to exercise their own
 	// runners. The child's own hooks govern what the child does.
-	if (normalizedToolName(toolName) === "shell" && executableReadCommand(toolInput.command)) {
+	if (normalizedToolName(toolName) === "shell" && (
+		executableReadCommand(toolInput.command) ||
+		collectUnwrappedStatements(toolInput.command).some(({ raw, unwrapped }) =>
+			executableReadCommand(unwrapped) || executableReadCommand(raw),
+		)
+	)) {
 		return {
 			decision: "block",
 			reason: "⛔ [HARNESS] 실행 가능한 read 전처리기는 mutation 및 중첩 런타임 우회가 가능하므로 사용할 수 없습니다.",

@@ -165,6 +165,36 @@ function editPath(data, opts) {
 	return null;
 }
 
+function decodeAnsiCEscape(source, index) {
+	const next = source[index + 1];
+	if (next === undefined) return { char: "\\", advance: 1 };
+	if (next === "n") return { char: "\n", advance: 2 };
+	if (next === "r") return { char: "\r", advance: 2 };
+	if (next === "t") return { char: "\t", advance: 2 };
+	if (next === "a") return { char: "\x07", advance: 2 };
+	if (next === "b") return { char: "\b", advance: 2 };
+	if (next === "e" || next === "E") return { char: "\x1b", advance: 2 };
+	if (next === "f") return { char: "\f", advance: 2 };
+	if (next === "v") return { char: "\v", advance: 2 };
+	if (next === "'" || next === '"' || next === "\\" || next === "?") return { char: next, advance: 2 };
+	if (next === "x") {
+		const hex = source.slice(index + 2, index + 4).match(/^[0-9a-fA-F]{1,2}/);
+		if (hex) return { char: String.fromCharCode(parseInt(hex[0], 16)), advance: 2 + hex[0].length };
+	}
+	if (next === "u" || next === "U") {
+		const len = next === "u" ? 4 : 8;
+		const hex = source.slice(index + 2, index + 2 + len).match(/^[0-9a-fA-F]+/);
+		if (hex) {
+			try { return { char: String.fromCodePoint(parseInt(hex[0], 16)), advance: 2 + hex[0].length }; } catch { /* fall through */ }
+		}
+	}
+	if (/^[0-7]$/.test(next)) {
+		const oct = source.slice(index + 1, index + 4).match(/^[0-7]{1,3}/);
+		if (oct) return { char: String.fromCharCode(parseInt(oct[0], 8) & 0xff), advance: 1 + oct[0].length };
+	}
+	return { char: next, advance: 2 };
+}
+
 /** Split into shell segments of tokens (quotes removed; `;|&()` and newlines separate). */
 function shellTokens(command) {
 	const segments = [];
@@ -180,8 +210,11 @@ function shellTokens(command) {
 		if (quote) {
 			if (quote === "$'") {
 				if (ch === "'") quote = null;
-				else if (ch === "\\" && i + 1 < text.length) token += text[++i];
-				else token += ch;
+				else if (ch === "\\") {
+					const decoded = decodeAnsiCEscape(text, i);
+					token += decoded.char;
+					i += decoded.advance - 1;
+				} else token += ch;
 			} else {
 				if (ch === quote) quote = null;
 				else if (ch === "\\" && quote === '"' && i + 1 < text.length) token += text[++i];

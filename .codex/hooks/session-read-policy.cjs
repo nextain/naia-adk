@@ -247,6 +247,14 @@ function statementHasRgPre(statement) {
 	return false;
 }
 
+const GIT_GLOBAL_VALUE_OPTIONS = new Set([
+	"-C",
+	"--git-dir",
+	"--work-tree",
+	"--namespace",
+	"--super-prefix",
+]);
+
 function unsafeGitConfigFlag(statement) {
 	const tokens = shellTokens(statement);
 	if (tokens.length === 0) return false;
@@ -257,7 +265,22 @@ function unsafeGitConfigFlag(statement) {
 	for (let i = index + 1; i < tokens.length; i += 1) {
 		const tok = String(tokens[i] || "");
 		if (tok === "--") break;
-		if (tok === "-c" || tok.startsWith("-c=") || tok === "--config-env" || tok.startsWith("--config-env=")) return true;
+		if (
+			tok === "-c" ||
+			/^-c.+/.test(tok) ||
+			tok === "--config-env" ||
+			tok.startsWith("--config-env=") ||
+			tok === "--exec-path" ||
+			tok.startsWith("--exec-path=")
+		) {
+			return true;
+		}
+		if (GIT_GLOBAL_VALUE_OPTIONS.has(tok)) {
+			i += 1;
+			continue;
+		}
+		if (tok.startsWith("-")) continue;
+		break;
 	}
 	return false;
 }
@@ -374,6 +397,7 @@ function executableReadCommand(command) {
 }
 
 module.exports = {
+	decodeAnsiCEscape,
 	executableReadCommand,
 	explicitlyScopedRead,
 	nestedModelRuntimeCommand,
@@ -385,5 +409,6 @@ module.exports = {
 	trustedSessionParserCommand,
 	inlineShellExecution,
 	trustedPowerShellReadBatch,
+	unsafeGitConfigFlag,
 	unsafeShellCommand,
 };
