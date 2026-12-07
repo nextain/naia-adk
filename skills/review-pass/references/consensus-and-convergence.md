@@ -302,10 +302,15 @@ reviewer-role degradation, missing evidence, or a veto yields `NOT_CLEAN`, never
 
 | Stage | Standard | --light |
 |-------|----------|---------|
-| planning | 2 clean | forbidden |
+| planning | 2 clean (default 2–3 rounds, cap 5) | forbidden |
 | development | 2 clean | 1 clean |
 | test | 2 clean | 1 clean (non-governed only) |
 | integration | 2 clean | forbidden |
+
+**Planning-stage convergence handoff (`design_review_depth`):**
+- **Round cap**: Planning reviews target **2–3 rounds** by default and stop at a **hard cap of 5 rounds**. Extending past round 5 is permitted only when a newly demonstrated `CRITICAL` architecture, security, contract, or schema defect is proven.
+- **Freeze and hand off**: Once planning reaches **`0 CRITICAL`** and **0 architecture/contract-level `HIGH`** findings (with mandatory role/preservation checks satisfied), immediately **`FREEZE`** the design and hand off to implementation → cross-model code review (`evidence-first-review`) → real regression tests.
+- **Non-blocking `[IMPL-NOTE]` handling**: Out-of-scope implementation details (line-number patch lists, UI/copy/naming nitpicks, local micro-refactors, unchanged-section re-audits) are classified as non-blocking **`[IMPL-NOTE]`** entries. They do not block `CLEAN` or design `FREEZE` and are carried forward into the implementation handoff list.
 
 ### 6.3 Budget Guard
 
@@ -316,10 +321,12 @@ budget:
     idle: 180
     total: 900
   max_rounds: 8
+  planning_default_rounds: "2-3"
+  planning_max_rounds: 5
   max_total_time_min: 30
 ```
 
-Enforced in loop: `pass_number > max_rounds` or `elapsed > max_total_time_min`.
+Enforced in loop: `pass_number > max_rounds` (or `pass_number > planning_max_rounds` in `planning`, unless a newly proven `CRITICAL` architecture/security/contract/schema defect justifies an explicit extension) or `elapsed > max_total_time_min`.
 Both checks are hard limits, not advisory. On trigger: report findings so far.
 
 ### 6.4 Rollback Mechanism

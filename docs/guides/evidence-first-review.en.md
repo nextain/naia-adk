@@ -7,6 +7,7 @@
 - Reduce false-positive, stylistic, and speculative review noise while catching real runtime and integration defects.
 - Reviewers (both humans and AI agents) inspect changes adversarially, but report **only defects proven by actual code execution**.
 - Canonical rule entry: `.agents/context/agents-rules.json` (`conventions.evidence_first_review`)
+- Planning-stage counterpart: [Design-Stage Adversarial Review Depth & Anti-Bloat Guide](design-review-depth.en.md)
 
 ## 1. Execution-Proven Adversarial Review (`interrogate` Pattern)
 

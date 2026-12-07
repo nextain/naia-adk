@@ -7,6 +7,7 @@
 - 코드 리뷰에서 형식적·문서성 오탐을 줄이고 실제 런타임·통합 결함을 확실하게 잡아내기 위한 기준입니다.
 - 리뷰어(사람 및 AI 에이전트)는 변경 사항을 깨뜨리는 적대적 관점으로 검증하되, **실제 코드 실행으로 증명된 결함**만 보고합니다.
 - 규칙 정본: `.agents/context/agents-rules.json` (`conventions.evidence_first_review`)
+- 설계 단계 대응 가이드: [설계 단계 적대 리뷰 깊이 및 복잡도 증가 방지(Anti-Bloat) 가이드](design-review-depth.md)
 
 ## 1. 실행 증명 적대적 리뷰 (`interrogate` 패턴)
 
