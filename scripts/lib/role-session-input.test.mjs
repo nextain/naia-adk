@@ -212,3 +212,19 @@ test('native active state takes precedence over a clipped Codex hint', async t =
   const h = await harness(t); h.screen = '› \x1b[2mAsk Codex\x1b[0m\n  GPT-6'; h.state.state = 'active';
   assert.equal((await h.call()).reason, 'screen_busy'); assert.equal(h.count(), 0);
 });
+
+test('P0-3 R3-C3: first-class support for agy, claude, opencode, and muse in deliverInput and verifyInput', async t => {
+  for (const [tool, kind] of [['agy', 'agy-session'], ['claude', 'claude-jsonl'], ['opencode', 'opencode-session'], ['muse', 'muse-jsonl']]) {
+    const h = await harness(t);
+    const toolProfile = { pane_id: 'w2:p3', session: { kind, pid: 77, process_start: '555', thread_id: `thread-${tool}`, native_path: `/inst/${tool}.jsonl`, cwd: '/inst' } };
+    h.screen = `Finished.\n❯ \n────────────────\n  ${tool}\n`;
+    h.state = { process_start: '555', process_cwd: '/inst', thread_id: `thread-${tool}`, cwd: '/inst', state: 'idle', file_id: '9:1', byte_size: 50, next_cursor: { offset: 50 } };
+    h.deps.inspect = async () => ({ foreground: [{ pid: 77, args: tool }], processes: [], screen: h.screen });
+    h.deps.native = async (_s, hash) => ({ ...h.state, ...(h.count() ? { ack: { offset: 60, at: 'now', thread_id: `thread-${tool}`, payload_sha256: hash } } : {}) });
+    const res = await h.call({ profile: toolProfile });
+    assert.equal(res.code, 0, `${tool} deliverInput should succeed`);
+    const verified = await verifyInput({ role: 'author', key: 'source-a', transportSha256: 'transporthash', profile: toolProfile, stateDir: h.stateDir }, h.deps);
+    assert.equal(verified.status, 'accepted', `${tool} verifyInput should accept`);
+    assert.ok(verified.receipt.startsWith(`${kind}:`), `${tool} receipt should use ${kind}`);
+  }
+});
