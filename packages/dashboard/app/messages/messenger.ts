@@ -1109,10 +1109,71 @@ export function resolveRestoredChannelId(
 }
 
 export function hasDraggedFiles(
-  dataTransfer: { types?: ArrayLike<string> | null } | null | undefined,
+  dataTransfer:
+    | {
+        types?: ArrayLike<string> | null
+        files?: ArrayLike<unknown> | null
+        items?: ArrayLike<{ kind?: string | null }> | null
+      }
+    | null
+    | undefined,
 ): boolean {
-  if (!dataTransfer?.types) return false
-  return Array.from(dataTransfer.types).includes("Files")
+  if (!dataTransfer) return false
+  if (dataTransfer.files && dataTransfer.files.length > 0) return true
+  if (dataTransfer.items && Array.from(dataTransfer.items).some((item) => item?.kind === "file")) {
+    return true
+  }
+  if (dataTransfer.types) {
+    return Array.from(dataTransfer.types).some((t) => {
+      const lower = String(t).toLowerCase()
+      return lower === "files" || lower === "application/x-moz-file"
+    })
+  }
+  return false
+}
+
+export function extractDroppedFiles(
+  dataTransfer:
+    | {
+        files?: ArrayLike<File> | null
+        items?: ArrayLike<{ kind?: string | null; getAsFile?: () => File | null }> | null
+      }
+    | null
+    | undefined,
+): File[] {
+  if (!dataTransfer) return []
+  if (dataTransfer.files && dataTransfer.files.length > 0) {
+    return Array.from(dataTransfer.files)
+  }
+  if (dataTransfer.items && dataTransfer.items.length > 0) {
+    const out: File[] = []
+    for (const item of Array.from(dataTransfer.items)) {
+      if (item?.kind === "file" && typeof item.getAsFile === "function") {
+        const file = item.getAsFile()
+        if (file) out.push(file)
+      }
+    }
+    return out
+  }
+  return []
+}
+
+export type DropDraftTarget =
+  | { kind: "thread"; key: string }
+  | { kind: "main"; key: string }
+
+export function resolveDropDraftTarget(params: {
+  activeId: string | null | undefined
+  threadRootId: string | null | undefined
+  draftKey: string | null | undefined
+}): DropDraftTarget | null {
+  if (params.threadRootId && params.draftKey) {
+    return { kind: "thread", key: params.draftKey }
+  }
+  if (params.activeId) {
+    return { kind: "main", key: params.activeId }
+  }
+  return null
 }
 
 export interface ComposerHistoryState {
