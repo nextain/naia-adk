@@ -2324,13 +2324,14 @@ describe("Approval code extraction & template helpers", () => {
     )
     assert.deepEqual(extract("예시: `DEPLOY-XXXX`, `APPROVE-000000`, `DEPLOY-EXAMPLE`"), [])
     assert.deepEqual(extract("```\nDEPLOY-86CD51\n```"), [])
+    assert.deepEqual(extract("화면 `SCR-04`, 이슈 `TECH-01`, 인코딩 `UTF-8` 확인"), [])
     assert.deepEqual(
-      extract("승인 코드: DEPLOY-86CD51, PROD-WEB-PICKLE-AF29, `PLAN-1A2B3C`, MAIL-217BBD"),
-      ["DEPLOY-86CD51", "PROD-WEB-PICKLE-AF29", "PLAN-1A2B3C", "MAIL-217BBD"],
+      extract("승인 코드: DEPLOY-86CD51, PROD-WEB-PICKLE-AF29, `PLAN-1A2B3C`, `STEP-01`, MAIL-217BBD"),
+      ["DEPLOY-86CD51", "PROD-WEB-PICKLE-AF29", "PLAN-1A2B3C", "STEP-01", "MAIL-217BBD"],
     )
   })
 
-  it("hasApprovalCodeContext requires approval object, #업무-요청 channel, or plain-text approval context", async () => {
+  it("hasApprovalCodeContext returns true only for #업무-요청 channel or explicit approval object", async () => {
     const mod = (await import("./messenger.ts")) as Record<string, unknown>
     assert.equal(typeof mod.hasApprovalCodeContext, "function", "hasApprovalCodeContext must be exported")
     const hasCtx = mod.hasApprovalCodeContext as (
@@ -2352,9 +2353,21 @@ describe("Approval code extraction & template helpers", () => {
       }),
       false,
     )
+    assert.equal(
+      hasCtx("승인 코드: DEPLOY-86CD51", {
+        channelId: "ch-01m8zaxqsrnavcmhse98g1sgng",
+        hasApproval: false,
+      }),
+      false,
+    )
+    assert.equal(
+      hasCtx("승인 요청: `SCR-04`", {
+        channelId: "ch-01m8zaxqsrnavcmhse98g1sgng",
+      }),
+      false,
+    )
     assert.equal(hasCtx("DEPLOY-86CD51", { channelId: "업무-요청" }), true)
     assert.equal(hasCtx("DEPLOY-86CD51", { channelId: "general", hasApproval: true }), true)
-    assert.equal(hasCtx("승인 코드: DEPLOY-86CD51", { channelId: "ch-01m8zaxqsrnavcmhse98g1sgng" }), true)
   })
 
   it("formatApprovalCopyTemplate formats ko and en approval copy templates", async () => {
@@ -2757,13 +2770,13 @@ describe("P0 묶음 A — PWA sw.js/manifest/icons & 다중 하이픈 승인 코
   it("extractApprovalCodesFromBody는 다중 하이픈 승인 코드와 DEV 프리픽스를 추출한다", async () => {
     const { extractApprovalCodesFromBody } = await import("./messenger.ts")
     const body =
-      "승인 요청:\nMAIL-AIEAS-1206\nDEV-AIEAS-1206\nPROD-AX-20261206\n`CUSTOM-MULTI-99`"
+      "승인 요청:\nMAIL-AIEAS-1206\nDEV-AIEAS-1206\nPROD-AX-20261206\n`STEP-MULTI-99`\n`SCR-04`"
     const codes = extractApprovalCodesFromBody(body)
     assert.deepEqual(codes, [
       "MAIL-AIEAS-1206",
       "DEV-AIEAS-1206",
       "PROD-AX-20261206",
-      "CUSTOM-MULTI-99",
+      "STEP-MULTI-99",
     ])
   })
 
