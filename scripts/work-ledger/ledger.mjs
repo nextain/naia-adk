@@ -689,10 +689,10 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       }
     };
     if (driven(item) && command === "done") {
-      assertNoUnfinishedChildren(item);
       if ((item.drive.profiled || item.drive.run?.profile) && !(await import("./drive.mjs")).verifiedDriveResult(item, l)) {
         throw new Error("A scheduled worker requires its successful terminal receipt");
       }
+      assertNoUnfinishedChildren(item);
       const address = await resultAddress(root, o.result);
       close(item, "done", { by: "result", result: address });
       if (o.reason) item.note = o.reason;
