@@ -108,6 +108,7 @@ function sanitizeEditInput(rawInput) {
 	delete cleaned.contents;
 	delete cleaned.edits;
 	delete cleaned.patch;
+	delete cleaned.patchText;
 	delete cleaned.diff;
 	delete cleaned.patch_text;
 	delete cleaned.input;
@@ -476,12 +477,21 @@ function classifyUnknownTool(base, rawName, leaf, rawInput, shouldExpandPatch) {
 	const hasCommandShape =
 		(typeof commandVal === "string" && commandVal.trim().length > 0) ||
 		(Array.isArray(commandVal) && commandVal.length > 0);
+	const isWebFetchName = leaf === "web_fetch" || leaf === "webfetch" || /__web_?fetch$/i.test(rawName);
+	if (isWebFetchName) {
+		const payloads = [{ ...base, tool_name: "WebFetch", tool_input: { ...rawInput } }];
+		if (hasCommandShape) {
+			const command = normalizeCommandText(commandVal ?? rawInput.input ?? rawInput.code);
+			payloads.push({ ...base, tool_name: "Bash", tool_input: { ...rawInput, command } });
+		}
+		return { payloads };
+	}
 	if (hasCommandShape || SHELL_NAME_RE.test(leaf)) {
 		const command = normalizeCommandText(commandVal ?? rawInput.input ?? rawInput.code);
 		return { payloads: [{ ...base, tool_name: "Bash", tool_input: { ...rawInput, command } }] };
 	}
 
-	const rawPatch = firstString(rawInput.patch, rawInput.diff);
+	const rawPatch = firstString(rawInput.patch, rawInput.patchText, rawInput.diff);
 	if (rawPatch && shouldExpandPatch) {
 		const ops = expandPatchOperations(rawPatch);
 		if (ops.length > 0) {
@@ -627,7 +637,7 @@ function translateInput(museInput, opts = {}) {
 		return { payloads: [{ ...base, tool_name: "NotebookEdit", tool_input: { ...rawInput, notebook_path } }] };
 	}
 	if (leaf === "apply_patch") {
-		const patch = firstString(rawInput.patch, rawInput.input, rawInput.diff, rawInput.command);
+		const patch = firstString(rawInput.patch, rawInput.patchText, rawInput.input, rawInput.diff, rawInput.command);
 		if (shouldExpandPatch) {
 			const ops = expandPatchOperations(patch);
 			if (!ops.length) {

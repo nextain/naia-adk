@@ -132,6 +132,7 @@ export async function createServer(config: ServerConfig) {
     beforeAssetWrite: config.beforeAssetWriteHook,
     messengerStatus,
     messengerDbPath: resolvedMessengerDbPath,
+    postGuard: config.messenger?.postGuard,
   })
   app.register(portalPublishRoutes, { prefix: "/api/portal/publish", fault: config.publishFault })
   app.register(portalTeamsRoutes, { prefix: "/api/portal/teams", dbPath: resolvedMessengerDbPath, messengerStatus })

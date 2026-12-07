@@ -885,6 +885,118 @@ async function main() {
 					"opencode notebookedit must block prod gateway URL in new_source",
 				);
 			}
+
+			// 13. [R13 HIGH-1, MEDIUM-1, MEDIUM-2] unified-diff deletions/renames, lead-guard home configs,
+			// and duplicateCodeFile apply_patch patchText coverage
+			{
+				// 13a. [R13 HIGH-1] multi-hunk unified-diff deletion of .secret.txt paired with README.md
+				const secretDeletePatch = [
+					"diff --git a/.secret.txt b/.secret.txt",
+					"--- a/.secret.txt",
+					"+++ /dev/null",
+					"@@ -1 +0,0 @@",
+					"-top-secret",
+					"diff --git a/README.md b/README.md",
+					"--- a/README.md",
+					"+++ b/README.md",
+					"@@ -1 +1 @@",
+					"-old",
+					"+new",
+				].join("\n");
+				assert.equal(
+					sessionContractGate.unboundOrdinaryMutationAllowed("apply_patch", { patchText: secretDeletePatch }, ws),
+					false,
+					"unboundOrdinaryMutationAllowed must reject unified-diff +++ /dev/null deletion even when paired with README.md",
+				);
+				const unboundSecretDel = sessionContractGate.decide({
+					cwd: ws,
+					session_id: null,
+					tool_name: "apply_patch",
+					tool_input: { patchText: secretDeletePatch },
+				}, env, deps);
+				assert.equal(unboundSecretDel?.decision, "block", "unbound session-contract-gate must block unified-diff deletion of .secret.txt");
+
+				const boundSecretDel = sessionContractGate.decide({
+					cwd: ws,
+					session_id: "ses-r13",
+					tool_name: "apply_patch",
+					tool_input: { patchText: secretDeletePatch },
+				}, env, deps);
+				assert.equal(boundSecretDel?.decision, "block", "bound session-contract-gate must block unified-diff deletion of .secret.txt");
+				assert.match(boundSecretDel.reason, /보호 경로 차단/);
+
+				// Multi-hunk unified-diff deletion of docs/design/PLAN.md paired with README.md
+				const designDeletePatch = [
+					"diff --git a/docs/design/PLAN.md b/docs/design/PLAN.md",
+					"--- a/docs/design/PLAN.md",
+					"+++ /dev/null",
+					"@@ -1 +0,0 @@",
+					"-# Plan",
+					"diff --git a/README.md b/README.md",
+					"--- a/README.md",
+					"+++ b/README.md",
+					"@@ -1 +1 @@",
+					"-old",
+					"+new",
+				].join("\n");
+				const designDocDelDirect = editPolicies.designDoc({
+					cwd: ws,
+					tool_input: { patchText: designDeletePatch },
+				}, { unlockFile: designUnlock });
+				assert.match(designDocDelDirect?.block || "", /설계 문서 편집 차단/, "edit.designDoc must block unified-diff deletion of docs/design/PLAN.md");
+
+				const unboundDesignDel = sessionContractGate.decide({
+					cwd: ws,
+					session_id: null,
+					tool_name: "apply_patch",
+					tool_input: { patchText: designDeletePatch },
+				}, env, deps);
+				assert.equal(unboundDesignDel?.decision, "block", "unbound session-contract-gate must block unified-diff deletion of docs/design/PLAN.md");
+
+				const boundDesignDel = sessionContractGate.decide({
+					cwd: ws,
+					session_id: "ses-r13",
+					tool_name: "apply_patch",
+					tool_input: { patchText: designDeletePatch },
+				}, env, deps);
+				assert.equal(boundDesignDel?.decision, "block", "bound session-contract-gate must block unified-diff deletion of docs/design/PLAN.md");
+				assert.match(boundDesignDel.reason, /설계 문서 편집 차단/);
+
+				// 13b. [R13 MEDIUM-1] lead-guard.js selfProtected home-level security configs
+				const leadGuard = require(path.join(ROOT, ".claude", "hooks", "lib", "lead-guard.js"));
+				const home = os.homedir();
+				const fakeRole = { role: "coder", dir: ws, cfg: {} };
+				for (const protectedHomeTarget of [
+					path.join(home, ".claude", "subagent-model-policy.json"),
+					path.join(home, ".claude", "allow-upper-subagent-until"),
+					path.join(home, ".claude", "cost-guard", "state.json"),
+					path.join(home, ".config", "muse", "settings.json"),
+					path.join(home, ".codex", "hooks.json"),
+					path.join(home, ".config", "opencode", "opencode.json"),
+				]) {
+					const cls = leadGuard.classify(protectedHomeTarget, fakeRole);
+					assert.equal(cls.ok, false, `lead-guard must protect ${protectedHomeTarget}`);
+					assert.equal(cls.rule, "self:protected-path", `lead-guard rule for ${protectedHomeTarget}`);
+				}
+
+				// 13c. [R13 MEDIUM-2] edit.duplicateCodeFile blocks apply_patch patchText adding foo_v2.js
+				const dupDir = path.join(ws, "src-r13-dup");
+				fs.mkdirSync(dupDir, { recursive: true });
+				fs.writeFileSync(path.join(dupDir, "foo.js"), "export const x = 1;\n");
+				const dupPatchRes = editPolicies.duplicateCodeFile({
+					cwd: ws,
+					tool_name: "apply_patch",
+					tool_input: {
+						patchText: [
+							"*** Begin Patch",
+							"*** Add File: src-r13-dup/foo_v2.js",
+							"+export const x = 2;",
+							"*** End Patch",
+						].join("\n"),
+					},
+				}, { cwd: ws });
+				assert.match(dupPatchRes?.block || "", /foo_v2\.js/, "edit.duplicateCodeFile must block apply_patch patchText adding foo_v2.js when sibling foo.js exists");
+			}
 		}
 
 		console.log("test-cross-runtime-guards: PASS");

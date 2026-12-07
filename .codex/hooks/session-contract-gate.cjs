@@ -58,6 +58,16 @@ function patchTargets(toolInput) {
 		const candidate = match[1].trim();
 		if (candidate && candidate !== "/dev/null") targets.push(candidate);
 	}
+	for (const match of patch.matchAll(/^---\s+(?:a\/)?([^\t\r\n]+?)(?:\t.*)?$/gm)) {
+		const candidate = match[1].trim();
+		if (candidate && candidate !== "/dev/null") targets.push(candidate);
+	}
+	for (const match of patch.matchAll(/^diff --git\s+a\/(.+?)\s+b\/(.+?)\s*$/gm)) {
+		const oldPath = match[1].trim();
+		const newPath = match[2].trim();
+		if (oldPath && oldPath !== "/dev/null") targets.push(oldPath);
+		if (newPath && newPath !== "/dev/null") targets.push(newPath);
+	}
 	return [...new Set(targets)];
 }
 
@@ -819,7 +829,10 @@ function unboundOrdinaryMutationAllowed(toolName, toolInput, cwd) {
 	const raw = rawToolName(toolName);
 	if (!new Set(["write", "edit", "multiedit", "notebookedit", "apply_patch", "search_replace"]).has(raw)) return false;
 	// Deletion is not recoverable from the transcript; it keeps needing a contract.
-	if (raw === "apply_patch" && /^\*\*\* Delete File:/m.test(patchSource(toolInput))) return false;
+	if (raw === "apply_patch") {
+		const patchText = patchSource(toolInput);
+		if (/^\*\*\* Delete File:/m.test(patchText) || /^\+\+\+\s+\/dev\/null(?:\s|$)/m.test(patchText)) return false;
+	}
 	const projectRoot = sessionContract.findProjectRoot(cwd);
 	const targets = fileMutationTargets(toolInput);
 	if (!projectRoot || targets.length === 0) return false;

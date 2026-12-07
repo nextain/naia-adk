@@ -223,6 +223,12 @@ function classify(target, role, opts = {}) {
 	const env = (opts && opts.env) || process.env;
 	const selfProtected = [
 		path.join(home, ".claude", "settings.json"), path.join(home, ".claude", "settings.local.json"), path.join(home, ".claude", "hooks"),
+		realPathLoose(path.join(home, ".claude", "subagent-model-policy.json")),
+		realPathLoose(path.join(home, ".claude", "allow-upper-subagent-until")),
+		realPathLoose(path.join(home, ".claude", "cost-guard")),
+		realPathLoose(path.join(home, ".config", "muse", "settings.json")),
+		realPathLoose(path.join(home, ".codex", "hooks.json")),
+		realPathLoose(path.join(home, ".config", "opencode")),
 		STATE_DIR,
 		realPathLoose(path.join(ADK_ROOT, "config", "tier-profile.json")),
 		realPathLoose(tierProfilePath(env, role)),
