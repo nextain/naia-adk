@@ -2230,7 +2230,7 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.match(scrolledUpEnHtml, /Jump to bottom/)
   })
 
-  it("renders msg-actions inline below message body (not absolute right-2) with msg-reply first", () => {
+  it("renders msg-actions floating top-right on desktop (sm:absolute) and inline on mobile with msg-reply first", () => {
     const message: Message = {
       id: "m-reply-ux",
       channel_id: "ch-1",
@@ -2262,9 +2262,10 @@ describe("대화 화면 (메신저 1차)", () => {
     const actionsMatch = html.match(/<div[^>]*data-testid="msg-actions"[^>]*>([\s\S]*?)<\/div>/)
     assert.ok(actionsMatch, "msg-actions container must be rendered")
     const actionsTag = actionsMatch[0]
-    assert.doesNotMatch(actionsTag, /\babsolute\b/, "msg-actions must not be absolutely positioned")
-    assert.doesNotMatch(actionsTag, /\bright-2\b/, "msg-actions must not be pinned to right-2")
-    assert.match(actionsTag, /\bmt-1\b/, "msg-actions should be placed in a row below message body")
+    assert.match(actionsTag, /\bsm:absolute\b/, "msg-actions must float at top-right on desktop (sm:absolute)")
+    assert.match(actionsTag, /\bsm:right-3\b/, "msg-actions must use sm:right-3 on desktop")
+    assert.match(actionsTag, /\bmt-1\b/, "msg-actions keeps mt-1 for mobile inline layout")
+    assert.match(actionsTag, /\bsm:mt-0\b/, "msg-actions resets margin-top on desktop")
     assert.match(actionsTag, /\bmax-sm:opacity-100\b/, "msg-actions must remain visible on mobile")
 
     const actionsInner = actionsMatch[1]
