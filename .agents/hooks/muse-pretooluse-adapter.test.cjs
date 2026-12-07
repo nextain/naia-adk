@@ -474,7 +474,15 @@ test("[Blocker 3] workflow tool hits subagent gates in both .muse/hooks.json and
 	assert.match(userDenyWorkflowNoOverride?.hookSpecificOutput?.permissionDecisionReason, /SUBAGENT MODEL GUARD/);
 
 	const futureIso = new Date(Date.now() + 2 * 3_600_000).toISOString();
-	writeFile(path.join(home, ".claude/allow-upper-subagent-until"), `${futureIso}\n`);
+	const policyFile = path.join(home, ".claude/subagent-model-policy.json");
+	if (fs.existsSync(policyFile)) {
+		const pol = JSON.parse(fs.readFileSync(policyFile, "utf8"));
+		pol.allowOverride = true;
+		fs.writeFileSync(policyFile, JSON.stringify(pol, null, 2));
+	}
+	const overridePath = path.join(home, ".claude/allow-upper-subagent-until");
+	writeFile(overridePath, `${futureIso}\n`);
+	fs.chmodSync(overridePath, 0o600);
 	const userAllowValid = parseDecision(runShellCommand(
 		userCmd,
 		JSON.stringify({

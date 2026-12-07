@@ -153,12 +153,27 @@ export function runDriveReviewPreflight(workDir, baseRef) {
   return evaluateReviewPreflight({ root: workDir, base: baseRef });
 }
 
-export function verifiedDriveResult(item, ledger) {
-  if (!item.drive?.run?.worker_id) return !(item.drive?.profiled || item.drive?.run?.profile);
-  const worker = trackedWorker(ledger, item);
-  if (!worker?.profile_started_at || worker.status !== "done" || worker.exit !== 0) return false;
-  if (worker.postwork_gate && worker.postwork_gate.passed !== true) return false;
-  if (worker.review_preflight && worker.review_preflight.verdict === "NOT_CLEAN") return false;
+export function verifiedDriveResult(item, ledger, { root, cfg, preflightRunner = runDriveReviewPreflight } = {}) {
+  let worker = null;
+  if (item.drive?.run?.worker_id) {
+    worker = trackedWorker(ledger, item);
+    if (!worker?.profile_started_at || worker.status !== "done" || worker.exit !== 0) return false;
+    if (worker.postwork_gate && worker.postwork_gate.passed !== true) return false;
+    if (worker.review_preflight && worker.review_preflight.verdict === "NOT_CLEAN") return false;
+  } else if (item.drive?.profiled || item.drive?.run?.profile) {
+    return false;
+  }
+  const preflightBase = item.preflight_base || worker?.preflight_base || null;
+  if (preflightBase && !worker?.review_preflight) {
+    const workDir = worker?.cwd || (root ? path.resolve(root, item.drive?.cwd ?? cfg?.cwd ?? ".") : item.drive?.cwd);
+    if (!workDir) return false;
+    try {
+      const report = preflightRunner(workDir, preflightBase);
+      if (report?.verdict === "NOT_CLEAN") return false;
+    } catch {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -234,7 +249,7 @@ const fill = (template, values) =>
     Object.hasOwn(values, key) ? values[key] : all,
   );
 
-function launchPlan(root, config, cfg, role, item, configPath) {
+export function launchPlan(root, config, cfg, role, item, configPath) {
   const d = item.drive;
   const attempt = (d.run?.attempts ?? 0) + 1;
   const dir = path.join(path.dirname(ledgerPath(root, role)), "runs", role, item.id);
@@ -251,10 +266,20 @@ function launchPlan(root, config, cfg, role, item, configPath) {
   const key = createHash("sha256").update(JSON.stringify([role, item.id, d.registered_at])).digest("hex").slice(0, 24);
   const workerId = `scheduled-${key}-${attempt}`;
   const launcher = fileURLToPath(new URL("./worker-run.mjs", import.meta.url));
-  const command = [process.execPath, launcher, "start", "--foreground", "--root", root, "--role", role,
+  const requiredSkillsArg = Array.isArray(item.required_skills)
+    ? item.required_skills.map((s) => String(s).trim()).filter(Boolean).join(",")
+    : typeof item.required_skills === "string"
+      ? item.required_skills.trim()
+      : "";
+  const command = [
+    process.execPath, launcher, "start", "--foreground", "--root", root, "--role", role,
     "--id", workerId, "--name", workerId, "--parent", item.id, "--cwd", workDir, "--prompt", promptFile,
     "--result", d.result_file, "--expected-profile", selection.binding.profile_sha256,
-    ...(configPath ? ["--config", configPath] : [])];
+    ...(item.preflight_base ? ["--preflight-base", String(item.preflight_base)] : []),
+    ...(item.verification_tier ? ["--verification-tier", String(item.verification_tier)] : []),
+    ...(requiredSkillsArg ? ["--required-skills", requiredSkillsArg] : []),
+    ...(configPath ? ["--config", configPath] : []),
+  ];
   return { attempt, dir, promptFile, workDir, values, command, binding: selection.binding, workerId };
 }
 
@@ -552,7 +577,7 @@ export async function tick({ root, config, configPath, now = Date.now(), dry = f
             }
             if (await hasContent(d.result_file)) {
               if (d.profiled && !d.run) alert(item, "result-preexisting", `예약 일꾼 기동 전에 생긴 파일: ${d.result_file}. 담당자가 결과를 확인한 경우 confirm 명령을 사용하세요.`);
-              else if (!verifiedDriveResult(item, ledger)) alert(item, "launch-failed", `예약 일꾼의 성공 종료가 확인되지 않았습니다. 실행 기록: ${d.run.log}`);
+              else if (!verifiedDriveResult(item, ledger, { root, cfg })) alert(item, "launch-failed", `예약 일꾼의 성공 종료가 확인되지 않았습니다. 실행 기록: ${d.run?.log ?? "(없음)"}`);
               else if (d.run) alert(item, "result-ready", `결과: ${d.result_file}\n읽고 닫기: done ${item.id} --result <결과 주소>`, d.run.started_at);
               else alert(item, "result-preexisting", `결과: ${d.result_file}\n일꾼을 띄운 적이 없는데 결과 파일에 내용이 있어 띄우지 않음. 맞는 결과면 done ${item.id} --result <결과 주소>, 아니면 파일을 치움.`);
               continue;

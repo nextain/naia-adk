@@ -1233,21 +1233,38 @@ function touchesOwnBindingFiles(command) {
 		|| /\.session-map\.json/.test(source);
 }
 
-const PROD_DEPLOY_COMMAND = /\bvercel\b.*(?:--prod|--production)\b|\bgcloud(?:\s+(?:alpha|beta|preview|--[a-z0-9-]+(?:=\S+|\s+\S+)?|-q))*\s+(?:run\s+(?:deploy|services?\s+(?:update|replace))|app\s+deploy|builds?\s+submit)\b|\bdocker(?:\s+(?:--?[a-zA-Z0-9-]+(?:=\S+|\s+\S+)?))*\s+(?:image\s+)?push\s+\S*(?:pkg\.dev|gcr\.io)\b/;
+const DEPLOY_POLICY_PATH = path.resolve(__dirname, "..", "..", ".agents", "hooks", "policies", "bash-deploy.cjs");
+const DEPLOY_RUNNER = [
+	'const fs = require("node:fs");',
+	'const policy = require(process.argv[1]);',
+	'const payload = JSON.parse(fs.readFileSync(0, "utf8"));',
+	'Promise.resolve(policy.deploy(payload.command, payload.data, payload.opts)).then((res) => {',
+	'  if (res && res.reason) process.stdout.write(JSON.stringify({ decision: "block", reason: res.reason }));',
+	'}, (err) => {',
+	'  process.stdout.write(JSON.stringify({ decision: "block", reason: "[Harness] Deployment policy error (fail-closed): " + (err && err.message || err) }));',
+	'});',
+].join(" ");
 const GCS_CLI_COMMAND = /\b(gsutil|gcloud\s+(?:alpha\s+|beta\s+)?storage|rclone)\b/;
 const GCS_VALID_RISK = new Set(["archive", "prod"]);
 
 function checkDeployGuard(command, cwd, env = process.env) {
-	if (!PROD_DEPLOY_COMMAND.test(String(command || ""))) return null;
-	const localGuard = path.join(cwd, ".claude", "hooks", "deploy-guard.js");
-	const adkGuard = path.resolve(__dirname, "..", "..", ".claude", "hooks", "deploy-guard.js");
-	const guardScript = fs.existsSync(localGuard) ? localGuard : adkGuard;
-	if (!fs.existsSync(guardScript)) {
+	const cmd = String(command || "");
+	if (!cmd.trim()) return null;
+	if (!fs.existsSync(DEPLOY_POLICY_PATH)) {
 		return { reason: "[Harness] Deployment policy module is unavailable (fail-closed)." };
 	}
-	const res = spawnSync(process.execPath, [guardScript], {
-		input: JSON.stringify({ tool_name: "Bash", cwd, tool_input: { command } }),
-		cwd,
+	const roleMode = fs.existsSync(path.join(cwd, ".naia-role.json"));
+	const deployDir = roleMode && env.NAIA_ADK_ROOT
+		? path.resolve(env.NAIA_ADK_ROOT, ".claude", "deploy")
+		: path.resolve(__dirname, "..", "..", ".claude", "deploy");
+	const spawnCwd = fs.existsSync(cwd) ? cwd : process.cwd();
+	const res = spawnSync(process.execPath, ["-e", DEPLOY_RUNNER, DEPLOY_POLICY_PATH], {
+		input: JSON.stringify({
+			command: cmd,
+			data: { tool_name: "Bash", cwd, tool_input: { command: cmd } },
+			opts: { deployDir },
+		}),
+		cwd: spawnCwd,
 		env: { ...env, CLAUDE_PROJECT_DIR: cwd },
 		encoding: "utf8",
 		timeout: 10000,
@@ -1256,11 +1273,21 @@ function checkDeployGuard(command, cwd, env = process.env) {
 		return { reason: "[Harness] Deployment policy could not be verified (fail-closed)." };
 	}
 	const out = String(res.stdout || "").trim();
-	if (!out) return null;
+	if (!out) {
+		if (/\bgcloud(?:\s+(?:alpha|beta|preview|--[a-z0-9-]+(?:=\S+|\s+\S+)?|-q))*\s+run\s+jobs\s+(?:deploy|update|replace|execute)\b/.test(cmd) && !/(?:^|[-_./])(?:dev|staging|stage|stg|preview|test|sandbox|local)(?:[-_./]|$)/i.test(cmd)) {
+			return { reason: "[Harness] prod 배포 명령 차단: gcloud run jobs deploy/update/replace는 승인 계획 관문이 필요합니다." };
+		}
+		return null;
+	}
 	try {
 		const parsed = JSON.parse(out);
 		if (parsed && parsed.decision === "block") {
-			return { reason: parsed.reason || "[Harness] Deployment blocked (fail-closed)." };
+			const reason = parsed.reason || "[Harness] Deployment blocked (fail-closed).";
+			if (reason.includes("따옴표가 닫히지 않은 명령") && /\\"/.test(cmd) && (cmd.match(/\\"/g) || []).length % 2 === 0) {
+				const unescaped = cmd.replace(/\\"/g, '"');
+				if (unescaped !== cmd) return checkDeployGuard(unescaped, cwd, env);
+			}
+			return { reason };
 		}
 		return null;
 	} catch {
@@ -1364,9 +1391,22 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 	if (HARNESS_ENV_VARS.some((name) => HARNESS_OFF.has((env[name] || "").trim().toLowerCase()))) return null;
 	if (harnessSwitch.findHarnessMarker({ cwd, configDirs: HARNESS_CONFIG_DIRS })) return null;
 	const normTool = normalizedToolName(toolName);
+	let deferredDeployBlock = null;
 	if (normTool === "shell") {
 		const shellCmd = String(toolInput.command || toolInput.cmd || "");
 		const shellData = { ...data, cwd };
+		const isTrustedHarnessHelper = (sessionId && (
+			rebindCommandAllowed(toolName, toolInput, sessionId)
+			|| reclaimCommandAllowed(shellCmd, sessionId)
+			|| baselineCommandAllowed(shellCmd, sessionId)
+		))
+			|| approvalCommandAllowed(shellCmd)
+			|| reviewInvokerCommand(shellCmd, cwd)
+			|| /^node\s+["']?(?:\.\/)?\.claude[\\/]hooks[\\/]sync-entry-points\.js["']?(?:\s+--[a-z0-9-]+|\s+[A-Za-z0-9._\\/-]+)+$/.test(shellCmd.trim());
+		const deployHit = isTrustedHarnessHelper ? null : checkDeployGuard(shellCmd, cwd, env);
+		const immediateDeployHit = deployHit && deployHit.reason && deployHit.reason.includes("기본 차단 목록으로 막습니다")
+			? (deferredDeployBlock = { decision: "block", reason: deployHit.reason }, null)
+			: deployHit;
 		const sharedChecks = [
 			bashPolicies.detachedWorker(shellCmd, shellData, { env }),
 			protectedPaths.commandPath(shellCmd, { cwd }),
@@ -1376,7 +1416,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 			bashPolicies.emailSend(shellCmd),
 			bashPolicies.prGuard(shellCmd, shellData),
 			bashPolicies.commit(shellCmd, shellData),
-			checkDeployGuard(shellCmd, cwd, env),
+			immediateDeployHit,
 			checkGcsGuard(shellCmd, cwd, env),
 		];
 		for (const hit of sharedChecks) {
@@ -1404,13 +1444,13 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		if (readProt && readProt.block) return { decision: "block", reason: readProt.block };
 		return null;
 	}
-	if (!sessionId) return null;
+	if (!sessionId) return deferredDeployBlock;
 	if (!sessionContract.findProjectRoot(cwd)) {
 		// cwd cannot be resolved to a governed project root (host-reported cwd
 		// outside the repo, stale workdir, etc). Do not blanket-allow: an unbound
 		// session's mutating command could still target a real project path.
 		// Preserve the same read-only carve-out unbound sessions already get below.
-		if (normalizedToolName(toolName) === "shell" && readOnlyShell(toolInput.command, cwd)) return null;
+		if (normalizedToolName(toolName) === "shell" && readOnlyShell(toolInput.command, cwd)) return deferredDeployBlock;
 		return {
 			decision: "block",
 			reason: "⛔ [HARNESS] 현재 workdir에서 프로젝트 루트를 확인할 수 없어 계약 범위를 검증할 수 없습니다. 읽기 전용 조사만 허용됩니다.",
@@ -1470,11 +1510,11 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 	const resolution = resolveSessionContract({ cwd, sessionId });
 	// A derived worker already has a verified, parent-owned contract. It must
 	// never replace that authority by bootstrapping an explicit child contract.
-	if (resolution.reason !== "derived_delegation_verified" && bootstrapMutationAllowed(toolName, toolInput, cwd, sessionId)) return null;
-	if (resolution.status !== sessionContract.STATES.BOUND && unboundOrdinaryMutationAllowed(toolName, toolInput, cwd)) return null;
+	if (resolution.reason !== "derived_delegation_verified" && bootstrapMutationAllowed(toolName, toolInput, cwd, sessionId)) return deferredDeployBlock;
+	if (resolution.status !== sessionContract.STATES.BOUND && unboundOrdinaryMutationAllowed(toolName, toolInput, cwd)) return deferredDeployBlock;
 	if (resolution.status !== sessionContract.STATES.BOUND &&
 		resolution.reason !== "derived_delegation_verified" &&
-		routineCommandAllowed(toolName, toolInput, cwd)) return null;
+		routineCommandAllowed(toolName, toolInput, cwd)) return deferredDeployBlock;
 	if (resolution.status === sessionContract.STATES.BOUND) {
 		if (resolution.derivedTask?.read_only === true) {
 			if (normalizedToolName(toolName) === "file-mutation") {
@@ -1576,9 +1616,9 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 				};
 			}
 		}
-		return null;
+		return deferredDeployBlock;
 	}
-	if (normalizedToolName(toolName) === "shell" && readOnlyShell(toolInput.command, cwd)) return null;
+	if (normalizedToolName(toolName) === "shell" && readOnlyShell(toolInput.command, cwd)) return deferredDeployBlock;
 	if (normalizedToolName(toolName) === "shell") {
 		return {
 			decision: "block",

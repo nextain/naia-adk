@@ -482,3 +482,70 @@ test('P0-3 R3-H1: auth-expired screen output flags auth-expired anomaly and aler
   assert.equal(r.degraded, true);
   assert.ok(f.sent.some(s => s.content.includes('auth-expired')));
 });
+
+test('R3-H1: heartbeat file adapter detects alive, stale, auth-expired, empty, and missing remote sessions', async () => {
+  const f = await fixture();
+  const hbPath = join(f.dir, 'heartbeat.json');
+  f.c.roles[0].adapter = { kind: 'heartbeat', path: hbPath, staleMinutes: 10 };
+
+  // Missing heartbeat file -> missing
+  const missing = await f.run({ now });
+  assert.equal(missing.rows[0].alive, 'missing');
+  assert.ok(missing.rows[0].anomalies.includes('missing'));
+
+  // Fresh alive heartbeat -> alive
+  await writeFile(hbPath, JSON.stringify({ alive: true, lastSeenAt: new Date(now - 2 * 60_000).toISOString(), authExpired: false, host: 'gpu-node-1' }));
+  const healthy = await f.run({ now });
+  assert.equal(healthy.rows[0].alive, 'alive');
+  assert.equal(healthy.rows[0].anomalies.includes('stopped'), false);
+
+  // Stale heartbeat (>= staleMinutes) -> stopped
+  await writeFile(hbPath, JSON.stringify({ alive: true, lastSeenAt: new Date(now - 11 * 60_000).toISOString(), authExpired: false, host: 'gpu-node-1' }));
+  const stale = await f.run({ now: now + 60_000 });
+  assert.equal(stale.rows[0].alive, 'stopped');
+  assert.ok(stale.rows[0].anomalies.includes('stopped'));
+
+  // Auth expired -> auth-expired
+  await writeFile(hbPath, JSON.stringify({ alive: true, lastSeenAt: new Date(now).toISOString(), authExpired: true, host: 'gpu-node-1' }));
+  const authExp = await f.run({ now: now + 120_000 });
+  assert.equal(authExp.rows[0].alive, 'auth-expired');
+  assert.ok(authExp.rows[0].anomalies.includes('auth-expired'));
+
+  // alive: false -> empty
+  await writeFile(hbPath, JSON.stringify({ alive: false, lastSeenAt: new Date(now).toISOString(), authExpired: false, host: 'gpu-node-1' }));
+  const empty = await f.run({ now: now + 180_000 });
+  assert.equal(empty.rows[0].alive, 'empty');
+  assert.ok(empty.rows[0].anomalies.includes('empty'));
+});
+
+test('R3-H1: remote adapter supports injected remoteProbe callback and config validation', async () => {
+  const f = await fixture();
+  f.c.roles[0].adapter = { kind: 'remote', host: 'worker-vm.internal', staleMinutes: 15 };
+
+  let probeState = { alive: true, lastSeenAt: now - 60_000, authExpired: false, host: 'worker-vm.internal' };
+  const remoteProbe = async () => probeState;
+
+  const ok = await f.run({ now, remoteProbe });
+  assert.equal(ok.rows[0].alive, 'alive');
+
+  probeState = { alive: true, lastSeenAt: now - 20 * 60_000, authExpired: false, host: 'worker-vm.internal' };
+  const stale = await f.run({ now: now + 60_000, remoteProbe });
+  assert.equal(stale.rows[0].alive, 'stopped');
+
+  probeState = { alive: true, lastSeenAt: now, authExpired: true, host: 'worker-vm.internal' };
+  const expired = await f.run({ now: now + 120_000, remoteProbe });
+  assert.equal(expired.rows[0].alive, 'auth-expired');
+
+  // Config validation rejects invalid remote/heartbeat configs
+  const badRel = structuredClone(f.c);
+  badRel.roles[0].adapter = { kind: 'heartbeat', path: 'relative/hb.json' };
+  assert.throws(() => validateConfig(badRel), /absolute heartbeat path required/);
+
+  const badRemote = structuredClone(f.c);
+  badRemote.roles[0].adapter = { kind: 'remote' };
+  assert.throws(() => validateConfig(badRemote), /remote adapter requires path, host, or probe/);
+
+  const badStale = structuredClone(f.c);
+  badStale.roles[0].adapter = { kind: 'remote', host: 'h1', staleMinutes: 0 };
+  assert.throws(() => validateConfig(badStale), /positive thresholds required/);
+});

@@ -166,18 +166,36 @@ test("subagent model guard blocks missing or corrupt policy and preserves model 
   for (const part of ["허용 목록:", "모델(", "안내 줄(상위 목표:)", "안내 줄(막히면 올림:)"]) assert.ok(all.includes(part), part);
 });
 
-test("subagent model override keeps brief mandatory and refuses expiry outside its window", async () => {
+test("subagent model override defaults to disabled unless policy enables allowOverride and rejects group/world-writable markers", async () => {
   const f = fixture();
   const policy = path.join(f.config, "subagent-model-policy.json");
-  fs.copyFileSync(path.join(root, "templates/claude-user-profile/subagent-model.policy.example.json"), policy);
+  const example = JSON.parse(fs.readFileSync(path.join(root, "templates/claude-user-profile/subagent-model.policy.example.json"), "utf8"));
   const marker = path.join(f.config, "allow-upper-subagent-until");
   const env = { NAIA_SUBAGENT_MODEL_POLICY: policy };
   const input = { tool_name: "Agent", tool_input: { model: "opus", prompt: "상위 목표: inspect\n막히면 올림: report" } };
+
+  // Default (allowOverride omitted) must refuse override even with a valid marker
+  fs.writeFileSync(policy, JSON.stringify(example));
+  fs.writeFileSync(marker, new Date(Date.now() + 3600000).toISOString(), { mode: 0o600 });
+  fs.chmodSync(marker, 0o600);
+  assert.equal((await invoke("subagent-model-guard.cjs", input, f, env)).decision, "block");
+
+  // Explicitly enable allowOverride in policy
+  fs.writeFileSync(policy, JSON.stringify({ ...example, allowOverride: true }));
   for (const expires of [Date.now() - 60000, Date.now() + 25 * 3600000]) {
-    fs.writeFileSync(marker, new Date(expires).toISOString());
+    fs.writeFileSync(marker, new Date(expires).toISOString(), { mode: 0o600 });
+    fs.chmodSync(marker, 0o600);
     assert.equal((await invoke("subagent-model-guard.cjs", input, f, env)).decision, "block");
   }
-  fs.writeFileSync(marker, new Date(Date.now() + 3600000).toISOString());
+  fs.writeFileSync(marker, new Date(Date.now() + 3600000).toISOString(), { mode: 0o600 });
+  if (process.platform !== "win32") {
+    // Group-writable (0o020) and world-writable (0o002) override files must be rejected
+    fs.chmodSync(marker, 0o660);
+    assert.equal((await invoke("subagent-model-guard.cjs", input, f, env)).decision, "block");
+    fs.chmodSync(marker, 0o602);
+    assert.equal((await invoke("subagent-model-guard.cjs", input, f, env)).decision, "block");
+    fs.chmodSync(marker, 0o600);
+  }
   assert.equal((await invoke("subagent-model-guard.cjs", input, f, env)), null);
   assert.equal((await invoke("subagent-model-guard.cjs", { ...input, tool_input: { model: "opus", prompt: "missing" } }, f, env)).decision, "block");
 });

@@ -12,7 +12,7 @@
         ]
       },
       {
-        "matcher": "Bash|shell_command|exec_command|(?:.*[.:/]exec_command)|(?:.*[.:/]shell_command)|Edit|Write|NotebookEdit|apply_patch",
+        "matcher": "Bash|shell_command|exec_command|(?:.*[.:/]exec_command)|(?:.*[.:/]shell_command)|Edit|Write|NotebookEdit|apply_patch|WebFetch|Read|Grep|Glob",
         "hooks": [
           {
             "type": "command",

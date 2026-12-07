@@ -49,7 +49,7 @@ assert.match(decodeWindowsCommand(stopContractHook.commandWindows), /stop_hook_u
 assert.match(decodeWindowsCommand(stopContractHook.commandWindows), /exit 0/);
 assert.ok(contextBudgetEntry,"retained-context budget guard must remain registered");
 assert.equal(contextBudgetEntry.matcher,undefined,"context budget applies to every pre-tool event");
-assert.equal(sessionContractEntry.matcher,"Bash|shell_command|exec_command|(?:.*[.:/]exec_command)|(?:.*[.:/]shell_command)|Edit|Write|NotebookEdit|apply_patch");
+assert.equal(sessionContractEntry.matcher,"Bash|shell_command|exec_command|(?:.*[.:/]exec_command)|(?:.*[.:/]shell_command)|Edit|Write|NotebookEdit|apply_patch|WebFetch|Read|Grep|Glob");
 assert.equal(spawnEntry.matcher,undefined,"spawn tool aliases require an unfiltered guard");
 assert.equal(costEntry.matcher,undefined,"lineage cost enforcement applies to every tool");
 assert.equal(enforcingEntry,costEntry,"cost check and watchdog must share the same unfiltered entry");

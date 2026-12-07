@@ -265,7 +265,8 @@ export function defaultPidProbe(pid, startToken = null) {
   return true;
 }
 
-function buildChildEnv({ env, config, role, id, parent, resultPath, unit, tool }) {
+function buildChildEnv({ env, config, role, id, parent, resultPath, unit, tool, requiredSkills }) {
+  const skillsList = parseRequiredSkillsList(requiredSkills);
   const childEnv = {
     ...env,
     LEDGER_ROLE: role,
@@ -273,6 +274,7 @@ function buildChildEnv({ env, config, role, id, parent, resultPath, unit, tool }
     ...(parent ? { LEDGER_PARENT_ID: parent } : {}),
     ...(resultPath ? { LEDGER_RESULT_FILE: resultPath } : {}),
     ...(unit ? { LEDGER_UNIT: unit } : {}),
+    ...(skillsList.length ? { LEDGER_REQUIRED_SKILLS: skillsList.join(",") } : {}),
     LEDGER_TOOL: tool,
   };
   delete childEnv[config?.provider?.token_env || "DISCORD_BOT_TOKEN"];
@@ -325,6 +327,49 @@ function assertRequiredSkillsAvailable(root, skills) {
   }
 }
 
+const STRUCTURED_RECEIPT_TIERS = new Set(["T2", "T3", "IT", "E2E"]);
+
+function isStructuredReceiptObject(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+  const hasPass =
+    obj.exit_code === 0 ||
+    obj.exitCode === 0 ||
+    String(obj.status ?? obj.result ?? "").trim().toUpperCase() === "PASS" ||
+    obj.passed === true;
+  const hasCmd =
+    (typeof obj.command === "string" && obj.command.trim().length > 0) ||
+    (typeof obj.cmd === "string" && obj.cmd.trim().length > 0) ||
+    (Array.isArray(obj.commands) && obj.commands.some((c) => typeof c === "string" && c.trim().length > 0));
+  return hasPass && hasCmd;
+}
+
+export function hasStructuredVerificationEvidence(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return false;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      if (isStructuredReceiptObject(JSON.parse(trimmed))) return true;
+    } catch {
+      /* fall through to markdown / fenced-json inspection */
+    }
+  }
+  const fencedBlocks = trimmed.matchAll(/```json\s*([\s\S]*?)```/gi);
+  for (const match of fencedBlocks) {
+    try {
+      if (isStructuredReceiptObject(JSON.parse(match[1].trim()))) return true;
+    } catch {
+      /* ignore non-receipt json blocks */
+    }
+  }
+  const hasOutcome = /\bexit[_\s-]?code\s*[:=]\s*0\b/i.test(trimmed) || /\b(?:PASS|PASSED)\b/.test(trimmed);
+  const hasCommand =
+    /`[^`\r\n]+`/.test(trimmed) ||
+    /\b(?:command|cmd)\s*[:=]\s*\S+/i.test(trimmed) ||
+    /^\s*\$\s+\S+/m.test(trimmed);
+  const hasCommitSha = /\b(?:commit(?:[_\s-]?sha)?|sha(?:256)?|rev(?:ision)?)\s*[:=#]?\s*[0-9a-f]{7,64}\b/i.test(trimmed);
+  return hasOutcome && hasCommand && hasCommitSha;
+}
+
 export async function evaluatePostworkGate({
   workCwd,
   resultPath,
@@ -361,13 +406,26 @@ export async function evaluatePostworkGate({
 
   if (verificationTier) {
     const tier = String(verificationTier).trim().toUpperCase();
-    const requiresReceipt = tier === "T2" || tier === "T3";
+    const requiresReceipt = STRUCTURED_RECEIPT_TIERS.has(tier);
     if (requiresReceipt) {
-      let hasReceipt = Boolean(typeof verificationReceipt === "string" && verificationReceipt.trim());
+      let hasReceipt = false;
+      if (typeof verificationReceipt === "string" && verificationReceipt.trim()) {
+        const trimmedReceipt = verificationReceipt.trim();
+        if (hasStructuredVerificationEvidence(trimmedReceipt)) {
+          hasReceipt = true;
+        } else {
+          try {
+            const receiptBody = await readFile(path.resolve(workCwd || process.cwd(), trimmedReceipt), "utf8");
+            hasReceipt = hasStructuredVerificationEvidence(receiptBody);
+          } catch {
+            hasReceipt = false;
+          }
+        }
+      }
       if (!hasReceipt && resultPath) {
         try {
           const body = await readFile(resultPath, "utf8");
-          hasReceipt = /(?:^|\n)#{1,3}\s+Verification\b|\bverification_tier\s*[:=]|\bverification_receipt\s*[:=]/im.test(body);
+          hasReceipt = hasStructuredVerificationEvidence(body);
         } catch {
           hasReceipt = false;
         }
@@ -450,8 +508,11 @@ export async function finishWorkerRun(
   }
 
   const endedIso = new Date(clock()).toISOString();
-  const preflightBase = opts["preflight-base"] ?? opts.preflightBase ?? existing.preflight_base ?? null;
-  const verificationTier = opts["verification-tier"] ?? opts.verificationTier ?? existing.verification_tier ?? null;
+  const parentItem = existing.parent
+    ? currentLedger.items.find((r) => r.id === existing.parent && !isWorkerItem(r))
+    : null;
+  const preflightBase = opts["preflight-base"] ?? opts.preflightBase ?? existing.preflight_base ?? parentItem?.preflight_base ?? null;
+  const verificationTier = opts["verification-tier"] ?? opts.verificationTier ?? existing.verification_tier ?? parentItem?.verification_tier ?? null;
   const verificationReceipt = opts["verification-receipt"] ?? opts.verificationReceipt ?? opts["postwork-receipt"] ?? null;
   let postworkGate = null;
   if (nextStatus === "done" && (preflightBase || verificationTier)) {
@@ -596,17 +657,48 @@ async function runSubprocessAndRecord(params, { clock = Date.now } = {}) {
   throw new Error("Empty candidate list for worker dispatch");
 }
 
+async function openWorkerPromptWithSkills(promptFile, resultMode, captureDir, requiredSkills) {
+  const skills = parseRequiredSkillsList(requiredSkills);
+  if (!skills.length) {
+    return { handle: await openWorkerPrompt(promptFile, resultMode, captureDir), cleanup: async () => {} };
+  }
+  const original = await readFile(promptFile, "utf8");
+  const skillsHeader = [
+    "[Required Skills]",
+    ...skills.map((s) => `- ${s} (.agents/skills/${s}/SKILL.md)`),
+    "",
+  ].join("\n");
+  const injected = `${skillsHeader}\n${original}`;
+  const tempDir = captureDir ? null : await mkdtemp(path.join(os.tmpdir(), "adk-prompt-skills-"));
+  const targetDir = captureDir || tempDir;
+  const injectedFile = path.join(targetDir, `prompt-skills-${randomBytes(4).toString("hex")}.md`);
+  await writeFile(injectedFile, injected, { flag: "wx", mode: 0o600 });
+  const handle = await openWorkerPrompt(injectedFile, resultMode, targetDir);
+  return {
+    handle,
+    cleanup: async () => {
+      if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      else await rm(injectedFile, { force: true }).catch(() => {});
+    },
+  };
+}
+
 async function runWorkerAttempt(
-  { root, configPath, config, role, id, parent, resultPath, unit, tool, workCwd, command, env, prompt, resultMode, stdio = ["ignore", "inherit", "inherit"] },
+  { root, configPath, config, role, id, parent, resultPath, unit, tool, workCwd, command, env, prompt, resultMode, requiredSkills, stdio = ["ignore", "inherit", "inherit"] },
   { clock, next, unavailableExitCodes },
 ) {
-  const childEnv = buildChildEnv({ env, config, role, id, parent, resultPath, unit, tool });
+  const childEnv = buildChildEnv({ env, config, role, id, parent, resultPath, unit, tool, requiredSkills });
   let child;
   let input;
+  let cleanupPrompt = async () => {};
   let capture;
   try {
     if (resultMode === "stdout" || isNativeResult(resultMode)) capture = await captureStdout(resultPath);
-    if (prompt) input = await openWorkerPrompt(prompt, resultMode, capture?.directory);
+    if (prompt) {
+      const opened = await openWorkerPromptWithSkills(prompt, resultMode, capture?.directory, requiredSkills);
+      input = opened.handle;
+      cleanupPrompt = opened.cleanup;
+    }
     child = spawn(command[0], command.slice(1), {
       cwd: workCwd,
       env: childEnv,
@@ -614,6 +706,7 @@ async function runWorkerAttempt(
     });
   } catch (error) {
     await input?.close();
+    await cleanupPrompt();
     await capture?.finish(false);
     const item = await finishWorkerRun({ root, config: configPath, role, id, exit: 127, reason: "launch-failed", note: error.message, ifRunning: true }, { clock });
     return { exitCode: 127, item, error };
@@ -627,7 +720,7 @@ async function runWorkerAttempt(
       resolve(false);
     });
   });
-  if (input) void input.close().catch(() => {});
+  if (input) void input.close().catch(() => {}).finally(() => cleanupPrompt());
 
   if (!spawned) {
     await capture?.finish(false);
@@ -772,6 +865,7 @@ export async function execWorkerRun(
       command,
       prompt: item.prompt,
       resultMode: item.profile?.result_mode,
+      requiredSkills: item.required_skills,
       ordered,
       env,
       stdio,
@@ -861,8 +955,9 @@ export async function startWorkerRun(
   } else if (!Array.isArray(command) || !command.length) {
     throw new Error("worker-run requires -- <command...>");
   }
-  if (opts["required-skills"] !== undefined) {
-    assertRequiredSkillsAvailable(root, opts["required-skills"]);
+  const requiredSkillsSet = new Set(parseRequiredSkillsList(opts["required-skills"]));
+  if (requiredSkillsSet.size > 0) {
+    assertRequiredSkillsAvailable(root, [...requiredSkillsSet]);
   }
   if (requireParent || (parent && !supervised)) {
     const ledger = await readLedger(root, role).catch(error => {
@@ -872,6 +967,7 @@ export async function startWorkerRun(
     const parentCard = ledger?.items.find((item) => item.id === parent && !isWorkerItem(item));
     if (parentCard?.required_skills) {
       assertRequiredSkillsAvailable(root, parentCard.required_skills);
+      for (const s of parseRequiredSkillsList(parentCard.required_skills)) requiredSkillsSet.add(s);
     }
     if (requireParent) {
       const { card, step, producer } = cardContext(ledger);
@@ -907,6 +1003,7 @@ export async function startWorkerRun(
       : path.resolve(root, opts.log)
     : path.join(path.dirname(ledgerPath(root, role)), "worker-runs", role, `${id}.log`);
 
+  const requiredSkills = [...requiredSkillsSet];
   if (opts.dry) {
     return {
       event: "worker-dry",
@@ -923,6 +1020,7 @@ export async function startWorkerRun(
       log: logFile,
       cwd: workCwd,
       command,
+      ...(requiredSkills.length ? { required_skills: requiredSkills } : {}),
       ...(selection ? { profile: selection.binding } : {}),
     };
   }
@@ -988,6 +1086,7 @@ export async function startWorkerRun(
         ? { dispatch_controller: { pid: process.pid, start_token: processStart(process.pid) } } : {}),
       ...(supervised ? { supervisor: { id: requestId, dispatch: supervised, attempt } } : {}),
       ...(selection ? { profile: selection.binding, prompt, ...(foreground ? { exec_claimed_at: startedIso } : {}), ...(reviewOf ? { review_of: reviewOf } : {}) } : {}),
+      ...(requiredSkills.length ? { required_skills: requiredSkills } : {}),
       ...((opts["preflight-base"] ?? parentItem?.preflight_base) ? { preflight_base: String(opts["preflight-base"] ?? parentItem.preflight_base) } : {}),
       ...((opts["verification-tier"] ?? parentItem?.verification_tier) ? { verification_tier: String(opts["verification-tier"] ?? parentItem.verification_tier).trim().toUpperCase() } : {}),
       from: {
@@ -1023,6 +1122,7 @@ export async function startWorkerRun(
         command,
         prompt,
         resultMode: selection?.binding.result_mode,
+        requiredSkills,
         ordered: selection?.ordered,
         env,
         stdio,
@@ -1239,13 +1339,39 @@ export async function reconcileWorkerRuns({
               ? { valid: false, reason: missing }
               : await inspectResultFile(item.result, item.initial_result);
             if (check.valid) {
-              planned.push({
-                id: item.id,
-                status: "done",
-                exit: 0,
-                reason: null,
-                note: item.note || "",
-              });
+              const parentItem = item.parent
+                ? ledger.items.find((r) => r.id === item.parent && !isWorkerItem(r))
+                : null;
+              const preflightBase = item.preflight_base ?? parentItem?.preflight_base ?? null;
+              const verificationTier = item.verification_tier ?? parentItem?.verification_tier ?? null;
+              let postworkGate = null;
+              if (preflightBase || verificationTier) {
+                postworkGate = await evaluatePostworkGate({
+                  workCwd: item.cwd || resolvedRoot,
+                  resultPath: item.result,
+                  preflightBase,
+                  verificationTier,
+                });
+              }
+              if (postworkGate && !postworkGate.passed) {
+                planned.push({
+                  id: item.id,
+                  status: "failed",
+                  exit: 0,
+                  reason: postworkGate.reason,
+                  note: `유닛 종료(exit 0) 후 postwork gate 실패(${postworkGate.reason})`,
+                  postworkGate,
+                });
+              } else {
+                planned.push({
+                  id: item.id,
+                  status: "done",
+                  exit: 0,
+                  reason: null,
+                  note: item.note || "",
+                  postworkGate,
+                });
+              }
             } else {
               planned.push({
                 id: item.id,
@@ -1313,6 +1439,17 @@ export async function reconcileWorkerRuns({
         target.exit = entry.exit;
         target.reason = entry.reason;
         target.launch_pending = false;
+        if (entry.postworkGate) {
+          target.postwork_gate = {
+            passed: entry.postworkGate.passed,
+            checked_at: endedIso,
+            ...(entry.postworkGate.verification_tier ? { verification_tier: entry.postworkGate.verification_tier } : {}),
+            ...(entry.postworkGate.reason ? { reason: entry.postworkGate.reason } : {}),
+          };
+          if (entry.postworkGate.review_preflight) {
+            target.review_preflight = entry.postworkGate.review_preflight;
+          }
+        }
         if (entry.note && !target.note) target.note = entry.note;
         out.closed.push({
           role,
