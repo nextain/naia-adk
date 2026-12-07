@@ -62,7 +62,7 @@ describe("section-scroll (제목·메모 이동)", () => {
         if (!sel.includes("n1")) return null
         return {
           querySelectorAll: () => [{ kind: "old" }, newest],
-        }
+        } as unknown as Element
       },
     }
     assert.equal(findFocusNoteElement(panelLike, "n1"), newest)

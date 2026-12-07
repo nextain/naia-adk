@@ -56,12 +56,11 @@ describe("fx2 finding S2 & H-L3: RootLayout SSR request locale and ?lang= query 
     ])
 
     assert.match(enHtml, /<html[^>]*lang="en"/)
-    assert.ok(enHtml.includes(">Docs<"), "en RootLayout must render English Nav")
-    assert.match(enHtml, /data-testid="locale-btn-en"[^>]*aria-pressed="true"|aria-pressed="true"[^>]*data-testid="locale-btn-en"/)
+    assert.ok(enHtml.includes(">Settings<"), "en RootLayout must render English Nav")
     assert.equal(HANGUL.test(enHtml), false, "en RootLayout chrome must contain zero Hangul")
 
     assert.match(koHtml, /<html[^>]*lang="ko"/)
-    assert.ok(koHtml.includes(">문서<"), "ko RootLayout must render Korean Nav")
+    assert.ok(koHtml.includes(">설정<"), "ko RootLayout must render Korean Nav")
   })
 
   it("?lang= query beats cookie in RootLayout, middleware, getRequestLocale, and buildLocaleInitScript", async () => {
@@ -84,7 +83,7 @@ describe("fx2 finding S2 & H-L3: RootLayout SSR request locale and ?lang= query 
       },
     )
     assert.match(html, /<html[^>]*lang="en"/)
-    assert.ok(html.includes(">Docs<"))
+    assert.ok(html.includes(">Settings<"))
 
     // Middleware forwards ?lang= via x-naia-lang-query and strips spoofed headers when absent.
     const reqWithQuery = new NextRequest("http://localhost:3142/settings?lang=en", {

@@ -4,7 +4,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { loadLedgerConfig, readLedger, safeName, isWorkerItem } from "./ledger.mjs";
-import { readAgentWorkspaceFiles } from "../../.agents/skills/manage-discord-sessions/helper/agent-context.mjs";
+import { readAgentWorkspaceFiles } from "../lib/agent-context.mjs";
 
 const MAX_NOTES_BYTES = 32 * 1024;
 export const HANDOFF_CONTEXT_TOKENS = 16 * 1024;

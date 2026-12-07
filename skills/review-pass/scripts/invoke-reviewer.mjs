@@ -60,11 +60,13 @@ const MAX_REVIEW_OUTPUT_BYTES = 1024 * 1024;
 
 let childEnvironmentHelpersPromise;
 
-function findWorkspaceRoot(start) {
+function resolveChildEnvironmentHelper(start) {
 	let current = path.resolve(start);
 	for (;;) {
-		const helper = path.join(current, ".agents", "skills", "manage-discord-sessions", "helper", "backend-child-environment.mjs");
-		if (existsSync(helper)) return current;
+		const coreHelper = path.join(current, "scripts", "lib", "backend-child-environment.mjs");
+		if (existsSync(coreHelper)) return coreHelper;
+		const legacyHelper = path.join(current, ".agents", "skills", "manage-discord-sessions", "helper", "backend-child-environment.mjs");
+		if (existsSync(legacyHelper)) return legacyHelper;
 		const parent = path.dirname(current);
 		if (parent === current) throw new Error("Alpha child-environment helper is unavailable");
 		current = parent;
@@ -73,8 +75,7 @@ function findWorkspaceRoot(start) {
 
 async function loadChildEnvironmentHelpers() {
 	if (!childEnvironmentHelpersPromise) {
-		const root = findWorkspaceRoot(path.dirname(fileURLToPath(import.meta.url)));
-		const helper = path.join(root, ".agents", "skills", "manage-discord-sessions", "helper", "backend-child-environment.mjs");
+		const helper = resolveChildEnvironmentHelper(path.dirname(fileURLToPath(import.meta.url)));
 		childEnvironmentHelpersPromise = import(pathToFileURL(helper).href);
 	}
 	return childEnvironmentHelpersPromise;

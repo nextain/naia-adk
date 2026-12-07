@@ -174,10 +174,19 @@ await writeFile(fake, `#!/usr/bin/env node\nlet input=""; process.stdin.on("data
 await invoke({ tool:"codex", repo:dir, prompt:"ONE-SHOT", atomIds:["ATOM-1"], startupMs:1000, idleMs:1000, totalMs:2000, executable:fake });
 const fail = path.join(dir, "fail.mjs");
 await writeFile(fail, '#!/usr/bin/env node\nconsole.error("token=sk-secretvalue123"); console.log(JSON.stringify({type:"error",error:{data:{message:"provider login required"}}})); process.exit(7);\n', { mode: 0o700 });
-await assert.rejects(invoke({ tool:"opencode", repo:dir, model:"azure-foundry/deepseek-v4-pro", prompt:"x", startupMs:1000, idleMs:1000, totalMs:2000, executable:fail }), (error) => error.exitCode === 7 && /provider login required/.test(error.message) && !/secretvalue/.test(error.message));
 const failSecret = path.join(dir, "fail-secret.mjs");
 await writeFile(failSecret, '#!/usr/bin/env node\nconsole.error("token=sk-secretvalue123"); process.exit(8);\n', { mode: 0o700 });
-await assert.rejects(invoke({ tool:"opencode", repo:dir, model:"azure-foundry/deepseek-v4-pro", prompt:"x", startupMs:1000, idleMs:1000, totalMs:2000, executable:failSecret }), (error) => error.exitCode === 8 && /token=<redacted>/.test(error.message) && !/secretvalue/.test(error.message));
+const savedFailHome = process.env.HOME;
+const savedFailXdg = process.env.XDG_CONFIG_HOME;
+process.env.HOME = dir;
+process.env.XDG_CONFIG_HOME = path.join(dir, "clean-xdg");
+try {
+	await assert.rejects(invoke({ tool:"opencode", repo:dir, model:"azure-foundry/deepseek-v4-pro", prompt:"x", startupMs:1000, idleMs:1000, totalMs:2000, executable:fail }), (error) => error.exitCode === 7 && /provider login required/.test(error.message) && !/secretvalue/.test(error.message));
+	await assert.rejects(invoke({ tool:"opencode", repo:dir, model:"azure-foundry/deepseek-v4-pro", prompt:"x", startupMs:1000, idleMs:1000, totalMs:2000, executable:failSecret }), (error) => error.exitCode === 8 && /token=<redacted>/.test(error.message) && !/secretvalue/.test(error.message));
+} finally {
+	if (savedFailHome === undefined) delete process.env.HOME; else process.env.HOME = savedFailHome;
+	if (savedFailXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = savedFailXdg;
+}
 const oversized = path.join(dir, "oversized.mjs");
 await writeFile(oversized, '#!/usr/bin/env node\nprocess.stdout.write("x".repeat(1024 * 1024 + 1));\n', { mode: 0o700 });
 await assert.rejects(invoke({ tool:"codex", repo:dir, prompt:"x", startupMs:1000, idleMs:1000, totalMs:2000, executable:oversized }), (error) => error.exitCode === 1 && /output exceeds/.test(error.message));
