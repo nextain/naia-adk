@@ -68,7 +68,14 @@ export function generateNoteId(now = new Date()): string {
   return `${yyyymmdd}-${hhmmss}-${rand}`
 }
 
-export function getNotesDir(adkRoot: string): string {
+export function getNotesDir(
+  adkRoot: string,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+): string {
+  const v = env?.NAIA_DOC_NOTES_DIR?.trim()
+  if (v) {
+    return path.isAbsolute(v) ? path.resolve(v) : path.resolve(adkRoot, v)
+  }
   return path.join(adkRoot, ".agents", "work", "doc-notes")
 }
 

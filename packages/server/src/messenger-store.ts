@@ -254,6 +254,7 @@ function prepareDbFiles(path: string): string | undefined {
 export class MessengerStore {
   readonly db: DatabaseSync;
   readonly permissionWarning?: string;
+  private savepointSeq = 0;
   constructor(path: string, readonly now: () => number = Date.now) {
     if (path !== ':memory:') this.permissionWarning = prepareDbFiles(path);
     this.db = new DatabaseSync(path);
@@ -821,7 +822,7 @@ export class MessengerStore {
     body: string,
     replyTo?: string,
     allowEmptyBody = false,
-    opts?: { threadRootId?: string; threadTitle?: string; threadOwnerAgentId?: string | null; txnId?: string; taskId?: string; skipTextApproval?: boolean },
+    opts?: { threadRootId?: string; threadTitle?: string; threadOwnerAgentId?: string | null; txnId?: string; taskId?: string; skipTextApproval?: boolean; attachmentIds?: string[] },
   ): { message: MessengerMessage; existed: boolean; resolvedApproval?: ResolvedApprovalResult } {
     if (typeof body !== 'string' || (!allowEmptyBody && !body.trim()) || [...body].length > 64000) fail('Invalid message body');
     if (!this.db.prepare('SELECT id FROM channels WHERE id=? AND deleted_at IS NULL').get(channelId)) fail('Channel not found',404);
@@ -842,70 +843,88 @@ export class MessengerStore {
       threadRootId = parent.thread_root_id;
     }
     const id = ulid(this.now());
-    try {
-      this.db.prepare('INSERT INTO messages(id,channel_id,author_id,author_kind,body,reply_to_id,thread_root_id,created_at,edited_at,txn_id,task_id,thread_title,thread_owner_agent_id) VALUES (?,?,?,?,?,?,?,?,NULL,?,?,?,?)')
-        .run(id,channelId,author.id,author.kind,body,replyTo ?? null,threadRootId,this.now(),opts?.txnId ?? null,opts?.taskId ?? null,opts?.threadTitle ?? null,opts?.threadOwnerAgentId ?? null);
-    } catch (err: unknown) {
-      const e = err as { code?: string; errcode?: number; message?: string } | null;
-      const errMsg = String(e?.message ?? '');
-      const isTxnUnique = Boolean(
-        opts?.txnId &&
-        (e?.code === 'SQLITE_CONSTRAINT_UNIQUE' || e?.code === 'ERR_SQLITE_ERROR' || e?.errcode === 2067) &&
-        errMsg.includes('UNIQUE constraint failed') &&
-        (errMsg.includes('txn_id') || errMsg.includes('messenger_messages_txn')),
-      );
-      if (isTxnUnique) {
-        const existing = this.findMessageByTxn(channelId, author, opts!.txnId!);
-        if (existing) return { message: existing, existed: true };
-      }
-      throw err;
-    }
-    const mentions = extractMentions(body);
-    if (mentions.length > 0) {
-      const insertMention = this.db.prepare('INSERT OR IGNORE INTO message_mentions(message_id,channel_id,mentioned_id) VALUES (?,?,?)');
-      for (const mentionedId of mentions) {
-        insertMention.run(id, channelId, mentionedId);
-      }
-    }
-    const codes = body.match(/\b(PLAN-[A-Z0-9]{6})\s+(STEP-[A-Z0-9]{6})\b/);
-    if (codes) {
-      let target = channelId === APPROVAL_CHANNEL && isApprovalForm(body) ? id : undefined;
-      if (!target && channelId === APPROVAL_CHANNEL) {
-        const previous = this.db.prepare('SELECT id,body,author_id,author_kind FROM messages WHERE channel_id=? AND id<? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1').get(channelId,id);
-        if (previous && previous.author_id === author.id && previous.author_kind === author.kind && isApprovalForm(String(previous.body))) target = String(previous.id);
-      }
-      if (target) this.db.prepare('INSERT OR IGNORE INTO approvals(message_id,plan_code,step_code) VALUES (?,?,?)').run(target,codes[1],codes[2]);
-    }
+    const sp = `sp_msg_${++this.savepointSeq}`;
     let resolvedApproval: ResolvedApprovalResult | undefined;
-    if (!opts?.skipTextApproval && author.kind === 'human' && channelId === APPROVAL_CHANNEL && !isApprovalForm(body)) {
-      const pendingReplyRow = replyTo
-        ? (this.db.prepare(
-            "SELECT a.message_id, a.plan_code, a.step_code, m.body FROM approvals a JOIN messages m ON m.id=a.message_id WHERE a.message_id=? AND a.status='pending' AND m.channel_id=? AND m.deleted_at IS NULL",
-          ).get(replyTo, APPROVAL_CHANNEL) as { message_id: string; plan_code: string; step_code: string; body: string } | undefined)
-        : undefined;
-      const parsed = parseHumanApprovalText(body, Boolean(pendingReplyRow));
-      if (parsed) {
-        const targetRow = parsed.planCode && parsed.stepCode
+    this.db.exec(`SAVEPOINT ${sp}`);
+    try {
+      try {
+        this.db.prepare('INSERT INTO messages(id,channel_id,author_id,author_kind,body,reply_to_id,thread_root_id,created_at,edited_at,txn_id,task_id,thread_title,thread_owner_agent_id) VALUES (?,?,?,?,?,?,?,?,NULL,?,?,?,?)')
+          .run(id,channelId,author.id,author.kind,body,replyTo ?? null,threadRootId,this.now(),opts?.txnId ?? null,opts?.taskId ?? null,opts?.threadTitle ?? null,opts?.threadOwnerAgentId ?? null);
+      } catch (err: unknown) {
+        const e = err as { code?: string; errcode?: number; message?: string } | null;
+        const errMsg = String(e?.message ?? '');
+        const isTxnUnique = Boolean(
+          opts?.txnId &&
+          (e?.code === 'SQLITE_CONSTRAINT_UNIQUE' || e?.code === 'ERR_SQLITE_ERROR' || e?.errcode === 2067) &&
+          errMsg.includes('UNIQUE constraint failed') &&
+          (errMsg.includes('txn_id') || errMsg.includes('messenger_messages_txn')),
+        );
+        if (isTxnUnique) {
+          this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+          this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+          const existing = this.findMessageByTxn(channelId, author, opts!.txnId!);
+          if (existing) return { message: existing, existed: true };
+        }
+        throw err;
+      }
+      const mentions = extractMentions(body);
+      if (mentions.length > 0) {
+        const insertMention = this.db.prepare('INSERT OR IGNORE INTO message_mentions(message_id,channel_id,mentioned_id) VALUES (?,?,?)');
+        for (const mentionedId of mentions) {
+          insertMention.run(id, channelId, mentionedId);
+        }
+      }
+      const codes = body.match(/\b(PLAN-[A-Z0-9]{6})\s+(STEP-[A-Z0-9]{6})\b/);
+      if (codes) {
+        let target = channelId === APPROVAL_CHANNEL && isApprovalForm(body) ? id : undefined;
+        if (!target && channelId === APPROVAL_CHANNEL) {
+          const previous = this.db.prepare('SELECT id,body,author_id,author_kind FROM messages WHERE channel_id=? AND id<? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1').get(channelId,id);
+          if (previous && previous.author_id === author.id && previous.author_kind === author.kind && isApprovalForm(String(previous.body))) target = String(previous.id);
+        }
+        if (target) this.db.prepare('INSERT OR IGNORE INTO approvals(message_id,plan_code,step_code) VALUES (?,?,?)').run(target,codes[1],codes[2]);
+      }
+      if (!opts?.skipTextApproval && author.kind === 'human' && channelId === APPROVAL_CHANNEL && !isApprovalForm(body)) {
+        const pendingReplyRow = replyTo
           ? (this.db.prepare(
-              "SELECT a.message_id, a.plan_code, a.step_code, m.body FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code=? AND a.status='pending' AND a.message_id!=? AND m.deleted_at IS NULL ORDER BY a.message_id DESC LIMIT 1",
-            ).get(APPROVAL_CHANNEL, parsed.planCode, parsed.stepCode, id) as { message_id: string; plan_code: string; step_code: string; body: string } | undefined)
-          : pendingReplyRow;
-        if (targetRow) {
-          const nextStatus = parsed.decision === 'approve' ? 'approved' : 'rejected';
-          const changed = this.db.prepare(
-            "UPDATE approvals SET status=?, decided_by=?, decided_at=? WHERE message_id=? AND status='pending'",
-          ).run(nextStatus, author.id, this.now(), targetRow.message_id);
-          if (changed.changes > 0) {
-            resolvedApproval = {
-              messageId: String(targetRow.message_id),
-              decision: parsed.decision,
-              planCode: String(targetRow.plan_code),
-              stepCode: String(targetRow.step_code),
-              body: String(targetRow.body),
-            };
+              "SELECT a.message_id, a.plan_code, a.step_code, m.body FROM approvals a JOIN messages m ON m.id=a.message_id WHERE a.message_id=? AND a.status='pending' AND m.channel_id=? AND m.deleted_at IS NULL",
+            ).get(replyTo, APPROVAL_CHANNEL) as { message_id: string; plan_code: string; step_code: string; body: string } | undefined)
+          : undefined;
+        const parsed = parseHumanApprovalText(body, Boolean(pendingReplyRow));
+        if (parsed) {
+          const targetRow = parsed.planCode && parsed.stepCode
+            ? (this.db.prepare(
+                "SELECT a.message_id, a.plan_code, a.step_code, m.body FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code=? AND a.status='pending' AND a.message_id!=? AND m.deleted_at IS NULL ORDER BY a.message_id DESC LIMIT 1",
+              ).get(APPROVAL_CHANNEL, parsed.planCode, parsed.stepCode, id) as { message_id: string; plan_code: string; step_code: string; body: string } | undefined)
+            : pendingReplyRow;
+          if (targetRow) {
+            const nextStatus = parsed.decision === 'approve' ? 'approved' : 'rejected';
+            const changed = this.db.prepare(
+              "UPDATE approvals SET status=?, decided_by=?, decided_at=? WHERE message_id=? AND status='pending'",
+            ).run(nextStatus, author.id, this.now(), targetRow.message_id);
+            if (changed.changes > 0) {
+              resolvedApproval = {
+                messageId: String(targetRow.message_id),
+                decision: parsed.decision,
+                planCode: String(targetRow.plan_code),
+                stepCode: String(targetRow.step_code),
+                body: String(targetRow.body),
+              };
+            }
           }
         }
       }
+      if (opts?.attachmentIds && opts.attachmentIds.length > 0) {
+        const attachStmt = this.db.prepare('UPDATE attachments SET message_id=? WHERE id=? AND message_id IS NULL');
+        for (const attachmentId of opts.attachmentIds) {
+          const updated = attachStmt.run(id, attachmentId);
+          if (updated.changes !== 1) fail('Attachment not found or already attached', 409);
+        }
+      }
+      this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+    } catch (err) {
+      try { this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`); } catch {}
+      try { this.db.exec(`RELEASE SAVEPOINT ${sp}`); } catch {}
+      throw err;
     }
     return { message: this.message(id,author)!, existed: false, ...(resolvedApproval ? { resolvedApproval } : {}) };
   }

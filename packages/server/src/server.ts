@@ -134,7 +134,7 @@ export async function createServer(config: ServerConfig) {
     messengerDbPath: resolvedMessengerDbPath,
   })
   app.register(portalPublishRoutes, { prefix: "/api/portal/publish", fault: config.publishFault })
-  app.register(portalTeamsRoutes, { prefix: "/api/portal/teams", dbPath: resolvedMessengerDbPath })
+  app.register(portalTeamsRoutes, { prefix: "/api/portal/teams", dbPath: resolvedMessengerDbPath, messengerStatus })
 
   if (messengerStatus.enabled) app.register(portalMessengerRoutes, { prefix: "/api/portal/messenger", ...config.messenger, adkRoot: config.root, dbPath: resolvedMessengerDbPath, status: messengerStatus })
 
