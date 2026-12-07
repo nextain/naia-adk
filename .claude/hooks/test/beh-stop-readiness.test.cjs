@@ -122,3 +122,88 @@ test("beh-stop blocks when work-ledger file in cwd has unfinished cards and allo
 		fs.rmSync(cwd, { recursive: true, force: true });
 	}
 });
+
+test("beh-stop blocks when .agents/work/ledger/<role>.json has unfinished cards and allows when closed", () => {
+	const { cwd } = makeFixture({
+		items: [{ id: "a", state: "deferred", milestones: [] }],
+	});
+	try {
+		const roleLedgerDir = path.join(cwd, ".agents", "work", "ledger");
+		fs.mkdirSync(roleLedgerDir, { recursive: true });
+		const roleLedgerFile = path.join(roleLedgerDir, "minho.json");
+		fs.writeFileSync(
+			roleLedgerFile,
+			JSON.stringify({
+				version: 1,
+				role: "minho",
+				items: [
+					{ id: "card-1", status: "running" },
+					{ id: "card-2", status: "done" },
+				],
+			}),
+		);
+
+		const blockedOut = fireStop({ cwd, session_id: SID, hook_event_name: "Stop" });
+		const parsed = JSON.parse(blockedOut);
+		assert.equal(parsed.decision, "block");
+		assert.match(parsed.reason, /1 open ledger item still pending/);
+
+		fs.writeFileSync(
+			roleLedgerFile,
+			JSON.stringify({
+				version: 1,
+				role: "minho",
+				items: [
+					{ id: "card-1", status: "done" },
+					{ id: "card-2", status: "done" },
+				],
+			}),
+		);
+		const allowOut = fireStop({ cwd, session_id: SID, hook_event_name: "Stop" });
+		assert.equal(allowOut.trim(), "");
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("beh-stop blocks when an existing work-ledger file is corrupt JSON", () => {
+	const { cwd } = makeFixture({
+		items: [{ id: "a", state: "deferred", milestones: [] }],
+	});
+	try {
+		const roleLedgerDir = path.join(cwd, ".agents", "work", "ledger");
+		fs.mkdirSync(roleLedgerDir, { recursive: true });
+		fs.writeFileSync(path.join(roleLedgerDir, "broken.json"), "{ invalid json");
+
+		const out = fireStop({ cwd, session_id: SID, hook_event_name: "Stop" });
+		assert.ok(out.trim().length > 0, "corrupt ledger must not fail open with empty output");
+		const parsed = JSON.parse(out);
+		assert.equal(parsed.decision, "block");
+		assert.match(parsed.reason, /corrupt|unreadable|broken\.json/i);
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("beh-stop fails closed with decision=block when stop_readiness_policy has a schema error", () => {
+	const { cwd } = makeFixture({
+		items: [{ id: "a", state: "deferred", milestones: [] }],
+	});
+	try {
+		const out = fireStop({
+			cwd,
+			session_id: SID,
+			hook_event_name: "Stop",
+			stop_readiness_policy: {
+				schemaVersion: 999,
+				check_open_ledger: "not-a-boolean",
+			},
+		});
+		assert.ok(out.trim().length > 0, "schema error must not fail open with empty output");
+		const parsed = JSON.parse(out);
+		assert.equal(parsed.decision, "block");
+		assert.match(parsed.reason, /fail-closed|schemaVersion|stop-readiness policy/i);
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
+});
