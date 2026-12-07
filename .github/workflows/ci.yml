@@ -52,6 +52,8 @@ jobs:
           test "$(/usr/bin/node --version)" = "$registered_node_version"
           printf 'Registered Node: %s sha256=%s source=%s\n' "$registered_node_version" "$registered_node_sha" "$registered_node_source"
       - run: pnpm test
+      - name: Real Fastify HTTP contract E2E tests (R3-H2)
+        run: pnpm --filter @naia-adk/server exec vitest run test/portal-http-contract-e2e.test.ts
       - name: Install Linux sandbox runtime
         run: |
           sudo apt-get update

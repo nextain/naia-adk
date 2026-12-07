@@ -139,6 +139,7 @@ export async function createServer(config: ServerConfig) {
   if (messengerStatus.enabled) app.register(portalMessengerRoutes, { prefix: "/api/portal/messenger", ...config.messenger, adkRoot: config.root, dbPath: resolvedMessengerDbPath, status: messengerStatus })
 
   app.get("/api/health", async () => ({
+    ok: true,
     status: "ok",
     root: config.root,
     timestamp: new Date().toISOString(),
