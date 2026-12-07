@@ -165,6 +165,7 @@ function commandWords(command) {
 const GIT_GLOBAL_OPTIONS_WITH_VALUES = new Set([
 	"-c",
 	"-C",
+	"--config-env",
 	"--git-dir",
 	"--work-tree",
 	"--namespace",
@@ -173,6 +174,7 @@ const GIT_GLOBAL_OPTIONS_WITH_VALUES = new Set([
 ]);
 
 const GIT_GLOBAL_LONG_OPTIONS_WITH_VALUES = [
+	"--config-env",
 	"--git-dir",
 	"--work-tree",
 	"--namespace",
@@ -189,6 +191,18 @@ function gitCommandRest(tokens) {
 	const rest = [];
 	for (let index = 1; index < tokens.length; index += 1) {
 		const token = String(tokens[index]);
+		if (rest.length === 0) {
+			if (
+				token === "-c" ||
+				/^-c.+/.test(token) ||
+				token === "--config-env" ||
+				token.startsWith("--config-env=") ||
+				token === "--exec-path" ||
+				token.startsWith("--exec-path=")
+			) {
+				return null;
+			}
+		}
 		if (GIT_GLOBAL_OPTIONS_WITH_VALUES.has(token)) {
 			// A missing value is malformed and must not be mistaken for a
 			// read-only command. The caller treats the unknown result as refused.
