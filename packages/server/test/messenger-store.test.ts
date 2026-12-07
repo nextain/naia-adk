@@ -1191,6 +1191,41 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
     }
   });
 
+  it('listMentions respects thread_read_cursors so thread mentions become read after markThreadRead even when channel read_cursors stays behind', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'msg-th-mention-'));
+    const dbPath = join(dir, 'messenger.db');
+    try {
+      const store = new MessengerStore(dbPath);
+      const human = { id: 'owner', kind: 'human' as const };
+      const agent = { id: 'naia', kind: 'agent' as const };
+      const ch = store.createChannel({ id: 'th-mention-ch', name: '스레드멘션', visibility: 'public' }, human);
+
+      // Human creates a thread and marks the channel read up to root
+      const { message: root } = store.createChannelThread(ch.id, human, { title: '멘션 스레드', body: '루트' });
+      store.markRead(ch.id, human, root.id);
+
+      // Agent mentions human inside the thread
+      const reply1 = store.createMessage(ch.id, agent, '@owner 스레드 확인 부탁드립니다', root.id, false, { threadRootId: root.id });
+
+      // Before markThreadRead: mention is unread and included in unreadOnly: true
+      const unreadBefore = store.listMentions(human, { unreadOnly: true });
+      expect(unreadBefore).toHaveLength(1);
+      expect(unreadBefore[0].message_id).toBe(reply1.id);
+      expect(unreadBefore[0].unread).toBe(true);
+      const allBefore = store.listMentions(human, { unreadOnly: false });
+      expect(allBefore.find((m) => m.message_id === reply1.id)?.unread).toBe(true);
+
+      // After markThreadRead (channel read_cursors remains at root.id): mention is read
+      store.markThreadRead(ch.id, root.id, human, reply1.id);
+      expect(store.listMentions(human, { unreadOnly: true })).toHaveLength(0);
+      const allAfter = store.listMentions(human, { unreadOnly: false });
+      expect(allAfter.find((m) => m.message_id === reply1.id)?.unread).toBe(false);
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   describe('immutable soft-delete audit preservation', () => {
     it('deleteMessage preserves original body in SQLite with deleted_at/deleted_by while masking general reads and excluding search', () => {
       const s = store();
