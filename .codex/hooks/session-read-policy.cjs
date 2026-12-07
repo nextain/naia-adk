@@ -151,7 +151,7 @@ function inlineShellExecution(command) {
 }
 
 function normalizedGitReadStatement(statement) {
-	const scoped = String(statement || "").match(/^git\s+(?:-C\s+(?:"[^"]+"|'[^']+'|\S+)\s+)+([\s\S]+)$/i);
+	const scoped = String(statement || "").match(/^[gG][iI][tT]\s+(?:-C\s+(?:"[^"]+"|'[^']+'|\S+)\s+)+([\s\S]+)$/);
 	return scoped ? `git ${scoped[1]}` : statement;
 }
 
@@ -206,15 +206,21 @@ function splitStatements(source) {
 		const character = text[i];
 		if (quote) {
 			current += character;
-			if (quote === '"' && character === "\\" && i + 1 < text.length) {
+			if ((quote === '"' || quote === "$'") && character === "\\" && i + 1 < text.length) {
 				current += text[++i];
 				continue;
 			}
-			if (character === quote) quote = null;
+			if ((quote === "$'" && character === "'") || character === quote) quote = null;
 			continue;
 		}
 		if (character === "\\" && i + 1 < text.length) {
 			current += character + text[++i];
+			continue;
+		}
+		if (character === "$" && text[i + 1] === "'") {
+			quote = "$'";
+			current += "$'";
+			i += 1;
 			continue;
 		}
 		if (character === '"' || character === "'") { quote = character; current += character; continue; }
@@ -224,6 +230,36 @@ function splitStatements(source) {
 	}
 	statements.push(current);
 	return statements.map((statement) => statement.trim()).filter(Boolean);
+}
+
+function statementHasRgPre(statement) {
+	const tokens = shellTokens(statement);
+	if (tokens.length === 0) return false;
+	let index = 0;
+	while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index += 1;
+	const head = path.basename(String(tokens[index] || "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
+	if (head !== "rg") return false;
+	for (let i = index + 1; i < tokens.length; i += 1) {
+		const tok = String(tokens[i] || "").toLowerCase();
+		if (tok === "--") break;
+		if (tok === "--pre" || tok.startsWith("--pre=")) return true;
+	}
+	return false;
+}
+
+function unsafeGitConfigFlag(statement) {
+	const tokens = shellTokens(statement);
+	if (tokens.length === 0) return false;
+	let index = 0;
+	while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index += 1;
+	const head = path.basename(String(tokens[index] || "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
+	if (head !== "git") return false;
+	for (let i = index + 1; i < tokens.length; i += 1) {
+		const tok = String(tokens[i] || "");
+		if (tok === "--") break;
+		if (tok === "-c" || tok.startsWith("-c=") || tok === "--config-env" || tok.startsWith("--config-env=")) return true;
+	}
+	return false;
 }
 
 function wrappedEnvironmentCommand(statement) {
@@ -244,7 +280,7 @@ function readOnlyShell(command, cwd = process.cwd()) {
 		/\$\(/.test(source) ||
 		/&&|\|\|/.test(source) ||
 		/(?:^|\s)(?:--output(?:=|\s)|-o(?:\s|$))/i.test(source) ||
-		/\brg\b[^;|\n]*(?:^|\s)--pre(?:=|\s|$)/i.test(source) ||
+		executableReadCommand(source) ||
 		/\b(?:set-content|add-content|out-file|tee|new-item|remove-item|move-item|copy-item|rename-item)\b/i.test(source) ||
 		/\bgit\s+branch\b[^;\n]*(?:\s-(?:d|D|m|M|c|C|f)\b|--delete\b|--move\b|--copy\b|--force\b|--set-upstream-to\b|--unset-upstream\b)/i.test(source) ||
 		/\bgit\s+remote\s+(?:add|remove|rm|rename|set-head|set-branches|set-url|prune|update)\b/i.test(source)
@@ -253,6 +289,7 @@ function readOnlyShell(command, cwd = process.cwd()) {
 	return statements.length > 0 && statements.every((statement) => {
 		if (trustedSessionParserCommand(statement, cwd)) return true;
 		if (wrappedEnvironmentCommand(statement)) return false;
+		if (unsafeGitConfigFlag(statement)) return false;
 		const normalized = normalizedGitReadStatement(statement);
 		return SAFE_READ_COMMANDS.some((pattern) => pattern.test(normalized));
 	});
@@ -286,7 +323,7 @@ function explicitlyScopedRead(command, cwd) {
 	}
 
 	if (!readOnlyShell(source, cwd)) return false;
-	if (/^git\s+-C\s+(?:"[^"]+"|'[^']+'|\S+)\s+/i.test(source)) return true;
+	if (/^[gG][iI][tT]\s+-C\s+(?:"[^"]+"|'[^']+'|\S+)\s+/.test(source)) return true;
 
 	// A host may ignore the requested tool workdir. Native PowerShell reads can
 	// still be trusted when the command itself pins its source with an absolute
@@ -331,7 +368,9 @@ function nestedModelRuntimeCommand(command) {
 }
 
 function executableReadCommand(command) {
-	return /\brg\b[^;|\n]*(?:^|\s)--pre(?:=|\s|$)/i.test(String(command || ""));
+	const source = String(command || "");
+	if (/\brg\b[^;|\n]*(?:^|\s)--pre(?:=|\s|$)/i.test(source)) return true;
+	return splitStatements(source).some((statement) => statementHasRgPre(statement));
 }
 
 module.exports = {

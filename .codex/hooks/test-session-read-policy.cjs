@@ -108,6 +108,34 @@ try {
 		false,
 		"explicitlyScopedRead must reject newline-smuggled mutation after cd",
 	);
+
+	// Round 20 [C-1]: ANSI-C $'...' quote-desync must never smuggle mutations past readOnlyShell
+	for (const ansiCProbe of [
+		"ls $'\\'' ; touch .agents/hooks/pwn.js",
+		"ls $'\\''\nrm -rf .agents/hooks",
+		"git status $'\\'' ; rm -rf .agents/hooks",
+	]) {
+		assert.equal(policy.readOnlyShell(ansiCProbe, repositoryRoot), false, `readOnlyShell must reject ANSI-C smuggled command: ${ansiCProbe}`);
+	}
+
+	// Round 20 [H-1]: quoted rg --pre and git -c / --config-env must be rejected
+	for (const rgProbe of [
+		"rg '--pre=sh' .",
+		'rg "--pre=sh" .',
+		"rg '--pre' sh .",
+	]) {
+		assert.equal(policy.executableReadCommand(rgProbe), true, `executableReadCommand must catch quoted rg --pre: ${rgProbe}`);
+		assert.equal(policy.readOnlyShell(rgProbe, repositoryRoot), false, `readOnlyShell must reject quoted rg --pre: ${rgProbe}`);
+	}
+	for (const gitConfigProbe of [
+		"git -c diff.external=./evil.sh diff HEAD",
+		"git -c core.fsmonitor=./evil.sh status",
+		"git -c core.pager=evil.sh log -n 1",
+		"git --config-env=core.pager=PAGER log -n 1",
+	]) {
+		assert.equal(policy.readOnlyShell(gitConfigProbe, repositoryRoot), false, `readOnlyShell must reject git -c/--config-env: ${gitConfigProbe}`);
+		assert.equal(policy.explicitlyScopedRead(gitConfigProbe, fixture), false, `explicitlyScopedRead must reject git -c/--config-env: ${gitConfigProbe}`);
+	}
 } finally {
 	fs.rmSync(fixture, { recursive: true, force: true });
 }

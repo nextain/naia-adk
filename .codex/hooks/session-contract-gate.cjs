@@ -5,6 +5,7 @@
  */
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { execFileSync } = require("child_process");
 const sessionContract = require("../../.agents/hooks/core/session-contract.js");
@@ -334,23 +335,25 @@ function ambiguousShellWrapper(command) {
 /** Remove quoted data before checking shell control grammar. A search pattern
  * such as `handleRequest\\(` is an argument, not shell grouping syntax. */
 function shellTextOutsideQuotes(command) {
+	const text = String(command || "");
 	let quote = null;
-	let escaped = false;
 	let result = "";
-	for (const character of String(command || "")) {
+	for (let i = 0; i < text.length; i += 1) {
+		const character = text[i];
 		if (quote) {
-			if (quote === '"' && escaped) {
-				escaped = false;
-				result += " ";
+			if ((quote === '"' || quote === "$'") && character === "\\" && i + 1 < text.length) {
+				i += 1;
+				result += "  ";
 				continue;
 			}
-			if (quote === '"' && character === "\\") {
-				escaped = true;
-				result += " ";
-				continue;
-			}
-			if (character === quote) quote = null;
+			if ((quote === "$'" && character === "'") || character === quote) quote = null;
 			result += " ";
+			continue;
+		}
+		if (character === "$" && text[i + 1] === "'") {
+			quote = "$'";
+			i += 1;
+			result += "  ";
 			continue;
 		}
 		if (character === '"' || character === "'") {
@@ -437,8 +440,13 @@ function parseTarArgs(tokens) {
 				if (dir) dirs.push(dir);
 				continue;
 			}
-			if (/^-C.+$/.test(token)) {
-				const dir = token.slice(2).replace(/^(?:"|')|(?:"|')$/g, "");
+			const bundledDir = token.match(/^-([A-BD-Za-eg-z]*)C(.+)$/);
+			if (bundledDir) {
+				const flags = bundledDir[1];
+				if (flags.includes("x")) isExtract = true;
+				if (/[cru]/.test(flags)) isCreate = true;
+				if (flags.includes("t")) isList = true;
+				const dir = bundledDir[2].replace(/^(?:"|')|(?:"|')$/g, "");
 				if (dir) dirs.push(dir);
 				continue;
 			}
@@ -454,6 +462,16 @@ function parseTarArgs(tokens) {
 			}
 			if (token.startsWith("--file=")) {
 				const file = token.slice("--file=".length).replace(/^(?:"|')|(?:"|')$/g, "");
+				if (file) files.push(file);
+				continue;
+			}
+			const bundledFile = token.match(/^-([A-BD-Za-eg-z]*)f(.+)$/);
+			if (bundledFile) {
+				const flags = bundledFile[1];
+				if (flags.includes("x")) isExtract = true;
+				if (/[cru]/.test(flags)) isCreate = true;
+				if (flags.includes("t")) isList = true;
+				const file = bundledFile[2].replace(/^(?:"|')|(?:"|')$/g, "");
 				if (file) files.push(file);
 				continue;
 			}
@@ -497,22 +515,48 @@ function inlineScriptCode(tokens) {
 		if (head === "python" || head === "python3") {
 			if (tok === "-c" || /^-[A-Za-z]*c$/.test(tok)) { if (i + 1 < tokens.length) snippets.push(String(tokens[++i])); continue; }
 			if (/^-c.+$/.test(tok)) { snippets.push(tok.slice(2)); continue; }
+			if (tok === "-W" || tok === "-X" || tok === "-Q" || tok === "--check-hash-based-pycs") { if (i + 1 < tokens.length) i += 1; continue; }
 		} else if (head === "node" || head === "nodejs" || head === "bun" || head === "deno") {
-			if (tok === "-e" || tok === "--eval" || tok === "-p" || tok === "--print") {
+			if (tok === "-e" || tok === "--eval" || /^-[A-Za-z]*e$/.test(tok)) {
 				if (i + 1 < tokens.length) snippets.push(String(tokens[++i]));
+				continue;
+			}
+			if (tok === "-p" || tok === "--print") {
+				if (i + 1 < tokens.length && !String(tokens[i + 1] || "").startsWith("-")) {
+					snippets.push(String(tokens[++i]));
+				}
 				continue;
 			}
 			if (tok.startsWith("--eval=")) { snippets.push(tok.slice("--eval=".length)); continue; }
 			if (tok.startsWith("--print=")) { snippets.push(tok.slice("--print=".length)); continue; }
+			if ([
+				"-r", "--require", "--import", "--loader", "--experimental-loader",
+				"-C", "--conditions", "--env-file", "--env-file-if-exists",
+				"--input-type", "--title", "--max-old-space-size", "--preload", "--config", "-c",
+			].includes(tok)) {
+				if (i + 1 < tokens.length) i += 1;
+				continue;
+			}
 		} else if (head === "ruby" || head === "perl") {
 			if (tok === "-e" || tok === "-E" || /^-[A-Za-z]*[eE]$/.test(tok)) {
 				if (i + 1 < tokens.length) snippets.push(String(tokens[++i]));
 				continue;
 			}
 			if (/^-[eE].+$/.test(tok)) { snippets.push(tok.slice(2)); continue; }
+			if ([
+				"-r", "-I", "-C", "-F", "-K", "-M", "-m", "-x",
+				"--encoding", "--external-encoding", "--internal-encoding",
+			].includes(tok)) {
+				if (i + 1 < tokens.length) i += 1;
+				continue;
+			}
 		} else if (head === "php") {
 			if (tok === "-r" || tok === "-R" || tok === "-E" || tok === "-B") {
 				if (i + 1 < tokens.length) snippets.push(String(tokens[++i]));
+				continue;
+			}
+			if (tok === "-c" || tok === "-d" || tok === "-z") {
+				if (i + 1 < tokens.length) i += 1;
 				continue;
 			}
 		} else if (head === "pwsh" || head === "powershell") {
@@ -1381,12 +1425,25 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 			if (head === "cd" || head === "pushd") {
 				let target = null;
 				let afterDash = false;
+				let sawDashTarget = false;
 				for (let idx = 1; idx < tokens.length; idx += 1) {
 					const tok = String(tokens[idx] || "");
 					if (!afterDash && tok === "--") { afterDash = true; continue; }
+					if (!afterDash && tok === "-") { sawDashTarget = true; break; }
 					if (!afterDash && tok.startsWith("-")) continue;
 					target = tok;
 					break;
+				}
+				if (sawDashTarget) {
+					target = os.homedir();
+				} else if (!target && head === "cd") {
+					target = os.homedir();
+				} else if (target === "~") {
+					target = os.homedir();
+				} else if (target && (target.startsWith("~/") || target.startsWith("~\\"))) {
+					target = path.join(os.homedir(), target.slice(2));
+				} else if (target && target.startsWith("~")) {
+					target = os.homedir();
 				}
 				if (target) {
 					if (head === "pushd") dirStack.push([...currentChdirs]);
@@ -1727,9 +1784,10 @@ function unboundOrdinaryShellAllowed(toolName, toolInput, cwd) {
 			if (isCreate && files.some((file) => !ordinaryUnboundTarget(file, stmtCwd))) return false;
 		} else if (head === "git") {
 			let idx = 1;
-			const optsWithVal = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"]);
+			const optsWithVal = new Set(["-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"]);
 			while (idx < tokens.length) {
 				const tok = String(tokens[idx]);
+				if (tok === "-c" || tok.startsWith("-c=") || tok === "--config-env" || tok.startsWith("--config-env=")) return false;
 				if (optsWithVal.has(tok)) { idx += 2; continue; }
 				if (tok.startsWith("-")) { idx += 1; continue; }
 				break;
