@@ -15,12 +15,79 @@
  */
 const fs = require("fs");
 const path = require("path");
+const { pathToFileURL } = require("url");
 let beh, rcpt;
 try {
 	beh = require(path.join(__dirname, "..", "..", ".agents", "hooks", "core", "beh-ledger.js"));
 	rcpt = require(path.join(__dirname, "..", "..", ".agents", "hooks", "core", "beh-receipts.js"));
 } catch {
 	process.exit(0);
+}
+
+const UNFINISHED_LEDGER_STATUSES = new Set([
+	"open",
+	"running",
+	"waiting_human",
+	"escalated_human",
+	"failed",
+]);
+
+function countOpenWorkLedgerCards(cwd, data) {
+	const candidates = [];
+	if (typeof data.work_ledger_path === "string" && data.work_ledger_path.trim()) {
+		candidates.push(path.resolve(cwd, data.work_ledger_path.trim()));
+	}
+	if (typeof process.env.ADK_WORK_LEDGER_PATH === "string" && process.env.ADK_WORK_LEDGER_PATH.trim()) {
+		candidates.push(path.resolve(cwd, process.env.ADK_WORK_LEDGER_PATH.trim()));
+	}
+	candidates.push(path.join(cwd, ".agents", "work-ledger", "ledger.json"));
+
+	let count = 0;
+	const seen = new Set();
+	for (const filePath of candidates) {
+		if (seen.has(filePath) || !fs.existsSync(filePath)) continue;
+		seen.add(filePath);
+		try {
+			const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+			const items = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
+			for (const item of items) {
+				if (item && UNFINISHED_LEDGER_STATUSES.has(item.status)) count += 1;
+			}
+		} catch {
+			/* ignore unreadable ledger */
+		}
+	}
+	return count;
+}
+
+function buildStopReadinessState(cwd, data, progress) {
+	const undisposedScopeCount = (progress.scope_items || []).filter((it) => !beh.DISPOSED.has(it.state)).length;
+	const workLedgerCount = countOpenWorkLedgerCards(cwd, data);
+	const merged = {
+		...(progress.stop_readiness && typeof progress.stop_readiness === "object" ? progress.stop_readiness : {}),
+		...(data.stop_readiness && typeof data.stop_readiness === "object" ? data.stop_readiness : {}),
+	};
+	const explicitOpen =
+		Number.isInteger(merged.open_ledger_count) && merged.open_ledger_count >= 0
+			? merged.open_ledger_count
+			: 0;
+	const unanswered =
+		Number.isInteger(merged.unanswered_message_count) && merged.unanswered_message_count >= 0
+			? merged.unanswered_message_count
+			: 0;
+	return {
+		open_ledger_count: explicitOpen + workLedgerCount + undisposedScopeCount,
+		unanswered_message_count: unanswered,
+		...(typeof merged.needs_infra_fix === "boolean" ? { needs_infra_fix: merged.needs_infra_fix } : {}),
+		...(typeof merged.needs_human_approval === "boolean"
+			? { needs_human_approval: merged.needs_human_approval }
+			: {}),
+	};
+}
+
+async function loadStopReadiness() {
+	const modPath = path.join(__dirname, "..", "..", "packages", "core", "stop-readiness.mjs");
+	return import(pathToFileURL(modPath).href);
 }
 
 async function main() {
@@ -84,14 +151,31 @@ async function main() {
 	}
 	const completion = rcpt.evaluateCompletion({ items: doneItems, receipts, currentClosureById });
 
-	if (result.blockTermination || result.hardStop || completion.incomplete.length > 0) {
-		const reason = [
+	const stopReadiness = await loadStopReadiness();
+	const stopPolicy =
+		data.stop_readiness_policy && typeof data.stop_readiness_policy === "object"
+			? data.stop_readiness_policy
+			: stopReadiness.DEFAULT_STOP_READINESS_POLICY;
+	const stopEval = stopReadiness.evaluateStopReadiness(buildStopReadinessState(cwd, data, progress), stopPolicy);
+	const stopDecision = stopReadiness.formatStopHookDecision(stopEval);
+
+	if (result.blockTermination || result.hardStop || completion.incomplete.length > 0 || !stopEval.allowStop) {
+		const reasons = [
 			result.hardStop ? result.hardStopReason : "[BEH] 종료 차단 (termination gate).",
 			...result.injects.filter((i) => i.invariant === "blocked_termination").map((i) => i.message),
 			...completion.incomplete.map((c) => `[BEH] 완료주장 무효 — 항목 "${c.item}": ${c.reason} (plan §3.2).`),
+		];
+		if (!stopEval.allowStop && stopDecision.reason) {
+			reasons.push(`[STOP-READINESS] ${stopDecision.reason}`);
+		}
+		reasons.push(
 			"해제: 각 항목 disposition(done/deferred/abandoned) + 유효 검증 receipt | 세션 해제(rm .claude/beh-on) | 사용자 reset(touch .claude/beh-reset).",
-		].join("\n");
-		process.stdout.write(JSON.stringify({ decision: "block", reason }));
+		);
+		const payload = { decision: "block", reason: reasons.join("\n") };
+		if (Array.isArray(stopDecision.escalations) && stopDecision.escalations.length > 0) {
+			payload.escalations = stopDecision.escalations;
+		}
+		process.stdout.write(JSON.stringify(payload));
 		process.exit(0);
 	}
 	process.exit(0); //  allow stop
