@@ -14,6 +14,7 @@ import {
   formatBytes,
   formatMessageTime,
   getMessengerStrings,
+  hasApprovalCodeContext,
   parseApprovalForm,
   safeTaskId,
   taskHref,
@@ -673,7 +674,13 @@ function MessageItemImpl({
     }
   }
   const approvalCodes =
-    !isDeleted && !editing && message.author_kind !== "human"
+    !isDeleted &&
+    !editing &&
+    message.author_kind !== "human" &&
+    hasApprovalCodeContext(message.body, {
+      channelId: message.channel_id,
+      hasApproval: Boolean(message.approval),
+    })
       ? extractApprovalCodesFromBody(message.body)
       : []
   const deletePreviewText = (() => {
