@@ -39,6 +39,18 @@ test('post-guard ignores fenced code blocks', () => {
   assert.equal(res.ok, true);
 });
 
+test('post-guard does NOT strip unclosed code fences (single-message bypass regression)', () => {
+  const unclosedPhrase = '```txt\n완벽합니다! 정말 감사합니다.';
+  const resPhrase = checkPostGuard(unclosedPhrase);
+  assert.equal(resPhrase.ok, false, 'unclosed fence must not hide banned phrase');
+  assert.equal(resPhrase.violations[0].match, '완벽합니다');
+
+  const unclosedTable = '```md\n| 항목 | 결과 |\n| --- | --- |\n| 빌드 | 통과 |';
+  const resTable = checkPostGuard(unclosedTable, { blockTables: true });
+  assert.equal(resTable.ok, false, 'unclosed fence must not hide markdown table');
+  assert.equal(resTable.violations[0].kind, 'markdown_table');
+});
+
 test('post-guard loads banned_phrases from NegativePromptsConfig file and respects enabled_scopes', () => {
   const dir = mkdtempSync(join(tmpdir(), 'post-guard-np-'));
   try {

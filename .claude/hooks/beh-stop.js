@@ -20,7 +20,34 @@ let beh, rcpt;
 try {
 	beh = require(path.join(__dirname, "..", "..", ".agents", "hooks", "core", "beh-ledger.js"));
 	rcpt = require(path.join(__dirname, "..", "..", ".agents", "hooks", "core", "beh-receipts.js"));
-} catch {
+} catch (err) {
+	let targetCwd = process.cwd();
+	try {
+		const raw = fs.readFileSync(0, "utf8");
+		if (raw && raw.trim()) {
+			const parsed = JSON.parse(raw);
+			if (parsed && typeof parsed === "object" && typeof parsed.cwd === "string" && parsed.cwd.trim()) {
+				targetCwd = parsed.cwd.trim();
+			}
+		}
+	} catch {
+		/* ignore stdin read/parse errors when core modules are already missing */
+	}
+	const checkDirs = [...new Set([targetCwd, process.cwd()])];
+	const shouldFailClosed = checkDirs.some(
+		(dir) =>
+			fs.existsSync(path.join(dir, ".claude", "beh-on")) ||
+			fs.existsSync(path.join(dir, ".naia-role.json")),
+	);
+	if (shouldFailClosed) {
+		const detail = err && err.message ? err.message : String(err || "unknown require error");
+		process.stdout.write(
+			JSON.stringify({
+				decision: "block",
+				reason: `BEH core module load failed (fail-closed): ${detail}`,
+			}),
+		);
+	}
 	process.exit(0);
 }
 

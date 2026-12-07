@@ -18,6 +18,7 @@ const sessionRecovery = require("../../.agents/harness/session-contract-recovery
 const bashPolicies = require("../../.agents/hooks/policies/bash.js");
 const editPolicies = require("../../.agents/hooks/policies/edit.js");
 const protectedPaths = require("../../.agents/hooks/policies/protected-paths.js");
+const { checkWebFetchGuard } = require("../../.agents/hooks/policies/web-fetch.js");
 const { spawnSync } = require("node:child_process");
 const {
 	executableReadCommand,
@@ -44,13 +45,17 @@ function normalizedToolName(name) {
 }
 
 function patchTargets(toolInput) {
-	const patch = String(toolInput?.patch ?? toolInput?.command ?? toolInput?.input ?? "");
+	const patch = String(toolInput?.patch ?? toolInput?.patchText ?? toolInput?.command ?? toolInput?.input ?? "");
 	const targets = [];
 	for (const match of patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File:\s+(.+?)\s*$/gm)) {
 		targets.push(match[1]);
 	}
 	for (const match of patch.matchAll(/^\*\*\* Move to:\s+(.+?)\s*$/gm)) {
 		targets.push(match[1]);
+	}
+	for (const match of patch.matchAll(/^\+\+\+\s+(?:b\/)?([^\t\r\n]+?)(?:\t.*)?$/gm)) {
+		const candidate = match[1].trim();
+		if (candidate && candidate !== "/dev/null") targets.push(candidate);
 	}
 	return targets;
 }
@@ -1369,22 +1374,6 @@ function checkGcsGuard(command, cwd, env = process.env) {
 	return null;
 }
 
-function checkWebFetchGuard(toolInput, env = process.env) {
-	const rawUrl = String(toolInput?.url || toolInput?.uri || "").trim();
-	if (!rawUrl) return null;
-	if (/^file:/i.test(rawUrl)) {
-		return { reason: "⛔ [HARNESS] WebFetch file:// 프로토콜 차단 — 로컬 파일은 Read 도구를 사용하세요." };
-	}
-	if (/\/\/(?:169\.254\.169\.254|metadata\.google\.internal|metadata\.goog)(?:[:/]|$)/i.test(rawUrl)) {
-		return { reason: "⛔ [HARNESS] WebFetch 클라우드 메타데이터 엔드포인트 접근 차단." };
-	}
-	const prodHostFrag = env.PROD_GATEWAY_HOST_FRAGMENT || "naia-gateway-";
-	if (/naia-gateway-\d{6,}\.[a-z0-9-]+\.run\.app/i.test(rawUrl) && rawUrl.includes(prodHostFrag) && !/naia-gateway-dev-/i.test(rawUrl)) {
-		return { reason: "⛔ [HARNESS] WebFetch prod 게이트웨이 접근 차단." };
-	}
-	return null;
-}
-
 function decide(data = {}, env = process.env, dependencies = {}) {
 	const resolveHookProjectRoot = dependencies.resolveHookProjectRoot || sessionContract.resolveHookProjectRoot;
 	const resolveSessionContract = dependencies.resolveSessionContract || sessionContract.resolveSessionContract;
@@ -1446,14 +1435,16 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 			toolInput.new_string,
 			toolInput.newString,
 			toolInput.newText,
+			toolInput.new_str,
 			toolInput.patch,
+			toolInput.patchText,
 			toolInput.input,
 			toolInput.command,
 		].filter((v) => typeof v === "string" && v.length > 0);
 		if (Array.isArray(toolInput.edits)) {
 			for (const e of toolInput.edits) {
 				if (!e || typeof e !== "object") continue;
-				const v = e.new_string ?? e.newString ?? e.newText ?? e.content;
+				const v = e.new_string ?? e.newString ?? e.newText ?? e.new_str ?? e.content;
 				if (typeof v === "string" && v.length > 0) patchBodyParts.push(v);
 			}
 		}
@@ -1461,10 +1452,18 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		for (const target of fileMutationTargets(toolInput)) {
 			const targetProt = protectedPaths.editPath({ cwd, tool_input: { file_path: target } }, { cwd });
 			if (targetProt && targetProt.block) return { decision: "block", reason: targetProt.block };
-			const targetProdGw = editPolicies.prodGateway({ cwd, tool_input: { file_path: target, content: patchBody } });
+			const targetProdGw = editPolicies.prodGateway({ cwd, tool_input: { file_path: target, patch: patchBody } });
 			if (targetProdGw && targetProdGw.block) return { decision: "block", reason: targetProdGw.block };
 		}
 		if (harnessOff) return null;
+		const designUnlockFile = path.join(cwd, ".claude", "design-doc-unlock");
+		const directDesign = editPolicies.designDoc({ ...data, cwd, tool_input: toolInput }, { unlockFile: designUnlockFile });
+		if (directDesign && directDesign.block) return { decision: "block", reason: directDesign.block };
+		for (const target of fileMutationTargets(toolInput)) {
+			const resolvedTarget = path.resolve(cwd, target);
+			const targetDesign = editPolicies.designDoc({ cwd, tool_input: { file_path: resolvedTarget } }, { unlockFile: designUnlockFile });
+			if (targetDesign && targetDesign.block) return { decision: "block", reason: targetDesign.block };
+		}
 	} else if (normTool === "webfetch") {
 		const fetchHit = checkWebFetchGuard(toolInput, env);
 		if (fetchHit && fetchHit.reason) return { decision: "block", reason: fetchHit.reason };

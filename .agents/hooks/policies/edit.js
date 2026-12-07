@@ -15,6 +15,22 @@ const { existsSync } = fs;
 const path = require("path");
 const { createHash } = require("crypto");
 
+function extractPatchPaths(raw) {
+	if (typeof raw !== "string" || raw.length === 0) return [];
+	const paths = [];
+	for (const match of raw.matchAll(/^\*\*\* (?:Add|Update|Delete) File:\s+(.+?)\s*$/gm)) {
+		paths.push(match[1]);
+	}
+	for (const match of raw.matchAll(/^\*\*\* Move to:\s+(.+?)\s*$/gm)) {
+		paths.push(match[1]);
+	}
+	for (const match of raw.matchAll(/^\+\+\+\s+(?:b\/)?([^\t\r\n]+?)(?:\t.*)?$/gm)) {
+		const candidate = match[1].trim();
+		if (candidate && candidate !== "/dev/null") paths.push(candidate);
+	}
+	return paths;
+}
+
 function extractTargetPaths(data) {
 	const input = data?.tool_input || data?.parameters || {};
 	const paths = [];
@@ -28,7 +44,12 @@ function extractTargetPaths(data) {
 			if (typeof p === "string" && p.length > 0) paths.push(p);
 		}
 	}
-	return paths;
+	for (const patchField of [input.patch, input.patchText, input.command, input.input]) {
+		for (const p of extractPatchPaths(patchField)) {
+			paths.push(p);
+		}
+	}
+	return [...new Set(paths)];
 }
 
 function extractEditContent(data) {
@@ -49,10 +70,11 @@ function extractEditContent(data) {
 		input.new_string,
 		input.newString,
 		input.newText,
+		input.new_str,
 	]) {
 		if (typeof field === "string" && field.length > 0) parts.push(field);
 	}
-	for (const patchField of [input.patch, input.command, input.input]) {
+	for (const patchField of [input.patch, input.patchText, input.command, input.input]) {
 		if (typeof patchField === "string" && patchField.length > 0) {
 			const extracted = extractPatchAddedLines(patchField);
 			if (extracted.length > 0) parts.push(extracted);
@@ -61,7 +83,7 @@ function extractEditContent(data) {
 	if (Array.isArray(input.edits)) {
 		for (const e of input.edits) {
 			if (!e || typeof e !== "object") continue;
-			const val = e.new_string ?? e.newString ?? e.newText ?? e.content;
+			const val = e.new_string ?? e.newString ?? e.newText ?? e.new_str ?? e.content;
 			if (typeof val === "string" && val.length > 0) parts.push(val);
 		}
 	}
@@ -124,10 +146,10 @@ function prodGateway(data) {
 		"800749e91c9a52d265927d03d0b4281052da96c898a7607d3feb9c969e6230de";
 	const sha256 = (s) => createHash("sha256").update(s, "utf8").digest("hex");
 	const contentToCheck = extractEditContent(data);
-	const nonDevContent = contentToCheck.replace(/naia-gateway-dev-[^\s"'`<>]*/gi, "");
+	const nonDevContent = contentToCheck.replace(/naia-gateway-dev-[^\s"'`<>,;)\]]*/gi, "");
 	const hasProdUrl =
-		/naia-gateway-\d{6,}\.[a-z0-9-]+\.run\.app/.test(nonDevContent) &&
-		nonDevContent.includes(PROD_GATEWAY_HOST_FRAGMENT);
+		/naia-gateway-\d{6,}\.[a-z0-9-]+\.run\.app/i.test(nonDevContent) &&
+		nonDevContent.toLowerCase().includes(PROD_GATEWAY_HOST_FRAGMENT.toLowerCase());
 	const hasProdKey = [...contentToCheck.matchAll(/[A-Za-z0-9_-]{20,}/g)].some(
 		(m) => sha256(m[0]) === PROD_MASTER_KEY_SHA256,
 	);

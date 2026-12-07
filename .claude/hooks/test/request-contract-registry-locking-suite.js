@@ -266,6 +266,43 @@ test("handleEvent blocks unbound MultiEdit, search_replace, and run_terminal_com
 	});
 	assert.equal(mixedControlMultiEdit.kind, "block", "MultiEdit mixing control input and product file in edits[] must block");
 	assert.equal(mixedControlMultiEdit.code, "request_contract_unbound");
+	// [R10 LOW-1] secondary path keys (target_file, filepath, file, filename) must also be inspected by governedControlInput
+	const claudeUnit = fxClaude.unit || start(fxClaude, "claude");
+	for (const key of ["target_file", "filepath", "file", "filename"]) {
+		const mixedTopLevel = core.handleEvent({
+			client: "claude",
+			clientVersion: CLIENT_VERSIONS.claude,
+			eventName: "PreToolUse",
+			sessionId: "S1",
+			cwd: fxClaude.cwd,
+			toolName: "Edit",
+			toolUseId: `mixed-top-${key}`,
+			toolInput: {
+				file_path: core.controlInputPath(claudeUnit, "contract"),
+				[key]: path.join(fxClaude.cwd, "src", "product.txt"),
+			},
+		});
+		assert.equal(mixedTopLevel.kind, "block", `Edit mixing control file_path with product ${key} must block`);
+		assert.equal(mixedTopLevel.code, "request_contract_unbound");
+
+		const mixedEditsKey = core.handleEvent({
+			client: "claude",
+			clientVersion: CLIENT_VERSIONS.claude,
+			eventName: "PreToolUse",
+			sessionId: "S1",
+			cwd: fxClaude.cwd,
+			toolName: "MultiEdit",
+			toolUseId: `mixed-edits-${key}`,
+			toolInput: {
+				file_path: core.controlInputPath(claudeUnit, "contract"),
+				edits: [
+					{ [key]: path.join(fxClaude.cwd, "src", "product.txt"), old_string: "x", new_string: "y" },
+				],
+			},
+		});
+		assert.equal(mixedEditsKey.kind, "block", `MultiEdit mixing control file_path with edits[].${key} must block`);
+		assert.equal(mixedEditsKey.code, "request_contract_unbound");
+	}
 	const readRes = core.handleEvent({
 		client: "codex",
 		clientVersion: CLIENT_VERSIONS.codex,

@@ -43,7 +43,7 @@ import { openRegularFile, readRegularFile } from "../publish-files.js"
 import { appendDocEditHistory } from "../doc-edit-history.js"
 import { DOC_ASSET_BODY_LIMIT, directoryFdPath, DocAssetError, saveDocAsset } from "../doc-assets.js"
 import { isLedgerRequestAllowed, queryPortalWorkLedger, type LedgerQueryParams } from "../work-ledger-portal.js"
-import { messengerEnabled } from "./portal-messenger.js"
+import { messengerEnabled, evaluateAgentPostGuard } from "./portal-messenger.js"
 import {
   clampDateRange,
   findCompanyScheduleItemById,
@@ -3531,6 +3531,21 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       }
       if (body.reply === undefined) {
         return reply.code(400).send({ error: "Agent patch must include reply" })
+      }
+      if (typeof body.reply === "string" && body.reply) {
+        const guardHeader = typeof req.headers["x-ax-post-guard"] === "string" ? req.headers["x-ax-post-guard"].trim().toLowerCase() : ""
+        const disabledByEnv = /^(0|false|off)$/i.test((process.env.NAIA_MESSENGER_POST_GUARD ?? "").trim())
+        if (guardHeader === "enforce" || !disabledByEnv) {
+          let violations: string[]
+          try {
+            violations = evaluateAgentPostGuard(body.reply)
+          } catch (err: any) {
+            return reply.code(500).send({ statusCode: 500, error: "Internal Server Error", message: `Post guard policy error: ${String(err?.message ?? err)}` })
+          }
+          if (violations.length > 0) {
+            return reply.code(422).send({ statusCode: 422, error: "Unprocessable Entity", message: `Post guard blocked message: ${violations.join("; ")}` })
+          }
+        }
       }
     }
 

@@ -155,6 +155,15 @@
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/subagent-spawn-guard.js\""
           }
         ]
+      },
+      {
+        "matcher": "WebFetch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/web-fetch-guard.js\""
+          }
+        ]
       }
     ],
     "SessionStart": [

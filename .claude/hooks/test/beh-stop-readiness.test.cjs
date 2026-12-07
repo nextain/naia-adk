@@ -329,3 +329,44 @@ test("beh-stop scans central $NAIA_ADK_ROOT/.agents/work/ledger/*.json when .nai
 		fs.rmSync(adkRoot, { recursive: true, force: true });
 	}
 });
+
+test("beh-stop fails closed when core BEH modules fail to load and .claude/beh-on or .naia-role.json exists", () => {
+	const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "beh-stop-missing-core-"));
+	const behOnDir = fs.mkdtempSync(path.join(os.tmpdir(), "beh-stop-beh-on-"));
+	const roleDir = fs.mkdtempSync(path.join(os.tmpdir(), "beh-stop-role-"));
+	const plainDir = fs.mkdtempSync(path.join(os.tmpdir(), "beh-stop-plain-core-"));
+	try {
+		const isolatedHookDir = path.join(isolatedRoot, ".claude", "hooks");
+		fs.mkdirSync(isolatedHookDir, { recursive: true });
+		const isolatedHook = path.join(isolatedHookDir, "beh-stop.js");
+		fs.copyFileSync(HOOK_PATH, isolatedHook);
+
+		fs.mkdirSync(path.join(behOnDir, ".claude"), { recursive: true });
+		fs.writeFileSync(path.join(behOnDir, ".claude", "beh-on"), "");
+		fs.writeFileSync(path.join(roleDir, ".naia-role.json"), JSON.stringify({ role: "minho" }));
+
+		for (const [label, targetDir] of [["beh-on", behOnDir], ["role", roleDir]]) {
+			const out = execFileSync(process.execPath, [isolatedHook], {
+				cwd: plainDir,
+				input: JSON.stringify({ cwd: targetDir, session_id: SID, hook_event_name: "Stop" }),
+				encoding: "utf8",
+			});
+			assert.ok(out.trim().length > 0, `${label}: missing core module must fail closed`);
+			const parsed = JSON.parse(out);
+			assert.equal(parsed.decision, "block");
+			assert.match(parsed.reason, /BEH core module load failed \(fail-closed\)/);
+		}
+
+		const plainOut = execFileSync(process.execPath, [isolatedHook], {
+			cwd: plainDir,
+			input: JSON.stringify({ cwd: plainDir, session_id: SID, hook_event_name: "Stop" }),
+			encoding: "utf8",
+		});
+		assert.equal(plainOut.trim(), "", "plain dir without beh-on or .naia-role.json should exit 0 silently");
+	} finally {
+		fs.rmSync(isolatedRoot, { recursive: true, force: true });
+		fs.rmSync(behOnDir, { recursive: true, force: true });
+		fs.rmSync(roleDir, { recursive: true, force: true });
+		fs.rmSync(plainDir, { recursive: true, force: true });
+	}
+});

@@ -16,7 +16,7 @@ export const DEFAULT_BANNED_PHRASES = Object.freeze([
   '정말 감사합니다',
 ]);
 
-const FENCED_CODE_RE = /(^|\r?\n)([ \t]*)(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:\r?\n[ \t]*\3[ \t]*(?=\r?\n|$)|$)/g;
+const FENCED_CODE_RE = /(^|\r?\n)([ \t]*)(`{3,}|~{3,})[^\r\n]*\r?\n(?:[\s\S]*?\r?\n)?[ \t]*\3[ \t]*(?=\r?\n|$)/g;
 const MARKDOWN_TABLE_RE = /^[ \t]*\|?.+\|.+\r?\n[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/m;
 const PRECEDING_WORD_CHAR_RE = /[가-힣A-Za-z0-9]/;
 
