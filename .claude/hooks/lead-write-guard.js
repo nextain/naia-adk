@@ -437,7 +437,7 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 		const a = abs(w); if (a) t.push({ path: a, wholeWorktreeRemove });
 	};
 	const heredocs = clause.heredocs || (clause.clause && clause.clause.heredocs);
-	for (const [p] of writtenPaths(argv, dir, command, clause.dirKnown, heredocs)) t.push({ path: p, wholeWorktreeRemove: false });
+	for (const [p] of writtenPaths(argv, dir, command, clause.dirKnown, heredocs, new Map(), clause.redirDir ?? dir, clause.redirDirKnown ?? clause.dirKnown)) t.push({ path: p, wholeWorktreeRemove: false });
 	if (head === "rm") {
 		const dd = argv.indexOf("--");
 		const flags = (dd >= 0 ? argv.slice(1, dd) : argv.slice(1)).filter((a) => a.startsWith("-"));

@@ -1790,6 +1790,177 @@ async function main() {
 						const rgOut = rgRes.stdout.trim() ? JSON.parse(rgRes.stdout.trim()) : null;
 						assert.equal(rgOut?.decision, "block", `.codex/hooks/remote-identity-gate.cjs must block ${toolName}`);
 					}
+
+					// 19. Round 19 adversarial audit regression tests ([HIGH-1]..[HIGH-3], [MEDIUM-1], [LOW-2])
+					{
+						// 19a. [HIGH-1] lead-write-guard.js: parent-cwd redirection with env -C ../outside
+						const r19LeadParent = path.join(tmpBase, "r19-lead-parent");
+						const r19LeadRepo = path.join(r19LeadParent, "repo");
+						const r19LeadOutside = path.join(r19LeadParent, "outside");
+						fs.mkdirSync(path.join(r19LeadRepo, ".git"), { recursive: true });
+						fs.mkdirSync(path.join(r19LeadRepo, "src"), { recursive: true });
+						fs.mkdirSync(r19LeadOutside, { recursive: true });
+						fs.writeFileSync(path.join(r19LeadRepo, ".naia-role.json"), JSON.stringify({ role: "lead", lead_guard: { enabled: true, allow: ["docs/**"] } }));
+						const leadGuardHook = path.join(ROOT, ".claude", "hooks", "lead-write-guard.js");
+						const leadRes = spawnSync(process.execPath, [leadGuardHook], {
+							input: JSON.stringify({
+								cwd: r19LeadRepo,
+								tool_name: "Bash",
+								tool_input: { command: "env -C ../outside echo pwn > src/app.js" },
+							}),
+							cwd: r19LeadRepo,
+							encoding: "utf8",
+						});
+						assert.equal(leadRes.status, 0, leadRes.stderr);
+						const leadOut = leadRes.stdout.trim() ? JSON.parse(leadRes.stdout.trim()) : null;
+						assert.equal(leadOut?.decision, "block", "lead-write-guard.js must block env -C ../outside echo pwn > src/app.js");
+
+						// 19b. [HIGH-2] session-contract-gate.cjs: chained cd/pushd/popd tracking across sequential statements
+						for (const cdProbe of [
+							"cd .agents/hooks && touch pwn.js",
+							"cd .agents/hooks; tee pwn.js",
+							"pushd .agents/hooks && touch pwn.js",
+							"cd .agents/hooks && echo hi > pwn.js",
+							'bash -c "cd .agents/hooks && touch pwn.js"',
+						]) {
+							assert.equal(
+								sessionContractGate.unboundOrdinaryShellAllowed("Bash", { command: cdProbe }, ws),
+								false,
+								`unboundOrdinaryShellAllowed must block R19 [HIGH-2] probe: ${cdProbe}`,
+							);
+							assert.equal(
+								sessionContractGate.routineCommandAllowed("Bash", { command: cdProbe }, ws),
+								false,
+								`routineCommandAllowed must block R19 [HIGH-2] probe: ${cdProbe}`,
+							);
+						}
+
+						// BOUND mode with allowed_paths: ["session-contract-gate.js"]
+						const boundDepsR19 = {
+							...deps,
+							resolveSessionContract: () => ({
+								status: "BOUND",
+								reason: "bound_active",
+								projectRoot: ws,
+								contract: {
+									contract_id: "r19-bound",
+									allowed_paths: ["session-contract-gate.js"],
+									allowed_shell_commands: [],
+								},
+								progress: {},
+							}),
+						};
+						const boundCdProbe = sessionContractGate.decide({
+							cwd: ws,
+							session_id: "ses-r19-bound",
+							tool_name: "Bash",
+							tool_input: { command: "cd .claude/hooks && echo x > session-contract-gate.js" },
+						}, env, boundDepsR19);
+						assert.equal(boundCdProbe?.decision, "block", "BOUND session-contract-gate must block cd .claude/hooks && echo x > session-contract-gate.js");
+
+						// 19c. [HIGH-3] <(...) / >(...) process substitutions, tar -C, inline SCRIPT_INTERPRETERS
+						for (const procSubProbe of [
+							"cat <(touch .agents/hooks/pwn.js)",
+							"echo x >(tee .agents/hooks/pwn.js)",
+							"cat <(cd .agents/hooks && touch pwn.js)",
+						]) {
+							assert.equal(
+								sessionContractGate.unboundOrdinaryShellAllowed("Bash", { command: procSubProbe }, ws),
+								false,
+								`unboundOrdinaryShellAllowed must block process substitution: ${procSubProbe}`,
+							);
+							assert.equal(
+								sessionContractGate.routineCommandAllowed("Bash", { command: procSubProbe }, ws),
+								false,
+								`routineCommandAllowed must block process substitution: ${procSubProbe}`,
+							);
+							const boundProcSub = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r19-bound",
+								tool_name: "Bash",
+								tool_input: { command: procSubProbe },
+							}, env, boundDepsR19);
+							assert.equal(boundProcSub?.decision, "block", `BOUND session-contract-gate must block process substitution: ${procSubProbe}`);
+						}
+
+						for (const tarProbe of [
+							"tar -xf evil.tar -C .agents/hooks",
+							"tar -xf evil.tar --directory=.agents/hooks",
+							"tar -xf evil.tar --directory .agents/hooks",
+						]) {
+							assert.equal(
+								sessionContractGate.unboundOrdinaryShellAllowed("Bash", { command: tarProbe }, ws),
+								false,
+								`unboundOrdinaryShellAllowed must block tar -C governed: ${tarProbe}`,
+							);
+							assert.equal(
+								sessionContractGate.routineCommandAllowed("Bash", { command: tarProbe }, ws),
+								false,
+								`routineCommandAllowed must block tar -C governed: ${tarProbe}`,
+							);
+							const boundTar = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r19-bound",
+								tool_name: "Bash",
+								tool_input: { command: tarProbe },
+							}, env, boundDepsR19);
+							assert.equal(boundTar?.decision, "block", `BOUND session-contract-gate must block tar -C governed: ${tarProbe}`);
+						}
+
+						for (const inlineProbe of [
+							`python3 -c "open('.agents/hooks/pwn.js','w').write('x')"`,
+							`node -e "require('fs').writeFileSync('outside.txt','x')"`,
+							`node --eval "require('fs').unlinkSync('x')"`,
+							`ruby -e "File.open('x','w'){}"`,
+							`perl -e "unlink '.agents/hooks/pwn.js'"`,
+							`php -r "file_put_contents('x','y');"`,
+						]) {
+							assert.equal(
+								sessionContractGate.unboundOrdinaryShellAllowed("Bash", { command: inlineProbe }, ws),
+								false,
+								`unboundOrdinaryShellAllowed must block mutating inline script: ${inlineProbe}`,
+							);
+							assert.equal(
+								sessionContractGate.routineCommandAllowed("Bash", { command: inlineProbe }, ws),
+								false,
+								`routineCommandAllowed must block mutating inline script: ${inlineProbe}`,
+							);
+							const boundInline = sessionContractGate.decide({
+								cwd: ws,
+								session_id: "ses-r19-bound",
+								tool_name: "Bash",
+								tool_input: { command: inlineProbe },
+							}, env, boundDepsR19);
+							assert.equal(boundInline?.decision, "block", `BOUND session-contract-gate must block mutating inline script: ${inlineProbe}`);
+						}
+						assert.equal(
+							sessionContractGate.routineCommandAllowed("Bash", { command: 'node -e "console.log(1)"' }, ws),
+							true,
+							"read-only inline node -e must remain allowed",
+						);
+
+						// 19d. [MEDIUM-1] templates/claude-user-profile/settings.json subagent matchers
+						const claudeSettings = JSON.parse(fs.readFileSync(path.join(ROOT, "templates", "claude-user-profile", "settings.json"), "utf8"));
+						const subagentEntries = [
+							...claudeSettings.hooks.PreToolUse.filter((e) => e.hooks?.some((h) => /subagent-(?:spawn|model)-guard/.test(h.command))),
+							...claudeSettings.hooks.PostToolUse.filter((e) => e.hooks?.some((h) => /subagent-spawn-guard/.test(h.command))),
+							...claudeSettings.hooks.PostToolUseFailure.filter((e) => e.hooks?.some((h) => /subagent-spawn-guard/.test(h.command))),
+						];
+						assert.equal(subagentEntries.length, 4, "expected 4 subagent guard matcher entries in claude-user-profile/settings.json");
+						for (const entry of subagentEntries) {
+							const rx = new RegExp(`^(?:${entry.matcher})$`);
+							for (const toolName of ["Task", "Agent", "Workflow", "functions.Task", "functions.Agent", "functions.Workflow", "mcp__x__spawn_agent", "mcp__x__workflow"]) {
+								assert.ok(rx.test(toolName), `claude-user-profile matcher ${entry.matcher} must match ${toolName}`);
+							}
+						}
+
+						// 19e. [LOW-2] templates/muse-user-profile/settings.json & .muse/hooks.json apply_patch coverage
+						const museProfileCmd = JSON.parse(fs.readFileSync(path.join(ROOT, "templates", "muse-user-profile", "settings.json"), "utf8")).hooks.PreToolUse[0].hooks[0].command;
+						assert.match(museProfileCmd, /--when "[^"]*apply_patch[^"]*" --hook "[^"]*prod-gateway-guard\.js"/, "muse-user-profile must include apply_patch for prod-gateway-guard.js");
+						const museHooksCmd = JSON.parse(fs.readFileSync(path.join(ROOT, ".muse", "hooks.json"), "utf8")).hooks.PreToolUse[0].hooks[0].command;
+						assert.match(museHooksCmd, /--when "[^"]*apply_patch[^"]*" --hook "[^"]*design-doc-guard\.js" "[^"]*prod-gateway-guard\.js"/, ".muse/hooks.json must include apply_patch for design-doc-guard.js and prod-gateway-guard.js");
+						assert.match(museHooksCmd, /--when "[^"]*apply_patch[^"]*" --hook "[^"]*copy-file-guard\.js" "[^"]*protected-path-guard\.js"/, ".muse/hooks.json must include apply_patch for copy-file-guard.js and protected-path-guard.js");
+					}
 				}
 			}
 		}

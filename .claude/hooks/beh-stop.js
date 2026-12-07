@@ -60,7 +60,28 @@ const UNFINISHED_LEDGER_STATUSES = new Set([
 ]);
 
 function scanWorkLedgerDir(workLedgerDir, candidates, corruptFiles) {
-	if (!fs.existsSync(workLedgerDir)) return;
+	let st;
+	try {
+		st = fs.lstatSync(workLedgerDir);
+	} catch (err) {
+		if (err && err.code === "ENOENT") return;
+		corruptFiles.push({ file: workLedgerDir, error: err && err.message ? err.message : String(err) });
+		return;
+	}
+	if (st.isSymbolicLink()) {
+		try {
+			if (!fs.statSync(workLedgerDir).isDirectory()) {
+				corruptFiles.push({ file: workLedgerDir, error: "work ledger directory symlink does not resolve to a directory" });
+				return;
+			}
+		} catch (err) {
+			corruptFiles.push({ file: workLedgerDir, error: err && err.message ? err.message : String(err) });
+			return;
+		}
+	} else if (!st.isDirectory()) {
+		corruptFiles.push({ file: workLedgerDir, error: "work ledger path is not a directory" });
+		return;
+	}
 	try {
 		const entries = fs
 			.readdirSync(workLedgerDir, { withFileTypes: true })
