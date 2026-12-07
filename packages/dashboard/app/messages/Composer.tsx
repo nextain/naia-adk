@@ -185,10 +185,13 @@ export function shouldClearDraftAfterSend(
   currentDraft: Pick<ComposerDraft, "text" | "textRevision">,
   sentTextRevision: number,
   sentBody: string,
+  userEditedSinceSend = false,
 ): boolean {
   if (currentDraft.textRevision === sentTextRevision) return true
   const trimmed = currentDraft.text.trim()
-  if (trimmed === sentBody || trimmed === "") return true
+  if (trimmed === "") return true
+  if (userEditedSinceSend) return false
+  if (trimmed === sentBody) return true
   return false
 }
 
@@ -238,6 +241,10 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
   const areaRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const sendingRef = useRef(false)
+  const composingRef = useRef(false)
+  const userEditedSinceSendRef = useRef(false)
+  const sendTickClearedRef = useRef(true)
+  const sentBodyRef = useRef("")
   const [recording, setRecording] = useState(false)
   const [recordingSeconds, setRecordingSeconds] = useState(0)
   const recorderRef = useRef<MediaRecorder | null>(null)
@@ -502,6 +509,12 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
     const body = text.trim()
     if ((!body && files.length === 0) || sending || uploading > 0) return
     sendingRef.current = true
+    userEditedSinceSendRef.current = false
+    sentBodyRef.current = body
+    sendTickClearedRef.current = false
+    setTimeout(() => {
+      sendTickClearedRef.current = true
+    }, 0)
     const txnId = resolveSendTxnId({ pendingTxnId })
     const sentTextRevision = textRevision
     const submittedFiles = [...files]
@@ -526,8 +539,9 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
         setLocalSentHistory((prev) => [body, ...prev].slice(0, 50))
       }
       historyStateRef.current = { index: -1, savedDraft: "" }
+      const userEditedSinceSend = userEditedSinceSendRef.current
       setDraft((p) => {
-        const clear = shouldClearDraftAfterSend(p, sentTextRevision, body)
+        const clear = shouldClearDraftAfterSend(p, sentTextRevision, body, userEditedSinceSend)
         return {
           ...p,
           text: clear ? "" : p.text,
@@ -542,6 +556,8 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
       setDraft((p) => restoreDraftOnSendError(p, body, submittedFiles, txnId, errorMessage))
     } finally {
       sendingRef.current = false
+      userEditedSinceSendRef.current = false
+      sendTickClearedRef.current = true
       setSending(false)
     }
   }
@@ -812,7 +828,25 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
           rows={1}
           value={text}
           placeholder={placeholder}
+          onCompositionStart={() => {
+            composingRef.current = true
+          }}
+          onCompositionEnd={() => {
+            queueMicrotask(() => {
+              composingRef.current = false
+            })
+          }}
           onChange={(e) => {
+            if (sendingRef.current) {
+              const inputType = (e.nativeEvent as InputEvent | undefined)?.inputType
+              const isImeEcho =
+                composingRef.current ||
+                inputType === "insertCompositionText" ||
+                (!sendTickClearedRef.current && e.target.value.trim() === sentBodyRef.current)
+              if (!isImeEcho) {
+                userEditedSinceSendRef.current = true
+              }
+            }
             historyStateRef.current = { index: -1, savedDraft: "" }
             setText(e.target.value)
             setCaret(e.target.selectionStart ?? e.target.value.length)
