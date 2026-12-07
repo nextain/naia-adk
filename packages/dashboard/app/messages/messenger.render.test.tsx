@@ -3024,6 +3024,75 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.doesNotMatch(itemBlock, /setMentionsOpen\(false\)/, "clicking mention-inbox-item must keep mentions panel open")
   })
 
+  it("markChannelMentionsReadInList, resolveMentionChannelLabel, and mentions-inbox-panel channel name rendering", async () => {
+    const mod = (await import("./MessengerView.tsx")) as any
+    assert.equal(typeof mod.markChannelMentionsReadInList, "function", "markChannelMentionsReadInList must be exported")
+    assert.equal(typeof mod.resolveMentionChannelLabel, "function", "resolveMentionChannelLabel must be exported")
+
+    const sampleChannels = [
+      { id: "ch-01m8ycdtyezarsc5e373", name: "ax사업", kind: "channel" as const },
+      { id: "dm-01m8dm", name: "naia", kind: "dm" as const },
+    ]
+    assert.equal(mod.resolveMentionChannelLabel("ch-01m8ycdtyezarsc5e373", sampleChannels), "#ax사업")
+    assert.equal(mod.resolveMentionChannelLabel("dm-01m8dm", sampleChannels), "naia")
+    assert.equal(mod.resolveMentionChannelLabel("ch-unknown", sampleChannels), "ch-unknown")
+
+    const list = [
+      { message_id: "m1", channel_id: "ch-1", author: "a", body: "@owner 1", created_at: 1, thread_root_id: null, unread: true },
+      { message_id: "m2", channel_id: "ch-1", author: "a", body: "@owner 2", created_at: 2, thread_root_id: "t1", unread: true },
+      { message_id: "m3", channel_id: "ch-1", author: "a", body: "@owner 3", created_at: 3, thread_root_id: "t2", unread: true },
+      { message_id: "m4", channel_id: "ch-2", author: "b", body: "@owner 4", created_at: 4, thread_root_id: null, unread: true },
+    ]
+    // Thread read: only ch-1 / t1 becomes unread: false
+    const afterThread = mod.markChannelMentionsReadInList(list, "ch-1", "t1")
+    assert.equal(afterThread.find((m: any) => m.message_id === "m1").unread, true)
+    assert.equal(afterThread.find((m: any) => m.message_id === "m2").unread, false)
+    assert.equal(afterThread.find((m: any) => m.message_id === "m3").unread, true)
+    assert.equal(afterThread.find((m: any) => m.message_id === "m4").unread, true)
+
+    // Channel read: all ch-1 mentions become unread: false, ch-2 stays true
+    const afterChannel = mod.markChannelMentionsReadInList(list, "ch-1")
+    assert.equal(afterChannel.find((m: any) => m.message_id === "m1").unread, false)
+    assert.equal(afterChannel.find((m: any) => m.message_id === "m2").unread, false)
+    assert.equal(afterChannel.find((m: any) => m.message_id === "m3").unread, false)
+    assert.equal(afterChannel.find((m: any) => m.message_id === "m4").unread, true)
+
+    // Rendered mentions-inbox-panel shows #ax사업 instead of raw ch-01m8ycdtyezarsc5e373
+    const baseState = state()
+    const customState = {
+      ...baseState,
+      channels: [
+        ...baseState.channels,
+        { id: "ch-01m8ycdtyezarsc5e373", name: "ax사업", kind: "channel" as const, visibility: "public" as const, unread: 0 },
+      ],
+    }
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <MessengerView
+          initialState={customState}
+          initialChannelId="work"
+          initialShowMentions
+          initialMentions={[
+            {
+              message_id: "01M200",
+              channel_id: "ch-01m8ycdtyezarsc5e373",
+              author: "minho",
+              body: "@owner 확인",
+              created_at: 1730000000000,
+              thread_root_id: null,
+              unread: true,
+            },
+          ]}
+          disableStream
+        />
+      </I18nProvider>,
+    )
+    const itemMatch = html.match(/<button[^>]*data-testid="mention-inbox-item"[^>]*>[\s\S]*?<\/button>/)
+    assert.ok(itemMatch, "mention-inbox-item must render")
+    assert.ok(itemMatch[0].includes("#ax사업"), "mention-inbox-item must display #ax사업")
+    assert.ok(!itemMatch[0].includes("ch-01m8ycdtyezarsc5e373"), "mention-inbox-item must not display raw channel_id")
+  })
+
   it("WorkspaceDrawer renders workspace-doc-search (ko/en), filters deep nested docs, and renders workspace-docs-split 2-pane view when expanded", async () => {
     const { WorkspaceDrawer } = await import("./WorkspaceDrawer.tsx")
     const sampleTree = [
