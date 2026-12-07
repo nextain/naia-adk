@@ -22,6 +22,7 @@ import {
   intakeSettings,
   isWorkerItem,
   loadLedgerConfig,
+  notifyLedgerEvent,
 } from "./ledger.mjs";
 import {WAKE_COOLDOWN_MS,roleOption,resolveMaxHumanWakesByRole,emptyWatchState,sanitizeWatchState} from "./ledger-watch-state.mjs";
 import {createMessengerChecks} from "./ledger-watch-messenger.mjs";
@@ -87,6 +88,90 @@ export async function writeLedgerWake(wakeDir, { stamp, role, id, reason, title,
   }
 }
 
+export async function drainNotifyPending({
+  root,
+  config = {},
+  roleConfig,
+  role,
+  ledger,
+  notifier,
+  env = process.env,
+  fetchImpl,
+  sleep,
+  warn = () => {},
+} = {}) {
+  const safeRole = safeName(role);
+  const current = ledger ?? await readLedger(root, safeRole).catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!current?.items?.length) return { attempted: 0, delivered: 0, remaining: 0 };
+
+  const pendingQueue = [];
+  for (const item of current.items) {
+    if (!Array.isArray(item.notify_pending) || !item.notify_pending.length) continue;
+    for (let idx = 0; idx < item.notify_pending.length; idx++) {
+      pendingQueue.push({ item, entry: item.notify_pending[idx] });
+    }
+  }
+  if (!pendingQueue.length) return { attempted: 0, delivered: 0, remaining: 0 };
+
+  const deliveredKeys = new Set();
+  const entryKey = (itemId, entry) =>
+    JSON.stringify([itemId, entry?.type ?? "", entry?.at ?? "", entry?.event?.status ?? ""]);
+
+  let attempted = 0;
+  let delivered = 0;
+  for (const { item, entry } of pendingQueue) {
+    attempted++;
+    const event = entry?.event && typeof entry.event === "object"
+      ? entry.event
+      : {
+          type: entry?.type || "ledger.event",
+          role: safeRole,
+          item_id: item.id,
+          title: item.title,
+          status: item.status,
+          reason: entry?.reason || "",
+          at: entry?.at || new Date().toISOString(),
+        };
+    const res = await notifyLedgerEvent(event, {
+      config,
+      roleConfig,
+      notifier,
+      env,
+      fetchImpl,
+      sleep,
+      warn,
+    });
+    if (res?.sent) {
+      delivered++;
+      deliveredKeys.add(entryKey(item.id, entry));
+    }
+  }
+
+  let remaining = pendingQueue.length - delivered;
+  if (delivered > 0) {
+    await changeLedger(root, safeRole, (l) => {
+      remaining = 0;
+      for (const item of l.items) {
+        if (!Array.isArray(item.notify_pending) || !item.notify_pending.length) continue;
+        const kept = item.notify_pending.filter(
+          (entry) => !deliveredKeys.has(entryKey(item.id, entry)),
+        );
+        if (kept.length) {
+          item.notify_pending = kept;
+          remaining += kept.length;
+        } else {
+          delete item.notify_pending;
+        }
+      }
+    });
+  }
+
+  return { attempted, delivered, remaining };
+}
+
 export async function watch({
   root,
   config,
@@ -98,6 +183,9 @@ export async function watch({
   now,
   clock = now === undefined ? Date.now : () => now,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  notifier,
+  env = process.env,
+  fetchImpl,
   _emitWarnings = true,
 }) {
   await assertLedgerOwner(root);
@@ -357,6 +445,26 @@ export async function watch({
           legacyKey: JSON.stringify([role, "report", reportReason]) });
       const intake = intakeSettings(config, roleConfig);
       if (intake.enabled === true) intakeRoles.push(role);
+      if (ledger.items.some((item) => Array.isArray(item.notify_pending) && item.notify_pending.length > 0)) {
+        networkChecks.push(async () => {
+          try {
+            await drainNotifyPending({
+              root,
+              config,
+              roleConfig,
+              role,
+              ledger,
+              notifier,
+              env,
+              fetchImpl,
+              sleep,
+              warn: (msg) => warnings.push(`notify-drain:${role}: ${msg}`),
+            });
+          } catch (error) {
+            warnings.push(`notify-drain:${role}: ${error.message}`);
+          }
+        });
+      }
       networkChecks.push(messengerCheck({role,roleConfig,ledger,intake}));
     }
     // Deadline notices must be visible before any network request can stall.

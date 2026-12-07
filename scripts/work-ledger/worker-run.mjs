@@ -3,7 +3,7 @@ import { assertLedgerOwner } from "../lib/work-ledger-owner.mjs";
 import os from "node:os";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkIndependentReviewer, commandDigest, resolveWorkerStep, workerProfilePath } from "./worker-profile.mjs";
@@ -11,6 +11,7 @@ import { isInitialCapacityRefusal, isNativeResult, openWorkerPrompt, readNativeR
 import { validateRequiredSkills } from "../check-skills-index.mjs";
 import { evaluateReviewPreflight } from "../../.agents/skills/review-pass/scripts/review-preflight.mjs";
 import {
+  assertDependenciesDone,
   changeLedger,
   isWorkerItem,
   ledgerPath,
@@ -21,6 +22,7 @@ import {
   runtimeEnv,
   safeName,
   systemRunner,
+  validateCardBasis,
   validDate,
   validToolName,
   validUnitName,
@@ -329,7 +331,31 @@ function assertRequiredSkillsAvailable(root, skills) {
 
 const STRUCTURED_RECEIPT_TIERS = new Set(["T2", "T3", "IT", "E2E"]);
 
-function isStructuredReceiptObject(obj) {
+function resolveGitHead(workCwd) {
+  if (!workCwd || typeof workCwd !== "string") return null;
+  try {
+    const head = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: workCwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2000,
+    }).trim();
+    return /^[0-9a-f]{7,64}$/i.test(head) ? head.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+function isValidCommitSha(rawSha, gitHead = null) {
+  if (typeof rawSha !== "string") return false;
+  const sha = rawSha.trim().toLowerCase();
+  if (!/^[0-9a-f]{7,64}$/.test(sha)) return false;
+  if (/^0+$/.test(sha) || /^(.)\1+$/.test(sha)) return false;
+  if (gitHead && !gitHead.startsWith(sha) && !sha.startsWith(gitHead)) return false;
+  return true;
+}
+
+function isStructuredReceiptObject(obj, { gitHead = null } = {}) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
   const hasPass =
     obj.exit_code === 0 ||
@@ -340,15 +366,21 @@ function isStructuredReceiptObject(obj) {
     (typeof obj.command === "string" && obj.command.trim().length > 0) ||
     (typeof obj.cmd === "string" && obj.cmd.trim().length > 0) ||
     (Array.isArray(obj.commands) && obj.commands.some((c) => typeof c === "string" && c.trim().length > 0));
-  return hasPass && hasCmd;
+  if (!hasPass || !hasCmd) return false;
+  const shaField = obj.commit_sha ?? obj.commitSha ?? obj.sha ?? obj.commit ?? obj.revision ?? obj.rev;
+  if (shaField !== undefined && shaField !== null && String(shaField).trim() !== "") {
+    if (!isValidCommitSha(String(shaField), gitHead)) return false;
+  }
+  return true;
 }
 
-export function hasStructuredVerificationEvidence(raw) {
+export function hasStructuredVerificationEvidence(raw, { workCwd } = {}) {
   if (typeof raw !== "string" || !raw.trim()) return false;
   const trimmed = raw.trim();
+  const gitHead = workCwd ? resolveGitHead(workCwd) : null;
   if (trimmed.startsWith("{")) {
     try {
-      if (isStructuredReceiptObject(JSON.parse(trimmed))) return true;
+      if (isStructuredReceiptObject(JSON.parse(trimmed), { gitHead })) return true;
     } catch {
       /* fall through to markdown / fenced-json inspection */
     }
@@ -356,17 +388,18 @@ export function hasStructuredVerificationEvidence(raw) {
   const fencedBlocks = trimmed.matchAll(/```json\s*([\s\S]*?)```/gi);
   for (const match of fencedBlocks) {
     try {
-      if (isStructuredReceiptObject(JSON.parse(match[1].trim()))) return true;
+      if (isStructuredReceiptObject(JSON.parse(match[1].trim()), { gitHead })) return true;
     } catch {
       /* ignore non-receipt json blocks */
     }
   }
   const hasOutcome = /\bexit[_\s-]?code\s*[:=]\s*0\b/i.test(trimmed) || /\b(?:PASS|PASSED)\b/.test(trimmed);
   const hasCommand =
-    /`[^`\r\n]+`/.test(trimmed) ||
+    /`[^`\r\n]*\S[^`\r\n]*`/.test(trimmed) ||
     /\b(?:command|cmd)\s*[:=]\s*\S+/i.test(trimmed) ||
     /^\s*\$\s+\S+/m.test(trimmed);
-  const hasCommitSha = /\b(?:commit(?:[_\s-]?sha)?|sha(?:256)?|rev(?:ision)?)\s*[:=#]?\s*[0-9a-f]{7,64}\b/i.test(trimmed);
+  const shaMatches = [...trimmed.matchAll(/\b(?:commit(?:[_\s-]?sha)?|sha(?:256)?|rev(?:ision)?)\s*[:=#]?\s*([0-9a-f]{7,64})\b/gi)];
+  const hasCommitSha = shaMatches.some((match) => isValidCommitSha(match[1], gitHead));
   return hasOutcome && hasCommand && hasCommitSha;
 }
 
@@ -411,12 +444,12 @@ export async function evaluatePostworkGate({
       let hasReceipt = false;
       if (typeof verificationReceipt === "string" && verificationReceipt.trim()) {
         const trimmedReceipt = verificationReceipt.trim();
-        if (hasStructuredVerificationEvidence(trimmedReceipt)) {
+        if (hasStructuredVerificationEvidence(trimmedReceipt, { workCwd })) {
           hasReceipt = true;
         } else {
           try {
             const receiptBody = await readFile(path.resolve(workCwd || process.cwd(), trimmedReceipt), "utf8");
-            hasReceipt = hasStructuredVerificationEvidence(receiptBody);
+            hasReceipt = hasStructuredVerificationEvidence(receiptBody, { workCwd });
           } catch {
             hasReceipt = false;
           }
@@ -425,7 +458,7 @@ export async function evaluatePostworkGate({
       if (!hasReceipt && resultPath) {
         try {
           const body = await readFile(resultPath, "utf8");
-          hasReceipt = hasStructuredVerificationEvidence(body);
+          hasReceipt = hasStructuredVerificationEvidence(body, { workCwd });
         } catch {
           hasReceipt = false;
         }
@@ -657,18 +690,47 @@ async function runSubprocessAndRecord(params, { clock = Date.now } = {}) {
   throw new Error("Empty candidate list for worker dispatch");
 }
 
+function buildSkillsInjectedPrompt(original, requiredSkills) {
+  const skills = parseRequiredSkillsList(requiredSkills);
+  if (!skills.length) return original;
+  if (original.startsWith("[Required Skills]\n")) return original;
+  const skillsHeader = [
+    "[Required Skills]",
+    ...skills.map((s) => `- ${s} (.agents/skills/${s}/SKILL.md)`),
+    "",
+  ].join("\n");
+  return `${skillsHeader}\n${original}`;
+}
+
+async function materializePromptWithSkills({ root, role, requestId, promptFile, requiredSkills, dry = false }) {
+  const skills = parseRequiredSkillsList(requiredSkills);
+  if (!skills.length || !promptFile) return promptFile;
+  const original = await readFile(promptFile, "utf8");
+  if (original.startsWith("[Required Skills]\n")) return promptFile;
+  const injected = buildSkillsInjectedPrompt(original, skills);
+  const injectedFile = path.join(
+    path.dirname(ledgerPath(root, role)),
+    "worker-runs",
+    role,
+    `${requestId}.prompt.md`,
+  );
+  if (!dry) {
+    await mkdir(path.dirname(injectedFile), { recursive: true, mode: 0o700 });
+    await writeFile(injectedFile, injected, { mode: 0o600 });
+  }
+  return injectedFile;
+}
+
 async function openWorkerPromptWithSkills(promptFile, resultMode, captureDir, requiredSkills) {
   const skills = parseRequiredSkillsList(requiredSkills);
   if (!skills.length) {
     return { handle: await openWorkerPrompt(promptFile, resultMode, captureDir), cleanup: async () => {} };
   }
   const original = await readFile(promptFile, "utf8");
-  const skillsHeader = [
-    "[Required Skills]",
-    ...skills.map((s) => `- ${s} (.agents/skills/${s}/SKILL.md)`),
-    "",
-  ].join("\n");
-  const injected = `${skillsHeader}\n${original}`;
+  if (original.startsWith("[Required Skills]\n")) {
+    return { handle: await openWorkerPrompt(promptFile, resultMode, captureDir), cleanup: async () => {} };
+  }
+  const injected = buildSkillsInjectedPrompt(original, skills);
   const tempDir = captureDir ? null : await mkdtemp(path.join(os.tmpdir(), "adk-prompt-skills-"));
   const targetDir = captureDir || tempDir;
   const injectedFile = path.join(targetDir, `prompt-skills-${randomBytes(4).toString("hex")}.md`);
@@ -965,9 +1027,23 @@ export async function startWorkerRun(
       throw error;
     });
     const parentCard = ledger?.items.find((item) => item.id === parent && !isWorkerItem(item));
+    if (parentCard) {
+      assertDependenciesDone(ledger, parentCard);
+      await validateCardBasis(root, parentCard);
+    }
     if (parentCard?.required_skills) {
       assertRequiredSkillsAvailable(root, parentCard.required_skills);
       for (const s of parseRequiredSkillsList(parentCard.required_skills)) requiredSkillsSet.add(s);
+    }
+    if (profileFile && prompt && requiredSkillsSet.size > 0) {
+      prompt = await materializePromptWithSkills({
+        root,
+        role,
+        requestId,
+        promptFile: prompt,
+        requiredSkills: [...requiredSkillsSet],
+        dry: opts.dry === true,
+      });
     }
     if (requireParent) {
       const { card, step, producer } = cardContext(ledger);
@@ -1057,6 +1133,9 @@ export async function startWorkerRun(
     if (l.items.some((i) => i.id === id)) throw new Error("Duplicate id");
     assertNoDuplicateActiveWorker(l);
     const { card: parentItem, step, producer } = cardContext(l);
+    if (parentItem) {
+      assertDependenciesDone(l, parentItem);
+    }
     if (selection) {
       if (step !== selection.binding.step) throw new Error("Card step changed before worker start");
       checkIndependentReviewer(producer?.profile, selection.binding);
@@ -1397,13 +1476,32 @@ export async function reconcileWorkerRuns({
       const pidAlive =
         Number.isInteger(item.pid) && item.pid > 0 && pidProbe(item.pid, item.start_token);
       if (pidAlive) continue;
-      const reason = item.pid ? "process-missing" : "no-unit-or-pid";
+      const baseReason = item.pid ? "process-missing" : "no-unit-or-pid";
+      const parentItem = item.parent
+        ? ledger.items.find((r) => r.id === item.parent && !isWorkerItem(r))
+        : null;
+      const preflightBase = item.preflight_base ?? parentItem?.preflight_base ?? null;
+      const verificationTier = item.verification_tier ?? parentItem?.verification_tier ?? null;
+      let postworkGate = null;
+      if (preflightBase || verificationTier) {
+        postworkGate = await evaluatePostworkGate({
+          workCwd: item.cwd || resolvedRoot,
+          resultPath: item.result,
+          preflightBase,
+          verificationTier,
+        });
+      }
+      const reason = postworkGate && !postworkGate.passed ? postworkGate.reason : baseReason;
       planned.push({
         id: item.id,
         status: "failed",
         exit: null,
         reason,
-        note: `실행 프로세스(${item.pid ?? "없음"})가 사라져 종료(failed)로 닫음`,
+        note:
+          postworkGate && !postworkGate.passed
+            ? `실행 프로세스(${item.pid ?? "없음"}) 종료 후 postwork gate 실패(${postworkGate.reason})`
+            : `실행 프로세스(${item.pid ?? "없음"})가 사라져 종료(failed)로 닫음`,
+        postworkGate,
       });
     }
 

@@ -1338,6 +1338,24 @@ function classifyGeneralCloudCli(tokens) {
 			}
 			return [];
 		}
+		if (groupTok === "run" && (subTok === "jobs" || subTok === "job")) {
+			const actScan = scanCliSubcommandTokens(tokens, nextIdx, 1, spec);
+			if (actScan.help) return [];
+			if (actScan.unknownOption) {
+				return [{ service: "gcloud:unknown-option", label: `gcloud (알 수 없는 전역 옵션 ${actScan.unknownOption})` }];
+			}
+			if (actScan.positionals.length === 0) return [];
+			const actTok = actScan.positionals[0].token.toLowerCase();
+			if (actTok === "deploy" || actTok === "update" || actTok === "execute") {
+				const target = extractGcloudTarget(tokens, actScan.nextIndex);
+				if (isNonProd(target)) return [];
+				return [{ service: `gcloud:run:jobs:${target}`, label: `gcloud run jobs ${actTok} ${target}` }];
+			}
+			if (actTok === "replace") {
+				return [{ service: "gcloud:run:jobs:replace", label: "gcloud run jobs replace" }];
+			}
+			return [];
+		}
 		if (groupTok === "app" && subTok === "deploy") {
 			return [{ service: "gcloud:app:default", label: "gcloud app deploy" }];
 		}

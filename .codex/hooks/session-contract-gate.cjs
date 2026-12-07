@@ -39,7 +39,7 @@ function normalizedToolName(name) {
 	const leaf = String(name || "").split(/[.:/]/).pop().toLowerCase();
 	// `run_terminal_command` and `search_replace` are Grok Build's names for Bash and Edit/Write.
 	if (["bash", "shell_command", "exec_command", "run_terminal_command"].includes(leaf)) return "shell";
-	if (["write", "edit", "notebookedit", "apply_patch", "search_replace"].includes(leaf)) return "file-mutation";
+	if (["write", "edit", "multiedit", "notebookedit", "apply_patch", "search_replace"].includes(leaf)) return "file-mutation";
 	return leaf;
 }
 
@@ -783,7 +783,7 @@ const SHELL_CONTRACT_REASON = "⛔ [HARNESS] 이 셸 명령은 계약 없이는 
 function unboundOrdinaryMutationAllowed(toolName, toolInput, cwd) {
 	if (normalizedToolName(toolName) !== "file-mutation") return false;
 	const raw = rawToolName(toolName);
-	if (!new Set(["write", "edit", "notebookedit", "apply_patch", "search_replace"]).has(raw)) return false;
+	if (!new Set(["write", "edit", "multiedit", "notebookedit", "apply_patch", "search_replace"]).has(raw)) return false;
 	// Deletion is not recoverable from the transcript; it keeps needing a contract.
 	if (raw === "apply_patch" && /^\*\*\* Delete File:/m.test(patchSource(toolInput))) return false;
 	const projectRoot = sessionContract.findProjectRoot(cwd);
@@ -1274,9 +1274,6 @@ function checkDeployGuard(command, cwd, env = process.env) {
 	}
 	const out = String(res.stdout || "").trim();
 	if (!out) {
-		if (/\bgcloud(?:\s+(?:alpha|beta|preview|--[a-z0-9-]+(?:=\S+|\s+\S+)?|-q))*\s+run\s+jobs\s+(?:deploy|update|replace|execute)\b/.test(cmd) && !/(?:^|[-_./])(?:dev|staging|stage|stg|preview|test|sandbox|local)(?:[-_./]|$)/i.test(cmd)) {
-			return { reason: "[Harness] prod 배포 명령 차단: gcloud run jobs deploy/update/replace는 승인 계획 관문이 필요합니다." };
-		}
 		return null;
 	}
 	try {
@@ -1388,8 +1385,8 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 	const sessionId = data.session_id || null;
 	const toolName = data.tool_name || "";
 	const toolInput = data.tool_input || {};
-	if (HARNESS_ENV_VARS.some((name) => HARNESS_OFF.has((env[name] || "").trim().toLowerCase()))) return null;
-	if (harnessSwitch.findHarnessMarker({ cwd, configDirs: HARNESS_CONFIG_DIRS })) return null;
+	const harnessOff = HARNESS_ENV_VARS.some((name) => HARNESS_OFF.has((env[name] || "").trim().toLowerCase()))
+		|| Boolean(harnessSwitch.findHarnessMarker({ cwd, configDirs: HARNESS_CONFIG_DIRS }));
 	const normTool = normalizedToolName(toolName);
 	let deferredDeployBlock = null;
 	if (normTool === "shell") {
@@ -1407,19 +1404,27 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		const immediateDeployHit = deployHit && deployHit.reason && deployHit.reason.includes("기본 차단 목록으로 막습니다")
 			? (deferredDeployBlock = { decision: "block", reason: deployHit.reason }, null)
 			: deployHit;
-		const sharedChecks = [
-			bashPolicies.detachedWorker(shellCmd, shellData, { env }),
+		// Irreversible safety guards stay active even when *_HARNESS=off or no-harness is set,
+		// matching standalone Claude hooks.
+		const irreversibleChecks = [
 			protectedPaths.commandPath(shellCmd, { cwd }),
 			bashPolicies.catastrophicDelete(shellCmd),
 			bashPolicies.destructiveGit(shellCmd),
 			bashPolicies.gitPush(shellCmd, shellData),
 			bashPolicies.emailSend(shellCmd),
 			bashPolicies.prGuard(shellCmd, shellData),
-			bashPolicies.commit(shellCmd, shellData),
 			immediateDeployHit,
 			checkGcsGuard(shellCmd, cwd, env),
 		];
-		for (const hit of sharedChecks) {
+		for (const hit of irreversibleChecks) {
+			if (hit && hit.reason) return { decision: "block", reason: hit.reason };
+		}
+		if (harnessOff) return deferredDeployBlock;
+		const workflowChecks = [
+			bashPolicies.detachedWorker(shellCmd, shellData, { env }),
+			bashPolicies.commit(shellCmd, shellData),
+		];
+		for (const hit of workflowChecks) {
 			if (hit && hit.reason) return { decision: "block", reason: hit.reason };
 		}
 	} else if (normTool === "file-mutation") {
@@ -1434,6 +1439,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 			const targetProdGw = editPolicies.prodGateway({ cwd, tool_input: { file_path: target, content: patchBody } });
 			if (targetProdGw && targetProdGw.block) return { decision: "block", reason: targetProdGw.block };
 		}
+		if (harnessOff) return null;
 	} else if (normTool === "webfetch") {
 		const fetchHit = checkWebFetchGuard(toolInput, env);
 		if (fetchHit && fetchHit.reason) return { decision: "block", reason: fetchHit.reason };
@@ -1442,6 +1448,8 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		const readNameMap = { read: "Read", notebookread: "NotebookRead", grep: "Grep", glob: "Glob" };
 		const readProt = protectedPaths.readPath({ tool_name: readNameMap[normTool], cwd, tool_input: toolInput }, { cwd });
 		if (readProt && readProt.block) return { decision: "block", reason: readProt.block };
+		return null;
+	} else if (harnessOff) {
 		return null;
 	}
 	if (!sessionId) return deferredDeployBlock;

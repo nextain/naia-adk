@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { driveConfig, launchPlan, verifiedDriveResult } from "./drive.mjs";
+import { driveConfig, launchPlan, start, tick, verifiedDriveResult } from "./drive.mjs";
+import { main as ledgerMain } from "./ledger.mjs";
 
 test("launchPlan passes --preflight-base, --verification-tier, and --required-skills to worker-run.mjs start", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "drive-launch-plan-"));
@@ -107,4 +108,116 @@ test("verifiedDriveResult calls review-preflight when preflight_base is set and 
     preflightRunner: () => { throw new Error("git failed"); },
   });
   assert.equal(errored, false);
+});
+
+test("verifiedDriveResult fails closed when verification_tier is set and worker.postwork_gate is missing", () => {
+  const item = {
+    id: "card-tier-1",
+    verification_tier: "T2",
+    drive: {
+      cwd: ".",
+      result_file: "/tmp/out.md",
+      run: { worker_id: "w-tier-1" },
+    },
+  };
+  const worker = {
+    id: "w-tier-1",
+    kind: "worker",
+    parent: "card-tier-1",
+    result: "/tmp/out.md",
+    cwd: "/tmp/work",
+    status: "done",
+    exit: 0,
+    profile_started_at: "2026-12-07T00:00:00Z",
+  };
+  const ledger = { items: [item, worker] };
+
+  assert.equal(verifiedDriveResult(item, ledger, { root: "/tmp/work" }), false);
+
+  worker.postwork_gate = { passed: false, reason: "postwork-verification-missing" };
+  assert.equal(verifiedDriveResult(item, ledger, { root: "/tmp/work" }), false);
+
+  worker.postwork_gate = { passed: true, verification_tier: "T2" };
+  assert.equal(verifiedDriveResult(item, ledger, { root: "/tmp/work" }), true);
+});
+
+test("drive start and tick refuse launching card with unfinished depends_on or invalid basis", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "drive-dep-basis-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, "config"), { recursive: true });
+  await mkdir(path.join(root, "wake"), { recursive: true });
+  const promptFile = path.join(root, "prompt.md");
+  await writeFile(promptFile, "do work\n");
+
+  const config = {
+    roles: [{ role: "alpha", wake_dir: path.join(root, "wake") }],
+    drive: {
+      enabled: true,
+      worker: {
+        command: [process.execPath, "-e", "process.exit(0)"],
+        models: ["m1"],
+        cwd: ".",
+      },
+    },
+  };
+  const configPath = path.join(root, "config", "work-ledger.json");
+  await writeFile(configPath, JSON.stringify(config));
+
+  const pastDue = "2026-11-01T00:00:00Z";
+  const now = Date.parse("2026-11-08T00:00:00Z");
+
+  // Unfinished dependency blocks start and tick
+  await ledgerMain(
+    ["add", "--root", root, "--role", "alpha", "--id", "dep-open", "--title", "Open dep", "--due", pastDue, "--channel", "100", "--msg-id", "self-d1"],
+    { now },
+  );
+  await ledgerMain(
+    [
+      "add", "--root", root, "--role", "alpha", "--id", "blocked-dep",
+      "--title", "Blocked by dep", "--due", pastDue, "--channel", "100", "--msg-id", "self-d2",
+      "--depends-on", "dep-open",
+      "--prompt", promptFile, "--result-file", path.join(root, "out-dep.md"), "--model", "m1",
+    ],
+    { now },
+  );
+  await ledgerMain(
+    [
+      "add", "--root", root, "--role", "alpha", "--id", "bad-basis-url",
+      "--title", "URL-only basis", "--due", pastDue, "--channel", "100", "--msg-id", "self-b1",
+      "--basis", "https://example.com/spec",
+      "--prompt", promptFile, "--result-file", path.join(root, "out-url.md"), "--model", "m1",
+    ],
+    { now },
+  );
+  await ledgerMain(
+    [
+      "add", "--root", root, "--role", "alpha", "--id", "bad-basis-missing",
+      "--title", "Unreadable local basis", "--due", pastDue, "--channel", "100", "--msg-id", "self-b2",
+      "--basis", "docs/does-not-exist.md",
+      "--prompt", promptFile, "--result-file", path.join(root, "out-missing.md"), "--model", "m1",
+    ],
+    { now },
+  );
+
+  // Direct start() rejects each with the exact error code
+  const { readLedger } = await import("./ledger.mjs");
+  const ledger = await readLedger(root, "alpha");
+  await assert.rejects(
+    start({ root, config, configPath, role: "alpha", item: ledger.items.find((i) => i.id === "blocked-dep"), ledger, now, freeGb: async () => 50 }),
+    (err) => err?.code === "ERR_UNFINISHED_DEPENDENCIES",
+  );
+  await assert.rejects(
+    start({ root, config, configPath, role: "alpha", item: ledger.items.find((i) => i.id === "bad-basis-url"), ledger, now, freeGb: async () => 50 }),
+    (err) => err?.code === "ERR_INVALID_BASIS",
+  );
+  await assert.rejects(
+    start({ root, config, configPath, role: "alpha", item: ledger.items.find((i) => i.id === "bad-basis-missing"), ledger, now, freeGb: async () => 50 }),
+    (err) => err?.code === "ERR_INVALID_BASIS",
+  );
+
+  // tick() refuses to launch any of the 3 cards and emits launch-failed alerts
+  const res = await tick({ root, config, configPath, now, freeGb: async () => 50 });
+  assert.equal(res.launched.length, 0);
+  const failedIds = res.alerts.filter((a) => a.reason === "launch-failed").map((a) => a.id).sort();
+  assert.deepEqual(failedIds, ["bad-basis-missing", "bad-basis-url", "blocked-dep"]);
 });

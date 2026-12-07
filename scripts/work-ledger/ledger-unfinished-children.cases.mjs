@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { main, notifyLedgerEvent, readLedger, changeLedger } from "./ledger.mjs";
+import { drainNotifyPending } from "./ledger-watch.mjs";
+import { approveFixture } from "./due-test-helper.mjs";
 import { now, setup } from "./ledger-test-fixture.mjs";
 
 const FUTURE = "2026-11-08T15:00:00Z";
@@ -627,4 +629,186 @@ test("notifyLedgerEvent records notify_pending when unconfigured and respects Di
   assert.equal(res.sent, true);
   assert.equal(requestedUrls.length, 1);
   assert.match(requestedUrls[0], /^https:\/\/discord\.com\/api\/v10\/channels\/123456789\/messages$/);
+});
+
+test("done blocks closing card with unfinished depends_on with ERR_UNFINISHED_DEPENDENCIES unless --force or deps done", async () => {
+  const root = await setup();
+  const resDep = path.join(root, "dep-done.md");
+  const resMain = path.join(root, "main-done.md");
+  await writeFile(resDep, "dep done\n");
+  await writeFile(resMain, "main done\n");
+
+  await main(
+    ["add", "--root", root, "--role", "alpha", "--id", "dep-card-1", "--title", "Dep 1", "--due", FUTURE, "--channel", "100", "--msg-id", "self-dep-c1"],
+    { now },
+  );
+  await main(
+    [
+      "add", "--root", root, "--role", "alpha", "--id", "main-dep-card",
+      "--title", "Main depends on dep-card-1", "--due", FUTURE, "--channel", "100", "--msg-id", "self-main-c1",
+      "--depends-on", "dep-card-1",
+    ],
+    { now },
+  );
+
+  await assert.rejects(
+    main(["done", "main-dep-card", "--root", root, "--role", "alpha", "--result", resMain], { now }),
+    (err) => err?.code === "ERR_UNFINISHED_DEPENDENCIES" && err.message.includes("dep-card-1(open)"),
+  );
+
+  // Close dependency first, then main card closes cleanly
+  await main(["done", "dep-card-1", "--root", root, "--role", "alpha", "--result", resDep], { now });
+  await main(["done", "main-dep-card", "--root", root, "--role", "alpha", "--result", resMain], { now });
+  const closed = (await readLedger(root, "alpha")).items.find((i) => i.id === "main-dep-card");
+  assert.equal(closed.status, "done");
+
+  // Unfinished dependency can still be overridden with --force
+  await main(
+    [
+      "add", "--root", root, "--role", "alpha", "--id", "main-force-dep",
+      "--title", "Force override dep", "--due", FUTURE, "--channel", "100", "--msg-id", "self-main-f1",
+      "--depends-on", "missing-dep-id",
+    ],
+    { now },
+  );
+  await assert.rejects(
+    main(["done", "main-force-dep", "--root", root, "--role", "alpha", "--result", resMain], { now }),
+    (err) => err?.code === "ERR_UNFINISHED_DEPENDENCIES" && err.message.includes("missing-dep-id(missing)"),
+  );
+  await main(["done", "main-force-dep", "--root", root, "--role", "alpha", "--result", resMain, "--force"], { now });
+  const forced = (await readLedger(root, "alpha")).items.find((i) => i.id === "main-force-dep");
+  assert.equal(forced.status, "done");
+});
+
+test("wait writes recheck_at and wait_until, supports --recheck-at/--request-ref, reconciles due_timer, and drainNotifyPending clears pending queue", async () => {
+  const root = await setup();
+  await approveFixture(root, {
+    roles: [{ role: "alpha" }],
+    due_timer: { enabled: true },
+  });
+
+  const runnerCalls = [];
+  const fakeRunner = async (cmd, args) => {
+    runnerCalls.push([cmd, ...args]);
+    return "";
+  };
+
+  await main(
+    ["add", "--root", root, "--role", "alpha", "--id", "wait-recheck-1", "--title", "Wait recheck", "--due", FUTURE, "--channel", "100", "--msg-id", "self-wr-1"],
+    { now, runner: fakeRunner },
+  );
+  runnerCalls.length = 0;
+
+  const recheckIso = "2026-11-10T08:30:00Z";
+  await main(
+    [
+      "wait", "wait-recheck-1", "--root", root, "--role", "alpha",
+      "--reason", "waiting external reply",
+      "--recheck-at", recheckIso,
+      "--request-ref", "discord:100/999888",
+    ],
+    {
+      now,
+      runner: fakeRunner,
+      notifier: { async send() { throw new Error("temporary outage"); } },
+      warn: () => {},
+    },
+  );
+
+  const waited = (await readLedger(root, "alpha")).items.find((i) => i.id === "wait-recheck-1");
+  assert.equal(waited.status, "waiting_human");
+  assert.equal(waited.wait_until, recheckIso);
+  assert.equal(waited.recheck_at, recheckIso);
+  assert.equal(waited.request_ref, "discord:100/999888");
+  assert.ok(runnerCalls.length > 0, "wait must trigger due_timer reconciliation");
+  assert.equal(waited.notify_pending?.length, 1);
+
+  // Drain pending notification once notifier recovers
+  const delivered = [];
+  const drained = await drainNotifyPending({
+    root,
+    role: "alpha",
+    notifier: { async send(payload) { delivered.push(payload); return { id: "ok-1" }; } },
+  });
+  assert.deepEqual(drained, { attempted: 1, delivered: 1, remaining: 0 });
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].event.type, "ledger.wait");
+  assert.equal(delivered[0].event.recheck_at, recheckIso);
+  assert.equal(delivered[0].event.request_ref, "discord:100/999888");
+
+  const afterDrain = (await readLedger(root, "alpha")).items.find((i) => i.id === "wait-recheck-1");
+  assert.equal(afterDrain.notify_pending, undefined);
+});
+
+test("done enforces structured verification evidence for T2/T3/IT/E2E unless passed worker postwork_gate or --force", async () => {
+  const root = await setup();
+  const badRes = path.join(root, "bad-verif.md");
+  const goodRes = path.join(root, "good-verif.md");
+  await writeFile(badRes, "Finished implementation.\n");
+  await writeFile(goodRes, "Finished.\n- command: `node --test`\n- exit_code: 0\n- commit_sha: 726ebdc9\n");
+
+  await main(
+    [
+      "add", "--root", root, "--role", "alpha", "--id", "tier-card-1",
+      "--title", "T2 card", "--due", FUTURE, "--channel", "100", "--msg-id", "self-t2-1",
+      "--verification-tier", "T2",
+    ],
+    { now },
+  );
+
+  await assert.rejects(
+    main(["done", "tier-card-1", "--root", root, "--role", "alpha", "--result", badRes], { now }),
+    (err) => err?.code === "ERR_POSTWORK_VERIFICATION_MISSING",
+  );
+
+  // Structured evidence passes
+  await main(["done", "tier-card-1", "--root", root, "--role", "alpha", "--result", goodRes], { now });
+  assert.equal((await readLedger(root, "alpha")).items.find((i) => i.id === "tier-card-1").status, "done");
+
+  // Passed child worker postwork_gate also satisfies the gate
+  await main(
+    [
+      "add", "--root", root, "--role", "alpha", "--id", "tier-card-2",
+      "--title", "E2E card with worker gate", "--due", FUTURE, "--channel", "100", "--msg-id", "self-t2-2",
+      "--verification-tier", "E2E",
+    ],
+    { now },
+  );
+  await changeLedger(root, "alpha", (l) => {
+    l.items.push({
+      id: "w-passed-gate",
+      kind: "worker",
+      role: "alpha",
+      name: "w-passed-gate",
+      title: "Passed worker",
+      from: { msg_id: "self-w-pass", channel: "100", quote: "" },
+      note: "",
+      due: FUTURE,
+      checked_at: null,
+      parent: "tier-card-2",
+      unit: null,
+      tool: "codex",
+      status: "done",
+      started: "2026-11-08T11:00:00Z",
+      ended: "2026-11-08T11:05:00Z",
+      result: badRes,
+      exit: 0,
+      worker: null,
+      postwork_gate: { passed: true, checked_at: "2026-11-08T11:05:00Z", verification_tier: "E2E" },
+    });
+  });
+  await main(["done", "tier-card-2", "--root", root, "--role", "alpha", "--result", badRes], { now });
+  assert.equal((await readLedger(root, "alpha")).items.find((i) => i.id === "tier-card-2").status, "done");
+
+  // --force overrides missing verification
+  await main(
+    [
+      "add", "--root", root, "--role", "alpha", "--id", "tier-card-3",
+      "--title", "T3 forced card", "--due", FUTURE, "--channel", "100", "--msg-id", "self-t2-3",
+      "--verification-tier", "T3",
+    ],
+    { now },
+  );
+  await main(["done", "tier-card-3", "--root", root, "--role", "alpha", "--result", badRes, "--force"], { now });
+  assert.equal((await readLedger(root, "alpha")).items.find((i) => i.id === "tier-card-3").status, "done");
 });

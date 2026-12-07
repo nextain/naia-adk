@@ -17,6 +17,66 @@ import { MessengerWatch } from '../messenger-watch.js'
 import { validateAttachment, parseMultipartAttachment, parseMultipartAvatar, MAX_ATTACHMENT_BYTES, MAX_AVATAR_BYTES } from '../messenger-attachments.js'
 import { messengerAssistantRoleId, messengerRoleIds, messengerRoles, resolveCompanyAssistantRoleId } from '../messenger-roles.js'
 import { MessengerPushDispatcher, type PushSender } from '../messenger-push.js'
+import { validateNegativePromptsConfig, getActiveScopes, type NegativePromptsConfig } from '@naia-adk/core'
+
+export interface MessengerPostGuardOptions {
+  enabled?: boolean
+  useDefaults?: boolean
+  bannedPhrases?: string[]
+  negativePromptsConfig?: NegativePromptsConfig
+  policyPath?: string
+  scopes?: string[]
+  blockTables?: boolean
+}
+
+const DEFAULT_AGENT_BANNED_PHRASES = [
+  '매의 눈',
+  '100% 정확히',
+  '완벽합니다',
+  '정확합니다',
+  '아주 좋습니다',
+  '초고속',
+  '깔끔하게 끝내',
+  '정말 감사합니다',
+] as const
+
+const FENCED_CODE_RE = /(^|\r?\n)([ \t]*)(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:\r?\n[ \t]*\3[ \t]*(?=\r?\n|$)|$)/g
+const MARKDOWN_TABLE_RE = /^[ \t]*\|?.+\|.+\r?\n[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/m
+
+function evaluateAgentPostGuard(content: string, guardOpts?: MessengerPostGuardOptions, env: NodeJS.ProcessEnv = process.env): string[] {
+  const stripped = content.replace(FENCED_CODE_RE, '$1')
+  const phrases: string[] = []
+  if (guardOpts?.useDefaults !== false) phrases.push(...DEFAULT_AGENT_BANNED_PHRASES)
+  if (Array.isArray(guardOpts?.bannedPhrases)) phrases.push(...guardOpts.bannedPhrases)
+
+  let npConfig = guardOpts?.negativePromptsConfig
+  const policyPath = guardOpts?.policyPath ?? (env.NAIA_NEGATIVE_PROMPTS_FILE?.trim() || undefined)
+  if (!npConfig && policyPath) {
+    const parsed = validateNegativePromptsConfig(JSON.parse(fs.readFileSync(policyPath, 'utf8')))
+    if (!parsed.valid) throw new Error(parsed.error)
+    npConfig = parsed.data
+  }
+  if (npConfig) {
+    for (const scopeName of getActiveScopes(npConfig, guardOpts?.scopes)) {
+      const banned = npConfig.scopes[scopeName]?.banned_phrases
+      if (banned) phrases.push(...banned)
+    }
+  }
+
+  const violations: string[] = []
+  const seen = new Set<string>()
+  for (const raw of phrases) {
+    const phrase = raw.trim()
+    if (!phrase || seen.has(phrase)) continue
+    seen.add(phrase)
+    if (stripped.includes(phrase)) violations.push(`금지 표현 포함: "${phrase}"`)
+  }
+  const blockTables = guardOpts?.blockTables ?? /^(1|true|on|yes|enforce)$/i.test((env.NAIA_POST_GUARD_BLOCK_TABLES ?? '').trim())
+  if (blockTables && MARKDOWN_TABLE_RE.test(stripped)) {
+    violations.push('마크다운 표 사용 금지 정책에 의해 차단됨')
+  }
+  return violations
+}
 
 export interface PushNotificationPayload {
   title: string
@@ -51,6 +111,8 @@ export interface MessengerOptions {
   vapidPrivateKey?: string
   /** Optional VAPID subject override (defaults to NAIA_PUSH_VAPID_SUBJECT or mailto:noreply@localhost). */
   vapidSubject?: string
+  /** Optional post-guard policy for agent messages (enforces negative-prompts banned phrases / table bans). */
+  postGuard?: MessengerPostGuardOptions
 }
 const DEFAULT_UPLOAD_QUOTA_BYTES = 500 * 1024 * 1024
 const ORPHAN_UPLOAD_MS = 24 * 3600_000
@@ -403,6 +465,25 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       (body.txn_id !== undefined && (typeof body.txn_id !== 'string' || !SAFE_BRIDGE_ID_RE.test(body.txn_id))) ||
       (body.task_id !== undefined && (typeof body.task_id !== 'string' || !SAFE_BRIDGE_ID_RE.test(body.task_id)))
     ) throw failure(400,'Invalid message')
+    const who = actor(req)
+    if (who.kind === 'agent') {
+      const guardHeader = typeof req.headers['x-ax-post-guard'] === 'string' ? req.headers['x-ax-post-guard'].trim().toLowerCase() : ''
+      const guardEnforced = guardHeader === 'enforce'
+        || opts.postGuard?.enabled === true
+        || Boolean(opts.postGuard?.policyPath || opts.postGuard?.negativePromptsConfig)
+        || /^(1|true|on|enforce)$/i.test((process.env.NAIA_MESSENGER_POST_GUARD ?? '').trim())
+      if (guardEnforced) {
+        let violations: string[]
+        try {
+          violations = evaluateAgentPostGuard(body.body, opts.postGuard)
+        } catch (err: any) {
+          throw failure(500, `Post guard policy error: ${String(err?.message ?? err)}`)
+        }
+        if (violations.length > 0) {
+          throw failure(422, `Post guard blocked message: ${violations.join('; ')}`)
+        }
+      }
+    }
     if (body.txn_id) {
       const existing = store.findMessageByTxn(id(req), actor(req), body.txn_id)
       if (existing) {

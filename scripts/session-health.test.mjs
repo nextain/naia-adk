@@ -543,9 +543,48 @@ test('R3-H1: remote adapter supports injected remoteProbe callback and config va
 
   const badRemote = structuredClone(f.c);
   badRemote.roles[0].adapter = { kind: 'remote' };
-  assert.throws(() => validateConfig(badRemote), /remote adapter requires path, host, or probe/);
+  assert.throws(() => validateConfig(badRemote), /remote adapter requires path or probe/);
+
+  const badRemoteHostOnly = structuredClone(f.c);
+  badRemoteHostOnly.roles[0].adapter = { kind: 'remote', host: 'worker-vm.internal' };
+  assert.throws(() => validateConfig(badRemoteHostOnly), /remote adapter requires path or probe/);
 
   const badStale = structuredClone(f.c);
-  badStale.roles[0].adapter = { kind: 'remote', host: 'h1', staleMinutes: 0 };
+  badStale.roles[0].adapter = { kind: 'remote', host: 'h1', path: '/tmp/hb.json', staleMinutes: 0 };
   assert.throws(() => validateConfig(badStale), /positive thresholds required/);
+});
+
+test('R3-H1: multi-role and multi-host heartbeat JSON missing the target role classifies cleanly as missing', async () => {
+  const f = await fixture();
+  const hbPath = join(f.dir, 'multi-heartbeat.json');
+  f.c.roles[0].adapter = { kind: 'heartbeat', path: hbPath, staleMinutes: 10 };
+
+  // Multi-role heartbeat JSON without role.id -> alive: "missing" (no invalid heartbeat evidence error)
+  await writeFile(hbPath, JSON.stringify({
+    roles: {
+      otherRole: { alive: true, lastSeenAt: new Date(now).toISOString(), authExpired: false },
+    },
+  }));
+  const missingRole = await f.run({ now });
+  assert.equal(missingRole.rows[0].alive, 'missing');
+  assert.equal(missingRole.rows[0].errors.includes('window/session evidence unavailable'), false);
+
+  // Multi-host heartbeat JSON without role.window -> alive: "missing"
+  await writeFile(hbPath, JSON.stringify({
+    hosts: {
+      'other-window:0.0': { alive: true, lastSeenAt: new Date(now).toISOString(), authExpired: false },
+    },
+  }));
+  const missingHost = await f.run({ now: now + 60_000 });
+  assert.equal(missingHost.rows[0].alive, 'missing');
+  assert.equal(missingHost.rows[0].errors.includes('window/session evidence unavailable'), false);
+
+  // Matching role.id in multi-role heartbeat JSON -> alive: "alive"
+  await writeFile(hbPath, JSON.stringify({
+    roles: {
+      [f.c.roles[0].id]: { alive: true, lastSeenAt: new Date(now + 60_000).toISOString(), authExpired: false },
+    },
+  }));
+  const matchedRole = await f.run({ now: now + 120_000 });
+  assert.equal(matchedRole.rows[0].alive, 'alive');
 });

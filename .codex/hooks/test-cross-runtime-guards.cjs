@@ -331,6 +331,55 @@ async function main() {
 			assert.ok(symRes && symRes.reason, "symlinked override file must NOT bypass model guard");
 		}
 
+		// 8. R3-C1 shared classifier & harness=off irreversible guard regressions
+		{
+			const { classifyProdMutations } = require(path.join(ROOT, ".claude", "hooks", "lib", "deploy-command-classifier.js"));
+			const jobsDeploy = classifyProdMutations("gcloud run jobs deploy nightly-billing");
+			assert.ok(Array.isArray(jobsDeploy) && jobsDeploy.length > 0, "classifyProdMutations must classify gcloud run jobs deploy");
+			const jobsUpdate = classifyProdMutations("gcloud run jobs update nightly-billing");
+			assert.ok(Array.isArray(jobsUpdate) && jobsUpdate.length > 0, "classifyProdMutations must classify gcloud run jobs update");
+			const jobsExecute = classifyProdMutations("gcloud run jobs execute nightly-billing");
+			assert.ok(Array.isArray(jobsExecute) && jobsExecute.length > 0, "classifyProdMutations must classify gcloud run jobs execute");
+			const jobsReplace = classifyProdMutations("gcloud run jobs replace job.yaml");
+			assert.ok(Array.isArray(jobsReplace) && jobsReplace.length > 0, "classifyProdMutations must classify gcloud run jobs replace");
+			const jobsDev = classifyProdMutations("gcloud run jobs deploy dev-nightly-billing");
+			assert.equal(jobsDev.length, 0, "classifyProdMutations must allow non-prod dev run jobs");
+
+			const wsOff = path.join(tmpBase, "harness-off-safety");
+			fs.mkdirSync(path.join(wsOff, ".agents", "context"), { recursive: true });
+			fs.mkdirSync(path.join(wsOff, ".codex"), { recursive: true });
+			fs.writeFileSync(path.join(wsOff, ".agents", "context", "agents-rules.json"), "{}");
+			fs.writeFileSync(path.join(wsOff, ".codex", "hooks.json"), "{}");
+			const envOff = { ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "off" };
+			const depsOff = { resolveHookProjectRoot: () => wsOff };
+
+			const resetWhenOff = sessionContractGate.decide({
+				cwd: wsOff,
+				session_id: "ses-off",
+				tool_name: "Bash",
+				tool_input: { command: "git reset --hard HEAD~1" },
+			}, envOff, depsOff);
+			assert.equal(resetWhenOff?.decision, "block", "CODEX_HARNESS=off must STILL block git reset --hard HEAD~1");
+			assert.match(resetWhenOff.reason, /파괴적 git/);
+
+			const flyWhenOff = sessionContractGate.decide({
+				cwd: wsOff,
+				session_id: "ses-off",
+				tool_name: "Bash",
+				tool_input: { command: "fly deploy" },
+			}, envOff, depsOff);
+			assert.equal(flyWhenOff?.decision, "block", "CODEX_HARNESS=off must STILL block fly deploy");
+			assert.match(flyWhenOff.reason, /\[Harness\]/);
+
+			const ordinaryWhenOff = sessionContractGate.decide({
+				cwd: wsOff,
+				session_id: "ses-off",
+				tool_name: "Bash",
+				tool_input: { command: "echo ok" },
+			}, envOff, depsOff);
+			assert.equal(ordinaryWhenOff, null, "CODEX_HARNESS=off still allows ordinary commands");
+		}
+
 		console.log("test-cross-runtime-guards: PASS");
 	} finally {
 		fs.rmSync(tmpBase, { recursive: true, force: true });

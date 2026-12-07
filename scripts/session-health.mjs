@@ -58,7 +58,7 @@ function resolveWatcherUnitOptions(c) {
   return { ...rest, role, wakeDir };
 }
 
-export function validateConfig(c) {
+export function validateConfig(c, opts = {}) {
   if (!isObject(c)) throw Error('invalid config');
   if (c.stoppedRequiresWork !== undefined && typeof c.stoppedRequiresWork !== 'boolean') throw Error('stoppedRequiresWork must be a boolean');
   if (c.messages !== undefined) {
@@ -85,7 +85,7 @@ export function validateConfig(c) {
     if (r.adapter.kind === 'heartbeat' && (typeof r.adapter.path !== 'string' || !isAbsolute(r.adapter.path))) throw Error('absolute heartbeat path required');
     if (r.adapter.kind === 'remote') {
       if (r.adapter.path !== undefined && (typeof r.adapter.path !== 'string' || !isAbsolute(r.adapter.path))) throw Error('absolute heartbeat path required');
-      if (!r.adapter.path && typeof r.adapter.probe !== 'function' && (typeof r.adapter.host !== 'string' || !r.adapter.host.trim())) throw Error('remote adapter requires path, host, or probe');
+      if (!r.adapter.path && typeof r.adapter.probe !== 'function' && typeof opts.remoteProbe !== 'function') throw Error('remote adapter requires path or probe');
     }
     if ((r.adapter.kind === 'remote' || r.adapter.kind === 'heartbeat') && r.adapter.staleMinutes !== undefined && !(Number.isFinite(r.adapter.staleMinutes) && r.adapter.staleMinutes > 0)) throw Error('positive thresholds required');
     if (r.adapter.kind === 'herdr' && (!Array.isArray(r.adapter.command) || !r.adapter.command.length || r.adapter.command.some(x => typeof x !== 'string'))) throw Error('herdr command argv required');
@@ -143,8 +143,11 @@ export async function collectWindow(role, opts = {}) {
       raw = await opts.remoteProbe(role, opts);
     } else if (a.path) {
       try { raw = await json(a.path); } catch (e) { if (e.code === 'ENOENT') return undefined; throw e; }
-      if (isObject(raw?.roles) && Object.hasOwn(raw.roles, role.id)) raw = raw.roles[role.id];
-      else if (isObject(raw?.hosts) && Object.hasOwn(raw.hosts, role.window)) raw = raw.hosts[role.window];
+      if (isObject(raw?.roles) || isObject(raw?.hosts)) {
+        if (isObject(raw.roles) && Object.hasOwn(raw.roles, role.id)) raw = raw.roles[role.id];
+        else if (isObject(raw.hosts) && Object.hasOwn(raw.hosts, role.window)) raw = raw.hosts[role.window];
+        else return undefined;
+      }
     } else {
       throw Error('remote probe unavailable');
     }
@@ -357,7 +360,7 @@ export async function observeRole(config, role, previous, now, response, windowP
 
 export const atomic = async (path, text) => { await mkdir(dirname(path), { recursive: true, mode: 0o700 }); const tmp = `${path}.${process.pid}.tmp`; await writeFile(tmp, text, { mode: 0o600 }); await rename(tmp, path); };
 export async function runHealth(config, { now = Date.now(), dry = false, fetchImpl = fetch, token, windowProbe, remoteProbe, unitProbe, workWatchUnitProbe, workWatchPidProbe, log = e => console.log(JSON.stringify(e)), notifier, env = process.env } = {}) {
-  validateConfig(config);
+  validateConfig(config, { remoteProbe });
   if (config.notifications && !dry && !notifier && (notifyKind(config.notify) === 'discord' ? !token : !env[config.notify.tokenEnv ?? 'NAIA_MESSENGER_TOKEN'])) throw Error('notification token missing');
   notifier ??= createNotifier(config.notify, { token, env, fetchImpl, names: Object.fromEntries(config.roles.map(r => [r.botId, r.id])) });
   let lock;

@@ -9,6 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
+  assertDependenciesDone,
   atomicJson,
   closedProperly,
   driven,
@@ -17,6 +18,7 @@ import {
   processStart,
   readLedger,
   safeName,
+  validateCardBasis,
   validateLedger,
   withLock,
 } from "./ledger.mjs";
@@ -163,6 +165,8 @@ export function verifiedDriveResult(item, ledger, { root, cfg, preflightRunner =
   } else if (item.drive?.profiled || item.drive?.run?.profile) {
     return false;
   }
+  const effectiveTier = item.verification_tier || worker?.verification_tier || null;
+  if (effectiveTier && worker?.postwork_gate?.passed !== true) return false;
   const preflightBase = item.preflight_base || worker?.preflight_base || null;
   if (preflightBase && !worker?.review_preflight) {
     const workDir = worker?.cwd || (root ? path.resolve(root, item.drive?.cwd ?? cfg?.cwd ?? ".") : item.drive?.cwd);
@@ -391,6 +395,8 @@ export async function start({ root, config, configPath, role, item, ledger, now,
   const problem = await instructionProblem(item.drive.prompt);
   if (problem) throw new Error(`${problem}: ${item.drive.prompt}`);
   validateCardRequiredSkills(root, item);
+  assertDependenciesDone(ledger, item);
+  await validateCardBasis(root, item);
   const free = await freeGbImpl(cfg.diskPath);
   if (free < cfg.minFreeGb)
     throw new Error(`Free space ${free.toFixed(2)} GB is below ${cfg.minFreeGb} GB`);
@@ -596,6 +602,8 @@ export async function tick({ root, config, configPath, now = Date.now(), dry = f
             }
             try {
               validateCardRequiredSkills(root, item);
+              assertDependenciesDone(ledger, item);
+              await validateCardBasis(root, item);
             } catch (error) {
               alert(item, "launch-failed", error.message);
               continue;

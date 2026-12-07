@@ -1,0 +1,126 @@
+import { readFileSync } from 'node:fs';
+
+/**
+ * Default forbidden praise/flattery phrases for agent messenger posts.
+ * Instance-specific phrases can be layered via a NegativePromptsConfig JSON
+ * (`NAIA_NEGATIVE_PROMPTS_FILE`, schemaVersion: 1) matching packages/core/src/negative-prompts.ts.
+ */
+export const DEFAULT_BANNED_PHRASES = Object.freeze([
+  '매의 눈',
+  '100% 정확히',
+  '완벽합니다',
+  '정확합니다',
+  '아주 좋습니다',
+  '초고속',
+  '깔끔하게 끝내',
+  '정말 감사합니다',
+]);
+
+const FENCED_CODE_RE = /(^|\r?\n)([ \t]*)(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:\r?\n[ \t]*\3[ \t]*(?=\r?\n|$)|$)/g;
+const MARKDOWN_TABLE_RE = /^[ \t]*\|?.+\|.+\r?\n[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/m;
+
+export function stripFencedCodeBlocks(content) {
+  return String(content ?? '').replace(FENCED_CODE_RE, '$1');
+}
+
+export function hasMarkdownTable(content) {
+  return MARKDOWN_TABLE_RE.test(stripFencedCodeBlocks(content));
+}
+
+/**
+ * Extracts banned_phrases from a NegativePromptsConfig object
+ * (compatible with packages/core/src/negative-prompts.ts).
+ */
+export function extractBannedPhrasesFromConfig(config, requestedScopes) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error('negative-prompts config must be an object');
+  }
+  if (config.schemaVersion !== 1 || !config.scopes || typeof config.scopes !== 'object' || Array.isArray(config.scopes)) {
+    throw new Error('negative-prompts config requires schemaVersion: 1 and scopes object');
+  }
+  const activeScopes = Array.isArray(requestedScopes) && requestedScopes.length > 0
+    ? requestedScopes
+    : (Array.isArray(config.enabled_scopes) && config.enabled_scopes.length > 0
+      ? config.enabled_scopes
+      : Object.keys(config.scopes));
+  const phrases = [];
+  for (const name of activeScopes) {
+    if (!Object.hasOwn(config.scopes, name)) {
+      throw new Error(`unknown negative-prompt scope: "${name}"`);
+    }
+    const scope = config.scopes[name];
+    if (Array.isArray(scope?.banned_phrases)) {
+      for (const phrase of scope.banned_phrases) {
+        if (typeof phrase === 'string' && phrase.trim()) phrases.push(phrase.trim());
+      }
+    }
+  }
+  return [...new Set(phrases)];
+}
+
+export function loadNegativePromptsBannedPhrases(filePath, requestedScopes) {
+  const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+  return extractBannedPhrasesFromConfig(raw, requestedScopes);
+}
+
+function truthyFlag(value) {
+  return /^(1|true|on|yes|enforce)$/i.test(String(value ?? '').trim());
+}
+
+/**
+ * Evaluates a message body against banned praise/flattery phrases and optional
+ * markdown-table restrictions.
+ */
+export function checkPostGuard(content, options = {}) {
+  const env = options.env ?? process.env;
+  const text = String(content ?? '');
+  const stripped = stripFencedCodeBlocks(text);
+  const violations = [];
+
+  const phraseList = [];
+  if (options.useDefaults !== false) phraseList.push(...DEFAULT_BANNED_PHRASES);
+  if (Array.isArray(options.bannedPhrases)) phraseList.push(...options.bannedPhrases);
+  if (Array.isArray(options.extraBannedPhrases)) phraseList.push(...options.extraBannedPhrases);
+
+  const configPath = options.policyPath ?? (env.NAIA_NEGATIVE_PROMPTS_FILE ? String(env.NAIA_NEGATIVE_PROMPTS_FILE).trim() : '');
+  if (options.negativePromptsConfig) {
+    phraseList.push(...extractBannedPhrasesFromConfig(options.negativePromptsConfig, options.scopes));
+  } else if (configPath) {
+    phraseList.push(...loadNegativePromptsBannedPhrases(configPath, options.scopes));
+  }
+
+  const seen = new Set();
+  for (const rawPhrase of phraseList) {
+    const phrase = typeof rawPhrase === 'string' ? rawPhrase.trim() : '';
+    if (!phrase || seen.has(phrase)) continue;
+    seen.add(phrase);
+    if (stripped.includes(phrase)) {
+      violations.push({
+        kind: 'banned_phrase',
+        match: phrase,
+        message: `금지 표현 포함: "${phrase}"`,
+      });
+    }
+  }
+
+  const blockTables = options.blockTables !== undefined
+    ? Boolean(options.blockTables)
+    : truthyFlag(env.NAIA_POST_GUARD_BLOCK_TABLES);
+  if (blockTables && hasMarkdownTable(stripped)) {
+    violations.push({
+      kind: 'markdown_table',
+      match: 'markdown_table',
+      message: '마크다운 표 사용 금지 정책에 의해 차단됨',
+    });
+  }
+
+  return { ok: violations.length === 0, violations };
+}
+
+export function assertPostGuard(content, options = {}) {
+  const result = checkPostGuard(content, options);
+  if (!result.ok) {
+    throw new Error(`post-guard 차단: ${result.violations.map((v) => v.message).join('; ')}`);
+  }
+  return result;
+}

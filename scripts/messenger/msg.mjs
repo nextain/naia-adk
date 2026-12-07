@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { assertPostGuard } from './post-guard.mjs';
 // 승인 양식의 문서 주소 검사. 서버(packages/server/src/messenger-store.ts approvalDocPattern)와 같은 규칙:
 // 첫 "3. 문서:" 줄만 본다. NAIA_DASHBOARD_PUBLIC_URL 이 있으면 그 원점 아래 /d/ 만, 없으면 아무 https 주소의 /d/.
 // 값이 있는데 https 원점(https://호스트[:포트]) 꼴이 아니면 어떤 양식도 받지 않는다.
@@ -23,7 +24,7 @@ export function validateApproval(content, channelName, env = process.env) {
     if (!formatted) throw new Error('승인 양식 아님: 1. 제목: [분류] 조치 / 2. 요약: / 3. 문서: https://<대시보드 주소>/d/키 (NAIA_DASHBOARD_PUBLIC_URL 이 있으면 그 주소) / 4. 승인 코드 (다음 글)');
   }
 }
-export function createClient({ url, token, fetchImpl = fetch }) {
+export function createClient({ url, token, fetchImpl = fetch, env = process.env, postGuard } = {}) {
   if (!url || !token) throw new Error('NAIA_MESSENGER_URL과 토큰을 설정하세요');
   const base = new URL(url);
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password) throw new Error('HTTP(S) 서버 주소가 필요합니다');
@@ -44,7 +45,8 @@ export function createClient({ url, token, fetchImpl = fetch }) {
     async post(value, reply, bodyFile, attachments = []) {
       const ch = await channel(value), body = readFileSync(bodyFile, 'utf8');
       if (!body.trim() || body.length > 64000) throw new Error('본문은 1~64000자입니다');
-      validateApproval(body, ch.name);
+      validateApproval(body, ch.name, env);
+      if (postGuard !== false) assertPostGuard(body, { env, ...(postGuard && typeof postGuard === 'object' ? postGuard : {}) });
       const files = attachments.map(path => ({name:basename(path), bytes:readFileSync(path)}));
       for (const file of files) {
         if (file.bytes.length > 25 * 1024 * 1024 || !/^[^.]+\.(png|jpg|webp|gif|pdf|txt|md|csv|json|zip)$/i.test(file.name)) throw new Error('첨부 확장자 또는 25MB 제한을 확인하세요');
@@ -113,7 +115,7 @@ export async function watch(client, { role, signal, output = line => console.log
 export async function main(args = process.argv.slice(2), env = process.env) {
   function option(name) { const index = args.indexOf(name); if (index < 0) return undefined; if (!args[index+1] || args[index+1].startsWith('--')) throw new Error(`${name} 값이 필요합니다`); return args.splice(index,2)[1]; }
   const tokenFile = option('--token-file'), role = option('--role') ?? env.NAIA_MESSENGER_ROLE, since = option('--since');
-  const client = createClient({url:env.NAIA_MESSENGER_URL, token:env.NAIA_MESSENGER_TOKEN || (tokenFile ? readFileSync(tokenFile,'utf8').trim() : '')});
+  const client = createClient({url:env.NAIA_MESSENGER_URL, token:env.NAIA_MESSENGER_TOKEN || (tokenFile ? readFileSync(tokenFile,'utf8').trim() : ''), env});
   const [command,...rest] = args;
   if (command === 'watch' && !rest.length && !since) { const controller = new AbortController(); const stop = () => controller.abort(); process.once('SIGINT',stop); process.once('SIGTERM',stop); try { await watch(client,{role,signal:controller.signal}); } finally { process.removeListener('SIGINT',stop); process.removeListener('SIGTERM',stop); } return; }
   let result;
