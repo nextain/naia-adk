@@ -28,6 +28,16 @@ function extractPatchPaths(raw) {
 		const candidate = match[1].trim();
 		if (candidate && candidate !== "/dev/null") paths.push(candidate);
 	}
+	for (const match of raw.matchAll(/^---\s+(?:a\/)?([^\t\r\n]+?)(?:\t.*)?$/gm)) {
+		const candidate = match[1].trim();
+		if (candidate && candidate !== "/dev/null") paths.push(candidate);
+	}
+	for (const match of raw.matchAll(/^diff --git\s+a\/(.+?)\s+b\/(.+?)\s*$/gm)) {
+		const oldPath = match[1].trim();
+		const newPath = match[2].trim();
+		if (oldPath && oldPath !== "/dev/null") paths.push(oldPath);
+		if (newPath && newPath !== "/dev/null") paths.push(newPath);
+	}
 	return paths;
 }
 
@@ -515,6 +525,9 @@ function collectCandidatePaths(data) {
 				if (!item || typeof item !== "object") continue;
 				for (const key of TARGET_PATH_KEYS) add(item[key]);
 			}
+		}
+		for (const raw of [container.patch, container.patchText, container.command, container.input]) {
+			for (const p of extractPatchPaths(raw)) add(p);
 		}
 	}
 	return out;

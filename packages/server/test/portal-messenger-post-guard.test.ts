@@ -151,6 +151,57 @@ describe('portal-messenger agent post-guard (default-on)', () => {
     }
   })
 
+  it('forwards config.messenger.postGuard options to PATCH /api/portal/notes/:id', async () => {
+    const prevTokensFile = process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
+    try {
+      const fxCustom = await fixture({ postGuard: { bannedPhrases: ['커스텀금지문구'] } })
+      process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE = fxCustom.tokensFile
+      fs.mkdirSync(path.join(fxCustom.root, 'docs'), { recursive: true })
+      fs.writeFileSync(path.join(fxCustom.root, 'docs', 'custom.md'), '# Custom\n')
+      const created = await fxCustom.app.inject({
+        method: 'POST',
+        url: '/api/portal/notes',
+        headers: { ...fxCustom.humanHeaders, 'content-type': 'application/json' },
+        payload: { source: 'adk', path: 'custom.md', body: '검토' },
+      })
+      expect(created.statusCode).toBe(201)
+      const noteId = JSON.parse(created.body).note.id
+
+      const blocked = await fxCustom.app.inject({
+        method: 'PATCH',
+        url: `/api/portal/notes/${encodeURIComponent(noteId)}`,
+        headers: { ...fxCustom.agentHeaders, 'content-type': 'application/json' },
+        payload: { reply: '이 응답에는 커스텀금지문구 가 포함됨' },
+      })
+      expect(blocked.statusCode).toBe(422)
+      expect(blocked.body).toContain('커스텀금지문구')
+
+      const fxDisabled = await fixture({ postGuard: { enabled: false } })
+      process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE = fxDisabled.tokensFile
+      fs.mkdirSync(path.join(fxDisabled.root, 'docs'), { recursive: true })
+      fs.writeFileSync(path.join(fxDisabled.root, 'docs', 'off.md'), '# Off\n')
+      const created2 = await fxDisabled.app.inject({
+        method: 'POST',
+        url: '/api/portal/notes',
+        headers: { ...fxDisabled.humanHeaders, 'content-type': 'application/json' },
+        payload: { source: 'adk', path: 'off.md', body: '검토' },
+      })
+      expect(created2.statusCode).toBe(201)
+      const noteId2 = JSON.parse(created2.body).note.id
+
+      const allowed = await fxDisabled.app.inject({
+        method: 'PATCH',
+        url: `/api/portal/notes/${encodeURIComponent(noteId2)}`,
+        headers: { ...fxDisabled.agentHeaders, 'content-type': 'application/json' },
+        payload: { reply: '완벽합니다!' },
+      })
+      expect(allowed.statusCode).toBe(200)
+    } finally {
+      if (prevTokensFile === undefined) delete process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
+      else process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE = prevTokensFile
+    }
+  })
+
   it('blocks agent POST /channels/:id/threads containing banned praise phrase with HTTP 422 by default', async () => {
     const { app, agentHeaders, channelPath } = await fixture()
     const res = await app.inject({

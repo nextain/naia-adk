@@ -57,9 +57,19 @@ function guideMessage(target, rule, lead, env = process.env) {
 
 function patchPaths(text) {
 	const out = [];
+	const push = (value) => {
+		const trimmed = String(value || "").trim();
+		if (trimmed && trimmed !== "/dev/null" && !out.includes(trimmed)) out.push(trimmed);
+	};
 	for (const line of String(text || "").split(/\r?\n/)) {
-		const m = line.match(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/) || line.match(/^\*\*\* Move to: (.+)$/);
-		if (m) out.push(m[1].trim());
+		const m = line.match(/^\*\*\* (?:Add|Update|Delete) File:\s+(.+?)\s*$/) || line.match(/^\*\*\* Move to:\s+(.+?)\s*$/);
+		if (m) { push(m[1]); continue; }
+		const plus = line.match(/^\+\+\+\s+(?:b\/)?([^\t\r\n]+?)(?:\t.*)?$/);
+		if (plus) { push(plus[1]); continue; }
+		const minus = line.match(/^---\s+(?:a\/)?([^\t\r\n]+?)(?:\t.*)?$/);
+		if (minus) { push(minus[1]); continue; }
+		const diff = line.match(/^diff --git\s+a\/(.+?)\s+b\/(.+?)\s*$/);
+		if (diff) { push(diff[1]); push(diff[2]); continue; }
 	}
 	return out;
 }

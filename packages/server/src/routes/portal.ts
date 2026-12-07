@@ -43,7 +43,7 @@ import { openRegularFile, readRegularFile } from "../publish-files.js"
 import { appendDocEditHistory } from "../doc-edit-history.js"
 import { DOC_ASSET_BODY_LIMIT, directoryFdPath, DocAssetError, saveDocAsset } from "../doc-assets.js"
 import { isLedgerRequestAllowed, queryPortalWorkLedger, type LedgerQueryParams } from "../work-ledger-portal.js"
-import { messengerEnabled, evaluateAgentPostGuard } from "./portal-messenger.js"
+import { messengerEnabled, evaluateAgentPostGuard, type MessengerPostGuardOptions } from "./portal-messenger.js"
 import {
   clampDateRange,
   findCompanyScheduleItemById,
@@ -1395,6 +1395,8 @@ export interface PortalOptions {
   messengerStatus?: { enabled: boolean }
   /** Effective messenger DB path resolved by `createServer` (explicit `messenger.dbPath` or env/default). */
   messengerDbPath?: string
+  /** Post guard options forwarded from `config.messenger?.postGuard`. */
+  postGuard?: MessengerPostGuardOptions
 }
 
 // 로그인 게이트가 확인한 사람 계정 키 모양(메신저 게이트와 같은 규칙).
@@ -3534,11 +3536,12 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       }
       if (typeof body.reply === "string" && body.reply) {
         const guardHeader = typeof req.headers["x-ax-post-guard"] === "string" ? req.headers["x-ax-post-guard"].trim().toLowerCase() : ""
+        const disabledByOpt = opts?.postGuard?.enabled === false
         const disabledByEnv = /^(0|false|off)$/i.test((process.env.NAIA_MESSENGER_POST_GUARD ?? "").trim())
-        if (guardHeader === "enforce" || !disabledByEnv) {
+        if (guardHeader === "enforce" || (!disabledByOpt && !disabledByEnv)) {
           let violations: string[]
           try {
-            violations = evaluateAgentPostGuard(body.reply)
+            violations = evaluateAgentPostGuard(body.reply, opts?.postGuard)
           } catch (err: any) {
             return reply.code(500).send({ statusCode: 500, error: "Internal Server Error", message: `Post guard policy error: ${String(err?.message ?? err)}` })
           }

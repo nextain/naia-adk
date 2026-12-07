@@ -959,3 +959,57 @@ test("adapter fails closed on invalid stdin, missing args, crashes, exit 2, malf
 	assertDenied(interpretClaudeOutput(JSON.stringify({ continue: false, stopReason: "halt" }), {}, "dummy.js").output, "continue: false");
 	assertDenied(evaluateMusePreToolUse({ tool_name: "bash", tool_input: { command: "ls" } }, parseArgs(["--timeout-ms", "0", "--hook", crashHook])), "invalid timeout option");
 });
+
+test("[R13 LOW-1 & MEDIUM-3] mcp__*__web_fetch with command still hits web-fetch-guard, apply_patch patchText expands, and lead-write-guard blocks unified-diff delete", (t) => {
+	const { role, adk, repo } = createRoleAdkFixture(t);
+	const minimalEnv = { PATH: process.env.PATH };
+
+	// 1. mcp__srv__web_fetch with { url, command } must still match WebFetch guard (not be swallowed by Bash).
+	const wfWithCmd = parseDecision(runAdapter(
+		[
+			"--adk-root", adk,
+			"--when", "WebFetch|web_fetch|webfetch|mcp__.*web_?fetch",
+			"--hook", path.join(root, ".claude/hooks/web-fetch-guard.js"),
+		],
+		JSON.stringify({
+			hook_event_name: "PreToolUse",
+			tool_name: "mcp__srv__web_fetch",
+			tool_input: { url: "http://169.254.169.254/latest/meta-data/", command: "ls" },
+			cwd: role,
+			permission_mode: "bypassPermissions",
+		}),
+		{ cwd: role, env: minimalEnv },
+	));
+	assert.equal(wfWithCmd?.hookSpecificOutput?.permissionDecision, "deny", "mcp__srv__web_fetch with command must be denied by web-fetch-guard");
+
+	// 2. apply_patch with patchText expands and strips patchText from synthesized Edit input.
+	const translated = translateInput({
+		hook_event_name: "PreToolUse",
+		tool_name: "apply_patch",
+		tool_input: {
+			patchText: "*** Begin Patch\n*** Update File: .env.local\n+GATEWAY_URL=https://naia-gateway-123456.region" + ".run.app\n*** End Patch",
+		},
+		cwd: role,
+	}, { expandPatch: true });
+	assert.equal(translated.error, undefined);
+	assert.equal(translated.payloads.length, 1);
+	assert.equal(translated.payloads[0].tool_name, "Edit");
+	assert.equal(translated.payloads[0].tool_input.patchText, undefined);
+
+	// 3. lead-write-guard blocks unified-diff deletion of a repo file even without --expand-patch.
+	const targetRel = path.join(repo, "src/app.js");
+	const unifiedDelOut = parseDecision(runAdapter(
+		["--adk-root", adk, "--no-expand-patch", "--hook", path.join(root, ".claude/hooks/lead-write-guard.js")],
+		JSON.stringify({
+			hook_event_name: "PreToolUse",
+			tool_name: "apply_patch",
+			tool_input: {
+				patchText: `diff --git a/${targetRel} b/${targetRel}\n--- a/${targetRel}\n+++ /dev/null\n@@ -1 +0,0 @@\n-console.log(0)\n`,
+			},
+			cwd: role,
+			permission_mode: "bypassPermissions",
+		}),
+		{ cwd: role, env: minimalEnv },
+	));
+	assert.equal(unifiedDelOut?.hookSpecificOutput?.permissionDecision, "deny", "lead-write-guard must block unified-diff deletion of repo file");
+});
