@@ -112,9 +112,11 @@ describe("work-ledger-view pure helpers", () => {
     )
 
     const koFilters = detailStatusFilters("ko")
-    assert.ok(koFilters.some((f) => f.id === "processing" && f.label === "서브에이전트 작업 중"))
+    assert.ok(koFilters.some((f) => f.id === "processing" && f.label === "AI 동시작업 쓰레드"))
+    assert.ok(koFilters.some((f) => f.id === "waiting"))
     const enFilters = detailStatusFilters("en")
-    assert.ok(enFilters.some((f) => f.id === "processing" && f.label === "Agent Processing"))
+    assert.ok(enFilters.some((f) => f.id === "processing" && f.label === "AI Live Threads"))
+    assert.ok(enFilters.some((f) => f.id === "waiting"))
   })
 
   it("formats due labels and validates URLs and tabs safely", () => {

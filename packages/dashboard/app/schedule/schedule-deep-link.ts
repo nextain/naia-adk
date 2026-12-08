@@ -22,6 +22,10 @@ function matchesTargetLayer(ev: CalendarCellEvent, targetLayer: ScheduleLinkTarg
 
 function matchesTargetEventId(ev: CalendarCellEvent, target: ScheduleLinkTarget): boolean {
   if (ev.id === target.id) return true
+  if (target.layer === "work") {
+    if (target.date && ev.id === `${target.id}:${target.date}`) return true
+    if (ev.id.startsWith(`${target.id}:`)) return true
+  }
   if (target.layer === "company") {
     return ev.id === `company:${target.id}` || `company:${ev.id}` === target.id
   }

@@ -70,7 +70,16 @@ export function HomeTodoSummary({
         </Link>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="rounded-lg border border-violet-900/60 bg-violet-950/20 p-3">
+          <div data-testid="home-live-threads-count" className="text-2xl font-bold text-violet-300">
+            {ledger.liveThreads?.length ?? ledger.summary.processing ?? 0}
+            {typeof ledger.maxSubagents === "number" && ledger.maxSubagents > 0 ? (
+              <span className="text-sm font-normal text-violet-400"> / {ledger.maxSubagents}</span>
+            ) : null}
+          </div>
+          <div className="text-xs text-violet-300 mt-1">{locale === "en" ? "AI Live Threads" : "AI 동시작업"}</div>
+        </div>
         <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3">
           <div data-testid="home-todo-count" className="text-2xl font-bold text-white">
             {ledger.summary.todoCount}

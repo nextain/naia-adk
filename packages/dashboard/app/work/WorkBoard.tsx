@@ -179,7 +179,14 @@ export function WorkBoard({
 
   const summary = boardSummary
   const maxSubagents = ledger.maxSubagents ?? null
-  const processingCount = summary.processing ?? items.filter((item) => isProcessingWorkerItem(item)).length
+  const liveThreads = ledger.liveThreads ?? []
+  const filteredLiveThreads = selectedRole
+    ? liveThreads.filter((th) => th.role === selectedRole)
+    : liveThreads
+  const processingCount =
+    liveThreads.length > 0
+      ? liveThreads.length
+      : (ledger.summary?.processing ?? summary.processing ?? items.filter((item) => isProcessingWorkerItem(item)).length)
   const waitingCount = summary.waiting_human + summary.escalated_human
 
   return (
@@ -378,15 +385,38 @@ export function WorkBoard({
           <section data-testid="work-processing-section" className="rounded-lg border border-violet-800/60 bg-violet-950/10 p-3 space-y-3">
             <div className="flex items-center justify-between border-b border-violet-800/40 pb-2">
               <div>
-                <h2 className="text-sm font-semibold text-white">{t("work.processing")}</h2>
+                <h2 className="text-sm font-semibold text-white">
+                  {locale === "en" ? "AI Live Concurrent Threads" : "AI 동시작업 쓰레드"}
+                </h2>
                 <p className="text-[11px] text-neutral-400">{t("work.processingDesc")}</p>
               </div>
               <span className="rounded-full bg-violet-950 px-2 py-0.5 text-xs text-violet-200">
-                {summaryColumns.processingItems.length}
+                {filteredLiveThreads.length > 0 ? filteredLiveThreads.length : summaryColumns.processingItems.length}
+                {typeof maxSubagents === "number" && maxSubagents > 0 ? ` / ${maxSubagents}` : ""}
               </span>
             </div>
             <div className="space-y-2.5">
-              {summaryColumns.processingItems.length === 0 ? (
+              {filteredLiveThreads.length > 0 ? (
+                <div data-testid="work-live-threads-list" className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {filteredLiveThreads.map((th) => (
+                    <div
+                      key={`${th.role}:${th.id}`}
+                      data-testid={`work-live-thread-${th.id}`}
+                      className="rounded-md border border-violet-800/60 bg-violet-950/30 px-3 py-2 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-violet-200 truncate">{th.workerName}</span>
+                        <span className="rounded bg-violet-900/70 px-1.5 py-0.5 text-[10px] text-violet-100 shrink-0">
+                          {th.role}
+                        </span>
+                      </div>
+                      {th.parentTitle && (
+                        <div className="truncate text-[11px] text-neutral-300">{th.parentTitle}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : summaryColumns.processingItems.length === 0 ? (
                 <p className="py-4 text-center text-xs text-neutral-500">{t("work.emptyProcessing")}</p>
               ) : (
                 summaryColumns.processingItems.map((item) => (
@@ -402,6 +432,37 @@ export function WorkBoard({
               )}
             </div>
           </section>
+          {summaryColumns.queuedWaitingItems.length > 0 && (
+            <section data-testid="work-queued-waiting-section" className="rounded-lg border border-violet-900/50 bg-neutral-950 p-3 space-y-2.5">
+              <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">
+                    {locale === "en" ? "Waiting (Scheduled / Recurring)" : "대기 (예정·반복 작업)"}
+                  </h2>
+                  <p className="text-[11px] text-neutral-500">
+                    {locale === "en"
+                      ? "Recurring and scheduled tasks awaiting their next run."
+                      : "다음 실행 주기를 대기 중인 반복·상시·예정 작업입니다."}
+                  </p>
+                </div>
+                <span className="rounded-full bg-violet-950 px-2 py-0.5 text-xs text-violet-200">
+                  {summaryColumns.queuedWaitingItems.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {summaryColumns.queuedWaitingItems.map((item) => (
+                  <LedgerCard
+                    key={`${item.role}:${item.id}`}
+                    item={item}
+                    nowMs={nowMs}
+                    locale={locale}
+                    highlighted={Boolean(initialCardId && item.id === initialCardId)}
+                    renderLink={renderLink}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
           <section data-testid="work-open-section" className="rounded-lg border border-neutral-800 bg-neutral-950 p-3 space-y-3">
             <div className="flex items-center justify-between border-b border-neutral-800 pb-2">

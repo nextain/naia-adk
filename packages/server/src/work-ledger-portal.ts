@@ -1,13 +1,21 @@
 import fs from "node:fs"
 import path from "node:path"
 import {
+  clampRecurrenceDateRange,
+  DEFAULT_RUN_HISTORY_LIST_LIMIT,
   formatDateInTimeZone,
   isSubagentWorkLedgerItem,
   loadWorkLedgers,
+  projectRecurrenceDates,
   resolveTimeZone,
   type WorkLedgerNormalizedItem,
   type WorkLedgerStatus,
   type WorkLedgerSummary,
+  type WorkLiveThread,
+  type WorkRecurrenceRule,
+  type WorkRunHistoryEntry,
+  type WorkScheduleScope,
+  type WorkScheduleType,
 } from "@naia-adk/core"
 import {
   getSourcesAndBoard,
@@ -43,11 +51,21 @@ export interface PublicWorkLedgerItem {
   sourceUrl: string | null
   resultLinks: PublicLedgerResultLink[]
   workerName: string | null
+  activeWorkerName?: string | null
   hasDrive: boolean
   group_id?: string | null
   isSubagent?: boolean
   parentId?: string | null
   humanAction?: string
+  scheduleType: WorkScheduleType
+  scheduleScope: WorkScheduleScope
+  recurrence: WorkRecurrenceRule | null
+  nextRunAt: string | null
+  lastRunAt: string | null
+  runCount: number
+  runHistory: WorkRunHistoryEntry[]
+  regularScheduleId?: string | null
+  projectedDates?: string[]
 }
 
 export interface LedgerDueDateBucket {
@@ -69,6 +87,7 @@ export interface LedgerApiResponse {
   summary: WorkLedgerSummary
   filteredSummary: WorkLedgerSummary
   maxSubagents: number | null
+  liveThreads: WorkLiveThread[]
   dates?: LedgerDueDateBucket[]
   items: PublicWorkLedgerItem[]
   warnings: string[]
@@ -83,6 +102,11 @@ export interface LedgerQueryParams {
   path?: string
   tz?: string
   includeClosed?: string
+  from?: string
+  to?: string
+  includeHistory?: string
+  scheduleScope?: string
+  scheduleType?: string
 }
 
 function inferPortalTab(source: ResolvedSource, relPath: string): "common" | "brand" | "developer" {
@@ -321,14 +345,28 @@ function toPublicItem(
   item: WorkLedgerNormalizedItem,
   timeZone: string,
   resultLinks: PublicLedgerResultLink[],
+  options: {
+    includeHistory?: boolean
+    range?: { from: string; to: string } | null
+  } = {},
 ): PublicWorkLedgerItem {
+  const projectedDates =
+    options.range && item.scheduleType === "recurring" && item.recurrence && item.status !== "done" && item.status !== "dropped"
+      ? projectRecurrenceDates(item.recurrence, options.range.from, options.range.to, {
+          defaultTz: timeZone,
+          fallbackAnchorDate: item.createdAt ? formatDateInTimeZone(item.createdAt, timeZone) : null,
+        })
+      : undefined
+  const runHistory = options.includeHistory
+    ? item.runHistory
+    : item.runHistory.slice(-DEFAULT_RUN_HISTORY_LIST_LIMIT)
   const base: PublicWorkLedgerItem = {
     id: item.id,
     role: item.role,
     title: item.title,
     status: item.status,
     due: item.due,
-    dueDate: formatDateInTimeZone(item.dueMs, timeZone),
+    dueDate: formatDateInTimeZone(item.nextRunAt ?? item.dueMs, timeZone),
     overdue: item.overdue,
     isTodo: item.isTodo,
     createdAt: item.createdAt,
@@ -340,11 +378,21 @@ function toPublicItem(
     sourceUrl: item.sourceUrl,
     resultLinks,
     workerName: item.workerName,
+    ...(item.activeWorkerName ? { activeWorkerName: item.activeWorkerName } : {}),
     hasDrive: item.hasDrive,
     group_id: item.group_id ?? null,
     ...(item.isSubagent ? { isSubagent: true } : {}),
     ...(item.parentId ? { parentId: item.parentId } : {}),
     ...(item.humanAction ? { humanAction: item.humanAction } : {}),
+    scheduleType: item.scheduleType,
+    scheduleScope: item.scheduleScope,
+    recurrence: item.recurrence,
+    nextRunAt: item.nextRunAt,
+    lastRunAt: item.lastRunAt,
+    runCount: item.runCount,
+    runHistory,
+    ...(item.regularScheduleId ? { regularScheduleId: item.regularScheduleId } : {}),
+    ...(projectedDates && projectedDates.length > 0 ? { projectedDates } : {}),
   }
   return {
     ...base,
@@ -383,10 +431,14 @@ export function isProcessingPortalItem(
   return effectivePortalStatus(item) === "open" && Boolean(item.workerName)
 }
 
-function summarizePublicLedgerItems(items: PublicWorkLedgerItem[]): WorkLedgerSummary {
+function summarizePublicLedgerItems(
+  items: PublicWorkLedgerItem[],
+  liveThreads?: readonly WorkLiveThread[],
+): WorkLedgerSummary {
   const summary: WorkLedgerSummary = {
     total: items.length,
     todoCount: 0,
+    waiting: 0,
     open: 0,
     waiting_human: 0,
     escalated_human: 0,
@@ -397,14 +449,18 @@ function summarizePublicLedgerItems(items: PublicWorkLedgerItem[]): WorkLedgerSu
   }
   for (const item of items) {
     const status = effectivePortalStatus(item)
-    if (status === "open") summary.open++
+    if (status === "waiting") summary.waiting++
+    else if (status === "open") summary.open++
     else if (status === "waiting_human") summary.waiting_human++
     else if (status === "escalated_human") summary.escalated_human++
     else if (status === "done") summary.done++
     else if (status === "dropped") summary.dropped++
-    if (isProcessingPortalItem(item)) summary.processing++
+    if (!liveThreads && isProcessingPortalItem(item)) summary.processing++
     if (item.isTodo) summary.todoCount++
     if (item.overdue) summary.overdue++
+  }
+  if (liveThreads) {
+    summary.processing = liveThreads.length
   }
   return summary
 }
@@ -428,7 +484,8 @@ function parseStatusFilter(rawStatus: string | undefined): {
     } else if (t === "processing") {
       includeProcessing = true
     } else if (
-      t === "open"
+      t === "waiting"
+      || t === "open"
       || t === "waiting_human"
       || t === "escalated_human"
       || t === "done"
@@ -444,10 +501,16 @@ function parseStatusFilter(rawStatus: string | undefined): {
 function buildDueBuckets(items: PublicWorkLedgerItem[]): LedgerDueDateBucket[] {
   const byDate = new Map<string, PublicWorkLedgerItem[]>()
   for (const item of items) {
-    if (!item.dueDate) continue
-    const list = byDate.get(item.dueDate)
-    if (list) list.push(item)
-    else byDate.set(item.dueDate, [item])
+    const dates = item.projectedDates && item.projectedDates.length > 0
+      ? item.projectedDates
+      : item.dueDate
+        ? [item.dueDate]
+        : []
+    for (const d of dates) {
+      const list = byDate.get(d)
+      if (list) list.push(item)
+      else byDate.set(d, [item])
+    }
   }
   return [...byDate.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
@@ -490,6 +553,7 @@ export async function queryPortalWorkLedger(
       summary: loaded.summary,
       filteredSummary: loaded.summary,
       maxSubagents: loaded.maxSubagents,
+      liveThreads: [],
       ...(view === "due" ? { dates: [] } : {}),
       items: [],
       warnings: [],
@@ -508,6 +572,21 @@ export async function queryPortalWorkLedger(
   })
   const shortLinks = readShortLinkMap(adkRoot, env)
 
+  const includeHistory = q.includeHistory === "1" || q.includeHistory === "true"
+  let projectionRange: { from: string; to: string } | null = null
+  if (typeof q.from === "string" && q.from.trim() && typeof q.to === "string" && q.to.trim()) {
+    projectionRange = clampRecurrenceDateRange(q.from.trim(), q.to.trim())
+  } else if (view === "due") {
+    // Default to current month window when view=due omits from/to
+    const [yStr, mStr] = todayDate.split("-")
+    const y = Number(yStr) || new Date(nowMs).getUTCFullYear()
+    const m = Number(mStr) || (new Date(nowMs).getUTCMonth() + 1)
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate()
+    const fromDefault = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-01`
+    const toDefault = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`
+    projectionRange = clampRecurrenceDateRange(fromDefault, toDefault)
+  }
+
   const allPublicItems = loaded.items.map((item) => {
     const links = resolveResultLinks(
       item.rawResults,
@@ -517,7 +596,7 @@ export async function queryPortalWorkLedger(
       resolvedSources,
       shortLinks,
     )
-    return toPublicItem(item, timezone, links)
+    return toPublicItem(item, timezone, links, { includeHistory, range: projectionRange })
   })
 
   const roleFilter = typeof q.role === "string" && q.role.trim() ? q.role.trim() : null
@@ -526,13 +605,19 @@ export async function queryPortalWorkLedger(
   const docSourceFilter = typeof q.source === "string" && q.source.trim() ? q.source.trim() : null
   const docPathFilter = typeof q.path === "string" && q.path.trim() ? normalizeDocRelPath(q.path.trim()) : null
   const includeClosed = q.includeClosed !== "0" && q.includeClosed !== "false"
+  const scopeFilter = typeof q.scheduleScope === "string" && q.scheduleScope.trim() ? q.scheduleScope.trim().toLowerCase() : null
+  const typeFilter = typeof q.scheduleType === "string" && q.scheduleType.trim() ? q.scheduleType.trim().toLowerCase() : null
 
   const filteredItems = allPublicItems.filter((item) => {
     if (roleFilter && item.role !== roleFilter) return false
+    if (scopeFilter && scopeFilter !== "all" && item.scheduleScope !== scopeFilter) return false
+    if (typeFilter && typeFilter !== "all" && item.scheduleType !== typeFilter) return false
     if (statusCriterion) {
       const effectiveStatus = effectivePortalStatus(item)
       const matchesStatus = statusCriterion.statuses.size > 0 && statusCriterion.statuses.has(effectiveStatus)
-      const matchesProcessing = statusCriterion.includeProcessing && isProcessingPortalItem(item)
+      const matchesProcessing =
+        statusCriterion.includeProcessing
+        && (isProcessingPortalItem(item) || (effectiveStatus === "open" && Boolean(item.activeWorkerName)))
       if (!matchesStatus && !matchesProcessing) return false
     }
     if (!includeClosed && (item.status === "done" || item.status === "dropped")) return false
@@ -548,9 +633,13 @@ export async function queryPortalWorkLedger(
     return true
   })
 
-  // Keep summary and filteredSummary accurate on public items using the same human-confirm eligibility rules.
-  const summary = summarizePublicLedgerItems(allPublicItems)
-  const filteredSummary = summarizePublicLedgerItems(filteredItems)
+  const filteredLiveThreads = roleFilter
+    ? loaded.liveThreads.filter((t) => t.role === roleFilter)
+    : loaded.liveThreads
+
+  // Keep summary and filteredSummary accurate on public items + liveThreads.
+  const summary = summarizePublicLedgerItems(allPublicItems, loaded.liveThreads)
+  const filteredSummary = summarizePublicLedgerItems(filteredItems, filteredLiveThreads)
 
   return {
     configured: loaded.configured,
@@ -563,6 +652,7 @@ export async function queryPortalWorkLedger(
     summary,
     filteredSummary,
     maxSubagents: loaded.maxSubagents,
+    liveThreads: filteredLiveThreads,
     ...(view === "due" ? { dates: buildDueBuckets(filteredItems) } : {}),
     items: filteredItems,
     warnings: loaded.warnings,

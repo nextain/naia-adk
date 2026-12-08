@@ -29,6 +29,14 @@ export {
   isDocPathRestrictedForCaller,
 } from "./company.js"
 export * from "./work-ledger.js"
+export * from "./work-schedule-recurrence.js"
+export {
+  withLock,
+  atomicJson,
+  LedgerLockTimeoutError,
+  ERR_LEDGER_LOCK_TIMEOUT,
+  type WithLockOptions,
+} from "../ledger-lock.mjs"
 export * from "./negative-prompts.js"
 export * from "./stop-readiness.js"
 

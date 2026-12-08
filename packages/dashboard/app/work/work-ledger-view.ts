@@ -1,7 +1,20 @@
 import type { Locale } from "../i18n/types.ts"
 import { formatMessage, getDict } from "../i18n/index.ts"
 
-export type LedgerStatus = "open" | "waiting_human" | "escalated_human" | "done" | "dropped"
+export type LedgerStatus = "waiting" | "open" | "waiting_human" | "escalated_human" | "done" | "dropped"
+export type LedgerScheduleType = "once" | "ongoing" | "recurring" | "undecided"
+export type LedgerScheduleScope = "personal" | "agent" | "group"
+
+export interface LedgerLiveThread {
+  id: string
+  role: string
+  parentId: string | null
+  parentTitle: string | null
+  workerName: string
+  tool?: string | null
+  startedAt: string | null
+  source: "worker_row" | "drive_run" | "subagent_card"
+}
 
 export interface LedgerResultLink {
   kind: "doc" | "url" | "unlinked"
@@ -30,10 +43,19 @@ export interface LedgerCardItem {
   sourceUrl: string | null
   resultLinks: LedgerResultLink[]
   workerName: string | null
+  activeWorkerName?: string | null
   hasDrive: boolean
   isSubagent?: boolean
   parentId?: string | null
   humanAction?: string
+  scheduleType?: LedgerScheduleType
+  scheduleScope?: LedgerScheduleScope
+  recurrence?: { every: string; interval?: number; daysOfWeek?: number[]; dayOfMonth?: number; time?: string; label?: string } | null
+  nextRunAt?: string | null
+  lastRunAt?: string | null
+  runCount?: number
+  regularScheduleId?: string | null
+  projectedDates?: string[]
   links?: Array<string | { href?: string | null; url?: string | null }>
   doc?: string | null
   result?: string | null
@@ -44,6 +66,7 @@ export interface LedgerCardItem {
 export interface LedgerSummary {
   total: number
   todoCount: number
+  waiting?: number
   open: number
   waiting_human: number
   escalated_human: number
@@ -64,6 +87,7 @@ export interface LedgerPayload {
   summary: LedgerSummary
   filteredSummary: LedgerSummary
   maxSubagents?: number | null
+  liveThreads?: LedgerLiveThread[]
   items: LedgerCardItem[]
   warnings: string[]
 }
@@ -78,6 +102,7 @@ export const WORK_BOARD_TABS: readonly { id: WorkBoardTab; label: string }[] = [
 ]
 
 export const LEDGER_STATUS_LABEL: Record<LedgerStatus, string> = {
+  waiting: "대기",
   open: "진행 중",
   waiting_human: "사람 확인 대기",
   escalated_human: "사람 올림",
@@ -88,13 +113,27 @@ export const LEDGER_STATUS_LABEL: Record<LedgerStatus, string> = {
 export const DETAIL_STATUS_FILTERS: readonly { id: DetailStatusFilter; label: string }[] = [
   { id: "todo", label: "할 일(열림·대기)" },
   { id: "all", label: "전체" },
+  { id: "waiting", label: "대기(예정·반복)" },
   { id: "open", label: "진행 중" },
-  { id: "processing", label: "서브에이전트 작업 중" },
+  { id: "processing", label: "AI 동시작업 쓰레드" },
   { id: "waiting_human", label: "사람 확인 대기" },
   { id: "escalated_human", label: "사람 올림" },
   { id: "done", label: "완료" },
   { id: "dropped", label: "취소" },
 ]
+
+export function ledgerScheduleTypeLabel(type: LedgerScheduleType | undefined, locale: Locale = "ko"): string {
+  if (type === "recurring") return locale === "en" ? "Recurring" : "반복 업무"
+  if (type === "ongoing") return locale === "en" ? "Ongoing" : "상시 업무"
+  if (type === "once") return locale === "en" ? "One-off" : "단발 업무"
+  return locale === "en" ? "Undecided" : "미정"
+}
+
+export function ledgerScheduleScopeLabel(scope: LedgerScheduleScope | undefined, locale: Locale = "ko"): string {
+  if (scope === "personal") return locale === "en" ? "Personal" : "개인"
+  if (scope === "group") return locale === "en" ? "Group" : "그룹"
+  return locale === "en" ? "Agent" : "에이전트"
+}
 
 export function workBoardTabs(locale: Locale = "ko"): readonly { id: WorkBoardTab; label: string }[] {
   const dict = getDict(locale)
@@ -107,6 +146,7 @@ export function workBoardTabs(locale: Locale = "ko"): readonly { id: WorkBoardTa
 
 export function ledgerStatusLabel(status: LedgerStatus, locale: Locale = "ko"): string {
   const dict = getDict(locale)
+  if (status === "waiting") return locale === "en" ? "Waiting" : "대기"
   if (status === "open") return dict["work.statusOpen"]
   if (status === "waiting_human") return dict["work.statusWaiting"]
   if (status === "escalated_human") return dict["work.statusEscalated"]
@@ -224,6 +264,7 @@ export function summarizeLedgerCards(items: LedgerCardItem[]): LedgerSummary {
   const summary: LedgerSummary = {
     total: items.length,
     todoCount: 0,
+    waiting: 0,
     open: 0,
     waiting_human: 0,
     escalated_human: 0,
@@ -234,7 +275,8 @@ export function summarizeLedgerCards(items: LedgerCardItem[]): LedgerSummary {
   }
   for (const item of items) {
     const status = effectiveLedgerStatus(item)
-    if (status === "open") summary.open++
+    if (status === "waiting") summary.waiting = (summary.waiting ?? 0) + 1
+    else if (status === "open") summary.open++
     else if (status === "waiting_human") summary.waiting_human++
     else if (status === "escalated_human") summary.escalated_human++
     else if (status === "done") summary.done++
@@ -251,8 +293,9 @@ export function detailStatusFilters(locale: Locale = "ko"): readonly { id: Detai
   return [
     { id: "todo", label: dict["work.filterTodo"] },
     { id: "all", label: dict["work.filterAll"] },
+    { id: "waiting", label: locale === "en" ? "Waiting (Scheduled/Recurring)" : "대기(예정·반복)" },
     { id: "open", label: dict["work.statusOpen"] },
-    { id: "processing", label: dict["work.processing"] },
+    { id: "processing", label: locale === "en" ? "AI Live Threads" : "AI 동시작업 쓰레드" },
     { id: "waiting_human", label: dict["work.statusWaiting"] },
     { id: "escalated_human", label: dict["work.statusEscalated"] },
     { id: "done", label: dict["work.statusDone"] },
@@ -261,7 +304,7 @@ export function detailStatusFilters(locale: Locale = "ko"): readonly { id: Detai
 }
 
 export function isActiveStatus(status: LedgerStatus): boolean {
-  return status === "open" || status === "waiting_human" || status === "escalated_human"
+  return status === "waiting" || status === "open" || status === "waiting_human" || status === "escalated_human"
 }
 
 export function normalizeWorkTab(tabParam?: string | null, viewParam?: string | null): WorkBoardTab {
@@ -326,7 +369,7 @@ export function filterLedgerCards(
     if (statusFilter === "todo") {
       if (effectiveStatus !== "open" && effectiveStatus !== "waiting_human") return false
     } else if (statusFilter === "processing") {
-      if (!isProcessingWorkerItem(item)) return false
+      if (!isProcessingWorkerItem(item) && !(effectiveStatus === "open" && Boolean(item.activeWorkerName))) return false
     } else if (statusFilter !== "all" && effectiveStatus !== statusFilter) {
       return false
     }
@@ -346,6 +389,7 @@ export function splitSummaryColumns(
   opts: { role?: string; overdueOnly?: boolean; query?: string; recentDoneLimit?: number; locale?: Locale } = {},
 ): {
   openItems: LedgerCardItem[]
+  queuedWaitingItems: LedgerCardItem[]
   waitingItems: LedgerCardItem[]
   recentDoneItems: LedgerCardItem[]
   processingItems: LedgerCardItem[]
@@ -360,9 +404,10 @@ export function splitSummaryColumns(
   const limit = opts.recentDoneLimit ?? 20
   const processingItems = filtered.filter((i) => isProcessingWorkerItem(i))
   const openItems = filtered.filter((i) => effectiveLedgerStatus(i) === "open" && !isProcessingWorkerItem(i))
+  const queuedWaitingItems = filtered.filter((i) => effectiveLedgerStatus(i) === "waiting")
   const waitingItems = filtered.filter((i) => isHumanConfirmEligible(i) || i.status === "escalated_human")
   const recentDoneItems = filtered.filter((i) => i.status === "done" || i.status === "dropped").slice(0, limit)
-  return { openItems, waitingItems, recentDoneItems, processingItems }
+  return { openItems, queuedWaitingItems, waitingItems, recentDoneItems, processingItems }
 }
 
 export interface RoleBucketSummary {

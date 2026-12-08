@@ -6,6 +6,17 @@ import {
   type WorkLedgerConfig,
   type WorkLedgerRoleConfig,
 } from "../work-ledger-meta.mjs"
+import {
+  normalizeScheduleScope,
+  normalizeScheduleType,
+  parseRecurrenceRule,
+  parseRunHistoryEntries,
+  type WorkLiveThread,
+  type WorkRecurrenceRule,
+  type WorkRunHistoryEntry,
+  type WorkScheduleScope,
+  type WorkScheduleType,
+} from "./work-schedule-recurrence.js"
 
 export {
   readWorkLedgerMeta,
@@ -19,9 +30,10 @@ export {
   type WorkLedgerLocationResult,
 } from "../work-ledger-meta.mjs"
 
-export type WorkLedgerStatus = "open" | "waiting_human" | "escalated_human" | "done" | "dropped"
+export type WorkLedgerStatus = "waiting" | "open" | "waiting_human" | "escalated_human" | "done" | "dropped"
 
 export const VALID_WORK_LEDGER_STATUSES = new Set<WorkLedgerStatus>([
+  "waiting",
   "open",
   "waiting_human",
   "escalated_human",
@@ -30,7 +42,7 @@ export const VALID_WORK_LEDGER_STATUSES = new Set<WorkLedgerStatus>([
 ])
 
 export function isActiveWorkLedgerStatus(status: string): boolean {
-  return status === "open" || status === "waiting_human" || status === "escalated_human"
+  return status === "waiting" || status === "open" || status === "waiting_human" || status === "escalated_human"
 }
 
 export function isTodoWorkLedgerStatus(status: string): boolean {
@@ -55,16 +67,26 @@ export interface WorkLedgerNormalizedItem {
   sourceUrl: string | null
   rawResults: string[]
   workerName: string | null
+  activeWorkerName?: string | null
   hasDrive: boolean
   group_id?: string | null
   isSubagent?: boolean
   parentId?: string | null
   humanAction?: string
+  scheduleType: WorkScheduleType
+  scheduleScope: WorkScheduleScope
+  recurrence: WorkRecurrenceRule | null
+  nextRunAt: string | null
+  lastRunAt: string | null
+  runCount: number
+  runHistory: WorkRunHistoryEntry[]
+  regularScheduleId?: string | null
 }
 
 export interface WorkLedgerSummary {
   total: number
   todoCount: number
+  waiting: number
   open: number
   waiting_human: number
   escalated_human: number
@@ -82,6 +104,7 @@ export interface LoadedWorkLedgers {
   guildId: string | null
   roles: string[]
   items: WorkLedgerNormalizedItem[]
+  liveThreads: WorkLiveThread[]
   summary: WorkLedgerSummary
   maxSubagents: number | null
   warnings: string[]
@@ -207,10 +230,14 @@ export function parseMaxSubagents(value: unknown): number | null {
   return typeof raw === "number" && Number.isInteger(raw) && raw > 0 ? raw : null
 }
 
-export function summarizeWorkLedgerItems(items: WorkLedgerNormalizedItem[]): WorkLedgerSummary {
+export function summarizeWorkLedgerItems(
+  items: WorkLedgerNormalizedItem[],
+  liveThreads?: readonly WorkLiveThread[],
+): WorkLedgerSummary {
   const summary: WorkLedgerSummary = {
     total: items.length,
     todoCount: 0,
+    waiting: 0,
     open: 0,
     waiting_human: 0,
     escalated_human: 0,
@@ -220,14 +247,18 @@ export function summarizeWorkLedgerItems(items: WorkLedgerNormalizedItem[]): Wor
     processing: 0,
   }
   for (const item of items) {
-    if (item.status === "open") summary.open++
+    if (item.status === "waiting") summary.waiting++
+    else if (item.status === "open") summary.open++
     else if (item.status === "waiting_human") summary.waiting_human++
     else if (item.status === "escalated_human") summary.escalated_human++
     else if (item.status === "done") summary.done++
     else if (item.status === "dropped") summary.dropped++
-    if (isProcessingWorkLedgerItem(item)) summary.processing++
+    if (!liveThreads && isProcessingWorkLedgerItem(item)) summary.processing++
     if (item.isTodo) summary.todoCount++
     if (item.overdue) summary.overdue++
+  }
+  if (liveThreads) {
+    summary.processing = liveThreads.length
   }
   return summary
 }
@@ -328,6 +359,16 @@ function normalizeRoleLedgerItem(
     : null
   const workerName = nonEmpty(workerObj?.name)
   const hasDrive = item.drive !== undefined && item.drive !== null
+  const driveObj = hasDrive && typeof item.drive === "object" && !Array.isArray(item.drive)
+    ? (item.drive as Record<string, unknown>)
+    : null
+  const driveRun = driveObj?.run && typeof driveObj.run === "object" && !Array.isArray(driveObj.run)
+    ? (driveObj.run as Record<string, unknown>)
+    : null
+  const activeWorkerName =
+    status === "open" && driveRun && driveRun.ended_at === null
+      ? nonEmpty(driveRun.worker_id)
+      : null
   const rawKind = typeof item.kind === "string" ? item.kind.trim().toLowerCase() : typeof item.type === "string" ? item.type.trim().toLowerCase() : ""
   const isSubagent =
     item.isSubagent === true
@@ -341,8 +382,24 @@ function normalizeRoleLedgerItem(
   const parentId = nonEmpty(item.parentId) ?? nonEmpty(item.parent_id) ?? nonEmpty(item.parent)
   const groupId = nonEmpty(item.group_id) ?? nonEmpty(item.group)
   const humanAction = nonEmpty(item.humanAction) ?? nonEmpty(item.human_action) ?? nonEmpty(item.approval_reason) ?? ""
+  const recurrence = parseRecurrenceRule(item.recurrence)
+  const { iso: nextRunAt, ms: nextRunAtMs } = validIsoOrNull(item.next_run_at ?? item.nextRunAt)
+  const { iso: lastRunAt } = validIsoOrNull(item.last_run_at ?? item.lastRunAt)
+  const rawRunCount = item.run_count ?? item.runCount
+  const runCount = typeof rawRunCount === "number" && Number.isInteger(rawRunCount) && rawRunCount >= 0 ? rawRunCount : 0
+  const runHistory = parseRunHistoryEntries(item.run_history ?? item.runHistory)
+  const scheduleType = normalizeScheduleType(item.schedule_type ?? item.scheduleType, {
+    hasRecurrence: Boolean(recurrence),
+    hasDue: due !== null,
+  })
+  const scheduleScope = normalizeScheduleScope(item.schedule_scope ?? item.scheduleScope, {
+    groupId,
+    role,
+  })
+  const regularScheduleId = nonEmpty(item.regular_schedule_id) ?? nonEmpty(item.regularScheduleId)
   const active = isActiveWorkLedgerStatus(status)
-  const overdue = active && dueMs !== null && dueMs < nowMs
+  const effectiveDueMs = status === "waiting" ? (nextRunAtMs ?? dueMs) : dueMs
+  const overdue = active && effectiveDueMs !== null && effectiveDueMs < nowMs
 
   return {
     id: item.id,
@@ -362,11 +419,20 @@ function normalizeRoleLedgerItem(
     sourceUrl: buildDiscordMessageUrl(guildId, channel, msgId, directChannels),
     rawResults: collectRawResultCandidates(item),
     workerName,
+    ...(activeWorkerName ? { activeWorkerName } : {}),
     hasDrive,
     group_id: groupId,
     ...(isSubagent ? { isSubagent: true } : {}),
     ...(parentId ? { parentId } : {}),
     ...(humanAction ? { humanAction } : {}),
+    scheduleType,
+    scheduleScope,
+    recurrence,
+    nextRunAt,
+    lastRunAt,
+    runCount,
+    runHistory,
+    ...(regularScheduleId ? { regularScheduleId } : {}),
   }
 }
 
@@ -390,6 +456,7 @@ export async function loadWorkLedgers(
       guildId: null,
       roles: [],
       items: [],
+      liveThreads: [],
       summary: emptySummary,
       maxSubagents: null,
       warnings: [],
@@ -405,6 +472,7 @@ export async function loadWorkLedgers(
       guildId: location.guildId,
       roles: [],
       items: [],
+      liveThreads: [],
       summary: emptySummary,
       maxSubagents: null,
       warnings: [location.error || "work ledger configuration unavailable"],
@@ -449,6 +517,7 @@ export async function loadWorkLedgers(
   }
 
   const items: WorkLedgerNormalizedItem[] = []
+  const liveThreads: WorkLiveThread[] = []
   let maxSubagents: number | null = null
   const roles = [...roleSet].sort((a, b) => a.localeCompare(b, "ko"))
 
@@ -483,7 +552,50 @@ export async function loadWorkLedgers(
       const guildId = resolveRoleGuildId(rc, location.config, location.guildId)
       const directChannels = Array.isArray(rc?.direct_channels) ? rc.direct_channels : undefined
       const seenIds = new Set<string>()
+      const seenWorkerIds = new Set<string>()
+      const roleTitleById = new Map<string, string>()
+
+      // Pass 1: collect parent titles and ALL `kind: "worker"` rows first so
+      // `seenWorkerIds` is complete before Pass 2 checks `drive.run.worker_id`.
+      const pendingWorkerRows: Record<string, unknown>[] = []
       for (const rawItem of parsed.items) {
+        if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) continue
+        const rec = rawItem as Record<string, unknown>
+        const rawKind = typeof rec.kind === "string" ? rec.kind.trim().toLowerCase() : ""
+        if (rawKind === "worker") {
+          const wId = typeof rec.id === "string" ? rec.id.trim() : ""
+          if (wId) seenWorkerIds.add(wId)
+          if (rec.status === "running" && wId) pendingWorkerRows.push(rec)
+          continue
+        }
+        if (typeof rec.id === "string" && rec.id.trim()) {
+          const t = typeof rec.title === "string" ? rec.title : typeof rec.task === "string" ? rec.task : rec.id
+          roleTitleById.set(rec.id, t)
+        }
+      }
+      for (const rec of pendingWorkerRows) {
+        const wId = String(rec.id).trim()
+        const parentId = nonEmpty(rec.parent) ?? nonEmpty(rec.parent_id) ?? nonEmpty(rec.parentId)
+        const workerName = nonEmpty(rec.name) ?? nonEmpty(rec.title) ?? wId
+        const { iso: startedAt } = validIsoOrNull(rec.started ?? rec.created_at)
+        liveThreads.push({
+          id: wId,
+          role,
+          parentId,
+          parentTitle: parentId ? (roleTitleById.get(parentId) ?? null) : null,
+          workerName,
+          tool: nonEmpty(rec.tool),
+          startedAt,
+          source: "worker_row",
+        })
+      }
+
+      for (const rawItem of parsed.items) {
+        if (rawItem && typeof rawItem === "object" && !Array.isArray(rawItem)) {
+          const rec = rawItem as Record<string, unknown>
+          const rawKind = typeof rec.kind === "string" ? rec.kind.trim().toLowerCase() : ""
+          if (rawKind === "worker") continue
+        }
         const normalized = normalizeRoleLedgerItem(rawItem, role, nowMs, guildId, directChannels)
         if (!normalized) {
           warnings.push(`${role}: skipped invalid item`)
@@ -492,6 +604,38 @@ export async function loadWorkLedgers(
         if (seenIds.has(normalized.id)) continue
         seenIds.add(normalized.id)
         items.push(normalized)
+
+        // Subagent card thread (`status === "open" && workerName`)
+        if (normalized.status === "open" && normalized.workerName && !seenWorkerIds.has(normalized.id)) {
+          seenWorkerIds.add(normalized.id)
+          liveThreads.push({
+            id: normalized.id,
+            role,
+            parentId: normalized.parentId ?? null,
+            parentTitle: normalized.parentId ? (roleTitleById.get(normalized.parentId) ?? normalized.title) : normalized.title,
+            workerName: normalized.workerName,
+            tool: null,
+            startedAt: normalized.createdAt,
+            source: "subagent_card",
+          })
+        } else if (
+          normalized.status === "open"
+          && normalized.activeWorkerName
+          && !seenWorkerIds.has(normalized.activeWorkerName)
+        ) {
+          // Fallback for active `drive.run.worker_id` without a corresponding `kind: "worker"` row
+          seenWorkerIds.add(normalized.activeWorkerName)
+          liveThreads.push({
+            id: `${normalized.id}:drive`,
+            role,
+            parentId: normalized.id,
+            parentTitle: normalized.title,
+            workerName: normalized.activeWorkerName,
+            tool: null,
+            startedAt: normalized.checkedAt ?? normalized.createdAt,
+            source: "drive_run",
+          })
+        }
       }
     } catch (err: any) {
       warnings.push(`${role}: unreadable (${err?.code || "error"})`)
@@ -507,7 +651,8 @@ export async function loadWorkLedgers(
     guildId: location.guildId,
     roles,
     items: sorted,
-    summary: summarizeWorkLedgerItems(sorted),
+    liveThreads,
+    summary: summarizeWorkLedgerItems(sorted, liveThreads),
     maxSubagents,
     warnings,
   }

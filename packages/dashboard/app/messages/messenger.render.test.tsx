@@ -3566,7 +3566,9 @@ describe("Assistant DM top section & WorkspaceDrawer personal schedule", () => {
     assert.match(drawerSrc, /data-testid="workspace-schedule-filter"/, "WorkspaceDrawer must render workspace-schedule-filter")
     assert.match(drawerSrc, /workspace-schedule-filter-all/, "WorkspaceDrawer must render all filter button")
     assert.match(drawerSrc, /workspace-schedule-filter-personal/, "WorkspaceDrawer must render personal filter button")
-    assert.match(drawerSrc, /workspace-schedule-filter-company/, "WorkspaceDrawer must render company filter button")
+    assert.match(drawerSrc, /workspace-schedule-filter-agent/, "WorkspaceDrawer must render agent schedule filter button")
+    assert.match(drawerSrc, /workspace-schedule-filter-group/, "WorkspaceDrawer must render group schedule filter button")
+    assert.match(drawerSrc, /workspace-work-live-threads/, "WorkspaceDrawer must render live AI concurrent threads section")
   })
 })
 
@@ -3790,8 +3792,9 @@ describe("WorkspaceDrawer schedule legend, spanning cells, milestone highlight, 
 
     assert.ok(htmlCal.includes('data-testid="workspace-schedule-legend"'), "legend must be rendered")
     assert.ok(htmlCal.includes("개인"), "legend must include personal label")
+    assert.ok(htmlCal.includes("에이전트"), "legend must include agent label")
+    assert.ok(htmlCal.includes("그룹"), "legend must include group label")
     assert.ok(htmlCal.includes("마일스톤"), "legend must include milestone label")
-    assert.ok(htmlCal.includes("회사"), "legend must include company label")
 
     assert.ok(htmlCal.includes('data-testid="workspace-cal-day-2026-12-06"'), "Dec 6 cell must exist")
     assert.ok(htmlCal.includes('data-testid="workspace-cal-day-2026-12-07"'), "Dec 7 cell must exist")
@@ -3800,7 +3803,7 @@ describe("WorkspaceDrawer schedule legend, spanning cells, milestone highlight, 
 
     assert.ok(htmlCal.includes('data-testid="workspace-schedule-selected-day"'), "selected day section must exist")
     assert.ok(
-      htmlCal.includes("2026-12-06 (개인 1 · 마일스톤 1 · 회사 1)"),
+      htmlCal.includes("2026-12-06 (개인 1 · 에이전트 0 · 그룹 1 · 마일스톤 1)"),
       "selected day header must show kind count summary",
     )
     assert.ok(htmlCal.includes('data-schedule-kind="personal"'), "selected day list must render personal kind icon/badge")
