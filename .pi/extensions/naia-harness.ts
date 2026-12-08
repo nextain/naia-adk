@@ -66,8 +66,8 @@ export default function (pi: ExtensionAPI) {
 			sm && typeof sm.getSessionId === "function" ? sm.getSessionId() || null : null;
 		const toolName = String(event.toolName || "").toLowerCase();
 		if (toolName === "bash") {
-			const command = String(event.input?.command ?? "");
-			const data = { cwd, tool_input: event.input };
+			const command = String(event.input?.command ?? event.input?.cmd ?? "");
+			const data = { cwd, tool_input: { ...(event.input || {}), command } };
 			// protected-paths: fail-CLOSED
 			try {
 				const prot = protectedPaths.commandPath(command, { cwd });
@@ -126,7 +126,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			return;
 		}
-		if (toolName === "edit" || toolName === "write") {
+		if (toolName === "edit" || toolName === "write" || toolName === "multiedit" || toolName === "apply_patch") {
 			// pi EditToolInput={path,edits:[{oldText,newText}]},
 			// WriteToolInput={path,content} — the field is `path`, NOT
 			// `file_path`. Policies are host-neutral, keyed to the Claude-
@@ -139,10 +139,11 @@ export default function (pi: ExtensionAPI) {
 			const data = {
 				cwd,
 				tool_input: {
+					...inp,
 					file_path: inp.path ?? inp.file_path,
 					content: inp.content,
 					new_string: Array.isArray(inp.edits)
-						? inp.edits.map((e: any) => (e && e.newText) || "").join("\n")
+						? inp.edits.map((e: any) => (e && (e.newText ?? e.new_string)) || "").join("\n")
 						: inp.new_string,
 				},
 			};
@@ -174,11 +175,16 @@ export default function (pi: ExtensionAPI) {
 			} catch {
 				// copy-file-guard is fail-OPEN
 			}
+			const scgToolName =
+				toolName === "write" ? "Write"
+					: toolName === "multiedit" ? "MultiEdit"
+						: toolName === "apply_patch" ? "apply_patch"
+							: "Edit";
 			try {
 				const scg = sessionContractGate.decide({
 					cwd,
 					session_id: sessionId,
-					tool_name: toolName === "write" ? "Write" : "Edit",
+					tool_name: scgToolName,
 					tool_input: data.tool_input,
 				});
 				if (scg && scg.decision === "block") return { block: true, reason: scg.reason };

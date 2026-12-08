@@ -455,7 +455,8 @@ function paneProbe(argv) {
 function tmuxQuote(t) { return /^[A-Za-z0-9_@%+=:,./-]+$/.test(t) ? t : `'${t.replace(/'/g, `'\\''`)}'`; }
 
 function nested(str, depth, assigns) {
-	if (typeof str !== "string" || !str.trim() || depth > 4) return [];
+	if (typeof str !== "string" || !str.trim()) return [];
+	if (depth > 4) return [{ argv: ["<depth-exceeded>"], opaque: "중첩 깊이가 한도를 넘음(depth > 4)", raw: str, assigns: [], nested: true }];
 	// 글로 넘긴 프로그램(bash -c, eval, tmux …)은 자기 셸에서 돈다. 그 안의 cd 는 밖으로 새지 않는다(설계 검수 18회차 2번).
 	return shellClauses(str).flatMap((c) => [...subsOf(c, depth + 1, assigns), ...expandClause(c, depth + 1, assigns)]).map((x) => ({ ...x, nested: true }));
 }
@@ -498,9 +499,10 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		while (t.length && t[0].startsWith("-")) {
 			if (t[0] === "--") { t = t.slice(1); break; }
 			if (w === "command" && /^-[a-zA-Z]*[vV]/.test(t[0])) return out; // command -v 는 찾기만 하고 실행하지 않는다
-			if (w === "flock" && /^(?:-c|--command)(?:=|$)/.test(t[0])) {
-				const cmdStr = t[0].includes("=") ? t[0].slice(t[0].indexOf("=") + 1) : t[1];
-				const restAfter = t[0].includes("=") ? t.slice(1) : t.slice(2);
+			const flockShortC = w === "flock" ? t[0].match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/) : null;
+			if (w === "flock" && (flockShortC || /^--command(?:=|$)/.test(t[0]))) {
+				const cmdStr = flockShortC ? (flockShortC[1] || t[1]) : (t[0].includes("=") ? t[0].slice(t[0].indexOf("=") + 1) : t[1]);
+				const restAfter = (flockShortC && flockShortC[1]) || t[0].includes("=") ? t.slice(1) : t.slice(2);
 				return [...out, ...withOuterIo(nested(restAfter.length ? `${cmdStr} ${restAfter.map(quoteArg).join(" ")}` : cmdStr, depth, assigns))];
 			}
 			if (w === "env") {
@@ -534,9 +536,10 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		if (w === "flock" && t.length) {
 			t = t.slice(1); // lock file or fd
 			while (t.length && t[0].startsWith("-")) {
-				if (/^(?:-c|--command)(?:=|$)/.test(t[0])) {
-					const cmdStr = t[0].includes("=") ? t[0].slice(t[0].indexOf("=") + 1) : t[1];
-					const restAfter = t[0].includes("=") ? t.slice(1) : t.slice(2);
+				const flockShortC2 = t[0].match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+				if (flockShortC2 || /^--command(?:=|$)/.test(t[0])) {
+					const cmdStr = flockShortC2 ? (flockShortC2[1] || t[1]) : (t[0].includes("=") ? t[0].slice(t[0].indexOf("=") + 1) : t[1]);
+					const restAfter = (flockShortC2 && flockShortC2[1]) || t[0].includes("=") ? t.slice(1) : t.slice(2);
 					return [...out, ...withOuterIo(nested(restAfter.length ? `${cmdStr} ${restAfter.map(quoteArg).join(" ")}` : cmdStr, depth, assigns))];
 				}
 				t = t.slice(VALUE_OPTS.flock.test(t[0]) ? 2 : 1);
@@ -560,8 +563,37 @@ function expandClause(tokens, depth = 0, inherited = []) {
 	} else if (head === "eval") {
 		out.push(...nested(rest.join(" "), depth, assigns));
 	} else if (head === "su" || head === "script" || head === "runuser") {
-		const c = rest.findIndex((a) => /^(?:-c|-qc|-cq|--command)$/.test(a) || /^--command=/.test(a));
-		if (c >= 0) out.push(...nested(rest[c].startsWith("--command=") ? rest[c].slice(10) : rest[c + 1], depth, assigns));
+		for (let k = 0; k < rest.length; k++) {
+			const a = rest[k];
+			if (a === "--") break;
+			if (a.startsWith("--command=")) {
+				out.push(...nested(a.slice(10), depth, assigns));
+				break;
+			}
+			if (a === "--command") {
+				if (rest[k + 1] !== undefined) out.push(...nested(rest[k + 1], depth, assigns));
+				break;
+			}
+			const shortC = a.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+			if (shortC) {
+				const cmdStr = shortC[1] || rest[k + 1];
+				if (cmdStr !== undefined) out.push(...nested(cmdStr, depth, assigns));
+				break;
+			}
+		}
+	} else if (head === "at" || head === "batch") {
+		for (let k = 0; k < rest.length; k++) {
+			const a = rest[k];
+			if (/^\d*<<<$/.test(a) && rest[k + 1] !== undefined) {
+				out.push(...nested(rest[++k], depth, assigns));
+			} else {
+				const glued = a.match(/^\d*<<<([\s\S]+)$/);
+				if (glued) out.push(...nested(glued[1], depth, assigns));
+			}
+		}
+		for (const hd of heredocs) {
+			if (typeof hd === "string" && hd.trim()) out.push(...nested(hd, depth, assigns));
+		}
 	} else if (head === "tmux") {
 		// tmux 는 명령 뒤의 위치 인자를 셸 명령으로 돌린다(설계 검수 20회차 1번). 어느 옵션이 값을 받는지 짐작하지 않는다(21회차 2번).
 		// 마지막 위치 인자는 셸 명령 글로, 옵션이 아닌 낱말에서 시작하는 뒤쪽 낱말들은 모두 argv 로 읽는다. 짐작으로 만든 절(guess)은
@@ -2241,6 +2273,11 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 						dirKnown = false;
 					}
 				}
+			}
+			if (e.opaque) {
+				out.push({ argv: e.argv || ["<depth-exceeded>"], assigns: [], dir, dirKnown, clause, opaque: typeof e.opaque === "string" ? e.opaque : "중첩 깊이가 한도를 넘음(depth > 4)", raw: e.raw });
+				prev = { ...e, dir, dirKnown };
+				continue;
 			}
 			if (e.envProgramVariable) {
 				out.push({ argv: ["<dynamic-program>"], assigns: [], dir, dirKnown, clause, opaque: `env 뒤의 프로그램 변수를 확인할 수 없음(${argv[0]})` });
@@ -4065,14 +4102,29 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			i++;
 			while (i < tokens.length && tokens[i].startsWith("-")) {
 				if (tokens[i] === "--") { i++; break; }
+				const flockShort = tokens[i].match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+				if (flockShort || /^--command(?:=|$)/.test(tokens[i])) {
+					const cmdStr = flockShort ? (flockShort[1] || tokens[i + 1]) : (tokens[i].includes("=") ? tokens[i].slice(tokens[i].indexOf("=") + 1) : tokens[i + 1]);
+					if (cmdStr) {
+						const hit = recurse(cmdStr, detach, assigns);
+						if (hit) return { hit };
+					}
+					return { rest: [], detach };
+				}
 				if (/^(?:-w|--wait|--timeout|-E|--conflict-exit-code)$/.test(tokens[i])) i += 2;
 				else i++;
 			}
 			if (i < tokens.length) i++;
-			if ((tokens[i] === "-c" || tokens[i] === "--command") && tokens[i + 1]) {
-				const hit = recurse(tokens[i + 1], detach, assigns);
-				if (hit) return { hit };
-				return { rest: [], detach };
+			if (i < tokens.length) {
+				const flockShort2 = tokens[i].match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+				if (flockShort2 || /^--command(?:=|$)/.test(tokens[i])) {
+					const cmdStr = flockShort2 ? (flockShort2[1] || tokens[i + 1]) : (tokens[i].includes("=") ? tokens[i].slice(tokens[i].indexOf("=") + 1) : tokens[i + 1]);
+					if (cmdStr) {
+						const hit = recurse(cmdStr, detach, assigns);
+						if (hit) return { hit };
+					}
+					return { rest: [], detach };
+				}
 			}
 			continue;
 		}
@@ -4482,6 +4534,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 		if (headBase === "su" || headBase === "script") {
 			for (let k = 1; k < rest.length; k++) {
 				const f = rest[k];
+				if (f === "--") break;
 				if ((f === "-c" || f === "--command" || f === "--session-command") && rest[k + 1]) {
 					const hit = recurse(rest[k + 1], effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 					if (hit) return hit;
@@ -4492,11 +4545,27 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 					if (hit) return hit;
 					break;
 				}
-				if (/^-[A-Za-z]*c$/.test(f) && rest[k + 1]) {
-					const hit = recurse(rest[k + 1], effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
-					if (hit) return hit;
+				const shortC = f.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+				if (shortC) {
+					const cmdStr = shortC[1] || rest[k + 1];
+					if (cmdStr) {
+						const hit = recurse(cmdStr, effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+						if (hit) return hit;
+					}
 					break;
 				}
+			}
+			continue;
+		}
+		if (headBase === "watch") {
+			let k = 1;
+			while (k < rest.length && rest[k].startsWith("-")) {
+				if (rest[k] === "--") { k++; break; }
+				k += /^(?:-n|--interval|-q|--equexit)$/.test(rest[k]) ? 2 : 1;
+			}
+			if (k < rest.length) {
+				const hit = recurse(rest.slice(k).join(" "), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+				if (hit) return hit;
 			}
 			continue;
 		}
