@@ -1259,7 +1259,7 @@ function parseDownloadOutputTargets(head, args) {
 	return targets;
 }
 
-const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|=\s*open\b|\bio\.FileIO\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|exec\s*\(|__import__|importlib)\b|\bfrom\s+(?:builtins|io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\brequire\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)\s*\[|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const INLINE_SCRIPT_MUTATION_RE = /(?:\bopen\s*\(|(?:\(\s*)+\bopen\s*(?:\)\s*)+\()|=\s*open\b|\bio\.FileIO\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir|link|symlink|truncate)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|exec\s*\(|__import__|importlib)\b|\bfrom\s+(?:builtins|io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\brequire\s*\(\s*(?:['"](?:node:)?fs(?:\/promises)?['"]|[A-Za-z_$][\w$]*)\s*\)\s*\[|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
 const POWERSHELL_MUTATION_ALIAS_RE = /(?:^|[\s;|&({])(?:ri|clc|sc|ac|iwr|irm|saps|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i;
 
 function decodeDataUrlSnippet(value) {
@@ -2875,13 +2875,11 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 				for (let k = 0; k < allFlags.length; k++) {
 					const fl = allFlags[k];
 					if (fl === "--") { tail = allFlags.slice(k + 1); break; }
-					if ((fl === "-x" || fl === "--exec") && k + 1 < allFlags.length) { execBin = allFlags[++k]; continue; }
+					if (fl === "--exec" && k + 1 < allFlags.length) { execBin = allFlags[++k]; continue; }
 					if (fl.startsWith("--exec=")) { execBin = fl.slice("--exec=".length); continue; }
-					if (/^-x.+/.test(fl)) { execBin = fl.slice(2); continue; }
-					if ((fl === "-a" || fl === "--startas") && k + 1 < allFlags.length) { startasBin = allFlags[++k]; continue; }
+					if (fl === "--startas" && k + 1 < allFlags.length) { startasBin = allFlags[++k]; continue; }
 					if (fl.startsWith("--startas=")) { startasBin = fl.slice("--startas=".length); continue; }
-					if (/^-a.+/.test(fl)) { startasBin = fl.slice(2); continue; }
-					if ((fl === "-d" || fl === "--chdir") && k + 1 < allFlags.length) {
+					if (fl === "--chdir" && k + 1 < allFlags.length) {
 						const dirArg = allFlags[++k];
 						if (dirArg && Array.isArray(chdirs)) chdirs.push(dirArg);
 						continue;
@@ -2891,11 +2889,24 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 						if (dirArg && Array.isArray(chdirs)) chdirs.push(dirArg);
 						continue;
 					}
-					if (/^-d.+/.test(fl)) {
-						if (Array.isArray(chdirs)) chdirs.push(fl.slice(2));
-						continue;
+					if (fl.startsWith("--") && wrapperFlagTakesValue("start-stop-daemon", fl) && k + 1 < allFlags.length) { k++; continue; }
+					if (fl.startsWith("--")) continue;
+					if (fl.startsWith("-") && fl.length > 1) {
+						for (let j = 1; j < fl.length; j++) {
+							const ch = fl[j];
+							if (ch === "x") { execBin = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < allFlags.length ? allFlags[++k] : ""); break; }
+							if (ch === "a") { startasBin = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < allFlags.length ? allFlags[++k] : ""); break; }
+							if (ch === "d") {
+								const dirArg = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < allFlags.length ? allFlags[++k] : "");
+								if (dirArg && Array.isArray(chdirs)) chdirs.push(dirArg);
+								break;
+							}
+							if (/[pnugcrNPIkOsR]/.test(ch)) {
+								if (j + 1 >= fl.length && k + 1 < allFlags.length) k++;
+								break;
+							}
+						}
 					}
-					if (wrapperFlagTakesValue("start-stop-daemon", fl) && k + 1 < allFlags.length) { k++; continue; }
 				}
 				const primaryBin = startasBin || execBin;
 				if (execBin && startasBin && execBin !== startasBin && meta && Array.isArray(meta.subCommands)) {
@@ -3006,12 +3017,12 @@ function shellReadsStdin(raw, tokens) {
 		if (tok === "--") {
 			if (index + 1 < tokens.length) {
 				const next = String(tokens[index + 1] || "");
-				if (next === "-" || next === "/dev/stdin" || /^\/dev\/fd\/0$/.test(next)) return true;
+				if (next === "-" || next === "/dev/stdin" || /^\/(?:dev\/fd|proc\/(?:self|thread-self)\/fd)\/0$/.test(next)) return true;
 				hasScriptArg = true;
 			}
 			break;
 		}
-		if (tok === "-" || tok === "/dev/stdin" || /^\/dev\/fd\/0$/.test(tok)) return true;
+		if (tok === "-" || tok === "/dev/stdin" || /^\/(?:dev\/fd|proc\/(?:self|thread-self)\/fd)\/0$/.test(tok)) return true;
 		if (/^(?:\d+|&)?(?:<<-|<<|<)/.test(tok)) return true;
 		if (/^(?:\d+|&)?(?:>>|>\||>&|<>|>)$/.test(tok)) {
 			index += 1;
@@ -3957,6 +3968,30 @@ function checkDeployGuard(command, cwd, env = process.env, rootCwd = cwd) {
 	const deployDir = roleMode && env.NAIA_ADK_ROOT
 		? path.resolve(env.NAIA_ADK_ROOT, ".claude", "deploy")
 		: path.resolve(__dirname, "..", "..", ".claude", "deploy");
+	const hasCustomDeployEnv = ["DEPLOY_AUDIT_PATH", "DEPLOY_READINESS_ROOT", "DEPLOY_APPROVAL_STATE_DIR"].some(
+		(k) => env[k] !== process.env[k],
+	);
+	if (!hasCustomDeployEnv) {
+		try {
+			const deployPolicy = require(DEPLOY_POLICY_PATH);
+			if (typeof deployPolicy.deploySync === "function") {
+				const syncRes = deployPolicy.deploySync(cmd, { tool_name: "Bash", cwd, tool_input: { command: cmd } }, { deployDir });
+				if (!syncRes || !syncRes.__asyncRequired) {
+					if (syncRes && syncRes.reason) {
+						const reason = syncRes.reason;
+						if (reason.includes("따옴표가 닫히지 않은 명령") && /\\"/.test(cmd) && (cmd.match(/\\"/g) || []).length % 2 === 0) {
+							const unescaped = cmd.replace(/\\"/g, '"');
+							if (unescaped !== cmd) return checkDeployGuard(unescaped, cwd, env, rootCwd);
+						}
+						return { reason };
+					}
+					return null;
+				}
+			}
+		} catch {
+			// Fall back to isolated subprocess evaluation (fail-closed)
+		}
+	}
 	const spawnCwd = fs.existsSync(cwd) ? cwd : process.cwd();
 	const res = spawnSync(process.execPath, ["-e", DEPLOY_RUNNER, DEPLOY_POLICY_PATH], {
 		input: JSON.stringify({
@@ -4110,11 +4145,13 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		const effectiveRawCwd = (typeof normalizedToolInput.workdir === "string" && normalizedToolInput.workdir.trim())
 			? path.resolve(rawCwd, normalizedToolInput.workdir.trim())
 			: rawCwd;
+		const { workdir: _omittedWorkdir, ...toolInputWithoutWorkdir } = normalizedToolInput;
+		const effectiveShellData = { ...shellData, cwd: effectiveRawCwd, tool_input: toolInputWithoutWorkdir };
 		const irreversibleChecks = [
-			protectedPaths.commandPath(shellCmd, { cwd }),
-			bashPolicies.catastrophicDelete(shellCmd, { cwd: effectiveRawCwd, tool_input: normalizedToolInput }),
+			protectedPaths.commandPath(shellCmd, { cwd: effectiveRawCwd }),
+			bashPolicies.catastrophicDelete(shellCmd, { cwd: effectiveRawCwd, tool_input: toolInputWithoutWorkdir }),
 			bashPolicies.destructiveGit(shellCmd),
-			bashPolicies.gitPush(shellCmd, shellData),
+			bashPolicies.gitPush(shellCmd, effectiveShellData),
 			bashPolicies.emailSend(shellCmd),
 			bashPolicies.prGuard(shellCmd, shellData),
 			immediateDeployHit,

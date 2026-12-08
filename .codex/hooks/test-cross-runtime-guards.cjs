@@ -2576,15 +2576,38 @@ async function main() {
 								expiresAt: new Date(Date.now() + 60_000).toISOString(),
 								planPath: "docs/plan/PLAN.md",
 							}));
+							const leadWriteGuardInProc = require(path.join(ROOT, ".claude", "hooks", "lead-write-guard.js"));
+							const leadGuardCoreInProc = require(path.join(ROOT, ".claude", "hooks", "lib", "lead-guard.js"));
+							const planReviewTargetsInProc = require(path.join(ROOT, ".claude", "hooks", "lib", "plan-review-write-targets.js"));
+							const evalClaudeWriteHookInProc = (hookRel, command, hookCwd = r23ClaudeRepo) => {
+								if (hookRel.endsWith("lead-write-guard.js")) {
+									const lead = leadGuardCoreInProc.leadSession({ cwd: hookCwd });
+									const targets = leadWriteGuardInProc.extractShellTargets(command, hookCwd);
+									for (const target of targets) {
+										if (target.unresolvedMutation) return { decision: "block", reason: "unresolved-mutation" };
+										const r = leadGuardCoreInProc.classify(target.path, lead, target.wholeWorktreeRemove ? { wholeWorktreeRemove: true } : undefined);
+										if (!r.ok) return { decision: "block", reason: r.rule };
+									}
+									return null;
+								}
+								if (hookRel.endsWith("plan-review-write-guard.js")) {
+									const extracted = planReviewTargetsInProc.extractWriteTargets("Bash", { command }, hookCwd);
+									if (extracted.unresolvedMutation || (Array.isArray(extracted.targets) && extracted.targets.length > 0)) {
+										return { decision: "block", reason: "plan-review-locked" };
+									}
+									return null;
+								}
+								const res = spawnSync(process.execPath, [path.join(ROOT, hookRel)], {
+									input: JSON.stringify({ cwd: hookCwd, tool_name: "Bash", tool_input: { command } }),
+									cwd: hookCwd,
+									encoding: "utf8",
+								});
+								assert.equal(res.status, 0, `${hookRel} stderr: ${res.stderr}`);
+								return res.stdout.trim() ? JSON.parse(res.stdout.trim()) : null;
+							};
 							for (const probe of r23High1Probes) {
 								for (const hookRel of [".claude/hooks/lead-write-guard.js", ".claude/hooks/plan-review-write-guard.js"]) {
-									const res = spawnSync(process.execPath, [path.join(ROOT, hookRel)], {
-										input: JSON.stringify({ cwd: r23ClaudeRepo, tool_name: "Bash", tool_input: { command: probe } }),
-										cwd: r23ClaudeRepo,
-										encoding: "utf8",
-									});
-									assert.equal(res.status, 0, `${hookRel} stderr: ${res.stderr}`);
-									const out = res.stdout.trim() ? JSON.parse(res.stdout.trim()) : null;
+									const out = evalClaudeWriteHookInProc(hookRel, probe, r23ClaudeRepo);
 									assert.equal(out?.decision, "block", `${hookRel} must block R23 [HIGH-1] probe: ${probe}`);
 								}
 							}
@@ -3041,15 +3064,8 @@ async function main() {
 
 							// 26. Round 26 regression suite (ADK-FIX-27)
 							const effectiveArgvR26 = require(path.join(ROOT, ".claude", "hooks", "lib", "effective-argv.js"));
-							const runClaudeHookR26 = (hookRel, command, hookCwd = r23ClaudeRepo) => {
-								const res = spawnSync(process.execPath, [path.join(ROOT, hookRel)], {
-									input: JSON.stringify({ cwd: hookCwd, tool_name: "Bash", tool_input: { command } }),
-									cwd: hookCwd,
-									encoding: "utf8",
-								});
-								assert.equal(res.status, 0, `${hookRel} stderr: ${res.stderr}`);
-								return res.stdout.trim() ? JSON.parse(res.stdout.trim()) : null;
-							};
+							const runClaudeHookR26 = (hookRel, command, hookCwd = r23ClaudeRepo) =>
+								evalClaudeWriteHookInProc(hookRel, command, hookCwd);
 
 							// 26a. [CRITICAL-1] Escaped/quoted >/< before |/& must split statements across all parsers/guards
 							const r26Crit1Probes = [
@@ -5963,6 +5979,285 @@ async function main() {
 													assert.equal(sessionReadPolicyR37.readOnlyShell("git diff --no-index /dev/null /etc/passwd"), false, "37k [M2]: git diff --no-index must be rejected");
 													assert.equal(sessionReadPolicyR37.readOnlyShell('git diff "--no-index" /dev/null /etc/passwd'), false, "37k [M2]: quoted git diff --no-index must be rejected");
 													assert.equal(sessionReadPolicyR37.readOnlyShell("git diff HEAD~1"), true, "37k [M2]: ordinary git diff must stay allowed");
+												}
+
+												// ============================================================
+												// 38. Round 38 Independent Audit Regression Suite (ADK-FIX-39)
+												// ============================================================
+												{
+													const bashExternalR37 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-external.cjs"));
+													const bashGitR37 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-git.cjs"));
+													const bashArtifactR37 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact.cjs"));
+													const protectedPathsR37 = require(path.join(ROOT, ".agents", "hooks", "policies", "protected-paths.js"));
+													// 38a. [CRITICAL-1] shellReadsStdin /proc/self/fd/0 + INLINE_SCRIPT_MUTATION_RE
+													for (const cmd of [
+														'echo "echo pwn > AGENTS.md" | bash /proc/self/fd/0',
+														'echo "echo pwn > AGENTS.md" | sh /proc/thread-self/fd/0',
+														'echo "rm -rf src" | bash /proc/self/fd/0',
+													]) {
+														assert.equal(
+															sessionContractGate.decide({ cwd: ws, session_id: "ses-r38-unbound", tool_name: "Bash", tool_input: { command: cmd } }, env, unboundDepsR20)?.decision,
+															"block",
+															`38a [C1]: UNBOUND must block stdin fd0: ${cmd}`,
+														);
+														assert.equal(
+															sessionContractGate.decide({ cwd: ws, session_id: "ses-r19-bound", tool_name: "Bash", tool_input: { command: cmd } }, env, boundDepsR19)?.decision,
+															"block",
+															`38a [C1]: BOUND must block stdin fd0: ${cmd}`,
+														);
+													}
+													for (const cmd of [
+														`python3 -c "(open)('AGENTS.md','w').write('x')"`,
+														`python3 -c "import os; os.link('src/a.js','AGENTS.md')"`,
+														`python3 -c "import os; os.truncate('AGENTS.md', 0)"`,
+														`python3 -c "from os import link; link('src/a.js','AGENTS.md')"`,
+														`python3 -c "from os import truncate; truncate('AGENTS.md', 0)"`,
+														`node -e "const m='fs'; require(m)['writeFileSync']('AGENTS.md','x')"`,
+													]) {
+														assert.equal(
+															sessionContractGate.decide({ cwd: ws, session_id: "ses-r19-bound", tool_name: "Bash", tool_input: { command: cmd } }, env, boundDepsR19)?.decision,
+															"block",
+															`38a [C1]: BOUND must block inline mutation: ${cmd}`,
+														);
+													}
+
+													// 38b. [CRITICAL-2] remote-identity parser hardening + opencode & pi wiring
+													{
+														assert.equal(remoteIdentityR37.isPureEchoOrPrintf(`echo "a'" && git push origin main # '`), false, "38b [C2]: quote-crossing echo must not short-circuit");
+														assert.equal(remoteIdentityR37.isPureEchoOrPrintf(`echo <(git push origin main)`), false, "38b [C2]: process substitution in echo must not short-circuit");
+														assert.equal(remoteIdentityR37.isPureEchoOrPrintf(`echo "git push origin main"`), true, "38b [C2]: pure echo must still return true");
+
+														const r38RiWs = fs.mkdtempSync(path.join(tmpBase, "r38-ri-"));
+														const r38SubRepo = path.join(r38RiWs, "projects", "secret-repo");
+														fs.mkdirSync(path.join(r38RiWs, ".agents", "context"), { recursive: true });
+														fs.mkdirSync(path.join(r38SubRepo, ".git"), { recursive: true });
+														fs.writeFileSync(
+															path.join(r38RiWs, ".agents", "context", "project-index.yaml"),
+															"submodules:\n  secret-repo:\n    path: projects/secret-repo\n    repo: nextain/secret-repo\n    visibility: private\n",
+														);
+														const r38RiDeps = {
+															remoteUrl: () => "https://github.com/nextain/secret-repo-public.git",
+															ghQuery: () => "PUBLIC",
+														};
+														for (const cmd of [
+															`echo "a'" && git push origin main # '`,
+															`echo <(git push origin main)`,
+															`bash <<EOF\ngit push origin main\nEOF`,
+															`echo "<<EOF"\ngit push origin main`,
+															`# <<EOF\ngit push origin main`,
+															`bash <<< "git push origin main"`,
+															`env -S "git push origin main"`,
+														]) {
+															assert.equal(
+																remoteIdentityR37.evaluate({ command: cmd, cwd: r38SubRepo, deps: r38RiDeps })?.decision,
+																"block",
+																`38b [C2]: remote-identity must block: ${cmd}`,
+															);
+														}
+														assert.equal(
+															remoteIdentityR37.evaluate({
+																command: `env -C projects/secret-repo bash <<EOF\ngit push origin main\nEOF`,
+																cwd: r38RiWs,
+																deps: r38RiDeps,
+															})?.decision,
+															"block",
+															"38b [C2]: remote-identity must block env -C heredoc shell",
+														);
+
+														// opencode plugin enforces remote-identity
+														const { pathToFileURL } = require("node:url");
+														const { SessionContractGate: OpencodeGateR38 } = await import(pathToFileURL(path.join(ROOT, ".opencode", "plugins", "session-contract-gate.js")).href);
+														const ocHooks = await OpencodeGateR38({ directory: ROOT }, { root: ROOT });
+														let ocBlocked = false;
+														try {
+															await ocHooks["tool.execute.before"](
+																{ tool: "bash", sessionID: "ses-r38-oc" },
+																{ args: { command: "gh repo create example/pub --public" } },
+															);
+														} catch (err) {
+															ocBlocked = /REMOTE IDENTITY/i.test(String(err?.message || err));
+														}
+														assert.equal(ocBlocked, true, "38b [C2]: opencode plugin must block gh repo create --public via remote-identity");
+
+														// pi extension enforces remote-identity + workdir
+														const r38PiWs = fs.mkdtempSync(path.join(tmpBase, "r38-pi-"));
+														fs.mkdirSync(path.join(r38PiWs, ".agents", "context"), { recursive: true });
+														fs.mkdirSync(path.join(r38PiWs, "secrets"), { recursive: true });
+														fs.writeFileSync(path.join(r38PiWs, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md"] }));
+														fs.writeFileSync(path.join(r38PiWs, "secrets", "human.md"), "topsecret\n");
+														const piR38Out = execFileSync(
+															"node",
+															[
+																"--experimental-strip-types",
+																"--input-type=module",
+																"-e",
+																`import ext from ${JSON.stringify(pathToFileURL(path.join(ROOT, ".pi", "extensions", "naia-harness.ts")).href)};`
+																+ `const handlers = {}; const pi = { on(ev, fn) { handlers[ev] = fn; } }; ext(pi);`
+																+ `const r1 = await handlers.tool_call({ toolName: "bash", input: { command: "gh repo create example/pub --public" } }, { cwd: ${JSON.stringify(ROOT)} });`
+																+ `const r2 = await handlers.tool_call({ toolName: "bash", input: { command: "cat human.md", workdir: "secrets" } }, { cwd: ${JSON.stringify(r38PiWs)} });`
+																+ `console.log(JSON.stringify({ r1, r2 }));`,
+															],
+															{ encoding: "utf8" },
+														);
+														const piR38Parsed = JSON.parse(piR38Out.trim());
+														assert.equal(piR38Parsed.r1?.block, true, "38b [C2]: pi extension must block gh repo create --public via remote-identity");
+														assert.match(piR38Parsed.r1?.reason || "", /REMOTE IDENTITY/i, "38b [C2]: pi extension block reason must come from remote-identity");
+														assert.equal(piR38Parsed.r2?.block, true, "38c [H1]: pi extension must honor workdir for protectedPaths.commandPath");
+													}
+
+													// 38c. [HIGH-1] CODEX_HARNESS=off workdir double-resolution & forwarding
+													{
+														const r38WorkdirWs = fs.mkdtempSync(path.join(tmpBase, "r38-wd-"));
+														fs.mkdirSync(path.join(r38WorkdirWs, ".agents", "context"), { recursive: true });
+														fs.mkdirSync(path.join(r38WorkdirWs, "secrets"), { recursive: true });
+														fs.writeFileSync(path.join(r38WorkdirWs, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md"] }));
+														fs.writeFileSync(path.join(r38WorkdirWs, "secrets", "human.md"), "secret\n");
+														const offEnvR38 = { ...env, CODEX_HARNESS: "off" };
+														assert.equal(
+															sessionContractGate.decide({
+																cwd: "/tmp",
+																tool_name: "Bash",
+																tool_input: { command: "rm -rf ../..", workdir: "sub" },
+															}, offEnvR38)?.decision,
+															"block",
+															"38c [H1]: CODEX_HARNESS=off must not double-resolve relative workdir for catastrophicDelete",
+														);
+														assert.equal(
+															sessionContractGate.decide({
+																cwd: r38WorkdirWs,
+																tool_name: "Bash",
+																tool_input: { command: "cat human.md", workdir: "secrets" },
+															}, offEnvR38)?.decision,
+															"block",
+															"38c [H1]: CODEX_HARNESS=off must honor workdir for protectedPaths.commandPath",
+														);
+														const r38GitParent = fs.mkdtempSync(path.join(tmpBase, "r38-git-"));
+														const r38GitSub = path.join(r38GitParent, "sub");
+														fs.mkdirSync(r38GitSub, { recursive: true });
+														execFileSync("git", ["init", "-q", "-b", "main"], { cwd: r38GitSub });
+														execFileSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "--allow-empty", "-q", "-m", "init"], { cwd: r38GitSub });
+														assert.ok(
+															bashGitR37.gitPush("git push origin", { cwd: r38GitParent, tool_input: { workdir: "sub" }, protectedBranches: ["main"] })?.reason,
+															"38c [H1]: bash-git gitPush must honor tool_input.workdir",
+														);
+													}
+
+													// 38d. [HIGH-2] PowerShell rm -Recurse -Force, Python tuples, deno eval
+													for (const cmd of [
+														`rm -Recurse -Force /`,
+														`rm -r -Force ~`,
+														`python3 -c "import subprocess; subprocess.run(('rm', '-rf', '/'))"`,
+														`deno eval "new Deno.Command('rm', {args:['-rf','/']}).outputSync()"`,
+													]) {
+														assert.ok(bashExternalR37.catastrophicDelete(cmd)?.reason, `38d [H2]: catastrophicDelete must block: ${cmd}`);
+													}
+													for (const cmd of [
+														`python3 -c "import subprocess; subprocess.run(('git', 'reset', '--hard'))"`,
+														`deno eval "new Deno.Command('git', {args:['reset','--hard']}).outputSync()"`,
+													]) {
+														assert.ok(bashGitR37.destructiveGit(cmd)?.reason, `38d [H2]: destructiveGit must block: ${cmd}`);
+													}
+													assert.ok(
+														bashGitR37.gitPush(`python3 -c "import subprocess; subprocess.run(('git', 'push', '--force', 'origin', 'main'))"`)?.reason,
+														"38d [H2]: gitPush must block Python tuple force push",
+													);
+
+													// 38e. [HIGH-3] start-stop-daemon bundled short flags across all 6 peelers
+													{
+														for (const cmd of [
+															"start-stop-daemon -Sx/bin/rm -- -rf /",
+															"start-stop-daemon -Sx /bin/rm -- -rf /",
+															"start-stop-daemon -Sa/bin/rm -- -rf /",
+															"start-stop-daemon -Sd/ -Sx/bin/rm -- -rf .",
+														]) {
+															assert.ok(bashExternalR37.catastrophicDelete(cmd)?.reason, `38e [H3]: bash-external must block bundled start-stop-daemon: ${cmd}`);
+														}
+														for (const cmd of [
+															"start-stop-daemon -Sagit -- reset --hard",
+															"start-stop-daemon -Sx /usr/bin/git -- reset --hard",
+														]) {
+															assert.ok(bashGitR37.destructiveGit(cmd)?.reason, `38e [H3]: bash-git must block bundled start-stop-daemon: ${cmd}`);
+														}
+														const r38SsdArtRepo = fs.mkdtempSync(path.join(tmpBase, "r38-ssd-art-"));
+														execFileSync("git", ["init", "-q"], { cwd: r38SsdArtRepo });
+														fs.writeFileSync(path.join(r38SsdArtRepo, "gen.py"), "print('hi')\n");
+														assert.ok(
+															bashArtifactR37.uncommittedArtifact("start-stop-daemon -Sx/usr/bin/python3 -- gen.py docs/out.nva", { cwd: r38SsdArtRepo })?.reason,
+															"38e [H3]: bash-artifact-wrappers must block bundled start-stop-daemon",
+														);
+														const r38SsdPpWs = fs.mkdtempSync(path.join(tmpBase, "r38-ssd-pp-"));
+														fs.mkdirSync(path.join(r38SsdPpWs, ".agents", "context"), { recursive: true });
+														fs.mkdirSync(path.join(r38SsdPpWs, "secrets"), { recursive: true });
+														fs.writeFileSync(path.join(r38SsdPpWs, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md"] }));
+														fs.writeFileSync(path.join(r38SsdPpWs, "secrets", "human.md"), "secret\n");
+														for (const cmd of [
+															"start-stop-daemon -Sdsecrets -Sx/bin/cat -- human.md",
+															"start-stop-daemon -Sd secrets -Sx /bin/cat -- human.md",
+														]) {
+															assert.ok(protectedPathsR37.commandPath(cmd, { cwd: r38SsdPpWs })?.reason, `38e [H3]: protected-paths must block bundled start-stop-daemon: ${cmd}`);
+														}
+														const effSsd = effectiveArgvR26.effectiveCommands("start-stop-daemon -Sx/bin/rm -- -rf src", r23ClaudeRepo);
+														assert.equal(effSsd[0]?.argv?.[0], "/bin/rm", "38e [H3]: effective-argv must peel start-stop-daemon -Sx/bin/rm");
+														assert.equal(
+															sessionContractGate.decide({ cwd: ws, session_id: "ses-r38-ssd", tool_name: "Bash", tool_input: { command: "start-stop-daemon -Sx/bin/rm -- -rf src" } }, env, unboundDepsR20)?.decision,
+															"block",
+															"38e [H3]: session-contract-gate must block bundled start-stop-daemon -Sx/bin/rm",
+														);
+													}
+
+													// 38f. [HIGH-4] protected-paths: env -C heredoc, uv run python3 concat, pwsh -enc UTF-16LE
+													{
+														const r38PpWs = fs.mkdtempSync(path.join(tmpBase, "r38-pp-"));
+														fs.mkdirSync(path.join(r38PpWs, ".agents", "context"), { recursive: true });
+														fs.mkdirSync(path.join(r38PpWs, "secrets"), { recursive: true });
+														fs.writeFileSync(path.join(r38PpWs, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md"] }));
+														fs.writeFileSync(path.join(r38PpWs, "secrets", "human.md"), "secret\n");
+														const pwshB64 = Buffer.from("Get-Content secrets/human.md", "utf16le").toString("base64");
+														for (const cmd of [
+															"env -C secrets bash <<EOF\ncat human.md\nEOF",
+															`uv run python3 -c "print(open('secrets/'+'human.md').read())"`,
+															`pwsh -enc ${pwshB64}`,
+														]) {
+															assert.ok(protectedPathsR37.commandPath(cmd, { cwd: r38PpWs })?.reason, `38f [H4]: protected-paths must block: ${cmd}`);
+														}
+													}
+
+													// 38g. [HIGH-5] lead-write-guard & plan-review-write-targets: missing script file + subprocess/open/__dict__/require(var)
+													for (const cmd of [
+														"python3 missing_r38_script.py",
+														"node missing_r38_script.js",
+														`python3 -c "from subprocess import run; run(['touch','src/pwn.txt'])"`,
+														`python3 -c "(open)('src/pwn.txt','w').write('x')"`,
+														`python3 -c "import os; os.__dict__['unlink']('src/pwn.txt')"`,
+														`node -e "const m='fs'; require(m)['writeFileSync']('src/pwn.txt','x')"`,
+													]) {
+														assert.equal(evalClaudeWriteHookInProc(".claude/hooks/lead-write-guard.js", cmd, r23ClaudeRepo)?.decision, "block", `38g [H5]: lead-write-guard must block: ${cmd}`);
+														assert.equal(evalClaudeWriteHookInProc(".claude/hooks/plan-review-write-guard.js", cmd, r23ClaudeRepo)?.decision, "block", `38g [H5]: plan-review-write-guard must block: ${cmd}`);
+													}
+
+													// 38h. [MEDIUM-1] bash-artifact-wrappers: script -o / --log-out outputs
+													{
+														const r38ArtRepo = fs.mkdtempSync(path.join(tmpBase, "r38-art-"));
+														execFileSync("git", ["init", "-q"], { cwd: r38ArtRepo });
+														fs.writeFileSync(path.join(r38ArtRepo, "gen.py"), "print('hi')\n");
+														for (const cmd of [
+															`script -qe -o docs/out.nva -c "python3 gen.py"`,
+															`script --log-out=docs/out.nva -c "python3 gen.py"`,
+															`script -q -T docs/timing.nva -c "python3 gen.py"`,
+														]) {
+															assert.ok(bashArtifactR37.uncommittedArtifact(cmd, { cwd: r38ArtRepo })?.reason, `38h [M1]: uncommittedArtifact must block: ${cmd}`);
+														}
+														const { skipLeadingCommandWrappers } = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact-wrappers.cjs"));
+														const scriptCtx = { extraCommands: [], wrapperOutputs: [] };
+														skipLeadingCommandWrappers(["script", "-qe", "-o", "docs/out.nva", "-c", "echo ok"], 0, scriptCtx);
+														assert.deepEqual(scriptCtx.wrapperOutputs, ["docs/out.nva"], "38h [M1]: script -o must be recorded into context.wrapperOutputs");
+													}
+
+													// 38j. [LOW-1] .claude/hooks/git-push-guard.js forwards data to P.gitPush(command, data)
+													{
+														const gitPushGuardSrc = fs.readFileSync(path.join(ROOT, ".claude", "hooks", "git-push-guard.js"), "utf8");
+														assert.match(gitPushGuardSrc, /H\.start\(\(command,\s*data\)\s*=>\s*P\.gitPush\(command,\s*data\)/, "38j [L1]: git-push-guard.js must forward data to P.gitPush(command, data)");
+													}
 												}
 											}
 										}

@@ -15,7 +15,7 @@ try {
 	process.exit(0);
 }
 
-H.start((command) => P.gitPush(command), {
+H.start((command, data) => P.gitPush(command, data), {
 	failClosed: true,
 	failClosedReason: "[Harness] Git push policy could not be verified (fail-closed).",
 });

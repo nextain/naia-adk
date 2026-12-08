@@ -256,10 +256,10 @@ function scriptWrites(text, opts = {}) {
 	for (const rawLine of stmts) {
 		const line = rawLine.trim();
 		if (!line || (!isJs && line.startsWith("#")) || line.startsWith("//")) continue;
-		if (!isJs && (/\b(?:vars\s*\(\s*__builtins__\s*\)|__builtins__\s*\[|getattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|globals\s*\(\s*\)\s*\[|exec\s*\(|io\.FileIO\b|from\s+(?:builtins|io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|from\s+shutil\s+import\s+[^\n;#]*\b(?:rmtree|copy|copy2|copyfile|copytree|move)\b|from\s+os\s+import\s+[^\n;#]*\b(?:replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|system|popen)\b|import\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b)/.test(line) || /=\s*open\b/.test(line))) {
+		if (!isJs && (/\b(?:vars\s*\(\s*__builtins__\s*\)|__builtins__\s*\[|getattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|globals\s*\(\s*\)\s*\[|exec\s*\(|io\.FileIO\b|(?:os|shutil|pathlib|subprocess|io|builtins)\.__dict__\s*\[|from\s+subprocess\s+import\b|from\s+(?:builtins|io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|from\s+shutil\s+import\s+[^\n;#]*\b(?:rmtree|copy|copy2|copyfile|copytree|move)\b|from\s+os\s+import\s+[^\n;#]*\b(?:replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|import\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b)/.test(line) || /=\s*open\b|(?:\(\s*)+\bopen\s*(?:\)\s*)+\(/.test(line))) {
 			hasUnresolvedWrite = true;
 		}
-		if (isJs && /\bReflect\.(?:get|apply|construct)\s*\(/.test(line)) {
+		if (isJs && /\b(?:Reflect\.(?:get|apply|construct)\s*\(|require\s*\(\s*[A-Za-z_$][\w$]*\s*\)\s*\[)/.test(line)) {
 			hasUnresolvedWrite = true;
 		}
 		const importFsM = line.match(/^import\s+(?:\*\s+as\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+from\s+["'`](?:node:)?fs(?:\/promises)?["'`]/);
@@ -970,18 +970,33 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 			} else {
 			const isJsInterp = !interp.py && /^(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/i.test(head);
 			let body = interp.text || "";
-			if (interp.file) body = readScriptBody(interp.file) || "";
+			if (interp.file) {
+				const loaded = readScriptBody(interp.file);
+				if (loaded === null) t.push({ path: failClosedPath, wholeRepo: true });
+				else body = loaded;
+			}
 			const sw = scriptWrites(body, { isJs: isJsInterp });
 			for (const w of sw.paths) add(w);
 			if (sw.hasUnresolvedWrite) {
 				t.push({ path: failClosedPath, wholeRepo: true });
 			}
 			for (const preload of interp.preloads || []) {
-				const pBody = preload.text !== undefined ? preload.text : (readScriptBody(preload.file) || "");
-				const psw = scriptWrites(pBody, { isJs: isJsInterp });
-				for (const w of psw.paths) add(w);
-				if (psw.hasUnresolvedWrite) {
-					t.push({ path: failClosedPath, wholeRepo: true });
+				let pBody = null;
+				if (preload.text !== undefined) {
+					pBody = preload.text;
+				} else if (preload.file) {
+					pBody = readScriptBody(preload.file);
+					if (pBody === null) {
+						t.push({ path: failClosedPath, wholeRepo: true });
+						continue;
+					}
+				}
+				if (pBody !== null) {
+					const psw = scriptWrites(pBody, { isJs: isJsInterp });
+					for (const w of psw.paths) add(w);
+					if (psw.hasUnresolvedWrite) {
+						t.push({ path: failClosedPath, wholeRepo: true });
+					}
 				}
 			}
 			}

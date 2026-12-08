@@ -33,6 +33,7 @@ const GATE_RELATIVE = path.join(".codex", "hooks", "session-contract-gate.cjs");
 const BASELINE_RELATIVE = path.join(".agents", "harness", "session-baseline.cjs");
 const CONTRACT_CORE_RELATIVE = path.join(".agents", "hooks", "core", "session-contract.js");
 const PROTECTED_PATHS_RELATIVE = path.join(".agents", "hooks", "policies", "protected-paths.js");
+const REMOTE_IDENTITY_RELATIVE = path.join(".agents", "hooks", "core", "remote-identity.js");
 const OPENCODE_READ_TOOLS = { read: "Read", notebookread: "NotebookRead", grep: "Grep", glob: "Glob" };
 
 /** Walk up from `directory` to the installed harness root. */
@@ -154,6 +155,28 @@ export const SessionContractGate = async ({ directory }, options = {}) => {
 			}
 			const event = toGateEvent(input, output?.args, directory);
 			if (!event) return;
+			if (event.tool_name === "Bash") {
+				let ri = options.remoteIdentity || null;
+				if (!ri && root) {
+					const riPath = path.join(root, REMOTE_IDENTITY_RELATIVE);
+					if (fs.existsSync(riPath)) {
+						try { ri = require(riPath); }
+						catch (error) {
+							throw new Error(`[HARNESS: REMOTE IDENTITY] policy unavailable: ${error?.message || error}`);
+						}
+					}
+				}
+				if (ri) {
+					const workdir = typeof event.tool_input?.workdir === "string" && event.tool_input.workdir.trim()
+						? event.tool_input.workdir.trim()
+						: "";
+					const effectiveCwd = workdir ? path.resolve(event.cwd, workdir) : event.cwd;
+					const riVerdict = ri.evaluate({ command: String(event.tool_input?.command ?? ""), cwd: effectiveCwd });
+					if (riVerdict && riVerdict.decision === "block") {
+						throw new Error(riVerdict.reason || "[HARNESS: REMOTE IDENTITY] blocked");
+					}
+				}
+			}
 			let gate;
 			try {
 				gate = options.gate || loadGate(root);

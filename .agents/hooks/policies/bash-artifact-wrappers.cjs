@@ -255,34 +255,76 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 		if (base === "script") {
 			idx++;
 			let expandedCmd = false;
-			while (idx < tokens.length && tokens[idx].startsWith("-")) {
-				const f = tokens[idx];
-				if (f === "--") { idx++; break; }
+			let cmdIdx = -1;
+			let cmdConsumed = 0;
+			let cmdStr = "";
+			const recordScriptOut = (target) => {
+				if (target && target !== "/dev/null" && context && Array.isArray(context.wrapperOutputs)) {
+					context.wrapperOutputs.push(target);
+				}
+			};
+			let scan = idx;
+			while (scan < tokens.length && tokens[scan].startsWith("-")) {
+				const f = tokens[scan];
+				if (f === "--") { scan++; break; }
 				const scriptShort = f.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 				if (scriptShort || f === "--command") {
-					const cmdStr = (scriptShort && scriptShort[1]) ? scriptShort[1] : (idx + 1 < tokens.length ? tokens[idx + 1] : "");
-					const consumed = (scriptShort && scriptShort[1]) ? 1 : (idx + 1 < tokens.length ? 2 : 1);
-					if (cmdStr) {
-						if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
-						const expanded = tokenizeSegment(cmdStr);
-						tokens.splice(idx, consumed, ...expanded);
-						expandedCmd = true;
+					const val = (scriptShort && scriptShort[1]) ? scriptShort[1] : (scan + 1 < tokens.length ? tokens[scan + 1] : "");
+					const consumed = (scriptShort && scriptShort[1]) ? 1 : (scan + 1 < tokens.length ? 2 : 1);
+					if (val && !cmdStr) {
+						cmdStr = val;
+						cmdIdx = scan;
+						cmdConsumed = consumed;
 					}
-					break;
+					scan += consumed;
+					continue;
 				}
 				if (f.startsWith("--command=")) {
-					const cmdStr = f.slice("--command=".length);
-					if (cmdStr && context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
-					const expanded = tokenizeSegment(cmdStr);
-					tokens.splice(idx, 1, ...expanded);
-					expandedCmd = true;
-					break;
+					const val = f.slice("--command=".length);
+					if (val && !cmdStr) {
+						cmdStr = val;
+						cmdIdx = scan;
+						cmdConsumed = 1;
+					}
+					scan++;
+					continue;
 				}
-				if (/^(?:-T|--timing|--log-in|--log-out|--log-io|--log-timing|-I|-O|-B|-o|-E|--echo)$/.test(f) && idx + 1 < tokens.length) {
-					idx += 2;
+				const eqOut = f.match(/^--(?:log-out|log-in|log-io|log-timing|timing)=(.+)$/);
+				if (eqOut) {
+					recordScriptOut(eqOut[1]);
+					scan++;
+					continue;
+				}
+				if (/^(?:-T|-t|--timing|--log-in|--log-out|--log-io|--log-timing|-I|-O|-B|-o)$/.test(f) && scan + 1 < tokens.length) {
+					recordScriptOut(tokens[scan + 1]);
+					scan += 2;
+					continue;
+				}
+				const shortOut = f.match(/^-(?!-)[A-Za-z]*?[oOTtIB](.+)$/);
+				if (shortOut && !/^-(?!-)[A-Za-z]*?E/.test(f)) {
+					recordScriptOut(shortOut[1]);
+					scan++;
+					continue;
+				}
+				if (/^-(?!-)[A-Za-z]*?[oOTtIB]$/.test(f) && scan + 1 < tokens.length) {
+					recordScriptOut(tokens[scan + 1]);
+					scan += 2;
+					continue;
+				}
+				if (/^(?:-E|--echo)$/.test(f) && scan + 1 < tokens.length) {
+					scan += 2;
 				} else {
-					idx++;
+					scan++;
 				}
+			}
+			if (cmdStr && cmdIdx >= 0) {
+				if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
+				const expanded = tokenizeSegment(cmdStr);
+				tokens.splice(cmdIdx, cmdConsumed, ...expanded);
+				idx = cmdIdx;
+				expandedCmd = true;
+			} else {
+				idx = scan;
 			}
 			if (expandedCmd) continue;
 			continue;
@@ -448,13 +490,23 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 			for (let k = idx; k < tokens.length; k++) {
 				const f = tokens[k];
 				if (f === "--") { execArgs = tokens.slice(k + 1); break; }
-				if ((f === "-x" || f === "--exec") && k + 1 < tokens.length) { execBin = tokens[++k]; continue; }
+				if (f === "--exec" && k + 1 < tokens.length) { execBin = tokens[++k]; continue; }
 				if (f.startsWith("--exec=")) { execBin = f.slice("--exec=".length); continue; }
-				if (/^-x.+/.test(f)) { execBin = f.slice(2); continue; }
-				if ((f === "-a" || f === "--startas") && k + 1 < tokens.length) { startasBin = tokens[++k]; continue; }
+				if (f === "--startas" && k + 1 < tokens.length) { startasBin = tokens[++k]; continue; }
 				if (f.startsWith("--startas=")) { startasBin = f.slice("--startas=".length); continue; }
-				if (/^-a.+/.test(f)) { startasBin = f.slice(2); continue; }
-				if (/^(?:-d|-p|-n|-u|-g|-c|-r|-N|-P|-I|-k|-O|-s|-R|--chdir|--pidfile|--name|--user|--group|--chuid|--chroot|--nicelevel|--procsched|--iosched|--umask|--output|--signal|--retry)$/.test(f) && k + 1 < tokens.length) { k++; continue; }
+				if (/^--(?:chdir|pidfile|name|user|group|chuid|chroot|nicelevel|procsched|iosched|umask|output|signal|retry)$/.test(f) && k + 1 < tokens.length) { k++; continue; }
+				if (f.startsWith("--")) continue;
+				if (f.startsWith("-") && f.length > 1) {
+					for (let j = 1; j < f.length; j++) {
+						const ch = f[j];
+						if (ch === "x") { execBin = j + 1 < f.length ? f.slice(j + 1) : (k + 1 < tokens.length ? tokens[++k] : ""); break; }
+						if (ch === "a") { startasBin = j + 1 < f.length ? f.slice(j + 1) : (k + 1 < tokens.length ? tokens[++k] : ""); break; }
+						if (/[dpnugcrNPIkOsR]/.test(ch)) {
+							if (j + 1 >= f.length && k + 1 < tokens.length) k++;
+							break;
+						}
+					}
+				}
 			}
 			const primaryBin = startasBin || execBin;
 			if (primaryBin) {
