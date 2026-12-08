@@ -131,6 +131,12 @@ describe('cleanupLegacyEmptyDuplicateDms startup migration', () => {
     initial.db.prepare(
       "INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)",
     ).run(hashedActiveId, 'luke · alpha', 'dm', 'private', ts);
+    initial.db.prepare(
+      "INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)",
+    ).run(hashedActiveId, 'luke', 'human', 'member', ts);
+    initial.db.prepare(
+      "INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)",
+    ).run(hashedActiveId, 'alpha', 'agent', 'member', ts);
 
     // Case B: 1 soft-deleted message (deleted_at IS NOT NULL)
     const legacySoftDelId = 'dm:luke:omega';
@@ -146,6 +152,12 @@ describe('cleanupLegacyEmptyDuplicateDms startup migration', () => {
     initial.db.prepare(
       "INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)",
     ).run(hashedSoftDelId, 'luke · omega', 'dm', 'private', ts);
+    initial.db.prepare(
+      "INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)",
+    ).run(hashedSoftDelId, 'luke', 'human', 'member', ts);
+    initial.db.prepare(
+      "INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)",
+    ).run(hashedSoftDelId, 'omega', 'agent', 'member', ts);
 
     initial.close();
     stores.pop();
@@ -167,18 +179,30 @@ describe('cleanupLegacyEmptyDuplicateDms startup migration', () => {
       .run('dm:luke:priv', 'luke · priv', 'dm', 'private', ts);
     initial.db.prepare("INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)")
       .run('dm:111111111111111111111111', 'luke · priv', 'dm', 'private', ts);
+    initial.db.prepare("INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)")
+      .run('dm:111111111111111111111111', 'luke', 'human', 'member', ts);
+    initial.db.prepare("INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)")
+      .run('dm:111111111111111111111111', 'priv', 'agent', 'member', ts);
 
     // 2. Non-DM channel with legacy-looking ID -> preserved
     initial.db.prepare("INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)")
       .run('dm:luke:chan', 'luke · chan', 'channel', 'public', ts);
     initial.db.prepare("INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)")
       .run('dm:222222222222222222222222', 'luke · chan', 'dm', 'private', ts);
+    initial.db.prepare("INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)")
+      .run('dm:222222222222222222222222', 'luke', 'human', 'member', ts);
+    initial.db.prepare("INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)")
+      .run('dm:222222222222222222222222', 'chan', 'agent', 'member', ts);
 
     // 3. Soft-deleted hashed duplicate -> legacy DM preserved
     initial.db.prepare("INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)")
       .run('dm:luke:softdup', 'luke · softdup', 'dm', 'public', ts);
     initial.db.prepare("INSERT INTO channels(id,name,kind,visibility,created_at,deleted_at) VALUES (?,?,?,?,?,?)")
       .run('dm:333333333333333333333333', 'luke · softdup', 'dm', 'private', ts, ts + 1);
+    initial.db.prepare("INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)")
+      .run('dm:333333333333333333333333', 'luke', 'human', 'member', ts);
+    initial.db.prepare("INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)")
+      .run('dm:333333333333333333333333', 'softdup', 'agent', 'member', ts);
 
     // 4. Duplicate is another legacy DM (not 24-hex hashed) -> both preserved
     initial.db.prepare("INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)")
@@ -186,11 +210,21 @@ describe('cleanupLegacyEmptyDuplicateDms startup migration', () => {
     initial.db.prepare("INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)")
       .run('dm:twoleg:luke', 'luke · twoleg', 'dm', 'private', ts);
 
+    // 5. Soft-deleted legacy DM (deleted_at IS NOT NULL) -> NOT hard-deleted by migration (LOW-1)
+    initial.db.prepare("INSERT INTO channels(id,name,kind,visibility,created_at,deleted_at) VALUES (?,?,?,?,?,?)")
+      .run('dm:luke:softleg', 'luke · softleg', 'dm', 'public', ts, ts + 1);
+    initial.db.prepare("INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)")
+      .run('dm:444444444444444444444444', 'luke · softleg', 'dm', 'private', ts);
+    initial.db.prepare("INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)")
+      .run('dm:444444444444444444444444', 'luke', 'human', 'member', ts);
+    initial.db.prepare("INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)")
+      .run('dm:444444444444444444444444', 'softleg', 'agent', 'member', ts);
+
     initial.close();
     stores.pop();
 
     const reopened = openStore(dbPath);
-    for (const keptId of ['dm:luke:priv', 'dm:luke:chan', 'dm:luke:softdup', 'dm:luke:twoleg', 'dm:twoleg:luke']) {
+    for (const keptId of ['dm:luke:priv', 'dm:luke:chan', 'dm:luke:softdup', 'dm:luke:twoleg', 'dm:twoleg:luke', 'dm:luke:softleg']) {
       expect(reopened.db.prepare('SELECT id FROM channels WHERE id=?').get(keptId)).toEqual({ id: keptId });
     }
   });
@@ -204,6 +238,10 @@ describe('cleanupLegacyEmptyDuplicateDms startup migration', () => {
       .run('dm:luke:jina', 'luke · jina', 'dm', 'public', ts - 1000);
     initial.db.prepare("INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)")
       .run('dm:32364ae58e6f1664c66dfd71', 'luke · jina', 'dm', 'private', ts);
+    initial.db.prepare("INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)")
+      .run('dm:32364ae58e6f1664c66dfd71', 'luke', 'human', 'member', ts);
+    initial.db.prepare("INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)")
+      .run('dm:32364ae58e6f1664c66dfd71', 'jina', 'agent', 'member', ts);
 
     expect(initial.cleanupLegacyEmptyDuplicateDms()).toBe(1);
     initial.close();
@@ -266,6 +304,131 @@ describe('cleanupLegacyEmptyDuplicateDms startup migration', () => {
       expect(store.db.prepare('SELECT id FROM channels WHERE id=?').get('dm:luke:minho')).toEqual({
         id: 'dm:luke:minho',
       });
+    } finally {
+      if (prevRoles === undefined) delete process.env.NAIA_MESSENGER_ROLES;
+      else process.env.NAIA_MESSENGER_ROLES = prevRoles;
+    }
+  });
+
+  it('does NOT delete dm:luke:coder or block channels() when same-named hashed DMs belong to other kinds/users (HIGH-1, MEDIUM-1)', () => {
+    const cases: Array<{
+      label: string;
+      hashedId: string;
+      members: Array<{ id: string; kind: 'human' | 'agent' }>;
+    }> = [
+      {
+        label: 'agent-to-agent (owner:agent + coder:agent)',
+        hashedId: 'dm:555555555555555555555555',
+        members: [
+          { id: 'owner', kind: 'agent' },
+          { id: 'coder', kind: 'agent' },
+        ],
+      },
+      {
+        label: 'human-to-human (luke:human + coder:human)',
+        hashedId: 'dm:666666666666666666666666',
+        members: [
+          { id: 'luke', kind: 'human' },
+          { id: 'coder', kind: 'human' },
+        ],
+      },
+      {
+        label: 'different human (alice:human + coder:agent)',
+        hashedId: 'dm:777777777777777777777777',
+        members: [
+          { id: 'alice', kind: 'human' },
+          { id: 'coder', kind: 'agent' },
+        ],
+      },
+    ];
+
+    const prevRoles = process.env.NAIA_MESSENGER_ROLES;
+    process.env.NAIA_MESSENGER_ROLES = 'coder';
+    try {
+      for (const tc of cases) {
+        // Subcase A: legacy dm:luke:coder already exists -> cleanup preserves it, channels() still returns it
+        const dbPathA = createTempDbPath();
+        const storeA = openStore(dbPathA);
+        const ts = 1_800_000_000_000;
+
+        storeA.db.prepare('INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)')
+          .run('dm:luke:coder', 'luke · coder', 'dm', 'public', ts - 1000);
+        storeA.db.prepare('INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)')
+          .run('dm:luke:coder', 'luke', 'human', 'member', ts - 1000);
+        storeA.db.prepare('INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)')
+          .run('dm:luke:coder', 'coder', 'agent', 'member', ts - 1000);
+
+        storeA.db.prepare('INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)')
+          .run(tc.hashedId, 'luke · coder', 'dm', 'private', ts);
+        for (const m of tc.members) {
+          storeA.db.prepare('INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)')
+            .run(tc.hashedId, m.id, m.kind, 'member', ts);
+        }
+
+        expect(storeA.cleanupLegacyEmptyDuplicateDms(), tc.label).toBe(0);
+        expect(storeA.db.prepare('SELECT id FROM channels WHERE id=?').get('dm:luke:coder'), tc.label).toEqual({
+          id: 'dm:luke:coder',
+        });
+
+        const listA = storeA.channels({ id: 'luke', kind: 'human' }) as Array<{ id: string }>;
+        expect(listA.map((c) => c.id), tc.label).toContain('dm:luke:coder');
+
+        // Subcase B: legacy dm:luke:coder does NOT exist yet -> channels() still auto-creates it (human is not locked out)
+        const dbPathB = createTempDbPath();
+        const storeB = openStore(dbPathB);
+        storeB.db.prepare('INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)')
+          .run(tc.hashedId, 'luke · coder', 'dm', 'private', ts);
+        for (const m of tc.members) {
+          storeB.db.prepare('INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)')
+            .run(tc.hashedId, m.id, m.kind, 'member', ts);
+        }
+
+        const listB = storeB.channels({ id: 'luke', kind: 'human' }) as Array<{ id: string }>;
+        expect(listB.map((c) => c.id), `${tc.label} (fresh)`).toContain('dm:luke:coder');
+        expect(storeB.db.prepare('SELECT id FROM channels WHERE id=?').get('dm:luke:coder'), `${tc.label} (fresh)`).toEqual({
+          id: 'dm:luke:coder',
+        });
+      }
+    } finally {
+      if (prevRoles === undefined) delete process.env.NAIA_MESSENGER_ROLES;
+      else process.env.NAIA_MESSENGER_ROLES = prevRoles;
+    }
+  });
+
+  it('cleans up legacy dm:luke:coder and blocks recreation in channels() when an agent-initiated hashed DM exists (MEDIUM-2)', () => {
+    const dbPath = createTempDbPath();
+    const store = openStore(dbPath);
+    const ts = 1_800_000_000_000;
+
+    // Seed legacy empty public DM
+    store.db.prepare('INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)')
+      .run('dm:luke:coder', 'luke · coder', 'dm', 'public', ts - 1000);
+    store.db.prepare('INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)')
+      .run('dm:luke:coder', 'luke', 'human', 'member', ts - 1000);
+    store.db.prepare('INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)')
+      .run('dm:luke:coder', 'coder', 'agent', 'member', ts - 1000);
+
+    // Agent initiates hashed DM -> name is 'coder · luke' (reversed order)
+    const agentDm = store.openOrCreateDm({ id: 'coder', kind: 'agent' }, 'luke', 'human');
+    expect(agentDm.name).toBe('coder · luke');
+    expect(agentDm.id).toMatch(/^dm:[0-9a-f]{24}$/);
+
+    // Cleanup MUST remove legacy dm:luke:coder despite reversed name
+    expect(store.cleanupLegacyEmptyDuplicateDms()).toBe(1);
+    expect(store.db.prepare('SELECT id FROM channels WHERE id=?').get('dm:luke:coder')).toBeUndefined();
+    expect(store.db.prepare('SELECT id FROM channels WHERE id=?').get(agentDm.id)).toEqual({ id: agentDm.id });
+
+    // channels({ id: 'luke', kind: 'human' }) MUST NOT recreate dm:luke:coder, while creating dm:luke:minho
+    const prevRoles = process.env.NAIA_MESSENGER_ROLES;
+    process.env.NAIA_MESSENGER_ROLES = 'coder,minho';
+    try {
+      const list = store.channels({ id: 'luke', kind: 'human' }) as Array<{ id: string; name: string }>;
+      const ids = list.map((c) => c.id);
+
+      expect(ids).toContain(agentDm.id);
+      expect(ids).not.toContain('dm:luke:coder');
+      expect(ids).toContain('dm:luke:minho');
+      expect(store.db.prepare('SELECT id FROM channels WHERE id=?').get('dm:luke:coder')).toBeUndefined();
     } finally {
       if (prevRoles === undefined) delete process.env.NAIA_MESSENGER_ROLES;
       else process.env.NAIA_MESSENGER_ROLES = prevRoles;

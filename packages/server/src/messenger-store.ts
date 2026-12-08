@@ -382,57 +382,84 @@ export class MessengerStore {
     this.backfillSingleCodeApprovals();
     this.cleanupLegacyEmptyDuplicateDms();
   }
-  private static readonly LEGACY_DM_ID_RE = /^dm:[^:]+:[^:]+$/;
+  private static readonly LEGACY_DM_ID_RE = /^dm:([^:]+):([^:]+)$/;
   private static readonly HASHED_DM_ID_RE = /^dm:[0-9a-f]{24}$/;
   private findLegacyEmptyDuplicateDmIds(): string[] {
     const dmRows = this.db.prepare(
-      "SELECT id, name, visibility, deleted_at FROM channels WHERE kind = 'dm'",
+      "SELECT id, visibility, deleted_at FROM channels WHERE kind = 'dm'",
     ).all() as Array<{
       id: string;
-      name: string;
       visibility: string;
       deleted_at: number | null;
     }>;
     if (dmRows.length < 2) return [];
 
-    const hashedIdsByName = new Map<string, Set<string>>();
+    const activeHashedIds = new Set<string>();
     for (const row of dmRows) {
       if (row.deleted_at !== null && row.deleted_at !== undefined) continue;
       const id = String(row.id);
-      if (!MessengerStore.HASHED_DM_ID_RE.test(id)) continue;
-      const name = String(row.name);
-      let ids = hashedIdsByName.get(name);
-      if (!ids) {
-        ids = new Set<string>();
-        hashedIdsByName.set(name, ids);
+      if (MessengerStore.HASHED_DM_ID_RE.test(id)) {
+        activeHashedIds.add(id);
       }
-      ids.add(id);
     }
-    if (hashedIdsByName.size === 0) return [];
+    if (activeHashedIds.size === 0) return [];
+
+    const memberRows = this.db.prepare(
+      `SELECT cm.channel_id, cm.member_id, cm.member_kind
+       FROM channel_members cm
+       JOIN channels c ON c.id = cm.channel_id
+       WHERE c.kind = 'dm' AND c.deleted_at IS NULL`,
+    ).all() as Array<{
+      channel_id: string;
+      member_id: string;
+      member_kind: string;
+    }>;
+
+    const membersByHashedId = new Map<string, Array<{ id: string; kind: string }>>();
+    for (const m of memberRows) {
+      const channelId = String(m.channel_id);
+      if (!activeHashedIds.has(channelId)) continue;
+      let list = membersByHashedId.get(channelId);
+      if (!list) {
+        list = [];
+        membersByHashedId.set(channelId, list);
+      }
+      list.push({ id: String(m.member_id), kind: String(m.member_kind) });
+    }
+
+    const activeHashedHumanAgentPairs = new Set<string>();
+    for (const members of membersByHashedId.values()) {
+      if (members.length !== 2) continue;
+      const human = members.find((m) => m.kind === 'human');
+      const agent = members.find((m) => m.kind === 'agent');
+      if (!human || !agent) continue;
+      activeHashedHumanAgentPairs.add(`${human.id}\0${agent.id}`);
+    }
+    if (activeHashedHumanAgentPairs.size === 0) return [];
 
     const msgCountStmt = this.db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE channel_id = ?');
     const candidates: string[] = [];
     for (const row of dmRows) {
+      if (row.deleted_at !== null && row.deleted_at !== undefined) continue;
       if (String(row.visibility) !== 'public') continue;
       const id = String(row.id);
-      if (!MessengerStore.LEGACY_DM_ID_RE.test(id)) continue;
-      const hashedIds = hashedIdsByName.get(String(row.name));
-      if (!hashedIds) continue;
-      let hasOtherHashed = false;
-      for (const otherId of hashedIds) {
-        if (otherId !== id) {
-          hasOtherHashed = true;
-          break;
-        }
+      const match = MessengerStore.LEGACY_DM_ID_RE.exec(id);
+      if (!match) continue;
+      let humanId: string;
+      try {
+        humanId = decodeURIComponent(match[1]);
+      } catch {
+        continue;
       }
-      if (!hasOtherHashed) continue;
+      const role = match[2];
+      if (!activeHashedHumanAgentPairs.has(`${humanId}\0${role}`)) continue;
       const countRow = msgCountStmt.get(id) as { cnt: number | bigint } | undefined;
       if (Number(countRow?.cnt ?? 0) !== 0) continue;
       candidates.push(id);
     }
     return candidates;
   }
-  /** Idempotent startup migration: remove legacy empty public DM duplicates when a hashed DM with the same name exists. */
+  /** Idempotent startup migration: remove legacy empty public DM duplicates when an active hashed DM for the exact same human+agent pair exists. */
   cleanupLegacyEmptyDuplicateDms(): number {
     if (this.findLegacyEmptyDuplicateDmIds().length === 0) return 0;
     this.db.exec('BEGIN IMMEDIATE');
@@ -993,18 +1020,55 @@ export class MessengerStore {
   channels(reader: MessengerAuthor) {
     const readerId = reader.id;
     if (reader.kind === 'human') {
-      const dmByNameStmt = this.db.prepare(
-        "SELECT id FROM channels WHERE kind = 'dm' AND deleted_at IS NULL AND name = ?",
+      const hashedDmByPairStmt = this.db.prepare(
+        `SELECT c.id
+         FROM channels c
+         JOIN channel_members cm1 ON cm1.channel_id = c.id AND cm1.member_id = ? AND cm1.member_kind = 'human'
+         JOIN channel_members cm2 ON cm2.channel_id = c.id AND cm2.member_id = ? AND cm2.member_kind = 'agent'
+         WHERE c.kind = 'dm' AND c.deleted_at IS NULL
+           AND (SELECT COUNT(*) FROM channel_members cm WHERE cm.channel_id = c.id) = 2`,
       );
-      for (const role of messengerRoleIds()) {
-        const dmName = `${readerId} · ${role}`;
-        const hasActiveHashedDm = (dmByNameStmt.all(dmName) as Array<{ id: string }>)
+      const hasLegacyReadyStmt = this.db.prepare(
+        `SELECT 1 AS ok
+         FROM channels c
+         WHERE c.id = ?
+           AND EXISTS (SELECT 1 FROM channel_members WHERE channel_id = c.id AND member_id = ? AND member_kind = 'human')
+           AND EXISTS (SELECT 1 FROM channel_members WHERE channel_id = c.id AND member_id = ? AND member_kind = 'agent')`,
+      );
+      const hasActiveHashedDmForRole = (role: string): boolean =>
+        (hashedDmByPairStmt.all(readerId, role) as Array<{ id: string }>)
           .some((row) => MessengerStore.HASHED_DM_ID_RE.test(String(row.id)));
-        if (hasActiveHashedDm) continue;
-        const id = `dm:${encodeURIComponent(readerId)}:${role}`;
-        this.db.prepare('INSERT OR IGNORE INTO channels(id,name,kind,created_at) VALUES (?,?,?,?)').run(id,dmName,'dm',this.now());
-        this.db.prepare('INSERT OR IGNORE INTO channel_members(channel_id,member_id,member_kind) VALUES (?,?,?)').run(id,readerId,'human');
-        this.db.prepare('INSERT OR IGNORE INTO channel_members(channel_id,member_id,member_kind) VALUES (?,?,?)').run(id,role,'agent');
+
+      const rolesToEnsure: string[] = [];
+      for (const role of messengerRoleIds()) {
+        if (hasActiveHashedDmForRole(role)) continue;
+        const legacyId = `dm:${encodeURIComponent(readerId)}:${role}`;
+        if (hasLegacyReadyStmt.get(legacyId, readerId, role)) continue;
+        rolesToEnsure.push(role);
+      }
+
+      if (rolesToEnsure.length > 0) {
+        const insertChannelStmt = this.db.prepare(
+          'INSERT OR IGNORE INTO channels(id,name,kind,created_at) VALUES (?,?,?,?)',
+        );
+        const insertMemberStmt = this.db.prepare(
+          'INSERT OR IGNORE INTO channel_members(channel_id,member_id,member_kind) VALUES (?,?,?)',
+        );
+        this.db.exec('BEGIN IMMEDIATE');
+        try {
+          for (const role of rolesToEnsure) {
+            if (hasActiveHashedDmForRole(role)) continue;
+            const id = `dm:${encodeURIComponent(readerId)}:${role}`;
+            const dmName = `${readerId} · ${role}`;
+            insertChannelStmt.run(id, dmName, 'dm', this.now());
+            insertMemberStmt.run(id, readerId, 'human');
+            insertMemberStmt.run(id, role, 'agent');
+          }
+          this.db.exec('COMMIT');
+        } catch (error) {
+          this.db.exec('ROLLBACK');
+          throw error;
+        }
       }
     }
     return this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,c.owner_agent_id,c.category,c.sort_order,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND m.thread_root_id IS NULL AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE c.deleted_at IS NULL AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?)) ORDER BY c.sort_order ASC,c.created_at ASC,c.rowid ASC`).all(readerId, reader.kind, readerId, reader.kind, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, readerId, reader.kind, readerId, reader.kind);
