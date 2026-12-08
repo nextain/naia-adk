@@ -154,7 +154,8 @@ function evalScriptExpr(rawExpr, vars, depth = 0) {
 	return null;
 }
 
-function splitScriptStatements(src) {
+function splitScriptStatements(src, opts = {}) {
+	const isJs = Boolean(opts && opts.isJs);
 	const stmts = [];
 	let cur = "";
 	let q = null;
@@ -188,7 +189,7 @@ function splitScriptStatements(src) {
 		if (ch === "/") {
 			const trimmed = cur.trimEnd();
 			const canStartRegex = !trimmed
-				|| /[=([{),;:!&|?+\-*%^~<>\n\r]$/.test(trimmed)
+				|| /[=([{}),;:!&|?+\-*%^~<>\n\r]$/.test(trimmed)
 				|| /(?:^|[^A-Za-z0-9_$])(?:return|case|throw|in|of|typeof|void|delete|new|else|do)$/.test(trimmed);
 			if (canStartRegex) {
 				let j = i + 1;
@@ -212,7 +213,7 @@ function splitScriptStatements(src) {
 				}
 			}
 		}
-		if (ch === "#" && src[i - 1] !== ".") {
+		if (ch === "#" && src[i - 1] !== "." && (!isJs || (i === 0 && src[1] === "!"))) {
 			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
 			continue;
 		}
@@ -231,29 +232,55 @@ function splitScriptStatements(src) {
 	return stmts;
 }
 
-function scriptWrites(text) {
+const JS_FS_READONLY_METHODS = new Set([
+	"readFile", "readFileSync", "readdir", "readdirSync", "stat", "statSync", "lstat", "lstatSync",
+	"fstat", "fstatSync", "exists", "existsSync", "access", "accessSync", "realpath", "realpathSync",
+	"readlink", "readlinkSync", "createReadStream", "opendir", "opendirSync", "statfs", "statfsSync",
+	"read", "readSync", "readv", "readvSync", "close", "closeSync",
+]);
+
+function scriptWrites(text, opts = {}) {
+	const isJs = Boolean(opts && opts.isJs);
 	const src = String(text || "");
 	const paths = [];
 	let hasUnresolvedWrite = false;
 	const vars = new Map();
 	const dynamicBunFileVars = new Set();
+	const fsVars = new Set(["fs", "fsPromises", "promises"]);
 	const recordPath = (p) => {
 		if (p) paths.push(p);
 		else hasUnresolvedWrite = true;
 	};
-	const stmts = splitScriptStatements(src);
+	const stmts = splitScriptStatements(src, { isJs });
 	for (const rawLine of stmts) {
 		const line = rawLine.trim();
-		if (!line || line.startsWith("#") || line.startsWith("//")) continue;
+		if (!line || (!isJs && line.startsWith("#")) || line.startsWith("//")) continue;
+		const importFsM = line.match(/^import\s+(?:\*\s+as\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+from\s+["'`](?:node:)?fs(?:\/promises)?["'`]/);
+		if (importFsM) fsVars.add(importFsM[1]);
 		const assignM = line.match(/^(?:(?:const|let|var|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(\+=|=)\s*([\s\S]+)$/);
 		if (assignM && !/^=/.test(assignM[3])) {
-			const rhs = assignM[3].replace(/\s+(?:#|\/\/).*$/, "").trim();
+			const rhs = assignM[3].replace(isJs ? /\s+\/\/.*$/ : /\s+(?:#|\/\/).*$/, "").trim();
+			if (/(?:require|import)\s*\(\s*["'`](?:node:)?fs(?:\/promises)?["'`]\s*\)/.test(rhs)) {
+				fsVars.add(assignM[1]);
+			}
 			const val = evalScriptExpr(rhs, vars);
 			if (assignM[2] === "+=" && val !== null && vars.has(assignM[1])) { vars.set(assignM[1], vars.get(assignM[1]) + val); dynamicBunFileVars.delete(assignM[1]); continue; }
 			if (val !== null) { vars.set(assignM[1], val); dynamicBunFileVars.delete(assignM[1]); continue; }
 			vars.delete(assignM[1]);
 			if (/^Bun\.file\s*\(/.test(rhs) || dynamicBunFileVars.has(rhs)) dynamicBunFileVars.add(assignM[1]);
 			else dynamicBunFileVars.delete(assignM[1]);
+		}
+		const dynFsBracketRe = /(?:(require\s*\(\s*["'`](?:node:)?fs(?:\/promises)?["'`]\s*\))|([A-Za-z_][A-Za-z0-9_]*))\s*\[\s*([^\]]+)\s*\]\s*\(/g;
+		for (const dm of line.matchAll(dynFsBracketRe)) {
+			const isReqFs = Boolean(dm[1]);
+			const recv = dm[2] || "";
+			if (!isReqFs && !fsVars.has(recv)) continue;
+			const keyExpr = dm[3].trim();
+			if (/^(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*'|`[A-Za-z_][A-Za-z0-9_]*`)$/.test(keyExpr)) continue;
+			const resolvedKey = evalScriptExpr(keyExpr, vars);
+			if (!resolvedKey || !JS_FS_READONLY_METHODS.has(resolvedKey)) {
+				hasUnresolvedWrite = true;
+			}
 		}
 		const calls = [];
 		for (let i = 0; i < line.length; i++) {
@@ -264,14 +291,14 @@ function scriptWrites(text) {
 				continue;
 			}
 			const sub = line.slice(i);
-			const hm = sub.match(/^([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*|\s*\[\s*(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*')\s*\])*)\s*\(/);
+			const hm = sub.match(/^([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*|\s*\[\s*(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*'|`[A-Za-z_][A-Za-z0-9_]*`)\s*\])*)\s*\(/);
 			const bm = !hm && c === "[" && /[)\]]$/.test(line.slice(0, i).trimEnd())
-				? sub.match(/^((?:\[\s*(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*')\s*\]|\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)+)\s*\(/)
+				? sub.match(/^((?:\[\s*(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*'|`[A-Za-z_][A-Za-z0-9_]*`)\s*\]|\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)+)\s*\(/)
 				: null;
 			const m = hm || bm;
 			if (!m) continue;
 			const normalizedFn = m[1]
-				.replace(/\s*\[\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\]/g, ".$1")
+				.replace(/\s*\[\s*["'`]([A-Za-z_][A-Za-z0-9_]*)["'`]\s*\]/g, ".$1")
 				.replace(/\s*\.\s*/g, ".")
 				.replace(/^\./, "");
 			const open = i + m[0].length - 1;
@@ -886,16 +913,17 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 	if (!isTestRunnerInvocation(argv)) {
 		const interp = interpreterProgram(argv, heredocs);
 		if (interp) {
+			const isJsInterp = !interp.py && /^(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/i.test(head);
 			let body = interp.text || "";
 			if (interp.file) body = readScriptBody(interp.file) || "";
-			const sw = scriptWrites(body);
+			const sw = scriptWrites(body, { isJs: isJsInterp });
 			for (const w of sw.paths) add(w);
 			if (sw.hasUnresolvedWrite) {
 				t.push({ path: failClosedPath, wholeRepo: true });
 			}
 			for (const preload of interp.preloads || []) {
 				const pBody = preload.text !== undefined ? preload.text : (readScriptBody(preload.file) || "");
-				const psw = scriptWrites(pBody);
+				const psw = scriptWrites(pBody, { isJs: isJsInterp });
 				for (const w of psw.paths) add(w);
 				if (psw.hasUnresolvedWrite) {
 					t.push({ path: failClosedPath, wholeRepo: true });

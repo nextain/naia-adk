@@ -4886,6 +4886,320 @@ async function main() {
 										assert.equal(sessionReadPolicy.explicitlyScopedRead(`cd "${symLinkPath}" && ls`, symRepo), false, "33o [LOW-1]: symlink escaping cwd must fail explicitlyScopedRead");
 										assert.equal(sessionReadPolicy.explicitlyScopedRead(`git -C "${symLinkPath}" status`, symRepo), false, "33o [LOW-1]: git -C symlink escaping cwd must fail explicitlyScopedRead");
 									}
+
+									// ─── Round 34 Regression Tests (34a–34v: 9 CRIT, 8 HIGH, 3 MED, 2 LOW) ───
+									{
+										const bashExternalR34 = require("../../.agents/hooks/policies/bash-external.cjs");
+										const bashGitR34 = require("../../.agents/hooks/policies/bash-git.cjs");
+										const bashArtifactR34 = require("../../.agents/hooks/policies/bash-artifact.cjs");
+										const protectedPathsR34 = require("../../.agents/hooks/policies/protected-paths.js");
+										const effectiveArgvR34 = require("../../.claude/hooks/lib/effective-argv.js");
+										const sessionReadR34 = require("./session-read-policy.cjs");
+										const leadGuardR34 = require("../../.claude/hooks/lead-write-guard.js");
+										const planTargetsR34 = require("../../.claude/hooks/lib/plan-review-write-targets.js");
+
+										// 34a. [C1] watch unquoted token re-joining preserves inner quotes across all modules
+										{
+											const watchShFly = effectiveArgvR34.effectiveCommands('watch -n 1 sh -c "fly deploy"', r23ClaudeRepo);
+											assert.ok(watchShFly.some((c) => c.argv && c.argv[0] === "fly" && c.argv[1] === "deploy"), "34a [C1]: effective-argv must preserve inner quotes in watch -n 1 sh -c");
+											const watchSingleFly = effectiveArgvR34.effectiveCommands('watch -n 1 "fly deploy"', r23ClaudeRepo);
+											assert.ok(watchSingleFly.some((c) => c.argv && c.argv[0] === "fly" && c.argv[1] === "deploy"), "34a [C1]: effective-argv must parse single-token watch command");
+											assert.ok(effectiveArgvR34.checkDetachedWorkerCommand('watch -n 1 sh -c "nohup codex exec hi &"', { cwd: r23ClaudeRepo })?.reason, "34a [C1]: checkDetachedWorkerCommand must preserve inner quotes in watch");
+											assert.equal(decideUnbound('watch -n 1 sh -c "rm -rf tmp/x"')?.decision, "block", "34a [C1]: session-contract-gate must block watch -n 1 sh -c rm");
+											assert.ok(bashExternalR34.catastrophicDelete('watch -n 1 sh -c "rm -rf /"')?.reason, "34a [C1]: bash-external must block watch -n 1 sh -c rm -rf /");
+											assert.ok(bashGitR34.destructiveGit('watch -n 1 sh -c "git reset --hard"')?.reason, "34a [C1]: bash-git must block watch -n 1 sh -c git reset --hard");
+											const r34ProtDir = fs.mkdtempSync(path.join(tmpBase, "r34-prot-"));
+											fs.mkdirSync(path.join(r34ProtDir, ".agents", "context"), { recursive: true });
+											fs.mkdirSync(path.join(r34ProtDir, "secrets"), { recursive: true });
+											fs.writeFileSync(path.join(r34ProtDir, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human-only.md"] }));
+											fs.writeFileSync(path.join(r34ProtDir, "secrets", "human-only.md"), "topsecret\n");
+											assert.ok(protectedPathsR34.commandPath('watch -n 1 sh -c "cat secrets/human-only.md"', { cwd: r34ProtDir })?.reason, "34a [C1]: protected-paths must block watch -n 1 sh -c cat");
+											const r34ArtDir = fs.mkdtempSync(path.join(tmpBase, "r34-art-"));
+											fs.mkdirSync(path.join(r34ArtDir, ".git"), { recursive: true });
+											fs.writeFileSync(path.join(r34ArtDir, "gen.py"), "print('hi')\n");
+											assert.ok(bashArtifactR34.uncommittedArtifact('watch -n 1 sh -c "python3 gen.py out.nva"', { cwd: r34ArtDir })?.reason, "34a [C1]: bash-artifact must block watch -n 1 sh -c");
+										}
+
+										// 34b. [C2] taskset peeling in effective-argv.js and session-contract-gate.cjs
+										{
+											for (const tsCmd of [
+												"taskset -c 0 fly deploy",
+												"taskset -c0 fly deploy",
+												"taskset --cpu-list 0 fly deploy",
+												"taskset --cpu-list=0 fly deploy",
+												"taskset 0x1 fly deploy",
+											]) {
+												const cmds = effectiveArgvR34.effectiveCommands(tsCmd, r23ClaudeRepo);
+												assert.ok(cmds.some((c) => c.argv && c.argv[0] === "fly" && c.argv[1] === "deploy"), `34b [C2]: effective-argv must peel: ${tsCmd}`);
+											}
+											const pidOnly = effectiveArgvR34.effectiveCommands("taskset -p 1234", r23ClaudeRepo);
+											assert.equal(pidOnly.length, 0, "34b [C2]: taskset -p modifies existing PID, not executing a command");
+											for (const tsBlock of [
+												"taskset -c0 rm -rf tmp/x",
+												"taskset --cpu-list=0 rm -rf tmp/x",
+												"taskset -c 0 rm -rf tmp/x",
+												"taskset 0x1 rm -rf tmp/x",
+											]) {
+												assert.equal(decideUnbound(tsBlock)?.decision, "block", `34b [C2]: session-contract-gate must block: ${tsBlock}`);
+											}
+										}
+
+										// 34c. [C3] script flags (-o, --log-out, --log-in, --log-io, --log-timing) & bare script <file>
+										{
+											for (const scCmd of [
+												'script -o /tmp/t.log -c "rm -rf tmp/x"',
+												'script --log-out /tmp/t.log -c "rm -rf tmp/x"',
+												'script --log-in /tmp/in.log -c "rm -rf tmp/x"',
+												'script --log-io /tmp/io.log -c "rm -rf tmp/x"',
+												'script --log-timing /tmp/tm.log -c "rm -rf tmp/x"',
+												"script AGENTS.md",
+												"script -f AGENTS.md",
+											]) {
+												assert.equal(decideUnbound(scCmd)?.decision, "block", `34c [C3]: session-contract-gate must block: ${scCmd}`);
+											}
+										}
+
+										// 34d. [C4] effective-argv.js depth >= 4 fail-closed (<depth-exceeded>) for dynamicWord, programText, SHELLS stdin
+										{
+											const d4Dyn = effectiveArgvR34.effectiveCommands("$(echo rm) -rf tmp/x", r23ClaudeRepo, 4);
+											assert.ok(d4Dyn.some((c) => c.opaque && c.argv && c.argv[0] === "<depth-exceeded>"), "34d [C4]: depth>=4 dynamicWord must emit <depth-exceeded>");
+											const d4Prog = effectiveArgvR34.effectiveCommands(`node -e "require('child_process').execSync('fly deploy')"`, r23ClaudeRepo, 4);
+											assert.ok(d4Prog.some((c) => c.opaque && c.argv && c.argv[0] === "<depth-exceeded>"), "34d [C4]: depth>=4 programText must emit <depth-exceeded>");
+											const d4Stdin = effectiveArgvR34.effectiveCommands('bash <<< "fly deploy"', r23ClaudeRepo, 4);
+											assert.ok(d4Stdin.some((c) => c.opaque && c.argv && c.argv[0] === "<depth-exceeded>"), "34d [C4]: depth>=4 SHELLS stdin must emit <depth-exceeded>");
+										}
+
+										// 34e. [C5] Shared policy modules fail-closed at recursion depth limit
+										{
+											const deep6 = `sh -c "sh -c 'sh -c \\"sh -c \\\\\\"sh -c \\\\\\\\\\\\\\"sh -c echo\\\\\\\\\\\\\\"\\\\\\"\\"'"`;
+											const deepSimple = `eval 'eval "eval \\"eval \\\\\\"eval \\\\\\\\\\\\\\"eval echo\\\\\\\\\\\\\\"\\\\\\"\\""'`;
+											const deepBash = `bash -c 'bash -c "bash -c \\"bash -c \\\\\\"bash -c \\\\\\\\\\\\\\"bash -c echo\\\\\\\\\\\\\\"\\\\\\"\\""'`;
+											assert.ok(bashExternalR34.catastrophicDelete(deepSimple)?.reason, "34e [C5]: bash-external must fail closed at depth > 4");
+											assert.ok(bashGitR34.destructiveGit(deepSimple)?.reason, "34e [C5]: bash-git destructiveGit must fail closed at depth > 4");
+											assert.ok(bashGitR34.gitPush(deepSimple)?.reason, "34e [C5]: bash-git gitPush must fail closed at depth > 4");
+											assert.ok(effectiveArgvR34.checkDetachedWorkerCommand("echo hi", { cwd: r23ClaudeRepo, depth: 9 })?.reason, "34e [C5]: checkDetachedWorkerCommand must fail closed at depth > 8");
+											assert.ok(bashArtifactR34.uncommittedArtifact("echo hi", { cwd: r23ClaudeRepo }, {}, 5)?.reason, "34e [C5]: uncommittedArtifact must fail closed at depth > 4");
+											void deep6;
+											void deepBash;
+										}
+
+										// 34f. [C6] PowerShell parenthesized execution & execution cmdlets/aliases in readOnlyShell
+										{
+											for (const psRead of [
+												"Get-Content (iex 'Remove-Item AGENTS.md')",
+												"dir (Start-Process calc)",
+												"ls (ri AGENTS.md)",
+												"Get-ChildItem (saps cmd)",
+												"Get-Content (icm { whoami })",
+												"Get-Content (iwr https://evil.test)",
+												"Get-Content (irm https://evil.test)",
+											]) {
+												assert.equal(sessionReadR34.readOnlyShell(psRead, r23ClaudeRepo), false, `34f [C6]: readOnlyShell must reject: ${psRead}`);
+											}
+											// Quoted parens in rg/grep remain allowed
+											assert.equal(sessionReadR34.readOnlyShell('rg "(foo|bar)" src/', r23ClaudeRepo), true, "34f [C6]: quoted parens in rg must remain allowed");
+										}
+
+										// 34g. [C7] find -exec/-fprint blocked in UNBOUND & BOUND; xargs -l/-e not eating next token
+										{
+											for (const findBad of [
+												"find . -exec rm {} \\;",
+												"find . -execdir sh -c 'rm AGENTS.md' \\;",
+												"find . -ok rm {} \\;",
+												"find . -fprint AGENTS.md",
+												"find . -fprintf AGENTS.md '%p\\n'",
+												"find . -fls AGENTS.md",
+											]) {
+												assert.equal(decideUnbound(findBad)?.decision, "block", `34g [C7]: UNBOUND must block: ${findBad}`);
+												assert.equal(sessionContractGate.routineCommandAllowed("Bash", { command: findBad }, r23ClaudeRepo), false, `34g [C7]: routineCommandAllowed (BOUND) must block: ${findBad}`);
+											}
+											assert.equal(decideUnbound("echo tmp/x | xargs -l rm -rf")?.decision, "block", "34g [C7]: xargs -l must not shift rm");
+											assert.equal(decideUnbound("echo tmp/x | xargs -e rm -rf")?.decision, "block", "34g [C7]: xargs -e must not shift rm");
+										}
+
+										// 34h. [C8] batch <<< ...
+										{
+											assert.equal(decideUnbound('batch <<< "rm -rf tmp/x"')?.decision, "block", "34h [C8]: session-contract-gate must block batch <<< rm");
+											const batchCmds = effectiveArgvR34.effectiveCommands('batch <<< "fly deploy"', r23ClaudeRepo);
+											assert.ok(batchCmds.some((c) => c.argv && c.argv[0] === "fly" && c.argv[1] === "deploy"), "34h [C8]: effective-argv must expand batch <<<");
+											assert.ok(bashExternalR34.catastrophicDelete('batch <<< "rm -rf /"')?.reason, "34h [C8]: bash-external must block batch <<< rm -rf /");
+										}
+
+										// 34i. [C9] su --session-command
+										{
+											for (const suCmd of [
+												'su --session-command "fly deploy"',
+												'su --session-command="fly deploy"',
+											]) {
+												const cmds = effectiveArgvR34.effectiveCommands(suCmd, r23ClaudeRepo);
+												assert.ok(cmds.some((c) => c.argv && c.argv[0] === "fly" && c.argv[1] === "deploy"), `34i [C9]: effective-argv must peel: ${suCmd}`);
+											}
+										}
+
+										// 34j. [H1] bash-external (rm -rf /**, pushd /, { echo; } | bash, xargs -I{} sh -c "{}") & bash-git
+										{
+											for (const rmBad of [
+												"rm -rf /**",
+												"pushd / && rm -rf .",
+												'{ echo "rm -rf /"; } | bash',
+												'echo "rm -rf /" | xargs -I{} sh -c "{}"',
+											]) {
+												assert.ok(bashExternalR34.catastrophicDelete(rmBad)?.reason, `34j [H1]: catastrophicDelete must block: ${rmBad}`);
+											}
+											for (const gitBad of [
+												'{ echo "git reset --hard"; } | bash',
+												'echo "git reset --hard" | xargs -I{} sh -c "{}"',
+											]) {
+												assert.ok(bashGitR34.destructiveGit(gitBad)?.reason, `34j [H1]: destructiveGit must block: ${gitBad}`);
+											}
+										}
+
+										// 34k. [H2] bash-external emailSend: gcloud scheduler jobs create http/pubsub/app-engine & -- before job name
+										{
+											for (const mailBad of [
+												"gcloud scheduler jobs create http press-release-send --uri=https://example.com",
+												"gcloud scheduler jobs create pubsub press-release-send --topic=t",
+												"gcloud scheduler jobs create app-engine press-release-send",
+												"gcloud run jobs execute -- press-release-send",
+											]) {
+												assert.ok(bashExternalR34.emailSend(mailBad)?.reason, `34k [H2]: emailSend must block: ${mailBad}`);
+											}
+										}
+
+										// 34l. [H3] effective-argv checkDetachedWorkerCommand: runuser, flock flags after lock, $(echo codex)
+										{
+											for (const dwBad of [
+												'runuser -u root -c "nohup codex exec hi &"',
+												'flock /tmp/r34.lock -x -n -c "nohup codex exec hi &"',
+												"nohup $(echo codex) exec hi &",
+											]) {
+												assert.ok(effectiveArgvR34.checkDetachedWorkerCommand(dwBad, { cwd: r23ClaudeRepo })?.reason, `34l [H3]: checkDetachedWorkerCommand must block: ${dwBad}`);
+											}
+										}
+
+										// 34m. [H4] protected-paths.js: at heredoc, multi-hop pipe, pushd, env -C, non-prose $(...), $(<file)
+										{
+											const r34ProtDir = fs.mkdtempSync(path.join(tmpBase, "r34-prot-h4-"));
+											fs.mkdirSync(path.join(r34ProtDir, ".agents", "context"), { recursive: true });
+											fs.mkdirSync(path.join(r34ProtDir, "secrets"), { recursive: true });
+											fs.writeFileSync(path.join(r34ProtDir, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human-only.md"] }));
+											fs.writeFileSync(path.join(r34ProtDir, "secrets", "human-only.md"), "topsecret\n");
+											for (const protBad of [
+												"at now <<'EOF'\ncat secrets/human-only.md\nEOF",
+												'echo "cat secrets/human-only.md" | cat | bash',
+												"pushd secrets && cat human-only.md",
+												"env -C secrets cat human-only.md",
+												'true "$(cat secrets/human-only.md)"',
+												'X="$(cat secrets/human-only.md)"',
+												'echo "$(<secrets/human-only.md)"',
+											]) {
+												assert.ok(protectedPathsR34.commandPath(protBad, { cwd: r34ProtDir })?.reason, `34m [H4]: protected-paths must block: ${protBad}`);
+											}
+										}
+
+										// 34n & 34t. [H5 + M3] lead-write-guard & plan-review-write-targets: backtick bracket, JS #private, } before regex, dynamic fs[f]
+										{
+											const btCmd = "node -e 'require(\"fs\")[`writeFileSync`](\"src/pwn.txt\",\"x\")'";
+											const privCmd = `node -e 'class C { #x = 1; }; require("fs").writeFileSync("src/pwn.txt","x")'`;
+											const braceRegexCmd = `node -e 'if (a) { b(); } /\\/\\//.test(y); require("fs").writeFileSync("src/pwn.txt","x")'`;
+											for (const wCmd of [btCmd, privCmd, braceRegexCmd]) {
+												assert.ok(planTargetsR34.extractWriteTargets({ isShell: true, toolInput: { command: wCmd }, cwd: r23ClaudeRepo }).targets.some((t) => t.path.endsWith("src/pwn.txt")), `34n [H5]: plan-review-write-targets must catch: ${wCmd}`);
+												assert.ok(leadGuardR34.extractShellTargets(wCmd, r23ClaudeRepo).some((t) => t.path.endsWith("src/pwn.txt")), `34n [H5]: lead-write-guard must catch: ${wCmd}`);
+											}
+											const dynFsCmd = `node -e 'const f = ["write","FileSync"].join(""); require("fs")[f]("src/pwn.txt","x")'`;
+											assert.ok(planTargetsR34.extractWriteTargets({ isShell: true, toolInput: { command: dynFsCmd }, cwd: r23ClaudeRepo }).targets.length > 0, "34t [M3]: plan-review-write-targets must fail-closed on dynamic require('fs')[f]");
+											assert.ok(leadGuardR34.extractShellTargets(dynFsCmd, r23ClaudeRepo).length > 0, "34t [M3]: lead-write-guard must fail-closed on dynamic require('fs')[f]");
+										}
+
+										// 34o. [H6] lead-write-guard clause.opaque anchored to dir (project root) even when cwd=/tmp
+										{
+											const opaqueTargets = leadGuardR34.extractShellTargets(`cd "${r23ClaudeRepo}" && $(echo rm) -rf src/x`, "/tmp");
+											assert.ok(opaqueTargets.some((t) => t.path === path.resolve(r23ClaudeRepo)), "34o [H6]: lead-write-guard must anchor opaque fail-closed target to clause dir (project root)");
+										}
+
+										// 34p. [H7] routine-policy.cjs: git commit --only/-o/-a/--amend, git rebase -x, git am, tar --to-command
+										{
+											for (const mutBad of [
+												'git commit --only foo.txt -m "x"',
+												'git commit -o foo.txt -m "x"',
+												'git commit -a -m "x"',
+												'git commit --amend -m "x"',
+												'git rebase -x "echo pwn" HEAD~1',
+												"git am patch.mbox",
+												'tar -xf a.tar --to-command="sh"',
+											]) {
+												assert.equal(sessionContractGate.routineMutationRefused(mutBad), true, `34p [H7]: routineMutationRefused must block: ${mutBad}`);
+											}
+										}
+
+										// 34q. [H8] bash-artifact*.cjs: bash -c --, node --eval=/node -e"...", eval/su/tmux/screen/doas/systemd-run/at <<<
+										{
+											const r34ArtDir2 = fs.mkdtempSync(path.join(tmpBase, "r34-art-h8-"));
+											fs.mkdirSync(path.join(r34ArtDir2, ".git"), { recursive: true });
+											fs.writeFileSync(path.join(r34ArtDir2, "gen.py"), "print('hi')\n");
+											for (const artBad of [
+												'bash -c -- "python3 gen.py out.nva"',
+												`node --eval="require('fs').writeFileSync('out.nva','x')"`,
+												`node -e"require('fs').writeFileSync('out.nva','x')"`,
+												'eval "python3 gen.py out.nva"',
+												'su -c "python3 gen.py out.nva"',
+												'tmux new-session -d "python3 gen.py out.nva"',
+												"screen -dm python3 gen.py out.nva",
+												"doas python3 gen.py out.nva",
+												"systemd-run python3 gen.py out.nva",
+												'at now <<< "python3 gen.py out.nva"',
+											]) {
+												assert.ok(bashArtifactR34.uncommittedArtifact(artBad, { cwd: r34ArtDir2 })?.reason, `34q [H8]: uncommittedArtifact must block: ${artBad}`);
+											}
+										}
+
+										// 34r. [M1] PowerShell scriptblocks rejected in routineCommandAllowed (UNBOUND & BOUND)
+										{
+											for (const psBlk of [
+												"Get-ChildItem | ForEach-Object { Remove-Item $_ }",
+												"Get-ChildItem | Where-Object { [IO.File]::WriteAllText('AGENTS.md','x') }",
+												"[IO.File]::WriteAllText('AGENTS.md','x')",
+												"Invoke-Expression 'rm -rf tmp/x'",
+												"iex 'rm -rf tmp/x'",
+											]) {
+												assert.equal(decideUnbound(psBlk)?.decision, "block", `34r [M1]: UNBOUND must block PS scriptblock: ${psBlk}`);
+												assert.equal(sessionContractGate.routineCommandAllowed("Bash", { command: psBlk }, r23ClaudeRepo), false, `34r [M1]: routineCommandAllowed (BOUND) must block PS scriptblock: ${psBlk}`);
+											}
+										}
+
+										// 34s. [M2] git diff --ext-diff rejected in session-read-policy.cjs:readOnlyShell
+										{
+											assert.equal(sessionReadR34.readOnlyShell("git diff --ext-diff", r23ClaudeRepo), false, "34s [M2]: readOnlyShell must reject git diff --ext-diff");
+											assert.equal(sessionReadR34.readOnlyShell("git diff", r23ClaudeRepo), true, "34s [M2]: plain git diff must remain allowed");
+										}
+
+										// 34u. [L1] .pi/design-doc-unlock honored alongside .claude/design-doc-unlock in session-contract-gate.cjs
+										{
+											const piUnlockRepo = fs.mkdtempSync(path.join(tmpBase, "r34-pi-unlock-"));
+											fs.mkdirSync(path.join(piUnlockRepo, ".git"), { recursive: true });
+											fs.mkdirSync(path.join(piUnlockRepo, ".agents", "context"), { recursive: true });
+											fs.writeFileSync(path.join(piUnlockRepo, ".agents", "context", "agents-rules.json"), JSON.stringify({}));
+											fs.mkdirSync(path.join(piUnlockRepo, ".pi"), { recursive: true });
+											fs.mkdirSync(path.join(piUnlockRepo, "docs", "design"), { recursive: true });
+											fs.writeFileSync(path.join(piUnlockRepo, "AGENTS.md"), "# Test Repo\n");
+											fs.writeFileSync(path.join(piUnlockRepo, "docs", "design", "spec.md"), "# Spec\n");
+											const piDeps = { resolveHookProjectRoot: () => piUnlockRepo, processCwd: piUnlockRepo };
+											const piEnv = { ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "" };
+											const blockedWithout = sessionContractGate.decide({ cwd: piUnlockRepo, tool_name: "Write", tool_input: { file_path: path.join(piUnlockRepo, "docs", "design", "spec.md"), content: "# Updated\n" } }, piEnv, piDeps);
+											assert.equal(blockedWithout?.decision, "block", "34u [L1]: design doc write must block without unlock marker");
+											assert.match(blockedWithout.reason, /설계 문서 편집 차단/, "34u [L1]: block reason without unlock must be design-doc guard");
+											fs.writeFileSync(path.join(piUnlockRepo, ".pi", "design-doc-unlock"), "unlocked\n");
+											const allowedWithPi = sessionContractGate.decide({ cwd: piUnlockRepo, tool_name: "Write", tool_input: { file_path: path.join(piUnlockRepo, "docs", "design", "spec.md"), content: "# Updated\n" } }, piEnv, piDeps);
+											assert.notEqual(allowedWithPi?.decision, "block", "34u [L1]: .pi/design-doc-unlock must unlock design doc writes in session-contract-gate");
+										}
+
+										// 34v. [L2] .pi/extensions/naia-harness.ts tool_result handles multiedit & apply_patch
+										{
+											const piHarnessSrc = fs.readFileSync(path.join(ROOT, ".pi", "extensions", "naia-harness.ts"), "utf8");
+											const toolResultSection = piHarnessSrc.slice(piHarnessSrc.indexOf('pi.on("tool_result"'));
+											assert.ok(toolResultSection.includes('"multiedit"') && toolResultSection.includes('"apply_patch"'), "34v [L2]: pi naia-harness.ts tool_result must handle multiedit and apply_patch");
+										}
+									}
 								}
 							}
 						}

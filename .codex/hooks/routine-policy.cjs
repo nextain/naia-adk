@@ -249,9 +249,12 @@ function routineMutationRefused(command) {
 	const sub = rest[0];
 
 	if (head === "patch") return true;
-	if (head === "find" && tokens.slice(1).some((token) => token === "-delete")) return true;
+	if (head === "tar" && tokens.slice(1).some((token) => token === "--to-command" || token.startsWith("--to-command="))) return true;
+	if (head === "find" && tokens.slice(1).some((token) => /^(?:-delete|-exec|-execdir|-ok|-okdir|-fprint|-fprint0|-fprintf|-fls)$/.test(token))) return true;
 	if (head === "git") {
-		if (["restore", "checkout", "config", "rm", "mv", "apply"].includes(sub)) return true;
+		if (["restore", "checkout", "config", "rm", "mv", "apply", "am"].includes(sub)) return true;
+		if (sub === "commit" && tokens.slice(1).some((token) => token === "--only" || token === "-o" || token === "-a" || token === "--all" || token === "--amend" || /^-(?!-)[A-Za-z]*[oa]/.test(token))) return true;
+		if (sub === "rebase" && tokens.slice(1).some((token) => token === "-x" || token === "--exec" || token.startsWith("--exec=") || /^-(?!-)[A-Za-z]*x/.test(token))) return true;
 		if (sub === "switch" && tokens.slice(1).some((token) => token === "-f" || token === "--force" || token === "--discard-changes" || /^-(?!-)[A-Za-z]*f/.test(token))) return true;
 		if (sub === "read-tree" && tokens.slice(1).some((token) => token === "--reset" || token === "-u" || /^-(?!-)[A-Za-z]*u/.test(token))) return true;
 		if (sub === "remote") return ["add", "remove", "rm", "rename", "set-url", "set-head", "set-branches", "prune", "update"].includes(rest[1]);

@@ -896,7 +896,7 @@ function isScriptInterpreter(head) {
 	return SCRIPT_INTERPRETERS.has(head) || VERSIONED_PYTHON_RE.test(head);
 }
 const AWK_HEADS = new Set(["awk", "gawk", "mawk", "nawk"]);
-const MUTATING_HEADS = new Set(["cp", "copy", "mv", "move", "install", "ln", "sed", "touch", "mkdir", "rmdir", "rm", "truncate", "tee", "tar", "chmod", "chown", "chgrp", "setfacl", "patch"]);
+const MUTATING_HEADS = new Set(["cp", "copy", "mv", "move", "install", "ln", "sed", "touch", "mkdir", "rmdir", "rm", "truncate", "tee", "tar", "chmod", "chown", "chgrp", "setfacl", "patch", "script"]);
 const GNU_TARGET_DIR_HEADS = new Set(["cp", "copy", "mv", "move", "install", "ln"]);
 
 function parsePerlInPlace(tokens) {
@@ -1710,6 +1710,38 @@ function statementMutationTargets({ raw, tokens, chdirs = [], redirChdirs = [] }
 		if (head === "patch") {
 			return targets.concat(["$UNRESOLVED_SHELL_TARGET"]);
 		}
+		if (head === "script") {
+			const out = [...targets];
+			const args = tokens.slice(1);
+			const logOutFlags = new Set(["-o", "--log-out", "--log-io", "--log-timing", "-t", "--timing", "-O", "-B", "-T"]);
+			const otherValFlags = new Set(["-c", "--command", "-E", "--echo", "-I", "--log-in"]);
+			let afterDash = false;
+			for (let idx = 0; idx < args.length; idx += 1) {
+				const a = String(args[idx] || "");
+				if (!afterDash && a === "--") { afterDash = true; continue; }
+				if (!afterDash && a.startsWith("-")) {
+					const eqIdx = a.indexOf("=");
+					if (eqIdx > 0) {
+						const k = a.slice(0, eqIdx);
+						const v = a.slice(eqIdx + 1);
+						if (logOutFlags.has(k) && v && v !== "/dev/null") out.push(applyChdirs(v, chdirs));
+						continue;
+					}
+					if (logOutFlags.has(a)) {
+						const v = args[++idx];
+						if (v && v !== "/dev/null") out.push(applyChdirs(v, chdirs));
+						continue;
+					}
+					if (otherValFlags.has(a)) {
+						idx += 1;
+						continue;
+					}
+					continue;
+				}
+				if (a && a !== "/dev/null") out.push(applyChdirs(a, chdirs));
+			}
+			return out;
+		}
 		if (head === "tar") {
 			const { dirs, files, positionals, isCreate, isExtract } = parseTarArgs(tokens.slice(1));
 			const out = [...targets];
@@ -2192,6 +2224,11 @@ function dangerousEnvBuiltinStatement(tokens) {
 function routineEscapeRefused(command, cwd) {
 	const policyCommand = shellPolicyCommand(joinQuoteSplicedWords(command));
 	if (HTTP_WRITE_COMMAND.test(policyCommand) || AWS_EFFECT_COMMAND.test(policyCommand)) return true;
+	if (
+		/(?:^|[\s;|&])(?:foreach-object|where-object|%|\?)\s*\{/i.test(command) ||
+		/\[\s*(?:System\.)?IO\.[A-Za-z0-9_.]+\s*\]::/i.test(command) ||
+		/(?:^|[\s;|&(])(?:invoke-expression|iex|invoke-command|icm)(?=$|[\s;|&)])/i.test(command)
+	) return true;
 	const statementSets = policyCommand === command
 		? [collectUnwrappedStatements(command)]
 		: [collectUnwrappedStatements(command), collectUnwrappedStatements(policyCommand)];
@@ -2466,7 +2503,7 @@ const PER_WRAPPER_VALUE_OPTS = {
 	flock: new Set(["-w", "-E", "-c", "--timeout", "--wait", "--conflict-exit-code", "--command"]),
 	setsid: new Set(),
 	xargs: new Set([
-		"-a", "-d", "-E", "-e", "-I", "-L", "-l", "-n", "-P", "-s",
+		"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
 		"--arg-file", "--delimiter", "--eof", "--replace", "--max-lines",
 		"--max-args", "--max-procs", "--max-chars", "--process-slot-var",
 	]),
@@ -2490,7 +2527,7 @@ const PER_WRAPPER_VALUE_OPTS = {
 	builtin: new Set(),
 	busybox: new Set(),
 	toybox: new Set(),
-	script: new Set(["-c", "--command", "-E", "--echo", "-t", "--timing", "-B", "-I", "-O", "-T"]),
+	script: new Set(["-c", "--command", "-E", "--echo", "-t", "--timing", "-B", "-I", "-O", "-T", "-o", "--log-out", "--log-in", "--log-io", "--log-timing"]),
 	watch: new Set(["-n", "--interval", "-q", "--equexit"]),
 	daemonize: new Set(["-c", "-e", "-o", "-p", "-l", "-u", "-E", "-a"]),
 	"start-stop-daemon": new Set([
@@ -2501,6 +2538,7 @@ const PER_WRAPPER_VALUE_OPTS = {
 	]),
 	taskset: new Set(["-c", "--cpu-list"]),
 	at: new Set(["-f", "-q", "-t"]),
+	batch: new Set(["-f", "-q", "-t"]),
 };
 const HIDDEN_HEAD = /\$\(|`|(?:^|[\s;&|])(?:eval|xargs)\b/i;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
@@ -2543,9 +2581,11 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 		if (!rest.length) break;
 		const head = commandHead(rest[0]);
 		if (!WRAPPER_HEADS.has(head)) break;
+		const savedWrapperTokens = head === "script" ? rest.slice() : null;
 		if (Array.isArray(peeledHeads)) peeledHeads.push(head);
 		rest.shift();
 		let flockCommandHandled = false;
+		let scriptCommandHandled = false;
 		let watchExec = false;
 		while (rest.length && (rest[0].startsWith("-") || ASSIGNMENT.test(rest[0]))) {
 			const flag = rest.shift();
@@ -2654,6 +2694,7 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 				if (scriptShortCmd || flag === "--command") {
 					const cmdArg = (scriptShortCmd && scriptShortCmd[1]) ? scriptShortCmd[1] : rest.shift();
 					if (cmdArg) {
+						scriptCommandHandled = true;
 						if (meta && Array.isArray(meta.subCommands)) {
 							meta.subCommands.push(cmdArg);
 							rest = [];
@@ -2666,6 +2707,7 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 				if (flag.startsWith("--command=")) {
 					const cmdArg = flag.slice("--command=".length);
 					if (cmdArg) {
+						scriptCommandHandled = true;
 						if (meta && Array.isArray(meta.subCommands)) {
 							meta.subCommands.push(cmdArg);
 							rest = [];
@@ -2718,22 +2760,46 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 					continue;
 				}
 			}
-			if (head === "taskset" && (flag === "-c" || flag === "--cpu-list")) {
-				if (rest.length) rest.shift();
-				flockCommandHandled = true; // mark cpu-list seen so we don't also shift positional mask
-				continue;
+			if (head === "taskset") {
+				if (flag === "-c" || flag === "--cpu-list") {
+					if (rest.length) rest.shift();
+					flockCommandHandled = true; // mark cpu-list seen so we don't also shift positional mask
+					continue;
+				}
+				if (flag.startsWith("--cpu-list=")) {
+					flockCommandHandled = true;
+					continue;
+				}
+				const tasksetShortC = flag.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+				if (tasksetShortC) {
+					if (!tasksetShortC[1] && rest.length) rest.shift();
+					flockCommandHandled = true;
+					continue;
+				}
 			}
 			if (wrapperFlagTakesValue(head, flag) && rest.length && !rest[0].startsWith("-")) rest.shift();
 		}
-		if (head === "watch" && !watchExec && rest.length > 0) {
-			const cmdArg = rest.join(" ");
-			if (meta && Array.isArray(meta.subCommands)) {
-				meta.subCommands.push(cmdArg);
-				rest = [];
-			} else {
-				rest = shellTokens(cmdArg);
-			}
+		if (head === "script" && !scriptCommandHandled && savedWrapperTokens) {
+			// Bare `script <file>` / `script -f <file>` writes a typescript file rather than wrapping a `-c` command.
+			rest = savedWrapperTokens;
 			break;
+		}
+		if (head === "watch" && !watchExec && rest.length > 0) {
+			if (rest.length === 1) {
+				const cmdArg = rest[0];
+				if (meta && Array.isArray(meta.subCommands)) {
+					meta.subCommands.push(cmdArg);
+					rest = [];
+				} else {
+					rest = shellTokens(cmdArg);
+				}
+				break;
+			}
+			if (meta && Array.isArray(meta.subCommands) && rest.some((t) => /^(?:;|&&|\|\||\|)$/.test(t))) {
+				meta.subCommands.push(rest.join(" "));
+			}
+			// Preserve multiple argv tokens directly so inner quotes (e.g. `watch -n 1 sh -c "fly deploy"`) are never lost.
+			continue;
 		}
 		if (head === "flock" && !flockCommandHandled && rest.length > 1) {
 			rest.shift(); // lock file or fd
@@ -2783,12 +2849,12 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 function shellReadsStdin(raw, tokens) {
 	if (!tokens.length) return false;
 	const head = commandHead(tokens[0]);
-	if (!SHELL_INTERPRETERS.has(head) && head !== "at") return false;
+	if (!SHELL_INTERPRETERS.has(head) && head !== "at" && head !== "batch") return false;
 	if (inlineShellProgram(tokens) !== null || hereStringShellProgram(tokens) !== null) return false;
-	// `source <file>` / `. <file>` / `at ...` execute arbitrary shell code from
+	// `source <file>` / `. <file>` / `at ...` / `batch ...` execute arbitrary shell code from
 	// stdin or a file that cannot be statically verified here — fail closed unless
 	// a here-string payload was already extracted above for recursive inspection.
-	if (head === "source" || head === "." || head === "at") return true;
+	if (head === "source" || head === "." || head === "at" || head === "batch") return true;
 	// Heredoc attached to shell interpreter (e.g., `bash <<'EOF'`, `rbash <<-EOF`)
 	if (/(?:^|[\s\d])<<-?\s*\S/.test(String(raw || ""))) return true;
 	let hasScriptArg = false;
@@ -2853,7 +2919,7 @@ function inlineShellProgram(tokens) {
 function hereStringShellProgram(tokens) {
 	if (!tokens.length) return null;
 	const head = commandHead(tokens[0]);
-	if (!SHELL_INTERPRETERS.has(head) && head !== "at") return null;
+	if (!SHELL_INTERPRETERS.has(head) && head !== "at" && head !== "batch") return null;
 	for (let index = 1; index < tokens.length; index += 1) {
 		const token = String(tokens[index]);
 		if (token === "<<<" && index + 1 < tokens.length) return String(tokens[index + 1]);
@@ -2895,9 +2961,12 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 			MUTATING_HEADS.has(head) || head === "dd" || head === "rsync" || head === "curl" || head === "wget" ||
 			head === "git" || isScriptInterpreter(head) || SHELL_INTERPRETERS.has(head)
 		);
+		const findExecOrWrite = head === "find" && tokens.slice(1).some((tok) =>
+			/^(?:-exec|-execdir|-ok|-okdir|-fprint|-fprint0|-fprintf|-fls)$/.test(String(tok || "")),
+		);
 		const launcherBlocked = tokens.length > 0 && FAIL_CLOSED_LAUNCHERS.has(head);
 		const depthExceeded = depth >= 4 && Boolean(subs.length > 0 || program || hereProgram || evalBody || unwrapMeta.subCommands.length > 0);
-		const unresolved = unwrapMeta.unresolved || shellReadsStdin(raw, tokens) || depthExceeded || xargsMutating || launcherBlocked;
+		const unresolved = unwrapMeta.unresolved || shellReadsStdin(raw, tokens) || depthExceeded || xargsMutating || findExecOrWrite || launcherBlocked;
 		results.push({ raw, tokens, unwrapped, head, wrapperHeads, chdirs, redirChdirs, chdir, envAssignments, unresolved });
 		if (depth < 4) {
 			for (const sub of subs) {
@@ -3872,7 +3941,10 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 			if (targetProdGw && targetProdGw.block) return { decision: "block", reason: targetProdGw.block };
 		}
 		if (harnessOff) return null;
-		const designUnlockFile = path.join(rootCwd, ".claude", "design-doc-unlock");
+		const claudeDesignUnlock = path.join(rootCwd, ".claude", "design-doc-unlock");
+		const piDesignUnlock = path.join(rootCwd, ".pi", "design-doc-unlock");
+		const designUnlockFile = dependencies.unlockFile
+			|| (fs.existsSync(piDesignUnlock) ? piDesignUnlock : claudeDesignUnlock);
 		const directDesign = editPolicies.designDoc({ ...data, cwd, tool_input: toolInput }, { unlockFile: designUnlockFile });
 		if (directDesign && directDesign.block) return { decision: "block", reason: directDesign.block };
 		for (const target of fileMutationTargets(toolInput)) {

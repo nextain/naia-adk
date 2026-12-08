@@ -337,6 +337,24 @@ function wrappedEnvironmentCommand(statement) {
 	);
 }
 
+function hasUnquotedParen(source) {
+	const text = String(source || "");
+	let quote = null;
+	for (let i = 0; i < text.length; i += 1) {
+		const ch = text[i];
+		if (quote) {
+			if ((quote === '"' || quote === "$'") && ch === "\\" && i + 1 < text.length) { i += 1; continue; }
+			if ((quote === "$'" && ch === "'") || ch === quote) quote = null;
+			continue;
+		}
+		if (ch === "\\" && i + 1 < text.length) { i += 1; continue; }
+		if (ch === "$" && text[i + 1] === "'") { quote = "$'"; i += 1; continue; }
+		if (ch === "'" || ch === '"') { quote = ch; continue; }
+		if (ch === "(" || ch === ")") return true;
+	}
+	return false;
+}
+
 function readOnlyShell(command, cwd = process.cwd()) {
 	const source = String(command || "").trim();
 	if (!source) return true;
@@ -344,13 +362,17 @@ function readOnlyShell(command, cwd = process.cwd()) {
 	if (
 		/[><`]/.test(source) ||
 		/\$\(/.test(source) ||
+		hasUnquotedParen(source) ||
 		/&&|\|\|/.test(source) ||
 		/\[[^\]\s]+\]::/.test(source) ||
 		/(?:^|\s)(?:--output(?:=|\s)|-o(?:\s|$))/i.test(source) ||
 		executableReadCommand(source) ||
-		/\b(?:set-content|add-content|out-file|tee|new-item|remove-item|move-item|copy-item|rename-item)\b/i.test(source) ||
+		/\b(?:set-content|add-content|out-file|tee|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|start-process|invoke-restmethod|invoke-webrequest)\b/i.test(source) ||
+		/(?:^|[\s;|&(])(?:iex|icm|saps|ri|ni|mi|cpi|rni|sc|ac|iwr|irm)(?=$|[\s;|&)])/i.test(source) ||
 		/\bgit\s+branch\b[^;\n]*(?:\s-(?:d|D|m|M|c|C|f)\b|--delete\b|--move\b|--copy\b|--force\b|--set-upstream-to\b|--unset-upstream\b)/i.test(source) ||
-		/\bgit\s+remote\s+(?:add|remove|rm|rename|set-head|set-branches|set-url|prune|update)\b/i.test(source)
+		/\bgit\s+remote\s+(?:add|remove|rm|rename|set-head|set-branches|set-url|prune|update)\b/i.test(source) ||
+		/\bgit\b[^;\n]*(?:^|\s)--ext-diff(?=$|\s)/i.test(source) ||
+		/\bGIT_EXTERNAL_DIFF\s*=/.test(source)
 	) return false;
 	const statements = splitStatements(source);
 	return statements.length > 0 && statements.every((statement) => {

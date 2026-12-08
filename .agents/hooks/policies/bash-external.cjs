@@ -7,14 +7,50 @@ const {shellClauses}=require("../../../.claude/hooks/lib/git-command-parser.js")
 
 const PASSTHROUGH_PIPE_FILTERS = new Set(["cat", "tee", "tr", "sed", "head", "tail", "sort", "uniq", "grep", "awk", "cut"]);
 
+function shellQuoteTok(t) {
+	return /^[A-Za-z0-9_@%+=:,./-]+$/.test(t) ? t : `'${String(t).replace(/'/g, `'\\''`)}'`;
+}
+
+function stripGroupTokens(toks) {
+	let start = 0;
+	let end = toks.length;
+	while (start < end && (toks[start] === "{" || toks[start] === "}" || toks[start] === "(" || toks[start] === ")")) start++;
+	while (end > start && (toks[end - 1] === "}" || toks[end - 1] === ";")) end--;
+	return toks.slice(start, end);
+}
+
+function extractPipedPayload(clauses, cIdx) {
+	for (let p = cIdx - 1; p >= 0; p--) {
+		const prevClause = clauses[p];
+		const rawPrev = Array.from(prevClause).map((t) => String(t)).filter(Boolean);
+		const prevToks = stripGroupTokens(rawPrev);
+		if (!prevToks.length) continue;
+		const prevHead = path.basename(prevToks[0] || "").toLowerCase();
+		if (prevHead === "echo" || prevHead === "printf") {
+			const payload = prevToks.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
+			if (payload) return { payload };
+			return null;
+		}
+		if (Array.isArray(prevClause.heredocs) && prevClause.heredocs.length > 0) {
+			return { heredocs: prevClause.heredocs.map((b) => String(b || "")).filter(Boolean) };
+		}
+		if (!PASSTHROUGH_PIPE_FILTERS.has(prevHead) || !prevClause.piped) break;
+	}
+	return null;
+}
+
 function collectAllClauses(command) {
 	const out = [];
 	const visit = (src, depth) => {
-		if (!src || depth > 4) return;
+		if (!src) return;
+		if (depth > 4) {
+			out.push(["<depth-exceeded>"]);
+			return;
+		}
 		const clauses = shellClauses(src);
 		for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 			const cl = clauses[cIdx];
-			const toks = Array.from(cl).map((t) => String(t)).filter(Boolean);
+			const toks = stripGroupTokens(Array.from(cl).map((t) => String(t)).filter(Boolean));
 			if (toks.length) out.push(toks);
 			if (Array.isArray(cl.subs)) {
 				for (const sub of cl.subs) visit(sub, depth + 1);
@@ -31,7 +67,43 @@ function collectAllClauses(command) {
 						if (toks[k] === "--") { k++; break; }
 						k += /^(?:-n|--interval|-q|--equexit)$/.test(toks[k]) ? 2 : 1;
 					}
-					if (k < toks.length) visit(toks.slice(k).join(" "), depth + 1);
+					const cmdTokens = toks.slice(k);
+					if (cmdTokens.length === 1) {
+						visit(cmdTokens[0], depth + 1);
+					} else if (cmdTokens.length > 1) {
+						visit(cmdTokens.map(shellQuoteTok).join(" "), depth + 1);
+					}
+					continue;
+				}
+				if (head === "xargs" && cIdx > 0 && cl.piped) {
+					const piped = extractPipedPayload(clauses, cIdx);
+					if (piped) {
+						let repl = null;
+						let k = i + 1;
+						while (k < toks.length && toks[k].startsWith("-")) {
+							const fl = toks[k];
+							if (fl === "--") { k++; break; }
+							if (fl === "-I" && k + 1 < toks.length) { repl = toks[k + 1]; k += 2; continue; }
+							if (fl.startsWith("-I") && fl.length > 2) { repl = fl.slice(2); k++; continue; }
+							if (fl === "--replace") { repl = "{}"; k++; continue; }
+							if (fl.startsWith("--replace=")) { repl = fl.slice("--replace=".length) || "{}"; k++; continue; }
+							if (/^(?:-a|-d|-E|-L|-n|-P|-s|--arg-file|--delimiter|--eof|--max-lines|--max-args|--max-procs|--max-chars|--process-slot-var)$/.test(fl)) { k += 2; continue; }
+							k++;
+						}
+						const subCmd = toks.slice(k);
+						const payloads = piped.heredocs ? piped.heredocs : [piped.payload];
+						for (const pl of payloads) {
+							if (!pl) continue;
+							if (subCmd.length > 0) {
+								if (repl) {
+									const expanded = subCmd.map((t) => t.split(repl).join(pl));
+									visit(expanded.map(shellQuoteTok).join(" "), depth + 1);
+								} else {
+									visit(`${subCmd.map(shellQuoteTok).join(" ")} ${pl}`, depth + 1);
+								}
+							}
+						}
+					}
 					continue;
 				}
 				if (head === "env") {
@@ -131,22 +203,12 @@ function collectAllClauses(command) {
 						}
 					}
 					if (!foundInline && cIdx > 0 && cl.piped) {
-						for (let p = cIdx - 1; p >= 0; p--) {
-							const prevClause = clauses[p];
-							const prevToks = Array.from(prevClause).map((t) => String(t)).filter(Boolean);
-							const prevHead = path.basename(prevToks[0] || "").toLowerCase();
-							if (prevHead === "echo" || prevHead === "printf") {
-								const payload = prevToks.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
-								if (payload) visit(payload, depth + 1);
-								break;
+						const piped = extractPipedPayload(clauses, cIdx);
+						if (piped) {
+							if (piped.payload) visit(piped.payload, depth + 1);
+							if (piped.heredocs) {
+								for (const hdBody of piped.heredocs) visit(hdBody, depth + 1);
 							}
-							if (Array.isArray(prevClause.heredocs) && prevClause.heredocs.length > 0) {
-								for (const hdBody of prevClause.heredocs) {
-									visit(String(hdBody || ""), depth + 1);
-								}
-								break;
-							}
-							if (!PASSTHROUGH_PIPE_FILTERS.has(prevHead) || !prevClause.piped) break;
 						}
 					}
 				}
@@ -163,10 +225,13 @@ function emailSend(command) {
 		{ pattern: /send\.js\s+send/, label: "send.js send (실제 기자 발송)" },
 		{ pattern: /send-cloud\.js\s+send/, label: "send-cloud.js send (클라우드 발송)" },
 		{ pattern: /gcloud\s+run\s+jobs\s+execute\s+press-release-send/, label: "Cloud Run Job 실행 (실제 발송)" },
-		{ pattern: /gcloud\s+scheduler\s+jobs\s+(?:create|run|resume)\s+press-release/, label: "Cloud Scheduler 생성/실행 (예약 발송)" },
+		{ pattern: /gcloud\s+scheduler\s+jobs\s+(?:create(?:\s+(?:http|pubsub|app-engine))?|run|resume)\s+press-release/, label: "Cloud Scheduler 생성/실행 (예약 발송)" },
 	];
 	const clauses = collectAllClauses(command);
 	for (const tokens of clauses) {
+		if (tokens[0] === "<depth-exceeded>") {
+			return { reason: "[Harness] 명령 중첩 깊이가 한도(depth > 4)를 초과하여 안전을 위해 차단합니다." };
+		}
 		const head = path.basename(tokens[0] || "").toLowerCase();
 		if (head === "echo" || head === "printf") continue;
 		const cmd = tokens.join(" ");
@@ -208,16 +273,19 @@ function emailSend(command) {
 				"--user-output-enabled", "--no-user-output-enabled", "--log-http", "--no-log-http",
 			]);
 			const gPos = [];
+			let afterDash = false;
 			for (let i = gcloudIdx + 1; i < tokens.length && gPos.length < 6; i++) {
 				const a = tokens[i];
-				if (a === "--") break;
-				if (a.includes("=")) continue;
-				if (GCLOUD_VALUE_FLAGS.has(a)) { i += 1; continue; }
-				if (a.startsWith("-")) {
-					if (!GCLOUD_BOOL_FLAGS.has(a) && !a.startsWith("--no-") && i + 1 < tokens.length && !tokens[i + 1].startsWith("-")) {
-						i += 1;
+				if (!afterDash && a === "--") { afterDash = true; continue; }
+				if (!afterDash) {
+					if (a.includes("=")) continue;
+					if (GCLOUD_VALUE_FLAGS.has(a)) { i += 1; continue; }
+					if (a.startsWith("-")) {
+						if (!GCLOUD_BOOL_FLAGS.has(a) && !a.startsWith("--no-") && i + 1 < tokens.length && !tokens[i + 1].startsWith("-")) {
+							i += 1;
+						}
+						continue;
 					}
-					continue;
 				}
 				if (gPos.length === 0 && (a === "alpha" || a === "beta" || a === "preview")) continue;
 				gPos.push(a);
@@ -278,6 +346,9 @@ function prGuard(command, data) {
 	];
 	const clauses = collectAllClauses(command);
 	for (const tokens of clauses) {
+		if (tokens[0] === "<depth-exceeded>") {
+			return { reason: "[Harness] 명령 중첩 깊이가 한도(depth > 4)를 초과하여 안전을 위해 차단합니다." };
+		}
 		const head = path.basename(tokens[0] || "").toLowerCase();
 		if (head === "echo" || head === "printf") continue;
 		const clauseText = tokens.join(" ");
@@ -396,15 +467,14 @@ function checkRmTokens(tokens, home, currentDir = "") {
 				const joined = path.posix.normalize(path.posix.join(currentDir, posixTarget));
 				resolvedFromCd = joined === "/" ? "/" : joined.replace(/\/+$/, "");
 			}
+			const homeEsc = home ? home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : "";
+			const homeGlobRe = homeEsc ? new RegExp(`^${homeEsc}/+\\*+$`) : null;
 			const rootLike =
-				normalized === "/" ||
-				normalized === "/*" ||
-				/^(~|\$HOME|\$\{HOME\})$/.test(normalized) ||
-				/^(~|\$HOME|\$\{HOME\})\/\*$/.test(normalized) ||
-				(home && (expanded === home || expanded === `${home}/*`)) ||
-				resolvedFromCd === "/" ||
-				resolvedFromCd === "/*" ||
-				(home && (resolvedFromCd === home || resolvedFromCd === `${home}/*`));
+				/^\/+\**$/.test(normalized) ||
+				/^(~|\$HOME|\$\{HOME\})(?:\/+\**)?$/.test(normalized) ||
+				(home && (expanded === home || (homeGlobRe && homeGlobRe.test(expanded)))) ||
+				/^\/+\**$/.test(resolvedFromCd) ||
+				(home && (resolvedFromCd === home || (homeGlobRe && homeGlobRe.test(resolvedFromCd))));
 			if (rootLike) return { reason: rootDeleteReason(target) };
 		}
 	}
@@ -416,10 +486,14 @@ function catastrophicDelete(command) {
 	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
 	const home = (process.env.HOME || "").replace(/\/+$/, "");
 	let currentDir = "";
+	const dirStack = [];
 	for (const tokens of collectAllClauses(command)) {
+		if (tokens[0] === "<depth-exceeded>") {
+			return { reason: "[Harness] 명령 중첩 깊이가 한도(depth > 4)를 초과하여 안전을 위해 차단합니다." };
+		}
 		const head = path.basename(tokens[0] || "").toLowerCase();
 		if (head === "echo" || head === "printf") continue;
-		if (head === "cd") {
+		if (head === "cd" || head === "pushd") {
 			let target = "";
 			for (let k = 1; k < tokens.length; k++) {
 				if (tokens[k] === "--") { target = tokens[k + 1] || ""; break; }
@@ -427,6 +501,7 @@ function catastrophicDelete(command) {
 				target = tokens[k];
 				break;
 			}
+			if (head === "pushd") dirStack.push(currentDir);
 			if (!target || target === "~" || target === "$HOME" || target === "${HOME}") {
 				currentDir = home || "~";
 			} else if (target.startsWith("~/")) {
@@ -436,6 +511,10 @@ function catastrophicDelete(command) {
 			} else if (currentDir && target !== "-") {
 				currentDir = path.posix.normalize(path.posix.join(currentDir, target)).replace(/\/+$/, "") || "/";
 			}
+			continue;
+		}
+		if (head === "popd") {
+			if (dirStack.length > 0) currentDir = dirStack.pop();
 			continue;
 		}
 		const hit = checkRmTokens(tokens, home, currentDir);

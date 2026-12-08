@@ -350,11 +350,121 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 				}
 			}
 			if (!watchExec && idx < tokens.length) {
-				const cmdStr = tokens.slice(idx).join(" ");
-				if (cmdStr) {
+				const remaining = tokens.slice(idx);
+				if (remaining.length === 1) {
+					const cmdStr = remaining[0];
+					if (cmdStr) {
+						if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
+						const expanded = tokenizeSegment(cmdStr);
+						tokens.splice(idx, 1, ...expanded);
+					}
+				} else if (remaining.some((tok) => /^(?:;|&&|\|\||\|)$/.test(tok))) {
+					const cmdStr = remaining.join(" ");
 					if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
+				}
+				// For multi-token `watch -n 1 sh -c "..."`, keep tokens intact so inner quotes are preserved.
+			}
+			continue;
+		}
+		if (base === "eval") {
+			idx++;
+			if (tokens[idx] === "--") idx++;
+			if (idx < tokens.length) {
+				const cmdStr = tokens.slice(idx).join(" ");
+				if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
+				const expanded = tokenizeSegment(cmdStr);
+				tokens.splice(idx, tokens.length - idx, ...expanded);
+			}
+			continue;
+		}
+		if (base === "su" || base === "runuser") {
+			idx++;
+			let expandedCmd = false;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				const shortC = f.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+				if (shortC || f === "--command" || f === "--session-command") {
+					const cmdStr = (shortC && shortC[1]) ? shortC[1] : (idx + 1 < tokens.length ? tokens[idx + 1] : "");
+					const consumed = (shortC && shortC[1]) ? 1 : (idx + 1 < tokens.length ? 2 : 1);
+					if (cmdStr) {
+						if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
+						const expanded = tokenizeSegment(cmdStr);
+						tokens.splice(idx, consumed, ...expanded);
+						expandedCmd = true;
+					}
+					break;
+				}
+				if (f.startsWith("--command=") || f.startsWith("--session-command=")) {
+					const cmdStr = f.slice(f.indexOf("=") + 1);
+					if (cmdStr && context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
 					const expanded = tokenizeSegment(cmdStr);
-					tokens.splice(idx, tokens.length - idx, ...expanded);
+					tokens.splice(idx, 1, ...expanded);
+					expandedCmd = true;
+					break;
+				}
+				if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(f) && idx + 1 < tokens.length) {
+					idx += 2;
+				} else {
+					idx++;
+				}
+			}
+			if (expandedCmd) continue;
+			continue;
+		}
+		if (base === "doas") {
+			idx++;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if ((f === "-u" || f === "-C") && idx + 1 < tokens.length) idx += 2;
+				else idx++;
+			}
+			continue;
+		}
+		if (base === "systemd-run") {
+			idx++;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if (/^(?:-p|-E|-u|-g|-H|-M|--property|--unit|--description|--slice|--setenv|--working-directory|--uid|--gid|--host|--machine|--on-active|--on-boot|--on-calendar|--nice)$/.test(f) && idx + 1 < tokens.length) {
+					idx += 2;
+				} else {
+					idx++;
+				}
+			}
+			continue;
+		}
+		if (base === "screen") {
+			idx++;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if (/^-(?:S|c|t|Logfile)$/.test(f) && idx + 1 < tokens.length) idx += 2;
+				else idx++;
+			}
+			continue;
+		}
+		if (base === "tmux") {
+			idx++;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if (/^-[cfLST]$/.test(f) && idx + 1 < tokens.length) idx += 2;
+				else idx++;
+			}
+			if (idx < tokens.length && /^(?:new-session|new|new-window|neww|split-window|splitw|respawn-pane|respawnp|respawn-window|respawnw|run-shell|run|display-popup|popup)$/.test(tokens[idx])) {
+				idx++;
+				while (idx < tokens.length && tokens[idx].startsWith("-")) {
+					const f = tokens[idx];
+					if (f === "--") { idx++; break; }
+					if (/^-[stcneFxwyh]$/.test(f) && idx + 1 < tokens.length) idx += 2;
+					else idx++;
+				}
+				const remaining = tokens.slice(idx);
+				if (remaining.length === 1) {
+					if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(remaining[0]);
+					tokens.splice(idx, 1, ...tokenizeSegment(remaining[0]));
 				}
 			}
 			continue;
