@@ -321,6 +321,14 @@ function scriptWrites(text) {
 				if (meth === "open") { if (/[wax+]/.test(evMode(0))) out.push(p); }
 				else if (meth === "rename" || meth === "replace") { out.push(p); const dst = ev(0); if (dst) out.push(dst); }
 				else out.push(p);
+			} else if (call.fn === "Bun.write" || tailFn === "createSync" || (tailFn === "create" && (!call.fn.includes(".") || /^(?:fs|promises|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.create")))) {
+				const p = ev(0); if (p) out.push(p);
+			} else if (tailFn === "openSync" || (tailFn === "open" && call.fn.includes(".") && (/^(?:os|fs|promises|File|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.open")))) {
+				const restArgs = args.slice(1).join(",");
+				const modeStr = args.slice(1).map((a) => unquoteStr(a.replace(/^(?:mode|flags)\s*=\s*/, "").trim()) || "").find(Boolean) || "";
+				if (/[wax+]/.test(modeStr) || /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b/.test(restArgs) || /\b(?:write|create|createNew|append|truncate)\s*:\s*true\b/.test(restArgs)) {
+					const p = ev(0); if (p) out.push(p);
+				}
 			} else if (/^(?:os\.)?(?:remove|unlink|rmdir|mkdir|makedirs|truncate|chmod|chown|chgrp|lchown)$/.test(call.fn) || call.fn === "shutil.rmtree" || /^(?:writeFileSync|writeFile|writeTextFileSync|writeTextFile|appendFileSync|appendFile|createWriteStream|rmSync|rm|removeSync|remove|rmdirSync|rmdir|unlinkSync|unlink|mkdirSync|mkdir|truncateSync|truncate|chmodSync|chmod|chownSync|chown)$/.test(tailFn)) {
 				if (call.fn === "open" || call.fn === "Path") continue;
 				if (/^(?:rm|remove|unlink|rmdir|mkdir|truncate|chmod|chown|open)$/.test(tailFn) && call.fn.includes(".") && !/^(?:os|fs|promises|File|Deno)\./.test(call.fn) && !call.fn.endsWith(`.promises.${tailFn}`)) {
@@ -552,7 +560,7 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 			if (stashSub !== "list" && stashSub !== "show") t.push({ path: gdir, wholeWorktreeRemove: false });
 		}
 		if (sub === "commit") {
-			const longVal = new Set(["--message", "--file", "--reuse-message", "--reedit-message", "--template", "--author", "--date", "--cleanup", "--fixup", "--squash", "--trailer", "--untracked-files", "--pathspec-from-file", "--gpg-sign"]);
+			const longVal = new Set(["--message", "--file", "--reuse-message", "--reedit-message", "--template", "--author", "--date", "--cleanup", "--fixup", "--squash", "--trailer", "--pathspec-from-file"]);
 			let afterDd = false, commitAll = false;
 			const pathspecs = [];
 			for (let k = subIdx + 1; k < argv.length; k++) {
@@ -566,7 +574,7 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 					for (let ci = 1; ci < a.length; ci++) {
 						const ch = a[ci];
 						if (ch === "a") { commitAll = true; break; }
-						if ("mFCctuSo".includes(ch)) { if (ci === a.length - 1 && "mFCctu".includes(ch)) consumesNext = true; break; }
+						if ("mFCctuS".includes(ch)) { if (ci === a.length - 1 && "mFCct".includes(ch)) consumesNext = true; break; }
 					}
 					if (commitAll) break;
 					if (consumesNext) k++;
@@ -647,9 +655,29 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 	}
 	const interp = interpreterProgram(argv, heredocs);
 	if (interp) {
+		const readScriptBody = (fileSpec) => {
+			if (!fileSpec) return "";
+			let spec = String(fileSpec);
+			if (spec.startsWith("file://")) {
+				try { spec = new URL(spec).pathname; } catch { /* fall through */ }
+			}
+			const base = path.resolve(dir, spec);
+			const candidates = [base, `${base}.js`, `${base}.cjs`, `${base}.mjs`, `${base}.ts`];
+			for (const f of candidates) {
+				try {
+					const st = fs.statSync(f);
+					if (st.isFile() && st.size < 1 << 20) return fs.readFileSync(f, "utf8");
+				} catch {}
+			}
+			return "";
+		};
 		let body = interp.text || "";
-		if (interp.file) { try { const f = path.resolve(dir, interp.file); if (fs.statSync(f).size < 1 << 20) body = fs.readFileSync(f, "utf8"); } catch {} }
+		if (interp.file) body = readScriptBody(interp.file);
 		for (const w of scriptWrites(body)) add(w);
+		for (const preload of interp.preloads || []) {
+			const pBody = preload.text !== undefined ? preload.text : readScriptBody(preload.file);
+			for (const w of scriptWrites(pBody)) add(w);
+		}
 	}
 	if (isPipedXargs && isMutatingArgv(argv)) {
 		const up = upstreamPathsFrom(allClauses, clauseIdx, command);

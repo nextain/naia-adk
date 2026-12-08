@@ -284,7 +284,7 @@ function runRoutinePolicyTests() {
 	    const allowed = (command) => gate.routineCommandAllowed("Bash", { command }, root);
 	    assert.equal(allowed("npm test"), true, "ordinary local test remains routine");
 	    assert.equal(allowed("git status --short"), true, "read-only Git remains routine");
-	    assert.equal(allowed("git -c core.pager=cat status --short"), true, "Git config option does not hide a read-only subcommand");
+	    assert.equal(allowed("git -c core.pager=cat status --short"), false, "Git -c config override is contract-required (unsafeGitConfigFlag)");
 	    assert.equal(allowed("git --work-tree . log -1 --oneline"), true, "Git work-tree option does not hide a read-only subcommand");
 	    assert.equal(allowed("git log -1 --oneline"), true, "read-only Git history remains routine");
 	    assert.equal(allowed("gh pr view 1"), true, "read-only GitHub inspection remains routine");

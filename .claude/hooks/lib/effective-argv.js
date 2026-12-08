@@ -1247,7 +1247,11 @@ function inlineCodeArg(head, a, next) {
 		return m ? m[2] : null;
 	}
 	if (/^(?:node|nodejs|deno|bun|tsx|ts-node)$/.test(head)) {
-		if (/^(?:-[A-Za-z]*[ep]|--eval|--print)$/.test(a)) return next ?? "";
+		if (/^(?:-[A-Za-z]*e|--eval)$/.test(a)) return next ?? "";
+		if (/^(?:-[A-Za-z]*p|--print)$/.test(a)) {
+			if (next !== undefined && /^--?[a-zA-Z]/.test(next)) return null;
+			return next ?? "";
+		}
 		if (/^--(?:eval|print)=(.*)$/.test(a)) return a.slice(a.indexOf("=") + 1);
 		const m = a.match(/^-[ip]*[ep](.+)$/);
 		return m ? m[1] : null;
@@ -1256,16 +1260,58 @@ function inlineCodeArg(head, a, next) {
 	const m = a.match(/^-([A-Za-z]*?)[eE](.+)$/);
 	return m ? m[2] : null;
 }
-const INTERP_VALUE_FLAGS = new Set([
-	"--redirect-warnings", "--input-type", "--conditions", "--env-file", "--env-file-if-exists",
+const NODE_VALUE_FLAGS = new Set([
+	"--redirect-warnings", "--input-type", "--conditions", "-C", "--env-file", "--env-file-if-exists",
 	"--openssl-config", "--import", "--loader", "--experimental-loader", "-r", "--require",
-	"-I", "-W", "-X", "-E", "--title", "--max-old-space-size", "--diagnostic-dir",
-	"--heapsnapshot-signal", "--config", "--preload",
+	"--title", "--max-old-space-size", "--diagnostic-dir", "--heapsnapshot-signal",
+	"--disable-warning", "--inspect-port", "--cpu-prof-dir", "--cpu-prof-name",
+	"--heap-prof-dir", "--heap-prof-name", "--experimental-policy", "--policy-integrity",
+	"--preload",
 ]);
-const DENO_EVAL_VALUE_FLAGS = new Set([
+const PYTHON_VALUE_FLAGS = new Set([
+	"-W", "-X", "-Q", "--check-hash-based-pycs",
+]);
+const DENO_VALUE_FLAGS = new Set([
 	"--ext", "--import-map", "--config", "-c", "--lock", "--cert",
 	"--env-file", "--v8-flags", "--location", "--seed", "--preload",
+	"--log-level", "-L", "--permission-set", "-P",
 ]);
+const BUN_VALUE_FLAGS = new Set([
+	"--config", "-c", "--cwd", "--env-file", "--preload", "-r",
+	"--conditions", "--tsconfig-override", "--define", "-d", "--loader", "--port",
+]);
+const RUBY_PERL_VALUE_FLAGS = new Set([
+	"-I", "-r", "-C", "-F", "-K", "-M", "-m", "-x",
+	"--encoding", "--external-encoding", "--internal-encoding",
+]);
+function interpValueFlags(head) {
+	if (/^python/.test(head)) return PYTHON_VALUE_FLAGS;
+	if (head === "deno") return DENO_VALUE_FLAGS;
+	if (head === "bun") return BUN_VALUE_FLAGS;
+	if (head === "ruby" || head === "perl") return RUBY_PERL_VALUE_FLAGS;
+	return NODE_VALUE_FLAGS;
+}
+const INTERP_PRELOAD_FLAGS = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "--preload"]);
+const INTERP_PRELOAD_EQ_RE = /^(?:--require|--import|--loader|--experimental-loader|--preload)=(.+)$/;
+function decodePreloadSpec(rawVal) {
+	const raw = String(rawVal || "").trim();
+	if (!raw) return null;
+	if (/^data:/i.test(raw)) {
+		const comma = raw.indexOf(",");
+		if (comma < 0) return { text: "" };
+		const meta = raw.slice(5, comma).toLowerCase();
+		const payload = raw.slice(comma + 1);
+		try {
+			if (/;base64(?:$|;)/.test(meta)) {
+				return { text: Buffer.from(decodeURIComponent(payload).replace(/\s+/g, ""), "base64").toString("utf8") };
+			}
+			return { text: decodeURIComponent(payload) };
+		} catch {
+			return { text: "" };
+		}
+	}
+	return { file: raw };
+}
 function interpreterProgram(argv, heredocs, stdinFrom) {
 	if (!INTERP.test(argv[0])) return undefined;
 	// 표준 입력으로 받는 프로그램: "< 파일", "cat 파일 |" (설계 검수 18회차 뒤 자체 점검: python3 < run.py 가 읽히지 않았다)
@@ -1276,28 +1322,81 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 	});
 	const head = path.basename(argv[0]);
 	const py = head.startsWith("python");
-	if (head === "deno" && argv[1] === "eval") {
-		for (let k = 2; k < argv.length; k++) {
-			const a = argv[k];
-			const r = redirectSpan(argv, k);
-			if (r) {
-				if (a === "<") stdinFile = argv[k + 1];
-				else if (/^<[^<>&(]/.test(a)) stdinFile = a.slice(1);
-				k += r - 1;
-				continue;
-			}
-			if (a === "--") return k + 1 < argv.length ? { text: argv[k + 1] } : undefined;
-			if (/^--?[a-zA-Z]/.test(a)) {
-				if (DENO_EVAL_VALUE_FLAGS.has(a)) k++;
-				continue;
-			}
-			return { text: a };
+	const isJsRuntime = /^(?:node|nodejs|deno|bun|tsx|ts-node)$/.test(head);
+	const valueFlags = interpValueFlags(head);
+	const preloads = [];
+	const collectPreload = (a, next) => {
+		if (!isJsRuntime) return 0;
+		const eq = a.match(INTERP_PRELOAD_EQ_RE);
+		if (eq) {
+			const spec = decodePreloadSpec(eq[1]);
+			if (spec) preloads.push(spec);
+			return 1;
 		}
-		if (heredocs && heredocs.length) return { text: heredocs.join("\n") };
-		if (stdinFile) return { file: stdinFile };
-		return undefined;
+		if (INTERP_PRELOAD_FLAGS.has(a)) {
+			if (next !== undefined) {
+				const spec = decodePreloadSpec(next);
+				if (spec) preloads.push(spec);
+			}
+			return 2;
+		}
+		return 0;
+	};
+	const withPreloads = (res) => {
+		if (!preloads.length) return res;
+		return res ? { ...res, preloads } : { preloads };
+	};
+	let i = 1;
+	if (head === "deno" || head === "bun") {
+		let subIdx = 1;
+		while (subIdx < argv.length) {
+			const a = argv[subIdx];
+			const r = redirectSpan(argv, subIdx);
+			if (r) {
+				if (a === "<") stdinFile = argv[subIdx + 1];
+				else if (/^<[^<>&(]/.test(a)) stdinFile = a.slice(1);
+				subIdx += r;
+				continue;
+			}
+			const pSpan = collectPreload(a, argv[subIdx + 1]);
+			if (pSpan) { subIdx += pSpan; continue; }
+			if (a === "--") break;
+			if (a.startsWith("-")) {
+				if (valueFlags.has(a)) subIdx += 2;
+				else subIdx += 1;
+				continue;
+			}
+			break;
+		}
+		if (head === "deno" && argv[subIdx] === "eval") {
+			for (let k = subIdx + 1; k < argv.length; k++) {
+				const a = argv[k];
+				const r = redirectSpan(argv, k);
+				if (r) {
+					if (a === "<") stdinFile = argv[k + 1];
+					else if (/^<[^<>&(]/.test(a)) stdinFile = a.slice(1);
+					k += r - 1;
+					continue;
+				}
+				const pSpan = collectPreload(a, argv[k + 1]);
+				if (pSpan) { k += pSpan - 1; continue; }
+				if (a === "--") return withPreloads(k + 1 < argv.length ? { text: argv[k + 1] } : undefined);
+				if (/^--?[a-zA-Z]/.test(a)) {
+					if (DENO_VALUE_FLAGS.has(a)) k++;
+					continue;
+				}
+				return withPreloads({ text: a });
+			}
+			if (heredocs && heredocs.length) return withPreloads({ text: heredocs.join("\n") });
+			if (stdinFile) return withPreloads({ file: stdinFile });
+			return withPreloads(undefined);
+		}
+		if (argv[subIdx] === "run") {
+			i = subIdx + 1;
+		} else {
+			i = subIdx;
+		}
 	}
-	let i = (head === "deno" || head === "bun") && argv[1] === "run" ? 2 : 1;
 	let firstFile = null;
 	let prevOption = false;
 	for (; i < argv.length; i++) {
@@ -1309,13 +1408,19 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			i += r - 1;
 			continue;
 		}
+		const pSpan = collectPreload(a, argv[i + 1]);
+		if (pSpan) {
+			i += pSpan - 1;
+			prevOption = false;
+			continue;
+		}
 		const inline = inlineCodeArg(head, a, argv[i + 1]);
-		if (inline !== null) return { text: inline };
-		if ((py && /^-[A-Za-z]*m$/.test(a)) || (!py && /^(?:-c|--check)$/.test(a))) return undefined;
-		if (a === "-") return heredocs && heredocs.length ? { text: heredocs.join("\n") } : stdinFile ? { file: stdinFile } : undefined;
+		if (inline !== null) return withPreloads({ text: inline });
+		if ((py && /^-[A-Za-z]*m$/.test(a)) || ((head === "node" || head === "nodejs" || head === "perl" || head === "ruby") && /^(?:-c|--check)$/.test(a))) return withPreloads(undefined);
+		if (a === "-") return withPreloads(heredocs && heredocs.length ? { text: heredocs.join("\n") } : stdinFile ? { file: stdinFile } : undefined);
 		if (a === "--") { i++; break; }
 		if (a.startsWith("-")) {
-			if (INTERP_VALUE_FLAGS.has(a)) {
+			if (valueFlags.has(a)) {
 				i++;
 			}
 			prevOption = false;
@@ -1326,13 +1431,13 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			prevOption = false;
 			continue;
 		}
-		return { file: a };
+		return withPreloads({ file: a });
 	}
-	if (i < argv.length) return { file: argv[i] };
-	if (firstFile) return { file: firstFile };
-	if (heredocs && heredocs.length) return { text: heredocs.join("\n") };
-	if (stdinFile) return { file: stdinFile };
-	return undefined;
+	if (i < argv.length) return withPreloads({ file: argv[i] });
+	if (firstFile) return withPreloads({ file: firstFile });
+	if (heredocs && heredocs.length) return withPreloads({ text: heredocs.join("\n") });
+	if (stdinFile) return withPreloads({ file: stdinFile });
+	return withPreloads(undefined);
 }
 
 /** 글자 그대로의 문자열 하나를 읽는다. 끼워 넣은 값은 불명 표식으로 둔다. */
@@ -1726,6 +1831,21 @@ function programWords(argv, dir, root, dirKnown) {
 			if (inline !== null) {
 				code.push({ text: inline, py });
 				if (codeFlag(interpHead).test(w)) i++;
+				continue;
+			}
+			const preloadEq = w.match(INTERP_PRELOAD_EQ_RE);
+			if (preloadEq) {
+				const spec = decodePreloadSpec(preloadEq[1]);
+				if (spec?.text) { code.push({ text: spec.text, py: false }); continue; }
+				if (spec?.file && !spec.file.includes("$")) {
+					for (const b of bases) {
+						const f = resolvePathWord(spec.file, b, root, b === dir ? dirKnown : true);
+						if (f && require("fs").existsSync(f) && require("fs").statSync(f).isFile()) {
+							files.push({ word: spec.file, path: f, py: false });
+							break;
+						}
+					}
+				}
 				continue;
 			}
 		}

@@ -100,6 +100,10 @@ function shellTokens(source) {
 			hasToken = true;
 			i += 1;
 			while (i < text.length && text[i] !== '"') {
+				if (text[i] === "\\" && (text[i + 1] === "\n" || (text[i + 1] === "\r" && text[i + 2] === "\n"))) {
+					i += text[i + 1] === "\r" ? 3 : 2;
+					continue;
+				}
 				if (text[i] === "\\" && i + 1 < text.length && /["\\$`]/.test(text[i + 1])) {
 					current += text[i + 1];
 					i += 2;
@@ -109,6 +113,10 @@ function shellTokens(source) {
 				i += 1;
 			}
 			if (text[i] === '"') i += 1;
+			continue;
+		}
+		if (ch === "\\" && (text[i + 1] === "\n" || (text[i + 1] === "\r" && text[i + 2] === "\n"))) {
+			i += text[i + 1] === "\r" ? 3 : 2;
 			continue;
 		}
 		if (ch === "\\" && i + 1 < text.length) {

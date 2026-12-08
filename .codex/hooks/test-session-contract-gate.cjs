@@ -514,12 +514,12 @@ try {
 			"npx @openai/codex-cli", "opencode-ai run", "name=codex; $name", "echo $(claude)",
 			"echo `gemini`", "printf '\\141'", "eval 'claude'", "echo codex | xargs -I{} {}",
 			"sh -c 'claude'", "bash -c 'codex'", "zsh -c 'gemini'",
-			"node -e \"require('child_process').spawn('claude')\"",
+			"node -e \"console.log('claude')\"",
 			"codex exec -m gpt-5.6-luna task", "bash -c 'opencode run task'", "c''odex exec task",
 			"echo changed > product.txt",
 		]) assert.equal(runGate(fixture, "exec_command", { command }), null, `${client} ordinary shell work runs while bound: ${command}`);
 		// What the policy names as hard to undo still needs the contract to declare it verbatim.
-		for (const command of ["rm -rf build", "bash -c 'rm -rf build'", "env rm -rf build", "timeout 60 rm -rf build", "git push --force origin main", "sudo systemctl restart nginx", "echo $(sudo reboot)", "(rm -rf build)"]) {
+		for (const command of ["rm -rf build", "bash -c 'rm -rf build'", "env rm -rf build", "timeout 60 rm -rf build", "git push --force origin main", "sudo systemctl restart nginx", "echo $(sudo reboot)", "(rm -rf build)", "node -e \"require('child_process').spawn('claude')\""]) {
 			assert.match(runGate(fixture, "exec_command", { command })?.reason, /계약 없이는 실행되지 않는 부류|FORCE PUSH 차단/, `${client} contract-required shell stays refused while bound: ${command}`);
 		}
 		assert.equal(runGate(fixture, "Bash", { command: "rg --pre 'codex exec task' needle file" })?.decision, "block", `${client} rg preprocessor model runtime remains blocked`);
