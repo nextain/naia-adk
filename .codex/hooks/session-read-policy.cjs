@@ -111,7 +111,7 @@ function shellTokens(source) {
 			if (text[i] === '"') i += 1;
 			continue;
 		}
-		if (ch === "\\" && i + 1 < text.length && /[\s"'\\]/.test(text[i + 1])) {
+		if (ch === "\\" && i + 1 < text.length) {
 			hasToken = true;
 			current += text[i + 1];
 			i += 2;

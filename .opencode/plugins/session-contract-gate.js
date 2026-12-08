@@ -64,10 +64,10 @@ export function toGateEvent(input, args, directory) {
 	const a = args && typeof args === "object" ? args : {};
 	let toolName = null;
 	let toolInput = null;
-	if (tool === "bash") {
+	if (tool === "bash" || tool === "shell_command" || tool === "exec_command" || tool === "run_terminal_command") {
 		toolName = "Bash";
-		toolInput = { command: a.command, ...(a.workdir ? { workdir: a.workdir } : {}) };
-	} else if (tool === "edit" || tool === "multiedit") {
+		toolInput = { command: a.command ?? a.cmd, ...(a.workdir ? { workdir: a.workdir } : {}) };
+	} else if (tool === "edit" || tool === "multiedit" || tool === "search_replace") {
 		toolName = "Edit";
 		const normalizedNewString = a.new_string ?? a.newString ?? a.newText;
 		const edits = Array.isArray(a.edits)

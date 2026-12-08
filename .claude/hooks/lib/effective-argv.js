@@ -1234,11 +1234,27 @@ function sedInPlace(argv) {
 
 /** 셸이 아닌 해석기(node, python …)가 돌리는 프로그램. { file } | { text } | undefined(프로그램 없음이거나 문법 검사만). */
 const INTERP = /(?:^|\/)(?:node|nodejs|python(?:\d+(?:\.\d+)?)?|deno|bun|tsx|ts-node|perl|ruby)$/;
-/** 해석기 이름에 맞는 인라인 코드 옵션. 한 글자 옵션을 묶어 쓴 꼴(-pe, -Bc, -uc, -ne)도 받는다(설계 검수 22회차 5번). */
+/** 해석기 이름에 맞는 인라인 코드 옵션. 한 글자 옵션을 묶어 쓴 꼴(-pe, -Bc, -uc, -ne)과 붙여 쓴 꼴(-uc"...", -we"...")도 받는다. */
 function codeFlag(head) {
 	if (/^python/.test(head)) return /^-[A-Za-z]*c$/;
 	if (/^(?:node|nodejs|deno|bun|tsx|ts-node)$/.test(head)) return /^(?:-[A-Za-z]*[ep]|--eval|--print)$/;
 	return /^-[A-Za-z]*[eE]$/;
+}
+function inlineCodeArg(head, a, next) {
+	if (/^python/.test(head)) {
+		if (/^-[A-Za-z]*c$/.test(a)) return next ?? "";
+		const m = a.match(/^-([A-Za-z]*?)c(.+)$/);
+		return m ? m[2] : null;
+	}
+	if (/^(?:node|nodejs|deno|bun|tsx|ts-node)$/.test(head)) {
+		if (/^(?:-[A-Za-z]*[ep]|--eval|--print)$/.test(a)) return next ?? "";
+		if (/^--(?:eval|print)=(.*)$/.test(a)) return a.slice(a.indexOf("=") + 1);
+		const m = a.match(/^-[ip]*[ep](.+)$/);
+		return m ? m[1] : null;
+	}
+	if (/^-[A-Za-z]*[eE]$/.test(a)) return next ?? "";
+	const m = a.match(/^-([A-Za-z]*?)[eE](.+)$/);
+	return m ? m[2] : null;
 }
 function interpreterProgram(argv, heredocs, stdinFrom) {
 	if (!INTERP.test(argv[0])) return undefined;
@@ -1250,8 +1266,9 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 	});
 	const head = path.basename(argv[0]);
 	const py = head.startsWith("python");
-	const code = codeFlag(head);
 	let i = (head === "deno" || head === "bun") && argv[1] === "run" ? 2 : 1;
+	let firstFile = null;
+	let prevOption = false;
 	for (; i < argv.length; i++) {
 		const a = argv[i];
 		const r = redirectSpan(argv, i);
@@ -1261,17 +1278,29 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			i += r - 1;
 			continue;
 		}
-		if (code.test(a)) return { text: argv[i + 1] ?? "" };
+		const inline = inlineCodeArg(head, a, argv[i + 1]);
+		if (inline !== null) return { text: inline };
 		if ((py && /^-[A-Za-z]*m$/.test(a)) || (!py && /^(?:-c|--check)$/.test(a))) return undefined;
 		if (a === "-") return heredocs && heredocs.length ? { text: heredocs.join("\n") } : stdinFile ? { file: stdinFile } : undefined;
 		if (a === "--") { i++; break; }
 		if (a.startsWith("-")) {
-			if (/^(?:-r|--require|--import|--loader|--experimental-loader|-W|-X)$/.test(a)) i++;
+			if (/^(?:-r|--require|--import|--loader|--experimental-loader|-W|-X)$/.test(a)) {
+				i++;
+				prevOption = false;
+			} else {
+				prevOption = !a.includes("=");
+			}
+			continue;
+		}
+		if (prevOption) {
+			if (!firstFile) firstFile = a;
+			prevOption = false;
 			continue;
 		}
 		return { file: a };
 	}
 	if (i < argv.length) return { file: argv[i] };
+	if (firstFile) return { file: firstFile };
 	if (heredocs && heredocs.length) return { text: heredocs.join("\n") };
 	if (stdinFile) return { file: stdinFile };
 	return undefined;
@@ -1663,7 +1692,14 @@ function programWords(argv, dir, root, dirKnown) {
 		const w = argv[i];
 		if (INTERP.test(w)) { sawInterp = true; interpHead = path.basename(w); continue; }
 		const py = /^python/.test(interpHead);
-		if (sawInterp && codeFlag(interpHead).test(w) && argv[i + 1] !== undefined) { code.push({ text: argv[i + 1], py }); i++; continue; }
+		if (sawInterp) {
+			const inline = inlineCodeArg(interpHead, w, argv[i + 1]);
+			if (inline !== null) {
+				code.push({ text: inline, py });
+				if (codeFlag(interpHead).test(w)) i++;
+				continue;
+			}
+		}
 		if (w.startsWith("-") || w.includes("$")) continue;
 		let found = null;
 		for (const b of bases) {
