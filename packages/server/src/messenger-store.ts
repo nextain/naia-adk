@@ -112,6 +112,29 @@ export function extractMentions(body: string, roles: readonly MessengerRole[] = 
   }
   return Array.from(seen);
 }
+export function normalizeMentionId(raw: string, roles: readonly MessengerRole[] = messengerRoles()): string {
+  const cleaned = raw.trim().replace(/^@+/, '').trim();
+  if (!cleaned) return '';
+  const lower = cleaned.toLowerCase();
+  for (const role of roles) {
+    if (role.label && role.label.toLowerCase() === lower) {
+      return role.id.toLowerCase();
+    }
+  }
+  return lower;
+}
+export interface MessageFilterOptions {
+  channelId?: string;
+  authorKind?: 'human' | 'agent';
+  authorId?: string;
+  mentions?: string;
+  before?: string;
+  since?: string;
+  limit?: number;
+}
+export interface FilteredMessengerMessage extends MessengerMessage {
+  channel_name: string;
+}
 export interface ChannelThreadSummary {
   id: string;
   channel_id: string;
@@ -810,6 +833,69 @@ export class MessengerStore {
   messages(channelId: string, reader: MessengerAuthor, before?: string, limit = 50): MessengerMessage[] {
     const rows = this.db.prepare('SELECT m.id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.channel_id=? AND c.deleted_at IS NULL AND (? IS NULL OR m.id<?) ORDER BY m.id DESC LIMIT ?').all(channelId,before ?? null,before ?? null,Math.max(1,Math.min(MAX_LIST_LIMIT,Math.trunc(limit) || 50)));
     return rows.reverse().map(row => this.message(String(row.id),reader)!);
+  }
+  listMessagesFiltered(reader: MessengerAuthor, opts: MessageFilterOptions = {}): FilteredMessengerMessage[] {
+    const rawLimit = opts.limit === undefined ? 50 : Number(opts.limit);
+    if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > MAX_LIST_LIMIT) {
+      fail('Invalid limit', 400);
+    }
+    if (opts.authorKind !== undefined && opts.authorKind !== 'human' && opts.authorKind !== 'agent') {
+      fail('Invalid author_kind', 400);
+    }
+    const channelId = typeof opts.channelId === 'string' && opts.channelId.trim() ? opts.channelId.trim() : undefined;
+    if (channelId && !this.canAccess(channelId, reader)) {
+      fail('Channel membership required', 403);
+    }
+    const authorId = typeof opts.authorId === 'string' && opts.authorId.trim() ? opts.authorId.trim() : undefined;
+    const rawMentions = typeof opts.mentions === 'string' && opts.mentions.trim() ? opts.mentions.trim() : undefined;
+    const mentionId = rawMentions ? normalizeMentionId(rawMentions) : undefined;
+    if (rawMentions && !mentionId) {
+      fail('Invalid mentions', 400);
+    }
+    const before = typeof opts.before === 'string' && opts.before.trim() ? opts.before.trim() : undefined;
+    const since = typeof opts.since === 'string' && opts.since.trim() ? opts.since.trim() : undefined;
+
+    const where: string[] = ['c.deleted_at IS NULL', 'm.deleted_at IS NULL'];
+    const params: Array<string | number> = [];
+
+    if (channelId) {
+      where.push('m.channel_id = ?');
+      params.push(channelId);
+    } else {
+      where.push("((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?))");
+      params.push(reader.id, reader.kind);
+    }
+    if (opts.authorKind) {
+      where.push('m.author_kind = ?');
+      params.push(opts.authorKind);
+    }
+    if (authorId) {
+      where.push('lower(m.author_id) = lower(?)');
+      params.push(authorId);
+    }
+    if (mentionId) {
+      where.push('EXISTS(SELECT 1 FROM message_mentions mm WHERE mm.message_id = m.id AND mm.mentioned_id = ?)');
+      params.push(mentionId);
+    }
+    if (before) {
+      where.push('m.id < ?');
+      params.push(before);
+    }
+    if (since) {
+      where.push('m.id > ?');
+      params.push(since);
+    }
+    params.push(rawLimit);
+
+    const forward = Boolean(since && !before);
+    const sql = `SELECT m.id, m.channel_id, c.name AS channel_name FROM messages m JOIN channels c ON c.id = m.channel_id WHERE ${where.join(' AND ')} ORDER BY m.id ${forward ? 'ASC' : 'DESC'} LIMIT ?`;
+    const rows = this.db.prepare(sql).all(...params) as Array<{ id: string; channel_id: string; channel_name: string }>;
+    const accessible = rows.filter((r) => this.canAccess(String(r.channel_id), reader));
+    const ordered = forward ? accessible : accessible.reverse();
+    return ordered.map((r) => {
+      const msg = this.message(String(r.id), reader)!;
+      return { ...msg, channel_name: String(r.channel_name) };
+    });
   }
   findMessageByTxn(channelId: string, author: MessengerAuthor, txnId: string): MessengerMessage | undefined {
     const row = this.db.prepare('SELECT id FROM messages WHERE channel_id=? AND author_id=? AND author_kind=? AND txn_id=?').get(channelId, author.id, author.kind, txnId);

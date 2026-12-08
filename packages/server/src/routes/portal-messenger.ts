@@ -295,6 +295,54 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     }
     return reply.code(dm.created ? 201 : 200).send(dm)
   })
+  const singleStringParam = (q: any, key: string, maxLen: number): string | undefined => {
+    const val = q?.[key]
+    if (val === undefined) return undefined
+    if (typeof val !== 'string') throw failure(400, `Invalid ${key}`)
+    const trimmed = val.trim()
+    return trimmed ? trimmed.slice(0, maxLen) : undefined
+  }
+  const parseMessageFilters = (q: any) => {
+    if (q?.limit !== undefined && typeof q.limit !== 'string' && typeof q.limit !== 'number') {
+      throw failure(400, 'Invalid limit')
+    }
+    const limit = q?.limit === undefined ? 50 : Number(q.limit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT) throw failure(400, 'Invalid limit')
+    const rawKind = singleStringParam(q, 'author_kind', 32)
+    if (rawKind !== undefined && rawKind !== 'human' && rawKind !== 'agent') throw failure(400, 'Invalid author_kind')
+    const authorId = singleStringParam(q, 'author_id', 128)
+    const mentions = singleStringParam(q, 'mentions', 128)
+    const before = singleStringParam(q, 'before', 64)
+    const since = singleStringParam(q, 'since', 64)
+    return {
+      limit,
+      authorKind: rawKind as 'human' | 'agent' | undefined,
+      authorId,
+      mentions,
+      before,
+      since,
+      hasFilter: Boolean(rawKind || authorId || mentions || since),
+    }
+  }
+  app.get('/messages', async req => {
+    const q = req.query as any
+    const filters = parseMessageFilters(q)
+    const chSnake = singleStringParam(q, 'channel_id', 128)
+    const chCamel = singleStringParam(q, 'channelId', 128)
+    if (chSnake && chCamel && chSnake !== chCamel) throw failure(400, 'Conflicting channel_id and channelId')
+    const rawChannelId = chSnake ?? chCamel
+    return {
+      messages: store.listMessagesFiltered(actor(req), {
+        channelId: rawChannelId,
+        authorKind: filters.authorKind,
+        authorId: filters.authorId,
+        mentions: filters.mentions,
+        before: filters.before,
+        since: filters.since,
+        limit: filters.limit,
+      }),
+    }
+  })
   app.get('/messages/search', async req => {
     const q = req.query as any
     const query = typeof q?.q === 'string' ? q.q : ''
@@ -526,9 +574,21 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   })
   app.get('/channels/:id/messages', async req => {
     const q = req.query as any
-    const limit = q.limit === undefined ? 50 : Number(q.limit)
-    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT) throw failure(400,'Invalid limit')
-    return {messages:store.messages(id(req),actor(req),q.before,limit)}
+    const filters = parseMessageFilters(q)
+    if (filters.hasFilter) {
+      return {
+        messages: store.listMessagesFiltered(actor(req), {
+          channelId: id(req),
+          authorKind: filters.authorKind,
+          authorId: filters.authorId,
+          mentions: filters.mentions,
+          before: filters.before,
+          since: filters.since,
+          limit: filters.limit,
+        }),
+      }
+    }
+    return {messages:store.messages(id(req),actor(req),filters.before,filters.limit)}
   })
   app.post('/channels/:id/messages', {bodyLimit: 1024*1024}, async (req, reply) => {
     const body = req.body as any
