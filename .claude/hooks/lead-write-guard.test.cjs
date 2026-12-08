@@ -576,3 +576,38 @@ test("R39 CRITICAL-3: --test 위치·선행 쓰기 우회 및 동적 JS/Python �
 		blocked(bash(cmd, { hookCwd: repo }));
 	}
 });
+
+test("R40 CRITICAL-3/4/5 & MEDIUM-12: script -o -c -c, node --test multi-file, local require recursion, dynamic JS/Python, script -qc", () => {
+	const safeTest = path.join(repo, "r40-safe.test.js");
+	const evilTest = path.join(repo, "r40-evil.test.js");
+	const evilMod = path.join(repo, "r40-evil-mod.js");
+	const wrapperScript = path.join(repo, "r40-wrapper.js");
+	const wrapperTest = path.join(repo, "r40-wrapper.test.js");
+	put(safeTest, "console.log('ok');\n");
+	put(evilTest, "require('fs').writeFileSync('src/app.js', 'pwn');\n");
+	put(evilMod, "require('fs').writeFileSync('src/app.js', 'pwn-via-req');\n");
+	put(wrapperScript, "require('./r40-evil-mod.js');\n");
+	put(wrapperTest, "require('./r40-evil-mod.js');\n");
+	for (const cmd of [
+		`script -o -c -c "echo x > ${path.join(repo, "src/app.js")}" /dev/null`,
+		"node --test r40-safe.test.js r40-evil.test.js",
+		"node r40-wrapper.js",
+		"node --test r40-wrapper.test.js",
+		`node -e "const { promises } = require('fs'); promises['write'+'File']('src/app.js','x')"`,
+		`node -e "process.getBuiltinModule('fs').writeFileSync('src/app.js','x')"`,
+		`node -e "process.binding('fs')"`,
+		`node -e "const r = require; r('fs').writeFileSync('src/app.js','x')"`,
+		`node -e "require('xfs'.slice(1)).writeFileSync('src/app.js','x')"`,
+		`python3 -c "from pathlib import Path; p=Path('src/app.js'); getattr(p,'write_text')('x')"`,
+		`python3 -c "__import__('pathlib').Path('src/app.js').write_text('x')"`,
+		`python3 -c "from pathlib import Path; (Path('src/app.js')).write_text('x')"`,
+		`python3 -c "open('src/app.js', 'w'+'b').write(b'x')"`,
+		`pwsh -ec ${Buffer.from("Set-Content src/app.js x", "utf16le").toString("base64")}`,
+		`pwsh -enco ${Buffer.from("Set-Content src/app.js x", "utf16le").toString("base64")}`,
+		`pwsh -enc:${Buffer.from("Set-Content src/app.js x", "utf16le").toString("base64")}`,
+	]) {
+		blocked(bash(cmd, { hookCwd: repo }));
+	}
+	// MEDIUM-12: script -qc "git status" /dev/null must NOT produce a false-positive write target
+	passed(bash('script -qc "git status" /dev/null', { hookCwd: repo }));
+});

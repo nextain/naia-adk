@@ -665,4 +665,41 @@ test("10. R39 CRITICAL-3: node --test 우회 및 동적 JS/Python 쓰기 차단"
 		const res = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: cmd } }, { cwd: fx.repo });
 		assert.equal(res.json?.decision, "block", `plan-review-write-guard must block R39 probe: ${cmd}`);
 	}
+	deployPlan.releasePlanReviewLock(acq);
+});
+
+test("11. R40 CRITICAL-3/4/5 & MEDIUM-12: multi-file --test, local require recursion, dynamic JS/Python, script -qc", () => {
+	const fx = makeRepoFixture("r40-");
+	const holder = spawnLiveHolder();
+	const acq = deployPlan.acquirePlanReviewLock({
+		repoRoot: fx.repo,
+		plan: fx.planRel,
+		pid: holder.pid,
+		ttlMs: 30 * 60 * 1000,
+		now: Date.now(),
+	});
+	assert.equal(acq.ok, true);
+	fs.writeFileSync(path.join(fx.repo, "r40-safe.test.js"), "console.log('ok');\n");
+	fs.writeFileSync(path.join(fx.repo, "r40-evil.test.js"), "require('fs').writeFileSync('src/app.js', 'pwn');\n");
+	fs.writeFileSync(path.join(fx.repo, "r40-evil-mod.js"), "require('fs').writeFileSync('src/app.js', 'pwn');\n");
+	fs.writeFileSync(path.join(fx.repo, "r40-wrapper.js"), "require('./r40-evil-mod.js');\n");
+	for (const cmd of [
+		`script -o -c -c "echo x > ${path.join(fx.repo, "src/app.js")}" /dev/null`,
+		"node --test r40-safe.test.js r40-evil.test.js",
+		"node r40-wrapper.js",
+		`node -e "const { promises } = require('fs'); promises['write'+'File']('src/app.js','x')"`,
+		`node -e "process.getBuiltinModule('fs').writeFileSync('src/app.js','x')"`,
+		`node -e "const r = require; r('fs').writeFileSync('src/app.js','x')"`,
+		`node -e "require('xfs'.slice(1)).writeFileSync('src/app.js','x')"`,
+		`python3 -c "from pathlib import Path; p=Path('src/app.js'); getattr(p,'write_text')('x')"`,
+		`python3 -c "__import__('pathlib').Path('src/app.js').write_text('x')"`,
+		`python3 -c "from pathlib import Path; (Path('src/app.js')).write_text('x')"`,
+		`python3 -c "open('src/app.js', 'w'+'b').write(b'x')"`,
+	]) {
+		const res = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: cmd } }, { cwd: fx.repo });
+		assert.equal(res.json?.decision, "block", `plan-review-write-guard must block R40 probe: ${cmd}`);
+	}
+	const safeScript = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: 'script -qc "git status" /dev/null' } }, { cwd: fx.repo });
+	assert.notEqual(safeScript.json?.decision, "block", "MEDIUM-12: script -qc 'git status' /dev/null must not false-positive");
+	deployPlan.releasePlanReviewLock(acq);
 });

@@ -6477,6 +6477,191 @@ async function main() {
 														assert.match(scgSrc, /"DEPLOY_GATE_CONFIG"/, "39k [M2]: hasCustomDeployEnv must include DEPLOY_GATE_CONFIG");
 														assert.match(scgSrc, /process\.env\.CLAUDE_PROJECT_DIR = configRoot;/, "39k [M2]: sync deploySync path must set CLAUDE_PROJECT_DIR parity with configRoot");
 													}
+
+													// 40. Round 40 adversarial audit regressions (40a..40l)
+													// 40a. [CRITICAL-1] remote-identity: multi-line quote heredoc, unquoted heredoc $(...)/backtick, unquoted/ANSI-C tokens, subshells
+													{
+														const remoteIdentityCoreR40 = require(path.join(ROOT, ".agents", "hooks", "core", "remote-identity.js"));
+														const r40RiWs = fs.mkdtempSync(path.join(tmpBase, "r40-ri-"));
+														fs.mkdirSync(path.join(r40RiWs, ".agents", "context"), { recursive: true });
+														fs.writeFileSync(path.join(r40RiWs, ".agents", "context", "project-index.yaml"), "submodules:\n  naia-comm:\n    path: ./projects/naia-comm\n    repo: nextain/naia-comm\n    visibility: private\n");
+														fs.writeFileSync(path.join(r40RiWs, ".agents", "context", "agents-rules.json"), "{}");
+														const r40Priv = path.join(r40RiWs, "projects", "naia-comm");
+														fs.mkdirSync(r40Priv, { recursive: true });
+														execFileSync("git", ["init", "-q"], { cwd: r40Priv });
+														execFileSync("git", ["remote", "add", "origin", "https://github.com/nextain/naia-comm.git"], { cwd: r40Priv });
+														const pubUrl = "https://github.com/nextain/naia-comm-public.git";
+														const riDeps = { ghQuery: (s) => (s.includes("public") ? "PUBLIC" : "PRIVATE") };
+														for (const cmd of [
+															`echo 'hello\n<<EOF\n'\ngit push ${pubUrl} main`,
+															`cat <<EOF\n$(git push ${pubUrl} main)\nEOF`,
+															`cat <<EOF\n\`git push ${pubUrl} main\`\nEOF`,
+															`g''it push ${pubUrl} main`,
+															`g""h repo create nextain/r40-pub --public`,
+															`$'\x67it' push ${pubUrl} main`,
+															`sh -c $'git\\x20push\\x20${pubUrl}\\x20main'`,
+															`echo "$(git push ${pubUrl} main)"`,
+															`printf "%s" \`git push ${pubUrl} main\``,
+														]) {
+															assert.equal(remoteIdentityCoreR40.evaluate({ command: cmd, cwd: r40Priv, deps: riDeps })?.decision, "block", `40a [C1]: remote-identity must block: ${cmd}`);
+														}
+
+														// 40b. [CRITICAL-2] remote-identity: commandDirectory, wrappers (eval/flock/script/su/ssd/|sh/pwsh), git value options & --repo=
+														const pwshPushB64 = Buffer.from(`git push ${pubUrl} main`, "utf16le").toString("base64");
+														for (const cmd of [
+															`echo "; cd /tmp" && git push ${pubUrl} main`,
+															`eval "git push ${pubUrl} main"`,
+															`flock /tmp/r40.lock -c "git push ${pubUrl} main"`,
+															`script -o -c -c "git push ${pubUrl} main" /dev/null`,
+															`su -c "git push ${pubUrl} main" root`,
+															`echo "git push ${pubUrl} main" | sh`,
+															`printf "%s" "git push ${pubUrl} main" | bash`,
+															`pwsh -enc ${pwshPushB64}`,
+															`git push -o skip-ci ${pubUrl} main`,
+															`git push --repo=${pubUrl} main`,
+															`git remote add -t main evil ${pubUrl}`,
+														]) {
+															assert.equal(remoteIdentityCoreR40.evaluate({ command: cmd, cwd: r40Priv, deps: riDeps })?.decision, "block", `40b [C2]: remote-identity must block: ${cmd}`);
+														}
+														for (const cmd of [
+															`(cd projects/naia-comm && git push ${pubUrl} main)`,
+															`start-stop-daemon -S -d projects/naia-comm -x /usr/bin/git -- push ${pubUrl} main`,
+															`git clone -b main ${pubUrl} projects/naia-comm`,
+														]) {
+															assert.equal(remoteIdentityCoreR40.evaluate({ command: cmd, cwd: r40RiWs, deps: riDeps })?.decision, "block", `40b [C2]: remote-identity (from ws) must block: ${cmd}`);
+														}
+													}
+
+													// 40c. [CRITICAL-3] ALL FOUR script wrapper parsers: script -o -c -c ... /dev/null
+													{
+														assert.ok(bashGitR37.destructiveGit('script -o -c -c "git reset --hard" /dev/null')?.reason, "40c [C3]: bash-git destructiveGit must block script -o -c -c");
+														assert.ok(bashGitR37.gitPush('script -o -c -c "git push --force origin main" /dev/null', { cwd: ws })?.reason, "40c [C3]: bash-git gitPush must block script -o -c -c");
+														assert.ok(bashExternalR37.catastrophicDelete('script -o -c -c "rm -rf /" /dev/null')?.reason, "40c [C3]: bash-external catastrophicDelete must block script -o -c -c");
+														assert.ok(bashExternalR37.detachedWorker('script -o -c -c "codex exec task &" /dev/null', { cwd: ws })?.reason, "40c [C3]: effective-argv detachedWorker must block script -o -c -c");
+														const appFile = path.join(r23ClaudeRepo, "src", "app.js");
+														assert.equal(
+															evalClaudeWriteHookInProc(".claude/hooks/lead-write-guard.js", `script -o -c -c "echo x > ${appFile}" /dev/null`)?.decision,
+															"block",
+															"40c [C3]: effective-argv expandClause / lead-write-guard must block script -o -c -c",
+														);
+													}
+
+													// 40d. [CRITICAL-4] node --test multi-file + recursive static local require/import inspection
+													{
+														fs.writeFileSync(path.join(r23ClaudeRepo, "r40-safe.test.js"), "console.log('ok');\n");
+														fs.writeFileSync(path.join(r23ClaudeRepo, "r40-evil.test.js"), "require('fs').writeFileSync('src/app.js','pwn');\n");
+														fs.writeFileSync(path.join(r23ClaudeRepo, "r40-evil-mod.js"), "require('fs').writeFileSync('src/app.js','pwn');\n");
+														fs.writeFileSync(path.join(r23ClaudeRepo, "r40-wrap.js"), "require('./r40-evil-mod.js');\n");
+														for (const cmd of [
+															"node --test r40-safe.test.js r40-evil.test.js",
+															"node r40-wrap.js",
+															"node --test r40-safe.test.js r40-wrap.js",
+														]) {
+															for (const hookRel of [".claude/hooks/lead-write-guard.js", ".claude/hooks/plan-review-write-guard.js"]) {
+																assert.equal(evalClaudeWriteHookInProc(hookRel, cmd)?.decision, "block", `40d [C4]: ${hookRel} must block: ${cmd}`);
+															}
+														}
+													}
+
+													// 40e. [CRITICAL-5] inline JS/Python dynamic-dispatch mutation bypasses in all three guards
+													{
+														const r40DynProbes = [
+															`node -e "const { promises } = require('fs'); promises['write'+'File']('src/app.js','x')"`,
+															`node -e "process.getBuiltinModule('fs').writeFileSync('src/app.js','x')"`,
+															`node -e "process.binding('fs')"`,
+															`node -e "const r = require; r('fs').writeFileSync('src/app.js','x')"`,
+															`node -e "require('xfs'.slice(1)).writeFileSync('src/app.js','x')"`,
+															`python3 -c "from pathlib import Path; p=Path('src/app.js'); getattr(p,'write_text')('x')"`,
+															`python3 -c "__import__('pathlib').Path('src/app.js').write_text('x')"`,
+															`python3 -c "from pathlib import Path; (Path('src/app.js')).write_text('x')"`,
+															`python3 -c "open('src/app.js', 'w'+'b').write(b'x')"`,
+														];
+														for (const probe of r40DynProbes) {
+															assert.equal(
+																sessionContractGate.decide({ cwd: ws, session_id: "ses-r40-c5", tool_name: "Bash", tool_input: { command: probe } }, env, unboundDepsR20)?.decision,
+																"block",
+																`40e [C5]: session-contract-gate must block: ${probe}`,
+															);
+															for (const hookRel of [".claude/hooks/lead-write-guard.js", ".claude/hooks/plan-review-write-guard.js"]) {
+																assert.equal(evalClaudeWriteHookInProc(hookRel, probe)?.decision, "block", `40e [C5]: ${hookRel} must block: ${probe}`);
+															}
+														}
+													}
+
+													// 40f. [CRITICAL-6] session-contract-gate checkGcsGuard receives effectiveRawCwd when CODEX_HARNESS=off
+													{
+														const scgSrc = fs.readFileSync(path.join(ROOT, ".codex", "hooks", "session-contract-gate.cjs"), "utf8");
+														assert.match(scgSrc, /checkGcsGuard\(shellCmd, effectiveRawCwd, env, rootCwd\)/, "40f [C6]: session-contract-gate must pass effectiveRawCwd to checkGcsGuard");
+													}
+
+													// 40g. [HIGH-7] PowerShell encoded-command abbreviations + detachedWorker pwsh -enc decoding
+													{
+														const detB64 = Buffer.from("codex exec task &", "utf16le").toString("base64");
+														for (const flag of ["-ec", "-enco", "-enc", "-EncodedCommand"]) {
+															assert.ok(effectiveArgvR26.interpreterProgram(["pwsh", flag, detB64])?.opaque, `40g [H7]: interpreterProgram must mark pwsh ${flag} opaque`);
+															assert.ok(effectiveArgvR26.checkDetachedWorkerCommand(`pwsh ${flag} ${detB64}`, { cwd: ws }), `40g [H7]: detachedWorker must block pwsh ${flag}`);
+														}
+														assert.ok(effectiveArgvR26.interpreterProgram(["pwsh", `-enc:${detB64}`])?.opaque, "40g [H7]: interpreterProgram must mark pwsh -enc:<b64> opaque");
+														assert.ok(effectiveArgvR26.checkDetachedWorkerCommand(`pwsh -enc:${detB64}`, { cwd: ws }), "40g [H7]: detachedWorker must block pwsh -enc:<b64>");
+													}
+
+													// 40h. [HIGH-8] bash-git commit() respects depthExceeded, invocation.dir, and tool_input.workdir
+													{
+														const r40CommitWs = fs.mkdtempSync(path.join(tmpBase, "r40-commit-"));
+														const r40Sub = path.join(r40CommitWs, "sub-repo");
+														fs.mkdirSync(path.join(r40Sub, ".agents", "progress"), { recursive: true });
+														fs.writeFileSync(path.join(r40Sub, ".agents", "progress", "work.json"), JSON.stringify({ issue: "#40", current_phase: "build" }));
+														assert.ok(bashGitR37.commit("git -C sub-repo commit -m 'x'", { cwd: r40CommitWs })?.reason, "40h [H8]: commit() must respect git -C");
+														assert.ok(bashGitR37.commit("env -C sub-repo git commit -m 'x'", { cwd: r40CommitWs })?.reason, "40h [H8]: commit() must respect env -C");
+														assert.ok(bashGitR37.commit("git commit -m 'x'", { cwd: r40CommitWs, tool_input: { workdir: "sub-repo" } })?.reason, "40h [H8]: commit() must respect tool_input.workdir");
+														const deepCommit = "sh -c 'sh -c \"sh -c \\\"sh -c \\\\\\\"sh -c \\\\\\\\\\\\\\\"git commit -m x\\\\\\\\\\\\\\\"\\\\\\\"\\\"\"'";
+														assert.ok(bashGitR37.commit(deepCommit, { cwd: r40CommitWs })?.reason, "40h [H8]: commit() must fail closed on depthExceeded");
+													}
+
+													// 40i. [HIGH-9] bash-external detachedWorker() resolves tool_input.workdir
+													{
+														const r40DetWs = fs.mkdtempSync(path.join(tmpBase, "r40-det-"));
+														const r40DetSub = path.join(r40DetWs, "sub");
+														fs.mkdirSync(r40DetSub, { recursive: true });
+														fs.writeFileSync(path.join(r40DetSub, "launch.sh"), "#!/bin/sh\ncodex exec task &\n");
+														assert.ok(
+															bashExternalR37.detachedWorker("sh ./launch.sh", { cwd: r40DetWs, tool_input: { workdir: "sub" } })?.reason,
+															"40i [H9]: detachedWorker must resolve tool_input.workdir before inspecting ./launch.sh",
+														);
+													}
+
+													// 40j. [HIGH-10] Pi extension forwards NAIA_ADK_ROOT into sessionContractGate.decide env
+													{
+														const piSrc = fs.readFileSync(path.join(ROOT, ".pi", "extensions", "naia-harness.ts"), "utf8");
+														assert.match(piSrc, /NAIA_ADK_ROOT:\s*process\.env\.NAIA_ADK_ROOT \|\| WS/, "40j [H10]: Pi extension must forward NAIA_ADK_ROOT into sessionContractGate.decide env");
+													}
+
+													// 40k. [HIGH-11] gh repo edit checks LAST effective --visibility in core + Claude + Codex gates
+													{
+														const r40GhWs = fs.mkdtempSync(path.join(tmpBase, "r40-gh-"));
+														fs.mkdirSync(path.join(r40GhWs, ".agents", "context"), { recursive: true });
+														fs.writeFileSync(path.join(r40GhWs, ".agents", "context", "project-index.yaml"), "submodules:\n  a:\n    path: ./a\n    repo: nextain/a\n    visibility: private\n");
+														fs.writeFileSync(path.join(r40GhWs, ".agents", "context", "agents-rules.json"), "{}");
+														fs.writeFileSync(path.join(r40GhWs, ".naia-role.json"), JSON.stringify({ role: "lead" }));
+														const cmd = "gh repo edit nextain/a --visibility private --visibility public";
+														for (const hookRel of [".claude/hooks/remote-identity-gate.js", ".codex/hooks/remote-identity-gate.cjs"]) {
+															const res = spawnSync(process.execPath, [path.join(ROOT, hookRel)], {
+																input: JSON.stringify({ cwd: r40GhWs, tool_name: "Bash", tool_input: { command: cmd } }),
+																cwd: r40GhWs,
+																env: { ...process.env, NAIA_ADK_ROOT: r40GhWs, CLAUDE_PROJECT_DIR: r40GhWs },
+																encoding: "utf8",
+															});
+															assert.equal(res.status, 0, `${hookRel} stderr: ${res.stderr}`);
+															const parsed = res.stdout.trim() ? JSON.parse(res.stdout.trim()) : null;
+															assert.equal(parsed?.decision, "block", `40k [H11]: ${hookRel} must block last --visibility public`);
+														}
+													}
+
+													// 40l. [MEDIUM-12] effective-argv writtenPaths treats bundled script -qc as consuming command arg
+													{
+														const writes = effectiveArgvR26.writtenPaths(["script", "-qc", "git status", "/dev/null"], r23ClaudeRepo, 'script -qc "git status" /dev/null');
+														assert.equal(writes.length, 0, `40l [M12]: script -qc "git status" /dev/null must produce 0 write targets, got: ${JSON.stringify(writes)}`);
+													}
 												}
 											}
 										}

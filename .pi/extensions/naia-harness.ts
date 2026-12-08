@@ -140,12 +140,15 @@ export default function (pi: ExtensionAPI) {
 			}
 			// session-contract-gate (includes gcsGuard + contract/routine/env enforcement): fail-CLOSED
 			try {
-				const scg = sessionContractGate.decide({
-					cwd,
-					session_id: sessionId,
-					tool_name: "Bash",
-					tool_input: { command, ...(workdir ? { workdir } : {}) },
-				});
+				const scg = sessionContractGate.decide(
+					{
+						cwd,
+						session_id: sessionId,
+						tool_name: "Bash",
+						tool_input: { command, ...(workdir ? { workdir } : {}) },
+					},
+					{ ...process.env, NAIA_ADK_ROOT: process.env.NAIA_ADK_ROOT || WS },
+				);
 				if (scg && scg.decision === "block") return { block: true, reason: scg.reason };
 			} catch {
 				return { block: true, reason: "[Harness] session-contract-gate error (fail-closed)." };
@@ -215,7 +218,7 @@ export default function (pi: ExtensionAPI) {
 						tool_name: scgToolName,
 						tool_input: data.tool_input,
 					},
-					process.env,
+					{ ...process.env, NAIA_ADK_ROOT: process.env.NAIA_ADK_ROOT || WS },
 					{ unlockFile },
 				);
 				if (scg && scg.decision === "block") return { block: true, reason: scg.reason };
