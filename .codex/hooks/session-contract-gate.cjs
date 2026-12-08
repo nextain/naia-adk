@@ -265,7 +265,7 @@ function entrypointMutationOutsideHelper(toolName, toolInput, cwd) {
 	);
 	// A redirection writes only when it lands in a file. `2>&1` and `2>/dev/null`
 	// write nothing, so the parser decides instead of any `>` character.
-	const mutates = shellRedirectionTargets(command).length > 0 || /\b(?:sed|perl|awk|gawk|mawk|nawk|python|node|cp|mv|install|touch|truncate|rm|tee|set-content|add-content|out-file|copy-item|move-item|remove-item|rename-item)\b/i.test(command);
+	const mutates = shellRedirectionTargets(command).length > 0 || /\b(?:sed|perl|ruby|awk|gawk|mawk|nawk|python(?:\d+(?:\.\d+)?)?|node(?:js)?|bun|deno|tsx|ts-node(?:-esm)?|php|cp|mv|install|touch|truncate|rm|tee|set-content|add-content|out-file|copy-item|move-item|remove-item|rename-item)\b/i.test(command);
 	return mentionsEntry && mutates;
 }
 
@@ -383,6 +383,12 @@ function stepShellQuoteState(source, index, quote) {
 	return { kind: "unquoted-char", quote: null, nextIndex: index + 1 };
 }
 
+function isShellCommentStart(text, index) {
+	if (text[index] !== "#") return false;
+	if (index === 0) return true;
+	return /[\s;&|()\n\r]/.test(text[index - 1]);
+}
+
 function parseHeredocStart(text, index) {
 	if (text[index] !== "<" || text[index + 1] !== "<" || text[index + 2] === "<") return null;
 	let cursor = index + 2;
@@ -396,6 +402,21 @@ function parseHeredocStart(text, index) {
 	while (cursor < text.length) {
 		const ch = text[cursor];
 		if (/[\s;&|<>()]/.test(ch)) break;
+		if (ch === "$" && text[cursor + 1] === "'") {
+			cursor += 2;
+			while (cursor < text.length && text[cursor] !== "'") {
+				if (text[cursor] === "\\") {
+					const decoded = decodeAnsiCEscape(text, cursor);
+					delim += decoded.char;
+					cursor += decoded.advance;
+					continue;
+				}
+				delim += text[cursor];
+				cursor += 1;
+			}
+			if (text[cursor] === "'") cursor += 1;
+			continue;
+		}
 		if (ch === "'" || ch === '"') {
 			const q = ch;
 			cursor += 1;
@@ -448,6 +469,11 @@ function shellTextOutsideQuotes(command) {
 	let result = "";
 	const pendingHeredocs = [];
 	for (let i = 0; i < text.length; ) {
+		if (!quote && isShellCommentStart(text, i)) {
+			const nl = text.indexOf("\n", i);
+			i = nl < 0 ? text.length : nl;
+			continue;
+		}
 		if (!quote && text[i] === "<" && text[i + 1] === "<" && text[i + 2] !== "<") {
 			const hd = parseHeredocStart(text, i);
 			if (hd) {
@@ -525,7 +551,11 @@ function governanceWriteCommand(command, cwd, projectRoot) {
 	return false;
 }
 
-const SCRIPT_INTERPRETERS = new Set(["node", "nodejs", "bun", "deno", "python", "python3", "perl", "ruby", "php", "pwsh", "powershell"]);
+const SCRIPT_INTERPRETERS = new Set(["node", "nodejs", "bun", "deno", "tsx", "ts-node", "ts-node-esm", "python", "python3", "perl", "ruby", "php", "pwsh", "powershell"]);
+const VERSIONED_PYTHON_RE = /^python(?:\d+(?:\.\d+)?)?$/i;
+function isScriptInterpreter(head) {
+	return SCRIPT_INTERPRETERS.has(head) || VERSIONED_PYTHON_RE.test(head);
+}
 const AWK_HEADS = new Set(["awk", "gawk", "mawk", "nawk"]);
 const MUTATING_HEADS = new Set(["cp", "copy", "mv", "move", "install", "ln", "sed", "touch", "mkdir", "rmdir", "rm", "truncate", "tee", "tar"]);
 const GNU_TARGET_DIR_HEADS = new Set(["cp", "copy", "mv", "move", "install", "ln"]);
@@ -875,7 +905,7 @@ function parseDownloadOutputTargets(head, args) {
 	return targets;
 }
 
-const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression)\b|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|__import__|importlib)\b|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bopen\s+(?:my\s+)?[\$@%\w]+\s*,\s*['"][>+]|\bBun\.write\b|\bBun\.file\s*\([^)]*\)\s*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression)\b|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|__import__|importlib)\b|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
 
 function decodeDataUrlSnippet(value) {
 	const raw = String(value || "").trim();
@@ -904,18 +934,18 @@ const NODE_LOADER_EQUALS_PREFIXES = ["--require=", "--import=", "--loader=", "--
 function inlineScriptCode(tokens) {
 	if (!Array.isArray(tokens) || tokens.length < 2) return null;
 	const head = commandHead(tokens[0]);
-	if (!SCRIPT_INTERPRETERS.has(head)) return null;
+	if (!isScriptInterpreter(head)) return null;
 	const snippets = [];
 	let opaque = false;
 	for (let i = 1; i < tokens.length; i += 1) {
 		const tok = String(tokens[i] || "");
 		if (tok === "--") break;
-		if (head === "python" || head === "python3") {
+		if (VERSIONED_PYTHON_RE.test(head)) {
 			if (tok === "-c" || /^-[A-Za-z]*c$/.test(tok)) { if (i + 1 < tokens.length) snippets.push(String(tokens[++i])); continue; }
 			const pyBundled = tok.match(/^-([A-Za-z]*?)c(.+)$/);
 			if (pyBundled) { snippets.push(pyBundled[2]); continue; }
 			if (tok === "-W" || tok === "-X" || tok === "-Q" || tok === "--check-hash-based-pycs") { if (i + 1 < tokens.length) i += 1; continue; }
-		} else if (head === "node" || head === "nodejs" || head === "bun" || head === "deno") {
+		} else if (head === "node" || head === "nodejs" || head === "bun" || head === "deno" || head === "tsx" || head === "ts-node" || head === "ts-node-esm") {
 			if (head === "deno" && tok === "eval") {
 				let evalIdx = i + 1;
 				while (evalIdx < tokens.length) {
@@ -1248,6 +1278,11 @@ function shellRedirectionTargets(statement) {
 	let quote = null;
 	const pendingHeredocs = [];
 	for (let index = 0; index < source.length; ) {
+		if (!quote && isShellCommentStart(source, index)) {
+			const nl = source.indexOf("\n", index);
+			index = nl < 0 ? source.length : nl;
+			continue;
+		}
 		if (!quote && source[index] === "<" && source[index + 1] === "<" && source[index + 2] !== "<") {
 			const hd = parseHeredocStart(source, index);
 			if (hd) {
@@ -1305,7 +1340,7 @@ function statementMutationTargets({ raw, tokens, chdirs = [], redirChdirs = [] }
 	if (perlIp.inPlace) return targets.concat(perlIp.targets.map((t) => applyChdirs(t, chdirs)));
 	const awkIp = parseAwkInPlace(tokens);
 	if (awkIp.inPlace) return targets.concat(awkIp.targets.map((t) => applyChdirs(t, chdirs)));
-	if (SCRIPT_INTERPRETERS.has(head)) return targets;
+	if (isScriptInterpreter(head)) return targets;
 	if (head === "curl" || head === "wget") {
 		const dlTargets = parseDownloadOutputTargets(head, tokens.slice(1));
 		if (dlTargets.length > 0) return targets.concat(dlTargets.map((t) => applyChdirs(t, chdirs)));
@@ -1398,10 +1433,12 @@ function splitShellStatements(source) {
 	let ansiC = false;
 	let parenDepth = 0;
 	let inBacktick = false;
+	let lastUnescapedRedir = null;
 	const pendingHeredocs = [];
 	for (let i = 0; i < text.length; i += 1) {
 		const character = text[i];
 		if (quote) {
+			lastUnescapedRedir = null;
 			if (quote === '"' && character === "\\" && (text[i + 1] === "\n" || (text[i + 1] === "\r" && text[i + 2] === "\n"))) {
 				i += text[i + 1] === "\r" ? 2 : 1;
 				continue;
@@ -1418,6 +1455,7 @@ function splitShellStatements(source) {
 			continue;
 		}
 		if (inBacktick) {
+			lastUnescapedRedir = null;
 			current += character;
 			if (character === "\\" && i + 1 < text.length) {
 				current += text[++i];
@@ -1431,10 +1469,12 @@ function splitShellStatements(source) {
 			continue;
 		}
 		if (character === "\\" && i + 1 < text.length) {
+			lastUnescapedRedir = null;
 			current += character + text[++i];
 			continue;
 		}
 		if (character === "$" && text[i + 1] === "'") {
+			lastUnescapedRedir = null;
 			quote = "'";
 			ansiC = true;
 			current += "$'";
@@ -1442,31 +1482,42 @@ function splitShellStatements(source) {
 			continue;
 		}
 		if (character === '"' || character === "'") {
+			lastUnescapedRedir = null;
 			quote = character;
 			ansiC = false;
 			current += character;
 			continue;
 		}
 		if (character === "`") {
+			lastUnescapedRedir = null;
 			inBacktick = true;
 			current += character;
 			continue;
 		}
 		if ((character === "$" || character === "<" || character === ">") && text[i + 1] === "(") {
+			lastUnescapedRedir = null;
 			parenDepth += 1;
 			current += character + "(";
 			i += 1;
 			continue;
 		}
 		if (parenDepth > 0) {
+			lastUnescapedRedir = null;
 			if (character === "(") parenDepth += 1;
 			else if (character === ")") parenDepth -= 1;
 			current += character;
 			continue;
 		}
+		if (isShellCommentStart(text, i)) {
+			lastUnescapedRedir = null;
+			const nl = text.indexOf("\n", i);
+			i = (nl < 0 ? text.length : nl) - 1;
+			continue;
+		}
 		if (character === "<" && text[i + 1] === "<" && text[i + 2] !== "<") {
 			const hd = parseHeredocStart(text, i);
 			if (hd) {
+				lastUnescapedRedir = null;
 				pendingHeredocs.push({ delim: hd.delim, stripTabs: hd.stripTabs });
 				current += text.slice(i, hd.end);
 				i = hd.end - 1;
@@ -1474,10 +1525,12 @@ function splitShellStatements(source) {
 			}
 		}
 		if (character === "&") {
-			if (current.endsWith(">") || current.endsWith("<")) {
+			if (lastUnescapedRedir === ">" || lastUnescapedRedir === "<") {
 				current += character;
+				lastUnescapedRedir = null;
 				continue;
 			}
+			lastUnescapedRedir = null;
 			if (text[i + 1] === "&") {
 				statements.push(current);
 				current = "";
@@ -1494,10 +1547,12 @@ function splitShellStatements(source) {
 			continue;
 		}
 		if (character === "|") {
-			if (current.endsWith(">")) {
+			if (lastUnescapedRedir === ">") {
 				current += character;
+				lastUnescapedRedir = null;
 				continue;
 			}
+			lastUnescapedRedir = null;
 			if (text[i + 1] === "|" || text[i + 1] === "&") {
 				statements.push(current);
 				current = "";
@@ -1509,6 +1564,7 @@ function splitShellStatements(source) {
 			continue;
 		}
 		if (character === "\n") {
+			lastUnescapedRedir = null;
 			statements.push(current);
 			current = "";
 			if (pendingHeredocs.length > 0) {
@@ -1517,9 +1573,17 @@ function splitShellStatements(source) {
 			continue;
 		}
 		if (character === ";") {
+			lastUnescapedRedir = null;
 			statements.push(current);
 			current = "";
 			continue;
+		}
+		if (character === ">") {
+			lastUnescapedRedir = lastUnescapedRedir === ">" ? ">>" : ">";
+		} else if (character === "<") {
+			lastUnescapedRedir = "<";
+		} else {
+			lastUnescapedRedir = null;
 		}
 		current += character;
 	}
@@ -1545,6 +1609,11 @@ function extractCommandSubstitutions(source) {
 		}
 		if (ch === "\\" && i + 1 < text.length) {
 			i += 1;
+			continue;
+		}
+		if (!quote && isShellCommentStart(text, i)) {
+			const nl = text.indexOf("\n", i);
+			i = (nl < 0 ? text.length : nl) - 1;
 			continue;
 		}
 		if (!quote && ch === "$" && text[i + 1] === "'") {
@@ -2338,7 +2407,7 @@ function unescapePosixSegment(source) {
 		if (step.kind === "line-continuation") {
 			// POSIX line continuation (`\<newline>` outside single quotes) is removed completely.
 		} else if (step.kind === "unquoted-escape" && step.escapedChar !== null) {
-			if (step.escapedChar === "'" || step.escapedChar === '"' || step.escapedChar === "\\") {
+			if ("'\"\\<>|&;#".includes(step.escapedChar)) {
 				result += source.slice(index, step.nextIndex);
 			} else {
 				result += step.escapedChar;
@@ -2365,6 +2434,7 @@ function shellPolicyCommand(command) {
 	let out = "";
 	let segStart = 0;
 	let quote = null;
+	let lastUnescapedRedir = null;
 	const pendingHeredocs = [];
 	const flushSegment = (end) => {
 		const segment = source.slice(segStart, end);
@@ -2376,11 +2446,22 @@ function shellPolicyCommand(command) {
 		}
 	};
 	for (let index = 0; index < source.length; ) {
+		if (!quote && isShellCommentStart(source, index)) {
+			flushSegment(index);
+			const nl = source.indexOf("\n", index);
+			const end = nl < 0 ? source.length : nl;
+			out += source.slice(index, end);
+			segStart = end;
+			index = end;
+			lastUnescapedRedir = null;
+			continue;
+		}
 		if (!quote && source[index] === "<" && source[index + 1] === "<" && source[index + 2] !== "<") {
 			const hd = parseHeredocStart(source, index);
 			if (hd) {
 				pendingHeredocs.push({ delim: hd.delim, stripTabs: hd.stripTabs });
 				index = hd.end;
+				lastUnescapedRedir = null;
 				continue;
 			}
 		}
@@ -2393,18 +2474,26 @@ function shellPolicyCommand(command) {
 			out += source.slice(step.nextIndex, afterBody);
 			segStart = afterBody;
 			index = afterBody;
+			lastUnescapedRedir = null;
 			continue;
 		}
 		if (step.kind === "unquoted-char" && ";\n|&".includes(source[index])) {
 			const prev = source[index - 1];
 			const next = source[index + 1];
-			const isRedirOp = (source[index] === "|" && prev === ">")
-				|| (source[index] === "&" && (prev === ">" || prev === "<" || (next === ">" && prev !== "&")));
+			const isRedirOp = (source[index] === "|" && lastUnescapedRedir === ">")
+				|| (source[index] === "&" && (lastUnescapedRedir === ">" || lastUnescapedRedir === "<" || (next === ">" && prev !== "&")));
+			lastUnescapedRedir = null;
 			if (!isRedirOp) {
 				flushSegment(index);
 				out += source[index];
 				segStart = step.nextIndex;
 			}
+		} else if (step.kind === "unquoted-char" && source[index] === ">") {
+			lastUnescapedRedir = lastUnescapedRedir === ">" ? ">>" : ">";
+		} else if (step.kind === "unquoted-char" && source[index] === "<") {
+			lastUnescapedRedir = "<";
+		} else if (step.kind !== "line-continuation") {
+			lastUnescapedRedir = null;
 		}
 		index = step.nextIndex;
 	}
@@ -2855,11 +2944,13 @@ function checkGcsGuard(command, cwd, env = process.env, rootCwd = cwd) {
 		|| fs.existsSync(path.join(configRoot, ".naia-role.json"));
 	const cwdHooksDir = path.resolve(cwd, ".claude", "hooks");
 	const rootHooksDir = path.resolve(configRoot, ".claude", "hooks");
+	const rootHasGcsConfig = fs.existsSync(path.join(rootHooksDir, "gcs-guard.config.json"))
+		|| fs.existsSync(path.join(rootHooksDir, "gcs-guard.required"));
+	const cwdHasGcsConfig = fs.existsSync(path.join(cwdHooksDir, "gcs-guard.config.json"))
+		|| fs.existsSync(path.join(cwdHooksDir, "gcs-guard.required"));
 	const hooksDir = roleMode && env.NAIA_ADK_ROOT
 		? path.resolve(env.NAIA_ADK_ROOT, ".claude", "hooks")
-		: (fs.existsSync(path.join(cwdHooksDir, "gcs-guard.config.json")) || fs.existsSync(path.join(cwdHooksDir, "gcs-guard.required"))
-			? cwdHooksDir
-			: rootHooksDir);
+		: (rootHasGcsConfig ? rootHooksDir : (cwdHasGcsConfig ? cwdHooksDir : rootHooksDir));
 	const markerRequired = roleMode || fs.existsSync(path.join(hooksDir, "gcs-guard.required"));
 
 	let raw = null;

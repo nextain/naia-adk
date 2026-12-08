@@ -77,12 +77,13 @@ function bodySubs(text) {
 function shellClauses(command) {
 	const clauses = [];
 	const s = String(command);
-	let tokens = [], token = "", quote = null, escaped = false, sep = "", broken = false;
+	let tokens = [], token = "", quote = null, escaped = false, sep = "", broken = false, tokenEndsWithRawRedir = null;
 	const heredocs = [];
 	// 서브셸 "( … )" 의 경계. 절마다 자기가 든 서브셸들의 번호 경로(scope)를 단다. 서브셸 안의 cd 는 밖으로 새지 않는다(설계 검수 18회차 2번).
 	const groups = [];
 	let groupSeq = 0;
 	const flushToken = () => {
+		tokenEndsWithRawRedir = null;
 		if (!token) return;
 		if (tokens.length === 0) { if (sep === "|" || sep === "|&") tokens.piped = true; sep = ""; tokens.scope = groups.join("."); }
 		tokens.push(token);
@@ -91,15 +92,17 @@ function shellClauses(command) {
 	const flushClause = () => { flushToken(); if (tokens.length) clauses.push(tokens); tokens = []; };
 	for (let i = 0; i < s.length; i++) {
 		const char = s[i];
-		if (escaped) { if (char !== "\n") token += char; escaped = false; continue; }
+		if (escaped) { if (char !== "\n") { token += char; tokenEndsWithRawRedir = null; } escaped = false; continue; }
 		if (quote === "$'") {
+			tokenEndsWithRawRedir = null;
 			if (char === "\\") { token += s[i + 1] === "'" ? "'" : `\\${s[i + 1] ?? ""}`; i++; continue; }
 			if (char === "'") quote = null; else token += char;
 			continue;
 		}
-		if (char === "\\" && quote === '"' && !/[$`"\\\n]/.test(s[i + 1] ?? "")) { token += char; continue; }
+		if (char === "\\" && quote === '"' && !/[$`"\\\n]/.test(s[i + 1] ?? "")) { token += char; tokenEndsWithRawRedir = null; continue; }
 		if (char === "\\" && quote !== "'") { escaped = true; continue; }
 		if (quote !== "'" && (char === "`" || (char === "$" && s[i + 1] === "(") || (!quote && (char === "<" || char === ">") && s[i + 1] === "("))) {
+			tokenEndsWithRawRedir = null;
 			const arith = char === "$" && s[i + 2] === "(";
 			const from = char === "`" ? i + 1 : i + 2;
 			const e = scanTo(s, from, char === "`" ? "`" : ")");
@@ -109,9 +112,9 @@ function shellClauses(command) {
 			i = e;
 			continue;
 		}
-		if (quote) { if (char === quote) quote = null; else token += char; continue; }
-		if (char === "$" && s[i + 1] === "'") { quote = "$'"; i++; continue; }
-		if (char === "'" || char === '"') { quote = char; continue; }
+		if (quote) { tokenEndsWithRawRedir = null; if (char === quote) quote = null; else token += char; continue; }
+		if (char === "$" && s[i + 1] === "'") { quote = "$'"; tokenEndsWithRawRedir = null; i++; continue; }
+		if (char === "'" || char === '"') { quote = char; tokenEndsWithRawRedir = null; continue; }
 		if (char === "#" && token === "") {
 			const nl = s.indexOf("\n", i);
 			i = (nl < 0 ? s.length : nl) - 1;
@@ -150,8 +153,8 @@ function shellClauses(command) {
 		if (/\s/.test(char)) { flushToken(); continue; }
 		// ">&", "<&", "&>", "&>>", ">|" 의 & 와 | 는 리다이렉션의 일부이지 절 구분자가 아니다(설계 검수 15회차 2번:
 		// "bash >log 2>&1 <<'EOF'" 가 "1" 로 시작하는 절에 heredoc 을 붙여 셸 프로그램을 숨겼다).
-		if ((char === "&" && /[<>]$/.test(token)) || (char === "|" && />$/.test(token) && !/>>$/.test(token))) { token += char; continue; }
-		if (char === "&" && s[i + 1] === ">") { flushToken(); token = "&"; continue; }
+		if ((char === "&" && (tokenEndsWithRawRedir === ">" || tokenEndsWithRawRedir === "<")) || (char === "|" && tokenEndsWithRawRedir === ">")) { token += char; tokenEndsWithRawRedir = null; continue; }
+		if (char === "&" && s[i + 1] === ">") { flushToken(); token = "&"; tokenEndsWithRawRedir = null; continue; }
 		if (/[;&|()]/.test(char)) {
 			flushClause();
 			if (char === "(") groups.push(++groupSeq);
@@ -159,6 +162,9 @@ function shellClauses(command) {
 			sep += char;
 			continue;
 		}
+		if (char === ">") tokenEndsWithRawRedir = tokenEndsWithRawRedir === ">" ? ">>" : ">";
+		else if (char === "<") tokenEndsWithRawRedir = "<";
+		else tokenEndsWithRawRedir = null;
 		token += char;
 	}
 	if (escaped) token += "\\";

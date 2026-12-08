@@ -201,10 +201,11 @@ function scriptWrites(text) {
 			};
 			if (call.fn === "open") {
 				const mode = args.slice(1).map((a) => unquoteStr(a.replace(/^mode\s*=\s*/, "").trim()) || "").find(Boolean) || "";
-				if (/[wax+]/.test(mode)) recordPath(ev(0));
+				if (/[wax+]/.test(mode) && !/^(?:>|>>|\+>|\+<)/.test(mode)) recordPath(ev(0));
 				else if (args[1]) {
 					const pm = unquoteStr(args[1].trim());
-					if (pm && /^(?:>|>>|\+>)/.test(pm)) recordPath(pm.replace(/^(?:>|>>|\+>)\s*/, "").trim());
+					if (pm && /^(?:>|>>|\+>|\+<)$/.test(pm) && args[2]) recordPath(ev(2));
+					else if (pm && /^(?:>|>>|\+>)/.test(pm)) recordPath(pm.replace(/^(?:>|>>|\+>)\s*/, "").trim());
 				}
 			} else if (call.fn === "Path") {
 				const p = ev(0);
@@ -226,9 +227,21 @@ function scriptWrites(text) {
 				if (meth === "open") { if (/[wax+]/.test(evMode(0))) recordPath(p); }
 				else if (meth === "rename" || meth === "replace") { recordPath(p); recordPath(ev(0)); }
 				else recordPath(p);
-			} else if (/^(?:os\.)?(?:remove|unlink|rmdir|mkdir|makedirs|truncate|chmod|chown|chgrp|lchown)$/.test(call.fn) || call.fn === "shutil.rmtree" || /^(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|rmSync|rm|rmdirSync|rmdir|unlinkSync|unlink|mkdirSync|mkdir|truncateSync|truncate|chmodSync|chmod|chownSync|chown)$/.test(tailFn)) {
+			} else if (call.fn === "Bun.write" || tailFn === "createSync" || (tailFn === "create" && (!call.fn.includes(".") || /^(?:fs|promises|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.create")))) {
+				recordPath(ev(0));
+			} else if (tailFn === "openSync" || (tailFn === "open" && call.fn.includes("."))) {
+				const restArgs = args.slice(1).join(",");
+				const modeStr = args.slice(1).map((a) => unquoteStr(a.replace(/^(?:mode|flags)\s*=\s*/, "").trim()) || "").find(Boolean) || "";
+				const knownFsOpen = tailFn === "openSync" || /^(?:os|fs|promises|File|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.open");
+				const isWriteMode = knownFsOpen
+					? /[wax+]/.test(modeStr)
+					: (/^[rwbtxa+]+$/i.test(modeStr) && /[wax+]/i.test(modeStr));
+				if (isWriteMode || /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b/.test(restArgs) || /\b(?:write|create|createNew|append|truncate)\s*:\s*true\b/.test(restArgs)) {
+					recordPath(ev(0));
+				}
+			} else if (/^(?:os\.)?(?:remove|unlink|rmdir|mkdir|makedirs|truncate|chmod|chown|chgrp|lchown)$/.test(call.fn) || call.fn === "shutil.rmtree" || /^(?:writeFileSync|writeFile|writeTextFileSync|writeTextFile|appendFileSync|appendFile|createWriteStream|rmSync|rm|removeSync|remove|rmdirSync|rmdir|unlinkSync|unlink|mkdirSync|mkdir|truncateSync|truncate|chmodSync|chmod|chownSync|chown)$/.test(tailFn)) {
 				if (call.fn === "open" || call.fn === "Path") continue;
-				if (/^(?:rm|unlink|rmdir|mkdir|truncate|chmod|chown|open)$/.test(tailFn) && call.fn.includes(".") && !/^(?:os|fs|promises|File)\./.test(call.fn) && !call.fn.endsWith(`.promises.${tailFn}`)) {
+				if (/^(?:rm|remove|unlink|rmdir|mkdir|truncate|chmod|chown|open)$/.test(tailFn) && call.fn.includes(".") && !/^(?:os|fs|promises|File|Deno)\./.test(call.fn) && !call.fn.endsWith(`.promises.${tailFn}`)) {
 					if (!/\.promises\./.test(call.fn)) continue;
 				}
 				if (/^(?:unlink|chmod|chown)$/.test(tailFn) && !call.fn.includes(".") && args[0] && /^(?:0|['"]?[0-7])/.test(args[0].trim())) {
@@ -251,7 +264,10 @@ function scriptWrites(text) {
 				recordPath(ev(1));
 			}
 		}
-		for (const m of line.matchAll(/\bopen\s*(?:\([^)]*\)|\w+)\s*,\s*(["'])(?:>|>>|\+>)\s*(.*?)\1/g)) {
+		for (const m of line.matchAll(/\bopen\s+(?:my\s+)?[\$@%\w]+\s*,\s*(["'])(?:>|>>|\+>|\+<)\1\s*,\s*(["'])(.*?)\2/g)) {
+			if (m[3].trim()) paths.push(m[3].trim());
+		}
+		for (const m of line.matchAll(/\bopen\s*(?:\([^)]*\)|(?:my\s+)?[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>)\s*(.*?)\1/g)) {
 			if (m[2].trim()) paths.push(m[2].trim());
 		}
 	}
@@ -270,11 +286,26 @@ const nonFlags = (argv, from = 1, valueOpts = null) => {
 	return o;
 };
 
+const AWK_HEADS = new Set(["awk", "gawk", "mawk", "nawk"]);
+
+function isAwkInplaceArgv(argv) {
+	const args = argv.slice(1);
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i];
+		if (a === "--") break;
+		if ((a === "-i" || a === "--include") && /^inplace(?:$|\.)/i.test(args[i + 1] || "")) return true;
+		if (/^--include=inplace(?:$|\.)/i.test(a)) return true;
+		if (/^-iinplace(?:$|\.)/i.test(a)) return true;
+		if (a === "-l" || a === "--load" || a.startsWith("--load=") || /^-l.+/.test(a)) return true;
+	}
+	return false;
+}
+
 function isMutatingArgv(argv) {
 	const head = path.basename(argv[0] || "");
 	if (MUTATOR_HEADS.has(head)) return true;
 	if ((head === "sed" || head === "perl" || head === "ruby") && argv.slice(1).some((a) => /^(--in-place(=.*)?|-[A-Za-z]*i.*)$/.test(a))) return true;
-	if ((head === "awk" || head === "gawk") && argv.slice(1).some((a) => /^inplace$/.test(a))) return true;
+	if (AWK_HEADS.has(head) && isAwkInplaceArgv(argv)) return true;
 	return false;
 }
 
@@ -483,12 +514,16 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 			if (pos.length >= 2) add(pos[pos.length - 1]);
 		}
 	}
-	if (head === "sed" || head === "perl" || head === "ruby" || head === "awk" || head === "gawk") {
-		const inplace = argv.slice(1).some((a) => (head === "awk" || head === "gawk") ? /^inplace$/.test(a) : /^(--in-place(=.*)?|-[A-Za-z]*i.*)$/.test(a));
+	if (head === "sed" || head === "perl" || head === "ruby" || AWK_HEADS.has(head)) {
+		const isAwk = AWK_HEADS.has(head);
+		const inplace = isAwk ? isAwkInplaceArgv(argv) : argv.slice(1).some((a) => /^(--in-place(=.*)?|-[A-Za-z]*i.*)$/.test(a));
 		if (inplace) {
-			const hasScriptFlag = argv.slice(1).some((a) => /^(-e|-f|--expression|--file|-E)$/.test(a) || /^-[A-Za-z]*[ef]$/.test(a));
+			const hasScriptFlag = argv.slice(1).some((a) => /^(-e|-f|--expression|--file|-E|--exec)$/.test(a) || /^-[A-Za-z]*[ef]$/.test(a) || a.startsWith("--file=") || a.startsWith("--exec="));
 			const skipArgs = new Set();
-			argv.forEach((a, i) => { if (/^(-e|-f|--expression|--file|-E|-pe|-ne)$/.test(a) && argv[i + 1]) skipArgs.add(i + 1); });
+			argv.forEach((a, i) => {
+				if (/^(-e|-f|--expression|--file|-E|--exec|-pe|-ne)$/.test(a) && argv[i + 1]) skipArgs.add(i + 1);
+				if (isAwk && /^(-i|--include|-l|--load|-v|-F|--assign|--field-separator)$/.test(a) && argv[i + 1]) skipArgs.add(i + 1);
+			});
 			const pos = argv.map((a, i) => [a, i]).slice(1).filter(([a, i]) => !a.startsWith("-") && !skipArgs.has(i)).map(([a]) => a);
 			(hasScriptFlag || head === "perl" || head === "ruby" ? pos : pos.slice(1)).forEach((w) => add(w));
 		}
@@ -603,17 +638,36 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 	if (!isTestRunnerInvocation(argv)) {
 		const interp = interpreterProgram(argv, heredocs);
 		if (interp) {
+			const readScriptBody = (fileSpec) => {
+				if (!fileSpec) return "";
+				let spec = String(fileSpec);
+				if (spec.startsWith("file://")) {
+					try { spec = new URL(spec).pathname; } catch { /* fall through */ }
+				}
+				const base = path.resolve(dir, spec);
+				const candidates = [base, `${base}.js`, `${base}.cjs`, `${base}.mjs`, `${base}.ts`];
+				for (const f of candidates) {
+					try {
+						const st = fs.statSync(f);
+						if (st.isFile() && st.size < 1 << 20) return fs.readFileSync(f, "utf8");
+					} catch {}
+				}
+				return "";
+			};
 			let body = interp.text || "";
-			if (interp.file) {
-				try {
-					const f = path.resolve(dir, interp.file);
-					if (fs.statSync(f).size < 1 << 20) body = fs.readFileSync(f, "utf8");
-				} catch {}
-			}
+			if (interp.file) body = readScriptBody(interp.file);
 			const sw = scriptWrites(body);
 			for (const w of sw.paths) add(w);
 			if (interp.text !== undefined && sw.hasUnresolvedWrite) {
 				t.push({ path: dir, wholeRepo: true });
+			}
+			for (const preload of interp.preloads || []) {
+				const pBody = preload.text !== undefined ? preload.text : readScriptBody(preload.file);
+				const psw = scriptWrites(pBody);
+				for (const w of psw.paths) add(w);
+				if (preload.text !== undefined && psw.hasUnresolvedWrite) {
+					t.push({ path: dir, wholeRepo: true });
+				}
 			}
 		}
 	}

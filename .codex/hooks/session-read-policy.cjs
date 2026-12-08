@@ -6,7 +6,8 @@ const SAFE_READ_COMMANDS = [
 	/^(?:get-content|gc|get-childitem|gci|dir|ls|get-item|gi|get-filehash|test-path|resolve-path)\b/i,
 	/^(?:select-string|select-object|sort-object|where-object|measure-object)\b/i,
 	/^(?:rg|grep|cat|head|tail|wc|pwd|stat|readlink|env)\b/i,
-	/^git\s+(?:status|diff|log|show|remote|ls-files|check-ignore|rev-parse)\b/i,
+	/^git\s+(?:status|diff|log|show|ls-files|check-ignore|rev-parse)\b/i,
+	/^git\s+remote(?:\s+(?:-v|--verbose))*\s*$|^git\s+remote\s+(?:show|get-url)\b/i,
 	/^git\s+branch(?:\s+(?:--show-current|--list|-l|--all|-a|--remotes|-r|-v|-vv))*\s*$/i,
 	/^git\s+submodule\s+status\b/i,
 ];
@@ -19,7 +20,7 @@ const DYNAMIC_SHELL = [
 	/(?:^|[;&|]\s*)[A-Za-z_][A-Za-z0-9_]*\s*=/,
 	/\b(?:eval|xargs)\b/i,
 	/\b(?:sh|bash|zsh|dash|ksh|fish)\s+-[A-Za-z]*c\b/i,
-	/\b(?:node|nodejs|bun|deno|python(?:3)?|perl|ruby|php|pwsh|powershell)\s+(?:-[A-Za-z]*e|-[A-Za-z]*c|--eval|--execute|--command|-[A-Za-z]*Command)\b/i,
+	/\b(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?|python(?:\d+(?:\.\d+)?)?|perl|ruby|php|pwsh|powershell)\s+(?:-[A-Za-z]*e|-[A-Za-z]*c|--eval|--execute|--command|-[A-Za-z]*Command)\b/i,
 	/\\(?:[0-7]{1,3}|x[0-9a-f]{2})/i,
 ];
 const SHELL_INTERPRETERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "ash"]);
@@ -194,14 +195,14 @@ function trustedSessionParserCommand(command, cwd) {
 
 function trustedPowerShellReadBatch(command) {
 	const source = String(command || "").trim();
-	if (!source || /[><`]|\$\(|\b(?:set-content|add-content|out-file|tee|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression)\b/i.test(source)) return false;
+	if (!source || /[><`|&]|\$\(|\b(?:set-content|add-content|out-file|tee|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|start-process|invoke-restmethod|invoke-webrequest|iex|icm|saps|start|irm|iwr|sal|sp|sc|ac|ni|ri|mi|cpi|rni)\b/i.test(source)) return false;
 	const match = source.match(/^\$([A-Za-z_][A-Za-z0-9_]*)\s*=\s*@\(([^)]*)\)\s*;\s*foreach\s*\(\s*\$([A-Za-z_][A-Za-z0-9_]*)\s+in\s+\$\1\s*\)\s*\{([\s\S]*)\}\s*$/i);
 	if (!match) return false;
 	const entries = match[2].split(",").map((value) => value.trim()).filter(Boolean);
 	if (entries.length === 0 || entries.some((value) => !/^(?:'[^']+'|"[^"]+")$/.test(value))) return false;
 	const iterator = match[3].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	const body = match[4].trim();
-	const read = new RegExp(`^(?:Write-Output\\s+(?:'[^']*'|"[^"]*")\\s*;\\s*)?Get-Content\\s+(?=[^;]*-(?:LiteralPath|Path)\\s+\\$${iterator}(?:\\s|$))[^;{}]+(?:\\s*;)?$`, "i");
+	const read = new RegExp(`^(?:Write-Output\\s+(?:'[^']*'|"[^"]*")\\s*;\\s*)?Get-Content\\s+(?=[^;{}|&]*-(?:LiteralPath|Path)\\s+\\$${iterator}(?:\\s|$))[^;{}|&]+(?:\\s*;)?$`, "i");
 	return read.test(body);
 }
 
@@ -322,6 +323,7 @@ function readOnlyShell(command, cwd = process.cwd()) {
 		if (wrappedEnvironmentCommand(statement)) return false;
 		if (unsafeGitConfigFlag(statement)) return false;
 		const normalized = normalizedGitReadStatement(statement);
+		if (/\bgit\s+remote\s+(?:add|remove|rm|rename|set-head|set-branches|set-url|prune|update)\b/i.test(normalized)) return false;
 		return SAFE_READ_COMMANDS.some((pattern) => pattern.test(normalized));
 	});
 }

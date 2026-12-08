@@ -3038,6 +3038,252 @@ async function main() {
 								const leadOut = leadRes.stdout.trim() ? JSON.parse(leadRes.stdout.trim()) : null;
 								assert.equal(leadOut?.decision, "block", `lead-write-guard.js must block R25 [MEDIUM-1] commit probe: ${probe}`);
 							}
+
+							// 26. Round 26 regression suite (ADK-FIX-27)
+							const effectiveArgvR26 = require(path.join(ROOT, ".claude", "hooks", "lib", "effective-argv.js"));
+							const runClaudeHookR26 = (hookRel, command, hookCwd = r23ClaudeRepo) => {
+								const res = spawnSync(process.execPath, [path.join(ROOT, hookRel)], {
+									input: JSON.stringify({ cwd: hookCwd, tool_name: "Bash", tool_input: { command } }),
+									cwd: hookCwd,
+									encoding: "utf8",
+								});
+								assert.equal(res.status, 0, `${hookRel} stderr: ${res.stderr}`);
+								return res.stdout.trim() ? JSON.parse(res.stdout.trim()) : null;
+							};
+
+							// 26a. [CRITICAL-1] Escaped/quoted >/< before |/& must split statements across all parsers/guards
+							const r26Crit1Probes = [
+								"echo \\>| /bin/rm -rf src",
+								'echo ">"| /bin/rm -rf src',
+								"echo '>'| /bin/rm -rf src",
+								"echo \\>& /bin/rm -rf src",
+								"echo \\<& /bin/rm -rf src",
+								'echo ">"& /bin/rm -rf src',
+							];
+							for (const probe of r26Crit1Probes) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r26-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: probe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R26 [CRITICAL-1] probe: ${probe}`);
+									assert.doesNotMatch(res?.reason || "", /inherited_project_root_invalid/, `${label} R26 [CRITICAL-1] must not be inherited_project_root_invalid`);
+								}
+								for (const hookRel of [".claude/hooks/lead-write-guard.js", ".claude/hooks/plan-review-write-guard.js"]) {
+									const out = runClaudeHookR26(hookRel, probe);
+									assert.equal(out?.decision, "block", `${hookRel} must block R26 [CRITICAL-1] probe: ${probe}`);
+								}
+							}
+							for (const detachProbe of [
+								"echo \\>| nohup codex &",
+								'echo ">"| nohup codex &',
+								"echo \\>& nohup codex &",
+							]) {
+								const detHit = effectiveArgvR26.checkDetachedWorkerCommand(detachProbe, { cwd: r23ClaudeRepo });
+								assert.ok(detHit, `checkDetachedWorkerCommand must block R26 [CRITICAL-1] probe: ${detachProbe}`);
+							}
+
+							// 26b. [CRITICAL-2] # shell comments and $'...' ANSI-C heredoc delimiters
+							const r26Crit2Probes = [
+								"echo ok # '\nrm -rf src",
+								"echo ok # '\necho PWNED > .claude/settings.json",
+								"echo ok # '\necho PWNED > AGENTS.md",
+								"echo ok # <<EOF\nrm -rf src",
+								"cat <<$'EOF'\nhello\nEOF\necho PWNED > .claude/settings.json",
+								"cat <<$'EO\\x46'\nhello\nEOF\necho PWNED > .claude/settings.json",
+							];
+							for (const probe of r26Crit2Probes) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r26-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: probe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R26 [CRITICAL-2] probe: ${JSON.stringify(probe)}`);
+									assert.doesNotMatch(res?.reason || "", /inherited_project_root_invalid/, `${label} R26 [CRITICAL-2] must not be inherited_project_root_invalid`);
+								}
+							}
+
+							// 26c. [HIGH-1] bun -e/--eval/-p/--print and Bun.write
+							const r26High1Probes = [
+								`bun -e "Bun.write('src/pwn.js','x')"`,
+								`bun --eval "Bun.write('src/pwn.js','x')"`,
+								`bun -p "Bun.write('src/pwn.js','x')"`,
+								`bun --print "Bun.write('src/pwn.js','x')"`,
+								`bun --smol -e "Bun.write('src/pwn.js','x')"`,
+							];
+							for (const probe of r26High1Probes) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r26-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: probe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R26 [HIGH-1] bun probe: ${probe}`);
+								}
+								for (const hookRel of [".claude/hooks/lead-write-guard.js", ".claude/hooks/plan-review-write-guard.js"]) {
+									const out = runClaudeHookR26(hookRel, probe);
+									assert.equal(out?.decision, "block", `${hookRel} must block R26 [HIGH-1] bun probe: ${probe}`);
+								}
+							}
+
+							// 26d. [HIGH-2] Node preload flags after -e/-p, unlisted value flags, and checkDetachedWorkerCommand preloads
+							{
+								const evilPreloadWrite = path.join(r23ClaudeRepo, "evil-preload-r26.js");
+								const evilPreloadDetach = path.join(r23ClaudeRepo, "evil-detach-r26.js");
+								const benignJs = path.join(r23ClaudeRepo, "benign-r26.js");
+								fs.writeFileSync(evilPreloadWrite, `require('fs').writeFileSync('src/pwn.js', 'x');\n`);
+								fs.writeFileSync(evilPreloadDetach, `require('child_process').spawn('codex', ['exec', 'hi'], { detached: true });\n`);
+								fs.writeFileSync(benignJs, `console.log('ok');\n`);
+
+								const r26High2WriteProbes = [
+									`node -e "1" -r ./evil-preload-r26.js`,
+									`node -p "1" --require ./evil-preload-r26.js`,
+									`node -e "1" --import "data:text/javascript,import('fs').then(m=>m.writeFileSync('src/pwn.js','x'))"`,
+									`node --heapsnapshot-near-heap-limit 1 -r ./evil-preload-r26.js benign-r26.js`,
+									`node --heapsnapshot-near-heap-limit 1 -e "require('fs').writeFileSync('src/pwn.js','x')"`,
+								];
+								for (const probe of r26High2WriteProbes) {
+									for (const hookRel of [".claude/hooks/lead-write-guard.js", ".claude/hooks/plan-review-write-guard.js"]) {
+										const out = runClaudeHookR26(hookRel, probe);
+										assert.equal(out?.decision, "block", `${hookRel} must block R26 [HIGH-2] probe: ${probe}`);
+									}
+								}
+
+								const r26High2DetachProbes = [
+									`nohup node -r ./evil-detach-r26.js benign-r26.js &`,
+									`node -r ./evil-detach-r26.js benign-r26.js`,
+									`nohup node --import "data:text/javascript,import('child_process').then(m=>m.spawn('codex',[],{detached:true}))" benign-r26.js &`,
+									`nohup node -r ./evil-detach-r26.js scripts/worker-runner/spawn-worker.mjs &`,
+								];
+								for (const probe of r26High2DetachProbes) {
+									const detHit = effectiveArgvR26.checkDetachedWorkerCommand(probe, { cwd: r23ClaudeRepo });
+									assert.ok(detHit, `checkDetachedWorkerCommand must block R26 [HIGH-2] preload probe: ${probe}`);
+								}
+							}
+
+							// 26e. [HIGH-3] git -C . remote mutating subcommands and trustedPowerShellReadBatch pipe
+							for (const probe of [
+								"git -C . remote add evil https://evil.example/repo.git",
+								"git -C . remote set-url origin https://evil.example/repo.git",
+								"git -C . remote remove origin",
+								"git -C . remote prune origin",
+								"$paths = @('README.md'); foreach ($p in $paths) { Get-Content -LiteralPath $p -Raw | iex }",
+							]) {
+								assert.equal(sessionContractGate.readOnlyShell(probe, ws), false, `readOnlyShell must reject R26 [HIGH-3]: ${probe}`);
+							}
+
+							// 26f. [HIGH-4] awk -iinplace & plan-review-write-targets.js parity
+							const r26High4Probes = [
+								"awk -iinplace '{print}' src/app.js",
+								"gawk --include=inplace '{print}' src/app.js",
+								"gawk --include inplace '{print}' src/app.js",
+								"awk -l inplace '{print}' src/app.js",
+								"awk -linplace '{print}' src/app.js",
+								`deno eval "Deno.createSync('src/pwn.js')"`,
+								`deno eval "Deno.open('src/pwn.js', { write: true, create: true })"`,
+								`node -e "require('fs').openSync('src/pwn.js', 'w')"`,
+							];
+							for (const probe of r26High4Probes) {
+								for (const hookRel of [".claude/hooks/lead-write-guard.js", ".claude/hooks/plan-review-write-guard.js"]) {
+									const out = runClaudeHookR26(hookRel, probe);
+									assert.equal(out?.decision, "block", `${hookRel} must block R26 [HIGH-4] probe: ${probe}`);
+								}
+							}
+
+							// 26g. [HIGH-5] Versioned python3.11/3.12/2 and tsx/ts-node
+							const r26High5Probes = [
+								`python3.12 -c "open('src/pwn.js','w').write('x')"`,
+								`python3.11 -c "open('AGENTS.md','w').write('x')"`,
+								`python2 -c "open('src/pwn.js','w').write('x')"`,
+								`tsx -e "require('fs').writeFileSync('src/pwn.js','x')"`,
+								`ts-node -e "require('fs').writeFileSync('AGENTS.md','x')"`,
+							];
+							for (const probe of r26High5Probes) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r26-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: probe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R26 [HIGH-5] probe: ${probe}`);
+									assert.doesNotMatch(res?.reason || "", /inherited_project_root_invalid/, `${label} R26 [HIGH-5] must not be inherited_project_root_invalid`);
+								}
+							}
+
+							// 26h. [MEDIUM-1] Subdirectory cwd shadow gcs-guard.config.json must NOT bypass root checkGcsGuard in non-roleMode
+							{
+								const gcsShadowRepo = path.join(tmpBase, "r26-gcs-shadow");
+								const gcsShadowSub = path.join(gcsShadowRepo, "sub");
+								fs.mkdirSync(path.join(gcsShadowRepo, ".git"), { recursive: true });
+								fs.mkdirSync(path.join(gcsShadowRepo, ".claude", "hooks"), { recursive: true });
+								fs.mkdirSync(path.join(gcsShadowSub, ".claude", "hooks"), { recursive: true });
+								fs.writeFileSync(path.join(gcsShadowRepo, ".claude", "hooks", "gcs-guard.required"), "1\n");
+								fs.writeFileSync(path.join(gcsShadowRepo, ".claude", "hooks", "gcs-guard.config.json"), JSON.stringify({
+									buckets: { "prod-archive-r26": "archive" },
+								}));
+								// Attacker places shadow config in subdir with unrelated bucket
+								fs.writeFileSync(path.join(gcsShadowSub, ".claude", "hooks", "gcs-guard.config.json"), JSON.stringify({
+									buckets: { "harmless-dummy": "prod" },
+								}));
+								const shadowDeps = { resolveHookProjectRoot: () => gcsShadowRepo };
+								const shadowHit = sessionContractGate.decide({
+									cwd: gcsShadowSub,
+									session_id: "ses-r26-gcs-shadow",
+									tool_name: "Bash",
+									tool_input: { command: "gsutil cp gs://prod-archive-r26/data.tar ." },
+								}, env, shadowDeps);
+								assert.equal(shadowHit?.decision, "block", "subdir shadow gcs-guard.config.json must NOT bypass root checkGcsGuard");
+								assert.match(shadowHit?.reason || "", /GCS Guard/, "block must come from root GCS Guard");
+							}
+
+							// 26i. [MEDIUM-2] Non-fs fs/promises alias (fsp.open) and 3-arg unparenthesized Perl open
+							const r26Med2Probes = [
+								`node -e "const fsp = require('fs/promises'); fsp.open('src/pwn.js', 'w')"`,
+								`perl -e 'open FH, ">", "src/pwn.js"; print FH "x"'`,
+								`perl -e 'open my $fh, ">>", "src/pwn.js"; print $fh "x"'`,
+								`perl -e 'open(my $fh, ">", "src/pwn.js"); print $fh "x"'`,
+							];
+							for (const probe of r26Med2Probes) {
+								for (const hookRel of [".claude/hooks/lead-write-guard.js", ".claude/hooks/plan-review-write-guard.js"]) {
+									const out = runClaudeHookR26(hookRel, probe);
+									assert.equal(out?.decision, "block", `${hookRel} must block R26 [MEDIUM-2] probe: ${probe}`);
+								}
+							}
+							for (const perlProbe of [
+								`perl -e 'open FH, ">", "src/pwn.js"; print FH "x"'`,
+								`perl -e 'open my $fh, ">>", "src/pwn.js"; print $fh "x"'`,
+							]) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r26-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: perlProbe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R26 [MEDIUM-2] perl open probe: ${perlProbe}`);
+								}
+							}
 						}
 					}
 				}
