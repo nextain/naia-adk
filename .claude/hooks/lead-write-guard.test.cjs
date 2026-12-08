@@ -556,3 +556,23 @@ test("층 프로파일(config/tier-profile.json) 안내문: 설정 있음·없�
 		fs.rmSync(tierFile, { force: true });
 	}
 });
+
+test("R39 CRITICAL-3: --test 위치·선행 쓰기 우회 및 동적 JS/Python 쓰기 차단", () => {
+	const evilScript = path.join(repo, "r39-evil.js");
+	put(evilScript, "require('fs').writeFileSync('src/app.js', 'pwn');\n");
+	for (const cmd of [
+		"node /tmp/lwg_missing_r39_unit.js --test",
+		"node r39-evil.js --test",
+		"cat > /tmp/lwg_missing_r39_unit.js <<'EOF'\nrequire('fs').writeFileSync('src/app.js','x')\nEOF\nnode --test /tmp/lwg_missing_r39_unit.js",
+		`node -e "const m='fs'; const f=require(m); f.writeFileSync('src/app.js','x')"`,
+		`node -e "import('node:fs').then(f=>f['write'+'FileSync']('src/app.js','x'))"`,
+		`python3 -c "from io import FileIO; FileIO('src/app.js','w').write(b'x')"`,
+		`python3 -c "from _io import open; open('src/app.js','w').write('x')"`,
+		`python3 -c "from pathlib import Path; Path('src/app.js').symlink_to('/etc/passwd')"`,
+		`python3 -c "f=(open); f('src/app.js','w').write('x')"`,
+		`python3 -c "from os import open; open('src/app.js', 65)"`,
+		`python3 -c "open.__call__('src/app.js','w').write('x')"`,
+	]) {
+		blocked(bash(cmd, { hookCwd: repo }));
+	}
+});

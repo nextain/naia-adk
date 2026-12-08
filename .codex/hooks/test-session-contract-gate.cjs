@@ -871,3 +871,37 @@ require("./test-session-contract-routine-policy.cjs").runRoutinePolicyTests();
 	}
 	console.log("nested repository edit under a bound root contract: PASS");
 }
+
+// R39 CRITICAL-4 + MEDIUM-1: INLINE_SCRIPT_MUTATION_RE, pwsh -f /dev/stdin, script -O/-qO
+{
+	const fsn = require("node:fs");
+	const osn = require("node:os");
+	const root = fsn.mkdtempSync(path.join(osn.tmpdir(), "scg-r39-"));
+	try {
+		writeJson(path.join(root, ".agents", "context", "agents-rules.json"), {});
+		writeJson(path.join(root, ".codex", "hooks.json"), {});
+		fsn.mkdirSync(path.join(root, ".git"), { recursive: true });
+		const run = (command) => gate.decide(
+			{ cwd: root, session_id: "SESSION-R39", tool_name: "Bash", tool_input: { command } },
+			{ ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "" },
+			{ resolveHookProjectRoot: () => root, processCwd: root },
+		);
+		for (const cmd of [
+			`python3 -c "from subprocess import run; run(['id'])"`,
+			`python3 -c "from io import FileIO; FileIO('x','w')"`,
+			`python3 -c "from _io import open; open('x','w')"`,
+			`python3 -c "open.__call__('x','w')"`,
+			`node -e "const m='fs'; const f=require(m)"`,
+			"pwsh -f /dev/stdin",
+			"pwsh -File /proc/self/fd/0",
+			"script -c 'echo ok' -O.claude/settings.json",
+			"script -qO.claude/settings.json -c 'echo ok'",
+			"script -c 'echo ok' -qO.claude/settings.json",
+		]) {
+			assert.equal(run(cmd)?.decision, "block", `R39 session-contract-gate must block: ${cmd}`);
+		}
+	} finally {
+		fsn.rmSync(root, { recursive: true, force: true });
+	}
+	console.log("R39 session-contract-gate regressions: PASS");
+}

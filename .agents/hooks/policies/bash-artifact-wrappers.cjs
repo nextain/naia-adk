@@ -510,11 +510,12 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 			}
 			const primaryBin = startasBin || execBin;
 			if (primaryBin) {
+				const quoteSh = (s) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(String(s)) ? String(s) : `'${String(s).replace(/'/g, "'\\''")}'`);
 				const inner = [primaryBin, ...execArgs];
 				if (context && Array.isArray(context.extraCommands)) {
-					context.extraCommands.push(inner.join(" "));
+					context.extraCommands.push(inner.map(quoteSh).join(" "));
 					if (execBin && startasBin && execBin !== startasBin) {
-						context.extraCommands.push([execBin, ...execArgs].join(" "));
+						context.extraCommands.push([execBin, ...execArgs].map(quoteSh).join(" "));
 					}
 				}
 				tokens.splice(idx, tokens.length - idx, ...inner);

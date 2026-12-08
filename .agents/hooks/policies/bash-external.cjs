@@ -403,15 +403,19 @@ function collectAllClauses(command) {
 						for (let k = i + 1; k < toks.length; k++) {
 							const fl = toks[k];
 							if (fl === "--") break;
-							if ((head === "pwsh" || head === "powershell") && /^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$/i.test(fl)) {
-								if (k + 1 < toks.length) {
+							if (head === "pwsh" || head === "powershell") {
+								const encSepM = fl.match(/^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)[:=](.+)$/i);
+								const encB64 = encSepM
+									? encSepM[1]
+									: (/^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$/i.test(fl) && k + 1 < toks.length ? toks[k + 1] : "");
+								if (encB64) {
 									try {
-										const decoded = Buffer.from(toks[k + 1], "base64").toString("utf16le");
+										const decoded = Buffer.from(encB64.replace(/\s+/g, ""), "base64").toString("utf16le");
 										if (decoded.trim()) visit(decoded, depth + 1, clauseChdirs);
 									} catch {}
 									foundInline = true;
+									break;
 								}
-								break;
 							}
 							if (/^(?:-[A-Za-z]*c[A-Za-z]*|--command|--execute|-command|\/c)$/i.test(fl)) {
 								let start = k + 1;
@@ -475,7 +479,7 @@ function collectAllClauses(command) {
 									const evTok = toks[evalIdx];
 									if (evTok === "--") { evalIdx += 1; break; }
 									if (!/^--?[a-zA-Z]/.test(evTok)) break;
-									if (/^(?:--ext|--import-map|--config|-c|--lock|--preload|--conditions|--env-file)$/.test(evTok) && evalIdx + 1 < toks.length) {
+									if (/^(?:--ext|--import-map|--config|-c|--lock|--preload|--conditions|--env-file|--location|--cert|--seed|--log-level|-L|--v8-flags)$/.test(evTok) && evalIdx + 1 < toks.length) {
 										evalIdx += 2;
 									} else {
 										evalIdx += 1;

@@ -39,12 +39,25 @@ function evaluateProfile(command, cwd, env = process.env) {
 	const roleMode = fs.existsSync(path.join(projectDir, ".naia-role.json"))
 		|| (cwd && fs.existsSync(path.join(cwd, ".naia-role.json")));
 	const explicitRoot = env.NAIA_ADK_ROOT;
-	if (!roleMode) return core.evaluate({ command, cwd });
+	if (!roleMode) {
+		const localVerdict = core.evaluate({ command, cwd });
+		if (localVerdict) return localVerdict;
+		if (explicitRoot && !core.workspaceRoot(cwd)) {
+			const adkRoot = path.resolve(explicitRoot);
+			const deps = { catalogue: core.loadCatalogue(adkRoot) };
+			return core.evaluate({ command, cwd, deps });
+		}
+		return null;
+	}
 	const text = core.stripHeredocs(command);
 	if (core.isPureEchoOrPrintf(text)) return null;
 	const git = core.gitInvocations(text).filter((inv) =>
+		inv.depthExceeded ||
 		["push", "clone"].includes(inv.subcommand) ||
 		(inv.subcommand === "remote" && ["add", "set-url"].includes(inv.args.filter((arg) => !arg.startsWith("-"))[0])));
+	if (git.some((inv) => inv.depthExceeded)) {
+		return { decision: "block", reason: "⛔ [HARNESS: REMOTE IDENTITY] Command nesting depth exceeded (depth > 4); refusing to evaluate (fail-closed)." };
+	}
 	const publicOps = core.ghRepoInvocations(text).filter((inv) => {
 		if (inv.subcommand === "create") return inv.args.includes("--public");
 		if (inv.subcommand !== "edit") return false;
@@ -102,9 +115,15 @@ async function main() {
 	const leaf = normalizedToolLeaf(name);
 	if (!SHELL_TOOL_NAMES.has(name) && !SHELL_TOOL_NAMES.has(leaf) && !/shell|exec|bash/.test(leaf)) process.exit(0);
 	const command = commandFrom(data.tool_input);
+	const baseCwd = data.cwd || process.cwd();
+	const workdir = typeof data.tool_input?.workdir === "string" && data.tool_input.workdir.trim()
+		? data.tool_input.workdir.trim()
+		: "";
+	const effectiveCwd = workdir ? path.resolve(baseCwd, workdir) : baseCwd;
+	const evalEnv = process.env.CLAUDE_PROJECT_DIR ? process.env : { ...process.env, CLAUDE_PROJECT_DIR: baseCwd };
 	let result = null;
 	try {
-		result = evaluateProfile(command, data.cwd || process.cwd());
+		result = evaluateProfile(command, effectiveCwd, evalEnv);
 	} catch {
 		result = { decision: "block", reason: "[Harness] ADK identity policy could not be verified (fail-closed)." };
 	}

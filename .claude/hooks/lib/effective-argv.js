@@ -1409,9 +1409,14 @@ function writtenPaths(argv, dir, root, dirKnown, heredocs, prior = new Map(), re
 					if (v && v !== "/dev/null") add(v, false, dir, dirKnown);
 					continue;
 				}
-				const shortLogM = a.match(/^-(?:o|O|B|T|t)(.+)$/);
+				const shortLogM = a.match(/^-(?!-)[A-DF-Za-bd-z]*?([oOBTt])(.+)$/);
 				if (shortLogM) {
-					if (shortLogM[1] && shortLogM[1] !== "/dev/null") add(shortLogM[1], false, dir, dirKnown);
+					if (shortLogM[2] && shortLogM[2] !== "/dev/null") add(shortLogM[2], false, dir, dirKnown);
+					continue;
+				}
+				if (/^-(?!-)[A-DF-Za-bd-z]*?[oOBTt]$/.test(a)) {
+					const v = argv[++idx];
+					if (v && v !== "/dev/null") add(v, false, dir, dirKnown);
 					continue;
 				}
 				if (otherValFlags.has(a)) { idx++; continue; }
