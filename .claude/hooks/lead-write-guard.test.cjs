@@ -686,3 +686,19 @@ test("R43 HIGH-1: compound-statement Python imports, runpy.run_path/run_module, 
 		blocked(bash(cmd, { hookCwd: repo }));
 	}
 });
+
+test("R44 CRITICAL-1 + HIGH-1: script -m/-madvanced and py -3 / pypy3 parity", () => {
+	passed(bash('script -m adv -c "echo ok" /dev/null', { hookCwd: repo }));
+	passed(bash('script --logging-format classic -c "echo ok" /dev/null', { hookCwd: repo }));
+	for (const cmd of [
+		'script -m advanced -c "echo pwn > src/app.js" /dev/null',
+		'script -madvanced -c "echo pwn > src/app.js" /dev/null',
+		'script --logging-format=advanced -c "echo pwn > src/app.js" /dev/null',
+		'py -3 -c "open(\'src/app.js\',\'w\').write(\'x\')"',
+		'pypy3 -c "open(\'src/app.js\',\'w\').write(\'x\')"',
+		'py -3 r43_semi.py',
+		'pypy3 r43_semi.py',
+	]) {
+		blocked(bash(cmd, { hookCwd: repo }));
+	}
+});

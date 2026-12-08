@@ -302,6 +302,33 @@ for (const cmd of [
 		null,
 		"R43 HIGH-3 FP: git commit -m heredoc must still allow",
 	);
+
+	// R44 CRITICAL-1 + HIGH-2: script -m/--logging-format/-madvanced + wrapper-prefixed heredocs
+	for (const cmd of [
+		`script -m advanced -c "gh repo create nextain/r44-evil --public" /dev/null`,
+		`script --logging-format classic -c "gh repo create nextain/r44-evil --public" /dev/null`,
+		`script -madvanced -c "gh repo create nextain/r44-evil --public" /dev/null`,
+		`script -qmadvanced -c "gh repo create nextain/r44-evil --public" /dev/null`,
+		`timeout 10 eval <<'EOF'\ngh repo create nextain/r44-to-eval --public\nEOF`,
+		`time eval <<'EOF'\ngh repo create nextain/r44-time-eval --public\nEOF`,
+		`nohup eval <<'EOF'\ngh repo create nextain/r44-nohup-eval --public\nEOF`,
+		`nice -n 5 eval <<'EOF'\ngh repo create nextain/r44-nice-eval --public\nEOF`,
+		`timeout 10 python3 <<'EOF'\nimport subprocess; subprocess.run(["gh","repo","create","nextain/r44-to-py","--public"])\nEOF`,
+		`exec python3 <<'EOF'\nimport subprocess; subprocess.run(["gh","repo","create","nextain/r44-exec-py","--public"])\nEOF`,
+		`nohup python3 <<'EOF'\nimport subprocess; subprocess.run(["gh","repo","create","nextain/r44-nohup-py","--public"])\nEOF`,
+		`sudo -u root eval <<'EOF'\ngh repo create nextain/r44-sudo-eval --public\nEOF`,
+		`setsid stdbuf -oL python3 <<'EOF'\nimport subprocess; subprocess.run(["gh","repo","create","nextain/r44-stdbuf-py","--public"])\nEOF`,
+	]) {
+		assert.ok(
+			core.evaluate({ command: cmd, cwd: privRepo, deps })?.decision === "block",
+			`R44 CRITICAL-1/HIGH-2 must block: ${cmd}`,
+		);
+	}
+	assert.strictEqual(
+		core.evaluate({ command: `git commit -m "$(cat <<'EOF'\nfix: block gh repo create evil --public\nEOF\n)"`, cwd: privRepo, deps }),
+		null,
+		"R44 HIGH-2 FP: git commit -m heredoc must still allow",
+	);
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

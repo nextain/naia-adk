@@ -286,7 +286,7 @@ function entrypointMutationOutsideHelper(toolName, toolInput, cwd) {
 	// write nothing, so the parser decides instead of any `>` character.
 	const hasUnresolved = unwrappedStmts.some((s) => s.unresolved);
 	const hasWrapperOutputs = unwrappedStmts.some((s) => Array.isArray(s.wrapperOutputs) && s.wrapperOutputs.length > 0);
-	const mutates = hasUnresolved || hasWrapperOutputs || shellRedirectionTargets(command).length > 0 || unwrappedStmts.some((s) => shellRedirectionTargets(s.raw).length > 0) || /\b(?:sed|perl|ruby|awk|gawk|mawk|nawk|python(?:\d+(?:\.\d+)?)?|node(?:js)?|bun|deno|tsx|ts-node(?:-esm)?|php|cp|mv|install|touch|truncate|rm|tee|script|time|daemonize|set-content|add-content|clear-content|out-file|copy-item|move-item|remove-item|rename-item)\b/i.test(command);
+	const mutates = hasUnresolved || hasWrapperOutputs || shellRedirectionTargets(command).length > 0 || unwrappedStmts.some((s) => shellRedirectionTargets(s.raw).length > 0) || /\b(?:sed|perl|ruby|awk|gawk|mawk|nawk|py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?|node(?:js)?|bun|deno|tsx|ts-node(?:-esm)?|php|cp|mv|install|touch|truncate|rm|tee|script|time|daemonize|set-content|add-content|clear-content|out-file|copy-item|move-item|remove-item|rename-item)\b/i.test(command);
 	return mentionsEntry && mutates;
 }
 
@@ -1939,7 +1939,7 @@ function statementMutationTargets({ raw, tokens, chdirs = [], redirChdirs = [], 
 			const out = [...targets];
 			const args = tokens.slice(1);
 			const logOutFlags = new Set(["--log-out", "--log-in", "--log-io", "--log-timing", "-O", "-I", "-B", "-T"]);
-			const otherValFlags = new Set(["-c", "--command", "-E", "--echo", "-o", "--output-limit"]);
+			const otherValFlags = new Set(["-c", "--command", "-E", "--echo", "-o", "--output-limit", "-m", "--logging-format"]);
 			let afterDash = false;
 			for (let idx = 0; idx < args.length; idx += 1) {
 				const a = String(args[idx] || "");
@@ -1975,7 +1975,7 @@ function statementMutationTargets({ raw, tokens, chdirs = [], redirChdirs = [], 
 								if (v && v !== "/dev/null") out.push(applyChdirs(v, chdirs));
 								break;
 							}
-							if ("cEo".includes(ch)) {
+							if ("cEom".includes(ch)) {
 								if (pos + 1 >= a.length) idx += 1;
 								break;
 							}
@@ -2788,7 +2788,7 @@ const PER_WRAPPER_VALUE_OPTS = {
 	builtin: new Set(),
 	busybox: new Set(),
 	toybox: new Set(),
-	script: new Set(["-c", "--command", "-E", "--echo", "-B", "-I", "-O", "-T", "-o", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing"]),
+	script: new Set(["-c", "--command", "-E", "--echo", "-B", "-I", "-O", "-T", "-o", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format"]),
 	watch: new Set(["-n", "--interval", "-q", "--equexit"]),
 	daemonize: new Set(["-c", "-e", "-o", "-p", "-l", "-u", "-E", "-a"]),
 	"start-stop-daemon": new Set([
@@ -2834,6 +2834,7 @@ function wrapperFlagTakesValue(head, flag) {
 
 function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignments = null, meta = null) {
 	let rest = cleanStatementTokens(tokens);
+	let bareScript = false;
 	for (let depth = 0; depth < 8 && rest.length; depth += 1) {
 		rest = cleanStatementTokens(rest);
 		while (rest.length && ASSIGNMENT.test(rest[0])) {
@@ -2844,14 +2845,20 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 		const head = commandHead(rest[0]);
 		if (!WRAPPER_HEADS.has(head)) break;
 		const savedWrapperTokens = head === "script" ? rest.slice() : null;
+		const scriptPrePositionals = [];
+		const wrapperOutputsLen = (meta && Array.isArray(meta.wrapperOutputs)) ? meta.wrapperOutputs.length : 0;
 		if (Array.isArray(peeledHeads)) peeledHeads.push(head);
 		rest.shift();
 		let flockCommandHandled = false;
 		let scriptCommandHandled = false;
 		let watchExec = false;
-		while (rest.length && (rest[0].startsWith("-") || ASSIGNMENT.test(rest[0]))) {
+		while (rest.length && (rest[0].startsWith("-") || ASSIGNMENT.test(rest[0]) || head === "script")) {
 			const flag = rest.shift();
 			if (flag === "--") break;
+			if (head === "script" && !flag.startsWith("-") && !ASSIGNMENT.test(flag)) {
+				scriptPrePositionals.push(flag);
+				continue;
+			}
 			if (ASSIGNMENT.test(flag)) {
 				if (Array.isArray(envAssignments)) envAssignments.push(flag);
 				continue;
@@ -3041,6 +3048,7 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 				if (cmdArg !== null) {
 					if (cmdArg) {
 						scriptCommandHandled = true;
+						for (const prePos of scriptPrePositionals) pushScriptOut(prePos);
 						// Scan remaining script flags/positional typescript file after -c
 						let afterDash = false;
 						while (rest.length) {
@@ -3199,7 +3207,12 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 		}
 		if (head === "script" && !scriptCommandHandled && savedWrapperTokens) {
 			// Bare `script <file>` / `script -f <file>` writes a typescript file rather than wrapping a `-c` command.
+			const hasExplicitTarget = scriptPrePositionals.some((p) => p && p !== "/dev/null")
+				|| rest.some((p) => p && p !== "/dev/null")
+				|| (meta && Array.isArray(meta.wrapperOutputs) && meta.wrapperOutputs.length > wrapperOutputsLen);
+			if (meta && Array.isArray(meta.wrapperOutputs)) meta.wrapperOutputs.length = wrapperOutputsLen;
 			rest = savedWrapperTokens;
+			if (hasExplicitTarget) bareScript = true;
 			break;
 		}
 		if (head === "watch" && !watchExec && rest.length > 0) {
@@ -3256,7 +3269,7 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 		if ((head === "chrt" || head === "ionice") && rest.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(rest[0])) rest.shift();
 	}
 	const finalTokens = cleanStatementTokens(rest);
-	if (meta && finalTokens.length > 0 && (WRAPPER_HEADS.has(commandHead(finalTokens[0])) || ASSIGNMENT.test(finalTokens[0]))) {
+	if (meta && finalTokens.length > 0 && !bareScript && (WRAPPER_HEADS.has(commandHead(finalTokens[0])) || ASSIGNMENT.test(finalTokens[0]))) {
 		meta.unresolved = true;
 	}
 	return finalTokens;

@@ -875,9 +875,17 @@ test("14. R43 CRITICAL-1 & HIGH-1: single workdir resolution (bypass + FP) and c
 		"python3 runpy_mod.py",
 		"PYTHONPATH=submod python3 pypath_runner.py",
 		`py -W ignore -c "open('src/app.js','w').write('x')"`,
+		`py -3 -c "open('src/app.js','w').write('x')"`,
+		`pypy3 -c "open('src/app.js','w').write('x')"`,
+		"py -3 semi_imp.py",
+		"pypy3 semi_imp.py",
+		`script -m advanced -c "echo pwn > src/app.js" /dev/null`,
+		`script -madvanced -c "echo pwn > src/app.js" /dev/null`,
 	]) {
 		const res = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: cmd } }, { cwd: fx.repo });
-		assert.equal(res.json?.decision, "block", `R43 HIGH-1/CRITICAL-2: plan-review-write-guard must block: ${cmd}`);
+		assert.equal(res.json?.decision, "block", `R43/R44: plan-review-write-guard must block: ${cmd}`);
 	}
+	const r44FpScript = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: `script -m adv -c "echo ok" /dev/null` } }, { cwd: fx.repo });
+	assert.equal(r44FpScript.json, null, "R44 CRITICAL-1 FP: script -m adv -c 'echo ok' /dev/null must allow");
 	deployPlan.releasePlanReviewLock(acq);
 });

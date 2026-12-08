@@ -27,7 +27,7 @@ const NON_PROD = /(?:^|[-_.\/])(dev|develop|development|staging|stage|stg|previe
 const PROD_ARG = /^(?:--?)?(prod|production|live)$/i;
 // 스크립트 이름·인자·--k=v·앞의 KEY=value 어디든 prod 가 단어로 있으면 운영이다(설계 검수 7회차 3번: deploy-prod.sh, ENV=prod ./deploy.sh).
 const PROD_WORD = /(?:^|[-_.\/=:])(prod|production|live)(?:[-_.\/:]|$)/i;
-const INTERPRETERS = new RegExp(`(?:^|/)(?:${SHELL_ALT}|node|python3?|pwsh|bun|deno|tsx|ts-node|ts-node-esm)$`);
+const INTERPRETERS = new RegExp(`(?:^|/)(?:${SHELL_ALT}|node|py(?:thon|py)?(?:\\d+(?:\\.\\d+)?)?|pwsh|bun|deno|tsx|ts-node|ts-node-esm)(?:\\.exe)?$`, "i");
 const QUOTED_SHELLS = new RegExp(`^(?:["'\`])(?:[^"'\`]*\\/)?(?:${SHELL_ALT})["'\`]$`);
 const SHEBANG_SHELLS = new RegExp(`^#!.*\\b(?:${SHELL_ALT})\\b`);
 const REMOTE_SHELLS = new RegExp(`(?:^|[\\s/])(?:${SHELL_ALT})(?:\\s|$)`);
@@ -230,13 +230,14 @@ function gateInlineCode(argv, state = {}) {
 		state.unresolved = inlineSeen && (i < 0 || options.some(a => /^--/.test(a) && !/^--(?:noprofile|norc|posix|restricted|login|verbose|debugger|rcfile|init-file)$/.test(a)));
 		return i >= 0 ? argv[i] : null;
 	}
-	if (!/^(?:node|deno|bun|tsx|ts-node|ts-node-esm|python\d*|perl|ruby)$/.test(tool)) return null;
+	if (!/^(?:node|deno|bun|tsx|ts-node|ts-node-esm|py(?:thon|py)?(?:\d+(?:\.\d+)?)?|perl|ruby)(?:\.exe)?$/i.test(tool)) return null;
 	if (tool === "deno") {
 		const index = argv.indexOf("eval");
 		if (index >= 0) return argv[index + 1] ?? null;
 	}
 	const isJsLike = /^(?:node|deno|bun|tsx|ts-node|ts-node-esm)$/.test(tool);
-	const letters = isJsLike ? "ep" : /^python/.test(tool) ? "c" : tool === "perl" ? "eE" : "e";
+	const isPy = /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(tool);
+	const letters = isJsLike ? "ep" : isPy ? "c" : tool === "perl" ? "eE" : "e";
 	let unknown = false;
 	const needsValue = /^(?:--require|--import|--loader|--experimental-loader|--input-type|--conditions|--inspect-port|--title|--openssl-config|--env-file|-r)$/;
 	for (let i = 1; i < argv.length; i++) {
@@ -255,7 +256,7 @@ function gateInlineCode(argv, state = {}) {
 		if (!/^-[^-]/.test(a)) { unknown = true; continue; }
 		if (tool === "node" && /^-r/.test(a)) { if (a === "-r") i++; continue; }
 		for (let j = 1; j < a.length; j++) if (letters.includes(a[j])) { const code = a.slice(j + 1) || argv[i + 1]; state.unresolved = unknown || code === undefined; return code ?? null; }
-		if (!(tool === "node" ? /^-[civ]+$/.test(a) : /^python/.test(tool) ? /^-[IEsSuUvVbBdOqRx]+$/.test(a) : tool === "perl" ? /^-[lnwWMsST]+$/.test(a) : /^-[wWv]+$/.test(a))) unknown = true;
+		if (!(tool === "node" ? /^-[civ]+$/.test(a) : isPy ? /^(?:-[IEsSuUvVbBdOqRx]+|-[23](?:\.\d+)?(?:-(?:32|64))?)$/.test(a) : tool === "perl" ? /^-[lnwWMsST]+$/.test(a) : /^-[wWv]+$/.test(a))) unknown = true;
 	}
 	state.unresolved = false;
 	return null;

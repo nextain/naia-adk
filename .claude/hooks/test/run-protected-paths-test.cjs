@@ -175,8 +175,11 @@ assert.ok(fs.readFileSync(path.join(root, ".muse", "hooks.json"), "utf8").includ
 		"yarn --cwd secrets exec cat human.md",
 		"poetry -C secrets run cat human.md",
 		`pwsh.exe -enc ${pwshB64}`,
+		`py -3 -c "print(open('secrets/'+'human.md').read())"`,
+		`pypy3 -c "print(open('secrets/'+'human.md').read())"`,
+		"pypy3 <<EOF\nprint(open('secrets/'+'human.md').read())\nEOF",
 	]) {
-		assert.ok(policy.commandPath(cmd, { cwd: r39Ws })?.reason, `R39 protected-paths must block: ${cmd}`);
+		assert.ok(policy.commandPath(cmd, { cwd: r39Ws })?.reason, `R39/R44 protected-paths must block: ${cmd}`);
 	}
 	fs.rmSync(r39Ws, { recursive: true, force: true });
 }
