@@ -252,7 +252,8 @@ function entrypointMutationOutsideHelper(toolName, toolInput, cwd) {
 	if (readOnlyShell(command, cwd)) return false;
 	const dedicatedHelper = /^node\s+(?:"[^"]*\/\.claude\/hooks\/sync-entry-points\.js"|(?:[^\s"']*\/)?\.claude\/hooks\/sync-entry-points\.js)\s+--apply\s+(?:"[^"]+"|'[^']+'|\S+)\s*$/;
 	if (dedicatedHelper.test(command)) return false;
-	const downloadHitsEntrypoint = collectUnwrappedStatements(command).some(({ tokens, chdirs = [] }) => {
+	const unwrappedStmts = collectUnwrappedStatements(command);
+	const downloadHitsEntrypoint = unwrappedStmts.some(({ tokens, chdirs = [] }) => {
 		if (!tokens.length) return false;
 		const head = commandHead(tokens[0]);
 		if (head !== "curl" && head !== "wget") return false;
@@ -261,11 +262,12 @@ function entrypointMutationOutsideHelper(toolName, toolInput, cwd) {
 	});
 	if (downloadHitsEntrypoint) return true;
 	const mentionsEntry = [...ENTRY_POINTS].some((name) =>
-		new RegExp(`(?:^|[\\s/\\\\'\">|&])+${name.replace(".", "\\.")}(?:$|[\\s'\">|&;]+)`).test(command),
+		new RegExp(`(?:^|[\\s/\\\\'\">|&])+${name.replace(".", "\\.")}(?:$|[\\s\\\\'\">|&;]+)`).test(command),
 	);
 	// A redirection writes only when it lands in a file. `2>&1` and `2>/dev/null`
 	// write nothing, so the parser decides instead of any `>` character.
-	const mutates = shellRedirectionTargets(command).length > 0 || /\b(?:sed|perl|ruby|awk|gawk|mawk|nawk|python(?:\d+(?:\.\d+)?)?|node(?:js)?|bun|deno|tsx|ts-node(?:-esm)?|php|cp|mv|install|touch|truncate|rm|tee|set-content|add-content|out-file|copy-item|move-item|remove-item|rename-item)\b/i.test(command);
+	const hasUnresolved = unwrappedStmts.some((s) => s.unresolved);
+	const mutates = hasUnresolved || shellRedirectionTargets(command).length > 0 || unwrappedStmts.some((s) => shellRedirectionTargets(s.raw).length > 0) || /\b(?:sed|perl|ruby|awk|gawk|mawk|nawk|python(?:\d+(?:\.\d+)?)?|node(?:js)?|bun|deno|tsx|ts-node(?:-esm)?|php|cp|mv|install|touch|truncate|rm|tee|set-content|add-content|out-file|copy-item|move-item|remove-item|rename-item)\b/i.test(command);
 	return mentionsEntry && mutates;
 }
 
@@ -1777,6 +1779,7 @@ function statementMutationTargets({ raw, tokens, chdirs = [], redirChdirs = [] }
 function commandMutationTargets(command) {
 	const targets = [];
 	for (const stmt of collectUnwrappedStatements(command)) {
+		if (stmt.unresolved) targets.push("$UNRESOLVED_SHELL_TARGET");
 		targets.push(...statementMutationTargets(stmt));
 	}
 	return targets;
@@ -2190,7 +2193,8 @@ function routineEscapeRefused(command, cwd) {
 		? [collectUnwrappedStatements(command)]
 		: [collectUnwrappedStatements(command), collectUnwrappedStatements(policyCommand)];
 	for (const statements of statementSets) {
-		for (const { raw, tokens, unwrapped, chdirs = [], envAssignments = [] } of statements) {
+		for (const { raw, tokens, unwrapped, chdirs = [], envAssignments = [], unresolved = false } of statements) {
+			if (unresolved) return true;
 			const stmtCwd = resolveChdirsCwd(cwd, chdirs);
 			const outsideStmt = (target) => !ordinaryUnboundTarget(path.sep === "/" ? String(target).replace(/\\/g, "/") : target, stmtCwd);
 			if (dangerousEnvInjection(envAssignments)) return true;
@@ -2200,6 +2204,58 @@ function routineEscapeRefused(command, cwd) {
 			if (HTTP_WRITE_COMMAND.test(unwrapped) || AWS_EFFECT_COMMAND.test(unwrapped)) return true;
 			if (mutatingInlineScriptStatement(tokens)) return true;
 			if (parsePerlInPlace(tokens).inPlace || parseAwkInPlace(tokens).inPlace) return true;
+			if (tokens.length > 0) {
+				const stmtHead = commandHead(tokens[0]);
+				if (stmtHead === "chmod" || stmtHead === "chown" || stmtHead === "chgrp" || stmtHead === "setfacl") return true;
+				if (stmtHead === "git") {
+					let gi = 1;
+					let gitCwd = stmtCwd;
+					const gitValOpts = new Set(["-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"]);
+					while (gi < tokens.length && tokens[gi].startsWith("-")) {
+						const gt = tokens[gi];
+						if (gt === "-C" && tokens[gi + 1]) { gitCwd = path.resolve(gitCwd, tokens[gi + 1]); gi += 2; continue; }
+						if (/^-C.+$/.test(gt)) { gitCwd = path.resolve(gitCwd, gt.slice(2)); gi += 1; continue; }
+						if (gitValOpts.has(gt)) { gi += 2; continue; }
+						gi += 1;
+					}
+					const gitSub = String(tokens[gi] || "").toLowerCase();
+					if (gitSub === "rm") return true;
+					if (gitSub === "add") {
+						const addArgs = tokens.slice(gi + 1);
+						const targets = [];
+						let afterDd = false;
+						for (const a of addArgs) {
+							if (!afterDd && a === "--") { afterDd = true; continue; }
+							if (!afterDd && a.startsWith("-")) {
+								if (a === "-A" || a === "--all" || a === "-u" || a === "--update" || /^-(?!-)[A-Za-z]*[Au]/.test(a)) return true;
+								continue;
+							}
+							targets.push(a);
+						}
+						if (targets.length === 0) return true;
+						const projRoot = sessionContract.findProjectRoot(cwd);
+						if (!projRoot) return true;
+						const physRoot = physicalPath(projRoot);
+						const govRoots = [
+							path.join(physRoot, ".agents"),
+							...HARNESS_CONFIG_DIRS.map((d) => path.join(physRoot, d)),
+							...[...ENTRY_POINTS].map((f) => path.join(physRoot, f)),
+						];
+						for (const rawT of targets) {
+							const cleaned = String(rawT || "").replace(/^(?:"|')|(?:"|')$/g, "");
+							if (!cleaned || cleaned.startsWith(":")) return true;
+							const resolvedT = path.resolve(gitCwd, cleaned);
+							let ancestor = resolvedT;
+							while (!fs.existsSync(ancestor) && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
+							let physT;
+							try { physT = path.join(fs.realpathSync(ancestor), path.relative(ancestor, resolvedT)); } catch { return true; }
+							if (path.resolve(physT) === path.resolve(physRoot)) return true;
+							if (govRoots.some((gov) => sessionContract.inside(physT, gov))) return true;
+							if (!ordinaryUnboundTarget(rawT, gitCwd)) return true;
+						}
+					}
+				}
+			}
 			if (tokens.length > 0 && commandHead(tokens[0]) === "tar") {
 				const { dirs, files, isCreate, isExtract } = parseTarArgs(tokens.slice(1));
 				if (dirs.some((dir) => outsideStmt(dir))) return true;
@@ -2383,7 +2439,7 @@ function routineCommandAllowed(toolName, toolInput, cwd) {
  * allowed: the harness exists to stop drift into irreversible actions, not
  * to out-guess a shell.
  */
-const SHELL_INTERPRETERS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);
+const SHELL_INTERPRETERS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash", "source", "."]);
 const WRAPPER_HEADS = new Set([
 	"command", "env", "chrt", "nice", "nohup", "stdbuf", "timeout", "ionice", "exec", "builtin", "time",
 	"setsid", "busybox", "toybox", "sudo", "doas", "flock", "xargs", "systemd-run",
@@ -2660,6 +2716,11 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 function shellReadsStdin(raw, tokens) {
 	if (!tokens.length || !SHELL_INTERPRETERS.has(commandHead(tokens[0]))) return false;
 	if (inlineShellProgram(tokens) !== null || hereStringShellProgram(tokens) !== null) return false;
+	const head = commandHead(tokens[0]);
+	// `source <file>` / `. <file>` / `source /dev/stdin <<'EOF'` executes arbitrary
+	// shell code that cannot be statically verified here — fail closed unless a
+	// here-string payload was already extracted above for recursive inspection.
+	if (head === "source" || head === ".") return true;
 	// Heredoc attached to shell interpreter (e.g., `bash <<'EOF'`, `rbash <<-EOF`)
 	if (/(?:^|[\s\d])<<-?\s*\S/.test(String(raw || ""))) return true;
 	let hasScriptArg = false;
@@ -2754,28 +2815,27 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 		const chdir = chdirs.length ? applyChdirs(".", chdirs) : null;
 		const unwrapped = tokens.join(" ");
 		const head = tokens.length > 0 ? commandHead(tokens[0]) : "";
-		const unresolved = unwrapMeta.unresolved || shellReadsStdin(raw, tokens);
+		const subs = extractCommandSubstitutions(raw);
+		const program = tokens.length > 0 ? inlineShellProgram(tokens) : null;
+		const hereProgram = tokens.length > 0 ? hereStringShellProgram(tokens) : null;
+		const evalBody = (tokens.length > 0 && head === "eval" && tokens.length > 1)
+			? (tokens[1] === "--" ? tokens.slice(2) : tokens.slice(1)).join(" ").trim()
+			: "";
+		const depthExceeded = depth >= 4 && Boolean(subs.length > 0 || program || hereProgram || evalBody);
+		const unresolved = unwrapMeta.unresolved || shellReadsStdin(raw, tokens) || depthExceeded;
 		results.push({ raw, tokens, unwrapped, head, wrapperHeads, chdirs, redirChdirs, chdir, envAssignments, unresolved });
 		if (depth < 4) {
-			for (const sub of extractCommandSubstitutions(raw)) {
+			for (const sub of subs) {
 				results.push(...collectUnwrappedStatements(sub, depth + 1, currentChdirs));
 			}
-			if (tokens.length > 0) {
-				const program = inlineShellProgram(tokens);
-				if (program) {
-					results.push(...collectUnwrappedStatements(program, depth + 1, chdirs));
-				}
-				const hereProgram = hereStringShellProgram(tokens);
-				if (hereProgram) {
-					results.push(...collectUnwrappedStatements(hereProgram, depth + 1, chdirs));
-				}
-				if (commandHead(tokens[0]) === "eval" && tokens.length > 1) {
-					const evalArgs = tokens[1] === "--" ? tokens.slice(2) : tokens.slice(1);
-					const evalBody = evalArgs.join(" ").trim();
-					if (evalBody) {
-						results.push(...collectUnwrappedStatements(evalBody, depth + 1, chdirs));
-					}
-				}
+			if (program) {
+				results.push(...collectUnwrappedStatements(program, depth + 1, chdirs));
+			}
+			if (hereProgram) {
+				results.push(...collectUnwrappedStatements(hereProgram, depth + 1, chdirs));
+			}
+			if (evalBody) {
+				results.push(...collectUnwrappedStatements(evalBody, depth + 1, chdirs));
 			}
 		}
 		if (tokens.length > 0 && localChdirs.length === 0) {

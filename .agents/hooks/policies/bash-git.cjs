@@ -141,6 +141,52 @@ function gitInvocationsSingle(command, subcommand) {
 				results.push(...gitInvocationsSingle(tokens.slice(i + 1).join(" "), subcommand));
 				break;
 			}
+			if (head === "env") {
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					const splitM = fl.match(/^(?:-[A-Za-z0]*S(.*)|--split-string(?:=(.*))?)$/);
+					if (splitM) {
+						const inline = splitM[1] || splitM[2] || "";
+						const splitStr = inline || (k + 1 < tokens.length ? tokens[k + 1] : "");
+						if (splitStr) results.push(...gitInvocationsSingle(splitStr, subcommand));
+						break;
+					}
+					if (/^(?:-u|--unset|-C|--chdir|-a|--argv0)$/.test(fl)) { k++; continue; }
+					if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
+				}
+				continue;
+			}
+			if (head === "flock") {
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					if ((fl === "-c" || fl === "--command") && k + 1 < tokens.length) {
+						results.push(...gitInvocationsSingle(tokens[k + 1], subcommand));
+						break;
+					}
+					if (fl.startsWith("--command=")) {
+						results.push(...gitInvocationsSingle(fl.slice("--command=".length), subcommand));
+						break;
+					}
+				}
+				continue;
+			}
+			if (head === "script") {
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					if ((/^-[A-Za-z]*c$/.test(fl) || fl === "--command") && k + 1 < tokens.length) {
+						results.push(...gitInvocationsSingle(tokens[k + 1], subcommand));
+						break;
+					}
+					if (fl.startsWith("--command=")) {
+						results.push(...gitInvocationsSingle(fl.slice("--command=".length), subcommand));
+						break;
+					}
+				}
+				continue;
+			}
 			if (/^(?:sh|bash|rbash|zsh|dash|ksh|fish|ash|pwsh|powershell|cmd)$/.test(head)) {
 				let foundInline = false;
 				for (let k = i + 1; k < tokens.length; k++) {
@@ -168,11 +214,17 @@ function gitInvocationsSingle(command, subcommand) {
 					}
 				}
 				if (!foundInline && cIdx > 0) {
-					const prevTokens = Array.from(clauses[cIdx - 1]).map((t) => String(t)).filter(Boolean);
+					const prevClause = clauses[cIdx - 1];
+					const prevTokens = Array.from(prevClause).map((t) => String(t)).filter(Boolean);
 					const prevHead = path.basename(prevTokens[0] || "").toLowerCase();
 					if (prevHead === "echo" || prevHead === "printf") {
 						const payload = prevTokens.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
 						if (payload) results.push(...gitInvocationsSingle(payload, subcommand));
+					}
+					if (Array.isArray(prevClause.heredocs) && prevClause.heredocs.length > 0) {
+						for (const hdBody of prevClause.heredocs) {
+							results.push(...gitInvocationsSingle(String(hdBody || ""), subcommand));
+						}
 					}
 				}
 			}
@@ -258,13 +310,16 @@ function pushScopeViolation(args, opts, target) {
 	if (!protectedBranches.length) return null;
 	const valueOptions = new Set(["-o", "--push-option", "--receive-pack", "--exec", "--repo"]);
 	const positional = [];
+	let explicitRepo = null;
 	for (let i = 0; i < clean.length; i++) {
 		const arg = clean[i];
 		if (arg === "--") { positional.push(...clean.slice(i + 1)); break; }
+		if (arg === "--repo") { explicitRepo = clean[++i] || ""; continue; }
+		if (arg.startsWith("--repo=")) { explicitRepo = arg.slice("--repo=".length); continue; }
 		if (valueOptions.has(arg)) { i += 1; continue; }
 		if (!arg.startsWith("-")) positional.push(arg);
 	}
-	const refspecs = positional.slice(1);
+	const refspecs = explicitRepo !== null ? positional : positional.slice(1);
 	const current = currentBranchOf(opts, target);
 	const targets = refspecs.length
 		? refspecs.map((spec) => {

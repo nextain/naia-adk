@@ -365,36 +365,6 @@ function readOnlyShell(command, cwd = process.cwd()) {
 function explicitlyScopedRead(command, cwd) {
 	const source = String(command || "").trim();
 
-	// 선행 cd 갈래는 readOnlyShell 관문보다 먼저 본다. `cd` 자체는 읽기 명령으로
-	// 분류되지 않아서, 합쳐 놓은 문장 전체를 먼저 재면 이 형태가 늘 탈락한다.
-	const statements = splitStatements(source).map((value) => value.trim()).filter(Boolean);
-	if (statements.length > 1) {
-		const [first, ...rest] = statements;
-		const enter = first.match(/^cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))$/i);
-		const target = enter ? (enter[1] || enter[2] || enter[3]) : null;
-		if (target && (path.posix.isAbsolute(target) || path.win32.isAbsolute(target))) {
-			// 같은 위치를 셸이 여러 표기로 부른다. Git Bash 의 `/d/alpha-adk`,
-			// PowerShell 의 `D:\alpha-adk`, 그리고 posix 경로가 모두 같은 곳이다.
-			// 표기를 하나로 눕힌 뒤 비교한다.
-			const flatten = (value) => {
-				const raw = String(value)
-					.replace(/\\/g, "/")
-					.replace(/^\/([a-zA-Z])\//, (match, drive) => `${drive.toLowerCase()}:/`)
-					.replace(/^([a-zA-Z]):\//, (match, drive) => `${drive.toLowerCase()}:/`);
-				const driveMatch = raw.match(/^([a-z]:)(\/.*)$/);
-				const normalized = driveMatch
-					? `${driveMatch[1]}${path.posix.normalize(driveMatch[2])}`
-					: path.posix.normalize(raw);
-				return normalized.replace(/\/+$/, "").toLowerCase();
-			};
-			const governed = flatten(cwd || ".");
-			const entered = flatten(target);
-			const inside = entered === governed || entered.startsWith(`${governed}/`);
-			if (inside && rest.every((statement) => readOnlyShell(statement, cwd))) return true;
-		}
-	}
-
-	if (!readOnlyShell(source, cwd)) return false;
 	const flattenScoped = (value) => {
 		const raw = String(value)
 			.replace(/\\/g, "/")
@@ -406,16 +376,79 @@ function explicitlyScopedRead(command, cwd) {
 			: path.posix.normalize(raw);
 		return normalized.replace(/\/+$/, "").toLowerCase();
 	};
+	const isInsideGoverned = (dirPath, governed) => {
+		const flat = flattenScoped(dirPath);
+		return flat === governed || flat.startsWith(`${governed}/`);
+	};
+	const gitCDirsOf = (stmt) => {
+		const toks = shellTokens(stmt);
+		if (!toks.length || path.basename(toks[0]).replace(/\.(exe|cmd)$/i, "").toLowerCase() !== "git") return null;
+		const dirs = [];
+		const valOpts = new Set(["-c", "--config-env", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"]);
+		for (let i = 1; i < toks.length; i += 1) {
+			const t = toks[i];
+			if (t === "-C") {
+				if (i + 1 >= toks.length) return { invalid: true, dirs };
+				dirs.push(toks[++i]);
+				continue;
+			}
+			if (/^-C.+$/.test(t)) {
+				dirs.push(t.slice(2));
+				continue;
+			}
+			if (valOpts.has(t)) { i += 1; continue; }
+			if (t.startsWith("-")) continue;
+			break;
+		}
+		return { invalid: false, dirs };
+	};
+
+	// 선행 cd 갈래는 readOnlyShell 관문보다 먼저 본다. `cd` 자체는 읽기 명령으로
+	// 분류되지 않아서, 합쳐 놓은 문장 전체를 먼저 재면 이 형태가 늘 탈락한다.
+	const statements = splitStatements(source).map((value) => value.trim()).filter(Boolean);
+	if (statements.length > 1) {
+		const [first, ...rest] = statements;
+		const enter = first.match(/^cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))$/i);
+		const target = enter ? (enter[1] || enter[2] || enter[3]) : null;
+		if (target && (path.posix.isAbsolute(target) || path.win32.isAbsolute(target))) {
+			const governed = flattenScoped(cwd || ".");
+			if (isInsideGoverned(target, governed) && rest.every((statement) => {
+				if (/^cd(?:\s|$)/i.test(statement)) return false;
+				if (!readOnlyShell(statement, cwd)) return false;
+				const gitC = gitCDirsOf(statement);
+				if (gitC) {
+					if (gitC.invalid) return false;
+					let curDir = target;
+					for (const dir of gitC.dirs) {
+						curDir = (path.posix.isAbsolute(dir) || path.win32.isAbsolute(dir))
+							? dir
+							: path.posix.join(curDir.replace(/\\/g, "/"), dir.replace(/\\/g, "/"));
+						if (!isInsideGoverned(curDir, governed)) return false;
+					}
+				}
+				return true;
+			})) return true;
+		}
+	}
+
+	if (!readOnlyShell(source, cwd)) return false;
 	if (statements.length > 0 && statements.every((stmt) => {
-		const gitC = stmt.match(/^[gG][iI][tT]\s+-C\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s+/);
-		if (!gitC) return false;
-		const dir = gitC[1] || gitC[2] || gitC[3];
-		if (!dir) return false;
+		const gitC = gitCDirsOf(stmt);
+		if (!gitC || gitC.invalid || gitC.dirs.length === 0) return false;
+		const firstDir = gitC.dirs[0];
+		if (!path.posix.isAbsolute(firstDir) && !path.win32.isAbsolute(firstDir)) return false;
 		if (!cwd) return true;
-		if (!path.posix.isAbsolute(dir) && !path.win32.isAbsolute(dir)) return false;
 		const governed = flattenScoped(cwd);
-		const target = flattenScoped(dir);
-		return target === governed || target.startsWith(`${governed}/`);
+		let curDir = firstDir;
+		if (!isInsideGoverned(curDir, governed)) return false;
+		for (let i = 1; i < gitC.dirs.length; i += 1) {
+			const dir = gitC.dirs[i];
+			curDir = (path.posix.isAbsolute(dir) || path.win32.isAbsolute(dir))
+				? dir
+				: path.posix.join(curDir.replace(/\\/g, "/"), dir.replace(/\\/g, "/"));
+			if (!isInsideGoverned(curDir, governed)) return false;
+		}
+		return true;
 	})) return true;
 
 	// A host may ignore the requested tool workdir. Native PowerShell reads can

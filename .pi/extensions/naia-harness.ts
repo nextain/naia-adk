@@ -69,8 +69,12 @@ export default function (pi: ExtensionAPI) {
 			const command = String(event.input?.command ?? "");
 			const data = { cwd, tool_input: event.input };
 			// protected-paths: fail-CLOSED
-			const prot = protectedPaths.commandPath(command, { cwd });
-			if (prot && prot.reason) return { block: true, reason: prot.reason };
+			try {
+				const prot = protectedPaths.commandPath(command, { cwd });
+				if (prot && prot.reason) return { block: true, reason: prot.reason };
+			} catch {
+				return { block: true, reason: "[Harness] protected-paths guard error (fail-closed)." };
+			}
 			// pr-guard: fail-CLOSED
 			try {
 				const r = bash.prGuard(command, data);
@@ -108,14 +112,18 @@ export default function (pi: ExtensionAPI) {
 					// fail-open: this guard errored → do not block, try next
 				}
 			}
-			// session-contract-gate (includes gcsGuard + contract/routine/env enforcement)
-			const scg = sessionContractGate.decide({
-				cwd,
-				session_id: sessionId,
-				tool_name: "Bash",
-				tool_input: { command },
-			});
-			if (scg && scg.decision === "block") return { block: true, reason: scg.reason };
+			// session-contract-gate (includes gcsGuard + contract/routine/env enforcement): fail-CLOSED
+			try {
+				const scg = sessionContractGate.decide({
+					cwd,
+					session_id: sessionId,
+					tool_name: "Bash",
+					tool_input: { command },
+				});
+				if (scg && scg.decision === "block") return { block: true, reason: scg.reason };
+			} catch {
+				return { block: true, reason: "[Harness] session-contract-gate error (fail-closed)." };
+			}
 			return;
 		}
 		if (toolName === "edit" || toolName === "write") {
@@ -138,8 +146,12 @@ export default function (pi: ExtensionAPI) {
 						: inp.new_string,
 				},
 			};
-			const prot = protectedPaths.editPath(data, { cwd });
-			if (prot && prot.block !== undefined) return { block: true, reason: prot.block };
+			try {
+				const prot = protectedPaths.editPath(data, { cwd });
+				if (prot && prot.block !== undefined) return { block: true, reason: prot.block };
+			} catch {
+				return { block: true, reason: "[Harness] protected-paths edit guard error (fail-closed)." };
+			}
 			try {
 				const dd = edit.designDoc(data, {
 					unlockFile: UNLOCK_FILE,
@@ -162,30 +174,38 @@ export default function (pi: ExtensionAPI) {
 			} catch {
 				// copy-file-guard is fail-OPEN
 			}
-			const scg = sessionContractGate.decide({
-				cwd,
-				session_id: sessionId,
-				tool_name: toolName === "write" ? "Write" : "Edit",
-				tool_input: data.tool_input,
-			});
-			if (scg && scg.decision === "block") return { block: true, reason: scg.reason };
+			try {
+				const scg = sessionContractGate.decide({
+					cwd,
+					session_id: sessionId,
+					tool_name: toolName === "write" ? "Write" : "Edit",
+					tool_input: data.tool_input,
+				});
+				if (scg && scg.decision === "block") return { block: true, reason: scg.reason };
+			} catch {
+				return { block: true, reason: "[Harness] session-contract-gate error (fail-closed)." };
+			}
 			return;
 		}
 		if (toolName === "read" || toolName === "grep" || toolName === "glob" || toolName === "find" || toolName === "ls") {
 			const inp: any = event.input || {};
-			const readProt = protectedPaths.readPath(
-				{
-					tool_name: toolName === "grep" ? "Grep" : toolName === "glob" || toolName === "find" ? "Glob" : "Read",
-					cwd,
-					tool_input: {
-						...inp,
-						file_path: inp.path ?? inp.file_path,
-						...(toolName === "grep" ? { output_mode: inp.output_mode ?? "content" } : {}),
+			try {
+				const readProt = protectedPaths.readPath(
+					{
+						tool_name: toolName === "grep" ? "Grep" : toolName === "glob" || toolName === "find" ? "Glob" : "Read",
+						cwd,
+						tool_input: {
+							...inp,
+							file_path: inp.path ?? inp.file_path,
+							...(toolName === "grep" ? { output_mode: inp.output_mode ?? "content" } : {}),
+						},
 					},
-				},
-				{ cwd },
-			);
-			if (readProt && readProt.block !== undefined) return { block: true, reason: readProt.block };
+					{ cwd },
+				);
+				if (readProt && readProt.block !== undefined) return { block: true, reason: readProt.block };
+			} catch {
+				return { block: true, reason: "[Harness] protected-paths read guard error (fail-closed)." };
+			}
 			return;
 		}
 		if (toolName === "webfetch" || toolName === "web_fetch" || toolName === "fetch") {

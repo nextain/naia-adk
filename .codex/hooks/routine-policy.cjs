@@ -230,7 +230,7 @@ function routineMutationRefused(command) {
 	const sub = rest[0];
 
 	if (head === "git") {
-		if (["restore", "checkout", "config"].includes(sub)) return true;
+		if (["restore", "checkout", "config", "rm"].includes(sub)) return true;
 		if (sub === "remote") return ["add", "remove", "rm", "rename", "set-url", "set-head", "set-branches", "prune", "update"].includes(rest[1]);
 		if (sub === "stash") return ["drop", "clear"].includes(rest[1]);
 	}
