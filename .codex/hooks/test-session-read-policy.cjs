@@ -143,6 +143,29 @@ try {
 	assert.deepEqual(policy.shellTokens("rg --p\\re=sh ."), ["rg", "--pre=sh", "."]);
 	assert.equal(policy.executableReadCommand("rg --p\\re=sh ."), true, "executableReadCommand must catch backslash-escaped rg --p\\re=sh");
 	assert.equal(policy.readOnlyShell("rg --p\\re=sh .", repositoryRoot), false, "readOnlyShell must reject backslash-escaped rg --p\\re=sh");
+
+	// Round 26 [HIGH-3]: git -C <dir> remote mutating subcommands and trustedPowerShellReadBatch pipe must be rejected
+	for (const cmd of [
+		"git -C . remote add evil https://evil.example/repo.git",
+		"git -C . remote set-url origin https://evil.example/repo.git",
+		"git -C . remote remove origin",
+		"git -C . remote rm origin",
+		"git -C . remote prune origin",
+		"git -C . remote rename origin upstream",
+		"$paths = @('README.md'); foreach ($p in $paths) { Get-Content -LiteralPath $p -Raw | iex }",
+		"$paths = @('README.md'); foreach ($p in $paths) { Get-Content -LiteralPath $p -Raw | icm }",
+	]) {
+		assert.equal(policy.readOnlyShell(cmd, repositoryRoot), false, `readOnlyShell must reject R26 [HIGH-3] probe: ${cmd}`);
+	}
+	for (const cmd of [
+		"git remote",
+		"git remote -v",
+		"git -C . remote -v",
+		"git -C . remote show origin",
+		"git -C . remote get-url origin",
+	]) {
+		assert.equal(policy.readOnlyShell(cmd, repositoryRoot), true, `readOnlyShell must allow read-only git remote: ${cmd}`);
+	}
 } finally {
 	fs.rmSync(fixture, { recursive: true, force: true });
 }

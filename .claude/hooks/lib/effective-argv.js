@@ -1240,33 +1240,42 @@ function codeFlag(head) {
 	if (/^(?:node|nodejs|deno|bun|tsx|ts-node)$/.test(head)) return /^(?:-[A-Za-z]*[ep]|--eval|--print)$/;
 	return /^-[A-Za-z]*[eE]$/;
 }
-function inlineCodeArg(head, a, next) {
+function inlineCodeSpan(head, a, next) {
 	if (/^python/.test(head)) {
-		if (/^-[A-Za-z]*c$/.test(a)) return next ?? "";
+		if (/^-[A-Za-z]*c$/.test(a)) return { code: next ?? "", span: next !== undefined ? 2 : 1 };
 		const m = a.match(/^-([A-Za-z]*?)c(.+)$/);
-		return m ? m[2] : null;
+		return m ? { code: m[2], span: 1 } : null;
 	}
 	if (/^(?:node|nodejs|deno|bun|tsx|ts-node)$/.test(head)) {
-		if (/^(?:-[A-Za-z]*e|--eval)$/.test(a)) return next ?? "";
+		if (/^(?:-[A-Za-z]*e|--eval)$/.test(a)) return { code: next ?? "", span: next !== undefined ? 2 : 1 };
 		if (/^(?:-[A-Za-z]*p|--print)$/.test(a)) {
 			if (next !== undefined && /^--?[a-zA-Z]/.test(next)) return null;
-			return next ?? "";
+			return { code: next ?? "", span: next !== undefined ? 2 : 1 };
 		}
-		if (/^--(?:eval|print)=(.*)$/.test(a)) return a.slice(a.indexOf("=") + 1);
+		if (/^--(?:eval|print)=(.*)$/.test(a)) return { code: a.slice(a.indexOf("=") + 1), span: 1 };
 		const m = a.match(/^-[ip]*[ep](.+)$/);
-		return m ? m[1] : null;
+		return m ? { code: m[1], span: 1 } : null;
 	}
-	if (/^-[A-Za-z]*[eE]$/.test(a)) return next ?? "";
+	if (/^-[A-Za-z]*[eE]$/.test(a)) return { code: next ?? "", span: next !== undefined ? 2 : 1 };
 	const m = a.match(/^-([A-Za-z]*?)[eE](.+)$/);
-	return m ? m[2] : null;
+	return m ? { code: m[2], span: 1 } : null;
+}
+function inlineCodeArg(head, a, next) {
+	const res = inlineCodeSpan(head, a, next);
+	return res ? res.code : null;
 }
 const NODE_VALUE_FLAGS = new Set([
 	"--redirect-warnings", "--input-type", "--conditions", "-C", "--env-file", "--env-file-if-exists",
 	"--openssl-config", "--import", "--loader", "--experimental-loader", "-r", "--require",
 	"--title", "--max-old-space-size", "--diagnostic-dir", "--heapsnapshot-signal",
-	"--disable-warning", "--inspect-port", "--cpu-prof-dir", "--cpu-prof-name",
-	"--heap-prof-dir", "--heap-prof-name", "--experimental-policy", "--policy-integrity",
-	"--preload",
+	"--heapsnapshot-near-heap-limit", "--dns-result-order", "--tls-cipher-list",
+	"--report-directory", "--report-filename", "--report-signal", "--icu-data-dir",
+	"--disable-warning", "--inspect-port", "--cpu-prof-dir", "--cpu-prof-name", "--cpu-prof-interval",
+	"--heap-prof-dir", "--heap-prof-name", "--heap-prof-interval", "--experimental-policy", "--policy-integrity",
+	"--preload", "--max-http-header-size", "--secure-heap", "--secure-heap-min",
+	"--unhandled-rejections", "--v8-pool-size", "--tls-keylog",
+	"--trace-event-categories", "--trace-event-file-pattern", "--experimental-specifier-resolution",
+	"--watch-path", "--test-name-pattern", "--test-reporter", "--test-reporter-destination",
 ]);
 const PYTHON_VALUE_FLAGS = new Set([
 	"-W", "-X", "-Q", "--check-hash-based-pycs",
@@ -1361,6 +1370,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			const pSpan = collectPreload(a, argv[subIdx + 1]);
 			if (pSpan) { subIdx += pSpan; continue; }
 			if (a === "--") break;
+			if (head === "bun" && inlineCodeSpan(head, a, argv[subIdx + 1]) !== null) break;
 			if (a.startsWith("-")) {
 				if (valueFlags.has(a)) subIdx += 2;
 				else subIdx += 1;
@@ -1399,6 +1409,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 	}
 	let firstFile = null;
 	let prevOption = false;
+	const inlineSnippets = [];
 	for (; i < argv.length; i++) {
 		const a = argv[i];
 		const r = redirectSpan(argv, i);
@@ -1414,10 +1425,21 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			prevOption = false;
 			continue;
 		}
-		const inline = inlineCodeArg(head, a, argv[i + 1]);
-		if (inline !== null) return withPreloads({ text: inline });
-		if ((py && /^-[A-Za-z]*m$/.test(a)) || ((head === "node" || head === "nodejs" || head === "perl" || head === "ruby") && /^(?:-c|--check)$/.test(a))) return withPreloads(undefined);
-		if (a === "-") return withPreloads(heredocs && heredocs.length ? { text: heredocs.join("\n") } : stdinFile ? { file: stdinFile } : undefined);
+		const inline = inlineCodeSpan(head, a, argv[i + 1]);
+		if (inline !== null) {
+			inlineSnippets.push(inline.code);
+			i += inline.span - 1;
+			prevOption = false;
+			continue;
+		}
+		if ((py && /^-[A-Za-z]*m$/.test(a)) || ((head === "node" || head === "nodejs" || head === "perl" || head === "ruby") && /^(?:-c|--check)$/.test(a))) {
+			if (inlineSnippets.length) break;
+			return withPreloads(undefined);
+		}
+		if (a === "-") {
+			if (inlineSnippets.length) continue;
+			return withPreloads(heredocs && heredocs.length ? { text: heredocs.join("\n") } : stdinFile ? { file: stdinFile } : undefined);
+		}
 		if (a === "--") { i++; break; }
 		if (a.startsWith("-")) {
 			if (valueFlags.has(a)) {
@@ -1426,6 +1448,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			prevOption = false;
 			continue;
 		}
+		if (inlineSnippets.length) continue;
 		if (prevOption) {
 			if (!firstFile) firstFile = a;
 			prevOption = false;
@@ -1433,6 +1456,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 		}
 		return withPreloads({ file: a });
 	}
+	if (inlineSnippets.length) return withPreloads({ text: inlineSnippets.join("\n") });
 	if (i < argv.length) return withPreloads({ file: argv[i] });
 	if (firstFile) return withPreloads({ file: firstFile });
 	if (heredocs && heredocs.length) return withPreloads({ text: heredocs.join("\n") });
@@ -2363,6 +2387,7 @@ function splitClausesWithAsync(command) {
 	const clauses = [];
 	let tokens = [];
 	let token = "";
+	let tokenEndsWithRawRedir = null;
 	let quote = null;
 	let escaped = false;
 	const groups = [];
@@ -2392,6 +2417,7 @@ function splitClausesWithAsync(command) {
 	};
 
 	const flushToken = () => {
+		tokenEndsWithRawRedir = null;
 		if (!token) return;
 		const finished = token;
 		token = "";
@@ -2457,11 +2483,15 @@ function splitClausesWithAsync(command) {
 	for (let i = 0; i < s.length; i++) {
 		const ch = s[i];
 		if (escaped) {
-			if (ch !== "\n") token += ch;
+			if (ch !== "\n") {
+				token += ch;
+				tokenEndsWithRawRedir = null;
+			}
 			escaped = false;
 			continue;
 		}
 		if (quote === "$'") {
+			tokenEndsWithRawRedir = null;
 			if (ch === "\\") {
 				token += s[i + 1] === "'" ? "'" : `\\${s[i + 1] ?? ""}`;
 				i++;
@@ -2473,6 +2503,7 @@ function splitClausesWithAsync(command) {
 		}
 		if (ch === "\\" && quote === '"' && !/[$`"\\\n]/.test(s[i + 1] ?? "")) {
 			token += ch;
+			tokenEndsWithRawRedir = null;
 			continue;
 		}
 		if (ch === "\\" && quote !== "'") {
@@ -2485,6 +2516,7 @@ function splitClausesWithAsync(command) {
 				(ch === "$" && s[i + 1] === "(") ||
 				(!quote && (ch === "<" || ch === ">") && s[i + 1] === "("))
 		) {
+			tokenEndsWithRawRedir = null;
 			const arith = ch === "$" && s[i + 2] === "(";
 			const from = ch === "`" ? i + 1 : i + 2;
 			const end = scanSubstEnd(s, from, ch === "`" ? "`" : ")");
@@ -2502,17 +2534,20 @@ function splitClausesWithAsync(command) {
 			continue;
 		}
 		if (quote) {
+			tokenEndsWithRawRedir = null;
 			if (ch === quote) quote = null;
 			else token += ch;
 			continue;
 		}
 		if (ch === "$" && s[i + 1] === "'") {
 			quote = "$'";
+			tokenEndsWithRawRedir = null;
 			i++;
 			continue;
 		}
 		if (ch === "'" || ch === '"') {
 			quote = ch;
+			tokenEndsWithRawRedir = null;
 			continue;
 		}
 		if (ch === "#" && token === "") {
@@ -2559,13 +2594,15 @@ function splitClausesWithAsync(command) {
 			continue;
 		}
 		// Keep redirections like 2>&1, <&0, &>, >| inside tokens rather than splitting as '&' or '|'.
-		if ((ch === "&" && /[<>]$/.test(token)) || (ch === "|" && />$/.test(token) && !/>>$/.test(token))) {
+		if ((ch === "&" && (tokenEndsWithRawRedir === ">" || tokenEndsWithRawRedir === "<")) || (ch === "|" && tokenEndsWithRawRedir === ">")) {
 			token += ch;
+			tokenEndsWithRawRedir = null;
 			continue;
 		}
 		if (ch === "&" && s[i + 1] === ">") {
 			flushToken();
 			token = "&";
+			tokenEndsWithRawRedir = null;
 			continue;
 		}
 		if (ch === "&" && s[i + 1] !== "&") {
@@ -2656,6 +2693,9 @@ function splitClausesWithAsync(command) {
 			lastClosedScope = closed;
 			continue;
 		}
+		if (ch === ">") tokenEndsWithRawRedir = tokenEndsWithRawRedir === ">" ? ">>" : ">";
+		else if (ch === "<") tokenEndsWithRawRedir = "<";
+		else tokenEndsWithRawRedir = null;
 		token += ch;
 	}
 	if (escaped) token += "\\";
@@ -2818,7 +2858,10 @@ function isAllowedStandardEntrypoint(argv, cwd, adapterCtx) {
 	if (/^(?:node|nodejs)(?:\.exe)?$/.test(headBase)) {
 		let k = 1;
 		while (k < argv.length && argv[k].startsWith("-")) {
-			if (/^(?:-r|--require|--import|--loader|--experimental-loader|--input-type|-C|--conditions)$/.test(argv[k])) {
+			if (INTERP_PRELOAD_FLAGS.has(argv[k]) || INTERP_PRELOAD_EQ_RE.test(argv[k])) {
+				return false;
+			}
+			if (/^(?:--input-type|-C|--conditions)$/.test(argv[k])) {
 				k += 2;
 				continue;
 			}
@@ -2876,7 +2919,8 @@ function unwrapWorkerLauncherArgv(argv) {
 		if (/^(?:node|nodejs|bun)(?:\.exe)?$/.test(head)) {
 			let k = 1;
 			while (k < cur.length && cur[k].startsWith("-")) {
-				if (/^(?:-r|--require|--import|--loader|--experimental-loader|--conditions|-C)$/.test(cur[k])) k += 2;
+				if (INTERP_PRELOAD_FLAGS.has(cur[k]) || INTERP_PRELOAD_EQ_RE.test(cur[k])) return cur;
+				if (/^(?:--conditions|-C)$/.test(cur[k])) k += 2;
 				else if (/^(?:-e|--eval|-p|--print|--test)$/.test(cur[k])) return cur;
 				else if (cur[k] === "--") { k++; break; }
 				else k++;
@@ -3106,37 +3150,8 @@ function extractClauseStdinBodies(rawClause, cwd) {
 	return bodies;
 }
 
-function detectInterpreterDetachedWorker(argv, effectiveDetach) {
-	if (!Array.isArray(argv) || argv.length < 2) return null;
-	const head = path.basename(String(argv[0] || "")).toLowerCase();
-	let code = null;
-	if (/^(?:node|nodejs|bun)(?:\.exe)?$/.test(head)) {
-		for (let i = 1; i < argv.length; i++) {
-			if ((argv[i] === "-e" || argv[i] === "--eval" || argv[i] === "-p" || argv[i] === "--print") && argv[i + 1]) {
-				code = argv[i + 1];
-				break;
-			}
-			if (!argv[i].startsWith("-")) break;
-		}
-	} else if (/^python(?:\d+(?:\.\d+)?)?(?:\.exe)?$/.test(head)) {
-		for (let i = 1; i < argv.length; i++) {
-			if (argv[i] === "-c" && argv[i + 1]) {
-				code = argv[i + 1];
-				break;
-			}
-			if (!argv[i].startsWith("-")) break;
-		}
-	} else if (/^(?:perl|ruby)(?:\.exe)?$/.test(head)) {
-		for (let i = 1; i < argv.length; i++) {
-			if (argv[i] === "-e" && argv[i + 1]) {
-				code = argv[i + 1];
-				break;
-			}
-			if (!argv[i].startsWith("-")) break;
-		}
-	}
+function inspectCodeForDetachedWorker(code, effectiveDetach) {
 	if (!code) return null;
-
 	const hasSpawnApi =
 		/\b(?:child_process|spawn|spawnSync|exec|execSync|execFile|execFileSync|subprocess\.(?:Popen|run|call|check_call|check_output)|os\.(?:system|popen|spawn\w*)|Kernel\.spawn|Process\.spawn)\b/.test(
 			code,
@@ -3168,6 +3183,45 @@ function detectInterpreterDetachedWorker(argv, effectiveDetach) {
 		worker: bin === "claude" ? "claude -p" : bin === "muse" ? "muse exec" : bin === "opencode" ? "opencode run" : bin,
 		detach: inlineDetach,
 	};
+}
+
+function readLocalPreloadScript(fileSpec, cwd) {
+	if (!fileSpec) return null;
+	let spec = String(fileSpec);
+	if (spec.startsWith("file://")) {
+		try { spec = new URL(spec).pathname; } catch { /* fall through */ }
+	}
+	const candidates = [spec, `${spec}.js`, `${spec}.cjs`, `${spec}.mjs`, `${spec}.ts`];
+	for (const c of candidates) {
+		const loaded = readSmallLocalScript(c, cwd);
+		if (loaded) return loaded;
+	}
+	return null;
+}
+
+function detectInterpreterDetachedWorker(argv, effectiveDetach, cwd) {
+	if (!Array.isArray(argv) || argv.length < 2) return null;
+	const interp = interpreterProgram(argv);
+	if (!interp) return null;
+	if (interp.text) {
+		const hit = inspectCodeForDetachedWorker(interp.text, effectiveDetach);
+		if (hit) return hit;
+	}
+	if (Array.isArray(interp.preloads)) {
+		for (const preload of interp.preloads) {
+			if (preload.text !== undefined) {
+				const hit = inspectCodeForDetachedWorker(preload.text, effectiveDetach);
+				if (hit) return hit;
+			} else if (preload.file) {
+				const loaded = readLocalPreloadScript(preload.file, cwd);
+				if (loaded) {
+					const hit = inspectCodeForDetachedWorker(loaded.text, effectiveDetach);
+					if (hit) return hit;
+				}
+			}
+		}
+	}
+	return null;
 }
 
 function buildDetachedBlockResult(worker, effectiveDetach) {
@@ -3766,8 +3820,8 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			continue;
 		}
 
-		// Inline interpreter detached spawns (`node -e`, `python -c`, `perl -e`, `ruby -e`).
-		const interpHit = detectInterpreterDetachedWorker(rest, effectiveDetach);
+		// Inline interpreter detached spawns (`node -e`, `python -c`, `perl -e`, `ruby -e`, and preloads).
+		const interpHit = detectInterpreterDetachedWorker(rest, effectiveDetach, currentCwd);
 		if (interpHit) {
 			return buildDetachedBlockResult(interpHit.worker, interpHit.detach);
 		}

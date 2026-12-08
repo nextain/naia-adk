@@ -297,10 +297,11 @@ function scriptWrites(text) {
 			};
 			if (call.fn === "open") {
 				const mode = args.slice(1).map((a) => unquoteStr(a.replace(/^mode\s*=\s*/, "").trim()) || "").find(Boolean) || "";
-				if (/[wax+]/.test(mode)) { const p = ev(0); if (p) out.push(p); }
+				if (/[wax+]/.test(mode) && !/^(?:>|>>|\+>|\+<)/.test(mode)) { const p = ev(0); if (p) out.push(p); }
 				else if (args[1]) {
 					const pm = unquoteStr(args[1].trim());
-					if (pm && /^(?:>|>>|\+>)/.test(pm)) out.push(pm.replace(/^(?:>|>>|\+>)\s*/, "").trim());
+					if (pm && /^(?:>|>>|\+>|\+<)$/.test(pm) && args[2]) { const p = ev(2); if (p) out.push(p); }
+					else if (pm && /^(?:>|>>|\+>)/.test(pm)) out.push(pm.replace(/^(?:>|>>|\+>)\s*/, "").trim());
 				}
 			} else if (call.fn === "Path") {
 				const p = ev(0);
@@ -323,10 +324,14 @@ function scriptWrites(text) {
 				else out.push(p);
 			} else if (call.fn === "Bun.write" || tailFn === "createSync" || (tailFn === "create" && (!call.fn.includes(".") || /^(?:fs|promises|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.create")))) {
 				const p = ev(0); if (p) out.push(p);
-			} else if (tailFn === "openSync" || (tailFn === "open" && call.fn.includes(".") && (/^(?:os|fs|promises|File|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.open")))) {
+			} else if (tailFn === "openSync" || (tailFn === "open" && call.fn.includes("."))) {
 				const restArgs = args.slice(1).join(",");
 				const modeStr = args.slice(1).map((a) => unquoteStr(a.replace(/^(?:mode|flags)\s*=\s*/, "").trim()) || "").find(Boolean) || "";
-				if (/[wax+]/.test(modeStr) || /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b/.test(restArgs) || /\b(?:write|create|createNew|append|truncate)\s*:\s*true\b/.test(restArgs)) {
+				const knownFsOpen = tailFn === "openSync" || /^(?:os|fs|promises|File|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.open");
+				const isWriteMode = knownFsOpen
+					? /[wax+]/.test(modeStr)
+					: (/^[rwbtxa+]+$/i.test(modeStr) && /[wax+]/i.test(modeStr));
+				if (isWriteMode || /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b/.test(restArgs) || /\b(?:write|create|createNew|append|truncate)\s*:\s*true\b/.test(restArgs)) {
 					const p = ev(0); if (p) out.push(p);
 				}
 			} else if (/^(?:os\.)?(?:remove|unlink|rmdir|mkdir|makedirs|truncate|chmod|chown|chgrp|lchown)$/.test(call.fn) || call.fn === "shutil.rmtree" || /^(?:writeFileSync|writeFile|writeTextFileSync|writeTextFile|appendFileSync|appendFile|createWriteStream|rmSync|rm|removeSync|remove|rmdirSync|rmdir|unlinkSync|unlink|mkdirSync|mkdir|truncateSync|truncate|chmodSync|chmod|chownSync|chown)$/.test(tailFn)) {
@@ -358,7 +363,10 @@ function scriptWrites(text) {
 			}
 			void evMode;
 		}
-		for (const m of line.matchAll(/\bopen\s*(?:\([^)]*\)|\w+)\s*,\s*(["'])(?:>|>>|\+>)\s*(.*?)\1/g)) {
+		for (const m of line.matchAll(/\bopen\s+(?:my\s+)?[\$@%\w]+\s*,\s*(["'])(?:>|>>|\+>|\+<)\1\s*,\s*(["'])(.*?)\2/g)) {
+			if (m[3].trim()) out.push(m[3].trim());
+		}
+		for (const m of line.matchAll(/\bopen\s*(?:\([^)]*\)|(?:my\s+)?[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>)\s*(.*?)\1/g)) {
 			if (m[2].trim()) out.push(m[2].trim());
 		}
 	}
@@ -377,12 +385,26 @@ const nonFlags = (argv, from = 1, valueOpts = null) => {
 };
 
 const MUTATOR_HEADS = new Set(["rm", "truncate", "shred", "unlink", "mv", "cp", "tee", "touch", "mkdir", "chmod", "chown", "chgrp", "patch", "dd"]);
+const AWK_HEADS = new Set(["awk", "gawk", "mawk", "nawk"]);
+
+function isAwkInplaceArgv(argv) {
+	const args = argv.slice(1);
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i];
+		if (a === "--") break;
+		if ((a === "-i" || a === "--include") && /^inplace(?:$|\.)/i.test(args[i + 1] || "")) return true;
+		if (/^--include=inplace(?:$|\.)/i.test(a)) return true;
+		if (/^-iinplace(?:$|\.)/i.test(a)) return true;
+		if (a === "-l" || a === "--load" || a.startsWith("--load=") || /^-l.+/.test(a)) return true;
+	}
+	return false;
+}
 
 function isMutatingArgv(argv) {
 	const head = path.basename(argv[0] || "");
 	if (MUTATOR_HEADS.has(head)) return true;
 	if ((head === "sed" || head === "perl" || head === "ruby") && argv.slice(1).some((a) => /^(--in-place(=.*)?|-[A-Za-z]*i.*)$/.test(a))) return true;
-	if ((head === "awk" || head === "gawk") && argv.slice(1).some((a) => /^inplace$/.test(a))) return true;
+	if (AWK_HEADS.has(head) && isAwkInplaceArgv(argv)) return true;
 	return false;
 }
 
@@ -523,12 +545,16 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 		nonFlags(argv, 1, new Set(["-S", "--suffix"])).forEach((w) => add(w));
 		for (const td of parseGnuTargetDirectoryArgs(argv.slice(1), true).targetDirs) add(td);
 	}
-	if (head === "sed" || head === "perl" || head === "ruby" || head === "awk" || head === "gawk") {
-		const inplace = argv.slice(1).some((a) => (head === "awk" || head === "gawk") ? /^inplace$/.test(a) : /^(--in-place(=.*)?|-[A-Za-z]*i.*)$/.test(a));
+	if (head === "sed" || head === "perl" || head === "ruby" || AWK_HEADS.has(head)) {
+		const isAwk = AWK_HEADS.has(head);
+		const inplace = isAwk ? isAwkInplaceArgv(argv) : argv.slice(1).some((a) => /^(--in-place(=.*)?|-[A-Za-z]*i.*)$/.test(a));
 		if (inplace) {
-			const hasScriptFlag = argv.slice(1).some((a) => /^(-e|-f|--expression|--file|-E)$/.test(a) || /^-[A-Za-z]*[ef]$/.test(a));
+			const hasScriptFlag = argv.slice(1).some((a) => /^(-e|-f|--expression|--file|-E|--exec)$/.test(a) || /^-[A-Za-z]*[ef]$/.test(a) || a.startsWith("--file=") || a.startsWith("--exec="));
 			const skipArgs = new Set();
-			argv.forEach((a, i) => { if (/^(-e|-f|--expression|--file|-E|-pe|-ne)$/.test(a) && argv[i + 1]) skipArgs.add(i + 1); });
+			argv.forEach((a, i) => {
+				if (/^(-e|-f|--expression|--file|-E|--exec|-pe|-ne)$/.test(a) && argv[i + 1]) skipArgs.add(i + 1);
+				if (isAwk && /^(-i|--include|-l|--load|-v|-F|--assign|--field-separator)$/.test(a) && argv[i + 1]) skipArgs.add(i + 1);
+			});
 			const pos = argv.map((a, i) => [a, i]).slice(1).filter(([a, i]) => !a.startsWith("-") && !skipArgs.has(i)).map(([a]) => a);
 			(hasScriptFlag || head === "perl" || head === "ruby" ? pos : pos.slice(1)).forEach((w) => add(w));
 		}
