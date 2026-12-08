@@ -20,7 +20,7 @@ import { DatabaseSync } from "node:sqlite"
 import { withFileLock } from "./file-lock.js"
 import { listNotes, noteAwaiting, readNote, saveNote } from "./notes.js"
 import { isHumanConfirmEligiblePortalItem, queryPortalWorkLedger } from "./work-ledger-portal.js"
-import { MessengerStore } from "./messenger-store.js"
+import { MessengerStore, classifyApprovalDecision, stripCodeBlocksAndUrls } from "./messenger-store.js"
 import { PublishStore } from "./publish-store.js"
 
 export type DecisionKind = "approval" | "note" | "work" | "publish" | "publish_review"
@@ -187,6 +187,7 @@ function readApprovalItems(
       `SELECT a.message_id, a.plan_code, a.step_code, a.status, a.decided_by, a.decided_at,
               m.channel_id, m.author_id, m.author_kind, m.body, m.created_at
        FROM approvals a JOIN messages m ON m.id = a.message_id
+       WHERE m.deleted_at IS NULL
        ORDER BY m.id`,
     ).all() as any[]
     for (const row of rows) {
@@ -241,7 +242,6 @@ const INLINE_APPROVAL_CODE_RE =
 const CHANNEL_APPROVAL_TITLE_RE = /^(?:1\.\s*)?제목:\s*(.+)$/m
 const CHANNEL_APPROVAL_URL_RE = /^(?:\d+\.\s*)?문서:\s*(\S+)$/m
 const CHANNEL_APPROVAL_INLINE_URL_RE = /(https?:\/\/[^\s)>"'<>]+\/d\/[^\s)>"'<>]+|\/docs(?:\/|\?)[^\s)>"'<>]+)/
-const CHANNEL_APPROVAL_REJECT_RE = /반려|거절|취소|reject|deny/i
 const APPROVAL_DETAIL_MAX_LEN = 2000
 
 function isSafeDocUrl(raw: unknown): raw is string {
@@ -379,8 +379,11 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
       const candMs = rowCreatedAtMs(cand.created_at)
       if (reqMs !== null && candMs !== null && candMs < reqMs) continue
       const candBody = String(cand.body ?? "")
-      if (!codeTokenRe.test(candBody)) continue
-      status = CHANNEL_APPROVAL_REJECT_RE.test(candBody) ? "rejected" : "approved"
+      const cleaned = stripCodeBlocksAndUrls(candBody).trim()
+      if (!cleaned || !codeTokenRe.test(cleaned)) continue
+      const decision = classifyApprovalDecision(cleaned, true)
+      if (!decision) continue
+      status = decision === "reject" ? "rejected" : "approved"
       actor = String(cand.author_id ?? "")
       updatedAt = (candMs !== null ? msToIso(candMs) : null) ?? reqIso
       break
@@ -1076,7 +1079,7 @@ export async function resolveDecisionItem(
       const before = !isChannelApprovalId
         ? (store.db.prepare("SELECT message_id, status, plan_code, step_code FROM approvals WHERE message_id=?").get(key) as any)
         : (store.db.prepare(
-            "SELECT a.message_id, a.status, a.plan_code, a.step_code FROM approvals a JOIN messages m ON m.id = a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code='' AND m.deleted_at IS NULL ORDER BY a.message_id DESC LIMIT 1",
+            "SELECT a.message_id, a.status, a.plan_code, a.step_code FROM approvals a JOIN messages m ON m.id = a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code='' AND m.deleted_at IS NULL ORDER BY CASE WHEN a.status='pending' THEN 0 ELSE 1 END, a.message_id DESC LIMIT 1",
           ).get(CHANNEL_APPROVAL_CHANNEL_ID, key) as any)
       if (before) {
         const targetMessageId = String(before.message_id)
