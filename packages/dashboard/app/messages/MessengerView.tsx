@@ -795,9 +795,46 @@ function MessengerSettingsButton({
   const locale = useLocale()
   const t = useT()
   const [open, setOpen] = useState(false)
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null)
   const [themePref, setThemePref] = useState<ThemePreference>(DEFAULT_THEME_PREFERENCE)
   const [fontSize, setFontSize] = useState<FontSizeStep>(DEFAULT_FONT_SIZE_STEP)
   const containerRef = useRef<HTMLDivElement | null>(null)
+
+  const computeMenuPos = useCallback((): { top: number; left: number; maxHeight: number } | null => {
+    if (typeof window === "undefined") return null
+    const el = containerRef.current
+    if (!el) return null
+    const rect = el.getBoundingClientRect()
+    const menuWidth = Math.min(window.innerWidth >= 640 ? 320 : 288, window.innerWidth - 16)
+    const preferredLeft = compact ? rect.left : rect.right - menuWidth
+    const left = Math.round(Math.max(8, Math.min(preferredLeft, window.innerWidth - menuWidth - 8)))
+    const top = Math.round(Math.max(8, Math.min(rect.bottom + 8, window.innerHeight - 120)))
+    const maxHeight = Math.round(Math.max(112, window.innerHeight - top - 8))
+    return { top, left, maxHeight }
+  }, [compact])
+
+  useEffect(() => {
+    if (!open || typeof window === "undefined") {
+      setMenuPos(null)
+      return
+    }
+    const updatePosition = () => {
+      const next = computeMenuPos()
+      if (!next) return
+      setMenuPos((prev) =>
+        prev && prev.top === next.top && prev.left === next.left && prev.maxHeight === next.maxHeight
+          ? prev
+          : next,
+      )
+    }
+    updatePosition()
+    window.addEventListener("resize", updatePosition)
+    window.addEventListener("scroll", updatePosition, true)
+    return () => {
+      window.removeEventListener("resize", updatePosition)
+      window.removeEventListener("scroll", updatePosition, true)
+    }
+  }, [open, computeMenuPos, fontSize])
 
   useEffect(() => {
     const storedTheme = readThemePreference()
@@ -856,7 +893,11 @@ function MessengerSettingsButton({
         title={t("nav.settingsMenu")}
         aria-expanded={open}
         aria-haspopup="dialog"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          const next = !open
+          setOpen(next)
+          setMenuPos(next ? computeMenuPos() : null)
+        }}
         className={
           compact
             ? "w-7 h-7 inline-flex items-center justify-center rounded-md border border-neutral-800 text-neutral-300 hover:bg-neutral-900 hover:text-white transition-colors"
@@ -870,7 +911,14 @@ function MessengerSettingsButton({
           data-testid="nav-settings-menu"
           role="dialog"
           aria-label={t("nav.settingsMenuAria")}
-          className="absolute right-0 mt-2 w-72 sm:w-80 rounded-lg border border-neutral-800 bg-neutral-950 shadow-2xl p-3 space-y-3 z-50"
+          style={
+            menuPos
+              ? { top: `${menuPos.top}px`, left: `${menuPos.left}px`, maxHeight: `${menuPos.maxHeight}px` }
+              : undefined
+          }
+          className={`${
+            menuPos ? "fixed" : compact ? "absolute left-0 mt-2" : "absolute right-0 mt-2"
+          } w-[288px] sm:w-[320px] max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-neutral-800 bg-neutral-950 shadow-2xl p-3 space-y-3 z-50`}
         >
           <div className="space-y-2">
             <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">
