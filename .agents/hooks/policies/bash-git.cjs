@@ -7,12 +7,12 @@ function destructiveGit(command) {
 	const stripped = core.stripQuotesBlank(command);
 	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
 	const destructiveCommands = [
-		{ args: gitCommandArgs(command, "checkout"), check: (args) => args.includes("--"), label: "git checkout -- <file>" },
-		{ args: gitCommandArgs(command, "reset"), check: (args) => args.includes("--hard"), label: "git reset --hard" },
-		{ args: gitCommandArgs(command, "clean"), check: (args) => args.some((arg) => /^-[A-Za-z]*f[A-Za-z]*$/.test(arg)), label: "git clean -f" },
+		{ invocations: gitInvocations(command, "checkout"), check: (args) => args.includes("--"), label: "git checkout -- <file>" },
+		{ invocations: gitInvocations(command, "reset"), check: (args) => args.includes("--hard"), label: "git reset --hard" },
+		{ invocations: gitInvocations(command, "clean"), check: (args) => args.some((arg) => /^-[A-Za-z]*f[A-Za-z]*$/.test(arg)), label: "git clean -f" },
 	];
-	for (const { args, check, label } of destructiveCommands) {
-		if (args && check(args)) {
+	for (const { invocations, check, label } of destructiveCommands) {
+		if (invocations.some((inv) => check(inv.args))) {
 			return {
 				reason:
 					`[Harness] 파괴적 git 명령 차단: \`${label}\`\n` +
@@ -33,7 +33,10 @@ const MIN_PHASE_FOR_COMMIT = "sync_verify";
 
 /** commit-guard — block git commit before sync_verify */
 function commit(command, data) {
-	if (!command.match(/(?:^|[;&|\r\n])\s*git\s+commit\b/)) return null;
+	if (!/\bgit\b[\s\S]*\bcommit\b/.test(command)) return null;
+	const stripped = core.stripQuotesBlank(command);
+	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
+	if (!gitInvocations(command, "commit").length) return null;
 	const cwd = (data && data.cwd) || process.cwd();
 	const progressDir = path.join(cwd, ".agents", "progress");
 	if (!fs.existsSync(progressDir)) return null;
@@ -98,13 +101,17 @@ function joinDir(base, next) {
 	return path.isAbsolute(next) ? path.normalize(next) : path.join(base || ".", next);
 }
 
-function gitInvocationSingle(command, subcommand) {
+function gitInvocationsSingle(command, subcommand) {
 	const normalized = core.stripQuotesUnwrap(command);
-	const optionWithValue = new Set(["-c", "-C", "--config-env", "--git-dir", "--work-tree", "--namespace"]);
+	const optionWithValue = new Set([
+		"-c", "-C", "--config-env", "--git-dir", "--work-tree", "--namespace",
+		"--exec-path", "--super-prefix",
+	]);
 	const optionWithoutValue = new Set([
 		"-p", "--paginate", "-P", "--no-pager", "--bare", "--no-replace-objects",
 		"--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs",
 	]);
+	const results = [];
 	let cdDir = "";
 	for (const segment of normalized.split(/[;&|\r\n]+/)) {
 		const tokens = segment.trim().replace(/^[({\s]+/, "").replace(/[)}\s]+$/, "").split(/\s+/).filter(Boolean);
@@ -126,27 +133,33 @@ function gitInvocationSingle(command, subcommand) {
 				if (token === "--work-tree") { workTree = strip(tokens[j + 1]); j += 2; continue; }
 				if (/^--git-dir=\S+$/.test(token)) { gitDir = strip(token.slice(token.indexOf("=") + 1)); j += 1; continue; }
 				if (/^--work-tree=\S+$/.test(token)) { workTree = strip(token.slice(token.indexOf("=") + 1)); j += 1; continue; }
+				if (/^--(?:config-env|namespace|exec-path|super-prefix)=\S*$/.test(token)) { j += 1; continue; }
 				if (optionWithValue.has(token)) { j += 2; continue; }
-				if (optionWithoutValue.has(token) || /^--(?:config-env|namespace)=\S+$/.test(token)) { j += 1; continue; }
+				if (optionWithoutValue.has(token)) { j += 1; continue; }
 				break;
 			}
-			if (tokens[j] === subcommand) return { args: tokens.slice(j + 1), dir, gitDir, workTree };
+			if (tokens[j] === subcommand) {
+				results.push({ args: tokens.slice(j + 1), dir, gitDir, workTree });
+			}
 		}
 	}
-	return null;
+	return results;
+}
+
+/** Collect ALL matching `git <subcommand>` invocations across all segments and executable substitutions. */
+function gitInvocations(command, subcommand) {
+	const results = gitInvocationsSingle(command, subcommand);
+	if (core.extractExecutableSubstitutions) {
+		for (const sub of core.extractExecutableSubstitutions(command)) {
+			results.push(...gitInvocationsSingle(sub, subcommand));
+		}
+	}
+	return results;
 }
 
 /** Like gitCommandArgs, plus the directory the command runs in: earlier `cd <dir>` segments and `git -C <dir>` / `--git-dir` / `--work-tree`. */
 function gitInvocation(command, subcommand) {
-	const direct = gitInvocationSingle(command, subcommand);
-	if (direct) return direct;
-	if (core.extractExecutableSubstitutions) {
-		for (const sub of core.extractExecutableSubstitutions(command)) {
-			const nested = gitInvocationSingle(sub, subcommand);
-			if (nested) return nested;
-		}
-	}
-	return null;
+	return gitInvocations(command, subcommand)[0] || null;
 }
 
 const PROTECTED_BRANCHES_FILE = path.join(__dirname, "..", "..", "context", "push-protected-branches.json");
@@ -211,28 +224,35 @@ function pushScopeViolation(args, opts, target) {
 function gitPush(command, opts = {}) {
 	const stripped = core.stripQuotesBlank(command);
 	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
-	const invocation = gitInvocation(command, "push");
-	if (!invocation) return null;
-	const args = invocation.args;
-	const pushClause = ` ${args.join(" ")}`;
-	const isRemoteRefDelete = /(?:^|\s)--delete(?:=|\s|$)/.test(pushClause)
-		|| /(?:^|\s)-d(?:\s|$)/.test(pushClause)
-		|| /(?:^|\s)--(?:mirror|prune)(?:\s|$)/.test(pushClause)
-		|| /(?:^|\s)["']?:(?:refs\/(?:heads|tags)\/)?[^\s"';&|]+/.test(pushClause);
-	const isForce = /(?:^|\s)--force(?:-with-lease|-if-includes)?(?:=\S+)?(?:\s|$)/.test(pushClause)
-		|| /(?:^|\s)-(?!-)[A-Za-z]*f[A-Za-z]*(?:\s|$)/.test(pushClause)
-		|| /(?:^|\s)\+\S+/.test(pushClause);
-	if (!isRemoteRefDelete && !isForce) return pushScopeViolation(args, opts, invocation);
-	let remote = "", branch = "";
-	const positional = args.filter((arg) => !/^--?[A-Za-z]/.test(arg));
-	if (positional.length >= 1) remote = positional[0];
-	if (positional.length >= 2) branch = positional[1];
-	const remoteLabel = remote || "(default)";
-	const branchLabel = branch || "(current branch)";
-	if (isRemoteRefDelete) {
-		return { reason: `[Harness] ⚠️ REMOTE REF DELETE 차단\n리모트: ${remoteLabel}, 대상: ${branchLabel}\n\n원격 브랜치나 태그 삭제는 되돌리기 어려운 변경입니다.\n사용자에게 명시적으로 확인받으세요.` };
+	const invocations = gitInvocations(command, "push");
+	if (!invocations.length) return null;
+	for (const invocation of invocations) {
+		const args = invocation.args;
+		const pushClause = ` ${args.join(" ")}`;
+		const isRemoteRefDelete = /(?:^|\s)--delete(?:=|\s|$)/.test(pushClause)
+			|| /(?:^|\s)-d(?:\s|$)/.test(pushClause)
+			|| /(?:^|\s)--(?:mirror|prune)(?:\s|$)/.test(pushClause)
+			|| /(?:^|\s)["']?:(?:refs\/(?:heads|tags)\/)?[^\s"';&|]+/.test(pushClause);
+		const isForce = /(?:^|\s)--force(?:-with-lease|-if-includes)?(?:=\S+)?(?:\s|$)/.test(pushClause)
+			|| /(?:^|\s)-(?!-)[A-Za-z]*f[A-Za-z]*(?:\s|$)/.test(pushClause)
+			|| /(?:^|\s)\+\S+/.test(pushClause);
+		if (!isRemoteRefDelete && !isForce) {
+			const scopeHit = pushScopeViolation(args, opts, invocation);
+			if (scopeHit) return scopeHit;
+			continue;
+		}
+		let remote = "", branch = "";
+		const positional = args.filter((arg) => !/^--?[A-Za-z]/.test(arg));
+		if (positional.length >= 1) remote = positional[0];
+		if (positional.length >= 2) branch = positional[1];
+		const remoteLabel = remote || "(default)";
+		const branchLabel = branch || "(current branch)";
+		if (isRemoteRefDelete) {
+			return { reason: `[Harness] ⚠️ REMOTE REF DELETE 차단\n리모트: ${remoteLabel}, 대상: ${branchLabel}\n\n원격 브랜치나 태그 삭제는 되돌리기 어려운 변경입니다.\n사용자에게 명시적으로 확인받으세요.` };
+		}
+		return { reason: `[Harness] ⚠️ FORCE PUSH 차단\n리모트: ${remoteLabel}, 브랜치: ${branchLabel}\n\nForce push는 원격 히스토리를 덮어씁니다. 되돌리기 어려울 수 있습니다.\n사용자에게 명시적으로 확인받으세요.` };
 	}
-	return { reason: `[Harness] ⚠️ FORCE PUSH 차단\n리모트: ${remoteLabel}, 브랜치: ${branchLabel}\n\nForce push는 원격 히스토리를 덮어씁니다. 되돌리기 어려울 수 있습니다.\n사용자에게 명시적으로 확인받으세요.` };
+	return null;
 }
 
 

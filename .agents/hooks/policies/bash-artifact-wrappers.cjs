@@ -36,6 +36,8 @@ const NODE_TWO_ARG_FLAGS = new Set([
 	"--experimental-loader",
 	"--tsconfig",
 	"--env-file",
+	"--env-file-if-exists",
+	"--localstorage-file",
 	"--conditions",
 	"-C",
 ]);

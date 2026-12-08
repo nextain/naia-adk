@@ -470,6 +470,217 @@ function consumeHeredocBodies(text, afterNewlineIndex, pendingHeredocs, onUnquot
 	return cursor;
 }
 
+function scanCommandSubstEnd(text, openParenIndex) {
+	let depth = 1;
+	let j = openParenIndex + 1;
+	let iq = null;
+	let iAnsi = false;
+	const pendingHeredocs = [];
+	const caseStack = [];
+	let cmdPos = true;
+	const CMD_POS_WORDS = new Set(["if", "then", "elif", "else", "do", "while", "until", "!", "{"]);
+	while (j < text.length && depth > 0) {
+		const c = text[j];
+		if (iq) {
+			if ((iq === '"' || iAnsi) && c === "\\" && j + 1 < text.length) {
+				j += 2;
+				continue;
+			}
+			if (iq === '"' && c === "$" && text[j + 1] === "(") {
+				const end = scanCommandSubstEnd(text, j + 1);
+				if (end < 0) return -1;
+				j = end + 1;
+				continue;
+			}
+			if (iq === '"' && c === "`") {
+				j += 1;
+				while (j < text.length && text[j] !== "`") {
+					if (text[j] === "\\" && j + 1 < text.length) j += 2;
+					else j += 1;
+				}
+				if (j >= text.length) return -1;
+				j += 1;
+				continue;
+			}
+			if (c === iq) {
+				iq = null;
+				iAnsi = false;
+			}
+			j += 1;
+			continue;
+		}
+		if (c === "\\" && j + 1 < text.length) {
+			const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
+			if (top && top.phase === "pattern" && top.depth === depth) top.patternStarted = true;
+			cmdPos = false;
+			j += 2;
+			continue;
+		}
+		if (isShellCommentStart(text, j)) {
+			const nl = text.indexOf("\n", j);
+			if (nl < 0) return -1;
+			j = nl;
+			continue;
+		}
+		if (c === "<" && text[j + 1] === "<" && text[j + 2] !== "<" && text[j - 1] !== "<") {
+			const hd = parseHeredocStart(text, j);
+			if (hd) {
+				pendingHeredocs.push({ delim: hd.delim, stripTabs: hd.stripTabs, quoted: hd.quoted });
+				j = hd.end;
+				continue;
+			}
+		}
+		if (c === "\n") {
+			j += 1;
+			if (pendingHeredocs.length > 0) {
+				j = consumeHeredocBodies(text, j, pendingHeredocs);
+			}
+			cmdPos = true;
+			continue;
+		}
+		if (c === "$" && text[j + 1] === "'") {
+			const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
+			if (top && top.phase === "pattern" && top.depth === depth) top.patternStarted = true;
+			cmdPos = false;
+			iq = "'";
+			iAnsi = true;
+			j += 2;
+			continue;
+		}
+		if (c === "'" || c === '"') {
+			const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
+			if (top && top.phase === "pattern" && top.depth === depth) top.patternStarted = true;
+			cmdPos = false;
+			iq = c;
+			iAnsi = false;
+			j += 1;
+			continue;
+		}
+		if (c === "`") {
+			const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
+			if (top && top.phase === "pattern" && top.depth === depth) top.patternStarted = true;
+			cmdPos = false;
+			j += 1;
+			while (j < text.length && text[j] !== "`") {
+				if (text[j] === "\\" && j + 1 < text.length) j += 2;
+				else j += 1;
+			}
+			if (j >= text.length) return -1;
+			j += 1;
+			continue;
+		}
+		if (c === "$" && text[j + 1] === "(") {
+			const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
+			if (top && top.phase === "pattern" && top.depth === depth) top.patternStarted = true;
+			cmdPos = false;
+			const end = scanCommandSubstEnd(text, j + 1);
+			if (end < 0) return -1;
+			j = end + 1;
+			continue;
+		}
+		if (c === " " || c === "\t" || c === "\r") {
+			j += 1;
+			continue;
+		}
+		const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
+		if (top && top.depth === depth && top.phase === "body" && c === ";" && (text[j + 1] === ";" || text[j + 1] === "&")) {
+			j += text[j + 1] === ";" && text[j + 2] === "&" ? 3 : 2;
+			top.phase = "pattern";
+			top.patternParen = 0;
+			top.patternStarted = false;
+			cmdPos = true;
+			continue;
+		}
+		if (c === ";" || c === "&" || c === "|") {
+			if (top && top.depth === depth && top.phase === "pattern" && c === "|") {
+				top.patternStarted = true;
+				j += 1;
+				continue;
+			}
+			cmdPos = true;
+			j += 1;
+			continue;
+		}
+		if (c === "(") {
+			if (top && top.depth === depth && top.phase === "pattern") {
+				if (top.patternStarted) top.patternParen += 1;
+				else top.patternStarted = true;
+				j += 1;
+				continue;
+			}
+			depth += 1;
+			cmdPos = true;
+			j += 1;
+			continue;
+		}
+		if (c === ")") {
+			if (top && top.depth === depth && top.phase === "pattern") {
+				if (top.patternParen > 0) {
+					top.patternParen -= 1;
+				} else {
+					top.phase = "body";
+					cmdPos = true;
+				}
+				j += 1;
+				continue;
+			}
+			depth -= 1;
+			if (depth === 0) return j;
+			cmdPos = false;
+			j += 1;
+			continue;
+		}
+		if (/[A-Za-z_!{]/.test(c)) {
+			let k = j + 1;
+			while (k < text.length && !/[\s;&|<>()'"`\\]/.test(text[k])) k += 1;
+			const word = text.slice(j, k);
+			if (top && top.depth === depth) {
+				if (top.phase === "head") {
+					if (word === "in") {
+						top.phase = "pattern";
+						top.patternParen = 0;
+						top.patternStarted = false;
+					}
+					j = k;
+					continue;
+				}
+				if (top.phase === "pattern") {
+					if (word === "esac" && !top.patternStarted) {
+						caseStack.pop();
+						cmdPos = true;
+					} else {
+						top.patternStarted = true;
+					}
+					j = k;
+					continue;
+				}
+				if (top.phase === "body" && word === "esac" && cmdPos) {
+					caseStack.pop();
+					cmdPos = true;
+					j = k;
+					continue;
+				}
+			}
+			if (word === "case" && cmdPos) {
+				caseStack.push({ phase: "head", depth, patternParen: 0, patternStarted: false });
+				cmdPos = false;
+			} else if (CMD_POS_WORDS.has(word) && cmdPos) {
+				cmdPos = true;
+			} else {
+				cmdPos = false;
+			}
+			j = k;
+			continue;
+		}
+		if (top && top.depth === depth && top.phase === "pattern") {
+			top.patternStarted = true;
+		}
+		cmdPos = false;
+		j += 1;
+	}
+	return -1;
+}
+
 function extractUnquotedHeredocSubstitutions(body) {
 	const text = String(body || "");
 	const subs = [];
@@ -480,33 +691,10 @@ function extractUnquotedHeredocSubstitutions(body) {
 			continue;
 		}
 		if (ch === "$" && text[i + 1] === "(" && text[i + 2] !== "(") {
-			let depth = 1;
-			let j = i + 2;
-			let iq = null;
-			let iAnsi = false;
-			while (j < text.length && depth > 0) {
-				const c = text[j];
-				if (iq) {
-					if ((iq === '"' || iAnsi) && c === "\\" && j + 1 < text.length) { j += 2; continue; }
-					if (c === iq) { iq = null; iAnsi = false; }
-					j += 1;
-					continue;
-				}
-				if (c === "\\" && j + 1 < text.length) { j += 2; continue; }
-				if (isShellCommentStart(text, j)) {
-					const nl = text.indexOf("\n", j);
-					j = nl < 0 ? text.length : nl + 1;
-					continue;
-				}
-				if (c === "$" && text[j + 1] === "'") { iq = "'"; iAnsi = true; j += 2; continue; }
-				if (c === "'" || c === '"') { iq = c; iAnsi = false; j += 1; continue; }
-				if (c === "(") depth += 1;
-				else if (c === ")") depth -= 1;
-				j += 1;
-			}
-			const inner = depth === 0 ? text.slice(i + 2, j - 1).trim() : text.slice(i + 2).trim();
+			const end = scanCommandSubstEnd(text, i + 1);
+			const inner = (end >= 0 ? text.slice(i + 2, end) : text.slice(i + 2)).trim();
 			if (inner) subs.push(inner);
-			i = j - 1;
+			i = end >= 0 ? end : text.length;
 			continue;
 		}
 		if (ch === "`") {
@@ -1510,6 +1698,14 @@ function splitShellStatements(source) {
 				i += text[i + 1] === "\r" ? 2 : 1;
 				continue;
 			}
+			if (quote === '"' && character === "$" && text[i + 1] === "(") {
+				const end = scanCommandSubstEnd(text, i + 1);
+				if (end >= 0) {
+					current += text.slice(i, end + 1);
+					i = end;
+					continue;
+				}
+			}
 			current += character;
 			if ((quote === '"' || ansiC) && character === "\\" && i + 1 < text.length) {
 				current += text[++i];
@@ -1563,16 +1759,14 @@ function splitShellStatements(source) {
 		}
 		if ((character === "$" || character === "<" || character === ">") && text[i + 1] === "(") {
 			lastUnescapedRedir = null;
-			parenDepth += 1;
-			current += character + "(";
-			i += 1;
-			continue;
-		}
-		if (parenDepth > 0) {
-			lastUnescapedRedir = null;
-			if (character === "(") parenDepth += 1;
-			else if (character === ")") parenDepth -= 1;
-			current += character;
+			const end = scanCommandSubstEnd(text, i + 1);
+			if (end >= 0) {
+				current += text.slice(i, end + 1);
+				i = end;
+				continue;
+			}
+			current += text.slice(i);
+			i = text.length;
 			continue;
 		}
 		if (isShellCommentStart(text, i)) {
@@ -1722,28 +1916,10 @@ function extractCommandSubstitutions(source) {
 		const isCmdSub = ch === "$" && text[i + 1] === "(" && text[i + 2] !== "(";
 		const isProcSub = !quote && (ch === "<" || ch === ">") && text[i + 1] === "(";
 		if (isCmdSub || isProcSub) {
-			let depth = 1;
-			let j = i + 2;
-			let iq = null;
-			let iAnsi = false;
-			while (j < text.length && depth > 0) {
-				const c = text[j];
-				if (iq) {
-					if ((iq === '"' || iAnsi) && c === "\\" && j + 1 < text.length) { j += 2; continue; }
-					if (c === iq) { iq = null; iAnsi = false; }
-					j += 1;
-					continue;
-				}
-				if (c === "\\" && j + 1 < text.length) { j += 2; continue; }
-				if (c === "$" && text[j + 1] === "'") { iq = "'"; iAnsi = true; j += 2; continue; }
-				if (c === "'" || c === '"') { iq = c; iAnsi = false; j += 1; continue; }
-				if (c === "(") depth += 1;
-				else if (c === ")") depth -= 1;
-				j += 1;
-			}
-			const inner = depth === 0 ? text.slice(i + 2, j - 1).trim() : text.slice(i + 2).trim();
+			const end = scanCommandSubstEnd(text, i + 1);
+			const inner = (end >= 0 ? text.slice(i + 2, end) : text.slice(i + 2)).trim();
 			if (inner) subs.push(inner);
-			i = j - 1;
+			i = end >= 0 ? end : text.length;
 			continue;
 		}
 		if (ch === "`") {
@@ -1807,6 +1983,7 @@ function dangerousEnvInjection(envAssignments) {
 		if (!DANGEROUS_INJECTION_ENV_VARS.has(name)) continue;
 		const value = text.slice(eq + 1).replace(/^(?:"|')|(?:"|')$/g, "").trim();
 		if (!value) continue;
+		if (/[$`]/.test(value)) return true;
 		if (name === "NODE_OPTIONS") {
 			if (/(?:^|\s)(?:--import|--loader|--experimental-loader|--require|-r|--preload|--eval|-e|--print|-p)(?:=|\s|$)|data:/i.test(value)) {
 				return true;

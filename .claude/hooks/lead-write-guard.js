@@ -257,6 +257,7 @@ function scriptWrites(text) {
 	const src = String(text || "");
 	const out = [];
 	const vars = new Map();
+	const dynamicBunFileVars = new Set();
 	// 줄 단위/문장 단위로 앞에서 뒤로 훑어 변수 대입과 호출 시점의 값을 맞춘다.
 	const stmts = src.split(/(?:\r?\n|;)+/);
 	for (const rawLine of stmts) {
@@ -264,10 +265,13 @@ function scriptWrites(text) {
 		if (!line || line.startsWith("#") || line.startsWith("//")) continue;
 		const assignM = line.match(/^(?:(?:const|let|var|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(\+=|=)\s*([\s\S]+)$/);
 		if (assignM && !/^=/.test(assignM[3])) {
-			const val = evalScriptExpr(assignM[3].replace(/\s+(?:#|\/\/).*$/, ""), vars);
-			if (assignM[2] === "+=" && val !== null && vars.has(assignM[1])) { vars.set(assignM[1], vars.get(assignM[1]) + val); continue; }
-			if (val !== null) { vars.set(assignM[1], val); continue; }
+			const rhs = assignM[3].replace(/\s+(?:#|\/\/).*$/, "").trim();
+			const val = evalScriptExpr(rhs, vars);
+			if (assignM[2] === "+=" && val !== null && vars.has(assignM[1])) { vars.set(assignM[1], vars.get(assignM[1]) + val); dynamicBunFileVars.delete(assignM[1]); continue; }
+			if (val !== null) { vars.set(assignM[1], val); dynamicBunFileVars.delete(assignM[1]); continue; }
 			vars.delete(assignM[1]);
+			if (/^Bun\.file\s*\(/.test(rhs) || dynamicBunFileVars.has(rhs)) dynamicBunFileVars.add(assignM[1]);
+			else dynamicBunFileVars.delete(assignM[1]);
 		}
 		const calls = [];
 		for (let i = 0; i < line.length; i++) {
@@ -305,7 +309,7 @@ function scriptWrites(text) {
 				if (/[wax+]/.test(mode) && !/^(?:>|>>|\+>|\+<)/.test(mode)) { const p = ev(0); if (p) out.push(p); }
 				else if (args[1]) {
 					const pm = unquoteStr(args[1].trim());
-					if (pm && /^(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()]+)*$/.test(pm) && args[2]) { const p = ev(2); out.push(p || "."); }
+					if (pm && /^(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()\-]+)*$/.test(pm) && args[2]) { const p = ev(2); out.push(p || "."); }
 					else if (pm && /^(?:>|>>|\+>|\+<)/.test(pm)) out.push(pm.replace(/^(?:>|>>|\+>|\+<)\s*/, "").trim());
 				}
 			} else if (call.fn === "Bun.file") {
@@ -327,12 +331,16 @@ function scriptWrites(text) {
 						if (dst) out.push(dst);
 					} else out.push(p);
 				}
-			} else if (/^([A-Za-z_][A-Za-z0-9_]*)\.(write_text|write_bytes|unlink|rmdir|touch|open|rename|replace|writer|delete)$/.test(call.fn) && vars.has(call.fn.split(".")[0])) {
+			} else if (/^([A-Za-z_][A-Za-z0-9_]*)\.(write_text|write_bytes|unlink|rmdir|touch|open|rename|replace|writer|delete)$/.test(call.fn) && (vars.has(call.fn.split(".")[0]) || dynamicBunFileVars.has(call.fn.split(".")[0]))) {
 				const [obj, meth] = call.fn.split(".");
-				const p = vars.get(obj);
-				if (meth === "open") { if (/[wax+]/.test(evMode(0))) out.push(p); }
-				else if (meth === "rename" || meth === "replace") { out.push(p); const dst = ev(0); if (dst) out.push(dst); }
-				else out.push(p);
+				if (dynamicBunFileVars.has(obj)) {
+					if (/^(?:writer|delete|unlink)$/.test(meth)) out.push(".");
+				} else {
+					const p = vars.get(obj);
+					if (meth === "open") { if (/[wax+]/.test(evMode(0))) out.push(p); }
+					else if (meth === "rename" || meth === "replace") { out.push(p); const dst = ev(0); if (dst) out.push(dst); }
+					else out.push(p);
+				}
 			} else if (call.fn === "Bun.write" || tailFn === "createSync" || (tailFn === "create" && (!call.fn.includes(".") || /^(?:fs|promises|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.create")))) {
 				const p = ev(0);
 				if (p) out.push(p);

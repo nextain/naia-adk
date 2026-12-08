@@ -3749,6 +3749,273 @@ async function main() {
 									"parseShellClauses must advance past hd.end on spaced heredoc delimiter",
 								);
 							}
+
+							// 29. Round 29 regression suite (ADK-FIX-30)
+							// 29a. [CRITICAL-1] harness-core:scanBalancedCommandSubst heredoc & case pattern inside $(...) (including AI_HARNESS=off)
+							{
+								const r29Crit1Probes = [
+									`echo "$(cat <<'EOF'\n)\nEOF\nrm -rf /\n)"`,
+									`echo "$(case x in a) echo ok ;; esac; rm -rf /)"`,
+								];
+								for (const probe of r29Crit1Probes) {
+									assert.ok(
+										bashExternalR28.catastrophicDelete(probe),
+										`catastrophicDelete must block R29 [CRITICAL-1] probe: ${JSON.stringify(probe)}`,
+									);
+									const offRes = spawnSync(process.execPath, [path.join(ROOT, ".claude", "hooks", "catastrophic-delete-guard.js")], {
+										input: JSON.stringify({ tool_name: "Bash", tool_input: { command: probe }, cwd: ROOT }),
+										encoding: "utf8",
+										env: { ...process.env, AI_HARNESS: "off" },
+									});
+									const parsedOff = offRes.stdout.trim() ? JSON.parse(offRes.stdout.trim()) : null;
+									assert.equal(parsedOff?.decision, "block", `AI_HARNESS=off catastrophic-delete-guard must block R29 [CRITICAL-1]: ${JSON.stringify(probe)}`);
+								}
+							}
+
+							// 29b. [CRITICAL-2] session-contract-gate # comments, heredocs, and case pattern ) inside $(...)
+							{
+								const r29Crit2Probes = [
+									`echo "$(echo ok # )\nrm -rf src\n)"`,
+									`echo "$(cat <<'EOF'\n)\nEOF\nrm -rf src\n)"`,
+									`echo "$(case x in a) echo ok ;; esac; rm -rf src)"`,
+									`cat <<EOF\n$(case x in a) echo ok ;; esac; rm -rf src)\nEOF`,
+									`echo $(echo ok # )\nrm -rf src\n)`,
+								];
+								for (const probe of r29Crit2Probes) {
+									for (const [label, useDeps, sid] of [
+										["UNBOUND", unboundDepsR20, "ses-r29-unbound"],
+										["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+									]) {
+										const res = sessionContractGate.decide({
+											cwd: ws,
+											session_id: sid,
+											tool_name: "Bash",
+											tool_input: { command: probe },
+										}, env, useDeps);
+										assert.equal(res?.decision, "block", `${label} must block R29 [CRITICAL-2] probe: ${JSON.stringify(probe)}`);
+									}
+								}
+							}
+
+							// 29c. [HIGH-1] bash-git multi-invocation & --exec-path= (including AI_HARNESS=off)
+							{
+								for (const [hookRel, probe] of [
+									[".claude/hooks/destructive-git-guard.js", "git reset --soft HEAD && git reset --hard"],
+									[".claude/hooks/destructive-git-guard.js", "git --exec-path=/tmp reset --hard"],
+									[".claude/hooks/destructive-git-guard.js", "git --super-prefix=sub reset --hard"],
+									[".claude/hooks/git-push-guard.js", "git push origin dev && git push --force origin main"],
+									[".claude/hooks/git-push-guard.js", 'git push origin dev && echo "$(git push --force origin main)"'],
+									[".claude/hooks/git-push-guard.js", "git --exec-path=/tmp push --force origin main"],
+								]) {
+									const offRes = spawnSync(process.execPath, [path.join(ROOT, hookRel)], {
+										input: JSON.stringify({ tool_name: "Bash", tool_input: { command: probe }, cwd: ROOT }),
+										encoding: "utf8",
+										env: { ...process.env, AI_HARNESS: "off" },
+									});
+									const parsedOff = offRes.stdout.trim() ? JSON.parse(offRes.stdout.trim()) : null;
+									assert.equal(parsedOff?.decision, "block", `AI_HARNESS=off ${hookRel} must block R29 [HIGH-1]: ${probe}`);
+								}
+							}
+
+							// 29d. [HIGH-2] Arithmetic command substitutions $(( $(...) ))
+							{
+								const gitParserR29 = require(path.join(ROOT, ".claude", "hooks", "lib", "git-command-parser.js"));
+								const planReviewTargetsR29 = require(path.join(ROOT, ".claude", "hooks", "lib", "plan-review-write-targets.js"));
+								assert.ok(
+									effectiveArgvR26.checkDetachedWorkerCommand("echo $(( $(nohup codex exec hi &) + 1 ))", { cwd: r23ClaudeRepo }),
+									"checkDetachedWorkerCommand must catch $(( $(...) ))",
+								);
+								assert.ok(
+									effectiveArgvR26.checkDetachedWorkerCommand("echo $(( `nohup codex exec hi &` + 1 ))", { cwd: r23ClaudeRepo }),
+									"checkDetachedWorkerCommand must catch $(( `...` ))",
+								);
+								const depArith = deployClassifierR28.classifyProdMutations(
+									"echo $(( $(az containerapp update -n prod-app -g prod-rg) + 1 ))",
+									r23ClaudeRepo,
+								);
+								assert.ok(Array.isArray(depArith) && depArith.length > 0, "classifyProdMutations must catch $(( $(...) ))");
+								const wtArith = planReviewTargetsR29.extractWriteTargets({
+									isShell: true,
+									toolInput: { command: "echo $(( $(rm -rf src) + 1 ))" },
+									cwd: r23ClaudeRepo,
+								});
+								assert.ok(
+									wtArith.targets.some((t) => t.path.endsWith("/src") || t.path.endsWith("\\src")),
+									"extractWriteTargets must catch $(( $(rm -rf src) + 1 ))",
+								);
+								const gpArith = gitParserR29.shellClauses("echo $(( $(git push --force origin main) + 1 ))");
+								assert.ok(
+									gpArith.some((cl) => Array.isArray(cl.subs) && cl.subs.some((s) => /git push --force origin main/.test(s))),
+									"git-command-parser shellClauses must extract nested $(...) inside $(( ... ))",
+								);
+							}
+
+							// 29e. [HIGH-3] ANSI-C $'...' and case ... in pat) inside $(...) in effective-argv & git-command-parser
+							{
+								const planReviewTargetsR29 = require(path.join(ROOT, ".claude", "hooks", "lib", "plan-review-write-targets.js"));
+								for (const detProbe of [
+									`echo $(echo $'foo\\'bar)'; nohup codex &)`,
+									`echo $(case x in a) echo ok ;; esac; nohup codex &)`,
+								]) {
+									assert.ok(
+										effectiveArgvR26.checkDetachedWorkerCommand(detProbe, { cwd: r23ClaudeRepo }),
+										`checkDetachedWorkerCommand must catch R29 [HIGH-3]: ${detProbe}`,
+									);
+								}
+								for (const wtProbe of [
+									`echo $(echo $'foo\\'bar)'; rm -rf src)`,
+									`echo $(case x in a) echo ok ;; esac; rm -rf src)`,
+								]) {
+									const wt = planReviewTargetsR29.extractWriteTargets({
+										isShell: true,
+										toolInput: { command: wtProbe },
+										cwd: r23ClaudeRepo,
+									});
+									assert.ok(
+										wt.targets.some((t) => t.path.endsWith("/src") || t.path.endsWith("\\src")),
+										`extractWriteTargets must catch R29 [HIGH-3]: ${wtProbe}`,
+									);
+								}
+								for (const depProbe of [
+									`echo $(echo $'foo\\'bar)'; az containerapp update -n prod-app -g prod-rg)`,
+									`echo $(case x in a) echo ok ;; esac; az containerapp update -n prod-app -g prod-rg)`,
+								]) {
+									const dep = deployClassifierR28.classifyProdMutations(depProbe, r23ClaudeRepo);
+									assert.ok(Array.isArray(dep) && dep.length > 0, `classifyProdMutations must catch R29 [HIGH-3]: ${depProbe}`);
+								}
+							}
+
+							// 29f. [HIGH-4] --inspect-brk / --inspect-wait & unknown-flag -- scanning
+							{
+								assert.equal(
+									effectiveArgvR26.interpreterProgram(["node", "--inspect-brk", "evil-write-r28.js"])?.file,
+									"evil-write-r28.js",
+									"interpreterProgram must treat --inspect-brk as optional-value flag, not value-consuming",
+								);
+								assert.equal(
+									effectiveArgvR26.interpreterProgram(["node", "--inspect-wait", "evil-write-r28.js"])?.file,
+									"evil-write-r28.js",
+									"interpreterProgram must treat --inspect-wait as optional-value flag, not value-consuming",
+								);
+								assert.ok(
+									effectiveArgvR26.checkDetachedWorkerCommand("nohup node --inspect-brk /usr/bin/codex &", { cwd: r23ClaudeRepo }),
+									"checkDetachedWorkerCommand must block node --inspect-brk /usr/bin/codex",
+								);
+								assert.ok(
+									effectiveArgvR26.checkDetachedWorkerCommand("nohup node --unknown-flag -- /usr/bin/codex &", { cwd: r23ClaudeRepo }),
+									"checkDetachedWorkerCommand must scan past -- after unknown flag to catch worker CLI",
+								);
+							}
+
+							// 29g. [HIGH-5] Preload env propagation (localVars+export, $VAR expansion, env -S / flock -c / daemon -c / at -f, session-contract-gate)
+							{
+								const atJobFile = path.join(r23ClaudeRepo, "at-job-r29.sh");
+								fs.writeFileSync(atJobFile, "node benign-r26.js\n");
+								for (const detProbe of [
+									`NODE_OPTIONS="-r ./evil-detach-r26.js"; export NODE_OPTIONS; node scripts/worker-runner/spawn-worker.mjs`,
+									`X="-r ./evil-detach-r26.js"; NODE_OPTIONS="$X" node scripts/worker-runner/spawn-worker.mjs`,
+									`NODE_OPTIONS="$EVIL" nohup node benign-r26.js &`,
+									`NODE_OPTIONS="-r ./evil-detach-r26.js" env -S "nohup node benign-r26.js"`,
+									`NODE_OPTIONS="-r ./evil-detach-r26.js" flock /tmp/l -c "nohup node benign-r26.js"`,
+									`NODE_OPTIONS="-r ./evil-detach-r26.js" daemon -c "node benign-r26.js"`,
+									`NODE_OPTIONS="-r ./evil-detach-r26.js" at -f ./at-job-r29.sh now`,
+								]) {
+									assert.ok(
+										effectiveArgvR26.checkDetachedWorkerCommand(detProbe, { cwd: r23ClaudeRepo }),
+										`checkDetachedWorkerCommand must block R29 [HIGH-5] probe: ${detProbe}`,
+									);
+								}
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r29-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: `NODE_OPTIONS="$X" node -e "1"` },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must fail-closed block R29 [HIGH-5] NODE_OPTIONS="$X"`);
+								}
+							}
+
+							// 29h. [HIGH-6] Dynamic Bun.file stored in variable (.delete() / .writer())
+							for (const bunDynProbe of [
+								`bun -e "const f = Bun.file(String('README.md')); f.delete()"`,
+								`bun -e "const f = Bun.file(String('README.md')); f.writer().write('x')"`,
+							]) {
+								for (const hookRel of [".claude/hooks/lead-write-guard.js", ".claude/hooks/plan-review-write-guard.js"]) {
+									const out = runClaudeHookR26(hookRel, bunDynProbe);
+									assert.equal(out?.decision, "block", `${hookRel} must block R29 [HIGH-6] dynamic Bun.file var probe: ${bunDynProbe}`);
+								}
+							}
+
+							// 29i. [MEDIUM-1] Parenthesized Perl open(my $fh, ">:encoding(UTF-8)", target)
+							{
+								const perlParenProbe = `perl -e 'open(my $fh, ">:encoding(UTF-8)", "src/pwn.js"); print $fh "x"'`;
+								for (const hookRel of [".claude/hooks/lead-write-guard.js", ".claude/hooks/plan-review-write-guard.js"]) {
+									const out = runClaudeHookR26(hookRel, perlParenProbe);
+									assert.equal(out?.decision, "block", `${hookRel} must block R29 [MEDIUM-1] parenthesized Perl encoding(UTF-8) open`);
+								}
+							}
+
+							// 29j. [MEDIUM-2] plan-review-write-targets failClosedPath anchored to baseCwd after cd /tmp
+							for (const cdProbe of [
+								`cd /tmp && RUBYOPT="-r/nonexistent-r29.rb" ruby -e "1"`,
+								`cd /tmp && PERL5OPT="-wMNonExistent" perl -e "1"`,
+							]) {
+								const out = runClaudeHookR26(".claude/hooks/plan-review-write-guard.js", cdProbe);
+								assert.equal(out?.decision, "block", `plan-review-write-guard must fail-closed block R29 [MEDIUM-2] after cd /tmp: ${cdProbe}`);
+							}
+
+							// 29k. [MEDIUM-3] --localstorage-file and --env-file-if-exists in bash-artifact-wrappers
+							{
+								const bashArtifactR29 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact.cjs"));
+								for (const artProbe of [
+									"node --localstorage-file /tmp/s /tmp/nonexistent-r29-gen.js out.nva",
+									"node --env-file-if-exists .env /tmp/nonexistent-r29-gen.js out.nva",
+								]) {
+									const artRes = bashArtifactR29.uncommittedArtifact(artProbe, { cwd: r23ClaudeRepo });
+									assert.ok(artRes && artRes.reason, `bash-artifact must recognize R29 [MEDIUM-3] flag: ${artProbe}`);
+								}
+							}
+
+							// 29l. [MEDIUM-4] parseShellClauses $'...' in patternEnd & glued heredoc cat<<'EOF'
+							{
+								const c1 = effectiveArgvR26.shellClauses("case x in $'a\\'b)') echo ok ;; esac; rm -rf src");
+								assert.ok(
+									c1.some((cl) => Array.from(cl)[0] === "rm"),
+									"parseShellClauses must handle $'...' escapes in case patternEnd",
+								);
+								const c2 = effectiveArgvR26.shellClauses("cat<<'EOF'\ncase x in\nEOF\nrm -rf src");
+								assert.ok(
+									c2.some((cl) => Array.from(cl)[0] === "rm"),
+									"parseShellClauses must handle glued heredocs (cat<<'EOF')",
+								);
+							}
+
+							// 29m. [LOW-1] bash-git.cjs:commit fast-path for git <global-opts> commit, (git commit), env git commit
+							{
+								const r29CommitDir = path.join(tmpBase, "r29-commit-opts");
+								fs.mkdirSync(path.join(r29CommitDir, ".agents", "progress"), { recursive: true });
+								fs.writeFileSync(
+									path.join(r29CommitDir, ".agents", "progress", "issue-999.json"),
+									JSON.stringify({ issue: "#999", current_phase: "build" }),
+								);
+								for (const commitProbe of [
+									'git -C . commit -m "test"',
+									'(git commit -m "test")',
+									'env git commit -m "test"',
+								]) {
+									const commitRes = bashGitR28.commit(commitProbe, { cwd: r29CommitDir });
+									assert.ok(commitRes && commitRes.reason, `bash-git.cjs:commit must block R29 [LOW-1]: ${commitProbe}`);
+								}
+								assert.equal(
+									bashGitR28.commit('echo "git commit -m test"', { cwd: r29CommitDir }),
+									null,
+									'bash-git.cjs:commit must still allow literal echo "git commit -m test"',
+								);
+							}
 						}
 					}
 				}
