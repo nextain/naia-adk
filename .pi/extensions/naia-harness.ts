@@ -40,9 +40,18 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import * as path from "node:path";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 
-const require = createRequire(__filename);
-const WS = path.resolve(__dirname, "..", ".."); // .pi/extensions → ws
+const CURRENT_FILE =
+	typeof __filename === "string" && path.isAbsolute(__filename)
+		? __filename
+		: fileURLToPath(import.meta.url);
+const CURRENT_DIR =
+	typeof __dirname === "string" && path.isAbsolute(__dirname)
+		? __dirname
+		: path.dirname(CURRENT_FILE);
+const require = createRequire(CURRENT_FILE);
+const WS = path.resolve(CURRENT_DIR, "..", ".."); // .pi/extensions → ws
 const core = require(path.join(WS, ".agents", "hooks", "core", "harness-core.js"));
 const bash = require(path.join(WS, ".agents", "hooks", "policies", "bash.js"));
 const edit = require(path.join(WS, ".agents", "hooks", "policies", "edit.js"));

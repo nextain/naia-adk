@@ -14,7 +14,7 @@ try {
 	process.exit(0);
 }
 
-H.start((command) => P.catastrophicDelete(command), {
+H.start((command, data) => P.catastrophicDelete(command, data), {
 	failClosed: true,
 	failClosedReason: "[Harness] Catastrophic delete policy could not be verified (fail-closed).",
 });

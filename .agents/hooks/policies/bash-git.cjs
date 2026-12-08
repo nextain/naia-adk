@@ -210,7 +210,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 			if (head === "su" || head === "runuser") {
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
-					if (fl === "--") break;
+					if (fl === "--") continue;
 					const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 					if (shortC || fl === "--command" || fl === "--session-command") {
 						const cmdStr = (shortC && shortC[1]) ? shortC[1] : (k + 1 < tokens.length ? tokens[k + 1] : "");
@@ -223,6 +223,25 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 						break;
 					}
 					if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(fl)) { k++; continue; }
+				}
+				continue;
+			}
+			if (head === "start-stop-daemon") {
+				let execBin = "";
+				let execArgs = [];
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") { execArgs = tokens.slice(k + 1); break; }
+					if ((fl === "-x" || fl === "--exec") && k + 1 < tokens.length) { execBin = tokens[++k]; continue; }
+					if (fl.startsWith("--exec=")) { execBin = fl.slice("--exec=".length); continue; }
+					if (/^-x.+/.test(fl)) { execBin = fl.slice(2); continue; }
+					if ((fl === "-a" || fl === "--startas") && k + 1 < tokens.length) { const v = tokens[++k]; if (!execBin) execBin = v; continue; }
+					if (fl.startsWith("--startas=")) { if (!execBin) execBin = fl.slice("--startas=".length); continue; }
+					if (/^-a.+/.test(fl)) { if (!execBin) execBin = fl.slice(2); continue; }
+					if (/^(?:-d|-p|-n|-u|-g|-c|-r|-N|-P|-I|-k|-O|-s|-R|--chdir|--pidfile|--name|--user|--group|--chuid|--chroot|--nicelevel|--procsched|--iosched|--umask|--output|--signal|--retry)$/.test(fl)) { k++; continue; }
+				}
+				if (execBin) {
+					results.push(...gitInvocationsSingle([execBin, ...execArgs].map(gitShellQuoteTok).join(" "), subcommand, depth + 1));
 				}
 				continue;
 			}
@@ -404,6 +423,60 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 						if (piped.payload) results.push(...gitInvocationsSingle(piped.payload, subcommand, depth + 1));
 						if (piped.heredocs) {
 							for (const hdBody of piped.heredocs) results.push(...gitInvocationsSingle(hdBody, subcommand, depth + 1));
+						}
+					}
+				}
+			} else if (/^(?:python(?:\d+(?:\.\d+)?)?|node(?:js)?|ruby|perl|php|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head)) {
+				const scriptPayloads = [];
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					if (/^(?:-c|-e|-E|-r|-R|-p|--eval|--print)$/.test(fl) && k + 1 < tokens.length) {
+						scriptPayloads.push(tokens[++k]);
+						continue;
+					}
+					if (fl.startsWith("--eval=")) { scriptPayloads.push(fl.slice("--eval=".length)); continue; }
+					if (fl.startsWith("--print=")) { scriptPayloads.push(fl.slice("--print=".length)); continue; }
+					if (/^\d*<<<$/.test(fl) && k + 1 < tokens.length) {
+						scriptPayloads.push(tokens[++k]);
+						continue;
+					}
+					const gluedHere = fl.match(/^\d*<<<([\s\S]+)$/);
+					if (gluedHere) scriptPayloads.push(gluedHere[1]);
+				}
+				if (Array.isArray(rawClause.heredocs) && rawClause.heredocs.length > 0) {
+					for (const hdBody of rawClause.heredocs) scriptPayloads.push(String(hdBody || ""));
+				}
+				if (cIdx > 0 && rawClause.piped) {
+					const piped = gitExtractPipedPayload(clauses, cIdx);
+					if (piped) {
+						if (piped.payload) scriptPayloads.push(piped.payload);
+						if (piped.heredocs) {
+							for (const hdBody of piped.heredocs) scriptPayloads.push(String(hdBody || ""));
+						}
+					}
+				}
+				for (const code of scriptPayloads) {
+					if (!code) continue;
+					const arrayRe = /\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+)\]/g;
+					let am;
+					while ((am = arrayRe.exec(code)) !== null) {
+						const parts = [];
+						const itemRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
+						let im;
+						while ((im = itemRe.exec(am[1])) !== null) {
+							parts.push(im[1] !== undefined ? im[1] : im[2]);
+						}
+						if (parts.length > 0 && /(?:^|[\\/])git(?:\.exe)?$/i.test(parts[0])) {
+							results.push(...gitInvocationsSingle(parts.map(gitShellQuoteTok).join(" "), subcommand, depth + 1));
+						}
+					}
+					const strRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|`([^`\\]*(?:\\.[^`\\]*)*)`/g;
+					let sm;
+					while ((sm = strRe.exec(code)) !== null) {
+						const lit = sm[1] !== undefined ? sm[1] : (sm[2] !== undefined ? sm[2] : sm[3]);
+						if (lit && /(?:^|[^A-Za-z0-9_])git\b/i.test(lit)) {
+							results.push(...gitInvocationsSingle(lit, subcommand, depth + 1));
 						}
 					}
 				}

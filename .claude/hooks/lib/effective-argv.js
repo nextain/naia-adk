@@ -674,7 +674,10 @@ function expandClause(tokens, depth = 0, inherited = []) {
 	} else if (head === "su" || head === "script" || head === "runuser") {
 		for (let k = 0; k < rest.length; k++) {
 			const a = rest[k];
-			if (a === "--") break;
+			if (a === "--") {
+				if (head === "script") break;
+				continue;
+			}
 			if (a.startsWith("--command=") || a.startsWith("--session-command=")) {
 				out.push(...nested(a.slice(a.indexOf("=") + 1), depth, assigns));
 				break;
@@ -688,6 +691,9 @@ function expandClause(tokens, depth = 0, inherited = []) {
 				const cmdStr = shortC[1] || rest[k + 1];
 				if (cmdStr !== undefined) out.push(...nested(cmdStr, depth, assigns));
 				break;
+			}
+			if ((head === "su" || head === "runuser") && /^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(a)) {
+				k++;
 			}
 		}
 	} else if (head === "at" || head === "batch") {
@@ -1510,7 +1516,7 @@ function sedInPlace(argv) {
 }
 
 /** 셸이 아닌 해석기(node, python …)가 돌리는 프로그램. { file } | { text } | undefined(프로그램 없음이거나 문법 검사만). */
-const INTERP = /(?:^|\/)(?:node|nodejs|python(?:\d+(?:\.\d+)?)?|deno|bun|tsx|ts-node(?:-esm)?|perl|ruby)$/;
+const INTERP = /(?:^|\/)(?:node|nodejs|python(?:\d+(?:\.\d+)?)?|deno|bun|tsx|ts-node(?:-esm)?|perl|ruby|pwsh|powershell)(?:\.exe)?$/i;
 /** 해석기 이름에 맞는 인라인 코드 옵션. 한 글자 옵션을 묶어 쓴 꼴(-pe, -Bc, -uc, -ne)과 붙여 쓴 꼴(-uc"...", -we"...")도 받는다. */
 function codeFlag(head) {
 	if (/^python/.test(head)) return /^-[A-Za-z]*c$/;
@@ -1722,6 +1728,26 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 		else if (/^<[^<>&(]/.test(x)) stdinFile = x.slice(1);
 	});
 	const head = path.basename(argv[0]);
+	const headLower = head.toLowerCase().replace(/\.exe$/, "");
+	if (headLower === "pwsh" || headLower === "powershell") {
+		for (let k = 1; k < argv.length; k++) {
+			const a = argv[k];
+			if (/^-(?:encodedcommand|enc|e)$/i.test(a)) {
+				return { text: "Invoke-Expression", ps: true, opaque: true };
+			}
+			if (/^-(?:c|command)$/i.test(a)) {
+				return { text: argv.slice(k + 1).join(" "), ps: true };
+			}
+			if (/^-(?:f|file)$/i.test(a) && k + 1 < argv.length) {
+				return argv[k + 1] === "-"
+					? { text: (heredocs || []).join("\n"), ps: true, opaque: !(heredocs && heredocs.length) }
+					: { file: argv[k + 1], ps: true };
+			}
+		}
+		if (heredocs && heredocs.length) return { text: heredocs.join("\n"), ps: true };
+		if (stdinFile) return { file: stdinFile, ps: true };
+		return undefined;
+	}
 	const py = head.startsWith("python");
 	const isJsRuntime = /^(?:node|nodejs|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head);
 	const valueFlags = interpValueFlags(head);
@@ -4797,7 +4823,10 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 		if (headBase === "su" || headBase === "script" || headBase === "runuser") {
 			for (let k = 1; k < rest.length; k++) {
 				const f = rest[k];
-				if (f === "--") break;
+				if (f === "--") {
+					if (headBase === "script") break;
+					continue;
+				}
 				if ((f === "-c" || f === "--command" || f === "--session-command") && rest[k + 1]) {
 					const hit = recurse(rest[k + 1], effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 					if (hit) return hit;
@@ -4816,6 +4845,9 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 						if (hit) return hit;
 					}
 					break;
+				}
+				if ((headBase === "su" || headBase === "runuser") && /^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(f)) {
+					k++;
 				}
 			}
 			continue;
