@@ -736,14 +736,129 @@ function unwrapPipeStageTokens(tokens) {
 			if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
 			break;
 		}
-		if (head === "command" || head === "nohup" || head === "nice" || head === "stdbuf" || head === "time") {
+		if (head === "sudo") {
 			let i = 1;
 			while (i < cur.length) {
 				const tk = cur[i];
 				if (tk === "--") { i++; break; }
+				if (/^--(?:user|other-user|group|close-from|chdir|host|prompt|role|chroot|type|command-timeout)$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
+				if (tk.startsWith("--")) { i++; continue; }
+				if (tk.startsWith("-") && tk.length > 1) {
+					let advance = 1;
+					for (let j = 1; j < tk.length; j++) {
+						if ("RTtChruUgpD".includes(tk[j])) {
+							if (j + 1 >= tk.length && i + 1 < cur.length) advance = 2;
+							break;
+						}
+					}
+					i += advance;
+					continue;
+				}
+				break;
+			}
+			if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
+			break;
+		}
+		if (head === "doas") {
+			let i = 1;
+			while (i < cur.length) {
+				const tk = cur[i];
+				if (tk === "--") { i++; break; }
+				if (tk.startsWith("-") && !tk.startsWith("--") && tk.length > 1) {
+					let advance = 1;
+					for (let j = 1; j < tk.length; j++) {
+						if (tk[j] === "u" || tk[j] === "C") {
+							if (j + 1 >= tk.length && i + 1 < cur.length) advance = 2;
+							break;
+						}
+					}
+					i += advance;
+					continue;
+				}
+				if (tk.startsWith("-")) { i++; continue; }
+				break;
+			}
+			if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
+			break;
+		}
+		if (head === "timeout") {
+			let i = 1;
+			while (i < cur.length) {
+				const tk = cur[i];
+				if (tk === "--") { i++; break; }
+				if (/^(?:-s|--signal|-k|--kill-after)$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
+				if (tk.startsWith("-")) { i++; continue; }
+				break;
+			}
+			if (i < cur.length) i++; // DURATION positional
+			if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
+			break;
+		}
+		if (head === "flock") {
+			let i = 1;
+			while (i < cur.length) {
+				const tk = cur[i];
+				if (tk === "--") { i++; break; }
+				if (/^(?:-w|--wait|--timeout|-E|--conflict-exit-code)$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
+				if (tk.startsWith("-")) { i++; continue; }
+				break;
+			}
+			if (i < cur.length) i++; // lock file or fd
+			while (i < cur.length && cur[i].startsWith("-")) {
+				const tk = cur[i];
+				if (tk === "--") { i++; break; }
+				if (/^(?:-w|--wait|--timeout|-E|--conflict-exit-code)$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
+				i++;
+			}
+			if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
+			break;
+		}
+		if (head === "taskset") {
+			let i = 1;
+			let cpuList = false;
+			let pidMode = false;
+			while (i < cur.length) {
+				const tk = cur[i];
+				if (tk === "--") { i++; break; }
+				if (tk === "-p" || tk === "--pid") { pidMode = true; i++; continue; }
+				if ((tk === "-c" || tk === "--cpu-list") && i + 1 < cur.length) { cpuList = true; i += 2; continue; }
+				if (tk.startsWith("--cpu-list=") || /^-(?!-)[A-Za-bd-z]*c/.test(tk)) { cpuList = true; i++; continue; }
+				if (tk.startsWith("-")) { i++; continue; }
+				break;
+			}
+			if (pidMode) break;
+			if (!cpuList && i < cur.length) i++; // hex mask positional
+			if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
+			break;
+		}
+		if (head === "chrt") {
+			let i = 1;
+			let pidMode = false;
+			while (i < cur.length) {
+				const tk = cur[i];
+				if (tk === "--") { i++; break; }
+				if (tk === "-p" || tk === "--pid" || tk === "-m" || tk === "--max") { pidMode = true; i++; continue; }
+				if (/^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline)$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
+				if (tk.startsWith("-")) { i++; continue; }
+				break;
+			}
+			if (pidMode) break;
+			if (i < cur.length && /^\d+$/.test(cur[i])) i++; // priority positional
+			if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
+			break;
+		}
+		if (head === "command" || head === "builtin" || head === "exec" || head === "nohup" || head === "setsid" || head === "nice" || head === "stdbuf" || head === "time" || head === "ionice" || head === "daemonize" || head === "systemd-run") {
+			let i = 1;
+			while (i < cur.length) {
+				const tk = cur[i];
+				if (tk === "--") { i++; break; }
+				if (head === "exec" && tk === "-a" && i + 1 < cur.length) { i += 2; continue; }
 				if (head === "nice" && (tk === "-n" || tk === "--adjustment") && i + 1 < cur.length) { i += 2; continue; }
 				if (head === "stdbuf" && (/^-[ioe]$/.test(tk)) && i + 1 < cur.length) { i += 2; continue; }
 				if (head === "time" && (tk === "-f" || tk === "--format" || tk === "-o" || tk === "--output") && i + 1 < cur.length) { i += 2; continue; }
+				if (head === "ionice" && /^(?:-c|-n|-p|-P|-t|-u|--class|--classdata)$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
+				if (head === "daemonize" && /^(?:-c|-e|-o|-p|-l|-u|-E|-a)$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
+				if (head === "systemd-run" && /^(?:-u|--unit|-p|--property|-E|--setenv|-g|-H|--host|-M|--machine|--slice|--description|--working-directory|-d|--uid|--gid|--nice|--on-calendar|--on-active|--on-boot)$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
 				if (tk.startsWith("-")) { i++; continue; }
 				break;
 			}

@@ -343,7 +343,7 @@ function collectAllClauses(command, baseCwd = "") {
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
 						if (fl === "--") {
-							if (/^php(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
+							if (/^php(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
 								const body = readShellInputFile(toks[k + 1], clauseChdirs, baseCwd);
 								if (body) scriptPayloads.push(body);
 							}
@@ -365,7 +365,7 @@ function collectAllClauses(command, baseCwd = "") {
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
 						if (fl === "--") {
-							if (/^php(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
+							if (/^php(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
 								const body = readShellInputFile(toks[k + 1], clauseChdirs, baseCwd);
 								if (body) scriptPayloads.push(body);
 							}
@@ -423,7 +423,7 @@ function collectAllClauses(command, baseCwd = "") {
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
 						if (fl === "--") {
-							if (/^php(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
+							if (/^php(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
 								const body = readShellInputFile(toks[k + 1], clauseChdirs, baseCwd);
 								if (body) scriptPayloads.push(body);
 							}
@@ -512,7 +512,7 @@ function collectAllClauses(command, baseCwd = "") {
 						for (let k = i + 1; k < toks.length; k++) {
 							const fl = toks[k];
 							if (fl === "--") {
-							if (/^php(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
+							if (/^php(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
 								const body = readShellInputFile(toks[k + 1], clauseChdirs, baseCwd);
 								if (body) scriptPayloads.push(body);
 							}
@@ -592,13 +592,13 @@ function collectAllClauses(command, baseCwd = "") {
 							}
 						}
 					}
-				} else if (/^(?:py(?:thon|py)?(?:\d+(?:\.\d+)?)?|node(?:js)?|ruby|perl|php|deno|bun|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i.test(head)) {
+				} else if (/^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|deno|bun|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i.test(head)) {
 					const isPy = /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(head);
 					const scriptPayloads = [];
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
 						if (fl === "--") {
-							if (/^php(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
+							if (/^php(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
 								const body = readShellInputFile(toks[k + 1], clauseChdirs, baseCwd);
 								if (body) scriptPayloads.push(body);
 							}
@@ -632,7 +632,7 @@ function collectAllClauses(command, baseCwd = "") {
 								continue;
 							}
 							if (!fl.startsWith("-")) break;
-						} else if (/^php(?:\.exe)?$/i.test(head)) {
+						} else if (/^php(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head)) {
 							if (/^--(?:run|process-begin|process-code|process-end)$/.test(fl) && k + 1 < toks.length) {
 								scriptPayloads.push(toks[++k]);
 								continue;
@@ -776,6 +776,31 @@ function collectAllClauses(command, baseCwd = "") {
 							const lit = sm[1] !== undefined ? sm[1] : (sm[2] !== undefined ? sm[2] : sm[3]);
 							if (lit && /(?:^|[^A-Za-z0-9_])(?:rm|gh|codex|claude|agy|muse|opencode|gemini|send(?:-cloud)?\.js|gcloud)\b/i.test(lit)) {
 								visit(lit, depth + 1, clauseChdirs);
+							}
+						}
+						if (code.includes("%x") || /\bqx\b/.test(code)) {
+							const pairs = { "(": ")", "{": "}", "[": "]", "<": ">" };
+							for (let qi = 0; qi < code.length; qi++) {
+								const qc = code[qi];
+								if ((qc === "%" && code[qi + 1] === "x" && (qi === 0 || !/[\w$]/.test(code[qi - 1]))) || (qc === "q" && code[qi + 1] === "x" && (qi === 0 || !/[\w$]/.test(code[qi - 1])))) {
+									let p = qi + 2;
+									if (qc === "q") { while (p < code.length && /[ \t]/.test(code[p])) p++; }
+									const open = code[p];
+									if (open && (pairs[open] || /[\/|!~'":#]/.test(open))) {
+										const close = pairs[open] || open;
+										let d = 1;
+										let body = "";
+										for (qi = p + 1; qi < code.length; qi++) {
+											if (code[qi] === "\\" && qi + 1 < code.length) { body += code[++qi]; continue; }
+											if (pairs[open] && code[qi] === open) { d++; body += code[qi]; continue; }
+											if (code[qi] === close) { if (--d === 0) break; body += code[qi]; continue; }
+											body += code[qi];
+										}
+										if (body && /(?:^|[^A-Za-z0-9_])(?:rm|gh|codex|claude|agy|muse|opencode|gemini|send(?:-cloud)?\.js|gcloud)\b/i.test(body)) {
+											visit(body, depth + 1, clauseChdirs);
+										}
+									}
+								}
 							}
 						}
 					}

@@ -27,7 +27,7 @@ const NON_PROD = /(?:^|[-_.\/])(dev|develop|development|staging|stage|stg|previe
 const PROD_ARG = /^(?:--?)?(prod|production|live)$/i;
 // 스크립트 이름·인자·--k=v·앞의 KEY=value 어디든 prod 가 단어로 있으면 운영이다(설계 검수 7회차 3번: deploy-prod.sh, ENV=prod ./deploy.sh).
 const PROD_WORD = /(?:^|[-_.\/=:])(prod|production|live)(?:[-_.\/:]|$)/i;
-const INTERPRETERS = new RegExp(`(?:^|/)(?:${SHELL_ALT}|node|py(?:thon|py)?(?:\\d+(?:\\.\\d+)?)?|pwsh|bun|deno|tsx|ts-node|ts-node-esm|php|ruby|perl)(?:\\.exe)?$`, "i");
+const INTERPRETERS = new RegExp(`(?:^|/)(?:${SHELL_ALT}|node(?:\\d+(?:\\.\\d+)*)?|nodejs|py(?:thon|py)?(?:\\d+(?:\\.\\d+)*)?|pwsh|bun|deno|tsx|ts-node|ts-node-esm|php(?:\\d+(?:\\.\\d+)*)?|ruby(?:\\d+(?:\\.\\d+)*)?|perl(?:\\d+(?:\\.\\d+)*)?)(?:\\.exe)?$`, "i");
 const QUOTED_SHELLS = new RegExp(`^(?:["'\`])(?:[^"'\`]*\\/)?(?:${SHELL_ALT})["'\`]$`);
 const SHEBANG_SHELLS = new RegExp(`^#!.*\\b(?:${SHELL_ALT})\\b`);
 const REMOTE_SHELLS = new RegExp(`(?:^|[\\s/])(?:${SHELL_ALT})(?:\\s|$)`);
@@ -230,8 +230,8 @@ function gateInlineCode(argv, state = {}) {
 		state.unresolved = inlineSeen && (i < 0 || options.some(a => /^--/.test(a) && !/^--(?:noprofile|norc|posix|restricted|login|verbose|debugger|rcfile|init-file)$/.test(a)));
 		return i >= 0 ? argv[i] : null;
 	}
-	if (!/^(?:node|deno|bun|tsx|ts-node|ts-node-esm|py(?:thon|py)?(?:\d+(?:\.\d+)?)?|perl|ruby|php)(?:\.exe)?$/i.test(tool)) return null;
-	if (/^php(?:\.exe)?$/i.test(tool)) {
+	if (!/^(?:node(?:\d+(?:\.\d+)*)?|nodejs|deno|bun|tsx|ts-node|ts-node-esm|py(?:thon|py)?(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|ruby(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?)(?:\.exe)?$/i.test(tool)) return null;
+	if (/^php(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(tool)) {
 		const phpSnippets = [];
 		let unknownPhp = false;
 		for (let i = 1; i < argv.length; i++) {
@@ -280,9 +280,11 @@ function gateInlineCode(argv, state = {}) {
 		const index = argv.indexOf("eval");
 		if (index >= 0) return argv[index + 1] ?? null;
 	}
-	const isJsLike = /^(?:node|deno|bun|tsx|ts-node|ts-node-esm)$/.test(tool);
-	const isPy = /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(tool);
-	const letters = isJsLike ? "ep" : isPy ? "c" : tool === "perl" ? "eE" : "e";
+	const isNode = /^(?:node(?:\d+(?:\.\d+)*)?|nodejs)(?:\.exe)?$/i.test(tool);
+	const isJsLike = isNode || /^(?:deno|bun|tsx|ts-node|ts-node-esm)(?:\.exe)?$/i.test(tool);
+	const isPy = /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(tool);
+	const isPerl = /^perl(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(tool);
+	const letters = isJsLike ? "ep" : isPy ? "c" : isPerl ? "eE" : "e";
 	let unknown = false;
 	const needsValue = /^(?:--require|--import|--loader|--experimental-loader|--input-type|--conditions|--inspect-port|--title|--openssl-config|--env-file|-r)$/;
 	for (let i = 1; i < argv.length; i++) {
@@ -296,12 +298,12 @@ function gateInlineCode(argv, state = {}) {
 		if (/^--/.test(a)) {
 			if (isPy && a === "--check-hash-based-pycs") { i++; continue; }
 			if (isPy && a.startsWith("--check-hash-based-pycs=")) continue;
-			if (tool === "node" && needsValue.test(a)) { i++; continue; }
-			if (tool === "node" && /^(?:(?:--no-warnings|--no-deprecation|--trace-warnings|--trace-deprecation|--no-addons|--no-global-search-paths|--no-experimental-fetch|--enable-source-maps|--expose-gc)|(?:--disable-warning|--input-type|--require|--import|--conditions|--inspect)=.+|--inspect)$/.test(a)) continue;
+			if (isNode && needsValue.test(a)) { i++; continue; }
+			if (isNode && /^(?:(?:--no-warnings|--no-deprecation|--trace-warnings|--trace-deprecation|--no-addons|--no-global-search-paths|--no-experimental-fetch|--enable-source-maps|--expose-gc)|(?:--disable-warning|--input-type|--require|--import|--conditions|--inspect)=.+|--inspect)$/.test(a)) continue;
 			unknown = true; continue;
 		}
 		if (!/^-[^-]/.test(a)) { unknown = true; continue; }
-		if (tool === "node" && /^-r/.test(a)) { if (a === "-r") i++; continue; }
+		if (isNode && /^-r/.test(a)) { if (a === "-r") i++; continue; }
 		if (isPy) {
 			if (a === "--check-hash-based-pycs") { i++; continue; }
 			if (a.startsWith("--check-hash-based-pycs=")) continue;
@@ -328,7 +330,7 @@ function gateInlineCode(argv, state = {}) {
 			continue;
 		}
 		for (let j = 1; j < a.length; j++) if (letters.includes(a[j])) { const code = a.slice(j + 1) || argv[i + 1]; state.unresolved = unknown || code === undefined; return code ?? null; }
-		if (!(tool === "node" ? /^-[civ]+$/.test(a) : tool === "perl" ? /^-[lnwWMsST]+$/.test(a) : /^-[wWv]+$/.test(a))) unknown = true;
+		if (!(isNode ? /^-[civ]+$/.test(a) : isPerl ? /^-[lnwWMsST]+$/.test(a) : /^-[wWv]+$/.test(a))) unknown = true;
 	}
 	state.unresolved = false;
 	return null;
@@ -494,7 +496,7 @@ function gateHasCredential(command, cwd) {
 	const acquisition = evidenceEntries.some(({argv = []}) => {
 		const tool = path.basename(argv[0] || "");
 		if (/^(?:\.|source|cat|head|tail|awk|sed|read)$/.test(tool)) return argv.slice(1).some(a => keyPath.test(path.posix.normalize(a))) || (cfKeyVariable && /data-private\/.*key\//i.test(argv.join(" ")));
-		if (tool === "node" && argv.slice(1).some((a, i, args) => a === "--env-file" ? keyPath.test(args[i + 1] || "") : /^--env-file=/.test(a) && keyPath.test(a))) return true;
+		if (/^(?:node(?:\d+(?:\.\d+)*)?|nodejs)(?:\.exe)?$/i.test(tool) && argv.slice(1).some((a, i, args) => a === "--env-file" ? keyPath.test(args[i + 1] || "") : /^--env-file=/.test(a) && keyPath.test(a))) return true;
 		const code = gateInlineCode(argv);
 		if (code === null) return false;
 		const inline = gateInlineEvidence(code, tool);

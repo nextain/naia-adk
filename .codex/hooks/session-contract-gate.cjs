@@ -286,7 +286,7 @@ function entrypointMutationOutsideHelper(toolName, toolInput, cwd) {
 	// write nothing, so the parser decides instead of any `>` character.
 	const hasUnresolved = unwrappedStmts.some((s) => s.unresolved);
 	const hasWrapperOutputs = unwrappedStmts.some((s) => Array.isArray(s.wrapperOutputs) && s.wrapperOutputs.length > 0);
-	const mutates = hasUnresolved || hasWrapperOutputs || shellRedirectionTargets(command).length > 0 || unwrappedStmts.some((s) => shellRedirectionTargets(s.raw).length > 0) || /\b(?:sed|perl|ruby|awk|gawk|mawk|nawk|py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?|node(?:js)?|bun|deno|tsx|ts-node(?:-esm)?|php|cp|mv|install|touch|truncate|rm|tee|script|time|daemonize|set-content|add-content|clear-content|out-file|copy-item|move-item|remove-item|rename-item)\b/i.test(command);
+	const mutates = hasUnresolved || hasWrapperOutputs || shellRedirectionTargets(command).length > 0 || unwrappedStmts.some((s) => shellRedirectionTargets(s.raw).length > 0) || /\b(?:sed|perl(?:\d+(?:\.\d+)*)?|ruby(?:\d+(?:\.\d+)*)?|awk|gawk|mawk|nawk|py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|tsx|ts-node(?:-esm)?|php(?:\d+(?:\.\d+)*)?|cp|mv|install|touch|truncate|rm|tee|script|time|daemonize|set-content|add-content|clear-content|out-file|copy-item|move-item|remove-item|rename-item)\b/i.test(command);
 	return mentionsEntry && mutates;
 }
 
@@ -914,9 +914,10 @@ function governanceWriteCommand(command, cwd, projectRoot) {
 }
 
 const SCRIPT_INTERPRETERS = new Set(["node", "nodejs", "bun", "deno", "tsx", "ts-node", "ts-node-esm", "python", "python3", "py", "pypy", "pypy3", "perl", "ruby", "php", "pwsh", "powershell"]);
-const VERSIONED_PYTHON_RE = /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?$/i;
+const VERSIONED_PYTHON_RE = /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?$/i;
+const VERSIONED_INTERP_RE = /^(?:py(?:thon|py)?|php|ruby|perl|node)(?:\d+(?:\.\d+)*)?$/i;
 function isScriptInterpreter(head) {
-	return SCRIPT_INTERPRETERS.has(head) || VERSIONED_PYTHON_RE.test(head);
+	return SCRIPT_INTERPRETERS.has(head) || VERSIONED_INTERP_RE.test(head);
 }
 const AWK_HEADS = new Set(["awk", "gawk", "mawk", "nawk"]);
 const MUTATING_HEADS = new Set(["cp", "copy", "mv", "move", "install", "ln", "sed", "touch", "mkdir", "rmdir", "rm", "truncate", "tee", "tar", "chmod", "chown", "chgrp", "setfacl", "patch", "script"]);
@@ -925,7 +926,7 @@ const GNU_TARGET_DIR_HEADS = new Set(["cp", "copy", "mv", "move", "install", "ln
 function parsePerlInPlace(tokens) {
 	if (!Array.isArray(tokens) || tokens.length < 2) return { inPlace: false, targets: [] };
 	const head = commandHead(tokens[0]);
-	if (head !== "perl" && head !== "ruby") return { inPlace: false, targets: [] };
+	if (!/^(?:perl|ruby)(?:\d+(?:\.\d+)*)?$/i.test(head)) return { inPlace: false, targets: [] };
 	let inPlace = false;
 	let hasScriptFlag = false;
 	let afterDoubleDash = false;
@@ -1267,8 +1268,8 @@ function parseDownloadOutputTargets(head, args) {
 	return targets;
 }
 
-const INLINE_SCRIPT_MUTATION_RE = /(?:\bopen\s*\(|(?:\(\s*)+\bopen\s*(?:\)\s*)+\()|=\s*(?:\(\s*)*open\b|\bopen\.__call__\b|\b(?:io\.)?FileIO\b|\b_io\b|\bfileinput\.(?:input|FileInput)\s*\([\s\S]*?\binplace\s*=\s*(?:True|1)\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:copy|fopen|link|move_uploaded_file)\s*\(|\bSplFileObject\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|symlink_to|hardlink_to|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir|link|symlink|truncate)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|pcntl_exec\s*\(|system\s*\(|exec\s*\(|__import__|importlib|runpy)\b|\bfrom\s+subprocess\s+import\b|\b__dict__\s*\[|\bfrom\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\bprocess\.(?:getBuiltinModule|binding)\b|=\s*(?:\(\s*)*require\b(?!\s*\()|\brequire\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|(?:\brequire\s*\(\s*['"`](?:node:)?fs(?:\/promises)?['"`]\s*\)|\bfrom\s+['"`](?:node:)?fs(?:\/promises)?['"`])[\s\S]*(?:\[|\bpromises\b)|\bimport\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
-const LOCAL_SCRIPT_EXEC_RE = /\b(?:os\.(?:system|popen)|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|pcntl_exec\s*\(|system\s*\(|exec\s*\()/i;
+const INLINE_SCRIPT_MUTATION_RE = /(?:\bopen\s*\(|(?:\(\s*)+\bopen\s*(?:\)\s*)+\()|=\s*(?:\(\s*)*open\b|\bopen\.__call__\b|\b(?:io\.)?FileIO\b|\b_io\b|\bfileinput\.(?:input|FileInput)\s*\([\s\S]*?\binplace\s*=\s*(?:True|1)\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|binwrite|open|delete|unlink|rename|chmod|chown|truncate)\b|\bIO\.(?:write|binwrite|copy_stream)\b|\bPathname\b|\bOpen3\.(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)\b|\b(?:Kernel|Process)\.spawn\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:copy|fopen|link|move_uploaded_file)\s*\(|\bSplFileObject\b|\bSplFileInfo\b|->\s*openFile\s*\(|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|symlink_to|hardlink_to|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir|link|symlink|truncate)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|pcntl_exec\s*\(|system\s*\(|exec\s*\(|__import__|importlib|runpy)\b|\bfrom\s+subprocess\s+import\b|\b__dict__\s*\[|\bfrom\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\bprocess\.(?:getBuiltinModule|binding)\b|=\s*(?:\(\s*)*require\b(?!\s*\()|\brequire\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|(?:\brequire\s*\(\s*['"`](?:node:)?fs(?:\/promises)?['"`]\s*\)|\bfrom\s+['"`](?:node:)?fs(?:\/promises)?['"`])[\s\S]*(?:\[|\bpromises\b)|\bimport\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const LOCAL_SCRIPT_EXEC_RE = /\b(?:os\.(?:system|popen)|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|pcntl_exec\s*\(|system\s*\(|exec\s*\(|Open3\.(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|(?:Kernel|Process)\.spawn\s*\()/i;
 const JS_FUNCTION_CTOR_RE = /(?:\bnew\s+)?(?:globalThis\s*\.\s*)?\bFunction\s*\(/;
 const POWERSHELL_MUTATION_ALIAS_RE = /(?:^|[\s;|&({])(?:ri|clc|sc|ac|iwr|irm|saps|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i;
 
@@ -1307,6 +1308,15 @@ function hasUnquotedBacktick(code) {
 				}
 				body += src[i];
 			}
+			continue;
+		}
+		if (ch === "%" && src[i + 1] === "x" && (i === 0 || !/[\w$]/.test(src[i - 1])) && i + 2 < src.length && /[(\[{<\/|!~'":#]/.test(src[i + 2])) {
+			return true;
+		}
+		if (ch === "q" && src[i + 1] === "x" && (i === 0 || !/[\w$]/.test(src[i - 1]))) {
+			let p = i + 2;
+			while (p < src.length && /[ \t]/.test(src[p])) p++;
+			if (p < src.length && /[(\[{<\/|!~'":#]/.test(src[p])) return true;
 		}
 	}
 	return false;
@@ -1373,7 +1383,7 @@ function inlineScriptCode(tokens) {
 				continue;
 			}
 			if (!tok.startsWith("-")) break;
-		} else if (head === "node" || head === "nodejs" || head === "bun" || head === "deno" || head === "tsx" || head === "ts-node" || head === "ts-node-esm") {
+		} else if (/^(?:node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/i.test(head)) {
 			if (head === "deno" && tok === "eval") {
 				let evalIdx = i + 1;
 				while (evalIdx < tokens.length) {
@@ -1462,13 +1472,7 @@ function inlineScriptCode(tokens) {
 				if (i + 1 < tokens.length) i += 1;
 				continue;
 			}
-		} else if (head === "ruby" || head === "perl") {
-			if (tok === "-e" || tok === "-E" || /^-[A-Za-z]*[eE]$/.test(tok)) {
-				if (i + 1 < tokens.length) snippets.push(String(tokens[++i]));
-				continue;
-			}
-			const bundledE = tok.match(/^-([A-Za-z]*?)[eE](.+)$/);
-			if (bundledE) { snippets.push(bundledE[2]); continue; }
+		} else if (/^(?:ruby|perl)(?:\d+(?:\.\d+)*)?$/i.test(head)) {
 			if ([
 				"-r", "-I", "-C", "-F", "-K", "-M", "-m", "-x",
 				"--encoding", "--external-encoding", "--internal-encoding",
@@ -1476,7 +1480,20 @@ function inlineScriptCode(tokens) {
 				if (i + 1 < tokens.length) i += 1;
 				continue;
 			}
-		} else if (head === "php") {
+			if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
+				for (let pos = 1; pos < tok.length; pos += 1) {
+					const ch = tok[pos];
+					if ("rICFMmxK".includes(ch)) break;
+					if (ch === "e" || ch === "E") {
+						const attached = tok.slice(pos + 1);
+						if (attached) snippets.push(attached);
+						else if (i + 1 < tokens.length) snippets.push(String(tokens[++i]));
+						break;
+					}
+				}
+				continue;
+			}
+		} else if (/^php(?:\d+(?:\.\d+)*)?$/i.test(head)) {
 			if (/^--(?:run|process-begin|process-code|process-end)$/.test(tok)) {
 				if (i + 1 < tokens.length) snippets.push(String(tokens[++i]));
 				continue;
@@ -1563,8 +1580,8 @@ function inspectLocalScriptExecution(tokens, baseCwd) {
 		: null;
 	const targets = [];
 	let hasUnresolved = false;
-	const isJsInterp = !interp.py && !interp.ps && /^(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/i.test(head);
-	const isBacktickInterp = !interp.py && !interp.ps && !isJsInterp && /^(?:php|ruby|perl)(?:\.exe)?$/i.test(head);
+	const isJsInterp = !interp.py && !interp.ps && /^(?:node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/i.test(head);
+	const isBacktickInterp = !interp.py && !interp.ps && !isJsInterp && /^(?:php|ruby|perl)(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head);
 	const visited = new Set();
 
 	const inspectBody = (body, fileBaseDir, depth = 0, isLocalFile = true) => {
@@ -1583,7 +1600,7 @@ function inspectLocalScriptExecution(tokens, baseCwd) {
 				if (LOCAL_SCRIPT_EXEC_RE.test(body) || (isJsInterp && JS_FUNCTION_CTOR_RE.test(body)) || (isBacktickInterp && hasUnquotedBacktick(body))) {
 					hasUnresolved = true;
 				}
-			} else if (isBacktickInterp && (/\b(?:shell_exec|passthru|proc_open|popen|pcntl_exec|system)\s*\(/i.test(body) || hasUnquotedBacktick(body))) {
+			} else if (isBacktickInterp && (/\b(?:shell_exec|passthru|proc_open|popen|pcntl_exec|system|Open3\.(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|(?:Kernel|Process)\.spawn)\s*\(/i.test(body) || hasUnquotedBacktick(body))) {
 				hasUnresolved = true;
 			}
 		} else if (INLINE_SCRIPT_MUTATION_RE.test(body) || (isJsInterp && JS_FUNCTION_CTOR_RE.test(body)) || (isBacktickInterp && hasUnquotedBacktick(body))) {
@@ -1706,7 +1723,7 @@ function mutatingInlineScriptStatement(tokens, baseCwd = null) {
 		const head = commandHead(tokens[0]);
 		if (/^(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/i.test(head) && (JS_FUNCTION_CTOR_RE.test(inline.code) || /\bcreateRequire\b/.test(inline.code))) return true;
 		if ((head === "pwsh" || head === "powershell") && POWERSHELL_MUTATION_ALIAS_RE.test(inline.code)) return true;
-		if (/^(?:php|ruby|perl)(?:\.exe)?$/i.test(head) && hasUnquotedBacktick(inline.code)) return true;
+		if (/^(?:php|ruby|perl)(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head) && hasUnquotedBacktick(inline.code)) return true;
 	}
 	if (baseCwd) {
 		const localRes = inspectLocalScriptExecution(tokens, baseCwd);
@@ -2942,6 +2959,7 @@ function cleanStatementTokens(tokens) {
 }
 
 function wrapperFlagTakesValue(head, flag) {
+	if (head === "doas" && /^-(?!-)[A-Za-z]*[uC]$/.test(flag)) return true;
 	const opts = PER_WRAPPER_VALUE_OPTS[head];
 	return Boolean(opts && opts.has(flag));
 }
@@ -3279,6 +3297,20 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 							break;
 						}
 						if (/[ugChprtTUR]/.test(ch)) {
+							if (pos + 1 >= flag.length && rest.length) rest.shift();
+							handled = true;
+							break;
+						}
+					}
+					if (handled) continue;
+				}
+			}
+			if (head === "doas") {
+				if (!flag.startsWith("--") && flag.length > 1) {
+					let handled = false;
+					for (let pos = 1; pos < flag.length; pos += 1) {
+						const ch = flag[pos];
+						if (ch === "u" || ch === "C") {
 							if (pos + 1 >= flag.length && rest.length) rest.shift();
 							handled = true;
 							break;
@@ -3641,7 +3673,7 @@ function scriptInterpreterReadsStdin(raw, tokens) {
 			hasScriptOrAction = true;
 			break;
 		}
-		if (head === "ruby" || head === "perl") {
+		if (/^(?:ruby|perl)(?:\d+(?:\.\d+)*)?$/i.test(head)) {
 			if (["-r", "-I", "-C", "-F", "-K", "-M", "-m", "-x", "--encoding", "--external-encoding", "--internal-encoding"].includes(tok)) {
 				i += 1;
 				continue;
@@ -3650,7 +3682,7 @@ function scriptInterpreterReadsStdin(raw, tokens) {
 			hasScriptOrAction = true;
 			break;
 		}
-		if (head === "php") {
+		if (/^php(?:\d+(?:\.\d+)*)?$/i.test(head)) {
 			if (/^--(?:run|process-begin|process-code|process-end)(?:=|$)/.test(tok)) { hasScriptOrAction = true; break; }
 			if (/^--(?:file|process-file)(?:=|$)/.test(tok)) {
 				const eqIdx = tok.indexOf("=");
@@ -4221,7 +4253,7 @@ function unboundOrdinaryShellAllowed(toolName, toolInput, cwd) {
 	const NETWORK_WRITE_RE = /\b(?:ssh|scp|sftp|ftp|nc|ncat|telnet)\b|\brsync\b[^;&|\n]*(?:(?:\w+@)?[\w.-]+:|rsync:\/\/)|\bdocker\s+push\b/i;
 	const CLOUD_CLI_RE = /\b(?:aws|gcloud|az|kubectl|helm|terraform|pulumi|vercel|flyctl)\b/i;
 	const GOVERNED_MENTION_RE = /(?:^|[\s'"=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\]|\s|$)/i;
-	const GOVERNED_MUTATION_RE = /[>]|\b(?:cp|mv|install|ln|touch|truncate|mkdir|tee|set-content|add-content|out-file|new-item|move-item|copy-item|rename-item)\b|\b(?:sed|perl|ruby)\b[^;&|\n]*\s-[A-Za-z0-9]*i|\b(?:awk|gawk|mawk|nawk)\b[^;&|\n]*\s(?:-i\s*inplace|--include(?:=|\s+)inplace)/i;
+	const GOVERNED_MUTATION_RE = /[>]|\b(?:cp|mv|install|ln|touch|truncate|mkdir|tee|set-content|add-content|out-file|new-item|move-item|copy-item|rename-item)\b|\b(?:sed|perl(?:\d+(?:\.\d+)*)?|ruby(?:\d+(?:\.\d+)*)?)\b[^;&|\n]*\s-[A-Za-z0-9]*i|\b(?:awk|gawk|mawk|nawk)\b[^;&|\n]*\s(?:-i\s*inplace|--include(?:=|\s+)inplace)/i;
 
 	if (DELETION_RE.test(policyCommand)) return false;
 	if (REMOTE_AUTH_RE.test(policyCommand)) return false;
