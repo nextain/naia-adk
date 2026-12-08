@@ -119,7 +119,7 @@ describe("workspace profile visibility", () => {
       assert.equal(result.workspaceDisplayName, "Acme Workspace")
       assert.equal(result.tierProfile.sourcePath, "config/custom.json")
       assert.equal(result.tierProfile.sourceKind, "env-override")
-      assert.equal(inspectWorkspaceSettings(root, { env: {} }).workspaceDisplayName, "Naia ADK")
+      assert.equal(inspectWorkspaceSettings(root, { env: {} }).workspaceDisplayName, "NAIA Team")
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }

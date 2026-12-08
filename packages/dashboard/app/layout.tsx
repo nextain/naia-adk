@@ -32,7 +32,7 @@ export async function generateMetadata(): Promise<Metadata> {
     appleWebApp: {
       capable: true,
       statusBarStyle: "default",
-      title: "NAIA AX",
+      title: workspaceDisplayName,
     },
   }
 }

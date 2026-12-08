@@ -3,7 +3,7 @@ import path from "node:path"
 import crypto from "node:crypto"
 import YAML from "yaml"
 
-export const DEFAULT_DISPLAY_NAME = "Naia ADK"
+export const DEFAULT_DISPLAY_NAME = "NAIA Team"
 export const DISPLAY_NAME_MAX = 80
 
 export type DisplayNameSource = "override-file" | "env" | "adk-json" | "default"

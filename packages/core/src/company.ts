@@ -593,10 +593,11 @@ export function resolveEffectiveUnitIds(params: {
   agentGroupHandles?: readonly string[]
   callerIsAdmin?: boolean
 }): Set<string> {
-  const callerSet = new Set(params.callerGroupHandles.map((g) => g.trim()).filter(Boolean))
+  const norm = (g: string) => g.trim().normalize("NFC").toLowerCase()
+  const callerSet = new Set(params.callerGroupHandles.map(norm).filter(Boolean))
   const hasAgent = params.agentGroupHandles !== undefined
   const effectiveGroups = hasAgent
-    ? new Set(params.agentGroupHandles!.map((g) => g.trim()).filter((g) => g !== "" && callerSet.has(g)))
+    ? new Set(params.agentGroupHandles!.map(norm).filter((g) => g !== "" && callerSet.has(g)))
     : callerSet
 
   const allowed = new Set<string>()
@@ -605,7 +606,7 @@ export function resolveEffectiveUnitIds(params: {
       allowed.add(unit.id)
       continue
     }
-    const requiredHandle = unit.groupHandle ?? unit.id
+    const requiredHandle = norm(unit.groupHandle ?? unit.id)
     if (effectiveGroups.has(requiredHandle) || (params.callerIsAdmin === true && !hasAgent)) {
       allowed.add(unit.id)
     }
@@ -619,7 +620,7 @@ export function isDocPathRestrictedForCaller(
   units: readonly CompanyUnitConfig[],
   effectiveUnitIds: ReadonlySet<string>,
 ): boolean {
-  const normDocPath = docPath.replace(/\\/g, "/").replace(/^\/+/, "")
+  const normDocPath = docPath.replace(/\\/g, "/").replace(/^\/+/, "").normalize("NFC").toLowerCase()
   for (const unit of units) {
     if (unit.visibility !== "restricted") continue
     if (effectiveUnitIds.has(unit.id)) continue
@@ -629,11 +630,11 @@ export function isDocPathRestrictedForCaller(
       const sourceMatches =
         rule.source === sourceId || (rule.source === "company" && sourceId.startsWith("company:"))
       if (!sourceMatches) continue
-      const rulePath = rule.path.replace(/\\/g, "/").replace(/^\/+/, "")
-      if (rulePath === "") return true
-      if (rulePath.endsWith("/")) {
-        if (normDocPath.startsWith(rulePath)) return true
-      } else if (normDocPath === rulePath || normDocPath.startsWith(`${rulePath}/`)) {
+      const rulePath = rule.path.replace(/\\/g, "/").replace(/^\/+/, "").normalize("NFC").toLowerCase()
+      const cleanRulePath = rulePath.replace(/\/+$/, "")
+      if (cleanRulePath === "") return true
+      const cleanDocPath = normDocPath.replace(/\/+$/, "")
+      if (cleanDocPath === cleanRulePath || cleanDocPath.startsWith(`${cleanRulePath}/`)) {
         return true
       }
     }

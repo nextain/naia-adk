@@ -1136,6 +1136,9 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
  })
 
  it('supports Stage 4 group fields (has_docs_box, visibility, master_agent_id) on POST/PATCH /groups with 400 validation', async () => {
+  const prevAdmins = process.env.NAIA_ADMIN_ACCOUNTS
+  process.env.NAIA_ADMIN_ACCOUNTS = 'test-human'
+  try {
   const { app, headers, url } = await fixture()
   // Create with Stage 4 fields
   const createRes = await app.inject({
@@ -1196,6 +1199,10 @@ describe('messenger PR-5 channels, settings & member roles',()=>{
     payload: { visibility: 'internal' },
   })
   expect(badPatch.statusCode).toBe(400)
+  } finally {
+    if (prevAdmins === undefined) delete process.env.NAIA_ADMIN_ACCOUNTS
+    else process.env.NAIA_ADMIN_ACCOUNTS = prevAdmins
+  }
  })
 
  it('filters deleted messages from GET /alerts and supports server-persisted dismiss and dismiss-all', async () => {

@@ -132,10 +132,16 @@ export async function createServer(config: ServerConfig) {
     beforeAssetWrite: config.beforeAssetWriteHook,
     messengerStatus,
     messengerDbPath: resolvedMessengerDbPath,
+    messengerTokensFile: config.messenger?.tokensFile,
     postGuard: config.messenger?.postGuard,
   })
-  app.register(portalPublishRoutes, { prefix: "/api/portal/publish", fault: config.publishFault })
-  app.register(portalTeamsRoutes, { prefix: "/api/portal/teams", dbPath: resolvedMessengerDbPath, messengerStatus })
+  app.register(portalPublishRoutes, {
+    prefix: "/api/portal/publish",
+    fault: config.publishFault,
+    messengerDbPath: resolvedMessengerDbPath,
+    messengerTokensFile: config.messenger?.tokensFile,
+  })
+  app.register(portalTeamsRoutes, { prefix: "/api/portal/teams", dbPath: resolvedMessengerDbPath, adkRoot: config.root, messengerStatus })
 
   if (messengerStatus.enabled) app.register(portalMessengerRoutes, { prefix: "/api/portal/messenger", ...config.messenger, adkRoot: config.root, dbPath: resolvedMessengerDbPath, status: messengerStatus })
 

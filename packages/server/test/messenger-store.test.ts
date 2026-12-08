@@ -774,6 +774,9 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
 
       const s = new MessengerStore(dbPath);
       const human = { id: 'owner', kind: 'human' as const };
+      const prevAdmins = process.env.NAIA_ADMIN_ACCOUNTS;
+      process.env.NAIA_ADMIN_ACCOUNTS = 'owner';
+      try {
 
       // Legacy row preserved with safe defaults
       const migrated = s.getGroup('legacy-1');
@@ -834,6 +837,10 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       ).toThrow();
 
       s.close();
+      } finally {
+        if (prevAdmins === undefined) delete process.env.NAIA_ADMIN_ACCOUNTS;
+        else process.env.NAIA_ADMIN_ACCOUNTS = prevAdmins;
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

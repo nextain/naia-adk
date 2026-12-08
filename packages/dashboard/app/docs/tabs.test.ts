@@ -533,17 +533,15 @@ describe("dynamic units tabs (buildDynamicUnitTabs / sectionsForUnitTab)", () =>
     assert.ok(baseJson.includes("01. 온보딩/welcome.md"))
     assert.ok(baseJson.includes("common/start.md"))
     assert.ok(!baseJson.includes("05. 마케팅/brand.md"), "longest prefix must route 05. 마케팅 to marketing unit")
+    const unclassified = baseSections.find((s) => s.unclassified)
+    assert.ok(unclassified, "base unit tab must include unclassified fail-safe section")
+    assert.ok(unclassified.title.startsWith("[분류 안 됨]"))
+    assert.ok(JSON.stringify(unclassified.tree).includes("orphan.md"))
 
     const mktSections = sectionsForUnitTab(unitSources, fiveUnits, "marketing", "ko")
     const mktJson = JSON.stringify(mktSections)
     assert.ok(mktJson.includes("05. 마케팅/brand.md"))
     assert.ok(mktJson.includes("brand-marketing/tone.md"))
-
-    const adkSections = sectionsForUnitTab(unitSources, fiveUnits, "adk", "ko")
-    const unclassified = adkSections.find((s) => s.unclassified)
-    assert.ok(unclassified, "platform/last unit tab must include unclassified fail-safe section")
-    assert.ok(unclassified.title.startsWith("[분류 안 됨]"))
-    assert.ok(JSON.stringify(unclassified.tree).includes("orphan.md"))
   })
 
   it("falls back to legacy 3-tab sectionsForTab when units is undefined", () => {
@@ -553,8 +551,8 @@ describe("dynamic units tabs (buildDynamicUnitTabs / sectionsForUnitTab)", () =>
 
   it("falls back to fallbackUnclassifiedUnitId when activeUnitId does not match any unit", () => {
     const ghostSections = sectionsForUnitTab(unitSources, fiveUnits, "ghost-unknown", "ko")
-    const adkSections = sectionsForUnitTab(unitSources, fiveUnits, "adk", "ko")
-    assert.deepEqual(ghostSections, adkSections)
+    const baseSections = sectionsForUnitTab(unitSources, fiveUnits, "base", "ko")
+    assert.deepEqual(ghostSections, baseSections)
     assert.ok(ghostSections.some((s) => s.unclassified))
   })
 })

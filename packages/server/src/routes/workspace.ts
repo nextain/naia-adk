@@ -21,7 +21,12 @@ export const workspaceRoutes: FastifyPluginCallback = (app, _opts, done) => {
   })
 
   app.get("/settings", async () => {
-    return inspectWorkspaceSettings(root)
+    const snap = inspectWorkspaceSettings(root)
+    if (snap.displayNameSource === "default") {
+      const brand = process.env.NAIA_TEAM_BRAND_TITLE?.trim()
+      return { ...snap, workspaceDisplayName: brand || "NAIA Team" }
+    }
+    return snap
   })
 
   app.patch("/settings/display-name", async (req, reply) => {

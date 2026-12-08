@@ -407,11 +407,11 @@ export function classifyDocByUnits(
 
 export function fallbackUnclassifiedUnitId(units: readonly PortalUnit[]): string {
   if (units.length === 0) return ""
-  for (let i = units.length - 1; i >= 0; i--) {
-    if (units[i].kind === "platform") return units[i].id
-  }
   for (let i = 0; i < units.length; i++) {
     if (units[i].kind === "base") return units[i].id
+  }
+  for (let i = units.length - 1; i >= 0; i--) {
+    if (units[i].kind === "platform") return units[i].id
   }
   return units[units.length - 1].id
 }

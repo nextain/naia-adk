@@ -4,8 +4,20 @@ import { PublishService } from "../publish-service.js"
 import { PublishError } from "../publish-bundle.js"
 import { PublishIdentityError, requirePublishIdentity, requireApprover, requirePublishExportService, canApprove } from "../publish-identity.js"
 import type { PublishFault } from "../publish-store.js"
+import {
+  loadCompanyUnitsFromRoot,
+  mergePortalUnits,
+  resolveEffectiveUnitsContext,
+  isDocPathRestrictedForCaller,
+  appendDocsRbacAuditLog,
+  PortalRbacError,
+} from "../portal-rbac.js"
 
-interface PublishRouteOptions { fault?: PublishFault }
+interface PublishRouteOptions {
+  fault?: PublishFault
+  messengerDbPath?: string
+  messengerTokensFile?: string
+}
 
 /**
  * 공개 모드 프록시가 붙인 표시. `portal.ts`의 `isPublicProxyRequest`와 같은 판정:
@@ -24,7 +36,37 @@ const CONTROL_CHARS = new RegExp("[\\x00-\\x1f\\x7f]")
 export const portalPublishRoutes: FastifyPluginCallback<PublishRouteOptions> = (app, options, done) => {
   let service: PublishService | undefined
   const getService = () => service ??= new PublishService((app as any).adkRoot, process.env, (app as any).folderCheckContext ?? undefined, options.fault)
+  const getUnitsAndRbac = (request: FastifyRequest) => {
+    const root = (app as any).adkRoot as string
+    const units = mergePortalUnits(loadCompanyUnitsFromRoot(root), options.messengerDbPath)
+    const rbacCtx = resolveEffectiveUnitsContext(request, units, {
+      dbPath: options.messengerDbPath,
+      tokensFile: options.messengerTokensFile,
+    })
+    return { root, units, rbacCtx }
+  }
+  const assertPublishDocAllowed = (request: FastifyRequest, sourceId: string, docPath: string) => {
+    const { root, units, rbacCtx } = getUnitsAndRbac(request)
+    if (rbacCtx && units && isDocPathRestrictedForCaller(sourceId, docPath, units, rbacCtx.effectiveUnitIds)) {
+      appendDocsRbacAuditLog(root, {
+        action: "restricted_publish_denied",
+        caller: rbacCtx.caller,
+        source: sourceId,
+        path: docPath,
+        callerGroups: rbacCtx.callerGroups,
+        agentGroups: rbacCtx.agentGroups,
+      })
+      throw new PublishError(404, "DOCUMENT_NOT_FOUND", "문서를 찾지 못했습니다")
+    }
+  }
+  const assertPublishSlugAllowed = (request: FastifyRequest, svc: PublishService, slug: string) => {
+    const { descriptor } = svc.descriptor(slug)
+    assertPublishDocAllowed(request, descriptor.source, descriptor.path)
+  }
   const sendError = (request: FastifyRequest, reply: FastifyReply, error: any) => {
+    if (error instanceof PortalRbacError) {
+      return reply.code(error.statusCode).send({ ok: false, code: error.statusCode === 401 ? "UNAUTHORIZED" : "RBAC_UNAVAILABLE", message: error.message, retryable: error.statusCode >= 500, request_id: request.id ?? crypto.randomUUID(), operation_id: null, issues: [] })
+    }
     const reportedStatus = typeof error.status === "number" ? error.status : typeof error.statusCode === "number" ? error.statusCode : 503
     const status = reportedStatus >= 400 && reportedStatus <= 599 ? reportedStatus : 503
     const safe = error instanceof PublishError || error.name === "PublishIdentityError"
@@ -112,11 +154,28 @@ export const portalPublishRoutes: FastifyPluginCallback<PublishRouteOptions> = (
   app.get("/document", (request, reply) => run(request, reply, false, (service) => {
     const query = request.query as Record<string, unknown>
     if (Object.keys(query).some((name) => name !== "source" && name !== "path") || typeof query.source !== "string" || !query.source || typeof query.path !== "string" || !query.path) throw new PublishError(400, "REQUEST_INVALID", "문서 출처와 경로를 확인해 주세요")
+    assertPublishDocAllowed(request, query.source, query.path)
     return service.document(query.source, query.path)
   }))
   app.get("/review-todos", (request, reply) => run(request, reply, false, async (service, actor) => {
-    try { return await service.todos(actor) } catch (error) {
-      if (error instanceof PublishError) throw error
+    try {
+      const res = await service.todos(actor)
+      const { units, rbacCtx } = getUnitsAndRbac(request)
+      if (rbacCtx && units && Array.isArray(res.tasks)) {
+        res.tasks = res.tasks.filter((task: any) => {
+          const slug = typeof task?.slug === "string" ? task.slug : ""
+          if (!slug) return false
+          try {
+            const { descriptor } = service.descriptor(slug)
+            return !isDocPathRestrictedForCaller(descriptor.source, descriptor.path, units, rbacCtx.effectiveUnitIds)
+          } catch {
+            return false
+          }
+        })
+      }
+      return res
+    } catch (error) {
+      if (error instanceof PublishError || error instanceof PortalRbacError) throw error
       throw new PublishError(503, "REVIEW_TASK_READ_FAILED", "게시 확인 할 일을 불러오지 못했습니다")
     }
   }))
@@ -125,10 +184,28 @@ export const portalPublishRoutes: FastifyPluginCallback<PublishRouteOptions> = (
     return service.exportQueue()
   }))
   // 브라우저용 결과 어댑터. 서비스 토큰은 브라우저에 보내지 않고, 승인 권한만 UI 표시용으로 돌려준다.
-  app.get("/results", (request, reply) => run(request, reply, false, async (service, actor) => ({
-    ...(await service.exportQueue()),
-    can_retry: canApprove(actor, process.env),
-  })))
+  app.get("/results", (request, reply) => run(request, reply, false, async (service, actor) => {
+    const queue = await service.exportQueue()
+    const { units, rbacCtx } = getUnitsAndRbac(request)
+    const revisions =
+      rbacCtx && units && Array.isArray(queue.revisions)
+        ? queue.revisions.filter((rev: any) => {
+            const slug = typeof rev?.slug === "string" ? rev.slug : ""
+            if (!slug) return false
+            try {
+              const { descriptor } = service.descriptor(slug)
+              return !isDocPathRestrictedForCaller(descriptor.source, descriptor.path, units, rbacCtx.effectiveUnitIds)
+            } catch {
+              return false
+            }
+          })
+        : queue.revisions
+    return {
+      ...queue,
+      revisions,
+      can_retry: canApprove(actor, process.env),
+    }
+  }))
   app.post("/export-queue/:slug/:revision_id/:site/:language/claim", (request, reply) => runExport(request, reply, (service) => {
     const params = request.params as { slug: string; revision_id: string; site: string; language: string }
     return service.claimExportCell(params.slug, params.revision_id, params.site, params.language, exportKey(request))
@@ -142,17 +219,38 @@ export const portalPublishRoutes: FastifyPluginCallback<PublishRouteOptions> = (
     const update = exportStatus(request)
     return service.updateExportCell(params.slug, params.revision_id, params.site, params.language, exportKey(request), update.state, update.failure_code)
   }))
-  app.get("/operations/:operation_id", (request, reply) => run(request, reply, false, (service, actor) => service.operationStatus(actor, params(request).operation_id)))
-  app.get("/:slug/status", (request, reply) => run(request, reply, false, (service, actor) => service.status(actor, params(request).slug)))
-  app.post("/:slug/request-review", (request, reply) => run(request, reply, true, (service, actor) => service.requestReview(actor, params(request).slug, key(request), body(request, ["saved_revision"]))))
+  app.get("/operations/:operation_id", (request, reply) => run(request, reply, false, async (service, actor) => {
+    const res = await service.operationStatus(actor, params(request).operation_id)
+    const opSlug = typeof (res as any)?.scope?.slug === "string" ? (res as any).scope.slug : ""
+    if (opSlug) {
+      assertPublishSlugAllowed(request, service, opSlug)
+    }
+    return res
+  }))
+  app.get("/:slug/status", (request, reply) => run(request, reply, false, (service, actor) => {
+    assertPublishSlugAllowed(request, service, params(request).slug)
+    return service.status(actor, params(request).slug)
+  }))
+  app.post("/:slug/request-review", (request, reply) => run(request, reply, true, (service, actor) => {
+    assertPublishSlugAllowed(request, service, params(request).slug)
+    return service.requestReview(actor, params(request).slug, key(request), body(request, ["saved_revision"]))
+  }))
   app.get("/:slug/preview", (request, reply) => run(request, reply, false, (service, actor) => {
+    assertPublishSlugAllowed(request, service, params(request).slug)
     const query = request.query as { review_id: string; revision_id: string }
     return service.preview(actor, params(request).slug, query.review_id, query.revision_id)
   }))
-  app.post("/:slug/approve", { onRequest: approvalGate }, (request, reply) => run(request, reply, true, (service, actor) => service.approve(actor, params(request).slug, key(request), body(request, ["review_id", "revision_id", "saved_revision", "preview_hash"])), true))
-  app.get("/:slug/revisions/:revision_id", (request, reply) => run(request, reply, false, (service) => service.approvedRevision(params(request).slug, params(request).revision_id)))
+  app.post("/:slug/approve", { onRequest: approvalGate }, (request, reply) => run(request, reply, true, (service, actor) => {
+    assertPublishSlugAllowed(request, service, params(request).slug)
+    return service.approve(actor, params(request).slug, key(request), body(request, ["review_id", "revision_id", "saved_revision", "preview_hash"]))
+  }, true))
+  app.get("/:slug/revisions/:revision_id", (request, reply) => run(request, reply, false, (service) => {
+    assertPublishSlugAllowed(request, service, params(request).slug)
+    return service.approvedRevision(params(request).slug, params(request).revision_id)
+  }))
   app.get("/:slug/revisions/:revision_id/assets/:asset_hash", (request, reply) => run(request, reply, false, async (service) => {
     const { slug, revision_id, asset_hash } = params(request)
+    assertPublishSlugAllowed(request, service, slug)
     const { bytes, format } = await service.asset(slug, revision_id, asset_hash)
     reply.type(format === "jpg" ? "image/jpeg" : `image/${format}`).header("X-Content-Type-Options", "nosniff")
     return bytes
