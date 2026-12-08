@@ -187,10 +187,20 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "")
 		"--no-optional-locks", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs",
 	]);
 	const results = [];
-	let cdDir = inheritedDir;
+	const scopeDir = new Map([["", inheritedDir]]);
+	const dirForScope = (scope) => {
+		let key = String(scope || "");
+		while (true) {
+			if (scopeDir.has(key)) return scopeDir.get(key);
+			const dot = key.lastIndexOf(".");
+			if (dot < 0) return scopeDir.get("") || "";
+			key = key.slice(0, dot);
+		}
+	};
 	const clauses = shellClauses(command);
 	for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 		const rawClause = clauses[cIdx];
+		const clauseScope = String(rawClause.scope || "");
 		const tokens = gitStripGroupTokens(Array.from(rawClause).map((t) => String(t)).filter(Boolean));
 		if (!tokens.length) continue;
 		if (tokens[0] === "cd" || tokens[0] === "pushd") {
@@ -203,11 +213,11 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "")
 				break;
 			}
 			if (cdTarget && cdTarget !== "-" && !cdTarget.startsWith("~") && !/[$`]/.test(cdTarget)) {
-				cdDir = joinDir(cdDir, cdTarget);
+				scopeDir.set(clauseScope, joinDir(dirForScope(clauseScope), cdTarget));
 			}
 			continue;
 		}
-		let clauseDir = cdDir;
+		let clauseDir = dirForScope(clauseScope);
 		for (let i = 0; i < tokens.length; i++) {
 			const head = path.basename(tokens[i]).replace(/\.(?:exe|cmd)$/i, "").toLowerCase();
 			if (head === "eval" && i + 1 < tokens.length) {

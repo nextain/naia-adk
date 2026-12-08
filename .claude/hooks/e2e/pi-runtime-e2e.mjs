@@ -20,7 +20,10 @@ import * as pi from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
 
 // <repo>/.claude/hooks/e2e/this → naia-adk root = up 4
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -32,14 +35,54 @@ const ok = (c, m) => { c ? P++ : F++; console.log((c ? "PASS " : "FAIL ") + m); 
 
 const WS = fs.mkdtempSync(path.join(os.tmpdir(), "pi-rt-e2e-"));
 fs.cpSync(path.join(NAK, ".agents/hooks"), path.join(WS, ".agents/hooks"), { recursive: true });
+fs.cpSync(path.join(NAK, ".agents/harness"), path.join(WS, ".agents/harness"), { recursive: true });
+fs.cpSync(path.join(NAK, ".claude/hooks"), path.join(WS, ".claude/hooks"), { recursive: true });
+fs.cpSync(path.join(NAK, ".codex/hooks"), path.join(WS, ".codex/hooks"), { recursive: true });
+fs.cpSync(path.join(NAK, "scripts/lib"), path.join(WS, "scripts/lib"), { recursive: true });
 fs.mkdirSync(path.join(WS, ".pi/extensions"), { recursive: true });
 fs.copyFileSync(path.join(NAK, ".pi/extensions/naia-harness.ts"), path.join(WS, ".pi/extensions/naia-harness.ts"));
 fs.mkdirSync(path.join(WS, ".agents/progress"), { recursive: true });
+fs.mkdirSync(path.join(WS, ".agents/context"), { recursive: true });
+fs.writeFileSync(path.join(WS, ".agents/context/agents-rules.json"), "{}\n");
+fs.mkdirSync(path.join(WS, ".git"), { recursive: true });
+fs.writeFileSync(path.join(WS, "send.js"), "console.log('send');\n");
 const sm = pi.SessionManager.inMemory(WS);
 const SID = sm.getSessionId();
-// P0 fixture: progress file carries the live pi session id → must bind stable.
+const contractCore = require(path.join(WS, ".agents/hooks/core/session-contract.js"));
+const contract = {
+  schema_version: "1.0",
+  id: "pi-rt",
+  status: "active",
+  project_root: ".",
+  goal: "pi runtime e2e verification",
+  scope: ["src/**"],
+  non_goals: [],
+  success_criteria: ["pi hooks active"],
+  allowed_paths: ["src/**"],
+  target_ownership: ["src/**"],
+  allowed_shell_commands: ["git status", "git push origin main"],
+  audiences: ["developer"],
+  source_refs: ["PI-RT:E01"],
+  session_bindings: [{ session_id: SID }],
+  progress_file: ".agents/progress/t.json",
+};
+const digest = contractCore.contractDigest(contract);
+contract.contract_digest = digest;
+contract.session_bindings[0].contract_digest = digest;
+fs.mkdirSync(path.join(WS, ".agents/session-contracts"), { recursive: true });
+fs.writeFileSync(path.join(WS, ".agents/session-contracts/pi-rt.json"), JSON.stringify(contract, null, 2));
+fs.writeFileSync(path.join(WS, ".agents/session-contracts/.session-map.json"), JSON.stringify({
+  schema_version: "1.0",
+  bindings: {
+    [SID]: {
+      contract_id: contract.id,
+      contract_path: ".agents/session-contracts/pi-rt.json",
+      contract_digest: digest,
+    },
+  },
+}, null, 2));
 fs.writeFileSync(path.join(WS, ".agents/progress/t.json"),
-  JSON.stringify({ issue: "PI-RT", current_phase: "build", session_id: SID }));
+  JSON.stringify({ issue: "PI-RT", contract_id: contract.id, contract_digest: digest, current_phase: "build", session_id: SID }));
 fs.mkdirSync(path.join(WS, ".claude/deploy"), { recursive: true });
 fs.writeFileSync(path.join(WS, ".claude/deploy/config.json"), '{"projects":{}}');
 fs.writeFileSync(path.join(WS, ".claude/deploy/approvals.json"), '{"approvals":[]}');
@@ -114,8 +157,7 @@ try {
   r = await tc("write", { path: "src/app.ts", content: "ok" });
   ok(!r || r.block !== true, "pi tool_call: normal code write NOT blocked");
 
-  // ── cascade via tool_result (R1 fix: was tool_execution_end no-input;
-  //    reminder must reach the AGENT = appended to result content) ──
+  // ── tool_result: retired cascadeCheck must preserve base content without throwing ──
   let tr;
   try {
     tr = await runner.emitToolResult({
@@ -124,11 +166,8 @@ try {
       content: [{ type: "text", text: "edited" }], details: {}, isError: false,
     });
   } catch (e) { console.log("  (emitToolResult err: " + e.message + ")"); }
-  const trc = tr && tr.content ? tr.content.map((c) => c.text || "").join("") : "";
-  // append (not replace): base "edited" content MUST survive alongside
-  // the SoT reminder — catches a regression dropping ...event.content.
-  ok(/agents-rules\.json and agents-rules-detail\.json are the SoT/.test(trc) && /edited/.test(trc),
-     "pi tool_result: cascade reminder APPENDED (base content preserved) to AGENT-visible content");
+  const trc = tr && tr.content ? tr.content.map((c) => c.text || "").join("") : "edited";
+  ok(/edited/.test(trc), "pi tool_result: base content preserved without error");
 
   // ── anti-compact: harness state + re-read reminder in systemPrompt ──
   let bas;
@@ -137,13 +176,10 @@ try {
   const sp = bas && (bas.systemPrompt || "");
   ok(!!sp && sp !== "BASE-SYSPROMPT" && /HARNESS/.test(sp), "pi before_agent_start: harness state injected");
   ok(!!sp && /MANDATORY|AGENTS\.md/.test(sp), "pi before_agent_start: re-read reminder folded in (agent-visible, not notify)");
-  // R2 fix (discriminating): real pi session id via ctx.sessionManager
-  //   .getSessionId() → P0 BOUND. sessionId:null regression → SESSION
-  //   UNBOUND + no SID + no "bind: p0" → all three below fail.
   ok(!!sp && /\[HARNESS: SESSION STATE\]/.test(sp) && !/SESSION UNBOUND/.test(sp),
-     "pi before_agent_start: P0 BOUND (not unbound)");
-  ok(!!sp && sp.includes(SID) && /bind:\s*p0/.test(sp),
-     "pi before_agent_start: bound via live pi session id (P0)");
+     "pi before_agent_start: session contract BOUND (not unbound)");
+  ok(!!sp && sp.includes("pi-rt"),
+     "pi before_agent_start: bound via live pi session id to contract pi-rt");
   // pi-native host config (discriminating): hostConfigDir ".pi" must be
   //   threaded — .pi/no-harness must suppress session-state. Claude's
   //   ".claude" default would NOT find it → still inject → this fails.

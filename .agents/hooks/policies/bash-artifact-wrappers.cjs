@@ -295,23 +295,25 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 					scan++;
 					continue;
 				}
-				if (/^(?:-T|-t|--timing|--log-in|--log-out|--log-io|--log-timing|-I|-O|-B|-o)$/.test(f) && scan + 1 < tokens.length) {
+				if (/^(?:-T|--log-in|--log-out|--log-io|--log-timing|-I|-O|-B)$/.test(f) && scan + 1 < tokens.length) {
 					recordScriptOut(tokens[scan + 1]);
 					scan += 2;
 					continue;
 				}
-				const shortOut = f.match(/^-(?!-)[A-Za-z]*?[oOTtIB](.+)$/);
-				if (shortOut && !/^-(?!-)[A-Za-z]*?E/.test(f)) {
-					recordScriptOut(shortOut[1]);
+				const shortVal = f.match(/^-(?!-)[A-Za-z]*?([OTtIBEo])(.+)$/);
+				if (shortVal) {
+					if (shortVal[1] !== "E" && shortVal[1] !== "o") {
+						recordScriptOut(shortVal[2]);
+					}
 					scan++;
 					continue;
 				}
-				if (/^-(?!-)[A-Za-z]*?[oOTtIB]$/.test(f) && scan + 1 < tokens.length) {
+				if (/^-(?!-)[A-Za-z]*?[OTIB]$/.test(f) && scan + 1 < tokens.length) {
 					recordScriptOut(tokens[scan + 1]);
 					scan += 2;
 					continue;
 				}
-				if (/^(?:-E|--echo)$/.test(f) && scan + 1 < tokens.length) {
+				if ((/^(?:-E|--echo|-o|--output-limit)$/.test(f) || /^-(?!-)[A-Za-z]*?[Eo]$/.test(f)) && scan + 1 < tokens.length) {
 					scan += 2;
 				} else {
 					scan++;

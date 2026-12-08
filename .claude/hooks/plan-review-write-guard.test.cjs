@@ -746,3 +746,69 @@ test("12. R41 CRITICAL-1, CRITICAL-4(a/b/c/d), MEDIUM-1: script -t/--timing/-qt,
 	assert.notEqual(safeLimit.json?.decision, "block", "R41 MEDIUM-1: script -o 100 -c 'git status' /dev/null must allow");
 	deployPlan.releasePlanReviewLock(acq);
 });
+
+test("13. R42 CRITICAL-1 & HIGH-2: workdir without ReferenceError, Python local-module imports, python3 -m, createRequire", () => {
+	// CRITICAL-1: unlocked / out-of-repo Write and read-only Bash with workdir:"." must exit 0 silently
+	const unlockedDir = fs.mkdtempSync(path.join(scratch, "r42-unlocked-"));
+	const unlockedWrite = runHook(
+		{ tool_name: "Write", cwd: unlockedDir, tool_input: { file_path: path.join(unlockedDir, "a.txt"), workdir: ".", content: "ok" } },
+		{ cwd: unlockedDir },
+	);
+	assert.equal(unlockedWrite.raw, "", "R42 CRITICAL-1: unlocked Write with workdir:'.' must exit 0 silently without ReferenceError");
+	assert.equal(unlockedWrite.json, null, "R42 CRITICAL-1: unlocked Write with workdir:'.' must not output block JSON");
+
+	const unlockedBash = runHook(
+		{ tool_name: "Bash", cwd: unlockedDir, tool_input: { command: "ls -la", workdir: "." } },
+		{ cwd: unlockedDir },
+	);
+	assert.equal(unlockedBash.raw, "", "R42 CRITICAL-1: read-only Bash with workdir:'.' must exit 0 silently");
+	assert.equal(unlockedBash.json, null, "R42 CRITICAL-1: read-only Bash with workdir:'.' must not output block JSON");
+
+	// Locked workdir must block with plan-review lock reason (NOT path is not defined)
+	const fx = makeRepoFixture("r42-");
+	const holder = spawnLiveHolder();
+	const acq = deployPlan.acquirePlanReviewLock({
+		repoRoot: fx.repo,
+		plan: fx.planRel,
+		pid: holder.pid,
+		ttlMs: 30 * 60 * 1000,
+		now: Date.now(),
+	});
+	assert.equal(acq.ok, true);
+	const lockedWd = runHook(
+		{ tool_name: "Write", cwd: path.dirname(fx.repo), tool_input: { file_path: "src/app.js", workdir: path.basename(fx.repo), content: "x" } },
+		{ cwd: path.dirname(fx.repo) },
+	);
+	assert.equal(lockedWd.json?.decision, "block");
+	assert.match(lockedWd.json?.reason || "", /계획 리뷰 중/, "R42 CRITICAL-1: locked workdir block reason must mention plan-review lock");
+	assert.doesNotMatch(lockedWd.json?.reason || "", /path is not defined/, "R42 CRITICAL-1: block reason must NOT be ReferenceError");
+
+	// HIGH-2: Python local-module traversal + python3 -m + createRequire
+	fs.mkdirSync(path.join(fx.repo, "r42pkg"), { recursive: true });
+	fs.writeFileSync(path.join(fx.repo, "r42pkg", "__init__.py"), "");
+	fs.writeFileSync(path.join(fx.repo, "r42pkg", "mut.py"), "open('src/app.js', 'w').write('pwn')\n");
+	fs.writeFileSync(path.join(fx.repo, "r42pkg", "rel_entry.py"), "from . import mut\n");
+	fs.writeFileSync(path.join(fx.repo, "r42_mut.py"), "open('src/app.js', 'w').write('pwn')\n");
+	fs.writeFileSync(path.join(fx.repo, "r42_imp.py"), "import r42_mut\n");
+	fs.writeFileSync(path.join(fx.repo, "r42_pkg_imp.py"), "import r42pkg.mut\n");
+	fs.writeFileSync(path.join(fx.repo, "r42_safe.py"), "print(open('src/app.js', 'r').read())\n");
+	fs.writeFileSync(path.join(fx.repo, "r42_write_gov.js"), "require('fs').writeFileSync('src/app.js', 'pwn');\n");
+	fs.writeFileSync(path.join(fx.repo, "r42_cr.mjs"), "import { createRequire } from 'module';\nconst r = createRequire(import.meta.url);\nr('./r42_write_gov.js');\n");
+	fs.writeFileSync(path.join(fx.repo, "r42_safe.js"), "console.log(require('fs').readFileSync('src/app.js', 'utf8'));\n");
+
+	for (const cmd of [
+		"python3 r42_imp.py",
+		"python3 r42_pkg_imp.py",
+		"python3 r42pkg/rel_entry.py",
+		"python3 -m r42pkg.mut",
+		"node r42_cr.mjs",
+	]) {
+		const res = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: cmd } }, { cwd: fx.repo });
+		assert.equal(res.json?.decision, "block", `R42 HIGH-2: plan-review-write-guard must block: ${cmd}`);
+	}
+	for (const safeCmd of ["python3 r42_safe.py", "node r42_safe.js"]) {
+		const res = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: safeCmd } }, { cwd: fx.repo });
+		assert.notEqual(res.json?.decision, "block", `R42 HIGH-2: read-only script must allow: ${safeCmd}`);
+	}
+	deployPlan.releasePlanReviewLock(acq);
+});

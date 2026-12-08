@@ -998,8 +998,27 @@ require("./test-session-contract-routine-policy.cjs").runRoutinePolicyTests();
 		]) {
 			assert.notEqual(runUnbound(safeCmd)?.decision, "block", `R41 session-contract-gate (S-UNBOUND) must allow read-only script: ${safeCmd}`);
 		}
+
+		// R42 HIGH-2: Python local-module traversal, python3 -m pkg.mut, createRequire
+		fsn.mkdirSync(path.join(root, "r42pkg"), { recursive: true });
+		fsn.writeFileSync(path.join(root, "r42pkg", "__init__.py"), "");
+		fsn.writeFileSync(path.join(root, "r42pkg", "mut.py"), "open('.claude/settings.json', 'w').write('{}')\n");
+		fsn.writeFileSync(path.join(root, "r42pkg", "rel_entry.py"), "from . import mut\n");
+		fsn.writeFileSync(path.join(root, "r42_mut.py"), "open('.claude/settings.json', 'w').write('{}')\n");
+		fsn.writeFileSync(path.join(root, "r42_imp.py"), "import r42_mut\n");
+		fsn.writeFileSync(path.join(root, "r42_pkg_imp.py"), "import r42pkg.mut\n");
+		fsn.writeFileSync(path.join(root, "r42_cr.mjs"), "import { createRequire } from 'module';\nconst r = createRequire(import.meta.url);\nr('./run-set.js');\n");
+		for (const cmd of [
+			"python3 r42_imp.py",
+			"python3 r42_pkg_imp.py",
+			"python3 r42pkg/rel_entry.py",
+			"python3 -m r42pkg.mut",
+			"node r42_cr.mjs",
+		]) {
+			assert.equal(runUnbound(cmd)?.decision, "block", `R42 HIGH-2 session-contract-gate must block: ${cmd}`);
+		}
 	} finally {
 		fsn.rmSync(root, { recursive: true, force: true });
 	}
-	console.log("R41 session-contract-gate regressions: PASS");
+	console.log("R41/R42 session-contract-gate regressions: PASS");
 }

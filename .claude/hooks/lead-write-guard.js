@@ -359,7 +359,7 @@ function scriptWrites(text, opts = {}) {
 		if (!isJs && (/\b(?:vars\s*\(\s*__builtins__\s*\)|__builtins__\s*\[|getattr\s*\(|__import__\s*\(|importlib\b|globals\s*\(\s*\)\s*\[|exec\s*\(|(?:io\.)?FileIO\b|from\s+_io\s+import\b|_io\.(?:open|FileIO)\b|open\.__call__\b|(?:os|shutil|pathlib|subprocess|io|_io|builtins)\.__dict__\s*\[|from\s+subprocess\s+import\b|from\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|from\s+shutil\s+import\s+[^\n;#]*\b(?:rmtree|copy|copy2|copyfile|copytree|move)\b|from\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|import\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b)/.test(line) || /=\s*(?:\(\s*)*open\b|(?:\(\s*)+\bopen\s*(?:\)\s*)+\(/.test(line))) {
 			hasUnresolvedWrite = true;
 		}
-		if (isJs && (/\b(?:Reflect\.(?:get|apply|construct)\s*\(|process\.getBuiltinModule\b|process\.binding\s*\(|require\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|import\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\))))/.test(line) || /=\s*(?:\(\s*)*require\b(?!\s*\()/.test(line))) {
+		if (isJs && (/\b(?:Reflect\.(?:get|apply|construct)\s*\(|process\.getBuiltinModule\b|process\.binding\s*\(|createRequire\b|require\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|import\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\))))/.test(line) || /=\s*(?:\(\s*)*require\b(?!\s*\()/.test(line))) {
 			hasUnresolvedWrite = true;
 		}
 		const importFsM = line.match(/^import\s+(?:\*\s+as\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+from\s+["'`](?:node:)?fs(?:\/promises)?["'`]/);
@@ -1071,6 +1071,7 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 		if (sw.hasUnresolvedWrite) pushFailClosed();
 		const relSpecs = new Set();
 		const cleaned = String(source || "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\r\n]*/g, "");
+		if (/\bcreateRequire\b/.test(cleaned)) pushFailClosed();
 		for (const m of cleaned.matchAll(/\brequire\s*\(\s*(['"`])(\.\.?\/[^'"`\r\n]+)\1\s*\)/g)) relSpecs.add(m[2]);
 		for (const m of cleaned.matchAll(/\b(?:import|export)\s+(?:[^'"`;]*?\s+from\s+)?(['"`])(\.\.?\/[^'"`\r\n]+)\1/g)) relSpecs.add(m[2]);
 		for (const m of cleaned.matchAll(/\bimport\s*\(\s*(['"`])(\.\.?\/[^'"`\r\n]+)\1\s*\)/g)) relSpecs.add(m[2]);
@@ -1106,15 +1107,91 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 		} else {
 		const isJsInterp = !interp.py && /^(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/i.test(head);
 		const visitedJs = new Set();
+		const pyModCandidates = (dotted, includeMain = false) => {
+			const parts = String(dotted || "").split(".").filter(Boolean);
+			const list = [];
+			let acc = "";
+			for (const part of parts) {
+				acc = acc ? `${acc}/${part}` : part;
+				list.push(`./${acc}.py`, `./${acc}/__init__.py`);
+			}
+			if (includeMain && acc) list.push(`./${acc}/__main__.py`);
+			return list;
+		};
+		const inspectPyWithImports = (source, baseDir, visited, modDepth = 0) => {
+			if (modDepth > 5) { pushFailClosed(); return; }
+			const sw = scriptWrites(source, { isJs: false });
+			for (const w of sw.paths) add(w);
+			if (sw.hasUnresolvedWrite) pushFailClosed();
+			const relSpecs = new Set();
+			const absSpecs = new Set();
+			const cleaned = String(source || "").replace(/#[^\r\n]*/g, "");
+			const addChain = (set, prefix, dotted) => {
+				const parts = dotted.split(".").filter(Boolean);
+				let acc = "";
+				for (const part of parts) {
+					acc = acc ? `${acc}/${part}` : part;
+					set.add(`${prefix}${acc}.py`);
+					set.add(`${prefix}${acc}/__init__.py`);
+				}
+			};
+			for (const m of cleaned.matchAll(/^\s*from\s+(\.+)([A-Za-z0-9_.]*)\s+import\s+(\([^)]+\)|[^\r\n;]+)/gm)) {
+				const dots = m[1].length;
+				const prefix = dots === 1 ? "./" : "../".repeat(dots - 1);
+				const baseMod = m[2] || "";
+				if (baseMod) addChain(relSpecs, prefix, baseMod);
+				for (const item of m[3].replace(/[()]/g, "").split(",")) {
+					const nm = item.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)/);
+					if (!nm) continue;
+					addChain(relSpecs, prefix, baseMod ? `${baseMod}.${nm[1]}` : nm[1]);
+				}
+			}
+			for (const m of cleaned.matchAll(/^\s*from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import\s+(\([^)]+\)|[^\r\n;]+)/gm)) {
+				const baseMod = m[1];
+				addChain(absSpecs, "./", baseMod);
+				for (const item of m[2].replace(/[()]/g, "").split(",")) {
+					const nm = item.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)/);
+					if (!nm) continue;
+					addChain(absSpecs, "./", `${baseMod}.${nm[1]}`);
+				}
+			}
+			for (const m of cleaned.matchAll(/^\s*import\s+([^\r\n;]+)/gm)) {
+				for (const item of m[1].split(",")) {
+					const nm = item.trim().match(/^([A-Za-z_][A-Za-z0-9_.]*)/);
+					if (nm) addChain(absSpecs, "./", nm[1]);
+				}
+			}
+			const tryInspect = (spec, searchDir) => {
+				const loaded = readScriptFile(spec, searchDir);
+				if (!loaded || visited.has(loaded.resolved)) return;
+				visited.add(loaded.resolved);
+				inspectPyWithImports(loaded.body, path.dirname(loaded.resolved), visited, modDepth + 1);
+			};
+			for (const spec of relSpecs) tryInspect(spec, baseDir);
+			for (const spec of absSpecs) {
+				tryInspect(spec, baseDir);
+				if (dir && dir !== baseDir) tryInspect(spec, dir);
+			}
+		};
 		const inspectBody = (body, baseDir) => {
 			if (isJsInterp) {
 				inspectJsWithImports(body, baseDir, visitedJs, 0);
+			} else if (interp.py) {
+				inspectPyWithImports(body, baseDir, visitedJs, 0);
 			} else {
 				const sw = scriptWrites(body, { isJs: false });
 				for (const w of sw.paths) add(w);
 				if (sw.hasUnresolvedWrite) pushFailClosed();
 			}
 		};
+		if (interp.py && interp.pyModule) {
+			for (const spec of pyModCandidates(interp.pyModule, true)) {
+				const loaded = readScriptFile(spec, dir);
+				if (!loaded || visitedJs.has(loaded.resolved)) continue;
+				visitedJs.add(loaded.resolved);
+				inspectPyWithImports(loaded.body, path.dirname(loaded.resolved), visitedJs, 0);
+			}
+		}
 		const interpFiles = Array.isArray(interp.files) && interp.files.length
 			? interp.files
 			: (interp.file ? [interp.file] : []);
