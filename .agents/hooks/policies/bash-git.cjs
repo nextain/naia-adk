@@ -148,6 +148,11 @@ function joinDir(base, next) {
 
 const {
 	PASSTHROUGH_PIPE_FILTERS: GIT_PASSTHROUGH_PIPE_FILTERS,
+	NODE_VALUE_FLAGS: GIT_NODE_VALUE_FLAGS,
+	parseNpmRunner: gitParseNpmRunner,
+	readPreloadScriptBody: gitReadPreloadScriptBody,
+	extractRubyInterpolations: gitExtractRubyInterpolations,
+	stripScriptComments: gitStripScriptComments,
 	unescapePrintfText: gitUnescapePrintfText,
 	formatPrintfPayload: gitFormatPrintfPayload,
 	expandTrSet: gitExpandTrSet,
@@ -228,61 +233,11 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 				results.push(...gitInvocationsSingle(tokens.slice(i + 1).join(" "), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 				break;
 			}
-			if (head === "npx" || head === "bunx" || head === "pnpx") {
-				let callCmd = null;
-				for (let k = i + 1; k < tokens.length && tokens[k].startsWith("-"); k++) {
-					const fl = tokens[k];
-					if (fl === "--") break;
-					if ((fl === "-c" || fl === "--call" || /^-(?!-)[A-Za-z]*c$/.test(fl)) && k + 1 < tokens.length) {
-						callCmd = tokens[++k];
-						continue;
-					}
-					if (fl.startsWith("--call=")) {
-						callCmd = fl.slice("--call=".length);
-						continue;
-					}
-					if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(fl) && k + 1 < tokens.length) { k++; continue; }
-				}
-				if (callCmd !== null) {
-					results.push(...gitInvocationsSingle(callCmd, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
+			if (head === "npx" || head === "bunx" || head === "pnpx" || head === "npm") {
+				const parsed = gitParseNpmRunner(tokens, i + 1, head === "npm");
+				if (parsed.isExec && parsed.callCmd !== null) {
+					results.push(...gitInvocationsSingle(parsed.callCmd, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 					break;
-				}
-				continue;
-			}
-			if (head === "npm") {
-				let callCmd = null;
-				let k = i + 1;
-				for (; k < tokens.length && tokens[k].startsWith("-"); k++) {
-					const fl = tokens[k];
-					if (fl === "--") break;
-					if ((fl === "-c" || fl === "--call" || /^-(?!-)[A-Za-z]*c$/.test(fl)) && k + 1 < tokens.length) {
-						callCmd = tokens[++k];
-						continue;
-					}
-					if (fl.startsWith("--call=")) {
-						callCmd = fl.slice("--call=".length);
-						continue;
-					}
-					if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(fl) && k + 1 < tokens.length) { k++; continue; }
-				}
-				if (k < tokens.length && (tokens[k] === "exec" || tokens[k] === "x")) {
-					for (k++; k < tokens.length && tokens[k].startsWith("-"); k++) {
-						const fl = tokens[k];
-						if (fl === "--") break;
-						if ((fl === "-c" || fl === "--call" || /^-(?!-)[A-Za-z]*c$/.test(fl)) && k + 1 < tokens.length) {
-							callCmd = tokens[++k];
-							continue;
-						}
-						if (fl.startsWith("--call=")) {
-							callCmd = fl.slice("--call=".length);
-							continue;
-						}
-						if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(fl) && k + 1 < tokens.length) { k++; continue; }
-					}
-					if (callCmd !== null) {
-						results.push(...gitInvocationsSingle(callCmd, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
-						break;
-					}
 				}
 				continue;
 			}
@@ -861,7 +816,20 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 									else if (k + 1 < tokens.length) scriptPayloads.push(tokens[++k]);
 									break;
 								}
-								if ("rICFKxE".includes(ch)) {
+								if (ch === "C") {
+									const dirArg = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[++k] : "");
+									if (dirArg) clauseDir = joinDir(clauseDir, dirArg);
+									break;
+								}
+								if (ch === "r") {
+									const reqArg = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[++k] : "");
+									if (reqArg) {
+										const reqBody = gitReadPreloadScriptBody(reqArg, clauseDir, baseCwd, gitReadInputFile, [".rb"]);
+										if (reqBody) scriptPayloads.push(reqBody);
+									}
+									break;
+								}
+								if ("IFKxE".includes(ch)) {
 									if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
 									break;
 								}
@@ -923,9 +891,30 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 										else if (k + 1 < tokens.length) scriptPayloads.push(tokens[++k]);
 										break;
 									}
-									if ((isRubyHead ? "EIrCFKx" : "IMmDxC").includes(ch)) {
-										if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
-										break;
+									if (isRubyHead) {
+										if (ch === "C") {
+											const dirArg = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[++k] : "");
+											if (dirArg) clauseDir = joinDir(clauseDir, dirArg);
+											break;
+										}
+										if (ch === "r") {
+											const reqArg = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[++k] : "");
+											if (reqArg) {
+												const reqBody = gitReadPreloadScriptBody(reqArg, clauseDir, baseCwd, gitReadInputFile, [".rb"]);
+												if (reqBody) scriptPayloads.push(reqBody);
+											}
+											break;
+										}
+										if ("EIFKx".includes(ch)) {
+											if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
+											break;
+										}
+									} else {
+										if ("IMm".includes(ch)) {
+											if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
+											break;
+										}
+										if ("CDx".includes(ch)) break;
 									}
 								}
 								continue;
@@ -938,15 +927,44 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 							continue;
 						}
 						if (isBunHead && fl === "run") continue;
-						if (isBunHead && /^(?:--config|-c|--cwd|--env-file|--preload|-r|--conditions|--tsconfig-override|--define|-d|--loader|--port|--user-agent|--origin)$/.test(fl) && k + 1 < tokens.length) { k++; continue; }
-						if (!isBunHead && /^(?:-r|--require|--import|--loader|--experimental-loader|--conditions|-C|--env-file|--env-file-if-exists|--redirect-warnings|--diagnostic-dir|--title|--unhandled-rejections|--max-http-header-size|--input-type|--openssl-config|--inspect-port|--tsconfig|-P|--project)$/.test(fl) && k + 1 < tokens.length) { k++; continue; }
+						if (isBunHead && /^(?:--preload|-r)$/.test(fl) && k + 1 < tokens.length) {
+							const reqBody = gitReadPreloadScriptBody(tokens[++k], clauseDir, baseCwd, gitReadInputFile);
+							if (reqBody) scriptPayloads.push(reqBody);
+							continue;
+						}
+						if (isBunHead && fl.startsWith("--preload=")) {
+							const reqBody = gitReadPreloadScriptBody(fl.slice("--preload=".length), clauseDir, baseCwd, gitReadInputFile);
+							if (reqBody) scriptPayloads.push(reqBody);
+							continue;
+						}
+						if (isBunHead && fl === "--cwd" && k + 1 < tokens.length) {
+							clauseDir = joinDir(clauseDir, tokens[++k]);
+							continue;
+						}
+						if (isBunHead && fl.startsWith("--cwd=")) {
+							const d = fl.slice("--cwd=".length);
+							if (d) clauseDir = joinDir(clauseDir, d);
+							continue;
+						}
+						if (isBunHead && /^(?:--config|-c|--env-file|--conditions|--tsconfig-override|--define|-d|--loader|--port|--user-agent|--origin)$/.test(fl) && k + 1 < tokens.length) { k++; continue; }
+						if (!isBunHead && /^(?:-r|--require|--import|--loader|--experimental-loader|--preload)$/.test(fl) && k + 1 < tokens.length) {
+							const reqBody = gitReadPreloadScriptBody(tokens[++k], clauseDir, baseCwd, gitReadInputFile);
+							if (reqBody) scriptPayloads.push(reqBody);
+							continue;
+						}
+						if (!isBunHead && /^(?:--require|--import|--loader|--experimental-loader|--preload)=/.test(fl)) {
+							const reqBody = gitReadPreloadScriptBody(fl.slice(fl.indexOf("=") + 1), clauseDir, baseCwd, gitReadInputFile);
+							if (reqBody) scriptPayloads.push(reqBody);
+							continue;
+						}
+						if (!isBunHead && GIT_NODE_VALUE_FLAGS.has(fl) && k + 1 < tokens.length) { k++; continue; }
 						if (/^(?:-e|-p|--eval|--print)$/.test(fl) && k + 1 < tokens.length) {
 							scriptPayloads.push(tokens[++k]);
 							continue;
 						}
 						if (fl.startsWith("--eval=")) { scriptPayloads.push(fl.slice("--eval=".length)); continue; }
 						if (fl.startsWith("--print=")) { scriptPayloads.push(fl.slice("--print=".length)); continue; }
-						const attM = fl.match(/^-(?!-)[A-Za-df-oq-z]*[ep]([\s\S]*)$/);
+						const attM = fl.match(/^-(?!-)[A-Za-df-oq-z]*[ep]+([\s\S]*)$/);
 						if (attM && !fl.startsWith("--")) {
 							if (attM[1]) scriptPayloads.push(attM[1]);
 							else if (k + 1 < tokens.length) scriptPayloads.push(tokens[++k]);
@@ -980,41 +998,20 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 					}
 				}
 				const isHashCommentLang = /^(?:py(?:thon|py)?|ruby|perl|php)/i.test(head);
-				const stripComments = (srcStr) => {
-					const s = String(srcStr || "");
-					let res = "";
-					let qc = "";
-					for (let ci = 0; ci < s.length; ci++) {
-						const ch = s[ci];
-						if (qc) {
-							res += ch;
-							if (ch === "\\" && ci + 1 < s.length) { res += s[++ci]; continue; }
-							if (ch === qc) qc = "";
-							continue;
-						}
-						if (ch === "'" || ch === '"' || ch === "`") { qc = ch; res += ch; continue; }
-						if (isHashCommentLang && ch === "#") {
-							while (ci < s.length && s[ci] !== "\n" && s[ci] !== "\r") ci++;
-							if (ci < s.length) res += s[ci];
-							continue;
-						}
-						if (!isHashCommentLang && ch === "/" && s[ci + 1] === "/") {
-							while (ci < s.length && s[ci] !== "\n" && s[ci] !== "\r") ci++;
-							if (ci < s.length) res += s[ci];
-							continue;
-						}
-						if (!isHashCommentLang && ch === "/" && s[ci + 1] === "*") {
-							const endC = s.indexOf("*/", ci + 2);
-							ci = endC < 0 ? s.length - 1 : endC + 1;
-							continue;
-						}
-						res += ch;
-					}
-					return res;
-				};
+				const isRubyScript = /^ruby(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head);
+				const allPayloads = [];
 				for (const rawCode of scriptPayloads) {
 					if (!rawCode) continue;
-					let code = stripComments(rawCode);
+					allPayloads.push(rawCode);
+					if (isRubyScript) {
+						for (const expr of gitExtractRubyInterpolations(rawCode)) {
+							if (expr) allPayloads.push(expr);
+						}
+					}
+				}
+				for (const rawCode of allPayloads) {
+					if (!rawCode) continue;
+					let code = gitStripScriptComments(rawCode, { isHashCommentLang, isRuby: isRubyScript });
 					let prevCode = "";
 					for (let pass = 0; pass < 6 && code !== prevCode; pass++) {
 						prevCode = code;

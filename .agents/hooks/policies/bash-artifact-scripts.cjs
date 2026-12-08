@@ -4,6 +4,7 @@ const {spawnSync}=require("node:child_process");
 const core=require("../core/harness-core.js");
 const {PYTHON_BIN_RE,NODE_BIN_RE,OTHER_SCRIPT_BIN_RE,DIRECT_SCRIPT_EXT_RE,UV_TWO_ARG_FLAGS,NODE_TWO_ARG_FLAGS,isInterpreterName,isShellBin,skipLeadingCommandWrappers,extractFileTransferOp,resolvePlaceholderScript}=require("./bash-artifact-wrappers.cjs");
 const {expandHomePath}=require("./bash-artifact-context.cjs");
+const {parseNpmRunner}=require("../core/pipe-payload-helpers.cjs");
 function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 	const tokens = [...rawTokens];
 	const redirOpQuoted = Array.isArray(rawTokens.redirOpQuoted) ? [...rawTokens.redirOpQuoted] : (Array.isArray(rawTokens.quoted) ? [...rawTokens.quoted] : tokens.map(() => false));
@@ -202,42 +203,36 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 		}
 
 		// Handle npx / pnpx / bunx / pnpm / yarn / npm exec invoking tsx / ts-node / node / direct scripts / -c
-		if (/^(?:npx|pnpx|bunx|pnpm|yarn|npm)$/i.test(cmdBase)) {
-			const isNpxLike = /^(?:npx|pnpx|bunx)$/i.test(cmdBase);
-			const isNpm = /^npm$/i.test(cmdBase);
+		if (/^(?:npx|pnpx|bunx|npm)$/i.test(cmdBase)) {
+			const parsed = parseNpmRunner(tokens, idx + 1, /^npm$/i.test(cmdBase));
+			effectiveCwd = (context && context.effectiveCwd) || effectiveCwd;
+			runCwd = effectiveCwd;
+			if (!parsed.isExec) break;
+			if (parsed.callCmd !== null) {
+				return { inlineCommand: parsed.callCmd, inlineCode: `${cmdBase} ${parsed.callFlag}` };
+			}
+			if (parsed.nextIdx < tokens.length) {
+				idx = skipLeadingCommandWrappers(tokens, parsed.nextIdx, context);
+				effectiveCwd = (context && context.effectiveCwd) || effectiveCwd;
+				runCwd = effectiveCwd;
+				continue;
+			}
+			break;
+		}
+		if (/^(?:pnpm|yarn)$/i.test(cmdBase)) {
 			let scan = idx + 1;
-			let callCmd = null;
-			let callFlag = "";
-			let npmExecSeen = !isNpm;
 			while (scan < tokens.length) {
 				const tok = tokens[scan];
 				if (tok === "--") {
 					scan++;
 					break;
 				}
-				if ((isNpxLike || isNpm) && (tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && scan + 1 < tokens.length) {
-					callCmd = tokens[scan + 1];
-					callFlag = tok;
-					scan += 2;
-					continue;
-				}
-				if ((isNpxLike || isNpm) && tok.startsWith("--call=")) {
-					callCmd = tok.slice("--call=".length);
-					callFlag = "--call=";
-					scan++;
-					continue;
-				}
-				if (isNpm && !npmExecSeen && (tok === "exec" || tok === "x")) {
-					npmExecSeen = true;
-					scan++;
-					continue;
-				}
-				if (!isNpm && (tok === "exec" || tok === "dlx" || tok === "run" || tok === "-y" || tok === "--yes")) {
+				if (tok === "exec" || tok === "dlx" || tok === "run" || tok === "-y" || tok === "--yes") {
 					scan++;
 					continue;
 				}
 				if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && scan + 1 < tokens.length) {
-					if (!isNpxLike && !isNpm && context) {
+					if (context) {
 						context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(tokens[scan + 1]));
 					}
 					scan += 2;
@@ -245,14 +240,14 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 				}
 				if (/^(?:--dir=|--cwd=)/.test(tok)) {
 					const dirVal = tok.slice(tok.indexOf("=") + 1);
-					if (!isNpxLike && !isNpm && dirVal && context) {
+					if (dirVal && context) {
 						context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(dirVal));
 					}
 					scan++;
 					continue;
 				}
 				if (/^-C.+$/.test(tok)) {
-					if (!isNpxLike && !isNpm && context) {
+					if (context) {
 						context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(tok.slice(2)));
 					}
 					scan++;
@@ -270,10 +265,6 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 			}
 			effectiveCwd = (context && context.effectiveCwd) || effectiveCwd;
 			runCwd = effectiveCwd;
-			if (isNpm && !npmExecSeen) break;
-			if (callCmd !== null) {
-				return { inlineCommand: callCmd, inlineCode: `${cmdBase} ${callFlag}` };
-			}
 			if (scan < tokens.length) {
 				idx = skipLeadingCommandWrappers(tokens, scan, context);
 				effectiveCwd = (context && context.effectiveCwd) || effectiveCwd;

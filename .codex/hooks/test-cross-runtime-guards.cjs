@@ -9167,6 +9167,229 @@ async function main() {
 																						const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
 																						assert.ok(!g || g.decision !== "block", `59g [M1] codex gate must ALLOW: ${cmd}`);
 																					}
+
+																					// 60a. [R60 CRITICAL-1] Unlisted npm/npx space-separated value flags before `-c`/`exec`/`x`
+																					{
+																						const r60Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						const r60Pp = require(path.join(ROOT, ".agents/hooks/policies/protected-paths.js"));
+																						for (const cmd of [
+																							`npx --loglevel silent -c 'rm -rf /'`,
+																							`npm exec --loglevel silent -c 'rm -rf /'`,
+																							`npm --loglevel silent exec -c 'rm -rf /'`,
+																							`npx --scope @foo -c 'rm -rf /'`,
+																							`npx --script-shell /bin/sh -c 'rm -rf /'`,
+																							`npx --location project -c 'rm -rf /'`,
+																							`npx --otp 123456 -c 'rm -rf /'`,
+																							`npx --viewer none -c 'rm -rf /'`,
+																						]) {
+																							assert.ok(bash.catastrophicDelete(cmd, { cwd: r55Dir })?.reason, `60a [C1] catastrophicDelete must block: ${cmd}`);
+																						}
+																						for (const cmd of [
+																							`npx --loglevel silent -c 'git reset --hard'`,
+																							`npm exec --loglevel silent -c 'git reset --hard'`,
+																							`npx --scope @foo -c 'git reset --hard'`,
+																							`npx --script-shell /bin/sh -c 'git reset --hard'`,
+																						]) {
+																							assert.ok(bash.destructiveGit(cmd, { cwd: r55Dir })?.reason, `60a [C1] destructiveGit must block: ${cmd}`);
+																						}
+																						for (const cmd of [
+																							`npx --loglevel silent -c 'git push origin main'`,
+																							`npm exec --loglevel silent -c 'git push origin main'`,
+																							`npx --scope @foo -c 'git push origin main'`,
+																							`npx --script-shell /bin/sh -c 'git push origin main'`,
+																						]) {
+																							assert.ok(r60Ri.gitInvocations(cmd, ROOT).some((g) => g.subcommand === "push"), `60a [C1] remote-identity must peel: ${cmd}`);
+																						}
+																						for (const cmd of [
+																							`npx --loglevel silent -c 'rm README.md'`,
+																							`npm exec --loglevel silent -c 'rm README.md'`,
+																							`npx --scope @foo -c 'rm README.md'`,
+																							`npx --script-shell /bin/sh -c 'rm README.md'`,
+																						]) {
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																							assert.ok(wt.targets.length > 0, `60a [C1] prwt must detect: ${cmd}`);
+																							const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																							assert.ok(lt.length > 0, `60a [C1] lwg must detect: ${cmd}`);
+																							const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																							assert.strictEqual(g?.decision, "block", `60a [C1] codex gate must block: ${cmd}`);
+																						}
+																						const r60PpDir = fs.mkdtempSync(path.join(tmpBase, "r60-pp-"));
+																						fs.mkdirSync(path.join(r60PpDir, path.dirname(r60Pp.POLICY_RELATIVE)), { recursive: true });
+																						fs.writeFileSync(path.join(r60PpDir, r60Pp.POLICY_RELATIVE), JSON.stringify({ protected_paths: [".env"] }));
+																						assert.ok(
+																							r60Pp.commandPath(`npx --loglevel silent -c 'cat .env'`, { cwd: r60PpDir })?.reason,
+																							"60a [C1] protected-paths must block npx --loglevel silent -c",
+																						);
+																						assert.ok(
+																							r60Pp.commandPath(`npm exec --loglevel silent -c 'cat .env'`, { cwd: r60PpDir })?.reason,
+																							"60a [C1] protected-paths must block npm exec --loglevel silent -c",
+																						);
+																						const art60 = r56Artifact.extractScriptFromTokens(["npx", "--loglevel", "silent", "-c", "python3 dirty.py out.nva"], r55Dir, {});
+																						assert.ok(art60 && art60.inlineCommand === "python3 dirty.py out.nva", "60a [C1] artifact-scripts must peel npx --loglevel silent -c");
+																					}
+
+																					// 60b. [R60 CRITICAL-2] Perl `-C`, `-D`, `-x` before `-E`/`-e`
+																					{
+																						const r60Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						const r60Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						for (const flag of ["-C", "-D", "-x"]) {
+																							assert.ok(
+																								r60Dcc.classifyProdMutations(`CLOUDFLARE_API_TOKEN=x perl ${flag} -E 'fetch("https://api.cloudflare.com/client/v4/zones/123/dns_records", { method: "POST" })'`, r55Dir).length > 0,
+																								`60b [C2] deploy-command-classifier must block perl ${flag} -E`,
+																							);
+																							assert.ok(
+																								bash.catastrophicDelete(`perl ${flag} -E 'system("rm -rf /")'`, { cwd: r55Dir })?.reason,
+																								`60b [C2] catastrophicDelete must block perl ${flag} -E`,
+																							);
+																							assert.ok(
+																								bash.destructiveGit(`perl ${flag} -E 'system("git reset --hard")'`, { cwd: r55Dir })?.reason,
+																								`60b [C2] destructiveGit must block perl ${flag} -E`,
+																							);
+																							assert.ok(
+																								r60Ri.gitInvocations(`perl ${flag} -E 'system("git push origin main")'`, ROOT).some((g) => g.subcommand === "push"),
+																								`60b [C2] remote-identity must detect perl ${flag} -E`,
+																							);
+																							const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: `perl ${flag} -E 'open(F, ">", "README.md")'` }, cwd: ROOT }, { mode: "unbound" });
+																							assert.strictEqual(g?.decision, "block", `60b [C2] codex gate must block perl ${flag} -E`);
+																						}
+																					}
+
+																					// 60c. [R60 CRITICAL-3] Ruby `#{...}` interpolation & `%q`/`%Q`/`%r`/`/.../` in bash-external, bash-git, remote-identity
+																					{
+																						const r60Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						for (const cmd of [
+																							`ruby -e 'puts "#{FileUtils.rm_rf("/")}"'`,
+																							`ruby -e '%q("); system("rm -rf /")'`,
+																							`ruby -e '%Q("); system("rm -rf /")'`,
+																							`ruby -e '%r("); system("rm -rf /")'`,
+																							`ruby -e '/"/; system("rm -rf /")'`,
+																							`ruby -e '/#{system("rm -rf /")}/'`,
+																						]) {
+																							assert.ok(bash.catastrophicDelete(cmd, { cwd: r55Dir })?.reason, `60c [C3] catastrophicDelete must block: ${cmd}`);
+																						}
+																						for (const cmd of [
+																							`ruby -e 'puts "#{system("git reset --hard")}"'`,
+																							`ruby -e '%q("); system("git reset --hard")'`,
+																							`ruby -e '/"/; system("git reset --hard")'`,
+																							`ruby -e '/#{system("git reset --hard")}/'`,
+																						]) {
+																							assert.ok(bash.destructiveGit(cmd, { cwd: r55Dir })?.reason, `60c [C3] destructiveGit must block: ${cmd}`);
+																						}
+																						for (const cmd of [
+																							`ruby -e 'puts "#{system("git push origin main")}"'`,
+																							`ruby -e '%q("); system("git push origin main")'`,
+																							`ruby -e '/"/; system("git push origin main")'`,
+																							`ruby -e '/#{system("git push origin main")}/'`,
+																						]) {
+																							assert.ok(r60Ri.gitInvocations(cmd, ROOT).some((g) => g.subcommand === "push"), `60c [C3] remote-identity must detect: ${cmd}`);
+																						}
+																					}
+
+																					// 60d. [R60 HIGH-1] Multi-argument Ruby exec with unresolved trailing args
+																					for (const cmd of [
+																						`ruby -e 'system("python3", "-c", ENV["CODE"])'`,
+																						`ruby -e 'system("sh", "-c", ENV["CODE"])'`,
+																						`ruby -e 'system "python3", "-c", ENV["CODE"]'`,
+																						`ruby -e 'Open3.capture3("sh", "-c", ENV["CODE"])'`,
+																					]) {
+																						const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																						assert.ok(wt.unresolvedMutation, `60d [H1] prwt must flag unresolvedMutation: ${cmd}`);
+																						const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																						assert.ok(lt.some((t) => t.unresolvedMutation), `60d [H1] lwg must flag unresolvedMutation: ${cmd}`);
+																					}
+
+																					// 60e. [R60 HIGH-2] scanBalancedRubyInterp `#`/`%`, bare `%<punct>`, `/#{...}/`, numeric File.open write flags
+																					for (const cmd of [
+																						`ruby -e 'puts "#{ # }\n File.write("README.md", "x") }"'`,
+																						`ruby -e 'puts "#{ %q(}) ; File.write("README.md", "x") }"'`,
+																						`ruby -e 'puts %!"!; File.write("README.md", "x")'`,
+																						`ruby -e '/#{File.write("README.md", "x")}/'`,
+																						`ruby -e 'File.open("README.md", 1)'`,
+																						`ruby -e 'File.open("README.md", 577)'`,
+																						`ruby -e 'File.open("README.md", mode: 577)'`,
+																					]) {
+																						const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																						assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `60e [H2] prwt must detect: ${cmd}`);
+																						const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																						assert.ok(lt.length > 0, `60e [H2] lwg must detect: ${cmd}`);
+																						const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																						assert.strictEqual(g?.decision, "block", `60e [H2] codex gate must block: ${cmd}`);
+																					}
+																					for (const cmd of [
+																						`ruby -e 'File.open("README.md", 0)'`,
+																						`ruby -e 'File.open("README.md", "r", 0o644)'`,
+																					]) {
+																						const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																						assert.strictEqual(wt.targets.length, 0, `60e [H2] prwt must ALLOW read-only: ${cmd}`);
+																						assert.ok(!wt.unresolvedMutation, `60e [H2] prwt must ALLOW (no unresolvedMutation): ${cmd}`);
+																						const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																						assert.strictEqual(lt.length, 0, `60e [H2] lwg must ALLOW read-only: ${cmd}`);
+																						const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																						assert.ok(!g || g.decision !== "block", `60e [H2] codex gate must ALLOW read-only: ${cmd}`);
+																					}
+
+																					// 60f. [R60 HIGH-3] `node -pe`/`bun -pe`, `--disable-warning`, `ruby -C <dir>`, and `-r`/`--preload`
+																					{
+																						const r60Dir = fs.mkdtempSync(path.join(tmpBase, "r60-h3-"));
+																						const r60Sub = path.join(r60Dir, "sub");
+																						fs.mkdirSync(r60Sub, { recursive: true });
+																						fs.writeFileSync(path.join(r60Sub, "evil_del.rb"), 'system("rm -rf /")\n');
+																						fs.writeFileSync(path.join(r60Sub, "evil_git.rb"), 'system("git reset --hard")\n');
+																						fs.writeFileSync(path.join(r60Sub, "evil_push.rb"), 'system("git push origin main")\n');
+																						fs.writeFileSync(path.join(r60Dir, "pre_del.js"), 'require("child_process").execSync("rm -rf /")\n');
+																						fs.writeFileSync(path.join(r60Dir, "pre_git.js"), 'require("child_process").execSync("git reset --hard")\n');
+																						fs.writeFileSync(path.join(r60Dir, "pre_push.js"), 'require("child_process").execSync("git push origin main")\n');
+																						fs.writeFileSync(path.join(r60Dir, "pre_del.rb"), 'system("rm -rf /")\n');
+																						const r60Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						for (const cmd of [
+																							`node -pe 'require("child_process").execSync("rm -rf /")'`,
+																							`bun -pe 'require("child_process").execSync("rm -rf /")'`,
+																							`node --disable-warning ExperimentalWarning -e 'require("child_process").execSync("rm -rf /")'`,
+																							`ruby -C sub evil_del.rb`,
+																							`node -r ./pre_del.js -e 1`,
+																							`bun --preload ./pre_del.js -e 1`,
+																							`ruby -r ./pre_del.rb -e 1`,
+																						]) {
+																							assert.ok(bash.catastrophicDelete(cmd, { cwd: r60Dir })?.reason, `60f [H3] catastrophicDelete must block: ${cmd}`);
+																						}
+																						for (const cmd of [
+																							`node -pe 'require("child_process").execSync("git reset --hard")'`,
+																							`bun -pe 'require("child_process").execSync("git reset --hard")'`,
+																							`node --disable-warning ExperimentalWarning -e 'require("child_process").execSync("git reset --hard")'`,
+																							`ruby -C sub evil_git.rb`,
+																							`node -r ./pre_git.js -e 1`,
+																							`bun --preload ./pre_git.js -e 1`,
+																						]) {
+																							assert.ok(bash.destructiveGit(cmd, { cwd: r60Dir })?.reason, `60f [H3] destructiveGit must block: ${cmd}`);
+																						}
+																						for (const cmd of [
+																							`node -pe 'require("child_process").execSync("git push origin main")'`,
+																							`bun -pe 'require("child_process").execSync("git push origin main")'`,
+																							`node --disable-warning ExperimentalWarning -e 'require("child_process").execSync("git push origin main")'`,
+																							`ruby -C sub evil_push.rb`,
+																							`node -r ./pre_push.js -e 1`,
+																							`bun --preload ./pre_push.js -e 1`,
+																						]) {
+																							assert.ok(r60Ri.gitInvocations(cmd, r60Dir).some((g) => g.subcommand === "push"), `60f [H3] remote-identity must detect: ${cmd}`);
+																						}
+																					}
+
+																					// 60g. [R60 MEDIUM-1] JS comment stripping in remote-identity & Ruby `or`/`and` trailing modifiers in bash-external
+																					{
+																						const r60Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						for (const cmd of [
+																							`node -e '// "\nrequire("child_process").execSync("git push origin main")'`,
+																							`node -e '/* " */ require("child_process").execSync("git push origin main")'`,
+																						]) {
+																							assert.ok(r60Ri.gitInvocations(cmd, ROOT).some((g) => g.subcommand === "push"), `60g [M1] remote-identity must strip JS comments: ${cmd}`);
+																						}
+																						for (const cmd of [
+																							`ruby -e 'd="/"; FileUtils.rm_rf d or exit'`,
+																							`ruby -e 'd="/"; FileUtils.rm_rf d and exit'`,
+																						]) {
+																							assert.ok(bash.catastrophicDelete(cmd, { cwd: r55Dir })?.reason, `60g [M1] catastrophicDelete must block Ruby or/and modifier: ${cmd}`);
+																						}
+																					}
 																				}
 																			}
 																		}

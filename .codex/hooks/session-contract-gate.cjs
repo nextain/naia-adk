@@ -1282,6 +1282,18 @@ function scanBalancedRubyInterp(src, startIdx) {
 	for (; i < src.length && depth > 0; i++) {
 		const ch = src[i];
 		if (ch === "\\" && i + 1 < src.length) { i++; continue; }
+		if (ch === "#") {
+			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
+			continue;
+		}
+		if (ch === "%") {
+			const pct = scanRubyPercentLiteral(src, i);
+			if (pct) { i = pct.end; continue; }
+		}
+		if (ch === "/") {
+			const reEnd = scanRubyRegexLiteral(src, i);
+			if (reEnd !== null) { i = reEnd; continue; }
+		}
 		if (ch === "'" || ch === '"') {
 			const q = ch;
 			for (i++; i < src.length; i++) {
@@ -1302,14 +1314,20 @@ function scanBalancedRubyInterp(src, startIdx) {
 }
 
 function scanRubyPercentLiteral(src, idx) {
-	if (src[idx] !== "%" || (idx > 0 && /[\w$]/.test(src[idx - 1]))) return null;
+	if (src[idx] !== "%" || (idx > 0 && /[\w$\)\]"']/.test(src[idx - 1]))) return null;
 	let type = "";
 	let delimPos = idx + 1;
+	let bareNonPaired = false;
 	if (delimPos < src.length && "qQrRwWiIsx".includes(src[delimPos])) {
 		type = src[delimPos];
 		delimPos++;
 	} else if (delimPos < src.length && RUBY_DELIM_PAIRS[src[delimPos]]) {
 		type = "";
+	} else if (delimPos < src.length && /[^\w\s\\]/.test(src[delimPos]) && src[delimPos] !== "=") {
+		const oc = src[delimPos];
+		if ((oc === "+" || oc === "-") && delimPos + 1 < src.length && /\d/.test(src[delimPos + 1])) return null;
+		type = "";
+		bareNonPaired = true;
 	} else {
 		return null;
 	}
@@ -1322,6 +1340,7 @@ function scanRubyPercentLiteral(src, idx) {
 	const interps = [];
 	let depth = 1;
 	let j = delimPos + 1;
+	let closed = false;
 	for (; j < src.length; j++) {
 		const ch = src[j];
 		if (ch === "\\" && j + 1 < src.length) { j++; continue; }
@@ -1332,12 +1351,13 @@ function scanRubyPercentLiteral(src, idx) {
 			continue;
 		}
 		if (paired && ch === open) { depth++; continue; }
-		if (ch === close) { if (--depth === 0) break; }
+		if (ch === close) { if (--depth === 0) { closed = true; break; } }
 	}
+	if (bareNonPaired && !closed) return null;
 	return { end: j < src.length ? j : src.length - 1, type, interps };
 }
 
-function scanRubyRegexLiteral(src, idx) {
+function scanRubyRegexLiteral(src, idx, interpsOut = null) {
 	if (src[idx] !== "/") return null;
 	const next = src[idx + 1];
 	if (!next || next === "/" || next === "*" || next === "=" || next === " " || next === "\t" || next === "\n" || next === "\r") return null;
@@ -1345,8 +1365,14 @@ function scanRubyRegexLiteral(src, idx) {
 	let inClass = false;
 	for (let j = idx + 1; j < src.length; j++) {
 		const ch = src[j];
-		if (ch === "\n" || ch === "\r") return null;
 		if (ch === "\\" && j + 1 < src.length) { j++; continue; }
+		if (ch === "#" && src[j + 1] === "{") {
+			const endBrace = scanBalancedRubyInterp(src, j + 1);
+			if (interpsOut) interpsOut.push(src.slice(j + 2, endBrace));
+			j = endBrace;
+			continue;
+		}
+		if (ch === "\n" || ch === "\r") return null;
 		if (ch === "[") { inClass = true; continue; }
 		if (ch === "]") { inClass = false; continue; }
 		if (ch === "/" && !inClass) {
@@ -1379,8 +1405,16 @@ function extractRubyInterpolations(code, depth = 0) {
 			}
 		}
 		if (ch === "/") {
-			const reEnd = scanRubyRegexLiteral(src, i);
-			if (reEnd !== null) { i = reEnd; continue; }
+			const reInterps = [];
+			const reEnd = scanRubyRegexLiteral(src, i, reInterps);
+			if (reEnd !== null) {
+				for (const expr of reInterps) {
+					found.push(expr);
+					found.push(...extractRubyInterpolations(expr, depth + 1));
+				}
+				i = reEnd;
+				continue;
+			}
 		}
 		if (ch === "'") {
 			for (i++; i < src.length; i++) {
@@ -1561,6 +1595,9 @@ function hasRubyFileOpenWrite(code, depth = 0) {
 		if (/\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND|(?:File::(?:Constants::)?)?(?:WRONLY|RDWR|CREAT|TRUNC|APPEND))\b/.test(restArgs)) return true;
 		const roConstRe = /^(?:(?:::)?File::(?:Constants::)?)?(?:RDONLY|BINARY|NONBLOCK|NOCTTY|SYNC|DSYNC|RSYNC)(?:\s*\|\s*(?:(?:::)?File::(?:Constants::)?)?(?:RDONLY|BINARY|NONBLOCK|NOCTTY|SYNC|DSYNC|RSYNC))*$/;
 		const roKwRe = /^(?:(?:encoding|external_encoding|internal_encoding|autoclose|binmode|textmode|newline|universal_newline|crlf_newline|cr_newline|invalid|undef|replace|fallback|xml|perm)\s*:|(?::(?:encoding|external_encoding|internal_encoding|autoclose|binmode|textmode|newline|universal_newline|crlf_newline|cr_newline|invalid|undef|replace|fallback|xml|perm)|['"](?:encoding|external_encoding|internal_encoding|autoclose|binmode|textmode|newline|universal_newline|crlf_newline|cr_newline|invalid|undef|replace|fallback|xml|perm)['"])\s*=>)/;
+		const zeroIntRe = /^0(?:[xXoObB]0+|_0+)*$/;
+		const anyIntRe = /^(?:0[xXoObB][0-9a-fA-F_]+|\d[\d_]*)$/;
+		let posIdx = 0;
 		for (const rawArg of args.slice(1)) {
 			const trimmed = rawArg.trim();
 			if (!trimmed) continue;
@@ -1572,17 +1609,19 @@ function hasRubyFileOpenWrite(code, depth = 0) {
 					if (/[wax+c]/.test(litM[2])) return true;
 					continue;
 				}
-				if (roConstRe.test(val) || /^(?:true|false|null|nil|\d+)$/i.test(val)) continue;
+				if (roConstRe.test(val) || /^(?:true|false|null|nil)$/i.test(val) || zeroIntRe.test(val)) continue;
 				return true;
 			}
 			if (roKwRe.test(trimmed)) continue;
+			const curPos = posIdx++;
 			const litM = trimmed.match(/^(['"])([\s\S]*)\1$/);
 			if (litM) {
 				if (/[wax+c]/.test(litM[2])) return true;
 				continue;
 			}
-			if (roConstRe.test(trimmed) || /^(?:true|false|null|nil|\d+)$/i.test(trimmed)) continue;
-			// Unresolved mode variable or expression -> fail closed
+			if (roConstRe.test(trimmed) || /^(?:true|false|null|nil)$/i.test(trimmed) || zeroIntRe.test(trimmed)) continue;
+			if (curPos >= 1 && anyIntRe.test(trimmed)) continue;
+			// Unresolved mode variable or numeric write flag (> 0) -> fail closed
 			return true;
 		}
 	}
@@ -1840,17 +1879,18 @@ function inlineScriptCode(tokens) {
 				continue;
 			}
 		} else if (/^perl(?:\d+(?:\.\d+)*)?$/i.test(head)) {
-			if (["-I", "-C", "-F", "-M", "-m", "-x"].includes(tok)) {
+			if (["-I", "-F", "-M", "-m"].includes(tok)) {
 				if (i + 1 < tokens.length) i += 1;
 				continue;
 			}
 			if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
 				for (let pos = 1; pos < tok.length; pos += 1) {
 					const ch = tok[pos];
-					if ("ICFMmx".includes(ch)) {
+					if ("IFMm".includes(ch)) {
 						if (pos + 1 >= tok.length && i + 1 < tokens.length) i += 1;
 						break;
 					}
+					if ("CDx".includes(ch)) break;
 					if (ch === "e" || ch === "E") {
 						const attached = tok.slice(pos + 1);
 						if (attached) snippets.push(attached);
@@ -3439,84 +3479,90 @@ function peelUvOrPoetryRun(head, args) {
 	return { rest, chdirs: peeledChdirs };
 }
 
+const NPM_KNOWN_BOOL_FLAGS = new Set([
+	"-y", "--yes", "-q", "--quiet", "-s", "--silent",
+	"-ws", "--workspaces", "--include-workspace-root",
+	"--ignore-scripts", "--offline", "--prefer-offline", "--prefer-online",
+	"--dry-run", "--json", "--parseable", "--long",
+	"--global", "-g", "--no-save", "--save", "--save-dev", "--save-prod", "--save-optional", "--save-exact", "--save-peer",
+	"--force", "-f", "--foreground-scripts", "--legacy-peer-deps", "--audit", "--fund",
+	"--help", "-h", "--version", "-v", "-d", "-dd", "-ddd",
+]);
+const NPM_INTERP_HEAD_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i;
+function isNpmValueFlag(tok, nextTok) {
+	if (nextTok === undefined) return false;
+	if (/^(?:-w|-p|-F|-C)$/.test(tok)) return true;
+	if (tok.startsWith("--") && !tok.includes("=") && !NPM_KNOWN_BOOL_FLAGS.has(tok) && !tok.startsWith("--no-")) {
+		return !String(nextTok).startsWith("-");
+	}
+	return false;
+}
+function scanNpmFlagLoop(tokens, startIdx) {
+	let idx = startIdx;
+	let callCmd = null;
+	let sawDashDash = false;
+	while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+		const tok = String(tokens[idx] || "");
+		if (tok === "--") { idx += 1; sawDashDash = true; break; }
+		if ((tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && idx + 1 < tokens.length) {
+			callCmd = String(tokens[idx + 1] || "");
+			idx += 2;
+			continue;
+		}
+		if (tok.startsWith("--call=")) {
+			callCmd = tok.slice("--call=".length);
+			idx += 1;
+			continue;
+		}
+		if (isNpmValueFlag(tok, tokens[idx + 1])) {
+			idx += 2;
+			continue;
+		}
+		idx += 1;
+	}
+	return { idx, callCmd, sawDashDash };
+}
+function scanNpmPreDashDashCall(tokens, startIdx) {
+	if (startIdx < tokens.length) {
+		const firstBase = path.basename(String(tokens[startIdx] || "")).toLowerCase();
+		if (NPM_INTERP_HEAD_RE.test(firstBase)) return null;
+	}
+	for (let k = startIdx; k < tokens.length; k++) {
+		const tok = String(tokens[k] || "");
+		if (tok === "--") break;
+		if ((tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && k + 1 < tokens.length) {
+			return String(tokens[k + 1] || "");
+		}
+		if (tok.startsWith("--call=")) return tok.slice("--call=".length);
+		if (isNpmValueFlag(tok, tokens[k + 1])) { k += 1; continue; }
+	}
+	return null;
+}
+function parseNpmRunner(tokens, startIdx, isNpm) {
+	const first = scanNpmFlagLoop(tokens, startIdx);
+	let callCmd = first.callCmd;
+	if (!isNpm) {
+		if (callCmd === null && !first.sawDashDash) callCmd = scanNpmPreDashDashCall(tokens, first.idx);
+		return { isExec: true, nextIdx: first.idx, callCmd };
+	}
+	if (first.sawDashDash || first.idx >= tokens.length) return { isExec: false, nextIdx: first.idx, callCmd: null };
+	const sub = String(tokens[first.idx] || "");
+	if (sub !== "exec" && sub !== "x") return { isExec: false, nextIdx: first.idx, callCmd: null };
+	const second = scanNpmFlagLoop(tokens, first.idx + 1);
+	if (second.callCmd !== null) callCmd = second.callCmd;
+	if (callCmd === null && !second.sawDashDash) callCmd = scanNpmPreDashDashCall(tokens, second.idx);
+	return { isExec: true, nextIdx: second.idx, callCmd };
+}
+
 function peelPackageRunner(head, args) {
 	const peeledChdirs = [];
 	let idx = 0;
-	if (head === "npx" || head === "bunx" || head === "pnpx") {
-		let callCmd = null;
-		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
-			const tok = String(args[idx] || "");
-			if (tok === "--") { idx += 1; break; }
-			if ((tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && idx + 1 < args.length) {
-				callCmd = String(args[idx + 1] || "");
-				idx += 2;
-				continue;
-			}
-			if (tok.startsWith("--call=")) {
-				callCmd = tok.slice("--call=".length);
-				idx += 1;
-				continue;
-			}
-			if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(tok) && idx + 1 < args.length) {
-				idx += 2;
-				continue;
-			}
-			idx += 1;
-		}
-		if (callCmd !== null) {
-			return { rest: ["sh", "-c", callCmd], chdirs: peeledChdirs };
-		}
-		if (idx >= args.length || String(args[idx] || "").startsWith("@")) return null;
-		return { rest: args.slice(idx), chdirs: peeledChdirs };
-	}
-	if (head === "npm") {
-		let callCmd = null;
-		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
-			const tok = String(args[idx] || "");
-			if (tok === "--") return null;
-			if ((tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && idx + 1 < args.length) {
-				callCmd = String(args[idx + 1] || "");
-				idx += 2;
-				continue;
-			}
-			if (tok.startsWith("--call=")) {
-				callCmd = tok.slice("--call=".length);
-				idx += 1;
-				continue;
-			}
-			if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(tok) && idx + 1 < args.length) {
-				idx += 2;
-				continue;
-			}
-			idx += 1;
-		}
-		const sub = String(args[idx] || "");
-		if (sub !== "exec" && sub !== "x") return null;
-		idx += 1;
-		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
-			const tok = String(args[idx] || "");
-			if (tok === "--") { idx += 1; break; }
-			if ((tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && idx + 1 < args.length) {
-				callCmd = String(args[idx + 1] || "");
-				idx += 2;
-				continue;
-			}
-			if (tok.startsWith("--call=")) {
-				callCmd = tok.slice("--call=".length);
-				idx += 1;
-				continue;
-			}
-			if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(tok) && idx + 1 < args.length) {
-				idx += 2;
-				continue;
-			}
-			idx += 1;
-		}
-		if (callCmd !== null) {
-			return { rest: ["sh", "-c", callCmd], chdirs: peeledChdirs };
-		}
-		if (idx >= args.length || String(args[idx] || "").startsWith("@")) return null;
-		return { rest: args.slice(idx), chdirs: peeledChdirs };
+	if (head === "npx" || head === "bunx" || head === "pnpx" || head === "npm") {
+		const parsed = parseNpmRunner(args, 0, head === "npm");
+		if (!parsed.isExec) return null;
+		if (parsed.callCmd !== null) return { rest: ["sh", "-c", parsed.callCmd], chdirs: peeledChdirs };
+		if (parsed.nextIdx >= args.length || String(args[parsed.nextIdx] || "").startsWith("@")) return null;
+		return { rest: args.slice(parsed.nextIdx), chdirs: peeledChdirs };
 	}
 	if (head === "pnpm" || head === "yarn") {
 		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
@@ -4217,16 +4263,17 @@ function scriptInterpreterReadsStdin(raw, tokens) {
 			break;
 		}
 		if (/^perl(?:\d+(?:\.\d+)*)?$/i.test(head)) {
-			if (["-I", "-C", "-F", "-M", "-m", "-x"].includes(tok)) {
+			if (["-I", "-F", "-M", "-m"].includes(tok)) {
 				i += 1;
 				continue;
 			}
 			if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
 				for (let pos = 1; pos < tok.length; pos += 1) {
-					if ("ICFMmx".includes(tok[pos])) {
+					if ("IFMm".includes(tok[pos])) {
 						if (pos + 1 >= tok.length) i += 1;
 						break;
 					}
+					if ("CDx".includes(tok[pos])) break;
 				}
 				continue;
 			}
