@@ -7685,6 +7685,106 @@ async function main() {
 														assert.ok(remoteIdR47.evaluate({ command: "cat rel-create.sh | bash", cwd: r47L2Dir })?.decision === "block", "47g [L2]: cat rel-create.sh | bash must resolve against cwd");
 														assert.ok(remoteIdR47.evaluate({ command: "bash < rel-create.sh", cwd: r47L2Dir })?.decision === "block", "47g [L2]: bash < rel-create.sh must resolve against cwd");
 														assert.ok(remoteIdR47.evaluate({ command: "script -q /dev/null < rel-create.sh", cwd: r47L2Dir })?.decision === "block", "47g [L2]: script < rel-create.sh must resolve against cwd");
+
+														// 48a. [CRITICAL-1] Python short-flag stdin detection (-Xtracemalloc, -uX tracemalloc, -uWonce)
+														for (const pyStdinCmd of [
+															`echo 'open(".claude/settings.json","w").write("x")' | python3 -Xtracemalloc`,
+															`echo 'open(".claude/settings.json","w").write("x")' | python3 -uX tracemalloc`,
+															`cat evil.py | python3 -Xtracemalloc`,
+															`echo 'x' | python3 -uWonce`,
+														]) {
+															assert.equal(
+																sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: pyStdinCmd } }, ROOT)?.decision,
+																"block",
+																`48a [C1]: session-contract-gate must block stdin python: ${pyStdinCmd}`,
+															);
+														}
+
+														// 48b. [CRITICAL-2] Prefix redirections (<<< '...' bash -s, < file bash -s) across all 5 guards
+														assert.equal(
+															sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: `<<< 'touch .claude/settings.json' bash -s` } }, ROOT)?.decision,
+															"block",
+															"48b [C2]: session-contract-gate prefix <<< bash -s",
+														);
+														assert.ok(bashGitR47.gitPush(`<<< 'git push --force origin main' bash -s`), "48b [C2]: bash-git gitPush prefix <<<");
+														assert.ok(bashGitR47.destructiveGit(`<<< 'git reset --hard HEAD~5' bash -s`), "48b [C2]: bash-git destructiveGit prefix <<<");
+														assert.ok(bashExtR47.catastrophicDelete(`<<< 'rm -rf /' bash -s`), "48b [C2]: bash-external catastrophicDelete prefix <<<");
+														assert.ok(bashArtR47.uncommittedArtifact(`<<< 'echo x > out.nva' bash -s`, { cwd: ROOT }), "48b [C2]: bash-artifact prefix <<<");
+														assert.ok(remoteIdR47.evaluate({ command: `<<< 'gh repo create nextain/r48-c2 --public' bash -s`, cwd: r47L2Dir })?.decision === "block", "48b [C2]: remote-identity prefix <<<");
+														assert.ok(remoteIdR47.evaluate({ command: `< rel-create.sh bash -s`, cwd: r47L2Dir })?.decision === "block", "48b [C2]: remote-identity prefix < file");
+
+														// 48c. [CRITICAL-3] peelUvOrPoetryRun --script / --gui-script / -m / --module & --package
+														const effArgvR48 = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+														const r48p1 = effArgvR48.peelUvOrPoetryRun("uv", ["run", "--script", "deploy-prod.py"]);
+														assert.deepEqual(r48p1.rest, ["python3", "deploy-prod.py"], "48c [C3]: peelUvOrPoetryRun must preserve --script target");
+														const r48p2 = effArgvR48.peelUvOrPoetryRun("uv", ["run", "--package", "pkg", "bash", "-c", "touch .claude/settings.json"]);
+														assert.deepEqual(r48p2.rest, ["bash", "-c", "touch .claude/settings.json"], "48c [C3]: peelUvOrPoetryRun must skip --package value");
+														assert.equal(
+															sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: `uv run --script .claude/hooks/evil.py` } }, ROOT)?.decision,
+															"block",
+															"48c [C3]: scg uv run --script",
+														);
+														assert.equal(
+															sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: `uv run --package pkg bash -c 'touch .claude/settings.json'` } }, ROOT)?.decision,
+															"block",
+															"48c [C3]: scg uv run --package bash -c",
+														);
+														fs.writeFileSync(path.join(r47L2Dir, "deploy-prod.py"), `import subprocess\nsubprocess.run(["az","aks","delete","-g","prod","-n","cls"])\n`);
+														assert.ok(deployClsR47.classifyProdMutations(`uv run --script deploy-prod.py`, r47L2Dir).length > 0, "48c [C3]: deploy uv run --script");
+														assert.ok(deployClsR47.classifyProdMutations(`uv run --package pkg bash -c 'az aks delete -g prod -n cls'`, ROOT).length > 0, "48c [C3]: deploy uv run --package bash -c");
+
+														// 48d. [HIGH-1] remote-identity uv --directory / poetry -C run + bash -s -- < rel-create.sh
+														const r48UvInvs = remoteIdR47.gitInvocations(`uv --directory /tmp/priv-r48 run git push origin main`, r47L2Dir);
+														assert.ok(r48UvInvs.some((inv) => inv.subcommand === "push" && inv.chdir === "/tmp/priv-r48"), "48d [H1]: uv --directory chdir");
+														const r48PoetryInvs = remoteIdR47.gitInvocations(`poetry -C /tmp/priv-r48 run git push origin main`, r47L2Dir);
+														assert.ok(r48PoetryInvs.some((inv) => inv.subcommand === "push" && inv.chdir === "/tmp/priv-r48"), "48d [H1]: poetry -C chdir");
+														assert.ok(remoteIdR47.evaluate({ command: `bash -s -- < rel-create.sh`, cwd: r47L2Dir })?.decision === "block", "48d [H1]: bash -s -- < rel-create.sh");
+
+														// 48e. [HIGH-2] remote-identity recursive baseCwd threading + role-mode gate cwd forwarding
+														assert.ok(remoteIdR47.evaluate({ command: `script -q /dev/null -c "bash < rel-create.sh"`, cwd: r47L2Dir })?.decision === "block", "48e [H2]: script -c bash < rel-create.sh");
+														assert.ok(remoteIdR47.evaluate({ command: `bash -c "cat rel-create.sh | bash"`, cwd: r47L2Dir })?.decision === "block", "48e [H2]: bash -c cat rel-create.sh | bash");
+
+														// 48f. [HIGH-3] effective-argv multi-stage passthrough pipe propagation into python3
+														const r48H3Cmd = `echo 'import subprocess; subprocess.run(["az","aks","delete","-g","prod","-n","cls"])' | cat | python3`;
+														assert.ok(deployClsR47.classifyProdMutations(r48H3Cmd, ROOT).length > 0, "48f [H3]: echo | cat | python3");
+														const r48H3Cmd2 = `echo 'import subprocess; subprocess.run(["az","aks","delete","-g","prod","-n","cls"])' | /bin/cat | tee /dev/null | python3`;
+														assert.ok(deployClsR47.classifyProdMutations(r48H3Cmd2, ROOT).length > 0, "48f [H3]: echo | /bin/cat | tee | python3");
+
+														// 48g. [HIGH-4] deploy-command-classifier python3 -Xtracemalloc -c
+														const r48H4Cmd = `python3 -Xtracemalloc -c "import os, urllib.request; k=os.environ['CF_API_TOKEN']; urllib.request.urlopen('https://api.cloudflare.com/client/v4/x')"`;
+														assert.ok(deployClsR47.classifyProdMutations(r48H4Cmd, ROOT).length > 0, "48g [H4]: python3 -Xtracemalloc -c CF");
+
+														// 48h. [HIGH-5] bash-artifact multi-<<<, /bin/cat | grep, uv -q run --from, poetry -C . run
+														assert.ok(bashArtR47.uncommittedArtifact(`bash -s <<< 'echo ok' <<< 'echo x > out.nva'`, { cwd: ROOT }), "48h [H5]: bash-artifact multi <<<");
+														assert.ok(bashArtR47.uncommittedArtifact(`echo 'echo x > out.nva' | /bin/cat | grep out | bash`, { cwd: ROOT }), "48h [H5]: bash-artifact /bin/cat | grep | bash");
+														const r48UvArt = bashArtScriptsR47.extractScriptFromTokens(
+															["uv", "-q", "run", "--from", ".claude", "python3", "naia-labs/avatar/uncommitted.py"],
+															ROOT,
+															{},
+														);
+														assert.equal(r48UvArt?.scriptArg, "naia-labs/avatar/uncommitted.py", "48h [H5]: uv -q run --from");
+														const r48PoetryArt = bashArtScriptsR47.extractScriptFromTokens(
+															["poetry", "-C", ".", "run", "python3", "naia-labs/avatar/uncommitted.py"],
+															ROOT,
+															{},
+														);
+														assert.equal(r48PoetryArt?.scriptArg, "naia-labs/avatar/uncommitted.py", "48h [H5]: poetry -C . run");
+
+														// 48i. [MEDIUM-1] protected-paths printf format/escape decoding & pv passthrough
+														const protPathsR48 = require(path.join(ROOT, ".agents/hooks/policies/protected-paths.js"));
+														const r48ProtDir = fs.mkdtempSync(path.join(tmpBase, "r48-prot-"));
+														fs.mkdirSync(path.join(r48ProtDir, ".agents", "context"), { recursive: true });
+														fs.mkdirSync(path.join(r48ProtDir, "secrets"), { recursive: true });
+														fs.writeFileSync(path.join(r48ProtDir, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md"] }));
+														fs.writeFileSync(path.join(r48ProtDir, "secrets", "human.md"), "secret\n");
+														assert.ok(protPathsR48.commandPath(`printf 'cat %s/%s\\n' secrets human.md | bash`, { cwd: r48ProtDir })?.reason, "48i [M1]: printf %s/%s | bash");
+														assert.ok(protPathsR48.commandPath(`printf 'cat secrets/hu\\x6dan.md\\n' | bash`, { cwd: r48ProtDir })?.reason, "48i [M1]: printf \\x6d | bash");
+														assert.ok(protPathsR48.commandPath(`echo 'cat secrets/human.md' | pv | bash`, { cwd: r48ProtDir })?.reason, "48i [M1]: echo | pv | bash");
+
+														// 48j. [LOW-1] session-read-policy pythonInlineCodeCommand only checks command head
+														assert.equal(readPolicyR45.unsafeShellCommand(`rg python3 -c src/`), false, "48j [L1]: rg python3 -c src/ must be allowed");
+														assert.equal(readPolicyR45.unsafeShellCommand(`grep python3 -c README.md`), false, "48j [L1]: grep python3 -c README.md must be allowed");
+														assert.equal(readPolicyR45.unsafeShellCommand(`env python3 -Xtracemalloc -c "import os"`), true, "48j [L1]: env python3 -Xtracemalloc -c must remain blocked");
 													}
 												}
 											}

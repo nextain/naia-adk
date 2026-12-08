@@ -214,6 +214,15 @@ try {
 	]) {
 		assert.equal(policy.unsafeShellCommand(cmd), true, `R47 MEDIUM-1: unsafeShellCommand must return true for: ${cmd}`);
 	}
+
+	// Round 48 [LOW-1]: pythonInlineCodeCommand only checks command head, not search args to rg/grep
+	for (const safeCmd of [
+		`rg python3 -c src/`,
+		`grep python3 -c README.md`,
+	]) {
+		assert.equal(policy.unsafeShellCommand(safeCmd), false, `R48 LOW-1 FP: unsafeShellCommand must return false for: ${safeCmd}`);
+	}
+	assert.equal(policy.unsafeShellCommand(`env python3 -Xtracemalloc -c "import os"`), true, "R48 LOW-1: env python3 -Xtracemalloc -c must remain unsafe");
 } finally {
 	fs.rmSync(fixture, { recursive: true, force: true });
 }

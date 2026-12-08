@@ -249,14 +249,41 @@ function gateInlineCode(argv, state = {}) {
 		}
 		if (isJsLike && /^-pe/.test(a)) { const code = a.slice(3) || argv[i + 1]; state.unresolved = unknown || code === undefined; return code ?? null; }
 		if (/^--/.test(a)) {
+			if (isPy && a === "--check-hash-based-pycs") { i++; continue; }
+			if (isPy && a.startsWith("--check-hash-based-pycs=")) continue;
 			if (tool === "node" && needsValue.test(a)) { i++; continue; }
 			if (tool === "node" && /^(?:(?:--no-warnings|--no-deprecation|--trace-warnings|--trace-deprecation|--no-addons|--no-global-search-paths|--no-experimental-fetch|--enable-source-maps|--expose-gc)|(?:--disable-warning|--input-type|--require|--import|--conditions|--inspect)=.+|--inspect)$/.test(a)) continue;
 			unknown = true; continue;
 		}
 		if (!/^-[^-]/.test(a)) { unknown = true; continue; }
 		if (tool === "node" && /^-r/.test(a)) { if (a === "-r") i++; continue; }
+		if (isPy) {
+			if (a === "--check-hash-based-pycs") { i++; continue; }
+			if (a.startsWith("--check-hash-based-pycs=")) continue;
+			if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(a)) continue;
+			let handledPy = true;
+			for (let j = 1; j < a.length; j++) {
+				const ch = a[j];
+				if (ch === "W" || ch === "X" || ch === "Q") {
+					if (j + 1 >= a.length) i++;
+					break;
+				}
+				if (ch === "c") {
+					const code = a.slice(j + 1) || argv[i + 1];
+					state.unresolved = unknown || code === undefined;
+					return code ?? null;
+				}
+				if (ch === "m") {
+					state.unresolved = false;
+					return null;
+				}
+				if (!"IEsSuUvVbBdOqRx".includes(ch)) handledPy = false;
+			}
+			if (!handledPy) unknown = true;
+			continue;
+		}
 		for (let j = 1; j < a.length; j++) if (letters.includes(a[j])) { const code = a.slice(j + 1) || argv[i + 1]; state.unresolved = unknown || code === undefined; return code ?? null; }
-		if (!(tool === "node" ? /^-[civ]+$/.test(a) : isPy ? /^(?:-[IEsSuUvVbBdOqRx]+|-[23](?:\.\d+)?(?:-(?:32|64))?)$/.test(a) : tool === "perl" ? /^-[lnwWMsST]+$/.test(a) : /^-[wWv]+$/.test(a))) unknown = true;
+		if (!(tool === "node" ? /^-[civ]+$/.test(a) : tool === "perl" ? /^-[lnwWMsST]+$/.test(a) : /^-[wWv]+$/.test(a))) unknown = true;
 	}
 	state.unresolved = false;
 	return null;

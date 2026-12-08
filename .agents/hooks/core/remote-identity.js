@@ -509,6 +509,50 @@ function extractPipeProducerPayload(tokens, baseDir = null) {
 	return null;
 }
 
+function relocateLeadingRedirections(tokens) {
+	if (!Array.isArray(tokens) || tokens.length < 2) return tokens;
+	const leading = [];
+	let idx = 0;
+	while (idx < tokens.length) {
+		const tok = String(tokens[idx] || "");
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
+			leading.push(tokens[idx]);
+			if (idx + 1 < tokens.length) {
+				leading.push(tokens[idx + 1]);
+				idx += 2;
+			} else {
+				idx += 1;
+			}
+			continue;
+		}
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok)) {
+			leading.push(tokens[idx]);
+			idx += 1;
+			continue;
+		}
+		break;
+	}
+	if (!leading.length || idx >= tokens.length) return tokens;
+	return [...tokens.slice(idx), ...leading];
+}
+
+const UV_GLOBAL_VAL_OPTS = new Set([
+	"--directory", "--project", "--cache-dir", "--python-preference", "--python-fetch",
+	"--config-file", "--color", "--allow-insecure-host",
+]);
+const UV_RUN_VAL_OPTS = new Set([
+	"--from", "--with", "--with-editable", "--with-requirements", "--python", "-p",
+	"--directory", "--project", "--index", "--default-index", "--extra-index-url",
+	"--find-links", "-f", "--env-file", "--index-url", "-i", "--index-strategy",
+	"--keyring-provider", "--resolution", "--prerelease", "--fork-strategy",
+	"--exclude-newer", "--config-setting", "-C", "--extra", "--group", "--only-group",
+	"--no-group", "--package", "--refresh-package", "--reinstall-package",
+	"--upgrade-package", "-P", "--no-build-package", "--no-binary-package",
+	"--cache-dir", "--config-file", "--color", "--allow-insecure-host",
+	"--python-preference", "--python-fetch", "--link-mode",
+]);
+const POETRY_VAL_OPTS = new Set(["-C", "--directory", "-P", "--project"]);
+
 function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, baseCwd = null) {
 	if (depth > 4) return [{ tokens: [], chdir: inheritedChdir, depthExceeded: true }];
 	const out = [];
@@ -519,7 +563,8 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 	const quoteShell = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
 	const resolveBaseDir = (ch) => (ch ? path.resolve(baseCwd || process.cwd(), ch) : (baseCwd || process.cwd()));
 	for (let ci = 0; ci < detailed.length; ci++) {
-		const { tokens, sep } = detailed[ci];
+		const { tokens: rawTokens, sep } = detailed[ci];
+		const tokens = relocateLeadingRedirections(rawTokens);
 		const incomingPipe = pendingPipePayload;
 		pendingPipePayload = null;
 		if (!tokens.length) {
@@ -564,21 +609,102 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 					}
 					if ((fl === "-S" || fl === "--split-string" || /^-(?!-)[A-Za-z0]*S$/.test(fl)) && k + 1 < tokens.length) {
 						const splitPayload = tokens[++k];
-						if (splitPayload) out.push(...collectClausesWithChdir(splitPayload, clauseChdir, depth + 1));
+						if (splitPayload) out.push(...collectClausesWithChdir(splitPayload, clauseChdir, depth + 1, baseCwd));
 						continue;
 					}
 					if (fl.startsWith("--split-string=")) {
 						const splitPayload = fl.slice("--split-string=".length);
-						if (splitPayload) out.push(...collectClausesWithChdir(splitPayload, clauseChdir, depth + 1));
+						if (splitPayload) out.push(...collectClausesWithChdir(splitPayload, clauseChdir, depth + 1, baseCwd));
 						continue;
 					}
 					const gluedSplit = fl.match(/^-(?!-)[A-Za-z0]*S([\s\S]+)$/);
 					if (gluedSplit) {
-						out.push(...collectClausesWithChdir(gluedSplit[1], clauseChdir, depth + 1));
+						out.push(...collectClausesWithChdir(gluedSplit[1], clauseChdir, depth + 1, baseCwd));
 						continue;
 					}
 					if (/^(?:-u|--unset|-a|--argv0)$/.test(fl)) { k++; continue; }
 					if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
+				}
+			} else if (head === "uv" || head === "poetry") {
+				const globalOpts = head === "uv" ? UV_GLOBAL_VAL_OPTS : POETRY_VAL_OPTS;
+				const runOpts = head === "uv" ? UV_RUN_VAL_OPTS : POETRY_VAL_OPTS;
+				let k = i + 1;
+				let uvChdir = clauseChdir;
+				while (k < tokens.length) {
+					const fl = tokens[k];
+					if (fl === "--") { k = tokens.length; break; }
+					if (!fl.startsWith("-")) break;
+					if ((fl === "--directory" || (head === "poetry" && fl === "-C")) && k + 1 < tokens.length) {
+						uvChdir = combineChdir(uvChdir, tokens[++k]);
+						k++;
+						continue;
+					}
+					if (fl.startsWith("--directory=")) {
+						uvChdir = combineChdir(uvChdir, fl.slice("--directory=".length));
+						k++;
+						continue;
+					}
+					if (head === "poetry" && fl.startsWith("-C") && fl.length > 2) {
+						uvChdir = combineChdir(uvChdir, fl.slice(2));
+						k++;
+						continue;
+					}
+					if (globalOpts.has(fl) && k + 1 < tokens.length) { k += 2; continue; }
+					k++;
+				}
+				if (k < tokens.length && tokens[k] === "run") {
+					k++;
+					let rest = null;
+					while (k < tokens.length) {
+						const fl = tokens[k];
+						if (fl === "--") { k++; break; }
+						if (!fl.startsWith("-")) break;
+						if ((fl === "--directory" || (head === "poetry" && fl === "-C")) && k + 1 < tokens.length) {
+							uvChdir = combineChdir(uvChdir, tokens[++k]);
+							k++;
+							continue;
+						}
+						if (fl.startsWith("--directory=")) {
+							uvChdir = combineChdir(uvChdir, fl.slice("--directory=".length));
+							k++;
+							continue;
+						}
+						if (head === "poetry" && fl.startsWith("-C") && fl.length > 2) {
+							uvChdir = combineChdir(uvChdir, fl.slice(2));
+							k++;
+							continue;
+						}
+						if (head === "uv") {
+							if ((fl === "--script" || fl === "--gui-script") && k + 1 < tokens.length) {
+								rest = ["python3", tokens[k + 1], ...tokens.slice(k + 2)];
+								break;
+							}
+							if (fl.startsWith("--script=") || fl.startsWith("--gui-script=")) {
+								const target = fl.slice(fl.indexOf("=") + 1);
+								if (target) { rest = ["python3", target, ...tokens.slice(k + 1)]; break; }
+							}
+							if ((fl === "-m" || fl === "--module") && k + 1 < tokens.length) {
+								rest = ["python3", "-m", tokens[k + 1], ...tokens.slice(k + 2)];
+								break;
+							}
+							if (fl.startsWith("--module=")) {
+								const target = fl.slice("--module=".length);
+								if (target) { rest = ["python3", "-m", target, ...tokens.slice(k + 1)]; break; }
+							}
+							if (fl.startsWith("-m") && fl.length > 2) {
+								rest = ["python3", "-m", fl.slice(2), ...tokens.slice(k + 1)];
+								break;
+							}
+						}
+						if (runOpts.has(fl) && k + 1 < tokens.length) { k += 2; continue; }
+						k++;
+					}
+					if (!rest) rest = tokens.slice(k);
+					clauseChdir = uvChdir;
+					if (rest.length) {
+						out.push(...collectClausesWithChdir(rest.map(quoteShell).join(" "), uvChdir, depth + 1, baseCwd));
+					}
+					break;
 				}
 			} else if (head === "sudo") {
 				for (let k = i + 1; k < tokens.length; k++) {
@@ -601,7 +727,7 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 				}
 			} else if (head === "eval") {
 				const evalPayload = tokens.slice(i + 1).join(" ");
-				if (evalPayload.trim()) out.push(...collectClausesWithChdir(evalPayload, clauseChdir, depth + 1));
+				if (evalPayload.trim()) out.push(...collectClausesWithChdir(evalPayload, clauseChdir, depth + 1, baseCwd));
 				break;
 			} else if (head === "flock") {
 				let afterDash = false;
@@ -615,15 +741,15 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 						const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 						if (shortC) {
 							const cmdStr = shortC[1] || (k + 1 < tokens.length ? tokens[k + 1] : "");
-							if (cmdStr) out.push(...collectClausesWithChdir(cmdStr, clauseChdir, depth + 1));
+							if (cmdStr) out.push(...collectClausesWithChdir(cmdStr, clauseChdir, depth + 1, baseCwd));
 							break;
 						}
 						if (fl === "--command" && k + 1 < tokens.length) {
-							out.push(...collectClausesWithChdir(tokens[k + 1], clauseChdir, depth + 1));
+							out.push(...collectClausesWithChdir(tokens[k + 1], clauseChdir, depth + 1, baseCwd));
 							break;
 						}
 						if (fl.startsWith("--command=")) {
-							out.push(...collectClausesWithChdir(fl.slice("--command=".length), clauseChdir, depth + 1));
+							out.push(...collectClausesWithChdir(fl.slice("--command=".length), clauseChdir, depth + 1, baseCwd));
 							break;
 						}
 						continue;
@@ -634,7 +760,7 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 					}
 					const wrappedTokens = tokens.slice(k);
 					if (wrappedTokens.length) {
-						out.push(...collectClausesWithChdir(wrappedTokens.map(quoteShell).join(" "), clauseChdir, depth + 1));
+						out.push(...collectClausesWithChdir(wrappedTokens.map(quoteShell).join(" "), clauseChdir, depth + 1, baseCwd));
 					}
 					break;
 				}
@@ -643,18 +769,18 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 				const cmds = extractScriptCommandArgs(tokens, i + 1);
 				if (cmds.length > 0) {
 					for (const cmdStr of cmds) {
-						out.push(...collectClausesWithChdir(cmdStr, clauseChdir, depth + 1));
+						out.push(...collectClausesWithChdir(cmdStr, clauseChdir, depth + 1, baseCwd));
 					}
 				} else {
 					for (let k = i + 1; k < tokens.length; k++) {
 						const fl = tokens[k];
 						if (/^\d*<<<$/.test(fl) && k + 1 < tokens.length) {
-							out.push(...collectClausesWithChdir(tokens[++k], clauseChdir, depth + 1));
+							out.push(...collectClausesWithChdir(tokens[++k], clauseChdir, depth + 1, baseCwd));
 							continue;
 						}
 						const gluedHere = fl.match(/^\d*<<<([\s\S]+)$/);
 						if (gluedHere) {
-							out.push(...collectClausesWithChdir(gluedHere[1], clauseChdir, depth + 1));
+							out.push(...collectClausesWithChdir(gluedHere[1], clauseChdir, depth + 1, baseCwd));
 							continue;
 						}
 						let inFile = null;
@@ -714,7 +840,7 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 				}
 				if (codeStr) {
 					const extracted = extractScriptHeredocCommands(codeStr);
-					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1));
+					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1, baseCwd));
 				}
 				break;
 			} else if (/^node(?:js)?(?:\.exe)?$/i.test(head)) {
@@ -747,7 +873,7 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 				}
 				if (codeStr) {
 					const extracted = extractScriptHeredocCommands(codeStr);
-					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1));
+					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1, baseCwd));
 				}
 				break;
 			} else if (head === "su" || head === "runuser") {
@@ -755,24 +881,24 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 					const fl = tokens[k];
 					if (fl === "--") {
 						if (k + 1 < tokens.length && !tokens[k + 1].startsWith("-")) {
-							out.push(...collectClausesWithChdir(tokens.slice(k + 1).map(quoteShell).join(" "), clauseChdir, depth + 1));
+							out.push(...collectClausesWithChdir(tokens.slice(k + 1).map(quoteShell).join(" "), clauseChdir, depth + 1, baseCwd));
 							break;
 						}
 						continue;
 					}
 					if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(fl)) { k++; continue; }
 					if ((fl === "--command" || fl === "--session-command") && k + 1 < tokens.length) {
-						out.push(...collectClausesWithChdir(tokens[k + 1], clauseChdir, depth + 1));
+						out.push(...collectClausesWithChdir(tokens[k + 1], clauseChdir, depth + 1, baseCwd));
 						break;
 					}
 					if (fl.startsWith("--command=") || fl.startsWith("--session-command=")) {
-						out.push(...collectClausesWithChdir(fl.slice(fl.indexOf("=") + 1), clauseChdir, depth + 1));
+						out.push(...collectClausesWithChdir(fl.slice(fl.indexOf("=") + 1), clauseChdir, depth + 1, baseCwd));
 						break;
 					}
 					const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 					if (shortC) {
 						const cmdStr = shortC[1] || (k + 1 < tokens.length ? tokens[k + 1] : "");
-						if (cmdStr) out.push(...collectClausesWithChdir(cmdStr, clauseChdir, depth + 1));
+						if (cmdStr) out.push(...collectClausesWithChdir(cmdStr, clauseChdir, depth + 1, baseCwd));
 						break;
 					}
 				}
@@ -797,12 +923,12 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 					const substituted = replStr
 						? cmdTokens.map((tok) => tok.split(replStr).join(incomingPipe))
 						: cmdTokens;
-					out.push(...collectClausesWithChdir(substituted.map(quoteShell).join(" "), clauseChdir, depth + 1));
+					out.push(...collectClausesWithChdir(substituted.map(quoteShell).join(" "), clauseChdir, depth + 1, baseCwd));
 					if (cmdTokens.some((tok) => SHELL_RUNNER_RE.test(tok) || PWSH_RUNNER_RE.test(tok))) {
-						out.push(...collectClausesWithChdir(incomingPipe, clauseChdir, depth + 1));
+						out.push(...collectClausesWithChdir(incomingPipe, clauseChdir, depth + 1, baseCwd));
 					}
 				} else {
-					out.push(...collectClausesWithChdir(incomingPipe, clauseChdir, depth + 1));
+					out.push(...collectClausesWithChdir(incomingPipe, clauseChdir, depth + 1, baseCwd));
 				}
 				break;
 			} else if (head === "start-stop-daemon") {
@@ -823,9 +949,9 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 				const extraArgs = dashIdx >= 0 ? tokens.slice(dashIdx + 1) : [];
 				if (ssdExec) {
 					const innerTokens = [ssdExec, ...extraArgs];
-					out.push(...collectClausesWithChdir(innerTokens.map(quoteShell).join(" "), ssdDir, depth + 1));
+					out.push(...collectClausesWithChdir(innerTokens.map(quoteShell).join(" "), ssdDir, depth + 1, baseCwd));
 				} else if (extraArgs.length) {
-					out.push(...collectClausesWithChdir(extraArgs.map(quoteShell).join(" "), ssdDir, depth + 1));
+					out.push(...collectClausesWithChdir(extraArgs.map(quoteShell).join(" "), ssdDir, depth + 1, baseCwd));
 				}
 				clauseChdir = ssdDir;
 				break;
@@ -839,7 +965,7 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 						if (b64) {
 							try {
 								const decoded = Buffer.from(b64.replace(/\s+/g, ""), "base64").toString("utf16le");
-								if (decoded.trim()) out.push(...collectClausesWithChdir(decoded, clauseChdir, depth + 1));
+								if (decoded.trim()) out.push(...collectClausesWithChdir(decoded, clauseChdir, depth + 1, baseCwd));
 							} catch {}
 						}
 						unwrappedShell = true;
@@ -850,7 +976,7 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 						const payload = cmdM[1] !== undefined
 							? [cmdM[1], ...tokens.slice(k + 1)].join(" ")
 							: (k + 1 < tokens.length ? tokens.slice(k + 1).join(" ") : "");
-						if (payload.trim()) out.push(...collectClausesWithChdir(payload, clauseChdir, depth + 1));
+						if (payload.trim()) out.push(...collectClausesWithChdir(payload, clauseChdir, depth + 1, baseCwd));
 						unwrappedShell = true;
 						break;
 					}
@@ -858,34 +984,20 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 				break;
 			}
 			if (SHELL_RUNNER_RE.test(tokens[i])) {
+				let afterDashDash = false;
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
 					if (/^\d*<<<$/.test(fl) && k + 1 < tokens.length) {
-						out.push(...collectClausesWithChdir(tokens[k + 1], clauseChdir, depth + 1));
+						out.push(...collectClausesWithChdir(tokens[k + 1], clauseChdir, depth + 1, baseCwd));
 						unwrappedShell = true;
 						k++;
 						continue;
 					}
 					const gluedHere = fl.match(/^\d*<<<([\s\S]+)$/);
 					if (gluedHere) {
-						out.push(...collectClausesWithChdir(gluedHere[1], clauseChdir, depth + 1));
+						out.push(...collectClausesWithChdir(gluedHere[1], clauseChdir, depth + 1, baseCwd));
 						unwrappedShell = true;
 						continue;
-					}
-					if (fl === "--") break;
-					if (/^-(?!-)[A-Za-z]*c$/.test(fl) || fl === "--command") {
-						let start = k + 1;
-						if (tokens[start] === "--") start++;
-						if (start < tokens.length) {
-							out.push(...collectClausesWithChdir(tokens[start], clauseChdir, depth + 1));
-							unwrappedShell = true;
-						}
-						break;
-					}
-					if (fl.startsWith("--command=")) {
-						out.push(...collectClausesWithChdir(fl.slice("--command=".length), clauseChdir, depth + 1, baseCwd));
-						unwrappedShell = true;
-						break;
 					}
 					let inFile = null;
 					if (/^\d*<$/.test(fl) && k + 1 < tokens.length) {
@@ -904,6 +1016,23 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 								unwrappedShell = true;
 							}
 						} catch {}
+						continue;
+					}
+					if (fl === "--") { afterDashDash = true; continue; }
+					if (afterDashDash) continue;
+					if (/^-(?!-)[A-Za-z]*c$/.test(fl) || fl === "--command") {
+						let start = k + 1;
+						if (tokens[start] === "--") start++;
+						if (start < tokens.length) {
+							out.push(...collectClausesWithChdir(tokens[start], clauseChdir, depth + 1, baseCwd));
+							unwrappedShell = true;
+						}
+						break;
+					}
+					if (fl.startsWith("--command=")) {
+						out.push(...collectClausesWithChdir(fl.slice("--command=".length), clauseChdir, depth + 1, baseCwd));
+						unwrappedShell = true;
+						break;
 					}
 				}
 				if (!unwrappedShell && incomingPipe) {

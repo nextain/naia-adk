@@ -547,37 +547,101 @@ function requestedWorkdirIssue(toolInput, cwd) {
 }
 
 function pythonInlineCodeCommand(source) {
+	const transparentWrappers = new Set(["env", "command", "exec", "builtin", "nohup", "nice", "time", "timeout", "sudo", "doas", "stdbuf", "ionice", "setsid"]);
+	const wrapperValOpts = {
+		env: new Set(["-u", "--unset", "-C", "--chdir", "-a", "--argv0"]),
+		nice: new Set(["-n", "--adjustment"]),
+		timeout: new Set(["-k", "--kill-after", "-s", "--signal"]),
+		sudo: new Set(["-u", "--user", "-g", "--group", "-C", "-D", "--chdir", "-h", "--host", "-p", "--prompt", "-r", "-t"]),
+		doas: new Set(["-u", "-C"]),
+		stdbuf: new Set(["-i", "-o", "-e"]),
+		ionice: new Set(["-c", "-n", "-p", "-t", "--class", "--classdata"]),
+	};
 	for (const statement of splitStatements(source)) {
 		const tokens = shellTokens(statement);
-		for (let i = 0; i < tokens.length; i += 1) {
-			const head = path.basename(String(tokens[i] || "").replace(/^['"]|['"]$/g, ""));
-			if (!/^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head)) continue;
-			for (let k = i + 1; k < tokens.length; k += 1) {
-				const tok = String(tokens[k] || "");
-				if (tok === "--") break;
-				if (tok === "--check-hash-based-pycs") { k += 1; continue; }
-				if (tok.startsWith("--check-hash-based-pycs=")) continue;
-				if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(tok)) continue;
-				if (tok === "--command") return true;
-				if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
-					let stopPy = false;
-					for (let pos = 1; pos < tok.length; pos += 1) {
-						const ch = tok[pos];
-						if (ch === "W" || ch === "X" || ch === "Q") {
-							if (pos + 1 >= tok.length && k + 1 < tokens.length) k += 1;
-							break;
-						}
-						if (ch === "c") return true;
-						if (ch === "m") {
-							stopPy = true;
-							break;
-						}
+		let i = 0;
+		while (i < tokens.length) {
+			const rawTok = String(tokens[i] || "").replace(/^['"]|['"]$/g, "");
+			if (!rawTok || rawTok === "(" || rawTok === "{" || rawTok === "!" || rawTok === "then" || rawTok === "do" || rawTok === "else" || rawTok === "elif") {
+				i += 1;
+				continue;
+			}
+			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rawTok)) {
+				i += 1;
+				continue;
+			}
+			if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(rawTok)) {
+				i += 2;
+				continue;
+			}
+			if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(rawTok)) {
+				i += 1;
+				continue;
+			}
+			const base = path.basename(rawTok).toLowerCase();
+			if (transparentWrappers.has(base)) {
+				const valOpts = wrapperValOpts[base];
+				i += 1;
+				while (i < tokens.length) {
+					const fl = String(tokens[i] || "");
+					if (fl === "--") { i += 1; break; }
+					if (base === "env" && /^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) { i += 1; continue; }
+					if (base === "timeout" && !fl.startsWith("-") && /^\d/.test(fl)) { i += 1; break; }
+					if (!fl.startsWith("-")) break;
+					if (valOpts && valOpts.has(fl) && i + 1 < tokens.length) { i += 2; continue; }
+					i += 1;
+				}
+				continue;
+			}
+			if (base === "uv" || base === "poetry") {
+				let k = i + 1;
+				while (k < tokens.length && String(tokens[k] || "").startsWith("-")) {
+					const fl = String(tokens[k] || "");
+					if (fl === "--") { k = tokens.length; break; }
+					if ((fl === "--directory" || fl === "--project" || (base === "poetry" && fl === "-C")) && k + 1 < tokens.length) { k += 2; continue; }
+					k += 1;
+				}
+				if (k < tokens.length && String(tokens[k] || "") === "run") {
+					i = k + 1;
+					while (i < tokens.length && String(tokens[i] || "").startsWith("-")) {
+						const fl = String(tokens[i] || "");
+						if (fl === "--") { i += 1; break; }
+						if (/^(?:--from|--with|--with-editable|--with-requirements|--python|-p|--directory|--project|--package|--env-file|-C)$/.test(fl) && i + 1 < tokens.length) { i += 2; continue; }
+						i += 1;
 					}
-					if (stopPy) break;
 					continue;
 				}
-				if (!tok.startsWith("-")) break;
 			}
+			break;
+		}
+		if (i >= tokens.length) continue;
+		const head = path.basename(String(tokens[i] || "").replace(/^['"]|['"]$/g, ""));
+		if (!/^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head)) continue;
+		for (let k = i + 1; k < tokens.length; k += 1) {
+			const tok = String(tokens[k] || "");
+			if (tok === "--") break;
+			if (tok === "--check-hash-based-pycs") { k += 1; continue; }
+			if (tok.startsWith("--check-hash-based-pycs=")) continue;
+			if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(tok)) continue;
+			if (tok === "--command") return true;
+			if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
+				let stopPy = false;
+				for (let pos = 1; pos < tok.length; pos += 1) {
+					const ch = tok[pos];
+					if (ch === "W" || ch === "X" || ch === "Q") {
+						if (pos + 1 >= tok.length && k + 1 < tokens.length) k += 1;
+						break;
+					}
+					if (ch === "c") return true;
+					if (ch === "m") {
+						stopPy = true;
+						break;
+					}
+				}
+				if (stopPy) break;
+				continue;
+			}
+			if (!tok.startsWith("-")) break;
 		}
 	}
 	return false;

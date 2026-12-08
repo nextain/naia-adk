@@ -387,6 +387,23 @@ for (const cmd of [
 			`R47 CRITICAL-1 / HIGH-2 / LOW-2 must block: ${cmd}`,
 		);
 	}
+
+	// R48 CRITICAL-2 (prefix <<< / <), HIGH-1 (uv --directory / poetry -C run + bash -s -- < file), HIGH-2 (recursive baseCwd)
+	const r48PubUrl = "https://github.com/nextain/naia-comm-public.git";
+	for (const cmd of [
+		`<<< 'gh repo create nextain/r48-prefix-here --public' bash -s`,
+		`< r47-rel.sh bash -s`,
+		`bash -s -- < r47-rel.sh`,
+		`script -q /dev/null -c "bash < r47-rel.sh"`,
+		`bash -c "cat r47-rel.sh | bash"`,
+		`uv --directory ${privRepo} run git push ${r48PubUrl} main`,
+		`poetry -C ${privRepo} run git push ${r48PubUrl} main`,
+	]) {
+		assert.ok(
+			core.evaluate({ command: cmd, cwd: cmd.startsWith("uv ") || cmd.startsWith("poetry ") ? ws : privRepo, deps })?.decision === "block",
+			`R48 CRITICAL-2 / HIGH-1 / HIGH-2 must block: ${cmd}`,
+		);
+	}
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

@@ -173,6 +173,33 @@ function extractClauseWrapperChdirs(toks) {
 	return dirs;
 }
 
+function relocateLeadingRedirections(tokens) {
+	if (!Array.isArray(tokens) || tokens.length < 2) return tokens;
+	const leading = [];
+	let idx = 0;
+	while (idx < tokens.length) {
+		const tok = String(tokens[idx] || "");
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
+			leading.push(tokens[idx]);
+			if (idx + 1 < tokens.length) {
+				leading.push(tokens[idx + 1]);
+				idx += 2;
+			} else {
+				idx += 1;
+			}
+			continue;
+		}
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok)) {
+			leading.push(tokens[idx]);
+			idx += 1;
+			continue;
+		}
+		break;
+	}
+	if (!leading.length || idx >= tokens.length) return tokens;
+	return [...tokens.slice(idx), ...leading];
+}
+
 function collectAllClauses(command) {
 	const out = [];
 	const visit = (src, depth, inheritedChdirs = []) => {
@@ -186,7 +213,7 @@ function collectAllClauses(command) {
 		const localDirStack = [];
 		for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 			const cl = clauses[cIdx];
-			const toks = stripGroupTokens(Array.from(cl).filter((t) => t !== null && t !== undefined).map((t) => String(t)));
+			const toks = relocateLeadingRedirections(stripGroupTokens(Array.from(cl).filter((t) => t !== null && t !== undefined).map((t) => String(t))));
 			if (toks.length) {
 				toks.depth = depth;
 				if (localChdirs.length) toks.inheritedChdirs = [...localChdirs];

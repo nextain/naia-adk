@@ -12,32 +12,54 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 	let cmdToken = tokens[idx];
 	let cmdBase = path.basename(cmdToken);
 
-	// Handle uv run / poetry run / pipenv run / pdm run
-	if ((cmdBase === "uv" || cmdBase === "poetry" || cmdBase === "pipenv" || cmdBase === "pdm") && tokens[idx + 1] === "run") {
-		idx += 2;
-		while (idx < tokens.length) {
-			const tok = tokens[idx];
-			if (tok === "--") {
-				idx++;
+	// Handle uv [global-opts] run / poetry [global-opts] run / pipenv [global-opts] run / pdm [global-opts] run
+	if (cmdBase === "uv" || cmdBase === "poetry" || cmdBase === "pipenv" || cmdBase === "pdm") {
+		let runIdx = idx + 1;
+		while (runIdx < tokens.length) {
+			const tok = tokens[runIdx];
+			if (tok === "--") { runIdx = tokens.length; break; }
+			if (!tok.startsWith("-")) break;
+			if (UV_TWO_ARG_FLAGS.has(tok) && runIdx + 1 < tokens.length) {
+				runIdx += 2;
+				continue;
+			}
+			runIdx++;
+		}
+		if (runIdx < tokens.length && tokens[runIdx] === "run") {
+			idx = runIdx + 1;
+			while (idx < tokens.length) {
+				const tok = tokens[idx];
+				if (tok === "--") {
+					idx++;
+					break;
+				}
+				if (cmdBase === "uv") {
+					if ((tok === "--script" || tok === "--gui-script") && idx + 1 < tokens.length) {
+						return resolvePlaceholderScript(tokens[idx + 1], context);
+					}
+					if (tok.startsWith("--script=") || tok.startsWith("--gui-script=")) {
+						const target = tok.slice(tok.indexOf("=") + 1);
+						if (target) return resolvePlaceholderScript(target, context);
+					}
+				}
+				if (UV_TWO_ARG_FLAGS.has(tok) && idx + 1 < tokens.length) {
+					idx += 2;
+					continue;
+				}
+				if (tok.startsWith("-")) {
+					idx++;
+					continue;
+				}
 				break;
 			}
-			if (UV_TWO_ARG_FLAGS.has(tok)) {
-				idx += 2;
-				continue;
+			if (idx >= tokens.length) return null;
+			const nextBase = path.basename(tokens[idx]);
+			if (isInterpreterName(nextBase)) {
+				cmdToken = tokens[idx];
+				cmdBase = nextBase;
+			} else {
+				return resolvePlaceholderScript(tokens[idx], context);
 			}
-			if (tok.startsWith("-")) {
-				idx++;
-				continue;
-			}
-			break;
-		}
-		if (idx >= tokens.length) return null;
-		const nextBase = path.basename(tokens[idx]);
-		if (isInterpreterName(nextBase)) {
-			cmdToken = tokens[idx];
-			cmdBase = nextBase;
-		} else {
-			return resolvePlaceholderScript(tokens[idx], context);
 		}
 	}
 
@@ -252,68 +274,110 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 	if (isShellBin(cmdBase) || cmdBase === "at" || cmdBase === "batch") {
 		idx++;
 		if (cmdBase === "at" || cmdBase === "batch") {
+			const atHerePayloads = [];
 			for (let k = idx; k < tokens.length; k++) {
 				if (/^\d*<<<$/.test(tokens[k]) && k + 1 < tokens.length) {
-					return { inlineCommand: tokens[k + 1], inlineCode: `${cmdBase} <<<` };
+					atHerePayloads.push(tokens[++k]);
+					continue;
 				}
 				const glued = tokens[k].match(/^\d*<<<([\s\S]+)$/);
-				if (glued) return { inlineCommand: glued[1], inlineCode: `${cmdBase} <<<` };
+				if (glued) atHerePayloads.push(glued[1]);
+			}
+			if (atHerePayloads.length > 0) {
+				return { inlineCommand: atHerePayloads.join("\n"), inlineCode: `${cmdBase} <<<` };
 			}
 			return { stdinProgram: cmdBase };
 		}
 		let stdinFlag = false;
+		const herePayloads = [];
+		let stdinFile = null;
+		let firstScriptArg = null;
+		let afterDashDash = false;
 		while (idx < tokens.length) {
 			const tok = tokens[idx];
-			if (/^-(?!-)[A-Za-z]*c$/.test(tok) || tok === "--command" || tok === "--execute") {
-				let cIdx = idx + 1;
-				while (cIdx < tokens.length && tokens[cIdx] === "--") cIdx++;
-				if (cIdx < tokens.length) {
-					return { inlineCommand: tokens[cIdx], inlineCode: `${cmdBase} ${tok}` };
-				}
-			}
-			const eqCmd = tok.match(/^--(?:command|execute)=(.+)$/);
-			if (eqCmd) {
-				return { inlineCommand: eqCmd[1], inlineCode: `${cmdBase} --command=` };
-			}
 			if (/^\d*<<<$/.test(tok) && idx + 1 < tokens.length) {
-				return { inlineCommand: tokens[idx + 1], inlineCode: `${cmdBase} <<<` };
-			}
-			const gluedHere = tok.match(/^\d*<<<([\s\S]+)$/);
-			if (gluedHere) {
-				return { inlineCommand: gluedHere[1], inlineCode: `${cmdBase} <<<` };
-			}
-			if (tok === "-s") {
-				stdinFlag = true;
-				idx++;
-				continue;
-			}
-			if ((tok === "-o" || tok === "+o" || tok === "-O" || tok === "+O" || tok === "--rcfile" || tok === "--init-file") && idx + 1 < tokens.length) {
+				herePayloads.push(tokens[idx + 1]);
 				idx += 2;
 				continue;
 			}
-			if (tok === "-") {
-				stdinFlag = true;
-				idx++;
-				break;
-			}
-			if (tok === "--") {
-				idx++;
-				break;
-			}
-			if (tok.startsWith("-") || tok.startsWith("+")) {
+			const gluedHere = tok.match(/^\d*<<<([\s\S]+)$/);
+			if (gluedHere) {
+				herePayloads.push(gluedHere[1]);
 				idx++;
 				continue;
 			}
-			if (stdinFlag) {
-				return { stdinProgram: cmdBase };
+			if (/^\d*<$/.test(tok) && idx + 1 < tokens.length) {
+				stdinFile = tokens[idx + 1];
+				idx += 2;
+				continue;
 			}
-			return resolvePlaceholderScript(tok, context);
+			const gluedIn = tok.match(/^\d*<(?![<&(>])(.+)$/);
+			if (gluedIn) {
+				stdinFile = gluedIn[1];
+				idx++;
+				continue;
+			}
+			if (/^(?:\d+|&)?(?:>>|>\||>&|<>|>)$/.test(tok) && idx + 1 < tokens.length) {
+				idx += 2;
+				continue;
+			}
+			if (/^(?:\d+|&)?(?:>>|>\||>&|<>|>).+$/.test(tok)) {
+				idx++;
+				continue;
+			}
+			if (!afterDashDash) {
+				if (/^-(?!-)[A-Za-z]*c$/.test(tok) || tok === "--command" || tok === "--execute") {
+					let cIdx = idx + 1;
+					while (cIdx < tokens.length && tokens[cIdx] === "--") cIdx++;
+					if (cIdx < tokens.length) {
+						return { inlineCommand: tokens[cIdx], inlineCode: `${cmdBase} ${tok}` };
+					}
+				}
+				const eqCmd = tok.match(/^--(?:command|execute)=(.+)$/);
+				if (eqCmd) {
+					return { inlineCommand: eqCmd[1], inlineCode: `${cmdBase} --command=` };
+				}
+				if (tok === "-s") {
+					stdinFlag = true;
+					idx++;
+					continue;
+				}
+				if ((tok === "-o" || tok === "+o" || tok === "-O" || tok === "+O" || tok === "--rcfile" || tok === "--init-file") && idx + 1 < tokens.length) {
+					idx += 2;
+					continue;
+				}
+				if (tok === "-") {
+					stdinFlag = true;
+					afterDashDash = true;
+					idx++;
+					continue;
+				}
+				if (tok === "--") {
+					afterDashDash = true;
+					idx++;
+					continue;
+				}
+				if (tok.startsWith("-") || tok.startsWith("+")) {
+					idx++;
+					continue;
+				}
+			}
+			if (!stdinFlag && firstScriptArg === null) {
+				firstScriptArg = tok;
+			}
+			idx++;
+		}
+		if (herePayloads.length > 0) {
+			return { inlineCommand: herePayloads.join("\n"), inlineCode: `${cmdBase} <<<` };
+		}
+		if (firstScriptArg !== null) {
+			return resolvePlaceholderScript(firstScriptArg, context);
+		}
+		if (stdinFile !== null) {
+			return resolvePlaceholderScript(stdinFile, context);
 		}
 		if (stdinFlag || context.fromPipe) {
 			return { stdinProgram: cmdBase };
-		}
-		if (idx < tokens.length) {
-			return resolvePlaceholderScript(tokens[idx], context);
 		}
 		return null;
 	}

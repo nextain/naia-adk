@@ -14,6 +14,7 @@ const OTHER_SCRIPT_BIN_RE = /^(?:ruby|perl|php|rscript|pwsh|powershell)$/i;
 const DIRECT_SCRIPT_EXT_RE = /\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|tsx|rb|pl|ps1)$/i;
 
 const UV_TWO_ARG_FLAGS = new Set([
+	"--from",
 	"--python",
 	"-p",
 	"--with",
@@ -23,10 +24,31 @@ const UV_TWO_ARG_FLAGS = new Set([
 	"--project",
 	"--config-file",
 	"--index-url",
+	"-i",
+	"--default-index",
+	"--index",
 	"--extra-index-url",
 	"--find-links",
+	"-f",
 	"--package",
+	"--refresh-package",
+	"--reinstall-package",
+	"--upgrade-package",
+	"-P",
+	"--no-build-package",
+	"--no-binary-package",
 	"--env-file",
+	"--cache-dir",
+	"--color",
+	"--python-preference",
+	"--python-fetch",
+	"--allow-insecure-host",
+	"--extra",
+	"--group",
+	"--only-group",
+	"--no-group",
+	"--config-setting",
+	"-C",
 ]);
 
 const NODE_TWO_ARG_FLAGS = new Set([
@@ -109,8 +131,26 @@ function isInterpreterName(base) {
 
 function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 	let idx = startIdx;
+	let redirMoved = 0;
 	while (idx < tokens.length) {
 		const t = tokens[idx];
+		if (redirMoved < tokens.length && /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(t)) {
+			const count = idx + 1 < tokens.length ? 2 : 1;
+			if (idx + count < tokens.length) {
+				const moved = tokens.splice(idx, count);
+				tokens.push(...moved);
+				redirMoved += count;
+				continue;
+			}
+		}
+		if (redirMoved < tokens.length && /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(t)) {
+			if (idx + 1 < tokens.length) {
+				const moved = tokens.splice(idx, 1);
+				tokens.push(...moved);
+				redirMoved += 1;
+				continue;
+			}
+		}
 		if (t === "(" || t === "{" || t === "!" || t === "command" || t === "builtin" || t === "exec" || t === "if" || t === "then" || t === "elif" || t === "else" || t === "do") {
 			idx++;
 			continue;

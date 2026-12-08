@@ -242,11 +242,38 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 			key = key.slice(0, dot);
 		}
 	};
+function gitRelocateLeadingRedirections(tokens) {
+	if (!Array.isArray(tokens) || tokens.length < 2) return tokens;
+	const leading = [];
+	let idx = 0;
+	while (idx < tokens.length) {
+		const tok = String(tokens[idx] || "");
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
+			leading.push(tokens[idx]);
+			if (idx + 1 < tokens.length) {
+				leading.push(tokens[idx + 1]);
+				idx += 2;
+			} else {
+				idx += 1;
+			}
+			continue;
+		}
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok)) {
+			leading.push(tokens[idx]);
+			idx += 1;
+			continue;
+		}
+		break;
+	}
+	if (!leading.length || idx >= tokens.length) return tokens;
+	return [...tokens.slice(idx), ...leading];
+}
+
 	const clauses = shellClauses(command);
 	for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 		const rawClause = clauses[cIdx];
 		const clauseScope = String(rawClause.scope || "");
-		const tokens = gitStripGroupTokens(Array.from(rawClause).filter((t) => t !== null && t !== undefined).map((t) => String(t)));
+		const tokens = gitRelocateLeadingRedirections(gitStripGroupTokens(Array.from(rawClause).filter((t) => t !== null && t !== undefined).map((t) => String(t))));
 		if (!tokens.length) continue;
 		if (tokens[0] === "cd" || tokens[0] === "pushd") {
 			const cdSubDir = dirForScope(clauseScope);
