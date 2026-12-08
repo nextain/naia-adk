@@ -54,6 +54,7 @@ function parseShellClauses(command) {
 			if (c === "'" || c === '"') { q = c; continue; }
 			if (closing && c === "(") { n = wordEnd(n + 1, ")"); continue; }
 			if (!closing && /[\s;&|()]/.test(c)) break;
+			if (!closing && c === "<" && text[n + 1] === "<" && text[n + 2] !== "<" && text[n - 1] !== "<") break;
 		}
 		return n;
 	};
@@ -95,8 +96,11 @@ function parseShellClauses(command) {
 	const patternEnd = (from) => {
 		let q="", bracket=false, nested=0, first=true;
 		for(let k=from;k<text.length;k++) {
-			const c=text[k];if(c==="\\"&&q!=="'"){k++;first=false;continue;}
+			const c=text[k];
+			if(q==="$'"){if(c==="\\"){k++;continue;}if(c==="'")q="";continue;}
+			if(c==="\\"&&q!=="'"){k++;first=false;continue;}
 			if(q){if(c===q)q="";continue;}
+			if(c==="$"&&text[k+1]==="'"){q="$'";k++;first=false;continue;}
 			if(c==="'"||c==='"'){q=c;first=false;continue;}
 			if(c==="`"||((c==="$"||/[<>]/.test(c))&&text[k+1]==="(")){k=wordEnd(k+(c==="`"?1:2),c==="`"?"`":")");first=false;continue;}
 			if(bracket){if(c==="]")bracket=false;continue;}
@@ -1285,7 +1289,7 @@ const NODE_VALUE_FLAGS = new Set([
 	"--diagnostic-dir", "--heapsnapshot-signal", "--heapsnapshot-near-heap-limit",
 	"--dns-result-order", "--tls-cipher-list", "--tls-keylog",
 	"--report-dir", "--report-directory", "--report-filename", "--report-signal", "--icu-data-dir",
-	"--disable-warning", "--disable-proto", "--inspect-port", "--inspect-brk", "--inspect-wait",
+	"--disable-warning", "--disable-proto", "--inspect-port",
 	"--debug-port", "--inspect-publish-uid",
 	"--cpu-prof-dir", "--cpu-prof-name", "--cpu-prof-interval",
 	"--heap-prof-dir", "--heap-prof-name", "--heap-prof-interval", "--experimental-policy", "--policy-integrity",
@@ -1310,7 +1314,7 @@ const NODE_KNOWN_BOOL_FLAGS = new Set([
 	"--experimental-vm-modules", "--experimental-websocket", "--experimental-sqlite",
 	"--experimental-webstorage", "--experimental-permission", "--permission",
 	"--watch", "--watch-preserve-output", "--test", "--test-only", "--test-force-exit",
-	"--test-update-snapshots", "--experimental-test-coverage", "--inspect", "--cpu-prof", "--heap-prof",
+	"--test-update-snapshots", "--experimental-test-coverage", "--inspect", "--inspect-brk", "--inspect-wait", "--cpu-prof", "--heap-prof",
 	"--zero-fill-buffers", "--pending-deprecation", "--disallow-code-generation-from-strings",
 	"--no-global-search-paths", "--use-openssl-ca", "--use-bundled-ca", "--use-system-ca",
 ]);
@@ -1376,6 +1380,9 @@ function extractEnvPreloads(assigns) {
 		const key = String(entry).slice(0, eq);
 		const val = String(entry).slice(eq + 1);
 		if (!val) continue;
+		if (/^(?:NODE_OPTIONS|BUN_OPTIONS|DENO_ARGS|PERL5OPT|PYTHONSTARTUP|RUBYOPT)$/.test(key) && /(?:\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^}]*\}|\()|`)/.test(val)) {
+			unresolved = true;
+		}
 		if (key === "NODE_OPTIONS" || key === "BUN_OPTIONS" || key === "DENO_ARGS") {
 			const parsed = rawShellClauses(val);
 			if (parsed.unbalanced) unresolved = true;
@@ -2427,13 +2434,29 @@ function scanSubstEnd(s, from, close) {
 	let depth = 0;
 	let q = null;
 	const hd = [];
+	const caseStack = [];
+	let cmdPos = true;
+	const CMD_POS_WORDS = new Set(["if", "then", "elif", "else", "do", "while", "until", "!", "{"]);
 	for (let k = from; k < s.length; k++) {
 		const c = s[k];
+		if (q === "$'") {
+			if (c === "\\") {
+				k++;
+				continue;
+			}
+			if (c === "'") q = null;
+			continue;
+		}
 		if (q === "'") {
 			if (c === "'") q = null;
 			continue;
 		}
 		if (c === "\\") {
+			if (!q) {
+				const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
+				if (top && top.phase === "pattern" && top.depth === depth) top.patternStarted = true;
+				cmdPos = false;
+			}
 			k++;
 			continue;
 		}
@@ -2451,7 +2474,18 @@ function scanSubstEnd(s, from, close) {
 			continue;
 		}
 		if (close === "`" && c === "`") return k;
+		if (c === "$" && s[k + 1] === "'") {
+			const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
+			if (top && top.phase === "pattern" && top.depth === depth) top.patternStarted = true;
+			cmdPos = false;
+			q = "$'";
+			k++;
+			continue;
+		}
 		if (c === "'" || c === '"') {
+			const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
+			if (top && top.phase === "pattern" && top.depth === depth) top.patternStarted = true;
+			cmdPos = false;
 			q = c;
 			continue;
 		}
@@ -2469,40 +2503,165 @@ function scanSubstEnd(s, from, close) {
 				continue;
 			}
 		}
-		if (c === "\n" && hd.length) {
-			while (hd.length) {
-				const { delim, strip } = hd.shift();
-				for (;;) {
-					const nl = s.indexOf("\n", k + 1);
-					const line = s.slice(k + 1, nl < 0 ? s.length : nl);
-					k = nl < 0 ? s.length : nl;
-					if ((strip ? line.replace(/^\t+/, "") : line).trim() === delim) break;
-					if (nl < 0) return -1;
+		if (c === "\n") {
+			if (hd.length) {
+				while (hd.length) {
+					const { delim, strip } = hd.shift();
+					for (;;) {
+						const nl = s.indexOf("\n", k + 1);
+						const line = s.slice(k + 1, nl < 0 ? s.length : nl);
+						k = nl < 0 ? s.length : nl;
+						if ((strip ? line.replace(/^\t+/, "") : line).trim() === delim) break;
+						if (nl < 0) return -1;
+					}
 				}
 			}
+			cmdPos = true;
 			continue;
 		}
 		if (close === ")") {
 			if (c === "$" && s[k + 1] === "(") {
+				const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
+				if (top && top.phase === "pattern" && top.depth === depth) top.patternStarted = true;
+				cmdPos = false;
 				const e = scanSubstEnd(s, k + 2, ")");
 				if (e < 0) return -1;
 				k = e;
 				continue;
 			}
 			if (c === "`") {
+				const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
+				if (top && top.phase === "pattern" && top.depth === depth) top.patternStarted = true;
+				cmdPos = false;
 				const e = scanSubstEnd(s, k + 1, "`");
 				if (e < 0) return -1;
 				k = e;
 				continue;
 			}
-			if (c === "(") depth++;
-			else if (c === ")") {
+			if (c === " " || c === "\t" || c === "\r") continue;
+			const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
+			if (top && top.depth === depth && top.phase === "body" && c === ";" && (s[k + 1] === ";" || s[k + 1] === "&")) {
+				k += s[k + 1] === ";" && s[k + 2] === "&" ? 2 : 1;
+				top.phase = "pattern";
+				top.patternParen = 0;
+				top.patternStarted = false;
+				cmdPos = true;
+				continue;
+			}
+			if (c === ";" || c === "&" || c === "|") {
+				if (top && top.depth === depth && top.phase === "pattern" && c === "|") {
+					top.patternStarted = true;
+					continue;
+				}
+				cmdPos = true;
+				continue;
+			}
+			if (c === "(") {
+				if (top && top.depth === depth && top.phase === "pattern") {
+					if (top.patternStarted) top.patternParen++;
+					else top.patternStarted = true;
+					continue;
+				}
+				depth++;
+				cmdPos = true;
+				continue;
+			}
+			if (c === ")") {
+				if (top && top.depth === depth && top.phase === "pattern") {
+					if (top.patternParen > 0) top.patternParen--;
+					else {
+						top.phase = "body";
+						cmdPos = true;
+					}
+					continue;
+				}
 				if (depth === 0) return k;
 				depth--;
+				cmdPos = false;
+				continue;
 			}
+			if (/[A-Za-z_!{]/.test(c)) {
+				let m = k + 1;
+				while (m < s.length && !/[\s;&|<>()'"`\\]/.test(s[m])) m++;
+				const word = s.slice(k, m);
+				if (top && top.depth === depth) {
+					if (top.phase === "head") {
+						if (word === "in") {
+							top.phase = "pattern";
+							top.patternParen = 0;
+							top.patternStarted = false;
+						}
+						k = m - 1;
+						continue;
+					}
+					if (top.phase === "pattern") {
+						if (word === "esac" && !top.patternStarted) {
+							caseStack.pop();
+							cmdPos = true;
+						} else {
+							top.patternStarted = true;
+						}
+						k = m - 1;
+						continue;
+					}
+					if (top.phase === "body" && word === "esac" && cmdPos) {
+						caseStack.pop();
+						cmdPos = true;
+						k = m - 1;
+						continue;
+					}
+				}
+				if (word === "case" && cmdPos) {
+					caseStack.push({ phase: "head", depth, patternParen: 0, patternStarted: false });
+					cmdPos = false;
+				} else if (CMD_POS_WORDS.has(word) && cmdPos) {
+					cmdPos = true;
+				} else {
+					cmdPos = false;
+				}
+				k = m - 1;
+				continue;
+			}
+			if (top && top.depth === depth && top.phase === "pattern") {
+				top.patternStarted = true;
+			}
+			cmdPos = false;
 		}
 	}
 	return -1;
+}
+
+function collectEmbeddedSubsts(bodyText, outSubs) {
+	let unbalanced = false;
+	for (let k = 0; k < bodyText.length; k++) {
+		const c = bodyText[k];
+		if (c === "\\") {
+			k++;
+			continue;
+		}
+		if (c !== "`" && !(c === "$" && bodyText[k + 1] === "(")) continue;
+		const arith = c === "$" && bodyText[k + 2] === "(";
+		const from = c === "`" ? k + 1 : k + 2;
+		const subEnd = scanSubstEnd(bodyText, from, c === "`" ? "`" : ")");
+		const kind = c === "`" ? "``" : "$()";
+		if (subEnd < 0) {
+			unbalanced = true;
+			if (arith) {
+				if (collectEmbeddedSubsts(bodyText.slice(from + 1), outSubs)) unbalanced = true;
+			} else {
+				outSubs.push({ body: bodyText.slice(from), kind });
+			}
+			break;
+		}
+		if (arith) {
+			const inner = bodyText.slice(from + 1, bodyText[subEnd - 1] === ")" ? subEnd - 1 : subEnd);
+			if (collectEmbeddedSubsts(inner, outSubs)) unbalanced = true;
+		} else {
+			outSubs.push({ body: bodyText.slice(from, subEnd), kind });
+		}
+		k = subEnd;
+	}
+	return unbalanced;
 }
 
 function stripRedirectionTokens(rawTokens) {
@@ -2661,7 +2820,11 @@ function splitClausesWithAsync(command) {
 			const end = scanSubstEnd(s, from, ch === "`" ? "`" : ")");
 			if (end < 0) {
 				clauses.unbalanced = true;
-				if (!arith) {
+				if (arith) {
+					const found = [];
+					collectEmbeddedSubsts(s.slice(from + 1), found);
+					if (found.length) (tokens.subs = tokens.subs || []).push(...found);
+				} else {
 					const kind = ch === "`" ? "``" : ch === "$" ? "$()" : `${ch}()`;
 					(tokens.subs = tokens.subs || []).push({ body: s.slice(from), kind });
 				}
@@ -2669,7 +2832,12 @@ function splitClausesWithAsync(command) {
 				i = s.length;
 				continue;
 			}
-			if (!arith) {
+			if (arith) {
+				const found = [];
+				const inner = s.slice(from + 1, s[end - 1] === ")" ? end - 1 : end);
+				if (collectEmbeddedSubsts(inner, found)) clauses.unbalanced = true;
+				if (found.length) (tokens.subs = tokens.subs || []).push(...found);
+			} else {
 				const kind = ch === "`" ? "``" : ch === "$" ? "$()" : `${ch}()`;
 				(tokens.subs = tokens.subs || []).push({ body: s.slice(from, end), kind });
 			}
@@ -2735,22 +2903,9 @@ function splitClausesWithAsync(command) {
 					const bodyText = lines.join("\n");
 					(owner.heredocs = owner.heredocs || []).push(bodyText);
 					if (!quoted) {
-						for (let k = 0; k < bodyText.length; k++) {
-							const c = bodyText[k];
-							if (c === "\\") { k++; continue; }
-							if (c !== "`" && !(c === "$" && bodyText[k + 1] === "(")) continue;
-							const arith = c === "$" && bodyText[k + 2] === "(";
-							const from = c === "`" ? k + 1 : k + 2;
-							const subEnd = scanSubstEnd(bodyText, from, c === "`" ? "`" : ")");
-							const kind = c === "`" ? "``" : "$()";
-							if (subEnd < 0) {
-								clauses.unbalanced = true;
-								if (!arith) (owner.subs = owner.subs || []).push({ body: bodyText.slice(from), kind });
-								break;
-							}
-							if (!arith) (owner.subs = owner.subs || []).push({ body: bodyText.slice(from, subEnd), kind });
-							k = subEnd;
-						}
+						const found = [];
+						if (collectEmbeddedSubsts(bodyText, found)) clauses.unbalanced = true;
+						if (found.length) (owner.subs = owner.subs || []).push(...found);
 					}
 				}
 			}
@@ -3113,7 +3268,7 @@ function unwrapWorkerLauncherArgv(argv) {
 				};
 				if (sawUnknownFlag && !isWorkerEntry(scriptIdx)) {
 					for (let m = scriptIdx + 1; m < cur.length; m++) {
-						if (cur[m] === "--") break;
+						if (cur[m] === "--") continue;
 						if (isWorkerEntry(m)) {
 							scriptIdx = m;
 							break;
@@ -3514,13 +3669,13 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 				const f = tokens[i];
 				if (f === "--") { i++; break; }
 				if ((f === "--command" || f === "-c") && tokens[i + 1]) {
-					const hit = recurse(tokens[i + 1], detach);
+					const hit = recurse(tokens[i + 1], detach, assigns);
 					if (hit) return { hit };
 					i += 2;
 					continue;
 				}
 				if (f.startsWith("--command=")) {
-					const hit = recurse(f.slice("--command=".length), detach);
+					const hit = recurse(f.slice("--command=".length), detach, assigns);
 					if (hit) return { hit };
 					i++;
 					continue;
@@ -3647,7 +3802,7 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 					continue;
 				}
 				if ((f === "-S" || f === "--split-string") && tokens[i + 1]) {
-					const hit = recurse(tokens[i + 1], detach);
+					const hit = recurse(tokens[i + 1], detach, assigns);
 					if (hit) return { hit };
 					i += 2;
 					continue;
@@ -3750,7 +3905,7 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			}
 			if (i < tokens.length) i++;
 			if ((tokens[i] === "-c" || tokens[i] === "--command") && tokens[i + 1]) {
-				const hit = recurse(tokens[i + 1], detach);
+				const hit = recurse(tokens[i + 1], detach, assigns);
 				if (hit) return { hit };
 				return { rest: [], detach };
 			}
@@ -3899,18 +4054,59 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 
 	const inheritedAssigns = Array.isArray(opts.inheritedAssigns) ? opts.inheritedAssigns.slice() : [];
 	const trackedEnvAssigns = inheritedAssigns.slice();
+	const localVars = new Map(opts.inheritedLocalVars instanceof Map ? opts.inheritedLocalVars : []);
+	for (const entry of inheritedAssigns) {
+		const eq = String(entry || "").indexOf("=");
+		if (eq > 0) localVars.set(entry.slice(0, eq), entry.slice(eq + 1));
+	}
+	const TRACKED_PRELOAD_ENV_NAMES = new Set(["NODE_OPTIONS", "BUN_OPTIONS", "DENO_ARGS", "PERL5OPT", "PYTHONSTARTUP", "RUBYOPT"]);
 	const TRACKED_PRELOAD_ENV_RE = /^(?:NODE_OPTIONS|BUN_OPTIONS|DENO_ARGS|PERL5OPT|PYTHONSTARTUP|RUBYOPT)=/;
-	const setTrackedAssign = (entry) => {
-		const eq = entry.indexOf("=");
-		if (eq <= 0) return;
+	const expandLocalVars = (value) => {
+		let out = String(value || "");
+		for (let pass = 0; pass < 3; pass++) {
+			const next = out.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (m, br, bare) => {
+				const name = br || bare;
+				return localVars.has(name) ? localVars.get(name) : m;
+			});
+			if (next === out) break;
+			out = next;
+		}
+		return out;
+	};
+	const expandAssignEntry = (entry) => {
+		const eq = String(entry || "").indexOf("=");
+		if (eq <= 0) return entry;
 		const key = entry.slice(0, eq);
+		const val = expandLocalVars(entry.slice(eq + 1));
+		return `${key}=${val}`;
+	};
+	const setTrackedAssign = (entry) => {
+		const expanded = expandAssignEntry(entry);
+		const eq = expanded.indexOf("=");
+		if (eq <= 0) return;
+		const key = expanded.slice(0, eq);
+		localVars.set(key, expanded.slice(eq + 1));
 		const idx = trackedEnvAssigns.findIndex((item) => item.startsWith(`${key}=`));
-		if (idx >= 0) trackedEnvAssigns[idx] = entry;
-		else trackedEnvAssigns.push(entry);
+		if (idx >= 0) trackedEnvAssigns[idx] = expanded;
+		else trackedEnvAssigns.push(expanded);
 	};
 	const unsetTrackedKey = (key) => {
+		localVars.delete(key);
 		const idx = trackedEnvAssigns.findIndex((item) => item.startsWith(`${key}=`));
 		if (idx >= 0) trackedEnvAssigns.splice(idx, 1);
+	};
+	const mergeAssigns = (baseAssigns, extraAssigns) => {
+		const merged = baseAssigns.slice();
+		for (const rawEntry of extraAssigns || []) {
+			const expanded = expandAssignEntry(rawEntry);
+			const eq = expanded.indexOf("=");
+			if (eq <= 0) continue;
+			const key = expanded.slice(0, eq);
+			const idx = merged.findIndex((item) => item.startsWith(`${key}=`));
+			if (idx >= 0) merged[idx] = expanded;
+			else merged.push(expanded);
+		}
+		return merged;
 	};
 
 	const recurse = (subCommand, subDetach, subCwd = currentCwd, nextSeen = seenScripts, subAssigns = trackedEnvAssigns) =>
@@ -3920,6 +4116,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			env,
 			inheritedDetach: subDetach,
 			inheritedAssigns: subAssigns,
+			inheritedLocalVars: new Map(localVars),
 			depth: depth + 1,
 			seenScripts: nextSeen,
 			_adapterCtx: adapterCtx,
@@ -3946,7 +4143,15 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			for (let k = 1; k < tokens.length; k++) {
 				const tok = tokens[k];
 				if (tok === "--" || tok.startsWith("-")) continue;
-				if (TRACKED_PRELOAD_ENV_RE.test(tok)) setTrackedAssign(tok);
+				const eq = tok.indexOf("=");
+				if (eq > 0) {
+					const key = tok.slice(0, eq);
+					const val = expandLocalVars(tok.slice(eq + 1));
+					localVars.set(key, val);
+					if (TRACKED_PRELOAD_ENV_RE.test(tok)) setTrackedAssign(`${key}=${val}`);
+				} else if (TRACKED_PRELOAD_ENV_NAMES.has(tok) && localVars.has(tok)) {
+					setTrackedAssign(`${tok}=${localVars.get(tok)}`);
+				}
 			}
 			continue;
 		}
@@ -3960,15 +4165,28 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 		}
 
 		const clauseAsyncDetach = rawClause.bg ? (rawClause.bgKind || "&") : null;
-		const peeled = peelLeadingWrappers(tokens, opts, depth, (subCmd, wrapperDetach) =>
-			recurse(subCmd, wrapperDetach || clauseAsyncDetach || inheritedDetach),
+		const peeled = peelLeadingWrappers(tokens, opts, depth, (subCmd, wrapperDetach, wrapperAssigns = []) =>
+			recurse(subCmd, wrapperDetach || clauseAsyncDetach || inheritedDetach, currentCwd, seenScripts, mergeAssigns(trackedEnvAssigns, wrapperAssigns)),
 		);
 		if (peeled.hit) return peeled.hit;
 
 		const rest = peeled.rest || [];
-		if (!rest.length) continue;
+		if (!rest.length) {
+			for (const entry of peeled.assigns || []) {
+				const expanded = expandAssignEntry(entry);
+				const eq = expanded.indexOf("=");
+				if (eq > 0) {
+					const key = expanded.slice(0, eq);
+					localVars.set(key, expanded.slice(eq + 1));
+					if (trackedEnvAssigns.some((item) => item.startsWith(`${key}=`))) {
+						setTrackedAssign(expanded);
+					}
+				}
+			}
+			continue;
+		}
 
-		const effectiveAssigns = [...trackedEnvAssigns, ...(peeled.assigns || [])];
+		const effectiveAssigns = mergeAssigns(trackedEnvAssigns, peeled.assigns || []);
 		const effectiveDetach = peeled.detach || clauseAsyncDetach || inheritedDetach;
 		const headBase = path.basename(rest[0]).toLowerCase();
 
@@ -4008,12 +4226,12 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 					if (loaded && !seenScripts.has(loaded.resolved)) {
 						const nextSeen = new Set(seenScripts);
 						nextSeen.add(loaded.resolved);
-						const hit = recurse(loaded.text, headBase, path.dirname(loaded.resolved), nextSeen);
+						const hit = recurse(loaded.text, headBase, path.dirname(loaded.resolved), nextSeen, effectiveAssigns);
 						if (hit) return hit;
 					}
 				}
 				for (const body of extractClauseStdinBodies(rawClause, currentCwd)) {
-					const hit = recurse(body, headBase);
+					const hit = recurse(body, headBase, currentCwd, seenScripts, effectiveAssigns);
 					if (hit) return hit;
 				}
 			}
