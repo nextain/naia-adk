@@ -15,6 +15,7 @@ import { DocMarkdown as MessageDocMarkdown } from "./MessageMarkdown"
 import { DocMarkdown as DocsDocMarkdown } from "../docs/DocMarkdown"
 import { PublishReview } from "../docs/PublishReview"
 import { Composer } from "./Composer"
+import { HandsFreeVoiceOverlay } from "./HandsFreeVoiceOverlay"
 import { DocPreview } from "./DocPreview"
 import { NavTabs } from "../components/Nav"
 import { normalizeMessage, setMentionRoles, type Channel, type Message, type MessengerState } from "./messenger"
@@ -4186,5 +4187,95 @@ describe("remarkSafeBr 안전 <br> 줄바꿈 렌더", () => {
     assert.ok(html.includes("</a>)과"), html)
     assert.ok(html.includes("</a>에서"), html)
     assert.ok(html.includes('href="https://en.wikipedia.org/wiki/Foo_(bar)"'), html)
+  })
+})
+
+describe("Mobile Hands-Free Voice Mode SSR markup (v2.4)", () => {
+  it("Composer renders 44x44px voice-record-btn and conditional voice-handsfree-btn", () => {
+    const withoutHandsFree = renderToStaticMarkup(
+      <Composer placeholder="메시지 입력" onSend={async () => {}} />,
+    )
+    assert.match(withoutHandsFree, /data-testid="voice-record-btn"[^>]*min-h-\[44px\] min-w-\[44px\]/)
+    assert.doesNotMatch(withoutHandsFree, /data-testid="voice-handsfree-btn"/)
+
+    const withHandsFree = renderToStaticMarkup(
+      <Composer
+        placeholder="메시지 입력"
+        onSend={async () => {}}
+        onOpenHandsFree={() => {}}
+      />,
+    )
+    assert.match(withHandsFree, /data-testid="voice-handsfree-btn"[^>]*min-h-\[44px\] min-w-\[44px\]/)
+  })
+
+  it("HandsFreeVoiceOverlay renders dialog, 112px main button, distinct state labels, ko/en, and conditional fallback", () => {
+    const listeningEmpty = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <HandsFreeVoiceOverlay
+          scopeKey="ch-1:"
+          activeChannelId="ch-1"
+          scopeLabel="#나이아-adk"
+          messages={[]}
+          onSend={async () => {}}
+          onClose={() => {}}
+          initialState="LISTENING"
+          initialBuffer=""
+        />
+      </I18nProvider>,
+    )
+    assert.match(listeningEmpty, /role="dialog"/)
+    assert.match(listeningEmpty, /aria-modal="true"/)
+    assert.match(listeningEmpty, /data-testid="handsfree-main-btn"[^>]*w-28 h-28/)
+    assert.ok(listeningEmpty.includes("듣는 중 · 탭하여 일시정지"))
+
+    const listeningWithBuf = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <HandsFreeVoiceOverlay
+          scopeKey="ch-1:"
+          activeChannelId="ch-1"
+          scopeLabel="#나이아-adk"
+          messages={[]}
+          onSend={async () => {}}
+          onClose={() => {}}
+          initialState="LISTENING"
+          initialBuffer="안녕하세요 긴 문장 테스트"
+        />
+      </I18nProvider>,
+    )
+    assert.ok(listeningWithBuf.includes("지금 전송"))
+    assert.match(listeningWithBuf, /data-testid="handsfree-clear-btn"/)
+
+    const speakingEn = renderToStaticMarkup(
+      <I18nProvider initialLocale="en">
+        <HandsFreeVoiceOverlay
+          scopeKey="ch-1:"
+          activeChannelId="ch-1"
+          scopeLabel="#naia-adk"
+          messages={[]}
+          onSend={async () => {}}
+          onClose={() => {}}
+          initialState="SPEAKING"
+        />
+      </I18nProvider>,
+    )
+    assert.ok(speakingEn.includes("Speaking · Tap to interrupt"))
+    assert.doesNotMatch(speakingEn, /data-testid="handsfree-fallback-record-btn"/)
+
+    const errorNoFallback = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <HandsFreeVoiceOverlay
+          scopeKey="ch-1:"
+          activeChannelId="ch-1"
+          scopeLabel="#나이아-adk"
+          messages={[]}
+          onSend={async () => {}}
+          onClose={() => {}}
+          initialState="ERROR"
+          initialError="마이크 오류"
+        />
+      </I18nProvider>,
+    )
+    assert.match(errorNoFallback, /data-testid="handsfree-error-banner"/)
+    assert.doesNotMatch(errorNoFallback, /data-testid="handsfree-fallback-record-btn"/)
   })
 })

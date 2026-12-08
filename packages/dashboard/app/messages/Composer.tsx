@@ -1,7 +1,20 @@
 "use client"
 
 import React, { useEffect, useRef, useState } from "react"
-import { Mic, Paperclip, SendHorizontal, Square, X } from "lucide-react"
+import { Headphones, Mic, Paperclip, SendHorizontal, Square, X } from "lucide-react"
+import {
+  ContinuousDictationController,
+  type SpeechRecognitionCtorLike,
+  type SpeechRecognitionEventLike,
+  type SpeechRecognitionLike,
+  type SpeechRecognitionResultLike,
+} from "./voice-session"
+export type {
+  SpeechRecognitionCtorLike,
+  SpeechRecognitionEventLike,
+  SpeechRecognitionLike,
+  SpeechRecognitionResultLike,
+}
 import {
   applyMention,
   attachmentHref,
@@ -91,30 +104,6 @@ export function formatRecordingTime(seconds: number): string {
   return `${mm}:${ss}`
 }
 
-export interface SpeechRecognitionResultLike {
-  isFinal: boolean
-  0?: { transcript?: string }
-}
-
-export interface SpeechRecognitionEventLike {
-  resultIndex?: number
-  results: ArrayLike<SpeechRecognitionResultLike>
-}
-
-export interface SpeechRecognitionLike {
-  lang: string
-  continuous: boolean
-  interimResults: boolean
-  onresult: ((ev: SpeechRecognitionEventLike) => void) | null
-  onerror: ((ev: { error?: string }) => void) | null
-  onend: (() => void) | null
-  start: () => void
-  stop: () => void
-  abort?: () => void
-}
-
-export type SpeechRecognitionCtorLike = new () => SpeechRecognitionLike
-
 export function speechLangForLocale(locale: Locale): string {
   return locale === "en" ? "en-US" : "ko-KR"
 }
@@ -149,6 +138,8 @@ export interface ComposerProps {
   draftControl?: { draft: ComposerDraft; update: React.Dispatch<React.SetStateAction<ComposerDraft>> }
   focusSignal?: number
   sentHistory?: readonly string[]
+  onOpenHandsFree?: (opts: { hadActiveDictation: boolean }) => void
+  voiceRecordSignal?: number
 }
 
 export interface ComposerDraft {
@@ -233,7 +224,7 @@ export function restoreDraftOnSendError(
   }
 }
 
-export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload, mentionPeople, initialText = "", testId = "composer", draftControl, focusSignal = 0, sentHistory }: ComposerProps) {
+export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload, mentionPeople, initialText = "", testId = "composer", draftControl, focusSignal = 0, sentHistory, onOpenHandsFree, voiceRecordSignal = 0 }: ComposerProps) {
   const locale = useLocale()
   const S = getMessengerStrings(locale)
   const [localDraft, setLocalDraft] = useState(() => createComposerDraft(initialText))
@@ -267,24 +258,14 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
   const voiceMimeRef = useRef("")
   const [dictating, setDictating] = useState(false)
   const [interimTranscript, setInterimTranscript] = useState("")
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
+  const dictationCtrlRef = useRef<ContinuousDictationController | null>(null)
+  const lastHandledVoiceSignalRef = useRef(voiceRecordSignal)
 
   const stopDictation = (abort = false) => {
-    const rec = recognitionRef.current
-    recognitionRef.current = null
-    if (rec) {
-      rec.onresult = null
-      rec.onerror = null
-      rec.onend = null
-      try {
-        if (abort && typeof rec.abort === "function") {
-          rec.abort()
-        } else {
-          rec.stop()
-        }
-      } catch {
-        // ignore
-      }
+    const ctrl = dictationCtrlRef.current
+    dictationCtrlRef.current = null
+    if (ctrl) {
+      ctrl.stop(abort)
     }
     setDictating(false)
     setInterimTranscript("")
@@ -306,53 +287,46 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
       )
       return
     }
-    try {
-      const rec = new Ctor()
-      rec.lang = speechLangForLocale(locale)
-      rec.continuous = true
-      rec.interimResults = true
-      rec.onresult = (ev) => {
-        let finalChunk = ""
-        let interimChunk = ""
-        const startIdx = typeof ev.resultIndex === "number" ? ev.resultIndex : 0
-        for (let i = startIdx; i < ev.results.length; i += 1) {
-          const res = ev.results[i]
-          const transcript = res?.[0]?.transcript ?? ""
-          if (!transcript) continue
-          if (res.isFinal) {
-            finalChunk = mergeTranscript(finalChunk, transcript)
-          } else {
-            interimChunk = mergeTranscript(interimChunk, transcript)
-          }
-        }
-        if (finalChunk) {
-          setDraft((p) => {
-            const nextText = mergeTranscript(p.text, finalChunk)
-            return { ...setDraftText(p, nextText), caret: nextText.length }
-          })
-        }
-        setInterimTranscript(interimChunk)
-      }
-      rec.onerror = () => {
-        stopDictation(true)
-      }
-      rec.onend = () => {
-        recognitionRef.current = null
+    const ctrl = new ContinuousDictationController({
+      ctor: Ctor,
+      lang: speechLangForLocale(locale),
+      onFinalChunk: (delta) => {
+        setDraft((p) => {
+          const nextText = mergeTranscript(p.text, delta)
+          return { ...setDraftText(p, nextText), caret: nextText.length }
+        })
+      },
+      onInterimChange: (interim) => {
+        setInterimTranscript(interim)
+      },
+      onAutoPause: () => {
+        dictationCtrlRef.current = null
         setDictating(false)
         setInterimTranscript("")
-      }
-      recognitionRef.current = rec
-      setDictating(true)
-      setInterimTranscript("")
-      rec.start()
-    } catch {
-      stopDictation(true)
-      setError(
-        locale === "en"
-          ? "Could not start voice dictation."
-          : "실시간 음성 받아쓰기를 시작할 수 없습니다.",
-      )
-    }
+      },
+      onFatalError: (code) => {
+        dictationCtrlRef.current = null
+        setDictating(false)
+        setInterimTranscript("")
+        if (code === "not-allowed" || code === "service-not-allowed") {
+          setError(
+            locale === "en"
+              ? "Microphone permission was denied or unavailable."
+              : "마이크 권한이 거부되었거나 사용할 수 없습니다.",
+          )
+        } else {
+          setError(
+            locale === "en"
+              ? "Could not start voice dictation."
+              : "실시간 음성 받아쓰기를 시작할 수 없습니다.",
+          )
+        }
+      },
+    })
+    dictationCtrlRef.current = ctrl
+    setDictating(true)
+    setInterimTranscript("")
+    ctrl.start(0)
   }
 
   const stopVoiceResources = () => {
@@ -500,6 +474,14 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
       if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId)
     }
   }, [focusSignal])
+
+  React.useEffect(() => {
+    if (voiceRecordSignal > lastHandledVoiceSignalRef.current) {
+      lastHandledVoiceSignalRef.current = voiceRecordSignal
+      void startVoiceRecording()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voiceRecordSignal])
 
   const mention = mentionClosed ? null : mentionQueryAt(text, caret)
   const candidates = mention ? mentionCandidates(mention.query, mentionPeople ?? []) : []
@@ -824,13 +806,32 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
             }
             onClick={handleVoiceButtonClick}
             disabled={sending || uploading > 0}
-            className={`p-1.5 rounded-md disabled:opacity-40 ${
+            className={`shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-md disabled:opacity-40 ${
               dictating
                 ? "text-blue-300 bg-blue-950/70 hover:bg-blue-900/70"
                 : "text-neutral-400 hover:text-white hover:bg-neutral-800"
             }`}
           >
             <Mic className="w-4 h-4" />
+          </button>
+        )}
+        {!recording && onOpenHandsFree && (
+          <button
+            type="button"
+            data-testid="voice-handsfree-btn"
+            aria-label={locale === "en" ? "Hands-free voice conversation" : "핸즈프리 음성 대화"}
+            title={locale === "en" ? "Hands-free voice conversation" : "핸즈프리 음성 대화"}
+            onClick={() => {
+              const hadActiveDictation = dictating
+              if (hadActiveDictation) {
+                stopDictation(true)
+              }
+              onOpenHandsFree({ hadActiveDictation })
+            }}
+            disabled={sending || uploading > 0}
+            className="shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-md text-neutral-400 hover:text-white hover:bg-neutral-800 disabled:opacity-40"
+          >
+            <Headphones className="w-4 h-4" />
           </button>
         )}
         <textarea
