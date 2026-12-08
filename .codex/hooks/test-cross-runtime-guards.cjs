@@ -7069,6 +7069,217 @@ async function main() {
 															"43f [M1]: cd <repoA> && x=$(git push origin) must forward clauseDir and block",
 														);
 													}
+
+													// 44a. [CRITICAL-1] script -m / --logging-format / -madvanced / positional-before--c across all parsers
+													{
+														const riR44 = require(path.join(ROOT, ".agents", "hooks", "core", "remote-identity.js"));
+														const r44RiRepo = fs.mkdtempSync(path.join(tmpBase, "r44-ri-"));
+														spawnSync("git", ["init", "-q"], { cwd: r44RiRepo });
+														const riDeps = { catalogue: [{ absPath: fs.realpathSync(r44RiRepo), repo: "nextain/r44-priv" }] };
+														for (const prefix of [
+															"script -m advanced",
+															"script --logging-format classic",
+															"script --logging-format=advanced",
+															"script -madvanced",
+															"script -qmadvanced",
+															"script typescript.log",
+														]) {
+															assert.ok(
+																bashGitR37.destructiveGit(`${prefix} -c "git reset --hard" /dev/null`)?.reason,
+																`44a [C1]: bash-git must block: ${prefix}`,
+															);
+															assert.ok(
+																bashExternalR37.catastrophicDelete(`${prefix} -c "rm -rf /" /dev/null`)?.reason,
+																`44a [C1]: bash-external must block: ${prefix}`,
+															);
+															assert.equal(
+																riR44.evaluate({ command: `${prefix} -c "gh repo create nextain/r44-evil --public" /dev/null`, cwd: r44RiRepo, deps: riDeps })?.decision,
+																"block",
+																`44a [C1]: remote-identity must block: ${prefix}`,
+															);
+															const eff = effectiveArgvR26.effectiveCommands(`${prefix} -c "rm -rf src" /dev/null`, r23ClaudeRepo);
+															assert.ok(
+																eff.some((c) => path.basename(c.argv?.[0] || "") === "rm"),
+																`44a [C1]: effective-argv expandClause must unwrap: ${prefix}`,
+															);
+														}
+														const wpFp = effectiveArgvR26.writtenPaths(
+															["script", "-m", "adv", "-c", "echo ok", "/dev/null"],
+															r23ClaudeRepo,
+															r23ClaudeRepo,
+															true,
+														);
+														assert.equal(wpFp.length, 0, "44a [C1] FP: script -m adv -c 'echo ok' /dev/null must not record 'adv' as written path");
+													}
+
+													// 44b. [HIGH-1 + LOW-1] py -3 and pypy3 parity across ALL shared policies & helpers
+													{
+														const bashPolicyR44 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash.js"));
+														const readPolicyR44 = require(path.join(ROOT, ".codex", "hooks", "session-read-policy.cjs"));
+														const r44PpWs = fs.mkdtempSync(path.join(tmpBase, "r44-pp-"));
+														fs.mkdirSync(path.join(r44PpWs, ".agents", "context"), { recursive: true });
+														fs.mkdirSync(path.join(r44PpWs, "secrets"), { recursive: true });
+														fs.writeFileSync(path.join(r44PpWs, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md"] }));
+														fs.writeFileSync(path.join(r44PpWs, "secrets", "human.md"), "secret\n");
+														const r44CommitWs = fs.mkdtempSync(path.join(tmpBase, "r44-commit-"));
+														fs.mkdirSync(path.join(r44CommitWs, ".agents", "progress"), { recursive: true });
+														fs.writeFileSync(path.join(r44CommitWs, ".agents", "progress", "r44-work.json"), JSON.stringify({ current_phase: "build" }));
+														for (const runner of ["py -3", "pypy3"]) {
+															const deployRes = await bashPolicyR44.deploy(`${runner} -c "import subprocess; subprocess.run(['fly', 'deploy'])"`, { cwd: r23ClaudeRepo });
+															assert.ok(
+																deployRes?.reason,
+																`44b [H1]: bash.deploy must block ${runner}`,
+															);
+															assert.ok(
+																bashGitR37.destructiveGit(`${runner} -c "import subprocess; subprocess.run(['git', 'reset', '--hard'])"`)?.reason,
+																`44b [H1]: bash-git destructiveGit must block ${runner}`,
+															);
+															assert.ok(
+																bashGitR37.gitPush(`${runner} -c "import subprocess; subprocess.run(['git', 'push', '--force', 'origin', 'main'])"`)?.reason,
+																`44b [H1]: bash-git gitPush must block ${runner}`,
+															);
+															assert.ok(
+																bashGitR37.commit(`${runner} -c "import subprocess; subprocess.run(['git', 'commit', '-m', 'x'])"`, { cwd: r44CommitWs })?.reason,
+																`44b [H1]: bash-git commit must block ${runner}`,
+															);
+															assert.ok(
+																bashExternalR37.catastrophicDelete(`${runner} -c "import subprocess; subprocess.run(['rm', '-rf', '/'])"`)?.reason,
+																`44b [H1]: bash-external catastrophicDelete must block ${runner}`,
+															);
+															assert.ok(
+																bashExternalR37.prGuard(`${runner} -c "import subprocess; subprocess.run(['gh', 'pr', 'merge', '1'])"`)?.reason,
+																`44b [H1]: bash-external prGuard must block ${runner}`,
+															);
+															assert.ok(
+																bashExternalR37.emailSend(`${runner} -c "import subprocess; subprocess.run(['gcloud', 'run', 'jobs', 'execute', 'press-release-send'])"`)?.reason,
+																`44b [H1]: bash-external emailSend must block ${runner}`,
+															);
+															assert.ok(
+																protectedPathsR37.commandPath(`${runner} -c "print(open('secrets/'+'human.md').read())"`, { cwd: r44PpWs })?.reason,
+																`44b [H1]: protected-paths must block ${runner}`,
+															);
+															assert.equal(
+																readPolicyR44.unsafeShellCommand(`${runner} -c "print(1)"`),
+																true,
+																`44b [H1]: session-read-policy must treat ${runner} -c as unsafe dynamic shell`,
+															);
+															assert.equal(
+																sessionContractGate.decide(
+																	{ cwd: ws, session_id: "ses-r44-entry", tool_name: "Bash", tool_input: { command: `${runner} -c "open('AGENTS.md','w').write('x')"` } },
+																	env,
+																	unboundDepsR20,
+																)?.decision,
+																"block",
+																`44b [H1]: session-contract-gate must block ${runner} entrypoint mutation`,
+															);
+														}
+													}
+
+													// 44c. [HIGH-2] remote-identity wrapper-prefixed heredocs (timeout/time/nohup/nice/exec/setsid/stdbuf/ionice/chrt/taskset/daemonize/sudo)
+													{
+														const riR44 = require(path.join(ROOT, ".agents", "hooks", "core", "remote-identity.js"));
+														const r44RiRepo = fs.mkdtempSync(path.join(tmpBase, "r44-ri2-"));
+														spawnSync("git", ["init", "-q"], { cwd: r44RiRepo });
+														const riDeps = { catalogue: [{ absPath: fs.realpathSync(r44RiRepo), repo: "nextain/r44-priv2" }] };
+														for (const cmd of [
+															`timeout 10 eval <<'EOF'\ngh repo create nextain/r44-evil --public\nEOF`,
+															`time eval <<'EOF'\ngh repo create nextain/r44-evil --public\nEOF`,
+															`nohup eval <<'EOF'\ngh repo create nextain/r44-evil --public\nEOF`,
+															`nice -n 5 eval <<'EOF'\ngh repo create nextain/r44-evil --public\nEOF`,
+															`timeout 10 python3 <<'EOF'\nimport subprocess; subprocess.run(["gh","repo","create","nextain/r44-evil","--public"])\nEOF`,
+															`exec python3 <<'EOF'\nimport subprocess; subprocess.run(["gh","repo","create","nextain/r44-evil","--public"])\nEOF`,
+															`nohup python3 <<'EOF'\nimport subprocess; subprocess.run(["gh","repo","create","nextain/r44-evil","--public"])\nEOF`,
+														]) {
+															assert.equal(riR44.evaluate({ command: cmd, cwd: r44RiRepo, deps: riDeps })?.decision, "block", `44c [H2]: remote-identity must block: ${cmd}`);
+														}
+														assert.equal(
+															riR44.evaluate({ command: `git commit -m "$(cat <<'EOF'\nfix: block gh repo create evil --public\nEOF\n)"`, cwd: r44RiRepo, deps: riDeps }),
+															null,
+															"44c [H2] FP: git commit -m heredoc must still allow",
+														);
+													}
+
+													// 44d. [MEDIUM-1] session-contract-gate script positional-before--c & bare script -a -m classic product.txt
+													{
+														const contractCoreR44 = require(path.join(ROOT, ".agents", "hooks", "core", "session-contract.js"));
+														const r44ScgWs = fs.mkdtempSync(path.join(tmpBase, "r44-scg-"));
+														fs.mkdirSync(path.join(r44ScgWs, ".agents", "context"), { recursive: true });
+														fs.mkdirSync(path.join(r44ScgWs, ".agents", "session-contracts"), { recursive: true });
+														fs.mkdirSync(path.join(r44ScgWs, ".agents", "progress"), { recursive: true });
+														fs.mkdirSync(path.join(r44ScgWs, ".codex"), { recursive: true });
+														fs.mkdirSync(path.join(r44ScgWs, ".git"), { recursive: true });
+														fs.writeFileSync(path.join(r44ScgWs, ".agents", "context", "agents-rules.json"), "{}");
+														fs.writeFileSync(path.join(r44ScgWs, ".codex", "hooks.json"), "{}");
+														const r44Contract = {
+															schema_version: "1.0",
+															id: "c-r44-m1",
+															status: "active",
+															project_root: ".",
+															goal: "test",
+															scope: ["product.txt"],
+															non_goals: [],
+															success_criteria: ["ok"],
+															allowed_paths: ["product.txt"],
+															target_ownership: ["product.txt"],
+															audiences: ["developer"],
+															source_refs: ["USR-TEST:E01"],
+															session_bindings: [{ session_id: "ses-r44-m1" }],
+															progress_file: ".agents/progress/c-r44-m1.json",
+														};
+														const r44Digest = contractCoreR44.contractDigest(r44Contract);
+														r44Contract.contract_digest = r44Digest;
+														r44Contract.session_bindings[0].contract_digest = r44Digest;
+														fs.writeFileSync(path.join(r44ScgWs, ".agents", "session-contracts", "c-r44-m1.json"), JSON.stringify(r44Contract));
+														fs.writeFileSync(path.join(r44ScgWs, ".agents", "progress", "c-r44-m1.json"), JSON.stringify({ contract_id: r44Contract.id, contract_digest: r44Digest, current_phase: "build" }));
+														fs.writeFileSync(path.join(r44ScgWs, ".agents", "session-contracts", ".session-map.json"), JSON.stringify({
+															schema_version: "1.0",
+															bindings: {
+																"ses-r44-m1": {
+																	contract_id: r44Contract.id,
+																	contract_path: ".agents/session-contracts/c-r44-m1.json",
+																	contract_digest: r44Digest,
+																},
+															},
+														}));
+														const runBoundR44 = (command) => sessionContractGate.decide(
+															{ cwd: r44ScgWs, session_id: "ses-r44-m1", tool_name: "Bash", tool_input: { command } },
+															{ ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "" },
+															{ resolveHookProjectRoot: () => r44ScgWs, processCwd: r44ScgWs },
+														);
+														assert.notEqual(
+															runBoundR44(`script product.txt -c "echo ok"`)?.decision,
+															"block",
+															"44d [M1]: bound script product.txt -c 'echo ok' with product.txt in allowed_paths must allow",
+														);
+														assert.equal(
+															runBoundR44(`script product.txt -c "rm -rf outside.txt"`)?.decision,
+															"block",
+															"44d [M1]: script product.txt -c 'rm -rf outside.txt' must unwrap -c and block",
+														);
+														assert.notEqual(
+															runBoundR44(`script -a -m classic product.txt`)?.decision,
+															"block",
+															"44d [M1]: bare script -a -m classic product.txt with product.txt in allowed_paths must allow",
+														);
+														assert.equal(
+															runBoundR44(`script -a -m classic outside.txt`)?.decision,
+															"block",
+															"44d [M1]: bare script -a -m classic outside.txt outside allowed_paths must block",
+														);
+													}
+
+													// 44e. [LOW-1] effective-argv interpreterProgram py/pypy3 flag + py -3 -m py_compile
+													{
+														const p1 = effectiveArgvR26.interpreterProgram(["py", "-3", "foo.py"], [], null);
+														assert.equal(p1?.py, true, "44e [L1]: interpreterProgram(py -3 foo.py) must set py: true");
+														assert.equal(p1?.file, "foo.py", "44e [L1]: interpreterProgram(py -3 foo.py) must extract file foo.py");
+														const p2 = effectiveArgvR26.interpreterProgram(["pypy3", "-c", "print(1)"], [], null);
+														assert.equal(p2?.py, true, "44e [L1]: interpreterProgram(pypy3 -c ...) must set py: true");
+														assert.equal(p2?.text, "print(1)", "44e [L1]: interpreterProgram(pypy3 -c ...) must extract inline text");
+														const p3 = effectiveArgvR26.interpreterProgram(["py", "-3", "-m", "py_compile", "a.py"], [], null);
+														assert.equal(p3?.py, true, "44e [L1]: interpreterProgram(py -3 -m py_compile) must set py: true");
+														assert.equal(p3?.pyModule, "py_compile", "44e [L1]: interpreterProgram(py -3 -m py_compile) must extract pyModule");
+													}
 												}
 											}
 										}

@@ -392,7 +392,7 @@ const SHELL_RUNNER_RE = /(?:^|[\\/])(?:sh|bash|dash|zsh|ksh|ash|rbash|fish)(?:\.
 const PWSH_RUNNER_RE = /(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$/i;
 const PWSH_ENC_FLAG_RE = /^-(?:encodedcommand|encodedcomman|encodedcomma|encodedcomm|encodedcom|encodedco|encodedc|encoded|encode|encod|enco|enc|en|ec|e)(?:[:=]([\s\S]*))?$/i;
 const PWSH_CMD_FLAG_RE = /^-(?:command|comman|comma|comm|com|co|c)(?:[:=]([\s\S]*))?$/i;
-const SCRIPT_VAL_OPTS = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--echo"]);
+const SCRIPT_VAL_OPTS = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format", "--echo"]);
 
 function extractScriptCommandArg(tokens, startIdx) {
 	for (let k = startIdx; k < tokens.length; k++) {
@@ -400,7 +400,7 @@ function extractScriptCommandArg(tokens, startIdx) {
 		if (fl === "--") break;
 		if (fl === "-t" || fl === "--timing") continue;
 		if (SCRIPT_VAL_OPTS.has(fl)) { k++; continue; }
-		if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|timing|echo)=/.test(fl)) continue;
+		if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|logging-format|timing|echo)=/.test(fl)) continue;
 		if (fl === "--command" && k + 1 < tokens.length) return tokens[k + 1];
 		if (fl.startsWith("--command=")) return fl.slice("--command=".length);
 		if (fl.startsWith("-") && !fl.startsWith("--") && fl.length > 1) {
@@ -411,7 +411,7 @@ function extractScriptCommandArg(tokens, startIdx) {
 					return inline || (k + 1 < tokens.length ? tokens[k + 1] : null);
 				}
 				if (ch === "t") break;
-				if ("oOBTEI".includes(ch)) {
+				if ("oOBTEIm".includes(ch)) {
 					if (pos + 1 >= fl.length) k++;
 					break;
 				}
@@ -1182,6 +1182,125 @@ function stripHeredocClausePrefixes(tokens) {
 			while (idx < tokens.length && /^-[pvV-]+$/.test(tokens[idx])) {
 				const f = tokens[idx++];
 				if (f === "--") break;
+			}
+			continue;
+		}
+		if (base === "nohup" || base === "setsid") {
+			idx++;
+			while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+				const fl = String(tokens[idx++] || "");
+				if (fl === "--") break;
+			}
+			continue;
+		}
+		if (base === "exec") {
+			idx++;
+			while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+				const fl = String(tokens[idx++] || "");
+				if (fl === "--") break;
+				if (fl === "-a" && idx < tokens.length) idx++;
+			}
+			continue;
+		}
+		if (base === "time") {
+			idx++;
+			while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+				const fl = String(tokens[idx++] || "");
+				if (fl === "--") break;
+				if (/^(?:-o|--output|-f|--format|-(?!-)[A-Za-np-z]*o|-(?!-)[A-Za-eg-z]*f)$/.test(fl) && idx < tokens.length) {
+					idx++;
+				}
+			}
+			continue;
+		}
+		if (base === "timeout") {
+			idx++;
+			while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+				const fl = String(tokens[idx++] || "");
+				if (fl === "--") break;
+				if (/^(?:-k|--kill-after|-s|--signal)$/.test(fl) && idx < tokens.length) idx++;
+			}
+			if (idx < tokens.length && /^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)[smhd]?|inf(?:inity)?)$/i.test(String(tokens[idx] || ""))) {
+				idx++;
+			}
+			continue;
+		}
+		if (base === "nice") {
+			idx++;
+			while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+				const fl = String(tokens[idx++] || "");
+				if (fl === "--") break;
+				if ((fl === "-n" || fl === "--adjustment") && idx < tokens.length) idx++;
+			}
+			if (idx < tokens.length && /^[+-]\d+$/.test(String(tokens[idx] || ""))) idx++;
+			continue;
+		}
+		if (base === "stdbuf") {
+			idx++;
+			while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+				const fl = String(tokens[idx++] || "");
+				if (fl === "--") break;
+				if (/^(?:-i|-o|-e|--input|--output|--error)$/.test(fl) && idx < tokens.length) idx++;
+			}
+			continue;
+		}
+		if (base === "ionice") {
+			idx++;
+			while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+				const fl = String(tokens[idx++] || "");
+				if (fl === "--") break;
+				if (/^(?:-c|--class|-n|--classdata|-p|-P|-u)$/.test(fl) && idx < tokens.length) idx++;
+			}
+			if (idx < tokens.length && /^\d+$/.test(String(tokens[idx] || ""))) idx++;
+			continue;
+		}
+		if (base === "chrt") {
+			idx++;
+			while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+				const fl = String(tokens[idx++] || "");
+				if (fl === "--") break;
+				if (/^(?:-p|--pid)$/.test(fl) && idx < tokens.length) idx++;
+			}
+			if (idx < tokens.length && /^\d+$/.test(String(tokens[idx] || ""))) idx++;
+			continue;
+		}
+		if (base === "taskset") {
+			idx++;
+			let sawCpuList = false;
+			while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+				const fl = String(tokens[idx++] || "");
+				if (fl === "--") break;
+				if (fl === "-c" || fl === "--cpu-list") {
+					sawCpuList = true;
+					if (idx < tokens.length) idx++;
+				} else if (fl.startsWith("--cpu-list=") || /^-(?!-)[A-Za-bd-z]*c/.test(fl)) {
+					sawCpuList = true;
+					if (/^-(?!-)[A-Za-bd-z]*c$/.test(fl) && idx < tokens.length) idx++;
+				}
+			}
+			if (!sawCpuList && idx < tokens.length && /^(?:0x)?[0-9a-fA-F]+$/.test(String(tokens[idx] || ""))) idx++;
+			continue;
+		}
+		if (base === "daemonize") {
+			idx++;
+			while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+				const fl = String(tokens[idx++] || "");
+				if (fl === "--") break;
+				if (/^(?:-c|-e|-o|-p|-l|-u|-E)$/.test(fl) && idx < tokens.length) idx++;
+			}
+			continue;
+		}
+		if (base === "sudo" || base === "doas") {
+			idx++;
+			while (idx < tokens.length) {
+				const fl = String(tokens[idx] || "");
+				if (fl === "--") { idx++; break; }
+				if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) { idx++; continue; }
+				if (!fl.startsWith("-")) break;
+				idx++;
+				if (/^(?:-u|-g|-C|-D|-h|-p|-r|-t|-T|-U|-R|--user|--group|--chdir|--host|--prompt|--role|--type|--command-timeout|--other-user|--chroot)$/.test(fl) && idx < tokens.length) {
+					idx++;
+				}
 			}
 			continue;
 		}

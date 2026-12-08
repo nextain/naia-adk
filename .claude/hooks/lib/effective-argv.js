@@ -701,7 +701,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 	} else if (head === "eval") {
 		out.push(...nested(rest.join(" "), depth, assigns));
 	} else if (head === "su" || head === "script" || head === "runuser") {
-		const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--echo"]);
+		const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format", "--echo"]);
 		for (let k = 0; k < rest.length; k++) {
 			const a = rest[k];
 			if (a === "--") {
@@ -715,7 +715,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 			if (head === "script") {
 				if (a === "-t" || a === "--timing") continue;
 				if (scriptValOpts.has(a)) { k++; continue; }
-				if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|timing|echo)=/.test(a)) continue;
+				if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|logging-format|timing|echo)=/.test(a)) continue;
 				if (a === "--command") {
 					if (rest[k + 1] !== undefined) out.push(...nested(rest[k + 1], depth, assigns));
 					break;
@@ -735,7 +735,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 							break;
 						}
 						if (ch === "t") break;
-						if ("oOBTEI".includes(ch)) {
+						if ("oOBTEIm".includes(ch)) {
 							if (pos + 1 >= a.length) k++;
 							break;
 						}
@@ -1424,7 +1424,7 @@ function writtenPaths(argv, dir, root, dirKnown, heredocs, prior = new Map(), re
 	if (head === "tee") args.forEach((a) => add(a, argv.includes("-a") || argv.includes("--append")));
 	if (head === "script") {
 		const logOutFlags = new Set(["-O", "-B", "-T", "-I", "--log-out", "--log-in", "--log-io", "--log-timing"]);
-		const otherValFlags = new Set(["-c", "--command", "-E", "--echo", "-o", "--output-limit"]);
+		const otherValFlags = new Set(["-c", "--command", "-E", "--echo", "-o", "--output-limit", "-m", "--logging-format"]);
 		let afterDash = false;
 		for (let idx = 1; idx < argv.length; idx++) {
 			const a = String(argv[idx] || "");
@@ -1457,7 +1457,7 @@ function writtenPaths(argv, dir, root, dirKnown, heredocs, prior = new Map(), re
 							if (v && v !== "/dev/null") add(v, false, dir, dirKnown);
 							break;
 						}
-						if ("cEo".includes(ch)) {
+						if ("cEom".includes(ch)) {
 							if (pos + 1 >= a.length) idx++;
 							break;
 						}
@@ -1974,6 +1974,8 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 				prevOption = false;
 			} else if (isJsRuntime && NODE_KNOWN_BOOL_FLAGS.has(a)) {
 				prevOption = false;
+			} else if (py && /^(?:-[23](?:\.\d+)?(?:-(?:32|64))?|-[BbEhiIOqRsSuUvVx]+)$/.test(a)) {
+				prevOption = false;
 			} else {
 				prevOption = !a.includes("=");
 			}
@@ -2203,7 +2205,11 @@ function mayWrite(argv) {
 	if (SHELLS.test(argv[0]) && (shellInvocation(argv).noexec || shellInvocation(argv).command >= 0)) return false;
 	// 문법만 검사하는 해석기(node --check, python -m py_compile)는 프로그램 파일을 바꾸지 않는다.
 	if (/^node$/.test(head) && argv.slice(1).some((a) => a === "--check" || a === "-c")) return false;
-	if (/^python[0-9.]*$/.test(head) && argv[1] === "-m" && /^(?:py_compile|compileall|pyflakes)$/.test(argv[2] || "")) return false;
+	if (/^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(head)) {
+		let mIdx = 1;
+		if (/^py(?:\.exe)?$/i.test(head) && /^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(argv[mIdx] || "")) mIdx++;
+		if (argv[mIdx] === "-m" && /^(?:py_compile|compileall|pyflakes)$/.test(argv[mIdx + 1] || "")) return false;
+	}
 	// 글로 받은 프로그램을 돌리는 도구는 그 글의 절들이 따로 나오므로 도구 자체는 쓰는 절이 아니다(설계 검수 19회차 약점: bash -c 가 제 안의 스크립트를 막음).
 	if (/^(?:eval|tmux|watch|script|su|runuser|screen)$/.test(head)) return false;
 	return true;
@@ -2473,7 +2479,7 @@ function programOfFirst(argv, heredocs, catFile, dir, root, dirKnown, depth = 0)
 		for (let i = 1; i < a.length; i++) {
 			const w = a[i];
 			if (i === 1 && /^(?:run|exec|dlx|x)$/.test(w)) continue;
-			if (!w.startsWith("-") && localProgram(w)) { const f = localProgram(w); const sh = shebangInterp(f); return { file: w, py: /\.py$/i.test(f) || /python/.test(sh || "") }; }
+			if (!w.startsWith("-") && localProgram(w)) { const f = localProgram(w); const sh = shebangInterp(f); return { file: w, py: /\.py$/i.test(f) || /python|pypy/i.test(sh || "") }; }
 			if (w.startsWith("-")) continue;
 			if (a[i - 1].startsWith("-") && !a[i - 1].includes("=") && i > 1) continue;
 			if (INTERP.test(w)) { found = i; break; }
@@ -2485,13 +2491,13 @@ function programOfFirst(argv, heredocs, catFile, dir, root, dirKnown, depth = 0)
 	}
 	if (!a.length) return undefined;
 	const it = interpreterProgram(a, heredocs, catFile);
-	if (it) return { ...it, py: path.basename(a[0]).startsWith("python") };
+	if (it) return { ...it, py: /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(path.basename(a[0])) };
 	if (a[0].includes("/") && !/\.(?:sh|bash)$/.test(a[0])) {
 		const f = resolvePathWord(a[0], dir, root, dirKnown);
 		const line = f ? shebangLine(f) : null;
 		if (line) {
 			// shebang 줄 전체를 명령으로 다시 본다(#!/usr/bin/env -S uv run --script). 해석기면 이 파일이 프로그램이다.
-			if (INTERP.test(line[0])) return { file: a[0], py: /python/.test(line[0]) };
+			if (INTERP.test(line[0])) return { file: a[0], py: /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(path.basename(line[0])) };
 			// 실행기 shebang 파일은 그 파일 자신이 프로그램이다(확장자가 없어도. 21회차 코드 탐침).
 			if (depth < 1 && RUNNER_HEAD.test(path.basename(line[0]))) { const it = programOf([...line, a[0]], heredocs, catFile, dir, root, dirKnown, depth + 1); return it || { file: a[0], py: /^(?:uv|uvx|poetry|pipenv|pdm|hatch|rye)$/.test(path.basename(line[0])) }; }
 			// 모르는 해석기(zx, vite-node …)라도 프로그램 확장자면 그 파일의 띄우기 호출을 읽는다(설계 검수 21회차 4번).
@@ -4942,7 +4948,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			continue;
 		}
 		if (headBase === "su" || headBase === "script" || headBase === "runuser") {
-			const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--echo"]);
+			const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format", "--echo"]);
 			for (let k = 1; k < rest.length; k++) {
 				const f = rest[k];
 				if (f === "--") {
@@ -4957,7 +4963,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 				if (headBase === "script") {
 					if (f === "-t" || f === "--timing") continue;
 					if (scriptValOpts.has(f)) { k++; continue; }
-					if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|timing|echo)=/.test(f)) continue;
+					if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|logging-format|timing|echo)=/.test(f)) continue;
 					if (f === "--command" && rest[k + 1]) {
 						const hit = recurse(rest[k + 1], effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 						if (hit) return hit;
@@ -4982,7 +4988,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 								break;
 							}
 							if (ch === "t") break;
-							if ("oOBTEI".includes(ch)) {
+							if ("oOBTEIm".includes(ch)) {
 								if (pos + 1 >= f.length) k++;
 								break;
 							}

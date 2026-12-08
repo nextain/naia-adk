@@ -653,7 +653,7 @@ function hasEarlierClauseWrite(allClauses, clauseIdx, command) {
 		const wp = writtenPaths(pargv, prev.dir, command, prev.dirKnown, pheredocs, new Map(), prev.redirDir ?? prev.dir, prev.redirDirKnown ?? prev.dirKnown);
 		if (wp.length > 0) return true;
 		if (Array.isArray(prev.wrapperOutputs) && prev.wrapperOutputs.some((w) => w && w !== "/dev/null")) return true;
-		if (isMutatingArgv(pargv) || phead === "tee" || phead === "dd" || phead === "curl" || phead === "wget" || phead === "python" || phead.startsWith("python") || phead === "node" || phead === "nodejs") return true;
+		if (isMutatingArgv(pargv) || phead === "tee" || phead === "dd" || phead === "curl" || phead === "wget" || /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(phead) || phead === "node" || phead === "nodejs") return true;
 	}
 	return false;
 }

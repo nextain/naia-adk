@@ -475,13 +475,13 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 				continue;
 			}
 			if (head === "script") {
-				const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--echo"]);
+				const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format", "--echo"]);
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
 					if (fl === "--") break;
 					if (fl === "-t" || fl === "--timing") continue;
 					if (scriptValOpts.has(fl)) { k++; continue; }
-					if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|timing|echo)=/.test(fl)) continue;
+					if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|logging-format|timing|echo)=/.test(fl)) continue;
 					if (fl === "--command" && k + 1 < tokens.length) {
 						results.push(...gitInvocationsSingle(tokens[k + 1], subcommand, depth + 1, clauseDir));
 						break;
@@ -501,7 +501,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 								break;
 							}
 							if (ch === "t") break;
-							if ("oOBTEI".includes(ch)) {
+							if ("oOBTEIm".includes(ch)) {
 								if (pos + 1 >= fl.length) k++;
 								break;
 							}
@@ -581,13 +581,14 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 						}
 					}
 				}
-			} else if (/^(?:python(?:\d+(?:\.\d+)?)?|node(?:js)?|ruby|perl|php|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head)) {
-				const isPy = /^python(?:\d+(?:\.\d+)?)?$/.test(head);
+			} else if (/^(?:py(?:thon|py)?(?:\d+(?:\.\d+)?)?|node(?:js)?|ruby|perl|php|deno|bun|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i.test(head)) {
+				const isPy = /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(head);
 				const scriptPayloads = [];
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
 					if (fl === "--") break;
 					if (isPy) {
+						if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(fl)) continue;
 						if ((fl === "-c" || /^-(?!-)[A-Za-z]*c$/.test(fl)) && k + 1 < tokens.length) {
 							scriptPayloads.push(tokens[++k]);
 							continue;

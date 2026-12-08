@@ -215,7 +215,7 @@ const HEREDOC_WRAPPERS = new Set([
 	"time", "stdbuf", "ionice", "setsid", "taskset", "chrt", "daemonize", "systemd-run",
 ]);
 
-const SCRIPT_INTERPRETERS_RE = /^(?:python(?:\d+(?:\.\d+)?)?|node(?:js)?|ruby|perl|php|pwsh|powershell|deno|bun|tsx|ts-node(?:-esm)?)(?:\.exe)?$/;
+const SCRIPT_INTERPRETERS_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)?)?|node(?:js)?|ruby|perl|php|pwsh|powershell|deno|bun|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i;
 
 function foldConcatenatedLiterals(text) {
 	if (!text) return text;

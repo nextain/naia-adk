@@ -1062,8 +1062,22 @@ require("./test-session-contract-routine-policy.cjs").runRoutinePolicyTests();
 			"block",
 			"R43 HIGH-2 FP: bound script -Ocache.log -c 'git status' must allow",
 		);
+
+		// R44 MEDIUM-1 + HIGH-1: script positional-before--c, bare script -a -m classic product.txt, py/pypy3 entrypoint
+		bind(root);
+		const runBoundR44 = (command) => gate.decide(
+			{ cwd: root, session_id: "SESSION-1", tool_name: "Bash", tool_input: { command } },
+			{ ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "" },
+			{ resolveHookProjectRoot: () => root, processCwd: root },
+		);
+		assert.notEqual(runBoundR44(`script product.txt -c "echo ok"`)?.decision, "block", "R44 MEDIUM-1: script product.txt -c 'echo ok' must allow when product.txt is allowed");
+		assert.equal(runBoundR44(`script product.txt -c "rm -rf outside.txt"`)?.decision, "block", "R44 MEDIUM-1: script product.txt -c 'rm -rf outside.txt' must block");
+		assert.notEqual(runBoundR44(`script -a -m classic product.txt`)?.decision, "block", "R44 MEDIUM-1: bare script -a -m classic product.txt must allow when product.txt is allowed");
+		assert.equal(runBoundR44(`script -a -m classic outside.txt`)?.decision, "block", "R44 MEDIUM-1: bare script -a -m classic outside.txt must block");
+		assert.equal(runBoundR44(`py -3 -c "open('AGENTS.md','w').write('x')"`)?.decision, "block", "R44 HIGH-1: py -3 entrypoint mutation must block");
+		assert.equal(runBoundR44(`pypy3 -c "open('AGENTS.md','w').write('x')"`)?.decision, "block", "R44 HIGH-1: pypy3 entrypoint mutation must block");
 	} finally {
 		fsn.rmSync(root, { recursive: true, force: true });
 	}
-	console.log("R41/R42/R43 session-contract-gate regressions: PASS");
+	console.log("R41/R42/R43/R44 session-contract-gate regressions: PASS");
 }
