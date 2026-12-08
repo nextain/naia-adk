@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Building2, Calendar, CheckCircle2, ClipboardList, ExternalLink, FilePlus2, FileText, Flag, Folder, Maximize2, MessageSquareQuote, Minimize2, Search, ShieldCheck, User, X } from "lucide-react"
+import { Bot, Building2, Calendar, CheckCircle2, ClipboardList, Cpu, ExternalLink, FilePlus2, FileText, Flag, Folder, Maximize2, MessageSquareQuote, Minimize2, Play, Plus, RotateCcw, Search, ShieldCheck, User, X } from "lucide-react"
 import { DocPreview, type DocQuotePayload } from "./DocPreview"
 import {
   DEFAULT_DOC_TAB,
@@ -50,9 +50,9 @@ export interface WorkspaceDocsState {
   files: WorkspaceDocFile[]
 }
 
-export type WorkspaceScheduleLayer = "personal" | "company"
-export type WorkspaceScheduleFilter = "all" | "personal" | "company"
-export type WorkspaceScheduleKind = "personal" | "milestone" | "company"
+export type WorkspaceScheduleLayer = "personal" | "agent" | "group" | "company"
+export type WorkspaceScheduleFilter = "all" | "personal" | "agent" | "group" | "company"
+export type WorkspaceScheduleKind = "personal" | "agent" | "milestone" | "company"
 
 export interface WorkspaceScheduleItem {
   id: string
@@ -68,6 +68,9 @@ export interface WorkspaceScheduleItem {
   kind?: string
   source?: string
   layer?: WorkspaceScheduleLayer
+  role?: string
+  regularScheduleId?: string | null
+  scheduleType?: string
 }
 
 export interface WorkspaceDecisionItem {
@@ -77,15 +80,52 @@ export interface WorkspaceDecisionItem {
   kind?: string
 }
 
+export interface WorkspaceWorkLiveThread {
+  id: string
+  role: string
+  parentId: string | null
+  parentTitle: string | null
+  workerName: string
+  tool?: string | null
+  startedAt: string | null
+  source?: string
+}
+
 export interface WorkspaceWorkItem {
   id: string
   title: string
   role: string
   status: string
   due?: string | null
+  dueDate?: string | null
   group_id?: string | null
   group?: string | null
   owner?: string | null
+  workerName?: string | null
+  activeWorkerName?: string | null
+  scheduleType?: "once" | "ongoing" | "recurring" | "undecided"
+  scheduleScope?: "personal" | "agent" | "group"
+  nextRunAt?: string | null
+  runCount?: number
+  regularScheduleId?: string | null
+  projectedDates?: string[]
+}
+
+export interface WorkspaceWorkSnapshot {
+  items: WorkspaceWorkItem[]
+  liveThreads: WorkspaceWorkLiveThread[]
+  maxSubagents: number | null
+  roles: string[]
+  summary: {
+    total: number
+    waiting: number
+    open: number
+    waiting_human: number
+    escalated_human: number
+    done: number
+    dropped: number
+    processing: number
+  } | null
 }
 
 export interface WorkspaceInitialData {
@@ -391,6 +431,63 @@ export function parsePortalLedgerResponse(
   return open.length > 0 ? open.slice(0, 25) : items.slice(0, 15)
 }
 
+export function parsePortalLedgerSnapshot(
+  json: {
+    items?: WorkspaceWorkItem[]
+    liveThreads?: WorkspaceWorkLiveThread[]
+    maxSubagents?: number | null
+    roles?: string[]
+    summary?: {
+      total?: number
+      waiting?: number
+      open?: number
+      waiting_human?: number
+      escalated_human?: number
+      done?: number
+      dropped?: number
+      processing?: number
+    }
+  } | null | undefined,
+): WorkspaceWorkSnapshot {
+  const rawItems = Array.isArray(json?.items) ? json.items : []
+  const activeItems = rawItems.filter((c) => c.status !== "done" && c.status !== "dropped").slice(0, 25)
+  const closedItems = rawItems.filter((c) => c.status === "done" || c.status === "dropped").slice(0, 15)
+  const items = [...activeItems, ...closedItems]
+  const liveThreads: WorkspaceWorkLiveThread[] = Array.isArray(json?.liveThreads)
+    ? json.liveThreads
+    : rawItems
+        .filter((it) => it.status === "open" && Boolean(it.workerName || it.activeWorkerName))
+        .map((it) => ({
+          id: it.id,
+          role: it.role,
+          parentId: it.id,
+          parentTitle: it.title,
+          workerName: (it.workerName || it.activeWorkerName || it.id) as string,
+          startedAt: null,
+        }))
+  const rawSummary = json?.summary
+  const summary =
+    rawSummary && typeof rawSummary === "object"
+      ? {
+          total: typeof rawSummary.total === "number" ? rawSummary.total : rawItems.length,
+          waiting: typeof rawSummary.waiting === "number" ? rawSummary.waiting : 0,
+          open: typeof rawSummary.open === "number" ? rawSummary.open : 0,
+          waiting_human: typeof rawSummary.waiting_human === "number" ? rawSummary.waiting_human : 0,
+          escalated_human: typeof rawSummary.escalated_human === "number" ? rawSummary.escalated_human : 0,
+          done: typeof rawSummary.done === "number" ? rawSummary.done : 0,
+          dropped: typeof rawSummary.dropped === "number" ? rawSummary.dropped : 0,
+          processing: typeof rawSummary.processing === "number" ? rawSummary.processing : liveThreads.length,
+        }
+      : null
+  return {
+    items,
+    liveThreads,
+    maxSubagents: typeof json?.maxSubagents === "number" && json.maxSubagents > 0 ? json.maxSubagents : null,
+    roles: Array.isArray(json?.roles) ? json.roles.filter((r): r is string => typeof r === "string" && r.trim().length > 0) : [],
+    summary,
+  }
+}
+
 export interface CalendarGridCell {
   dateStr: string
   day: number
@@ -456,6 +553,9 @@ export function classifyWorkspaceScheduleKind(item: WorkspaceScheduleItem): Work
   if (layer === "personal" || kind === "personal" || category === "personal" || source === "personal") {
     return "personal"
   }
+  if (layer === "agent" || kind === "agent" || category === "agent") {
+    return "agent"
+  }
   if (
     kind.includes("milestone") ||
     kind.includes("마일스톤") ||
@@ -499,8 +599,9 @@ export function expandScheduleSpanDates(
 
 const SCHEDULE_KIND_ORDER: Record<WorkspaceScheduleKind, number> = {
   personal: 0,
-  milestone: 1,
-  company: 2,
+  agent: 1,
+  milestone: 2,
+  company: 3,
 }
 
 export function sortWorkspaceScheduleItems(items: readonly WorkspaceScheduleItem[]): WorkspaceScheduleItem[] {
@@ -642,6 +743,7 @@ function formatScheduleDateLabel(item: WorkspaceScheduleItem): string {
 
 function renderScheduleKindIcon(kind: WorkspaceScheduleKind, className = "w-3 h-3 shrink-0") {
   if (kind === "personal") return <User className={className} />
+  if (kind === "agent") return <Bot className={className} />
   if (kind === "milestone") return <Flag className={className} />
   return <Building2 className={className} />
 }
@@ -654,6 +756,11 @@ const SCHEDULE_KIND_STYLES: Record<
     badge: "border-emerald-500/40 bg-emerald-950/60 text-emerald-300",
     cellPill: "bg-emerald-900/70 text-emerald-100",
     legendText: "text-emerald-300",
+  },
+  agent: {
+    badge: "border-violet-500/40 bg-violet-950/60 text-violet-300",
+    cellPill: "bg-violet-900/70 text-violet-100",
+    legendText: "text-violet-300",
   },
   milestone: {
     badge: "border-amber-500/40 bg-amber-950/60 text-amber-300",
@@ -709,19 +816,92 @@ export function normalizePersonalScheduleItems(
   return out
 }
 
+export function projectLedgerWorkToScheduleItems(
+  ledgerItems: readonly WorkspaceWorkItem[],
+  fromYmd: string,
+  toYmd: string,
+): WorkspaceScheduleItem[] {
+  const out: WorkspaceScheduleItem[] = []
+  for (const item of ledgerItems) {
+    if (item.status === "done" || item.status === "dropped") continue
+    const dates = Array.isArray(item.projectedDates) && item.projectedDates.length > 0
+      ? item.projectedDates
+      : item.dueDate
+        ? [item.dueDate]
+        : item.due
+          ? [extractYmdPrefix(item.due)].filter(Boolean)
+          : []
+    const layer: WorkspaceScheduleLayer =
+      item.scheduleScope === "personal"
+        ? "personal"
+        : item.scheduleScope === "group"
+          ? "group"
+          : "agent"
+    for (const d of dates) {
+      if (!d || d < fromYmd || d > toYmd) continue
+      out.push({
+        id: `ledger:${item.role}:${item.id}:${d}`,
+        title: item.title,
+        startDate: d,
+        endDate: d,
+        layer,
+        kind: layer === "agent" ? "agent" : layer === "personal" ? "personal" : "group",
+        role: item.role,
+        regularScheduleId: item.regularScheduleId ?? null,
+        scheduleType: item.scheduleType,
+      })
+    }
+  }
+  return out
+}
+
+export function mergeWorkspaceScheduleSources(
+  personalItems: readonly WorkspaceScheduleItem[],
+  companyItems: readonly WorkspaceScheduleItem[],
+  ledgerScheduleItems: readonly WorkspaceScheduleItem[],
+): WorkspaceScheduleItem[] {
+  // Deduplicate (regularScheduleId, date) preferring ledger items (live status & runHistory)
+  const ledgerDedupKeys = new Set<string>()
+  for (const l of ledgerScheduleItems) {
+    const d = extractYmdPrefix(l.startDate ?? l.start ?? l.date ?? "")
+    if (l.regularScheduleId && d) {
+      ledgerDedupKeys.add(`${l.regularScheduleId}::${d}`)
+    }
+  }
+  const filteredCompany = companyItems.filter((c) => {
+    const d = extractYmdPrefix(c.startDate ?? c.start ?? c.date ?? "")
+    if (c.regularScheduleId && d && ledgerDedupKeys.has(`${c.regularScheduleId}::${d}`)) {
+      return false
+    }
+    return true
+  })
+  return [...personalItems, ...ledgerScheduleItems, ...filteredCompany]
+}
+
 export function filterAndSortWorkspaceSchedule(
   items: readonly WorkspaceScheduleItem[],
   filter: WorkspaceScheduleFilter = "all",
 ): WorkspaceScheduleItem[] {
   const filtered = items.filter((item) => {
-    const layer: WorkspaceScheduleLayer = item.layer === "personal" ? "personal" : "company"
-    return filter === "all" || layer === filter
+    if (filter === "all") return true
+    const layer: WorkspaceScheduleLayer =
+      item.layer === "personal"
+        ? "personal"
+        : item.layer === "agent"
+          ? "agent"
+          : item.layer === "group"
+            ? "group"
+            : "company"
+    if (filter === "group" || filter === "company") {
+      return layer === "group" || layer === "company"
+    }
+    return layer === filter
   })
   return sortWorkspaceScheduleItems(filtered)
 }
 
 const IN_PROGRESS_STATUSES = new Set(["open", "running", "in_progress", "review", "active"])
-const DONE_STATUSES = new Set(["done", "completed", "passed"])
+const DONE_STATUSES = new Set(["done", "completed", "passed", "dropped"])
 
 function classifyWorkStatus(status: string): "inProgress" | "pending" | "done" {
   const norm = (status ?? "").trim().toLowerCase()
@@ -883,9 +1063,40 @@ export function WorkspaceDrawer({
   )
 
   const [workItems, setWorkItems] = useState<WorkspaceWorkItem[]>(initialData?.work ?? [])
+  const [workLiveThreads, setWorkLiveThreads] = useState<WorkspaceWorkLiveThread[]>([])
+  const [workMaxSubagents, setWorkMaxSubagents] = useState<number | null>(null)
+  const [workRoles, setWorkRoles] = useState<string[]>([])
+  const [workServerSummary, setWorkServerSummary] = useState<WorkspaceWorkSnapshot["summary"]>(null)
   const [workStatus, setWorkStatus] = useState<"idle" | "loading" | "ready" | "error">(initialData?.work ? "ready" : "idle")
   const [workStatusFilter, setWorkStatusFilter] = useState<"all" | "inProgress" | "pending" | "done">("all")
   const [workGroupFilter, setWorkGroupFilter] = useState<string | null>(null)
+  const [workAddOpen, setWorkAddOpen] = useState(false)
+  const [workAddTitle, setWorkAddTitle] = useState("")
+  const [workAddRole, setWorkAddRole] = useState("")
+  const [workAddScope, setWorkAddScope] = useState<"personal" | "agent" | "group">("agent")
+  const [workAddType, setWorkAddType] = useState<"once" | "ongoing" | "recurring" | "undecided">("once")
+  const [workAddDue, setWorkAddDue] = useState("")
+  const [workAddEvery, setWorkAddEvery] = useState<"day" | "week" | "month">("week")
+  const [workAddTime, setWorkAddTime] = useState("09:00")
+  const [workAddError, setWorkAddError] = useState<string | null>(null)
+  const [workAdding, setWorkAdding] = useState(false)
+  const [workMutatingId, setWorkMutatingId] = useState<string | null>(null)
+  const [workMutateError, setWorkMutateError] = useState<string | null>(null)
+
+  const [scheduleReloadTick, setScheduleReloadTick] = useState(0)
+  const personalRevisionRef = useRef<string | null>(null)
+  const [schedAddOpen, setSchedAddOpen] = useState(false)
+  const [schedAddTitle, setSchedAddTitle] = useState("")
+  const [schedAddScope, setSchedAddScope] = useState<"personal" | "agent" | "group">("personal")
+  const [schedAddRole, setSchedAddRole] = useState("")
+  const [schedAddType, setSchedAddType] = useState<"once" | "ongoing" | "recurring" | "undecided">("once")
+  const [schedAddDate, setSchedAddDate] = useState(() => {
+    const d = new Date()
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+  })
+  const [schedAddEvery, setSchedAddEvery] = useState<"day" | "week" | "month">("week")
+  const [schedAddError, setSchedAddError] = useState<string | null>(null)
+  const [schedMutating, setSchedMutating] = useState(false)
 
   const docsStartedRef = useRef(Boolean(initialData?.docs))
   const scheduleLoadedMonthRef = useRef<string | null>(
@@ -1019,26 +1230,46 @@ export function WorkspaceDrawer({
       fetchFn(`/api/portal/schedule/company?from=${from}&to=${to}`, { cache: "no-store" }).then((res) =>
         res.ok ? (res.json() as Promise<{ items?: WorkspaceScheduleItem[] }>) : Promise.reject(new Error(`HTTP ${res.status}`)),
       ),
-      fetchFn("/schedule-personal", { cache: "no-store" }).then((res) =>
-        res.ok ? (res.json() as Promise<{ items?: unknown[] }>) : Promise.reject(new Error(`HTTP ${res.status}`)),
+      fetchFn("/schedule-personal", { cache: "no-store" }).then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const etag = res.headers?.get?.("etag") ?? null
+        const body = (await res.json()) as { items?: unknown[]; revision?: string }
+        const rev = etag || (typeof body?.revision === "string" && body.revision ? `"${body.revision.replace(/^"|"$/g, "")}"` : null)
+        if (rev) personalRevisionRef.current = rev
+        return body
+      }),
+      fetchFn(`/api/portal/ledger?view=due&from=${from}&to=${to}`, { cache: "no-store" }).then((res) =>
+        res.ok ? (res.json() as Promise<{ items?: WorkspaceWorkItem[]; roles?: string[] }>) : Promise.reject(new Error(`HTTP ${res.status}`)),
       ),
     ])
-      .then(([companyRes, personalRes]) => {
+      .then(([companyRes, personalRes, ledgerRes]) => {
         settled = true
         if (!alive) return
         const companyOk = companyRes.status === "fulfilled"
         const personalOk = personalRes.status === "fulfilled"
-        if (!companyOk && !personalOk) {
+        const ledgerOk = ledgerRes.status === "fulfilled"
+        if (!companyOk && !personalOk && !ledgerOk) {
           setScheduleStatus("error")
           return
         }
         const companyItems: WorkspaceScheduleItem[] =
           companyOk && Array.isArray(companyRes.value?.items)
-            ? companyRes.value.items.map((item) => ({ ...item, layer: item.layer ?? "company" }))
+            ? companyRes.value.items.map((item) => ({
+                ...item,
+                layer: item.layer ?? (item.kind === "regular" && item.role ? "agent" : "group"),
+              }))
             : []
         const personalItems: WorkspaceScheduleItem[] =
           personalOk ? normalizePersonalScheduleItems(personalRes.value?.items, from, to) : []
-        setScheduleItems([...personalItems, ...companyItems])
+        const ledgerScheduleItems: WorkspaceScheduleItem[] =
+          ledgerOk && Array.isArray(ledgerRes.value?.items)
+            ? projectLedgerWorkToScheduleItems(ledgerRes.value.items, from, to)
+            : []
+        if (ledgerOk && Array.isArray(ledgerRes.value?.roles) && ledgerRes.value.roles.length > 0) {
+          setWorkRoles(ledgerRes.value.roles)
+          setSchedAddRole((prev) => prev || ledgerRes.value.roles![0] || "")
+        }
+        setScheduleItems(mergeWorkspaceScheduleSources(personalItems, companyItems, ledgerScheduleItems))
         setScheduleStatus("ready")
       })
       .catch(() => {
@@ -1049,7 +1280,7 @@ export function WorkspaceDrawer({
       alive = false
       if (!settled) scheduleLoadedMonthRef.current = null
     }
-  }, [tab, fetchFn, calMonth.year, calMonth.monthIndex0])
+  }, [tab, fetchFn, calMonth.year, calMonth.monthIndex0, scheduleReloadTick])
 
   useEffect(() => {
     if (tab !== "decisions" || decisionsStartedRef.current) return
@@ -1077,6 +1308,26 @@ export function WorkspaceDrawer({
     }
   }, [tab, fetchFn])
 
+  const reloadWorkLedger = useCallback(async () => {
+    try {
+      const res = await fetchFn("/api/portal/ledger", { cache: "no-store" })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const json = (await res.json()) as Parameters<typeof parsePortalLedgerSnapshot>[0]
+      const snap = parsePortalLedgerSnapshot(json)
+      setWorkItems(snap.items)
+      setWorkLiveThreads(snap.liveThreads)
+      setWorkMaxSubagents(snap.maxSubagents)
+      setWorkServerSummary(snap.summary)
+      if (snap.roles.length > 0) {
+        setWorkRoles(snap.roles)
+        setWorkAddRole((prev) => prev || snap.roles[0] || "")
+      }
+      setWorkStatus("ready")
+    } catch {
+      setWorkStatus("error")
+    }
+  }, [fetchFn])
+
   useEffect(() => {
     if (tab !== "work" || workStartedRef.current) return
     workStartedRef.current = true
@@ -1085,10 +1336,18 @@ export function WorkspaceDrawer({
     setWorkStatus("loading")
     fetchFn("/api/portal/ledger", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-      .then((json: { items?: WorkspaceWorkItem[] }) => {
+      .then((json: Parameters<typeof parsePortalLedgerSnapshot>[0]) => {
         settled = true
         if (!alive) return
-        setWorkItems(parsePortalLedgerResponse(json))
+        const snap = parsePortalLedgerSnapshot(json)
+        setWorkItems(snap.items)
+        setWorkLiveThreads(snap.liveThreads)
+        setWorkMaxSubagents(snap.maxSubagents)
+        setWorkServerSummary(snap.summary)
+        if (snap.roles.length > 0) {
+          setWorkRoles(snap.roles)
+          setWorkAddRole((prev) => prev || snap.roles[0] || "")
+        }
         setWorkStatus("ready")
       })
       .catch(() => {
@@ -1844,12 +2103,13 @@ export function WorkspaceDrawer({
                 acc[classifyWorkspaceScheduleKind(item)] += 1
                 return acc
               },
-              { personal: 0, milestone: 0, company: 0 } as Record<WorkspaceScheduleKind, number>,
+              { personal: 0, agent: 0, milestone: 0, company: 0 } as Record<WorkspaceScheduleKind, number>,
             )
             const kindLabel = (kind: WorkspaceScheduleKind): string => {
-              if (kind === "personal") return t("msg.wsScheduleKindPersonal")
+              if (kind === "personal") return locale === "en" ? "Personal" : "개인"
+              if (kind === "agent") return locale === "en" ? "Agent" : "에이전트"
               if (kind === "milestone") return t("msg.wsScheduleKindMilestone")
-              return t("msg.wsScheduleKindCompany")
+              return locale === "en" ? "Group" : "그룹"
             }
             const renderScheduleRow = (item: WorkspaceScheduleItem) => {
               const kind = classifyWorkspaceScheduleKind(item)
@@ -1961,40 +2221,211 @@ export function WorkspaceDrawer({
                   )}
                 </div>
 
-                <div
-                  data-testid="workspace-schedule-filter"
-                  className="inline-flex rounded-md border border-neutral-800 bg-neutral-900/60 p-0.5"
-                >
-                  {(
-                    [
-                      ["all", "workspace-schedule-filter-all", "msg.wsScheduleFilterAll"],
-                      ["personal", "workspace-schedule-filter-personal", "msg.wsScheduleFilterPersonal"],
-                      ["company", "workspace-schedule-filter-company", "msg.wsScheduleFilterCompany"],
-                    ] as const
-                  ).map(([key, testId, labelKey]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      data-testid={testId}
-                      onClick={() => setScheduleFilter(key)}
-                      className={`rounded px-2 py-0.5 text-xs font-medium ${
-                        scheduleFilter === key
-                          ? key === "personal"
-                            ? "bg-emerald-700/80 text-white"
-                            : "bg-neutral-800 text-white"
-                          : "text-neutral-400 hover:text-neutral-200"
-                      }`}
-                    >
-                      {t(labelKey)}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div
+                    data-testid="workspace-schedule-filter"
+                    className="inline-flex rounded-md border border-neutral-800 bg-neutral-900/60 p-0.5"
+                  >
+                    {(
+                      [
+                        ["all", "workspace-schedule-filter-all", locale === "en" ? "All" : "전체"],
+                        ["personal", "workspace-schedule-filter-personal", locale === "en" ? "Personal" : "개인"],
+                        ["agent", "workspace-schedule-filter-agent", locale === "en" ? "Agent" : "에이전트"],
+                        ["group", "workspace-schedule-filter-group", locale === "en" ? "Group" : "그룹"],
+                      ] as const
+                    ).map(([key, testId, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        data-testid={testId}
+                        onClick={() => setScheduleFilter(key)}
+                        className={`rounded px-2 py-0.5 text-xs font-medium ${
+                          scheduleFilter === key || (key === "group" && scheduleFilter === "company")
+                            ? key === "personal"
+                              ? "bg-emerald-700/80 text-white"
+                              : key === "agent"
+                                ? "bg-violet-700/80 text-white"
+                                : key === "group"
+                                  ? "bg-blue-700/80 text-white"
+                                  : "bg-neutral-800 text-white"
+                            : "text-neutral-400 hover:text-neutral-200"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="workspace-schedule-add-toggle"
+                    onClick={() => {
+                      setSchedAddOpen((v) => !v)
+                      setSchedAddError(null)
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-[11px] font-medium text-neutral-200 hover:border-neutral-500 hover:text-white"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{locale === "en" ? "Add" : "일정 등록"}</span>
+                  </button>
                 </div>
+
+                {schedAddOpen && (
+                  <form
+                    data-testid="workspace-schedule-add-form"
+                    className="rounded-md border border-neutral-800 bg-neutral-900/70 p-2.5 space-y-2 text-xs"
+                    onSubmit={async (e) => {
+                      e.preventDefault()
+                      if (schedMutating) return
+                      const title = schedAddTitle.trim()
+                      if (!title) {
+                        setSchedAddError(locale === "en" ? "Title is required." : "제목을 입력해 주세요.")
+                        return
+                      }
+                      setSchedMutating(true)
+                      setSchedAddError(null)
+                      try {
+                        if (schedAddScope === "personal") {
+                          let rev = personalRevisionRef.current
+                          if (!rev) {
+                            const getRes = await fetchFn("/schedule-personal", { cache: "no-store" })
+                            if (getRes.ok) {
+                              const etag = getRes.headers?.get?.("etag") ?? null
+                              const getBody = (await getRes.json()) as { revision?: string }
+                              rev = etag || (typeof getBody?.revision === "string" && getBody.revision ? `"${getBody.revision.replace(/^"|"$/g, "")}"` : null)
+                              if (rev) personalRevisionRef.current = rev
+                            }
+                          }
+                          const res = await fetchFn("/schedule-personal", {
+                            method: "POST",
+                            headers: {
+                              "content-type": "application/json",
+                              ...(rev ? { "if-match": rev } : {}),
+                            },
+                            body: JSON.stringify({ title, start: schedAddDate, end: schedAddDate, allDay: true, memo: "" }),
+                          })
+                          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+                          const nextEtag = res.headers?.get?.("etag") ?? null
+                          const postBody = (await res.json().catch(() => null)) as { revision?: string } | null
+                          const nextRev = nextEtag || (typeof postBody?.revision === "string" && postBody.revision ? `"${postBody.revision.replace(/^"|"$/g, "")}"` : null)
+                          if (nextRev) personalRevisionRef.current = nextRev
+                        } else {
+                          const targetRole = schedAddRole || workRoles[0] || ""
+                          if (!targetRole) throw new Error(locale === "en" ? "Select an agent role." : "담당 에이전트를 선택해 주세요.")
+                          const dueIso = schedAddDate ? `${schedAddDate}T00:00:00.000Z` : null
+                          const res = await fetchFn("/api/portal/ledger", {
+                            method: "POST",
+                            headers: { "content-type": "application/json" },
+                            body: JSON.stringify({
+                              role: targetRole,
+                              title,
+                              scheduleScope: schedAddScope,
+                              scheduleType: schedAddType,
+                              ...(schedAddType === "recurring"
+                                ? { recurrence: { every: schedAddEvery, time: "09:00", timezone: "Asia/Seoul", anchorDate: schedAddDate } }
+                                : schedAddType === "once" && dueIso
+                                  ? { due: dueIso }
+                                  : {}),
+                            }),
+                          })
+                          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+                        }
+                        setSchedAddTitle("")
+                        setSchedAddOpen(false)
+                        scheduleLoadedMonthRef.current = null
+                        setScheduleReloadTick((n) => n + 1)
+                        if (schedAddScope !== "personal") {
+                          workStartedRef.current = false
+                        }
+                      } catch (err: any) {
+                        setSchedAddError(err?.message || "Failed")
+                      } finally {
+                        setSchedMutating(false)
+                      }
+                    }}
+                  >
+                    <input
+                      type="text"
+                      value={schedAddTitle}
+                      onChange={(e) => setSchedAddTitle(e.target.value)}
+                      placeholder={locale === "en" ? "Schedule / Task title" : "일정·작업 제목"}
+                      className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+                    />
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <select
+                        value={schedAddScope}
+                        onChange={(e) => setSchedAddScope(e.target.value as "personal" | "agent" | "group")}
+                        className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+                      >
+                        <option value="personal">{locale === "en" ? "Personal" : "개인 일정"}</option>
+                        <option value="agent">{locale === "en" ? "Agent" : "에이전트 일정"}</option>
+                        <option value="group">{locale === "en" ? "Group" : "그룹 일정"}</option>
+                      </select>
+                      <input
+                        type="date"
+                        value={schedAddDate}
+                        onChange={(e) => setSchedAddDate(e.target.value)}
+                        className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+                      />
+                    </div>
+                    {schedAddScope !== "personal" && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          value={schedAddRole}
+                          onChange={(e) => setSchedAddRole(e.target.value)}
+                          className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+                        >
+                          {workRoles.map((r) => (
+                            <option key={r} value={r}>{r}</option>
+                          ))}
+                        </select>
+                        <select
+                          value={schedAddType}
+                          onChange={(e) => setSchedAddType(e.target.value as "once" | "ongoing" | "recurring" | "undecided")}
+                          className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+                        >
+                          <option value="once">{locale === "en" ? "One-off" : "단발 업무"}</option>
+                          <option value="recurring">{locale === "en" ? "Recurring" : "반복 업무"}</option>
+                          <option value="ongoing">{locale === "en" ? "Ongoing" : "상시 업무"}</option>
+                          <option value="undecided">{locale === "en" ? "Undecided" : "미정"}</option>
+                        </select>
+                      </div>
+                    )}
+                    {schedAddScope !== "personal" && schedAddType === "recurring" && (
+                      <select
+                        value={schedAddEvery}
+                        onChange={(e) => setSchedAddEvery(e.target.value as "day" | "week" | "month")}
+                        className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+                      >
+                        <option value="day">{locale === "en" ? "Daily" : "매일 반복"}</option>
+                        <option value="week">{locale === "en" ? "Weekly" : "매주 반복"}</option>
+                        <option value="month">{locale === "en" ? "Monthly" : "매월 반복"}</option>
+                      </select>
+                    )}
+                    {schedAddError && <p className="text-[11px] text-rose-300">{schedAddError}</p>}
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSchedAddOpen(false)}
+                        className="rounded border border-neutral-700 px-2 py-0.5 text-[11px] text-neutral-300"
+                      >
+                        {locale === "en" ? "Cancel" : "취소"}
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={schedMutating}
+                        className="rounded bg-blue-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+                      >
+                        {locale === "en" ? "Save" : "저장"}
+                      </button>
+                    </div>
+                  </form>
+                )}
 
                 <div
                   data-testid="workspace-schedule-legend"
                   className="flex flex-wrap items-center gap-3 rounded-md border border-neutral-800/70 bg-neutral-900/40 px-2.5 py-1 text-[11px]"
                 >
-                  {(["personal", "milestone", "company"] as WorkspaceScheduleKind[]).map((kind) => (
+                  {(["personal", "agent", "company", "milestone"] as WorkspaceScheduleKind[]).map((kind) => (
                     <span
                       key={kind}
                       className={`inline-flex items-center gap-1 font-medium ${SCHEDULE_KIND_STYLES[kind].legendText}`}
@@ -2153,7 +2584,7 @@ export function WorkspaceDrawer({
                       className="space-y-1.5 border-t border-neutral-800 pt-2"
                     >
                       <div className="text-[11px] font-semibold text-neutral-300">
-                        {`${selectedCalDate} (${t("msg.wsScheduleKindPersonal")} ${selectedCounts.personal} · ${t("msg.wsScheduleKindMilestone")} ${selectedCounts.milestone} · ${t("msg.wsScheduleKindCompany")} ${selectedCounts.company})`}
+                        {`${selectedCalDate} (${kindLabel("personal")} ${selectedCounts.personal} · ${kindLabel("agent")} ${selectedCounts.agent} · ${kindLabel("company")} ${selectedCounts.company} · ${kindLabel("milestone")} ${selectedCounts.milestone})`}
                       </div>
                       {selectedEvents.length === 0 ? (
                         <p className="text-xs text-neutral-500">{t("msg.wsCalNoEventsOnDate")}</p>
@@ -2215,7 +2646,16 @@ export function WorkspaceDrawer({
           </div>
         ) : (
           (() => {
-            const summary = summarizeWorkspaceWork(workItems)
+            const localSummary = summarizeWorkspaceWork(workItems)
+            const summary = {
+              total: workServerSummary ? workServerSummary.total : localSummary.total,
+              inProgress: workServerSummary ? workServerSummary.open : localSummary.inProgress,
+              pending: workServerSummary
+                ? workServerSummary.waiting + workServerSummary.waiting_human + workServerSummary.escalated_human
+                : localSummary.pending,
+              done: workServerSummary ? workServerSummary.done + workServerSummary.dropped : localSummary.done,
+              groups: localSummary.groups,
+            }
             const filteredWork = workItems.filter((item) => {
               if (workStatusFilter !== "all" && classifyWorkStatus(item.status) !== workStatusFilter) {
                 return false
@@ -2236,10 +2676,85 @@ export function WorkspaceDrawer({
               { key: "pending", label: t("msg.wsWorkPending"), count: summary.pending, tone: "text-amber-300" },
               { key: "done", label: t("msg.wsWorkDone"), count: summary.done, tone: "text-emerald-300" },
             ]
+            const scheduleTypeTag = (st: WorkspaceWorkItem["scheduleType"]) => {
+              if (st === "recurring") return locale === "en" ? "Recurring" : "반복"
+              if (st === "ongoing") return locale === "en" ? "Ongoing" : "상시"
+              if (st === "once") return locale === "en" ? "One-off" : "단발"
+              return locale === "en" ? "Undecided" : "미정"
+            }
+            const handleQuickCycle = async (item: WorkspaceWorkItem) => {
+              const action = item.status === "waiting" ? "start_run" : "finish_run"
+              const mutKey = `${item.role}:${item.id}`
+              setWorkMutatingId(mutKey)
+              setWorkMutateError(null)
+              try {
+                const res = await fetchFn(`/api/portal/ledger/${encodeURIComponent(item.role)}/${encodeURIComponent(item.id)}`, {
+                  method: "PATCH",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({ action }),
+                })
+                if (!res.ok) {
+                  throw new Error(`HTTP ${res.status}`)
+                }
+                await reloadWorkLedger()
+                scheduleLoadedMonthRef.current = null
+                setScheduleReloadTick((n) => n + 1)
+              } catch (err: any) {
+                setWorkMutateError(err?.message || (locale === "en" ? "Status update failed" : "상태 전환에 실패했습니다."))
+              } finally {
+                setWorkMutatingId(null)
+              }
+            }
             return (
               <div className="p-3 space-y-2.5">
                 {workStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
                 {workStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
+                {workMutateError && <p className="text-xs text-rose-300">{workMutateError}</p>}
+
+                {/* 실제 AI 동시작업 쓰레드 섹션 */}
+                <div
+                  data-testid="workspace-work-live-threads"
+                  className="rounded-md border border-violet-800/60 bg-violet-950/20 px-2.5 py-2 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-violet-200">
+                      <Cpu className="w-3.5 h-3.5 text-violet-300" />
+                      <span>{locale === "en" ? "AI Live Concurrent Threads" : "실시간 AI 동시작업 쓰레드"}</span>
+                    </span>
+                    <span
+                      data-testid="workspace-work-live-threads-count"
+                      className="rounded-full bg-violet-900/70 px-2 py-0.5 text-[10px] font-semibold text-violet-100"
+                    >
+                      {workLiveThreads.length}
+                      {workMaxSubagents ? ` / ${workMaxSubagents}` : ""}
+                    </span>
+                  </div>
+                  {workLiveThreads.length === 0 ? (
+                    <p className="text-[11px] text-neutral-400">
+                      {locale === "en" ? "No active AI worker threads right now." : "현재 구동 중인 AI 동시작업 쓰레드가 없습니다."}
+                    </p>
+                  ) : (
+                    <ul className="space-y-1">
+                      {workLiveThreads.map((th) => (
+                        <li
+                          key={`${th.role}:${th.id}`}
+                          className="flex items-center justify-between gap-2 rounded bg-violet-950/50 px-2 py-1 text-[11px]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span className="font-medium text-violet-100">{th.workerName}</span>
+                            {th.parentTitle && (
+                              <span className="ml-1.5 text-neutral-300 truncate">— {th.parentTitle}</span>
+                            )}
+                          </div>
+                          <span className="rounded bg-violet-900/60 px-1.5 py-0.5 text-[10px] text-violet-200 shrink-0">
+                            {th.role}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
                 <div data-testid="workspace-work-dashboard" className="space-y-2">
                   <div className="grid grid-cols-4 gap-1.5">
                     {statusCards.map((card) => {
@@ -2264,48 +2779,199 @@ export function WorkspaceDrawer({
                       )
                     })}
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    <button
-                      type="button"
-                      data-testid="workspace-work-group-all"
-                      onClick={() => setWorkGroupFilter(null)}
-                      className={`rounded-full px-2 py-0.5 text-[11px] ${
-                        workGroupFilter === null
-                          ? "bg-neutral-700 text-white"
-                          : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
-                      }`}
-                    >
-                      {t("msg.wsWorkAllGroups")}
-                    </button>
-                    {summary.groups.map((g) => {
-                      const active = workGroupFilter === g.key
-                      return (
-                        <button
-                          key={g.key}
-                          type="button"
-                          data-testid={`workspace-work-group-${g.key}`}
-                          onClick={() => setWorkGroupFilter((prev) => (prev === g.key ? null : g.key))}
-                          className={`rounded-full px-2 py-0.5 text-[11px] ${
-                            active
-                              ? "bg-blue-700 text-white"
-                              : "bg-neutral-900 text-neutral-300 hover:bg-neutral-800"
-                          }`}
-                        >
-                          {g.key} ({g.count})
-                        </button>
-                      )
-                    })}
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        data-testid="workspace-work-group-all"
+                        onClick={() => setWorkGroupFilter(null)}
+                        className={`rounded-full px-2 py-0.5 text-[11px] ${
+                          workGroupFilter === null
+                            ? "bg-neutral-700 text-white"
+                            : "bg-neutral-900 text-neutral-400 hover:text-neutral-200"
+                        }`}
+                      >
+                        {t("msg.wsWorkAllGroups")}
+                      </button>
+                      {summary.groups.map((g) => {
+                        const active = workGroupFilter === g.key
+                        return (
+                          <button
+                            key={g.key}
+                            type="button"
+                            data-testid={`workspace-work-group-${g.key}`}
+                            onClick={() => setWorkGroupFilter((prev) => (prev === g.key ? null : g.key))}
+                            className={`rounded-full px-2 py-0.5 text-[11px] ${
+                              active
+                                ? "bg-blue-700 text-white"
+                                : "bg-neutral-900 text-neutral-300 hover:bg-neutral-800"
+                            }`}
+                          >
+                            {g.key} ({g.count})
+                          </button>
+                        )
+                      })}
+                    </div>
+                    {workRoles.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="workspace-work-add-toggle"
+                        onClick={() => {
+                          setWorkAddOpen((v) => !v)
+                          setWorkAddError(null)
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-[11px] font-medium text-neutral-200 hover:border-neutral-500 hover:text-white"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>{locale === "en" ? "New Work" : "작업 등록"}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
+
+                {workAddOpen && (
+                  <form
+                    data-testid="workspace-work-add-form"
+                    className="rounded-md border border-neutral-800 bg-neutral-900/70 p-2.5 space-y-2 text-xs"
+                    onSubmit={async (e) => {
+                      e.preventDefault()
+                      if (workAdding) return
+                      const title = workAddTitle.trim()
+                      if (!title) {
+                        setWorkAddError(locale === "en" ? "Title is required." : "작업 제목을 입력해 주세요.")
+                        return
+                      }
+                      const targetRole = workAddRole || workRoles[0] || ""
+                      if (!targetRole) {
+                        setWorkAddError(locale === "en" ? "Role is required." : "담당 에이전트를 선택해 주세요.")
+                        return
+                      }
+                      setWorkAdding(true)
+                      setWorkAddError(null)
+                      try {
+                        const res = await fetchFn("/api/portal/ledger", {
+                          method: "POST",
+                          headers: { "content-type": "application/json" },
+                          body: JSON.stringify({
+                            role: targetRole,
+                            title,
+                            scheduleScope: workAddScope,
+                            scheduleType: workAddType,
+                            ...(workAddType === "recurring"
+                              ? { recurrence: { every: workAddEvery, time: workAddTime, timezone: "Asia/Seoul" } }
+                              : workAddType === "once" && workAddDue
+                                ? { due: `${workAddDue}T00:00:00.000Z` }
+                                : {}),
+                          }),
+                        })
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+                        setWorkAddTitle("")
+                        setWorkAddOpen(false)
+                        await reloadWorkLedger()
+                        scheduleLoadedMonthRef.current = null
+                        setScheduleReloadTick((n) => n + 1)
+                      } catch (err: any) {
+                        setWorkAddError(err?.message || "Failed")
+                      } finally {
+                        setWorkAdding(false)
+                      }
+                    }}
+                  >
+                    <input
+                      type="text"
+                      value={workAddTitle}
+                      onChange={(e) => setWorkAddTitle(e.target.value)}
+                      placeholder={locale === "en" ? "Work card title" : "작업 카드 제목"}
+                      className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+                    />
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <select
+                        value={workAddRole}
+                        onChange={(e) => setWorkAddRole(e.target.value)}
+                        className="rounded border border-neutral-700 bg-neutral-950 px-1.5 py-1 text-xs text-neutral-100"
+                      >
+                        {workRoles.map((r) => (
+                          <option key={r} value={r}>{r}</option>
+                        ))}
+                      </select>
+                      <select
+                        value={workAddScope}
+                        onChange={(e) => setWorkAddScope(e.target.value as "personal" | "agent" | "group")}
+                        className="rounded border border-neutral-700 bg-neutral-950 px-1.5 py-1 text-xs text-neutral-100"
+                      >
+                        <option value="agent">{locale === "en" ? "Agent" : "에이전트"}</option>
+                        <option value="group">{locale === "en" ? "Group" : "그룹"}</option>
+                        <option value="personal">{locale === "en" ? "Personal" : "개인"}</option>
+                      </select>
+                      <select
+                        value={workAddType}
+                        onChange={(e) => setWorkAddType(e.target.value as "once" | "ongoing" | "recurring" | "undecided")}
+                        className="rounded border border-neutral-700 bg-neutral-950 px-1.5 py-1 text-xs text-neutral-100"
+                      >
+                        <option value="once">{locale === "en" ? "One-off" : "단발 업무"}</option>
+                        <option value="recurring">{locale === "en" ? "Recurring" : "반복 업무"}</option>
+                        <option value="ongoing">{locale === "en" ? "Ongoing" : "상시 업무"}</option>
+                        <option value="undecided">{locale === "en" ? "Undecided" : "미정"}</option>
+                      </select>
+                    </div>
+                    {workAddType === "once" && (
+                      <input
+                        type="date"
+                        value={workAddDue}
+                        onChange={(e) => setWorkAddDue(e.target.value)}
+                        className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+                      />
+                    )}
+                    {workAddType === "recurring" && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          value={workAddEvery}
+                          onChange={(e) => setWorkAddEvery(e.target.value as "day" | "week" | "month")}
+                          className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+                        >
+                          <option value="day">{locale === "en" ? "Daily" : "매일"}</option>
+                          <option value="week">{locale === "en" ? "Weekly" : "매주"}</option>
+                          <option value="month">{locale === "en" ? "Monthly" : "매월"}</option>
+                        </select>
+                        <input
+                          type="time"
+                          value={workAddTime}
+                          onChange={(e) => setWorkAddTime(e.target.value)}
+                          className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+                        />
+                      </div>
+                    )}
+                    {workAddError && <p className="text-[11px] text-rose-300">{workAddError}</p>}
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setWorkAddOpen(false)}
+                        className="rounded border border-neutral-700 px-2 py-0.5 text-[11px] text-neutral-300"
+                      >
+                        {locale === "en" ? "Cancel" : "취소"}
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={workAdding}
+                        className="rounded bg-blue-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+                      >
+                        {locale === "en" ? "Save" : "저장"}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
                 {workStatus === "ready" && filteredWork.length === 0 && (
                   <p className="text-xs text-neutral-500">{t("msg.wsWorkEmpty")}</p>
                 )}
                 <ul className="space-y-1.5">
                   {filteredWork.map((item) => {
                     const groupLabel = resolveWorkGroupKey(item)
+                    const isRecurringOrOngoing = item.scheduleType === "recurring" || item.scheduleType === "ongoing"
+                    const mutKey = `${item.role}:${item.id}`
                     return (
                       <li
-                        key={item.id}
+                        key={mutKey}
                         className="flex items-start justify-between gap-2 rounded-md border border-neutral-800/80 bg-neutral-900/40 px-2.5 py-2"
                       >
                         <div className="min-w-0 flex-1">
@@ -2321,27 +2987,57 @@ export function WorkspaceDrawer({
                                 {item.role}
                               </span>
                             )}
-                            <span className="rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-300">
-                              {item.status}
+                            <span className={`rounded px-1.5 py-0.5 text-[10px] ${
+                              item.status === "waiting"
+                                ? "bg-violet-950 text-violet-200"
+                                : item.status === "waiting_human"
+                                  ? "bg-amber-950 text-amber-200"
+                                  : "bg-neutral-800 text-neutral-300"
+                            }`}>
+                              {item.status === "waiting"
+                                ? (locale === "en" ? "waiting" : "대기")
+                                : item.status === "waiting_human"
+                                  ? (locale === "en" ? "review" : "확인 대기")
+                                  : item.status}
                             </span>
+                            {item.scheduleType && (
+                              <span className="rounded border border-neutral-700/80 bg-neutral-900 px-1.5 py-0.5 text-[10px] text-neutral-300">
+                                {scheduleTypeTag(item.scheduleType)}
+                                {typeof item.runCount === "number" && item.runCount > 0 ? ` · ${item.runCount}회` : ""}
+                              </span>
+                            )}
                           </div>
                         </div>
-                        {onCiteToChat && (
-                          <button
-                            type="button"
-                            data-testid="workspace-cite-btn"
-                            title={t("msg.wsCiteInChat")}
-                            onClick={() =>
-                              onCiteToChat(
-                                formatWorkspaceCite("work", { title: item.title, meta: `${item.role}/${item.status}` }, locale),
-                              )
-                            }
-                            className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
-                          >
-                            <MessageSquareQuote className="w-3 h-3" />
-                            <span>{t("msg.wsCite")}</span>
-                          </button>
-                        )}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {isRecurringOrOngoing && (item.status === "waiting" || item.status === "open") && (
+                            <button
+                              type="button"
+                              disabled={workMutatingId === mutKey}
+                              onClick={() => handleQuickCycle(item)}
+                              title={item.status === "waiting" ? "진행중으로 전환" : "회차 완료 후 대기로 복귀"}
+                              className="inline-flex items-center gap-1 rounded border border-violet-700/70 bg-violet-950/40 px-1.5 py-0.5 text-[10px] text-violet-200 hover:bg-violet-900/50 disabled:opacity-50"
+                            >
+                              {item.status === "waiting" ? <Play className="w-2.5 h-2.5" /> : <RotateCcw className="w-2.5 h-2.5" />}
+                              <span>{item.status === "waiting" ? (locale === "en" ? "Start" : "진행") : (locale === "en" ? "To Wait" : "대기 복귀")}</span>
+                            </button>
+                          )}
+                          {onCiteToChat && (
+                            <button
+                              type="button"
+                              data-testid="workspace-cite-btn"
+                              title={t("msg.wsCiteInChat")}
+                              onClick={() =>
+                                onCiteToChat(
+                                  formatWorkspaceCite("work", { title: item.title, meta: `${item.role}/${item.status}` }, locale),
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white shrink-0"
+                            >
+                              <MessageSquareQuote className="w-3 h-3" />
+                              <span>{t("msg.wsCite")}</span>
+                            </button>
+                          )}
+                        </div>
                       </li>
                     )
                   })}

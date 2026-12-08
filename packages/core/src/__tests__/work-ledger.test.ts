@@ -116,6 +116,7 @@ describe("work-ledger core loader", () => {
     expect(res.summary).toEqual({
       total: 4,
       todoCount: 3,
+      waiting: 0,
       open: 2,
       waiting_human: 1,
       escalated_human: 0,

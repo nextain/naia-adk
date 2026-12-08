@@ -40,6 +40,7 @@ export interface CompanyScheduleItem {
   state?: string
   sourceDocPath: string | null
   kind: CompanyScheduleKind
+  regularScheduleId?: string
   repeatSummary?: string
   isDaily?: boolean
 }
@@ -1065,6 +1066,7 @@ export function parseRegularScheduleYaml(
         state,
         sourceDocPath: opts.sourceDocPath,
         kind: "regular",
+        regularScheduleId: rawId,
         ...(projection.repeatSummary ? { repeatSummary: projection.repeatSummary } : {}),
         ...(projection.isDaily ? { isDaily: true } : {}),
       })

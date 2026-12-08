@@ -18,6 +18,8 @@ import { spawn } from "node:child_process";
 import { assertLedgerOwner } from "../lib/work-ledger-owner.mjs";
 import { createNotifier } from "../notify.mjs";
 import { configuredHumans, createAdapter, verifyCardCancellation, verifyCardReply } from "./messenger.mjs";
+import { withLock, atomicJson } from "../../packages/core/ledger-lock.mjs";
+export { withLock, atomicJson };
 export function safeName(value) {
   if (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(value))
     throw new Error("Invalid role or item id");
@@ -94,63 +96,7 @@ export function processStart(pid) {
     return null;
   }
 }
-// Kernel locks survive stale lock files and release automatically after a crash.
-// The helper holds flock until its parent closes stdin (including on SIGKILL).
-export async function withLock(file, fn) {
-  await mkdir(path.dirname(file), { recursive: true });
-  const child = spawn(
-    "flock",
-    [
-      "--exclusive",
-      "--timeout",
-      "10",
-      `${file}.lock`,
-      process.execPath,
-      "-e",
-      "require('node:fs').writeFileSync(process.argv[1], JSON.stringify({ pid: Number(process.argv[2]), helperPid: process.pid, started: Date.now() }) + '\\n'); process.stdout.write('locked\\n'); process.stdin.resume();",
-      `${file}.lock`,
-      String(process.pid),
-    ],
-    { stdio: ["pipe", "pipe", "pipe"] },
-  );
-  const finished = new Promise((resolve, reject) => {
-    child.once("error", reject);
-    child.once("exit", (code, signal) => {
-      if (code === 0) resolve();
-      else reject(new Error(`Lock helper failed (${signal || code})`));
-    });
-  });
-  // Attach rejection handling before waiting for readiness.
-  finished.catch(() => {});
-  let diagnostic = "";
-  child.stderr.on("data", (data) => {
-    diagnostic += data.toString();
-  });
-  await Promise.race([
-    new Promise((resolve) => child.stdout.once("data", resolve)),
-    finished.then(() => {
-      throw new Error(`Lock ended before acquisition: ${diagnostic}`);
-    }),
-  ]);
-  try {
-    return await fn();
-  } finally {
-    child.stdin.end();
-    await finished;
-  }
-}
-export async function atomicJson(file, value) {
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  try {
-    await (await open(temporary, "wx", 0o600)).close();
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
-    await rename(temporary, file);
-  } finally {
-    await unlink(temporary).catch((error) => {
-      if (error.code !== "ENOENT") throw error;
-    });
-  }
-}
+// Shared kernel flock & atomicJson live in packages/core/ledger-lock.mjs (re-exported above).
 export function validDate(value) {
   return (
     typeof value === "string" &&
@@ -393,7 +339,10 @@ export function validateLedger(ledger, role) {
   for (const item of ledger.items) {
     safeName(item.id);
     if (item.group !== undefined) safeName(item.group);
+    if (item.group_id !== undefined && item.group_id !== null) safeName(item.group_id);
     if (item.parent_id !== undefined && item.parent_id !== null) safeName(item.parent_id);
+    const allowNullDue = item.schedule_type === "ongoing" || item.schedule_type === "undecided";
+    const dueValid = item.due === null ? allowNullDue : validDate(item.due);
     if (
       ids.has(item.id) ||
       typeof item.title !== "string" ||
@@ -402,7 +351,7 @@ export function validateLedger(ledger, role) {
       typeof item.from.channel !== "string" ||
       typeof item.from.quote !== "string" ||
       typeof item.note !== "string" ||
-      !validDate(item.due) ||
+      !dueValid ||
       (item.created_at !== undefined && !validDate(item.created_at)) ||
       (item.checked_at !== null && !validDate(item.checked_at))
     )
@@ -411,7 +360,15 @@ export function validateLedger(ledger, role) {
       if (!validWorkerItem(item, role)) throw new Error("Invalid ledger item");
     } else if (
       (item.kind !== undefined && item.kind !== "task") ||
-      !["open", "waiting_human", "escalated_human", "done", "dropped"].includes(item.status) ||
+      !["waiting", "open", "waiting_human", "escalated_human", "done", "dropped"].includes(item.status) ||
+      (item.schedule_type !== undefined && !["once", "ongoing", "recurring", "undecided"].includes(item.schedule_type)) ||
+      (item.schedule_scope !== undefined && !["personal", "agent", "group"].includes(item.schedule_scope)) ||
+      (item.next_run_at !== undefined && item.next_run_at !== null && !validDate(item.next_run_at)) ||
+      (item.last_run_at !== undefined && item.last_run_at !== null && !validDate(item.last_run_at)) ||
+      (item.run_count !== undefined && (!Number.isInteger(item.run_count) || item.run_count < 0)) ||
+      (item.run_history !== undefined && !Array.isArray(item.run_history)) ||
+      (item.recurrence !== undefined && item.recurrence !== null && !isObject(item.recurrence)) ||
+      (item.regular_schedule_id !== undefined && item.regular_schedule_id !== null && !oneLine(item.regular_schedule_id)) ||
       (item.drop_count !== undefined &&
         (!Number.isInteger(item.drop_count) || item.drop_count < 0)) ||
       (item.drop_confirmation !== undefined && !(isObject(item.drop_confirmation) &&
@@ -462,7 +419,7 @@ export function wakeHeader(items, { channel, msgId, cardId } = {}, nowMs) {
     ? JSON.stringify([item.from.channel, normalizeMsgId(item.from.msg_id)])
     : item.id;
   const lastUpdate = (item) => [item.updated_at, item.checked_at, item.created_at, item.due]
-    .map((date) => Date.parse(date)).find(Number.isFinite);
+    .map((date) => Date.parse(date)).find(Number.isFinite) ?? 0;
   const byId = (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   const recent = items.filter((item) => !isWorkerItem(item))
     .sort((a, b) => lastUpdate(b) - lastUpdate(a) || byId(a, b));
@@ -836,6 +793,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
     }
     if (command === "attach") return drive.attach(item, o.pid, clock(), { root, config, role });
     const UNFINISHED_CHILD_STATUSES = new Set([
+      "waiting",
       "open",
       "running",
       "waiting_human",

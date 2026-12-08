@@ -49,11 +49,14 @@ export function plan({ root, ledgers, timers, now = Date.now(), horizonMs = 24 *
     owned.set(role, rolePrefix(root, role));
     for (const item of ledger.items) {
       safeName(item.id);
-      if (!validDate(item.due)) throw new Error('Invalid due date (UTC ISO required)');
       if (isWorkerItem(item)) continue;
+      const allowNullDue = item.schedule_type === 'ongoing' || item.schedule_type === 'undecided';
+      if (item.due === null ? !allowNullDue : !validDate(item.due)) {
+        throw new Error('Invalid due date (UTC ISO required)');
+      }
       let targetDue = null;
       if (item.status === 'open') {
-        targetDue = item.due;
+        if (validDate(item.due)) targetDue = item.due;
       } else if (item.status === 'waiting_human') {
         const recheck = item.recheck_at ?? item.wait_until;
         if (recheck && validDate(recheck) && Date.parse(recheck) > now) {

@@ -149,6 +149,8 @@ function isCardLinkedToDoc(card: LedgerCardItem, docPath: string): boolean {
 
 function cardStatusBadgeClass(status: LedgerStatus): string {
   switch (status) {
+    case "waiting":
+      return "border-violet-800/70 bg-violet-950/50 text-violet-300"
     case "open":
       return "border-blue-800/70 bg-blue-950/50 text-blue-300"
     case "waiting_human":

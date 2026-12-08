@@ -476,6 +476,8 @@ export function formatLedgerStatusLabel(rawStatus: unknown, locale: Locale = "ko
   const status = typeof rawStatus === "string" ? rawStatus.trim() : ""
   const dict = getDict(locale)
   switch (status) {
+    case "waiting":
+      return locale === "en" ? "Waiting" : "대기"
     case "open":
       return dict["sched.statusInProgress"]
     case "waiting_human":
@@ -492,17 +494,17 @@ export function formatLedgerStatusLabel(rawStatus: unknown, locale: Locale = "ko
 }
 
 const KNOWN_WORK_STATUS_CODES: Record<string, string> = {
+  waiting: "waiting",
+  "대기": "waiting",
   open: "open",
   active: "open",
   "in progress": "open",
   "진행": "open",
   "진행 중": "open",
   waiting_human: "waiting_human",
-  waiting: "waiting_human",
   pending: "waiting_human",
   "awaiting review": "waiting_human",
   "확인 대기": "waiting_human",
-  "대기": "waiting_human",
   escalated_human: "escalated_human",
   escalated: "escalated_human",
   "사람 개입": "escalated_human",
@@ -623,8 +625,45 @@ export function extractLedgerDueSchedule(
     const description = truncateText(item.note, MAX_QUEUE_DESCRIPTION_LENGTH)
     const docLink = pickLedgerDocLink(item.resultLinks)
     const dueDate = strictDateOnly(item.dueDate)
+    const projectedDates = Array.isArray(item.projectedDates)
+      ? item.projectedDates.map((d) => strictDateOnly(d)).filter((d): d is string => Boolean(d))
+      : []
 
-    if (dueDate) {
+    if (projectedDates.length > 0) {
+      for (const pDate of projectedDates) {
+        workItems.push({
+          id: `${id}:${pDate}`,
+          title,
+          issue: "",
+          status,
+          rawStatus,
+          kind: "work_document",
+          completed,
+          cancelled,
+          overdue: overdue && (!dueDate || pDate <= dueDate),
+          hasDates: true,
+          startDate: pDate,
+          endDate: pDate,
+          dueDate: pDate,
+          startSource: "ledger.due",
+          endSource: "ledger.due",
+          dueSource: "ledger.due",
+          dateSources: ["ledger.due"],
+          milestoneId: null,
+          milestoneName: null,
+          parentGroupId: null,
+          parentGroupName: null,
+          assignee,
+          tasks: [],
+          taskTotal: 0,
+          taskDone: 0,
+          docLink,
+          attemptCount: 0,
+          description,
+          openEnded: false,
+        })
+      }
+    } else if (dueDate) {
       workItems.push({
         id,
         title,

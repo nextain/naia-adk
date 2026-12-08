@@ -50,6 +50,13 @@ import { openRegularFile, readRegularFile } from "../publish-files.js"
 import { appendDocEditHistory } from "../doc-edit-history.js"
 import { DOC_ASSET_BODY_LIMIT, directoryFdPath, DocAssetError, saveDocAsset } from "../doc-assets.js"
 import { isLedgerRequestAllowed, queryPortalWorkLedger, type LedgerQueryParams } from "../work-ledger-portal.js"
+import {
+  createPortalWorkLedgerItem,
+  LedgerWriteError,
+  patchPortalWorkLedgerItem,
+  type CreateLedgerItemInput,
+  type PatchLedgerItemInput,
+} from "../work-ledger-write.js"
 import { messengerEnabled, evaluateAgentPostGuard, type MessengerPostGuardOptions } from "./portal-messenger.js"
 import {
   clampDateRange,
@@ -3933,7 +3940,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     }
   })
 
-  // GET /api/portal/ledger (읽기 전용 업무 장부 조회)
+  // GET /api/portal/ledger (업무 장부 조회)
   app.get("/ledger", async (req, reply) => {
     if (!isLedgerRequestAllowed(req.headers, (req as any).trust)) {
       return reply.code(403).send({ error: "Forbidden" })
@@ -3944,6 +3951,65 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       query,
     })
     return reply.header("cache-control", "no-store").send(data)
+  })
+
+  // POST /api/portal/ledger (작업 카드 등록 — 일정 정보 필수 포함)
+  app.post("/ledger", async (req, reply) => {
+    if (isPublicProxyRequest(req)) {
+      return reply.code(403).send({ error: "Forbidden" })
+    }
+    if (!checkWriteSecurity(req, reply, true)) return
+    const body = (req.body || {}) as CreateLedgerItemInput
+    try {
+      const created = await createPortalWorkLedgerItem(root, body)
+      return reply.code(201).header("cache-control", "no-store").send(created)
+    } catch (err) {
+      if (err instanceof LedgerWriteError) {
+        return reply.code(err.statusCode).send({ error: err.code, message: err.message })
+      }
+      throw err
+    }
+  })
+
+  // PATCH /api/portal/ledger/:role/:id (상태 전이 · 반복 회차 시작/종료 · 일정 메타 수정)
+  app.patch("/ledger/:role/:id", async (req, reply) => {
+    if (isPublicProxyRequest(req)) {
+      return reply.code(403).send({ error: "Forbidden" })
+    }
+    if (!checkWriteSecurity(req, reply, true)) return
+    const { role, id } = req.params as { role: string; id: string }
+    const body = (req.body || {}) as PatchLedgerItemInput
+    try {
+      const updated = await patchPortalWorkLedgerItem(root, role, id, body)
+      return reply.header("cache-control", "no-store").send(updated)
+    } catch (err) {
+      if (err instanceof LedgerWriteError) {
+        return reply.code(err.statusCode).send({ error: err.code, message: err.message })
+      }
+      throw err
+    }
+  })
+
+  // PATCH /api/portal/ledger/:id (body.role 필수; 누락 시 409)
+  app.patch("/ledger/:id", async (req, reply) => {
+    if (isPublicProxyRequest(req)) {
+      return reply.code(403).send({ error: "Forbidden" })
+    }
+    if (!checkWriteSecurity(req, reply, true)) return
+    const { id } = req.params as { id: string }
+    const body = (req.body || {}) as PatchLedgerItemInput
+    if (typeof body.role !== "string" || !body.role.trim()) {
+      return reply.code(409).send({ error: "ROLE_REQUIRED", message: "role is required for PATCH /ledger/:id" })
+    }
+    try {
+      const updated = await patchPortalWorkLedgerItem(root, body.role.trim(), id, body)
+      return reply.header("cache-control", "no-store").send(updated)
+    } catch (err) {
+      if (err instanceof LedgerWriteError) {
+        return reply.code(err.statusCode).send({ error: err.code, message: err.message })
+      }
+      throw err
+    }
   })
 
   // GET /api/portal/docs — overlay entries: dashboard edits that survive git resets.
