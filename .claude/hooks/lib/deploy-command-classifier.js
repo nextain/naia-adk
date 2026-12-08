@@ -118,25 +118,29 @@ function gateSkipRubyCharOrGlobal(src, idx) {
 		if (nxt === "\\") {
 			if (idx + 2 >= src.length) return idx + 1;
 			let j = idx + 2;
+			while (j < src.length) {
+				if ((src[j] === "C" || src[j] === "M") && src[j + 1] === "-") {
+					j += 2;
+					if (src[j] === "\\" && j + 1 < src.length) { j++; continue; }
+					return j < src.length ? j : src.length - 1;
+				}
+				if (src[j] === "c" && j + 1 < src.length) {
+					j += 1;
+					if (src[j] === "\\" && j + 1 < src.length) { j++; continue; }
+					return j < src.length ? j : src.length - 1;
+				}
+				break;
+			}
 			if (src[j] === "u" && src[j + 1] === "{") {
 				const close = src.indexOf("}", j + 2);
 				return close >= 0 ? close : src.length - 1;
 			}
-			if ((src[j] === "C" || src[j] === "M") && src[j + 1] === "-") {
-				j += 2;
-				if (src[j] === "\\" && j + 1 < src.length) j++;
-				return j < src.length ? j : src.length - 1;
-			}
-			if (src[j] === "c" && j + 1 < src.length) {
-				j += 1;
-				if (src[j] === "\\" && j + 1 < src.length) j++;
-				return j < src.length ? j : src.length - 1;
-			}
 			if (src[j] === "x") {
-				while (j + 1 < src.length && j - (idx + 2) < 2 && /[0-9a-fA-F]/.test(src[j + 1])) j++;
+				const xStart = j;
+				while (j + 1 < src.length && j - xStart < 2 && /[0-9a-fA-F]/.test(src[j + 1])) j++;
 				return j;
 			}
-			return j;
+			return j < src.length ? j : src.length - 1;
 		}
 		if (!/\w/.test(nxt) || idx + 2 >= src.length || !/\w/.test(src[idx + 2])) return idx + 1;
 	}

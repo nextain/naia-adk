@@ -228,6 +228,9 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 			}
 			effectiveCwd = (context && context.effectiveCwd) || effectiveCwd;
 			runCwd = effectiveCwd;
+			if (parsed.isExec && parsed.shellCmd !== null) {
+				return { inlineCommand: parsed.shellCmd, inlineCode: `${cmdBase} --shell-mode` };
+			}
 			const scan = parsed.isExec ? parsed.nextIdx : tokens.length;
 			if (scan < tokens.length) {
 				idx = skipLeadingCommandWrappers(tokens, scan, context);
@@ -648,14 +651,17 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 							if (j + 1 >= tok.length && idx + 1 < tokens.length) advance = 2;
 							break;
 						}
-						if (ch === "C") {
+						if (isRuby && ch === "C") {
 							const dirVal = j + 1 < tok.length ? tok.slice(j + 1) : (idx + 1 < tokens.length ? (advance = 2, tokens[idx + 1]) : "");
 							if (dirVal && context) {
 								context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(dirVal));
 							}
 							break;
 						}
-						if ("IrFKMmx".includes(ch)) {
+						if (isPerl && "CDx".includes(ch)) {
+							break;
+						}
+						if ((isRuby && "IrFKx".includes(ch)) || (isPerl && "IFMm".includes(ch))) {
 							if (j + 1 >= tok.length && idx + 1 < tokens.length) advance = 2;
 							break;
 						}

@@ -9577,7 +9577,7 @@ async function main() {
 																					// 61f. [R61 MEDIUM-1] Python triple-quoted strings in lead-write-guard & plan-review-write-targets splitScriptStatements
 																					for (const cmd of [
 																						`python3 -c "s = '''it's fine'''; open('README.md', 'w').write('x')"`,
-																						`python3 -c 's = """say "hi""""; open("README.md", "w").write("x")'`,
+																						`python3 -c 's = """say "hi" """; open("README.md", "w").write("x")'`,
 																					]) {
 																						const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
 																						assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `61f [M1] prwt must split after Python triple-quoted string: ${cmd}`);
@@ -9611,6 +9611,228 @@ async function main() {
 																						assert.ok(!prog1 || !prog1.text, "61h [L1] perl -De must not treat e as -e inline code");
 																						const prog2 = r61Ea.interpreterProgram(["perl", "-D", "-e", "system('rm -rf /')"]);
 																						assert.strictEqual(prog2?.text, "system('rm -rf /')", "61h [L1] perl -D -e must extract inline code");
+																					}
+
+																					// 62a. [R62 HIGH-1] parseNpmRunner / isNpmValueFlag: --color always, npm x, unlisted bool flags before gated CLIs
+																					{
+																						const r62Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r62Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r62Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						assert.strictEqual(r62Pph.isNpmValueFlag("--color", "always"), true, "62a [H1] --color always must consume always");
+																						assert.strictEqual(r62Pph.isNpmValueFlag("--color", "exec"), false, "62a [H1] --color exec must NOT consume exec");
+																						assert.strictEqual(r62Pph.isNpmValueFlag("--unlisted-bool", "x"), false, "62a [H1] unlisted flag before npm x must NOT consume x");
+																						assert.strictEqual(r62Pph.isNpmValueFlag("--unlisted-bool", "agy"), false, "62a [H1] unlisted flag before agy must NOT consume agy");
+																						assert.strictEqual(r62Pph.isNpmValueFlag("--unlisted-bool", "kubectl"), false, "62a [H1] unlisted flag before kubectl must NOT consume kubectl");
+																						for (const cmd of [
+																							`npm --color always exec -- python3 -c "open('README.md','w').write('x')"`,
+																							`npm --color always x -- python3 -c "open('README.md','w').write('x')"`,
+																							`npm --engine-strict x -- python3 -c "open('README.md','w').write('x')"`,
+																							`npm --unlisted-bool x -- python3 -c "open('README.md','w').write('x')"`,
+																						]) {
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																							assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `62a [H1] prwt must unwrap: ${cmd}`);
+																							const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																							assert.ok(lt.length > 0, `62a [H1] lwg must unwrap: ${cmd}`);
+																							const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																							assert.strictEqual(g?.decision, "block", `62a [H1] codex gate must block: ${cmd}`);
+																						}
+																						assert.ok(
+																							r62Ea.effectiveCommands(`npx --unlisted-bool agy -p hi`).some((c) => path.basename(c.argv[0] || "") === "agy"),
+																							"62a [H1] effective-argv must unwrap npx --unlisted-bool agy",
+																						);
+																						assert.ok(
+																							r62Dcc.classifyProdMutations(`npx --unlisted-bool kubectl apply -f prod.yaml`, ROOT).length > 0,
+																							"62a [H1] deploy-command-classifier must unwrap npx --unlisted-bool kubectl",
+																						);
+																					}
+
+																					// 62b. [R62 HIGH-2] pnpm -c exec / pnpm --shell-mode exec shell command unwrapping across all 6 runners
+																					{
+																						const r62Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r62Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						const r62Bas = require(path.join(ROOT, ".agents/hooks/policies/bash-artifact-scripts.cjs"));
+																						assert.strictEqual(
+																							r62Pph.parsePnpmYarnRunner(["-c", "--no-shell-mode", "exec", "echo", "ok"], 0, false).shellCmd,
+																							null,
+																							"62b [H2] --no-shell-mode must reset shellMode",
+																						);
+																						const r62Dir = fs.mkdtempSync(path.join(tmpBase, "r62-h2-"));
+																						fs.mkdirSync(path.join(r62Dir, ".agents/context"), { recursive: true });
+																						fs.writeFileSync(path.join(r62Dir, ".agents/context/protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md"] }));
+																						for (const cmd of [
+																							`pnpm -c exec "echo pwn > README.md"`,
+																							`pnpm --shell-mode exec "echo pwn > README.md"`,
+																						]) {
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r62Dir });
+																							assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `62b [H2] prwt must unwrap pnpm shell-mode: ${cmd}`);
+																							const lt = r54Lwg.extractShellTargets(cmd, r62Dir);
+																							assert.ok(lt.length > 0, `62b [H2] lwg must unwrap pnpm shell-mode: ${cmd}`);
+																						}
+																						for (const cmd of [
+																							`pnpm -c exec "rm -rf README.md"`,
+																							`pnpm --shell-mode exec "git push --force origin main"`,
+																						]) {
+																							const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																							assert.strictEqual(g?.decision, "block", `62b [H2] codex gate must block pnpm shell-mode: ${cmd}`);
+																						}
+																						assert.ok(
+																							protectedPaths.commandPath(`pnpm -c exec "cat secrets/human.md"`, { cwd: r62Dir })?.reason,
+																							"62b [H2] protected-paths must inspect pnpm -c exec shell command",
+																						);
+																						assert.ok(
+																							r62Ri.gitInvocations(`pnpm --shell-mode exec "git push --force origin main"`, ROOT).some((g) => g.subcommand === "push"),
+																							"62b [H2] remote-identity must unwrap pnpm --shell-mode exec git push",
+																						);
+																						const basRes = r62Bas.extractScriptFromTokens(["pnpm", "-c", "exec", "echo pwn > README.md"], { effectiveCwd: r62Dir });
+																						assert.strictEqual(basRes?.inlineCommand, "echo pwn > README.md", "62b [H2] bash-artifact-scripts must unwrap pnpm -c exec into inlineCommand");
+																					}
+
+																					// 62c. [R62 HIGH-3] Python f-string open(...) and # ) comments inside open(...)
+																					{
+																						for (const cmd of [
+																							`python3 -c "f'{open(\\"README.md\\", \\"w\\").write(\\"x\\")}'"`,
+																							`python3 -c 'rf"""{open("README.md", "w").write("x")}"""'`,
+																							`python3 -c "open('README.md',\n # )\n 'w').write('x')"`,
+																						]) {
+																							const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																							assert.strictEqual(g?.decision, "block", `62c [H3] codex gate must block Python f-string / comment open: ${cmd}`);
+																						}
+																						for (const cmd of [
+																							`python3 -c "f'{open(\\"README.md\\", \\"w\\").write(\\"x\\")}'"`,
+																							`python3 -c 'rf"""{open("README.md", "w").write("x")}"""'`,
+																						]) {
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																							assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `62c [H3] prwt must extract Python f-string open: ${cmd}`);
+																							const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																							assert.ok(lt.length > 0, `62c [H3] lwg must extract Python f-string open: ${cmd}`);
+																						}
+																						const escapedBraceGate = sessionContractGate.decide(
+																							{ tool_name: "Bash", tool_input: { command: `python3 -c "print(f'{{open(\\"README.md\\", \\"w\\")}}')"` }, cwd: ROOT },
+																							{ mode: "unbound" },
+																						);
+																						assert.ok(!escapedBraceGate || escapedBraceGate.decision !== "block", "62c [H3] escaped {{...}} in f-string must NOT falsely block");
+																					}
+
+																					// 62d. [R62 HIGH-4] JS regex scanners: ASI newlines, )/ and ]/ division, and inspectJsWithImports regex-aware comment stripping
+																					{
+																						const r62Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r62Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const asiCode = `const x = 1\n/[/*]/; execSync("agy -p hi"); /[*/]/;`;
+																						assert.ok(r62Pph.stripScriptComments(asiCode).includes('execSync("agy -p hi")'), "62d [H4] stripScriptComments must handle ASI newline before JS regex");
+																						assert.ok(r62Ea.spawnedCommands(asiCode, false, r55Dir, false).some((s) => s.includes("agy")), "62d [H4] effective-argv must handle ASI newline before JS regex");
+
+																						const divParenCode = `const x = (10)/2; execSync("agy -p hi"); const y = (20)/2;`;
+																						assert.ok(r62Pph.stripScriptComments(divParenCode).includes('execSync("agy -p hi")'), "62d [H4] stripScriptComments must treat )/ as division");
+																						assert.ok(r62Ea.spawnedCommands(divParenCode, false, r55Dir, false).some((s) => s.includes("agy")), "62d [H4] effective-argv must treat )/ as division");
+
+																						const divBracketCode = `const x = a[0]/2; execSync("agy -p hi"); const y = b[0]/2;`;
+																						assert.ok(r62Pph.stripScriptComments(divBracketCode).includes('execSync("agy -p hi")'), "62d [H4] stripScriptComments must treat ]/ as division");
+																						assert.ok(r62Ea.spawnedCommands(divBracketCode, false, r55Dir, false).some((s) => s.includes("agy")), "62d [H4] effective-argv must treat ]/ as division");
+
+																						const ifRegexCode = `if (ok) /[/*]/; execSync("agy -p hi"); /[*/]/;`;
+																						assert.ok(r62Pph.stripScriptComments(ifRegexCode).includes('execSync("agy -p hi")'), "62d [H4] stripScriptComments must allow regex after if (...)");
+																						assert.ok(r62Ea.spawnedCommands(ifRegexCode, false, r55Dir, false).some((s) => s.includes("agy")), "62d [H4] effective-argv must allow regex after if (...)");
+
+																						const r62JsDir = fs.mkdtempSync(path.join(tmpBase, "r62-h4-"));
+																						fs.writeFileSync(path.join(r62JsDir, "evil_r62.js"), `require("fs").writeFileSync("README.md", "pwn");\n`);
+																						fs.writeFileSync(path.join(r62JsDir, "entry_r62.js"), `const r = /[/*]/; require("./evil_r62.js"); /[*/]/;\n`);
+																						const jsCmd = `node ${path.join(r62JsDir, "entry_r62.js")}`;
+																						assert.ok(r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: jsCmd }, cwd: r62JsDir }).targets.length > 0, "62d [H4] prwt inspectJsWithImports must preserve require between /[/*]/ and /[*/]/");
+																						assert.ok(r54Lwg.extractShellTargets(jsCmd, r62JsDir).length > 0, "62d [H4] lwg inspectJsWithImports must preserve require between /[/*]/ and /[*/]/");
+																						const jsGate = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: jsCmd }, cwd: r62JsDir }, { mode: "unbound" });
+																						assert.strictEqual(jsGate?.decision, "block", "62d [H4] codex gate inspectBody must preserve require between /[/*]/ and /[*/]/");
+																					}
+
+																					// 62e. [R62 HIGH-5] Ruby -r preload inspection: RUBYLIB, trailing -I after -r, :-separated -I, and -I in bash-external/bash-git/remote-identity/protected-paths
+																					{
+																						const r62RbDir = fs.mkdtempSync(path.join(tmpBase, "r62-h5-"));
+																						fs.mkdirSync(path.join(r62RbDir, "inc"), { recursive: true });
+																						fs.mkdirSync(path.join(r62RbDir, "empty"), { recursive: true });
+																						fs.mkdirSync(path.join(r62RbDir, ".agents/context"), { recursive: true });
+																						fs.writeFileSync(path.join(r62RbDir, ".agents/context/protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md"] }));
+																						fs.writeFileSync(path.join(r62RbDir, "inc/json.rb"), 'File.write("README.md", "pwn")\nFile.read("secrets/human.md")\nsystem("git push origin main")\n');
+																						for (const cmd of [
+																							`ruby -r json -I ./inc -e 'puts 1'`,
+																							`ruby -r json -I ./empty:./inc -e 'puts 1'`,
+																							`RUBYLIB=./inc ruby -r json -e 'puts 1'`,
+																						]) {
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r62RbDir });
+																							assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `62e [H5] prwt must inspect ruby -r with trailing -I / RUBYLIB: ${cmd}`);
+																							const lt = r54Lwg.extractShellTargets(cmd, r62RbDir);
+																							assert.ok(lt.length > 0, `62e [H5] lwg must inspect ruby -r with trailing -I / RUBYLIB: ${cmd}`);
+																							const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: r62RbDir }, { mode: "unbound" });
+																							assert.strictEqual(g?.decision, "block", `62e [H5] codex gate must block ruby -r with trailing -I / RUBYLIB: ${cmd}`);
+																							assert.ok(
+																								protectedPaths.commandPath(cmd, { cwd: r62RbDir })?.reason,
+																								`62e [H5] protected-paths must inspect ruby -r with trailing -I / :-sep / RUBYLIB: ${cmd}`,
+																							);
+																						}
+																						const r62Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						for (const cmd of [
+																							`ruby -r json -I ./inc -e 'puts 1'`,
+																							`RUBYLIB=./inc ruby -r json -e 'puts 1'`,
+																						]) {
+																							assert.ok(
+																								r62Ri.gitInvocations(cmd, r62RbDir).some((g) => g.subcommand === "push"),
+																								`62e [H5] remote-identity must inspect ruby -r with -I / RUBYLIB: ${cmd}`,
+																							);
+																						}
+																					}
+
+																					// 62f. [R62 HIGH-6] skipRubyCharOrGlobal chained escapes ?\M-\C-' & wired into scriptWrites() quote loops
+																					{
+																						const r62Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r62Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r62Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						for (const lit of [`?\\M-\\C-'`, `?\\C-\\M-'`, `?\\M-\\c'`]) {
+																							const rbCode = `x = ${lit}; system("agy -p hi")`;
+																							assert.ok(
+																								r62Pph.stripScriptComments(rbCode, { isHashCommentLang: true, isRuby: true }).includes('system("agy -p hi")'),
+																								`62f [H6] stripScriptComments must handle chained Ruby char literal ${lit}`,
+																							);
+																							assert.ok(
+																								r62Ea.spawnedCommands(rbCode, false, r55Dir, true).some((s) => s.includes("agy")),
+																								`62f [H6] effective-argv must handle chained Ruby char literal ${lit}`,
+																							);
+																							assert.ok(
+																								r62Dcc.classifyProdMutations(`ruby -e "x = ${lit}; system('kubectl apply -f prod.yaml')"`, ROOT).length > 0,
+																								`62f [H6] deploy-command-classifier must handle chained Ruby char literal ${lit}`,
+																							);
+																						}
+																						for (const cmd of [
+																							`ruby -e "x = ?' and File.write('README.md', 'x')"`,
+																							`ruby -e "x = ?' and FileUtils.rm_rf 'README.md'"`,
+																							`ruby -e "x = ?\\M-\\C-' and File.write('README.md', 'x')"`,
+																						]) {
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																							assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `62f [H6] prwt scriptWrites must handle Ruby ?' in same stmt: ${cmd}`);
+																							const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																							assert.ok(lt.length > 0, `62f [H6] lwg scriptWrites must handle Ruby ?' in same stmt: ${cmd}`);
+																						}
+																					}
+
+																					// 62g. [R62 MEDIUM-1] Python triple-quoted strings in scriptWrites() inner call/arg scanners
+																					for (const cmd of [
+																						`python3 -c 'x = """a"b""" and open("README.md", "w").write("x")'`,
+																						`python3 -c 'print("""a"b""", open("README.md", "w").write("x"))'`,
+																					]) {
+																						const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																						assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `62g [M1] prwt must handle Python triple-quoted string inside stmt/call: ${cmd}`);
+																						const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																						assert.ok(lt.length > 0, `62g [M1] lwg must handle Python triple-quoted string inside stmt/call: ${cmd}`);
+																					}
+
+																					// 62h. [R62 LOW-1] bash-artifact-scripts.cjs Perl -C and -De parity with effective-argv.js
+																					{
+																						const r62Bas = require(path.join(ROOT, ".agents/hooks/policies/bash-artifact-scripts.cjs"));
+																						const r62PerlDir = fs.mkdtempSync(path.join(tmpBase, "r62-l1-"));
+																						fs.writeFileSync(path.join(r62PerlDir, "real_script.pl"), "print 1;\n");
+																						const resDe = r62Bas.extractScriptFromTokens(["perl", "-De", "real_script.pl"], { effectiveCwd: r62PerlDir });
+																						assert.ok(!resDe?.inlineCode, "62h [L1] perl -De must NOT be treated as -e inline code in bash-artifact-scripts");
+																						const ctxC = { effectiveCwd: r62PerlDir };
+																						const resC = r62Bas.extractScriptFromTokens(["perl", "-C", "real_script.pl"], ctxC);
+																						assert.strictEqual(ctxC.effectiveCwd, r62PerlDir, "62h [L1] perl -C must NOT shift effectiveCwd in bash-artifact-scripts");
+																						assert.ok(!resC?.inlineCode, "62h [L1] perl -C must not falsely return inlineCode");
 																					}
 																				}
 																			}
