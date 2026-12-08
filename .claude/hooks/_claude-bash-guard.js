@@ -50,7 +50,7 @@ async function runBashGuard(policy, opts) {
 		process.exit(0);
 	}
 
-	const command = data.tool_input?.command || "";
+	const command = data.tool_input?.command ?? data.tool_input?.cmd ?? "";
 
 	const decision = await policy(command, data);
 	if (decision && decision.reason) {

@@ -175,16 +175,17 @@ function parseShellClauses(command) {
 		}
 		const current = cases.at(-1);
 		if (current?.phase === "head") {
-			if (t.value === "in") { hide(current.start,t.end); current.phase = "pattern"; current.start = t.end; current.end=patternEnd(t.end); }
+			if (t.value === "in") { hide(current.start,t.end); current.phase = "pattern"; current.start = t.end; current.end=patternEnd(t.end); commandPosition = true; }
 			continue;
 		}
 		if (current?.phase === "pattern") {
-			if (t.value === "esac") { hide(current.start,t.start); cases.pop(); commandPosition = true; continue; }
-			if (t.value === ")" && t.start === current.end) { hide(current.start,t.end); current.phase = "body"; commandPosition = true; }
+			if (t.value === "esac" && commandPosition) { hide(current.start,t.start); cases.pop(); commandPosition = true; continue; }
+			if (t.value === ")" && t.start === current.end) { hide(current.start,t.end); current.phase = "body"; commandPosition = true; continue; }
+			if (!t.op || t.value === "(") commandPosition = false;
 			continue;
 		}
 		if (t.value === "case" && commandPosition) { cases.push({phase:"head",start:t.start}); continue; }
-		if (t.value === "esac" && current) { cases.pop(); commandPosition = true; continue; }
+		if (t.value === "esac" && current && commandPosition) { cases.pop(); commandPosition = true; continue; }
 		if (current && /^(?:;;|;&|;;&)$/.test(t.value)) { current.phase = "pattern"; current.start = t.end; current.end=patternEnd(t.end); commandPosition = true; continue; }
 		commandPosition = t.op || /^(?:if|then|elif|else|do|while|until|!|\{)$/.test(t.value);
 	}
@@ -3405,7 +3406,8 @@ function unwrapWorkerLauncherArgv(argv) {
 			let k = 1;
 			let sawUnknownFlag = false;
 			while (k < cur.length && cur[k].startsWith("-")) {
-				if (INTERP_PRELOAD_FLAGS.has(cur[k]) || INTERP_PRELOAD_EQ_RE.test(cur[k])) return cur;
+				if (INTERP_PRELOAD_FLAGS.has(cur[k])) { k += 2; continue; }
+				if (INTERP_PRELOAD_EQ_RE.test(cur[k])) { k++; continue; }
 				if (valSet.has(cur[k])) k += 2;
 				else if (/^(?:-e|--eval|-p|--print|--test)$/.test(cur[k])) return cur;
 				else if (cur[k] === "--") { k++; break; }
@@ -3955,7 +3957,7 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			while (i < tokens.length) {
 				const f = tokens[i];
 				if (f === "--") { i++; break; }
-				if (f === "-u" || f === "--unset" || f === "-C" || f === "--chdir") {
+				if (f === "-u" || f === "--unset" || f === "-C" || f === "--chdir" || f === "-a" || f === "--argv0") {
 					i += 2;
 					continue;
 				}
@@ -4120,9 +4122,16 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			continue;
 		}
 		if (base === "tmux" && tokens[i + 1]) {
-			const sub = tokens[i + 1];
-			if (/^(?:new|new-session|new-window|neww|split-window|splitw|respawn-pane|respawnp|respawn-window|respawnw)$/.test(sub)) {
-				let k = i + 2;
+			let tIdx = i + 1;
+			while (tIdx < tokens.length && tokens[tIdx].startsWith("-")) {
+				const tf = tokens[tIdx];
+				if (tf === "--") { tIdx++; break; }
+				if (/^-(?:L|S|f|T)$/.test(tf)) { tIdx += 2; continue; }
+				tIdx++;
+			}
+			const sub = tokens[tIdx];
+			if (sub && /^(?:new|new-session|new-window|neww|split-window|splitw|respawn-pane|respawnp|respawn-window|respawnw)$/.test(sub)) {
+				let k = tIdx + 1;
 				let isDetached = sub !== "new" && sub !== "new-session";
 				while (k < tokens.length && tokens[k].startsWith("-")) {
 					const f = tokens[k];
@@ -4142,7 +4151,7 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 				}
 			}
 			if (sub === "send-keys" || sub === "send") {
-				let k = i + 2;
+				let k = tIdx + 1;
 				while (k < tokens.length && tokens[k].startsWith("-")) {
 					if (tokens[k] === "--") { k++; break; }
 					if (/^-[tN]$/.test(tokens[k])) k += 2;
@@ -4156,7 +4165,7 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 				return { rest: [], detach };
 			}
 			if (sub === "run-shell" || sub === "run") {
-				let k = i + 2;
+				let k = tIdx + 1;
 				while (k < tokens.length && tokens[k].startsWith("-")) {
 					if (tokens[k] === "--") { k++; break; }
 					if (/^-[tcd]$/.test(tokens[k])) k += 2;
@@ -4176,7 +4185,7 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			while (k < tokens.length && tokens[k].startsWith("-")) {
 				const f = tokens[k];
 				if (f === "--") { k++; break; }
-				if (/^-[A-Za-z]*d[A-Za-z]*m[A-Za-z]*$/.test(f) || f === "-d" || f === "-m") detachedScreen = true;
+				if (/^-[A-Za-z]*[dD][A-Za-z]*m[A-Za-z]*$/.test(f) || /^-[A-Za-z]*m[A-Za-z]*[dD][A-Za-z]*$/.test(f) || f === "-d" || f === "-D" || f === "-m") detachedScreen = true;
 				if (f === "-X" && tokens[k + 1] === "stuff" && tokens[k + 2]) {
 					stuffIdx = k + 2;
 					break;

@@ -19,7 +19,12 @@ function uncommittedArtifact(command, data, opts) {
 
 	const baseCwd = (opts && opts.cwd) || (data && data.cwd) || process.cwd();
 	const artifactExts = loadArtifactExtensions(baseCwd, opts);
-	const segments = splitShellSegments(command);
+	const segments = [...splitShellSegments(command)];
+	if (core.extractExecutableSubstitutions) {
+		for (const sub of core.extractExecutableSubstitutions(command)) {
+			segments.push(...splitShellSegments(sub));
+		}
+	}
 
 	let effectiveCwd = path.resolve(baseCwd);
 	const cwdStack = [];

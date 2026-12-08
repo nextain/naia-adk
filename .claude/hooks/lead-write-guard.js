@@ -274,6 +274,19 @@ function splitScriptStatements(src) {
 			cur += ch;
 			continue;
 		}
+		if (ch === "/" && src[i + 1] === "/") {
+			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
+			continue;
+		}
+		if (ch === "/" && src[i + 1] === "*") {
+			const end = src.indexOf("*/", i + 2);
+			i = end < 0 ? src.length - 1 : end + 1;
+			continue;
+		}
+		if (ch === "#" && src[i - 1] !== ".") {
+			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
+			continue;
+		}
 		if (ch === "(") { paren++; cur += ch; continue; }
 		if (ch === ")") { if (paren > 0) paren--; cur += ch; continue; }
 		if (ch === "[") { bracket++; cur += ch; continue; }
@@ -632,10 +645,10 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 	};
 	const heredocs = clause.heredocs || (clause.clause && clause.clause.heredocs);
 	for (const [p] of writtenPaths(argv, dir, command, clause.dirKnown, heredocs, new Map(), clause.redirDir ?? dir, clause.redirDirKnown ?? clause.dirKnown)) t.push({ path: p, wholeWorktreeRemove: false });
-	if (head === "rm") {
+	if (head === "rm" || head === "rmdir") {
 		const dd = argv.indexOf("--");
 		const flags = (dd >= 0 ? argv.slice(1, dd) : argv.slice(1)).filter((a) => a.startsWith("-"));
-		const rec = flags.some((f) => f === "--recursive" || (/^-[A-Za-z]+$/.test(f) && (f.includes("r") || f.includes("R"))));
+		const rec = head === "rmdir" || flags.some((f) => f === "--recursive" || (/^-[A-Za-z]+$/.test(f) && (f.includes("r") || f.includes("R"))));
 		nonFlags(argv).forEach((w) => add(w, rec));
 	}
 	if (head === "shred" || head === "unlink") nonFlags(argv).forEach((w) => add(w));
@@ -708,6 +721,18 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 	if (head === "mv") {
 		nonFlags(argv, 1, new Set(["-S", "--suffix"])).forEach((w) => add(w));
 		for (const td of parseGnuTargetDirectoryArgs(argv.slice(1), true).targetDirs) add(td);
+	}
+	if (head === "cp" || head === "ln" || head === "install") {
+		let targetDir = null;
+		for (let i = 1; i < argv.length; i++) {
+			if ((argv[i] === "-t" || argv[i] === "--target-directory") && argv[i + 1]) targetDir = argv[++i];
+			else if (argv[i].startsWith("--target-directory=")) targetDir = argv[i].slice("--target-directory=".length);
+		}
+		if (targetDir) add(targetDir, true);
+		else {
+			const pos = nonFlags(argv, 1, new Set(["-S", "--suffix", "-m", "--mode", "-o", "--owner", "-g", "--group"]));
+			if (pos.length >= 2) add(pos[pos.length - 1]);
+		}
 	}
 	if (head === "sed" || head === "perl" || head === "ruby" || AWK_HEADS.has(head)) {
 		const isAwk = AWK_HEADS.has(head);
@@ -998,4 +1023,13 @@ if (require.main === module) {
 	try { main(); } catch (e) { try { guard.audit({ event: "guard-error", error: String(e && e.message || e).slice(0, 200) }); } catch {} }
 }
 
-module.exports = { guideMessage };
+function extractShellTargets(command, cwd = process.cwd()) {
+	const clauses = effectiveCommands(String(command || ""), cwd);
+	const targets = [];
+	for (let i = 0; i < clauses.length; i++) {
+		targets.push(...clauseTargets(clauses[i], String(command || ""), 0, new Set(), clauses, i, cwd));
+	}
+	return targets;
+}
+
+module.exports = { guideMessage, clauseTargets, extractShellTargets };

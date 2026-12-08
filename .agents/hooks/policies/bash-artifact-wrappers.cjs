@@ -41,6 +41,18 @@ const NODE_TWO_ARG_FLAGS = new Set([
 	"--localstorage-file",
 	"--conditions",
 	"-C",
+	"--title",
+	"--redirect-warnings",
+	"--diagnostic-dir",
+	"--heapsnapshot-signal",
+	"--max-http-header-size",
+	"--icu-data-dir",
+	"--openssl-config",
+	"--tls-cipher-list",
+	"--v8-pool-size",
+	"--report-directory",
+	"--report-filename",
+	"--report-signal",
 ]);
 
 const XARGS_TWO_ARG_FLAGS = new Set([
@@ -99,7 +111,7 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 	let idx = startIdx;
 	while (idx < tokens.length) {
 		const t = tokens[idx];
-		if (t === "(" || t === "{" || t === "!" || t === "command" || t === "builtin" || t === "exec") {
+		if (t === "(" || t === "{" || t === "!" || t === "command" || t === "builtin" || t === "exec" || t === "if" || t === "then" || t === "elif" || t === "else" || t === "do") {
 			idx++;
 			continue;
 		}
@@ -185,7 +197,7 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 			}
 			continue;
 		}
-		if (base === "nohup" || base === "time") {
+		if (base === "nohup" || base === "time" || base === "setsid") {
 			idx++;
 			while (idx < tokens.length && tokens[idx].startsWith("-")) {
 				if (tokens[idx] === "--") {

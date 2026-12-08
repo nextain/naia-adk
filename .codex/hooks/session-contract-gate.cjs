@@ -248,7 +248,7 @@ function entrypointMutationOutsideHelper(toolName, toolInput, cwd) {
 		return fileMutationTargets(toolInput).some((target) => entrypointTarget(target, cwd));
 	}
 	if (normalized !== "shell") return false;
-	const command = String(toolInput?.command || "").trim();
+	const command = String(toolInput?.command ?? toolInput?.cmd ?? "").trim();
 	if (readOnlyShell(command, cwd)) return false;
 	const dedicatedHelper = /^node\s+(?:"[^"]*\/\.claude\/hooks\/sync-entry-points\.js"|(?:[^\s"']*\/)?\.claude\/hooks\/sync-entry-points\.js)\s+--apply\s+(?:"[^"]+"|'[^']+'|\S+)\s*$/;
 	if (dedicatedHelper.test(command)) return false;
@@ -2333,7 +2333,7 @@ function commitCarriesDeletion(statement, cwd) {
  */
 function routineCommandAllowed(toolName, toolInput, cwd) {
 	if (normalizedToolName(toolName) !== "shell") return false;
-	const command = String(toolInput?.command || "").trim();
+	const command = String(toolInput?.command ?? toolInput?.cmd ?? "").trim();
 	if (!command) return false;
 	const projectRoot = sessionContract.findProjectRoot(cwd);
 	if (!projectRoot) return false;
@@ -2383,7 +2383,7 @@ function routineCommandAllowed(toolName, toolInput, cwd) {
  * allowed: the harness exists to stop drift into irreversible actions, not
  * to out-guess a shell.
  */
-const SHELL_INTERPRETERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "ash"]);
+const SHELL_INTERPRETERS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);
 const WRAPPER_HEADS = new Set([
 	"command", "env", "chrt", "nice", "nohup", "stdbuf", "timeout", "ionice", "exec", "builtin", "time",
 	"setsid", "busybox", "toybox", "sudo", "doas", "flock", "xargs", "systemd-run",
@@ -2470,7 +2470,7 @@ function wrapperFlagTakesValue(head, flag) {
 	return Boolean(opts && opts.has(flag));
 }
 
-function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignments = null) {
+function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignments = null, meta = null) {
 	let rest = cleanStatementTokens(tokens);
 	for (let depth = 0; depth < 8 && rest.length; depth += 1) {
 		rest = cleanStatementTokens(rest);
@@ -2650,7 +2650,51 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 		if (head === "nice" && rest.length && /^[+-]\d+$/.test(rest[0])) rest.shift();
 		if ((head === "chrt" || head === "ionice") && rest.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(rest[0])) rest.shift();
 	}
-	return cleanStatementTokens(rest);
+	const finalTokens = cleanStatementTokens(rest);
+	if (meta && finalTokens.length > 0 && (WRAPPER_HEADS.has(commandHead(finalTokens[0])) || ASSIGNMENT.test(finalTokens[0]))) {
+		meta.unresolved = true;
+	}
+	return finalTokens;
+}
+
+function shellReadsStdin(raw, tokens) {
+	if (!tokens.length || !SHELL_INTERPRETERS.has(commandHead(tokens[0]))) return false;
+	if (inlineShellProgram(tokens) !== null || hereStringShellProgram(tokens) !== null) return false;
+	// Heredoc attached to shell interpreter (e.g., `bash <<'EOF'`, `rbash <<-EOF`)
+	if (/(?:^|[\s\d])<<-?\s*\S/.test(String(raw || ""))) return true;
+	let hasScriptArg = false;
+	for (let index = 1; index < tokens.length; index += 1) {
+		const tok = String(tokens[index] || "");
+		if (!tok) continue;
+		if (tok === "--") {
+			if (index + 1 < tokens.length) {
+				const next = String(tokens[index + 1] || "");
+				if (next === "-" || next === "/dev/stdin" || /^\/dev\/fd\/0$/.test(next)) return true;
+				hasScriptArg = true;
+			}
+			break;
+		}
+		if (tok === "-" || tok === "/dev/stdin" || /^\/dev\/fd\/0$/.test(tok)) return true;
+		if (/^(?:\d+|&)?(?:<<-|<<|<)/.test(tok)) return true;
+		if (/^(?:\d+|&)?(?:>>|>\||>&|<>|>)$/.test(tok)) {
+			index += 1;
+			continue;
+		}
+		if (/^(?:\d+|&)?(?:>>|>\||>&|<>|>)/.test(tok)) continue;
+		if (tok === "-o" || tok === "+o" || tok === "-O" || tok === "+O" || tok === "--rcfile" || tok === "--init-file") {
+			index += 1;
+			continue;
+		}
+		if (tok.startsWith("--")) continue;
+		if (/^[-+][A-Za-z]+$/.test(tok)) {
+			if (tok[0] === "-" && tok.slice(1).includes("s")) return true;
+			if (/[oO]/.test(tok.slice(1))) index += (tok.slice(1).match(/[oO]/g) || []).length;
+			continue;
+		}
+		hasScriptArg = true;
+		break;
+	}
+	return !hasScriptArg;
 }
 
 function inlineShellProgram(tokens) {
@@ -2703,13 +2747,15 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 		const wrapperHeads = [];
 		const localChdirs = [];
 		const envAssignments = [];
-		const tokens = unwrapStatement(shellTokens(raw), wrapperHeads, localChdirs, envAssignments);
+		const unwrapMeta = { unresolved: false };
+		const tokens = unwrapStatement(shellTokens(raw), wrapperHeads, localChdirs, envAssignments, unwrapMeta);
 		const chdirs = [...currentChdirs, ...localChdirs];
 		const redirChdirs = [...currentChdirs];
 		const chdir = chdirs.length ? applyChdirs(".", chdirs) : null;
 		const unwrapped = tokens.join(" ");
 		const head = tokens.length > 0 ? commandHead(tokens[0]) : "";
-		results.push({ raw, tokens, unwrapped, head, wrapperHeads, chdirs, redirChdirs, chdir, envAssignments });
+		const unresolved = unwrapMeta.unresolved || shellReadsStdin(raw, tokens);
+		results.push({ raw, tokens, unwrapped, head, wrapperHeads, chdirs, redirChdirs, chdir, envAssignments, unresolved });
 		if (depth < 4) {
 			for (const sub of extractCommandSubstitutions(raw)) {
 				results.push(...collectUnwrappedStatements(sub, depth + 1, currentChdirs));
@@ -2784,7 +2830,8 @@ function refusedSubcommandHit(head, rest, refusedSubcommands) {
 function refusedStatement(statement, policy) {
 	const { refusedHeads, refusedSubcommands, patterns } = policy;
 	for (const entry of collectUnwrappedStatements(statement)) {
-		const { raw, tokens, unwrapped, wrapperHeads = [] } = entry;
+		const { raw, tokens, unwrapped, wrapperHeads = [], unresolved = false } = entry;
+		if (unresolved) return true;
 		if (wrapperHeads.some((head) => refusedHeads.has(head))) return true;
 		if (!tokens.length) continue;
 		if (patterns.some((expression) => expression.test(unwrapped))) return true;
@@ -3064,7 +3111,24 @@ function unboundGitMutationAllowed(command, cwd) {
 		const tokens = add[1].match(/"[^"]+"|'[^']+'|\S+/g) || [];
 		const targets = tokens[0] === "--" ? tokens.slice(1) : tokens;
 		if (targets.length === 0 || targets.some((target) => target.startsWith("-"))) return false;
-		return targets.every((target) => ordinaryUnboundTarget(target, gitCwd));
+		const physicalRoot = physicalPath(projectRoot);
+		const governedRoots = [
+			path.join(physicalRoot, ".agents"),
+			...HARNESS_CONFIG_DIRS.map((d) => path.join(physicalRoot, d)),
+			...[...ENTRY_POINTS].map((f) => path.join(physicalRoot, f)),
+		];
+		const containsGoverned = (rawTarget) => {
+			const cleaned = String(rawTarget || "").replace(/^(?:"|')|(?:"|')$/g, "");
+			if (!cleaned || cleaned.startsWith(":")) return true;
+			const resolved = path.resolve(gitCwd, cleaned);
+			let ancestor = resolved;
+			while (!fs.existsSync(ancestor) && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
+			let physical;
+			try { physical = path.join(fs.realpathSync(ancestor), path.relative(ancestor, resolved)); } catch { return true; }
+			if (path.resolve(physical) === path.resolve(physicalRoot)) return true;
+			return governedRoots.some((gov) => sessionContract.inside(physical, gov));
+		};
+		return targets.every((target) => !containsGoverned(target) && ordinaryUnboundTarget(target, gitCwd));
 	}
 
 	if (!/^git\s+commit(?:\s+(?:-m\s+(?:"[^"]*"|'[^']*')|--message(?:=|\s+)(?:"[^"]*"|'[^']*')))+\s*$/i.test(gitSource)) return false;
@@ -3097,7 +3161,7 @@ function unboundGitMutationAllowed(command, cwd) {
  */
 function unboundOrdinaryShellAllowed(toolName, toolInput, cwd) {
 	if (normalizedToolName(toolName) !== "shell") return false;
-	const command = String(toolInput?.command || "").trim();
+	const command = String(toolInput?.command ?? toolInput?.cmd ?? "").trim();
 	const projectRoot = sessionContract.findProjectRoot(cwd);
 	if (!command || !projectRoot || unsafeShellCommand(command) || hasShellWordQuoteSplice(command)) return false;
 	const policyCommand = shellPolicyCommand(command);
@@ -3131,7 +3195,8 @@ function unboundOrdinaryShellAllowed(toolName, toolInput, cwd) {
 	// resolved project across every unwrapped statement (including wrapper
 	// prefixes like `env`, `VAR=1`, `command`, `timeout`, `nice`, `nohup` and
 	// inline `sh -c`/`bash -c` scripts).
-	for (const { raw, tokens, unwrapped, chdirs = [], redirChdirs = [], envAssignments = [] } of collectUnwrappedStatements(policyCommand)) {
+	for (const { raw, tokens, unwrapped, chdirs = [], redirChdirs = [], envAssignments = [], unresolved = false } of collectUnwrappedStatements(policyCommand)) {
+		if (unresolved) return false;
 		const stmtCwd = resolveChdirsCwd(cwd, chdirs);
 		const redirCwd = resolveChdirsCwd(cwd, redirChdirs);
 		if (dangerousEnvInjection(envAssignments)) return false;
@@ -3361,7 +3426,7 @@ function boundGitMutationAllowed(command, resolution, cwd) {
 
 function rebindCommandAllowed(toolName, toolInput, sessionId) {
 	if (normalizedToolName(toolName) !== "shell") return false;
-	const command = String(toolInput?.command || "").trim();
+	const command = String(toolInput?.command ?? toolInput?.cmd ?? "").trim();
 	// Every host's session id shape is accepted (OpenCode ses_…, Claude Code
 	// UUID, Codex); the command still has to name this very session.
 	return /^node\s+\.agents[\\/]session-contracts[\\/]rebind-session\.cjs\s+[A-Za-z0-9][A-Za-z0-9._-]{0,199}\s+[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(command) &&
@@ -3407,7 +3472,22 @@ function reclaimCommandAllowed(command, sessionId) {
  */
 function approvalCommandAllowed(command) {
 	const source = String(command || "").trim();
-	return /^node\s+["']?(?:\.\/)?\.agents[\\/]harness[\\/]session-contract-recovery\.cjs["']?\s+approve\s+--contract\s+[A-Za-z0-9][A-Za-z0-9._-]{0,199}\s+--authority\s+["']?[A-Za-z0-9_]+:[A-Za-z0-9._-]{1,199}["']?\s+--scope\s+[A-Za-z0-9_]{1,64}\s+--reason\s+.{1,500}$/.test(source);
+	if (!source || /[\r\n]/.test(source)) return false;
+	if (hasUnquotedShellOperator(source)) return false;
+	if (extractCommandSubstitutions(source).length > 0) return false;
+	if (splitShellStatements(source).length !== 1) return false;
+	const tokens = shellTokens(source);
+	if (tokens.length < 11) return false;
+	if (tokens[0] !== "node") return false;
+	if (!/^(?:\.\/)?\.agents[\\/]harness[\\/]session-contract-recovery\.cjs$/.test(tokens[1])) return false;
+	if (tokens[2] !== "approve") return false;
+	if (tokens[3] !== "--contract" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(tokens[4])) return false;
+	if (tokens[5] !== "--authority" || !/^[A-Za-z0-9_]+:[A-Za-z0-9._-]{1,199}$/.test(tokens[6])) return false;
+	if (tokens[7] !== "--scope" || !/^[A-Za-z0-9_]{1,64}$/.test(tokens[8])) return false;
+	if (tokens[9] !== "--reason") return false;
+	const reason = tokens.slice(10).join(" ");
+	if (!reason || reason.length > 500 || /`|\$\(/.test(reason)) return false;
+	return true;
 }
 
 /**
@@ -3578,12 +3658,16 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 	const harnessOff = HARNESS_ENV_VARS.some((name) => HARNESS_OFF.has((env[name] || "").trim().toLowerCase()))
 		|| Boolean(harnessSwitch.findHarnessMarker({ cwd: rootCwd, configDirs: HARNESS_CONFIG_DIRS }));
 	const normTool = normalizedToolName(toolName);
+	const rawCommand = String(toolInput.command ?? toolInput.cmd ?? "");
+	const normalizedToolInput = normTool === "shell" && toolInput.command === undefined && toolInput.cmd !== undefined
+		? { ...toolInput, command: rawCommand }
+		: toolInput;
 	let deferredDeployBlock = null;
 	if (normTool === "shell") {
-		const shellCmd = String(toolInput.command || toolInput.cmd || "");
-		const shellData = { ...data, cwd };
+		const shellCmd = rawCommand;
+		const shellData = { ...data, cwd, tool_input: normalizedToolInput };
 		const isTrustedHarnessHelper = (sessionId && (
-			rebindCommandAllowed(toolName, toolInput, sessionId)
+			rebindCommandAllowed(toolName, normalizedToolInput, sessionId)
 			|| reclaimCommandAllowed(shellCmd, sessionId)
 			|| baselineCommandAllowed(shellCmd, sessionId)
 		))
@@ -3675,27 +3759,27 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		// outside the repo, stale workdir, etc). Do not blanket-allow: an unbound
 		// session's mutating command could still target a real project path.
 		// Preserve the same read-only carve-out unbound sessions already get below.
-		if (normalizedToolName(toolName) === "shell" && readOnlyShell(toolInput.command, cwd)) return deferredDeployBlock;
+		if (normalizedToolName(toolName) === "shell" && readOnlyShell(rawCommand, cwd)) return deferredDeployBlock;
 		return {
 			decision: "block",
 			reason: "⛔ [HARNESS] 현재 workdir에서 프로젝트 루트를 확인할 수 없어 계약 범위를 검증할 수 없습니다. 읽기 전용 조사만 허용됩니다.",
 		};
 	}
-	if (entrypointMutationOutsideHelper(toolName, toolInput, cwd)) {
+	if (entrypointMutationOutsideHelper(toolName, normalizedToolInput, cwd)) {
 		return {
 			decision: "block",
 			reason: "⛔ [HARNESS] 공유 진입점은 전용 validator를 거쳐야 합니다. 후보 파일을 만든 뒤 `node .claude/hooks/sync-entry-points.js --apply <candidate>`를 사용하세요.",
 		};
 	}
-	if (sessionId && rebindCommandAllowed(toolName, toolInput, sessionId)) return null;
-	if (sessionId && normalizedToolName(toolName) === "shell" && reclaimCommandAllowed(toolInput.command, sessionId)) return null;
-	if (sessionId && normalizedToolName(toolName) === "shell" && baselineCommandAllowed(toolInput.command, sessionId)) return null;
-	if (normalizedToolName(toolName) === "shell" && approvalCommandAllowed(toolInput.command)) return null;
+	if (sessionId && rebindCommandAllowed(toolName, normalizedToolInput, sessionId)) return null;
+	if (sessionId && normalizedToolName(toolName) === "shell" && reclaimCommandAllowed(rawCommand, sessionId)) return null;
+	if (sessionId && normalizedToolName(toolName) === "shell" && baselineCommandAllowed(rawCommand, sessionId)) return null;
+	if (normalizedToolName(toolName) === "shell" && approvalCommandAllowed(rawCommand)) return null;
 	// The binding helpers rewrite contract state, so they run only in the exact
 	// shapes above and only for this session; any other spelling — another
 	// session id, reordered flags, a joined command — is refused here rather
 	// than admitted as an ordinary script run.
-	if (normalizedToolName(toolName) === "shell" && bindingHelperInvocation(toolInput.command)) {
+	if (normalizedToolName(toolName) === "shell" && bindingHelperInvocation(rawCommand)) {
 		return {
 			decision: "block",
 			reason: `⛔ [HARNESS] 계약 회복 헬퍼는 현재 세션만 대상으로, 정확한 형태로만 실행됩니다: \`node .agents/harness/session-contract-recovery.cjs reclaim --contract <id> --session ${sessionId || "<session-id>"}\` · \`node .agents/session-contracts/rebind-session.cjs <id> ${sessionId || "<session-id>"}\`.`,
@@ -3707,8 +3791,8 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 	// spawn tool, which left unattended sessions unable to exercise their own
 	// runners. The child's own hooks govern what the child does.
 	if (normalizedToolName(toolName) === "shell" && (
-		executableReadCommand(toolInput.command) ||
-		collectUnwrappedStatements(toolInput.command).some(({ raw, unwrapped }) =>
+		executableReadCommand(rawCommand) ||
+		collectUnwrappedStatements(rawCommand).some(({ raw, unwrapped }) =>
 			executableReadCommand(unwrapped) || executableReadCommand(raw),
 		)
 	)) {
@@ -3718,7 +3802,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		};
 	}
 	const workdirIssue = requestedWorkdirIssue(toolInput, cwd);
-	if (workdirIssue && !(workdirIssue === "mismatch" && normalizedToolName(toolName) === "shell" && explicitlyScopedRead(toolInput.command, cwd))) {
+	if (workdirIssue && !(workdirIssue === "mismatch" && normalizedToolName(toolName) === "shell" && explicitlyScopedRead(rawCommand, cwd))) {
 		return {
 			decision: "block",
 			reason: workdirIssue === "invalid"
@@ -3729,7 +3813,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 	if (process.platform === "win32" && normalizedToolName(toolName) === "shell") {
 		const executionRoot = sessionContract.findProjectRoot(dependencies.processCwd || process.cwd());
 		const governedRoot = sessionContract.findProjectRoot(cwd);
-		if (executionRoot && governedRoot && path.resolve(executionRoot) !== path.resolve(governedRoot) && !explicitlyScopedRead(toolInput.command, governedRoot)) {
+		if (executionRoot && governedRoot && path.resolve(executionRoot) !== path.resolve(governedRoot) && !explicitlyScopedRead(rawCommand, governedRoot)) {
 			return {
 				decision: "block",
 				reason: `⛔ [HARNESS] Windows login shell root mismatch: actual=${executionRoot}, governed=${governedRoot}. Use an absolute -Path/-LiteralPath read or git -C <absolute-path>; relative shell evidence is invalid.`,
@@ -3744,13 +3828,13 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 	if (resolution.status !== sessionContract.STATES.BOUND && unboundOrdinaryMutationAllowed(toolName, toolInput, cwd)) return deferredDeployBlock;
 	if (resolution.status !== sessionContract.STATES.BOUND &&
 		resolution.reason !== "derived_delegation_verified" &&
-		routineCommandAllowed(toolName, toolInput, cwd)) return deferredDeployBlock;
+		routineCommandAllowed(toolName, normalizedToolInput, cwd)) return deferredDeployBlock;
 	if (resolution.status === sessionContract.STATES.BOUND) {
 		if (resolution.derivedTask?.read_only === true) {
 			if (normalizedToolName(toolName) === "file-mutation") {
 				return { decision: "block", reason: "⛔ [HARNESS] 이 파생 워커 계약은 read_only이며 파일 변경을 허용하지 않습니다." };
 			}
-			if (normalizedToolName(toolName) === "shell" && !readOnlyShell(toolInput.command, cwd)) {
+			if (normalizedToolName(toolName) === "shell" && !readOnlyShell(rawCommand, cwd)) {
 				return { decision: "block", reason: "⛔ [HARNESS] 이 파생 워커 계약은 read_only이며 변경 가능 셸 명령을 허용하지 않습니다." };
 			}
 		}
@@ -3760,7 +3844,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		// Read-only investigation and the ack command itself always pass —
 		// the refusal names exactly one recoverable door.
 		if (resolution.reason !== "derived_delegation_verified") {
-			const baselineShell = normalizedToolName(toolName) === "shell" ? String(toolInput.command || "").trim() : null;
+			const baselineShell = normalizedToolName(toolName) === "shell" ? rawCommand.trim() : null;
 			const baselineExempt = baselineShell !== null &&
 				(readOnlyShell(baselineShell, cwd) || baselineCommandAllowed(baselineShell, sessionId));
 			if (!baselineExempt) {
@@ -3808,7 +3892,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 			}
 		}
 		if (normalizedToolName(toolName) === "shell") {
-			const command = String(toolInput.command || "").trim();
+			const command = rawCommand.trim();
 			const readOnly = readOnlyShell(command, cwd);
 			const gitIntegration = !readOnly && boundGitMutationAllowed(command, resolution, cwd);
 			const trustedReview = reviewInvokerCommand(command, cwd);
@@ -3833,7 +3917,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 			const routine = resolution.reason !== "derived_delegation_verified"
 				&& !resolution.derivedTask
 				&& !collectUnwrappedStatements(command).some((s) => s.head === "git")
-				&& routineCommandAllowed(toolName, toolInput, cwd)
+				&& routineCommandAllowed(toolName, normalizedToolInput, cwd)
 				&& commandMutationTargets(command).every((target) => contractAllowsTarget(resolution, target, cwd));
 			if (!readOnly && !routine && !trustedReview &&
 				!(resolution.contract.allowed_shell_commands || []).includes(command) &&
@@ -3848,11 +3932,11 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		}
 		return deferredDeployBlock;
 	}
-	if (normalizedToolName(toolName) === "shell" && readOnlyShell(toolInput.command, cwd)) return deferredDeployBlock;
+	if (normalizedToolName(toolName) === "shell" && readOnlyShell(rawCommand, cwd)) return deferredDeployBlock;
 	if (normalizedToolName(toolName) === "shell") {
 		return {
 			decision: "block",
-			reason: touchesOwnBindingFiles(String(toolInput.command || ""))
+			reason: touchesOwnBindingFiles(rawCommand)
 				? "⛔ [HARNESS] 셸로는 계약·progress·registry 를 고칠 수 없습니다. 파일 쓰기 도구(write/edit/apply_patch)로 같은 변경을 하면 정합성을 검사한 뒤 통과합니다. 죽은 계약을 넘겨받으려면 `node .agents/harness/session-contract-recovery.cjs reclaim --contract <id> --session " + sessionId + "` 을, 재시작 뒤 자기 계약을 다시 잡으려면 `node .agents/session-contracts/rebind-session.cjs <id> " + sessionId + "` 을 쓰십시오."
 				: SHELL_CONTRACT_REASON,
 		};
@@ -3903,4 +3987,4 @@ if (require.main === module) {
 		process.exit(0);
 	}
 }
-module.exports = { collectUnwrappedStatements, routineAllowance, routineRefusedSubcommands, routineMutationRefused, governanceWriteCommand, shellRedirectionTargets, splitShellStatements, ambiguousShellWrapper, reviewInvokerCommand, routineCommandAllowed, baselineCommandAllowed, bootstrapMutationAllowed, bootstrapWriteAllowed, contractAllowsTarget, contractPathMatches, decide, entrypointMutationOutsideHelper, entrypointTarget, executableReadCommand, explicitlyScopedRead, fallbackAllowsTarget, fileMutationTargets, main, nestedModelRuntimeCommand, normalizedToolName, patchTargets, readOnlyShell, rebindCommandAllowed, reclaimCommandAllowed, reconstructSingleFilePatch, requestedWorkdirIssue, stateTarget, trustedSessionParserCommand, unboundOrdinaryMutationAllowed, unboundGitMutationAllowed, unboundOrdinaryShellAllowed };
+module.exports = { approvalCommandAllowed, collectUnwrappedStatements, routineAllowance, routineRefusedSubcommands, routineMutationRefused, governanceWriteCommand, shellRedirectionTargets, splitShellStatements, ambiguousShellWrapper, reviewInvokerCommand, routineCommandAllowed, baselineCommandAllowed, bootstrapMutationAllowed, bootstrapWriteAllowed, contractAllowsTarget, contractPathMatches, decide, entrypointMutationOutsideHelper, entrypointTarget, executableReadCommand, explicitlyScopedRead, fallbackAllowsTarget, fileMutationTargets, main, nestedModelRuntimeCommand, normalizedToolName, patchTargets, readOnlyShell, rebindCommandAllowed, reclaimCommandAllowed, reconstructSingleFilePatch, requestedWorkdirIssue, stateTarget, trustedSessionParserCommand, unboundOrdinaryMutationAllowed, unboundGitMutationAllowed, unboundOrdinaryShellAllowed };

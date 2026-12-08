@@ -78,12 +78,23 @@ export default function (pi: ExtensionAPI) {
 			} catch {
 				return { block: true, reason: bash.PR_FAIL_REASON };
 			}
+			// catastrophicDelete & deploy: fail-CLOSED
+			try {
+				const r = bash.catastrophicDelete(command);
+				if (r && r.reason) return { block: true, reason: r.reason };
+			} catch {
+				return { block: true, reason: "[Harness] catastrophicDelete guard error (fail-closed)." };
+			}
+			try {
+				const r = await bash.deploy(command, data, { deployDir: DEPLOY_DIR });
+				if (r && r.reason) return { block: true, reason: r.reason };
+			} catch {
+				return { block: true, reason: "[Harness] deploy guard error (fail-closed)." };
+			}
 			// the other guards: fail-OPEN (a throw ⇒ skip that guard, continue)
 			const failOpen = [
-				() => bash.catastrophicDelete(command),
 				() => bash.destructiveGit(command),
 				() => bash.commit(command, data),
-				() => bash.deploy(command, data, { deployDir: DEPLOY_DIR }),
 				() => bash.gitPush(command, data),
 				() => bash.emailSend(command),
 				() => bash.uncommittedArtifact(command, data),
@@ -166,7 +177,11 @@ export default function (pi: ExtensionAPI) {
 				{
 					tool_name: toolName === "grep" ? "Grep" : toolName === "glob" || toolName === "find" ? "Glob" : "Read",
 					cwd,
-					tool_input: { ...inp, file_path: inp.path ?? inp.file_path },
+					tool_input: {
+						...inp,
+						file_path: inp.path ?? inp.file_path,
+						...(toolName === "grep" ? { output_mode: inp.output_mode ?? "content" } : {}),
+					},
 				},
 				{ cwd },
 			);

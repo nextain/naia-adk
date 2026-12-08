@@ -915,11 +915,11 @@ function extractExecutableSubstitutions(command, maxDepth = 4) {
 				i += 1;
 				continue;
 			}
-			if (!quote && ch === "(" && parenStack.length > 0) {
+			if (ch === "(" && parenStack.length > 0) {
 				parenStack.push("paren");
 				continue;
 			}
-			if (!quote && ch === ")" && parenStack.length > 0) {
+			if (ch === ")" && parenStack.length > 0) {
 				const top = parenStack.pop();
 				if (top === "arith" && s[i + 1] === ")") {
 					i += 1;

@@ -273,11 +273,13 @@ function shellTokens(command) {
 			}
 		}
 		if (ch === "\n") {
+			const segHead = path.basename((current[0] || token || "")).toLowerCase();
 			pushSegment();
 			if (pendingHeredocs.length > 0) {
 				let cursor = i + 1;
 				while (pendingHeredocs.length > 0 && cursor < text.length) {
 					const hd = pendingHeredocs.shift();
+					const bodyLines = [];
 					while (cursor < text.length) {
 						const nl = text.indexOf("\n", cursor);
 						const lineEnd = nl < 0 ? text.length : nl;
@@ -286,6 +288,17 @@ function shellTokens(command) {
 						cursor = nl < 0 ? text.length : nl + 1;
 						const normalized = hd.stripTabs ? line.replace(/^\t+/, "") : line;
 						if (normalized === hd.delim) break;
+						bodyLines.push(normalized);
+					}
+					const body = bodyLines.join("\n");
+					if (body) {
+						if (SHELLS.has(segHead)) {
+							segments.push(...shellTokens(body));
+						} else if (!hd.quoted && core.extractExecutableSubstitutions) {
+							for (const sub of core.extractExecutableSubstitutions(`cat <<__HD__\n${body}\n__HD__`)) {
+								segments.push(...shellTokens(sub));
+							}
+						}
 					}
 				}
 				i = cursor - 1;
@@ -305,7 +318,7 @@ function shellTokens(command) {
 /** Options whose value is human prose (commit/PR text), never a file operand. */
 const PROSE_OPTION = /^(?:-m|--message|--body|--title|--subject|--notes|--description|--comment)(?:=|$)/;
 const PROSE_COMMANDS = new Set(["echo", "printf"]);
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
+const SHELLS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);
 const CD_BLOCKED = /[$`~]/;
 
 /**
@@ -348,14 +361,35 @@ function matchesEntry(token, cwd, root, entry) {
 function scanCommand(command, cwd, root, list, depth) {
 	if (depth > 4) return null;
 	let here = cwd;
-	for (const tokens of shellTokens(command)) {
-		if (tokens[0] === "cd" && tokens[1] && !CD_BLOCKED.test(tokens[1])) {
-			const next = path.resolve(here, tokens[1]);
-			for (const entry of list) if (matchesEntry(tokens[1], here, root, entry)) return entry;
-			here = next;
-			continue;
+	const segments = shellTokens(command);
+	for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+		const tokens = segments[segIdx];
+		if (tokens[0] === "cd") {
+			let cdIdx = 1;
+			while (cdIdx < tokens.length && (tokens[cdIdx] === "-P" || tokens[cdIdx] === "-L" || tokens[cdIdx] === "--")) {
+				if (tokens[cdIdx] === "--") { cdIdx++; break; }
+				cdIdx++;
+			}
+			const cdTarget = tokens[cdIdx];
+			if (cdTarget && !CD_BLOCKED.test(cdTarget)) {
+				const next = path.resolve(here, cdTarget);
+				for (const entry of list) if (matchesEntry(cdTarget, here, root, entry)) return entry;
+				here = next;
+				continue;
+			}
 		}
-		const prose = PROSE_COMMANDS.has(path.basename(tokens[0] || ""));
+		const headBase = path.basename(tokens[0] || "").toLowerCase();
+		if (SHELLS.has(headBase) && segIdx > 0) {
+			const prevTokens = segments[segIdx - 1];
+			if (PROSE_COMMANDS.has(path.basename(prevTokens[0] || "").toLowerCase())) {
+				const payload = prevTokens.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
+				if (payload) {
+					const hit = scanCommand(payload, here, root, list, depth + 1);
+					if (hit) return hit;
+				}
+			}
+		}
+		const prose = PROSE_COMMANDS.has(headBase);
 		for (let i = 0; i < tokens.length; i++) {
 			const tok = tokens[i];
 			const spaced = /\s/.test(tok);
