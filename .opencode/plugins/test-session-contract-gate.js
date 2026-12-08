@@ -145,6 +145,27 @@ assert.equal(toGateEvent({ tool: "mcp__fs__read", sessionID: "s", callID: "c" },
 			/보호 경로 차단/,
 			"namespaced mcp__fs__read must be guarded by protected-paths identically to read",
 		);
+		// Round 23 [LOW-1]: shell/edit alias parity in toGateEvent
+		for (const shellAlias of ["shell_command", "exec_command", "run_terminal_command"]) {
+			const ev = toGateEvent({ tool: shellAlias, sessionID: "ses_unbound", callID: `alias_${shellAlias}` }, { command: "rm -rf .agents/context/agents-rules.json" }, scratch);
+			assert.equal(ev?.tool_name, "Bash", `toGateEvent must map ${shellAlias} -> Bash`);
+			await assert.rejects(
+				hooks["tool.execute.before"]({ tool: shellAlias, sessionID: "ses_unbound", callID: `c_${shellAlias}` }, {
+					args: { command: "rm -rf .agents/context/agents-rules.json" },
+				}),
+				/HARNESS/,
+				`${shellAlias} must be guarded identically to bash`,
+			);
+		}
+		const srEv = toGateEvent({ tool: "search_replace", sessionID: "ses_unbound", callID: "alias_sr" }, { filePath: ".secret.txt", oldString: "a", newString: "b" }, scratch);
+		assert.equal(srEv?.tool_name, "Edit", "toGateEvent must map search_replace -> Edit");
+		await assert.rejects(
+			hooks["tool.execute.before"]({ tool: "search_replace", sessionID: "ses_unbound", callID: "c_sr" }, {
+				args: { filePath: ".secret.txt", oldString: "a", newString: "b" },
+			}),
+			/보호 경로 차단/,
+			"search_replace must be guarded identically to edit",
+		);
 	} finally {
 		fs.rmSync(scratch, { recursive: true, force: true });
 	}

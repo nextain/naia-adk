@@ -136,6 +136,13 @@ try {
 		assert.equal(policy.readOnlyShell(gitConfigProbe, repositoryRoot), false, `readOnlyShell must reject git -c/--config-env: ${gitConfigProbe}`);
 		assert.equal(policy.explicitlyScopedRead(gitConfigProbe, fixture), false, `explicitlyScopedRead must reject git -c/--config-env: ${gitConfigProbe}`);
 	}
+
+	// Round 23 [CRITICAL-1]: unquoted backslash escapes (\X -> X) must normalize in shellTokens & readOnlyShell
+	assert.deepEqual(policy.shellTokens("r\\m README.md"), ["rm", "README.md"]);
+	assert.deepEqual(policy.shellTokens("n\\ode -e '1'"), ["node", "-e", "1"]);
+	assert.deepEqual(policy.shellTokens("rg --p\\re=sh ."), ["rg", "--pre=sh", "."]);
+	assert.equal(policy.executableReadCommand("rg --p\\re=sh ."), true, "executableReadCommand must catch backslash-escaped rg --p\\re=sh");
+	assert.equal(policy.readOnlyShell("rg --p\\re=sh .", repositoryRoot), false, "readOnlyShell must reject backslash-escaped rg --p\\re=sh");
 } finally {
 	fs.rmSync(fixture, { recursive: true, force: true });
 }
