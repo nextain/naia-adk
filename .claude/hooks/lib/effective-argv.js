@@ -428,14 +428,28 @@ function peelPackageRunner(head, args) {
 	const chdirs = [];
 	let idx = 0;
 	if (head === "npx" || head === "bunx" || head === "pnpx") {
+		let callCmd = null;
 		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
 			const tok = String(args[idx] || "");
 			if (tok === "--") { idx += 1; break; }
-			if (/^(?:-p|--package|-c|--call|--shell)$/.test(tok) && idx + 1 < args.length) {
+			if ((tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && idx + 1 < args.length) {
+				callCmd = String(args[idx + 1] || "");
+				idx += 2;
+				continue;
+			}
+			if (tok.startsWith("--call=")) {
+				callCmd = tok.slice("--call=".length);
+				idx += 1;
+				continue;
+			}
+			if (/^(?:-p|--package|--shell)$/.test(tok) && idx + 1 < args.length) {
 				idx += 2;
 				continue;
 			}
 			idx += 1;
+		}
+		if (callCmd !== null) {
+			return { rest: ["sh", "-c", callCmd], chdirs };
 		}
 		if (idx >= args.length || String(args[idx] || "").startsWith("@")) return null;
 		return { rest: sliceTokens(args, idx), chdirs };
@@ -2789,7 +2803,8 @@ function listItems(t, unknown = "$X", vars = null) {
  */
 const GENERIC_CALL = /(?:::)?[A-Za-z_$][\w$]*(?:(?:\.|::)[A-Za-z_$][\w$]*)*\s*\(/y;
 const GATED_HEAD = /^(?:agy|gemini|grok|qwen|opencode|aider|goose|cursor-agent|crush|kimi|droid|claude|codex|az|[\w.-]*deploy[\w.-]*)$/;
-const SPAWN_CALL = /(?:asyncio\.create_subprocess_(?:exec|shell)|create_subprocess_(?:exec|shell)|subprocess\.(?:run|call|Popen|check_output|check_call|getoutput|getstatusoutput)|os\.(?:system|popen|exec[lv]p?e?)|(?:::)?Open3(?:\.|::)(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|(?:::)?(?:Kernel|Process|PTY)(?:\.|::)spawn|(?:::)?IO(?:\.|::)popen|readpipe|pcntl_exec|shell_exec|passthru|proc_open|popen|system|spawnSync|spawn|execFileSync|execFile|execSync|exec|execa(?:Sync|Command|CommandSync)?|Bun\.spawn(?:Sync)?|Deno\.Command|pexpect\.spawn)\s*\(/y;
+const SPAWN_CALL = /(?:asyncio\.create_subprocess_(?:exec|shell)|create_subprocess_(?:exec|shell)|subprocess\.(?:run|call|Popen|check_output|check_call|getoutput|getstatusoutput)|os\.(?:system|popen|exec[lv]p?e?)|(?:::)?Open3(?:\.|::)(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|(?:::)?(?:Kernel(?:\.|::)(?:spawn|system|exec)|(?:Process|PTY)(?:\.|::)spawn)|(?:::)?IO(?:\.|::)popen|readpipe|pcntl_exec|shell_exec|passthru|proc_open|popen|system|spawnSync|spawn|execFileSync|execFile|execSync|exec|execa(?:Sync|Command|CommandSync)?|Bun\.spawn(?:Sync)?|Deno\.Command|pexpect\.spawn)\s*\(/y;
+const UNPAREN_RUBY_SPAWN = /(?:(?:::)?Open3(?:\.|::)(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|(?:::)?(?:Kernel(?:\.|::)(?:spawn|system|exec)|(?:Process|PTY)(?:\.|::)spawn)|(?:::)?IO(?:\.|::)popen|system|exec|spawn|readpipe)[ \t]+(?!\()/y;
 /** 코드 자리(문자열·주석 밖)에 있는 호출만 센다. 예시 글 속의 "execSync('agy …')" 는 호출이 아니다. */
 // 프로세스를 띄우는 모듈에서 가져온 이름(별명 포함)을 모은다(설계 검수 21회차 3번: from subprocess import run, import subprocess as sp, { execSync: sh }).
 function spawnAliases(text, py) {
@@ -2841,13 +2856,33 @@ function codeCalls(text, py, backtickExec = false) {
 				continue;
 			}
 		}
-		if (backtickExec && c === "r" && text.startsWith("readpipe", k) && (k === 0 || !/[\w$]/.test(text[k - 1]))) {
-			const wsM = text.slice(k + 8).match(/^\s+(?=["'])/);
-			if (wsM) {
-				const l = readLiteral(text, k + 8 + wsM[0].length);
-				if (l) {
-					if (l[0].trim()) found.push({ index: k, length: l[1] - k, backtick: true, command: l[0] });
-					k = l[1] - 1;
+		if (backtickExec && (k === 0 || !/[\w$.]/.test(text[k - 1]))) {
+			UNPAREN_RUBY_SPAWN.lastIndex = k;
+			const um = UNPAREN_RUBY_SPAWN.exec(text);
+			if (um) {
+				let endP = k + um[0].length;
+				let depthB = 0;
+				let qChar = "";
+				for (; endP < text.length; endP++) {
+					const ch = text[endP];
+					if (qChar) {
+						if (ch === "\\" && endP + 1 < text.length) { endP++; continue; }
+						if (ch === qChar) qChar = "";
+						continue;
+					}
+					if (ch === "'" || ch === '"') { qChar = ch; continue; }
+					if (ch === "(" || ch === "[" || ch === "{") { depthB++; continue; }
+					if (ch === ")" || ch === "]" || ch === "}") {
+						if (depthB === 0) break;
+						depthB--;
+						continue;
+					}
+					if (depthB === 0 && (ch === "\n" || ch === "\r" || ch === ";" || ch === "#")) break;
+				}
+				const unparenArgs = text.slice(k + um[0].length, endP).trim();
+				if (unparenArgs) {
+					found.push({ index: k, length: endP - k, unparenArgs });
+					k = endP - 1;
 					continue;
 				}
 			}
@@ -2887,7 +2922,7 @@ function spawnedCommands(text, py = false, cwd = process.cwd(), backtickExec = f
 			if (m.command && m.command.trim()) out.push(expandSimpleVarsInText(m.command, vars));
 			continue;
 		}
-		const args = balanced(text, m.index + m.length, "(", ")");
+		const args = m.unparenArgs !== undefined ? m.unparenArgs : balanced(text, m.index + m.length, "(", ")");
 		if (args === null) continue;
 		const a = args.trimStart();
 		let argv = null;
@@ -4698,10 +4733,26 @@ function unwrapWorkerLauncherArgv(argv) {
 		const head = path.basename(String(cur[0] || "")).toLowerCase();
 		if (/^(?:npx|pnpx|bunx|uvx)(?:\.(?:cmd|exe|js))?$/.test(head)) {
 			let k = 1;
+			let callCmd = null;
 			while (k < cur.length && cur[k].startsWith("-")) {
-				if (/^(?:-p|--package|-c|--call)$/.test(cur[k])) k += 2;
-				else if (cur[k] === "--") { k++; break; }
+				const tk = cur[k];
+				if (tk === "--") { k++; break; }
+				if ((tk === "-c" || tk === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tk)) && k + 1 < cur.length) {
+					callCmd = cur[k + 1];
+					k += 2;
+					continue;
+				}
+				if (tk.startsWith("--call=")) {
+					callCmd = tk.slice("--call=".length);
+					k++;
+					continue;
+				}
+				if (/^(?:-p|--package|--shell)$/.test(tk)) k += 2;
 				else k++;
+			}
+			if (callCmd !== null) {
+				cur = ["sh", "-c", callCmd];
+				break;
 			}
 			cur = cur.slice(k);
 			continue;
@@ -5908,11 +5959,32 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			continue;
 		}
 
-		// `eval`, `su -c`, `script -c`
+		// `eval`, `npx/bunx/pnpx -c/--call`, `su -c`, `script -c`
 		if (headBase === "eval" && rest.length > 1) {
 			const hit = recurse(rest.slice(1).join(" "), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 			if (hit) return hit;
 			continue;
+		}
+		if (headBase === "npx" || headBase === "bunx" || headBase === "pnpx") {
+			let callCmd = null;
+			for (let k = 1; k < rest.length && rest[k].startsWith("-"); k++) {
+				const f = rest[k];
+				if (f === "--") break;
+				if ((f === "-c" || f === "--call" || /^-(?!-)[A-Za-z]*c$/.test(f)) && k + 1 < rest.length) {
+					callCmd = rest[++k];
+					continue;
+				}
+				if (f.startsWith("--call=")) {
+					callCmd = f.slice("--call=".length);
+					continue;
+				}
+				if (/^(?:-p|--package|--shell)$/.test(f) && k + 1 < rest.length) { k++; continue; }
+			}
+			if (callCmd !== null) {
+				const hit = recurse(callCmd, effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+				if (hit) return hit;
+				continue;
+			}
 		}
 		if (headBase === "su" || headBase === "script" || headBase === "runuser") {
 			const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format", "--echo"]);

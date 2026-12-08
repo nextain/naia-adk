@@ -322,10 +322,25 @@ function effectiveSegmentHead(tokens) {
 		}
 		if (head === "uv") {
 			let k = idx + 1;
+const UV_GLOBAL_VALUE_OPTS = new Set([
+	"--directory", "--project", "--cache-dir", "--python-preference", "--python-fetch",
+	"--config-file", "--color", "--allow-insecure-host",
+]);
+const UV_RUN_VALUE_OPTS = new Set([
+	"--from", "--with", "--with-editable", "--with-requirements", "--python", "-p",
+	"--directory", "--project", "--index", "--default-index", "--extra-index-url",
+	"--find-links", "-f", "--env-file", "--index-url", "-i", "--index-strategy",
+	"--keyring-provider", "--resolution", "--prerelease", "--fork-strategy",
+	"--exclude-newer", "--config-setting", "-C", "--extra", "--group", "--only-group",
+	"--no-group", "--package", "--refresh-package", "--reinstall-package",
+	"--upgrade-package", "-P", "--no-build-package", "--no-binary-package",
+	"--cache-dir", "--config-file", "--color", "--allow-insecure-host",
+	"--python-preference", "--python-fetch", "--link-mode",
+]);
 			while (k < tokens.length && tokens[k].startsWith("-")) {
 				const f = tokens[k];
 				if (f === "--") { k++; break; }
-				if (/^(?:--directory|--project|--config-file|--cache-dir|--python-preference|--python-fetch)$/.test(f) && k + 1 < tokens.length) k += 2;
+				if (UV_GLOBAL_VALUE_OPTS.has(f) && k + 1 < tokens.length) k += 2;
 				else k++;
 			}
 			if (k < tokens.length && tokens[k] === "run") {
@@ -336,7 +351,7 @@ function effectiveSegmentHead(tokens) {
 					if (f === "--script" || f === "--gui-script" || f.startsWith("--script=") || f.startsWith("--gui-script=") || f === "-m" || f === "--module" || f.startsWith("--module=") || (f.startsWith("-m") && f.length > 2)) {
 						return "python3";
 					}
-					if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--directory|--project|--env-file|--group|--extra)$/.test(f) && k + 1 < tokens.length) k += 2;
+					if (UV_RUN_VALUE_OPTS.has(f) && k + 1 < tokens.length) k += 2;
 					else k++;
 				}
 				if (k < tokens.length && /\.pyw?$/i.test(tokens[k])) return "python3";
@@ -350,7 +365,8 @@ function effectiveSegmentHead(tokens) {
 			while (idx < tokens.length && tokens[idx].startsWith("-")) {
 				const f = tokens[idx];
 				if (f === "--") { idx++; break; }
-				if (/^(?:-p|--package|-c|--call|--shell)$/.test(f) && idx + 1 < tokens.length) idx += 2;
+				if (f === "-c" || f === "--call" || f.startsWith("--call=") || /^-(?!-)[A-Za-z]*c$/.test(f)) return "sh";
+				if (/^(?:-p|--package|--shell)$/.test(f) && idx + 1 < tokens.length) idx += 2;
 				else idx++;
 			}
 			continue;
@@ -360,7 +376,7 @@ function effectiveSegmentHead(tokens) {
 			while (k < tokens.length && tokens[k].startsWith("-")) {
 				const f = tokens[k];
 				if (f === "--") { k++; break; }
-				if (/^(?:-C|-F|--dir|--filter|--directory|--cwd)$/.test(f) && k + 1 < tokens.length) k += 2;
+				if (/^(?:-C|-F|--dir|--filter|--directory|--cwd|--python|-P|--project)$/.test(f) && k + 1 < tokens.length) k += 2;
 				else k++;
 			}
 			if (k < tokens.length && ((head === "pnpm" || head === "yarn") ? (tokens[k] === "exec" || tokens[k] === "dlx") : tokens[k] === "run")) {
@@ -750,7 +766,7 @@ function scanCommand(command, cwd, root, list, depth) {
 						let chdirVal = null;
 						if (a === "--directory" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
 						else if (a.startsWith("--directory=")) { chdirVal = a.slice("--directory=".length); k++; }
-						else if (/^(?:--project|--config-file|--cache-dir|--python-preference|--python-fetch)$/.test(a) && k + 1 < tokens.length) { k += 2; }
+						else if (/^(?:--project|--config-file|--cache-dir|--python-preference|--python-fetch|--color|--allow-insecure-host)$/.test(a) && k + 1 < tokens.length) { k += 2; }
 						else { k++; }
 						if (chdirVal && !CD_BLOCKED.test(chdirVal)) {
 							for (const entry of list) if (matchesEntry(chdirVal, segHere, root, entry)) return entry;
@@ -765,7 +781,7 @@ function scanCommand(command, cwd, root, list, depth) {
 							let chdirVal = null;
 							if (a === "--directory" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
 							else if (a.startsWith("--directory=")) { chdirVal = a.slice("--directory=".length); k++; }
-							else if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--project|--env-file|--group|--extra|-m|--module)$/.test(a) && k + 1 < tokens.length) { k += 2; }
+							else if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--project|--env-file|--group|--extra|-m|--module|--index|--default-index|--extra-index-url|--find-links|-f|--index-url|-i|--index-strategy|--keyring-provider|--resolution|--prerelease|--fork-strategy|--exclude-newer|--config-setting|-C|--only-group|--no-group|--package|--refresh-package|--reinstall-package|--upgrade-package|-P|--no-build-package|--no-binary-package|--cache-dir|--config-file|--color|--allow-insecure-host|--python-preference|--python-fetch|--link-mode)$/.test(a) && k + 1 < tokens.length) { k += 2; }
 							else { k++; }
 							if (chdirVal && !CD_BLOCKED.test(chdirVal)) {
 								for (const entry of list) if (matchesEntry(chdirVal, segHere, root, entry)) return entry;
@@ -779,11 +795,27 @@ function scanCommand(command, cwd, root, list, depth) {
 				}
 				if (wh === "npx" || wh === "bunx" || wh === "pnpx") {
 					wIdx++;
+					let callCmd = null;
 					while (wIdx < tokens.length && tokens[wIdx].startsWith("-")) {
 						const a = tokens[wIdx];
 						if (a === "--") { wIdx++; break; }
-						if (/^(?:-p|--package|-c|--call|--shell)$/.test(a) && wIdx + 1 < tokens.length) wIdx += 2;
+						if ((a === "-c" || a === "--call" || /^-(?!-)[A-Za-z]*c$/.test(a)) && wIdx + 1 < tokens.length) {
+							callCmd = tokens[wIdx + 1];
+							wIdx += 2;
+							continue;
+						}
+						if (a.startsWith("--call=")) {
+							callCmd = a.slice("--call=".length);
+							wIdx++;
+							continue;
+						}
+						if (/^(?:-p|--package|--shell)$/.test(a) && wIdx + 1 < tokens.length) wIdx += 2;
 						else wIdx++;
+					}
+					if (callCmd !== null) {
+						const hit = scanCommand(callCmd, segHere, root, list, depth + 1);
+						if (hit) return hit;
+						break;
 					}
 					continue;
 				}
@@ -801,7 +833,7 @@ function scanCommand(command, cwd, root, list, depth) {
 						else if (wh === "yarn" && a.startsWith("--cwd=")) { chdirVal = a.slice("--cwd=".length); k++; }
 						else if (wh === "poetry" && a === "--directory" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
 						else if (wh === "poetry" && a.startsWith("--directory=")) { chdirVal = a.slice("--directory=".length); k++; }
-						else if (/^(?:-F|--filter)$/.test(a) && k + 1 < tokens.length) { k += 2; }
+						else if (/^(?:-F|--filter|--python|-P|--project)$/.test(a) && k + 1 < tokens.length) { k += 2; }
 						else { k++; }
 						if (chdirVal && !CD_BLOCKED.test(chdirVal)) {
 							for (const entry of list) if (matchesEntry(chdirVal, segHere, root, entry)) return entry;

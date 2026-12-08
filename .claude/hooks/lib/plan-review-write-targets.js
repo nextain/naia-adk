@@ -443,13 +443,18 @@ function scriptWrites(text, opts = {}) {
 				recordPath(ev(0));
 			} else if (tailFn === "openSync" || tailFn === "fopen" || tailFn === "SplFileObject" || (tailFn === "open" && call.fn.includes(".")) || call.fn === "File.new") {
 				const restArgs = args.slice(1).join(",");
-				const modeStr = args.slice(1).map((a) => unquoteStr(a.replace(/^(?:mode|flags)\s*=\s*/, "").trim()) || "").find(Boolean) || "";
+				const evModeArg = args.length >= 2 ? ev(1) : null;
+				const modeStr = args.slice(1).map((a) => unquoteStr(a.replace(/^(?:mode|flags)\s*=\s*/, "").trim()) || "").find(Boolean) || (typeof evModeArg === "string" ? evModeArg : "");
 				const knownFsOpen = tailFn === "openSync" || tailFn === "fopen" || tailFn === "SplFileObject" || call.fn === "File.new" || /^(?:os|fs|promises|File|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.open");
 				const isWriteMode = knownFsOpen
 					? /[wax+c]/.test(modeStr)
 					: (/^[rwbtxa+]+$/i.test(modeStr) && /[wax+]/i.test(modeStr));
-				const dynWriteMode = (tailFn === "SplFileObject" || tailFn === "fopen") && args.length >= 2 && !modeStr && !/^(?:true|false|null|\d+)$/i.test(args[1].trim());
-				if (isWriteMode || dynWriteMode || /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b/.test(restArgs) || /\b(?:write|create|createNew|append|truncate)\s*:\s*true\b/.test(restArgs)) {
+				const isRubyFileOpen = call.fn === "File.open" || call.fn === "File.new";
+				const arg1Trim = args.length >= 2 ? args[1].trim() : "";
+				const isRubyReadOnlyConst = /^(?:(?:::)?File::(?:Constants::)?)?(?:RDONLY|BINARY|NONBLOCK|NOCTTY|SYNC|DSYNC|RSYNC)(?:\s*\|\s*(?:(?:::)?File::(?:Constants::)?)?(?:RDONLY|BINARY|NONBLOCK|NOCTTY|SYNC|DSYNC|RSYNC))*$/.test(arg1Trim);
+				const isRubyKwOnly = /^(?:encoding|external_encoding|internal_encoding|autoclose|binmode|textmode|newline|universal_newline|crlf_newline|cr_newline|invalid|undef|replace|fallback|xml|perm)\s*:/.test(arg1Trim);
+				const dynWriteMode = (tailFn === "SplFileObject" || tailFn === "fopen" || isRubyFileOpen) && args.length >= 2 && !modeStr && !/^(?:true|false|null|nil|\d+)$/i.test(arg1Trim) && !(isRubyFileOpen && (isRubyReadOnlyConst || isRubyKwOnly));
+				if (isWriteMode || dynWriteMode || /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND|(?:File::(?:Constants::)?)?(?:WRONLY|RDWR|CREAT|TRUNC|APPEND))\b/.test(restArgs) || /\b(?:write|create|createNew|append|truncate)\s*:\s*true\b/.test(restArgs)) {
 					recordPath(ev(0));
 				}
 			} else if (/^FileUtils\.(?:rm(?:_[rf]+|tree)?|remove(?:_dir|_entry(?:_secure)?|_file)?|rmdir|mkdir(?:_p)?|mkpath|makedirs|touch)$/.test(call.fn)) {
@@ -478,7 +483,7 @@ function scriptWrites(text, opts = {}) {
 				recordPath(ev(1));
 			} else if (/^shutil\.(?:copy|copy2|copyfile|copytree)$/.test(call.fn) || call.fn === "IO.copy_stream" || /^(?:copyFileSync|copyFile|cpSync|cp|move_uploaded_file)$/.test(tailFn) || (!isJs && call.fn === "copy")) {
 				recordPath(ev(1));
-			} else if (!isJs && /^(?:pcntl_exec|system|shell_exec|passthru|proc_open|popen|readpipe|IO\.popen|PTY\.spawn|Open3\.(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|(?:Kernel|Process)\.spawn)$/.test(call.fn)) {
+			} else if (!isJs && /^(?:pcntl_exec|system|shell_exec|passthru|proc_open|popen|readpipe|IO\.popen|PTY\.spawn|Open3\.(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|Kernel\.(?:spawn|system|exec)|Process\.spawn)$/.test(call.fn)) {
 				if (call.fn === "pcntl_exec") {
 					if (ev(0) === null || (args.length >= 2 && !/^\s*(?:\[|array\s*\()/i.test(args[1])) || /(?<!\\)\$[A-Za-z_{]/.test(args.join(","))) {
 						hasUnresolvedWrite = true;
@@ -556,9 +561,38 @@ function scriptWrites(text, opts = {}) {
 			}
 			if (!sysMatched) hasUnresolvedWrite = true;
 		}
-		for (const fm of line.matchAll(/(?:(?:::)|\b)FileUtils(?:\.|::)(rm(?:_[rf]+|tree)?|remove(?:_dir|_entry(?:_secure)?|_file)?|rmdir|mv|move|cp(?:_r)?|copy(?:_entry|_file|_stream)?|install|ln(?:_sf?)?|symlink|link|mkdir(?:_p)?|mkpath|makedirs|touch|chmod(?:_R)?|chown(?:_R)?)\s+(?!\()([^\n;#]+)/g)) {
+		const isInsideQuote = (str, pos) => {
+			let q = "";
+			for (let ci = 0; ci < pos && ci < str.length; ci++) {
+				const ch = str[ci];
+				if (q) {
+					if (ch === "\\" && ci + 1 < pos) { ci++; continue; }
+					if (ch === q) q = "";
+				} else if (ch === "'" || ch === '"') {
+					q = ch;
+				}
+			}
+			return q !== "";
+		};
+		const scanUnparenTail = (str, startPos) => {
+			let q = "";
+			let endP = startPos;
+			for (; endP < str.length; endP++) {
+				const ch = str[endP];
+				if (q) {
+					if (ch === "\\" && endP + 1 < str.length) { endP++; continue; }
+					if (ch === q) q = "";
+					continue;
+				}
+				if (ch === "'" || ch === '"') { q = ch; continue; }
+				if (ch === "\n" || ch === "\r" || ch === ";" || ch === "#") break;
+			}
+			return str.slice(startPos, endP);
+		};
+		for (const fm of line.matchAll(/(?:(?:::)|\b)FileUtils(?:\.|::)(rm(?:_[rf]+|tree)?|remove(?:_dir|_entry(?:_secure)?|_file)?|rmdir|mv|move|cp(?:_r)?|copy(?:_entry|_file|_stream)?|install|ln(?:_sf?)?|symlink|link|mkdir(?:_p)?|mkpath|makedirs|touch|chmod(?:_R)?|chown(?:_R)?)[ \t]+(?!\()/g)) {
+			if (isInsideQuote(line, fm.index)) continue;
 			const meth = fm[1];
-			const fArgs = splitTopLevel(fm[2], ",");
+			const fArgs = splitTopLevel(scanUnparenTail(line, fm.index + fm[0].length), ",");
 			const fev = (idx) => fArgs[idx] ? evalScriptExpr(fArgs[idx], vars) : null;
 			if (/^(?:mv|move|ln(?:_sf?)?|link|symlink)$/.test(meth)) { recordPath(fev(0)); recordPath(fev(1)); }
 			else if (/^(?:cp(?:_r)?|copy(?:_entry|_file|_stream)?|install)$/.test(meth)) { recordPath(fev(1)); }
@@ -566,10 +600,11 @@ function scriptWrites(text, opts = {}) {
 			else if (/^chown(?:_R)?$/.test(meth)) { recordPath(fArgs.length >= 3 ? fev(2) : null); }
 			else { recordPath(fev(0)); }
 		}
-		for (const fm of line.matchAll(/(?:(?:::)|\b)(File|IO)(?:\.|::)(write|binwrite|open|delete|unlink|rename|truncate|chmod|chown|copy_stream|popen)\s+(?!\()([^\n;#]+)/g)) {
+		for (const fm of line.matchAll(/(?:(?:::)|\b)(File|IO)(?:\.|::)(write|binwrite|open|new|delete|unlink|rename|truncate|chmod|chown|copy_stream|popen)[ \t]+(?!\()/g)) {
+			if (isInsideQuote(line, fm.index)) continue;
 			const recv = fm[1];
 			const meth = fm[2];
-			const rawArgs = fm[3].replace(/\s+(?:do\b|\{).*$/, "").trim();
+			const rawArgs = scanUnparenTail(line, fm.index + fm[0].length).replace(/\s+(?:do\b|\{).*$/, "").trim();
 			const fArgs = splitTopLevel(rawArgs, ",");
 			const fev = (idx) => fArgs[idx] ? evalScriptExpr(fArgs[idx], vars) : null;
 			if (recv === "File" && (meth === "write" || meth === "binwrite" || meth === "truncate")) {
@@ -591,10 +626,15 @@ function scriptWrites(text, opts = {}) {
 				} else {
 					recordPath(null);
 				}
-			} else if (recv === "File" && meth === "open") {
+			} else if (recv === "File" && (meth === "open" || meth === "new")) {
 				const restArgs = fArgs.slice(1).join(",");
-				const modeStr = fArgs.slice(1).map((a) => unquoteStr(a.replace(/^(?:mode|flags)\s*=\s*/, "").trim()) || "").find(Boolean) || "";
-				if (/[wax+c]/.test(modeStr) || /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b/.test(restArgs)) {
+				const evModeArg = fArgs.length >= 2 ? fev(1) : null;
+				const modeStr = fArgs.slice(1).map((a) => unquoteStr(a.replace(/^(?:mode|flags)\s*=\s*/, "").trim()) || "").find(Boolean) || (typeof evModeArg === "string" ? evModeArg : "");
+				const arg1Trim = fArgs.length >= 2 ? fArgs[1].trim() : "";
+				const isRubyReadOnlyConst = /^(?:(?:::)?File::(?:Constants::)?)?(?:RDONLY|BINARY|NONBLOCK|NOCTTY|SYNC|DSYNC|RSYNC)(?:\s*\|\s*(?:(?:::)?File::(?:Constants::)?)?(?:RDONLY|BINARY|NONBLOCK|NOCTTY|SYNC|DSYNC|RSYNC))*$/.test(arg1Trim);
+				const isRubyKwOnly = /^(?:encoding|external_encoding|internal_encoding|autoclose|binmode|textmode|newline|universal_newline|crlf_newline|cr_newline|invalid|undef|replace|fallback|xml|perm)\s*:/.test(arg1Trim);
+				const dynWriteMode = fArgs.length >= 2 && !modeStr && !/^(?:true|false|null|nil|\d+)$/i.test(arg1Trim) && !isRubyReadOnlyConst && !isRubyKwOnly;
+				if (/[wax+c]/.test(modeStr) || dynWriteMode || /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND|(?:File::(?:Constants::)?)?(?:WRONLY|RDWR|CREAT|TRUNC|APPEND))\b/.test(restArgs)) {
 					recordPath(fev(0));
 				}
 			} else if (recv === "IO" && (meth === "write" || meth === "binwrite")) {
