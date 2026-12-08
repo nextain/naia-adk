@@ -11,6 +11,7 @@ const {
 	effectiveCommands,
 	writtenPaths,
 	interpreterProgram,
+	extractEnvPreloads,
 	gitClauseDirectory,
 	resolvePathWord,
 	SHELLS,
@@ -145,6 +146,11 @@ function evalScriptExpr(rawExpr, vars, depth = 0) {
 		const args = splitTopLevel(joinM[1], ",").map((a) => evalScriptExpr(a, vars, depth + 1));
 		if (args.length && args.every((a) => a !== null)) return path.join(...args);
 	}
+	const bunFileM = expr.match(/^Bun\.file\s*\(([\s\S]+)\)$/);
+	if (bunFileM) {
+		const first = splitTopLevel(bunFileM[1], ",")[0];
+		if (first) return evalScriptExpr(first, vars, depth + 1);
+	}
 	return null;
 }
 
@@ -204,8 +210,14 @@ function scriptWrites(text) {
 				if (/[wax+]/.test(mode) && !/^(?:>|>>|\+>|\+<)/.test(mode)) recordPath(ev(0));
 				else if (args[1]) {
 					const pm = unquoteStr(args[1].trim());
-					if (pm && /^(?:>|>>|\+>|\+<)$/.test(pm) && args[2]) recordPath(ev(2));
-					else if (pm && /^(?:>|>>|\+>)/.test(pm)) recordPath(pm.replace(/^(?:>|>>|\+>)\s*/, "").trim());
+					if (pm && /^(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()]+)*$/.test(pm) && args[2]) recordPath(ev(2));
+					else if (pm && /^(?:>|>>|\+>|\+<)/.test(pm)) recordPath(pm.replace(/^(?:>|>>|\+>|\+<)\s*/, "").trim());
+				}
+			} else if (call.fn === "Bun.file") {
+				const p = ev(0);
+				const rest = line.slice(call.end);
+				if (/^\s*\.\s*(?:writer|delete|unlink)\s*\(/.test(rest)) {
+					recordPath(p);
 				}
 			} else if (call.fn === "Path") {
 				const p = ev(0);
@@ -221,7 +233,7 @@ function scriptWrites(text) {
 						recordPath(p);
 					}
 				}
-			} else if (/^([A-Za-z_][A-Za-z0-9_]*)\.(write_text|write_bytes|unlink|rmdir|touch|open|rename|replace)$/.test(call.fn) && vars.has(call.fn.split(".")[0])) {
+			} else if (/^([A-Za-z_][A-Za-z0-9_]*)\.(write_text|write_bytes|unlink|rmdir|touch|open|rename|replace|writer|delete)$/.test(call.fn) && vars.has(call.fn.split(".")[0])) {
 				const [obj, meth] = call.fn.split(".");
 				const p = vars.get(obj);
 				if (meth === "open") { if (/[wax+]/.test(evMode(0))) recordPath(p); }
@@ -264,10 +276,14 @@ function scriptWrites(text) {
 				recordPath(ev(1));
 			}
 		}
-		for (const m of line.matchAll(/\bopen\s+(?:my\s+)?[\$@%\w]+\s*,\s*(["'])(?:>|>>|\+>|\+<)\1\s*,\s*(["'])(.*?)\2/g)) {
+		for (const m of line.matchAll(/\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()]+)*\1\s*,\s*(["'])(.*?)\2/g)) {
 			if (m[3].trim()) paths.push(m[3].trim());
 		}
-		for (const m of line.matchAll(/\bopen\s*(?:\([^)]*\)|(?:my\s+)?[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>)\s*(.*?)\1/g)) {
+		for (const m of line.matchAll(/\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()]+)*\1\s*,\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
+			const v = vars.get(m[2].slice(1));
+			recordPath(v || null);
+		}
+		for (const m of line.matchAll(/\bopen\s*(?:\([^)]*\)|(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+))\s*,\s*(["'])(?:>|>>|\+>|\+<)\s*(.*?)\1(?!\s*,)/g)) {
 			if (m[2].trim()) paths.push(m[2].trim());
 		}
 	}
@@ -518,10 +534,10 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 		const isAwk = AWK_HEADS.has(head);
 		const inplace = isAwk ? isAwkInplaceArgv(argv) : argv.slice(1).some((a) => /^(--in-place(=.*)?|-[A-Za-z]*i.*)$/.test(a));
 		if (inplace) {
-			const hasScriptFlag = argv.slice(1).some((a) => /^(-e|-f|--expression|--file|-E|--exec)$/.test(a) || /^-[A-Za-z]*[ef]$/.test(a) || a.startsWith("--file=") || a.startsWith("--exec="));
+			const hasScriptFlag = argv.slice(1).some((a) => /^(-e|-f|--expression|--file|-E|--exec|--source)$/.test(a) || /^-[A-Za-z]*[ef]$/.test(a) || /^-[efE].+/.test(a) || a.startsWith("--file=") || a.startsWith("--exec=") || a.startsWith("--source=") || a.startsWith("--expression="));
 			const skipArgs = new Set();
 			argv.forEach((a, i) => {
-				if (/^(-e|-f|--expression|--file|-E|--exec|-pe|-ne)$/.test(a) && argv[i + 1]) skipArgs.add(i + 1);
+				if (/^(-e|-f|--expression|--file|-E|--exec|--source|-pe|-ne)$/.test(a) && argv[i + 1]) skipArgs.add(i + 1);
 				if (isAwk && /^(-i|--include|-l|--load|-v|-F|--assign|--field-separator)$/.test(a) && argv[i + 1]) skipArgs.add(i + 1);
 			});
 			const pos = argv.map((a, i) => [a, i]).slice(1).filter(([a, i]) => !a.startsWith("-") && !skipArgs.has(i)).map(([a]) => a);
@@ -635,40 +651,62 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 			}
 		}
 	}
+	const readScriptBody = (fileSpec) => {
+		if (!fileSpec) return null;
+		let spec = String(fileSpec);
+		if (spec.startsWith("file://")) {
+			try { spec = new URL(spec).pathname; } catch { /* fall through */ }
+		}
+		const base = path.resolve(dir, spec);
+		const candidates = [base, `${base}.js`, `${base}.cjs`, `${base}.mjs`, `${base}.ts`];
+		for (const f of candidates) {
+			try {
+				const st = fs.statSync(f);
+				if (st.isFile() && st.size < 1 << 20) return fs.readFileSync(f, "utf8");
+			} catch {}
+		}
+		return null;
+	};
 	if (!isTestRunnerInvocation(argv)) {
 		const interp = interpreterProgram(argv, heredocs);
 		if (interp) {
-			const readScriptBody = (fileSpec) => {
-				if (!fileSpec) return "";
-				let spec = String(fileSpec);
-				if (spec.startsWith("file://")) {
-					try { spec = new URL(spec).pathname; } catch { /* fall through */ }
-				}
-				const base = path.resolve(dir, spec);
-				const candidates = [base, `${base}.js`, `${base}.cjs`, `${base}.mjs`, `${base}.ts`];
-				for (const f of candidates) {
-					try {
-						const st = fs.statSync(f);
-						if (st.isFile() && st.size < 1 << 20) return fs.readFileSync(f, "utf8");
-					} catch {}
-				}
-				return "";
-			};
 			let body = interp.text || "";
-			if (interp.file) body = readScriptBody(interp.file);
+			if (interp.file) body = readScriptBody(interp.file) || "";
 			const sw = scriptWrites(body);
 			for (const w of sw.paths) add(w);
 			if (interp.text !== undefined && sw.hasUnresolvedWrite) {
 				t.push({ path: dir, wholeRepo: true });
 			}
 			for (const preload of interp.preloads || []) {
-				const pBody = preload.text !== undefined ? preload.text : readScriptBody(preload.file);
+				const pBody = preload.text !== undefined ? preload.text : (readScriptBody(preload.file) || "");
 				const psw = scriptWrites(pBody);
 				for (const w of psw.paths) add(w);
 				if (preload.text !== undefined && psw.hasUnresolvedWrite) {
 					t.push({ path: dir, wholeRepo: true });
 				}
 			}
+		}
+	}
+	const envPreloads = extractEnvPreloads(clause.assigns);
+	if (envPreloads.preloads.length || envPreloads.unresolved) {
+		for (const preload of envPreloads.preloads) {
+			if (preload.text !== undefined) {
+				const psw = scriptWrites(preload.text);
+				for (const w of psw.paths) add(w);
+				if (psw.hasUnresolvedWrite) t.push({ path: dir, wholeRepo: true });
+			} else if (preload.file) {
+				const pBody = readScriptBody(preload.file);
+				if (pBody !== null) {
+					const psw = scriptWrites(pBody);
+					for (const w of psw.paths) add(w);
+					if (psw.hasUnresolvedWrite) t.push({ path: dir, wholeRepo: true });
+				} else {
+					t.push({ path: dir, wholeRepo: true });
+				}
+			}
+		}
+		if (envPreloads.unresolved) {
+			t.push({ path: dir, wholeRepo: true });
 		}
 	}
 	if (isPipedXargs && isMutatingArgv(argv)) {

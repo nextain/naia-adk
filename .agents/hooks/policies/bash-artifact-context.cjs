@@ -193,6 +193,11 @@ function splitShellSegments(command) {
 			}
 			continue;
 		}
+		if (ch === "#" && (i === 0 || /[\s;&|()\n\r]/.test(command[i - 1]))) {
+			const nl = command.indexOf("\n", i);
+			i = (nl < 0 ? command.length : nl) - 1;
+			continue;
+		}
 		if (ch === "'" || ch === '"') {
 			quote = ch;
 			current += ch;
@@ -233,6 +238,11 @@ function tokenizeSegment(segmentText) {
 			} else {
 				cur += ch;
 			}
+			continue;
+		}
+		if (ch === "#" && (i === 0 || /[\s;&|()\n\r]/.test(segmentText[i - 1]))) {
+			const nl = segmentText.indexOf("\n", i);
+			i = (nl < 0 ? segmentText.length : nl) - 1;
 			continue;
 		}
 		if (ch === "'" || ch === '"') {

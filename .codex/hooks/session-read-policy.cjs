@@ -55,6 +55,12 @@ function decodeAnsiCEscape(source, index) {
 	return { char: next, advance: 2 };
 }
 
+function isShellCommentStart(text, index) {
+	if (text[index] !== "#") return false;
+	if (index === 0) return true;
+	return /[\s;&|()\n\r]/.test(text[index - 1]);
+}
+
 function shellTokens(source) {
 	const text = String(source || "");
 	const tokens = [];
@@ -62,6 +68,16 @@ function shellTokens(source) {
 	let hasToken = false;
 	for (let i = 0; i < text.length; ) {
 		const ch = text[i];
+		if (isShellCommentStart(text, i)) {
+			if (hasToken) {
+				tokens.push(current);
+				current = "";
+				hasToken = false;
+			}
+			const nl = text.indexOf("\n", i);
+			i = nl < 0 ? text.length : nl;
+			continue;
+		}
 		if (/\s/.test(ch)) {
 			if (hasToken) {
 				tokens.push(current);
@@ -202,7 +218,8 @@ function trustedPowerShellReadBatch(command) {
 	if (entries.length === 0 || entries.some((value) => !/^(?:'[^']+'|"[^"]+")$/.test(value))) return false;
 	const iterator = match[3].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	const body = match[4].trim();
-	const read = new RegExp(`^(?:Write-Output\\s+(?:'[^']*'|"[^"]*")\\s*;\\s*)?Get-Content\\s+(?=[^;{}|&]*-(?:LiteralPath|Path)\\s+\\$${iterator}(?:\\s|$))[^;{}|&]+(?:\\s*;)?$`, "i");
+	if (/[\r\n]/.test(body)) return false;
+	const read = new RegExp(`^(?:Write-Output\\s+(?:'[^'\\r\\n]*'|"[^"\\r\\n]*")\\s*;\\s*)?(?:Get-Content|Test-Path|Get-Item|Get-ChildItem|Select-String)\\s+(?=[^;{}|&\\r\\n]*-(?:LiteralPath|Path)\\s+\\$${iterator}(?:\\s|$))[^;{}|&\\r\\n]+(?:\\s*;)?$`, "i");
 	return read.test(body);
 }
 
@@ -220,6 +237,11 @@ function splitStatements(source) {
 				continue;
 			}
 			if ((quote === "$'" && character === "'") || character === quote) quote = null;
+			continue;
+		}
+		if (isShellCommentStart(text, i)) {
+			const nl = text.indexOf("\n", i);
+			i = (nl < 0 ? text.length : nl) - 1;
 			continue;
 		}
 		if (character === "\\" && i + 1 < text.length) {

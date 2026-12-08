@@ -119,7 +119,7 @@ function prGuard(command, data) {
  */
 function catastrophicDelete(command) {
 	const stripped = core.stripQuotesBlank(command);
-	if (/^\s*(echo|printf)\s/.test(stripped) && !stripped.includes("|")) return null;
+	if (/^\s*(echo|printf)\s/.test(stripped) && !/[|;&\r\n`]|\$\(/.test(stripped)) return null;
 	const home = (process.env.HOME || "").replace(/\/+$/, "");
 	// Split only on statement separators. A pipe is overwhelmingly ordinary usage
 	// (`... | xargs rm`) and splitting on it produced false positives.

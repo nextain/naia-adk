@@ -5,7 +5,7 @@ const core=require("../core/harness-core.js");
 /** destructive-git-guard */
 function destructiveGit(command) {
 	const stripped = core.stripQuotesBlank(command);
-	if (/^\s*(echo|printf)\s/.test(stripped) && !stripped.includes("|")) return null;
+	if (/^\s*(echo|printf)\s/.test(stripped) && !/[|;&\r\n`]|\$\(/.test(stripped)) return null;
 	const destructiveCommands = [
 		{ args: gitCommandArgs(command, "checkout"), check: (args) => args.includes("--"), label: "git checkout -- <file>" },
 		{ args: gitCommandArgs(command, "reset"), check: (args) => args.includes("--hard"), label: "git reset --hard" },
@@ -198,7 +198,7 @@ function pushScopeViolation(args, opts, target) {
 /** git-push-guard — allow routine push; block remote deletion/history rewriting */
 function gitPush(command, opts = {}) {
 	const stripped = core.stripQuotesBlank(command);
-	if (/^\s*(echo|printf)\s/.test(stripped) && !stripped.includes("|")) return null;
+	if (/^\s*(echo|printf)\s/.test(stripped) && !/[|;&\r\n`]|\$\(/.test(stripped)) return null;
 	const invocation = gitInvocation(command, "push");
 	if (!invocation) return null;
 	const args = invocation.args;

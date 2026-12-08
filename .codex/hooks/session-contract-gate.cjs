@@ -390,7 +390,7 @@ function isShellCommentStart(text, index) {
 }
 
 function parseHeredocStart(text, index) {
-	if (text[index] !== "<" || text[index + 1] !== "<" || text[index + 2] === "<") return null;
+	if (text[index] !== "<" || text[index + 1] !== "<" || text[index + 2] === "<" || (index > 0 && text[index - 1] === "<")) return null;
 	let cursor = index + 2;
 	let stripTabs = false;
 	if (text[cursor] === "-") {
@@ -474,7 +474,7 @@ function shellTextOutsideQuotes(command) {
 			i = nl < 0 ? text.length : nl;
 			continue;
 		}
-		if (!quote && text[i] === "<" && text[i + 1] === "<" && text[i + 2] !== "<") {
+		if (!quote && text[i] === "<" && text[i + 1] === "<" && text[i + 2] !== "<" && text[i - 1] !== "<") {
 			const hd = parseHeredocStart(text, i);
 			if (hd) {
 				pendingHeredocs.push({ delim: hd.delim, stripTabs: hd.stripTabs });
@@ -557,7 +557,7 @@ function isScriptInterpreter(head) {
 	return SCRIPT_INTERPRETERS.has(head) || VERSIONED_PYTHON_RE.test(head);
 }
 const AWK_HEADS = new Set(["awk", "gawk", "mawk", "nawk"]);
-const MUTATING_HEADS = new Set(["cp", "copy", "mv", "move", "install", "ln", "sed", "touch", "mkdir", "rmdir", "rm", "truncate", "tee", "tar"]);
+const MUTATING_HEADS = new Set(["cp", "copy", "mv", "move", "install", "ln", "sed", "touch", "mkdir", "rmdir", "rm", "truncate", "tee", "tar", "chmod", "chown", "chgrp", "setfacl"]);
 const GNU_TARGET_DIR_HEADS = new Set(["cp", "copy", "mv", "move", "install", "ln"]);
 
 function parsePerlInPlace(tokens) {
@@ -613,12 +613,12 @@ function parseAwkInPlace(tokens) {
 		const tok = String(tokens[i] || "");
 		if (!afterDoubleDash) {
 			if (tok === "--") { afterDoubleDash = true; continue; }
-			if (tok === "-f" || tok === "--file" || tok === "-E" || tok === "--exec") {
+			if (tok === "-f" || tok === "--file" || tok === "-E" || tok === "--exec" || tok === "-e" || tok === "--source") {
 				hasFileFlag = true;
 				if (i + 1 < tokens.length) i += 1;
 				continue;
 			}
-			if (tok.startsWith("--file=") || tok.startsWith("--exec=") || /^-f.+/.test(tok) || /^-E.+/.test(tok)) {
+			if (tok.startsWith("--file=") || tok.startsWith("--exec=") || tok.startsWith("--source=") || /^-f.+/.test(tok) || /^-E.+/.test(tok) || /^-e.+/.test(tok)) {
 				hasFileFlag = true;
 				continue;
 			}
@@ -905,7 +905,7 @@ function parseDownloadOutputTargets(head, args) {
 	return targets;
 }
 
-const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bopen\s+(?:my\s+)?[\$@%\w]+\s*,\s*['"][>+]|\bBun\.write\b|\bBun\.file\s*\([^)]*\)\s*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression)\b|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|__import__|importlib)\b|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*['"][>+]|\bBun\.write\b|\bBun\.file\s*\([^)]*\)\s*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression)\b|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|__import__|importlib)\b|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
 
 function decodeDataUrlSnippet(value) {
 	const raw = String(value || "").trim();
@@ -1283,7 +1283,7 @@ function shellRedirectionTargets(statement) {
 			index = nl < 0 ? source.length : nl;
 			continue;
 		}
-		if (!quote && source[index] === "<" && source[index + 1] === "<" && source[index + 2] !== "<") {
+		if (!quote && source[index] === "<" && source[index + 1] === "<" && source[index + 2] !== "<" && source[index - 1] !== "<") {
 			const hd = parseHeredocStart(source, index);
 			if (hd) {
 				pendingHeredocs.push({ delim: hd.delim, stripTabs: hd.stripTabs });
@@ -1514,7 +1514,7 @@ function splitShellStatements(source) {
 			i = (nl < 0 ? text.length : nl) - 1;
 			continue;
 		}
-		if (character === "<" && text[i + 1] === "<" && text[i + 2] !== "<") {
+		if (character === "<" && text[i + 1] === "<" && text[i + 2] !== "<" && text[i - 1] !== "<") {
 			const hd = parseHeredocStart(text, i);
 			if (hd) {
 				lastUnescapedRedir = null;
@@ -2456,7 +2456,7 @@ function shellPolicyCommand(command) {
 			lastUnescapedRedir = null;
 			continue;
 		}
-		if (!quote && source[index] === "<" && source[index + 1] === "<" && source[index + 2] !== "<") {
+		if (!quote && source[index] === "<" && source[index + 1] === "<" && source[index + 2] !== "<" && source[index - 1] !== "<") {
 			const hd = parseHeredocStart(source, index);
 			if (hd) {
 				pendingHeredocs.push({ delim: hd.delim, stripTabs: hd.stripTabs });
@@ -2759,7 +2759,8 @@ function fallbackAllowsTarget(resolution, access, filePath, cwd) {
 
 function boundGitMutationAllowed(command, resolution, cwd) {
 	const source = String(command || "").trim();
-	if (!source || /[;&|><`]/.test(source) || /\$\(/.test(source)) return false;
+	if (!source || /[;&|><`\r\n]/.test(source) || /\$\(/.test(source)) return false;
+	if (splitShellStatements(source).length !== 1) return false;
 	const scoped = source.match(/^git\s+-C\s+("[^"]+"|'[^']+'|\S+)\s+(.+)$/i);
 	const gitCwd = scoped
 		? path.resolve(cwd, scoped[1].replace(/^(?:"|')|(?:"|')$/g, ""))
@@ -2782,7 +2783,7 @@ function boundGitMutationAllowed(command, resolution, cwd) {
 		);
 	}
 	const commitOnly = gitSource.match(
-		/^git\s+commit\s+--only\s+(.+)\s+-m\s+(?:"[\s\S]*"|'[\s\S]*')$/i,
+		/^git\s+commit\s+--only\s+(.+)\s+-m\s+(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^']*')$/i,
 	);
 	if (commitOnly) {
 		const targets = commitOnly[1].match(/"[^"]+"|'[^']+'|\S+/g) || [];
@@ -2791,7 +2792,7 @@ function boundGitMutationAllowed(command, resolution, cwd) {
 		);
 	}
 
-	if (/^git\s+commit\s+-m\s+(?:"[\s\S]*"|'[\s\S]*')$/i.test(gitSource)) {
+	if (/^git\s+commit\s+-m\s+(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^']*')$/i.test(gitSource)) {
 		let staged = [];
 		try {
 			staged = execFileSync("git", ["diff", "--cached", "--name-only", "-z"], {
