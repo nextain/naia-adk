@@ -1205,8 +1205,23 @@ require("./test-session-contract-routine-policy.cjs").runRoutinePolicyTests();
 		]) {
 			assert.equal(runBoundAllR46(cmd)?.decision, "block", `R49 bound(**) must block: ${cmd}`);
 		}
+
+		// R50 regressions: sed/awk mutating pipe, quoted <<< / >/dev/null;, cat <file>/<<<, emailSend data.cwd
+		fsn.writeFileSync(path.join(root, "send_r50.sh"), "node send.js send\n");
+		for (const cmd of [
+			`echo safe | sed 's|safe|cat vault/deep/creds.txt|' | bash`,
+			`printf '%s %s; %s\\n' 'echo' '<<<' 'cat vault/deep/creds.txt' | bash`,
+			`bash -c '>/dev/null; cat vault/deep/creds.txt' _`,
+			`cat read_sec.sh | bash`,
+			`cat <<< 'cat vault/deep/creds.txt' | bash`,
+			`< send_r50.sh bash -s`,
+			`cat -u | python3 -W -V`,
+			`cat -u | php`,
+		]) {
+			assert.equal(runBoundAllR46(cmd)?.decision, "block", `R50 bound(**) must block: ${cmd}`);
+		}
 	} finally {
 		fsn.rmSync(root, { recursive: true, force: true });
 	}
-	console.log("R41/R42/R43/R44/R45/R46/R47/R48/R49 session-contract-gate regressions: PASS");
+	console.log("R41/R42/R43/R44/R45/R46/R47/R48/R49/R50 session-contract-gate regressions: PASS");
 }

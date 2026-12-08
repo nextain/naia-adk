@@ -19,7 +19,7 @@ const DYNAMIC_SHELL = [
 	/\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/,
 	/(?:^|[;&|]\s*)[A-Za-z_][A-Za-z0-9_]*\s*=/,
 	/\b(?:eval|xargs)\b/i,
-	/\b(?:sh|bash|rbash|zsh|dash|ksh|fish)\s+-[A-Za-z]*c\b/i,
+	/\b(?:sh|bash|rbash|zsh|dash|ksh|fish|ash)\s+(?:(?:-[A-Za-z0-9]+|--[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:-[A-Za-z]*c|--command|--execute)\b/i,
 	/\b(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?|perl|ruby|php|pwsh|powershell)\s+(?:(?:-[rC]\s+\S+|--(?:require|import|loader|experimental-loader|conditions|env-file|env-file-if-exists|redirect-warnings|diagnostic-dir|title|max-old-space-size|input-type)\s+\S+|-[A-Za-z]+|--[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:(?:-[A-Za-z]*e|-p|--eval|--print|--execute|--command|-[A-Za-z]*Command)\b|-[A-Za-z]*c\S*)/i,
 	/\\(?:[0-7]{1,3}|x[0-9a-f]{2})/i,
 ];
@@ -159,18 +159,89 @@ function inlineShellExecution(command) {
 	const tokens = shellTokens(command);
 	if (tokens.length === 0) return false;
 	let index = 0;
-	let head = path.basename(String(tokens[index] || "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
-	if (head === "env") {
-		index += 1;
-		while (index < tokens.length && (tokens[index].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index]))) index += 1;
-		head = path.basename(String(tokens[index] || "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
+	let guard = 0;
+	while (index < tokens.length && guard++ < 16) {
+		const cur = String(tokens[index] || "");
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(cur)) {
+			index += 2;
+			continue;
+		}
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)[^\s;|&]+$/.test(cur)) {
+			index += 1;
+			continue;
+		}
+		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(cur)) {
+			index += 1;
+			continue;
+		}
+		const base = path.basename(cur).replace(/\.(exe|cmd)$/i, "").toLowerCase();
+		if (base === "command" || base === "builtin" || base === "exec" || base === "nohup") {
+			index += 1;
+			while (index < tokens.length && String(tokens[index] || "").startsWith("-")) {
+				const fl = String(tokens[index] || "");
+				index += 1;
+				if (fl === "--") break;
+			}
+			continue;
+		}
+		if (base === "env") {
+			index += 1;
+			while (index < tokens.length) {
+				const fl = String(tokens[index] || "");
+				if (fl === "--") { index += 1; break; }
+				const splitM = fl.match(/^(?:-(?!-)[A-Za-z0]*?S([\s\S]*)|--split-string(?:=([\s\S]*))?)$/);
+				if (splitM) {
+					const inline = splitM[1] || splitM[2] || "";
+					const splitStr = inline || (index + 1 < tokens.length ? String(tokens[index + 1] || "") : "");
+					const consumed = inline ? 1 : (index + 1 < tokens.length ? 2 : 1);
+					const expanded = splitStr ? shellTokens(splitStr) : [];
+					tokens.splice(index, consumed, ...expanded);
+					continue;
+				}
+				if ((fl === "-u" || fl === "--unset" || fl === "-C" || fl === "--chdir" || fl === "-a" || fl === "--argv0") && index + 1 < tokens.length) {
+					index += 2;
+					continue;
+				}
+				if (fl.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) {
+					index += 1;
+					continue;
+				}
+				break;
+			}
+			continue;
+		}
+		if (base === "sudo") {
+			index += 1;
+			while (index < tokens.length) {
+				const fl = String(tokens[index] || "");
+				if (fl === "--") { index += 1; break; }
+				if (/^(?:-u|-g|-C|-D|-h|-p|-r|-t|-T|-U|--user|--group|--chdir|--host|--prompt|--role|--type|--other-user)$/.test(fl) && index + 1 < tokens.length) {
+					index += 2;
+					continue;
+				}
+				if (fl.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) {
+					index += 1;
+					continue;
+				}
+				break;
+			}
+			continue;
+		}
+		break;
 	}
+	if (index >= tokens.length) return false;
+	const head = path.basename(String(tokens[index] || "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
 	if (!SHELL_INTERPRETERS.has(head)) return false;
 	for (let cursor = index + 1; cursor < tokens.length; cursor += 1) {
-		const option = String(tokens[cursor] || "").toLowerCase();
+		const rawOpt = String(tokens[cursor] || "");
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(rawOpt)) { cursor += 1; continue; }
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)[^\s;|&]+$/.test(rawOpt)) continue;
+		const option = rawOpt.toLowerCase();
 		if (option === "--") break;
+		if (option === "-o" || option === "+o") { cursor += 1; continue; }
 		if (option === "--command" || option === "--execute" || option.startsWith("--command=") || option.startsWith("--execute=")) return true;
 		if (/^-[^-]*c(?:$|=)/.test(option)) return true;
+		if (!option.startsWith("-") && !option.startsWith("+")) break;
 	}
 	return false;
 }
@@ -625,7 +696,7 @@ function pythonInlineCodeCommand(source) {
 				while (k < tokens.length && String(tokens[k] || "").startsWith("-")) {
 					const fl = String(tokens[k] || "");
 					if (fl === "--") { k = tokens.length; break; }
-					if ((/^(?:--directory|--project|--cache-dir|--config-file|--python-preference|--python-fetch|--color|--allow-insecure-host|--refresh-package|--reinstall-package|--upgrade-package|-P|--package)$/.test(fl) || (base === "poetry" && fl === "-C")) && k + 1 < tokens.length) { k += 2; continue; }
+					if ((/^(?:--directory|--project|--cache-dir|--config-file|--python|-p|--resolution|--link-mode|--python-preference|--python-fetch|--color|--allow-insecure-host|--refresh-package|--reinstall-package|--upgrade-package|-P|--package)$/.test(fl) || (base === "poetry" && fl === "-C")) && k + 1 < tokens.length) { k += 2; continue; }
 					k += 1;
 				}
 				if (k < tokens.length && String(tokens[k] || "") === "run") {
@@ -633,7 +704,7 @@ function pythonInlineCodeCommand(source) {
 					while (i < tokens.length && String(tokens[i] || "").startsWith("-")) {
 						const fl = String(tokens[i] || "");
 						if (fl === "--") { i += 1; break; }
-						if (/^(?:--from|--with|--with-editable|--with-requirements|--python|-p|--directory|--project|--package|-P|--refresh-package|--reinstall-package|--upgrade-package|--no-build-package|--no-binary-package|--cache-dir|--config-file|--env-file|--index-url|-i|--default-index|--index|--extra-index-url|--find-links|-f|--extra|--group|--only-group|--no-group|--config-setting|--python-preference|--python-fetch|--color|--allow-insecure-host|-C)$/.test(fl) && i + 1 < tokens.length) { i += 2; continue; }
+						if (/^(?:--from|--with|--with-editable|--with-requirements|--python|-p|--resolution|--link-mode|--directory|--project|--package|-P|--refresh-package|--reinstall-package|--upgrade-package|--no-build-package|--no-binary-package|--cache-dir|--config-file|--env-file|--index-url|-i|--default-index|--index|--extra-index-url|--find-links|-f|--extra|--group|--only-group|--no-group|--config-setting|--python-preference|--python-fetch|--color|--allow-insecure-host|-C)$/.test(fl) && i + 1 < tokens.length) { i += 2; continue; }
 						i += 1;
 					}
 					continue;

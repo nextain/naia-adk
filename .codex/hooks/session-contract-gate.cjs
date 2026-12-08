@@ -4644,7 +4644,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 			bashPolicies.catastrophicDelete(shellCmd, { cwd: effectiveRawCwd, tool_input: toolInputWithoutWorkdir }),
 			bashPolicies.destructiveGit(shellCmd, effectiveShellData),
 			bashPolicies.gitPush(shellCmd, effectiveShellData),
-			bashPolicies.emailSend(shellCmd),
+			bashPolicies.emailSend(shellCmd, effectiveShellData),
 			bashPolicies.prGuard(shellCmd, shellData),
 			immediateDeployHit,
 			checkGcsGuard(shellCmd, effectiveRawCwd, env, rootCwd),

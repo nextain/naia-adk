@@ -146,7 +146,141 @@ function joinDir(base, next) {
 	return path.isAbsolute(next) ? path.normalize(next) : path.join(base || ".", next);
 }
 
-const GIT_PASSTHROUGH_PIPE_FILTERS = new Set(["cat", "tee", "tr", "sed", "head", "tail", "sort", "uniq", "grep", "awk", "cut", "pv"]);
+const GIT_PASSTHROUGH_PIPE_FILTERS = new Set(["cat", "tee", "pv", "grep", "head", "tail", "sort", "uniq"]);
+
+function gitExpandTrSet(spec) {
+	const s = String(spec || "");
+	let out = "";
+	for (let i = 0; i < s.length; i++) {
+		if (s[i] === "\\" && i + 1 < s.length) {
+			const next = s[++i];
+			out += ({ n: "\n", r: "\r", t: "\t", "\\": "\\", "'": "'", '"': '"' })[next] ?? next;
+			continue;
+		}
+		if (i + 2 < s.length && s[i + 1] === "-") {
+			const from = s.charCodeAt(i);
+			const to = s.charCodeAt(i + 2);
+			if (from <= to && to - from <= 128) {
+				for (let c = from; c <= to; c++) out += String.fromCharCode(c);
+				i += 2;
+				continue;
+			}
+		}
+		out += s[i];
+	}
+	return out;
+}
+
+function gitExtractMutatingFilterPayload(head, tokens, upstreamPayload) {
+	const chunks = [];
+	if (head === "sed" || head === "gsed") {
+		const scripts = [];
+		let sawExprFlag = false;
+		for (let i = 1; i < tokens.length; i++) {
+			const t = tokens[i];
+			if (t === "--") { if (!sawExprFlag && i + 1 < tokens.length) scripts.push(tokens[i + 1]); break; }
+			if ((t === "-e" || t === "--expression") && i + 1 < tokens.length) { sawExprFlag = true; scripts.push(tokens[++i]); continue; }
+			if (t.startsWith("--expression=")) { sawExprFlag = true; scripts.push(t.slice("--expression=".length)); continue; }
+			if (t.startsWith("-e") && t.length > 2) { sawExprFlag = true; scripts.push(t.slice(2)); continue; }
+			if ((t === "-f" || t === "--file") && i + 1 < tokens.length) { sawExprFlag = true; i++; continue; }
+			if (t.startsWith("-")) continue;
+			if (!sawExprFlag) { scripts.push(t); sawExprFlag = true; }
+		}
+		for (const sc of scripts) {
+			const subRe = /(?:^|[;\n\r\s}])(?:\d+|\$|\/[^/]*\/)?(?:,(?:\d+|\$|\/[^/]*\/))?\s*s([^A-Za-z0-9\s\\])((?:\\.|(?!\1)[^\\])*)\1((?:\\.|(?!\1)[^\\])*)\1([a-zA-Z0-9]*)/g;
+			let m;
+			while ((m = subRe.exec(sc)) !== null) {
+				const delim = m[1];
+				const repl = m[3].replace(new RegExp(`\\\\${delim.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "g"), delim).replace(/\\n/g, "\n");
+				if (repl.trim()) chunks.push(repl);
+				if (upstreamPayload) {
+					try {
+						const applied = upstreamPayload.replace(new RegExp(m[2], m[4].includes("g") ? "g" : ""), repl);
+						if (applied !== upstreamPayload && applied.trim()) chunks.push(applied);
+					} catch {}
+				}
+			}
+			const caiRe = /(?:^|[;\n\r])\s*[cai]\\([^\n\r]+)/g;
+			let cm;
+			while ((cm = caiRe.exec(sc)) !== null) {
+				if (cm[1].trim()) chunks.push(cm[1]);
+			}
+		}
+		return chunks.length ? chunks.join("\n") : null;
+	}
+	if (head === "awk" || head === "gawk" || head === "mawk" || head === "nawk") {
+		const scripts = [];
+		for (let i = 1; i < tokens.length; i++) {
+			const t = tokens[i];
+			if (t === "--") { if (i + 1 < tokens.length) scripts.push(tokens[i + 1]); break; }
+			if ((t === "-F" || t === "-v" || t === "-f" || t === "--file" || t === "--assign") && i + 1 < tokens.length) { i++; continue; }
+			if (t.startsWith("-")) continue;
+			scripts.push(t);
+			break;
+		}
+		for (let sc of scripts) {
+			let prev = "";
+			for (let p = 0; p < 4 && sc !== prev; p++) {
+				prev = sc;
+				sc = sc.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"');
+			}
+			const strRe = /"([^"\\]*(?:\\.[^"\\]*)*)"/g;
+			let sm;
+			while ((sm = strRe.exec(sc)) !== null) {
+				const lit = gitUnescapePrintfText(sm[1]);
+				if (lit.trim()) chunks.push(lit);
+			}
+		}
+		return chunks.length ? chunks.join("\n") : null;
+	}
+	if (head === "tr" && upstreamPayload) {
+		let delMode = false;
+		const sets = [];
+		for (let i = 1; i < tokens.length; i++) {
+			const t = tokens[i];
+			if (t === "--") { sets.push(...tokens.slice(i + 1)); break; }
+			if (t.startsWith("-")) { if (t.includes("d") || t === "--delete") delMode = true; continue; }
+			sets.push(t);
+		}
+		if (delMode && sets.length >= 1) {
+			const delChars = new Set(gitExpandTrSet(sets[0]).split(""));
+			const transformed = upstreamPayload.split("").filter((c) => !delChars.has(c)).join("");
+			if (transformed.trim()) chunks.push(transformed);
+		} else if (!delMode && sets.length >= 2) {
+			const s1 = gitExpandTrSet(sets[0]);
+			const s2 = gitExpandTrSet(sets[1]);
+			if (s1.length && s2.length) {
+				const map = new Map();
+				for (let k = 0; k < s1.length; k++) map.set(s1[k], s2[Math.min(k, s2.length - 1)]);
+				const transformed = upstreamPayload.split("").map((c) => (map.has(c) ? map.get(c) : c)).join("");
+				if (transformed.trim()) chunks.push(transformed);
+			}
+		}
+		return chunks.length ? chunks.join("\n") : null;
+	}
+	if (head === "cut" && upstreamPayload) {
+		let delim = "\t";
+		let fields = null;
+		for (let i = 1; i < tokens.length; i++) {
+			const t = tokens[i];
+			if ((t === "-d" || t === "--delimiter") && i + 1 < tokens.length) { delim = tokens[++i]; continue; }
+			if (t.startsWith("-d") && t.length > 2) { delim = t.slice(2); continue; }
+			if ((t === "-f" || t === "--fields") && i + 1 < tokens.length) { fields = tokens[++i]; continue; }
+			if (t.startsWith("-f") && t.length > 2) { fields = t.slice(2); continue; }
+		}
+		if (fields) {
+			const idxM = fields.match(/^(\d+)(?:-(\d*))?$/);
+			if (idxM) {
+				const start = Math.max(1, parseInt(idxM[1], 10)) - 1;
+				const end = idxM[2] === undefined ? start + 1 : (idxM[2] === "" ? Infinity : parseInt(idxM[2], 10));
+				const transformed = upstreamPayload.split("\n").map((line) => line.split(delim).slice(start, end).join(delim)).join("\n");
+				if (transformed.trim()) chunks.push(transformed);
+			}
+		}
+		return chunks.length ? chunks.join("\n") : null;
+	}
+	return null;
+}
 
 function gitUnescapePrintfText(s) {
 	return String(s || "").replace(/\\(?:([nrtabefv\\'"?])|x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (_, ch, hex, oct) => {
@@ -167,9 +301,15 @@ function gitFormatPrintfPayload(tokens) {
 	const out = [];
 	do {
 		const startArg = argIdx;
-		const rendered = fmt.replace(/%%|%([sb])|\\(?:([nrtabefv\\'"?])|x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (m, spec, ch, hex, oct) => {
+		const rendered = fmt.replace(/%%|%(?:(\d+)\$)?[-+#0 ]*\d*(?:\.\d+)?([sb])|\\(?:([nrtabefv\\'"?])|x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (m, posIdx, spec, ch, hex, oct) => {
 			if (m === "%%") return "%";
-			if (spec === "s" || spec === "b") return argIdx < rest.length ? gitUnescapePrintfText(rest[argIdx++]) : "";
+			if (spec === "s" || spec === "b") {
+				if (posIdx) {
+					const p = parseInt(posIdx, 10) - 1;
+					return p >= 0 && p < rest.length ? gitUnescapePrintfText(rest[p]) : "";
+				}
+				return argIdx < rest.length ? gitUnescapePrintfText(rest[argIdx++]) : "";
+			}
 			if (hex) return String.fromCharCode(parseInt(hex, 16));
 			if (oct) return String.fromCharCode(parseInt(oct, 8));
 			return ({ n: "\n", r: "\r", t: "\t", a: "\x07", b: "\b", e: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" })[ch] ?? ch;
@@ -184,52 +324,86 @@ function gitShellQuoteTok(t) {
 	return /^[A-Za-z0-9_@%+=:,./-]+$/.test(t) ? t : `'${String(t).replace(/'/g, `'\\''`)}'`;
 }
 
+function gitCloneClauseWithQuotes(rawClause, dropEmpty = false) {
+	const out = [];
+	const qOut = [];
+	const srcQ = Array.isArray(rawClause.quoted) ? rawClause.quoted : [];
+	for (let idx = 0; idx < rawClause.length; idx++) {
+		const raw = rawClause[idx];
+		if (raw === null || raw === undefined) continue;
+		const str = String(raw);
+		if (dropEmpty && !str) continue;
+		out.push(str);
+		qOut.push(Boolean(srcQ[idx]));
+	}
+	out.quoted = qOut;
+	return out;
+}
+
 function gitStripGroupTokens(toks) {
+	const srcQ = Array.isArray(toks.quoted) ? toks.quoted : [];
 	let start = 0;
 	let end = toks.length;
-	while (start < end && (toks[start] === "{" || toks[start] === "}" || toks[start] === "(" || toks[start] === ")")) start++;
-	while (end > start && (toks[end - 1] === "}" || toks[end - 1] === ";")) end--;
-	return toks.slice(start, end);
+	while (start < end && !srcQ[start] && (toks[start] === "{" || toks[start] === "}" || toks[start] === "(" || toks[start] === ")")) start++;
+	while (end > start && !srcQ[end - 1] && (toks[end - 1] === "}" || toks[end - 1] === ";")) end--;
+	const sliced = toks.slice(start, end);
+	sliced.quoted = srcQ.slice(start, end);
+	return sliced;
 }
 
 function gitRelocateLeadingRedirections(tokens) {
 	if (!Array.isArray(tokens) || tokens.length < 2) return tokens;
+	const srcQ = Array.isArray(tokens.quoted) ? tokens.quoted : [];
 	const nonRedir = [];
+	const nonRedirQ = [];
 	const redirs = [];
+	const redirsQ = [];
 	for (let idx = 0; idx < tokens.length; idx++) {
 		const tok = String(tokens[idx] || "");
-		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
+		const isQ = Boolean(srcQ[idx]);
+		if (!isQ && /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
 			redirs.push(tokens[idx]);
+			redirsQ.push(false);
 			if (idx + 1 < tokens.length) {
 				redirs.push(tokens[idx + 1]);
+				redirsQ.push(Boolean(srcQ[idx + 1]));
 				idx += 1;
 			}
 			continue;
 		}
-		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok)) {
+		if (!isQ && /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)[^\s;|&]+$/.test(tok)) {
 			redirs.push(tokens[idx]);
+			redirsQ.push(false);
 			continue;
 		}
 		nonRedir.push(tokens[idx]);
+		nonRedirQ.push(isQ);
 	}
 	if (!redirs.length || !nonRedir.length) return tokens;
-	return [...nonRedir, ...redirs];
+	const res = [...nonRedir, ...redirs];
+	res.quoted = [...nonRedirQ, ...redirsQ];
+	return res;
 }
 
 function gitStripRedirections(tokens) {
 	if (!Array.isArray(tokens) || !tokens.length) return [];
+	const srcQ = Array.isArray(tokens.quoted) ? tokens.quoted : [];
 	const out = [];
+	const outQ = [];
 	for (let idx = 0; idx < tokens.length; idx++) {
 		const tok = String(tokens[idx] || "");
-		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
+		const isQ = Boolean(srcQ[idx]);
+		if (!isQ && /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
 			if (idx + 1 < tokens.length) idx += 1;
 			continue;
 		}
-		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok)) {
+		if (!isQ && /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)[^\s;|&]+$/.test(tok)) {
 			continue;
 		}
 		out.push(tokens[idx]);
+		outQ.push(isQ);
 	}
+	out.quoted = outQ;
 	return out;
 }
 
@@ -247,11 +421,11 @@ function gitReadInputFile(fileArg, clauseDir, baseCwd) {
 	}
 }
 
-function gitExtractPipedPayload(clauses, cIdx) {
+function gitExtractPipedPayload(clauses, cIdx, clauseDir = "", baseCwd = "") {
 	for (let p = cIdx - 1; p >= 0; p--) {
 		const prevClause = clauses[p];
-		const rawPrev = Array.from(prevClause).map((t) => String(t)).filter(Boolean);
-		const prevTokens = gitStripRedirections(gitRelocateLeadingRedirections(gitStripGroupTokens(rawPrev)));
+		const relocatedPrev = gitRelocateLeadingRedirections(gitStripGroupTokens(gitCloneClauseWithQuotes(prevClause, true)));
+		const prevTokens = gitStripRedirections(relocatedPrev);
 		if (!prevTokens.length) continue;
 		const prevHead = path.basename(prevTokens[0] || "").toLowerCase();
 		if (prevHead === "echo") {
@@ -270,6 +444,57 @@ function gitExtractPipedPayload(clauses, cIdx) {
 		if (prevHead === "printf") {
 			const payload = gitFormatPrintfPayload(prevTokens);
 			if (payload) return { payload };
+			return null;
+		}
+		if (prevHead === "cat") {
+			const catChunks = [];
+			const relQ = Array.isArray(relocatedPrev.quoted) ? relocatedPrev.quoted : [];
+			for (let k = 1; k < relocatedPrev.length; k++) {
+				if (relQ[k]) continue;
+				const tk = relocatedPrev[k];
+				if (/^(?:0)?<<<$/.test(tk) && k + 1 < relocatedPrev.length) {
+					catChunks.push(relocatedPrev[++k]);
+				} else {
+					const gluedHere = tk.match(/^(?:0)?<<<([\s\S]+)$/);
+					if (gluedHere) { catChunks.push(gluedHere[1]); continue; }
+					if (/^(?:0)?<$/.test(tk) && k + 1 < relocatedPrev.length) {
+						const body = gitReadInputFile(relocatedPrev[++k], clauseDir, baseCwd);
+						if (body) catChunks.push(body);
+					} else {
+						const gluedIn = tk.match(/^(?:0)?<([^<>&(].*)$/);
+						if (gluedIn) {
+							const body = gitReadInputFile(gluedIn[1], clauseDir, baseCwd);
+							if (body) catChunks.push(body);
+						}
+					}
+				}
+			}
+			let hasMutatingCatFlag = false;
+			let afterDash = false;
+			for (let k = 1; k < prevTokens.length; k++) {
+				const tk = prevTokens[k];
+				if (!afterDash && tk === "--") { afterDash = true; continue; }
+				if (!afterDash && tk.startsWith("-") && tk !== "-") {
+					if (tk !== "-u") hasMutatingCatFlag = true;
+					continue;
+				}
+				if (tk === "-") continue;
+				const body = gitReadInputFile(tk, clauseDir, baseCwd);
+				if (body) catChunks.push(body);
+			}
+			if (catChunks.length > 0) return { payload: catChunks.join("\n") };
+			if (Array.isArray(prevClause.heredocs) && prevClause.heredocs.length > 0) {
+				return { heredocs: prevClause.heredocs.map((b) => String(b || "")).filter(Boolean) };
+			}
+			if (!hasMutatingCatFlag && prevClause.piped) continue;
+			return null;
+		}
+		if (/^(?:g?sed|[gmn]?awk|tr|cut)$/.test(prevHead)) {
+			const upstream = prevClause.piped && p > 0 ? gitExtractPipedPayload(clauses, p, clauseDir, baseCwd) : null;
+			const upstreamText = upstream ? (upstream.payload || (upstream.heredocs ? upstream.heredocs.join("\n") : "")) : "";
+			const mutated = gitExtractMutatingFilterPayload(prevHead, prevTokens, upstreamText);
+			const combined = [mutated, upstreamText].filter(Boolean).join("\n");
+			if (combined) return { payload: combined };
 			return null;
 		}
 		if (Array.isArray(prevClause.heredocs) && prevClause.heredocs.length > 0) {
@@ -307,14 +532,14 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 	for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 		const rawClause = clauses[cIdx];
 		const clauseScope = String(rawClause.scope || "");
-		const tokens = gitRelocateLeadingRedirections(gitStripGroupTokens(Array.from(rawClause).filter((t) => t !== null && t !== undefined).map((t) => String(t))));
+		const tokens = gitRelocateLeadingRedirections(gitStripGroupTokens(gitCloneClauseWithQuotes(rawClause, false)));
 		if (!tokens.length) continue;
 		if (tokens[0] === "cd" || tokens[0] === "pushd") {
 			const cdSubDir = dirForScope(clauseScope);
 			if (Array.isArray(rawClause.subs) && rawClause.subs.length > 0) {
 				for (const sub of rawClause.subs) {
 					if (seenSubs) seenSubs.add(sub);
-					results.push(...gitInvocationsSingle(sub, subcommand, depth + 1, cdSubDir, seenSubs));
+					results.push(...gitInvocationsSingle(sub, subcommand, depth + 1, cdSubDir, seenSubs, baseCwd));
 				}
 			}
 			let cdTarget = "";
@@ -334,13 +559,13 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 		if (Array.isArray(rawClause.subs) && rawClause.subs.length > 0) {
 			for (const sub of rawClause.subs) {
 				if (seenSubs) seenSubs.add(sub);
-				results.push(...gitInvocationsSingle(sub, subcommand, depth + 1, clauseDir, seenSubs));
+				results.push(...gitInvocationsSingle(sub, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 			}
 		}
 		for (let i = 0; i < tokens.length; i++) {
 			const head = path.basename(tokens[i]).replace(/\.(?:exe|cmd)$/i, "").toLowerCase();
 			if (head === "eval" && i + 1 < tokens.length) {
-				results.push(...gitInvocationsSingle(tokens.slice(i + 1).join(" "), subcommand, depth + 1, clauseDir));
+				results.push(...gitInvocationsSingle(tokens.slice(i + 1).join(" "), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 				break;
 			}
 			if (head === "watch") {
@@ -359,13 +584,13 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 				if (cmdTokens.length > 0) {
 					if (!watchExec) {
 						const joined = cmdTokens.join(" ");
-						results.push(...gitInvocationsSingle(joined, subcommand, depth + 1, clauseDir));
+						results.push(...gitInvocationsSingle(joined, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						if (cmdTokens.length > 1) {
 							const quoted = cmdTokens.map(gitShellQuoteTok).join(" ");
-							if (quoted !== joined) results.push(...gitInvocationsSingle(quoted, subcommand, depth + 1, clauseDir));
+							if (quoted !== joined) results.push(...gitInvocationsSingle(quoted, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						}
 					} else {
-						results.push(...gitInvocationsSingle(cmdTokens.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir));
+						results.push(...gitInvocationsSingle(cmdTokens.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 					}
 				}
 				continue;
@@ -376,7 +601,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 					if (fl === "--") {
 						const rem = tokens.slice(k + 1);
 						if (rem.length > 0 && !rem[0].startsWith("-")) {
-							results.push(...gitInvocationsSingle(rem.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir));
+							results.push(...gitInvocationsSingle(rem.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 							break;
 						}
 						continue;
@@ -384,12 +609,12 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 					const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 					if (shortC || fl === "--command" || fl === "--session-command") {
 						const cmdStr = (shortC && shortC[1]) ? shortC[1] : (k + 1 < tokens.length ? tokens[k + 1] : "");
-						if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir));
+						if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						break;
 					}
 					if (fl.startsWith("--command=") || fl.startsWith("--session-command=")) {
 						const cmdStr = fl.slice(fl.indexOf("=") + 1);
-						if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir));
+						if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						break;
 					}
 					if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(fl)) { k++; continue; }
@@ -451,7 +676,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 				if (execBin) bins.push(execBin);
 				if (startasBin && startasBin !== execBin) bins.push(startasBin);
 				for (const bin of bins) {
-					results.push(...gitInvocationsSingle([bin, ...execArgs].map(gitShellQuoteTok).join(" "), subcommand, depth + 1, ssdDir));
+					results.push(...gitInvocationsSingle([bin, ...execArgs].map(gitShellQuoteTok).join(" "), subcommand, depth + 1, ssdDir, seenSubs, baseCwd));
 				}
 				continue;
 			}
@@ -464,7 +689,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 					else k++;
 				}
 				const sub = tokens.slice(k);
-				if (sub.length > 0) results.push(...gitInvocationsSingle(sub.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir, seenSubs));
+				if (sub.length > 0) results.push(...gitInvocationsSingle(sub.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 				continue;
 			}
 			if (head === "tmux") {
@@ -490,18 +715,18 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 					const rem = tokens.slice(k);
 					if (sub === "send-keys" || sub === "send") {
 						const keyWords = rem.filter((w) => !/^(?:Enter|C-m|C-j|KP_Enter)$/i.test(w));
-						if (keyWords.length) results.push(...gitInvocationsSingle(keyWords.join(" "), subcommand, depth + 1, clauseDir, seenSubs));
+						if (keyWords.length) results.push(...gitInvocationsSingle(keyWords.join(" "), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 					} else if (rem.length === 1) {
-						results.push(...gitInvocationsSingle(rem[0], subcommand, depth + 1, clauseDir, seenSubs));
+						results.push(...gitInvocationsSingle(rem[0], subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 					} else if (rem.length > 1) {
-						results.push(...gitInvocationsSingle(rem.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir, seenSubs));
-						if (/\s/.test(rem[rem.length - 1])) results.push(...gitInvocationsSingle(rem[rem.length - 1], subcommand, depth + 1, clauseDir, seenSubs));
+						results.push(...gitInvocationsSingle(rem.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
+						if (/\s/.test(rem[rem.length - 1])) results.push(...gitInvocationsSingle(rem[rem.length - 1], subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 					}
 				}
 				continue;
 			}
 			if (head === "xargs" && cIdx > 0 && rawClause.piped) {
-				const piped = gitExtractPipedPayload(clauses, cIdx);
+				const piped = gitExtractPipedPayload(clauses, cIdx, clauseDir, baseCwd);
 				if (piped) {
 					let repl = null;
 					let k = i + 1;
@@ -522,9 +747,9 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 						if (subCmd.length > 0) {
 							if (repl) {
 								const expanded = subCmd.map((t) => t.split(repl).join(pl));
-								results.push(...gitInvocationsSingle(expanded.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir, seenSubs));
+								results.push(...gitInvocationsSingle(expanded.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 							} else {
-								results.push(...gitInvocationsSingle(`${subCmd.map(gitShellQuoteTok).join(" ")} ${pl}`, subcommand, depth + 1, clauseDir, seenSubs));
+								results.push(...gitInvocationsSingle(`${subCmd.map(gitShellQuoteTok).join(" ")} ${pl}`, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 							}
 						}
 					}
@@ -551,7 +776,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 					if (splitM) {
 						const inline = splitM[1] || splitM[2] || "";
 						const splitStr = inline || (k + 1 < tokens.length ? tokens[k + 1] : "");
-						if (splitStr) results.push(...gitInvocationsSingle(splitStr, subcommand, depth + 1, clauseDir));
+						if (splitStr) results.push(...gitInvocationsSingle(splitStr, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						break;
 					}
 					if (/^(?:-u|--unset|-a|--argv0)$/.test(fl)) { k++; continue; }
@@ -566,15 +791,15 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 					const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 					if (shortC) {
 						const cmdStr = shortC[1] || (k + 1 < tokens.length ? tokens[k + 1] : "");
-						if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir, seenSubs));
+						if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						break;
 					}
 					if (fl === "--command" && k + 1 < tokens.length) {
-						results.push(...gitInvocationsSingle(tokens[k + 1], subcommand, depth + 1, clauseDir, seenSubs));
+						results.push(...gitInvocationsSingle(tokens[k + 1], subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						break;
 					}
 					if (fl.startsWith("--command=")) {
-						results.push(...gitInvocationsSingle(fl.slice("--command=".length), subcommand, depth + 1, clauseDir, seenSubs));
+						results.push(...gitInvocationsSingle(fl.slice("--command=".length), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						break;
 					}
 				}
@@ -594,7 +819,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 							const cmdStr = tokens[++k];
 							if (cmdStr) {
 								sawScriptCommand = true;
-								results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir));
+								results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 							}
 						}
 						continue;
@@ -603,7 +828,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 						const cmdStr = fl.slice("--command=".length);
 						if (cmdStr) {
 							sawScriptCommand = true;
-							results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir));
+							results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						}
 						continue;
 					}
@@ -615,7 +840,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 								const cmdStr = attached || (k + 1 < tokens.length ? tokens[++k] : "");
 								if (cmdStr) {
 									sawScriptCommand = true;
-									results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir));
+									results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 								}
 								break;
 							}
@@ -630,23 +855,33 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 				if (!sawScriptCommand) {
 					for (let k = i + 1; k < tokens.length; k++) {
 						if (/^\d*<<<$/.test(tokens[k]) && k + 1 < tokens.length) {
-							results.push(...gitInvocationsSingle(tokens[++k], subcommand, depth + 1, clauseDir));
+							results.push(...gitInvocationsSingle(tokens[++k], subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						} else {
 							const gluedHere = tokens[k].match(/^\d*<<<([\s\S]+)$/);
-							if (gluedHere) results.push(...gitInvocationsSingle(gluedHere[1], subcommand, depth + 1, clauseDir));
+							if (gluedHere) results.push(...gitInvocationsSingle(gluedHere[1], subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
+							else if (/^(?:0)?<$/.test(tokens[k]) && k + 1 < tokens.length) {
+								const redirBody = gitReadInputFile(tokens[++k], clauseDir, baseCwd);
+								if (redirBody) results.push(...gitInvocationsSingle(redirBody, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
+							} else {
+								const gluedIn = tokens[k].match(/^(?:0)?<([^<>&(].*)$/);
+								if (gluedIn) {
+									const redirBody = gitReadInputFile(gluedIn[1], clauseDir, baseCwd);
+									if (redirBody) results.push(...gitInvocationsSingle(redirBody, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
+								}
+							}
 						}
 					}
 					if (Array.isArray(rawClause.heredocs) && rawClause.heredocs.length > 0) {
 						for (const hdBody of rawClause.heredocs) {
-							results.push(...gitInvocationsSingle(String(hdBody || ""), subcommand, depth + 1, clauseDir));
+							results.push(...gitInvocationsSingle(String(hdBody || ""), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						}
 					}
 					if (cIdx > 0 && rawClause.piped) {
-						const piped = gitExtractPipedPayload(clauses, cIdx);
+						const piped = gitExtractPipedPayload(clauses, cIdx, clauseDir, baseCwd);
 						if (piped) {
-							if (piped.payload) results.push(...gitInvocationsSingle(piped.payload, subcommand, depth + 1, clauseDir));
+							if (piped.payload) results.push(...gitInvocationsSingle(piped.payload, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 							if (piped.heredocs) {
-								for (const hdBody of piped.heredocs) results.push(...gitInvocationsSingle(hdBody, subcommand, depth + 1, clauseDir));
+								for (const hdBody of piped.heredocs) results.push(...gitInvocationsSingle(hdBody, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 							}
 						}
 					}
@@ -667,7 +902,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 							if (encB64) {
 								try {
 									const decoded = Buffer.from(encB64.replace(/\s+/g, ""), "base64").toString("utf16le");
-									if (decoded.trim()) results.push(...gitInvocationsSingle(decoded, subcommand, depth + 1, clauseDir));
+									if (decoded.trim()) results.push(...gitInvocationsSingle(decoded, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 								} catch {}
 								foundInline = true;
 								break;
@@ -677,7 +912,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 								const payload = pwshCmdM[1] !== undefined
 									? [pwshCmdM[1], ...tokens.slice(k + 1)].join(" ")
 									: (k + 1 < tokens.length ? tokens.slice(k + 1).join(" ") : "");
-								if (payload.trim()) results.push(...gitInvocationsSingle(payload, subcommand, depth + 1, clauseDir));
+								if (payload.trim()) results.push(...gitInvocationsSingle(payload, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 								foundInline = true;
 								break;
 							}
@@ -686,14 +921,14 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 							let start = k + 1;
 							while (start < tokens.length && tokens[start] === "--") start++;
 							if (start < tokens.length) {
-								results.push(...gitInvocationsSingle(tokens.slice(start).join(" "), subcommand, depth + 1, clauseDir));
+								results.push(...gitInvocationsSingle(tokens.slice(start).join(" "), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 								foundInline = true;
 							}
 							break;
 						}
 						const eqM = fl.match(/^--(?:command|execute)=(.+)$/i);
 						if (eqM) {
-							results.push(...gitInvocationsSingle(eqM[1], subcommand, depth + 1, clauseDir));
+							results.push(...gitInvocationsSingle(eqM[1], subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 							foundInline = true;
 							break;
 						}
@@ -721,15 +956,15 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 				}
 				if (!foundInline && Array.isArray(rawClause.heredocs) && rawClause.heredocs.length > 0) {
 					for (const hdBody of rawClause.heredocs) {
-						results.push(...gitInvocationsSingle(String(hdBody || ""), subcommand, depth + 1, clauseDir));
+						results.push(...gitInvocationsSingle(String(hdBody || ""), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 					}
 				}
 				if (!foundInline && cIdx > 0 && rawClause.piped) {
-					const piped = gitExtractPipedPayload(clauses, cIdx);
+					const piped = gitExtractPipedPayload(clauses, cIdx, clauseDir, baseCwd);
 					if (piped) {
-						if (piped.payload) results.push(...gitInvocationsSingle(piped.payload, subcommand, depth + 1, clauseDir));
+						if (piped.payload) results.push(...gitInvocationsSingle(piped.payload, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						if (piped.heredocs) {
-							for (const hdBody of piped.heredocs) results.push(...gitInvocationsSingle(hdBody, subcommand, depth + 1, clauseDir));
+							for (const hdBody of piped.heredocs) results.push(...gitInvocationsSingle(hdBody, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						}
 					}
 				}
@@ -803,7 +1038,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 					for (const hdBody of rawClause.heredocs) scriptPayloads.push(String(hdBody || ""));
 				}
 				if (cIdx > 0 && rawClause.piped) {
-					const piped = gitExtractPipedPayload(clauses, cIdx);
+					const piped = gitExtractPipedPayload(clauses, cIdx, clauseDir, baseCwd);
 					if (piped) {
 						if (piped.payload) scriptPayloads.push(piped.payload);
 						if (piped.heredocs) {
@@ -834,7 +1069,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 							parts.push(im[1] !== undefined ? im[1] : im[2]);
 						}
 						if (/(?:^|[\\/])git(?:\.exe)?$/i.test(parts[0])) {
-							results.push(...gitInvocationsSingle(parts.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir, seenSubs));
+							results.push(...gitInvocationsSingle(parts.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						}
 					}
 					const arrayRe = /(?:\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+,?\s*)\]|\(\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+,?\s*)\))/g;
@@ -847,7 +1082,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 							parts.push(im[1] !== undefined ? im[1] : im[2]);
 						}
 						if (parts.length > 0 && /(?:^|[\\/])git(?:\.exe)?$/i.test(parts[0])) {
-							results.push(...gitInvocationsSingle(parts.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir, seenSubs));
+							results.push(...gitInvocationsSingle(parts.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						}
 					}
 					const strRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|`([^`\\]*(?:\\.[^`\\]*)*)`/g;
@@ -855,7 +1090,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 					while ((sm = strRe.exec(code)) !== null) {
 						const lit = sm[1] !== undefined ? sm[1] : (sm[2] !== undefined ? sm[2] : sm[3]);
 						if (lit && /(?:^|[^A-Za-z0-9_])git\b/i.test(lit)) {
-							results.push(...gitInvocationsSingle(lit, subcommand, depth + 1, clauseDir, seenSubs));
+							results.push(...gitInvocationsSingle(lit, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						}
 					}
 				}
