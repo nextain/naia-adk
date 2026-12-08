@@ -1256,6 +1256,16 @@ function inlineCodeArg(head, a, next) {
 	const m = a.match(/^-([A-Za-z]*?)[eE](.+)$/);
 	return m ? m[2] : null;
 }
+const INTERP_VALUE_FLAGS = new Set([
+	"--redirect-warnings", "--input-type", "--conditions", "--env-file", "--env-file-if-exists",
+	"--openssl-config", "--import", "--loader", "--experimental-loader", "-r", "--require",
+	"-I", "-W", "-X", "-E", "--title", "--max-old-space-size", "--diagnostic-dir",
+	"--heapsnapshot-signal", "--config", "--preload",
+]);
+const DENO_EVAL_VALUE_FLAGS = new Set([
+	"--ext", "--import-map", "--config", "-c", "--lock", "--cert",
+	"--env-file", "--v8-flags", "--location", "--seed", "--preload",
+]);
 function interpreterProgram(argv, heredocs, stdinFrom) {
 	if (!INTERP.test(argv[0])) return undefined;
 	// 표준 입력으로 받는 프로그램: "< 파일", "cat 파일 |" (설계 검수 18회차 뒤 자체 점검: python3 < run.py 가 읽히지 않았다)
@@ -1266,6 +1276,27 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 	});
 	const head = path.basename(argv[0]);
 	const py = head.startsWith("python");
+	if (head === "deno" && argv[1] === "eval") {
+		for (let k = 2; k < argv.length; k++) {
+			const a = argv[k];
+			const r = redirectSpan(argv, k);
+			if (r) {
+				if (a === "<") stdinFile = argv[k + 1];
+				else if (/^<[^<>&(]/.test(a)) stdinFile = a.slice(1);
+				k += r - 1;
+				continue;
+			}
+			if (a === "--") return k + 1 < argv.length ? { text: argv[k + 1] } : undefined;
+			if (/^--?[a-zA-Z]/.test(a)) {
+				if (DENO_EVAL_VALUE_FLAGS.has(a)) k++;
+				continue;
+			}
+			return { text: a };
+		}
+		if (heredocs && heredocs.length) return { text: heredocs.join("\n") };
+		if (stdinFile) return { file: stdinFile };
+		return undefined;
+	}
 	let i = (head === "deno" || head === "bun") && argv[1] === "run" ? 2 : 1;
 	let firstFile = null;
 	let prevOption = false;
@@ -1284,12 +1315,10 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 		if (a === "-") return heredocs && heredocs.length ? { text: heredocs.join("\n") } : stdinFile ? { file: stdinFile } : undefined;
 		if (a === "--") { i++; break; }
 		if (a.startsWith("-")) {
-			if (/^(?:-r|--require|--import|--loader|--experimental-loader|-W|-X)$/.test(a)) {
+			if (INTERP_VALUE_FLAGS.has(a)) {
 				i++;
-				prevOption = false;
-			} else {
-				prevOption = !a.includes("=");
 			}
+			prevOption = false;
 			continue;
 		}
 		if (prevOption) {

@@ -321,9 +321,9 @@ function scriptWrites(text) {
 				if (meth === "open") { if (/[wax+]/.test(evMode(0))) out.push(p); }
 				else if (meth === "rename" || meth === "replace") { out.push(p); const dst = ev(0); if (dst) out.push(dst); }
 				else out.push(p);
-			} else if (/^(?:os\.)?(?:remove|unlink|rmdir|mkdir|makedirs|truncate|chmod|chown|chgrp|lchown)$/.test(call.fn) || call.fn === "shutil.rmtree" || /^(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|rmSync|rm|rmdirSync|rmdir|unlinkSync|unlink|mkdirSync|mkdir|truncateSync|truncate|chmodSync|chmod|chownSync|chown)$/.test(tailFn)) {
+			} else if (/^(?:os\.)?(?:remove|unlink|rmdir|mkdir|makedirs|truncate|chmod|chown|chgrp|lchown)$/.test(call.fn) || call.fn === "shutil.rmtree" || /^(?:writeFileSync|writeFile|writeTextFileSync|writeTextFile|appendFileSync|appendFile|createWriteStream|rmSync|rm|removeSync|remove|rmdirSync|rmdir|unlinkSync|unlink|mkdirSync|mkdir|truncateSync|truncate|chmodSync|chmod|chownSync|chown)$/.test(tailFn)) {
 				if (call.fn === "open" || call.fn === "Path") continue;
-				if (/^(?:rm|unlink|rmdir|mkdir|truncate|chmod|chown|open)$/.test(tailFn) && call.fn.includes(".") && !/^(?:os|fs|promises|File)\./.test(call.fn) && !call.fn.endsWith(`.promises.${tailFn}`)) {
+				if (/^(?:rm|remove|unlink|rmdir|mkdir|truncate|chmod|chown|open)$/.test(tailFn) && call.fn.includes(".") && !/^(?:os|fs|promises|File|Deno)\./.test(call.fn) && !call.fn.endsWith(`.promises.${tailFn}`)) {
 					// Keep Path.unlink etc. handled by Path; skip unknown obj.rm unless fs/os/promises
 					if (!/\.promises\./.test(call.fn)) continue;
 				}
