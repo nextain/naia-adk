@@ -8,6 +8,7 @@ import { messengerEnabled } from './portal-messenger.js'
 
 export interface PortalTeamsOptions {
   dbPath: string
+  adkRoot?: string
   now?: () => number
   resolveCname?: (hostname: string) => Promise<string[]>
   messengerStatus?: { enabled: boolean }
@@ -716,6 +717,9 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
       return reply.code(409).send({ error: 'Slug already exists' })
     }
 
+    const isFirstTeam =
+      Number((db.prepare('SELECT COUNT(*) AS cnt FROM team_tenants').get() as { cnt?: number } | undefined)?.cnt ?? 0) === 0
+
     const pairingToken = crypto.randomBytes(24).toString('base64url')
     const pairingTokenHash = crypto.createHash('sha256').update(pairingToken).digest('hex')
     const ts = now()
@@ -733,6 +737,91 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
         team_slug, user_id, role, status, joined_at
       ) VALUES (?, ?, 'owner', 'active', ?)`
     ).run(slug, who.id, ts)
+
+    // Idempotent first-team workspace bootstrap: default channels (#일반, #업무-요청),
+    // default 'base' docs group, and symlink-safe atomic docs/base/index.md seed.
+    if (isFirstTeam) {
+      try {
+        const hasChannelsTable = Boolean(
+          db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channels'").get(),
+        )
+        if (hasChannelsTable) {
+          const ensureChannel = (chId: string, chName: string) => {
+            const exists = db.prepare('SELECT 1 FROM channels WHERE name = ? AND deleted_at IS NULL').get(chName)
+            if (!exists) {
+              db.prepare(
+                `INSERT OR IGNORE INTO channels(id, name, kind, visibility, created_at)
+                 VALUES (?, ?, 'channel', 'public', ?)`,
+              ).run(chId, chName, ts)
+            }
+          }
+          ensureChannel(`ch-${crypto.randomBytes(6).toString('hex')}`, '일반')
+          ensureChannel(`ch-${crypto.randomBytes(6).toString('hex')}`, '업무-요청')
+        }
+        const hasGroupsTable = Boolean(
+          db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messenger_groups'").get(),
+        )
+        if (hasGroupsTable) {
+          const baseGroup = db
+            .prepare("SELECT id FROM messenger_groups WHERE LOWER(handle) = 'base'")
+            .get() as { id?: string } | undefined
+          const baseGroupId = baseGroup?.id ?? `grp-base-${crypto.randomBytes(6).toString('hex')}`
+          if (!baseGroup) {
+            db.prepare(
+              `INSERT OR IGNORE INTO messenger_groups(id, handle, name, created_by, created_at, has_docs_box, visibility, master_agent_id)
+               VALUES (?, 'base', '기본', ?, ?, 1, 'open', NULL)`,
+            ).run(baseGroupId, who.id, ts)
+          }
+          db.prepare(
+            `INSERT OR IGNORE INTO messenger_group_members(group_id, member_id, member_kind) VALUES (?, ?, 'human')`,
+          ).run(baseGroupId, who.id)
+        }
+      } catch {
+        // Best-effort idempotent DB bootstrap
+      }
+
+      const effectiveRoot = opts.adkRoot ?? ((app as any).adkRoot as string | undefined)
+      if (effectiveRoot) {
+        try {
+          const docsDir = path.join(effectiveRoot, 'docs')
+          fs.mkdirSync(docsDir, { recursive: true })
+          const docsReal = fs.realpathSync(docsDir)
+          const baseDir = path.join(docsReal, 'base')
+          if (baseDir.startsWith(`${docsReal}${path.sep}`)) {
+            let dirOk = false
+            if (fs.existsSync(baseDir)) {
+              const st = fs.lstatSync(baseDir)
+              dirOk = !st.isSymbolicLink() && st.isDirectory()
+            } else {
+              fs.mkdirSync(baseDir, { mode: 0o755 })
+              dirOk = true
+            }
+            if (dirOk) {
+              const baseReal = fs.realpathSync(baseDir)
+              if (baseReal.startsWith(`${docsReal}${path.sep}`)) {
+                const indexFile = path.join(baseReal, 'index.md')
+                const fd = fs.openSync(
+                  indexFile,
+                  fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+                  0o644,
+                )
+                try {
+                  fs.writeFileSync(
+                    fd,
+                    `# ${name} 기본 문서함\n\n- 환영합니다! 이 공간은 팀 전체가 함께 보는 기본 문서함입니다.\n- 새 그룹 문서함을 만들면 상단 탭에 자동으로 표시됩니다.\n`,
+                    'utf8',
+                  )
+                } finally {
+                  fs.closeSync(fd)
+                }
+              }
+            }
+          }
+        } catch {
+          // Non-overwriting seed (EEXIST / ELOOP safely ignored)
+        }
+      }
+    }
 
     const row = db
       .prepare(

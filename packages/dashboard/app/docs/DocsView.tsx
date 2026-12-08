@@ -731,6 +731,52 @@ export function DocsView({
     )
   }
 
+  const [docsPrefMode, setDocsPrefMode] = useState<"auto" | "doc" | "explorer">("auto")
+  useEffect(() => {
+    try {
+      const raw = window.localStorage?.getItem("naia.docs.viewMode")
+      if (raw === "doc" || raw === "explorer" || raw === "auto") {
+        setDocsPrefMode(raw)
+      }
+    } catch {}
+  }, [])
+  const handleSelectDocsPrefMode = (nextMode: "doc" | "explorer") => {
+    setDocsPrefMode(nextMode)
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage?.setItem("naia.docs.viewMode", nextMode)
+      } catch {}
+    }
+    if (!activeSource) return
+    const tabParam = encodeURIComponent(activeUnitId ?? activeTab)
+    const srcParam = encodeURIComponent(activeSource)
+    if (nextMode === "explorer") {
+      if (viewMode === "grid") return
+      const folderPath =
+        currentPath && currentPath.includes("/")
+          ? currentPath.slice(0, currentPath.lastIndexOf("/"))
+          : ""
+      const target = `/docs?tab=${tabParam}&source=${srcParam}${folderPath ? `&path=${encodeURIComponent(folderPath)}` : ""}`
+      if (onNavigate) {
+        onNavigate(target)
+      } else if (typeof window !== "undefined") {
+        window.location.assign(target)
+      }
+    } else if (nextMode === "doc" && viewMode === "grid") {
+      const entries = folderData?.entries ?? []
+      const mdEntries = entries.filter((e) => e.type === "file" && e.name.toLowerCase().endsWith(".md"))
+      const picked = mdEntries.find((e) => e.name.toLowerCase() === "index.md") ?? mdEntries[0]
+      if (picked) {
+        const target = `/docs?tab=${tabParam}&source=${srcParam}&path=${encodeURIComponent(picked.path)}`
+        if (onNavigate) {
+          onNavigate(target)
+        } else if (typeof window !== "undefined") {
+          window.location.assign(target)
+        }
+      }
+    }
+  }
+
   return (
     <div className="space-y-6">
       {/* 1. 회사 설정 전 안내 배너: loading 동안에는 보이지 않는다 */}
@@ -827,6 +873,43 @@ export function DocsView({
             >
               <span>◀ {t("docs.collapseTree")}</span>
             </button>
+          </div>
+          {/* 문서 | 탐색기 보기 모드 토글 */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-neutral-500">{locale === "en" ? "View" : "보기"}</span>
+            <div
+              role="group"
+              aria-label={locale === "en" ? "Docs view mode" : "문서 보기 모드"}
+              data-testid="docs-view-mode-toggle"
+              className="inline-flex rounded-md border border-neutral-800 bg-neutral-900 p-0.5 text-xs"
+            >
+              <button
+                type="button"
+                data-testid="docs-mode-doc"
+                aria-pressed={docsPrefMode !== "explorer"}
+                onClick={() => handleSelectDocsPrefMode("doc")}
+                className={`rounded px-2 py-0.5 transition-colors ${
+                  docsPrefMode !== "explorer"
+                    ? "bg-neutral-700 text-white font-medium"
+                    : "text-neutral-400 hover:text-neutral-200"
+                }`}
+              >
+                {locale === "en" ? "Doc" : "문서"}
+              </button>
+              <button
+                type="button"
+                data-testid="docs-mode-explorer"
+                aria-pressed={docsPrefMode === "explorer"}
+                onClick={() => handleSelectDocsPrefMode("explorer")}
+                className={`rounded px-2 py-0.5 transition-colors ${
+                  docsPrefMode === "explorer"
+                    ? "bg-neutral-700 text-white font-medium"
+                    : "text-neutral-400 hover:text-neutral-200"
+                }`}
+              >
+                {locale === "en" ? "Explorer" : "탐색기"}
+              </button>
+            </div>
           </div>
           {/* 탭 버튼 */}
           {units && units.length > 0 ? (

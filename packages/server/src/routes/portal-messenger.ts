@@ -18,6 +18,7 @@ import { validateAttachment, parseMultipartAttachment, parseMultipartAvatar, MAX
 import { messengerAssistantRoleId, messengerRoleIds, messengerRoles, resolveCompanyAssistantRoleId } from '../messenger-roles.js'
 import { MessengerPushDispatcher, type PushSender } from '../messenger-push.js'
 import { validateNegativePromptsConfig, getActiveScopes, type NegativePromptsConfig } from '@naia-adk/core'
+import { loadProtectedGroupHandlesFromRoot } from '../portal-rbac.js'
 
 export interface MessengerPostGuardOptions {
   enabled?: boolean
@@ -448,9 +449,47 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const roles = messengerRoles()
     return { roles, assistantRoleId: messengerAssistantRoleId(process.env, roles, resolveCompanyAssistantRoleId(opts.adkRoot ?? root)) }
   })
+  const seedGroupDocsIndex = (handle: string, name: string) => {
+    const baseRoot = opts.adkRoot ?? root
+    if (!baseRoot) return
+    const docsDir = path.join(baseRoot, 'docs')
+    try {
+      fs.mkdirSync(docsDir, { recursive: true })
+      const docsReal = fs.realpathSync(docsDir)
+      const dirName = handle.normalize('NFC').toLowerCase()
+      if (!dirName || dirName === '.' || dirName === '..' || dirName.includes('/') || dirName.includes('\\')) return
+      const targetDir = path.join(docsReal, dirName)
+      if (!targetDir.startsWith(`${docsReal}${path.sep}`)) return
+      if (fs.existsSync(targetDir)) {
+        const st = fs.lstatSync(targetDir)
+        if (st.isSymbolicLink() || !st.isDirectory()) return
+      } else {
+        fs.mkdirSync(targetDir, { mode: 0o755 })
+      }
+      const targetDirReal = fs.realpathSync(targetDir)
+      if (!targetDirReal.startsWith(`${docsReal}${path.sep}`)) return
+      const indexFile = path.join(targetDirReal, 'index.md')
+      const content = `# ${name} 문서함\n\n- 그룹: \`@${handle}\`\n- 이 문서함에서 팀 문서를 작성하고 관리합니다.\n`
+      const fd = fs.openSync(
+        indexFile,
+        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+        0o644,
+      )
+      try {
+        fs.writeFileSync(fd, content, 'utf8')
+      } finally {
+        fs.closeSync(fd)
+      }
+    } catch {
+      // Best-effort non-overwriting seed (EEXIST / ELOOP safely ignored)
+    }
+  }
+  const loadProtectedHandles = (): Set<string> => {
+    const baseRoot = opts.adkRoot ?? root
+    return baseRoot ? loadProtectedGroupHandlesFromRoot(baseRoot) : new Set<string>(['base'])
+  }
   app.get('/groups', async req => {
-    actor(req)
-    return { groups: store.listGroups() }
+    return { groups: store.listGroups(actor(req)) }
   })
   app.post('/groups', async (req, reply) => {
     const body = req.body as any
@@ -465,7 +504,9 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         master_agent_id: body.master_agent_id,
       },
       actor(req),
+      { protectedHandles: loadProtectedHandles() },
     )
+    if (group.has_docs_box) seedGroupDocsIndex(group.handle, group.name)
     publish('group_updated', { action: 'created', group })
     return reply.code(201).send(group)
   })
@@ -482,7 +523,9 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         master_agent_id: body.master_agent_id,
       },
       actor(req),
+      { protectedHandles: loadProtectedHandles() },
     )
+    if (group.has_docs_box) seedGroupDocsIndex(group.handle, group.name)
     publish('group_updated', { action: 'updated', group })
     return group
   })
@@ -1019,6 +1062,12 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
           }
           cursor = Number(event.id)
           if (event.data?.channel_id && !store.canAccess(event.data.channel_id,who)) continue
+          if (event.type === 'group_updated') {
+            const targetGroupId = typeof event.data?.group?.id === 'string'
+              ? event.data.group.id
+              : (typeof event.data?.group_id === 'string' ? event.data.group_id : '')
+            if (!targetGroupId || !store.canViewGroup(targetGroupId, who)) continue
+          }
           const data = ['message','message_updated','message_deleted','reaction','approval','attachment'].includes(event.type) && event.data?.id ? store.message(event.data.id,who) : event.data
           reply.raw.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(data)}\n\n`)
           cursor = Number(event.id)

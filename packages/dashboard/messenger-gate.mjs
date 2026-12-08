@@ -39,8 +39,8 @@ function isTeamsPath(url) {
   return pathname === "/api/portal/teams" || pathname.startsWith("/api/portal/teams/")
 }
 
-// 포털 문서함(/api/portal 및 하위 문서·검색·텍스트·에셋·폴더·생성)도 격리(restricted)
-// 그룹 RBAC 판정에 검증된 로그인 계정(x-ax-account-key)이 필요하다.
+// 포털 문서함(/api/portal 및 하위 문서·검색·텍스트·에셋·폴더·메모·즐겨찾기·게시·저장소)도
+// 격리(restricted) 그룹 RBAC 판정에 검증된 로그인 계정(x-ax-account-key)이 필요하다.
 function isPortalDocsPath(url) {
   if (typeof url !== "string") return false
   const pathname = url.split("?")[0].replace(/\/+$/, "") || "/"
@@ -53,7 +53,15 @@ function isPortalDocsPath(url) {
     pathname === "/api/portal/text" ||
     pathname === "/api/portal/search" ||
     pathname === "/api/portal/asset" ||
-    pathname === "/api/portal/folder"
+    pathname === "/api/portal/folder" ||
+    pathname === "/api/portal/notes" ||
+    pathname.startsWith("/api/portal/notes/") ||
+    pathname === "/api/portal/favorites" ||
+    pathname.startsWith("/api/portal/favorites/") ||
+    pathname === "/api/portal/publish" ||
+    pathname.startsWith("/api/portal/publish/") ||
+    pathname === "/api/portal/storage" ||
+    pathname.startsWith("/api/portal/storage/")
   )
 }
 
@@ -128,16 +136,21 @@ export function isAllowedMessengerOrigin(
 export function applyMessengerIdentity(outHeaders, req, env = process.env) {
   if (!isIdentityForwardPath(req?.url)) return
   const verified = verifiedAccounts.get(req)
+  const portalDocs = isPortalDocsPath(req?.url)
   const noteHeader = typeof env?.NAIA_NOTE_USER_HEADER === "string" ? env.NAIA_NOTE_USER_HEADER.trim().toLowerCase() : ""
   for (const key of Object.keys(outHeaders)) {
     const lower = key.toLowerCase()
-    if (lower === GATE_ACCOUNT_HEADER || lower === DISPLAY_HEADER || (!verified && lower === noteHeader)) {
+    if (
+      lower === GATE_ACCOUNT_HEADER ||
+      lower === MESSENGER_GATE_MARK_HEADER ||
+      (!portalDocs && (lower === DISPLAY_HEADER || (!verified && lower === noteHeader)))
+    ) {
       delete outHeaders[key]
     }
   }
   if (verified) {
     outHeaders[GATE_ACCOUNT_HEADER] = verified.account
-    if (verified.display) outHeaders[DISPLAY_HEADER] = verified.display
+    if (verified.display && !portalDocs) outHeaders[DISPLAY_HEADER] = verified.display
     outHeaders[MESSENGER_GATE_MARK_HEADER] = "1"
   }
 }

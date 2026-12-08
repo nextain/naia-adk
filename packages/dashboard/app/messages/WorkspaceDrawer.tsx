@@ -258,6 +258,25 @@ export function parsePortalFolderResponse(
   return { folders, files }
 }
 
+export const DOCS_VIEW_MODE_STORAGE_KEY = "naia.docs.viewMode"
+export type DocsViewMode = "auto" | "doc" | "explorer"
+
+function readStoredDocsViewMode(): DocsViewMode {
+  if (typeof window === "undefined") return "auto"
+  try {
+    const raw = window.localStorage?.getItem(DOCS_VIEW_MODE_STORAGE_KEY)
+    if (raw === "doc" || raw === "explorer" || raw === "auto") return raw
+  } catch {}
+  return "auto"
+}
+
+function writeStoredDocsViewMode(mode: DocsViewMode): void {
+  if (typeof window === "undefined") return
+  try {
+    window.localStorage?.setItem(DOCS_VIEW_MODE_STORAGE_KEY, mode)
+  } catch {}
+}
+
 export function normalizeNewDocPath(folderPath: string, rawName: string): string {
   const cleaned = rawName.trim().replace(/^\/+/, "").replace(/\/+$/, "")
   if (!cleaned) return ""
@@ -800,8 +819,19 @@ export function WorkspaceDrawer({
   const locale = useLocale()
   const t = useT()
 
+  const [docsViewMode, setDocsViewMode] = useState<DocsViewMode>("auto")
   const [selectedDocKey, setSelectedDocKey] = useState<string | null>(initialSelectedDocKey)
-  const [userBrowsingList, setUserBrowsingList] = useState(false)
+  const [userBrowsingList, setUserBrowsingList] = useState<boolean>(false)
+  useEffect(() => {
+    const stored = readStoredDocsViewMode()
+    if (stored !== "auto") {
+      setDocsViewMode(stored)
+      if (stored === "explorer") {
+        setUserBrowsingList(true)
+        setSelectedDocKey(null)
+      }
+    }
+  }, [])
   const [docSearchQuery, setDocSearchQuery] = useState(initialDocSearch)
   const [activeDocTab, setActiveDocTab] = useState<string>(() => {
     if (initialDocTab) return initialDocTab
@@ -937,15 +967,19 @@ export function WorkspaceDrawer({
           return
         }
         const initialSections = sectionsForUnitTab(toTabSourceItems(sources), portalUnits, resolvedTab, locale)
-        const pickedFromSections = !initialData?.docs ? pickDefaultDocFromSections(initialSections) : null
-        const autoKey = pickedFromSections
-          ? `/d/${pickedFromSections.source}/${pickedFromSections.path}`
-          : resolveAutoSelectedDocKey({
-              hasInitialDocs: Boolean(initialData?.docs),
-              userBrowsingList: false,
-              selectedDocKey: null,
-              source: sources[0],
-            })
+        const storedMode = readStoredDocsViewMode()
+        const pickedFromSections = !initialData?.docs && storedMode !== "explorer" ? pickDefaultDocFromSections(initialSections) : null
+        const autoKey =
+          storedMode === "explorer"
+            ? null
+            : pickedFromSections
+              ? `/d/${pickedFromSections.source}/${pickedFromSections.path}`
+              : resolveAutoSelectedDocKey({
+                  hasInitialDocs: Boolean(initialData?.docs),
+                  userBrowsingList: false,
+                  selectedDocKey: null,
+                  source: sources[0],
+                })
         if (autoKey) {
           setSelectedDocKey((prev) => prev ?? autoKey)
         }
@@ -1105,12 +1139,30 @@ export function WorkspaceDrawer({
         source: nextSections[0]?.sourceId ?? prev.source,
         path: "",
       }))
-      if (!userBrowsingList) {
+      if (docsViewMode !== "explorer" && !userBrowsingList) {
         const picked = pickDefaultDocFromSections(nextSections)
+        setSelectedDocKey(picked ? `/d/${picked.source}/${picked.path}` : null)
+      } else if (docsViewMode === "explorer") {
+        setSelectedDocKey(null)
+      }
+    },
+    [tabSources, docsState.units, locale, userBrowsingList, docsViewMode],
+  )
+
+  const handleDocsViewModeChange = useCallback(
+    (nextMode: "doc" | "explorer") => {
+      setDocsViewMode(nextMode)
+      writeStoredDocsViewMode(nextMode)
+      if (nextMode === "explorer") {
+        setUserBrowsingList(true)
+        setSelectedDocKey(null)
+      } else {
+        setUserBrowsingList(false)
+        const picked = pickDefaultDocFromSections(tabSections)
         setSelectedDocKey(picked ? `/d/${picked.source}/${picked.path}` : null)
       }
     },
-    [tabSources, docsState.units, locale, userBrowsingList],
+    [tabSections],
   )
 
   const flattenedDocs = useMemo(
@@ -1171,20 +1223,55 @@ export function WorkspaceDrawer({
             </button>
           ))}
         </div>
-        {newDocSource && (
-          <button
-            type="button"
-            data-testid="workspace-new-doc-btn"
-            onClick={() => {
-              setNewDocOpen((v) => !v)
-              setNewDocError(null)
-            }}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1 text-xs font-medium text-neutral-200 hover:border-neutral-500 hover:text-white whitespace-nowrap"
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div
+            role="group"
+            aria-label={locale === "en" ? "Docs view mode" : "문서 보기 모드"}
+            data-testid="workspace-docs-view-mode"
+            className="inline-flex rounded-md border border-neutral-800 bg-neutral-900 p-0.5 text-[11px]"
           >
-            <FilePlus2 className="w-3.5 h-3.5" />
-            <span>{t("msg.wsNewDoc")}</span>
-          </button>
-        )}
+            <button
+              type="button"
+              data-testid="workspace-docs-mode-doc"
+              aria-pressed={docsViewMode !== "explorer"}
+              onClick={() => handleDocsViewModeChange("doc")}
+              className={`rounded px-1.5 py-0.5 transition-colors ${
+                docsViewMode !== "explorer"
+                  ? "bg-neutral-700 text-white font-medium"
+                  : "text-neutral-400 hover:text-neutral-200"
+              }`}
+            >
+              {locale === "en" ? "Doc" : "문서"}
+            </button>
+            <button
+              type="button"
+              data-testid="workspace-docs-mode-explorer"
+              aria-pressed={docsViewMode === "explorer"}
+              onClick={() => handleDocsViewModeChange("explorer")}
+              className={`rounded px-1.5 py-0.5 transition-colors ${
+                docsViewMode === "explorer"
+                  ? "bg-neutral-700 text-white font-medium"
+                  : "text-neutral-400 hover:text-neutral-200"
+              }`}
+            >
+              {locale === "en" ? "Explorer" : "탐색기"}
+            </button>
+          </div>
+          {newDocSource && (
+            <button
+              type="button"
+              data-testid="workspace-new-doc-btn"
+              onClick={() => {
+                setNewDocOpen((v) => !v)
+                setNewDocError(null)
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1 text-xs font-medium text-neutral-200 hover:border-neutral-500 hover:text-white whitespace-nowrap"
+            >
+              <FilePlus2 className="w-3.5 h-3.5" />
+              <span>{t("msg.wsNewDoc")}</span>
+            </button>
+          )}
+        </div>
       </div>
       {newDocOpen && newDocSource && (
         <form

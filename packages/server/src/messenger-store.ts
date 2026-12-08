@@ -1601,7 +1601,7 @@ export class MessengerStore {
   }
   private validateGroupHandle(raw: unknown): string {
     if (typeof raw !== 'string') fail('Invalid group handle', 400);
-    const handle = raw.trim();
+    const handle = raw.trim().normalize('NFC');
     if (!handle || !GROUP_HANDLE_RE.test(handle)) fail('Invalid group handle', 400);
     if (RESERVED_GROUP_HANDLES.has(handle.toLowerCase())) fail('Reserved group handle', 400);
     return handle;
@@ -1636,9 +1636,74 @@ export class MessengerStore {
     const trimmed = raw.trim();
     return trimmed ? trimmed : null;
   }
-  listGroups(): MessengerGroup[] {
+  private configuredAdminAccounts(): Set<string> | null {
+    const raw = process.env.NAIA_ADMIN_ACCOUNTS;
+    if (typeof raw !== 'string' || !raw.trim()) return null;
+    const set = new Set(raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
+    return set.size > 0 ? set : null;
+  }
+  isTeamAdmin(accountId: string): boolean {
+    const clean = typeof accountId === 'string' ? accountId.trim() : '';
+    if (!clean) return false;
+    const envAdmins = this.configuredAdminAccounts();
+    if (envAdmins?.has(clean.toLowerCase())) return true;
+    try {
+      const tbl = this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='team_members'").get();
+      if (!tbl) return false;
+      const hasTenants = this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='team_tenants'").get();
+      if (hasTenants) {
+        const primary = this.db
+          .prepare('SELECT slug FROM team_tenants ORDER BY created_at ASC, slug ASC LIMIT 1')
+          .get() as { slug?: unknown } | undefined;
+        if (typeof primary?.slug === 'string' && primary.slug) {
+          const row = this.db
+            .prepare("SELECT 1 AS ok FROM team_members WHERE team_slug=? AND lower(user_id)=lower(?) AND role IN ('owner','admin') AND status='active' LIMIT 1")
+            .get(primary.slug, clean);
+          return Boolean(row);
+        }
+      }
+      const row = this.db
+        .prepare("SELECT 1 AS ok FROM team_members WHERE lower(user_id)=lower(?) AND role IN ('owner','admin') AND status='active' LIMIT 1")
+        .get(clean);
+      return Boolean(row);
+    } catch {
+      return false;
+    }
+  }
+  private getGroupAuthMeta(groupId: string): { created_by: string; visibility: string; has_docs_box: boolean } | null {
+    const row = this.db
+      .prepare('SELECT created_by, visibility, has_docs_box FROM messenger_groups WHERE id=?')
+      .get(groupId) as { created_by?: unknown; visibility?: unknown; has_docs_box?: unknown } | undefined;
+    if (!row || typeof row.created_by !== 'string') return null;
+    return {
+      created_by: row.created_by,
+      visibility: row.visibility === 'restricted' ? 'restricted' : 'open',
+      has_docs_box: Number(row.has_docs_box ?? 0) !== 0,
+    };
+  }
+  private assertCanMutateGroup(groupId: string, actor: MessengerAuthor): void {
+    if (actor.kind !== 'human') fail('Human identity required', 403);
+    const meta = this.getGroupAuthMeta(groupId);
+    if (meta === null) fail('Group not found', 404);
+    if (this.isTeamAdmin(actor.id)) return;
+    if (meta.visibility === 'restricted' || meta.has_docs_box) {
+      fail('Team admin required to modify restricted or docs-box group', 403);
+    }
+    if (meta.created_by.toLowerCase() === actor.id.toLowerCase()) return;
+    fail('Group admin or creator required', 403);
+  }
+  canViewGroup(groupId: string, viewer: MessengerAuthor): boolean {
+    const group = this.getGroup(groupId);
+    if (!group) return false;
+    if (group.visibility !== 'restricted') return true;
+    if (viewer.kind === 'human' && this.isTeamAdmin(viewer.id)) return true;
+    return group.members.some(
+      (m) => m.member_kind === viewer.kind && m.member_id.toLowerCase() === viewer.id.toLowerCase(),
+    );
+  }
+  listGroups(viewer?: MessengerAuthor): MessengerGroup[] {
     const groups = this.db
-      .prepare('SELECT id, handle, name, has_docs_box, visibility, master_agent_id, created_at FROM messenger_groups ORDER BY created_at ASC, id ASC')
+      .prepare('SELECT id, handle, name, created_by, has_docs_box, visibility, master_agent_id, created_at FROM messenger_groups ORDER BY created_at ASC, id ASC')
       .all() as Array<Record<string, unknown>>;
     const members = this.db
       .prepare('SELECT group_id, member_id, member_kind FROM messenger_group_members ORDER BY member_kind ASC, member_id ASC')
@@ -1650,19 +1715,30 @@ export class MessengerStore {
       list.push({ member_id: String(row.member_id), member_kind: String(row.member_kind) === 'agent' ? 'agent' : 'human' });
       byGroup.set(gid, list);
     }
-    return groups.map((g) => {
+    const viewerIsAdmin = viewer && viewer.kind === 'human' ? this.isTeamAdmin(viewer.id) : false;
+    const out: MessengerGroup[] = [];
+    for (const g of groups) {
       const gid = String(g.id);
-      return {
+      const visibility: GroupVisibility = g.visibility === 'restricted' ? 'restricted' : 'open';
+      const groupMembers = byGroup.get(gid) ?? [];
+      if (viewer && visibility === 'restricted') {
+        const isMember = groupMembers.some(
+          (m) => m.member_kind === viewer.kind && m.member_id.toLowerCase() === viewer.id.toLowerCase(),
+        );
+        if (!viewerIsAdmin && !isMember) continue;
+      }
+      out.push({
         id: gid,
         handle: String(g.handle),
         name: String(g.name),
         has_docs_box: Number(g.has_docs_box ?? 0) !== 0,
-        visibility: g.visibility === 'restricted' ? 'restricted' : 'open',
+        visibility,
         master_agent_id: typeof g.master_agent_id === 'string' && g.master_agent_id.trim() ? g.master_agent_id.trim() : null,
-        members: byGroup.get(gid) ?? [],
+        members: groupMembers,
         created_at: Number(g.created_at),
-      };
-    });
+      });
+    }
+    return out;
   }
   getGroup(groupId: string): MessengerGroup | null {
     const row = this.db
@@ -1698,6 +1774,7 @@ export class MessengerStore {
       master_agent_id?: string | null;
     },
     actor: MessengerAuthor,
+    opts?: { protectedHandles?: ReadonlySet<string> },
   ): MessengerGroup {
     if (actor.kind !== 'human') fail('Human identity required', 403);
     const handle = this.validateGroupHandle(input.handle);
@@ -1706,8 +1783,15 @@ export class MessengerStore {
     const visibility = input.visibility !== undefined ? this.validateGroupVisibility(input.visibility) : 'open';
     const masterAgentId =
       input.master_agent_id !== undefined ? this.validateGroupMasterAgentId(input.master_agent_id) : null;
-    const existing = this.db.prepare('SELECT id FROM messenger_groups WHERE LOWER(handle)=LOWER(?)').get(handle);
-    if (existing) fail('Group handle already exists', 409);
+    const lowerHandle = handle.toLowerCase();
+    const isPrivileged =
+      visibility === 'restricted' ||
+      hasDocsBox ||
+      lowerHandle === 'base' ||
+      Boolean(opts?.protectedHandles?.has(lowerHandle));
+    if (isPrivileged && !this.isTeamAdmin(actor.id)) {
+      fail('Team admin required for restricted or docs-box group creation', 403);
+    }
     const members: MessengerGroupMember[] = [];
     if (input.members !== undefined) {
       if (!Array.isArray(input.members)) fail('Invalid group members', 400);
@@ -1717,6 +1801,10 @@ export class MessengerStore {
     const createdAt = this.now();
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      const existingRows = this.db.prepare('SELECT id, handle FROM messenger_groups').all() as Array<{ id?: unknown; handle?: unknown }>;
+      if (existingRows.some((r) => typeof r.handle === 'string' && r.handle.normalize('NFC').toLowerCase() === lowerHandle)) {
+        fail('Group handle already exists', 409);
+      }
       this.db
         .prepare(
           'INSERT INTO messenger_groups(id, handle, name, created_by, created_at, has_docs_box, visibility, master_agent_id) VALUES (?,?,?,?,?,?,?,?)',
@@ -1744,8 +1832,9 @@ export class MessengerStore {
       master_agent_id?: string | null;
     },
     actor: MessengerAuthor,
+    opts?: { protectedHandles?: ReadonlySet<string> },
   ): MessengerGroup {
-    if (actor.kind !== 'human') fail('Human identity required', 403);
+    this.assertCanMutateGroup(groupId, actor);
     const current = this.getGroup(groupId);
     if (!current) fail('Group not found', 404);
     const nextHandle = patch.handle !== undefined ? this.validateGroupHandle(patch.handle) : current.handle;
@@ -1756,22 +1845,36 @@ export class MessengerStore {
       patch.visibility !== undefined ? this.validateGroupVisibility(patch.visibility) : current.visibility;
     const nextMasterAgentId =
       patch.master_agent_id !== undefined ? this.validateGroupMasterAgentId(patch.master_agent_id) : current.master_agent_id;
-    if (nextHandle.toLowerCase() !== current.handle.toLowerCase()) {
-      const existing = this.db.prepare('SELECT id FROM messenger_groups WHERE LOWER(handle)=LOWER(?) AND id!=?').get(nextHandle, groupId);
-      if (existing) fail('Group handle already exists', 409);
+    const nextLower = nextHandle.toLowerCase();
+    const handleChangedToProtected =
+      nextLower !== current.handle.toLowerCase() &&
+      (nextLower === 'base' || Boolean(opts?.protectedHandles?.has(nextLower)));
+    const enablingDocsBox = !current.has_docs_box && nextHasDocsBox;
+    const changingVisibility = nextVisibility !== current.visibility;
+    if ((handleChangedToProtected || enablingDocsBox || changingVisibility) && !this.isTeamAdmin(actor.id)) {
+      fail('Team admin required for restricted or docs-box group update', 403);
     }
+    this.db.exec('BEGIN IMMEDIATE');
     try {
+      if (nextHandle.toLowerCase() !== current.handle.normalize('NFC').toLowerCase()) {
+        const existingRows = this.db.prepare('SELECT id, handle FROM messenger_groups WHERE id!=?').all(groupId) as Array<{ id?: unknown; handle?: unknown }>;
+        if (existingRows.some((r) => typeof r.handle === 'string' && r.handle.normalize('NFC').toLowerCase() === nextLower)) {
+          fail('Group handle already exists', 409);
+        }
+      }
       this.db
         .prepare('UPDATE messenger_groups SET handle=?, name=?, has_docs_box=?, visibility=?, master_agent_id=? WHERE id=?')
         .run(nextHandle, nextName, nextHasDocsBox ? 1 : 0, nextVisibility, nextMasterAgentId, groupId);
+      this.db.exec('COMMIT');
     } catch (error: any) {
+      this.db.exec('ROLLBACK');
       if (String(error?.message ?? '').includes('UNIQUE')) fail('Group handle already exists', 409);
       throw error;
     }
     return this.getGroup(groupId)!;
   }
   deleteGroup(groupId: string, actor: MessengerAuthor): { id: string; deleted: true } {
-    if (actor.kind !== 'human') fail('Human identity required', 403);
+    this.assertCanMutateGroup(groupId, actor);
     const current = this.getGroup(groupId);
     if (!current) fail('Group not found', 404);
     this.db.exec('BEGIN IMMEDIATE');
@@ -1790,8 +1893,7 @@ export class MessengerStore {
     input: { member_id: string; member_kind: string },
     actor: MessengerAuthor,
   ): MessengerGroupMember {
-    if (actor.kind !== 'human') fail('Human identity required', 403);
-    if (!this.getGroup(groupId)) fail('Group not found', 404);
+    this.assertCanMutateGroup(groupId, actor);
     const member = this.validateGroupMemberInput(input);
     this.db
       .prepare('INSERT OR IGNORE INTO messenger_group_members(group_id, member_id, member_kind) VALUES (?,?,?)')
@@ -1804,16 +1906,15 @@ export class MessengerStore {
     actor: MessengerAuthor,
     memberKind?: string,
   ): { group_id: string; member_id: string; deleted: boolean } {
-    if (actor.kind !== 'human') fail('Human identity required', 403);
-    if (!this.getGroup(groupId)) fail('Group not found', 404);
+    this.assertCanMutateGroup(groupId, actor);
     const trimmed = typeof memberId === 'string' ? memberId.trim() : '';
     if (!trimmed) fail('Invalid member id', 400);
     const res =
       memberKind === 'human' || memberKind === 'agent'
         ? this.db
-            .prepare('DELETE FROM messenger_group_members WHERE group_id=? AND member_id=? AND member_kind=?')
+            .prepare('DELETE FROM messenger_group_members WHERE group_id=? AND LOWER(member_id)=LOWER(?) AND member_kind=?')
             .run(groupId, trimmed, memberKind)
-        : this.db.prepare('DELETE FROM messenger_group_members WHERE group_id=? AND member_id=?').run(groupId, trimmed);
+        : this.db.prepare('DELETE FROM messenger_group_members WHERE group_id=? AND LOWER(member_id)=LOWER(?)').run(groupId, trimmed);
     return { group_id: groupId, member_id: trimmed, deleted: Number(res.changes ?? 0) > 0 };
   }
   threadMessages(

@@ -145,20 +145,33 @@ describe("Portal fallback units from messenger_groups (has_docs_box=1)", () => {
       messenger: { dbPath: dbPathNoUnits },
     })
     try {
-      // Caller belongs to finance so both open + restricted units are visible in /api/portal
+      const secret = "test-proxy-secret"
+      ;(app as any).proxySecret = secret
+      // Seed real DB membership for finance-member and eng-only-member
+      const db = new DatabaseSync(dbPathNoUnits)
+      db.prepare("INSERT OR IGNORE INTO messenger_group_members(group_id, member_id, member_kind) VALUES ('g-open', 'finuser', 'human')").run()
+      db.prepare("INSERT OR IGNORE INTO messenger_group_members(group_id, member_id, member_kind) VALUES ('g-restricted', 'finuser', 'human')").run()
+      db.prepare("INSERT OR IGNORE INTO messenger_group_members(group_id, member_id, member_kind) VALUES ('g-open', 'enguser', 'human')").run()
+      db.close()
+
+      // Verified caller belongs to finance in DB so both open + restricted units are visible in /api/portal
       const res = await app.inject({
         method: "GET",
         url: "/api/portal",
         headers: {
           host: "localhost:0",
-          "x-ax-caller-groups": "engineering,finance",
+          "x-naia-proxy-secret": secret,
+          "x-naia-peer": "127.0.0.1",
+          "x-naia-local": "1",
+          "x-naia-gate-verified": "1",
+          "x-ax-account-key": "finuser",
         },
       })
       expect(res.statusCode).toBe(200)
       const body = res.json()
       expect(Array.isArray(body.units)).toBe(true)
-      expect(body.units.map((u: any) => u.id)).toEqual(["engineering", "finance"])
-      expect(body.units[0]).toMatchObject({
+      expect(body.units.map((u: any) => u.id)).toEqual(["base", "engineering", "finance"])
+      expect(body.units[1]).toMatchObject({
         id: "engineering",
         label: "엔지니어링",
         kind: "department",
@@ -169,7 +182,7 @@ describe("Portal fallback units from messenger_groups (has_docs_box=1)", () => {
           { source: "company", path: "engineering" },
         ],
       })
-      expect(body.units[1]).toMatchObject({
+      expect(body.units[2]).toMatchObject({
         id: "finance",
         label: "재무팀",
         kind: "department",
@@ -181,24 +194,27 @@ describe("Portal fallback units from messenger_groups (has_docs_box=1)", () => {
         ],
       })
 
-      // Unauthorized caller should not see the restricted unit
+      // Unauthorized caller (even with forged x-ax-caller-groups) should not see the restricted unit
       const unauthRes = await app.inject({
         method: "GET",
         url: "/api/portal",
         headers: {
           host: "localhost:0",
-          "x-ax-caller-groups": "engineering",
+          "x-naia-proxy-secret": secret,
+          "x-naia-gate-verified": "1",
+          "x-ax-account-key": "enguser",
+          "x-ax-caller-groups": "engineering,finance",
         },
       })
       expect(unauthRes.statusCode).toBe(200)
       const unauthBody = unauthRes.json()
-      expect(unauthBody.units.map((u: any) => u.id)).toEqual(["engineering"])
+      expect(unauthBody.units.map((u: any) => u.id)).toEqual(["base", "engineering"])
     } finally {
       await app.close()
     }
   })
 
-  it("prefers explicit adk-company.json units[] over messenger_groups fallback", async () => {
+  it("merges explicit adk-company.json units[] with messenger_groups(has_docs_box=1) into a single SSOT", async () => {
     const app = await createServer({
       root: rootWithUnits,
       port: 0,
@@ -213,7 +229,7 @@ describe("Portal fallback units from messenger_groups (has_docs_box=1)", () => {
       })
       expect(res.statusCode).toBe(200)
       const body = res.json()
-      expect(body.units.map((u: any) => u.id)).toEqual(["custom-unit"])
+      expect(body.units.map((u: any) => u.id)).toEqual(["base", "custom-unit", "db-only"])
     } finally {
       await app.close()
     }

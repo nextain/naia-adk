@@ -5,11 +5,18 @@ import crypto from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import {
   validateCompanyConfig,
-  resolveEffectiveUnitIds,
-  isDocPathRestrictedForCaller,
   type CompanyConfig,
   type CompanyUnitConfig,
 } from "@naia-adk/core"
+import {
+  loadCompanyUnitsFromRoot,
+  mergePortalUnits,
+  resolveEffectiveUnitsContext,
+  appendDocsRbacAuditLog,
+  isDocPathRestrictedForCaller,
+  PortalRbacError,
+  type PortalRbacContext,
+} from "../portal-rbac.js"
 import {
   readViewFoldersFile,
   evaluateViewFolder,
@@ -1248,6 +1255,7 @@ export function findFolderCover(
   source: ResolvedSource,
   folderRelPath: string,
   folderAbsPath: string,
+  isPathAllowed?: (relPath: string) => boolean,
 ): string | undefined {
   const queue: Array<{ absPath: string; relPath: string; depth: number }> = [
     { absPath: folderAbsPath, relPath: folderRelPath, depth: 1 },
@@ -1256,6 +1264,9 @@ export function findFolderCover(
 
   while (queue.length > 0) {
     const current = queue.shift()!
+    if (isPathAllowed && current.relPath && !isPathAllowed(current.relPath)) {
+      continue
+    }
     let dirents: fs.Dirent[] = []
     try {
       dirents = fs.readdirSync(current.absPath, { withFileTypes: true })
@@ -1271,6 +1282,9 @@ export function findFolderCover(
     // 파일 먼저 검사하여 첫 그림을 찾으면 즉시 반환
     for (const dirent of validDirents) {
       const itemRelPath = current.relPath ? `${current.relPath}/${dirent.name}` : dirent.name
+      if (isPathAllowed && !isPathAllowed(itemRelPath)) {
+        continue
+      }
 
       if (dirent.isDirectory()) {
         if (current.depth < 3) {
@@ -1395,6 +1409,8 @@ export interface PortalOptions {
   messengerStatus?: { enabled: boolean }
   /** Effective messenger DB path resolved by `createServer` (explicit `messenger.dbPath` or env/default). */
   messengerDbPath?: string
+  /** Effective messenger agent tokens file resolved by `createServer`. */
+  messengerTokensFile?: string
   /** Post guard options forwarded from `config.messenger?.postGuard`. */
   postGuard?: MessengerPostGuardOptions
 }
@@ -1500,151 +1516,18 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     return account
   }
 
-  function parseGroupHeader(raw: unknown): string[] | undefined {
-    const val = Array.isArray(raw) ? raw[0] : raw
-    if (typeof val !== "string") return undefined
-    return val
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
-  }
-
-  const WELL_KNOWN_GROUP_DOC_PATHS: Record<string, Array<{ source: string; path: string }>> = {
-    dev: [
-      { source: "adk", path: "developer" },
-    ],
-    "marketing-ops": [
-      { source: "adk", path: "brand-marketing" },
-      { source: "adk", path: "marketing" },
-    ],
-    marketing: [
-      { source: "adk", path: "brand-marketing" },
-      { source: "adk", path: "marketing" },
-    ],
-  }
-
-  function mergeUnitDocBindings(
-    handle: string,
-    configUnit: CompanyUnitConfig | undefined,
-  ): Array<{ source: string; path: string }> {
-    const seen = new Set<string>()
-    const bindings: Array<{ source: string; path: string }> = []
-    const pushUnique = (item: { source: string; path: string }) => {
-      const key = `${item.source}:${item.path}`
-      if (seen.has(key)) return
-      seen.add(key)
-      bindings.push(item)
-    }
-    for (const d of configUnit?.docs ?? []) pushUnique(d)
-    for (const d of WELL_KNOWN_GROUP_DOC_PATHS[handle.toLowerCase()] ?? []) pushUnique(d)
-    pushUnique({ source: "adk", path: handle })
-    pushUnique({ source: "adk", path: `common/${handle}` })
-    pushUnique({ source: "company", path: handle })
-    return bindings
-  }
-
-  function readDocsUnitsFromMessengerDb(
-    dbPath: string | undefined,
-  ): CompanyUnitConfig[] {
-    if (!dbPath || !fs.existsSync(dbPath)) return []
-    let db: DatabaseSync | null = null
-    try {
-      db = new DatabaseSync(dbPath, { readOnly: true })
-      db.exec("PRAGMA busy_timeout = 5000")
-      const rows = db
-        .prepare(
-          "SELECT handle, name, visibility, master_agent_id FROM messenger_groups WHERE has_docs_box = 1 ORDER BY created_at ASC, id ASC",
-        )
-        .all() as Array<{
-        handle?: unknown
-        name?: unknown
-        visibility?: unknown
-        master_agent_id?: unknown
-      }>
-      const seenHandles = new Set<string>()
-      const out: CompanyUnitConfig[] = []
-      for (const row of rows) {
-        const handle = typeof row.handle === "string" ? row.handle.trim() : ""
-        if (!handle) continue
-        const lowerHandle = handle.toLowerCase()
-        if (seenHandles.has(lowerHandle)) continue
-        seenHandles.add(lowerHandle)
-        const label = typeof row.name === "string" && row.name.trim() ? row.name : handle
-        const visibility = row.visibility === "restricted" ? "restricted" : "open"
-        out.push({
-          id: handle,
-          label,
-          kind: lowerHandle === "base" ? "base" : "department",
-          visibility,
-          docs: mergeUnitDocBindings(handle, undefined),
-        })
-      }
-      return out
-    } catch {
-      return []
-    } finally {
-      try {
-        db?.close()
-      } catch {}
-    }
-  }
-
-  function resolvePortalUnits(configUnits: CompanyUnitConfig[] | undefined): CompanyUnitConfig[] | undefined {
-    if (configUnits && configUnits.length > 0) return configUnits
-    const dbUnits = readDocsUnitsFromMessengerDb(opts?.messengerDbPath)
-    return dbUnits.length > 0 ? dbUnits : undefined
-  }
-
-  function readCallerGroupsFromMessengerDb(accountKey: string | null): string[] {
-    const dbPath = opts?.messengerDbPath
-    if (!dbPath || !accountKey || !fs.existsSync(dbPath)) return []
-    let db: DatabaseSync | null = null
-    try {
-      db = new DatabaseSync(dbPath, { readOnly: true })
-      db.exec("PRAGMA busy_timeout = 5000")
-      const rows = db
-        .prepare(
-          "SELECT g.handle FROM messenger_groups g JOIN messenger_group_members m ON m.group_id = g.id WHERE m.member_id = ? AND m.member_kind = 'human'",
-        )
-        .all(accountKey) as Array<{ handle?: unknown }>
-      return rows.map((r) => (typeof r.handle === "string" ? r.handle : "")).filter(Boolean)
-    } catch {
-      return []
-    } finally {
-      try {
-        db?.close()
-      } catch {}
-    }
+  function resolvePortalUnits(_configUnits?: CompanyUnitConfig[] | undefined): CompanyUnitConfig[] | undefined {
+    return mergePortalUnits(loadCompanyUnitsFromRoot(root), opts?.messengerDbPath)
   }
 
   function resolveEffectiveUnitsContextForRequest(
     req: FastifyRequest,
     units: CompanyUnitConfig[] | undefined,
-  ): {
-    effectiveUnitIds: Set<string>
-    caller: string
-    callerGroups: string[]
-    agentGroups: string[]
-  } | null {
-    if (!units || units.length === 0 || !units.some((u) => u.visibility === "restricted")) {
-      return null
-    }
-    const verifiedAccount = verifiedMessengerAccount(req)
-    const headerCallerGroups = parseGroupHeader(req.headers["x-ax-caller-groups"])
-    const callerGroupHandles =
-      headerCallerGroups !== undefined ? headerCallerGroups : readCallerGroupsFromMessengerDb(verifiedAccount)
-    const agentGroupHandles = parseGroupHeader(req.headers["x-ax-agent-groups"])
-    const effectiveUnitIds = resolveEffectiveUnitIds({
-      units,
-      callerGroupHandles,
-      ...(agentGroupHandles !== undefined ? { agentGroupHandles } : {}),
+  ): PortalRbacContext | null {
+    return resolveEffectiveUnitsContext(req, units, {
+      dbPath: opts?.messengerDbPath,
+      tokensFile: opts?.messengerTokensFile,
     })
-    return {
-      effectiveUnitIds,
-      caller: verifiedAccount ?? "anonymous",
-      callerGroups: callerGroupHandles,
-      agentGroups: agentGroupHandles ?? [],
-    }
   }
 
   function resolveEffectiveUnitsForRequest(
@@ -1654,25 +1537,55 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     return resolveEffectiveUnitsContextForRequest(req, units)?.effectiveUnitIds ?? null
   }
 
-  function appendDocsRbacAuditLog(entry: {
-    action: "restricted_doc_denied"
-    caller: string
-    source: string
-    path: string
-    callerGroups: string[]
-    agentGroups: string[]
-  }): void {
-    try {
-      const auditPath = path.join(root, ".agents", "work", "state", "docs-rbac-audit.jsonl")
-      fs.mkdirSync(path.dirname(auditPath), { recursive: true })
-      const line = JSON.stringify({
-        ts: new Date().toISOString(),
-        ...entry,
+  function assertDocPathAllowedForRequest(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    sourceId: string,
+    normPath: string,
+    notFoundBody: Record<string, unknown> = { error: "Not found" },
+  ): boolean {
+    const units = resolvePortalUnits()
+    const rbacCtx = resolveEffectiveUnitsContextForRequest(req, units)
+    if (rbacCtx && units && isDocPathRestrictedForCaller(sourceId, normPath, units, rbacCtx.effectiveUnitIds)) {
+      appendDocsRbacAuditLog(root, {
+        action: "restricted_doc_denied",
+        caller: rbacCtx.caller,
+        source: sourceId,
+        path: normPath,
+        callerGroups: rbacCtx.callerGroups,
+        agentGroups: rbacCtx.agentGroups,
       })
-      fs.appendFileSync(auditPath, `${line}\n`, "utf8")
-    } catch {
-      // Best-effort audit logging must never break API responses.
+      reply.code(404).send(notFoundBody)
+      return false
     }
+    return true
+  }
+
+  function assertResolvedAbsPathAllowed(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    source: ResolvedSource,
+    sourceId: string,
+    absPath: string,
+    notFoundBody: Record<string, unknown> = { error: "Not found" },
+    fdToClose?: number,
+  ): boolean {
+    let realRelPath: string
+    try {
+      const realBase = fs.realpathSync.native(source.baseDir)
+      realRelPath = path.relative(realBase, absPath).split(path.sep).join("/")
+    } catch {
+      if (fdToClose !== undefined) {
+        try { fs.closeSync(fdToClose) } catch {}
+      }
+      reply.code(404).send(notFoundBody)
+      return false
+    }
+    const ok = assertDocPathAllowedForRequest(req, reply, sourceId, realRelPath, notFoundBody)
+    if (!ok && fdToClose !== undefined) {
+      try { fs.closeSync(fdToClose) } catch {}
+    }
+    return ok
   }
 
   function filterRestrictedTree(
@@ -2074,19 +1987,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(404).send({ error: "File not found or not markdown" })
     }
 
-    const { units: configUnits } = getSourcesAndBoard(root, getFolderCtx(), { skipTitles: true })
-    const units = resolvePortalUnits(configUnits)
-    const rbacCtx = resolveEffectiveUnitsContextForRequest(req, units)
-    if (rbacCtx && units && isDocPathRestrictedForCaller(sourceId, normPath, units, rbacCtx.effectiveUnitIds)) {
-      appendDocsRbacAuditLog({
-        action: "restricted_doc_denied",
-        caller: rbacCtx.caller,
-        source: sourceId,
-        path: normPath,
-        callerGroups: rbacCtx.callerGroups,
-        agentGroups: rbacCtx.agentGroups,
-      })
-      return reply.code(404).send({ error: "Document not found" })
+    if (!assertDocPathAllowedForRequest(req, reply, sourceId, normPath, { error: "Document not found" })) {
+      return
     }
 
     // 출처·폴더 경계를 먼저 확인한다. 출처가 사라지거나 허용 폴더가
@@ -2128,6 +2030,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     const result = resolveSecureFile(source, normPath, { keepFdOpen: true })
     if ("error" in result) {
       return reply.code(404).send({ error: "Document not found" })
+    }
+    if (!assertResolvedAbsPathAllowed(req, reply, source, sourceId, result.absPath, { error: "Document not found" }, result.fd)) {
+      return
     }
 
     // W1b-2: 실경로 확장자가 md일 때만 본문을 주고, 아니면 404(본문 없음)
@@ -2186,23 +2091,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(404).send({ error: "Invalid path" })
     }
 
-    const { units: textConfigUnits } = getSourcesAndBoard(root, getFolderCtx())
-    const textUnits = resolvePortalUnits(textConfigUnits)
-    const textEffCtx = resolveEffectiveUnitsContextForRequest(req, textUnits)
-    if (
-      textEffCtx &&
-      textUnits &&
-      isDocPathRestrictedForCaller(sourceId, normPath, textUnits, textEffCtx.effectiveUnitIds)
-    ) {
-      appendDocsRbacAuditLog({
-        action: "restricted_doc_denied",
-        caller: textEffCtx.caller,
-        source: sourceId,
-        path: normPath,
-        callerGroups: textEffCtx.callerGroups,
-        agentGroups: textEffCtx.agentGroups,
-      })
-      return reply.code(404).send({ error: "Not found" })
+    if (!assertDocPathAllowedForRequest(req, reply, sourceId, normPath, { error: "Not found" })) {
+      return
     }
 
     const source = resolveSourceBase(root, sourceId, getFolderCtx())
@@ -2213,6 +2103,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     const result = resolveSecureFile(source, normPath, { keepFdOpen: true })
     if ("error" in result) {
       return reply.code(404).send({ error: "Asset not found" })
+    }
+    if (!assertResolvedAbsPathAllowed(req, reply, source, sourceId, result.absPath, { error: "Not found" }, result.fd)) {
+      return
     }
 
     const reqKind = getFileKind(normPath)
@@ -2339,23 +2232,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(404).send({ error: "Invalid path" })
     }
 
-    const { units: textConfigUnits } = getSourcesAndBoard(root, getFolderCtx())
-    const textUnits = resolvePortalUnits(textConfigUnits)
-    const textEffCtx = resolveEffectiveUnitsContextForRequest(req, textUnits)
-    if (
-      textEffCtx &&
-      textUnits &&
-      isDocPathRestrictedForCaller(sourceId, normPath, textUnits, textEffCtx.effectiveUnitIds)
-    ) {
-      appendDocsRbacAuditLog({
-        action: "restricted_doc_denied",
-        caller: textEffCtx.caller,
-        source: sourceId,
-        path: normPath,
-        callerGroups: textEffCtx.callerGroups,
-        agentGroups: textEffCtx.agentGroups,
-      })
-      return reply.code(404).send({ error: "Not found" })
+    if (!assertDocPathAllowedForRequest(req, reply, sourceId, normPath, { error: "Not found" })) {
+      return
     }
 
     const source = resolveSourceBase(root, sourceId, getFolderCtx())
@@ -2366,6 +2244,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     const result = resolveSecureFile(source, normPath, { keepFdOpen: true })
     if ("error" in result) {
       return reply.code(404).send({ error: "File not found" })
+    }
+    if (!assertResolvedAbsPathAllowed(req, reply, source, sourceId, result.absPath, { error: "Not found" }, result.fd)) {
+      return
     }
 
     try {
@@ -2420,6 +2301,25 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(404).send({ error: "Invalid path" })
     }
 
+    const folderUnits = resolvePortalUnits()
+    const folderRbacCtx = resolveEffectiveUnitsContextForRequest(req, folderUnits)
+    if (
+      normPath !== "" &&
+      folderRbacCtx &&
+      folderUnits &&
+      isDocPathRestrictedForCaller(sourceId, normPath, folderUnits, folderRbacCtx.effectiveUnitIds)
+    ) {
+      appendDocsRbacAuditLog(root, {
+        action: "restricted_doc_denied",
+        caller: folderRbacCtx.caller,
+        source: sourceId,
+        path: normPath,
+        callerGroups: folderRbacCtx.callerGroups,
+        agentGroups: folderRbacCtx.agentGroups,
+      })
+      return reply.code(404).send({ error: "Folder not found" })
+    }
+
     let allRawEntries: RawFolderEntry[] = []
 
     if (normPath === "") {
@@ -2452,7 +2352,16 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       if ("error" in secureResult) {
         return reply.code(404).send({ error: "Folder not found" })
       }
+      if (!assertResolvedAbsPathAllowed(req, reply, source, sourceId, secureResult.absPath, { error: "Folder not found" })) {
+        return
+      }
       allRawEntries = collectFolderEntries(source, normPath, secureResult.absPath)
+    }
+
+    if (folderRbacCtx && folderUnits) {
+      allRawEntries = allRawEntries.filter(
+        (entry) => !isDocPathRestrictedForCaller(sourceId, entry.path, folderUnits, folderRbacCtx.effectiveUnitIds),
+      )
     }
 
     allRawEntries.sort((a, b) => {
@@ -2464,10 +2373,14 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     const truncated = total > 500
     const sliced = truncated ? allRawEntries.slice(0, 500) : allRawEntries
 
+    const isFolderEntryAllowed =
+      folderRbacCtx && folderUnits
+        ? (relPath: string) => !isDocPathRestrictedForCaller(sourceId, relPath, folderUnits, folderRbacCtx.effectiveUnitIds)
+        : undefined
     const entries: FolderEntry[] = []
     for (const item of sliced) {
       if (item.type === "directory") {
-        const cover = item.absPath ? findFolderCover(source, item.path, item.absPath) : undefined
+        const cover = item.absPath ? findFolderCover(source, item.path, item.absPath, isFolderEntryAllowed) : undefined
         entries.push({
           name: item.name,
           path: item.path,
@@ -2569,6 +2482,10 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         return reply.code(404).send({ error: "File not found or not markdown" })
       }
 
+      if (!assertDocPathAllowedForRequest(req, reply, sourceId, normPath, { error: "Document not found" })) {
+        return
+      }
+
       // 폴더 허용 목록을 오버레이 조회·ETag 비교보다 먼저 확인한다.
       // 허용되지 않은 폴더는 오버레이 유무와 baseHash 일치 여부와
       // 무관하게 항상 403으로 거절한다(ETag 누출 409 방지).
@@ -2594,6 +2511,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         return reply.code(404).send({ error: "Document not found" })
       }
       if (isPublishPrivatePath(realPath)) return reply.code(404).send({ error: "Document not found" })
+      if (!assertResolvedAbsPathAllowed(req, reply, source, sourceId, realPath, { error: "Document not found" })) {
+        return
+      }
 
       const stripEtag = (raw: string): string =>
         raw.trim().replace(/^W\//i, "").replace(/^"(.*)"$/, "$1").trim()
@@ -2910,6 +2830,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
           } catch {
             return reply.code(404).send({ error: "Document not found" })
           }
+          if (!assertResolvedAbsPathAllowed(req, reply, source, sourceId, freshReal, { error: "Document not found" })) {
+            return
+          }
           if (!isInside(freshReal, realAllowedDir)) {
             return reply.code(404).send({ error: "Document not found" })
           }
@@ -3003,6 +2926,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     {
       bodyLimit: DOC_ASSET_BODY_LIMIT,
       errorHandler: (error, _req, reply) => {
+        if (error instanceof PortalRbacError) {
+          return reply.code(error.statusCode).send({ error: error.message })
+        }
         if (error.code === "FST_ERR_CTP_BODY_TOO_LARGE") {
           return reply.code(413).send({ error: "too_large", message: "그림 한 장을 20메비바이트 이하로 줄여 주세요." })
         }
@@ -3026,6 +2952,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       if (!source) {
         return fail(404, "doc_not_found", "문서 출처를 다시 선택한 뒤 올려 주세요.")
       }
+      if (!assertDocPathAllowedForRequest(req, reply, query.source!, normPath, { error: "doc_not_found", message: "문서를 찾을 수 없습니다." })) {
+        return
+      }
       if (source.readOnly) {
         return fail(403, "forbidden", "읽기 전용 폴더입니다. 편집할 수 있는 문서 폴더를 선택해 주세요.")
       }
@@ -3044,6 +2973,18 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         const document = resolveSecureFile(source, normPath)
         if ("error" in document) {
           throw new DocAssetError(403, "path_escape", "문서의 실제 위치가 허용된 문서 폴더 안인지 확인해 주세요.")
+        }
+        try {
+          const realBase = fs.realpathSync.native(source.baseDir)
+          const realRel = path.relative(realBase, document.absPath).split(path.sep).join("/")
+          const assetUnits = resolvePortalUnits()
+          const assetRbac = resolveEffectiveUnitsContextForRequest(req, assetUnits)
+          if (assetRbac && assetUnits && isDocPathRestrictedForCaller(query.source!, realRel, assetUnits, assetRbac.effectiveUnitIds)) {
+            throw new DocAssetError(404, "doc_not_found", "문서를 찾을 수 없습니다.")
+          }
+        } catch (err) {
+          if (err instanceof DocAssetError) throw err
+          throw new DocAssetError(404, "doc_not_found", "문서를 찾을 수 없습니다.")
         }
         if (path.extname(document.absPath).toLowerCase() !== ".md") {
           throw new DocAssetError(404, "doc_not_found", "그림을 넣을 마크다운 문서를 선택해 주세요.")
@@ -3092,6 +3033,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       const normPath = normalizeRelativePath(rawPath)
       if (!normPath || isHiddenPath(normPath) || !normPath.toLowerCase().endsWith(".md")) {
         return reply.code(400).send({ error: "Invalid markdown path" })
+      }
+      if (!assertDocPathAllowedForRequest(req, reply, sourceId, normPath, { error: "Document not found" })) {
+        return
       }
 
       const body = req.body as { content?: unknown } | undefined
@@ -3144,6 +3088,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       const targetPath = path.join(realParentDir, fileName)
       if (isPublishPrivatePath(targetPath)) {
         return reply.code(403).send({ error: "Forbidden document path" })
+      }
+      if (!assertResolvedAbsPathAllowed(req, reply, source, sourceId, targetPath, { error: "Document not found" })) {
+        return
       }
 
       const createFlags =
@@ -3216,6 +3163,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       if (fileName !== "index.md") {
         return reply.code(400).send({ error: "Only index.md can be created" })
       }
+      if (!assertDocPathAllowedForRequest(req, reply, sourceId, normPath, { error: "Document not found" })) {
+        return
+      }
 
       const body = req.body as { content?: unknown } | undefined
       if (!body || typeof body.content !== "string") {
@@ -3286,6 +3236,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
 
       const targetPath = path.join(realParentDir, "index.md")
       if (isPublishPrivatePath(targetPath)) return reply.code(403).send({ error: "Forbidden document path" })
+      if (!assertResolvedAbsPathAllowed(req, reply, source, sourceId, targetPath, { error: "Document not found" })) {
+        return
+      }
       const createFlags =
         fs.constants.O_CREAT |
         fs.constants.O_EXCL |
@@ -3294,6 +3247,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
 
       return withDocWriteLock(targetPath, async () => {
         if (isPublishPrivatePath(targetPath)) return reply.code(403).send({ error: "Forbidden document path" })
+      if (!assertResolvedAbsPathAllowed(req, reply, source, sourceId, targetPath, { error: "Document not found" })) {
+        return
+      }
         // 잠금 안에서 부모 폴더를 다시 고정한다(그림 올리기와 같은 방식):
         // 부모 실경로를 다시 풀어 허용 뿌리 안인지·숨김 폴더가 아닌지
         // 확인하고, 열린 폴더 설명자(fstat)와 경로 이름(lstat)의 장치·inode가
@@ -3345,6 +3301,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
           }
           if (!isInsideOrEqual(fdRealPath, realBaseDir)) {
             return reply.code(403).send({ error: "Parent directory escapes baseDir" })
+          }
+          if (!assertResolvedAbsPathAllowed(req, reply, source, sourceId, path.join(fdRealPath, "index.md"), { error: "Document not found" })) {
+            return
           }
           const fdRealRel = path.relative(realBaseDir, fdRealPath)
           if (fdRealRel !== "" && (fdRealRel.split(path.sep).some((seg) => seg === "." || seg === "..") || isHiddenPath(fdRealRel))) {
@@ -3406,11 +3365,17 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     }
 
     const query = req.query as Record<string, string | undefined>
-    const notes = listNotes(root, {
+    const notesUnits = resolvePortalUnits()
+    const notesEffIds = resolveEffectiveUnitsForRequest(req, notesUnits)
+    const rawNotes = listNotes(root, {
       source: query.source,
       path: query.path,
       status: query.status,
     })
+    const notes =
+      notesEffIds && notesUnits
+        ? rawNotes.filter((n) => !isDocPathRestrictedForCaller(n.source, n.path, notesUnits, notesEffIds))
+        : rawNotes
 
     return reply.send({ notes })
   })
@@ -3419,6 +3384,19 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
   app.get("/notes/counts", async (req, reply) => {
     if (!isNewViewAllowed(req)) {
       return reply.code(403).send({ error: "Forbidden" })
+    }
+
+    const countsUnits = resolvePortalUnits()
+    const countsEffIds = resolveEffectiveUnitsForRequest(req, countsUnits)
+    if (countsEffIds && countsUnits) {
+      const openNotes = listNotes(root, { status: "open" })
+      const counts: Record<string, number> = {}
+      for (const note of openNotes) {
+        if (isDocPathRestrictedForCaller(note.source, note.path, countsUnits, countsEffIds)) continue
+        const key = `${note.source}\u0000${note.path}`
+        counts[key] = (counts[key] || 0) + 1
+      }
+      return reply.send(counts)
     }
 
     const counts = countOpenNotes(root)
@@ -3439,6 +3417,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     const note = readNote(root, id)
     if (!note) {
       return reply.code(404).send({ error: "Note not found" })
+    }
+    if (!assertDocPathAllowedForRequest(req, reply, note.source, note.path, { error: "Note not found" })) {
+      return
     }
 
     return reply.send({ note })
@@ -3462,6 +3443,10 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
 
     if (!body || typeof body.source !== "string" || typeof body.path !== "string") {
       return reply.code(400).send({ error: "Invalid body: source and path are required strings" })
+    }
+    const postNoteNormPath = normalizeRelativePath(body.path)
+    if (postNoteNormPath && !assertDocPathAllowedForRequest(req, reply, body.source, postNoteNormPath, { error: "Document not found" })) {
+      return
     }
 
     // 다음 차례: 명시한 값이 있으면 그대로, 없으면 작성 주체 기본값.
@@ -3503,6 +3488,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     const result = resolveSecureFile(source, normPath)
     if ("error" in result) {
       return reply.code(404).send({ error: "Document not found" })
+    }
+    if (!assertResolvedAbsPathAllowed(req, reply, source, body.source, result.absPath, { error: "Document not found" })) {
+      return
     }
 
     const realExt = path.extname(result.absPath).toLowerCase()
@@ -3551,7 +3539,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       reply.code(401).send({ error: "Invalid agent token" })
       return null
     }
-    const tokenPath = process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
+    const tokenPath = opts?.messengerTokensFile ?? process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
     let roles: Record<string, string> = {}
     try {
       if (!tokenPath) throw new Error("missing tokens file")
@@ -3648,6 +3636,13 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
 
     const filePath = getNoteFilePath(root, id)
     try {
+      const preExisting = readNote(root, id)
+      if (!preExisting) {
+        return reply.code(404).send({ error: "Note not found" })
+      }
+      if (!assertDocPathAllowedForRequest(req, reply, preExisting.source, preExisting.path, { error: "Note not found" })) {
+        return
+      }
       const updatedNote = await withFileLock(filePath, async () => {
         const existing = readNote(root, id)
         if (!existing) {
@@ -3712,6 +3707,13 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
 
     const filePath = getNoteFilePath(root, id)
     try {
+      const preExisting = readNote(root, id)
+      if (!preExisting) {
+        return reply.code(404).send({ error: "Note not found" })
+      }
+      if (!assertDocPathAllowedForRequest(req, reply, preExisting.source, preExisting.path, { error: "Note not found" })) {
+        return
+      }
       const deleted = await withFileLock(filePath, async () => {
         const existing = readNote(root, id)
         if (!existing) {
@@ -3747,7 +3749,13 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     }
 
     const data = favResult.data
-    const itemsWithExists = data.items.map((item) => {
+    const favUnits = resolvePortalUnits()
+    const favEffIds = resolveEffectiveUnitsForRequest(req, favUnits)
+    const visibleItems =
+      favEffIds && favUnits
+        ? data.items.filter((item) => !isDocPathRestrictedForCaller(item.source, item.path, favUnits, favEffIds))
+        : data.items
+    const itemsWithExists = visibleItems.map((item) => {
       const source = resolveSourceBase(root, item.source, getFolderCtx())
       if (!source) {
         return { ...item, exists: false }
@@ -3789,6 +3797,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     let targetPath: string
 
     if (body.path === "") {
+      if (!assertDocPathAllowedForRequest(req, reply, body.source, "", { error: "File or directory not found" })) {
+        return
+      }
       // 빈 경로는 출처 루트 (디렉터리)
       type = "directory"
       targetPath = ""
@@ -3797,15 +3808,24 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       if (!normPath || isHiddenPath(normPath)) {
         return reply.code(400).send({ error: "Invalid path" })
       }
+      if (!assertDocPathAllowedForRequest(req, reply, body.source, normPath, { error: "File or directory not found" })) {
+        return
+      }
       targetPath = normPath
 
       // 실재 확인: 파일 또는 폴더
       const fileSec = resolveSecureFile(source, normPath)
       if (!("error" in fileSec)) {
+        if (!assertResolvedAbsPathAllowed(req, reply, source, body.source, fileSec.absPath, { error: "File or directory not found" })) {
+          return
+        }
         type = "file"
       } else {
         const dirSec = resolveSecureDir(source, normPath)
         if (!("error" in dirSec)) {
+          if (!assertResolvedAbsPathAllowed(req, reply, source, body.source, dirSec.absPath, { error: "File or directory not found" })) {
+            return
+          }
           type = "directory"
         } else {
           return reply.code(404).send({ error: "File or directory not found" })
@@ -3877,6 +3897,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     if (targetPath === null) {
       return reply.code(400).send({ error: "Invalid path" })
     }
+    if (!assertDocPathAllowedForRequest(req, reply, body.source, targetPath, { error: "Not found" })) {
+      return
+    }
 
     const filePath = getFavoritesFilePath(root)
     try {
@@ -3933,11 +3956,17 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     if (overlayStore === null) {
       return reply.code(503).send({ error: "Overlay unavailable" })
     }
+    const docsUnits = resolvePortalUnits()
+    const docsEffIds = resolveEffectiveUnitsForRequest(req, docsUnits)
     try {
       const rows = overlayStore.list()
       const live = rows.filter((row) => {
         const source = resolveSourceBase(root, row.source, getFolderCtx())
-        return source !== null && matchingAllowedDir(source, row.path) !== null
+        if (source === null || matchingAllowedDir(source, row.path) === null) return false
+        if (docsEffIds && docsUnits && isDocPathRestrictedForCaller(row.source, row.path, docsUnits, docsEffIds)) {
+          return false
+        }
+        return true
       })
       return reply.send({ overlays: live })
     } catch {

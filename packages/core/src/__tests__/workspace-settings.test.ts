@@ -25,7 +25,7 @@ describe("safeDisplayName read priority", () => {
   it("falls back to adk.json name, then default", () => {
     expect(safeDisplayName(root, { env: {} })).toBe("Base Name")
     fs.rmSync(path.join(root, "adk.json"))
-    expect(safeDisplayName(root, { env: {} })).toBe("Naia ADK")
+    expect(safeDisplayName(root, { env: {} })).toBe("NAIA Team")
   })
   it("env beats adk.json; override file beats env", () => {
     const env = { NAIA_ADK_DISPLAY_NAME: "Env Name" }
@@ -51,7 +51,7 @@ describe("safeDisplayName read priority", () => {
     fs.rmSync(path.join(root, "adk.json"))
     expect(getWorkspaceSettingsSnapshot(root, { env: {} })).toMatchObject({
       displayNameSource: "default",
-      workspaceDisplayName: "Naia ADK",
+      workspaceDisplayName: "NAIA Team",
     })
     const overrideFile = path.join(tmp, "ov.json")
     fs.writeFileSync(overrideFile, JSON.stringify({ displayName: "O" }))

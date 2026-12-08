@@ -10,7 +10,8 @@ export interface WorkspaceSettingsSnapshot {
   displayNameEditable: boolean
 }
 
-export const DEFAULT_DISPLAY_NAME = "Naia ADK"
+export const DEFAULT_DISPLAY_NAME =
+  (typeof process !== "undefined" && process.env?.NAIA_TEAM_BRAND_TITLE?.trim()) || "NAIA Team"
 
 /** Nearest ancestor of `start` containing adk.json (or `start` itself). */
 export function resolveAdkWorkspaceRoot(start: string): string {
