@@ -377,15 +377,12 @@ function collectAllClauses(command) {
 					continue;
 				}
 				if (head === "script") {
+					const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-t", "-E", "-I", "--log-out", "--log-in", "--log-io", "--log-timing", "--timing", "--echo"]);
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
 						if (fl === "--") break;
-						const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
-						if (shortC) {
-							const cmdStr = shortC[1] || (k + 1 < toks.length ? toks[k + 1] : "");
-							if (cmdStr) visit(cmdStr, depth + 1, clauseChdirs);
-							break;
-						}
+						if (scriptValOpts.has(fl)) { k++; continue; }
+						if (/^--(?:log-out|log-in|log-io|log-timing|timing|echo)=/.test(fl)) continue;
 						if (fl === "--command" && k + 1 < toks.length) {
 							visit(toks[k + 1], depth + 1, clauseChdirs);
 							break;
@@ -393,6 +390,23 @@ function collectAllClauses(command) {
 						if (fl.startsWith("--command=")) {
 							visit(fl.slice("--command=".length), depth + 1, clauseChdirs);
 							break;
+						}
+						if (fl.startsWith("-") && !fl.startsWith("--") && fl.length > 1) {
+							let foundC = false;
+							for (let pos = 1; pos < fl.length; pos++) {
+								const ch = fl[pos];
+								if (ch === "c") {
+									const cmdStr = fl.slice(pos + 1) || (k + 1 < toks.length ? toks[k + 1] : "");
+									if (cmdStr) visit(cmdStr, depth + 1, clauseChdirs);
+									foundC = true;
+									break;
+								}
+								if ("oOBTtEI".includes(ch)) {
+									if (pos + 1 >= fl.length) k++;
+									break;
+								}
+							}
+							if (foundC) break;
 						}
 					}
 					continue;
@@ -959,7 +973,11 @@ function rootDeleteReason(target) {
  * server standard adapter script path).
  */
 function detachedWorker(command, data, opts) {
-	const cwd = (data && data.cwd) || (opts && opts.cwd) || process.cwd();
+	const rawCwd = (data && data.cwd) || (opts && opts.cwd) || process.cwd();
+	const workdir = data && data.tool_input && typeof data.tool_input.workdir === "string" && data.tool_input.workdir.trim()
+		? data.tool_input.workdir.trim()
+		: "";
+	const cwd = workdir ? path.resolve(rawCwd, workdir) : rawCwd;
 	const hit = checkDetachedWorkerCommand(command, {
 		...(opts || {}),
 		cwd,

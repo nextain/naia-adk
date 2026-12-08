@@ -905,3 +905,51 @@ require("./test-session-contract-routine-policy.cjs").runRoutinePolicyTests();
 	}
 	console.log("R39 session-contract-gate regressions: PASS");
 }
+
+// R40 CRITICAL-5 + CRITICAL-6: dynamic JS/Python dispatch & checkGcsGuard workdir with CODEX_HARNESS=off
+{
+	const fsn = require("node:fs");
+	const osn = require("node:os");
+	const root = fsn.mkdtempSync(path.join(osn.tmpdir(), "scg-r40-"));
+	try {
+		writeJson(path.join(root, ".agents", "context", "agents-rules.json"), {});
+		writeJson(path.join(root, ".codex", "hooks.json"), {});
+		fsn.mkdirSync(path.join(root, ".git"), { recursive: true });
+		const run = (command) => gate.decide(
+			{ cwd: root, session_id: "SESSION-R40", tool_name: "Bash", tool_input: { command } },
+			{ ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "" },
+			{ resolveHookProjectRoot: () => root, processCwd: root },
+		);
+		const pwshB64 = Buffer.from("Set-Content x y", "utf16le").toString("base64");
+		for (const cmd of [
+			`node -e "const { promises } = require('fs'); promises['write'+'File']('x','y')"`,
+			`node -e "process.getBuiltinModule('fs')"`,
+			`node -e "process.binding('fs')"`,
+			`node -e "const r = require; r('fs')"`,
+			`node -e "require('xfs'.slice(1))"`,
+			`python3 -c "getattr(obj, 'write_text')('y')"`,
+			`python3 -c "__import__('pathlib').Path('x').write_text('y')"`,
+			`python3 -c "(Path('x')).write_text('y')"`,
+			`pwsh -ec ${pwshB64}`,
+			`pwsh -enco ${pwshB64}`,
+			`pwsh -enc:${pwshB64}`,
+		]) {
+			assert.equal(run(cmd)?.decision, "block", `R40 session-contract-gate must block: ${cmd}`);
+		}
+		// CRITICAL-6: checkGcsGuard must receive effectiveRawCwd when CODEX_HARNESS=off
+		const sub = path.join(root, "sub");
+		fsn.mkdirSync(sub, { recursive: true });
+		writeJson(path.join(sub, ".claude", "hooks", "gcs-guard.config.json"), {
+			buckets: { "prod-bucket": "prod" },
+		});
+		const gcsOffRes = gate.decide(
+			{ cwd: root, session_id: "SESSION-R40-GCS", tool_name: "Bash", tool_input: { command: "gsutil cp -r ./data gs://prod-bucket/", workdir: "sub" } },
+			{ ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "off" },
+			{ resolveHookProjectRoot: () => root, processCwd: root },
+		);
+		assert.equal(gcsOffRes?.decision, "block", "R40 CRITICAL-6: checkGcsGuard must resolve tool_input.workdir even when CODEX_HARNESS=off");
+	} finally {
+		fsn.rmSync(root, { recursive: true, force: true });
+	}
+	console.log("R40 session-contract-gate regressions: PASS");
+}

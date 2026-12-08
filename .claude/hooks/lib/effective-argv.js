@@ -701,6 +701,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 	} else if (head === "eval") {
 		out.push(...nested(rest.join(" "), depth, assigns));
 	} else if (head === "su" || head === "script" || head === "runuser") {
+		const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-t", "-E", "-I", "--log-out", "--log-in", "--log-io", "--log-timing", "--timing", "--echo"]);
 		for (let k = 0; k < rest.length; k++) {
 			const a = rest[k];
 			if (a === "--") {
@@ -708,6 +709,36 @@ function expandClause(tokens, depth = 0, inherited = []) {
 				if (k + 1 < rest.length && !rest[k + 1].startsWith("-")) {
 					out.push(...nested(rest.slice(k + 1).map(quoteArg).join(" "), depth, assigns));
 					break;
+				}
+				continue;
+			}
+			if (head === "script") {
+				if (scriptValOpts.has(a)) { k++; continue; }
+				if (/^--(?:log-out|log-in|log-io|log-timing|timing|echo)=/.test(a)) continue;
+				if (a === "--command") {
+					if (rest[k + 1] !== undefined) out.push(...nested(rest[k + 1], depth, assigns));
+					break;
+				}
+				if (a.startsWith("--command=")) {
+					out.push(...nested(a.slice("--command=".length), depth, assigns));
+					break;
+				}
+				if (a.startsWith("-") && !a.startsWith("--") && a.length > 1) {
+					let foundC = false;
+					for (let pos = 1; pos < a.length; pos++) {
+						const ch = a[pos];
+						if (ch === "c") {
+							const cmdStr = a.slice(pos + 1) || rest[k + 1];
+							if (cmdStr !== undefined) out.push(...nested(cmdStr, depth, assigns));
+							foundC = true;
+							break;
+						}
+						if ("oOBTtEI".includes(ch)) {
+							if (pos + 1 >= a.length) k++;
+							break;
+						}
+					}
+					if (foundC) break;
 				}
 				continue;
 			}
@@ -725,7 +756,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 				if (cmdStr !== undefined) out.push(...nested(cmdStr, depth, assigns));
 				break;
 			}
-			if ((head === "su" || head === "runuser") && /^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(a)) {
+			if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(a)) {
 				k++;
 			}
 		}
@@ -1409,17 +1440,22 @@ function writtenPaths(argv, dir, root, dirKnown, heredocs, prior = new Map(), re
 					if (v && v !== "/dev/null") add(v, false, dir, dirKnown);
 					continue;
 				}
-				const shortLogM = a.match(/^-(?!-)[A-DF-Za-bd-z]*?([oOBTt])(.+)$/);
-				if (shortLogM) {
-					if (shortLogM[2] && shortLogM[2] !== "/dev/null") add(shortLogM[2], false, dir, dirKnown);
-					continue;
-				}
-				if (/^-(?!-)[A-DF-Za-bd-z]*?[oOBTt]$/.test(a)) {
-					const v = argv[++idx];
-					if (v && v !== "/dev/null") add(v, false, dir, dirKnown);
-					continue;
-				}
 				if (otherValFlags.has(a)) { idx++; continue; }
+				if (!a.startsWith("--") && a.length > 1) {
+					for (let pos = 1; pos < a.length; pos++) {
+						const ch = a[pos];
+						if ("oOBTt".includes(ch)) {
+							const v = pos + 1 < a.length ? a.slice(pos + 1) : argv[++idx];
+							if (v && v !== "/dev/null") add(v, false, dir, dirKnown);
+							break;
+						}
+						if ("cEI".includes(ch)) {
+							if (pos + 1 >= a.length) idx++;
+							break;
+						}
+					}
+					continue;
+				}
 				continue;
 			}
 			if (a && a !== "/dev/null") add(a, false, dir, dirKnown);
@@ -1770,7 +1806,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 	if (headLower === "pwsh" || headLower === "powershell") {
 		for (let k = 1; k < argv.length; k++) {
 			const a = argv[k];
-			if (/^-(?:encodedcommand|enc|e)$/i.test(a)) {
+			if (/^-(?:encodedcommand|encodedcomman|encodedcomma|encodedcomm|encodedcom|encodedco|encodedc|encoded|encode|encod|enco|enc|en|ec|e)(?:[:=].*)?$/i.test(a)) {
 				return { text: "Invoke-Expression", ps: true, opaque: true };
 			}
 			if (/^-(?:c|command)$/i.test(a)) {
@@ -1866,6 +1902,8 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 	}
 	let firstFile = null;
 	let prevOption = false;
+	let isNodeTest = false;
+	const testFiles = [];
 	const inlineSnippets = [];
 	const SCRIPT_EXT_RE = /\.(?:[cm]?js|[cm]?ts|jsx|tsx|py|rb|pl|pm|php)$/i;
 	for (; i < argv.length; i++) {
@@ -1902,6 +1940,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 		}
 		if (a === "--") { i++; break; }
 		if (a.startsWith("-")) {
+			if (isJsRuntime && a === "--test") isNodeTest = true;
 			if (valueFlags.has(a)) {
 				i++;
 				prevOption = false;
@@ -1913,6 +1952,16 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			continue;
 		}
 		if (inlineSnippets.length) continue;
+		if (isNodeTest) {
+			if (prevOption) {
+				if (SCRIPT_EXT_RE.test(a)) testFiles.push(a);
+				else if (!firstFile) firstFile = a;
+				prevOption = false;
+				continue;
+			}
+			testFiles.push(a);
+			continue;
+		}
 		if (prevOption) {
 			if (!firstFile) firstFile = a;
 			prevOption = false;
@@ -1931,6 +1980,15 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 		return withPreloads({ file: a });
 	}
 	if (inlineSnippets.length) return withPreloads({ text: inlineSnippets.join("\n") });
+	if (isNodeTest) {
+		for (; i < argv.length; i++) {
+			const r = redirectSpan(argv, i);
+			if (r) { i += r - 1; continue; }
+			testFiles.push(argv[i]);
+		}
+		if (testFiles.length) return withPreloads({ file: testFiles[0], files: testFiles });
+		if (firstFile) return withPreloads({ file: firstFile, files: [firstFile] });
+	}
 	if (i < argv.length) return withPreloads({ file: argv[i] });
 	if (firstFile) return withPreloads({ file: firstFile });
 	if (heredocs && heredocs.length) return withPreloads({ text: heredocs.join("\n") });
@@ -4856,6 +4914,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			continue;
 		}
 		if (headBase === "su" || headBase === "script" || headBase === "runuser") {
+			const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-t", "-E", "-I", "--log-out", "--log-in", "--log-io", "--log-timing", "--timing", "--echo"]);
 			for (let k = 1; k < rest.length; k++) {
 				const f = rest[k];
 				if (f === "--") {
@@ -4864,6 +4923,41 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 						const hit = recurse(rest.slice(k + 1).map(quoteArg).join(" "), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 						if (hit) return hit;
 						break;
+					}
+					continue;
+				}
+				if (headBase === "script") {
+					if (scriptValOpts.has(f)) { k++; continue; }
+					if (/^--(?:log-out|log-in|log-io|log-timing|timing|echo)=/.test(f)) continue;
+					if (f === "--command" && rest[k + 1]) {
+						const hit = recurse(rest[k + 1], effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+						if (hit) return hit;
+						break;
+					}
+					if (f.startsWith("--command=")) {
+						const hit = recurse(f.slice("--command=".length), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+						if (hit) return hit;
+						break;
+					}
+					if (f.startsWith("-") && !f.startsWith("--") && f.length > 1) {
+						let foundC = false;
+						for (let pos = 1; pos < f.length; pos++) {
+							const ch = f[pos];
+							if (ch === "c") {
+								const cmdStr = f.slice(pos + 1) || rest[k + 1];
+								if (cmdStr) {
+									const hit = recurse(cmdStr, effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+									if (hit) return hit;
+								}
+								foundC = true;
+								break;
+							}
+							if ("oOBTtEI".includes(ch)) {
+								if (pos + 1 >= f.length) k++;
+								break;
+							}
+						}
+						if (foundC) break;
 					}
 					continue;
 				}
@@ -4886,7 +4980,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 					}
 					break;
 				}
-				if ((headBase === "su" || headBase === "runuser") && /^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(f)) {
+				if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(f)) {
 					k++;
 				}
 			}
@@ -4919,6 +5013,43 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 					}
 				} else {
 					const hit = recurse(cmdTokens.map(tmuxQuote).join(" "), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+					if (hit) return hit;
+				}
+			}
+			continue;
+		}
+
+		// PowerShell invocations: `-enc`/`-ec`/`-EncodedCommand` (UTF-16LE base64) and `-c`/`-Command`
+		if (/^(?:pwsh|powershell)(?:\.exe)?$/i.test(headBase)) {
+			let foundInline = false;
+			for (let k = 1; k < rest.length; k++) {
+				const f = rest[k];
+				if (f === "--") break;
+				const encM = f.match(/^-(?:encodedcommand|encodedcomman|encodedcomma|encodedcomm|encodedcom|encodedco|encodedc|encoded|encode|encod|enco|enc|en|ec|e)(?:[:=]([\s\S]*))?$/i);
+				if (encM) {
+					const b64 = encM[1] !== undefined ? encM[1] : (rest[k + 1] || "");
+					if (b64) {
+						try {
+							const decoded = Buffer.from(b64.replace(/\s+/g, ""), "base64").toString("utf16le");
+							if (decoded.trim()) {
+								const hit = recurse(decoded, effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+								if (hit) return hit;
+							}
+						} catch {}
+					}
+					foundInline = true;
+					break;
+				}
+				if (/^-(?:c|command)$/i.test(f) && k + 1 < rest.length) {
+					const hit = recurse(rest.slice(k + 1).join(" "), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+					if (hit) return hit;
+					foundInline = true;
+					break;
+				}
+			}
+			if (!foundInline) {
+				for (const body of extractClauseStdinBodies(rawClause, currentCwd)) {
+					const hit = recurse(body, effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 					if (hit) return hit;
 				}
 			}

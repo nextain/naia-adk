@@ -57,10 +57,17 @@ function evaluateProfile(command, cwd, env = process.env) {
 	const publicOps = core.ghRepoInvocations(text).filter((inv) => {
 		if (inv.subcommand === "create") return inv.args.includes("--public");
 		if (inv.subcommand !== "edit") return false;
-		// Mirror the core's first-option and case handling exactly.
-		const index = inv.args.findIndex((arg) => arg === "--visibility" || arg.startsWith("--visibility="));
-		if (index === -1) return false;
-		const value = inv.args[index].includes("=") ? inv.args[index].split("=")[1] : inv.args[index + 1];
+		// Mirror the core's last-effective-option and case handling exactly.
+		let value = null;
+		for (let k = 0; k < inv.args.length; k++) {
+			const arg = inv.args[k];
+			if (arg === "--") break;
+			if (arg === "--visibility" && k + 1 < inv.args.length) {
+				value = inv.args[++k];
+			} else if (arg.startsWith("--visibility=")) {
+				value = arg.slice("--visibility=".length);
+			}
+		}
 		return String(value || "").toLowerCase() === "public";
 	});
 	if (!git.length && !publicOps.length) return null;

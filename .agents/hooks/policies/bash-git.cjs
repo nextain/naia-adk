@@ -53,57 +53,75 @@ const MIN_PHASE_FOR_COMMIT = "sync_verify";
 function commit(command, data) {
 	const stripped = core.stripQuotesBlank(command);
 	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
-	if (!gitInvocations(command, "commit").length) return null;
-	const cwd = (data && data.cwd) || process.cwd();
-	const progressDir = path.join(cwd, ".agents", "progress");
-	if (!fs.existsSync(progressDir)) return null;
-	let latestFile = null;
-	let latestMtime = 0;
-	try {
-		const files = fs.readdirSync(progressDir).filter((f) => f.endsWith(".json"));
-		for (const file of files) {
-			const filePath = path.join(progressDir, file);
-			const stat = fs.statSync(filePath);
-			if (stat.mtimeMs > latestMtime) {
-				latestMtime = stat.mtimeMs;
-				latestFile = filePath;
+	const invocations = gitInvocations(command, "commit");
+	if (!invocations.length) return null;
+	if (invocations.some((inv) => inv.depthExceeded)) {
+		return { reason: "[Harness] 명령 중첩 깊이가 한도(depth > 4)를 초과하여 안전을 위해 차단합니다." };
+	}
+	const rawCwd = (data && data.cwd) || process.cwd();
+	const workdir = data && data.tool_input && typeof data.tool_input.workdir === "string" && data.tool_input.workdir.trim()
+		? data.tool_input.workdir.trim()
+		: "";
+	const baseCwd = workdir ? path.resolve(rawCwd, workdir) : rawCwd;
+	const checkedDirs = new Set();
+	const candidateDirs = [];
+	for (const inv of invocations) {
+		if (inv.dir) candidateDirs.push(path.resolve(baseCwd, inv.dir));
+	}
+	candidateDirs.push(baseCwd);
+	for (const cwd of candidateDirs) {
+		if (checkedDirs.has(cwd)) continue;
+		checkedDirs.add(cwd);
+		const progressDir = path.join(cwd, ".agents", "progress");
+		if (!fs.existsSync(progressDir)) continue;
+		let latestFile = null;
+		let latestMtime = 0;
+		try {
+			const files = fs.readdirSync(progressDir).filter((f) => f.endsWith(".json"));
+			for (const file of files) {
+				const filePath = path.join(progressDir, file);
+				const stat = fs.statSync(filePath);
+				if (stat.mtimeMs > latestMtime) {
+					latestMtime = stat.mtimeMs;
+					latestFile = filePath;
+				}
+			}
+		} catch {
+			continue;
+		}
+		if (!latestFile) continue;
+		let progress;
+		try {
+			progress = JSON.parse(fs.readFileSync(latestFile, "utf8"));
+		} catch {
+			continue;
+		}
+		if (progress.issue_url) {
+			const issueRepoMatch = progress.issue_url.match(/github\.com\/([^/]+\/[^/]+)\/issues/);
+			if (issueRepoMatch) {
+				try {
+					const { execSync } = require("child_process");
+					const remoteUrl = execSync("git remote get-url origin", { cwd, encoding: "utf8" }).trim();
+					const remoteMatch = remoteUrl.match(/[:/]([^/]+\/[^/.]+?)(?:\.git)?$/);
+					if (remoteMatch && remoteMatch[1] !== issueRepoMatch[1]) continue;
+				} catch {
+					// Cannot determine remote, proceed with check conservatively
+				}
 			}
 		}
-	} catch {
-		return null;
-	}
-	if (!latestFile) return null;
-	let progress;
-	try {
-		progress = JSON.parse(fs.readFileSync(latestFile, "utf8"));
-	} catch {
-		return null;
-	}
-	if (progress.issue_url) {
-		const issueRepoMatch = progress.issue_url.match(/github\.com\/([^/]+\/[^/]+)\/issues/);
-		if (issueRepoMatch) {
-			try {
-				const { execSync } = require("child_process");
-				const remoteUrl = execSync("git remote get-url origin", { cwd, encoding: "utf8" }).trim();
-				const remoteMatch = remoteUrl.match(/[:/]([^/]+\/[^/.]+?)(?:\.git)?$/);
-				if (remoteMatch && remoteMatch[1] !== issueRepoMatch[1]) return null;
-			} catch {
-				// Cannot determine remote, proceed with check conservatively
-			}
+		const currentPhase = progress.current_phase || "";
+		const currentIndex = PHASE_ORDER.indexOf(currentPhase);
+		const minIndex = PHASE_ORDER.indexOf(MIN_PHASE_FOR_COMMIT);
+		if (currentIndex >= 0 && currentIndex < minIndex) {
+			const remaining = PHASE_ORDER.slice(currentIndex + 1, minIndex + 1);
+			return {
+				reason:
+					`[Harness] 커밋 차단: 현재 phase "${currentPhase}" — ` +
+					`커밋 전 남은 phases: ${remaining.join(" → ")}. ` +
+					`Issue: ${progress.issue || "unknown"}. ` +
+					`E2E 테스트와 컨텍스트 싱크를 완료한 후 커밋하세요.`,
+			};
 		}
-	}
-	const currentPhase = progress.current_phase || "";
-	const currentIndex = PHASE_ORDER.indexOf(currentPhase);
-	const minIndex = PHASE_ORDER.indexOf(MIN_PHASE_FOR_COMMIT);
-	if (currentIndex >= 0 && currentIndex < minIndex) {
-		const remaining = PHASE_ORDER.slice(currentIndex + 1, minIndex + 1);
-		return {
-			reason:
-				`[Harness] 커밋 차단: 현재 phase "${currentPhase}" — ` +
-				`커밋 전 남은 phases: ${remaining.join(" → ")}. ` +
-				`Issue: ${progress.issue || "unknown"}. ` +
-				`E2E 테스트와 컨텍스트 싱크를 완료한 후 커밋하세요.`,
-		};
 	}
 	return null;
 }
@@ -419,22 +437,36 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "")
 				continue;
 			}
 			if (head === "script") {
+				const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-t", "-E", "-I", "--log-out", "--log-in", "--log-io", "--log-timing", "--timing", "--echo"]);
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
 					if (fl === "--") break;
-					const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
-					if (shortC) {
-						const cmdStr = shortC[1] || (k + 1 < tokens.length ? tokens[k + 1] : "");
-						if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1));
-						break;
-					}
+					if (scriptValOpts.has(fl)) { k++; continue; }
+					if (/^--(?:log-out|log-in|log-io|log-timing|timing|echo)=/.test(fl)) continue;
 					if (fl === "--command" && k + 1 < tokens.length) {
-						results.push(...gitInvocationsSingle(tokens[k + 1], subcommand, depth + 1));
+						results.push(...gitInvocationsSingle(tokens[k + 1], subcommand, depth + 1, clauseDir));
 						break;
 					}
 					if (fl.startsWith("--command=")) {
-						results.push(...gitInvocationsSingle(fl.slice("--command=".length), subcommand, depth + 1));
+						results.push(...gitInvocationsSingle(fl.slice("--command=".length), subcommand, depth + 1, clauseDir));
 						break;
+					}
+					if (fl.startsWith("-") && !fl.startsWith("--") && fl.length > 1) {
+						let foundC = false;
+						for (let pos = 1; pos < fl.length; pos++) {
+							const ch = fl[pos];
+							if (ch === "c") {
+								const cmdStr = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[k + 1] : "");
+								if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir));
+								foundC = true;
+								break;
+							}
+							if ("oOBTtEI".includes(ch)) {
+								if (pos + 1 >= fl.length) k++;
+								break;
+							}
+						}
+						if (foundC) break;
 					}
 				}
 				continue;

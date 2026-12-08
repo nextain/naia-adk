@@ -156,5 +156,61 @@ for (const cmd of [
 	assert.ok(res && res.decision === "block", "R39 stripHeredocs must bind chdir of the shell clause, not earlier env -C /tmp");
 }
 
+// 12. R40 regressions: CRITICAL-1, CRITICAL-2, HIGH-11
+{
+	const pubUrl = "https://github.com/nextain/naia-comm-public.git";
+	const pwshB64 = Buffer.from(`git push ${pubUrl} main`, "utf16le").toString("base64");
+	for (const cmd of [
+		// CRITICAL-1: multi-line quoted string with <<EOF, unquoted heredoc $(...) & backtick, unquoted/ANSI-C tokens, subshell in double quotes
+		`echo 'hello\n<<EOF\n'\ngit push ${pubUrl} main`,
+		`cat <<EOF\n$(git push ${pubUrl} main)\nEOF`,
+		`cat <<EOF\n\`git push ${pubUrl} main\`\nEOF`,
+		`g''it push ${pubUrl} main`,
+		`g""h repo create nextain/r40-pub --public`,
+		`$'\x67it' push ${pubUrl} main`,
+		`sh -c $'git\\x20push\\x20${pubUrl}\\x20main'`,
+		`echo "$(git push ${pubUrl} main)"`,
+		`printf "%s" \`git push ${pubUrl} main\``,
+		// CRITICAL-2: quoted cd hijack, wrappers, git value-taking flags & --repo=
+		`echo "; cd /tmp" && git push ${pubUrl} main`,
+		`eval "git push ${pubUrl} main"`,
+		`flock /tmp/r40.lock -c "git push ${pubUrl} main"`,
+		`script -o -c -c "git push ${pubUrl} main" /dev/null`,
+		`su -c "git push ${pubUrl} main" root`,
+		`echo "git push ${pubUrl} main" | sh`,
+		`printf "%s" "git push ${pubUrl} main" | bash`,
+		`pwsh -enc ${pwshB64}`,
+		`git push -o skip-ci ${pubUrl} main`,
+		`git push --repo=${pubUrl} main`,
+		`git remote add -t main evil ${pubUrl}`,
+		// HIGH-11: last effective --visibility
+		`gh repo edit nextain/naia-comm --visibility private --visibility public`,
+	]) {
+		const res = core.evaluate({ command: cmd, cwd: privRepo, deps });
+		assert.ok(res && res.decision === "block", `R40 remote-identity must block: ${cmd}`);
+	}
+	// CRITICAL-2 from ws root: subshell cd, start-stop-daemon -d, git clone -b
+	for (const cmd of [
+		`(cd projects/naia-comm && git push ${pubUrl} main)`,
+		`start-stop-daemon -S -d projects/naia-comm -x /usr/bin/git -- push ${pubUrl} main`,
+		`git clone -b main ${pubUrl} projects/naia-comm`,
+	]) {
+		const res = core.evaluate({ command: cmd, cwd: ws, deps });
+		assert.ok(res && res.decision === "block", `R40 remote-identity (from ws) must block: ${cmd}`);
+	}
+	// Quoted heredoc must still NOT execute literal text
+	assert.strictEqual(
+		core.evaluate({ command: `cat <<'EOF'\n$(git push ${pubUrl} main)\nEOF`, cwd: privRepo, deps }),
+		null,
+		"quoted heredoc must not treat $(...) as executable",
+	);
+	// Last --visibility private overrides earlier public
+	assert.strictEqual(
+		core.evaluate({ command: "gh repo edit nextain/naia-comm --visibility public --visibility private", cwd: ws, deps }),
+		null,
+		"last --visibility private must allow",
+	);
+}
+
 fs.rmSync(ws, { recursive: true, force: true });
-console.log("remote-identity: 11 groups PASS");
+console.log("remote-identity: 12 groups PASS");
