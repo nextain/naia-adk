@@ -119,33 +119,36 @@ function prGuard(command, data) {
  */
 function catastrophicDelete(command) {
 	const stripped = core.stripQuotesBlank(command);
-	if (/^\s*(echo|printf)\s/.test(stripped) && !/[|;&\r\n`]|\$\(/.test(stripped)) return null;
+	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
 	const home = (process.env.HOME || "").replace(/\/+$/, "");
+	const candidates = [stripped, ...(core.extractExecutableSubstitutions ? core.extractExecutableSubstitutions(command) : [])];
 	// Split only on statement separators. A pipe is overwhelmingly ordinary usage
 	// (`... | xargs rm`) and splitting on it produced false positives.
-	for (const segment of stripped.split(/&&|\|\||;|\n/)) {
-		const match = segment.match(/(?:^|\s)rm(\s+.*)?$/);
-		if (!match) continue;
-		const args = (match[1] || "").trim().split(/\s+/).filter(Boolean);
-		const flags = args.filter((a) => a.startsWith("-"));
-		const recursive = flags.some((f) => /^--recursive$/.test(f) || /^-[A-Za-z]*[rR][A-Za-z]*$/.test(f));
-		const forced = flags.some((f) => /^--force$/.test(f) || /^-[A-Za-z]*f[A-Za-z]*$/.test(f));
-		if (!recursive) continue;
-		if (flags.some((f) => f === "--no-preserve-root")) {
-			return { reason: rootDeleteReason("--no-preserve-root") };
-		}
-		if (!forced) continue;
-		for (const target of args.filter((a) => !a.startsWith("-"))) {
-			// Trim trailing slashes, but "/" must not collapse to an empty string.
-			const normalized = target.replace(/\/+$/, "") || (target.startsWith("/") ? "/" : target);
-			const expanded = normalized.replace(/^(~|\$HOME|\$\{HOME\})/, home || "~");
-			const rootLike =
-				normalized === "/" ||
-				normalized === "/*" ||
-				/^(~|\$HOME|\$\{HOME\})$/.test(normalized) ||
-				/^(~|\$HOME|\$\{HOME\})\/\*$/.test(normalized) ||
-				(home && (expanded === home || expanded === `${home}/*`));
-			if (rootLike) return { reason: rootDeleteReason(target) };
+	for (const candidate of candidates) {
+		for (const segment of candidate.split(/&&|\|\||;|\n/)) {
+			const match = segment.match(/(?:^|\s)rm(\s+.*)?$/);
+			if (!match) continue;
+			const args = (match[1] || "").trim().split(/\s+/).filter(Boolean);
+			const flags = args.filter((a) => a.startsWith("-"));
+			const recursive = flags.some((f) => /^--recursive$/.test(f) || /^-[A-Za-z]*[rR][A-Za-z]*$/.test(f));
+			const forced = flags.some((f) => /^--force$/.test(f) || /^-[A-Za-z]*f[A-Za-z]*$/.test(f));
+			if (!recursive) continue;
+			if (flags.some((f) => f === "--no-preserve-root")) {
+				return { reason: rootDeleteReason("--no-preserve-root") };
+			}
+			if (!forced) continue;
+			for (const target of args.filter((a) => !a.startsWith("-"))) {
+				// Trim trailing slashes, but "/" must not collapse to an empty string.
+				const normalized = target.replace(/\/+$/, "") || (target.startsWith("/") ? "/" : target);
+				const expanded = normalized.replace(/^(~|\$HOME|\$\{HOME\})/, home || "~");
+				const rootLike =
+					normalized === "/" ||
+					normalized === "/*" ||
+					/^(~|\$HOME|\$\{HOME\})$/.test(normalized) ||
+					/^(~|\$HOME|\$\{HOME\})\/\*$/.test(normalized) ||
+					(home && (expanded === home || expanded === `${home}/*`));
+				if (rootLike) return { reason: rootDeleteReason(target) };
+			}
 		}
 	}
 	return null;

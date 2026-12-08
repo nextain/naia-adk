@@ -27,7 +27,7 @@ const NON_PROD = /(?:^|[-_.\/])(dev|develop|development|staging|stage|stg|previe
 const PROD_ARG = /^(?:--?)?(prod|production|live)$/i;
 // 스크립트 이름·인자·--k=v·앞의 KEY=value 어디든 prod 가 단어로 있으면 운영이다(설계 검수 7회차 3번: deploy-prod.sh, ENV=prod ./deploy.sh).
 const PROD_WORD = /(?:^|[-_.\/=:])(prod|production|live)(?:[-_.\/:]|$)/i;
-const INTERPRETERS = new RegExp(`(?:^|/)(?:${SHELL_ALT}|node|python3?|pwsh|bun|deno|tsx|ts-node)$`);
+const INTERPRETERS = new RegExp(`(?:^|/)(?:${SHELL_ALT}|node|python3?|pwsh|bun|deno|tsx|ts-node|ts-node-esm)$`);
 const QUOTED_SHELLS = new RegExp(`^(?:["'\`])(?:[^"'\`]*\\/)?(?:${SHELL_ALT})["'\`]$`);
 const SHEBANG_SHELLS = new RegExp(`^#!.*\\b(?:${SHELL_ALT})\\b`);
 const REMOTE_SHELLS = new RegExp(`(?:^|[\\s/])(?:${SHELL_ALT})(?:\\s|$)`);
@@ -230,22 +230,23 @@ function gateInlineCode(argv, state = {}) {
 		state.unresolved = inlineSeen && (i < 0 || options.some(a => /^--/.test(a) && !/^--(?:noprofile|norc|posix|restricted|login|verbose|debugger|rcfile|init-file)$/.test(a)));
 		return i >= 0 ? argv[i] : null;
 	}
-	if (!/^(?:node|deno|bun|python\d*|perl|ruby)$/.test(tool)) return null;
+	if (!/^(?:node|deno|bun|tsx|ts-node|ts-node-esm|python\d*|perl|ruby)$/.test(tool)) return null;
 	if (tool === "deno") {
 		const index = argv.indexOf("eval");
 		if (index >= 0) return argv[index + 1] ?? null;
 	}
-	const letters = /^(?:node|deno|bun)$/.test(tool) ? "ep" : /^python/.test(tool) ? "c" : tool === "perl" ? "eE" : "e";
+	const isJsLike = /^(?:node|deno|bun|tsx|ts-node|ts-node-esm)$/.test(tool);
+	const letters = isJsLike ? "ep" : /^python/.test(tool) ? "c" : tool === "perl" ? "eE" : "e";
 	let unknown = false;
 	const needsValue = /^(?:--require|--import|--loader|--experimental-loader|--input-type|--conditions|--inspect-port|--title|--openssl-config|--env-file|-r)$/;
 	for (let i = 1; i < argv.length; i++) {
 		const a = argv[i];
 		if (a === "--") { unknown = true; continue; }
-		if (/^(?:node|deno|bun)$/.test(tool) && /^--(?:eval|print)(?:=|$)/.test(a)) {
+		if (isJsLike && /^--(?:eval|print)(?:=|$)/.test(a)) {
 			const code = a.includes("=") ? a.slice(a.indexOf("=") + 1) : argv[i + 1];
 			state.unresolved = unknown || code === undefined; return code ?? null;
 		}
-		if (/^(?:node|deno|bun)$/.test(tool) && /^-pe/.test(a)) { const code = a.slice(3) || argv[i + 1]; state.unresolved = unknown || code === undefined; return code ?? null; }
+		if (isJsLike && /^-pe/.test(a)) { const code = a.slice(3) || argv[i + 1]; state.unresolved = unknown || code === undefined; return code ?? null; }
 		if (/^--/.test(a)) {
 			if (tool === "node" && needsValue.test(a)) { i++; continue; }
 			if (tool === "node" && /^(?:(?:--no-warnings|--no-deprecation|--trace-warnings|--trace-deprecation|--no-addons|--no-global-search-paths|--no-experimental-fetch|--enable-source-maps|--expose-gc)|(?:--disable-warning|--input-type|--require|--import|--conditions|--inspect)=.+|--inspect)$/.test(a)) continue;

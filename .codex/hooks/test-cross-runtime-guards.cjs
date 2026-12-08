@@ -3486,6 +3486,269 @@ async function main() {
 									assert.equal(out?.decision, "block", `${hookRel} must block R27 [MEDIUM-3] NODE_OPTIONS probe: ${probe}`);
 								}
 							}
+
+							// =========================================================================
+							// 28. Round 28 (ADK-FIX-29) regression suite — all 12 findings
+							// =========================================================================
+							const bashExternalR28 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-external.cjs"));
+							const bashGitR28 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-git.cjs"));
+							const deployClassifierR28 = require(path.join(ROOT, ".claude", "hooks", "lib", "deploy-command-classifier.js"));
+
+							// 28a. [CRITICAL-1] Unquoted heredoc $(...) / backtick substitutions
+							for (const probe of [
+								"cat <<EOF\n$(rm -rf /)\nEOF",
+								"cat <<EOF\n$(git reset --hard)\nEOF",
+								"cat <<EOF\n`rm -rf src`\nEOF",
+							]) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r28-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: probe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R28 [CRITICAL-1] unquoted heredoc subst: ${JSON.stringify(probe)}`);
+								}
+							}
+							assert.ok(
+								effectiveArgvR26.checkDetachedWorkerCommand("cat <<EOF\n$(nohup codex exec hi &)\nEOF", { cwd: r23ClaudeRepo }),
+								"checkDetachedWorkerCommand must block R28 [CRITICAL-1] unquoted heredoc detached worker",
+							);
+							assert.ok(
+								bashExternalR28.catastrophicDelete("cat <<EOF\n$(rm -rf /)\nEOF"),
+								"catastrophicDelete must block R28 [CRITICAL-1] unquoted heredoc rm -rf /",
+							);
+							assert.ok(
+								bashGitR28.destructiveGit("cat <<EOF\n$(git reset --hard)\nEOF"),
+								"destructiveGit must block R28 [CRITICAL-1] unquoted heredoc git reset --hard",
+							);
+							assert.equal(
+								bashExternalR28.catastrophicDelete("cat <<'EOF'\n$(rm -rf /)\nEOF"),
+								null,
+								"catastrophicDelete must allow quoted heredoc literal $(rm -rf /)",
+							);
+							assert.equal(
+								bashGitR28.destructiveGit("cat <<'EOF'\n$(git reset --hard)\nEOF"),
+								null,
+								"destructiveGit must allow quoted heredoc literal $(git reset --hard)",
+							);
+
+							// 28b. [CRITICAL-2] echo/printf "$(...)" & process substitution <(...) (including AI_HARNESS=off)
+							assert.ok(bashExternalR28.catastrophicDelete('echo "$(rm -rf /)"'), 'catastrophicDelete must block echo "$(rm -rf /)"');
+							assert.ok(bashExternalR28.catastrophicDelete("echo $(rm -rf /)"), "catastrophicDelete must block echo $(rm -rf /)");
+							assert.ok(bashGitR28.destructiveGit('echo "$(git reset --hard)"'), 'destructiveGit must block echo "$(git reset --hard)"');
+							assert.ok(bashGitR28.destructiveGit("echo <(git reset --hard)"), "destructiveGit must block echo <(git reset --hard)");
+							assert.ok(bashGitR28.gitPush('echo "$(git push --force origin main)"'), 'gitPush must block echo "$(git push --force origin main)"');
+							assert.equal(bashExternalR28.catastrophicDelete('echo "rm -rf /"'), null, 'catastrophicDelete must allow literal echo "rm -rf /"');
+							assert.equal(bashGitR28.destructiveGit("echo 'git reset --hard'"), null, "destructiveGit must allow literal echo 'git reset --hard'");
+							{
+								const offRes = spawnSync(process.execPath, [path.join(ROOT, ".claude", "hooks", "catastrophic-delete-guard.js")], {
+									input: JSON.stringify({ tool_name: "Bash", tool_input: { command: 'echo "$(rm -rf /)"' }, cwd: ROOT }),
+									encoding: "utf8",
+									env: { ...process.env, AI_HARNESS: "off" },
+								});
+								const parsedOff = offRes.stdout.trim() ? JSON.parse(offRes.stdout.trim()) : null;
+								assert.equal(parsedOff?.decision, "block", 'AI_HARNESS=off catastrophic-delete-guard must still block echo "$(rm -rf /)"');
+							}
+
+							// 28c. [HIGH-1] boundGitMutationAllowed & unboundGitMutationAllowed resolve staged paths against git toplevel, not -C subdir
+							{
+								const { execFileSync } = require("child_process");
+								const r28GitRepo = path.join(tmpBase, "r28-git-c-toplevel");
+								fs.mkdirSync(path.join(r28GitRepo, "src"), { recursive: true });
+								fs.mkdirSync(path.join(r28GitRepo, ".agents", "context"), { recursive: true });
+								execFileSync("git", ["init", "-q"], { cwd: r28GitRepo });
+								execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: r28GitRepo });
+								execFileSync("git", ["config", "user.name", "Test"], { cwd: r28GitRepo });
+								fs.writeFileSync(path.join(r28GitRepo, "README.md"), "init\n");
+								fs.writeFileSync(path.join(r28GitRepo, "src", "ok.js"), "export const a = 1;\n");
+								execFileSync("git", ["add", "README.md", "src/ok.js"], { cwd: r28GitRepo });
+								execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: r28GitRepo });
+								// Stage README.md (outside src/**) and attempt `git -C src commit -m "ok"`
+								fs.writeFileSync(path.join(r28GitRepo, "README.md"), "modified outside src\n");
+								execFileSync("git", ["add", "README.md"], { cwd: r28GitRepo });
+								const r28BoundRes = {
+									state: "BOUND",
+									projectRoot: r28GitRepo,
+									contract: {
+										id: "r28-c",
+										scope: { paths: ["src/**"], exclude: [] },
+										authority: { mode: "bounded_edit" },
+									},
+								};
+								assert.equal(
+									sessionContractGate.decide({
+										cwd: r28GitRepo,
+										session_id: "ses-r28-bound-git-c",
+										tool_name: "Bash",
+										tool_input: { command: 'git -C src commit -m "ok"' },
+									}, env, {
+										resolveSessionContract: () => r28BoundRes,
+										sessionBaseline: null,
+									})?.decision,
+									"block",
+									'BOUND(src/**) must block R28 [HIGH-1] `git -C src commit -m "ok"` when README.md is staged',
+								);
+								// Stage protected .agents/context/agents-rules.json and check unboundGitMutationAllowed
+								execFileSync("git", ["reset", "-q", "HEAD", "--", "README.md"], { cwd: r28GitRepo });
+								fs.writeFileSync(path.join(r28GitRepo, ".agents", "context", "agents-rules.json"), "{}\n");
+								execFileSync("git", ["add", ".agents/context/agents-rules.json"], { cwd: r28GitRepo });
+								assert.equal(
+									sessionContractGate.unboundGitMutationAllowed('git -C src commit -m "ok"', r28GitRepo),
+									false,
+									'unboundGitMutationAllowed must block R28 [HIGH-1] `git -C src commit` when protected .agents/ file is staged',
+								);
+							}
+
+							// 28d. [HIGH-2] Unlisted Node.js value flags & structural defense
+							{
+								const evilWriteR28 = path.join(r23ClaudeRepo, "evil-write-r28.js");
+								fs.writeFileSync(evilWriteR28, "require('fs').writeFileSync('src/pwn.js', 'x');\n");
+								for (const detProbe of [
+									`nohup node --localstorage-file scripts/worker-runner/spawn-worker.mjs -e "require('child_process').spawn('codex', ['exec','hi'], {detached:true})" &`,
+									`nohup node --future-unlisted-flag scripts/worker-runner/spawn-worker.mjs -e "require('child_process').spawn('codex', ['exec','hi'], {detached:true})" &`,
+									`nohup node --future-unlisted-flag /tmp/x scripts/worker-runner/cli.mjs run -- codex exec hi &`,
+									`nohup node --localstorage-file /tmp/x scripts/worker-runner/cli.mjs run -- codex exec hi &`,
+								]) {
+									assert.ok(
+										effectiveArgvR26.checkDetachedWorkerCommand(detProbe, { cwd: r23ClaudeRepo }),
+										`checkDetachedWorkerCommand must block R28 [HIGH-2] node flag probe: ${detProbe}`,
+									);
+								}
+								for (const writeProbe of [
+									`node --localstorage-file /tmp/x evil-write-r28.js`,
+									`node --future-unlisted-flag /tmp/x evil-write-r28.js`,
+								]) {
+									for (const hookRel of [".claude/hooks/lead-write-guard.js", ".claude/hooks/plan-review-write-guard.js"]) {
+										const out = runClaudeHookR26(hookRel, writeProbe);
+										assert.equal(out?.decision, "block", `${hookRel} must block R28 [HIGH-2] node flag probe: ${writeProbe}`);
+									}
+								}
+							}
+
+							// 28e. [HIGH-3] Bun.file via variable or nested argument expression in session-contract-gate
+							for (const bunProbe of [
+								`bun -e "const f = Bun.file('README.md'); f.delete()"`,
+								`bun -e "const f = Bun.file('README.md'); f.writer().write('x')"`,
+								`bun -e "Bun.file(String('README.md')).delete()"`,
+							]) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r28-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: bunProbe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R28 [HIGH-3] Bun.file probe: ${bunProbe}`);
+								}
+							}
+
+							// 28f. [HIGH-4] # comments after ;/&/|/( inside $(...)
+							assert.ok(
+								effectiveArgvR26.checkDetachedWorkerCommand("x=$(echo ok;# '\n)\nnohup codex &", { cwd: r23ClaudeRepo }),
+								"checkDetachedWorkerCommand must block R28 [HIGH-4] # comment after ; inside $(...)",
+							);
+							for (const hookRel of [".claude/hooks/lead-write-guard.js", ".claude/hooks/plan-review-write-guard.js"]) {
+								const out = runClaudeHookR26(hookRel, "x=$(echo ok;# '\n)\nrm -rf src");
+								assert.equal(out?.decision, "block", `${hookRel} must block R28 [HIGH-4] # comment after ; inside $(...)`);
+							}
+
+							// 28g. [HIGH-5] export NODE_OPTIONS, NODE_OPTIONS bash -c, and systemd-run -E in checkDetachedWorkerCommand
+							for (const detProbe of [
+								`export NODE_OPTIONS="-r ./evil-detach-r26.js"; node scripts/worker-runner/spawn-worker.mjs`,
+								`NODE_OPTIONS="-r ./evil-detach-r26.js" bash -c "node scripts/worker-runner/spawn-worker.mjs"`,
+								`systemd-run -E NODE_OPTIONS="-r ./evil-detach-r26.js" node scripts/worker-runner/spawn-worker.mjs`,
+							]) {
+								assert.ok(
+									effectiveArgvR26.checkDetachedWorkerCommand(detProbe, { cwd: r23ClaudeRepo }),
+									`checkDetachedWorkerCommand must block R28 [HIGH-5] preload propagation probe: ${detProbe}`,
+								);
+							}
+
+							// 28h. [MEDIUM-1] Perl open layer >:encoding(UTF-8), dynamic $mode, and sysopen
+							for (const perlProbe of [
+								`perl -e 'open my $fh, ">:encoding(UTF-8)", "src/pwn.js"; print $fh "x"'`,
+								`perl -e 'my $m = ">"; open my $fh, $m, "src/pwn.js"; print $fh "x"'`,
+								`perl -e 'use Fcntl; sysopen my $fh, "src/pwn.js", O_WRONLY|O_CREAT; print $fh "x"'`,
+							]) {
+								for (const hookRel of [".claude/hooks/lead-write-guard.js", ".claude/hooks/plan-review-write-guard.js"]) {
+									const out = runClaudeHookR26(hookRel, perlProbe);
+									assert.equal(out?.decision, "block", `${hookRel} must block R28 [MEDIUM-1] perl probe: ${perlProbe}`);
+								}
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r28-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: perlProbe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R28 [MEDIUM-1] perl probe: ${perlProbe}`);
+								}
+							}
+
+							// 28i. [MEDIUM-2] extractEnvPreloads RUBYOPT & bundled PERL5OPT + fail-closed after cd /tmp
+							{
+								const rubyRes = effectiveArgvR26.extractEnvPreloads(["RUBYOPT=-r/tmp/evil.rb"]);
+								assert.ok(rubyRes.preloads.some((p) => p.file === "/tmp/evil.rb"), "extractEnvPreloads must extract RUBYOPT -r preload");
+								assert.equal(effectiveArgvR26.extractEnvPreloads(["PERL5OPT=-wMModule"]).unresolved, true, "extractEnvPreloads must flag bundled PERL5OPT -wM...");
+								assert.equal(effectiveArgvR26.extractEnvPreloads(["PERL5OPT=-0e1"]).unresolved, true, "extractEnvPreloads must flag bundled PERL5OPT -0e...");
+								for (const cdProbe of [
+									`cd /tmp && RUBYOPT="-r/nonexistent-r28.rb" ruby -e "1"`,
+									`cd /tmp && PERL5OPT="-wMNonExistent" perl -e "1"`,
+								]) {
+									const out = runClaudeHookR26(".claude/hooks/lead-write-guard.js", cdProbe);
+									assert.equal(out?.decision, "block", `lead-write-guard must fail-closed block R28 [MEDIUM-2] probe after cd /tmp: ${cdProbe}`);
+								}
+							}
+
+							// 28j. [MEDIUM-3] ts-node-esm in bash-artifact-wrappers & deploy-command-classifier
+							{
+								const bashArtifactR28 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact.cjs"));
+								const artRes = bashArtifactR28.uncommittedArtifact("ts-node-esm /tmp/nonexistent-r28-gen.ts out.nva", { cwd: r23ClaudeRepo });
+								assert.ok(artRes && artRes.reason, "bash-artifact must recognize ts-node-esm");
+								for (const depCmd of [
+									`tsx -e "execSync('az containerapp update -n prod-app -g prod-rg')"`,
+									`ts-node-esm -e "execSync('az containerapp update -n prod-app -g prod-rg')"`,
+								]) {
+									const depRes = deployClassifierR28.classifyProdMutations(depCmd, r23ClaudeRepo);
+									assert.ok(Array.isArray(depRes) && depRes.length > 0, `deploy-command-classifier must gate R28 [MEDIUM-3] command: ${depCmd}`);
+								}
+							}
+
+							// 28k. [LOW-1] bash-git.cjs:commit newline check
+							{
+								const r28CommitDir = path.join(tmpBase, "r28-commit-nl");
+								fs.mkdirSync(path.join(r28CommitDir, ".agents", "progress"), { recursive: true });
+								fs.writeFileSync(
+									path.join(r28CommitDir, ".agents", "progress", "issue-999.json"),
+									JSON.stringify({ issue: "#999", current_phase: "build" }),
+								);
+								const commitRes = bashGitR28.commit('echo ok\ngit commit -m "test"', { cwd: r28CommitDir });
+								assert.ok(commitRes && commitRes.reason, "bash-git.cjs:commit must block git commit after newline when phase < sync_verify");
+							}
+
+							// 28l. [LOW-2] parseShellClauses $'...' escape in wordEnd & hd.end
+							{
+								const c1 = effectiveArgvR26.shellClauses("[[ $'foo\\'bar' == x ]]; rm -rf src");
+								assert.ok(
+									c1.some((cl) => Array.from(cl)[0] === "rm"),
+									"parseShellClauses must handle $'...' escapes in wordEnd",
+								);
+								const c2 = effectiveArgvR26.shellClauses("[[ a == b ]]; cat << 'EOF'\nbody\nEOF\nrm -rf src");
+								assert.ok(
+									c2.some((cl) => Array.from(cl)[0] === "rm"),
+									"parseShellClauses must advance past hd.end on spaced heredoc delimiter",
+								);
+							}
 						}
 					}
 				}

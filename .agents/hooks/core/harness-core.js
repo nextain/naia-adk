@@ -398,9 +398,276 @@ function isShellCommentStart(s, i) {
 	return /[\s;&|()\n\r]/.test(s[i - 1]);
 }
 
-/** Blank quoted content: `'x'`→`''`, `"x"`→`""`
- *  (destructive-git-guard, git-push-guard). Skips unquoted `#` shell comments
- *  to `\n` without updating quote state. */
+function scanBalancedCommandSubst(s, openParenIndex) {
+	let depth = 1;
+	let j = openParenIndex + 1;
+	let q = null;
+	let ansiC = false;
+	while (j < s.length && depth > 0) {
+		const c = s[j];
+		if (q) {
+			if ((q === '"' || ansiC) && c === "\\" && j + 1 < s.length) {
+				j += 2;
+				continue;
+			}
+			if (q === '"' && c === "$" && s[j + 1] === "(") {
+				const end = scanBalancedCommandSubst(s, j + 1);
+				if (end < 0) return -1;
+				j = end + 1;
+				continue;
+			}
+			if (q === '"' && c === "`") {
+				const end = scanBacktickSubst(s, j);
+				if (end < 0) return -1;
+				j = end + 1;
+				continue;
+			}
+			if (c === q) {
+				q = null;
+				ansiC = false;
+			}
+			j += 1;
+			continue;
+		}
+		if (c === "\\" && j + 1 < s.length) {
+			j += 2;
+			continue;
+		}
+		if (isShellCommentStart(s, j)) {
+			const nl = s.indexOf("\n", j);
+			if (nl < 0) return -1;
+			j = nl + 1;
+			continue;
+		}
+		if (c === "$" && s[j + 1] === "'") {
+			q = "'";
+			ansiC = true;
+			j += 2;
+			continue;
+		}
+		if (c === "'" || c === '"') {
+			q = c;
+			ansiC = false;
+			j += 1;
+			continue;
+		}
+		if (c === "`") {
+			const end = scanBacktickSubst(s, j);
+			if (end < 0) return -1;
+			j = end + 1;
+			continue;
+		}
+		if (c === "(") depth += 1;
+		else if (c === ")") depth -= 1;
+		if (depth === 0) return j;
+		j += 1;
+	}
+	return -1;
+}
+
+function scanBacktickSubst(s, openTickIndex) {
+	let j = openTickIndex + 1;
+	while (j < s.length) {
+		if (s[j] === "\\" && j + 1 < s.length) {
+			j += 2;
+			continue;
+		}
+		if (s[j] === "`") return j;
+		j += 1;
+	}
+	return -1;
+}
+
+function parseShellHeredocStart(s, index) {
+	if (s[index] !== "<" || s[index + 1] !== "<" || s[index + 2] === "<" || (index > 0 && s[index - 1] === "<")) {
+		return null;
+	}
+	let cursor = index + 2;
+	let stripTabs = false;
+	if (s[cursor] === "-") {
+		stripTabs = true;
+		cursor += 1;
+	}
+	while (cursor < s.length && (s[cursor] === " " || s[cursor] === "\t")) cursor += 1;
+	let delim = "";
+	let quoted = false;
+	while (cursor < s.length) {
+		const ch = s[cursor];
+		if (/[\s;&|<>()]/.test(ch)) break;
+		if (ch === "$" && s[cursor + 1] === "'") {
+			quoted = true;
+			cursor += 2;
+			while (cursor < s.length && s[cursor] !== "'") {
+				if (s[cursor] === "\\" && cursor + 1 < s.length) {
+					delim += s[cursor + 1];
+					cursor += 2;
+					continue;
+				}
+				delim += s[cursor];
+				cursor += 1;
+			}
+			if (s[cursor] === "'") cursor += 1;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quoted = true;
+			const q = ch;
+			cursor += 1;
+			while (cursor < s.length && s[cursor] !== q) {
+				if (q === '"' && s[cursor] === "\\" && cursor + 1 < s.length) {
+					delim += s[cursor + 1];
+					cursor += 2;
+					continue;
+				}
+				delim += s[cursor];
+				cursor += 1;
+			}
+			if (s[cursor] === q) cursor += 1;
+			continue;
+		}
+		if (ch === "\\" && cursor + 1 < s.length) {
+			quoted = true;
+			delim += s[cursor + 1];
+			cursor += 2;
+			continue;
+		}
+		delim += ch;
+		cursor += 1;
+	}
+	if (!delim) return null;
+	return { delim, stripTabs, quoted, end: cursor };
+}
+
+function extractHeredocBodySubsts(body) {
+	const subs = [];
+	for (let i = 0; i < body.length; i += 1) {
+		const ch = body[i];
+		if (ch === "\\" && i + 1 < body.length) {
+			i += 1;
+			continue;
+		}
+		if (ch === "$" && body[i + 1] === "(" && body[i + 2] !== "(") {
+			const end = scanBalancedCommandSubst(body, i + 1);
+			const inner = (end >= 0 ? body.slice(i + 2, end) : body.slice(i + 2)).trim();
+			if (inner) subs.push(inner);
+			i = end >= 0 ? end : body.length;
+			continue;
+		}
+		if (ch === "`") {
+			const end = scanBacktickSubst(body, i);
+			const raw = end >= 0 ? body.slice(i + 1, end) : body.slice(i + 1);
+			const inner = raw.replace(/\\([$`\\])/g, "$1").trim();
+			if (inner) subs.push(inner);
+			i = end >= 0 ? end : body.length;
+		}
+	}
+	return subs;
+}
+
+/**
+ * Extract executable command/process substitutions (`$(...)`, `` `...` ``, `<(...)`, `>(...)`)
+ * outside single quotes and from unquoted heredoc bodies, recursively up to maxDepth.
+ */
+function extractExecutableSubstitutions(command, maxDepth = 4) {
+	const found = [];
+	const visit = (source, depth) => {
+		const s = String(source || "");
+		let quote = null;
+		let ansiC = false;
+		const pendingHeredocs = [];
+		const record = (inner) => {
+			const trimmed = inner.trim();
+			if (!trimmed) return;
+			found.push(trimmed);
+			if (depth < maxDepth) visit(trimmed, depth + 1);
+		};
+		for (let i = 0; i < s.length; i += 1) {
+			const ch = s[i];
+			if (quote === "'") {
+				if (ansiC && ch === "\\" && i + 1 < s.length) { i += 1; continue; }
+				if (ch === "'") { quote = null; ansiC = false; }
+				continue;
+			}
+			if (ch === "\\" && i + 1 < s.length) {
+				i += 1;
+				continue;
+			}
+			if (!quote && isShellCommentStart(s, i)) {
+				const nl = s.indexOf("\n", i);
+				i = (nl < 0 ? s.length : nl) - 1;
+				continue;
+			}
+			if (!quote && ch === "<" && s[i + 1] === "<" && s[i + 2] !== "<" && s[i - 1] !== "<") {
+				const hd = parseShellHeredocStart(s, i);
+				if (hd) {
+					pendingHeredocs.push(hd);
+					i = hd.end - 1;
+					continue;
+				}
+			}
+			if (!quote && ch === "\n" && pendingHeredocs.length > 0) {
+				let cursor = i + 1;
+				while (pendingHeredocs.length > 0 && cursor < s.length) {
+					const hd = pendingHeredocs.shift();
+					const bodyLines = [];
+					while (cursor < s.length) {
+						const nl = s.indexOf("\n", cursor);
+						const lineEnd = nl < 0 ? s.length : nl;
+						let line = s.slice(cursor, lineEnd);
+						if (line.endsWith("\r")) line = line.slice(0, -1);
+						cursor = nl < 0 ? s.length : nl + 1;
+						const normalized = hd.stripTabs ? line.replace(/^\t+/, "") : line;
+						if (normalized === hd.delim) break;
+						bodyLines.push(normalized);
+					}
+					if (!hd.quoted) {
+						for (const sub of extractHeredocBodySubsts(bodyLines.join("\n"))) {
+							record(sub);
+						}
+					}
+				}
+				i = cursor - 1;
+				continue;
+			}
+			if (!quote && ch === "$" && s[i + 1] === "'") {
+				quote = "'";
+				ansiC = true;
+				i += 1;
+				continue;
+			}
+			if (!quote && ch === "'") {
+				quote = "'";
+				ansiC = false;
+				continue;
+			}
+			if (ch === '"') {
+				quote = quote === '"' ? null : '"';
+				continue;
+			}
+			const isCmdSub = ch === "$" && s[i + 1] === "(" && s[i + 2] !== "(";
+			const isProcSub = !quote && (ch === "<" || ch === ">") && s[i + 1] === "(";
+			if (isCmdSub || isProcSub) {
+				const end = scanBalancedCommandSubst(s, i + 1);
+				const inner = end >= 0 ? s.slice(i + 2, end) : s.slice(i + 2);
+				record(inner);
+				i = end >= 0 ? end : s.length;
+				continue;
+			}
+			if (ch === "`") {
+				const end = scanBacktickSubst(s, i);
+				const raw = end >= 0 ? s.slice(i + 1, end) : s.slice(i + 1);
+				record(raw.replace(/\\([$`\\])/g, "$1"));
+				i = end >= 0 ? end : s.length;
+			}
+		}
+	};
+	visit(command, 0);
+	return found;
+}
+
+/** Blank quoted content: `'x'`→`''`, `"x"`→`""`, preserving executable `$(...)` and `` `...` ``
+ *  inside double quotes (destructive-git-guard, git-push-guard, catastrophic-delete-guard).
+ *  Skips unquoted `#` shell comments to `\n` without updating quote state. */
 function stripQuotesBlank(command) {
 	const s = String(command);
 	let out = "";
@@ -431,20 +698,57 @@ function stripQuotesBlank(command) {
 			i += 1;
 			continue;
 		}
-		if (ch === "'" || ch === '"') {
-			const q = ch;
+		if (ch === "'") {
 			let j = i + 1;
-			while (j < s.length && s[j] !== q) {
-				if (q === '"' && s[j] === "\\" && j + 1 < s.length) j += 2;
-				else j += 1;
-			}
-			if (j < s.length && s[j] === q) {
-				out += q + q;
+			while (j < s.length && s[j] !== "'") j += 1;
+			if (j < s.length && s[j] === "'") {
+				out += "''";
 				i = j + 1;
 				continue;
 			}
 			out += ch;
 			i += 1;
+			continue;
+		}
+		if (ch === '"') {
+			let j = i + 1;
+			let preserved = "";
+			while (j < s.length && s[j] !== '"') {
+				if (s[j] === "\\" && j + 1 < s.length) {
+					j += 2;
+					continue;
+				}
+				if (s[j] === "$" && s[j + 1] === "(") {
+					const end = scanBalancedCommandSubst(s, j + 1);
+					if (end < 0) {
+						preserved += s.slice(j);
+						j = s.length;
+						break;
+					}
+					preserved += (preserved ? " " : "") + s.slice(j, end + 1);
+					j = end + 1;
+					continue;
+				}
+				if (s[j] === "`") {
+					const end = scanBacktickSubst(s, j);
+					if (end < 0) {
+						preserved += s.slice(j);
+						j = s.length;
+						break;
+					}
+					preserved += (preserved ? " " : "") + s.slice(j, end + 1);
+					j = end + 1;
+					continue;
+				}
+				j += 1;
+			}
+			if (j < s.length && s[j] === '"') {
+				out += '"' + preserved + '"';
+				i = j + 1;
+				continue;
+			}
+			out += ch + preserved;
+			i = j;
 			continue;
 		}
 		out += ch;
@@ -477,4 +781,5 @@ module.exports = {
 	stripQuotesBlank,
 	stripQuotesCollapse,
 	stripQuotesUnwrap,
+	extractExecutableSubstitutions,
 };

@@ -5,7 +5,7 @@ const core=require("../core/harness-core.js");
 /** destructive-git-guard */
 function destructiveGit(command) {
 	const stripped = core.stripQuotesBlank(command);
-	if (/^\s*(echo|printf)\s/.test(stripped) && !/[|;&\r\n`]|\$\(/.test(stripped)) return null;
+	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
 	const destructiveCommands = [
 		{ args: gitCommandArgs(command, "checkout"), check: (args) => args.includes("--"), label: "git checkout -- <file>" },
 		{ args: gitCommandArgs(command, "reset"), check: (args) => args.includes("--hard"), label: "git reset --hard" },
@@ -33,7 +33,7 @@ const MIN_PHASE_FOR_COMMIT = "sync_verify";
 
 /** commit-guard — block git commit before sync_verify */
 function commit(command, data) {
-	if (!command.match(/(?:^|[;&|])\s*git\s+commit\b/)) return null;
+	if (!command.match(/(?:^|[;&|\r\n])\s*git\s+commit\b/)) return null;
 	const cwd = (data && data.cwd) || process.cwd();
 	const progressDir = path.join(cwd, ".agents", "progress");
 	if (!fs.existsSync(progressDir)) return null;
@@ -98,8 +98,7 @@ function joinDir(base, next) {
 	return path.isAbsolute(next) ? path.normalize(next) : path.join(base || ".", next);
 }
 
-/** Like gitCommandArgs, plus the directory the command runs in: earlier `cd <dir>` segments and `git -C <dir>` / `--git-dir` / `--work-tree`. */
-function gitInvocation(command, subcommand) {
+function gitInvocationSingle(command, subcommand) {
 	const normalized = core.stripQuotesUnwrap(command);
 	const optionWithValue = new Set(["-c", "-C", "--config-env", "--git-dir", "--work-tree", "--namespace"]);
 	const optionWithoutValue = new Set([
@@ -132,6 +131,19 @@ function gitInvocation(command, subcommand) {
 				break;
 			}
 			if (tokens[j] === subcommand) return { args: tokens.slice(j + 1), dir, gitDir, workTree };
+		}
+	}
+	return null;
+}
+
+/** Like gitCommandArgs, plus the directory the command runs in: earlier `cd <dir>` segments and `git -C <dir>` / `--git-dir` / `--work-tree`. */
+function gitInvocation(command, subcommand) {
+	const direct = gitInvocationSingle(command, subcommand);
+	if (direct) return direct;
+	if (core.extractExecutableSubstitutions) {
+		for (const sub of core.extractExecutableSubstitutions(command)) {
+			const nested = gitInvocationSingle(sub, subcommand);
+			if (nested) return nested;
 		}
 	}
 	return null;
@@ -198,7 +210,7 @@ function pushScopeViolation(args, opts, target) {
 /** git-push-guard — allow routine push; block remote deletion/history rewriting */
 function gitPush(command, opts = {}) {
 	const stripped = core.stripQuotesBlank(command);
-	if (/^\s*(echo|printf)\s/.test(stripped) && !/[|;&\r\n`]|\$\(/.test(stripped)) return null;
+	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
 	const invocation = gitInvocation(command, "push");
 	if (!invocation) return null;
 	const args = invocation.args;
