@@ -104,10 +104,110 @@ function gateWithoutComments(text) {
 }
 
 // 문자열과 주석을 구별한다. 위치와 공백은 접기에서 보존하고 주석만 공백으로 바꾼다.
+const GATE_RUBY_PAIRS = { "(": ")", "[": "]", "{": "}", "<": ">" };
+function gateScanBalancedRubyInterp(src, startIdx) {
+	let depth = 1, i = startIdx + 1;
+	for (; i < src.length && depth > 0; i++) {
+		const ch = src[i];
+		if (ch === "\\" && i + 1 < src.length) { i++; continue; }
+		if (ch === "'" || ch === '"') {
+			const q = ch;
+			for (i++; i < src.length; i++) {
+				if (src[i] === "\\" && i + 1 < src.length) { i++; continue; }
+				if (q === '"' && src[i] === "#" && src[i + 1] === "{") { i = gateScanBalancedRubyInterp(src, i + 1); continue; }
+				if (src[i] === q) break;
+			}
+			continue;
+		}
+		if (ch === "{") depth++;
+		else if (ch === "}") depth--;
+	}
+	return i - 1;
+}
+function gateScanRubyPercent(src, idx) {
+	if (src[idx] !== "%" || (idx > 0 && /[\w$]/.test(src[idx - 1]))) return null;
+	let type = "", delimPos = idx + 1;
+	if (delimPos < src.length && "qQrRwWiIsx".includes(src[delimPos])) { type = src[delimPos]; delimPos++; }
+	else if (delimPos < src.length && GATE_RUBY_PAIRS[src[delimPos]]) { type = ""; }
+	else return null;
+	if (delimPos >= src.length) return null;
+	const open = src[delimPos];
+	if (!GATE_RUBY_PAIRS[open] && (!/[^\w\s\\]/.test(open) || open === "=")) return null;
+	const close = GATE_RUBY_PAIRS[open] || open;
+	const paired = Boolean(GATE_RUBY_PAIRS[open]);
+	const interpolates = type === "" || "QrWIx".includes(type);
+	const interps = [];
+	let depth = 1, j = delimPos + 1;
+	for (; j < src.length; j++) {
+		const ch = src[j];
+		if (ch === "\\" && j + 1 < src.length) { j++; continue; }
+		if (interpolates && ch === "#" && src[j + 1] === "{") {
+			const endBrace = gateScanBalancedRubyInterp(src, j + 1);
+			interps.push(src.slice(j + 2, endBrace));
+			j = endBrace;
+			continue;
+		}
+		if (paired && ch === open) { depth++; continue; }
+		if (ch === close) { if (--depth === 0) break; }
+	}
+	return { end: j < src.length ? j : src.length - 1, type, interps };
+}
+function gateExtractRubyInterpolations(code, depth = 0) {
+	if (depth > 5) return [];
+	const src = String(code || "");
+	const found = [];
+	for (let i = 0; i < src.length; i++) {
+		const ch = src[i];
+		if (ch === "#") { while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++; continue; }
+		if (ch === "%") {
+			const pct = gateScanRubyPercent(src, i);
+			if (pct) {
+				for (const expr of pct.interps) { found.push(expr); found.push(...gateExtractRubyInterpolations(expr, depth + 1)); }
+				i = pct.end;
+				continue;
+			}
+		}
+		if (ch === "/" && src[i + 1] && src[i + 1] !== "/" && src[i + 1] !== "*" && src[i + 1] !== "=" && src[i + 1] !== " " && src[i + 1] !== "\t" && (i === 0 || !/[A-Za-z0-9_$\)\]]/.test(src[i - 1]))) {
+			let inClass = false, closedAt = -1;
+			for (let j = i + 1; j < src.length && src[j] !== "\n" && src[j] !== "\r"; j++) {
+				if (src[j] === "\\" && j + 1 < src.length) { j++; continue; }
+				if (src[j] === "[") { inClass = true; continue; }
+				if (src[j] === "]") { inClass = false; continue; }
+				if (src[j] === "/" && !inClass) { closedAt = j; break; }
+			}
+			if (closedAt >= 0) { i = closedAt; continue; }
+		}
+		if (ch === "'") {
+			for (i++; i < src.length; i++) {
+				if (src[i] === "\\" && i + 1 < src.length) { i++; continue; }
+				if (src[i] === "'") break;
+			}
+			continue;
+		}
+		if (ch === '"') {
+			for (i++; i < src.length; i++) {
+				if (src[i] === "\\" && i + 1 < src.length) { i++; continue; }
+				if (src[i] === "#" && src[i + 1] === "{") {
+					const endBrace = gateScanBalancedRubyInterp(src, i + 1);
+					const expr = src.slice(i + 2, endBrace);
+					found.push(expr);
+					found.push(...gateExtractRubyInterpolations(expr, depth + 1));
+					i = endBrace;
+					continue;
+				}
+				if (src[i] === '"') break;
+			}
+		}
+	}
+	return found;
+}
+
 function gateCodeTokens(code, language = "") {
 	const tokens = [];
 	let clean = "", failed = false;
-	const js = /^(?:node|bun|deno)$/.test(language);
+	const js = /^(?:node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i.test(language);
+	const isRubyLang = /^ruby(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(language);
+	const isPerlLang = /^perl(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(language);
 	for (let i = 0; i < code.length;) {
 		const start = i, c = code[i], next = code[i + 1];
 		if (/\s/.test(c)) { clean += c; i++; continue; }
@@ -118,9 +218,20 @@ function gateCodeTokens(code, language = "") {
 			} else { while (i < code.length && code[i] !== "\n") i++; }
 			clean += code.slice(start, i).replace(/[^\n]/g, " "); continue;
 		}
-		if (js && c === "/" && next !== "=") {
+		if (isRubyLang && c === "%") {
+			const pct = gateScanRubyPercent(code, i);
+			if (pct) {
+				i = pct.end + 1;
+				const value = code.slice(start, i);
+				tokens.push({ type: "string", value });
+				clean += value;
+				continue;
+			}
+		}
+		if ((js || isRubyLang || isPerlLang) && c === "/" && next !== "=" && (!isRubyLang || (next !== " " && next !== "\t"))) {
 			const prev = tokens[tokens.length - 1];
-			if (!prev || !(prev.type === "identifier" || prev.type === "number" || prev.type === "string" || prev.type === "regex" || [")", "]", "}"].includes(prev.value))) {
+			const allowRbRegex = isRubyLang && (start === 0 || !/[A-Za-z0-9_$\)\]]/.test(code[start - 1]));
+			if (allowRbRegex || !prev || !(prev.type === "identifier" || prev.type === "number" || prev.type === "string" || prev.type === "regex" || [")", "]", "}"].includes(prev.value))) {
 				let j = i + 1, inClass = false, closed = false;
 				while (j < code.length && code[j] !== "\n" && code[j] !== "\r") {
 					if (code[j] === "\\") { j += 2; continue; }
@@ -287,10 +398,48 @@ function gateInlineCode(argv, state = {}) {
 	const isRuby = /^ruby(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(tool);
 	const letters = isJsLike ? "ep" : isPy ? "c" : isPerl ? "eE" : "e";
 	let unknown = false;
+	const perlSnippets = [];
 	const needsValue = /^(?:--require|--import|--loader|--experimental-loader|--input-type|--conditions|--inspect-port|--title|--openssl-config|--env-file|-r)$/;
 	for (let i = 1; i < argv.length; i++) {
 		const a = argv[i];
-		if (a === "--") { unknown = true; continue; }
+		if (a === "--") {
+			if (isPerl && perlSnippets.length) break;
+			unknown = true;
+			continue;
+		}
+		if (isPerl) {
+			if (/^--/.test(a)) { unknown = true; continue; }
+			if (!/^-[^-]/.test(a)) {
+				if (perlSnippets.length) break;
+				unknown = true;
+				continue;
+			}
+			let handledPl = true;
+			for (let j = 1; j < a.length; j++) {
+				const ch = a[j];
+				if (ch === "e" || ch === "E") {
+					const code = a.slice(j + 1) || argv[i + 1];
+					if (a.slice(j + 1) === "") i++;
+					if (code === undefined) {
+						state.unresolved = true;
+						return null;
+					}
+					perlSnippets.push(code);
+					break;
+				}
+				if ("IMmDxC".includes(ch)) {
+					if (j + 1 >= a.length) i++;
+					break;
+				}
+				if (ch === "0") {
+					while (j + 1 < a.length && /[0-7]/.test(a[j + 1])) j++;
+					continue;
+				}
+				if (!"lnwWsSTaFpcuUvV".includes(ch)) handledPl = false;
+			}
+			if (!handledPl) unknown = true;
+			continue;
+		}
 		if (isRuby) {
 			if (/^--(?:encoding|external-encoding|internal-encoding)$/.test(a)) { i++; continue; }
 			if (/^--(?:encoding|external-encoding|internal-encoding)=/.test(a)) continue;
@@ -355,13 +504,24 @@ function gateInlineCode(argv, state = {}) {
 		for (let j = 1; j < a.length; j++) if (letters.includes(a[j])) { const code = a.slice(j + 1) || argv[i + 1]; state.unresolved = unknown || code === undefined; return code ?? null; }
 		if (!(isNode ? /^-[civ]+$/.test(a) : isPerl ? /^-[lnwWMsST0-9]+$/.test(a) : /^-[wWv]+$/.test(a))) unknown = true;
 	}
+	if (isPerl && perlSnippets.length) {
+		state.unresolved = unknown;
+		return perlSnippets.join("\n");
+	}
 	state.unresolved = false;
 	return null;
 }
 
 // 코드의 출력 인자와 자유 문자열을 증거에서 빼고 실제 호출 인자만 남긴다.
 function gateInlineEvidence(code, language) {
-	const folded = gateFoldLiterals(code, {}, language);
+	const isRubyLang = /^ruby(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(String(language || ""));
+	const expandedCode = isRubyLang
+		? (() => {
+			const interps = gateExtractRubyInterpolations(code);
+			return interps.length ? `${code}\n${interps.join("\n")}` : code;
+		})()
+		: code;
+	const folded = gateFoldLiterals(expandedCode, {}, language);
 	const lexical = gateCodeTokens(folded, language);
 	let mask = lexical.clean, cursor = 0;
 	for (const token of lexical.tokens) {

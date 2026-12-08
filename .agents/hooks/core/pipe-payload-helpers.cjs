@@ -927,11 +927,53 @@ function unwrapPipeStageTokens(tokens) {
 					i++;
 					continue;
 				}
-				if (/^(?:-p|--package|--shell)$/.test(tk) && i + 1 < cur.length) i += 2;
+				if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(tk) && i + 1 < cur.length) i += 2;
 				else i++;
 			}
 			if (callCmd !== null) { cur = ["sh", "-c", callCmd]; continue; }
 			if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
+			break;
+		}
+		if (head === "npm") {
+			let i = 1;
+			let callCmd = null;
+			while (i < cur.length && cur[i].startsWith("-")) {
+				const tk = cur[i];
+				if (tk === "--") { i++; break; }
+				if ((tk === "-c" || tk === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tk)) && i + 1 < cur.length) {
+					callCmd = cur[i + 1];
+					i += 2;
+					continue;
+				}
+				if (tk.startsWith("--call=")) {
+					callCmd = tk.slice("--call=".length);
+					i++;
+					continue;
+				}
+				if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(tk) && i + 1 < cur.length) i += 2;
+				else i++;
+			}
+			if (i < cur.length && (cur[i] === "exec" || cur[i] === "x")) {
+				i++;
+				while (i < cur.length && cur[i].startsWith("-")) {
+					const tk = cur[i];
+					if (tk === "--") { i++; break; }
+					if ((tk === "-c" || tk === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tk)) && i + 1 < cur.length) {
+						callCmd = cur[i + 1];
+						i += 2;
+						continue;
+					}
+					if (tk.startsWith("--call=")) {
+						callCmd = tk.slice("--call=".length);
+						i++;
+						continue;
+					}
+					if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(tk) && i + 1 < cur.length) i += 2;
+					else i++;
+				}
+				if (callCmd !== null) { cur = ["sh", "-c", callCmd]; continue; }
+				if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
+			}
 			break;
 		}
 		if (head === "pnpm" || head === "yarn" || head === "poetry" || head === "pipenv") {
