@@ -58,6 +58,7 @@ const edit = require(path.join(WS, ".agents", "hooks", "policies", "edit.js"));
 const protectedPaths = require(path.join(WS, ".agents", "hooks", "policies", "protected-paths.js"));
 const webFetch = require(path.join(WS, ".agents", "hooks", "policies", "web-fetch.js"));
 const remoteIdentity = require(path.join(WS, ".agents", "hooks", "core", "remote-identity.js"));
+const remoteIdentityGate = require(path.join(WS, ".codex", "hooks", "remote-identity-gate.cjs"));
 const sessionContractGate = require(path.join(WS, ".codex", "hooks", "session-contract-gate.cjs"));
 
 const DEPLOY_DIR = path.join(WS, ".claude", "deploy"); // workspace-level approvals
@@ -79,7 +80,8 @@ export default function (pi: ExtensionAPI) {
 			const command = String(event.input?.command ?? event.input?.cmd ?? "");
 			const workdir = typeof event.input?.workdir === "string" && event.input.workdir.trim() ? event.input.workdir.trim() : "";
 			const effectiveCwd = workdir ? path.resolve(cwd, workdir) : cwd;
-			const data = { cwd, tool_input: { ...(event.input || {}), command } };
+			const { workdir: _omittedWorkdir, ...inputWithoutWorkdir } = event.input || {};
+			const data = { cwd: effectiveCwd, tool_input: { ...inputWithoutWorkdir, command } };
 			// protected-paths: fail-CLOSED
 			try {
 				const prot = protectedPaths.commandPath(command, { cwd: effectiveCwd });
@@ -89,7 +91,12 @@ export default function (pi: ExtensionAPI) {
 			}
 			// remote-identity: fail-CLOSED
 			try {
-				const ri = remoteIdentity.evaluate({ command, cwd: effectiveCwd });
+				const riEnv = {
+					...process.env,
+					CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR || cwd,
+					...(process.env.NAIA_ADK_ROOT ? {} : { NAIA_ADK_ROOT: WS }),
+				};
+				const ri = remoteIdentityGate.evaluateProfile(command, effectiveCwd, riEnv);
 				if (ri && ri.decision === "block") return { block: true, reason: ri.reason };
 			} catch {
 				return { block: true, reason: "[Harness] remote-identity guard error (fail-closed)." };

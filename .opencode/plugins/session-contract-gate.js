@@ -156,24 +156,45 @@ export const SessionContractGate = async ({ directory }, options = {}) => {
 			const event = toGateEvent(input, output?.args, directory);
 			if (!event) return;
 			if (event.tool_name === "Bash") {
-				let ri = options.remoteIdentity || null;
-				if (!ri && root) {
+				const workdir = typeof event.tool_input?.workdir === "string" && event.tool_input.workdir.trim()
+					? event.tool_input.workdir.trim()
+					: "";
+				const effectiveCwd = workdir ? path.resolve(event.cwd, workdir) : event.cwd;
+				const cmdStr = String(event.tool_input?.command ?? "");
+				if (options.remoteIdentity) {
+					const riVerdict = options.remoteIdentity.evaluate({ command: cmdStr, cwd: effectiveCwd });
+					if (riVerdict && riVerdict.decision === "block") {
+						throw new Error(riVerdict.reason || "[HARNESS: REMOTE IDENTITY] blocked");
+					}
+				} else if (root) {
+					const riGatePath = path.join(root, ".codex", "hooks", "remote-identity-gate.cjs");
 					const riPath = path.join(root, REMOTE_IDENTITY_RELATIVE);
-					if (fs.existsSync(riPath)) {
+					const env = options.env || process.env;
+					const evalEnv = {
+						...env,
+						CLAUDE_PROJECT_DIR: env.CLAUDE_PROJECT_DIR || event.cwd,
+						...(env.NAIA_ADK_ROOT ? {} : { NAIA_ADK_ROOT: root }),
+					};
+					if (fs.existsSync(riGatePath)) {
+						let riGate;
+						try { riGate = require(riGatePath); }
+						catch (error) {
+							throw new Error(`[HARNESS: REMOTE IDENTITY] policy unavailable: ${error?.message || error}`);
+						}
+						const riVerdict = riGate.evaluateProfile(cmdStr, effectiveCwd, evalEnv);
+						if (riVerdict && riVerdict.decision === "block") {
+							throw new Error(riVerdict.reason || "[HARNESS: REMOTE IDENTITY] blocked");
+						}
+					} else if (fs.existsSync(riPath)) {
+						let ri;
 						try { ri = require(riPath); }
 						catch (error) {
 							throw new Error(`[HARNESS: REMOTE IDENTITY] policy unavailable: ${error?.message || error}`);
 						}
-					}
-				}
-				if (ri) {
-					const workdir = typeof event.tool_input?.workdir === "string" && event.tool_input.workdir.trim()
-						? event.tool_input.workdir.trim()
-						: "";
-					const effectiveCwd = workdir ? path.resolve(event.cwd, workdir) : event.cwd;
-					const riVerdict = ri.evaluate({ command: String(event.tool_input?.command ?? ""), cwd: effectiveCwd });
-					if (riVerdict && riVerdict.decision === "block") {
-						throw new Error(riVerdict.reason || "[HARNESS: REMOTE IDENTITY] blocked");
+						const riVerdict = ri.evaluate({ command: cmdStr, cwd: effectiveCwd });
+						if (riVerdict && riVerdict.decision === "block") {
+							throw new Error(riVerdict.reason || "[HARNESS: REMOTE IDENTITY] blocked");
+						}
 					}
 				}
 			}

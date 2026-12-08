@@ -1259,7 +1259,7 @@ function parseDownloadOutputTargets(head, args) {
 	return targets;
 }
 
-const INLINE_SCRIPT_MUTATION_RE = /(?:\bopen\s*\(|(?:\(\s*)+\bopen\s*(?:\)\s*)+\()|=\s*open\b|\bio\.FileIO\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir|link|symlink|truncate)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|exec\s*\(|__import__|importlib)\b|\bfrom\s+(?:builtins|io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\brequire\s*\(\s*(?:['"](?:node:)?fs(?:\/promises)?['"]|[A-Za-z_$][\w$]*)\s*\)\s*\[|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const INLINE_SCRIPT_MUTATION_RE = /(?:\bopen\s*\(|(?:\(\s*)+\bopen\s*(?:\)\s*)+\()|=\s*(?:\(\s*)*open\b|\bopen\.__call__\b|\b(?:io\.)?FileIO\b|\b_io\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|symlink_to|hardlink_to|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir|link|symlink|truncate)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|exec\s*\(|__import__|importlib)\b|\bfrom\s+subprocess\s+import\b|\b__dict__\s*\[|\bfrom\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\brequire\s*\(\s*(?:['"](?:node:)?fs(?:\/promises)?['"]\s*\)\s*\[|[^'"`\s)]|['"`][^'"`]*['"`]\s*\+)|\bimport\s*\(\s*['"`](?:node:)?fs|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io|_io)\b|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
 const POWERSHELL_MUTATION_ALIAS_RE = /(?:^|[\s;|&({])(?:ri|clc|sc|ac|iwr|irm|saps|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i;
 
 function decodeDataUrlSnippet(value) {
@@ -2783,9 +2783,16 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 					}
 					continue;
 				}
-				const shortLogM = flag.match(/^-(?:o|O|B|T|t)(.+)$/);
+				const shortLogM = flag.match(/^-(?!-)[A-DF-Za-bd-z]*?([oOBTt])(.+)$/);
 				if (shortLogM) {
-					const outTarget = shortLogM[1];
+					const outTarget = shortLogM[2];
+					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+					}
+					continue;
+				}
+				if (/^-(?!-)[A-DF-Za-bd-z]*?[oOBTt]$/.test(flag)) {
+					const outTarget = rest.shift();
 					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
 						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
 					}
@@ -2813,6 +2820,21 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 									continue;
 								}
 								if (scriptLogFlags.has(rem)) {
+									const v = rest.shift();
+									if (v && v !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+										meta.wrapperOutputs.push({ target: v, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+									}
+									continue;
+								}
+								const remShortLogM = rem.match(/^-(?!-)[A-DF-Za-bd-z]*?([oOBTt])(.+)$/);
+								if (remShortLogM) {
+									const v = remShortLogM[2];
+									if (v && v !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+										meta.wrapperOutputs.push({ target: v, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+									}
+									continue;
+								}
+								if (/^-(?!-)[A-DF-Za-bd-z]*?[oOBTt]$/.test(rem)) {
 									const v = rest.shift();
 									if (v && v !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
 										meta.wrapperOutputs.push({ target: v, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
@@ -3106,8 +3128,15 @@ function scriptInterpreterReadsStdin(raw, tokens) {
 			break;
 		}
 		if (head === "pwsh" || head === "powershell") {
+			const pwshStdinTargets = new Set(["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/proc/thread-self/fd/0"]);
+			const pwshFileSep = tok.match(/^-(?:f|file)[:=](.+)$/i);
+			if (pwshFileSep) {
+				if (pwshStdinTargets.has(pwshFileSep[1])) return true;
+				hasScriptOrAction = true;
+				break;
+			}
 			if (/^-(?:f|file)$/i.test(tok)) {
-				if (i + 1 < tokens.length && tokens[i + 1] === "-") return true;
+				if (i + 1 < tokens.length && pwshStdinTargets.has(tokens[i + 1])) return true;
 				hasScriptOrAction = true;
 				break;
 			}
@@ -3968,11 +3997,14 @@ function checkDeployGuard(command, cwd, env = process.env, rootCwd = cwd) {
 	const deployDir = roleMode && env.NAIA_ADK_ROOT
 		? path.resolve(env.NAIA_ADK_ROOT, ".claude", "deploy")
 		: path.resolve(__dirname, "..", "..", ".claude", "deploy");
-	const hasCustomDeployEnv = ["DEPLOY_AUDIT_PATH", "DEPLOY_READINESS_ROOT", "DEPLOY_APPROVAL_STATE_DIR"].some(
+	const hasCustomDeployEnv = ["DEPLOY_AUDIT_PATH", "DEPLOY_READINESS_ROOT", "DEPLOY_APPROVAL_STATE_DIR", "DEPLOY_GATE_CONFIG"].some(
 		(k) => env[k] !== process.env[k],
 	);
 	if (!hasCustomDeployEnv) {
+		const hadClaudeProjectDir = Object.prototype.hasOwnProperty.call(process.env, "CLAUDE_PROJECT_DIR");
+		const prevClaudeProjectDir = process.env.CLAUDE_PROJECT_DIR;
 		try {
+			process.env.CLAUDE_PROJECT_DIR = configRoot;
 			const deployPolicy = require(DEPLOY_POLICY_PATH);
 			if (typeof deployPolicy.deploySync === "function") {
 				const syncRes = deployPolicy.deploySync(cmd, { tool_name: "Bash", cwd, tool_input: { command: cmd } }, { deployDir });
@@ -3990,6 +4022,9 @@ function checkDeployGuard(command, cwd, env = process.env, rootCwd = cwd) {
 			}
 		} catch {
 			// Fall back to isolated subprocess evaluation (fail-closed)
+		} finally {
+			if (hadClaudeProjectDir) process.env.CLAUDE_PROJECT_DIR = prevClaudeProjectDir;
+			else delete process.env.CLAUDE_PROJECT_DIR;
 		}
 	}
 	const spawnCwd = fs.existsSync(cwd) ? cwd : process.cwd();
@@ -4136,15 +4171,15 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 			|| approvalCommandAllowed(shellCmd)
 			|| reviewInvokerCommand(shellCmd, cwd)
 			|| /^node\s+["']?(?:\.\/)?\.claude[\\/]hooks[\\/]sync-entry-points\.js["']?(?:\s+--[a-z0-9-]+|\s+[A-Za-z0-9._\\/-]+)+$/.test(shellCmd.trim());
-		const deployHit = isTrustedHarnessHelper ? null : checkDeployGuard(shellCmd, cwd, env, rootCwd);
+		const effectiveRawCwd = (typeof normalizedToolInput.workdir === "string" && normalizedToolInput.workdir.trim())
+			? path.resolve(rawCwd, normalizedToolInput.workdir.trim())
+			: rawCwd;
+		const deployHit = isTrustedHarnessHelper ? null : checkDeployGuard(shellCmd, effectiveRawCwd, env, rootCwd);
 		const immediateDeployHit = deployHit && deployHit.reason && deployHit.reason.includes("기본 차단 목록으로 막습니다")
 			? (deferredDeployBlock = { decision: "block", reason: deployHit.reason }, null)
 			: deployHit;
 		// Irreversible safety guards stay active even when *_HARNESS=off or no-harness is set,
 		// matching standalone Claude hooks.
-		const effectiveRawCwd = (typeof normalizedToolInput.workdir === "string" && normalizedToolInput.workdir.trim())
-			? path.resolve(rawCwd, normalizedToolInput.workdir.trim())
-			: rawCwd;
 		const { workdir: _omittedWorkdir, ...toolInputWithoutWorkdir } = normalizedToolInput;
 		const effectiveShellData = { ...shellData, cwd: effectiveRawCwd, tool_input: toolInputWithoutWorkdir };
 		const irreversibleChecks = [

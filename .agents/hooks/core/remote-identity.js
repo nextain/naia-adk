@@ -51,13 +51,25 @@ function isPureEchoOrPrintf(text) {
 	const src = String(text || "");
 	let stripped = "";
 	let inSingle = false;
+	let ansiSingle = false;
 	let inDouble = false;
 	let escaped = false;
 	for (let i = 0; i < src.length; i++) {
 		const ch = src[i];
 		if (inSingle) {
+			if (ansiSingle) {
+				if (escaped) {
+					escaped = false;
+					continue;
+				}
+				if (ch === "\\") {
+					escaped = true;
+					continue;
+				}
+			}
 			if (ch === "'") {
 				inSingle = false;
+				ansiSingle = false;
 				stripped += "''";
 			}
 			continue;
@@ -89,8 +101,15 @@ function isPureEchoOrPrintf(text) {
 			escaped = true;
 			continue;
 		}
+		if (ch === "$" && src[i + 1] === "'") {
+			inSingle = true;
+			ansiSingle = true;
+			i++;
+			continue;
+		}
 		if (ch === "'") {
 			inSingle = true;
+			ansiSingle = false;
 			continue;
 		}
 		if (ch === '"') {
@@ -113,14 +132,28 @@ function isPureEchoOrPrintf(text) {
 }
 
 function shellClauses(command) {
+	const src = String(command || "");
 	const clauses = [];
 	let tokens = [], token = "", quote = null, escaped = false;
 	const flushToken = () => { if (token) tokens.push(token); token = ""; };
 	const flushClause = () => { flushToken(); if (tokens.length) clauses.push(tokens); tokens = []; };
-	for (const char of String(command || "")) {
+	for (let i = 0; i < src.length; i++) {
+		const char = src[i];
 		if (escaped) { token += char; escaped = false; continue; }
 		if (char === "\\" && quote !== "'") { escaped = true; continue; }
-		if (quote) { if (char === quote) quote = null; else token += char; continue; }
+		if (quote) {
+			const closeQuote = quote === "$'" ? "'" : quote;
+			if (char === closeQuote) quote = null;
+			else token += char;
+			continue;
+		}
+		if (char === "#" && !token) {
+			const nl = src.indexOf("\n", i);
+			if (nl < 0) break;
+			i = nl - 1;
+			continue;
+		}
+		if (char === "$" && src[i + 1] === "'") { quote = "$'"; i++; continue; }
 		if (char === "'" || char === '"') { quote = char; continue; }
 		if (/[;&|()\r\n]/.test(char)) { flushClause(); continue; }
 		if (/\s/.test(char)) { flushToken(); continue; }
@@ -140,7 +173,7 @@ function combineChdir(base, next) {
 const SHELL_RUNNER_RE = /(?:^|[\\/])(?:sh|bash|dash|zsh|ksh|ash|rbash|fish)(?:\.exe)?$/i;
 
 function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
-	if (depth > 4) return [];
+	if (depth > 4) return [{ tokens: [], chdir: inheritedChdir, depthExceeded: true }];
 	const out = [];
 	let currentChdir = inheritedChdir;
 	for (const tokens of shellClauses(command)) {
@@ -254,7 +287,11 @@ const GIT_VALUE_OPTIONS = new Set(["-c", "-C", "--git-dir", "--work-tree", "--na
 /** Every `git <sub> ...` invocation in the command, with its `-C dir` / `env -C dir` if any. */
 function gitInvocations(command) {
 	const found = [];
-	for (const { tokens, chdir: clauseChdir } of collectClausesWithChdir(command)) {
+	for (const { tokens, chdir: clauseChdir, depthExceeded } of collectClausesWithChdir(command)) {
+		if (depthExceeded) {
+			found.push({ subcommand: "", args: [], chdir: clauseChdir, depthExceeded: true });
+			continue;
+		}
 		for (let i = 0; i < tokens.length; i++) {
 			if (!/(?:^|[\\/])git(?:\.exe)?$/i.test(tokens[i])) continue;
 			let index = i + 1;
@@ -533,12 +570,17 @@ function visibilityEscalation(entry, actualSlug) {
 function findUnquotedHeredocs(line) {
 	const found = [];
 	let inSingle = false;
+	let ansiSingle = false;
 	let inDouble = false;
 	let escaped = false;
 	for (let i = 0; i < line.length; i++) {
 		const ch = line[i];
 		if (inSingle) {
-			if (ch === "'") inSingle = false;
+			if (ansiSingle) {
+				if (escaped) { escaped = false; continue; }
+				if (ch === "\\") { escaped = true; continue; }
+			}
+			if (ch === "'") { inSingle = false; ansiSingle = false; }
 			continue;
 		}
 		if (inDouble) {
@@ -549,7 +591,8 @@ function findUnquotedHeredocs(line) {
 		}
 		if (escaped) { escaped = false; continue; }
 		if (ch === "\\") { escaped = true; continue; }
-		if (ch === "'") { inSingle = true; continue; }
+		if (ch === "$" && line[i + 1] === "'") { inSingle = true; ansiSingle = true; i++; continue; }
+		if (ch === "'") { inSingle = true; ansiSingle = false; continue; }
 		if (ch === '"') { inDouble = true; continue; }
 		if (ch === "#" && (i === 0 || /[\s;|&(]/.test(line[i - 1]))) break;
 		if (ch === "<" && line[i + 1] === "<" && line[i + 2] !== "<" && line[i - 1] !== "<") {
@@ -558,18 +601,31 @@ function findUnquotedHeredocs(line) {
 			if (stripTabs) j++;
 			while (j < line.length && (line[j] === " " || line[j] === "\t")) j++;
 			let delim = "";
-			const q = line[j];
-			if (q === "'" || q === '"') {
+			let dq = null;
+			let dEsc = false;
+			while (j < line.length) {
+				const dc = line[j];
+				if (dEsc) { delim += dc; dEsc = false; j++; continue; }
+				if (dq) {
+					if (dq === "'" && dc === "'") { dq = null; j++; continue; }
+					if (dq === "$'") {
+						if (dc === "\\") { dEsc = true; j++; continue; }
+						if (dc === "'") { dq = null; j++; continue; }
+					}
+					if (dq === '"') {
+						if (dc === "\\" && j + 1 < line.length && /[$`"\\]/.test(line[j + 1])) { delim += line[j + 1]; j += 2; continue; }
+						if (dc === '"') { dq = null; j++; continue; }
+					}
+					delim += dc;
+					j++;
+					continue;
+				}
+				if (/[\s;|&<>()]/.test(dc)) break;
+				if (dc === "\\") { if (j + 1 < line.length) { dEsc = true; j++; } else j++; continue; }
+				if (dc === "$" && line[j + 1] === "'") { dq = "$'"; j += 2; continue; }
+				if (dc === "'" || dc === '"') { dq = dc; j++; continue; }
+				delim += dc;
 				j++;
-				while (j < line.length && line[j] !== q) {
-					delim += line[j++];
-				}
-				if (line[j] === q) j++;
-			} else {
-				while (j < line.length && !/[\s;|&<>()]/.test(line[j])) {
-					if (line[j] === "\\" && j + 1 < line.length) j++;
-					delim += line[j++];
-				}
 			}
 			if (delim) {
 				found.push({ delim, stripTabs });
@@ -589,10 +645,13 @@ function stripHeredocs(command) {
 		const heredocs = findUnquotedHeredocs(line);
 		if (!heredocs.length) continue;
 		const lineClauses = collectClausesWithChdir(line);
-		const lineFeedsShell = lineClauses.some(({ tokens }) =>
-			tokens.some((tok) => SHELL_RUNNER_RE.test(tok)),
-		);
-		const shellChdir = lineClauses.find(({ chdir }) => chdir)?.chdir || null;
+		const revClauses = [...lineClauses].reverse();
+		const shellClause = revClauses.find(({ tokens }) =>
+			tokens.some((tok) => SHELL_RUNNER_RE.test(tok))
+			&& !tokens.some((t) => /^-(?!-)[A-Za-z]*c$/.test(t) || t === "--command" || t.startsWith("--command=")),
+		) || revClauses.find(({ tokens }) => tokens.some((tok) => SHELL_RUNNER_RE.test(tok)));
+		const lineFeedsShell = Boolean(shellClause);
+		const shellChdir = shellClause?.chdir || null;
 		for (const hd of heredocs) {
 			const bodyLines = [];
 			for (i += 1; i < lines.length; i++) {
@@ -649,6 +708,9 @@ function evaluate({ command, cwd, deps = {} }) {
 
 	/* --- git push / remote / clone ---------------------------------------- */
 	for (const inv of gitInvocations(text)) {
+		if (inv.depthExceeded) {
+			return block("⛔ [HARNESS: REMOTE IDENTITY] Command nesting depth exceeded (depth > 4); refusing to evaluate (fail-closed).");
+		}
 		const dir = inv.chdir ? path.resolve(baseDir, inv.chdir) : baseDir;
 
 		if (inv.subcommand === "clone") {

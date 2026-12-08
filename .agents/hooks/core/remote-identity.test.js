@@ -126,5 +126,35 @@ assert.strictEqual(core.slugFromRemote("https://github.com/nextain/naia-comm-pub
 assert.strictEqual(core.slugFromRemote("origin"), null);
 assert.strictEqual(core.slugFromRemote("../other"), null);
 
+// 11. R39 regressions: ANSI-C $'...' escapes, partially-quoted heredoc delims, stripHeredocs chdir, depth > 4 fail-closed.
+fs.writeFileSync(path.join(ws, ".agents", "context", "project-index.yaml"), `submodules:
+  naia-comm:
+    path: ./projects/naia-comm
+    repo: nextain/naia-comm
+    visibility: private
+`);
+const privRepo = makeRepo("projects/naia-comm", "https://github.com/nextain/naia-comm.git");
+const nestSh = (c, n) => (n <= 0 ? c : `sh -c '${nestSh(c, n - 1).replace(/'/g, "'\\''")}'`);
+for (const cmd of [
+	"echo $'a\\'' && git push nextain/evil-public main # '",
+	"true $'a\\'' && git push nextain/evil-public main # '",
+	"echo $'a\\' <<EOF '\ngit push nextain/evil-public main",
+	"cat <<E'O'F\nhi\nEOF\ngit push nextain/evil-public main",
+	'cat <<"E"OF\nhi\nEOF\ngit push nextain/evil-public main',
+	"cat <<\\EOF\nhi\nEOF\ngit push nextain/evil-public main",
+	nestSh("git push nextain/evil-public main", 6),
+]) {
+	const res = core.evaluate({ command: cmd, cwd: privRepo, deps });
+	assert.ok(res && res.decision === "block", `R39 remote-identity must block: ${cmd}`);
+}
+{
+	const res = core.evaluate({
+		command: "env -C /tmp true && env -C projects/naia-comm bash <<EOF\ngit push nextain/evil-public main\nEOF",
+		cwd: ws,
+		deps,
+	});
+	assert.ok(res && res.decision === "block", "R39 stripHeredocs must bind chdir of the shell clause, not earlier env -C /tmp");
+}
+
 fs.rmSync(ws, { recursive: true, force: true });
-console.log("remote-identity: 10 groups PASS");
+console.log("remote-identity: 11 groups PASS");

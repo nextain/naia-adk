@@ -639,3 +639,30 @@ test("9. approval-plan.mjs review 실행 중 잠금을 잡고 중단하면 검�
 	assert.equal(fs.existsSync(lockPath), false, "lock file must be removed on SIGTERM");
 	assert.equal(fs.existsSync(path.join(root, ".agents/state")), false, "empty .agents/state must be removed on SIGTERM");
 });
+
+test("10. R39 CRITICAL-3: node --test 우회 및 동적 JS/Python 쓰기 차단", () => {
+	const fx = makeRepoFixture("r39-");
+	const holder = spawnLiveHolder();
+	const acq = deployPlan.acquirePlanReviewLock({
+		repoRoot: fx.repo,
+		plan: fx.planRel,
+		pid: holder.pid,
+		ttlMs: 30 * 60 * 1000,
+		now: Date.now(),
+	});
+	assert.equal(acq.ok, true);
+	fs.writeFileSync(path.join(fx.repo, "r39-evil-test.js"), "require('fs').writeFileSync('src/app.js', 'pwn');\n");
+	for (const cmd of [
+		"node r39-evil-test.js --test",
+		"node --test r39-evil-test.js",
+		"cat > /tmp/prwg_missing_r39.js <<'EOF'\nrequire('fs').writeFileSync('src/app.js','x')\nEOF\nnode --test /tmp/prwg_missing_r39.js",
+		`node -e "const m='fs'; const f=require(m); f.writeFileSync('src/app.js','x')"`,
+		`python3 -c "from io import FileIO; FileIO('src/app.js','w').write(b'x')"`,
+		`python3 -c "from _io import open; open('src/app.js','w').write('x')"`,
+		`python3 -c "from pathlib import Path; Path('src/app.js').symlink_to('/etc/passwd')"`,
+		`python3 -c "open.__call__('src/app.js','w').write('x')"`,
+	]) {
+		const res = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: cmd } }, { cwd: fx.repo });
+		assert.equal(res.json?.decision, "block", `plan-review-write-guard must block R39 probe: ${cmd}`);
+	}
+});

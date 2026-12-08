@@ -159,4 +159,26 @@ const readGroup = settings.hooks.PreToolUse.find((g) => (g.hooks || []).some((h)
 assert.ok(readGroup && ["Read", "Grep", "Glob"].every((t) => readGroup.matcher.split("|").includes(t)), "read adapter registered for Read|Grep|Glob");
 assert.ok(fs.readFileSync(path.join(root, ".muse", "hooks.json"), "utf8").includes("protected-path-read-guard.js"), "read adapter mirrored in .muse/hooks.json");
 
+// ── R39 HIGH-1: multi-segment heredoc attribution, package-runner chdir, .exe normalization ──
+{
+	const r39Ws = fs.mkdtempSync(path.join(os.tmpdir(), "protected-paths-r39-"));
+	fs.mkdirSync(path.join(r39Ws, ".agents", "context"), { recursive: true });
+	fs.mkdirSync(path.join(r39Ws, "secrets"), { recursive: true });
+	fs.writeFileSync(path.join(r39Ws, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md"] }));
+	fs.writeFileSync(path.join(r39Ws, "secrets", "human.md"), "secret\n");
+	const pwshB64 = Buffer.from("Get-Content secrets/human.md", "utf16le").toString("base64");
+	for (const cmd of [
+		"sh -c true && python3 <<EOF\nprint(open('secrets/'+'human.md').read())\nEOF",
+		"sh -c true && env -C secrets bash <<EOF\ncat human.md\nEOF",
+		`uv --directory secrets run python3 -c "print(open('human.md').read())"`,
+		"pnpm -C secrets exec cat human.md",
+		"yarn --cwd secrets exec cat human.md",
+		"poetry -C secrets run cat human.md",
+		`pwsh.exe -enc ${pwshB64}`,
+	]) {
+		assert.ok(policy.commandPath(cmd, { cwd: r39Ws })?.reason, `R39 protected-paths must block: ${cmd}`);
+	}
+	fs.rmSync(r39Ws, { recursive: true, force: true });
+}
+
 console.log("protected-paths: ok");

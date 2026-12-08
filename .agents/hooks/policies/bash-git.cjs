@@ -152,9 +152,9 @@ function gitExtractPipedPayload(clauses, cIdx) {
 	return null;
 }
 
-function gitInvocationsSingle(command, subcommand, depth = 0) {
+function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "") {
 	if (!command) return [];
-	if (depth > 4) return [{ args: [], dir: "", gitDir: "", workTree: "", depthExceeded: true }];
+	if (depth > 4) return [{ args: [], dir: inheritedDir, gitDir: "", workTree: "", depthExceeded: true }];
 	const optionWithValue = new Set([
 		"-c", "-C", "--config-env", "--git-dir", "--work-tree", "--namespace",
 		"--exec-path", "--super-prefix",
@@ -164,7 +164,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 		"--no-optional-locks", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs",
 	]);
 	const results = [];
-	let cdDir = "";
+	let cdDir = inheritedDir;
 	const clauses = shellClauses(command);
 	for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 		const rawClause = clauses[cIdx];
@@ -174,10 +174,11 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 			cdDir = joinDir(cdDir, tokens[1]);
 			continue;
 		}
+		let clauseDir = cdDir;
 		for (let i = 0; i < tokens.length; i++) {
 			const head = path.basename(tokens[i]).replace(/\.(?:exe|cmd)$/i, "").toLowerCase();
 			if (head === "eval" && i + 1 < tokens.length) {
-				results.push(...gitInvocationsSingle(tokens.slice(i + 1).join(" "), subcommand, depth + 1));
+				results.push(...gitInvocationsSingle(tokens.slice(i + 1).join(" "), subcommand, depth + 1, clauseDir));
 				break;
 			}
 			if (head === "watch") {
@@ -196,13 +197,13 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 				if (cmdTokens.length > 0) {
 					if (!watchExec) {
 						const joined = cmdTokens.join(" ");
-						results.push(...gitInvocationsSingle(joined, subcommand, depth + 1));
+						results.push(...gitInvocationsSingle(joined, subcommand, depth + 1, clauseDir));
 						if (cmdTokens.length > 1) {
 							const quoted = cmdTokens.map(gitShellQuoteTok).join(" ");
-							if (quoted !== joined) results.push(...gitInvocationsSingle(quoted, subcommand, depth + 1));
+							if (quoted !== joined) results.push(...gitInvocationsSingle(quoted, subcommand, depth + 1, clauseDir));
 						}
 					} else {
-						results.push(...gitInvocationsSingle(cmdTokens.map(gitShellQuoteTok).join(" "), subcommand, depth + 1));
+						results.push(...gitInvocationsSingle(cmdTokens.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir));
 					}
 				}
 				continue;
@@ -213,7 +214,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 					if (fl === "--") {
 						const rem = tokens.slice(k + 1);
 						if (rem.length > 0 && !rem[0].startsWith("-")) {
-							results.push(...gitInvocationsSingle(rem.map(gitShellQuoteTok).join(" "), subcommand, depth + 1));
+							results.push(...gitInvocationsSingle(rem.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir));
 							break;
 						}
 						continue;
@@ -221,21 +222,43 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 					const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 					if (shortC || fl === "--command" || fl === "--session-command") {
 						const cmdStr = (shortC && shortC[1]) ? shortC[1] : (k + 1 < tokens.length ? tokens[k + 1] : "");
-						if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1));
+						if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir));
 						break;
 					}
 					if (fl.startsWith("--command=") || fl.startsWith("--session-command=")) {
 						const cmdStr = fl.slice(fl.indexOf("=") + 1);
-						if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1));
+						if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir));
 						break;
 					}
 					if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(fl)) { k++; continue; }
 				}
 				continue;
 			}
+			if (head === "sudo") {
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					if ((fl === "-D" || fl === "--chdir") && k + 1 < tokens.length) {
+						clauseDir = joinDir(clauseDir, tokens[++k]);
+						continue;
+					}
+					if (fl.startsWith("-D") && fl.length > 2) {
+						clauseDir = joinDir(clauseDir, fl.slice(2));
+						continue;
+					}
+					if (fl.startsWith("--chdir=")) {
+						clauseDir = joinDir(clauseDir, fl.slice("--chdir=".length));
+						continue;
+					}
+					if (/^(?:-u|-g|-C|-h|-p|-r|-t|-T|-U|--user|--group|--close-from|--host|--prompt|--role|--type|--command-timeout|--other-user)$/.test(fl)) { k++; continue; }
+					if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
+				}
+				continue;
+			}
 			if (head === "start-stop-daemon") {
 				let execBin = "";
 				let startasBin = "";
+				let ssdChdir = "";
 				let execArgs = [];
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
@@ -244,25 +267,29 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 					if (fl.startsWith("--exec=")) { execBin = fl.slice("--exec=".length); continue; }
 					if (fl === "--startas" && k + 1 < tokens.length) { startasBin = tokens[++k]; continue; }
 					if (fl.startsWith("--startas=")) { startasBin = fl.slice("--startas=".length); continue; }
-					if (/^--(?:chdir|pidfile|name|user|group|chuid|chroot|nicelevel|procsched|iosched|umask|output|signal|retry)$/.test(fl)) { k++; continue; }
+					if (fl === "--chdir" && k + 1 < tokens.length) { ssdChdir = tokens[++k]; continue; }
+					if (fl.startsWith("--chdir=")) { ssdChdir = fl.slice("--chdir=".length); continue; }
+					if (/^--(?:pidfile|name|user|group|chuid|chroot|nicelevel|procsched|iosched|umask|output|signal|retry)$/.test(fl)) { k++; continue; }
 					if (fl.startsWith("--")) continue;
 					if (fl.startsWith("-") && fl.length > 1) {
 						for (let j = 1; j < fl.length; j++) {
 							const ch = fl[j];
 							if (ch === "x") { execBin = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < tokens.length ? tokens[++k] : ""); break; }
 							if (ch === "a") { startasBin = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < tokens.length ? tokens[++k] : ""); break; }
-							if (/[dpnugcrNPIkOsR]/.test(ch)) {
+							if (ch === "d") { ssdChdir = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < tokens.length ? tokens[++k] : ""); break; }
+							if (/[pnugcrNPIkOsR]/.test(ch)) {
 								if (j + 1 >= fl.length && k + 1 < tokens.length) k++;
 								break;
 							}
 						}
 					}
 				}
+				const ssdDir = ssdChdir ? joinDir(clauseDir, ssdChdir) : clauseDir;
 				const bins = [];
 				if (execBin) bins.push(execBin);
 				if (startasBin && startasBin !== execBin) bins.push(startasBin);
 				for (const bin of bins) {
-					results.push(...gitInvocationsSingle([bin, ...execArgs].map(gitShellQuoteTok).join(" "), subcommand, depth + 1));
+					results.push(...gitInvocationsSingle([bin, ...execArgs].map(gitShellQuoteTok).join(" "), subcommand, depth + 1, ssdDir));
 				}
 				continue;
 			}
@@ -346,14 +373,26 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
 					if (fl === "--") break;
+					if ((fl === "-C" || fl === "--chdir") && k + 1 < tokens.length) {
+						clauseDir = joinDir(clauseDir, tokens[++k]);
+						continue;
+					}
+					if (fl.startsWith("-C") && fl.length > 2) {
+						clauseDir = joinDir(clauseDir, fl.slice(2));
+						continue;
+					}
+					if (fl.startsWith("--chdir=")) {
+						clauseDir = joinDir(clauseDir, fl.slice("--chdir=".length));
+						continue;
+					}
 					const splitM = fl.match(/^(?:-(?!-)[A-Za-z0]*?S([\s\S]*)|--split-string(?:=([\s\S]*))?)$/);
 					if (splitM) {
 						const inline = splitM[1] || splitM[2] || "";
 						const splitStr = inline || (k + 1 < tokens.length ? tokens[k + 1] : "");
-						if (splitStr) results.push(...gitInvocationsSingle(splitStr, subcommand, depth + 1));
+						if (splitStr) results.push(...gitInvocationsSingle(splitStr, subcommand, depth + 1, clauseDir));
 						break;
 					}
-					if (/^(?:-u|--unset|-C|--chdir|-a|--argv0)$/.test(fl)) { k++; continue; }
+					if (/^(?:-u|--unset|-a|--argv0)$/.test(fl)) { k++; continue; }
 					if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
 				}
 				continue;
@@ -406,28 +445,32 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 					for (let k = i + 1; k < tokens.length; k++) {
 						const fl = tokens[k];
 						if (fl === "--") break;
-						if ((head === "pwsh" || head === "powershell") && /^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$/i.test(fl)) {
-							if (k + 1 < tokens.length) {
+						if (head === "pwsh" || head === "powershell") {
+							const encSepM = fl.match(/^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)[:=](.+)$/i);
+							const encB64 = encSepM
+								? encSepM[1]
+								: (/^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$/i.test(fl) && k + 1 < tokens.length ? tokens[k + 1] : "");
+							if (encB64) {
 								try {
-									const decoded = Buffer.from(tokens[k + 1], "base64").toString("utf16le");
-									if (decoded.trim()) results.push(...gitInvocationsSingle(decoded, subcommand, depth + 1));
+									const decoded = Buffer.from(encB64.replace(/\s+/g, ""), "base64").toString("utf16le");
+									if (decoded.trim()) results.push(...gitInvocationsSingle(decoded, subcommand, depth + 1, clauseDir));
 								} catch {}
 								foundInline = true;
+								break;
 							}
-							break;
 						}
 						if (/^(?:-[A-Za-z]*c[A-Za-z]*|--command|--execute|-command|\/c)$/i.test(fl)) {
 							let start = k + 1;
 							while (start < tokens.length && tokens[start] === "--") start++;
 							if (start < tokens.length) {
-								results.push(...gitInvocationsSingle(tokens.slice(start).join(" "), subcommand, depth + 1));
+								results.push(...gitInvocationsSingle(tokens.slice(start).join(" "), subcommand, depth + 1, clauseDir));
 								foundInline = true;
 							}
 							break;
 						}
 						const eqM = fl.match(/^--(?:command|execute)=(.+)$/i);
 						if (eqM) {
-							results.push(...gitInvocationsSingle(eqM[1], subcommand, depth + 1));
+							results.push(...gitInvocationsSingle(eqM[1], subcommand, depth + 1, clauseDir));
 							foundInline = true;
 							break;
 						}
@@ -436,24 +479,24 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 				if (!foundInline) {
 					for (let k = i + 1; k < tokens.length; k++) {
 						if (/^\d*<<<$/.test(tokens[k]) && k + 1 < tokens.length) {
-							results.push(...gitInvocationsSingle(tokens[++k], subcommand, depth + 1));
+							results.push(...gitInvocationsSingle(tokens[++k], subcommand, depth + 1, clauseDir));
 						} else {
 							const gluedHere = tokens[k].match(/^\d*<<<([\s\S]+)$/);
-							if (gluedHere) results.push(...gitInvocationsSingle(gluedHere[1], subcommand, depth + 1));
+							if (gluedHere) results.push(...gitInvocationsSingle(gluedHere[1], subcommand, depth + 1, clauseDir));
 						}
 					}
 				}
 				if (!foundInline && Array.isArray(rawClause.heredocs) && rawClause.heredocs.length > 0) {
 					for (const hdBody of rawClause.heredocs) {
-						results.push(...gitInvocationsSingle(String(hdBody || ""), subcommand, depth + 1));
+						results.push(...gitInvocationsSingle(String(hdBody || ""), subcommand, depth + 1, clauseDir));
 					}
 				}
 				if (!foundInline && cIdx > 0 && rawClause.piped) {
 					const piped = gitExtractPipedPayload(clauses, cIdx);
 					if (piped) {
-						if (piped.payload) results.push(...gitInvocationsSingle(piped.payload, subcommand, depth + 1));
+						if (piped.payload) results.push(...gitInvocationsSingle(piped.payload, subcommand, depth + 1, clauseDir));
 						if (piped.heredocs) {
-							for (const hdBody of piped.heredocs) results.push(...gitInvocationsSingle(hdBody, subcommand, depth + 1));
+							for (const hdBody of piped.heredocs) results.push(...gitInvocationsSingle(hdBody, subcommand, depth + 1, clauseDir));
 						}
 					}
 				}
@@ -478,7 +521,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 								const evTok = tokens[evalIdx];
 								if (evTok === "--") { evalIdx += 1; break; }
 								if (!/^--?[a-zA-Z]/.test(evTok)) break;
-								if (/^(?:--ext|--import-map|--config|-c|--lock|--preload|--conditions|--env-file)$/.test(evTok) && evalIdx + 1 < tokens.length) {
+								if (/^(?:--ext|--import-map|--config|-c|--lock|--preload|--conditions|--env-file|--location|--cert|--seed|--log-level|-L|--v8-flags)$/.test(evTok) && evalIdx + 1 < tokens.length) {
 									evalIdx += 2;
 								} else {
 									evalIdx += 1;
@@ -566,7 +609,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 			}
 			if (!/(?:^|[\\/])git(?:\.exe)?$/i.test(tokens[i])) continue;
 			let j = i + 1;
-			let dir = cdDir;
+			let dir = clauseDir;
 			let gitDir = "";
 			let workTree = "";
 			while (j < tokens.length) {

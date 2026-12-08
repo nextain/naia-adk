@@ -14,9 +14,10 @@
  * pr/commit use data.cwd + execSync (host-neutral node) → move-safe.
  */
 // Stable public policy facade; implementation modules keep this same directory.
+const { deploy } = require("./bash-deploy.cjs");
 module.exports={
  ...require("./bash-git.cjs"),
  ...require("./bash-external.cjs"),
- ...require("./bash-deploy.cjs"),
+ deploy,
  ...require("./bash-artifact.cjs"),
 };
