@@ -511,29 +511,26 @@ function extractPipeProducerPayload(tokens, baseDir = null) {
 
 function relocateLeadingRedirections(tokens) {
 	if (!Array.isArray(tokens) || tokens.length < 2) return tokens;
-	const leading = [];
-	let idx = 0;
-	while (idx < tokens.length) {
+	const nonRedir = [];
+	const redirs = [];
+	for (let idx = 0; idx < tokens.length; idx++) {
 		const tok = String(tokens[idx] || "");
 		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
-			leading.push(tokens[idx]);
+			redirs.push(tokens[idx]);
 			if (idx + 1 < tokens.length) {
-				leading.push(tokens[idx + 1]);
-				idx += 2;
-			} else {
+				redirs.push(tokens[idx + 1]);
 				idx += 1;
 			}
 			continue;
 		}
 		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok)) {
-			leading.push(tokens[idx]);
-			idx += 1;
+			redirs.push(tokens[idx]);
 			continue;
 		}
-		break;
+		nonRedir.push(tokens[idx]);
 	}
-	if (!leading.length || idx >= tokens.length) return tokens;
-	return [...tokens.slice(idx), ...leading];
+	if (!redirs.length || !nonRedir.length) return tokens;
+	return [...nonRedir, ...redirs];
 }
 
 const UV_GLOBAL_VAL_OPTS = new Set([

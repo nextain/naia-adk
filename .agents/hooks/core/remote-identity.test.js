@@ -404,6 +404,21 @@ for (const cmd of [
 			`R48 CRITICAL-2 / HIGH-1 / HIGH-2 must block: ${cmd}`,
 		);
 	}
+
+	// R49 CRITICAL-4: prefix redirections after env assignment or wrapper (FOO=1, env -i, sudo)
+	fs.mkdirSync(path.join(privRepo, "sub-r49"), { recursive: true });
+	for (const cmd of [
+		`FOO=1 <<< 'gh repo create nextain/r49-prefix --public' bash -s`,
+		`FOO=1 < r47-rel.sh bash -s`,
+		`env -i <<< 'gh repo create nextain/r49-prefix --public' bash -s`,
+		`sudo < r47-rel.sh bash -s`,
+		`cd sub-r49 && FOO=1 <<< 'gh repo create nextain/r49-prefix --public' bash -s`,
+	]) {
+		assert.ok(
+			core.evaluate({ command: cmd, cwd: privRepo, deps })?.decision === "block",
+			`R49 CRITICAL-4 must block: ${cmd}`,
+		);
+	}
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

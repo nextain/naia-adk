@@ -15,7 +15,7 @@ try {
 	process.exit(0);
 }
 
-H.start((command) => P.destructiveGit(command), {
+H.start((command, data) => P.destructiveGit(command, data), {
 	failClosed: true,
 	failClosedReason: "[Harness] Destructive git policy could not be verified (fail-closed).",
 });

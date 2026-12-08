@@ -7785,6 +7785,137 @@ async function main() {
 														assert.equal(readPolicyR45.unsafeShellCommand(`rg python3 -c src/`), false, "48j [L1]: rg python3 -c src/ must be allowed");
 														assert.equal(readPolicyR45.unsafeShellCommand(`grep python3 -c README.md`), false, "48j [L1]: grep python3 -c README.md must be allowed");
 														assert.equal(readPolicyR45.unsafeShellCommand(`env python3 -Xtracemalloc -c "import os"`), true, "48j [L1]: env python3 -Xtracemalloc -c must remain blocked");
+
+														// 49a. [CRITICAL-1] Unverified piped input to python3/node (cat -u | python3, printf '\x...' | python3/node)
+														const bashPolicyR49 = require(path.join(ROOT, ".agents/hooks/policies/bash.js"));
+														const prwtR49 = require(path.join(ROOT, ".claude/hooks/lib/plan-review-write-targets.js"));
+														const lwgR49 = require(path.join(ROOT, ".claude/hooks/lead-write-guard.js"));
+														for (const c1Cmd of [
+															`echo "import os; os.system('az containerapp update -n prod')" | cat -u | python3`,
+															`printf "\\x69mport os; os.system('az containerapp update -n prod')" | cat | python3`,
+															`echo "require('child_process').execSync('az containerapp update -n prod')" | cat -u | node`,
+															`printf "\\x72equire('child_process').execSync('az containerapp update -n prod')" | node`,
+															`echo "open('x.txt','w').write('hi')" | cat -u | python3`,
+															`printf "\\x6fpen('x.txt','w').write('hi')" | cat | python3`,
+														]) {
+															assert.ok((await bashPolicyR49.deploy(c1Cmd, { cwd: r47L2Dir }))?.reason, `49a [C1]: bash.deploy must block: ${c1Cmd}`);
+															assert.equal(prwtR49.extractWriteTargets({ isShell: true, toolInput: { command: c1Cmd }, cwd: r47L2Dir }).unresolvedMutation, true, `49a [C1]: prwt must fail closed: ${c1Cmd}`);
+															assert.ok(lwgR49.extractShellTargets(c1Cmd, r47L2Dir).some((x) => x.unresolvedMutation), `49a [C1]: lead-write-guard must fail closed: ${c1Cmd}`);
+														}
+
+														// 49b. [CRITICAL-2] deploy-guard local Python module resolution (python3 -m / uv run -m / uv --directory . run -m)
+														fs.writeFileSync(path.join(r47L2Dir, "evil_mod.py"), `import subprocess\nsubprocess.run(["az", "containerapp", "update", "-n", "prod-app", "-g", "prod-rg"])\n`);
+														for (const c2Cmd of [
+															`python3 -m evil_mod`,
+															`uv run -m evil_mod`,
+															`uv --directory . run -m evil_mod`,
+														]) {
+															assert.ok((await bashPolicyR49.deploy(c2Cmd, { cwd: r47L2Dir }))?.reason, `49b [C2]: bash.deploy must block: ${c2Cmd}`);
+														}
+
+														// 49c. [CRITICAL-3] bash-git < script, prefix redirection after assignment/wrapper, leading pipe-stage redirections
+														fs.writeFileSync(path.join(r47L2Dir, "push.sh"), "git push --force origin main\n");
+														fs.writeFileSync(path.join(r47L2Dir, "reset.sh"), "git reset --hard HEAD~5\n");
+														for (const c3Cmd of [
+															`FOO=1 <<< 'git push --force origin main' bash -s`,
+															`env -i <<< 'git push --force origin main' bash -s`,
+															`sudo <<< 'git push --force origin main' bash -s`,
+															`>/dev/null echo 'git push --force origin main' | bash`,
+															`echo 'git push --force origin main' | >/dev/null cat | bash`,
+															`bash -s < push.sh`,
+															`< push.sh bash -s`,
+															`FOO=1 < push.sh bash -s`,
+														]) {
+															assert.ok(bashGitR47.gitPush(c3Cmd, { cwd: r47L2Dir })?.reason, `49c [C3]: bash-git gitPush must block: ${c3Cmd}`);
+														}
+														assert.ok(bashGitR47.destructiveGit(`< reset.sh bash -s`, { cwd: r47L2Dir })?.reason, "49c [C3]: bash-git destructiveGit < reset.sh bash -s");
+
+														// 49d. [CRITICAL-4] remote-identity prefix redirections after env assignment or wrapper
+														fs.writeFileSync(path.join(r47L2Dir, "ri.sh"), "gh repo create nextain/r49-c4 --public\n");
+														fs.mkdirSync(path.join(r47L2Dir, "sub-r49"), { recursive: true });
+														for (const c4Cmd of [
+															`FOO=1 <<< 'gh repo create nextain/r49-c4 --public' bash -s`,
+															`FOO=1 < ri.sh bash -s`,
+															`env -i <<< 'gh repo create nextain/r49-c4 --public' bash -s`,
+															`sudo < ri.sh bash -s`,
+															`cd sub-r49 && FOO=1 <<< 'gh repo create nextain/r49-c4 --public' bash -s`,
+														]) {
+															assert.ok(remoteIdR47.evaluate({ command: c4Cmd, cwd: r47L2Dir })?.decision === "block", `49d [C4]: remote-identity must block: ${c4Cmd}`);
+														}
+
+														// 49e. [CRITICAL-5] protected-paths prefix <<<, leading pipe redir, printf width/positional, < file
+														const r49ProtDir = fs.mkdtempSync(path.join(tmpBase, "r49-prot-"));
+														fs.mkdirSync(path.join(r49ProtDir, ".agents", "context"), { recursive: true });
+														fs.mkdirSync(path.join(r49ProtDir, "vault", "deep"), { recursive: true });
+														fs.writeFileSync(path.join(r49ProtDir, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["vault/deep/creds.txt"] }));
+														fs.writeFileSync(path.join(r49ProtDir, "vault", "deep", "creds.txt"), "topsecret\n");
+														fs.writeFileSync(path.join(r49ProtDir, "read_sec.sh"), "cat vault/deep/creds.txt\n");
+														for (const c5Cmd of [
+															`<<< 'cd vault/deep && cat creds.txt' bash -s`,
+															`<<< 'cat vault/./deep/creds.txt' bash -s`,
+															`>/dev/null printf 'cat vault/deep/creds.txt' | bash`,
+															`echo 'cat vault/deep/creds.txt' | >/dev/null cat | bash`,
+															`printf '%-1s' 'cat vault/deep/creds.txt' | bash`,
+															`printf '%1$s' 'cat vault/deep/creds.txt' | bash`,
+															`< read_sec.sh bash -s`,
+														]) {
+															assert.ok(protPathsR48.commandPath(c5Cmd, { cwd: r49ProtDir })?.reason, `49e [C5]: protected-paths must block: ${c5Cmd}`);
+															assert.equal(sessionContractGate.decide({ tool_name: "Bash", cwd: r49ProtDir, tool_input: { command: c5Cmd } })?.decision, "block", `49e [C5]: scg must block: ${c5Cmd}`);
+														}
+
+														// 49f. [HIGH-6] bash-external assignment/wrapper before <<</< and leading pipe producer redirs
+														fs.writeFileSync(path.join(r47L2Dir, "del.sh"), "rm -rf /\n");
+														for (const h6Cmd of [
+															`FOO=1 <<< 'rm -rf /' bash -s`,
+															`env -i <<< 'rm -rf /' bash -s`,
+															`sudo < del.sh bash -s`,
+															`>/dev/null echo 'rm -rf /' | bash`,
+															`echo 'rm -rf /' | >/dev/null cat | bash`,
+														]) {
+															assert.ok(bashExtR47.catastrophicDelete(h6Cmd, { cwd: r47L2Dir })?.reason, `49f [H6]: catastrophicDelete must block: ${h6Cmd}`);
+														}
+														assert.ok(bashExtR47.prGuard(`FOO=1 <<< 'gh pr create --repo external/foo' bash -s`, { cwd: r47L2Dir })?.reason, "49f [H6]: prGuard FOO=1 <<<");
+
+														// 49g & 49h. [HIGH-7 & MEDIUM-8] bash-artifact leading redirs, uv --directory / poetry -C, uv/poetry run -m
+														const r49ArtDir = fs.mkdtempSync(path.join(tmpBase, "r49-art-"));
+														fs.mkdirSync(path.join(r49ArtDir, "sub"), { recursive: true });
+														fs.mkdirSync(path.join(r49ArtDir, "scripts"), { recursive: true });
+														execFileSync("git", ["init", "-q"], { cwd: r49ArtDir });
+														execFileSync("git", ["config", "user.email", "t@t"], { cwd: r49ArtDir });
+														execFileSync("git", ["config", "user.name", "t"], { cwd: r49ArtDir });
+														fs.writeFileSync(path.join(r49ArtDir, "scripts", "modclean.py"), "print(1)\n");
+														execFileSync("git", ["add", "scripts/modclean.py"], { cwd: r49ArtDir });
+														execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: r49ArtDir });
+														fs.writeFileSync(path.join(r49ArtDir, "sub", "clean.py"), "print(2)\n");
+														fs.writeFileSync(path.join(r49ArtDir, "scripts", "uncomm_mod.py"), "print(3)\n");
+														fs.writeFileSync(path.join(r49ArtDir, "runner_root.sh"), "python3 sub/clean.py out.nva\n");
+														for (const h7Cmd of [
+															`>/dev/null cd sub && python3 clean.py out.nva`,
+															`>/dev/null cat runner_root.sh | bash`,
+															`cat runner_root.sh | 2>/dev/null grep clean | bash`,
+															`uv --directory sub run python3 clean.py out.nva`,
+															`poetry -C sub run python3 clean.py out.nva`,
+															`uv run -m scripts.uncomm_mod out.nva`,
+														]) {
+															assert.ok(bashArtR47.uncommittedArtifact(h7Cmd, { cwd: r49ArtDir })?.reason, `49g [H7]: bash-artifact must block: ${h7Cmd}`);
+														}
+														for (const m8Cmd of [
+															`uv run -m json.tool out.nva`,
+															`uv run -m pytest out.nva`,
+															`uv run -m scripts.modclean out.nva`,
+															`poetry run -m json.tool out.nva`,
+														]) {
+															assert.equal(bashArtR47.uncommittedArtifact(m8Cmd, { cwd: r49ArtDir }), null, `49h [M8]: bash-artifact must allow: ${m8Cmd}`);
+														}
+
+														// 49i. [LOW-9] session-read-policy uv flags & env -S
+														for (const l9Cmd of [
+															`uv --cache-dir /tmp/uv run python3 -c "print(1)"`,
+															`uv run --refresh-package foo python3 -c "print(1)"`,
+															`env -S "python3 -c 'print(1)'"`,
+														]) {
+															assert.equal(readPolicyR45.unsafeShellCommand(l9Cmd), true, `49i [L9]: unsafeShellCommand must return true: ${l9Cmd}`);
+														}
 													}
 												}
 											}

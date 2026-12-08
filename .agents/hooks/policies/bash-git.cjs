@@ -4,17 +4,22 @@ const {spawnSync}=require("node:child_process");
 const core=require("../core/harness-core.js");
 const {shellClauses}=require("../../../.claude/hooks/lib/git-command-parser.js");
 /** destructive-git-guard */
-function destructiveGit(command) {
+function destructiveGit(command, data) {
 	const stripped = core.stripQuotesBlank(command);
 	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
+	const rawCwd = (data && data.cwd) || process.cwd();
+	const workdir = data && data.tool_input && typeof data.tool_input.workdir === "string" && data.tool_input.workdir.trim()
+		? data.tool_input.workdir.trim()
+		: "";
+	const baseCwd = workdir ? path.resolve(rawCwd, workdir) : rawCwd;
 	const destructiveCommands = [
 		{
-			invocations: gitInvocations(command, "checkout"),
+			invocations: gitInvocations(command, "checkout", baseCwd),
 			check: (args) => args.includes("--") || args.includes("--force") || args.some((arg) => /^-(?!-)[A-Za-z]*f[A-Za-z]*$/.test(arg)),
 			label: "git checkout -- <file> / -f",
 		},
 		{
-			invocations: gitInvocations(command, "restore"),
+			invocations: gitInvocations(command, "restore", baseCwd),
 			check: (args) => {
 				const hasStaged = args.some((a) => a === "--staged" || /^-(?!-)[A-Za-z]*S[A-Za-z]*$/.test(a));
 				const hasWorktree = args.some((a) => a === "--worktree" || /^-(?!-)[A-Za-z]*W[A-Za-z]*$/.test(a));
@@ -23,8 +28,8 @@ function destructiveGit(command) {
 			},
 			label: "git restore <file>",
 		},
-		{ invocations: gitInvocations(command, "reset"), check: (args) => args.includes("--hard"), label: "git reset --hard" },
-		{ invocations: gitInvocations(command, "clean"), check: (args) => args.some((arg) => arg === "--force" || /^-(?!-)[A-Za-z]*f[A-Za-z]*$/.test(arg)), label: "git clean -f" },
+		{ invocations: gitInvocations(command, "reset", baseCwd), check: (args) => args.includes("--hard"), label: "git reset --hard" },
+		{ invocations: gitInvocations(command, "clean", baseCwd), check: (args) => args.some((arg) => arg === "--force" || /^-(?!-)[A-Za-z]*f[A-Za-z]*$/.test(arg)), label: "git clean -f" },
 	];
 	for (const { invocations, check, label } of destructiveCommands) {
 		if (invocations.some((inv) => inv.depthExceeded)) {
@@ -53,16 +58,16 @@ const MIN_PHASE_FOR_COMMIT = "sync_verify";
 function commit(command, data) {
 	const stripped = core.stripQuotesBlank(command);
 	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
-	const invocations = gitInvocations(command, "commit");
-	if (!invocations.length) return null;
-	if (invocations.some((inv) => inv.depthExceeded)) {
-		return { reason: "[Harness] 명령 중첩 깊이가 한도(depth > 4)를 초과하여 안전을 위해 차단합니다." };
-	}
 	const rawCwd = (data && data.cwd) || process.cwd();
 	const workdir = data && data.tool_input && typeof data.tool_input.workdir === "string" && data.tool_input.workdir.trim()
 		? data.tool_input.workdir.trim()
 		: "";
 	const baseCwd = workdir ? path.resolve(rawCwd, workdir) : rawCwd;
+	const invocations = gitInvocations(command, "commit", baseCwd);
+	if (!invocations.length) return null;
+	if (invocations.some((inv) => inv.depthExceeded)) {
+		return { reason: "[Harness] 명령 중첩 깊이가 한도(depth > 4)를 초과하여 안전을 위해 차단합니다." };
+	}
 	const checkedDirs = new Set();
 	const candidateDirs = [];
 	for (const inv of invocations) {
@@ -187,11 +192,66 @@ function gitStripGroupTokens(toks) {
 	return toks.slice(start, end);
 }
 
+function gitRelocateLeadingRedirections(tokens) {
+	if (!Array.isArray(tokens) || tokens.length < 2) return tokens;
+	const nonRedir = [];
+	const redirs = [];
+	for (let idx = 0; idx < tokens.length; idx++) {
+		const tok = String(tokens[idx] || "");
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
+			redirs.push(tokens[idx]);
+			if (idx + 1 < tokens.length) {
+				redirs.push(tokens[idx + 1]);
+				idx += 1;
+			}
+			continue;
+		}
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok)) {
+			redirs.push(tokens[idx]);
+			continue;
+		}
+		nonRedir.push(tokens[idx]);
+	}
+	if (!redirs.length || !nonRedir.length) return tokens;
+	return [...nonRedir, ...redirs];
+}
+
+function gitStripRedirections(tokens) {
+	if (!Array.isArray(tokens) || !tokens.length) return [];
+	const out = [];
+	for (let idx = 0; idx < tokens.length; idx++) {
+		const tok = String(tokens[idx] || "");
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
+			if (idx + 1 < tokens.length) idx += 1;
+			continue;
+		}
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok)) {
+			continue;
+		}
+		out.push(tokens[idx]);
+	}
+	return out;
+}
+
+function gitReadInputFile(fileArg, clauseDir, baseCwd) {
+	if (!fileArg || fileArg === "-" || fileArg === "/dev/null" || fileArg.startsWith("/dev/")) return "";
+	const root = baseCwd || process.cwd();
+	const effectiveDir = clauseDir ? path.resolve(root, clauseDir) : root;
+	const resolved = path.resolve(effectiveDir, fileArg);
+	try {
+		const st = fs.statSync(resolved);
+		if (!st.isFile() || st.size > 1024 * 1024) return "";
+		return fs.readFileSync(resolved, "utf8");
+	} catch {
+		return "";
+	}
+}
+
 function gitExtractPipedPayload(clauses, cIdx) {
 	for (let p = cIdx - 1; p >= 0; p--) {
 		const prevClause = clauses[p];
 		const rawPrev = Array.from(prevClause).map((t) => String(t)).filter(Boolean);
-		const prevTokens = gitStripGroupTokens(rawPrev);
+		const prevTokens = gitStripRedirections(gitRelocateLeadingRedirections(gitStripGroupTokens(rawPrev)));
 		if (!prevTokens.length) continue;
 		const prevHead = path.basename(prevTokens[0] || "").toLowerCase();
 		if (prevHead === "echo") {
@@ -220,7 +280,7 @@ function gitExtractPipedPayload(clauses, cIdx) {
 	return null;
 }
 
-function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "", seenSubs = null) {
+function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "", seenSubs = null, baseCwd = "") {
 	if (!command) return [];
 	if (depth > 4) return [{ args: [], dir: inheritedDir, gitDir: "", workTree: "", depthExceeded: true }];
 	const optionWithValue = new Set([
@@ -242,32 +302,6 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 			key = key.slice(0, dot);
 		}
 	};
-function gitRelocateLeadingRedirections(tokens) {
-	if (!Array.isArray(tokens) || tokens.length < 2) return tokens;
-	const leading = [];
-	let idx = 0;
-	while (idx < tokens.length) {
-		const tok = String(tokens[idx] || "");
-		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
-			leading.push(tokens[idx]);
-			if (idx + 1 < tokens.length) {
-				leading.push(tokens[idx + 1]);
-				idx += 2;
-			} else {
-				idx += 1;
-			}
-			continue;
-		}
-		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok)) {
-			leading.push(tokens[idx]);
-			idx += 1;
-			continue;
-		}
-		break;
-	}
-	if (!leading.length || idx >= tokens.length) return tokens;
-	return [...tokens.slice(idx), ...leading];
-}
 
 	const clauses = shellClauses(command);
 	for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
@@ -668,10 +702,20 @@ function gitRelocateLeadingRedirections(tokens) {
 				if (!foundInline) {
 					for (let k = i + 1; k < tokens.length; k++) {
 						if (/^\d*<<<$/.test(tokens[k]) && k + 1 < tokens.length) {
-							results.push(...gitInvocationsSingle(tokens[++k], subcommand, depth + 1, clauseDir));
+							results.push(...gitInvocationsSingle(tokens[++k], subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						} else {
 							const gluedHere = tokens[k].match(/^\d*<<<([\s\S]+)$/);
-							if (gluedHere) results.push(...gitInvocationsSingle(gluedHere[1], subcommand, depth + 1, clauseDir));
+							if (gluedHere) results.push(...gitInvocationsSingle(gluedHere[1], subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
+							else if (/^(?:0)?<$/.test(tokens[k]) && k + 1 < tokens.length) {
+								const redirBody = gitReadInputFile(tokens[++k], clauseDir, baseCwd);
+								if (redirBody) results.push(...gitInvocationsSingle(redirBody, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
+							} else {
+								const gluedIn = tokens[k].match(/^(?:0)?<([^<>&(].*)$/);
+								if (gluedIn) {
+									const redirBody = gitReadInputFile(gluedIn[1], clauseDir, baseCwd);
+									if (redirBody) results.push(...gitInvocationsSingle(redirBody, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
+								}
+							}
 						}
 					}
 				}
@@ -845,13 +889,13 @@ function gitRelocateLeadingRedirections(tokens) {
 }
 
 /** Collect ALL matching `git <subcommand>` invocations across all segments and executable substitutions. */
-function gitInvocations(command, subcommand) {
+function gitInvocations(command, subcommand, baseCwd = "") {
 	const seenSubs = new Set();
-	const results = gitInvocationsSingle(command, subcommand, 0, "", seenSubs);
+	const results = gitInvocationsSingle(command, subcommand, 0, "", seenSubs, baseCwd);
 	if (core.extractExecutableSubstitutions) {
 		for (const sub of core.extractExecutableSubstitutions(command)) {
 			if (seenSubs.has(sub)) continue;
-			results.push(...gitInvocationsSingle(sub, subcommand));
+			results.push(...gitInvocationsSingle(sub, subcommand, 0, "", seenSubs, baseCwd));
 		}
 	}
 	return results;
@@ -929,7 +973,12 @@ function pushScopeViolation(args, opts, target) {
 function gitPush(command, opts = {}) {
 	const stripped = core.stripQuotesBlank(command);
 	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
-	const invocations = gitInvocations(command, "push");
+	const rawCwd = (opts && opts.cwd) || process.cwd();
+	const workdir = opts && opts.tool_input && typeof opts.tool_input.workdir === "string" && opts.tool_input.workdir.trim()
+		? opts.tool_input.workdir.trim()
+		: "";
+	const baseCwd = workdir ? path.resolve(rawCwd, workdir) : rawCwd;
+	const invocations = gitInvocations(command, "push", baseCwd);
 	if (!invocations.length) return null;
 	for (const invocation of invocations) {
 		if (invocation.depthExceeded) {

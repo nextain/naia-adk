@@ -4091,7 +4091,7 @@ function unboundOrdinaryShellAllowed(toolName, toolInput, cwd) {
 	const policyCommand = shellPolicyCommand(command);
 	if (unsafeShellCommand(policyCommand)) return false;
 	if (/\.agents[\\/]harness[\\/]session-contract-recovery\.cjs\b/i.test(policyCommand)) return false;
-	if (bashPolicies.destructiveGit(policyCommand) || bashPolicies.catastrophicDelete(policyCommand, { cwd }) || bashPolicies.gitPush(policyCommand)) return false;
+	if (bashPolicies.destructiveGit(policyCommand, { cwd }) || bashPolicies.catastrophicDelete(policyCommand, { cwd }) || bashPolicies.gitPush(policyCommand, { cwd })) return false;
 	// Parse a single local Git mutation before broad keyword guards inspect commit
 	// message text. Chaining still fails inside unboundGitMutationAllowed.
 	if (/^(?:git\s|git\s+-C\s)/i.test(command)) return unboundGitMutationAllowed(command, cwd);
@@ -4126,7 +4126,7 @@ function unboundOrdinaryShellAllowed(toolName, toolInput, cwd) {
 		if (dangerousEnvInjection(envAssignments)) return false;
 		if (dangerousEnvBuiltinStatement(tokens)) return false;
 		if (/\.agents[\\/]harness[\\/]session-contract-recovery\.cjs\b/i.test(unwrapped)) return false;
-		if (bashPolicies.destructiveGit(unwrapped) || bashPolicies.catastrophicDelete(unwrapped, { cwd: stmtCwd }) || bashPolicies.gitPush(unwrapped)) return false;
+		if (bashPolicies.destructiveGit(unwrapped, { cwd: stmtCwd }) || bashPolicies.catastrophicDelete(unwrapped, { cwd: stmtCwd }) || bashPolicies.gitPush(unwrapped, { cwd: stmtCwd })) return false;
 		if (DELETION_RE.test(unwrapped) || REMOTE_AUTH_RE.test(unwrapped) || NETWORK_WRITE_RE.test(unwrapped) || HTTP_WRITE_COMMAND.test(unwrapped) || CLOUD_CLI_RE.test(unwrapped)) return false;
 		if (GOVERNED_MENTION_RE.test(unwrapped) && GOVERNED_MUTATION_RE.test(unwrapped)) return false;
 		if (mutatingInlineScriptStatement(tokens, stmtCwd)) return false;
@@ -4642,7 +4642,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		const irreversibleChecks = [
 			protectedPaths.commandPath(shellCmd, { cwd: effectiveRawCwd }),
 			bashPolicies.catastrophicDelete(shellCmd, { cwd: effectiveRawCwd, tool_input: toolInputWithoutWorkdir }),
-			bashPolicies.destructiveGit(shellCmd),
+			bashPolicies.destructiveGit(shellCmd, effectiveShellData),
 			bashPolicies.gitPush(shellCmd, effectiveShellData),
 			bashPolicies.emailSend(shellCmd),
 			bashPolicies.prGuard(shellCmd, shellData),

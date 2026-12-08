@@ -51,11 +51,46 @@ function stripGroupTokens(toks) {
 	return toks.slice(start, end);
 }
 
+function stripRedirections(tokens) {
+	if (!Array.isArray(tokens) || !tokens.length) return [];
+	const out = [];
+	for (let idx = 0; idx < tokens.length; idx++) {
+		const tok = String(tokens[idx] || "");
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
+			if (idx + 1 < tokens.length) idx += 1;
+			continue;
+		}
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok)) {
+			continue;
+		}
+		out.push(tokens[idx]);
+	}
+	return out;
+}
+
+function readShellInputFile(fileArg, clauseChdirs, baseCwd) {
+	if (!fileArg || fileArg === "-" || fileArg === "/dev/null" || fileArg.startsWith("/dev/") || /[$`]/.test(fileArg)) return "";
+	let dir = baseCwd || process.cwd();
+	if (Array.isArray(clauseChdirs)) {
+		for (const d of clauseChdirs) {
+			if (d && !/[$`]/.test(d)) dir = path.resolve(dir, d);
+		}
+	}
+	const resolved = path.resolve(dir, fileArg);
+	try {
+		const st = fs.statSync(resolved);
+		if (!st.isFile() || st.size > 1024 * 1024) return "";
+		return fs.readFileSync(resolved, "utf8");
+	} catch {
+		return "";
+	}
+}
+
 function extractPipedPayload(clauses, cIdx) {
 	for (let p = cIdx - 1; p >= 0; p--) {
 		const prevClause = clauses[p];
 		const rawPrev = Array.from(prevClause).map((t) => String(t)).filter(Boolean);
-		const prevToks = stripGroupTokens(rawPrev);
+		const prevToks = stripRedirections(relocateLeadingRedirections(stripGroupTokens(rawPrev)));
 		if (!prevToks.length) continue;
 		const prevHead = path.basename(prevToks[0] || "").toLowerCase();
 		if (prevHead === "echo") {
@@ -175,32 +210,29 @@ function extractClauseWrapperChdirs(toks) {
 
 function relocateLeadingRedirections(tokens) {
 	if (!Array.isArray(tokens) || tokens.length < 2) return tokens;
-	const leading = [];
-	let idx = 0;
-	while (idx < tokens.length) {
+	const nonRedir = [];
+	const redirs = [];
+	for (let idx = 0; idx < tokens.length; idx++) {
 		const tok = String(tokens[idx] || "");
 		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
-			leading.push(tokens[idx]);
+			redirs.push(tokens[idx]);
 			if (idx + 1 < tokens.length) {
-				leading.push(tokens[idx + 1]);
-				idx += 2;
-			} else {
+				redirs.push(tokens[idx + 1]);
 				idx += 1;
 			}
 			continue;
 		}
 		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok)) {
-			leading.push(tokens[idx]);
-			idx += 1;
+			redirs.push(tokens[idx]);
 			continue;
 		}
-		break;
+		nonRedir.push(tokens[idx]);
 	}
-	if (!leading.length || idx >= tokens.length) return tokens;
-	return [...tokens.slice(idx), ...leading];
+	if (!redirs.length || !nonRedir.length) return tokens;
+	return [...nonRedir, ...redirs];
 }
 
-function collectAllClauses(command) {
+function collectAllClauses(command, baseCwd = "") {
 	const out = [];
 	const visit = (src, depth, inheritedChdirs = []) => {
 		if (!src) return;
@@ -603,6 +635,16 @@ function collectAllClauses(command) {
 							} else {
 								const gluedHere = toks[k].match(/^\d*<<<([\s\S]+)$/);
 								if (gluedHere) visit(gluedHere[1], depth + 1, clauseChdirs);
+								else if (/^(?:0)?<$/.test(toks[k]) && k + 1 < toks.length) {
+									const body = readShellInputFile(toks[++k], clauseChdirs, baseCwd);
+									if (body) visit(body, depth + 1, clauseChdirs);
+								} else {
+									const gluedIn = toks[k].match(/^(?:0)?<([^<>&(].*)$/);
+									if (gluedIn) {
+										const body = readShellInputFile(gluedIn[1], clauseChdirs, baseCwd);
+										if (body) visit(body, depth + 1, clauseChdirs);
+									}
+								}
 							}
 						}
 					}
@@ -870,7 +912,7 @@ function prGuard(command, data) {
 		["pr", "create"], ["pr", "comment"], ["pr", "reopen"], ["pr", "edit"],
 		["pr", "review"], ["pr", "merge"], ["release", "create"],
 	];
-	const clauses = collectAllClauses(command);
+	const clauses = collectAllClauses(command, cwd);
 	for (const tokens of clauses) {
 		if (tokens[0] === "<depth-exceeded>") {
 			return { reason: "[Harness] 명령 중첩 깊이가 한도(depth > 4)를 초과하여 안전을 위해 차단합니다." };
@@ -1077,7 +1119,7 @@ function catastrophicDelete(command, data) {
 		}
 		return base;
 	};
-	for (const tokens of collectAllClauses(command)) {
+	for (const tokens of collectAllClauses(command, initCwd || process.cwd())) {
 		if (tokens[0] === "<depth-exceeded>") {
 			return { reason: "[Harness] 명령 중첩 깊이가 한도(depth > 4)를 초과하여 안전을 위해 차단합니다." };
 		}

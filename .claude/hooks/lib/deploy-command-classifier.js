@@ -2499,6 +2499,13 @@ function classifyUnresolvedScriptTargets(command, cwd) {
 						});
 					}
 				}
+			} else if (e.pyModuleFile) {
+				validateTargetFile(e.pyModuleFile, cDir, true, clause, depth, {
+					isShell: false,
+					isInterp: true,
+					isDirectScript: true,
+					pathExec: false,
+				});
 			} else if (Array.isArray(e.stdinSourceFiles) && e.stdinSourceFiles.length) {
 				for (const sf of e.stdinSourceFiles) validateTargetFile(sf, cDir, true, clause, depth, { isShell: true });
 			}

@@ -12,6 +12,41 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 	let cmdToken = tokens[idx];
 	let cmdBase = path.basename(cmdToken);
 
+	const resolvePythonModule = (modName, baseCwd) => {
+		if (!modName) return null;
+		const modRel = modName.replace(/\./g, "/");
+		const candidates = [
+			`${modRel}.py`,
+			`${modRel}/__main__.py`,
+			`${modRel}/__init__.py`,
+		];
+		for (const relCandidate of candidates) {
+			const absCandidate = path.resolve(baseCwd, relCandidate);
+			try {
+				if (fs.existsSync(absCandidate) && fs.statSync(absCandidate).isFile()) {
+					return { scriptArg: relCandidate, cwd: baseCwd };
+				}
+			} catch {
+				/* ignore */
+			}
+		}
+		if (modName.includes(".")) {
+			const topPkg = modRel.split("/")[0];
+			const topPkgAbs = path.resolve(baseCwd, topPkg);
+			try {
+				if (fs.existsSync(topPkgAbs) && fs.statSync(topPkgAbs).isDirectory()) {
+					return { scriptArg: `${modRel}.py`, cwd: baseCwd };
+				}
+			} catch {
+				/* ignore */
+			}
+		}
+		// External/stdlib module (e.g. pytest, unittest, pip): -m consumes the rest of argv
+		return null;
+	};
+
+	let runCwd = effectiveCwd;
+
 	// Handle uv [global-opts] run / poetry [global-opts] run / pipenv [global-opts] run / pdm [global-opts] run
 	if (cmdBase === "uv" || cmdBase === "poetry" || cmdBase === "pipenv" || cmdBase === "pdm") {
 		let runIdx = idx + 1;
@@ -19,6 +54,21 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 			const tok = tokens[runIdx];
 			if (tok === "--") { runIdx = tokens.length; break; }
 			if (!tok.startsWith("-")) break;
+			if ((tok === "--directory" || (cmdBase === "poetry" && tok === "-C")) && runIdx + 1 < tokens.length) {
+				runCwd = path.resolve(runCwd, expandHomePath(tokens[runIdx + 1]));
+				runIdx += 2;
+				continue;
+			}
+			if (tok.startsWith("--directory=")) {
+				runCwd = path.resolve(runCwd, expandHomePath(tok.slice("--directory=".length)));
+				runIdx++;
+				continue;
+			}
+			if (cmdBase === "poetry" && tok.startsWith("-C") && tok.length > 2) {
+				runCwd = path.resolve(runCwd, expandHomePath(tok.slice(2)));
+				runIdx++;
+				continue;
+			}
 			if (UV_TWO_ARG_FLAGS.has(tok) && runIdx + 1 < tokens.length) {
 				runIdx += 2;
 				continue;
@@ -33,12 +83,44 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 					idx++;
 					break;
 				}
+				if ((tok === "--directory" || (cmdBase === "poetry" && tok === "-C")) && idx + 1 < tokens.length) {
+					runCwd = path.resolve(runCwd, expandHomePath(tokens[idx + 1]));
+					idx += 2;
+					continue;
+				}
+				if (tok.startsWith("--directory=")) {
+					runCwd = path.resolve(runCwd, expandHomePath(tok.slice("--directory=".length)));
+					idx++;
+					continue;
+				}
+				if (cmdBase === "poetry" && tok.startsWith("-C") && tok.length > 2) {
+					runCwd = path.resolve(runCwd, expandHomePath(tok.slice(2)));
+					idx++;
+					continue;
+				}
+				if (cmdBase === "uv" || cmdBase === "poetry") {
+					if ((tok === "-m" || tok === "--module") && idx + 1 < tokens.length) {
+						context.effectiveCwd = runCwd;
+						return resolvePythonModule(tokens[idx + 1], runCwd);
+					}
+					if (tok.startsWith("--module=")) {
+						const modTarget = tok.slice("--module=".length);
+						context.effectiveCwd = runCwd;
+						return modTarget ? resolvePythonModule(modTarget, runCwd) : null;
+					}
+					if (tok.startsWith("-m") && tok.length > 2) {
+						context.effectiveCwd = runCwd;
+						return resolvePythonModule(tok.slice(2), runCwd);
+					}
+				}
 				if (cmdBase === "uv") {
 					if ((tok === "--script" || tok === "--gui-script") && idx + 1 < tokens.length) {
+						context.effectiveCwd = runCwd;
 						return resolvePlaceholderScript(tokens[idx + 1], context);
 					}
 					if (tok.startsWith("--script=") || tok.startsWith("--gui-script=")) {
 						const target = tok.slice(tok.indexOf("=") + 1);
+						context.effectiveCwd = runCwd;
 						if (target) return resolvePlaceholderScript(target, context);
 					}
 				}
@@ -52,6 +134,8 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 				}
 				break;
 			}
+			context.effectiveCwd = runCwd;
+			effectiveCwd = runCwd;
 			if (idx >= tokens.length) return null;
 			const nextBase = path.basename(tokens[idx]);
 			if (isInterpreterName(nextBase)) {
@@ -90,38 +174,6 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 	}
 
 	if (PYTHON_BIN_RE.test(cmdBase)) {
-		const resolvePythonModule = (modName) => {
-			if (!modName) return null;
-			const modRel = modName.replace(/\./g, "/");
-			const candidates = [
-				`${modRel}.py`,
-				`${modRel}/__main__.py`,
-				`${modRel}/__init__.py`,
-			];
-			for (const relCandidate of candidates) {
-				const absCandidate = path.resolve(effectiveCwd, relCandidate);
-				try {
-					if (fs.existsSync(absCandidate) && fs.statSync(absCandidate).isFile()) {
-						return { scriptArg: relCandidate };
-					}
-				} catch {
-					/* ignore */
-				}
-			}
-			if (modName.includes(".")) {
-				const topPkg = modRel.split("/")[0];
-				const topPkgAbs = path.resolve(effectiveCwd, topPkg);
-				try {
-					if (fs.existsSync(topPkgAbs) && fs.statSync(topPkgAbs).isDirectory()) {
-						return { scriptArg: `${modRel}.py` };
-					}
-				} catch {
-					/* ignore */
-				}
-			}
-			// External/stdlib module (e.g. pytest, unittest, pip): -m consumes the rest of argv
-			return null;
-		};
 		idx++;
 		while (idx < tokens.length) {
 			const tok = tokens[idx];
@@ -161,7 +213,7 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 					if (ch === "m") {
 						const attached = tok.slice(pos + 1);
 						const modName = attached || (idx + 1 < tokens.length ? tokens[idx + 1] : "");
-						return resolvePythonModule(modName);
+						return resolvePythonModule(modName, effectiveCwd);
 					}
 				}
 				idx += consumedNext ? 2 : 1;
