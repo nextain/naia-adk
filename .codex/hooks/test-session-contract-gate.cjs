@@ -1152,8 +1152,25 @@ require("./test-session-contract-routine-policy.cjs").runRoutinePolicyTests();
 		]) {
 			assert.notEqual(runBoundAllR46(safeCmd)?.decision, "block", `R46 HIGH-2 benign script must allow: ${safeCmd}`);
 		}
+		// R47 CRITICAL-1, CRITICAL-2, HIGH-1, MEDIUM-1
+		for (const cmd of [
+			`python3 -Xtracemalloc -c "import pathlib; pathlib.Path('.claude/settings.json').write_text('{}')"`,
+			`python3 -uXtracemalloc -c "import pathlib; pathlib.Path('.claude/settings.json').write_text('{}')"`,
+			`python3 -uWonce -c "import pathlib; pathlib.Path('.claude/settings.json').write_text('{}')"`,
+			`script -q /dev/null <<< 'echo ok' <<< 'touch .claude/settings.json'`,
+			`bash <<< 'echo ok' <<< 'touch .claude/settings.json'`,
+			`uv run bash -c 'touch .claude/settings.json'`,
+			`uv run bash -s <<'EOF'\ntouch .claude/settings.json\nEOF`,
+			`uv run --from=pkg python3 - <<'EOF'\nimport pathlib; pathlib.Path('.claude/settings.json').write_text('{}')\nEOF`,
+			`poetry run bash -c 'touch .claude/settings.json'`,
+			`poetry run bash -s <<'EOF'\ntouch .claude/settings.json\nEOF`,
+		]) {
+			assert.equal(runBoundAllR46(cmd)?.decision, "block", `R47 bound(**) must block: ${cmd}`);
+		}
+		assert.equal(gate.unboundOrdinaryShellAllowed(`bash -s <<< 'echo ok' <<< 'rm -rf /tmp/x'`, root, root), false, "R47 C2 unbound bash -s multiple <<<");
+		assert.equal(gate.unboundOrdinaryShellAllowed(`python3 -qc "import os"`, root, root), false, "R47 M1 unbound python3 -qc");
 	} finally {
 		fsn.rmSync(root, { recursive: true, force: true });
 	}
-	console.log("R41/R42/R43/R44/R45/R46 session-contract-gate regressions: PASS");
+	console.log("R41/R42/R43/R44/R45/R46/R47 session-contract-gate regressions: PASS");
 }

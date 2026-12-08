@@ -20,7 +20,7 @@ const DYNAMIC_SHELL = [
 	/(?:^|[;&|]\s*)[A-Za-z_][A-Za-z0-9_]*\s*=/,
 	/\b(?:eval|xargs)\b/i,
 	/\b(?:sh|bash|rbash|zsh|dash|ksh|fish)\s+-[A-Za-z]*c\b/i,
-	/\b(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?|py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?|perl|ruby|php|pwsh|powershell)\s+(?:(?:-[23](?:\.\d+)?(?:-(?:32|64))?|-[WXQrC]\s+\S+|-[WXQ]\S+|--(?:check-hash-based-pycs|require|import|loader|experimental-loader|conditions|env-file|env-file-if-exists|redirect-warnings|diagnostic-dir|title|max-old-space-size|input-type)\s+\S+|-[A-Za-z]+|--[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:(?:-[A-BD-PR-VYZabdefghijklmnoprstuvyz]*e|-p|--eval|--print|--execute|--command|-[A-Za-z]*Command)\b|-[A-BD-PR-VYZabdefghijklmnoprstuvyz]*c\S*)/i,
+	/\b(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?|perl|ruby|php|pwsh|powershell)\s+(?:(?:-[rC]\s+\S+|--(?:require|import|loader|experimental-loader|conditions|env-file|env-file-if-exists|redirect-warnings|diagnostic-dir|title|max-old-space-size|input-type)\s+\S+|-[A-Za-z]+|--[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:(?:-[A-Za-z]*e|-p|--eval|--print|--execute|--command|-[A-Za-z]*Command)\b|-[A-Za-z]*c\S*)/i,
 	/\\(?:[0-7]{1,3}|x[0-9a-f]{2})/i,
 ];
 const SHELL_INTERPRETERS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);
@@ -546,9 +546,46 @@ function requestedWorkdirIssue(toolInput, cwd) {
 	return requested === actual ? null : "mismatch";
 }
 
+function pythonInlineCodeCommand(source) {
+	for (const statement of splitStatements(source)) {
+		const tokens = shellTokens(statement);
+		for (let i = 0; i < tokens.length; i += 1) {
+			const head = path.basename(String(tokens[i] || "").replace(/^['"]|['"]$/g, ""));
+			if (!/^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head)) continue;
+			for (let k = i + 1; k < tokens.length; k += 1) {
+				const tok = String(tokens[k] || "");
+				if (tok === "--") break;
+				if (tok === "--check-hash-based-pycs") { k += 1; continue; }
+				if (tok.startsWith("--check-hash-based-pycs=")) continue;
+				if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(tok)) continue;
+				if (tok === "--command") return true;
+				if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
+					let stopPy = false;
+					for (let pos = 1; pos < tok.length; pos += 1) {
+						const ch = tok[pos];
+						if (ch === "W" || ch === "X" || ch === "Q") {
+							if (pos + 1 >= tok.length && k + 1 < tokens.length) k += 1;
+							break;
+						}
+						if (ch === "c") return true;
+						if (ch === "m") {
+							stopPy = true;
+							break;
+						}
+					}
+					if (stopPy) break;
+					continue;
+				}
+				if (!tok.startsWith("-")) break;
+			}
+		}
+	}
+	return false;
+}
+
 function unsafeShellCommand(command) {
 	const source = String(command || "").trim();
-	return inlineShellExecution(source) || NESTED_RUNTIME.test(source) || DYNAMIC_SHELL.some((pattern) => pattern.test(source));
+	return inlineShellExecution(source) || pythonInlineCodeCommand(source) || NESTED_RUNTIME.test(source) || DYNAMIC_SHELL.some((pattern) => pattern.test(source));
 }
 
 function nestedModelRuntimeCommand(command) {

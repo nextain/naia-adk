@@ -324,7 +324,13 @@ function tokenizeSegment(segmentText) {
 			if (ch === "\\" && quote === '"' && (segmentText[i + 1] === "\n" || (segmentText[i + 1] === "\r" && segmentText[i + 2] === "\n"))) {
 				i += segmentText[i + 1] === "\r" ? 2 : 1;
 			} else if (ch === "\\" && quote === '"' && i + 1 < segmentText.length) {
-				cur += segmentText[++i];
+				const next = segmentText[i + 1];
+				if (next === '"' || next === "\\" || next === "$" || next === "`") {
+					cur += next;
+					i++;
+				} else {
+					cur += ch;
+				}
 			} else if (ch === quote) {
 				quote = null;
 			} else {

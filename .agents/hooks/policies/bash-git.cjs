@@ -141,7 +141,39 @@ function joinDir(base, next) {
 	return path.isAbsolute(next) ? path.normalize(next) : path.join(base || ".", next);
 }
 
-const GIT_PASSTHROUGH_PIPE_FILTERS = new Set(["cat", "tee", "tr", "sed", "head", "tail", "sort", "uniq", "grep", "awk", "cut"]);
+const GIT_PASSTHROUGH_PIPE_FILTERS = new Set(["cat", "tee", "tr", "sed", "head", "tail", "sort", "uniq", "grep", "awk", "cut", "pv"]);
+
+function gitUnescapePrintfText(s) {
+	return String(s || "").replace(/\\(?:([nrtabefv\\'"?])|x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (_, ch, hex, oct) => {
+		if (hex) return String.fromCharCode(parseInt(hex, 16));
+		if (oct) return String.fromCharCode(parseInt(oct, 8));
+		return ({ n: "\n", r: "\r", t: "\t", a: "\x07", b: "\b", e: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" })[ch] ?? ch;
+	});
+}
+
+function gitFormatPrintfPayload(tokens) {
+	let idx = 1;
+	if (tokens[idx] === "-v") idx += 2;
+	if (tokens[idx] === "--") idx += 1;
+	const fmt = String(tokens[idx] || "");
+	const rest = tokens.slice(idx + 1);
+	if (!rest.length) return gitUnescapePrintfText(fmt);
+	let argIdx = 0;
+	const out = [];
+	do {
+		const startArg = argIdx;
+		const rendered = fmt.replace(/%%|%([sb])|\\(?:([nrtabefv\\'"?])|x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (m, spec, ch, hex, oct) => {
+			if (m === "%%") return "%";
+			if (spec === "s" || spec === "b") return argIdx < rest.length ? gitUnescapePrintfText(rest[argIdx++]) : "";
+			if (hex) return String.fromCharCode(parseInt(hex, 16));
+			if (oct) return String.fromCharCode(parseInt(oct, 8));
+			return ({ n: "\n", r: "\r", t: "\t", a: "\x07", b: "\b", e: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" })[ch] ?? ch;
+		});
+		out.push(rendered);
+		if (argIdx === startArg) break;
+	} while (argIdx < rest.length);
+	return out.join("");
+}
 
 function gitShellQuoteTok(t) {
 	return /^[A-Za-z0-9_@%+=:,./-]+$/.test(t) ? t : `'${String(t).replace(/'/g, `'\\''`)}'`;
@@ -162,8 +194,21 @@ function gitExtractPipedPayload(clauses, cIdx) {
 		const prevTokens = gitStripGroupTokens(rawPrev);
 		if (!prevTokens.length) continue;
 		const prevHead = path.basename(prevTokens[0] || "").toLowerCase();
-		if (prevHead === "echo" || prevHead === "printf") {
-			const payload = prevTokens.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
+		if (prevHead === "echo") {
+			let idx = 1;
+			let interpretEscapes = false;
+			while (idx < prevTokens.length && /^-[neE]+$/.test(prevTokens[idx])) {
+				if (prevTokens[idx].includes("e")) interpretEscapes = true;
+				if (prevTokens[idx].includes("E")) interpretEscapes = false;
+				idx++;
+			}
+			const raw = prevTokens.slice(idx).join(" ");
+			const payload = interpretEscapes ? gitUnescapePrintfText(raw) : raw;
+			if (payload) return { payload };
+			return null;
+		}
+		if (prevHead === "printf") {
+			const payload = gitFormatPrintfPayload(prevTokens);
 			if (payload) return { payload };
 			return null;
 		}
@@ -624,14 +669,33 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 					const fl = tokens[k];
 					if (fl === "--") break;
 					if (isPy) {
+						if (fl === "--check-hash-based-pycs" && k + 1 < tokens.length) { k++; continue; }
+						if (fl.startsWith("--check-hash-based-pycs=")) continue;
 						if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(fl)) continue;
-						if ((fl === "-c" || /^-(?!-)[A-Za-z]*c$/.test(fl)) && k + 1 < tokens.length) {
-							scriptPayloads.push(tokens[++k]);
+						if (fl.startsWith("-") && !fl.startsWith("--") && fl.length > 1) {
+							let stopPy = false;
+							for (let pos = 1; pos < fl.length; pos++) {
+								const ch = fl[pos];
+								if (ch === "W" || ch === "X" || ch === "Q") {
+									if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
+									break;
+								}
+								if (ch === "c") {
+									const attached = fl.slice(pos + 1);
+									if (attached) scriptPayloads.push(attached);
+									else if (k + 1 < tokens.length) scriptPayloads.push(tokens[++k]);
+									stopPy = true;
+									break;
+								}
+								if (ch === "m") {
+									stopPy = true;
+									break;
+								}
+							}
+							if (stopPy) break;
 							continue;
 						}
-						const pyAtt = fl.match(/^-(?!-)[A-Za-z]*c([\s\S]+)$/);
-						if (pyAtt) { scriptPayloads.push(pyAtt[1]); continue; }
-						if (/^(?:-W|-X|-Q|--check-hash-based-pycs)$/.test(fl) && k + 1 < tokens.length) { k++; continue; }
+						if (!fl.startsWith("-")) break;
 					} else {
 						if (head === "deno" && fl === "eval") {
 							let evalIdx = k + 1;

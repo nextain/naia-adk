@@ -6,6 +6,40 @@ const {duplicateCodeFile}=require("./edit.js");
 const {DEFAULT_ARTIFACT_EXTENSIONS,DEFAULT_ARTIFACT_SCRIPT_DIRS,ARTIFACT_DRIFT_MESSAGE,loadArtifactExtensions,loadArtifactScriptDirs,isArtifactProducerScript,splitShellSegments,tokenizeSegment,unwrapGroupingTokens,expandShellVars,expandHomePath,matchArtifactToken}=require("./bash-artifact-context.cjs");
 const {DIRECT_SCRIPT_EXT_RE,extractFileTransferOp,skipLeadingCommandWrappers}=require("./bash-artifact-wrappers.cjs");
 const {extractScriptFromTokens,checkScriptGitStatus}=require("./bash-artifact-scripts.cjs");
+const ARTIFACT_PASSTHROUGH_PIPE_FILTERS = new Set(["tee", "tr", "sed", "head", "tail", "pv"]);
+
+function unescapeArtifactPrintfText(s) {
+	return String(s || "").replace(/\\(?:([nrtabefv\\'"?])|x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (_, ch, hex, oct) => {
+		if (hex) return String.fromCharCode(parseInt(hex, 16));
+		if (oct) return String.fromCharCode(parseInt(oct, 8));
+		return ({ n: "\n", r: "\r", t: "\t", a: "\x07", b: "\b", e: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" })[ch] ?? ch;
+	});
+}
+
+function formatArtifactPrintfPayload(tokens) {
+	let idx = 1;
+	if (tokens[idx] === "-v") idx += 2;
+	if (tokens[idx] === "--") idx += 1;
+	const fmt = String(tokens[idx] || "");
+	const rest = tokens.slice(idx + 1);
+	if (!rest.length) return unescapeArtifactPrintfText(fmt);
+	let argIdx = 0;
+	const out = [];
+	do {
+		const startArg = argIdx;
+		const rendered = fmt.replace(/%%|%([sb])|\\(?:([nrtabefv\\'"?])|x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (m, spec, ch, hex, oct) => {
+			if (m === "%%") return "%";
+			if (spec === "s" || spec === "b") return argIdx < rest.length ? unescapeArtifactPrintfText(rest[argIdx++]) : "";
+			if (hex) return String.fromCharCode(parseInt(hex, 16));
+			if (oct) return String.fromCharCode(parseInt(oct, 8));
+			return ({ n: "\n", r: "\r", t: "\t", a: "\x07", b: "\b", e: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" })[ch] ?? ch;
+		});
+		out.push(rendered);
+		if (argIdx === startArg) break;
+	} while (argIdx < rest.length);
+	return out.join("");
+}
+
 /**
  * uncommittedArtifact — block producing build/asset artifacts (.nva, .exe, .msi,
  * .dmg, .AppImage, .apk, .vrm, or configured extensions) from an uncommitted
@@ -99,10 +133,27 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 				finishSegment();
 				continue;
 			}
-			const echoArgs = tokens.slice(1).filter((t) => !t.startsWith("-"));
+			let echoArgs;
+			if (tokens[0] === "printf") {
+				const formatted = formatArtifactPrintfPayload(tokens);
+				echoArgs = formatted ? [formatted] : [];
+			} else {
+				let eIdx = 1;
+				let interpretEscapes = false;
+				while (eIdx < tokens.length && /^-[neE]+$/.test(tokens[eIdx])) {
+					if (tokens[eIdx].includes("e")) interpretEscapes = true;
+					if (tokens[eIdx].includes("E")) interpretEscapes = false;
+					eIdx++;
+				}
+				echoArgs = tokens.slice(eIdx).map((t) => (interpretEscapes ? unescapeArtifactPrintfText(t) : t));
+			}
 			for (const tok of echoArgs) {
 				const matched = matchArtifactToken(tok, artifactExts);
 				if (matched) allArtifacts.push(matched);
+				for (const part of tok.split(/\s+/)) {
+					const partHit = matchArtifactToken(part, artifactExts);
+					if (partHit) allArtifacts.push(partHit);
+				}
 			}
 			const candidates = [];
 			for (const tok of echoArgs) {
@@ -116,7 +167,7 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 			continue;
 		}
 
-		// Handle cat <file> | ... so piped script files are inspected by downstream stdin runners
+		// Handle cat <file> | ... (or passthrough `| cat | ...`) so piped script files/payloads are inspected by downstream stdin runners
 		if (tokens[0] === "cat" && seg.sep === "|") {
 			const catCandidates = [];
 			const catBodies = Array.isArray(seg.heredocs) ? [...seg.heredocs] : [];
@@ -135,7 +186,16 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 					}
 				} catch { /* ignore unreadable */ }
 			}
-			finishSegment([], catCandidates, catBodies);
+			if (prevSep === "|" && catCandidates.length === 0 && catBodies.length === 0) {
+				finishSegment(pipedEchoStrings, pipedScriptCandidates, pipedHeredocBodies);
+			} else {
+				finishSegment([], catCandidates, catBodies);
+			}
+			continue;
+		}
+
+		if (prevSep === "|" && seg.sep === "|" && ARTIFACT_PASSTHROUGH_PIPE_FILTERS.has(path.basename(tokens[0] || "").toLowerCase())) {
+			finishSegment(pipedEchoStrings, pipedScriptCandidates, pipedHeredocBodies);
 			continue;
 		}
 
@@ -286,6 +346,13 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 		const extracted = extractScriptFromTokens(tokens, effectiveCwd, extractCtx);
 		if (extracted) {
 			if (extracted.inlineCommand) {
+				for (const part of String(extracted.inlineCommand).split(/\s+/)) {
+					const partHit = matchArtifactToken(part, artifactExts);
+					if (partHit) {
+						segArtifacts.push(partHit);
+						allArtifacts.push(partHit);
+					}
+				}
 				const nested = uncommittedArtifact(
 					extracted.inlineCommand,
 					{ ...(data || {}), cwd: effectiveCwd },
@@ -293,6 +360,13 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 					depth + 1,
 				);
 				if (nested) return nested;
+				if (extracted.inlineCode && extracted.inlineCode.endsWith("<<<")) {
+					inlineOrStdinToCheck.push({
+						label: `<stdin:${extracted.inlineCode}>`,
+						state: "uncommitted-stdin",
+						segArtifacts,
+					});
+				}
 			}
 			if (extracted.stdinProgram && prevSep === "|" && pipedEchoStrings.length > 0) {
 				const pipedCmd = pipedEchoStrings.join(" ");

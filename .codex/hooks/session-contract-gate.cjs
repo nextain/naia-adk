@@ -1305,10 +1305,33 @@ function inlineScriptCode(tokens) {
 		const tok = String(tokens[i] || "");
 		if (tok === "--") break;
 		if (VERSIONED_PYTHON_RE.test(head)) {
-			if (tok === "-c" || /^-[A-Za-z]*c$/.test(tok)) { if (i + 1 < tokens.length) snippets.push(String(tokens[++i])); continue; }
-			const pyBundled = tok.match(/^-([A-Za-z]*?)c(.+)$/);
-			if (pyBundled) { snippets.push(pyBundled[2]); continue; }
-			if (tok === "-W" || tok === "-X" || tok === "-Q" || tok === "--check-hash-based-pycs") { if (i + 1 < tokens.length) i += 1; continue; }
+			if (tok === "--check-hash-based-pycs") { if (i + 1 < tokens.length) i += 1; continue; }
+			if (tok.startsWith("--check-hash-based-pycs=")) continue;
+			if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(tok)) continue;
+			if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
+				let stopPy = false;
+				for (let pos = 1; pos < tok.length; pos += 1) {
+					const ch = tok[pos];
+					if (ch === "W" || ch === "X" || ch === "Q") {
+						if (pos + 1 >= tok.length && i + 1 < tokens.length) i += 1;
+						break;
+					}
+					if (ch === "c") {
+						const attached = tok.slice(pos + 1);
+						if (attached) snippets.push(attached);
+						else if (i + 1 < tokens.length) snippets.push(String(tokens[++i]));
+						stopPy = true;
+						break;
+					}
+					if (ch === "m") {
+						stopPy = true;
+						break;
+					}
+				}
+				if (stopPy) break;
+				continue;
+			}
+			if (!tok.startsWith("-")) break;
 		} else if (head === "node" || head === "nodejs" || head === "bun" || head === "deno" || head === "tsx" || head === "ts-node" || head === "ts-node-esm") {
 			if (head === "deno" && tok === "eval") {
 				let evalIdx = i + 1;
@@ -2770,7 +2793,7 @@ const SHELL_INTERPRETERS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh",
 const WRAPPER_HEADS = new Set([
 	"command", "env", "chrt", "nice", "nohup", "stdbuf", "timeout", "ionice", "exec", "builtin", "time",
 	"setsid", "busybox", "toybox", "sudo", "doas", "flock", "xargs", "systemd-run",
-	"script", "watch", "daemonize", "start-stop-daemon", "taskset",
+	"script", "watch", "daemonize", "start-stop-daemon", "taskset", "uv", "poetry",
 ]);
 const FAIL_CLOSED_LAUNCHERS = new Set(["tmux", "screen", "runuser"]);
 const SHELL_RESERVED_TOKENS = new Set([
@@ -2856,6 +2879,82 @@ function wrapperFlagTakesValue(head, flag) {
 	return Boolean(opts && opts.has(flag));
 }
 
+const UV_GLOBAL_VALUE_OPTS = new Set([
+	"--directory", "--project", "--cache-dir", "--python-preference", "--python-fetch",
+	"--config-file", "--color", "--allow-insecure-host",
+]);
+const UV_RUN_VALUE_OPTS = new Set([
+	"--from", "--with", "--with-editable", "--with-requirements", "--python", "-p",
+	"--directory", "--project", "--index", "--default-index", "--extra-index-url",
+	"--find-links", "-f", "--env-file", "--index-url", "-i", "--index-strategy",
+	"--keyring-provider", "--resolution", "--prerelease", "--fork-strategy",
+	"--exclude-newer", "--config-setting", "-C", "--extra", "--group", "--only-group",
+	"--no-group", "--script", "--gui-script", "--module", "-m", "--cache-dir",
+	"--config-file", "--color", "--allow-insecure-host", "--python-preference",
+	"--python-fetch", "--link-mode",
+]);
+const POETRY_VALUE_OPTS = new Set(["-C", "--directory", "-P", "--project"]);
+
+function peelUvOrPoetryRun(head, args) {
+	let idx = 0;
+	const peeledChdirs = [];
+	const globalValOpts = head === "uv" ? UV_GLOBAL_VALUE_OPTS : POETRY_VALUE_OPTS;
+	const runValOpts = head === "uv" ? UV_RUN_VALUE_OPTS : POETRY_VALUE_OPTS;
+	while (idx < args.length) {
+		const tok = String(args[idx] || "");
+		if (tok === "--") return null;
+		if (!tok.startsWith("-")) break;
+		if ((tok === "--directory" || (head === "poetry" && tok === "-C")) && idx + 1 < args.length) {
+			peeledChdirs.push(String(args[idx + 1]));
+			idx += 2;
+			continue;
+		}
+		if (tok.startsWith("--directory=")) {
+			peeledChdirs.push(tok.slice("--directory=".length));
+			idx += 1;
+			continue;
+		}
+		if (head === "poetry" && tok.startsWith("-C") && tok.length > 2) {
+			peeledChdirs.push(tok.slice(2));
+			idx += 1;
+			continue;
+		}
+		if (globalValOpts.has(tok) && idx + 1 < args.length) {
+			idx += 2;
+			continue;
+		}
+		idx += 1;
+	}
+	if (idx >= args.length || String(args[idx] || "") !== "run") return null;
+	idx += 1;
+	while (idx < args.length) {
+		const tok = String(args[idx] || "");
+		if (tok === "--") { idx += 1; break; }
+		if (!tok.startsWith("-")) break;
+		if ((tok === "--directory" || (head === "poetry" && tok === "-C")) && idx + 1 < args.length) {
+			peeledChdirs.push(String(args[idx + 1]));
+			idx += 2;
+			continue;
+		}
+		if (tok.startsWith("--directory=")) {
+			peeledChdirs.push(tok.slice("--directory=".length));
+			idx += 1;
+			continue;
+		}
+		if (head === "poetry" && tok.startsWith("-C") && tok.length > 2) {
+			peeledChdirs.push(tok.slice(2));
+			idx += 1;
+			continue;
+		}
+		if (runValOpts.has(tok) && idx + 1 < args.length) {
+			idx += 2;
+			continue;
+		}
+		idx += 1;
+	}
+	return { rest: args.slice(idx), chdirs: peeledChdirs };
+}
+
 function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignments = null, meta = null) {
 	let rest = cleanStatementTokens(tokens);
 	let bareScript = false;
@@ -2868,6 +2967,14 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 		if (!rest.length) break;
 		const head = commandHead(rest[0]);
 		if (!WRAPPER_HEADS.has(head)) break;
+		if (head === "uv" || head === "poetry") {
+			const peeled = peelUvOrPoetryRun(head, rest.slice(1));
+			if (!peeled) break;
+			if (Array.isArray(peeledHeads)) peeledHeads.push(head);
+			if (Array.isArray(chdirs)) chdirs.push(...peeled.chdirs);
+			rest = peeled.rest;
+			continue;
+		}
 		const savedWrapperTokens = head === "script" ? rest.slice() : null;
 		const scriptPrePositionals = [];
 		const wrapperOutputsLen = (meta && Array.isArray(meta.wrapperOutputs)) ? meta.wrapperOutputs.length : 0;
@@ -3429,17 +3536,26 @@ function inlineShellProgram(tokens) {
 	return null;
 }
 
-function hereStringShellProgram(tokens) {
-	if (!tokens.length) return null;
+function hereStringShellPrograms(tokens) {
+	if (!tokens.length) return [];
 	const head = commandHead(tokens[0]);
-	if (!SHELL_INTERPRETERS.has(head) && head !== "at" && head !== "batch" && head !== "script") return null;
+	if (!SHELL_INTERPRETERS.has(head) && head !== "at" && head !== "batch" && head !== "script") return [];
+	const payloads = [];
 	for (let index = 1; index < tokens.length; index += 1) {
 		const token = String(tokens[index]);
-		if (/^\d*<<<$/.test(token) && index + 1 < tokens.length) return String(tokens[index + 1]);
+		if (/^\d*<<<$/.test(token) && index + 1 < tokens.length) {
+			payloads.push(String(tokens[++index]));
+			continue;
+		}
 		const glued = token.match(/^\d*<<<([\s\S]+)$/);
-		if (glued) return glued[1];
+		if (glued) payloads.push(glued[1]);
 	}
-	return null;
+	return payloads;
+}
+
+function hereStringShellProgram(tokens) {
+	const payloads = hereStringShellPrograms(tokens);
+	return payloads.length > 0 ? payloads[payloads.length - 1] : null;
 }
 
 /**
@@ -3468,7 +3584,7 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 		const head = tokens.length > 0 ? commandHead(tokens[0]) : "";
 		const subs = extractCommandSubstitutions(raw);
 		const program = tokens.length > 0 ? inlineShellProgram(tokens) : null;
-		const hereProgram = tokens.length > 0 ? hereStringShellProgram(tokens) : null;
+		const herePrograms = tokens.length > 0 ? hereStringShellPrograms(tokens) : [];
 		const evalBody = (tokens.length > 0 && head === "eval" && tokens.length > 1)
 			? (tokens[1] === "--" ? tokens.slice(2) : tokens.slice(1)).join(" ").trim()
 			: "";
@@ -3480,7 +3596,7 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 			/^(?:-exec|-execdir|-ok|-okdir|-fprint|-fprint0|-fprintf|-fls)$/.test(String(tok || "")),
 		);
 		const launcherBlocked = tokens.length > 0 && FAIL_CLOSED_LAUNCHERS.has(head);
-		const depthExceeded = depth >= 4 && Boolean(subs.length > 0 || program || hereProgram || evalBody || unwrapMeta.subCommands.length > 0);
+		const depthExceeded = depth >= 4 && Boolean(subs.length > 0 || program || herePrograms.length > 0 || evalBody || unwrapMeta.subCommands.length > 0);
 		const unresolved = unwrapMeta.unresolved || shellReadsStdin(raw, tokens) || scriptInterpreterReadsStdin(raw, tokens) || depthExceeded || xargsMutating || findExecOrWrite || launcherBlocked;
 		const wrapperOutputs = unwrapMeta.wrapperOutputs.map((w) => ({
 			target: w.target,
@@ -3497,7 +3613,7 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 			if (program) {
 				results.push(...collectUnwrappedStatements(program, depth + 1, chdirs));
 			}
-			if (hereProgram) {
+			for (const hereProgram of herePrograms) {
 				results.push(...collectUnwrappedStatements(hereProgram, depth + 1, chdirs));
 			}
 			if (evalBody) {

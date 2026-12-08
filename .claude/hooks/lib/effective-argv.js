@@ -324,7 +324,82 @@ function sourceFile(word, dir, root, dirKnown = true, shellPath = process.env.PA
 }
 
 const MULTICALL_BINARIES = ["busybox", "toybox"];
-const ARGV_WRAPPERS = new Set(["sudo", "doas", "nohup", "time", "env", "exec", "command", "stdbuf", "nice", "ionice", "setsid", "chronic", "caffeinate", "systemd-run", "xargs", "timeout", "flock", "unbuffer", "builtin", "taskset", "daemonize", "start-stop-daemon", ...MULTICALL_BINARIES]);
+const ARGV_WRAPPERS = new Set(["sudo", "doas", "nohup", "time", "env", "exec", "command", "stdbuf", "nice", "ionice", "setsid", "chronic", "caffeinate", "systemd-run", "xargs", "timeout", "flock", "unbuffer", "builtin", "taskset", "daemonize", "start-stop-daemon", "uv", "poetry", ...MULTICALL_BINARIES]);
+const UV_GLOBAL_VALUE_OPTS = new Set([
+	"--directory", "--project", "--cache-dir", "--python-preference", "--python-fetch",
+	"--config-file", "--color", "--allow-insecure-host",
+]);
+const UV_RUN_VALUE_OPTS = new Set([
+	"--from", "--with", "--with-editable", "--with-requirements", "--python", "-p",
+	"--directory", "--project", "--index", "--default-index", "--extra-index-url",
+	"--find-links", "-f", "--env-file", "--index-url", "-i", "--index-strategy",
+	"--keyring-provider", "--resolution", "--prerelease", "--fork-strategy",
+	"--exclude-newer", "--config-setting", "-C", "--extra", "--group", "--only-group",
+	"--no-group", "--script", "--gui-script", "--module", "-m", "--cache-dir",
+	"--config-file", "--color", "--allow-insecure-host", "--python-preference",
+	"--python-fetch", "--link-mode",
+]);
+const POETRY_VALUE_OPTS = new Set(["-C", "--directory", "-P", "--project"]);
+
+function peelUvOrPoetryRun(head, args) {
+	let idx = 0;
+	const chdirs = [];
+	const globalValOpts = head === "uv" ? UV_GLOBAL_VALUE_OPTS : POETRY_VALUE_OPTS;
+	const runValOpts = head === "uv" ? UV_RUN_VALUE_OPTS : POETRY_VALUE_OPTS;
+	while (idx < args.length) {
+		const tok = String(args[idx] || "");
+		if (tok === "--") return null;
+		if (!tok.startsWith("-")) break;
+		if ((tok === "--directory" || (head === "poetry" && tok === "-C")) && idx + 1 < args.length) {
+			chdirs.push(String(args[idx + 1]));
+			idx += 2;
+			continue;
+		}
+		if (tok.startsWith("--directory=")) {
+			chdirs.push(tok.slice("--directory=".length));
+			idx += 1;
+			continue;
+		}
+		if (head === "poetry" && tok.startsWith("-C") && tok.length > 2) {
+			chdirs.push(tok.slice(2));
+			idx += 1;
+			continue;
+		}
+		if (globalValOpts.has(tok) && idx + 1 < args.length) {
+			idx += 2;
+			continue;
+		}
+		idx += 1;
+	}
+	if (idx >= args.length || String(args[idx] || "") !== "run") return null;
+	idx += 1;
+	while (idx < args.length) {
+		const tok = String(args[idx] || "");
+		if (tok === "--") { idx += 1; break; }
+		if (!tok.startsWith("-")) break;
+		if ((tok === "--directory" || (head === "poetry" && tok === "-C")) && idx + 1 < args.length) {
+			chdirs.push(String(args[idx + 1]));
+			idx += 2;
+			continue;
+		}
+		if (tok.startsWith("--directory=")) {
+			chdirs.push(tok.slice("--directory=".length));
+			idx += 1;
+			continue;
+		}
+		if (head === "poetry" && tok.startsWith("-C") && tok.length > 2) {
+			chdirs.push(tok.slice(2));
+			idx += 1;
+			continue;
+		}
+		if (runValOpts.has(tok) && idx + 1 < args.length) {
+			idx += 2;
+			continue;
+		}
+		idx += 1;
+	}
+	return { rest: args.slice(idx), chdirs };
+}
 const VALUE_OPTS = {
 	timeout: /^(?:-s|--signal|-k|--kill-after)$/,
 	time: /^(?:-f|--format|-o|--output)$/,
@@ -500,6 +575,13 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		if (ASSIGN.test(t[0])) { assigns.push(t[0]); t = t.slice(1); continue; }
 		const w = path.basename(t[0]);
 		if (!ARGV_WRAPPERS.has(w)) break;
+		if (w === "uv" || w === "poetry") {
+			const peeled = peelUvOrPoetryRun(w, t.slice(1));
+			if (!peeled) break;
+			envChdirs.push(...peeled.chdirs);
+			t = peeled.rest;
+			continue;
+		}
 		t = t.slice(1);
 		let tasksetCpuList = false;
 		let tasksetPidMode = false;
@@ -5334,6 +5416,7 @@ module.exports = {
 	stripReserved,
 	MULTICALL_BINARIES,
 	ARGV_WRAPPERS,
+	peelUvOrPoetryRun,
 	VALUE_OPTS,
 	RESERVED_LEAD,
 	NOT_COMMAND,
