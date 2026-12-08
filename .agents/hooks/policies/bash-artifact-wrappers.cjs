@@ -9,8 +9,8 @@ function isShellBin(base) {
 }
 
 const PYTHON_BIN_RE = /^(?:python(?:\d+(?:\.\d+)*)?|py|pypy(?:\d+(?:\.\d+)*)?)(?:\.exe)?$/i;
-const NODE_BIN_RE = /^(?:node|nodejs|tsx|ts-node|ts-node-esm|bun)$/i;
-const OTHER_SCRIPT_BIN_RE = /^(?:ruby|perl|php|rscript|pwsh|powershell)$/i;
+const NODE_BIN_RE = /^(?:node|nodejs|tsx|ts-node|ts-node-esm|bun)(?:\.exe)?$/i;
+const OTHER_SCRIPT_BIN_RE = /^(?:ruby|perl|php|rscript|pwsh|powershell)(?:\.exe)?$/i;
 const DIRECT_SCRIPT_EXT_RE = /\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|tsx|rb|pl|ps1)$/i;
 
 const UV_TWO_ARG_FLAGS = new Set([

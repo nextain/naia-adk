@@ -2365,7 +2365,13 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			return withPreloads(undefined);
 		}
 		if (a === "-") {
-			if (inlineSnippets.length) continue;
+			if (inlineSnippets.length) {
+			if (isPhp) {
+				if (!firstFile) firstFile = a;
+				else if (SCRIPT_EXT_RE.test(a)) preloads.push({ file: a });
+			}
+			continue;
+		}
 			return withPreloads(heredocs && heredocs.length ? { text: heredocs.join("\n") } : stdinFile ? { file: stdinFile } : undefined);
 		}
 		if (a === "--") { i++; break; }
@@ -2383,7 +2389,13 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			}
 			continue;
 		}
-		if (inlineSnippets.length) continue;
+		if (inlineSnippets.length) {
+			if (isPhp) {
+				if (!firstFile) firstFile = a;
+				else if (SCRIPT_EXT_RE.test(a)) preloads.push({ file: a });
+			}
+			continue;
+		}
 		if (isNodeTest) {
 			if (prevOption) {
 				if (SCRIPT_EXT_RE.test(a)) testFiles.push(a);
@@ -2784,7 +2796,7 @@ function mentions(blob, file) {
  */
 const RUNNERS = { uv: "run", poetry: "run", pipenv: "run", pdm: "run", hatch: "run", rye: "run", pnpm: /^(?:exec|dlx)$/, yarn: "exec", npm: "exec" };
 const RUNNER_HEAD = /^(?:npx|bunx|uv|uvx|poetry|pipenv|pdm|hatch|rye|pnpm|pnpx|yarn|npm)$/;
-const PROGRAM_FILE = /\.(?:[cm]?js|[cm]?ts|py)$/i;
+const PROGRAM_FILE = /\.(?:[cm]?js|[cm]?ts|py|php|rb|pl)$/i;
 /** shebang 줄을 낱말로(env 와 -S 는 뺀다). 없으면 null. */
 function shebangLine(f) {
 	const m = (readLocal(f, "/") || "").slice(0, 300).match(/^#!\s*(.+)/);
@@ -3219,6 +3231,44 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 			if (interp && interp.text !== undefined) programText = interp.text;
 			if (/^(?:source|\.)$/.test(argv[0]) && programText && /(?:^|[\s;])(?:export|unset|declare|typeset|local|readonly|set|source|\.|[A-Za-z_]\w*=)/m.test(programText)) st.uncertain=true;
 			if (interp && interp.missing && !interp.file && interp.text === undefined) out.push({ argv: ["<unread-program>"], assigns: [], dir, clause, opaque: `실행기가 돌리는 프로그램 파일을 찾을 수 없음(${interp.missing}). 그 파일이 있는 디렉터리로 cd 한 뒤 실행할 것` });
+			if (interp && Array.isArray(interp.preloads) && interp.preloads.length) {
+				const existingTexts = new Set((interp.extra || []).map((x) => x.text));
+				if (programText !== undefined) existingTexts.add(programText);
+				const preloadExtras = [];
+				for (const p of interp.preloads) {
+					if (!p) continue;
+					if (typeof p.text === "string" && p.text && !existingTexts.has(p.text)) {
+						existingTexts.add(p.text);
+						preloadExtras.push({ text: p.text, py: !!interp.py });
+						continue;
+					}
+					if (p.file) {
+						const pPath = resolvePathWord(p.file, dir, root, dirKnown)
+							|| (!dirKnown && !/[$`*?[\]{}]/.test(p.file) && !/^[~/]/.test(p.file) ? resolvePathWord(p.file, dir, root, true) : null);
+						let pText = null;
+						if (pPath && written.has(pPath)) {
+							const wt = written.get(pPath);
+							if (typeof wt === "string") pText = wt;
+							else if (wt === null) {
+								const by = writtenBy.get(pPath);
+								if (!by || !by.known || GATED_SIGNAL.test(by.blob) || commandShaped(by.refs)) {
+									out.push({ argv: ["<unread-program>"], assigns: [], dir, clause, opaque: `같은 명령이 쓰고 곧바로 실행하는 파일. 쓰는 명령과 실행하는 명령을 나눌 것(${p.file})` });
+								}
+							}
+						} else if (pPath) {
+							const foundP = [pPath, ...[".js", ".mjs", ".cjs", ".ts", ".py", ".php", ".rb", ".pl"].map((x) => pPath + x)].find((f) => require("fs").existsSync(f));
+							if (foundP) pText = readLocal(foundP, "/");
+						}
+						if (typeof pText === "string" && pText && !existingTexts.has(pText)) {
+							existingTexts.add(pText);
+							preloadExtras.push({ text: pText, py: !!interp.py || /\.py$/i.test(pPath || p.file) });
+						}
+					}
+				}
+				if (preloadExtras.length) {
+					interp.extra = [...(interp.extra || []), ...preloadExtras];
+				}
+			}
 			if (interp && interp.extra && interp.extra.length) {
 				if (depth >= 4) {
 					out.push({ argv: ["<depth-exceeded>"], assigns: [], dir, dirKnown, clause, opaque: "중첩 깊이가 한도를 넘음(depth >= 4)", raw: interp.extra.map((x) => x.text).join("\n") });
@@ -4608,12 +4658,12 @@ function extractClauseStdinBodies(rawClause, cwd) {
 	return bodies;
 }
 
-function inspectCodeForDetachedWorker(code, effectiveDetach) {
+function inspectCodeForDetachedWorker(code, effectiveDetach, backtickExecLang = false) {
 	if (!code) return null;
 	const hasSpawnApi =
 		/\b(?:child_process|spawn|spawnSync|exec|execSync|execFile|execFileSync|shell_exec|proc_open|popen|passthru|pcntl_exec|system(?=\s*\()|subprocess\.(?:Popen|run|call|check_call|check_output)|os\.(?:system|popen|spawn\w*)|Kernel\.spawn|Process\.spawn)\b/.test(
 			code,
-		);
+		) || (backtickExecLang && /`[^`]*\b(?:agy|codex|claude|muse|opencode)\b[^`]*`/.test(code));
 	if (!hasSpawnApi) return null;
 
 	const inlineDetach =
@@ -4665,19 +4715,21 @@ function detectInterpreterDetachedWorker(argv, effectiveDetach, cwd, assigns = [
 	const envPreloads = extractEnvPreloads(assigns);
 	const interp = Array.isArray(argv) && argv.length >= 2 ? interpreterProgram(argv) : null;
 	if (!interp && !envPreloads.preloads.length && !envPreloads.unresolved) return null;
+	const headBase = path.basename(String(argv?.[0] || "")).toLowerCase().replace(/\.exe$/, "");
+	const backtickExecLang = /^(?:php|ruby|perl)$/.test(headBase);
 	if (interp?.text) {
-		const hit = inspectCodeForDetachedWorker(interp.text, effectiveDetach);
+		const hit = inspectCodeForDetachedWorker(interp.text, effectiveDetach, backtickExecLang);
 		if (hit) return hit;
 	}
 	const allPreloads = [...(interp?.preloads || []), ...envPreloads.preloads];
 	for (const preload of allPreloads) {
 		if (preload.text !== undefined) {
-			const hit = inspectCodeForDetachedWorker(preload.text, effectiveDetach);
+			const hit = inspectCodeForDetachedWorker(preload.text, effectiveDetach, backtickExecLang);
 			if (hit) return hit;
 		} else if (preload.file) {
 			const loaded = readLocalPreloadScript(preload.file, cwd);
 			if (loaded) {
-				const hit = inspectCodeForDetachedWorker(loaded.text, effectiveDetach);
+				const hit = inspectCodeForDetachedWorker(loaded.text, effectiveDetach, backtickExecLang);
 				if (hit) return hit;
 			} else if (effectiveDetach && envPreloads.preloads.includes(preload)) {
 				return { worker: `preload(${preload.file})`, detach: effectiveDetach };

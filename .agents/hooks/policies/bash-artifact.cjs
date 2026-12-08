@@ -300,7 +300,12 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 				segArtifacts.push(extraHit);
 				allArtifacts.push(extraHit);
 			}
-			const nested = uncommittedArtifact(extraCmd, { ...(data || {}), cwd: wrapperCwd }, opts, depth + 1);
+			const nested = uncommittedArtifact(
+				extraCmd,
+				{ ...(data || {}), cwd: wrapperCwd, tool_input: undefined },
+				{ ...(opts || {}), cwd: wrapperCwd },
+				depth + 1,
+			);
 			if (nested) return nested;
 		}
 

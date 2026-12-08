@@ -487,6 +487,19 @@ for (const cmd of [
 		null,
 		"R52 M1: quoted <<< must not trigger remote-identity block",
 	);
+
+	// R53 CRITICAL-3: positional PHP script (including attached -d) and bundled sudo flags with heredoc
+	for (const cmd of [
+		`php r52-create.php`,
+		`php -ddisplay_errors=1 r52-create.php`,
+		`sudo -nR /chroot python3 <<'EOF'\nimport os\nos.system("gh repo create nextain/r53-test --public")\nEOF`,
+		`sudo -nu root python3 <<'EOF'\nimport os\nos.system("gh repo create nextain/r53-test --public")\nEOF`,
+	]) {
+		assert.ok(
+			core.evaluate({ command: cmd, cwd: privRepo, deps })?.decision === "block",
+			`R53 C3 must block: ${cmd}`,
+		);
+	}
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

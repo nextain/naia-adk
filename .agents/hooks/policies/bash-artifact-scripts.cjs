@@ -311,7 +311,7 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 
 	if (NODE_BIN_RE.test(cmdBase)) {
 		idx++;
-		if (cmdBase.toLowerCase() === "bun" && tokens[idx] === "run") idx++;
+		if (cmdBase.toLowerCase().replace(/\.exe$/, "") === "bun" && tokens[idx] === "run") idx++;
 		const preloadScripts = [];
 		const PRELOAD_FLAG_SET = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "--preload"]);
 		const PRELOAD_EQ_RE = /^(?:--require|--import|--loader|--experimental-loader|--preload)=(.+)$/;
@@ -391,7 +391,7 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 		return attachPreloads(null);
 	}
 
-	if (cmdBase.toLowerCase() === "deno") {
+	if (cmdBase.toLowerCase().replace(/\.exe$/, "") === "deno") {
 		idx++;
 		if (tokens[idx] === "run") idx++;
 		let denoHere = false;
@@ -546,7 +546,7 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 	}
 
 	if (OTHER_SCRIPT_BIN_RE.test(cmdBase)) {
-		const lowerBase = cmdBase.toLowerCase();
+		const lowerBase = cmdBase.toLowerCase().replace(/\.exe$/, "");
 		const isPhp = lowerBase === "php";
 		const isRubyPerl = lowerBase === "ruby" || lowerBase === "perl";
 		const isPwsh = lowerBase === "pwsh" || lowerBase === "powershell";

@@ -2684,12 +2684,26 @@ function classifyBaselineSudo(command, cwd) {
 				const opt = t[0];
 				if (opt === "--") { t = t.slice(1); break; }
 				const valRe = VALUE_OPTS[w];
-				const isValOpt = !!(valRe && valRe.test(opt));
+				let isValOpt = !!(valRe && valRe.test(opt));
+				if ((w === "sudo" || w === "doas") && !opt.startsWith("--") && opt.length > 1) {
+					const valChars = w === "sudo" ? /[ugCDhprtTUR]/ : /[uC]/;
+					for (let pos = 1; pos < opt.length; pos++) {
+						const ch = opt[pos];
+						if (valChars.test(ch)) {
+							if (pos + 1 >= opt.length) isValOpt = true;
+							break;
+						}
+						if (w === "sudo") {
+							if (ch === "l") sudoSawList = true;
+							if (ch === "i" || ch === "s" || ch === "e") sudoSawUnsafeOpt = true;
+						}
+					}
+				}
 				if (w === "sudo" || w === "doas") {
 					if (/^(?:-V|--version|--help)$/.test(opt) || (opt === "-h" && t.length === 1)) sudoSawHelpOrVersion = true;
 					if (w === "sudo") {
-						if (opt === "--list" || (!isValOpt && /^-[A-Za-z]*l/.test(opt))) sudoSawList = true;
-						if (/^--(?:login|shell|edit)$/.test(opt) || (!isValOpt && /^-[A-Za-z]*[ise]/.test(opt))) sudoSawUnsafeOpt = true;
+						if (opt === "--list") sudoSawList = true;
+						if (/^--(?:login|shell|edit)$/.test(opt)) sudoSawUnsafeOpt = true;
 					}
 				}
 				if (w === "command" && /^-[a-zA-Z]*[vV]/.test(opt)) return;

@@ -273,6 +273,23 @@ try {
 		assert.equal(policy.unsafeShellCommand(cmd), true, `R52 C1: unsafeShellCommand must return true for: ${cmd}`);
 	}
 	assert.equal(policy.unsafeShellCommand(`php -v`), false, "R52 C1: php -v remains safe");
+
+	// Round 53 [CRITICAL-4 + HIGH-7]: attached/quoted PHP value flags and bundled sudo flags
+	for (const cmd of [
+		`php --run 'copy("ok.rb", "forbidden.txt");'`,
+		`php -ddisplay_errors=1 -r 'copy("ok.rb", "../../../escape.txt");'`,
+		`php -c/etc/php.ini -r 'echo 1;'`,
+		`php -z/tmp/x.so -r 'echo 1;'`,
+		`php -d "a = b" -r 'echo 1;'`,
+		`sudo -nR /chroot bash -c 'cat /etc/passwd'`,
+		`sudo -nu root bash -c 'cat /etc/passwd'`,
+		`sudo -nR /chroot python3 -c 'print(1)'`,
+		`sudo -nu root python3 -c 'print(1)'`,
+	]) {
+		assert.equal(policy.unsafeShellCommand(cmd), true, `R53 C4/H7: unsafeShellCommand must return true for: ${cmd}`);
+	}
+	assert.equal(policy.inlineShellExecution(`sudo -nR /chroot bash -c 'cat /etc/passwd'`), true, "R53 H7: inlineShellExecution sudo -nR");
+	assert.equal(policy.inlineShellExecution(`sudo -nu root bash -c 'cat /etc/passwd'`), true, "R53 H7: inlineShellExecution sudo -nu");
 } finally {
 	fs.rmSync(fixture, { recursive: true, force: true });
 }
