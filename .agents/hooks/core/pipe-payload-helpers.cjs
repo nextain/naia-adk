@@ -918,21 +918,26 @@ function unwrapPipeStageTokens(tokens) {
 			if (parsed.nextIdx < cur.length) { cur = sliceWithMeta(cur, parsed.nextIdx); continue; }
 			break;
 		}
-		if (head === "pnpm" || head === "yarn" || head === "poetry" || head === "pipenv") {
+		if (head === "pnpm" || head === "yarn") {
+			const parsed = parsePnpmYarnRunner(cur, 1, false);
+			if (!parsed.isExec) break;
+			if (parsed.nextIdx < cur.length) { cur = sliceWithMeta(cur, parsed.nextIdx); continue; }
+			break;
+		}
+		if (head === "poetry" || head === "pipenv") {
 			let i = 1;
 			while (i < cur.length && cur[i].startsWith("-")) {
 				const tk = cur[i];
 				if (tk === "--") { i++; break; }
-				if (/^(?:-C|-F|--dir|--filter|--directory|--cwd|--python|-P|--project)$/.test(tk) && i + 1 < cur.length) i += 2;
+				if (/^(?:-C|--directory|--cwd|--python|-P|--project)$/.test(tk) && i + 1 < cur.length) i += 2;
 				else i++;
 			}
-			if (i < cur.length && ((head === "pnpm" || head === "yarn") ? (cur[i] === "exec" || cur[i] === "dlx") : cur[i] === "run")) {
+			if (i < cur.length && cur[i] === "run") {
 				i++;
 				while (i < cur.length && cur[i].startsWith("-")) {
 					const tk = cur[i];
 					if (tk === "--") { i++; break; }
-					if ((head === "pnpm" || head === "yarn") && (tk === "-p" || tk === "--package") && i + 1 < cur.length) i += 2;
-					else i++;
+					i++;
 				}
 				if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
 			}
@@ -1145,25 +1150,146 @@ function extractPipedPayload(clauses, cIdx, clauseChdirs = [], baseCwd = "") {
 }
 
 const NPM_KNOWN_BOOL_FLAGS = new Set([
-	"-y", "--yes", "-q", "--quiet", "-s", "--silent",
-	"-ws", "--workspaces", "--include-workspace-root",
+	"-y", "--yes", "--no", "-q", "--quiet", "-s", "--silent", "--verbose", "--timing",
+	"-ws", "--workspaces", "--include-workspace-root", "--workspaces-update",
 	"--ignore-scripts", "--offline", "--prefer-offline", "--prefer-online",
-	"--dry-run", "--json", "--parseable", "--long",
-	"--global", "-g", "--no-save", "--save", "--save-dev", "--save-prod", "--save-optional", "--save-exact", "--save-peer",
-	"--force", "-f", "--foreground-scripts", "--legacy-peer-deps", "--audit", "--fund",
+	"--dry-run", "--json", "--parseable", "--long", "-l",
+	"--global", "-g", "--no-save", "--save", "--save-dev", "-D", "--save-prod", "-P",
+	"--save-optional", "-O", "--save-exact", "-E", "--save-peer", "--save-bundle", "-B",
+	"--force", "-f", "--foreground-scripts", "--legacy-peer-deps", "--strict-peer-deps",
+	"--audit", "--fund", "--progress", "--unicode", "--color", "--if-present",
+	"--install-links", "--package-lock", "--package-lock-only", "--shrinkwrap",
+	"--strict-ssl", "--update-notifier", "--usage", "--all", "-a", "--bun",
+	"--prefer-dedupe", "--global-style", "--legacy-bundling", "--bin-links",
+	"--rebuild-bundle", "--read-only",
 	"--help", "-h", "--version", "-v", "-d", "-dd", "-ddd",
 ]);
+
+const NPM_KNOWN_VALUE_FLAGS = new Set([
+	"-w", "-p", "-F", "-C",
+	"--package", "--workspace", "--prefix", "--cache", "--userconfig", "--globalconfig",
+	"--registry", "--tag", "--loglevel", "--shell", "--script-shell", "--omit", "--include",
+	"--scope", "--otp", "--location", "--cpu", "--os", "--libc", "--fetch-retries",
+	"--fetch-timeout", "--maxsockets", "--network-timeout", "--proxy", "--https-proxy",
+	"--noproxy", "--ca", "--cafile", "--cert", "--key", "--local-address", "--umask",
+	"--node-options", "--before", "--install-strategy", "--audit-level", "--cache-max",
+	"--cache-min", "--viewer", "--editor", "--browser", "--init-module", "--cwd", "--dir",
+	"--filter",
+]);
+
+const NPM_INTERP_HEAD_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i;
+const NPM_NON_VALUE_HEAD_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?|bash|sh|zsh|dash|ksh|fish|ash|pwsh|powershell|git|env|sudo|doas|npx|npm|pnpm|pnpx|yarn|bunx|uv|uvx|poetry|pipenv|exec|command|nohup|timeout|nice|xargs|find|rm|mv|cp|chmod|chown|curl|wget|ssh|scp|rsync|tar|sed|awk|tee|dd|ln|mkdir|touch|cat|echo|printf)(?:\.exe)?$/i;
 
 function isNpmValueFlag(tok, nextTok) {
 	if (nextTok === undefined) return false;
 	if (/^(?:-w|-p|-F|-C)$/.test(tok)) return true;
-	if (tok.startsWith("--") && !tok.includes("=") && !NPM_KNOWN_BOOL_FLAGS.has(tok) && !tok.startsWith("--no-")) {
-		return !String(nextTok).startsWith("-");
+	if (tok.startsWith("--") && !tok.includes("=")) {
+		if (NPM_KNOWN_BOOL_FLAGS.has(tok) || tok.startsWith("--no-")) return false;
+		if (String(nextTok).startsWith("-")) return false;
+		if (NPM_KNOWN_VALUE_FLAGS.has(tok)) return true;
+		const nextBase = path.basename(String(nextTok)).toLowerCase();
+		if (NPM_NON_VALUE_HEAD_RE.test(nextBase)) return false;
+		return true;
 	}
 	return false;
 }
 
-const NPM_INTERP_HEAD_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i;
+const PNPM_YARN_KNOWN_BOOL_FLAGS = new Set([
+	"-r", "--recursive", "-w", "--workspace-root", "-s", "--silent", "-q", "--quiet",
+	"--verbose", "--offline", "--prefer-offline", "--frozen-lockfile",
+	"--ignore-scripts", "--ignore-engines", "--ignore-platform", "--ignore-optional",
+	"--non-interactive", "--json", "--color", "--emoji", "--flat", "--force", "--har",
+	"--link-duplicates", "--production", "--prod", "--dev", "--optional",
+	"--shamefully-hoist", "--strict-peer-dependencies", "--use-stderr", "--stream",
+	"--aggregate-output", "--parallel", "--shell-mode", "-c", "-y", "--yes",
+	"--help", "-h", "--version", "-v",
+]);
+
+const PNPM_YARN_KNOWN_VALUE_FLAGS = new Set([
+	"-F", "--filter", "--filter-prod", "--test-pattern", "--changed-files-ignore-pattern",
+	"-p", "--package", "--shell", "--store-dir", "--modules-folder", "--cache-folder",
+	"--global-folder", "--global-dir", "--global-bin-dir", "--virtual-store-dir",
+	"--state-dir", "--cache-dir", "--config", "--reporter", "--loglevel", "--registry",
+	"--network-timeout", "--network-concurrency", "--mutex", "--proxy", "--https-proxy",
+	"--cafile", "--workspace-concurrency", "--prefix", "--cache", "--userconfig", "--tag",
+]);
+
+function isPnpmYarnValueFlag(tok, nextTok, beforeSubcmd) {
+	if (nextTok === undefined) return false;
+	const nextStr = String(nextTok);
+	if (nextStr.startsWith("-")) return false;
+	if (beforeSubcmd && /^(?:exec|dlx|run)$/.test(nextStr)) return false;
+	if (/^(?:-F|-p)$/.test(tok)) return true;
+	if (tok.startsWith("--") && !tok.includes("=")) {
+		if (PNPM_YARN_KNOWN_BOOL_FLAGS.has(tok) || tok.startsWith("--no-")) return false;
+		if (PNPM_YARN_KNOWN_VALUE_FLAGS.has(tok)) return true;
+		if (!beforeSubcmd) {
+			const nextBase = path.basename(nextStr).toLowerCase();
+			if (NPM_NON_VALUE_HEAD_RE.test(nextBase)) return false;
+		}
+		return true;
+	}
+	return false;
+}
+
+function parsePnpmYarnRunner(tokens, startIdx, allowRun = false) {
+	const chdirs = [];
+	let idx = startIdx;
+	while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+		const tok = String(tokens[idx] || "");
+		if (tok === "--") return { isExec: false, nextIdx: idx, chdirs };
+		if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && idx + 1 < tokens.length) {
+			chdirs.push(String(tokens[idx + 1]));
+			idx += 2;
+			continue;
+		}
+		if (tok.startsWith("--dir=") || tok.startsWith("--cwd=")) {
+			chdirs.push(tok.slice(tok.indexOf("=") + 1));
+			idx += 1;
+			continue;
+		}
+		if (tok.startsWith("-C") && tok.length > 2) {
+			chdirs.push(tok.slice(2));
+			idx += 1;
+			continue;
+		}
+		if (isPnpmYarnValueFlag(tok, tokens[idx + 1], true)) {
+			idx += 2;
+			continue;
+		}
+		idx += 1;
+	}
+	if (idx >= tokens.length) return { isExec: false, nextIdx: idx, chdirs };
+	const sub = String(tokens[idx] || "");
+	const isExecSub = sub === "exec" || sub === "dlx" || (allowRun && sub === "run");
+	if (!isExecSub) return { isExec: false, nextIdx: idx, chdirs };
+	idx += 1;
+	while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+		const tok = String(tokens[idx] || "");
+		if (tok === "--") { idx += 1; break; }
+		if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && idx + 1 < tokens.length) {
+			chdirs.push(String(tokens[idx + 1]));
+			idx += 2;
+			continue;
+		}
+		if (tok.startsWith("--dir=") || tok.startsWith("--cwd=")) {
+			chdirs.push(tok.slice(tok.indexOf("=") + 1));
+			idx += 1;
+			continue;
+		}
+		if (tok.startsWith("-C") && tok.length > 2) {
+			chdirs.push(tok.slice(2));
+			idx += 1;
+			continue;
+		}
+		if (isPnpmYarnValueFlag(tok, tokens[idx + 1], false)) {
+			idx += 2;
+			continue;
+		}
+		idx += 1;
+	}
+	return { isExec: true, nextIdx: idx, chdirs, sub };
+}
 
 function scanNpmFlagLoop(tokens, startIdx) {
 	let idx = startIdx;
@@ -1296,6 +1422,71 @@ function readPreloadScriptBody(rawSpec, dirs, baseCwd, readFn = readShellInputFi
 
 const RUBY_DELIM_PAIRS = { "(": ")", "[": "]", "{": "}", "<": ">" };
 
+function skipRubyCharOrGlobal(src, idx) {
+	const ch = src[idx];
+	if (ch === "$" && idx + 1 < src.length) {
+		if (/^['"\/`\\!@&+~=:;,.*?<>]/.test(src[idx + 1])) return idx + 1;
+		return -1;
+	}
+	if (ch === "?" && idx + 1 < src.length) {
+		if (idx > 0 && /[A-Za-z0-9_$\)\]\}]/.test(src[idx - 1])) return -1;
+		const nxt = src[idx + 1];
+		if (/\s/.test(nxt)) return -1;
+		if (nxt === "\\") {
+			if (idx + 2 >= src.length) return idx + 1;
+			let j = idx + 2;
+			if (src[j] === "u" && src[j + 1] === "{") {
+				const close = src.indexOf("}", j + 2);
+				return close >= 0 ? close : src.length - 1;
+			}
+			if ((src[j] === "C" || src[j] === "M") && src[j + 1] === "-") {
+				j += 2;
+				if (src[j] === "\\" && j + 1 < src.length) j++;
+				return j < src.length ? j : src.length - 1;
+			}
+			if (src[j] === "c" && j + 1 < src.length) {
+				j += 1;
+				if (src[j] === "\\" && j + 1 < src.length) j++;
+				return j < src.length ? j : src.length - 1;
+			}
+			if (src[j] === "x") {
+				while (j + 1 < src.length && j - (idx + 2) < 2 && /[0-9a-fA-F]/.test(src[j + 1])) j++;
+				return j;
+			}
+			return j;
+		}
+		if (!/\w/.test(nxt) || idx + 2 >= src.length || !/\w/.test(src[idx + 2])) return idx + 1;
+	}
+	return -1;
+}
+
+function canStartJsRegex(prevText) {
+	const t = String(prevText || "").trimEnd();
+	if (!t) return true;
+	if (/[=([{}),;:!&|?+\-*%^~<>\n\r]$/.test(t)) return true;
+	return /(?:^|[^A-Za-z0-9_$])(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do)$/.test(t);
+}
+
+function scanJsRegexLiteral(src, idx, prevText) {
+	if (src[idx] !== "/") return -1;
+	const next = src[idx + 1];
+	if (!next || next === "/" || next === "*" || next === "\n" || next === "\r") return -1;
+	if (!canStartJsRegex(prevText)) return -1;
+	let inClass = false;
+	for (let j = idx + 1; j < src.length; j++) {
+		const ch = src[j];
+		if (ch === "\n" || ch === "\r") return -1;
+		if (ch === "\\" && j + 1 < src.length && src[j + 1] !== "\n" && src[j + 1] !== "\r") { j++; continue; }
+		if (ch === "[" && !inClass) { inClass = true; continue; }
+		if (ch === "]" && inClass) { inClass = false; continue; }
+		if (ch === "/" && !inClass) {
+			while (j + 1 < src.length && /[a-z]/i.test(src[j + 1])) j++;
+			return j;
+		}
+	}
+	return -1;
+}
+
 function scanBalancedRubyInterp(src, startIdx) {
 	let depth = 1;
 	let i = startIdx + 1;
@@ -1305,6 +1496,10 @@ function scanBalancedRubyInterp(src, startIdx) {
 		if (ch === "#") {
 			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
 			continue;
+		}
+		if (ch === "?" || ch === "$") {
+			const rbEnd = skipRubyCharOrGlobal(src, i);
+			if (rbEnd >= 0) { i = rbEnd; continue; }
 		}
 		if (ch === "%") {
 			const pct = scanRubyPercentLiteral(src, i);
@@ -1413,6 +1608,10 @@ function extractRubyInterpolations(code, depth = 0) {
 			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
 			continue;
 		}
+		if (ch === "?" || ch === "$") {
+			const rbEnd = skipRubyCharOrGlobal(src, i);
+			if (rbEnd >= 0) { i = rbEnd; continue; }
+		}
 		if (ch === "%") {
 			const pct = scanRubyPercentLiteral(src, i);
 			if (pct) {
@@ -1475,6 +1674,14 @@ function stripScriptComments(srcStr, opts = {}) {
 			if (ch === qc) qc = "";
 			continue;
 		}
+		if (isRuby && (ch === "?" || ch === "$")) {
+			const rbEnd = skipRubyCharOrGlobal(s, ci);
+			if (rbEnd >= 0) {
+				res += '""';
+				ci = rbEnd;
+				continue;
+			}
+		}
 		if (isRuby && ch === "%" && s[ci + 1] !== "x") {
 			const pct = scanRubyPercentLiteral(s, ci);
 			if (pct) {
@@ -1512,6 +1719,14 @@ function stripScriptComments(srcStr, opts = {}) {
 			ci = endC < 0 ? s.length - 1 : endC + 1;
 			continue;
 		}
+		if (stripJsComments && !isRuby && ch === "/") {
+			const jsReEnd = scanJsRegexLiteral(s, ci, res);
+			if (jsReEnd >= 0) {
+				res += s.slice(ci, jsReEnd + 1);
+				ci = jsReEnd;
+				continue;
+			}
+		}
 		res += ch;
 	}
 	return res;
@@ -1520,10 +1735,17 @@ function stripScriptComments(srcStr, opts = {}) {
 module.exports = {
 	PASSTHROUGH_PIPE_FILTERS,
 	NPM_KNOWN_BOOL_FLAGS,
+	NPM_KNOWN_VALUE_FLAGS,
+	PNPM_YARN_KNOWN_BOOL_FLAGS,
+	PNPM_YARN_KNOWN_VALUE_FLAGS,
 	NODE_VALUE_FLAGS,
 	isNpmValueFlag,
 	parseNpmRunner,
+	isPnpmYarnValueFlag,
+	parsePnpmYarnRunner,
 	readPreloadScriptBody,
+	skipRubyCharOrGlobal,
+	scanJsRegexLiteral,
 	scanBalancedRubyInterp,
 	scanRubyPercentLiteral,
 	scanRubyRegexLiteral,

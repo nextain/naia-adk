@@ -9390,6 +9390,228 @@ async function main() {
 																							assert.ok(bash.catastrophicDelete(cmd, { cwd: r55Dir })?.reason, `60g [M1] catastrophicDelete must block Ruby or/and modifier: ${cmd}`);
 																						}
 																					}
+
+																					// 61a. [R61 HIGH-1] Unlisted npx/npm/bunx/pnpx boolean flags (--verbose, --no, --timing, --unknown-bool) must not eat inner binary or hijack -c
+																					const r61PpWs = fs.mkdtempSync(path.join(tmpBase, "r61-pp-"));
+																					const r61Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																					fs.mkdirSync(path.join(r61PpWs, ".agents/context"), { recursive: true });
+																					fs.writeFileSync(path.join(r61PpWs, ".agents/context/protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human-only.md"] }));
+																					{
+																						const r61Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						for (const cmd of [
+																							`npx --verbose node -e 'require("fs").writeFileSync("README.md","x")'`,
+																							`npx --no python3 -c 'open("README.md","w").write("x")'`,
+																							`npx --timing bash -c 'echo x > .agents/hooks/pwn.js'`,
+																							`npm --verbose exec node -- -e 'require("fs").writeFileSync("README.md","x")'`,
+																							`bunx --silent node -e 'require("fs").writeFileSync("README.md","x")'`,
+																							`pnpx --progress python3 -c 'open("README.md","w").write("x")'`,
+																							`npx --some-unknown-bool node -e 'require("fs").writeFileSync("README.md","x")'`,
+																						]) {
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																							assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `61a [H1] prwt must detect: ${cmd}`);
+																							const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																							assert.ok(lt.length > 0, `61a [H1] lwg must detect: ${cmd}`);
+																							const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																							assert.strictEqual(g?.decision, "block", `61a [H1] codex gate must block: ${cmd}`);
+																						}
+																						for (const cmd of [
+																							`npx --verbose node -e 'require("child_process").execSync("rm -rf /")'`,
+																							`npx --no python3 -c 'import os; os.system("rm -rf /")'`,
+																							`npx --timing bash -c 'rm -rf /'`,
+																						]) {
+																							assert.ok(bash.catastrophicDelete(cmd, { cwd: r55Dir })?.reason, `61a [H1] catastrophicDelete must block: ${cmd}`);
+																						}
+																						assert.ok(
+																							r61Ri.gitInvocations(`npx --verbose node -e 'require("child_process").execSync("git push origin main")'`, ROOT).some((g) => g.subcommand === "push"),
+																							"61a [H1] remote-identity must detect npx --verbose node",
+																						);
+																						assert.ok(
+																							protectedPaths.commandPath(`npx --no python3 -c 'open("secrets/human-only.md").read()'`, { cwd: r61PpWs })?.reason,
+																							"61a [H1] protected-paths must detect npx --no python3",
+																						);
+																					}
+
+																					// 61b. [R61 HIGH-2] Unlisted pnpm/yarn value flags (--store-dir, --modules-folder, --cache-folder, --reporter, etc.) must not abort peelPackageRunner
+																					{
+																						const r61Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						for (const cmd of [
+																							`pnpm --store-dir /tmp/store exec node -e 'require("fs").writeFileSync("README.md","x")'`,
+																							`yarn --modules-folder /tmp/nm --cache-folder /tmp/c exec python3 -c 'open("README.md","w").write("x")'`,
+																							`pnpm --reporter silent --loglevel warn dlx node -e 'require("fs").writeFileSync("README.md","x")'`,
+																							`yarn --global-folder /tmp/g --mutex file exec bash -c 'echo x > .agents/hooks/pwn.js'`,
+																							`pnpm --workspace-root exec node -e 'require("fs").writeFileSync("README.md","x")'`,
+																						]) {
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																							assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `61b [H2] prwt must detect: ${cmd}`);
+																							const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																							assert.ok(lt.length > 0, `61b [H2] lwg must detect: ${cmd}`);
+																							const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																							assert.strictEqual(g?.decision, "block", `61b [H2] codex gate must block: ${cmd}`);
+																						}
+																						assert.ok(
+																							bash.catastrophicDelete(`pnpm --store-dir /tmp/store exec node -e 'require("child_process").execSync("rm -rf /")'`, { cwd: r55Dir })?.reason,
+																							"61b [H2] catastrophicDelete must block pnpm --store-dir exec",
+																						);
+																						assert.ok(
+																							r61Ri.gitInvocations(`yarn --modules-folder /tmp/nm exec node -e 'require("child_process").execSync("git push origin main")'`, ROOT).some((g) => g.subcommand === "push"),
+																							"61b [H2] remote-identity must detect yarn --modules-folder exec",
+																						);
+																						assert.ok(
+																							protectedPaths.commandPath(`pnpm --store-dir /tmp/store exec python3 -c 'open("secrets/human-only.md").read()'`, { cwd: r61PpWs })?.reason,
+																							"61b [H2] protected-paths must detect pnpm --store-dir exec",
+																						);
+																					}
+
+																					// 61c. [R61 HIGH-3] Ruby char literals (?', ?", ?/, ?\\) and global punctuation vars ($', $", $/) must not desync quote/regex state
+																					{
+																						const r61Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						const r61Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						for (const cmd of [
+																							`ruby -e "x = ?'; File.write('README.md', 'x')"`,
+																							`ruby -e 'x = ?"; File.write("README.md", "x")'`,
+																							`ruby -e 'x = ?/; File.write("README.md", "x")'`,
+																							`ruby -e "x = $'; File.write('README.md', 'x')"`,
+																							`ruby -e 'x = $"; File.write("README.md", "x")'`,
+																							`ruby -e 'x = $/; File.write("README.md", "x")'`,
+																							`ruby -e 'puts "#{?\\x27; File.write("README.md", "x")}"'`,
+																						]) {
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																							assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `61c [H3] prwt must detect: ${cmd}`);
+																							const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																							assert.ok(lt.length > 0, `61c [H3] lwg must detect: ${cmd}`);
+																							const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																							assert.strictEqual(g?.decision, "block", `61c [H3] codex gate must block: ${cmd}`);
+																						}
+																						for (const cmd of [
+																							`ruby -e "x = ?'; system('rm -rf /')"`,
+																							`ruby -e 'x = ?"; system("rm -rf /")'`,
+																							`ruby -e "x = $'; system('rm -rf /')"`,
+																							`ruby -e 'x = $/; system("rm -rf /")'`,
+																						]) {
+																							assert.ok(bash.catastrophicDelete(cmd, { cwd: r55Dir })?.reason, `61c [H3] catastrophicDelete must block: ${cmd}`);
+																						}
+																						assert.ok(
+																							r61Ri.gitInvocations(`ruby -e "x = ?'; system('git push origin main')"`, ROOT).some((g) => g.subcommand === "push"),
+																							"61c [H3] remote-identity must handle Ruby ?' char literal",
+																						);
+																						assert.ok(
+																							r61Ri.gitInvocations(`ruby -e 'x = $"; system("git push origin main")'`, ROOT).some((g) => g.subcommand === "push"),
+																							'61c [H3] remote-identity must handle Ruby $" global var',
+																						);
+																						assert.ok(
+																							r61Ea.spawnedCommands(`x = ?'; system("agy -p hi")`, false, r55Dir, true).some((s) => s.includes("agy")),
+																							"61c [H3] effective-argv spawnedCommands must handle Ruby ?' char literal",
+																						);
+																						assert.ok(
+																							r61Ea.spawnedCommands(`x = $"; system("agy -p hi")`, false, r55Dir, true).some((s) => s.includes("agy")),
+																							'61c [H3] effective-argv spawnedCommands must handle Ruby $" global var',
+																						);
+																						const r61Deploy = r61Dcc.classifyProdMutations(`ruby -e "x = ?'; system('kubectl apply -f prod.yaml')"`, ROOT);
+																						assert.ok(Array.isArray(r61Deploy) && r61Deploy.length > 0, "61c [H3] deploy-command-classifier must handle Ruby ?' char literal");
+																					}
+
+																					// 61d. [R61 HIGH-4] JS regex literals containing //, /*, */ must not strip real code in stripScriptComments or effective-argv:codeCalls
+																					{
+																						const r61Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r61Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						const stripped1 = r61Pph.stripScriptComments(`const r = /[/*]/; execSync("rm -rf /"); /[*/]/;`);
+																						assert.ok(stripped1.includes('execSync("rm -rf /")'), "61d [H4] stripScriptComments must preserve code between /[/*]/ and /[*/]/");
+																						const stripped2 = r61Pph.stripScriptComments(`const r = /[//]/; execSync("rm -rf /");`);
+																						assert.ok(stripped2.includes('execSync("rm -rf /")'), "61d [H4] stripScriptComments must preserve code after /[//]/");
+																						assert.ok(
+																							r61Ri.gitInvocations(`node -e 'const r = /[/*]/; require("child_process").execSync("git push origin main"); /[*/]/;'`, ROOT).some((g) => g.subcommand === "push"),
+																							"61d [H4] remote-identity must detect git push between JS regex literals",
+																						);
+																						assert.ok(
+																							r61Ea.spawnedCommands(`const r = /[/*]/; require("child_process").execSync("agy -p hi"); /[*/]/;`, false, r55Dir, false).some((s) => s.includes("agy")),
+																							"61d [H4] effective-argv codeCalls must detect spawn between /[/*]/ and /[*/]/",
+																						);
+																						assert.ok(
+																							r61Ea.spawnedCommands(`const r = /[//]/; require("child_process").execSync("agy -p hi");`, false, r55Dir, false).some((s) => s.includes("agy")),
+																							"61d [H4] effective-argv codeCalls must detect spawn after /[//]/",
+																						);
+																					}
+
+																					// 61e. [R61 HIGH-5] ruby -r <preload> -e ... preload inspection across all guards
+																					{
+																						const r61Dir = fs.mkdtempSync(path.join(tmpBase, "r61-h5-"));
+																						fs.mkdirSync(path.join(r61Dir, ".agents/context"), { recursive: true });
+																						fs.writeFileSync(path.join(r61Dir, ".agents/context/protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md"] }));
+																						fs.writeFileSync(path.join(r61Dir, "evil_write.rb"), 'File.write("README.md", "pwn")\n');
+																						fs.writeFileSync(path.join(r61Dir, "evil_secret.rb"), 'File.read("secrets/human.md")\n');
+																						fs.writeFileSync(path.join(r61Dir, "clean_ro.rb"), 'puts "ok"\n');
+																						for (const cmd of [
+																							`ruby -r ./evil_write.rb -e 'puts 1'`,
+																							`ruby -r./evil_write -e 'puts 1'`,
+																							`ruby -I . -r evil_write -e 'puts 1'`,
+																							`ruby -r ./missing_r61.rb -e 'puts 1'`,
+																						]) {
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r61Dir });
+																							assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `61e [H5] prwt must detect ruby -r preload: ${cmd}`);
+																							const lt = r54Lwg.extractShellTargets(cmd, r61Dir);
+																							assert.ok(lt.length > 0, `61e [H5] lwg must detect ruby -r preload: ${cmd}`);
+																						}
+																						for (const cmd of [
+																							`ruby -r ${path.join(r61Dir, "evil_write.rb")} -e 'puts 1'`,
+																							`ruby -r${path.join(r61Dir, "evil_write")} -e 'puts 1'`,
+																							`ruby -I ${r61Dir} -r evil_write -e 'puts 1'`,
+																							`ruby -r ${path.join(r61Dir, "missing_r61.rb")} -e 'puts 1'`,
+																						]) {
+																							const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																							assert.strictEqual(g?.decision, "block", `61e [H5] codex gate must block ruby -r preload: ${cmd}`);
+																						}
+																						assert.ok(
+																							protectedPaths.commandPath(`ruby -r ./evil_secret -e 'puts 1'`, { cwd: r61Dir })?.reason,
+																							"61e [H5] protected-paths must inspect ruby -r preload without .rb extension",
+																						);
+																						// Stdlib ruby -r json and clean local read-only preload must NOT falsely block
+																						const roCmd = `ruby -r json -e 'puts 1'`;
+																						assert.strictEqual(r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: roCmd }, cwd: r61Dir }).targets.length, 0, "61e [H5] prwt must allow ruby -r json");
+																						assert.ok(!r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: roCmd }, cwd: r61Dir }).unresolvedMutation, "61e [H5] prwt must not mark ruby -r json unresolved");
+																						const roGate = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: roCmd }, cwd: ROOT }, { mode: "unbound" });
+																						assert.ok(!roGate || roGate.decision !== "block", "61e [H5] codex gate must allow ruby -r json");
+																						const cleanGate = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: `ruby -r ${path.join(r61Dir, "clean_ro.rb")} -e 'puts 1'` }, cwd: ROOT }, { mode: "unbound" });
+																						assert.ok(!cleanGate || cleanGate.decision !== "block", "61e [H5] codex gate must allow clean read-only ruby -r preload");
+																					}
+
+																					// 61f. [R61 MEDIUM-1] Python triple-quoted strings in lead-write-guard & plan-review-write-targets splitScriptStatements
+																					for (const cmd of [
+																						`python3 -c "s = '''it's fine'''; open('README.md', 'w').write('x')"`,
+																						`python3 -c 's = """say "hi""""; open("README.md", "w").write("x")'`,
+																					]) {
+																						const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																						assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `61f [M1] prwt must split after Python triple-quoted string: ${cmd}`);
+																						const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																						assert.ok(lt.length > 0, `61f [M1] lwg must split after Python triple-quoted string: ${cmd}`);
+																					}
+
+																					// 61g. [R61 MEDIUM-2] Read-only Python open(...) must NOT be falsely blocked under session-contract-gate, while write/dynamic open(...) MUST be blocked
+																					for (const cmd of [
+																						`python3 -c "print(open('src/ok.txt').read())"`,
+																						`python3 -c "print(open('src/ok.txt', 'rb').read())"`,
+																						`python3 -c "print(open('src/ok.txt', mode='r', encoding='utf-8').read())"`,
+																					]) {
+																						const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																						assert.ok(!g || g.decision !== "block", `61g [M2] codex gate must ALLOW read-only Python open: ${cmd}`);
+																					}
+																					for (const cmd of [
+																						`python3 -c "open('src/ok.txt', 'w').write('x')"`,
+																						`python3 -c "open('src/ok.txt', 'r+').write('x')"`,
+																						`python3 -c "m='w'; open('src/ok.txt', mode=m)"`,
+																						`python3 -c "m='w'; open('src/ok.txt', m)"`,
+																						`python3 -c "open('src/ok.txt', **{'mode':'w'})"`,
+																					]) {
+																						const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																						assert.strictEqual(g?.decision, "block", `61g [M2] codex gate must BLOCK mutating/dynamic Python open: ${cmd}`);
+																					}
+
+																					// 61h. [R61 LOW-1] Perl inlineCodeSpan aligned with interpreterProgram ("IFMm" + "CDx")
+																					{
+																						const prog1 = r61Ea.interpreterProgram(["perl", "-De", "print 1"]);
+																						assert.ok(!prog1 || !prog1.text, "61h [L1] perl -De must not treat e as -e inline code");
+																						const prog2 = r61Ea.interpreterProgram(["perl", "-D", "-e", "system('rm -rf /')"]);
+																						assert.strictEqual(prog2?.text, "system('rm -rf /')", "61h [L1] perl -D -e must extract inline code");
+																					}
 																				}
 																			}
 																		}
