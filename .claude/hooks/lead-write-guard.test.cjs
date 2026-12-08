@@ -740,3 +740,14 @@ test("R46 CRITICAL-2/3 + HIGH-2: script piped/< stdin, python -Xtracemalloc/-Won
 		passed(bash(safeCmd, { hookCwd: repo }));
 	}
 });
+
+test("R51 CRITICAL-1/2/3 + HIGH-3: quoted redir token in printf, php -r, node --title -v, sudo -D", () => {
+	for (const cmd of [
+		`printf 'x="%s"\\n%s\\n' '2>' '/tmp/x; echo 1 > src/app.js' | bash`,
+		`php -r 'file_put_contents("src/app.js", "1");'`,
+		`echo 'require("fs").writeFileSync("src/app.js","1")' | cat -u | node --title -v`,
+		`sudo -D ${repo} python3 -c "open('src/app.js','w').write('1')"`,
+	]) {
+		blocked(bash(cmd, { hookCwd: cmd.startsWith("sudo -D") ? "/tmp" : repo }));
+	}
+});

@@ -20,7 +20,8 @@ const DYNAMIC_SHELL = [
 	/(?:^|[;&|]\s*)[A-Za-z_][A-Za-z0-9_]*\s*=/,
 	/\b(?:eval|xargs)\b/i,
 	/\b(?:sh|bash|rbash|zsh|dash|ksh|fish|ash)\s+(?:(?:-[A-Za-z0-9]+|--[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:-[A-Za-z]*c|--command|--execute)\b/i,
-	/\b(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?|perl|ruby|php|pwsh|powershell)\s+(?:(?:-[rC]\s+\S+|--(?:require|import|loader|experimental-loader|conditions|env-file|env-file-if-exists|redirect-warnings|diagnostic-dir|title|max-old-space-size|input-type)\s+\S+|-[A-Za-z]+|--[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:(?:-[A-Za-z]*e|-p|--eval|--print|--execute|--command|-[A-Za-z]*Command)\b|-[A-Za-z]*c\S*)/i,
+	/\b(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?|perl|ruby|pwsh|powershell)\s+(?:(?:-[rC]\s+\S+|--(?:require|import|loader|experimental-loader|conditions|env-file|env-file-if-exists|redirect-warnings|diagnostic-dir|title|max-old-space-size|input-type)\s+\S+|-[A-Za-z]+|--[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:(?:-[A-Za-z]*e|-p|--eval|--print|--execute|--command|-[A-Za-z]*Command)\b|-[A-Za-z]*c\S*)/i,
+	/\bphp(?:\.exe)?\s+(?:(?:-[cdzBFREfSt]\s+\S+|--(?:php-ini|define|zend-extension|file|process-begin|process-code|process-file|process-end|server|docroot)\s+\S+|-[A-Za-qs-z]+|--[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:-[A-Za-z]*r\S*|--run\b)/i,
 	/\\(?:[0-7]{1,3}|x[0-9a-f]{2})/i,
 ];
 const SHELL_INTERPRETERS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);
@@ -155,13 +156,17 @@ function shellTokens(source) {
  * inline shell language. Long options and quoted executable paths must not
  * turn a destructive shell program into an ordinary routine command.
  */
-function inlineShellExecution(command) {
-	const tokens = shellTokens(command);
+function inlineShellExecutionSingle(statement) {
+	const tokens = shellTokens(statement);
 	if (tokens.length === 0) return false;
 	let index = 0;
 	let guard = 0;
 	while (index < tokens.length && guard++ < 16) {
 		const cur = String(tokens[index] || "");
+		if (cur === "(" || cur === "{" || cur === "!" || cur === "then" || cur === "do" || cur === "else" || cur === "elif") {
+			index += 1;
+			continue;
+		}
 		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(cur)) {
 			index += 2;
 			continue;
@@ -215,7 +220,7 @@ function inlineShellExecution(command) {
 			while (index < tokens.length) {
 				const fl = String(tokens[index] || "");
 				if (fl === "--") { index += 1; break; }
-				if (/^(?:-u|-g|-C|-D|-h|-p|-r|-t|-T|-U|--user|--group|--chdir|--host|--prompt|--role|--type|--other-user)$/.test(fl) && index + 1 < tokens.length) {
+				if (/^(?:-u|-g|-C|-D|-h|-p|-r|-t|-T|-U|-R|--user|--group|--chdir|--host|--prompt|--role|--type|--other-user|--command-timeout|--chroot)$/.test(fl) && index + 1 < tokens.length) {
 					index += 2;
 					continue;
 				}
@@ -238,12 +243,19 @@ function inlineShellExecution(command) {
 		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)[^\s;|&]+$/.test(rawOpt)) continue;
 		const option = rawOpt.toLowerCase();
 		if (option === "--") break;
-		if (option === "-o" || option === "+o") { cursor += 1; continue; }
+		if (option === "-o" || option === "+o" || option === "--rcfile" || option === "--init-file") { cursor += 1; continue; }
+		if (option.startsWith("--rcfile=") || option.startsWith("--init-file=")) continue;
 		if (option === "--command" || option === "--execute" || option.startsWith("--command=") || option.startsWith("--execute=")) return true;
 		if (/^-[^-]*c(?:$|=)/.test(option)) return true;
 		if (!option.startsWith("-") && !option.startsWith("+")) break;
 	}
 	return false;
+}
+
+function inlineShellExecution(command) {
+	const stmts = splitStatements(command);
+	if (stmts.length <= 1) return inlineShellExecutionSingle(command);
+	return stmts.some((stmt) => inlineShellExecutionSingle(stmt));
 }
 
 function normalizedGitReadStatement(statement) {
@@ -623,7 +635,7 @@ function pythonInlineCodeCommand(source) {
 		env: new Set(["-u", "--unset", "-C", "--chdir", "-a", "--argv0"]),
 		nice: new Set(["-n", "--adjustment"]),
 		timeout: new Set(["-k", "--kill-after", "-s", "--signal"]),
-		sudo: new Set(["-u", "--user", "-g", "--group", "-C", "-D", "--chdir", "-h", "--host", "-p", "--prompt", "-r", "-t"]),
+		sudo: new Set(["-u", "--user", "-U", "--other-user", "-g", "--group", "-C", "-D", "--chdir", "-h", "--host", "-p", "--prompt", "-r", "--role", "-t", "--type", "-T", "--command-timeout", "-R", "--chroot"]),
 		doas: new Set(["-u", "-C"]),
 		stdbuf: new Set(["-i", "-o", "-e"]),
 		ionice: new Set(["-c", "-n", "-p", "-t", "--class", "--classdata"]),
@@ -704,7 +716,7 @@ function pythonInlineCodeCommand(source) {
 					while (i < tokens.length && String(tokens[i] || "").startsWith("-")) {
 						const fl = String(tokens[i] || "");
 						if (fl === "--") { i += 1; break; }
-						if (/^(?:--from|--with|--with-editable|--with-requirements|--python|-p|--resolution|--link-mode|--directory|--project|--package|-P|--refresh-package|--reinstall-package|--upgrade-package|--no-build-package|--no-binary-package|--cache-dir|--config-file|--env-file|--index-url|-i|--default-index|--index|--extra-index-url|--find-links|-f|--extra|--group|--only-group|--no-group|--config-setting|--python-preference|--python-fetch|--color|--allow-insecure-host|-C)$/.test(fl) && i + 1 < tokens.length) { i += 2; continue; }
+						if (/^(?:--from|--with|--with-editable|--with-requirements|--python|-p|--resolution|--prerelease|--fork-strategy|--exclude-newer|--index-strategy|--keyring-provider|--link-mode|--directory|--project|--package|-P|--refresh-package|--reinstall-package|--upgrade-package|--no-build-package|--no-binary-package|--cache-dir|--config-file|--env-file|--index-url|-i|--default-index|--index|--extra-index-url|--find-links|-f|--extra|--group|--only-group|--no-group|--config-setting|--python-preference|--python-fetch|--color|--allow-insecure-host|-C)$/.test(fl) && i + 1 < tokens.length) { i += 2; continue; }
 						i += 1;
 					}
 					continue;

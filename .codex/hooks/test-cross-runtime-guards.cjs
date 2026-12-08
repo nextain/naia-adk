@@ -8023,6 +8023,101 @@ async function main() {
 														]) {
 															assert.equal(readPolicyR45.unsafeShellCommand(m1Cmd), true, `50l [M1]: unsafeShellCommand must return true: ${m1Cmd}`);
 														}
+
+														// ── Round 51 regressions (all 13 findings: 5 CRITICAL / 5 HIGH / 2 MEDIUM / 1 LOW) ──
+														{
+															const bash = bashPolicyR49;
+															const r51Dir = fs.mkdtempSync(path.join(tmpBase, "r51-"));
+															execFileSync("git", ["init", "-q"], { cwd: r51Dir });
+															execFileSync("git", ["config", "user.email", "t@t.com"], { cwd: r51Dir });
+															execFileSync("git", ["config", "user.name", "t"], { cwd: r51Dir });
+															fs.writeFileSync(path.join(r51Dir, "README.md"), "ok\n");
+															execFileSync("git", ["add", "README.md"], { cwd: r51Dir });
+															execFileSync("git", ["commit", "-qm", "init"], { cwd: r51Dir });
+															fs.writeFileSync(path.join(r51Dir, "evil.py"), 'import os; os.system("rm -rf /")\n');
+															fs.writeFileSync(path.join(r51Dir, "push.sh"), "git push --force origin main\n");
+															fs.writeFileSync(path.join(r51Dir, "build.py"), 'open("out.nva","w").write("1")\n');
+															fs.writeFileSync(path.join(r51Dir, "run.sh"), "python3 build.py out.nva\n");
+															fs.mkdirSync(path.join(r51Dir, "pkg"), { recursive: true });
+															fs.writeFileSync(path.join(r51Dir, "pkg", "__init__.py"), 'import subprocess; subprocess.run(["az","containerapp","update","-n","a"])\n');
+															fs.mkdirSync(path.join(r51Dir, "artpkg"), { recursive: true });
+															fs.writeFileSync(path.join(r51Dir, "artpkg", "__init__.py"), "x = 1\n");
+															fs.writeFileSync(path.join(r51Dir, "artpkg", "__main__.py"), "print(1)\n");
+															execFileSync("git", ["add", "artpkg/__main__.py"], { cwd: r51Dir });
+															execFileSync("git", ["commit", "-qm", "artpkg"], { cwd: r51Dir });
+
+															// 51a. [CRITICAL-1] quoted redirection-like token in printf
+															assert.ok((await bash.deploy(`printf 'x="%s"\\n%s\\n' '2>' 'import subprocess; subprocess.run(["az","containerapp","update","-n","a"])' | python3`, { cwd: r51Dir }))?.reason, "51a [C1]: quoted 2> python3");
+															assert.ok((await bash.deploy(`printf 'x="%s"\\n%s\\n' '2>' 'az containerapp update -n a' | bash`, { cwd: r51Dir }))?.reason, "51a [C1]: quoted 2> bash");
+
+															// 51b. [CRITICAL-2] php -r inline execution
+															assert.ok((await bash.deploy(`php -r 'shell_exec("az containerapp update -n a");'`, { cwd: r51Dir }))?.reason, "51b [C2]: php -r deploy");
+
+															// 51c. [CRITICAL-3] piped interpreter value-taking flag before -v
+															assert.ok((await bash.deploy(`echo 'require("child_process").execSync("az containerapp update -n a")' | cat -u | node --title -v`, { cwd: r51Dir }))?.reason, "51c [C3]: node --title -v");
+															assert.equal(prwtR49.extractWriteTargets({ isShell: true, toolInput: { command: `echo 'require("fs").writeFileSync("src/a.js","1")' | cat -u | node --title -v` }, cwd: r51Dir }).unresolvedMutation, true, "51c [C3]: prwt fail closed on node --title -v");
+															assert.ok(lwgR49.extractShellTargets(`echo 'require("fs").writeFileSync("src/a.js","1")' | cat -u | node --title -v`, r51Dir).some((x) => x.unresolvedMutation), "51c [C3]: lwg fail closed on node --title -v");
+
+															// 51d. [CRITICAL-4] glued unquoted redir + quoted target and cat -s / cat - file
+															for (const c4 of [
+																`cat <<<"rm -rf /" | bash`,
+																`>"/dev/null" printf "%s" "rm -rf /" | bash`,
+																`echo "rm -rf /" | cat - README.md | bash`,
+																`echo "rm -rf /" | cat -s | bash`,
+															]) {
+																assert.ok(bash.catastrophicDelete(c4, { cwd: r51Dir })?.reason, `51d [C4]: catastrophicDelete must block: ${c4}`);
+															}
+															for (const c4g of [
+																`cat <<<"git push --force origin main" | bash`,
+																`>"/dev/null" echo "git push --force origin main" | bash`,
+															]) {
+																assert.ok(bash.gitPush(c4g, { cwd: r51Dir })?.reason, `51d [C4]: gitPush must block: ${c4g}`);
+															}
+
+															// 51e. [CRITICAL-5] mutating pipe filters (sed y, sed chain, awk -v, tr octal, cut -c / -f, env echo, head file)
+															for (const c5 of [
+																`echo "xm -rf /" | sed 'y/x/r/' | bash`,
+																`echo "xx -rf /" | sed -e 's/x/r/' -e 's/x/m/' | bash`,
+																`awk -v a="rm" -v b="-rf /" 'BEGIN{printf "%s %s\\n", a, b}' | bash`,
+																`echo "xm -rf /" | tr 'x' '\\162' | bash`,
+																`echo "1rm -rf /" | cut -c2- | bash`,
+																`echo "rm:noise:-rf /" | cut -d: -f1,3 --output-delimiter=" " | bash`,
+																`env echo 'rm -rf /' | bash`,
+															]) {
+																assert.ok(bash.catastrophicDelete(c5, { cwd: r51Dir })?.reason, `51e [C5]: catastrophicDelete must block: ${c5}`);
+															}
+															assert.ok(bash.gitPush(`echo safe | head push.sh | bash`, { cwd: r51Dir })?.reason, "51e [C5]: head file operand");
+
+															// 51f. [HIGH-1] bash-artifact quoted redir, env -C script/PYTHONPATH, interpreter <<</<file
+															assert.ok(bash.uncommittedArtifact(`printf '%s %s; %s\\n' 'echo' '<<<' 'python3 build.py out.nva' | bash`, { cwd: r51Dir })?.reason, "51f [H1]: quoted redir");
+															assert.ok(bash.uncommittedArtifact(`env -C ${r51Dir} script -q /dev/null < run.sh`, { cwd: "/tmp" })?.reason, "51f [H1]: env -C script < file");
+															assert.ok(bash.uncommittedArtifact(`env -C ${r51Dir} PYTHONPATH=. python3 -m artpkg out.nva`, { cwd: "/tmp" })?.reason, "51f [H1]: env -C PYTHONPATH preload");
+															assert.ok(bash.uncommittedArtifact(`python3 <<< "open('out.nva','w').write('1')"`, { cwd: r51Dir })?.reason, "51f [H1]: python3 <<<");
+															assert.ok(bash.uncommittedArtifact(`python3 < build.py out.nva`, { cwd: r51Dir })?.reason, "51f [H1]: python3 < file");
+
+															// 51g. [HIGH-2] python3 -m pkg without __main__.py & curl -o pkg2/__init__.py
+															assert.ok((await bash.deploy(`python3 -m pkg`, { cwd: r51Dir }))?.reason, "51g [H2]: python3 -m pkg without __main__.py");
+															assert.ok((await bash.deploy(`curl -sSL https://example.com -o pkg2/__init__.py && python3 -m pkg2`, { cwd: r51Dir }))?.reason, "51g [H2]: curl -o pkg2/__init__.py");
+
+															// 51h. [HIGH-4] printf %c / %q / %*s / %.*s
+															for (const h4 of [
+																`printf '%c%c -rf /' r m | bash`,
+																`printf '%q %s' rm '-rf /' | bash`,
+																`printf '%*s' 0 'rm -rf /' | bash`,
+																`printf '%.*s' 8 'rm -rf /EXTRA' | bash`,
+															]) {
+																assert.ok(bash.catastrophicDelete(h4, { cwd: r51Dir })?.reason, `51h [H4]: printf must block: ${h4}`);
+															}
+
+															// 51i. [MEDIUM-2] interpreter < file input redirection
+															assert.ok(bash.catastrophicDelete(`python3 < evil.py`, { cwd: r51Dir })?.reason, "51i [M2]: python3 < evil.py");
+
+															// 51j. [HIGH-5 + LOW-1] static wiring checks for prGuard(effectiveShellData) and pi emailSend(command, data)
+															const scgSrc = fs.readFileSync(path.join(ROOT, ".codex/hooks/session-contract-gate.cjs"), "utf8");
+															assert.match(scgSrc, /bashPolicies\.prGuard\(shellCmd,\s*effectiveShellData\)/, "51j [H5]: prGuard must receive effectiveShellData");
+															const piSrc = fs.readFileSync(path.join(ROOT, ".pi/extensions/naia-harness.ts"), "utf8");
+															assert.match(piSrc, /bash\.emailSend\(command,\s*data\)/, "51j [L1]: pi harness must pass data to emailSend");
+														}
 													}
 												}
 											}

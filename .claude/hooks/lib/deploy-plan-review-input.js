@@ -109,6 +109,7 @@ const REVIEW_EXECUTOR_FILES = [
 	".agents/hooks/core/session-contract.js",
 	".agents/harness/session-baseline.cjs",
 	".agents/hooks/core/harness-core.js",
+	".agents/hooks/core/pipe-payload-helpers.cjs",
 	".agents/hooks/policies/edit.js",
 	".agents/hooks/policies/bash.js",
 	".agents/hooks/policies/bash-git.cjs",

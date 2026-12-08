@@ -6,6 +6,20 @@ const {PYTHON_BIN_RE,NODE_BIN_RE,OTHER_SCRIPT_BIN_RE,DIRECT_SCRIPT_EXT_RE,UV_TWO
 const {expandHomePath}=require("./bash-artifact-context.cjs");
 function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 	const tokens = [...rawTokens];
+	const redirOpQuoted = Array.isArray(rawTokens.redirOpQuoted) ? [...rawTokens.redirOpQuoted] : (Array.isArray(rawTokens.quoted) ? [...rawTokens.quoted] : tokens.map(() => false));
+	const scanInterpRedir = (arr, pos) => {
+		if (redirOpQuoted[pos]) return null;
+		const tk = String(arr[pos] || "");
+		if (/^(?:0)?<<<$/.test(tk)) return { span: pos + 1 < arr.length ? 2 : 1, here: pos + 1 < arr.length ? arr[pos + 1] : "" };
+		const gluedHere = tk.match(/^(?:0)?<<<([\s\S]+)$/);
+		if (gluedHere) return { span: 1, here: gluedHere[1] };
+		if (/^(?:0)?<$/.test(tk)) return { span: pos + 1 < arr.length ? 2 : 1, inFile: pos + 1 < arr.length ? arr[pos + 1] : null };
+		const gluedIn = tk.match(/^(?:0)?<(?![<&(>])(.+)$/);
+		if (gluedIn) return { span: 1, inFile: gluedIn[1] };
+		if (/^(?:\d+|&)?(?:<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tk)) return { span: pos + 1 < arr.length ? 2 : 1 };
+		if (/^(?:\d+|&)?(?:<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tk)) return { span: 1 };
+		return null;
+	};
 	context.effectiveCwd = context.effectiveCwd || effectiveCwd;
 	let idx = skipLeadingCommandWrappers(tokens, 0, context);
 	effectiveCwd = context.effectiveCwd || effectiveCwd;
@@ -23,8 +37,7 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 		if (rawPyPath) {
 			for (const part of rawPyPath.split(path.delimiter === ";" ? /[;:]/ : ":")) {
 				const trimmed = part.trim();
-				if (!trimmed) continue;
-				const resolvedRoot = path.resolve(baseCwd, expandHomePath(trimmed));
+				const resolvedRoot = !trimmed ? baseCwd : path.resolve(baseCwd, expandHomePath(trimmed));
 				if (!searchRoots.includes(resolvedRoot)) searchRoots.push(resolvedRoot);
 			}
 		}
@@ -213,58 +226,79 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 
 	if (PYTHON_BIN_RE.test(cmdBase)) {
 		idx++;
+		let pyHere = false;
+		let pyStdinFile = null;
+		let pyScript = null;
+		let afterDash = false;
 		while (idx < tokens.length) {
+			const redir = scanInterpRedir(tokens, idx);
+			if (redir) {
+				if (redir.here !== undefined) pyHere = true;
+				if (redir.inFile) pyStdinFile = redir.inFile;
+				idx += redir.span;
+				continue;
+			}
 			const tok = tokens[idx];
-			if (tok === "--command") {
-				return { inlineCode: `${cmdBase} -c` };
-			}
-			if (tok === "--check-hash-based-pycs" && idx + 1 < tokens.length) {
-				idx += 2;
-				continue;
-			}
-			if (tok.startsWith("--check-hash-based-pycs=")) {
-				idx++;
-				continue;
-			}
-			if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(tok)) {
-				idx++;
-				continue;
-			}
-			if (tok === "-") {
-				return { stdinProgram: cmdBase };
-			}
-			if (tok === "--") {
-				idx++;
-				break;
-			}
-			if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
-				let consumedNext = false;
-				for (let pos = 1; pos < tok.length; pos++) {
-					const ch = tok[pos];
-					if (ch === "W" || ch === "X" || ch === "Q") {
-						if (pos + 1 >= tok.length && idx + 1 < tokens.length) consumedNext = true;
-						break;
-					}
-					if (ch === "c") {
-						return { inlineCode: `${cmdBase} -c` };
-					}
-					if (ch === "m") {
-						const attached = tok.slice(pos + 1);
-						const modName = attached || (idx + 1 < tokens.length ? tokens[idx + 1] : "");
-						return resolvePythonModule(modName, effectiveCwd);
-					}
+			if (!afterDash) {
+				if (tok === "--command") {
+					return { inlineCode: `${cmdBase} -c` };
 				}
-				idx += consumedNext ? 2 : 1;
-				continue;
+				if (tok === "--check-hash-based-pycs" && idx + 1 < tokens.length) {
+					idx += 2;
+					continue;
+				}
+				if (tok.startsWith("--check-hash-based-pycs=")) {
+					idx++;
+					continue;
+				}
+				if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(tok)) {
+					idx++;
+					continue;
+				}
+				if (tok === "-") {
+					return { stdinProgram: cmdBase };
+				}
+				if (tok === "--") {
+					afterDash = true;
+					idx++;
+					continue;
+				}
+				if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
+					let consumedNext = false;
+					for (let pos = 1; pos < tok.length; pos++) {
+						const ch = tok[pos];
+						if (ch === "W" || ch === "X" || ch === "Q") {
+							if (pos + 1 >= tok.length && idx + 1 < tokens.length) consumedNext = true;
+							break;
+						}
+						if (ch === "c") {
+							return { inlineCode: `${cmdBase} -c` };
+						}
+						if (ch === "m") {
+							const attached = tok.slice(pos + 1);
+							const modName = attached || (idx + 1 < tokens.length ? tokens[idx + 1] : "");
+							return resolvePythonModule(modName, effectiveCwd);
+						}
+					}
+					idx += consumedNext ? 2 : 1;
+					continue;
+				}
+				if (tok.startsWith("-")) {
+					idx++;
+					continue;
+				}
 			}
-			if (tok.startsWith("-")) {
-				idx++;
-				continue;
-			}
-			return resolvePlaceholderScript(tok, context);
+			if (pyScript === null) pyScript = tok;
+			idx++;
 		}
-		if (idx < tokens.length) {
-			return resolvePlaceholderScript(tokens[idx], context);
+		if (pyScript !== null) {
+			return resolvePlaceholderScript(pyScript, context);
+		}
+		if (pyHere) {
+			return { inlineCode: `${cmdBase} <<<` };
+		}
+		if (pyStdinFile !== null) {
+			return resolvePlaceholderScript(pyStdinFile, context);
 		}
 		if (context.viaXargs && Array.isArray(context.pipedCandidates) && context.pipedCandidates.length > 0) {
 			return { scriptArg: context.pipedCandidates[0] };
@@ -286,46 +320,67 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 			if (res) return { ...res, preloadScripts };
 			return { scriptArg: preloadScripts[0], preloadScripts: preloadScripts.slice(1) };
 		};
+		let nodeHere = false;
+		let nodeStdinFile = null;
+		let nodeScript = null;
+		let afterDash = false;
 		while (idx < tokens.length) {
+			const redir = scanInterpRedir(tokens, idx);
+			if (redir) {
+				if (redir.here !== undefined) nodeHere = true;
+				if (redir.inFile) nodeStdinFile = redir.inFile;
+				idx += redir.span;
+				continue;
+			}
 			const tok = tokens[idx];
-			if (
-				tok === "-e" || tok === "--eval" || tok === "-p" || tok === "--print" ||
-				tok.startsWith("--eval=") || tok.startsWith("--print=") ||
-				(tok.startsWith("-e") && tok.length > 2) ||
-				(tok.startsWith("-p") && tok.length > 2)
-			) {
-				return attachPreloads({ inlineCode: `${cmdBase} ${tok.slice(0, 12)}` });
+			if (!afterDash) {
+				if (
+					tok === "-e" || tok === "--eval" || tok === "-p" || tok === "--print" ||
+					tok.startsWith("--eval=") || tok.startsWith("--print=") ||
+					(tok.startsWith("-e") && tok.length > 2) ||
+					(tok.startsWith("-p") && tok.length > 2)
+				) {
+					return attachPreloads({ inlineCode: `${cmdBase} ${tok.slice(0, 12)}` });
+				}
+				const preloadEq = tok.match(PRELOAD_EQ_RE);
+				if (preloadEq) {
+					preloadScripts.push(preloadEq[1]);
+					idx++;
+					continue;
+				}
+				if (PRELOAD_FLAG_SET.has(tok) && idx + 1 < tokens.length) {
+					preloadScripts.push(tokens[idx + 1]);
+					idx += 2;
+					continue;
+				}
+				if (NODE_TWO_ARG_FLAGS.has(tok) && idx + 1 < tokens.length) {
+					idx += 2;
+					continue;
+				}
+				if (tok === "-") {
+					return attachPreloads({ stdinProgram: cmdBase });
+				}
+				if (tok === "--") {
+					afterDash = true;
+					idx++;
+					continue;
+				}
+				if (tok.startsWith("-")) {
+					idx++;
+					continue;
+				}
 			}
-			const preloadEq = tok.match(PRELOAD_EQ_RE);
-			if (preloadEq) {
-				preloadScripts.push(preloadEq[1]);
-				idx++;
-				continue;
-			}
-			if (PRELOAD_FLAG_SET.has(tok) && idx + 1 < tokens.length) {
-				preloadScripts.push(tokens[idx + 1]);
-				idx += 2;
-				continue;
-			}
-			if (NODE_TWO_ARG_FLAGS.has(tok) && idx + 1 < tokens.length) {
-				idx += 2;
-				continue;
-			}
-			if (tok === "-") {
-				return attachPreloads({ stdinProgram: cmdBase });
-			}
-			if (tok === "--") {
-				idx++;
-				break;
-			}
-			if (tok.startsWith("-")) {
-				idx++;
-				continue;
-			}
-			return attachPreloads(resolvePlaceholderScript(tok, context));
+			if (nodeScript === null) nodeScript = tok;
+			idx++;
 		}
-		if (idx < tokens.length) {
-			return attachPreloads(resolvePlaceholderScript(tokens[idx], context));
+		if (nodeScript !== null) {
+			return attachPreloads(resolvePlaceholderScript(nodeScript, context));
+		}
+		if (nodeHere) {
+			return attachPreloads({ inlineCode: `${cmdBase} <<<` });
+		}
+		if (nodeStdinFile !== null) {
+			return attachPreloads(resolvePlaceholderScript(nodeStdinFile, context));
 		}
 		if (context.viaXargs && Array.isArray(context.pipedCandidates) && context.pipedCandidates.length > 0) {
 			return attachPreloads({ scriptArg: context.pipedCandidates[0] });
@@ -339,24 +394,42 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 	if (cmdBase.toLowerCase() === "deno") {
 		idx++;
 		if (tokens[idx] === "run") idx++;
+		let denoHere = false;
+		let denoStdinFile = null;
+		let denoScript = null;
+		let afterDash = false;
 		while (idx < tokens.length) {
+			const redir = scanInterpRedir(tokens, idx);
+			if (redir) {
+				if (redir.here !== undefined) denoHere = true;
+				if (redir.inFile) denoStdinFile = redir.inFile;
+				idx += redir.span;
+				continue;
+			}
 			const tok = tokens[idx];
-			if (tok === "eval") return { inlineCode: "deno eval" };
-			if ((tok === "--config" || tok === "-c" || tok === "--import-map" || tok === "--lock") && idx + 1 < tokens.length) {
-				idx += 2;
-				continue;
+			if (!afterDash) {
+				if (tok === "eval") return { inlineCode: "deno eval" };
+				if ((tok === "--config" || tok === "-c" || tok === "--import-map" || tok === "--lock") && idx + 1 < tokens.length) {
+					idx += 2;
+					continue;
+				}
+				if (tok === "-") return { stdinProgram: "deno" };
+				if (tok === "--") {
+					afterDash = true;
+					idx++;
+					continue;
+				}
+				if (tok.startsWith("-")) {
+					idx++;
+					continue;
+				}
 			}
-			if (tok === "-") return { stdinProgram: "deno" };
-			if (tok === "--") {
-				idx++;
-				break;
-			}
-			if (tok.startsWith("-")) {
-				idx++;
-				continue;
-			}
-			return resolvePlaceholderScript(tok, context);
+			if (denoScript === null) denoScript = tok;
+			idx++;
 		}
+		if (denoScript !== null) return resolvePlaceholderScript(denoScript, context);
+		if (denoHere) return { inlineCode: "deno <<<" };
+		if (denoStdinFile !== null) return resolvePlaceholderScript(denoStdinFile, context);
 		if (context.fromPipe) return { stdinProgram: "deno" };
 		return null;
 	}

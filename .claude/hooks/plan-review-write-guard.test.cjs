@@ -925,5 +925,16 @@ test("14. R43 CRITICAL-1 & HIGH-1: single workdir resolution (bypass + FP) and c
 		const res = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: safeCmd } }, { cwd: fx.repo });
 		assert.equal(res.json, null, `R46 HIGH-2/LOW-1: plan-review-write-guard must allow: ${safeCmd}`);
 	}
+
+	// R51 CRITICAL-1/2/3 + HIGH-3
+	for (const [cmd, runCwd] of [
+		[`printf 'x="%s"\\n%s\\n' '2>' '/tmp/x; echo 1 > src/app.js' | bash`, fx.repo],
+		[`php -r 'file_put_contents("src/app.js", "1");'`, fx.repo],
+		[`echo 'require("fs").writeFileSync("src/app.js","1")' | cat -u | node --title -v`, fx.repo],
+		[`sudo -D ${fx.repo} python3 -c "open('src/app.js','w').write('1')"`, fx.outside],
+	]) {
+		const res = runHook({ tool_name: "Bash", cwd: runCwd, tool_input: { command: cmd } }, { cwd: fx.repo });
+		assert.equal(res.json?.decision, "block", `R51 C1/C2/C3/H3: plan-review-write-guard must block: ${cmd}`);
+	}
 	deployPlan.releasePlanReviewLock(acq);
 });

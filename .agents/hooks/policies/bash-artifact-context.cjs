@@ -299,10 +299,16 @@ function splitShellSegments(command) {
 	return segments;
 }
 
+const RAW_REDIR_PREFIX = /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)/;
+
 function tokenizeSegment(segmentText) {
 	const tokens = [];
+	const quoted = [];
+	const redirOpQuoted = [];
 	let cur = "";
 	let hasToken = false;
+	let tokQuoted = false;
+	let tokRedirOpQuoted = false;
 	let quote = null;
 	for (let i = 0; i < segmentText.length; i++) {
 		const ch = segmentText[i];
@@ -348,73 +354,96 @@ function tokenizeSegment(segmentText) {
 			continue;
 		}
 		if (ch === "$" && segmentText[i + 1] === "'") {
+			if (!RAW_REDIR_PREFIX.test(cur)) tokRedirOpQuoted = true;
 			quote = "$'";
 			hasToken = true;
+			tokQuoted = true;
 			i++;
 			continue;
 		}
 		if (ch === "'" || ch === '"') {
+			if (!RAW_REDIR_PREFIX.test(cur)) tokRedirOpQuoted = true;
 			quote = ch;
 			hasToken = true;
+			tokQuoted = true;
 			continue;
 		}
 		if (ch === "\\" && i + 1 < segmentText.length) {
+			if (!RAW_REDIR_PREFIX.test(cur)) tokRedirOpQuoted = true;
 			cur += segmentText[++i];
 			hasToken = true;
+			tokQuoted = true;
 			continue;
 		}
 		if (/\s/.test(ch)) {
 			if (cur.length > 0 || hasToken) {
 				tokens.push(cur);
+				quoted.push(tokQuoted);
+				redirOpQuoted.push(tokRedirOpQuoted);
 				cur = "";
 			}
 			hasToken = false;
+			tokQuoted = false;
+			tokRedirOpQuoted = false;
 			continue;
 		}
 		cur += ch;
 		hasToken = true;
 	}
-	if (cur.length > 0 || hasToken) tokens.push(cur);
+	if (cur.length > 0 || hasToken) {
+		tokens.push(cur);
+		quoted.push(tokQuoted);
+		redirOpQuoted.push(tokRedirOpQuoted);
+	}
+	Object.defineProperty(tokens, "quoted", { value: quoted, enumerable: false, writable: true, configurable: true });
+	Object.defineProperty(tokens, "redirOpQuoted", { value: redirOpQuoted, enumerable: false, writable: true, configurable: true });
 	return tokens;
 }
 
 function unwrapGroupingTokens(rawTokens) {
 	const tokens = [...rawTokens];
+	const quoted = Array.isArray(rawTokens.quoted) ? [...rawTokens.quoted] : tokens.map(() => false);
+	const redirOpQuoted = Array.isArray(rawTokens.redirOpQuoted) ? [...rawTokens.redirOpQuoted] : [...quoted];
 	let openParens = 0;
 	let closeParens = 0;
 
+	const shiftTok = () => { tokens.shift(); quoted.shift(); redirOpQuoted.shift(); };
+	const popTok = () => { tokens.pop(); quoted.pop(); redirOpQuoted.pop(); };
+
 	while (tokens.length > 0) {
+		if (quoted[0]) break;
 		const first = tokens[0];
 		if (first === "(" || first === "{") {
 			if (first === "(") openParens++;
-			tokens.shift();
+			shiftTok();
 			continue;
 		}
 		if (first === ")" || first === "}" || first === ";") {
 			if (first === ")") closeParens++;
-			tokens.shift();
+			shiftTok();
 			continue;
 		}
 		if (first.startsWith("(")) {
 			const m = first.match(/^\(+/);
 			if (m) openParens += m[0].length;
 			tokens[0] = first.replace(/^\(+/, "");
-			if (!tokens[0]) tokens.shift();
+			if (!tokens[0]) shiftTok();
 			continue;
 		}
 		if (first.startsWith("{") && first !== "{}" && !first.startsWith("${")) {
 			tokens[0] = first.replace(/^\{+/, "");
-			if (!tokens[0]) tokens.shift();
+			if (!tokens[0]) shiftTok();
 			continue;
 		}
 		break;
 	}
 
 	while (tokens.length > 0) {
+		if (quoted[tokens.length - 1]) break;
 		const last = tokens[tokens.length - 1];
 		if (last === ")" || last === "}" || last === ";") {
 			if (last === ")") closeParens++;
-			tokens.pop();
+			popTok();
 			continue;
 		}
 		if (
@@ -427,12 +456,14 @@ function unwrapGroupingTokens(rawTokens) {
 			const parenMatches = last.match(/\)+$/);
 			if (parenMatches) closeParens += parenMatches[0].length;
 			tokens[tokens.length - 1] = last.replace(/[;)\}]+$/, "");
-			if (!tokens[tokens.length - 1]) tokens.pop();
+			if (!tokens[tokens.length - 1]) popTok();
 			continue;
 		}
 		break;
 	}
 
+	Object.defineProperty(tokens, "quoted", { value: quoted, enumerable: false, writable: true, configurable: true });
+	Object.defineProperty(tokens, "redirOpQuoted", { value: redirOpQuoted, enumerable: false, writable: true, configurable: true });
 	return { tokens, openParens, closeParens };
 }
 

@@ -418,7 +418,7 @@ function peelUvOrPoetryRun(head, args) {
 		}
 		idx += 1;
 	}
-	return { rest: args.slice(idx), chdirs };
+	return { rest: sliceTokens(args, idx), chdirs };
 }
 const VALUE_OPTS = {
 	timeout: /^(?:-s|--signal|-k|--kill-after)$/,
@@ -450,9 +450,30 @@ const SHELLS = new RegExp(`(?:^|/)(?:${SHELL_ALT})$`);
 // 연산자만 있는 낱말은 다음 낱말을 대상으로 먹고(2칸), 대상이 붙은 낱말은 1칸이다. <(…)·>(…) 는 리다이렉션이 아니라 파일 이름이다.
 const REDIR_OP = /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/;
 const REDIR_GLUED = /^(?:\d+|&)?(?:<<<|<<-?|<>|<&|>&|>\||>>|>|<)(?!\()\S/;
-function redirectSpan(tokens, i) {
+function sliceTokens(arr, start = 0, end) {
+	if (!Array.isArray(arr)) return [];
+	const out = end === undefined ? arr.slice(start) : arr.slice(start, end);
+	if (Array.isArray(arr.redirOpQuoted)) {
+		out.redirOpQuoted = end === undefined ? arr.redirOpQuoted.slice(start) : arr.redirOpQuoted.slice(start, end);
+	}
+	return out;
+}
+function concatTokens(a, b) {
+	const left = Array.isArray(a) ? a : [];
+	const right = Array.isArray(b) ? b : [];
+	const out = [...left, ...right];
+	if (Array.isArray(left.redirOpQuoted) || Array.isArray(right.redirOpQuoted)) {
+		const lq = Array.isArray(left.redirOpQuoted) ? left.redirOpQuoted : new Array(left.length).fill(false);
+		const rq = Array.isArray(right.redirOpQuoted) ? right.redirOpQuoted : new Array(right.length).fill(false);
+		out.redirOpQuoted = [...lq, ...rq];
+	}
+	return out;
+}
+function redirectSpan(tokens, i, redirOpQuoted) {
 	const t = tokens[i];
 	if (typeof t !== "string") return 0;
+	const q = redirOpQuoted || (tokens && tokens.redirOpQuoted);
+	if (q && q[i]) return 0;
 	if (REDIR_OP.test(t)) return 2;
 	return REDIR_GLUED.test(t) ? 1 : 0;
 }
@@ -562,10 +583,11 @@ function expandClause(tokens, depth = 0, inherited = []) {
 	const piped = !!tokens.piped;
 	const heredocs = tokens.heredocs || [];
 	const heredocFds = tokens.heredocFds || [];
-	let t = tokens.slice();
+	let t = sliceTokens(tokens, 0);
 	const assigns = inherited.slice();
 	const out = [];
 	const moved = [];
+	const movedQ = [];
 	const envChdirs = [];
 	const wrapperOutputs = [];
 	const withOuterIo = (clauses) => {
@@ -576,9 +598,10 @@ function expandClause(tokens, depth = 0, inherited = []) {
 			...(wrapperOutputs.length ? { wrapperOutputs: [...wrapperOutputs, ...(c.wrapperOutputs || [])] } : {}),
 		}));
 		const first = mapped[0];
+		const movedArr = moved.length ? Object.assign(moved.slice(), { redirOpQuoted: movedQ.slice() }) : null;
 		mapped[0] = {
 			...first,
-			argv: moved.length ? [...first.argv, ...moved] : first.argv,
+			argv: movedArr ? concatTokens(first.argv, movedArr) : first.argv,
 			piped: first.piped || piped,
 			heredocs: first.heredocs && first.heredocs.length ? first.heredocs : heredocs,
 			heredocFds: first.heredocFds && first.heredocFds.length ? first.heredocFds : heredocFds,
@@ -587,26 +610,31 @@ function expandClause(tokens, depth = 0, inherited = []) {
 	};
 	let envProgramVariable = false;
 	for (let guard = 0; guard < 20 && t.length; guard++) {
-		if (RESERVED_LEAD.has(t[0])) { t = t.slice(1); continue; }
+		if (RESERVED_LEAD.has(t[0])) { t = sliceTokens(t, 1); continue; }
 		// 앞에 둔 리다이렉션("2>/dev/null agy …")은 명령 뒤로 옮긴다. 조회 판정이 대상 파일을 볼 수 있게 버리지 않는다.
 		const r = redirectSpan(t, 0);
-		if (r && t.length > r) { moved.push(...t.slice(0, r)); t = t.slice(r); continue; }
+		if (r && t.length > r) {
+			moved.push(...t.slice(0, r));
+			movedQ.push(...(Array.isArray(t.redirOpQuoted) ? t.redirOpQuoted.slice(0, r) : new Array(r).fill(false)));
+			t = sliceTokens(t, r);
+			continue;
+		}
 		if (NOT_COMMAND.has(t[0])) return out;
-		if (ASSIGN.test(t[0])) { assigns.push(t[0]); t = t.slice(1); continue; }
+		if (ASSIGN.test(t[0])) { assigns.push(t[0]); t = sliceTokens(t, 1); continue; }
 		const w = path.basename(t[0]);
 		if (!ARGV_WRAPPERS.has(w)) break;
 		if (w === "uv" || w === "poetry") {
-			const peeled = peelUvOrPoetryRun(w, t.slice(1));
+			const peeled = peelUvOrPoetryRun(w, sliceTokens(t, 1));
 			if (!peeled) break;
 			envChdirs.push(...peeled.chdirs);
 			t = peeled.rest;
 			continue;
 		}
-		t = t.slice(1);
+		t = sliceTokens(t, 1);
 		let tasksetCpuList = false;
 		let tasksetPidMode = false;
 		while (t.length && t[0].startsWith("-")) {
-			if (t[0] === "--") { t = t.slice(1); break; }
+			if (t[0] === "--") { t = sliceTokens(t, 1); break; }
 			if (w === "command" && /^-[a-zA-Z]*[vV]/.test(t[0])) return out; // command -v 는 찾기만 하고 실행하지 않는다
 			if (w === "taskset") {
 				if (t[0] === "-p" || t[0] === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(t[0])) {
@@ -614,21 +642,21 @@ function expandClause(tokens, depth = 0, inherited = []) {
 				}
 				if (t[0] === "-c" || t[0] === "--cpu-list") {
 					tasksetCpuList = true;
-					t = t.slice(2);
+					t = sliceTokens(t, 2);
 					continue;
 				}
 				if (/^--cpu-list=/.test(t[0])) {
 					tasksetCpuList = true;
-					t = t.slice(1);
+					t = sliceTokens(t, 1);
 					continue;
 				}
 				const shortC = t[0].match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 				if (shortC) {
 					tasksetCpuList = true;
-					t = t.slice(shortC[1] ? 1 : 2);
+					t = sliceTokens(t, shortC[1] ? 1 : 2);
 					continue;
 				}
-				t = t.slice(1);
+				t = sliceTokens(t, 1);
 				continue;
 			}
 			const flockShortC = w === "flock" ? t[0].match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/) : null;
@@ -640,52 +668,52 @@ function expandClause(tokens, depth = 0, inherited = []) {
 			if (w === "time") {
 				if ((t[0] === "-o" || t[0] === "--output" || /^-(?!-)[A-Za-np-z]*o$/.test(t[0])) && t[1] !== undefined) {
 					if (t[1] && t[1] !== "/dev/null") wrapperOutputs.push(t[1]);
-					t = t.slice(2);
+					t = sliceTokens(t, 2);
 					continue;
 				}
 				if (t[0].startsWith("--output=")) {
 					const v = t[0].slice("--output=".length);
 					if (v && v !== "/dev/null") wrapperOutputs.push(v);
-					t = t.slice(1);
+					t = sliceTokens(t, 1);
 					continue;
 				}
 				const timeBundledOut = t[0].match(/^-(?!-)[A-Za-np-z]*o(.+)$/);
 				if (timeBundledOut) {
 					const v = timeBundledOut[1];
 					if (v && v !== "/dev/null") wrapperOutputs.push(v);
-					t = t.slice(1);
+					t = sliceTokens(t, 1);
 					continue;
 				}
 				if ((t[0] === "-f" || t[0] === "--format" || /^-(?!-)[A-Za-eg-z]*f$/.test(t[0])) && t[1] !== undefined) {
-					t = t.slice(2);
+					t = sliceTokens(t, 2);
 					continue;
 				}
 			}
 			if (w === "daemonize") {
 				if ((t[0] === "-o" || t[0] === "-e" || t[0] === "-l" || t[0] === "-p") && t[1] !== undefined) {
 					if (t[1] && t[1] !== "/dev/null") wrapperOutputs.push(t[1]);
-					t = t.slice(2);
+					t = sliceTokens(t, 2);
 					continue;
 				}
 				if (/^-[oelp].+$/.test(t[0])) {
 					const v = t[0].slice(2);
 					if (v && v !== "/dev/null") wrapperOutputs.push(v);
-					t = t.slice(1);
+					t = sliceTokens(t, 1);
 					continue;
 				}
 				if (t[0] === "-c" && t[1] !== undefined) {
 					envChdirs.push(t[1]);
-					t = t.slice(2);
+					t = sliceTokens(t, 2);
 					continue;
 				}
 				if (t[0] === "-E" && t[1] !== undefined) {
 					assigns.push(t[1]);
-					t = t.slice(2);
+					t = sliceTokens(t, 2);
 					continue;
 				}
 				if (t[0].startsWith("-E") && t[0].length > 2) {
 					assigns.push(t[0].slice(2));
-					t = t.slice(1);
+					t = sliceTokens(t, 1);
 					continue;
 				}
 			}
@@ -696,7 +724,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 				let k = 0;
 				while (k < t.length) {
 					const fl = t[k];
-					if (fl === "--") { tail = t.slice(k + 1); break; }
+					if (fl === "--") { tail = sliceTokens(t, k + 1); break; }
 					if (fl === "--exec" && k + 1 < t.length) { execBin = t[k + 1]; k += 2; continue; }
 					if (fl.startsWith("--exec=")) { execBin = fl.slice("--exec=".length); k++; continue; }
 					if (fl === "--startas" && k + 1 < t.length) { startasBin = t[k + 1]; k += 2; continue; }
@@ -738,23 +766,40 @@ function expandClause(tokens, depth = 0, inherited = []) {
 				if (execBin && startasBin && execBin !== startasBin) {
 					out.push(...withOuterIo(nested([execBin, ...tail].map(quoteArg).join(" "), depth, assigns)));
 				}
-				t = primaryBin ? [primaryBin, ...tail] : tail;
+				t = primaryBin ? concatTokens([primaryBin], tail) : tail;
 				break;
 			}
-			if (w === "env") {
-				if (t[0] === "-C" || t[0] === "--chdir") {
-					if (t[1] !== undefined) envChdirs.push(t[1]);
-					t = t.slice(2);
+			if (w === "sudo") {
+				if ((t[0] === "-D" || t[0] === "--chdir") && t[1] !== undefined) {
+					envChdirs.push(t[1]);
+					t = sliceTokens(t, 2);
 					continue;
 				}
-				if (t[0].startsWith("-C") && t[0].length > 2) {
+				if (t[0].startsWith("-D") && t[0].length > 2) {
 					envChdirs.push(t[0].slice(2));
-					t = t.slice(1);
+					t = sliceTokens(t, 1);
 					continue;
 				}
 				if (t[0].startsWith("--chdir=")) {
 					envChdirs.push(t[0].slice(8));
-					t = t.slice(1);
+					t = sliceTokens(t, 1);
+					continue;
+				}
+			}
+			if (w === "env") {
+				if (t[0] === "-C" || t[0] === "--chdir") {
+					if (t[1] !== undefined) envChdirs.push(t[1]);
+					t = sliceTokens(t, 2);
+					continue;
+				}
+				if (t[0].startsWith("-C") && t[0].length > 2) {
+					envChdirs.push(t[0].slice(2));
+					t = sliceTokens(t, 1);
+					continue;
+				}
+				if (t[0].startsWith("--chdir=")) {
+					envChdirs.push(t[0].slice(8));
+					t = sliceTokens(t, 1);
 					continue;
 				}
 				const envSplitMatch = t[0].match(/^(?:-[A-Za-z0]*S(.*)|--split-string(?:=(.*))?)$/);
@@ -764,17 +809,17 @@ function expandClause(tokens, depth = 0, inherited = []) {
 					return [...out, ...withOuterIo(nested(str, depth, assigns))];
 				}
 			}
-			t = t.slice(VALUE_OPTS[w] && VALUE_OPTS[w].test(t[0]) ? 2 : 1);
+			t = sliceTokens(t, VALUE_OPTS[w] && VALUE_OPTS[w].test(t[0]) ? 2 : 1);
 		}
 		// timeout's first positional argument is always DURATION. It may be a variable or
 		// another non-numeric value; treating it as argv[0] hides the real command.
-		if (w === "timeout" && t.length) t = t.slice(1);
+		if (w === "timeout" && t.length) t = sliceTokens(t, 1);
 		if (w === "taskset") {
 			if (tasksetPidMode) return out;
-			if (!tasksetCpuList && t.length) t = t.slice(1); // positional hex CPU mask
+			if (!tasksetCpuList && t.length) t = sliceTokens(t, 1); // positional hex CPU mask
 		}
 		if (w === "flock" && t.length) {
-			t = t.slice(1); // lock file or fd
+			t = sliceTokens(t, 1); // lock file or fd
 			while (t.length && t[0].startsWith("-")) {
 				const flockShortC2 = t[0].match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 				if (flockShortC2 || /^--command(?:=|$)/.test(t[0])) {
@@ -782,18 +827,18 @@ function expandClause(tokens, depth = 0, inherited = []) {
 					const restAfter = (flockShortC2 && flockShortC2[1]) || t[0].includes("=") ? t.slice(1) : t.slice(2);
 					return [...out, ...withOuterIo(nested(restAfter.length ? `${cmdStr} ${restAfter.map(quoteArg).join(" ")}` : cmdStr, depth, assigns))];
 				}
-				t = t.slice(VALUE_OPTS.flock.test(t[0]) ? 2 : 1);
+				t = sliceTokens(t, VALUE_OPTS.flock.test(t[0]) ? 2 : 1);
 			}
 		}
 		if (w === "env") {
-			while (t.length && ASSIGN.test(t[0])) { assigns.push(t[0]); t = t.slice(1); }
+			while (t.length && ASSIGN.test(t[0])) { assigns.push(t[0]); t = sliceTokens(t, 1); }
 			// An unexpanded variable after env may be either an assignment or the program.
 			// Keep it opaque; guessing would let the wrapper hide a command.
 			envProgramVariable = ENV_PROGRAM_VARIABLE.test(t[0] || "");
 		}
 	}
 	if (t.length === 0) return out;
-	if (moved.length) t = [...t, ...moved];
+	if (moved.length) t = concatTokens(t, Object.assign(moved.slice(), { redirOpQuoted: movedQ.slice() }));
 	out.push({ argv: t, assigns, piped, heredocs, heredocFds, ...(envChdirs.length ? { envChdirs } : {}), ...(wrapperOutputs.length ? { wrapperOutputs } : {}), ...(envProgramVariable ? { envProgramVariable: true } : {}) });
 	const head = path.basename(t[0]);
 	const rest = t.slice(1);
@@ -1111,9 +1156,10 @@ function formatCatOrPrintPipe(prev, root, written) {
 		return { program: null, sourceFiles: [], reason: "unknown-pipe-producer" };
 	}
 	const head = path.basename(prev.argv[0]);
-	const args = prev.argv.slice(1);
+	const args = sliceTokens(prev.argv, 1);
 	if (head === "cat") {
 		const files = [];
+		let readsStdin = false;
 		let dashDash = false;
 		for (let i = 0; i < args.length; i++) {
 			const span = redirectSpan(args, i);
@@ -1125,13 +1171,17 @@ function formatCatOrPrintPipe(prev, root, written) {
 					i += span - 1; continue;
 				}
 				if (op === "<" && (!m[1] || m[1] === "0")) {
-					files.push(rhs); i += span - 1; continue;
+					files.push({ kind: "file", word: rhs }); i += span - 1; continue;
+				}
+				if (op === "<<<" && (!m[1] || m[1] === "0")) {
+					files.push({ kind: "inline", text: rhs }); i += span - 1; continue;
 				}
 				return { program: null, sourceFiles: [], reason: "unverified-cat-redirect" };
 			}
 			if (!dashDash && args[i] === "--") { dashDash = true; continue; }
+			if (!dashDash && args[i] === "-") { readsStdin = true; files.push({ kind: "stdin" }); continue; }
 			if (!dashDash && args[i].startsWith("-")) return { program: null, sourceFiles: [], reason: `unsupported-cat-flag:${args[i]}` };
-			files.push(args[i]);
+			files.push({ kind: "file", word: args[i] });
 		}
 		if (!files.length) {
 			if (Array.isArray(prev.pipedStdinBodies) && prev.pipedStdinBodies.length > 0) {
@@ -1141,8 +1191,20 @@ function formatCatOrPrintPipe(prev, root, written) {
 		}
 		const parts = [];
 		const sourceFiles = [];
-		for (const f of files) {
-			const res = readInputFileWord(f, prev.dir, root, prev.dirKnown !== false, written);
+		for (const item of files) {
+			if (item.kind === "inline") {
+				parts.push(item.text);
+				continue;
+			}
+			if (item.kind === "stdin") {
+				if (Array.isArray(prev.pipedStdinBodies) && prev.pipedStdinBodies.length > 0) {
+					parts.push(prev.pipedStdinBodies.join("\n"));
+					if (Array.isArray(prev.pipedSourceFiles)) sourceFiles.push(...prev.pipedSourceFiles);
+					continue;
+				}
+				return { program: null, sourceFiles, reason: "cat-stdin-unknown" };
+			}
+			const res = readInputFileWord(item.word, prev.dir, root, prev.dirKnown !== false, written);
 			if (res.resolved) sourceFiles.push(res.resolved);
 			if (!res.ok) return { program: null, sourceFiles, unresolvedTarget: res.target, reason: res.reason };
 			parts.push(res.text);
@@ -1252,7 +1314,7 @@ function stdinProgramInfo(e, prev, dir, root = "", dirKnown = true, written = nu
 		fdToken = spec.token;
 	}
 
-	const rest = argv.slice(1);
+	const rest = sliceTokens(argv, 1);
 	const heredocs = Array.isArray(e.heredocs) ? e.heredocs : [];
 	const heredocFds = Array.isArray(e.heredocFds) && e.heredocFds.length === heredocs.length ? e.heredocFds : heredocs.map(() => 0);
 	const hdByFd = new Map();
@@ -1596,7 +1658,7 @@ function writtenPaths(argv, dir, root, dirKnown, heredocs, prior = new Map(), re
 		}
 		i += span - 1;
 	}
-	const args = argv.slice(1).filter((a, i, all) => !a.startsWith("-") && !redirectSpan(all, i) && !(i > 0 && REDIR_OP.test(all[i - 1])));
+	const args = sliceTokens(argv, 1).filter((a, i, all) => !a.startsWith("-") && !redirectSpan(all, i) && !(i > 0 && redirectSpan(all, i - 1) === 2));
 	if (head === "tee") args.forEach((a) => add(a, argv.includes("-a") || argv.includes("--append")));
 	if (head === "script") {
 		const logOutFlags = new Set(["-O", "-B", "-T", "-I", "--log-out", "--log-in", "--log-io", "--log-timing"]);
@@ -1819,6 +1881,11 @@ function inlineCodeSpan(head, a, next) {
 		const m = a.match(/^-[ip]*[ep](.+)$/);
 		return m ? { code: m[1], span: 1 } : null;
 	}
+	if (/^php(?:\.exe)?$/i.test(head)) {
+		if (/^-[A-Za-z]*r$/.test(a)) return { code: next ?? "", span: next !== undefined ? 2 : 1 };
+		const m = a.match(/^-[A-Za-z]*r(.+)$/);
+		return m ? { code: m[1], span: 1 } : null;
+	}
 	if (/^-[A-Za-z]*[eE]$/.test(a)) return { code: next ?? "", span: next !== undefined ? 2 : 1 };
 	const m = a.match(/^-([A-Za-z]*?)[eE](.+)$/);
 	return m ? { code: m[2], span: 1 } : null;
@@ -1887,11 +1954,17 @@ const RUBY_PERL_VALUE_FLAGS = new Set([
 	"-I", "-r", "-C", "-F", "-K", "-M", "-m", "-x",
 	"--encoding", "--external-encoding", "--internal-encoding",
 ]);
+const PHP_VALUE_FLAGS = new Set([
+	"-c", "-d", "-z", "-B", "-R", "-F", "-E", "-f", "-S", "-t",
+	"--php-ini", "--define", "--zend-extension", "--file", "--process-begin",
+	"--process-code", "--process-file", "--process-end", "--server", "--docroot",
+]);
 function interpValueFlags(head) {
 	if (/^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(head)) return PYTHON_VALUE_FLAGS;
 	if (head === "deno") return DENO_VALUE_FLAGS;
 	if (head === "bun") return BUN_VALUE_FLAGS;
 	if (head === "ruby" || head === "perl") return RUBY_PERL_VALUE_FLAGS;
+	if (/^php(?:\.exe)?$/i.test(head)) return PHP_VALUE_FLAGS;
 	return NODE_VALUE_FLAGS;
 }
 const INTERP_PRELOAD_FLAGS = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "--preload"]);
@@ -2004,6 +2077,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 	// 표준 입력으로 받는 프로그램: "< 파일", "cat 파일 |" (설계 검수 18회차 뒤 자체 점검: python3 < run.py 가 읽히지 않았다)
 	let stdinFile = stdinFrom;
 	argv.forEach((x, k) => {
+		if (argv.redirOpQuoted && argv.redirOpQuoted[k]) return;
 		if (x === "<" && argv[k + 1] !== undefined) stdinFile = argv[k + 1];
 		else if (/^<[^<>&(]/.test(x)) stdinFile = x.slice(1);
 	});
@@ -2327,7 +2401,7 @@ function listItems(t, unknown = "$X") {
  */
 const GENERIC_CALL = /[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/y;
 const GATED_HEAD = /^(?:agy|gemini|grok|qwen|opencode|aider|goose|cursor-agent|crush|kimi|droid|claude|codex|az|[\w.-]*deploy[\w.-]*)$/;
-const SPAWN_CALL = /(?:asyncio\.create_subprocess_(?:exec|shell)|create_subprocess_(?:exec|shell)|subprocess\.(?:run|call|Popen|check_output|check_call|getoutput|getstatusoutput)|os\.(?:system|popen|exec[lv]p?e?)|spawnSync|spawn|execFileSync|execFile|execSync|exec|execa(?:Sync|Command|CommandSync)?|Bun\.spawn(?:Sync)?|Deno\.Command|pexpect\.spawn)\s*\(/y;
+const SPAWN_CALL = /(?:asyncio\.create_subprocess_(?:exec|shell)|create_subprocess_(?:exec|shell)|subprocess\.(?:run|call|Popen|check_output|check_call|getoutput|getstatusoutput)|os\.(?:system|popen|exec[lv]p?e?)|shell_exec|passthru|proc_open|popen|system|spawnSync|spawn|execFileSync|execFile|execSync|exec|execa(?:Sync|Command|CommandSync)?|Bun\.spawn(?:Sync)?|Deno\.Command|pexpect\.spawn)\s*\(/y;
 /** 코드 자리(문자열·주석 밖)에 있는 호출만 센다. 예시 글 속의 "execSync('agy …')" 는 호출이 아니다. */
 // 프로세스를 띄우는 모듈에서 가져온 이름(별명 포함)을 모은다(설계 검수 21회차 3번: from subprocess import run, import subprocess as sp, { execSync: sh }).
 function spawnAliases(text, py) {
@@ -2886,7 +2960,7 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 			if (e.piped && prev) {
 				const pHead = path.basename(prev.argv[0] || "");
 				if (pHead === "cat") {
-					const catNonRedir = prev.argv.slice(1).filter((a, i, all) => !redirectSpan(all, i) && !(i > 0 && REDIR_OP.test(all[i - 1])) && a !== "-");
+					const catNonRedir = sliceTokens(prev.argv, 1).filter((a, i, all) => !redirectSpan(all, i) && !(i > 0 && redirectSpan(all, i - 1) === 2) && a !== "-");
 					if (catNonRedir.length === 0) {
 						if (Array.isArray(prev.heredocs) && prev.heredocs.length > 0) {
 							pipedStdinBodies.push(...prev.heredocs);
@@ -2937,9 +3011,8 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 				if (rawPyPath) {
 					for (const part of String(rawPyPath).split(path.delimiter === ";" ? /[;:]/ : ":")) {
 						const trimmed = part.trim();
-						if (!trimmed) continue;
-						const resolvedRoot = path.resolve(dir, trimmed);
-						if (!searchRoots.includes(resolvedRoot)) searchRoots.push(resolvedRoot);
+						const resolvedRoot = !trimmed ? dir : (resolvePathWord(trimmed, dir, root, dirKnown) || path.resolve(dir, trimmed));
+						if (resolvedRoot && !searchRoots.includes(resolvedRoot)) searchRoots.push(resolvedRoot);
 					}
 				}
 				if (!searchRoots.includes(dir)) searchRoots.push(dir);
@@ -2960,25 +3033,39 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 					const mentionedCand = allCands.find((c) => earlier.some((b) => mentions(b.blob, c)));
 					if (mentionedCand) pyModFile = mentionedCand;
 				}
-				if (pyModFile) {
-					entry.pyModuleFile = pyModFile;
-					const initExtras = [];
-					const isPkgMain = path.basename(pyModFile) === "__main__.py";
-					const initLimit = isPkgMain ? modParts.length : modParts.length - 1;
+				if (pyModFile) entry.pyModuleFile = pyModFile;
+				// Probe `${modRel}/__init__.py` and ancestor `__init__.py`s independently of `__main__.py`
+				// because Python executes package `__init__.py` during `python3 -m pkg` import even without `__main__.py`.
+				const initExtras = [];
+				const seenInits = new Set();
+				const initRoots = pyModFile ? [pyModRoot] : searchRoots;
+				const initLimit = pyModFile && path.basename(pyModFile) !== "__main__.py" ? modParts.length - 1 : modParts.length;
+				for (const initRoot of initRoots) {
 					let acc = "";
 					for (let pi = 0; pi < initLimit; pi++) {
 						acc = acc ? `${acc}/${modParts[pi]}` : modParts[pi];
-						const initCand = path.resolve(pyModRoot, acc, "__init__.py");
+						const initCand = path.resolve(initRoot, acc, "__init__.py");
+						if (seenInits.has(initCand)) continue;
+						seenInits.add(initCand);
 						if (written.has(initCand) && written.get(initCand) === null) {
 							out.push({ argv: ["<unread-program>"], assigns: [], dir, clause, opaque: `같은 명령이 쓰고 곧바로 실행하는 패키지 초기화 파일(${initCand})` });
-						} else {
-							const initText = written.has(initCand) ? written.get(initCand) : readLocal(initCand, "/");
+						} else if (written.has(initCand)) {
+							const initText = written.get(initCand);
 							if (typeof initText === "string" && initText) initExtras.push({ text: initText, py: true });
+						} else {
+							const initTouching = earlier.filter((b) => mentions(b.blob, initCand));
+							const initExists = fsMod.existsSync(initCand);
+							const initText = initExists ? readLocal(initCand, "/") : null;
+							if (initTouching.length && (initTouching.some((b) => !b.known) || !initExists || GATED_SIGNAL.test(initTouching.map((b) => b.blob).join("\n")))) {
+								out.push({ argv: ["<unread-program>"], assigns: [], dir, clause, opaque: `같은 명령의 앞 절이 바꿨을 수 있는 패키지 초기화 파일(${initCand})` });
+							} else if (typeof initText === "string" && initText) {
+								initExtras.push({ text: initText, py: true });
+							}
 						}
 					}
-					if (initExtras.length) {
-						interp.extra = [...(interp.extra || []), ...initExtras];
-					}
+				}
+				if (initExtras.length) {
+					interp.extra = [...(interp.extra || []), ...initExtras];
 				}
 			}
 			const sw = scriptWord(argv, dir, root, dirKnown, (f) => earlier.some((b) => mentions(b.blob, f)))
@@ -3130,9 +3217,12 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 			} else if (e.piped && INTERP.test(argv[0]) && (!interp || (interp.file === undefined && interp.text === undefined && !interp.pyModule)) && pipedStdinBodies.length === 0 && !(e.heredocs && e.heredocs.length)) {
 				const headLow = path.basename(argv[0] || "").toLowerCase().replace(/\.exe$/, "");
 				const isPyHead = /^(?:python\d*(?:\.\d+)*|py|pypy\d*(?:\.\d+)*)$/.test(headLow);
+				const valFlags = interpValueFlags(headLow);
 				let nonExecFlag = false;
 				for (let k = 1; k < argv.length; k++) {
 					const a = argv[k];
+					const rSpan = redirectSpan(argv, k);
+					if (rSpan) { k += rSpan - 1; continue; }
 					if (a === "--") break;
 					if (isPyHead) {
 						if (a === "--version" || a === "--help" || a === "-h") { nonExecFlag = true; break; }
@@ -3156,9 +3246,17 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 						if (!a.startsWith("-")) break;
 						continue;
 					}
+					if (inlineCodeSpan(headLow, a, argv[k + 1]) !== null) break;
+					if (valFlags.has(a)) { k++; continue; }
+					if (a.includes("=")) continue;
 					if (a === "--version" || a === "--help" || a === "-h") { nonExecFlag = true; break; }
 					if (a === "-v" || a === "-V") { nonExecFlag = true; break; }
 					if ((headLow === "node" || headLow === "nodejs" || headLow === "ruby") && (a === "-c" || a === "--check")) { nonExecFlag = true; break; }
+					if (a.startsWith("--") && !NODE_KNOWN_BOOL_FLAGS.has(a) && k + 1 < argv.length && /^(?:-v|-V|-c|-h|--version|--help|--check)$/.test(argv[k + 1])) {
+						k++;
+						continue;
+					}
+					if (!a.startsWith("-")) break;
 				}
 				if (!nonExecFlag) {
 					entry.stdinError = "unverified-interp-stdin";

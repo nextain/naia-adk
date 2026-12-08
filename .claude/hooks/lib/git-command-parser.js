@@ -347,10 +347,12 @@ function bodySubs(text) {
 	return subs;
 }
 
+const RAW_REDIR_PREFIX = /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)/;
+
 function shellClauses(command) {
 	const clauses = [];
 	const s = String(command);
-	let tokens = [], token = "", hasToken = false, tokenQuoted = false, quote = null, escaped = false, sep = "", broken = false, tokenEndsWithRawRedir = null;
+	let tokens = [], token = "", hasToken = false, tokenQuoted = false, tokenRedirOpQuoted = false, quote = null, escaped = false, sep = "", broken = false, tokenEndsWithRawRedir = null;
 	const heredocs = [];
 	const parenStack = [];
 	// Track active `case <word> in ... esac` blocks so `)` terminating a case pattern
@@ -363,8 +365,10 @@ function shellClauses(command) {
 		tokenEndsWithRawRedir = null;
 		const hadToken = hasToken;
 		const wasQuoted = tokenQuoted;
+		const wasRedirOpQuoted = tokenRedirOpQuoted;
 		hasToken = false;
 		tokenQuoted = false;
+		tokenRedirOpQuoted = false;
 		if (!token && !hadToken) return;
 		const tok = token;
 		const prevTok = tokens.length ? tokens[tokens.length - 1] : "";
@@ -381,6 +385,7 @@ function shellClauses(command) {
 		}
 		if (tokens.length === 0) { if (/^\|&?\(*$/.test(sep)) tokens.piped = true; sep = ""; tokens.scope = groups.join("."); }
 		(tokens.quoted = tokens.quoted || []).push(wasQuoted);
+		(tokens.redirOpQuoted = tokens.redirOpQuoted || []).push(wasRedirOpQuoted);
 		tokens.push(tok);
 		token = "";
 	};
@@ -389,7 +394,10 @@ function shellClauses(command) {
 		const char = s[i];
 		if (escaped) {
 			if (char === "\r" && s[i + 1] === "\n") { escaped = false; i++; continue; }
-			if (char !== "\n") { token += char; hasToken = true; tokenQuoted = true; tokenEndsWithRawRedir = null; }
+			if (char !== "\n") {
+				if (!RAW_REDIR_PREFIX.test(token)) tokenRedirOpQuoted = true;
+				token += char; hasToken = true; tokenQuoted = true; tokenEndsWithRawRedir = null;
+			}
 			escaped = false;
 			continue;
 		}
@@ -426,8 +434,8 @@ function shellClauses(command) {
 			continue;
 		}
 		if (quote) { tokenEndsWithRawRedir = null; hasToken = true; if (char === quote) quote = null; else token += char; continue; }
-		if (char === "$" && s[i + 1] === "'") { quote = "$'"; hasToken = true; tokenQuoted = true; tokenEndsWithRawRedir = null; i++; continue; }
-		if (char === "'" || char === '"') { quote = char; hasToken = true; tokenQuoted = true; tokenEndsWithRawRedir = null; continue; }
+		if (char === "$" && s[i + 1] === "'") { if (!RAW_REDIR_PREFIX.test(token)) tokenRedirOpQuoted = true; quote = "$'"; hasToken = true; tokenQuoted = true; tokenEndsWithRawRedir = null; i++; continue; }
+		if (char === "'" || char === '"') { if (!RAW_REDIR_PREFIX.test(token)) tokenRedirOpQuoted = true; quote = char; hasToken = true; tokenQuoted = true; tokenEndsWithRawRedir = null; continue; }
 		if (char === "#" && !hasToken) {
 			const nl = s.indexOf("\n", i);
 			i = (nl < 0 ? s.length : nl) - 1;

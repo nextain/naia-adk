@@ -216,6 +216,30 @@ assert.ok(fs.readFileSync(path.join(root, ".muse", "hooks.json"), "utf8").includ
 	]) {
 		assert.ok(policy.commandPath(cmd, { cwd: r39Ws })?.reason, `R50 C1/C2/C4 protected-paths must block: ${cmd}`);
 	}
+
+	// ── R51 CRITICAL-4/5, HIGH-4, MEDIUM-2 ──
+	fs.writeFileSync(path.join(r39Ws, "read_sec.py"), "open('vault/deep/creds.txt').read()\n");
+	for (const cmd of [
+		'>"/dev/null" printf "%s/%s\\n" "cat vault/deep" "creds.txt" | bash',
+		'cat <<<"cat vault/deep/creds.txt" | bash',
+		'echo "cat vault/deep/creds.txt" | cat -s | bash',
+		'echo "cat vault/deep/creds.txt" | cat - read_sec.sh | bash',
+		"echo 'xat vault/deep/creds.txt' | sed 'y/x/c/' | bash",
+		"echo 'xxt vault/deep/creds.txt' | sed -e 's/x/c/' -e 's/x/a/' | bash",
+		"awk -v a='cat' -v b='vault/deep/creds.txt' 'BEGIN{printf \"%s %s\\n\", a, b}' | bash",
+		"echo 'xat vault/deep/creds.txt' | tr 'x' '\\143' | bash",
+		"echo '1cat vault/deep/creds.txt' | cut -c2- | bash",
+		"echo 'cat:noise:vault/deep/creds.txt' | cut -d: -f1,3 --output-delimiter=' ' | bash",
+		"env echo 'cat vault/deep/creds.txt' | bash",
+		"echo safe | head read_sec.sh | bash",
+		"printf '%c%c%c vault/deep/creds.txt' c a t | bash",
+		"printf '%q %s' cat 'vault/deep/creds.txt' | bash",
+		"printf '%*s' 0 'cat vault/deep/creds.txt' | bash",
+		"printf '%.*s' 24 'cat vault/deep/creds.txtEXTRA' | bash",
+		"python3 < read_sec.py",
+	]) {
+		assert.ok(policy.commandPath(cmd, { cwd: r39Ws })?.reason, `R51 C4/C5/H4/M2 protected-paths must block: ${cmd}`);
+	}
 	fs.rmSync(r39Ws, { recursive: true, force: true });
 }
 

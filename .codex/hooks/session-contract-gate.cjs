@@ -4645,7 +4645,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 			bashPolicies.destructiveGit(shellCmd, effectiveShellData),
 			bashPolicies.gitPush(shellCmd, effectiveShellData),
 			bashPolicies.emailSend(shellCmd, effectiveShellData),
-			bashPolicies.prGuard(shellCmd, shellData),
+			bashPolicies.prGuard(shellCmd, effectiveShellData),
 			immediateDeployHit,
 			checkGcsGuard(shellCmd, effectiveRawCwd, env, rootCwd),
 		];

@@ -126,7 +126,7 @@ export default function (pi: ExtensionAPI) {
 				["destructiveGit", () => bash.destructiveGit(command, data)],
 				["commit", () => bash.commit(command, data)],
 				["gitPush", () => bash.gitPush(command, data)],
-				["emailSend", () => bash.emailSend(command)],
+				["emailSend", () => bash.emailSend(command, data)],
 				["uncommittedArtifact", () => bash.uncommittedArtifact(command, data)],
 				["detachedWorker", () => bash.detachedWorker(command, data)],
 			];
