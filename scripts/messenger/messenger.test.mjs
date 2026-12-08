@@ -121,3 +121,37 @@ test('CLI executes main() when invoked via a symlink', async t => {
  assert.equal(res.status,0);
  assert.deepEqual(JSON.parse(res.stdout),[{id:'c',name:'자유'}]);
 });
+
+test('CLI humans / read --humans / messages pass filter query params and reject invalid flag combos', async t => {
+ const seen=[];
+ const server=createServer((req,res)=>{
+  seen.push(req.url);
+  res.setHeader('Content-Type','application/json');
+  if (req.url.endsWith('/channels')) return res.end(JSON.stringify([{id:'ch-1',name:'ax사업'}]));
+  res.end(JSON.stringify({messages:[{id:'m1',channel_id:'ch-1',author_id:'luke.yang',author_kind:'human',body:'@지나 확인'}]}));
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>server.close());
+ const invoke=args=>new Promise(resolve=>{const child=spawn(process.execPath,[fileURLToPath(new URL('./msg.mjs',import.meta.url)),...args],{env:{PATH:process.env.PATH,NAIA_MESSENGER_URL:`http://127.0.0.1:${server.address().port}`,NAIA_MESSENGER_TOKEN:'test-only'}});let stdout='',stderr='';child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);child.on('close',code=>resolve({code,stdout,stderr}));});
+
+ const r1=await invoke(['humans','--author','luke.yang','--mentions','지나','--limit','20']);
+ assert.equal(r1.code,0);
+ assert.equal(JSON.parse(r1.stdout)[0].id,'m1');
+ assert.match(seen.at(-1), /\/api\/portal\/messenger\/messages\?author_kind=human&author_id=luke\.yang&mentions=%EC%A7%80%EB%82%98&limit=20$/);
+
+ const r2=await invoke(['read','ax사업','--humans','--author','luke.yang']);
+ assert.equal(r2.code,0);
+ assert.match(seen.at(-1), /\/api\/portal\/messenger\/channels\/ch-1\/messages\?limit=50&author_kind=human&author_id=luke\.yang$/);
+
+ const r3=await invoke(['humans','--channel','ax사업','--since','m0']);
+ assert.equal(r3.code,0);
+ assert.match(seen.at(-1), /\/api\/portal\/messenger\/messages\?channel_id=ch-1&author_kind=human&since=m0$/);
+
+ const r4=await invoke(['read','ax사업','--since','m0','--limit','1','--humans']);
+ assert.equal(r4.code,0);
+ assert.match(seen.at(-1), /\/api\/portal\/messenger\/channels\/ch-1\/messages\?limit=1&author_kind=human&since=m0$/);
+
+ assert.equal((await invoke(['channels','--humans'])).code,1);
+ assert.equal((await invoke(['messages','--humans','--author-kind','agent'])).code,1);
+ assert.equal((await invoke(['humans','--author-kind','agent'])).code,1);
+ assert.equal((await invoke(['humans','--limit','999'])).code,1);
+});
