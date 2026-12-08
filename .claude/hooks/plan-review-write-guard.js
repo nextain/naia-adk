@@ -90,9 +90,13 @@ function main() {
 			process.exit(0);
 		}
 
-		const cwd = typeof data.cwd === "string" && data.cwd ? data.cwd : process.cwd();
+		const baseCwd = typeof data.cwd === "string" && data.cwd ? data.cwd : process.cwd();
+		const rawWorkdir = data.tool_input && typeof data.tool_input.workdir === "string" && data.tool_input.workdir.trim()
+			? data.tool_input.workdir.trim()
+			: "";
+		const cwd = rawWorkdir ? path.resolve(baseCwd, rawWorkdir) : baseCwd;
 		const sessionRepos = new Set();
-		for (const cand of [cwd, process.env.CLAUDE_PROJECT_DIR, process.env.NAIA_ADK_ROOT]) {
+		for (const cand of [cwd, baseCwd, process.env.CLAUDE_PROJECT_DIR, process.env.NAIA_ADK_ROOT]) {
 			if (typeof cand === "string" && cand.trim()) {
 				const root = repoRootOf(cand.trim());
 				if (root) sessionRepos.add(root);

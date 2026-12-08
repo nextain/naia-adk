@@ -36,8 +36,7 @@ function commandFrom(toolInput) {
 
 function evaluateProfile(command, cwd, env = process.env) {
 	const projectDir = env.CLAUDE_PROJECT_DIR || cwd || process.cwd();
-	const roleMode = fs.existsSync(path.join(projectDir, ".naia-role.json"))
-		|| (cwd && fs.existsSync(path.join(cwd, ".naia-role.json")));
+	const roleMode = fs.existsSync(path.join(projectDir, ".naia-role.json"));
 	const explicitRoot = env.NAIA_ADK_ROOT;
 	if (!roleMode) {
 		const localVerdict = core.evaluate({ command, cwd });
@@ -59,7 +58,7 @@ function evaluateProfile(command, cwd, env = process.env) {
 		return { decision: "block", reason: "⛔ [HARNESS: REMOTE IDENTITY] Command nesting depth exceeded (depth > 4); refusing to evaluate (fail-closed)." };
 	}
 	const publicOps = core.ghRepoInvocations(text).filter((inv) => {
-		if (inv.subcommand === "create") return inv.args.includes("--public");
+		if (inv.subcommand === "create") return core.isPublicFlag ? core.isPublicFlag(inv.args) : inv.args.includes("--public");
 		if (inv.subcommand !== "edit") return false;
 		let value = null;
 		for (let k = 0; k < inv.args.length; k++) {
@@ -85,10 +84,13 @@ function evaluateProfile(command, cwd, env = process.env) {
 	}
 	const deps = { catalogue: core.loadCatalogue(root) };
 	const quote = (value) => "'" + String(value).replace(/'/g, "'\\''") + "'";
-	const base = core.commandDirectory(text, cwd);
+	const base = path.resolve(cwd || process.cwd());
 	for (const inv of git) {
 		const dir = inv.chdir ? path.resolve(base, inv.chdir) : base;
-		const isolated = ["git", "-C", dir, inv.subcommand, ...inv.args].map(quote).join(" ");
+		const gitFlags = ["-C", dir];
+		if (inv.gitDir) gitFlags.push("--git-dir", path.resolve(dir, inv.gitDir));
+		if (inv.workTree) gitFlags.push("--work-tree", path.resolve(dir, inv.workTree));
+		const isolated = ["git", ...gitFlags, inv.subcommand, ...inv.args].map(quote).join(" ");
 		const originalDecision = core.evaluate({ command: isolated, cwd: base });
 		if (originalDecision) return originalDecision;
 		const localDecision = core.evaluate({ command: isolated, cwd: dir });

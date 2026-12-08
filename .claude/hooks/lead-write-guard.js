@@ -359,7 +359,7 @@ function scriptWrites(text, opts = {}) {
 		if (!isJs && (/\b(?:vars\s*\(\s*__builtins__\s*\)|__builtins__\s*\[|getattr\s*\(|__import__\s*\(|importlib\b|globals\s*\(\s*\)\s*\[|exec\s*\(|(?:io\.)?FileIO\b|from\s+_io\s+import\b|_io\.(?:open|FileIO)\b|open\.__call__\b|(?:os|shutil|pathlib|subprocess|io|_io|builtins)\.__dict__\s*\[|from\s+subprocess\s+import\b|from\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|from\s+shutil\s+import\s+[^\n;#]*\b(?:rmtree|copy|copy2|copyfile|copytree|move)\b|from\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|import\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b)/.test(line) || /=\s*(?:\(\s*)*open\b|(?:\(\s*)+\bopen\s*(?:\)\s*)+\(/.test(line))) {
 			hasUnresolvedWrite = true;
 		}
-		if (isJs && (/\b(?:Reflect\.(?:get|apply|construct)\s*\(|process\.getBuiltinModule\b|process\.binding\s*\(|require\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|import\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\))))/.test(line) || /=\s*(?:\(\s*)*require\b/.test(line))) {
+		if (isJs && (/\b(?:Reflect\.(?:get|apply|construct)\s*\(|process\.getBuiltinModule\b|process\.binding\s*\(|require\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|import\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\))))/.test(line) || /=\s*(?:\(\s*)*require\b(?!\s*\()/.test(line))) {
 			hasUnresolvedWrite = true;
 		}
 		const importFsM = line.match(/^import\s+(?:\*\s+as\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+from\s+["'`](?:node:)?fs(?:\/promises)?["'`]/);
@@ -540,6 +540,14 @@ function scriptWrites(text, opts = {}) {
 			} else if (call.fn === "File.rename") {
 				recordPath(ev(0));
 				recordPath(ev(1));
+			} else if ((call.fn === "fileinput.input" || call.fn === "fileinput.FileInput" || call.fn === "FileInput") && /\binplace\s*=\s*(?:True|1)\b/.test(call.argsStr)) {
+				const filesKw = args.find((a) => /^files\s*=/.test(a.trim()));
+				const targetExpr = filesKw ? filesKw.replace(/^files\s*=\s*/, "").trim() : (args[0] && !/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(args[0].trim()) ? args[0].trim() : null);
+				const resolved = targetExpr ? evalScriptExpr(targetExpr, vars) : null;
+				if (resolved) paths.push(resolved);
+				else hasUnresolvedWrite = true;
+			} else if (isJs && (call.fn === "Function" || /\.Function$/.test(call.fn))) {
+				hasUnresolvedWrite = true;
 			}
 			void evMode;
 		}
@@ -584,6 +592,12 @@ function scriptWrites(text, opts = {}) {
 			}
 			if (!sysMatched) hasUnresolvedWrite = true;
 		}
+	}
+	if (!isJs && /\bfileinput\.(?:input|FileInput)\s*\([\s\S]*?\binplace\s*=\s*(?:True|1)\b/.test(src) && !paths.length) {
+		hasUnresolvedWrite = true;
+	}
+	if (isJs && /(?:\bnew\s+)?(?:globalThis\s*\.\s*)?\bFunction\s*\(/.test(src)) {
+		hasUnresolvedWrite = true;
 	}
 	return { paths, hasUnresolvedWrite };
 }
@@ -1058,7 +1072,7 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 		const relSpecs = new Set();
 		const cleaned = String(source || "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\r\n]*/g, "");
 		for (const m of cleaned.matchAll(/\brequire\s*\(\s*(['"`])(\.\.?\/[^'"`\r\n]+)\1\s*\)/g)) relSpecs.add(m[2]);
-		for (const m of cleaned.matchAll(/\b(?:import|export)\s+(?:[^'"`;\r\n]*?\s+from\s+)?(['"`])(\.\.?\/[^'"`\r\n]+)\1/g)) relSpecs.add(m[2]);
+		for (const m of cleaned.matchAll(/\b(?:import|export)\s+(?:[^'"`;]*?\s+from\s+)?(['"`])(\.\.?\/[^'"`\r\n]+)\1/g)) relSpecs.add(m[2]);
 		for (const m of cleaned.matchAll(/\bimport\s*\(\s*(['"`])(\.\.?\/[^'"`\r\n]+)\1\s*\)/g)) relSpecs.add(m[2]);
 		for (const rel of relSpecs) {
 			const loaded = readScriptFile(rel, baseDir);
@@ -1187,10 +1201,12 @@ function main() {
 	const isShell = isShellTool(tool);
 	if (!isShell && !isFileMutationTool(tool) && !/^(multiedit)$/i.test(String(tool).split(/[.:/]/).pop())) return;
 	const input = data.tool_input || {};
+	const baseHookCwd = typeof data.cwd === "string" && data.cwd ? data.cwd : process.cwd();
+	const rawWorkdir = typeof input.workdir === "string" && input.workdir.trim() ? input.workdir.trim() : "";
+	const effectiveCwd = rawWorkdir ? path.resolve(baseHookCwd, rawWorkdir) : baseHookCwd;
 	if (isShell) {
 		const rawCmd = String(input.command || input.cmd || "");
-		const hookCwd = typeof data.cwd === "string" ? data.cwd : process.cwd();
-		const detachedHit = checkDetachedWorkerCommand(rawCmd, { cwd: hookCwd, env: process.env });
+		const detachedHit = checkDetachedWorkerCommand(rawCmd, { cwd: effectiveCwd, env: process.env });
 		if (detachedHit) {
 			const leadCheck = guard.leadSession(data);
 			if (leadCheck.lead) {
@@ -1203,7 +1219,7 @@ function main() {
 	const lead = guard.leadSession(data);
 	if (!lead.lead) return;
 	const { approverLabel } = guard.guardMeta(lead);
-	const cwd = typeof data.cwd === "string" ? data.cwd : process.cwd();
+	const cwd = effectiveCwd;
 	const targets = [];
 	let command = "";
 	if (isShell) {

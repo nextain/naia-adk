@@ -30,10 +30,8 @@ try {
 }
 
 function evaluateProfile(command, cwd, env = process.env) {
-	const effectiveProjectDir = env.CLAUDE_PROJECT_DIR || projectDir || cwd || process.cwd();
-	const isRoleMode = roleMode
-		|| fs.existsSync(path.join(effectiveProjectDir, ".naia-role.json"))
-		|| (cwd && fs.existsSync(path.join(cwd, ".naia-role.json")));
+	const effectiveProjectDir = env.CLAUDE_PROJECT_DIR || process.cwd();
+	const isRoleMode = fs.existsSync(path.join(effectiveProjectDir, ".naia-role.json"));
 	const explicitRoot = env.NAIA_ADK_ROOT;
 	if (!isRoleMode) {
 		const localVerdict = core.evaluate({ command, cwd });
@@ -55,7 +53,7 @@ function evaluateProfile(command, cwd, env = process.env) {
 		return { decision: "block", reason: "⛔ [HARNESS: REMOTE IDENTITY] Command nesting depth exceeded (depth > 4); refusing to evaluate (fail-closed)." };
 	}
 	const publicOps = core.ghRepoInvocations(text).filter((inv) => {
-		if (inv.subcommand === "create") return inv.args.includes("--public");
+		if (inv.subcommand === "create") return core.isPublicFlag ? core.isPublicFlag(inv.args) : inv.args.includes("--public");
 		if (inv.subcommand !== "edit") return false;
 		// Mirror the core's last-effective-option and case handling exactly.
 		let value = null;
@@ -71,7 +69,7 @@ function evaluateProfile(command, cwd, env = process.env) {
 		return String(value || "").toLowerCase() === "public";
 	});
 	if (!git.length && !publicOps.length) return null;
-	const root = path.resolve(explicitRoot || projectDir);
+	const root = path.resolve(explicitRoot || effectiveProjectDir);
 	try {
 		const index = fs.readFileSync(path.join(root, ".agents", "context", "project-index.yaml"), "utf8");
 		if (!/^submodules:/m.test(index)) throw new Error("invalid workspace index");
@@ -84,10 +82,13 @@ function evaluateProfile(command, cwd, env = process.env) {
 	const quote = (value) => "'" + String(value).replace(/'/g, "'\\''") + "'";
 	// Keep git's real target directory. Only approval records for public gh
 	// operations belong to the shared ADK root, not to a role folder.
-	const base = core.commandDirectory(text, cwd);
+	const base = path.resolve(cwd || process.cwd());
 	for (const inv of git) {
 		const dir = inv.chdir ? path.resolve(base, inv.chdir) : base;
-		const isolated = ["git", "-C", dir, inv.subcommand, ...inv.args].map(quote).join(" ");
+		const gitFlags = ["-C", dir];
+		if (inv.gitDir) gitFlags.push("--git-dir", path.resolve(dir, inv.gitDir));
+		if (inv.workTree) gitFlags.push("--work-tree", path.resolve(dir, inv.workTree));
+		const isolated = ["git", ...gitFlags, inv.subcommand, ...inv.args].map(quote).join(" ");
 		const originalDecision = core.evaluate({ command: isolated, cwd: base });
 		if (originalDecision) return originalDecision;
 		const localDecision = core.evaluate({ command: isolated, cwd: dir });
@@ -120,9 +121,8 @@ async function main() {
 		? data.tool_input.workdir.trim()
 		: "";
 	const effectiveCwd = workdir ? path.resolve(baseCwd, workdir) : baseCwd;
-	const evalEnv = process.env.CLAUDE_PROJECT_DIR ? process.env : { ...process.env, CLAUDE_PROJECT_DIR: baseCwd };
 	let result = null;
-	try { result = evaluateProfile(command, effectiveCwd, evalEnv); }
+	try { result = evaluateProfile(command, effectiveCwd, process.env); }
 	catch {
 		result = { decision: "block", reason: "[Harness] ADK identity policy could not be verified (fail-closed)." };
 	}
