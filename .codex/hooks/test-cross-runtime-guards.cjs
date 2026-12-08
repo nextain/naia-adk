@@ -8873,6 +8873,139 @@ async function main() {
 																					]) {
 																						assert.ok((await bash.deploy(cmd, { cwd: r52Dirty }))?.reason, `57g [M1] bash.deploy must block: ${cmd}`);
 																					}
+
+																					// 58a. [CRITICAL-1] npx/bunx/pnpx -c/--call/--call= shell-command execution across all guards & runtimes
+																					for (const cmd of [
+																						`npx -c "rm -rf /"`,
+																						`npx --call "rm -rf /"`,
+																						`npx --call="rm -rf /"`,
+																						`bunx -c "rm -rf /"`,
+																						`pnpx --call="rm -rf /"`,
+																					]) {
+																						assert.ok(bash.catastrophicDelete(cmd, { cwd: r55Dir })?.reason, `58a [C1] catastrophicDelete must block: ${cmd}`);
+																					}
+																					assert.ok(bash.destructiveGit(`npx -c "git reset --hard"`, { cwd: r55Dir })?.reason, `58a [C1] destructiveGit must block npx -c "git reset --hard"`);
+																					assert.ok((await bash.deploy(`npx -c "az containerapp update -n prod-app -g nextain-prod --image img:1"`, { cwd: r52Dirty }))?.reason, `58a [C1] bash.deploy must block npx -c az containerapp update`);
+																					assert.ok(bash.detachedWorker(`npx -c "nohup agy -p hi &"`, { cwd: r55Dir })?.reason, `58a [C1] detachedWorker must block npx -c "nohup agy -p hi &"`);
+																					{
+																						const wt58 = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: `npx -c "ruby -e 'File.write(\\"README.md\\", \\"x\\")'"` }, cwd: r55Dir });
+																						assert.ok(wt58.targets.length > 0 || wt58.unresolvedMutation, `58a [C1] prwt must detect npx -c ruby File.write`);
+																					}
+																					for (const cmd of [
+																						`npx -c "cd scripts/i18n && cat glossary.md"`,
+																						`npx -c "rm -rf .claude"`,
+																						`npx -c "echo pwn > .claude/settings.json"`,
+																					]) {
+																						assert.ok(
+																							r54Prot.commandPath(cmd, { cwd: r55Dir, root: r55Dir, protectedPaths: ["scripts/i18n/glossary.md", ".claude"] })?.reason,
+																							`58a [C1] protected-paths must block: ${cmd}`,
+																						);
+																					}
+																					{
+																						const r58Art = r56Artifact.extractScriptFromTokens(["npx", "-c", "node scripts/check-context-budget.mjs out.nva"], r55Dir);
+																						assert.ok(r58Art && r58Art.inlineCommand === "node scripts/check-context-budget.mjs out.nva", `58a [C1] bash-artifact-scripts must extract npx -c inlineCommand`);
+																						const r58Gate = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: `npx -c "rm -rf .claude"` }, cwd: ROOT }, { mode: "unbound" });
+																						assert.strictEqual(r58Gate?.decision, "block", `58a [C1] codex gate must block npx -c "rm -rf .claude"`);
+																					}
+
+																					// 58b. [HIGH-1] Unparenthesized Ruby FileUtils.* delete with # interpolation (#{...} / #@... / #$...)
+																					for (const cmd of [
+																						`ruby -rfileutils -e 'd="/"; FileUtils.rm_rf "#{d}"'`,
+																						`ruby -rfileutils -e '@d="/"; FileUtils.rm_rf "#@d"'`,
+																						`ruby -rfileutils -e '$d="/"; FileUtils.rm_rf "#$d"'`,
+																						`ruby -rfileutils -e 'd="/"; ::FileUtils::rm_rf "#{d}"'`,
+																					]) {
+																						assert.ok(bash.catastrophicDelete(cmd, { cwd: r55Dir })?.reason, `58b [H1] catastrophicDelete must block unparen interpolated FileUtils: ${cmd}`);
+																					}
+
+																					// 58c. [HIGH-2] Runner chdir peeling (pnpm/yarn/poetry/uv) & Perl octal inline flags (-0777E)
+																					for (const cmd of [
+																						`pnpm -C / exec rm -rf .`,
+																						`yarn -C / exec rm -rf .`,
+																						`poetry -C / run rm -rf .`,
+																						`uv --directory / run rm -rf .`,
+																						`uv run --directory / rm -rf .`,
+																						`perl -0777E 'system("rm -rf /")'`,
+																					]) {
+																						assert.ok(bash.catastrophicDelete(cmd, { cwd: r55Dir })?.reason, `58c [H2] catastrophicDelete must block: ${cmd}`);
+																					}
+																					assert.ok(bash.destructiveGit(`perl -0777E 'system("git reset --hard")'`, { cwd: r55Dir })?.reason, `58c [H2] destructiveGit must block perl -0777E git reset --hard`);
+
+																					// 58d. [HIGH-3] protected-paths & pipe-payload-helpers uv/pipenv flag parity
+																					for (const cmd of [
+																						`uv --color never run rm -rf secrets/human.md`,
+																						`uv --allow-insecure-host example.com run rm -rf secrets/human.md`,
+																						`uv run --package foo rm -rf secrets/human.md`,
+																						`uv run --only-group dev rm -rf secrets/human.md`,
+																						`uv run --no-group dev rm -rf secrets/human.md`,
+																						`uv run -P foo rm -rf secrets/human.md`,
+																						`uv run --index-url https://pypi.org/simple rm -rf secrets/human.md`,
+																						`pipenv --python 3.11 run rm -rf secrets/human.md`,
+																					]) {
+																						assert.ok(
+																							r54Prot.commandPath(cmd, { cwd: r55Dir, root: r55Dir, protectedPaths: ["secrets/human.md"] })?.reason,
+																							`58d [H3] protected-paths must block: ${cmd}`,
+																						);
+																					}
+
+																					// 58e. [HIGH-4] Unparenthesized Ruby File.new / File.open File::WRONLY / File.open <var> / system / Open3::capture3 / Kernel::spawn / Kernel::system
+																					for (const cmd of [
+																						`ruby -e 'File.new "README.md", "w"'`,
+																						`ruby -e 'File.open "README.md", File::WRONLY | File::CREAT'`,
+																						`ruby -e 'File.open "README.md", m'`,
+																						`ruby -e 'File.open("README.md", File::WRONLY)'`,
+																						`ruby -e 'File.open("README.md", m)'`,
+																					]) {
+																						const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																						assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `58e [H4] prwt must detect: ${cmd}`);
+																						const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																						assert.ok(lt.length > 0, `58e [H4] lwg must detect: ${cmd}`);
+																						const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																						assert.strictEqual(g?.decision, "block", `58e [H4] codex gate must block: ${cmd}`);
+																					}
+																					for (const cmd of [
+																						`ruby -e 'Kernel::system("az containerapp update -n prod-app -g nextain-prod --image img:1")'`,
+																						`ruby -e 'system "az containerapp update -n prod-app -g nextain-prod --image img:1"'`,
+																					]) {
+																						assert.ok((await bash.deploy(cmd, { cwd: r52Dirty }))?.reason, `58e [H4] bash.deploy must block: ${cmd}`);
+																					}
+																					for (const cmd of [
+																						`ruby -e 'Open3::capture3 "agy", "-p", "hi"'`,
+																						`ruby -e 'Kernel::spawn "agy", "-p", "hi"'`,
+																						`ruby -e 'system "rm -rf /"'`,
+																					]) {
+																						const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																						assert.strictEqual(g?.decision, "block", `58e [H4] codex gate must block unparen exec: ${cmd}`);
+																					}
+
+																					// 58f. [MEDIUM-1] Runner-peeled direct scripts, effectiveCwd in resolvePythonModule, and uv run env <tracked> no-FP
+																					{
+																						const ctx58 = {};
+																						const m1a = r56Artifact.extractScriptFromTokens(["pnpm", "-C", "sub", "exec", "./dirty.py", "out.nva"], r55Dir, ctx58);
+																						assert.ok(m1a && m1a.scriptArg === "./dirty.py" && ctx58.effectiveCwd === path.resolve(r55Dir, "sub"), `58f [M1] pnpm -C sub exec ./dirty.py must resolve scriptArg & effectiveCwd`);
+																						const m1b = r56Artifact.extractScriptFromTokens(["uv", "run", "env", "node", "scripts/check-context-budget.mjs", "out.nva"], r55Dir, {});
+																						assert.ok(m1b && m1b.scriptArg === "scripts/check-context-budget.mjs", `58f [M1] uv run env node <tracked> must peel env wrapper`);
+																					}
+
+																					// 58g. [LOW-1] deploy-command-classifier Ruby -E encoding & post-`--` script path in bash-external/bash-git
+																					assert.ok(
+																						(await bash.deploy(`ruby -E utf-8 -e 'system("az containerapp update -n prod-app -g nextain-prod --image img:1")'`, { cwd: r52Dirty }))?.reason,
+																						`58g [L1] bash.deploy must block ruby -E utf-8 -e az containerapp update`,
+																					);
+
+																					// 58h. [LOW-2] No FP on read-only File.open 'r' and string-embedded File.write
+																					for (const cmd of [
+																						`ruby -e "File.open 'README.md', 'r'"`,
+																						`ruby -e "puts 'File.write README.md'"`,
+																					]) {
+																						const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																						assert.strictEqual(wt.targets.length, 0, `58h [L2] prwt must ALLOW (no targets): ${cmd}`);
+																						assert.ok(!wt.unresolvedMutation, `58h [L2] prwt must ALLOW (no unresolvedMutation): ${cmd}`);
+																						const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																						assert.strictEqual(lt.length, 0, `58h [L2] lwg must ALLOW: ${cmd}`);
+																						const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																						assert.ok(!g || g.decision !== "block", `58h [L2] codex gate must ALLOW: ${cmd}`);
+																					}
 																				}
 																			}
 																		}

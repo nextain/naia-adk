@@ -870,7 +870,7 @@ function unwrapPipeStageTokens(tokens) {
 			while (i < cur.length && cur[i].startsWith("-")) {
 				const tk = cur[i];
 				if (tk === "--") { i++; break; }
-				if (/^(?:--directory|--project|--config-file|--cache-dir|--python-preference|--python-fetch)$/.test(tk) && i + 1 < cur.length) i += 2;
+				if (/^(?:--directory|--project|--config-file|--cache-dir|--python-preference|--python-fetch|--color|--allow-insecure-host)$/.test(tk) && i + 1 < cur.length) i += 2;
 				else i++;
 			}
 			if (i < cur.length && cur[i] === "run") {
@@ -899,7 +899,7 @@ function unwrapPipeStageTokens(tokens) {
 						synthesized = ["python3", "-m", tk.slice(2), ...cur.slice(i + 1)];
 						break;
 					}
-					if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--directory|--project|--env-file|--group|--extra)$/.test(tk) && i + 1 < cur.length) i += 2;
+					if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--directory|--project|--env-file|--group|--extra|--index|--default-index|--extra-index-url|--find-links|-f|--index-url|-i|--index-strategy|--keyring-provider|--resolution|--prerelease|--fork-strategy|--exclude-newer|--config-setting|-C|--only-group|--no-group|--package|--refresh-package|--reinstall-package|--upgrade-package|-P|--no-build-package|--no-binary-package|--cache-dir|--config-file|--color|--allow-insecure-host|--python-preference|--python-fetch|--link-mode)$/.test(tk) && i + 1 < cur.length) i += 2;
 					else i++;
 				}
 				if (synthesized) { cur = synthesized; continue; }
@@ -913,12 +913,24 @@ function unwrapPipeStageTokens(tokens) {
 		}
 		if (head === "npx" || head === "bunx" || head === "pnpx") {
 			let i = 1;
+			let callCmd = null;
 			while (i < cur.length && cur[i].startsWith("-")) {
 				const tk = cur[i];
 				if (tk === "--") { i++; break; }
-				if (/^(?:-p|--package|-c|--call|--shell)$/.test(tk) && i + 1 < cur.length) i += 2;
+				if ((tk === "-c" || tk === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tk)) && i + 1 < cur.length) {
+					callCmd = cur[i + 1];
+					i += 2;
+					continue;
+				}
+				if (tk.startsWith("--call=")) {
+					callCmd = tk.slice("--call=".length);
+					i++;
+					continue;
+				}
+				if (/^(?:-p|--package|--shell)$/.test(tk) && i + 1 < cur.length) i += 2;
 				else i++;
 			}
+			if (callCmd !== null) { cur = ["sh", "-c", callCmd]; continue; }
 			if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
 			break;
 		}
@@ -927,7 +939,7 @@ function unwrapPipeStageTokens(tokens) {
 			while (i < cur.length && cur[i].startsWith("-")) {
 				const tk = cur[i];
 				if (tk === "--") { i++; break; }
-				if (/^(?:-C|-F|--dir|--filter|--directory|--cwd)$/.test(tk) && i + 1 < cur.length) i += 2;
+				if (/^(?:-C|-F|--dir|--filter|--directory|--cwd|--python|-P|--project)$/.test(tk) && i + 1 < cur.length) i += 2;
 				else i++;
 			}
 			if (i < cur.length && ((head === "pnpm" || head === "yarn") ? (cur[i] === "exec" || cur[i] === "dlx") : cur[i] === "run")) {

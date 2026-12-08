@@ -98,156 +98,186 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 
 	let runCwd = effectiveCwd;
 
-	// Handle uv [global-opts] run / poetry [global-opts] run / pipenv [global-opts] run / pdm [global-opts] run
-	if (cmdBase === "uv" || cmdBase === "poetry" || cmdBase === "pipenv" || cmdBase === "pdm") {
-		let runIdx = idx + 1;
-		while (runIdx < tokens.length) {
-			const tok = tokens[runIdx];
-			if (tok === "--") { runIdx = tokens.length; break; }
-			if (!tok.startsWith("-")) break;
-			if ((tok === "--directory" || (cmdBase === "poetry" && tok === "-C")) && runIdx + 1 < tokens.length) {
-				runCwd = path.resolve(runCwd, expandHomePath(tokens[runIdx + 1]));
-				runIdx += 2;
-				continue;
-			}
-			if (tok.startsWith("--directory=")) {
-				runCwd = path.resolve(runCwd, expandHomePath(tok.slice("--directory=".length)));
-				runIdx++;
-				continue;
-			}
-			if (cmdBase === "poetry" && tok.startsWith("-C") && tok.length > 2) {
-				runCwd = path.resolve(runCwd, expandHomePath(tok.slice(2)));
-				runIdx++;
-				continue;
-			}
-			if (UV_TWO_ARG_FLAGS.has(tok) && runIdx + 1 < tokens.length) {
-				runIdx += 2;
-				continue;
-			}
-			runIdx++;
-		}
-		if (runIdx < tokens.length && tokens[runIdx] === "run") {
-			idx = runIdx + 1;
-			while (idx < tokens.length) {
-				const tok = tokens[idx];
-				if (tok === "--") {
-					idx++;
-					break;
-				}
-				if ((tok === "--directory" || (cmdBase === "poetry" && tok === "-C")) && idx + 1 < tokens.length) {
-					runCwd = path.resolve(runCwd, expandHomePath(tokens[idx + 1]));
-					idx += 2;
+	// Recursively peel runner prefixes (uv/poetry/pipenv/pdm run, npx/pnpx/bunx/pnpm/yarn) and interleaved wrappers (env, etc.)
+	for (let peelGuard = 0; peelGuard < 6 && idx < tokens.length; peelGuard++) {
+		if (cmdBase === "uv" || cmdBase === "poetry" || cmdBase === "pipenv" || cmdBase === "pdm") {
+			let runIdx = idx + 1;
+			while (runIdx < tokens.length) {
+				const tok = tokens[runIdx];
+				if (tok === "--") { runIdx = tokens.length; break; }
+				if (!tok.startsWith("-")) break;
+				if ((tok === "--directory" || (cmdBase === "poetry" && tok === "-C")) && runIdx + 1 < tokens.length) {
+					runCwd = path.resolve(runCwd, expandHomePath(tokens[runIdx + 1]));
+					runIdx += 2;
 					continue;
 				}
 				if (tok.startsWith("--directory=")) {
 					runCwd = path.resolve(runCwd, expandHomePath(tok.slice("--directory=".length)));
-					idx++;
+					runIdx++;
 					continue;
 				}
 				if (cmdBase === "poetry" && tok.startsWith("-C") && tok.length > 2) {
 					runCwd = path.resolve(runCwd, expandHomePath(tok.slice(2)));
-					idx++;
+					runIdx++;
 					continue;
 				}
-				if (cmdBase === "uv" || cmdBase === "poetry") {
-					if ((tok === "-m" || tok === "--module") && idx + 1 < tokens.length) {
-						context.effectiveCwd = runCwd;
-						return resolvePythonModule(tokens[idx + 1], runCwd);
-					}
-					if (tok.startsWith("--module=")) {
-						const modTarget = tok.slice("--module=".length);
-						context.effectiveCwd = runCwd;
-						return modTarget ? resolvePythonModule(modTarget, runCwd) : null;
-					}
-					if (tok.startsWith("-m") && tok.length > 2) {
-						context.effectiveCwd = runCwd;
-						return resolvePythonModule(tok.slice(2), runCwd);
-					}
-				}
-				if (cmdBase === "uv") {
-					if ((tok === "--script" || tok === "--gui-script") && idx + 1 < tokens.length) {
-						context.effectiveCwd = runCwd;
-						return resolvePlaceholderScript(tokens[idx + 1], context);
-					}
-					if (tok.startsWith("--script=") || tok.startsWith("--gui-script=")) {
-						const target = tok.slice(tok.indexOf("=") + 1);
-						context.effectiveCwd = runCwd;
-						if (target) return resolvePlaceholderScript(target, context);
-					}
-				}
-				if (UV_TWO_ARG_FLAGS.has(tok) && idx + 1 < tokens.length) {
-					idx += 2;
+				if (UV_TWO_ARG_FLAGS.has(tok) && runIdx + 1 < tokens.length) {
+					runIdx += 2;
 					continue;
 				}
-				if (tok.startsWith("-")) {
-					idx++;
-					continue;
-				}
-				break;
+				runIdx++;
 			}
-			context.effectiveCwd = runCwd;
-			effectiveCwd = runCwd;
-			if (idx >= tokens.length) return null;
-			const nextBase = path.basename(tokens[idx]);
-			if (isInterpreterName(nextBase)) {
+			if (runIdx < tokens.length && tokens[runIdx] === "run") {
+				idx = runIdx + 1;
+				while (idx < tokens.length) {
+					const tok = tokens[idx];
+					if (tok === "--") {
+						idx++;
+						break;
+					}
+					if ((tok === "--directory" || (cmdBase === "poetry" && tok === "-C")) && idx + 1 < tokens.length) {
+						runCwd = path.resolve(runCwd, expandHomePath(tokens[idx + 1]));
+						idx += 2;
+						continue;
+					}
+					if (tok.startsWith("--directory=")) {
+						runCwd = path.resolve(runCwd, expandHomePath(tok.slice("--directory=".length)));
+						idx++;
+						continue;
+					}
+					if (cmdBase === "poetry" && tok.startsWith("-C") && tok.length > 2) {
+						runCwd = path.resolve(runCwd, expandHomePath(tok.slice(2)));
+						idx++;
+						continue;
+					}
+					if (cmdBase === "uv" || cmdBase === "poetry") {
+						if ((tok === "-m" || tok === "--module") && idx + 1 < tokens.length) {
+							context.effectiveCwd = runCwd;
+							return resolvePythonModule(tokens[idx + 1], runCwd);
+						}
+						if (tok.startsWith("--module=")) {
+							const modTarget = tok.slice("--module=".length);
+							context.effectiveCwd = runCwd;
+							return modTarget ? resolvePythonModule(modTarget, runCwd) : null;
+						}
+						if (tok.startsWith("-m") && tok.length > 2) {
+							context.effectiveCwd = runCwd;
+							return resolvePythonModule(tok.slice(2), runCwd);
+						}
+					}
+					if (cmdBase === "uv") {
+						if ((tok === "--script" || tok === "--gui-script") && idx + 1 < tokens.length) {
+							context.effectiveCwd = runCwd;
+							return resolvePlaceholderScript(tokens[idx + 1], context);
+						}
+						if (tok.startsWith("--script=") || tok.startsWith("--gui-script=")) {
+							const target = tok.slice(tok.indexOf("=") + 1);
+							context.effectiveCwd = runCwd;
+							if (target) return resolvePlaceholderScript(target, context);
+						}
+					}
+					if (UV_TWO_ARG_FLAGS.has(tok) && idx + 1 < tokens.length) {
+						idx += 2;
+						continue;
+					}
+					if (tok.startsWith("-")) {
+						idx++;
+						continue;
+					}
+					break;
+				}
+				context.effectiveCwd = runCwd;
+				effectiveCwd = runCwd;
+				idx = skipLeadingCommandWrappers(tokens, idx, context);
+				effectiveCwd = context.effectiveCwd || effectiveCwd;
+				runCwd = effectiveCwd;
+				if (idx >= tokens.length) return null;
 				cmdToken = tokens[idx];
-				cmdBase = nextBase;
-			} else {
-				return resolvePlaceholderScript(tokens[idx], context);
-			}
-		}
-	}
-
-	// Handle npx / pnpx / bunx / pnpm / yarn / npm invoking tsx / ts-node / node
-	if (/^(?:npx|pnpx|bunx|pnpm|yarn)$/i.test(cmdBase)) {
-		let scan = idx + 1;
-		while (scan < tokens.length) {
-			const tok = tokens[scan];
-			if (tok === "--") {
-				scan++;
-				break;
-			}
-			if (tok === "exec" || tok === "dlx" || tok === "run" || tok === "-y" || tok === "--yes") {
-				scan++;
-				continue;
-			}
-			if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && scan + 1 < tokens.length) {
-				if (context) {
-					context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(tokens[scan + 1]));
-				}
-				scan += 2;
-				continue;
-			}
-			if (/^(?:--dir=|--cwd=)/.test(tok)) {
-				const dirVal = tok.slice(tok.indexOf("=") + 1);
-				if (dirVal && context) {
-					context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(dirVal));
-				}
-				scan++;
-				continue;
-			}
-			if (/^-C.+$/.test(tok)) {
-				if (context) {
-					context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(tok.slice(2)));
-				}
-				scan++;
-				continue;
-			}
-			if (/^(?:-p|--package|-F|--filter|-c|--call|--shell)$/.test(tok) && scan + 1 < tokens.length) {
-				scan += 2;
-				continue;
-			}
-			if (tok.startsWith("-")) {
-				scan++;
-				continue;
+				cmdBase = path.basename(cmdToken);
+				if (/^(?:uv|poetry|pipenv|pdm|npx|pnpx|bunx|pnpm|yarn)$/i.test(cmdBase)) continue;
+				if (isInterpreterName(cmdBase)) break;
+				return resolvePlaceholderScript(cmdToken, context);
 			}
 			break;
 		}
-		if (scan < tokens.length && isInterpreterName(path.basename(tokens[scan]))) {
-			idx = scan;
-			cmdToken = tokens[idx];
-			cmdBase = path.basename(cmdToken);
+
+		// Handle npx / pnpx / bunx / pnpm / yarn invoking tsx / ts-node / node / direct scripts / -c
+		if (/^(?:npx|pnpx|bunx|pnpm|yarn)$/i.test(cmdBase)) {
+			const isNpxLike = /^(?:npx|pnpx|bunx)$/i.test(cmdBase);
+			let scan = idx + 1;
+			let callCmd = null;
+			let callFlag = "";
+			while (scan < tokens.length) {
+				const tok = tokens[scan];
+				if (tok === "--") {
+					scan++;
+					break;
+				}
+				if (isNpxLike && (tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && scan + 1 < tokens.length) {
+					callCmd = tokens[scan + 1];
+					callFlag = tok;
+					scan += 2;
+					continue;
+				}
+				if (isNpxLike && tok.startsWith("--call=")) {
+					callCmd = tok.slice("--call=".length);
+					callFlag = "--call=";
+					scan++;
+					continue;
+				}
+				if (tok === "exec" || tok === "dlx" || tok === "run" || tok === "-y" || tok === "--yes") {
+					scan++;
+					continue;
+				}
+				if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && scan + 1 < tokens.length) {
+					if (context) {
+						context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(tokens[scan + 1]));
+					}
+					scan += 2;
+					continue;
+				}
+				if (/^(?:--dir=|--cwd=)/.test(tok)) {
+					const dirVal = tok.slice(tok.indexOf("=") + 1);
+					if (dirVal && context) {
+						context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(dirVal));
+					}
+					scan++;
+					continue;
+				}
+				if (/^-C.+$/.test(tok)) {
+					if (context) {
+						context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(tok.slice(2)));
+					}
+					scan++;
+					continue;
+				}
+				if (/^(?:-p|--package|-F|--filter|--shell)$/.test(tok) && scan + 1 < tokens.length) {
+					scan += 2;
+					continue;
+				}
+				if (tok.startsWith("-")) {
+					scan++;
+					continue;
+				}
+				break;
+			}
+			effectiveCwd = (context && context.effectiveCwd) || effectiveCwd;
+			runCwd = effectiveCwd;
+			if (callCmd !== null) {
+				return { inlineCommand: callCmd, inlineCode: `${cmdBase} ${callFlag}` };
+			}
+			if (scan < tokens.length) {
+				idx = skipLeadingCommandWrappers(tokens, scan, context);
+				effectiveCwd = (context && context.effectiveCwd) || effectiveCwd;
+				runCwd = effectiveCwd;
+				if (idx >= tokens.length) return null;
+				cmdToken = tokens[idx];
+				cmdBase = path.basename(cmdToken);
+				if (/^(?:uv|poetry|pipenv|pdm|npx|pnpx|bunx|pnpm|yarn)$/i.test(cmdBase)) continue;
+			}
+			break;
 		}
+		break;
 	}
 
 	if (PYTHON_BIN_RE.test(cmdBase)) {
@@ -303,7 +333,7 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 						if (ch === "m") {
 							const attached = tok.slice(pos + 1);
 							const modName = attached || (idx + 1 < tokens.length ? tokens[idx + 1] : "");
-							return resolvePythonModule(modName, effectiveCwd);
+							return resolvePythonModule(modName, (context && context.effectiveCwd) || effectiveCwd);
 						}
 					}
 					idx += consumedNext ? 2 : 1;

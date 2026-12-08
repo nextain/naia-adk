@@ -284,12 +284,35 @@ function gateInlineCode(argv, state = {}) {
 	const isJsLike = isNode || /^(?:deno|bun|tsx|ts-node|ts-node-esm)(?:\.exe)?$/i.test(tool);
 	const isPy = /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(tool);
 	const isPerl = /^perl(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(tool);
+	const isRuby = /^ruby(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(tool);
 	const letters = isJsLike ? "ep" : isPy ? "c" : isPerl ? "eE" : "e";
 	let unknown = false;
 	const needsValue = /^(?:--require|--import|--loader|--experimental-loader|--input-type|--conditions|--inspect-port|--title|--openssl-config|--env-file|-r)$/;
 	for (let i = 1; i < argv.length; i++) {
 		const a = argv[i];
 		if (a === "--") { unknown = true; continue; }
+		if (isRuby) {
+			if (/^--(?:encoding|external-encoding|internal-encoding)$/.test(a)) { i++; continue; }
+			if (/^--(?:encoding|external-encoding|internal-encoding)=/.test(a)) continue;
+			if (/^--/.test(a)) { unknown = true; continue; }
+			if (!/^-[^-]/.test(a)) { unknown = true; continue; }
+			let handledRb = true;
+			for (let j = 1; j < a.length; j++) {
+				const ch = a[j];
+				if (ch === "e") {
+					const code = a.slice(j + 1) || argv[i + 1];
+					state.unresolved = unknown || code === undefined;
+					return code ?? null;
+				}
+				if ("EICrFKx".includes(ch)) {
+					if (j + 1 >= a.length) i++;
+					break;
+				}
+				if (!"wWvlnpaSsdcuU".includes(ch)) handledRb = false;
+			}
+			if (!handledRb) unknown = true;
+			continue;
+		}
 		if (isJsLike && /^--(?:eval|print)(?:=|$)/.test(a)) {
 			const code = a.includes("=") ? a.slice(a.indexOf("=") + 1) : argv[i + 1];
 			state.unresolved = unknown || code === undefined; return code ?? null;
@@ -330,7 +353,7 @@ function gateInlineCode(argv, state = {}) {
 			continue;
 		}
 		for (let j = 1; j < a.length; j++) if (letters.includes(a[j])) { const code = a.slice(j + 1) || argv[i + 1]; state.unresolved = unknown || code === undefined; return code ?? null; }
-		if (!(isNode ? /^-[civ]+$/.test(a) : isPerl ? /^-[lnwWMsST]+$/.test(a) : /^-[wWv]+$/.test(a))) unknown = true;
+		if (!(isNode ? /^-[civ]+$/.test(a) : isPerl ? /^-[lnwWMsST0-9]+$/.test(a) : /^-[wWv]+$/.test(a))) unknown = true;
 	}
 	state.unresolved = false;
 	return null;
