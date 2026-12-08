@@ -289,16 +289,29 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 						clauseDir = joinDir(clauseDir, tokens[++k]);
 						continue;
 					}
-					if (fl.startsWith("-D") && fl.length > 2) {
-						clauseDir = joinDir(clauseDir, fl.slice(2));
-						continue;
-					}
 					if (fl.startsWith("--chdir=")) {
 						clauseDir = joinDir(clauseDir, fl.slice("--chdir=".length));
 						continue;
 					}
-					if (/^(?:-u|-g|-C|-h|-p|-r|-t|-T|-U|--user|--group|--close-from|--host|--prompt|--role|--type|--command-timeout|--other-user)$/.test(fl)) { k++; continue; }
-					if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
+					if (/^--(?:user|group|close-from|host|prompt|role|type|command-timeout|other-user|chroot)$/.test(fl)) { k++; continue; }
+					if (/^--(?:user|group|close-from|host|prompt|role|type|command-timeout|other-user|chroot)=/.test(fl)) continue;
+					if (fl.startsWith("--")) continue;
+					if (fl.startsWith("-") && fl.length > 1) {
+						for (let j = 1; j < fl.length; j++) {
+							const ch = fl[j];
+							if (ch === "D") {
+								const val = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < tokens.length ? tokens[++k] : "");
+								if (val) clauseDir = joinDir(clauseDir, val);
+								break;
+							}
+							if ("RTtChruUgp".includes(ch)) {
+								if (j + 1 >= fl.length && k + 1 < tokens.length) k++;
+								break;
+							}
+						}
+						continue;
+					}
+					if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
 				}
 				continue;
 			}
@@ -662,6 +675,51 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 							continue;
 						}
 						if (!fl.startsWith("-")) break;
+					} else if (head === "php") {
+						if (/^--(?:run|process-begin|process-code|process-end)$/.test(fl) && k + 1 < tokens.length) {
+							scriptPayloads.push(tokens[++k]);
+							continue;
+						}
+						const phpCodeEq = fl.match(/^--(?:run|process-begin|process-code|process-end)=([\s\S]*)$/);
+						if (phpCodeEq) { scriptPayloads.push(phpCodeEq[1]); continue; }
+						if (/^--(?:file|process-file)$/.test(fl) && k + 1 < tokens.length) {
+							const body = gitReadInputFile(tokens[++k], clauseDir, baseCwd);
+							if (body) scriptPayloads.push(body);
+							continue;
+						}
+						const phpFileEq = fl.match(/^--(?:file|process-file)=([\s\S]+)$/);
+						if (phpFileEq) {
+							const body = gitReadInputFile(phpFileEq[1], clauseDir, baseCwd);
+							if (body) scriptPayloads.push(body);
+							continue;
+						}
+						if (/^--(?:php-ini|define|zend-extension|server|docroot)$/.test(fl) && k + 1 < tokens.length) { k++; continue; }
+						if (fl.startsWith("--")) continue;
+						if (fl.startsWith("-") && fl.length > 1) {
+							for (let pos = 1; pos < fl.length; pos++) {
+								const ch = fl[pos];
+								if (ch === "r" || ch === "B" || ch === "R" || ch === "E") {
+									const attached = fl.slice(pos + 1);
+									if (attached) scriptPayloads.push(attached);
+									else if (k + 1 < tokens.length) scriptPayloads.push(tokens[++k]);
+									break;
+								}
+								if (ch === "f" || ch === "F") {
+									const attached = fl.slice(pos + 1);
+									const target = attached || (k + 1 < tokens.length ? tokens[++k] : "");
+									if (target) {
+										const body = gitReadInputFile(target, clauseDir, baseCwd);
+										if (body) scriptPayloads.push(body);
+									}
+									break;
+								}
+								if (ch === "c" || ch === "d" || ch === "z" || ch === "S" || ch === "t") {
+									if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
+									break;
+								}
+							}
+							continue;
+						}
 					} else {
 						if (head === "deno" && fl === "eval") {
 							let evalIdx = k + 1;

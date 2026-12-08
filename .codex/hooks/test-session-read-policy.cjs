@@ -257,6 +257,22 @@ try {
 	]) {
 		assert.equal(policy.unsafeShellCommand(cmd), true, `R51 C2/M1: unsafeShellCommand must return true for: ${cmd}`);
 	}
+	for (const cmd of [
+		`php -B "echo 1;"`,
+		`php -R "echo 1;"`,
+		`php -E "echo 1;"`,
+		`php -F evil.php`,
+		`php -f evil.php`,
+		`php --process-begin "echo 1;"`,
+		`php --process-code="echo 1;"`,
+		`php --process-file=evil.php`,
+		`php --process-end "echo 1;"`,
+		`php --file evil.php`,
+		`php -nr "echo 1;"`,
+	]) {
+		assert.equal(policy.unsafeShellCommand(cmd), true, `R52 C1: unsafeShellCommand must return true for: ${cmd}`);
+	}
+	assert.equal(policy.unsafeShellCommand(`php -v`), false, "R52 C1: php -v remains safe");
 } finally {
 	fs.rmSync(fixture, { recursive: true, force: true });
 }

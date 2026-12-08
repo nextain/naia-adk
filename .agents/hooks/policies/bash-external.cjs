@@ -55,10 +55,26 @@ function extractClauseWrapperChdirs(toks) {
 				const fl = toks[k];
 				if (fl === "--") break;
 				if ((fl === "-D" || fl === "--chdir") && k + 1 < toks.length) { dirs.push(toks[++k]); continue; }
-				if (fl.startsWith("-D") && fl.length > 2) { dirs.push(fl.slice(2)); continue; }
 				if (fl.startsWith("--chdir=")) { dirs.push(fl.slice("--chdir=".length)); continue; }
-				if (/^(?:-u|-g|-C|-h|-p|-r|-t|-T|-U|--user|--group|--close-from|--host|--prompt|--role|--type|--command-timeout|--other-user)$/.test(fl)) { k++; continue; }
-				if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
+				if (/^--(?:user|group|close-from|host|prompt|role|type|command-timeout|other-user|chroot)$/.test(fl)) { k++; continue; }
+				if (/^--(?:user|group|close-from|host|prompt|role|type|command-timeout|other-user|chroot)=/.test(fl)) continue;
+				if (fl.startsWith("--")) continue;
+				if (fl.startsWith("-") && fl.length > 1) {
+					for (let j = 1; j < fl.length; j++) {
+						const ch = fl[j];
+						if (ch === "D") {
+							const val = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < toks.length ? toks[++k] : "");
+							if (val) dirs.push(val);
+							break;
+						}
+						if ("RTtChruUgp".includes(ch)) {
+							if (j + 1 >= fl.length && k + 1 < toks.length) k++;
+							break;
+						}
+					}
+					continue;
+				}
+				if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
 			}
 		} else if (h === "daemonize") {
 			for (let k = idx + 1; k < toks.length; k++) {
@@ -586,6 +602,51 @@ function collectAllClauses(command, baseCwd = "") {
 								continue;
 							}
 							if (!fl.startsWith("-")) break;
+						} else if (head === "php") {
+							if (/^--(?:run|process-begin|process-code|process-end)$/.test(fl) && k + 1 < toks.length) {
+								scriptPayloads.push(toks[++k]);
+								continue;
+							}
+							const phpCodeEq = fl.match(/^--(?:run|process-begin|process-code|process-end)=([\s\S]*)$/);
+							if (phpCodeEq) { scriptPayloads.push(phpCodeEq[1]); continue; }
+							if (/^--(?:file|process-file)$/.test(fl) && k + 1 < toks.length) {
+								const body = readShellInputFile(toks[++k], clauseChdirs, baseCwd);
+								if (body) scriptPayloads.push(body);
+								continue;
+							}
+							const phpFileEq = fl.match(/^--(?:file|process-file)=([\s\S]+)$/);
+							if (phpFileEq) {
+								const body = readShellInputFile(phpFileEq[1], clauseChdirs, baseCwd);
+								if (body) scriptPayloads.push(body);
+								continue;
+							}
+							if (/^--(?:php-ini|define|zend-extension|server|docroot)$/.test(fl) && k + 1 < toks.length) { k++; continue; }
+							if (fl.startsWith("--")) continue;
+							if (fl.startsWith("-") && fl.length > 1) {
+								for (let pos = 1; pos < fl.length; pos++) {
+									const ch = fl[pos];
+									if (ch === "r" || ch === "B" || ch === "R" || ch === "E") {
+										const attached = fl.slice(pos + 1);
+										if (attached) scriptPayloads.push(attached);
+										else if (k + 1 < toks.length) scriptPayloads.push(toks[++k]);
+										break;
+									}
+									if (ch === "f" || ch === "F") {
+										const attached = fl.slice(pos + 1);
+										const target = attached || (k + 1 < toks.length ? toks[++k] : "");
+										if (target) {
+											const body = readShellInputFile(target, clauseChdirs, baseCwd);
+											if (body) scriptPayloads.push(body);
+										}
+										break;
+									}
+									if (ch === "c" || ch === "d" || ch === "z" || ch === "S" || ch === "t") {
+										if (pos + 1 >= fl.length && k + 1 < toks.length) k++;
+										break;
+									}
+								}
+								continue;
+							}
 						} else {
 							if (head === "deno" && fl === "eval") {
 								let evalIdx = k + 1;
@@ -649,7 +710,7 @@ function collectAllClauses(command, baseCwd = "") {
 							while ((im = itemRe.exec(cm[3])) !== null) {
 								parts.push(im[1] !== undefined ? im[1] : im[2]);
 							}
-							if (/(?:^|[\\/])(?:rm|gh|codex|claude|sh|bash|send(?:-cloud)?\.js|gcloud)$/i.test(parts[0])) {
+							if (/(?:^|[\\/])(?:rm|gh|codex|claude|agy|muse|opencode|gemini|sh|bash|send(?:-cloud)?\.js|gcloud)$/i.test(parts[0])) {
 								visit(parts.map(shellQuoteTok).join(" "), depth + 1, clauseChdirs);
 							}
 						}
@@ -662,7 +723,7 @@ function collectAllClauses(command, baseCwd = "") {
 							while ((im = itemRe.exec(am[1] !== undefined ? am[1] : am[2])) !== null) {
 								parts.push(im[1] !== undefined ? im[1] : im[2]);
 							}
-							if (parts.length > 0 && /(?:^|[\\/])(?:rm|gh|codex|claude|sh|bash|send(?:-cloud)?\.js|gcloud)$/i.test(parts[0])) {
+							if (parts.length > 0 && /(?:^|[\\/])(?:rm|gh|codex|claude|agy|muse|opencode|gemini|sh|bash|send(?:-cloud)?\.js|gcloud)$/i.test(parts[0])) {
 								visit(parts.map(shellQuoteTok).join(" "), depth + 1, clauseChdirs);
 							}
 						}
@@ -670,7 +731,7 @@ function collectAllClauses(command, baseCwd = "") {
 						let sm;
 						while ((sm = strRe.exec(code)) !== null) {
 							const lit = sm[1] !== undefined ? sm[1] : (sm[2] !== undefined ? sm[2] : sm[3]);
-							if (lit && /(?:^|[^A-Za-z0-9_])(?:rm|gh|codex|claude|send(?:-cloud)?\.js|gcloud)\b/i.test(lit)) {
+							if (lit && /(?:^|[^A-Za-z0-9_])(?:rm|gh|codex|claude|agy|muse|opencode|gemini|send(?:-cloud)?\.js|gcloud)\b/i.test(lit)) {
 								visit(lit, depth + 1, clauseChdirs);
 							}
 						}

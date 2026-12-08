@@ -37,7 +37,11 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 		};
 	}
 
-	const baseCwd = (opts && opts.cwd) || (data && data.cwd) || process.cwd();
+	const rawCwd = (opts && opts.cwd) || (data && data.cwd) || process.cwd();
+	const workdir = data && data.tool_input && typeof data.tool_input.workdir === "string" && data.tool_input.workdir.trim()
+		? data.tool_input.workdir.trim()
+		: "";
+	const baseCwd = workdir ? path.resolve(rawCwd, workdir) : rawCwd;
 	const artifactExts = loadArtifactExtensions(baseCwd, opts);
 	const segments = [...splitShellSegments(command)];
 	if (core.extractExecutableSubstitutions) {
@@ -382,8 +386,8 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 				}
 				const nested = uncommittedArtifact(
 					extracted.inlineCommand,
-					{ ...(data || {}), cwd: segEffectiveCwd },
-					opts,
+					{ ...(data || {}), cwd: segEffectiveCwd, tool_input: undefined },
+					{ ...(opts || {}), cwd: segEffectiveCwd },
 					depth + 1,
 				);
 				if (nested) return nested;
@@ -404,8 +408,8 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 				}
 				const nested = uncommittedArtifact(
 					pipedCmd,
-					{ ...(data || {}), cwd: effectiveCwd },
-					opts,
+					{ ...(data || {}), cwd: segEffectiveCwd, tool_input: undefined },
+					{ ...(opts || {}), cwd: segEffectiveCwd },
 					depth + 1,
 				);
 				if (nested) return nested;
@@ -419,8 +423,8 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 					}
 					const nested = uncommittedArtifact(
 						hdBody,
-						{ ...(data || {}), cwd: effectiveCwd },
-						opts,
+						{ ...(data || {}), cwd: segEffectiveCwd, tool_input: undefined },
+						{ ...(opts || {}), cwd: segEffectiveCwd },
 						depth + 1,
 					);
 					if (nested) return nested;
@@ -435,8 +439,8 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 					}
 					const nested = uncommittedArtifact(
 						hdBody,
-						{ ...(data || {}), cwd: effectiveCwd },
-						opts,
+						{ ...(data || {}), cwd: segEffectiveCwd, tool_input: undefined },
+						{ ...(opts || {}), cwd: segEffectiveCwd },
 						depth + 1,
 					);
 					if (nested) return nested;

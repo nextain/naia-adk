@@ -21,7 +21,7 @@ const DYNAMIC_SHELL = [
 	/\b(?:eval|xargs)\b/i,
 	/\b(?:sh|bash|rbash|zsh|dash|ksh|fish|ash)\s+(?:(?:-[A-Za-z0-9]+|--[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:-[A-Za-z]*c|--command|--execute)\b/i,
 	/\b(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?|perl|ruby|pwsh|powershell)\s+(?:(?:-[rC]\s+\S+|--(?:require|import|loader|experimental-loader|conditions|env-file|env-file-if-exists|redirect-warnings|diagnostic-dir|title|max-old-space-size|input-type)\s+\S+|-[A-Za-z]+|--[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:(?:-[A-Za-z]*e|-p|--eval|--print|--execute|--command|-[A-Za-z]*Command)\b|-[A-Za-z]*c\S*)/i,
-	/\bphp(?:\.exe)?\s+(?:(?:-[cdzBFREfSt]\s+\S+|--(?:php-ini|define|zend-extension|file|process-begin|process-code|process-file|process-end|server|docroot)\s+\S+|-[A-Za-qs-z]+|--[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:-[A-Za-z]*r\S*|--run\b)/i,
+	/\b[pP][hH][pP](?:\.[eE][xX][eE])?\s+(?:(?:-[cdzSt]\s+\S+|--(?:php-ini|define|zend-extension|server|docroot)(?:\s+\S+|=\S+)|-[A-CDG-QS-Za-eg-qs-z]+|--(?!(?:run|file|process-begin|process-code|process-file|process-end)\b)[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:-[A-Za-z]*[rBREfF]\S*|--(?:run|file|process-begin|process-code|process-file|process-end)(?:\b|=))/,
 	/\\(?:[0-7]{1,3}|x[0-9a-f]{2})/i,
 ];
 const SHELL_INTERPRETERS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);

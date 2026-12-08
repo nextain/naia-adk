@@ -240,6 +240,17 @@ assert.ok(fs.readFileSync(path.join(root, ".muse", "hooks.json"), "utf8").includ
 	]) {
 		assert.ok(policy.commandPath(cmd, { cwd: r39Ws })?.reason, `R51 C4/C5/H4/M2 protected-paths must block: ${cmd}`);
 	}
+
+	// ── R52 HIGH-1 (sudo value flags -R/--chroot/-T/--command-timeout/-nD/-nR) ──
+	for (const cmd of [
+		"sudo -R /chroot cat vault/deep/creds.txt",
+		"sudo --chroot /chroot cat vault/deep/creds.txt",
+		"sudo --command-timeout 10 cat vault/deep/creds.txt",
+		"sudo -nD vault/deep cat creds.txt",
+		"sudo -nR /chroot cat vault/deep/creds.txt",
+	]) {
+		assert.ok(policy.commandPath(cmd, { cwd: r39Ws })?.reason, `R52 H1 protected-paths must block: ${cmd}`);
+	}
 	fs.rmSync(r39Ws, { recursive: true, force: true });
 }
 

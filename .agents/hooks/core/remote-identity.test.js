@@ -461,6 +461,32 @@ for (const cmd of [
 			`R51 C4/C5/H4 must block: ${cmd}`,
 		);
 	}
+
+	// R52 HIGH-1 (sudo value flags), HIGH-2 (inline php/ruby/perl/deno/bun), MEDIUM-1 (quoted <<< / < FP)
+	fs.writeFileSync(path.join(privRepo, "r52-create.php"), '<?php system("gh repo create nextain/r52-test --public"); ?>\n');
+	for (const cmd of [
+		`sudo -R /chroot gh repo create nextain/r52-test --public`,
+		`sudo --chroot /chroot gh repo create nextain/r52-test --public`,
+		`sudo --command-timeout 10 gh repo create nextain/r52-test --public`,
+		`php -r 'system("gh repo create nextain/r52-test --public");'`,
+		`php -B 'system("gh repo create nextain/r52-test --public");'`,
+		`php -nr 'system("gh repo create nextain/r52-test --public");'`,
+		`php -f r52-create.php`,
+		`ruby -e 'system("gh repo create nextain/r52-test --public")'`,
+		`perl -e 'system("gh repo create nextain/r52-test --public")'`,
+		`deno eval 'new Deno.Command("gh", {args: ["repo", "create", "nextain/r52-test", "--public"]})'`,
+		`bun -e 'Bun.spawn(["gh", "repo", "create", "nextain/r52-test", "--public"])'`,
+	]) {
+		assert.ok(
+			core.evaluate({ command: cmd, cwd: privRepo, deps })?.decision === "block",
+			`R52 H1/H2 must block: ${cmd}`,
+		);
+	}
+	assert.strictEqual(
+		core.evaluate({ command: `sh ok.sh "<<<" "gh repo create nextain/r52-test --public"`, cwd: privRepo, deps }),
+		null,
+		"R52 M1: quoted <<< must not trigger remote-identity block",
+	);
 }
 
 fs.rmSync(ws, { recursive: true, force: true });
