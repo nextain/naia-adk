@@ -229,7 +229,7 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 				idx++;
 				continue;
 			}
-			if ((tok === "-o" || tok === "+o") && idx + 1 < tokens.length) {
+			if ((tok === "-o" || tok === "+o" || tok === "-O" || tok === "+O" || tok === "--rcfile" || tok === "--init-file") && idx + 1 < tokens.length) {
 				idx += 2;
 				continue;
 			}

@@ -4252,6 +4252,190 @@ async function main() {
 										assert.ok(piExtSrc.includes(sym), `C12: .pi/extensions/naia-harness.ts must wire ${sym}`);
 									}
 								}
+
+								// ── Round 31 Independent Audit regression tests (31a–31m) ──
+								const leadGuardR31 = require(path.join(ROOT, ".claude", "hooks", "lead-write-guard.js"));
+								const coreR31 = require(path.join(ROOT, ".agents", "hooks", "core", "harness-core.js"));
+								const protR31 = require(path.join(ROOT, ".agents", "hooks", "policies", "protected-paths.js"));
+
+								// 31a. [C1] exec_command { cmd } payload must not fail open in session-contract-gate or _claude-bash-guard
+								{
+									const cmdDecision = sessionContractGate.decide({
+										cwd: r23ClaudeRepo,
+										session_id: "r31-exec-cmd-sid",
+										tool_name: "exec_command",
+										tool_input: { cmd: "rm -rf src" },
+									});
+									assert.equal(cmdDecision && cmdDecision.decision, "block", "C1: exec_command { cmd: 'rm -rf src' } must block");
+									const entryDecision = sessionContractGate.decide({
+										cwd: r23ClaudeRepo,
+										session_id: "r31-exec-cmd-sid",
+										tool_name: "exec_command",
+										tool_input: { cmd: "echo hacked > AGENTS.md" },
+									});
+									assert.equal(entryDecision && entryDecision.decision, "block", "C1: exec_command { cmd } mutating AGENTS.md must block");
+									const rgPreDecision = sessionContractGate.decide({
+										cwd: r23ClaudeRepo,
+										session_id: "r31-exec-cmd-sid",
+										tool_name: "exec_command",
+										tool_input: { cmd: "rg --pre sh foo" },
+									});
+									assert.equal(rgPreDecision && rgPreDecision.decision, "block", "C1: exec_command { cmd } with rg --pre must block");
+									const claudeBashGuardSrc = fs.readFileSync(path.join(ROOT, ".claude", "hooks", "_claude-bash-guard.js"), "utf8");
+									assert.ok(claudeBashGuardSrc.includes("tool_input?.cmd"), "C1: _claude-bash-guard.js must read tool_input?.cmd");
+									const guardRun = spawnSync(process.execPath, [path.join(ROOT, ".claude", "hooks", "catastrophic-delete-guard.js")], {
+										input: JSON.stringify({ tool_name: "exec_command", tool_input: { cmd: "rm -rf /" }, cwd: r23ClaudeRepo }),
+										encoding: "utf8",
+									});
+									assert.ok(guardRun.stdout.includes('"decision":"block"'), "C1: _claude-bash-guard must block exec_command { cmd: 'rm -rf /' }");
+								}
+
+								// 31b. [C2] approvalCommandAllowed must reject chained/injected --reason tails
+								{
+									const validApprove = 'node .agents/harness/session-contract-recovery.cjs approve --contract c1 --authority human:luke --scope reclaim --reason "approved recovery"';
+									assert.equal(sessionContractGate.approvalCommandAllowed(validApprove), true, "C2: valid approve command must be allowed");
+									for (const badApprove of [
+										'node .agents/harness/session-contract-recovery.cjs approve --contract c1 --authority human:luke --scope reclaim --reason ok; vercel --prod',
+										'node .agents/harness/session-contract-recovery.cjs approve --contract c1 --authority human:luke --scope reclaim --reason ok; rm -rf src',
+										'node .agents/harness/session-contract-recovery.cjs approve --contract c1 --authority human:luke --scope reclaim --reason ok && rm -rf src',
+										'node .agents/harness/session-contract-recovery.cjs approve --contract c1 --authority human:luke --scope reclaim --reason "$(rm -rf /)"',
+										'node .agents/harness/session-contract-recovery.cjs approve --contract c1 --authority human:luke --scope reclaim --reason ok | bash',
+										'node .agents/harness/session-contract-recovery.cjs approve --contract c1 --authority human:luke --scope reclaim --reason ok > AGENTS.md',
+									]) {
+										assert.equal(sessionContractGate.approvalCommandAllowed(badApprove), false, `C2: approvalCommandAllowed must reject: ${badApprove}`);
+									}
+								}
+
+								// 31c. [C3] effective-argv.js case/esac parser desync
+								{
+									const caseCmd = "case case in a) echo esac ;; case) kubectl apply -f k8s.yaml; echo in ;; esac";
+									const extracted = effectiveArgvR26.effectiveCommands(caseCmd).map((c) => c.argv.join(" "));
+									assert.ok(extracted.some((c) => c.includes("kubectl apply -f k8s.yaml")), `C3: case/esac desync must still extract kubectl apply, got: ${JSON.stringify(extracted)}`);
+								}
+
+								// 31d. [C4] splitScriptStatements comment desync in plan-review-write-targets.js & lead-write-guard.js
+								{
+									const nodeCommentCmd = "node -e \"// (\nfs.writeFileSync('src/pwn.js','x')\"";
+									const pyCommentCmd = "python3 -c \"# (\nopen('src/pwn.py','w').write('x')\"";
+									const blockCommentCmd = "node -e \"/* ( */\nfs.writeFileSync('src/pwn.js','x')\"";
+									assert.ok(planTargetsR30.extractWriteTargets({ isShell: true, toolInput: { command: nodeCommentCmd }, cwd: r23ClaudeRepo }).targets.some((t) => t.path.endsWith("src/pwn.js")), "C4: plan-review-write-targets must extract node // ( target");
+									assert.ok(planTargetsR30.extractWriteTargets({ isShell: true, toolInput: { command: pyCommentCmd }, cwd: r23ClaudeRepo }).targets.some((t) => t.path.endsWith("src/pwn.py")), "C4: plan-review-write-targets must extract python # ( target");
+									assert.ok(planTargetsR30.extractWriteTargets({ isShell: true, toolInput: { command: blockCommentCmd }, cwd: r23ClaudeRepo }).targets.some((t) => t.path.endsWith("src/pwn.js")), "C4: plan-review-write-targets must extract node /* ( */ target");
+									assert.ok(leadGuardR31.extractShellTargets(nodeCommentCmd, r23ClaudeRepo).some((t) => t.path.endsWith("src/pwn.js")), "C4: lead-write-guard must extract node // ( target");
+									assert.ok(leadGuardR31.extractShellTargets(pyCommentCmd, r23ClaudeRepo).some((t) => t.path.endsWith("src/pwn.py")), "C4: lead-write-guard must extract python # ( target");
+									assert.ok(leadGuardR31.extractShellTargets(blockCommentCmd, r23ClaudeRepo).some((t) => t.path.endsWith("src/pwn.js")), "C4: lead-write-guard must extract node /* ( */ target");
+								}
+
+								// 31e. [C5] session-contract-gate unbound bypasses (rbash, stdin heredoc/pipe, depth>=8, git add . / :/)
+								{
+									for (const bypassCmd of [
+										'rbash -c "rm -rf src"',
+										"bash <<'EOF'\nrm -rf src\nEOF",
+										'echo "rm -rf src" | bash',
+										"command command command command command command command command command rm -rf src",
+									]) {
+										assert.equal(sessionContractGate.routineCommandAllowed("Bash", { command: bypassCmd }, r23ClaudeRepo), false, `C5: routineCommandAllowed must refuse: ${bypassCmd}`);
+									}
+									for (const badAdd of ["git add .", "git add ./", "git add :/"]) {
+										assert.equal(sessionContractGate.unboundGitMutationAllowed(badAdd, ROOT), false, `C5: unboundGitMutationAllowed must reject: ${badAdd}`);
+									}
+									assert.equal(sessionContractGate.unboundGitMutationAllowed("git add src/app.js", ROOT), true, "C5: unboundGitMutationAllowed should allow ordinary file target");
+								}
+
+								// 31f. [H6] bash-git.cjs bundled shell flags, heredoc, --no-optional-locks/unknown flags, commit prefilter
+								{
+									for (const gitCmd of [
+										'bash -lc "git reset --hard"',
+										'sh -ec "git reset --hard"',
+										"bash <<'EOF'\ngit reset --hard\nEOF",
+										"git --no-optional-locks reset --hard",
+										"git --unknown-global-flag reset --hard",
+									]) {
+										assert.ok(bashGitR28.destructiveGit(gitCmd)?.reason, `H6: destructiveGit must block: ${gitCmd}`);
+									}
+									const r31CommitDir = fs.mkdtempSync(path.join(tmpBase, "r31-commit-"));
+									fs.mkdirSync(path.join(r31CommitDir, ".agents", "progress"), { recursive: true });
+									fs.writeFileSync(path.join(r31CommitDir, ".agents", "progress", "active.json"), JSON.stringify({ current_phase: "build", issue: "#31" }));
+									for (const commitCmd of ['git "comm"it -m wip', 'bash -lc "git commit -m wip"']) {
+										assert.ok(bashGitR28.commit(commitCmd, { cwd: r31CommitDir })?.reason, `H6: commit must block: ${commitCmd}`);
+									}
+								}
+
+								// 31g. [H7] bash-external.cjs unwrapping, rm path.posix.normalize, prGuard multi -R/--repo, emailSend flag spoofing
+								{
+									for (const rmCmd of [
+										'bash -lc "rm -rf /"',
+										'eval "rm -rf /"',
+										'echo "rm -rf /" | bash',
+										"bash <<'EOF'\nrm -rf /\nEOF",
+										"rm -rf /.",
+										"rm -rf /tmp/..",
+									]) {
+										assert.ok(bashExternalR30.catastrophicDelete(rmCmd)?.reason, `H7: catastrophicDelete must block: ${rmCmd}`);
+									}
+									assert.ok(bashExternalR30.prGuard("gh pr create --repo nextain/ok --repo evil/bad --title x", { cwd: r23ClaudeRepo })?.reason, "H7: prGuard must block when any --repo is outside nextain/");
+									assert.ok(bashExternalR30.emailSend('node send.js send --subject "send.js preview"')?.reason, "H7: emailSend must not suppress send via --subject flag value");
+									assert.equal(bashExternalR30.emailSend("node send.js preview"), null, "H7: emailSend must still allow node send.js preview");
+								}
+
+								// 31h. [H8] .pi/extensions/naia-harness.ts + protected-paths.js
+								{
+									const piExtSrc = fs.readFileSync(path.join(ROOT, ".pi", "extensions", "naia-harness.ts"), "utf8");
+									assert.ok(piExtSrc.includes('output_mode: inp.output_mode ?? "content"'), "H8: Pi grep must default output_mode to content");
+									assert.ok(piExtSrc.includes("catastrophicDelete guard error (fail-closed)"), "H8: Pi catastrophicDelete must fail-closed");
+									assert.ok(piExtSrc.includes("deploy guard error (fail-closed)"), "H8: Pi deploy must fail-closed");
+									const protOpts = { cwd: r23ClaudeRepo, root: r23ClaudeRepo, protectedPaths: ["secrets/human-only.md"] };
+									assert.ok(protR31.commandPath("cat <<EOF\n$(cat secrets/human-only.md)\nEOF", protOpts)?.reason, "H8: protected-paths must catch $() in unquoted heredoc");
+									assert.ok(protR31.commandPath("cd -P secrets && cat human-only.md", protOpts)?.reason, "H8: protected-paths must skip flags after cd");
+									assert.ok(protR31.commandPath('echo "cat secrets/human-only.md" | bash', protOpts)?.reason, "H8: protected-paths must inspect echo piped to bash");
+								}
+
+								// 31i. [H9] effective-argv.js checkDetachedWorkerCommand
+								{
+									for (const detCmd of [
+										"tmux -L sock new -d codex exec hi",
+										"screen -Dm codex exec hi",
+										"nohup env -a foo codex exec hi &",
+										"nohup node -r ./package.json codex exec hi &",
+									]) {
+										assert.ok(effectiveArgvR26.checkDetachedWorkerCommand(detCmd, { cwd: r23ClaudeRepo }), `H9: checkDetachedWorkerCommand must block: ${detCmd}`);
+									}
+								}
+
+								// 31j. [H10] harness-core.js extractExecutableSubstitutions double-quoted $((...))
+								{
+									const arithCmd = 'echo "$((1))"\ncat <<\'EOF\'\n\'\nEOF\n$(rm -rf /)';
+									const subs = coreR31.extractExecutableSubstitutions(arithCmd);
+									assert.ok(subs.includes("rm -rf /"), `H10: extractExecutableSubstitutions must pop arith inside double quotes, got: ${JSON.stringify(subs)}`);
+								}
+
+								// 31k. [H11] bash-artifact*.cjs $(), heredoc $(), if/then/setsid, --title / --rcfile
+								{
+									for (const artCmd of [
+										"echo $(python3 /tmp/nonexistent-r31.py out.nva)",
+										"cat <<EOF\n$(python3 /tmp/nonexistent-r31.py out.nva)\nEOF",
+										"if true; then setsid python3 /tmp/nonexistent-r31.py out.nva; fi",
+										"node --title . /tmp/nonexistent-r31.js out.nva",
+										"bash --rcfile /tmp /tmp/nonexistent-r31.sh out.nva",
+									]) {
+										assert.ok(bashArtifactR30.uncommittedArtifact(artCmd, { cwd: r23ClaudeRepo })?.reason, `H11: uncommittedArtifact must block: ${artCmd}`);
+									}
+								}
+
+								// 31l. [M12] session-read-policy.cjs explicitlyScopedRead git -C chaining
+								{
+									assert.equal(readPolicyR30.explicitlyScopedRead(`git -C ${r23ClaudeRepo} status; cat /etc/passwd`, r23ClaudeRepo), false, "M12: chained cat after git -C must fail explicitlyScopedRead");
+									assert.equal(readPolicyR30.explicitlyScopedRead(`git -C / status`, r23ClaudeRepo), false, "M12: git -C / outside cwd must fail explicitlyScopedRead");
+									assert.equal(readPolicyR30.explicitlyScopedRead(`git -C ${r23ClaudeRepo} status`, r23ClaudeRepo), true, "M12: pure git -C <cwd> must pass explicitlyScopedRead");
+								}
+
+								// 31m. [M13] lead-write-guard.js clauseTargets cp, ln, install, rmdir
+								{
+									assert.ok(leadGuardR31.extractShellTargets("cp a.txt src/dst.txt", r23ClaudeRepo).some((t) => t.path.endsWith("src/dst.txt")), "M13: lead-write-guard must extract cp target");
+									assert.ok(leadGuardR31.extractShellTargets("ln -s a.txt src/link.txt", r23ClaudeRepo).some((t) => t.path.endsWith("src/link.txt")), "M13: lead-write-guard must extract ln target");
+									assert.ok(leadGuardR31.extractShellTargets("install -m 755 a.sh src/b.sh", r23ClaudeRepo).some((t) => t.path.endsWith("src/b.sh")), "M13: lead-write-guard must extract install target");
+									assert.ok(leadGuardR31.extractShellTargets("rmdir src/old", r23ClaudeRepo).some((t) => t.path.endsWith("src/old")), "M13: lead-write-guard must extract rmdir target");
+								}
 							}
 						}
 					}

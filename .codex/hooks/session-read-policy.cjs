@@ -19,11 +19,11 @@ const DYNAMIC_SHELL = [
 	/\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/,
 	/(?:^|[;&|]\s*)[A-Za-z_][A-Za-z0-9_]*\s*=/,
 	/\b(?:eval|xargs)\b/i,
-	/\b(?:sh|bash|zsh|dash|ksh|fish)\s+-[A-Za-z]*c\b/i,
+	/\b(?:sh|bash|rbash|zsh|dash|ksh|fish)\s+-[A-Za-z]*c\b/i,
 	/\b(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?|python(?:\d+(?:\.\d+)?)?|perl|ruby|php|pwsh|powershell)\s+(?:-[A-Za-z]*e|-[A-Za-z]*c|--eval|--execute|--command|-[A-Za-z]*Command)\b/i,
 	/\\(?:[0-7]{1,3}|x[0-9a-f]{2})/i,
 ];
-const SHELL_INTERPRETERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "ash"]);
+const SHELL_INTERPRETERS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);
 
 function decodeAnsiCEscape(source, index) {
 	const next = source[index + 1];
@@ -395,7 +395,28 @@ function explicitlyScopedRead(command, cwd) {
 	}
 
 	if (!readOnlyShell(source, cwd)) return false;
-	if (/^[gG][iI][tT]\s+-C\s+(?:"[^"]+"|'[^']+'|\S+)\s+/.test(source)) return true;
+	const flattenScoped = (value) => {
+		const raw = String(value)
+			.replace(/\\/g, "/")
+			.replace(/^\/([a-zA-Z])\//, (match, drive) => `${drive.toLowerCase()}:/`)
+			.replace(/^([a-zA-Z]):\//, (match, drive) => `${drive.toLowerCase()}:/`);
+		const driveMatch = raw.match(/^([a-z]:)(\/.*)$/);
+		const normalized = driveMatch
+			? `${driveMatch[1]}${path.posix.normalize(driveMatch[2])}`
+			: path.posix.normalize(raw);
+		return normalized.replace(/\/+$/, "").toLowerCase();
+	};
+	if (statements.length > 0 && statements.every((stmt) => {
+		const gitC = stmt.match(/^[gG][iI][tT]\s+-C\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s+/);
+		if (!gitC) return false;
+		const dir = gitC[1] || gitC[2] || gitC[3];
+		if (!dir) return false;
+		if (!cwd) return true;
+		if (!path.posix.isAbsolute(dir) && !path.win32.isAbsolute(dir)) return false;
+		const governed = flattenScoped(cwd);
+		const target = flattenScoped(dir);
+		return target === governed || target.startsWith(`${governed}/`);
+	})) return true;
 
 	// A host may ignore the requested tool workdir. Native PowerShell reads can
 	// still be trusted when the command itself pins its source with an absolute

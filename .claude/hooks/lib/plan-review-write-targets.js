@@ -176,6 +176,19 @@ function splitScriptStatements(src) {
 			cur += ch;
 			continue;
 		}
+		if (ch === "/" && src[i + 1] === "/") {
+			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
+			continue;
+		}
+		if (ch === "/" && src[i + 1] === "*") {
+			const end = src.indexOf("*/", i + 2);
+			i = end < 0 ? src.length - 1 : end + 1;
+			continue;
+		}
+		if (ch === "#" && src[i - 1] !== ".") {
+			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
+			continue;
+		}
 		if (ch === "(") { paren++; cur += ch; continue; }
 		if (ch === ")") { if (paren > 0) paren--; cur += ch; continue; }
 		if (ch === "[") { bracket++; cur += ch; continue; }

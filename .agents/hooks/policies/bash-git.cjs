@@ -48,7 +48,6 @@ const MIN_PHASE_FOR_COMMIT = "sync_verify";
 
 /** commit-guard — block git commit before sync_verify */
 function commit(command, data) {
-	if (!/\bgit\b[\s\S]*\bcommit\b/.test(command)) return null;
 	const stripped = core.stripQuotesBlank(command);
 	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
 	if (!gitInvocations(command, "commit").length) return null;
@@ -123,11 +122,13 @@ function gitInvocationsSingle(command, subcommand) {
 	]);
 	const optionWithoutValue = new Set([
 		"-p", "--paginate", "-P", "--no-pager", "--bare", "--no-replace-objects",
-		"--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs",
+		"--no-optional-locks", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs",
 	]);
 	const results = [];
 	let cdDir = "";
-	for (const rawClause of shellClauses(command)) {
+	const clauses = shellClauses(command);
+	for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
+		const rawClause = clauses[cIdx];
 		const tokens = Array.from(rawClause).map((t) => String(t)).filter(Boolean);
 		if (!tokens.length) continue;
 		if (tokens[0] === "cd" && tokens[1] && tokens[1] !== "-" && !tokens[1].startsWith("~") && !/[$`]/.test(tokens[1])) {
@@ -140,18 +141,38 @@ function gitInvocationsSingle(command, subcommand) {
 				results.push(...gitInvocationsSingle(tokens.slice(i + 1).join(" "), subcommand));
 				break;
 			}
-			if (/^(?:sh|bash|zsh|dash|ksh|fish|ash|pwsh|powershell|cmd)$/.test(head)) {
+			if (/^(?:sh|bash|rbash|zsh|dash|ksh|fish|ash|pwsh|powershell|cmd)$/.test(head)) {
+				let foundInline = false;
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
 					if (fl === "--") break;
-					if (/^(?:-c|--command|--execute|-command|-encodedcommand|\/c)$/i.test(fl) && tokens[k + 1]) {
-						results.push(...gitInvocationsSingle(tokens.slice(k + 1).join(" "), subcommand));
+					if (/^(?:-[A-Za-z]*c[A-Za-z]*|--command|--execute|-command|-encodedcommand|\/c)$/i.test(fl)) {
+						let start = k + 1;
+						while (start < tokens.length && tokens[start] === "--") start++;
+						if (start < tokens.length) {
+							results.push(...gitInvocationsSingle(tokens.slice(start).join(" "), subcommand));
+							foundInline = true;
+						}
 						break;
 					}
 					const eqM = fl.match(/^--(?:command|execute)=(.+)$/i);
 					if (eqM) {
 						results.push(...gitInvocationsSingle(eqM[1], subcommand));
+						foundInline = true;
 						break;
+					}
+				}
+				if (!foundInline && Array.isArray(rawClause.heredocs) && rawClause.heredocs.length > 0) {
+					for (const hdBody of rawClause.heredocs) {
+						results.push(...gitInvocationsSingle(String(hdBody || ""), subcommand));
+					}
+				}
+				if (!foundInline && cIdx > 0) {
+					const prevTokens = Array.from(clauses[cIdx - 1]).map((t) => String(t)).filter(Boolean);
+					const prevHead = path.basename(prevTokens[0] || "").toLowerCase();
+					if (prevHead === "echo" || prevHead === "printf") {
+						const payload = prevTokens.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
+						if (payload) results.push(...gitInvocationsSingle(payload, subcommand));
 					}
 				}
 			}
@@ -172,6 +193,7 @@ function gitInvocationsSingle(command, subcommand) {
 				if (/^--(?:config-env|namespace|exec-path|super-prefix)=/.test(token)) { j += 1; continue; }
 				if (optionWithValue.has(token)) { j += 2; continue; }
 				if (optionWithoutValue.has(token) || /^-[pP]+$/.test(token)) { j += 1; continue; }
+				if (token.startsWith("--")) { j += 1; continue; }
 				break;
 			}
 			if (tokens[j] === subcommand) {

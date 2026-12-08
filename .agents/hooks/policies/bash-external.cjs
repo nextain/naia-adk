@@ -9,11 +9,55 @@ function collectAllClauses(command) {
 	const out = [];
 	const visit = (src, depth) => {
 		if (!src || depth > 4) return;
-		for (const cl of shellClauses(src)) {
+		const clauses = shellClauses(src);
+		for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
+			const cl = clauses[cIdx];
 			const toks = Array.from(cl).map((t) => String(t)).filter(Boolean);
 			if (toks.length) out.push(toks);
 			if (Array.isArray(cl.subs)) {
 				for (const sub of cl.subs) visit(sub, depth + 1);
+			}
+			for (let i = 0; i < toks.length; i++) {
+				const head = path.basename(toks[i]).replace(/\.(?:exe|cmd)$/i, "").toLowerCase();
+				if (head === "eval" && i + 1 < toks.length) {
+					visit(toks.slice(i + 1).join(" "), depth + 1);
+					break;
+				}
+				if (/^(?:sh|bash|rbash|zsh|dash|ksh|fish|ash|pwsh|powershell|cmd)$/.test(head)) {
+					let foundInline = false;
+					for (let k = i + 1; k < toks.length; k++) {
+						const fl = toks[k];
+						if (fl === "--") break;
+						if (/^(?:-[A-Za-z]*c[A-Za-z]*|--command|--execute|-command|-encodedcommand|\/c)$/i.test(fl)) {
+							let start = k + 1;
+							while (start < toks.length && toks[start] === "--") start++;
+							if (start < toks.length) {
+								visit(toks.slice(start).join(" "), depth + 1);
+								foundInline = true;
+							}
+							break;
+						}
+						const eqM = fl.match(/^--(?:command|execute)=(.+)$/i);
+						if (eqM) {
+							visit(eqM[1], depth + 1);
+							foundInline = true;
+							break;
+						}
+					}
+					if (!foundInline && Array.isArray(cl.heredocs) && cl.heredocs.length > 0) {
+						for (const hdBody of cl.heredocs) {
+							visit(String(hdBody || ""), depth + 1);
+						}
+					}
+					if (!foundInline && cIdx > 0) {
+						const prevToks = Array.from(clauses[cIdx - 1]).map((t) => String(t)).filter(Boolean);
+						const prevHead = path.basename(prevToks[0] || "").toLowerCase();
+						if (prevHead === "echo" || prevHead === "printf") {
+							const payload = prevToks.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
+							if (payload) visit(payload, depth + 1);
+						}
+					}
+				}
 			}
 		}
 	};
@@ -34,16 +78,26 @@ function emailSend(command) {
 		const head = path.basename(tokens[0] || "").toLowerCase();
 		if (head === "echo" || head === "printf") continue;
 		const cmd = tokens.join(" ");
-		if (/send\.js\s+preview/.test(cmd)) continue;
-		if (/send\.js\s+test/.test(cmd) && !/send\.js\s+send/.test(cmd)) continue;
-		if (/send\.js\s+send\s+.*--test-only/.test(cmd)) continue;
-		if (/send-cloud\.js\s+test/.test(cmd)) continue;
-		if (/send-cloud\.js\s+preview/.test(cmd)) continue;
-		if (/send-cloud\.js\s+send\s+.*--test-only/.test(cmd)) continue;
-		if (/press-release-test/.test(cmd) && !/press-release-send/.test(cmd)) continue;
-		if (/gcloud.*(?:describe|logs|list)/.test(cmd)) continue;
-		if (/gcloud.*scheduler.*(?:pause|delete|describe)/.test(cmd)) continue;
-		if (/check-replies\.js/.test(cmd)) continue;
+		const sendScriptIdx = tokens.findIndex((t, idx) => idx <= 3 && /(?:^|[\\/])send(?:-cloud)?\.js$/i.test(t));
+		if (sendScriptIdx >= 0) {
+			const sub = String(tokens[sendScriptIdx + 1] || "");
+			if (sub === "preview" || sub === "test") continue;
+			if (sub === "send" && tokens.includes("--test-only")) continue;
+		}
+		if (tokens.some((t, idx) => idx <= 3 && /(?:^|[\\/])check-replies\.js$/i.test(t))) continue;
+		const gcloudIdx = tokens.findIndex((t, idx) => idx <= 3 && /(?:^|[\\/])gcloud(?:\.cmd|\.exe)?$/i.test(t));
+		if (gcloudIdx >= 0) {
+			const gPos = [];
+			for (let i = gcloudIdx + 1; i < tokens.length && gPos.length < 5; i++) {
+				const a = tokens[i];
+				if (a === "--") break;
+				if (a.startsWith("-")) continue;
+				gPos.push(a);
+			}
+			if (gPos.includes("press-release-test") && !gPos.includes("press-release-send")) continue;
+			if (gPos.some((p) => p === "describe" || p === "logs" || p === "list")) continue;
+			if (gPos[0] === "scheduler" && gPos.some((p) => p === "pause" || p === "delete" || p === "describe")) continue;
+		}
 		for (const p of SEND_PATTERNS) {
 			if (p.pattern.test(cmd)) {
 				return {
@@ -111,27 +165,29 @@ function prGuard(command, data) {
 			return gIdx >= 0 && ghArgs[gIdx + 1] === action;
 		});
 		if (!isWrite) continue;
-		let repo = null;
+		const repos = [];
 		for (let i = 0; i < ghArgs.length; i++) {
 			const a = ghArgs[i];
+			if (a === "--") break;
 			if ((a === "--repo" || a === "-R") && ghArgs[i + 1]) {
-				repo = ghArgs[i + 1];
-				break;
+				repos.push(ghArgs[++i]);
+				continue;
 			}
 			if (a.startsWith("--repo=")) {
-				repo = a.slice("--repo=".length);
-				break;
+				repos.push(a.slice("--repo=".length));
+				continue;
 			}
 			if (/^-R.+$/.test(a)) {
-				repo = a.slice(2);
-				break;
+				repos.push(a.slice(2));
+				continue;
 			}
 		}
-		if (repo) {
-			if (repo.startsWith("nextain/")) continue;
+		if (repos.length > 0) {
+			const badRepo = repos.find((r) => !r.startsWith("nextain/"));
+			if (!badRepo) continue;
 			return {
 				reason:
-					`[Guard] 외부 repo 쓰기 차단: --repo ${repo}\n` +
+					`[Guard] 외부 repo 쓰기 차단: --repo ${badRepo}\n` +
 					"nextain/* 외의 repo 대상 쓰기 작업은 저장소 메인테이너의 명시적 승인이 필요합니다.\n" +
 					"승인 후 직접 실행하거나 이 세션에서 명시적으로 승인을 요청하세요.",
 			};
@@ -173,8 +229,15 @@ function checkRmTokens(tokens, home) {
 			? [...flagZone.filter((a) => !a.startsWith("-")), ...args.slice(dd + 1)]
 			: args.filter((a) => !a.startsWith("-"));
 		for (const target of targets) {
-			const normalized = target.replace(/\/+$/, "") || (target.startsWith("/") ? "/" : target);
-			const expanded = normalized.replace(/^(~|\$HOME|\$\{HOME\})/, home || "~");
+			const posixTarget = target.replace(/\\/g, "/");
+			const rawNorm = posixTarget.startsWith("/")
+				? path.posix.normalize(posixTarget)
+				: posixTarget.replace(/\/+$/, "");
+			const normalized = rawNorm === "/" ? "/" : rawNorm.replace(/\/+$/, "");
+			const expandedRaw = normalized.replace(/^(~|\$HOME|\$\{HOME\})/, home || "~");
+			const expanded = expandedRaw.startsWith("/")
+				? (path.posix.normalize(expandedRaw).replace(/\/+$/, "") || "/")
+				: expandedRaw;
 			const rootLike =
 				normalized === "/" ||
 				normalized === "/*" ||
