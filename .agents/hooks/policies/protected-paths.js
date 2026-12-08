@@ -222,6 +222,12 @@ function shellTokens(command) {
 			}
 			continue;
 		}
+		if (ch === "#" && (i === 0 || /[\s;&|()\n\r]/.test(text[i - 1]))) {
+			pushToken();
+			const nl = text.indexOf("\n", i);
+			i = (nl < 0 ? text.length : nl) - 1;
+			continue;
+		}
 		if (ch === "$" && text[i + 1] === "'") { quote = "$'"; hasToken = true; i++; continue; }
 		if (ch === '"' || ch === "'") { quote = ch; hasToken = true; continue; }
 		if (ch === "\\" && i + 1 < text.length) { token += text[++i]; hasToken = true; continue; }

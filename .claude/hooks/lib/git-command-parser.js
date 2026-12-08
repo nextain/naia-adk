@@ -12,6 +12,88 @@
 // backticks, <(…), >(…)) is recorded on its clause as .subs, and kept literally in the word. Arithmetic
 // $((…)) is not a program. The scanner skips quotes, comments and heredoc bodies inside the substitution,
 // so an odd quote in a commit message written as "$(cat <<'EOF' … EOF)" does not unbalance the command.
+function decodeAnsiCHeredocEscape(source, index) {
+	const next = source[index + 1];
+	if (next === undefined) return { char: "\\", advance: 1 };
+	const simple = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+	if (Object.prototype.hasOwnProperty.call(simple, next)) return { char: simple[next], advance: 2 };
+	if (next === "x") {
+		const hex = source.slice(index + 2, index + 4).match(/^[0-9a-fA-F]{1,2}/);
+		if (hex) return { char: String.fromCharCode(parseInt(hex[0], 16)), advance: 2 + hex[0].length };
+	}
+	if (next === "u" || next === "U") {
+		const len = next === "u" ? 4 : 8;
+		const hex = source.slice(index + 2, index + 2 + len).match(/^[0-9a-fA-F]+/);
+		if (hex) {
+			try { return { char: String.fromCodePoint(parseInt(hex[0], 16)), advance: 2 + hex[0].length }; } catch {}
+		}
+	}
+	if (/^[0-7]$/.test(next)) {
+		const oct = source.slice(index + 1, index + 4).match(/^[0-7]{1,3}/);
+		if (oct) return { char: String.fromCharCode(parseInt(oct[0], 8) & 0xff), advance: 1 + oct[0].length };
+	}
+	return { char: next, advance: 2 };
+}
+
+function parseHeredocStart(text, index) {
+	if (text[index] !== "<" || text[index + 1] !== "<" || text[index + 2] === "<" || (index > 0 && text[index - 1] === "<")) return null;
+	let cursor = index + 2;
+	let strip = false;
+	if (text[cursor] === "-") {
+		strip = true;
+		cursor += 1;
+	}
+	while (cursor < text.length && (text[cursor] === " " || text[cursor] === "\t")) cursor += 1;
+	let delim = "";
+	let quoted = false;
+	while (cursor < text.length) {
+		const ch = text[cursor];
+		if (/[\s;&|<>()]/.test(ch)) break;
+		if (ch === "$" && text[cursor + 1] === "'") {
+			quoted = true;
+			cursor += 2;
+			while (cursor < text.length && text[cursor] !== "'") {
+				if (text[cursor] === "\\") {
+					const decoded = decodeAnsiCHeredocEscape(text, cursor);
+					delim += decoded.char;
+					cursor += decoded.advance;
+					continue;
+				}
+				delim += text[cursor];
+				cursor += 1;
+			}
+			if (text[cursor] === "'") cursor += 1;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quoted = true;
+			const q = ch;
+			cursor += 1;
+			while (cursor < text.length && text[cursor] !== q) {
+				if (q === '"' && text[cursor] === "\\" && cursor + 1 < text.length) {
+					delim += text[cursor + 1];
+					cursor += 2;
+					continue;
+				}
+				delim += text[cursor];
+				cursor += 1;
+			}
+			if (text[cursor] === q) cursor += 1;
+			continue;
+		}
+		if (ch === "\\" && cursor + 1 < text.length) {
+			quoted = true;
+			delim += text[cursor + 1];
+			cursor += 2;
+			continue;
+		}
+		delim += ch;
+		cursor += 1;
+	}
+	if (!delim) return null;
+	return { delim, strip, quoted, end: cursor };
+}
+
 function scanTo(s, i, close) {
 	let depth = 0, q = null;
 	const hd = [];
@@ -29,8 +111,8 @@ function scanTo(s, i, close) {
 		if (c === "'" || c === '"') { q = c; continue; }
 		if (c === "#" && (k === i || /\s/.test(s[k - 1]))) { const nl = s.indexOf("\n", k); if (nl < 0) return -1; k = nl - 1; continue; }
 		if (c === "<" && s[k + 1] === "<" && s[k + 2] !== "<" && s[k - 1] !== "<") {
-			const m = s.slice(k).match(/^<<(-?)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_.-]*)\2/);
-			if (m) { hd.push({ delim: m[3], strip: m[1] === "-" }); k += m[0].length - 1; continue; }
+			const parsed = parseHeredocStart(s, k);
+			if (parsed) { hd.push({ delim: parsed.delim, strip: parsed.strip }); k = parsed.end - 1; continue; }
 		}
 		if (c === "\n" && hd.length) {
 			while (hd.length) {
@@ -121,8 +203,14 @@ function shellClauses(command) {
 			continue;
 		}
 		if (char === "<" && s[i + 1] === "<" && s[i + 2] !== "<" && s[i - 1] !== "<") {
-			const m = s.slice(i).match(/^<<(-?)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_.-]*)\2/);
-			if (m) heredocs.push({ delim: m[3], strip: m[1] === "-", quoted: !!m[2], owner: tokens, fd: /^\d+$/.test(token) ? Number(token) : 0 });
+			const hd = parseHeredocStart(s, i);
+			if (hd) {
+				heredocs.push({ delim: hd.delim, strip: hd.strip, quoted: hd.quoted, owner: tokens, fd: /^\d+$/.test(token) ? Number(token) : 0 });
+				token += "<<" + (hd.strip ? "-" : "") + hd.delim;
+				tokenEndsWithRawRedir = null;
+				i = hd.end - 1;
+				continue;
+			}
 		}
 		if (char === "\n") {
 			flushClause();
@@ -193,4 +281,4 @@ function findGitSubcommandArgv(command, subcommand) {
 	return matches;
 }
 
-module.exports = { findGitSubcommandArgv, shellClauses };
+module.exports = { findGitSubcommandArgv, shellClauses, parseHeredocStart };

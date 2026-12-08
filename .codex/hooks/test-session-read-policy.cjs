@@ -166,6 +166,16 @@ try {
 	]) {
 		assert.equal(policy.readOnlyShell(cmd, repositoryRoot), true, `readOnlyShell must allow read-only git remote: ${cmd}`);
 	}
+
+	// Round 27 [CRITICAL-2] & [HIGH-2]: unquoted # comments with ' and newline-separated PowerShell foreach bodies
+	for (const cmd of [
+		"git status # '\nrm -rf src",
+		"git status # '\nsed -i s/x/y/ AGENTS.md",
+		"$paths = @('README.md'); foreach ($p in $paths) { Get-Content -LiteralPath $p -Raw\nrm -rf src }",
+		"$paths = @('README.md'); foreach ($p in $paths) { Get-Content -LiteralPath $p -Raw\nsed -i s/x/y/ AGENTS.md }",
+	]) {
+		assert.equal(policy.readOnlyShell(cmd, repositoryRoot), false, `readOnlyShell must reject R27 probe: ${JSON.stringify(cmd)}`);
+	}
 } finally {
 	fs.rmSync(fixture, { recursive: true, force: true });
 }

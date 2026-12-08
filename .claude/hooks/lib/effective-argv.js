@@ -13,7 +13,7 @@
  */
 
 const path = require("path");
-const { shellClauses: rawShellClauses } = require("./git-command-parser.js");
+const { shellClauses: rawShellClauses, parseHeredocStart } = require("./git-command-parser.js");
 
 // Keep shell data out of the command lexer. Quotes and substitutions remain
 // lexical units; only substitutions inside [[...]]/case patterns execute.
@@ -66,8 +66,10 @@ function parseShellClauses(command) {
 		const start = i;
 		if (/[;&|()]/.test(text[i])) { const m = text.slice(i).match(/^(?:;;&|;;|;&|&&|\|\||\|&|[;&|()])/)[0]; i += m.length; lex.push({start,end:i,value:m,op:true}); }
 		else {
-			const hd=text.slice(i).match(/^\d*<<(-?)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_.-]*)\2/);
-			if(hd)heredocs.push({strip:hd[1]==="-",delim:hd[3]});
+			let hdStart = i;
+			while (hdStart < text.length && text[hdStart] >= "0" && text[hdStart] <= "9") hdStart++;
+			const hd = parseHeredocStart(text, hdStart);
+			if (hd) heredocs.push({ strip: hd.strip, delim: hd.delim });
 			i = wordEnd(i); if (i === start) i++; lex.push({start,end:i,value:text.slice(start,i),op:false});
 		}
 	}
@@ -1233,11 +1235,11 @@ function sedInPlace(argv) {
 }
 
 /** 셸이 아닌 해석기(node, python …)가 돌리는 프로그램. { file } | { text } | undefined(프로그램 없음이거나 문법 검사만). */
-const INTERP = /(?:^|\/)(?:node|nodejs|python(?:\d+(?:\.\d+)?)?|deno|bun|tsx|ts-node|perl|ruby)$/;
+const INTERP = /(?:^|\/)(?:node|nodejs|python(?:\d+(?:\.\d+)?)?|deno|bun|tsx|ts-node(?:-esm)?|perl|ruby)$/;
 /** 해석기 이름에 맞는 인라인 코드 옵션. 한 글자 옵션을 묶어 쓴 꼴(-pe, -Bc, -uc, -ne)과 붙여 쓴 꼴(-uc"...", -we"...")도 받는다. */
 function codeFlag(head) {
 	if (/^python/.test(head)) return /^-[A-Za-z]*c$/;
-	if (/^(?:node|nodejs|deno|bun|tsx|ts-node)$/.test(head)) return /^(?:-[A-Za-z]*[ep]|--eval|--print)$/;
+	if (/^(?:node|nodejs|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head)) return /^(?:-[A-Za-z]*[ep]|--eval|--print)$/;
 	return /^-[A-Za-z]*[eE]$/;
 }
 function inlineCodeSpan(head, a, next) {
@@ -1246,7 +1248,7 @@ function inlineCodeSpan(head, a, next) {
 		const m = a.match(/^-([A-Za-z]*?)c(.+)$/);
 		return m ? { code: m[2], span: 1 } : null;
 	}
-	if (/^(?:node|nodejs|deno|bun|tsx|ts-node)$/.test(head)) {
+	if (/^(?:node|nodejs|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head)) {
 		if (/^(?:-[A-Za-z]*e|--eval)$/.test(a)) return { code: next ?? "", span: next !== undefined ? 2 : 1 };
 		if (/^(?:-[A-Za-z]*p|--print)$/.test(a)) {
 			if (next !== undefined && /^--?[a-zA-Z]/.test(next)) return null;
@@ -1267,15 +1269,17 @@ function inlineCodeArg(head, a, next) {
 const NODE_VALUE_FLAGS = new Set([
 	"--redirect-warnings", "--input-type", "--conditions", "-C", "--env-file", "--env-file-if-exists",
 	"--openssl-config", "--import", "--loader", "--experimental-loader", "-r", "--require",
-	"--title", "--max-old-space-size", "--diagnostic-dir", "--heapsnapshot-signal",
+	"--title", "--max-old-space-size", "--max-old-space-size-percentage", "--diagnostic-dir", "--heapsnapshot-signal",
 	"--heapsnapshot-near-heap-limit", "--dns-result-order", "--tls-cipher-list",
-	"--report-directory", "--report-filename", "--report-signal", "--icu-data-dir",
-	"--disable-warning", "--inspect-port", "--cpu-prof-dir", "--cpu-prof-name", "--cpu-prof-interval",
+	"--report-dir", "--report-directory", "--report-filename", "--report-signal", "--icu-data-dir",
+	"--disable-warning", "--disable-proto", "--inspect-port", "--inspect-brk", "--inspect-wait",
+	"--cpu-prof-dir", "--cpu-prof-name", "--cpu-prof-interval",
 	"--heap-prof-dir", "--heap-prof-name", "--heap-prof-interval", "--experimental-policy", "--policy-integrity",
 	"--preload", "--max-http-header-size", "--secure-heap", "--secure-heap-min",
-	"--unhandled-rejections", "--v8-pool-size", "--tls-keylog",
+	"--unhandled-rejections", "--v8-pool-size", "--tls-keylog", "--use-largepages",
 	"--trace-event-categories", "--trace-event-file-pattern", "--experimental-specifier-resolution",
-	"--watch-path", "--test-name-pattern", "--test-reporter", "--test-reporter-destination",
+	"--watch-path", "--watch-kill-signal", "--test-timeout", "--test-shard", "--test-concurrency",
+	"--test-name-pattern", "--test-reporter", "--test-reporter-destination",
 ]);
 const PYTHON_VALUE_FLAGS = new Set([
 	"-W", "-X", "-Q", "--check-hash-based-pycs",
@@ -1288,6 +1292,7 @@ const DENO_VALUE_FLAGS = new Set([
 const BUN_VALUE_FLAGS = new Set([
 	"--config", "-c", "--cwd", "--env-file", "--preload", "-r",
 	"--conditions", "--tsconfig-override", "--define", "-d", "--loader", "--port",
+	"--user-agent", "--origin",
 ]);
 const RUBY_PERL_VALUE_FLAGS = new Set([
 	"-I", "-r", "-C", "-F", "-K", "-M", "-m", "-x",
@@ -1321,6 +1326,57 @@ function decodePreloadSpec(rawVal) {
 	}
 	return { file: raw };
 }
+function extractEnvPreloads(assigns) {
+	const preloads = [];
+	let unresolved = false;
+	if (!Array.isArray(assigns) || !assigns.length) return { preloads, unresolved };
+	for (const entry of assigns) {
+		const eq = String(entry || "").indexOf("=");
+		if (eq <= 0) continue;
+		const key = String(entry).slice(0, eq);
+		const val = String(entry).slice(eq + 1);
+		if (!val) continue;
+		if (key === "NODE_OPTIONS" || key === "BUN_OPTIONS" || key === "DENO_ARGS") {
+			const parsed = rawShellClauses(val);
+			if (parsed.unbalanced) unresolved = true;
+			const toks = parsed.flatMap((c) => Array.from(c));
+			for (let k = 0; k < toks.length; k++) {
+				const tok = toks[k];
+				const m = tok.match(INTERP_PRELOAD_EQ_RE);
+				if (m) {
+					const spec = decodePreloadSpec(m[1]);
+					if (spec) preloads.push(spec);
+					else unresolved = true;
+					continue;
+				}
+				if (INTERP_PRELOAD_FLAGS.has(tok)) {
+					if (k + 1 < toks.length) {
+						const spec = decodePreloadSpec(toks[++k]);
+						if (spec) preloads.push(spec);
+						else unresolved = true;
+					} else {
+						unresolved = true;
+					}
+					continue;
+				}
+				if (/^(?:-e|--eval|-p|--print)(?:=|$)/.test(tok)) {
+					unresolved = true;
+				}
+			}
+		} else if (key === "PERL5OPT") {
+			const parsed = rawShellClauses(val);
+			if (parsed.unbalanced) unresolved = true;
+			const toks = parsed.flatMap((c) => Array.from(c));
+			for (const tok of toks) {
+				if (/^-[MmIeE]/.test(tok)) unresolved = true;
+			}
+		} else if (key === "PYTHONSTARTUP") {
+			preloads.push({ file: val });
+		}
+	}
+	return { preloads, unresolved };
+}
+
 function interpreterProgram(argv, heredocs, stdinFrom) {
 	if (!INTERP.test(argv[0])) return undefined;
 	// 표준 입력으로 받는 프로그램: "< 파일", "cat 파일 |" (설계 검수 18회차 뒤 자체 점검: python3 < run.py 가 읽히지 않았다)
@@ -1331,7 +1387,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 	});
 	const head = path.basename(argv[0]);
 	const py = head.startsWith("python");
-	const isJsRuntime = /^(?:node|nodejs|deno|bun|tsx|ts-node)$/.test(head);
+	const isJsRuntime = /^(?:node|nodejs|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head);
 	const valueFlags = interpValueFlags(head);
 	const preloads = [];
 	const collectPreload = (a, next) => {
@@ -1373,6 +1429,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			if (head === "bun" && inlineCodeSpan(head, a, argv[subIdx + 1]) !== null) break;
 			if (a.startsWith("-")) {
 				if (valueFlags.has(a)) subIdx += 2;
+				else if (!a.includes("=") && subIdx + 2 < argv.length && !argv[subIdx + 1].startsWith("-") && (argv[subIdx + 2].startsWith("-") || argv[subIdx + 2] === "run" || argv[subIdx + 2] === "eval")) subIdx += 2;
 				else subIdx += 1;
 				continue;
 			}
@@ -1423,6 +1480,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 		if (pSpan) {
 			i += pSpan - 1;
 			prevOption = false;
+			firstFile = null;
 			continue;
 		}
 		const inline = inlineCodeSpan(head, a, argv[i + 1]);
@@ -1430,6 +1488,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			inlineSnippets.push(inline.code);
 			i += inline.span - 1;
 			prevOption = false;
+			firstFile = null;
 			continue;
 		}
 		if ((py && /^-[A-Za-z]*m$/.test(a)) || ((head === "node" || head === "nodejs" || head === "perl" || head === "ruby") && /^(?:-c|--check)$/.test(a))) {
@@ -1444,8 +1503,10 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 		if (a.startsWith("-")) {
 			if (valueFlags.has(a)) {
 				i++;
+				prevOption = false;
+			} else {
+				prevOption = !a.includes("=");
 			}
-			prevOption = false;
 			continue;
 		}
 		if (inlineSnippets.length) continue;
@@ -1454,6 +1515,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			prevOption = false;
 			continue;
 		}
+		if (firstFile) continue;
 		return withPreloads({ file: a });
 	}
 	if (inlineSnippets.length) return withPreloads({ text: inlineSnippets.join("\n") });
@@ -2323,10 +2385,10 @@ function scanSubstEnd(s, from, close) {
 			continue;
 		}
 		if (c === "<" && s[k + 1] === "<" && s[k + 2] !== "<" && s[k - 1] !== "<") {
-			const m = s.slice(k).match(/^<<(-?)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_.-]*)\2/);
-			if (m) {
-				hd.push({ delim: m[3], strip: m[1] === "-" });
-				k += m[0].length - 1;
+			const parsed = parseHeredocStart(s, k);
+			if (parsed) {
+				hd.push({ delim: parsed.delim, strip: parsed.strip });
+				k = parsed.end - 1;
 				continue;
 			}
 		}
@@ -2556,13 +2618,17 @@ function splitClausesWithAsync(command) {
 			continue;
 		}
 		if (ch === "<" && s[i + 1] === "<" && s[i + 2] !== "<" && s[i - 1] !== "<") {
-			const m = s.slice(i).match(/^<<(-?)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_.-]*)\2/);
-			if (m) {
+			const hd = parseHeredocStart(s, i);
+			if (hd) {
 				if (tokens.length === 0 && !token) {
 					tokens.scope = currentScopePath();
 					tokens.pipelineId = pipelineId;
 				}
-				heredocs.push({ delim: m[3], strip: m[1] === "-", targetClause: tokens });
+				heredocs.push({ delim: hd.delim, strip: hd.strip, targetClause: tokens });
+				token += "<<" + (hd.strip ? "-" : "") + hd.delim;
+				tokenEndsWithRawRedir = null;
+				i = hd.end - 1;
+				continue;
 			}
 		}
 		if (ch === "\n") {
@@ -2848,20 +2914,28 @@ function isConfiguredAdapterPath(scriptWord, cwd, allowedSet) {
 	return false;
 }
 
-function isAllowedStandardEntrypoint(argv, cwd, adapterCtx) {
+function isAllowedStandardEntrypoint(argv, cwd, adapterCtx, assigns = []) {
 	if (!Array.isArray(argv) || !argv.length) return false;
+	const envPreloads = extractEnvPreloads(assigns);
+	if (envPreloads.unresolved || envPreloads.preloads.length > 0) return false;
 	const headBase = path.basename(String(argv[0] || "")).toLowerCase();
 
 	if (isSpawnWorkerPath(argv[0], cwd, adapterCtx.repoRoot)) return true;
 	if (isConfiguredAdapterPath(argv[0], cwd, adapterCtx.allowed)) return true;
 
 	if (/^(?:node|nodejs)(?:\.exe)?$/.test(headBase)) {
+		for (let j = 1; j < argv.length; j++) {
+			const tok = argv[j];
+			if (tok === "--") break;
+			if (INTERP_PRELOAD_FLAGS.has(tok) || INTERP_PRELOAD_EQ_RE.test(tok)) return false;
+			if (/^(?:-[A-Za-z]*[ep]|--eval(?:=.*)?|--print(?:=.*)?)$/.test(tok)) return false;
+		}
 		let k = 1;
 		while (k < argv.length && argv[k].startsWith("-")) {
 			if (INTERP_PRELOAD_FLAGS.has(argv[k]) || INTERP_PRELOAD_EQ_RE.test(argv[k])) {
 				return false;
 			}
-			if (/^(?:--input-type|-C|--conditions)$/.test(argv[k])) {
+			if (NODE_VALUE_FLAGS.has(argv[k])) {
 				k += 2;
 				continue;
 			}
@@ -2917,10 +2991,11 @@ function unwrapWorkerLauncherArgv(argv) {
 			}
 		}
 		if (/^(?:node|nodejs|bun)(?:\.exe)?$/.test(head)) {
+			const valSet = head === "bun" ? BUN_VALUE_FLAGS : NODE_VALUE_FLAGS;
 			let k = 1;
 			while (k < cur.length && cur[k].startsWith("-")) {
 				if (INTERP_PRELOAD_FLAGS.has(cur[k]) || INTERP_PRELOAD_EQ_RE.test(cur[k])) return cur;
-				if (/^(?:--conditions|-C)$/.test(cur[k])) k += 2;
+				if (valSet.has(cur[k])) k += 2;
 				else if (/^(?:-e|--eval|-p|--print|--test)$/.test(cur[k])) return cur;
 				else if (cur[k] === "--") { k++; break; }
 				else k++;
@@ -3199,27 +3274,31 @@ function readLocalPreloadScript(fileSpec, cwd) {
 	return null;
 }
 
-function detectInterpreterDetachedWorker(argv, effectiveDetach, cwd) {
-	if (!Array.isArray(argv) || argv.length < 2) return null;
-	const interp = interpreterProgram(argv);
-	if (!interp) return null;
-	if (interp.text) {
+function detectInterpreterDetachedWorker(argv, effectiveDetach, cwd, assigns = []) {
+	const envPreloads = extractEnvPreloads(assigns);
+	const interp = Array.isArray(argv) && argv.length >= 2 ? interpreterProgram(argv) : null;
+	if (!interp && !envPreloads.preloads.length && !envPreloads.unresolved) return null;
+	if (interp?.text) {
 		const hit = inspectCodeForDetachedWorker(interp.text, effectiveDetach);
 		if (hit) return hit;
 	}
-	if (Array.isArray(interp.preloads)) {
-		for (const preload of interp.preloads) {
-			if (preload.text !== undefined) {
-				const hit = inspectCodeForDetachedWorker(preload.text, effectiveDetach);
+	const allPreloads = [...(interp?.preloads || []), ...envPreloads.preloads];
+	for (const preload of allPreloads) {
+		if (preload.text !== undefined) {
+			const hit = inspectCodeForDetachedWorker(preload.text, effectiveDetach);
+			if (hit) return hit;
+		} else if (preload.file) {
+			const loaded = readLocalPreloadScript(preload.file, cwd);
+			if (loaded) {
+				const hit = inspectCodeForDetachedWorker(loaded.text, effectiveDetach);
 				if (hit) return hit;
-			} else if (preload.file) {
-				const loaded = readLocalPreloadScript(preload.file, cwd);
-				if (loaded) {
-					const hit = inspectCodeForDetachedWorker(loaded.text, effectiveDetach);
-					if (hit) return hit;
-				}
+			} else if (effectiveDetach && envPreloads.preloads.includes(preload)) {
+				return { worker: `preload(${preload.file})`, detach: effectiveDetach };
 			}
 		}
+	}
+	if (envPreloads.unresolved && effectiveDetach) {
+		return { worker: "env-preload", detach: effectiveDetach };
 	}
 	return null;
 }
@@ -3239,10 +3318,16 @@ function buildDetachedBlockResult(worker, effectiveDetach) {
 function peelLeadingWrappers(tokens, opts, depth, recurse) {
 	let i = 0;
 	let detach = null;
+	const assigns = [];
 
 	for (let guard = 0; guard < 32 && i < tokens.length; guard++) {
 		const t = tokens[i];
-		if (ASSIGN.test(t) || RESERVED_LEAD.has(t)) {
+		if (ASSIGN.test(t)) {
+			assigns.push(t);
+			i++;
+			continue;
+		}
+		if (RESERVED_LEAD.has(t)) {
 			i++;
 			continue;
 		}
@@ -3419,7 +3504,12 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 					i += 2;
 					continue;
 				}
-				if (f.startsWith("-") || ASSIGN.test(f)) {
+				if (ASSIGN.test(f)) {
+					assigns.push(f);
+					i++;
+					continue;
+				}
+				if (f.startsWith("-")) {
 					i++;
 					continue;
 				}
@@ -3646,7 +3736,7 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 		break;
 	}
 
-	return { rest: tokens.slice(i), detach };
+	return { rest: tokens.slice(i), detach, assigns };
 }
 
 function checkDetachedWorkerCommand(command, opts = {}) {
@@ -3701,7 +3791,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 
 		// Sanctioned standard entrypoints ONLY: (1) scripts/worker-runner/spawn-worker.mjs,
 		// (2) exact server standard adapter script path configured via opts/env/config.
-		if (isAllowedStandardEntrypoint(rest, currentCwd, adapterCtx)) {
+		if (isAllowedStandardEntrypoint(rest, currentCwd, adapterCtx, peeled.assigns)) {
 			continue;
 		}
 
@@ -3821,7 +3911,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 		}
 
 		// Inline interpreter detached spawns (`node -e`, `python -c`, `perl -e`, `ruby -e`, and preloads).
-		const interpHit = detectInterpreterDetachedWorker(rest, effectiveDetach, currentCwd);
+		const interpHit = detectInterpreterDetachedWorker(rest, effectiveDetach, currentCwd, peeled.assigns);
 		if (interpHit) {
 			return buildDetachedBlockResult(interpHit.worker, interpHit.detach);
 		}
@@ -3883,6 +3973,7 @@ module.exports = {
 	parseGnuTargetDirectoryArgs,
 	writtenPaths,
 	interpreterProgram,
+	extractEnvPreloads,
 	gitClauseDirectory,
 	gitCommandDirectory,
 	checkDetachedWorkerCommand,

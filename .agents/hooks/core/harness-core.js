@@ -392,10 +392,65 @@ function buildSessionInject(opts) {
 //    three quote-strip variants used across the .claude Bash guards.
 //    Pure functions — no host coupling.
 
+function isShellCommentStart(s, i) {
+	if (s[i] !== "#") return false;
+	if (i === 0) return true;
+	return /[\s;&|()\n\r]/.test(s[i - 1]);
+}
+
 /** Blank quoted content: `'x'`→`''`, `"x"`→`""`
- *  (destructive-git-guard, git-push-guard). */
+ *  (destructive-git-guard, git-push-guard). Skips unquoted `#` shell comments
+ *  to `\n` without updating quote state. */
 function stripQuotesBlank(command) {
-	return String(command).replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, '""');
+	const s = String(command);
+	let out = "";
+	for (let i = 0; i < s.length; ) {
+		const ch = s[i];
+		if (isShellCommentStart(s, i)) {
+			const nl = s.indexOf("\n", i);
+			i = nl < 0 ? s.length : nl;
+			continue;
+		}
+		if (ch === "\\" && i + 1 < s.length) {
+			out += ch + s[i + 1];
+			i += 2;
+			continue;
+		}
+		if (ch === "$" && s[i + 1] === "'") {
+			let j = i + 2;
+			while (j < s.length && s[j] !== "'") {
+				if (s[j] === "\\" && j + 1 < s.length) j += 2;
+				else j += 1;
+			}
+			if (j < s.length && s[j] === "'") {
+				out += "$''";
+				i = j + 1;
+				continue;
+			}
+			out += ch;
+			i += 1;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			const q = ch;
+			let j = i + 1;
+			while (j < s.length && s[j] !== q) {
+				if (q === '"' && s[j] === "\\" && j + 1 < s.length) j += 2;
+				else j += 1;
+			}
+			if (j < s.length && s[j] === q) {
+				out += q + q;
+				i = j + 1;
+				continue;
+			}
+			out += ch;
+			i += 1;
+			continue;
+		}
+		out += ch;
+		i += 1;
+	}
+	return out;
 }
 
 /** Collapse a quoted run, dropping the quote chars (email-send-guard). */
