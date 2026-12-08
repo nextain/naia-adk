@@ -368,6 +368,25 @@ for (const cmd of [
 			`R46 CRITICAL-2/3 & HIGH-1 must block: ${cmd}`,
 		);
 	}
+
+	// R47 CRITICAL-1 (-Xtracemalloc -c / -uXtracemalloc -c / -uWonce -c), HIGH-2 (| cat | & printf \n), LOW-2 (relative < file & cat file | against cwd)
+	fs.writeFileSync(path.join(privRepo, "r47-rel.sh"), "gh repo create nextain/r47-rel --public\n");
+	for (const cmd of [
+		`python3 -Xtracemalloc -c "import subprocess; subprocess.run(['gh','repo','create','nextain/r47-xtrace','--public'])"`,
+		`python3 -uXtracemalloc -c "import subprocess; subprocess.run(['gh','repo','create','nextain/r47-uxtrace','--public'])"`,
+		`python3 -uWonce -c "import subprocess; subprocess.run(['gh','repo','create','nextain/r47-uwonce','--public'])"`,
+		`echo 'gh repo create nextain/r47-cat-pipe --public' | cat | bash`,
+		`printf 'gh repo create nextain/r47-printf --public\\n' | bash`,
+		`printf '%s\\n' 'gh repo create nextain/r47-printf-cat --public' | cat | bash`,
+		`cat r47-rel.sh | bash`,
+		`bash < r47-rel.sh`,
+		`script -q /dev/null < r47-rel.sh`,
+	]) {
+		assert.ok(
+			core.evaluate({ command: cmd, cwd: privRepo, deps })?.decision === "block",
+			`R47 CRITICAL-1 / HIGH-2 / LOW-2 must block: ${cmd}`,
+		);
+	}
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

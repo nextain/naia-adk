@@ -204,6 +204,16 @@ try {
 	]) {
 		assert.equal(policy.unsafeShellCommand(safeCmd), false, `R46 LOW-2 FP: unsafeShellCommand must return false for: ${safeCmd}`);
 	}
+
+	// Round 47 [MEDIUM-1]: case-sensitive W/X/Q exclusion — lowercase -qc / -xc / -wc and -Xtracemalloc -c MUST be unsafe
+	for (const cmd of [
+		`python3 -qc "import os"`,
+		`python3 -xc "import os"`,
+		`python3 -Xtracemalloc -c "import os"`,
+		`python3 -uWonce -c "import os"`,
+	]) {
+		assert.equal(policy.unsafeShellCommand(cmd), true, `R47 MEDIUM-1: unsafeShellCommand must return true for: ${cmd}`);
+	}
 } finally {
 	fs.rmSync(fixture, { recursive: true, force: true });
 }

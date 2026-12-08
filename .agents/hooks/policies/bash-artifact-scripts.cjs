@@ -68,46 +68,54 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 	}
 
 	if (PYTHON_BIN_RE.test(cmdBase)) {
+		const resolvePythonModule = (modName) => {
+			if (!modName) return null;
+			const modRel = modName.replace(/\./g, "/");
+			const candidates = [
+				`${modRel}.py`,
+				`${modRel}/__main__.py`,
+				`${modRel}/__init__.py`,
+			];
+			for (const relCandidate of candidates) {
+				const absCandidate = path.resolve(effectiveCwd, relCandidate);
+				try {
+					if (fs.existsSync(absCandidate) && fs.statSync(absCandidate).isFile()) {
+						return { scriptArg: relCandidate };
+					}
+				} catch {
+					/* ignore */
+				}
+			}
+			if (modName.includes(".")) {
+				const topPkg = modRel.split("/")[0];
+				const topPkgAbs = path.resolve(effectiveCwd, topPkg);
+				try {
+					if (fs.existsSync(topPkgAbs) && fs.statSync(topPkgAbs).isDirectory()) {
+						return { scriptArg: `${modRel}.py` };
+					}
+				} catch {
+					/* ignore */
+				}
+			}
+			// External/stdlib module (e.g. pytest, unittest, pip): -m consumes the rest of argv
+			return null;
+		};
 		idx++;
 		while (idx < tokens.length) {
 			const tok = tokens[idx];
-			if (tok === "-c" || tok === "--command" || (tok.startsWith("-c") && tok.length > 2)) {
+			if (tok === "--command") {
 				return { inlineCode: `${cmdBase} -c` };
 			}
-			if (tok === "-m" && idx + 1 < tokens.length) {
-				const modName = tokens[idx + 1];
-				const modRel = modName.replace(/\./g, "/");
-				const candidates = [
-					`${modRel}.py`,
-					`${modRel}/__main__.py`,
-					`${modRel}/__init__.py`,
-				];
-				for (const relCandidate of candidates) {
-					const absCandidate = path.resolve(effectiveCwd, relCandidate);
-					try {
-						if (fs.existsSync(absCandidate) && fs.statSync(absCandidate).isFile()) {
-							return { scriptArg: relCandidate };
-						}
-					} catch {
-						/* ignore */
-					}
-				}
-				if (modName.includes(".")) {
-					const topPkg = modRel.split("/")[0];
-					const topPkgAbs = path.resolve(effectiveCwd, topPkg);
-					try {
-						if (fs.existsSync(topPkgAbs) && fs.statSync(topPkgAbs).isDirectory()) {
-							return { scriptArg: `${modRel}.py` };
-						}
-					} catch {
-						/* ignore */
-					}
-				}
-				// External/stdlib module (e.g. pytest, unittest, pip): -m consumes the rest of argv
-				return null;
-			}
-			if ((tok === "-W" || tok === "-X") && idx + 1 < tokens.length) {
+			if (tok === "--check-hash-based-pycs" && idx + 1 < tokens.length) {
 				idx += 2;
+				continue;
+			}
+			if (tok.startsWith("--check-hash-based-pycs=")) {
+				idx++;
+				continue;
+			}
+			if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(tok)) {
+				idx++;
 				continue;
 			}
 			if (tok === "-") {
@@ -116,6 +124,26 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 			if (tok === "--") {
 				idx++;
 				break;
+			}
+			if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
+				let consumedNext = false;
+				for (let pos = 1; pos < tok.length; pos++) {
+					const ch = tok[pos];
+					if (ch === "W" || ch === "X" || ch === "Q") {
+						if (pos + 1 >= tok.length && idx + 1 < tokens.length) consumedNext = true;
+						break;
+					}
+					if (ch === "c") {
+						return { inlineCode: `${cmdBase} -c` };
+					}
+					if (ch === "m") {
+						const attached = tok.slice(pos + 1);
+						const modName = attached || (idx + 1 < tokens.length ? tokens[idx + 1] : "");
+						return resolvePythonModule(modName);
+					}
+				}
+				idx += consumedNext ? 2 : 1;
+				continue;
 			}
 			if (tok.startsWith("-")) {
 				idx++;

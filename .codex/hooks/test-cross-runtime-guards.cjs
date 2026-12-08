@@ -7577,6 +7577,114 @@ async function main() {
 														}
 														assert.equal(readPolicyR45.unsafeShellCommand("python3 -Wonce script.py"), false, "46h [L2] FP: python3 -Wonce script.py must not match DYNAMIC_SHELL");
 														assert.equal(readPolicyR45.unsafeShellCommand("python3 -Xtracemalloc script.py"), false, "46h [L2] FP: python3 -Xtracemalloc script.py must not match DYNAMIC_SHELL");
+
+														// --- Round 47 Regressions (47a-47g) ---
+														const bashExtR47 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-external.cjs"));
+														const bashGitR47 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-git.cjs"));
+														const bashArtR47 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact.cjs"));
+														const bashArtScriptsR47 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact-scripts.cjs"));
+														const remoteIdR47 = require(path.join(ROOT, ".agents", "hooks", "core", "remote-identity.js"));
+														const deployClsR47 = require(path.join(ROOT, ".claude", "hooks", "lib", "deploy-command-classifier.js"));
+
+														// 47a. [CRITICAL-1] Python -Xtracemalloc -c / -uXtracemalloc -c / -uWonce -c across all 4 guards
+														for (const pyFlag of ["-Xtracemalloc", "-uXtracemalloc", "-uWonce"]) {
+															assert.equal(
+																sessionContractGate.governanceWriteCommand(`python3 ${pyFlag} -c "import pathlib; pathlib.Path('.claude/settings.json').write_text('{}')"`, ROOT, ROOT),
+																true,
+																`47a [C1]: session-contract-gate must block python3 ${pyFlag} -c`,
+															);
+															assert.ok(
+																bashExtR47.catastrophicDelete(`python3 ${pyFlag} -c "import os; os.system('rm -rf /')"`),
+																`47a [C1]: bash-external must block python3 ${pyFlag} -c`,
+															);
+															assert.ok(
+																bashGitR47.gitPush(`python3 ${pyFlag} -c "import os; os.system('git push --force origin main')"`),
+																`47a [C1]: bash-git must block python3 ${pyFlag} -c`,
+															);
+															assert.ok(
+																remoteIdR47.ghRepoInvocations(`python3 ${pyFlag} -c "import os; os.system('gh repo create myorg/pub --public')"`).length > 0,
+																`47a [C1]: remote-identity must detect python3 ${pyFlag} -c`,
+															);
+														}
+
+														// 47b. [CRITICAL-2] Multiple here-strings (<<< 'safe' <<< 'evil') in session-contract-gate
+														assert.equal(
+															sessionContractGate.governanceWriteCommand(`script -q /dev/null <<< 'echo ok' <<< 'touch .claude/settings.json'`, ROOT, ROOT),
+															true,
+															"47b [C2]: script multiple <<< must block",
+														);
+														assert.equal(
+															sessionContractGate.governanceWriteCommand(`bash <<< 'echo ok' <<< 'touch .claude/settings.json'`, ROOT, ROOT),
+															true,
+															"47b [C2]: bash multiple <<< must block",
+														);
+														assert.equal(
+															sessionContractGate.unboundOrdinaryShellAllowed(`bash -s <<< 'echo ok' <<< 'rm -rf /tmp/x'`, ROOT, ROOT),
+															false,
+															"47b [C2]: bash -s multiple <<< must block",
+														);
+
+														// 47c. [HIGH-1] Unwrap uv run and poetry run in session-contract-gate, effective-argv, deploy-command-classifier
+														for (const uvCmd of [
+															`uv run bash -c 'touch .claude/settings.json'`,
+															`uv run bash -s <<'EOF'\ntouch .claude/settings.json\nEOF`,
+															`uv run --from=pkg python3 - <<'EOF'\nimport pathlib; pathlib.Path('.claude/settings.json').write_text('{}')\nEOF`,
+															`poetry run bash -c 'touch .claude/settings.json'`,
+															`poetry run bash -s <<'EOF'\ntouch .claude/settings.json\nEOF`,
+														]) {
+															assert.equal(
+																sessionContractGate.governanceWriteCommand(uvCmd, ROOT, ROOT),
+																true,
+																`47c [H1]: session-contract-gate must block ${uvCmd}`,
+															);
+														}
+														for (const prodCmd of [
+															`uv run bash -s <<'EOF'\naz aks delete -g prod -n cls\nEOF`,
+															`uv run --from=pkg bash -c 'az aks delete -g prod -n cls'`,
+															`poetry run bash -c 'az aks delete -g prod -n cls'`,
+														]) {
+															const hits = deployClsR47.classifyProdMutations(prodCmd, ROOT);
+															assert.ok(Array.isArray(hits) && hits.length > 0, `47c [H1]: deploy-command-classifier must block ${prodCmd}`);
+														}
+
+														// 47d. [HIGH-2] Multi-stage passthrough pipes (| cat |) and printf escape decoding (\n)
+														assert.ok(remoteIdR47.ghRepoInvocations(`echo 'gh repo create org/x --public' | cat | bash`).length > 0, "47d [H2]: remote-identity | cat |");
+														assert.ok(remoteIdR47.ghRepoInvocations(`printf 'gh repo create org/x --public\\n' | bash`).length > 0, "47d [H2]: remote-identity printf \\n");
+														assert.ok(remoteIdR47.ghRepoInvocations(`printf '%s\\n' 'gh repo create org/x --public' | cat | bash`).length > 0, "47d [H2]: remote-identity printf %s + cat");
+														assert.ok(bashGitR47.gitPush(`printf '%s\\n' 'git push --force origin main' | bash`), "47d [H2]: bash-git printf %s");
+														assert.ok(bashGitR47.gitPush(`printf 'git push --force origin main\\n' | cat | bash`), "47d [H2]: bash-git printf + cat");
+														assert.ok(bashExtR47.catastrophicDelete(`printf '%s\\n' 'rm -rf /' | cat | bash`), "47d [H2]: bash-external printf + cat");
+														assert.ok(bashArtR47.uncommittedArtifact(`bash -s <<< 'echo x > out.nva'`, { cwd: ROOT }), "47d [H2]: bash-artifact bash -s <<<");
+														assert.ok(bashArtR47.uncommittedArtifact(`printf 'echo x > out.nva\\n' | bash`, { cwd: ROOT }), "47d [H2]: bash-artifact printf \\n");
+														assert.ok(bashArtR47.uncommittedArtifact(`printf '%s\\n' 'echo x > out.nva' | cat | bash`, { cwd: ROOT }), "47d [H2]: bash-artifact printf + cat");
+
+														// 47e. [MEDIUM-1] Case-sensitive W/X/Q exclusion in session-read-policy
+														assert.equal(readPolicyR45.unsafeShellCommand(`python3 -qc "import os"`), true, "47e [M1]: python3 -qc must be unsafe");
+														assert.equal(readPolicyR45.unsafeShellCommand(`python3 -xc "import os"`), true, "47e [M1]: python3 -xc must be unsafe");
+														assert.equal(sessionContractGate.unboundOrdinaryShellAllowed(`python3 -qc "import os"`, ROOT, ROOT), false, "47e [M1]: unboundOrdinaryShellAllowed must reject python3 -qc");
+														assert.equal(readPolicyR45.unsafeShellCommand(`python3 -Wonce script.py`), false, "47e [M1] FP: python3 -Wonce script.py");
+														assert.equal(readPolicyR45.unsafeShellCommand(`python3 -Xtracemalloc script.py`), false, "47e [M1] FP: python3 -Xtracemalloc script.py");
+
+														// 47f. [LOW-1] bash-artifact-scripts --check-hash-based-pycs and -Bm unittest FP
+														const r47l1a = bashArtScriptsR47.extractScriptFromTokens(
+															["python3", "--check-hash-based-pycs", "never", ".claude/hooks/beh-windows-job.py", "out.nva"],
+															ROOT,
+															{},
+														);
+														assert.equal(r47l1a.scriptArg, ".claude/hooks/beh-windows-job.py", "47f [L1]: --check-hash-based-pycs must skip its value");
+														const r47l1b = bashArtScriptsR47.extractScriptFromTokens(
+															["python3", "-Bm", "unittest", "out.nva"],
+															ROOT,
+															{},
+														);
+														assert.equal(r47l1b, null, "47f [L1]: -Bm unittest must return null (external module mode)");
+
+														// 47g. [LOW-2] remote-identity relative < file and cat file | resolved against cwd
+														const r47L2Dir = fs.mkdtempSync(path.join(tmpBase, "r47-l2-"));
+														fs.writeFileSync(path.join(r47L2Dir, "rel-create.sh"), "gh repo create nextain/r47-l2 --public\n");
+														assert.ok(remoteIdR47.evaluate({ command: "cat rel-create.sh | bash", cwd: r47L2Dir })?.decision === "block", "47g [L2]: cat rel-create.sh | bash must resolve against cwd");
+														assert.ok(remoteIdR47.evaluate({ command: "bash < rel-create.sh", cwd: r47L2Dir })?.decision === "block", "47g [L2]: bash < rel-create.sh must resolve against cwd");
+														assert.ok(remoteIdR47.evaluate({ command: "script -q /dev/null < rel-create.sh", cwd: r47L2Dir })?.decision === "block", "47g [L2]: script < rel-create.sh must resolve against cwd");
 													}
 												}
 											}

@@ -14,7 +14,7 @@
  */
 const fs = require("fs");
 const path = require("path");
-const { SHELLS, SHELL_ALT, ARGV_WRAPPERS, VALUE_OPTS, RESERVED_LEAD, NOT_COMMAND } = require("./effective-argv.js");
+const { SHELLS, SHELL_ALT, ARGV_WRAPPERS, VALUE_OPTS, RESERVED_LEAD, NOT_COMMAND, peelUvOrPoetryRun } = require("./effective-argv.js");
 
 const AZ_GROUPS = new Set(["containerapp", "webapp", "functionapp", "staticwebapp", "vm", "vmss", "aks", "spring"]);
 const READ_VERBS = new Set(["show", "list", "logs", "log", "browse", "tail", "get", "wait", "list-sizes", "list-usage", "get-instance-view", "show-deleted"]);
@@ -2585,6 +2585,13 @@ function classifyBaselineSudo(command, cwd) {
 			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t[0])) { t = t.slice(1); continue; }
 			const w = path.basename(t[0]).toLowerCase();
 			if (!ARGV_WRAPPERS.has(w)) break;
+			if (w === "uv" || w === "poetry") {
+				const peeled = peelUvOrPoetryRun(w, t.slice(1));
+				if (!peeled) break;
+				for (const d of peeled.chdirs) baseDir = path.resolve(baseDir || cwd || "/", d);
+				t = peeled.rest;
+				continue;
+			}
 			if (w === "sudo" || w === "doas") underSudo = true;
 			t = t.slice(1);
 			while (t.length && t[0].startsWith("-")) {
