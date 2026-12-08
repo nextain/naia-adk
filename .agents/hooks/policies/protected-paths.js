@@ -292,7 +292,7 @@ function shellTokens(command) {
 					}
 					const body = bodyLines.join("\n");
 					if (body) {
-						if (SHELLS.has(segHead)) {
+						if (SHELLS.has(segHead) || segHead === "at" || segHead === "batch") {
 							segments.push(...shellTokens(body));
 						} else if (!hd.quoted && core.extractExecutableSubstitutions) {
 							for (const sub of core.extractExecutableSubstitutions(`cat <<__HD__\n${body}\n__HD__`)) {
@@ -318,6 +318,7 @@ function shellTokens(command) {
 /** Options whose value is human prose (commit/PR text), never a file operand. */
 const PROSE_OPTION = /^(?:-m|--message|--body|--title|--subject|--notes|--description|--comment)(?:=|$)/;
 const PROSE_COMMANDS = new Set(["echo", "printf"]);
+const PASSTHROUGH_PIPE_FILTERS = new Set(["cat", "tee", "tr", "sed", "head", "tail", "sort", "uniq", "grep", "awk", "cut"]);
 const SHELLS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);
 const CD_BLOCKED = /[$`~]/;
 
@@ -382,10 +383,11 @@ function matchesEntry(token, cwd, root, entry) {
 function scanCommand(command, cwd, root, list, depth) {
 	if (depth > 4) return list.length > 0 ? "<nesting-depth-exceeded>" : null;
 	let here = cwd;
+	const dirStack = [];
 	const segments = shellTokens(command);
 	for (let segIdx = 0; segIdx < segments.length; segIdx++) {
 		const tokens = segments[segIdx];
-		if (tokens[0] === "cd") {
+		if (tokens[0] === "cd" || tokens[0] === "pushd") {
 			let cdIdx = 1;
 			while (cdIdx < tokens.length && (tokens[cdIdx] === "-P" || tokens[cdIdx] === "-L" || tokens[cdIdx] === "--")) {
 				if (tokens[cdIdx] === "--") { cdIdx++; break; }
@@ -395,19 +397,54 @@ function scanCommand(command, cwd, root, list, depth) {
 			if (cdTarget && !CD_BLOCKED.test(cdTarget)) {
 				const next = path.resolve(here, cdTarget);
 				for (const entry of list) if (matchesEntry(cdTarget, here, root, entry)) return entry;
+				if (tokens[0] === "pushd") dirStack.push(here);
 				here = next;
 				continue;
 			}
 		}
+		if (tokens[0] === "popd") {
+			if (dirStack.length > 0) here = dirStack.pop();
+			continue;
+		}
 		const headBase = path.basename(tokens[0] || "").toLowerCase();
-		if ((SHELLS.has(headBase) || headBase === "at" || headBase === "batch") && segIdx > 0) {
-			const prevTokens = segments[segIdx - 1];
-			if (PROSE_COMMANDS.has(path.basename(prevTokens[0] || "").toLowerCase())) {
-				const payload = prevTokens.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
-				if (payload) {
-					const hit = scanCommand(payload, here, root, list, depth + 1);
-					if (hit) return hit;
+		let segHere = here;
+		if (headBase === "env") {
+			for (let k = 1; k < tokens.length; k++) {
+				const a = tokens[k];
+				if (a === "--") break;
+				let chdirVal = null;
+				if ((a === "-C" || a === "--chdir") && k + 1 < tokens.length) {
+					chdirVal = tokens[++k];
+				} else if (a.startsWith("--chdir=")) {
+					chdirVal = a.slice("--chdir=".length);
+				} else if (a.startsWith("-C") && a.length > 2) {
+					chdirVal = a.slice(2);
+				} else if (a === "-u" || a === "--unset" || a === "-S" || a === "--split-string" || a === "-a" || a === "--argv0") {
+					k++;
+					continue;
+				} else if (!a.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) {
+					break;
 				}
+				if (chdirVal && !CD_BLOCKED.test(chdirVal)) {
+					for (const entry of list) if (matchesEntry(chdirVal, segHere, root, entry)) return entry;
+					segHere = path.resolve(segHere, chdirVal);
+				}
+			}
+		}
+		if ((SHELLS.has(headBase) || headBase === "at" || headBase === "batch") && segIdx > 0) {
+			for (let p = segIdx - 1; p >= 0; p--) {
+				const prevTokens = segments[p].filter((t) => t !== "{" && t !== "}");
+				if (!prevTokens.length) continue;
+				const prevHead = path.basename(prevTokens[0] || "").toLowerCase();
+				if (PROSE_COMMANDS.has(prevHead)) {
+					const payload = prevTokens.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
+					if (payload) {
+						const hit = scanCommand(payload, segHere, root, list, depth + 1);
+						if (hit) return hit;
+					}
+					break;
+				}
+				if (!PASSTHROUGH_PIPE_FILTERS.has(prevHead)) break;
 			}
 		}
 		const prose = PROSE_COMMANDS.has(headBase);
@@ -415,42 +452,52 @@ function scanCommand(command, cwd, root, list, depth) {
 			const tok = tokens[i];
 			const gluedHere = tok.match(/^\d*<<<([\s\S]+)$/);
 			if (gluedHere) {
-				const hit = scanCommand(gluedHere[1], here, root, list, depth + 1);
+				const hit = scanCommand(gluedHere[1], segHere, root, list, depth + 1);
 				if (hit) return hit;
 				continue;
 			}
 			if (headBase === "env") {
 				const envSplit = tok.match(/^(?:-(?!-)[A-Za-z0]*?S([\s\S]+)|--split-string=([\s\S]+))$/);
 				if (envSplit) {
-					const hit = scanCommand(envSplit[1] || envSplit[2], here, root, list, depth + 1);
+					const hit = scanCommand(envSplit[1] || envSplit[2], segHere, root, list, depth + 1);
 					if (hit) return hit;
 					continue;
 				}
 			}
 			if (headBase === "script" || headBase === "flock" || headBase === "su" || headBase === "runuser") {
-				const gluedCmd = tok.match(/^(?:-(?!-)[A-Za-bd-z]*c([\s\S]+)|--command=([\s\S]+))$/);
+				const gluedCmd = tok.match(/^(?:-(?!-)[A-Za-bd-z]*c([\s\S]+)|--command=([\s\S]+)|--session-command=([\s\S]+))$/);
 				if (gluedCmd) {
-					const hit = scanCommand(gluedCmd[1] || gluedCmd[2], here, root, list, depth + 1);
+					const hit = scanCommand(gluedCmd[1] || gluedCmd[2] || gluedCmd[3], segHere, root, list, depth + 1);
 					if (hit) return hit;
 					continue;
 				}
 			}
+			if (tok.includes("$(") || tok.includes("`")) {
+				const readSubRe = /\$\(\s*<\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/g;
+				let rm;
+				while ((rm = readSubRe.exec(tok)) !== null) {
+					const target = rm[1] || rm[2] || rm[3];
+					if (target) {
+						for (const entry of list) if (matchesEntry(target, segHere, root, entry)) return entry;
+					}
+				}
+				if (core.extractExecutableSubstitutions) {
+					for (const sub of core.extractExecutableSubstitutions(tok)) {
+						const hit = scanCommand(sub, segHere, root, list, depth + 1);
+						if (hit) return hit;
+					}
+				}
+			}
 			const spaced = /\s/.test(tok);
 			if (spaced && isShellProgram(tokens, i)) {
-				const hit = scanCommand(tok, here, root, list, depth + 1);
+				const hit = scanCommand(tok, segHere, root, list, depth + 1);
 				if (hit) return hit;
 				continue;
 			}
 			if (spaced && (prose || PROSE_OPTION.test(tokens[i - 1] || "") || /^--[a-z-]+=/.test(tok) && PROSE_OPTION.test(tok))) {
-				if (core.extractExecutableSubstitutions && (tok.includes("$(") || tok.includes("`"))) {
-					for (const sub of core.extractExecutableSubstitutions(tok)) {
-						const hit = scanCommand(sub, here, root, list, depth + 1);
-						if (hit) return hit;
-					}
-				}
 				continue;
 			}
-			for (const entry of list) if (matchesEntry(tok, here, root, entry)) return entry;
+			for (const entry of list) if (matchesEntry(tok, segHere, root, entry)) return entry;
 		}
 	}
 	return null;

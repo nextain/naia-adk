@@ -324,7 +324,7 @@ function sourceFile(word, dir, root, dirKnown = true, shellPath = process.env.PA
 }
 
 const MULTICALL_BINARIES = ["busybox", "toybox"];
-const ARGV_WRAPPERS = new Set(["sudo", "doas", "nohup", "time", "env", "exec", "command", "stdbuf", "nice", "ionice", "setsid", "chronic", "caffeinate", "systemd-run", "xargs", "timeout", "flock", "unbuffer", "builtin", ...MULTICALL_BINARIES]);
+const ARGV_WRAPPERS = new Set(["sudo", "doas", "nohup", "time", "env", "exec", "command", "stdbuf", "nice", "ionice", "setsid", "chronic", "caffeinate", "systemd-run", "xargs", "timeout", "flock", "unbuffer", "builtin", "taskset", ...MULTICALL_BINARIES]);
 const VALUE_OPTS = {
 	timeout: /^(?:-s|--signal|-k|--kill-after)$/,
 	time: /^(?:-f|--format|-o|--output)$/,
@@ -496,9 +496,34 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		const w = path.basename(t[0]);
 		if (!ARGV_WRAPPERS.has(w)) break;
 		t = t.slice(1);
+		let tasksetCpuList = false;
+		let tasksetPidMode = false;
 		while (t.length && t[0].startsWith("-")) {
 			if (t[0] === "--") { t = t.slice(1); break; }
 			if (w === "command" && /^-[a-zA-Z]*[vV]/.test(t[0])) return out; // command -v 는 찾기만 하고 실행하지 않는다
+			if (w === "taskset") {
+				if (t[0] === "-p" || t[0] === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(t[0])) {
+					tasksetPidMode = true;
+				}
+				if (t[0] === "-c" || t[0] === "--cpu-list") {
+					tasksetCpuList = true;
+					t = t.slice(2);
+					continue;
+				}
+				if (/^--cpu-list=/.test(t[0])) {
+					tasksetCpuList = true;
+					t = t.slice(1);
+					continue;
+				}
+				const shortC = t[0].match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+				if (shortC) {
+					tasksetCpuList = true;
+					t = t.slice(shortC[1] ? 1 : 2);
+					continue;
+				}
+				t = t.slice(1);
+				continue;
+			}
 			const flockShortC = w === "flock" ? t[0].match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/) : null;
 			if (w === "flock" && (flockShortC || /^--command(?:=|$)/.test(t[0]))) {
 				const cmdStr = flockShortC ? (flockShortC[1] || t[1]) : (t[0].includes("=") ? t[0].slice(t[0].indexOf("=") + 1) : t[1]);
@@ -533,6 +558,10 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		// timeout's first positional argument is always DURATION. It may be a variable or
 		// another non-numeric value; treating it as argv[0] hides the real command.
 		if (w === "timeout" && t.length) t = t.slice(1);
+		if (w === "taskset") {
+			if (tasksetPidMode) return out;
+			if (!tasksetCpuList && t.length) t = t.slice(1); // positional hex CPU mask
+		}
 		if (w === "flock" && t.length) {
 			t = t.slice(1); // lock file or fd
 			while (t.length && t[0].startsWith("-")) {
@@ -566,11 +595,11 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		for (let k = 0; k < rest.length; k++) {
 			const a = rest[k];
 			if (a === "--") break;
-			if (a.startsWith("--command=")) {
-				out.push(...nested(a.slice(10), depth, assigns));
+			if (a.startsWith("--command=") || a.startsWith("--session-command=")) {
+				out.push(...nested(a.slice(a.indexOf("=") + 1), depth, assigns));
 				break;
 			}
-			if (a === "--command") {
+			if (a === "--command" || a === "--session-command") {
 				if (rest[k + 1] !== undefined) out.push(...nested(rest[k + 1], depth, assigns));
 				break;
 			}
@@ -663,10 +692,21 @@ function expandClause(tokens, depth = 0, inherited = []) {
 			}
 		}
 	} else if (head === "watch") {
-		// watch 는 옵션 뒤 위치 인자를 이어 붙여 sh -c 로 돌린다(-x 면 그대로 실행).
+		// watch 는 단일 낱말이면 셸 글로, 여러 낱말이면 인자 경계를 유지한 채 확장한다(내부 따옴표 보존).
 		let i = 0;
-		while (i < rest.length && rest[i].startsWith("-")) i += /^(?:-n|--interval|-q|--equexit)$/.test(rest[i]) ? 2 : 1;
-		if (i < rest.length) out.push(...nested(rest.slice(i).join(" "), depth, assigns));
+		while (i < rest.length && rest[i].startsWith("-")) {
+			if (rest[i] === "--") { i++; break; }
+			i += /^(?:-n|--interval|-q|--equexit)$/.test(rest[i]) ? 2 : 1;
+		}
+		const cmdTokens = rest.slice(i);
+		if (cmdTokens.length === 1) {
+			out.push(...nested(cmdTokens[0], depth, assigns));
+		} else if (cmdTokens.length > 1) {
+			out.push(...expandClause(cmdTokens, depth + 1, assigns));
+			if (cmdTokens.some((tok) => /^(?:;|&&|\|\||\|)$/.test(tok))) {
+				out.push(...nested(cmdTokens.join(" "), depth, assigns));
+			}
+		}
 	} else if (head === "screen") {
 		let i = 0;
 		while (i < rest.length && rest[i].startsWith("-")) i += /^-(?:S|c|t|Logfile)$/.test(rest[i]) ? 2 : 1;
@@ -2288,7 +2328,13 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 			const head = path.basename(argv[0]);
 			const target = head === "source" || head === "." ? sourceTargetIndex(argv)
 				: SHELLS.test(argv[0]) ? shellInvocation(argv, { dir, root, dirKnown }).script : 0;
-			const dyn = target >= 0 && depth < 4 ? dynamicWord(argv[target], root, dir, dirKnown, written) : undefined;
+			const dynProbe = target >= 0 ? dynamicWord(argv[target], root, dir, dirKnown, written) : undefined;
+			if (dynProbe !== undefined && depth >= 4) {
+				out.push({ argv: ["<depth-exceeded>"], assigns: [], dir, dirKnown, clause, opaque: "중첩 깊이가 한도를 넘음(depth >= 4)", raw: argv[target] });
+				prev = { ...e, dir, dirKnown };
+				continue;
+			}
+			const dyn = dynProbe;
 			if (dyn === null) {
 				const sub = extractReadSubFile(argv[target]);
 				const resolvedSub = sub ? resolvePathWord(sub.file, dir, root, dirKnown) || sub.file : argv[target];
@@ -2385,16 +2431,26 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 			if (interp && interp.text !== undefined) programText = interp.text;
 			if (/^(?:source|\.)$/.test(argv[0]) && programText && /(?:^|[\s;])(?:export|unset|declare|typeset|local|readonly|set|source|\.|[A-Za-z_]\w*=)/m.test(programText)) st.uncertain=true;
 			if (interp && interp.missing && !interp.file && interp.text === undefined) out.push({ argv: ["<unread-program>"], assigns: [], dir, clause, opaque: `실행기가 돌리는 프로그램 파일을 찾을 수 없음(${interp.missing}). 그 파일이 있는 디렉터리로 cd 한 뒤 실행할 것` });
-			if (interp && interp.extra && interp.extra.length && depth < 4) {
-				const more = interp.extra.flatMap((x) => spawnedCommands(x.text, !!x.py, dir)).join("\n");
-				if (more) out.push(...effectiveCommands(more, dir, depth + 1, `${root}\n${more}`, true, shellBodyState({...entry,bodyText:interp.extra.map(x=>x.text).join("\n")},"generated")));
+			if (interp && interp.extra && interp.extra.length) {
+				if (depth >= 4) {
+					out.push({ argv: ["<depth-exceeded>"], assigns: [], dir, dirKnown, clause, opaque: "중첩 깊이가 한도를 넘음(depth >= 4)", raw: interp.extra.map((x) => x.text).join("\n") });
+				} else {
+					const more = interp.extra.flatMap((x) => spawnedCommands(x.text, !!x.py, dir)).join("\n");
+					if (more) out.push(...effectiveCommands(more, dir, depth + 1, `${root}\n${more}`, true, shellBodyState({...entry,bodyText:interp.extra.map(x=>x.text).join("\n")},"generated")));
+				}
 			}
-			if (programText !== undefined && depth < 4) {
-				// 셸 스크립트 파일 안은 분류기와 에이전트 관문이 따로 읽는다. 여기서는 같은 명령이 쓴 글과 해석기 프로그램만 편다.
-				if (interp) {
-					const spawned = spawnedCommands(programText, !!interp.py, dir).join("\n");
-					if (spawned) out.push(...effectiveCommands(spawned, dir, depth + 1, `${root}\n${spawned}`, true, shellBodyState({...entry,bodyText:programText,generatedInline:interp.text !== undefined},"generated")));
-				} else if (swPath && written.has(swPath)) out.push(...effectiveCommands(programText, dir, depth + 1, `${root}\n${programText}`,false,shellBodyState(entry,/^(?:source|\.)$/.test(argv[0]) ? "source" : "file")));
+			if (programText !== undefined) {
+				if (depth >= 4) {
+					if (interp || (swPath && written.has(swPath))) {
+						out.push({ argv: ["<depth-exceeded>"], assigns: [], dir, dirKnown, clause, opaque: "중첩 깊이가 한도를 넘음(depth >= 4)", raw: programText });
+					}
+				} else {
+					// 셸 스크립트 파일 안은 분류기와 에이전트 관문이 따로 읽는다. 여기서는 같은 명령이 쓴 글과 해석기 프로그램만 편다.
+					if (interp) {
+						const spawned = spawnedCommands(programText, !!interp.py, dir).join("\n");
+						if (spawned) out.push(...effectiveCommands(spawned, dir, depth + 1, `${root}\n${spawned}`, true, shellBodyState({...entry,bodyText:programText,generatedInline:interp.text !== undefined},"generated")));
+					} else if (swPath && written.has(swPath)) out.push(...effectiveCommands(programText, dir, depth + 1, `${root}\n${programText}`,false,shellBodyState(entry,/^(?:source|\.)$/.test(argv[0]) ? "source" : "file")));
+				}
 			}
 			for (const [w, text] of writtenPaths(argv, dir, root, dirKnown, e.heredocs, written, redirDir, redirDirKnown)) {
 				const before = written.has(w) ? written.get(w) : readLocal(w, "/");
@@ -2438,11 +2494,21 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 					}
 				}
 			}
-			if ((SHELLS.test(argv[0]) || head === "source" || head === ".") && depth < 4) {
+			if (SHELLS.test(argv[0]) || head === "source" || head === ".") {
 				const info = stdinProgramInfo(e, prev, dir, root, dirKnown, written, st.fds);
 				if (info.sourceFiles && info.sourceFiles.length) entry.stdinSourceFiles = info.sourceFiles;
 				if (info.unresolvedTarget) entry.stdinUnresolvedTarget = info.unresolvedTarget;
-				if (info.program === null) {
+				if (info.program !== undefined && depth >= 4) {
+					out.push({
+						argv: ["<depth-exceeded>"],
+						assigns: [],
+						dir,
+						dirKnown,
+						clause,
+						opaque: "중첩 깊이가 한도를 넘음(depth >= 4)",
+						raw: typeof info.program === "string" ? info.program : argv[0],
+					});
+				} else if (info.program === null) {
 					entry.stdinError = info.reason || "unverified-stdin";
 					out.push({
 						argv: ["<shell-stdin>"],
@@ -4067,15 +4133,31 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 		if (base === "taskset") {
 			i++;
 			let cpuList = false;
+			let pidMode = false;
 			while (i < tokens.length && tokens[i].startsWith("-")) {
 				if (tokens[i] === "--") { i++; break; }
+				if (tokens[i] === "-p" || tokens[i] === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(tokens[i])) {
+					pidMode = true;
+				}
 				if (tokens[i] === "-c" || tokens[i] === "--cpu-list") {
 					cpuList = true;
 					i += 2;
 					continue;
 				}
+				if (/^--cpu-list=/.test(tokens[i])) {
+					cpuList = true;
+					i++;
+					continue;
+				}
+				const shortC = tokens[i].match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+				if (shortC) {
+					cpuList = true;
+					i += shortC[1] ? 1 : 2;
+					continue;
+				}
 				i++;
 			}
+			if (pidMode) return { rest: [], detach, assigns };
 			if (!cpuList && i < tokens.length) i++;
 			continue;
 		}
@@ -4115,7 +4197,8 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 				else i++;
 			}
 			if (i < tokens.length) i++;
-			if (i < tokens.length) {
+			while (i < tokens.length && tokens[i].startsWith("-")) {
+				if (tokens[i] === "--") { i++; break; }
 				const flockShort2 = tokens[i].match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 				if (flockShort2 || /^--command(?:=|$)/.test(tokens[i])) {
 					const cmdStr = flockShort2 ? (flockShort2[1] || tokens[i + 1]) : (tokens[i].includes("=") ? tokens[i].slice(tokens[i].indexOf("=") + 1) : tokens[i + 1]);
@@ -4125,6 +4208,8 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 					}
 					return { rest: [], detach };
 				}
+				if (/^(?:-w|--wait|--timeout|-E|--conflict-exit-code)$/.test(tokens[i])) i += 2;
+				else i++;
 			}
 			continue;
 		}
@@ -4282,7 +4367,8 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 
 function checkDetachedWorkerCommand(command, opts = {}) {
 	const depth = opts.depth || 0;
-	if (depth > 8 || !command) return null;
+	if (!command) return null;
+	if (depth > 8) return buildDetachedBlockResult("<depth-exceeded>", "depth>8");
 	const inheritedDetach = opts.inheritedDetach || null;
 	const env = opts.env || process.env;
 	let currentCwd = path.resolve(opts.cwd || process.cwd());
@@ -4475,6 +4561,47 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 
 		const effectiveAssigns = mergeAssigns(trackedEnvAssigns, peeled.assigns || []);
 		const effectiveDetach = peeled.detach || clauseAsyncDetach || inheritedDetach;
+		if (rest[0] && /(?:\$\(|`)/.test(rest[0])) {
+			const expandSubExpr = (expr) => {
+				const subClauses = shellClauses(expr);
+				if (subClauses.length !== 1) return null;
+				const subToks = subClauses[0];
+				if (!subToks || !subToks.length) return null;
+				const subHead = path.basename(subToks[0]);
+				if (subHead === "echo") {
+					let idx = 1;
+					while (idx < subToks.length && /^-[neE]+$/.test(subToks[idx])) idx++;
+					return subToks.slice(idx).join(" ");
+				}
+				if (subHead === "printf") {
+					let idx = 1;
+					if (subToks[idx] === "--") idx++;
+					const fmt = subToks[idx] || "";
+					const args = subToks.slice(idx + 1);
+					if (fmt === "%s" && args.length) return args.join("");
+					if (!/%/.test(fmt)) return fmt;
+					let argIdx = 0;
+					return fmt.replace(/%s/g, () => (argIdx < args.length ? args[argIdx++] : ""));
+				}
+				if (subHead === "cat" && subToks.length === 2) {
+					const loaded = readSmallLocalScript(subToks[1], currentCwd);
+					return loaded ? loaded.text.trim() : null;
+				}
+				return null;
+			};
+			let changed = false;
+			const expandedHead = rest[0].replace(/\$\(([^()]+)\)|`([^`]+)`/g, (m, a, b) => {
+				const val = expandSubExpr(a !== undefined ? a : b);
+				if (val !== null) { changed = true; return val; }
+				return m;
+			});
+			if (changed && expandedHead.trim()) {
+				const rebuilt = `${expandedHead.trim()} ${rest.slice(1).map(tmuxQuote).join(" ")}`.trim();
+				const hit = recurse(rebuilt, effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+				if (hit) return hit;
+				continue;
+			}
+		}
 		const headBase = path.basename(rest[0]).toLowerCase();
 
 		// Sanctioned standard entrypoints ONLY: (1) scripts/worker-runner/spawn-worker.mjs,
@@ -4531,7 +4658,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			if (hit) return hit;
 			continue;
 		}
-		if (headBase === "su" || headBase === "script") {
+		if (headBase === "su" || headBase === "script" || headBase === "runuser") {
 			for (let k = 1; k < rest.length; k++) {
 				const f = rest[k];
 				if (f === "--") break;
@@ -4540,8 +4667,8 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 					if (hit) return hit;
 					break;
 				}
-				if (f.startsWith("--command=")) {
-					const hit = recurse(f.slice("--command=".length), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+				if (f.startsWith("--command=") || f.startsWith("--session-command=")) {
+					const hit = recurse(f.slice(f.indexOf("=") + 1), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 					if (hit) return hit;
 					break;
 				}
@@ -4563,8 +4690,12 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 				if (rest[k] === "--") { k++; break; }
 				k += /^(?:-n|--interval|-q|--equexit)$/.test(rest[k]) ? 2 : 1;
 			}
-			if (k < rest.length) {
-				const hit = recurse(rest.slice(k).join(" "), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+			const cmdTokens = rest.slice(k);
+			if (cmdTokens.length === 1) {
+				const hit = recurse(cmdTokens[0], effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+				if (hit) return hit;
+			} else if (cmdTokens.length > 1) {
+				const hit = recurse(cmdTokens.map(tmuxQuote).join(" "), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 				if (hit) return hit;
 			}
 			continue;

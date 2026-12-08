@@ -181,12 +181,16 @@ export default function (pi: ExtensionAPI) {
 						: toolName === "apply_patch" ? "apply_patch"
 							: "Edit";
 			try {
-				const scg = sessionContractGate.decide({
-					cwd,
-					session_id: sessionId,
-					tool_name: scgToolName,
-					tool_input: data.tool_input,
-				});
+				const scg = sessionContractGate.decide(
+					{
+						cwd,
+						session_id: sessionId,
+						tool_name: scgToolName,
+						tool_input: data.tool_input,
+					},
+					process.env,
+					{ unlockFile: UNLOCK_FILE },
+				);
 				if (scg && scg.decision === "block") return { block: true, reason: scg.reason };
 			} catch {
 				return { block: true, reason: "[Harness] session-contract-gate error (fail-closed)." };
@@ -251,17 +255,38 @@ export default function (pi: ExtensionAPI) {
 	//    additionalContext). tool_result carries input + content.
 	pi.on("tool_result", async (event: any) => {
 		try {
-			if (event.toolName === "edit" || event.toolName === "write") {
+			const toolName = String(event.toolName || "").toLowerCase();
+			if (toolName === "edit" || toolName === "write" || toolName === "multiedit" || toolName === "apply_patch") {
 				// pi {path,...} → policy contract {file_path} (see tool_call note)
 				const inp: any = event.input || {};
-				const r = edit.cascadeCheck({
-					tool_input: { file_path: inp.path ?? inp.file_path },
-				});
-				if (r && r.postContext) {
+				const paths: string[] = [];
+				const direct = inp.path ?? inp.file_path;
+				if (typeof direct === "string" && direct) paths.push(direct);
+				if (Array.isArray(inp.edits)) {
+					for (const e of inp.edits) {
+						const p = e && (e.path ?? e.file_path);
+						if (typeof p === "string" && p && !paths.includes(p)) paths.push(p);
+					}
+				}
+				if (toolName === "apply_patch") {
+					for (const field of [inp.patch, inp.patchText, inp.diff, inp.input, inp.command]) {
+						if (typeof field === "string" && field) {
+							for (const p of edit.extractPatchPaths(field)) {
+								if (p && !paths.includes(p)) paths.push(p);
+							}
+						}
+					}
+				}
+				const notes: string[] = [];
+				for (const fp of paths) {
+					const r = edit.cascadeCheck({ tool_input: { file_path: fp } });
+					if (r && r.postContext && !notes.includes(r.postContext)) notes.push(r.postContext);
+				}
+				if (notes.length > 0) {
 					return {
 						content: [
 							...(event.content || []),
-							{ type: "text", text: "\n" + r.postContext },
+							{ type: "text", text: "\n" + notes.join("\n") },
 						],
 					};
 				}

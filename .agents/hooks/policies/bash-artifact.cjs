@@ -15,7 +15,14 @@ const {extractScriptFromTokens,checkScriptGitStatus}=require("./bash-artifact-sc
  * renaming uncommitted artifacts or variant code files via cp/mv/ln/install/rsync.
  */
 function uncommittedArtifact(command, data, opts, depth = 0) {
-	if (!command || typeof command !== "string" || depth > 4) return null;
+	if (!command || typeof command !== "string") return null;
+	if (depth > 4) {
+		return {
+			reason:
+				`[Harness] ${ARTIFACT_DRIFT_MESSAGE}\n` +
+				"명령 중첩 깊이가 한도(depth > 4)를 초과하여 안전을 위해 차단합니다.",
+		};
+	}
 
 	const baseCwd = (opts && opts.cwd) || (data && data.cwd) || process.cwd();
 	const artifactExts = loadArtifactExtensions(baseCwd, opts);
@@ -201,6 +208,7 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 					extracted.inlineCommand,
 					{ ...(data || {}), cwd: effectiveCwd },
 					opts,
+					depth + 1,
 				);
 				if (nested) return nested;
 			}
@@ -210,6 +218,7 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 					pipedCmd,
 					{ ...(data || {}), cwd: effectiveCwd },
 					opts,
+					depth + 1,
 				);
 				if (nested) return nested;
 			}
@@ -219,6 +228,7 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 						hdBody,
 						{ ...(data || {}), cwd: effectiveCwd },
 						opts,
+						depth + 1,
 					);
 					if (nested) return nested;
 				}
@@ -229,6 +239,7 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 						hdBody,
 						{ ...(data || {}), cwd: effectiveCwd },
 						opts,
+						depth + 1,
 					);
 					if (nested) return nested;
 				}

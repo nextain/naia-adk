@@ -148,8 +148,13 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 		};
 		while (idx < tokens.length) {
 			const tok = tokens[idx];
-			if (tok === "-e" || tok === "--eval" || tok === "-p" || tok === "--print") {
-				return attachPreloads({ inlineCode: `${cmdBase} ${tok}` });
+			if (
+				tok === "-e" || tok === "--eval" || tok === "-p" || tok === "--print" ||
+				tok.startsWith("--eval=") || tok.startsWith("--print=") ||
+				(tok.startsWith("-e") && tok.length > 2) ||
+				(tok.startsWith("-p") && tok.length > 2)
+			) {
+				return attachPreloads({ inlineCode: `${cmdBase} ${tok.slice(0, 12)}` });
 			}
 			const preloadEq = tok.match(PRELOAD_EQ_RE);
 			if (preloadEq) {
@@ -216,13 +221,38 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 		return null;
 	}
 
-	if (isShellBin(cmdBase)) {
+	if (isShellBin(cmdBase) || cmdBase === "at" || cmdBase === "batch") {
 		idx++;
+		if (cmdBase === "at" || cmdBase === "batch") {
+			for (let k = idx; k < tokens.length; k++) {
+				if (/^\d*<<<$/.test(tokens[k]) && k + 1 < tokens.length) {
+					return { inlineCommand: tokens[k + 1], inlineCode: `${cmdBase} <<<` };
+				}
+				const glued = tokens[k].match(/^\d*<<<([\s\S]+)$/);
+				if (glued) return { inlineCommand: glued[1], inlineCode: `${cmdBase} <<<` };
+			}
+			return { stdinProgram: cmdBase };
+		}
 		let stdinFlag = false;
 		while (idx < tokens.length) {
 			const tok = tokens[idx];
-			if (tok === "-c" && idx + 1 < tokens.length) {
-				return { inlineCommand: tokens[idx + 1], inlineCode: `${cmdBase} -c` };
+			if (/^-(?!-)[A-Za-z]*c$/.test(tok) || tok === "--command" || tok === "--execute") {
+				let cIdx = idx + 1;
+				while (cIdx < tokens.length && tokens[cIdx] === "--") cIdx++;
+				if (cIdx < tokens.length) {
+					return { inlineCommand: tokens[cIdx], inlineCode: `${cmdBase} ${tok}` };
+				}
+			}
+			const eqCmd = tok.match(/^--(?:command|execute)=(.+)$/);
+			if (eqCmd) {
+				return { inlineCommand: eqCmd[1], inlineCode: `${cmdBase} --command=` };
+			}
+			if (/^\d*<<<$/.test(tok) && idx + 1 < tokens.length) {
+				return { inlineCommand: tokens[idx + 1], inlineCode: `${cmdBase} <<<` };
+			}
+			const gluedHere = tok.match(/^\d*<<<([\s\S]+)$/);
+			if (gluedHere) {
+				return { inlineCommand: gluedHere[1], inlineCode: `${cmdBase} <<<` };
 			}
 			if (tok === "-s") {
 				stdinFlag = true;
