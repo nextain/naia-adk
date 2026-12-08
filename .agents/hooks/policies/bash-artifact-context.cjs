@@ -182,20 +182,32 @@ function splitShellSegments(command) {
 	const segments = [];
 	let current = "";
 	let quote = null;
+	const pendingHeredocs = [];
+	const parenStack = [];
 	for (let i = 0; i < command.length; i++) {
 		const ch = command[i];
 		if (quote) {
 			current += ch;
-			if (ch === "\\" && quote === '"' && i + 1 < command.length) {
+			if (ch === "\\" && (quote === '"' || quote === "$'") && i + 1 < command.length) {
 				current += command[++i];
-			} else if (ch === quote) {
+			} else if ((quote === "$'" && ch === "'") || ch === quote) {
 				quote = null;
 			}
+			continue;
+		}
+		if (ch === "\\" && (command[i + 1] === "\n" || (command[i + 1] === "\r" && command[i + 2] === "\n"))) {
+			i += command[i + 1] === "\r" ? 2 : 1;
 			continue;
 		}
 		if (ch === "#" && (i === 0 || /[\s;&|()\n\r]/.test(command[i - 1]))) {
 			const nl = command.indexOf("\n", i);
 			i = (nl < 0 ? command.length : nl) - 1;
+			continue;
+		}
+		if (ch === "$" && command[i + 1] === "'") {
+			quote = "$'";
+			current += "$'";
+			i++;
 			continue;
 		}
 		if (ch === "'" || ch === '"') {
@@ -207,13 +219,70 @@ function splitShellSegments(command) {
 			current += ch + command[++i];
 			continue;
 		}
+		if (ch === "$" && command[i + 1] === "(" && command[i + 2] === "(") {
+			parenStack.push("arith");
+			current += "$((";
+			i += 2;
+			continue;
+		}
+		if (ch === "(" && command[i + 1] === "(") {
+			parenStack.push("arith");
+			current += "((";
+			i += 1;
+			continue;
+		}
+		if (ch === "(" && parenStack.length > 0) {
+			parenStack.push("paren");
+			current += ch;
+			continue;
+		}
+		if (ch === ")" && parenStack.length > 0) {
+			const top = parenStack.pop();
+			if (top === "arith" && command[i + 1] === ")") {
+				current += "))";
+				i += 1;
+				continue;
+			}
+			current += ch;
+			continue;
+		}
+		if (!parenStack.includes("arith") && ch === "<" && command[i + 1] === "<" && command[i + 2] !== "<" && command[i - 1] !== "<") {
+			const hd = core.parseShellHeredocStart(command, i);
+			if (hd) {
+				pendingHeredocs.push(hd);
+				current += command.slice(i, hd.end);
+				i = hd.end - 1;
+				continue;
+			}
+		}
 		if ((ch === "&" && command[i + 1] === "&") || (ch === "|" && command[i + 1] === "|")) {
 			segments.push({ text: current, sep: ch + ch });
 			current = "";
 			i++;
 			continue;
 		}
-		if (ch === ";" || ch === "\n" || ch === "|") {
+		if (ch === "\n") {
+			segments.push({ text: current, sep: ch });
+			current = "";
+			if (pendingHeredocs.length > 0) {
+				let cursor = i + 1;
+				while (pendingHeredocs.length > 0 && cursor < command.length) {
+					const hd = pendingHeredocs.shift();
+					while (cursor < command.length) {
+						const nl = command.indexOf("\n", cursor);
+						const lineEnd = nl < 0 ? command.length : nl;
+						let line = command.slice(cursor, lineEnd);
+						if (line.endsWith("\r")) line = line.slice(0, -1);
+						cursor = nl < 0 ? command.length : nl + 1;
+						const normalized = hd.stripTabs ? line.replace(/^\t+/, "") : line;
+						if (normalized === hd.delim) break;
+					}
+				}
+				i = cursor - 1;
+			}
+			continue;
+		}
+		if (ch === ";" || ch === "|") {
 			segments.push({ text: current, sep: ch });
 			current = "";
 			continue;
@@ -227,11 +296,28 @@ function splitShellSegments(command) {
 function tokenizeSegment(segmentText) {
 	const tokens = [];
 	let cur = "";
+	let hasToken = false;
 	let quote = null;
 	for (let i = 0; i < segmentText.length; i++) {
 		const ch = segmentText[i];
+		if (quote === "$'") {
+			hasToken = true;
+			if (ch === "\\") {
+				const decoded = core.decodeAnsiCEscape(segmentText, i);
+				cur += decoded.char;
+				i += decoded.advance - 1;
+			} else if (ch === "'") {
+				quote = null;
+			} else {
+				cur += ch;
+			}
+			continue;
+		}
 		if (quote) {
-			if (ch === "\\" && quote === '"' && i + 1 < segmentText.length) {
+			hasToken = true;
+			if (ch === "\\" && quote === '"' && (segmentText[i + 1] === "\n" || (segmentText[i + 1] === "\r" && segmentText[i + 2] === "\n"))) {
+				i += segmentText[i + 1] === "\r" ? 2 : 1;
+			} else if (ch === "\\" && quote === '"' && i + 1 < segmentText.length) {
 				cur += segmentText[++i];
 			} else if (ch === quote) {
 				quote = null;
@@ -240,17 +326,29 @@ function tokenizeSegment(segmentText) {
 			}
 			continue;
 		}
-		if (ch === "#" && (i === 0 || /[\s;&|()\n\r]/.test(segmentText[i - 1]))) {
+		if (ch === "\\" && (segmentText[i + 1] === "\n" || (segmentText[i + 1] === "\r" && segmentText[i + 2] === "\n"))) {
+			i += segmentText[i + 1] === "\r" ? 2 : 1;
+			continue;
+		}
+		if (ch === "#" && !hasToken) {
 			const nl = segmentText.indexOf("\n", i);
 			i = (nl < 0 ? segmentText.length : nl) - 1;
 			continue;
 		}
+		if (ch === "$" && segmentText[i + 1] === "'") {
+			quote = "$'";
+			hasToken = true;
+			i++;
+			continue;
+		}
 		if (ch === "'" || ch === '"') {
 			quote = ch;
+			hasToken = true;
 			continue;
 		}
 		if (ch === "\\" && i + 1 < segmentText.length) {
 			cur += segmentText[++i];
+			hasToken = true;
 			continue;
 		}
 		if (/\s/.test(ch)) {
@@ -258,9 +356,11 @@ function tokenizeSegment(segmentText) {
 				tokens.push(cur);
 				cur = "";
 			}
+			hasToken = false;
 			continue;
 		}
 		cur += ch;
+		hasToken = true;
 	}
 	if (cur.length > 0) tokens.push(cur);
 	return tokens;

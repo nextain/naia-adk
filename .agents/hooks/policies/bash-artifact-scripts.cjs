@@ -138,17 +138,36 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 	if (NODE_BIN_RE.test(cmdBase)) {
 		idx++;
 		if (cmdBase.toLowerCase() === "bun" && tokens[idx] === "run") idx++;
+		const preloadScripts = [];
+		const PRELOAD_FLAG_SET = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "--preload"]);
+		const PRELOAD_EQ_RE = /^(?:--require|--import|--loader|--experimental-loader|--preload)=(.+)$/;
+		const attachPreloads = (res) => {
+			if (!preloadScripts.length) return res;
+			if (res) return { ...res, preloadScripts };
+			return { scriptArg: preloadScripts[0], preloadScripts: preloadScripts.slice(1) };
+		};
 		while (idx < tokens.length) {
 			const tok = tokens[idx];
 			if (tok === "-e" || tok === "--eval" || tok === "-p" || tok === "--print") {
-				return { inlineCode: `${cmdBase} ${tok}` };
+				return attachPreloads({ inlineCode: `${cmdBase} ${tok}` });
+			}
+			const preloadEq = tok.match(PRELOAD_EQ_RE);
+			if (preloadEq) {
+				preloadScripts.push(preloadEq[1]);
+				idx++;
+				continue;
+			}
+			if (PRELOAD_FLAG_SET.has(tok) && idx + 1 < tokens.length) {
+				preloadScripts.push(tokens[idx + 1]);
+				idx += 2;
+				continue;
 			}
 			if (NODE_TWO_ARG_FLAGS.has(tok) && idx + 1 < tokens.length) {
 				idx += 2;
 				continue;
 			}
 			if (tok === "-") {
-				return { stdinProgram: cmdBase };
+				return attachPreloads({ stdinProgram: cmdBase });
 			}
 			if (tok === "--") {
 				idx++;
@@ -158,18 +177,18 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 				idx++;
 				continue;
 			}
-			return resolvePlaceholderScript(tok, context);
+			return attachPreloads(resolvePlaceholderScript(tok, context));
 		}
 		if (idx < tokens.length) {
-			return resolvePlaceholderScript(tokens[idx], context);
+			return attachPreloads(resolvePlaceholderScript(tokens[idx], context));
 		}
 		if (context.viaXargs && Array.isArray(context.pipedCandidates) && context.pipedCandidates.length > 0) {
-			return { scriptArg: context.pipedCandidates[0] };
+			return attachPreloads({ scriptArg: context.pipedCandidates[0] });
 		}
 		if (context.fromPipe) {
-			return { stdinProgram: cmdBase };
+			return attachPreloads({ stdinProgram: cmdBase });
 		}
-		return null;
+		return attachPreloads(null);
 	}
 
 	if (cmdBase.toLowerCase() === "deno") {

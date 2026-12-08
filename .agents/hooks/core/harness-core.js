@@ -392,19 +392,67 @@ function buildSessionInject(opts) {
 //    three quote-strip variants used across the .claude Bash guards.
 //    Pure functions — no host coupling.
 
+function decodeAnsiCEscape(source, index) {
+	const next = source[index + 1];
+	if (next === undefined) return { char: "\\", advance: 1 };
+	const simple = {
+		a: "\x07",
+		b: "\b",
+		e: "\x1b",
+		E: "\x1b",
+		f: "\f",
+		n: "\n",
+		r: "\r",
+		t: "\t",
+		v: "\v",
+		"\\": "\\",
+		"'": "'",
+		'"': '"',
+		"?": "?",
+	};
+	if (Object.prototype.hasOwnProperty.call(simple, next)) {
+		return { char: simple[next], advance: 2 };
+	}
+	if (next === "x") {
+		const hex = source.slice(index + 2, index + 4).match(/^[0-9a-fA-F]{1,2}/);
+		if (hex) return { char: String.fromCharCode(parseInt(hex[0], 16)), advance: 2 + hex[0].length };
+	}
+	if (next === "u" || next === "U") {
+		const len = next === "u" ? 4 : 8;
+		const hex = source.slice(index + 2, index + 2 + len).match(/^[0-9a-fA-F]+/);
+		if (hex) {
+			try {
+				return { char: String.fromCodePoint(parseInt(hex[0], 16)), advance: 2 + hex[0].length };
+			} catch {
+				// fall through
+			}
+		}
+	}
+	if (/^[0-7]$/.test(next)) {
+		const oct = source.slice(index + 1, index + 4).match(/^[0-7]{1,3}/);
+		if (oct) return { char: String.fromCharCode(parseInt(oct[0], 8) & 0xff), advance: 1 + oct[0].length };
+	}
+	if (next === "c" && index + 2 < source.length) {
+		const code = source.charCodeAt(index + 2);
+		return { char: String.fromCharCode(code & 0x1f), advance: 3 };
+	}
+	return { char: "\\" + next, advance: 2 };
+}
+
 function isShellCommentStart(s, i) {
 	if (s[i] !== "#") return false;
 	if (i === 0) return true;
 	return /[\s;&|()\n\r]/.test(s[i - 1]);
 }
 
-function scanBalancedCommandSubst(s, openParenIndex) {
+function scanBalancedCommandSubst(s, openParenIndex, initialArith = false) {
 	let depth = 1;
 	let j = openParenIndex + 1;
 	let q = null;
 	let ansiC = false;
 	const pendingHeredocs = [];
 	const caseStack = [];
+	const parenStack = initialArith ? ["arith"] : [];
 	let cmdPos = true;
 	const CMD_POS_WORDS = new Set(["if", "then", "elif", "else", "do", "while", "until", "!", "{"]);
 	while (j < s.length && depth > 0) {
@@ -415,7 +463,7 @@ function scanBalancedCommandSubst(s, openParenIndex) {
 				continue;
 			}
 			if (q === '"' && c === "$" && s[j + 1] === "(") {
-				const end = scanBalancedCommandSubst(s, j + 1);
+				const end = scanBalancedCommandSubst(s, j + 1, s[j + 2] === "(");
 				if (end < 0) return -1;
 				j = end + 1;
 				continue;
@@ -433,6 +481,10 @@ function scanBalancedCommandSubst(s, openParenIndex) {
 			j += 1;
 			continue;
 		}
+		if (c === "\\" && (s[j + 1] === "\n" || (s[j + 1] === "\r" && s[j + 2] === "\n"))) {
+			j += s[j + 1] === "\r" ? 3 : 2;
+			continue;
+		}
 		if (c === "\\" && j + 1 < s.length) {
 			const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
 			if (top && top.phase === "pattern" && top.depth === depth) top.patternStarted = true;
@@ -446,7 +498,13 @@ function scanBalancedCommandSubst(s, openParenIndex) {
 			j = nl;
 			continue;
 		}
-		if (c === "<" && s[j + 1] === "<" && s[j + 2] !== "<" && s[j - 1] !== "<") {
+		if (
+			!parenStack.includes("arith") &&
+			c === "<" &&
+			s[j + 1] === "<" &&
+			s[j + 2] !== "<" &&
+			s[j - 1] !== "<"
+		) {
 			const hd = parseShellHeredocStart(s, j);
 			if (hd) {
 				pendingHeredocs.push(hd);
@@ -507,7 +565,7 @@ function scanBalancedCommandSubst(s, openParenIndex) {
 			const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
 			if (top && top.phase === "pattern" && top.depth === depth) top.patternStarted = true;
 			cmdPos = false;
-			const end = scanBalancedCommandSubst(s, j + 1);
+			const end = scanBalancedCommandSubst(s, j + 1, s[j + 2] === "(");
 			if (end < 0) return -1;
 			j = end + 1;
 			continue;
@@ -542,6 +600,14 @@ function scanBalancedCommandSubst(s, openParenIndex) {
 				j += 1;
 				continue;
 			}
+			if (s[j + 1] === "(" && !initialArith) {
+				parenStack.push("arith");
+				depth += 2;
+				cmdPos = true;
+				j += 2;
+				continue;
+			}
+			parenStack.push("paren");
 			depth += 1;
 			cmdPos = true;
 			j += 1;
@@ -558,6 +624,23 @@ function scanBalancedCommandSubst(s, openParenIndex) {
 				j += 1;
 				continue;
 			}
+			const pTop = parenStack.length ? parenStack[parenStack.length - 1] : null;
+			if (pTop === "arith" && depth > 1) {
+				parenStack.pop();
+				if (s[j + 1] === ")") {
+					depth -= 2;
+					if (depth <= 0) return j + 1;
+					cmdPos = false;
+					j += 2;
+					continue;
+				}
+				depth -= 1;
+				if (depth <= 0) return j;
+				cmdPos = false;
+				j += 1;
+				continue;
+			}
+			if (pTop === "paren") parenStack.pop();
 			depth -= 1;
 			if (depth === 0) return j;
 			cmdPos = false;
@@ -638,19 +721,36 @@ function parseShellHeredocStart(s, index) {
 		stripTabs = true;
 		cursor += 1;
 	}
-	while (cursor < s.length && (s[cursor] === " " || s[cursor] === "\t")) cursor += 1;
+	while (cursor < s.length) {
+		if (s[cursor] === " " || s[cursor] === "\t") {
+			cursor += 1;
+			continue;
+		}
+		if (s[cursor] === "\\" && (s[cursor + 1] === "\n" || (s[cursor + 1] === "\r" && s[cursor + 2] === "\n"))) {
+			cursor += s[cursor + 1] === "\r" ? 3 : 2;
+			continue;
+		}
+		break;
+	}
 	let delim = "";
 	let quoted = false;
+	let sawQuote = false;
 	while (cursor < s.length) {
 		const ch = s[cursor];
 		if (/[\s;&|<>()]/.test(ch)) break;
+		if (ch === "\\" && (s[cursor + 1] === "\n" || (s[cursor + 1] === "\r" && s[cursor + 2] === "\n"))) {
+			cursor += s[cursor + 1] === "\r" ? 3 : 2;
+			continue;
+		}
 		if (ch === "$" && s[cursor + 1] === "'") {
 			quoted = true;
+			sawQuote = true;
 			cursor += 2;
 			while (cursor < s.length && s[cursor] !== "'") {
-				if (s[cursor] === "\\" && cursor + 1 < s.length) {
-					delim += s[cursor + 1];
-					cursor += 2;
+				if (s[cursor] === "\\") {
+					const decoded = decodeAnsiCEscape(s, cursor);
+					delim += decoded.char;
+					cursor += decoded.advance;
 					continue;
 				}
 				delim += s[cursor];
@@ -661,9 +761,14 @@ function parseShellHeredocStart(s, index) {
 		}
 		if (ch === "'" || ch === '"') {
 			quoted = true;
+			sawQuote = true;
 			const q = ch;
 			cursor += 1;
 			while (cursor < s.length && s[cursor] !== q) {
+				if (q === '"' && s[cursor] === "\\" && (s[cursor + 1] === "\n" || (s[cursor + 1] === "\r" && s[cursor + 2] === "\n"))) {
+					cursor += s[cursor + 1] === "\r" ? 3 : 2;
+					continue;
+				}
 				if (q === '"' && s[cursor] === "\\" && cursor + 1 < s.length) {
 					delim += s[cursor + 1];
 					cursor += 2;
@@ -677,6 +782,7 @@ function parseShellHeredocStart(s, index) {
 		}
 		if (ch === "\\" && cursor + 1 < s.length) {
 			quoted = true;
+			sawQuote = true;
 			delim += s[cursor + 1];
 			cursor += 2;
 			continue;
@@ -684,7 +790,7 @@ function parseShellHeredocStart(s, index) {
 		delim += ch;
 		cursor += 1;
 	}
-	if (!delim) return null;
+	if (!delim && !sawQuote) return null;
 	return { delim, stripTabs, quoted, end: cursor };
 }
 
@@ -725,6 +831,7 @@ function extractExecutableSubstitutions(command, maxDepth = 4) {
 		let quote = null;
 		let ansiC = false;
 		const pendingHeredocs = [];
+		const parenStack = [];
 		const record = (inner) => {
 			const trimmed = inner.trim();
 			if (!trimmed) return;
@@ -738,6 +845,10 @@ function extractExecutableSubstitutions(command, maxDepth = 4) {
 				if (ch === "'") { quote = null; ansiC = false; }
 				continue;
 			}
+			if (ch === "\\" && (s[i + 1] === "\n" || (s[i + 1] === "\r" && s[i + 2] === "\n"))) {
+				i += s[i + 1] === "\r" ? 2 : 1;
+				continue;
+			}
 			if (ch === "\\" && i + 1 < s.length) {
 				i += 1;
 				continue;
@@ -747,7 +858,7 @@ function extractExecutableSubstitutions(command, maxDepth = 4) {
 				i = (nl < 0 ? s.length : nl) - 1;
 				continue;
 			}
-			if (!quote && ch === "<" && s[i + 1] === "<" && s[i + 2] !== "<" && s[i - 1] !== "<") {
+			if (!quote && !parenStack.includes("arith") && ch === "<" && s[i + 1] === "<" && s[i + 2] !== "<" && s[i - 1] !== "<") {
 				const hd = parseShellHeredocStart(s, i);
 				if (hd) {
 					pendingHeredocs.push(hd);
@@ -794,10 +905,31 @@ function extractExecutableSubstitutions(command, maxDepth = 4) {
 				quote = quote === '"' ? null : '"';
 				continue;
 			}
+			if (ch === "$" && s[i + 1] === "(" && s[i + 2] === "(") {
+				parenStack.push("arith");
+				i += 2;
+				continue;
+			}
+			if (!quote && ch === "(" && s[i + 1] === "(") {
+				parenStack.push("arith");
+				i += 1;
+				continue;
+			}
+			if (!quote && ch === "(" && parenStack.length > 0) {
+				parenStack.push("paren");
+				continue;
+			}
+			if (!quote && ch === ")" && parenStack.length > 0) {
+				const top = parenStack.pop();
+				if (top === "arith" && s[i + 1] === ")") {
+					i += 1;
+				}
+				continue;
+			}
 			const isCmdSub = ch === "$" && s[i + 1] === "(" && s[i + 2] !== "(";
 			const isProcSub = !quote && (ch === "<" || ch === ">") && s[i + 1] === "(";
 			if (isCmdSub || isProcSub) {
-				const end = scanBalancedCommandSubst(s, i + 1);
+				const end = scanBalancedCommandSubst(s, i + 1, false);
 				const inner = end >= 0 ? s.slice(i + 2, end) : s.slice(i + 2);
 				record(inner);
 				i = end >= 0 ? end : s.length;
@@ -826,6 +958,10 @@ function stripQuotesBlank(command) {
 		if (isShellCommentStart(s, i)) {
 			const nl = s.indexOf("\n", i);
 			i = nl < 0 ? s.length : nl;
+			continue;
+		}
+		if (ch === "\\" && (s[i + 1] === "\n" || (s[i + 1] === "\r" && s[i + 2] === "\n"))) {
+			i += s[i + 1] === "\r" ? 3 : 2;
 			continue;
 		}
 		if (ch === "\\" && i + 1 < s.length) {
@@ -907,16 +1043,87 @@ function stripQuotesBlank(command) {
 	return out;
 }
 
-/** Collapse a quoted run, dropping the quote chars (email-send-guard). */
-function stripQuotesCollapse(command) {
-	return String(command).replace(/['"][^'"]*['"]/g, (m) =>
-		m.replace(/'/g, "").replace(/"/g, ""),
-	);
+/** Stateful shell quote unwrapper: elides \\\n outside single quotes, decodes $'...' ANSI-C escapes,
+ *  and unwraps '...' and "..." without pairing mismatched quotes. */
+function stripQuotesUnwrap(command) {
+	const s = String(command);
+	let out = "";
+	let quote = null;
+	for (let i = 0; i < s.length; ) {
+		const ch = s[i];
+		if (quote === "$'") {
+			if (ch === "\\") {
+				const decoded = decodeAnsiCEscape(s, i);
+				out += decoded.char;
+				i += decoded.advance;
+				continue;
+			}
+			if (ch === "'") {
+				quote = null;
+				i += 1;
+				continue;
+			}
+			out += ch;
+			i += 1;
+			continue;
+		}
+		if (quote === "'") {
+			if (ch === "'") {
+				quote = null;
+				i += 1;
+				continue;
+			}
+			out += ch;
+			i += 1;
+			continue;
+		}
+		if (quote === '"') {
+			if (ch === "\\" && (s[i + 1] === "\n" || (s[i + 1] === "\r" && s[i + 2] === "\n"))) {
+				i += s[i + 1] === "\r" ? 3 : 2;
+				continue;
+			}
+			if (ch === "\\" && i + 1 < s.length && /[$`"\\]/.test(s[i + 1])) {
+				out += s[i + 1];
+				i += 2;
+				continue;
+			}
+			if (ch === '"') {
+				quote = null;
+				i += 1;
+				continue;
+			}
+			out += ch;
+			i += 1;
+			continue;
+		}
+		if (ch === "\\" && (s[i + 1] === "\n" || (s[i + 1] === "\r" && s[i + 2] === "\n"))) {
+			i += s[i + 1] === "\r" ? 3 : 2;
+			continue;
+		}
+		if (ch === "\\" && i + 1 < s.length) {
+			out += s[i + 1];
+			i += 2;
+			continue;
+		}
+		if (ch === "$" && s[i + 1] === "'") {
+			quote = "$'";
+			i += 2;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			i += 1;
+			continue;
+		}
+		out += ch;
+		i += 1;
+	}
+	return out;
 }
 
-/** Unwrap quotes, keep inner text: `'x'`→`x`, `"x"`→`x` (deploy-guard). */
-function stripQuotesUnwrap(command) {
-	return String(command).replace(/'([^']*)'/g, "$1").replace(/"([^"]*)"/g, "$1");
+/** Collapse a quoted run, dropping the quote chars (email-send-guard, pr-guard). */
+function stripQuotesCollapse(command) {
+	return stripQuotesUnwrap(command);
 }
 
 module.exports = {
@@ -928,6 +1135,8 @@ module.exports = {
 	readProgress,
 	compactReminderMessage,
 	buildSessionInject,
+	decodeAnsiCEscape,
+	parseShellHeredocStart,
 	stripQuotesBlank,
 	stripQuotesCollapse,
 	stripQuotesUnwrap,

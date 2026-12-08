@@ -280,8 +280,6 @@ function statementHasRgPre(statement) {
 
 const GIT_GLOBAL_VALUE_OPTIONS = new Set([
 	"-C",
-	"--git-dir",
-	"--work-tree",
 	"--namespace",
 	"--super-prefix",
 ]);
@@ -302,9 +300,22 @@ function unsafeGitConfigFlag(statement) {
 			tok === "--config-env" ||
 			tok.startsWith("--config-env=") ||
 			tok === "--exec-path" ||
-			tok.startsWith("--exec-path=")
+			tok.startsWith("--exec-path=") ||
+			tok === "--git-dir" ||
+			tok.startsWith("--git-dir=")
 		) {
 			return true;
+		}
+		if (tok === "--work-tree") {
+			const wt = String(tokens[i + 1] || "");
+			if (!wt || path.isAbsolute(wt) || wt.includes("..")) return true;
+			i += 1;
+			continue;
+		}
+		if (tok.startsWith("--work-tree=")) {
+			const wt = tok.slice("--work-tree=".length);
+			if (!wt || path.isAbsolute(wt) || wt.includes("..")) return true;
+			continue;
 		}
 		if (GIT_GLOBAL_VALUE_OPTIONS.has(tok)) {
 			i += 1;
@@ -318,7 +329,8 @@ function unsafeGitConfigFlag(statement) {
 
 function wrappedEnvironmentCommand(statement) {
 	const tokens = shellTokens(statement);
-	if (!/^env(?:\.exe|\.cmd)?$/i.test(tokens[0] || "")) return false;
+	const head = path.basename(String(tokens[0] || ""));
+	if (!/^env(?:\.exe|\.cmd)?$/i.test(head)) return false;
 	return tokens.slice(1).some((token) =>
 		/^-S|^--split-string(?:=|$)/.test(token) ||
 		(!token.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)),
@@ -364,15 +376,20 @@ function explicitlyScopedRead(command, cwd) {
 			// 같은 위치를 셸이 여러 표기로 부른다. Git Bash 의 `/d/alpha-adk`,
 			// PowerShell 의 `D:\alpha-adk`, 그리고 posix 경로가 모두 같은 곳이다.
 			// 표기를 하나로 눕힌 뒤 비교한다.
-			const flatten = (value) => String(value)
-				.replace(/\\/g, "/")
-				.replace(/^\/([a-zA-Z])\//, (match, drive) => `${drive.toLowerCase()}:/`)
-				.replace(/^([a-zA-Z]):\//, (match, drive) => `${drive.toLowerCase()}:/`)
-				.replace(/\/+$/, "")
-				.toLowerCase();
+			const flatten = (value) => {
+				const raw = String(value)
+					.replace(/\\/g, "/")
+					.replace(/^\/([a-zA-Z])\//, (match, drive) => `${drive.toLowerCase()}:/`)
+					.replace(/^([a-zA-Z]):\//, (match, drive) => `${drive.toLowerCase()}:/`);
+				const driveMatch = raw.match(/^([a-z]:)(\/.*)$/);
+				const normalized = driveMatch
+					? `${driveMatch[1]}${path.posix.normalize(driveMatch[2])}`
+					: path.posix.normalize(raw);
+				return normalized.replace(/\/+$/, "").toLowerCase();
+			};
 			const governed = flatten(cwd || ".");
 			const entered = flatten(target);
-			const inside = entered === governed || entered.startsWith(`${governed}/`) || governed.startsWith(`${entered}/`);
+			const inside = entered === governed || entered.startsWith(`${governed}/`);
 			if (inside && rest.every((statement) => readOnlyShell(statement, cwd))) return true;
 		}
 	}

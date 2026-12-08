@@ -16,6 +16,7 @@
 const fs = require("fs");
 const path = require("path");
 const { extractPatchPaths } = require("./edit.js");
+const core = require("../core/harness-core.js");
 
 const POLICY_RELATIVE = path.join(".agents", "context", "protected-paths.json");
 const WORKSPACE_ROOT = path.resolve(__dirname, "..", "..", "..");
@@ -202,6 +203,8 @@ function shellTokens(command) {
 	let token = "";
 	let hasToken = false;
 	let quote = null;
+	const pendingHeredocs = [];
+	const parenStack = [];
 	const pushToken = () => { if (hasToken) current.push(token); token = ""; hasToken = false; };
 	const pushSegment = () => { pushToken(); if (current.length) segments.push(current); current = []; };
 	const text = String(command ?? "");
@@ -217,12 +220,18 @@ function shellTokens(command) {
 				} else token += ch;
 			} else {
 				if (ch === quote) quote = null;
-				else if (ch === "\\" && quote === '"' && i + 1 < text.length) token += text[++i];
+				else if (ch === "\\" && quote === '"' && (text[i + 1] === "\n" || (text[i + 1] === "\r" && text[i + 2] === "\n"))) {
+					i += text[i + 1] === "\r" ? 2 : 1;
+				} else if (ch === "\\" && quote === '"' && i + 1 < text.length) token += text[++i];
 				else token += ch;
 			}
 			continue;
 		}
-		if (ch === "#" && (i === 0 || /[\s;&|()\n\r]/.test(text[i - 1]))) {
+		if (ch === "\\" && (text[i + 1] === "\n" || (text[i + 1] === "\r" && text[i + 2] === "\n"))) {
+			i += text[i + 1] === "\r" ? 2 : 1;
+			continue;
+		}
+		if (ch === "#" && !hasToken) {
 			pushToken();
 			const nl = text.indexOf("\n", i);
 			i = (nl < 0 ? text.length : nl) - 1;
@@ -231,8 +240,60 @@ function shellTokens(command) {
 		if (ch === "$" && text[i + 1] === "'") { quote = "$'"; hasToken = true; i++; continue; }
 		if (ch === '"' || ch === "'") { quote = ch; hasToken = true; continue; }
 		if (ch === "\\" && i + 1 < text.length) { token += text[++i]; hasToken = true; continue; }
+		if (ch === "$" && text[i + 1] === "(" && text[i + 2] === "(") {
+			parenStack.push("arith");
+			pushSegment();
+			i += 2;
+			continue;
+		}
+		if (ch === "(" && text[i + 1] === "(") {
+			parenStack.push("arith");
+			pushSegment();
+			i += 1;
+			continue;
+		}
+		if (ch === "(" && parenStack.length > 0) {
+			parenStack.push("paren");
+			pushSegment();
+			continue;
+		}
+		if (ch === ")" && parenStack.length > 0) {
+			const top = parenStack.pop();
+			pushSegment();
+			if (top === "arith" && text[i + 1] === ")") i += 1;
+			continue;
+		}
+		if (!parenStack.includes("arith") && ch === "<" && text[i + 1] === "<" && text[i + 2] !== "<" && text[i - 1] !== "<") {
+			const hd = core.parseShellHeredocStart(text, i);
+			if (hd) {
+				pendingHeredocs.push(hd);
+				pushToken();
+				i = hd.end - 1;
+				continue;
+			}
+		}
+		if (ch === "\n") {
+			pushSegment();
+			if (pendingHeredocs.length > 0) {
+				let cursor = i + 1;
+				while (pendingHeredocs.length > 0 && cursor < text.length) {
+					const hd = pendingHeredocs.shift();
+					while (cursor < text.length) {
+						const nl = text.indexOf("\n", cursor);
+						const lineEnd = nl < 0 ? text.length : nl;
+						let line = text.slice(cursor, lineEnd);
+						if (line.endsWith("\r")) line = line.slice(0, -1);
+						cursor = nl < 0 ? text.length : nl + 1;
+						const normalized = hd.stripTabs ? line.replace(/^\t+/, "") : line;
+						if (normalized === hd.delim) break;
+					}
+				}
+				i = cursor - 1;
+			}
+			continue;
+		}
 		if (ch === " " || ch === "\t") { pushToken(); continue; }
-		if (ch === "\n" || ch === ";" || ch === "|" || ch === "&" || ch === "(" || ch === ")" || ch === "`") { pushSegment(); continue; }
+		if (ch === ";" || ch === "|" || ch === "&" || ch === "(" || ch === ")" || ch === "`") { pushSegment(); continue; }
 		if (ch === "$" && text[i + 1] === "(") { pushSegment(); i++; continue; }
 		token += ch;
 		hasToken = true;

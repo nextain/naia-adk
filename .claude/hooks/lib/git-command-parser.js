@@ -43,14 +43,30 @@ function parseHeredocStart(text, index) {
 		strip = true;
 		cursor += 1;
 	}
-	while (cursor < text.length && (text[cursor] === " " || text[cursor] === "\t")) cursor += 1;
+	while (cursor < text.length) {
+		if (text[cursor] === " " || text[cursor] === "\t") {
+			cursor += 1;
+			continue;
+		}
+		if (text[cursor] === "\\" && (text[cursor + 1] === "\n" || (text[cursor + 1] === "\r" && text[cursor + 2] === "\n"))) {
+			cursor += text[cursor + 1] === "\r" ? 3 : 2;
+			continue;
+		}
+		break;
+	}
 	let delim = "";
 	let quoted = false;
+	let sawQuote = false;
 	while (cursor < text.length) {
 		const ch = text[cursor];
 		if (/[\s;&|<>()]/.test(ch)) break;
+		if (ch === "\\" && (text[cursor + 1] === "\n" || (text[cursor + 1] === "\r" && text[cursor + 2] === "\n"))) {
+			cursor += text[cursor + 1] === "\r" ? 3 : 2;
+			continue;
+		}
 		if (ch === "$" && text[cursor + 1] === "'") {
 			quoted = true;
+			sawQuote = true;
 			cursor += 2;
 			while (cursor < text.length && text[cursor] !== "'") {
 				if (text[cursor] === "\\") {
@@ -67,9 +83,14 @@ function parseHeredocStart(text, index) {
 		}
 		if (ch === "'" || ch === '"') {
 			quoted = true;
+			sawQuote = true;
 			const q = ch;
 			cursor += 1;
 			while (cursor < text.length && text[cursor] !== q) {
+				if (q === '"' && text[cursor] === "\\" && (text[cursor + 1] === "\n" || (text[cursor + 1] === "\r" && text[cursor + 2] === "\n"))) {
+					cursor += text[cursor + 1] === "\r" ? 3 : 2;
+					continue;
+				}
 				if (q === '"' && text[cursor] === "\\" && cursor + 1 < text.length) {
 					delim += text[cursor + 1];
 					cursor += 2;
@@ -83,6 +104,7 @@ function parseHeredocStart(text, index) {
 		}
 		if (ch === "\\" && cursor + 1 < text.length) {
 			quoted = true;
+			sawQuote = true;
 			delim += text[cursor + 1];
 			cursor += 2;
 			continue;
@@ -90,14 +112,15 @@ function parseHeredocStart(text, index) {
 		delim += ch;
 		cursor += 1;
 	}
-	if (!delim) return null;
+	if (!delim && !sawQuote) return null;
 	return { delim, strip, quoted, end: cursor };
 }
 
-function scanTo(s, i, close) {
+function scanTo(s, i, close, initialArith = false) {
 	let depth = 0, q = null;
 	const hd = [];
 	const caseStack = [];
+	const parenStack = initialArith ? ["arith"] : [];
 	let cmdPos = true;
 	const CMD_POS_WORDS = new Set(["if", "then", "elif", "else", "do", "while", "until", "!", "{"]);
 	for (let k = i; k < s.length; k++) {
@@ -108,6 +131,10 @@ function scanTo(s, i, close) {
 			continue;
 		}
 		if (q === "'") { if (c === "'") q = null; continue; }
+		if (c === "\\" && (s[k + 1] === "\n" || (s[k + 1] === "\r" && s[k + 2] === "\n"))) {
+			k += s[k + 1] === "\r" ? 2 : 1;
+			continue;
+		}
 		if (c === "\\") {
 			if (!q) {
 				const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
@@ -119,7 +146,7 @@ function scanTo(s, i, close) {
 		}
 		if (q === '"') {
 			if (c === '"') q = null;
-			else if (c === "$" && s[k + 1] === "(") { const e = scanTo(s, k + 2, ")"); if (e < 0) return -1; k = e; }
+			else if (c === "$" && s[k + 1] === "(") { const e = scanTo(s, k + 2, ")", s[k + 2] === "("); if (e < 0) return -1; k = e; }
 			else if (c === "`") { const e = scanTo(s, k + 1, "`"); if (e < 0) return -1; k = e; }
 			continue;
 		}
@@ -140,7 +167,7 @@ function scanTo(s, i, close) {
 			continue;
 		}
 		if (c === "#" && (k === i || /[\s;&|(]/.test(s[k - 1]))) { const nl = s.indexOf("\n", k); if (nl < 0) return -1; k = nl - 1; continue; }
-		if (c === "<" && s[k + 1] === "<" && s[k + 2] !== "<" && s[k - 1] !== "<") {
+		if (!parenStack.includes("arith") && c === "<" && s[k + 1] === "<" && s[k + 2] !== "<" && s[k - 1] !== "<") {
 			const parsed = parseHeredocStart(s, k);
 			if (parsed) { hd.push({ delim: parsed.delim, strip: parsed.strip }); k = parsed.end - 1; continue; }
 		}
@@ -152,7 +179,9 @@ function scanTo(s, i, close) {
 						const nl = s.indexOf("\n", k + 1);
 						const line = s.slice(k + 1, nl < 0 ? s.length : nl);
 						k = nl < 0 ? s.length : nl;
-						if ((strip ? line.replace(/^\t+/, "") : line).trim() === delim) break;
+						const noCr = line.endsWith("\r") ? line.slice(0, -1) : line;
+						const bare = strip ? noCr.replace(/^\t+/, "") : noCr;
+						if (bare === delim) break;
 						if (nl < 0) return -1;
 					}
 				}
@@ -165,7 +194,7 @@ function scanTo(s, i, close) {
 				const top = caseStack.length ? caseStack[caseStack.length - 1] : null;
 				if (top && top.phase === "pattern" && top.depth === depth) top.patternStarted = true;
 				cmdPos = false;
-				const e = scanTo(s, k + 2, ")");
+				const e = scanTo(s, k + 2, ")", s[k + 2] === "(");
 				if (e < 0) return -1;
 				k = e;
 				continue;
@@ -203,6 +232,14 @@ function scanTo(s, i, close) {
 					else top.patternStarted = true;
 					continue;
 				}
+				if (s[k + 1] === "(" && !initialArith) {
+					parenStack.push("arith");
+					depth += 2;
+					cmdPos = true;
+					k++;
+					continue;
+				}
+				parenStack.push("paren");
 				depth++;
 				cmdPos = true;
 				continue;
@@ -213,6 +250,22 @@ function scanTo(s, i, close) {
 					else { top.phase = "body"; cmdPos = true; }
 					continue;
 				}
+				const pTop = parenStack.length ? parenStack[parenStack.length - 1] : null;
+				if (pTop === "arith" && depth > 0 && !initialArith) {
+					parenStack.pop();
+					if (s[k + 1] === ")") {
+						depth -= 2;
+						k++;
+						if (depth < 0) return k;
+						cmdPos = false;
+						continue;
+					}
+					depth--;
+					if (depth < 0) return k;
+					cmdPos = false;
+					continue;
+				}
+				if (pTop === "paren") parenStack.pop();
 				if (depth === 0) return k;
 				depth--;
 				cmdPos = false;
@@ -280,7 +333,7 @@ function bodySubs(text) {
 		if (c !== "`" && !(c === "$" && text[k + 1] === "(")) continue;
 		const arith = c === "$" && text[k + 2] === "(";
 		const from = c === "`" ? k + 1 : k + 2;
-		const e = scanTo(text, from, c === "`" ? "`" : ")");
+		const e = scanTo(text, from, c === "`" ? "`" : ")", arith);
 		if (e < 0) return null;
 		if (arith) {
 			const inner = bodySubs(text.slice(from + 1, text[e - 1] === ")" ? e - 1 : e));
@@ -297,13 +350,15 @@ function bodySubs(text) {
 function shellClauses(command) {
 	const clauses = [];
 	const s = String(command);
-	let tokens = [], token = "", quote = null, escaped = false, sep = "", broken = false, tokenEndsWithRawRedir = null;
+	let tokens = [], token = "", hasToken = false, quote = null, escaped = false, sep = "", broken = false, tokenEndsWithRawRedir = null;
 	const heredocs = [];
+	const parenStack = [];
 	// 서브셸 "( … )" 의 경계. 절마다 자기가 든 서브셸들의 번호 경로(scope)를 단다. 서브셸 안의 cd 는 밖으로 새지 않는다(설계 검수 18회차 2번).
 	const groups = [];
 	let groupSeq = 0;
 	const flushToken = () => {
 		tokenEndsWithRawRedir = null;
+		hasToken = false;
 		if (!token) return;
 		if (tokens.length === 0) { if (sep === "|" || sep === "|&") tokens.piped = true; sep = ""; tokens.scope = groups.join("."); }
 		tokens.push(token);
@@ -312,20 +367,32 @@ function shellClauses(command) {
 	const flushClause = () => { flushToken(); if (tokens.length) clauses.push(tokens); tokens = []; };
 	for (let i = 0; i < s.length; i++) {
 		const char = s[i];
-		if (escaped) { if (char !== "\n") { token += char; tokenEndsWithRawRedir = null; } escaped = false; continue; }
+		if (escaped) {
+			if (char === "\r" && s[i + 1] === "\n") { escaped = false; i++; continue; }
+			if (char !== "\n") { token += char; hasToken = true; tokenEndsWithRawRedir = null; }
+			escaped = false;
+			continue;
+		}
 		if (quote === "$'") {
 			tokenEndsWithRawRedir = null;
-			if (char === "\\") { token += s[i + 1] === "'" ? "'" : `\\${s[i + 1] ?? ""}`; i++; continue; }
+			hasToken = true;
+			if (char === "\\") {
+				const decoded = decodeAnsiCHeredocEscape(s, i);
+				token += decoded.char;
+				i += decoded.advance - 1;
+				continue;
+			}
 			if (char === "'") quote = null; else token += char;
 			continue;
 		}
-		if (char === "\\" && quote === '"' && !/[$`"\\\n]/.test(s[i + 1] ?? "")) { token += char; tokenEndsWithRawRedir = null; continue; }
+		if (char === "\\" && quote === '"' && !/[$`"\\\n\r]/.test(s[i + 1] ?? "")) { token += char; hasToken = true; tokenEndsWithRawRedir = null; continue; }
 		if (char === "\\" && quote !== "'") { escaped = true; continue; }
 		if (quote !== "'" && (char === "`" || (char === "$" && s[i + 1] === "(") || (!quote && (char === "<" || char === ">") && s[i + 1] === "("))) {
 			tokenEndsWithRawRedir = null;
+			hasToken = true;
 			const arith = char === "$" && s[i + 2] === "(";
 			const from = char === "`" ? i + 1 : i + 2;
-			const e = scanTo(s, from, char === "`" ? "`" : ")");
+			const e = scanTo(s, from, char === "`" ? "`" : ")", arith);
 			if (e < 0) { broken = true; token += s.slice(i); i = s.length; continue; }
 			if (arith) {
 				const inner = bodySubs(s.slice(from + 1, s[e - 1] === ")" ? e - 1 : e));
@@ -338,19 +405,20 @@ function shellClauses(command) {
 			i = e;
 			continue;
 		}
-		if (quote) { tokenEndsWithRawRedir = null; if (char === quote) quote = null; else token += char; continue; }
-		if (char === "$" && s[i + 1] === "'") { quote = "$'"; tokenEndsWithRawRedir = null; i++; continue; }
-		if (char === "'" || char === '"') { quote = char; tokenEndsWithRawRedir = null; continue; }
-		if (char === "#" && token === "") {
+		if (quote) { tokenEndsWithRawRedir = null; hasToken = true; if (char === quote) quote = null; else token += char; continue; }
+		if (char === "$" && s[i + 1] === "'") { quote = "$'"; hasToken = true; tokenEndsWithRawRedir = null; i++; continue; }
+		if (char === "'" || char === '"') { quote = char; hasToken = true; tokenEndsWithRawRedir = null; continue; }
+		if (char === "#" && !hasToken) {
 			const nl = s.indexOf("\n", i);
 			i = (nl < 0 ? s.length : nl) - 1;
 			continue;
 		}
-		if (char === "<" && s[i + 1] === "<" && s[i + 2] !== "<" && s[i - 1] !== "<") {
+		if (!parenStack.includes("arith") && char === "<" && s[i + 1] === "<" && s[i + 2] !== "<" && s[i - 1] !== "<") {
 			const hd = parseHeredocStart(s, i);
 			if (hd) {
 				heredocs.push({ delim: hd.delim, strip: hd.strip, quoted: hd.quoted, owner: tokens, fd: /^\d+$/.test(token) ? Number(token) : 0 });
 				token += "<<" + (hd.strip ? "-" : "") + hd.delim;
+				hasToken = true;
 				tokenEndsWithRawRedir = null;
 				i = hd.end - 1;
 				continue;
@@ -363,14 +431,24 @@ function shellClauses(command) {
 				const { delim, strip, quoted, owner, fd } = heredocs.shift();
 				const body = [];
 				let end = s.indexOf("\n", i + 1);
+				let closedExact = false;
+				let firstTrimMatch = null;
 				for (;;) {
 					const line = s.slice(i + 1, end < 0 ? s.length : end);
 					i = end < 0 ? s.length : end;
-					const bare = strip ? line.replace(/^\t+/, "") : line;
-					if (bare.trim() === delim) break;
+					const noCr = line.endsWith("\r") ? line.slice(0, -1) : line;
+					const bare = strip ? noCr.replace(/^\t+/, "") : noCr;
+					if (bare === delim) { closedExact = true; break; }
+					if (firstTrimMatch === null && delim !== "" && bare.trim() === delim) {
+						firstTrimMatch = { endIndex: i, bodyLen: body.length };
+					}
 					body.push(bare);
 					if (end < 0) break;
 					end = s.indexOf("\n", i + 1);
+				}
+				if (!closedExact && firstTrimMatch !== null) {
+					i = firstTrimMatch.endIndex;
+					body.length = firstTrimMatch.bodyLen;
 				}
 				owner.heredocs = [...(owner.heredocs || []), body.join("\n")];
 				owner.heredocFds = [...(owner.heredocFds || []), fd ?? 0];
@@ -385,12 +463,34 @@ function shellClauses(command) {
 		if (/\s/.test(char)) { flushToken(); continue; }
 		// ">&", "<&", "&>", "&>>", ">|" 의 & 와 | 는 리다이렉션의 일부이지 절 구분자가 아니다(설계 검수 15회차 2번:
 		// "bash >log 2>&1 <<'EOF'" 가 "1" 로 시작하는 절에 heredoc 을 붙여 셸 프로그램을 숨겼다).
-		if ((char === "&" && (tokenEndsWithRawRedir === ">" || tokenEndsWithRawRedir === "<")) || (char === "|" && tokenEndsWithRawRedir === ">")) { token += char; tokenEndsWithRawRedir = null; continue; }
-		if (char === "&" && s[i + 1] === ">") { flushToken(); token = "&"; tokenEndsWithRawRedir = null; continue; }
+		if ((char === "&" && (tokenEndsWithRawRedir === ">" || tokenEndsWithRawRedir === "<")) || (char === "|" && tokenEndsWithRawRedir === ">")) { token += char; hasToken = true; tokenEndsWithRawRedir = null; continue; }
+		if (char === "&" && s[i + 1] === ">") { flushToken(); token = "&"; hasToken = true; tokenEndsWithRawRedir = null; continue; }
 		if (/[;&|()]/.test(char)) {
 			flushClause();
-			if (char === "(") groups.push(++groupSeq);
-			else if (char === ")") groups.pop();
+			if (char === "(" && s[i + 1] === "(") {
+				groups.push(++groupSeq);
+				parenStack.push("arith");
+				sep += "((";
+				i++;
+				continue;
+			}
+			if (char === "(") {
+				groups.push(++groupSeq);
+				parenStack.push("paren");
+				sep += "(";
+				continue;
+			}
+			if (char === ")") {
+				groups.pop();
+				const pTop = parenStack.pop();
+				if (pTop === "arith" && s[i + 1] === ")") {
+					sep += "))";
+					i++;
+					continue;
+				}
+				sep += ")";
+				continue;
+			}
 			sep += char;
 			continue;
 		}
@@ -398,6 +498,7 @@ function shellClauses(command) {
 		else if (char === "<") tokenEndsWithRawRedir = "<";
 		else tokenEndsWithRawRedir = null;
 		token += char;
+		hasToken = true;
 	}
 	if (escaped) token += "\\";
 	flushClause();
