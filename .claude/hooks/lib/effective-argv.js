@@ -2474,8 +2474,16 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 	return withPreloads(undefined);
 }
 
-/** 글자 그대로의 문자열 하나를 읽는다. 끼워 넣은 값은 불명 표식으로 둔다. */
-function readLiteral(t, i, unknown = "$X") {
+/** 글자 그대로의 문자열 하나를 읽는다. 끼워 넣은 값은 알려진 단순 변수면 펼치고 아니면 불명 표식으로 둔다. */
+function expandSimpleVarsInText(str, vars) {
+	if (!vars || !vars.size || !str) return str;
+	return str
+		.replace(/(?<!\\)\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, name) => (vars.has("$" + name) ? vars.get("$" + name) : (vars.has(name) ? vars.get(name) : m)))
+		.replace(/(?<!\\)\{\$([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, name) => (vars.has("$" + name) ? vars.get("$" + name) : (vars.has(name) ? vars.get(name) : m)))
+		.replace(/(?<!\\)\$([A-Za-z_][A-Za-z0-9_]*)/g, (m, name) => (vars.has("$" + name) ? vars.get("$" + name) : (vars.has(name) ? vars.get(name) : m)))
+		.replace(/(?<!\\)#\{\s*([A-Za-z_@$][A-Za-z0-9_]*)\s*\}/g, (m, name) => (vars.has(name) ? vars.get(name) : m));
+}
+function readLiteral(t, i, unknown = "$X", vars = null) {
 	const m = t.slice(i).match(/^([rRbBfFuU]{0,2})("""|\x27\x27\x27|["'`])/);
 	if (!m) return null;
 	const f = /f/i.test(m[1]) || m[2] === "`";
@@ -2486,6 +2494,30 @@ function readLiteral(t, i, unknown = "$X") {
 		if (t.startsWith(q, k)) return [v, k + q.length];
 		const c = t[k];
 		if (c === "\\") { v += t[k + 1] ?? ""; k += 2; continue; }
+		if (q === '"' && vars && vars.size) {
+			if (c === "$" && t[k + 1] === "{") {
+				const vm = t.slice(k).match(/^\$\{([A-Za-z_][A-Za-z0-9_]*)\}/);
+				if (vm) {
+					const val = vars.has("$" + vm[1]) ? vars.get("$" + vm[1]) : (vars.has(vm[1]) ? vars.get(vm[1]) : null);
+					if (val !== null) { v += val; k += vm[0].length; continue; }
+				}
+			} else if (c === "{" && t[k + 1] === "$") {
+				const vm = t.slice(k).match(/^\{\$([A-Za-z_][A-Za-z0-9_]*)\}/);
+				if (vm) {
+					const val = vars.has("$" + vm[1]) ? vars.get("$" + vm[1]) : (vars.has(vm[1]) ? vars.get(vm[1]) : null);
+					if (val !== null) { v += val; k += vm[0].length; continue; }
+				}
+			} else if (c === "$" && /[A-Za-z_]/.test(t[k + 1] || "")) {
+				const vm = t.slice(k).match(/^\$([A-Za-z_][A-Za-z0-9_]*)/);
+				if (vm) {
+					const val = vars.has("$" + vm[1]) ? vars.get("$" + vm[1]) : (vars.has(vm[1]) ? vars.get(vm[1]) : null);
+					if (val !== null) { v += val; k += vm[0].length; continue; }
+				}
+			} else if (c === "#" && t[k + 1] === "{") {
+				const vm = t.slice(k).match(/^#\{\s*([A-Za-z_@$][A-Za-z0-9_]*)\s*\}/);
+				if (vm && vars.has(vm[1])) { v += vars.get(vm[1]); k += vm[0].length; continue; }
+			}
+		}
 		if (f && ((q === "`" && c === "$" && t[k + 1] === "{") || (q !== "`" && c === "{" && t[k + 1] !== "{"))) {
 			let d = 0;
 			for (; k < t.length; k++) { if (t[k] === "{") d++; else if (t[k] === "}" && --d === 0) break; }
@@ -2501,7 +2533,7 @@ function readLiteral(t, i, unknown = "$X") {
 
 /** 문자열 리터럴·단순 변수 연접("a" + "b", "a" . "b", $a . $b)을 접어 하나의 리터럴로 읽는다. */
 function readLiteralOrVar(t, i, unknown = "$X", vars = null) {
-	const lit = readLiteral(t, i, unknown);
+	const lit = readLiteral(t, i, unknown, vars);
 	if (lit) return lit;
 	if (vars && vars.size) {
 		const vm = t.slice(i).match(/^(\$?[A-Za-z_][A-Za-z0-9_]*)/);
@@ -2554,7 +2586,8 @@ function readDelimitedExec(text, k) {
 		p += 2;
 	} else if (text[p] === "q" && text[p + 1] === "x" && (p === 0 || !/[\w$]/.test(text[p - 1]))) {
 		p += 2;
-		while (p < text.length && /[ \t]/.test(text[p])) p++;
+		while (p < text.length && /\s/.test(text[p])) p++;
+		if (text[p] === "=" && text[p + 1] === ">") return null;
 	} else {
 		return null;
 	}
@@ -2582,7 +2615,7 @@ function readDelimitedExec(text, k) {
 		}
 		return [body, text.length];
 	}
-	if (/[\/|!~'":#]/.test(open)) {
+	if (/[^\w\s\\]/.test(open)) {
 		let body = "";
 		for (let i = p + 1; i < text.length; i++) {
 			const ch = text[i];
@@ -2639,7 +2672,7 @@ function listItems(t, unknown = "$X", vars = null) {
  */
 const GENERIC_CALL = /[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/y;
 const GATED_HEAD = /^(?:agy|gemini|grok|qwen|opencode|aider|goose|cursor-agent|crush|kimi|droid|claude|codex|az|[\w.-]*deploy[\w.-]*)$/;
-const SPAWN_CALL = /(?:asyncio\.create_subprocess_(?:exec|shell)|create_subprocess_(?:exec|shell)|subprocess\.(?:run|call|Popen|check_output|check_call|getoutput|getstatusoutput)|os\.(?:system|popen|exec[lv]p?e?)|Open3\.(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|(?:Kernel|Process)\.spawn|pcntl_exec|shell_exec|passthru|proc_open|popen|system|spawnSync|spawn|execFileSync|execFile|execSync|exec|execa(?:Sync|Command|CommandSync)?|Bun\.spawn(?:Sync)?|Deno\.Command|pexpect\.spawn)\s*\(/y;
+const SPAWN_CALL = /(?:asyncio\.create_subprocess_(?:exec|shell)|create_subprocess_(?:exec|shell)|subprocess\.(?:run|call|Popen|check_output|check_call|getoutput|getstatusoutput)|os\.(?:system|popen|exec[lv]p?e?)|Open3\.(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|(?:Kernel|Process|PTY)\.spawn|IO\.popen|readpipe|pcntl_exec|shell_exec|passthru|proc_open|popen|system|spawnSync|spawn|execFileSync|execFile|execSync|exec|execa(?:Sync|Command|CommandSync)?|Bun\.spawn(?:Sync)?|Deno\.Command|pexpect\.spawn)\s*\(/y;
 /** 코드 자리(문자열·주석 밖)에 있는 호출만 센다. 예시 글 속의 "execSync('agy …')" 는 호출이 아니다. */
 // 프로세스를 띄우는 모듈에서 가져온 이름(별명 포함)을 모은다(설계 검수 21회차 3번: from subprocess import run, import subprocess as sp, { execSync: sh }).
 function spawnAliases(text, py) {
@@ -2691,6 +2724,17 @@ function codeCalls(text, py, backtickExec = false) {
 				continue;
 			}
 		}
+		if (backtickExec && c === "r" && text.startsWith("readpipe", k) && (k === 0 || !/[\w$]/.test(text[k - 1]))) {
+			const wsM = text.slice(k + 8).match(/^\s+(?=["'])/);
+			if (wsM) {
+				const l = readLiteral(text, k + 8 + wsM[0].length);
+				if (l) {
+					if (l[0].trim()) found.push({ index: k, length: l[1] - k, backtick: true, command: l[0] });
+					k = l[1] - 1;
+					continue;
+				}
+			}
+		}
 		if (k > 0 && /[\w$]/.test(text[k - 1])) continue;
 		// 다른 객체의 메서드(RE.exec, db.exec)는 프로그램을 띄우지 않는다. child_process 쪽 이름만 받는다(설계 검수 19회차 약점).
 		if (text[k - 1] === "." && !/(?:child_process|childProcess|child|cp|proc|\))\.$/.test(text.slice(Math.max(0, k - 20), k))) {
@@ -2723,7 +2767,7 @@ function spawnedCommands(text, py = false, cwd = process.cwd(), backtickExec = f
 	};
 	for (const m of codeCalls(text, py, backtickExec)) {
 		if (m.backtick) {
-			if (m.command && m.command.trim()) out.push(m.command);
+			if (m.command && m.command.trim()) out.push(expandSimpleVarsInText(m.command, vars));
 			continue;
 		}
 		const args = balanced(text, m.index + m.length, "(", ")");
@@ -2990,7 +3034,7 @@ function programWords(argv, dir, root, dirKnown) {
 	for (let i = 1; i < argv.length; i++) {
 		const w = argv[i];
 		if (INTERP.test(w)) { sawInterp = true; interpHead = path.basename(w); continue; }
-		const py = /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(interpHead);
+		const py = /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(interpHead);
 		if (sawInterp) {
 			const inline = inlineCodeArg(interpHead, w, argv[i + 1]);
 			if (inline !== null) {
@@ -3066,13 +3110,13 @@ function programOfFirst(argv, heredocs, catFile, dir, root, dirKnown, depth = 0)
 	}
 	if (!a.length) return undefined;
 	const it = interpreterProgram(a, heredocs, catFile);
-	if (it) return { ...it, py: /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(path.basename(a[0])) };
+	if (it) return { ...it, py: /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(path.basename(a[0])) };
 	if (a[0].includes("/") && !/\.(?:sh|bash)$/.test(a[0])) {
 		const f = resolvePathWord(a[0], dir, root, dirKnown);
 		const line = f ? shebangLine(f) : null;
 		if (line) {
 			// shebang 줄 전체를 명령으로 다시 본다(#!/usr/bin/env -S uv run --script). 해석기면 이 파일이 프로그램이다.
-			if (INTERP.test(line[0])) return { file: a[0], py: /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(path.basename(line[0])) };
+			if (INTERP.test(line[0])) return { file: a[0], py: /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(path.basename(line[0])) };
 			// 실행기 shebang 파일은 그 파일 자신이 프로그램이다(확장자가 없어도. 21회차 코드 탐침).
 			if (depth < 1 && RUNNER_HEAD.test(path.basename(line[0]))) { const it = programOf([...line, a[0]], heredocs, catFile, dir, root, dirKnown, depth + 1); return it || { file: a[0], py: /^(?:uv|uvx|poetry|pipenv|pdm|hatch|rye)$/.test(path.basename(line[0])) }; }
 			// 모르는 해석기(zx, vite-node …)라도 프로그램 확장자면 그 파일의 띄우기 호출을 읽는다(설계 검수 21회차 4번).
@@ -4817,10 +4861,25 @@ function extractClauseStdinBodies(rawClause, cwd) {
 
 function inspectCodeForDetachedWorker(code, effectiveDetach, backtickExecLang = false) {
 	if (!code) return null;
+	let delimitedHasWorker = false;
+	let delimitedHasInlineBg = false;
+	if (backtickExecLang && (code.includes("%x") || /\bqx\b/.test(code))) {
+		for (let di = 0; di < code.length; di++) {
+			const dc = code[di];
+			if (dc === "%" || dc === "q") {
+				const d = readDelimitedExec(code, di);
+				if (d) {
+					if (/\b(?:agy|codex|claude|muse|opencode)\b/.test(d[0])) delimitedHasWorker = true;
+					if (/(?:^|[^&])&\s*$/.test(d[0])) delimitedHasInlineBg = true;
+					di = d[1] - 1;
+				}
+			}
+		}
+	}
 	const hasSpawnApi =
-		/\b(?:child_process|spawn|spawnSync|exec|execSync|execFile|execFileSync|shell_exec|proc_open|popen|passthru|pcntl_exec|system(?=\s*\()|subprocess\.(?:Popen|run|call|check_call|check_output)|os\.(?:system|popen|spawn\w*)|Open3\.(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|Kernel\.spawn|Process\.spawn)\b/.test(
+		/\b(?:child_process|spawn|spawnSync|exec|execSync|execFile|execFileSync|shell_exec|proc_open|popen|passthru|pcntl_exec|readpipe|IO\.popen|PTY\.spawn|system(?=\s*\()|subprocess\.(?:Popen|run|call|check_call|check_output)|os\.(?:system|popen|spawn\w*)|Open3\.(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|Kernel\.spawn|Process\.spawn)\b/.test(
 			code,
-		) || (backtickExecLang && (/`[^`]*\b(?:agy|codex|claude|muse|opencode)\b[^`]*`/.test(code) || /(?:(?:^|[^\w$])%x|\bqx\s*)(?:\([^)]*|\{[^}]*|\[[^\]]*|<[^>]*|\/[^/]*|\|[^|]*|![^!]*|~[^~]*)\b(?:agy|codex|claude|muse|opencode)\b/.test(code)));
+		) || (backtickExecLang && (/`[^`]*\b(?:agy|codex|claude|muse|opencode)\b[^`]*`/.test(code) || delimitedHasWorker));
 	if (!hasSpawnApi) return null;
 
 	const inlineDetach =
@@ -4835,11 +4894,11 @@ function inspectCodeForDetachedWorker(code, effectiveDetach, backtickExecLang = 
 						? "python os.setsid"
 						: /\bsubprocess\.Popen\s*\(/.test(code) && !/\.wait\s*\(/.test(code)
 							? "python Popen"
-							: /\b(?:Kernel|Process)\.spawn\s*\(/.test(code) && !/\bProcess\.wait\w*\s*\(/.test(code)
+							: /\b(?:Kernel|Process|PTY)\.spawn\s*\(/.test(code) && !/\bProcess\.wait\w*\s*\(/.test(code)
 								? "ruby spawn"
 								: /\b(?:nohup|setsid|disown|daemonize|systemd-run)\b/.test(code)
 									? "inline shell detach"
-									: /(?:^|[^&])&\s*(?:['"`)\]}\/>|!~]|$)/.test(code)
+									: (delimitedHasInlineBg || /(?:^|[^&])&\s*(?:[^\w\s&]|$)/.test(code))
 										? "inline &"
 										: null);
 	if (!inlineDetach) return null;

@@ -820,9 +820,9 @@ function unwrapPipeStageTokens(tokens) {
 			while (i < cur.length) {
 				const tk = cur[i];
 				if (tk === "--") { i++; break; }
-				if (tk === "-p" || tk === "--pid") { pidMode = true; i++; continue; }
-				if ((tk === "-c" || tk === "--cpu-list") && i + 1 < cur.length) { cpuList = true; i += 2; continue; }
-				if (tk.startsWith("--cpu-list=") || /^-(?!-)[A-Za-bd-z]*c/.test(tk)) { cpuList = true; i++; continue; }
+				if (tk === "-p" || tk === "--pid" || /^-(?!-)[A-Za-z]*p/.test(tk)) { pidMode = true; i++; continue; }
+				if ((tk === "-c" || tk === "--cpu-list" || /^-(?!-)[A-Za-z]*c$/.test(tk)) && i + 1 < cur.length) { cpuList = true; i += 2; continue; }
+				if (tk.startsWith("--cpu-list=") || /^-(?!-)[A-Za-z]*c/.test(tk)) { cpuList = true; i++; continue; }
 				if (tk.startsWith("-")) { i++; continue; }
 				break;
 			}
@@ -863,6 +863,55 @@ function unwrapPipeStageTokens(tokens) {
 				break;
 			}
 			if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
+			break;
+		}
+		if (head === "uv") {
+			let i = 1;
+			while (i < cur.length && cur[i].startsWith("-")) {
+				const tk = cur[i];
+				if (tk === "--") { i++; break; }
+				if (/^(?:--directory|--project|--config-file|--cache-dir|--python-preference|--python-fetch)$/.test(tk) && i + 1 < cur.length) i += 2;
+				else i++;
+			}
+			if (i < cur.length && cur[i] === "run") {
+				i++;
+				while (i < cur.length && cur[i].startsWith("-")) {
+					const tk = cur[i];
+					if (tk === "--") { i++; break; }
+					if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--directory|--project|--env-file|--group|--extra|-m|--module)$/.test(tk) && i + 1 < cur.length) i += 2;
+					else i++;
+				}
+				if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
+			}
+			break;
+		}
+		if (head === "npx" || head === "bunx") {
+			let i = 1;
+			while (i < cur.length && cur[i].startsWith("-")) {
+				const tk = cur[i];
+				if (tk === "--") { i++; break; }
+				if (/^(?:-p|--package|-c|--call|--shell)$/.test(tk) && i + 1 < cur.length) i += 2;
+				else i++;
+			}
+			if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
+			break;
+		}
+		if (head === "pnpm" || head === "yarn" || head === "poetry" || head === "pipenv") {
+			let i = 1;
+			while (i < cur.length && cur[i].startsWith("-")) {
+				const tk = cur[i];
+				if (tk === "--") { i++; break; }
+				if (/^(?:-C|--dir|--filter|--directory|--cwd)$/.test(tk) && i + 1 < cur.length) i += 2;
+				else i++;
+			}
+			if (i < cur.length && ((head === "pnpm" || head === "yarn") ? (cur[i] === "exec" || cur[i] === "dlx") : cur[i] === "run")) {
+				i++;
+				while (i < cur.length && cur[i].startsWith("-")) {
+					if (cur[i] === "--") { i++; break; }
+					i++;
+				}
+				if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
+			}
 			break;
 		}
 		break;

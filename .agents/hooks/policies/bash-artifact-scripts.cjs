@@ -547,8 +547,10 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 
 	if (OTHER_SCRIPT_BIN_RE.test(cmdBase)) {
 		const lowerBase = cmdBase.toLowerCase().replace(/\.exe$/, "");
-		const isPhp = lowerBase === "php";
-		const isRubyPerl = lowerBase === "ruby" || lowerBase === "perl";
+		const isPhp = /^php(?:\d+(?:\.\d+)*)?$/.test(lowerBase);
+		const isRuby = /^ruby(?:\d+(?:\.\d+)*)?$/.test(lowerBase);
+		const isPerl = /^perl(?:\d+(?:\.\d+)*)?$/.test(lowerBase);
+		const isRubyPerl = isRuby || isPerl;
 		const isPwsh = lowerBase === "pwsh" || lowerBase === "powershell";
 		idx++;
 		let stdinFile = null;
@@ -620,8 +622,12 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 					let advance = 1;
 					for (let j = 1; j < tok.length; j++) {
 						const ch = tok[j];
-						if (ch === "e" || ch === "E") {
+						if (ch === "e" || (isPerl && ch === "E")) {
 							return { inlineCode: `${cmdBase} -${ch}` };
+						}
+						if (isRuby && ch === "E") {
+							if (j + 1 >= tok.length && idx + 1 < tokens.length) advance = 2;
+							break;
 						}
 						if (ch === "C") {
 							const dirVal = j + 1 < tok.length ? tok.slice(j + 1) : (idx + 1 < tokens.length ? (advance = 2, tokens[idx + 1]) : "");

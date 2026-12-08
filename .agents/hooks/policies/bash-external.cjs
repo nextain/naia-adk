@@ -593,7 +593,7 @@ function collectAllClauses(command, baseCwd = "") {
 						}
 					}
 				} else if (/^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|deno|bun|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i.test(head)) {
-					const isPy = /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(head);
+					const isPy = /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head);
 					const scriptPayloads = [];
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
@@ -784,9 +784,10 @@ function collectAllClauses(command, baseCwd = "") {
 								const qc = code[qi];
 								if ((qc === "%" && code[qi + 1] === "x" && (qi === 0 || !/[\w$]/.test(code[qi - 1]))) || (qc === "q" && code[qi + 1] === "x" && (qi === 0 || !/[\w$]/.test(code[qi - 1])))) {
 									let p = qi + 2;
-									if (qc === "q") { while (p < code.length && /[ \t]/.test(code[p])) p++; }
+									if (qc === "q") { while (p < code.length && /\s/.test(code[p])) p++; }
+									if (qc === "q" && code[p] === "=" && code[p + 1] === ">") continue;
 									const open = code[p];
-									if (open && (pairs[open] || /[\/|!~'":#]/.test(open))) {
+									if (open && (pairs[open] || /[^\w\s\\]/.test(open))) {
 										const close = pairs[open] || open;
 										let d = 1;
 										let body = "";
@@ -800,6 +801,19 @@ function collectAllClauses(command, baseCwd = "") {
 											visit(body, depth + 1, clauseChdirs);
 										}
 									}
+								}
+							}
+						}
+						if (/\bFileUtils\./.test(code)) {
+							const fuRe = /\bFileUtils\.(?:rm_rf|rm_r|rmtree|remove_dir|remove_entry|remove_entry_secure)\s*(?:\(([^)]*)\)|([^\n;#]+))/g;
+							let fm;
+							while ((fm = fuRe.exec(code)) !== null) {
+								const argText = fm[1] !== undefined ? fm[1] : (fm[2] || "");
+								const litRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
+								let lm;
+								while ((lm = litRe.exec(argText)) !== null) {
+									const target = lm[1] !== undefined ? lm[1] : lm[2];
+									if (target) visit(`rm -rf ${shellQuoteTok(target)}`, depth + 1, clauseChdirs);
 								}
 							}
 						}
