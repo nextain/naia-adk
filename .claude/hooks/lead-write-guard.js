@@ -229,12 +229,24 @@ function evalScriptExpr(rawExpr, vars, depth = 0) {
 	const plusParts = splitTopLevel(expr, "+");
 	if (plusParts.length > 1) {
 		let acc = "";
+		let allOk = true;
 		for (const p of plusParts) {
 			const v = evalScriptExpr(p, vars, depth + 1);
-			if (v === null) return null;
+			if (v === null) { allOk = false; break; }
 			acc += v;
 		}
-		return acc;
+		if (allOk) return acc;
+	}
+	const dotParts = splitTopLevel(expr, ".");
+	if (dotParts.length > 1) {
+		let acc = "";
+		let allOk = true;
+		for (const p of dotParts) {
+			const v = evalScriptExpr(p, vars, depth + 1);
+			if (v === null) { allOk = false; break; }
+			acc += v;
+		}
+		if (allOk) return acc;
 	}
 	const lit = unquoteStr(expr);
 	if (lit !== null) return lit;
@@ -340,6 +352,7 @@ const JS_FS_READONLY_METHODS = new Set([
 /** 파이썬·노드·루비·펄 코드가 쓰는 파일(상수 변수·'+' 결합·삭제/이름변경 포함). */
 function scriptWrites(text, opts = {}) {
 	const isJs = Boolean(opts && opts.isJs);
+	const backtickExec = Boolean(opts && opts.backtickExec);
 	const src = String(text || "");
 	const paths = [];
 	let hasUnresolvedWrite = false;
@@ -507,14 +520,15 @@ function scriptWrites(text, opts = {}) {
 				}
 			} else if (call.fn === "Bun.write" || tailFn === "createSync" || (tailFn === "create" && (!call.fn.includes(".") || /^(?:fs|promises|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.create")))) {
 				recordPath(ev(0));
-			} else if (tailFn === "openSync" || tailFn === "fopen" || (tailFn === "open" && call.fn.includes(".")) || call.fn === "File.new") {
+			} else if (tailFn === "openSync" || tailFn === "fopen" || tailFn === "SplFileObject" || (tailFn === "open" && call.fn.includes(".")) || call.fn === "File.new") {
 				const restArgs = args.slice(1).join(",");
 				const modeStr = args.slice(1).map((a) => unquoteStr(a.replace(/^(?:mode|flags)\s*=\s*/, "").trim()) || "").find(Boolean) || "";
-				const knownFsOpen = tailFn === "openSync" || tailFn === "fopen" || call.fn === "File.new" || /^(?:os|fs|promises|File|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.open");
+				const knownFsOpen = tailFn === "openSync" || tailFn === "fopen" || tailFn === "SplFileObject" || call.fn === "File.new" || /^(?:os|fs|promises|File|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.open");
 				const isWriteMode = knownFsOpen
 					? /[wax+c]/.test(modeStr)
 					: (/^[rwbtxa+]+$/i.test(modeStr) && /[wax+]/i.test(modeStr));
-				if (isWriteMode || /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b/.test(restArgs) || /\b(?:write|create|createNew|append|truncate)\s*:\s*true\b/.test(restArgs)) {
+				const dynWriteMode = (tailFn === "SplFileObject" || tailFn === "fopen") && args.length >= 2 && !modeStr && !/^(?:true|false|null|\d+)$/i.test(args[1].trim());
+				if (isWriteMode || dynWriteMode || /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b/.test(restArgs) || /\b(?:write|create|createNew|append|truncate)\s*:\s*true\b/.test(restArgs)) {
 					recordPath(ev(0));
 				}
 			} else if (/^(?:os\.)?(?:remove|unlink|rmdir|mkdir|makedirs|truncate|chmod|chown|chgrp|lchown)$/.test(call.fn) || call.fn === "shutil.rmtree" || /^(?:file_put_contents|touch|writeFileSync|writeFile|writeTextFileSync|writeTextFile|appendFileSync|appendFile|createWriteStream|rmSync|rm|removeSync|remove|rmdirSync|rmdir|unlinkSync|unlink|mkdirSync|mkdir|truncateSync|truncate|chmodSync|chmod|chownSync|chown)$/.test(tailFn)) {
@@ -530,8 +544,16 @@ function scriptWrites(text, opts = {}) {
 			} else if (/^(?:os\.(?:rename|replace|link|symlink)|shutil\.move)$/.test(call.fn) || /^(?:renameSync|rename|linkSync|link|symlinkSync|symlink)$/.test(tailFn)) {
 				recordPath(ev(0));
 				recordPath(ev(1));
-			} else if (/^shutil\.(?:copy|copy2|copyfile|copytree)$/.test(call.fn) || /^(?:copyFileSync|copyFile|cpSync|cp)$/.test(tailFn)) {
+			} else if (/^shutil\.(?:copy|copy2|copyfile|copytree)$/.test(call.fn) || /^(?:copyFileSync|copyFile|cpSync|cp|move_uploaded_file)$/.test(tailFn) || (!isJs && call.fn === "copy")) {
 				recordPath(ev(1));
+			} else if (!isJs && /^(?:pcntl_exec|system|shell_exec|passthru|proc_open|popen)$/.test(call.fn)) {
+				if (call.fn === "pcntl_exec") {
+					if (ev(0) === null || (args.length >= 2 && !/^\s*(?:\[|array\s*\()/i.test(args[1])) || /(?<!\\)\$[A-Za-z_{]/.test(args.join(","))) {
+						hasUnresolvedWrite = true;
+					}
+				} else if (ev(0) === null || /(?<!\\)\$[A-Za-z_{]/.test(args[0] || "")) {
+					hasUnresolvedWrite = true;
+				}
 			} else if (call.fn === "File.write" || call.fn === "File.binwrite" || call.fn === "IO.write" || call.fn === "IO.binwrite" || call.fn === "File.delete" || call.fn === "File.unlink") {
 				for (let k = 0; k < args.length; k++) {
 					if ((call.fn === "File.write" || call.fn === "File.binwrite" || call.fn === "IO.write" || call.fn === "IO.binwrite") && k > 0) break;
@@ -591,6 +613,28 @@ function scriptWrites(text, opts = {}) {
 				sysMatched = true;
 			}
 			if (!sysMatched) hasUnresolvedWrite = true;
+		}
+		if (backtickExec && line.includes("`")) {
+			for (let bi = 0; bi < line.length; bi++) {
+				const bc = line[bi];
+				if (bc === "'" || bc === '"') {
+					const q = bc;
+					for (bi++; bi < line.length; bi++) {
+						if (line[bi] === "\\" && bi + 1 < line.length) { bi++; continue; }
+						if (line[bi] === q) break;
+					}
+					continue;
+				}
+				if (bc === "`") {
+					let btBody = "";
+					for (bi++; bi < line.length; bi++) {
+						if (line[bi] === "\\" && bi + 1 < line.length) { btBody += line[++bi]; continue; }
+						if (line[bi] === "`") break;
+						btBody += line[bi];
+					}
+					if (/(?<!\\)\$[A-Za-z_{]/.test(btBody)) hasUnresolvedWrite = true;
+				}
+			}
 		}
 	}
 	if (!isJs && /\bfileinput\.(?:input|FileInput)\s*\([\s\S]*?\binplace\s*=\s*(?:True|1)\b/.test(src) && !paths.length) {
@@ -1197,7 +1241,7 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 			} else if (interp.py) {
 				inspectPyWithImports(body, baseDir, visitedJs, 0);
 			} else {
-				const sw = scriptWrites(body, { isJs: false });
+				const sw = scriptWrites(body, { isJs: false, backtickExec: /^(?:php|ruby|perl)(?:\.exe)?$/i.test(head) });
 				for (const w of sw.paths) add(w);
 				if (sw.hasUnresolvedWrite) pushFailClosed();
 			}

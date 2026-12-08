@@ -27,7 +27,7 @@ const NON_PROD = /(?:^|[-_.\/])(dev|develop|development|staging|stage|stg|previe
 const PROD_ARG = /^(?:--?)?(prod|production|live)$/i;
 // 스크립트 이름·인자·--k=v·앞의 KEY=value 어디든 prod 가 단어로 있으면 운영이다(설계 검수 7회차 3번: deploy-prod.sh, ENV=prod ./deploy.sh).
 const PROD_WORD = /(?:^|[-_.\/=:])(prod|production|live)(?:[-_.\/:]|$)/i;
-const INTERPRETERS = new RegExp(`(?:^|/)(?:${SHELL_ALT}|node|py(?:thon|py)?(?:\\d+(?:\\.\\d+)?)?|pwsh|bun|deno|tsx|ts-node|ts-node-esm)(?:\\.exe)?$`, "i");
+const INTERPRETERS = new RegExp(`(?:^|/)(?:${SHELL_ALT}|node|py(?:thon|py)?(?:\\d+(?:\\.\\d+)?)?|pwsh|bun|deno|tsx|ts-node|ts-node-esm|php|ruby|perl)(?:\\.exe)?$`, "i");
 const QUOTED_SHELLS = new RegExp(`^(?:["'\`])(?:[^"'\`]*\\/)?(?:${SHELL_ALT})["'\`]$`);
 const SHEBANG_SHELLS = new RegExp(`^#!.*\\b(?:${SHELL_ALT})\\b`);
 const REMOTE_SHELLS = new RegExp(`(?:^|[\\s/])(?:${SHELL_ALT})(?:\\s|$)`);
@@ -2189,6 +2189,10 @@ function interpreterScriptIndex(tokens) {
 	const headBase = path.basename(tokens[0] || "");
 	const isPython = /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(headBase);
 	const isNode = /^(?:node|nodejs|tsx|ts-node|ts-node-esm|bun|deno)(?:\.exe)?$/i.test(headBase);
+	const isPhp = /^php(?:\.exe)?$/i.test(headBase);
+	const isRuby = /^ruby(?:\.exe)?$/i.test(headBase);
+	const isPerl = /^perl(?:\.exe)?$/i.test(headBase);
+	let hasInlineCode = false;
 	for (let i = 1; i < tokens.length; i++) {
 		const t = tokens[i];
 		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(t)) {
@@ -2198,7 +2202,7 @@ function interpreterScriptIndex(tokens) {
 		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(t)) {
 			continue;
 		}
-		if (t === "--") return i + 1 < tokens.length ? i + 1 : -1;
+		if (t === "--") return (!hasInlineCode && i + 1 < tokens.length) ? i + 1 : -1;
 		if (isPython) {
 			if (/^(?:-v|-V|--version|-h|--help)$/.test(t)) return -1;
 			if (t === "--check-hash-based-pycs") { i++; continue; }
@@ -2217,6 +2221,79 @@ function interpreterScriptIndex(tokens) {
 				continue;
 			}
 			return i;
+		}
+		if (isPhp) {
+			if (/^(?:-v|--version|-h|--help|-i|--info|-m|--modules|-l|--syntax-check)$/.test(t)) return -1;
+			if (/^--(?:file|process-file)$/.test(t)) return i + 1 < tokens.length ? i + 1 : -1;
+			if (/^--(?:file|process-file)=.+$/.test(t)) return i;
+			if (/^--(?:run|process-begin|process-code|process-end)$/.test(t)) { hasInlineCode = true; i++; continue; }
+			if (/^--(?:run|process-begin|process-code|process-end)=/.test(t)) { hasInlineCode = true; continue; }
+			if (/^--(?:define|php-ini|zend-extension|server|docroot)$/.test(t)) { i++; continue; }
+			if (t.startsWith("--")) continue;
+			if (t.startsWith("-") && t.length > 1) {
+				for (let pos = 1; pos < t.length; pos++) {
+					const ch = t[pos];
+					if (ch === "v" || ch === "h" || ch === "i" || ch === "m" || ch === "l") return -1;
+					if (ch === "d" || ch === "c" || ch === "z" || ch === "S" || ch === "t") {
+						if (pos + 1 >= t.length) i++;
+						break;
+					}
+					if (ch === "f" || ch === "F") {
+						if (pos + 1 < t.length) return i;
+						return i + 1 < tokens.length ? i + 1 : -1;
+					}
+					if (ch === "r" || ch === "B" || ch === "R" || ch === "E") {
+						hasInlineCode = true;
+						if (pos + 1 >= t.length) i++;
+						break;
+					}
+				}
+				continue;
+			}
+			return hasInlineCode ? -1 : i;
+		}
+		if (isRuby) {
+			if (/^(?:--version|-h|--help|-c|--check)$/.test(t)) return -1;
+			if (/^--(?:encoding|external-encoding|internal-encoding)$/.test(t)) { i++; continue; }
+			if (t.startsWith("--")) continue;
+			if (t.startsWith("-") && t.length > 1) {
+				for (let pos = 1; pos < t.length; pos++) {
+					const ch = t[pos];
+					if (ch === "c" || ch === "h") return -1;
+					if (ch === "e") {
+						hasInlineCode = true;
+						if (pos + 1 >= t.length) i++;
+						break;
+					}
+					if ("IrCEFK".includes(ch)) {
+						if (pos + 1 >= t.length) i++;
+						break;
+					}
+				}
+				continue;
+			}
+			return hasInlineCode ? -1 : i;
+		}
+		if (isPerl) {
+			if (/^(?:-v|-V|--version|-h|--help|-c)$/.test(t)) return -1;
+			if (t.startsWith("--")) continue;
+			if (t.startsWith("-") && t.length > 1) {
+				for (let pos = 1; pos < t.length; pos++) {
+					const ch = t[pos];
+					if (ch === "c" || ch === "v" || ch === "V" || ch === "h") return -1;
+					if (ch === "e" || ch === "E") {
+						hasInlineCode = true;
+						if (pos + 1 >= t.length) i++;
+						break;
+					}
+					if (ch === "I" || ch === "M" || ch === "m") {
+						if (pos + 1 >= t.length) i++;
+						break;
+					}
+				}
+				continue;
+			}
+			return hasInlineCode ? -1 : i;
 		}
 		if (/^(?:-e|-c|-p|--eval|--print|-m)$/.test(t)) return -1;
 		if (/^(?:-v|-V|--version|-h|--help)$/.test(t)) return -1;
@@ -2247,7 +2324,19 @@ function executedTargetWord(tokens) {
 	}
 	if (INTERPRETERS.test(head)) {
 		const idx = interpreterScriptIndex(tokens);
-		return idx >= 0 && tokens[idx] ? { target: tokens[idx], kind: "interpreter" } : null;
+		if (idx >= 0 && tokens[idx]) {
+			let target = tokens[idx];
+			if (/^php(?:\.exe)?$/i.test(headBase)) {
+				const eqM = target.match(/^--(?:file|process-file)=([\s\S]+)$/);
+				if (eqM) target = eqM[1];
+				else {
+					const shM = target.match(/^-[^-]*?[fF]([\s\S]+)$/);
+					if (shM) target = shM[1];
+				}
+			}
+			return { target, kind: "interpreter" };
+		}
+		return null;
 	}
 	if (head.includes("/")) return { target: head, kind: "path-exec" };
 	return null;

@@ -17,6 +17,17 @@ const fs = require("fs");
 const path = require("path");
 const { extractPatchPaths } = require("./edit.js");
 const core = require("../core/harness-core.js");
+let _effectiveArgvMod = null;
+function getEffectiveArgvMod() {
+	if (_effectiveArgvMod === null) {
+		try {
+			_effectiveArgvMod = require("../../../.claude/hooks/lib/effective-argv.js");
+		} catch {
+			_effectiveArgvMod = false;
+		}
+	}
+	return _effectiveArgvMod || null;
+}
 
 const POLICY_RELATIVE = path.join(".agents", "context", "protected-paths.json");
 const WORKSPACE_ROOT = path.resolve(__dirname, "..", "..", "..");
@@ -199,7 +210,7 @@ function decodeAnsiCEscape(source, index) {
 const HEREDOC_WRAPPER_VALUE_FLAGS = {
 	env: /^(?:-u|--unset|-C|--chdir|-S|--split-string|-a|--argv0)$/,
 	sudo: /^(?:-u|-g|-C|-D|-h|-p|-r|-R|-t|-T|-U|--user|--group|--close-from|--chdir|--host|--prompt|--role|--chroot|--type|--command-timeout|--other-user)$/,
-	doas: /^(?:-u|-C)$/,
+	doas: /^-(?!-)[A-Za-z]*[uC]$/,
 	nice: /^(?:-n|--adjustment)$/,
 	timeout: /^(?:-k|-s|--kill-after|--signal)$/,
 	stdbuf: /^(?:-i|-o|-e|--input|--output|--error)$/,
@@ -1026,6 +1037,42 @@ function scanCommand(command, cwd, root, list, depth) {
 							}
 						}
 					} catch { /* ignore unreadable file */ }
+				}
+			}
+		}
+		if (isScriptInterp && depth < 4) {
+			const effMod = getEffectiveArgvMod();
+			if (effMod && typeof effMod.interpreterProgram === "function") {
+				const stageTokens = unwrapPipeStageTokens(stripRedirections(tokens));
+				const interp = stageTokens.length >= 2 ? effMod.interpreterProgram(stageTokens, []) : null;
+				if (interp) {
+					const scriptFiles = [];
+					if (Array.isArray(interp.files) && interp.files.length) scriptFiles.push(...interp.files);
+					else if (interp.file) scriptFiles.push(interp.file);
+					for (const pre of interp.preloads || []) {
+						if (pre && pre.file) scriptFiles.push(pre.file);
+					}
+					for (const fileSpec of scriptFiles) {
+						if (!fileSpec || fileSpec === "-" || fileSpec === "/dev/null" || fileSpec.startsWith("/dev/") || /[$`]/.test(fileSpec)) continue;
+						try {
+							const resolved = path.resolve(segHere, fileSpec);
+							const st = fs.statSync(resolved);
+							if (st.isFile() && st.size > 0 && st.size <= 262144) {
+								const body = fs.readFileSync(resolved, "utf8");
+								if (body.trim()) {
+									const effectiveBody = foldConcatenatedLiterals(body);
+									const hit = scanCommand(effectiveBody, segHere, root, list, depth + 1);
+									if (hit) return hit;
+									if (typeof effMod.spawnedCommands === "function") {
+										for (const subCmd of effMod.spawnedCommands(effectiveBody, !!interp.py, segHere, !!interp.backtickExec)) {
+											const subHit = scanCommand(subCmd, segHere, root, list, depth + 1);
+											if (subHit) return subHit;
+										}
+									}
+								}
+							}
+						} catch { /* ignore unreadable file */ }
+					}
 				}
 			}
 		}

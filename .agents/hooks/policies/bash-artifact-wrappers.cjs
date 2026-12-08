@@ -11,7 +11,7 @@ function isShellBin(base) {
 const PYTHON_BIN_RE = /^(?:python(?:\d+(?:\.\d+)*)?|py|pypy(?:\d+(?:\.\d+)*)?)(?:\.exe)?$/i;
 const NODE_BIN_RE = /^(?:node|nodejs|tsx|ts-node|ts-node-esm|bun)(?:\.exe)?$/i;
 const OTHER_SCRIPT_BIN_RE = /^(?:ruby|perl|php|rscript|pwsh|powershell)(?:\.exe)?$/i;
-const DIRECT_SCRIPT_EXT_RE = /\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|tsx|rb|pl|ps1)$/i;
+const DIRECT_SCRIPT_EXT_RE = /\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|tsx|rb|pl|php|ps1)$/i;
 
 const UV_TWO_ARG_FLAGS = new Set([
 	"--from",
@@ -162,7 +162,7 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 			idx++;
 			continue;
 		}
-		const base = path.basename(t);
+		const base = path.basename(t).toLowerCase().replace(/\.exe$/, "");
 		if (base === "env") {
 			idx++;
 			while (idx < tokens.length) {
@@ -649,7 +649,7 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 			while (idx < tokens.length && tokens[idx].startsWith("-")) {
 				const f = tokens[idx];
 				if (f === "--") { idx++; break; }
-				if ((f === "-u" || f === "-C") && idx + 1 < tokens.length) idx += 2;
+				if (/^-(?!-)[A-Za-z]*[uC]$/.test(f) && idx + 1 < tokens.length) idx += 2;
 				else idx++;
 			}
 			continue;
