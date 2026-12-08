@@ -279,6 +279,83 @@ function effectiveSegmentHead(tokens) {
 		while (idx < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]) || tokens[idx] === "{" || tokens[idx] === "}")) idx++;
 		if (idx >= tokens.length) return "";
 		const head = path.basename(tokens[idx]).toLowerCase();
+		if (head === "start-stop-daemon") {
+			let execBin = "";
+			let startasBin = "";
+			for (let k = idx + 1; k < tokens.length; k++) {
+				const f = tokens[k];
+				if (f === "--") break;
+				if (f === "--exec" && k + 1 < tokens.length) { execBin = tokens[++k]; continue; }
+				if (f.startsWith("--exec=")) { execBin = f.slice("--exec=".length); continue; }
+				if (f === "--startas" && k + 1 < tokens.length) { startasBin = tokens[++k]; continue; }
+				if (f.startsWith("--startas=")) { startasBin = f.slice("--startas=".length); continue; }
+				if (/^--(?:chdir|pidfile|name|user|group|chuid|chroot|nicelevel|procsched|iosched|umask|output|signal|retry)$/.test(f) && k + 1 < tokens.length) { k++; continue; }
+				if (f.startsWith("--")) continue;
+				if (f.startsWith("-") && f.length > 1) {
+					for (let j = 1; j < f.length; j++) {
+						const ch = f[j];
+						if (ch === "x") { execBin = j + 1 < f.length ? f.slice(j + 1) : (k + 1 < tokens.length ? tokens[++k] : ""); break; }
+						if (ch === "a") { startasBin = j + 1 < f.length ? f.slice(j + 1) : (k + 1 < tokens.length ? tokens[++k] : ""); break; }
+						if (/[dpnugcrNPIkOsR]/.test(ch)) {
+							if (j + 1 >= f.length && k + 1 < tokens.length) k++;
+							break;
+						}
+					}
+				}
+			}
+			const chosen = startasBin || execBin;
+			if (chosen) return path.basename(chosen).toLowerCase();
+			return head;
+		}
+		if (head === "uv") {
+			let k = idx + 1;
+			while (k < tokens.length && tokens[k].startsWith("-")) {
+				const f = tokens[k];
+				if (f === "--") { k++; break; }
+				if (/^(?:--directory|--project|--config-file|--cache-dir|--python-preference|--python-fetch)$/.test(f) && k + 1 < tokens.length) k += 2;
+				else k++;
+			}
+			if (k < tokens.length && tokens[k] === "run") {
+				k++;
+				while (k < tokens.length && tokens[k].startsWith("-")) {
+					const f = tokens[k];
+					if (f === "--") { k++; break; }
+					if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--directory|--project|--env-file|--group|--extra|-m|--module)$/.test(f) && k + 1 < tokens.length) k += 2;
+					else k++;
+				}
+				idx = k;
+				continue;
+			}
+			return head;
+		}
+		if (head === "npx" || head === "bunx") {
+			idx++;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if (/^(?:-p|--package|-c|--call|--shell)$/.test(f) && idx + 1 < tokens.length) idx += 2;
+				else idx++;
+			}
+			continue;
+		}
+		if (head === "pnpm" || head === "yarn" || head === "poetry" || head === "pipenv") {
+			let k = idx + 1;
+			while (k < tokens.length && tokens[k].startsWith("-")) {
+				const f = tokens[k];
+				if (f === "--") { k++; break; }
+				if (/^(?:-C|--dir|--filter|--directory|--cwd)$/.test(f) && k + 1 < tokens.length) k += 2;
+				else k++;
+			}
+			if (k < tokens.length && ((head === "pnpm" || head === "yarn") ? (tokens[k] === "exec" || tokens[k] === "dlx") : tokens[k] === "run")) {
+				idx = k + 1;
+				while (idx < tokens.length && tokens[idx].startsWith("-")) {
+					if (tokens[idx] === "--") { idx++; break; }
+					idx++;
+				}
+				continue;
+			}
+			return head;
+		}
 		if (!HEREDOC_WRAPPERS.has(head)) return head;
 		idx++;
 		const valRe = HEREDOC_WRAPPER_VALUE_FLAGS[head];
@@ -381,10 +458,11 @@ function shellTokens(command) {
 		if (ch === "\n") {
 			pushSegment();
 			const lineSegments = segments.slice(lineStartIdx);
-			const lineFeedsExecutable = lineSegments.some((seg) => {
+			const execSeg = lineSegments.find((seg) => {
 				const h = effectiveSegmentHead(seg);
 				return SHELLS.has(h) || h === "at" || h === "batch" || h === "xargs" || SCRIPT_INTERPRETERS_RE.test(h);
 			});
+			const lineFeedsExecutable = Boolean(execSeg);
 			if (pendingHeredocs.length > 0) {
 				let cursor = i + 1;
 				while (pendingHeredocs.length > 0 && cursor < text.length) {
@@ -402,8 +480,11 @@ function shellTokens(command) {
 					}
 					const body = bodyLines.join("\n");
 					if (body) {
-						if (lineFeedsExecutable) {
-							segments.push(...shellTokens(foldConcatenatedLiterals(body)));
+						if (lineFeedsExecutable && execSeg) {
+							if (!execSeg.heredocBodies) {
+								Object.defineProperty(execSeg, "heredocBodies", { value: [], enumerable: false });
+							}
+							execSeg.heredocBodies.push(body);
 						} else if (!hd.quoted && core.extractExecutableSubstitutions) {
 							for (const sub of core.extractExecutableSubstitutions(`cat <<__HD__\n${body}\n__HD__`)) {
 								segments.push(...shellTokens(sub));
@@ -557,11 +638,26 @@ function scanCommand(command, cwd, root, list, depth) {
 						else if (valRe && valRe.test(a) && wIdx + 1 < tokens.length) { wIdx += 2; }
 						else { wIdx++; }
 					} else if (wh === "start-stop-daemon") {
-						if ((a === "-d" || a === "--chdir") && wIdx + 1 < tokens.length) { chdirVal = tokens[++wIdx]; wIdx++; }
+						if (a === "--chdir" && wIdx + 1 < tokens.length) { chdirVal = tokens[++wIdx]; wIdx++; }
 						else if (a.startsWith("--chdir=")) { chdirVal = a.slice("--chdir=".length); wIdx++; }
-						else if (a.startsWith("-d") && a.length > 2) { chdirVal = a.slice(2); wIdx++; }
-						else if (/^(?:-x|-a|-p|-n|-u|-g|-c|-r|-N|-P|-I|-k|-O|-s|-R|--exec|--startas|--pidfile|--name|--user|--group|--chuid|--chroot|--nicelevel|--procsched|--iosched|--umask|--output|--signal|--retry)$/.test(a) && wIdx + 1 < tokens.length) { wIdx += 2; }
-						else { wIdx++; }
+						else if (/^--(?:exec|startas|pidfile|name|user|group|chuid|chroot|nicelevel|procsched|iosched|umask|output|signal|retry)$/.test(a) && wIdx + 1 < tokens.length) { wIdx += 2; }
+						else if (a.startsWith("--")) { wIdx++; }
+						else if (a.startsWith("-") && a.length > 1) {
+							let advance = 1;
+							for (let j = 1; j < a.length; j++) {
+								const ch = a[j];
+								if (ch === "d") {
+									if (j + 1 < a.length) chdirVal = a.slice(j + 1);
+									else if (wIdx + 1 < tokens.length) { chdirVal = tokens[wIdx + 1]; advance = 2; }
+									break;
+								}
+								if (/[xapnugcrNPIkOsR]/.test(ch)) {
+									if (j + 1 >= a.length && wIdx + 1 < tokens.length) advance = 2;
+									break;
+								}
+							}
+							wIdx += advance;
+						} else { wIdx++; }
 					} else if (wh === "systemd-run") {
 						if (a === "--working-directory" && wIdx + 1 < tokens.length) { chdirVal = tokens[++wIdx]; wIdx++; }
 						else if (a.startsWith("--working-directory=")) { chdirVal = a.slice("--working-directory=".length); wIdx++; }
@@ -591,6 +687,35 @@ function scanCommand(command, cwd, root, list, depth) {
 		}
 		const effHead = effectiveSegmentHead(tokens);
 		const isScriptInterp = SCRIPT_INTERPRETERS_RE.test(effHead);
+		if (Array.isArray(tokens.heredocBodies) && tokens.heredocBodies.length > 0) {
+			for (const hdBody of tokens.heredocBodies) {
+				const effectiveBody = isScriptInterp ? foldConcatenatedLiterals(hdBody) : hdBody;
+				const hit = scanCommand(effectiveBody, segHere, root, list, depth + 1);
+				if (hit) return hit;
+			}
+		}
+		if (effHead === "pwsh" || effHead === "powershell") {
+			for (let pi = 0; pi < tokens.length; pi++) {
+				const pTok = tokens[pi];
+				let b64 = "";
+				const eqEnc = pTok.match(/^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)[:=](.+)$/i);
+				if (eqEnc) {
+					b64 = eqEnc[1];
+				} else if (/^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$/i.test(pTok) && pi + 1 < tokens.length) {
+					b64 = tokens[++pi];
+				}
+				if (b64) {
+					try {
+						const cleanB64 = b64.replace(/\s+/g, "");
+						const decoded = Buffer.from(cleanB64, "base64").toString("utf16le").replace(/\0/g, "");
+						if (decoded) {
+							const hit = scanCommand(foldConcatenatedLiterals(decoded), segHere, root, list, depth + 1);
+							if (hit) return hit;
+						}
+					} catch { /* ignore invalid base64 */ }
+				}
+			}
+		}
 		if ((SHELLS.has(effHead) || effHead === "at" || effHead === "batch" || effHead === "xargs" || isScriptInterp) && segIdx > 0) {
 			for (let p = segIdx - 1; p >= 0; p--) {
 				const prevTokens = segments[p].filter((t) => t !== "{" && t !== "}");

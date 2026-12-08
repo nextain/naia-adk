@@ -57,6 +57,7 @@ const bash = require(path.join(WS, ".agents", "hooks", "policies", "bash.js"));
 const edit = require(path.join(WS, ".agents", "hooks", "policies", "edit.js"));
 const protectedPaths = require(path.join(WS, ".agents", "hooks", "policies", "protected-paths.js"));
 const webFetch = require(path.join(WS, ".agents", "hooks", "policies", "web-fetch.js"));
+const remoteIdentity = require(path.join(WS, ".agents", "hooks", "core", "remote-identity.js"));
 const sessionContractGate = require(path.join(WS, ".codex", "hooks", "session-contract-gate.cjs"));
 
 const DEPLOY_DIR = path.join(WS, ".claude", "deploy"); // workspace-level approvals
@@ -76,13 +77,22 @@ export default function (pi: ExtensionAPI) {
 		const toolName = String(event.toolName || "").toLowerCase();
 		if (toolName === "bash") {
 			const command = String(event.input?.command ?? event.input?.cmd ?? "");
+			const workdir = typeof event.input?.workdir === "string" && event.input.workdir.trim() ? event.input.workdir.trim() : "";
+			const effectiveCwd = workdir ? path.resolve(cwd, workdir) : cwd;
 			const data = { cwd, tool_input: { ...(event.input || {}), command } };
 			// protected-paths: fail-CLOSED
 			try {
-				const prot = protectedPaths.commandPath(command, { cwd });
+				const prot = protectedPaths.commandPath(command, { cwd: effectiveCwd });
 				if (prot && prot.reason) return { block: true, reason: prot.reason };
 			} catch {
 				return { block: true, reason: "[Harness] protected-paths guard error (fail-closed)." };
+			}
+			// remote-identity: fail-CLOSED
+			try {
+				const ri = remoteIdentity.evaluate({ command, cwd: effectiveCwd });
+				if (ri && ri.decision === "block") return { block: true, reason: ri.reason };
+			} catch {
+				return { block: true, reason: "[Harness] remote-identity guard error (fail-closed)." };
 			}
 			// pr-guard: fail-CLOSED
 			try {
@@ -127,7 +137,7 @@ export default function (pi: ExtensionAPI) {
 					cwd,
 					session_id: sessionId,
 					tool_name: "Bash",
-					tool_input: { command },
+					tool_input: { command, ...(workdir ? { workdir } : {}) },
 				});
 				if (scg && scg.decision === "block") return { block: true, reason: scg.reason };
 			} catch {

@@ -90,9 +90,23 @@ function extractClauseWrapperChdirs(toks) {
 				const fl = toks[k];
 				if (fl === "--") break;
 				if ((fl === "-d" || fl === "--chdir") && k + 1 < toks.length) { dirs.push(toks[++k]); continue; }
-				if (fl.startsWith("-d") && fl.length > 2) { dirs.push(fl.slice(2)); continue; }
 				if (fl.startsWith("--chdir=")) { dirs.push(fl.slice("--chdir=".length)); continue; }
-				if (/^(?:-x|-a|-p|-n|-u|-g|-c|-r|-N|-P|-I|-k|-O|-s|-R|--exec|--startas|--pidfile|--name|--user|--group|--chuid|--chroot|--nicelevel|--procsched|--iosched|--umask|--output|--signal|--retry)$/.test(fl)) { k++; continue; }
+				if (/^--(?:exec|startas|pidfile|name|user|group|chuid|chroot|nicelevel|procsched|iosched|umask|output|signal|retry)$/.test(fl)) { k++; continue; }
+				if (fl.startsWith("--")) continue;
+				if (fl.startsWith("-") && fl.length > 1) {
+					for (let j = 1; j < fl.length; j++) {
+						const ch = fl[j];
+						if (ch === "d") {
+							const val = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < toks.length ? toks[++k] : "");
+							if (val) dirs.push(val);
+							break;
+						}
+						if (/[xapnugcrNPIkOsR]/.test(ch)) {
+							if (j + 1 >= fl.length && k + 1 < toks.length) k++;
+							break;
+						}
+					}
+				}
 			}
 		} else if (h === "systemd-run") {
 			for (let k = idx + 1; k < toks.length; k++) {
@@ -218,16 +232,26 @@ function collectAllClauses(command) {
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
 						if (fl === "--") { execArgs = toks.slice(k + 1); break; }
-						if ((fl === "-x" || fl === "--exec") && k + 1 < toks.length) { execBin = toks[++k]; continue; }
+						if (fl === "--exec" && k + 1 < toks.length) { execBin = toks[++k]; continue; }
 						if (fl.startsWith("--exec=")) { execBin = fl.slice("--exec=".length); continue; }
-						if (/^-x.+/.test(fl)) { execBin = fl.slice(2); continue; }
-						if ((fl === "-a" || fl === "--startas") && k + 1 < toks.length) { startasBin = toks[++k]; continue; }
+						if (fl === "--startas" && k + 1 < toks.length) { startasBin = toks[++k]; continue; }
 						if (fl.startsWith("--startas=")) { startasBin = fl.slice("--startas=".length); continue; }
-						if (/^-a.+/.test(fl)) { startasBin = fl.slice(2); continue; }
-						if ((fl === "-d" || fl === "--chdir") && k + 1 < toks.length) { chdir = toks[++k]; continue; }
+						if (fl === "--chdir" && k + 1 < toks.length) { chdir = toks[++k]; continue; }
 						if (fl.startsWith("--chdir=")) { chdir = fl.slice("--chdir=".length); continue; }
-						if (/^-d.+/.test(fl)) { chdir = fl.slice(2); continue; }
-						if (/^(?:-p|-n|-u|-g|-c|-r|-N|-P|-I|-k|-O|-s|-R|--pidfile|--name|--user|--group|--chuid|--chroot|--nicelevel|--procsched|--iosched|--umask|--output|--signal|--retry)$/.test(fl)) { k++; continue; }
+						if (/^--(?:pidfile|name|user|group|chuid|chroot|nicelevel|procsched|iosched|umask|output|signal|retry)$/.test(fl)) { k++; continue; }
+						if (fl.startsWith("--")) continue;
+						if (fl.startsWith("-") && fl.length > 1) {
+							for (let j = 1; j < fl.length; j++) {
+								const ch = fl[j];
+								if (ch === "x") { execBin = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < toks.length ? toks[++k] : ""); break; }
+								if (ch === "a") { startasBin = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < toks.length ? toks[++k] : ""); break; }
+								if (ch === "d") { chdir = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < toks.length ? toks[++k] : ""); break; }
+								if (/[pnugcrNPIkOsR]/.test(ch)) {
+									if (j + 1 >= fl.length && k + 1 < toks.length) k++;
+									break;
+								}
+							}
+						}
 					}
 					const bins = [];
 					if (execBin) bins.push(execBin);
@@ -445,6 +469,21 @@ function collectAllClauses(command) {
 							if (pyAtt) { scriptPayloads.push(pyAtt[1]); continue; }
 							if (/^(?:-W|-X|-Q|--check-hash-based-pycs)$/.test(fl) && k + 1 < toks.length) { k++; continue; }
 						} else {
+							if (head === "deno" && fl === "eval") {
+								let evalIdx = k + 1;
+								while (evalIdx < toks.length) {
+									const evTok = toks[evalIdx];
+									if (evTok === "--") { evalIdx += 1; break; }
+									if (!/^--?[a-zA-Z]/.test(evTok)) break;
+									if (/^(?:--ext|--import-map|--config|-c|--lock|--preload|--conditions|--env-file)$/.test(evTok) && evalIdx + 1 < toks.length) {
+										evalIdx += 2;
+									} else {
+										evalIdx += 1;
+									}
+								}
+								if (evalIdx < toks.length) scriptPayloads.push(toks[evalIdx]);
+								break;
+							}
 							if ((/^(?:-e|-E|-r|-R|-p|--eval|--print)$/.test(fl) || /^-(?!-)[A-Za-z]*[eE]$/.test(fl)) && k + 1 < toks.length) {
 								scriptPayloads.push(toks[++k]);
 								continue;
@@ -476,7 +515,7 @@ function collectAllClauses(command) {
 					for (const rawCode of scriptPayloads) {
 						if (!rawCode) continue;
 						const code = foldSimpleStringConcats(rawCode);
-						const callWithArrayRe = /\b(?:execFileSync|execFile|spawnSync|spawn|fork)\s*\(\s*(?:'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)")\s*,\s*\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")(?:\s*,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*"))*)\s*\]/g;
+						const callWithArrayRe = /\b(?:execFileSync|execFile|spawnSync|spawn|fork|Deno\.Command)\s*\(\s*(?:'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)")\s*,\s*(?:\{[^}]*\bargs\s*:\s*)?\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")(?:\s*,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*"))*)\s*\]/g;
 						let cm;
 						while ((cm = callWithArrayRe.exec(code)) !== null) {
 							const bin = cm[1] !== undefined ? cm[1] : cm[2];
@@ -490,13 +529,13 @@ function collectAllClauses(command) {
 								visit(parts.map(shellQuoteTok).join(" "), depth + 1, clauseChdirs);
 							}
 						}
-						const arrayRe = /\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+)\]/g;
+						const arrayRe = /(?:\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+,?\s*)\]|\(\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+,?\s*)\))/g;
 						let am;
 						while ((am = arrayRe.exec(code)) !== null) {
 							const parts = [];
 							const itemRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
 							let im;
-							while ((im = itemRe.exec(am[1])) !== null) {
+							while ((im = itemRe.exec(am[1] !== undefined ? am[1] : am[2])) !== null) {
 								parts.push(im[1] !== undefined ? im[1] : im[2]);
 							}
 							if (parts.length > 0 && /(?:^|[\\/])(?:rm|gh|codex|claude|sh|bash|send(?:-cloud)?\.js|gcloud)$/i.test(parts[0])) {
@@ -743,8 +782,8 @@ function checkRmTokens(tokens, home, currentDir = "") {
 		const dd = args.indexOf("--");
 		const flagZone = dd >= 0 ? args.slice(0, dd) : args;
 		const flags = flagZone.filter((a) => a.startsWith("-"));
-		const recursive = flags.some((f) => /^--recursive$/.test(f) || /^-(?!-)[A-Za-z]*[rR][A-Za-z]*$/.test(f));
-		const forced = flags.some((f) => /^--force$/.test(f) || /^-(?!-)[A-Za-z]*f[A-Za-z]*$/.test(f));
+		const recursive = flags.some((f) => /^--recursive$/.test(f) || /^-(?:r|rec|recurs|recurse)$/i.test(f) || /^-(?!-)[A-Za-z]*[rR][A-Za-z]*$/.test(f));
+		const forced = flags.some((f) => /^--force$/.test(f) || /^-(?:fo|for|forc|force)$/i.test(f) || /^-(?!-)[A-Za-z]*f[A-Za-z]*$/.test(f));
 		if (!recursive) continue;
 		if (flags.some((f) => f === "--no-preserve-root")) {
 			return { reason: rootDeleteReason("--no-preserve-root") };
@@ -785,7 +824,7 @@ function checkRmTokens(tokens, home, currentDir = "") {
 function checkPwshRemoveItemTokens(tokens, home, currentDir = "") {
 	for (let i = 0; i < tokens.length; i++) {
 		const head = path.basename(tokens[i] || "").toLowerCase();
-		if (head !== "remove-item" && head !== "ri" && head !== "del" && head !== "erase" && head !== "rd" && head !== "rmdir") continue;
+		if (head !== "remove-item" && head !== "ri" && head !== "del" && head !== "erase" && head !== "rd" && head !== "rmdir" && head !== "rm") continue;
 		const args = tokens.slice(i + 1);
 		let recursive = false;
 		let forced = false;

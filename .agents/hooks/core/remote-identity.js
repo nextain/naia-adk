@@ -48,10 +48,68 @@ const GH_TIMEOUT_MS = 8000;
 /* Shell parsing (kept local so the core has no dependency on a host dir).   */
 
 function isPureEchoOrPrintf(text) {
-	const noSingle = String(text || "").replace(/'[^']*'/g, "''");
-	if (/`|\$\(/.test(noSingle)) return false;
-	const stripped = noSingle.replace(/"(?:\\.|[^"\\])*"/g, '""');
-	return /^\s*(?:echo|printf)\s/.test(stripped) && !/[|;&\r\n]/.test(stripped);
+	const src = String(text || "");
+	let stripped = "";
+	let inSingle = false;
+	let inDouble = false;
+	let escaped = false;
+	for (let i = 0; i < src.length; i++) {
+		const ch = src[i];
+		if (inSingle) {
+			if (ch === "'") {
+				inSingle = false;
+				stripped += "''";
+			}
+			continue;
+		}
+		if (inDouble) {
+			if (escaped) {
+				escaped = false;
+				continue;
+			}
+			if (ch === "\\") {
+				escaped = true;
+				continue;
+			}
+			if (ch === "`" || (ch === "$" && src[i + 1] === "(")) {
+				return false;
+			}
+			if (ch === '"') {
+				inDouble = false;
+				stripped += '""';
+			}
+			continue;
+		}
+		if (escaped) {
+			escaped = false;
+			stripped += " ";
+			continue;
+		}
+		if (ch === "\\") {
+			escaped = true;
+			continue;
+		}
+		if (ch === "'") {
+			inSingle = true;
+			continue;
+		}
+		if (ch === '"') {
+			inDouble = true;
+			continue;
+		}
+		if (ch === "`" || (ch === "$" && src[i + 1] === "(") || ((ch === "<" || ch === ">") && src[i + 1] === "(")) {
+			return false;
+		}
+		if (ch === "|" || ch === ";" || ch === "&" || ch === "\r" || ch === "\n") {
+			return false;
+		}
+		if (ch === "#" && (i === 0 || /\s/.test(src[i - 1]))) {
+			break;
+		}
+		stripped += ch;
+	}
+	if (inSingle || inDouble) return false;
+	return /^\s*(?:echo|printf)\s/.test(stripped);
 }
 
 function shellClauses(command) {
@@ -118,7 +176,22 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
 						clauseChdir = combineChdir(clauseChdir, fl.slice("--chdir=".length));
 						continue;
 					}
-					if (/^(?:-u|--unset|-S|--split-string|-a|--argv0)$/.test(fl)) { k++; continue; }
+					if ((fl === "-S" || fl === "--split-string" || /^-(?!-)[A-Za-z0]*S$/.test(fl)) && k + 1 < tokens.length) {
+						const splitPayload = tokens[++k];
+						if (splitPayload) out.push(...collectClausesWithChdir(splitPayload, clauseChdir, depth + 1));
+						continue;
+					}
+					if (fl.startsWith("--split-string=")) {
+						const splitPayload = fl.slice("--split-string=".length);
+						if (splitPayload) out.push(...collectClausesWithChdir(splitPayload, clauseChdir, depth + 1));
+						continue;
+					}
+					const gluedSplit = fl.match(/^-(?!-)[A-Za-z0]*S([\s\S]+)$/);
+					if (gluedSplit) {
+						out.push(...collectClausesWithChdir(gluedSplit[1], clauseChdir, depth + 1));
+						continue;
+					}
+					if (/^(?:-u|--unset|-a|--argv0)$/.test(fl)) { k++; continue; }
 					if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
 				}
 			} else if (head === "sudo") {
@@ -144,6 +217,16 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
 			if (SHELL_RUNNER_RE.test(tokens[i])) {
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
+					if (/^\d*<<<$/.test(fl) && k + 1 < tokens.length) {
+						out.push(...collectClausesWithChdir(tokens[k + 1], clauseChdir, depth + 1));
+						k++;
+						continue;
+					}
+					const gluedHere = fl.match(/^\d*<<<([\s\S]+)$/);
+					if (gluedHere) {
+						out.push(...collectClausesWithChdir(gluedHere[1], clauseChdir, depth + 1));
+						continue;
+					}
 					if (fl === "--") break;
 					if (/^-(?!-)[A-Za-z]*c$/.test(fl) || fl === "--command") {
 						let start = k + 1;
@@ -447,17 +530,86 @@ function visibilityEscalation(entry, actualSlug) {
  * being written through `cat <<EOF` cannot be mistaken for commands. Only the
  * command line that introduces the heredoc is kept.
  */
+function findUnquotedHeredocs(line) {
+	const found = [];
+	let inSingle = false;
+	let inDouble = false;
+	let escaped = false;
+	for (let i = 0; i < line.length; i++) {
+		const ch = line[i];
+		if (inSingle) {
+			if (ch === "'") inSingle = false;
+			continue;
+		}
+		if (inDouble) {
+			if (escaped) { escaped = false; continue; }
+			if (ch === "\\") { escaped = true; continue; }
+			if (ch === '"') inDouble = false;
+			continue;
+		}
+		if (escaped) { escaped = false; continue; }
+		if (ch === "\\") { escaped = true; continue; }
+		if (ch === "'") { inSingle = true; continue; }
+		if (ch === '"') { inDouble = true; continue; }
+		if (ch === "#" && (i === 0 || /[\s;|&(]/.test(line[i - 1]))) break;
+		if (ch === "<" && line[i + 1] === "<" && line[i + 2] !== "<" && line[i - 1] !== "<") {
+			let j = i + 2;
+			const stripTabs = line[j] === "-";
+			if (stripTabs) j++;
+			while (j < line.length && (line[j] === " " || line[j] === "\t")) j++;
+			let delim = "";
+			const q = line[j];
+			if (q === "'" || q === '"') {
+				j++;
+				while (j < line.length && line[j] !== q) {
+					delim += line[j++];
+				}
+				if (line[j] === q) j++;
+			} else {
+				while (j < line.length && !/[\s;|&<>()]/.test(line[j])) {
+					if (line[j] === "\\" && j + 1 < line.length) j++;
+					delim += line[j++];
+				}
+			}
+			if (delim) {
+				found.push({ delim, stripTabs });
+				i = j - 1;
+			}
+		}
+	}
+	return found;
+}
+
 function stripHeredocs(command) {
 	const lines = String(command || "").split("\n");
 	const out = [];
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
 		out.push(line);
-		const match = line.match(/<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/);
-		if (!match) continue;
-		const terminator = match[2];
-		for (i += 1; i < lines.length; i++) {
-			if (lines[i].replace(/^\t+/, "") === terminator) break;
+		const heredocs = findUnquotedHeredocs(line);
+		if (!heredocs.length) continue;
+		const lineClauses = collectClausesWithChdir(line);
+		const lineFeedsShell = lineClauses.some(({ tokens }) =>
+			tokens.some((tok) => SHELL_RUNNER_RE.test(tok)),
+		);
+		const shellChdir = lineClauses.find(({ chdir }) => chdir)?.chdir || null;
+		for (const hd of heredocs) {
+			const bodyLines = [];
+			for (i += 1; i < lines.length; i++) {
+				const candidate = hd.stripTabs ? lines[i].replace(/^\t+/, "") : lines[i];
+				if (candidate.replace(/\r$/, "") === hd.delim) break;
+				bodyLines.push(lines[i]);
+			}
+			if (lineFeedsShell && bodyLines.length) {
+				const body = bodyLines.join("\n");
+				if (shellChdir) {
+					const qDir = `'${String(shellChdir).replace(/'/g, "'\\''")}'`;
+					const qBody = `'${body.replace(/'/g, "'\\''")}'`;
+					out.push(`env -C ${qDir} sh -c ${qBody}`);
+				} else {
+					out.push(body);
+				}
+			}
 		}
 	}
 	return out.join("\n");

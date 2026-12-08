@@ -595,16 +595,41 @@ function expandClause(tokens, depth = 0, inherited = []) {
 				while (k < t.length) {
 					const fl = t[k];
 					if (fl === "--") { tail = t.slice(k + 1); break; }
-					if ((fl === "-x" || fl === "--exec") && k + 1 < t.length) { execBin = t[k + 1]; k += 2; continue; }
+					if (fl === "--exec" && k + 1 < t.length) { execBin = t[k + 1]; k += 2; continue; }
 					if (fl.startsWith("--exec=")) { execBin = fl.slice("--exec=".length); k++; continue; }
-					if (/^-x.+/.test(fl)) { execBin = fl.slice(2); k++; continue; }
-					if ((fl === "-a" || fl === "--startas") && k + 1 < t.length) { startasBin = t[k + 1]; k += 2; continue; }
+					if (fl === "--startas" && k + 1 < t.length) { startasBin = t[k + 1]; k += 2; continue; }
 					if (fl.startsWith("--startas=")) { startasBin = fl.slice("--startas=".length); k++; continue; }
-					if (/^-a.+/.test(fl)) { startasBin = fl.slice(2); k++; continue; }
-					if ((fl === "-d" || fl === "--chdir") && k + 1 < t.length) { envChdirs.push(t[k + 1]); k += 2; continue; }
+					if (fl === "--chdir" && k + 1 < t.length) { envChdirs.push(t[k + 1]); k += 2; continue; }
 					if (fl.startsWith("--chdir=")) { envChdirs.push(fl.slice("--chdir=".length)); k++; continue; }
-					if (/^-d.+/.test(fl)) { envChdirs.push(fl.slice(2)); k++; continue; }
-					if (VALUE_OPTS["start-stop-daemon"].test(fl) && k + 1 < t.length) { k += 2; continue; }
+					if (VALUE_OPTS["start-stop-daemon"].test(fl) && fl.startsWith("--") && k + 1 < t.length) { k += 2; continue; }
+					if (fl.startsWith("--")) { k++; continue; }
+					if (fl.startsWith("-") && fl.length > 1) {
+						let advance = 1;
+						for (let j = 1; j < fl.length; j++) {
+							const ch = fl[j];
+							if (ch === "x") {
+								if (j + 1 < fl.length) execBin = fl.slice(j + 1);
+								else if (k + 1 < t.length) { execBin = t[k + 1]; advance = 2; }
+								break;
+							}
+							if (ch === "a") {
+								if (j + 1 < fl.length) startasBin = fl.slice(j + 1);
+								else if (k + 1 < t.length) { startasBin = t[k + 1]; advance = 2; }
+								break;
+							}
+							if (ch === "d") {
+								if (j + 1 < fl.length) envChdirs.push(fl.slice(j + 1));
+								else if (k + 1 < t.length) { envChdirs.push(t[k + 1]); advance = 2; }
+								break;
+							}
+							if (/[pnugcrNPIkOsR]/.test(ch)) {
+								if (j + 1 >= fl.length && k + 1 < t.length) advance = 2;
+								break;
+							}
+						}
+						k += advance;
+						continue;
+					}
 					k++;
 				}
 				const primaryBin = startasBin || execBin;

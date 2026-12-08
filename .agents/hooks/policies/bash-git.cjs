@@ -240,13 +240,23 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
 					if (fl === "--") { execArgs = tokens.slice(k + 1); break; }
-					if ((fl === "-x" || fl === "--exec") && k + 1 < tokens.length) { execBin = tokens[++k]; continue; }
+					if (fl === "--exec" && k + 1 < tokens.length) { execBin = tokens[++k]; continue; }
 					if (fl.startsWith("--exec=")) { execBin = fl.slice("--exec=".length); continue; }
-					if (/^-x.+/.test(fl)) { execBin = fl.slice(2); continue; }
-					if ((fl === "-a" || fl === "--startas") && k + 1 < tokens.length) { startasBin = tokens[++k]; continue; }
+					if (fl === "--startas" && k + 1 < tokens.length) { startasBin = tokens[++k]; continue; }
 					if (fl.startsWith("--startas=")) { startasBin = fl.slice("--startas=".length); continue; }
-					if (/^-a.+/.test(fl)) { startasBin = fl.slice(2); continue; }
-					if (/^(?:-d|-p|-n|-u|-g|-c|-r|-N|-P|-I|-k|-O|-s|-R|--chdir|--pidfile|--name|--user|--group|--chuid|--chroot|--nicelevel|--procsched|--iosched|--umask|--output|--signal|--retry)$/.test(fl)) { k++; continue; }
+					if (/^--(?:chdir|pidfile|name|user|group|chuid|chroot|nicelevel|procsched|iosched|umask|output|signal|retry)$/.test(fl)) { k++; continue; }
+					if (fl.startsWith("--")) continue;
+					if (fl.startsWith("-") && fl.length > 1) {
+						for (let j = 1; j < fl.length; j++) {
+							const ch = fl[j];
+							if (ch === "x") { execBin = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < tokens.length ? tokens[++k] : ""); break; }
+							if (ch === "a") { startasBin = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < tokens.length ? tokens[++k] : ""); break; }
+							if (/[dpnugcrNPIkOsR]/.test(ch)) {
+								if (j + 1 >= fl.length && k + 1 < tokens.length) k++;
+								break;
+							}
+						}
+					}
 				}
 				const bins = [];
 				if (execBin) bins.push(execBin);
@@ -462,6 +472,21 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 						if (pyAtt) { scriptPayloads.push(pyAtt[1]); continue; }
 						if (/^(?:-W|-X|-Q|--check-hash-based-pycs)$/.test(fl) && k + 1 < tokens.length) { k++; continue; }
 					} else {
+						if (head === "deno" && fl === "eval") {
+							let evalIdx = k + 1;
+							while (evalIdx < tokens.length) {
+								const evTok = tokens[evalIdx];
+								if (evTok === "--") { evalIdx += 1; break; }
+								if (!/^--?[a-zA-Z]/.test(evTok)) break;
+								if (/^(?:--ext|--import-map|--config|-c|--lock|--preload|--conditions|--env-file)$/.test(evTok) && evalIdx + 1 < tokens.length) {
+									evalIdx += 2;
+								} else {
+									evalIdx += 1;
+								}
+							}
+							if (evalIdx < tokens.length) scriptPayloads.push(tokens[evalIdx]);
+							break;
+						}
 						if ((/^(?:-e|-E|-r|-R|-p|--eval|--print)$/.test(fl) || /^-(?!-)[A-Za-z]*[eE]$/.test(fl)) && k + 1 < tokens.length) {
 							scriptPayloads.push(tokens[++k]);
 							continue;
@@ -502,7 +527,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 							.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*\+\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
 							.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*\+\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1$2"');
 					}
-					const callWithArrayRe = /\b(?:execFileSync|execFile|spawnSync|spawn|fork)\s*\(\s*(?:'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)")\s*,\s*\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")(?:\s*,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*"))*)\s*\]/g;
+					const callWithArrayRe = /\b(?:execFileSync|execFile|spawnSync|spawn|fork|Deno\.Command)\s*\(\s*(?:'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)")\s*,\s*(?:\{[^}]*\bargs\s*:\s*)?\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")(?:\s*,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*"))*)\s*\]/g;
 					let cm;
 					while ((cm = callWithArrayRe.exec(code)) !== null) {
 						const bin = cm[1] !== undefined ? cm[1] : cm[2];
@@ -516,13 +541,13 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 							results.push(...gitInvocationsSingle(parts.map(gitShellQuoteTok).join(" "), subcommand, depth + 1));
 						}
 					}
-					const arrayRe = /\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+)\]/g;
+					const arrayRe = /(?:\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+,?\s*)\]|\(\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+,?\s*)\))/g;
 					let am;
 					while ((am = arrayRe.exec(code)) !== null) {
 						const parts = [];
 						const itemRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
 						let im;
-						while ((im = itemRe.exec(am[1])) !== null) {
+						while ((im = itemRe.exec(am[1] !== undefined ? am[1] : am[2])) !== null) {
 							parts.push(im[1] !== undefined ? im[1] : im[2]);
 						}
 						if (parts.length > 0 && /(?:^|[\\/])git(?:\.exe)?$/i.test(parts[0])) {
@@ -600,7 +625,9 @@ function currentBranchOf(opts, target = {}) {
 	if (opts && typeof opts.currentBranch === "string") return opts.currentBranch;
 	try {
 		const { execFileSync } = require("child_process");
-		const base = (opts && opts.cwd) || process.cwd();
+		const rawBase = (opts && opts.cwd) || process.cwd();
+		const workdir = opts && opts.tool_input && typeof opts.tool_input.workdir === "string" ? opts.tool_input.workdir.trim() : "";
+		const base = workdir ? path.resolve(rawBase, workdir) : rawBase;
 		const gitArgs = [];
 		if (target.gitDir) gitArgs.push("--git-dir", path.resolve(target.dir || base, target.gitDir));
 		if (target.workTree) gitArgs.push("--work-tree", path.resolve(target.dir || base, target.workTree));

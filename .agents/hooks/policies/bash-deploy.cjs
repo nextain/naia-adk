@@ -21,7 +21,7 @@ const POLICY_SCOPE_ENTERED=Symbol("registered policy scope");
  * @param opts.deployDir REQUIRED — host config dir (adapter passes
  *   path.resolve(its __dirname,"..","deploy")).
  */
-async function deploy(command, data, opts) {
+function deployCore(command, data, opts) {
 	const DEPLOY_DIR = (opts && opts.deployDir) || path.resolve(__dirname, "..", "..", "..", ".claude", "deploy");
 	const AUDIT_PATH = process.env.DEPLOY_AUDIT_PATH || path.join(DEPLOY_DIR, "audit.jsonl");
 	const loadJSON = (fp, fb) => { try { return JSON.parse((opts?.policyData?.get(fp) || fs.readFileSync(fp)).toString("utf8")); } catch { return fb; } };
@@ -413,48 +413,75 @@ async function deploy(command, data, opts) {
 			pendingLegacy.push(mr.legacyApproved);
 			continue;
 		}
+		if (opts && opts.syncOnly) return { __asyncRequired: true };
 		hadPlanEvaluation = true;
-		const prodServices = mr.unique.map((h) => h.service);
-		const runText = [...new Set(mr.hits.map((h) => h.clause).filter(Boolean))].join(" ; ") || command;
-		const gateConfigInfo = loadDeployGateConfig(mr.root);
-		const gateConfig = (gateConfigInfo && gateConfigInfo.config) || {};
-		const evaluation = {
-			command,
-			cwd,
-			services: prodServices,
-			sessionId,
-			transcriptPath: data && data.transcript_path,
-			root: mr.root,
-			approverId: (gateConfig.approver && gateConfig.approver.discordUserId) || (mr.config.approver && mr.config.approver.discordUserId),
-			readiness: (planBinding) => assessReadiness(prodServices, { root: mr.root, auditPath: AUDIT_PATH, command: runText, cwd, planBinding }),
-			readinessTemplate: READINESS_TEMPLATE,
-			fileRefs: () => deployPlan.referencedFiles(command, cwd),
-		};
-		const res = opts?.withPlanScope ? await opts.withPlanScope(evaluation, ctx => deployPlan.evaluate(ctx)) : await deployPlan.evaluate(evaluation);
-		appendAudit({ ...(res.audit || {}), services: prodServices, session: sessionId, command: command.substring(0, 300) });
-		if (!res.allow) return { reason: res.reason };
-		if (res.notice) notices.push(res.notice);
+		break;
 	}
 
-	if (!hadPlanEvaluation) {
-		const baselineBlock = blockOnBaseline();
-		if (baselineBlock) return baselineBlock;
-	}
-
-	for (const { approvalsPath, project, approval } of pendingLegacy) {
-		appendAudit({
-			event: "executed", project: project || "unknown", session: sessionId,
-			command: stripped.substring(0, 200), original_command: command.substring(0, 200),
-			approved_by: approval.approved_by, approval_expires: approval.expires_at,
-		});
-		if (approval.single_use) {
-			consumeApproval(approvalsPath, project, approval.approved_at);
-			appendAudit({ event: "approval_consumed", project: project || "unknown", single_use: true });
+	const finishSync = () => {
+		if (!hadPlanEvaluation) {
+			const baselineBlock = blockOnBaseline();
+			if (baselineBlock) return baselineBlock;
 		}
-	}
-	for (const notice of notices) process.stderr.write(`${notice}\n`);
-	return null;
+		for (const { approvalsPath, project, approval } of pendingLegacy) {
+			appendAudit({
+				event: "executed", project: project || "unknown", session: sessionId,
+				command: stripped.substring(0, 200), original_command: command.substring(0, 200),
+				approved_by: approval.approved_by, approval_expires: approval.expires_at,
+			});
+			if (approval.single_use) {
+				consumeApproval(approvalsPath, project, approval.approved_at);
+				appendAudit({ event: "approval_consumed", project: project || "unknown", single_use: true });
+			}
+		}
+		for (const notice of notices) process.stderr.write(`${notice}\n`);
+		return null;
+	};
+
+	if (!hadPlanEvaluation) return finishSync();
+
+	return (async () => {
+		pendingLegacy.length = 0;
+		for (const mr of matchedRoots) {
+			if (mr.legacyBlock) {
+				appendAudit(mr.legacyBlock.audit);
+				return { reason: mr.legacyBlock.reason };
+			}
+			if (mr.legacyApproved) {
+				pendingLegacy.push(mr.legacyApproved);
+				continue;
+			}
+			const prodServices = mr.unique.map((h) => h.service);
+			const runText = [...new Set(mr.hits.map((h) => h.clause).filter(Boolean))].join(" ; ") || command;
+			const gateConfigInfo = loadDeployGateConfig(mr.root);
+			const gateConfig = (gateConfigInfo && gateConfigInfo.config) || {};
+			const evaluation = {
+				command,
+				cwd,
+				services: prodServices,
+				sessionId,
+				transcriptPath: data && data.transcript_path,
+				root: mr.root,
+				approverId: (gateConfig.approver && gateConfig.approver.discordUserId) || (mr.config.approver && mr.config.approver.discordUserId),
+				readiness: (planBinding) => assessReadiness(prodServices, { root: mr.root, auditPath: AUDIT_PATH, command: runText, cwd, planBinding }),
+				readinessTemplate: READINESS_TEMPLATE,
+				fileRefs: () => deployPlan.referencedFiles(command, cwd),
+			};
+			const res = opts?.withPlanScope ? await opts.withPlanScope(evaluation, ctx => deployPlan.evaluate(ctx)) : await deployPlan.evaluate(evaluation);
+			appendAudit({ ...(res.audit || {}), services: prodServices, session: sessionId, command: command.substring(0, 300) });
+			if (!res.allow) return { reason: res.reason };
+			if (res.notice) notices.push(res.notice);
+		}
+		return finishSync();
+	})();
 }
 
+async function deploy(command, data, opts) {
+	return await deployCore(command, data, opts);
+}
 
-module.exports={deploy};
+function deploySync(command, data, opts) {
+	return deployCore(command, data, { ...(opts || {}), syncOnly: true });
+}
+
+module.exports={deploy, deploySync};
