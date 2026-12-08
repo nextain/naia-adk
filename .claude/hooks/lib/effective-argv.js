@@ -168,11 +168,6 @@ function parseShellClauses(command) {
 	};
 	for (let n = 0; n < lex.length; n++) {
 		const t = lex[n];
-		if (t.value === "[[" && commandPosition) {
-			const end = lex.findIndex((v,k) => k > n && v.value === "]]");
-			if (end < 0) break;
-			hide(t.start,lex[end].end); n = end; commandPosition = false; continue;
-		}
 		const current = cases.at(-1);
 		if (current?.phase === "head") {
 			if (t.value === "in") { hide(current.start,t.end); current.phase = "pattern"; current.start = t.end; current.end=patternEnd(t.end); commandPosition = true; }
@@ -183,6 +178,11 @@ function parseShellClauses(command) {
 			if (t.value === ")" && t.start === current.end) { hide(current.start,t.end); current.phase = "body"; commandPosition = true; continue; }
 			if (!t.op || t.value === "(") commandPosition = false;
 			continue;
+		}
+		if (t.value === "[[" && commandPosition) {
+			const end = lex.findIndex((v,k) => k > n && v.value === "]]");
+			if (end < 0) break;
+			hide(t.start,lex[end].end); n = end; commandPosition = false; continue;
 		}
 		if (t.value === "case" && commandPosition) { cases.push({phase:"head",start:t.start}); continue; }
 		if (t.value === "esac" && current && commandPosition) { cases.pop(); commandPosition = true; continue; }

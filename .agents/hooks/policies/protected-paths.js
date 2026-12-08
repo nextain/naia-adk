@@ -398,7 +398,15 @@ function scanCommand(command, cwd, root, list, depth) {
 				if (hit) return hit;
 				continue;
 			}
-			if (spaced && (prose || PROSE_OPTION.test(tokens[i - 1] || "") || /^--[a-z-]+=/.test(tok) && PROSE_OPTION.test(tok))) continue;
+			if (spaced && (prose || PROSE_OPTION.test(tokens[i - 1] || "") || /^--[a-z-]+=/.test(tok) && PROSE_OPTION.test(tok))) {
+				if (core.extractExecutableSubstitutions && (tok.includes("$(") || tok.includes("`"))) {
+					for (const sub of core.extractExecutableSubstitutions(tok)) {
+						const hit = scanCommand(sub, here, root, list, depth + 1);
+						if (hit) return hit;
+					}
+				}
+				continue;
+			}
 			for (const entry of list) if (matchesEntry(tok, here, root, entry)) return entry;
 		}
 	}

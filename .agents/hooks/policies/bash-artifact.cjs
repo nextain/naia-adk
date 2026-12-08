@@ -36,19 +36,22 @@ function uncommittedArtifact(command, data, opts) {
 	let prevSep = "";
 	let pipedEchoStrings = [];
 	let pipedScriptCandidates = [];
+	let pipedHeredocBodies = [];
 
 	for (const seg of segments) {
 		const rawTokens = tokenizeSegment(seg.text);
 		const { tokens: unwrapped, openParens, closeParens } = unwrapGroupingTokens(rawTokens);
 		for (let p = 0; p < openParens; p++) cwdStack.push(effectiveCwd);
 
-		const finishSegment = (nextEchoStrings = [], nextScriptCandidates = []) => {
+		const finishSegment = (nextEchoStrings = [], nextScriptCandidates = [], nextHeredocs = null) => {
 			for (let p = 0; p < closeParens; p++) {
 				if (cwdStack.length > 0) effectiveCwd = cwdStack.pop();
 			}
 			prevSep = seg.sep;
 			pipedEchoStrings = seg.sep === "|" ? nextEchoStrings : [];
 			pipedScriptCandidates = seg.sep === "|" ? nextScriptCandidates : [];
+			const segHeredocs = nextHeredocs !== null ? nextHeredocs : (Array.isArray(seg.heredocs) ? seg.heredocs : []);
+			pipedHeredocBodies = seg.sep === "|" ? segHeredocs : [];
 		};
 
 		if (unwrapped.length === 0) {
@@ -198,6 +201,26 @@ function uncommittedArtifact(command, data, opts) {
 					opts,
 				);
 				if (nested) return nested;
+			}
+			if (extracted.stdinProgram && prevSep === "|" && pipedHeredocBodies.length > 0) {
+				for (const hdBody of pipedHeredocBodies) {
+					const nested = uncommittedArtifact(
+						hdBody,
+						{ ...(data || {}), cwd: effectiveCwd },
+						opts,
+					);
+					if (nested) return nested;
+				}
+			}
+			if (extracted.stdinProgram && Array.isArray(seg.heredocs) && seg.heredocs.length > 0) {
+				for (const hdBody of seg.heredocs) {
+					const nested = uncommittedArtifact(
+						hdBody,
+						{ ...(data || {}), cwd: effectiveCwd },
+						opts,
+					);
+					if (nested) return nested;
+				}
 			}
 			if (extracted.stdinProgram) {
 				inlineOrStdinToCheck.push({

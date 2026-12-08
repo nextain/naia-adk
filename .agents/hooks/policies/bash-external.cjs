@@ -23,6 +23,52 @@ function collectAllClauses(command) {
 					visit(toks.slice(i + 1).join(" "), depth + 1);
 					break;
 				}
+				if (head === "env") {
+					for (let k = i + 1; k < toks.length; k++) {
+						const fl = toks[k];
+						if (fl === "--") break;
+						const splitM = fl.match(/^(?:-[A-Za-z0]*S(.*)|--split-string(?:=(.*))?)$/);
+						if (splitM) {
+							const inline = splitM[1] || splitM[2] || "";
+							const splitStr = inline || (k + 1 < toks.length ? toks[k + 1] : "");
+							if (splitStr) visit(splitStr, depth + 1);
+							break;
+						}
+						if (/^(?:-u|--unset|-C|--chdir|-a|--argv0)$/.test(fl)) { k++; continue; }
+						if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
+					}
+					continue;
+				}
+				if (head === "flock") {
+					for (let k = i + 1; k < toks.length; k++) {
+						const fl = toks[k];
+						if (fl === "--") break;
+						if ((fl === "-c" || fl === "--command") && k + 1 < toks.length) {
+							visit(toks[k + 1], depth + 1);
+							break;
+						}
+						if (fl.startsWith("--command=")) {
+							visit(fl.slice("--command=".length), depth + 1);
+							break;
+						}
+					}
+					continue;
+				}
+				if (head === "script") {
+					for (let k = i + 1; k < toks.length; k++) {
+						const fl = toks[k];
+						if (fl === "--") break;
+						if ((/^-[A-Za-z]*c$/.test(fl) || fl === "--command") && k + 1 < toks.length) {
+							visit(toks[k + 1], depth + 1);
+							break;
+						}
+						if (fl.startsWith("--command=")) {
+							visit(fl.slice("--command=".length), depth + 1);
+							break;
+						}
+					}
+					continue;
+				}
 				if (/^(?:sh|bash|rbash|zsh|dash|ksh|fish|ash|pwsh|powershell|cmd)$/.test(head)) {
 					let foundInline = false;
 					for (let k = i + 1; k < toks.length; k++) {
@@ -50,11 +96,17 @@ function collectAllClauses(command) {
 						}
 					}
 					if (!foundInline && cIdx > 0) {
-						const prevToks = Array.from(clauses[cIdx - 1]).map((t) => String(t)).filter(Boolean);
+						const prevClause = clauses[cIdx - 1];
+						const prevToks = Array.from(prevClause).map((t) => String(t)).filter(Boolean);
 						const prevHead = path.basename(prevToks[0] || "").toLowerCase();
 						if (prevHead === "echo" || prevHead === "printf") {
 							const payload = prevToks.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
 							if (payload) visit(payload, depth + 1);
+						}
+						if (Array.isArray(prevClause.heredocs) && prevClause.heredocs.length > 0) {
+							for (const hdBody of prevClause.heredocs) {
+								visit(String(hdBody || ""), depth + 1);
+							}
 						}
 					}
 				}
@@ -82,24 +134,50 @@ function emailSend(command) {
 		if (sendScriptIdx >= 0) {
 			const sub = String(tokens[sendScriptIdx + 1] || "");
 			if (sub === "preview" || sub === "test") continue;
-			if (sub === "send" && tokens.includes("--test-only")) continue;
+			if (sub === "send") {
+				const BOOL_SEND_FLAGS = new Set(["--test-only", "--dry-run", "--verbose", "-v", "--quiet", "-q", "--yes", "-y", "--force", "-f", "--json", "--debug"]);
+				let hasRealTestOnly = false;
+				for (let k = sendScriptIdx + 2; k < tokens.length; k++) {
+					const tok = tokens[k];
+					if (tok === "--") break;
+					if (tok === "--test-only") {
+						const prev = k > sendScriptIdx + 2 ? tokens[k - 1] : "";
+						const prevTakesVal = prev.startsWith("-") && !prev.includes("=") && !BOOL_SEND_FLAGS.has(prev);
+						if (!prevTakesVal) { hasRealTestOnly = true; break; }
+					}
+				}
+				if (hasRealTestOnly) continue;
+			}
 		}
 		if (tokens.some((t, idx) => idx <= 3 && /(?:^|[\\/])check-replies\.js$/i.test(t))) continue;
 		const gcloudIdx = tokens.findIndex((t, idx) => idx <= 3 && /(?:^|[\\/])gcloud(?:\.cmd|\.exe)?$/i.test(t));
+		let normalizedGcloudCmd = "";
 		if (gcloudIdx >= 0) {
+			const GCLOUD_VALUE_FLAGS = new Set([
+				"--account", "--billing-project", "--configuration", "--flags-file",
+				"--flatten", "--format", "--impersonate-service-account", "--project",
+				"--trace-token", "--verbosity", "--region", "--zone", "--location",
+				"--filter", "--limit", "--page-size", "--sort-by", "--uri",
+				"--args", "--command", "--tasks", "--task-timeout", "--update-env-vars",
+				"--schedule", "--time-zone", "--description", "--http-method",
+				"--message-body", "--headers", "--oidc-service-account-email",
+			]);
 			const gPos = [];
-			for (let i = gcloudIdx + 1; i < tokens.length && gPos.length < 5; i++) {
+			for (let i = gcloudIdx + 1; i < tokens.length && gPos.length < 6; i++) {
 				const a = tokens[i];
 				if (a === "--") break;
+				if (a.includes("=")) continue;
+				if (GCLOUD_VALUE_FLAGS.has(a)) { i += 1; continue; }
 				if (a.startsWith("-")) continue;
 				gPos.push(a);
 			}
+			normalizedGcloudCmd = ["gcloud", ...gPos].join(" ");
 			if (gPos.includes("press-release-test") && !gPos.includes("press-release-send")) continue;
 			if (gPos.some((p) => p === "describe" || p === "logs" || p === "list")) continue;
 			if (gPos[0] === "scheduler" && gPos.some((p) => p === "pause" || p === "delete" || p === "describe")) continue;
 		}
 		for (const p of SEND_PATTERNS) {
-			if (p.pattern.test(cmd)) {
+			if (p.pattern.test(cmd) || (normalizedGcloudCmd && p.pattern.test(normalizedGcloudCmd))) {
 				return {
 					reason:
 						`[Harness] 외부 이메일 발송 차단: \`${p.label}\`\n\n` +
@@ -151,19 +229,30 @@ function prGuard(command, data) {
 		const head = path.basename(tokens[0] || "").toLowerCase();
 		if (head === "echo" || head === "printf") continue;
 		const clauseText = tokens.join(" ");
+		const ghIdx = tokens.findIndex((t) => /(?:^|[\\/])gh(?:\.exe)?$/i.test(t));
+		const ghArgs = ghIdx >= 0 ? tokens.slice(ghIdx + 1) : [];
+		const ghPositional = [];
+		for (let i = 0; i < ghArgs.length; i++) {
+			const a = ghArgs[i];
+			if (a === "--") break;
+			if ((a === "-R" || a === "--repo" || a === "--hostname") && i + 1 < ghArgs.length) {
+				i += 1;
+				continue;
+			}
+			if (a.startsWith("-")) continue;
+			ghPositional.push(a);
+			if (ghPositional.length >= 2) break;
+		}
 		// Branch-protection bypass: `gh pr merge --admin` (flag position free, `--admin=true` too) and
 		// the REST merge endpoint (`gh api -X PUT .../pulls/N/merge`) skip the protection a PR merge must respect.
-		if ((/\bgh\b[^\n]*\bpr\s+merge\b/.test(clauseText) && /(?:^|\s)--admin(?:=\S*)?(?:\s|$)/.test(clauseText))
+		if (((ghPositional[0] === "pr" && ghPositional[1] === "merge" || /\bgh\b[^\n]*\bpr\s+merge\b/.test(clauseText)) && /(?:^|\s)--admin(?:=\S*)?(?:\s|$)/.test(clauseText))
 			|| (/\bgh\s+api\b/.test(clauseText) && /\/pulls\/\d+\/merge\b/.test(clauseText))) {
 			return { reason: "[Guard] 관리자 우회 병합 차단 (gh pr merge --admin / gh api .../merge)\n보호 가지의 필수 검사·리뷰를 건너뛰는 병합입니다. --admin 없이 병합하거나 저장소 메인테이너가 직접 실행하세요." };
 		}
-		const ghIdx = tokens.findIndex((t) => /(?:^|[\\/])gh(?:\.exe)?$/i.test(t));
 		if (ghIdx < 0) continue;
-		const ghArgs = tokens.slice(ghIdx + 1);
-		const isWrite = WRITE_SUBCOMMANDS.some(([group, action]) => {
-			const gIdx = ghArgs.indexOf(group);
-			return gIdx >= 0 && ghArgs[gIdx + 1] === action;
-		});
+		const isWrite = WRITE_SUBCOMMANDS.some(([group, action]) =>
+			ghPositional[0] === group && ghPositional[1] === action,
+		);
 		if (!isWrite) continue;
 		const repos = [];
 		for (let i = 0; i < ghArgs.length; i++) {

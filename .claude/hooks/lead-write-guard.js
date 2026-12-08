@@ -283,6 +283,33 @@ function splitScriptStatements(src) {
 			i = end < 0 ? src.length - 1 : end + 1;
 			continue;
 		}
+		if (ch === "/") {
+			const trimmed = cur.trimEnd();
+			const canStartRegex = !trimmed
+				|| /[=([{,;:!&|?+\-*%^~<>\n\r]$/.test(trimmed)
+				|| /(?:^|[^A-Za-z0-9_$])(?:return|case|throw|in|of|typeof|void|delete|new|else|do)$/.test(trimmed);
+			if (canStartRegex) {
+				let j = i + 1;
+				let inClass = false;
+				let closed = false;
+				while (j < src.length && src[j] !== "\n" && src[j] !== "\r") {
+					if (src[j] === "\\" && j + 1 < src.length && src[j + 1] !== "\n" && src[j + 1] !== "\r") {
+						j += 2;
+						continue;
+					}
+					if (src[j] === "[" && !inClass) { inClass = true; j++; continue; }
+					if (src[j] === "]" && inClass) { inClass = false; j++; continue; }
+					if (src[j] === "/" && !inClass) { closed = true; j++; break; }
+					j++;
+				}
+				if (closed) {
+					while (j < src.length && /[A-Za-z]/.test(src[j])) j++;
+					cur += src.slice(i, j);
+					i = j - 1;
+					continue;
+				}
+			}
+		}
 		if (ch === "#" && src[i - 1] !== ".") {
 			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
 			continue;

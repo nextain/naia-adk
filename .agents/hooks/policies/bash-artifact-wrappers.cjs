@@ -208,6 +208,120 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 			}
 			continue;
 		}
+		if (base === "script") {
+			idx++;
+			let expandedCmd = false;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if ((/^-[A-Za-z]*c$/.test(f) || f === "--command") && idx + 1 < tokens.length) {
+					const expanded = tokenizeSegment(tokens[idx + 1]);
+					tokens.splice(idx, 2, ...expanded);
+					expandedCmd = true;
+					break;
+				}
+				if (f.startsWith("--command=")) {
+					const expanded = tokenizeSegment(f.slice("--command=".length));
+					tokens.splice(idx, 1, ...expanded);
+					expandedCmd = true;
+					break;
+				}
+				if (/^(?:-T|--timing|--log-in|--log-out|--log-io|--log-timing|-I|-O|-B|-o)$/.test(f) && idx + 1 < tokens.length) {
+					idx += 2;
+				} else {
+					idx++;
+				}
+			}
+			if (expandedCmd) continue;
+			continue;
+		}
+		if (base === "stdbuf") {
+			idx++;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if (/^(?:-i|-o|-e|--input|--output|--error)$/.test(f) && idx + 1 < tokens.length) {
+					idx += 2;
+				} else {
+					idx++;
+				}
+			}
+			continue;
+		}
+		if (base === "taskset") {
+			idx++;
+			let sawCpuList = false;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if (/^(?:-c|--cpu-list)$/.test(f) && idx + 1 < tokens.length) {
+					sawCpuList = true;
+					idx += 2;
+				} else if (f.startsWith("--cpu-list=") || /^-c.+/.test(f)) {
+					sawCpuList = true;
+					idx++;
+				} else if (/^(?:-p|--pid)$/.test(f) && idx + 1 < tokens.length) {
+					idx += 2;
+				} else {
+					idx++;
+				}
+			}
+			if (!sawCpuList && idx < tokens.length) idx++; // skip affinity mask
+			continue;
+		}
+		if (base === "ionice") {
+			idx++;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if (/^(?:-c|-n|-p|-P|-u|--class|--classdata|--pid|--pgid|--uid)$/.test(f) && idx + 1 < tokens.length) {
+					idx += 2;
+				} else {
+					idx++;
+				}
+			}
+			continue;
+		}
+		if (base === "chrt") {
+			idx++;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if (/^(?:-p|--pid)$/.test(f) && idx + 1 < tokens.length) {
+					idx += 2;
+				} else {
+					idx++;
+				}
+			}
+			if (idx < tokens.length && /^\d+$/.test(tokens[idx])) idx++; // skip priority
+			continue;
+		}
+		if (base === "daemonize") {
+			idx++;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if (/^(?:-c|-e|-o|-p|-l|-u|-E)$/.test(f) && idx + 1 < tokens.length) {
+					idx += 2;
+				} else {
+					idx++;
+				}
+			}
+			continue;
+		}
+		if (base === "watch") {
+			idx++;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if (/^(?:-n|--interval)$/.test(f) && idx + 1 < tokens.length) {
+					idx += 2;
+				} else {
+					idx++;
+				}
+			}
+			continue;
+		}
 		if (MULTICALL_BINARIES.includes(base.toLowerCase())) {
 			idx++;
 			while (idx < tokens.length && tokens[idx].startsWith("-")) idx++;

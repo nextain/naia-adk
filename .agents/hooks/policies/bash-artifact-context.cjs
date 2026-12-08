@@ -249,25 +249,26 @@ function splitShellSegments(command) {
 		if (!parenStack.includes("arith") && ch === "<" && command[i + 1] === "<" && command[i + 2] !== "<" && command[i - 1] !== "<") {
 			const hd = core.parseShellHeredocStart(command, i);
 			if (hd) {
-				pendingHeredocs.push(hd);
+				pendingHeredocs.push({ ...hd, segIdx: segments.length });
 				current += command.slice(i, hd.end);
 				i = hd.end - 1;
 				continue;
 			}
 		}
 		if ((ch === "&" && command[i + 1] === "&") || (ch === "|" && command[i + 1] === "|")) {
-			segments.push({ text: current, sep: ch + ch });
+			segments.push({ text: current, sep: ch + ch, heredocs: [] });
 			current = "";
 			i++;
 			continue;
 		}
 		if (ch === "\n") {
-			segments.push({ text: current, sep: ch });
+			segments.push({ text: current, sep: ch, heredocs: [] });
 			current = "";
 			if (pendingHeredocs.length > 0) {
 				let cursor = i + 1;
 				while (pendingHeredocs.length > 0 && cursor < command.length) {
 					const hd = pendingHeredocs.shift();
+					const bodyLines = [];
 					while (cursor < command.length) {
 						const nl = command.indexOf("\n", cursor);
 						const lineEnd = nl < 0 ? command.length : nl;
@@ -276,6 +277,11 @@ function splitShellSegments(command) {
 						cursor = nl < 0 ? command.length : nl + 1;
 						const normalized = hd.stripTabs ? line.replace(/^\t+/, "") : line;
 						if (normalized === hd.delim) break;
+						bodyLines.push(normalized);
+					}
+					const body = bodyLines.join("\n");
+					if (body && segments[hd.segIdx]) {
+						segments[hd.segIdx].heredocs.push(body);
 					}
 				}
 				i = cursor - 1;
@@ -283,13 +289,13 @@ function splitShellSegments(command) {
 			continue;
 		}
 		if (ch === ";" || ch === "|") {
-			segments.push({ text: current, sep: ch });
+			segments.push({ text: current, sep: ch, heredocs: [] });
 			current = "";
 			continue;
 		}
 		current += ch;
 	}
-	if (current.trim().length > 0) segments.push({ text: current, sep: "" });
+	if (current.trim().length > 0) segments.push({ text: current, sep: "", heredocs: [] });
 	return segments;
 }
 
