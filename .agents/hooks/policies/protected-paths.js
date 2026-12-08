@@ -196,6 +196,54 @@ function decodeAnsiCEscape(source, index) {
 	return { char: next, advance: 2 };
 }
 
+const HEREDOC_WRAPPER_VALUE_FLAGS = {
+	env: /^(?:-u|--unset|-C|--chdir|-S|--split-string|-a|--argv0)$/,
+	sudo: /^(?:-u|-g|-C|-D|-h|-p|-r|-t|-T|-U|--user|--group|--chdir|--prompt|--role|--type|--other-user)$/,
+	doas: /^(?:-u|-C)$/,
+	nice: /^(?:-n|--adjustment)$/,
+	timeout: /^(?:-k|-s|--kill-after|--signal)$/,
+	stdbuf: /^(?:-i|-o|-e|--input|--output|--error)$/,
+	ionice: /^(?:-c|-n|-p|-P|-u|--class|--classdata)$/,
+	taskset: /^(?:-c|--cpu-list)$/,
+	chrt: /^(?:-p|--pid)$/,
+	time: /^(?:-f|-o|--format|--output)$/,
+	daemonize: /^(?:-c|-e|-o|-p|-l|-u|-E)$/,
+	"systemd-run": /^(?:-p|-E|-u|-g|-H|-M|--property|--unit|--description|--slice|--setenv|--working-directory|--uid|--gid|--host|--machine|--on-active|--on-boot|--on-calendar|--nice)$/,
+};
+const HEREDOC_WRAPPERS = new Set([
+	"env", "nice", "nohup", "timeout", "command", "exec", "sudo", "doas",
+	"time", "stdbuf", "ionice", "setsid", "taskset", "chrt", "daemonize", "systemd-run",
+]);
+
+function effectiveSegmentHead(tokens) {
+	if (!Array.isArray(tokens) || !tokens.length) return "";
+	let idx = 0;
+	for (let guard = 0; guard < 12 && idx < tokens.length; guard++) {
+		while (idx < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]) || tokens[idx] === "{" || tokens[idx] === "}")) idx++;
+		if (idx >= tokens.length) return "";
+		const head = path.basename(tokens[idx]).toLowerCase();
+		if (!HEREDOC_WRAPPERS.has(head)) return head;
+		idx++;
+		const valRe = HEREDOC_WRAPPER_VALUE_FLAGS[head];
+		let tasksetCpu = false;
+		while (idx < tokens.length && tokens[idx].startsWith("-")) {
+			const f = tokens[idx];
+			if (f === "--") { idx++; break; }
+			if (head === "taskset" && (f === "-c" || f === "--cpu-list" || /^--cpu-list=/.test(f) || /^-(?!-)[A-Za-bd-z]*c/.test(f))) {
+				tasksetCpu = true;
+			}
+			if (valRe && valRe.test(f) && idx + 1 < tokens.length) idx += 2;
+			else idx++;
+		}
+		if (head === "timeout" && idx < tokens.length) idx++;
+		if (head === "taskset" && !tasksetCpu && idx < tokens.length) idx++;
+		if (head === "env") {
+			while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) idx++;
+		}
+	}
+	return idx < tokens.length ? path.basename(tokens[idx]).toLowerCase() : "";
+}
+
 /** Split into shell segments of tokens (quotes removed; `;|&()` and newlines separate). */
 function shellTokens(command) {
 	const segments = [];
@@ -203,6 +251,7 @@ function shellTokens(command) {
 	let token = "";
 	let hasToken = false;
 	let quote = null;
+	let lineStartIdx = 0;
 	const pendingHeredocs = [];
 	const parenStack = [];
 	const pushToken = () => { if (hasToken) current.push(token); token = ""; hasToken = false; };
@@ -273,8 +322,12 @@ function shellTokens(command) {
 			}
 		}
 		if (ch === "\n") {
-			const segHead = path.basename((current[0] || token || "")).toLowerCase();
 			pushSegment();
+			const lineSegments = segments.slice(lineStartIdx);
+			const lineFeedsExecutable = lineSegments.some((seg) => {
+				const h = effectiveSegmentHead(seg);
+				return SHELLS.has(h) || h === "at" || h === "batch" || h === "xargs" || /^(?:python(?:\d+(?:\.\d+)?)?|node(?:js)?|ruby|perl|php|pwsh|powershell)$/.test(h);
+			});
 			if (pendingHeredocs.length > 0) {
 				let cursor = i + 1;
 				while (pendingHeredocs.length > 0 && cursor < text.length) {
@@ -292,7 +345,7 @@ function shellTokens(command) {
 					}
 					const body = bodyLines.join("\n");
 					if (body) {
-						if (SHELLS.has(segHead) || segHead === "at" || segHead === "batch") {
+						if (lineFeedsExecutable) {
 							segments.push(...shellTokens(body));
 						} else if (!hd.quoted && core.extractExecutableSubstitutions) {
 							for (const sub of core.extractExecutableSubstitutions(`cat <<__HD__\n${body}\n__HD__`)) {
@@ -303,6 +356,7 @@ function shellTokens(command) {
 				}
 				i = cursor - 1;
 			}
+			lineStartIdx = segments.length;
 			continue;
 		}
 		if (ch === " " || ch === "\t") { pushToken(); continue; }
@@ -369,8 +423,11 @@ function underTarget(abs, target) {
 function matchesEntry(token, cwd, root, entry) {
 	const slashed = token.replace(/\\/g, "/");
 	if (slashed.includes(entry)) return true;
-	// `--opt=value` and redirections keep the operand after the last `=`, `<` or `>`.
+	// `--opt=value`, redirections, and unspaced pipes/operators keep operands between `=`, `<`, `>`, `|`, `;`, `&`.
 	const operands = new Set([slashed, slashed.slice(slashed.search(/[=<>][^=<>]*$/) + 1)]);
+	for (const part of slashed.split(/[=<>|;&()]+/)) {
+		if (part) operands.add(part);
+	}
 	for (const operand of operands) {
 		if (!operand || operand.startsWith("-") || /[$`]/.test(operand)) continue;
 		const abs = path.resolve(cwd, operand);
@@ -431,7 +488,8 @@ function scanCommand(command, cwd, root, list, depth) {
 				}
 			}
 		}
-		if ((SHELLS.has(headBase) || headBase === "at" || headBase === "batch") && segIdx > 0) {
+		const effHead = effectiveSegmentHead(tokens);
+		if ((SHELLS.has(effHead) || effHead === "at" || effHead === "batch" || effHead === "xargs") && segIdx > 0) {
 			for (let p = segIdx - 1; p >= 0; p--) {
 				const prevTokens = segments[p].filter((t) => t !== "{" && t !== "}");
 				if (!prevTokens.length) continue;
@@ -439,8 +497,31 @@ function scanCommand(command, cwd, root, list, depth) {
 				if (PROSE_COMMANDS.has(prevHead)) {
 					const payload = prevTokens.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
 					if (payload) {
-						const hit = scanCommand(payload, segHere, root, list, depth + 1);
-						if (hit) return hit;
+						if (effHead === "xargs") {
+							const xIdx = tokens.findIndex((t) => path.basename(t).toLowerCase() === "xargs");
+							let repl = null;
+							let k = xIdx >= 0 ? xIdx + 1 : 1;
+							while (k < tokens.length && tokens[k].startsWith("-")) {
+								const fl = tokens[k];
+								if (fl === "--") { k++; break; }
+								if (fl === "-I" && k + 1 < tokens.length) { repl = tokens[k + 1]; k += 2; continue; }
+								if (fl.startsWith("-I") && fl.length > 2) { repl = fl.slice(2); k++; continue; }
+								if (fl === "--replace") { repl = "{}"; k++; continue; }
+								if (fl.startsWith("--replace=")) { repl = fl.slice("--replace=".length) || "{}"; k++; continue; }
+								if (/^(?:-a|-d|-E|-L|-n|-P|-s|--arg-file|--delimiter|--eof|--max-lines|--max-args|--max-procs|--max-chars|--process-slot-var)$/.test(fl)) { k += 2; continue; }
+								k++;
+							}
+							const subCmd = tokens.slice(k);
+							const quoteSh = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+							const expandedCmd = subCmd.length > 0
+								? (repl ? subCmd.map((t) => t.split(repl).join(payload)).map(quoteSh).join(" ") : `${subCmd.map(quoteSh).join(" ")} ${payload}`)
+								: payload;
+							const hit = scanCommand(expandedCmd, segHere, root, list, depth + 1);
+							if (hit) return hit;
+						} else {
+							const hit = scanCommand(payload, segHere, root, list, depth + 1);
+							if (hit) return hit;
+						}
 					}
 					break;
 				}
@@ -489,7 +570,7 @@ function scanCommand(command, cwd, root, list, depth) {
 				}
 			}
 			const spaced = /\s/.test(tok);
-			if (spaced && isShellProgram(tokens, i)) {
+			if (isShellProgram(tokens, i)) {
 				const hit = scanCommand(tok, segHere, root, list, depth + 1);
 				if (hit) return hit;
 				continue;

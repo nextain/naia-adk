@@ -84,7 +84,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			// catastrophicDelete & deploy: fail-CLOSED
 			try {
-				const r = bash.catastrophicDelete(command);
+				const r = bash.catastrophicDelete(command, data);
 				if (r && r.reason) return { block: true, reason: r.reason };
 			} catch {
 				return { block: true, reason: "[Harness] catastrophicDelete guard error (fail-closed)." };
@@ -153,9 +153,10 @@ export default function (pi: ExtensionAPI) {
 			} catch {
 				return { block: true, reason: "[Harness] protected-paths edit guard error (fail-closed)." };
 			}
+			const unlockFile = path.join(cwd || WS, ".pi", "design-doc-unlock");
 			try {
 				const dd = edit.designDoc(data, {
-					unlockFile: UNLOCK_FILE,
+					unlockFile,
 					unlockHint: UNLOCK_HINT,
 				});
 				if (dd && dd.block !== undefined) return { block: true, reason: dd.block };
@@ -189,7 +190,7 @@ export default function (pi: ExtensionAPI) {
 						tool_input: data.tool_input,
 					},
 					process.env,
-					{ unlockFile: UNLOCK_FILE },
+					{ unlockFile },
 				);
 				if (scg && scg.decision === "block") return { block: true, reason: scg.reason };
 			} catch {

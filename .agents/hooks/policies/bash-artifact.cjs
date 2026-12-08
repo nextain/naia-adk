@@ -214,6 +214,11 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 			}
 			if (extracted.stdinProgram && prevSep === "|" && pipedEchoStrings.length > 0) {
 				const pipedCmd = pipedEchoStrings.join(" ");
+				const pipedHit = matchArtifactToken(pipedCmd, artifactExts);
+				if (pipedHit) {
+					segArtifacts.push(pipedHit);
+					allArtifacts.push(pipedHit);
+				}
 				const nested = uncommittedArtifact(
 					pipedCmd,
 					{ ...(data || {}), cwd: effectiveCwd },
@@ -224,6 +229,11 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 			}
 			if (extracted.stdinProgram && prevSep === "|" && pipedHeredocBodies.length > 0) {
 				for (const hdBody of pipedHeredocBodies) {
+					const hdHit = matchArtifactToken(hdBody, artifactExts);
+					if (hdHit) {
+						segArtifacts.push(hdHit);
+						allArtifacts.push(hdHit);
+					}
 					const nested = uncommittedArtifact(
 						hdBody,
 						{ ...(data || {}), cwd: effectiveCwd },
@@ -235,6 +245,11 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 			}
 			if (extracted.stdinProgram && Array.isArray(seg.heredocs) && seg.heredocs.length > 0) {
 				for (const hdBody of seg.heredocs) {
+					const hdHit = matchArtifactToken(hdBody, artifactExts);
+					if (hdHit) {
+						segArtifacts.push(hdHit);
+						allArtifacts.push(hdHit);
+					}
 					const nested = uncommittedArtifact(
 						hdBody,
 						{ ...(data || {}), cwd: effectiveCwd },

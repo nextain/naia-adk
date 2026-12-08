@@ -182,15 +182,92 @@ function gitInvocationsSingle(command, subcommand, depth = 0) {
 			}
 			if (head === "watch") {
 				let k = i + 1;
+				let watchExec = false;
 				while (k < tokens.length && tokens[k].startsWith("-")) {
 					if (tokens[k] === "--") { k++; break; }
+					if (tokens[k] === "-x" || tokens[k] === "--exec" || /^-(?!-)[A-Za-z]*x[A-Za-z]*$/.test(tokens[k])) {
+						watchExec = true;
+						k++;
+						continue;
+					}
 					k += /^(?:-n|--interval|-q|--equexit)$/.test(tokens[k]) ? 2 : 1;
 				}
 				const cmdTokens = tokens.slice(k);
-				if (cmdTokens.length === 1) {
-					results.push(...gitInvocationsSingle(cmdTokens[0], subcommand, depth + 1));
-				} else if (cmdTokens.length > 1) {
-					results.push(...gitInvocationsSingle(cmdTokens.map(gitShellQuoteTok).join(" "), subcommand, depth + 1));
+				if (cmdTokens.length > 0) {
+					if (!watchExec) {
+						const joined = cmdTokens.join(" ");
+						results.push(...gitInvocationsSingle(joined, subcommand, depth + 1));
+						if (cmdTokens.length > 1) {
+							const quoted = cmdTokens.map(gitShellQuoteTok).join(" ");
+							if (quoted !== joined) results.push(...gitInvocationsSingle(quoted, subcommand, depth + 1));
+						}
+					} else {
+						results.push(...gitInvocationsSingle(cmdTokens.map(gitShellQuoteTok).join(" "), subcommand, depth + 1));
+					}
+				}
+				continue;
+			}
+			if (head === "su" || head === "runuser") {
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+					if (shortC || fl === "--command" || fl === "--session-command") {
+						const cmdStr = (shortC && shortC[1]) ? shortC[1] : (k + 1 < tokens.length ? tokens[k + 1] : "");
+						if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1));
+						break;
+					}
+					if (fl.startsWith("--command=") || fl.startsWith("--session-command=")) {
+						const cmdStr = fl.slice(fl.indexOf("=") + 1);
+						if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1));
+						break;
+					}
+					if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(fl)) { k++; continue; }
+				}
+				continue;
+			}
+			if (head === "screen") {
+				let k = i + 1;
+				while (k < tokens.length && tokens[k].startsWith("-")) {
+					const fl = tokens[k];
+					if (fl === "--") { k++; break; }
+					if ((fl === "-Logfile" || /^-(?!-)[A-Za-z]*[SctehsTpX]$/.test(fl)) && k + 1 < tokens.length) k += 2;
+					else k++;
+				}
+				const sub = tokens.slice(k);
+				if (sub.length > 0) results.push(...gitInvocationsSingle(sub.map(gitShellQuoteTok).join(" "), subcommand, depth + 1));
+				continue;
+			}
+			if (head === "tmux") {
+				let k = i + 1;
+				while (k < tokens.length && tokens[k].startsWith("-")) {
+					const fl = tokens[k];
+					if (fl === "--") { k++; break; }
+					if (/^-[cfLST]$/.test(fl) && k + 1 < tokens.length) k += 2;
+					else k++;
+				}
+				const sub = tokens[k];
+				if (sub && /^(?:new-session|new|new-window|neww|split-window|splitw|respawn-pane|respawnp|respawn-window|respawnw|run-shell|run|display-popup|popup|send-keys|send)$/.test(sub)) {
+					k++;
+					while (k < tokens.length && tokens[k].startsWith("-")) {
+						const fl = tokens[k];
+						if (fl === "--") { k++; break; }
+						if ((sub === "send-keys" || sub === "send") ? /^-[tN]$/.test(fl) : /^-(?!-)[A-Za-z]*[stcneFxwyhl]$/.test(fl)) {
+							k += 2;
+						} else {
+							k++;
+						}
+					}
+					const rem = tokens.slice(k);
+					if (sub === "send-keys" || sub === "send") {
+						const keyWords = rem.filter((w) => !/^(?:Enter|C-m|C-j|KP_Enter)$/i.test(w));
+						if (keyWords.length) results.push(...gitInvocationsSingle(keyWords.join(" "), subcommand, depth + 1));
+					} else if (rem.length === 1) {
+						results.push(...gitInvocationsSingle(rem[0], subcommand, depth + 1));
+					} else if (rem.length > 1) {
+						results.push(...gitInvocationsSingle(rem.map(gitShellQuoteTok).join(" "), subcommand, depth + 1));
+						if (/\s/.test(rem[rem.length - 1])) results.push(...gitInvocationsSingle(rem[rem.length - 1], subcommand, depth + 1));
+					}
 				}
 				continue;
 			}

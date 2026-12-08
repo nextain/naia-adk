@@ -342,7 +342,7 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 			while (idx < tokens.length && tokens[idx].startsWith("-")) {
 				const f = tokens[idx];
 				if (f === "--") { idx++; break; }
-				if (f === "-x" || f === "--exec") { watchExec = true; idx++; continue; }
+				if (f === "-x" || f === "--exec" || /^-(?!-)[A-Za-z]*x[A-Za-z]*$/.test(f)) { watchExec = true; idx++; continue; }
 				if (/^(?:-n|--interval|-q|--equexit)$/.test(f) && idx + 1 < tokens.length) {
 					idx += 2;
 				} else {
@@ -351,18 +351,14 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 			}
 			if (!watchExec && idx < tokens.length) {
 				const remaining = tokens.slice(idx);
-				if (remaining.length === 1) {
-					const cmdStr = remaining[0];
-					if (cmdStr) {
-						if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
-						const expanded = tokenizeSegment(cmdStr);
-						tokens.splice(idx, 1, ...expanded);
-					}
-				} else if (remaining.some((tok) => /^(?:;|&&|\|\||\|)$/.test(tok))) {
-					const cmdStr = remaining.join(" ");
-					if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
+				const joined = remaining.join(" ");
+				if (joined && context && Array.isArray(context.extraCommands)) context.extraCommands.push(joined);
+				if (remaining.length === 1 && remaining[0]) {
+					const expanded = tokenizeSegment(remaining[0]);
+					tokens.splice(idx, 1, ...expanded);
 				}
-				// For multi-token `watch -n 1 sh -c "..."`, keep tokens intact so inner quotes are preserved.
+				// For multi-token `watch -n 1 sh -c "..."`, joined is queued in extraCommands
+				// while remaining tokens stay intact so inner quotes are also preserved.
 			}
 			continue;
 		}
@@ -440,7 +436,7 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 			while (idx < tokens.length && tokens[idx].startsWith("-")) {
 				const f = tokens[idx];
 				if (f === "--") { idx++; break; }
-				if (/^-(?:S|c|t|Logfile)$/.test(f) && idx + 1 < tokens.length) idx += 2;
+				if ((f === "-Logfile" || /^-(?!-)[A-Za-z]*[SctehsTpX]$/.test(f)) && idx + 1 < tokens.length) idx += 2;
 				else idx++;
 			}
 			continue;
@@ -458,7 +454,7 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 				while (idx < tokens.length && tokens[idx].startsWith("-")) {
 					const f = tokens[idx];
 					if (f === "--") { idx++; break; }
-					if (/^-[stcneFxwyh]$/.test(f) && idx + 1 < tokens.length) idx += 2;
+					if (/^-(?!-)[A-Za-z]*[stcneFxwyhl]$/.test(f) && idx + 1 < tokens.length) idx += 2;
 					else idx++;
 				}
 				const remaining = tokens.slice(idx);

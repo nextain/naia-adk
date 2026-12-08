@@ -63,15 +63,92 @@ function collectAllClauses(command) {
 				}
 				if (head === "watch") {
 					let k = i + 1;
+					let watchExec = false;
 					while (k < toks.length && toks[k].startsWith("-")) {
 						if (toks[k] === "--") { k++; break; }
+						if (toks[k] === "-x" || toks[k] === "--exec" || /^-(?!-)[A-Za-z]*x[A-Za-z]*$/.test(toks[k])) {
+							watchExec = true;
+							k++;
+							continue;
+						}
 						k += /^(?:-n|--interval|-q|--equexit)$/.test(toks[k]) ? 2 : 1;
 					}
 					const cmdTokens = toks.slice(k);
-					if (cmdTokens.length === 1) {
-						visit(cmdTokens[0], depth + 1);
-					} else if (cmdTokens.length > 1) {
-						visit(cmdTokens.map(shellQuoteTok).join(" "), depth + 1);
+					if (cmdTokens.length > 0) {
+						if (!watchExec) {
+							const joined = cmdTokens.join(" ");
+							visit(joined, depth + 1);
+							if (cmdTokens.length > 1) {
+								const quoted = cmdTokens.map(shellQuoteTok).join(" ");
+								if (quoted !== joined) visit(quoted, depth + 1);
+							}
+						} else {
+							visit(cmdTokens.map(shellQuoteTok).join(" "), depth + 1);
+						}
+					}
+					continue;
+				}
+				if (head === "su" || head === "runuser") {
+					for (let k = i + 1; k < toks.length; k++) {
+						const fl = toks[k];
+						if (fl === "--") break;
+						const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+						if (shortC || fl === "--command" || fl === "--session-command") {
+							const cmdStr = (shortC && shortC[1]) ? shortC[1] : (k + 1 < toks.length ? toks[k + 1] : "");
+							if (cmdStr) visit(cmdStr, depth + 1);
+							break;
+						}
+						if (fl.startsWith("--command=") || fl.startsWith("--session-command=")) {
+							const cmdStr = fl.slice(fl.indexOf("=") + 1);
+							if (cmdStr) visit(cmdStr, depth + 1);
+							break;
+						}
+						if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(fl)) { k++; continue; }
+					}
+					continue;
+				}
+				if (head === "screen") {
+					let k = i + 1;
+					while (k < toks.length && toks[k].startsWith("-")) {
+						const fl = toks[k];
+						if (fl === "--") { k++; break; }
+						if ((fl === "-Logfile" || /^-(?!-)[A-Za-z]*[SctehsTpX]$/.test(fl)) && k + 1 < toks.length) k += 2;
+						else k++;
+					}
+					const sub = toks.slice(k);
+					if (sub.length > 0) visit(sub.map(shellQuoteTok).join(" "), depth + 1);
+					continue;
+				}
+				if (head === "tmux") {
+					let k = i + 1;
+					while (k < toks.length && toks[k].startsWith("-")) {
+						const fl = toks[k];
+						if (fl === "--") { k++; break; }
+						if (/^-[cfLST]$/.test(fl) && k + 1 < toks.length) k += 2;
+						else k++;
+					}
+					const sub = toks[k];
+					if (sub && /^(?:new-session|new|new-window|neww|split-window|splitw|respawn-pane|respawnp|respawn-window|respawnw|run-shell|run|display-popup|popup|send-keys|send)$/.test(sub)) {
+						k++;
+						while (k < toks.length && toks[k].startsWith("-")) {
+							const fl = toks[k];
+							if (fl === "--") { k++; break; }
+							if ((sub === "send-keys" || sub === "send") ? /^-[tN]$/.test(fl) : /^-(?!-)[A-Za-z]*[stcneFxwyhl]$/.test(fl)) {
+								k += 2;
+							} else {
+								k++;
+							}
+						}
+						const rem = toks.slice(k);
+						if (sub === "send-keys" || sub === "send") {
+							const keyWords = rem.filter((w) => !/^(?:Enter|C-m|C-j|KP_Enter)$/i.test(w));
+							if (keyWords.length) visit(keyWords.join(" "), depth + 1);
+						} else if (rem.length === 1) {
+							visit(rem[0], depth + 1);
+						} else if (rem.length > 1) {
+							visit(rem.map(shellQuoteTok).join(" "), depth + 1);
+							if (/\s/.test(rem[rem.length - 1])) visit(rem[rem.length - 1], depth + 1);
+						}
 					}
 					continue;
 				}
@@ -481,12 +558,28 @@ function checkRmTokens(tokens, home, currentDir = "") {
 	return null;
 }
 
-function catastrophicDelete(command) {
+function catastrophicDelete(command, data) {
 	const stripped = core.stripQuotesBlank(command);
 	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
 	const home = (process.env.HOME || "").replace(/\/+$/, "");
-	let currentDir = "";
+	const initCwd = typeof data === "string" ? data : (data && typeof data.cwd === "string" ? data.cwd : "");
+	let currentDir = initCwd ? (path.posix.normalize(initCwd.replace(/\\/g, "/")).replace(/\/+$/, "") || "/") : "";
 	const dirStack = [];
+	const applyDirTarget = (base, target) => {
+		if (!target || target === "~" || target === "$HOME" || target === "${HOME}") {
+			return home || "~";
+		}
+		if (target.startsWith("~/")) {
+			return home ? (path.posix.normalize(path.posix.join(home, target.slice(2))).replace(/\/+$/, "") || "/") : "";
+		}
+		if (target.startsWith("/")) {
+			return path.posix.normalize(target).replace(/\/+$/, "") || "/";
+		}
+		if (base && target !== "-") {
+			return path.posix.normalize(path.posix.join(base, target)).replace(/\/+$/, "") || "/";
+		}
+		return base;
+	};
 	for (const tokens of collectAllClauses(command)) {
 		if (tokens[0] === "<depth-exceeded>") {
 			return { reason: "[Harness] 명령 중첩 깊이가 한도(depth > 4)를 초과하여 안전을 위해 차단합니다." };
@@ -502,22 +595,37 @@ function catastrophicDelete(command) {
 				break;
 			}
 			if (head === "pushd") dirStack.push(currentDir);
-			if (!target || target === "~" || target === "$HOME" || target === "${HOME}") {
-				currentDir = home || "~";
-			} else if (target.startsWith("~/")) {
-				currentDir = home ? (path.posix.normalize(path.posix.join(home, target.slice(2))).replace(/\/+$/, "") || "/") : "";
-			} else if (target.startsWith("/")) {
-				currentDir = path.posix.normalize(target).replace(/\/+$/, "") || "/";
-			} else if (currentDir && target !== "-") {
-				currentDir = path.posix.normalize(path.posix.join(currentDir, target)).replace(/\/+$/, "") || "/";
-			}
+			currentDir = applyDirTarget(currentDir, target);
 			continue;
 		}
 		if (head === "popd") {
 			if (dirStack.length > 0) currentDir = dirStack.pop();
 			continue;
 		}
-		const hit = checkRmTokens(tokens, home, currentDir);
+		let effectiveDir = currentDir;
+		for (let idx = 0; idx < tokens.length; idx++) {
+			const h = path.basename(tokens[idx] || "").toLowerCase();
+			if (h !== "env") continue;
+			for (let k = idx + 1; k < tokens.length; k++) {
+				const fl = tokens[k];
+				if (fl === "--") break;
+				if ((fl === "-C" || fl === "--chdir") && k + 1 < tokens.length) {
+					effectiveDir = applyDirTarget(effectiveDir, tokens[++k]);
+					continue;
+				}
+				if (fl.startsWith("-C") && fl.length > 2) {
+					effectiveDir = applyDirTarget(effectiveDir, fl.slice(2));
+					continue;
+				}
+				if (fl.startsWith("--chdir=")) {
+					effectiveDir = applyDirTarget(effectiveDir, fl.slice("--chdir=".length));
+					continue;
+				}
+				if (/^(?:-u|--unset|-S|--split-string|-a|--argv0)$/.test(fl)) { k++; continue; }
+				if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
+			}
+		}
+		const hit = checkRmTokens(tokens, home, effectiveDir);
 		if (hit) return hit;
 	}
 	const candidates = [stripped, ...(core.extractExecutableSubstitutions ? core.extractExecutableSubstitutions(command) : [])];
@@ -528,7 +636,7 @@ function catastrophicDelete(command) {
 			const match = segment.match(/(?:^|\s)rm(\s+.*)?$/);
 			if (!match) continue;
 			const args = (match[1] || "").trim().split(/\s+/).filter(Boolean);
-			const hit = checkRmTokens(["rm", ...args], home);
+			const hit = checkRmTokens(["rm", ...args], home, currentDir);
 			if (hit) return hit;
 		}
 	}

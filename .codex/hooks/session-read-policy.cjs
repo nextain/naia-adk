@@ -355,6 +355,39 @@ function hasUnquotedParen(source) {
 	return false;
 }
 
+function statementHasMutatingOutputOrGitFlag(statement) {
+	const tokens = shellTokens(statement);
+	if (tokens.length === 0) return false;
+	let index = 0;
+	while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) {
+		if (/^GIT_EXTERNAL_DIFF=/i.test(tokens[index])) return true;
+		index += 1;
+	}
+	const head = path.basename(String(tokens[index] || "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
+	let gitSub = "";
+	for (let i = index + 1; i < tokens.length; i += 1) {
+		const tok = String(tokens[i] || "");
+		if (tok === "--") break;
+		const low = tok.toLowerCase();
+		if (low === "--output" || low.startsWith("--output=") || low === "-o") return true;
+		if (head === "git") {
+			if (!gitSub && !tok.startsWith("-")) {
+				gitSub = low;
+				continue;
+			}
+			if (low === "--ext-diff" || low === "--textconv") return true;
+			if (low.startsWith("-o") && low.length > 2 && !low.startsWith("--")) return true;
+			if (gitSub === "branch" && (/^-(?:d|D|m|M|c|C|f)$/.test(tok) || /^(?:--delete|--move|--copy|--force|--set-upstream-to|--unset-upstream)(?:=|$)/.test(low))) {
+				return true;
+			}
+			if (gitSub === "remote" && /^(?:add|remove|rm|rename|set-head|set-branches|set-url|prune|update)$/.test(low)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 function readOnlyShell(command, cwd = process.cwd()) {
 	const source = String(command || "").trim();
 	if (!source) return true;
@@ -379,6 +412,7 @@ function readOnlyShell(command, cwd = process.cwd()) {
 		if (trustedSessionParserCommand(statement, cwd)) return true;
 		if (wrappedEnvironmentCommand(statement)) return false;
 		if (unsafeGitConfigFlag(statement)) return false;
+		if (statementHasMutatingOutputOrGitFlag(statement)) return false;
 		const normalized = normalizedGitReadStatement(statement);
 		if (/\bgit\s+remote\s+(?:add|remove|rm|rename|set-head|set-branches|set-url|prune|update)\b/i.test(normalized)) return false;
 		if (/^(?:select-object|sort-object|where-object|measure-object)\b/i.test(normalized) && /[{}]/.test(normalized)) return false;
