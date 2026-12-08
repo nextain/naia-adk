@@ -1259,7 +1259,7 @@ function parseDownloadOutputTargets(head, args) {
 	return targets;
 }
 
-const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|exec\s*\(|__import__|importlib)\b|\bfrom\s+(?:builtins|io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|=\s*open\b|\bio\.FileIO\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|exec\s*\(|__import__|importlib)\b|\bfrom\s+(?:builtins|io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\brequire\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)\s*\[|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
 const POWERSHELL_MUTATION_ALIAS_RE = /(?:^|[\s;|&({])(?:ri|clc|sc|ac|iwr|irm|saps|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i;
 
 function decodeDataUrlSnippet(value) {
@@ -2648,7 +2648,7 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 				continue;
 			}
 			if (head === "time") {
-				if ((flag === "-o" || flag === "--output") && rest.length) {
+				if ((flag === "-o" || flag === "--output" || /^-(?!-)[A-Za-np-z]*o$/.test(flag)) && rest.length) {
 					const outTarget = rest.shift();
 					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
 						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
@@ -2662,11 +2662,16 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 					}
 					continue;
 				}
-				if (/^-o.+$/.test(flag)) {
-					const outTarget = flag.slice(2);
+				const timeBundledOut = flag.match(/^-(?!-)[A-Za-np-z]*o(.+)$/);
+				if (timeBundledOut) {
+					const outTarget = timeBundledOut[1];
 					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
 						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
 					}
+					continue;
+				}
+				if ((flag === "-f" || flag === "--format" || /^-(?!-)[A-Za-eg-z]*f$/.test(flag)) && rest.length) {
+					rest.shift();
 					continue;
 				}
 			}
@@ -2863,30 +2868,41 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 				}
 			}
 			if (head === "start-stop-daemon") {
-				if ((flag === "-x" || flag === "--exec" || flag === "-a" || flag === "--startas") && rest.length) {
-					const execBin = rest.shift();
-					const ddIdx = rest.indexOf("--");
-					const tail = ddIdx >= 0 ? rest.slice(ddIdx + 1) : [];
-					rest = [execBin, ...tail];
-					break;
+				let execBin = "";
+				let startasBin = "";
+				let tail = [];
+				const allFlags = [flag, ...rest];
+				for (let k = 0; k < allFlags.length; k++) {
+					const fl = allFlags[k];
+					if (fl === "--") { tail = allFlags.slice(k + 1); break; }
+					if ((fl === "-x" || fl === "--exec") && k + 1 < allFlags.length) { execBin = allFlags[++k]; continue; }
+					if (fl.startsWith("--exec=")) { execBin = fl.slice("--exec=".length); continue; }
+					if (/^-x.+/.test(fl)) { execBin = fl.slice(2); continue; }
+					if ((fl === "-a" || fl === "--startas") && k + 1 < allFlags.length) { startasBin = allFlags[++k]; continue; }
+					if (fl.startsWith("--startas=")) { startasBin = fl.slice("--startas=".length); continue; }
+					if (/^-a.+/.test(fl)) { startasBin = fl.slice(2); continue; }
+					if ((fl === "-d" || fl === "--chdir") && k + 1 < allFlags.length) {
+						const dirArg = allFlags[++k];
+						if (dirArg && Array.isArray(chdirs)) chdirs.push(dirArg);
+						continue;
+					}
+					if (fl.startsWith("--chdir=")) {
+						const dirArg = fl.slice("--chdir=".length);
+						if (dirArg && Array.isArray(chdirs)) chdirs.push(dirArg);
+						continue;
+					}
+					if (/^-d.+/.test(fl)) {
+						if (Array.isArray(chdirs)) chdirs.push(fl.slice(2));
+						continue;
+					}
+					if (wrapperFlagTakesValue("start-stop-daemon", fl) && k + 1 < allFlags.length) { k++; continue; }
 				}
-				const ssdExec = flag.match(/^--(?:exec|startas)=(.+)$/);
-				if (ssdExec) {
-					const ddIdx = rest.indexOf("--");
-					const tail = ddIdx >= 0 ? rest.slice(ddIdx + 1) : [];
-					rest = [ssdExec[1], ...tail];
-					break;
+				const primaryBin = startasBin || execBin;
+				if (execBin && startasBin && execBin !== startasBin && meta && Array.isArray(meta.subCommands)) {
+					meta.subCommands.push([execBin, ...tail].map((tok) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(tok) ? tok : `'${String(tok).replace(/'/g, `'\\''`)}'`)).join(" "));
 				}
-				if ((flag === "-d" || flag === "--chdir") && rest.length) {
-					const dirArg = rest.shift();
-					if (dirArg && Array.isArray(chdirs)) chdirs.push(dirArg);
-					continue;
-				}
-				if (flag.startsWith("--chdir=")) {
-					const dirArg = flag.slice("--chdir=".length);
-					if (dirArg && Array.isArray(chdirs)) chdirs.push(dirArg);
-					continue;
-				}
+				rest = primaryBin ? [primaryBin, ...tail] : tail;
+				break;
 			}
 			if (head === "taskset") {
 				if (flag === "-c" || flag === "--cpu-list") {
@@ -3032,16 +3048,20 @@ function scriptInterpreterReadsStdin(raw, tokens) {
 		if (tok === "--") {
 			if (i + 1 < tokens.length) {
 				const next = String(tokens[i + 1] || "");
-				if (next === "-" || next === "/dev/stdin" || /^\/dev\/fd\/0$/.test(next)) return true;
+				if (next === "-" || next === "/dev/stdin" || /^\/(?:dev|proc\/(?:self|thread-self))\/fd\/0$/.test(next)) return true;
 				hasScriptOrAction = true;
 			}
 			break;
 		}
-		if (tok === "-" || tok === "/dev/stdin" || /^\/dev\/fd\/0$/.test(tok)) return true;
+		if (tok === "-" || tok === "/dev/stdin" || /^\/(?:dev|proc\/(?:self|thread-self))\/fd\/0$/.test(tok)) return true;
 		if (/^(?:\d+|&)?(?:<<-|<<<|<<|<)/.test(tok)) return true;
 		if (/^(?:\d+|&)?(?:>>|>\||>&|<>|>)$/.test(tok)) { i += 1; continue; }
 		if (/^(?:\d+|&)?(?:>>|>\||>&|<>|>)/.test(tok)) continue;
-		if (/^(?:-v|-V|--version|-h|--help|-\?|--check)$/i.test(tok)) return false;
+		if (VERSIONED_PYTHON_RE.test(head)) {
+			if (/^(?:-V|--version|-h|--help)$/.test(tok)) return false;
+		} else if (/^(?:-v|-V|--version|-h|--help|-\?|--check)$/i.test(tok)) {
+			return false;
+		}
 		if (VERSIONED_PYTHON_RE.test(head)) {
 			if (tok === "-m" || /^-[A-Za-z]*m$/.test(tok) || /^-[A-Za-z]*m.+/.test(tok)) { hasScriptOrAction = true; break; }
 			if (tok === "-W" || tok === "-X" || tok === "-Q" || tok === "--check-hash-based-pycs") { i += 1; continue; }
@@ -4087,9 +4107,12 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 			: deployHit;
 		// Irreversible safety guards stay active even when *_HARNESS=off or no-harness is set,
 		// matching standalone Claude hooks.
+		const effectiveRawCwd = (typeof normalizedToolInput.workdir === "string" && normalizedToolInput.workdir.trim())
+			? path.resolve(rawCwd, normalizedToolInput.workdir.trim())
+			: rawCwd;
 		const irreversibleChecks = [
 			protectedPaths.commandPath(shellCmd, { cwd }),
-			bashPolicies.catastrophicDelete(shellCmd, { cwd }),
+			bashPolicies.catastrophicDelete(shellCmd, { cwd: effectiveRawCwd, tool_input: normalizedToolInput }),
 			bashPolicies.destructiveGit(shellCmd),
 			bashPolicies.gitPush(shellCmd, shellData),
 			bashPolicies.emailSend(shellCmd),

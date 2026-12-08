@@ -360,7 +360,7 @@ function shellClauses(command) {
 		tokenEndsWithRawRedir = null;
 		hasToken = false;
 		if (!token) return;
-		if (tokens.length === 0) { if (sep === "|" || sep === "|&") tokens.piped = true; sep = ""; tokens.scope = groups.join("."); }
+		if (tokens.length === 0) { if (/^\|&?\(*$/.test(sep)) tokens.piped = true; sep = ""; tokens.scope = groups.join("."); }
 		tokens.push(token);
 		token = "";
 	};

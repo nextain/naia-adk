@@ -218,14 +218,54 @@ const HEREDOC_WRAPPERS = new Set([
 const SCRIPT_INTERPRETERS_RE = /^(?:python(?:\d+(?:\.\d+)?)?|node(?:js)?|ruby|perl|php|pwsh|powershell|deno|bun|tsx|ts-node(?:-esm)?)$/;
 
 function foldConcatenatedLiterals(text) {
-	if (!text || (!text.includes("+") && !text.includes(".") && !/['"]\s+['"]/.test(text))) return text;
+	if (!text) return text;
 	let out = String(text);
+	// Decode Python/JS \xNN hex escapes inside strings (e.g. '\x73ecrets/human.md').
+	if (/\\x[0-9a-fA-F]{2}/.test(out)) {
+		out = out.replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => {
+			const code = parseInt(h, 16);
+			return code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : _;
+		});
+	}
+	const extractLiteralArgs = (argStr) => {
+		const parts = [];
+		const itemRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
+		let m;
+		let consumed = 0;
+		const trimmed = String(argStr || "").trim();
+		while ((m = itemRe.exec(trimmed)) !== null) {
+			parts.push(m[1] !== undefined ? m[1] : m[2]);
+			consumed += m[0].length;
+		}
+		if (!parts.length) return null;
+		// Ensure only separators/commas/whitespace existed between literals
+		const stripped = trimmed.replace(/'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*"/g, "").replace(/[,\s]/g, "");
+		return stripped === "" ? parts : null;
+	};
 	for (let pass = 0; pass < 6; pass++) {
-		const next = out
+		let next = out
 			.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*(?:\+|\.)?\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, "'$1$2'")
 			.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*(?:\+|\.)?\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
 			.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*(?:\+|\.)\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
 			.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*(?:\+|\.)\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1$2"');
+		// Fold os.path.join('a', 'b'), path.join('a', 'b'), posixpath.join('a', 'b'), Path('a', 'b')
+		next = next.replace(/\b(?:(?:os|posixpath|ntpath)\.path\.join|path\.join|(?:pathlib\.)?Path)\s*\(([^()]+)\)/g, (full, argsStr) => {
+			const parts = extractLiteralArgs(argsStr);
+			if (!parts) return full;
+			return `'${parts.join("/")}'`;
+		});
+		// Fold '/'.join(['secrets', 'human.md']) or ''.join(('s', 'e', ...))
+		next = next.replace(/(['"])([^'"]*)\1\s*\.\s*join\s*\(\s*[\[(]([^\[\]()]+)[\])]\s*\)/g, (full, _q, sep, argsStr) => {
+			const parts = extractLiteralArgs(argsStr);
+			if (!parts) return full;
+			return `'${parts.join(sep)}'`;
+		});
+		// Fold Path('secrets') / 'human.md' -> after Path() folds, 'secrets' / 'human.md'
+		next = next
+			.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*\/\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, "'$1/$2'")
+			.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*\/\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1/$2"')
+			.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*\/\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1/$2"')
+			.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*\/\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1/$2"');
 		if (next === out) break;
 		out = next;
 	}
@@ -288,7 +328,7 @@ function shellTokens(command) {
 				if (ch === quote) quote = null;
 				else if (ch === "\\" && quote === '"' && (text[i + 1] === "\n" || (text[i + 1] === "\r" && text[i + 2] === "\n"))) {
 					i += text[i + 1] === "\r" ? 2 : 1;
-				} else if (ch === "\\" && quote === '"' && i + 1 < text.length) token += text[++i];
+				} else if (ch === "\\" && quote === '"' && i + 1 < text.length && /[$`"\\]/.test(text[i + 1])) token += text[++i];
 				else token += ch;
 			}
 			continue;
@@ -485,26 +525,67 @@ function scanCommand(command, cwd, root, list, depth) {
 		}
 		const headBase = path.basename(tokens[0] || "").toLowerCase();
 		let segHere = here;
-		if (headBase === "env") {
-			for (let k = 1; k < tokens.length; k++) {
-				const a = tokens[k];
-				if (a === "--") break;
-				let chdirVal = null;
-				if ((a === "-C" || a === "--chdir") && k + 1 < tokens.length) {
-					chdirVal = tokens[++k];
-				} else if (a.startsWith("--chdir=")) {
-					chdirVal = a.slice("--chdir=".length);
-				} else if (a.startsWith("-C") && a.length > 2) {
-					chdirVal = a.slice(2);
-				} else if (a === "-u" || a === "--unset" || a === "-S" || a === "--split-string" || a === "-a" || a === "--argv0") {
-					k++;
-					continue;
-				} else if (!a.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) {
-					break;
+		{
+			let wIdx = 0;
+			for (let guard = 0; guard < 12 && wIdx < tokens.length; guard++) {
+				while (wIdx < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[wIdx]) || tokens[wIdx] === "{" || tokens[wIdx] === "}")) wIdx++;
+				if (wIdx >= tokens.length) break;
+				const wh = path.basename(tokens[wIdx] || "").toLowerCase();
+				if (!HEREDOC_WRAPPERS.has(wh) && wh !== "start-stop-daemon") break;
+				wIdx++;
+				const valRe = HEREDOC_WRAPPER_VALUE_FLAGS[wh];
+				let tasksetCpu = false;
+				while (wIdx < tokens.length && tokens[wIdx].startsWith("-")) {
+					const a = tokens[wIdx];
+					if (a === "--") { wIdx++; break; }
+					let chdirVal = null;
+					if (wh === "env") {
+						if ((a === "-C" || a === "--chdir") && wIdx + 1 < tokens.length) { chdirVal = tokens[++wIdx]; wIdx++; }
+						else if (a.startsWith("--chdir=")) { chdirVal = a.slice("--chdir=".length); wIdx++; }
+						else if (a.startsWith("-C") && a.length > 2) { chdirVal = a.slice(2); wIdx++; }
+						else if (valRe && valRe.test(a) && wIdx + 1 < tokens.length) { wIdx += 2; }
+						else { wIdx++; }
+					} else if (wh === "sudo") {
+						if ((a === "-D" || a === "--chdir") && wIdx + 1 < tokens.length) { chdirVal = tokens[++wIdx]; wIdx++; }
+						else if (a.startsWith("--chdir=")) { chdirVal = a.slice("--chdir=".length); wIdx++; }
+						else if (a.startsWith("-D") && a.length > 2) { chdirVal = a.slice(2); wIdx++; }
+						else if (valRe && valRe.test(a) && wIdx + 1 < tokens.length) { wIdx += 2; }
+						else { wIdx++; }
+					} else if (wh === "daemonize") {
+						if (a === "-c" && wIdx + 1 < tokens.length) { chdirVal = tokens[++wIdx]; wIdx++; }
+						else if (a.startsWith("-c") && a.length > 2) { chdirVal = a.slice(2); wIdx++; }
+						else if (valRe && valRe.test(a) && wIdx + 1 < tokens.length) { wIdx += 2; }
+						else { wIdx++; }
+					} else if (wh === "start-stop-daemon") {
+						if ((a === "-d" || a === "--chdir") && wIdx + 1 < tokens.length) { chdirVal = tokens[++wIdx]; wIdx++; }
+						else if (a.startsWith("--chdir=")) { chdirVal = a.slice("--chdir=".length); wIdx++; }
+						else if (a.startsWith("-d") && a.length > 2) { chdirVal = a.slice(2); wIdx++; }
+						else if (/^(?:-x|-a|-p|-n|-u|-g|-c|-r|-N|-P|-I|-k|-O|-s|-R|--exec|--startas|--pidfile|--name|--user|--group|--chuid|--chroot|--nicelevel|--procsched|--iosched|--umask|--output|--signal|--retry)$/.test(a) && wIdx + 1 < tokens.length) { wIdx += 2; }
+						else { wIdx++; }
+					} else if (wh === "systemd-run") {
+						if (a === "--working-directory" && wIdx + 1 < tokens.length) { chdirVal = tokens[++wIdx]; wIdx++; }
+						else if (a.startsWith("--working-directory=")) { chdirVal = a.slice("--working-directory=".length); wIdx++; }
+						else if ((a === "-p" || a === "--property") && wIdx + 1 < tokens.length) {
+							const prop = tokens[++wIdx];
+							if (prop.startsWith("WorkingDirectory=")) chdirVal = prop.slice("WorkingDirectory=".length);
+							wIdx++;
+						} else if (a.startsWith("--property=WorkingDirectory=")) { chdirVal = a.slice("--property=WorkingDirectory=".length); wIdx++; }
+						else if (valRe && valRe.test(a) && wIdx + 1 < tokens.length) { wIdx += 2; }
+						else { wIdx++; }
+					} else {
+						if (wh === "taskset" && (a === "-c" || a === "--cpu-list" || /^--cpu-list=/.test(a) || /^-(?!-)[A-Za-bd-z]*c/.test(a))) tasksetCpu = true;
+						if (valRe && valRe.test(a) && wIdx + 1 < tokens.length) wIdx += 2;
+						else wIdx++;
+					}
+					if (chdirVal && !CD_BLOCKED.test(chdirVal)) {
+						for (const entry of list) if (matchesEntry(chdirVal, segHere, root, entry)) return entry;
+						segHere = path.resolve(segHere, chdirVal);
+					}
 				}
-				if (chdirVal && !CD_BLOCKED.test(chdirVal)) {
-					for (const entry of list) if (matchesEntry(chdirVal, segHere, root, entry)) return entry;
-					segHere = path.resolve(segHere, chdirVal);
+				if (wh === "timeout" && wIdx < tokens.length) wIdx++;
+				if (wh === "taskset" && !tasksetCpu && wIdx < tokens.length) wIdx++;
+				if (wh === "env") {
+					while (wIdx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[wIdx])) wIdx++;
 				}
 			}
 		}

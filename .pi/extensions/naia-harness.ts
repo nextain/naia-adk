@@ -247,7 +247,7 @@ export default function (pi: ExtensionAPI) {
 			const res = core.buildSessionInject({
 				cwd,
 				sessionId, // pi ReadonlySessionManager.getSessionId() — P0/P1 like Claude stdin
-				hooksDir: __dirname,
+				hooksDir: CURRENT_DIR,
 				...HOST,
 			});
 			if (res && res.text) parts.push(res.text);

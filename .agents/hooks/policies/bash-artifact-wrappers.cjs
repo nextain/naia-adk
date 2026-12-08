@@ -224,11 +224,31 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 					idx++;
 					break;
 				}
-				if (base === "time" && /^(?:-o|--output|-f|--format)$/.test(f) && idx + 1 < tokens.length) {
-					idx += 2;
-				} else {
-					idx++;
+				if (base === "time") {
+					if ((f === "-o" || f === "--output" || /^-(?!-)[A-Za-np-z]*o$/.test(f)) && idx + 1 < tokens.length) {
+						const outTarget = tokens[idx + 1];
+						if (outTarget && outTarget !== "/dev/null" && context && Array.isArray(context.wrapperOutputs)) context.wrapperOutputs.push(outTarget);
+						idx += 2;
+						continue;
+					}
+					if (f.startsWith("--output=")) {
+						const outTarget = f.slice("--output=".length);
+						if (outTarget && outTarget !== "/dev/null" && context && Array.isArray(context.wrapperOutputs)) context.wrapperOutputs.push(outTarget);
+						idx++;
+						continue;
+					}
+					const bundledOut = f.match(/^-(?!-)[A-Za-np-z]*o(.+)$/);
+					if (bundledOut) {
+						if (bundledOut[1] && bundledOut[1] !== "/dev/null" && context && Array.isArray(context.wrapperOutputs)) context.wrapperOutputs.push(bundledOut[1]);
+						idx++;
+						continue;
+					}
+					if ((f === "-f" || f === "--format" || /^-(?!-)[A-Za-eg-z]*f$/.test(f)) && idx + 1 < tokens.length) {
+						idx += 2;
+						continue;
+					}
 				}
+				idx++;
 			}
 			continue;
 		}
@@ -383,7 +403,16 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 			let expandedCmd = false;
 			for (let k = idx; k < tokens.length; k++) {
 				const f = tokens[k];
-				if (f === "--") continue;
+				if (f === "--") {
+					const positional = tokens.slice(k + 1);
+					if (positional.length > 0 && !positional[0].startsWith("-")) {
+						if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(positional.join(" "));
+						tokens.splice(idx, tokens.length - idx, ...positional);
+						expandedCmd = true;
+						break;
+					}
+					continue;
+				}
 				const shortC = f.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 				if (shortC || f === "--command" || f === "--session-command") {
 					const cmdStr = (shortC && shortC[1]) ? shortC[1] : (k + 1 < tokens.length ? tokens[k + 1] : "");
@@ -414,6 +443,7 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 		if (base === "start-stop-daemon") {
 			idx++;
 			let execBin = "";
+			let startasBin = "";
 			let execArgs = [];
 			for (let k = idx; k < tokens.length; k++) {
 				const f = tokens[k];
@@ -421,14 +451,20 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 				if ((f === "-x" || f === "--exec") && k + 1 < tokens.length) { execBin = tokens[++k]; continue; }
 				if (f.startsWith("--exec=")) { execBin = f.slice("--exec=".length); continue; }
 				if (/^-x.+/.test(f)) { execBin = f.slice(2); continue; }
-				if ((f === "-a" || f === "--startas") && k + 1 < tokens.length) { const v = tokens[++k]; if (!execBin) execBin = v; continue; }
-				if (f.startsWith("--startas=")) { if (!execBin) execBin = f.slice("--startas=".length); continue; }
-				if (/^-a.+/.test(f)) { if (!execBin) execBin = f.slice(2); continue; }
+				if ((f === "-a" || f === "--startas") && k + 1 < tokens.length) { startasBin = tokens[++k]; continue; }
+				if (f.startsWith("--startas=")) { startasBin = f.slice("--startas=".length); continue; }
+				if (/^-a.+/.test(f)) { startasBin = f.slice(2); continue; }
 				if (/^(?:-d|-p|-n|-u|-g|-c|-r|-N|-P|-I|-k|-O|-s|-R|--chdir|--pidfile|--name|--user|--group|--chuid|--chroot|--nicelevel|--procsched|--iosched|--umask|--output|--signal|--retry)$/.test(f) && k + 1 < tokens.length) { k++; continue; }
 			}
-			if (execBin) {
-				const inner = [execBin, ...execArgs];
-				if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(inner.join(" "));
+			const primaryBin = startasBin || execBin;
+			if (primaryBin) {
+				const inner = [primaryBin, ...execArgs];
+				if (context && Array.isArray(context.extraCommands)) {
+					context.extraCommands.push(inner.join(" "));
+					if (execBin && startasBin && execBin !== startasBin) {
+						context.extraCommands.push([execBin, ...execArgs].join(" "));
+					}
+				}
 				tokens.splice(idx, tokens.length - idx, ...inner);
 			}
 			continue;

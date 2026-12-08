@@ -47,6 +47,13 @@ const GH_TIMEOUT_MS = 8000;
 /* ----------------------------------------------------------------------- */
 /* Shell parsing (kept local so the core has no dependency on a host dir).   */
 
+function isPureEchoOrPrintf(text) {
+	const noSingle = String(text || "").replace(/'[^']*'/g, "''");
+	if (/`|\$\(/.test(noSingle)) return false;
+	const stripped = noSingle.replace(/"(?:\\.|[^"\\])*"/g, '""');
+	return /^\s*(?:echo|printf)\s/.test(stripped) && !/[|;&\r\n]/.test(stripped);
+}
+
 function shellClauses(command) {
 	const clauses = [];
 	let tokens = [], token = "", quote = null, escaped = false;
@@ -57,8 +64,8 @@ function shellClauses(command) {
 		if (char === "\\" && quote !== "'") { escaped = true; continue; }
 		if (quote) { if (char === quote) quote = null; else token += char; continue; }
 		if (char === "'" || char === '"') { quote = char; continue; }
+		if (/[;&|()\r\n]/.test(char)) { flushClause(); continue; }
 		if (/\s/.test(char)) { flushToken(); continue; }
-		if (/[;&|()]/.test(char)) { flushClause(); continue; }
 		token += char;
 	}
 	if (escaped) token += "\\";
@@ -66,19 +73,113 @@ function shellClauses(command) {
 	return clauses;
 }
 
+function combineChdir(base, next) {
+	if (!next) return base || null;
+	if (!base) return next;
+	return path.isAbsolute(next) ? next : path.join(base, next);
+}
+
+const SHELL_RUNNER_RE = /(?:^|[\\/])(?:sh|bash|dash|zsh|ksh|ash|rbash|fish)(?:\.exe)?$/i;
+
+function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
+	if (depth > 4) return [];
+	const out = [];
+	let currentChdir = inheritedChdir;
+	for (const tokens of shellClauses(command)) {
+		if (depth > 0 && tokens[0] === "cd") {
+			let target = null;
+			for (let k = 1; k < tokens.length; k++) {
+				if (tokens[k] === "--") { target = tokens[k + 1] || null; break; }
+				if (tokens[k].startsWith("-") && tokens[k] !== "-") continue;
+				target = tokens[k];
+				break;
+			}
+			if (target && target !== "-") {
+				currentChdir = combineChdir(currentChdir, target.replace(/^~(?=$|\/)/, process.env.HOME || "~"));
+			}
+			continue;
+		}
+		let clauseChdir = currentChdir;
+		for (let i = 0; i < tokens.length; i++) {
+			const head = path.basename(tokens[i] || "").toLowerCase();
+			if (head === "env") {
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					if ((fl === "-C" || fl === "--chdir") && k + 1 < tokens.length) {
+						clauseChdir = combineChdir(clauseChdir, tokens[++k]);
+						continue;
+					}
+					if (fl.startsWith("-C") && fl.length > 2) {
+						clauseChdir = combineChdir(clauseChdir, fl.slice(2));
+						continue;
+					}
+					if (fl.startsWith("--chdir=")) {
+						clauseChdir = combineChdir(clauseChdir, fl.slice("--chdir=".length));
+						continue;
+					}
+					if (/^(?:-u|--unset|-S|--split-string|-a|--argv0)$/.test(fl)) { k++; continue; }
+					if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
+				}
+			} else if (head === "sudo") {
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					if ((fl === "-D" || fl === "--chdir") && k + 1 < tokens.length) {
+						clauseChdir = combineChdir(clauseChdir, tokens[++k]);
+						continue;
+					}
+					if (fl.startsWith("-D") && fl.length > 2) {
+						clauseChdir = combineChdir(clauseChdir, fl.slice(2));
+						continue;
+					}
+					if (fl.startsWith("--chdir=")) {
+						clauseChdir = combineChdir(clauseChdir, fl.slice("--chdir=".length));
+						continue;
+					}
+					if (/^(?:-u|-g|-C|-h|-p|-r|-t|-T|-U|--user|--group|--close-from|--host|--prompt|--role|--type|--command-timeout|--other-user)$/.test(fl)) { k++; continue; }
+					if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
+				}
+			}
+			if (SHELL_RUNNER_RE.test(tokens[i])) {
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					if (/^-(?!-)[A-Za-z]*c$/.test(fl) || fl === "--command") {
+						let start = k + 1;
+						if (tokens[start] === "--") start++;
+						if (start < tokens.length) {
+							out.push(...collectClausesWithChdir(tokens[start], clauseChdir, depth + 1));
+						}
+						break;
+					}
+					if (fl.startsWith("--command=")) {
+						out.push(...collectClausesWithChdir(fl.slice("--command=".length), clauseChdir, depth + 1));
+						break;
+					}
+				}
+				break;
+			}
+		}
+		out.push({ tokens, chdir: clauseChdir });
+	}
+	return out;
+}
+
 const GIT_VALUE_OPTIONS = new Set(["-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
 
-/** Every `git <sub> ...` invocation in the command, with its `-C dir` if any. */
+/** Every `git <sub> ...` invocation in the command, with its `-C dir` / `env -C dir` if any. */
 function gitInvocations(command) {
 	const found = [];
-	for (const tokens of shellClauses(command)) {
+	for (const { tokens, chdir: clauseChdir } of collectClausesWithChdir(command)) {
 		for (let i = 0; i < tokens.length; i++) {
 			if (!/(?:^|[\\/])git(?:\.exe)?$/i.test(tokens[i])) continue;
 			let index = i + 1;
-			let chdir = null;
+			let chdir = clauseChdir;
 			while (index < tokens.length) {
 				const current = tokens[index];
-				if (current === "-C") { chdir = tokens[index + 1] || null; index += 2; continue; }
+				if (current === "-C") { chdir = combineChdir(chdir, tokens[index + 1] || null); index += 2; continue; }
+				if (/^-C.+/.test(current)) { chdir = combineChdir(chdir, current.slice(2)); index++; continue; }
 				if (GIT_VALUE_OPTIONS.has(current)) { index += 2; continue; }
 				if (/^-c.+/.test(current) || /^--(?:git-dir|work-tree|namespace|config-env)=/.test(current)) { index++; continue; }
 				if (current.startsWith("-")) { index++; continue; }
@@ -93,7 +194,7 @@ function gitInvocations(command) {
 /** Every `gh repo <sub> ...` invocation. */
 function ghRepoInvocations(command) {
 	const found = [];
-	for (const tokens of shellClauses(command)) {
+	for (const { tokens } of collectClausesWithChdir(command)) {
 		for (let i = 0; i + 2 < tokens.length; i++) {
 			if (!/(?:^|[\\/])gh(?:\.exe)?$/i.test(tokens[i])) continue;
 			if (tokens[i + 1] !== "repo") continue;
@@ -365,8 +466,7 @@ function stripHeredocs(command) {
 function evaluate({ command, cwd, deps = {} }) {
 	const text = stripHeredocs(command);
 	if (!/\b(git|gh)\b/.test(text)) return null;
-	const stripped = text.replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, '""');
-	if (/^\s*(echo|printf)\s/.test(stripped) && !stripped.includes("|")) return null;
+	if (isPureEchoOrPrintf(text)) return null;
 
 	const baseDir = commandDirectory(text, cwd);
 	const wsRoot = workspaceRoot(baseDir) || workspaceRoot(cwd);
@@ -443,7 +543,7 @@ function evaluate({ command, cwd, deps = {} }) {
 }
 
 module.exports = {
-	stripHeredocs, APPROVAL_RELATIVE, AUDIT_RELATIVE, CACHE_RELATIVE,
+	stripHeredocs, isPureEchoOrPrintf, APPROVAL_RELATIVE, AUDIT_RELATIVE, CACHE_RELATIVE,
 	evaluate, parseProjectIndex, loadCatalogue, slugFromRemote, gitInvocations, ghRepoInvocations,
 	commandDirectory, repositoryRoot, workspaceRoot, approvalProblem, remoteVisibility,
 };

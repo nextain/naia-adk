@@ -41,8 +41,7 @@ function evaluateProfile(command, cwd, env = process.env) {
 	const explicitRoot = env.NAIA_ADK_ROOT;
 	if (!roleMode) return core.evaluate({ command, cwd });
 	const text = core.stripHeredocs(command);
-	const stripped = text.replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, '""');
-	if (/^\s*(echo|printf)\s/.test(stripped) && !stripped.includes("|")) return null;
+	if (core.isPureEchoOrPrintf(text)) return null;
 	const git = core.gitInvocations(text).filter((inv) =>
 		["push", "clone"].includes(inv.subcommand) ||
 		(inv.subcommand === "remote" && ["add", "set-url"].includes(inv.args.filter((arg) => !arg.startsWith("-"))[0])));
