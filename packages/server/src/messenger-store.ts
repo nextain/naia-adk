@@ -380,6 +380,88 @@ export class MessengerStore {
       this.db.prepare('INSERT OR IGNORE INTO channels(id,name,kind,created_at) VALUES (?,?,?,?)').run(name, name, 'channel', now());
     }
     this.backfillSingleCodeApprovals();
+    this.cleanupLegacyEmptyDuplicateDms();
+  }
+  private static readonly LEGACY_DM_ID_RE = /^dm:[^:]+:[^:]+$/;
+  private static readonly HASHED_DM_ID_RE = /^dm:[0-9a-f]{24}$/;
+  private findLegacyEmptyDuplicateDmIds(): string[] {
+    const dmRows = this.db.prepare(
+      "SELECT id, name, visibility, deleted_at FROM channels WHERE kind = 'dm'",
+    ).all() as Array<{
+      id: string;
+      name: string;
+      visibility: string;
+      deleted_at: number | null;
+    }>;
+    if (dmRows.length < 2) return [];
+
+    const hashedIdsByName = new Map<string, Set<string>>();
+    for (const row of dmRows) {
+      if (row.deleted_at !== null && row.deleted_at !== undefined) continue;
+      const id = String(row.id);
+      if (!MessengerStore.HASHED_DM_ID_RE.test(id)) continue;
+      const name = String(row.name);
+      let ids = hashedIdsByName.get(name);
+      if (!ids) {
+        ids = new Set<string>();
+        hashedIdsByName.set(name, ids);
+      }
+      ids.add(id);
+    }
+    if (hashedIdsByName.size === 0) return [];
+
+    const msgCountStmt = this.db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE channel_id = ?');
+    const candidates: string[] = [];
+    for (const row of dmRows) {
+      if (String(row.visibility) !== 'public') continue;
+      const id = String(row.id);
+      if (!MessengerStore.LEGACY_DM_ID_RE.test(id)) continue;
+      const hashedIds = hashedIdsByName.get(String(row.name));
+      if (!hashedIds) continue;
+      let hasOtherHashed = false;
+      for (const otherId of hashedIds) {
+        if (otherId !== id) {
+          hasOtherHashed = true;
+          break;
+        }
+      }
+      if (!hasOtherHashed) continue;
+      const countRow = msgCountStmt.get(id) as { cnt: number | bigint } | undefined;
+      if (Number(countRow?.cnt ?? 0) !== 0) continue;
+      candidates.push(id);
+    }
+    return candidates;
+  }
+  /** Idempotent startup migration: remove legacy empty public DM duplicates when a hashed DM with the same name exists. */
+  cleanupLegacyEmptyDuplicateDms(): number {
+    if (this.findLegacyEmptyDuplicateDmIds().length === 0) return 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const candidateIds = this.findLegacyEmptyDuplicateDmIds();
+      if (candidateIds.length === 0) {
+        this.db.exec('COMMIT');
+        return 0;
+      }
+      const deleteMembers = this.db.prepare('DELETE FROM channel_members WHERE channel_id = ?');
+      const deleteReadCursors = this.db.prepare('DELETE FROM read_cursors WHERE channel_id = ?');
+      const deleteMentions = this.db.prepare('DELETE FROM message_mentions WHERE channel_id = ?');
+      const deletePins = this.db.prepare('DELETE FROM channel_pins WHERE channel_id = ?');
+      const deleteChannel = this.db.prepare('DELETE FROM channels WHERE id = ?');
+      let deleted = 0;
+      for (const channelId of candidateIds) {
+        deleteMembers.run(channelId);
+        deleteReadCursors.run(channelId);
+        deleteMentions.run(channelId);
+        deletePins.run(channelId);
+        const res = deleteChannel.run(channelId);
+        deleted += Number(res.changes ?? 0);
+      }
+      this.db.exec('COMMIT');
+      return deleted;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
   /** Idempotent startup migration: backfill historical #업무-요청 single-code approval forms into `approvals`. */
   backfillSingleCodeApprovals(): number {
