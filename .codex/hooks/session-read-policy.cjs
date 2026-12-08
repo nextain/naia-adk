@@ -20,7 +20,7 @@ const DYNAMIC_SHELL = [
 	/(?:^|[;&|]\s*)[A-Za-z_][A-Za-z0-9_]*\s*=/,
 	/\b(?:eval|xargs)\b/i,
 	/\b(?:sh|bash|rbash|zsh|dash|ksh|fish)\s+-[A-Za-z]*c\b/i,
-	/\b(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?|py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?|perl|ruby|php|pwsh|powershell)\s+(?:-[23](?:\.\d+)?(?:-(?:32|64))?\s+)?(?:-[A-Za-z]*e|-[A-Za-z]*c|--eval|--execute|--command|-[A-Za-z]*Command)\b/i,
+	/\b(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?|py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?|perl|ruby|php|pwsh|powershell)\s+(?:(?:-[23](?:\.\d+)?(?:-(?:32|64))?|-[WXQ]\s+\S+|-[WXQ]\S+|-[A-Za-z]+|--[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:-[A-Za-z]*e|-[A-Za-z]*c|-p|--eval|--print|--execute|--command|-[A-Za-z]*Command)\b/i,
 	/\\(?:[0-7]{1,3}|x[0-9a-f]{2})/i,
 ];
 const SHELL_INTERPRETERS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);

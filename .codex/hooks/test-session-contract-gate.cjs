@@ -1076,8 +1076,26 @@ require("./test-session-contract-routine-policy.cjs").runRoutinePolicyTests();
 		assert.equal(runBoundR44(`script -a -m classic outside.txt`)?.decision, "block", "R44 MEDIUM-1: bare script -a -m classic outside.txt must block");
 		assert.equal(runBoundR44(`py -3 -c "open('AGENTS.md','w').write('x')"`)?.decision, "block", "R44 HIGH-1: py -3 entrypoint mutation must block");
 		assert.equal(runBoundR44(`pypy3 -c "open('AGENTS.md','w').write('x')"`)?.decision, "block", "R44 HIGH-1: pypy3 entrypoint mutation must block");
+
+		// R45 CRITICAL-1 + HIGH-1 (FP) + MEDIUM-2: multi--c/empty--c, python -W/-X -c FP, script FOO=bar positional
+		for (const cmd of [
+			`script -c "echo ok" -c "rm -rf outside.txt" /dev/null`,
+			`script --command="echo ok" --command="rm -rf outside.txt" /dev/null`,
+			`script -c "" -c "rm -rf outside.txt" /dev/null`,
+			`script FOO=bar -c "echo ok"`,
+		]) {
+			assert.equal(runBoundR44(cmd)?.decision, "block", `R45 CRITICAL-1/MEDIUM-2 bound must block: ${cmd}`);
+		}
+		for (const fpCmd of [
+			`python3 -W ignore -c "print(1)"`,
+			`py -3 -W ignore -c "print(1)"`,
+			`python3 -X utf8 -c "print(1)"`,
+		]) {
+			assert.notEqual(runBoundR44(fpCmd)?.decision, "block", `R45 HIGH-1 FP bound must allow: ${fpCmd}`);
+			assert.notEqual(runUnbound(fpCmd)?.decision, "block", `R45 HIGH-1 FP unbound must allow: ${fpCmd}`);
+		}
 	} finally {
 		fsn.rmSync(root, { recursive: true, force: true });
 	}
-	console.log("R41/R42/R43/R44 session-contract-gate regressions: PASS");
+	console.log("R41/R42/R43/R44/R45 session-contract-gate regressions: PASS");
 }

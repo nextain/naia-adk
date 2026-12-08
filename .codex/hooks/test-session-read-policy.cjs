@@ -176,6 +176,19 @@ try {
 	]) {
 		assert.equal(policy.readOnlyShell(cmd, repositoryRoot), false, `readOnlyShell must reject R27 probe: ${JSON.stringify(cmd)}`);
 	}
+
+	// Round 45 [LOW-1]: multi-flag python/node before -c/-e/--eval/-p must be classified as dynamic shell
+	for (const cmd of [
+		`python3 -u -c "print(1)"`,
+		`py -3 -u -c "print(1)"`,
+		`pypy3 -u -c "print(1)"`,
+		`python3 -W ignore -c "print(1)"`,
+		`python3 -X utf8 -c "print(1)"`,
+		`node --no-warnings -e "1"`,
+		`node --experimental-vm-modules -p "1"`,
+	]) {
+		assert.equal(policy.unsafeShellCommand(cmd), true, `R45 LOW-1: unsafeShellCommand must return true for: ${cmd}`);
+	}
 } finally {
 	fs.rmSync(fixture, { recursive: true, force: true });
 }

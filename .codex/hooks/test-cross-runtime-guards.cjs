@@ -7280,6 +7280,134 @@ async function main() {
 														assert.equal(p3?.py, true, "44e [L1]: interpreterProgram(py -3 -m py_compile) must set py: true");
 														assert.equal(p3?.pyModule, "py_compile", "44e [L1]: interpreterProgram(py -3 -m py_compile) must extract pyModule");
 													}
+
+													// === R45 audit regressions (45a - 45g) ===
+													{
+														const bashPolicyR45 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash.js"));
+														const bashGitR45 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-git.cjs"));
+														const bashExternalR45 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-external.cjs"));
+														const bashArtifactWrappersR45 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact-wrappers.cjs"));
+														const bashArtifactCtxR45 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact-context.cjs"));
+														const deployClassifierR45 = require(path.join(ROOT, ".claude", "hooks", "lib", "deploy-command-classifier.js"));
+														const readPolicyR45 = require(path.join(ROOT, ".codex", "hooks", "session-read-policy.cjs"));
+														const planReviewTargetsR45 = require(path.join(ROOT, ".claude", "hooks", "lib", "plan-review-write-targets.js"));
+
+														// 45a. [CRITICAL-1] Multi--c and empty-first--c across script(1) parsers
+														for (const gitCmd of [
+															`script -c "echo ok" -c "git reset --hard" /dev/null`,
+															`script --command="echo ok" --command="git reset --hard" /dev/null`,
+															`script -c "" -c "git reset --hard" /dev/null`,
+														]) {
+															assert.ok(bashGitR45.destructiveGit(gitCmd)?.reason, `45a [C1]: bash-git must block ${gitCmd}`);
+														}
+														for (const extCmd of [
+															`script -c "echo ok" -c "gh pr create --title x" /dev/null`,
+															`script --command="echo ok" --command="gh pr create --title x" /dev/null`,
+															`script -c "" -c "gh pr create --title x" /dev/null`,
+														]) {
+															assert.ok(bashExternalR45.prGuard(extCmd)?.reason, `45a [C1]: bash-external prGuard must block ${extCmd}`);
+														}
+														for (const depCmd of [
+															`script -c "echo ok" -c "vercel --prod" /dev/null`,
+															`script --command="echo ok" --command="vercel --prod" /dev/null`,
+															`script -c "" -c "vercel --prod" /dev/null`,
+														]) {
+															assert.ok((await bashPolicyR45.deploy(depCmd, { cwd: r23ClaudeRepo }))?.reason, `45a [C1]: bash.deploy must block ${depCmd}`);
+														}
+														for (const detCmd of [
+															`script -c "echo ok" -c "nohup codex exec hi" /dev/null`,
+															`script -c "" -c "nohup codex exec hi" /dev/null`,
+														]) {
+															assert.ok(effectiveArgvR26.checkDetachedWorkerCommand(detCmd, tmpBase), `45a [C1]: checkDetachedWorkerCommand must catch ${detCmd}`);
+														}
+														for (const artCmd of [
+															`script -c "echo ok" -c "python3 gen.py out.pptx" /dev/null`,
+															`script -c "" -c "python3 gen.py out.pptx" /dev/null`,
+														]) {
+															const wCtx = { extraCommands: [], wrapperOutputs: [] };
+															const wToks = bashArtifactCtxR45.tokenizeSegment(artCmd);
+															const wIdx = bashArtifactWrappersR45.skipLeadingCommandWrappers(wToks, 0, wCtx);
+															assert.equal(wToks[wIdx], "python3", `45a [C1]: bash-artifact-wrappers must unwrap last -c for ${artCmd}`);
+															assert.ok(wCtx.extraCommands.includes("python3 gen.py out.pptx"), `45a [C1]: bash-artifact-wrappers extraCommands must include payload for ${artCmd}`);
+														}
+
+														// 45b. [CRITICAL-2] Stdin heredoc execution via script /dev/null <<'EOF'
+														assert.ok(
+															(await bashPolicyR45.deploy(`script -q /dev/null <<'EOF'\nvercel --prod\nEOF`, { cwd: r23ClaudeRepo }))?.reason,
+															"45b [C2]: bash.deploy must block script heredoc vercel --prod",
+														);
+														assert.ok(
+															(await bashPolicyR45.deploy(`script -q /dev/null <<'EOF'\npython3 deploy_prod.py\nEOF`, { cwd: r23ClaudeRepo }))?.reason,
+															"45b [C2]: bash.deploy must block script heredoc python3 deploy_prod.py",
+														);
+														assert.ok(
+															bashGitR45.destructiveGit(`script -q /dev/null <<'EOF'\ngit reset --hard\nEOF`)?.reason,
+															"45b [C2]: bash-git must block script heredoc git reset --hard",
+														);
+														assert.ok(
+															bashExternalR45.prGuard(`script -q /dev/null <<'EOF'\ngh pr create --title x\nEOF`)?.reason,
+															"45b [C2]: bash-external prGuard must block script heredoc gh pr create",
+														);
+														assert.ok(
+															bashExternalR45.catastrophicDelete(`script -q /dev/null <<'EOF'\nrm -rf /\nEOF`)?.reason,
+															"45b [C2]: bash-external catastrophicDelete must block script heredoc rm -rf /",
+														);
+														assert.ok(
+															effectiveArgvR26.checkDetachedWorkerCommand(`script -q /dev/null <<'EOF'\nnohup codex exec hi\nEOF`, tmpBase),
+															"45b [C2]: checkDetachedWorkerCommand must catch script heredoc nohup codex exec hi",
+														);
+
+														// 45c. [HIGH-1] Python -W <arg> / -X <arg> flags in deploy-command-classifier.js
+														const r45PyDir = path.join(tmpBase, "r45-py-flags");
+														fs.mkdirSync(r45PyDir, { recursive: true });
+														fs.writeFileSync(path.join(r45PyDir, "ignore"), "# benign file\n");
+														fs.writeFileSync(path.join(r45PyDir, "utf8"), "# benign file\n");
+														fs.writeFileSync(path.join(r45PyDir, "deploy_prod.py"), "print('deploy')\n");
+														for (const cmd of [
+															"python3 -W ignore deploy_prod.py",
+															"py -3 -W ignore deploy_prod.py",
+															"python3 -X utf8 deploy_prod.py",
+														]) {
+															assert.ok(
+																(await bashPolicyR45.deploy(cmd, { cwd: r45PyDir }))?.reason,
+																`45c [H1]: bash.deploy must block ${cmd}`,
+															);
+														}
+														for (const fpCmd of [
+															`python3 -W ignore -c "print(1)"`,
+															`py -3 -W ignore -c "print(1)"`,
+															`python3 -X utf8 -c "print(1)"`,
+														]) {
+															assert.equal(
+																await bashPolicyR45.deploy(fpCmd, { cwd: r45PyDir }),
+																null,
+																`45c [H1] FP: bash.deploy must allow ${fpCmd}`,
+															);
+														}
+
+														// 45e. [MEDIUM-1] bash-artifact-wrappers PYTHON_BIN_RE parity (py.exe, python3.exe, pypy3.10)
+														for (const pyBin of ["py.exe", "python3.exe", "pypy3.10"]) {
+															assert.equal(bashArtifactWrappersR45.PYTHON_BIN_RE.test(pyBin), true, `45e [M1]: PYTHON_BIN_RE must match ${pyBin}`);
+															assert.equal(bashArtifactWrappersR45.isInterpreterName(pyBin), true, `45e [M1]: isInterpreterName must match ${pyBin}`);
+														}
+
+														// 45g. [LOW-1] session-read-policy DYNAMIC_SHELL multi-flag + plan-review-write-targets py/pypy3 test runner parity
+														for (const dynCmd of [
+															`python3 -u -c "print(1)"`,
+															`py -3 -u -c "print(1)"`,
+															`pypy3 -u -c "print(1)"`,
+															`python3 -W ignore -c "print(1)"`,
+															`node --no-warnings -e "1"`,
+														]) {
+															assert.equal(readPolicyR45.unsafeShellCommand(dynCmd), true, `45g [L1]: unsafeShellCommand must return true for ${dynCmd}`);
+														}
+														const prPyTest = planReviewTargetsR45.extractWriteTargets({ isShell: true, cwd: tmpBase, toolInput: { command: "py -3 -m pytest" } });
+														assert.equal(prPyTest.targets.length, 0, "45g [L1]: py -3 -m pytest must be treated as read-only test runner");
+														assert.equal(prPyTest.unresolvedMutation, false, "45g [L1]: py -3 -m pytest must not be unresolvedMutation");
+														const prPypyTest = planReviewTargetsR45.extractWriteTargets({ isShell: true, cwd: tmpBase, toolInput: { command: "pypy3 -m unittest" } });
+														assert.equal(prPypyTest.targets.length, 0, "45g [L1]: pypy3 -m unittest must be treated as read-only test runner");
+														assert.equal(prPypyTest.unresolvedMutation, false, "45g [L1]: pypy3 -m unittest must not be unresolvedMutation");
+													}
 												}
 											}
 										}

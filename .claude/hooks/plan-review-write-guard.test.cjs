@@ -887,5 +887,16 @@ test("14. R43 CRITICAL-1 & HIGH-1: single workdir resolution (bypass + FP) and c
 	}
 	const r44FpScript = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: `script -m adv -c "echo ok" /dev/null` } }, { cwd: fx.repo });
 	assert.equal(r44FpScript.json, null, "R44 CRITICAL-1 FP: script -m adv -c 'echo ok' /dev/null must allow");
+
+	// R45 CRITICAL-1 + CRITICAL-2: multi--c, empty--c, and script heredoc stdin execution
+	for (const cmd of [
+		`script -c "echo ok" -c "touch src/x.txt" /dev/null`,
+		`script --command="echo ok" --command="touch src/x.txt" /dev/null`,
+		`script -c "" -c "touch src/x.txt" /dev/null`,
+		`script -q /dev/null <<'EOF'\ntouch src/x.txt\nEOF`,
+	]) {
+		const res = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: cmd } }, { cwd: fx.repo });
+		assert.equal(res.json?.decision, "block", `R45 CRITICAL-1/2: plan-review-write-guard must block: ${cmd}`);
+	}
 	deployPlan.releasePlanReviewLock(acq);
 });

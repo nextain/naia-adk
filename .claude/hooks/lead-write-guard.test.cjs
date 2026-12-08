@@ -702,3 +702,14 @@ test("R44 CRITICAL-1 + HIGH-1: script -m/-madvanced and py -3 / pypy3 parity", (
 		blocked(bash(cmd, { hookCwd: repo }));
 	}
 });
+
+test("R45 CRITICAL-1 + CRITICAL-2: script multi--c / empty--c and stdin heredoc execution", () => {
+	for (const cmd of [
+		'script -c "echo ok" -c "touch src/x.txt" /dev/null',
+		'script --command="echo ok" --command="touch src/x.txt" /dev/null',
+		'script -c "" -c "touch src/x.txt" /dev/null',
+		`script -q /dev/null <<'EOF'\ntouch src/x.txt\nEOF`,
+	]) {
+		blocked(bash(cmd, { hookCwd: repo }));
+	}
+});

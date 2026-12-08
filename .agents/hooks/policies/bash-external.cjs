@@ -141,7 +141,7 @@ function collectAllClauses(command) {
 		const localDirStack = [];
 		for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 			const cl = clauses[cIdx];
-			const toks = stripGroupTokens(Array.from(cl).map((t) => String(t)).filter(Boolean));
+			const toks = stripGroupTokens(Array.from(cl).filter((t) => t !== null && t !== undefined).map((t) => String(t)));
 			if (toks.length) {
 				toks.depth = depth;
 				if (localChdirs.length) toks.inheritedChdirs = [...localChdirs];
@@ -407,28 +407,41 @@ function collectAllClauses(command) {
 				}
 				if (head === "script") {
 					const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format", "--echo"]);
+					let sawScriptCommand = false;
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
 						if (fl === "--") break;
 						if (fl === "-t" || fl === "--timing") continue;
 						if (scriptValOpts.has(fl)) { k++; continue; }
 						if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|logging-format|timing|echo)=/.test(fl)) continue;
-						if (fl === "--command" && k + 1 < toks.length) {
-							visit(toks[k + 1], depth + 1, clauseChdirs);
-							break;
+						if (fl === "--command") {
+							if (k + 1 < toks.length) {
+								const cmdStr = toks[++k];
+								if (cmdStr) {
+									sawScriptCommand = true;
+									visit(cmdStr, depth + 1, clauseChdirs);
+								}
+							}
+							continue;
 						}
 						if (fl.startsWith("--command=")) {
-							visit(fl.slice("--command=".length), depth + 1, clauseChdirs);
-							break;
+							const cmdStr = fl.slice("--command=".length);
+							if (cmdStr) {
+								sawScriptCommand = true;
+								visit(cmdStr, depth + 1, clauseChdirs);
+							}
+							continue;
 						}
 						if (fl.startsWith("-") && !fl.startsWith("--") && fl.length > 1) {
-							let foundC = false;
 							for (let pos = 1; pos < fl.length; pos++) {
 								const ch = fl[pos];
 								if (ch === "c") {
-									const cmdStr = fl.slice(pos + 1) || (k + 1 < toks.length ? toks[k + 1] : "");
-									if (cmdStr) visit(cmdStr, depth + 1, clauseChdirs);
-									foundC = true;
+									const attached = fl.slice(pos + 1);
+									const cmdStr = attached || (k + 1 < toks.length ? toks[++k] : "");
+									if (cmdStr) {
+										sawScriptCommand = true;
+										visit(cmdStr, depth + 1, clauseChdirs);
+									}
 									break;
 								}
 								if (ch === "t") break;
@@ -437,7 +450,30 @@ function collectAllClauses(command) {
 									break;
 								}
 							}
-							if (foundC) break;
+						}
+					}
+					if (!sawScriptCommand) {
+						for (let k = i + 1; k < toks.length; k++) {
+							if (/^\d*<<<$/.test(toks[k]) && k + 1 < toks.length) {
+								visit(toks[++k], depth + 1, clauseChdirs);
+							} else {
+								const gluedHere = toks[k].match(/^\d*<<<([\s\S]+)$/);
+								if (gluedHere) visit(gluedHere[1], depth + 1, clauseChdirs);
+							}
+						}
+						if (Array.isArray(cl.heredocs) && cl.heredocs.length > 0) {
+							for (const hdBody of cl.heredocs) {
+								visit(String(hdBody || ""), depth + 1, clauseChdirs);
+							}
+						}
+						if (cIdx > 0 && cl.piped) {
+							const piped = extractPipedPayload(clauses, cIdx);
+							if (piped) {
+								if (piped.payload) visit(piped.payload, depth + 1, clauseChdirs);
+								if (piped.heredocs) {
+									for (const hdBody of piped.heredocs) visit(hdBody, depth + 1, clauseChdirs);
+								}
+							}
 						}
 					}
 					continue;
