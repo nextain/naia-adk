@@ -121,21 +121,21 @@ export default function (pi: ExtensionAPI) {
 			} catch {
 				return { block: true, reason: "[Harness] deploy guard error (fail-closed)." };
 			}
-			// the other guards: fail-OPEN (a throw ⇒ skip that guard, continue)
-			const failOpen = [
-				() => bash.destructiveGit(command),
-				() => bash.commit(command, data),
-				() => bash.gitPush(command, data),
-				() => bash.emailSend(command),
-				() => bash.uncommittedArtifact(command, data),
-				() => bash.detachedWorker(command, data),
+			// shared bash policy guards: fail-CLOSED to match Claude & Codex
+			const bashGuards = [
+				["destructiveGit", () => bash.destructiveGit(command, data)],
+				["commit", () => bash.commit(command, data)],
+				["gitPush", () => bash.gitPush(command, data)],
+				["emailSend", () => bash.emailSend(command)],
+				["uncommittedArtifact", () => bash.uncommittedArtifact(command, data)],
+				["detachedWorker", () => bash.detachedWorker(command, data)],
 			];
-			for (const run of failOpen) {
+			for (const [name, run] of bashGuards) {
 				try {
 					const r = await run();
 					if (r && r.reason) return { block: true, reason: r.reason };
 				} catch {
-					// fail-open: this guard errored → do not block, try next
+					return { block: true, reason: `[Harness] ${name} guard error (fail-closed).` };
 				}
 			}
 			// session-contract-gate (includes gcsGuard + contract/routine/env enforcement): fail-CLOSED

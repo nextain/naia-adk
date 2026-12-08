@@ -204,7 +204,11 @@ export const SessionContractGate = async ({ directory }, options = {}) => {
 			} catch (error) {
 				throw new Error(`[HARNESS] session contract gate unavailable: ${error?.message || error}`);
 			}
-			const verdict = gate.decide(event, options.env || process.env, options.dependencies || {});
+			const gateEnv = {
+				...(options.env || process.env),
+				...((options.env || process.env).NAIA_ADK_ROOT ? {} : { NAIA_ADK_ROOT: root }),
+			};
+			const verdict = gate.decide(event, gateEnv, options.dependencies || {});
 			if (verdict && verdict.decision === "block") throw new Error(verdict.reason || "[HARNESS] blocked");
 		},
 		"experimental.compaction.autocontinue": async (input) => {

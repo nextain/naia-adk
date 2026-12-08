@@ -275,7 +275,11 @@ function shellClausesDetailed(command, depth = 0) {
 	const subClauses = [];
 	let tokens = [], token = "", quote = null, escaped = false;
 	const flushToken = () => { if (token) tokens.push(token); token = ""; };
-	const flushClause = (sep = "") => { flushToken(); if (tokens.length) clauses.push({ tokens, sep }); tokens = []; };
+	const flushClause = (sep = "") => {
+		flushToken();
+		if (tokens.length || sep === "(" || sep === ")") clauses.push({ tokens, sep });
+		tokens = [];
+	};
 	for (let i = 0; i < src.length; i++) {
 		const char = src[i];
 		if (quote === "$'") {
@@ -307,13 +311,21 @@ function shellClausesDetailed(command, depth = 0) {
 			if (char === "\\") { escaped = true; continue; }
 			if (char === "$" && src[i + 1] === "(" && src[i + 2] !== "(") {
 				const { inner, next } = readDollarParen(src, i);
-				if (inner.trim()) subClauses.push(...shellClausesDetailed(inner, depth + 1));
+				if (inner.trim()) {
+					subClauses.push({ tokens: [], sep: "(" });
+					subClauses.push(...shellClausesDetailed(inner, depth + 1));
+					subClauses.push({ tokens: [], sep: ")" });
+				}
 				i = next - 1;
 				continue;
 			}
 			if (char === "`") {
 				const { inner, next } = readBacktick(src, i, true);
-				if (inner.trim()) subClauses.push(...shellClausesDetailed(inner, depth + 1));
+				if (inner.trim()) {
+					subClauses.push({ tokens: [], sep: "(" });
+					subClauses.push(...shellClausesDetailed(inner, depth + 1));
+					subClauses.push({ tokens: [], sep: ")" });
+				}
 				i = next - 1;
 				continue;
 			}
@@ -336,13 +348,21 @@ function shellClausesDetailed(command, depth = 0) {
 		if (char === "$" && src[i + 1] === "'") { quote = "$'"; i++; continue; }
 		if (char === "$" && src[i + 1] === "(" && src[i + 2] !== "(") {
 			const { inner, next } = readDollarParen(src, i);
-			if (inner.trim()) subClauses.push(...shellClausesDetailed(inner, depth + 1));
+			if (inner.trim()) {
+				subClauses.push({ tokens: [], sep: "(" });
+				subClauses.push(...shellClausesDetailed(inner, depth + 1));
+				subClauses.push({ tokens: [], sep: ")" });
+			}
 			i = next - 1;
 			continue;
 		}
 		if (char === "`") {
 			const { inner, next } = readBacktick(src, i, false);
-			if (inner.trim()) subClauses.push(...shellClausesDetailed(inner, depth + 1));
+			if (inner.trim()) {
+				subClauses.push({ tokens: [], sep: "(" });
+				subClauses.push(...shellClausesDetailed(inner, depth + 1));
+				subClauses.push({ tokens: [], sep: ")" });
+			}
 			i = next - 1;
 			continue;
 		}
@@ -359,7 +379,7 @@ function shellClausesDetailed(command, depth = 0) {
 }
 
 function shellClauses(command) {
-	return shellClausesDetailed(command).map((c) => c.tokens);
+	return shellClausesDetailed(command).filter((c) => c.tokens.length > 0).map((c) => c.tokens);
 }
 
 function combineChdir(base, next) {
@@ -371,14 +391,16 @@ function combineChdir(base, next) {
 const SHELL_RUNNER_RE = /(?:^|[\\/])(?:sh|bash|dash|zsh|ksh|ash|rbash|fish)(?:\.exe)?$/i;
 const PWSH_RUNNER_RE = /(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$/i;
 const PWSH_ENC_FLAG_RE = /^-(?:encodedcommand|encodedcomman|encodedcomma|encodedcomm|encodedcom|encodedco|encodedc|encoded|encode|encod|enco|enc|en|ec|e)(?:[:=]([\s\S]*))?$/i;
-const SCRIPT_VAL_OPTS = new Set(["-o", "-O", "-B", "-T", "-t", "-E", "-I", "--log-out", "--log-in", "--log-io", "--log-timing", "--timing", "--echo"]);
+const PWSH_CMD_FLAG_RE = /^-(?:command|comman|comma|comm|com|co|c)(?:[:=]([\s\S]*))?$/i;
+const SCRIPT_VAL_OPTS = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--echo"]);
 
 function extractScriptCommandArg(tokens, startIdx) {
 	for (let k = startIdx; k < tokens.length; k++) {
 		const fl = tokens[k];
 		if (fl === "--") break;
+		if (fl === "-t" || fl === "--timing") continue;
 		if (SCRIPT_VAL_OPTS.has(fl)) { k++; continue; }
-		if (/^--(?:log-out|log-in|log-io|log-timing|timing|echo)=/.test(fl)) continue;
+		if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|timing|echo)=/.test(fl)) continue;
 		if (fl === "--command" && k + 1 < tokens.length) return tokens[k + 1];
 		if (fl.startsWith("--command=")) return fl.slice("--command=".length);
 		if (fl.startsWith("-") && !fl.startsWith("--") && fl.length > 1) {
@@ -388,7 +410,8 @@ function extractScriptCommandArg(tokens, startIdx) {
 					const inline = fl.slice(pos + 1);
 					return inline || (k + 1 < tokens.length ? tokens[k + 1] : null);
 				}
-				if ("oOBTtEI".includes(ch)) {
+				if (ch === "t") break;
+				if ("oOBTEI".includes(ch)) {
 					if (pos + 1 >= fl.length) k++;
 					break;
 				}
@@ -424,14 +447,21 @@ function extractPipeProducerPayload(tokens) {
 function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
 	if (depth > 4) return [{ tokens: [], chdir: inheritedChdir, depthExceeded: true }];
 	const out = [];
+	const chdirStack = [];
 	let currentChdir = inheritedChdir;
 	const detailed = shellClausesDetailed(command);
 	let pendingPipePayload = null;
+	const quoteShell = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
 	for (let ci = 0; ci < detailed.length; ci++) {
 		const { tokens, sep } = detailed[ci];
 		const incomingPipe = pendingPipePayload;
 		pendingPipePayload = null;
-		if (depth > 0 && tokens[0] === "cd") {
+		if (!tokens.length) {
+			if (sep === "(") chdirStack.push(currentChdir);
+			else if (sep === ")" && chdirStack.length) currentChdir = chdirStack.pop();
+			continue;
+		}
+		if (tokens[0] === "cd" || tokens[0] === "pushd") {
 			let target = null;
 			for (let k = 1; k < tokens.length; k++) {
 				if (tokens[k] === "--") { target = tokens[k + 1] || null; break; }
@@ -442,6 +472,8 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
 			if (target && target !== "-") {
 				currentChdir = combineChdir(currentChdir, target.replace(/^~(?=$|\/)/, process.env.HOME || "~"));
 			}
+			if (sep === "(") chdirStack.push(currentChdir);
+			else if (sep === ")" && chdirStack.length) currentChdir = chdirStack.pop();
 			continue;
 		}
 		let clauseChdir = currentChdir;
@@ -506,24 +538,39 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
 				if (evalPayload.trim()) out.push(...collectClausesWithChdir(evalPayload, clauseChdir, depth + 1));
 				break;
 			} else if (head === "flock") {
+				let afterDash = false;
+				let sawLockfile = false;
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
-					if (fl === "--") break;
-					if (/^(?:-w|--timeout|--wait|-E|--conflict-exit-code)$/.test(fl)) { k++; continue; }
-					const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
-					if (shortC) {
-						const cmdStr = shortC[1] || (k + 1 < tokens.length ? tokens[k + 1] : "");
-						if (cmdStr) out.push(...collectClausesWithChdir(cmdStr, clauseChdir, depth + 1));
-						break;
+					if (!afterDash && fl === "--") { afterDash = true; continue; }
+					if (!afterDash && fl.startsWith("-")) {
+						if (/^(?:-w|--timeout|--wait|-E|--conflict-exit-code)$/.test(fl)) { k++; continue; }
+						if (/^--(?:timeout|wait|conflict-exit-code)=/.test(fl)) continue;
+						const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+						if (shortC) {
+							const cmdStr = shortC[1] || (k + 1 < tokens.length ? tokens[k + 1] : "");
+							if (cmdStr) out.push(...collectClausesWithChdir(cmdStr, clauseChdir, depth + 1));
+							break;
+						}
+						if (fl === "--command" && k + 1 < tokens.length) {
+							out.push(...collectClausesWithChdir(tokens[k + 1], clauseChdir, depth + 1));
+							break;
+						}
+						if (fl.startsWith("--command=")) {
+							out.push(...collectClausesWithChdir(fl.slice("--command=".length), clauseChdir, depth + 1));
+							break;
+						}
+						continue;
 					}
-					if (fl === "--command" && k + 1 < tokens.length) {
-						out.push(...collectClausesWithChdir(tokens[k + 1], clauseChdir, depth + 1));
-						break;
+					if (!sawLockfile) {
+						sawLockfile = true;
+						continue;
 					}
-					if (fl.startsWith("--command=")) {
-						out.push(...collectClausesWithChdir(fl.slice("--command=".length), clauseChdir, depth + 1));
-						break;
+					const wrappedTokens = tokens.slice(k);
+					if (wrappedTokens.length) {
+						out.push(...collectClausesWithChdir(wrappedTokens.map(quoteShell).join(" "), clauseChdir, depth + 1));
 					}
+					break;
 				}
 				break;
 			} else if (head === "script") {
@@ -533,7 +580,13 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
 			} else if (head === "su" || head === "runuser") {
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
-					if (fl === "--") break;
+					if (fl === "--") {
+						if (k + 1 < tokens.length && !tokens[k + 1].startsWith("-")) {
+							out.push(...collectClausesWithChdir(tokens.slice(k + 1).map(quoteShell).join(" "), clauseChdir, depth + 1));
+							break;
+						}
+						continue;
+					}
 					if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(fl)) { k++; continue; }
 					if ((fl === "--command" || fl === "--session-command") && k + 1 < tokens.length) {
 						out.push(...collectClausesWithChdir(tokens[k + 1], clauseChdir, depth + 1));
@@ -549,6 +602,34 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
 						if (cmdStr) out.push(...collectClausesWithChdir(cmdStr, clauseChdir, depth + 1));
 						break;
 					}
+				}
+				break;
+			} else if (head === "xargs" && incomingPipe) {
+				let replStr = null;
+				let cmdIdx = tokens.length;
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") { cmdIdx = k + 1; break; }
+					if (fl === "-I" && k + 1 < tokens.length) { replStr = tokens[++k]; continue; }
+					if (fl.startsWith("-I") && fl.length > 2) { replStr = fl.slice(2); continue; }
+					if (fl.startsWith("--replace=")) { replStr = fl.slice("--replace=".length); continue; }
+					if (fl === "--replace" || fl === "-i") { replStr = "{}"; continue; }
+					if (/^(?:-a|-d|-E|-L|-n|-P|-s|--arg-file|--delimiter|--eof|--max-lines|--max-args|--max-procs|--max-chars|--process-slot-var)$/.test(fl)) { k++; continue; }
+					if (fl.startsWith("-")) continue;
+					cmdIdx = k;
+					break;
+				}
+				const cmdTokens = tokens.slice(cmdIdx);
+				if (cmdTokens.length) {
+					const substituted = replStr
+						? cmdTokens.map((tok) => tok.split(replStr).join(incomingPipe))
+						: cmdTokens;
+					out.push(...collectClausesWithChdir(substituted.map(quoteShell).join(" "), clauseChdir, depth + 1));
+					if (cmdTokens.some((tok) => SHELL_RUNNER_RE.test(tok) || PWSH_RUNNER_RE.test(tok))) {
+						out.push(...collectClausesWithChdir(incomingPipe, clauseChdir, depth + 1));
+					}
+				} else {
+					out.push(...collectClausesWithChdir(incomingPipe, clauseChdir, depth + 1));
 				}
 				break;
 			} else if (head === "start-stop-daemon") {
@@ -569,11 +650,9 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
 				const extraArgs = dashIdx >= 0 ? tokens.slice(dashIdx + 1) : [];
 				if (ssdExec) {
 					const innerTokens = [ssdExec, ...extraArgs];
-					const quote = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
-					out.push(...collectClausesWithChdir(innerTokens.map(quote).join(" "), ssdDir, depth + 1));
+					out.push(...collectClausesWithChdir(innerTokens.map(quoteShell).join(" "), ssdDir, depth + 1));
 				} else if (extraArgs.length) {
-					const quote = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
-					out.push(...collectClausesWithChdir(extraArgs.map(quote).join(" "), ssdDir, depth + 1));
+					out.push(...collectClausesWithChdir(extraArgs.map(quoteShell).join(" "), ssdDir, depth + 1));
 				}
 				clauseChdir = ssdDir;
 				break;
@@ -593,8 +672,12 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
 						unwrappedShell = true;
 						break;
 					}
-					if (/^-(?:c|command)$/i.test(fl) && k + 1 < tokens.length) {
-						out.push(...collectClausesWithChdir(tokens.slice(k + 1).join(" "), clauseChdir, depth + 1));
+					const cmdM = fl.match(PWSH_CMD_FLAG_RE);
+					if (cmdM) {
+						const payload = cmdM[1] !== undefined
+							? [cmdM[1], ...tokens.slice(k + 1)].join(" ")
+							: (k + 1 < tokens.length ? tokens.slice(k + 1).join(" ") : "");
+						if (payload.trim()) out.push(...collectClausesWithChdir(payload, clauseChdir, depth + 1));
 						unwrappedShell = true;
 						break;
 					}
@@ -649,32 +732,40 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
 			}
 		}
 		out.push({ tokens, chdir: clauseChdir });
+		if (sep === "(") chdirStack.push(currentChdir);
+		else if (sep === ")" && chdirStack.length) currentChdir = chdirStack.pop();
 	}
 	return out;
 }
 
 const GIT_VALUE_OPTIONS = new Set(["-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
 
-/** Every `git <sub> ...` invocation in the command, with its `-C dir` / `env -C dir` if any. */
+/** Every `git <sub> ...` invocation in the command, with its `-C dir` / `env -C dir` / `--git-dir` / `--work-tree` if any. */
 function gitInvocations(command) {
 	const found = [];
 	for (const { tokens, chdir: clauseChdir, depthExceeded } of collectClausesWithChdir(command)) {
 		if (depthExceeded) {
-			found.push({ subcommand: "", args: [], chdir: clauseChdir, depthExceeded: true });
+			found.push({ subcommand: "", args: [], chdir: clauseChdir, gitDir: null, workTree: null, depthExceeded: true });
 			continue;
 		}
 		for (let i = 0; i < tokens.length; i++) {
 			if (!/(?:^|[\\/])git(?:\.exe)?$/i.test(tokens[i])) continue;
 			let index = i + 1;
 			let chdir = clauseChdir;
+			let gitDir = null;
+			let workTree = null;
 			while (index < tokens.length) {
 				const current = tokens[index];
 				if (current === "-C") { chdir = combineChdir(chdir, tokens[index + 1] || null); index += 2; continue; }
 				if (/^-C.+/.test(current)) { chdir = combineChdir(chdir, current.slice(2)); index++; continue; }
+				if (current === "--git-dir") { gitDir = tokens[index + 1] || null; index += 2; continue; }
+				if (current.startsWith("--git-dir=")) { gitDir = current.slice("--git-dir=".length) || null; index++; continue; }
+				if (current === "--work-tree") { workTree = tokens[index + 1] || null; index += 2; continue; }
+				if (current.startsWith("--work-tree=")) { workTree = current.slice("--work-tree=".length) || null; index++; continue; }
 				if (GIT_VALUE_OPTIONS.has(current)) { index += 2; continue; }
-				if (/^-c.+/.test(current) || /^--(?:git-dir|work-tree|namespace|config-env)=/.test(current)) { index++; continue; }
+				if (/^-c.+/.test(current) || /^--(?:namespace|config-env)=/.test(current)) { index++; continue; }
 				if (current.startsWith("-")) { index++; continue; }
-				found.push({ subcommand: current, args: tokens.slice(index + 1), chdir });
+				found.push({ subcommand: current, args: tokens.slice(index + 1), chdir, gitDir, workTree });
 				break;
 			}
 		}
@@ -695,20 +786,30 @@ function ghRepoInvocations(command) {
 	return found;
 }
 
-/** Apply every `cd` in order so nested commands resolve where they run. */
+/** Apply top-level `cd` in order (reverting subshell `(cd ...)` after `)`) so callers get the final shell directory. */
 function commandDirectory(command, sessionCwd) {
 	let current = path.resolve(sessionCwd || process.cwd());
-	for (const tokens of shellClauses(command)) {
-		if (tokens[0] !== "cd") continue;
-		let target = null;
-		for (let k = 1; k < tokens.length; k++) {
-			if (tokens[k] === "--") { target = tokens[k + 1] || null; break; }
-			if (tokens[k].startsWith("-") && tokens[k] !== "-") continue;
-			target = tokens[k];
-			break;
+	const stack = [];
+	for (const { tokens, sep } of shellClausesDetailed(command)) {
+		if (!tokens.length) {
+			if (sep === "(") stack.push(current);
+			else if (sep === ")" && stack.length) current = stack.pop();
+			continue;
 		}
-		if (!target || target === "-") continue;
-		current = path.resolve(current, target.replace(/^~(?=$|\/)/, process.env.HOME || "~"));
+		if (tokens[0] === "cd") {
+			let target = null;
+			for (let k = 1; k < tokens.length; k++) {
+				if (tokens[k] === "--") { target = tokens[k + 1] || null; break; }
+				if (tokens[k].startsWith("-") && tokens[k] !== "-") continue;
+				target = tokens[k];
+				break;
+			}
+			if (target && target !== "-") {
+				current = path.resolve(current, target.replace(/^~(?=$|\/)/, process.env.HOME || "~"));
+			}
+		}
+		if (sep === "(") stack.push(current);
+		else if (sep === ")" && stack.length) current = stack.pop();
 	}
 	return current;
 }
@@ -944,29 +1045,58 @@ function visibilityEscalation(entry, actualSlug) {
  * being written through `cat <<EOF` cannot be mistaken for commands. Only the
  * command line that introduces the heredoc is kept.
  */
-function findUnquotedHeredocs(line, state = { inSingle: false, ansiSingle: false, inDouble: false, escaped: false }) {
+function createHeredocQuoteState() {
+	return {
+		stack: [{ inSingle: false, ansiSingle: false, inDouble: false, escaped: false, parenDepth: 0 }],
+	};
+}
+
+function findUnquotedHeredocs(line, state = createHeredocQuoteState()) {
+	if (!Array.isArray(state.stack)) {
+		state.stack = [{ inSingle: Boolean(state.inSingle), ansiSingle: Boolean(state.ansiSingle), inDouble: Boolean(state.inDouble), escaped: Boolean(state.escaped), parenDepth: 0 }];
+	}
 	const found = [];
 	for (let i = 0; i < line.length; i++) {
+		const frame = state.stack[state.stack.length - 1];
 		const ch = line[i];
-		if (state.inSingle) {
-			if (state.ansiSingle) {
-				if (state.escaped) { state.escaped = false; continue; }
-				if (ch === "\\") { state.escaped = true; continue; }
+		if (frame.inSingle) {
+			if (frame.ansiSingle) {
+				if (frame.escaped) { frame.escaped = false; continue; }
+				if (ch === "\\") { frame.escaped = true; continue; }
 			}
-			if (ch === "'") { state.inSingle = false; state.ansiSingle = false; }
+			if (ch === "'") { frame.inSingle = false; frame.ansiSingle = false; }
 			continue;
 		}
-		if (state.inDouble) {
-			if (state.escaped) { state.escaped = false; continue; }
-			if (ch === "\\") { state.escaped = true; continue; }
-			if (ch === '"') state.inDouble = false;
+		if (frame.inDouble) {
+			if (frame.escaped) { frame.escaped = false; continue; }
+			if (ch === "\\") { frame.escaped = true; continue; }
+			if (ch === "$" && line[i + 1] === "(" && line[i + 2] !== "(") {
+				state.stack.push({ inSingle: false, ansiSingle: false, inDouble: false, escaped: false, parenDepth: 1 });
+				i++;
+				continue;
+			}
+			if (ch === '"') frame.inDouble = false;
 			continue;
 		}
-		if (state.escaped) { state.escaped = false; continue; }
-		if (ch === "\\") { state.escaped = true; continue; }
-		if (ch === "$" && line[i + 1] === "'") { state.inSingle = true; state.ansiSingle = true; i++; continue; }
-		if (ch === "'") { state.inSingle = true; state.ansiSingle = false; continue; }
-		if (ch === '"') { state.inDouble = true; continue; }
+		if (frame.escaped) { frame.escaped = false; continue; }
+		if (ch === "\\") { frame.escaped = true; continue; }
+		if (ch === "$" && line[i + 1] === "'") { frame.inSingle = true; frame.ansiSingle = true; i++; continue; }
+		if (ch === "'" ) { frame.inSingle = true; frame.ansiSingle = false; continue; }
+		if (ch === '"') { frame.inDouble = true; continue; }
+		if (ch === "$" && line[i + 1] === "(" && line[i + 2] !== "(") {
+			state.stack.push({ inSingle: false, ansiSingle: false, inDouble: false, escaped: false, parenDepth: 1 });
+			i++;
+			continue;
+		}
+		if (ch === "(" && state.stack.length > 1) {
+			frame.parenDepth++;
+			continue;
+		}
+		if (ch === ")" && state.stack.length > 1) {
+			frame.parenDepth--;
+			if (frame.parenDepth <= 0) state.stack.pop();
+			continue;
+		}
 		if (ch === "#" && (i === 0 || /[\s;|&(]/.test(line[i - 1]))) break;
 		if (ch === "<" && line[i + 1] === "<" && line[i + 2] !== "<" && line[i - 1] !== "<") {
 			let j = i + 2;
@@ -1007,14 +1137,22 @@ function findUnquotedHeredocs(line, state = { inSingle: false, ansiSingle: false
 			}
 		}
 	}
-	if (!state.inSingle) state.escaped = false;
+	const top = state.stack[state.stack.length - 1];
+	if (top && !top.inSingle) top.escaped = false;
 	return found;
+}
+
+function isSourceStdinTokens(tokens) {
+	if (!tokens || tokens.length < 2) return false;
+	const head = tokens[0];
+	if (head !== "." && head !== "source") return false;
+	return /^\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)$/.test(tokens[1] || "");
 }
 
 function stripHeredocs(command) {
 	const lines = String(command || "").split("\n");
 	const out = [];
-	const quoteState = { inSingle: false, ansiSingle: false, inDouble: false, escaped: false };
+	const quoteState = createHeredocQuoteState();
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
 		out.push(line);
@@ -1023,8 +1161,9 @@ function stripHeredocs(command) {
 		const lineClauses = collectClausesWithChdir(line);
 		const revClauses = [...lineClauses].reverse();
 		const shellClause = revClauses.find(({ tokens }) =>
-			tokens.some((tok) => SHELL_RUNNER_RE.test(tok))
-			&& !tokens.some((t) => /^-(?!-)[A-Za-z]*c$/.test(t) || t === "--command" || t.startsWith("--command=")),
+			(tokens.some((tok) => SHELL_RUNNER_RE.test(tok))
+				&& !tokens.some((t) => /^-(?!-)[A-Za-z]*c$/.test(t) || t === "--command" || t.startsWith("--command=")))
+			|| isSourceStdinTokens(tokens),
 		) || revClauses.find(({ tokens }) => tokens.some((tok) => SHELL_RUNNER_RE.test(tok)));
 		const lineFeedsShell = Boolean(shellClause);
 		const shellChdir = shellClause?.chdir || null;
@@ -1093,6 +1232,44 @@ function parseGitSubcommandArgs(args, valueOpts, { captureRepo = false } = {}) {
 	return { operands, repoOpt };
 }
 
+function isPublicFlag(args) {
+	let isPublic = false;
+	for (const arg of args || []) {
+		if (arg === "--") break;
+		if (arg === "--public") { isPublic = true; continue; }
+		const m = String(arg).match(/^--public=(.+)$/i);
+		if (m) {
+			const v = m[1].trim().toLowerCase();
+			if (v === "true" || v === "1" || v === "t") isPublic = true;
+			else if (v === "false" || v === "0" || v === "f") isPublic = false;
+		}
+	}
+	return isPublic;
+}
+
+function resolveGitCheckoutRoot(inv, dir) {
+	if (inv.workTree) {
+		const wt = path.resolve(dir, inv.workTree);
+		return repositoryRoot(wt) || wt;
+	}
+	if (inv.gitDir) {
+		const gd = path.resolve(dir, inv.gitDir);
+		if (path.basename(gd) === ".git") return path.dirname(gd);
+		return repositoryRoot(gd) || gd;
+	}
+	return repositoryRoot(dir);
+}
+
+function remoteUrlWithGitDir(root, gitDirPath, name) {
+	if (gitDirPath) {
+		try {
+			const out = execFileSync("git", ["--git-dir", gitDirPath, "config", "--get", `remote.${name}.url`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+			if (out) return out;
+		} catch {}
+	}
+	return remoteUrl(root, name);
+}
+
 function evaluate({ command, cwd, deps = {} }) {
 	const text = stripHeredocs(command);
 	if (isPureEchoOrPrintf(text)) return null;
@@ -1101,15 +1278,24 @@ function evaluate({ command, cwd, deps = {} }) {
 	const gitOps = gitInvocations(text);
 	if (!ghOps.length && !gitOps.length) return null;
 
-	const baseDir = commandDirectory(text, cwd);
-	const wsRoot = workspaceRoot(baseDir) || workspaceRoot(cwd);
+	const sessionCwd = path.resolve(cwd || process.cwd());
+	let wsRoot = workspaceRoot(sessionCwd);
+	if (!wsRoot) {
+		for (const inv of gitOps) {
+			const candDir = inv.chdir ? path.resolve(sessionCwd, inv.chdir) : sessionCwd;
+			wsRoot = workspaceRoot(candDir)
+				|| (inv.workTree ? workspaceRoot(path.resolve(candDir, inv.workTree)) : null)
+				|| (inv.gitDir ? workspaceRoot(path.resolve(candDir, inv.gitDir)) : null);
+			if (wsRoot) break;
+		}
+	}
+	if (!wsRoot) wsRoot = workspaceRoot(commandDirectory(text, sessionCwd));
 	const catalogue = deps.catalogue || loadCatalogue(wsRoot);
-	const getRemoteUrl = deps.remoteUrl || remoteUrl;
 	const visibilityOf = (slug) => remoteVisibility(slug, wsRoot, deps);
 
 	/* --- gh repo create / edit -------------------------------------------- */
 	for (const inv of ghOps) {
-		if (inv.subcommand === "create" && inv.args.includes("--public")) {
+		if (inv.subcommand === "create" && isPublicFlag(inv.args)) {
 			const name = inv.args.find((a) => !a.startsWith("-")) || "";
 			const problem = approvalProblem(readApproval(wsRoot), { operation: "create_public", repo: name });
 			if (problem) return block(howToApprove("create_public", name, problem));
@@ -1144,7 +1330,7 @@ function evaluate({ command, cwd, deps = {} }) {
 		if (inv.depthExceeded) {
 			return block("⛔ [HARNESS: REMOTE IDENTITY] Command nesting depth exceeded (depth > 4); refusing to evaluate (fail-closed).");
 		}
-		const dir = inv.chdir ? path.resolve(baseDir, inv.chdir) : baseDir;
+		const dir = inv.chdir ? path.resolve(sessionCwd, inv.chdir) : sessionCwd;
 
 		if (inv.subcommand === "clone") {
 			const { operands } = parseGitSubcommandArgs(inv.args, GIT_CLONE_VALUE_OPTS);
@@ -1167,10 +1353,10 @@ function evaluate({ command, cwd, deps = {} }) {
 				afterVerb,
 				verb === "add" ? GIT_REMOTE_ADD_VALUE_OPTS : new Set(),
 			);
-			const url = verb === "add" ? rest[1] : rest[rest.length - 1];
+			const url = rest[1];
 			const slug = slugFromRemote(url);
 			if (!slug) continue;
-			const root = repositoryRoot(dir);
+			const root = resolveGitCheckoutRoot(inv, dir);
 			const entries = catalogueEntriesFor(catalogue, root).filter((item) => item.repo);
 			const mismatch = entries.find((item) => item.repo !== slug);
 			if (mismatch) return identityMismatch(mismatch, slug, `git remote ${verb}`);
@@ -1179,8 +1365,10 @@ function evaluate({ command, cwd, deps = {} }) {
 
 		if (inv.subcommand === "push") {
 			const { operands, repoOpt } = parseGitSubcommandArgs(inv.args, GIT_PUSH_VALUE_OPTS, { captureRepo: true });
-			const root = repositoryRoot(dir);
+			const root = resolveGitCheckoutRoot(inv, dir);
 			if (!root) continue;
+			const gitDirPath = inv.gitDir ? path.resolve(dir, inv.gitDir) : null;
+			const getRemoteUrl = deps.remoteUrl || ((r, n) => remoteUrlWithGitDir(r, gitDirPath, n));
 			const candidates = [];
 			if (repoOpt) candidates.push(repoOpt);
 			candidates.push(operands[0] || "origin");
@@ -1200,7 +1388,7 @@ function evaluate({ command, cwd, deps = {} }) {
 }
 
 module.exports = {
-	stripHeredocs, isPureEchoOrPrintf, APPROVAL_RELATIVE, AUDIT_RELATIVE, CACHE_RELATIVE,
+	stripHeredocs, isPureEchoOrPrintf, isPublicFlag, APPROVAL_RELATIVE, AUDIT_RELATIVE, CACHE_RELATIVE,
 	evaluate, parseProjectIndex, loadCatalogue, slugFromRemote, gitInvocations, ghRepoInvocations,
 	commandDirectory, repositoryRoot, workspaceRoot, approvalProblem, remoteVisibility,
 };

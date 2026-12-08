@@ -212,5 +212,57 @@ for (const cmd of [
 	);
 }
 
+// 13. R41 CRITICAL-1, CRITICAL-3(a-g), HIGH-2 regressions
+{
+	const pubUrl = "https://github.com/nextain/naia-comm-public.git";
+	const pwshB64 = Buffer.from(`git push ${pubUrl} main`, "utf16le").toString("base64");
+	for (const cmd of [
+		// CRITICAL-1: script -t / --timing / -qt optional-argument handling
+		`script -t -c "git push ${pubUrl} main" /dev/null`,
+		`script --timing -c "git push ${pubUrl} main" /dev/null`,
+		`script -qt -c "git push ${pubUrl} main" /dev/null`,
+		// CRITICAL-3a: $(...) inside double quotes must not open a phantom heredoc
+		`echo "$(echo " <<EOF ")"\ngit push ${pubUrl} main`,
+		// CRITICAL-3b: su -- -c, flock non--c, . /dev/stdin <<EOF, | xargs sh -c
+		`su -s /bin/sh root -- -c "git push ${pubUrl} main"`,
+		`flock /tmp/r41.lock pwsh -enc ${pwshB64}`,
+		`. /dev/stdin <<EOF\ngit push ${pubUrl} main\nEOF`,
+		`echo "git push ${pubUrl} main" | xargs -I{} sh -c "{}"`,
+		// CRITICAL-3c: pwsh -Command abbreviations + : / =
+		`pwsh -com "git push ${pubUrl} main"`,
+		`pwsh -co:"git push ${pubUrl} main"`,
+		// CRITICAL-3d: trailing cd and subshell cd must not clobber earlier/later git push cwd
+		`git push ${pubUrl} main && cd /tmp`,
+		`(cd /tmp && true) && git push ${pubUrl} main`,
+		// CRITICAL-3f: git remote set-url <name> <newurl> <oldurl> inspects <newurl>
+		`git remote set-url origin ${pubUrl} https://github.com/nextain/naia-comm.git`,
+		// CRITICAL-3g: gh repo create --public=true / 1 / t
+		`gh repo create nextain/evil --public=true`,
+		`gh repo create nextain/evil --public=1`,
+		`gh repo create nextain/evil --public=t`,
+		`gh repo create nextain/evil --public=TRUE`,
+	]) {
+		const res = core.evaluate({ command: cmd, cwd: privRepo, deps });
+		assert.ok(res && res.decision === "block", `R41 remote-identity must block: ${cmd}`);
+	}
+	// CRITICAL-3e: git --git-dir=<priv>/.git push <pubUrl> main from outside repo
+	assert.ok(
+		core.evaluate({ command: `git --git-dir=${privRepo}/.git push ${pubUrl} main`, cwd: ws, deps })?.decision === "block",
+		"R41 CRITICAL-3e: git --git-dir=<priv>/.git push must block",
+	);
+	// HIGH-2: quoted heredoc inside $(...) in commit message must NOT false-positive
+	assert.strictEqual(
+		core.evaluate({ command: `git commit -m "$(cat <<'EOF'\nfix: block gh repo create evil --public\nEOF\n)"`, cwd: privRepo, deps }),
+		null,
+		"R41 HIGH-2: quoted heredoc inside $(...) in git commit -m must allow",
+	);
+	// CRITICAL-3g negative: --public=false must allow
+	assert.strictEqual(
+		core.evaluate({ command: "gh repo create nextain/ok --public=false", cwd: ws, deps }),
+		null,
+		"R41 CRITICAL-3g: --public=false must allow",
+	);
+}
+
 fs.rmSync(ws, { recursive: true, force: true });
-console.log("remote-identity: 12 groups PASS");
+console.log("remote-identity: 13 groups PASS");

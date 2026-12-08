@@ -701,7 +701,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 	} else if (head === "eval") {
 		out.push(...nested(rest.join(" "), depth, assigns));
 	} else if (head === "su" || head === "script" || head === "runuser") {
-		const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-t", "-E", "-I", "--log-out", "--log-in", "--log-io", "--log-timing", "--timing", "--echo"]);
+		const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--echo"]);
 		for (let k = 0; k < rest.length; k++) {
 			const a = rest[k];
 			if (a === "--") {
@@ -713,8 +713,9 @@ function expandClause(tokens, depth = 0, inherited = []) {
 				continue;
 			}
 			if (head === "script") {
+				if (a === "-t" || a === "--timing") continue;
 				if (scriptValOpts.has(a)) { k++; continue; }
-				if (/^--(?:log-out|log-in|log-io|log-timing|timing|echo)=/.test(a)) continue;
+				if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|timing|echo)=/.test(a)) continue;
 				if (a === "--command") {
 					if (rest[k + 1] !== undefined) out.push(...nested(rest[k + 1], depth, assigns));
 					break;
@@ -733,7 +734,8 @@ function expandClause(tokens, depth = 0, inherited = []) {
 							foundC = true;
 							break;
 						}
-						if ("oOBTtEI".includes(ch)) {
+						if (ch === "t") break;
+						if ("oOBTEI".includes(ch)) {
 							if (pos + 1 >= a.length) k++;
 							break;
 						}
@@ -1421,8 +1423,8 @@ function writtenPaths(argv, dir, root, dirKnown, heredocs, prior = new Map(), re
 	const args = argv.slice(1).filter((a, i, all) => !a.startsWith("-") && !redirectSpan(all, i) && !(i > 0 && REDIR_OP.test(all[i - 1])));
 	if (head === "tee") args.forEach((a) => add(a, argv.includes("-a") || argv.includes("--append")));
 	if (head === "script") {
-		const logOutFlags = new Set(["-o", "-O", "-B", "-T", "-t", "--log-out", "--log-in", "--log-io", "--log-timing", "--timing"]);
-		const otherValFlags = new Set(["-c", "--command", "-E", "--echo", "-I"]);
+		const logOutFlags = new Set(["-O", "-B", "-T", "-I", "--log-out", "--log-in", "--log-io", "--log-timing"]);
+		const otherValFlags = new Set(["-c", "--command", "-E", "--echo", "-o", "--output-limit"]);
 		let afterDash = false;
 		for (let idx = 1; idx < argv.length; idx++) {
 			const a = String(argv[idx] || "");
@@ -1432,9 +1434,10 @@ function writtenPaths(argv, dir, root, dirKnown, heredocs, prior = new Map(), re
 				if (eqIdx > 0) {
 					const k = a.slice(0, eqIdx);
 					const v = a.slice(eqIdx + 1);
-					if (logOutFlags.has(k) && v && v !== "/dev/null") add(v, false, dir, dirKnown);
+					if ((logOutFlags.has(k) || k === "--timing") && v && v !== "/dev/null") add(v, false, dir, dirKnown);
 					continue;
 				}
+				if (a === "-t" || a === "--timing") continue;
 				if (logOutFlags.has(a)) {
 					const v = argv[++idx];
 					if (v && v !== "/dev/null") add(v, false, dir, dirKnown);
@@ -1444,12 +1447,17 @@ function writtenPaths(argv, dir, root, dirKnown, heredocs, prior = new Map(), re
 				if (!a.startsWith("--") && a.length > 1) {
 					for (let pos = 1; pos < a.length; pos++) {
 						const ch = a[pos];
-						if ("oOBTt".includes(ch)) {
+						if (ch === "t") {
+							const v = pos + 1 < a.length ? a.slice(pos + 1) : "";
+							if (v && v !== "/dev/null") add(v, false, dir, dirKnown);
+							break;
+						}
+						if ("OBTI".includes(ch)) {
 							const v = pos + 1 < a.length ? a.slice(pos + 1) : argv[++idx];
 							if (v && v !== "/dev/null") add(v, false, dir, dirKnown);
 							break;
 						}
-						if ("cEI".includes(ch)) {
+						if ("cEo".includes(ch)) {
 							if (pos + 1 >= a.length) idx++;
 							break;
 						}
@@ -1809,13 +1817,21 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			if (/^-(?:encodedcommand|encodedcomman|encodedcomma|encodedcomm|encodedcom|encodedco|encodedc|encoded|encode|encod|enco|enc|en|ec|e)(?:[:=].*)?$/i.test(a)) {
 				return { text: "Invoke-Expression", ps: true, opaque: true };
 			}
-			if (/^-(?:c|command)$/i.test(a)) {
-				return { text: argv.slice(k + 1).join(" "), ps: true };
+			const cmdM = a.match(/^-(?:c|co|com|comm|comma|comman|command)(?:[:=]([\s\S]*))?$/i);
+			if (cmdM) {
+				const text = cmdM[1] !== undefined
+					? [cmdM[1], ...argv.slice(k + 1)].join(" ")
+					: argv.slice(k + 1).join(" ");
+				return { text, ps: true };
 			}
-			if (/^-(?:f|file)$/i.test(a) && k + 1 < argv.length) {
-				return argv[k + 1] === "-"
-					? { text: (heredocs || []).join("\n"), ps: true, opaque: !(heredocs && heredocs.length) }
-					: { file: argv[k + 1], ps: true };
+			const fileM = a.match(/^-(?:f|fi|fil|file)(?:[:=]([\s\S]*))?$/i);
+			if (fileM) {
+				const fileArg = fileM[1] !== undefined ? fileM[1] : (k + 1 < argv.length ? argv[k + 1] : "");
+				if (fileArg) {
+					return fileArg === "-"
+						? { text: (heredocs || []).join("\n"), ps: true, opaque: !(heredocs && heredocs.length) }
+						: { file: fileArg, ps: true };
+				}
 			}
 		}
 		if (heredocs && heredocs.length) return { text: heredocs.join("\n"), ps: true };
@@ -4914,7 +4930,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			continue;
 		}
 		if (headBase === "su" || headBase === "script" || headBase === "runuser") {
-			const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-t", "-E", "-I", "--log-out", "--log-in", "--log-io", "--log-timing", "--timing", "--echo"]);
+			const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--echo"]);
 			for (let k = 1; k < rest.length; k++) {
 				const f = rest[k];
 				if (f === "--") {
@@ -4927,8 +4943,9 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 					continue;
 				}
 				if (headBase === "script") {
+					if (f === "-t" || f === "--timing") continue;
 					if (scriptValOpts.has(f)) { k++; continue; }
-					if (/^--(?:log-out|log-in|log-io|log-timing|timing|echo)=/.test(f)) continue;
+					if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|timing|echo)=/.test(f)) continue;
 					if (f === "--command" && rest[k + 1]) {
 						const hit = recurse(rest[k + 1], effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 						if (hit) return hit;
@@ -4952,7 +4969,8 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 								foundC = true;
 								break;
 							}
-							if ("oOBTtEI".includes(ch)) {
+							if (ch === "t") break;
+							if ("oOBTEI".includes(ch)) {
 								if (pos + 1 >= f.length) k++;
 								break;
 							}
@@ -5019,7 +5037,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			continue;
 		}
 
-		// PowerShell invocations: `-enc`/`-ec`/`-EncodedCommand` (UTF-16LE base64) and `-c`/`-Command`
+		// PowerShell invocations: `-enc`/`-ec`/`-EncodedCommand` (UTF-16LE base64), `-c`..`-Command`, and `-f`..`-File`
 		if (/^(?:pwsh|powershell)(?:\.exe)?$/i.test(headBase)) {
 			let foundInline = false;
 			for (let k = 1; k < rest.length; k++) {
@@ -5040,10 +5058,31 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 					foundInline = true;
 					break;
 				}
-				if (/^-(?:c|command)$/i.test(f) && k + 1 < rest.length) {
-					const hit = recurse(rest.slice(k + 1).join(" "), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
-					if (hit) return hit;
+				const cmdM = f.match(/^-(?:c|co|com|comm|comma|comman|command)(?:[:=]([\s\S]*))?$/i);
+				if (cmdM) {
+					const payload = cmdM[1] !== undefined
+						? [cmdM[1], ...rest.slice(k + 1)].join(" ")
+						: (k + 1 < rest.length ? rest.slice(k + 1).join(" ") : "");
+					if (payload.trim()) {
+						const hit = recurse(payload, effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+						if (hit) return hit;
+					}
 					foundInline = true;
+					break;
+				}
+				const fileM = f.match(/^-(?:f|fi|fil|file)(?:[:=]([\s\S]*))?$/i);
+				if (fileM) {
+					const fileArg = fileM[1] !== undefined ? fileM[1] : (rest[k + 1] || "");
+					if (fileArg && fileArg !== "-") {
+						const loaded = readSmallLocalScript(fileArg, currentCwd);
+						if (loaded && !seenScripts.has(loaded.resolved)) {
+							const nextSeen = new Set(seenScripts);
+							nextSeen.add(loaded.resolved);
+							const hit = recurse(loaded.text, effectiveDetach, path.dirname(loaded.resolved), nextSeen, effectiveAssigns);
+							if (hit) return hit;
+						}
+						foundInline = true;
+					}
 					break;
 				}
 			}

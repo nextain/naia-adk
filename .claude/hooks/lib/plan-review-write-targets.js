@@ -259,7 +259,7 @@ function scriptWrites(text, opts = {}) {
 		if (!isJs && (/\b(?:vars\s*\(\s*__builtins__\s*\)|__builtins__\s*\[|getattr\s*\(|__import__\s*\(|importlib\b|globals\s*\(\s*\)\s*\[|exec\s*\(|(?:io\.)?FileIO\b|from\s+_io\s+import\b|_io\.(?:open|FileIO)\b|open\.__call__\b|(?:os|shutil|pathlib|subprocess|io|_io|builtins)\.__dict__\s*\[|from\s+subprocess\s+import\b|from\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|from\s+shutil\s+import\s+[^\n;#]*\b(?:rmtree|copy|copy2|copyfile|copytree|move)\b|from\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|import\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b)/.test(line) || /=\s*(?:\(\s*)*open\b|(?:\(\s*)+\bopen\s*(?:\)\s*)+\(/.test(line))) {
 			hasUnresolvedWrite = true;
 		}
-		if (isJs && (/\b(?:Reflect\.(?:get|apply|construct)\s*\(|process\.getBuiltinModule\b|process\.binding\s*\(|require\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|import\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\))))/.test(line) || /=\s*(?:\(\s*)*require\b/.test(line))) {
+		if (isJs && (/\b(?:Reflect\.(?:get|apply|construct)\s*\(|process\.getBuiltinModule\b|process\.binding\s*\(|require\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|import\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\))))/.test(line) || /=\s*(?:\(\s*)*require\b(?!\s*\()/.test(line))) {
 			hasUnresolvedWrite = true;
 		}
 		const importFsM = line.match(/^import\s+(?:\*\s+as\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+from\s+["'`](?:node:)?fs(?:\/promises)?["'`]/);
@@ -442,6 +442,14 @@ function scriptWrites(text, opts = {}) {
 			} else if (call.fn === "File.rename") {
 				recordPath(ev(0));
 				recordPath(ev(1));
+			} else if ((call.fn === "fileinput.input" || call.fn === "fileinput.FileInput" || call.fn === "FileInput") && /\binplace\s*=\s*(?:True|1)\b/.test(call.argsStr)) {
+				const filesKw = args.find((a) => /^files\s*=/.test(a.trim()));
+				const targetExpr = filesKw ? filesKw.replace(/^files\s*=\s*/, "").trim() : (args[0] && !/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(args[0].trim()) ? args[0].trim() : null);
+				const resolved = targetExpr ? evalScriptExpr(targetExpr, vars) : null;
+				if (resolved) paths.push(resolved);
+				else hasUnresolvedWrite = true;
+			} else if (isJs && (call.fn === "Function" || /\.Function$/.test(call.fn))) {
+				hasUnresolvedWrite = true;
 			}
 		}
 		for (const m of line.matchAll(/\bIO::File\s*->\s*new\s*\(([^)]*)\)/g)) {
@@ -485,6 +493,12 @@ function scriptWrites(text, opts = {}) {
 			}
 			if (!sysMatched) hasUnresolvedWrite = true;
 		}
+	}
+	if (!isJs && /\bfileinput\.(?:input|FileInput)\s*\([\s\S]*?\binplace\s*=\s*(?:True|1)\b/.test(src) && !paths.length) {
+		hasUnresolvedWrite = true;
+	}
+	if (isJs && /(?:\bnew\s+)?(?:globalThis\s*\.\s*)?\bFunction\s*\(/.test(src)) {
+		hasUnresolvedWrite = true;
 	}
 	return { paths, hasUnresolvedWrite };
 }
@@ -993,19 +1007,20 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 		const loaded = readScriptFile(fileSpec, dir);
 		return loaded ? loaded.body : null;
 	};
+	const pushUnresolved = () => t.push({ path: failClosedPath, wholeRepo: true, unresolved: true });
 	const inspectJsWithImports = (source, baseDir, visited = new Set(), modDepth = 0) => {
-		if (modDepth > 5) { t.push({ path: failClosedPath, wholeRepo: true }); return; }
+		if (modDepth > 5) { pushUnresolved(); return; }
 		const sw = scriptWrites(source, { isJs: true });
 		for (const w of sw.paths) add(w);
-		if (sw.hasUnresolvedWrite) t.push({ path: failClosedPath, wholeRepo: true });
+		if (sw.hasUnresolvedWrite) pushUnresolved();
 		const relSpecs = new Set();
 		const cleaned = String(source || "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\r\n]*/g, "");
 		for (const m of cleaned.matchAll(/\brequire\s*\(\s*(['"`])(\.\.?\/[^'"`\r\n]+)\1\s*\)/g)) relSpecs.add(m[2]);
-		for (const m of cleaned.matchAll(/\b(?:import|export)\s+(?:[^'"`;\r\n]*?\s+from\s+)?(['"`])(\.\.?\/[^'"`\r\n]+)\1/g)) relSpecs.add(m[2]);
+		for (const m of cleaned.matchAll(/\b(?:import|export)\s+(?:[^'"`;]*?\s+from\s+)?(['"`])(\.\.?\/[^'"`\r\n]+)\1/g)) relSpecs.add(m[2]);
 		for (const m of cleaned.matchAll(/\bimport\s*\(\s*(['"`])(\.\.?\/[^'"`\r\n]+)\1\s*\)/g)) relSpecs.add(m[2]);
 		for (const rel of relSpecs) {
 			const loaded = readScriptFile(rel, baseDir);
-			if (!loaded) { t.push({ path: failClosedPath, wholeRepo: true }); continue; }
+			if (!loaded) { pushUnresolved(); continue; }
 			if (visited.has(loaded.resolved)) continue;
 			visited.add(loaded.resolved);
 			inspectJsWithImports(loaded.body, path.dirname(loaded.resolved), visited, modDepth + 1);
@@ -1014,7 +1029,7 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 	if (AWK_HEADS.has(head)) {
 		const awkW = extractAwkProgramWrites(argv, readScriptBody);
 		for (const w of awkW.paths) add(w);
-		if (awkW.hasUnresolvedWrite) t.push({ path: failClosedPath, wholeRepo: true });
+		if (awkW.hasUnresolvedWrite) pushUnresolved();
 	}
 	{
 		const testRunner = isTestRunnerInvocation(argv);
@@ -1032,7 +1047,7 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 					else psBody = loaded;
 				}
 				if (interp.opaque || psMissingFile || /\[[^\]\s]+\]::|\b(?:set-content|add-content|out-file|remove-item|clear-content|new-item|move-item|copy-item|rename-item|tee-object|invoke-expression|invoke-command|start-process)\b|(?:^|[\s;|&({])(?:ri|clc|sc|ac|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i.test(psBody)) {
-					t.push({ path: failClosedPath, wholeRepo: true });
+					pushUnresolved();
 				}
 			} else {
 			const isJsInterp = !interp.py && /^(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/i.test(head);
@@ -1043,7 +1058,7 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 				} else {
 					const sw = scriptWrites(body, { isJs: false });
 					for (const w of sw.paths) add(w);
-					if (sw.hasUnresolvedWrite) t.push({ path: failClosedPath, wholeRepo: true });
+					if (sw.hasUnresolvedWrite) pushUnresolved();
 				}
 			};
 			const interpFiles = Array.isArray(interp.files) && interp.files.length
@@ -1054,7 +1069,7 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 					const loaded = readScriptFile(fileSpec, dir);
 					if (!loaded) {
 						const allowMissingTest = testRunner && !hasEarlierClauseWrite(allClauses, clauseIdx, command);
-						if (!allowMissingTest) t.push({ path: failClosedPath, wholeRepo: true });
+						if (!allowMissingTest) pushUnresolved();
 					} else {
 						visitedJs.add(loaded.resolved);
 						inspectBody(loaded.body, path.dirname(loaded.resolved));
@@ -1069,7 +1084,7 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 				} else if (preload.file) {
 					const loaded = readScriptFile(preload.file, dir);
 					if (!loaded) {
-						t.push({ path: failClosedPath, wholeRepo: true });
+						pushUnresolved();
 						continue;
 					}
 					visitedJs.add(loaded.resolved);
@@ -1085,20 +1100,20 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 			if (preload.text !== undefined) {
 				const psw = scriptWrites(preload.text);
 				for (const w of psw.paths) add(w);
-				if (psw.hasUnresolvedWrite) t.push({ path: failClosedPath, wholeRepo: true });
+				if (psw.hasUnresolvedWrite) pushUnresolved();
 			} else if (preload.file) {
 				const pBody = readScriptBody(preload.file);
 				if (pBody !== null) {
 					const psw = scriptWrites(pBody);
 					for (const w of psw.paths) add(w);
-					if (psw.hasUnresolvedWrite) t.push({ path: failClosedPath, wholeRepo: true });
+					if (psw.hasUnresolvedWrite) pushUnresolved();
 				} else {
-					t.push({ path: failClosedPath, wholeRepo: true });
+					pushUnresolved();
 				}
 			}
 		}
 		if (envPreloads.unresolved) {
-			t.push({ path: failClosedPath, wholeRepo: true });
+			pushUnresolved();
 		}
 	}
 	if (isPipedXargs && isMutatingArgv(argv)) {
@@ -1124,7 +1139,9 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 
 function extractWriteTargets({ isShell, toolInput, cwd }) {
 	const input = toolInput && typeof toolInput === "object" ? toolInput : {};
-	const baseCwd = path.resolve(typeof cwd === "string" && cwd ? cwd : process.cwd());
+	const rawCwd = path.resolve(typeof cwd === "string" && cwd ? cwd : process.cwd());
+	const rawWorkdir = typeof input.workdir === "string" && input.workdir.trim() ? input.workdir.trim() : "";
+	const baseCwd = rawWorkdir ? path.resolve(rawCwd, rawWorkdir) : rawCwd;
 	if (isShell) {
 		const command = String(input.command || input.cmd || "");
 		if (!command.trim()) return { targets: [], unresolvedMutation: false };
@@ -1138,7 +1155,9 @@ function extractWriteTargets({ isShell, toolInput, cwd }) {
 		const targets = [];
 		for (let i = 0; i < clauses.length; i++) {
 			if (clauses[i]?.opaque) unresolvedMutation = true;
-			targets.push(...clauseTargets(clauses[i], command, baseCwd, 0, new Set(), clauses, i));
+			const clauseOut = clauseTargets(clauses[i], command, baseCwd, 0, new Set(), clauses, i);
+			if (clauseOut.some((item) => item && item.unresolved)) unresolvedMutation = true;
+			targets.push(...clauseOut);
 		}
 		return { targets, unresolvedMutation };
 	}
@@ -1174,5 +1193,6 @@ module.exports = {
 	realPathLoose,
 	repoRootOf,
 	patchPaths,
+	scriptWrites,
 	extractWriteTargets,
 };

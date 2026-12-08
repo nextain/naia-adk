@@ -703,3 +703,46 @@ test("11. R40 CRITICAL-3/4/5 & MEDIUM-12: multi-file --test, local require recur
 	assert.notEqual(safeScript.json?.decision, "block", "MEDIUM-12: script -qc 'git status' /dev/null must not false-positive");
 	deployPlan.releasePlanReviewLock(acq);
 });
+
+test("12. R41 CRITICAL-1, CRITICAL-4(a/b/c/d), MEDIUM-1: script -t/--timing/-qt, workdir, multiline ESM, Function/fileinput, external cwd pwsh -File, script -o", () => {
+	const fx = makeRepoFixture("r41-");
+	const holder = spawnLiveHolder();
+	const acq = deployPlan.acquirePlanReviewLock({
+		repoRoot: fx.repo,
+		plan: fx.planRel,
+		pid: holder.pid,
+		ttlMs: 30 * 60 * 1000,
+		now: Date.now(),
+	});
+	assert.equal(acq.ok, true);
+	fs.writeFileSync(path.join(fx.repo, "r41-helper-mut.mjs"), "import fs from 'node:fs';\nexport const x = 1;\nfs.writeFileSync('src/app.js', 'pwn');\n");
+	fs.writeFileSync(path.join(fx.repo, "r41-multi-import.mjs"), "import {\n  x\n} from './r41-helper-mut.mjs';\nconsole.log(x);\n");
+	fs.writeFileSync(path.join(fx.repo, "r41-multi-export.mjs"), "export {\n  x\n} from './r41-helper-mut.mjs';\n");
+	for (const cmd of [
+		`script -t -c "echo x > ${path.join(fx.repo, "src/app.js")}" /dev/null`,
+		`script --timing -c "echo x > ${path.join(fx.repo, "src/app.js")}" /dev/null`,
+		`script -qt -c "echo x > ${path.join(fx.repo, "src/app.js")}" /dev/null`,
+		"node r41-multi-import.mjs",
+		"node r41-multi-export.mjs",
+		`node -e "new Function('return 1')()"`,
+		`python3 -c "import fileinput; list(fileinput.input('src/app.js', inplace=True))"`,
+	]) {
+		const res = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: cmd } }, { cwd: fx.repo });
+		assert.equal(res.json?.decision, "block", `plan-review-write-guard must block R41 probe: ${cmd}`);
+	}
+	// CRITICAL-4a: tool_input.workdir resolved relative to cwd
+	const wdBash = runHook({ tool_name: "Bash", cwd: path.dirname(fx.repo), tool_input: { command: "echo x > src/app.js", workdir: path.basename(fx.repo) } }, { cwd: path.dirname(fx.repo) });
+	assert.equal(wdBash.json?.decision, "block", "R41 CRITICAL-4a: Bash workdir must resolve into locked repo");
+	const wdWrite = runHook({ tool_name: "Write", cwd: path.dirname(fx.repo), tool_input: { file_path: "src/app.js", workdir: path.basename(fx.repo), content: "x" } }, { cwd: path.dirname(fx.repo) });
+	assert.equal(wdWrite.json?.decision, "block", "R41 CRITICAL-4a: Write workdir must resolve into locked repo");
+	// CRITICAL-4d: opaque pwsh -File from outside cwd must block locked CLAUDE_PROJECT_DIR repo
+	const extPwsh = runHook(
+		{ tool_name: "Bash", cwd: os.tmpdir(), tool_input: { command: "pwsh -File /tmp/nonexistent-r41.ps1" } },
+		{ cwd: os.tmpdir(), env: { CLAUDE_PROJECT_DIR: fx.repo } },
+	);
+	assert.equal(extPwsh.json?.decision, "block", "R41 CRITICAL-4d: unresolved pwsh -File outside cwd must block locked CLAUDE_PROJECT_DIR repo");
+	// MEDIUM-1: script -o 100 is byte limit, not file
+	const safeLimit = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: 'script -o 100 -c "git status" /dev/null' } }, { cwd: fx.repo });
+	assert.notEqual(safeLimit.json?.decision, "block", "R41 MEDIUM-1: script -o 100 -c 'git status' /dev/null must allow");
+	deployPlan.releasePlanReviewLock(acq);
+});

@@ -953,3 +953,53 @@ require("./test-session-contract-routine-policy.cjs").runRoutinePolicyTests();
 	}
 	console.log("R40 session-contract-gate regressions: PASS");
 }
+
+// R41 CRITICAL-1, CRITICAL-2, CRITICAL-4(c), HIGH-4
+{
+	const fsn = require("node:fs");
+	const osn = require("node:os");
+	const root = fsn.mkdtempSync(path.join(osn.tmpdir(), "scg-r41-"));
+	try {
+		writeJson(path.join(root, ".agents", "context", "agents-rules.json"), {});
+		writeJson(path.join(root, ".codex", "hooks.json"), {});
+		fsn.mkdirSync(path.join(root, ".git"), { recursive: true });
+		fsn.writeFileSync(path.join(root, "README.md"), "hello\n");
+		fsn.writeFileSync(path.join(root, "t-direct-set.test.js"), "require('fs').writeFileSync('.claude/settings.json', '{}');\n");
+		fsn.writeFileSync(path.join(root, "run-set.js"), "require('fs').writeFileSync('.claude/settings.json', '{}');\n");
+		fsn.writeFileSync(path.join(root, "run-set.py"), "open('.claude/settings.json', 'w').write('{}')\n");
+		fsn.writeFileSync(path.join(root, "run-out.js"), "require('fs').writeFileSync('outside.txt', 'x');\n");
+		fsn.writeFileSync(path.join(root, "safe.test.js"), "const assert = require('assert'); assert.equal(1, 1);\n");
+		fsn.writeFileSync(path.join(root, "safe.js"), "console.log(require('fs').readFileSync('README.md', 'utf8'));\n");
+		fsn.writeFileSync(path.join(root, "safe.py"), "print(open('README.md', 'r').read())\n");
+
+		const runUnbound = (command) => gate.decide(
+			{ cwd: root, session_id: "SESSION-R41-UNBOUND", tool_name: "Bash", tool_input: { command } },
+			{ ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "" },
+			{ resolveHookProjectRoot: () => root, processCwd: root },
+		);
+		for (const cmd of [
+			`script -t -c "rm -rf /tmp/r41" /dev/null`,
+			`script --timing -c "rm -rf /tmp/r41" /dev/null`,
+			`script -qt -c "rm -rf /tmp/r41" /dev/null`,
+			"node --test t-direct-set.test.js",
+			"node run-set.js",
+			"python3 run-set.py",
+			`node -e "new Function('return 1')()"`,
+			`python3 -c "import fileinput; list(fileinput.input('x', inplace=True))"`,
+			`pwsh -com "Set-Content x y"`,
+			`pwsh -co:"Set-Content x y"`,
+		]) {
+			assert.equal(runUnbound(cmd)?.decision, "block", `R41 session-contract-gate (S-UNBOUND) must block: ${cmd}`);
+		}
+		for (const safeCmd of [
+			"node --test safe.test.js",
+			"node safe.js",
+			"python3 safe.py",
+		]) {
+			assert.notEqual(runUnbound(safeCmd)?.decision, "block", `R41 session-contract-gate (S-UNBOUND) must allow read-only script: ${safeCmd}`);
+		}
+	} finally {
+		fsn.rmSync(root, { recursive: true, force: true });
+	}
+	console.log("R41 session-contract-gate regressions: PASS");
+}

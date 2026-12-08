@@ -376,13 +376,43 @@ function collectAllClauses(command) {
 					}
 					continue;
 				}
+				if (head === "su" || head === "runuser") {
+					for (let k = i + 1; k < toks.length; k++) {
+						const fl = toks[k];
+						if (fl === "--") {
+							if (k + 1 < toks.length && !toks[k + 1].startsWith("-")) {
+								const quote = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
+								visit(toks.slice(k + 1).map(quote).join(" "), depth + 1, clauseChdirs);
+								break;
+							}
+							continue;
+						}
+						if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(fl)) { k++; continue; }
+						if ((fl === "--command" || fl === "--session-command") && k + 1 < toks.length) {
+							visit(toks[k + 1], depth + 1, clauseChdirs);
+							break;
+						}
+						if (fl.startsWith("--command=") || fl.startsWith("--session-command=")) {
+							visit(fl.slice(fl.indexOf("=") + 1), depth + 1, clauseChdirs);
+							break;
+						}
+						const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+						if (shortC) {
+							const cmdStr = shortC[1] || (k + 1 < toks.length ? toks[k + 1] : "");
+							if (cmdStr) visit(cmdStr, depth + 1, clauseChdirs);
+							break;
+						}
+					}
+					continue;
+				}
 				if (head === "script") {
-					const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-t", "-E", "-I", "--log-out", "--log-in", "--log-io", "--log-timing", "--timing", "--echo"]);
+					const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--echo"]);
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
 						if (fl === "--") break;
+						if (fl === "-t" || fl === "--timing") continue;
 						if (scriptValOpts.has(fl)) { k++; continue; }
-						if (/^--(?:log-out|log-in|log-io|log-timing|timing|echo)=/.test(fl)) continue;
+						if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|timing|echo)=/.test(fl)) continue;
 						if (fl === "--command" && k + 1 < toks.length) {
 							visit(toks[k + 1], depth + 1, clauseChdirs);
 							break;
@@ -401,7 +431,8 @@ function collectAllClauses(command) {
 									foundC = true;
 									break;
 								}
-								if ("oOBTtEI".includes(ch)) {
+								if (ch === "t") break;
+								if ("oOBTEI".includes(ch)) {
 									if (pos + 1 >= fl.length) k++;
 									break;
 								}
@@ -427,6 +458,15 @@ function collectAllClauses(command) {
 										const decoded = Buffer.from(encB64.replace(/\s+/g, ""), "base64").toString("utf16le");
 										if (decoded.trim()) visit(decoded, depth + 1, clauseChdirs);
 									} catch {}
+									foundInline = true;
+									break;
+								}
+								const pwshCmdM = fl.match(/^-(?:c|co|com|comm|comma|comman|command)(?:[:=]([\s\S]*))?$/i);
+								if (pwshCmdM) {
+									const payload = pwshCmdM[1] !== undefined
+										? [pwshCmdM[1], ...toks.slice(k + 1)].join(" ")
+										: (k + 1 < toks.length ? toks.slice(k + 1).join(" ") : "");
+									if (payload.trim()) visit(payload, depth + 1, clauseChdirs);
 									foundInline = true;
 									break;
 								}

@@ -5344,7 +5344,7 @@ async function main() {
 										// 35d. [C4] Wrapper output flags (script -o/-O, time -o, daemonize -o/-e) preserved as write targets
 										{
 											for (const entryCmd of [
-												'script -o AGENTS.md -c "echo hi"',
+												'script --log-out AGENTS.md -c "echo hi"',
 												'script -O .agents/context/agents-rules.json -c "echo hi"',
 												"time -o AGENTS.md echo hi",
 												"daemonize -o AGENTS.md /bin/true",
@@ -5352,7 +5352,7 @@ async function main() {
 												assert.equal(decideUnbound(entryCmd)?.decision, "block", `35d [C4]: session-contract-gate must block wrapper output to entrypoint/governance: ${entryCmd}`);
 											}
 											for (const wrapWriteCmd of [
-												'script -o src/pwn.txt -c "echo hi"',
+												'script --log-out src/pwn.txt -c "echo hi"',
 												'script -O src/pwn.txt -c "echo hi"',
 												"time -o src/pwn.txt echo hi",
 												"daemonize -o src/pwn.txt /bin/true",
@@ -6661,6 +6661,171 @@ async function main() {
 													{
 														const writes = effectiveArgvR26.writtenPaths(["script", "-qc", "git status", "/dev/null"], r23ClaudeRepo, 'script -qc "git status" /dev/null');
 														assert.equal(writes.length, 0, `40l [M12]: script -qc "git status" /dev/null must produce 0 write targets, got: ${JSON.stringify(writes)}`);
+													}
+
+													// === R41 Audit Findings (41a–41k) ===
+													// 41a. [CRITICAL-1] script -t / --timing / -qt optional-argument handling across all parsers
+													{
+														const r41DetCmds = [
+															'script -t -c "codex exec task &" /dev/null',
+															'script --timing -c "codex exec task &" /dev/null',
+															'script -qt -c "codex exec task &" /dev/null',
+														];
+														for (const cmd of r41DetCmds) {
+															assert.ok(effectiveArgvR26.checkDetachedWorkerCommand(cmd, { cwd: ws }), `41a [C1]: detachedWorker must block ${cmd}`);
+														}
+														for (const cmd of [
+															'script -t -c "git push --force origin main" /dev/null',
+															'script --timing -c "git push --force origin main" /dev/null',
+															'script -qt -c "git push --force origin main" /dev/null',
+														]) {
+															assert.ok(bashGitR37.gitPush(cmd)?.reason, `41a [C1]: bash-git gitPush must block ${cmd}`);
+														}
+														for (const cmd of [
+															'script -t -c "node send.js send" /dev/null',
+															'script --timing -c "node send.js send" /dev/null',
+															'script -qt -c "node send.js send" /dev/null',
+														]) {
+															assert.ok(bashExternalR37.emailSend(cmd)?.reason, `41a [C1]: bash-external emailSend must block ${cmd}`);
+														}
+														for (const cmd of [
+															'script -t -c "rm -rf /" /dev/null',
+															'script --timing -c "rm -rf /" /dev/null',
+															'script -qt -c "rm -rf /" /dev/null',
+														]) {
+															assert.ok(bashExternalR37.catastrophicDelete(cmd)?.reason, `41a [C1]: bash-external catastrophicDelete must block ${cmd}`);
+														}
+													}
+
+													// 41b. [CRITICAL-2] session-contract-gate local script inspection in S-UNBOUND & S-BOUND
+													{
+														const scgR41 = require(path.join(ROOT, ".codex", "hooks", "session-contract-gate.cjs"));
+														const r41ScgDir = fs.mkdtempSync(path.join(tmpBase, "r41-scg-"));
+														fs.mkdirSync(path.join(r41ScgDir, ".git"), { recursive: true });
+														fs.mkdirSync(path.join(r41ScgDir, ".agents", "context"), { recursive: true });
+														fs.writeFileSync(path.join(r41ScgDir, ".agents", "context", "agents-rules.json"), "{}");
+														fs.writeFileSync(path.join(r41ScgDir, "t-direct-set.test.js"), "require('fs').writeFileSync('.claude/settings.json', '{}');\n");
+														fs.writeFileSync(path.join(r41ScgDir, "safe-ro.test.js"), "console.log('ro');\n");
+														assert.equal(
+															scgR41.decide(
+																{ cwd: r41ScgDir, session_id: "R41-S2", tool_name: "Bash", tool_input: { command: "node --test t-direct-set.test.js" } },
+																{ ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "" },
+																{ resolveHookProjectRoot: () => r41ScgDir, processCwd: r41ScgDir },
+															)?.decision,
+															"block",
+															"41b [C2]: mutating node --test file must block in session-contract-gate",
+														);
+														assert.notEqual(
+															scgR41.decide(
+																{ cwd: r41ScgDir, session_id: "R41-S2", tool_name: "Bash", tool_input: { command: "node --test safe-ro.test.js" } },
+																{ ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "" },
+																{ resolveHookProjectRoot: () => r41ScgDir, processCwd: r41ScgDir },
+															)?.decision,
+															"block",
+															"41b [C2]: read-only node --test file must pass in session-contract-gate",
+														);
+													}
+
+													// 41c. [CRITICAL-3 + HIGH-2] remote-identity --public=true in Claude/Codex adapters + quoted heredoc in $(...)
+													{
+														const r41RiWs = fs.mkdtempSync(path.join(tmpBase, "r41-ri-"));
+														fs.mkdirSync(path.join(r41RiWs, ".agents", "context"), { recursive: true });
+														fs.writeFileSync(path.join(r41RiWs, ".agents", "context", "project-index.yaml"), "submodules:\n  a:\n    path: ./a\n    repo: nextain/a\n    visibility: private\n");
+														fs.writeFileSync(path.join(r41RiWs, ".agents", "context", "agents-rules.json"), "{}");
+														fs.writeFileSync(path.join(r41RiWs, ".naia-role.json"), JSON.stringify({ role: "lead" }));
+														for (const hookRel of [".claude/hooks/remote-identity-gate.js", ".codex/hooks/remote-identity-gate.cjs"]) {
+															const res = spawnSync(process.execPath, [path.join(ROOT, hookRel)], {
+																input: JSON.stringify({ cwd: r41RiWs, tool_name: "Bash", tool_input: { command: "gh repo create nextain/evil --public=true" } }),
+																cwd: r41RiWs,
+																env: { ...process.env, NAIA_ADK_ROOT: r41RiWs, CLAUDE_PROJECT_DIR: r41RiWs },
+																encoding: "utf8",
+															});
+															assert.equal(res.status, 0, `${hookRel} stderr: ${res.stderr}`);
+															const parsed = res.stdout.trim() ? JSON.parse(res.stdout.trim()) : null;
+															assert.equal(parsed?.decision, "block", `41c [C3g]: ${hookRel} must block --public=true`);
+														}
+													}
+
+													// 41d. [CRITICAL-4] plan-review-write-targets workdir + unresolvedMutation on opaque pwsh -File
+													{
+														const r41Prt = planTargetsR30.extractWriteTargets({
+															isShell: true,
+															toolInput: { command: "pwsh -File /tmp/r41-missing.ps1" },
+															cwd: os.tmpdir(),
+														});
+														assert.equal(r41Prt.unresolvedMutation, true, "41d [C4d]: opaque pwsh -File must set unresolvedMutation=true");
+													}
+
+													// 41e. [HIGH-1] remote-identity-gate isRoleMode precedence (CLAUDE_PROJECT_DIR wins over cwd)
+													{
+														const r41RoleBase = fs.mkdtempSync(path.join(tmpBase, "r41-role-"));
+														const r41RoleDir = path.join(r41RoleBase, "role");
+														const r41RepoDir = path.join(r41RoleBase, "repo");
+														fs.mkdirSync(r41RoleDir, { recursive: true });
+														fs.mkdirSync(r41RepoDir, { recursive: true });
+														fs.writeFileSync(path.join(r41RoleDir, ".naia-role.json"), JSON.stringify({ role: "lead" }));
+														const codexRi = require(path.join(ROOT, ".codex", "hooks", "remote-identity-gate.cjs"));
+														assert.equal(
+															codexRi.evaluateProfile("git push origin main", r41RoleDir, { CLAUDE_PROJECT_DIR: r41RepoDir }),
+															null,
+															"41e [H1]: CLAUDE_PROJECT_DIR without .naia-role.json must not fall through to cwd",
+														);
+													}
+
+													// 41f. [HIGH-3] bash-git commit() checks --git-dir / --work-tree & cd -P / cd -L / cd --
+													{
+														const r41GitWs = fs.mkdtempSync(path.join(tmpBase, "r41-git-"));
+														const r41Sub = path.join(r41GitWs, "sub-repo");
+														fs.mkdirSync(path.join(r41Sub, ".agents", "progress"), { recursive: true });
+														fs.mkdirSync(path.join(r41Sub, ".git"), { recursive: true });
+														fs.writeFileSync(path.join(r41Sub, ".agents", "progress", "work.json"), JSON.stringify({ issue: "#41", current_phase: "build" }));
+														assert.ok(bashGitR37.commit(`git --git-dir=${r41Sub}/.git commit -m 'x'`, { cwd: r41GitWs })?.reason, "41f [H3]: commit() must check --git-dir parent");
+														assert.ok(bashGitR37.commit(`git --work-tree=${r41Sub} commit -m 'x'`, { cwd: r41GitWs })?.reason, "41f [H3]: commit() must check --work-tree");
+														assert.ok(bashGitR37.commit("cd -P sub-repo && git commit -m 'x'", { cwd: r41GitWs })?.reason, "41f [H3]: commit() must handle cd -P");
+														assert.ok(bashGitR37.commit("cd -- sub-repo && git commit -m 'x'", { cwd: r41GitWs })?.reason, "41f [H3]: commit() must handle cd --");
+													}
+
+													// 41g. [HIGH-4] pwsh -File / -co..-comman / -Command: across effective-argv & bash-external
+													{
+														const r41PsDir = fs.mkdtempSync(path.join(tmpBase, "r41-ps-"));
+														const psScript = path.join(r41PsDir, "det.ps1");
+														fs.writeFileSync(psScript, "codex exec task &\n");
+														assert.ok(effectiveArgvR26.checkDetachedWorkerCommand(`pwsh -File ${psScript}`, { cwd: r41PsDir }), "41g [H4]: detachedWorker must inspect pwsh -File");
+														assert.ok(effectiveArgvR26.checkDetachedWorkerCommand('pwsh -com "codex exec task &"', { cwd: r41PsDir }), "41g [H4]: detachedWorker must unwrap pwsh -com");
+														assert.ok(effectiveArgvR26.interpreterProgram(["pwsh", "-co:Set-Content x y"])?.text.includes("Set-Content"), "41g [H4]: interpreterProgram must match pwsh -co:");
+														assert.ok(effectiveArgvR26.interpreterProgram(["pwsh", "-fi:run.ps1"])?.file === "run.ps1", "41g [H4]: interpreterProgram must match pwsh -fi:");
+														assert.ok(bashExternalR37.catastrophicDelete('pwsh -Command:"Remove-Item -Recurse -Force /"')?.reason, "41g [H4]: bash-external must block pwsh -Command:");
+													}
+
+													// 41h. [HIGH-5] bash-external su/runuser -- -c unwrapping
+													{
+														assert.ok(
+															bashExternalR37.emailSend('su -s /bin/sh root -- -c "node send.js send"')?.reason,
+															"41h [H5]: bash-external emailSend must unwrap su -- -c",
+														);
+														assert.ok(
+															bashExternalR37.catastrophicDelete('runuser -u root -- -c "rm -rf /"')?.reason,
+															"41h [H5]: bash-external catastrophicDelete must unwrap runuser -- -c",
+														);
+													}
+
+													// 41i. [MEDIUM-1] effective-argv writtenPaths skips script -o <size> byte limit
+													{
+														const writes = effectiveArgvR26.writtenPaths(["script", "-o", "100", "-c", "git status", "/dev/null"], r23ClaudeRepo, 'script -o 100 -c "git status" /dev/null');
+														assert.equal(writes.length, 0, `41i [M1]: script -o 100 must not record 100 as written file, got: ${JSON.stringify(writes)}`);
+													}
+
+													// 41j. [MEDIUM-2a] Pi extension passes data to destructiveGit and fails closed on policy error
+													{
+														const piSrc = fs.readFileSync(path.join(ROOT, ".pi", "extensions", "naia-harness.ts"), "utf8");
+														assert.match(piSrc, /bash\.destructiveGit\(command,\s*data\)/, "41j [M2a]: Pi extension must pass data to bash.destructiveGit");
+														assert.match(piSrc, /guard error \(fail-closed\)/, "41j [M2a]: Pi extension must fail closed on policy guard errors");
+													}
+
+													// 41k. [MEDIUM-2b] OpenCode plugin forwards NAIA_ADK_ROOT into gate.decide env
+													{
+														const ocSrc = fs.readFileSync(path.join(ROOT, ".opencode", "plugins", "session-contract-gate.js"), "utf8");
+														assert.match(ocSrc, /NAIA_ADK_ROOT:\s*root[\s\S]*gate\.decide\(event,\s*gateEnv/, "41k [M2b]: OpenCode plugin must forward NAIA_ADK_ROOT into gate.decide env");
 													}
 												}
 											}

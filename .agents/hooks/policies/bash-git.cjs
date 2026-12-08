@@ -67,6 +67,11 @@ function commit(command, data) {
 	const candidateDirs = [];
 	for (const inv of invocations) {
 		if (inv.dir) candidateDirs.push(path.resolve(baseCwd, inv.dir));
+		if (inv.workTree) candidateDirs.push(path.resolve(inv.dir ? path.resolve(baseCwd, inv.dir) : baseCwd, inv.workTree));
+		if (inv.gitDir) {
+			const gd = path.resolve(inv.dir ? path.resolve(baseCwd, inv.dir) : baseCwd, inv.gitDir);
+			candidateDirs.push(path.basename(gd) === ".git" ? path.dirname(gd) : gd);
+		}
 	}
 	candidateDirs.push(baseCwd);
 	for (const cwd of candidateDirs) {
@@ -188,8 +193,18 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "")
 		const rawClause = clauses[cIdx];
 		const tokens = gitStripGroupTokens(Array.from(rawClause).map((t) => String(t)).filter(Boolean));
 		if (!tokens.length) continue;
-		if ((tokens[0] === "cd" || tokens[0] === "pushd") && tokens[1] && tokens[1] !== "-" && !tokens[1].startsWith("~") && !/[$`]/.test(tokens[1])) {
-			cdDir = joinDir(cdDir, tokens[1]);
+		if (tokens[0] === "cd" || tokens[0] === "pushd") {
+			let cdTarget = "";
+			for (let k = 1; k < tokens.length; k++) {
+				const arg = tokens[k];
+				if (arg === "--") { cdTarget = tokens[k + 1] || ""; break; }
+				if (arg.startsWith("-") && arg !== "-") continue;
+				cdTarget = arg;
+				break;
+			}
+			if (cdTarget && cdTarget !== "-" && !cdTarget.startsWith("~") && !/[$`]/.test(cdTarget)) {
+				cdDir = joinDir(cdDir, cdTarget);
+			}
 			continue;
 		}
 		let clauseDir = cdDir;
@@ -437,12 +452,13 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "")
 				continue;
 			}
 			if (head === "script") {
-				const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-t", "-E", "-I", "--log-out", "--log-in", "--log-io", "--log-timing", "--timing", "--echo"]);
+				const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--echo"]);
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
 					if (fl === "--") break;
+					if (fl === "-t" || fl === "--timing") continue;
 					if (scriptValOpts.has(fl)) { k++; continue; }
-					if (/^--(?:log-out|log-in|log-io|log-timing|timing|echo)=/.test(fl)) continue;
+					if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|timing|echo)=/.test(fl)) continue;
 					if (fl === "--command" && k + 1 < tokens.length) {
 						results.push(...gitInvocationsSingle(tokens[k + 1], subcommand, depth + 1, clauseDir));
 						break;
@@ -461,7 +477,8 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "")
 								foundC = true;
 								break;
 							}
-							if ("oOBTtEI".includes(ch)) {
+							if (ch === "t") break;
+							if ("oOBTEI".includes(ch)) {
 								if (pos + 1 >= fl.length) k++;
 								break;
 							}
@@ -487,6 +504,15 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "")
 									const decoded = Buffer.from(encB64.replace(/\s+/g, ""), "base64").toString("utf16le");
 									if (decoded.trim()) results.push(...gitInvocationsSingle(decoded, subcommand, depth + 1, clauseDir));
 								} catch {}
+								foundInline = true;
+								break;
+							}
+							const pwshCmdM = fl.match(/^-(?:c|co|com|comm|comma|comman|command)(?:[:=]([\s\S]*))?$/i);
+							if (pwshCmdM) {
+								const payload = pwshCmdM[1] !== undefined
+									? [pwshCmdM[1], ...tokens.slice(k + 1)].join(" ")
+									: (k + 1 < tokens.length ? tokens.slice(k + 1).join(" ") : "");
+								if (payload.trim()) results.push(...gitInvocationsSingle(payload, subcommand, depth + 1, clauseDir));
 								foundInline = true;
 								break;
 							}

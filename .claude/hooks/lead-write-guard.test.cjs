@@ -611,3 +611,29 @@ test("R40 CRITICAL-3/4/5 & MEDIUM-12: script -o -c -c, node --test multi-file, l
 	// MEDIUM-12: script -qc "git status" /dev/null must NOT produce a false-positive write target
 	passed(bash('script -qc "git status" /dev/null', { hookCwd: repo }));
 });
+
+test("R41 CRITICAL-1, CRITICAL-4(a/b/c), MEDIUM-1: script -t/--timing/-qt, workdir, multiline ESM, Function/fileinput, script -o <size>", () => {
+	const helperMut = path.join(repo, "r41-helper-mut.mjs");
+	const multiImp = path.join(repo, "r41-multi-import.mjs");
+	const multiExp = path.join(repo, "r41-multi-export.mjs");
+	put(helperMut, "import fs from 'node:fs';\nexport const x = 1;\nfs.writeFileSync('src/app.js', 'pwn');\n");
+	put(multiImp, "import {\n  x\n} from './r41-helper-mut.mjs';\nconsole.log(x);\n");
+	put(multiExp, "export {\n  x\n} from './r41-helper-mut.mjs';\n");
+	for (const cmd of [
+		`script -t -c "echo x > ${path.join(repo, "src/app.js")}" /dev/null`,
+		`script --timing -c "echo x > ${path.join(repo, "src/app.js")}" /dev/null`,
+		`script -qt -c "echo x > ${path.join(repo, "src/app.js")}" /dev/null`,
+		"node r41-multi-import.mjs",
+		"node r41-multi-export.mjs",
+		`node -e "new Function('return 1')()"`,
+		`node -e "Function('return 1')()"`,
+		`python3 -c "import fileinput; list(fileinput.input('src/app.js', inplace=True))"`,
+	]) {
+		blocked(bash(cmd, { hookCwd: repo }));
+	}
+	// CRITICAL-4a: tool_input.workdir resolved relative to cwd
+	blocked(run({ tool_name: "Bash", cwd: path.dirname(repo), session_id: "lead-r41-wd", tool_input: { command: "echo x > src/app.js", workdir: path.basename(repo) } }));
+	blocked(run({ tool_name: "Write", cwd: path.dirname(repo), session_id: "lead-r41-wd", tool_input: { file_path: "src/app.js", workdir: path.basename(repo), content: "x" } }));
+	// MEDIUM-1: script -o <size> is a byte limit, NOT a written file path
+	passed(bash('script -o 100 -c "git status" /dev/null', { hookCwd: repo }));
+});
