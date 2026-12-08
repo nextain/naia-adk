@@ -542,9 +542,15 @@ function formatPrintfPayload(tokens) {
 	const out = [];
 	do {
 		const startArg = argIdx;
-		const rendered = fmt.replace(/%%|%([sb])|\\(?:([nrtabefv\\'"?])|x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (m, spec, ch, hex, oct) => {
+		const rendered = fmt.replace(/%%|%(?:(\d+)\$)?[-+#0 ]*\d*(?:\.\d+)?([sb])|\\(?:([nrtabefv\\'"?])|x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (m, posIdx, spec, ch, hex, oct) => {
 			if (m === "%%") return "%";
-			if (spec === "s" || spec === "b") return argIdx < rest.length ? unescapePrintfText(rest[argIdx++]) : "";
+			if (spec === "s" || spec === "b") {
+				if (posIdx) {
+					const p = parseInt(posIdx, 10) - 1;
+					return p >= 0 && p < rest.length ? unescapePrintfText(rest[p]) : "";
+				}
+				return argIdx < rest.length ? unescapePrintfText(rest[argIdx++]) : "";
+			}
 			if (hex) return String.fromCharCode(parseInt(hex, 16));
 			if (oct) return String.fromCharCode(parseInt(oct, 8));
 			return ({ n: "\n", r: "\r", t: "\t", a: "\x07", b: "\b", e: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" })[ch] ?? ch;
@@ -553,6 +559,47 @@ function formatPrintfPayload(tokens) {
 		if (argIdx === startArg) break;
 	} while (argIdx < rest.length);
 	return out.join("");
+}
+
+function relocateRedirections(tokens) {
+	if (!Array.isArray(tokens) || tokens.length < 2) return tokens;
+	const nonRedir = [];
+	const redirs = [];
+	for (let idx = 0; idx < tokens.length; idx++) {
+		const tok = String(tokens[idx] || "");
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
+			redirs.push(tokens[idx]);
+			if (idx + 1 < tokens.length) {
+				redirs.push(tokens[idx + 1]);
+				idx += 1;
+			}
+			continue;
+		}
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok)) {
+			redirs.push(tokens[idx]);
+			continue;
+		}
+		nonRedir.push(tokens[idx]);
+	}
+	if (!redirs.length || !nonRedir.length) return tokens;
+	return [...nonRedir, ...redirs];
+}
+
+function stripRedirections(tokens) {
+	if (!Array.isArray(tokens) || !tokens.length) return [];
+	const out = [];
+	for (let idx = 0; idx < tokens.length; idx++) {
+		const tok = String(tokens[idx] || "");
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
+			if (idx + 1 < tokens.length) idx += 1;
+			continue;
+		}
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok)) {
+			continue;
+		}
+		out.push(tokens[idx]);
+	}
+	return out;
 }
 const SHELLS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);
 const CD_BLOCKED = /[$`~]/;
@@ -593,7 +640,10 @@ function scriptHasCommandOption(tokens) {
  */
 function structureText(command) {
 	return shellTokens(command)
-		.map((tokens) => tokens.map((tok, i) => (/\s/.test(tok) && !isShellProgram(tokens, i) ? '"…"' : tok)).join(" "))
+		.map((rawTokens) => {
+			const tokens = relocateRedirections(rawTokens);
+			return tokens.map((tok, i) => (/\s/.test(tok) && !isShellProgram(tokens, i) ? '"…"' : tok)).join(" ");
+		})
 		.join(" ; ");
 }
 
@@ -656,7 +706,7 @@ function scanCommand(command, cwd, root, list, depth) {
 	const dirStack = [];
 	const segments = shellTokens(command);
 	for (let segIdx = 0; segIdx < segments.length; segIdx++) {
-		const tokens = segments[segIdx];
+		const tokens = relocateRedirections(segments[segIdx]);
 		if (tokens[0] === "cd" || tokens[0] === "pushd") {
 			let cdIdx = 1;
 			while (cdIdx < tokens.length && (tokens[cdIdx] === "-P" || tokens[cdIdx] === "-L" || tokens[cdIdx] === "--")) {
@@ -856,7 +906,7 @@ function scanCommand(command, cwd, root, list, depth) {
 		}
 		if ((SHELLS.has(effHead) || (effHead === "script" && !scriptHasCommandOption(tokens)) || effHead === "at" || effHead === "batch" || effHead === "xargs" || isScriptInterp) && segIdx > 0) {
 			for (let p = segIdx - 1; p >= 0; p--) {
-				const prevTokens = segments[p].filter((t) => t !== "{" && t !== "}");
+				const prevTokens = stripRedirections(relocateRedirections(segments[p].filter((t) => t !== "{" && t !== "}")));
 				if (!prevTokens.length) continue;
 				const prevHead = path.basename(prevTokens[0] || "").toLowerCase();
 				if (PROSE_COMMANDS.has(prevHead)) {
@@ -904,6 +954,31 @@ function scanCommand(command, cwd, root, list, depth) {
 					break;
 				}
 				if (!PASSTHROUGH_PIPE_FILTERS.has(prevHead)) break;
+			}
+		}
+		const isShellStdinReader = SHELLS.has(effHead) || (effHead === "script" && !scriptHasCommandOption(tokens)) || effHead === "at" || effHead === "batch";
+		if (isShellStdinReader) {
+			for (let k = 0; k < tokens.length; k++) {
+				let inFile = null;
+				if (/^(?:0)?<$/.test(tokens[k]) && k + 1 < tokens.length) {
+					inFile = tokens[++k];
+				} else {
+					const gluedIn = String(tokens[k] || "").match(/^(?:0)?<([^<>&(].*)$/);
+					if (gluedIn) inFile = gluedIn[1];
+				}
+				if (inFile && inFile !== "-" && inFile !== "/dev/null" && !inFile.startsWith("/dev/") && !/[$`]/.test(inFile)) {
+					try {
+						const resolved = path.resolve(segHere, inFile);
+						const st = fs.statSync(resolved);
+						if (st.isFile() && st.size > 0 && st.size <= 262144) {
+							const body = fs.readFileSync(resolved, "utf8");
+							if (body.trim()) {
+								const hit = scanCommand(body, segHere, root, list, depth + 1);
+								if (hit) return hit;
+							}
+						}
+					} catch { /* ignore unreadable file */ }
+				}
 			}
 		}
 		const prose = PROSE_COMMANDS.has(headBase);

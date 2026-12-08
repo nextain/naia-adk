@@ -1185,8 +1185,28 @@ require("./test-session-contract-routine-policy.cjs").runRoutinePolicyTests();
 		}
 		assert.equal(gate.unboundOrdinaryShellAllowed(`echo "x" | python3 -Xtracemalloc`, root, root), false, "R48 C1 unbound python3 -Xtracemalloc");
 		assert.equal(gate.unboundOrdinaryShellAllowed(`<<< 'rm -rf /tmp/x' bash -s`, root, root), false, "R48 C2 unbound prefix <<< bash -s");
+
+		// R49 CRITICAL-5 (protected-paths prefix <<<, leading pipe redir, printf width/positional, < file) & CRITICAL-3 (< file in bash-git)
+		fsn.mkdirSync(path.join(root, ".agents", "context"), { recursive: true });
+		fsn.mkdirSync(path.join(root, "vault", "deep"), { recursive: true });
+		fsn.writeFileSync(path.join(root, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["vault/deep/creds.txt"] }));
+		fsn.writeFileSync(path.join(root, "vault", "deep", "creds.txt"), "topsecret\n");
+		fsn.writeFileSync(path.join(root, "read_sec.sh"), "cat vault/deep/creds.txt\n");
+		fsn.writeFileSync(path.join(root, "reset_r49.sh"), "git reset --hard HEAD~5\n");
+		for (const cmd of [
+			`<<< 'cd vault/deep && cat creds.txt' bash -s`,
+			`<<< 'cat vault/./deep/creds.txt' bash -s`,
+			`>/dev/null printf 'cat vault/deep/creds.txt' | bash`,
+			`echo 'cat vault/deep/creds.txt' | >/dev/null cat | bash`,
+			`printf '%-1s' 'cat vault/deep/creds.txt' | bash`,
+			`printf '%1$s' 'cat vault/deep/creds.txt' | bash`,
+			`< read_sec.sh bash -s`,
+			`< reset_r49.sh bash -s`,
+		]) {
+			assert.equal(runBoundAllR46(cmd)?.decision, "block", `R49 bound(**) must block: ${cmd}`);
+		}
 	} finally {
 		fsn.rmSync(root, { recursive: true, force: true });
 	}
-	console.log("R41/R42/R43/R44/R45/R46/R47/R48 session-contract-gate regressions: PASS");
+	console.log("R41/R42/R43/R44/R45/R46/R47/R48/R49 session-contract-gate regressions: PASS");
 }

@@ -2907,10 +2907,39 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 			// 로컬 프로그램 파일(셸 스크립트, 해석기 파일)을 실행하면, 게이트가 읽은 글이 실제로 도는 글이어야 한다(설계 검수 17·18회차).
 			// 경로를 풀 수 없거나, 아직 없거나, 같은 명령의 앞 절이 글을 모르게 썼거나 이름을 품고 있으면(바꿨을 수 있음) 읽을 수 없는 명령이다.
 			// 같은 명령이 heredoc 으로 쓴 스크립트는 그 본문을 프로그램으로 읽는다. 같은 명령이 쓴 파일을 경로로 실행하면 확장자와 상관없이 스크립트다.
-			const catFile = e.piped && prev && path.basename(prev.argv[0]) === "cat" && prev.argv.length === 2 && prev.argv[1] !== "-" ? prev.argv[1] : undefined;
+			const catFile = e.piped && prev && path.basename(prev.argv[0]) === "cat" && prev.argv.length === 2 && !prev.argv[1].startsWith("-") ? prev.argv[1] : undefined;
 			const effectiveInterpHeredocs = pipedStdinBodies.length ? [...(e.heredocs || []), ...pipedStdinBodies] : e.heredocs;
 			const interp = programOf(argv, effectiveInterpHeredocs, catFile, dir, root, dirKnown);
-			const sw = scriptWord(argv, dir, root, dirKnown, (f) => earlier.some((b) => mentions(b.blob, f))) ?? (interp && interp.file !== undefined ? interp.file : undefined)
+			let pyModFile;
+			if (interp && interp.pyModule && interp.file === undefined && interp.text === undefined && dir) {
+				const fsMod = require("fs");
+				const modParts = String(interp.pyModule).split(".").filter(Boolean);
+				const modRel = modParts.join("/");
+				const cands = [path.resolve(dir, `${modRel}.py`), path.resolve(dir, modRel, "__main__.py")];
+				for (const c of cands) {
+					if (written.has(c)) { pyModFile = c; break; }
+					try {
+						if (fsMod.existsSync(c) && fsMod.statSync(c).isFile()) { pyModFile = c; break; }
+					} catch {}
+				}
+				if (pyModFile) {
+					entry.pyModuleFile = pyModFile;
+					const initExtras = [];
+					let acc = "";
+					for (let pi = 0; pi < modParts.length - 1; pi++) {
+						acc = acc ? `${acc}/${modParts[pi]}` : modParts[pi];
+						const initCand = path.resolve(dir, acc, "__init__.py");
+						const initText = written.has(initCand) ? written.get(initCand) : readLocal(initCand, "/");
+						if (typeof initText === "string" && initText) initExtras.push({ text: initText, py: true });
+					}
+					if (initExtras.length) {
+						interp.extra = [...(interp.extra || []), ...initExtras];
+					}
+				}
+			}
+			const sw = scriptWord(argv, dir, root, dirKnown, (f) => earlier.some((b) => mentions(b.blob, f)))
+				?? (interp && interp.file !== undefined ? interp.file : undefined)
+				?? pyModFile
 				?? (argv[0].includes("/") && written.has(resolvePathWord(argv[0], dir, root, dirKnown)) ? argv[0] : undefined);
 			const noexec = SHELLS.test(argv[0]) && shellInvocation(argv).noexec;
 			const swPath = sw === undefined ? undefined : /^(?:source|\.)$/.test(argv[0]) ? sourceFile(sw,dir,root,dirKnown,[...prefixAssigns].reverse().find(a=>a.startsWith("PATH="))?.slice(5) ?? st.vars.PATH) : resolvePathWord(sw, dir, root, dirKnown);
@@ -3053,6 +3082,31 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 					});
 				} else if (info.program !== undefined) {
 					out.push(...effectiveCommands(info.program, dir, depth + 1, `${root}\n${info.program}`, false, shellBodyState(entry, head === "source" || head === "." ? "source" : "stdin")));
+				}
+			} else if (e.piped && INTERP.test(argv[0]) && (!interp || (interp.file === undefined && interp.text === undefined && !interp.pyModule)) && pipedStdinBodies.length === 0 && !(e.heredocs && e.heredocs.length)) {
+				const headLow = path.basename(argv[0] || "").toLowerCase().replace(/\.exe$/, "");
+				const isPyHead = /^(?:python\d*(?:\.\d+)*|py|pypy\d*(?:\.\d+)*)$/.test(headLow);
+				let nonExecFlag = false;
+				for (let k = 1; k < argv.length; k++) {
+					const a = argv[k];
+					if (a === "--") break;
+					if (a === "--version" || a === "--help" || a === "-h") { nonExecFlag = true; break; }
+					if (isPyHead && (a === "-V" || a === "-VV")) { nonExecFlag = true; break; }
+					if (!isPyHead && (a === "-v" || a === "-V")) { nonExecFlag = true; break; }
+					if ((headLow === "node" || headLow === "nodejs" || headLow === "ruby") && (a === "-c" || a === "--check")) { nonExecFlag = true; break; }
+				}
+				if (!nonExecFlag) {
+					entry.stdinError = "unverified-interp-stdin";
+					out.push({
+						argv: ["<shell-stdin>"],
+						assigns: [],
+						dir,
+						dirKnown,
+						clause,
+						stdinTarget: "",
+						stdinSourceFiles: [],
+						opaque: `해석기가 읽는 표준 입력 프로그램을 알 수 없음(${argv[0]} 에 넘기는 파이프 입력)`,
+					});
 				}
 			}
 			prev = entry;

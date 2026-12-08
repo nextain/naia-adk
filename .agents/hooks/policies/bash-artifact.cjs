@@ -113,6 +113,30 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 			}
 		}
 
+		// Relocate redirections before checking cd / echo / printf / cat / pipe filters
+		const nonRedirToks = [];
+		const redirToks = [];
+		for (let ri = 0; ri < tokens.length; ri++) {
+			const rt = String(tokens[ri] || "");
+			if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(rt)) {
+				redirToks.push(tokens[ri]);
+				if (ri + 1 < tokens.length) {
+					redirToks.push(tokens[ri + 1]);
+					ri += 1;
+				}
+				continue;
+			}
+			if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(rt)) {
+				redirToks.push(tokens[ri]);
+				continue;
+			}
+			nonRedirToks.push(tokens[ri]);
+		}
+		if (redirToks.length && nonRedirToks.length) {
+			tokens.length = 0;
+			tokens.push(...nonRedirToks, ...redirToks);
+		}
+
 		// Handle cd
 		if (tokens[0] === "cd" && seg.sep !== "|") {
 			let cdIdx = 1;
@@ -134,18 +158,19 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 				continue;
 			}
 			let echoArgs;
-			if (tokens[0] === "printf") {
-				const formatted = formatArtifactPrintfPayload(tokens);
+			const cleanEchoTokens = nonRedirToks.length ? nonRedirToks : tokens;
+			if (cleanEchoTokens[0] === "printf") {
+				const formatted = formatArtifactPrintfPayload(cleanEchoTokens);
 				echoArgs = formatted ? [formatted] : [];
 			} else {
 				let eIdx = 1;
 				let interpretEscapes = false;
-				while (eIdx < tokens.length && /^-[neE]+$/.test(tokens[eIdx])) {
-					if (tokens[eIdx].includes("e")) interpretEscapes = true;
-					if (tokens[eIdx].includes("E")) interpretEscapes = false;
+				while (eIdx < cleanEchoTokens.length && /^-[neE]+$/.test(cleanEchoTokens[eIdx])) {
+					if (cleanEchoTokens[eIdx].includes("e")) interpretEscapes = true;
+					if (cleanEchoTokens[eIdx].includes("E")) interpretEscapes = false;
 					eIdx++;
 				}
-				echoArgs = tokens.slice(eIdx).map((t) => (interpretEscapes ? unescapeArtifactPrintfText(t) : t));
+				echoArgs = cleanEchoTokens.slice(eIdx).map((t) => (interpretEscapes ? unescapeArtifactPrintfText(t) : t));
 			}
 			for (const tok of echoArgs) {
 				const matched = matchArtifactToken(tok, artifactExts);
@@ -344,6 +369,7 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 			pipedCandidates: pipedScriptCandidates,
 		};
 		const extracted = extractScriptFromTokens(tokens, effectiveCwd, extractCtx);
+		const segEffectiveCwd = (extracted && extracted.cwd) || extractCtx.effectiveCwd || effectiveCwd;
 		if (extracted) {
 			if (extracted.inlineCommand) {
 				for (const part of String(extracted.inlineCommand).split(/\s+/)) {
@@ -355,7 +381,7 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 				}
 				const nested = uncommittedArtifact(
 					extracted.inlineCommand,
-					{ ...(data || {}), cwd: effectiveCwd },
+					{ ...(data || {}), cwd: segEffectiveCwd },
 					opts,
 					depth + 1,
 				);
@@ -436,7 +462,7 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 			} else if (extracted.scriptArg) {
 				scriptsToCheck.push({
 					scriptArg: extracted.scriptArg,
-					cwd: effectiveCwd,
+					cwd: segEffectiveCwd,
 					segArtifacts,
 				});
 			}

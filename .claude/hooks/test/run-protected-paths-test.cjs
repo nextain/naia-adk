@@ -187,6 +187,23 @@ assert.ok(fs.readFileSync(path.join(root, ".muse", "hooks.json"), "utf8").includ
 	]) {
 		assert.ok(policy.commandPath(cmd, { cwd: r39Ws })?.reason, `R39/R44/R46/R48 protected-paths must block: ${cmd}`);
 	}
+
+	// ── R49 CRITICAL-5: prefix <<<, leading pipe redirections, printf width/positional, < file ──
+	fs.mkdirSync(path.join(r39Ws, "vault", "deep"), { recursive: true });
+	fs.writeFileSync(path.join(r39Ws, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md", "vault/deep/creds.txt"] }));
+	fs.writeFileSync(path.join(r39Ws, "vault", "deep", "creds.txt"), "topsecret\n");
+	fs.writeFileSync(path.join(r39Ws, "read_sec.sh"), "cat vault/deep/creds.txt\n");
+	for (const cmd of [
+		"<<< 'cd vault/deep && cat creds.txt' bash -s",
+		"<<< 'cat vault/./deep/creds.txt' bash -s",
+		">/dev/null printf 'cat vault/deep/creds.txt' | bash",
+		"echo 'cat vault/deep/creds.txt' | >/dev/null cat | bash",
+		"printf '%-1s' 'cat vault/deep/creds.txt' | bash",
+		"printf '%1$s' 'cat vault/deep/creds.txt' | bash",
+		"< read_sec.sh bash -s",
+	]) {
+		assert.ok(policy.commandPath(cmd, { cwd: r39Ws })?.reason, `R49 CRITICAL-5 protected-paths must block: ${cmd}`);
+	}
 	fs.rmSync(r39Ws, { recursive: true, force: true });
 }
 

@@ -586,6 +586,33 @@ function pythonInlineCodeCommand(source) {
 					const fl = String(tokens[i] || "");
 					if (fl === "--") { i += 1; break; }
 					if (base === "env" && /^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) { i += 1; continue; }
+					if (base === "env") {
+						let splitStr = null;
+						let consume = 0;
+						if ((fl === "-S" || fl === "--split-string") && i + 1 < tokens.length) {
+							splitStr = String(tokens[i + 1] || "");
+							consume = 2;
+						} else if (fl.startsWith("--split-string=")) {
+							splitStr = fl.slice("--split-string=".length);
+							consume = 1;
+						} else {
+							const shortS = fl.match(/^-(?!-)[A-Za-z0]*S([\s\S]*)$/);
+							if (shortS) {
+								if (shortS[1]) {
+									splitStr = shortS[1];
+									consume = 1;
+								} else if (i + 1 < tokens.length) {
+									splitStr = String(tokens[i + 1] || "");
+									consume = 2;
+								}
+							}
+						}
+						if (splitStr !== null) {
+							const expanded = shellTokens(splitStr);
+							tokens.splice(i, consume, ...expanded);
+							continue;
+						}
+					}
 					if (base === "timeout" && !fl.startsWith("-") && /^\d/.test(fl)) { i += 1; break; }
 					if (!fl.startsWith("-")) break;
 					if (valOpts && valOpts.has(fl) && i + 1 < tokens.length) { i += 2; continue; }
@@ -598,7 +625,7 @@ function pythonInlineCodeCommand(source) {
 				while (k < tokens.length && String(tokens[k] || "").startsWith("-")) {
 					const fl = String(tokens[k] || "");
 					if (fl === "--") { k = tokens.length; break; }
-					if ((fl === "--directory" || fl === "--project" || (base === "poetry" && fl === "-C")) && k + 1 < tokens.length) { k += 2; continue; }
+					if ((/^(?:--directory|--project|--cache-dir|--config-file|--python-preference|--python-fetch|--color|--allow-insecure-host|--refresh-package|--reinstall-package|--upgrade-package|-P|--package)$/.test(fl) || (base === "poetry" && fl === "-C")) && k + 1 < tokens.length) { k += 2; continue; }
 					k += 1;
 				}
 				if (k < tokens.length && String(tokens[k] || "") === "run") {
@@ -606,7 +633,7 @@ function pythonInlineCodeCommand(source) {
 					while (i < tokens.length && String(tokens[i] || "").startsWith("-")) {
 						const fl = String(tokens[i] || "");
 						if (fl === "--") { i += 1; break; }
-						if (/^(?:--from|--with|--with-editable|--with-requirements|--python|-p|--directory|--project|--package|--env-file|-C)$/.test(fl) && i + 1 < tokens.length) { i += 2; continue; }
+						if (/^(?:--from|--with|--with-editable|--with-requirements|--python|-p|--directory|--project|--package|-P|--refresh-package|--reinstall-package|--upgrade-package|--no-build-package|--no-binary-package|--cache-dir|--config-file|--env-file|--index-url|-i|--default-index|--index|--extra-index-url|--find-links|-f|--extra|--group|--only-group|--no-group|--config-setting|--python-preference|--python-fetch|--color|--allow-insecure-host|-C)$/.test(fl) && i + 1 < tokens.length) { i += 2; continue; }
 						i += 1;
 					}
 					continue;

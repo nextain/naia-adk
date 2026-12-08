@@ -223,6 +223,15 @@ try {
 		assert.equal(policy.unsafeShellCommand(safeCmd), false, `R48 LOW-1 FP: unsafeShellCommand must return false for: ${safeCmd}`);
 	}
 	assert.equal(policy.unsafeShellCommand(`env python3 -Xtracemalloc -c "import os"`), true, "R48 LOW-1: env python3 -Xtracemalloc -c must remain unsafe");
+
+	// Round 49 [LOW-9]: uv value flags (--cache-dir, --refresh-package, etc.) and env -S / --split-string
+	for (const cmd of [
+		`uv --cache-dir /tmp/uv run python3 -c "print(1)"`,
+		`uv run --refresh-package foo python3 -c "print(1)"`,
+		`env -S "python3 -c 'print(1)'"`,
+	]) {
+		assert.equal(policy.unsafeShellCommand(cmd), true, `R49 LOW-9: unsafeShellCommand must return true for: ${cmd}`);
+	}
 } finally {
 	fs.rmSync(fixture, { recursive: true, force: true });
 }
