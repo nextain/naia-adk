@@ -44,7 +44,7 @@ describe("Channel 2-message approval code parsing (#업무-요청 -> /api/portal
     expect(snap.counts.total).toBe(1)
 
     const item = snap.pending[0]
-    expect(item.id).toBe("channel-approval:PROD-NAIA-MOB-08FD")
+    expect(item.id).toMatch(/^approval:/)
     expect(item.decisionId).toBe("PROD-NAIA-MOB-08FD")
     expect(item.kind).toBe("approval")
     expect(item.status).toBe("pending")

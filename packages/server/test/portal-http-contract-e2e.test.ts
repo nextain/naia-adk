@@ -163,7 +163,7 @@ describe("Portal Real Fastify HTTP Contract E2E (R3-H2)", () => {
     })
     expect(listRes.status).toBe(200)
     const snap = (await listRes.json()) as { pending: Array<{ id: string; decisionId: string; status: string }> }
-    expect(snap.pending.some((item) => item.id === "channel-approval:PROD-E2E-0001")).toBe(true)
+    expect(snap.pending.some((item) => item.decisionId === "PROD-E2E-0001" && item.id.startsWith("approval:"))).toBe(true)
 
     const resolveUrl = `${baseUrl}/api/portal/decisions/${encodeURIComponent("channel-approval:PROD-E2E-0001")}/resolve`
 

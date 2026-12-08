@@ -7,7 +7,9 @@ import {
   MAX_LIST_LIMIT,
   SAFE_BRIDGE_ID_RE,
   approvalDocWarning,
+  extractApprovalCodes,
   extractMentions,
+  isApprovalForm,
   matchesGroupMention,
   type MessengerAvatar,
   type PushSubscriptionRaw,
@@ -734,9 +736,9 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         }
       }
     }
-    const codes = result.body.match(/\b(PLAN-[A-Z0-9]{6})\s+(STEP-[A-Z0-9]{6})\b/)
+    const codes = extractApprovalCodes(result.body, isApprovalForm(result.body))
     if (codes && !result.approval) {
-      const form = store.db.prepare('SELECT a.message_id FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND m.author_id=? AND m.author_kind=? AND a.plan_code=? AND a.step_code=? ORDER BY m.id DESC LIMIT 1').get(result.channel_id,result.author_id,result.author_kind,codes[1],codes[2])
+      const form = store.db.prepare('SELECT a.message_id FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND m.author_id=? AND m.author_kind=? AND a.plan_code=? AND a.step_code=? ORDER BY m.id DESC LIMIT 1').get(result.channel_id,result.author_id,result.author_kind,codes.planCode,codes.stepCode)
       if (form) publish('approval',store.message(String(form.message_id),actor(req)))
     }
     if (resolvedApproval) {

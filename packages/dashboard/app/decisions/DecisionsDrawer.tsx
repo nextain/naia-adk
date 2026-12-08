@@ -26,6 +26,16 @@ export function extractDecisionApprovalCode(item: DecisionItem): string | null {
   if (fromDetail.length > 0) return fromDetail[0]!
   const fromTitle = extractApprovalCodesFromBody(item.title ?? "")
   if (fromTitle.length > 0) return fromTitle[0]!
+  if (item.kind === "approval" && item.decisionId) {
+    const did = item.decisionId.trim()
+    if (did.includes("/")) {
+      const [plan, step] = did.split("/", 2)
+      if (plan && step) return `${plan} ${step}`
+    }
+    if (/^[A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4}$/.test(did)) {
+      return did
+    }
+  }
   return null
 }
 

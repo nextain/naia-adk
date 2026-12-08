@@ -305,4 +305,52 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     assert.ok(!html.includes('data-testid="decision-copy-code-note:n1"'), "note item must not render copy button")
     assert.ok(!html.includes('data-testid="decision-copy-code-work:helper:w2"'), "work item must not render copy button")
   })
+
+  it("단일 코드 approval:<messageId> 및 PLAN/STEP decisionId에서도 코드 배지와 복사 버튼을 렌더링한다", () => {
+    const unifiedSnapshot: DecisionsSnapshot = {
+      pending: [
+        {
+          id: "approval:m-single-1",
+          decisionId: "MAIL-B8FBD3",
+          kind: "approval",
+          status: "pending",
+          title: "[메일 발송] 고객 안내문",
+          detail: "1. 제목: [메일 발송] 고객 안내문\n2. 요약: 발송 승인 요청\n3. 문서: https://docs.example.test/d/mail01",
+          source: "messenger:업무-요청",
+          path: null,
+          url: "https://docs.example.test/d/mail01",
+          actor: "minho",
+          method: "approval-code",
+          createdAt: "2026-12-08T00:00:00.000Z",
+          updatedAt: "2026-12-08T00:00:00.000Z",
+        },
+        {
+          id: "approval:m-pair-1",
+          decisionId: "PLAN-AAAAAA/STEP-BBBBBB",
+          kind: "approval",
+          status: "pending",
+          title: "[배포] 운영 반영",
+          detail: "1. 제목: [배포] 운영 반영\n2. 요약: 배포 확인\n3. 문서: https://docs.example.test/d/plan01",
+          source: "messenger:업무-요청",
+          path: null,
+          url: "https://docs.example.test/d/plan01",
+          actor: "minho",
+          method: "approval-code",
+          createdAt: "2026-12-08T00:00:00.000Z",
+          updatedAt: "2026-12-08T00:00:00.000Z",
+        },
+      ],
+      history: [],
+      counts: { total: 2, approvals: 2, notes: 0, workWaits: 0, publish: 0 },
+      warnings: [],
+    }
+    assert.equal(extractDecisionApprovalCode(unifiedSnapshot.pending[0]!), "MAIL-B8FBD3")
+    assert.equal(extractDecisionApprovalCode(unifiedSnapshot.pending[1]!), "PLAN-AAAAAA STEP-BBBBBB")
+    const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={unifiedSnapshot} />)
+    assert.ok(html.includes('data-testid="decision-copy-code-approval:m-single-1"'))
+    assert.ok(html.includes("MAIL-B8FBD3"))
+    assert.ok(!html.includes("MAIL-B8FBD3/"))
+    assert.ok(html.includes('data-testid="decision-copy-code-approval:m-pair-1"'))
+    assert.ok(html.includes("PLAN-AAAAAA STEP-BBBBBB"))
+  })
 })
