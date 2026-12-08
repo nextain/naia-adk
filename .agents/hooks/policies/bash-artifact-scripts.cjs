@@ -4,7 +4,7 @@ const {spawnSync}=require("node:child_process");
 const core=require("../core/harness-core.js");
 const {PYTHON_BIN_RE,NODE_BIN_RE,OTHER_SCRIPT_BIN_RE,DIRECT_SCRIPT_EXT_RE,UV_TWO_ARG_FLAGS,NODE_TWO_ARG_FLAGS,isInterpreterName,isShellBin,skipLeadingCommandWrappers,extractFileTransferOp,resolvePlaceholderScript}=require("./bash-artifact-wrappers.cjs");
 const {expandHomePath}=require("./bash-artifact-context.cjs");
-const {parseNpmRunner}=require("../core/pipe-payload-helpers.cjs");
+const {parseNpmRunner, parsePnpmYarnRunner}=require("../core/pipe-payload-helpers.cjs");
 function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 	const tokens = [...rawTokens];
 	const redirOpQuoted = Array.isArray(rawTokens.redirOpQuoted) ? [...rawTokens.redirOpQuoted] : (Array.isArray(rawTokens.quoted) ? [...rawTokens.quoted] : tokens.map(() => false));
@@ -220,51 +220,15 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 			break;
 		}
 		if (/^(?:pnpm|yarn)$/i.test(cmdBase)) {
-			let scan = idx + 1;
-			while (scan < tokens.length) {
-				const tok = tokens[scan];
-				if (tok === "--") {
-					scan++;
-					break;
+			const parsed = parsePnpmYarnRunner(tokens, idx + 1, true);
+			for (const chdirVal of parsed.chdirs) {
+				if (chdirVal && context) {
+					context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(chdirVal));
 				}
-				if (tok === "exec" || tok === "dlx" || tok === "run" || tok === "-y" || tok === "--yes") {
-					scan++;
-					continue;
-				}
-				if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && scan + 1 < tokens.length) {
-					if (context) {
-						context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(tokens[scan + 1]));
-					}
-					scan += 2;
-					continue;
-				}
-				if (/^(?:--dir=|--cwd=)/.test(tok)) {
-					const dirVal = tok.slice(tok.indexOf("=") + 1);
-					if (dirVal && context) {
-						context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(dirVal));
-					}
-					scan++;
-					continue;
-				}
-				if (/^-C.+$/.test(tok)) {
-					if (context) {
-						context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(tok.slice(2)));
-					}
-					scan++;
-					continue;
-				}
-				if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|-F|--filter|--shell)$/.test(tok) && scan + 1 < tokens.length) {
-					scan += 2;
-					continue;
-				}
-				if (tok.startsWith("-")) {
-					scan++;
-					continue;
-				}
-				break;
 			}
 			effectiveCwd = (context && context.effectiveCwd) || effectiveCwd;
 			runCwd = effectiveCwd;
+			const scan = parsed.isExec ? parsed.nextIdx : tokens.length;
 			if (scan < tokens.length) {
 				idx = skipLeadingCommandWrappers(tokens, scan, context);
 				effectiveCwd = (context && context.effectiveCwd) || effectiveCwd;

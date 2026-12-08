@@ -12,7 +12,7 @@
 const fs = require("fs");
 const path = require("path");
 const { isFileMutationTool, isShellTool } = require("./tool-names.js");
-const { effectiveCommands, parseGnuTargetDirectoryArgs, writtenPaths, interpreterProgram, extractEnvPreloads, gitClauseDirectory, resolvePathWord, SHELLS, SHELL_ALT, checkDetachedWorkerCommand } = require("./lib/effective-argv.js");
+const { effectiveCommands, parseGnuTargetDirectoryArgs, writtenPaths, interpreterProgram, extractEnvPreloads, isRubyStdlibPreload, gitClauseDirectory, resolvePathWord, SHELLS, SHELL_ALT, checkDetachedWorkerCommand } = require("./lib/effective-argv.js");
 const SHEBANG_SHELL_RE = new RegExp(`^#!\\s*/.*\\b(?:${SHELL_ALT})\\b`);
 const guard = require("./lib/lead-guard.js");
 
@@ -278,12 +278,40 @@ function splitScriptStatements(src, opts = {}) {
 	for (let i = 0; i < src.length; i++) {
 		const ch = src[i];
 		if (q) {
+			if (q.length === 3) {
+				if (ch === "\\" && i + 1 < src.length) {
+					cur += ch + src[++i];
+					continue;
+				}
+				if (src.slice(i, i + 3) === q) {
+					cur += q;
+					i += 2;
+					q = null;
+					continue;
+				}
+				cur += ch;
+				continue;
+			}
 			cur += ch;
 			if (ch === "\\" && i + 1 < src.length) {
 				cur += src[++i];
 				continue;
 			}
 			if (ch === q) q = null;
+			continue;
+		}
+		if (!isJs && (ch === "?" || ch === "$")) {
+			const rbEnd = skipRubyCharOrGlobal(src, i);
+			if (rbEnd >= 0) {
+				cur += src.slice(i, rbEnd + 1);
+				i = rbEnd;
+				continue;
+			}
+		}
+		if (!isJs && (ch === "'" || ch === '"') && src.slice(i, i + 3) === ch.repeat(3)) {
+			q = ch.repeat(3);
+			cur += q;
+			i += 2;
 			continue;
 		}
 		if (ch === "'" || ch === '"' || ch === "`") {
@@ -368,6 +396,43 @@ const JS_FS_READONLY_METHODS = new Set([
 ]);
 
 const RUBY_DELIM_PAIRS = { "(": ")", "[": "]", "{": "}", "<": ">" };
+function skipRubyCharOrGlobal(src, idx) {
+	const ch = src[idx];
+	if (ch === "$" && idx + 1 < src.length) {
+		if (/^['"\/`\\!@&+~=:;,.*?<>]/.test(src[idx + 1])) return idx + 1;
+		return -1;
+	}
+	if (ch === "?" && idx + 1 < src.length) {
+		if (idx > 0 && /[A-Za-z0-9_$\)\]\}]/.test(src[idx - 1])) return -1;
+		const nxt = src[idx + 1];
+		if (/\s/.test(nxt)) return -1;
+		if (nxt === "\\") {
+			if (idx + 2 >= src.length) return idx + 1;
+			let j = idx + 2;
+			if (src[j] === "u" && src[j + 1] === "{") {
+				const close = src.indexOf("}", j + 2);
+				return close >= 0 ? close : src.length - 1;
+			}
+			if ((src[j] === "C" || src[j] === "M") && src[j + 1] === "-") {
+				j += 2;
+				if (src[j] === "\\" && j + 1 < src.length) j++;
+				return j < src.length ? j : src.length - 1;
+			}
+			if (src[j] === "c" && j + 1 < src.length) {
+				j += 1;
+				if (src[j] === "\\" && j + 1 < src.length) j++;
+				return j < src.length ? j : src.length - 1;
+			}
+			if (src[j] === "x") {
+				while (j + 1 < src.length && j - (idx + 2) < 2 && /[0-9a-fA-F]/.test(src[j + 1])) j++;
+				return j;
+			}
+			return j;
+		}
+		if (!/\w/.test(nxt) || idx + 2 >= src.length || !/\w/.test(src[idx + 2])) return idx + 1;
+	}
+	return -1;
+}
 function scanBalancedRubyInterp(src, startIdx) {
 	let depth = 1;
 	let i = startIdx + 1;
@@ -377,6 +442,10 @@ function scanBalancedRubyInterp(src, startIdx) {
 		if (ch === "#") {
 			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
 			continue;
+		}
+		if (ch === "?" || ch === "$") {
+			const rbEnd = skipRubyCharOrGlobal(src, i);
+			if (rbEnd >= 0) { i = rbEnd; continue; }
 		}
 		if (ch === "%") {
 			const pct = scanRubyPercentLiteral(src, i);
@@ -480,6 +549,10 @@ function extractRubyInterpolations(code, depth = 0) {
 		if (ch === "#") {
 			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
 			continue;
+		}
+		if (ch === "?" || ch === "$") {
+			const rbEnd = skipRubyCharOrGlobal(src, i);
+			if (rbEnd >= 0) { i = rbEnd; continue; }
 		}
 		if (ch === "%") {
 			const pct = scanRubyPercentLiteral(src, i);
@@ -1523,22 +1596,25 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 			}
 		}
 	}
-	const readScriptFile = (fileSpec, baseDir = dir) => {
+	const readScriptFile = (fileSpec, baseDir = dir, extraDirs = []) => {
 		if (!fileSpec) return null;
 		let spec = String(fileSpec);
 		if (spec.startsWith("file://")) {
 			try { spec = new URL(spec).pathname; } catch { /* fall through */ }
 		}
-		const base = path.resolve(baseDir, spec);
-		const candidates = [
-			base, `${base}.js`, `${base}.cjs`, `${base}.mjs`, `${base}.ts`,
-			path.join(base, "index.js"), path.join(base, "index.cjs"), path.join(base, "index.mjs"), path.join(base, "index.ts"),
-		];
-		for (const f of candidates) {
-			try {
-				const st = fs.statSync(f);
-				if (st.isFile() && st.size < 1 << 20) return { resolved: f, body: fs.readFileSync(f, "utf8") };
-			} catch {}
+		const dirs = [baseDir, ...(Array.isArray(extraDirs) ? extraDirs.map((d) => path.resolve(baseDir, d)) : [])];
+		for (const curDir of dirs) {
+			const base = path.resolve(curDir, spec);
+			const candidates = [
+				base, `${base}.js`, `${base}.cjs`, `${base}.mjs`, `${base}.ts`, `${base}.rb`,
+				path.join(base, "index.js"), path.join(base, "index.cjs"), path.join(base, "index.mjs"), path.join(base, "index.ts"),
+			];
+			for (const f of candidates) {
+				try {
+					const st = fs.statSync(f);
+					if (st.isFile() && st.size < 1 << 20) return { resolved: f, body: fs.readFileSync(f, "utf8") };
+				} catch {}
+			}
 		}
 		return null;
 	};
@@ -1719,11 +1795,11 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 			if (preload.text !== undefined) {
 				inspectBody(preload.text, dir);
 			} else if (preload.file) {
-				const loaded = readScriptFile(preload.file, dir);
+				const loaded = readScriptFile(preload.file, dir, preload.includeDirs);
 				if (loaded) {
 					visitedJs.add(loaded.resolved);
 					inspectBody(loaded.body, path.dirname(loaded.resolved));
-				} else {
+				} else if (!(preload.ruby && typeof isRubyStdlibPreload === "function" && isRubyStdlibPreload(preload.file, preload.includeDirs))) {
 					pushFailClosed();
 				}
 			}

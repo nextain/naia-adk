@@ -476,6 +476,7 @@ const {
 	readShellInputFile,
 	extractInputRedirsFromTokens,
 	extractFilterFileOperands,
+	parsePnpmYarnRunner,
 } = require("./pipe-payload-helpers.cjs");
 
 function extractPipeProducerPayload(tokens, baseDir = null, incomingPipe = null) {
@@ -706,42 +707,13 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 					}
 				}
 			} else if (head === "pnpm" || head === "yarn") {
-				let k = i + 1;
+				const parsed = parsePnpmYarnRunner(tokens, i + 1, false);
 				let pkgChdir = clauseChdir;
-				while (k < tokens.length && tokens[k].startsWith("-")) {
-					const fl = tokens[k];
-					if (fl === "--") { k = tokens.length; break; }
-					if ((fl === "-C" || fl === "--dir" || fl === "--cwd") && k + 1 < tokens.length) {
-						pkgChdir = combineChdir(pkgChdir, tokens[++k]);
-						k++;
-						continue;
-					}
-					if (fl.startsWith("--dir=") || fl.startsWith("--cwd=")) {
-						pkgChdir = combineChdir(pkgChdir, fl.slice(fl.indexOf("=") + 1));
-						k++;
-						continue;
-					}
-					if (fl.startsWith("-C") && fl.length > 2) {
-						pkgChdir = combineChdir(pkgChdir, fl.slice(2));
-						k++;
-						continue;
-					}
-					if (/^(?:-F|--filter|-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|-p|--package|--shell)$/.test(fl) && k + 1 < tokens.length) { k += 2; continue; }
-					k++;
-				}
+				for (const d of parsed.chdirs) pkgChdir = combineChdir(pkgChdir, d);
 				clauseChdir = pkgChdir;
-				if (k < tokens.length && (tokens[k] === "exec" || tokens[k] === "dlx")) {
-					k++;
-					while (k < tokens.length && tokens[k].startsWith("-")) {
-						const fl = tokens[k];
-						if (fl === "--") { k++; break; }
-						if (/^(?:-p|--package|--shell|-F|--filter)$/.test(fl) && k + 1 < tokens.length) { k += 2; continue; }
-						k++;
-					}
-					if (k < tokens.length) {
-						out.push(...collectClausesWithChdir(tokens.slice(k).map(quoteShell).join(" "), pkgChdir, depth + 1, baseCwd));
-						break;
-					}
+				if (parsed.isExec && parsed.nextIdx < tokens.length) {
+					out.push(...collectClausesWithChdir(tokens.slice(parsed.nextIdx).map(quoteShell).join(" "), pkgChdir, depth + 1, baseCwd));
+					break;
 				}
 			} else if (head === "sudo") {
 				for (let k = i + 1; k < tokens.length; k++) {

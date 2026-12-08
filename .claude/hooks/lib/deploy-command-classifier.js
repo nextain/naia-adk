@@ -105,12 +105,50 @@ function gateWithoutComments(text) {
 
 // 문자열과 주석을 구별한다. 위치와 공백은 접기에서 보존하고 주석만 공백으로 바꾼다.
 const GATE_RUBY_PAIRS = { "(": ")", "[": "]", "{": "}", "<": ">" };
+function gateSkipRubyCharOrGlobal(src, idx) {
+	const ch = src[idx];
+	if (ch === "$" && idx + 1 < src.length) {
+		if (/^['"\/`\\!@&+~=:;,.*?<>]/.test(src[idx + 1])) return idx + 1;
+		return -1;
+	}
+	if (ch === "?" && idx + 1 < src.length) {
+		if (idx > 0 && /[A-Za-z0-9_$\)\]\}]/.test(src[idx - 1])) return -1;
+		const nxt = src[idx + 1];
+		if (/\s/.test(nxt)) return -1;
+		if (nxt === "\\") {
+			if (idx + 2 >= src.length) return idx + 1;
+			let j = idx + 2;
+			if (src[j] === "u" && src[j + 1] === "{") {
+				const close = src.indexOf("}", j + 2);
+				return close >= 0 ? close : src.length - 1;
+			}
+			if ((src[j] === "C" || src[j] === "M") && src[j + 1] === "-") {
+				j += 2;
+				if (src[j] === "\\" && j + 1 < src.length) j++;
+				return j < src.length ? j : src.length - 1;
+			}
+			if (src[j] === "c" && j + 1 < src.length) {
+				j += 1;
+				if (src[j] === "\\" && j + 1 < src.length) j++;
+				return j < src.length ? j : src.length - 1;
+			}
+			if (src[j] === "x") {
+				while (j + 1 < src.length && j - (idx + 2) < 2 && /[0-9a-fA-F]/.test(src[j + 1])) j++;
+				return j;
+			}
+			return j;
+		}
+		if (!/\w/.test(nxt) || idx + 2 >= src.length || !/\w/.test(src[idx + 2])) return idx + 1;
+	}
+	return -1;
+}
 function gateScanBalancedRubyInterp(src, startIdx) {
 	let depth = 1, i = startIdx + 1;
 	for (; i < src.length && depth > 0; i++) {
 		const ch = src[i];
 		if (ch === "\\" && i + 1 < src.length) { i++; continue; }
 		if (ch === "#") { while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++; continue; }
+		if (ch === "?" || ch === "$") { const rbEnd = gateSkipRubyCharOrGlobal(src, i); if (rbEnd >= 0) { i = rbEnd; continue; } }
 		if (ch === "%") { const pct = gateScanRubyPercent(src, i); if (pct) { i = pct.end; continue; } }
 		if (ch === "/") { const reEnd = gateScanRubyRegex(src, i); if (reEnd !== null) { i = reEnd; continue; } }
 		if (ch === "'" || ch === '"') {
@@ -193,6 +231,7 @@ function gateExtractRubyInterpolations(code, depth = 0) {
 	for (let i = 0; i < src.length; i++) {
 		const ch = src[i];
 		if (ch === "#") { while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++; continue; }
+		if (ch === "?" || ch === "$") { const rbEnd = gateSkipRubyCharOrGlobal(src, i); if (rbEnd >= 0) { i = rbEnd; continue; } }
 		if (ch === "%") {
 			const pct = gateScanRubyPercent(src, i);
 			if (pct) {
@@ -250,6 +289,16 @@ function gateCodeTokens(code, language = "") {
 				if (end < 0) { failed = true; i = code.length; } else i = end + 2;
 			} else { while (i < code.length && code[i] !== "\n") i++; }
 			clean += code.slice(start, i).replace(/[^\n]/g, " "); continue;
+		}
+		if (isRubyLang && (c === "?" || c === "$")) {
+			const rbEnd = gateSkipRubyCharOrGlobal(code, i);
+			if (rbEnd >= 0) {
+				i = rbEnd + 1;
+				const value = code.slice(start, i);
+				tokens.push({ type: "string", value });
+				clean += value;
+				continue;
+			}
 		}
 		if (isRubyLang && c === "%") {
 			const pct = gateScanRubyPercent(code, i);

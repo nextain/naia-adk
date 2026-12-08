@@ -589,6 +589,7 @@ const PROSE_COMMANDS = new Set(["echo", "printf"]);
 const {
 	PASSTHROUGH_PIPE_FILTERS,
 	parseNpmRunner,
+	parsePnpmYarnRunner,
 	unescapePrintfText,
 	formatPrintfPayload,
 	extractMutatingFilterPayload,
@@ -801,34 +802,41 @@ function scanCommand(command, cwd, root, list, depth) {
 					wIdx = parsed.nextIdx;
 					continue;
 				}
-				if (wh === "pnpm" || wh === "yarn" || wh === "poetry" || wh === "pipenv") {
+				if (wh === "pnpm" || wh === "yarn") {
+					const parsed = parsePnpmYarnRunner(tokens, wIdx + 1, false);
+					for (const chdirVal of parsed.chdirs) {
+						if (chdirVal && !CD_BLOCKED.test(chdirVal)) {
+							for (const entry of list) if (matchesEntry(chdirVal, segHere, root, entry)) return entry;
+							segHere = path.resolve(segHere, chdirVal);
+						}
+					}
+					if (!parsed.isExec) break;
+					wIdx = parsed.nextIdx;
+					continue;
+				}
+				if (wh === "poetry" || wh === "pipenv") {
 					let k = wIdx + 1;
 					while (k < tokens.length && tokens[k].startsWith("-")) {
 						const a = tokens[k];
 						if (a === "--") { k++; break; }
 						let chdirVal = null;
-						if ((wh === "pnpm" || wh === "yarn" || wh === "poetry") && a === "-C" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
-						else if ((wh === "pnpm" || wh === "yarn" || wh === "poetry") && a.startsWith("-C") && a.length > 2) { chdirVal = a.slice(2); k++; }
-						else if (wh === "pnpm" && (a === "--dir" || a === "--cwd") && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
-						else if (wh === "pnpm" && (a.startsWith("--dir=") || a.startsWith("--cwd="))) { chdirVal = a.slice(a.indexOf("=") + 1); k++; }
-						else if (wh === "yarn" && a === "--cwd" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
-						else if (wh === "yarn" && a.startsWith("--cwd=")) { chdirVal = a.slice("--cwd=".length); k++; }
+						if (wh === "poetry" && a === "-C" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
+						else if (wh === "poetry" && a.startsWith("-C") && a.length > 2) { chdirVal = a.slice(2); k++; }
 						else if (wh === "poetry" && a === "--directory" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
 						else if (wh === "poetry" && a.startsWith("--directory=")) { chdirVal = a.slice("--directory=".length); k++; }
-						else if (/^(?:-F|--filter|--python|-P|--project)$/.test(a) && k + 1 < tokens.length) { k += 2; }
+						else if (/^(?:--python|-P|--project)$/.test(a) && k + 1 < tokens.length) { k += 2; }
 						else { k++; }
 						if (chdirVal && !CD_BLOCKED.test(chdirVal)) {
 							for (const entry of list) if (matchesEntry(chdirVal, segHere, root, entry)) return entry;
 							segHere = path.resolve(segHere, chdirVal);
 						}
 					}
-					if (k < tokens.length && ((wh === "pnpm" || wh === "yarn") ? (tokens[k] === "exec" || tokens[k] === "dlx") : tokens[k] === "run")) {
+					if (k < tokens.length && tokens[k] === "run") {
 						wIdx = k + 1;
 						while (wIdx < tokens.length && tokens[wIdx].startsWith("-")) {
 							const a = tokens[wIdx];
 							if (a === "--") { wIdx++; break; }
-							if ((wh === "pnpm" || wh === "yarn") && (a === "-p" || a === "--package") && wIdx + 1 < tokens.length) wIdx += 2;
-							else wIdx++;
+							wIdx++;
 						}
 						continue;
 					}
@@ -1097,7 +1105,17 @@ function scanCommand(command, cwd, root, list, depth) {
 						scriptFiles.push(`${modPath}.py`, `${modPath}/__main__.py`);
 					}
 					for (const pre of interp.preloads || []) {
-						if (pre && pre.file) scriptFiles.push(pre.file);
+						if (pre && pre.file) {
+							scriptFiles.push(pre.file);
+							if (!path.extname(pre.file)) scriptFiles.push(`${pre.file}.rb`, `${pre.file}.js`, `${pre.file}.cjs`, `${pre.file}.mjs`);
+							if (Array.isArray(pre.includeDirs)) {
+								for (const incDir of pre.includeDirs) {
+									if (!incDir || /[$`]/.test(incDir)) continue;
+									scriptFiles.push(path.join(incDir, pre.file));
+									if (!path.extname(pre.file)) scriptFiles.push(path.join(incDir, `${pre.file}.rb`));
+								}
+							}
+						}
 					}
 					for (const fileSpec of scriptFiles) {
 						if (!fileSpec || fileSpec === "-" || fileSpec === "/dev/null" || fileSpec.startsWith("/dev/") || /[$`]/.test(fileSpec)) continue;

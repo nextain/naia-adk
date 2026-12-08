@@ -425,22 +425,138 @@ function peelUvOrPoetryRun(head, args) {
 	return { rest, chdirs };
 }
 const NPM_KNOWN_BOOL_FLAGS = new Set([
-	"-y", "--yes", "-q", "--quiet", "-s", "--silent",
-	"-ws", "--workspaces", "--include-workspace-root",
+	"-y", "--yes", "--no", "-q", "--quiet", "-s", "--silent", "--verbose", "--timing",
+	"-ws", "--workspaces", "--include-workspace-root", "--workspaces-update",
 	"--ignore-scripts", "--offline", "--prefer-offline", "--prefer-online",
-	"--dry-run", "--json", "--parseable", "--long",
-	"--global", "-g", "--no-save", "--save", "--save-dev", "--save-prod", "--save-optional", "--save-exact", "--save-peer",
-	"--force", "-f", "--foreground-scripts", "--legacy-peer-deps", "--audit", "--fund",
+	"--dry-run", "--json", "--parseable", "--long", "-l",
+	"--global", "-g", "--no-save", "--save", "--save-dev", "-D", "--save-prod", "-P",
+	"--save-optional", "-O", "--save-exact", "-E", "--save-peer", "--save-bundle", "-B",
+	"--force", "-f", "--foreground-scripts", "--legacy-peer-deps", "--strict-peer-deps",
+	"--audit", "--fund", "--progress", "--unicode", "--color", "--if-present",
+	"--install-links", "--package-lock", "--package-lock-only", "--shrinkwrap",
+	"--strict-ssl", "--update-notifier", "--usage", "--all", "-a", "--bun",
+	"--prefer-dedupe", "--global-style", "--legacy-bundling", "--bin-links",
+	"--rebuild-bundle", "--read-only",
 	"--help", "-h", "--version", "-v", "-d", "-dd", "-ddd",
 ]);
+const NPM_KNOWN_VALUE_FLAGS = new Set([
+	"-w", "-p", "-F", "-C",
+	"--package", "--workspace", "--prefix", "--cache", "--userconfig", "--globalconfig",
+	"--registry", "--tag", "--loglevel", "--shell", "--script-shell", "--omit", "--include",
+	"--scope", "--otp", "--location", "--cpu", "--os", "--libc", "--fetch-retries",
+	"--fetch-timeout", "--maxsockets", "--network-timeout", "--proxy", "--https-proxy",
+	"--noproxy", "--ca", "--cafile", "--cert", "--key", "--local-address", "--umask",
+	"--node-options", "--before", "--install-strategy", "--audit-level", "--cache-max",
+	"--cache-min", "--viewer", "--editor", "--browser", "--init-module", "--cwd", "--dir",
+	"--filter",
+]);
 const NPM_INTERP_HEAD_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i;
+const NPM_NON_VALUE_HEAD_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?|bash|sh|zsh|dash|ksh|fish|ash|pwsh|powershell|git|env|sudo|doas|npx|npm|pnpm|pnpx|yarn|bunx|uv|uvx|poetry|pipenv|exec|command|nohup|timeout|nice|xargs|find|rm|mv|cp|chmod|chown|curl|wget|ssh|scp|rsync|tar|sed|awk|tee|dd|ln|mkdir|touch|cat|echo|printf)(?:\.exe)?$/i;
 function isNpmValueFlag(tok, nextTok) {
 	if (nextTok === undefined) return false;
 	if (/^(?:-w|-p|-F|-C)$/.test(tok)) return true;
-	if (tok.startsWith("--") && !tok.includes("=") && !NPM_KNOWN_BOOL_FLAGS.has(tok) && !tok.startsWith("--no-")) {
-		return !String(nextTok).startsWith("-");
+	if (tok.startsWith("--") && !tok.includes("=")) {
+		if (NPM_KNOWN_BOOL_FLAGS.has(tok) || tok.startsWith("--no-")) return false;
+		if (String(nextTok).startsWith("-")) return false;
+		if (NPM_KNOWN_VALUE_FLAGS.has(tok)) return true;
+		const nextBase = path.basename(String(nextTok)).toLowerCase();
+		if (NPM_NON_VALUE_HEAD_RE.test(nextBase)) return false;
+		return true;
 	}
 	return false;
+}
+const PNPM_YARN_KNOWN_BOOL_FLAGS = new Set([
+	"-r", "--recursive", "-w", "--workspace-root", "-s", "--silent", "-q", "--quiet",
+	"--verbose", "--offline", "--prefer-offline", "--frozen-lockfile",
+	"--ignore-scripts", "--ignore-engines", "--ignore-platform", "--ignore-optional",
+	"--non-interactive", "--json", "--color", "--emoji", "--flat", "--force", "--har",
+	"--link-duplicates", "--production", "--prod", "--dev", "--optional",
+	"--shamefully-hoist", "--strict-peer-dependencies", "--use-stderr", "--stream",
+	"--aggregate-output", "--parallel", "--shell-mode", "-c", "-y", "--yes",
+	"--help", "-h", "--version", "-v",
+]);
+const PNPM_YARN_KNOWN_VALUE_FLAGS = new Set([
+	"-F", "--filter", "--filter-prod", "--test-pattern", "--changed-files-ignore-pattern",
+	"-p", "--package", "--shell", "--store-dir", "--modules-folder", "--cache-folder",
+	"--global-folder", "--global-dir", "--global-bin-dir", "--virtual-store-dir",
+	"--state-dir", "--cache-dir", "--config", "--reporter", "--loglevel", "--registry",
+	"--network-timeout", "--network-concurrency", "--mutex", "--proxy", "--https-proxy",
+	"--cafile", "--workspace-concurrency", "--prefix", "--cache", "--userconfig", "--tag",
+]);
+function isPnpmYarnValueFlag(tok, nextTok, beforeSubcmd) {
+	if (nextTok === undefined) return false;
+	const nextStr = String(nextTok);
+	if (nextStr.startsWith("-")) return false;
+	if (beforeSubcmd && /^(?:exec|dlx|run)$/.test(nextStr)) return false;
+	if (/^(?:-F|-p)$/.test(tok)) return true;
+	if (tok.startsWith("--") && !tok.includes("=")) {
+		if (PNPM_YARN_KNOWN_BOOL_FLAGS.has(tok) || tok.startsWith("--no-")) return false;
+		if (PNPM_YARN_KNOWN_VALUE_FLAGS.has(tok)) return true;
+		if (!beforeSubcmd) {
+			const nextBase = path.basename(nextStr).toLowerCase();
+			if (NPM_NON_VALUE_HEAD_RE.test(nextBase)) return false;
+		}
+		return true;
+	}
+	return false;
+}
+function parsePnpmYarnRunner(tokens, startIdx, allowRun = false) {
+	const chdirs = [];
+	let idx = startIdx;
+	while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+		const tok = String(tokens[idx] || "");
+		if (tok === "--") return { isExec: false, nextIdx: idx, chdirs };
+		if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && idx + 1 < tokens.length) {
+			chdirs.push(String(tokens[idx + 1]));
+			idx += 2;
+			continue;
+		}
+		if (tok.startsWith("--dir=") || tok.startsWith("--cwd=")) {
+			chdirs.push(tok.slice(tok.indexOf("=") + 1));
+			idx += 1;
+			continue;
+		}
+		if (tok.startsWith("-C") && tok.length > 2) {
+			chdirs.push(tok.slice(2));
+			idx += 1;
+			continue;
+		}
+		if (isPnpmYarnValueFlag(tok, tokens[idx + 1], true)) {
+			idx += 2;
+			continue;
+		}
+		idx += 1;
+	}
+	if (idx >= tokens.length) return { isExec: false, nextIdx: idx, chdirs };
+	const sub = String(tokens[idx] || "");
+	const isExecSub = sub === "exec" || sub === "dlx" || (allowRun && sub === "run");
+	if (!isExecSub) return { isExec: false, nextIdx: idx, chdirs };
+	idx += 1;
+	while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+		const tok = String(tokens[idx] || "");
+		if (tok === "--") { idx += 1; break; }
+		if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && idx + 1 < tokens.length) {
+			chdirs.push(String(tokens[idx + 1]));
+			idx += 2;
+			continue;
+		}
+		if (tok.startsWith("--dir=") || tok.startsWith("--cwd=")) {
+			chdirs.push(tok.slice(tok.indexOf("=") + 1));
+			idx += 1;
+			continue;
+		}
+		if (tok.startsWith("-C") && tok.length > 2) {
+			chdirs.push(tok.slice(2));
+			idx += 1;
+			continue;
+		}
+		if (isPnpmYarnValueFlag(tok, tokens[idx + 1], false)) {
+			idx += 2;
+			continue;
+		}
+		idx += 1;
+	}
+	return { isExec: true, nextIdx: idx, chdirs, sub };
 }
 function scanNpmFlagLoop(tokens, startIdx) {
 	let idx = startIdx;
@@ -509,43 +625,10 @@ function peelPackageRunner(head, args) {
 		return { rest: sliceTokens(args, parsed.nextIdx), chdirs };
 	}
 	if (head === "pnpm" || head === "yarn") {
-		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
-			const tok = String(args[idx] || "");
-			if (tok === "--") return null;
-			if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && idx + 1 < args.length) {
-				chdirs.push(String(args[idx + 1]));
-				idx += 2;
-				continue;
-			}
-			if (tok.startsWith("--dir=") || tok.startsWith("--cwd=")) {
-				chdirs.push(tok.slice(tok.indexOf("=") + 1));
-				idx += 1;
-				continue;
-			}
-			if (tok.startsWith("-C") && tok.length > 2) {
-				chdirs.push(tok.slice(2));
-				idx += 1;
-				continue;
-			}
-			if ((tok === "-F" || tok === "--filter") && idx + 1 < args.length) {
-				idx += 2;
-				continue;
-			}
-			idx += 1;
-		}
-		if (idx >= args.length || (args[idx] !== "exec" && args[idx] !== "dlx")) return null;
-		idx += 1;
-		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
-			const tok = String(args[idx] || "");
-			if (tok === "--") { idx += 1; break; }
-			if ((tok === "-p" || tok === "--package") && idx + 1 < args.length) {
-				idx += 2;
-				continue;
-			}
-			idx += 1;
-		}
-		if (idx >= args.length || String(args[idx] || "").startsWith("@")) return null;
-		return { rest: sliceTokens(args, idx), chdirs };
+		const parsed = parsePnpmYarnRunner(args, 0, false);
+		if (!parsed.isExec) return null;
+		if (parsed.nextIdx >= args.length || String(args[parsed.nextIdx] || "").startsWith("@")) return null;
+		return { rest: sliceTokens(args, parsed.nextIdx), chdirs: parsed.chdirs };
 	}
 	if (head === "pipenv") {
 		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
@@ -2119,7 +2202,7 @@ function inlineCodeSpan(head, a, next) {
 		if (a.startsWith("-") && !a.startsWith("--") && a.length > 1) {
 			for (let pos = 1; pos < a.length; pos++) {
 				const ch = a[pos];
-				if ("ICFMmx".includes(ch)) return null;
+				if ("IFMm".includes(ch) || "CDx".includes(ch)) return null;
 				if (ch === "e" || ch === "E") {
 					const attached = a.slice(pos + 1);
 					return attached ? { code: attached, span: 1 } : { code: next ?? "", span: next !== undefined ? 2 : 1 };
@@ -2363,7 +2446,54 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 	const isJsRuntime = /^(?:node(?:\d+(?:\.\d+)*)?|nodejs|deno|bun|tsx|ts-node(?:-esm)?)$/.test(headLower);
 	const valueFlags = interpValueFlags(head);
 	const preloads = [];
+	const rubyIncludeDirs = [];
 	const collectPreload = (a, next) => {
+		if (isRuby) {
+			if (a === "-I") {
+				if (next !== undefined) rubyIncludeDirs.push(String(next));
+				return 2;
+			}
+			if (a.startsWith("-I") && a.length > 2) {
+				rubyIncludeDirs.push(a.slice(2));
+				return 1;
+			}
+			if (a === "-r") {
+				if (next !== undefined) preloads.push({ file: String(next), ruby: true, includeDirs: [...rubyIncludeDirs] });
+				return 2;
+			}
+			if (a.startsWith("-") && !a.startsWith("--") && a.length > 1) {
+				for (let pos = 1; pos < a.length; pos++) {
+					const ch = a[pos];
+					if (ch === "e") break;
+					if (ch === "r") {
+						const attached = a.slice(pos + 1);
+						if (attached) {
+							preloads.push({ file: attached, ruby: true, includeDirs: [...rubyIncludeDirs] });
+							return 1;
+						}
+						if (next !== undefined) {
+							preloads.push({ file: String(next), ruby: true, includeDirs: [...rubyIncludeDirs] });
+							return 2;
+						}
+						return 1;
+					}
+					if (ch === "I") {
+						const attached = a.slice(pos + 1);
+						if (attached) {
+							rubyIncludeDirs.push(attached);
+							return 1;
+						}
+						if (next !== undefined) {
+							rubyIncludeDirs.push(String(next));
+							return 2;
+						}
+						return 1;
+					}
+					if ("CFKxE".includes(ch)) break;
+				}
+			}
+			return 0;
+		}
 		if (!isJsRuntime) return 0;
 		const eq = a.match(INTERP_PRELOAD_EQ_RE);
 		if (eq) {
@@ -2883,12 +3013,72 @@ function spawnAliases(text, py) {
 	return parts.length ? new RegExp(`(?:${parts.join("|")})\\s*\\(`, "y") : null;
 }
 const EA_RUBY_PAIRS = { "(": ")", "[": "]", "{": "}", "<": ">" };
+function eaSkipRubyCharOrGlobal(src, idx) {
+	const ch = src[idx];
+	if (ch === "$" && idx + 1 < src.length) {
+		if (/^['"\/`\\!@&+~=:;,.*?<>]/.test(src[idx + 1])) return idx + 1;
+		return -1;
+	}
+	if (ch === "?" && idx + 1 < src.length) {
+		if (idx > 0 && /[A-Za-z0-9_$\)\]\}]/.test(src[idx - 1])) return -1;
+		const nxt = src[idx + 1];
+		if (/\s/.test(nxt)) return -1;
+		if (nxt === "\\") {
+			if (idx + 2 >= src.length) return idx + 1;
+			let j = idx + 2;
+			if (src[j] === "u" && src[j + 1] === "{") {
+				const close = src.indexOf("}", j + 2);
+				return close >= 0 ? close : src.length - 1;
+			}
+			if ((src[j] === "C" || src[j] === "M") && src[j + 1] === "-") {
+				j += 2;
+				if (src[j] === "\\" && j + 1 < src.length) j++;
+				return j < src.length ? j : src.length - 1;
+			}
+			if (src[j] === "c" && j + 1 < src.length) {
+				j += 1;
+				if (src[j] === "\\" && j + 1 < src.length) j++;
+				return j < src.length ? j : src.length - 1;
+			}
+			if (src[j] === "x") {
+				while (j + 1 < src.length && j - (idx + 2) < 2 && /[0-9a-fA-F]/.test(src[j + 1])) j++;
+				return j;
+			}
+			return j;
+		}
+		if (!/\w/.test(nxt) || idx + 2 >= src.length || !/\w/.test(src[idx + 2])) return idx + 1;
+	}
+	return -1;
+}
+function eaScanJsRegex(src, idx, lastTok) {
+	if (src[idx] !== "/") return -1;
+	const next = src[idx + 1];
+	if (!next || next === "/" || next === "*" || next === "\n" || next === "\r") return -1;
+	const canStart = !lastTok
+		|| /^[=([{}),;:!&|?+\-*%^~<>]$/.test(lastTok)
+		|| /^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do)$/.test(lastTok);
+	if (!canStart) return -1;
+	let inClass = false;
+	for (let j = idx + 1; j < src.length; j++) {
+		const ch = src[j];
+		if (ch === "\n" || ch === "\r") return -1;
+		if (ch === "\\" && j + 1 < src.length && src[j + 1] !== "\n" && src[j + 1] !== "\r") { j++; continue; }
+		if (ch === "[" && !inClass) { inClass = true; continue; }
+		if (ch === "]" && inClass) { inClass = false; continue; }
+		if (ch === "/" && !inClass) {
+			while (j + 1 < src.length && /[a-z]/i.test(src[j + 1])) j++;
+			return j;
+		}
+	}
+	return -1;
+}
 function eaScanBalancedRubyInterp(src, startIdx) {
 	let depth = 1, i = startIdx + 1;
 	for (; i < src.length && depth > 0; i++) {
 		const ch = src[i];
 		if (ch === "\\" && i + 1 < src.length) { i++; continue; }
 		if (ch === "#") { while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++; continue; }
+		if (ch === "?" || ch === "$") { const rbEnd = eaSkipRubyCharOrGlobal(src, i); if (rbEnd >= 0) { i = rbEnd; continue; } }
 		if (ch === "%") { const pct = eaScanRubyPercent(src, i); if (pct) { i = pct.end; continue; } }
 		if (ch === "/") { const reEnd = eaScanRubyRegex(src, i); if (reEnd !== null) { i = reEnd; continue; } }
 		if (ch === "'" || ch === '"') {
@@ -2971,6 +3161,7 @@ function eaExtractRubyInterpolations(code, depth = 0) {
 	for (let i = 0; i < src.length; i++) {
 		const ch = src[i];
 		if (ch === "#") { while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++; continue; }
+		if (ch === "?" || ch === "$") { const rbEnd = eaSkipRubyCharOrGlobal(src, i); if (rbEnd >= 0) { i = rbEnd; continue; } }
 		if (ch === "%") {
 			const pct = eaScanRubyPercent(src, i);
 			if (pct) {
@@ -3015,13 +3206,18 @@ function eaExtractRubyInterpolations(code, depth = 0) {
 function codeCalls(text, py, backtickExec = false) {
 	const found = [];
 	const alias = spawnAliases(text, py);
+	let lastTok = "";
 	for (let k = 0; k < text.length; k++) {
 		const c = text[k];
 		if (py ? c === "#" : text.startsWith("//", k)) { const nl = text.indexOf("\n", k); k = nl < 0 ? text.length : nl; continue; }
 		if (backtickExec && c === "#") { const nl = text.indexOf("\n", k); k = nl < 0 ? text.length : nl; continue; }
 		if (!py && text.startsWith("/*", k)) { const e = text.indexOf("*/", k + 2); k = e < 0 ? text.length : e + 1; continue; }
 		// python 세 겹 따옴표 글(편집 도구가 품은 코드 조각)은 통째로 글이다.
-		if (py && (text.startsWith("'''", k) || text.startsWith('"""', k))) { const e = text.indexOf(text.slice(k, k + 3), k + 3); k = e < 0 ? text.length : e + 2; continue; }
+		if (py && (text.startsWith("'''", k) || text.startsWith('"""', k))) { const e = text.indexOf(text.slice(k, k + 3), k + 3); k = e < 0 ? text.length : e + 2; lastTok = ")"; continue; }
+		if (backtickExec && (c === "?" || c === "$")) {
+			const rbEnd = eaSkipRubyCharOrGlobal(text, k);
+			if (rbEnd >= 0) { k = rbEnd; lastTok = ")"; continue; }
+		}
 		if (backtickExec && c === "%") {
 			const d = readDelimitedExec(text, k);
 			if (d) {
@@ -3029,22 +3225,28 @@ function codeCalls(text, py, backtickExec = false) {
 					found.push({ index: k, length: d[1] - k, backtick: true, command: d[0] });
 				}
 				k = d[1] - 1;
+				lastTok = ")";
 				continue;
 			}
 			const pct = eaScanRubyPercent(text, k);
-			if (pct) { k = pct.end; continue; }
+			if (pct) { k = pct.end; lastTok = ")"; continue; }
 		}
 		if (backtickExec && c === "/") {
 			const reEnd = eaScanRubyRegex(text, k);
-			if (reEnd !== null) { k = reEnd; continue; }
+			if (reEnd !== null) { k = reEnd; lastTok = ")"; continue; }
 		}
-		if (c === "'" || c === '"') { const l = readLiteral(text, k); k = l ? l[1] - 1 : text.length; continue; }
+		if (!py && !backtickExec && c === "/") {
+			const jsReEnd = eaScanJsRegex(text, k, lastTok);
+			if (jsReEnd >= 0) { k = jsReEnd; lastTok = ")"; continue; }
+		}
+		if (c === "'" || c === '"') { const l = readLiteral(text, k); k = l ? l[1] - 1 : text.length; lastTok = ")"; continue; }
 		if (c === "`") {
 			const l = readLiteral(text, k);
 			if (backtickExec && l && l[0].trim()) {
 				found.push({ index: k, length: l[1] - k, backtick: true, command: l[0] });
 			}
 			k = l ? l[1] - 1 : text.length;
+			lastTok = ")";
 			continue;
 		}
 		if (backtickExec && c === "q") {
@@ -3054,7 +3256,17 @@ function codeCalls(text, py, backtickExec = false) {
 					found.push({ index: k, length: d[1] - k, backtick: true, command: d[0] });
 				}
 				k = d[1] - 1;
+				lastTok = ")";
 				continue;
+			}
+		}
+		if (!/\s/.test(c)) {
+			if (/[A-Za-z_$]/.test(c) && (k === 0 || !/[A-Za-z0-9_$]/.test(text[k - 1]))) {
+				let wEnd = k + 1;
+				while (wEnd < text.length && /[A-Za-z0-9_$]/.test(text[wEnd])) wEnd++;
+				lastTok = text.slice(k, wEnd);
+			} else if (!/[A-Za-z0-9_$]/.test(c)) {
+				lastTok = c;
 			}
 		}
 		if (backtickExec && (k === 0 || !/[\w$.]/.test(text[k - 1]))) {
@@ -5292,16 +5504,36 @@ function inspectCodeForDetachedWorker(code, effectiveDetach, backtickExecLang = 
 	};
 }
 
-function readLocalPreloadScript(fileSpec, cwd) {
+const RUBY_STDLIB_MODULES = new Set([
+	"base64", "benchmark", "bigdecimal", "cgi", "csv", "date", "digest", "digest/md5",
+	"digest/sha1", "digest/sha2", "English", "erb", "etc", "fcntl", "fileutils", "find",
+	"forwardable", "io/console", "io/nonblock", "io/wait", "ipaddr", "json", "logger",
+	"matrix", "minitest", "monitor", "net/http", "net/https", "observer", "open-uri",
+	"open3", "openssl", "optparse", "ostruct", "pathname", "pp", "pstore", "psych",
+	"pty", "racc", "rake", "rdoc", "readline", "resolv", "rexml", "rexml/document",
+	"ripper", "rss", "rubygems", "scanf", "securerandom", "set", "shellwords",
+	"singleton", "socket", "stringio", "strscan", "syslog", "tempfile", "time",
+	"timeout", "tmpdir", "tsort", "uri", "weakref", "webrick", "yaml", "zlib",
+]);
+function isRubyStdlibPreload(spec, includeDirs = []) {
+	if (!spec || (Array.isArray(includeDirs) && includeDirs.length > 0)) return false;
+	const s = String(spec);
+	if (s.startsWith(".") || s.startsWith("/") || s.endsWith(".rb") || /\\/.test(s)) return false;
+	return RUBY_STDLIB_MODULES.has(s);
+}
+function readLocalPreloadScript(fileSpec, cwd, includeDirs = []) {
 	if (!fileSpec) return null;
 	let spec = String(fileSpec);
 	if (spec.startsWith("file://")) {
 		try { spec = new URL(spec).pathname; } catch { /* fall through */ }
 	}
-	const candidates = [spec, `${spec}.js`, `${spec}.cjs`, `${spec}.mjs`, `${spec}.ts`];
-	for (const c of candidates) {
-		const loaded = readSmallLocalScript(c, cwd);
-		if (loaded) return loaded;
+	const candidates = [spec, `${spec}.js`, `${spec}.cjs`, `${spec}.mjs`, `${spec}.ts`, `${spec}.rb`];
+	const dirs = [cwd, ...(Array.isArray(includeDirs) ? includeDirs.map((d) => path.resolve(cwd, d)) : [])];
+	for (const baseDir of dirs) {
+		for (const c of candidates) {
+			const loaded = readSmallLocalScript(c, baseDir);
+			if (loaded) return loaded;
+		}
 	}
 	return null;
 }
@@ -5333,11 +5565,11 @@ function detectInterpreterDetachedWorker(argv, effectiveDetach, cwd, assigns = [
 			const hit = inspectCodeForDetachedWorker(preload.text, effectiveDetach, backtickExecLang);
 			if (hit) return hit;
 		} else if (preload.file) {
-			const loaded = readLocalPreloadScript(preload.file, cwd);
+			const loaded = readLocalPreloadScript(preload.file, cwd, preload.includeDirs);
 			if (loaded) {
 				const hit = inspectCodeForDetachedWorker(loaded.text, effectiveDetach, backtickExecLang);
 				if (hit) return hit;
-			} else if (effectiveDetach && envPreloads.preloads.includes(preload)) {
+			} else if (effectiveDetach && (envPreloads.preloads.includes(preload) || (preload.ruby && !isRubyStdlibPreload(preload.file, preload.includeDirs)))) {
 				return { worker: `preload(${preload.file})`, detach: effectiveDetach };
 			}
 		}
@@ -6475,6 +6707,7 @@ module.exports = {
 	interpreterProgram,
 	spawnedCommands,
 	extractEnvPreloads,
+	isRubyStdlibPreload,
 	gitClauseDirectory,
 	gitCommandDirectory,
 	checkDetachedWorkerCommand,
