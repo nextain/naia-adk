@@ -1512,30 +1512,14 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
   const WELL_KNOWN_GROUP_DOC_PATHS: Record<string, Array<{ source: string; path: string }>> = {
     dev: [
       { source: "adk", path: "developer" },
-      { source: "adk", path: "common/minho" },
-      { source: "adk", path: "common/security" },
     ],
     "marketing-ops": [
       { source: "adk", path: "brand-marketing" },
       { source: "adk", path: "marketing" },
-      { source: "adk", path: "common/naia" },
     ],
     marketing: [
       { source: "adk", path: "brand-marketing" },
       { source: "adk", path: "marketing" },
-      { source: "adk", path: "common/naia" },
-    ],
-    business: [
-      { source: "adk", path: "business" },
-      { source: "adk", path: "common/jina" },
-    ],
-    strategy: [
-      { source: "adk", path: "strategy" },
-      { source: "adk", path: "common/alpha" },
-    ],
-    admin: [
-      { source: "adk", path: "admin" },
-      { source: "adk", path: "common/team" },
     ],
   }
 
