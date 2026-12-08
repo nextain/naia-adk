@@ -439,7 +439,7 @@ function extractScriptCommandArg(tokens, startIdx) {
 	return cmds.length ? cmds[cmds.length - 1] : null;
 }
 
-function extractPipeProducerPayload(tokens) {
+function extractPipeProducerPayload(tokens, baseDir = null) {
 	if (!tokens || !tokens.length) return null;
 	const head = path.basename(tokens[0] || "").toLowerCase();
 	if (head === "echo") {
@@ -458,6 +458,22 @@ function extractPipeProducerPayload(tokens) {
 		let argIdx = 0;
 		const expanded = fmt.replace(/%s/g, () => (argIdx < rest.length ? rest[argIdx++] : ""));
 		return expanded;
+	}
+	if (head === "cat") {
+		const chunks = [];
+		for (let idx = 1; idx < tokens.length; idx++) {
+			const tok = tokens[idx];
+			if (tok === "--" || tok.startsWith("-")) continue;
+			if (/[$`]/.test(tok)) continue;
+			try {
+				const resolved = path.resolve(baseDir || process.cwd(), tok);
+				const st = fs.statSync(resolved);
+				if (st.isFile() && st.size > 0 && st.size <= 262144) {
+					chunks.push(fs.readFileSync(resolved, "utf8"));
+				}
+			} catch {}
+		}
+		return chunks.length ? chunks.join("\n") : null;
 	}
 	return null;
 }
@@ -593,8 +609,43 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
 				break;
 			} else if (head === "script") {
 				const cmds = extractScriptCommandArgs(tokens, i + 1);
-				for (const cmdStr of cmds) {
-					out.push(...collectClausesWithChdir(cmdStr, clauseChdir, depth + 1));
+				if (cmds.length > 0) {
+					for (const cmdStr of cmds) {
+						out.push(...collectClausesWithChdir(cmdStr, clauseChdir, depth + 1));
+					}
+				} else {
+					for (let k = i + 1; k < tokens.length; k++) {
+						const fl = tokens[k];
+						if (/^\d*<<<$/.test(fl) && k + 1 < tokens.length) {
+							out.push(...collectClausesWithChdir(tokens[++k], clauseChdir, depth + 1));
+							continue;
+						}
+						const gluedHere = fl.match(/^\d*<<<([\s\S]+)$/);
+						if (gluedHere) {
+							out.push(...collectClausesWithChdir(gluedHere[1], clauseChdir, depth + 1));
+							continue;
+						}
+						let inFile = null;
+						if (/^\d*<$/.test(fl) && k + 1 < tokens.length) {
+							inFile = tokens[++k];
+						} else {
+							const gluedIn = fl.match(/^\d*<(?![<&(>])(.+)$/);
+							if (gluedIn) inFile = gluedIn[1];
+						}
+						if (inFile && !/[$`]/.test(inFile)) {
+							try {
+								const resolved = path.resolve(clauseChdir || process.cwd(), inFile);
+								const st = fs.statSync(resolved);
+								if (st.isFile() && st.size > 0 && st.size <= 262144) {
+									const body = fs.readFileSync(resolved, "utf8");
+									if (body.trim()) out.push(...collectClausesWithChdir(body, clauseChdir, depth + 1));
+								}
+							} catch {}
+						}
+					}
+					if (incomingPipe) {
+						out.push(...collectClausesWithChdir(incomingPipe, clauseChdir, depth + 1));
+					}
 				}
 				break;
 			} else if (/^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head)) {
@@ -806,7 +857,7 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
 					pendingPipePayload = Buffer.from(incomingPipe.replace(/\s+/g, ""), "base64").toString("utf8");
 				} catch { pendingPipePayload = null; }
 			} else {
-				pendingPipePayload = extractPipeProducerPayload(tokens);
+				pendingPipePayload = extractPipeProducerPayload(tokens, clauseChdir);
 			}
 		}
 		out.push({ tokens, chdir: clauseChdir });
@@ -1398,7 +1449,7 @@ function stripHeredocClausePrefixes(tokens) {
 			while (scan < tokens.length && String(tokens[scan] || "").startsWith("-")) {
 				const fl = String(tokens[scan++] || "");
 				if (fl === "--") break;
-				if (/^(?:--directory|--project|--config-file|--cache-dir|--python|-p|--index-url|--extra-index-url|--find-links|--env-file|-C)$/.test(fl) && scan < tokens.length) {
+				if (/^(?:--directory|--project|--config-file|--cache-dir|--python|-p|--index|--default-index|--index-url|--extra-index-url|--find-links|--env-file|-C)$/.test(fl) && scan < tokens.length) {
 					scan++;
 				}
 			}
@@ -1407,7 +1458,7 @@ function stripHeredocClausePrefixes(tokens) {
 				while (scan < tokens.length && String(tokens[scan] || "").startsWith("-")) {
 					const fl = String(tokens[scan++] || "");
 					if (fl === "--") break;
-					if (/^(?:--python|-p|--with|--with-editable|--with-requirements|--directory|--project|--config-file|--index-url|--extra-index-url|--find-links|--package|--env-file|--extra|--group|--only-group|--no-group|--resolution|--prerelease|--fork-strategy|--python-preference|--python-fetch|-C)$/.test(fl) && scan < tokens.length) {
+					if (/^(?:--from|-m|--module|--python|-p|--with|--with-editable|--with-requirements|--directory|--project|--config-file|--index|--default-index|--index-url|--extra-index-url|--find-links|--package|--env-file|--extra|--group|--only-group|--no-group|--resolution|--prerelease|--fork-strategy|--python-preference|--python-fetch|-C)$/.test(fl) && scan < tokens.length) {
 						scan++;
 					}
 				}
@@ -1464,7 +1515,43 @@ function isHeredocExecClause(tokens) {
 		return null;
 	}
 	if (SCRIPT_HEREDOC_RUNNER_RE.test(head)) {
-		const hasInlineFlag = rest.slice(1).some((t) => /^(?:-[A-Za-z]*[ceE]|--eval|--print)(?:=|$)/.test(t));
+		const isPython = /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?$/i.test(headBase);
+		let hasInlineFlag = false;
+		if (isPython) {
+			for (let k = 1; k < rest.length; k++) {
+				const t = String(rest[k] || "");
+				if (t === "--") break;
+				if (t === "--check-hash-based-pycs") { k++; continue; }
+				if (t.startsWith("--check-hash-based-pycs=")) continue;
+				if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(t)) continue;
+				if (t.startsWith("--")) continue;
+				if (t.startsWith("-") && t.length > 1) {
+					for (let pos = 1; pos < t.length; pos++) {
+						const ch = t[pos];
+						if (ch === "W" || ch === "X" || ch === "Q") {
+							if (pos + 1 >= t.length) k++;
+							break;
+						}
+						if (ch === "c" || ch === "m") {
+							hasInlineFlag = true;
+							break;
+						}
+					}
+					if (hasInlineFlag) break;
+					continue;
+				}
+				break;
+			}
+		} else {
+			for (let k = 1; k < rest.length; k++) {
+				const t = String(rest[k] || "");
+				if (t === "--") break;
+				if (/^(?:-[A-Za-z]*[ceE]|--eval|--print)(?:=|$)/.test(t)) {
+					hasInlineFlag = true;
+					break;
+				}
+			}
+		}
 		if (!hasInlineFlag) return "script";
 	}
 	return null;

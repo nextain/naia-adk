@@ -898,5 +898,32 @@ test("14. R43 CRITICAL-1 & HIGH-1: single workdir resolution (bypass + FP) and c
 		const res = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: cmd } }, { cwd: fx.repo });
 		assert.equal(res.json?.decision, "block", `R45 CRITICAL-1/2: plan-review-write-guard must block: ${cmd}`);
 	}
+
+	// R46 CRITICAL-2/3 + HIGH-2 + LOW-1
+	fs.writeFileSync(path.join(fx.repo, "r46_evil_write.sh"), "touch src/app.js\n");
+	fs.writeFileSync(path.join(fx.repo, "r46_write_src.py"), "open('src/app.js', 'w').write('x')\n");
+	fs.writeFileSync(path.join(fx.repo, "r46_input.txt"), "echo ok\n");
+	for (const cmd of [
+		"echo 'touch src/app.js' | script -q /dev/null",
+		"cat r46_evil_write.sh | script -q /dev/null",
+		"script -q /dev/null < r46_evil_write.sh",
+		"python3 -Xtracemalloc r46_write_src.py",
+		"python3 -Wonce r46_write_src.py",
+		"python3 -Ximporttime r46_write_src.py",
+	]) {
+		const res = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: cmd } }, { cwd: fx.repo });
+		assert.equal(res.json?.decision, "block", `R46 CRITICAL-2/3: plan-review-write-guard must block: ${cmd}`);
+	}
+	for (const safeCmd of [
+		"script -q /dev/null <<'EOF'\necho ok\nEOF",
+		"script -q /dev/null <<< 'echo ok'",
+		"script -q /dev/null < r46_input.txt",
+		"python3 -W ignore -m pytest",
+		"python3 -Wonce -m pytest",
+		"python3 -Xtracemalloc -m pytest",
+	]) {
+		const res = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: safeCmd } }, { cwd: fx.repo });
+		assert.equal(res.json, null, `R46 HIGH-2/LOW-1: plan-review-write-guard must allow: ${safeCmd}`);
+	}
 	deployPlan.releasePlanReviewLock(acq);
 });

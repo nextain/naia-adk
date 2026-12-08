@@ -350,6 +350,24 @@ for (const cmd of [
 			`R45 CRITICAL-1/2 & HIGH-2 must block: ${cmd}`,
 		);
 	}
+
+	// R46 CRITICAL-2 (script <<< / pipe / < file), CRITICAL-3 (python -Wonce / -We heredoc), HIGH-1 (uv run --from / -m)
+	const r46InScript = path.join(privRepo, "r46-gh-create.sh");
+	fs.writeFileSync(r46InScript, "gh repo create nextain/r46-in --public\n");
+	for (const cmd of [
+		`script -q /dev/null <<< 'gh repo create nextain/r46-here --public'`,
+		`echo 'gh repo create nextain/r46-pipe --public' | script -q /dev/null`,
+		`script -q /dev/null < ${r46InScript}`,
+		`python3 -Wonce <<'EOF'\nimport subprocess; subprocess.run(['gh','repo','create','nextain/r46-wonce','--public'])\nEOF`,
+		`python3 -We <<'EOF'\nimport subprocess; subprocess.run(['gh','repo','create','nextain/r46-we','--public'])\nEOF`,
+		`uv run --from git+https://x python3 <<'EOF'\nimport subprocess; subprocess.run(['gh','repo','create','nextain/r46-uv-from','--public'])\nEOF`,
+		`uv run -m foo python3 <<'EOF'\nimport subprocess; subprocess.run(['gh','repo','create','nextain/r46-uv-m','--public'])\nEOF`,
+	]) {
+		assert.ok(
+			core.evaluate({ command: cmd, cwd: privRepo, deps })?.decision === "block",
+			`R46 CRITICAL-2/3 & HIGH-1 must block: ${cmd}`,
+		);
+	}
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

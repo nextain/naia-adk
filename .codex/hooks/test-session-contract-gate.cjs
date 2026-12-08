@@ -1094,8 +1094,66 @@ require("./test-session-contract-routine-policy.cjs").runRoutinePolicyTests();
 			assert.notEqual(runBoundR44(fpCmd)?.decision, "block", `R45 HIGH-1 FP bound must allow: ${fpCmd}`);
 			assert.notEqual(runUnbound(fpCmd)?.decision, "block", `R45 HIGH-1 FP unbound must allow: ${fpCmd}`);
 		}
+
+		// R46 CRITICAL-4 + HIGH-2: bareScript with stdin payload under allowed_paths: ["**"] must inspect/block, benign /dev/null << / <<< must allow
+		const r46Contract = {
+			schema_version: "1.0",
+			id: "r46-all-contract",
+			status: "active",
+			project_root: ".",
+			goal: "test r46 bareScript stdin",
+			scope: ["src/**"],
+			non_goals: [],
+			success_criteria: ["ok"],
+			allowed_paths: ["src/**", "product.txt"],
+			target_ownership: ["src/**", "product.txt"],
+			allowed_shell_commands: [],
+			audiences: ["developer"],
+			source_refs: ["USR-TEST:R46"],
+			session_bindings: [{ session_id: "SESSION-R46-ALL" }],
+			progress_file: ".agents/progress/r46.json",
+		};
+		const r46Digest = contractCore.contractDigest(r46Contract);
+		r46Contract.contract_digest = r46Digest;
+		r46Contract.session_bindings[0].contract_digest = r46Digest;
+		writeJson(path.join(root, ".agents", "session-contracts", "r46-all-contract.json"), r46Contract);
+		writeJson(path.join(root, ".agents", "progress", "r46.json"), {
+			contract_id: r46Contract.id,
+			contract_digest: r46Digest,
+			current_phase: "build",
+		});
+		writeJson(path.join(root, ".agents", "session-contracts", ".session-map.json"), {
+			schema_version: "1.0",
+			bindings: {
+				"SESSION-R46-ALL": {
+					contract_id: r46Contract.id,
+					contract_path: ".agents/session-contracts/r46-all-contract.json",
+					contract_digest: r46Digest,
+				},
+			},
+		});
+		const runBoundAllR46 = (command) => gate.decide(
+			{ cwd: root, session_id: "SESSION-R46-ALL", tool_name: "Bash", tool_input: { command } },
+			{ ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "" },
+			{ resolveHookProjectRoot: () => root, processCwd: root },
+		);
+		for (const cmd of [
+			`script -q src/out.txt <<'EOF'\ntouch .claude/settings.json\nEOF`,
+			`script -q src/out.txt <<< 'touch .claude/settings.json'`,
+			`script -q src/out.txt <<< 'rm -rf outside.txt'`,
+			`echo 'touch .claude/settings.json' | script -q src/out.txt`,
+			`script -q src/out.txt < evil.sh`,
+		]) {
+			assert.equal(runBoundAllR46(cmd)?.decision, "block", `R46 CRITICAL-4 bound(**) must block: ${cmd}`);
+		}
+		for (const safeCmd of [
+			`script -q /dev/null <<'EOF'\necho ok\nEOF`,
+			`script -q /dev/null <<< 'echo ok'`,
+		]) {
+			assert.notEqual(runBoundAllR46(safeCmd)?.decision, "block", `R46 HIGH-2 benign script must allow: ${safeCmd}`);
+		}
 	} finally {
 		fsn.rmSync(root, { recursive: true, force: true });
 	}
-	console.log("R41/R42/R43/R44/R45 session-contract-gate regressions: PASS");
+	console.log("R41/R42/R43/R44/R45/R46 session-contract-gate regressions: PASS");
 }

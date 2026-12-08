@@ -491,7 +491,7 @@ function parseHeredocStart(text, index) {
 	return { delim, stripTabs, quoted, end: cursor };
 }
 
-function consumeHeredocBodies(text, afterNewlineIndex, pendingHeredocs, onUnquotedBody) {
+function consumeHeredocBodies(text, afterNewlineIndex, pendingHeredocs, onUnquotedBody, onAnyBody) {
 	let cursor = afterNewlineIndex;
 	while (pendingHeredocs.length > 0 && cursor < text.length) {
 		const hd = pendingHeredocs.shift();
@@ -506,8 +506,12 @@ function consumeHeredocBodies(text, afterNewlineIndex, pendingHeredocs, onUnquot
 			if (normalized === hd.delim) break;
 			bodyLines.push(normalized);
 		}
+		const body = bodyLines.join("\n");
+		if (typeof onAnyBody === "function") {
+			onAnyBody(body);
+		}
 		if (!hd.quoted && typeof onUnquotedBody === "function") {
-			onUnquotedBody(bodyLines.join("\n"));
+			onUnquotedBody(body);
 		}
 	}
 	return cursor;
@@ -1728,6 +1732,10 @@ function legacyGovernanceScanTargets(command) {
 			allTargets.push(...targets);
 			continue;
 		}
+		if (head === "script") {
+			allTargets.push(...statementMutationTargets(stmt));
+			continue;
+		}
 		const argTargets = [...tokens.slice(1)];
 		if (GNU_TARGET_DIR_HEADS.has(head)) {
 			argTargets.push(...parseGnuTargetDirectoryArgs(tokens.slice(1)).targetDirs);
@@ -1943,6 +1951,8 @@ function statementMutationTargets({ raw, tokens, chdirs = [], redirChdirs = [], 
 			let afterDash = false;
 			for (let idx = 0; idx < args.length; idx += 1) {
 				const a = String(args[idx] || "");
+				if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(a)) { idx += 1; continue; }
+				if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+/.test(a)) continue;
 				if (!afterDash && a === "--") { afterDash = true; continue; }
 				if (!afterDash && a.startsWith("-")) {
 					const eqIdx = a.indexOf("=");
@@ -2082,10 +2092,19 @@ function commandMutationTargets(command, baseCwd = null) {
 }
 
 /** Split shell statements while preserving separators inside quoted data, redirections, heredocs, and substitutions. */
-function splitShellStatements(source) {
+function splitShellStatementsDetailed(source) {
 	const text = String(source || "");
 	const statements = [];
 	let current = "";
+	let currentPiped = false;
+	const pushCurrent = (nextPiped = false) => {
+		const trimmed = current.trim();
+		const entry = trimmed ? { raw: trimmed, piped: currentPiped, heredocs: [] } : null;
+		if (entry) statements.push(entry);
+		current = "";
+		currentPiped = nextPiped;
+		return entry;
+	};
 	let quote = null;
 	let ansiC = false;
 	let parenDepth = 0;
@@ -2220,8 +2239,7 @@ function splitShellStatements(source) {
 			}
 			lastUnescapedRedir = null;
 			if (text[i + 1] === "&") {
-				statements.push(current);
-				current = "";
+				pushCurrent(false);
 				i += 1;
 				continue;
 			}
@@ -2230,8 +2248,7 @@ function splitShellStatements(source) {
 				i += 1;
 				continue;
 			}
-			statements.push(current);
-			current = "";
+			pushCurrent(false);
 			continue;
 		}
 		if (character === "|") {
@@ -2241,26 +2258,30 @@ function splitShellStatements(source) {
 				continue;
 			}
 			lastUnescapedRedir = null;
-			if (text[i + 1] === "|" || text[i + 1] === "&") {
-				statements.push(current);
-				current = "";
+			if (text[i + 1] === "|") {
+				pushCurrent(false);
 				i += 1;
 				continue;
 			}
-			statements.push(current);
-			current = "";
+			if (text[i + 1] === "&") {
+				pushCurrent(true);
+				i += 1;
+				continue;
+			}
+			pushCurrent(true);
 			continue;
 		}
 		if (character === "\n") {
 			lastUnescapedRedir = null;
-			statements.push(current);
-			current = "";
+			const ownerEntry = pushCurrent(false);
 			if (pendingHeredocs.length > 0) {
 				const heredocSubs = [];
 				i = consumeHeredocBodies(text, i + 1, pendingHeredocs, (body) => {
 					for (const sub of extractUnquotedHeredocSubstitutions(body)) {
-						heredocSubs.push(...splitShellStatements(sub));
+						heredocSubs.push(...splitShellStatementsDetailed(sub));
 					}
+				}, (body) => {
+					if (ownerEntry) ownerEntry.heredocs.push(body);
 				}) - 1;
 				for (const subStmt of heredocSubs) statements.push(subStmt);
 			}
@@ -2268,8 +2289,7 @@ function splitShellStatements(source) {
 		}
 		if (character === ";") {
 			lastUnescapedRedir = null;
-			statements.push(current);
-			current = "";
+			pushCurrent(false);
 			continue;
 		}
 		if (character === ">") {
@@ -2281,8 +2301,12 @@ function splitShellStatements(source) {
 		}
 		current += character;
 	}
-	statements.push(current);
-	return statements.map((statement) => statement.trim()).filter(Boolean);
+	pushCurrent(false);
+	return statements;
+}
+
+function splitShellStatements(source) {
+	return splitShellStatementsDetailed(source).map((statement) => statement.raw);
 }
 
 /**
@@ -2724,7 +2748,7 @@ function routineCommandAllowed(toolName, toolInput, cwd) {
 		),
 		refusedSubcommands: routineRefusedSubcommands(allowance),
 	};
-	return !splitShellStatements(command).some((statement) => refusedStatement(statement, policy));
+	return !refusedStatement(command, policy);
 }
 
 /**
@@ -3159,12 +3183,39 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 		}
 		if (head === "script" && !scriptCommandHandled && savedWrapperTokens) {
 			// Bare `script <file>` / `script -f <file>` writes a typescript file rather than wrapping a `-c` command.
-			const hasExplicitTarget = scriptPrePositionals.some((p) => p && p !== "/dev/null")
-				|| rest.some((p) => p && p !== "/dev/null")
+			// When stdin carries a heredoc (`<<`), here-string (`<<<`), input file (`<`), or pipe,
+			// unwrap heredoc/here-string payloads for recursive inspection and fail closed on opaque `< file` / piped stdin.
+			const hasHeredoc = Boolean(meta && Array.isArray(meta.heredocs) && meta.heredocs.length > 0);
+			const hasUnresolvedHeredoc = !hasHeredoc && savedWrapperTokens.slice(1).some((tok) => /^(?:\d+|&)?<<-?/.test(String(tok || "")) && !/^(?:\d+|&)?<<</.test(String(tok || "")));
+			const hasOpaqueStdin = Boolean(meta && meta.isPiped)
+				|| hasUnresolvedHeredoc
+				|| savedWrapperTokens.slice(1).some((tok) => /^(?:\d+|&)?<(?!<<?)/.test(String(tok || "")));
+			const hasHereString = hereStringShellProgram(savedWrapperTokens) !== null;
+			const isRedirOp = (tok) => /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(String(tok || ""));
+			const isAnyRedir = (tok) => /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)/.test(String(tok || ""));
+			const stripRedirs = (list) => {
+				const out = [];
+				for (let idx = 0; idx < list.length; idx += 1) {
+					const t = String(list[idx] || "");
+					if (isRedirOp(t)) { idx += 1; continue; }
+					if (isAnyRedir(t)) continue;
+					out.push(t);
+				}
+				return out;
+			};
+			const hasExplicitTarget = stripRedirs(scriptPrePositionals).some((p) => p && p !== "/dev/null")
+				|| stripRedirs(rest).some((p) => p && p !== "/dev/null")
 				|| (meta && Array.isArray(meta.wrapperOutputs) && meta.wrapperOutputs.length > wrapperOutputsLen);
 			if (meta && Array.isArray(meta.wrapperOutputs)) meta.wrapperOutputs.length = wrapperOutputsLen;
 			rest = savedWrapperTokens;
-			if (hasExplicitTarget) bareScript = true;
+			if (!hasOpaqueStdin && (hasExplicitTarget || hasHeredoc || hasHereString)) {
+				bareScript = true;
+			}
+			if (hasHeredoc && meta && Array.isArray(meta.subCommands)) {
+				for (const hdBody of meta.heredocs) {
+					if (String(hdBody || "").trim()) meta.subCommands.push(String(hdBody));
+				}
+			}
 			break;
 		}
 		if (head === "watch" && !watchExec && rest.length > 0) {
@@ -3381,11 +3432,12 @@ function inlineShellProgram(tokens) {
 function hereStringShellProgram(tokens) {
 	if (!tokens.length) return null;
 	const head = commandHead(tokens[0]);
-	if (!SHELL_INTERPRETERS.has(head) && head !== "at" && head !== "batch") return null;
+	if (!SHELL_INTERPRETERS.has(head) && head !== "at" && head !== "batch" && head !== "script") return null;
 	for (let index = 1; index < tokens.length; index += 1) {
 		const token = String(tokens[index]);
-		if (token === "<<<" && index + 1 < tokens.length) return String(tokens[index + 1]);
-		if (token.startsWith("<<<") && token.length > 3) return token.slice(3);
+		if (/^\d*<<<$/.test(token) && index + 1 < tokens.length) return String(tokens[index + 1]);
+		const glued = token.match(/^\d*<<<([\s\S]+)$/);
+		if (glued) return glued[1];
 	}
 	return null;
 }
@@ -3402,11 +3454,12 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 	const results = [];
 	const dirStack = [];
 	let currentChdirs = [...inheritedChdirs];
-	for (const raw of splitShellStatements(command)) {
+	for (const stmt of splitShellStatementsDetailed(command)) {
+		const raw = stmt.raw;
 		const wrapperHeads = [];
 		const localChdirs = [];
 		const envAssignments = [];
-		const unwrapMeta = { unresolved: false, subCommands: [], wrapperOutputs: [] };
+		const unwrapMeta = { unresolved: false, subCommands: [], wrapperOutputs: [], isPiped: stmt.piped, heredocs: stmt.heredocs };
 		const tokens = unwrapStatement(shellTokens(raw), wrapperHeads, localChdirs, envAssignments, unwrapMeta);
 		const chdirs = [...currentChdirs, ...localChdirs];
 		const redirChdirs = [...currentChdirs];

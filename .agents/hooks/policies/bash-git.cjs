@@ -536,7 +536,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 						}
 					}
 					if (cIdx > 0 && rawClause.piped) {
-						const piped = extractPipedPayload(clauses, cIdx);
+						const piped = gitExtractPipedPayload(clauses, cIdx);
 						if (piped) {
 							if (piped.payload) results.push(...gitInvocationsSingle(piped.payload, subcommand, depth + 1, clauseDir));
 							if (piped.heredocs) {

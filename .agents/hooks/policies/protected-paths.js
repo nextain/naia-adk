@@ -461,7 +461,7 @@ function shellTokens(command) {
 			const isExecSegment = (seg) => {
 				if (!seg) return false;
 				const h = effectiveSegmentHead(seg);
-				return SHELLS.has(h) || h === "at" || h === "batch" || h === "xargs" || SCRIPT_INTERPRETERS_RE.test(h);
+				return SHELLS.has(h) || (h === "script" && !scriptHasCommandOption(seg)) || h === "at" || h === "batch" || h === "xargs" || SCRIPT_INTERPRETERS_RE.test(h);
 			};
 			if (pendingHeredocs.length > 0) {
 				let cursor = i + 1;
@@ -525,6 +525,35 @@ const PASSTHROUGH_PIPE_FILTERS = new Set(["cat", "tee", "tr", "sed", "head", "ta
 const SHELLS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);
 const CD_BLOCKED = /[$`~]/;
 
+function scriptHasCommandOption(tokens) {
+	if (!Array.isArray(tokens) || !tokens.length) return false;
+	const scriptIdx = tokens.findIndex((t) => path.basename(String(t || "")).toLowerCase() === "script");
+	if (scriptIdx < 0) return false;
+	const valOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format", "--echo"]);
+	for (let k = scriptIdx + 1; k < tokens.length; k++) {
+		const a = String(tokens[k] || "");
+		if (a === "--") break;
+		if (!a.startsWith("-") || a === "-") continue;
+		if (a === "-t" || a === "--timing") continue;
+		if (valOpts.has(a)) { k++; continue; }
+		if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|logging-format|timing|echo)=/.test(a)) continue;
+		if (a === "--command") return k + 1 < tokens.length && Boolean(tokens[k + 1]);
+		if (a.startsWith("--command=")) return a.length > "--command=".length;
+		if (!a.startsWith("--") && a.length > 1) {
+			for (let pos = 1; pos < a.length; pos++) {
+				const ch = a[pos];
+				if (ch === "c") return pos + 1 < a.length || (k + 1 < tokens.length && Boolean(tokens[k + 1]));
+				if (ch === "t") break;
+				if ("oOBTEIm".includes(ch)) {
+					if (pos + 1 >= a.length) k++;
+					break;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 /**
  * Command structure: quoted free text (a commit message that mentions a path)
  * is replaced by a placeholder, except program text handed to a shell, which
@@ -545,7 +574,7 @@ function isShellProgram(tokens, i) {
 	if (/^\d*<<<$/.test(tokens[i - 1] || "")) {
 		return tokens.slice(0, i - 1).some((tok) => {
 			const b = path.basename(tok).toLowerCase();
-			return SHELLS.has(b) || b === "at" || b === "batch";
+			return SHELLS.has(b) || (b === "script" && !scriptHasCommandOption(tokens)) || b === "at" || b === "batch";
 		});
 	}
 	if (/^-(?!-)[A-Za-z]*c$/.test(flag) || flag === "--command" || flag === "--execute") {
@@ -793,7 +822,7 @@ function scanCommand(command, cwd, root, list, depth) {
 				}
 			}
 		}
-		if ((SHELLS.has(effHead) || effHead === "at" || effHead === "batch" || effHead === "xargs" || isScriptInterp) && segIdx > 0) {
+		if ((SHELLS.has(effHead) || (effHead === "script" && !scriptHasCommandOption(tokens)) || effHead === "at" || effHead === "batch" || effHead === "xargs" || isScriptInterp) && segIdx > 0) {
 			for (let p = segIdx - 1; p >= 0; p--) {
 				const prevTokens = segments[p].filter((t) => t !== "{" && t !== "}");
 				if (!prevTokens.length) continue;
