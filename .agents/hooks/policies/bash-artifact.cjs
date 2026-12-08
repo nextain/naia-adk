@@ -116,6 +116,29 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 			continue;
 		}
 
+		// Handle cat <file> | ... so piped script files are inspected by downstream stdin runners
+		if (tokens[0] === "cat" && seg.sep === "|") {
+			const catCandidates = [];
+			const catBodies = Array.isArray(seg.heredocs) ? [...seg.heredocs] : [];
+			for (let ci = 1; ci < tokens.length; ci++) {
+				const tk = tokens[ci];
+				if (tk === "--") continue;
+				if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tk)) { ci++; continue; }
+				if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)/.test(tk)) continue;
+				if (tk.startsWith("-")) continue;
+				catCandidates.push(tk);
+				try {
+					const absCat = path.resolve(effectiveCwd, expandHomePath(tk));
+					const st = fs.statSync(absCat);
+					if (st.isFile() && st.size > 0 && st.size <= 262144) {
+						catBodies.push(fs.readFileSync(absCat, "utf8"));
+					}
+				} catch { /* ignore unreadable */ }
+			}
+			finishSegment([], catCandidates, catBodies);
+			continue;
+		}
+
 		const segArtifacts = [];
 		for (const tok of tokens) {
 			const matched = matchArtifactToken(tok, artifactExts);
@@ -125,7 +148,7 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 			}
 		}
 
-		const wrapperCtx = { extraCommands: [], wrapperOutputs: [] };
+		const wrapperCtx = { extraCommands: [], wrapperOutputs: [], stdinFiles: [], scriptReadsStdin: false };
 		skipLeadingCommandWrappers([...tokens], 0, wrapperCtx);
 		for (const outTok of wrapperCtx.wrapperOutputs) {
 			const matched = matchArtifactToken(outTok, artifactExts);
@@ -134,7 +157,59 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 				allArtifacts.push(matched);
 			}
 		}
+		let sawScriptInlineStdin = wrapperCtx.scriptReadsStdin && wrapperCtx.extraCommands.length > 0;
+		if (wrapperCtx.scriptReadsStdin) {
+			if (Array.isArray(seg.heredocs) && seg.heredocs.length > 0) {
+				for (const hdBody of seg.heredocs) {
+					wrapperCtx.extraCommands.push(hdBody);
+				}
+				sawScriptInlineStdin = true;
+			}
+			if (prevSep === "|") {
+				if (pipedEchoStrings.length > 0) {
+					wrapperCtx.extraCommands.push(pipedEchoStrings.join(" "));
+					sawScriptInlineStdin = true;
+				}
+				if (pipedHeredocBodies.length > 0) {
+					for (const hdBody of pipedHeredocBodies) {
+						wrapperCtx.extraCommands.push(hdBody);
+					}
+					if (pipedScriptCandidates.length === 0) sawScriptInlineStdin = true;
+				}
+				if (pipedScriptCandidates.length > 0) {
+					for (const cand of pipedScriptCandidates) {
+						wrapperCtx.stdinFiles.push(cand);
+					}
+				}
+			}
+			for (const inFile of wrapperCtx.stdinFiles) {
+				scriptsToCheck.push({
+					scriptArg: inFile,
+					cwd: effectiveCwd,
+					segArtifacts,
+				});
+				try {
+					const absIn = path.resolve(effectiveCwd, expandHomePath(inFile));
+					const st = fs.statSync(absIn);
+					if (st.isFile() && st.size > 0 && st.size <= 262144) {
+						wrapperCtx.extraCommands.push(fs.readFileSync(absIn, "utf8"));
+					}
+				} catch { /* ignore unreadable */ }
+			}
+			if (sawScriptInlineStdin && wrapperCtx.stdinFiles.length === 0) {
+				inlineOrStdinToCheck.push({
+					label: "<stdin:script>",
+					state: "uncommitted-stdin",
+					segArtifacts,
+				});
+			}
+		}
 		for (const extraCmd of wrapperCtx.extraCommands) {
+			const extraHit = matchArtifactToken(extraCmd, artifactExts);
+			if (extraHit) {
+				segArtifacts.push(extraHit);
+				allArtifacts.push(extraHit);
+			}
 			const nested = uncommittedArtifact(extraCmd, { ...(data || {}), cwd: effectiveCwd }, opts, depth + 1);
 			if (nested) return nested;
 		}

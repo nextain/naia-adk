@@ -713,3 +713,30 @@ test("R45 CRITICAL-1 + CRITICAL-2: script multi--c / empty--c and stdin heredoc 
 		blocked(bash(cmd, { hookCwd: repo }));
 	}
 });
+
+test("R46 CRITICAL-2/3 + HIGH-2: script piped/< stdin, python -Xtracemalloc/-Wonce/-Ximporttime, benign script redirs", () => {
+	const evilWriteSh = path.join(repo, "r46_evil_write.sh");
+	const pyWrite = path.join(repo, "r46_write_src.py");
+	const benignIn = path.join(repo, "r46_input.txt");
+	put(evilWriteSh, "touch src/app.js\n");
+	put(pyWrite, "open('src/app.js', 'w').write('x')\n");
+	put(benignIn, "echo ok\n");
+
+	for (const cmd of [
+		`echo 'touch ${path.join(repo, "src/app.js")}' | script -q /dev/null`,
+		`cat ${evilWriteSh} | script -q /dev/null`,
+		`script -q /dev/null < ${evilWriteSh}`,
+		`python3 -Xtracemalloc ${pyWrite}`,
+		`python3 -Wonce ${pyWrite}`,
+		`python3 -Ximporttime ${pyWrite}`,
+	]) {
+		blocked(bash(cmd, { hookCwd: repo }));
+	}
+	for (const safeCmd of [
+		`script -q /dev/null <<'EOF'\necho ok\nEOF`,
+		`script -q /dev/null <<< 'echo ok'`,
+		`script -q /dev/null < ${benignIn}`,
+	]) {
+		passed(bash(safeCmd, { hookCwd: repo }));
+	}
+});

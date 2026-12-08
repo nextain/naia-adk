@@ -2121,12 +2121,22 @@ function interpreterScriptIndex(tokens) {
 		const t = tokens[i];
 		if (t === "--") return i + 1 < tokens.length ? i + 1 : -1;
 		if (isPython) {
-			if (/^(?:-c|-m)$/.test(t) || /^-(?!-)[A-Za-z]*[cm]/.test(t)) return -1;
 			if (/^(?:-v|-V|--version|-h|--help)$/.test(t)) return -1;
-			if (/^(?:-W|-X|-Q|--check-hash-based-pycs)$/.test(t)) { i++; continue; }
-			if (/^-[WXQ]/.test(t) && t.length > 2) continue;
+			if (t === "--check-hash-based-pycs") { i++; continue; }
+			if (t.startsWith("--check-hash-based-pycs=")) continue;
 			if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(t)) continue;
-			if (t.startsWith("-")) continue;
+			if (t.startsWith("--")) continue;
+			if (t.startsWith("-") && t.length > 1) {
+				for (let pos = 1; pos < t.length; pos++) {
+					const ch = t[pos];
+					if (ch === "W" || ch === "X" || ch === "Q") {
+						if (pos + 1 >= t.length) i++;
+						break;
+					}
+					if (ch === "c" || ch === "m") return -1;
+				}
+				continue;
+			}
 			return i;
 		}
 		if (/^(?:-e|-c|-p|--eval|--print|-m)$/.test(t)) return -1;
@@ -2659,7 +2669,7 @@ function classifyBaselineSudo(command, cwd) {
 			return;
 		}
 		// sudo 없이 부른 로컬 셸 스크립트나 stdin/FD 입력 안의 sudo 도 검사한다.
-		if ((SHELLS.test(clean[0]) || head === "source" || head === ".") && depth < 3) {
+		if ((SHELLS.test(clean[0]) || head === "source" || head === "." || head === "script") && depth < 3) {
 			const stdinInfo = stdinProgramInfo(
 				{ argv: t, piped: !!clauseTokens.piped, heredocs: clauseTokens.heredocs, heredocFds: clauseTokens.heredocFds },
 				prevExpanded,

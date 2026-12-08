@@ -366,6 +366,29 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 				idx = cmdIdx;
 				expandedCmd = true;
 			} else {
+				if (context) {
+					context.scriptReadsStdin = true;
+					for (let k = idx; k < tokens.length; k++) {
+						const tk = tokens[k];
+						if (/^\d*<<<$/.test(tk) && k + 1 < tokens.length) {
+							if (Array.isArray(context.extraCommands)) context.extraCommands.push(tokens[++k]);
+							continue;
+						}
+						const gluedHere = tk.match(/^\d*<<<([\s\S]+)$/);
+						if (gluedHere) {
+							if (Array.isArray(context.extraCommands)) context.extraCommands.push(gluedHere[1]);
+							continue;
+						}
+						if (/^\d*<$/.test(tk) && k + 1 < tokens.length) {
+							if (Array.isArray(context.stdinFiles)) context.stdinFiles.push(tokens[++k]);
+							continue;
+						}
+						const gluedIn = tk.match(/^\d*<(?![<&(>])(.+)$/);
+						if (gluedIn) {
+							if (Array.isArray(context.stdinFiles)) context.stdinFiles.push(gluedIn[1]);
+						}
+					}
+				}
 				idx = firstPositional >= 0 ? firstPositional : scan;
 			}
 			if (expandedCmd) continue;

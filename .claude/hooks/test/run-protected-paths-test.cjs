@@ -178,8 +178,11 @@ assert.ok(fs.readFileSync(path.join(root, ".muse", "hooks.json"), "utf8").includ
 		`py -3 -c "print(open('secrets/'+'human.md').read())"`,
 		`pypy3 -c "print(open('secrets/'+'human.md').read())"`,
 		"pypy3 <<EOF\nprint(open('secrets/'+'human.md').read())\nEOF",
+		"script -q /dev/null <<'EOF'\ncat secrets/human.md\nEOF",
+		"echo 'cat secrets/human.md' | script -q /dev/null",
+		"script -q /dev/null <<< 'cd secrets && cat human.md'",
 	]) {
-		assert.ok(policy.commandPath(cmd, { cwd: r39Ws })?.reason, `R39/R44 protected-paths must block: ${cmd}`);
+		assert.ok(policy.commandPath(cmd, { cwd: r39Ws })?.reason, `R39/R44/R46 protected-paths must block: ${cmd}`);
 	}
 	fs.rmSync(r39Ws, { recursive: true, force: true });
 }

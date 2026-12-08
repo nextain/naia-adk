@@ -1075,6 +1075,43 @@ function formatCatOrPrintPipe(prev, root, written) {
 	return { program: null, sourceFiles: [], reason: `unverified-pipe:${head}` };
 }
 
+function scriptHasCommandOption(argv) {
+	if (!Array.isArray(argv) || argv.length < 2) return false;
+	const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format", "--echo"]);
+	for (let k = 1; k < argv.length; k++) {
+		const a = String(argv[k] || "");
+		if (a === "--") break;
+		if (!a.startsWith("-") || a === "-") continue;
+		if (a === "-t" || a === "--timing") continue;
+		if (scriptValOpts.has(a)) { k++; continue; }
+		if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|logging-format|timing|echo)=/.test(a)) continue;
+		if (a === "--command") {
+			if (k + 1 < argv.length && argv[k + 1]) return true;
+			continue;
+		}
+		if (a.startsWith("--command=")) {
+			if (a.slice("--command=".length)) return true;
+			continue;
+		}
+		if (!a.startsWith("--") && a.length > 1) {
+			for (let pos = 1; pos < a.length; pos++) {
+				const ch = a[pos];
+				if (ch === "c") {
+					const attached = a.slice(pos + 1);
+					if (attached || (k + 1 < argv.length && argv[k + 1])) return true;
+					break;
+				}
+				if (ch === "t") break;
+				if ("oOBTEIm".includes(ch)) {
+					if (pos + 1 >= a.length) k++;
+					break;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 /** 셸 또는 source 가 표준입력·파일 설명자에서 읽을 프로그램 글과 원본 파일 경로를 구한다. */
 function stdinProgramInfo(e, prev, dir, root = "", dirKnown = true, written = null, stFds = null) {
 	const argv = Array.isArray(e?.argv) ? e.argv : [];
@@ -1082,7 +1119,8 @@ function stdinProgramInfo(e, prev, dir, root = "", dirKnown = true, written = nu
 	const head = path.basename(argv[0] || "");
 	const isShell = SHELLS.test(argv[0]);
 	const isSource = head === "source" || head === ".";
-	if (!isShell && !isSource) return { program: undefined, sourceFiles: [] };
+	const isScript = head === "script" && !scriptHasCommandOption(argv);
+	if (!isShell && !isSource && !isScript) return { program: undefined, sourceFiles: [] };
 
 	let targetFd = 0;
 	let explicitRequired = false;
@@ -1093,7 +1131,7 @@ function stdinProgramInfo(e, prev, dir, root = "", dirKnown = true, written = nu
 		targetFd = inv.stdinFd ?? 0;
 		explicitRequired = !!inv.readsStdin;
 		if (inv.fdToken) fdToken = inv.fdToken;
-	} else {
+	} else if (isSource) {
 		const idx = sourceTargetIndex(argv);
 		const spec = idx >= 0 ? fdStdinSpec(argv[idx], dir, root, dirKnown) : null;
 		if (!spec) return { program: undefined, sourceFiles: [] };
@@ -1453,6 +1491,8 @@ function writtenPaths(argv, dir, root, dirKnown, heredocs, prior = new Map(), re
 		const otherValFlags = new Set(["-c", "--command", "-E", "--echo", "-o", "--output-limit", "-m", "--logging-format"]);
 		let afterDash = false;
 		for (let idx = 1; idx < argv.length; idx++) {
+			const rspan = redirectSpan(argv, idx);
+			if (rspan) { idx += rspan - 1; continue; }
 			const a = String(argv[idx] || "");
 			if (!afterDash && a === "--") { afterDash = true; continue; }
 			if (!afterDash && a.startsWith("-")) {
@@ -1631,11 +1671,30 @@ function codeFlag(head) {
 	if (/^(?:node|nodejs|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head)) return /^(?:-[A-Za-z]*[ep]|--eval|--print)$/;
 	return /^-[A-Za-z]*[eE]$/;
 }
+function parsePythonShortFlag(a, next) {
+	if (typeof a !== "string" || !a.startsWith("-") || a.startsWith("--") || a.length < 2) return null;
+	if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(a)) return { kind: "bool", span: 1 };
+	for (let pos = 1; pos < a.length; pos++) {
+		const ch = a[pos];
+		if (ch === "W" || ch === "X" || ch === "Q") {
+			const attached = a.slice(pos + 1);
+			return { kind: "val", span: attached ? 1 : (next !== undefined ? 2 : 1) };
+		}
+		if (ch === "c") {
+			const attached = a.slice(pos + 1);
+			return { kind: "c", code: attached || (next ?? ""), span: attached ? 1 : (next !== undefined ? 2 : 1) };
+		}
+		if (ch === "m") {
+			const attached = a.slice(pos + 1);
+			return { kind: "m", mod: attached || (next ?? ""), span: attached ? 1 : (next !== undefined ? 2 : 1) };
+		}
+	}
+	return { kind: "bool", span: 1 };
+}
 function inlineCodeSpan(head, a, next) {
 	if (/^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(head)) {
-		if (/^-[A-Za-z]*c$/.test(a)) return { code: next ?? "", span: next !== undefined ? 2 : 1 };
-		const m = a.match(/^-([A-Za-z]*?)c(.+)$/);
-		return m ? { code: m[2], span: 1 } : null;
+		const pf = parsePythonShortFlag(a, next);
+		return pf && pf.kind === "c" ? { code: pf.code, span: pf.span } : null;
 	}
 	if (/^(?:node|nodejs|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head)) {
 		if (/^(?:-[A-Za-z]*e|--eval)$/.test(a)) return { code: next ?? "", span: next !== undefined ? 2 : 1 };
@@ -1967,6 +2026,40 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			firstFile = null;
 			continue;
 		}
+		if (py) {
+			if (a === "--check-hash-based-pycs") {
+				i++;
+				prevOption = false;
+				continue;
+			}
+			if (a.startsWith("--check-hash-based-pycs=")) {
+				prevOption = false;
+				continue;
+			}
+			const pf = parsePythonShortFlag(a, argv[i + 1]);
+			if (pf) {
+				if (pf.kind === "val") {
+					i += pf.span - 1;
+					prevOption = false;
+					continue;
+				}
+				if (pf.kind === "c") {
+					inlineSnippets.push(pf.code);
+					i += pf.span - 1;
+					prevOption = false;
+					firstFile = null;
+					continue;
+				}
+				if (pf.kind === "m") {
+					if (inlineSnippets.length) break;
+					const modName = pf.mod;
+					if (modName && /^[A-Za-z_][A-Za-z0-9_.]*$/.test(modName)) {
+						return withPreloads({ pyModule: modName });
+					}
+					return withPreloads(undefined);
+				}
+			}
+		}
 		const inline = inlineCodeSpan(head, a, argv[i + 1]);
 		if (inline !== null) {
 			inlineSnippets.push(inline.code);
@@ -1974,15 +2067,6 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			prevOption = false;
 			firstFile = null;
 			continue;
-		}
-		if (py && /^-(?!-)[A-Za-z]*m([\s\S]*)$/.test(a)) {
-			if (inlineSnippets.length) break;
-			const mMatch = a.match(/^-(?!-)[A-Za-z]*m([\s\S]*)$/);
-			const modName = mMatch[1] || (i + 1 < argv.length ? argv[i + 1] : "");
-			if (modName && /^[A-Za-z_][A-Za-z0-9_.]*$/.test(modName)) {
-				return withPreloads({ pyModule: modName });
-			}
-			return withPreloads(undefined);
 		}
 		if ((head === "node" || head === "nodejs" || head === "ruby") && /^(?:-c|--check)$/.test(a)) {
 			if (inlineSnippets.length) break;
@@ -2812,7 +2896,7 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 					}
 				}
 			}
-			if (SHELLS.test(argv[0]) || head === "source" || head === ".") {
+			if (SHELLS.test(argv[0]) || head === "source" || head === "." || head === "script") {
 				const info = stdinProgramInfo(e, prev, dir, root, dirKnown, written, st.fds);
 				if (info.sourceFiles && info.sourceFiles.length) entry.stdinSourceFiles = info.sourceFiles;
 				if (info.unresolvedTarget) entry.stdinUnresolvedTarget = info.unresolvedTarget;

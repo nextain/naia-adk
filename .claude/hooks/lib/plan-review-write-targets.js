@@ -633,9 +633,26 @@ function isTestRunnerInvocation(argv) {
 		for (let i = 1; i < argv.length; i++) {
 			const a = argv[i];
 			if (a === "--") return false;
-			if (/^-[A-Za-z]*c/.test(a)) return false;
-			if (a === "-m") return /^(?:pytest|unittest)$/.test(argv[i + 1] || "");
-			if (!a.startsWith("-")) return false;
+			if (a === "--check-hash-based-pycs") { i++; continue; }
+			if (a.startsWith("--check-hash-based-pycs=")) continue;
+			if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(a)) continue;
+			if (a.startsWith("--")) continue;
+			if (a.startsWith("-") && a.length > 1) {
+				for (let pos = 1; pos < a.length; pos++) {
+					const ch = a[pos];
+					if (ch === "W" || ch === "X" || ch === "Q") {
+						if (pos + 1 >= a.length) i++;
+						break;
+					}
+					if (ch === "c") return false;
+					if (ch === "m") {
+						const mod = pos + 1 < a.length ? a.slice(pos + 1) : (argv[i + 1] || "");
+						return /^(?:pytest|unittest)$/.test(mod);
+					}
+				}
+				continue;
+			}
+			return false;
 		}
 		return false;
 	}

@@ -189,6 +189,21 @@ try {
 	]) {
 		assert.equal(policy.unsafeShellCommand(cmd), true, `R45 LOW-1: unsafeShellCommand must return true for: ${cmd}`);
 	}
+
+	// Round 46 [LOW-2]: --check-hash-based-pycs <val>, node -r <mod> -e, attached python3 -c1
+	for (const cmd of [
+		`python3 --check-hash-based-pycs default -c "print(1)"`,
+		`node -r ./preload.js -e "1"`,
+		`python3 -c1`,
+	]) {
+		assert.equal(policy.unsafeShellCommand(cmd), true, `R46 LOW-2: unsafeShellCommand must return true for: ${cmd}`);
+	}
+	for (const safeCmd of [
+		`python3 -Wonce script.py`,
+		`python3 -Xtracemalloc script.py`,
+	]) {
+		assert.equal(policy.unsafeShellCommand(safeCmd), false, `R46 LOW-2 FP: unsafeShellCommand must return false for: ${safeCmd}`);
+	}
 } finally {
 	fs.rmSync(fixture, { recursive: true, force: true });
 }

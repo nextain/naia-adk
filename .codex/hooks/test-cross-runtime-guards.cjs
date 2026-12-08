@@ -7407,6 +7407,176 @@ async function main() {
 														const prPypyTest = planReviewTargetsR45.extractWriteTargets({ isShell: true, cwd: tmpBase, toolInput: { command: "pypy3 -m unittest" } });
 														assert.equal(prPypyTest.targets.length, 0, "45g [L1]: pypy3 -m unittest must be treated as read-only test runner");
 														assert.equal(prPypyTest.unresolvedMutation, false, "45g [L1]: pypy3 -m unittest must not be unresolvedMutation");
+
+														// 46. Round 46 regression suite (ADK Post-Fix Auditor R46 — 4 CRITICAL / 2 HIGH / 2 LOW)
+														const bashArtifactR46 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact.cjs"));
+														const remoteIdR46 = require(path.join(ROOT, ".agents", "hooks", "core", "remote-identity.js"));
+														const protectedPathsR46 = require(path.join(ROOT, ".agents", "hooks", "policies", "protected-paths.js"));
+														const deployClassifierR46 = require(path.join(ROOT, ".claude", "hooks", "lib", "deploy-command-classifier.js"));
+
+														// 46a. [CRITICAL-1] bash-git.cjs piped `| script` without -c must not throw ReferenceError
+														assert.equal(
+															bashGitR45.destructiveGit("echo 'git status' | script -q /dev/null"),
+															null,
+															"46a [C1]: echo 'git status' | script -q /dev/null must allow cleanly without ReferenceError",
+														);
+														assert.ok(
+															bashGitR45.destructiveGit("echo 'git reset --hard' | script -q /dev/null")?.reason,
+															"46a [C1]: echo 'git reset --hard' | script -q /dev/null must block",
+														);
+
+														// 46b. [CRITICAL-2] Non--c script stdin (|, <, <<<, heredoc) across deploy/sudo/detached/artifact/remote-identity/protected-paths
+														const r46Dir = path.join(tmpBase, "r46-script-stdin");
+														fs.mkdirSync(path.join(r46Dir, "secrets"), { recursive: true });
+														fs.writeFileSync(path.join(r46Dir, "evil_deploy.sh"), "vercel --prod\n");
+														fs.writeFileSync(path.join(r46Dir, "evil_detached.sh"), "nohup claude -p \"hi\" &\n");
+														fs.writeFileSync(path.join(r46Dir, "evil_art.sh"), "echo x > dist/out.nva\n");
+														fs.writeFileSync(path.join(r46Dir, "secrets", "human.md"), "secret\n");
+														for (const depCmd of [
+															"echo 'vercel --prod' | script -q /dev/null",
+															`cat ${path.join(r46Dir, "evil_deploy.sh")} | script -q /dev/null`,
+															`script -q /dev/null < ${path.join(r46Dir, "evil_deploy.sh")}`,
+														]) {
+															assert.ok(
+																deployClassifierR46.classifyProdMutations(depCmd, r46Dir).length > 0,
+																`46b [C2]: classifyProdMutations must block ${depCmd}`,
+															);
+														}
+														for (const sudoCmd of [
+															"script -q /dev/null <<'EOF'\nsudo systemctl restart foo\nEOF",
+															"echo 'sudo systemctl restart foo' | script -q /dev/null",
+														]) {
+															assert.ok(
+																deployClassifierR46.classifyBaselineSudo(sudoCmd, r46Dir).length > 0,
+																`46b [C2]: classifyBaselineSudo must block ${sudoCmd}`,
+															);
+														}
+														assert.ok(
+															effectiveArgvR26.checkDetachedWorkerCommand(`script -q /dev/null < ${path.join(r46Dir, "evil_detached.sh")}`, { cwd: r46Dir }),
+															"46b [C2]: checkDetachedWorkerCommand must block script < evil_detached.sh",
+														);
+														for (const artCmd of [
+															"script -q /dev/null <<'EOF'\necho x > out.nva\nEOF",
+															"script -q /dev/null <<< 'echo x > out.nva'",
+															"echo 'echo x > out.nva' | script -q /dev/null",
+															`cat ${path.join(r46Dir, "evil_art.sh")} | script -q /dev/null`,
+															`script -q /dev/null < ${path.join(r46Dir, "evil_art.sh")}`,
+														]) {
+															assert.ok(
+																bashArtifactR46.uncommittedArtifact(artCmd, { cwd: r46Dir })?.reason,
+																`46b [C2]: uncommittedArtifact must block ${artCmd}`,
+															);
+														}
+														assert.ok(
+															remoteIdR46.ghRepoInvocations("script -q /dev/null <<< 'gh repo create nextain/r46 --public'").length > 0,
+															"46b [C2]: remote-identity must unwrap script <<< gh repo create",
+														);
+														assert.ok(
+															remoteIdR46.gitInvocations("echo 'git push origin main' | script -q /dev/null", "push").length > 0,
+															"46b [C2]: remote-identity must unwrap echo | script git push",
+														);
+														const r46PpOpts = { cwd: r46Dir, root: r46Dir, protectedPaths: ["secrets/human.md"] };
+														for (const ppCmd of [
+															"script -q /dev/null <<'EOF'\ncat secrets/human.md\nEOF",
+															"echo 'cat secrets/human.md' | script -q /dev/null",
+															"script -q /dev/null <<< 'cd secrets && cat human.md'",
+														]) {
+															assert.ok(
+																protectedPathsR46.commandPath(ppCmd, r46PpOpts)?.reason,
+																`46b [C2]: protected-paths must block ${ppCmd}`,
+															);
+														}
+
+														// 46c. [CRITICAL-3] Python attached -W<val>/-X<val>/-Q<val> containing c/m/e must not be misparsed
+														fs.writeFileSync(path.join(r46Dir, "deploy_prod.py"), "import subprocess\nsubprocess.run(['vercel', '--prod'])\n");
+														for (const pyCmd of [
+															"python3 -Xtracemalloc deploy_prod.py",
+															"py -3 -Xtracemalloc deploy_prod.py",
+															"pypy3 -Xtracemalloc deploy_prod.py",
+															"python3 -Wonce <<'EOF'\nimport subprocess\nsubprocess.run(['vercel', '--prod'])\nEOF",
+															"python3 -We <<'EOF'\nimport subprocess\nsubprocess.run(['vercel', '--prod'])\nEOF",
+														]) {
+															assert.ok(
+																deployClassifierR46.classifyProdMutations(pyCmd, r46Dir).length > 0,
+																`46c [C3]: classifyProdMutations must block ${pyCmd}`,
+															);
+														}
+														assert.ok(
+															remoteIdR46.ghRepoInvocations(remoteIdR46.stripHeredocs("python3 -Wonce <<'EOF'\nimport subprocess\nsubprocess.run(['gh', 'repo', 'create', 'nextain/r46-w'])\nEOF")).length > 0,
+															"46c [C3]: remote-identity must inspect python3 -Wonce heredoc",
+														);
+														assert.ok(
+															remoteIdR46.ghRepoInvocations(remoteIdR46.stripHeredocs("python3 -We <<'EOF'\nimport subprocess\nsubprocess.run(['gh', 'repo', 'create', 'nextain/r46-we'])\nEOF")).length > 0,
+															"46c [C3]: remote-identity must inspect python3 -We heredoc",
+														);
+
+														// 46d. [CRITICAL-4] session-contract-gate bareScript with stdin payload under allowed_paths: ["**"]
+														const boundAllDepsR46 = {
+															...boundDepsR19,
+															resolveSessionContract: () => ({
+																status: "bound",
+																projectRoot: ws,
+																contract: {
+																	contract_id: "C-R46-ALL",
+																	session_id: "ses-r46-all",
+																	allowed_paths: ["**"],
+																	target_ownership: ["**"],
+																	allowed_shell_commands: [],
+																},
+															}),
+														};
+														for (const c4Cmd of [
+															"script -q src/out.txt <<'EOF'\ntouch .claude/settings.json\nEOF",
+															"script -q src/out.txt <<< 'touch .claude/settings.json'",
+															"script -q src/out.txt <<< 'rm -rf outside.txt'",
+															"echo 'touch .claude/settings.json' | script -q src/out.txt",
+														]) {
+															const c4Res = sessionContractGate.decide({
+																cwd: ws,
+																session_id: "ses-r46-all",
+																tool_name: "Bash",
+																tool_input: { command: c4Cmd },
+															}, env, boundAllDepsR46);
+															assert.equal(c4Res?.decision, "block", `46d [C4]: session-contract-gate must block ${c4Cmd}`);
+														}
+
+														// 46e. [HIGH-1] remote-identity uv run --from / -m value-taking flags
+														for (const uvCmd of [
+															"uv run --from git+https://x python3 <<'EOF'\nimport subprocess\nsubprocess.run(['gh', 'repo', 'create', 'nextain/r46-uv1'])\nEOF",
+															"uv run -m foo python3 <<'EOF'\nimport subprocess\nsubprocess.run(['gh', 'repo', 'create', 'nextain/r46-uv2'])\nEOF",
+														]) {
+															assert.ok(
+																remoteIdR46.ghRepoInvocations(remoteIdR46.stripHeredocs(uvCmd)).length > 0,
+																`46e [H1]: remote-identity must unwrap ${uvCmd}`,
+															);
+														}
+
+														// 46f. [HIGH-2] Benign script -q /dev/null with <<, <<<, < must not report redirection tokens as writtenPaths
+														assert.deepEqual(effectiveArgvR26.writtenPaths(["script", "-q", "/dev/null", "<<EOF"], r46Dir, "", true), [], "46f [H2]: <<EOF not a writtenPath");
+														assert.deepEqual(effectiveArgvR26.writtenPaths(["script", "-q", "/dev/null", "<<<", "echo ok"], r46Dir, "", true), [], "46f [H2]: <<< not a writtenPath");
+														assert.deepEqual(effectiveArgvR26.writtenPaths(["script", "-q", "/dev/null", "<", "input.txt"], r46Dir, "", true), [], "46f [H2]: < input.txt not a writtenPath");
+
+														// 46g. [LOW-1] plan-review-write-targets isTestRunnerInvocation with python3 -W ignore / -Wonce / -Xtracemalloc -m pytest
+														for (const testCmd of [
+															"python3 -W ignore -m pytest",
+															"python3 -Wonce -m pytest",
+															"python3 -Xtracemalloc -m pytest",
+														]) {
+															const prRes = planReviewTargetsR45.extractWriteTargets({ isShell: true, cwd: r46Dir, toolInput: { command: testCmd } });
+															assert.equal(prRes.targets.length, 0, `46g [L1]: ${testCmd} must be treated as read-only test runner`);
+															assert.equal(prRes.unresolvedMutation, false, `46g [L1]: ${testCmd} must not be unresolvedMutation`);
+														}
+
+														// 46h. [LOW-2] session-read-policy DYNAMIC_SHELL --check-hash-based-pycs, node -r -e, python3 -c1
+														for (const dynCmd of [
+															"python3 --check-hash-based-pycs default -c 'print(1)'",
+															"node -r ./preload.js -e '1'",
+															"python3 -c1",
+														]) {
+															assert.equal(readPolicyR45.unsafeShellCommand(dynCmd), true, `46h [L2]: unsafeShellCommand must return true for ${dynCmd}`);
+														}
+														assert.equal(readPolicyR45.unsafeShellCommand("python3 -Wonce script.py"), false, "46h [L2] FP: python3 -Wonce script.py must not match DYNAMIC_SHELL");
+														assert.equal(readPolicyR45.unsafeShellCommand("python3 -Xtracemalloc script.py"), false, "46h [L2] FP: python3 -Xtracemalloc script.py must not match DYNAMIC_SHELL");
 													}
 												}
 											}
