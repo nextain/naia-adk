@@ -4,6 +4,8 @@ import React, { useEffect, useRef, useState } from "react"
 import { CalendarPlus, Check, Copy, CornerDownRight, Download, FileText, MessageSquare, Paperclip, Pencil, Pin, PinOff, SmilePlus, Square, Trash2, Volume2, X } from "lucide-react"
 import { copyTextToClipboard } from "../docs/clipboard"
 import { speechLangForLocale } from "./Composer"
+import { NAIA_TTS_CLAIM_EVENT, stripMarkdownForSpeech } from "./voice-session"
+export { stripMarkdownForSpeech }
 import { MessageBody } from "./MessageBody"
 import {
   attachmentHref,
@@ -71,20 +73,6 @@ export interface InlineEditKeyEventLike {
   keyCode?: number
   isComposing?: boolean
   nativeEvent?: { isComposing?: boolean; keyCode?: number }
-}
-
-export function stripMarkdownForSpeech(body: string): string {
-  if (!body) return ""
-  return body
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/`([^`]*)`/g, "$1")
-    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
-    .replace(/^\s*>\s?/gm, "")
-    .replace(/(\*\*|__|~~|\*)/g, "")
-    .replace(/\s+/g, " ")
-    .trim()
 }
 
 export function shouldSaveInlineEditKey(e: InlineEditKeyEventLike): boolean {
@@ -626,7 +614,19 @@ function MessageItemImpl({
   const canTts = ttsText.length > 0
 
   useEffect(() => {
+    const onTtsClaim = () => {
+      if (speakingRef.current) {
+        speakingRef.current = false
+        setSpeaking(false)
+      }
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener(NAIA_TTS_CLAIM_EVENT, onTtsClaim)
+    }
     return () => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener(NAIA_TTS_CLAIM_EVENT, onTtsClaim)
+      }
       if (speakingRef.current && typeof window !== "undefined" && "speechSynthesis" in window && window.speechSynthesis) {
         try {
           window.speechSynthesis.cancel()

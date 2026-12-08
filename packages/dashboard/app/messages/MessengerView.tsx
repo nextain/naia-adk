@@ -31,7 +31,14 @@ import {
   type NotificationStatus,
 } from "./pwa-push"
 import { PanelResizer } from "../docs/PanelResizer"
-import { Composer, createComposerDraft, setDraftFiles, setDraftText, type ComposerDraft } from "./Composer"
+import { Composer, createComposerDraft, setDraftFiles, setDraftText, speechLangForLocale, type ComposerDraft } from "./Composer"
+import { HandsFreeVoiceOverlay } from "./HandsFreeVoiceOverlay"
+import {
+  HANDS_FREE_MIC_HANDOFF_MS,
+  NAIA_TTS_CLAIM_EVENT,
+  unlockSpeechSynthesisFromUserGesture,
+  type SpeechSynthesisLike,
+} from "./voice-session"
 import { DocPreview } from "./DocPreview"
 import { WorkspaceDrawer, type WorkspaceTab } from "./WorkspaceDrawer"
 import { DecisionsDrawer } from "../decisions/DecisionsDrawer.tsx"
@@ -622,6 +629,8 @@ export interface ThreadPanelProps {
   onRenameThread?: (title: string) => Promise<void>
   onDeleteThread?: () => Promise<void>
   draftControl?: { draft: ComposerDraft; update: React.Dispatch<React.SetStateAction<ComposerDraft>> }
+  onOpenHandsFree?: (opts: { hadActiveDictation: boolean }) => void
+  voiceRecordSignal?: number
 }
 
 function ThreadHeaderControls({
@@ -1017,6 +1026,8 @@ export function ThreadPanel({
   draftControl,
   messageById,
   onJumpToMessage,
+  onOpenHandsFree,
+  voiceRecordSignal,
 }: ThreadPanelProps) {
   const S = getMessengerStrings(useLocale())
   return (
@@ -1073,6 +1084,8 @@ export function ThreadPanel({
         mentionPeople={mentionPeople}
         onSend={onSend}
         onUpload={onUpload}
+        onOpenHandsFree={onOpenHandsFree}
+        voiceRecordSignal={voiceRecordSignal}
       />
     </section>
   )
@@ -1136,6 +1149,8 @@ export function ThreadMainView({
   messageById,
   onJumpToMessage,
   initialAtBottom = true,
+  onOpenHandsFree,
+  voiceRecordSignal,
 }: ThreadMainViewProps) {
   const t = useT()
   const S = getMessengerStrings(useLocale())
@@ -1551,6 +1566,8 @@ export function ThreadMainView({
           mentionPeople={mentionPeople}
           onSend={handleSendReply}
           onUpload={onUpload}
+          onOpenHandsFree={onOpenHandsFree}
+          voiceRecordSignal={voiceRecordSignal}
         />
       </div>
     </div>
@@ -2073,6 +2090,36 @@ export function MessengerView({
   const [threadDrafts, setThreadDrafts] = useState<Record<string, ComposerDraft>>({})
   const [mainDrafts, setMainDrafts] = useState<Record<string, ComposerDraft>>({})
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
+  const [handsFreeOpen, setHandsFreeOpen] = useState(false)
+  const [handsFreeInitialDelayMs, setHandsFreeInitialDelayMs] = useState(0)
+  const [voiceRecordSignal, setVoiceRecordSignal] = useState(0)
+  const openHandsFree = useCallback(
+    (opts: { hadActiveDictation: boolean }) => {
+      if (typeof window !== "undefined") {
+        try {
+          window.dispatchEvent(new CustomEvent(NAIA_TTS_CLAIM_EVENT, { detail: { owner: "handsfree" } }))
+        } catch {
+          // ignore
+        }
+        const synth = ("speechSynthesis" in window && window.speechSynthesis
+          ? (window.speechSynthesis as unknown as SpeechSynthesisLike)
+          : null)
+        if (synth) {
+          if (synth.speaking || synth.pending) {
+            try {
+              synth.cancel()
+            } catch {
+              // ignore
+            }
+          }
+          unlockSpeechSynthesisFromUserGesture(synth, speechLangForLocale(locale))
+        }
+      }
+      setHandsFreeInitialDelayMs(opts.hadActiveDictation ? HANDS_FREE_MIC_HANDOFF_MS : 0)
+      setHandsFreeOpen(true)
+    },
+    [locale],
+  )
   const [loadState, setLoadState] = useState<"idle" | "loading" | "error">(initialState ? "idle" : "loading")
   const [channelsError, setChannelsError] = useState(false)
   const [threads, setThreads] = useState<ChannelThread[]>(initialThreads ?? [])
@@ -2931,7 +2978,7 @@ export function MessengerView({
       scrollContainerToBottom(listRef.current)
     }
     setState((s) => ({ ...s, messages: { ...s.messages, [msg.channel_id || activeId]: upsertMessage(s.messages[msg.channel_id || activeId] ?? [], { ...msg, channel_id: msg.channel_id || activeId }) } }))
-    return { queued: msg.delivery_status === "queued" }
+    return { queued: msg.delivery_status === "queued", messageId: msg.id, createdAt: msg.created_at }
   }
 
   const react = async (m: Message, emoji: string) => {
@@ -3862,6 +3909,8 @@ export function MessengerView({
                 return res
               }}
               onUpload={upload}
+              onOpenHandsFree={openHandsFree}
+              voiceRecordSignal={voiceRecordSignal}
               mentionPeople={mentionPeople}
               roles={state.roles?.length ? state.roles : getMentionRoles()}
               threadOwnerAgentId={threads.find((th) => th.id === threadRoot.id)?.owner_agent_id ?? null}
@@ -4285,6 +4334,8 @@ export function MessengerView({
                 return res
               }}
               onUpload={upload}
+              onOpenHandsFree={openHandsFree}
+              voiceRecordSignal={voiceRecordSignal}
             />
           )}
             </>
@@ -4462,6 +4513,32 @@ export function MessengerView({
         onClose={() => setDecisionsPopupOpen(false)}
         onChanged={() => void refreshDecisionsCount()}
       />
+      {handsFreeOpen && activeChannel && (
+        <HandsFreeVoiceOverlay
+          scopeKey={`${activeChannel.id}:${threadRoot?.id || ""}`}
+          activeChannelId={activeChannel.id}
+          activeThreadRootId={threadRoot?.id ?? null}
+          scopeLabel={threadRoot ? `${channelLabel(activeChannel)} · ${S.thread}` : channelLabel(activeChannel)}
+          currentUserId={effectiveViewerId}
+          messages={state.messages[activeChannel.id] ?? []}
+          initialStartDelayMs={handsFreeInitialDelayMs}
+          onSend={(body, ids, txnId) =>
+            send(body, ids, {
+              threadRootId: threadRoot?.id ?? null,
+              replyToId: null,
+              txnId,
+            })
+          }
+          onClose={() => setHandsFreeOpen(false)}
+          onFallbackVoiceRecord={
+            typeof MediaRecorder !== "undefined"
+              ? () => {
+                  setVoiceRecordSignal((n) => n + 1)
+                }
+              : undefined
+          }
+        />
+      )}
     </div>
   )
 }
