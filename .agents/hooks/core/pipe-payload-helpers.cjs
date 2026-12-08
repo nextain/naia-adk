@@ -875,17 +875,43 @@ function unwrapPipeStageTokens(tokens) {
 			}
 			if (i < cur.length && cur[i] === "run") {
 				i++;
+				let synthesized = null;
 				while (i < cur.length && cur[i].startsWith("-")) {
 					const tk = cur[i];
 					if (tk === "--") { i++; break; }
-					if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--directory|--project|--env-file|--group|--extra|-m|--module)$/.test(tk) && i + 1 < cur.length) i += 2;
+					if ((tk === "--script" || tk === "--gui-script") && i + 1 < cur.length) {
+						synthesized = ["python3", cur[i + 1], ...cur.slice(i + 2)];
+						break;
+					}
+					if (tk.startsWith("--script=") || tk.startsWith("--gui-script=")) {
+						const target = tk.slice(tk.indexOf("=") + 1);
+						if (target) { synthesized = ["python3", target, ...cur.slice(i + 1)]; break; }
+					}
+					if ((tk === "-m" || tk === "--module") && i + 1 < cur.length) {
+						synthesized = ["python3", "-m", cur[i + 1], ...cur.slice(i + 2)];
+						break;
+					}
+					if (tk.startsWith("--module=")) {
+						const target = tk.slice("--module=".length);
+						if (target) { synthesized = ["python3", "-m", target, ...cur.slice(i + 1)]; break; }
+					}
+					if (tk.startsWith("-m") && tk.length > 2) {
+						synthesized = ["python3", "-m", tk.slice(2), ...cur.slice(i + 1)];
+						break;
+					}
+					if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--directory|--project|--env-file|--group|--extra)$/.test(tk) && i + 1 < cur.length) i += 2;
 					else i++;
 				}
-				if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
+				if (synthesized) { cur = synthesized; continue; }
+				if (i < cur.length) {
+					if (/\.pyw?$/i.test(cur[i])) { cur = ["python3", ...cur.slice(i)]; continue; }
+					cur = sliceWithMeta(cur, i);
+					continue;
+				}
 			}
 			break;
 		}
-		if (head === "npx" || head === "bunx") {
+		if (head === "npx" || head === "bunx" || head === "pnpx") {
 			let i = 1;
 			while (i < cur.length && cur[i].startsWith("-")) {
 				const tk = cur[i];
@@ -901,14 +927,16 @@ function unwrapPipeStageTokens(tokens) {
 			while (i < cur.length && cur[i].startsWith("-")) {
 				const tk = cur[i];
 				if (tk === "--") { i++; break; }
-				if (/^(?:-C|--dir|--filter|--directory|--cwd)$/.test(tk) && i + 1 < cur.length) i += 2;
+				if (/^(?:-C|-F|--dir|--filter|--directory|--cwd)$/.test(tk) && i + 1 < cur.length) i += 2;
 				else i++;
 			}
 			if (i < cur.length && ((head === "pnpm" || head === "yarn") ? (cur[i] === "exec" || cur[i] === "dlx") : cur[i] === "run")) {
 				i++;
 				while (i < cur.length && cur[i].startsWith("-")) {
-					if (cur[i] === "--") { i++; break; }
-					i++;
+					const tk = cur[i];
+					if (tk === "--") { i++; break; }
+					if ((head === "pnpm" || head === "yarn") && (tk === "-p" || tk === "--package") && i + 1 < cur.length) i += 2;
+					else i++;
 				}
 				if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
 			}

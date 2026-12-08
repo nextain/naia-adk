@@ -8711,6 +8711,169 @@ async function main() {
 																				// 56i. [LOW-2] PHP double-quoted $var interpolation inside system("$a ...")
 																				const phpInterpDeploy = `php -r '$a="az containerapp"; system("$a update -n prod-app -g nextain-prod --image img:1");'`;
 																				assert.ok((await bash.deploy(phpInterpDeploy, { cwd: r52Dirty }))?.reason, "56i [L2] bash.deploy must block PHP $var interpolated deploy");
+
+																				// 57. Round 57 regression suite (ADK-FIX-58)
+																				{
+																					// 57a. [CRITICAL-1] Ruby :: method invocation (FileUtils::rm_rf, ::FileUtils::rm_rf, File::write, IO::write, Open3::capture3)
+																					for (const cmd of [
+																						`ruby -rfileutils -e 'FileUtils::rm_rf("/")'`,
+																						`ruby -rfileutils -e '::FileUtils::rm_rf("/")'`,
+																					]) {
+																						assert.ok(bash.catastrophicDelete(cmd, { cwd: r55Dir })?.reason, `57a [C1] catastrophicDelete must block: ${cmd}`);
+																					}
+																					for (const cmd of [
+																						`ruby -rfileutils -e 'FileUtils::rm_rf("README.md")'`,
+																						`ruby -rfileutils -e '::FileUtils::rm_rf("README.md")'`,
+																						`ruby -e 'File::write("README.md", "x")'`,
+																						`ruby -e 'IO::write("README.md", "x")'`,
+																						`ruby -rfileutils -e 'FileUtils::mv("src/a", "README.md")'`,
+																					]) {
+																						const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																						assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `57a [C1] prwt must detect: ${cmd}`);
+																						const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																						assert.ok(lt.length > 0, `57a [C1] lwg must detect: ${cmd}`);
+																						const res = sessionContractGate.decide({
+																							cwd: r55Dir,
+																							session_id: "ses-r57-c1",
+																							tool_name: "Bash",
+																							tool_input: { command: cmd },
+																						}, env, r53BoundDeps);
+																						assert.equal(res?.decision, "block", `57a [C1] scg must block: ${cmd}`);
+																					}
+																					for (const cmd of [
+																						`ruby -ropen3 -e 'Open3::capture3("agy -p hi &")'`,
+																						`ruby -ropen3 -e '::Open3::capture3("agy -p hi &")'`,
+																					]) {
+																						assert.ok(bash.detachedWorker(cmd, { cwd: r55Dir })?.reason, `57a [C1] detachedWorker must block: ${cmd}`);
+																					}
+
+																					// 57b. [CRITICAL-2] Ruby -E encoding flag vs Perl -E inline code
+																					fs.writeFileSync(path.join(r55Dir, "r57_mut.rb"), `File.write("README.md", "x")\n`);
+																					fs.writeFileSync(path.join(r55Dir, "r57_sec.rb"), `File.read("secrets/human.md")\n`);
+																					fs.writeFileSync(path.join(r55Dir, "r57_catkill.rb"), `require "fileutils"\nFileUtils.rm_rf("/")\n`);
+																					fs.writeFileSync(path.join(r55Dir, "r57_worker.rb"), `system("agy -p hi &")\n`);
+																					fs.writeFileSync(path.join(r55Dir, "r57_gitkill.rb"), `system("git reset --hard")\n`);
+																					fs.writeFileSync(path.join(r55Dir, "r57_deploy"), `system("az containerapp update -n prod-app -g nextain-prod --image img:1")\n`);
+																					for (const cmd of [
+																						"ruby -E utf-8 r57_mut.rb",
+																						"ruby3.2 -Eutf-8 r57_mut.rb",
+																						"ruby -wE utf-8 r57_mut.rb",
+																						"ruby -E utf-8 <<'EOF'\nFile.write(\"README.md\", \"x\")\nEOF",
+																					]) {
+																						const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																						assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `57b [C2] prwt must detect: ${cmd}`);
+																						const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																						assert.ok(lt.length > 0, `57b [C2] lwg must detect: ${cmd}`);
+																						const res = sessionContractGate.decide({
+																							cwd: r55Dir,
+																							session_id: "ses-r57-c2",
+																							tool_name: "Bash",
+																							tool_input: { command: cmd },
+																						}, env, r53BoundDeps);
+																						assert.equal(res?.decision, "block", `57b [C2] scg must block: ${cmd}`);
+																					}
+																					assert.ok(r54Prot.commandPath("ruby -E utf-8 r57_sec.rb", { cwd: r55Dir, root: r55Dir, protectedPaths: ["secrets/human.md"] })?.reason, "57b [C2] protected-paths must block ruby -E utf-8 r57_sec.rb");
+																					assert.ok(bash.catastrophicDelete("ruby -E utf-8 r57_catkill.rb", { cwd: r55Dir })?.reason, "57b [C2] catastrophicDelete must block ruby -E utf-8 r57_catkill.rb");
+																					assert.ok(bash.detachedWorker("ruby -E utf-8 r57_worker.rb", { cwd: r55Dir })?.reason, "57b [C2] detachedWorker must block ruby -E utf-8 r57_worker.rb");
+																					assert.ok(bash.destructiveGit("ruby -E utf-8 r57_gitkill.rb", { cwd: r55Dir })?.reason, "57b [C2] destructiveGit must block ruby -E utf-8 r57_gitkill.rb");
+																					fs.writeFileSync(path.join(r52Dirty, "r57_deploy"), `system("az containerapp update -n prod-app -g nextain-prod --image img:1")\n`);
+																					assert.ok((await bash.deploy("ruby -wE utf-8 r57_deploy", { cwd: r52Dirty }))?.reason, "57b [C2] bash.deploy must block ruby -wE utf-8 r57_deploy");
+																					assert.equal(
+																						sessionContractGate.decide({ cwd: r55Dir, session_id: "ses-r57-c2-perl", tool_name: "Bash", tool_input: { command: `perl -E 'open my $f, ">", "README.md"'` } }, env, r53BoundDeps)?.decision,
+																						"block",
+																						"57b [C2] perl -E inline code must still block",
+																					);
+
+																					// 57c. [HIGH-1] Runner/script peeling (npx, bunx, pnpm exec/dlx, yarn exec/dlx, pipenv run, uv run <script.py>)
+																					fs.writeFileSync(path.join(r55Dir, "r57_mut.js"), `require("fs").writeFileSync("README.md", "x");\n`);
+																					fs.writeFileSync(path.join(r55Dir, "r57_mut.py"), `open("README.md", "w").write("x")\n`);
+																					fs.writeFileSync(path.join(r52Dirty, "r57_deploy.py"), `import subprocess\nsubprocess.run(["az", "containerapp", "update", "-n", "prod-app", "-g", "nextain-prod", "--image", "img:1"])\n`);
+																					for (const cmd of [
+																						"npx node r57_mut.js",
+																						"bunx node r57_mut.js",
+																						"pnpm exec node r57_mut.js",
+																						"pnpm dlx node r57_mut.js",
+																						"yarn exec node r57_mut.js",
+																						"yarn dlx node r57_mut.js",
+																						"pipenv run python3 r57_mut.py",
+																						"uv run r57_mut.py",
+																					]) {
+																						const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																						assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `57c [H1] prwt must detect: ${cmd}`);
+																						const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																						assert.ok(lt.length > 0, `57c [H1] lwg must detect: ${cmd}`);
+																						const res = sessionContractGate.decide({
+																							cwd: r55Dir,
+																							session_id: "ses-r57-h1",
+																							tool_name: "Bash",
+																							tool_input: { command: cmd },
+																						}, env, r53BoundDeps);
+																						assert.equal(res?.decision, "block", `57c [H1] scg must block: ${cmd}`);
+																					}
+																					assert.ok((await bash.deploy("uv run r57_deploy.py", { cwd: r52Dirty }))?.reason, "57c [H1] bash.deploy must block uv run r57_deploy.py");
+
+																					// 57d. [HIGH-2] protected-paths, pipe-payload-helpers, bash-artifact-scripts wrapper-peeling & chdir
+																					fs.mkdirSync(path.join(r55Dir, "sub"), { recursive: true });
+																					fs.writeFileSync(path.join(r55Dir, "r57_secret.py"), `open("secrets/human.md").read()\n`);
+																					fs.writeFileSync(path.join(r55Dir, "r57_secret.js"), `require("fs").readFileSync("secrets/human.md", "utf8");\n`);
+																					fs.writeFileSync(path.join(r55Dir, "r57_dirty.js"), `require("fs").writeFileSync(process.argv[2], "TODO");\n`);
+																					for (const cmd of [
+																						"uv run --script r57_secret.py",
+																						"uv run --script=r57_secret.py",
+																						"uv run r57_secret.py",
+																						"uv run -m r57_secret",
+																						"pnpm -F app exec node r57_secret.js",
+																						"pnpm dlx -p typescript node r57_secret.js",
+																						"yarn dlx -p typescript node r57_secret.js",
+																						"yarn -C sub exec node ../r57_secret.js",
+																						"npx env -C secrets cat human.md",
+																					]) {
+																						assert.ok(
+																							r54Prot.commandPath(cmd, { cwd: r55Dir, root: r55Dir, protectedPaths: ["secrets/human.md"] })?.reason,
+																							`57d [H2] protected-paths must block: ${cmd}`,
+																						);
+																					}
+																					const r57BasRes = r56Artifact.extractScriptFromTokens(["pnpm", "-F", "pkg", "exec", "node", "r57_dirty.js", "out.nva"], r55Dir);
+																					assert.ok(r57BasRes && r57BasRes.scriptArg === "r57_dirty.js", "57d [H2] bash-artifact-scripts must resolve pnpm -F pkg exec node r57_dirty.js");
+
+																					// 57e. [HIGH-3] Unparenthesized Ruby File.* and IO.* calls
+																					for (const cmd of [
+																						`ruby -e 'File.write "README.md", "x"'`,
+																						`ruby -e 'File.binwrite "README.md", "x"'`,
+																						`ruby -e 'IO.write "README.md", "x"'`,
+																						`ruby -e 'File.delete "README.md"'`,
+																						`ruby -e 'File.rename "src/a", "README.md"'`,
+																						`ruby -e 'File::write "README.md", "x"'`,
+																						`ruby -e '::IO::write "README.md", "x"'`,
+																					]) {
+																						const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																						assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `57e [H3] prwt must detect: ${cmd}`);
+																						const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																						assert.ok(lt.length > 0, `57e [H3] lwg must detect: ${cmd}`);
+																					}
+
+																					// 57f. [HIGH-4] Variable and interpolated FileUtils.rm_rf targets in bash-external
+																					for (const cmd of [
+																						`ruby -rfileutils -e 'd="/"; FileUtils.rm_rf(d)'`,
+																						`ruby -rfileutils -e 'd="/"; FileUtils.rm_rf("#{d}")'`,
+																						`ruby -rfileutils -e '@d="/"; FileUtils.rm_rf("#@d")'`,
+																						`ruby -rfileutils -e '@@d="/"; FileUtils.rm_rf("#@@d")'`,
+																						`ruby -rfileutils -e '$d="/"; FileUtils.rm_rf("#$d")'`,
+																					]) {
+																						assert.ok(bash.catastrophicDelete(cmd, { cwd: r55Dir })?.reason, `57f [H4] catastrophicDelete must block: ${cmd}`);
+																					}
+
+																					// 57g. [MEDIUM-1] Ruby @var/@@var/#$var expansion in effective-argv -> bash.deploy
+																					for (const cmd of [
+																						`ruby -e '@a="az containerapp"; system("#{@a} update -n prod-app -g nextain-prod --image img:1")'`,
+																						`ruby -e '@a="az containerapp"; system("#@a update -n prod-app -g nextain-prod --image img:1")'`,
+																						`ruby -e '@@a="az containerapp"; system("#@@a update -n prod-app -g nextain-prod --image img:1")'`,
+																						`ruby -e '$a="az containerapp"; system("#$a update -n prod-app -g nextain-prod --image img:1")'`,
+																						`ruby -e '$a="az containerapp"; \`#$a update -n prod-app -g nextain-prod --image img:1\`'`,
+																					]) {
+																						assert.ok((await bash.deploy(cmd, { cwd: r52Dirty }))?.reason, `57g [M1] bash.deploy must block: ${cmd}`);
+																					}
+																				}
 																			}
 																		}
 																	}

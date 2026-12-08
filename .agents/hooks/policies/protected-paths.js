@@ -333,15 +333,19 @@ function effectiveSegmentHead(tokens) {
 				while (k < tokens.length && tokens[k].startsWith("-")) {
 					const f = tokens[k];
 					if (f === "--") { k++; break; }
-					if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--directory|--project|--env-file|--group|--extra|-m|--module)$/.test(f) && k + 1 < tokens.length) k += 2;
+					if (f === "--script" || f === "--gui-script" || f.startsWith("--script=") || f.startsWith("--gui-script=") || f === "-m" || f === "--module" || f.startsWith("--module=") || (f.startsWith("-m") && f.length > 2)) {
+						return "python3";
+					}
+					if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--directory|--project|--env-file|--group|--extra)$/.test(f) && k + 1 < tokens.length) k += 2;
 					else k++;
 				}
+				if (k < tokens.length && /\.pyw?$/i.test(tokens[k])) return "python3";
 				idx = k;
 				continue;
 			}
 			return head;
 		}
-		if (head === "npx" || head === "bunx") {
+		if (head === "npx" || head === "bunx" || head === "pnpx") {
 			idx++;
 			while (idx < tokens.length && tokens[idx].startsWith("-")) {
 				const f = tokens[idx];
@@ -356,14 +360,16 @@ function effectiveSegmentHead(tokens) {
 			while (k < tokens.length && tokens[k].startsWith("-")) {
 				const f = tokens[k];
 				if (f === "--") { k++; break; }
-				if (/^(?:-C|--dir|--filter|--directory|--cwd)$/.test(f) && k + 1 < tokens.length) k += 2;
+				if (/^(?:-C|-F|--dir|--filter|--directory|--cwd)$/.test(f) && k + 1 < tokens.length) k += 2;
 				else k++;
 			}
 			if (k < tokens.length && ((head === "pnpm" || head === "yarn") ? (tokens[k] === "exec" || tokens[k] === "dlx") : tokens[k] === "run")) {
 				idx = k + 1;
 				while (idx < tokens.length && tokens[idx].startsWith("-")) {
-					if (tokens[idx] === "--") { idx++; break; }
-					idx++;
+					const f = tokens[idx];
+					if (f === "--") { idx++; break; }
+					if ((head === "pnpm" || head === "yarn") && (f === "-p" || f === "--package") && idx + 1 < tokens.length) idx += 2;
+					else idx++;
 				}
 				continue;
 			}
@@ -771,21 +777,31 @@ function scanCommand(command, cwd, root, list, depth) {
 					}
 					break;
 				}
+				if (wh === "npx" || wh === "bunx" || wh === "pnpx") {
+					wIdx++;
+					while (wIdx < tokens.length && tokens[wIdx].startsWith("-")) {
+						const a = tokens[wIdx];
+						if (a === "--") { wIdx++; break; }
+						if (/^(?:-p|--package|-c|--call|--shell)$/.test(a) && wIdx + 1 < tokens.length) wIdx += 2;
+						else wIdx++;
+					}
+					continue;
+				}
 				if (wh === "pnpm" || wh === "yarn" || wh === "poetry" || wh === "pipenv") {
 					let k = wIdx + 1;
 					while (k < tokens.length && tokens[k].startsWith("-")) {
 						const a = tokens[k];
 						if (a === "--") { k++; break; }
 						let chdirVal = null;
-						if ((wh === "pnpm" || wh === "poetry") && a === "-C" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
-						else if ((wh === "pnpm" || wh === "poetry") && a.startsWith("-C") && a.length > 2) { chdirVal = a.slice(2); k++; }
+						if ((wh === "pnpm" || wh === "yarn" || wh === "poetry") && a === "-C" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
+						else if ((wh === "pnpm" || wh === "yarn" || wh === "poetry") && a.startsWith("-C") && a.length > 2) { chdirVal = a.slice(2); k++; }
 						else if (wh === "pnpm" && (a === "--dir" || a === "--cwd") && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
 						else if (wh === "pnpm" && (a.startsWith("--dir=") || a.startsWith("--cwd="))) { chdirVal = a.slice(a.indexOf("=") + 1); k++; }
 						else if (wh === "yarn" && a === "--cwd" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
 						else if (wh === "yarn" && a.startsWith("--cwd=")) { chdirVal = a.slice("--cwd=".length); k++; }
 						else if (wh === "poetry" && a === "--directory" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
 						else if (wh === "poetry" && a.startsWith("--directory=")) { chdirVal = a.slice("--directory=".length); k++; }
-						else if (/^(?:--filter)$/.test(a) && k + 1 < tokens.length) { k += 2; }
+						else if (/^(?:-F|--filter)$/.test(a) && k + 1 < tokens.length) { k += 2; }
 						else { k++; }
 						if (chdirVal && !CD_BLOCKED.test(chdirVal)) {
 							for (const entry of list) if (matchesEntry(chdirVal, segHere, root, entry)) return entry;
@@ -795,8 +811,10 @@ function scanCommand(command, cwd, root, list, depth) {
 					if (k < tokens.length && ((wh === "pnpm" || wh === "yarn") ? (tokens[k] === "exec" || tokens[k] === "dlx") : tokens[k] === "run")) {
 						wIdx = k + 1;
 						while (wIdx < tokens.length && tokens[wIdx].startsWith("-")) {
-							if (tokens[wIdx] === "--") { wIdx++; break; }
-							wIdx++;
+							const a = tokens[wIdx];
+							if (a === "--") { wIdx++; break; }
+							if ((wh === "pnpm" || wh === "yarn") && (a === "-p" || a === "--package") && wIdx + 1 < tokens.length) wIdx += 2;
+							else wIdx++;
 						}
 						continue;
 					}
@@ -1060,6 +1078,10 @@ function scanCommand(command, cwd, root, list, depth) {
 					const scriptFiles = [];
 					if (Array.isArray(interp.files) && interp.files.length) scriptFiles.push(...interp.files);
 					else if (interp.file) scriptFiles.push(interp.file);
+					else if (interp.pyModule) {
+						const modPath = String(interp.pyModule).replace(/\./g, "/");
+						scriptFiles.push(`${modPath}.py`, `${modPath}/__main__.py`);
+					}
 					for (const pre of interp.preloads || []) {
 						if (pre && pre.file) scriptFiles.push(pre.file);
 					}
