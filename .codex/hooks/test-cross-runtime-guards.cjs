@@ -4656,6 +4656,236 @@ async function main() {
 										assert.ok(/try\s*\{\s*const\s+prot\s*=\s*protectedPaths\.commandPath\([\s\S]*?\}\s*catch\s*\{\s*return\s*\{\s*block:\s*true/.test(piHarnessSrc), "32l [L12]: naia-harness.ts must wrap protectedPaths.commandPath in fail-closed try/catch");
 										assert.ok(/try\s*\{\s*const\s+scg\s*=\s*sessionContractGate\.decide\([\s\S]*?\}\s*catch\s*\{\s*return\s*\{\s*block:\s*true/.test(piHarnessSrc), "32l [L12]: naia-harness.ts must wrap sessionContractGate.decide in fail-closed try/catch");
 									}
+
+									// =====================================================================
+									// Round 33 regressions (33a–33o): 6 CRITICAL, 6 HIGH, 2 MEDIUM, 1 LOW
+									// =====================================================================
+
+									// 33a. [CRIT-1] session-contract-gate.cjs wrapper/stdin/patch/xargs bypasses in BOTH BOUND and UNBOUND
+									{
+										const crit1Repros = [
+											'watch -n 1 "echo pwn > /tmp/r33-out.txt"',
+											'watch -n 1 "true && echo pwn > /tmp/r33-out.txt"',
+											'at now <<< "echo pwn > /tmp/r33-out.txt"',
+											"at now <<'EOF'\necho pwn > /tmp/r33-out.txt\nEOF",
+											'env -S "true && echo pwn > /tmp/r33-out.txt"',
+											'flock /tmp/l -c "true && echo pwn > /tmp/r33-out.txt"',
+											'flock -c"true && echo pwn > /tmp/r33-out.txt" /tmp/l',
+											'script -qc "true && echo pwn > /tmp/r33-out.txt" /dev/null',
+											'script -qc"true && echo pwn > /tmp/r33-out.txt" /dev/null',
+											'script --echo never -c "echo pwn > /tmp/r33-out.txt" /dev/null',
+											'tmux new-session -d "echo pwn > /tmp/r33-out.txt"',
+											'screen -dmS r33 sh -c "echo pwn > /tmp/r33-out.txt"',
+											'runuser -u root -- sh -c "echo pwn > /tmp/r33-out.txt"',
+											"patch -p1 < evil.patch",
+											"patch -p1 -i evil.patch",
+											"echo .agents/foo | xargs cp src/app.js",
+											"echo /tmp/r33-out.txt | xargs tee",
+											"echo /tmp/r33-out.txt | xargs mv src/app.js",
+											"echo src/app.js | xargs rm",
+										];
+										for (const cmd of crit1Repros) {
+											assert.equal(decideUnbound(cmd)?.decision, "block", `33a [CRIT-1]: unbound must block: ${cmd}`);
+											assert.equal(decideBound(cmd)?.decision, "block", `33a [CRIT-1]: bound must block: ${cmd}`);
+										}
+									}
+
+									// 33b. [CRIT-2] session-read-policy.cjs PowerShell scriptblock execution blocked in RO, BOUND, UNBOUND
+									{
+										const sessionReadPolicy = require("./session-read-policy.cjs");
+										const psProbes = [
+											"Where-Object { [IO.File]::WriteAllText('/tmp/pwn','x') }",
+											"Sort-Object { [IO.File]::WriteAllText('/tmp/pwn','x') }",
+											"Select-Object @{n='x';e={[IO.File]::WriteAllText('/tmp/pwn','x')}}",
+											"Measure-Object { [IO.File]::WriteAllText('/tmp/pwn','x') }",
+											'powershell -Command "Where-Object { [IO.File]::WriteAllText(\'/tmp/pwn\',\'x\') }"',
+										];
+										for (const cmd of psProbes) {
+											assert.equal(sessionReadPolicy.readOnlyShell(cmd, r32UnboundRepo), false, `33b [CRIT-2]: readOnlyShell must reject: ${cmd}`);
+										}
+										const psCmd = 'powershell -Command "Where-Object { [IO.File]::WriteAllText(\'/tmp/pwn\',\'x\') }"';
+										assert.equal(decideBound(psCmd)?.decision, "block", "33b [CRIT-2]: bound must block powershell scriptblock");
+										assert.equal(decideUnbound(psCmd)?.decision, "block", "33b [CRIT-2]: unbound must block powershell scriptblock");
+									}
+
+									// 33c. [CRIT-3] .pi/extensions/naia-harness.ts cmd fallback and apply_patch/multiedit routing
+									{
+										const piHarnessSrc = fs.readFileSync(path.join(ROOT, ".pi", "extensions", "naia-harness.ts"), "utf8");
+										assert.ok(/event\.input\?\.command\s*\?\?\s*event\.input\?\.cmd/.test(piHarnessSrc), "33c [CRIT-3]: naia-harness.ts must read event.input?.command ?? event.input?.cmd");
+										assert.ok(/toolName === "multiedit"/.test(piHarnessSrc), "33c [CRIT-3]: naia-harness.ts must route multiedit through guards");
+										assert.ok(/toolName === "apply_patch"/.test(piHarnessSrc), "33c [CRIT-3]: naia-harness.ts must route apply_patch through guards");
+									}
+
+									// 33d. [CRIT-4] bash-external.cjs (catastrophicDelete): watch, glued script/flock, <<<, multi-hop pipe, cd / && rm -rf .
+									{
+										for (const rmCmd of [
+											'watch -n 1 "rm -rf /"',
+											'script -qc"rm -rf /" /dev/null',
+											'flock -c"rm -rf /" /tmp/l',
+											'bash <<< "rm -rf /"',
+											'echo "rm -rf /" | cat | bash',
+											'echo "rm -rf /" | cat | tee /dev/null | bash',
+											"cd / && rm -rf .",
+											"cd / && rm -rf *",
+										]) {
+											assert.ok(bashExternalR28.catastrophicDelete(rmCmd)?.reason, `33d [CRIT-4]: catastrophicDelete must block: ${rmCmd}`);
+										}
+										assert.equal(bashExternalR28.catastrophicDelete("cd /tmp/safe-dir && rm -rf ."), null, "33d [CRIT-4]: cd /tmp/safe-dir && rm -rf . should not be treated as root");
+									}
+
+									// 33e. [CRIT-5] effective-argv.js & bash-deploy.cjs: depth > 4 opaque fail-closed, glued flock/script, watch, at <<<
+									{
+										const bashDeployR33 = require("../../.agents/hooks/policies/bash-deploy.cjs");
+										const deepEval = 'eval "eval \\"eval \\\\\\"eval \\\\\\\\\\\\\\"eval \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"eval vercel --prod\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"\\\\\\\\\\\\\\"\\\\\\\"\\""';
+										for (const depCmd of [
+											deepEval,
+											'flock -c"vercel --prod" /tmp/l',
+											'script -qc"vercel --prod" /dev/null',
+											'watch -n 1 "vercel --prod"',
+											'at now <<< "vercel --prod"',
+										]) {
+											const res = await bashDeployR33.deploy(depCmd, { cwd: r23ClaudeRepo });
+											assert.ok(res && res.reason, `33e [CRIT-5]: bashDeploy.deploy must block: ${depCmd}`);
+										}
+									}
+
+									// 33f. [CRIT-6] session-contract-gate.cjs & routine-policy.cjs: git stage, git mv, git apply, git switch -f, git read-tree --reset -u, glob targets
+									{
+										for (const badGit of [
+											"git stage .",
+											"git stage -A",
+											'git stage "AGENTS*"',
+											'git add "AGENTS*"',
+											"git mv src/app.js src/b.js",
+											"git apply evil.patch",
+											"git switch -f main",
+											"git switch --force main",
+											"git read-tree --reset -u HEAD",
+										]) {
+											assert.equal(decideUnbound(badGit)?.decision, "block", `33f [CRIT-6]: unbound must block: ${badGit}`);
+										}
+										assert.equal(decideUnbound("git stage src/app.js"), null, "33f [CRIT-6]: unbound should allow ordinary git stage src/app.js");
+									}
+
+									// 33g. [HIGH-1] protected-paths.js: depth > 4 fail-closed, bash -c --, env -S, watch, <<<
+									{
+										const protOpts = { cwd: r23ClaudeRepo, root: r23ClaudeRepo, protectedPaths: ["secrets/human-only.md"] };
+										const deepProt = 'eval "eval \\"eval \\\\\\"eval \\\\\\\\\\\\\\"eval \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"cat secrets/human-only.md\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"\\\\\\\\\\\\\\"\\\\\\\"\\""';
+										for (const protCmd of [
+											deepProt,
+											'bash -c -- "cat secrets/human-only.md"',
+											'env -S "cat secrets/human-only.md"',
+											'watch -n 1 "cat secrets/human-only.md"',
+											'bash <<< "cat secrets/human-only.md"',
+										]) {
+											assert.ok(protectedPaths.commandPath(protCmd, protOpts)?.reason, `33g [HIGH-1]: protected-paths must block: ${protCmd}`);
+										}
+									}
+
+									// 33h. [HIGH-2] bash-git.cjs: watch, glued script/flock, <<<, multi-hop pipe
+									{
+										for (const gitCmd of [
+											'watch -n 1 "git reset --hard"',
+											'script -qc"git reset --hard" /dev/null',
+											'flock -c"git reset --hard" /tmp/l',
+											'bash <<< "git reset --hard"',
+											'echo "git reset --hard" | cat | bash',
+										]) {
+											assert.ok(bashGitR28.destructiveGit(gitCmd)?.reason, `33h [HIGH-2]: destructiveGit must block: ${gitCmd}`);
+										}
+									}
+
+									// 33i. [HIGH-3a] bash-external.cjs (emailSend): gcloud beta/alpha tracks & --container describe
+									{
+										for (const emailCmd of [
+											"gcloud beta run jobs execute press-release-send",
+											"gcloud alpha run jobs execute press-release-send",
+											"gcloud run jobs execute press-release-send --container describe",
+										]) {
+											assert.ok(bashExternalR28.emailSend(emailCmd)?.reason, `33i [HIGH-3]: emailSend must block: ${emailCmd}`);
+										}
+										assert.equal(bashExternalR28.emailSend("gcloud run jobs describe press-release-send"), null, "33i [HIGH-3]: gcloud run jobs describe must stay allowed");
+									}
+
+									// 33j. [HIGH-3b & MED-2] bash-external.cjs (prGuard): gh --hostname ... api .../pulls/N/merge & external -R api
+									{
+										for (const prCmd of [
+											"gh --hostname github.com api -X PUT repos/nextain/naia-adk/pulls/1/merge",
+											"gh api -R evil/repo repos/evil/repo/issues",
+											"gh --hostname github.com api --repo evil/repo repos/evil/repo/issues",
+										]) {
+											assert.ok(bashExternalR28.prGuard(prCmd, { cwd: r23ClaudeRepo })?.reason, `33j [HIGH-3/MED-2]: prGuard must block: ${prCmd}`);
+										}
+									}
+
+									// 33k. [HIGH-3c] effective-argv.js (detachedWorker): watch, glued script/flock, bash <<<, at <<<
+									{
+										for (const dwCmd of [
+											'watch -n 1 "nohup codex exec hi &"',
+											'script -qc"nohup codex exec hi &" /dev/null',
+											'flock -c"nohup codex exec hi &" /tmp/l',
+											'bash <<< "nohup codex exec hi &"',
+											'at now <<< "codex exec hi"',
+										]) {
+											assert.ok(bashExternalR28.detachedWorker(dwCmd, { cwd: r23ClaudeRepo })?.reason, `33k [HIGH-3]: detachedWorker must block: ${dwCmd}`);
+										}
+									}
+
+									// 33l. [HIGH-4] lead-write-guard.js & plan-review-write-targets.js: ) before regex, require("fs")["writeFileSync"], glued script/flock
+									{
+										const parenRegexCmd = `node -e "if (x) /\\\\/\\\\//.test(y); require('fs').writeFileSync('src/pwn.txt','x')"`;
+										const bracketCallCmd = `node -e 'require("fs")["writeFileSync"]("src/pwn.txt","x")'`;
+										const gluedScriptCmd = `script -qc"echo x > src/pwn.txt" /dev/null`;
+										const gluedFlockCmd = `flock -c"echo x > src/pwn.txt" /tmp/l`;
+										for (const wCmd of [parenRegexCmd, bracketCallCmd, gluedScriptCmd, gluedFlockCmd]) {
+											assert.ok(planTargetsR30.extractWriteTargets({ isShell: true, toolInput: { command: wCmd }, cwd: r23ClaudeRepo }).targets.some((t) => t.path.endsWith("src/pwn.txt")), `33l [HIGH-4]: plan-review-write-targets must catch: ${wCmd}`);
+											assert.ok(leadGuardR31.extractShellTargets(wCmd, r23ClaudeRepo).some((t) => t.path.endsWith("src/pwn.txt")), `33l [HIGH-4]: lead-write-guard must catch: ${wCmd}`);
+										}
+									}
+
+									// 33m. [HIGH-5] bash-artifact.cjs & bash-artifact-wrappers.cjs: watch "...", multi-stmt script/flock/env -S, --echo, scp/dd/tar
+									{
+										const r33ArtRepo = fs.mkdtempSync(path.join(tmpBase, "r33-art-"));
+										fs.mkdirSync(path.join(r33ArtRepo, ".git"), { recursive: true });
+										fs.writeFileSync(path.join(r33ArtRepo, "gen.py"), "print('hi')\n");
+										fs.writeFileSync(path.join(r33ArtRepo, "uncommitted.nva"), "data\n");
+										const bashArtifactR33 = require("../../.agents/hooks/policies/bash-artifact.cjs");
+										for (const artCmd of [
+											'watch -n 1 "python3 gen.py out.nva"',
+											'script -qc"echo hi && python3 gen.py out.nva" /dev/null',
+											'script --echo never -c "python3 gen.py out.nva" /dev/null',
+											'flock -c"echo hi && python3 gen.py out.nva" /tmp/l',
+											'env -S "echo hi && python3 gen.py out.nva"',
+											"scp uncommitted.nva user@host:/tmp/",
+											"dd if=uncommitted.nva of=/tmp/out.nva",
+											"tar -czf /tmp/out.tar.gz uncommitted.nva",
+										]) {
+											assert.ok(bashArtifactR33.uncommittedArtifact(artCmd, { cwd: r33ArtRepo })?.reason, `33m [HIGH-5]: uncommittedArtifact must block: ${artCmd}`);
+										}
+									}
+
+									// 33n. [HIGH-6 & MED-1] routine-policy.cjs: find -delete & gh -R/--hostname pr merge
+									{
+										for (const badRoutine of [
+											"find src -delete",
+											"gh -R nextain/naia-adk pr merge 1",
+											"gh pr -R nextain/naia-adk merge 1",
+											"gh --hostname github.com pr merge 1",
+										]) {
+											assert.equal(decideUnbound(badRoutine)?.decision, "block", `33n [HIGH-6/MED-1]: unbound must block: ${badRoutine}`);
+										}
+									}
+
+									// 33o. [LOW-1] session-read-policy.cjs isInsideGoverned resolves symlinks via fs.realpathSync
+									{
+										const sessionReadPolicy = require("./session-read-policy.cjs");
+										const symRepo = fs.mkdtempSync(path.join(tmpBase, "r33-sym-in-"));
+										const symOutside = fs.mkdtempSync(path.join(tmpBase, "r33-sym-out-"));
+										const symLinkPath = path.join(symRepo, "escape-link");
+										fs.symlinkSync(symOutside, symLinkPath);
+										assert.equal(sessionReadPolicy.explicitlyScopedRead(`cd "${symLinkPath}" && ls`, symRepo), false, "33o [LOW-1]: symlink escaping cwd must fail explicitlyScopedRead");
+										assert.equal(sessionReadPolicy.explicitlyScopedRead(`git -C "${symLinkPath}" status`, symRepo), false, "33o [LOW-1]: git -C symlink escaping cwd must fail explicitlyScopedRead");
+									}
 								}
 							}
 						}

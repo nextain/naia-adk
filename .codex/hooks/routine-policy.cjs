@@ -217,20 +217,43 @@ function gitCommandRest(tokens) {
 	return rest;
 }
 
+const GH_GLOBAL_OPTIONS_WITH_VALUES = new Set(["-R", "--repo", "--hostname", "-H"]);
+
+function ghCommandRest(tokens) {
+	const rest = [];
+	for (let index = 1; index < tokens.length; index += 1) {
+		const token = String(tokens[index]);
+		if (GH_GLOBAL_OPTIONS_WITH_VALUES.has(token)) {
+			index += 1;
+			continue;
+		}
+		if (token.startsWith("--repo=") || token.startsWith("--hostname=") || /^-R.+/.test(token)) continue;
+		if (token.startsWith("-")) continue;
+		rest.push(token.toLowerCase());
+	}
+	return rest;
+}
+
 function routineMutationRefused(command) {
 	const tokens = commandWords(command);
 	if (tokens.length === 0) return false;
 	const head = path.basename(String(tokens[0] || "")).replace(/\\+/g, "").replace(/\.(exe|cmd)$/i, "").toLowerCase();
 	const rest = head === "git"
 		? gitCommandRest(tokens)
-		: tokens.slice(1)
-			.filter((token, index, all) => token !== "-C" && all[index - 1] !== "-C" && !token.startsWith("-"))
-			.map((token) => token.toLowerCase());
+		: head === "gh"
+			? ghCommandRest(tokens)
+			: tokens.slice(1)
+				.filter((token, index, all) => token !== "-C" && all[index - 1] !== "-C" && !token.startsWith("-"))
+				.map((token) => token.toLowerCase());
 	if (rest === null) return true;
 	const sub = rest[0];
 
+	if (head === "patch") return true;
+	if (head === "find" && tokens.slice(1).some((token) => token === "-delete")) return true;
 	if (head === "git") {
-		if (["restore", "checkout", "config", "rm"].includes(sub)) return true;
+		if (["restore", "checkout", "config", "rm", "mv", "apply"].includes(sub)) return true;
+		if (sub === "switch" && tokens.slice(1).some((token) => token === "-f" || token === "--force" || token === "--discard-changes" || /^-(?!-)[A-Za-z]*f/.test(token))) return true;
+		if (sub === "read-tree" && tokens.slice(1).some((token) => token === "--reset" || token === "-u" || /^-(?!-)[A-Za-z]*u/.test(token))) return true;
 		if (sub === "remote") return ["add", "remove", "rm", "rename", "set-url", "set-head", "set-branches", "prune", "update"].includes(rest[1]);
 		if (sub === "stash") return ["drop", "clear"].includes(rest[1]);
 	}

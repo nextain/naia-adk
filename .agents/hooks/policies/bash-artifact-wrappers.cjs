@@ -128,11 +128,14 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 					idx++;
 					break;
 				}
-				const splitM = f.match(/^(?:-[A-Za-z0]*S(.*)|--split-string(?:=(.*))?)$/);
+				const splitM = f.match(/^(?:-(?!-)[A-Za-z0]*?S([\s\S]*)|--split-string(?:=([\s\S]*))?)$/);
 				if (splitM) {
 					const inline = splitM[1] || splitM[2] || "";
 					const splitStr = inline || (idx + 1 < tokens.length ? tokens[idx + 1] : "");
 					const consumed = inline ? 1 : (idx + 1 < tokens.length ? 2 : 1);
+					if (splitStr && context && Array.isArray(context.extraCommands)) {
+						context.extraCommands.push(splitStr);
+					}
 					const expanded = splitStr ? tokenizeSegment(splitStr) : [];
 					tokens.splice(idx, consumed, ...expanded);
 					continue;
@@ -159,14 +162,22 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 			while (idx < tokens.length && tokens[idx].startsWith("-")) {
 				const f = tokens[idx];
 				if (f === "--") { idx++; break; }
-				if ((f === "-c" || f === "--command") && idx + 1 < tokens.length) {
-					const expanded = tokenizeSegment(tokens[idx + 1]);
-					tokens.splice(idx, 2, ...expanded);
-					cmdHandled = true;
+				const flockShort = f.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+				if (flockShort || f === "--command") {
+					const cmdStr = (flockShort && flockShort[1]) ? flockShort[1] : (idx + 1 < tokens.length ? tokens[idx + 1] : "");
+					const consumed = (flockShort && flockShort[1]) ? 1 : (idx + 1 < tokens.length ? 2 : 1);
+					if (cmdStr) {
+						if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
+						const expanded = tokenizeSegment(cmdStr);
+						tokens.splice(idx, consumed, ...expanded);
+						cmdHandled = true;
+					}
 					break;
 				}
 				if (f.startsWith("--command=")) {
-					const expanded = tokenizeSegment(f.slice("--command=".length));
+					const cmdStr = f.slice("--command=".length);
+					if (cmdStr && context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
+					const expanded = tokenizeSegment(cmdStr);
 					tokens.splice(idx, 1, ...expanded);
 					cmdHandled = true;
 					break;
@@ -182,13 +193,21 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 				while (idx < tokens.length && tokens[idx].startsWith("-")) {
 					const f = tokens[idx];
 					if (f === "--") { idx++; break; }
-					if ((f === "-c" || f === "--command") && idx + 1 < tokens.length) {
-						const expanded = tokenizeSegment(tokens[idx + 1]);
-						tokens.splice(idx, 2, ...expanded);
+					const flockShort2 = f.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+					if (flockShort2 || f === "--command") {
+						const cmdStr = (flockShort2 && flockShort2[1]) ? flockShort2[1] : (idx + 1 < tokens.length ? tokens[idx + 1] : "");
+						const consumed = (flockShort2 && flockShort2[1]) ? 1 : (idx + 1 < tokens.length ? 2 : 1);
+						if (cmdStr) {
+							if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
+							const expanded = tokenizeSegment(cmdStr);
+							tokens.splice(idx, consumed, ...expanded);
+						}
 						break;
 					}
 					if (f.startsWith("--command=")) {
-						const expanded = tokenizeSegment(f.slice("--command=".length));
+						const cmdStr = f.slice("--command=".length);
+						if (cmdStr && context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
+						const expanded = tokenizeSegment(cmdStr);
 						tokens.splice(idx, 1, ...expanded);
 						break;
 					}
@@ -214,19 +233,27 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 			while (idx < tokens.length && tokens[idx].startsWith("-")) {
 				const f = tokens[idx];
 				if (f === "--") { idx++; break; }
-				if ((/^-[A-Za-z]*c$/.test(f) || f === "--command") && idx + 1 < tokens.length) {
-					const expanded = tokenizeSegment(tokens[idx + 1]);
-					tokens.splice(idx, 2, ...expanded);
-					expandedCmd = true;
+				const scriptShort = f.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+				if (scriptShort || f === "--command") {
+					const cmdStr = (scriptShort && scriptShort[1]) ? scriptShort[1] : (idx + 1 < tokens.length ? tokens[idx + 1] : "");
+					const consumed = (scriptShort && scriptShort[1]) ? 1 : (idx + 1 < tokens.length ? 2 : 1);
+					if (cmdStr) {
+						if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
+						const expanded = tokenizeSegment(cmdStr);
+						tokens.splice(idx, consumed, ...expanded);
+						expandedCmd = true;
+					}
 					break;
 				}
 				if (f.startsWith("--command=")) {
-					const expanded = tokenizeSegment(f.slice("--command=".length));
+					const cmdStr = f.slice("--command=".length);
+					if (cmdStr && context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
+					const expanded = tokenizeSegment(cmdStr);
 					tokens.splice(idx, 1, ...expanded);
 					expandedCmd = true;
 					break;
 				}
-				if (/^(?:-T|--timing|--log-in|--log-out|--log-io|--log-timing|-I|-O|-B|-o)$/.test(f) && idx + 1 < tokens.length) {
+				if (/^(?:-T|--timing|--log-in|--log-out|--log-io|--log-timing|-I|-O|-B|-o|-E|--echo)$/.test(f) && idx + 1 < tokens.length) {
 					idx += 2;
 				} else {
 					idx++;
@@ -311,13 +338,23 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 		}
 		if (base === "watch") {
 			idx++;
+			let watchExec = false;
 			while (idx < tokens.length && tokens[idx].startsWith("-")) {
 				const f = tokens[idx];
 				if (f === "--") { idx++; break; }
-				if (/^(?:-n|--interval)$/.test(f) && idx + 1 < tokens.length) {
+				if (f === "-x" || f === "--exec") { watchExec = true; idx++; continue; }
+				if (/^(?:-n|--interval|-q|--equexit)$/.test(f) && idx + 1 < tokens.length) {
 					idx += 2;
 				} else {
 					idx++;
+				}
+			}
+			if (!watchExec && idx < tokens.length) {
+				const cmdStr = tokens.slice(idx).join(" ");
+				if (cmdStr) {
+					if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
+					const expanded = tokenizeSegment(cmdStr);
+					tokens.splice(idx, tokens.length - idx, ...expanded);
 				}
 			}
 			continue;
@@ -458,17 +495,69 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 	return idx;
 }
 
+const SCP_TWO_ARG_FLAGS = new Set(["-c", "-F", "-i", "-J", "-l", "-o", "-P", "-S", "-D", "-X"]);
+const TAR_TWO_ARG_FLAGS = new Set(["-C", "--directory", "-T", "--files-from", "-X", "--exclude-from", "--exclude", "-I", "--use-compress-program"]);
+
 function extractFileTransferOp(rawTokens) {
 	const tokens = [...rawTokens];
 	const idx = skipLeadingCommandWrappers(tokens, 0, {});
 	if (idx >= tokens.length) return null;
 	const cmdBase = path.basename(tokens[idx]);
+	if (cmdBase === "dd") {
+		let ifPath = null;
+		let ofPath = null;
+		for (let i = idx + 1; i < tokens.length; i++) {
+			const tok = tokens[i];
+			if (tok.startsWith("if=")) ifPath = tok.slice(3);
+			else if (tok.startsWith("of=")) ofPath = tok.slice(3);
+		}
+		if (!ifPath) return null;
+		return { cmd: "dd", sources: [ifPath], dest: ofPath || "<stdout>", destDir: null, forceNoTargetDir: true };
+	}
+	if (cmdBase === "tar") {
+		let isCreate = false;
+		let archiveDest = null;
+		const sources = [];
+		let i = idx + 1;
+		let endOfFlags = false;
+		// First arg may be old-style bundled flags without leading `-` (e.g. `tar czf out.tar.gz src.nva`)
+		if (i < tokens.length && !tokens[i].startsWith("-") && /^[cxturdA][A-Za-z0-9]*$/.test(tokens[i])) {
+			const bundle = tokens[i++];
+			if (bundle.includes("c")) isCreate = true;
+			if (bundle.includes("f") && i < tokens.length) archiveDest = tokens[i++];
+		}
+		while (i < tokens.length) {
+			const tok = tokens[i];
+			if (!endOfFlags && tok === "--") { endOfFlags = true; i++; continue; }
+			if (!endOfFlags && tok.startsWith("-") && tok !== "-") {
+				if (tok === "--create") { isCreate = true; i++; continue; }
+				if ((tok === "-f" || tok === "--file") && i + 1 < tokens.length) { archiveDest = tokens[i + 1]; i += 2; continue; }
+				if (tok.startsWith("--file=")) { archiveDest = tok.slice("--file=".length); i++; continue; }
+				if (TAR_TWO_ARG_FLAGS.has(tok) && i + 1 < tokens.length) { i += 2; continue; }
+				if (!tok.startsWith("--")) {
+					if (tok.includes("c")) isCreate = true;
+					if (tok.includes("f")) {
+						const fIdx = tok.indexOf("f");
+						if (fIdx < tok.length - 1) archiveDest = tok.slice(fIdx + 1);
+						else if (i + 1 < tokens.length) { archiveDest = tokens[i + 1]; i += 2; continue; }
+					}
+				}
+				i++;
+				continue;
+			}
+			sources.push(tok);
+			i++;
+		}
+		if (!isCreate || sources.length === 0) return null;
+		return { cmd: "tar", sources, dest: archiveDest || "<stdout>", destDir: null, forceNoTargetDir: true };
+	}
 	if (
 		cmdBase !== "cp" &&
 		cmdBase !== "mv" &&
 		cmdBase !== "ln" &&
 		cmdBase !== "install" &&
-		cmdBase !== "rsync"
+		cmdBase !== "rsync" &&
+		cmdBase !== "scp"
 	) {
 		return null;
 	}
@@ -532,6 +621,10 @@ function extractFileTransferOp(rawTokens) {
 				continue;
 			}
 			if (cmdBase === "rsync" && RSYNC_TWO_ARG_FLAGS.has(tok) && i + 1 < tokens.length) {
+				i += 2;
+				continue;
+			}
+			if (cmdBase === "scp" && SCP_TWO_ARG_FLAGS.has(tok) && i + 1 < tokens.length) {
 				i += 2;
 				continue;
 			}

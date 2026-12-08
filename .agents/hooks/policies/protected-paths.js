@@ -332,12 +332,33 @@ function structureText(command) {
 		.join(" ; ");
 }
 
-/** Token i is the program text of `sh -c` / `bash -lc` / `eval`. */
+/** Token i is the program text of `sh -c` / `bash -lc` / `eval` / `env -S` / `watch` / `script -c` / `flock -c` / `<<<`. */
 function isShellProgram(tokens, i) {
 	if (tokens[0] === "eval" && i >= 1) return true;
-	const flag = tokens[i - 1] || "";
-	if (!/^-[A-Za-z]*c$/.test(flag)) return false;
-	return tokens.slice(0, i - 1).some((tok) => SHELLS.has(path.basename(tok)));
+	let flagIdx = i - 1;
+	while (flagIdx >= 0 && tokens[flagIdx] === "--") flagIdx--;
+	const flag = tokens[flagIdx] || "";
+	if (/^\d*<<<$/.test(tokens[i - 1] || "")) {
+		return tokens.slice(0, i - 1).some((tok) => {
+			const b = path.basename(tok).toLowerCase();
+			return SHELLS.has(b) || b === "at" || b === "batch";
+		});
+	}
+	if (/^-(?!-)[A-Za-z]*c$/.test(flag) || flag === "--command" || flag === "--execute") {
+		return tokens.slice(0, flagIdx).some((tok) => {
+			const b = path.basename(tok).toLowerCase();
+			return SHELLS.has(b) || b === "script" || b === "flock" || b === "su" || b === "runuser";
+		});
+	}
+	if (/^-(?!-)[A-Za-z0]*?S$/.test(flag) || flag === "--split-string") {
+		return tokens.slice(0, flagIdx).some((tok) => path.basename(tok).toLowerCase() === "env");
+	}
+	const watchIdx = tokens.findIndex((tok, idx) => idx < i && path.basename(tok).toLowerCase() === "watch");
+	if (watchIdx >= 0) {
+		const prev = tokens[i - 1] || "";
+		if (!/^(?:-n|--interval|-q|--equexit)$/.test(prev) && !tokens[i].startsWith("-")) return true;
+	}
+	return false;
 }
 
 function underTarget(abs, target) {
@@ -359,7 +380,7 @@ function matchesEntry(token, cwd, root, entry) {
 
 /** → first protected entry the command touches, or null. cwd follows `cd` across segments. */
 function scanCommand(command, cwd, root, list, depth) {
-	if (depth > 4) return null;
+	if (depth > 4) return list.length > 0 ? "<nesting-depth-exceeded>" : null;
 	let here = cwd;
 	const segments = shellTokens(command);
 	for (let segIdx = 0; segIdx < segments.length; segIdx++) {
@@ -379,7 +400,7 @@ function scanCommand(command, cwd, root, list, depth) {
 			}
 		}
 		const headBase = path.basename(tokens[0] || "").toLowerCase();
-		if (SHELLS.has(headBase) && segIdx > 0) {
+		if ((SHELLS.has(headBase) || headBase === "at" || headBase === "batch") && segIdx > 0) {
 			const prevTokens = segments[segIdx - 1];
 			if (PROSE_COMMANDS.has(path.basename(prevTokens[0] || "").toLowerCase())) {
 				const payload = prevTokens.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
@@ -392,6 +413,28 @@ function scanCommand(command, cwd, root, list, depth) {
 		const prose = PROSE_COMMANDS.has(headBase);
 		for (let i = 0; i < tokens.length; i++) {
 			const tok = tokens[i];
+			const gluedHere = tok.match(/^\d*<<<([\s\S]+)$/);
+			if (gluedHere) {
+				const hit = scanCommand(gluedHere[1], here, root, list, depth + 1);
+				if (hit) return hit;
+				continue;
+			}
+			if (headBase === "env") {
+				const envSplit = tok.match(/^(?:-(?!-)[A-Za-z0]*?S([\s\S]+)|--split-string=([\s\S]+))$/);
+				if (envSplit) {
+					const hit = scanCommand(envSplit[1] || envSplit[2], here, root, list, depth + 1);
+					if (hit) return hit;
+					continue;
+				}
+			}
+			if (headBase === "script" || headBase === "flock" || headBase === "su" || headBase === "runuser") {
+				const gluedCmd = tok.match(/^(?:-(?!-)[A-Za-bd-z]*c([\s\S]+)|--command=([\s\S]+))$/);
+				if (gluedCmd) {
+					const hit = scanCommand(gluedCmd[1] || gluedCmd[2], here, root, list, depth + 1);
+					if (hit) return hit;
+					continue;
+				}
+			}
 			const spaced = /\s/.test(tok);
 			if (spaced && isShellProgram(tokens, i)) {
 				const hit = scanCommand(tok, here, root, list, depth + 1);

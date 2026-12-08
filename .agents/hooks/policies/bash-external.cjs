@@ -5,6 +5,8 @@ const core=require("../core/harness-core.js");
 const {checkDetachedWorkerCommand}=require("../../../.claude/hooks/lib/effective-argv.js");
 const {shellClauses}=require("../../../.claude/hooks/lib/git-command-parser.js");
 
+const PASSTHROUGH_PIPE_FILTERS = new Set(["cat", "tee", "tr", "sed", "head", "tail", "sort", "uniq", "grep", "awk", "cut"]);
+
 function collectAllClauses(command) {
 	const out = [];
 	const visit = (src, depth) => {
@@ -23,11 +25,20 @@ function collectAllClauses(command) {
 					visit(toks.slice(i + 1).join(" "), depth + 1);
 					break;
 				}
+				if (head === "watch") {
+					let k = i + 1;
+					while (k < toks.length && toks[k].startsWith("-")) {
+						if (toks[k] === "--") { k++; break; }
+						k += /^(?:-n|--interval|-q|--equexit)$/.test(toks[k]) ? 2 : 1;
+					}
+					if (k < toks.length) visit(toks.slice(k).join(" "), depth + 1);
+					continue;
+				}
 				if (head === "env") {
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
 						if (fl === "--") break;
-						const splitM = fl.match(/^(?:-[A-Za-z0]*S(.*)|--split-string(?:=(.*))?)$/);
+						const splitM = fl.match(/^(?:-(?!-)[A-Za-z0]*?S([\s\S]*)|--split-string(?:=([\s\S]*))?)$/);
 						if (splitM) {
 							const inline = splitM[1] || splitM[2] || "";
 							const splitStr = inline || (k + 1 < toks.length ? toks[k + 1] : "");
@@ -43,7 +54,13 @@ function collectAllClauses(command) {
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
 						if (fl === "--") break;
-						if ((fl === "-c" || fl === "--command") && k + 1 < toks.length) {
+						const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+						if (shortC) {
+							const cmdStr = shortC[1] || (k + 1 < toks.length ? toks[k + 1] : "");
+							if (cmdStr) visit(cmdStr, depth + 1);
+							break;
+						}
+						if (fl === "--command" && k + 1 < toks.length) {
 							visit(toks[k + 1], depth + 1);
 							break;
 						}
@@ -58,7 +75,13 @@ function collectAllClauses(command) {
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
 						if (fl === "--") break;
-						if ((/^-[A-Za-z]*c$/.test(fl) || fl === "--command") && k + 1 < toks.length) {
+						const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+						if (shortC) {
+							const cmdStr = shortC[1] || (k + 1 < toks.length ? toks[k + 1] : "");
+							if (cmdStr) visit(cmdStr, depth + 1);
+							break;
+						}
+						if (fl === "--command" && k + 1 < toks.length) {
 							visit(toks[k + 1], depth + 1);
 							break;
 						}
@@ -69,25 +92,37 @@ function collectAllClauses(command) {
 					}
 					continue;
 				}
-				if (/^(?:sh|bash|rbash|zsh|dash|ksh|fish|ash|pwsh|powershell|cmd)$/.test(head)) {
+				if (/^(?:sh|bash|rbash|zsh|dash|ksh|fish|ash|pwsh|powershell|cmd|at|batch)$/.test(head)) {
 					let foundInline = false;
-					for (let k = i + 1; k < toks.length; k++) {
-						const fl = toks[k];
-						if (fl === "--") break;
-						if (/^(?:-[A-Za-z]*c[A-Za-z]*|--command|--execute|-command|-encodedcommand|\/c)$/i.test(fl)) {
-							let start = k + 1;
-							while (start < toks.length && toks[start] === "--") start++;
-							if (start < toks.length) {
-								visit(toks.slice(start).join(" "), depth + 1);
-								foundInline = true;
+					if (head !== "at" && head !== "batch") {
+						for (let k = i + 1; k < toks.length; k++) {
+							const fl = toks[k];
+							if (fl === "--") break;
+							if (/^(?:-[A-Za-z]*c[A-Za-z]*|--command|--execute|-command|-encodedcommand|\/c)$/i.test(fl)) {
+								let start = k + 1;
+								while (start < toks.length && toks[start] === "--") start++;
+								if (start < toks.length) {
+									visit(toks.slice(start).join(" "), depth + 1);
+									foundInline = true;
+								}
+								break;
 							}
-							break;
+							const eqM = fl.match(/^--(?:command|execute)=(.+)$/i);
+							if (eqM) {
+								visit(eqM[1], depth + 1);
+								foundInline = true;
+								break;
+							}
 						}
-						const eqM = fl.match(/^--(?:command|execute)=(.+)$/i);
-						if (eqM) {
-							visit(eqM[1], depth + 1);
-							foundInline = true;
-							break;
+					}
+					if (!foundInline) {
+						for (let k = i + 1; k < toks.length; k++) {
+							if (/^\d*<<<$/.test(toks[k]) && k + 1 < toks.length) {
+								visit(toks[++k], depth + 1);
+							} else {
+								const gluedHere = toks[k].match(/^\d*<<<([\s\S]+)$/);
+								if (gluedHere) visit(gluedHere[1], depth + 1);
+							}
 						}
 					}
 					if (!foundInline && Array.isArray(cl.heredocs) && cl.heredocs.length > 0) {
@@ -95,18 +130,23 @@ function collectAllClauses(command) {
 							visit(String(hdBody || ""), depth + 1);
 						}
 					}
-					if (!foundInline && cIdx > 0) {
-						const prevClause = clauses[cIdx - 1];
-						const prevToks = Array.from(prevClause).map((t) => String(t)).filter(Boolean);
-						const prevHead = path.basename(prevToks[0] || "").toLowerCase();
-						if (prevHead === "echo" || prevHead === "printf") {
-							const payload = prevToks.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
-							if (payload) visit(payload, depth + 1);
-						}
-						if (Array.isArray(prevClause.heredocs) && prevClause.heredocs.length > 0) {
-							for (const hdBody of prevClause.heredocs) {
-								visit(String(hdBody || ""), depth + 1);
+					if (!foundInline && cIdx > 0 && cl.piped) {
+						for (let p = cIdx - 1; p >= 0; p--) {
+							const prevClause = clauses[p];
+							const prevToks = Array.from(prevClause).map((t) => String(t)).filter(Boolean);
+							const prevHead = path.basename(prevToks[0] || "").toLowerCase();
+							if (prevHead === "echo" || prevHead === "printf") {
+								const payload = prevToks.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
+								if (payload) visit(payload, depth + 1);
+								break;
 							}
+							if (Array.isArray(prevClause.heredocs) && prevClause.heredocs.length > 0) {
+								for (const hdBody of prevClause.heredocs) {
+									visit(String(hdBody || ""), depth + 1);
+								}
+								break;
+							}
+							if (!PASSTHROUGH_PIPE_FILTERS.has(prevHead) || !prevClause.piped) break;
 						}
 					}
 				}
@@ -161,6 +201,11 @@ function emailSend(command) {
 				"--args", "--command", "--tasks", "--task-timeout", "--update-env-vars",
 				"--schedule", "--time-zone", "--description", "--http-method",
 				"--message-body", "--headers", "--oidc-service-account-email",
+				"--container", "--env-vars-file", "--set-env-vars", "--remove-env-vars",
+			]);
+			const GCLOUD_BOOL_FLAGS = new Set([
+				"--quiet", "-q", "--async", "--wait", "--no-wait", "--help", "-h",
+				"--user-output-enabled", "--no-user-output-enabled", "--log-http", "--no-log-http",
 			]);
 			const gPos = [];
 			for (let i = gcloudIdx + 1; i < tokens.length && gPos.length < 6; i++) {
@@ -168,13 +213,20 @@ function emailSend(command) {
 				if (a === "--") break;
 				if (a.includes("=")) continue;
 				if (GCLOUD_VALUE_FLAGS.has(a)) { i += 1; continue; }
-				if (a.startsWith("-")) continue;
+				if (a.startsWith("-")) {
+					if (!GCLOUD_BOOL_FLAGS.has(a) && !a.startsWith("--no-") && i + 1 < tokens.length && !tokens[i + 1].startsWith("-")) {
+						i += 1;
+					}
+					continue;
+				}
+				if (gPos.length === 0 && (a === "alpha" || a === "beta" || a === "preview")) continue;
 				gPos.push(a);
 			}
 			normalizedGcloudCmd = ["gcloud", ...gPos].join(" ");
 			if (gPos.includes("press-release-test") && !gPos.includes("press-release-send")) continue;
-			if (gPos.some((p) => p === "describe" || p === "logs" || p === "list")) continue;
-			if (gPos[0] === "scheduler" && gPos.some((p) => p === "pause" || p === "delete" || p === "describe")) continue;
+			const action = gPos[2] || "";
+			if (action === "describe" || action === "logs" || action === "list") continue;
+			if (gPos[0] === "scheduler" && (action === "pause" || action === "delete" || action === "describe" || action === "list")) continue;
 		}
 		for (const p of SEND_PATTERNS) {
 			if (p.pattern.test(cmd) || (normalizedGcloudCmd && p.pattern.test(normalizedGcloudCmd))) {
@@ -235,7 +287,7 @@ function prGuard(command, data) {
 		for (let i = 0; i < ghArgs.length; i++) {
 			const a = ghArgs[i];
 			if (a === "--") break;
-			if ((a === "-R" || a === "--repo" || a === "--hostname") && i + 1 < ghArgs.length) {
+			if ((a === "-R" || a === "--repo" || a === "--hostname" || a === "-H") && i + 1 < ghArgs.length) {
 				i += 1;
 				continue;
 			}
@@ -246,14 +298,10 @@ function prGuard(command, data) {
 		// Branch-protection bypass: `gh pr merge --admin` (flag position free, `--admin=true` too) and
 		// the REST merge endpoint (`gh api -X PUT .../pulls/N/merge`) skip the protection a PR merge must respect.
 		if (((ghPositional[0] === "pr" && ghPositional[1] === "merge" || /\bgh\b[^\n]*\bpr\s+merge\b/.test(clauseText)) && /(?:^|\s)--admin(?:=\S*)?(?:\s|$)/.test(clauseText))
-			|| (/\bgh\s+api\b/.test(clauseText) && /\/pulls\/\d+\/merge\b/.test(clauseText))) {
+			|| ((ghPositional[0] === "api" || /\bgh\s+api\b/.test(clauseText)) && /\/pulls\/\d+\/merge\b/.test(clauseText))) {
 			return { reason: "[Guard] 관리자 우회 병합 차단 (gh pr merge --admin / gh api .../merge)\n보호 가지의 필수 검사·리뷰를 건너뛰는 병합입니다. --admin 없이 병합하거나 저장소 메인테이너가 직접 실행하세요." };
 		}
 		if (ghIdx < 0) continue;
-		const isWrite = WRITE_SUBCOMMANDS.some(([group, action]) =>
-			ghPositional[0] === group && ghPositional[1] === action,
-		);
-		if (!isWrite) continue;
 		const repos = [];
 		for (let i = 0; i < ghArgs.length; i++) {
 			const a = ghArgs[i];
@@ -271,6 +319,22 @@ function prGuard(command, data) {
 				continue;
 			}
 		}
+		if (ghPositional[0] === "api") {
+			const badRepo = repos.find((r) => !r.startsWith("nextain/"));
+			if (badRepo) {
+				return {
+					reason:
+						`[Guard] 외부 repo 쓰기 차단: --repo ${badRepo}\n` +
+						"nextain/* 외의 repo 대상 쓰기 작업은 저장소 메인테이너의 명시적 승인이 필요합니다.\n" +
+						"승인 후 직접 실행하거나 이 세션에서 명시적으로 승인을 요청하세요.",
+				};
+			}
+			continue;
+		}
+		const isWrite = WRITE_SUBCOMMANDS.some(([group, action]) =>
+			ghPositional[0] === group && ghPositional[1] === action,
+		);
+		if (!isWrite) continue;
 		if (repos.length > 0) {
 			const badRepo = repos.find((r) => !r.startsWith("nextain/"));
 			if (!badRepo) continue;
@@ -300,7 +364,7 @@ function prGuard(command, data) {
 	return null;
 }
 
-function checkRmTokens(tokens, home) {
+function checkRmTokens(tokens, home, currentDir = "") {
 	for (let i = 0; i < tokens.length; i++) {
 		if (!/(?:^|[\\/])rm(?:\.exe)?$/i.test(tokens[i])) continue;
 		const args = tokens.slice(i + 1);
@@ -327,12 +391,20 @@ function checkRmTokens(tokens, home) {
 			const expanded = expandedRaw.startsWith("/")
 				? (path.posix.normalize(expandedRaw).replace(/\/+$/, "") || "/")
 				: expandedRaw;
+			let resolvedFromCd = "";
+			if (currentDir && !posixTarget.startsWith("/") && !/^(~|\$HOME|\$\{HOME\})/.test(posixTarget)) {
+				const joined = path.posix.normalize(path.posix.join(currentDir, posixTarget));
+				resolvedFromCd = joined === "/" ? "/" : joined.replace(/\/+$/, "");
+			}
 			const rootLike =
 				normalized === "/" ||
 				normalized === "/*" ||
 				/^(~|\$HOME|\$\{HOME\})$/.test(normalized) ||
 				/^(~|\$HOME|\$\{HOME\})\/\*$/.test(normalized) ||
-				(home && (expanded === home || expanded === `${home}/*`));
+				(home && (expanded === home || expanded === `${home}/*`)) ||
+				resolvedFromCd === "/" ||
+				resolvedFromCd === "/*" ||
+				(home && (resolvedFromCd === home || resolvedFromCd === `${home}/*`));
 			if (rootLike) return { reason: rootDeleteReason(target) };
 		}
 	}
@@ -343,10 +415,30 @@ function catastrophicDelete(command) {
 	const stripped = core.stripQuotesBlank(command);
 	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
 	const home = (process.env.HOME || "").replace(/\/+$/, "");
+	let currentDir = "";
 	for (const tokens of collectAllClauses(command)) {
 		const head = path.basename(tokens[0] || "").toLowerCase();
 		if (head === "echo" || head === "printf") continue;
-		const hit = checkRmTokens(tokens, home);
+		if (head === "cd") {
+			let target = "";
+			for (let k = 1; k < tokens.length; k++) {
+				if (tokens[k] === "--") { target = tokens[k + 1] || ""; break; }
+				if (tokens[k].startsWith("-") && tokens[k] !== "-") continue;
+				target = tokens[k];
+				break;
+			}
+			if (!target || target === "~" || target === "$HOME" || target === "${HOME}") {
+				currentDir = home || "~";
+			} else if (target.startsWith("~/")) {
+				currentDir = home ? (path.posix.normalize(path.posix.join(home, target.slice(2))).replace(/\/+$/, "") || "/") : "";
+			} else if (target.startsWith("/")) {
+				currentDir = path.posix.normalize(target).replace(/\/+$/, "") || "/";
+			} else if (currentDir && target !== "-") {
+				currentDir = path.posix.normalize(path.posix.join(currentDir, target)).replace(/\/+$/, "") || "/";
+			}
+			continue;
+		}
+		const hit = checkRmTokens(tokens, home, currentDir);
 		if (hit) return hit;
 	}
 	const candidates = [stripped, ...(core.extractExecutableSubstitutions ? core.extractExecutableSubstitutions(command) : [])];

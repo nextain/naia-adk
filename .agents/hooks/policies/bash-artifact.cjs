@@ -4,7 +4,7 @@ const {spawnSync}=require("node:child_process");
 const core=require("../core/harness-core.js");
 const {duplicateCodeFile}=require("./edit.js");
 const {DEFAULT_ARTIFACT_EXTENSIONS,DEFAULT_ARTIFACT_SCRIPT_DIRS,ARTIFACT_DRIFT_MESSAGE,loadArtifactExtensions,loadArtifactScriptDirs,isArtifactProducerScript,splitShellSegments,tokenizeSegment,unwrapGroupingTokens,expandShellVars,expandHomePath,matchArtifactToken}=require("./bash-artifact-context.cjs");
-const {DIRECT_SCRIPT_EXT_RE,extractFileTransferOp}=require("./bash-artifact-wrappers.cjs");
+const {DIRECT_SCRIPT_EXT_RE,extractFileTransferOp,skipLeadingCommandWrappers}=require("./bash-artifact-wrappers.cjs");
 const {extractScriptFromTokens,checkScriptGitStatus}=require("./bash-artifact-scripts.cjs");
 /**
  * uncommittedArtifact — block producing build/asset artifacts (.nva, .exe, .msi,
@@ -14,8 +14,8 @@ const {extractScriptFromTokens,checkScriptGitStatus}=require("./bash-artifact-sc
  * without CLI artifact tokens, inline/stdin artifact generation, or copying/
  * renaming uncommitted artifacts or variant code files via cp/mv/ln/install/rsync.
  */
-function uncommittedArtifact(command, data, opts) {
-	if (!command || typeof command !== "string") return null;
+function uncommittedArtifact(command, data, opts, depth = 0) {
+	if (!command || typeof command !== "string" || depth > 4) return null;
 
 	const baseCwd = (opts && opts.cwd) || (data && data.cwd) || process.cwd();
 	const artifactExts = loadArtifactExtensions(baseCwd, opts);
@@ -118,7 +118,14 @@ function uncommittedArtifact(command, data, opts) {
 			}
 		}
 
-		// Check cp / mv / ln / install / rsync (Item 4: P1-3 & P1-7)
+		const wrapperCtx = { extraCommands: [] };
+		skipLeadingCommandWrappers([...tokens], 0, wrapperCtx);
+		for (const extraCmd of wrapperCtx.extraCommands) {
+			const nested = uncommittedArtifact(extraCmd, { ...(data || {}), cwd: effectiveCwd }, opts, depth + 1);
+			if (nested) return nested;
+		}
+
+		// Check cp / mv / ln / install / rsync / scp / dd / tar (Item 4: P1-3 & P1-7)
 		const transferOp = extractFileTransferOp(tokens);
 		if (transferOp) {
 			for (const src of transferOp.sources) {
@@ -141,8 +148,12 @@ function uncommittedArtifact(command, data, opts) {
 				}
 				if (!destPath) continue;
 
-				// (a) Target has an artifact extension and source is uncommitted
-				const matchedDestArtifact = matchArtifactToken(destPath, artifactExts);
+				// (a) Target (or source for scp/dd/tar) has an artifact extension and source is uncommitted
+				const matchedDestArtifact =
+					matchArtifactToken(destPath, artifactExts) ||
+					((transferOp.cmd === "scp" || transferOp.cmd === "dd" || transferOp.cmd === "tar")
+						? matchArtifactToken(src, artifactExts)
+						: null);
 				if (matchedDestArtifact) {
 					const srcCheck = checkScriptGitStatus(src, effectiveCwd);
 					if (!srcCheck.ok) {

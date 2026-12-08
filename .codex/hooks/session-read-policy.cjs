@@ -345,6 +345,7 @@ function readOnlyShell(command, cwd = process.cwd()) {
 		/[><`]/.test(source) ||
 		/\$\(/.test(source) ||
 		/&&|\|\|/.test(source) ||
+		/\[[^\]\s]+\]::/.test(source) ||
 		/(?:^|\s)(?:--output(?:=|\s)|-o(?:\s|$))/i.test(source) ||
 		executableReadCommand(source) ||
 		/\b(?:set-content|add-content|out-file|tee|new-item|remove-item|move-item|copy-item|rename-item)\b/i.test(source) ||
@@ -358,6 +359,7 @@ function readOnlyShell(command, cwd = process.cwd()) {
 		if (unsafeGitConfigFlag(statement)) return false;
 		const normalized = normalizedGitReadStatement(statement);
 		if (/\bgit\s+remote\s+(?:add|remove|rm|rename|set-head|set-branches|set-url|prune|update)\b/i.test(normalized)) return false;
+		if (/^(?:select-object|sort-object|where-object|measure-object)\b/i.test(normalized) && /[{}]/.test(normalized)) return false;
 		return SAFE_READ_COMMANDS.some((pattern) => pattern.test(normalized));
 	});
 }
@@ -376,8 +378,16 @@ function explicitlyScopedRead(command, cwd) {
 			: path.posix.normalize(raw);
 		return normalized.replace(/\/+$/, "").toLowerCase();
 	};
+	const resolveRealIfExists = (dirPath) => {
+		const raw = String(dirPath || "");
+		if (!raw) return raw;
+		try {
+			if (fs.existsSync(raw)) return fs.realpathSync(raw);
+		} catch { /* fall back to lexical normalization */ }
+		return raw;
+	};
 	const isInsideGoverned = (dirPath, governed) => {
-		const flat = flattenScoped(dirPath);
+		const flat = flattenScoped(resolveRealIfExists(dirPath));
 		return flat === governed || flat.startsWith(`${governed}/`);
 	};
 	const gitCDirsOf = (stmt) => {
@@ -411,7 +421,7 @@ function explicitlyScopedRead(command, cwd) {
 		const enter = first.match(/^cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))$/i);
 		const target = enter ? (enter[1] || enter[2] || enter[3]) : null;
 		if (target && (path.posix.isAbsolute(target) || path.win32.isAbsolute(target))) {
-			const governed = flattenScoped(cwd || ".");
+			const governed = flattenScoped(resolveRealIfExists(cwd || "."));
 			if (isInsideGoverned(target, governed) && rest.every((statement) => {
 				if (/^cd(?:\s|$)/i.test(statement)) return false;
 				if (!readOnlyShell(statement, cwd)) return false;
@@ -438,7 +448,7 @@ function explicitlyScopedRead(command, cwd) {
 		const firstDir = gitC.dirs[0];
 		if (!path.posix.isAbsolute(firstDir) && !path.win32.isAbsolute(firstDir)) return false;
 		if (!cwd) return true;
-		const governed = flattenScoped(cwd);
+		const governed = flattenScoped(resolveRealIfExists(cwd));
 		let curDir = firstDir;
 		if (!isInsideGoverned(curDir, governed)) return false;
 		for (let i = 1; i < gitC.dirs.length; i += 1) {

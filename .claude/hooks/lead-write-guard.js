@@ -286,7 +286,7 @@ function splitScriptStatements(src) {
 		if (ch === "/") {
 			const trimmed = cur.trimEnd();
 			const canStartRegex = !trimmed
-				|| /[=([{,;:!&|?+\-*%^~<>\n\r]$/.test(trimmed)
+				|| /[=([{),;:!&|?+\-*%^~<>\n\r]$/.test(trimmed)
 				|| /(?:^|[^A-Za-z0-9_$])(?:return|case|throw|in|of|typeof|void|delete|new|else|do)$/.test(trimmed);
 			if (canStartRegex) {
 				let j = i + 1;
@@ -365,11 +365,16 @@ function scriptWrites(text) {
 			}
 			const sub = line.slice(i);
 			const hm = sub.match(/^([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*|\s*\[\s*(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*')\s*\])*)\s*\(/);
-			if (!hm) continue;
-			const normalizedFn = hm[1]
+			const bm = !hm && c === "[" && /[)\]]$/.test(line.slice(0, i).trimEnd())
+				? sub.match(/^((?:\[\s*(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*')\s*\]|\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)+)\s*\(/)
+				: null;
+			const m = hm || bm;
+			if (!m) continue;
+			const normalizedFn = m[1]
 				.replace(/\s*\[\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\]/g, ".$1")
-				.replace(/\s*\.\s*/g, ".");
-			const open = i + hm[0].length - 1;
+				.replace(/\s*\.\s*/g, ".")
+				.replace(/^\./, "");
+			const open = i + m[0].length - 1;
 			let depth = 1, j = open + 1, iq = null;
 			for (; j < line.length && depth > 0; j++) {
 				const ch = line[j];
