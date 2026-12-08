@@ -839,7 +839,7 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1, baseCwd));
 				}
 				break;
-			} else if (/^node(?:js)?(?:\.exe)?$/i.test(head)) {
+			} else if (/^(?:node(?:\d+(?:\.\d+)*)?|nodejs)(?:\.exe)?$/i.test(head)) {
 				let codeStr = null;
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
@@ -872,7 +872,7 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1, baseCwd));
 				}
 				break;
-			} else if (/^php(?:\.exe)?$/i.test(head)) {
+			} else if (/^php(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head)) {
 				const snippets = [];
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
@@ -940,7 +940,7 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1, baseCwd));
 				}
 				break;
-			} else if (/^(?:ruby|perl)(?:\.exe)?$/i.test(head)) {
+			} else if (/^(?:ruby|perl)(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head)) {
 				const snippets = [];
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
@@ -1634,7 +1634,7 @@ function findUnquotedHeredocs(line, state = createHeredocQuoteState()) {
 	return found;
 }
 
-const SCRIPT_HEREDOC_RUNNER_RE = /(?:^|[\\/])(?:py(?:thon|py)?(?:\d+(?:\.\d+)?)?|node(?:js)?|ruby|perl|php|deno|bun)(?:\.exe)?$/i;
+const SCRIPT_HEREDOC_RUNNER_RE = /(?:^|[\\/])(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|deno|bun)(?:\.exe)?$/i;
 const HEREDOC_PREFIX_KEYWORDS = new Set(["if", "then", "elif", "else", "do", "{", "(", "!"]);
 
 function stripHeredocClausePrefixes(tokens) {

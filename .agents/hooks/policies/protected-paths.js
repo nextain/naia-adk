@@ -211,6 +211,8 @@ const HEREDOC_WRAPPER_VALUE_FLAGS = {
 	env: /^(?:-u|--unset|-C|--chdir|-S|--split-string|-a|--argv0)$/,
 	sudo: /^(?:-u|-g|-C|-D|-h|-p|-r|-R|-t|-T|-U|--user|--group|--close-from|--chdir|--host|--prompt|--role|--chroot|--type|--command-timeout|--other-user)$/,
 	doas: /^-(?!-)[A-Za-z]*[uC]$/,
+	exec: /^-a$/,
+	flock: /^(?:-w|--wait|--timeout|-E|--conflict-exit-code)$/,
 	nice: /^(?:-n|--adjustment)$/,
 	timeout: /^(?:-k|-s|--kill-after|--signal)$/,
 	stdbuf: /^(?:-i|-o|-e|--input|--output|--error)$/,
@@ -222,11 +224,11 @@ const HEREDOC_WRAPPER_VALUE_FLAGS = {
 	"systemd-run": /^(?:-p|-E|-u|-g|-H|-M|--property|--unit|--description|--slice|--setenv|--working-directory|--uid|--gid|--host|--machine|--on-active|--on-boot|--on-calendar|--nice)$/,
 };
 const HEREDOC_WRAPPERS = new Set([
-	"env", "nice", "nohup", "timeout", "command", "exec", "sudo", "doas",
-	"time", "stdbuf", "ionice", "setsid", "taskset", "chrt", "daemonize", "systemd-run",
+	"env", "nice", "nohup", "timeout", "command", "builtin", "exec", "sudo", "doas",
+	"time", "stdbuf", "ionice", "setsid", "flock", "taskset", "chrt", "daemonize", "systemd-run",
 ]);
 
-const SCRIPT_INTERPRETERS_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)?)?|node(?:js)?|ruby|perl|php|pwsh|powershell|deno|bun|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i;
+const SCRIPT_INTERPRETERS_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|pwsh|powershell|deno|bun|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i;
 
 function foldConcatenatedLiterals(text) {
 	if (!text) return text;
@@ -381,6 +383,15 @@ function effectiveSegmentHead(tokens) {
 			else idx++;
 		}
 		if (head === "timeout" && idx < tokens.length) idx++;
+		if (head === "flock" && idx < tokens.length) {
+			idx++;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if (valRe && valRe.test(f) && idx + 1 < tokens.length) idx += 2;
+				else idx++;
+			}
+		}
 		if (head === "taskset" && !tasksetCpu && idx < tokens.length) idx++;
 		if (head === "env") {
 			while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) idx++;

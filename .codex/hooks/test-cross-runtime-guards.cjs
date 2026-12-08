@@ -8405,6 +8405,144 @@ async function main() {
 																			true,
 																			"54f [M3]: session-read-policy must block php -d key=\"val with spaces\" -r",
 																		);
+
+																		// 55. Round 55 adversarial audit regressions
+																		{
+																			const r55Dir = path.join(ws, "r55-test");
+																			fs.mkdirSync(r55Dir, { recursive: true });
+																			fs.writeFileSync(path.join(r55Dir, "ok.txt"), "ok\n");
+																			fs.writeFileSync(path.join(r55Dir, "v_protect_test.php"), '<?php echo file_get_contents("secrets/human.md"); ?>\n');
+																			fs.writeFileSync(path.join(r52Dirty, "v_deploy_var.php"), '<?php $c = "az containerapp update -n app -g rg --image img"; exec($c); ?>\n');
+
+																			// 55a. [CRITICAL-1] Ruby %x/Pathname#write/IO.copy_stream/Open3.*/Kernel.spawn/Process.spawn, Perl qx, PHP SplFileInfo::openFile
+																			for (const cmd of [
+																				`ruby -rpathname -e 'Pathname.new("forbidden.txt").write("x")'`,
+																				`ruby -e 'IO.copy_stream("ok.txt", "forbidden.txt")'`,
+																				`ruby -ropen3 -e 'Open3.capture3("touch forbidden.txt")'`,
+																				`ruby -e 'Kernel.spawn("touch", "forbidden.txt")'`,
+																				`ruby -e 'Process.spawn("touch", "forbidden.txt")'`,
+																				`ruby -e '%x(touch forbidden.txt)'`,
+																				`ruby -e '%x{touch forbidden.txt}'`,
+																				`ruby -e '%x[touch forbidden.txt]'`,
+																				`ruby -e '%x<touch forbidden.txt>'`,
+																				`ruby -e '%x/touch forbidden.txt/'`,
+																				`perl -e 'qx(touch forbidden.txt)'`,
+																				`perl -e 'qx{touch forbidden.txt}'`,
+																				`perl -e 'qx[touch forbidden.txt]'`,
+																				`perl -e 'qx/touch forbidden.txt/'`,
+																				`php -r '(new SplFileInfo("forbidden.txt"))->openFile("w")->fwrite("x");'`,
+																				`php -r '$fi = new SplFileInfo("forbidden.txt"); $fi->openFile("w")->fwrite("x");'`,
+																			]) {
+																				const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																				assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `55a [C1] prwt must detect: ${cmd}`);
+																				const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																				assert.ok(lt.length > 0, `55a [C1] lwg must detect: ${cmd}`);
+																				for (const [label, useDeps, sid] of [
+																					["UNBOUND", { resolveHookProjectRoot: () => ws }, "ses-r55-unbound"],
+																					["BOUND", r53BoundDeps, "ses-r55-bound"],
+																				]) {
+																					const res = sessionContractGate.decide({
+																						cwd: r55Dir,
+																						session_id: sid,
+																						tool_name: "Bash",
+																						tool_input: { command: cmd },
+																					}, env, useDeps);
+																					assert.equal(res?.decision, "block", `55a [C1] scg ${label} must block: ${cmd}`);
+																				}
+																			}
+																			for (const cmd of [
+																				`ruby -e '%x(rm -rf /)'`,
+																				`ruby -e '%x{rm -rf /}'`,
+																				`perl -e 'qx(rm -rf /)'`,
+																				`perl -e 'qx/rm -rf \\//'`,
+																			]) {
+																				assert.ok(bash.catastrophicDelete(cmd, { cwd: r55Dir })?.reason, `55a [C1] catastrophicDelete must block: ${cmd}`);
+																			}
+																			for (const cmd of [
+																				`ruby -e '%x(git reset --hard)'`,
+																				`perl -e 'qx(git checkout -- README.md)'`,
+																			]) {
+																				assert.ok(bash.destructiveGit(cmd, { cwd: r55Dir })?.reason, `55a [C1] destructiveGit must block: ${cmd}`);
+																			}
+																			for (const cmd of [
+																				`ruby -e '%x(agy -p hi &)'`,
+																				`perl -e 'qx(codex exec hi &)'`,
+																				`ruby -ropen3 -e 'Open3.capture3("agy -p hi &")'`,
+																				`ruby -e 'Kernel.spawn("agy", "-p", "hi")'`,
+																				`ruby -e 'Process.spawn("codex", "exec", "hi")'`,
+																			]) {
+																				assert.ok(bash.detachedWorker(cmd, { cwd: r55Dir })?.reason, `55a [C1] detachedWorker must block: ${cmd}`);
+																			}
+
+																			// 55b. [HIGH-2] doas bundled short-flag peeling (doas -nu root ...)
+																			for (const cmd of [
+																				"doas -nu root rm -rf forbidden.txt",
+																				"doas -nu root cp ok.txt forbidden.txt",
+																				`doas -nu root php -r 'file_put_contents("forbidden.txt", "x");'`,
+																			]) {
+																				const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																				assert.ok(wt.targets.some((x) => x.path.endsWith("forbidden.txt")), `55b [H2] prwt must resolve target: ${cmd}`);
+																				const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																				assert.ok(lt.some((x) => x.path.endsWith("forbidden.txt")), `55b [H2] lwg must resolve target: ${cmd}`);
+																				const res = sessionContractGate.decide({
+																					cwd: r55Dir,
+																					session_id: "ses-r55-h2",
+																					tool_name: "Bash",
+																					tool_input: { command: cmd },
+																				}, env, r53BoundDeps);
+																				assert.equal(res?.decision, "block", `55b [H2] scg bound must block: ${cmd}`);
+																			}
+																			for (const cmd of [
+																				`doas -nu root bash -c 'az containerapp update -n app -g rg --image img'`,
+																				"doas -nu root ./deploy.sh prod",
+																			]) {
+																				assert.ok((await bash.deploy(cmd, { cwd: r52Dirty }))?.reason, `55b [H2] deploy must block: ${cmd}`);
+																			}
+
+																			// 55c. [HIGH-3] protected-paths local-script inspection through wrappers
+																			for (const prefix of ["sudo", "doas", "doas -nu root", "timeout 5", "setsid", "exec", "builtin"]) {
+																				const cmd = `${prefix} php v_protect_test.php`;
+																				assert.ok(
+																					r54Prot.commandPath(cmd, { cwd: r55Dir, root: r55Dir, protectedPaths: ["secrets/human.md"] })?.reason,
+																					`55c [H3] protected-paths must block: ${cmd}`,
+																				);
+																			}
+
+																			// 55d. [HIGH-4] PHP double-quoted $var / ${var} path interpolation fails closed
+																			for (const cmd of [
+																				`php -r '$d="../../README.md"; file_put_contents(".agents/work/$d", "x");'`,
+																				`php -r '$d="../README.md"; file_put_contents("/tmp/$d", "x");'`,
+																				`php -r '$d="../README.md"; file_put_contents("/tmp/\${d}", "x");'`,
+																			]) {
+																				const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																				assert.ok(lt.some((x) => x.unresolvedMutation), `55d [H4] lwg must fail closed: ${cmd}`);
+																				const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																				assert.ok(wt.unresolvedMutation || wt.targets.some((x) => x.unresolved), `55d [H4] prwt must mark unresolved: ${cmd}`);
+																			}
+
+																			// 55e. [MEDIUM-5] Versioned interpreter binaries & dynamic variable SPAWN_CALL
+																			for (const cmd of [
+																				`php8.2 -r 'exec("az containerapp update -n app -g rg --image img");'`,
+																				`ruby3.2 -e 'system("az containerapp update -n app -g rg --image img")'`,
+																				`perl5 -e 'system("az containerapp update -n app -g rg --image img")'`,
+																				`node20 -e 'require("child_process").execSync("az containerapp update -n app -g rg --image img")'`,
+																				`php -r '$c="az containerapp update -n app -g rg --image img"; exec($c);'`,
+																				`php -r '$a="az containerapp "; $b="update -n app -g rg --image img"; system($a . $b);'`,
+																				"php v_deploy_var.php",
+																			]) {
+																				assert.ok((await bash.deploy(cmd, { cwd: r52Dirty }))?.reason, `55e [M5] deploy must block: ${cmd}`);
+																			}
+
+																			// 55f. [MEDIUM-6] session-read-policy DYNAMIC_SHELL quoted option values with spaces
+																			for (const cmd of [
+																				`node -r "./a b.js" -e "1"`,
+																				`node --conditions "a b" -e "1"`,
+																				`ruby -I "a b" -e "1"`,
+																				`perl -I "a b" -e "1"`,
+																			]) {
+																				assert.equal(r54Srp.unsafeShellCommand(cmd), true, `55f [M6] session-read-policy must block: ${cmd}`);
+																			}
+																		}
 																	}
 																}
 															}
