@@ -77,5 +77,17 @@ describe('Portal docs units from messenger_groups + restricted RBAC + dev folder
     expect(aliceDocRes.statusCode).toBe(404)
     const aliceTextRes = await app.inject({ method: 'GET', url: '/api/portal/text?source=adk&path=strategy/secret.md', headers: humanHeaders('alice') })
     expect(aliceTextRes.statusCode).toBe(404)
+
+    // 3. Restricted @admin must NOT classify public common/team/index.md as restricted (deploy healthcheck regression)
+    fs.mkdirSync(path.join(root, 'docs', 'common', 'team'), { recursive: true })
+    fs.mkdirSync(path.join(root, 'docs', 'admin'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'docs', 'common', 'team', 'index.md'), '# Team Index')
+    fs.writeFileSync(path.join(root, 'docs', 'admin', 'secret.md'), '# Admin Secret')
+    await mkGroup({ handle: 'admin', name: '행정', has_docs_box: true, visibility: 'restricted', members: [{ member_id: 'luke', member_kind: 'human' }] })
+
+    const hcRes = await app.inject({ method: 'GET', url: '/api/portal/doc?source=adk&path=common/team/index.md', headers: { host: '127.0.0.1:3242' } })
+    expect(hcRes.statusCode).toBe(200)
+    const adminSecretDeny = await app.inject({ method: 'GET', url: '/api/portal/doc?source=adk&path=admin/secret.md', headers: { host: '127.0.0.1:3242' } })
+    expect(adminSecretDeny.statusCode).toBe(404)
   })
 })
