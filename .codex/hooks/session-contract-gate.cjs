@@ -697,7 +697,7 @@ function parseDownloadOutputTargets(head, args) {
 	return targets;
 }
 
-const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression)\b|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|__import__|importlib)\b|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression)\b|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|__import__|importlib)\b|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
 
 function decodeDataUrlSnippet(value) {
 	const raw = String(value || "").trim();
@@ -738,18 +738,33 @@ function inlineScriptCode(tokens) {
 			if (pyBundled) { snippets.push(pyBundled[2]); continue; }
 			if (tok === "-W" || tok === "-X" || tok === "-Q" || tok === "--check-hash-based-pycs") { if (i + 1 < tokens.length) i += 1; continue; }
 		} else if (head === "node" || head === "nodejs" || head === "bun" || head === "deno") {
+			if (head === "deno" && i === 1 && tok === "eval") {
+				let evalIdx = i + 1;
+				while (evalIdx < tokens.length) {
+					const evTok = String(tokens[evalIdx] || "");
+					if (evTok === "--") { evalIdx += 1; break; }
+					if (!/^--?[a-zA-Z]/.test(evTok)) break;
+					if (/^(?:--ext|--import-map|--config|-c|--lock|--cert|--env-file|--v8-flags|--location|--seed|--preload)$/.test(evTok)) {
+						evalIdx += 2;
+					} else {
+						evalIdx += 1;
+					}
+				}
+				if (evalIdx < tokens.length) snippets.push(String(tokens[evalIdx]));
+				break;
+			}
 			if (tok === "-e" || tok === "--eval" || /^-[A-Za-z]*e$/.test(tok)) {
 				if (i + 1 < tokens.length) snippets.push(String(tokens[++i]));
 				continue;
 			}
-			const nodeBundled = tok.match(/^-([A-Za-z]*?)[eE](.+)$/);
-			if (nodeBundled) { snippets.push(nodeBundled[2]); continue; }
-			if (tok === "-p" || tok === "--print") {
-				if (i + 1 < tokens.length && !String(tokens[i + 1] || "").startsWith("-")) {
+			if (tok === "-p" || tok === "--print" || /^-[A-Za-z]*p$/.test(tok)) {
+				if (i + 1 < tokens.length && !/^--?[a-zA-Z]/.test(String(tokens[i + 1] || ""))) {
 					snippets.push(String(tokens[++i]));
 				}
 				continue;
 			}
+			const nodeBundled = tok.match(/^-([A-Za-z]*?)[eE](.+)$/);
+			if (nodeBundled) { snippets.push(nodeBundled[2]); continue; }
 			if (tok.startsWith("--eval=")) { snippets.push(tok.slice("--eval=".length)); continue; }
 			if (tok.startsWith("--print=")) { snippets.push(tok.slice("--print=".length)); continue; }
 			const loaderPrefix = NODE_LOADER_EQUALS_PREFIXES.find((prefix) => tok.startsWith(prefix));
@@ -1297,6 +1312,14 @@ const DANGEROUS_INJECTION_ENV_VARS = new Set([
 	"GIT_EDITOR",
 	"GIT_SEQUENCE_EDITOR",
 	"GIT_ASKPASS",
+	"GIT_CONFIG_PARAMETERS",
+	"GIT_CONFIG_COUNT",
+	"GIT_CONFIG",
+	"GIT_CONFIG_GLOBAL",
+	"GIT_CONFIG_SYSTEM",
+	"GIT_INDEX_FILE",
+	"GIT_DIR",
+	"GIT_WORK_TREE",
 ]);
 
 const ENV_DECLARE_HEADS = new Set(["export", "declare", "typeset"]);
@@ -1433,7 +1456,7 @@ function commitCarriesDeletion(statement, cwd) {
 	const commitOptsWithValue = new Set([
 		"-m", "--message", "-F", "--file", "-C", "--reuse-message", "-c", "--reedit-message",
 		"--fixup", "--squash", "-t", "--template", "--author", "--date", "--cleanup",
-		"-u", "--untracked-files", "-S", "--gpg-sign", "--trailer", "--pathspec-from-file",
+		"--trailer", "--pathspec-from-file",
 	]);
 	let commitAll = false;
 	let pathspecFromFile = false;
@@ -1445,7 +1468,7 @@ function commitCarriesDeletion(statement, cwd) {
 			if (word === "--") { afterDoubleDash = true; continue; }
 			if (word === "--all" || /^-[A-Za-z]*a[A-Za-z]*$/.test(word)) {
 				commitAll = true;
-				if (/^-[A-Za-z]*[mFCcuS]$/.test(word)) j += 1;
+				if (/^-[A-Za-z]*[mFCc]$/.test(word)) j += 1;
 				continue;
 			}
 			if (word === "--pathspec-from-file") { pathspecFromFile = true; j += 1; continue; }
@@ -1981,12 +2004,7 @@ function hasShellWordQuoteSplice(command) {
 	return quote !== null || trailingEscape;
 }
 
-function shellPolicyCommand(command) {
-	const source = String(command || "");
-	// Backslash is a path separator rather than a word escape in native
-	// PowerShell. For POSIX-style shell input, remove unquoted escapes so policy
-	// checks see the command Bash will actually execute (r\\m -> rm).
-	if (/^\s*(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\b/i.test(source)) return source;
+function unescapePosixSegment(source) {
 	let result = "";
 	let quote = null;
 	for (let index = 0; index < source.length; ) {
@@ -2011,6 +2029,37 @@ function shellPolicyCommand(command) {
 		index = step.nextIndex;
 	}
 	return result;
+}
+
+function shellPolicyCommand(command) {
+	const source = String(command || "");
+	// Backslash is a path separator rather than a word escape in native
+	// PowerShell. Apply POSIX backslash unescaping per statement so a leading
+	// powershell/pwsh segment does not disable unescaping on subsequent statements.
+	let out = "";
+	let segStart = 0;
+	let quote = null;
+	const flushSegment = (end) => {
+		const segment = source.slice(segStart, end);
+		if (!segment) return;
+		if (/^\s*(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)(?:\s|$)/i.test(segment)) {
+			out += segment;
+		} else {
+			out += unescapePosixSegment(segment);
+		}
+	};
+	for (let index = 0; index < source.length; ) {
+		const step = stepShellQuoteState(source, index, quote);
+		quote = step.quote;
+		if (step.kind === "unquoted-char" && ";\n|&".includes(source[index])) {
+			flushSegment(index);
+			out += source[index];
+			segStart = step.nextIndex;
+		}
+		index = step.nextIndex;
+	}
+	flushSegment(source.length);
+	return out;
 }
 
 function unboundGitMutationAllowed(command, cwd) {
@@ -2516,14 +2565,19 @@ function checkGcsGuard(command, cwd, env = process.env) {
 function decide(data = {}, env = process.env, dependencies = {}) {
 	const resolveHookProjectRoot = dependencies.resolveHookProjectRoot || sessionContract.resolveHookProjectRoot;
 	const resolveSessionContract = dependencies.resolveSessionContract || sessionContract.resolveSessionContract;
-	let cwd;
-	try { cwd = resolveHookProjectRoot(data.cwd || process.cwd(), env) || data.cwd || process.cwd(); }
+	const rawCwd = data.cwd || process.cwd();
+	let projectRoot;
+	try { projectRoot = resolveHookProjectRoot(rawCwd, env); }
 	catch (error) { return { decision: "block", reason: `⛔ [HARNESS] ${error.code || "inherited_project_root_invalid"}` }; }
+	const cwd = projectRoot && !sessionContract.inside(physicalPath(projectRoot), physicalPath(rawCwd))
+		? projectRoot
+		: rawCwd;
+	const rootCwd = projectRoot || cwd;
 	const sessionId = data.session_id || null;
 	const toolName = data.tool_name || "";
 	const toolInput = data.tool_input || {};
 	const harnessOff = HARNESS_ENV_VARS.some((name) => HARNESS_OFF.has((env[name] || "").trim().toLowerCase()))
-		|| Boolean(harnessSwitch.findHarnessMarker({ cwd, configDirs: HARNESS_CONFIG_DIRS }));
+		|| Boolean(harnessSwitch.findHarnessMarker({ cwd: rootCwd, configDirs: HARNESS_CONFIG_DIRS }));
 	const normTool = normalizedToolName(toolName);
 	let deferredDeployBlock = null;
 	if (normTool === "shell") {
@@ -2596,7 +2650,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 			if (targetProdGw && targetProdGw.block) return { decision: "block", reason: targetProdGw.block };
 		}
 		if (harnessOff) return null;
-		const designUnlockFile = path.join(cwd, ".claude", "design-doc-unlock");
+		const designUnlockFile = path.join(rootCwd, ".claude", "design-doc-unlock");
 		const directDesign = editPolicies.designDoc({ ...data, cwd, tool_input: toolInput }, { unlockFile: designUnlockFile });
 		if (directDesign && directDesign.block) return { decision: "block", reason: directDesign.block };
 		for (const target of fileMutationTargets(toolInput)) {
@@ -2684,7 +2738,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		}
 	}
 
-	const resolution = resolveSessionContract({ cwd, sessionId });
+	const resolution = resolveSessionContract({ cwd: rootCwd, sessionId });
 	// A derived worker already has a verified, parent-owned contract. It must
 	// never replace that authority by bootstrapping an explicit child contract.
 	if (resolution.reason !== "derived_delegation_verified" && bootstrapMutationAllowed(toolName, toolInput, cwd, sessionId)) return deferredDeployBlock;

