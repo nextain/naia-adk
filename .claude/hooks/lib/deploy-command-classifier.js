@@ -110,6 +110,9 @@ function gateScanBalancedRubyInterp(src, startIdx) {
 	for (; i < src.length && depth > 0; i++) {
 		const ch = src[i];
 		if (ch === "\\" && i + 1 < src.length) { i++; continue; }
+		if (ch === "#") { while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++; continue; }
+		if (ch === "%") { const pct = gateScanRubyPercent(src, i); if (pct) { i = pct.end; continue; } }
+		if (ch === "/") { const reEnd = gateScanRubyRegex(src, i); if (reEnd !== null) { i = reEnd; continue; } }
 		if (ch === "'" || ch === '"') {
 			const q = ch;
 			for (i++; i < src.length; i++) {
@@ -125,11 +128,16 @@ function gateScanBalancedRubyInterp(src, startIdx) {
 	return i - 1;
 }
 function gateScanRubyPercent(src, idx) {
-	if (src[idx] !== "%" || (idx > 0 && /[\w$]/.test(src[idx - 1]))) return null;
-	let type = "", delimPos = idx + 1;
+	if (src[idx] !== "%" || (idx > 0 && /[\w$\)\]"']/.test(src[idx - 1]))) return null;
+	let type = "", delimPos = idx + 1, bareNonPaired = false;
 	if (delimPos < src.length && "qQrRwWiIsx".includes(src[delimPos])) { type = src[delimPos]; delimPos++; }
 	else if (delimPos < src.length && GATE_RUBY_PAIRS[src[delimPos]]) { type = ""; }
-	else return null;
+	else if (delimPos < src.length && /[^\w\s\\]/.test(src[delimPos]) && src[delimPos] !== "=") {
+		const oc = src[delimPos];
+		if ((oc === "+" || oc === "-") && delimPos + 1 < src.length && /\d/.test(src[delimPos + 1])) return null;
+		type = "";
+		bareNonPaired = true;
+	} else return null;
 	if (delimPos >= src.length) return null;
 	const open = src[delimPos];
 	if (!GATE_RUBY_PAIRS[open] && (!/[^\w\s\\]/.test(open) || open === "=")) return null;
@@ -137,7 +145,7 @@ function gateScanRubyPercent(src, idx) {
 	const paired = Boolean(GATE_RUBY_PAIRS[open]);
 	const interpolates = type === "" || "QrWIx".includes(type);
 	const interps = [];
-	let depth = 1, j = delimPos + 1;
+	let depth = 1, j = delimPos + 1, closed = false;
 	for (; j < src.length; j++) {
 		const ch = src[j];
 		if (ch === "\\" && j + 1 < src.length) { j++; continue; }
@@ -148,9 +156,35 @@ function gateScanRubyPercent(src, idx) {
 			continue;
 		}
 		if (paired && ch === open) { depth++; continue; }
-		if (ch === close) { if (--depth === 0) break; }
+		if (ch === close) { if (--depth === 0) { closed = true; break; } }
 	}
+	if (bareNonPaired && !closed) return null;
 	return { end: j < src.length ? j : src.length - 1, type, interps };
+}
+function gateScanRubyRegex(src, idx, interpsOut = null) {
+	if (src[idx] !== "/") return null;
+	const next = src[idx + 1];
+	if (!next || next === "/" || next === "*" || next === "=" || next === " " || next === "\t" || next === "\n" || next === "\r") return null;
+	if (idx > 0 && /[A-Za-z0-9_$\)\]]/.test(src[idx - 1])) return null;
+	let inClass = false;
+	for (let j = idx + 1; j < src.length; j++) {
+		const ch = src[j];
+		if (ch === "\\" && j + 1 < src.length) { j++; continue; }
+		if (ch === "#" && src[j + 1] === "{") {
+			const endBrace = gateScanBalancedRubyInterp(src, j + 1);
+			if (interpsOut) interpsOut.push(src.slice(j + 2, endBrace));
+			j = endBrace;
+			continue;
+		}
+		if (ch === "\n" || ch === "\r") return null;
+		if (ch === "[") { inClass = true; continue; }
+		if (ch === "]") { inClass = false; continue; }
+		if (ch === "/" && !inClass) {
+			while (j + 1 < src.length && /[a-z]/i.test(src[j + 1])) j++;
+			return j;
+		}
+	}
+	return null;
 }
 function gateExtractRubyInterpolations(code, depth = 0) {
 	if (depth > 5) return [];
@@ -167,15 +201,14 @@ function gateExtractRubyInterpolations(code, depth = 0) {
 				continue;
 			}
 		}
-		if (ch === "/" && src[i + 1] && src[i + 1] !== "/" && src[i + 1] !== "*" && src[i + 1] !== "=" && src[i + 1] !== " " && src[i + 1] !== "\t" && (i === 0 || !/[A-Za-z0-9_$\)\]]/.test(src[i - 1]))) {
-			let inClass = false, closedAt = -1;
-			for (let j = i + 1; j < src.length && src[j] !== "\n" && src[j] !== "\r"; j++) {
-				if (src[j] === "\\" && j + 1 < src.length) { j++; continue; }
-				if (src[j] === "[") { inClass = true; continue; }
-				if (src[j] === "]") { inClass = false; continue; }
-				if (src[j] === "/" && !inClass) { closedAt = j; break; }
+		if (ch === "/") {
+			const reInterps = [];
+			const reEnd = gateScanRubyRegex(src, i, reInterps);
+			if (reEnd !== null) {
+				for (const expr of reInterps) { found.push(expr); found.push(...gateExtractRubyInterpolations(expr, depth + 1)); }
+				i = reEnd;
+				continue;
 			}
-			if (closedAt >= 0) { i = closedAt; continue; }
 		}
 		if (ch === "'") {
 			for (i++; i < src.length; i++) {
@@ -427,10 +460,11 @@ function gateInlineCode(argv, state = {}) {
 					perlSnippets.push(code);
 					break;
 				}
-				if ("IMmDxC".includes(ch)) {
+				if ("IMm".includes(ch)) {
 					if (j + 1 >= a.length) i++;
 					break;
 				}
+				if ("CDx".includes(ch)) break;
 				if (ch === "0") {
 					while (j + 1 < a.length && /[0-7]/.test(a[j + 1])) j++;
 					continue;

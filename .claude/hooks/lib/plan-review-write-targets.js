@@ -276,6 +276,18 @@ function scanBalancedRubyInterp(src, startIdx) {
 	for (; i < src.length && depth > 0; i++) {
 		const ch = src[i];
 		if (ch === "\\" && i + 1 < src.length) { i++; continue; }
+		if (ch === "#") {
+			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
+			continue;
+		}
+		if (ch === "%") {
+			const pct = scanRubyPercentLiteral(src, i);
+			if (pct) { i = pct.end; continue; }
+		}
+		if (ch === "/") {
+			const reEnd = scanRubyRegexLiteral(src, i);
+			if (reEnd !== null) { i = reEnd; continue; }
+		}
 		if (ch === "'" || ch === '"') {
 			const q = ch;
 			for (i++; i < src.length; i++) {
@@ -294,14 +306,20 @@ function scanBalancedRubyInterp(src, startIdx) {
 	return i - 1;
 }
 function scanRubyPercentLiteral(src, idx) {
-	if (src[idx] !== "%" || (idx > 0 && /[\w$]/.test(src[idx - 1]))) return null;
+	if (src[idx] !== "%" || (idx > 0 && /[\w$\)\]"']/.test(src[idx - 1]))) return null;
 	let type = "";
 	let delimPos = idx + 1;
+	let bareNonPaired = false;
 	if (delimPos < src.length && "qQrRwWiIsx".includes(src[delimPos])) {
 		type = src[delimPos];
 		delimPos++;
 	} else if (delimPos < src.length && RUBY_DELIM_PAIRS[src[delimPos]]) {
 		type = "";
+	} else if (delimPos < src.length && /[^\w\s\\]/.test(src[delimPos]) && src[delimPos] !== "=") {
+		const oc = src[delimPos];
+		if ((oc === "+" || oc === "-") && delimPos + 1 < src.length && /\d/.test(src[delimPos + 1])) return null;
+		type = "";
+		bareNonPaired = true;
 	} else {
 		return null;
 	}
@@ -314,6 +332,7 @@ function scanRubyPercentLiteral(src, idx) {
 	const interps = [];
 	let depth = 1;
 	let j = delimPos + 1;
+	let closed = false;
 	for (; j < src.length; j++) {
 		const ch = src[j];
 		if (ch === "\\" && j + 1 < src.length) { j++; continue; }
@@ -324,11 +343,12 @@ function scanRubyPercentLiteral(src, idx) {
 			continue;
 		}
 		if (paired && ch === open) { depth++; continue; }
-		if (ch === close) { if (--depth === 0) break; }
+		if (ch === close) { if (--depth === 0) { closed = true; break; } }
 	}
+	if (bareNonPaired && !closed) return null;
 	return { end: j < src.length ? j : src.length - 1, type, interps };
 }
-function scanRubyRegexLiteral(src, idx) {
+function scanRubyRegexLiteral(src, idx, interpsOut = null) {
 	if (src[idx] !== "/") return null;
 	const next = src[idx + 1];
 	if (!next || next === "/" || next === "*" || next === "=" || next === " " || next === "\t" || next === "\n" || next === "\r") return null;
@@ -336,8 +356,14 @@ function scanRubyRegexLiteral(src, idx) {
 	let inClass = false;
 	for (let j = idx + 1; j < src.length; j++) {
 		const ch = src[j];
-		if (ch === "\n" || ch === "\r") return null;
 		if (ch === "\\" && j + 1 < src.length) { j++; continue; }
+		if (ch === "#" && src[j + 1] === "{") {
+			const endBrace = scanBalancedRubyInterp(src, j + 1);
+			if (interpsOut) interpsOut.push(src.slice(j + 2, endBrace));
+			j = endBrace;
+			continue;
+		}
+		if (ch === "\n" || ch === "\r") return null;
 		if (ch === "[") { inClass = true; continue; }
 		if (ch === "]") { inClass = false; continue; }
 		if (ch === "/" && !inClass) {
@@ -369,8 +395,16 @@ function extractRubyInterpolations(code, depth = 0) {
 			}
 		}
 		if (ch === "/") {
-			const reEnd = scanRubyRegexLiteral(src, i);
-			if (reEnd !== null) { i = reEnd; continue; }
+			const reInterps = [];
+			const reEnd = scanRubyRegexLiteral(src, i, reInterps);
+			if (reEnd !== null) {
+				for (const expr of reInterps) {
+					found.push(expr);
+					found.push(...extractRubyInterpolations(expr, depth + 1));
+				}
+				i = reEnd;
+				continue;
+			}
 		}
 		if (ch === "'") {
 			for (i++; i < src.length; i++) {
@@ -402,6 +436,9 @@ function isRubyFileOpenWriteArgs(trailingArgs, evFn) {
 	if (/\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND|(?:File::(?:Constants::)?)?(?:WRONLY|RDWR|CREAT|TRUNC|APPEND))\b/.test(restArgs)) return true;
 	const roConstRe = /^(?:(?:::)?File::(?:Constants::)?)?(?:RDONLY|BINARY|NONBLOCK|NOCTTY|SYNC|DSYNC|RSYNC)(?:\s*\|\s*(?:(?:::)?File::(?:Constants::)?)?(?:RDONLY|BINARY|NONBLOCK|NOCTTY|SYNC|DSYNC|RSYNC))*$/;
 	const roKwRe = /^(?:(?:encoding|external_encoding|internal_encoding|autoclose|binmode|textmode|newline|universal_newline|crlf_newline|cr_newline|invalid|undef|replace|fallback|xml|perm)\s*:|(?::(?:encoding|external_encoding|internal_encoding|autoclose|binmode|textmode|newline|universal_newline|crlf_newline|cr_newline|invalid|undef|replace|fallback|xml|perm)|['"](?:encoding|external_encoding|internal_encoding|autoclose|binmode|textmode|newline|universal_newline|crlf_newline|cr_newline|invalid|undef|replace|fallback|xml|perm)['"])\s*=>)/;
+	const zeroIntRe = /^0(?:[xXoObB]0+|_0+)*$/;
+	const anyIntRe = /^(?:0[xXoObB][0-9a-fA-F_]+|\d[\d_]*)$/;
+	let posIdx = 0;
 	for (let idx = 0; idx < trailingArgs.length; idx++) {
 		const trimmed = trailingArgs[idx].trim();
 		if (!trimmed) continue;
@@ -418,10 +455,11 @@ function isRubyFileOpenWriteArgs(trailingArgs, evFn) {
 				if (/[wax+c]/.test(evVal)) return true;
 				continue;
 			}
-			if (roConstRe.test(val) || /^(?:true|false|null|nil|\d+)$/i.test(val)) continue;
+			if (roConstRe.test(val) || /^(?:true|false|null|nil)$/i.test(val) || zeroIntRe.test(val)) continue;
 			return true;
 		}
 		if (roKwRe.test(trimmed)) continue;
+		const curPos = posIdx++;
 		const unq = unquoteStr(trimmed);
 		if (unq !== null) {
 			if (/[wax+c]/.test(unq)) return true;
@@ -432,7 +470,8 @@ function isRubyFileOpenWriteArgs(trailingArgs, evFn) {
 			if (/[wax+c]/.test(evVal)) return true;
 			continue;
 		}
-		if (roConstRe.test(trimmed) || /^(?:true|false|null|nil|\d+)$/i.test(trimmed)) continue;
+		if (roConstRe.test(trimmed) || /^(?:true|false|null|nil)$/i.test(trimmed) || zeroIntRe.test(trimmed)) continue;
+		if (curPos >= 1 && anyIntRe.test(trimmed)) continue;
 		return true;
 	}
 	return false;
@@ -687,7 +726,7 @@ function scriptWrites(text, opts = {}) {
 					if (ev(0) === null || (args.length >= 2 && !/^\s*(?:\[|array\s*\()/i.test(args[1])) || /(?<!\\)\$[A-Za-z_{]/.test(args.join(","))) {
 						hasUnresolvedWrite = true;
 					}
-				} else if (ev(0) === null || /(?<!\\)\$[A-Za-z_{]|#[{@$]/.test(args[0] || "")) {
+				} else if (!args.length || args.some((a, idx) => ev(idx) === null || /(?<!\\)\$[A-Za-z_{]|#[{@$]/.test(a || ""))) {
 					hasUnresolvedWrite = true;
 				}
 			} else if (call.fn === "File.write" || call.fn === "File.binwrite" || call.fn === "IO.write" || call.fn === "IO.binwrite" || call.fn === "File.delete" || call.fn === "File.unlink") {
@@ -874,7 +913,7 @@ function scriptWrites(text, opts = {}) {
 				if (isInsideQuote(line, em.index)) continue;
 				const uTail = scanUnparenTail(line, em.index + em[0].length).trim();
 				const uArgs = splitTopLevel(uTail, ",");
-				if (!uArgs.length || evalScriptExpr(uArgs[0], vars) === null || /(?<!\\)\$[A-Za-z_{]|#[{@$]/.test(uArgs[0] || "")) {
+				if (!uArgs.length || uArgs.some((a) => evalScriptExpr(a, vars) === null || /(?<!\\)\$[A-Za-z_{]|#[{@$]/.test(a || ""))) {
 					hasUnresolvedWrite = true;
 				}
 			}

@@ -462,6 +462,11 @@ function extractScriptCommandArg(tokens, startIdx) {
 
 const {
 	PASSTHROUGH_PIPE_FILTERS,
+	NODE_VALUE_FLAGS,
+	parseNpmRunner,
+	readPreloadScriptBody,
+	extractRubyInterpolations,
+	stripScriptComments,
 	unescapePrintfText,
 	formatPrintfPayload,
 	extractMutatingFilterPayload,
@@ -688,76 +693,15 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 					}
 					break;
 				}
-			} else if (head === "npx" || head === "bunx" || head === "pnpx") {
-				let k = i + 1;
-				let callCmd = null;
-				while (k < tokens.length && tokens[k].startsWith("-")) {
-					const fl = tokens[k];
-					if (fl === "--") { k++; break; }
-					if ((fl === "-c" || fl === "--call" || /^-(?!-)[A-Za-z]*c$/.test(fl)) && k + 1 < tokens.length) {
-						callCmd = tokens[k + 1];
-						k += 2;
-						continue;
-					}
-					if (fl.startsWith("--call=")) {
-						callCmd = fl.slice("--call=".length);
-						k++;
-						continue;
-					}
-					if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(fl) && k + 1 < tokens.length) { k += 2; continue; }
-					k++;
-				}
-				if (callCmd !== null) {
-					out.push(...collectClausesWithChdir(callCmd, clauseChdir, depth + 1, baseCwd));
-					break;
-				}
-				if (k < tokens.length) {
-					out.push(...collectClausesWithChdir(tokens.slice(k).map(quoteShell).join(" "), clauseChdir, depth + 1, baseCwd));
-					break;
-				}
-			} else if (head === "npm") {
-				let k = i + 1;
-				let callCmd = null;
-				while (k < tokens.length && tokens[k].startsWith("-")) {
-					const fl = tokens[k];
-					if (fl === "--") { k = tokens.length; break; }
-					if ((fl === "-c" || fl === "--call" || /^-(?!-)[A-Za-z]*c$/.test(fl)) && k + 1 < tokens.length) {
-						callCmd = tokens[k + 1];
-						k += 2;
-						continue;
-					}
-					if (fl.startsWith("--call=")) {
-						callCmd = fl.slice("--call=".length);
-						k++;
-						continue;
-					}
-					if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(fl) && k + 1 < tokens.length) { k += 2; continue; }
-					k++;
-				}
-				if (k < tokens.length && (tokens[k] === "exec" || tokens[k] === "x")) {
-					k++;
-					while (k < tokens.length && tokens[k].startsWith("-")) {
-						const fl = tokens[k];
-						if (fl === "--") { k++; break; }
-						if ((fl === "-c" || fl === "--call" || /^-(?!-)[A-Za-z]*c$/.test(fl)) && k + 1 < tokens.length) {
-							callCmd = tokens[k + 1];
-							k += 2;
-							continue;
-						}
-						if (fl.startsWith("--call=")) {
-							callCmd = fl.slice("--call=".length);
-							k++;
-							continue;
-						}
-						if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(fl) && k + 1 < tokens.length) { k += 2; continue; }
-						k++;
-					}
-					if (callCmd !== null) {
-						out.push(...collectClausesWithChdir(callCmd, clauseChdir, depth + 1, baseCwd));
+			} else if (head === "npx" || head === "bunx" || head === "pnpx" || head === "npm") {
+				const parsed = parseNpmRunner(tokens, i + 1, head === "npm");
+				if (parsed.isExec) {
+					if (parsed.callCmd !== null) {
+						out.push(...collectClausesWithChdir(parsed.callCmd, clauseChdir, depth + 1, baseCwd));
 						break;
 					}
-					if (k < tokens.length) {
-						out.push(...collectClausesWithChdir(tokens.slice(k).map(quoteShell).join(" "), clauseChdir, depth + 1, baseCwd));
+					if (parsed.nextIdx < tokens.length) {
+						out.push(...collectClausesWithChdir(tokens.slice(parsed.nextIdx).map(quoteShell).join(" "), clauseChdir, depth + 1, baseCwd));
 						break;
 					}
 				}
@@ -963,47 +907,65 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 				}
 				break;
 			} else if (/^(?:node(?:\d+(?:\.\d+)*)?|nodejs|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i.test(head)) {
-				let codeStr = null;
+				const snippets = [];
+				let sawInlineOrScript = false;
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
 					if (fl === "--") {
-						if (!codeStr && k + 1 < tokens.length) {
+						if (!sawInlineOrScript && k + 1 < tokens.length) {
 							const body = readShellInputFile(tokens[k + 1], clauseChdir ? [clauseChdir] : [], baseCwd);
-							if (body) codeStr = body;
+							if (body) snippets.push(body);
 						}
 						break;
 					}
 					if (/^\d*(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(fl)) { k++; continue; }
 					if (/^\d*(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)/.test(fl)) continue;
-					if (/^(?:-r|--require|--import|--loader|--experimental-loader|--conditions|-C|--env-file|--env-file-if-exists|--redirect-warnings|--diagnostic-dir|--title|--unhandled-rejections|--max-http-header-size|--input-type|--openssl-config|--inspect-port|--tsconfig|-P|--project)$/.test(fl)) {
+					if (/^(?:-r|--require|--import|--loader|--experimental-loader|--preload)$/.test(fl) && k + 1 < tokens.length) {
+						const reqBody = readPreloadScriptBody(tokens[++k], clauseChdir ? [clauseChdir] : [], baseCwd, readShellInputFile);
+						if (reqBody) snippets.push(reqBody);
+						continue;
+					}
+					if (/^(?:--require|--import|--loader|--experimental-loader|--preload)=/.test(fl)) {
+						const reqBody = readPreloadScriptBody(fl.slice(fl.indexOf("=") + 1), clauseChdir ? [clauseChdir] : [], baseCwd, readShellInputFile);
+						if (reqBody) snippets.push(reqBody);
+						continue;
+					}
+					if (NODE_VALUE_FLAGS.has(fl)) {
 						k++;
 						continue;
 					}
 					if (fl === "-e" || fl === "--eval" || fl === "-p" || fl === "--print") {
-						codeStr = k + 1 < tokens.length ? tokens[k + 1] : null;
-						break;
+						if (k + 1 < tokens.length) snippets.push(tokens[++k]);
+						sawInlineOrScript = true;
+						continue;
 					}
 					if (fl.startsWith("--eval=")) {
-						codeStr = fl.slice("--eval=".length);
-						break;
+						snippets.push(fl.slice("--eval=".length));
+						sawInlineOrScript = true;
+						continue;
 					}
 					if (fl.startsWith("--print=")) {
-						codeStr = fl.slice("--print=".length);
-						break;
+						snippets.push(fl.slice("--print=".length));
+						sawInlineOrScript = true;
+						continue;
 					}
-					const shortE = fl.match(/^-(?!-)[A-Za-df-oq-z]*[ep]([\s\S]*)$/);
+					const shortE = fl.match(/^-(?!-)[A-Za-df-oq-z]*[ep]+([\s\S]*)$/);
 					if (shortE) {
-						codeStr = shortE[1] || (k + 1 < tokens.length ? tokens[k + 1] : null);
-						break;
+						const codePart = shortE[1] || (k + 1 < tokens.length ? tokens[++k] : null);
+						if (codePart) snippets.push(codePart);
+						sawInlineOrScript = true;
+						continue;
 					}
 					if (!fl.startsWith("-")) {
-						const body = readShellInputFile(fl, clauseChdir ? [clauseChdir] : [], baseCwd);
-						if (body) codeStr = body;
+						if (!sawInlineOrScript) {
+							const body = readShellInputFile(fl, clauseChdir ? [clauseChdir] : [], baseCwd);
+							if (body) snippets.push(body);
+						}
 						break;
 					}
 				}
-				if (codeStr) {
-					const extracted = extractScriptHeredocCommands(codeStr);
+				if (snippets.length) {
+					const extracted = extractScriptHeredocCommands(snippets.join("\n"), { lang: "js" });
 					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1, baseCwd));
 				}
 				break;
@@ -1100,9 +1062,30 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 								else if (k + 1 < tokens.length) snippets.push(tokens[++k]);
 								break;
 							}
-							if ((isRubyHead ? "EIrCFKx" : "IMmDxC").includes(ch)) {
-								if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
-								break;
+							if (isRubyHead) {
+								if (ch === "C") {
+									const dirArg = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[++k] : "");
+									if (dirArg) clauseChdir = clauseChdir ? path.resolve(clauseChdir, dirArg) : dirArg;
+									break;
+								}
+								if (ch === "r") {
+									const reqArg = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[++k] : "");
+									if (reqArg) {
+										const reqBody = readPreloadScriptBody(reqArg, clauseChdir ? [clauseChdir] : [], baseCwd, readShellInputFile, [".rb"]);
+										if (reqBody) snippets.push(reqBody);
+									}
+									break;
+								}
+								if ("EIFKx".includes(ch)) {
+									if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
+									break;
+								}
+							} else {
+								if ("IMm".includes(ch)) {
+									if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
+									break;
+								}
+								if ("CDx".includes(ch)) break;
 							}
 						}
 						continue;
@@ -1114,7 +1097,7 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 					}
 				}
 				if (snippets.length) {
-					const extracted = extractScriptHeredocCommands(snippets.join("\n"));
+					const extracted = extractScriptHeredocCommands(snippets.join("\n"), { lang: isRubyHead ? "ruby" : "hash" });
 					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1, baseCwd));
 				}
 				break;
@@ -1176,48 +1159,76 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 				}
 				break;
 			} else if (/^bun(?:\.exe)?$/i.test(head)) {
-				let codeStr = null;
+				const snippets = [];
+				let sawInlineOrScript = false;
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
 					if (fl === "--") {
-						if (!codeStr && k + 1 < tokens.length) {
+						if (!sawInlineOrScript && k + 1 < tokens.length) {
 							const body = readShellInputFile(tokens[k + 1], clauseChdir ? [clauseChdir] : [], baseCwd);
-							if (body) codeStr = body;
+							if (body) snippets.push(body);
 						}
 						break;
 					}
 					if (/^\d*(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(fl)) { k++; continue; }
 					if (/^\d*(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)/.test(fl)) continue;
-					if (/^(?:--config|-c|--cwd|--env-file|--preload|-r|--conditions|--tsconfig-override|--define|-d|--loader|--port|--user-agent|--origin)$/.test(fl)) {
+					if (/^(?:--preload|-r)$/.test(fl) && k + 1 < tokens.length) {
+						const reqBody = readPreloadScriptBody(tokens[++k], clauseChdir ? [clauseChdir] : [], baseCwd, readShellInputFile);
+						if (reqBody) snippets.push(reqBody);
+						continue;
+					}
+					if (fl.startsWith("--preload=")) {
+						const reqBody = readPreloadScriptBody(fl.slice("--preload=".length), clauseChdir ? [clauseChdir] : [], baseCwd, readShellInputFile);
+						if (reqBody) snippets.push(reqBody);
+						continue;
+					}
+					if (fl === "--cwd" && k + 1 < tokens.length) {
+						const dirArg = tokens[++k];
+						if (dirArg) clauseChdir = clauseChdir ? path.resolve(clauseChdir, dirArg) : dirArg;
+						continue;
+					}
+					if (fl.startsWith("--cwd=")) {
+						const dirArg = fl.slice("--cwd=".length);
+						if (dirArg) clauseChdir = clauseChdir ? path.resolve(clauseChdir, dirArg) : dirArg;
+						continue;
+					}
+					if (/^(?:--config|-c|--env-file|--conditions|--tsconfig-override|--define|-d|--loader|--port|--user-agent|--origin)$/.test(fl)) {
 						k++;
 						continue;
 					}
 					if (fl === "-e" || fl === "--eval" || fl === "-p" || fl === "--print") {
-						codeStr = k + 1 < tokens.length ? tokens[k + 1] : null;
-						break;
+						if (k + 1 < tokens.length) snippets.push(tokens[++k]);
+						sawInlineOrScript = true;
+						continue;
 					}
 					if (fl.startsWith("--eval=")) {
-						codeStr = fl.slice("--eval=".length);
-						break;
+						snippets.push(fl.slice("--eval=".length));
+						sawInlineOrScript = true;
+						continue;
 					}
 					if (fl.startsWith("--print=")) {
-						codeStr = fl.slice("--print=".length);
-						break;
+						snippets.push(fl.slice("--print=".length));
+						sawInlineOrScript = true;
+						continue;
 					}
-					const shortE = fl.match(/^-(?!-)[A-Za-df-oq-z]*[ep]([\s\S]*)$/);
+					const shortE = fl.match(/^-(?!-)[A-Za-df-oq-z]*[ep]+([\s\S]*)$/);
 					if (shortE) {
-						codeStr = shortE[1] || (k + 1 < tokens.length ? tokens[k + 1] : null);
-						break;
+						const codePart = shortE[1] || (k + 1 < tokens.length ? tokens[++k] : null);
+						if (codePart) snippets.push(codePart);
+						sawInlineOrScript = true;
+						continue;
 					}
 					if (fl === "run") continue;
 					if (!fl.startsWith("-")) {
-						const body = readShellInputFile(fl, clauseChdir ? [clauseChdir] : [], baseCwd);
-						if (body) codeStr = body;
+						if (!sawInlineOrScript) {
+							const body = readShellInputFile(fl, clauseChdir ? [clauseChdir] : [], baseCwd);
+							if (body) snippets.push(body);
+						}
 						break;
 					}
 				}
-				if (codeStr) {
-					const extracted = extractScriptHeredocCommands(codeStr);
+				if (snippets.length) {
+					const extracted = extractScriptHeredocCommands(snippets.join("\n"), { lang: "js" });
 					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1, baseCwd));
 				}
 				break;
@@ -2120,70 +2131,87 @@ function isHeredocExecClause(tokens) {
 	return null;
 }
 
-function extractScriptHeredocCommands(body) {
-	let code = String(body || "");
-	{
-		let stripped = "";
-		let qc = "";
-		for (let ci = 0; ci < code.length; ci++) {
-			const ch = code[ci];
-			if (qc) {
-				stripped += ch;
-				if (ch === "\\" && ci + 1 < code.length) { stripped += code[++ci]; continue; }
-				if (ch === qc) qc = "";
-				continue;
-			}
-			if (ch === "'" || ch === '"' || ch === "`") { qc = ch; stripped += ch; continue; }
-			if (ch === "#") {
-				while (ci < code.length && code[ci] !== "\n" && code[ci] !== "\r") ci++;
-				if (ci < code.length) stripped += code[ci];
-				continue;
-			}
-			stripped += ch;
+function extractScriptHeredocCommands(body, opts = {}) {
+	const lang = (opts && opts.lang) || "unknown";
+	const raw = String(body || "");
+	const isRuby = lang === "ruby" || lang === "unknown";
+	const isHashCommentLang = lang !== "js";
+	const stripJsComments = lang === "js" || lang === "unknown";
+	const chunks = [raw];
+	if (isRuby) {
+		for (const expr of extractRubyInterpolations(raw)) {
+			if (expr) chunks.push(expr);
 		}
-		code = stripped;
-	}
-	let prev = "";
-	for (let pass = 0; pass < 6 && code !== prev; pass++) {
-		prev = code;
-		code = code
-			.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*(?:[+.]\s*)?'([^'\\]*(?:\\.[^'\\]*)*)'/g, "'$1$2'")
-			.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*(?:[+.]\s*)?"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
-			.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*[+.]\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
-			.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*[+.]\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1$2"');
 	}
 	const commands = [];
 	const qShell = (tok) => `'${String(tok).replace(/'/g, "'\\''")}'`;
 	const binRe = /(?:^|[\\/])(?:git|gh|npm|pnpm|yarn|bun|cargo|twine|poetry|uv|gem|docker|podman)(?:\.exe)?$/i;
-	const callWithArrayRe = /\b(?:execFileSync|execFile|spawnSync|spawn|fork|Deno\.Command)\s*\(\s*(?:'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)")\s*,\s*(?:\{[^}]*\bargs\s*:\s*)?\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")(?:\s*,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*"))*)\s*\]/g;
-	let cm;
-	while ((cm = callWithArrayRe.exec(code)) !== null) {
-		const bin = cm[1] !== undefined ? cm[1] : cm[2];
-		const parts = [bin];
-		const itemRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
-		let im;
-		while ((im = itemRe.exec(cm[3])) !== null) {
-			parts.push(im[1] !== undefined ? im[1] : im[2]);
+	const strCmdRe = /(?:^|[^A-Za-z0-9_])(?:git|gh|npm|pnpm|yarn|bun|cargo|twine|poetry|uv|gem|docker|podman)\s+/i;
+	for (const chunk of chunks) {
+		let code = stripScriptComments(chunk, { isHashCommentLang, isRuby, stripJsComments });
+		let prev = "";
+		for (let pass = 0; pass < 6 && code !== prev; pass++) {
+			prev = code;
+			code = code
+				.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*(?:[+.]\s*)?'([^'\\]*(?:\\.[^'\\]*)*)'/g, "'$1$2'")
+				.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*(?:[+.]\s*)?"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
+				.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*[+.]\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
+				.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*[+.]\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1$2"');
 		}
-		if (binRe.test(parts[0])) commands.push(parts.map(qShell).join(" "));
-	}
-	const arrayRe = /(?:\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+,?\s*)\]|\(\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+,?\s*)\))/g;
-	let am;
-	while ((am = arrayRe.exec(code)) !== null) {
-		const parts = [];
-		const itemRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
-		let im;
-		while ((im = itemRe.exec(am[1] !== undefined ? am[1] : am[2])) !== null) {
-			parts.push(im[1] !== undefined ? im[1] : im[2]);
+		const callWithArrayRe = /\b(?:execFileSync|execFile|spawnSync|spawn|fork|Deno\.Command)\s*\(\s*(?:'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)")\s*,\s*(?:\{[^}]*\bargs\s*:\s*)?\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")(?:\s*,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*"))*)\s*\]/g;
+		let cm;
+		while ((cm = callWithArrayRe.exec(code)) !== null) {
+			const bin = cm[1] !== undefined ? cm[1] : cm[2];
+			const parts = [bin];
+			const itemRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
+			let im;
+			while ((im = itemRe.exec(cm[3])) !== null) {
+				parts.push(im[1] !== undefined ? im[1] : im[2]);
+			}
+			if (binRe.test(parts[0])) commands.push(parts.map(qShell).join(" "));
 		}
-		if (parts.length > 0 && binRe.test(parts[0])) commands.push(parts.map(qShell).join(" "));
-	}
-	const strRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|`([^`\\]*(?:\\.[^`\\]*)*)`/g;
-	let sm;
-	while ((sm = strRe.exec(code)) !== null) {
-		const lit = sm[1] !== undefined ? sm[1] : (sm[2] !== undefined ? sm[2] : sm[3]);
-		if (lit && /(?:^|[^A-Za-z0-9_])(?:git|gh|npm|pnpm|yarn|bun|cargo|twine|poetry|uv|gem|docker|podman)\s+/i.test(lit)) {
-			commands.push(lit);
+		const arrayRe = /(?:\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+,?\s*)\]|\(\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+,?\s*)\))/g;
+		let am;
+		while ((am = arrayRe.exec(code)) !== null) {
+			const parts = [];
+			const itemRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
+			let im;
+			while ((im = itemRe.exec(am[1] !== undefined ? am[1] : am[2])) !== null) {
+				parts.push(im[1] !== undefined ? im[1] : im[2]);
+			}
+			if (parts.length > 0 && binRe.test(parts[0])) commands.push(parts.map(qShell).join(" "));
+		}
+		const strRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|`([^`\\]*(?:\\.[^`\\]*)*)`/g;
+		let sm;
+		while ((sm = strRe.exec(code)) !== null) {
+			const lit = sm[1] !== undefined ? sm[1] : (sm[2] !== undefined ? sm[2] : sm[3]);
+			if (lit && strCmdRe.test(lit)) {
+				commands.push(lit);
+			}
+		}
+		if (code.includes("%x") || /\bqx\b/.test(code)) {
+			const pairs = { "(": ")", "{": "}", "[": "]", "<": ">" };
+			for (let qi = 0; qi < code.length; qi++) {
+				const qc = code[qi];
+				if ((qc === "%" && code[qi + 1] === "x" && (qi === 0 || !/[\w$]/.test(code[qi - 1]))) || (qc === "q" && code[qi + 1] === "x" && (qi === 0 || !/[\w$]/.test(code[qi - 1])))) {
+					let p = qi + 2;
+					if (qc === "q") { while (p < code.length && /\s/.test(code[p])) p++; }
+					if (qc === "q" && code[p] === "=" && code[p + 1] === ">") continue;
+					const open = code[p];
+					if (open && (pairs[open] || /[^\w\s\\]/.test(open))) {
+						const close = pairs[open] || open;
+						let d = 1;
+						let subBody = "";
+						for (qi = p + 1; qi < code.length; qi++) {
+							if (code[qi] === "\\" && qi + 1 < code.length) { subBody += code[++qi]; continue; }
+							if (pairs[open] && code[qi] === open) { d++; subBody += code[qi]; continue; }
+							if (code[qi] === close) { if (--d === 0) break; subBody += code[qi]; continue; }
+							subBody += code[qi];
+						}
+						if (subBody && strCmdRe.test(subBody)) commands.push(subBody);
+					}
+				}
+			}
 		}
 	}
 	return commands.join("\n");
