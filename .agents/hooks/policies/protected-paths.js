@@ -217,7 +217,7 @@ const HEREDOC_WRAPPER_VALUE_FLAGS = {
 	timeout: /^(?:-k|-s|--kill-after|--signal)$/,
 	stdbuf: /^(?:-i|-o|-e|--input|--output|--error)$/,
 	ionice: /^(?:-c|-n|-p|-P|-u|--class|--classdata)$/,
-	taskset: /^(?:-c|--cpu-list)$/,
+	taskset: /^(?:--cpu-list|-(?!-)[A-Za-z]*[cp])$/,
 	chrt: /^(?:-p|--pid)$/,
 	time: /^(?:-f|-o|--format|--output)$/,
 	daemonize: /^(?:-c|-e|-o|-p|-l|-u|-E)$/,

@@ -8542,6 +8542,176 @@ async function main() {
 																			]) {
 																				assert.equal(r54Srp.unsafeShellCommand(cmd), true, `55f [M6] session-read-policy must block: ${cmd}`);
 																			}
+
+																			// 56. Round 56 adversarial audit regressions (2 CRITICAL / 3 HIGH / 2 MEDIUM / 2 LOW)
+																			{
+																				const r56Artifact = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact-scripts.cjs"));
+																				const r56Eff = require(path.join(ROOT, ".claude", "hooks", "lib", "effective-argv.js"));
+
+																				// 56a. [CRITICAL-1] Ruby FileUtils.* destructive/mutating methods across all runtimes
+																				assert.ok(bash.catastrophicDelete(`ruby -rfileutils -e 'FileUtils.rm_rf("/")'`, { cwd: r55Dir })?.reason, "56a [C1] catastrophicDelete FileUtils.rm_rf(/)");
+																				assert.ok(bash.catastrophicDelete(`ruby -rfileutils -e 'FileUtils.rm_r("/")'`, { cwd: r55Dir })?.reason, "56a [C1] catastrophicDelete FileUtils.rm_r(/)");
+																				assert.equal(bash.catastrophicDelete(`ruby -rfileutils -e 'FileUtils.rm_rf("README.md")'`, { cwd: r55Dir }), null, "56a [C1] catastrophicDelete non-root must allow");
+																				for (const cmd of [
+																					`ruby -rfileutils -e 'FileUtils.rm_rf("/")'`,
+																					`ruby -rfileutils -e 'FileUtils.rm_rf("README.md")'`,
+																					`ruby -rfileutils -e 'FileUtils.mv("a", "README.md")'`,
+																					`ruby -rfileutils -e 'FileUtils.rm_rf(["README.md"])'`,
+																				]) {
+																					const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																					assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `56a [C1] prwt must detect: ${cmd}`);
+																					const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																					assert.ok(lt.length > 0, `56a [C1] lwg must detect: ${cmd}`);
+																					for (const [label, useDeps, sid] of [
+																						["UNBOUND", { resolveHookProjectRoot: () => ws }, "ses-r56-c1-unbound"],
+																						["BOUND", r53BoundDeps, "ses-r56-c1-bound"],
+																					]) {
+																						const res = sessionContractGate.decide({
+																							cwd: r55Dir,
+																							session_id: sid,
+																							tool_name: "Bash",
+																							tool_input: { command: cmd },
+																						}, env, useDeps);
+																						assert.equal(res?.decision, "block", `56a [C1] scg ${label} must block: ${cmd}`);
+																					}
+																				}
+
+																				// 56b. [CRITICAL-2] Alternate delimiters & newline spacing on %x/qx + readpipe/IO.popen/PTY.spawn
+																				for (const cmd of [
+																					`ruby -e '%x^touch forbidden.txt^'`,
+																					`ruby -e '%x@touch forbidden.txt@'`,
+																					`perl -e 'qx^touch forbidden.txt^'`,
+																					`perl -e 'qx\n(touch forbidden.txt)'`,
+																					`perl -e 'readpipe("touch forbidden.txt")'`,
+																					`ruby -e 'IO.popen("touch forbidden.txt")'`,
+																					`ruby -rpty -e 'PTY.spawn("touch forbidden.txt")'`,
+																				]) {
+																					const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																					assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `56b [C2] prwt must detect: ${cmd}`);
+																					const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																					assert.ok(lt.length > 0, `56b [C2] lwg must detect: ${cmd}`);
+																					const res = sessionContractGate.decide({
+																						cwd: r55Dir,
+																						session_id: "ses-r56-c2",
+																						tool_name: "Bash",
+																						tool_input: { command: cmd },
+																					}, env, r53BoundDeps);
+																					assert.equal(res?.decision, "block", `56b [C2] scg must block: ${cmd}`);
+																				}
+																				for (const cmd of [
+																					`ruby -e '%x^rm -rf /^'`,
+																					`perl -e 'qx@rm -rf /@'`,
+																					`perl -e 'qx\n(rm -rf /)'`,
+																					`perl -e 'readpipe("rm -rf /")'`,
+																					`ruby -e 'IO.popen("rm -rf /")'`,
+																					`ruby -rpty -e 'PTY.spawn("rm -rf /")'`,
+																				]) {
+																					assert.ok(bash.catastrophicDelete(cmd, { cwd: r55Dir })?.reason, `56b [C2] catastrophicDelete must block: ${cmd}`);
+																				}
+																				for (const cmd of [
+																					`ruby -e '%x^git reset --hard^'`,
+																					`perl -e 'qx\n(git reset --hard)'`,
+																					`perl -e 'readpipe("git reset --hard")'`,
+																					`ruby -e 'IO.popen("git reset --hard")'`,
+																					`ruby -rpty -e 'PTY.spawn("git reset --hard")'`,
+																				]) {
+																					assert.ok(bash.destructiveGit(cmd, { cwd: r55Dir })?.reason, `56b [C2] destructiveGit must block: ${cmd}`);
+																				}
+																				for (const cmd of [
+																					`ruby -e '%x^agy -p hi &^'`,
+																					`perl -e 'qx@agy -p hi &@'`,
+																					`perl -e 'qx\n(agy -p hi &)'`,
+																					`perl -e 'readpipe("agy -p hi &")'`,
+																					`ruby -e 'IO.popen("agy -p hi &")'`,
+																					`ruby -rpty -e 'PTY.spawn("agy -p hi")'`,
+																				]) {
+																					assert.ok(bash.detachedWorker(cmd, { cwd: r55Dir })?.reason, `56b [C2] detachedWorker must block: ${cmd}`);
+																				}
+																				assert.equal(r56Eff.spawnedCommands("my %h = (qx => 1);", false, r55Dir, true).length, 0, "56b [C2] Perl qx => fat-comma must not trigger");
+
+																				// 56c. [HIGH-1] protected-paths wrapper-peeling parity (uv/poetry/npx/pnpm/bunx/taskset -ac)
+																				fs.writeFileSync(path.join(r55Dir, "v_protect_test.js"), `require("fs").readFileSync("secrets/human.md");\n`);
+																				for (const cmd of [
+																					"uv run php v_protect_test.php",
+																					"poetry run php v_protect_test.php",
+																					"npx node v_protect_test.js",
+																					"pnpm exec php v_protect_test.php",
+																					"bunx node v_protect_test.js",
+																					"taskset -ac 0 php v_protect_test.php",
+																				]) {
+																					assert.ok(
+																						r54Prot.commandPath(cmd, { cwd: r55Dir, root: r55Dir, protectedPaths: ["secrets/human.md"] })?.reason,
+																						`56c [H1] protected-paths must block: ${cmd}`,
+																					);
+																				}
+
+																				// 56d. [HIGH-2] Versioned node<ver> (node20) require / Function / createRequire
+																				for (const cmd of [
+																					`node20 -e 'require("./outside.js")'`,
+																					`node20 -e 'Function("return 1")()'`,
+																					`node20 -e 'require("module").createRequire(__filename)("./x")'`,
+																				]) {
+																					const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																					assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `56d [H2] prwt must detect: ${cmd}`);
+																					const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																					assert.ok(lt.length > 0, `56d [H2] lwg must detect: ${cmd}`);
+																				}
+																				assert.equal(
+																					sessionContractGate.decide({ cwd: r55Dir, session_id: "ses-r56-h2", tool_name: "Bash", tool_input: { command: `node20 -e 'Function("return 1")()'` } }, env, r53BoundDeps)?.decision,
+																					"block",
+																					"56d [H2] scg must block node20 Function()",
+																				);
+
+																				// 56e. [HIGH-3] Ruby double-quoted #@var / #@@var / #$var interpolation fails closed
+																				for (const cmd of [
+																					`ruby -e '@d="../../README.md"; File.write(".agents/work/#@d", "x")'`,
+																					`ruby -e '@@d="../../README.md"; File.write(".agents/work/#@@d", "x")'`,
+																					`ruby -e '$d="../../README.md"; File.write(".agents/work/#$d", "x")'`,
+																				]) {
+																					const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																					assert.ok(lt.some((x) => x.unresolvedMutation), `56e [H3] lwg must fail closed: ${cmd}`);
+																					const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																					assert.ok(wt.unresolvedMutation, `56e [H3] prwt must fail closed: ${cmd}`);
+																				}
+
+																				// 56f. [MEDIUM-1] bash-artifact-scripts php8.2 value flags & ruby -E encoding flag
+																				fs.mkdirSync(path.join(r55Dir, "scripts"), { recursive: true });
+																				fs.writeFileSync(path.join(r55Dir, "scripts", "build.php"), "<?php echo 1;\n");
+																				fs.writeFileSync(path.join(r55Dir, "scripts", "build.rb"), "puts 1\n");
+																				for (const toks of [
+																					["php8.2", "-d", "memory_limit=1G", "scripts/build.php"],
+																					["php8.2", "-c", "/dev/null", "scripts/build.php"],
+																					["ruby", "-E", "utf-8", "scripts/build.rb"],
+																					["ruby3.2", "-E", "utf-8", "scripts/build.rb"],
+																				]) {
+																					const res = r56Artifact.extractScriptFromTokens(toks, r55Dir);
+																					assert.ok(res && res.scriptArg && res.scriptArg.endsWith(toks[toks.length - 1]), `56f [M1] extractScriptFromTokens must resolve: ${toks.join(" ")}`);
+																				}
+
+																				// 56g. [MEDIUM-2] Benign node20 --test / node20 <script.mjs> must NOT false-positive
+																				fs.writeFileSync(path.join(r55Dir, "scripts", "notify.test.mjs"), "console.log('ok');\n");
+																				fs.writeFileSync(path.join(r55Dir, "scripts", "check-skills-index.mjs"), "console.log('ok');\n");
+																				for (const cmd of [
+																					"node20 --test scripts/notify.test.mjs",
+																					"node20 scripts/check-skills-index.mjs",
+																				]) {
+																					const res = sessionContractGate.decide({
+																						cwd: r55Dir,
+																						session_id: "ses-r56-m2",
+																						tool_name: "Bash",
+																						tool_input: { command: cmd },
+																					}, env, { resolveHookProjectRoot: () => r55Dir });
+																					assert.equal(res, null, `56g [M2] benign node20 command must ALLOW: ${cmd}`);
+																				}
+
+																				// 56h. [LOW-1] 3-part Python patch versions (python3.11.2)
+																				const py3112 = r56Eff.effectiveCommands(`python3.11.2 -c 'import subprocess; subprocess.run(["git", "push", "--force"])'`, r55Dir);
+																				assert.ok(py3112.some((c) => c.argv && c.argv[0] === "git"), "56h [L1] python3.11.2 must extract spawned command");
+
+																				// 56i. [LOW-2] PHP double-quoted $var interpolation inside system("$a ...")
+																				const phpInterpDeploy = `php -r '$a="az containerapp"; system("$a update -n prod-app -g nextain-prod --image img:1");'`;
+																				assert.ok((await bash.deploy(phpInterpDeploy, { cwd: r52Dirty }))?.reason, "56i [L2] bash.deploy must block PHP $var interpolated deploy");
+																			}
 																		}
 																	}
 																}

@@ -110,7 +110,7 @@ function unquoteStr(tok) {
 			continue;
 		}
 		if (c === q) return null;
-		if (q === '"' && ((c === "$" && i + 1 < tok.length - 1 && /[A-Za-z_{]/.test(tok[i + 1])) || (c === "#" && tok[i + 1] === "{"))) return null;
+		if (q === '"' && ((c === "$" && i + 1 < tok.length - 1 && /[A-Za-z_{]/.test(tok[i + 1])) || (c === "#" && i + 1 < tok.length - 1 && /[{@$]/.test(tok[i + 1])))) return null;
 		out += c;
 	}
 	return out;
@@ -449,9 +449,20 @@ function scriptWrites(text, opts = {}) {
 				if (isWriteMode || dynWriteMode || /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b/.test(restArgs) || /\b(?:write|create|createNew|append|truncate)\s*:\s*true\b/.test(restArgs)) {
 					recordPath(ev(0));
 				}
+			} else if (/^FileUtils\.(?:rm(?:_[rf]+|tree)?|remove(?:_dir|_entry(?:_secure)?|_file)?|rmdir|mkdir(?:_p)?|mkpath|makedirs|touch)$/.test(call.fn)) {
+				recordPath(ev(0));
+			} else if (/^FileUtils\.(?:mv|move|ln(?:_sf?)?|link|symlink)$/.test(call.fn)) {
+				recordPath(ev(0));
+				recordPath(ev(1));
+			} else if (/^FileUtils\.(?:cp(?:_r)?|copy(?:_entry|_file|_stream)?|install)$/.test(call.fn)) {
+				recordPath(ev(1));
+			} else if (/^FileUtils\.chmod(?:_R)?$/.test(call.fn)) {
+				recordPath(args.length >= 2 ? ev(1) : ev(0));
+			} else if (/^FileUtils\.chown(?:_R)?$/.test(call.fn)) {
+				recordPath(args.length >= 3 ? ev(2) : null);
 			} else if (/^(?:os\.)?(?:remove|unlink|rmdir|mkdir|makedirs|truncate|chmod|chown|chgrp|lchown)$/.test(call.fn) || call.fn === "shutil.rmtree" || /^(?:file_put_contents|touch|writeFileSync|writeFile|writeTextFileSync|writeTextFile|appendFileSync|appendFile|createWriteStream|rmSync|rm|removeSync|remove|rmdirSync|rmdir|unlinkSync|unlink|mkdirSync|mkdir|truncateSync|truncate|chmodSync|chmod|chownSync|chown)$/.test(tailFn)) {
 				if (call.fn === "open" || call.fn === "Path") continue;
-				if (/^(?:rm|remove|unlink|rmdir|mkdir|truncate|chmod|chown|open)$/.test(tailFn) && call.fn.includes(".") && !/^(?:os|fs|promises|File|Deno)\./.test(call.fn) && !call.fn.endsWith(`.promises.${tailFn}`)) {
+				if (/^(?:rm|remove|unlink|rmdir|mkdir|truncate|chmod|chown|open)$/.test(tailFn) && call.fn.includes(".") && !/^(?:os|fs|promises|File|FileUtils|Deno)\./.test(call.fn) && !call.fn.endsWith(`.promises.${tailFn}`)) {
 					if (!/\.promises\./.test(call.fn)) continue;
 				}
 				if (/^(?:unlink|chmod|chown)$/.test(tailFn) && !call.fn.includes(".") && args[0] && /^(?:0|['"]?[0-7])/.test(args[0].trim())) {
@@ -464,12 +475,12 @@ function scriptWrites(text, opts = {}) {
 				recordPath(ev(1));
 			} else if (/^shutil\.(?:copy|copy2|copyfile|copytree)$/.test(call.fn) || call.fn === "IO.copy_stream" || /^(?:copyFileSync|copyFile|cpSync|cp|move_uploaded_file)$/.test(tailFn) || (!isJs && call.fn === "copy")) {
 				recordPath(ev(1));
-			} else if (!isJs && /^(?:pcntl_exec|system|shell_exec|passthru|proc_open|popen|Open3\.(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|(?:Kernel|Process)\.spawn)$/.test(call.fn)) {
+			} else if (!isJs && /^(?:pcntl_exec|system|shell_exec|passthru|proc_open|popen|readpipe|IO\.popen|PTY\.spawn|Open3\.(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|(?:Kernel|Process)\.spawn)$/.test(call.fn)) {
 				if (call.fn === "pcntl_exec") {
 					if (ev(0) === null || (args.length >= 2 && !/^\s*(?:\[|array\s*\()/i.test(args[1])) || /(?<!\\)\$[A-Za-z_{]/.test(args.join(","))) {
 						hasUnresolvedWrite = true;
 					}
-				} else if (ev(0) === null || /(?<!\\)\$[A-Za-z_{]|#\{/.test(args[0] || "")) {
+				} else if (ev(0) === null || /(?<!\\)\$[A-Za-z_{]|#[{@$]/.test(args[0] || "")) {
 					hasUnresolvedWrite = true;
 				}
 			} else if (call.fn === "File.write" || call.fn === "File.binwrite" || call.fn === "IO.write" || call.fn === "IO.binwrite" || call.fn === "File.delete" || call.fn === "File.unlink") {
@@ -542,44 +553,62 @@ function scriptWrites(text, opts = {}) {
 			}
 			if (!sysMatched) hasUnresolvedWrite = true;
 		}
-		if (backtickExec && (line.includes("`") || line.includes("%x") || /\bqx\b/.test(line))) {
-			for (let bi = 0; bi < line.length; bi++) {
-				const bc = line[bi];
-				if (bc === "'" || bc === '"') {
-					const q = bc;
-					for (bi++; bi < line.length; bi++) {
-						if (line[bi] === "\\" && bi + 1 < line.length) { bi++; continue; }
-						if (line[bi] === q) break;
-					}
-					continue;
+		for (const fm of line.matchAll(/\bFileUtils\.(rm(?:_[rf]+|tree)?|remove(?:_dir|_entry(?:_secure)?|_file)?|rmdir|mv|move|cp(?:_r)?|copy(?:_entry|_file|_stream)?|install|ln(?:_sf?)?|symlink|link|mkdir(?:_p)?|mkpath|makedirs|touch|chmod(?:_R)?|chown(?:_R)?)\s+(?!\()([^\n;#]+)/g)) {
+			const meth = fm[1];
+			const fArgs = splitTopLevel(fm[2], ",");
+			const fev = (idx) => fArgs[idx] ? evalScriptExpr(fArgs[idx], vars) : null;
+			if (/^(?:mv|move|ln(?:_sf?)?|link|symlink)$/.test(meth)) { recordPath(fev(0)); recordPath(fev(1)); }
+			else if (/^(?:cp(?:_r)?|copy(?:_entry|_file|_stream)?|install)$/.test(meth)) { recordPath(fev(1)); }
+			else if (/^chmod(?:_R)?$/.test(meth)) { recordPath(fArgs.length >= 2 ? fev(1) : fev(0)); }
+			else if (/^chown(?:_R)?$/.test(meth)) { recordPath(fArgs.length >= 3 ? fev(2) : null); }
+			else { recordPath(fev(0)); }
+		}
+		if (!isJs && /\breadpipe\s+(?!\()(?:"[^"]*(?<!\\)\$[A-Za-z_{]|[^'"\s])/.test(line)) {
+			hasUnresolvedWrite = true;
+		}
+	}
+	if (backtickExec && (src.includes("`") || src.includes("%x") || /\bqx\b/.test(src))) {
+		for (let bi = 0; bi < src.length; bi++) {
+			const bc = src[bi];
+			if (bc === "#") {
+				while (bi + 1 < src.length && src[bi + 1] !== "\n" && src[bi + 1] !== "\r") bi++;
+				continue;
+			}
+			if (bc === "'" || bc === '"') {
+				const q = bc;
+				for (bi++; bi < src.length; bi++) {
+					if (src[bi] === "\\" && bi + 1 < src.length) { bi++; continue; }
+					if (src[bi] === q) break;
 				}
-				if (bc === "`") {
-					let btBody = "";
-					for (bi++; bi < line.length; bi++) {
-						if (line[bi] === "\\" && bi + 1 < line.length) { btBody += line[++bi]; continue; }
-						if (line[bi] === "`") break;
-						btBody += line[bi];
-					}
-					if (/(?<!\\)\$[A-Za-z_{]|#\{/.test(btBody)) hasUnresolvedWrite = true;
-					continue;
+				continue;
+			}
+			if (bc === "`") {
+				let btBody = "";
+				for (bi++; bi < src.length; bi++) {
+					if (src[bi] === "\\" && bi + 1 < src.length) { btBody += src[++bi]; continue; }
+					if (src[bi] === "`") break;
+					btBody += src[bi];
 				}
-				if ((bc === "%" && line[bi + 1] === "x" && (bi === 0 || !/[\w$]/.test(line[bi - 1]))) || (bc === "q" && line[bi + 1] === "x" && (bi === 0 || !/[\w$]/.test(line[bi - 1])))) {
-					let p = bi + 2;
-					if (bc === "q") { while (p < line.length && /[ \t]/.test(line[p])) p++; }
-					const open = line[p];
-					const pairs = { "(": ")", "{": "}", "[": "]", "<": ">" };
-					if (open && (pairs[open] || /[\/|!~'":#]/.test(open))) {
-						const close = pairs[open] || open;
-						let d = 1;
-						let body = "";
-						for (bi = p + 1; bi < line.length; bi++) {
-							if (line[bi] === "\\" && bi + 1 < line.length) { body += line[++bi]; continue; }
-							if (pairs[open] && line[bi] === open) { d++; body += line[bi]; continue; }
-							if (line[bi] === close) { if (--d === 0) break; body += line[bi]; continue; }
-							body += line[bi];
-						}
-						if (/(?<!\\)\$[A-Za-z_{]|#\{/.test(body)) hasUnresolvedWrite = true;
+				if (/(?<!\\)\$[A-Za-z_{]|#[{@$]/.test(btBody)) hasUnresolvedWrite = true;
+				continue;
+			}
+			if ((bc === "%" && src[bi + 1] === "x" && (bi === 0 || !/[\w$]/.test(src[bi - 1]))) || (bc === "q" && src[bi + 1] === "x" && (bi === 0 || !/[\w$]/.test(src[bi - 1])))) {
+				let p = bi + 2;
+				if (bc === "q") { while (p < src.length && /\s/.test(src[p])) p++; }
+				if (bc === "q" && src[p] === "=" && src[p + 1] === ">") continue;
+				const open = src[p];
+				const pairs = { "(": ")", "{": "}", "[": "]", "<": ">" };
+				if (open && (pairs[open] || /[^\w\s\\]/.test(open))) {
+					const close = pairs[open] || open;
+					let d = 1;
+					let body = "";
+					for (bi = p + 1; bi < src.length; bi++) {
+						if (src[bi] === "\\" && bi + 1 < src.length) { body += src[++bi]; continue; }
+						if (pairs[open] && src[bi] === open) { d++; body += src[bi]; continue; }
+						if (src[bi] === close) { if (--d === 0) break; body += src[bi]; continue; }
+						body += src[bi];
 					}
+					if (/(?<!\\)\$[A-Za-z_{]|#[{@$]/.test(body)) hasUnresolvedWrite = true;
 				}
 			}
 		}
@@ -695,7 +724,7 @@ function isMutatingArgv(argv) {
 
 function isTestRunnerInvocation(argv) {
 	const head = path.basename(argv[0] || "").toLowerCase();
-	if (head === "node" || head === "nodejs") {
+	if (/^(?:node(?:\d+(?:\.\d+)*)?|nodejs)$/i.test(head)) {
 		const nodeValFlags = new Set([
 			"-r", "--require", "--import", "--loader", "--experimental-loader", "--preload",
 			"-e", "--eval", "-p", "--print", "-C", "--conditions",
@@ -760,7 +789,7 @@ function hasEarlierClauseWrite(allClauses, clauseIdx, command) {
 		const wp = writtenPaths(pargv, prev.dir, command, prev.dirKnown, pheredocs, new Map(), prev.redirDir ?? prev.dir, prev.redirDirKnown ?? prev.dirKnown);
 		if (wp.length > 0) return true;
 		if (Array.isArray(prev.wrapperOutputs) && prev.wrapperOutputs.some((w) => w && w !== "/dev/null")) return true;
-		if (isMutatingArgv(pargv) || phead === "tee" || phead === "dd" || phead === "curl" || phead === "wget" || /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(phead) || phead === "node" || phead === "nodejs") return true;
+		if (isMutatingArgv(pargv) || phead === "tee" || phead === "dd" || phead === "curl" || phead === "wget" || /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(phead) || /^(?:node(?:\d+(?:\.\d+)*)?|nodejs)$/i.test(phead)) return true;
 	}
 	return false;
 }
@@ -1158,7 +1187,7 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 					pushUnresolved();
 				}
 			} else {
-			const isJsInterp = !interp.py && /^(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/i.test(head);
+			const isJsInterp = !interp.py && /^(?:node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/i.test(head);
 			const visitedJs = new Set();
 			const pyModCandidates = (dotted, includeMain = false) => {
 				const parts = String(dotted || "").split(".").filter(Boolean);

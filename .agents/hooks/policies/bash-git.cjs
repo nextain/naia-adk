@@ -672,7 +672,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 					}
 				}
 			} else if (/^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|deno|bun|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i.test(head)) {
-				const isPy = /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(head);
+				const isPy = /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head);
 				const scriptPayloads = [];
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
@@ -872,9 +872,10 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 							const qc = code[qi];
 							if ((qc === "%" && code[qi + 1] === "x" && (qi === 0 || !/[\w$]/.test(code[qi - 1]))) || (qc === "q" && code[qi + 1] === "x" && (qi === 0 || !/[\w$]/.test(code[qi - 1])))) {
 								let p = qi + 2;
-								if (qc === "q") { while (p < code.length && /[ \t]/.test(code[p])) p++; }
+								if (qc === "q") { while (p < code.length && /\s/.test(code[p])) p++; }
+								if (qc === "q" && code[p] === "=" && code[p + 1] === ">") continue;
 								const open = code[p];
-								if (open && (pairs[open] || /[\/|!~'":#]/.test(open))) {
+								if (open && (pairs[open] || /[^\w\s\\]/.test(open))) {
 									const close = pairs[open] || open;
 									let d = 1;
 									let body = "";
