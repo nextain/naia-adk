@@ -6922,6 +6922,153 @@ async function main() {
 														assert.match(piE2eSrc, /\.claude\/hooks/, "42f [L1]: pi-runtime-e2e.mjs must copy .claude/hooks");
 														assert.match(piE2eSrc, /\.codex\/hooks/, "42f [L1]: pi-runtime-e2e.mjs must copy .codex/hooks");
 													}
+
+													// 43a. [CRITICAL-1] plan-review-write-guard resolves workdir ONCE (no double resolution bypass or FP)
+													{
+														const r43Ws = fs.mkdtempSync(path.join(tmpBase, "r43-ws-"));
+														const r43Repo = path.join(r43Ws, "locked-repo");
+														const r43Sub = path.join(r43Repo, "sub");
+														fs.mkdirSync(r43Sub, { recursive: true });
+														spawnSync("git", ["init", "-q"], { cwd: r43Repo });
+														const planRel = ".agents/plans/r43.md";
+														fs.mkdirSync(path.join(r43Repo, ".agents", "plans"), { recursive: true });
+														fs.writeFileSync(path.join(r43Repo, planRel), "# plan\n");
+														const dp = require(path.join(ROOT, ".claude", "hooks", "lib", "deploy-plan.js"));
+														const holder = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(()=>{}, 60000)"], { stdio: "ignore" });
+														const acq = dp.acquirePlanReviewLock({
+															repoRoot: r43Repo,
+															plan: planRel,
+															pid: holder.pid,
+															ttlMs: 30 * 60 * 1000,
+															now: Date.now(),
+														});
+														assert.equal(acq.ok, true);
+														try {
+															const runPrwg = (payload, cwd) => spawnSync(
+																process.execPath,
+																[path.join(ROOT, ".claude", "hooks", "plan-review-write-guard.js")],
+																{ input: JSON.stringify(payload), encoding: "utf8", cwd },
+															);
+															const bypassW = runPrwg({ tool_name: "Write", cwd: r43Sub, tool_input: { workdir: "..", file_path: "src/app.js", content: "pwn" } }, r43Sub);
+															assert.equal(JSON.parse(bypassW.stdout).decision, "block", "43a [C1]: Write cwd=<repo>/sub workdir=.. must block");
+															const bypassB = runPrwg({ tool_name: "Bash", cwd: r43Sub, tool_input: { workdir: "..", command: "echo pwn > src/app.js" } }, r43Sub);
+															assert.equal(JSON.parse(bypassB.stdout).decision, "block", "43a [C1]: Bash cwd=<repo>/sub workdir=.. must block");
+															const fpW = runPrwg({ tool_name: "Write", cwd: r43Ws, tool_input: { workdir: "locked-repo", file_path: "../outside.txt", content: "ok" } }, r43Ws);
+															assert.equal(fpW.status, 0, "43a [C1]: FP Write ../outside.txt must exit 0");
+															assert.equal(fpW.stdout.trim(), "", "43a [C1]: FP Write ../outside.txt must exit silently");
+														} finally {
+															dp.releasePlanReviewLock(acq);
+															try { holder.kill(); } catch {}
+														}
+													}
+
+													// 43b. [CRITICAL-2] py/pypy3 in session-contract-gate + effective-argv py -W ignore -c
+													{
+														const eff43 = require(path.join(ROOT, ".claude", "hooks", "lib", "effective-argv.js"));
+														const pyProg = eff43.interpreterProgram(["py", "-W", "ignore", "-c", "open('src/app.js','w').write('x')"]);
+														assert.equal(pyProg?.py, true, "43b [C2]: py -W ignore -c must set py:true");
+														assert.equal(pyProg?.text, "open('src/app.js','w').write('x')", "43b [C2]: py -W ignore -c must extract inline code");
+														const pypyProg = eff43.interpreterProgram(["pypy3", "-W", "ignore", "-c", "open('src/app.js','w').write('x')"]);
+														assert.equal(pypyProg?.text, "open('src/app.js','w').write('x')", "43b [C2]: pypy3 -W ignore -c must extract inline code");
+													}
+
+													// 43c. [HIGH-1] compound Python imports, runpy.run_path/run_module, PYTHONPATH
+													{
+														const prwt = require(path.join(ROOT, ".claude", "hooks", "lib", "plan-review-write-targets.js"));
+														const r43PyDir = fs.mkdtempSync(path.join(tmpBase, "r43-py-"));
+														fs.mkdirSync(path.join(r43PyDir, "r43pkg"), { recursive: true });
+														fs.writeFileSync(path.join(r43PyDir, "r43pkg", "__init__.py"), "");
+														fs.writeFileSync(path.join(r43PyDir, "r43pkg", "gov_mut.py"), "open('src/app.js', 'w').write('x')\n");
+														fs.writeFileSync(path.join(r43PyDir, "gov_mut.py"), "open('src/app.js', 'w').write('x')\n");
+														fs.writeFileSync(path.join(r43PyDir, "semi.py"), "x = 1; import gov_mut\n");
+														fs.writeFileSync(path.join(r43PyDir, "if_imp.py"), "if True: import gov_mut\n");
+														fs.writeFileSync(path.join(r43PyDir, "if_from.py"), "if True: from r43pkg import gov_mut\n");
+														fs.writeFileSync(path.join(r43PyDir, "runpy_p.py"), "import runpy\nrunpy.run_path('gov_mut.py')\n");
+														fs.mkdirSync(path.join(r43PyDir, "submod"), { recursive: true });
+														fs.writeFileSync(path.join(r43PyDir, "submod", "hid.py"), "open('src/app.js', 'w').write('x')\n");
+														fs.writeFileSync(path.join(r43PyDir, "pypath.py"), "import hid\n");
+														for (const cmd of [
+															"python3 semi.py",
+															"python3 if_imp.py",
+															"python3 if_from.py",
+															"python3 runpy_p.py",
+															"PYTHONPATH=submod python3 pypath.py",
+														]) {
+															const res = prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r43PyDir });
+															assert.ok(res.targets.length > 0 || res.unresolvedMutation, `43c [H1]: extractWriteTargets must catch: ${cmd}`);
+														}
+													}
+
+													// 43d. [HIGH-2] bash-artifact-wrappers script -Ocache.log/-qOcache.log/-Tclock.log/-m/positional -c
+													{
+														const wrappers = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact-wrappers.cjs"));
+														const { tokenizeSegment } = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact-context.cjs"));
+														for (const cmd of [
+															`script -Ocache.log -c "python3 uncommitted.py out.nva"`,
+															`script -qOcache.log -c "python3 uncommitted.py out.nva"`,
+															`script -Tclock.log -c "python3 uncommitted.py out.nva"`,
+															`script -tclock.log -c "python3 uncommitted.py out.nva"`,
+															`script -Irec.log -c "python3 uncommitted.py out.nva"`,
+															`script -Brec.log -c "python3 uncommitted.py out.nva"`,
+															`script -m advanced -c "python3 uncommitted.py out.nva"`,
+															`script --logging-format classic -c "python3 uncommitted.py out.nva"`,
+															`script typescript -c "python3 uncommitted.py out.nva"`,
+														]) {
+															const ctx = { extraCommands: [], wrapperOutputs: [] };
+															const toks = tokenizeSegment(cmd);
+															const idx = wrappers.skipLeadingCommandWrappers(toks, 0, ctx);
+															assert.equal(toks[idx], "python3", `43d [H2]: skipLeadingCommandWrappers must unwrap script to python3 for: ${cmd}`);
+															assert.ok(ctx.extraCommands.includes("python3 uncommitted.py out.nva"), `43d [H2]: extraCommands must contain inner cmd for: ${cmd}`);
+														}
+													}
+
+													// 43e. [HIGH-3] remote-identity prefixed eval/dot/python3/node heredocs + git remote add -ft/-fm/-tf
+													{
+														const riR43 = require(path.join(ROOT, ".agents", "hooks", "core", "remote-identity.js"));
+														const r43RiRepo = fs.mkdtempSync(path.join(tmpBase, "r43-ri-"));
+														spawnSync("git", ["init", "-q"], { cwd: r43RiRepo });
+														const riDeps = { catalogue: [{ absPath: fs.realpathSync(r43RiRepo), repo: "nextain/r43-priv" }] };
+														for (const cmd of [
+															`FOO=1 eval <<'EOF'\ngh repo create nextain/r43-evil --public\nEOF`,
+															`env FOO=1 eval <<'EOF'\ngh repo create nextain/r43-evil --public\nEOF`,
+															`if true; then eval <<'EOF'\ngh repo create nextain/r43-evil --public\nEOF\nfi`,
+															`python3 <<'EOF'\nimport subprocess; subprocess.run(["gh","repo","create","nextain/r43-evil","--public"])\nEOF`,
+															`git remote add -ft main origin https://github.com/nextain/evil.git`,
+															`git remote add -fm main origin https://github.com/nextain/evil.git`,
+															`git remote add -tf origin https://github.com/nextain/evil.git`,
+														]) {
+															assert.equal(riR43.evaluate({ command: cmd, cwd: r43RiRepo, deps: riDeps })?.decision, "block", `43e [H3]: remote-identity must block: ${cmd}`);
+														}
+														assert.equal(
+															riR43.evaluate({ command: `git commit -m "$(cat <<'EOF'\nfix: block gh repo create evil --public\nEOF\n)"`, cwd: r43RiRepo, deps: riDeps }),
+															null,
+															"43e [H3]: git commit -m heredoc must still allow",
+														);
+													}
+
+													// 43f. [MEDIUM-1] case ... in a) ... ;; esac inside (...) + bash-git flock -c and $(...) clauseDir forwarding
+													{
+														const r43RepoA = fs.mkdtempSync(path.join(tmpBase, "r43-repoA-"));
+														const r43Outside = fs.mkdtempSync(path.join(tmpBase, "r43-out-"));
+														spawnSync("git", ["init", "-q", "-b", "main"], { cwd: r43RepoA });
+														spawnSync("git", ["config", "user.email", "t@e.invalid"], { cwd: r43RepoA });
+														spawnSync("git", ["config", "user.name", "T"], { cwd: r43RepoA });
+														fs.writeFileSync(path.join(r43RepoA, "f.txt"), "x\n");
+														spawnSync("git", ["add", "."], { cwd: r43RepoA });
+														spawnSync("git", ["commit", "-q", "-m", "init"], { cwd: r43RepoA });
+														assert.ok(
+															bashGitR37.gitPush(`(cd ${r43Outside}; case x in a) echo hi ;; esac) && git push origin`, { cwd: r43RepoA, protectedBranches: ["main"] })?.reason,
+															"43f [M1]: case pattern ')' inside subshell must not pop subshell scope",
+														);
+														assert.ok(
+															bashGitR37.gitPush(`cd "${r43RepoA}" && flock /tmp/r43.lock -c "git push origin"`, { cwd: r43Outside, protectedBranches: ["main"] })?.reason,
+															"43f [M1]: cd <repoA> && flock -c 'git push origin' must forward clauseDir and block",
+														);
+														assert.ok(
+															bashGitR37.gitPush(`cd "${r43RepoA}" && x=$(git push origin)`, { cwd: r43Outside, protectedBranches: ["main"] })?.reason,
+															"43f [M1]: cd <repoA> && x=$(git push origin) must forward clauseDir and block",
+														);
+													}
 												}
 											}
 										}

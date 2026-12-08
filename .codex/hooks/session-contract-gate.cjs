@@ -909,8 +909,8 @@ function governanceWriteCommand(command, cwd, projectRoot) {
 	return false;
 }
 
-const SCRIPT_INTERPRETERS = new Set(["node", "nodejs", "bun", "deno", "tsx", "ts-node", "ts-node-esm", "python", "python3", "perl", "ruby", "php", "pwsh", "powershell"]);
-const VERSIONED_PYTHON_RE = /^python(?:\d+(?:\.\d+)?)?$/i;
+const SCRIPT_INTERPRETERS = new Set(["node", "nodejs", "bun", "deno", "tsx", "ts-node", "ts-node-esm", "python", "python3", "py", "pypy", "pypy3", "perl", "ruby", "php", "pwsh", "powershell"]);
+const VERSIONED_PYTHON_RE = /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?$/i;
 function isScriptInterpreter(head) {
 	return SCRIPT_INTERPRETERS.has(head) || VERSIONED_PYTHON_RE.test(head);
 }
@@ -1263,7 +1263,7 @@ function parseDownloadOutputTargets(head, args) {
 	return targets;
 }
 
-const INLINE_SCRIPT_MUTATION_RE = /(?:\bopen\s*\(|(?:\(\s*)+\bopen\s*(?:\)\s*)+\()|=\s*(?:\(\s*)*open\b|\bopen\.__call__\b|\b(?:io\.)?FileIO\b|\b_io\b|\bfileinput\.(?:input|FileInput)\s*\([\s\S]*?\binplace\s*=\s*(?:True|1)\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|symlink_to|hardlink_to|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir|link|symlink|truncate)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|exec\s*\(|__import__|importlib)\b|\bfrom\s+subprocess\s+import\b|\b__dict__\s*\[|\bfrom\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\bprocess\.(?:getBuiltinModule|binding)\b|=\s*(?:\(\s*)*require\b(?!\s*\()|\brequire\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|(?:\brequire\s*\(\s*['"`](?:node:)?fs(?:\/promises)?['"`]\s*\)|\bfrom\s+['"`](?:node:)?fs(?:\/promises)?['"`])[\s\S]*(?:\[|\bpromises\b)|\bimport\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const INLINE_SCRIPT_MUTATION_RE = /(?:\bopen\s*\(|(?:\(\s*)+\bopen\s*(?:\)\s*)+\()|=\s*(?:\(\s*)*open\b|\bopen\.__call__\b|\b(?:io\.)?FileIO\b|\b_io\b|\bfileinput\.(?:input|FileInput)\s*\([\s\S]*?\binplace\s*=\s*(?:True|1)\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|symlink_to|hardlink_to|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir|link|symlink|truncate)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|exec\s*\(|__import__|importlib|runpy)\b|\bfrom\s+subprocess\s+import\b|\b__dict__\s*\[|\bfrom\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\bprocess\.(?:getBuiltinModule|binding)\b|=\s*(?:\(\s*)*require\b(?!\s*\()|\brequire\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|(?:\brequire\s*\(\s*['"`](?:node:)?fs(?:\/promises)?['"`]\s*\)|\bfrom\s+['"`](?:node:)?fs(?:\/promises)?['"`])[\s\S]*(?:\[|\bpromises\b)|\bimport\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
 const JS_FUNCTION_CTOR_RE = /(?:\bnew\s+)?(?:globalThis\s*\.\s*)?\bFunction\s*\(/;
 const POWERSHELL_MUTATION_ALIAS_RE = /(?:^|[\s;|&({])(?:ri|clc|sc|ac|iwr|irm|saps|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i;
 
@@ -1523,7 +1523,7 @@ function inspectLocalScriptExecution(tokens, baseCwd) {
 					set.add(`${prefix}${acc}/__init__.py`);
 				}
 			};
-			for (const m of cleaned.matchAll(/^\s*from\s+(\.+)([A-Za-z0-9_.]*)\s+import\s+(\([^)]+\)|[^\r\n;]+)/gm)) {
+			for (const m of cleaned.matchAll(/(?:^|[;\r\n:])\s*from\s+(\.+)([A-Za-z0-9_.]*)\s+import\s+(\([^)]+\)|[^\r\n;]+)/gm)) {
 				const dots = m[1].length;
 				const prefix = dots === 1 ? "./" : "../".repeat(dots - 1);
 				const baseMod = m[2] || "";
@@ -1534,7 +1534,7 @@ function inspectLocalScriptExecution(tokens, baseCwd) {
 					addChain(relSpecs, prefix, baseMod ? `${baseMod}.${nm[1]}` : nm[1]);
 				}
 			}
-			for (const m of cleaned.matchAll(/^\s*from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import\s+(\([^)]+\)|[^\r\n;]+)/gm)) {
+			for (const m of cleaned.matchAll(/(?:^|[;\r\n:])\s*from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import\s+(\([^)]+\)|[^\r\n;]+)/gm)) {
 				const baseMod = m[1];
 				addChain(absSpecs, "./", baseMod);
 				for (const item of m[2].replace(/[()]/g, "").split(",")) {
@@ -1543,7 +1543,7 @@ function inspectLocalScriptExecution(tokens, baseCwd) {
 					addChain(absSpecs, "./", `${baseMod}.${nm[1]}`);
 				}
 			}
-			for (const m of cleaned.matchAll(/^\s*import\s+([^\r\n;]+)/gm)) {
+			for (const m of cleaned.matchAll(/(?:^|[;\r\n:])\s*import\s+([^\r\n;]+)/gm)) {
 				for (const item of m[1].split(",")) {
 					const nm = item.trim().match(/^([A-Za-z_][A-Za-z0-9_.]*)/);
 					if (nm) addChain(absSpecs, "./", nm[1]);
@@ -2981,61 +2981,64 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 			}
 			if (head === "script") {
 				const scriptLogFlags = new Set(["-O", "-I", "-B", "-T", "--log-out", "--log-in", "--log-io", "--log-timing"]);
-				const eqIdx = flag.indexOf("=");
-				if (eqIdx > 0 && (scriptLogFlags.has(flag.slice(0, eqIdx)) || flag.slice(0, eqIdx) === "--timing")) {
-					const outTarget = flag.slice(eqIdx + 1);
+				const pushScriptOut = (outTarget) => {
 					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
 						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
 					}
+				};
+				const eqIdx = flag.indexOf("=");
+				if (eqIdx > 0 && (scriptLogFlags.has(flag.slice(0, eqIdx)) || flag.slice(0, eqIdx) === "--timing")) {
+					pushScriptOut(flag.slice(eqIdx + 1));
 					continue;
 				}
 				if (flag === "-t" || flag === "--timing") {
 					continue;
 				}
-				if (flag === "-o" || flag === "--output-limit") {
+				if (flag === "-o" || flag === "--output-limit" || flag === "-m" || flag === "--logging-format" || flag === "-E" || flag === "--echo") {
 					if (rest.length) rest.shift();
 					continue;
 				}
-				if (flag.startsWith("--output-limit=")) {
+				if (/^--(?:output-limit|logging-format|echo)=/.test(flag)) {
 					continue;
 				}
 				if (scriptLogFlags.has(flag)) {
-					const outTarget = rest.shift();
-					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
-						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+					pushScriptOut(rest.shift());
+					continue;
+				}
+				let cmdArg = null;
+				if (flag === "--command") {
+					cmdArg = rest.shift() || "";
+				} else if (flag.startsWith("--command=")) {
+					cmdArg = flag.slice("--command=".length);
+				} else if (flag.startsWith("-") && !flag.startsWith("--") && flag.length > 1) {
+					let shortHandled = false;
+					for (let pos = 1; pos < flag.length; pos += 1) {
+						const ch = flag[pos];
+						if (ch === "c") {
+							cmdArg = flag.slice(pos + 1) || rest.shift() || "";
+							shortHandled = true;
+							break;
+						}
+						if ("OBTI".includes(ch)) {
+							const outTarget = flag.slice(pos + 1) || rest.shift() || "";
+							pushScriptOut(outTarget);
+							shortHandled = true;
+							break;
+						}
+						if (ch === "t") {
+							pushScriptOut(flag.slice(pos + 1));
+							shortHandled = true;
+							break;
+						}
+						if ("Eom".includes(ch)) {
+							if (pos + 1 >= flag.length && rest.length) rest.shift();
+							shortHandled = true;
+							break;
+						}
 					}
-					continue;
+					if (shortHandled && cmdArg === null) continue;
 				}
-				const shortLogM = flag.match(/^-(?!-)[A-DF-Za-bd-z]*?([OBTIt])(.+)$/);
-				if (shortLogM) {
-					const outTarget = shortLogM[2];
-					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
-						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
-					}
-					continue;
-				}
-				if (/^-(?!-)[A-DF-Za-bd-z]*?t$/.test(flag)) {
-					continue;
-				}
-				if (/^-(?!-)[A-DF-Za-bd-z]*?o$/.test(flag)) {
-					if (rest.length) rest.shift();
-					continue;
-				}
-				if (/^-(?!-)[A-DF-Za-bd-z]*?o.+$/.test(flag)) {
-					continue;
-				}
-				if (/^-(?!-)[A-DF-Za-bd-z]*?[OBTI]$/.test(flag)) {
-					const outTarget = rest.shift();
-					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
-						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
-					}
-					continue;
-				}
-				const scriptShortCmd = flag.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
-				if (scriptShortCmd || flag === "--command" || flag.startsWith("--command=")) {
-					const cmdArg = flag.startsWith("--command=")
-						? flag.slice("--command=".length)
-						: ((scriptShortCmd && scriptShortCmd[1]) ? scriptShortCmd[1] : rest.shift());
+				if (cmdArg !== null) {
 					if (cmdArg) {
 						scriptCommandHandled = true;
 						// Scan remaining script flags/positional typescript file after -c
@@ -3046,52 +3049,45 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 							if (!afterDash && rem.startsWith("-")) {
 								const remEq = rem.indexOf("=");
 								if (remEq > 0 && (scriptLogFlags.has(rem.slice(0, remEq)) || rem.slice(0, remEq) === "--timing")) {
-									const v = rem.slice(remEq + 1);
-									if (v && v !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
-										meta.wrapperOutputs.push({ target: v, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
-									}
+									pushScriptOut(rem.slice(remEq + 1));
 									continue;
 								}
 								if (rem === "-t" || rem === "--timing") continue;
-								if (rem === "-o" || rem === "--output-limit") {
+								if (rem === "-o" || rem === "--output-limit" || rem === "-m" || rem === "--logging-format" || rem === "-E" || rem === "--echo") {
 									if (rest.length) rest.shift();
 									continue;
 								}
-								if (rem.startsWith("--output-limit=")) continue;
+								if (/^--(?:output-limit|logging-format|echo)=/.test(rem)) continue;
 								if (scriptLogFlags.has(rem)) {
-									const v = rest.shift();
-									if (v && v !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
-										meta.wrapperOutputs.push({ target: v, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
-									}
+									pushScriptOut(rest.shift());
 									continue;
 								}
-								const remShortLogM = rem.match(/^-(?!-)[A-DF-Za-bd-z]*?([OBTIt])(.+)$/);
-								if (remShortLogM) {
-									const v = remShortLogM[2];
-									if (v && v !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
-										meta.wrapperOutputs.push({ target: v, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+								if (rem.startsWith("-") && !rem.startsWith("--") && rem.length > 1) {
+									let remShortHandled = false;
+									for (let pos = 1; pos < rem.length; pos += 1) {
+										const ch = rem[pos];
+										if ("OBTI".includes(ch)) {
+											pushScriptOut(rem.slice(pos + 1) || rest.shift() || "");
+											remShortHandled = true;
+											break;
+										}
+										if (ch === "t") {
+											pushScriptOut(rem.slice(pos + 1));
+											remShortHandled = true;
+											break;
+										}
+										if ("Eom".includes(ch)) {
+											if (pos + 1 >= rem.length && rest.length) rest.shift();
+											remShortHandled = true;
+											break;
+										}
 									}
-									continue;
-								}
-								if (/^-(?!-)[A-DF-Za-bd-z]*?t$/.test(rem)) continue;
-								if (/^-(?!-)[A-DF-Za-bd-z]*?o$/.test(rem)) {
-									if (rest.length) rest.shift();
-									continue;
-								}
-								if (/^-(?!-)[A-DF-Za-bd-z]*?o.+$/.test(rem)) continue;
-								if (/^-(?!-)[A-DF-Za-bd-z]*?[OBTI]$/.test(rem)) {
-									const v = rest.shift();
-									if (v && v !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
-										meta.wrapperOutputs.push({ target: v, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
-									}
-									continue;
+									if (remShortHandled) continue;
 								}
 								if (wrapperFlagTakesValue("script", rem) && rest.length) rest.shift();
 								continue;
 							}
-							if (rem && rem !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
-								meta.wrapperOutputs.push({ target: rem, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
-							}
+							pushScriptOut(rem);
 						}
 						if (meta && Array.isArray(meta.subCommands)) {
 							meta.subCommands.push(cmdArg);

@@ -279,6 +279,29 @@ for (const cmd of [
 			`R42 HIGH-3 must block: ${cmd}`,
 		);
 	}
+
+	// R43 HIGH-3: prefixed eval/dot/script heredocs + bundled git remote add -ft/-fm/-tf
+	for (const cmd of [
+		`FOO=1 eval <<'EOF'\ngh repo create nextain/r43-env-eval --public\nEOF`,
+		`env FOO=1 eval <<'EOF'\ngh repo create nextain/r43-env2-eval --public\nEOF`,
+		`if true; then eval <<'EOF'\ngh repo create nextain/r43-if-eval --public\nEOF\nfi`,
+		`FOO=1 . /dev/stdin <<'EOF'\ngh repo create nextain/r43-env-dot --public\nEOF`,
+		`python3 <<'EOF'\nimport subprocess; subprocess.run(["gh","repo","create","nextain/r43-py-evil","--public"])\nEOF`,
+		`node <<'EOF'\nrequire("child_process").execFileSync("gh", ["repo", "create", "nextain/r43-node-evil", "--public"])\nEOF`,
+		`git remote add -ft main origin ${pubUrl}`,
+		`git remote add -fm main origin ${pubUrl}`,
+		`git remote add -tf origin ${pubUrl}`,
+	]) {
+		assert.ok(
+			core.evaluate({ command: cmd, cwd: privRepo, deps })?.decision === "block",
+			`R43 HIGH-3 must block: ${cmd}`,
+		);
+	}
+	assert.strictEqual(
+		core.evaluate({ command: `git commit -m "$(cat <<'EOF'\nfix: block gh repo create evil --public\nEOF\n)"`, cwd: privRepo, deps }),
+		null,
+		"R43 HIGH-3 FP: git commit -m heredoc must still allow",
+	);
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

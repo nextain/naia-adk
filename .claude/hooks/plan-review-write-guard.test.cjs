@@ -812,3 +812,72 @@ test("13. R42 CRITICAL-1 & HIGH-2: workdir without ReferenceError, Python local-
 	}
 	deployPlan.releasePlanReviewLock(acq);
 });
+
+test("14. R43 CRITICAL-1 & HIGH-1: single workdir resolution (bypass + FP) and compound Python imports / runpy / PYTHONPATH", () => {
+	const fx = makeRepoFixture("r43-");
+	const subDir = path.join(fx.repo, "sub");
+	fs.mkdirSync(subDir, { recursive: true });
+	const holder = spawnLiveHolder();
+	const acq = deployPlan.acquirePlanReviewLock({
+		repoRoot: fx.repo,
+		plan: fx.planRel,
+		pid: holder.pid,
+		ttlMs: 30 * 60 * 1000,
+		now: Date.now(),
+	});
+	assert.equal(acq.ok, true);
+
+	// CRITICAL-1 bypass repro: cwd=<repo>/sub, workdir=".." -> resolves ONCE to <repo>
+	const wdBypassWrite = runHook(
+		{ tool_name: "Write", cwd: subDir, tool_input: { workdir: "..", file_path: "src/app.js", content: "pwn" } },
+		{ cwd: subDir },
+	);
+	assert.equal(wdBypassWrite.json?.decision, "block", "R43 CRITICAL-1: Write with cwd=<repo>/sub and workdir='..' must block");
+	assert.match(wdBypassWrite.json?.reason || "", /계획 리뷰 중/, "R43 CRITICAL-1: block reason must cite plan-review lock");
+
+	const wdBypassBash = runHook(
+		{ tool_name: "Bash", cwd: subDir, tool_input: { workdir: "..", command: "echo pwn > src/app.js" } },
+		{ cwd: subDir },
+	);
+	assert.equal(wdBypassBash.json?.decision, "block", "R43 CRITICAL-1: Bash with cwd=<repo>/sub and workdir='..' must block");
+	assert.match(wdBypassBash.json?.reason || "", /계획 리뷰 중/, "R43 CRITICAL-1: Bash block reason must cite plan-review lock");
+
+	// CRITICAL-1 FP repro: cwd=<ws>, workdir=<locked-repo>, file_path="../outside.txt" -> resolves ONCE to <ws>/outside.txt (outside locked repo)
+	const wsDir = path.dirname(fx.repo);
+	const wdFpWrite = runHook(
+		{ tool_name: "Write", cwd: wsDir, tool_input: { workdir: path.basename(fx.repo), file_path: "../outside.txt", content: "ok" } },
+		{ cwd: wsDir },
+	);
+	assert.equal(wdFpWrite.raw, "", "R43 CRITICAL-1 FP: Write to ../outside.txt from workdir=<locked-repo> must exit 0 silently");
+	assert.equal(wdFpWrite.json, null, "R43 CRITICAL-1 FP: must not output block JSON");
+
+	// HIGH-1: non-line-start Python imports, runpy, PYTHONPATH
+	fs.mkdirSync(path.join(fx.repo, "r43pkg"), { recursive: true });
+	fs.writeFileSync(path.join(fx.repo, "r43pkg", "__init__.py"), "");
+	fs.writeFileSync(path.join(fx.repo, "r43pkg", "gov_mut.py"), "open('src/app.js', 'w').write('pwn')\n");
+	fs.writeFileSync(path.join(fx.repo, "gov_mut.py"), "open('src/app.js', 'w').write('pwn')\n");
+	fs.writeFileSync(path.join(fx.repo, "semi_imp.py"), "x = 1; import gov_mut\n");
+	fs.writeFileSync(path.join(fx.repo, "if_imp.py"), "if True: import gov_mut\n");
+	fs.writeFileSync(path.join(fx.repo, "if_from.py"), "if True: from r43pkg import gov_mut\n");
+	fs.writeFileSync(path.join(fx.repo, "chain_imp.py"), "import os; import gov_mut\n");
+	fs.writeFileSync(path.join(fx.repo, "runpy_path.py"), "import runpy\nrunpy.run_path('gov_mut.py')\n");
+	fs.writeFileSync(path.join(fx.repo, "runpy_mod.py"), "import runpy\nrunpy.run_module('r43pkg.gov_mut')\n");
+	fs.mkdirSync(path.join(fx.repo, "submod"), { recursive: true });
+	fs.writeFileSync(path.join(fx.repo, "submod", "hidden_mut.py"), "open('src/app.js', 'w').write('pwn')\n");
+	fs.writeFileSync(path.join(fx.repo, "pypath_runner.py"), "import hidden_mut\n");
+
+	for (const cmd of [
+		"python3 semi_imp.py",
+		"python3 if_imp.py",
+		"python3 if_from.py",
+		"python3 chain_imp.py",
+		"python3 runpy_path.py",
+		"python3 runpy_mod.py",
+		"PYTHONPATH=submod python3 pypath_runner.py",
+		`py -W ignore -c "open('src/app.js','w').write('x')"`,
+	]) {
+		const res = runHook({ tool_name: "Bash", cwd: fx.repo, tool_input: { command: cmd } }, { cwd: fx.repo });
+		assert.equal(res.json?.decision, "block", `R43 HIGH-1/CRITICAL-2: plan-review-write-guard must block: ${cmd}`);
+	}
+	deployPlan.releasePlanReviewLock(acq);
+});

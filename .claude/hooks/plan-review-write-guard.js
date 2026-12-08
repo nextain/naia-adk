@@ -107,7 +107,7 @@ function main() {
 		const { targets, unresolvedMutation } = extractWriteTargets({
 			isShell,
 			toolInput: data.tool_input,
-			cwd,
+			cwd: baseCwd,
 		});
 
 		const writeByRepo = new Map();

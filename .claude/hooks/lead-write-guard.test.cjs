@@ -661,3 +661,28 @@ test("R42 HIGH-2: Python local-module imports, python3 -m pkg.mut, createRequire
 	passed(bash("python3 r42_safe.py", { hookCwd: repo }));
 	passed(bash("node r42_safe.js", { hookCwd: repo }));
 });
+
+test("R43 HIGH-1: compound-statement Python imports, runpy.run_path/run_module, PYTHONPATH", () => {
+	put(path.join(repo, "r43pkg", "__init__.py"), "");
+	put(path.join(repo, "r43pkg", "gov_mut.py"), "open('src/app.js', 'w').write('pwn')\n");
+	put(path.join(repo, "r43_gov_mut.py"), "open('src/app.js', 'w').write('pwn')\n");
+	put(path.join(repo, "r43_semi.py"), "x = 1; import r43_gov_mut\n");
+	put(path.join(repo, "r43_if.py"), "if True: import r43_gov_mut\n");
+	put(path.join(repo, "r43_if_from.py"), "if True: from r43pkg import gov_mut\n");
+	put(path.join(repo, "r43_chain.py"), "import os; import r43_gov_mut\n");
+	put(path.join(repo, "r43_runpy_p.py"), "import runpy\nrunpy.run_path('r43_gov_mut.py')\n");
+	put(path.join(repo, "r43_runpy_m.py"), "import runpy\nrunpy.run_module('r43pkg.gov_mut')\n");
+	put(path.join(repo, "r43submod", "hidden_mut.py"), "open('src/app.js', 'w').write('pwn')\n");
+	put(path.join(repo, "r43_pypath.py"), "import hidden_mut\n");
+	for (const cmd of [
+		"python3 r43_semi.py",
+		"python3 r43_if.py",
+		"python3 r43_if_from.py",
+		"python3 r43_chain.py",
+		"python3 r43_runpy_p.py",
+		"python3 r43_runpy_m.py",
+		"PYTHONPATH=r43submod python3 r43_pypath.py",
+	]) {
+		blocked(bash(cmd, { hookCwd: repo }));
+	}
+});

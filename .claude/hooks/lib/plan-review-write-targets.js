@@ -256,7 +256,7 @@ function scriptWrites(text, opts = {}) {
 	for (const rawLine of stmts) {
 		const line = rawLine.trim();
 		if (!line || (!isJs && line.startsWith("#")) || line.startsWith("//")) continue;
-		if (!isJs && (/\b(?:vars\s*\(\s*__builtins__\s*\)|__builtins__\s*\[|getattr\s*\(|__import__\s*\(|importlib\b|globals\s*\(\s*\)\s*\[|exec\s*\(|(?:io\.)?FileIO\b|from\s+_io\s+import\b|_io\.(?:open|FileIO)\b|open\.__call__\b|(?:os|shutil|pathlib|subprocess|io|_io|builtins)\.__dict__\s*\[|from\s+subprocess\s+import\b|from\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|from\s+shutil\s+import\s+[^\n;#]*\b(?:rmtree|copy|copy2|copyfile|copytree|move)\b|from\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|import\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b)/.test(line) || /=\s*(?:\(\s*)*open\b|(?:\(\s*)+\bopen\s*(?:\)\s*)+\(/.test(line))) {
+		if (!isJs && (/\b(?:vars\s*\(\s*__builtins__\s*\)|__builtins__\s*\[|getattr\s*\(|__import__\s*\(|importlib\b|runpy\b|globals\s*\(\s*\)\s*\[|exec\s*\(|(?:io\.)?FileIO\b|from\s+_io\s+import\b|_io\.(?:open|FileIO)\b|open\.__call__\b|(?:os|shutil|pathlib|subprocess|io|_io|builtins)\.__dict__\s*\[|from\s+subprocess\s+import\b|from\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|from\s+shutil\s+import\s+[^\n;#]*\b(?:rmtree|copy|copy2|copyfile|copytree|move)\b|from\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|import\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b)/.test(line) || /=\s*(?:\(\s*)*open\b|(?:\(\s*)+\bopen\s*(?:\)\s*)+\(/.test(line))) {
 			hasUnresolvedWrite = true;
 		}
 		if (isJs && (/\b(?:Reflect\.(?:get|apply|construct)\s*\(|process\.getBuiltinModule\b|process\.binding\s*\(|createRequire\b|require\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|import\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\))))/.test(line) || /=\s*(?:\(\s*)*require\b(?!\s*\()/.test(line))) {
@@ -1064,6 +1064,21 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 				if (includeMain && acc) list.push(`./${acc}/__main__.py`);
 				return list;
 			};
+			const pyPathDirs = [];
+			for (const entry of Array.isArray(clause.assigns) ? clause.assigns : []) {
+				const eq = String(entry || "").indexOf("=");
+				if (eq <= 0) continue;
+				const rawKey = String(entry).slice(0, eq);
+				const key = rawKey.endsWith("+") ? rawKey.slice(0, -1) : rawKey;
+				if (key !== "PYTHONPATH") continue;
+				const val = String(entry).slice(eq + 1);
+				for (const seg of val.split(path.delimiter)) {
+					const trimmed = seg.trim();
+					if (trimmed && !trimmed.includes("$")) {
+						pyPathDirs.push(path.resolve(dir, trimmed));
+					}
+				}
+			}
 			const inspectPyWithImports = (source, baseDir, visited, modDepth = 0) => {
 				if (modDepth > 5) { pushUnresolved(); return; }
 				const sw = scriptWrites(source, { isJs: false });
@@ -1081,7 +1096,7 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 						set.add(`${prefix}${acc}/__init__.py`);
 					}
 				};
-				for (const m of cleaned.matchAll(/^\s*from\s+(\.+)([A-Za-z0-9_.]*)\s+import\s+(\([^)]+\)|[^\r\n;]+)/gm)) {
+				for (const m of cleaned.matchAll(/(?:^|[;\r\n:])\s*from\s+(\.+)([A-Za-z0-9_.]*)\s+import\s+(\([^)]+\)|[^\r\n;]+)/gm)) {
 					const dots = m[1].length;
 					const prefix = dots === 1 ? "./" : "../".repeat(dots - 1);
 					const baseMod = m[2] || "";
@@ -1092,7 +1107,7 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 						addChain(relSpecs, prefix, baseMod ? `${baseMod}.${nm[1]}` : nm[1]);
 					}
 				}
-				for (const m of cleaned.matchAll(/^\s*from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import\s+(\([^)]+\)|[^\r\n;]+)/gm)) {
+				for (const m of cleaned.matchAll(/(?:^|[;\r\n:])\s*from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import\s+(\([^)]+\)|[^\r\n;]+)/gm)) {
 					const baseMod = m[1];
 					addChain(absSpecs, "./", baseMod);
 					for (const item of m[2].replace(/[()]/g, "").split(",")) {
@@ -1101,7 +1116,7 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 						addChain(absSpecs, "./", `${baseMod}.${nm[1]}`);
 					}
 				}
-				for (const m of cleaned.matchAll(/^\s*import\s+([^\r\n;]+)/gm)) {
+				for (const m of cleaned.matchAll(/(?:^|[;\r\n:])\s*import\s+([^\r\n;]+)/gm)) {
 					for (const item of m[1].split(",")) {
 						const nm = item.trim().match(/^([A-Za-z_][A-Za-z0-9_.]*)/);
 						if (nm) addChain(absSpecs, "./", nm[1]);
@@ -1117,6 +1132,9 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 				for (const spec of absSpecs) {
 					tryInspect(spec, baseDir);
 					if (dir && dir !== baseDir) tryInspect(spec, dir);
+					for (const pdir of pyPathDirs) {
+						if (pdir !== baseDir && pdir !== dir) tryInspect(spec, pdir);
+					}
 				}
 			};
 			const inspectBody = (body, baseDir) => {
@@ -1131,11 +1149,14 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 				}
 			};
 			if (interp.py && interp.pyModule) {
+				const modRoots = [dir, ...pyPathDirs.filter((p) => p !== dir)];
 				for (const spec of pyModCandidates(interp.pyModule, true)) {
-					const loaded = readScriptFile(spec, dir);
-					if (!loaded || visitedJs.has(loaded.resolved)) continue;
-					visitedJs.add(loaded.resolved);
-					inspectPyWithImports(loaded.body, path.dirname(loaded.resolved), visitedJs, 0);
+					for (const root of modRoots) {
+						const loaded = readScriptFile(spec, root);
+						if (!loaded || visitedJs.has(loaded.resolved)) continue;
+						visitedJs.add(loaded.resolved);
+						inspectPyWithImports(loaded.body, path.dirname(loaded.resolved), visitedJs, 0);
+					}
 				}
 			}
 			const interpFiles = Array.isArray(interp.files) && interp.files.length

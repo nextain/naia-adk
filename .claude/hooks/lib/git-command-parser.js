@@ -353,6 +353,9 @@ function shellClauses(command) {
 	let tokens = [], token = "", hasToken = false, quote = null, escaped = false, sep = "", broken = false, tokenEndsWithRawRedir = null;
 	const heredocs = [];
 	const parenStack = [];
+	// Track active `case <word> in ... esac` blocks so `)` terminating a case pattern
+	// (and optional leading `(` in POSIX case patterns) does not corrupt the subshell `groups` stack.
+	const caseStack = [];
 	// 서브셸 "( … )" 의 경계. 절마다 자기가 든 서브셸들의 번호 경로(scope)를 단다. 서브셸 안의 cd 는 밖으로 새지 않는다(설계 검수 18회차 2번).
 	const groups = [];
 	let groupSeq = 0;
@@ -360,8 +363,21 @@ function shellClauses(command) {
 		tokenEndsWithRawRedir = null;
 		hasToken = false;
 		if (!token) return;
+		const tok = token;
+		const prevTok = tokens.length ? tokens[tokens.length - 1] : "";
+		const atCmdHead = tokens.length === 0 || /^(?:then|else|do|\{|!)$/.test(prevTok);
+		const cTop = caseStack.length ? caseStack[caseStack.length - 1] : null;
+		if (cTop && (cTop.state === "pattern" || cTop.state === "body") && cTop.parenDepth === 0 && atCmdHead && tok === "esac") {
+			caseStack.pop();
+		} else if (cTop && cTop.state === "word") {
+			cTop.state = "in";
+		} else if (cTop && cTop.state === "in" && tok === "in") {
+			cTop.state = "pattern";
+		} else if (atCmdHead && tok === "case" && (!cTop || cTop.state === "body")) {
+			caseStack.push({ state: "word", parenDepth: 0 });
+		}
 		if (tokens.length === 0) { if (/^\|&?\(*$/.test(sep)) tokens.piped = true; sep = ""; tokens.scope = groups.join("."); }
-		tokens.push(token);
+		tokens.push(tok);
 		token = "";
 	};
 	const flushClause = () => { flushToken(); if (tokens.length) clauses.push(tokens); tokens = []; };
@@ -467,7 +483,14 @@ function shellClauses(command) {
 		if (char === "&" && s[i + 1] === ">") { flushToken(); token = "&"; hasToken = true; tokenEndsWithRawRedir = null; continue; }
 		if (/[;&|()]/.test(char)) {
 			flushClause();
+			const cTop = caseStack.length ? caseStack[caseStack.length - 1] : null;
+			if (char === ";" && (s[i + 1] === ";" || s[i + 1] === "&")) {
+				if (cTop && cTop.state === "body" && cTop.parenDepth === 0) {
+					cTop.state = "pattern";
+				}
+			}
 			if (char === "(" && s[i + 1] === "(") {
+				if (cTop && cTop.state === "body") cTop.parenDepth++;
 				groups.push(++groupSeq);
 				parenStack.push("arith");
 				sep += "((";
@@ -475,12 +498,23 @@ function shellClauses(command) {
 				continue;
 			}
 			if (char === "(") {
+				if (cTop && cTop.state === "pattern" && cTop.parenDepth === 0) {
+					sep += "(";
+					continue;
+				}
+				if (cTop && cTop.state === "body") cTop.parenDepth++;
 				groups.push(++groupSeq);
 				parenStack.push("paren");
 				sep += "(";
 				continue;
 			}
 			if (char === ")") {
+				if (cTop && cTop.state === "pattern" && cTop.parenDepth === 0) {
+					cTop.state = "body";
+					sep += ")";
+					continue;
+				}
+				if (cTop && cTop.state === "body" && cTop.parenDepth > 0) cTop.parenDepth--;
 				groups.pop();
 				const pTop = parenStack.pop();
 				if (pTop === "arith" && s[i + 1] === ")") {

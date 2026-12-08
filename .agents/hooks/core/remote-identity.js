@@ -1142,18 +1142,121 @@ function findUnquotedHeredocs(line, state = createHeredocQuoteState()) {
 	return found;
 }
 
-function isHeredocExecClause(tokens) {
-	if (!tokens || !tokens.length) return false;
-	const head = tokens[0];
-	if (head === "eval") return true;
-	if ((head === "builtin" || head === "command") && tokens[1] === "eval") return true;
-	if (head === "." || head === "source") {
-		const arg = tokens[1] || "";
-		return /^\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)$/.test(arg)
-			|| arg === "<"
-			|| arg.startsWith("<(");
+const SCRIPT_HEREDOC_RUNNER_RE = /(?:^|[\\/])(?:py(?:thon|py)?(?:\d+(?:\.\d+)?)?|node(?:js)?|ruby|perl|php|deno|bun)(?:\.exe)?$/i;
+const HEREDOC_PREFIX_KEYWORDS = new Set(["if", "then", "elif", "else", "do", "{", "(", "!"]);
+
+function stripHeredocClausePrefixes(tokens) {
+	if (!Array.isArray(tokens)) return [];
+	let idx = 0;
+	while (idx < tokens.length) {
+		const tok = String(tokens[idx] || "");
+		if (!tok) { idx++; continue; }
+		if (HEREDOC_PREFIX_KEYWORDS.has(tok) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+			idx++;
+			continue;
+		}
+		const base = path.basename(tok).toLowerCase().replace(/\.exe$/, "");
+		if (base === "env") {
+			idx++;
+			while (idx < tokens.length) {
+				const fl = String(tokens[idx] || "");
+				if (fl === "--") { idx++; break; }
+				if (/^(?:-u|--unset|-C|--chdir|-a|--argv0)$/.test(fl) && idx + 1 < tokens.length) {
+					idx += 2;
+					continue;
+				}
+				if (/^(?:-(?!-)[A-Za-z0-9]+|--(?:ignore-environment|null|unset=|chdir=|argv0=))/.test(fl)) {
+					idx++;
+					continue;
+				}
+				if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) {
+					idx++;
+					continue;
+				}
+				break;
+			}
+			continue;
+		}
+		if (tok === "builtin" || tok === "command") {
+			idx++;
+			while (idx < tokens.length && /^-[pvV-]+$/.test(tokens[idx])) {
+				const f = tokens[idx++];
+				if (f === "--") break;
+			}
+			continue;
+		}
+		break;
 	}
-	return false;
+	return tokens.slice(idx);
+}
+
+function isHeredocExecClause(tokens) {
+	const rest = stripHeredocClausePrefixes(tokens);
+	if (!rest.length) return null;
+	const head = rest[0];
+	if (head === "eval") return "shell";
+	if (head === "." || head === "source") {
+		const arg = rest[1] || "";
+		if (/^\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)$/.test(arg)
+			|| arg === "<"
+			|| arg.startsWith("<(")) {
+			return "shell";
+		}
+		return null;
+	}
+	if (SCRIPT_HEREDOC_RUNNER_RE.test(head)) {
+		const hasInlineFlag = rest.slice(1).some((t) => /^(?:-[A-Za-z]*[ceE]|--eval|--print)(?:=|$)/.test(t));
+		if (!hasInlineFlag) return "script";
+	}
+	return null;
+}
+
+function extractScriptHeredocCommands(body) {
+	let code = String(body || "");
+	let prev = "";
+	for (let pass = 0; pass < 6 && code !== prev; pass++) {
+		prev = code;
+		code = code
+			.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*(?:\+\s*)?'([^'\\]*(?:\\.[^'\\]*)*)'/g, "'$1$2'")
+			.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*(?:\+\s*)?"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
+			.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*\+\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
+			.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*\+\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1$2"');
+	}
+	const commands = [];
+	const qShell = (tok) => `'${String(tok).replace(/'/g, "'\\''")}'`;
+	const binRe = /(?:^|[\\/])(?:git|gh)(?:\.exe)?$/i;
+	const callWithArrayRe = /\b(?:execFileSync|execFile|spawnSync|spawn|fork|Deno\.Command)\s*\(\s*(?:'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)")\s*,\s*(?:\{[^}]*\bargs\s*:\s*)?\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")(?:\s*,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*"))*)\s*\]/g;
+	let cm;
+	while ((cm = callWithArrayRe.exec(code)) !== null) {
+		const bin = cm[1] !== undefined ? cm[1] : cm[2];
+		const parts = [bin];
+		const itemRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
+		let im;
+		while ((im = itemRe.exec(cm[3])) !== null) {
+			parts.push(im[1] !== undefined ? im[1] : im[2]);
+		}
+		if (binRe.test(parts[0])) commands.push(parts.map(qShell).join(" "));
+	}
+	const arrayRe = /(?:\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+,?\s*)\]|\(\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+,?\s*)\))/g;
+	let am;
+	while ((am = arrayRe.exec(code)) !== null) {
+		const parts = [];
+		const itemRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
+		let im;
+		while ((im = itemRe.exec(am[1] !== undefined ? am[1] : am[2])) !== null) {
+			parts.push(im[1] !== undefined ? im[1] : im[2]);
+		}
+		if (parts.length > 0 && binRe.test(parts[0])) commands.push(parts.map(qShell).join(" "));
+	}
+	const strRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|`([^`\\]*(?:\\.[^`\\]*)*)`/g;
+	let sm;
+	while ((sm = strRe.exec(code)) !== null) {
+		const lit = sm[1] !== undefined ? sm[1] : (sm[2] !== undefined ? sm[2] : sm[3]);
+		if (lit && /(?:^|[^A-Za-z0-9_])(?:git|gh)\s+/i.test(lit)) {
+			commands.push(lit);
+		}
+	}
+	return commands.join("\n");
 }
 
 function stripHeredocs(command) {
@@ -1171,8 +1274,9 @@ function stripHeredocs(command) {
 		const shellClause = revClauses.find(({ tokens }) =>
 			(tokens.some(isRunnerTok)
 				&& !tokens.some((t) => /^-(?!-)[A-Za-z]*c$/.test(t) || t === "--command" || t.startsWith("--command=")))
-			|| isHeredocExecClause(tokens),
+			|| Boolean(isHeredocExecClause(tokens)),
 		) || revClauses.find(({ tokens }) => tokens.some(isRunnerTok));
+		const execKind = shellClause ? (isHeredocExecClause(shellClause.tokens) || "shell") : null;
 		const lineFeedsShell = Boolean(shellClause);
 		const shellChdir = shellClause?.chdir || null;
 		for (const hd of heredocs) {
@@ -1185,12 +1289,15 @@ function stripHeredocs(command) {
 			if (bodyLines.length) {
 				const body = bodyLines.join("\n");
 				if (lineFeedsShell) {
-					if (shellChdir) {
-						const qDir = `'${String(shellChdir).replace(/'/g, "'\\''")}'`;
-						const qBody = `'${body.replace(/'/g, "'\\''")}'`;
-						out.push(`env -C ${qDir} sh -c ${qBody}`);
-					} else {
-						out.push(body);
+					const payload = execKind === "script" ? extractScriptHeredocCommands(body) : body;
+					if (payload) {
+						if (shellChdir) {
+							const qDir = `'${String(shellChdir).replace(/'/g, "'\\''")}'`;
+							const qBody = `'${payload.replace(/'/g, "'\\''")}'`;
+							out.push(`env -C ${qDir} sh -c ${qBody}`);
+						} else {
+							out.push(payload);
+						}
 					}
 				} else if (!hd.quoted) {
 					const subs = extractHeredocSubstitutions(body);
@@ -1233,6 +1340,14 @@ function parseGitSubcommandArgs(args, valueOpts, { captureRepo = false } = {}) {
 			}
 			if (a.includes("=")) continue;
 			if (valueOpts.has(a)) { k++; continue; }
+			if (!a.startsWith("--") && a.length > 2) {
+				for (let pos = 1; pos < a.length; pos++) {
+					if (valueOpts.has(`-${a[pos]}`)) {
+						if (pos === a.length - 1) k++;
+						break;
+					}
+				}
+			}
 			continue;
 		}
 		operands.push(a);

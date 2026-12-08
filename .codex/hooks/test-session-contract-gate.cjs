@@ -1017,8 +1017,53 @@ require("./test-session-contract-routine-policy.cjs").runRoutinePolicyTests();
 		]) {
 			assert.equal(runUnbound(cmd)?.decision, "block", `R42 HIGH-2 session-contract-gate must block: ${cmd}`);
 		}
+
+		// R43 CRITICAL-2 + HIGH-1 + HIGH-2: py/pypy3, compound imports, runpy, script -Ocache.log
+		fsn.writeFileSync(path.join(root, "r43_semi.py"), "x = 1; import r42_mut\n");
+		fsn.writeFileSync(path.join(root, "r43_if.py"), "if True: import r42_mut\n");
+		fsn.writeFileSync(path.join(root, "r43_if_from.py"), "if True: from r42pkg import mut\n");
+		fsn.writeFileSync(path.join(root, "r43_chain.py"), "import os; import r42_mut\n");
+		fsn.writeFileSync(path.join(root, "r43_runpy_p.py"), "import runpy\nrunpy.run_path('r42_mut.py')\n");
+		fsn.writeFileSync(path.join(root, "r43_runpy_m.py"), "import runpy\nrunpy.run_module('r42pkg.mut')\n");
+		for (const cmd of [
+			`py -c "open('.claude/settings.json','w').write('{}')"`,
+			`pypy3 -c "open('.claude/settings.json','w').write('{}')"`,
+			`py -W ignore -c "open('.claude/settings.json','w').write('{}')"`,
+			"py r42_mut.py",
+			"pypy3 r42_mut.py",
+			"py -m r42pkg.mut",
+			"pypy3 -m r42pkg.mut",
+			"python3 r43_semi.py",
+			"python3 r43_if.py",
+			"python3 r43_if_from.py",
+			"python3 r43_chain.py",
+			"python3 r43_runpy_p.py",
+			"python3 r43_runpy_m.py",
+		]) {
+			assert.equal(runUnbound(cmd)?.decision, "block", `R43 CRITICAL-2/HIGH-1 session-contract-gate must block: ${cmd}`);
+		}
+		// R43 HIGH-2 FP: script -Ocache.log -c "git status" in bound session must allow
+		writeJson(path.join(root, ".agents", "state", "session-contract.json"), {
+			version: 1,
+			contract_id: "C-R43-BOUND",
+			session_id: "SESSION-R43-BOUND",
+			status: "active",
+			work_type: "feature",
+			goal: "test",
+			acceptance: ["ok"],
+		});
+		const runBound = (command) => gate.decide(
+			{ cwd: root, session_id: "SESSION-R43-BOUND", tool_name: "Bash", tool_input: { command } },
+			{ ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "" },
+			{ resolveHookProjectRoot: () => root, processCwd: root },
+		);
+		assert.notEqual(
+			runBound(`script -Ocache.log -c "git status" /dev/null`)?.decision,
+			"block",
+			"R43 HIGH-2 FP: bound script -Ocache.log -c 'git status' must allow",
+		);
 	} finally {
 		fsn.rmSync(root, { recursive: true, force: true });
 	}
-	console.log("R41/R42 session-contract-gate regressions: PASS");
+	console.log("R41/R42/R43 session-contract-gate regressions: PASS");
 }
