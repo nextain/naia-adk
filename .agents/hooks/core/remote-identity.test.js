@@ -435,6 +435,32 @@ for (const cmd of [
 			`R50 C1/C2/C4/H1/H6 must block: ${cmd}`,
 		);
 	}
+
+	// R51 CRITICAL-4 (glued <<<", >"/dev/null", cat -s / cat - file), CRITICAL-5 (sed y / chained -e, awk -v, tr octal, cut -c / -f --output-delimiter, env echo, head file), HIGH-4 (printf %c/%q/%*s/%.*s)
+	fs.writeFileSync(path.join(privRepo, "r51-create.sh"), "gh repo create nextain/r51-test --public\n");
+	for (const cmd of [
+		`cat <<<"gh repo create nextain/r51-test --public" | bash`,
+		`>"/dev/null" echo "gh repo create nextain/r51-test --public" | bash`,
+		`echo "gh repo create nextain/r51-test --public" | cat -s | bash`,
+		`echo "gh repo create nextain/r51-test --public" | cat - r51-create.sh | bash`,
+		`echo "xh repo create nextain/r51-test --public" | sed 'y/x/g/' | bash`,
+		`echo "xx repo create nextain/r51-test --public" | sed -e 's/x/g/' -e 's/x/h/' | bash`,
+		`awk -v a="gh repo create" -v b="nextain/r51-test --public" 'BEGIN{printf "%s %s\\n", a, b}' | bash`,
+		`echo "xh repo create nextain/r51-test --public" | tr 'x' '\\147' | bash`,
+		`echo "1gh repo create nextain/r51-test --public" | cut -c2- | bash`,
+		`echo "gh repo create:noise:nextain/r51-test --public" | cut -d: -f1,3 --output-delimiter=" " | bash`,
+		`env echo 'gh repo create nextain/r51-test --public' | bash`,
+		`echo safe | head r51-create.sh | bash`,
+		`printf '%c%c repo create nextain/r51-test --public' g h | bash`,
+		`printf '%q %s' gh 'repo create nextain/r51-test --public' | bash`,
+		`printf '%*s' 0 'gh repo create nextain/r51-test --public' | bash`,
+		`printf '%.*s' 40 'gh repo create nextain/r51-test --publicEXTRA' | bash`,
+	]) {
+		assert.ok(
+			core.evaluate({ command: cmd, cwd: privRepo, deps })?.decision === "block",
+			`R51 C4/C5/H4 must block: ${cmd}`,
+		);
+	}
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

@@ -244,6 +244,19 @@ try {
 	]) {
 		assert.equal(policy.unsafeShellCommand(cmd), true, `R50 MEDIUM-1: unsafeShellCommand must return true for: ${cmd}`);
 	}
+
+	// Round 51 [CRITICAL-2 + MEDIUM-1]: php -r, --rcfile/--init-file/-O, multi-statement, sudo -U/-T/--role, uv --index-strategy/--prerelease
+	for (const cmd of [
+		`php -r "echo 1;"`,
+		`bash --rcfile /dev/null -c "echo 1"`,
+		`bash --init-file /dev/null -c "echo 1"`,
+		`bash -O extglob -c "echo 1"`,
+		`echo ok; bash -c "echo 1"`,
+		`sudo -U root -T 5 --role admin python3 -c "print(1)"`,
+		`uv run --index-strategy unsafe-best-match --prerelease allow python3 -c "print(1)"`,
+	]) {
+		assert.equal(policy.unsafeShellCommand(cmd), true, `R51 C2/M1: unsafeShellCommand must return true for: ${cmd}`);
+	}
 } finally {
 	fs.rmSync(fixture, { recursive: true, force: true });
 }

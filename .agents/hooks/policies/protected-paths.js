@@ -383,9 +383,12 @@ function shellTokens(command) {
 	const segments = [];
 	let current = [];
 	let currentQ = [];
+	let currentRQ = [];
 	let token = "";
 	let hasToken = false;
 	let tokenQuoted = false;
+	let tokenRedirOpQuoted = false;
+	const RAW_REDIR_PREFIX = /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)/;
 	let quote = null;
 	let lineStartIdx = 0;
 	const pendingHeredocs = [];
@@ -394,19 +397,23 @@ function shellTokens(command) {
 		if (hasToken) {
 			current.push(token);
 			currentQ.push(tokenQuoted);
+			currentRQ.push(tokenRedirOpQuoted);
 		}
 		token = "";
 		hasToken = false;
 		tokenQuoted = false;
+		tokenRedirOpQuoted = false;
 	};
 	const pushSegment = () => {
 		pushToken();
 		if (current.length) {
 			Object.defineProperty(current, "quoted", { value: currentQ, enumerable: false, writable: true, configurable: true });
+			Object.defineProperty(current, "redirOpQuoted", { value: currentRQ, enumerable: false, writable: true, configurable: true });
 			segments.push(current);
 		}
 		current = [];
 		currentQ = [];
+		currentRQ = [];
 	};
 	const text = String(command ?? "");
 	for (let i = 0; i < text.length; i++) {
@@ -438,9 +445,9 @@ function shellTokens(command) {
 			i = (nl < 0 ? text.length : nl) - 1;
 			continue;
 		}
-		if (ch === "$" && text[i + 1] === "'") { quote = "$'"; hasToken = true; tokenQuoted = true; i++; continue; }
-		if (ch === '"' || ch === "'") { quote = ch; hasToken = true; tokenQuoted = true; continue; }
-		if (ch === "\\" && i + 1 < text.length) { token += text[++i]; hasToken = true; tokenQuoted = true; continue; }
+		if (ch === "$" && text[i + 1] === "'") { if (!RAW_REDIR_PREFIX.test(token)) tokenRedirOpQuoted = true; quote = "$'"; hasToken = true; tokenQuoted = true; i++; continue; }
+		if (ch === '"' || ch === "'") { if (!RAW_REDIR_PREFIX.test(token)) tokenRedirOpQuoted = true; quote = ch; hasToken = true; tokenQuoted = true; continue; }
+		if (ch === "\\" && i + 1 < text.length) { if (!RAW_REDIR_PREFIX.test(token)) tokenRedirOpQuoted = true; token += text[++i]; hasToken = true; tokenQuoted = true; continue; }
 		if (ch === "$" && text[i + 1] === "(" && text[i + 2] === "(") {
 			parenStack.push("arith");
 			pushSegment();
@@ -539,248 +546,40 @@ function shellTokens(command) {
 /** Options whose value is human prose (commit/PR text), never a file operand. */
 const PROSE_OPTION = /^(?:-m|--message|--body|--title|--subject|--notes|--description|--comment)(?:=|$)/;
 const PROSE_COMMANDS = new Set(["echo", "printf"]);
-const PASSTHROUGH_PIPE_FILTERS = new Set(["cat", "tee", "pv", "grep", "head", "tail", "sort", "uniq"]);
+const {
+	PASSTHROUGH_PIPE_FILTERS,
+	unescapePrintfText,
+	formatPrintfPayload,
+	extractMutatingFilterPayload,
+	relocateLeadingRedirections: relocateRedirections,
+	stripRedirections,
+	unwrapPipeStageTokens,
+	extractInputRedirsFromTokens,
+	extractFilterFileOperands,
+	readShellInputFile,
+} = require("../core/pipe-payload-helpers.cjs");
 
-function expandTrSet(spec) {
-	const s = String(spec || "");
-	let out = "";
-	for (let i = 0; i < s.length; i++) {
-		if (s[i] === "\\" && i + 1 < s.length) {
-			const next = s[++i];
-			out += ({ n: "\n", r: "\r", t: "\t", "\\": "\\", "'": "'", '"': '"' })[next] ?? next;
-			continue;
-		}
-		if (i + 2 < s.length && s[i + 1] === "-") {
-			const from = s.charCodeAt(i);
-			const to = s.charCodeAt(i + 2);
-			if (from <= to && to - from <= 128) {
-				for (let c = from; c <= to; c++) out += String.fromCharCode(c);
-				i += 2;
-				continue;
-			}
-		}
-		out += s[i];
-	}
-	return out;
-}
-
-function extractMutatingFilterPayload(head, tokens, upstreamPayload) {
-	const chunks = [];
-	if (head === "sed" || head === "gsed") {
-		const scripts = [];
-		let sawExprFlag = false;
-		for (let i = 1; i < tokens.length; i++) {
-			const t = tokens[i];
-			if (t === "--") { if (!sawExprFlag && i + 1 < tokens.length) scripts.push(tokens[i + 1]); break; }
-			if ((t === "-e" || t === "--expression") && i + 1 < tokens.length) { sawExprFlag = true; scripts.push(tokens[++i]); continue; }
-			if (t.startsWith("--expression=")) { sawExprFlag = true; scripts.push(t.slice("--expression=".length)); continue; }
-			if (t.startsWith("-e") && t.length > 2) { sawExprFlag = true; scripts.push(t.slice(2)); continue; }
-			if ((t === "-f" || t === "--file") && i + 1 < tokens.length) { sawExprFlag = true; i++; continue; }
-			if (t.startsWith("-")) continue;
-			if (!sawExprFlag) { scripts.push(t); sawExprFlag = true; }
-		}
-		for (const sc of scripts) {
-			const subRe = /(?:^|[;\n\r\s}])(?:\d+|\$|\/[^/]*\/)?(?:,(?:\d+|\$|\/[^/]*\/))?\s*s([^A-Za-z0-9\s\\])((?:\\.|(?!\1)[^\\])*)\1((?:\\.|(?!\1)[^\\])*)\1([a-zA-Z0-9]*)/g;
-			let m;
-			while ((m = subRe.exec(sc)) !== null) {
-				const delim = m[1];
-				const repl = m[3].replace(new RegExp(`\\\\${delim.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "g"), delim).replace(/\\n/g, "\n");
-				if (repl.trim()) chunks.push(repl);
-				if (upstreamPayload) {
-					try {
-						const applied = upstreamPayload.replace(new RegExp(m[2], m[4].includes("g") ? "g" : ""), repl);
-						if (applied !== upstreamPayload && applied.trim()) chunks.push(applied);
-					} catch {}
-				}
-			}
-			const caiRe = /(?:^|[;\n\r])\s*[cai]\\([^\n\r]+)/g;
-			let cm;
-			while ((cm = caiRe.exec(sc)) !== null) {
-				if (cm[1].trim()) chunks.push(cm[1]);
-			}
-		}
-		return chunks.length ? chunks.join("\n") : null;
-	}
-	if (head === "awk" || head === "gawk" || head === "mawk" || head === "nawk") {
-		const scripts = [];
-		for (let i = 1; i < tokens.length; i++) {
-			const t = tokens[i];
-			if (t === "--") { if (i + 1 < tokens.length) scripts.push(tokens[i + 1]); break; }
-			if ((t === "-F" || t === "-v" || t === "-f" || t === "--file" || t === "--assign") && i + 1 < tokens.length) { i++; continue; }
-			if (t.startsWith("-")) continue;
-			scripts.push(t);
-			break;
-		}
-		for (let sc of scripts) {
-			let prev = "";
-			for (let p = 0; p < 4 && sc !== prev; p++) {
-				prev = sc;
-				sc = sc.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"');
-			}
-			const strRe = /"([^"\\]*(?:\\.[^"\\]*)*)"/g;
-			let sm;
-			while ((sm = strRe.exec(sc)) !== null) {
-				const lit = unescapePrintfText(sm[1]);
-				if (lit.trim()) chunks.push(lit);
-			}
-		}
-		return chunks.length ? chunks.join("\n") : null;
-	}
-	if (head === "tr" && upstreamPayload) {
-		let delMode = false;
-		const sets = [];
-		for (let i = 1; i < tokens.length; i++) {
-			const t = tokens[i];
-			if (t === "--") { sets.push(...tokens.slice(i + 1)); break; }
-			if (t.startsWith("-")) { if (t.includes("d") || t === "--delete") delMode = true; continue; }
-			sets.push(t);
-		}
-		if (delMode && sets.length >= 1) {
-			const delChars = new Set(expandTrSet(sets[0]).split(""));
-			const transformed = upstreamPayload.split("").filter((c) => !delChars.has(c)).join("");
-			if (transformed.trim()) chunks.push(transformed);
-		} else if (!delMode && sets.length >= 2) {
-			const s1 = expandTrSet(sets[0]);
-			const s2 = expandTrSet(sets[1]);
-			if (s1.length && s2.length) {
-				const map = new Map();
-				for (let k = 0; k < s1.length; k++) map.set(s1[k], s2[Math.min(k, s2.length - 1)]);
-				const transformed = upstreamPayload.split("").map((c) => (map.has(c) ? map.get(c) : c)).join("");
-				if (transformed.trim()) chunks.push(transformed);
-			}
-		}
-		return chunks.length ? chunks.join("\n") : null;
-	}
-	if (head === "cut" && upstreamPayload) {
-		let delim = "\t";
-		let fields = null;
-		for (let i = 1; i < tokens.length; i++) {
-			const t = tokens[i];
-			if ((t === "-d" || t === "--delimiter") && i + 1 < tokens.length) { delim = tokens[++i]; continue; }
-			if (t.startsWith("-d") && t.length > 2) { delim = t.slice(2); continue; }
-			if ((t === "-f" || t === "--fields") && i + 1 < tokens.length) { fields = tokens[++i]; continue; }
-			if (t.startsWith("-f") && t.length > 2) { fields = t.slice(2); continue; }
-		}
-		if (fields) {
-			const idxM = fields.match(/^(\d+)(?:-(\d*))?$/);
-			if (idxM) {
-				const start = Math.max(1, parseInt(idxM[1], 10)) - 1;
-				const end = idxM[2] === undefined ? start + 1 : (idxM[2] === "" ? Infinity : parseInt(idxM[2], 10));
-				const transformed = upstreamPayload.split("\n").map((line) => line.split(delim).slice(start, end).join(delim)).join("\n");
-				if (transformed.trim()) chunks.push(transformed);
-			}
-		}
-		return chunks.length ? chunks.join("\n") : null;
-	}
-	return null;
-}
-
-function unescapePrintfText(s) {
-	return String(s || "").replace(/\\(?:([nrtabefv\\'"?])|x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (_, ch, hex, oct) => {
-		if (hex) return String.fromCharCode(parseInt(hex, 16));
-		if (oct) return String.fromCharCode(parseInt(oct, 8));
-		return ({ n: "\n", r: "\r", t: "\t", a: "\x07", b: "\b", e: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" })[ch] ?? ch;
-	});
-}
-
-function formatPrintfPayload(tokens) {
-	let idx = 1;
-	if (tokens[idx] === "-v") idx += 2;
-	if (tokens[idx] === "--") idx += 1;
-	const fmt = String(tokens[idx] || "");
-	const rest = tokens.slice(idx + 1);
-	if (!rest.length) return unescapePrintfText(fmt);
-	let argIdx = 0;
-	const out = [];
-	do {
-		const startArg = argIdx;
-		const rendered = fmt.replace(/%%|%(?:(\d+)\$)?[-+#0 ]*\d*(?:\.\d+)?([sb])|\\(?:([nrtabefv\\'"?])|x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (m, posIdx, spec, ch, hex, oct) => {
-			if (m === "%%") return "%";
-			if (spec === "s" || spec === "b") {
-				if (posIdx) {
-					const p = parseInt(posIdx, 10) - 1;
-					return p >= 0 && p < rest.length ? unescapePrintfText(rest[p]) : "";
-				}
-				return argIdx < rest.length ? unescapePrintfText(rest[argIdx++]) : "";
-			}
-			if (hex) return String.fromCharCode(parseInt(hex, 16));
-			if (oct) return String.fromCharCode(parseInt(oct, 8));
-			return ({ n: "\n", r: "\r", t: "\t", a: "\x07", b: "\b", e: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" })[ch] ?? ch;
-		});
-		out.push(rendered);
-		if (argIdx === startArg) break;
-	} while (argIdx < rest.length);
-	return out.join("");
-}
-
-function attachQuoted(arr, quoted) {
+function attachQuoted(arr, quoted, redirOpQuoted) {
 	Object.defineProperty(arr, "quoted", { value: quoted, enumerable: false, writable: true, configurable: true });
+	if (redirOpQuoted) {
+		Object.defineProperty(arr, "redirOpQuoted", { value: redirOpQuoted, enumerable: false, writable: true, configurable: true });
+	}
 	return arr;
 }
 
 function stripBracesKeepQuotes(seg) {
 	const srcQ = Array.isArray(seg.quoted) ? seg.quoted : [];
+	const srcRQ = Array.isArray(seg.redirOpQuoted) ? seg.redirOpQuoted : srcQ;
 	const out = [];
 	const outQ = [];
+	const outRQ = [];
 	for (let i = 0; i < seg.length; i++) {
 		if (!srcQ[i] && (seg[i] === "{" || seg[i] === "}")) continue;
 		out.push(seg[i]);
 		outQ.push(Boolean(srcQ[i]));
+		outRQ.push(Boolean(srcRQ[i]));
 	}
-	return attachQuoted(out, outQ);
-}
-
-function relocateRedirections(tokens) {
-	if (!Array.isArray(tokens) || tokens.length < 2) return tokens;
-	const srcQ = Array.isArray(tokens.quoted) ? tokens.quoted : [];
-	const nonRedir = [];
-	const nonRedirQ = [];
-	const redirs = [];
-	const redirsQ = [];
-	for (let idx = 0; idx < tokens.length; idx++) {
-		const tok = String(tokens[idx] || "");
-		const isQ = Boolean(srcQ[idx]);
-		if (!isQ && /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
-			redirs.push(tokens[idx]);
-			redirsQ.push(false);
-			if (idx + 1 < tokens.length) {
-				redirs.push(tokens[idx + 1]);
-				redirsQ.push(Boolean(srcQ[idx + 1]));
-				idx += 1;
-			}
-			continue;
-		}
-		if (!isQ && /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)[^\s;|&]+$/.test(tok)) {
-			redirs.push(tokens[idx]);
-			redirsQ.push(false);
-			continue;
-		}
-		nonRedir.push(tokens[idx]);
-		nonRedirQ.push(isQ);
-	}
-	if (!redirs.length || !nonRedir.length) return tokens;
-	return attachQuoted([...nonRedir, ...redirs], [...nonRedirQ, ...redirsQ]);
-}
-
-function stripRedirections(tokens) {
-	if (!Array.isArray(tokens) || !tokens.length) return [];
-	const srcQ = Array.isArray(tokens.quoted) ? tokens.quoted : [];
-	const out = [];
-	const outQ = [];
-	for (let idx = 0; idx < tokens.length; idx++) {
-		const tok = String(tokens[idx] || "");
-		const isQ = Boolean(srcQ[idx]);
-		if (!isQ && /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
-			if (idx + 1 < tokens.length) idx += 1;
-			continue;
-		}
-		if (!isQ && /^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)[^\s;|&]+$/.test(tok)) {
-			continue;
-		}
-		out.push(tokens[idx]);
-		outQ.push(isQ);
-	}
-	return attachQuoted(out, outQ);
+	return attachQuoted(out, outQ, outRQ);
 }
 const SHELLS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);
 const CD_BLOCKED = /[$`~]/;
@@ -1098,7 +897,7 @@ function scanCommand(command, cwd, root, list, depth) {
 			const resolvePipedPayloadFrom = (fromIdx) => {
 				for (let p = fromIdx; p >= 0; p--) {
 					const relocatedPrev = relocateRedirections(stripBracesKeepQuotes(segments[p]));
-					const prevTokens = stripRedirections(relocatedPrev);
+					const prevTokens = unwrapPipeStageTokens(stripRedirections(relocatedPrev));
 					if (!prevTokens.length) continue;
 					const prevHead = path.basename(prevTokens[0] || "").toLowerCase();
 					if (PROSE_COMMANDS.has(prevHead)) {
@@ -1113,52 +912,44 @@ function scanCommand(command, cwd, root, list, depth) {
 						return prevTokens.slice(eIdx).map((t) => (interpretEscapes ? unescapePrintfText(t) : t)).join(" ");
 					}
 					if (prevHead === "cat") {
-						const catChunks = [];
-						const relQ = Array.isArray(relocatedPrev.quoted) ? relocatedPrev.quoted : [];
-						for (let k = 1; k < relocatedPrev.length; k++) {
-							if (relQ[k]) continue;
-							const tk = relocatedPrev[k];
-							if (/^(?:0)?<<<$/.test(tk) && k + 1 < relocatedPrev.length) {
-								catChunks.push(relocatedPrev[++k]);
-							} else {
-								const gluedHere = tk.match(/^(?:0)?<<<([\s\S]+)$/);
-								if (gluedHere) { catChunks.push(gluedHere[1]); continue; }
-								if (/^(?:0)?<$/.test(tk) && k + 1 < relocatedPrev.length) {
-									const body = readCatLocalFile(relocatedPrev[++k]);
-									if (body) catChunks.push(body);
-								} else {
-									const gluedIn = tk.match(/^(?:0)?<([^<>&(].*)$/);
-									if (gluedIn) {
-										const body = readCatLocalFile(gluedIn[1]);
-										if (body) catChunks.push(body);
-									}
-								}
-							}
-						}
-						let hasMutatingCatFlag = false;
+						const catChunks = extractInputRedirsFromTokens(relocatedPrev, [], segHere);
+						let sawDashStdin = false;
 						let afterDash = false;
 						for (let k = 1; k < prevTokens.length; k++) {
 							const tk = prevTokens[k];
 							if (!afterDash && tk === "--") { afterDash = true; continue; }
-							if (!afterDash && tk.startsWith("-") && tk !== "-") {
-								if (tk !== "-u") hasMutatingCatFlag = true;
-								continue;
-							}
-							if (tk === "-") continue;
+							if (!afterDash && tk.startsWith("-") && tk !== "-") continue;
+							if (tk === "-") { sawDashStdin = true; continue; }
 							const body = readCatLocalFile(tk);
 							if (body) catChunks.push(body);
+						}
+						if (sawDashStdin && p > 0) {
+							const upstreamText = resolvePipedPayloadFrom(p - 1);
+							if (upstreamText) catChunks.unshift(upstreamText);
 						}
 						if (catChunks.length > 0) return catChunks.join("\n");
 						if (Array.isArray(segments[p].heredocBodies) && segments[p].heredocBodies.length > 0) {
 							return segments[p].heredocBodies.join("\n");
 						}
-						if (!hasMutatingCatFlag) continue;
-						return "";
+						continue;
 					}
 					if (/^(?:g?sed|[gmn]?awk|tr|cut)$/.test(prevHead)) {
+						const fileChunks = [
+							...extractInputRedirsFromTokens(relocatedPrev, [], segHere),
+							...extractFilterFileOperands(prevHead, prevTokens).map((f) => readCatLocalFile(f)).filter(Boolean),
+						];
 						const upstreamText = p > 0 ? resolvePipedPayloadFrom(p - 1) : "";
-						const mutated = extractMutatingFilterPayload(prevHead, prevTokens, upstreamText);
-						return [mutated, upstreamText].filter(Boolean).join("\n");
+						const effectiveInput = [fileChunks.join("\n"), upstreamText].filter(Boolean).join("\n");
+						const mutated = extractMutatingFilterPayload(prevHead, prevTokens, effectiveInput);
+						return [mutated, effectiveInput].filter(Boolean).join("\n");
+					}
+					if (/^(?:head|tail|grep|egrep|fgrep|sort|uniq)$/.test(prevHead)) {
+						const fileChunks = [
+							...extractInputRedirsFromTokens(relocatedPrev, [], segHere),
+							...extractFilterFileOperands(prevHead, prevTokens).map((f) => readCatLocalFile(f)).filter(Boolean),
+						];
+						const upstreamText = p > 0 ? resolvePipedPayloadFrom(p - 1) : "";
+						return [fileChunks.join("\n"), upstreamText].filter(Boolean).join("\n");
 					}
 					if (!PASSTHROUGH_PIPE_FILTERS.has(prevHead)) break;
 				}
@@ -1194,9 +985,11 @@ function scanCommand(command, cwd, root, list, depth) {
 				}
 			}
 		}
-		const isShellStdinReader = SHELLS.has(effHead) || (effHead === "script" && !scriptHasCommandOption(tokens)) || effHead === "at" || effHead === "batch";
+		const isShellStdinReader = SHELLS.has(effHead) || (effHead === "script" && !scriptHasCommandOption(tokens)) || effHead === "at" || effHead === "batch" || isScriptInterp;
 		if (isShellStdinReader) {
+			const tokRQ = Array.isArray(tokens.redirOpQuoted) ? tokens.redirOpQuoted : (Array.isArray(tokens.quoted) ? tokens.quoted : []);
 			for (let k = 0; k < tokens.length; k++) {
+				if (tokRQ[k]) continue;
 				let inFile = null;
 				if (/^(?:0)?<$/.test(tokens[k]) && k + 1 < tokens.length) {
 					inFile = tokens[++k];
@@ -1211,7 +1004,8 @@ function scanCommand(command, cwd, root, list, depth) {
 						if (st.isFile() && st.size > 0 && st.size <= 262144) {
 							const body = fs.readFileSync(resolved, "utf8");
 							if (body.trim()) {
-								const hit = scanCommand(body, segHere, root, list, depth + 1);
+								const effectiveBody = isScriptInterp ? foldConcatenatedLiterals(body) : body;
+								const hit = scanCommand(effectiveBody, segHere, root, list, depth + 1);
 								if (hit) return hit;
 							}
 						}
