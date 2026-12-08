@@ -5467,6 +5467,230 @@ async function main() {
 											assert.ok(piSrcR35.includes("bash.catastrophicDelete(command, data)"), "35l [L1]: pi harness must pass data to catastrophicDelete");
 											assert.ok(piSrcR35.includes('const unlockFile = path.join(cwd || WS, ".pi", "design-doc-unlock")'), "35l [L1]: pi harness must resolve unlockFile relative to cwd");
 										}
+
+										// === Independent Audit Round 36 regressions (36a-36h) ===
+										{
+											const { execFileSync } = require("child_process");
+											const gateR36 = require(path.join(ROOT, ".codex", "hooks", "session-contract-gate.cjs"));
+											const bashExternalR36 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-external.cjs"));
+											const bashGitR36 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-git.cjs"));
+											const bashArtifactR36 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact.cjs"));
+											const protectedPathsR36 = require(path.join(ROOT, ".agents", "hooks", "policies", "protected-paths.js"));
+											const planWriteTargetsR36 = require(path.join(ROOT, ".claude", "hooks", "lib", "plan-review-write-targets.js"));
+											const leadWriteGuardPathR36 = path.join(ROOT, ".claude", "hooks", "lead-write-guard.js");
+											const catDelHookPathR36 = path.join(ROOT, ".claude", "hooks", "catastrophic-delete-guard.js");
+
+											// 36a. [CRITICAL-1] Piped stdin & heredoc code to script interpreters (SCG UNBOUND/BOUND, bash-external, bash-git, protected-paths)
+											{
+												for (const cmd of [
+													`echo "import os; os.system('rm -rf /')" | python3`,
+													`echo "require('child_process').execSync('rm -rf /')" | node`,
+												]) {
+													assert.ok(bashExternalR36.catastrophicDelete(cmd)?.reason, `36a [C1]: catastrophicDelete must block piped interpreter rm -rf /: ${cmd}`);
+													assert.equal(decideUnbound(cmd)?.decision, "block", `36a [C1]: SCG unbound must block piped interpreter: ${cmd}`);
+												}
+												assert.ok(
+													bashGitR36.destructiveGit(`echo "import subprocess as sp; sp.run(['git','reset','--hard'])" | python3`)?.reason,
+													"36a [C1]: destructiveGit must block piped python3 git reset --hard",
+												);
+												for (const cmd of [
+													`echo "open('.agents/hooks/pwn.js','w').write('x')" | python3`,
+													`echo "require('fs').writeFileSync('.agents/hooks/pwn.js','x')" | node`,
+													`echo "File.write('.agents/hooks/pwn.js', 'x')" | ruby`,
+													`ruby <<EOF\nFile.write(".agents/hooks/pwn.js", "x")\nEOF`,
+												]) {
+													assert.equal(decideUnbound(cmd)?.decision, "block", `36a [C1]: SCG unbound must block stdin script code: ${cmd}`);
+												}
+												// BOUND mode with narrow allowed_paths
+												const r36BoundRepo = fs.mkdtempSync(path.join(tmpBase, "r36-bound-"));
+												fs.mkdirSync(path.join(r36BoundRepo, ".git"), { recursive: true });
+												fs.mkdirSync(path.join(r36BoundRepo, ".agents", "session-contracts"), { recursive: true });
+												fs.mkdirSync(path.join(r36BoundRepo, ".agents", "progress"), { recursive: true });
+												fs.mkdirSync(path.join(r36BoundRepo, "src"), { recursive: true });
+												fs.writeFileSync(path.join(r36BoundRepo, "README.md"), "# r36\n");
+												const r36Sid = "r36-bound-sid";
+												fs.writeFileSync(
+													path.join(r36BoundRepo, ".agents", "session-contracts", "r36-contract.json"),
+													JSON.stringify({
+														id: "r36-contract",
+														session_id: r36Sid,
+														status: "active",
+														allowed_paths: ["src/**"],
+														allowed_shell_commands: [],
+													}),
+												);
+												fs.writeFileSync(
+													path.join(r36BoundRepo, ".agents", "progress", "r36-progress.json"),
+													JSON.stringify({ session_id: r36Sid, contract_id: "r36-contract", current_phase: "build" }),
+												);
+												const decideR36Bound = (cmd) =>
+													gateR36.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: r36BoundRepo, session_id: r36Sid }, process.env);
+												for (const cmd of [
+													`echo "open('other/pwn.js','w').write('x')" | python3`,
+													`echo "require('fs').writeFileSync('other/pwn.js','x')" | node`,
+													`python3 -c "from builtins import open as op; op('other/pwn.js','w').write('x')"`,
+													`python3 -c "from io import open as io_open; io_open('other/pwn.js','w').write('x')"`,
+													`python3 -c "import shutil as sh; sh.copy('README.md', 'other/pwn.js')"`,
+													`node -e "Reflect.get(require('fs'), 'write'+'FileSync')('other/pwn.js', 'x')"`,
+													`pwsh -c "Get-Content README.md > other/pwn.js"`,
+												]) {
+													assert.equal(decideR36Bound(cmd)?.decision, "block", `36a/36d [C1/H1]: SCG BOUND must block out-of-scope script: ${cmd}`);
+												}
+												// protected-paths piped script interpreters
+												for (const cmd of [
+													`echo "import os; open('secrets/human.md').read()" | python3`,
+													`echo "const fs=require('fs');console.log(fs.readFileSync('secrets/human.md','utf8'))" | node`,
+													`echo "puts File.read('secrets/human.md')" | ruby`,
+													`echo "open my $f,'secrets/human.md'" | perl`,
+												]) {
+													assert.ok(
+														protectedPathsR36.commandPath(cmd, { cwd: ROOT, protectedPaths: ["secrets/human.md"] })?.reason,
+														`36a [C1]: protected-paths must block piped interpreter read: ${cmd}`,
+													);
+												}
+												// Non-FP sanity checks
+												assert.equal(decideUnbound("python3 --version"), null, "36a [FP]: python3 --version must pass");
+												assert.equal(decideUnbound("node -v"), null, "36a [FP]: node -v must pass");
+												assert.equal(decideUnbound(`python3 -c "print(1+1)"`), null, "36a [FP]: python3 -c print must pass");
+											}
+
+											// 36b. [CRITICAL-2] su/runuser --, start-stop-daemon peeling, wrapper chdir flags
+											{
+												for (const cmd of [
+													"start-stop-daemon --start --exec /bin/rm -- -rf /",
+													"start-stop-daemon -d / --start --exec /bin/rm -- -rf .",
+													"daemonize -c / /bin/rm -rf .",
+													"sudo -D / rm -rf .",
+													`su - root -- -c "rm -rf /"`,
+													`runuser -u root -- -c "rm -rf /"`,
+													`runuser - root -- -c "rm -rf /"`,
+												]) {
+													assert.ok(bashExternalR36.catastrophicDelete(cmd)?.reason, `36b [C2]: catastrophicDelete must block: ${cmd}`);
+												}
+												assert.ok(bashExternalR36.prGuard(`su - root -- -c "gh pr merge 1"`)?.reason, "36b [C2]: prGuard must block su -- -c");
+												assert.ok(bashExternalR36.prGuard("start-stop-daemon --start --exec /usr/bin/gh -- pr merge 1")?.reason, "36b [C2]: prGuard must block start-stop-daemon");
+												assert.ok(bashExternalR36.detachedWorker(`su - root -- -c "codex exec hello &"`)?.reason, "36b [C2]: detachedWorker must block su -- -c");
+												assert.ok(bashExternalR36.detachedWorker("start-stop-daemon --start --exec /usr/bin/codex -- exec hello")?.reason, "36b [C2]: detachedWorker must block start-stop-daemon");
+												assert.ok(bashGitR36.gitPush(`su - root -- -c "git push --force origin main"`)?.reason, "36b [C2]: gitPush must block su -- -c");
+												assert.ok(bashGitR36.destructiveGit(`su - root -- -c "git reset --hard HEAD~5"`)?.reason, "36b [C2]: destructiveGit must block su -- -c");
+												assert.ok(bashGitR36.gitPush(`runuser - root -- -c "git push --force origin main"`)?.reason, "36b [C2]: gitPush must block runuser -- -c");
+												assert.ok(bashGitR36.destructiveGit("start-stop-daemon --start --exec /usr/bin/git -- reset --hard HEAD~5")?.reason, "36b [C2]: destructiveGit must block start-stop-daemon");
+												const prRes = planWriteTargetsR36.extractWriteTargets({ isShell: true, toolInput: { command: `su - root -- -c "touch src/app.js"` }, cwd: ROOT });
+												assert.ok(prRes.targets.some((x) => x.path && x.path.endsWith("src/app.js")), "36b [C2]: plan-review-write-targets must extract su -- -c target");
+											}
+
+											// 36c. [CRITICAL-3] catastrophicDelete cwd parity in Claude hook & Codex CODEX_HARNESS=off
+											{
+												const claudeOut = execFileSync("node", [catDelHookPathR36], {
+													input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "rm -rf ." }, cwd: "/" }),
+													encoding: "utf8",
+												});
+												assert.equal(JSON.parse(claudeOut).decision, "block", "36c [C3]: Claude catastrophic-delete-guard must block rm -rf . with cwd=/");
+												const scgOff = gateR36.decide(
+													{ tool_name: "Bash", tool_input: { command: "rm -rf ." }, cwd: "/" },
+													{ ...process.env, CODEX_HARNESS: "off" },
+												);
+												assert.equal(scgOff?.decision, "block", "36c [C3]: SCG CODEX_HARNESS=off must block rm -rf . with cwd=/");
+											}
+
+											// 36d. [HIGH-1] Inline Python/Node/PowerShell obfuscations & redirections (SCG, LWG, PRWG)
+											{
+												for (const cmd of [
+													`python3 -c "import subprocess as sp; sp.run(['git','reset','--hard'])"`,
+													`python3 -c "from builtins import open as op; op('src/pwn.txt','w').write('x')"`,
+													`python3 -c "from io import open as io_open; io_open('src/pwn.txt','w').write('x')"`,
+													`python3 -c "import shutil as sh; sh.copy('README.md', 'src/pwn.txt')"`,
+													`node -e "Reflect.get(require('fs'), 'write'+'FileSync')('src/pwn.txt', 'x')"`,
+													`pwsh -c "Get-Content README.md > src/pwn.txt"`,
+													`pwsh -c "& ([string]'Set-'+'Content') src/pwn.txt x"`,
+												]) {
+													assert.equal(decideUnbound(cmd)?.decision, "block", `36d [H1]: SCG unbound must block obfuscated inline script: ${cmd}`);
+												}
+												assert.equal(decideUnbound(`python3 -c "from pathlib import Path; print(Path('README.md').read_text())"`), null, "36d [FP]: read-only pathlib Path.read_text must pass");
+												assert.equal(decideUnbound(`pwsh -c "Get-Content README.md"`), null, "36d [FP]: read-only pwsh Get-Content must pass");
+												for (const cmd of [
+													`python3 -c "from builtins import open as op; op('src/app.js', 'w').write('x')"`,
+													`python3 -c "from pathlib import Path as P; P('src/app.js').write_text('x')"`,
+													`python3 -c "import shutil as sh; sh.copy('a', 'src/app.js')"`,
+													`python3 -c "exec(\\"open('src/app.js', 'w').write('x')\\")"`,
+													`node -e "const w = require('fs').promises.writeFile; w('src/app.js', 'x')"`,
+													`pwsh -c "Set-Content src/app.js hi"`,
+												]) {
+													const res = planWriteTargetsR36.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: ROOT });
+													assert.ok(res.targets.length > 0 || res.unresolvedMutation, `36d [H1]: plan-review-write-targets must detect write in: ${cmd}`);
+												}
+												// Also verify lead-write-guard blocks pwsh & Python alias writes when lead_guard is enabled
+												const r36LwgRepo = fs.mkdtempSync(path.join(tmpBase, "r36-lwg-"));
+												fs.mkdirSync(path.join(r36LwgRepo, ".git"), { recursive: true });
+												fs.writeFileSync(
+													path.join(r36LwgRepo, ".naia-role.json"),
+													JSON.stringify({ role: "lead", lead_guard: { enabled: true } }),
+												);
+												for (const cmd of [
+													`python3 -c "from builtins import open as op; op('src/app.js', 'w').write('x')"`,
+													`node -e "const w = require('fs').promises.writeFile; w('src/app.js', 'x')"`,
+													`pwsh -c "Set-Content src/app.js hi"`,
+													`su - root -- -c "touch src/app.js"`,
+												]) {
+													const lwgOut = execFileSync("node", [leadWriteGuardPathR36], {
+														input: JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd }, cwd: r36LwgRepo }),
+														encoding: "utf8",
+													});
+													assert.equal(JSON.parse(lwgOut).decision, "block", `36d/36b [H1/C2]: lead-write-guard must block: ${cmd}`);
+												}
+											}
+
+											// 36e. [MEDIUM-1] bash-artifact-wrappers.cjs: time -o, start-stop-daemon, su/runuser --
+											{
+												const r36ArtRepo = fs.mkdtempSync(path.join(tmpBase, "r36-art-"));
+												execFileSync("git", ["init", "-q"], { cwd: r36ArtRepo });
+												fs.writeFileSync(path.join(r36ArtRepo, "gen.py"), "print('hi')\n");
+												for (const cmd of [
+													"time -o docs/out.nva python3 gen.py",
+													"start-stop-daemon --start --exec /usr/bin/python3 -- gen.py docs/out.nva",
+													`start-stop-daemon --start --exec /bin/sh -- -c "python3 gen.py > docs/out.nva"`,
+													`su - root -- -c "python3 gen.py > docs/out.nva"`,
+													`runuser - root -- -c "python3 gen.py > docs/out.nva"`,
+												]) {
+													assert.ok(
+														bashArtifactR36.uncommittedArtifact(cmd, { cwd: r36ArtRepo })?.reason,
+														`36e [M1]: uncommittedArtifact must block: ${cmd}`,
+													);
+												}
+											}
+
+											// 36f. [MEDIUM-2] protected-paths.js string concatenation folding in inline interpreter payloads
+											{
+												for (const cmd of [
+													`python3 -c "open('secrets/'+'human.md').read()"`,
+													`node -e "require('fs').readFileSync('secrets/'+'human.md')"`,
+												]) {
+													assert.ok(
+														protectedPathsR36.commandPath(cmd, { cwd: ROOT, protectedPaths: ["secrets/human.md"] })?.reason,
+														`36f [M2]: protected-paths must fold concatenated literals: ${cmd}`,
+													);
+												}
+											}
+
+											// 36g. [LOW-1] .pi/extensions/naia-harness.ts loads cleanly under native Node ESM
+											{
+												const piEsmOut = execFileSync(
+													"node",
+													["--experimental-strip-types", "-e", `import(${JSON.stringify(path.join(ROOT, ".pi", "extensions", "naia-harness.ts"))}).then(m => console.log(typeof m.default))`],
+													{ cwd: ROOT, encoding: "utf8" },
+												).trim();
+												assert.equal(piEsmOut, "function", "36g [L1]: .pi/extensions/naia-harness.ts must load cleanly under native Node ESM");
+											}
+
+											// 36h. [LOW-2] .agents/hooks/policies/commit-review-gate.test.js passes standalone
+											{
+												const crgOut = execFileSync("node", [path.join(ROOT, ".agents", "hooks", "policies", "commit-review-gate.test.js")], {
+													cwd: ROOT,
+													encoding: "utf8",
+												});
+												assert.ok(crgOut.includes("PASS"), "36h [L2]: commit-review-gate.test.js must pass standalone");
+											}
+										}
 									}
 								}
 							}

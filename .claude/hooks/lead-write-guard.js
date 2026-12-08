@@ -356,7 +356,10 @@ function scriptWrites(text, opts = {}) {
 	for (const rawLine of stmts) {
 		const line = rawLine.trim();
 		if (!line || (!isJs && line.startsWith("#")) || line.startsWith("//")) continue;
-		if (!isJs && /\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|\bglobals\s*\(\s*\)\s*\[/.test(line)) {
+		if (!isJs && /\b(?:vars\s*\(\s*__builtins__\s*\)|__builtins__\s*\[|getattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|globals\s*\(\s*\)\s*\[|exec\s*\(|from\s+(?:builtins|io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|import\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b)/.test(line)) {
+			hasUnresolvedWrite = true;
+		}
+		if (isJs && /\bReflect\.(?:get|apply|construct)\s*\(/.test(line)) {
 			hasUnresolvedWrite = true;
 		}
 		const importFsM = line.match(/^import\s+(?:\*\s+as\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+from\s+["'`](?:node:)?fs(?:\/promises)?["'`]/);
@@ -382,10 +385,12 @@ function scriptWrites(text, opts = {}) {
 		const assignM = line.match(/^(?:(?:const|let|var|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(\+=|=)\s*([\s\S]+)$/);
 		if (assignM && !/^=/.test(assignM[3])) {
 			const rhs = assignM[3].replace(isJs ? /\s+\/\/.*$/ : /\s+(?:#|\/\/).*$/, "").trim();
-			const fsPropM = rhs.match(/^(?:(?:require|import)\s*\(\s*["'`](?:node:)?fs(?:\/promises)?["'`]\s*\)|([A-Za-z_][A-Za-z0-9_]*))\s*(?:\?\.)?\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*([^\]]+)\s*\])/);
+			const fsPropM = rhs.match(/^(?:(?:require|import)\s*\(\s*["'`](?:node:)?fs(?:\/promises)?["'`]\s*\)|([A-Za-z_][A-Za-z0-9_]*))(?:\s*(?:\?\.)?\s*\.\s*promises)?\s*(?:\?\.)?\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*([^\]]+)\s*\])/);
 			if (fsPropM && (!fsPropM[1] || fsVars.has(fsPropM[1]))) {
 				const propName = fsPropM[2] || evalScriptExpr((fsPropM[3] || "").trim(), vars);
-				if (propName) {
+				if (propName === "promises") {
+					fsVars.add(assignM[1]);
+				} else if (propName) {
 					if (!JS_FS_READONLY_METHODS.has(propName)) fsWriteAliases.set(assignM[1], propName);
 				} else {
 					hasUnresolvedWrite = true;
@@ -992,6 +997,13 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 		: heredocs;
 	const interp = interpreterProgram(argv, effectiveInterpHeredocs);
 	if (interp) {
+		if (interp.ps) {
+			let psBody = interp.text || "";
+			if (interp.file) psBody = readScriptBody(interp.file) || "";
+			if (interp.opaque || /\b(?:set-content|add-content|out-file|remove-item|clear-content|new-item|move-item|copy-item|rename-item|tee-object|invoke-expression|invoke-command|start-process)\b|(?:^|[\s;|&({])(?:ri|clc|sc|ac|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i.test(psBody)) {
+				pushFailClosed();
+			}
+		} else {
 		const isJsInterp = !interp.py && /^(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/i.test(head);
 		let body = interp.text || "";
 		if (interp.file) body = readScriptBody(interp.file) || "";
@@ -1013,6 +1025,7 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 					pushFailClosed();
 				}
 			}
+		}
 		}
 	}
 	const envPreloads = extractEnvPreloads(clause.assigns);

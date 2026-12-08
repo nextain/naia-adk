@@ -219,11 +219,16 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 		if (base === "nohup" || base === "time" || base === "setsid") {
 			idx++;
 			while (idx < tokens.length && tokens[idx].startsWith("-")) {
-				if (tokens[idx] === "--") {
+				const f = tokens[idx];
+				if (f === "--") {
 					idx++;
 					break;
 				}
-				idx++;
+				if (base === "time" && /^(?:-o|--output|-f|--format)$/.test(f) && idx + 1 < tokens.length) {
+					idx += 2;
+				} else {
+					idx++;
+				}
 			}
 			continue;
 		}
@@ -376,17 +381,17 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 		if (base === "su" || base === "runuser") {
 			idx++;
 			let expandedCmd = false;
-			while (idx < tokens.length && tokens[idx].startsWith("-")) {
-				const f = tokens[idx];
-				if (f === "--") { idx++; break; }
+			for (let k = idx; k < tokens.length; k++) {
+				const f = tokens[k];
+				if (f === "--") continue;
 				const shortC = f.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 				if (shortC || f === "--command" || f === "--session-command") {
-					const cmdStr = (shortC && shortC[1]) ? shortC[1] : (idx + 1 < tokens.length ? tokens[idx + 1] : "");
-					const consumed = (shortC && shortC[1]) ? 1 : (idx + 1 < tokens.length ? 2 : 1);
+					const cmdStr = (shortC && shortC[1]) ? shortC[1] : (k + 1 < tokens.length ? tokens[k + 1] : "");
+					const consumed = (shortC && shortC[1]) ? 1 : (k + 1 < tokens.length ? 2 : 1);
 					if (cmdStr) {
 						if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
 						const expanded = tokenizeSegment(cmdStr);
-						tokens.splice(idx, consumed, ...expanded);
+						tokens.splice(idx, (k - idx) + consumed, ...expanded);
 						expandedCmd = true;
 					}
 					break;
@@ -395,17 +400,37 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 					const cmdStr = f.slice(f.indexOf("=") + 1);
 					if (cmdStr && context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
 					const expanded = tokenizeSegment(cmdStr);
-					tokens.splice(idx, 1, ...expanded);
+					tokens.splice(idx, (k - idx) + 1, ...expanded);
 					expandedCmd = true;
 					break;
 				}
-				if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(f) && idx + 1 < tokens.length) {
-					idx += 2;
-				} else {
-					idx++;
+				if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(f) && k + 1 < tokens.length) {
+					k++;
 				}
 			}
 			if (expandedCmd) continue;
+			continue;
+		}
+		if (base === "start-stop-daemon") {
+			idx++;
+			let execBin = "";
+			let execArgs = [];
+			for (let k = idx; k < tokens.length; k++) {
+				const f = tokens[k];
+				if (f === "--") { execArgs = tokens.slice(k + 1); break; }
+				if ((f === "-x" || f === "--exec") && k + 1 < tokens.length) { execBin = tokens[++k]; continue; }
+				if (f.startsWith("--exec=")) { execBin = f.slice("--exec=".length); continue; }
+				if (/^-x.+/.test(f)) { execBin = f.slice(2); continue; }
+				if ((f === "-a" || f === "--startas") && k + 1 < tokens.length) { const v = tokens[++k]; if (!execBin) execBin = v; continue; }
+				if (f.startsWith("--startas=")) { if (!execBin) execBin = f.slice("--startas=".length); continue; }
+				if (/^-a.+/.test(f)) { if (!execBin) execBin = f.slice(2); continue; }
+				if (/^(?:-d|-p|-n|-u|-g|-c|-r|-N|-P|-I|-k|-O|-s|-R|--chdir|--pidfile|--name|--user|--group|--chuid|--chroot|--nicelevel|--procsched|--iosched|--umask|--output|--signal|--retry)$/.test(f) && k + 1 < tokens.length) { k++; continue; }
+			}
+			if (execBin) {
+				const inner = [execBin, ...execArgs];
+				if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(inner.join(" "));
+				tokens.splice(idx, tokens.length - idx, ...inner);
+			}
 			continue;
 		}
 		if (base === "doas") {

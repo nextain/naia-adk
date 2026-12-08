@@ -215,6 +215,23 @@ const HEREDOC_WRAPPERS = new Set([
 	"time", "stdbuf", "ionice", "setsid", "taskset", "chrt", "daemonize", "systemd-run",
 ]);
 
+const SCRIPT_INTERPRETERS_RE = /^(?:python(?:\d+(?:\.\d+)?)?|node(?:js)?|ruby|perl|php|pwsh|powershell|deno|bun|tsx|ts-node(?:-esm)?)$/;
+
+function foldConcatenatedLiterals(text) {
+	if (!text || (!text.includes("+") && !text.includes(".") && !/['"]\s+['"]/.test(text))) return text;
+	let out = String(text);
+	for (let pass = 0; pass < 6; pass++) {
+		const next = out
+			.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*(?:\+|\.)?\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, "'$1$2'")
+			.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*(?:\+|\.)?\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
+			.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*(?:\+|\.)\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
+			.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*(?:\+|\.)\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1$2"');
+		if (next === out) break;
+		out = next;
+	}
+	return out;
+}
+
 function effectiveSegmentHead(tokens) {
 	if (!Array.isArray(tokens) || !tokens.length) return "";
 	let idx = 0;
@@ -326,7 +343,7 @@ function shellTokens(command) {
 			const lineSegments = segments.slice(lineStartIdx);
 			const lineFeedsExecutable = lineSegments.some((seg) => {
 				const h = effectiveSegmentHead(seg);
-				return SHELLS.has(h) || h === "at" || h === "batch" || h === "xargs" || /^(?:python(?:\d+(?:\.\d+)?)?|node(?:js)?|ruby|perl|php|pwsh|powershell)$/.test(h);
+				return SHELLS.has(h) || h === "at" || h === "batch" || h === "xargs" || SCRIPT_INTERPRETERS_RE.test(h);
 			});
 			if (pendingHeredocs.length > 0) {
 				let cursor = i + 1;
@@ -346,7 +363,7 @@ function shellTokens(command) {
 					const body = bodyLines.join("\n");
 					if (body) {
 						if (lineFeedsExecutable) {
-							segments.push(...shellTokens(body));
+							segments.push(...shellTokens(foldConcatenatedLiterals(body)));
 						} else if (!hd.quoted && core.extractExecutableSubstitutions) {
 							for (const sub of core.extractExecutableSubstitutions(`cat <<__HD__\n${body}\n__HD__`)) {
 								segments.push(...shellTokens(sub));
@@ -425,7 +442,10 @@ function matchesEntry(token, cwd, root, entry) {
 	if (slashed.includes(entry)) return true;
 	// `--opt=value`, redirections, and unspaced pipes/operators keep operands between `=`, `<`, `>`, `|`, `;`, `&`.
 	const operands = new Set([slashed, slashed.slice(slashed.search(/[=<>][^=<>]*$/) + 1)]);
-	for (const part of slashed.split(/[=<>|;&()]+/)) {
+	for (const part of slashed.split(/[=<>|;&(),'"]+$/)) {
+		if (part) operands.add(part);
+	}
+	for (const part of slashed.split(/[=<>|;&(),'"]+/)) {
 		if (part) operands.add(part);
 	}
 	for (const operand of operands) {
@@ -489,7 +509,8 @@ function scanCommand(command, cwd, root, list, depth) {
 			}
 		}
 		const effHead = effectiveSegmentHead(tokens);
-		if ((SHELLS.has(effHead) || effHead === "at" || effHead === "batch" || effHead === "xargs") && segIdx > 0) {
+		const isScriptInterp = SCRIPT_INTERPRETERS_RE.test(effHead);
+		if ((SHELLS.has(effHead) || effHead === "at" || effHead === "batch" || effHead === "xargs" || isScriptInterp) && segIdx > 0) {
 			for (let p = segIdx - 1; p >= 0; p--) {
 				const prevTokens = segments[p].filter((t) => t !== "{" && t !== "}");
 				if (!prevTokens.length) continue;
@@ -519,7 +540,8 @@ function scanCommand(command, cwd, root, list, depth) {
 							const hit = scanCommand(expandedCmd, segHere, root, list, depth + 1);
 							if (hit) return hit;
 						} else {
-							const hit = scanCommand(payload, segHere, root, list, depth + 1);
+							const effectivePayload = isScriptInterp ? foldConcatenatedLiterals(payload) : payload;
+							const hit = scanCommand(effectivePayload, segHere, root, list, depth + 1);
 							if (hit) return hit;
 						}
 					}
@@ -578,7 +600,8 @@ function scanCommand(command, cwd, root, list, depth) {
 			if (spaced && (prose || PROSE_OPTION.test(tokens[i - 1] || "") || /^--[a-z-]+=/.test(tok) && PROSE_OPTION.test(tok))) {
 				continue;
 			}
-			for (const entry of list) if (matchesEntry(tok, segHere, root, entry)) return entry;
+			const candidateTok = isScriptInterp ? foldConcatenatedLiterals(tok) : tok;
+			for (const entry of list) if (matchesEntry(candidateTok, segHere, root, entry)) return entry;
 		}
 	}
 	return null;

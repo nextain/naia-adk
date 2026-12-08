@@ -1259,8 +1259,8 @@ function parseDownloadOutputTargets(head, args) {
 	return targets;
 }
 
-const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|__import__|importlib)\b|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
-const POWERSHELL_MUTATION_ALIAS_RE = /(?:^|[\s;|&({])(?:ri|clc|sc|ac|iwr|irm|saps|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm)(?=$|[\s;|&)}])/i;
+const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|exec\s*\(|__import__|importlib)\b|\bfrom\s+(?:builtins|io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const POWERSHELL_MUTATION_ALIAS_RE = /(?:^|[\s;|&({])(?:ri|clc|sc|ac|iwr|irm|saps|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i;
 
 function decodeDataUrlSnippet(value) {
 	const raw = String(value || "").trim();
@@ -3018,6 +3018,76 @@ function shellReadsStdin(raw, tokens) {
 	return !hasScriptArg;
 }
 
+function scriptInterpreterReadsStdin(raw, tokens) {
+	if (!tokens.length) return false;
+	const head = commandHead(tokens[0]);
+	if (!isScriptInterpreter(head)) return false;
+	if (inlineScriptCode(tokens) !== null) return false;
+	// Heredoc or here-string attached directly to script interpreter (e.g. `ruby <<EOF`, `python3 <<'EOF'`, `node <<< '...'`)
+	if (/(?:^|[\s\d])<<-?\s*\S/.test(String(raw || "")) || /(?:^|[\s\d])<<</.test(String(raw || ""))) return true;
+	let hasScriptOrAction = false;
+	for (let i = 1; i < tokens.length; i += 1) {
+		const tok = String(tokens[i] || "");
+		if (!tok) continue;
+		if (tok === "--") {
+			if (i + 1 < tokens.length) {
+				const next = String(tokens[i + 1] || "");
+				if (next === "-" || next === "/dev/stdin" || /^\/dev\/fd\/0$/.test(next)) return true;
+				hasScriptOrAction = true;
+			}
+			break;
+		}
+		if (tok === "-" || tok === "/dev/stdin" || /^\/dev\/fd\/0$/.test(tok)) return true;
+		if (/^(?:\d+|&)?(?:<<-|<<<|<<|<)/.test(tok)) return true;
+		if (/^(?:\d+|&)?(?:>>|>\||>&|<>|>)$/.test(tok)) { i += 1; continue; }
+		if (/^(?:\d+|&)?(?:>>|>\||>&|<>|>)/.test(tok)) continue;
+		if (/^(?:-v|-V|--version|-h|--help|-\?|--check)$/i.test(tok)) return false;
+		if (VERSIONED_PYTHON_RE.test(head)) {
+			if (tok === "-m" || /^-[A-Za-z]*m$/.test(tok) || /^-[A-Za-z]*m.+/.test(tok)) { hasScriptOrAction = true; break; }
+			if (tok === "-W" || tok === "-X" || tok === "-Q" || tok === "--check-hash-based-pycs") { i += 1; continue; }
+			if (tok.startsWith("-")) continue;
+			hasScriptOrAction = true;
+			break;
+		}
+		if (head === "node" || head === "nodejs" || head === "bun" || head === "deno" || head === "tsx" || head === "ts-node" || head === "ts-node-esm") {
+			if (["-C", "--conditions", "--env-file", "--env-file-if-exists", "--input-type", "--title", "--max-old-space-size", "--config", "-c", "--disable-warning", "--log-level", "-L"].includes(tok)) {
+				i += 1;
+				continue;
+			}
+			if (tok.startsWith("-")) continue;
+			hasScriptOrAction = true;
+			break;
+		}
+		if (head === "ruby" || head === "perl") {
+			if (["-r", "-I", "-C", "-F", "-K", "-M", "-m", "-x", "--encoding", "--external-encoding", "--internal-encoding"].includes(tok)) {
+				i += 1;
+				continue;
+			}
+			if (tok.startsWith("-")) continue;
+			hasScriptOrAction = true;
+			break;
+		}
+		if (head === "php") {
+			if (tok === "-f" || tok === "--file") { hasScriptOrAction = true; break; }
+			if (tok === "-c" || tok === "-d" || tok === "-z") { i += 1; continue; }
+			if (tok.startsWith("-")) continue;
+			hasScriptOrAction = true;
+			break;
+		}
+		if (head === "pwsh" || head === "powershell") {
+			if (/^-(?:f|file)$/i.test(tok)) {
+				if (i + 1 < tokens.length && tokens[i + 1] === "-") return true;
+				hasScriptOrAction = true;
+				break;
+			}
+			if (tok.startsWith("-")) continue;
+			hasScriptOrAction = true;
+			break;
+		}
+	}
+	return !hasScriptOrAction;
+}
+
 function inlineShellProgram(tokens) {
 	if (!tokens.length || !SHELL_INTERPRETERS.has(commandHead(tokens[0]))) return null;
 	const unwrapJoinedEscapedQuotes = (parts) => {
@@ -3092,7 +3162,7 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 		);
 		const launcherBlocked = tokens.length > 0 && FAIL_CLOSED_LAUNCHERS.has(head);
 		const depthExceeded = depth >= 4 && Boolean(subs.length > 0 || program || hereProgram || evalBody || unwrapMeta.subCommands.length > 0);
-		const unresolved = unwrapMeta.unresolved || shellReadsStdin(raw, tokens) || depthExceeded || xargsMutating || findExecOrWrite || launcherBlocked;
+		const unresolved = unwrapMeta.unresolved || shellReadsStdin(raw, tokens) || scriptInterpreterReadsStdin(raw, tokens) || depthExceeded || xargsMutating || findExecOrWrite || launcherBlocked;
 		const wrapperOutputs = unwrapMeta.wrapperOutputs.map((w) => ({
 			target: w.target,
 			chdirs: [...currentChdirs, ...(w.chdirs || [])],
@@ -3504,7 +3574,7 @@ function unboundOrdinaryShellAllowed(toolName, toolInput, cwd) {
 	const policyCommand = shellPolicyCommand(command);
 	if (unsafeShellCommand(policyCommand)) return false;
 	if (/\.agents[\\/]harness[\\/]session-contract-recovery\.cjs\b/i.test(policyCommand)) return false;
-	if (bashPolicies.destructiveGit(policyCommand) || bashPolicies.catastrophicDelete(policyCommand) || bashPolicies.gitPush(policyCommand)) return false;
+	if (bashPolicies.destructiveGit(policyCommand) || bashPolicies.catastrophicDelete(policyCommand, { cwd }) || bashPolicies.gitPush(policyCommand)) return false;
 	// Parse a single local Git mutation before broad keyword guards inspect commit
 	// message text. Chaining still fails inside unboundGitMutationAllowed.
 	if (/^(?:git\s|git\s+-C\s)/i.test(command)) return unboundGitMutationAllowed(command, cwd);
@@ -3539,7 +3609,7 @@ function unboundOrdinaryShellAllowed(toolName, toolInput, cwd) {
 		if (dangerousEnvInjection(envAssignments)) return false;
 		if (dangerousEnvBuiltinStatement(tokens)) return false;
 		if (/\.agents[\\/]harness[\\/]session-contract-recovery\.cjs\b/i.test(unwrapped)) return false;
-		if (bashPolicies.destructiveGit(unwrapped) || bashPolicies.catastrophicDelete(unwrapped) || bashPolicies.gitPush(unwrapped)) return false;
+		if (bashPolicies.destructiveGit(unwrapped) || bashPolicies.catastrophicDelete(unwrapped, { cwd: stmtCwd }) || bashPolicies.gitPush(unwrapped)) return false;
 		if (DELETION_RE.test(unwrapped) || REMOTE_AUTH_RE.test(unwrapped) || NETWORK_WRITE_RE.test(unwrapped) || HTTP_WRITE_COMMAND.test(unwrapped) || CLOUD_CLI_RE.test(unwrapped)) return false;
 		if (GOVERNED_MENTION_RE.test(unwrapped) && GOVERNED_MUTATION_RE.test(unwrapped)) return false;
 		if (mutatingInlineScriptStatement(tokens)) return false;
@@ -4019,7 +4089,7 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		// matching standalone Claude hooks.
 		const irreversibleChecks = [
 			protectedPaths.commandPath(shellCmd, { cwd }),
-			bashPolicies.catastrophicDelete(shellCmd),
+			bashPolicies.catastrophicDelete(shellCmd, { cwd }),
 			bashPolicies.destructiveGit(shellCmd),
 			bashPolicies.gitPush(shellCmd, shellData),
 			bashPolicies.emailSend(shellCmd),
