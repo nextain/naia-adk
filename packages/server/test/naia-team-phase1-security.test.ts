@@ -3,6 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import crypto from "node:crypto"
+import { DatabaseSync } from "node:sqlite"
 import { createServer } from "../src/server.js"
 
 describe("NAIA Team Phase 1 — Fresh-Tenant Onboarding & Full Security RBAC", () => {
@@ -53,7 +54,7 @@ describe("NAIA Team Phase 1 — Fresh-Tenant Onboarding & Full Security RBAC", (
     ;(app as any).proxySecret = proxySecret
 
     try {
-      // 1. Fresh tenant team creation by ceo -> auto-bootstraps #일반, #업무-요청, base group, docs/base/index.md
+      // 1. Fresh tenant team creation by ceo -> auto-bootstraps preset channels, groups, and tenant-scoped docs
       const createTeamRes = await app.inject({
         method: "POST",
         url: "/api/portal/teams",
@@ -61,8 +62,20 @@ describe("NAIA Team Phase 1 — Fresh-Tenant Onboarding & Full Security RBAC", (
         payload: { name: "Acme AI", slug: "acme-ai", execution_mode: "local_bridge", preset: "product" },
       })
       expect(createTeamRes.statusCode).toBe(201)
-      expect(fs.existsSync(path.join(root, "docs", "base", "index.md"))).toBe(true)
+      expect(fs.existsSync(path.join(root, "data-tenants", "acme-ai", "docs", "base", "index.md"))).toBe(true)
+      expect(fs.existsSync(path.join(root, "data-tenants", "acme-ai", "docs", "product", "index.md"))).toBe(true)
 
+      const verifyDb = new DatabaseSync(dbPath)
+      const tenantChNames = (
+        verifyDb.prepare("SELECT name FROM channels WHERE team_slug = ? AND deleted_at IS NULL").all("acme-ai") as Array<{ name: string }>
+      ).map((r) => r.name)
+      verifyDb.close()
+      expect(tenantChNames).toContain("일반")
+      expect(tenantChNames).toContain("업무-요청")
+      expect(tenantChNames).toContain("기획-스펙")
+      expect(tenantChNames).toContain("개발-리뷰")
+
+      // Tenant-seeded channels do NOT leak into global unscoped /channels
       const chRes = await app.inject({
         method: "GET",
         url: "/api/portal/messenger/channels",
@@ -70,8 +83,7 @@ describe("NAIA Team Phase 1 — Fresh-Tenant Onboarding & Full Security RBAC", (
       })
       expect(chRes.statusCode).toBe(200)
       const chNames = (chRes.json() as any[]).map((c) => c.name)
-      expect(chNames).toContain("일반")
-      expect(chNames).toContain("업무-요청")
+      expect(chNames).not.toContain("기획-스펙")
 
       // 2. Invite staff and accept invite
       const inviteRes = await app.inject({

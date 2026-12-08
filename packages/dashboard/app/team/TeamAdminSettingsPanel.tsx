@@ -89,6 +89,14 @@ export function TeamAdminSettingsPanel({
   const [error, setError] = useState<string | null>(null)
   const [creatingInvite, setCreatingInvite] = useState(false)
   const [inviteUrl, setInviteUrl] = useState<string | null>(null)
+  const [inviteCopied, setInviteCopied] = useState(false)
+  const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  React.useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
   const [verifyingDomain, setVerifyingDomain] = useState(false)
   const [domainStatus, setDomainStatus] = useState<{ cname_verified: boolean; tls_status: "active" | "pending_dns" }>(
     initialDomainStatus ?? { cname_verified: false, tls_status: "pending_dns" }
@@ -598,8 +606,36 @@ export function TeamAdminSettingsPanel({
         </div>
 
         {inviteUrl && (
-          <div style={{ marginBottom: 10, fontSize: 13 }}>
-            <strong>{dict["team.inviteCreatedLabel"]}:</strong> <code>{inviteUrl}</code>
+          <div style={{ marginBottom: 10, fontSize: 13, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+            <strong>{dict["team.inviteCreatedLabel"]}:</strong> <code data-testid="team-invite-url">{inviteUrl}</code>
+            <button
+              type="button"
+              data-testid="team-invite-copy-btn"
+              onClick={() => {
+                const fullUrl =
+                  typeof window !== "undefined" && inviteUrl.startsWith("/")
+                    ? `${window.location.origin}${inviteUrl}`
+                    : inviteUrl
+                if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                  navigator.clipboard.writeText(fullUrl).then(() => {
+                    setInviteCopied(true)
+                    if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+                    copyTimerRef.current = setTimeout(() => setInviteCopied(false), 2000)
+                  }).catch(() => {})
+                }
+              }}
+              style={{
+                padding: "2px 8px",
+                borderRadius: 6,
+                border: "1px solid var(--border, #d0d7de)",
+                background: "var(--surface, #fff)",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              {inviteCopied ? (locale === "en" ? "Copied" : "복사됨") : (locale === "en" ? "Copy link" : "링크 복사")}
+            </button>
           </div>
         )}
 

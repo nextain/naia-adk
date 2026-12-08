@@ -367,7 +367,7 @@ export class MessengerStore {
       CREATE INDEX IF NOT EXISTS messenger_push_subscriptions_actor ON push_subscriptions(actor);
       CREATE INDEX IF NOT EXISTS messenger_push_subscriptions_endpoint ON push_subscriptions(endpoint);
       CREATE TABLE IF NOT EXISTS messenger_avatars(actor_id TEXT NOT NULL,actor_kind TEXT NOT NULL CHECK(actor_kind IN ('human','agent')),image_path TEXT,mime TEXT,emoji TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(actor_id,actor_kind));
-      CREATE TABLE IF NOT EXISTS messenger_groups(id TEXT PRIMARY KEY,handle TEXT NOT NULL UNIQUE,name TEXT NOT NULL,created_by TEXT NOT NULL,created_at INTEGER NOT NULL,has_docs_box INTEGER NOT NULL DEFAULT 0,visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open','restricted')),master_agent_id TEXT DEFAULT NULL);
+      CREATE TABLE IF NOT EXISTS messenger_groups(id TEXT PRIMARY KEY,handle TEXT NOT NULL,name TEXT NOT NULL,created_by TEXT NOT NULL,created_at INTEGER NOT NULL,has_docs_box INTEGER NOT NULL DEFAULT 0,visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open','restricted')),master_agent_id TEXT DEFAULT NULL,team_slug TEXT DEFAULT NULL);
       CREATE TABLE IF NOT EXISTS messenger_group_members(group_id TEXT NOT NULL REFERENCES messenger_groups(id) ON DELETE CASCADE,member_id TEXT NOT NULL,member_kind TEXT NOT NULL CHECK(member_kind IN ('human','agent')),PRIMARY KEY(group_id,member_id,member_kind));`);
     this.migrateMemberKind();
     this.migrateKindColumn('reactions','author_kind',`CREATE TABLE reactions(message_id TEXT NOT NULL REFERENCES messages(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),emoji TEXT NOT NULL,PRIMARY KEY(message_id,author_id,author_kind,emoji))`,'message_id,author_id,emoji');
@@ -667,6 +667,10 @@ export class MessengerStore {
     if (!chCols.some(c => c.name === 'deleted_by')) {
       this.db.exec('ALTER TABLE channels ADD COLUMN deleted_by TEXT DEFAULT NULL');
     }
+    if (!chCols.some(c => c.name === 'team_slug')) {
+      this.db.exec('ALTER TABLE channels ADD COLUMN team_slug TEXT DEFAULT NULL');
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_channels_team_slug ON channels(team_slug)');
     const memCols = this.db.prepare('PRAGMA table_info(channel_members)').all();
     if (!memCols.some(c => c.name === 'role')) {
       this.db.exec("ALTER TABLE channel_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member'");
@@ -676,7 +680,7 @@ export class MessengerStore {
     }
   }
   private migrateGroupColumns() {
-    const cols = this.db.prepare('PRAGMA table_info(messenger_groups)').all();
+    const cols = this.db.prepare('PRAGMA table_info(messenger_groups)').all() as Array<{ name: string }>;
     if (!cols.some(c => c.name === 'has_docs_box')) {
       this.db.exec('ALTER TABLE messenger_groups ADD COLUMN has_docs_box INTEGER NOT NULL DEFAULT 0');
     }
@@ -686,13 +690,68 @@ export class MessengerStore {
     if (!cols.some(c => c.name === 'master_agent_id')) {
       this.db.exec('ALTER TABLE messenger_groups ADD COLUMN master_agent_id TEXT DEFAULT NULL');
     }
+    const tableRow = this.db
+      .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='messenger_groups'")
+      .get() as { sql?: string } | undefined;
+    const tableSql = String(tableRow?.sql ?? '');
+    const refreshedCols = this.db.prepare('PRAGMA table_info(messenger_groups)').all() as Array<{ name: string }>;
+    const hasTeamSlug = refreshedCols.some(c => c.name === 'team_slug');
+    const hasGlobalHandleUnique = /\bhandle\s+TEXT\s+NOT\s+NULL\s+UNIQUE\b/i.test(tableSql);
+    if (!hasTeamSlug || hasGlobalHandleUnique) {
+      // Safe SQLite parent-table rebuild: disable foreign_keys OUTSIDE the transaction so
+      // messenger_group_members (ON DELETE CASCADE) is preserved without FK errors or cascade wipes.
+      this.db.exec('PRAGMA foreign_keys=OFF;');
+      try {
+        this.db.exec('BEGIN IMMEDIATE');
+        try {
+          this.db.exec(`CREATE TABLE messenger_groups_new(
+            id TEXT PRIMARY KEY,
+            handle TEXT NOT NULL,
+            name TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            has_docs_box INTEGER NOT NULL DEFAULT 0,
+            visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open','restricted')),
+            master_agent_id TEXT DEFAULT NULL,
+            team_slug TEXT DEFAULT NULL
+          )`);
+          const teamSlugExpr = hasTeamSlug ? 'team_slug' : 'NULL';
+          this.db.exec(`INSERT INTO messenger_groups_new(id, handle, name, created_by, created_at, has_docs_box, visibility, master_agent_id, team_slug)
+            SELECT id, handle, name, created_by, created_at, has_docs_box, visibility, master_agent_id, ${teamSlugExpr}
+            FROM messenger_groups`);
+          this.db.exec('DROP TABLE messenger_groups');
+          this.db.exec('ALTER TABLE messenger_groups_new RENAME TO messenger_groups');
+          this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_messenger_groups_tenant_handle ON messenger_groups(COALESCE(team_slug, ''), LOWER(handle))");
+          const fkViolations = [
+            ...this.db.prepare('PRAGMA foreign_key_check(messenger_group_members)').all(),
+            ...this.db.prepare('PRAGMA foreign_key_check(messenger_groups)').all(),
+          ];
+          if (fkViolations.length > 0) {
+            throw new Error(`Foreign key check failed during messenger_groups migration: ${JSON.stringify(fkViolations)}`);
+          }
+          this.db.exec('COMMIT');
+        } catch (err) {
+          try { this.db.exec('ROLLBACK'); } catch {}
+          throw err;
+        }
+      } finally {
+        this.db.exec('PRAGMA foreign_keys=ON;');
+      }
+    } else {
+      this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_messenger_groups_tenant_handle ON messenger_groups(COALESCE(team_slug, ''), LOWER(handle))");
+    }
   }
   close() { this.db.close(); }
-  canAccess(channelId: string, reader: MessengerAuthor): boolean {
-    return Boolean(this.db.prepare("SELECT id FROM channels WHERE id=? AND deleted_at IS NULL AND ((kind='channel' AND visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=channels.id AND member_id=? AND member_kind=?))").get(channelId,reader.id,reader.kind));
+  canAccess(channelId: string, reader: MessengerAuthor, teamSlug?: string | null): boolean {
+    if (teamSlug) {
+      return Boolean(this.db.prepare("SELECT id FROM channels WHERE id=? AND deleted_at IS NULL AND team_slug=? AND ((kind='channel' AND visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=channels.id AND member_id=? AND member_kind=?))").get(channelId, teamSlug, reader.id, reader.kind));
+    }
+    return Boolean(this.db.prepare("SELECT id FROM channels WHERE id=? AND deleted_at IS NULL AND team_slug IS NULL AND ((kind='channel' AND visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=channels.id AND member_id=? AND member_kind=?))").get(channelId, reader.id, reader.kind));
   }
-  isChannelAdmin(channelId: string, actor: MessengerAuthor): boolean {
-    const ch = this.db.prepare('SELECT id,kind FROM channels WHERE id=? AND deleted_at IS NULL').get(channelId) as any;
+  isChannelAdmin(channelId: string, actor: MessengerAuthor, teamSlug?: string | null): boolean {
+    const ch = (teamSlug
+      ? this.db.prepare('SELECT id,kind FROM channels WHERE id=? AND deleted_at IS NULL AND team_slug=?').get(channelId, teamSlug)
+      : this.db.prepare('SELECT id,kind FROM channels WHERE id=? AND deleted_at IS NULL AND team_slug IS NULL').get(channelId)) as any;
     if (!ch || ch.kind !== 'channel') return false;
     const row = this.db.prepare('SELECT role FROM channel_members WHERE channel_id=? AND member_id=? AND member_kind=?').get(channelId, actor.id, actor.kind) as any;
     return row?.role === 'admin';
@@ -965,6 +1024,7 @@ export class MessengerStore {
       JOIN channels c ON c.id = m.channel_id
       WHERE mm.mentioned_id = ?
         AND c.deleted_at IS NULL
+        AND c.team_slug IS NULL
         AND m.deleted_at IS NULL
         AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?))
         ${unreadOnly ? `AND ${unreadCond}` : ''}
@@ -1002,7 +1062,7 @@ export class MessengerStore {
     const pattern = `%${escaped}%`;
     const rows = (opts.channelId
       ? this.db.prepare(`SELECT m.id,m.channel_id,m.author_id,m.author_kind,m.body,m.created_at,m.thread_root_id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.channel_id=? AND c.deleted_at IS NULL AND m.deleted_at IS NULL AND lower(m.body) LIKE lower(?) ESCAPE '\\' ORDER BY m.id DESC LIMIT ?`).all(opts.channelId, pattern, limit)
-      : this.db.prepare(`SELECT m.id,m.channel_id,m.author_id,m.author_kind,m.body,m.created_at,m.thread_root_id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.deleted_at IS NULL AND m.deleted_at IS NULL AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?)) AND lower(m.body) LIKE lower(?) ESCAPE '\\' ORDER BY m.id DESC LIMIT ?`).all(actor.id, actor.kind, pattern, limit)
+      : this.db.prepare(`SELECT m.id,m.channel_id,m.author_id,m.author_kind,m.body,m.created_at,m.thread_root_id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.deleted_at IS NULL AND c.team_slug IS NULL AND m.deleted_at IS NULL AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?)) AND lower(m.body) LIKE lower(?) ESCAPE '\\' ORDER BY m.id DESC LIMIT ?`).all(actor.id, actor.kind, pattern, limit)
     ) as any[];
     return rows
       .filter(r => this.canAccess(String(r.channel_id), actor))
@@ -1071,7 +1131,7 @@ export class MessengerStore {
         }
       }
     }
-    return this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,c.owner_agent_id,c.category,c.sort_order,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND m.thread_root_id IS NULL AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE c.deleted_at IS NULL AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?)) ORDER BY c.sort_order ASC,c.created_at ASC,c.rowid ASC`).all(readerId, reader.kind, readerId, reader.kind, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, readerId, reader.kind, readerId, reader.kind);
+    return this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,c.owner_agent_id,c.category,c.sort_order,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND m.thread_root_id IS NULL AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE c.deleted_at IS NULL AND c.team_slug IS NULL AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?)) ORDER BY c.sort_order ASC,c.created_at ASC,c.rowid ASC`).all(readerId, reader.kind, readerId, reader.kind, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, readerId, reader.kind, readerId, reader.kind);
   }
   listChannels(reader: MessengerAuthor) {
     return this.channels(reader);
@@ -1191,6 +1251,7 @@ export class MessengerStore {
       where.push('m.channel_id = ?');
       params.push(channelId);
     } else {
+      where.push('c.team_slug IS NULL');
       where.push("((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?))");
       params.push(reader.id, reader.kind);
     }
@@ -1568,6 +1629,7 @@ export class MessengerStore {
       FROM messages m
       JOIN channels c ON c.id = m.channel_id
       WHERE c.deleted_at IS NULL
+        AND c.team_slug IS NULL
         AND m.deleted_at IS NULL
         AND m.thread_root_id IS NULL
         AND c.kind != 'dm'
@@ -2003,9 +2065,21 @@ export class MessengerStore {
     const set = new Set(raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
     return set.size > 0 ? set : null;
   }
-  isTeamAdmin(accountId: string): boolean {
+  isTeamAdmin(accountId: string, teamSlug?: string | null): boolean {
     const clean = typeof accountId === 'string' ? accountId.trim() : '';
     if (!clean) return false;
+    if (teamSlug) {
+      try {
+        const tbl = this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='team_members'").get();
+        if (!tbl) return false;
+        const row = this.db
+          .prepare("SELECT 1 AS ok FROM team_members WHERE team_slug=? AND lower(user_id)=lower(?) AND role IN ('owner','admin') AND status='active' LIMIT 1")
+          .get(teamSlug, clean);
+        return Boolean(row);
+      } catch {
+        return false;
+      }
+    }
     const envAdmins = this.configuredAdminAccounts();
     if (envAdmins?.has(clean.toLowerCase())) return true;
     try {
@@ -2031,10 +2105,12 @@ export class MessengerStore {
       return false;
     }
   }
-  private getGroupAuthMeta(groupId: string): { created_by: string; visibility: string; has_docs_box: boolean } | null {
-    const row = this.db
-      .prepare('SELECT created_by, visibility, has_docs_box FROM messenger_groups WHERE id=?')
-      .get(groupId) as { created_by?: unknown; visibility?: unknown; has_docs_box?: unknown } | undefined;
+  private getGroupAuthMeta(groupId: string, teamSlug?: string | null): { created_by: string; visibility: string; has_docs_box: boolean } | null {
+    const row = (teamSlug
+      ? this.db.prepare('SELECT created_by, visibility, has_docs_box FROM messenger_groups WHERE id=? AND team_slug=?').get(groupId, teamSlug)
+      : this.db.prepare('SELECT created_by, visibility, has_docs_box FROM messenger_groups WHERE id=? AND team_slug IS NULL').get(groupId)) as
+      | { created_by?: unknown; visibility?: unknown; has_docs_box?: unknown }
+      | undefined;
     if (!row || typeof row.created_by !== 'string') return null;
     return {
       created_by: row.created_by,
@@ -2042,30 +2118,34 @@ export class MessengerStore {
       has_docs_box: Number(row.has_docs_box ?? 0) !== 0,
     };
   }
-  private assertCanMutateGroup(groupId: string, actor: MessengerAuthor): void {
+  private assertCanMutateGroup(groupId: string, actor: MessengerAuthor, teamSlug?: string | null): void {
     if (actor.kind !== 'human') fail('Human identity required', 403);
-    const meta = this.getGroupAuthMeta(groupId);
+    const meta = this.getGroupAuthMeta(groupId, teamSlug);
     if (meta === null) fail('Group not found', 404);
-    if (this.isTeamAdmin(actor.id)) return;
+    if (this.isTeamAdmin(actor.id, teamSlug)) return;
     if (meta.visibility === 'restricted' || meta.has_docs_box) {
       fail('Team admin required to modify restricted or docs-box group', 403);
     }
     if (meta.created_by.toLowerCase() === actor.id.toLowerCase()) return;
     fail('Group admin or creator required', 403);
   }
-  canViewGroup(groupId: string, viewer: MessengerAuthor): boolean {
-    const group = this.getGroup(groupId);
+  canViewGroup(groupId: string, viewer: MessengerAuthor, teamSlug?: string | null): boolean {
+    const group = this.getGroup(groupId, teamSlug);
     if (!group) return false;
     if (group.visibility !== 'restricted') return true;
-    if (viewer.kind === 'human' && this.isTeamAdmin(viewer.id)) return true;
+    if (viewer.kind === 'human' && this.isTeamAdmin(viewer.id, teamSlug)) return true;
     return group.members.some(
       (m) => m.member_kind === viewer.kind && m.member_id.toLowerCase() === viewer.id.toLowerCase(),
     );
   }
-  listGroups(viewer?: MessengerAuthor): MessengerGroup[] {
-    const groups = this.db
-      .prepare('SELECT id, handle, name, created_by, has_docs_box, visibility, master_agent_id, created_at FROM messenger_groups ORDER BY created_at ASC, id ASC')
-      .all() as Array<Record<string, unknown>>;
+  listGroups(viewer?: MessengerAuthor, teamSlug?: string | null): MessengerGroup[] {
+    const groups = (teamSlug
+      ? this.db
+          .prepare('SELECT id, handle, name, created_by, has_docs_box, visibility, master_agent_id, created_at FROM messenger_groups WHERE team_slug = ? ORDER BY created_at ASC, id ASC')
+          .all(teamSlug)
+      : this.db
+          .prepare('SELECT id, handle, name, created_by, has_docs_box, visibility, master_agent_id, created_at FROM messenger_groups WHERE team_slug IS NULL ORDER BY created_at ASC, id ASC')
+          .all()) as Array<Record<string, unknown>>;
     const members = this.db
       .prepare('SELECT group_id, member_id, member_kind FROM messenger_group_members ORDER BY member_kind ASC, member_id ASC')
       .all() as Array<Record<string, unknown>>;
@@ -2076,7 +2156,7 @@ export class MessengerStore {
       list.push({ member_id: String(row.member_id), member_kind: String(row.member_kind) === 'agent' ? 'agent' : 'human' });
       byGroup.set(gid, list);
     }
-    const viewerIsAdmin = viewer && viewer.kind === 'human' ? this.isTeamAdmin(viewer.id) : false;
+    const viewerIsAdmin = viewer && viewer.kind === 'human' ? this.isTeamAdmin(viewer.id, teamSlug) : false;
     const out: MessengerGroup[] = [];
     for (const g of groups) {
       const gid = String(g.id);
@@ -2101,10 +2181,12 @@ export class MessengerStore {
     }
     return out;
   }
-  getGroup(groupId: string): MessengerGroup | null {
-    const row = this.db
-      .prepare('SELECT id, handle, name, has_docs_box, visibility, master_agent_id, created_at FROM messenger_groups WHERE id=?')
-      .get(groupId) as Record<string, unknown> | undefined;
+  getGroup(groupId: string, teamSlug?: string | null): MessengerGroup | null {
+    const row = (teamSlug
+      ? this.db.prepare('SELECT id, handle, name, has_docs_box, visibility, master_agent_id, created_at FROM messenger_groups WHERE id=? AND team_slug=?').get(groupId, teamSlug)
+      : this.db.prepare('SELECT id, handle, name, has_docs_box, visibility, master_agent_id, created_at FROM messenger_groups WHERE id=? AND team_slug IS NULL').get(groupId)) as
+      | Record<string, unknown>
+      | undefined;
     if (!row) return null;
     const members = (
       this.db
@@ -2162,7 +2244,9 @@ export class MessengerStore {
     const createdAt = this.now();
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const existingRows = this.db.prepare('SELECT id, handle FROM messenger_groups').all() as Array<{ id?: unknown; handle?: unknown }>;
+      const existingRows = this.db
+        .prepare('SELECT id, handle FROM messenger_groups WHERE team_slug IS NULL')
+        .all() as Array<{ id?: unknown; handle?: unknown }>;
       if (existingRows.some((r) => typeof r.handle === 'string' && r.handle.normalize('NFC').toLowerCase() === lowerHandle)) {
         fail('Group handle already exists', 409);
       }
@@ -2218,7 +2302,13 @@ export class MessengerStore {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       if (nextHandle.toLowerCase() !== current.handle.normalize('NFC').toLowerCase()) {
-        const existingRows = this.db.prepare('SELECT id, handle FROM messenger_groups WHERE id!=?').all(groupId) as Array<{ id?: unknown; handle?: unknown }>;
+        const currentScope = this.db
+          .prepare('SELECT team_slug FROM messenger_groups WHERE id=?')
+          .get(groupId) as { team_slug?: string | null } | undefined;
+        const scopeSlug = currentScope?.team_slug ?? null;
+        const existingRows = (scopeSlug
+          ? this.db.prepare('SELECT id, handle FROM messenger_groups WHERE id!=? AND team_slug=?').all(groupId, scopeSlug)
+          : this.db.prepare('SELECT id, handle FROM messenger_groups WHERE id!=? AND team_slug IS NULL').all(groupId)) as Array<{ id?: unknown; handle?: unknown }>;
         if (existingRows.some((r) => typeof r.handle === 'string' && r.handle.normalize('NFC').toLowerCase() === nextLower)) {
           fail('Group handle already exists', 409);
         }

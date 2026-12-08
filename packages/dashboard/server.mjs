@@ -138,11 +138,12 @@ export function buildProxyHeaders(req, socket, proxySecret, apiPort, envOrIdenti
   const outHeaders = {}
   for (const [key, val] of Object.entries(req.headers || {})) {
     const lower = key.toLowerCase()
-    // x-naia-* 는 이 대시보드만 붙인다. cf-access-* 와 x-ax-caller/agent-groups 는 외부 위조 차단 대상이라 API 로 넘기지 않는다.
+    // x-naia-* 는 이 대시보드만 붙인다. cf-access-* 와 x-ax-caller/agent-groups, x-ax-role 은 외부 위조 차단 대상이라 API 로 넘기지 않는다.
     if (
       lower.startsWith("x-naia-") ||
       lower.startsWith("cf-access-") ||
       lower === GATE_ACCOUNT_HEADER ||
+      lower === "x-ax-role" ||
       lower === "x-ax-caller-groups" ||
       lower === "x-ax-agent-groups"
     ) {

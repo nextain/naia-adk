@@ -39,6 +39,27 @@ function isTeamsPath(url) {
   return pathname === "/api/portal/teams" || pathname.startsWith("/api/portal/teams/")
 }
 
+const TEAMS_HEADLESS_PAIR_RE = /^\/api\/portal\/teams\/[^/]+\/bridge\/pair\/?$/
+const TEAMS_HEADLESS_HEARTBEAT_RE = /^\/api\/portal\/teams\/[^/]+\/bridge\/nodes\/[^/]+\/heartbeat\/?$/
+const TEAMS_HEADLESS_INVITE_PREVIEW_RE = /^\/api\/portal\/teams\/[^/]+\/invites\/preview\/?$/
+
+export function isTeamsHeadlessPath(url, method) {
+  if (typeof url !== "string") return false
+  if (typeof method !== "string" || method.toUpperCase() !== "POST") return false
+  let pathname = url.split("?")[0]
+  try {
+    pathname = decodeURIComponent(pathname)
+  } catch {
+    return false
+  }
+  pathname = pathname.toLowerCase()
+  return (
+    TEAMS_HEADLESS_PAIR_RE.test(pathname) ||
+    TEAMS_HEADLESS_HEARTBEAT_RE.test(pathname) ||
+    TEAMS_HEADLESS_INVITE_PREVIEW_RE.test(pathname)
+  )
+}
+
 // 포털 문서함(/api/portal 및 하위 문서·검색·텍스트·에셋·폴더·메모·즐겨찾기·게시·저장소)도
 // 격리(restricted) 그룹 RBAC 판정에 검증된 로그인 계정(x-ax-account-key)이 필요하다.
 function isPortalDocsPath(url) {
@@ -76,6 +97,7 @@ function isIdentityForwardPath(url) {
  */
 export function verifyMessengerGate(req, env = process.env) {
   verifiedAccounts.delete(req)
+  if (isTeamsHeadlessPath(req?.url, req?.method)) return false
   if (!isIdentityForwardPath(req?.url)) return false
   const gateSecret = readGateSecret(env)
   if (!gateSecret) return false
@@ -134,16 +156,32 @@ export function isAllowedMessengerOrigin(
  * 표시 이름은 확인 때 읽은 값으로 다시 쓴다(앞단 게이트가 x-ax-user 를 덮어쓴다는 규약에 기댄다).
  */
 export function applyMessengerIdentity(outHeaders, req, env = process.env) {
+  const noteHeader = typeof env?.NAIA_NOTE_USER_HEADER === "string" ? env.NAIA_NOTE_USER_HEADER.trim().toLowerCase() : ""
+  if (isTeamsHeadlessPath(req?.url, req?.method)) {
+    for (const key of Object.keys(outHeaders)) {
+      const lower = key.toLowerCase()
+      if (
+        lower === GATE_ACCOUNT_HEADER ||
+        lower === MESSENGER_GATE_MARK_HEADER ||
+        lower === DISPLAY_HEADER ||
+        lower === "x-ax-role" ||
+        (noteHeader && lower === noteHeader)
+      ) {
+        delete outHeaders[key]
+      }
+    }
+    return
+  }
   if (!isIdentityForwardPath(req?.url)) return
   const verified = verifiedAccounts.get(req)
   const portalDocs = isPortalDocsPath(req?.url)
-  const noteHeader = typeof env?.NAIA_NOTE_USER_HEADER === "string" ? env.NAIA_NOTE_USER_HEADER.trim().toLowerCase() : ""
   for (const key of Object.keys(outHeaders)) {
     const lower = key.toLowerCase()
     if (
       lower === GATE_ACCOUNT_HEADER ||
       lower === MESSENGER_GATE_MARK_HEADER ||
-      (!portalDocs && (lower === DISPLAY_HEADER || (!verified && lower === noteHeader)))
+      lower === "x-ax-role" ||
+      (!portalDocs && (lower === DISPLAY_HEADER || (!verified && noteHeader && lower === noteHeader)))
     ) {
       delete outHeaders[key]
     }
