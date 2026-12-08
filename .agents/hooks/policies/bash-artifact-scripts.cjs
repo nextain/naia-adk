@@ -203,11 +203,37 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 		let scan = idx + 1;
 		while (scan < tokens.length) {
 			const tok = tokens[scan];
+			if (tok === "--") {
+				scan++;
+				break;
+			}
 			if (tok === "exec" || tok === "dlx" || tok === "run" || tok === "-y" || tok === "--yes") {
 				scan++;
 				continue;
 			}
-			if ((tok === "-p" || tok === "--package") && scan + 1 < tokens.length) {
+			if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && scan + 1 < tokens.length) {
+				if (context) {
+					context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(tokens[scan + 1]));
+				}
+				scan += 2;
+				continue;
+			}
+			if (/^(?:--dir=|--cwd=)/.test(tok)) {
+				const dirVal = tok.slice(tok.indexOf("=") + 1);
+				if (dirVal && context) {
+					context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(dirVal));
+				}
+				scan++;
+				continue;
+			}
+			if (/^-C.+$/.test(tok)) {
+				if (context) {
+					context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(tok.slice(2)));
+				}
+				scan++;
+				continue;
+			}
+			if (/^(?:-p|--package|-F|--filter|-c|--call|--shell)$/.test(tok) && scan + 1 < tokens.length) {
 				scan += 2;
 				continue;
 			}

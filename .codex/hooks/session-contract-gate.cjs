@@ -1268,8 +1268,8 @@ function parseDownloadOutputTargets(head, args) {
 	return targets;
 }
 
-const INLINE_SCRIPT_MUTATION_RE = /(?:\bopen\s*\(|(?:\(\s*)+\bopen\s*(?:\)\s*)+\()|=\s*(?:\(\s*)*open\b|\bopen\.__call__\b|\b(?:io\.)?FileIO\b|\b_io\b|\bfileinput\.(?:input|FileInput)\s*\([\s\S]*?\binplace\s*=\s*(?:True|1)\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|binwrite|open|delete|unlink|rename|chmod|chown|truncate)\b|\bFileUtils\.(?:rm(?:_[rf]+|tree)?|remove(?:_dir|_entry(?:_secure)?|_file)?|rmdir|mv|move|cp(?:_r)?|copy(?:_entry|_file|_stream)?|install|ln(?:_sf?)?|symlink|link|mkdir(?:_p)?|mkpath|makedirs|touch|chmod(?:_R)?|chown(?:_R)?)\b|\bIO\.(?:write|binwrite|copy_stream|popen)\b|\bPathname\b|\bOpen3\.(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)\b|\b(?:Kernel|Process|PTY)\.spawn\b|\breadpipe\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:copy|fopen|link|move_uploaded_file)\s*\(|\bSplFileObject\b|\bSplFileInfo\b|->\s*openFile\s*\(|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|symlink_to|hardlink_to|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir|link|symlink|truncate)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|pcntl_exec\s*\(|system\s*\(|exec\s*\(|__import__|importlib|runpy)\b|\bfrom\s+subprocess\s+import\b|\b__dict__\s*\[|\bfrom\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\bprocess\.(?:getBuiltinModule|binding)\b|=\s*(?:\(\s*)*require\b(?!\s*\()|\brequire\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|(?:\brequire\s*\(\s*['"`](?:node:)?fs(?:\/promises)?['"`]\s*\)|\bfrom\s+['"`](?:node:)?fs(?:\/promises)?['"`])[\s\S]*(?:\[|\bpromises\b)|\bimport\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
-const LOCAL_SCRIPT_EXEC_RE = /\b(?:os\.(?:system|popen)|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|pcntl_exec\s*\(|system\s*\(|exec\s*\(|Open3\.(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|(?:Kernel|Process|PTY)\.spawn\s*\(|IO\.popen\s*\(|readpipe(?:\s*\(|\s+['"]))/i;
+const INLINE_SCRIPT_MUTATION_RE = /(?:\bopen\s*\(|(?:\(\s*)+\bopen\s*(?:\)\s*)+\()|=\s*(?:\(\s*)*open\b|\bopen\.__call__\b|\b(?:io\.)?FileIO\b|\b_io\b|\bfileinput\.(?:input|FileInput)\s*\([\s\S]*?\binplace\s*=\s*(?:True|1)\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|(?:(?:::)|\b)File(?:\.|::)(?:write|binwrite|open|delete|unlink|rename|chmod|chown|truncate)\b|(?:(?:::)|\b)FileUtils(?:\.|::)(?:rm(?:_[rf]+|tree)?|remove(?:_dir|_entry(?:_secure)?|_file)?|rmdir|mv|move|cp(?:_r)?|copy(?:_entry|_file|_stream)?|install|ln(?:_sf?)?|symlink|link|mkdir(?:_p)?|mkpath|makedirs|touch|chmod(?:_R)?|chown(?:_R)?)\b|(?:(?:::)|\b)IO(?:\.|::)(?:write|binwrite|copy_stream|popen)\b|\bPathname\b|(?:(?:::)|\b)Open3(?:\.|::)(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)\b|(?:(?:::)|\b)(?:Kernel|Process|PTY)(?:\.|::)spawn\b|\breadpipe\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:copy|fopen|link|move_uploaded_file)\s*\(|\bSplFileObject\b|\bSplFileInfo\b|->\s*openFile\s*\(|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|symlink_to|hardlink_to|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir|link|symlink|truncate)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|pcntl_exec\s*\(|system\s*\(|exec\s*\(|__import__|importlib|runpy)\b|\bfrom\s+subprocess\s+import\b|\b__dict__\s*\[|\bfrom\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\bprocess\.(?:getBuiltinModule|binding)\b|=\s*(?:\(\s*)*require\b(?!\s*\()|\brequire\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|(?:\brequire\s*\(\s*['"`](?:node:)?fs(?:\/promises)?['"`]\s*\)|\bfrom\s+['"`](?:node:)?fs(?:\/promises)?['"`])[\s\S]*(?:\[|\bpromises\b)|\bimport\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const LOCAL_SCRIPT_EXEC_RE = /\b(?:os\.(?:system|popen)|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|pcntl_exec\s*\(|system\s*\(|exec\s*\(|readpipe(?:\s*\(|\s+['"]))|(?:(?:::)|\b)Open3(?:\.|::)(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|(?:(?:::)|\b)(?:Kernel|Process|PTY)(?:\.|::)spawn\s*\(|(?:(?:::)|\b)IO(?:\.|::)popen(?:\s*\(|\s+['"])/i;
 const JS_FUNCTION_CTOR_RE = /(?:\bnew\s+)?(?:globalThis\s*\.\s*)?\bFunction\s*\(/;
 const POWERSHELL_MUTATION_ALIAS_RE = /(?:^|[\s;|&({])(?:ri|clc|sc|ac|iwr|irm|saps|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i;
 
@@ -1472,9 +1472,9 @@ function inlineScriptCode(tokens) {
 				if (i + 1 < tokens.length) i += 1;
 				continue;
 			}
-		} else if (/^(?:ruby|perl)(?:\d+(?:\.\d+)*)?$/i.test(head)) {
+		} else if (/^ruby(?:\d+(?:\.\d+)*)?$/i.test(head)) {
 			if ([
-				"-r", "-I", "-C", "-F", "-K", "-M", "-m", "-x",
+				"-r", "-I", "-C", "-F", "-K", "-E", "-x",
 				"--encoding", "--external-encoding", "--internal-encoding",
 			].includes(tok)) {
 				if (i + 1 < tokens.length) i += 1;
@@ -1483,7 +1483,31 @@ function inlineScriptCode(tokens) {
 			if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
 				for (let pos = 1; pos < tok.length; pos += 1) {
 					const ch = tok[pos];
-					if ("rICFMmxK".includes(ch)) break;
+					if ("rICFKxE".includes(ch)) {
+						if (pos + 1 >= tok.length && i + 1 < tokens.length) i += 1;
+						break;
+					}
+					if (ch === "e") {
+						const attached = tok.slice(pos + 1);
+						if (attached) snippets.push(attached);
+						else if (i + 1 < tokens.length) snippets.push(String(tokens[++i]));
+						break;
+					}
+				}
+				continue;
+			}
+		} else if (/^perl(?:\d+(?:\.\d+)*)?$/i.test(head)) {
+			if (["-I", "-C", "-F", "-M", "-m", "-x"].includes(tok)) {
+				if (i + 1 < tokens.length) i += 1;
+				continue;
+			}
+			if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
+				for (let pos = 1; pos < tok.length; pos += 1) {
+					const ch = tok[pos];
+					if ("ICFMmx".includes(ch)) {
+						if (pos + 1 >= tok.length && i + 1 < tokens.length) i += 1;
+						break;
+					}
 					if (ch === "e" || ch === "E") {
 						const attached = tok.slice(pos + 1);
 						if (attached) snippets.push(attached);
@@ -1600,7 +1624,7 @@ function inspectLocalScriptExecution(tokens, baseCwd) {
 				if (LOCAL_SCRIPT_EXEC_RE.test(body) || (isJsInterp && JS_FUNCTION_CTOR_RE.test(body)) || (isBacktickInterp && hasUnquotedBacktick(body))) {
 					hasUnresolved = true;
 				}
-			} else if (isBacktickInterp && (/\b(?:shell_exec|passthru|proc_open|popen|pcntl_exec|system|Open3\.(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|(?:Kernel|Process)\.spawn)\s*\(/i.test(body) || hasUnquotedBacktick(body))) {
+			} else if (isBacktickInterp && (/\b(?:shell_exec|passthru|proc_open|popen|pcntl_exec|system)\s*\(|(?:(?:::)|\b)Open3(?:\.|::)(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)\s*\(|(?:(?:::)|\b)(?:Kernel|Process|PTY)(?:\.|::)spawn\s*\(|(?:(?:::)|\b)IO(?:\.|::)popen(?:\s*\(|\s+['"])/i.test(body) || hasUnquotedBacktick(body))) {
 				hasUnresolved = true;
 			}
 		} else if (INLINE_SCRIPT_MUTATION_RE.test(body) || (isJsInterp && JS_FUNCTION_CTOR_RE.test(body)) || (isBacktickInterp && hasUnquotedBacktick(body))) {
@@ -2878,6 +2902,7 @@ const WRAPPER_HEADS = new Set([
 	"command", "env", "chrt", "nice", "nohup", "stdbuf", "timeout", "ionice", "exec", "builtin", "time",
 	"setsid", "busybox", "toybox", "sudo", "doas", "flock", "xargs", "systemd-run",
 	"script", "watch", "daemonize", "start-stop-daemon", "taskset", "uv", "poetry",
+	"pipenv", "npx", "bunx", "pnpx", "pnpm", "yarn",
 ]);
 const FAIL_CLOSED_LAUNCHERS = new Set(["tmux", "screen", "runuser"]);
 const SHELL_RESERVED_TOKENS = new Set([
@@ -3057,7 +3082,86 @@ function peelUvOrPoetryRun(head, args) {
 		}
 		idx += 1;
 	}
-	return { rest: args.slice(idx), chdirs: peeledChdirs };
+	const rest = args.slice(idx);
+	if (head === "uv" && rest.length > 0 && /\.pyw?$/i.test(String(rest[0] || ""))) {
+		return { rest: ["python3", ...rest], chdirs: peeledChdirs };
+	}
+	return { rest, chdirs: peeledChdirs };
+}
+
+function peelPackageRunner(head, args) {
+	const peeledChdirs = [];
+	let idx = 0;
+	if (head === "npx" || head === "bunx" || head === "pnpx") {
+		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
+			const tok = String(args[idx] || "");
+			if (tok === "--") { idx += 1; break; }
+			if (/^(?:-p|--package|-c|--call|--shell)$/.test(tok) && idx + 1 < args.length) {
+				idx += 2;
+				continue;
+			}
+			idx += 1;
+		}
+		if (idx >= args.length || String(args[idx] || "").startsWith("@")) return null;
+		return { rest: args.slice(idx), chdirs: peeledChdirs };
+	}
+	if (head === "pnpm" || head === "yarn") {
+		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
+			const tok = String(args[idx] || "");
+			if (tok === "--") return null;
+			if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && idx + 1 < args.length) {
+				peeledChdirs.push(String(args[idx + 1]));
+				idx += 2;
+				continue;
+			}
+			if (tok.startsWith("--dir=") || tok.startsWith("--cwd=")) {
+				peeledChdirs.push(tok.slice(tok.indexOf("=") + 1));
+				idx += 1;
+				continue;
+			}
+			if (tok.startsWith("-C") && tok.length > 2) {
+				peeledChdirs.push(tok.slice(2));
+				idx += 1;
+				continue;
+			}
+			if ((tok === "-F" || tok === "--filter") && idx + 1 < args.length) {
+				idx += 2;
+				continue;
+			}
+			idx += 1;
+		}
+		if (idx >= args.length || (args[idx] !== "exec" && args[idx] !== "dlx")) return null;
+		idx += 1;
+		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
+			const tok = String(args[idx] || "");
+			if (tok === "--") { idx += 1; break; }
+			if ((tok === "-p" || tok === "--package") && idx + 1 < args.length) {
+				idx += 2;
+				continue;
+			}
+			idx += 1;
+		}
+		if (idx >= args.length || String(args[idx] || "").startsWith("@")) return null;
+		return { rest: args.slice(idx), chdirs: peeledChdirs };
+	}
+	if (head === "pipenv") {
+		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
+			const tok = String(args[idx] || "");
+			if (tok === "--") return null;
+			if (tok === "--python" && idx + 1 < args.length) { idx += 2; continue; }
+			idx += 1;
+		}
+		if (idx >= args.length || args[idx] !== "run") return null;
+		idx += 1;
+		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
+			const tok = String(args[idx] || "");
+			if (tok === "--") { idx += 1; break; }
+			idx += 1;
+		}
+		if (idx >= args.length || String(args[idx] || "").startsWith("@")) return null;
+		return { rest: args.slice(idx), chdirs: peeledChdirs };
+	}
+	return null;
 }
 
 function relocateLeadingRedirections(tokens) {
@@ -3117,7 +3221,15 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 		if (!WRAPPER_HEADS.has(head)) break;
 		if (head === "uv" || head === "poetry") {
 			const peeled = peelUvOrPoetryRun(head, rest.slice(1));
-			if (!peeled) break;
+			if (!peeled) { bareScript = true; break; }
+			if (Array.isArray(peeledHeads)) peeledHeads.push(head);
+			if (Array.isArray(chdirs)) chdirs.push(...peeled.chdirs);
+			rest = peeled.rest;
+			continue;
+		}
+		if (head === "npx" || head === "bunx" || head === "pnpx" || head === "pnpm" || head === "yarn" || head === "pipenv") {
+			const peeled = peelPackageRunner(head, rest.slice(1));
+			if (!peeled) { bareScript = true; break; }
 			if (Array.isArray(peeledHeads)) peeledHeads.push(head);
 			if (Array.isArray(chdirs)) chdirs.push(...peeled.chdirs);
 			rest = peeled.rest;
@@ -3673,9 +3785,36 @@ function scriptInterpreterReadsStdin(raw, tokens) {
 			hasScriptOrAction = true;
 			break;
 		}
-		if (/^(?:ruby|perl)(?:\d+(?:\.\d+)*)?$/i.test(head)) {
-			if (["-r", "-I", "-C", "-F", "-K", "-M", "-m", "-x", "--encoding", "--external-encoding", "--internal-encoding"].includes(tok)) {
+		if (/^ruby(?:\d+(?:\.\d+)*)?$/i.test(head)) {
+			if (["-r", "-I", "-C", "-F", "-K", "-E", "-x", "--encoding", "--external-encoding", "--internal-encoding"].includes(tok)) {
 				i += 1;
+				continue;
+			}
+			if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
+				for (let pos = 1; pos < tok.length; pos += 1) {
+					if ("rICFKxE".includes(tok[pos])) {
+						if (pos + 1 >= tok.length) i += 1;
+						break;
+					}
+				}
+				continue;
+			}
+			if (tok.startsWith("-")) continue;
+			hasScriptOrAction = true;
+			break;
+		}
+		if (/^perl(?:\d+(?:\.\d+)*)?$/i.test(head)) {
+			if (["-I", "-C", "-F", "-M", "-m", "-x"].includes(tok)) {
+				i += 1;
+				continue;
+			}
+			if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
+				for (let pos = 1; pos < tok.length; pos += 1) {
+					if ("ICFMmx".includes(tok[pos])) {
+						if (pos + 1 >= tok.length) i += 1;
+						break;
+					}
+				}
 				continue;
 			}
 			if (tok.startsWith("-")) continue;

@@ -769,6 +769,38 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 							if (body) scriptPayloads.push(body);
 							break;
 						}
+					} else if (/^ruby(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head)) {
+						if (/^--(?:encoding|external-encoding|internal-encoding)$/.test(fl) && k + 1 < tokens.length) { k++; continue; }
+						if (fl.startsWith("--")) continue;
+						if (fl.startsWith("-") && fl.length > 1) {
+							for (let pos = 1; pos < fl.length; pos++) {
+								const ch = fl[pos];
+								if (ch === "e") {
+									const attached = fl.slice(pos + 1);
+									if (attached) scriptPayloads.push(attached);
+									else if (k + 1 < tokens.length) scriptPayloads.push(tokens[++k]);
+									break;
+								}
+								if ("rICFKxE".includes(ch)) {
+									if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
+									break;
+								}
+							}
+							continue;
+						}
+						if (/^\d*<<<$/.test(fl) && k + 1 < tokens.length) {
+							scriptPayloads.push(tokens[++k]);
+							continue;
+						}
+						const gluedHereRb = fl.match(/^\d*<<<([\s\S]+)$/);
+						if (gluedHereRb) { scriptPayloads.push(gluedHereRb[1]); continue; }
+						if (/^\d*(?:<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(fl)) { k++; continue; }
+						if (/^\d*(?:<<-|<<|<>|<&|>&|>\||>>|>|<)/.test(fl)) continue;
+						if (!fl.startsWith("-")) {
+							const body = gitReadInputFile(fl, clauseDir, baseCwd);
+							if (body) scriptPayloads.push(body);
+							break;
+						}
 					} else {
 						if (head === "deno" && fl === "eval") {
 							let evalIdx = k + 1;

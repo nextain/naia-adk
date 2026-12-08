@@ -351,15 +351,18 @@ function scriptWrites(text, opts = {}) {
 				continue;
 			}
 			const sub = line.slice(i);
-			const hm = sub.match(/^([A-Za-z_][A-Za-z0-9_]*(?:\s*\??\.\s*[A-Za-z_][A-Za-z0-9_]*|\s*(?:\?\.\s*)?\[\s*(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*'|`[A-Za-z_][A-Za-z0-9_]*`)\s*\])*)\s*\(/);
+			const hm = (i === 0 || !/[A-Za-z0-9_:]/.test(line[i - 1]))
+				? sub.match(/^((?:::)?[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\??\.|::)\s*[A-Za-z_][A-Za-z0-9_]*|\s*(?:\?\.\s*)?\[\s*(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*'|`[A-Za-z_][A-Za-z0-9_]*`)\s*\])*)\s*\(/)
+				: null;
 			const bm = !hm && (c === "[" || (c === "?" && line[i + 1] === ".")) && /[)\]]$/.test(line.slice(0, i).trimEnd())
 				? sub.match(/^((?:(?:\?\.\s*)?\[\s*(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*'|`[A-Za-z_][A-Za-z0-9_]*`)\s*\]|\s*\??\.\s*[A-Za-z_][A-Za-z0-9_]*)+)\s*\(/)
 				: null;
 			const m = hm || bm;
 			if (!m) continue;
 			const normalizedFn = m[1]
+				.replace(/^::/, "")
 				.replace(/\s*(?:\?\.\s*)?\[\s*["'`]([A-Za-z_][A-Za-z0-9_]*)["'`]\s*\]/g, ".$1")
-				.replace(/\s*\??\.\s*/g, ".")
+				.replace(/\s*(?:\??\.|::)\s*/g, ".")
 				.replace(/^\./, "");
 			const open = i + m[0].length - 1;
 			let depth = 1, j = open + 1, iq = null;
@@ -553,7 +556,7 @@ function scriptWrites(text, opts = {}) {
 			}
 			if (!sysMatched) hasUnresolvedWrite = true;
 		}
-		for (const fm of line.matchAll(/\bFileUtils\.(rm(?:_[rf]+|tree)?|remove(?:_dir|_entry(?:_secure)?|_file)?|rmdir|mv|move|cp(?:_r)?|copy(?:_entry|_file|_stream)?|install|ln(?:_sf?)?|symlink|link|mkdir(?:_p)?|mkpath|makedirs|touch|chmod(?:_R)?|chown(?:_R)?)\s+(?!\()([^\n;#]+)/g)) {
+		for (const fm of line.matchAll(/(?:(?:::)|\b)FileUtils(?:\.|::)(rm(?:_[rf]+|tree)?|remove(?:_dir|_entry(?:_secure)?|_file)?|rmdir|mv|move|cp(?:_r)?|copy(?:_entry|_file|_stream)?|install|ln(?:_sf?)?|symlink|link|mkdir(?:_p)?|mkpath|makedirs|touch|chmod(?:_R)?|chown(?:_R)?)\s+(?!\()([^\n;#]+)/g)) {
 			const meth = fm[1];
 			const fArgs = splitTopLevel(fm[2], ",");
 			const fev = (idx) => fArgs[idx] ? evalScriptExpr(fArgs[idx], vars) : null;
@@ -562,6 +565,45 @@ function scriptWrites(text, opts = {}) {
 			else if (/^chmod(?:_R)?$/.test(meth)) { recordPath(fArgs.length >= 2 ? fev(1) : fev(0)); }
 			else if (/^chown(?:_R)?$/.test(meth)) { recordPath(fArgs.length >= 3 ? fev(2) : null); }
 			else { recordPath(fev(0)); }
+		}
+		for (const fm of line.matchAll(/(?:(?:::)|\b)(File|IO)(?:\.|::)(write|binwrite|open|delete|unlink|rename|truncate|chmod|chown|copy_stream|popen)\s+(?!\()([^\n;#]+)/g)) {
+			const recv = fm[1];
+			const meth = fm[2];
+			const rawArgs = fm[3].replace(/\s+(?:do\b|\{).*$/, "").trim();
+			const fArgs = splitTopLevel(rawArgs, ",");
+			const fev = (idx) => fArgs[idx] ? evalScriptExpr(fArgs[idx], vars) : null;
+			if (recv === "File" && (meth === "write" || meth === "binwrite" || meth === "truncate")) {
+				recordPath(fev(0));
+			} else if (recv === "File" && (meth === "delete" || meth === "unlink")) {
+				for (let k = 0; k < fArgs.length; k++) recordPath(fev(k));
+			} else if (recv === "File" && meth === "rename") {
+				recordPath(fev(0));
+				recordPath(fev(1));
+			} else if (recv === "File" && meth === "chmod") {
+				if (fArgs.length >= 2) {
+					for (let k = 1; k < fArgs.length; k++) recordPath(fev(k));
+				} else {
+					recordPath(fev(0));
+				}
+			} else if (recv === "File" && meth === "chown") {
+				if (fArgs.length >= 3) {
+					for (let k = 2; k < fArgs.length; k++) recordPath(fev(k));
+				} else {
+					recordPath(null);
+				}
+			} else if (recv === "File" && meth === "open") {
+				const restArgs = fArgs.slice(1).join(",");
+				const modeStr = fArgs.slice(1).map((a) => unquoteStr(a.replace(/^(?:mode|flags)\s*=\s*/, "").trim()) || "").find(Boolean) || "";
+				if (/[wax+c]/.test(modeStr) || /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b/.test(restArgs)) {
+					recordPath(fev(0));
+				}
+			} else if (recv === "IO" && (meth === "write" || meth === "binwrite")) {
+				recordPath(fev(0));
+			} else if (recv === "IO" && meth === "copy_stream") {
+				recordPath(fev(1));
+			} else if (recv === "IO" && meth === "popen" && !isJs) {
+				hasUnresolvedWrite = true;
+			}
 		}
 		if (!isJs && /\breadpipe\s+(?!\()(?:"[^"]*(?<!\\)\$[A-Za-z_{]|[^'"\s])/.test(line)) {
 			hasUnresolvedWrite = true;

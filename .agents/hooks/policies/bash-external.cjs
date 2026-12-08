@@ -690,6 +690,38 @@ function collectAllClauses(command, baseCwd = "") {
 								if (body) scriptPayloads.push(body);
 								break;
 							}
+						} else if (/^ruby(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head)) {
+							if (/^--(?:encoding|external-encoding|internal-encoding)$/.test(fl) && k + 1 < toks.length) { k++; continue; }
+							if (fl.startsWith("--")) continue;
+							if (fl.startsWith("-") && fl.length > 1) {
+								for (let pos = 1; pos < fl.length; pos++) {
+									const ch = fl[pos];
+									if (ch === "e") {
+										const attached = fl.slice(pos + 1);
+										if (attached) scriptPayloads.push(attached);
+										else if (k + 1 < toks.length) scriptPayloads.push(toks[++k]);
+										break;
+									}
+									if ("rICFKxE".includes(ch)) {
+										if (pos + 1 >= fl.length && k + 1 < toks.length) k++;
+										break;
+									}
+								}
+								continue;
+							}
+							if (/^\d*<<<$/.test(fl) && k + 1 < toks.length) {
+								scriptPayloads.push(toks[++k]);
+								continue;
+							}
+							const gluedHereRb = fl.match(/^\d*<<<([\s\S]+)$/);
+							if (gluedHereRb) { scriptPayloads.push(gluedHereRb[1]); continue; }
+							if (/^\d*(?:<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(fl)) { k++; continue; }
+							if (/^\d*(?:<<-|<<|<>|<&|>&|>\||>>|>|<)/.test(fl)) continue;
+							if (!fl.startsWith("-")) {
+								const body = readShellInputFile(fl, clauseChdirs, baseCwd);
+								if (body) scriptPayloads.push(body);
+								break;
+							}
 						} else {
 							if (head === "deno" && fl === "eval") {
 								let evalIdx = k + 1;
@@ -804,15 +836,31 @@ function collectAllClauses(command, baseCwd = "") {
 								}
 							}
 						}
-						if (/\bFileUtils\./.test(code)) {
-							const fuRe = /\bFileUtils\.(?:rm_rf|rm_r|rmtree|remove_dir|remove_entry|remove_entry_secure)\s*(?:\(([^)]*)\)|([^\n;#]+))/g;
+						if (/(?:(?:::)|\b)FileUtils(?:\.|::)/.test(code)) {
+							const rbVars = new Map();
+							const expandRbStr = (s) => s
+								.replace(/(?<!\\)#\{\s*((?:@@?|[$])?[A-Za-z_][A-Za-z0-9_]*)\s*\}/g, (m, n) => (rbVars.has(n) ? rbVars.get(n) : m))
+								.replace(/(?<!\\)#(@@?[A-Za-z_][A-Za-z0-9_]*|\$[A-Za-z_][A-Za-z0-9_]*)/g, (m, n) => (rbVars.has(n) ? rbVars.get(n) : m));
+							const assignRe = /(?:^|[;\n\r{}])\s*((?:@@?|[$])?[A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*(?:'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)")/g;
+							let am;
+							while ((am = assignRe.exec(code)) !== null) {
+								const val = am[2] !== undefined ? am[2] : expandRbStr(am[3]);
+								rbVars.set(am[1], val);
+							}
+							const fuRe = /(?:(?:::)|\b)FileUtils(?:\.|::)(?:rm_rf|rm_r|rmtree|remove_dir|remove_entry|remove_entry_secure)\s*(?:\(([^)]*)\)|([^\n;#]+))/g;
 							let fm;
 							while ((fm = fuRe.exec(code)) !== null) {
 								const argText = fm[1] !== undefined ? fm[1] : (fm[2] || "");
-								const litRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
-								let lm;
-								while ((lm = litRe.exec(argText)) !== null) {
-									const target = lm[1] !== undefined ? lm[1] : lm[2];
+								const parts = argText.replace(/^\s*\[|\]\s*$/g, "").split(",");
+								for (const rawPart of parts) {
+									const part = rawPart.trim();
+									if (!part || /^[A-Za-z_][A-Za-z0-9_]*\s*:/.test(part)) continue;
+									const sq = part.match(/^'([^'\\]*(?:\\.[^'\\]*)*)'$/);
+									const dq = !sq && part.match(/^"([^"\\]*(?:\\.[^"\\]*)*)"$/);
+									let target = null;
+									if (sq) target = sq[1];
+									else if (dq) target = expandRbStr(dq[1]);
+									else if (/^(?:@@?|[$])?[A-Za-z_][A-Za-z0-9_]*$/.test(part) && rbVars.has(part)) target = rbVars.get(part);
 									if (target) visit(`rm -rf ${shellQuoteTok(target)}`, depth + 1, clauseChdirs);
 								}
 							}
