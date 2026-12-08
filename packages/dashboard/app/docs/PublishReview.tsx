@@ -1,6 +1,7 @@
 "use client"
 
 import React, { useState } from "react"
+import { useTeamSlug, appendTeamQuery } from "../team/TeamSlugContext"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { remarkSafeBr } from "../lib/remark-safe-br"
@@ -59,19 +60,20 @@ export function PublishRequestAction({ blocked, busy, onRequest }: { blocked?: s
   </button>
 }
 
-export function publishAssetUrl(preview: PublishPreviewResponse, path: string): string | undefined {
+export function publishAssetUrl(preview: PublishPreviewResponse, path: string, teamSlug?: string | null): string | undefined {
   let decoded: string
   try { decoded = decodeURIComponent(path) } catch { return undefined }
   const asset = preview.assets.find((asset) => asset.path === decoded)
   const prefix = `/api/portal/publish/${encodeURIComponent(preview.slug)}/revisions/${encodeURIComponent(preview.revision_id)}/assets/`
-  return asset && asset.url === `${prefix}${asset.sha256}` ? asset.url : undefined
+  return asset && asset.url === `${prefix}${asset.sha256}` ? appendTeamQuery(asset.url, teamSlug) : undefined
 }
 
 function PreviewBody({ preview, body }: { preview: PublishPreviewResponse; body: string }) {
+  const teamSlug = useTeamSlug()
   return <div data-testid="publish-preview-body" className="prose prose-invert max-w-none break-words [&_img]:max-w-full [&_table]:block [&_table]:overflow-x-auto [&_pre]:overflow-x-auto">
     <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkSafeBr]} rehypePlugins={[rehypePublishImages]} components={{
       img: ({ src, alt }) => {
-        const url = typeof src === "string" ? publishAssetUrl(preview, src) : undefined
+        const url = typeof src === "string" ? publishAssetUrl(preview, src, teamSlug) : undefined
         return url ? <img src={url} alt={alt ?? ""} /> : <span className="text-amber-300">고정된 그림을 확인하지 못했습니다: {alt}</span>
       },
       a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
@@ -107,6 +109,7 @@ function rehypePublishImages() {
 }
 
 function PublishPreviewDetails({ preview, view, onChangeView }: { preview: PublishPreviewResponse; view: string; onChangeView: (view: string) => void }) {
+  const teamSlug = useTeamSlug()
   const entries = Object.entries(preview.previews).flatMap(([site, languages]) => Object.entries(languages).map(([language, display]) => ({ key: `${site}:${language}`, site, language, display })))
   const selected = entries.find((entry) => entry.key === view) ?? entries[0]
   const sourceView = view === "source"
@@ -119,8 +122,8 @@ function PublishPreviewDetails({ preview, view, onChangeView }: { preview: Publi
         : selected && <article data-testid="publish-site-preview" className="min-w-0 space-y-3">
           <h3 className="break-words text-xl font-semibold">{selected.display.title}</h3>
           <p className="break-words text-neutral-300">{selected.display.summary}</p>
-          {selected.display.hero && <figure><figcaption className="text-xs text-neutral-400">대표 그림</figcaption>{publishAssetUrl(preview, selected.display.hero)
-            ? <img data-testid="publish-hero" className="max-h-96 max-w-full" src={publishAssetUrl(preview, selected.display.hero)} alt="대표 그림" />
+          {selected.display.hero && <figure><figcaption className="text-xs text-neutral-400">대표 그림</figcaption>{publishAssetUrl(preview, selected.display.hero, teamSlug)
+            ? <img data-testid="publish-hero" className="max-h-96 max-w-full" src={publishAssetUrl(preview, selected.display.hero, teamSlug)} alt="대표 그림" />
             : <p className="text-amber-300">고정된 대표 그림을 확인하지 못했습니다.</p>}</figure>}
           <dl className="space-y-1 break-words text-xs text-neutral-400"><dt>대상 사이트</dt><dd>{selected.display.targets.join(", ")}</dd><dt>언어</dt><dd>{Object.entries(selected.display.languages).map(([site, languages]) => `${site}: ${languages.join(", ")}`).join(" · ")}</dd><dt>공개 시각</dt><dd>{selected.display.date}</dd></dl>
           <PreviewBody preview={preview} body={selected.display.body} />

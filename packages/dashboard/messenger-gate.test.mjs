@@ -123,13 +123,25 @@ describe("메신저 게이트 확인", () => {
     assert.equal(out["x-custom-user"], undefined)
   })
 
-  it("메신저가 아닌 길은 그대로 둔다", () => {
-    for (const url of ["/api/portal", "/api/portal/messengerx", "/api/portal/notes"]) {
+  it("신원 포워딩 대상이 아닌 길은 그대로 둔다", () => {
+    for (const url of ["/api/portal/messengerx", "/api/health"]) {
       const req = { ...gateRequest(), url }
       const out = forwarded(req, {})
       assert.equal(out["x-ax-user"], "%EA%B9%80")
       assert.equal(out["x-ax-account-key"], "kim")
       assert.equal(out[MESSENGER_GATE_MARK_HEADER], undefined)
+    }
+  })
+
+  it("ledger 및 schedule 경로도 검증된 신원만 포워딩하고 미검증 계정은 지운다", () => {
+    for (const url of ["/api/portal/ledger", "/api/portal/ledger/item-1", "/api/portal/schedule/company"]) {
+      const unverified = forwarded({ ...gateRequest(), url }, {})
+      assert.equal(unverified["x-ax-account-key"], undefined)
+      assert.equal(unverified[MESSENGER_GATE_MARK_HEADER], undefined)
+
+      const verified = forwarded({ ...gateRequest(), url }, secretEnv())
+      assert.equal(verified["x-ax-account-key"], "kim")
+      assert.equal(verified[MESSENGER_GATE_MARK_HEADER], "1")
     }
   })
 })
@@ -264,5 +276,50 @@ describe("TLS 를 앞단 로그인 게이트가 끝낸 쓰기 요청의 원점",
 
   it("평문 http 로 바로 온 같은 원점 요청은 예전처럼 받는다", () => {
     assert.equal(originOk(writeRequest({ origin: "http://dashboard.example.com" }), {}), "1")
+  })
+})
+
+describe("x-naia-team 테넌트 헤더 프록시 검증", () => {
+  it("유효한 단일 x-naia-team 은 소문자로 정규화해 전달하고, 잘못된/중복 헤더는 400 으로 거절한다", async () => {
+    const api = http.createServer((req, res) => {
+      res.setHeader("content-type", "application/json")
+      res.end(JSON.stringify({ team: req.headers["x-naia-team"] ?? null }))
+    })
+    await new Promise((r) => api.listen(0, "127.0.0.1", r))
+    const apiPort = api.address().port
+    const handler = createRequestHandler(
+      async () => {},
+      () => "proxy",
+      { ...secretEnv(), NAIA_API_PORT: String(apiPort) },
+    )
+    const dash = http.createServer(handler)
+    await new Promise((r) => dash.listen(0, "127.0.0.1", r))
+    const dashPort = dash.address().port
+    try {
+      const okRes = await fetch(`http://127.0.0.1:${dashPort}/api/portal`, {
+        headers: { "x-naia-team": "Alpha-Corp" },
+      })
+      assert.equal(okRes.status, 200)
+      assert.equal((await okRes.json()).team, "alpha-corp")
+
+      const badRes = await fetch(`http://127.0.0.1:${dashPort}/api/portal`, {
+        headers: { "x-naia-team": "../etc" },
+      })
+      assert.equal(badRes.status, 400)
+
+      const dupRes = await fetch(`http://127.0.0.1:${dashPort}/api/portal`, {
+        headers: { "x-naia-team": "alpha-corp, beta-labs" },
+      })
+      assert.equal(dupRes.status, 400)
+    } finally {
+      dash.close()
+      api.close()
+    }
+  })
+
+  it("publicIdentity 모드에서는 x-naia-team 헤더를 백엔드로 전달하지 않는다", () => {
+    const req = gateRequest({ "x-naia-team": "alpha-corp" })
+    const headers = buildProxyHeaders(req, socket, "proxy", 3141, { public: true, email: "user@example.com" })
+    assert.equal(headers["x-naia-team"], undefined)
   })
 })

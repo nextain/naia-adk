@@ -21,6 +21,7 @@ import { messengerAssistantRoleId, messengerRoleIds, messengerRoles, resolveComp
 import { MessengerPushDispatcher, type PushSender } from '../messenger-push.js'
 import { validateNegativePromptsConfig, getActiveScopes, type NegativePromptsConfig } from '@naia-adk/core'
 import { loadProtectedGroupHandlesFromRoot } from '../portal-rbac.js'
+import { resolveTeamContext, listTeamMemberUserIds, assertTeamMemberInDb, type ResolvedTeamContext } from '../team-context.js'
 
 export interface MessengerPostGuardOptions {
   enabled?: boolean
@@ -264,14 +265,32 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const who = identity(req)
     ;(req as any).messengerActor = who
     if (who.kind === 'human' && who.name) store.rememberHumanName(who.id,who.name)
+    const routeUrl = req.routeOptions.url ?? ''
+    const allowQueryFallback =
+      routeUrl === '/stream' ||
+      routeUrl.endsWith('/stream') ||
+      routeUrl.includes('/attachments/') ||
+      routeUrl.includes('/avatars/')
+    const teamCtx = resolveTeamContext(req, {
+      adkRoot: opts.adkRoot ?? root,
+      dbPath,
+      actorId: who.id,
+      actorKind: who.kind,
+      allowQueryFallback,
+    })
+    ;(req as any).teamCtx = teamCtx
+    const reqTeamSlug = teamCtx?.teamSlug ?? null
     const params = req.params as any
-    if (params?.id && !req.routeOptions.url?.includes('/avatars/') && !req.routeOptions.url?.includes('/groups/')) {
-      const channelId = req.routeOptions.url?.includes('/channels/') ? params.id :
+    if (params?.id && !routeUrl.includes('/avatars/') && !routeUrl.includes('/groups/')) {
+      const channelId = routeUrl.includes('/channels/') ? params.id :
         (store.message(params.id,who)?.channel_id ?? (store.db.prepare('SELECT m.channel_id FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.id=?').get(params.id) as any)?.channel_id)
-      if (channelId && !store.canAccess(channelId,who)) throw failure(403,'Channel membership required')
+      if (channelId && !store.canAccess(channelId, who, reqTeamSlug)) throw failure(403,'Channel membership required')
     }
   })
   const actor = (req: FastifyRequest) => (req as any).messengerActor as {id:string,kind:'human'|'agent'}
+  const teamCtxOf = (req: FastifyRequest): ResolvedTeamContext | null => (req as any).teamCtx ?? null
+  const teamSlugOf = (req: FastifyRequest): string | null => teamCtxOf(req)?.teamSlug ?? null
+  const effectiveRootOf = (req: FastifyRequest): string => teamCtxOf(req)?.tenantRoot ?? (opts.adkRoot ?? root)
   const id = (req: FastifyRequest) => (req.params as any).id as string
   const publish = (type:string,data:unknown) => store.addEvent(type,data)
   const pushDispatcher = new MessengerPushDispatcher(store, {
@@ -288,13 +307,25 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     })
   }
   app.get('/me', async req => actor(req))
-  app.get('/channels', async req => store.channels(actor(req)))
+  app.get('/channels', async req => store.channels(actor(req), teamSlugOf(req)))
   app.post('/dms', async (req, reply) => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid DM payload')
-    const dm = store.openOrCreateDm(actor(req), body.peerId, body.peerKind)
+    const tsSlug = teamSlugOf(req)
+    const trimmedPeerId = typeof body.peerId === 'string' ? body.peerId.trim() : ''
+    const peerKind =
+      body.peerKind === 'agent' || (body.peerKind === undefined && messengerRoleIds().includes(trimmedPeerId))
+        ? 'agent'
+        : 'human'
+    if (tsSlug && peerKind === 'human' && trimmedPeerId) {
+      const members = listTeamMemberUserIds(dbPath, tsSlug)
+      if (!members.has(trimmedPeerId.toLowerCase())) {
+        throw failure(403, 'Target user is not a member of this team')
+      }
+    }
+    const dm = store.openOrCreateDm(actor(req), body.peerId, body.peerKind, tsSlug)
     if (dm.created) {
-      publish('channel', { action: 'created', channel_id: dm.id, channel: dm })
+      publish('channel', { action: 'created', channel_id: dm.id, channel: dm, team_slug: tsSlug })
     }
     return reply.code(dm.created ? 201 : 200).send(dm)
   })
@@ -343,6 +374,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         before: filters.before,
         since: filters.since,
         limit: filters.limit,
+        teamSlug: teamSlugOf(req),
       }),
     }
   })
@@ -351,14 +383,14 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const query = typeof q?.q === 'string' ? q.q : ''
     const channelId = typeof q?.channelId === 'string' && q.channelId.trim() ? q.channelId.trim() : undefined
     const limit = q?.limit === undefined ? undefined : Number(q.limit)
-    const results = store.searchMessages(actor(req), { query, channelId, limit })
+    const results = store.searchMessages(actor(req), { query, channelId, limit, teamSlug: teamSlugOf(req) })
     return { results }
   })
   app.get('/mentions', async req => {
     const q = req.query as any
     const unreadOnly = q?.unreadOnly === 'true' || q?.unreadOnly === '1'
     const limit = q?.limit === undefined ? undefined : Number(q.limit)
-    const mentions = store.listMentions(actor(req), { unreadOnly, limit })
+    const mentions = store.listMentions(actor(req), { unreadOnly, limit, teamSlug: teamSlugOf(req) })
     return { mentions }
   })
   app.get('/push/public-key', async req => {
@@ -390,69 +422,84 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   app.post('/channels', async (req, reply) => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
-    const created = store.createChannel({ id: body.id, name: body.name, visibility: body.visibility, owner_agent_id: body.owner_agent_id, category: body.category }, actor(req))
-    publish('channel', { action: 'created', channel_id: created.id, channel: created })
+    const tsSlug = teamSlugOf(req)
+    const created = store.createChannel({ id: body.id, name: body.name, visibility: body.visibility, owner_agent_id: body.owner_agent_id, category: body.category }, actor(req), tsSlug)
+    publish('channel', { action: 'created', channel_id: created.id, channel: created, team_slug: tsSlug })
     return reply.code(201).send(created)
   })
   app.post('/channels/reorder', async req => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid reorder payload')
-    const channels = store.reorderChannels(actor(req), body.order)
-    publish('channels_reordered', { order: body.order })
+    const tsSlug = teamSlugOf(req)
+    const channels = store.reorderChannels(actor(req), body.order, tsSlug)
+    publish('channels_reordered', { order: body.order, team_slug: tsSlug })
     return { channels }
   })
   app.patch('/channels/:id', async req => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
-    const updated = store.updateChannel(id(req), { name: body.name, visibility: body.visibility, owner_agent_id: body.owner_agent_id, category: body.category }, actor(req))
-    publish('channel', { action: 'updated', channel_id: updated.id, channel: updated })
+    const tsSlug = teamSlugOf(req)
+    const updated = store.updateChannel(id(req), { name: body.name, visibility: body.visibility, owner_agent_id: body.owner_agent_id, category: body.category }, actor(req), tsSlug)
+    publish('channel', { action: 'updated', channel_id: updated.id, channel: updated, team_slug: tsSlug })
     return updated
   })
   app.delete('/channels/:id', async req => {
-    const result = store.deleteChannel(actor(req), id(req))
-    publish('channel_deleted', { id: result.id })
+    const tsSlug = teamSlugOf(req)
+    const result = store.deleteChannel(actor(req), id(req), tsSlug)
+    publish('channel_deleted', { id: result.id, channel_id: result.id, team_slug: tsSlug })
     return result
   })
   app.get('/channels/:id/members', async req => {
-    return { members: store.listChannelMembers(id(req), actor(req)) }
+    return { members: store.listChannelMembers(id(req), actor(req), teamSlugOf(req)) }
   })
   app.post('/channels/:id/members', async (req, reply) => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid member payload')
-    const member = store.addChannelMember(id(req), { memberId: body.memberId, memberKind: body.memberKind, role: body.role }, actor(req))
-    publish('channel_member', { action: 'added', channel_id: id(req), member })
+    const tsSlug = teamSlugOf(req)
+    const targetKind = body.memberKind === 'agent' ? 'agent' : 'human'
+    if (tsSlug && targetKind === 'human' && typeof body.memberId === 'string' && body.memberId.trim()) {
+      const members = listTeamMemberUserIds(dbPath, tsSlug)
+      if (!members.has(body.memberId.trim().toLowerCase())) {
+        throw failure(403, 'Target user is not a member of this team')
+      }
+    }
+    const member = store.addChannelMember(id(req), { memberId: body.memberId, memberKind: body.memberKind, role: body.role }, actor(req), tsSlug)
+    publish('channel_member', { action: 'added', channel_id: id(req), member, team_slug: tsSlug })
     return reply.code(201).send(member)
   })
   app.delete('/channels/:id/members/:memberId', async req => {
     const params = req.params as any
     const q = req.query as any
-    const result = store.removeChannelMember(id(req), { memberId: params.memberId, memberKind: q?.memberKind }, actor(req))
-    publish('channel_member', { action: 'removed', channel_id: id(req), memberId: result.memberId, memberKind: result.memberKind })
+    const tsSlug = teamSlugOf(req)
+    const result = store.removeChannelMember(id(req), { memberId: params.memberId, memberKind: q?.memberKind }, actor(req), tsSlug)
+    publish('channel_member', { action: 'removed', channel_id: id(req), memberId: result.memberId, memberKind: result.memberKind, team_slug: tsSlug })
     return result
   })
   app.get('/channels/:id/pins', async req => {
-    return { pins: store.listChannelPins(actor(req), id(req)) }
+    return { pins: store.listChannelPins(actor(req), id(req), teamSlugOf(req)) }
   })
   app.post('/channels/:id/pins/:messageId', async req => {
     const params = req.params as any
-    const pin = store.pinMessage(actor(req), id(req), String(params.messageId))
-    publish('pin_updated', { channel_id: id(req), message_id: pin.message_id, action: 'pinned', pin })
+    const tsSlug = teamSlugOf(req)
+    const pin = store.pinMessage(actor(req), id(req), String(params.messageId), tsSlug)
+    publish('pin_updated', { channel_id: id(req), message_id: pin.message_id, action: 'pinned', pin, team_slug: tsSlug })
     return pin
   })
   app.delete('/channels/:id/pins/:messageId', async req => {
     const params = req.params as any
-    const result = store.unpinMessage(actor(req), id(req), String(params.messageId))
-    publish('pin_updated', { channel_id: id(req), message_id: result.message_id, action: 'unpinned' })
+    const tsSlug = teamSlugOf(req)
+    const result = store.unpinMessage(actor(req), id(req), String(params.messageId), tsSlug)
+    publish('pin_updated', { channel_id: id(req), message_id: result.message_id, action: 'unpinned', team_slug: tsSlug })
     return result
   })
   // The roles @mentions and DMs reach, so the dashboard offers the same list the server wakes.
   app.get('/roles', async req => {
     actor(req)
     const roles = messengerRoles()
-    return { roles, assistantRoleId: messengerAssistantRoleId(process.env, roles, resolveCompanyAssistantRoleId(opts.adkRoot ?? root)) }
+    return { roles, assistantRoleId: messengerAssistantRoleId(process.env, roles, resolveCompanyAssistantRoleId(effectiveRootOf(req))) }
   })
-  const seedGroupDocsIndex = (handle: string, name: string) => {
-    const baseRoot = opts.adkRoot ?? root
+  const seedGroupDocsIndex = (handle: string, name: string, targetRoot?: string) => {
+    const baseRoot = targetRoot ?? opts.adkRoot ?? root
     if (!baseRoot) return
     const docsDir = path.join(baseRoot, 'docs')
     try {
@@ -486,16 +533,28 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       // Best-effort non-overwriting seed (EEXIST / ELOOP safely ignored)
     }
   }
-  const loadProtectedHandles = (): Set<string> => {
-    const baseRoot = opts.adkRoot ?? root
+  const loadProtectedHandles = (targetRoot?: string): Set<string> => {
+    const baseRoot = targetRoot ?? opts.adkRoot ?? root
     return baseRoot ? loadProtectedGroupHandlesFromRoot(baseRoot) : new Set<string>(['base'])
   }
   app.get('/groups', async req => {
-    return { groups: store.listGroups(actor(req)) }
+    return { groups: store.listGroups(actor(req), teamSlugOf(req)) }
   })
   app.post('/groups', async (req, reply) => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid group payload')
+    const tsSlug = teamSlugOf(req)
+    const effRoot = effectiveRootOf(req)
+    if (tsSlug && Array.isArray(body.members)) {
+      const teamMembers = listTeamMemberUserIds(dbPath, tsSlug)
+      for (const m of body.members) {
+        if (m && typeof m === 'object' && m.member_kind === 'human' && typeof m.member_id === 'string' && m.member_id.trim()) {
+          if (!teamMembers.has(m.member_id.trim().toLowerCase())) {
+            throw failure(403, 'Target user is not a member of this team')
+          }
+        }
+      }
+    }
     const group = store.createGroup(
       {
         handle: body.handle,
@@ -506,15 +565,17 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         master_agent_id: body.master_agent_id,
       },
       actor(req),
-      { protectedHandles: loadProtectedHandles() },
+      { protectedHandles: loadProtectedHandles(effRoot), teamSlug: tsSlug },
     )
-    if (group.has_docs_box) seedGroupDocsIndex(group.handle, group.name)
-    publish('group_updated', { action: 'created', group })
+    if (group.has_docs_box) seedGroupDocsIndex(group.handle, group.name, effRoot)
+    publish('group_updated', { action: 'created', group, team_slug: tsSlug })
     return reply.code(201).send(group)
   })
   app.patch('/groups/:id', async req => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid group payload')
+    const tsSlug = teamSlugOf(req)
+    const effRoot = effectiveRootOf(req)
     const group = store.updateGroup(
       id(req),
       {
@@ -525,43 +586,52 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         master_agent_id: body.master_agent_id,
       },
       actor(req),
-      { protectedHandles: loadProtectedHandles() },
+      { protectedHandles: loadProtectedHandles(effRoot), teamSlug: tsSlug },
     )
-    if (group.has_docs_box) seedGroupDocsIndex(group.handle, group.name)
-    publish('group_updated', { action: 'updated', group })
+    if (group.has_docs_box) seedGroupDocsIndex(group.handle, group.name, effRoot)
+    publish('group_updated', { action: 'updated', group, team_slug: tsSlug })
     return group
   })
   app.delete('/groups/:id', async req => {
-    const result = store.deleteGroup(id(req), actor(req))
-    publish('group_updated', { action: 'deleted', group_id: result.id })
+    const tsSlug = teamSlugOf(req)
+    const result = store.deleteGroup(id(req), actor(req), tsSlug)
+    publish('group_updated', { action: 'deleted', group_id: result.id, team_slug: tsSlug })
     return result
   })
   app.post('/groups/:id/members', async (req, reply) => {
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid group member payload')
-    const member = store.addGroupMember(id(req), { member_id: body.member_id, member_kind: body.member_kind }, actor(req))
-    publish('group_updated', { action: 'member_added', group_id: id(req), member })
+    const tsSlug = teamSlugOf(req)
+    if (tsSlug && body.member_kind === 'human' && typeof body.member_id === 'string' && body.member_id.trim()) {
+      const teamMembers = listTeamMemberUserIds(dbPath, tsSlug)
+      if (!teamMembers.has(body.member_id.trim().toLowerCase())) {
+        throw failure(403, 'Target user is not a member of this team')
+      }
+    }
+    const member = store.addGroupMember(id(req), { member_id: body.member_id, member_kind: body.member_kind }, actor(req), tsSlug)
+    publish('group_updated', { action: 'member_added', group_id: id(req), member, team_slug: tsSlug })
     return reply.code(201).send(member)
   })
   app.delete('/groups/:id/members/:memberId', async req => {
     const params = req.params as any
     const q = req.query as any
-    const result = store.removeGroupMember(id(req), String(params.memberId), actor(req), typeof q?.member_kind === 'string' ? q.member_kind : undefined)
-    publish('group_updated', { action: 'member_removed', group_id: id(req), member_id: result.member_id })
+    const tsSlug = teamSlugOf(req)
+    const result = store.removeGroupMember(id(req), String(params.memberId), actor(req), typeof q?.member_kind === 'string' ? q.member_kind : undefined, tsSlug)
+    publish('group_updated', { action: 'member_removed', group_id: id(req), member_id: result.member_id, team_slug: tsSlug })
     return result
   })
   app.get('/threads', async req => {
-    return { threads: store.listAccessibleThreads(actor(req)) }
+    return { threads: store.listAccessibleThreads(actor(req), teamSlugOf(req)) }
   })
   app.get('/channels/:id/threads', async req => {
-    return { threads: store.listChannelThreads(actor(req), id(req)) }
+    return { threads: store.listChannelThreads(actor(req), id(req), teamSlugOf(req)) }
   })
   app.get('/channels/:id/threads/:rootId/messages', async req => {
     const params = req.params as any
     const q = req.query as any
     const limit = q?.limit === undefined ? 200 : Number(q.limit)
     if (!Number.isInteger(limit) || limit < 1 || limit > Math.max(MAX_LIST_LIMIT, 200)) throw failure(400, 'Invalid limit')
-    return store.threadMessages(id(req), String(params.rootId), actor(req), limit)
+    return store.threadMessages(id(req), String(params.rootId), actor(req), limit, teamSlugOf(req))
   })
   const enforceAgentPostGuard = (req: FastifyRequest, who: { kind: string }, content: string) => {
     if (who.kind !== 'agent') return
@@ -584,17 +654,18 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid thread payload')
     const who = actor(req)
+    const tsSlug = teamSlugOf(req)
     if (typeof body.title === 'string' && body.title) enforceAgentPostGuard(req, who, body.title)
     if (typeof body.body === 'string' && body.body) enforceAgentPostGuard(req, who, body.body)
     const { message, thread } = store.createChannelThread(id(req), who, {
       title: body.title,
       body: body.body,
       owner_agent_id: body.owner_agent_id,
-    })
+    }, tsSlug)
     watch.onMessage(message)
     const result = store.message(message.id, actor(req))!
     publish('message', result)
-    publish('thread_created', { thread, message: result })
+    publish('thread_created', { channel_id: result.channel_id, team_slug: tsSlug, thread, message: result })
     dispatchBackgroundPush(result)
     return reply.code(201).send({ thread, message: result })
   })
@@ -602,24 +673,27 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid thread payload')
     const who = actor(req)
+    const tsSlug = teamSlugOf(req)
     if (typeof body.title === 'string' && body.title) enforceAgentPostGuard(req, who, body.title)
     const params = req.params as any
     const thread = store.updateChannelThread(id(req), String(params.rootId), {
       owner_agent_id: body.owner_agent_id,
       title: body.title,
-    }, who)
-    publish('thread_updated', { id: thread.id, channel_id: thread.channel_id, title: thread.title, owner_agent_id: thread.owner_agent_id, thread })
+    }, who, tsSlug)
+    publish('thread_updated', { id: thread.id, channel_id: thread.channel_id, title: thread.title, owner_agent_id: thread.owner_agent_id, thread, team_slug: tsSlug })
     return { thread }
   })
   app.delete('/channels/:id/threads/:rootId', async req => {
     const params = req.params as any
-    const result = store.deleteChannelThread(actor(req), id(req), String(params.rootId))
-    publish('thread_deleted', { id: result.id, channel_id: result.channel_id })
+    const tsSlug = teamSlugOf(req)
+    const result = store.deleteChannelThread(actor(req), id(req), String(params.rootId), tsSlug)
+    publish('thread_deleted', { id: result.id, channel_id: result.channel_id, team_slug: tsSlug })
     return result
   })
   app.get('/channels/:id/messages', async req => {
     const q = req.query as any
     const filters = parseMessageFilters(q)
+    const tsSlug = teamSlugOf(req)
     if (filters.hasFilter) {
       return {
         messages: store.listMessagesFiltered(actor(req), {
@@ -630,6 +704,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
           before: filters.before,
           since: filters.since,
           limit: filters.limit,
+          teamSlug: tsSlug,
         }),
       }
     }
@@ -685,9 +760,11 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     dispatchBackgroundPush(result)
     if (opts.pushNotifier) {
       const ch = store.db
-        .prepare('SELECT id, name, kind, visibility FROM channels WHERE id=? AND deleted_at IS NULL')
-        .get(result.channel_id) as { id: string; name: string; kind: string; visibility: string } | undefined
+        .prepare('SELECT id, name, kind, visibility, team_slug FROM channels WHERE id=? AND deleted_at IS NULL')
+        .get(result.channel_id) as { id: string; name: string; kind: string; visibility: string; team_slug?: string | null } | undefined
       if (ch) {
+        const chTeamSlug = typeof ch.team_slug === 'string' && ch.team_slug ? ch.team_slug : null
+        const tenantMembers = chTeamSlug ? listTeamMemberUserIds(dbPath, chTeamSlug) : null
         const targets = new Set<string>()
         const authorLower = result.author_id.toLowerCase()
         const memberRows = store.db
@@ -698,7 +775,10 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
 
         if (ch.kind === 'dm') {
           for (const memberId of memberIds) {
-            if (memberId.toLowerCase() !== authorLower) targets.add(memberId)
+            const lower = memberId.toLowerCase()
+            if (lower === authorLower) continue
+            if (tenantMembers && !tenantMembers.has(lower)) continue
+            targets.add(memberId)
           }
         }
         for (const mentioned of extractMentions(result.body)) {
@@ -706,14 +786,16 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
           if (ch.visibility === 'private' || ch.kind === 'dm') {
             if (!memberIdsLower.has(mentioned)) continue
           }
+          if (tenantMembers && !tenantMembers.has(mentioned)) continue
           targets.add(mentioned)
         }
-        for (const group of store.listGroups()) {
+        for (const group of store.listGroups(undefined, chTeamSlug)) {
           if (!matchesGroupMention(result.body, group)) continue
           for (const gm of group.members) {
             const memberLower = gm.member_id.toLowerCase()
             if (memberLower === authorLower) continue
-            if (!store.canAccess(result.channel_id, { id: gm.member_id, kind: gm.member_kind })) continue
+            if (!store.canAccess(result.channel_id, { id: gm.member_id, kind: gm.member_kind }, chTeamSlug)) continue
+            if (tenantMembers && gm.member_kind === 'human' && !tenantMembers.has(memberLower)) continue
             targets.add(gm.member_id)
           }
         }
@@ -746,7 +828,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       const approvalMsg = store.message(resolvedApproval.messageId, who)
       if (approvalMsg) publish('approval', approvalMsg)
       try {
-        await appendDecisionAudit(root, messengerApprovalAuditEntry({
+        await appendDecisionAudit(effectiveRootOf(req), messengerApprovalAuditEntry({
           messageId: resolvedApproval.messageId,
           body: resolvedApproval.body,
           planCode: resolvedApproval.planCode,
@@ -755,7 +837,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
           outcome: resolvedApproval.decision === 'approve' ? 'approved' : 'rejected',
           actor: who.id,
           via: 'messenger-text',
-        }))
+        }), process.env, teamSlugOf(req))
       } catch (error) {
         app.log.warn(
           { messageId: resolvedApproval.messageId, error: String((error as any)?.message ?? error) },
@@ -770,12 +852,12 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (!body || typeof body !== 'object' || typeof body.body !== 'string') throw failure(400, 'Invalid message body')
     const who = actor(req)
     enforceAgentPostGuard(req, who, body.body)
-    const updated = store.editMessage(who, id(req), body.body)
+    const updated = store.editMessage(who, id(req), body.body, teamSlugOf(req))
     publish('message_updated', updated)
     return updated
   })
   app.delete('/messages/:id', async req => {
-    const deleted = store.deleteMessage(actor(req), id(req))
+    const deleted = store.deleteMessage(actor(req), id(req), teamSlugOf(req))
     publish('message_deleted', deleted)
     return deleted
   })
@@ -805,7 +887,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const rootId = String(params.rootId)
     const last = (req.body as any)?.last_message_id
     if (typeof last !== 'string' || !last.trim()) throw failure(400, 'Invalid read cursor')
-    store.markThreadRead(id(req), rootId, actor(req), last)
+    store.markThreadRead(id(req), rootId, actor(req), last, teamSlugOf(req))
     return {
       channel_id: id(req),
       thread_root_id: rootId,
@@ -819,10 +901,12 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (who.kind !== 'human') throw failure(403,'Human approval required')
     const decision = (req.body as any)?.decision
     if (decision !== 'approve' && decision !== 'reject') throw failure(400,'Invalid decision')
+    const auditRoot = effectiveRootOf(req)
+    const auditTeamSlug = teamSlugOf(req)
     // 영구 감사 미러가 쓰기 가능해야 해결을 커밋한다(fail closed).
     // 200은 감사 기록이 디스크에 남은 해결에만 돌려준다.
     try {
-      assertDecisionAuditWritable(root)
+      assertDecisionAuditWritable(auditRoot, process.env, auditTeamSlug)
     } catch (error: any) {
       return reply.code(error?.statusCode ?? 503).send({ error: 'Audit log unavailable' })
     }
@@ -835,7 +919,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     } catch (error: any) {
       if (error?.statusCode === 409) {
         try {
-          await backfillApprovalAuditForMessage(root, id(req), process.env, dbPath)
+          await backfillApprovalAuditForMessage(auditRoot, id(req), process.env, dbPath, auditTeamSlug)
         } catch {}
       }
       throw error
@@ -847,7 +931,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     // 200을 속이지 않고 500으로 알린다.
     try {
       const approval = (result.message as any)?.approval
-      await appendDecisionAudit(root, messengerApprovalAuditEntry({
+      await appendDecisionAudit(auditRoot, messengerApprovalAuditEntry({
         messageId: id(req),
         body: String((result.message as any)?.body ?? ''),
         planCode: String(approval?.plan_code ?? ''),
@@ -856,39 +940,41 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         outcome: decision === 'approve' ? 'approved' : 'rejected',
         actor: who.id,
         via: 'messenger',
-      }))
+      }), process.env, auditTeamSlug)
     } catch (error) {
       app.log.warn({ messageId: id(req), error: String((error as any)?.message ?? error) }, 'Messenger audit mirror failed')
       return reply.code(500).send({ error: 'Audit log unavailable' })
     }
     return result.message
   })
-  app.get('/alerts', async req => store.db.prepare("SELECT w.*,m.channel_id,m.body FROM watch_state w JOIN messages m ON m.id=w.message_id WHERE w.stage='alert30' AND m.deleted_at IS NULL").all().filter(row=>store.canAccess(String(row.channel_id),actor(req))))
+  app.get('/alerts', async req => store.db.prepare("SELECT w.*,m.channel_id,m.body FROM watch_state w JOIN messages m ON m.id=w.message_id WHERE w.stage='alert30' AND m.deleted_at IS NULL").all().filter(row=>store.canAccess(String(row.channel_id),actor(req),teamSlugOf(req))))
   app.post('/alerts/dismiss-all', async req => {
     const who = actor(req)
+    const tsSlug = teamSlugOf(req)
     const rows = store.db.prepare("SELECT w.message_id, w.target_id, m.channel_id FROM watch_state w JOIN messages m ON m.id=w.message_id").all() as any[]
     let dismissed = 0
     for (const row of rows) {
-      if (!store.canAccess(String(row.channel_id), who)) continue
+      if (!store.canAccess(String(row.channel_id), who, tsSlug)) continue
       const res = store.db.prepare('DELETE FROM watch_state WHERE message_id=? AND target_id=?').run(row.message_id, row.target_id)
       dismissed += Number(res.changes ?? 0)
     }
-    store.addEvent('alert_dismissed', { all: true })
+    store.addEvent('alert_dismissed', { all: true, team_slug: tsSlug })
     return { ok: true, dismissed }
   })
   app.post('/alerts/:messageId/dismiss', async req => {
     const who = actor(req)
+    const tsSlug = teamSlugOf(req)
     const messageId = String((req.params as any)?.messageId ?? '').trim()
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as any
     const targetId = typeof body.target_id === 'string' && body.target_id.trim() ? body.target_id.trim() : undefined
     const msg = store.db.prepare('SELECT channel_id FROM messages WHERE id=?').get(messageId) as any
-    if (msg && !store.canAccess(String(msg.channel_id), who)) {
+    if (msg && !store.canAccess(String(msg.channel_id), who, tsSlug)) {
       throw failure(403, 'Channel membership required')
     }
     const res = targetId
       ? store.db.prepare('DELETE FROM watch_state WHERE message_id=? AND target_id=?').run(messageId, targetId)
       : store.db.prepare('DELETE FROM watch_state WHERE message_id=?').run(messageId)
-    store.addEvent('alert_dismissed', { message_id: messageId, ...(targetId ? { target_id: targetId } : {}) })
+    store.addEvent('alert_dismissed', { message_id: messageId, team_slug: tsSlug, ...(targetId ? { target_id: targetId } : {}) })
     return { ok: true, dismissed: Number(res.changes ?? 0) }
   })
   app.addContentTypeParser(/^multipart\/form-data/i,{parseAs:'buffer',bodyLimit:MAX_ATTACHMENT_BYTES+65536},(_req,body,done)=>done(null,body))
@@ -899,6 +985,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (messageId) {
       const message = store.message(messageId,actor(req)) as any
       if (!message || message.author_id !== actor(req).id || message.author_kind !== actor(req).kind) throw failure(403,'Attachment owner required')
+      if (!store.canAccess(String(message.channel_id), actor(req), teamSlugOf(req))) throw failure(404,'Message not found')
     }
     removeOrphanUploads()
     const used = Number((store.db.prepare('SELECT COALESCE(sum(a.size),0) AS used FROM attachments a JOIN messenger_upload_owners o ON o.attachment_id=a.id WHERE o.author_id=? AND o.author_kind=?').get(actor(req).id,actor(req).kind) as any).used)
@@ -909,9 +996,13 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     fs.writeFileSync(target,data,{flag:'wx',mode:0o600})
     store.db.prepare('INSERT INTO attachments(id,message_id,name,mime,size,sha256,path) VALUES(?,?,?,?,?,?,?)').run(attachmentId,messageId,name,mime,data.length,sha256,target)
     store.db.prepare('INSERT INTO messenger_upload_owners(attachment_id,author_id,author_kind,created_at) VALUES(?,?,?,?)').run(attachmentId,actor(req).id,actor(req).kind,now())
+    const tsSlug = teamSlugOf(req)
     // The CLI posts first and uploads after, so a live screen would otherwise keep the message without its file.
-    if (messageId) publish('attachment',store.message(messageId,actor(req)))
-    return {id:attachmentId,message_id:messageId,name,mime,size:data.length,sha256,url:`/api/portal/messenger/attachments/${attachmentId}`}
+    if (messageId) publish('attachment', { ...(store.message(messageId,actor(req)) as any), team_slug: tsSlug })
+    const attachUrl = tsSlug
+      ? `/api/portal/messenger/attachments/${attachmentId}?team=${encodeURIComponent(tsSlug)}`
+      : `/api/portal/messenger/attachments/${attachmentId}`
+    return {id:attachmentId,message_id:messageId,name,mime,size:data.length,sha256,url:attachUrl}
   })
   app.get('/attachments/:id', async (req,reply) => {
     const file = store.db.prepare('SELECT * FROM attachments WHERE id=?').get(id(req)) as any
@@ -919,16 +1010,23 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (!file.message_id) {
       const owner = store.db.prepare('SELECT * FROM messenger_upload_owners WHERE attachment_id=?').get(file.id) as any
       if (!owner || owner.author_id !== actor(req).id || owner.author_kind !== actor(req).kind) throw failure(403,'Upload owner required')
+    } else {
+      const msgRow = store.db.prepare('SELECT channel_id FROM messages WHERE id=?').get(String(file.message_id)) as { channel_id?: string } | undefined
+      if (!msgRow?.channel_id || !store.canAccess(msgRow.channel_id, actor(req), teamSlugOf(req))) {
+        throw failure(404,'Attachment not found')
+      }
     }
     reply.header('Content-Disposition',`attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`).header('X-Content-Type-Options','nosniff').type(file.mime)
     return reply.send(fs.createReadStream(file.path))
   })
   const avatarDir = path.join(path.dirname(dbPath), 'avatars')
   const SAFE_AVATAR_ACTOR_RE = /^[a-z][a-z0-9_-]{0,63}$/
-  const toPublicAvatar = (row: MessengerAvatar) => ({
+  const toPublicAvatar = (row: MessengerAvatar, tsSlug?: string | null) => ({
     actor_id: row.actor_id,
     actor_kind: row.actor_kind,
-    image_url: row.image_path ? `/api/portal/messenger/avatars/${row.actor_kind}/${encodeURIComponent(row.actor_id)}/image?v=${row.updated_at}` : null,
+    image_url: row.image_path
+      ? `/api/portal/messenger/avatars/${row.actor_kind}/${encodeURIComponent(row.actor_id)}/image?v=${row.updated_at}${tsSlug ? `&team=${encodeURIComponent(tsSlug)}` : ''}`
+      : null,
     emoji: row.emoji,
     updated_at: row.updated_at,
   })
@@ -944,30 +1042,34 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     fs.writeFileSync(target, data, { mode: 0o600 })
     const { avatar, previousImagePath } = store.setAvatarImage(actorId, actorKind, target, mime)
     cleanupAvatarFile(previousImagePath, target)
-    const pub = toPublicAvatar(avatar)
-    publish('avatar_updated', pub)
+    const tsSlug = teamSlugOf(req)
+    const pub = toPublicAvatar(avatar, tsSlug)
+    publish('avatar_updated', { ...pub, team_slug: tsSlug })
     return pub
   }
-  const saveAvatarEmoji = (actorId: string, actorKind: 'human' | 'agent', body: unknown) => {
+  const saveAvatarEmoji = (actorId: string, actorKind: 'human' | 'agent', body: unknown, tsSlug: string | null) => {
     if (!SAFE_AVATAR_ACTOR_RE.test(actorId)) throw failure(400, 'Invalid actor id')
     if (!body || typeof body !== 'object' || !('emoji' in body)) throw failure(400, 'Invalid emoji payload')
     const emoji = (body as any).emoji
     if (emoji !== null && typeof emoji !== 'string') throw failure(400, 'Invalid emoji')
     const { avatar, previousImagePath, updated_at } = store.setAvatarEmoji(actorId, actorKind, emoji)
     cleanupAvatarFile(previousImagePath)
-    const pub = avatar ? toPublicAvatar(avatar) : { actor_id: actorId, actor_kind: actorKind, image_url: null, emoji: null, updated_at }
-    publish('avatar_updated', pub)
+    const pub = avatar ? toPublicAvatar(avatar, tsSlug) : { actor_id: actorId, actor_kind: actorKind, image_url: null, emoji: null, updated_at }
+    publish('avatar_updated', { ...pub, team_slug: tsSlug })
     return pub
   }
-  const resetAvatar = (actorId: string, actorKind: 'human' | 'agent') => {
+  const resetAvatar = (actorId: string, actorKind: 'human' | 'agent', tsSlug: string | null) => {
     if (!SAFE_AVATAR_ACTOR_RE.test(actorId)) throw failure(400, 'Invalid actor id')
     const { previousImagePath, updated_at } = store.deleteAvatar(actorId, actorKind)
     cleanupAvatarFile(previousImagePath)
     const pub = { actor_id: actorId, actor_kind: actorKind, image_url: null, emoji: null, updated_at }
-    publish('avatar_updated', pub)
+    publish('avatar_updated', { ...pub, team_slug: tsSlug })
     return pub
   }
   const requireAgentAvatarTarget = (req: FastifyRequest): string => {
+    if (teamSlugOf(req)) {
+      throw failure(403, 'Global agent avatar cannot be modified from a team workspace')
+    }
     const roleId = String((req.params as any)?.roleId ?? '')
     if (!SAFE_AVATAR_ACTOR_RE.test(roleId)) throw failure(400, 'Invalid role id')
     if (!messengerRoleIds().includes(roleId)) throw failure(404, 'Unknown agent role')
@@ -975,11 +1077,31 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (who.kind === 'agent' && who.id !== roleId) throw failure(403, 'Agent cannot modify another role avatar')
     return roleId
   }
-  app.get('/avatars', async () => ({ avatars: store.listAvatars().map(toPublicAvatar) }))
+  app.get('/avatars', async req => {
+    const tsSlug = teamSlugOf(req)
+    const all = store.listAvatars()
+    if (!tsSlug) return { avatars: all.map((r) => toPublicAvatar(r)) }
+    const members = listTeamMemberUserIds(dbPath, tsSlug)
+    const filtered = all.filter((row) => row.actor_kind === 'agent' || members.has(row.actor_id.toLowerCase()))
+    return {
+      avatars: filtered.map((row) => {
+        const pub = toPublicAvatar(row)
+        if (pub.image_url && row.actor_kind === 'human') {
+          pub.image_url = `${pub.image_url}&team=${encodeURIComponent(tsSlug)}`
+        }
+        return pub
+      }),
+    }
+  })
   app.get('/avatars/:kind/:id/image', async (req, reply) => {
     const kind = String((req.params as any)?.kind ?? '')
     const actorId = String((req.params as any)?.id ?? '')
     if ((kind !== 'human' && kind !== 'agent') || !SAFE_AVATAR_ACTOR_RE.test(actorId)) throw failure(400, 'Invalid avatar target')
+    const tsSlug = teamSlugOf(req)
+    if (tsSlug && kind === 'human') {
+      const members = listTeamMemberUserIds(dbPath, tsSlug)
+      if (!members.has(actorId.toLowerCase())) throw failure(403, 'Team membership required')
+    }
     const row = store.getAvatar(actorId, kind)
     if (!row || !row.image_path || !row.mime || !fs.existsSync(row.image_path)) throw failure(404, 'Avatar image not found')
     reply.header('X-Content-Type-Options', 'nosniff').header('Cache-Control', 'private, max-age=60').type(row.mime)
@@ -987,15 +1109,18 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   })
   app.post('/avatars/me', { bodyLimit: MAX_AVATAR_BYTES + 65536 }, async req => {
     const who = actor(req)
+    if (who.kind === 'agent' && teamSlugOf(req)) throw failure(403, 'Global agent avatar cannot be modified from a team workspace')
     return saveAvatarUpload(who.id, who.kind, req)
   })
   app.put('/avatars/me', async req => {
     const who = actor(req)
-    return saveAvatarEmoji(who.id, who.kind, req.body)
+    if (who.kind === 'agent' && teamSlugOf(req)) throw failure(403, 'Global agent avatar cannot be modified from a team workspace')
+    return saveAvatarEmoji(who.id, who.kind, req.body, teamSlugOf(req))
   })
   app.delete('/avatars/me', async req => {
     const who = actor(req)
-    return resetAvatar(who.id, who.kind)
+    if (who.kind === 'agent' && teamSlugOf(req)) throw failure(403, 'Global agent avatar cannot be modified from a team workspace')
+    return resetAvatar(who.id, who.kind, teamSlugOf(req))
   })
   app.post('/avatars/agents/:roleId', { bodyLimit: MAX_AVATAR_BYTES + 65536 }, async req => {
     const roleId = requireAgentAvatarTarget(req)
@@ -1003,11 +1128,11 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   })
   app.put('/avatars/agents/:roleId', async req => {
     const roleId = requireAgentAvatarTarget(req)
-    return saveAvatarEmoji(roleId, 'agent', req.body)
+    return saveAvatarEmoji(roleId, 'agent', req.body, teamSlugOf(req))
   })
   app.delete('/avatars/agents/:roleId', async req => {
     const roleId = requireAgentAvatarTarget(req)
-    return resetAvatar(roleId, 'agent')
+    return resetAvatar(roleId, 'agent', teamSlugOf(req))
   })
   app.get('/stream', async (req,reply) => {
     const last = req.headers['last-event-id'] ?? (req.query as any)?.last_event_id
@@ -1015,6 +1140,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     // No cursor means "from now" (no history replay); a cursor past the newest event (new database) is clamped.
     const newest = store.lastEventId()
     const who = actor(req)
+    const streamTeamSlug = teamSlugOf(req)
     reply.hijack()
     let closed = false
     let poll: ReturnType<typeof setInterval> | undefined
@@ -1063,12 +1189,22 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
             return
           }
           cursor = Number(event.id)
-          if (event.data?.channel_id && !store.canAccess(event.data.channel_id,who)) continue
-          if (event.type === 'group_updated') {
+          const evTeamSlug = typeof event.data?.team_slug === 'string' && event.data.team_slug ? event.data.team_slug : null
+          if (evTeamSlug !== streamTeamSlug) continue
+          const evChannelId =
+            typeof event.data?.channel_id === 'string'
+              ? event.data.channel_id
+              : typeof event.data?.thread?.channel_id === 'string'
+                ? event.data.thread.channel_id
+                : typeof event.data?.message?.channel_id === 'string'
+                  ? event.data.message.channel_id
+                  : null
+          if (evChannelId && event.type !== 'channel_deleted' && !store.canAccess(evChannelId, who, streamTeamSlug)) continue
+          if (event.type === 'group_updated' && event.data?.action !== 'deleted') {
             const targetGroupId = typeof event.data?.group?.id === 'string'
               ? event.data.group.id
               : (typeof event.data?.group_id === 'string' ? event.data.group_id : '')
-            if (!targetGroupId || !store.canViewGroup(targetGroupId, who)) continue
+            if (!targetGroupId || !store.canViewGroup(targetGroupId, who, streamTeamSlug)) continue
           }
           const data = ['message','message_updated','message_deleted','reaction','approval','attachment'].includes(event.type) && event.data?.id ? store.message(event.data.id,who) : event.data
           reply.raw.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(data)}\n\n`)
@@ -1094,16 +1230,24 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         shutdown()
       }
     },15000)
-    // A revoked or reassigned agent token ends the open stream.
-    recheck = who.kind === 'agent' ? setInterval(() => {
+    // A revoked/reassigned agent token or removed team member ends the open stream.
+    recheck = (who.kind === 'agent' || (who.kind === 'human' && streamTeamSlug !== null)) ? setInterval(() => {
       if (closed || reply.raw.destroyed || reply.raw.writableEnded) {
         cleanup()
         return
       }
       try {
-        let current: {id:string,kind:string} | undefined
-        try { current = identity(req) } catch {}
-        if (current?.id !== who.id || current?.kind !== who.kind) shutdown()
+        if (who.kind === 'agent') {
+          let current: {id:string,kind:string} | undefined
+          try { current = identity(req) } catch {}
+          if (current?.id !== who.id || current?.kind !== who.kind) shutdown()
+        } else if (streamTeamSlug !== null) {
+          try {
+            assertTeamMemberInDb(dbPath, streamTeamSlug, who.id)
+          } catch {
+            shutdown()
+          }
+        }
       } catch (error) {
         app.log.error(error, 'Messenger SSE recheck failed')
         shutdown()

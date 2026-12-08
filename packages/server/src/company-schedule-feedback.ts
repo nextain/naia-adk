@@ -1,6 +1,7 @@
 import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
+import { inferTenantSlugFromRoot, resolveTenantOverridePath } from "./team-context.js"
 
 // 회사 일정(`/schedule` 회사 겹) 댓글·직접 수정/삭제 오버레이 저장소.
 // 운영 포털은 adkRoot를 읽기 전용으로 마운트하므로, 쓰기 위치는 환경변수로
@@ -88,15 +89,29 @@ function rejectSymlinkedParents(targetPath: string): void {
   }
 }
 
-export function getScheduleCommentsDir(adkRoot: string, env?: ScheduleEnv): string {
+export function getScheduleCommentsDir(adkRoot: string, env?: ScheduleEnv, teamSlug?: string | null): string {
+  const effectiveSlug = teamSlug ?? inferTenantSlugFromRoot(adkRoot)
   const override = envValue(env ?? process.env, "NAIA_SCHEDULE_COMMENTS_DIR")
-  if (override && !override.includes("\0")) return resolveStatePath(adkRoot, override)
+  if (override && !override.includes("\0")) {
+    const resolved = resolveStatePath(adkRoot, override)
+    if (effectiveSlug && path.isAbsolute(override)) {
+      return resolveTenantOverridePath(resolved, effectiveSlug, { isDir: true })
+    }
+    return resolved
+  }
   return path.join(adkRoot, ".agents", "work", "schedule-comments")
 }
 
-export function getScheduleOverridesFilePath(adkRoot: string, env?: ScheduleEnv): string {
+export function getScheduleOverridesFilePath(adkRoot: string, env?: ScheduleEnv, teamSlug?: string | null): string {
+  const effectiveSlug = teamSlug ?? inferTenantSlugFromRoot(adkRoot)
   const override = envValue(env ?? process.env, "NAIA_SCHEDULE_OVERRIDES_FILE")
-  if (override && !override.includes("\0")) return resolveStatePath(adkRoot, override)
+  if (override && !override.includes("\0")) {
+    const resolved = resolveStatePath(adkRoot, override)
+    if (effectiveSlug && path.isAbsolute(override)) {
+      return resolveTenantOverridePath(resolved, effectiveSlug, { isDir: false })
+    }
+    return resolved
+  }
   return path.join(adkRoot, ".agents", "work", "schedule-overrides.json")
 }
 

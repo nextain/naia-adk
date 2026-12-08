@@ -11,6 +11,7 @@ import type { FolderCheckContext } from "./view-folders.js"
 import { FileLockTimeoutError } from "./file-lock.js"
 import { openRegularFile, readRegularFile } from "./publish-files.js"
 import { DocOverlayStore, isValidOverlaySource, overlayDbPath } from "./doc-overlay-store.js"
+import { inferTenantSlugFromRoot, resolveTenantOverridePath } from "./team-context.js"
 
 // Allowlist of supported approval receipt signing algorithms (extendable to e.g. "ml-dsa-65" on Node 24/OpenSSL 3.5+).
 export const SUPPORTED_SIGNING_ALGORITHMS = ["ed25519"] as const
@@ -93,12 +94,18 @@ export function verifyApprovalReceipt(receipt: ApprovalReceipt, publicKeys: Reco
  * row for the path) returns null; any SQLite open/read failure throws a
  * retryable 503 so publish never falls back to stale checkout bytes.
  */
-function readOverlaySource(workspace: string, sourceId: string, docPath: string): Buffer | null {
+function readOverlaySource(
+  workspace: string,
+  sourceId: string,
+  docPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+  teamSlug?: string | null,
+): Buffer | null {
   if (!isValidOverlaySource(sourceId)) return null
   let store: DocOverlayStore | null = null
   try {
     try {
-      store = new DocOverlayStore(overlayDbPath(workspace))
+      store = new DocOverlayStore(overlayDbPath(workspace, env, teamSlug))
     } catch {
       throw new PublishError(503, "PUBLISH_UNAVAILABLE", "문서·그림을 읽지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
     }
@@ -114,9 +121,20 @@ function readOverlaySource(workspace: string, sourceId: string, docPath: string)
 
 export class PublishService {
   readonly store: PublishStore
-  constructor(readonly workspace: string, readonly env: NodeJS.ProcessEnv = process.env, readonly folderContext?: FolderCheckContext, fault?: PublishFault) {
+  readonly teamSlug: string | null
+  constructor(
+    readonly workspace: string,
+    readonly env: NodeJS.ProcessEnv = process.env,
+    readonly folderContext?: FolderCheckContext,
+    fault?: PublishFault,
+    teamSlug?: string | null,
+  ) {
     if (!env.PUBLISH_STATE_DIR) throw new PublishError(503, "PUBLISH_CONFIG_INVALID", "게시 저장소가 설정되지 않았습니다")
-    this.store = new PublishStore(env.PUBLISH_STATE_DIR, fault)
+    this.teamSlug = teamSlug ?? inferTenantSlugFromRoot(workspace)
+    const effectiveStateDir = this.teamSlug
+      ? resolveTenantOverridePath(env.PUBLISH_STATE_DIR, this.teamSlug, { isDir: true, mode: 0o700 })
+      : env.PUBLISH_STATE_DIR
+    this.store = new PublishStore(effectiveStateDir, fault)
   }
 
   async placement(): Promise<void> {
@@ -199,7 +217,7 @@ export class PublishService {
       throw error
     }
     const { descriptor, source } = resolved
-    const sourceOverride = readOverlaySource(this.workspace, descriptor.source, descriptor.path) ?? undefined
+    const sourceOverride = readOverlaySource(this.workspace, descriptor.source, descriptor.path, this.env, this.teamSlug) ?? undefined
     const bundle = await buildPublishBundle(descriptor, source.baseDir, expectedInputHash, { adkRoot: this.workspace, sourceOverride })
     for (const asset of bundle.assets) {
       const checked = resolveSecureFile(source, asset.source_path, { rejectLinks: true })
@@ -546,7 +564,8 @@ export class PublishService {
       if (review.preview_hash !== bundle.preview_hash) throw new PublishError(409, "PREVIEW_CHANGED", "내용이 바뀌었습니다. 다시 확인해 주세요")
       const previews = Object.fromEntries(Object.entries(bundle.previews).map(([site, languages]) => [site, Object.fromEntries(Object.entries(languages).map(([language, preview]: [string, any]) => { const { bytes, ...display } = preview; return [language, display] }))]))
       const writable = !this.descriptor(slug).source.readOnly
-      return { ok: true, slug, review_id: reviewId, revision_id: bundle.revision_id, saved_revision: bundle.manifest.source_hash, preview_hash: bundle.preview_hash, preview_hashes: bundle.manifest.preview_hashes, previews, frontmatter: bundle.frontmatter, media_map: bundle.media_map, assets: bundle.manifest.asset_hashes.map(asset => ({ ...asset, url: `/api/portal/publish/${slug}/revisions/${revisionId}/assets/${asset.sha256}` })), issues: [], can_approve: writable && canApprove(actor, this.env) && review.assignees.includes(actor) }
+      const teamQs = this.teamSlug ? `?team=${encodeURIComponent(this.teamSlug)}` : ""
+      return { ok: true, slug, review_id: reviewId, revision_id: bundle.revision_id, saved_revision: bundle.manifest.source_hash, preview_hash: bundle.preview_hash, preview_hashes: bundle.manifest.preview_hashes, previews, frontmatter: bundle.frontmatter, media_map: bundle.media_map, assets: bundle.manifest.asset_hashes.map(asset => ({ ...asset, url: `/api/portal/publish/${slug}/revisions/${revisionId}/assets/${asset.sha256}${teamQs}` })), issues: [], can_approve: writable && canApprove(actor, this.env) && review.assignees.includes(actor) }
     }, this.store.root)
   }
 
@@ -579,9 +598,10 @@ export class PublishService {
           previews[site][language] = { ...read(`previews/${site}/${language}.json`, expected), sha256: expected }
         }
       }
+      const teamQs = this.teamSlug ? `?team=${encodeURIComponent(this.teamSlug)}` : ""
       return { ok: true, slug, review_id: approval.review_id, revision_id: revisionId, saved_revision: manifest.source_hash, preview_hash: hash,
         preview_hashes: manifest.preview_hashes, previews, frontmatter: descriptor.frontmatter, media_map: media,
-        assets: manifest.asset_hashes.map((asset: any) => ({ ...asset, url: `/api/portal/publish/${slug}/revisions/${revisionId}/assets/${asset.sha256}` })),
+        assets: manifest.asset_hashes.map((asset: any) => ({ ...asset, url: `/api/portal/publish/${slug}/revisions/${revisionId}/assets/${asset.sha256}${teamQs}` })),
         issues: [], can_approve: false, receipt }
     }, this.store.root)
   }

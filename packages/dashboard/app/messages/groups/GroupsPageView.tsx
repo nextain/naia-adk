@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react"
 import { ArrowLeft, Check, Plus, Trash2, Users, X } from "lucide-react"
+import { useTeamSlug, appendTeamQuery, isSameOriginPortalUrl } from "../../team/TeamSlugContext.tsx"
 import { useT } from "../../i18n/provider.tsx"
 import {
   addGroupMember,
@@ -58,7 +59,24 @@ export function GroupsPageView({
   onRemoveMember,
 }: GroupsPageViewProps) {
   const t = useT()
-  const f = fetchFn ?? fetch
+  const teamSlug = useTeamSlug()
+  const f = useCallback(
+    (...args: Parameters<typeof fetch>) => {
+      const baseFetch = fetchFn ?? fetch
+      if (!teamSlug) return baseFetch(...args)
+      const [input, init] = args
+      const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+      if (isSameOriginPortalUrl(urlStr)) {
+        const headers = new Headers(
+          init?.headers ?? (typeof input !== "string" && !(input instanceof URL) ? input.headers : undefined),
+        )
+        if (!headers.has("x-naia-team")) headers.set("x-naia-team", teamSlug)
+        return baseFetch(input, { ...init, headers })
+      }
+      return baseFetch(...args)
+    },
+    [fetchFn, teamSlug],
+  )
 
   const [groups, setGroups] = useState<MessengerGroup[]>(initialGroups ?? [])
   const [roles, setRoles] = useState<MentionRole[]>(() => initialRoles ?? [...getMentionRoles()])
@@ -107,7 +125,7 @@ export function GroupsPageView({
 
   useEffect(() => {
     if (disableStream || typeof EventSource === "undefined") return
-    const es = new EventSource(messengerUrl("/stream"))
+    const es = new EventSource(appendTeamQuery(messengerUrl("/stream"), teamSlug))
     const onGroupUpdated = () => {
       void refreshGroups()
     }
@@ -116,7 +134,7 @@ export function GroupsPageView({
       es.removeEventListener("group_updated", onGroupUpdated)
       es.close()
     }
-  }, [disableStream, refreshGroups])
+  }, [disableStream, refreshGroups, teamSlug])
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault()

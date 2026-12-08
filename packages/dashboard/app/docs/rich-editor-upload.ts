@@ -18,13 +18,15 @@ export interface RichEditorUploadSettlement {
   complete: boolean
 }
 
-export async function uploadRichEditorImage(source: string, path: string, file: File): Promise<string> {
+export async function uploadRichEditorImage(source: string, path: string, file: File, teamSlug?: string | null): Promise<string> {
   const fallback = "그림을 올리지 못했습니다. 연결을 확인한 뒤 다시 올려 주세요."
   try {
     const query = new URLSearchParams({ source, path, name: file.name })
+    const headers: Record<string, string> = { "Content-Type": "application/octet-stream" }
+    if (teamSlug) headers["x-naia-team"] = teamSlug
     const response = await fetch(`/api/portal/doc-assets?${query}`, {
       method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
+      headers,
       body: file,
     })
     const result = await response.json() as { path?: unknown; message?: unknown }

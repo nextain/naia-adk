@@ -13,6 +13,7 @@ import { DatabaseSync } from "node:sqlite"
 import { chmodSync, closeSync, constants, fchmodSync, mkdirSync, openSync, statSync } from "node:fs"
 import { createHash } from "node:crypto"
 import path from "node:path"
+import { inferTenantSlugFromRoot, resolveTenantOverridePath } from "./team-context.js"
 
 function sha256Hex(text: string): string {
   return createHash("sha256").update(text, "utf-8").digest("hex")
@@ -37,9 +38,20 @@ export interface OverlayMeta {
   revision: number
 }
 
-export function overlayDbPath(root: string, env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string {
+export function overlayDbPath(
+  root: string,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+  teamSlug?: string | null,
+): string {
+  const effectiveSlug = teamSlug ?? inferTenantSlugFromRoot(root)
   const raw = typeof env.NAIA_AX_DOC_STORE === "string" ? env.NAIA_AX_DOC_STORE.trim() : ""
-  if (raw) return path.isAbsolute(raw) ? raw : path.join(root, raw)
+  if (raw) {
+    const resolved = path.isAbsolute(raw) ? raw : path.join(root, raw)
+    if (effectiveSlug && path.isAbsolute(raw)) {
+      return resolveTenantOverridePath(resolved, effectiveSlug, { isDir: false })
+    }
+    return resolved
+  }
   return path.join(root, ".agents", "work", "state", "ax-doc-overlay.sqlite")
 }
 

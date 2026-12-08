@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import crypto from "node:crypto"
+import { inferTenantSlugFromRoot, resolveTenantOverridePath } from "./team-context.js"
 
 export interface DocFavoriteItem {
   source: string
@@ -19,10 +20,16 @@ export const FAVORITES_MAX_BYTES = 256 * 1024
 export function getFavoritesFilePath(
   adkRoot: string,
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+  teamSlug?: string | null,
 ): string {
+  const effectiveSlug = teamSlug ?? inferTenantSlugFromRoot(adkRoot)
   const v = env?.NAIA_FAVORITES_FILE?.trim()
   if (v) {
-    return path.isAbsolute(v) ? path.resolve(v) : path.resolve(adkRoot, v)
+    if (path.isAbsolute(v)) {
+      const resolved = path.resolve(v)
+      return effectiveSlug ? resolveTenantOverridePath(resolved, effectiveSlug, { isDir: false }) : resolved
+    }
+    return path.resolve(adkRoot, v)
   }
   return path.join(adkRoot, ".agents", "work", "doc-favorites.json")
 }

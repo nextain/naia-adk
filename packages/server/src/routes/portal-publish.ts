@@ -12,6 +12,7 @@ import {
   appendDocsRbacAuditLog,
   PortalRbacError,
 } from "../portal-rbac.js"
+import { resolveTeamContext, TeamContextError, type ResolvedTeamContext } from "../team-context.js"
 
 interface PublishRouteOptions {
   fault?: PublishFault
@@ -35,13 +36,51 @@ const CONTROL_CHARS = new RegExp("[\\x00-\\x1f\\x7f]")
 
 export const portalPublishRoutes: FastifyPluginCallback<PublishRouteOptions> = (app, options, done) => {
   let service: PublishService | undefined
-  const getService = () => service ??= new PublishService((app as any).adkRoot, process.env, (app as any).folderCheckContext ?? undefined, options.fault)
+  const tenantServices = new Map<string, PublishService>()
+  const getTeamCtx = (request: FastifyRequest): ResolvedTeamContext | null => {
+    if ("publishTeamCtx" in (request as any)) return (request as any).publishTeamCtx ?? null
+    const routeUrl = request.routeOptions?.url ?? ""
+    const allowQueryFallback = routeUrl.includes("/assets/")
+    const ctx = resolveTeamContext(request, {
+      adkRoot: (app as any).adkRoot as string,
+      dbPath: options.messengerDbPath,
+      allowQueryFallback,
+    })
+    ;(request as any).publishTeamCtx = ctx
+    return ctx
+  }
+  const getService = (request: FastifyRequest) => {
+    const teamCtx = getTeamCtx(request)
+    if (teamCtx) {
+      let svc = tenantServices.get(teamCtx.teamSlug)
+      if (!svc) {
+        svc = new PublishService(
+          teamCtx.tenantRoot,
+          process.env,
+          (app as any).folderCheckContext ?? undefined,
+          options.fault,
+          teamCtx.teamSlug,
+        )
+        tenantServices.set(teamCtx.teamSlug, svc)
+      }
+      return svc
+    }
+    return (service ??= new PublishService(
+      (app as any).adkRoot,
+      process.env,
+      (app as any).folderCheckContext ?? undefined,
+      options.fault,
+    ))
+  }
   const getUnitsAndRbac = (request: FastifyRequest) => {
-    const root = (app as any).adkRoot as string
-    const units = mergePortalUnits(loadCompanyUnitsFromRoot(root), options.messengerDbPath)
+    const teamCtx = getTeamCtx(request)
+    const root = teamCtx?.tenantRoot ?? ((app as any).adkRoot as string)
+    const teamSlug = teamCtx?.teamSlug ?? null
+    const units = mergePortalUnits(loadCompanyUnitsFromRoot(root), options.messengerDbPath, teamSlug)
     const rbacCtx = resolveEffectiveUnitsContext(request, units, {
       dbPath: options.messengerDbPath,
       tokensFile: options.messengerTokensFile,
+      teamSlug,
     })
     return { root, units, rbacCtx }
   }
@@ -64,6 +103,17 @@ export const portalPublishRoutes: FastifyPluginCallback<PublishRouteOptions> = (
     assertPublishDocAllowed(request, descriptor.source, descriptor.path)
   }
   const sendError = (request: FastifyRequest, reply: FastifyReply, error: any) => {
+    if (error instanceof TeamContextError) {
+      const code =
+        error.statusCode === 400
+          ? "INVALID_TEAM"
+          : error.statusCode === 401
+            ? "UNAUTHORIZED"
+            : error.statusCode === 403
+              ? "TEAM_FORBIDDEN"
+              : "TEAM_NOT_FOUND"
+      return reply.code(error.statusCode).send({ ok: false, code, message: error.message, retryable: false, request_id: request.id ?? crypto.randomUUID(), operation_id: null, issues: [] })
+    }
     if (error instanceof PortalRbacError) {
       return reply.code(error.statusCode).send({ ok: false, code: error.statusCode === 401 ? "UNAUTHORIZED" : "RBAC_UNAVAILABLE", message: error.message, retryable: error.statusCode >= 500, request_id: request.id ?? crypto.randomUUID(), operation_id: null, issues: [] })
     }
@@ -81,6 +131,11 @@ export const portalPublishRoutes: FastifyPluginCallback<PublishRouteOptions> = (
     reply.header("Cache-Control", "no-store")
     if (isPublicProxyRequest(request)) {
       return sendError(request, reply, new PublishIdentityError(403, "publish_public_forbidden", "공개 경로에서는 게시 API를 사용할 수 없습니다."))
+    }
+    try {
+      getTeamCtx(request)
+    } catch (error: any) {
+      return sendError(request, reply, error)
     }
   })
   app.setErrorHandler<FastifyError>((error, request, reply) => {
@@ -100,7 +155,7 @@ export const portalPublishRoutes: FastifyPluginCallback<PublishRouteOptions> = (
       if (approval && process.env.PUBLISH_GATEWAY_OVERWRITE_CONFIRMED !== "1") requireApprover("")
       const actor = requirePublishIdentity(request, process.env, write)
       if (approval) requireApprover(actor)
-      const result = await action(getService(), actor)
+      const result = await action(getService(request), actor)
       if (result && "status" in result && "body" in result) return reply.code(result.status).send(result.body)
       return reply.send(result)
     } catch (error: any) {
@@ -146,7 +201,7 @@ export const portalPublishRoutes: FastifyPluginCallback<PublishRouteOptions> = (
         throw new PublishIdentityError(403, "publish_gateway_unconfirmed", "게시 내보내기 기능이 아직 준비되지 않았습니다.")
       }
       requirePublishExportService(request, process.env)
-      return reply.send(await action(getService()))
+      return reply.send(await action(getService(request)))
     } catch (error) {
       return sendError(request, reply, error)
     }

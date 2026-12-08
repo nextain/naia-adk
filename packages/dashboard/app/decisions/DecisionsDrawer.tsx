@@ -66,6 +66,7 @@ export interface DecisionsDrawerProps {
   onClose: () => void
   onChanged?: () => void
   initialSnapshot?: DecisionsSnapshot | null
+  fetchFn?: typeof fetch
 }
 
 function DecisionRow({
@@ -226,7 +227,7 @@ function DecisionRow({
   )
 }
 
-export function DecisionsDrawer({ open, onClose, onChanged, initialSnapshot }: DecisionsDrawerProps) {
+export function DecisionsDrawer({ open, onClose, onChanged, initialSnapshot, fetchFn }: DecisionsDrawerProps) {
   const t = useT()
   const [tab, setTab] = useState<DecisionTabFilter>("")
   const [snapshot, setSnapshot] = useState<DecisionsSnapshot | null>(initialSnapshot ?? null)
@@ -237,14 +238,14 @@ export function DecisionsDrawer({ open, onClose, onChanged, initialSnapshot }: D
   const refresh = useCallback(async () => {
     setLoading(true)
     setError(null)
-    const res = await fetchDecisions()
+    const res = await fetchDecisions(fetchFn)
     setLoading(false)
     if (res.ok) {
       setSnapshot(res.snapshot)
     } else {
       setError(t("dec.errLoadGeneric"))
     }
-  }, [t])
+  }, [t, fetchFn])
 
   useEffect(() => {
     if (open && !initialSnapshot) {
@@ -264,7 +265,7 @@ export function DecisionsDrawer({ open, onClose, onChanged, initialSnapshot }: D
   const handleResolve = useCallback(
     async (id: string, action: DecisionAction) => {
       setBusyId(id)
-      const res = await resolveDecisionItem(id, action)
+      const res = await resolveDecisionItem(id, action, { fetchFn })
       setBusyId(null)
       if (res.ok) {
         await refresh()
@@ -273,7 +274,7 @@ export function DecisionsDrawer({ open, onClose, onChanged, initialSnapshot }: D
         setError(t("dec.resolveFailed"))
       }
     },
-    [refresh, onChanged, t],
+    [refresh, onChanged, t, fetchFn],
   )
 
   const items = useMemo(() => {

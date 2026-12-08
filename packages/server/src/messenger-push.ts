@@ -144,17 +144,46 @@ export class MessengerPushDispatcher {
   }
 
   private resolveSubscriptions(
-    channel: { id: string; kind: string; visibility: string },
+    channel: { id: string; kind: string; visibility: string; team_slug?: string | null },
     authorId: string,
   ): PushSubscriptionRaw[] {
+    const authorLower = authorId.toLowerCase()
+    const teamSlug = typeof channel.team_slug === 'string' && channel.team_slug ? channel.team_slug : null
+    let tenantAllowed: Set<string> | null = null
+    if (teamSlug) {
+      try {
+        const tenant = this.store.db
+          .prepare('SELECT owner_id FROM team_tenants WHERE slug=?')
+          .get(teamSlug) as { owner_id?: string } | undefined
+        const rows = this.store.db
+          .prepare("SELECT user_id FROM team_members WHERE team_slug=? AND status IN ('active','read_only')")
+          .all(teamSlug) as Array<{ user_id?: string }>
+        tenantAllowed = new Set<string>()
+        if (tenant?.owner_id) tenantAllowed.add(String(tenant.owner_id).toLowerCase())
+        for (const r of rows) {
+          if (r.user_id) tenantAllowed.add(String(r.user_id).toLowerCase())
+        }
+      } catch {
+        return []
+      }
+    }
     if (channel.kind === 'dm' || channel.visibility === 'private') {
-      const authorLower = authorId.toLowerCase()
       const memberRows = this.store.db
         .prepare('SELECT member_id FROM channel_members WHERE channel_id=?')
         .all(channel.id) as Array<{ member_id: string }>
       const recipients = memberRows
         .map((row) => String(row.member_id))
-        .filter((memberId) => memberId.toLowerCase() !== authorLower)
+        .filter((memberId) => {
+          const lower = memberId.toLowerCase()
+          if (lower === authorLower) return false
+          if (tenantAllowed && !tenantAllowed.has(lower)) return false
+          return true
+        })
+      if (recipients.length === 0) return []
+      return this.store.listRawPushSubscriptionsForActors(recipients)
+    }
+    if (tenantAllowed) {
+      const recipients = [...tenantAllowed].filter((u) => u !== authorLower)
       if (recipients.length === 0) return []
       return this.store.listRawPushSubscriptionsForActors(recipients)
     }
@@ -166,8 +195,10 @@ export class MessengerPushDispatcher {
     if (!sender) return
 
     const channel = this.store.db
-      .prepare('SELECT id, name, kind, visibility FROM channels WHERE id=?')
-      .get(message.channel_id) as { id: string; name: string; kind: string; visibility: string } | undefined
+      .prepare('SELECT id, name, kind, visibility, team_slug FROM channels WHERE id=?')
+      .get(message.channel_id) as
+      | { id: string; name: string; kind: string; visibility: string; team_slug?: string | null }
+      | undefined
     if (!channel) return
 
     const subscriptions = this.resolveSubscriptions(channel, message.author_id)

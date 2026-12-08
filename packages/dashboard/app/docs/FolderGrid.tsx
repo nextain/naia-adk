@@ -1,6 +1,7 @@
 "use client"
 
 import React from "react"
+import { useTeamSlug, appendTeamQuery } from "../team/TeamSlugContext.tsx"
 import { DashboardLink as Link } from "../components/LinkContext.tsx"
 import {
   Folder,
@@ -72,6 +73,7 @@ export function FolderGrid({
 }: FolderGridProps) {
   const locale = useLocale()
   const t = useT()
+  const teamSlug = useTeamSlug()
   const breadcrumbs = createBreadcrumbs(sourceTitle, path)
   const currentTitle = path ? getFileName(path) : sourceTitle
   const sortedEntries = sortGridEntries(entries, locale)
@@ -184,7 +186,7 @@ export function FolderGrid({
 
             if (isDir) {
               const coverUrl = entry.cover
-                ? `/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(entry.cover)}`
+                ? appendTeamQuery(`/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(entry.cover)}`, teamSlug)
                 : null
 
               return (
@@ -219,7 +221,7 @@ export function FolderGrid({
 
             // 파일 칸
             const isImage = entry.kind === "image"
-            const assetUrl = `/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(entry.path)}`
+            const assetUrl = appendTeamQuery(`/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(entry.path)}`, teamSlug)
 
             return (
               <Link

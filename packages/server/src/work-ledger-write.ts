@@ -23,6 +23,7 @@ import {
   type WorkScheduleScope,
   type WorkScheduleType,
 } from "@naia-adk/core"
+import { inferTenantSlugFromRoot } from "./team-context.js"
 
 export class LedgerWriteError extends Error {
   statusCode: number
@@ -134,7 +135,15 @@ async function resolveAllowedLedgerFile(
     throw new LedgerWriteError(400, "FORBIDDEN_ROLE", "Role watch-state is reserved")
   }
 
-  const location = await resolveWorkLedgerLocation(adkRoot, env)
+  const effectiveEnv = inferTenantSlugFromRoot(adkRoot)
+    ? {
+        ...env,
+        NAIA_WORK_LEDGER_CONFIG: undefined,
+        NAIA_WORK_LEDGER_ROOT: undefined,
+        NAIA_WORK_LEDGER_DIR: undefined,
+      }
+    : env
+  const location = await resolveWorkLedgerLocation(adkRoot, effectiveEnv)
   if (!location.configured || !location.available || !location.dir) {
     throw new LedgerWriteError(503, "LEDGER_UNAVAILABLE", "Work ledger is not configured")
   }

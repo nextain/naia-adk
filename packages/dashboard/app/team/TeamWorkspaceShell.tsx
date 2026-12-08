@@ -30,6 +30,17 @@ interface LoadedTeamAdminState {
   billing?: TeamBillingInfo
 }
 
+type TeamAccessStatus = "loading" | "ok" | "unauthenticated" | "forbidden" | "not_found" | "error"
+
+const EMPTY_ADMIN_STATE: LoadedTeamAdminState = {
+  version: 0,
+  isAdmin: true,
+  plan: "starter",
+  customDomain: null,
+  bridgeNodes: [],
+  members: [],
+}
+
 export function TeamWorkspaceShell({
   slug,
   locale = "ko",
@@ -38,17 +49,52 @@ export function TeamWorkspaceShell({
 }: TeamWorkspaceShellProps) {
   const dict = getDict(locale)
   const [settingsOpen, setSettingsOpen] = useState(initialSettingsOpen)
-  const [adminState, setAdminState] = useState<LoadedTeamAdminState>({
-    version: 0,
-    isAdmin: true,
-    plan: "starter",
-    customDomain: null,
-    bridgeNodes: [],
-    members: [],
+  const [access, setAccess] = useState<{ slug: string; status: TeamAccessStatus }>({
+    slug,
+    status: slug ? "loading" : "not_found",
+  })
+  const [adminState, setAdminState] = useState<LoadedTeamAdminState & { slug: string }>({
+    ...EMPTY_ADMIN_STATE,
+    slug,
   })
 
+  const effectiveAccessState: TeamAccessStatus =
+    access.slug === slug ? access.status : slug ? "loading" : "not_found"
+  const effectiveAdminState: LoadedTeamAdminState =
+    adminState.slug === slug ? adminState : EMPTY_ADMIN_STATE
+
   useEffect(() => {
-    if (!settingsOpen || !slug) return
+    setAdminState((prev) => ({
+      ...EMPTY_ADMIN_STATE,
+      version: prev.version + 1,
+      slug,
+    }))
+    if (!slug) {
+      setAccess({ slug, status: "not_found" })
+      return
+    }
+    let cancelled = false
+    setAccess({ slug, status: "loading" })
+    const encoded = encodeURIComponent(slug)
+    fetch(`/api/portal/teams/${encoded}`, { credentials: "same-origin" })
+      .then((res) => {
+        if (cancelled) return
+        if (res.status === 401) setAccess({ slug, status: "unauthenticated" })
+        else if (res.status === 403) setAccess({ slug, status: "forbidden" })
+        else if (res.status === 404) setAccess({ slug, status: "not_found" })
+        else if (res.ok) setAccess({ slug, status: "ok" })
+        else setAccess({ slug, status: "error" })
+      })
+      .catch(() => {
+        if (!cancelled) setAccess({ slug, status: "error" })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [slug])
+
+  useEffect(() => {
+    if (!settingsOpen || !slug || effectiveAccessState !== "ok") return
     let cancelled = false
     const encoded = encodeURIComponent(slug)
 
@@ -63,7 +109,12 @@ export function TeamWorkspaceShell({
         if (cancelled) return
 
         if (settingsRes.status === 403) {
-          setAdminState((prev) => ({ ...prev, version: prev.version + 1, isAdmin: false }))
+          setAdminState((prev) => ({
+            ...(prev.slug === slug ? prev : EMPTY_ADMIN_STATE),
+            slug,
+            version: prev.version + 1,
+            isAdmin: false,
+          }))
           return
         }
 
@@ -73,31 +124,35 @@ export function TeamWorkspaceShell({
         const billingData = billingRes.ok ? await billingRes.json().catch(() => null) : null
         if (cancelled) return
 
-        setAdminState((prev) => ({
-          version: prev.version + 1,
-          isAdmin: true,
-          plan: typeof settingsData?.plan === "string" ? settingsData.plan : prev.plan,
-          routing: settingsData?.model_routing ?? prev.routing,
-          customDomain:
-            settingsData && "custom_domain" in settingsData
-              ? (settingsData.custom_domain ?? null)
-              : prev.customDomain,
-          bridgeNodes: Array.isArray(nodesData?.nodes) ? nodesData.nodes : prev.bridgeNodes,
-          members: Array.isArray(membersData?.members) ? membersData.members : prev.members,
-          billing:
-            billingData && typeof billingData.monthly_cost === "number"
-              ? {
-                  monthly_cost: billingData.monthly_cost,
-                  credit_balance: billingData.credit_balance,
-                  billing_status: billingData.billing_status,
-                  grace_days_remaining: billingData.grace_days_remaining ?? null,
-                  frozen_features: Array.isArray(billingData.frozen_features)
-                    ? billingData.frozen_features
-                    : [],
-                  data_preserved: billingData.data_preserved ?? true,
-                }
-              : prev.billing,
-        }))
+        setAdminState((prev) => {
+          const base = prev.slug === slug ? prev : EMPTY_ADMIN_STATE
+          return {
+            slug,
+            version: prev.version + 1,
+            isAdmin: true,
+            plan: typeof settingsData?.plan === "string" ? settingsData.plan : base.plan,
+            routing: settingsData?.model_routing ?? base.routing,
+            customDomain:
+              settingsData && "custom_domain" in settingsData
+                ? (settingsData.custom_domain ?? null)
+                : base.customDomain,
+            bridgeNodes: Array.isArray(nodesData?.nodes) ? nodesData.nodes : base.bridgeNodes,
+            members: Array.isArray(membersData?.members) ? membersData.members : base.members,
+            billing:
+              billingData && typeof billingData.monthly_cost === "number"
+                ? {
+                    monthly_cost: billingData.monthly_cost,
+                    credit_balance: billingData.credit_balance,
+                    billing_status: billingData.billing_status,
+                    grace_days_remaining: billingData.grace_days_remaining ?? null,
+                    frozen_features: Array.isArray(billingData.frozen_features)
+                      ? billingData.frozen_features
+                      : [],
+                    data_preserved: billingData.data_preserved ?? true,
+                  }
+                : base.billing,
+          }
+        })
       } catch {
         // Keep current state on transient network errors
       }
@@ -107,7 +162,69 @@ export function TeamWorkspaceShell({
     return () => {
       cancelled = true
     }
-  }, [settingsOpen, slug])
+  }, [settingsOpen, slug, effectiveAccessState])
+
+  if (
+    effectiveAccessState === "unauthenticated" ||
+    effectiveAccessState === "forbidden" ||
+    effectiveAccessState === "not_found" ||
+    effectiveAccessState === "error"
+  ) {
+    return (
+      <main
+        data-testid="team-workspace-access-denied"
+        style={{
+          maxWidth: 480,
+          margin: "3rem auto",
+          padding: "1.75rem",
+          borderRadius: 12,
+          border: "1px solid var(--border, #d0d7de)",
+          background: "var(--surface, #fff)",
+        }}
+      >
+        <h1 style={{ fontSize: 18, fontWeight: 700, marginTop: 0 }}>
+          {effectiveAccessState === "not_found"
+            ? locale === "en"
+              ? "Team Not Found"
+              : "팀을 찾을 수 없습니다"
+            : effectiveAccessState === "unauthenticated"
+              ? locale === "en"
+                ? "Sign In Required"
+                : "로그인이 필요합니다"
+              : effectiveAccessState === "error"
+                ? locale === "en"
+                  ? "Workspace Temporarily Unavailable"
+                  : "팀 워크스페이스를 불러올 수 없습니다"
+                : locale === "en"
+                  ? "Team Access Required"
+                  : "팀 접근 권한이 없습니다"}
+        </h1>
+        <p style={{ fontSize: 14, color: "var(--text-muted, #57606a)" }}>
+          {effectiveAccessState === "not_found"
+            ? locale === "en"
+              ? `Workspace /team/${slug} does not exist.`
+              : `/team/${slug} 워크스페이스가 존재하지 않습니다.`
+            : effectiveAccessState === "unauthenticated"
+              ? locale === "en"
+                ? `Sign in to access /team/${slug}.`
+                : `/team/${slug} 워크스페이스에 접근하려면 로그인해 주세요.`
+              : effectiveAccessState === "error"
+                ? locale === "en"
+                  ? "Please refresh or try again in a moment."
+                  : "잠시 후 다시 시도해 주세요."
+                : locale === "en"
+                  ? `You are not a member of /team/${slug}. Ask a team admin for an invite link.`
+                  : `/team/${slug} 팀의 멤버가 아닙니다. 팀 관리자에게 초대 링크를 요청해 주세요.`}
+        </p>
+        <a
+          href="/team/new"
+          style={{ color: "var(--accent, #2563eb)", fontWeight: 600, textDecoration: "none", fontSize: 14 }}
+        >
+          {dict["team.newTeamLink"]}
+        </a>
+      </main>
+    )
+  }
 
   return (
     <div
@@ -174,20 +291,36 @@ export function TeamWorkspaceShell({
             }}
           >
             <TeamAdminSettingsPanel
-              key={`${slug}-${adminState.version}`}
+              key={`${slug}-${effectiveAdminState.version}`}
               slug={slug}
-              isAdmin={adminState.isAdmin}
+              isAdmin={effectiveAdminState.isAdmin}
               locale={locale}
-              plan={adminState.plan}
-              billing={adminState.billing}
-              initialRouting={adminState.routing}
-              initialCustomDomain={adminState.customDomain}
-              initialBridgeNodes={adminState.bridgeNodes}
-              initialMembers={adminState.members}
+              plan={effectiveAdminState.plan}
+              billing={effectiveAdminState.billing}
+              initialRouting={effectiveAdminState.routing}
+              initialCustomDomain={effectiveAdminState.customDomain}
+              initialBridgeNodes={effectiveAdminState.bridgeNodes}
+              initialMembers={effectiveAdminState.members}
             />
           </div>
         ) : showMessenger ? (
-          <MessengerView embedded />
+          effectiveAccessState === "ok" ? (
+            <MessengerView key={slug} embedded teamSlug={slug} />
+          ) : (
+            <div
+              data-testid="team-workspace-loading"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                height: "100%",
+                color: "var(--text-muted, #57606a)",
+                fontSize: 14,
+              }}
+            >
+              {locale === "en" ? "Loading workspace..." : "워크스페이스 불러오는 중..."}
+            </div>
+          )
         ) : null}
       </div>
     </div>

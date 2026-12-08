@@ -198,8 +198,9 @@ export function loadProtectedGroupHandlesFromRoot(root: string): Set<string> {
 export function mergePortalUnits(
   configUnits: CompanyUnitConfig[] | undefined,
   dbPath: string | undefined,
+  teamSlug?: string | null,
 ): CompanyUnitConfig[] | undefined {
-  const dbUnits = readDocsUnitsFromMessengerDb(dbPath)
+  const dbUnits = readDocsUnitsFromMessengerDb(dbPath, teamSlug)
   const mergedByKey = new Map<string, CompanyUnitConfig>()
   const order: string[] = []
 
@@ -341,7 +342,7 @@ export interface PortalRbacContext {
 export function resolveEffectiveUnitsContext(
   req: FastifyRequest,
   units: CompanyUnitConfig[] | undefined,
-  opts: { dbPath?: string; tokensFile?: string },
+  opts: { dbPath?: string; tokensFile?: string; teamSlug?: string | null },
 ): PortalRbacContext | null {
   // Always validate agent token if supplied, even when there are no restricted units.
   const agentRole = verifiedAgentRoleFromRequest(req, opts.tokensFile)
@@ -354,15 +355,15 @@ export function resolveEffectiveUnitsContext(
   let caller: string
 
   if (humanAccount && agentRole) {
-    callerGroups = readMemberGroupsFromMessengerDb(opts.dbPath, humanAccount, "human")
-    agentGroups = readMemberGroupsFromMessengerDb(opts.dbPath, agentRole, "agent")
+    callerGroups = readMemberGroupsFromMessengerDb(opts.dbPath, humanAccount, "human", opts.teamSlug)
+    agentGroups = readMemberGroupsFromMessengerDb(opts.dbPath, agentRole, "agent", opts.teamSlug)
     caller = `${humanAccount}+agent:${agentRole}`
   } else if (agentRole) {
-    callerGroups = readMemberGroupsFromMessengerDb(opts.dbPath, agentRole, "agent")
+    callerGroups = readMemberGroupsFromMessengerDb(opts.dbPath, agentRole, "agent", opts.teamSlug)
     agentGroups = callerGroups
     caller = `agent:${agentRole}`
   } else if (humanAccount) {
-    callerGroups = readMemberGroupsFromMessengerDb(opts.dbPath, humanAccount, "human")
+    callerGroups = readMemberGroupsFromMessengerDb(opts.dbPath, humanAccount, "human", opts.teamSlug)
     agentGroups = undefined
     caller = humanAccount
   } else {

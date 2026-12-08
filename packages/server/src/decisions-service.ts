@@ -22,6 +22,7 @@ import { listNotes, noteAwaiting, readNote, saveNote } from "./notes.js"
 import { isHumanConfirmEligiblePortalItem, queryPortalWorkLedger } from "./work-ledger-portal.js"
 import { MessengerStore, classifyApprovalDecision, stripCodeBlocksAndUrls } from "./messenger-store.js"
 import { PublishStore } from "./publish-store.js"
+import { inferTenantSlugFromRoot, resolveTenantOverridePath } from "./team-context.js"
 
 export type DecisionKind = "approval" | "note" | "work" | "publish" | "publish_review"
 export type DecisionStatus =
@@ -122,10 +123,13 @@ function validateAuditFileOverride(raw: unknown): string {
 export function decisionsAuditPath(
   root: string,
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+  teamSlug?: string | null,
 ): string {
+  const effectiveSlug = teamSlug ?? inferTenantSlugFromRoot(root)
   const override = env.NAIA_DECISIONS_AUDIT_FILE
   if (override !== undefined && override !== "") {
-    return validateAuditFileOverride(override)
+    const validated = validateAuditFileOverride(override)
+    return effectiveSlug ? resolveTenantOverridePath(validated, effectiveSlug, { isDir: false }) : validated
   }
   return path.join(root, ".agents", "work", "state", "decisions-audit.jsonl")
 }
@@ -174,22 +178,50 @@ function readApprovalItems(
   root: string,
   env: NodeJS.ProcessEnv | Record<string, string | undefined>,
   dbPathOverride?: string,
+  teamSlug?: string | null,
 ): { pending: DecisionItem[]; history: DecisionItem[] } {
   const pending: DecisionItem[] = []
   const history: DecisionItem[] = []
   const dbPath = dbPathOverride ?? messengerDbPath(root, env)
   if (!fs.existsSync(dbPath)) return { pending, history }
+  const effectiveSlug = teamSlug ?? inferTenantSlugFromRoot(root)
   let db: DatabaseSync | null = null
   try {
     db = new DatabaseSync(dbPath)
     db.exec("PRAGMA busy_timeout=5000")
-    const rows = db.prepare(
-      `SELECT a.message_id, a.plan_code, a.step_code, a.status, a.decided_by, a.decided_at,
-              m.channel_id, m.author_id, m.author_kind, m.body, m.created_at
-       FROM approvals a JOIN messages m ON m.id = a.message_id
-       WHERE m.deleted_at IS NULL
-       ORDER BY m.id`,
-    ).all() as any[]
+    const hasTeamSlugCol = (
+      db.prepare("PRAGMA table_info(channels)").all() as Array<{ name?: string }>
+    ).some((c) => c.name === "team_slug")
+    if (!hasTeamSlugCol && effectiveSlug) return { pending, history }
+    const rows = (
+      hasTeamSlugCol
+        ? effectiveSlug
+          ? db.prepare(
+              `SELECT a.message_id, a.plan_code, a.step_code, a.status, a.decided_by, a.decided_at,
+                      m.channel_id, m.author_id, m.author_kind, m.body, m.created_at
+               FROM approvals a
+               JOIN messages m ON m.id = a.message_id
+               JOIN channels c ON c.id = m.channel_id
+               WHERE m.deleted_at IS NULL AND c.team_slug = ?
+               ORDER BY m.id`,
+            ).all(effectiveSlug)
+          : db.prepare(
+              `SELECT a.message_id, a.plan_code, a.step_code, a.status, a.decided_by, a.decided_at,
+                      m.channel_id, m.author_id, m.author_kind, m.body, m.created_at
+               FROM approvals a
+               JOIN messages m ON m.id = a.message_id
+               JOIN channels c ON c.id = m.channel_id
+               WHERE m.deleted_at IS NULL AND c.team_slug IS NULL
+               ORDER BY m.id`,
+            ).all()
+        : db.prepare(
+            `SELECT a.message_id, a.plan_code, a.step_code, a.status, a.decided_by, a.decided_at,
+                    m.channel_id, m.author_id, m.author_kind, m.body, m.created_at
+             FROM approvals a JOIN messages m ON m.id = a.message_id
+             WHERE m.deleted_at IS NULL
+             ORDER BY m.id`,
+          ).all()
+    ) as any[]
     for (const row of rows) {
       const body = String(row.body ?? "")
       const titleMatch = body.match(/^1\.\s*제목:\s*(.+)$/m)
@@ -422,17 +454,39 @@ export function parseChannelCodeApprovals(
   return { pending, history }
 }
 
+function resolveApprovalChannelId(db: DatabaseSync, teamSlug: string | null): string | null {
+  const hasTeamSlugCol = (
+    db.prepare("PRAGMA table_info(channels)").all() as Array<{ name?: string }>
+  ).some((c) => c.name === "team_slug")
+  if (!teamSlug) {
+    if (!hasTeamSlugCol) return CHANNEL_APPROVAL_CHANNEL_ID
+    const row = db
+      .prepare("SELECT id FROM channels WHERE id = ? AND team_slug IS NULL AND deleted_at IS NULL LIMIT 1")
+      .get(CHANNEL_APPROVAL_CHANNEL_ID) as { id?: string } | undefined
+    return typeof row?.id === "string" && row.id ? row.id : null
+  }
+  if (!hasTeamSlugCol) return null
+  const row = db
+    .prepare("SELECT id FROM channels WHERE name = ? AND team_slug = ? AND deleted_at IS NULL LIMIT 1")
+    .get(CHANNEL_APPROVAL_CHANNEL_ID, teamSlug) as { id?: string } | undefined
+  return typeof row?.id === "string" && row.id ? row.id : null
+}
+
 function readChannelCodeApprovalItems(
   root: string,
   env: NodeJS.ProcessEnv | Record<string, string | undefined>,
   dbPathOverride?: string,
+  teamSlug?: string | null,
 ): { pending: DecisionItem[]; history: DecisionItem[] } {
   const dbPath = dbPathOverride ?? messengerDbPath(root, env)
   if (!fs.existsSync(dbPath)) return { pending: [], history: [] }
+  const effectiveSlug = teamSlug ?? inferTenantSlugFromRoot(root)
   let db: DatabaseSync | null = null
   try {
     db = new DatabaseSync(dbPath)
     db.exec("PRAGMA busy_timeout=5000")
+    const targetChannelId = resolveApprovalChannelId(db, effectiveSlug)
+    if (!targetChannelId) return { pending: [], history: [] }
     const rows = db
       .prepare(
         `SELECT id, author_id, author_kind, body, created_at
@@ -440,7 +494,7 @@ function readChannelCodeApprovalItems(
          WHERE channel_id = ? AND deleted_at IS NULL
          ORDER BY id ASC`,
       )
-      .all(CHANNEL_APPROVAL_CHANNEL_ID) as unknown as ChannelApprovalMessageRow[]
+      .all(targetChannelId) as unknown as ChannelApprovalMessageRow[]
     return parseChannelCodeApprovals(rows)
   } catch {
     return { pending: [], history: [] }
@@ -558,11 +612,21 @@ async function readWorkWaitItems(root: string): Promise<{ pending: DecisionItem[
 function readPublishReviewItems(
   root: string,
   env: NodeJS.ProcessEnv | Record<string, string | undefined>,
+  teamSlug?: string | null,
 ): { pending: DecisionItem[]; history: DecisionItem[]; degraded: boolean } {
   const pending: DecisionItem[] = []
   const history: DecisionItem[] = []
-  const stateDir = typeof env.PUBLISH_STATE_DIR === "string" ? env.PUBLISH_STATE_DIR.trim() : ""
-  if (!stateDir) return { pending, history, degraded: false }
+  const rawStateDir = typeof env.PUBLISH_STATE_DIR === "string" ? env.PUBLISH_STATE_DIR.trim() : ""
+  if (!rawStateDir) return { pending, history, degraded: false }
+  const effectiveSlug = teamSlug ?? inferTenantSlugFromRoot(root)
+  let stateDir = rawStateDir
+  if (effectiveSlug) {
+    try {
+      stateDir = resolveTenantOverridePath(rawStateDir, effectiveSlug, { isDir: true, mode: 0o700 })
+    } catch {
+      return { pending, history, degraded: false }
+    }
+  }
   let store: PublishStore
   try {
     store = new PublishStore(stateDir)
@@ -673,8 +737,9 @@ function scanPublishReviewItems(
 export function readAuditLog(
   root: string,
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+  teamSlug?: string | null,
 ): DecisionAuditEntry[] {
-  const file = decisionsAuditPath(root, env)
+  const file = decisionsAuditPath(root, env, teamSlug)
   let raw: string
   let fd: number | null = null
   try {
@@ -707,8 +772,9 @@ function appendAuditLog(
   root: string,
   entry: DecisionAuditEntry,
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+  teamSlug?: string | null,
 ): void {
-  const file = decisionsAuditPath(root, env)
+  const file = decisionsAuditPath(root, env, teamSlug)
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const fd = fs.openSync(
     file,
@@ -745,20 +811,26 @@ function decidedRowAuditEntry(row: any): DecisionAuditEntry | null {
   }
 }
 
-function readDecidedApprovalRows(dbPath: string, messageId?: string): any[] {
+function readDecidedApprovalRows(dbPath: string, messageId?: string, teamSlug?: string | null): any[] {
   if (!fs.existsSync(dbPath)) return []
   let db: DatabaseSync | null = null
   try {
     db = new DatabaseSync(dbPath)
     db.exec("PRAGMA busy_timeout=5000")
+    const hasTeamSlugCol = (
+      db.prepare("PRAGMA table_info(channels)").all() as Array<{ name?: string }>
+    ).some((c) => c.name === "team_slug")
+    if (!hasTeamSlugCol && teamSlug) return []
+    const tenantCond = hasTeamSlugCol ? (teamSlug ? "AND c.team_slug = ?" : "AND c.team_slug IS NULL") : ""
+    const tenantArgs = hasTeamSlugCol && teamSlug ? [teamSlug] : []
     const sql = messageId === undefined
       ? `SELECT a.message_id, a.plan_code, a.step_code, a.status, a.decided_by, a.decided_at,
-                m.author_id, m.body FROM approvals a JOIN messages m ON m.id = a.message_id
-         WHERE a.status != 'pending'`
+                m.author_id, m.body FROM approvals a JOIN messages m ON m.id = a.message_id JOIN channels c ON c.id = m.channel_id
+         WHERE a.status != 'pending' ${tenantCond}`
       : `SELECT a.message_id, a.plan_code, a.step_code, a.status, a.decided_by, a.decided_at,
-                m.author_id, m.body FROM approvals a JOIN messages m ON m.id = a.message_id
-         WHERE a.message_id = ? AND a.status != 'pending'`
-    const args = messageId === undefined ? [] : [messageId]
+                m.author_id, m.body FROM approvals a JOIN messages m ON m.id = a.message_id JOIN channels c ON c.id = m.channel_id
+         WHERE a.message_id = ? AND a.status != 'pending' ${tenantCond}`
+    const args = messageId === undefined ? tenantArgs : [messageId, ...tenantArgs]
     return db.prepare(sql).all(...args) as any[]
   } catch {
     return []
@@ -769,29 +841,24 @@ function readDecidedApprovalRows(dbPath: string, messageId?: string): any[] {
   }
 }
 
-/**
- * 이미 결정된 메신저 승인데 감사 기록에 없는 항목을 멱등하게 채운다.
- * 커밋 뒤 쓰기 실패(500) 뒤에도 다음 읽기·재시도가 DB 제거 전에
- * 영구 기록을 치유한다. best-effort: 실패는 조용히 무시하고 추가된 수를 돌려준다.
- * 읽기와 쓰기를 감사 파일 잠금(`decisions-audit.jsonl.lock`) 안에서 묶는다:
- * 같은 감사 파일을 쓰는 동시 워커가 같은 id를 두 번 채우지 못한다.
- */
 export async function backfillMissingApprovalAudits(
   root: string,
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
   dbPath?: string,
+  teamSlug?: string | null,
 ): Promise<number> {
-  const rows = readDecidedApprovalRows(dbPath ?? messengerDbPath(root, env))
+  const effectiveSlug = teamSlug ?? inferTenantSlugFromRoot(root)
+  const rows = readDecidedApprovalRows(dbPath ?? messengerDbPath(root, env), undefined, effectiveSlug)
   if (rows.length === 0) return 0
   try {
-    return await withFileLock(decisionsAuditPath(root, env), async () => {
-      const known = new Set(readAuditLog(root, env).map((e) => e.id))
+    return await withFileLock(decisionsAuditPath(root, env, effectiveSlug), async () => {
+      const known = new Set(readAuditLog(root, env, effectiveSlug).map((e) => e.id))
       let added = 0
       for (const row of rows) {
         const entry = decidedRowAuditEntry(row)
         if (!entry || known.has(entry.id)) continue
         try {
-          appendAuditLog(root, entry, env)
+          appendAuditLog(root, entry, env, effectiveSlug)
           known.add(entry.id)
           added += 1
         } catch {}
@@ -803,26 +870,23 @@ export async function backfillMissingApprovalAudits(
   }
 }
 
-/**
- * 메신저 409 경로용 단일 항목 backfill: 이미 결정된 승인인데
- * 감사 기록에 없으면 한 줄을 채우고 true를 돌려준다(best-effort).
- * 전체 backfill과 같은 감사 파일 잠금을 써서 동시 채움이 한 줄만 남긴다.
- */
 export async function backfillApprovalAuditForMessage(
   root: string,
   messageId: string,
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
   dbPath?: string,
+  teamSlug?: string | null,
 ): Promise<boolean> {
   if (!messageId) return false
+  const effectiveSlug = teamSlug ?? inferTenantSlugFromRoot(root)
   try {
-    return await withFileLock(decisionsAuditPath(root, env), async () => {
-      if (readAuditLog(root, env).some((e) => e.id === `approval:${messageId}`)) return false
-      const rows = readDecidedApprovalRows(dbPath ?? messengerDbPath(root, env), messageId)
+    return await withFileLock(decisionsAuditPath(root, env, effectiveSlug), async () => {
+      if (readAuditLog(root, env, effectiveSlug).some((e) => e.id === `approval:${messageId}`)) return false
+      const rows = readDecidedApprovalRows(dbPath ?? messengerDbPath(root, env), messageId, effectiveSlug)
       const entry = rows.length > 0 ? decidedRowAuditEntry(rows[0]) : null
       if (!entry) return false
       try {
-        appendAuditLog(root, entry, env)
+        appendAuditLog(root, entry, env, effectiveSlug)
         return true
       } catch {
         return false
@@ -833,35 +897,25 @@ export async function backfillApprovalAuditForMessage(
   }
 }
 
-/**
- * 메신저 쪽 해결을 영구 감사 기록에 비춘다. 메신저 DB가 나중에 없어져도
- * `/api/portal/decisions` history는 이 기록으로 살아남는다.
- * backfill과 EXACTLY 같은 감사 파일 잠금(`decisionsAuditPath(root)`) 안에서
- * 읽기→중복검사→쓰기를 묶는다: 동시 backfill이 같은 id를 먼저 채웠으면
- * 쓰기를 건너뛴다. `appendFileSync` 실패는 그대로 던진다(호출 쪽 500).
- */
 export async function appendDecisionAudit(
   root: string,
   entry: DecisionAuditEntry,
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+  teamSlug?: string | null,
 ): Promise<void> {
-  await withFileLock(decisionsAuditPath(root, env), () => {
-    if (readAuditLog(root, env).some((e) => e.id === entry.id)) return
-    appendAuditLog(root, entry, env)
+  const effectiveSlug = teamSlug ?? inferTenantSlugFromRoot(root)
+  await withFileLock(decisionsAuditPath(root, env, effectiveSlug), () => {
+    if (readAuditLog(root, env, effectiveSlug).some((e) => e.id === entry.id)) return
+    appendAuditLog(root, entry, env, effectiveSlug)
   })
 }
 
-/**
- * 감사 로그가 지금 쓸 수 있는지 미리 확인한다(fail closed).
- * 대상 경로가 디렉터리이거나 쓸 수 없으면 503으로 던진다.
- * 메신저 승인 해결은 이 검사를 먼저 통과해야 커밋된다: 검사를
- * 통과하지 못하면 `decideApproval`을 부르지 않는다.
- */
 export function assertDecisionAuditWritable(
   root: string,
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+  teamSlug?: string | null,
 ): void {
-  const file = decisionsAuditPath(root, env)
+  const file = decisionsAuditPath(root, env, teamSlug)
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true })
   } catch {
@@ -957,25 +1011,25 @@ export async function collectDecisions(
     env?: NodeJS.ProcessEnv | Record<string, string | undefined>
     /** `createServer({ messenger: { dbPath } })`로 고정한 메신저 DB 경로. 없으면 env/기본값. */
     dbPath?: string
+    teamSlug?: string | null
   } = {},
 ): Promise<DecisionsSnapshot> {
   const env = opts.env ?? process.env
-  const approvals = readApprovalItems(root, env, opts.dbPath)
-  const channelApprovals = readChannelCodeApprovalItems(root, env, opts.dbPath)
+  const effectiveSlug = opts.teamSlug ?? inferTenantSlugFromRoot(root)
+  const approvals = readApprovalItems(root, env, opts.dbPath, effectiveSlug)
+  const channelApprovals = readChannelCodeApprovalItems(root, env, opts.dbPath, effectiveSlug)
   const approvalDecisionIds = new Set<string>([
     ...approvals.pending.map((item) => item.decisionId),
     ...approvals.history.map((item) => item.decisionId),
   ])
   const channelPending = channelApprovals.pending.filter((item) => !approvalDecisionIds.has(item.decisionId))
   const channelHistory = channelApprovals.history.filter((item) => !approvalDecisionIds.has(item.decisionId))
-  // 결정됐는데 감사 기록에서 빠진 승인은 여기서 치유한다: 커밋 뒤
-  // 쓰기 실패(500) 뒤의 첫 읽기·재시도가 DB 제거 전에 영구 기록을 살린다.
   try {
-    await backfillMissingApprovalAudits(root, env, opts.dbPath)
+    await backfillMissingApprovalAudits(root, env, opts.dbPath, effectiveSlug)
   } catch {}
   const notes = readNoteItems(root)
   const work = await readWorkWaitItems(root)
-  const publish = readPublishReviewItems(root, env)
+  const publish = readPublishReviewItems(root, env, effectiveSlug)
 
   const seen = new Set<string>()
   const pending: DecisionItem[] = []
@@ -996,7 +1050,7 @@ export async function collectDecisions(
   // NEVER closed here: the publish store alone decides their pending/history
   // state, so legacy audit rows for `publish:*` ids are ignored in both
   // directions and the inbox can never disagree with the publish state.
-  const auditEntries = readAuditLog(root, env)
+  const auditEntries = readAuditLog(root, env, effectiveSlug)
   for (const entry of auditEntries) {
     if (typeof entry.id === "string" && entry.id.startsWith("publish:")) continue
     if (historyIds.has(entry.id)) continue
@@ -1036,6 +1090,7 @@ export interface ResolveOptions {
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>
   /** 고정된 메신저 DB 경로(없으면 env/기본값). */
   dbPath?: string
+  teamSlug?: string | null
 }
 
 const TERMINAL: Record<DecisionAction, DecisionStatus> = {
@@ -1065,6 +1120,7 @@ export async function resolveDecisionItem(
     : null
   const at = new Date().toISOString()
   const env = opts.env ?? process.env
+  const effectiveSlug = (opts as { teamSlug?: string | null }).teamSlug ?? inferTenantSlugFromRoot(root)
 
   if (id.startsWith("approval:") || id.startsWith("channel-approval:")) {
     const isChannelApprovalId = id.startsWith("channel-approval:")
@@ -1076,17 +1132,30 @@ export async function resolveDecisionItem(
     if (!fs.existsSync(dbPath)) fail("Messenger unavailable", 503)
     const store = new MessengerStore(dbPath)
     try {
+      const targetApprovalChannelId = resolveApprovalChannelId(store.db, effectiveSlug)
       const before = !isChannelApprovalId
-        ? (store.db.prepare("SELECT message_id, status, plan_code, step_code FROM approvals WHERE message_id=?").get(key) as any)
-        : (store.db.prepare(
-            "SELECT a.message_id, a.status, a.plan_code, a.step_code FROM approvals a JOIN messages m ON m.id = a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code='' AND m.deleted_at IS NULL ORDER BY CASE WHEN a.status='pending' THEN 0 ELSE 1 END, a.message_id DESC LIMIT 1",
-          ).get(CHANNEL_APPROVAL_CHANNEL_ID, key) as any)
+        ? (effectiveSlug
+            ? (store.db
+                .prepare(
+                  "SELECT a.message_id, a.status, a.plan_code, a.step_code FROM approvals a JOIN messages m ON m.id = a.message_id JOIN channels c ON c.id = m.channel_id WHERE a.message_id=? AND c.team_slug=?",
+                )
+                .get(key, effectiveSlug) as any)
+            : (store.db
+                .prepare(
+                  "SELECT a.message_id, a.status, a.plan_code, a.step_code FROM approvals a JOIN messages m ON m.id = a.message_id JOIN channels c ON c.id = m.channel_id WHERE a.message_id=? AND c.team_slug IS NULL",
+                )
+                .get(key) as any))
+        : targetApprovalChannelId
+          ? (store.db
+              .prepare(
+                "SELECT a.message_id, a.status, a.plan_code, a.step_code FROM approvals a JOIN messages m ON m.id = a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code='' AND m.deleted_at IS NULL ORDER BY CASE WHEN a.status='pending' THEN 0 ELSE 1 END, a.message_id DESC LIMIT 1",
+              )
+              .get(targetApprovalChannelId, key) as any)
+          : undefined
       if (before) {
         const targetMessageId = String(before.message_id)
         const canonicalId = `approval:${targetMessageId}`
         if (action === "acknowledge" && before.status === "pending") {
-          // 보류 중인 승인은 approve/reject로만 닫는다. acknowledge로는
-          // 보관함에서 숨기면서 메신저 쪽이 pending으로 남는 일이 없게 한다.
           fail("Pending approvals require approve or reject", 400)
         }
         if (action === "acknowledge") {
@@ -1094,8 +1163,8 @@ export async function resolveDecisionItem(
         } else if (before.status === "pending") {
           // 메신저 쪽 해결과 같은 쓰기 + 같은 SSE 방출(DB 사건 기록).
           const decided = store.decideApproval(targetMessageId, { id: messengerActor, kind: "human" }, action)
-          store.addEvent("approval", decided.message)
-          if (decided.codeMessage) store.addEvent("message", decided.codeMessage)
+          store.addEvent("approval", { ...decided.message, team_slug: effectiveSlug })
+          if (decided.codeMessage) store.addEvent("message", { ...decided.codeMessage, team_slug: effectiveSlug })
         }
         const after = store.db.prepare(
           `SELECT a.status, a.decided_by, a.decided_at, a.plan_code, a.step_code, m.channel_id, m.author_id, m.body, m.created_at
@@ -1118,11 +1187,12 @@ export async function resolveDecisionItem(
           createdAt: msToIso(after.created_at),
           updatedAt: after.decided_at ? msToIso(after.decided_at) : at,
         }
-        await appendDecisionAudit(root, { at, id: canonicalId, decisionId: item.decisionId, kind: "approval", action, outcome: item.status, actor: messengerActor, via, title, comment }, env)
+        await appendDecisionAudit(root, { at, id: canonicalId, decisionId: item.decisionId, kind: "approval", action, outcome: item.status, actor: messengerActor, via, title, comment }, env, effectiveSlug)
         return item
       }
 
       // Fallback / channel-approval:<code>: resolve #업무-요청 text-format approval request.
+      if (!targetApprovalChannelId) fail("Unknown decision item", 404)
       const rows = store.db
         .prepare(
           `SELECT id, author_id, author_kind, body, created_at
@@ -1130,7 +1200,7 @@ export async function resolveDecisionItem(
            WHERE channel_id = ? AND deleted_at IS NULL
            ORDER BY id ASC`,
         )
-        .all(CHANNEL_APPROVAL_CHANNEL_ID) as unknown as ChannelApprovalMessageRow[]
+        .all(targetApprovalChannelId) as unknown as ChannelApprovalMessageRow[]
       const parsed = parseChannelCodeApprovalsDetailed(rows)
       const matched = isChannelApprovalId
         ? parsed.find((entry) => entry.code === key)
@@ -1141,8 +1211,8 @@ export async function resolveDecisionItem(
       }
       if (action !== "acknowledge" && matched.item.status === "pending") {
         const replyBody = action === "approve" ? matched.code : `반려 ${matched.code}`
-        const posted = store.createMessage(CHANNEL_APPROVAL_CHANNEL_ID, { id: messengerActor, kind: "human" }, replyBody)
-        store.addEvent("message", posted)
+        const posted = store.createMessage(targetApprovalChannelId, { id: messengerActor, kind: "human" }, replyBody)
+        store.addEvent("message", { ...posted, team_slug: effectiveSlug })
       }
       const nextStatus: DecisionStatus =
         action === "acknowledge"
@@ -1162,6 +1232,7 @@ export async function resolveDecisionItem(
         root,
         { at, id, decisionId: matched.code, kind: "approval", action, outcome: item.status, actor: messengerActor, via, title: matched.item.title, comment },
         env,
+        effectiveSlug,
       )
       return item
     } finally {
@@ -1198,7 +1269,7 @@ export async function resolveDecisionItem(
       createdAt: existing.createdAt ?? null,
       updatedAt: at,
     }
-    await appendDecisionAudit(root, { at, id, decisionId: item.decisionId, kind: "note", action, outcome: item.status, actor, via, title: item.title, comment }, env)
+    await appendDecisionAudit(root, { at, id, decisionId: item.decisionId, kind: "note", action, outcome: item.status, actor, via, title: item.title, comment }, env, effectiveSlug)
     return item
   }
 
@@ -1212,12 +1283,12 @@ export async function resolveDecisionItem(
   }
 
   if (id.startsWith("work:")) {
-    const snapshot = await collectDecisions(root, { env: opts.env, dbPath: opts.dbPath })
+    const snapshot = await collectDecisions(root, { env: opts.env, dbPath: opts.dbPath, teamSlug: effectiveSlug })
     const found = snapshot.pending.find((i) => i.id === id)
     if (!found) fail("Unknown decision item", 404)
     const kind: DecisionKind = found.kind
     const item: DecisionItem = { ...found, status: outcome, detail: comment ?? found.detail, actor, updatedAt: at }
-    await appendDecisionAudit(root, { at, id, decisionId: found.decisionId, kind, action, outcome, actor, via, title: found.title, comment }, env)
+    await appendDecisionAudit(root, { at, id, decisionId: found.decisionId, kind, action, outcome, actor, via, title: found.title, comment }, env, effectiveSlug)
     return item
   }
 

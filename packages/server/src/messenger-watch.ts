@@ -36,7 +36,7 @@ interface Message {
 interface WatchStore {
   db: { prepare(sql: string): { all(...args: any[]): any[]; get(...args: any[]): any; run(...args: any[]): any } }
   addEvent(type: string, data: any): unknown
-  canAccess(channelId: string, reader: { id: string; kind: "human" | "agent" }): boolean
+  canAccess(channelId: string, reader: { id: string; kind: "human" | "agent" }, teamSlug?: string | null): boolean
 }
 const epoch = (value: string | number) => typeof value === "number" ? value : Date.parse(value)
 // A DM channel id comes from an account name, so nothing in the pasted reply command is left unquoted.
@@ -177,7 +177,10 @@ export class MessengerWatch {
     if (message.author_kind === "agent") {
       this.cancelAnswered()
     }
-    const channelRow = this.store.db.prepare("SELECT kind, visibility, owner_agent_id FROM channels WHERE id = ?").get(message.channel_id) as { kind?: string; visibility?: string; owner_agent_id?: string | null } | undefined
+    const channelRow = this.store.db
+      .prepare("SELECT kind, visibility, owner_agent_id, team_slug FROM channels WHERE id = ?")
+      .get(message.channel_id) as { kind?: string; visibility?: string; owner_agent_id?: string | null; team_slug?: string | null } | undefined
+    const channelTeamSlug = typeof channelRow?.team_slug === "string" && channelRow.team_slug ? channelRow.team_slug : null
     const isDm = channelRow?.kind === "dm"
     const isHuman = message.author_kind === "human"
     const isBroadcast = isHuman && !isDm && BROADCAST_MENTION_RE.test(message.body)
@@ -207,7 +210,9 @@ export class MessengerWatch {
     if (isHuman) {
       let groups: Array<{ id: string; handle: string; name: string }> = []
       try {
-        groups = this.store.db.prepare("SELECT id, handle, name FROM messenger_groups").all() as Array<{ id: string; handle: string; name: string }>
+        groups = (channelTeamSlug
+          ? this.store.db.prepare("SELECT id, handle, name FROM messenger_groups WHERE team_slug = ?").all(channelTeamSlug)
+          : this.store.db.prepare("SELECT id, handle, name FROM messenger_groups WHERE team_slug IS NULL").all()) as Array<{ id: string; handle: string; name: string }>
       } catch {
         groups = []
       }
@@ -234,7 +239,7 @@ export class MessengerWatch {
       const groupTarget = groupMentionedAgents.has(role.id)
       if (!mentioned && !broadcastTarget && !groupTarget && !isDmAutoWake) continue
       // A DM reaches only its members, the same rule the API and the stream apply.
-      if (!this.store.canAccess(message.channel_id, { id: role.id, kind: "agent" })) continue
+      if (!this.store.canAccess(message.channel_id, { id: role.id, kind: "agent" }, channelTeamSlug)) continue
       woken.add(role.id)
       this.wake(message, role.id)
       if (isHuman || (message.author_kind === "agent" && mentioned)) {
@@ -257,7 +262,7 @@ export class MessengerWatch {
     }
     if (isHuman && !isDm && !isBroadcast && explicitMentionedCount === 0 && groupMentionedCount === 0 && effectiveOwnerAgentId && !woken.has(effectiveOwnerAgentId)) {
       const isConfiguredRole = roles.some(role => role.id === effectiveOwnerAgentId)
-      if (isConfiguredRole && this.store.canAccess(message.channel_id, { id: effectiveOwnerAgentId, kind: "agent" })) {
+      if (isConfiguredRole && this.store.canAccess(message.channel_id, { id: effectiveOwnerAgentId, kind: "agent" }, channelTeamSlug)) {
         woken.add(effectiveOwnerAgentId)
         this.wake(message, effectiveOwnerAgentId)
         this.store.db.prepare("INSERT OR IGNORE INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'none', ?)")
@@ -283,17 +288,29 @@ export class MessengerWatch {
     ) RETURNING message_id, target_id, stage`).all()
     for (const row of answered) {
       if (row.stage !== "alert30") continue
-      const channel = this.store.db.prepare("SELECT channel_id FROM messages WHERE id = ?").get(row.message_id)
-      this.store.addEvent("alert", { message_id: row.message_id, target_id: row.target_id, channel_id: channel?.channel_id, stage: "none", cleared: true })
+      const channel = this.store.db
+        .prepare("SELECT m.channel_id, c.team_slug FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?")
+        .get(row.message_id) as { channel_id?: string; team_slug?: string | null } | undefined
+      this.store.addEvent("alert", {
+        message_id: row.message_id,
+        target_id: row.target_id,
+        channel_id: channel?.channel_id,
+        team_slug: typeof channel?.team_slug === "string" && channel.team_slug ? channel.team_slug : null,
+        stage: "none",
+        cleared: true,
+      })
     }
   }
 
   tick(): void {
     this.cancelAnswered()
-    const rows = this.store.db.prepare(`SELECT m.*, w.target_id, w.stage FROM watch_state w
-      JOIN messages m ON m.id = w.message_id WHERE w.stage != 'alert30' AND m.deleted_at IS NULL`).all()
+    const rows = this.store.db.prepare(`SELECT m.*, c.team_slug AS channel_team_slug, w.target_id, w.stage FROM watch_state w
+      JOIN messages m ON m.id = w.message_id
+      JOIN channels c ON c.id = m.channel_id
+      WHERE w.stage != 'alert30' AND m.deleted_at IS NULL`).all()
     for (const message of rows) {
-      if (!this.store.canAccess(message.channel_id, { id: message.target_id, kind: "agent" })) continue
+      const msgTeamSlug = typeof message.channel_team_slug === "string" && message.channel_team_slug ? message.channel_team_slug : null
+      if (!this.store.canAccess(message.channel_id, { id: message.target_id, kind: "agent" }, msgTeamSlug)) continue
       const age = this.now() - epoch(message.created_at)
       if (age >= 10 * 60_000 && message.stage === "none") {
         this.wake(message, message.target_id)
@@ -301,7 +318,13 @@ export class MessengerWatch {
           .run(this.now(), message.id, message.target_id)
       }
       if (age >= 30 * 60_000) {
-        this.store.addEvent("alert", { message_id: message.id, channel_id: message.channel_id, target_id: message.target_id, stage: "alert30" })
+        this.store.addEvent("alert", {
+          message_id: message.id,
+          channel_id: message.channel_id,
+          team_slug: msgTeamSlug,
+          target_id: message.target_id,
+          stage: "alert30",
+        })
         this.store.db.prepare("UPDATE watch_state SET stage = 'alert30', updated_at = ? WHERE message_id = ? AND target_id = ?")
           .run(this.now(), message.id, message.target_id)
       }

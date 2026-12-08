@@ -1,6 +1,7 @@
 import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
+import { inferTenantSlugFromRoot } from "./team-context.js"
 import matter from "gray-matter"
 import {
   readScheduleOverrides,
@@ -317,7 +318,8 @@ function resolveAndReadSource(
   defaultCandidates: readonly string[],
   expectedExts: readonly string[],
 ): SecureReadResult | null {
-  const trimmedEnv = typeof envValue === "string" ? envValue.trim() : ""
+  const isTenant = Boolean(inferTenantSlugFromRoot(adkRoot))
+  const trimmedEnv = !isTenant && typeof envValue === "string" ? envValue.trim() : ""
   if (trimmedEnv) {
     return readSecureCandidate(adkRoot, trimmedEnv, expectedExts, true)
   }

@@ -10,5 +10,5 @@ export default function TeamWorkspacePage() {
   const slug = typeof params?.slug === "string" ? params.slug : ""
   const { locale } = useI18n()
 
-  return <TeamWorkspaceShell slug={slug} locale={locale} />
+  return <TeamWorkspaceShell key={slug} slug={slug} locale={locale} />
 }

@@ -35,6 +35,7 @@ import {
   type Message,
 } from "./messenger"
 import { useLocale } from "../i18n/provider.tsx"
+import { useTeamSlug } from "../team/TeamSlugContext"
 import type { Locale } from "../i18n/types.ts"
 
 const IMAGE_MIME_TO_EXT: Record<string, string> = {
@@ -226,6 +227,7 @@ export function restoreDraftOnSendError(
 
 export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload, mentionPeople, initialText = "", testId = "composer", draftControl, focusSignal = 0, sentHistory, onOpenHandsFree, voiceRecordSignal = 0 }: ComposerProps) {
   const locale = useLocale()
+  const teamSlug = useTeamSlug()
   const S = getMessengerStrings(locale)
   const [localDraft, setLocalDraft] = useState(() => createComposerDraft(initialText))
   const [localSentHistory, setLocalSentHistory] = useState<string[]>([])
@@ -671,7 +673,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
               {f.mime?.startsWith("image/") ? (
                 <img
                   data-testid="composer-attachment-thumb"
-                  src={attachmentHref(f)}
+                  src={attachmentHref(f, teamSlug)}
                   alt={f.name}
                   className="w-6 h-6 rounded object-cover shrink-0 border border-neutral-800"
                 />
