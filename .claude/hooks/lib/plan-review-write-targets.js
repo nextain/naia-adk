@@ -80,7 +80,7 @@ function splitTopLevel(str, sep) {
 		const c = str[i];
 		if (q) {
 			cur += c;
-			if (c === "\\" && q !== "'" && i + 1 < str.length) { cur += str[++i]; continue; }
+			if (c === "\\" && i + 1 < str.length) { cur += str[++i]; continue; }
 			if (c === q) q = null;
 			continue;
 		}
@@ -165,7 +165,7 @@ function splitScriptStatements(src, opts = {}) {
 		const ch = src[i];
 		if (q) {
 			cur += ch;
-			if (ch === "\\" && q !== "'" && i + 1 < src.length) {
+			if (ch === "\\" && i + 1 < src.length) {
 				cur += src[++i];
 				continue;
 			}
@@ -247,6 +247,7 @@ function scriptWrites(text, opts = {}) {
 	const vars = new Map();
 	const dynamicBunFileVars = new Set();
 	const fsVars = new Set(["fs", "fsPromises", "promises"]);
+	const fsWriteAliases = new Map();
 	const recordPath = (p) => {
 		if (p) paths.push(p);
 		else hasUnresolvedWrite = true;
@@ -255,12 +256,41 @@ function scriptWrites(text, opts = {}) {
 	for (const rawLine of stmts) {
 		const line = rawLine.trim();
 		if (!line || (!isJs && line.startsWith("#")) || line.startsWith("//")) continue;
+		if (!isJs && /\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|\bglobals\s*\(\s*\)\s*\[/.test(line)) {
+			hasUnresolvedWrite = true;
+		}
 		const importFsM = line.match(/^import\s+(?:\*\s+as\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+from\s+["'`](?:node:)?fs(?:\/promises)?["'`]/);
 		if (importFsM) fsVars.add(importFsM[1]);
+		const importNamedFsM = line.match(/^import\s*\{([^}]+)\}\s*from\s+["'`](?:node:)?fs(?:\/promises)?["'`]/);
+		if (importNamedFsM) {
+			for (const spec of importNamedFsM[1].split(",")) {
+				const m = spec.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?$/);
+				if (m && !JS_FS_READONLY_METHODS.has(m[1])) fsWriteAliases.set(m[2] || m[1], m[1]);
+			}
+		}
+		const destructFsM = line.match(/^(?:(?:const|let|var|export)\s+)?\{([^}]+)\}\s*=\s*([\s\S]+)$/);
+		if (destructFsM) {
+			const rhs = destructFsM[2].trim();
+			const isFsRhs = /(?:require|import)\s*\(\s*["'`](?:node:)?fs(?:\/promises)?["'`]\s*\)/.test(rhs) || fsVars.has(rhs.replace(/;+$/, "").trim());
+			if (isFsRhs) {
+				for (const spec of destructFsM[1].split(",")) {
+					const m = spec.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*([A-Za-z_][A-Za-z0-9_]*))?$/);
+					if (m && !JS_FS_READONLY_METHODS.has(m[1])) fsWriteAliases.set(m[2] || m[1], m[1]);
+				}
+			}
+		}
 		const assignM = line.match(/^(?:(?:const|let|var|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(\+=|=)\s*([\s\S]+)$/);
 		if (assignM && !/^=/.test(assignM[3])) {
 			const rhs = assignM[3].replace(isJs ? /\s+\/\/.*$/ : /\s+(?:#|\/\/).*$/, "").trim();
-			if (/(?:require|import)\s*\(\s*["'`](?:node:)?fs(?:\/promises)?["'`]\s*\)/.test(rhs)) {
+			const fsPropM = rhs.match(/^(?:(?:require|import)\s*\(\s*["'`](?:node:)?fs(?:\/promises)?["'`]\s*\)|([A-Za-z_][A-Za-z0-9_]*))\s*(?:\?\.)?\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*([^\]]+)\s*\])/);
+			if (fsPropM && (!fsPropM[1] || fsVars.has(fsPropM[1]))) {
+				const propName = fsPropM[2] || evalScriptExpr((fsPropM[3] || "").trim(), vars);
+				if (propName) {
+					if (!JS_FS_READONLY_METHODS.has(propName)) fsWriteAliases.set(assignM[1], propName);
+				} else {
+					hasUnresolvedWrite = true;
+				}
+			} else if (/(?:require|import)\s*\(\s*["'`](?:node:)?fs(?:\/promises)?["'`]\s*\)/.test(rhs)) {
 				fsVars.add(assignM[1]);
 			}
 			const val = evalScriptExpr(rhs, vars);
@@ -270,7 +300,7 @@ function scriptWrites(text, opts = {}) {
 			if (/^Bun\.file\s*\(/.test(rhs) || dynamicBunFileVars.has(rhs)) dynamicBunFileVars.add(assignM[1]);
 			else dynamicBunFileVars.delete(assignM[1]);
 		}
-		const dynFsBracketRe = /(?:(require\s*\(\s*["'`](?:node:)?fs(?:\/promises)?["'`]\s*\))|([A-Za-z_][A-Za-z0-9_]*))\s*\[\s*([^\]]+)\s*\]\s*\(/g;
+		const dynFsBracketRe = /(?:(require\s*\(\s*["'`](?:node:)?fs(?:\/promises)?["'`]\s*\))|([A-Za-z_][A-Za-z0-9_]*))\s*(?:\?\.\s*)?\[\s*([^\]]+)\s*\]\s*\(/g;
 		for (const dm of line.matchAll(dynFsBracketRe)) {
 			const isReqFs = Boolean(dm[1]);
 			const recv = dm[2] || "";
@@ -287,25 +317,25 @@ function scriptWrites(text, opts = {}) {
 			const c = line[i];
 			if (c === "'" || c === '"' || c === "`") {
 				const q = c; i++;
-				while (i < line.length && line[i] !== q) { if (line[i] === "\\" && q !== "'") i++; i++; }
+				while (i < line.length && line[i] !== q) { if (line[i] === "\\") i++; i++; }
 				continue;
 			}
 			const sub = line.slice(i);
-			const hm = sub.match(/^([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*|\s*\[\s*(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*'|`[A-Za-z_][A-Za-z0-9_]*`)\s*\])*)\s*\(/);
-			const bm = !hm && c === "[" && /[)\]]$/.test(line.slice(0, i).trimEnd())
-				? sub.match(/^((?:\[\s*(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*'|`[A-Za-z_][A-Za-z0-9_]*`)\s*\]|\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)+)\s*\(/)
+			const hm = sub.match(/^([A-Za-z_][A-Za-z0-9_]*(?:\s*\??\.\s*[A-Za-z_][A-Za-z0-9_]*|\s*(?:\?\.\s*)?\[\s*(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*'|`[A-Za-z_][A-Za-z0-9_]*`)\s*\])*)\s*\(/);
+			const bm = !hm && (c === "[" || (c === "?" && line[i + 1] === ".")) && /[)\]]$/.test(line.slice(0, i).trimEnd())
+				? sub.match(/^((?:(?:\?\.\s*)?\[\s*(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*'|`[A-Za-z_][A-Za-z0-9_]*`)\s*\]|\s*\??\.\s*[A-Za-z_][A-Za-z0-9_]*)+)\s*\(/)
 				: null;
 			const m = hm || bm;
 			if (!m) continue;
 			const normalizedFn = m[1]
-				.replace(/\s*\[\s*["'`]([A-Za-z_][A-Za-z0-9_]*)["'`]\s*\]/g, ".$1")
-				.replace(/\s*\.\s*/g, ".")
+				.replace(/\s*(?:\?\.\s*)?\[\s*["'`]([A-Za-z_][A-Za-z0-9_]*)["'`]\s*\]/g, ".$1")
+				.replace(/\s*\??\.\s*/g, ".")
 				.replace(/^\./, "");
 			const open = i + m[0].length - 1;
 			let depth = 1, j = open + 1, iq = null;
 			for (; j < line.length && depth > 0; j++) {
 				const ch = line[j];
-				if (iq) { if (ch === "\\" && iq !== "'") j++; else if (ch === iq) iq = null; continue; }
+				if (iq) { if (ch === "\\") j++; else if (ch === iq) iq = null; continue; }
 				if (ch === "'" || ch === '"' || ch === "`") { iq = ch; continue; }
 				if (ch === "(") depth++;
 				else if (ch === ")") depth--;
@@ -314,7 +344,7 @@ function scriptWrites(text, opts = {}) {
 		}
 		for (const call of calls) {
 			const args = splitTopLevel(call.argsStr, ",");
-			const tailFn = call.fn.split(".").pop();
+			const tailFn = fsWriteAliases.get(call.fn) || call.fn.split(".").pop();
 			const ev = (idx) => (args[idx] ? evalScriptExpr(args[idx], vars) : null);
 			const evMode = (idx) => {
 				if (!args[idx]) return "";
@@ -670,6 +700,11 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 	for (const [p] of writtenPaths(argv, dir, command, clause.dirKnown, heredocs, new Map(), redirDir, redirDirKnown)) {
 		if (p && p !== "/dev/null") t.push({ path: p, wholeRepo: false });
 	}
+	if (Array.isArray(clause.wrapperOutputs)) {
+		for (const w of clause.wrapperOutputs) {
+			if (w && w !== "/dev/null") addRedir(w);
+		}
+	}
 	// 동적 리다이렉션(> $OUT 등) 보강
 	for (let i = 0; i < argv.length; i++) {
 		const tok = String(argv[i] || "");
@@ -911,7 +946,10 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 		if (awkW.hasUnresolvedWrite) t.push({ path: failClosedPath, wholeRepo: true });
 	}
 	if (!isTestRunnerInvocation(argv)) {
-		const interp = interpreterProgram(argv, heredocs);
+		const effectiveInterpHeredocs = Array.isArray(clause.pipedStdinBodies) && clause.pipedStdinBodies.length
+			? [...(heredocs || []), ...clause.pipedStdinBodies]
+			: heredocs;
+		const interp = interpreterProgram(argv, effectiveInterpHeredocs);
 		if (interp) {
 			const isJsInterp = !interp.py && /^(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/i.test(head);
 			let body = interp.text || "";

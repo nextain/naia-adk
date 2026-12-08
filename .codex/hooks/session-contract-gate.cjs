@@ -166,11 +166,19 @@ function contractByIdentity(contractsDir, contractId, digest, sessionId) {
 	return null;
 }
 
-function bootstrapWriteAllowed(toolName, toolInput, cwd, sessionId) {
+function bootstrapWriteAllowed(toolName, toolInput, cwd, sessionId, boundResolution = null) {
 	if (rawToolName(toolName) !== "write") return false;
 	const targetInfo = stateTarget(toolInput?.file_path || toolInput?.path, cwd);
 	const next = safeJson(toolInput?.content);
 	if (!targetInfo || !next || typeof next !== "object" || Array.isArray(next)) return false;
+	if (boundResolution && boundResolution.status === sessionContract.STATES.BOUND) {
+		if (targetInfo.kind !== "progress") return false;
+		if (!boundResolution.contract || next.contract_id !== boundResolution.contract.id || next.contract_digest !== boundResolution.contract.contract_digest) {
+			return false;
+		}
+		const boundProgressPath = path.resolve(boundResolution.projectRoot || targetInfo.projectRoot, boundResolution.contract.progress_file);
+		if (boundProgressPath !== targetInfo.target) return false;
+	}
 	const existing = readJsonFile(targetInfo.target);
 
 	if (targetInfo.kind === "contract") {
@@ -224,15 +232,15 @@ function bootstrapWriteAllowed(toolName, toolInput, cwd, sessionId) {
 	return false;
 }
 
-function bootstrapMutationAllowed(toolName, toolInput, cwd, sessionId) {
-	if (rawToolName(toolName) === "write") return bootstrapWriteAllowed(toolName, toolInput, cwd, sessionId);
+function bootstrapMutationAllowed(toolName, toolInput, cwd, sessionId, boundResolution = null) {
+	if (rawToolName(toolName) === "write") return bootstrapWriteAllowed(toolName, toolInput, cwd, sessionId, boundResolution);
 	if (rawToolName(toolName) !== "apply_patch") return false;
 	const reconstructed = reconstructSingleFilePatch(toolInput, cwd);
 	if (!reconstructed) return false;
 	return bootstrapWriteAllowed("Write", {
 		file_path: reconstructed.filePath,
 		content: reconstructed.content,
-	}, cwd, sessionId);
+	}, cwd, sessionId, boundResolution);
 }
 
 function entrypointTarget(filePath, cwd) {
@@ -261,13 +269,20 @@ function entrypointMutationOutsideHelper(toolName, toolInput, cwd) {
 		return parseDownloadOutputTargets(head, tokens.slice(1)).some((target) => entrypointTarget(target, stmtCwd));
 	});
 	if (downloadHitsEntrypoint) return true;
+	const wrapperOutputHitsEntrypoint = unwrappedStmts.some((stmt) => {
+		const { wrapperOutputs = [] } = stmt;
+		if (wrapperOutputs.some((w) => entrypointTarget(w.target, resolveChdirsCwd(cwd, w.chdirs || [])))) return true;
+		return statementMutationTargets(stmt).some((target) => entrypointTarget(target, cwd));
+	});
+	if (wrapperOutputHitsEntrypoint) return true;
 	const mentionsEntry = [...ENTRY_POINTS].some((name) =>
 		new RegExp(`(?:^|[\\s/\\\\'\">|&])+${name.replace(".", "\\.")}(?:$|[\\s\\\\'\">|&;]+)`).test(command),
 	);
 	// A redirection writes only when it lands in a file. `2>&1` and `2>/dev/null`
 	// write nothing, so the parser decides instead of any `>` character.
 	const hasUnresolved = unwrappedStmts.some((s) => s.unresolved);
-	const mutates = hasUnresolved || shellRedirectionTargets(command).length > 0 || unwrappedStmts.some((s) => shellRedirectionTargets(s.raw).length > 0) || /\b(?:sed|perl|ruby|awk|gawk|mawk|nawk|python(?:\d+(?:\.\d+)?)?|node(?:js)?|bun|deno|tsx|ts-node(?:-esm)?|php|cp|mv|install|touch|truncate|rm|tee|set-content|add-content|out-file|copy-item|move-item|remove-item|rename-item)\b/i.test(command);
+	const hasWrapperOutputs = unwrappedStmts.some((s) => Array.isArray(s.wrapperOutputs) && s.wrapperOutputs.length > 0);
+	const mutates = hasUnresolved || hasWrapperOutputs || shellRedirectionTargets(command).length > 0 || unwrappedStmts.some((s) => shellRedirectionTargets(s.raw).length > 0) || /\b(?:sed|perl|ruby|awk|gawk|mawk|nawk|python(?:\d+(?:\.\d+)?)?|node(?:js)?|bun|deno|tsx|ts-node(?:-esm)?|php|cp|mv|install|touch|truncate|rm|tee|script|time|daemonize|set-content|add-content|clear-content|out-file|copy-item|move-item|remove-item|rename-item)\b/i.test(command);
 	return mentionsEntry && mutates;
 }
 
@@ -1244,7 +1259,8 @@ function parseDownloadOutputTargets(head, args) {
 	return targets;
 }
 
-const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|__import__|importlib)\b|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|__import__|importlib)\b|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const POWERSHELL_MUTATION_ALIAS_RE = /(?:^|[\s;|&({])(?:ri|clc|sc|ac|iwr|irm|saps|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm)(?=$|[\s;|&)}])/i;
 
 function decodeDataUrlSnippet(value) {
 	const raw = String(value || "").trim();
@@ -1414,7 +1430,10 @@ function mutatingInlineScriptStatement(tokens) {
 	const inline = inlineScriptCode(tokens);
 	if (!inline) return false;
 	if (inline.opaque) return true;
-	return INLINE_SCRIPT_MUTATION_RE.test(inline.code);
+	if (INLINE_SCRIPT_MUTATION_RE.test(inline.code)) return true;
+	const head = commandHead(tokens[0]);
+	if ((head === "pwsh" || head === "powershell") && POWERSHELL_MUTATION_ALIAS_RE.test(inline.code)) return true;
+	return false;
 }
 
 function parseGnuTargetDirectoryArgs(tokens) {
@@ -1483,8 +1502,11 @@ function resolveChdirsCwd(cwd, chdirs) {
 function legacyGovernanceScanTargets(command) {
 	const allTargets = [];
 	for (const stmt of collectUnwrappedStatements(command)) {
-		const { raw, tokens, chdirs = [], redirChdirs = [] } = stmt;
+		const { raw, tokens, chdirs = [], redirChdirs = [], wrapperOutputs = [] } = stmt;
 		const targets = shellRedirectionTargets(raw).map((t) => applyChdirs(t, redirChdirs));
+		for (const w of wrapperOutputs) {
+			if (w && w.target) targets.push(applyChdirs(w.target, w.chdirs || chdirs));
+		}
 		if (tokens.length === 0) {
 			allTargets.push(...targets);
 			continue;
@@ -1509,10 +1531,17 @@ function legacyGovernanceScanTargets(command) {
 			continue;
 		}
 		if (!MUTATING_HEADS.has(head)) {
-			if (head !== "git" || statementMutationTargets(stmt).length === 0) {
-				allTargets.push(...targets);
+			if (head === "git") {
+				const gitTargets = statementMutationTargets(stmt);
+				if (gitTargets.length === 0) {
+					allTargets.push(...targets);
+					continue;
+				}
+				allTargets.push(...targets, ...gitTargets);
 				continue;
 			}
+			allTargets.push(...targets);
+			continue;
 		}
 		const argTargets = [...tokens.slice(1)];
 		if (GNU_TARGET_DIR_HEADS.has(head)) {
@@ -1692,8 +1721,11 @@ function positionalArguments(tokens) {
 	return tokens.slice(1).filter((token) => token && token !== "--" && !token.startsWith("-"));
 }
 
-function statementMutationTargets({ raw, tokens, chdirs = [], redirChdirs = [] }) {
+function statementMutationTargets({ raw, tokens, chdirs = [], redirChdirs = [], wrapperOutputs = [] }) {
 	const targets = shellRedirectionTargets(raw).map((t) => applyChdirs(t, redirChdirs));
+	for (const w of wrapperOutputs) {
+		if (w && w.target) targets.push(applyChdirs(w.target, w.chdirs || chdirs));
+	}
 	if (tokens.length === 0) return targets;
 	const head = commandHead(tokens[0]);
 	const perlIp = parsePerlInPlace(tokens);
@@ -1800,9 +1832,25 @@ function statementMutationTargets({ raw, tokens, chdirs = [], redirChdirs = [] }
 			break;
 		}
 		const subcommand = String(tokens[index] || "").toLowerCase();
+		const subArgs = tokens.slice(index + 1);
+		for (let k = 0; k < subArgs.length; k += 1) {
+			const arg = String(subArgs[k] || "");
+			if (arg === "--") break;
+			if (arg === "--output" || arg === "-o") {
+				const outFile = subArgs[k + 1];
+				if (outFile && outFile !== "/dev/null") targets.push(applyChdirs(outFile, gitChdirs));
+				k += 1;
+				continue;
+			}
+			if (arg.toLowerCase().startsWith("--output=")) {
+				const outFile = arg.slice("--output=".length);
+				if (outFile && outFile !== "/dev/null") targets.push(applyChdirs(outFile, gitChdirs));
+				continue;
+			}
+		}
 		if (subcommand === "add" || subcommand === "stage") {
 			return targets.concat(
-				tokens.slice(index + 1)
+				subArgs
 					.filter((token) => token && token !== "--" && !token.startsWith("-"))
 					.map((t) => applyChdirs(t, gitChdirs)),
 			);
@@ -2550,10 +2598,11 @@ function commandHead(token) {
 }
 
 function cleanStatementTokens(tokens) {
+	const hasWatch = tokens.some((t) => commandHead(t) === "watch");
 	const cleaned = tokens
 		.map((token) => {
 			let value = String(token || "");
-			value = value.replace(/;+$/, "");
+			if (!hasWatch) value = value.replace(/;+$/, "");
 			if (!value.includes("{")) value = value.replace(/}+$/, "");
 			return value;
 		})
@@ -2594,9 +2643,32 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 				if (Array.isArray(envAssignments)) envAssignments.push(flag);
 				continue;
 			}
-			if (head === "watch" && (flag === "-x" || flag === "--exec")) {
+			if (head === "watch" && (flag === "-x" || flag === "--exec" || /^-(?!-)[A-Za-z]*x[A-Za-z]*$/.test(flag))) {
 				watchExec = true;
 				continue;
+			}
+			if (head === "time") {
+				if ((flag === "-o" || flag === "--output") && rest.length) {
+					const outTarget = rest.shift();
+					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+					}
+					continue;
+				}
+				if (flag.startsWith("--output=")) {
+					const outTarget = flag.slice("--output=".length);
+					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+					}
+					continue;
+				}
+				if (/^-o.+$/.test(flag)) {
+					const outTarget = flag.slice(2);
+					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+					}
+					continue;
+				}
 			}
 			if (head === "env") {
 				if (flag === "-C" || flag === "--chdir") {
@@ -2690,24 +2762,65 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 				}
 			}
 			if (head === "script") {
-				const scriptShortCmd = flag.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
-				if (scriptShortCmd || flag === "--command") {
-					const cmdArg = (scriptShortCmd && scriptShortCmd[1]) ? scriptShortCmd[1] : rest.shift();
-					if (cmdArg) {
-						scriptCommandHandled = true;
-						if (meta && Array.isArray(meta.subCommands)) {
-							meta.subCommands.push(cmdArg);
-							rest = [];
-						} else {
-							rest = shellTokens(cmdArg);
-						}
+				const scriptLogFlags = new Set(["-o", "-O", "-B", "-T", "-t", "--log-out", "--log-in", "--log-io", "--log-timing", "--timing"]);
+				const eqIdx = flag.indexOf("=");
+				if (eqIdx > 0 && scriptLogFlags.has(flag.slice(0, eqIdx))) {
+					const outTarget = flag.slice(eqIdx + 1);
+					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
 					}
-					break;
+					continue;
 				}
-				if (flag.startsWith("--command=")) {
-					const cmdArg = flag.slice("--command=".length);
+				if (scriptLogFlags.has(flag)) {
+					const outTarget = rest.shift();
+					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+					}
+					continue;
+				}
+				const shortLogM = flag.match(/^-(?:o|O|B|T|t)(.+)$/);
+				if (shortLogM) {
+					const outTarget = shortLogM[1];
+					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+					}
+					continue;
+				}
+				const scriptShortCmd = flag.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+				if (scriptShortCmd || flag === "--command" || flag.startsWith("--command=")) {
+					const cmdArg = flag.startsWith("--command=")
+						? flag.slice("--command=".length)
+						: ((scriptShortCmd && scriptShortCmd[1]) ? scriptShortCmd[1] : rest.shift());
 					if (cmdArg) {
 						scriptCommandHandled = true;
+						// Scan remaining script flags/positional typescript file after -c
+						let afterDash = false;
+						while (rest.length) {
+							const rem = rest.shift();
+							if (!afterDash && rem === "--") { afterDash = true; continue; }
+							if (!afterDash && rem.startsWith("-")) {
+								const remEq = rem.indexOf("=");
+								if (remEq > 0 && scriptLogFlags.has(rem.slice(0, remEq))) {
+									const v = rem.slice(remEq + 1);
+									if (v && v !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+										meta.wrapperOutputs.push({ target: v, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+									}
+									continue;
+								}
+								if (scriptLogFlags.has(rem)) {
+									const v = rest.shift();
+									if (v && v !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+										meta.wrapperOutputs.push({ target: v, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+									}
+									continue;
+								}
+								if (wrapperFlagTakesValue("script", rem) && rest.length) rest.shift();
+								continue;
+							}
+							if (rem && rem !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+								meta.wrapperOutputs.push({ target: rem, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+							}
+						}
 						if (meta && Array.isArray(meta.subCommands)) {
 							meta.subCommands.push(cmdArg);
 							rest = [];
@@ -2731,6 +2844,21 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 				if (flag === "-c" && rest.length) {
 					const dirArg = rest.shift();
 					if (dirArg && Array.isArray(chdirs)) chdirs.push(dirArg);
+					continue;
+				}
+				if ((flag === "-o" || flag === "-e" || flag === "-l" || flag === "-p") && rest.length) {
+					const outTarget = rest.shift();
+					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+					}
+					continue;
+				}
+				const dOutM = flag.match(/^-[oelp](.+)$/);
+				if (dOutM) {
+					const outTarget = dOutM[1];
+					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+					}
 					continue;
 				}
 			}
@@ -2785,20 +2913,18 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 			break;
 		}
 		if (head === "watch" && !watchExec && rest.length > 0) {
-			if (rest.length === 1) {
-				const cmdArg = rest[0];
-				if (meta && Array.isArray(meta.subCommands)) {
-					meta.subCommands.push(cmdArg);
+			const joined = rest.join(" ");
+			if (meta && Array.isArray(meta.subCommands)) {
+				meta.subCommands.push(joined);
+				if (rest.length === 1) {
 					rest = [];
-				} else {
-					rest = shellTokens(cmdArg);
+					break;
 				}
+			} else {
+				rest = shellTokens(joined);
 				break;
 			}
-			if (meta && Array.isArray(meta.subCommands) && rest.some((t) => /^(?:;|&&|\|\||\|)$/.test(t))) {
-				meta.subCommands.push(rest.join(" "));
-			}
-			// Preserve multiple argv tokens directly so inner quotes (e.g. `watch -n 1 sh -c "fly deploy"`) are never lost.
+			// Preserve multiple argv tokens directly so inner quotes (e.g. `watch -n 1 sh -c "fly deploy"`) are also checked.
 			continue;
 		}
 		if (head === "flock" && !flockCommandHandled && rest.length > 1) {
@@ -2944,7 +3070,7 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 		const wrapperHeads = [];
 		const localChdirs = [];
 		const envAssignments = [];
-		const unwrapMeta = { unresolved: false, subCommands: [] };
+		const unwrapMeta = { unresolved: false, subCommands: [], wrapperOutputs: [] };
 		const tokens = unwrapStatement(shellTokens(raw), wrapperHeads, localChdirs, envAssignments, unwrapMeta);
 		const chdirs = [...currentChdirs, ...localChdirs];
 		const redirChdirs = [...currentChdirs];
@@ -2967,7 +3093,11 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 		const launcherBlocked = tokens.length > 0 && FAIL_CLOSED_LAUNCHERS.has(head);
 		const depthExceeded = depth >= 4 && Boolean(subs.length > 0 || program || hereProgram || evalBody || unwrapMeta.subCommands.length > 0);
 		const unresolved = unwrapMeta.unresolved || shellReadsStdin(raw, tokens) || depthExceeded || xargsMutating || findExecOrWrite || launcherBlocked;
-		results.push({ raw, tokens, unwrapped, head, wrapperHeads, chdirs, redirChdirs, chdir, envAssignments, unresolved });
+		const wrapperOutputs = unwrapMeta.wrapperOutputs.map((w) => ({
+			target: w.target,
+			chdirs: [...currentChdirs, ...(w.chdirs || [])],
+		}));
+		results.push({ raw, tokens, unwrapped, head, wrapperHeads, chdirs, redirChdirs, chdir, envAssignments, unresolved, wrapperOutputs });
 		if (depth < 4) {
 			for (const sub of subs) {
 				results.push(...collectUnwrappedStatements(sub, depth + 1, currentChdirs));
@@ -4032,9 +4162,12 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 	}
 
 	const resolution = resolveSessionContract({ cwd: rootCwd, sessionId });
-	// A derived worker already has a verified, parent-owned contract. It must
-	// never replace that authority by bootstrapping an explicit child contract.
-	if (resolution.reason !== "derived_delegation_verified" && bootstrapMutationAllowed(toolName, toolInput, cwd, sessionId)) return deferredDeployBlock;
+	// A derived worker already has a verified, parent-owned contract. An already-BOUND
+	// session must never use bootstrap to create a new contract, rebind .session-map.json,
+	// or bypass baseline/scope gates.
+	if (resolution.status !== sessionContract.STATES.BOUND &&
+		resolution.reason !== "derived_delegation_verified" &&
+		bootstrapMutationAllowed(toolName, toolInput, cwd, sessionId)) return deferredDeployBlock;
 	if (resolution.status !== sessionContract.STATES.BOUND && unboundOrdinaryMutationAllowed(toolName, toolInput, cwd)) return deferredDeployBlock;
 	if (resolution.status !== sessionContract.STATES.BOUND &&
 		resolution.reason !== "derived_delegation_verified" &&
@@ -4080,6 +4213,10 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 					}
 				}
 			}
+			// After baseline is satisfied, a bound non-derived session may update its own
+			// bound contract's progress file (e.g. valid orchestrator fallback evidence),
+			// but never create a new contract or rebind .session-map.json.
+			if (bootstrapMutationAllowed(toolName, toolInput, cwd, sessionId, resolution)) return deferredDeployBlock;
 		}
 		const directAccess = sessionContract.orchestratorFallbackAccess(resolution.contract, resolution.progress);
 		if (normalizedToolName(toolName) === "file-mutation") {

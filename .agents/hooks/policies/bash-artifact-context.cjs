@@ -457,8 +457,19 @@ function matchArtifactToken(token, artifactExts) {
 	if (eqIdx >= 0) candidates.push(token.slice(eqIdx + 1));
 	const redirMatch = token.match(/^(?:\d*>>?|\&>>?)(.+)$/);
 	if (redirMatch) candidates.push(redirMatch[1]);
-	for (const part of token.split(/[\s'"()`,;:=<>[\]{}|&]+/)) {
-		if (part) candidates.push(part);
+	// Fold adjacent quoted string concatenations like `'out' + '.nva'` or `'o'+'ut'+'.nva'`
+	// so inline scripts cannot split an artifact extension across string literals.
+	let folded = token;
+	for (let pass = 0; pass < 4; pass++) {
+		const next = folded.replace(/(['"`])([^'"`]*?)\1\s*\+\s*(['"`])([^'"`]*?)\3/g, "'$2$4'");
+		if (next === folded) break;
+		folded = next;
+	}
+	const sources = folded !== token ? [token, folded] : [token];
+	for (const src of sources) {
+		for (const part of src.split(/[\s'"()`,;:=<>[\]{}|&]+/)) {
+			if (part) candidates.push(part);
+		}
 	}
 
 	for (const raw of candidates) {
@@ -469,6 +480,15 @@ function matchArtifactToken(token, artifactExts) {
 			if (lower.length > ext.length && lower.endsWith(ext)) {
 				return cleaned;
 			}
+		}
+	}
+	// Also detect variable + bare extension concatenation (e.g. `name + '.nva'` or `` `${name}.nva` ``).
+	const concatExtRe = /(?:\+\s*['"`]|`[^`]*\$\{[^}]+\})(\.[a-z0-9]+)/gi;
+	let cm;
+	while ((cm = concatExtRe.exec(token)) !== null) {
+		const extLower = cm[1].toLowerCase();
+		for (const ext of artifactExts) {
+			if (extLower === ext) return `<concat>${ext}`;
 		}
 	}
 	return null;
