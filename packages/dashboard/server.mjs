@@ -138,8 +138,14 @@ export function buildProxyHeaders(req, socket, proxySecret, apiPort, envOrIdenti
   const outHeaders = {}
   for (const [key, val] of Object.entries(req.headers || {})) {
     const lower = key.toLowerCase()
-    // x-naia-* 는 이 대시보드만 붙인다. cf-access-* 는 서명 없는 신원 머리글이라 API 로 넘기지 않는다.
-    if (lower.startsWith("x-naia-") || lower.startsWith("cf-access-") || lower === GATE_ACCOUNT_HEADER) {
+    // x-naia-* 는 이 대시보드만 붙인다. cf-access-* 와 x-ax-caller/agent-groups 는 외부 위조 차단 대상이라 API 로 넘기지 않는다.
+    if (
+      lower.startsWith("x-naia-") ||
+      lower.startsWith("cf-access-") ||
+      lower === GATE_ACCOUNT_HEADER ||
+      lower === "x-ax-caller-groups" ||
+      lower === "x-ax-agent-groups"
+    ) {
       continue
     }
     // 공개 모드: 접근 제어 쿠키(CF_Authorization)는 API 에 필요 없다.

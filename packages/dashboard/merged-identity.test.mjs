@@ -58,4 +58,20 @@ describe("합친 입구: 메신저 게이트와 일정 신원 가드", () => {
     assert.equal(seen.next["x-ax-account-key"], undefined)
     assert.ok(!isGateVerifiedHeaders(seen.next, env))
   })
+
+  it("포털 문서함(/api/portal, /api/portal/doc, /api/portal/search)도 게이트 검증 신원을 전달하고 위조는 제거한다", async () => {
+    const gate = { "x-naia-gate-secret": secret, "x-ax-account-key": "luke" }
+    for (const p of ["/api/portal", "/api/portal/doc?source=adk&path=strategy/plan.md", "/api/portal/search?q=test"]) {
+      assert.equal(await get(p, gate), 200)
+      assert.equal(seen.api["x-ax-account-key"], "luke")
+      assert.equal(seen.api["x-naia-gate-verified"], "1")
+      assert.equal(seen.api["x-naia-gate-secret"], undefined)
+    }
+    const forged = { "x-ax-account-key": "luke", "x-naia-gate-verified": "1", "x-ax-caller-groups": "strategy", "x-ax-agent-groups": "strategy" }
+    assert.equal(await get("/api/portal", forged), 200)
+    assert.equal(seen.api["x-ax-account-key"], undefined)
+    assert.equal(seen.api["x-naia-gate-verified"], undefined)
+    assert.equal(seen.api["x-ax-caller-groups"], undefined)
+    assert.equal(seen.api["x-ax-agent-groups"], undefined)
+  })
 })

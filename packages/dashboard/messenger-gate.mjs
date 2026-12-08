@@ -39,8 +39,26 @@ function isTeamsPath(url) {
   return pathname === "/api/portal/teams" || pathname.startsWith("/api/portal/teams/")
 }
 
+// 포털 문서함(/api/portal 및 하위 문서·검색·텍스트·에셋·폴더·생성)도 격리(restricted)
+// 그룹 RBAC 판정에 검증된 로그인 계정(x-ax-account-key)이 필요하다.
+function isPortalDocsPath(url) {
+  if (typeof url !== "string") return false
+  const pathname = url.split("?")[0].replace(/\/+$/, "") || "/"
+  return (
+    pathname === "/api/portal" ||
+    pathname === "/api/portal/doc" ||
+    pathname === "/api/portal/doc/create" ||
+    pathname === "/api/portal/doc-assets" ||
+    pathname === "/api/portal/docs" ||
+    pathname === "/api/portal/text" ||
+    pathname === "/api/portal/search" ||
+    pathname === "/api/portal/asset" ||
+    pathname === "/api/portal/folder"
+  )
+}
+
 function isIdentityForwardPath(url) {
-  return isMessengerApiPath(url) || isDecisionsPath(url) || isTeamsPath(url)
+  return isMessengerApiPath(url) || isDecisionsPath(url) || isTeamsPath(url) || isPortalDocsPath(url)
 }
 
 /**
