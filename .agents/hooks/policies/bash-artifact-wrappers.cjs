@@ -8,7 +8,7 @@ function isShellBin(base) {
 }
 
 const PYTHON_BIN_RE = /^(?:python(?:\d+(?:\.\d+)*)?|py|pypy3?)$/i;
-const NODE_BIN_RE = /^(?:node|nodejs|tsx|ts-node|bun)$/i;
+const NODE_BIN_RE = /^(?:node|nodejs|tsx|ts-node|ts-node-esm|bun)$/i;
 const OTHER_SCRIPT_BIN_RE = /^(?:ruby|perl|php|rscript|pwsh|powershell)$/i;
 const DIRECT_SCRIPT_EXT_RE = /\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|tsx|rb|pl|ps1)$/i;
 

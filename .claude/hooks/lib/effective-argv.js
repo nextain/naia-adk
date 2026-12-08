@@ -36,6 +36,11 @@ function parseShellClauses(command) {
 		let q = "", n = from;
 		for (; n < text.length; n++) {
 			const c = text[n];
+			if (q === "$'") {
+				if (c === "\\") { n++; continue; }
+				if (c === "'") q = "";
+				continue;
+			}
 			if (c === "\\" && q !== "'") { n++; continue; }
 			if (q === "'") { if (c === q) q = ""; continue; }
 			if (!q && closing && c === closing) return n;
@@ -45,6 +50,7 @@ function parseShellClauses(command) {
 			}
 			if (q) { if (c === q) q = ""; continue; }
 			if (closing && c === closing) return n;
+			if (c === "$" && text[n + 1] === "'") { q = "$'"; n++; continue; }
 			if (c === "'" || c === '"') { q = c; continue; }
 			if (closing && c === "(") { n = wordEnd(n + 1, ")"); continue; }
 			if (!closing && /[\s;&|()]/.test(c)) break;
@@ -69,8 +75,14 @@ function parseShellClauses(command) {
 			let hdStart = i;
 			while (hdStart < text.length && text[hdStart] >= "0" && text[hdStart] <= "9") hdStart++;
 			const hd = parseHeredocStart(text, hdStart);
-			if (hd) heredocs.push({ strip: hd.strip, delim: hd.delim });
-			i = wordEnd(i); if (i === start) i++; lex.push({start,end:i,value:text.slice(start,i),op:false});
+			if (hd) {
+				heredocs.push({ strip: hd.strip, delim: hd.delim });
+				i = hd.end;
+			} else {
+				i = wordEnd(i);
+			}
+			if (i === start) i++;
+			lex.push({start,end:i,value:text.slice(start,i),op:false});
 		}
 	}
 	const spans = [], cases = [];
@@ -1269,18 +1281,46 @@ function inlineCodeArg(head, a, next) {
 const NODE_VALUE_FLAGS = new Set([
 	"--redirect-warnings", "--input-type", "--conditions", "-C", "--env-file", "--env-file-if-exists",
 	"--openssl-config", "--import", "--loader", "--experimental-loader", "-r", "--require",
-	"--title", "--max-old-space-size", "--max-old-space-size-percentage", "--diagnostic-dir", "--heapsnapshot-signal",
-	"--heapsnapshot-near-heap-limit", "--dns-result-order", "--tls-cipher-list",
+	"--title", "--max-old-space-size", "--max-old-space-size-percentage", "--max-semi-space-size",
+	"--diagnostic-dir", "--heapsnapshot-signal", "--heapsnapshot-near-heap-limit",
+	"--dns-result-order", "--tls-cipher-list", "--tls-keylog",
 	"--report-dir", "--report-directory", "--report-filename", "--report-signal", "--icu-data-dir",
 	"--disable-warning", "--disable-proto", "--inspect-port", "--inspect-brk", "--inspect-wait",
+	"--debug-port", "--inspect-publish-uid",
 	"--cpu-prof-dir", "--cpu-prof-name", "--cpu-prof-interval",
 	"--heap-prof-dir", "--heap-prof-name", "--heap-prof-interval", "--experimental-policy", "--policy-integrity",
 	"--preload", "--max-http-header-size", "--secure-heap", "--secure-heap-min",
-	"--unhandled-rejections", "--v8-pool-size", "--tls-keylog", "--use-largepages",
+	"--unhandled-rejections", "--v8-pool-size", "--use-largepages",
 	"--trace-event-categories", "--trace-event-file-pattern", "--experimental-specifier-resolution",
 	"--watch-path", "--watch-kill-signal", "--test-timeout", "--test-shard", "--test-concurrency",
-	"--test-name-pattern", "--test-reporter", "--test-reporter-destination",
+	"--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination",
+	"--test-coverage-branches", "--test-coverage-functions", "--test-coverage-lines",
+	"--test-coverage-include", "--test-coverage-exclude", "--test-rerun-failures",
+	"--localstorage-file", "--experimental-default-type",
+	"--allow-fs-read", "--allow-fs-write", "--build-snapshot-config",
+	"--experimental-config-file", "--experimental-sea-config", "--experimental-test-isolation",
+	"--network-family-autoselection-attempt-timeout", "--run", "--snapshot-blob",
+	"--trace-require-module",
 ]);
+const NODE_KNOWN_BOOL_FLAGS = new Set([
+	"--no-warnings", "--experimental-strip-types", "--experimental-transform-types",
+	"--enable-source-maps", "--no-deprecation", "--throw-deprecation", "--trace-deprecation",
+	"--trace-warnings", "--trace-uncaught", "--preserve-symlinks", "--preserve-symlinks-main",
+	"--no-addons", "--frozen-intrinsics", "--expose-gc", "--no-experimental-fetch",
+	"--experimental-vm-modules", "--experimental-websocket", "--experimental-sqlite",
+	"--experimental-webstorage", "--experimental-permission", "--permission",
+	"--watch", "--watch-preserve-output", "--test", "--test-only", "--test-force-exit",
+	"--test-update-snapshots", "--experimental-test-coverage", "--inspect", "--cpu-prof", "--heap-prof",
+	"--zero-fill-buffers", "--pending-deprecation", "--disallow-code-generation-from-strings",
+	"--no-global-search-paths", "--use-openssl-ca", "--use-bundled-ca", "--use-system-ca",
+]);
+const SAFE_NODE_ENTRYPOINT_VALUE_FLAGS = new Set([
+	"--input-type", "-C", "--conditions", "--env-file", "--env-file-if-exists",
+]);
+const SAFE_NODE_ENTRYPOINT_BOOL_FLAGS = new Set([
+	"--no-warnings", "--experimental-strip-types", "--experimental-transform-types", "--enable-source-maps",
+]);
+const SAFE_NODE_ENTRYPOINT_EQ_RE = /^(?:--input-type|--conditions|--env-file|--env-file-if-exists)=/;
 const PYTHON_VALUE_FLAGS = new Set([
 	"-W", "-X", "-Q", "--check-hash-based-pycs",
 ]);
@@ -1368,7 +1408,32 @@ function extractEnvPreloads(assigns) {
 			if (parsed.unbalanced) unresolved = true;
 			const toks = parsed.flatMap((c) => Array.from(c));
 			for (const tok of toks) {
-				if (/^-[MmIeE]/.test(tok)) unresolved = true;
+				if (/^-(?!-)[A-Za-z0-9]*[MmIeE]/.test(tok)) unresolved = true;
+			}
+		} else if (key === "RUBYOPT") {
+			const parsed = rawShellClauses(val);
+			if (parsed.unbalanced) unresolved = true;
+			const toks = parsed.flatMap((c) => Array.from(c));
+			for (let k = 0; k < toks.length; k++) {
+				const tok = toks[k];
+				const reqEq = tok.match(/^--require=(.+)$/);
+				if (reqEq) {
+					preloads.push({ file: reqEq[1] });
+					continue;
+				}
+				if (tok === "-r" || tok === "--require") {
+					if (k + 1 < toks.length) preloads.push({ file: toks[++k] });
+					else unresolved = true;
+					continue;
+				}
+				const shortReq = tok.match(/^-(?!-)[A-Za-z0-9]*r(.+)$/);
+				if (shortReq) {
+					preloads.push({ file: shortReq[1] });
+					continue;
+				}
+				if (/^-(?!-)[A-Za-z0-9]*[reI]/.test(tok) || /^(?:--eval|--include)(?:=|$)/.test(tok)) {
+					unresolved = true;
+				}
 			}
 		} else if (key === "PYTHONSTARTUP") {
 			preloads.push({ file: val });
@@ -1467,6 +1532,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 	let firstFile = null;
 	let prevOption = false;
 	const inlineSnippets = [];
+	const SCRIPT_EXT_RE = /\.(?:[cm]?js|[cm]?ts|jsx|tsx|py|rb|pl|pm|php)$/i;
 	for (; i < argv.length; i++) {
 		const a = argv[i];
 		const r = redirectSpan(argv, i);
@@ -1504,6 +1570,8 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			if (valueFlags.has(a)) {
 				i++;
 				prevOption = false;
+			} else if (isJsRuntime && NODE_KNOWN_BOOL_FLAGS.has(a)) {
+				prevOption = false;
 			} else {
 				prevOption = !a.includes("=");
 			}
@@ -1515,7 +1583,16 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			prevOption = false;
 			continue;
 		}
-		if (firstFile) continue;
+		if (firstFile) {
+			// Structural defense: an unlisted --flag may have consumed `firstFile` as its value,
+			// making `a` the real script. Inspect `a` as well when it looks like a script.
+			if (!SCRIPT_EXT_RE.test(firstFile) && SCRIPT_EXT_RE.test(a)) {
+				firstFile = a;
+			} else if (SCRIPT_EXT_RE.test(a)) {
+				preloads.push({ file: a });
+			}
+			continue;
+		}
 		return withPreloads({ file: a });
 	}
 	if (inlineSnippets.length) return withPreloads({ text: inlineSnippets.join("\n") });
@@ -2378,7 +2455,7 @@ function scanSubstEnd(s, from, close) {
 			q = c;
 			continue;
 		}
-		if (c === "#" && (k === from || /\s/.test(s[k - 1]))) {
+		if (c === "#" && (k === from || /[\s;&|(]/.test(s[k - 1]))) {
 			const nl = s.indexOf("\n", k);
 			if (nl < 0) return -1;
 			k = nl - 1;
@@ -2583,6 +2660,11 @@ function splitClausesWithAsync(command) {
 			const from = ch === "`" ? i + 1 : i + 2;
 			const end = scanSubstEnd(s, from, ch === "`" ? "`" : ")");
 			if (end < 0) {
+				clauses.unbalanced = true;
+				if (!arith) {
+					const kind = ch === "`" ? "``" : ch === "$" ? "$()" : `${ch}()`;
+					(tokens.subs = tokens.subs || []).push({ body: s.slice(from), kind });
+				}
 				token += s.slice(i);
 				i = s.length;
 				continue;
@@ -2624,7 +2706,7 @@ function splitClausesWithAsync(command) {
 					tokens.scope = currentScopePath();
 					tokens.pipelineId = pipelineId;
 				}
-				heredocs.push({ delim: hd.delim, strip: hd.strip, targetClause: tokens });
+				heredocs.push({ delim: hd.delim, strip: hd.strip, quoted: hd.quoted, targetClause: tokens });
 				token += "<<" + (hd.strip ? "-" : "") + hd.delim;
 				tokenEndsWithRawRedir = null;
 				i = hd.end - 1;
@@ -2638,7 +2720,7 @@ function splitClausesWithAsync(command) {
 			nextPiped = false;
 			lastClosedScope = null;
 			while (heredocs.length) {
-				const { delim, strip, targetClause } = heredocs.shift();
+				const { delim, strip, quoted, targetClause } = heredocs.shift();
 				const lines = [];
 				for (;;) {
 					const end = s.indexOf("\n", i + 1);
@@ -2650,7 +2732,26 @@ function splitClausesWithAsync(command) {
 				}
 				const owner = targetClause && targetClause.length ? targetClause : activeClause;
 				if (owner) {
-					(owner.heredocs = owner.heredocs || []).push(lines.join("\n"));
+					const bodyText = lines.join("\n");
+					(owner.heredocs = owner.heredocs || []).push(bodyText);
+					if (!quoted) {
+						for (let k = 0; k < bodyText.length; k++) {
+							const c = bodyText[k];
+							if (c === "\\") { k++; continue; }
+							if (c !== "`" && !(c === "$" && bodyText[k + 1] === "(")) continue;
+							const arith = c === "$" && bodyText[k + 2] === "(";
+							const from = c === "`" ? k + 1 : k + 2;
+							const subEnd = scanSubstEnd(bodyText, from, c === "`" ? "`" : ")");
+							const kind = c === "`" ? "``" : "$()";
+							if (subEnd < 0) {
+								clauses.unbalanced = true;
+								if (!arith) (owner.subs = owner.subs || []).push({ body: bodyText.slice(from), kind });
+								break;
+							}
+							if (!arith) (owner.subs = owner.subs || []).push({ body: bodyText.slice(from, subEnd), kind });
+							k = subEnd;
+						}
+					}
 				}
 			}
 			continue;
@@ -2924,27 +3025,23 @@ function isAllowedStandardEntrypoint(argv, cwd, adapterCtx, assigns = []) {
 	if (isConfiguredAdapterPath(argv[0], cwd, adapterCtx.allowed)) return true;
 
 	if (/^(?:node|nodejs)(?:\.exe)?$/.test(headBase)) {
-		for (let j = 1; j < argv.length; j++) {
-			const tok = argv[j];
-			if (tok === "--") break;
-			if (INTERP_PRELOAD_FLAGS.has(tok) || INTERP_PRELOAD_EQ_RE.test(tok)) return false;
-			if (/^(?:-[A-Za-z]*[ep]|--eval(?:=.*)?|--print(?:=.*)?)$/.test(tok)) return false;
-		}
 		let k = 1;
 		while (k < argv.length && argv[k].startsWith("-")) {
-			if (INTERP_PRELOAD_FLAGS.has(argv[k]) || INTERP_PRELOAD_EQ_RE.test(argv[k])) {
-				return false;
-			}
-			if (NODE_VALUE_FLAGS.has(argv[k])) {
-				k += 2;
-				continue;
-			}
-			if (/^(?:-e|--eval|-p|--print)$/.test(argv[k])) return false;
-			if (argv[k] === "--") {
+			const tok = argv[k];
+			if (tok === "--") {
 				k++;
 				break;
 			}
-			k++;
+			if (SAFE_NODE_ENTRYPOINT_VALUE_FLAGS.has(tok)) {
+				k += 2;
+				continue;
+			}
+			if (SAFE_NODE_ENTRYPOINT_BOOL_FLAGS.has(tok) || SAFE_NODE_ENTRYPOINT_EQ_RE.test(tok)) {
+				k++;
+				continue;
+			}
+			// Structural defense: reject any unknown or unsafe Node flag before the standard entrypoint.
+			return false;
 		}
 		if (k < argv.length && isSpawnWorkerPath(argv[k], cwd, adapterCtx.repoRoot)) {
 			return true;
@@ -2993,25 +3090,47 @@ function unwrapWorkerLauncherArgv(argv) {
 		if (/^(?:node|nodejs|bun)(?:\.exe)?$/.test(head)) {
 			const valSet = head === "bun" ? BUN_VALUE_FLAGS : NODE_VALUE_FLAGS;
 			let k = 1;
+			let sawUnknownFlag = false;
 			while (k < cur.length && cur[k].startsWith("-")) {
 				if (INTERP_PRELOAD_FLAGS.has(cur[k]) || INTERP_PRELOAD_EQ_RE.test(cur[k])) return cur;
 				if (valSet.has(cur[k])) k += 2;
 				else if (/^(?:-e|--eval|-p|--print|--test)$/.test(cur[k])) return cur;
 				else if (cur[k] === "--") { k++; break; }
-				else k++;
+				else {
+					if (!cur[k].includes("=") && !(head !== "bun" && NODE_KNOWN_BOOL_FLAGS.has(cur[k]))) {
+						sawUnknownFlag = true;
+					}
+					k++;
+				}
 			}
 			if (k < cur.length) {
-				const scriptWord = String(cur[k] || "");
+				let scriptIdx = k;
+				const isWorkerEntry = (idx) => {
+					const w = String(cur[idx] || "");
+					const b = path.basename(w).toLowerCase();
+					if (b === "cli.mjs" && /worker-runner/.test(w.replace(/\\/g, "/")) && cur[idx + 1] === "run") return true;
+					return /^(?:agy|codex|claude|muse|opencode|gemini|pi)(?:\.(?:cmd|exe|js|mjs|cjs))?$/.test(b);
+				};
+				if (sawUnknownFlag && !isWorkerEntry(scriptIdx)) {
+					for (let m = scriptIdx + 1; m < cur.length; m++) {
+						if (cur[m] === "--") break;
+						if (isWorkerEntry(m)) {
+							scriptIdx = m;
+							break;
+						}
+					}
+				}
+				const scriptWord = String(cur[scriptIdx] || "");
 				const scriptBase = path.basename(scriptWord).toLowerCase();
-				if (scriptBase === "cli.mjs" && /worker-runner/.test(scriptWord.replace(/\\/g, "/")) && cur[k + 1] === "run") {
-					const dashDash = cur.indexOf("--", k + 2);
+				if (scriptBase === "cli.mjs" && /worker-runner/.test(scriptWord.replace(/\\/g, "/")) && cur[scriptIdx + 1] === "run") {
+					const dashDash = cur.indexOf("--", scriptIdx + 2);
 					if (dashDash >= 0 && dashDash + 1 < cur.length) {
 						const inner = detectDirectWorkerCli(cur.slice(dashDash + 1));
 						if (inner) return cur.slice(dashDash + 1);
 					}
 					return ["worker-runner/cli.mjs", "run"];
 				}
-				cur = cur.slice(k);
+				cur = cur.slice(scriptIdx);
 				continue;
 			}
 		}
@@ -3370,8 +3489,20 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			detach = detach || "daemonize";
 			i++;
 			while (i < tokens.length && tokens[i].startsWith("-")) {
-				if (tokens[i] === "--") { i++; break; }
-				if (/^-(?:c|e|o|p|l|u|E)$/.test(tokens[i])) i += 2;
+				const f = tokens[i];
+				if (f === "--") { i++; break; }
+				if (f === "-E" && tokens[i + 1]) {
+					if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i + 1])) assigns.push(tokens[i + 1]);
+					i += 2;
+					continue;
+				}
+				if (f.startsWith("-E") && f.length > 2) {
+					const val = f.slice(2);
+					if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(val)) assigns.push(val);
+					i++;
+					continue;
+				}
+				if (/^-(?:c|e|o|p|l|u)$/.test(f)) i += 2;
 				else i++;
 			}
 			continue;
@@ -3447,7 +3578,24 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			while (i < tokens.length && tokens[i].startsWith("-")) {
 				const f = tokens[i];
 				if (f === "--") { i++; break; }
-				if (/^(?:-u|--unit|-p|--property|-E|--setenv|-M|--machine|-H|--host|--slice|--description|--working-directory|--uid|--gid|--nice|--service-type|--timer-property|--on-active|--on-boot|--on-startup|--on-unit-active|--on-unit-inactive|--on-calendar|--accuracy-sec|--randomized-delay-sec)$/.test(f)) {
+				if ((f === "-E" || f === "--setenv") && tokens[i + 1]) {
+					if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i + 1])) assigns.push(tokens[i + 1]);
+					i += 2;
+					continue;
+				}
+				if (f.startsWith("--setenv=")) {
+					const val = f.slice("--setenv=".length);
+					if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(val)) assigns.push(val);
+					i++;
+					continue;
+				}
+				if (f.startsWith("-E") && f.length > 2) {
+					const val = f.slice(2);
+					if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(val)) assigns.push(val);
+					i++;
+					continue;
+				}
+				if (/^(?:-u|--unit|-p|--property|-M|--machine|-H|--host|--slice|--description|--working-directory|--uid|--gid|--nice|--service-type|--timer-property|--on-active|--on-boot|--on-startup|--on-unit-active|--on-unit-inactive|--on-calendar|--accuracy-sec|--randomized-delay-sec)$/.test(f)) {
 					i += 2;
 					continue;
 				}
@@ -3749,12 +3897,29 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 	const adapterCtx = opts._adapterCtx || resolveAllowedAdapterPaths(currentCwd, env, opts);
 	const clauses = splitClausesWithAsync(command);
 
-	const recurse = (subCommand, subDetach, subCwd = currentCwd, nextSeen = seenScripts) =>
+	const inheritedAssigns = Array.isArray(opts.inheritedAssigns) ? opts.inheritedAssigns.slice() : [];
+	const trackedEnvAssigns = inheritedAssigns.slice();
+	const TRACKED_PRELOAD_ENV_RE = /^(?:NODE_OPTIONS|BUN_OPTIONS|DENO_ARGS|PERL5OPT|PYTHONSTARTUP|RUBYOPT)=/;
+	const setTrackedAssign = (entry) => {
+		const eq = entry.indexOf("=");
+		if (eq <= 0) return;
+		const key = entry.slice(0, eq);
+		const idx = trackedEnvAssigns.findIndex((item) => item.startsWith(`${key}=`));
+		if (idx >= 0) trackedEnvAssigns[idx] = entry;
+		else trackedEnvAssigns.push(entry);
+	};
+	const unsetTrackedKey = (key) => {
+		const idx = trackedEnvAssigns.findIndex((item) => item.startsWith(`${key}=`));
+		if (idx >= 0) trackedEnvAssigns.splice(idx, 1);
+	};
+
+	const recurse = (subCommand, subDetach, subCwd = currentCwd, nextSeen = seenScripts, subAssigns = trackedEnvAssigns) =>
 		checkDetachedWorkerCommand(subCommand, {
 			...opts,
 			cwd: subCwd,
 			env,
 			inheritedDetach: subDetach,
+			inheritedAssigns: subAssigns,
 			depth: depth + 1,
 			seenScripts: nextSeen,
 			_adapterCtx: adapterCtx,
@@ -3777,6 +3942,23 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			continue;
 		}
 
+		if (tokens[0] === "export" || ((tokens[0] === "declare" || tokens[0] === "typeset") && tokens.some((t) => /^-[A-Za-z]*x/.test(t)))) {
+			for (let k = 1; k < tokens.length; k++) {
+				const tok = tokens[k];
+				if (tok === "--" || tok.startsWith("-")) continue;
+				if (TRACKED_PRELOAD_ENV_RE.test(tok)) setTrackedAssign(tok);
+			}
+			continue;
+		}
+		if (tokens[0] === "unset") {
+			for (let k = 1; k < tokens.length; k++) {
+				const tok = tokens[k];
+				if (tok === "--" || tok.startsWith("-")) continue;
+				unsetTrackedKey(tok);
+			}
+			continue;
+		}
+
 		const clauseAsyncDetach = rawClause.bg ? (rawClause.bgKind || "&") : null;
 		const peeled = peelLeadingWrappers(tokens, opts, depth, (subCmd, wrapperDetach) =>
 			recurse(subCmd, wrapperDetach || clauseAsyncDetach || inheritedDetach),
@@ -3786,12 +3968,13 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 		const rest = peeled.rest || [];
 		if (!rest.length) continue;
 
+		const effectiveAssigns = [...trackedEnvAssigns, ...(peeled.assigns || [])];
 		const effectiveDetach = peeled.detach || clauseAsyncDetach || inheritedDetach;
 		const headBase = path.basename(rest[0]).toLowerCase();
 
 		// Sanctioned standard entrypoints ONLY: (1) scripts/worker-runner/spawn-worker.mjs,
 		// (2) exact server standard adapter script path configured via opts/env/config.
-		if (isAllowedStandardEntrypoint(rest, currentCwd, adapterCtx, peeled.assigns)) {
+		if (isAllowedStandardEntrypoint(rest, currentCwd, adapterCtx, effectiveAssigns)) {
 			continue;
 		}
 
@@ -3839,7 +4022,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 
 		// `eval`, `su -c`, `script -c`
 		if (headBase === "eval" && rest.length > 1) {
-			const hit = recurse(rest.slice(1).join(" "), effectiveDetach);
+			const hit = recurse(rest.slice(1).join(" "), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 			if (hit) return hit;
 			continue;
 		}
@@ -3847,17 +4030,17 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			for (let k = 1; k < rest.length; k++) {
 				const f = rest[k];
 				if ((f === "-c" || f === "--command" || f === "--session-command") && rest[k + 1]) {
-					const hit = recurse(rest[k + 1], effectiveDetach);
+					const hit = recurse(rest[k + 1], effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 					if (hit) return hit;
 					break;
 				}
 				if (f.startsWith("--command=")) {
-					const hit = recurse(f.slice("--command=".length), effectiveDetach);
+					const hit = recurse(f.slice("--command=".length), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 					if (hit) return hit;
 					break;
 				}
 				if (/^-[A-Za-z]*c$/.test(f) && rest[k + 1]) {
-					const hit = recurse(rest[k + 1], effectiveDetach);
+					const hit = recurse(rest[k + 1], effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 					if (hit) return hit;
 					break;
 				}
@@ -3870,7 +4053,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			const inv = shellInvocation(rest, { dir: currentCwd });
 			if (inv.noexec) continue;
 			if (inv.command >= 0 && rest[inv.command]) {
-				const hit = recurse(rest[inv.command], effectiveDetach);
+				const hit = recurse(rest[inv.command], effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 				if (hit) return hit;
 				continue;
 			}
@@ -3886,13 +4069,13 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 				if (loaded && !seenScripts.has(loaded.resolved)) {
 					const nextSeen = new Set(seenScripts);
 					nextSeen.add(loaded.resolved);
-					const hit = recurse(loaded.text, effectiveDetach, path.dirname(loaded.resolved), nextSeen);
+					const hit = recurse(loaded.text, effectiveDetach, path.dirname(loaded.resolved), nextSeen, effectiveAssigns);
 					if (hit) return hit;
 				}
 				continue;
 			}
 			for (const body of extractClauseStdinBodies(rawClause, currentCwd)) {
-				const hit = recurse(body, effectiveDetach);
+				const hit = recurse(body, effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 				if (hit) return hit;
 			}
 			continue;
@@ -3904,14 +4087,14 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			if (loaded && !seenScripts.has(loaded.resolved)) {
 				const nextSeen = new Set(seenScripts);
 				nextSeen.add(loaded.resolved);
-				const hit = recurse(loaded.text, effectiveDetach, path.dirname(loaded.resolved), nextSeen);
+				const hit = recurse(loaded.text, effectiveDetach, path.dirname(loaded.resolved), nextSeen, effectiveAssigns);
 				if (hit) return hit;
 			}
 			continue;
 		}
 
 		// Inline interpreter detached spawns (`node -e`, `python -c`, `perl -e`, `ruby -e`, and preloads).
-		const interpHit = detectInterpreterDetachedWorker(rest, effectiveDetach, currentCwd, peeled.assigns);
+		const interpHit = detectInterpreterDetachedWorker(rest, effectiveDetach, currentCwd, effectiveAssigns);
 		if (interpHit) {
 			return buildDetachedBlockResult(interpHit.worker, interpHit.detach);
 		}

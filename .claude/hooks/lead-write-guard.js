@@ -376,15 +376,34 @@ function scriptWrites(text) {
 			}
 			void evMode;
 		}
-		for (const m of line.matchAll(/\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()]+)*\1\s*,\s*(["'])(.*?)\2/g)) {
+		for (const m of line.matchAll(/\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()\-]+)*\1\s*,\s*(["'])(.*?)\2/g)) {
 			if (m[3].trim()) out.push(m[3].trim());
 		}
-		for (const m of line.matchAll(/\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()]+)*\1\s*,\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
+		for (const m of line.matchAll(/\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()\-]+)*\1\s*,\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
 			const v = vars.get(m[2].slice(1));
+			out.push(v || ".");
+		}
+		for (const m of line.matchAll(/\bopen\s*(?:\(\s*)?(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*\$[A-Za-z_][A-Za-z0-9_]*\s*,\s*(["'])(.*?)\1/g)) {
+			if (m[2].trim()) out.push(m[2].trim());
+		}
+		for (const m of line.matchAll(/\bopen\s*(?:\(\s*)?(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*\$[A-Za-z_][A-Za-z0-9_]*\s*,\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
+			const v = vars.get(m[1].slice(1));
 			out.push(v || ".");
 		}
 		for (const m of line.matchAll(/\bopen\s*(?:\([^)]*\)|(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+))\s*,\s*(["'])(?:>|>>|\+>|\+<)\s*(.*?)\1(?!\s*,)/g)) {
 			if (m[2].trim()) out.push(m[2].trim());
+		}
+		if (/\bsysopen\b/.test(line)) {
+			let sysMatched = false;
+			for (const m of line.matchAll(/\bsysopen\s*(?:\(\s*)?(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(.*?)\1/g)) {
+				if (m[2].trim()) { out.push(m[2].trim()); sysMatched = true; }
+			}
+			for (const m of line.matchAll(/\bsysopen\s*(?:\(\s*)?(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
+				const v = vars.get(m[1].slice(1));
+				out.push(v || ".");
+				sysMatched = true;
+			}
+			if (!sysMatched) out.push(".");
 		}
 	}
 	return out;
@@ -472,10 +491,11 @@ function upstreamPathsFrom(allClauses, idx, command) {
 	return { known: false, paths: [] };
 }
 
-function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allClauses = null, clauseIdx = 0) {
+function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allClauses = null, clauseIdx = 0, baseCwd = null) {
 	const argv = clause.argv || [];
 	const head = path.basename(argv[0] || "");
 	const dir = clause.dir;
+	const failClosedPath = baseCwd || dir;
 	const isPipedXargs = Boolean(clause.piped || (Array.isArray(clause.clause) && path.basename(clause.clause[0] || "") === "xargs"));
 	const abs = (w) => resolvePathWord(w, dir, command, clause.dirKnown) || (path.isAbsolute(w) ? w : clause.dirKnown === false ? null : path.resolve(dir, w));
 	const t = [];
@@ -718,8 +738,16 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 		if (interp.file) body = readScriptBody(interp.file) || "";
 		for (const w of scriptWrites(body)) add(w);
 		for (const preload of interp.preloads || []) {
-			const pBody = preload.text !== undefined ? preload.text : (readScriptBody(preload.file) || "");
-			for (const w of scriptWrites(pBody)) add(w);
+			if (preload.text !== undefined) {
+				for (const w of scriptWrites(preload.text)) add(w);
+			} else if (preload.file) {
+				const pBody = readScriptBody(preload.file);
+				if (pBody !== null) {
+					for (const w of scriptWrites(pBody)) add(w);
+				} else {
+					t.push({ path: failClosedPath, wholeWorktreeRemove: false });
+				}
+			}
 		}
 	}
 	const envPreloads = extractEnvPreloads(clause.assigns);
@@ -732,12 +760,12 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 				if (pBody !== null) {
 					for (const w of scriptWrites(pBody)) add(w);
 				} else {
-					t.push({ path: dir, wholeWorktreeRemove: false });
+					t.push({ path: failClosedPath, wholeWorktreeRemove: false });
 				}
 			}
 		}
 		if (envPreloads.unresolved) {
-			t.push({ path: dir, wholeWorktreeRemove: false });
+			t.push({ path: failClosedPath, wholeWorktreeRemove: false });
 		}
 	}
 	if (isPipedXargs && isMutatingArgv(argv)) {
@@ -755,7 +783,7 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 			const nextSeen = new Set(seenScripts);
 			nextSeen.add(sh.file);
 			for (const sc of effectiveCommands(sh.text, dir)) {
-				t.push(...clauseTargets(sc, sh.text, depth + 1, nextSeen));
+				t.push(...clauseTargets(sc, sh.text, depth + 1, nextSeen, null, 0, failClosedPath));
 			}
 		}
 	}
@@ -796,7 +824,7 @@ function main() {
 			if ((clause.argv || []).some((a) => /lead-guard-exception/.test(a)) && !(clause.argv || []).includes("status")) {
 				block(`[3층 쓰기 막기] 긴급 예외 기록은 ${approverLabel} 허락으로 외부에서 엽니다. 3층은 열거나 닫을 수 없습니다.`, { role: lead.role, session_id: data.session_id, tool, rule: "self:exception-script", command: command.slice(0, 300) });
 			}
-			targets.push(...clauseTargets(clause, command, 0, new Set(), clauses, i));
+			targets.push(...clauseTargets(clause, command, 0, new Set(), clauses, i, cwd));
 		}
 	} else {
 		const PATH_KEYS = ["file_path", "filePath", "path", "target_file", "filepath", "file", "filename", "notebook_path"];

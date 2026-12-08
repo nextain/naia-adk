@@ -399,10 +399,12 @@ function parseHeredocStart(text, index) {
 	}
 	while (cursor < text.length && (text[cursor] === " " || text[cursor] === "\t")) cursor += 1;
 	let delim = "";
+	let quoted = false;
 	while (cursor < text.length) {
 		const ch = text[cursor];
 		if (/[\s;&|<>()]/.test(ch)) break;
 		if (ch === "$" && text[cursor + 1] === "'") {
+			quoted = true;
 			cursor += 2;
 			while (cursor < text.length && text[cursor] !== "'") {
 				if (text[cursor] === "\\") {
@@ -418,6 +420,7 @@ function parseHeredocStart(text, index) {
 			continue;
 		}
 		if (ch === "'" || ch === '"') {
+			quoted = true;
 			const q = ch;
 			cursor += 1;
 			while (cursor < text.length && text[cursor] !== q) {
@@ -433,6 +436,7 @@ function parseHeredocStart(text, index) {
 			continue;
 		}
 		if (ch === "\\" && cursor + 1 < text.length) {
+			quoted = true;
 			delim += text[cursor + 1];
 			cursor += 2;
 			continue;
@@ -441,13 +445,14 @@ function parseHeredocStart(text, index) {
 		cursor += 1;
 	}
 	if (!delim) return null;
-	return { delim, stripTabs, end: cursor };
+	return { delim, stripTabs, quoted, end: cursor };
 }
 
-function consumeHeredocBodies(text, afterNewlineIndex, pendingHeredocs) {
+function consumeHeredocBodies(text, afterNewlineIndex, pendingHeredocs, onUnquotedBody) {
 	let cursor = afterNewlineIndex;
 	while (pendingHeredocs.length > 0 && cursor < text.length) {
 		const hd = pendingHeredocs.shift();
+		const bodyLines = [];
 		while (cursor < text.length) {
 			const nl = text.indexOf("\n", cursor);
 			const lineEnd = nl < 0 ? text.length : nl;
@@ -456,9 +461,71 @@ function consumeHeredocBodies(text, afterNewlineIndex, pendingHeredocs) {
 			cursor = nl < 0 ? text.length : nl + 1;
 			const normalized = hd.stripTabs ? line.replace(/^\t+/, "") : line;
 			if (normalized === hd.delim) break;
+			bodyLines.push(normalized);
+		}
+		if (!hd.quoted && typeof onUnquotedBody === "function") {
+			onUnquotedBody(bodyLines.join("\n"));
 		}
 	}
 	return cursor;
+}
+
+function extractUnquotedHeredocSubstitutions(body) {
+	const text = String(body || "");
+	const subs = [];
+	for (let i = 0; i < text.length; i += 1) {
+		const ch = text[i];
+		if (ch === "\\" && i + 1 < text.length) {
+			i += 1;
+			continue;
+		}
+		if (ch === "$" && text[i + 1] === "(" && text[i + 2] !== "(") {
+			let depth = 1;
+			let j = i + 2;
+			let iq = null;
+			let iAnsi = false;
+			while (j < text.length && depth > 0) {
+				const c = text[j];
+				if (iq) {
+					if ((iq === '"' || iAnsi) && c === "\\" && j + 1 < text.length) { j += 2; continue; }
+					if (c === iq) { iq = null; iAnsi = false; }
+					j += 1;
+					continue;
+				}
+				if (c === "\\" && j + 1 < text.length) { j += 2; continue; }
+				if (isShellCommentStart(text, j)) {
+					const nl = text.indexOf("\n", j);
+					j = nl < 0 ? text.length : nl + 1;
+					continue;
+				}
+				if (c === "$" && text[j + 1] === "'") { iq = "'"; iAnsi = true; j += 2; continue; }
+				if (c === "'" || c === '"') { iq = c; iAnsi = false; j += 1; continue; }
+				if (c === "(") depth += 1;
+				else if (c === ")") depth -= 1;
+				j += 1;
+			}
+			const inner = depth === 0 ? text.slice(i + 2, j - 1).trim() : text.slice(i + 2).trim();
+			if (inner) subs.push(inner);
+			i = j - 1;
+			continue;
+		}
+		if (ch === "`") {
+			let j = i + 1;
+			let inner = "";
+			while (j < text.length && text[j] !== "`") {
+				if (text[j] === "\\" && j + 1 < text.length && /[$`\\]/.test(text[j + 1])) {
+					inner += text[j + 1];
+					j += 2;
+					continue;
+				}
+				inner += text[j];
+				j += 1;
+			}
+			if (inner.trim()) subs.push(inner.trim());
+			i = j;
+		}
+	}
+	return subs;
 }
 
 /** Remove quoted data before checking shell control grammar. A search pattern
@@ -905,7 +972,7 @@ function parseDownloadOutputTargets(head, args) {
 	return targets;
 }
 
-const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*['"][>+]|\bBun\.write\b|\bBun\.file\s*\([^)]*\)\s*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression)\b|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|__import__|importlib)\b|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const INLINE_SCRIPT_MUTATION_RE = /\bopen\s*\(|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression)\b|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|__import__|importlib)\b|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
 
 function decodeDataUrlSnippet(value) {
 	const raw = String(value || "").trim();
@@ -1518,7 +1585,7 @@ function splitShellStatements(source) {
 			const hd = parseHeredocStart(text, i);
 			if (hd) {
 				lastUnescapedRedir = null;
-				pendingHeredocs.push({ delim: hd.delim, stripTabs: hd.stripTabs });
+				pendingHeredocs.push({ delim: hd.delim, stripTabs: hd.stripTabs, quoted: hd.quoted });
 				current += text.slice(i, hd.end);
 				i = hd.end - 1;
 				continue;
@@ -1568,7 +1635,13 @@ function splitShellStatements(source) {
 			statements.push(current);
 			current = "";
 			if (pendingHeredocs.length > 0) {
-				i = consumeHeredocBodies(text, i + 1, pendingHeredocs) - 1;
+				const heredocSubs = [];
+				i = consumeHeredocBodies(text, i + 1, pendingHeredocs, (body) => {
+					for (const sub of extractUnquotedHeredocSubstitutions(body)) {
+						heredocSubs.push(...splitShellStatements(sub));
+					}
+				}) - 1;
+				for (const subStmt of heredocSubs) statements.push(subStmt);
 			}
 			continue;
 		}
@@ -1600,6 +1673,7 @@ function extractCommandSubstitutions(source) {
 	const subs = [];
 	let quote = null;
 	let ansiC = false;
+	const pendingHeredocs = [];
 	for (let i = 0; i < text.length; i += 1) {
 		const ch = text[i];
 		if (quote === "'") {
@@ -1614,6 +1688,20 @@ function extractCommandSubstitutions(source) {
 		if (!quote && isShellCommentStart(text, i)) {
 			const nl = text.indexOf("\n", i);
 			i = (nl < 0 ? text.length : nl) - 1;
+			continue;
+		}
+		if (!quote && ch === "<" && text[i + 1] === "<" && text[i + 2] !== "<" && text[i - 1] !== "<") {
+			const hd = parseHeredocStart(text, i);
+			if (hd) {
+				pendingHeredocs.push({ delim: hd.delim, stripTabs: hd.stripTabs, quoted: hd.quoted });
+				i = hd.end - 1;
+				continue;
+			}
+		}
+		if (!quote && ch === "\n" && pendingHeredocs.length > 0) {
+			i = consumeHeredocBodies(text, i + 1, pendingHeredocs, (body) => {
+				for (const sub of extractUnquotedHeredocSubstitutions(body)) subs.push(sub);
+			}) - 1;
 			continue;
 		}
 		if (!quote && ch === "$" && text[i + 1] === "'") {
@@ -2501,6 +2589,19 @@ function shellPolicyCommand(command) {
 	return out;
 }
 
+function resolveGitTopLevel(gitCwd) {
+	try {
+		const top = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+			cwd: gitCwd,
+			encoding: "utf8",
+		}).trim();
+		if (top) return path.resolve(top);
+	} catch {
+		// Fall back to gitCwd if rev-parse is unavailable.
+	}
+	return gitCwd;
+}
+
 function unboundGitMutationAllowed(command, cwd) {
 	const source = String(command || "").trim();
 	if (!source || hasUnquotedShellOperator(source)) return false;
@@ -2537,7 +2638,8 @@ function unboundGitMutationAllowed(command, cwd) {
 	} catch {
 		return false;
 	}
-	return staged.length > 0 && stagedDeletions.length === 0 && staged.every((target) => ordinaryUnboundTarget(target, gitCwd));
+	const gitTopLevel = resolveGitTopLevel(gitCwd);
+	return staged.length > 0 && stagedDeletions.length === 0 && staged.every((target) => ordinaryUnboundTarget(target, gitTopLevel));
 }
 
 /**
@@ -2802,8 +2904,9 @@ function boundGitMutationAllowed(command, resolution, cwd) {
 		} catch {
 			return false;
 		}
+		const gitTopLevel = resolveGitTopLevel(gitCwd);
 		return staged.length > 0 && staged.every((target) =>
-			contractAllowsTarget(resolution, target, gitCwd),
+			contractAllowsTarget(resolution, target, gitTopLevel),
 		);
 	}
 

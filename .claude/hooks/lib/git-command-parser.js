@@ -109,7 +109,7 @@ function scanTo(s, i, close) {
 		}
 		if (close === "`" && c === "`") return k;
 		if (c === "'" || c === '"') { q = c; continue; }
-		if (c === "#" && (k === i || /\s/.test(s[k - 1]))) { const nl = s.indexOf("\n", k); if (nl < 0) return -1; k = nl - 1; continue; }
+		if (c === "#" && (k === i || /[\s;&|(]/.test(s[k - 1]))) { const nl = s.indexOf("\n", k); if (nl < 0) return -1; k = nl - 1; continue; }
 		if (c === "<" && s[k + 1] === "<" && s[k + 2] !== "<" && s[k - 1] !== "<") {
 			const parsed = parseHeredocStart(s, k);
 			if (parsed) { hd.push({ delim: parsed.delim, strip: parsed.strip }); k = parsed.end - 1; continue; }

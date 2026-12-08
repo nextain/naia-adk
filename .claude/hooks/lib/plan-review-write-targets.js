@@ -276,15 +276,34 @@ function scriptWrites(text) {
 				recordPath(ev(1));
 			}
 		}
-		for (const m of line.matchAll(/\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()]+)*\1\s*,\s*(["'])(.*?)\2/g)) {
+		for (const m of line.matchAll(/\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()\-]+)*\1\s*,\s*(["'])(.*?)\2/g)) {
 			if (m[3].trim()) paths.push(m[3].trim());
 		}
-		for (const m of line.matchAll(/\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()]+)*\1\s*,\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
+		for (const m of line.matchAll(/\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()\-]+)*\1\s*,\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
 			const v = vars.get(m[2].slice(1));
+			recordPath(v || null);
+		}
+		for (const m of line.matchAll(/\bopen\s*(?:\(\s*)?(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*\$[A-Za-z_][A-Za-z0-9_]*\s*,\s*(["'])(.*?)\1/g)) {
+			if (m[2].trim()) paths.push(m[2].trim());
+		}
+		for (const m of line.matchAll(/\bopen\s*(?:\(\s*)?(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*\$[A-Za-z_][A-Za-z0-9_]*\s*,\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
+			const v = vars.get(m[1].slice(1));
 			recordPath(v || null);
 		}
 		for (const m of line.matchAll(/\bopen\s*(?:\([^)]*\)|(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+))\s*,\s*(["'])(?:>|>>|\+>|\+<)\s*(.*?)\1(?!\s*,)/g)) {
 			if (m[2].trim()) paths.push(m[2].trim());
+		}
+		if (/\bsysopen\b/.test(line)) {
+			let sysMatched = false;
+			for (const m of line.matchAll(/\bsysopen\s*(?:\(\s*)?(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(.*?)\1/g)) {
+				if (m[2].trim()) { paths.push(m[2].trim()); sysMatched = true; }
+			}
+			for (const m of line.matchAll(/\bsysopen\s*(?:\(\s*)?(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
+				const v = vars.get(m[1].slice(1));
+				recordPath(v || null);
+				sysMatched = true;
+			}
+			if (!sysMatched) hasUnresolvedWrite = true;
 		}
 	}
 	return { paths, hasUnresolvedWrite };
