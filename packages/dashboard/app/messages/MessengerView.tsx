@@ -90,6 +90,7 @@ import {
   loadCollapsedThreadChannels,
   fetchMessengerRoles,
   loadRoles,
+  extractDmPeerId,
   partitionSidebarDms,
   PINNED_ASSISTANT_DM_STORAGE_KEY,
   loadThreads,
@@ -350,6 +351,7 @@ export function ChannelList({
   onReorder,
   assistantRoleId,
   pinnedAssistantId,
+  viewerId,
   onStartDm,
   onTogglePinAssistantDm,
 }: {
@@ -365,6 +367,7 @@ export function ChannelList({
   onReorder?: (nextChannels: Channel[], order: string[]) => void
   assistantRoleId?: string | null
   pinnedAssistantId?: string | null
+  viewerId?: string | null
   onStartDm?: (peerId: string) => void
   onTogglePinAssistantDm?: (channelId: string) => void
 }) {
@@ -385,12 +388,15 @@ export function ChannelList({
   const [dragOverId, setDragOverId] = useState<string | null>(null)
   const regularChannels = channels.filter((c) => c.kind !== "dm")
   const dmChannels = channels.filter((c) => c.kind === "dm")
-  const effectivePinnedId = (pinnedAssistantId ?? "").trim() || (assistantRoleId ?? "").trim() || null
-  const { pinnedDm, otherDms } = partitionSidebarDms(dmChannels, effectivePinnedId)
+  const defaultAssistantId =
+    (assistantRoleId ?? "").trim() ||
+    (roles?.find((r) => r.id.trim().toLowerCase() === "alpha")?.id ?? "")
+  const effectivePinnedId = (pinnedAssistantId ?? "").trim() || defaultAssistantId || null
+  const { pinnedDm, otherDms } = partitionSidebarDms(dmChannels, effectivePinnedId, viewerId, roles)
   const assistantRoleLabel =
-    assistantRoleId && roles?.length
-      ? (roles.find((r) => r.id === assistantRoleId)?.label ?? assistantRoleId)
-      : (assistantRoleId ?? "")
+    defaultAssistantId && roles?.length
+      ? (roles.find((r) => r.id === defaultAssistantId)?.label ?? defaultAssistantId)
+      : defaultAssistantId
   const uncategorizedChannels = regularChannels.filter((c) => !c.category || !c.category.trim())
   const categoryMap = new Map<string, Channel[]>()
   for (const c of regularChannels) {
@@ -465,14 +471,23 @@ export function ChannelList({
                   : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
             }`}
           >
-            {c.kind === "dm" && avatars ? (
-              <ActorAvatar
-                id={c.name}
-                kind="agent"
-                avatar={avatars[avatarKey("agent", c.name)] ?? avatars[avatarKey("human", c.name)] ?? null}
-                size="sm"
-              />
-            ) : (
+            {c.kind === "dm" && avatars ? (() => {
+              const peerId = extractDmPeerId(c, viewerId, roles)
+              const peerAvatar = avatars[avatarKey("agent", peerId)] ?? avatars[avatarKey("human", peerId)] ?? null
+              const peerKind: "agent" | "human" =
+                avatars[avatarKey("agent", peerId)] ||
+                roles?.some((r) => r.id.trim().toLowerCase() === peerId.toLowerCase())
+                  ? "agent"
+                  : "human"
+              return (
+                <ActorAvatar
+                  id={peerId}
+                  kind={peerKind}
+                  avatar={peerAvatar}
+                  size="sm"
+                />
+              )
+            })() : (
               <Icon className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
             )}
             <span className="min-w-0 flex-1 truncate">{c.kind === "dm" ? channelLabel(c) : c.name}</span>
@@ -547,17 +562,17 @@ export function ChannelList({
 
   return (
     <nav aria-label={S.channelList} data-testid="channel-list" className="py-2">
-      {(pinnedDm || assistantRoleId) && (
+      {(pinnedDm || defaultAssistantId) && (
         <div data-testid="assistant-dm-section" className="mb-3 border-b border-neutral-800/80 pb-2">
           <div className="px-3 pb-1 text-xs font-semibold text-blue-400">{t("msg.assistantAi")}</div>
           {pinnedDm ? (
             <ul>{renderChannelItem(pinnedDm)}</ul>
-          ) : assistantRoleId ? (
+          ) : defaultAssistantId ? (
             <div className="mx-1.5">
               <button
                 type="button"
                 data-testid="assistant-dm-quick-open"
-                onClick={() => onStartDm?.(assistantRoleId)}
+                onClick={() => onStartDm?.(defaultAssistantId)}
                 className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[15px] sm:text-sm text-neutral-300 hover:bg-neutral-800/70 hover:text-white transition-colors"
               >
                 <User className="w-4 h-4 shrink-0 text-blue-400" />
@@ -3746,6 +3761,7 @@ export function MessengerView({
               }}
               assistantRoleId={assistantRoleId}
               pinnedAssistantId={pinnedAssistantId}
+              viewerId={effectiveViewerId}
               onTogglePinAssistantDm={togglePinAssistantDm}
               onStartDm={(peerId) => {
                 void openDm(peerId, f).then((dm) => {

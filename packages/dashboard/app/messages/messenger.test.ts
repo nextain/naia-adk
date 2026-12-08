@@ -2697,6 +2697,8 @@ describe("assistant DM sidebar pinning and fetchMessengerRoles", () => {
     const partitionSidebarDms = mod.partitionSidebarDms as (
       dmChannels: Array<{ id: string; name: string; kind: "dm"; unread: number }>,
       pinnedAssistantId: string | null | undefined,
+      viewerId?: string | null,
+      roles?: Array<{ id: string; label: string }>,
     ) => { pinnedDm: { id: string } | null; otherDms: Array<{ id: string }> }
 
     const dms = [
@@ -2714,6 +2716,47 @@ describe("assistant DM sidebar pinning and fetchMessengerRoles", () => {
     const none = partitionSidebarDms(dms, null)
     assert.equal(none.pinnedDm, null)
     assert.equal(none.otherDms.length, 3)
+
+    // Real production DM names ("luke · alpha" with hash IDs) match assistant ID & extract peer ID for face avatars
+    const extractDmPeerId = mod.extractDmPeerId as (
+      ch: { id: string; name: string },
+      viewerId?: string | null,
+      roles?: Array<{ id: string; label: string }>,
+    ) => string
+    const roles = [
+      { id: "alpha", label: "알파" },
+      { id: "jina", label: "지나" },
+      { id: "minho", label: "민호" },
+    ]
+    assert.equal(extractDmPeerId({ id: "dm:abc123", name: "luke · jina" }, "luke", roles), "jina")
+    assert.equal(extractDmPeerId({ id: "dm:def456", name: "luke · alpha" }, null, roles), "alpha")
+    assert.equal(extractDmPeerId({ id: "dm:ghi789", name: "luke · 알파" }, "luke", roles), "alpha")
+    // When viewerId does not match any token in channel.name, fall through to role resolution (never return parts[0] human handle)
+    assert.equal(extractDmPeerId({ id: "dm:jkl012", name: "luke · alpha" }, "owner", roles), "alpha")
+    assert.equal(extractDmPeerId({ id: "dm:mno345", name: "luke · 알파" }, "owner", roles), "alpha")
+
+    const prodDms = [
+      { id: "dm:111", name: "luke · jina", kind: "dm" as const, unread: 0 },
+      { id: "dm:222", name: "luke · alpha", kind: "dm" as const, unread: 1 },
+      { id: "dm:333", name: "luke · minho", kind: "dm" as const, unread: 0 },
+    ]
+    const prodPartitioned = partitionSidebarDms(prodDms, "alpha")
+    assert.equal(prodPartitioned.pinnedDm?.id, "dm:222")
+    assert.deepEqual(prodPartitioned.otherDms.map((d) => d.id), ["dm:111", "dm:333"])
+
+    // When viewer itself is "alpha", neither hash DMs, legacy dm:<other>:alpha IDs, nor localized "알파 · 지나" falsely pin
+    assert.equal(extractDmPeerId({ id: "dm:444", name: "알파 · 지나" }, "alpha", roles), "jina")
+    const selfViewerPartitioned = partitionSidebarDms(
+      [
+        { id: "dm:444", name: "alpha · jina", kind: "dm" as const, unread: 0 },
+        { id: "dm:jina:alpha", name: "알파 · 지나", kind: "dm" as const, unread: 0 },
+      ],
+      "alpha",
+      "alpha",
+      roles,
+    )
+    assert.equal(selfViewerPartitioned.pinnedDm, null)
+    assert.deepEqual(selfViewerPartitioned.otherDms.map((d) => d.id), ["dm:444", "dm:jina:alpha"])
   })
 })
 
