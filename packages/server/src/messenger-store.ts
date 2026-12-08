@@ -221,6 +221,7 @@ export interface ParsedHumanApprovalText {
   decision: 'approve' | 'reject';
   planCode?: string;
   stepCode?: string;
+  singleCodes?: string[];
 }
 export interface ResolvedApprovalResult {
   messageId: string;
@@ -235,15 +236,30 @@ export interface ExtractedApprovalCodes {
 }
 const APPROVAL_CODE_PAIR_RE = /\b(PLAN-[A-Z0-9]{6})\s+(STEP-[A-Z0-9]{6})\b/;
 const APPROVAL_SINGLE_CODE_TOKEN_RE = /^[A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4}$/;
-const APPROVAL_SINGLE_CODE_SCAN_RE = /(?<![A-Z0-9-])([A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4})(?![A-Z0-9-])/;
+const APPROVAL_SINGLE_CODE_SCAN_GLOBAL_RE = /(?<![A-Z0-9-])([A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4})(?![A-Z0-9-])/g;
 const APPROVAL_SINGLE_INLINE_RE =
   /^[ \t]*(?:[-*][ \t]*|\d+\.[ \t]*)?(?:\*\*)?승인[ \t]*코드(?:\*\*)?[ \t]*[:：]?[ \t]*`?([A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4})`?(?![A-Z0-9-])/m;
 const APPROVAL_REJECT_RE = /(?:반려|거절|취소|\breject(?:ed)?\b|\bdeny\b|\bdenied\b)/i;
 const APPROVAL_APPROVE_RE = /(?:승인|진행|허가|\bapprove(?:d)?\b|\blgtm\b)/i;
-function stripCodeBlocksAndUrls(body: string): string {
+const APPROVAL_HOLD_RE = /(?:보류|대기|검토\s*중|승인\s*불가|불가)/i;
+export function stripCodeBlocksAndUrls(body: string): string {
   return body
     .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/https?:\/\/\S+/gi, ' ');
+    .replace(/~~~[\s\S]*?~~~/g, ' ')
+    .replace(/^[ \t]*>.*$/gm, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/(?:^|[\s(])\/(?:d\/|docs(?:\/|\?))\S+/g, ' ');
+}
+export function classifyApprovalDecision(cleaned: string, allowBareCode: boolean): 'approve' | 'reject' | null {
+  if (!cleaned || /[?？]/.test(cleaned)) return null;
+  const isReject = APPROVAL_REJECT_RE.test(cleaned);
+  const isHold = APPROVAL_HOLD_RE.test(cleaned);
+  const isApprove = !isHold && APPROVAL_APPROVE_RE.test(cleaned);
+  if (isReject && isApprove) return null;
+  if (isReject) return 'reject';
+  if (isHold) return null;
+  if (isApprove) return 'approve';
+  return allowBareCode ? 'approve' : null;
 }
 export function extractApprovalCodes(body: string, isForm = isApprovalForm(body)): ExtractedApprovalCodes | null {
   if (typeof body !== 'string') return null;
@@ -270,33 +286,37 @@ export function parseHumanApprovalText(
   if (typeof body !== 'string') return null;
   const trimmed = body.trim();
   if (!trimmed) return null;
-  const codes = trimmed.match(APPROVAL_CODE_PAIR_RE);
+  const cleaned = stripCodeBlocksAndUrls(trimmed).trim();
+  if (!cleaned) return null;
+  const codes = cleaned.match(APPROVAL_CODE_PAIR_RE);
   if (codes) {
-    const decision = APPROVAL_REJECT_RE.test(trimmed) ? 'reject' : 'approve';
+    const decision = classifyApprovalDecision(cleaned, true);
+    if (!decision) return null;
     return { decision, planCode: codes[1], stepCode: codes[2] };
   }
-  if (!/[?？]/.test(trimmed)) {
-    const cleaned = stripCodeBlocksAndUrls(trimmed);
-    const single = cleaned.match(APPROVAL_SINGLE_CODE_SCAN_RE);
-    if (single?.[1]) {
-      const isReject = APPROVAL_REJECT_RE.test(trimmed);
-      const isApprove = APPROVAL_APPROVE_RE.test(trimmed);
-      if (isReject && isApprove) return null;
-      return {
-        decision: isReject ? 'reject' : 'approve',
-        planCode: single[1],
-        stepCode: '',
-      };
+  const singleCodes: string[] = [];
+  const seenSingle = new Set<string>();
+  for (const m of cleaned.matchAll(APPROVAL_SINGLE_CODE_SCAN_GLOBAL_RE)) {
+    const tok = m[1];
+    if (tok && !seenSingle.has(tok)) {
+      seenSingle.add(tok);
+      singleCodes.push(tok);
     }
   }
+  if (singleCodes.length > 0) {
+    const decision = classifyApprovalDecision(cleaned, true);
+    if (!decision) return null;
+    return {
+      decision,
+      planCode: singleCodes[0],
+      stepCode: '',
+      singleCodes,
+    };
+  }
   if (!hasPendingReplyTarget) return null;
-  if (/[?？]/.test(trimmed)) return null;
-  const isReject = APPROVAL_REJECT_RE.test(trimmed);
-  const isApprove = APPROVAL_APPROVE_RE.test(trimmed);
-  if (isReject && isApprove) return null;
-  if (isReject) return { decision: 'reject' };
-  if (isApprove) return { decision: 'approve' };
-  return null;
+  const bareDecision = classifyApprovalDecision(cleaned, false);
+  if (!bareDecision) return null;
+  return { decision: bareDecision };
 }
 export const MAX_LIST_LIMIT = 100;
 // The database holds every message and DM: its folder is 0700 and its files 0600 whatever the umask.
@@ -364,8 +384,15 @@ export class MessengerStore {
   /** Idempotent startup migration: backfill historical #업무-요청 single-code approval forms into `approvals`. */
   backfillSingleCodeApprovals(): number {
     const messages = this.db.prepare(
-      'SELECT id, author_id, author_kind, body, created_at FROM messages WHERE channel_id=? AND deleted_at IS NULL ORDER BY id ASC',
-    ).all(APPROVAL_CHANNEL) as Array<{ id: string; author_id: string; author_kind: string; body: string; created_at: number }>;
+      'SELECT id, author_id, author_kind, body, reply_to_id, created_at FROM messages WHERE channel_id=? AND deleted_at IS NULL ORDER BY id ASC',
+    ).all(APPROVAL_CHANNEL) as Array<{
+      id: string;
+      author_id: string;
+      author_kind: string;
+      body: string;
+      reply_to_id: string | null;
+      created_at: number;
+    }>;
     if (messages.length === 0) return 0;
     const existingRows = this.db.prepare('SELECT message_id FROM approvals').all() as Array<{ message_id: string }>;
     const existingIds = new Set(existingRows.map(r => String(r.message_id)));
@@ -404,30 +431,37 @@ export class MessengerStore {
       const singleTokenRe = extracted.stepCode === ''
         ? new RegExp(`(?<![A-Z0-9-])${escapeMentionRegExp(extracted.planCode)}(?![A-Z0-9-])`)
         : null;
+      const codeMsgId = String(messages[codeMsgIdx].id);
       for (let k = codeMsgIdx + 1; k < messages.length; k++) {
         const cand = messages[k];
         if (String(cand.author_kind) !== 'human') continue;
         const candBody = String(cand.body ?? '');
         if (isApprovalForm(candBody)) continue;
+        const cleaned = stripCodeBlocksAndUrls(candBody).trim();
+        if (!cleaned) continue;
+        const isDirectReply =
+          cand.reply_to_id !== null &&
+          (String(cand.reply_to_id) === msgId || String(cand.reply_to_id) === codeMsgId);
+        let decision: 'approve' | 'reject' | null = null;
         if (extracted.stepCode !== '') {
-          const pair = candBody.match(APPROVAL_CODE_PAIR_RE);
-          if (!pair || pair[1] !== extracted.planCode || pair[2] !== extracted.stepCode) continue;
-          status = APPROVAL_REJECT_RE.test(candBody) ? 'rejected' : 'approved';
-          decidedBy = String(cand.author_id);
-          decidedAt = Number(cand.created_at);
-          break;
+          const pair = cleaned.match(APPROVAL_CODE_PAIR_RE);
+          if (pair && pair[1] === extracted.planCode && pair[2] === extracted.stepCode) {
+            decision = classifyApprovalDecision(cleaned, true);
+          } else if (isDirectReply) {
+            decision = classifyApprovalDecision(cleaned, false);
+          }
         } else if (singleTokenRe) {
-          if (/[?？]/.test(candBody)) continue;
-          const cleaned = stripCodeBlocksAndUrls(candBody);
-          if (!singleTokenRe.test(cleaned)) continue;
-          const isReject = APPROVAL_REJECT_RE.test(candBody);
-          const isApprove = APPROVAL_APPROVE_RE.test(candBody);
-          if (isReject && isApprove) continue;
-          status = isReject ? 'rejected' : 'approved';
-          decidedBy = String(cand.author_id);
-          decidedAt = Number(cand.created_at);
-          break;
+          if (singleTokenRe.test(cleaned)) {
+            decision = classifyApprovalDecision(cleaned, true);
+          } else if (isDirectReply) {
+            decision = classifyApprovalDecision(cleaned, false);
+          }
         }
+        if (!decision) continue;
+        status = decision === 'reject' ? 'rejected' : 'approved';
+        decidedBy = String(cand.author_id);
+        decidedAt = Number(cand.created_at);
+        break;
       }
       toInsert.push({
         messageId: msgId,
@@ -1120,17 +1154,38 @@ export class MessengerStore {
           : undefined;
         const parsed = parseHumanApprovalText(body, Boolean(pendingReplyRow));
         if (parsed) {
-          let targetRow = parsed.planCode !== undefined && parsed.stepCode !== undefined
-            ? (this.db.prepare(
-                "SELECT a.message_id, a.plan_code, a.step_code, m.body FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code=? AND a.status='pending' AND a.message_id!=? AND m.deleted_at IS NULL ORDER BY a.message_id DESC LIMIT 1",
-              ).get(APPROVAL_CHANNEL, parsed.planCode, parsed.stepCode, id) as { message_id: string; plan_code: string; step_code: string; body: string } | undefined)
-            : pendingReplyRow;
-          if (!targetRow && pendingReplyRow && parsed.stepCode === '') {
-            const isReject = APPROVAL_REJECT_RE.test(body);
-            const isApprove = APPROVAL_APPROVE_RE.test(body);
-            if (isReject !== isApprove) {
-              targetRow = pendingReplyRow;
+          type PendingApprovalRow = { message_id: string; plan_code: string; step_code: string; body: string };
+          let targetRow: PendingApprovalRow | undefined;
+          if (parsed.planCode !== undefined && parsed.stepCode !== undefined && parsed.stepCode !== '') {
+            targetRow = this.db.prepare(
+              "SELECT a.message_id, a.plan_code, a.step_code, m.body FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code=? AND a.status='pending' AND a.message_id!=? AND m.deleted_at IS NULL ORDER BY a.message_id DESC LIMIT 1",
+            ).get(APPROVAL_CHANNEL, parsed.planCode, parsed.stepCode, id) as PendingApprovalRow | undefined;
+          } else if (parsed.singleCodes && parsed.singleCodes.length > 0) {
+            const findPendingSingle = this.db.prepare(
+              "SELECT a.message_id, a.plan_code, a.step_code, m.body FROM approvals a JOIN messages m ON m.id=a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code='' AND a.status='pending' AND a.message_id!=? AND m.deleted_at IS NULL ORDER BY a.message_id DESC LIMIT 1",
+            );
+            const matchedRows: PendingApprovalRow[] = [];
+            for (const code of parsed.singleCodes) {
+              const row = findPendingSingle.get(APPROVAL_CHANNEL, code, id) as PendingApprovalRow | undefined;
+              if (row) matchedRows.push(row);
             }
+            if (pendingReplyRow) {
+              const replyMatch = matchedRows.find(r => String(r.message_id) === String(pendingReplyRow.message_id));
+              if (replyMatch) {
+                targetRow = pendingReplyRow;
+              } else if (matchedRows.length === 1) {
+                targetRow = matchedRows[0];
+              } else if (matchedRows.length === 0) {
+                const cleaned = stripCodeBlocksAndUrls(body).trim();
+                if (classifyApprovalDecision(cleaned, false) !== null) {
+                  targetRow = pendingReplyRow;
+                }
+              }
+            } else if (matchedRows.length === 1) {
+              targetRow = matchedRows[0];
+            }
+          } else {
+            targetRow = pendingReplyRow;
           }
           if (targetRow) {
             const nextStatus = parsed.decision === 'approve' ? 'approved' : 'rejected';

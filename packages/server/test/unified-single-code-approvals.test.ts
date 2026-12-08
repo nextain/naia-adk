@@ -5,7 +5,7 @@ import os from "node:os"
 import { DatabaseSync } from "node:sqlite"
 import { createServer } from "../src/server.js"
 import { MessengerStore, extractApprovalCodes, parseHumanApprovalText } from "../src/messenger-store.js"
-import { collectDecisions, readAuditLog, resolveDecisionItem } from "../src/decisions-service.js"
+import { collectDecisions, parseChannelCodeApprovals, readAuditLog, resolveDecisionItem } from "../src/decisions-service.js"
 
 const TEST_SECRET = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 const READ_HEADERS = {
@@ -69,25 +69,91 @@ describe("Unified single-code approval helpers", () => {
       decision: "approve",
       planCode: "MAIL-B8FBD3",
       stepCode: "",
+      singleCodes: ["MAIL-B8FBD3"],
     })
     expect(parseHumanApprovalText("승인 MAIL-B8FBD3", false)).toEqual({
       decision: "approve",
       planCode: "MAIL-B8FBD3",
       stepCode: "",
+      singleCodes: ["MAIL-B8FBD3"],
     })
     expect(parseHumanApprovalText("반려 MAIL-B8FBD3", false)).toEqual({
       decision: "reject",
       planCode: "MAIL-B8FBD3",
       stepCode: "",
+      singleCodes: ["MAIL-B8FBD3"],
     })
     expect(parseHumanApprovalText("거절 MAIL-ITD1208", false)).toEqual({
       decision: "reject",
       planCode: "MAIL-ITD1208",
       stepCode: "",
+      singleCodes: ["MAIL-ITD1208"],
     })
     expect(parseHumanApprovalText("MAIL-B8FBD3 맞나요?", false)).toBeNull()
     expect(parseHumanApprovalText("MAIL-B8FBD3 승인할지 반려할지 고민중", false)).toBeNull()
     expect(parseHumanApprovalText("https://docs.example.test/d/MAIL-B8FBD3", false)).toBeNull()
+  })
+
+  it("R1 regressions (HIGH-2, LOW-2, LOW-3): strips blockquotes/tildes/relative URLs, guards PLAN/STEP & hesitation prose, and supports multi-token matching", () => {
+    // HIGH-2: blockquotes, tilde fences, relative URLs stripped before matching & decision classification
+    expect(parseHumanApprovalText("> MAIL-B8FBD3\n확인 부탁드립니다", false)).toBeNull()
+    expect(parseHumanApprovalText("~~~text\nMAIL-B8FBD3\n~~~\n참고용", false)).toBeNull()
+    expect(parseHumanApprovalText("/d/MAIL-B8FBD3 확인했습니다", false)).toBeNull()
+    expect(parseHumanApprovalText("/docs/MAIL-B8FBD3 확인했습니다", false)).toBeNull()
+    expect(parseHumanApprovalText("> 반려 사유 문의\nMAIL-B8FBD3", false)).toEqual({
+      decision: "approve",
+      planCode: "MAIL-B8FBD3",
+      stepCode: "",
+      singleCodes: ["MAIL-B8FBD3"],
+    })
+    // HIGH-2: multi-token capture
+    expect(parseHumanApprovalText("PR-190 반영 건 MAIL-B8FBD3 승인", false)).toEqual({
+      decision: "approve",
+      planCode: "PR-190",
+      stepCode: "",
+      singleCodes: ["PR-190", "MAIL-B8FBD3"],
+    })
+
+    // LOW-2: PLAN/STEP question and mutual-exclusion guards
+    expect(parseHumanApprovalText("PLAN-AAAAAA STEP-BBBBBB?", false)).toBeNull()
+    expect(parseHumanApprovalText("PLAN-AAAAAA STEP-BBBBBB？", false)).toBeNull()
+    expect(parseHumanApprovalText("승인할까 반려할까 PLAN-AAAAAA STEP-BBBBBB", false)).toBeNull()
+
+    // LOW-3: hesitation / non-approval prose must NOT default to approve
+    expect(parseHumanApprovalText("MAIL-B8FBD3 보류", false)).toBeNull()
+    expect(parseHumanApprovalText("승인 불가 MAIL-B8FBD3", false)).toBeNull()
+    expect(parseHumanApprovalText("MAIL-B8FBD3 대기", false)).toBeNull()
+    expect(parseHumanApprovalText("MAIL-B8FBD3 검토 중", false)).toBeNull()
+    expect(parseHumanApprovalText("승인 불가", true)).toBeNull()
+    expect(parseHumanApprovalText("보류", true)).toBeNull()
+  })
+
+  it("R1 regression (MEDIUM-1): parseChannelCodeApprovals applies question, blockquote, fence, URL, hold, and ambiguity guards", () => {
+    const t0 = 1_700_000_000_000
+    const guarded = parseChannelCodeApprovals([
+      { id: "m1", author_id: "minho", author_kind: "agent", body: "제목: [검증] 채널 코드 가드\n승인 코드: PROD-GUARD-01", created_at: t0 },
+      { id: "m2", author_id: "ceo", author_kind: "human", body: "PROD-GUARD-01 맞나요?", created_at: t0 + 1000 },
+      { id: "m3", author_id: "ceo", author_kind: "human", body: "PROD-GUARD-01 확인？", created_at: t0 + 2000 },
+      { id: "m4", author_id: "ceo", author_kind: "human", body: "> PROD-GUARD-01\n검토하겠습니다", created_at: t0 + 3000 },
+      { id: "m5", author_id: "ceo", author_kind: "human", body: "```\nPROD-GUARD-01\n```\n예시입니다", created_at: t0 + 4000 },
+      { id: "m6", author_id: "ceo", author_kind: "human", body: "~~~txt\nPROD-GUARD-01\n~~~\n예시입니다", created_at: t0 + 5000 },
+      { id: "m7", author_id: "ceo", author_kind: "human", body: "https://docs.example.test/d/PROD-GUARD-01 확인", created_at: t0 + 6000 },
+      { id: "m8", author_id: "ceo", author_kind: "human", body: "/d/PROD-GUARD-01 및 /docs/PROD-GUARD-01 참고", created_at: t0 + 7000 },
+      { id: "m9", author_id: "ceo", author_kind: "human", body: "PROD-GUARD-01 승인할지 반려할지 고민중", created_at: t0 + 8000 },
+      { id: "m10", author_id: "ceo", author_kind: "human", body: "PROD-GUARD-01 보류", created_at: t0 + 9000 },
+      { id: "m11", author_id: "ceo", author_kind: "human", body: "승인 불가 PROD-GUARD-01", created_at: t0 + 10000 },
+    ])
+    expect(guarded.pending).toHaveLength(1)
+    expect(guarded.pending[0].decisionId).toBe("PROD-GUARD-01")
+    expect(guarded.history).toHaveLength(0)
+
+    const quotedApprove = parseChannelCodeApprovals([
+      { id: "m1", author_id: "minho", author_kind: "agent", body: "제목: [검증] 인용 후 승인\n승인 코드: PROD-GUARD-02", created_at: t0 },
+      { id: "m2", author_id: "ceo", author_kind: "human", body: "> 반려 여부 문의\nPROD-GUARD-02", created_at: t0 + 1000 },
+    ])
+    expect(quotedApprove.pending).toHaveLength(0)
+    expect(quotedApprove.history).toHaveLength(1)
+    expect(quotedApprove.history[0].status).toBe("approved")
   })
 })
 
@@ -357,5 +423,154 @@ describe("Unified single-code approvals (#업무-요청 -> approvals table -> /a
       status: "approved",
       actor: "reviewer",
     })
+  })
+
+  it("6. R1 regression (HIGH-2): multi-token channel messages and direct replies with incidental PR-190 resolve the right pending row", () => {
+    const store = new MessengerStore(dbPath)
+    try {
+      const m1 = store.createMessage("업무-요청", { id: "minho", kind: "agent" }, makeSingleCodeForm("MAIL-B8FBD3", "[메일] 멀티토큰"))
+      const r1 = store.createMessageWithStatus("업무-요청", { id: "reviewer", kind: "human" }, "PR-190 반영 건 MAIL-B8FBD3 승인")
+      expect(r1.resolvedApproval).toMatchObject({
+        messageId: m1.id,
+        planCode: "MAIL-B8FBD3",
+        decision: "approve",
+      })
+
+      const m2 = store.createMessage("업무-요청", { id: "minho", kind: "agent" }, makeSingleCodeForm("MAIL-REPLY01", "[메일] 답장 우선"))
+      // Non-decision incidental PR-190 reply must NOT approve
+      const r2Noop = store.createMessageWithStatus("업무-요청", { id: "reviewer", kind: "human" }, "PR-190 확인만 했습니다", m2.id)
+      expect(r2Noop.resolvedApproval).toBeUndefined()
+      // Explicit approval reply mentioning incidental PR-190 MUST resolve pendingReplyRow
+      const r2Ok = store.createMessageWithStatus("업무-요청", { id: "reviewer", kind: "human" }, "PR-190 반영해서 승인", m2.id)
+      expect(r2Ok.resolvedApproval).toMatchObject({
+        messageId: m2.id,
+        planCode: "MAIL-REPLY01",
+        decision: "approve",
+      })
+
+      // Blockquote containing '반려' must not flip direct reply '승인' to rejected/null
+      const m3 = store.createMessage("업무-요청", { id: "minho", kind: "agent" }, makeSingleCodeForm("MAIL-QUOTE01", "[메일] 인용 답장"))
+      const r3 = store.createMessageWithStatus("업무-요청", { id: "reviewer", kind: "human" }, "> 반려 여부 확인\n승인", m3.id)
+      expect(r3.resolvedApproval).toMatchObject({
+        messageId: m3.id,
+        planCode: "MAIL-QUOTE01",
+        decision: "approve",
+      })
+    } finally {
+      store.close()
+    }
+  })
+
+  it("7. R1 regression (MEDIUM-2 & LOW-1): channel-approval:<code> prioritizes pending row and soft-deleted approvals are excluded", async () => {
+    const store = new MessengerStore(dbPath)
+    let olderPendingId: string
+    let newerApprovedId: string
+    let deletedPendingId: string
+    try {
+      olderPendingId = store.createMessage("업무-요청", { id: "minho", kind: "agent" }, makeSingleCodeForm("DUP-CODE-01", "[중복] 이전 대기 건")).id
+      newerApprovedId = store.createMessage("업무-요청", { id: "minho", kind: "agent" }, makeSingleCodeForm("DUP-CODE-01", "[중복] 최신 완료 건")).id
+      store.decideApproval(newerApprovedId, { id: "reviewer", kind: "human" }, "approve")
+
+      deletedPendingId = store.createMessage("업무-요청", { id: "minho", kind: "agent" }, makeSingleCodeForm("DEL-GHOST-01", "[삭제] 고스트 방지")).id
+      store.db.prepare("UPDATE messages SET deleted_at=? WHERE id=?").run(Date.now(), deletedPendingId)
+    } finally {
+      store.close()
+    }
+
+    // LOW-1: soft-deleted pending approval must not appear in collectDecisions
+    const beforeSnap = await collectDecisions(tempRoot, { dbPath })
+    expect(beforeSnap.pending.some((i) => i.id === `approval:${deletedPendingId}`)).toBe(false)
+    expect(beforeSnap.history.some((i) => i.id === `approval:${deletedPendingId}`)).toBe(false)
+
+    // MEDIUM-2: resolving channel-approval:DUP-CODE-01 must pick and resolve the pending row, not the already-approved newer row
+    const resolved = await resolveDecisionItem(tempRoot, "channel-approval:DUP-CODE-01", {
+      action: "approve",
+      actor: "reviewer",
+      actorKind: "human",
+      dbPath,
+    })
+    expect(resolved).toMatchObject({
+      id: `approval:${olderPendingId}`,
+      decisionId: "DUP-CODE-01",
+      status: "approved",
+    })
+
+    const verifyStore = new MessengerStore(dbPath)
+    try {
+      const olderRow = verifyStore.db.prepare("SELECT status FROM approvals WHERE message_id=?").get(olderPendingId) as any
+      expect(olderRow.status).toBe("approved")
+    } finally {
+      verifyStore.close()
+    }
+  })
+
+  it("8. R1 regression (HIGH-2 & LOW-3 backfill): backfill handles direct reply_to_id bare replies, ignores hold/quoted/fenced noise", () => {
+    const initStore = new MessengerStore(dbPath)
+    initStore.close()
+
+    const rawDb = new DatabaseSync(dbPath)
+    const t0 = 1796800000000
+    try {
+      // Case A: hesitation & quoted noise -> must remain pending
+      rawDb.prepare(
+        "INSERT INTO messages(id,channel_id,author_id,author_kind,body,created_at) VALUES (?,?,?,?,?,?)",
+      ).run("01BF0000000000000000000001", "업무-요청", "minho", "agent", makeSingleCodeForm("MAIL-HOLD01", "[메일] 보류 테스트"), t0)
+      rawDb.prepare(
+        "INSERT INTO messages(id,channel_id,author_id,author_kind,body,created_at) VALUES (?,?,?,?,?,?)",
+      ).run("01BF0000000000000000000002", "업무-요청", "ceo", "human", "MAIL-HOLD01 보류", t0 + 1000)
+      rawDb.prepare(
+        "INSERT INTO messages(id,channel_id,author_id,author_kind,body,created_at) VALUES (?,?,?,?,?,?)",
+      ).run("01BF0000000000000000000003", "업무-요청", "ceo", "human", "승인 불가 MAIL-HOLD01", t0 + 2000)
+      rawDb.prepare(
+        "INSERT INTO messages(id,channel_id,author_id,author_kind,body,created_at) VALUES (?,?,?,?,?,?)",
+      ).run("01BF0000000000000000000004", "업무-요청", "ceo", "human", "> MAIL-HOLD01\n확인", t0 + 3000)
+      rawDb.prepare(
+        "INSERT INTO messages(id,channel_id,author_id,author_kind,body,created_at) VALUES (?,?,?,?,?,?)",
+      ).run("01BF0000000000000000000005", "업무-요청", "ceo", "human", "~~~txt\nMAIL-HOLD01\n~~~", t0 + 4000)
+      rawDb.prepare(
+        "INSERT INTO messages(id,channel_id,author_id,author_kind,body,created_at) VALUES (?,?,?,?,?,?)",
+      ).run("01BF0000000000000000000006", "업무-요청", "ceo", "human", "/d/MAIL-HOLD01 확인", t0 + 5000)
+
+      // Case B: direct reply_to_id bare reply '승인' -> approved
+      rawDb.prepare(
+        "INSERT INTO messages(id,channel_id,author_id,author_kind,body,created_at) VALUES (?,?,?,?,?,?)",
+      ).run("01BF0000000000000000000007", "업무-요청", "minho", "agent", makeSingleCodeForm("MAIL-BARE01", "[메일] 직접 답장 승인"), t0 + 6000)
+      rawDb.prepare(
+        "INSERT INTO messages(id,channel_id,author_id,author_kind,body,reply_to_id,created_at) VALUES (?,?,?,?,?,?,?)",
+      ).run("01BF0000000000000000000008", "업무-요청", "ceo", "human", "승인", "01BF0000000000000000000007", t0 + 7000)
+
+      // Case C: direct reply_to_id bare reply '반려' -> rejected
+      rawDb.prepare(
+        "INSERT INTO messages(id,channel_id,author_id,author_kind,body,created_at) VALUES (?,?,?,?,?,?)",
+      ).run("01BF0000000000000000000009", "업무-요청", "minho", "agent", makeSingleCodeForm("MAIL-BARE02", "[메일] 직접 답장 반려"), t0 + 8000)
+      rawDb.prepare(
+        "INSERT INTO messages(id,channel_id,author_id,author_kind,body,reply_to_id,created_at) VALUES (?,?,?,?,?,?,?)",
+      ).run("01BF0000000000000000000010", "업무-요청", "ceo", "human", "반려", "01BF0000000000000000000009", t0 + 9000)
+
+      // Case D: blockquote with '반려' + code -> cleaned has no '반려' -> approved
+      rawDb.prepare(
+        "INSERT INTO messages(id,channel_id,author_id,author_kind,body,created_at) VALUES (?,?,?,?,?,?)",
+      ).run("01BF0000000000000000000011", "업무-요청", "minho", "agent", makeSingleCodeForm("MAIL-CLN01", "[메일] 인용문 제외"), t0 + 10000)
+      rawDb.prepare(
+        "INSERT INTO messages(id,channel_id,author_id,author_kind,body,created_at) VALUES (?,?,?,?,?,?)",
+      ).run("01BF0000000000000000000012", "업무-요청", "ceo", "human", "> 반려 여부 문의\nMAIL-CLN01", t0 + 11000)
+    } finally {
+      rawDb.close()
+    }
+
+    const store = new MessengerStore(dbPath)
+    try {
+      const rows = store.db
+        .prepare("SELECT message_id, plan_code, status, decided_by FROM approvals ORDER BY message_id ASC")
+        .all() as any[]
+      expect(rows).toEqual([
+        { message_id: "01BF0000000000000000000001", plan_code: "MAIL-HOLD01", status: "pending", decided_by: null },
+        { message_id: "01BF0000000000000000000007", plan_code: "MAIL-BARE01", status: "approved", decided_by: "ceo" },
+        { message_id: "01BF0000000000000000000009", plan_code: "MAIL-BARE02", status: "rejected", decided_by: "ceo" },
+        { message_id: "01BF0000000000000000000011", plan_code: "MAIL-CLN01", status: "approved", decided_by: "ceo" },
+      ])
+    } finally {
+      store.close()
+    }
   })
 })

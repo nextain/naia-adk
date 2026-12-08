@@ -314,8 +314,8 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
           decisionId: "MAIL-B8FBD3",
           kind: "approval",
           status: "pending",
-          title: "[메일 발송] 고객 안내문",
-          detail: "1. 제목: [메일 발송] 고객 안내문\n2. 요약: 발송 승인 요청\n3. 문서: https://docs.example.test/d/mail01",
+          title: "[DEV-PR190 배포] 고객 안내문",
+          detail: "1. 제목: [DEV-PR190 배포] 고객 안내문\n2. 요약: [DEV-PR190 배포] 반영 후 발송 승인 요청\n3. 문서: https://docs.example.test/d/mail01\n4. 승인 코드: MAIL-B8FBD3",
           source: "messenger:업무-요청",
           path: null,
           url: "https://docs.example.test/d/mail01",
@@ -330,7 +330,7 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
           kind: "approval",
           status: "pending",
           title: "[배포] 운영 반영",
-          detail: "1. 제목: [배포] 운영 반영\n2. 요약: 배포 확인\n3. 문서: https://docs.example.test/d/plan01",
+          detail: "1. 제목: [배포] 운영 반영\n2. 요약: 배포 확인\n3. 문서: https://docs.example.test/d/plan01\nPLAN-AAAAAA STEP-BBBBBB",
           source: "messenger:업무-요청",
           path: null,
           url: "https://docs.example.test/d/plan01",
@@ -348,9 +348,11 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     assert.equal(extractDecisionApprovalCode(unifiedSnapshot.pending[1]!), "PLAN-AAAAAA STEP-BBBBBB")
     const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={unifiedSnapshot} />)
     assert.ok(html.includes('data-testid="decision-copy-code-approval:m-single-1"'))
-    assert.ok(html.includes("MAIL-B8FBD3"))
+    assert.ok(html.includes(">MAIL-B8FBD3</code>"), "single-code <code> must render MAIL-B8FBD3, not DEV-PR190")
+    assert.ok(!html.includes(">DEV-PR190</code>"), "incidental title/summary token must not shadow decisionId")
     assert.ok(!html.includes("MAIL-B8FBD3/"))
     assert.ok(html.includes('data-testid="decision-copy-code-approval:m-pair-1"'))
-    assert.ok(html.includes("PLAN-AAAAAA STEP-BBBBBB"))
+    assert.ok(html.includes(">PLAN-AAAAAA STEP-BBBBBB</code>"), "pair <code> must render full PLAN/STEP pair, not truncated PLAN-AAAAAA")
+    assert.ok(!html.includes(">PLAN-AAAAAA</code>"), "pair <code> must not be truncated to PLAN-AAAAAA")
   })
 })

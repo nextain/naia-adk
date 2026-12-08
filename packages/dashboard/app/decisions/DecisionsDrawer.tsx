@@ -22,10 +22,6 @@ export function extractDecisionApprovalCode(item: DecisionItem): string | null {
     const code = item.id.slice("channel-approval:".length).trim()
     return code || null
   }
-  const fromDetail = extractApprovalCodesFromBody(item.detail ?? "")
-  if (fromDetail.length > 0) return fromDetail[0]!
-  const fromTitle = extractApprovalCodesFromBody(item.title ?? "")
-  if (fromTitle.length > 0) return fromTitle[0]!
   if (item.kind === "approval" && item.decisionId) {
     const did = item.decisionId.trim()
     if (did.includes("/")) {
@@ -36,6 +32,10 @@ export function extractDecisionApprovalCode(item: DecisionItem): string | null {
       return did
     }
   }
+  const fromDetail = extractApprovalCodesFromBody(item.detail ?? "")
+  if (fromDetail.length > 0) return fromDetail[0]!
+  const fromTitle = extractApprovalCodesFromBody(item.title ?? "")
+  if (fromTitle.length > 0) return fromTitle[0]!
   return null
 }
 
