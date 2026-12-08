@@ -1,6 +1,7 @@
 "use client"
 
 import React, { useEffect, useRef, useState } from "react"
+import { useTeamSlug, appendTeamQuery } from "../team/TeamSlugContext.tsx"
 import { DashboardLink as Link } from "../components/LinkContext.tsx"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
@@ -409,6 +410,7 @@ export function DocMarkdown({
   onNavigate,
   onMouseUp,
 }: DocMarkdownProps) {
+  const teamSlug = useTeamSlug()
   const parsedDoc = splitFrontmatter(content)
   const docBody = convertWikiLinks(parsedDoc.body)
   const renderMarkdownLink = createMarkdownLinkRenderer({
@@ -425,12 +427,12 @@ export function DocMarkdown({
     if (!src || typeof src !== "string") return null
 
     if (src.startsWith("http://") || src.startsWith("https://") || src.startsWith("/")) {
-      return <img src={src} alt={alt || ""} className="max-w-full rounded border border-neutral-800 my-4" {...rest} />
+      return <img src={appendTeamQuery(src, teamSlug)} alt={alt || ""} className="max-w-full rounded border border-neutral-800 my-4" {...rest} />
     }
 
     if (sourceId && path) {
       const resolved = resolveRelativePath(path, src)
-      const assetUrl = `/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(resolved)}`
+      const assetUrl = appendTeamQuery(`/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(resolved)}`, teamSlug)
       return <img src={assetUrl} alt={alt || ""} className="max-w-full rounded border border-neutral-800 my-4" {...rest} />
     }
 

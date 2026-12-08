@@ -1,5 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
+import { inferTenantSlugFromRoot } from "./team-context.js"
 import {
   clampRecurrenceDateRange,
   DEFAULT_RUN_HISTORY_LIST_LIMIT,
@@ -137,7 +138,8 @@ function normalizeDocRelPath(raw: string): string | null {
 }
 
 function readShortLinkMap(adkRoot: string, env: NodeJS.ProcessEnv | Record<string, string | undefined>): Record<string, { source: string; path: string }> {
-  const candidateFile = env.NAIA_SHORT_LINKS_FILE
+  const tenantSlug = inferTenantSlugFromRoot(adkRoot)
+  const candidateFile = !tenantSlug && env.NAIA_SHORT_LINKS_FILE
     ? path.resolve(adkRoot, env.NAIA_SHORT_LINKS_FILE)
     : path.join(adkRoot, "packages", "dashboard", "data", "short-links.json")
   try {
@@ -533,7 +535,15 @@ export async function queryPortalWorkLedger(
   } = {},
 ): Promise<LedgerApiResponse> {
   const nowMs = options.now ?? Date.now()
-  const env = options.env ?? process.env
+  const rawEnv = options.env ?? process.env
+  const env = inferTenantSlugFromRoot(adkRoot)
+    ? {
+        ...rawEnv,
+        NAIA_WORK_LEDGER_CONFIG: undefined,
+        NAIA_WORK_LEDGER_ROOT: undefined,
+        NAIA_WORK_LEDGER_DIR: undefined,
+      }
+    : rawEnv
   const q = options.query ?? {}
   const view: "board" | "due" = q.view === "due" ? "due" : "board"
   const timezone = resolveTimeZone(q.tz)

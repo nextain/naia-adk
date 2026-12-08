@@ -2,6 +2,7 @@
 
 import React, { Component, useCallback, useState, type ComponentType } from "react"
 import dynamic from "next/dynamic"
+import { useTeamSlug, appendTeamQuery } from "../team/TeamSlugContext"
 import { convertWikiLinks, resolveRelativePath } from "./markdown"
 import { richDocHasHardBreak, richDocNeedsHtmlFallback } from "./rich-editor-html"
 import { uploadRichEditorImage, RichEditorUploadCancelledError, type RichEditorUploadBatch, type RichEditorUploadSettlement } from "./rich-editor-upload"
@@ -41,13 +42,15 @@ const ClientEditor = dynamic<RichDocEditorComponentProps>(
 )
 
 // 미리보기와 같은 문서 기준 경로를 쓰며, 저장할 마크다운의 그림 주소는 바꾸지 않는다.
-export function resolveRichEditorImageUrl(source: string, path: string, src: string): string {
-  if (!source || !path || !src || /^(https?:\/\/|\/)/i.test(src)) return src
+export function resolveRichEditorImageUrl(source: string, path: string, src: string, teamSlug?: string | null): string {
+  if (!source || !path || !src) return src
+  if (/^(https?:\/\/|\/)/i.test(src)) return appendTeamQuery(src, teamSlug)
   const resolved = resolveRelativePath(path, src)
-  return `/api/portal/asset?source=${encodeURIComponent(source)}&path=${encodeURIComponent(resolved)}`
+  return appendTeamQuery(`/api/portal/asset?source=${encodeURIComponent(source)}&path=${encodeURIComponent(resolved)}`, teamSlug)
 }
 
 export type RichDocEditorBoundaryProps = RichDocEditorProps & {
+  teamSlug?: string | null
   EditorComponent: ComponentType<RichDocEditorComponentProps>
   imagePreviewHandler: RichDocEditorComponentProps["imagePreviewHandler"]
   onUploadError?: (message: string | null, dismiss?: () => void) => void
@@ -172,7 +175,7 @@ export class RichDocEditorBoundary extends Component<RichDocEditorBoundaryProps,
     this.uploadPending++
     this.props.onUploadPendingChange?.(this.uploadPending)
     try {
-      const relativePath = await uploadRichEditorImage(this.props.source, this.props.path, file)
+      const relativePath = await uploadRichEditorImage(this.props.source, this.props.path, file, this.props.teamSlug)
       if (generation !== this.generation || this.disposed) {
         if (batch) batch.cancelled = true
         throw new RichEditorUploadCancelledError()
@@ -240,9 +243,10 @@ export function RichDocEditorWithComponent({
   const onUploadError = useCallback((message: string | null, dismiss?: () => void) => {
     setUploadError(message ? { key: documentKey, message, dismiss } : null)
   }, [documentKey])
+  const teamSlug = useTeamSlug()
   const imagePreviewHandler = useCallback(
-    (src: string) => Promise.resolve(resolveRichEditorImageUrl(props.source, props.path, src)),
-    [props.source, props.path],
+    (src: string) => Promise.resolve(resolveRichEditorImageUrl(props.source, props.path, src, teamSlug)),
+    [props.source, props.path, teamSlug],
   )
 
   return (
@@ -259,6 +263,7 @@ export function RichDocEditorWithComponent({
       <RichDocEditorBoundary
         key={documentKey}
         {...props}
+        teamSlug={teamSlug}
         EditorComponent={EditorComponent}
         imagePreviewHandler={imagePreviewHandler}
         onUploadError={onUploadError}

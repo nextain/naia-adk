@@ -12,6 +12,7 @@ import {
   inferKindFromPath,
   type FileKind,
 } from "./kinds"
+import { useTeamSlug, appendTeamQuery } from "../team/TeamSlugContext.tsx"
 import { useT } from "../i18n/provider.tsx"
 import { docHref, type DocTab } from "./tabs"
 import { LinkedCardsPanel } from "./LinkedCardsPanel"
@@ -49,14 +50,15 @@ export function FileView({
   linkedCards = [],
 }: FileViewProps) {
   const t = useT()
+  const teamSlug = useTeamSlug()
   const fileName = getFileName(path)
   const kind = propKind || inferKindFromPath(path)
   const breadcrumbs = createBreadcrumbs(sourceTitle, path)
   const [fitToWidth, setFitToWidth] = useState(true)
   const [imageDimensions, setImageDimensions] = useState<{ width: number; height: number } | null>(null)
 
-  const assetUrl = `/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(path)}`
-  const downloadUrl = `/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(path)}&download=1`
+  const assetUrl = appendTeamQuery(`/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(path)}`, teamSlug)
+  const downloadUrl = appendTeamQuery(`/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(path)}&download=1`, teamSlug)
 
   const dimensionText = formatDimensions(imageDimensions?.width, imageDimensions?.height)
 

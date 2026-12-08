@@ -71,11 +71,12 @@ export async function saveDocAsset(
   bundleLimit = DOC_ASSET_BUNDLE_LIMIT,
   checkDocument: () => void = () => {},
   beforeWrite?: () => Promise<void> | void,
+  publishLockDir?: string,
 ): Promise<{ path: string; size: number; sha256: string }> {
   return withPublishLock(async () => {
     await beforeWrite?.()
     return saveDocAssetLocked(docPath, bytes, originalName, bundleLimit, checkDocument)
-  })
+  }, publishLockDir)
 }
 
 async function saveDocAssetLocked(

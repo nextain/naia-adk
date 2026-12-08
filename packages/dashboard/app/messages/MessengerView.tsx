@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
+import { TeamSlugContext, appendTeamQuery, isSameOriginPortalUrl } from "../team/TeamSlugContext"
 import { LocaleSwitcher } from "../components/Nav"
 import { DEV_NAV_LINKS, settingsMenuNavLinks } from "../components/nav-tabs"
 import {
@@ -204,6 +205,7 @@ export interface MessengerViewProps {
   fetchFn?: typeof fetch
   disableStream?: boolean
   embedded?: boolean
+  teamSlug?: string | null
   now?: Date
 }
 
@@ -214,6 +216,7 @@ function useMessengerStream(
   enabled: boolean,
   onEvent: (type: StreamEventType, data: unknown) => void,
   onReconnected: () => void,
+  teamSlug?: string | null,
 ): StreamStatus {
   const [status, setStatus] = useState<StreamStatus>("reconnecting")
   const handlers = useRef({ onEvent, onReconnected })
@@ -228,7 +231,7 @@ function useMessengerStream(
     let lastEventId: string | null = null
     const connect = () => {
       if (stopped) return
-      es = new EventSource(messengerUrl(streamPath(lastEventId)))
+      es = new EventSource(appendTeamQuery(messengerUrl(streamPath(lastEventId)), teamSlug))
       es.onopen = () => {
         setStatus("live")
         attempt = 0
@@ -261,7 +264,7 @@ function useMessengerStream(
       if (timer) clearTimeout(timer)
       es?.close()
     }
-  }, [enabled])
+  }, [enabled, teamSlug])
   return enabled ? status : "live"
 }
 
@@ -2009,6 +2012,7 @@ export function MessengerView({
   fetchFn,
   disableStream = false,
   embedded = false,
+  teamSlug = null,
   now,
 }: MessengerViewProps) {
   const locale = useLocale()
@@ -2016,7 +2020,23 @@ export function MessengerView({
   const t = useT()
   const fetchFnRef = useRef(fetchFn)
   fetchFnRef.current = fetchFn
-  const f = useCallback((...args: Parameters<typeof fetch>) => (fetchFnRef.current ?? fetch)(...args), [])
+  const teamSlugRef = useRef(teamSlug)
+  teamSlugRef.current = teamSlug
+  const f = useCallback((...args: Parameters<typeof fetch>) => {
+    const baseFetch = fetchFnRef.current ?? fetch
+    const slug = teamSlugRef.current
+    if (!slug) return baseFetch(...args)
+    const [input, init] = args
+    const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+    if (isSameOriginPortalUrl(urlStr)) {
+      const headers = new Headers(
+        init?.headers ?? (typeof input !== "string" && !(input instanceof URL) ? input.headers : undefined),
+      )
+      if (!headers.has("x-naia-team")) headers.set("x-naia-team", slug)
+      return baseFetch(input, { ...init, headers })
+    }
+    return baseFetch(...args)
+  }, [])
   const [resolvedViewerId, setResolvedViewerId] = useState<string | null>(viewerId)
   const effectiveViewerId = viewerId ?? resolvedViewerId
   const [notifyPermission, setNotifyPermission] = useState<NotificationStatus>("default")
@@ -2979,6 +2999,7 @@ export function MessengerView({
         .then((list) => setGroups(list))
         .catch(() => undefined)
     },
+    teamSlug,
   )
 
   const selectChannel = (c: Channel | string, messageId: string | null = null) => {
@@ -3463,7 +3484,7 @@ export function MessengerView({
               }
             : undefined
         }
-        fetchFn={fetchFn}
+        fetchFn={f}
         expanded={sideExpanded}
         onToggleExpand={toggleSideExpand}
         pendingDecisionsCount={pendingDecisionsCount}
@@ -3486,14 +3507,15 @@ export function MessengerView({
               }
             : undefined
         }
-        fetchFn={fetchFn}
+        fetchFn={f}
       />
     ) : panel?.kind === "schedule" ? (
-      <ScheduleAddPanel key={panel.message.id} message={panel.message} onClose={() => setPanel(null)} fetchFn={fetchFn} />
+      <ScheduleAddPanel key={panel.message.id} message={panel.message} onClose={() => setPanel(null)} fetchFn={f} />
     ) : null
 
   const showListOnly = !activeId // 좁은 화면: 채널을 고르기 전에는 목록만
   return (
+    <TeamSlugContext.Provider value={teamSlug ?? null}>
     <div
       data-testid="messenger"
       style={
@@ -4632,6 +4654,7 @@ export function MessengerView({
         open={decisionsPopupOpen}
         onClose={() => setDecisionsPopupOpen(false)}
         onChanged={() => void refreshDecisionsCount()}
+        fetchFn={f}
       />
       {handsFreeOpen && activeChannel && (
         <HandsFreeVoiceOverlay
@@ -4660,6 +4683,7 @@ export function MessengerView({
         />
       )}
     </div>
+    </TeamSlugContext.Provider>
   )
 }
 

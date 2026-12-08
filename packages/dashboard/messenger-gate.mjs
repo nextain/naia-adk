@@ -86,8 +86,25 @@ function isPortalDocsPath(url) {
   )
 }
 
+function isLedgerOrSchedulePath(url) {
+  if (typeof url !== "string") return false
+  const pathname = url.split("?")[0].replace(/\/+$/, "") || "/"
+  return (
+    pathname === "/api/portal/ledger" ||
+    pathname.startsWith("/api/portal/ledger/") ||
+    pathname === "/api/portal/schedule" ||
+    pathname.startsWith("/api/portal/schedule/")
+  )
+}
+
 function isIdentityForwardPath(url) {
-  return isMessengerApiPath(url) || isDecisionsPath(url) || isTeamsPath(url) || isPortalDocsPath(url)
+  return (
+    isMessengerApiPath(url) ||
+    isDecisionsPath(url) ||
+    isTeamsPath(url) ||
+    isPortalDocsPath(url) ||
+    isLedgerOrSchedulePath(url)
+  )
 }
 
 /**

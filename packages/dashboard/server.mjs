@@ -117,6 +117,8 @@ export function clearProxySecretCache() {
   cachedSecretPort = null
 }
 
+const TEAM_SLUG_HEADER_RE = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/
+
 /**
  * x-naia-* 머리글을 지우고 다시 붙이는 함수 (FE 8장 136~137행)
  * - 받은 x-naia-*, cf-access-*, x-ax-account-key 제거
@@ -157,6 +159,13 @@ export function buildProxyHeaders(req, socket, proxySecret, apiPort, envOrIdenti
   }
 
   if (!publicIdentity) {
+    const teamHeader = inspectSingleHeaderOnReq(req, "x-naia-team")
+    if (teamHeader.present && teamHeader.valid && typeof teamHeader.value === "string") {
+      const normalizedTeam = teamHeader.value.trim().toLowerCase()
+      if (TEAM_SLUG_HEADER_RE.test(normalizedTeam)) {
+        outHeaders["x-naia-team"] = normalizedTeam
+      }
+    }
     applyMessengerIdentity(outHeaders, req, env)
   }
 
@@ -500,6 +509,17 @@ export function createRequestHandler(nextHandler, shortLinkOpts = {}, envOrPubli
       }
 
       const forwardPath = valResult.resolvedPathname + rawQuery
+      const teamHeaderCheck = inspectSingleHeaderOnReq(req, "x-naia-team")
+      if (teamHeaderCheck.present) {
+        const normalizedSlug = teamHeaderCheck.valid ? String(teamHeaderCheck.value).trim().toLowerCase() : ""
+        if (!teamHeaderCheck.valid || !TEAM_SLUG_HEADER_RE.test(normalizedSlug)) {
+          res.statusCode = 400
+          res.setHeader("content-type", "application/json; charset=utf-8")
+          res.setHeader("cache-control", "no-store")
+          res.end(JSON.stringify({ error: "Invalid x-naia-team header" }))
+          return
+        }
+      }
       if (isPublishPathname(valResult.resolvedPathname) && env.PUBLISH_GATEWAY_OVERWRITE_CONFIRMED !== "1") {
         res.statusCode = 403
         res.setHeader("content-type", "application/json; charset=utf-8")

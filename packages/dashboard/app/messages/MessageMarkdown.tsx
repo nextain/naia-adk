@@ -4,6 +4,7 @@
 // and a read-only document view for the side preview. Kept here so the messenger does not depend
 // on the docs screen's internal renderer.
 import React, { useEffect, useRef, useState } from "react"
+import { useTeamSlug, appendTeamQuery } from "../team/TeamSlugContext.tsx"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { remarkSafeBr } from "../lib/remark-safe-br"
@@ -92,6 +93,7 @@ export interface DocMarkdownProps {
 
 // Read-only document body for the messenger's side preview. Links open in the docs screen.
 export function DocMarkdown({ content, sourceId, path }: DocMarkdownProps) {
+  const teamSlug = useTeamSlug()
   const parsed = splitFrontmatter(content)
   return (
     <div data-print="doc-body" className="prose prose-invert max-w-none space-y-4 text-neutral-200">
@@ -109,8 +111,8 @@ export function DocMarkdown({ content, sourceId, path }: DocMarkdownProps) {
           img: ({ src, alt }) => {
             if (!src || typeof src !== "string") return null
             const url = /^(https?:)?\//i.test(src)
-              ? src
-              : `/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(resolveRelativePath(path, src))}`
+              ? appendTeamQuery(src, teamSlug)
+              : appendTeamQuery(`/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(resolveRelativePath(path, src))}`, teamSlug)
             return <img src={url} alt={alt || ""} className="max-w-full rounded border border-neutral-800 my-4" />
           },
           table: ({ children }) => (

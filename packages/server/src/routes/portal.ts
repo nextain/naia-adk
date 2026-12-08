@@ -85,6 +85,7 @@ import {
   collectDecisions,
   resolveDecisionItem,
 } from "../decisions-service.js"
+import { resolveTeamContext, resolveTenantOverridePath, TeamContextError, type ResolvedTeamContext } from "../team-context.js"
 import {
   DocOverlayStore,
   type OverlayEntry,
@@ -1427,7 +1428,7 @@ const VERIFIED_ACCOUNT_KEY_RE = /^[a-z][a-z0-9-]{1,31}$/
 
 const docWriteLocks = new Map<string, Promise<void>>()
 
-export async function withDocWriteLock<T>(realPath: string, fn: () => Promise<T>): Promise<T> {
+export async function withDocWriteLock<T>(realPath: string, fn: () => Promise<T>, publishLockDir?: string): Promise<T> {
   // 게시 공통 잠금과 문서별 Promise 사슬이 첫 열기부터 rename까지 감싼다.
   return withPublishLock(async () => {
     const prev = docWriteLocks.get(realPath) ?? Promise.resolve()
@@ -1445,7 +1446,7 @@ export async function withDocWriteLock<T>(realPath: string, fn: () => Promise<T>
         docWriteLocks.delete(realPath)
       }
     }
-  })
+  }, publishLockDir)
 }
 
 export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, done) => {
@@ -1462,6 +1463,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
   // 저장소가 준비되지 않으면 읽기도 쓰기도 절대 조용히 넘어가지 않는다(fail closed).
   let overlayStore: DocOverlayStore | null = null
   let overlayInitError: string | null = null
+  const tenantOverlayStores = new Map<string, DocOverlayStore>()
   try {
     overlayStore = new DocOverlayStore(overlayDbPath(root))
   } catch (error) {
@@ -1473,7 +1475,57 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     try {
       overlayStore?.close()
     } catch {}
+    for (const store of tenantOverlayStores.values()) {
+      try { store.close() } catch {}
+    }
+    tenantOverlayStores.clear()
   })
+
+  app.addHook("onRequest", async (req, reply) => {
+    const routeUrl = req.routeOptions?.url ?? ""
+    const allowQueryFallback = routeUrl === "/asset" || routeUrl.endsWith("/asset")
+    try {
+      const ctx = resolveTeamContext(req, {
+        adkRoot: root,
+        dbPath: opts?.messengerDbPath,
+        allowQueryFallback,
+      })
+      ;(req as any).portalTeamCtx = ctx
+    } catch (err: any) {
+      if (err instanceof TeamContextError) {
+        return reply.code(err.statusCode).send({ error: err.message })
+      }
+      throw err
+    }
+  })
+
+  const teamCtxOf = (req: FastifyRequest): ResolvedTeamContext | null => (req as any).portalTeamCtx ?? null
+  const teamSlugOf = (req: FastifyRequest): string | null => teamCtxOf(req)?.teamSlug ?? null
+  const effectiveRootOf = (req: FastifyRequest): string => teamCtxOf(req)?.tenantRoot ?? root
+  const publishLockDirFor = (req: FastifyRequest): string | undefined => {
+    const tSlug = teamSlugOf(req)
+    const rawStateDir = process.env.PUBLISH_STATE_DIR?.trim()
+    if (!tSlug || !rawStateDir) return undefined
+    try {
+      return resolveTenantOverridePath(rawStateDir, tSlug, { isDir: true, mode: 0o700 })
+    } catch {
+      return undefined
+    }
+  }
+  const overlayStoreFor = (req: FastifyRequest): DocOverlayStore | null => {
+    const ctx = teamCtxOf(req)
+    if (!ctx) return overlayStore
+    let store = tenantOverlayStores.get(ctx.teamSlug)
+    if (!store) {
+      try {
+        store = new DocOverlayStore(overlayDbPath(ctx.tenantRoot, process.env, ctx.teamSlug))
+        tenantOverlayStores.set(ctx.teamSlug, store)
+      } catch {
+        return null
+      }
+    }
+    return store
+  }
 
   // 문서 저장 이력: PUT /doc 성공 뒤 JSONL로 남긴다. 기록 실패는 저장을
   // 실패로 만들지 않는다 (저장 자체는 완료된 상태).
@@ -1486,7 +1538,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     origin?: unknown,
   ) => {
     try {
-      appendDocEditHistory(root, {
+      appendDocEditHistory(effectiveRootOf(req), {
         timestamp: new Date().toISOString(),
         source: sourceId,
         path: normPath,
@@ -1523,8 +1575,10 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     return account
   }
 
-  function resolvePortalUnits(_configUnits?: CompanyUnitConfig[] | undefined): CompanyUnitConfig[] | undefined {
-    return mergePortalUnits(loadCompanyUnitsFromRoot(root), opts?.messengerDbPath)
+  function resolvePortalUnits(req?: FastifyRequest, _configUnits?: CompanyUnitConfig[] | undefined): CompanyUnitConfig[] | undefined {
+    const effRoot = req ? effectiveRootOf(req) : root
+    const tSlug = req ? teamSlugOf(req) : null
+    return mergePortalUnits(loadCompanyUnitsFromRoot(effRoot), opts?.messengerDbPath, tSlug)
   }
 
   function resolveEffectiveUnitsContextForRequest(
@@ -1534,6 +1588,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     return resolveEffectiveUnitsContext(req, units, {
       dbPath: opts?.messengerDbPath,
       tokensFile: opts?.messengerTokensFile,
+      teamSlug: teamSlugOf(req),
     })
   }
 
@@ -1551,10 +1606,10 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     normPath: string,
     notFoundBody: Record<string, unknown> = { error: "Not found" },
   ): boolean {
-    const units = resolvePortalUnits()
+    const units = resolvePortalUnits(req)
     const rbacCtx = resolveEffectiveUnitsContextForRequest(req, units)
     if (rbacCtx && units && isDocPathRestrictedForCaller(sourceId, normPath, units, rbacCtx.effectiveUnitIds)) {
-      appendDocsRbacAuditLog(root, {
+      appendDocsRbacAuditLog(effectiveRootOf(req), {
         action: "restricted_doc_denied",
         caller: rbacCtx.caller,
         source: sourceId,
@@ -1621,8 +1676,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
   app.get("/", async (req, reply) => {
     // The dashboard hides its messages tab when NAIA_MESSENGER_ENABLED turns the messenger routes off or they failed to start.
     const messenger = { enabled: opts?.messengerStatus?.enabled ?? messengerEnabled() }
-    const { sources, board, units: configUnits } = getSourcesAndBoard(root, getFolderCtx())
-    const units = resolvePortalUnits(configUnits)
+    const effRoot = effectiveRootOf(req)
+    const { sources, board, units: configUnits } = getSourcesAndBoard(effRoot, getFolderCtx())
+    const units = resolvePortalUnits(req, configUnits)
     const isTrusted = (req as any).trust?.trusted === true
     const effectiveUnitIds = resolveEffectiveUnitsForRequest(req, units)
     const baseSources = isTrusted
@@ -1677,8 +1733,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
   })
 
   // GET /api/portal/workspace
-  app.get("/workspace", async (_req, reply) => {
-    let resolved = path.resolve(root)
+  app.get("/workspace", async (req, reply) => {
+    let resolved = path.resolve(effectiveRootOf(req))
     try {
       resolved = fs.realpathSync.native(resolved)
     } catch {
@@ -1707,7 +1763,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     const allowedRegularStates = parseStatesQueryParam(query.states)
 
     const result = readCompanySchedules({
-      adkRoot: root,
+      adkRoot: effectiveRootOf(req),
       from: range.from,
       to: range.to,
       includeCanceled,
@@ -1752,7 +1808,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     if (!isValidScheduleItemId(id)) {
       return reply.code(400).send({ error: "Invalid schedule id" })
     }
-    const comments = listScheduleComments(root, id, process.env)
+    const comments = listScheduleComments(effectiveRootOf(req), id, process.env)
     return reply.send({ comments })
   })
 
@@ -1778,10 +1834,11 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       targetRole: body?.targetRole,
       sourceDocPath: body?.sourceDocPath,
     })
-    const filePath = getScheduleCommentFilePath(root, comment.id, process.env)
+    const effRoot = effectiveRootOf(req)
+    const filePath = getScheduleCommentFilePath(effRoot, comment.id, process.env)
     try {
       await withFileLock(filePath, () => {
-        saveScheduleComment(root, comment, process.env)
+        saveScheduleComment(effRoot, comment, process.env)
       })
       return reply.code(201).send({ ok: true, comment })
     } catch (err) {
@@ -1801,13 +1858,14 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     if (!isValidScheduleItemId(id) || !isValidScheduleCommentId(commentId)) {
       return reply.code(400).send({ error: "Invalid id" })
     }
-    const filePath = getScheduleCommentFilePath(root, commentId, process.env)
+    const effRoot = effectiveRootOf(req)
+    const filePath = getScheduleCommentFilePath(effRoot, commentId, process.env)
     try {
       const deleted = await withFileLock(filePath, () => {
-        const existing = readScheduleComment(root, commentId, process.env)
+        const existing = readScheduleComment(effRoot, commentId, process.env)
         if (!existing || existing.scheduleId !== id) return false
         const actor = verifiedMessengerAccount(req) ?? dashboardActor(req)
-        deleteScheduleComment(root, commentId, process.env, actor)
+        deleteScheduleComment(effRoot, commentId, process.env, actor)
         return true
       })
       if (!deleted) {
@@ -1831,7 +1889,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     if (!isValidScheduleItemId(id)) {
       return reply.code(400).send({ error: "Invalid schedule id" })
     }
-    const existing = findCompanyScheduleItemById({ adkRoot: root, id, env: process.env })
+    const effRoot = effectiveRootOf(req)
+    const existing = findCompanyScheduleItemById({ adkRoot: effRoot, id, env: process.env })
     if (!existing) {
       return reply.code(404).send({ error: "Schedule not found" })
     }
@@ -1840,11 +1899,11 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(400).send({ error: check.error })
     }
     const now = new Date().toISOString()
-    const filePath = getScheduleOverridesFilePath(root, process.env)
+    const filePath = getScheduleOverridesFilePath(effRoot, process.env)
     let previousOverride: ReturnType<typeof readScheduleOverrides>["overrides"][string] | undefined
     try {
       const override = await withFileLock(filePath, () => {
-        const data = readScheduleOverrides(root, process.env)
+        const data = readScheduleOverrides(effRoot, process.env)
         previousOverride = data.overrides[id]
         const prev = previousOverride ?? {
           updatedAt: now,
@@ -1857,7 +1916,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
           updatedAt: now,
           updatedBy: "portal",
         }
-        saveScheduleOverrides(root, data, process.env)
+        saveScheduleOverrides(effRoot, data, process.env)
         return data.overrides[id]
       })
 
@@ -1871,17 +1930,17 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         targetRole: feedbackBody?.targetRole,
         sourceDocPath: feedbackBody?.sourceDocPath,
       })
-      const feedbackPath = getScheduleCommentFilePath(root, feedback.id, process.env)
+      const feedbackPath = getScheduleCommentFilePath(effRoot, feedback.id, process.env)
       try {
         await withFileLock(feedbackPath, () => {
-          saveScheduleComment(root, feedback, process.env)
+          saveScheduleComment(effRoot, feedback, process.env)
         })
       } catch (err) {
         await withFileLock(filePath, () => {
-          const data = readScheduleOverrides(root, process.env)
+          const data = readScheduleOverrides(effRoot, process.env)
           if (previousOverride) data.overrides[id] = previousOverride
           else delete data.overrides[id]
-          saveScheduleOverrides(root, data, process.env)
+          saveScheduleOverrides(effRoot, data, process.env)
         })
         throw err
       }
@@ -1904,23 +1963,24 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     if (!isValidScheduleItemId(id)) {
       return reply.code(400).send({ error: "Invalid schedule id" })
     }
-    const existing = findCompanyScheduleItemById({ adkRoot: root, id, env: process.env })
+    const effRoot = effectiveRootOf(req)
+    const existing = findCompanyScheduleItemById({ adkRoot: effRoot, id, env: process.env })
     if (!existing) {
       return reply.code(404).send({ error: "Schedule not found" })
     }
     const now = new Date().toISOString()
-    const filePath = getScheduleOverridesFilePath(root, process.env)
+    const filePath = getScheduleOverridesFilePath(effRoot, process.env)
     let previousOverride: ReturnType<typeof readScheduleOverrides>["overrides"][string] | undefined
     try {
       await withFileLock(filePath, () => {
-        const data = readScheduleOverrides(root, process.env)
+        const data = readScheduleOverrides(effRoot, process.env)
         previousOverride = data.overrides[id]
         data.overrides[id] = {
           deleted: true,
           updatedAt: now,
           updatedBy: "portal",
         }
-        saveScheduleOverrides(root, data, process.env)
+        saveScheduleOverrides(effRoot, data, process.env)
       })
 
       const feedbackBody = req.body as
@@ -1932,17 +1992,17 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         targetRole: feedbackBody?.targetRole,
         sourceDocPath: feedbackBody?.sourceDocPath,
       })
-      const feedbackPath = getScheduleCommentFilePath(root, feedback.id, process.env)
+      const feedbackPath = getScheduleCommentFilePath(effRoot, feedback.id, process.env)
       try {
         await withFileLock(feedbackPath, () => {
-          saveScheduleComment(root, feedback, process.env)
+          saveScheduleComment(effRoot, feedback, process.env)
         })
       } catch (err) {
         await withFileLock(filePath, () => {
-          const data = readScheduleOverrides(root, process.env)
+          const data = readScheduleOverrides(effRoot, process.env)
           if (previousOverride) data.overrides[id] = previousOverride
           else delete data.overrides[id]
-          saveScheduleOverrides(root, data, process.env)
+          saveScheduleOverrides(effRoot, data, process.env)
         })
         throw err
       }
@@ -1959,8 +2019,9 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
   // GET /api/portal/search?q=<검색어>[&archived=1]
   app.get("/search", async (req, reply) => {
     const query = req.query as Record<string, unknown>
-    const { sources, resolvedSources, units: configUnits } = getSourcesAndBoard(root, getFolderCtx(), { skipTitles: true })
-    const units = resolvePortalUnits(configUnits)
+    const effRoot = effectiveRootOf(req)
+    const { sources, resolvedSources, units: configUnits } = getSourcesAndBoard(effRoot, getFolderCtx(), { skipTitles: true })
+    const units = resolvePortalUnits(req, configUnits)
     const isTrusted = (req as any).trust?.trusted === true
     const targetSources = isTrusted ? sources : sources.filter((s) => !isDataSourceId(s.id))
     const effectiveUnitIds = resolveEffectiveUnitsForRequest(req, units)
@@ -2000,7 +2061,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
 
     // 출처·폴더 경계를 먼저 확인한다. 출처가 사라지거나 허용 폴더가
     // 좁혀지면 낡은 오버레이 행을 절대 내놓지 않는다(403/404).
-    const source = resolveSourceBase(root, sourceId, getFolderCtx())
+    const source = resolveSourceBase(effectiveRootOf(req), sourceId, getFolderCtx())
     if (!source) {
       return reply.code(404).send({ error: "Source not found" })
     }
@@ -2013,9 +2074,10 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     // null 비교로 한다(빈 문자열 ""도 유효한 오버레이 본문이다).
     // 저장소 초기화에 실패했으면(기본 경로 포함) 조용히 체크아웃으로
     // 넘어가지 않고 503으로 막는다.
-    if (overlayStore !== null) {
+    const reqOverlayStore = overlayStoreFor(req)
+    if (reqOverlayStore !== null) {
       try {
-        const overlayHit = isValidOverlaySource(sourceId) ? overlayStore.get(sourceId, normPath) : null
+        const overlayHit = isValidOverlaySource(sourceId) ? reqOverlayStore.get(sourceId, normPath) : null
         if (overlayHit !== null) {
           const overlayHash = crypto.createHash("sha256").update(overlayHit.content, "utf-8").digest("hex")
           return reply
@@ -2102,7 +2164,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return
     }
 
-    const source = resolveSourceBase(root, sourceId, getFolderCtx())
+    const source = resolveSourceBase(effectiveRootOf(req), sourceId, getFolderCtx())
     if (!source) {
       return reply.code(404).send({ error: "Source not found" })
     }
@@ -2243,7 +2305,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return
     }
 
-    const source = resolveSourceBase(root, sourceId, getFolderCtx())
+    const source = resolveSourceBase(effectiveRootOf(req), sourceId, getFolderCtx())
     if (!source) {
       return reply.code(404).send({ error: "Source not found" })
     }
@@ -2297,7 +2359,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(403).send({ error: "Forbidden" })
     }
 
-    const source = resolveSourceBase(root, sourceId, getFolderCtx())
+    const effRoot = effectiveRootOf(req)
+    const source = resolveSourceBase(effRoot, sourceId, getFolderCtx())
     if (!source) {
       return reply.code(404).send({ error: "Source not found" })
     }
@@ -2308,7 +2371,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(404).send({ error: "Invalid path" })
     }
 
-    const folderUnits = resolvePortalUnits()
+    const folderUnits = resolvePortalUnits(req)
     const folderRbacCtx = resolveEffectiveUnitsContextForRequest(req, folderUnits)
     if (
       normPath !== "" &&
@@ -2316,7 +2379,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       folderUnits &&
       isDocPathRestrictedForCaller(sourceId, normPath, folderUnits, folderRbacCtx.effectiveUnitIds)
     ) {
-      appendDocsRbacAuditLog(root, {
+      appendDocsRbacAuditLog(effRoot, {
         action: "restricted_doc_denied",
         caller: folderRbacCtx.caller,
         source: sourceId,
@@ -2475,7 +2538,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         return reply.code(400).send({ error: "Content exceeds 2MB limit" })
       }
 
-      const source = resolveSourceBase(root, sourceId, getFolderCtx())
+      const source = resolveSourceBase(effectiveRootOf(req), sourceId, getFolderCtx())
       if (!source) {
         return reply.code(404).send({ error: "Source not found" })
       }
@@ -2501,7 +2564,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       }
 
       // 오버레이 저장소가 없으면 쓰기를 절대 200으로 속이지 않는다.
-      const store = overlayStore
+      const store = overlayStoreFor(req)
       if (store === null) {
         return reply.code(503).send({ error: "Overlay unavailable" })
       }
@@ -2545,6 +2608,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
 
       // 프로세스 안 잠금 (realpath 하나 단위 Promise 사슬)이 첫 열기부터 rename까지 감싼다.
       // 읽기 전용 체크아웃(EROFS/EACCES/EPERM)에서는 git 쓰기 대신 오버레이에만 저장한다.
+      const lockDir = publishLockDirFor(req)
       try {
         return await withDocWriteLock(realPath, async () => {
         if (isPublishPrivatePath(realPath)) return reply.code(404).send({ error: "Document not found" })
@@ -2811,7 +2875,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
             fs.closeSync(targetFd)
           } catch {}
         }
-        })
+        }, lockDir)
       } catch (err: any) {
         const readOnly = err && (err.code === "EROFS" || err.code === "EACCES" || err.code === "EPERM")
         if (!readOnly) throw err
@@ -2921,7 +2985,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
             .header("X-Doc-Source", "overlay")
             .header("X-Overlay-Updated-At", updatedAt)
             .send({ ok: true, sha256: newHash })
-        })
+        }, lockDir)
       }
     },
   )
@@ -2955,7 +3019,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       if (!normPath || normPath.includes("\0") || isHiddenPath(normPath)) {
         return fail(400, "path_escape", "숨김 폴더와 상위 경로를 빼고 문서의 상대 경로를 지정해 주세요.")
       }
-      const source = query.source ? resolveSourceBase(root, query.source, getFolderCtx()) : null
+      const source = query.source ? resolveSourceBase(effectiveRootOf(req), query.source, getFolderCtx()) : null
       if (!source) {
         return fail(404, "doc_not_found", "문서 출처를 다시 선택한 뒤 올려 주세요.")
       }
@@ -2984,7 +3048,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         try {
           const realBase = fs.realpathSync.native(source.baseDir)
           const realRel = path.relative(realBase, document.absPath).split(path.sep).join("/")
-          const assetUnits = resolvePortalUnits()
+          const assetUnits = resolvePortalUnits(req)
           const assetRbac = resolveEffectiveUnitsContextForRequest(req, assetUnits)
           if (assetRbac && assetUnits && isDocPathRestrictedForCaller(query.source!, realRel, assetUnits, assetRbac.effectiveUnitIds)) {
             throw new DocAssetError(404, "doc_not_found", "문서를 찾을 수 없습니다.")
@@ -3005,7 +3069,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
           if (findDocument() !== documentPath) {
             throw new DocAssetError(403, "path_escape", "문서 경로가 바뀌었습니다. 문서를 다시 열어 주세요.")
           }
-        }, beforeAssetWriteHook)
+        }, beforeAssetWriteHook, publishLockDirFor(req))
         return reply.send(result)
       } catch (error) {
         if (error instanceof DocAssetError) return fail(error.status, error.category, error.message)
@@ -3056,7 +3120,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         return reply.code(400).send({ error: "Content exceeds 2MB limit" })
       }
 
-      const source = resolveSourceBase(root, sourceId, getFolderCtx())
+      const source = resolveSourceBase(effectiveRootOf(req), sourceId, getFolderCtx())
       if (!source) {
         return reply.code(404).send({ error: "Source not found" })
       }
@@ -3131,7 +3195,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         reply.header("X-Doc-Sha256", sha256)
         reply.header("ETag", `"${sha256}"`)
         return reply.code(201).send({ ok: true, source: sourceId, path: normPath, sha256 })
-      })
+      }, publishLockDirFor(req))
     },
   )
 
@@ -3185,7 +3249,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         return reply.code(400).send({ error: "Content exceeds 2MB limit" })
       }
 
-      const source = resolveSourceBase(root, "adk", getFolderCtx())
+      const source = resolveSourceBase(effectiveRootOf(req), "adk", getFolderCtx())
       if (!source) {
         return reply.code(404).send({ error: "Source not found" })
       }
@@ -3361,7 +3425,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
             fs.closeSync(parentFd)
           } catch {}
         }
-      })
+      }, publishLockDirFor(req))
     },
   )
 
@@ -3372,9 +3436,10 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     }
 
     const query = req.query as Record<string, string | undefined>
-    const notesUnits = resolvePortalUnits()
+    const effRoot = effectiveRootOf(req)
+    const notesUnits = resolvePortalUnits(req)
     const notesEffIds = resolveEffectiveUnitsForRequest(req, notesUnits)
-    const rawNotes = listNotes(root, {
+    const rawNotes = listNotes(effRoot, {
       source: query.source,
       path: query.path,
       status: query.status,
@@ -3393,10 +3458,11 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(403).send({ error: "Forbidden" })
     }
 
-    const countsUnits = resolvePortalUnits()
+    const effRoot = effectiveRootOf(req)
+    const countsUnits = resolvePortalUnits(req)
     const countsEffIds = resolveEffectiveUnitsForRequest(req, countsUnits)
     if (countsEffIds && countsUnits) {
-      const openNotes = listNotes(root, { status: "open" })
+      const openNotes = listNotes(effRoot, { status: "open" })
       const counts: Record<string, number> = {}
       for (const note of openNotes) {
         if (isDocPathRestrictedForCaller(note.source, note.path, countsUnits, countsEffIds)) continue
@@ -3406,7 +3472,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.send(counts)
     }
 
-    const counts = countOpenNotes(root)
+    const counts = countOpenNotes(effRoot)
     return reply.send(counts)
   })
 
@@ -3421,7 +3487,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(400).send({ error: "Invalid note id" })
     }
 
-    const note = readNote(root, id)
+    const note = readNote(effectiveRootOf(req), id)
     if (!note) {
       return reply.code(404).send({ error: "Note not found" })
     }
@@ -3482,7 +3548,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     }
 
     // 문서 실재 확인 (readOnly 출처도 메모 작성 가능)
-    const source = resolveSourceBase(root, body.source, getFolderCtx())
+    const effRoot = effectiveRootOf(req)
+    const source = resolveSourceBase(effRoot, body.source, getFolderCtx())
     if (!source) {
       return reply.code(404).send({ error: "Source not found" })
     }
@@ -3522,14 +3589,14 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       awaiting,
     }
 
-    const filePath = getNoteFilePath(root, noteId)
+    const filePath = getNoteFilePath(effRoot, noteId)
     try {
       await withFileLock(filePath, () => {
-        saveNote(root, note)
+        saveNote(effRoot, note)
       })
       // Route the memo to the responsible role's wake (best-effort: memo writes survive).
       try {
-        writeNoteWake({ root, note, absDocPath: result.absPath })
+        writeNoteWake({ root: effRoot, note, absDocPath: result.absPath })
       } catch {}
       return reply.code(201).send({ ok: true, note })
     } catch (err) {
@@ -3641,9 +3708,10 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       }
     }
 
-    const filePath = getNoteFilePath(root, id)
+    const effRoot = effectiveRootOf(req)
+    const filePath = getNoteFilePath(effRoot, id)
     try {
-      const preExisting = readNote(root, id)
+      const preExisting = readNote(effRoot, id)
       if (!preExisting) {
         return reply.code(404).send({ error: "Note not found" })
       }
@@ -3651,7 +3719,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         return
       }
       const updatedNote = await withFileLock(filePath, async () => {
-        const existing = readNote(root, id)
+        const existing = readNote(effRoot, id)
         if (!existing) {
           return null
         }
@@ -3684,7 +3752,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         }
 
         existing.updatedAt = new Date().toISOString()
-        saveNote(root, existing)
+        saveNote(effRoot, existing)
         return existing
       })
 
@@ -3712,9 +3780,10 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(400).send({ error: "Invalid note id" })
     }
 
-    const filePath = getNoteFilePath(root, id)
+    const effRoot = effectiveRootOf(req)
+    const filePath = getNoteFilePath(effRoot, id)
     try {
-      const preExisting = readNote(root, id)
+      const preExisting = readNote(effRoot, id)
       if (!preExisting) {
         return reply.code(404).send({ error: "Note not found" })
       }
@@ -3722,12 +3791,12 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         return
       }
       const deleted = await withFileLock(filePath, async () => {
-        const existing = readNote(root, id)
+        const existing = readNote(effRoot, id)
         if (!existing) {
           return false
         }
         const actor = verifiedMessengerAccount(req) ?? dashboardActor(req)
-        deleteNote(root, id, actor)
+        deleteNote(effRoot, id, actor)
         return true
       })
 
@@ -3750,20 +3819,21 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(403).send({ error: "Forbidden" })
     }
 
-    const favResult = readFavoritesSecure(root)
+    const effRoot = effectiveRootOf(req)
+    const favResult = readFavoritesSecure(effRoot)
     if (!favResult.ok) {
       return reply.code(409).send({ error: "favorites_file_invalid" })
     }
 
     const data = favResult.data
-    const favUnits = resolvePortalUnits()
+    const favUnits = resolvePortalUnits(req)
     const favEffIds = resolveEffectiveUnitsForRequest(req, favUnits)
     const visibleItems =
       favEffIds && favUnits
         ? data.items.filter((item) => !isDocPathRestrictedForCaller(item.source, item.path, favUnits, favEffIds))
         : data.items
     const itemsWithExists = visibleItems.map((item) => {
-      const source = resolveSourceBase(root, item.source, getFolderCtx())
+      const source = resolveSourceBase(effRoot, item.source, getFolderCtx())
       if (!source) {
         return { ...item, exists: false }
       }
@@ -3795,7 +3865,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(400).send({ error: "source and path are required strings" })
     }
 
-    const source = resolveSourceBase(root, body.source, getFolderCtx())
+    const effRoot = effectiveRootOf(req)
+    const source = resolveSourceBase(effRoot, body.source, getFolderCtx())
     if (!source) {
       return reply.code(404).send({ error: "Source not found" })
     }
@@ -3840,10 +3911,10 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       }
     }
 
-    const filePath = getFavoritesFilePath(root)
+    const filePath = getFavoritesFilePath(effRoot)
     try {
       const result = await withFileLock(filePath, async () => {
-        const favResult = readFavoritesSecure(root)
+        const favResult = readFavoritesSecure(effRoot)
         if (!favResult.ok) {
           return { errorStatus: 409, error: "favorites_file_invalid" } as const
         }
@@ -3868,7 +3939,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         }
 
         data.items.push(newItem)
-        saveFavorites(root, data)
+        saveFavorites(effRoot, data)
 
         return { ok: true, item: newItem } as const
       })
@@ -3908,10 +3979,11 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return
     }
 
-    const filePath = getFavoritesFilePath(root)
+    const effRoot = effectiveRootOf(req)
+    const filePath = getFavoritesFilePath(effRoot)
     try {
       const result = await withFileLock(filePath, async () => {
-        const favResult = readFavoritesSecure(root)
+        const favResult = readFavoritesSecure(effRoot)
         if (!favResult.ok) {
           return { errorStatus: 409, error: "favorites_file_invalid" } as const
         }
@@ -3922,7 +3994,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         )
 
         if (data.items.length !== initialLength) {
-          saveFavorites(root, data)
+          saveFavorites(effRoot, data)
         }
         return { ok: true } as const
       })
@@ -3946,7 +4018,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(403).send({ error: "Forbidden" })
     }
     const query = (req.query || {}) as LedgerQueryParams
-    const data = await queryPortalWorkLedger(root, {
+    const data = await queryPortalWorkLedger(effectiveRootOf(req), {
       folderCtx: getFolderCtx(),
       query,
     })
@@ -3961,7 +4033,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     if (!checkWriteSecurity(req, reply, true)) return
     const body = (req.body || {}) as CreateLedgerItemInput
     try {
-      const created = await createPortalWorkLedgerItem(root, body)
+      const created = await createPortalWorkLedgerItem(effectiveRootOf(req), body)
       return reply.code(201).header("cache-control", "no-store").send(created)
     } catch (err) {
       if (err instanceof LedgerWriteError) {
@@ -3980,7 +4052,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     const { role, id } = req.params as { role: string; id: string }
     const body = (req.body || {}) as PatchLedgerItemInput
     try {
-      const updated = await patchPortalWorkLedgerItem(root, role, id, body)
+      const updated = await patchPortalWorkLedgerItem(effectiveRootOf(req), role, id, body)
       return reply.header("cache-control", "no-store").send(updated)
     } catch (err) {
       if (err instanceof LedgerWriteError) {
@@ -4002,7 +4074,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(409).send({ error: "ROLE_REQUIRED", message: "role is required for PATCH /ledger/:id" })
     }
     try {
-      const updated = await patchPortalWorkLedgerItem(root, body.role.trim(), id, body)
+      const updated = await patchPortalWorkLedgerItem(effectiveRootOf(req), body.role.trim(), id, body)
       return reply.header("cache-control", "no-store").send(updated)
     } catch (err) {
       if (err instanceof LedgerWriteError) {
@@ -4019,15 +4091,17 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     if (!isNewViewAllowed(req)) {
       return reply.code(403).send({ error: "Forbidden" })
     }
-    if (overlayStore === null) {
+    const reqOverlayStore = overlayStoreFor(req)
+    if (reqOverlayStore === null) {
       return reply.code(503).send({ error: "Overlay unavailable" })
     }
-    const docsUnits = resolvePortalUnits()
+    const effRoot = effectiveRootOf(req)
+    const docsUnits = resolvePortalUnits(req)
     const docsEffIds = resolveEffectiveUnitsForRequest(req, docsUnits)
     try {
-      const rows = overlayStore.list()
+      const rows = reqOverlayStore.list()
       const live = rows.filter((row) => {
-        const source = resolveSourceBase(root, row.source, getFolderCtx())
+        const source = resolveSourceBase(effRoot, row.source, getFolderCtx())
         if (source === null || matchingAllowedDir(source, row.path) === null) return false
         if (docsEffIds && docsUnits && isDocPathRestrictedForCaller(row.source, row.path, docsUnits, docsEffIds)) {
           return false
@@ -4049,7 +4123,10 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     if (isPublicProxyRequest(req)) {
       return reply.code(403).send({ error: "Forbidden" })
     }
-    const snapshot = await collectDecisions(root, { dbPath: opts?.messengerDbPath })
+    const snapshot = await collectDecisions(effectiveRootOf(req), {
+      dbPath: opts?.messengerDbPath,
+      teamSlug: teamSlugOf(req),
+    })
     return reply.header("cache-control", "no-store").send(snapshot)
   })
 
@@ -4080,13 +4157,14 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       actorKind = "human"
     }
     try {
-      const item = await resolveDecisionItem(root, id, {
+      const item = await resolveDecisionItem(effectiveRootOf(req), id, {
         action: body?.action as "approve" | "reject" | "acknowledge",
         actor,
         actorKind,
         via: "portal-decisions",
         comment: typeof body?.comment === "string" ? body.comment : undefined,
         dbPath: opts?.messengerDbPath,
+        teamSlug: teamSlugOf(req),
       })
       return reply.send({ ok: true, item })
     } catch (err: any) {

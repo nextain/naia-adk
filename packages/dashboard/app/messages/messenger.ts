@@ -1359,8 +1359,15 @@ export async function removeGroupMember(
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
 }
 
-export function attachmentHref(a: Attachment): string {
-  return a.url || messengerUrl(`/attachments/${encodeURIComponent(a.id)}`)
+export function attachmentHref(a: Attachment, teamSlug?: string | null): string {
+  const base = a.url || messengerUrl(`/attachments/${encodeURIComponent(a.id)}`)
+  if (!teamSlug) return base
+  const hashIdx = base.indexOf("#")
+  const noHash = hashIdx >= 0 ? base.slice(0, hashIdx) : base
+  const hash = hashIdx >= 0 ? base.slice(hashIdx) : ""
+  if (!(noHash === "/api/portal" || noHash.startsWith("/api/portal/") || noHash.startsWith("/api/portal?"))) return base
+  if (/[?&]team=/.test(noHash)) return base
+  return `${noHash}${noHash.includes("?") ? "&" : "?"}team=${encodeURIComponent(teamSlug)}${hash}`
 }
 
 // 올리기 전 화면에서 거르는 것(서버가 다시 거른다).

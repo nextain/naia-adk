@@ -28,6 +28,7 @@ import {
   type MessengerAvatar,
 } from "./messenger"
 import { useLocale, useT } from "../i18n/provider.tsx"
+import { useTeamSlug, appendTeamQuery } from "../team/TeamSlugContext"
 
 export interface MessageActions {
   onReact?: (m: Message, emoji: string) => void
@@ -172,6 +173,7 @@ export function ActorAvatar({
   size?: "sm" | "md" | "lg" | "xl"
   testId?: string
 }) {
+  const teamSlug = useTeamSlug()
   const label = authorLabel(id).slice(0, 1)
   const sizeClass =
     size === "sm"
@@ -192,7 +194,7 @@ export function ActorAvatar({
       className={`${sizeClass} shrink-0 rounded-full overflow-hidden flex items-center justify-center font-semibold ${colorClass}`}
     >
       {avatar?.image_url ? (
-        <img src={avatar.image_url} alt="" className="w-full h-full object-cover" />
+        <img src={appendTeamQuery(avatar.image_url, teamSlug)} alt="" className="w-full h-full object-cover" />
       ) : avatar?.emoji ? (
         <span
           className={
@@ -583,6 +585,7 @@ function MessageItemImpl({
   onUnpin,
 }: MessageItemProps) {
   const locale = useLocale()
+  const teamSlug = useTeamSlug()
   const S = getMessengerStrings(locale)
   const t = useT()
   const [profileOpen, setProfileOpen] = useState(initialProfileOpen)
@@ -1000,22 +1003,22 @@ function MessageItemImpl({
                   key={a.id}
                   type="button"
                   data-testid="msg-image-preview-btn"
-                  onClick={() => setLightboxImage({ url: attachmentHref(a), name: a.name })}
+                  onClick={() => setLightboxImage({ url: attachmentHref(a, teamSlug), name: a.name })}
                   className="block rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-zoom-in"
                 >
-                  <img src={attachmentHref(a)} alt={a.name} className="max-h-48 max-w-full rounded-md border border-neutral-800" />
+                  <img src={attachmentHref(a, teamSlug)} alt={a.name} className="max-h-48 max-w-full rounded-md border border-neutral-800" />
                 </button>
               ) : a.mime?.startsWith("audio/") ? (
                 <div key={a.id} className="flex flex-col gap-1 w-full max-w-xs">
                   <audio
                     controls
                     preload="metadata"
-                    src={attachmentHref(a)}
+                    src={attachmentHref(a, teamSlug)}
                     data-testid="msg-audio-player"
                     className="w-full max-w-xs h-9"
                   />
                   <a
-                    href={attachmentHref(a)}
+                    href={attachmentHref(a, teamSlug)}
                     download={a.name}
                     data-testid="msg-attachment"
                     className="inline-flex items-center gap-1 text-[11px] text-neutral-400 hover:text-neutral-200 truncate"
@@ -1028,7 +1031,7 @@ function MessageItemImpl({
               ) : (
                 <a
                   key={a.id}
-                  href={attachmentHref(a)}
+                  href={attachmentHref(a, teamSlug)}
                   data-testid="msg-attachment"
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-neutral-800 bg-neutral-900 text-xs text-neutral-300 hover:bg-neutral-800"
                 >
