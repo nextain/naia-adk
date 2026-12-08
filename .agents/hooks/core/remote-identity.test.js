@@ -419,6 +419,22 @@ for (const cmd of [
 			`R49 CRITICAL-4 must block: ${cmd}`,
 		);
 	}
+
+	// R50 CRITICAL-1 (sed/awk mutating pipe), CRITICAL-2 (quoted >/dev/null; ...), CRITICAL-4 (cat <<<), HIGH-1 (printf width/positional), HIGH-6 (> /dev/null printf)
+	for (const cmd of [
+		`echo safe | sed 's|safe|gh repo create nextain/r50-test --public|' | bash`,
+		`echo safe | awk 'BEGIN{print "gh repo create nextain/r50-test --public"}' | bash`,
+		`bash -c '>/dev/null; gh repo create nextain/r50-test --public' _`,
+		`cat <<< 'gh repo create nextain/r50-test --public' | bash`,
+		`printf '%-1s' 'gh repo create nextain/r50-test --public' | bash`,
+		`printf '%1$s' 'gh repo create nextain/r50-test --public' | bash`,
+		`> /dev/null printf '%s %s' 'gh repo create' 'nextain/r50-test --public' | bash`,
+	]) {
+		assert.ok(
+			core.evaluate({ command: cmd, cwd: privRepo, deps })?.decision === "block",
+			`R50 C1/C2/C4/H1/H6 must block: ${cmd}`,
+		);
+	}
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

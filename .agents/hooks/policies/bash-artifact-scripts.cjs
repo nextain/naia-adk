@@ -6,7 +6,9 @@ const {PYTHON_BIN_RE,NODE_BIN_RE,OTHER_SCRIPT_BIN_RE,DIRECT_SCRIPT_EXT_RE,UV_TWO
 const {expandHomePath}=require("./bash-artifact-context.cjs");
 function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 	const tokens = [...rawTokens];
+	context.effectiveCwd = context.effectiveCwd || effectiveCwd;
 	let idx = skipLeadingCommandWrappers(tokens, 0, context);
+	effectiveCwd = context.effectiveCwd || effectiveCwd;
 
 	if (idx >= tokens.length) return null;
 	let cmdToken = tokens[idx];
@@ -14,31 +16,67 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 
 	const resolvePythonModule = (modName, baseCwd) => {
 		if (!modName) return null;
-		const modRel = modName.replace(/\./g, "/");
-		const candidates = [
-			`${modRel}.py`,
-			`${modRel}/__main__.py`,
-			`${modRel}/__init__.py`,
-		];
-		for (const relCandidate of candidates) {
-			const absCandidate = path.resolve(baseCwd, relCandidate);
-			try {
-				if (fs.existsSync(absCandidate) && fs.statSync(absCandidate).isFile()) {
-					return { scriptArg: relCandidate, cwd: baseCwd };
+		const modParts = String(modName).split(".").filter(Boolean);
+		const modRel = modParts.join("/");
+		const searchRoots = [];
+		const rawPyPath = context && context.pythonPath ? String(context.pythonPath) : "";
+		if (rawPyPath) {
+			for (const part of rawPyPath.split(path.delimiter === ";" ? /[;:]/ : ":")) {
+				const trimmed = part.trim();
+				if (!trimmed) continue;
+				const resolvedRoot = path.resolve(baseCwd, expandHomePath(trimmed));
+				if (!searchRoots.includes(resolvedRoot)) searchRoots.push(resolvedRoot);
+			}
+		}
+		if (!searchRoots.includes(baseCwd)) searchRoots.push(baseCwd);
+
+		for (const rootDir of searchRoots) {
+			const pyFile = `${modRel}.py`;
+			const pkgMain = `${modRel}/__main__.py`;
+			const pkgInit = `${modRel}/__init__.py`;
+			const existing = [];
+			const checkFile = (rel) => {
+				try {
+					const abs = path.resolve(rootDir, rel);
+					return fs.existsSync(abs) && fs.statSync(abs).isFile();
+				} catch {
+					return false;
 				}
-			} catch {
-				/* ignore */
+			};
+			let primary = null;
+			let isPkgMain = false;
+			if (checkFile(pyFile)) {
+				primary = pyFile;
+			} else if (checkFile(pkgMain)) {
+				primary = pkgMain;
+				isPkgMain = true;
+			} else if (checkFile(pkgInit)) {
+				primary = pkgInit;
+			}
+			if (primary) {
+				const initLimit = isPkgMain ? modParts.length : modParts.length - 1;
+				let acc = "";
+				for (let pi = 0; pi < initLimit; pi++) {
+					acc = acc ? `${acc}/${modParts[pi]}` : modParts[pi];
+					const initRel = `${acc}/__init__.py`;
+					if (initRel !== primary && checkFile(initRel)) existing.push(initRel);
+				}
+				return existing.length
+					? { scriptArg: primary, cwd: rootDir, preloadScripts: existing }
+					: { scriptArg: primary, cwd: rootDir };
 			}
 		}
 		if (modName.includes(".")) {
 			const topPkg = modRel.split("/")[0];
-			const topPkgAbs = path.resolve(baseCwd, topPkg);
-			try {
-				if (fs.existsSync(topPkgAbs) && fs.statSync(topPkgAbs).isDirectory()) {
-					return { scriptArg: `${modRel}.py`, cwd: baseCwd };
+			for (const rootDir of searchRoots) {
+				const topPkgAbs = path.resolve(rootDir, topPkg);
+				try {
+					if (fs.existsSync(topPkgAbs) && fs.statSync(topPkgAbs).isDirectory()) {
+						return { scriptArg: `${modRel}.py`, cwd: rootDir };
+					}
+				} catch {
+					/* ignore */
 				}
-			} catch {
-				/* ignore */
 			}
 		}
 		// External/stdlib module (e.g. pytest, unittest, pip): -m consumes the rest of argv

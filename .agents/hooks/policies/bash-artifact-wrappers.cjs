@@ -3,7 +3,7 @@ const path=require("node:path"),fs=require("node:fs"),os=require("node:os");
 const {spawnSync}=require("node:child_process");
 const core=require("../core/harness-core.js");
 const {SHELLS,MULTICALL_BINARIES}=require("../../../.claude/hooks/lib/effective-argv.js");
-const {tokenizeSegment}=require("./bash-artifact-context.cjs");
+const {tokenizeSegment,expandHomePath}=require("./bash-artifact-context.cjs");
 function isShellBin(base) {
 	return SHELLS.test(String(base || "").toLowerCase());
 }
@@ -156,6 +156,9 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 			continue;
 		}
 		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) {
+			if (context && t.startsWith("PYTHONPATH=")) {
+				context.pythonPath = t.slice("PYTHONPATH=".length);
+			}
 			idx++;
 			continue;
 		}
@@ -180,15 +183,29 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 					tokens.splice(idx, consumed, ...expanded);
 					continue;
 				}
-				if (
-					(f === "-u" ||
-						f === "--unset" ||
-						f === "-C" ||
-						f === "--chdir") &&
-					idx + 1 < tokens.length
-				) {
+				if ((f === "-C" || f === "--chdir") && idx + 1 < tokens.length) {
+					if (context) {
+						context.effectiveCwd = path.resolve(context.effectiveCwd || process.cwd(), expandHomePath(tokens[idx + 1]));
+					}
 					idx += 2;
-				} else if (f.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*\+?=.*/.test(f)) {
+				} else if (f.startsWith("--chdir=")) {
+					if (context) {
+						context.effectiveCwd = path.resolve(context.effectiveCwd || process.cwd(), expandHomePath(f.slice("--chdir=".length)));
+					}
+					idx++;
+				} else if (f.startsWith("-C") && f.length > 2) {
+					if (context) {
+						context.effectiveCwd = path.resolve(context.effectiveCwd || process.cwd(), expandHomePath(f.slice(2)));
+					}
+					idx++;
+				} else if ((f === "-u" || f === "--unset") && idx + 1 < tokens.length) {
+					idx += 2;
+				} else if (/^[A-Za-z_][A-Za-z0-9_]*\+?=.*/.test(f)) {
+					if (context && f.startsWith("PYTHONPATH=")) {
+						context.pythonPath = f.slice("PYTHONPATH=".length);
+					}
+					idx++;
+				} else if (f.startsWith("-")) {
 					idx++;
 				} else {
 					break;
@@ -720,11 +737,25 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 					idx++;
 					break;
 				}
-				if (
+				if ((tokens[idx] === "-D" || tokens[idx] === "--chdir") && idx + 1 < tokens.length) {
+					if (context) {
+						context.effectiveCwd = path.resolve(context.effectiveCwd || process.cwd(), expandHomePath(tokens[idx + 1]));
+					}
+					idx += 2;
+				} else if (tokens[idx].startsWith("--chdir=")) {
+					if (context) {
+						context.effectiveCwd = path.resolve(context.effectiveCwd || process.cwd(), expandHomePath(tokens[idx].slice("--chdir=".length)));
+					}
+					idx++;
+				} else if (tokens[idx].startsWith("-D") && tokens[idx].length > 2) {
+					if (context) {
+						context.effectiveCwd = path.resolve(context.effectiveCwd || process.cwd(), expandHomePath(tokens[idx].slice(2)));
+					}
+					idx++;
+				} else if (
 					(tokens[idx] === "-u" ||
 						tokens[idx] === "-g" ||
 						tokens[idx] === "-C" ||
-						tokens[idx] === "-D" ||
 						tokens[idx] === "-h" ||
 						tokens[idx] === "-p" ||
 						tokens[idx] === "-r" ||

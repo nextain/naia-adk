@@ -232,6 +232,18 @@ try {
 	]) {
 		assert.equal(policy.unsafeShellCommand(cmd), true, `R49 LOW-9: unsafeShellCommand must return true for: ${cmd}`);
 	}
+
+	// Round 50 [MEDIUM-1]: inlineShellExecution wrappers + uv --python/--resolution/--link-mode
+	for (const cmd of [
+		`env -u FOO bash -c "echo 1"`,
+		`env -S "bash -c 'echo 1'"`,
+		`sudo -u root bash -l -c "echo 1"`,
+		`</dev/null bash --command "echo 1"`,
+		`uv --python 3.12 run python3 -c "print(1)"`,
+		`uv run --resolution lowest --link-mode copy python3 -c "print(1)"`,
+	]) {
+		assert.equal(policy.unsafeShellCommand(cmd), true, `R50 MEDIUM-1: unsafeShellCommand must return true for: ${cmd}`);
+	}
 } finally {
 	fs.rmSync(fixture, { recursive: true, force: true });
 }

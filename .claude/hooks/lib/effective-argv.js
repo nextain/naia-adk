@@ -1185,7 +1185,7 @@ function formatCatOrPrintPipe(prev, root, written) {
 	return { program: null, sourceFiles: [], reason: `unverified-pipe:${head}` };
 }
 
-const PASSTHROUGH_PIPE_FILTERS = new Set(["cat", "tee", "pv", "grep", "tr", "sed", "head", "tail", "sort", "uniq", "awk", "cut"]);
+const PASSTHROUGH_PIPE_FILTERS = new Set(["cat", "tee", "pv"]);
 
 function scriptHasCommandOption(argv) {
 	if (!Array.isArray(argv) || argv.length < 2) return false;
@@ -1776,11 +1776,12 @@ function sedInPlace(argv) {
 }
 
 /** 셸이 아닌 해석기(node, python …)가 돌리는 프로그램. { file } | { text } | undefined(프로그램 없음이거나 문법 검사만). */
-const INTERP = /(?:^|\/)(?:node|nodejs|python(?:\d+(?:\.\d+)?)?|py|pypy(?:\d+(?:\.\d+)?)?|deno|bun|tsx|ts-node(?:-esm)?|perl|ruby|pwsh|powershell)(?:\.exe)?$/i;
+const INTERP = /(?:^|\/)(?:node|nodejs|python(?:\d+(?:\.\d+)?)?|py|pypy(?:\d+(?:\.\d+)?)?|deno|bun|tsx|ts-node(?:-esm)?|perl|ruby|php|pwsh|powershell)(?:\.exe)?$/i;
 /** 해석기 이름에 맞는 인라인 코드 옵션. 한 글자 옵션을 묶어 쓴 꼴(-pe, -Bc, -uc, -ne)과 붙여 쓴 꼴(-uc"...", -we"...")도 받는다. */
 function codeFlag(head) {
 	if (/^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(head)) return /^-[A-Za-z]*c$/;
 	if (/^(?:node|nodejs|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head)) return /^(?:-[A-Za-z]*[ep]|--eval|--print)$/;
+	if (/^php(?:\.exe)?$/i.test(head)) return /^-[A-Za-z]*r$/;
 	return /^-[A-Za-z]*[eE]$/;
 }
 function parsePythonShortFlag(a, next) {
@@ -2064,14 +2065,26 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 		return out;
 	};
 	let i = 1;
+	const hereStrings = [];
+	const captureStdinRedir = (tok, nextTok) => {
+		if (tok === "<" || tok === "0<") {
+			if (nextTok !== undefined) stdinFile = nextTok;
+		} else if (/^(?:0)?<[^<>&(]/.test(tok)) {
+			stdinFile = tok.replace(/^0?</, "");
+		} else if (/^(?:0)?<<<$/.test(tok)) {
+			if (nextTok !== undefined) hereStrings.push(nextTok);
+		} else {
+			const gluedHere = String(tok || "").match(/^(?:0)?<<<([\s\S]+)$/);
+			if (gluedHere) hereStrings.push(gluedHere[1]);
+		}
+	};
 	if (head === "deno" || head === "bun") {
 		let subIdx = 1;
 		while (subIdx < argv.length) {
 			const a = argv[subIdx];
 			const r = redirectSpan(argv, subIdx);
 			if (r) {
-				if (a === "<") stdinFile = argv[subIdx + 1];
-				else if (/^<[^<>&(]/.test(a)) stdinFile = a.slice(1);
+				captureStdinRedir(a, argv[subIdx + 1]);
 				subIdx += r;
 				continue;
 			}
@@ -2092,8 +2105,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 				const a = argv[k];
 				const r = redirectSpan(argv, k);
 				if (r) {
-					if (a === "<") stdinFile = argv[k + 1];
-					else if (/^<[^<>&(]/.test(a)) stdinFile = a.slice(1);
+					captureStdinRedir(a, argv[k + 1]);
 					k += r - 1;
 					continue;
 				}
@@ -2106,7 +2118,8 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 				}
 				return withPreloads({ text: a });
 			}
-			if (heredocs && heredocs.length) return withPreloads({ text: heredocs.join("\n") });
+			const allStdinTexts = [...(heredocs || []), ...hereStrings].filter(Boolean);
+	if (allStdinTexts.length) return withPreloads({ text: allStdinTexts.join("\n") });
 			if (stdinFile) return withPreloads({ file: stdinFile });
 			return withPreloads(undefined);
 		}
@@ -2126,8 +2139,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 		const a = argv[i];
 		const r = redirectSpan(argv, i);
 		if (r) {
-			if (a === "<") stdinFile = argv[i + 1];
-			else if (/^<[^<>&(]/.test(a)) stdinFile = a.slice(1);
+			captureStdinRedir(a, argv[i + 1]);
 			i += r - 1;
 			continue;
 		}
@@ -2243,7 +2255,8 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 	}
 	if (i < argv.length) return withPreloads({ file: argv[i] });
 	if (firstFile) return withPreloads({ file: firstFile });
-	if (heredocs && heredocs.length) return withPreloads({ text: heredocs.join("\n") });
+	const allStdinTexts = [...(heredocs || []), ...hereStrings].filter(Boolean);
+	if (allStdinTexts.length) return withPreloads({ text: allStdinTexts.join("\n") });
 	if (stdinFile) return withPreloads({ file: stdinFile });
 	return withPreloads(undefined);
 }
@@ -2915,22 +2928,53 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 				const fsMod = require("fs");
 				const modParts = String(interp.pyModule).split(".").filter(Boolean);
 				const modRel = modParts.join("/");
-				const cands = [path.resolve(dir, `${modRel}.py`), path.resolve(dir, modRel, "__main__.py")];
-				for (const c of cands) {
-					if (written.has(c)) { pyModFile = c; break; }
-					try {
-						if (fsMod.existsSync(c) && fsMod.statSync(c).isFile()) { pyModFile = c; break; }
-					} catch {}
+				const rawPyPath = [...prefixAssigns].reverse().find((a) => a.startsWith("PYTHONPATH="))?.slice("PYTHONPATH=".length)
+					?? [...assigns].reverse().find((a) => a.startsWith("PYTHONPATH="))?.slice("PYTHONPATH=".length)
+					?? st.exported.PYTHONPATH
+					?? st.vars.PYTHONPATH
+					?? "";
+				const searchRoots = [];
+				if (rawPyPath) {
+					for (const part of String(rawPyPath).split(path.delimiter === ";" ? /[;:]/ : ":")) {
+						const trimmed = part.trim();
+						if (!trimmed) continue;
+						const resolvedRoot = path.resolve(dir, trimmed);
+						if (!searchRoots.includes(resolvedRoot)) searchRoots.push(resolvedRoot);
+					}
+				}
+				if (!searchRoots.includes(dir)) searchRoots.push(dir);
+				let pyModRoot = dir;
+				const allCands = [];
+				for (const searchRoot of searchRoots) {
+					const cands = [path.resolve(searchRoot, `${modRel}.py`), path.resolve(searchRoot, modRel, "__main__.py")];
+					allCands.push(...cands);
+					for (const c of cands) {
+						if (written.has(c)) { pyModFile = c; pyModRoot = searchRoot; break; }
+						try {
+							if (fsMod.existsSync(c) && fsMod.statSync(c).isFile()) { pyModFile = c; pyModRoot = searchRoot; break; }
+						} catch {}
+					}
+					if (pyModFile) break;
+				}
+				if (!pyModFile && earlier.length) {
+					const mentionedCand = allCands.find((c) => earlier.some((b) => mentions(b.blob, c)));
+					if (mentionedCand) pyModFile = mentionedCand;
 				}
 				if (pyModFile) {
 					entry.pyModuleFile = pyModFile;
 					const initExtras = [];
+					const isPkgMain = path.basename(pyModFile) === "__main__.py";
+					const initLimit = isPkgMain ? modParts.length : modParts.length - 1;
 					let acc = "";
-					for (let pi = 0; pi < modParts.length - 1; pi++) {
+					for (let pi = 0; pi < initLimit; pi++) {
 						acc = acc ? `${acc}/${modParts[pi]}` : modParts[pi];
-						const initCand = path.resolve(dir, acc, "__init__.py");
-						const initText = written.has(initCand) ? written.get(initCand) : readLocal(initCand, "/");
-						if (typeof initText === "string" && initText) initExtras.push({ text: initText, py: true });
+						const initCand = path.resolve(pyModRoot, acc, "__init__.py");
+						if (written.has(initCand) && written.get(initCand) === null) {
+							out.push({ argv: ["<unread-program>"], assigns: [], dir, clause, opaque: `같은 명령이 쓰고 곧바로 실행하는 패키지 초기화 파일(${initCand})` });
+						} else {
+							const initText = written.has(initCand) ? written.get(initCand) : readLocal(initCand, "/");
+							if (typeof initText === "string" && initText) initExtras.push({ text: initText, py: true });
+						}
 					}
 					if (initExtras.length) {
 						interp.extra = [...(interp.extra || []), ...initExtras];
@@ -3090,9 +3134,30 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 				for (let k = 1; k < argv.length; k++) {
 					const a = argv[k];
 					if (a === "--") break;
+					if (isPyHead) {
+						if (a === "--version" || a === "--help" || a === "-h") { nonExecFlag = true; break; }
+						if (a === "--check-hash-based-pycs") { k++; continue; }
+						if (a.startsWith("--check-hash-based-pycs=")) continue;
+						if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(a)) continue;
+						if (a.startsWith("-") && !a.startsWith("--") && a.length > 1) {
+							let stopPy = false;
+							for (let pos = 1; pos < a.length; pos++) {
+								const ch = a[pos];
+								if (ch === "W" || ch === "X" || ch === "Q") {
+									if (pos + 1 >= a.length) k++;
+									break;
+								}
+								if (ch === "c" || ch === "m") { stopPy = true; break; }
+								if (ch === "V" || ch === "h") { nonExecFlag = true; break; }
+							}
+							if (nonExecFlag || stopPy) break;
+							continue;
+						}
+						if (!a.startsWith("-")) break;
+						continue;
+					}
 					if (a === "--version" || a === "--help" || a === "-h") { nonExecFlag = true; break; }
-					if (isPyHead && (a === "-V" || a === "-VV")) { nonExecFlag = true; break; }
-					if (!isPyHead && (a === "-v" || a === "-V")) { nonExecFlag = true; break; }
+					if (a === "-v" || a === "-V") { nonExecFlag = true; break; }
 					if ((headLow === "node" || headLow === "nodejs" || headLow === "ruby") && (a === "-c" || a === "--check")) { nonExecFlag = true; break; }
 				}
 				if (!nonExecFlag) {

@@ -204,6 +204,18 @@ assert.ok(fs.readFileSync(path.join(root, ".muse", "hooks.json"), "utf8").includ
 	]) {
 		assert.ok(policy.commandPath(cmd, { cwd: r39Ws })?.reason, `R49 CRITICAL-5 protected-paths must block: ${cmd}`);
 	}
+
+	// ── R50 CRITICAL-1 (sed/awk), CRITICAL-2 (quoted <<< / >/dev/null; ...), CRITICAL-4 (cat <file> / cat <<<) ──
+	for (const cmd of [
+		"echo safe | sed 's|safe|cat vault/deep/creds.txt|' | bash",
+		"echo safe | awk 'BEGIN{print \"cat vault/deep/creds.txt\"}' | bash",
+		"printf '%s %s; %s\\n' 'echo' '<<<' 'cat vault/deep/creds.txt' | bash",
+		"bash -c '>/dev/null; cat vault/deep/creds.txt' _",
+		"cat read_sec.sh | bash",
+		"cat <<< 'cat vault/deep/creds.txt' | bash",
+	]) {
+		assert.ok(policy.commandPath(cmd, { cwd: r39Ws })?.reason, `R50 C1/C2/C4 protected-paths must block: ${cmd}`);
+	}
 	fs.rmSync(r39Ws, { recursive: true, force: true });
 }
 

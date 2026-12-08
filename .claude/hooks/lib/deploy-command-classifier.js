@@ -2146,6 +2146,13 @@ function interpreterScriptIndex(tokens) {
 	const isNode = /^(?:node|nodejs|tsx|ts-node|ts-node-esm|bun|deno)(?:\.exe)?$/i.test(headBase);
 	for (let i = 1; i < tokens.length; i++) {
 		const t = tokens[i];
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(t)) {
+			i++;
+			continue;
+		}
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(t)) {
+			continue;
+		}
 		if (t === "--") return i + 1 < tokens.length ? i + 1 : -1;
 		if (isPython) {
 			if (/^(?:-v|-V|--version|-h|--help)$/.test(t)) return -1;

@@ -15,7 +15,7 @@ try {
 	process.exit(0);
 }
 
-H.start((command) => P.emailSend(command), {
+H.start((command, data) => P.emailSend(command, data), {
 	failClosed: true,
 	failClosedReason: "[Harness] Email send policy could not be verified (fail-closed).",
 });
