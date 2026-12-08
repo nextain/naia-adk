@@ -925,4 +925,51 @@ describe("startServer 공개 모드 publicOpts 전달 회귀 시험", () => {
   })
 })
 
+describe("M1: x-ax-role unconditional strip & headless teams strip-only branch", async () => {
+  const { applyMessengerIdentity, isTeamsHeadlessPath, verifyMessengerGate } = await import("./messenger-gate.mjs")
+  const { stripUntrustedIdentityHeaders } = await import("./identity-header-guard.mjs")
+
+  it("strips x-ax-role in buildProxyHeaders and stripUntrustedIdentityHeaders", () => {
+    const req = {
+      method: "PATCH",
+      url: "/api/portal/teams/alpha/settings",
+      headers: { "x-ax-role": "admin", "x-ax-account-key": "alice", host: "127.0.0.1:3142" },
+      socket: { remoteAddress: "127.0.0.1", localAddress: "127.0.0.1" },
+    }
+    const out = buildProxyHeaders(req, req.socket, "secret", 3141, {})
+    assert.equal(out["x-ax-role"], undefined)
+
+    stripUntrustedIdentityHeaders(req, {})
+    assert.equal(req.headers["x-ax-role"], undefined)
+  })
+
+  it("isTeamsHeadlessPath matches POST headless routes only and strips human identity headers without injecting", () => {
+    assert.equal(isTeamsHeadlessPath("/api/portal/teams/alpha/bridge/pair", "POST"), true)
+    assert.equal(isTeamsHeadlessPath("/api/portal/teams/alpha/bridge/nodes/n1/heartbeat", "POST"), true)
+    assert.equal(isTeamsHeadlessPath("/api/portal/teams/alpha/invites/preview", "POST"), true)
+    assert.equal(isTeamsHeadlessPath("/api/portal/teams/alpha/bridge/pair", "GET"), false)
+
+    const req = {
+      method: "POST",
+      url: "/api/portal/teams/alpha/bridge/nodes/n1/heartbeat",
+      headers: {
+        authorization: "Bearer node-secret-123",
+        "x-ax-account-key": "alice",
+        "x-ax-user": "Alice",
+        "x-ax-role": "admin",
+        "x-naia-gate-verified": "1",
+      },
+      socket: { remoteAddress: "127.0.0.1" },
+    }
+    assert.equal(verifyMessengerGate(req, {}), false)
+    const out = { ...req.headers }
+    applyMessengerIdentity(out, req, {})
+    assert.equal(out.authorization, "Bearer node-secret-123")
+    assert.equal(out["x-ax-account-key"], undefined)
+    assert.equal(out["x-ax-user"], undefined)
+    assert.equal(out["x-ax-role"], undefined)
+    assert.equal(out["x-naia-gate-verified"], undefined)
+  })
+})
+
 import "./identity-header-guard.test.mjs"

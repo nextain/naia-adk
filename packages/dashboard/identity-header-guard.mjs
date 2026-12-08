@@ -387,6 +387,7 @@ export function stripUntrustedIdentityHeaders(req, env = process.env) {
     GATE_VERIFIED_HEADER,
     "x-naia-actor-id",
     "x-naia-actor-verified",
+    "x-ax-role",
   ]))
 
   const rawScheduleHeader =

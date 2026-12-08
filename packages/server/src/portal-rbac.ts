@@ -64,17 +64,38 @@ function isMissingTableError(err: unknown): boolean {
   return msg.includes("no such table")
 }
 
-export function readDocsUnitsFromMessengerDb(dbPath: string | undefined): CompanyUnitConfig[] {
+export function readDocsUnitsFromMessengerDb(
+  dbPath: string | undefined,
+  teamSlug?: string | null,
+): CompanyUnitConfig[] {
   if (!dbPath || !fs.existsSync(dbPath)) return []
   let db: DatabaseSync | null = null
   try {
     db = new DatabaseSync(dbPath, { readOnly: true })
     db.exec("PRAGMA busy_timeout = 5000")
-    const rows = db
-      .prepare(
-        "SELECT handle, name, visibility, master_agent_id FROM messenger_groups WHERE has_docs_box = 1 ORDER BY created_at ASC, id ASC",
-      )
-      .all() as Array<{
+    const hasTeamSlugCol = (
+      db.prepare("PRAGMA table_info(messenger_groups)").all() as Array<{ name?: string }>
+    ).some((c) => c.name === "team_slug")
+    if (!hasTeamSlugCol && teamSlug) return []
+    const rows = (
+      hasTeamSlugCol
+        ? teamSlug
+          ? db
+              .prepare(
+                "SELECT handle, name, visibility, master_agent_id FROM messenger_groups WHERE has_docs_box = 1 AND team_slug = ? ORDER BY created_at ASC, id ASC",
+              )
+              .all(teamSlug)
+          : db
+              .prepare(
+                "SELECT handle, name, visibility, master_agent_id FROM messenger_groups WHERE has_docs_box = 1 AND team_slug IS NULL ORDER BY created_at ASC, id ASC",
+              )
+              .all()
+        : db
+            .prepare(
+              "SELECT handle, name, visibility, master_agent_id FROM messenger_groups WHERE has_docs_box = 1 ORDER BY created_at ASC, id ASC",
+            )
+            .all()
+    ) as Array<{
       handle?: unknown
       name?: unknown
       visibility?: unknown
@@ -268,17 +289,36 @@ export function readMemberGroupsFromMessengerDb(
   dbPath: string | undefined,
   memberId: string | null,
   memberKind: "human" | "agent",
+  teamSlug?: string | null,
 ): string[] {
   if (!dbPath || !memberId || !fs.existsSync(dbPath)) return []
   let db: DatabaseSync | null = null
   try {
     db = new DatabaseSync(dbPath, { readOnly: true })
     db.exec("PRAGMA busy_timeout = 5000")
-    const rows = db
-      .prepare(
-        "SELECT g.handle FROM messenger_groups g JOIN messenger_group_members m ON m.group_id = g.id WHERE LOWER(m.member_id) = LOWER(?) AND m.member_kind = ?",
-      )
-      .all(memberId, memberKind) as Array<{ handle?: unknown }>
+    const hasTeamSlugCol = (
+      db.prepare("PRAGMA table_info(messenger_groups)").all() as Array<{ name?: string }>
+    ).some((c) => c.name === "team_slug")
+    if (!hasTeamSlugCol && teamSlug) return []
+    const rows = (
+      hasTeamSlugCol
+        ? teamSlug
+          ? db
+              .prepare(
+                "SELECT g.handle FROM messenger_groups g JOIN messenger_group_members m ON m.group_id = g.id WHERE LOWER(m.member_id) = LOWER(?) AND m.member_kind = ? AND g.team_slug = ?",
+              )
+              .all(memberId, memberKind, teamSlug)
+          : db
+              .prepare(
+                "SELECT g.handle FROM messenger_groups g JOIN messenger_group_members m ON m.group_id = g.id WHERE LOWER(m.member_id) = LOWER(?) AND m.member_kind = ? AND g.team_slug IS NULL",
+              )
+              .all(memberId, memberKind)
+        : db
+            .prepare(
+              "SELECT g.handle FROM messenger_groups g JOIN messenger_group_members m ON m.group_id = g.id WHERE LOWER(m.member_id) = LOWER(?) AND m.member_kind = ?",
+            )
+            .all(memberId, memberKind)
+    ) as Array<{ handle?: unknown }>
     return rows.map((r) => (typeof r.handle === "string" ? r.handle : "")).filter(Boolean)
   } catch (err) {
     if (isMissingTableError(err)) return []

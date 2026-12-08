@@ -211,11 +211,20 @@ describe('portal-teams API', () => {
     })
     expect(badDomain.statusCode).toBe(400)
 
-    // Admin PATCH succeeds -> 200
-    const updated = await app.inject({
+    // Forged x-ax-role: admin without team_members membership -> 403
+    const forgedAdmin = await app.inject({
       method: 'PATCH',
       url: '/api/portal/teams/beta-ops/settings',
       headers: adminHeaders,
+      payload: { custom_domain: 'evil.example.io' },
+    })
+    expect(forgedAdmin.statusCode).toBe(403)
+
+    // Owner PATCH succeeds -> 200
+    const updated = await app.inject({
+      method: 'PATCH',
+      url: '/api/portal/teams/beta-ops/settings',
+      headers: ownerHeaders,
       payload: {
         model_routing: {
           shared_single_cli: false,
@@ -399,11 +408,19 @@ describe('portal-teams bridge pairing, nodes, and heartbeat API', () => {
     })
     expect(reuse.statusCode).toBe(401)
 
-    // GET /bridge/nodes returns registered node to member/admin
-    const nodesRes = await app.inject({
+    // Non-member GET /bridge/nodes is blocked (IDOR -> 403)
+    const nonMemberNodes = await app.inject({
       method: 'GET',
       url: '/api/portal/teams/bridge-lab/bridge/nodes',
       headers: memberHeaders,
+    })
+    expect(nonMemberNodes.statusCode).toBe(403)
+
+    // GET /bridge/nodes returns registered node to team owner/member
+    const nodesRes = await app.inject({
+      method: 'GET',
+      url: '/api/portal/teams/bridge-lab/bridge/nodes',
+      headers: ownerHeaders,
     })
     expect(nodesRes.statusCode).toBe(200)
     const nodesBody = nodesRes.json()
@@ -415,12 +432,23 @@ describe('portal-teams bridge pairing, nodes, and heartbeat API', () => {
       mode: 'local_bridge',
       status: 'online',
     })
+    expect(typeof pairBody.node_secret).toBe('string')
+    expect(pairBody.node_secret.length).toBeGreaterThanOrEqual(32)
 
-    // POST /heartbeat updates last_seen_at, status, and optional cli_pool
+    // POST /heartbeat without Authorization Bearer -> 401
+    const unauthHb = await app.inject({
+      method: 'POST',
+      url: `/api/portal/teams/bridge-lab/bridge/nodes/${pairBody.node.id}/heartbeat`,
+      headers: { host: 'localhost:3241' },
+      payload: {},
+    })
+    expect(unauthHb.statusCode).toBe(401)
+
+    // POST /heartbeat with valid Bearer node_secret (headless, no human login headers) -> 200
     const hb = await app.inject({
       method: 'POST',
       url: `/api/portal/teams/bridge-lab/bridge/nodes/${pairBody.node.id}/heartbeat`,
-      headers: ownerHeaders,
+      headers: { host: 'localhost:3241', authorization: `Bearer ${pairBody.node_secret}` },
       payload: {
         cli_pool: [
           { cli: 'agy', models: ['gemini-4-pro'] },
@@ -433,14 +461,31 @@ describe('portal-teams bridge pairing, nodes, and heartbeat API', () => {
     expect(hb.json().node.status).toBe('online')
     expect(hb.json().node.cli_pool).toHaveLength(3)
 
-    // Non-existent node heartbeat -> 404
+    // Non-existent node heartbeat with dummy Bearer -> 401 (no existence oracle)
     const missingHb = await app.inject({
       method: 'POST',
       url: '/api/portal/teams/bridge-lab/bridge/nodes/nonexistent-node/heartbeat',
-      headers: ownerHeaders,
+      headers: { host: 'localhost:3241', authorization: 'Bearer dummy-secret-token' },
       payload: {},
     })
-    expect(missingHb.statusCode).toBe(404)
+    expect(missingHb.statusCode).toBe(401)
+
+    // DELETE /bridge/nodes/:nodeId revokes node; subsequent heartbeat -> 401
+    const revokeRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/portal/teams/bridge-lab/bridge/nodes/${pairBody.node.id}`,
+      headers: ownerHeaders,
+    })
+    expect(revokeRes.statusCode).toBe(200)
+    expect(revokeRes.json().status).toBe('revoked')
+
+    const revokedHb = await app.inject({
+      method: 'POST',
+      url: `/api/portal/teams/bridge-lab/bridge/nodes/${pairBody.node.id}/heartbeat`,
+      headers: { host: 'localhost:3241', authorization: `Bearer ${pairBody.node_secret}` },
+      payload: {},
+    })
+    expect(revokedHb.statusCode).toBe(401)
   })
 })
 
@@ -1149,7 +1194,7 @@ describe('portal-teams on-prem 1-line install bundle API', () => {
     expect(body.ok).toBe(true)
     expect(body.slug).toBe('onprem-lab')
     expect(body.mode).toBe('onprem_bridge')
-    expect(body.pairing_token).toMatch(/^[a-f0-9]{48}$/)
+    expect(body.pairing_token).toMatch(/^[a-f0-9]{64}$/)
     expect(body.docker_command).toContain('docker run -d --name naia-bridge-onprem-lab')
     expect(body.systemd_command).toContain('curl -fsSL https://www.naia.land/install/naia-bridge.sh')
 
@@ -1190,5 +1235,292 @@ describe('portal-teams on-prem 1-line install bundle API', () => {
       },
     })
     expect(pairReuse.statusCode).toBe(401)
+  })
+})
+
+describe('Tier 2 M1: IDOR guards, headless bridge/preview, invite demotion guard, preset multi-team seeding', () => {
+  let tmpDir: string | undefined
+  let app: ReturnType<typeof Fastify> | undefined
+  const ownerHeaders = {
+    'x-naia-gate-verified': '1',
+    'x-ax-account-key': 'alice-owner',
+  }
+  const memberHeaders = {
+    'x-naia-gate-verified': '1',
+    'x-ax-account-key': 'bob-member',
+  }
+
+  afterEach(async () => {
+    if (app) {
+      await app.close()
+      app = undefined
+    }
+    if (tmpDir) {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+      tmpDir = undefined
+    }
+  })
+
+  it('blocks IDOR on GET /:slug, /members, /billing, prevents owner demotion, supports headless preview & pair, and seeds multiple teams without handle collision', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'naia-teams-m1-'))
+    const dbPath = path.join(tmpDir, 'messenger.sqlite')
+    const { MessengerStore } = await import('../messenger-store.js')
+    const store = new MessengerStore(dbPath)
+    store.close()
+
+    app = Fastify()
+    app.addHook('onRequest', async (req: any) => {
+      req.trust = { trusted: true, secretValid: true, originOk: true }
+    })
+    await app.register(portalTeamsRoutes, {
+      prefix: '/api/portal/teams',
+      dbPath,
+      adkRoot: tmpDir,
+      messengerStatus: { enabled: true },
+    })
+    await app.ready()
+
+    // Create Team 1 (product preset) & Team 2 (marketing preset)
+    const t1 = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams',
+      headers: ownerHeaders,
+      payload: { name: 'Alpha Product', slug: 'alpha-prod', execution_mode: 'local_bridge', preset: 'product' },
+    })
+    expect(t1.statusCode).toBe(201)
+    const t2 = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams',
+      headers: ownerHeaders,
+      payload: { name: 'Beta Marketing', slug: 'beta-mkt', execution_mode: 'local_bridge', preset: 'marketing' },
+    })
+    expect(t2.statusCode).toBe(201)
+
+    // Both teams seeded preset channels, groups (handle='base' without UNIQUE collision), and tenant-scoped docs
+    const db = new DatabaseSync(dbPath)
+    const t1Channels = (db.prepare('SELECT name FROM channels WHERE team_slug = ?').all('alpha-prod') as Array<{ name: string }>).map((r) => r.name)
+    const t2Channels = (db.prepare('SELECT name FROM channels WHERE team_slug = ?').all('beta-mkt') as Array<{ name: string }>).map((r) => r.name)
+    const t1Groups = (db.prepare('SELECT handle FROM messenger_groups WHERE team_slug = ?').all('alpha-prod') as Array<{ handle: string }>).map((r) => r.handle)
+    const t2Groups = (db.prepare('SELECT handle FROM messenger_groups WHERE team_slug = ?').all('beta-mkt') as Array<{ handle: string }>).map((r) => r.handle)
+    db.close()
+    expect(t1Channels).toEqual(expect.arrayContaining(['일반', '업무-요청', '기획-스펙', '개발-리뷰']))
+    expect(t2Channels).toEqual(expect.arrayContaining(['일반', '업무-요청', '콘텐츠-일정', '지표-브리프']))
+    expect(t1Groups).toEqual(expect.arrayContaining(['base', 'product']))
+    expect(t2Groups).toEqual(expect.arrayContaining(['base', 'marketing']))
+
+    // Tenant-seeded channels do NOT leak into global MessengerStore.listChannels() or canAccess()
+    const verifyStore = new MessengerStore(dbPath)
+    const globalChannels = verifyStore.listChannels({ id: 'bob-member', kind: 'human' }) as Array<{ id: string; name: string }>
+    const t1ChannelRow = verifyStore.db.prepare('SELECT id FROM channels WHERE team_slug = ? LIMIT 1').get('alpha-prod') as { id: string }
+    expect(globalChannels.map((c) => c.id)).not.toContain(t1ChannelRow.id)
+    expect(verifyStore.canAccess(t1ChannelRow.id, { id: 'bob-member', kind: 'human' })).toBe(false)
+    expect(verifyStore.canAccess(t1ChannelRow.id, { id: 'bob-member', kind: 'human' }, 'alpha-prod')).toBe(true)
+    verifyStore.close()
+    expect(fs.existsSync(path.join(tmpDir, 'data-tenants', 'alpha-prod', 'docs', 'base', 'index.md'))).toBe(true)
+    expect(fs.existsSync(path.join(tmpDir, 'data-tenants', 'alpha-prod', 'docs', 'product', 'index.md'))).toBe(true)
+    expect(fs.existsSync(path.join(tmpDir, 'data-tenants', 'beta-mkt', 'docs', 'base', 'index.md'))).toBe(true)
+    expect(fs.existsSync(path.join(tmpDir, 'data-tenants', 'beta-mkt', 'docs', 'marketing', 'index.md'))).toBe(true)
+
+    // Non-member IDOR blocked across GET /:slug, /members, /billing
+    for (const url of [
+      '/api/portal/teams/alpha-prod',
+      '/api/portal/teams/alpha-prod/members',
+      '/api/portal/teams/alpha-prod/billing',
+    ]) {
+      const blocked = await app.inject({ method: 'GET', url, headers: memberHeaders })
+      expect(blocked.statusCode).toBe(403)
+    }
+
+    // Create invite -> headless preview works WITHOUT human auth headers
+    const invRes = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/alpha-prod/invites',
+      headers: ownerHeaders,
+      payload: { role: 'member' },
+    })
+    expect(invRes.statusCode).toBe(201)
+    const inviteToken = invRes.json().invite_token as string
+
+    const previewRes = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/alpha-prod/invites/preview',
+      payload: { invite_token: inviteToken },
+    })
+    expect(previewRes.statusCode).toBe(200)
+    expect(previewRes.json()).toMatchObject({ team_name: 'Alpha Product', slug: 'alpha-prod', role: 'member', valid: true })
+
+    // Owner clicking member invite is NOT demoted and does NOT consume the invite token
+    const ownerSelfAccept = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/alpha-prod/invites/accept',
+      headers: ownerHeaders,
+      payload: { invite_token: inviteToken },
+    })
+    expect(ownerSelfAccept.statusCode).toBe(200)
+    expect(ownerSelfAccept.json()).toMatchObject({ already_member: true, member: { role: 'owner' } })
+
+    // Invited member can still accept the unconsumed token and now sees the team in GET /api/portal/teams
+    const bobAccept = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/alpha-prod/invites/accept',
+      headers: memberHeaders,
+      payload: { invite_token: inviteToken },
+    })
+    expect(bobAccept.statusCode).toBe(200)
+    expect(bobAccept.json().member).toMatchObject({ user_id: 'bob-member', role: 'member', status: 'active' })
+
+    const bobTeams = await app.inject({ method: 'GET', url: '/api/portal/teams', headers: memberHeaders })
+    expect(bobTeams.statusCode).toBe(200)
+    expect(bobTeams.json().teams.map((t: any) => t.slug)).toContain('alpha-prod')
+
+    const bobSummary = await app.inject({ method: 'GET', url: '/api/portal/teams/alpha-prod', headers: memberHeaders })
+    expect(bobSummary.statusCode).toBe(200)
+    expect(bobSummary.json().role).toBe('member')
+
+    // Reissue pairing token + headless pair WITHOUT human auth headers
+    const reissue = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/alpha-prod/bridge/pairing-token',
+      headers: ownerHeaders,
+    })
+    expect(reissue.statusCode).toBe(200)
+    const headlessPair = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/alpha-prod/bridge/pair',
+      payload: {
+        pairing_token: reissue.json().pairing_token,
+        node_name: 'headless-daemon',
+        host_os: 'linux',
+        cli_pool: [{ cli: 'codex', models: ['gpt-5'] }],
+      },
+    })
+    expect(headlessPair.statusCode).toBe(201)
+    expect(typeof headlessPair.json().node_secret).toBe('string')
+
+    // Expired pairing token & legacy NULL expires_at fail closed (401)
+    const reissue2 = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/alpha-prod/bridge/pairing-token',
+      headers: ownerHeaders,
+    })
+    expect(reissue2.statusCode).toBe(200)
+    const db2 = new DatabaseSync(dbPath)
+    db2.prepare('UPDATE team_tenants SET bridge_pairing_expires_at = NULL WHERE slug = ?').run('alpha-prod')
+    db2.close()
+    const nullExpPair = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/alpha-prod/bridge/pair',
+      payload: { pairing_token: reissue2.json().pairing_token, node_name: 'stale-box', host_os: 'linux', cli_pool: [] },
+    })
+    expect(nullExpPair.statusCode).toBe(401)
+
+    // 401 code distinction: auth_required vs invalid_invite_token
+    const unauthAccept = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/alpha-prod/invites/accept',
+      payload: { invite_token: 'anything' },
+    })
+    expect(unauthAccept.statusCode).toBe(401)
+    expect(unauthAccept.json().code).toBe('auth_required')
+
+    const badTokenAccept = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/alpha-prod/invites/accept',
+      headers: memberHeaders,
+      payload: { invite_token: 'definitely-wrong-token' },
+    })
+    expect(badTokenAccept.statusCode).toBe(401)
+    expect(badTokenAccept.json().code).toBe('invalid_invite_token')
+
+    // invites/preview failure states & non-enumerating missing slug
+    const usedPreview = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/alpha-prod/invites/preview',
+      payload: { invite_token: inviteToken },
+    })
+    expect(usedPreview.statusCode).toBe(200)
+    expect(usedPreview.json()).toMatchObject({ valid: false, reason: 'already_used' })
+
+    const missingSlugPreview = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/no-such-team/invites/preview',
+      payload: { invite_token: 'bogus' },
+    })
+    expect(missingSlugPreview.statusCode).toBe(200)
+    expect(missingSlugPreview.json()).toEqual({ valid: false, reason: 'invalid_token' })
+
+    const badTokenPreview = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/alpha-prod/invites/preview',
+      payload: { invite_token: 'bogus' },
+    })
+    expect(badTokenPreview.statusCode).toBe(200)
+    expect(badTokenPreview.json()).toEqual({ valid: false, reason: 'invalid_token' })
+
+    // read_only member accepting an admin invite retains read_only status
+    await app.inject({
+      method: 'PATCH',
+      url: '/api/portal/teams/alpha-prod/members/bob-member',
+      headers: ownerHeaders,
+      payload: { status: 'read_only' },
+    })
+    const adminInv = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/alpha-prod/invites',
+      headers: ownerHeaders,
+      payload: { role: 'admin' },
+    })
+    const bobAdminAccept = await app.inject({
+      method: 'POST',
+      url: '/api/portal/teams/alpha-prod/invites/accept',
+      headers: memberHeaders,
+      payload: { invite_token: adminInv.json().invite_token },
+    })
+    expect(bobAdminAccept.statusCode).toBe(200)
+    expect(bobAdminAccept.json().member).toMatchObject({ role: 'admin', status: 'read_only' })
+  })
+
+  it('migrates legacy messenger_groups (global handle UNIQUE) without losing messenger_group_members rows', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'naia-legacy-groups-'))
+    const dbPath = path.join(tmpDir, 'legacy.sqlite')
+    const legacy = new DatabaseSync(dbPath)
+    legacy.exec(`
+      PRAGMA foreign_keys=ON;
+      CREATE TABLE messenger_groups(
+        id TEXT PRIMARY KEY,
+        handle TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        has_docs_box INTEGER NOT NULL DEFAULT 0,
+        visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open','restricted')),
+        master_agent_id TEXT DEFAULT NULL
+      );
+      CREATE TABLE messenger_group_members(
+        group_id TEXT NOT NULL REFERENCES messenger_groups(id) ON DELETE CASCADE,
+        member_id TEXT NOT NULL,
+        member_kind TEXT NOT NULL CHECK(member_kind IN ('human','agent')),
+        PRIMARY KEY(group_id,member_id,member_kind)
+      );
+      INSERT INTO messenger_groups(id, handle, name, created_by, created_at, has_docs_box, visibility)
+        VALUES ('grp-legacy-1', 'base', '기본', 'luke', 1000, 1, 'open');
+      INSERT INTO messenger_group_members(group_id, member_id, member_kind)
+        VALUES ('grp-legacy-1', 'luke', 'human');
+    `)
+    legacy.close()
+
+    const { MessengerStore } = await import('../messenger-store.js')
+    const store = new MessengerStore(dbPath)
+    // Legacy row & member preserved
+    const members = store.db.prepare('SELECT * FROM messenger_group_members WHERE group_id = ?').all('grp-legacy-1')
+    expect(members).toHaveLength(1)
+    // Tenant-scoped group with same handle='base' inserts cleanly without UNIQUE failure
+    store.db
+      .prepare("INSERT INTO messenger_groups(id, handle, name, created_by, created_at, has_docs_box, visibility, team_slug) VALUES ('grp-t2', 'base', '기본', 'alice', 2000, 1, 'open', 'team-two')")
+      .run()
+    // Global listGroups() does not leak tenant-scoped groups
+    expect(store.listGroups().map((g) => g.id)).toEqual(['grp-legacy-1'])
+    expect(store.listGroups(undefined, 'team-two').map((g) => g.id)).toEqual(['grp-t2'])
+    store.close()
   })
 })

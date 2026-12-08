@@ -517,21 +517,92 @@ function buildInstallCmd(slug: string, executionMode: ExecutionMode, pairingToke
   return `npx naia-bridge pair --team ${slug} --token ${pairingToken}`
 }
 
-function resolveHumanActor(req: FastifyRequest): { id: string; role: string } {
+const BRIDGE_PAIRING_TTL_MS = 15 * 60 * 1000
+const ROLE_RANK: Record<TeamMemberRole, number> = { member: 1, admin: 2, owner: 3 }
+
+interface PresetSeedTemplate {
+  channels: string[]
+  groups: Array<{ handle: string; name: string; indexBody: (teamName: string) => string }>
+}
+
+function getPresetSeedTemplate(preset: TeamPreset): PresetSeedTemplate {
+  const baseIndex = (teamName: string) =>
+    `# ${teamName} 기본 문서함\n\n- 환영합니다! 이 공간은 팀 전체가 함께 보는 기본 문서함입니다.\n- 새 그룹 문서함을 만들면 상단 탭에 자동으로 표시됩니다.\n`
+  switch (preset) {
+    case 'solo':
+      return {
+        channels: ['일반', '업무-요청', '개발-노트'],
+        groups: [
+          {
+            handle: 'base',
+            name: '기본',
+            indexBody: (teamName) =>
+              `# ${teamName} 기본 문서함 (1인 창업자 SW 공학 가이드)\n\n- 환영합니다! 기획·설계·작업 장부·적대 리뷰 산출물을 이 문서함에서 체계적으로 관리하세요.\n- 새 그룹 문서함을 만들면 상단 탭에 자동으로 표시됩니다.\n`,
+          },
+        ],
+      }
+    case 'product':
+      return {
+        channels: ['일반', '업무-요청', '기획-스펙', '개발-리뷰'],
+        groups: [
+          { handle: 'base', name: '기본', indexBody: baseIndex },
+          {
+            handle: 'product',
+            name: '제품',
+            indexBody: (teamName) =>
+              `# ${teamName} 제품 문서함\n\n- PRD, 아키텍처 설계서, 릴리스 노트를 이곳에 정리합니다.\n`,
+          },
+        ],
+      }
+    case 'marketing':
+      return {
+        channels: ['일반', '업무-요청', '콘텐츠-일정', '지표-브리프'],
+        groups: [
+          { handle: 'base', name: '기본', indexBody: baseIndex },
+          {
+            handle: 'marketing',
+            name: '마케팅',
+            indexBody: (teamName) =>
+              `# ${teamName} 마케팅 문서함\n\n- 캠페인 브리프, 콘텐츠 캘린더, 성과 리포트를 이곳에 정리합니다.\n`,
+          },
+        ],
+      }
+    default:
+      return {
+        channels: ['일반', '업무-요청'],
+        groups: [{ handle: 'base', name: '기본', indexBody: baseIndex }],
+      }
+  }
+}
+
+const HEADLESS_ROUTE_PATTERNS = new Set([
+  '/:slug/bridge/pair',
+  '/api/portal/teams/:slug/bridge/pair',
+  '/:slug/bridge/nodes/:nodeId/heartbeat',
+  '/api/portal/teams/:slug/bridge/nodes/:nodeId/heartbeat',
+  '/:slug/invites/preview',
+  '/api/portal/teams/:slug/invites/preview',
+])
+
+function isHeadlessTeamsRoute(req: FastifyRequest): boolean {
+  if ((req.method || '').toUpperCase() !== 'POST') return false
+  const routeUrl = (req as any).routeOptions?.url
+  return typeof routeUrl === 'string' && HEADLESS_ROUTE_PATTERNS.has(routeUrl)
+}
+
+function resolveHumanActor(req: FastifyRequest): { id: string } {
   const trust = (req as any).trust
   if (!trust?.trusted || !trust?.secretValid || (req.method !== 'GET' && !trust.originOk)) {
     throw failure(403, 'Trusted dashboard required')
   }
   if (req.headers['x-naia-gate-verified'] !== '1') {
-    throw failure(401, 'Login gate required')
+    throw Object.assign(failure(401, 'Login gate required'), { code: 'auth_required' })
   }
   const account = req.headers['x-ax-account-key']
   if (typeof account !== 'string' || !ACCOUNT_KEY_RE.test(account)) {
-    throw failure(401, 'Human identity required')
+    throw Object.assign(failure(401, 'Human identity required'), { code: 'auth_required' })
   }
-  const rawRole = req.headers['x-ax-role']
-  const role = typeof rawRole === 'string' ? rawRole.trim().toLowerCase() : 'member'
-  return { id: account, role }
+  return { id: account }
 }
 
 export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (app, opts) => {
@@ -572,6 +643,7 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
           grace_started_at INTEGER,
           credit_balance INTEGER NOT NULL DEFAULT 0,
           bridge_pairing_token_hash TEXT,
+          bridge_pairing_expires_at INTEGER,
           model_routing_json TEXT NOT NULL,
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL
@@ -584,6 +656,7 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
           mode TEXT NOT NULL,
           cli_pool_json TEXT NOT NULL,
           status TEXT NOT NULL DEFAULT 'online',
+          node_secret_hash TEXT,
           last_seen_at INTEGER NOT NULL,
           created_at INTEGER NOT NULL
         );
@@ -624,6 +697,18 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
       if (!existingTenantCols.has('custom_domain_tls_status')) {
         db.exec("ALTER TABLE team_tenants ADD COLUMN custom_domain_tls_status TEXT NOT NULL DEFAULT 'pending_dns'")
       }
+      if (!existingTenantCols.has('bridge_pairing_expires_at')) {
+        db.exec('ALTER TABLE team_tenants ADD COLUMN bridge_pairing_expires_at INTEGER')
+        db.prepare(
+          'UPDATE team_tenants SET bridge_pairing_expires_at = created_at + ? WHERE bridge_pairing_token_hash IS NOT NULL AND bridge_pairing_expires_at IS NULL'
+        ).run(BRIDGE_PAIRING_TTL_MS)
+      }
+      const existingNodeCols = new Set(
+        (db.prepare('PRAGMA table_info(team_bridge_nodes)').all() as Array<{ name: string }>).map((c) => c.name)
+      )
+      if (!existingNodeCols.has('node_secret_hash')) {
+        db.exec('ALTER TABLE team_bridge_nodes ADD COLUMN node_secret_hash TEXT')
+      }
     } catch (initErr) {
       try { db.close() } catch {}
       throw initErr
@@ -644,11 +729,19 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
     }
   })
 
-  app.addHook('preHandler', async (req) => {
-    ;(req as any).teamActor = resolveHumanActor(req)
+  app.addHook('preHandler', async (req, reply) => {
+    if (isHeadlessTeamsRoute(req)) return
+    try {
+      ;(req as any).teamActor = resolveHumanActor(req)
+    } catch (err: any) {
+      if (err?.statusCode === 401 && err?.code) {
+        return reply.code(401).send({ error: String(err.message || 'Unauthorized'), code: String(err.code) })
+      }
+      throw err
+    }
   })
 
-  const actor = (req: FastifyRequest) => (req as any).teamActor as { id: string; role: string }
+  const actor = (req: FastifyRequest) => (req as any).teamActor as { id: string }
 
   app.get('/slug-check', async (req) => {
     const q = req.query as Record<string, unknown>
@@ -682,9 +775,13 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
     const who = actor(req)
     const rows = db
       .prepare(
-        'SELECT slug, name, owner_id, execution_mode, preset, custom_domain, plan, model_routing_json, created_at, updated_at FROM team_tenants WHERE owner_id = ? ORDER BY created_at DESC'
+        `SELECT DISTINCT t.slug, t.name, t.owner_id, t.execution_mode, t.preset, t.custom_domain, t.plan, t.model_routing_json, t.created_at, t.updated_at
+         FROM team_tenants t
+         LEFT JOIN team_members m ON m.team_slug = t.slug AND m.user_id = ?
+         WHERE t.owner_id = ? OR (m.user_id IS NOT NULL AND m.status IN ('active', 'read_only'))
+         ORDER BY t.created_at DESC`
       )
-      .all(who.id)
+      .all(who.id, who.id)
     return { teams: rows.map(toPublicTeam) }
   })
 
@@ -717,20 +814,18 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
       return reply.code(409).send({ error: 'Slug already exists' })
     }
 
-    const isFirstTeam =
-      Number((db.prepare('SELECT COUNT(*) AS cnt FROM team_tenants').get() as { cnt?: number } | undefined)?.cnt ?? 0) === 0
-
-    const pairingToken = crypto.randomBytes(24).toString('base64url')
+    const pairingToken = crypto.randomBytes(32).toString('hex')
     const pairingTokenHash = crypto.createHash('sha256').update(pairingToken).digest('hex')
     const ts = now()
+    const pairingExpiresAt = ts + BRIDGE_PAIRING_TTL_MS
     const routingJson = JSON.stringify(DEFAULT_MODEL_ROUTING)
 
     db.prepare(
       `INSERT INTO team_tenants (
         slug, name, owner_id, execution_mode, preset, custom_domain, plan,
-        bridge_pairing_token_hash, model_routing_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, NULL, 'starter', ?, ?, ?, ?)`
-    ).run(slug, name, who.id, executionMode, preset, pairingTokenHash, routingJson, ts, ts)
+        bridge_pairing_token_hash, bridge_pairing_expires_at, model_routing_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, NULL, 'starter', ?, ?, ?, ?, ?)`
+    ).run(slug, name, who.id, executionMode, preset, pairingTokenHash, pairingExpiresAt, routingJson, ts, ts)
 
     db.prepare(
       `INSERT OR IGNORE INTO team_members (
@@ -738,88 +833,111 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
       ) VALUES (?, ?, 'owner', 'active', ?)`
     ).run(slug, who.id, ts)
 
-    // Idempotent first-team workspace bootstrap: default channels (#일반, #업무-요청),
-    // default 'base' docs group, and symlink-safe atomic docs/base/index.md seed.
-    if (isFirstTeam) {
-      try {
-        const hasChannelsTable = Boolean(
-          db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channels'").get(),
+    // Idempotent per-team workspace bootstrap by preset (channels, docs groups, and tenant-scoped docs/index.md).
+    const seed = getPresetSeedTemplate(preset)
+    try {
+      const hasChannelsTable = Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channels'").get(),
+      )
+      if (hasChannelsTable) {
+        const chCols = new Set(
+          (db.prepare('PRAGMA table_info(channels)').all() as Array<{ name: string }>).map((c) => c.name),
         )
-        if (hasChannelsTable) {
-          const ensureChannel = (chId: string, chName: string) => {
-            const exists = db.prepare('SELECT 1 FROM channels WHERE name = ? AND deleted_at IS NULL').get(chName)
+        if (chCols.has('team_slug')) {
+          for (const chName of seed.channels) {
+            const exists = db
+              .prepare('SELECT 1 FROM channels WHERE name = ? AND team_slug = ? AND deleted_at IS NULL')
+              .get(chName, slug)
             if (!exists) {
+              const chId = `ch-${crypto.randomBytes(6).toString('hex')}`
               db.prepare(
-                `INSERT OR IGNORE INTO channels(id, name, kind, visibility, created_at)
-                 VALUES (?, ?, 'channel', 'public', ?)`,
-              ).run(chId, chName, ts)
+                `INSERT OR IGNORE INTO channels(id, name, kind, visibility, created_at, team_slug)
+                 VALUES (?, ?, 'channel', 'public', ?, ?)`,
+              ).run(chId, chName, ts, slug)
             }
           }
-          ensureChannel(`ch-${crypto.randomBytes(6).toString('hex')}`, '일반')
-          ensureChannel(`ch-${crypto.randomBytes(6).toString('hex')}`, '업무-요청')
         }
-        const hasGroupsTable = Boolean(
-          db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messenger_groups'").get(),
-        )
-        if (hasGroupsTable) {
-          const baseGroup = db
-            .prepare("SELECT id FROM messenger_groups WHERE LOWER(handle) = 'base'")
-            .get() as { id?: string } | undefined
-          const baseGroupId = baseGroup?.id ?? `grp-base-${crypto.randomBytes(6).toString('hex')}`
-          if (!baseGroup) {
-            db.prepare(
-              `INSERT OR IGNORE INTO messenger_groups(id, handle, name, created_by, created_at, has_docs_box, visibility, master_agent_id)
-               VALUES (?, 'base', '기본', ?, ?, 1, 'open', NULL)`,
-            ).run(baseGroupId, who.id, ts)
-          }
-          db.prepare(
-            `INSERT OR IGNORE INTO messenger_group_members(group_id, member_id, member_kind) VALUES (?, ?, 'human')`,
-          ).run(baseGroupId, who.id)
-        }
-      } catch {
-        // Best-effort idempotent DB bootstrap
       }
-
-      const effectiveRoot = opts.adkRoot ?? ((app as any).adkRoot as string | undefined)
-      if (effectiveRoot) {
-        try {
-          const docsDir = path.join(effectiveRoot, 'docs')
-          fs.mkdirSync(docsDir, { recursive: true })
-          const docsReal = fs.realpathSync(docsDir)
-          const baseDir = path.join(docsReal, 'base')
-          if (baseDir.startsWith(`${docsReal}${path.sep}`)) {
-            let dirOk = false
-            if (fs.existsSync(baseDir)) {
-              const st = fs.lstatSync(baseDir)
-              dirOk = !st.isSymbolicLink() && st.isDirectory()
-            } else {
-              fs.mkdirSync(baseDir, { mode: 0o755 })
-              dirOk = true
+      const hasGroupsTable = Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messenger_groups'").get(),
+      )
+      if (hasGroupsTable) {
+        const grpCols = new Set(
+          (db.prepare('PRAGMA table_info(messenger_groups)').all() as Array<{ name: string }>).map((c) => c.name),
+        )
+        if (grpCols.has('team_slug')) {
+          for (const grp of seed.groups) {
+            const existingGrp = db
+              .prepare('SELECT id FROM messenger_groups WHERE LOWER(handle) = LOWER(?) AND team_slug = ?')
+              .get(grp.handle, slug) as { id?: string } | undefined
+            const grpId = existingGrp?.id ?? `grp-${grp.handle}-${crypto.randomBytes(6).toString('hex')}`
+            if (!existingGrp) {
+              db.prepare(
+                `INSERT OR IGNORE INTO messenger_groups(id, handle, name, created_by, created_at, has_docs_box, visibility, master_agent_id, team_slug)
+                 VALUES (?, ?, ?, ?, ?, 1, 'open', NULL, ?)`,
+              ).run(grpId, grp.handle, grp.name, who.id, ts, slug)
             }
-            if (dirOk) {
-              const baseReal = fs.realpathSync(baseDir)
-              if (baseReal.startsWith(`${docsReal}${path.sep}`)) {
-                const indexFile = path.join(baseReal, 'index.md')
-                const fd = fs.openSync(
-                  indexFile,
-                  fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
-                  0o644,
-                )
+            db.prepare(
+              `INSERT OR IGNORE INTO messenger_group_members(group_id, member_id, member_kind) VALUES (?, ?, 'human')`,
+            ).run(grpId, who.id)
+          }
+        }
+      }
+    } catch {
+      // Best-effort idempotent DB bootstrap
+    }
+
+    const effectiveRoot = opts.adkRoot ?? ((app as any).adkRoot as string | undefined)
+    if (effectiveRoot) {
+      try {
+        fs.mkdirSync(effectiveRoot, { recursive: true, mode: 0o755 })
+        const rootReal = fs.realpathSync.native(effectiveRoot)
+        const tenantsBase = path.join(rootReal, 'data-tenants')
+        fs.mkdirSync(tenantsBase, { recursive: true, mode: 0o755 })
+        const tenantsBaseReal = fs.realpathSync.native(tenantsBase)
+        if (tenantsBaseReal === path.join(rootReal, 'data-tenants') || tenantsBaseReal.startsWith(`${rootReal}${path.sep}`)) {
+          const tenantDocsDir = path.join(tenantsBaseReal, slug, 'docs')
+          if (tenantDocsDir.startsWith(`${tenantsBaseReal}${path.sep}`)) {
+            fs.mkdirSync(tenantDocsDir, { recursive: true, mode: 0o755 })
+            const docsReal = fs.realpathSync.native(tenantDocsDir)
+            if (docsReal.startsWith(`${tenantsBaseReal}${path.sep}`)) {
+              for (const grp of seed.groups) {
                 try {
-                  fs.writeFileSync(
-                    fd,
-                    `# ${name} 기본 문서함\n\n- 환영합니다! 이 공간은 팀 전체가 함께 보는 기본 문서함입니다.\n- 새 그룹 문서함을 만들면 상단 탭에 자동으로 표시됩니다.\n`,
-                    'utf8',
+                  const boxDir = path.join(docsReal, grp.handle)
+                  if (!boxDir.startsWith(`${docsReal}${path.sep}`)) continue
+                  let dirOk = false
+                  try {
+                    const st = fs.lstatSync(boxDir)
+                    dirOk = !st.isSymbolicLink() && st.isDirectory()
+                  } catch (statErr: any) {
+                    if (statErr?.code === 'ENOENT') {
+                      fs.mkdirSync(boxDir, { mode: 0o755 })
+                      dirOk = true
+                    }
+                  }
+                  if (!dirOk) continue
+                  const boxReal = fs.realpathSync.native(boxDir)
+                  if (!boxReal.startsWith(`${docsReal}${path.sep}`)) continue
+                  const indexFile = path.join(boxReal, 'index.md')
+                  const fd = fs.openSync(
+                    indexFile,
+                    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+                    0o644,
                   )
-                } finally {
-                  fs.closeSync(fd)
+                  try {
+                    fs.writeFileSync(fd, grp.indexBody(name), 'utf8')
+                  } finally {
+                    fs.closeSync(fd)
+                  }
+                } catch {
+                  // Non-overwriting seed (EEXIST / ELOOP safely ignored per group)
                 }
               }
             }
           }
-        } catch {
-          // Non-overwriting seed (EEXIST / ELOOP safely ignored)
         }
+      } catch (seedErr) {
+        app.log.warn({ slug, err: String(seedErr) }, 'Team preset docs seed skipped')
       }
     }
 
@@ -837,6 +955,28 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
     })
   })
 
+  const assertTeamMember = (req: FastifyRequest, slug: string) => {
+    const who = actor(req)
+    const row = db
+      .prepare(
+        'SELECT slug, name, owner_id, execution_mode, preset, custom_domain, custom_domain_verified_at, custom_domain_tls_status, plan, billing_status, grace_started_at, credit_balance, model_routing_json, created_at, updated_at FROM team_tenants WHERE slug = ?'
+      )
+      .get(slug) as any
+    if (!row) {
+      throw failure(404, 'Team not found')
+    }
+    if (row.owner_id === who.id) {
+      return { tenant: row, role: 'owner' as TeamMemberRole, status: 'active' as TeamMemberStatus }
+    }
+    const member = db
+      .prepare("SELECT role, status FROM team_members WHERE team_slug = ? AND user_id = ? AND status IN ('active', 'read_only')")
+      .get(slug, who.id) as { role: TeamMemberRole; status: TeamMemberStatus } | undefined
+    if (!member) {
+      throw failure(403, 'Team membership required')
+    }
+    return { tenant: row, role: member.role, status: member.status }
+  }
+
   const assertTeamAdmin = (req: FastifyRequest, slug: string) => {
     const who = actor(req)
     const row = db
@@ -847,9 +987,9 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
     if (!row) {
       throw failure(404, 'Team not found')
     }
-    if (row.owner_id !== who.id && who.role !== 'admin') {
+    if (row.owner_id !== who.id) {
       const promotedAdmin = db
-        .prepare("SELECT 1 FROM team_members WHERE team_slug = ? AND user_id = ? AND role = 'admin' AND status = 'active'")
+        .prepare("SELECT 1 FROM team_members WHERE team_slug = ? AND user_id = ? AND role IN ('owner', 'admin') AND status = 'active'")
         .get(slug, who.id)
       if (!promotedAdmin) {
         throw failure(403, 'Admin or owner permission required')
@@ -857,6 +997,16 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
     }
     return row
   }
+
+  app.get('/:slug', async (req) => {
+    const slug = normalizeSlug((req.params as any)?.slug)
+    const { tenant, role, status } = assertTeamMember(req, slug)
+    return {
+      team: toPublicTeam(tenant),
+      role,
+      status,
+    }
+  })
 
   app.get('/:slug/settings', async (req) => {
     const slug = normalizeSlug((req.params as any)?.slug)
@@ -938,6 +1088,24 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
     }
   })
 
+  app.post('/:slug/bridge/pairing-token', async (req) => {
+    const slug = normalizeSlug((req.params as any)?.slug)
+    const row = assertTeamAdmin(req, slug)
+    const pairingToken = crypto.randomBytes(32).toString('hex')
+    const pairingTokenHash = crypto.createHash('sha256').update(pairingToken).digest('hex')
+    const ts = now()
+    const expiresAt = ts + BRIDGE_PAIRING_TTL_MS
+    db.prepare(
+      'UPDATE team_tenants SET bridge_pairing_token_hash = ?, bridge_pairing_expires_at = ?, updated_at = ? WHERE slug = ?'
+    ).run(pairingTokenHash, expiresAt, ts, slug)
+    return {
+      slug,
+      pairing_token: pairingToken,
+      expires_at: expiresAt,
+      install_cmd: buildInstallCmd(slug, row.execution_mode as ExecutionMode, pairingToken),
+    }
+  })
+
   app.post('/:slug/bridge/pair', async (req, reply) => {
     const slug = normalizeSlug((req.params as any)?.slug)
     const body = req.body as Record<string, unknown> | null
@@ -952,43 +1120,47 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
     }
 
     const tenant = db
-      .prepare('SELECT slug, execution_mode, bridge_pairing_token_hash FROM team_tenants WHERE slug = ?')
-      .get(slug) as { slug: string; execution_mode: ExecutionMode; bridge_pairing_token_hash: string | null } | undefined
-    if (!tenant) {
-      throw failure(404, 'Team not found')
+      .prepare('SELECT slug, execution_mode, bridge_pairing_token_hash, bridge_pairing_expires_at FROM team_tenants WHERE slug = ?')
+      .get(slug) as
+      | { slug: string; execution_mode: ExecutionMode; bridge_pairing_token_hash: string | null; bridge_pairing_expires_at: number | null }
+      | undefined
+    if (!tenant || !tenant.bridge_pairing_token_hash) {
+      return reply.code(401).send({ error: 'Invalid or expired pairing token' })
     }
-    if (!tenant.bridge_pairing_token_hash) {
-      return reply.code(401).send({ error: 'Pairing token already consumed or unavailable' })
+    const ts = now()
+    if (tenant.bridge_pairing_expires_at === null || tenant.bridge_pairing_expires_at === undefined || tenant.bridge_pairing_expires_at < ts) {
+      return reply.code(401).send({ error: 'Invalid or expired pairing token' })
     }
 
     const candidateHash = crypto.createHash('sha256').update(pairingToken).digest('hex')
     const expectedBuf = Buffer.from(tenant.bridge_pairing_token_hash, 'utf8')
     const candidateBuf = Buffer.from(candidateHash, 'utf8')
     if (expectedBuf.length !== candidateBuf.length || !crypto.timingSafeEqual(expectedBuf, candidateBuf)) {
-      return reply.code(401).send({ error: 'Invalid pairing token' })
+      return reply.code(401).send({ error: 'Invalid or expired pairing token' })
     }
 
     const cliPool = sanitizeCliPool(body.cli_pool)
     const modelRouting = computeAutoModelRouting(cliPool)
     const nodeId = `node_${crypto.randomBytes(12).toString('hex')}`
-    const ts = now()
+    const nodeSecret = crypto.randomBytes(32).toString('base64url')
+    const nodeSecretHash = crypto.createHash('sha256').update(nodeSecret).digest('hex')
 
     db.exec('BEGIN IMMEDIATE')
     try {
       const consumed = db
         .prepare(
-          'UPDATE team_tenants SET bridge_pairing_token_hash = NULL, model_routing_json = ?, updated_at = ? WHERE slug = ? AND bridge_pairing_token_hash = ?'
+          'UPDATE team_tenants SET bridge_pairing_token_hash = NULL, bridge_pairing_expires_at = NULL, model_routing_json = ?, updated_at = ? WHERE slug = ? AND bridge_pairing_token_hash = ?'
         )
         .run(JSON.stringify(modelRouting), ts, slug, tenant.bridge_pairing_token_hash)
       if (!consumed.changes) {
         db.exec('ROLLBACK')
-        return reply.code(401).send({ error: 'Pairing token already consumed' })
+        return reply.code(401).send({ error: 'Invalid or expired pairing token' })
       }
       db.prepare(
         `INSERT INTO team_bridge_nodes (
-          id, team_slug, node_name, host_os, mode, cli_pool_json, status, last_seen_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'online', ?, ?)`
-      ).run(nodeId, slug, nodeName, hostOs, tenant.execution_mode, JSON.stringify(cliPool), ts, ts)
+          id, team_slug, node_name, host_os, mode, cli_pool_json, status, node_secret_hash, last_seen_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`
+      ).run(nodeId, slug, nodeName, hostOs, tenant.execution_mode, JSON.stringify(cliPool), nodeSecretHash, ts, ts)
       db.exec('COMMIT')
     } catch (err) {
       try {
@@ -1003,29 +1175,39 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
     return reply.code(201).send({
       node: toBridgeNode(nodeRow),
       model_routing: modelRouting,
+      node_secret: nodeSecret,
     })
   })
 
   app.get('/:slug/bridge/nodes', async (req) => {
     const slug = normalizeSlug((req.params as any)?.slug)
-    const tenant = db.prepare('SELECT 1 FROM team_tenants WHERE slug = ?').get(slug)
-    if (!tenant) {
-      throw failure(404, 'Team not found')
-    }
+    assertTeamMember(req, slug)
     const rows = db
       .prepare('SELECT * FROM team_bridge_nodes WHERE team_slug = ? ORDER BY created_at DESC')
       .all(slug)
     return { nodes: rows.map(toBridgeNode) }
   })
 
-  app.post('/:slug/bridge/nodes/:nodeId/heartbeat', async (req) => {
+  app.post('/:slug/bridge/nodes/:nodeId/heartbeat', async (req, reply) => {
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : ''
+    const match = /^Bearer\s+(\S+)$/i.exec(authHeader)
+    if (!match || !match[1]) {
+      return reply.code(401).send({ error: 'Bridge node authorization required' })
+    }
+    const candidateSecret = match[1]
     const slug = normalizeSlug((req.params as any)?.slug)
     const nodeId = typeof (req.params as any)?.nodeId === 'string' ? (req.params as any).nodeId.trim() : ''
     const existing = db
       .prepare('SELECT * FROM team_bridge_nodes WHERE id = ? AND team_slug = ?')
       .get(nodeId, slug) as any
-    if (!existing) {
-      throw failure(404, 'Bridge node not found')
+    if (!existing || existing.status === 'revoked' || !existing.node_secret_hash) {
+      return reply.code(401).send({ error: 'Invalid bridge node credentials' })
+    }
+    const candidateHash = crypto.createHash('sha256').update(candidateSecret).digest('hex')
+    const expectedBuf = Buffer.from(String(existing.node_secret_hash), 'utf8')
+    const candidateBuf = Buffer.from(candidateHash, 'utf8')
+    if (expectedBuf.length !== candidateBuf.length || !crypto.timingSafeEqual(expectedBuf, candidateBuf)) {
+      return reply.code(401).send({ error: 'Invalid bridge node credentials' })
     }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>
     const ts = now()
@@ -1038,6 +1220,22 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
 
     const updated = db.prepare('SELECT * FROM team_bridge_nodes WHERE id = ?').get(nodeId)
     return { node: toBridgeNode(updated) }
+  })
+
+  app.delete('/:slug/bridge/nodes/:nodeId', async (req) => {
+    const slug = normalizeSlug((req.params as any)?.slug)
+    assertTeamAdmin(req, slug)
+    const nodeId = typeof (req.params as any)?.nodeId === 'string' ? (req.params as any).nodeId.trim() : ''
+    const existing = db
+      .prepare('SELECT id FROM team_bridge_nodes WHERE id = ? AND team_slug = ?')
+      .get(nodeId, slug)
+    if (!existing) {
+      throw failure(404, 'Bridge node not found')
+    }
+    db.prepare(
+      "UPDATE team_bridge_nodes SET status = 'revoked', node_secret_hash = NULL WHERE id = ? AND team_slug = ?"
+    ).run(nodeId, slug)
+    return { ok: true, id: nodeId, status: 'revoked' }
   })
 
   const DEFAULT_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000
@@ -1090,6 +1288,51 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
     })
   })
 
+  app.post('/:slug/invites/preview', async (req, reply) => {
+    const slug = normalizeSlug((req.params as any)?.slug)
+    const body = req.body as Record<string, unknown> | null
+    const inviteToken = typeof body?.invite_token === 'string' ? body.invite_token.trim() : ''
+    if (!inviteToken) {
+      throw failure(400, 'invite_token is required')
+    }
+    const tenant = db
+      .prepare('SELECT slug, name FROM team_tenants WHERE slug = ?')
+      .get(slug) as { slug: string; name: string } | undefined
+    if (!tenant) {
+      return { valid: false, reason: 'invalid_token' }
+    }
+    const candidateHash = crypto.createHash('sha256').update(inviteToken).digest('hex')
+    const candidateBuf = Buffer.from(candidateHash, 'utf8')
+    const invites = db
+      .prepare('SELECT id, token_hash, role, expires_at, used_at FROM team_invites WHERE team_slug = ?')
+      .all(slug) as Array<{
+      id: string
+      token_hash: string
+      role: string
+      expires_at: number
+      used_at: number | null
+    }>
+    let matched: (typeof invites)[number] | null = null
+    for (const inv of invites) {
+      const expectedBuf = Buffer.from(inv.token_hash, 'utf8')
+      if (expectedBuf.length === candidateBuf.length && crypto.timingSafeEqual(expectedBuf, candidateBuf)) {
+        matched = inv
+        break
+      }
+    }
+    if (!matched) {
+      return { valid: false, reason: 'invalid_token' }
+    }
+    const ts = now()
+    if (matched.used_at !== null) {
+      return { team_name: tenant.name, slug: tenant.slug, role: matched.role, valid: false, reason: 'already_used' }
+    }
+    if (matched.expires_at < ts) {
+      return { team_name: tenant.name, slug: tenant.slug, role: matched.role, valid: false, reason: 'expired' }
+    }
+    return { team_name: tenant.name, slug: tenant.slug, role: matched.role, valid: true, reason: null }
+  })
+
   app.post('/:slug/invites/accept', async (req, reply) => {
     const slug = normalizeSlug((req.params as any)?.slug)
     const who = actor(req)
@@ -1099,7 +1342,9 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
       throw failure(400, 'invite_token is required')
     }
 
-    const tenant = db.prepare('SELECT 1 FROM team_tenants WHERE slug = ?').get(slug)
+    const tenant = db
+      .prepare('SELECT slug, owner_id, billing_status FROM team_tenants WHERE slug = ?')
+      .get(slug) as { slug: string; owner_id: string; billing_status: string } | undefined
     if (!tenant) {
       throw failure(404, 'Team not found')
     }
@@ -1126,13 +1371,35 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
     }
 
     if (!matched) {
-      return reply.code(401).send({ error: 'Invalid invite token' })
+      return reply.code(401).send({ error: 'Invalid invite token', code: 'invalid_invite_token' })
     }
 
     const ts = now()
     if (matched.used_at !== null || matched.expires_at < ts) {
       return reply.code(410).send({ error: 'Invite token already used or expired' })
     }
+
+    const existingMember = db
+      .prepare('SELECT team_slug, user_id, role, status, joined_at FROM team_members WHERE team_slug = ? AND user_id = ?')
+      .get(slug, who.id) as any
+    const inviteRole = matched.role as TeamMemberRole
+    if (tenant.owner_id === who.id) {
+      return {
+        member: existingMember
+          ? toMember(existingMember)
+          : { team_slug: slug, user_id: who.id, role: 'owner' as TeamMemberRole, status: 'active' as TeamMemberStatus, joined_at: ts },
+        already_member: true,
+      }
+    }
+    if (existingMember) {
+      const currentRole = String(existingMember.role) as TeamMemberRole
+      if (currentRole === 'owner' || (ROLE_RANK[currentRole] ?? 0) >= (ROLE_RANK[inviteRole] ?? 0)) {
+        return { member: toMember(existingMember), already_member: true }
+      }
+    }
+
+    const nextStatus: TeamMemberStatus =
+      tenant.billing_status === 'soft_frozen' || existingMember?.status === 'read_only' ? 'read_only' : 'active'
 
     db.exec('BEGIN IMMEDIATE')
     try {
@@ -1145,9 +1412,9 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
       }
       db.prepare(
         `INSERT INTO team_members (team_slug, user_id, role, status, joined_at)
-         VALUES (?, ?, ?, 'active', ?)
-         ON CONFLICT(team_slug, user_id) DO UPDATE SET role = excluded.role, status = 'active'`
-      ).run(slug, who.id, matched.role, ts)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(team_slug, user_id) DO UPDATE SET role = excluded.role, status = excluded.status`
+      ).run(slug, who.id, inviteRole, nextStatus, ts)
       db.exec('COMMIT')
     } catch (err) {
       try {
@@ -1166,10 +1433,7 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
 
   app.get('/:slug/members', async (req) => {
     const slug = normalizeSlug((req.params as any)?.slug)
-    const tenant = db.prepare('SELECT 1 FROM team_tenants WHERE slug = ?').get(slug)
-    if (!tenant) {
-      throw failure(404, 'Team not found')
-    }
+    assertTeamMember(req, slug)
     const rows = db
       .prepare('SELECT team_slug, user_id, role, status, joined_at FROM team_members WHERE team_slug = ? ORDER BY joined_at ASC')
       .all(slug)
@@ -1239,14 +1503,7 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
 
   app.get('/:slug/billing', async (req) => {
     const slug = normalizeSlug((req.params as any)?.slug)
-    const row = db
-      .prepare(
-        'SELECT slug, plan, custom_domain, billing_status, grace_started_at, credit_balance FROM team_tenants WHERE slug = ?'
-      )
-      .get(slug) as any
-    if (!row) {
-      throw failure(404, 'Team not found')
-    }
+    const { tenant: row } = assertTeamMember(req, slug)
     const monthlyCost = computeTenantMonthlyCost(row)
     const creditBalance = Number(row.credit_balance ?? 0)
     const graceStartedAt = row.grace_started_at === null || row.grace_started_at === undefined ? null : Number(row.grace_started_at)
@@ -1397,14 +1654,15 @@ export const portalTeamsRoutes: FastifyPluginAsync<PortalTeamsOptions> = async (
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>
     const hubUrl = typeof body.hub_url === 'string' && body.hub_url.trim() ? body.hub_url.trim() : undefined
 
-    const pairingToken = crypto.randomBytes(24).toString('hex')
+    const pairingToken = crypto.randomBytes(32).toString('hex')
     const pairingTokenHash = crypto.createHash('sha256').update(pairingToken).digest('hex')
     const bundle = buildOnpremInstallBundle({ slug, pairingToken, hubUrl })
     const ts = now()
+    const expiresAt = ts + BRIDGE_PAIRING_TTL_MS
 
     db.prepare(
-      'UPDATE team_tenants SET bridge_pairing_token_hash = ?, updated_at = ? WHERE slug = ?'
-    ).run(pairingTokenHash, ts, slug)
+      'UPDATE team_tenants SET bridge_pairing_token_hash = ?, bridge_pairing_expires_at = ?, updated_at = ? WHERE slug = ?'
+    ).run(pairingTokenHash, expiresAt, ts, slug)
 
     return {
       ok: true,
