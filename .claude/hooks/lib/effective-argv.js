@@ -1598,7 +1598,7 @@ function sedInPlace(argv) {
 }
 
 /** 셸이 아닌 해석기(node, python …)가 돌리는 프로그램. { file } | { text } | undefined(프로그램 없음이거나 문법 검사만). */
-const INTERP = /(?:^|\/)(?:node|nodejs|python(?:\d+(?:\.\d+)?)?|deno|bun|tsx|ts-node(?:-esm)?|perl|ruby|pwsh|powershell)(?:\.exe)?$/i;
+const INTERP = /(?:^|\/)(?:node|nodejs|python(?:\d+(?:\.\d+)?)?|py|pypy(?:\d+(?:\.\d+)?)?|deno|bun|tsx|ts-node(?:-esm)?|perl|ruby|pwsh|powershell)(?:\.exe)?$/i;
 /** 해석기 이름에 맞는 인라인 코드 옵션. 한 글자 옵션을 묶어 쓴 꼴(-pe, -Bc, -uc, -ne)과 붙여 쓴 꼴(-uc"...", -we"...")도 받는다. */
 function codeFlag(head) {
 	if (/^python/.test(head)) return /^-[A-Za-z]*c$/;
@@ -1838,7 +1838,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 		if (stdinFile) return { file: stdinFile, ps: true };
 		return undefined;
 	}
-	const py = head.startsWith("python");
+	const py = /^(?:python\d*(?:\.\d+)*|py|pypy\d*(?:\.\d+)*)$/.test(headLower);
 	const isJsRuntime = /^(?:node|nodejs|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head);
 	const valueFlags = interpValueFlags(head);
 	const preloads = [];
@@ -1860,8 +1860,11 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 		return 0;
 	};
 	const withPreloads = (res) => {
-		if (!preloads.length) return res;
-		return res ? { ...res, preloads } : { preloads };
+		if (!res && !preloads.length) return res;
+		const out = res ? { ...res } : {};
+		if (preloads.length) out.preloads = preloads;
+		if (py) out.py = true;
+		return out;
 	};
 	let i = 1;
 	if (head === "deno" || head === "bun") {
@@ -1946,7 +1949,16 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 			firstFile = null;
 			continue;
 		}
-		if ((py && /^-[A-Za-z]*m$/.test(a)) || ((head === "node" || head === "nodejs" || head === "ruby") && /^(?:-c|--check)$/.test(a))) {
+		if (py && /^-(?!-)[A-Za-z]*m([\s\S]*)$/.test(a)) {
+			if (inlineSnippets.length) break;
+			const mMatch = a.match(/^-(?!-)[A-Za-z]*m([\s\S]*)$/);
+			const modName = mMatch[1] || (i + 1 < argv.length ? argv[i + 1] : "");
+			if (modName && /^[A-Za-z_][A-Za-z0-9_.]*$/.test(modName)) {
+				return withPreloads({ pyModule: modName });
+			}
+			return withPreloads(undefined);
+		}
+		if ((head === "node" || head === "nodejs" || head === "ruby") && /^(?:-c|--check)$/.test(a)) {
 			if (inlineSnippets.length) break;
 			return withPreloads(undefined);
 		}

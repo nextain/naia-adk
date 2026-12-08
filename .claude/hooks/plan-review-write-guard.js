@@ -16,6 +16,7 @@
  * 안내 문서: docs/guides/plan-review-write-guard.md
  */
 const fs = require("fs");
+const path = require("path");
 
 function writeAll(buf) {
 	for (let o = 0; o < buf.length;) {

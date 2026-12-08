@@ -262,6 +262,23 @@ for (const cmd of [
 		null,
 		"R41 CRITICAL-3g: --public=false must allow",
 	);
+
+	// R42 HIGH-3: eval/pwsh/powershell/dot/source heredoc runners + git remote add --track/--master
+	for (const cmd of [
+		`eval "$(cat <<'EOF'\ngh repo create nextain/r42-eval --public\nEOF\n)"`,
+		`pwsh <<'EOF'\ngh repo create nextain/r42-pwsh --public\nEOF`,
+		`powershell <<'EOF'\ngh repo create nextain/r42-ps --public\nEOF`,
+		`cat <<'EOF' | pwsh -Command -\ngh repo create nextain/r42-pipe --public\nEOF`,
+		`. <(cat <<'EOF'\ngh repo create nextain/r42-dot --public\nEOF\n)`,
+		`source <(cat <<'EOF'\ngh repo create nextain/r42-src --public\nEOF\n)`,
+		`git remote add --track main origin ${pubUrl}`,
+		`git remote add --master main origin ${pubUrl}`,
+	]) {
+		assert.ok(
+			core.evaluate({ command: cmd, cwd: privRepo, deps })?.decision === "block",
+			`R42 HIGH-3 must block: ${cmd}`,
+		);
+	}
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

@@ -6249,8 +6249,8 @@ async function main() {
 														}
 														const { skipLeadingCommandWrappers } = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact-wrappers.cjs"));
 														const scriptCtx = { extraCommands: [], wrapperOutputs: [] };
-														skipLeadingCommandWrappers(["script", "-qe", "-o", "docs/out.nva", "-c", "echo ok"], 0, scriptCtx);
-														assert.deepEqual(scriptCtx.wrapperOutputs, ["docs/out.nva"], "38h [M1]: script -o must be recorded into context.wrapperOutputs");
+														skipLeadingCommandWrappers(["script", "-qe", "-O", "docs/out.nva", "-c", "echo ok"], 0, scriptCtx);
+														assert.deepEqual(scriptCtx.wrapperOutputs, ["docs/out.nva"], "38h [M1]: script -O must be recorded into context.wrapperOutputs");
 													}
 
 													// 38j. [LOW-1] .claude/hooks/git-push-guard.js forwards data to P.gitPush(command, data)
@@ -6826,6 +6826,101 @@ async function main() {
 													{
 														const ocSrc = fs.readFileSync(path.join(ROOT, ".opencode", "plugins", "session-contract-gate.js"), "utf8");
 														assert.match(ocSrc, /NAIA_ADK_ROOT:\s*root[\s\S]*gate\.decide\(event,\s*gateEnv/, "41k [M2b]: OpenCode plugin must forward NAIA_ADK_ROOT into gate.decide env");
+													}
+
+													// 42a. [CRITICAL-1] plan-review-write-guard.js defines path and does not fail-closed on workdir:"."
+													{
+														const prwgPath = path.join(ROOT, ".claude", "hooks", "plan-review-write-guard.js");
+														const r42Unlocked = fs.mkdtempSync(path.join(tmpBase, "r42-prwg-"));
+														const r42Write = spawnSync(process.execPath, [prwgPath], {
+															cwd: r42Unlocked,
+															input: JSON.stringify({ tool_name: "Write", cwd: r42Unlocked, tool_input: { file_path: path.join(r42Unlocked, "a.txt"), workdir: ".", content: "ok" } }),
+															encoding: "utf8",
+														});
+														assert.equal(r42Write.status, 0);
+														assert.equal(r42Write.stdout, "", "42a [C1]: unlocked Write with workdir:'.' must exit 0 silently");
+														const r42Bash = spawnSync(process.execPath, [prwgPath], {
+															cwd: r42Unlocked,
+															input: JSON.stringify({ tool_name: "Bash", cwd: r42Unlocked, tool_input: { command: "ls -la", workdir: "." } }),
+															encoding: "utf8",
+														});
+														assert.equal(r42Bash.status, 0);
+														assert.equal(r42Bash.stdout, "", "42a [C1]: read-only Bash with workdir:'.' must exit 0 silently");
+													}
+
+													// 42b. [HIGH-1] bash-artifact-wrappers script -t/--timing/-qt/-o handling
+													{
+														const r42ArtDir = fs.mkdtempSync(path.join(tmpBase, "r42-art-"));
+														spawnSync("git", ["init", "-q"], { cwd: r42ArtDir });
+														fs.writeFileSync(path.join(r42ArtDir, "uncommitted.py"), "print('hi')\n");
+														const bashArtR42 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact-wrappers.cjs"));
+														for (const cmd of [
+															'script -t -c "python3 uncommitted.py out.nva" /dev/null',
+															'script --timing -c "python3 uncommitted.py out.nva" /dev/null',
+															'script -qt -c "python3 uncommitted.py out.nva" /dev/null',
+														]) {
+															assert.ok(bashArtifactR37.uncommittedArtifact(cmd, { cwd: r42ArtDir })?.reason, `42b [H1]: uncommittedArtifact must block: ${cmd}`);
+														}
+														const ctx = { extraCommands: [], wrapperOutputs: [] };
+														bashArtR42.skipLeadingCommandWrappers(["script", "-o", "out.nva", "-c", "git status", "/dev/null"], 0, ctx);
+														assert.equal(ctx.wrapperOutputs.includes("out.nva"), false, `42b [H1]: script -o out.nva must NOT push out.nva into wrapperOutputs, got ${JSON.stringify(ctx.wrapperOutputs)}`);
+													}
+
+													// 42c. [HIGH-2] effective-argv interpreterProgram sets py:true and parses python3 -m pkg.mut
+													{
+														assert.equal(effectiveArgvR26.interpreterProgram(["python3", "a.py"])?.py, true, "42c [H2]: python3 must set py:true");
+														assert.equal(effectiveArgvR26.interpreterProgram(["py", "a.py"])?.py, true, "42c [H2]: py must set py:true");
+														assert.equal(effectiveArgvR26.interpreterProgram(["pypy3", "a.py"])?.py, true, "42c [H2]: pypy3 must set py:true");
+														const modRes = effectiveArgvR26.interpreterProgram(["python3", "-m", "pkg.mut"]);
+														assert.equal(modRes?.py, true, "42c [H2]: python3 -m pkg.mut must set py:true");
+														assert.equal(modRes?.pyModule, "pkg.mut", "42c [H2]: python3 -m pkg.mut must set pyModule");
+													}
+
+													// 42d. [HIGH-3] remote-identity heredoc runners & git remote add --track/--master
+													{
+														const riR42 = require(path.join(ROOT, ".agents", "hooks", "core", "remote-identity.js"));
+														const r42RiRepo = fs.mkdtempSync(path.join(tmpBase, "r42-ri-"));
+														spawnSync("git", ["init", "-q"], { cwd: r42RiRepo });
+														const riDeps = { catalogue: [{ absPath: fs.realpathSync(r42RiRepo), repo: "nextain/r42-priv" }] };
+														for (const cmd of [
+															`eval "$(cat <<'EOF'\ngh repo create nextain/r42-evil --public\nEOF\n)"`,
+															`pwsh <<'EOF'\ngh repo create nextain/r42-evil --public\nEOF`,
+															`cat <<'EOF' | pwsh -Command -\ngh repo create nextain/r42-evil --public\nEOF`,
+															`. <(cat <<'EOF'\ngh repo create nextain/r42-evil --public\nEOF\n)`,
+															`source <(cat <<'EOF'\ngh repo create nextain/r42-evil --public\nEOF\n)`,
+															"git remote add --track main origin https://github.com/nextain/evil.git",
+															"git remote add --master main origin https://github.com/nextain/evil.git",
+														]) {
+															assert.equal(riR42.evaluate({ command: cmd, cwd: r42RiRepo, deps: riDeps })?.decision, "block", `42d [H3]: remote-identity must block: ${cmd}`);
+														}
+														assert.equal(
+															riR42.evaluate({ command: `git commit -m "$(cat <<'EOF'\nfix: block gh repo create evil --public\nEOF\n)"`, cwd: r42RiRepo, deps: riDeps }),
+															null,
+															"42d [H3]: git commit -m heredoc must still allow",
+														);
+													}
+
+													// 42e. [MEDIUM-1] bash-git subshell (cd outside && true) && git push origin reverts cdDir
+													{
+														const r42RepoA = fs.mkdtempSync(path.join(tmpBase, "r42-repoA-"));
+														const r42Outside = fs.mkdtempSync(path.join(tmpBase, "r42-out-"));
+														spawnSync("git", ["init", "-q", "-b", "main"], { cwd: r42RepoA });
+														spawnSync("git", ["config", "user.email", "t@e.invalid"], { cwd: r42RepoA });
+														spawnSync("git", ["config", "user.name", "T"], { cwd: r42RepoA });
+														fs.writeFileSync(path.join(r42RepoA, "f.txt"), "x\n");
+														spawnSync("git", ["add", "."], { cwd: r42RepoA });
+														spawnSync("git", ["commit", "-q", "-m", "init"], { cwd: r42RepoA });
+														assert.ok(
+															bashGitR37.gitPush(`(cd ${r42Outside} && true) && git push origin`, { cwd: r42RepoA, protectedBranches: ["main"] })?.reason,
+															"42e [M1]: subshell cd must not leak out of (...) to bypass protected branch push guard",
+														);
+													}
+
+													// 42f. [LOW-1] pi-runtime-e2e.mjs copies .claude/hooks and .codex/hooks into WS
+													{
+														const piE2eSrc = fs.readFileSync(path.join(ROOT, ".claude", "hooks", "e2e", "pi-runtime-e2e.mjs"), "utf8");
+														assert.match(piE2eSrc, /\.claude\/hooks/, "42f [L1]: pi-runtime-e2e.mjs must copy .claude/hooks");
+														assert.match(piE2eSrc, /\.codex\/hooks/, "42f [L1]: pi-runtime-e2e.mjs must copy .codex/hooks");
 													}
 												}
 											}

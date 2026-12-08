@@ -1142,17 +1142,25 @@ function findUnquotedHeredocs(line, state = createHeredocQuoteState()) {
 	return found;
 }
 
-function isSourceStdinTokens(tokens) {
-	if (!tokens || tokens.length < 2) return false;
+function isHeredocExecClause(tokens) {
+	if (!tokens || !tokens.length) return false;
 	const head = tokens[0];
-	if (head !== "." && head !== "source") return false;
-	return /^\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)$/.test(tokens[1] || "");
+	if (head === "eval") return true;
+	if ((head === "builtin" || head === "command") && tokens[1] === "eval") return true;
+	if (head === "." || head === "source") {
+		const arg = tokens[1] || "";
+		return /^\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)$/.test(arg)
+			|| arg === "<"
+			|| arg.startsWith("<(");
+	}
+	return false;
 }
 
 function stripHeredocs(command) {
 	const lines = String(command || "").split("\n");
 	const out = [];
 	const quoteState = createHeredocQuoteState();
+	const isRunnerTok = (tok) => SHELL_RUNNER_RE.test(tok) || PWSH_RUNNER_RE.test(tok);
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
 		out.push(line);
@@ -1161,10 +1169,10 @@ function stripHeredocs(command) {
 		const lineClauses = collectClausesWithChdir(line);
 		const revClauses = [...lineClauses].reverse();
 		const shellClause = revClauses.find(({ tokens }) =>
-			(tokens.some((tok) => SHELL_RUNNER_RE.test(tok))
+			(tokens.some(isRunnerTok)
 				&& !tokens.some((t) => /^-(?!-)[A-Za-z]*c$/.test(t) || t === "--command" || t.startsWith("--command=")))
-			|| isSourceStdinTokens(tokens),
-		) || revClauses.find(({ tokens }) => tokens.some((tok) => SHELL_RUNNER_RE.test(tok)));
+			|| isHeredocExecClause(tokens),
+		) || revClauses.find(({ tokens }) => tokens.some(isRunnerTok));
 		const lineFeedsShell = Boolean(shellClause);
 		const shellChdir = shellClause?.chdir || null;
 		for (const hd of heredocs) {
@@ -1205,7 +1213,7 @@ const GIT_PUSH_VALUE_OPTS = new Set([
 	"-o", "--push-option", "--repo", "--receive-pack", "--exec", "-c",
 ]);
 
-const GIT_REMOTE_ADD_VALUE_OPTS = new Set(["-t", "-m", "--mirror"]);
+const GIT_REMOTE_ADD_VALUE_OPTS = new Set(["-t", "--track", "-m", "--master", "--mirror"]);
 
 function parseGitSubcommandArgs(args, valueOpts, { captureRepo = false } = {}) {
 	const operands = [];

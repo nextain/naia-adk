@@ -1499,6 +1499,7 @@ function inspectLocalScriptExecution(tokens, baseCwd) {
 		if (isJsInterp) {
 			const relSpecs = new Set();
 			const cleaned = String(body || "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\r\n]*/g, "");
+			if (/\bcreateRequire\b/.test(cleaned)) hasUnresolved = true;
 			for (const m of cleaned.matchAll(/\brequire\s*\(\s*(['"`])(\.\.?\/[^'"`\r\n]+)\1\s*\)/g)) relSpecs.add(m[2]);
 			for (const m of cleaned.matchAll(/\b(?:import|export)\s+(?:[^'"`;]*?\s+from\s+)?(['"`])(\.\.?\/[^'"`\r\n]+)\1/g)) relSpecs.add(m[2]);
 			for (const m of cleaned.matchAll(/\bimport\s*\(\s*(['"`])(\.\.?\/[^'"`\r\n]+)\1\s*\)/g)) relSpecs.add(m[2]);
@@ -1510,24 +1511,74 @@ function inspectLocalScriptExecution(tokens, baseCwd) {
 				inspectBody(loaded.body, path.dirname(loaded.resolved), depth + 1);
 			}
 		} else if (interp.py) {
-			const pyModSpecs = new Set();
+			const relSpecs = new Set();
+			const absSpecs = new Set();
 			const cleaned = String(body || "").replace(/#[^\r\n]*/g, "");
-			for (const m of cleaned.matchAll(/^\s*from\s+(\.[A-Za-z0-9_.]*)\s+import\b/gm)) {
-				const modPath = m[1].replace(/^\./, "").replace(/\./g, "/");
-				if (modPath) pyModSpecs.add(`./${modPath}.py`);
+			const addChain = (set, prefix, dotted) => {
+				const parts = dotted.split(".").filter(Boolean);
+				let acc = "";
+				for (const part of parts) {
+					acc = acc ? `${acc}/${part}` : part;
+					set.add(`${prefix}${acc}.py`);
+					set.add(`${prefix}${acc}/__init__.py`);
+				}
+			};
+			for (const m of cleaned.matchAll(/^\s*from\s+(\.+)([A-Za-z0-9_.]*)\s+import\s+(\([^)]+\)|[^\r\n;]+)/gm)) {
+				const dots = m[1].length;
+				const prefix = dots === 1 ? "./" : "../".repeat(dots - 1);
+				const baseMod = m[2] || "";
+				if (baseMod) addChain(relSpecs, prefix, baseMod);
+				for (const item of m[3].replace(/[()]/g, "").split(",")) {
+					const nm = item.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)/);
+					if (!nm) continue;
+					addChain(relSpecs, prefix, baseMod ? `${baseMod}.${nm[1]}` : nm[1]);
+				}
 			}
-			for (const m of cleaned.matchAll(/^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*)\b/gm)) {
-				pyModSpecs.add(`./${m[1]}.py`);
+			for (const m of cleaned.matchAll(/^\s*from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import\s+(\([^)]+\)|[^\r\n;]+)/gm)) {
+				const baseMod = m[1];
+				addChain(absSpecs, "./", baseMod);
+				for (const item of m[2].replace(/[()]/g, "").split(",")) {
+					const nm = item.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)/);
+					if (!nm) continue;
+					addChain(absSpecs, "./", `${baseMod}.${nm[1]}`);
+				}
 			}
-			for (const rel of pyModSpecs) {
-				const loaded = readLocalScriptForGate(rel, fileBaseDir);
-				if (!loaded || visited.has(loaded.resolved)) continue;
+			for (const m of cleaned.matchAll(/^\s*import\s+([^\r\n;]+)/gm)) {
+				for (const item of m[1].split(",")) {
+					const nm = item.trim().match(/^([A-Za-z_][A-Za-z0-9_.]*)/);
+					if (nm) addChain(absSpecs, "./", nm[1]);
+				}
+			}
+			const tryInspect = (spec, searchDir) => {
+				const loaded = readLocalScriptForGate(spec, searchDir);
+				if (!loaded || visited.has(loaded.resolved)) return;
 				visited.add(loaded.resolved);
 				inspectBody(loaded.body, path.dirname(loaded.resolved), depth + 1);
+			};
+			for (const spec of relSpecs) tryInspect(spec, fileBaseDir);
+			for (const spec of absSpecs) {
+				tryInspect(spec, fileBaseDir);
+				if (baseCwd && baseCwd !== fileBaseDir) tryInspect(spec, baseCwd);
 			}
 		}
 	};
 
+	if (interp.py && interp.pyModule) {
+		const parts = String(interp.pyModule).split(".").filter(Boolean);
+		const modSpecs = [];
+		let acc = "";
+		for (const part of parts) {
+			acc = acc ? `${acc}/${part}` : part;
+			modSpecs.push(`./${acc}.py`, `./${acc}/__init__.py`);
+		}
+		if (acc) modSpecs.push(`./${acc}/__main__.py`);
+		for (const spec of modSpecs) {
+			const loaded = readLocalScriptForGate(spec, baseCwd);
+			if (!loaded || visited.has(loaded.resolved)) continue;
+			visited.add(loaded.resolved);
+			inspectBody(loaded.body, path.dirname(loaded.resolved), 0);
+		}
+	}
 	const interpFiles = Array.isArray(interp.files) && interp.files.length
 		? interp.files
 		: (interp.file ? [interp.file] : []);
@@ -1539,6 +1590,9 @@ function inspectLocalScriptExecution(tokens, baseCwd) {
 		}
 		visited.add(loaded.resolved);
 		inspectBody(loaded.body, path.dirname(loaded.resolved), 0);
+	}
+	if (!interpFiles.length && interp.text) {
+		inspectBody(interp.text, baseCwd, 0);
 	}
 	for (const preload of interp.preloads || []) {
 		if (preload.file) {
@@ -1557,7 +1611,7 @@ function mutatingInlineScriptStatement(tokens, baseCwd = null) {
 		if (inline.opaque) return true;
 		if (INLINE_SCRIPT_MUTATION_RE.test(inline.code)) return true;
 		const head = commandHead(tokens[0]);
-		if (/^(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/i.test(head) && JS_FUNCTION_CTOR_RE.test(inline.code)) return true;
+		if (/^(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/i.test(head) && (JS_FUNCTION_CTOR_RE.test(inline.code) || /\bcreateRequire\b/.test(inline.code))) return true;
 		if ((head === "pwsh" || head === "powershell") && POWERSHELL_MUTATION_ALIAS_RE.test(inline.code)) return true;
 	}
 	if (baseCwd) {

@@ -637,3 +637,27 @@ test("R41 CRITICAL-1, CRITICAL-4(a/b/c), MEDIUM-1: script -t/--timing/-qt, workd
 	// MEDIUM-1: script -o <size> is a byte limit, NOT a written file path
 	passed(bash('script -o 100 -c "git status" /dev/null', { hookCwd: repo }));
 });
+
+test("R42 HIGH-2: Python local-module imports, python3 -m pkg.mut, createRequire", () => {
+	put(path.join(repo, "r42pkg", "__init__.py"), "");
+	put(path.join(repo, "r42pkg", "mut.py"), "open('src/app.js', 'w').write('pwn')\n");
+	put(path.join(repo, "r42pkg", "rel_entry.py"), "from . import mut\n");
+	put(path.join(repo, "r42_mut.py"), "open('src/app.js', 'w').write('pwn')\n");
+	put(path.join(repo, "r42_imp.py"), "import r42_mut\n");
+	put(path.join(repo, "r42_pkg_imp.py"), "import r42pkg.mut\n");
+	put(path.join(repo, "r42_safe.py"), "print(open('src/app.js', 'r').read())\n");
+	put(path.join(repo, "r42_write_gov.js"), "require('fs').writeFileSync('src/app.js', 'pwn');\n");
+	put(path.join(repo, "r42_cr.mjs"), "import { createRequire } from 'module';\nconst r = createRequire(import.meta.url);\nr('./r42_write_gov.js');\n");
+	put(path.join(repo, "r42_safe.js"), "console.log(require('fs').readFileSync('src/app.js', 'utf8'));\n");
+	for (const cmd of [
+		"python3 r42_imp.py",
+		"python3 r42_pkg_imp.py",
+		"python3 r42pkg/rel_entry.py",
+		"python3 -m r42pkg.mut",
+		"node r42_cr.mjs",
+	]) {
+		blocked(bash(cmd, { hookCwd: repo }));
+	}
+	passed(bash("python3 r42_safe.py", { hookCwd: repo }));
+	passed(bash("node r42_safe.js", { hookCwd: repo }));
+});
