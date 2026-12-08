@@ -156,6 +156,18 @@ function msToIso(ms: unknown): string | null {
   }
 }
 
+function formatApprovalDecisionId(planCode: unknown, stepCode: unknown): string {
+  const plan = String(planCode ?? "").trim()
+  const step = String(stepCode ?? "").trim()
+  return step ? `${plan}/${step}` : plan
+}
+
+function formatApprovalCodeLabel(planCode: unknown, stepCode: unknown): string {
+  const plan = String(planCode ?? "").trim()
+  const step = String(stepCode ?? "").trim()
+  return step ? `${plan} ${step}` : plan
+}
+
 // --- messenger approvals (pending + decided, preserved) ---------------------
 
 function readApprovalItems(
@@ -181,13 +193,14 @@ function readApprovalItems(
       const body = String(row.body ?? "")
       const titleMatch = body.match(/^1\.\s*제목:\s*(.+)$/m)
       const rawTitle = titleMatch ? titleMatch[1].trim() : body.split("\n").map((l) => l.trim()).find(Boolean) ?? ""
+      const codeLabel = formatApprovalCodeLabel(row.plan_code, row.step_code)
       const item: DecisionItem = {
         id: `approval:${String(row.message_id)}`,
-        decisionId: `${String(row.plan_code)}/${String(row.step_code)}`,
+        decisionId: formatApprovalDecisionId(row.plan_code, row.step_code),
         kind: "approval",
         status: row.status === "approved" ? "approved" : row.status === "rejected" ? "rejected" : "pending",
-        title: oneLine(rawTitle.replace(/^\[|\]$/g, "")) || `${String(row.plan_code)} ${String(row.step_code)}`,
-        detail: formatApprovalDetail(body, `${String(row.plan_code)} ${String(row.step_code)} · ${oneLine(String(row.channel_id ?? ""), 80)}`),
+        title: oneLine(rawTitle) || codeLabel,
+        detail: formatApprovalDetail(body, `${codeLabel} · ${oneLine(String(row.channel_id ?? ""), 80)}`),
         source: `messenger:${String(row.channel_id ?? "")}`,
         path: null,
         url: extractApprovalDocUrl(body),
@@ -718,7 +731,7 @@ function decidedRowAuditEntry(row: any): DecisionAuditEntry | null {
   return {
     at: msToIso(row?.decided_at) ?? new Date().toISOString(),
     id: `approval:${messageId}`,
-    decisionId: `${String(row?.plan_code ?? "")}/${String(row?.step_code ?? "")}`,
+    decisionId: formatApprovalDecisionId(row?.plan_code, row?.step_code),
     kind: "approval",
     action: status === "approved" ? "approve" : "reject",
     outcome: status,
@@ -888,7 +901,7 @@ export function messengerApprovalAuditEntry(params: {
   return {
     at: params.at ?? new Date().toISOString(),
     id: `approval:${params.messageId}`,
-    decisionId: `${params.planCode}/${params.stepCode}`,
+    decisionId: formatApprovalDecisionId(params.planCode, params.stepCode),
     kind: "approval",
     action: params.action,
     outcome: params.outcome,
@@ -972,6 +985,9 @@ export async function collectDecisions(
 
   const history: DecisionItem[] = [...approvals.history, ...channelHistory, ...notes.history, ...work.history, ...publish.history]
   const historyIds = new Set(history.map((h) => h.id))
+  const historyApprovalDecisionIds = new Set(
+    history.filter((h) => h.kind === "approval" && h.decisionId).map((h) => h.decisionId),
+  )
 
   // Audit-only resolutions (acknowledged work waits, ...). Publish reviews are
   // NEVER closed here: the publish store alone decides their pending/history
@@ -981,7 +997,9 @@ export async function collectDecisions(
   for (const entry of auditEntries) {
     if (typeof entry.id === "string" && entry.id.startsWith("publish:")) continue
     if (historyIds.has(entry.id)) continue
+    if (entry.kind === "approval" && entry.decisionId && historyApprovalDecisionIds.has(entry.decisionId)) continue
     historyIds.add(entry.id)
+    if (entry.kind === "approval" && entry.decisionId) historyApprovalDecisionIds.add(entry.decisionId)
     history.push(auditOutcomeToHistory(entry))
   }
 
@@ -1055,46 +1073,50 @@ export async function resolveDecisionItem(
     if (!fs.existsSync(dbPath)) fail("Messenger unavailable", 503)
     const store = new MessengerStore(dbPath)
     try {
-      if (!isChannelApprovalId) {
-        const before = store.db.prepare("SELECT status, plan_code, step_code FROM approvals WHERE message_id=?").get(key) as any
-        if (before) {
-          if (action === "acknowledge" && before.status === "pending") {
-            // 보류 중인 승인은 approve/reject로만 닫는다. acknowledge로는
-            // 보관함에서 숨기면서 메신저 쪽이 pending으로 남는 일이 없게 한다.
-            fail("Pending approvals require approve or reject", 400)
-          }
-          if (action === "acknowledge") {
-            // 이미 끝난 승인에 대한 확인: 승인 코드 쓰기 없이 감사 기록만 남긴다.
-          } else if (before.status === "pending") {
-            // 메신저 쪽 해결과 같은 쓰기 + 같은 SSE 방출(DB 사건 기록).
-            const decided = store.decideApproval(key, { id: messengerActor, kind: "human" }, action)
-            store.addEvent("approval", decided.message)
-            if (decided.codeMessage) store.addEvent("message", decided.codeMessage)
-          }
-          const after = store.db.prepare(
-            `SELECT a.status, a.decided_by, a.decided_at, a.plan_code, a.step_code, m.channel_id, m.author_id, m.body, m.created_at
-             FROM approvals a JOIN messages m ON m.id = a.message_id WHERE a.message_id=?`,
-          ).get(key) as any
-          const titleMatch = String(after.body ?? "").match(/^1\.\s*제목:\s*(.+)$/m)
-          const title = oneLine((titleMatch ? titleMatch[1].trim() : String(after.body ?? "").split("\n").find(Boolean)) || key)
-          const item: DecisionItem = {
-            id,
-            decisionId: `${String(after.plan_code)}/${String(after.step_code)}`,
-            kind: "approval",
-            status: action === "acknowledge" ? "acknowledged" : after.status === "approved" ? "approved" : after.status === "rejected" ? "rejected" : outcome,
-            title,
-            detail: comment,
-            source: `messenger:${String(after.channel_id ?? "")}`,
-            path: null,
-            url: extractApprovalDocUrl(String(after.body ?? "")),
-            actor: messengerActor,
-            method: "approval-code",
-            createdAt: msToIso(after.created_at),
-            updatedAt: after.decided_at ? msToIso(after.decided_at) : at,
-          }
-          await appendDecisionAudit(root, { at, id, decisionId: item.decisionId, kind: "approval", action, outcome: item.status, actor: messengerActor, via, title, comment }, env)
-          return item
+      const before = !isChannelApprovalId
+        ? (store.db.prepare("SELECT message_id, status, plan_code, step_code FROM approvals WHERE message_id=?").get(key) as any)
+        : (store.db.prepare(
+            "SELECT a.message_id, a.status, a.plan_code, a.step_code FROM approvals a JOIN messages m ON m.id = a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code='' AND m.deleted_at IS NULL ORDER BY a.message_id DESC LIMIT 1",
+          ).get(CHANNEL_APPROVAL_CHANNEL_ID, key) as any)
+      if (before) {
+        const targetMessageId = String(before.message_id)
+        const canonicalId = `approval:${targetMessageId}`
+        if (action === "acknowledge" && before.status === "pending") {
+          // 보류 중인 승인은 approve/reject로만 닫는다. acknowledge로는
+          // 보관함에서 숨기면서 메신저 쪽이 pending으로 남는 일이 없게 한다.
+          fail("Pending approvals require approve or reject", 400)
         }
+        if (action === "acknowledge") {
+          // 이미 끝난 승인에 대한 확인: 승인 코드 쓰기 없이 감사 기록만 남긴다.
+        } else if (before.status === "pending") {
+          // 메신저 쪽 해결과 같은 쓰기 + 같은 SSE 방출(DB 사건 기록).
+          const decided = store.decideApproval(targetMessageId, { id: messengerActor, kind: "human" }, action)
+          store.addEvent("approval", decided.message)
+          if (decided.codeMessage) store.addEvent("message", decided.codeMessage)
+        }
+        const after = store.db.prepare(
+          `SELECT a.status, a.decided_by, a.decided_at, a.plan_code, a.step_code, m.channel_id, m.author_id, m.body, m.created_at
+           FROM approvals a JOIN messages m ON m.id = a.message_id WHERE a.message_id=?`,
+        ).get(targetMessageId) as any
+        const titleMatch = String(after.body ?? "").match(/^1\.\s*제목:\s*(.+)$/m)
+        const title = oneLine((titleMatch ? titleMatch[1].trim() : String(after.body ?? "").split("\n").find(Boolean)) || targetMessageId)
+        const item: DecisionItem = {
+          id: canonicalId,
+          decisionId: formatApprovalDecisionId(after.plan_code, after.step_code),
+          kind: "approval",
+          status: action === "acknowledge" ? "acknowledged" : after.status === "approved" ? "approved" : after.status === "rejected" ? "rejected" : outcome,
+          title,
+          detail: comment,
+          source: `messenger:${String(after.channel_id ?? "")}`,
+          path: null,
+          url: extractApprovalDocUrl(String(after.body ?? "")),
+          actor: messengerActor,
+          method: "approval-code",
+          createdAt: msToIso(after.created_at),
+          updatedAt: after.decided_at ? msToIso(after.decided_at) : at,
+        }
+        await appendDecisionAudit(root, { at, id: canonicalId, decisionId: item.decisionId, kind: "approval", action, outcome: item.status, actor: messengerActor, via, title, comment }, env)
+        return item
       }
 
       // Fallback / channel-approval:<code>: resolve #업무-요청 text-format approval request.

@@ -273,6 +273,9 @@ describe("본문 해석", () => {
     assert.equal(form.docUrl, "https://dashboard.example.com/d/a1b2c3")
     assert.equal(form.code, "PLAN-AB12CD STEP-EF34GH")
     assert.equal(parseApprovalForm(body, { plan_code: "PLAN-ZZZZZZ", step_code: "STEP-YYYYYY", status: "pending" }).code, "PLAN-ZZZZZZ STEP-YYYYYY")
+    const singleBody = "1. 제목: [메일 발송] 안내\n2. 요약: 확인 요청\n3. 문서: https://dashboard.example.com/d/mail1\n4. 승인 코드: MAIL-B8FBD3"
+    assert.equal(parseApprovalForm(singleBody, null).code, "MAIL-B8FBD3")
+    assert.equal(parseApprovalForm(singleBody, { plan_code: "MAIL-B8FBD3", step_code: "", status: "pending" }).code, "MAIL-B8FBD3")
   })
 
   it("승인 양식의 문서 주소는 첫 3. 문서: 줄에서만 꺼낸다", () => {
