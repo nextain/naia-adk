@@ -203,6 +203,7 @@ export interface MessengerViewProps {
   initialPushPromptOpen?: boolean
   fetchFn?: typeof fetch
   disableStream?: boolean
+  embedded?: boolean
   now?: Date
 }
 
@@ -2007,6 +2008,7 @@ export function MessengerView({
   initialPushPromptOpen = false,
   fetchFn,
   disableStream = false,
+  embedded = false,
   now,
 }: MessengerViewProps) {
   const locale = useLocale()
@@ -2196,8 +2198,50 @@ export function MessengerView({
   const [hidden, setHidden] = useState<Set<string>>(new Set())
   const [sideWidth, setSideWidth] = useState(440)
   const [viewportWidth, setViewportWidth] = useState(1440)
+  const [visualViewportBox, setVisualViewportBox] = useState<{ height: number; top: number } | null>(null)
   const [sideExpanded, setSideExpanded] = useState(false)
   const prevSideWidthRef = useRef(440)
+
+  // Keep the standalone messenger shell locked to the real mobile visual viewport
+  // (address bar, bottom browser toolbar, and soft keyboard) so the bottom Composer is never clipped.
+  useEffect(() => {
+    if (embedded || typeof window === "undefined") return
+    const vv = window.visualViewport
+    if (!vv) return
+    const sync = () => {
+      const isCoarseLandscape =
+        Math.min(window.innerWidth, window.innerHeight) < 640
+        && typeof window.matchMedia === "function"
+        && window.matchMedia("(pointer: coarse)").matches
+      const isMobileViewport = window.innerWidth < 640 || isCoarseLandscape
+      if (!isMobileViewport) {
+        setVisualViewportBox(null)
+        return
+      }
+      if (typeof vv.scale === "number" && vv.scale > 1.01) {
+        return
+      }
+      const nextHeight = Math.round(vv.height)
+      const nextTop = Math.max(0, Math.round(vv.offsetTop))
+      if (nextHeight <= 0) return
+      setVisualViewportBox((prev) =>
+        prev && prev.height === nextHeight && prev.top === nextTop
+          ? prev
+          : { height: nextHeight, top: nextTop },
+      )
+    }
+    sync()
+    vv.addEventListener("resize", sync)
+    vv.addEventListener("scroll", sync)
+    window.addEventListener("resize", sync)
+    window.addEventListener("orientationchange", sync)
+    return () => {
+      vv.removeEventListener("resize", sync)
+      vv.removeEventListener("scroll", sync)
+      window.removeEventListener("resize", sync)
+      window.removeEventListener("orientationchange", sync)
+    }
+  }, [embedded])
   useEffect(() => {
     if (viewerId || initialState) return
     let cancelled = false
@@ -3450,7 +3494,19 @@ export function MessengerView({
 
   const showListOnly = !activeId // 좁은 화면: 채널을 고르기 전에는 목록만
   return (
-    <div data-testid="messenger" className="flex h-dvh min-h-0 flex-col overflow-hidden">
+    <div
+      data-testid="messenger"
+      style={
+        !embedded && visualViewportBox
+          ? { height: `${visualViewportBox.height}px`, top: `${visualViewportBox.top}px` }
+          : undefined
+      }
+      className={
+        embedded
+          ? "flex h-full w-full min-h-0 flex-col overflow-hidden overscroll-none bg-neutral-950"
+          : `${visualViewportBox ? "fixed inset-x-0 top-0" : "max-sm:fixed max-sm:inset-x-0 max-sm:top-0"} flex h-dvh w-full min-h-0 flex-col overflow-hidden overscroll-none bg-neutral-950`
+      }
+    >
       <AlertBanner
         alerts={visibleAlerts}
         channels={state.channels}

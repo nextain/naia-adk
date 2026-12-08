@@ -9,6 +9,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   themeColor: "#2563eb",
   viewportFit: "cover",
+  interactiveWidget: "resizes-content",
 }
 import "./globals.css"
 import { Nav, type BrandLogoConfig } from "./components/Nav"

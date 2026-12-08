@@ -645,7 +645,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
   }
 
   return (
-    <div data-testid={testId} className="relative border-t border-neutral-800 bg-neutral-950 px-3 sm:px-4 pt-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+    <div data-testid={testId} className="relative shrink-0 border-t border-neutral-800 bg-neutral-950 px-3 sm:px-4 pt-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
       {replyTo && (
         <div data-testid="reply-target-bar" className="mb-1.5 flex items-center justify-between gap-2 rounded-md border border-neutral-800 bg-neutral-900/80 px-2.5 py-1 text-xs text-neutral-400">
           <span className="truncate">
@@ -766,22 +766,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
           </div>
         </div>
       )}
-      <div className="flex items-end gap-2 rounded-lg border border-neutral-800 bg-neutral-900/80 px-2 py-1.5 focus-within:border-neutral-600">
-        {onUpload && (
-          <>
-            <button
-              type="button"
-              data-testid="composer-attach"
-              aria-label={S.attach}
-              title={S.attach}
-              onClick={() => fileRef.current?.click()}
-              className="p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-800"
-            >
-              <Paperclip className="w-4 h-4" />
-            </button>
-            <input ref={fileRef} type="file" multiple hidden onChange={(e) => onFiles(e.target.files)} />
-          </>
-        )}
+      <div className="flex items-end gap-1.5 sm:gap-2 rounded-lg border border-neutral-800 bg-neutral-900/80 px-2 py-1.5 focus-within:border-neutral-600">
         {!recording && (
           <button
             type="button"
@@ -834,6 +819,21 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
             <Headphones className="w-4 h-4" />
           </button>
         )}
+        {onUpload && (
+          <>
+            <button
+              type="button"
+              data-testid="composer-attach"
+              aria-label={S.attach}
+              title={S.attach}
+              onClick={() => fileRef.current?.click()}
+              className="shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-md text-neutral-400 hover:text-white hover:bg-neutral-800"
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
+            <input ref={fileRef} type="file" multiple hidden onChange={(e) => onFiles(e.target.files)} />
+          </>
+        )}
         <textarea
           ref={areaRef}
           data-testid="composer-input"
@@ -880,7 +880,7 @@ export function Composer({ placeholder, replyTo, onCancelReply, onSend, onUpload
           aria-label={S.send}
           disabled={sending || uploading > 0 || (!text.trim() && files.length === 0)}
           onClick={() => void send()}
-          className="p-1.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40 disabled:bg-neutral-800 transition-colors"
+          className="shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-md bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40 disabled:bg-neutral-800 transition-colors"
         >
           <SendHorizontal className="w-4 h-4" />
         </button>

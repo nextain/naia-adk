@@ -110,7 +110,14 @@ export function TeamWorkspaceShell({
   }, [settingsOpen, slug])
 
   return (
-    <div data-testid="team-workspace-page" style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+    <div
+      data-testid="team-workspace-page"
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "calc(100dvh - var(--dashboard-nav-height, 3.5rem) - 4rem)",
+      }}
+    >
       <header
         data-testid="team-context-header"
         className="flex flex-wrap items-center justify-between gap-2"
@@ -180,7 +187,7 @@ export function TeamWorkspaceShell({
             />
           </div>
         ) : showMessenger ? (
-          <MessengerView />
+          <MessengerView embedded />
         ) : null}
       </div>
     </div>
