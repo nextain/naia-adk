@@ -1509,7 +1509,59 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       .filter(Boolean)
   }
 
-  function readDocsUnitsFromMessengerDb(dbPath: string | undefined): CompanyUnitConfig[] {
+  const WELL_KNOWN_GROUP_DOC_PATHS: Record<string, Array<{ source: string; path: string }>> = {
+    dev: [
+      { source: "adk", path: "developer" },
+      { source: "adk", path: "common/minho" },
+      { source: "adk", path: "common/security" },
+    ],
+    "marketing-ops": [
+      { source: "adk", path: "brand-marketing" },
+      { source: "adk", path: "marketing" },
+      { source: "adk", path: "common/naia" },
+    ],
+    marketing: [
+      { source: "adk", path: "brand-marketing" },
+      { source: "adk", path: "marketing" },
+      { source: "adk", path: "common/naia" },
+    ],
+    business: [
+      { source: "adk", path: "business" },
+      { source: "adk", path: "common/jina" },
+    ],
+    strategy: [
+      { source: "adk", path: "strategy" },
+      { source: "adk", path: "common/alpha" },
+    ],
+    admin: [
+      { source: "adk", path: "admin" },
+      { source: "adk", path: "common/team" },
+    ],
+  }
+
+  function mergeUnitDocBindings(
+    handle: string,
+    configUnit: CompanyUnitConfig | undefined,
+  ): Array<{ source: string; path: string }> {
+    const seen = new Set<string>()
+    const bindings: Array<{ source: string; path: string }> = []
+    const pushUnique = (item: { source: string; path: string }) => {
+      const key = `${item.source}:${item.path}`
+      if (seen.has(key)) return
+      seen.add(key)
+      bindings.push(item)
+    }
+    for (const d of configUnit?.docs ?? []) pushUnique(d)
+    for (const d of WELL_KNOWN_GROUP_DOC_PATHS[handle.toLowerCase()] ?? []) pushUnique(d)
+    pushUnique({ source: "adk", path: handle })
+    pushUnique({ source: "adk", path: `common/${handle}` })
+    pushUnique({ source: "company", path: handle })
+    return bindings
+  }
+
+  function readDocsUnitsFromMessengerDb(
+    dbPath: string | undefined,
+  ): CompanyUnitConfig[] {
     if (!dbPath || !fs.existsSync(dbPath)) return []
     let db: DatabaseSync | null = null
     try {
@@ -1525,22 +1577,22 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         visibility?: unknown
         master_agent_id?: unknown
       }>
+      const seenHandles = new Set<string>()
       const out: CompanyUnitConfig[] = []
       for (const row of rows) {
         const handle = typeof row.handle === "string" ? row.handle.trim() : ""
         if (!handle) continue
+        const lowerHandle = handle.toLowerCase()
+        if (seenHandles.has(lowerHandle)) continue
+        seenHandles.add(lowerHandle)
         const label = typeof row.name === "string" && row.name.trim() ? row.name : handle
         const visibility = row.visibility === "restricted" ? "restricted" : "open"
         out.push({
           id: handle,
           label,
-          kind: "department",
+          kind: lowerHandle === "base" ? "base" : "department",
           visibility,
-          docs: [
-            { source: "adk", path: handle },
-            { source: "adk", path: `common/${handle}` },
-            { source: "company", path: handle },
-          ],
+          docs: mergeUnitDocBindings(handle, undefined),
         })
       }
       return out
@@ -2150,6 +2202,25 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(404).send({ error: "Invalid path" })
     }
 
+    const { units: textConfigUnits } = getSourcesAndBoard(root, getFolderCtx())
+    const textUnits = resolvePortalUnits(textConfigUnits)
+    const textEffCtx = resolveEffectiveUnitsContextForRequest(req, textUnits)
+    if (
+      textEffCtx &&
+      textUnits &&
+      isDocPathRestrictedForCaller(sourceId, normPath, textUnits, textEffCtx.effectiveUnitIds)
+    ) {
+      appendDocsRbacAuditLog({
+        action: "restricted_doc_denied",
+        caller: textEffCtx.caller,
+        source: sourceId,
+        path: normPath,
+        callerGroups: textEffCtx.callerGroups,
+        agentGroups: textEffCtx.agentGroups,
+      })
+      return reply.code(404).send({ error: "Not found" })
+    }
+
     const source = resolveSourceBase(root, sourceId, getFolderCtx())
     if (!source) {
       return reply.code(404).send({ error: "Source not found" })
@@ -2282,6 +2353,25 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     const normPath = normalizeRelativePath(rawPath)
     if (!normPath || isHiddenPath(normPath)) {
       return reply.code(404).send({ error: "Invalid path" })
+    }
+
+    const { units: textConfigUnits } = getSourcesAndBoard(root, getFolderCtx())
+    const textUnits = resolvePortalUnits(textConfigUnits)
+    const textEffCtx = resolveEffectiveUnitsContextForRequest(req, textUnits)
+    if (
+      textEffCtx &&
+      textUnits &&
+      isDocPathRestrictedForCaller(sourceId, normPath, textUnits, textEffCtx.effectiveUnitIds)
+    ) {
+      appendDocsRbacAuditLog({
+        action: "restricted_doc_denied",
+        caller: textEffCtx.caller,
+        source: sourceId,
+        path: normPath,
+        callerGroups: textEffCtx.callerGroups,
+        agentGroups: textEffCtx.agentGroups,
+      })
+      return reply.code(404).send({ error: "Not found" })
     }
 
     const source = resolveSourceBase(root, sourceId, getFolderCtx())
