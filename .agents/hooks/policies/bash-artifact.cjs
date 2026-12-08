@@ -219,6 +219,23 @@ function uncommittedArtifact(command, data, opts) {
 					segArtifacts,
 				});
 			}
+			if (Array.isArray(extracted.preloadScripts)) {
+				for (const preload of extracted.preloadScripts) {
+					if (/^data:/i.test(preload)) {
+						inlineOrStdinToCheck.push({
+							label: `<preload:data-url>`,
+							state: "inline-code",
+							segArtifacts,
+						});
+					} else if (preload) {
+						scriptsToCheck.push({
+							scriptArg: preload,
+							cwd: effectiveCwd,
+							segArtifacts,
+						});
+					}
+				}
+			}
 		}
 
 		finishSegment();

@@ -2,14 +2,29 @@
 const path=require("node:path"),fs=require("node:fs"),os=require("node:os");
 const {spawnSync}=require("node:child_process");
 const core=require("../core/harness-core.js");
+const {shellClauses}=require("../../../.claude/hooks/lib/git-command-parser.js");
 /** destructive-git-guard */
 function destructiveGit(command) {
 	const stripped = core.stripQuotesBlank(command);
 	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
 	const destructiveCommands = [
-		{ invocations: gitInvocations(command, "checkout"), check: (args) => args.includes("--"), label: "git checkout -- <file>" },
+		{
+			invocations: gitInvocations(command, "checkout"),
+			check: (args) => args.includes("--") || args.includes("--force") || args.some((arg) => /^-(?!-)[A-Za-z]*f[A-Za-z]*$/.test(arg)),
+			label: "git checkout -- <file> / -f",
+		},
+		{
+			invocations: gitInvocations(command, "restore"),
+			check: (args) => {
+				const hasStaged = args.some((a) => a === "--staged" || /^-(?!-)[A-Za-z]*S[A-Za-z]*$/.test(a));
+				const hasWorktree = args.some((a) => a === "--worktree" || /^-(?!-)[A-Za-z]*W[A-Za-z]*$/.test(a));
+				const hasTargets = args.some((a) => !a.startsWith("-") && a !== "--") || args.includes("--");
+				return hasTargets && (!hasStaged || hasWorktree);
+			},
+			label: "git restore <file>",
+		},
 		{ invocations: gitInvocations(command, "reset"), check: (args) => args.includes("--hard"), label: "git reset --hard" },
-		{ invocations: gitInvocations(command, "clean"), check: (args) => args.some((arg) => /^-[A-Za-z]*f[A-Za-z]*$/.test(arg)), label: "git clean -f" },
+		{ invocations: gitInvocations(command, "clean"), check: (args) => args.some((arg) => arg === "--force" || /^-(?!-)[A-Za-z]*f[A-Za-z]*$/.test(arg)), label: "git clean -f" },
 	];
 	for (const { invocations, check, label } of destructiveCommands) {
 		if (invocations.some((inv) => check(inv.args))) {
@@ -102,7 +117,6 @@ function joinDir(base, next) {
 }
 
 function gitInvocationsSingle(command, subcommand) {
-	const normalized = core.stripQuotesUnwrap(command);
 	const optionWithValue = new Set([
 		"-c", "-C", "--config-env", "--git-dir", "--work-tree", "--namespace",
 		"--exec-path", "--super-prefix",
@@ -113,13 +127,34 @@ function gitInvocationsSingle(command, subcommand) {
 	]);
 	const results = [];
 	let cdDir = "";
-	for (const segment of normalized.split(/[;&|\r\n]+/)) {
-		const tokens = segment.trim().replace(/^[({\s]+/, "").replace(/[)}\s]+$/, "").split(/\s+/).filter(Boolean);
+	for (const rawClause of shellClauses(command)) {
+		const tokens = Array.from(rawClause).map((t) => String(t)).filter(Boolean);
+		if (!tokens.length) continue;
 		if (tokens[0] === "cd" && tokens[1] && tokens[1] !== "-" && !tokens[1].startsWith("~") && !/[$`]/.test(tokens[1])) {
-			cdDir = joinDir(cdDir, tokens[1].replace(/^["']|["']$/g, ""));
+			cdDir = joinDir(cdDir, tokens[1]);
 			continue;
 		}
 		for (let i = 0; i < tokens.length; i++) {
+			const head = path.basename(tokens[i]).replace(/\.(?:exe|cmd)$/i, "").toLowerCase();
+			if (head === "eval" && i + 1 < tokens.length) {
+				results.push(...gitInvocationsSingle(tokens.slice(i + 1).join(" "), subcommand));
+				break;
+			}
+			if (/^(?:sh|bash|zsh|dash|ksh|fish|ash|pwsh|powershell|cmd)$/.test(head)) {
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					if (/^(?:-c|--command|--execute|-command|-encodedcommand|\/c)$/i.test(fl) && tokens[k + 1]) {
+						results.push(...gitInvocationsSingle(tokens.slice(k + 1).join(" "), subcommand));
+						break;
+					}
+					const eqM = fl.match(/^--(?:command|execute)=(.+)$/i);
+					if (eqM) {
+						results.push(...gitInvocationsSingle(eqM[1], subcommand));
+						break;
+					}
+				}
+			}
 			if (!/(?:^|[\\/])git(?:\.exe)?$/i.test(tokens[i])) continue;
 			let j = i + 1;
 			let dir = cdDir;
@@ -127,15 +162,16 @@ function gitInvocationsSingle(command, subcommand) {
 			let workTree = "";
 			while (j < tokens.length) {
 				const token = tokens[j];
-				const strip = (value) => (value || "").replace(/^["']|["']$/g, "");
-				if (token === "-C") { dir = joinDir(dir, strip(tokens[j + 1])); j += 2; continue; }
-				if (token === "--git-dir") { gitDir = strip(tokens[j + 1]); j += 2; continue; }
-				if (token === "--work-tree") { workTree = strip(tokens[j + 1]); j += 2; continue; }
-				if (/^--git-dir=\S+$/.test(token)) { gitDir = strip(token.slice(token.indexOf("=") + 1)); j += 1; continue; }
-				if (/^--work-tree=\S+$/.test(token)) { workTree = strip(token.slice(token.indexOf("=") + 1)); j += 1; continue; }
-				if (/^--(?:config-env|namespace|exec-path|super-prefix)=\S*$/.test(token)) { j += 1; continue; }
+				if (token === "-C") { dir = joinDir(dir, tokens[j + 1] || ""); j += 2; continue; }
+				if (/^-C.+$/.test(token)) { dir = joinDir(dir, token.slice(2)); j += 1; continue; }
+				if (/^-c.+$/.test(token)) { j += 1; continue; }
+				if (token === "--git-dir") { gitDir = tokens[j + 1] || ""; j += 2; continue; }
+				if (token === "--work-tree") { workTree = tokens[j + 1] || ""; j += 2; continue; }
+				if (/^--git-dir=.+$/.test(token)) { gitDir = token.slice(token.indexOf("=") + 1); j += 1; continue; }
+				if (/^--work-tree=.+$/.test(token)) { workTree = token.slice(token.indexOf("=") + 1); j += 1; continue; }
+				if (/^--(?:config-env|namespace|exec-path|super-prefix)=/.test(token)) { j += 1; continue; }
 				if (optionWithValue.has(token)) { j += 2; continue; }
-				if (optionWithoutValue.has(token)) { j += 1; continue; }
+				if (optionWithoutValue.has(token) || /^-[pP]+$/.test(token)) { j += 1; continue; }
 				break;
 			}
 			if (tokens[j] === subcommand) {
@@ -230,7 +266,7 @@ function gitPush(command, opts = {}) {
 		const args = invocation.args;
 		const pushClause = ` ${args.join(" ")}`;
 		const isRemoteRefDelete = /(?:^|\s)--delete(?:=|\s|$)/.test(pushClause)
-			|| /(?:^|\s)-d(?:\s|$)/.test(pushClause)
+			|| /(?:^|\s)-(?!-)[A-Za-z]*d[A-Za-z]*(?:\s|$)/.test(pushClause)
 			|| /(?:^|\s)--(?:mirror|prune)(?:\s|$)/.test(pushClause)
 			|| /(?:^|\s)["']?:(?:refs\/(?:heads|tags)\/)?[^\s"';&|]+/.test(pushClause);
 		const isForce = /(?:^|\s)--force(?:-with-lease|-if-includes)?(?:=\S+)?(?:\s|$)/.test(pushClause)

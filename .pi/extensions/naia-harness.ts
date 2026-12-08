@@ -46,6 +46,9 @@ const WS = path.resolve(__dirname, "..", ".."); // .pi/extensions → ws
 const core = require(path.join(WS, ".agents", "hooks", "core", "harness-core.js"));
 const bash = require(path.join(WS, ".agents", "hooks", "policies", "bash.js"));
 const edit = require(path.join(WS, ".agents", "hooks", "policies", "edit.js"));
+const protectedPaths = require(path.join(WS, ".agents", "hooks", "policies", "protected-paths.js"));
+const webFetch = require(path.join(WS, ".agents", "hooks", "policies", "web-fetch.js"));
+const sessionContractGate = require(path.join(WS, ".codex", "hooks", "session-contract-gate.cjs"));
 
 const DEPLOY_DIR = path.join(WS, ".claude", "deploy"); // workspace-level approvals
 const UNLOCK_FILE = path.join(WS, ".pi", "design-doc-unlock"); // pi-native marker
@@ -58,9 +61,16 @@ export default function (pi: ExtensionAPI) {
 	//    other 5 fail-OPEN — a throw must NOT block for them).
 	pi.on("tool_call", async (event: any, ctx: any) => {
 		const cwd = (ctx && ctx.cwd) || process.cwd();
-		if (event.toolName === "bash") {
+		const sm = ctx && ctx.sessionManager;
+		const sessionId =
+			sm && typeof sm.getSessionId === "function" ? sm.getSessionId() || null : null;
+		const toolName = String(event.toolName || "").toLowerCase();
+		if (toolName === "bash") {
 			const command = String(event.input?.command ?? "");
 			const data = { cwd, tool_input: event.input };
+			// protected-paths: fail-CLOSED
+			const prot = protectedPaths.commandPath(command, { cwd });
+			if (prot && prot.reason) return { block: true, reason: prot.reason };
 			// pr-guard: fail-CLOSED
 			try {
 				const r = bash.prGuard(command, data);
@@ -70,10 +80,11 @@ export default function (pi: ExtensionAPI) {
 			}
 			// the other guards: fail-OPEN (a throw ⇒ skip that guard, continue)
 			const failOpen = [
+				() => bash.catastrophicDelete(command),
 				() => bash.destructiveGit(command),
 				() => bash.commit(command, data),
 				() => bash.deploy(command, data, { deployDir: DEPLOY_DIR }),
-				() => bash.gitPush(command),
+				() => bash.gitPush(command, data),
 				() => bash.emailSend(command),
 				() => bash.uncommittedArtifact(command, data),
 				() => bash.detachedWorker(command, data),
@@ -86,9 +97,17 @@ export default function (pi: ExtensionAPI) {
 					// fail-open: this guard errored → do not block, try next
 				}
 			}
+			// session-contract-gate (includes gcsGuard + contract/routine/env enforcement)
+			const scg = sessionContractGate.decide({
+				cwd,
+				session_id: sessionId,
+				tool_name: "Bash",
+				tool_input: { command },
+			});
+			if (scg && scg.decision === "block") return { block: true, reason: scg.reason };
 			return;
 		}
-		if (event.toolName === "edit" || event.toolName === "write") {
+		if (toolName === "edit" || toolName === "write") {
 			// pi EditToolInput={path,edits:[{oldText,newText}]},
 			// WriteToolInput={path,content} — the field is `path`, NOT
 			// `file_path`. Policies are host-neutral, keyed to the Claude-
@@ -108,6 +127,8 @@ export default function (pi: ExtensionAPI) {
 						: inp.new_string,
 				},
 			};
+			const prot = protectedPaths.editPath(data, { cwd });
+			if (prot && prot.block !== undefined) return { block: true, reason: prot.block };
 			try {
 				const dd = edit.designDoc(data, {
 					unlockFile: UNLOCK_FILE,
@@ -130,6 +151,31 @@ export default function (pi: ExtensionAPI) {
 			} catch {
 				// copy-file-guard is fail-OPEN
 			}
+			const scg = sessionContractGate.decide({
+				cwd,
+				session_id: sessionId,
+				tool_name: toolName === "write" ? "Write" : "Edit",
+				tool_input: data.tool_input,
+			});
+			if (scg && scg.decision === "block") return { block: true, reason: scg.reason };
+			return;
+		}
+		if (toolName === "read" || toolName === "grep" || toolName === "glob" || toolName === "find" || toolName === "ls") {
+			const inp: any = event.input || {};
+			const readProt = protectedPaths.readPath(
+				{
+					tool_name: toolName === "grep" ? "Grep" : toolName === "glob" || toolName === "find" ? "Glob" : "Read",
+					cwd,
+					tool_input: { ...inp, file_path: inp.path ?? inp.file_path },
+				},
+				{ cwd },
+			);
+			if (readProt && readProt.block !== undefined) return { block: true, reason: readProt.block };
+			return;
+		}
+		if (toolName === "webfetch" || toolName === "web_fetch" || toolName === "fetch") {
+			const wf = webFetch.checkWebFetchGuard(event.input || {});
+			if (wf && wf.reason) return { block: true, reason: wf.reason };
 			return;
 		}
 	});

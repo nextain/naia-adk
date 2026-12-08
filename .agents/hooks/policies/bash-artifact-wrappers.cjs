@@ -3,6 +3,7 @@ const path=require("node:path"),fs=require("node:fs"),os=require("node:os");
 const {spawnSync}=require("node:child_process");
 const core=require("../core/harness-core.js");
 const {SHELLS,MULTICALL_BINARIES}=require("../../../.claude/hooks/lib/effective-argv.js");
+const {tokenizeSegment}=require("./bash-artifact-context.cjs");
 function isShellBin(base) {
 	return SHELLS.test(String(base || "").toLowerCase());
 }
@@ -110,24 +111,76 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 		if (base === "env") {
 			idx++;
 			while (idx < tokens.length) {
-				if (tokens[idx] === "--") {
+				const f = tokens[idx];
+				if (f === "--") {
 					idx++;
 					break;
 				}
+				const splitM = f.match(/^(?:-[A-Za-z0]*S(.*)|--split-string(?:=(.*))?)$/);
+				if (splitM) {
+					const inline = splitM[1] || splitM[2] || "";
+					const splitStr = inline || (idx + 1 < tokens.length ? tokens[idx + 1] : "");
+					const consumed = inline ? 1 : (idx + 1 < tokens.length ? 2 : 1);
+					const expanded = splitStr ? tokenizeSegment(splitStr) : [];
+					tokens.splice(idx, consumed, ...expanded);
+					continue;
+				}
 				if (
-					(tokens[idx] === "-u" ||
-						tokens[idx] === "--unset" ||
-						tokens[idx] === "-C" ||
-						tokens[idx] === "--chdir" ||
-						tokens[idx] === "-S" ||
-						tokens[idx] === "--split-string") &&
+					(f === "-u" ||
+						f === "--unset" ||
+						f === "-C" ||
+						f === "--chdir") &&
 					idx + 1 < tokens.length
 				) {
 					idx += 2;
-				} else if (tokens[idx].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
+				} else if (f.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*\+?=.*/.test(f)) {
 					idx++;
 				} else {
 					break;
+				}
+			}
+			continue;
+		}
+		if (base === "flock") {
+			idx++;
+			let cmdHandled = false;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if ((f === "-c" || f === "--command") && idx + 1 < tokens.length) {
+					const expanded = tokenizeSegment(tokens[idx + 1]);
+					tokens.splice(idx, 2, ...expanded);
+					cmdHandled = true;
+					break;
+				}
+				if (f.startsWith("--command=")) {
+					const expanded = tokenizeSegment(f.slice("--command=".length));
+					tokens.splice(idx, 1, ...expanded);
+					cmdHandled = true;
+					break;
+				}
+				if (/^(?:-w|--wait|--timeout|-E|--conflict-exit-code)$/.test(f) && idx + 1 < tokens.length) {
+					idx += 2;
+				} else {
+					idx++;
+				}
+			}
+			if (!cmdHandled && idx < tokens.length) {
+				idx++; // lock file or fd
+				while (idx < tokens.length && tokens[idx].startsWith("-")) {
+					const f = tokens[idx];
+					if (f === "--") { idx++; break; }
+					if ((f === "-c" || f === "--command") && idx + 1 < tokens.length) {
+						const expanded = tokenizeSegment(tokens[idx + 1]);
+						tokens.splice(idx, 2, ...expanded);
+						break;
+					}
+					if (f.startsWith("--command=")) {
+						const expanded = tokenizeSegment(f.slice("--command=".length));
+						tokens.splice(idx, 1, ...expanded);
+						break;
+					}
+					idx++;
 				}
 			}
 			continue;

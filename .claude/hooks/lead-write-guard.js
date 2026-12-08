@@ -252,14 +252,56 @@ function evalScriptExpr(rawExpr, vars, depth = 0) {
 	return null;
 }
 
+function splitScriptStatements(src) {
+	const stmts = [];
+	let cur = "";
+	let q = null;
+	let paren = 0;
+	let bracket = 0;
+	for (let i = 0; i < src.length; i++) {
+		const ch = src[i];
+		if (q) {
+			cur += ch;
+			if (ch === "\\" && q !== "'" && i + 1 < src.length) {
+				cur += src[++i];
+				continue;
+			}
+			if (ch === q) q = null;
+			continue;
+		}
+		if (ch === "'" || ch === '"' || ch === "`") {
+			q = ch;
+			cur += ch;
+			continue;
+		}
+		if (ch === "(") { paren++; cur += ch; continue; }
+		if (ch === ")") { if (paren > 0) paren--; cur += ch; continue; }
+		if (ch === "[") { bracket++; cur += ch; continue; }
+		if (ch === "]") { if (bracket > 0) bracket--; cur += ch; continue; }
+		if ((ch === "\n" || ch === "\r" || ch === ";") && paren === 0 && bracket === 0) {
+			if (cur.trim()) stmts.push(cur);
+			cur = "";
+			continue;
+		}
+		cur += ch;
+	}
+	if (cur.trim()) stmts.push(cur);
+	return stmts;
+}
+
 /** 파이썬·노드·루비·펄 코드가 쓰는 파일(상수 변수·'+' 결합·삭제/이름변경 포함). */
 function scriptWrites(text) {
 	const src = String(text || "");
-	const out = [];
+	const paths = [];
+	let hasUnresolvedWrite = false;
 	const vars = new Map();
 	const dynamicBunFileVars = new Set();
+	const recordPath = (p) => {
+		if (p) paths.push(p);
+		else hasUnresolvedWrite = true;
+	};
 	// 줄 단위/문장 단위로 앞에서 뒤로 훑어 변수 대입과 호출 시점의 값을 맞춘다.
-	const stmts = src.split(/(?:\r?\n|;)+/);
+	const stmts = splitScriptStatements(src);
 	for (const rawLine of stmts) {
 		const line = rawLine.trim();
 		if (!line || line.startsWith("#") || line.startsWith("//")) continue;
@@ -282,8 +324,11 @@ function scriptWrites(text) {
 				continue;
 			}
 			const sub = line.slice(i);
-			const hm = sub.match(/^((?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*)\s*\(/);
+			const hm = sub.match(/^([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*|\s*\[\s*(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*')\s*\])*)\s*\(/);
 			if (!hm) continue;
+			const normalizedFn = hm[1]
+				.replace(/\s*\[\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\]/g, ".$1")
+				.replace(/\s*\.\s*/g, ".");
 			const open = i + hm[0].length - 1;
 			let depth = 1, j = open + 1, iq = null;
 			for (; j < line.length && depth > 0; j++) {
@@ -293,7 +338,7 @@ function scriptWrites(text) {
 				if (ch === "(") depth++;
 				else if (ch === ")") depth--;
 			}
-			if (depth === 0) calls.push({ fn: hm[1], argsStr: line.slice(open + 1, j - 1), end: j });
+			if (depth === 0) calls.push({ fn: normalizedFn, argsStr: line.slice(open + 1, j - 1), end: j });
 		}
 		for (const call of calls) {
 			const args = splitTopLevel(call.argsStr, ",");
@@ -306,115 +351,186 @@ function scriptWrites(text) {
 			};
 			if (call.fn === "open") {
 				const mode = args.slice(1).map((a) => unquoteStr(a.replace(/^mode\s*=\s*/, "").trim()) || "").find(Boolean) || "";
-				if (/[wax+]/.test(mode) && !/^(?:>|>>|\+>|\+<)/.test(mode)) { const p = ev(0); if (p) out.push(p); }
+				if (/[wax+]/.test(mode) && !/^(?:>>|>|\+>>|\+>|\+<)/.test(mode)) { recordPath(ev(0)); }
 				else if (args[1]) {
 					const pm = unquoteStr(args[1].trim());
-					if (pm && /^(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()\-]+)*$/.test(pm) && args[2]) { const p = ev(2); out.push(p || "."); }
-					else if (pm && /^(?:>|>>|\+>|\+<)/.test(pm)) out.push(pm.replace(/^(?:>|>>|\+>|\+<)\s*/, "").trim());
+					if (pm && /^(?:>>|>|\+>>|\+>|\+<)(?::[A-Za-z0-9_()\-]+)*$/.test(pm) && args[2]) { recordPath(ev(2)); }
+					else if (pm && /^(?:>>|>|\+>>|\+>|\+<)/.test(pm)) recordPath(pm.replace(/^(?:>>|>|\+>>|\+>|\+<)\s*/, "").trim());
 				}
 			} else if (call.fn === "Bun.file") {
 				const p = ev(0);
 				const rest = line.slice(call.end);
 				if (/^\s*\.\s*(?:writer|delete|unlink)\s*\(/.test(rest)) {
-					out.push(p || ".");
+					recordPath(p);
 				}
 			} else if (call.fn === "Path") {
 				const p = ev(0);
 				const rest = line.slice(call.end);
 				const pm = rest.match(/^\s*\.\s*(write_text|write_bytes|unlink|rmdir|touch|open|rename|replace)\s*\(([^)]*)\)/);
-				if (pm && p) {
+				if (pm) {
 					if (pm[1] === "open") {
-						if (/[wax+]/.test(pm[2])) out.push(p);
+						if (/[wax+]/.test(pm[2])) recordPath(p);
 					} else if (pm[1] === "rename" || pm[1] === "replace") {
-						out.push(p);
-						const dst = evalScriptExpr(splitTopLevel(pm[2], ",")[0] || "", vars);
-						if (dst) out.push(dst);
-					} else out.push(p);
+						recordPath(p);
+						recordPath(evalScriptExpr(splitTopLevel(pm[2], ",")[0] || "", vars));
+					} else recordPath(p);
 				}
 			} else if (/^([A-Za-z_][A-Za-z0-9_]*)\.(write_text|write_bytes|unlink|rmdir|touch|open|rename|replace|writer|delete)$/.test(call.fn) && (vars.has(call.fn.split(".")[0]) || dynamicBunFileVars.has(call.fn.split(".")[0]))) {
 				const [obj, meth] = call.fn.split(".");
 				if (dynamicBunFileVars.has(obj)) {
-					if (/^(?:writer|delete|unlink)$/.test(meth)) out.push(".");
+					if (/^(?:writer|delete|unlink)$/.test(meth)) recordPath(null);
 				} else {
 					const p = vars.get(obj);
-					if (meth === "open") { if (/[wax+]/.test(evMode(0))) out.push(p); }
-					else if (meth === "rename" || meth === "replace") { out.push(p); const dst = ev(0); if (dst) out.push(dst); }
-					else out.push(p);
+					if (meth === "open") { if (/[wax+]/.test(evMode(0))) recordPath(p); }
+					else if (meth === "rename" || meth === "replace") { recordPath(p); recordPath(ev(0)); }
+					else recordPath(p);
 				}
 			} else if (call.fn === "Bun.write" || tailFn === "createSync" || (tailFn === "create" && (!call.fn.includes(".") || /^(?:fs|promises|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.create")))) {
-				const p = ev(0);
-				if (p) out.push(p);
-				else if (call.fn === "Bun.write") out.push(".");
-			} else if (tailFn === "openSync" || (tailFn === "open" && call.fn.includes("."))) {
+				recordPath(ev(0));
+			} else if (tailFn === "openSync" || (tailFn === "open" && call.fn.includes(".")) || call.fn === "File.new") {
 				const restArgs = args.slice(1).join(",");
 				const modeStr = args.slice(1).map((a) => unquoteStr(a.replace(/^(?:mode|flags)\s*=\s*/, "").trim()) || "").find(Boolean) || "";
-				const knownFsOpen = tailFn === "openSync" || /^(?:os|fs|promises|File|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.open");
+				const knownFsOpen = tailFn === "openSync" || call.fn === "File.new" || /^(?:os|fs|promises|File|Deno)\./.test(call.fn) || call.fn.endsWith(".promises.open");
 				const isWriteMode = knownFsOpen
 					? /[wax+]/.test(modeStr)
 					: (/^[rwbtxa+]+$/i.test(modeStr) && /[wax+]/i.test(modeStr));
 				if (isWriteMode || /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b/.test(restArgs) || /\b(?:write|create|createNew|append|truncate)\s*:\s*true\b/.test(restArgs)) {
-					const p = ev(0); if (p) out.push(p);
+					recordPath(ev(0));
 				}
 			} else if (/^(?:os\.)?(?:remove|unlink|rmdir|mkdir|makedirs|truncate|chmod|chown|chgrp|lchown)$/.test(call.fn) || call.fn === "shutil.rmtree" || /^(?:writeFileSync|writeFile|writeTextFileSync|writeTextFile|appendFileSync|appendFile|createWriteStream|rmSync|rm|removeSync|remove|rmdirSync|rmdir|unlinkSync|unlink|mkdirSync|mkdir|truncateSync|truncate|chmodSync|chmod|chownSync|chown)$/.test(tailFn)) {
 				if (call.fn === "open" || call.fn === "Path") continue;
 				if (/^(?:rm|remove|unlink|rmdir|mkdir|truncate|chmod|chown|open)$/.test(tailFn) && call.fn.includes(".") && !/^(?:os|fs|promises|File|Deno)\./.test(call.fn) && !call.fn.endsWith(`.promises.${tailFn}`)) {
-					// Keep Path.unlink etc. handled by Path; skip unknown obj.rm unless fs/os/promises
 					if (!/\.promises\./.test(call.fn)) continue;
 				}
 				if (/^(?:unlink|chmod|chown)$/.test(tailFn) && !call.fn.includes(".") && args[0] && /^(?:0|['"]?[0-7])/.test(args[0].trim())) {
-					// Perl chmod(0755, file) puts mode first
-					for (let k = 1; k < args.length; k++) { const p = ev(k); if (p) out.push(p); }
+					for (let k = 1; k < args.length; k++) recordPath(ev(k));
 					continue;
 				}
-				const p = ev(0); if (p) out.push(p);
+				recordPath(ev(0));
 			} else if (/^(?:os\.(?:rename|replace|link|symlink)|shutil\.move)$/.test(call.fn) || /^(?:renameSync|rename|linkSync|link|symlinkSync|symlink)$/.test(tailFn)) {
-				const a0 = ev(0), a1 = ev(1);
-				if (a0) out.push(a0);
-				if (a1) out.push(a1);
+				recordPath(ev(0));
+				recordPath(ev(1));
 			} else if (/^shutil\.(?:copy|copy2|copyfile|copytree)$/.test(call.fn) || /^(?:copyFileSync|copyFile|cpSync|cp)$/.test(tailFn)) {
-				const a1 = ev(1);
-				if (a1) out.push(a1);
-			} else if (call.fn === "File.write" || call.fn === "File.binwrite" || call.fn === "File.delete" || call.fn === "File.unlink") {
+				recordPath(ev(1));
+			} else if (call.fn === "File.write" || call.fn === "File.binwrite" || call.fn === "IO.write" || call.fn === "IO.binwrite" || call.fn === "File.delete" || call.fn === "File.unlink") {
 				for (let k = 0; k < args.length; k++) {
-					if ((call.fn === "File.write" || call.fn === "File.binwrite") && k > 0) break;
-					const p = ev(k); if (p) out.push(p);
+					if ((call.fn === "File.write" || call.fn === "File.binwrite" || call.fn === "IO.write" || call.fn === "IO.binwrite") && k > 0) break;
+					recordPath(ev(k));
 				}
 			} else if (call.fn === "File.rename") {
-				const a0 = ev(0), a1 = ev(1); if (a0) out.push(a0); if (a1) out.push(a1);
+				recordPath(ev(0));
+				recordPath(ev(1));
 			}
 			void evMode;
 		}
-		for (const m of line.matchAll(/\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()\-]+)*\1\s*,\s*(["'])(.*?)\2/g)) {
-			if (m[3].trim()) out.push(m[3].trim());
+		for (const m of line.matchAll(/\bIO::File\s*->\s*new\s*\(([^)]*)\)/g)) {
+			const ioArgs = splitTopLevel(m[1], ",");
+			const a0 = ioArgs[0] ? evalScriptExpr(ioArgs[0], vars) : null;
+			const a1 = ioArgs[1] ? (unquoteStr(ioArgs[1].trim()) || "") : "";
+			if (a0 && /^(?:>>|>|\+>>|\+>|\+<)/.test(a0)) {
+				recordPath(a0.replace(/^(?:>>|>|\+>>|\+>|\+<)\s*/, "").trim() || null);
+			} else if (a1 && (/[wax+]/.test(a1) || /^(?:>>|>|\+>>|\+>|\+<)/.test(a1) || /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b/.test(ioArgs.slice(1).join(",")))) {
+				recordPath(a0);
+			} else if (!a0) {
+				recordPath(null);
+			}
 		}
-		for (const m of line.matchAll(/\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(?:>|>>|\+>|\+<)(?::[A-Za-z0-9_()\-]+)*\1\s*,\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
+		for (const m of line.matchAll(/\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(?:>>|>|\+>>|\+>|\+<)(?::[A-Za-z0-9_()\-]+)*\1\s*,\s*(["'])(.*?)\2/g)) {
+			if (m[3].trim()) paths.push(m[3].trim());
+		}
+		for (const m of line.matchAll(/\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(?:>>|>|\+>>|\+>|\+<)(?::[A-Za-z0-9_()\-]+)*\1\s*,\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
 			const v = vars.get(m[2].slice(1));
-			out.push(v || ".");
+			recordPath(v || null);
 		}
 		for (const m of line.matchAll(/\bopen\s*(?:\(\s*)?(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*\$[A-Za-z_][A-Za-z0-9_]*\s*,\s*(["'])(.*?)\1/g)) {
-			if (m[2].trim()) out.push(m[2].trim());
+			if (m[2].trim()) paths.push(m[2].trim());
 		}
 		for (const m of line.matchAll(/\bopen\s*(?:\(\s*)?(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*\$[A-Za-z_][A-Za-z0-9_]*\s*,\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
 			const v = vars.get(m[1].slice(1));
-			out.push(v || ".");
+			recordPath(v || null);
 		}
-		for (const m of line.matchAll(/\bopen\s*(?:\([^)]*\)|(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+))\s*,\s*(["'])(?:>|>>|\+>|\+<)\s*(.*?)\1(?!\s*,)/g)) {
-			if (m[2].trim()) out.push(m[2].trim());
+		for (const m of line.matchAll(/\bopen\s*(?:\([^)]*\)|(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+))\s*,\s*(["'])(?:>>|>|\+>>|\+>|\+<)\s*(.*?)\1(?!\s*,)/g)) {
+			if (m[2].trim()) paths.push(m[2].trim());
 		}
 		if (/\bsysopen\b/.test(line)) {
 			let sysMatched = false;
 			for (const m of line.matchAll(/\bsysopen\s*(?:\(\s*)?(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(["'])(.*?)\1/g)) {
-				if (m[2].trim()) { out.push(m[2].trim()); sysMatched = true; }
+				if (m[2].trim()) { paths.push(m[2].trim()); sysMatched = true; }
 			}
 			for (const m of line.matchAll(/\bsysopen\s*(?:\(\s*)?(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
 				const v = vars.get(m[1].slice(1));
-				out.push(v || ".");
+				recordPath(v || null);
 				sysMatched = true;
 			}
-			if (!sysMatched) out.push(".");
+			if (!sysMatched) hasUnresolvedWrite = true;
 		}
 	}
-	return out;
+	return { paths, hasUnresolvedWrite };
+}
+
+function extractAwkProgramWrites(argv, readScriptBody) {
+	const paths = [];
+	let hasUnresolvedWrite = false;
+	const programs = [];
+	const args = argv.slice(1);
+	let hasFileFlag = false;
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i];
+		if (a === "--") {
+			if (!hasFileFlag && args[i + 1]) programs.push(args[i + 1]);
+			break;
+		}
+		if (a === "-f" || a === "--file") {
+			hasFileFlag = true;
+			if (args[i + 1]) {
+				const body = readScriptBody(args[++i]);
+				if (body !== null) programs.push(body);
+				else hasUnresolvedWrite = true;
+			}
+			continue;
+		}
+		if (a.startsWith("--file=")) {
+			hasFileFlag = true;
+			const body = readScriptBody(a.slice("--file=".length));
+			if (body !== null) programs.push(body);
+			else hasUnresolvedWrite = true;
+			continue;
+		}
+		if (/^-f.+$/.test(a)) {
+			hasFileFlag = true;
+			const body = readScriptBody(a.slice(2));
+			if (body !== null) programs.push(body);
+			else hasUnresolvedWrite = true;
+			continue;
+		}
+		if (/^(?:-i|--include|-l|--load|-v|-F|--assign|--field-separator|-e|--source)$/.test(a)) {
+			if ((a === "-e" || a === "--source") && args[i + 1]) {
+				hasFileFlag = true;
+				programs.push(args[++i]);
+			} else {
+				i++;
+			}
+			continue;
+		}
+		if (a.startsWith("--source=")) {
+			hasFileFlag = true;
+			programs.push(a.slice("--source=".length));
+			continue;
+		}
+		if (a.startsWith("-")) continue;
+		if (!hasFileFlag && programs.length === 0) {
+			programs.push(a);
+			break;
+		}
+	}
+	for (const prog of programs) {
+		for (const m of String(prog).matchAll(/\b(?:print|printf)\b[^;\n}]*?>>?\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)'|([A-Za-z_][A-Za-z0-9_]*))/g)) {
+			if (m[1] !== undefined) paths.push(m[1]);
+			else if (m[2] !== undefined) paths.push(m[2]);
+			else hasUnresolvedWrite = true;
+		}
+	}
+	return { paths, hasUnresolvedWrite };
 }
 
 const nonFlags = (argv, from = 1, valueOpts = null) => {
@@ -507,6 +623,9 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 	const isPipedXargs = Boolean(clause.piped || (Array.isArray(clause.clause) && path.basename(clause.clause[0] || "") === "xargs"));
 	const abs = (w) => resolvePathWord(w, dir, command, clause.dirKnown) || (path.isAbsolute(w) ? w : clause.dirKnown === false ? null : path.resolve(dir, w));
 	const t = [];
+	if (clause.opaque) {
+		t.push({ path: failClosedPath, wholeWorktreeRemove: false });
+	}
 	const add = (w, wholeWorktreeRemove = false) => {
 		if (!w || (isPipedXargs && /\{\}/.test(w))) return;
 		const a = abs(w); if (a) t.push({ path: a, wholeWorktreeRemove });
@@ -740,18 +859,29 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 		}
 		return null;
 	};
+	if (AWK_HEADS.has(head)) {
+		const awkW = extractAwkProgramWrites(argv, readScriptBody);
+		for (const w of awkW.paths) add(w);
+		if (awkW.hasUnresolvedWrite) t.push({ path: failClosedPath, wholeWorktreeRemove: false });
+	}
 	const interp = interpreterProgram(argv, heredocs);
 	if (interp) {
 		let body = interp.text || "";
 		if (interp.file) body = readScriptBody(interp.file) || "";
-		for (const w of scriptWrites(body)) add(w);
+		const sw = scriptWrites(body);
+		for (const w of sw.paths) add(w);
+		if (sw.hasUnresolvedWrite) t.push({ path: failClosedPath, wholeWorktreeRemove: false });
 		for (const preload of interp.preloads || []) {
 			if (preload.text !== undefined) {
-				for (const w of scriptWrites(preload.text)) add(w);
+				const psw = scriptWrites(preload.text);
+				for (const w of psw.paths) add(w);
+				if (psw.hasUnresolvedWrite) t.push({ path: failClosedPath, wholeWorktreeRemove: false });
 			} else if (preload.file) {
 				const pBody = readScriptBody(preload.file);
 				if (pBody !== null) {
-					for (const w of scriptWrites(pBody)) add(w);
+					const psw = scriptWrites(pBody);
+					for (const w of psw.paths) add(w);
+					if (psw.hasUnresolvedWrite) t.push({ path: failClosedPath, wholeWorktreeRemove: false });
 				} else {
 					t.push({ path: failClosedPath, wholeWorktreeRemove: false });
 				}
@@ -762,11 +892,15 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 	if (envPreloads.preloads.length || envPreloads.unresolved) {
 		for (const preload of envPreloads.preloads) {
 			if (preload.text !== undefined) {
-				for (const w of scriptWrites(preload.text)) add(w);
+				const psw = scriptWrites(preload.text);
+				for (const w of psw.paths) add(w);
+				if (psw.hasUnresolvedWrite) t.push({ path: failClosedPath, wholeWorktreeRemove: false });
 			} else if (preload.file) {
 				const pBody = readScriptBody(preload.file);
 				if (pBody !== null) {
-					for (const w of scriptWrites(pBody)) add(w);
+					const psw = scriptWrites(pBody);
+					for (const w of psw.paths) add(w);
+					if (psw.hasUnresolvedWrite) t.push({ path: failClosedPath, wholeWorktreeRemove: false });
 				} else {
 					t.push({ path: failClosedPath, wholeWorktreeRemove: false });
 				}

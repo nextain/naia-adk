@@ -4016,6 +4016,243 @@ async function main() {
 									'bash-git.cjs:commit must still allow literal echo "git commit -m test"',
 								);
 							}
+
+							// ── Round 30 Regression Tests (C1–C12, H1–H10, M1–M6, L1–L3) ──
+							{
+								const harnessCore = require(path.join(ROOT, ".agents", "hooks", "core", "harness-core.js"));
+								const gitParserR30 = require(path.join(ROOT, ".claude", "hooks", "lib", "git-command-parser.js"));
+								const bashExternalR30 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-external.cjs"));
+								const bashArtifactR30 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact.cjs"));
+								const protectedPathsR30 = require(path.join(ROOT, ".agents", "hooks", "policies", "protected-paths.js"));
+								const readPolicyR30 = require(path.join(ROOT, ".codex", "hooks", "session-read-policy.cjs"));
+								const planTargetsR30 = require(path.join(ROOT, ".claude", "hooks", "lib", "plan-review-write-targets.js"));
+
+								// 30a. [C1] Empty-quoted heredoc delimiter (<<'' / <<"")
+								for (const delim of ["''", '""']) {
+									const hdCmd = `cat <<${delim}\nbody\n\nrm -rf /`;
+									const clauses = gitParserR30.shellClauses(hdCmd);
+									assert.ok(clauses.some((cl) => cl[0] === "rm"), `C1: git-command-parser must close <<${delim} on empty line`);
+									const hdParsed = harnessCore.parseShellHeredocStart(`<<${delim}`, 0);
+									assert.ok(hdParsed && hdParsed.delim === "" && hdParsed.quoted === true, `C1: harness-core must parse <<${delim}`);
+									assert.ok(bashExternalR30.catastrophicDelete(hdCmd)?.reason, `C1: catastrophicDelete must block after <<${delim}`);
+								}
+
+								// 30b. [C2] Arithmetic bitshift << inside (( ... )) and multi-line $(( ... ))
+								for (const arithCmd of [
+									"(( 1 << 2 ))\nrm -rf /",
+									"echo $(( 1 << 2\n)); rm -rf /",
+									"(( a = (1 << 3) ))\nrm -rf /",
+								]) {
+									assert.ok(bashExternalR30.catastrophicDelete(arithCmd)?.reason, `C2: catastrophicDelete must block after arithmetic <<: ${arithCmd}`);
+									const clauses = gitParserR30.shellClauses(arithCmd);
+									assert.ok(clauses.some((cl) => cl[0] === "rm"), `C2: git-command-parser must not treat arithmetic << as heredoc: ${arithCmd}`);
+								}
+								assert.ok(
+									effectiveArgvR26.checkDetachedWorkerCommand("(( 1 << 2 ))\nnohup codex exec hi &", { cwd: r23ClaudeRepo }),
+									"C2: effective-argv must not treat arithmetic << as heredoc",
+								);
+
+								// 30c. [C3] Line continuation in heredoc operator (<<\\\nEOF)
+								{
+									const contHeredoc = "cat <<\\\nEOF\n$(rm -rf /)\nEOF";
+									const hd = harnessCore.parseShellHeredocStart("<<\\\nEOF", 0);
+									assert.ok(hd && hd.delim === "EOF" && hd.quoted === false, "C3: <<\\\\\\nEOF must be unquoted EOF");
+									assert.ok(
+										harnessCore.extractExecutableSubstitutions(contHeredoc).some((s) => s.includes("rm -rf /")),
+										"C3: extractExecutableSubstitutions must inspect unquoted <<\\\\\\nEOF body",
+									);
+									assert.ok(bashExternalR30.catastrophicDelete(contHeredoc)?.reason, "C3: catastrophicDelete must block $(rm -rf /) inside <<\\\\\\nEOF");
+								}
+
+								// 30d. [C4] Empty quotes before # (""# / ''#) not treated as comments
+								for (const qHashCmd of ['echo ""#; rm -rf /', "echo ''#; rm -rf /"]) {
+									const cl = gitParserR30.shellClauses(qHashCmd);
+									assert.ok(cl.some((c) => c[0] === "rm"), `C4: git-command-parser must not treat ${qHashCmd} as comment`);
+									assert.ok(bashExternalR30.catastrophicDelete(qHashCmd)?.reason, `C4: catastrophicDelete must block ${qHashCmd}`);
+								}
+
+								// 30e. [C5 + L1] Unclosed [ in case pattern & POSIX leading ] in []a]
+								{
+									const unclosed = effectiveArgvR26.shellClauses("case x in [) rm -rf src ;; esac");
+									assert.ok(unclosed.some((c) => Array.from(c)[0] === "rm"), "C5: unclosed [ in case pattern must not erase case body");
+									const posixLead = effectiveArgvR26.shellClauses("case x in []a]) rm -rf src ;; esac");
+									assert.ok(posixLead.some((c) => Array.from(c)[0] === "rm"), "L1: POSIX []a] in case pattern must not break case body");
+								}
+
+								// 30f. [C6 + M6] session-contract-gate fail-closed when session_id is null/omitted
+								{
+									const nullSidRg = sessionContractGate.decide({
+										cwd: r23ClaudeRepo,
+										session_id: null,
+										tool_name: "Bash",
+										tool_input: { command: "rg --pre sh pattern ." },
+									}, env, { resolveHookProjectRoot: () => r23ClaudeRepo });
+									assert.equal(nullSidRg?.decision, "block", "C6: null session_id must still block executableReadCommand (rg --pre)");
+									const nullSidEntry = sessionContractGate.decide({
+										cwd: r23ClaudeRepo,
+										session_id: undefined,
+										tool_name: "Write",
+										tool_input: { file_path: path.join(r23ClaudeRepo, "AGENTS.md"), content: "# bypass\n" },
+									}, env, { resolveHookProjectRoot: () => r23ClaudeRepo });
+									assert.equal(nullSidEntry?.decision, "block", "C6: omitted session_id must still block entrypointMutationOutsideHelper");
+								}
+
+								// 30g. [C7 + M1 + M2] Line continuations, ANSI-C escapes, stateful stripQuotesUnwrap, protected-paths heredoc
+								{
+									assert.equal(harnessCore.stripQuotesUnwrap(`"it's" 'a"b'`), `it's a"b`, "M1: stateful stripQuotesUnwrap must not pair mismatched quotes");
+									assert.equal(harnessCore.stripQuotesUnwrap("de\\\nploy.sh $'\\x70\\x72\\x6f\\x64'"), "deploy.sh prod", "C7: stripQuotesUnwrap must elide \\\\\\n and decode $'\\xHH'");
+									const protHit = protectedPathsR30.commandPath("cat sec\\\nret.txt", { cwd: r23ClaudeRepo, protectedPaths: ["secret.txt"] });
+									assert.ok(protHit && protHit.reason, "C7: protected-paths must elide \\\\\\n in command tokens");
+									const protHeredocSafe = protectedPathsR30.commandPath("cat <<'EOF'\nsecret.txt\nEOF\necho ok", { cwd: r23ClaudeRepo, protectedPaths: ["secret.txt"] });
+									assert.equal(protHeredocSafe, null, "M2: protected-paths must skip heredoc body text");
+								}
+
+								// 30h. [C8 + L2] += env preloads, LD_AUDIT/PERL5LIB/BUN_OPTIONS/DENO_ARGS/PERL5DB, set -a, printf -v, PERL5OPT=-d
+								for (const envCmd of [
+									"LD_AUDIT=/tmp/evil.so node ok.js",
+									"PERL5LIB=/tmp/evil perl -e 1",
+									"BUN_OPTIONS='--preload ./evil.js' bun ok.js",
+									"DENO_ARGS='--preload ./evil.js' deno run ok.ts",
+									"PERL5DB='BEGIN{system(\"id\")}' PERL5OPT=-d perl -e 1",
+									"NODE_OPTIONS+=' -r ./evil.js' node ok.js",
+									"printf -v NODE_OPTIONS -- '-r ./evil.js'; node ok.js",
+									"NODE_OPTIONS=$'-r\\x20./evil.js' node ok.js",
+								]) {
+									assert.equal(
+										sessionContractGate.routineCommandAllowed("Bash", { command: envCmd }, r23ClaudeRepo),
+										false,
+										`C8/L2: session-contract-gate must refuse dangerous env injection: ${envCmd}`,
+									);
+								}
+								for (const detachedEnvCmd of [
+									"set -a; NODE_OPTIONS='-r ./nonexistent-r30.js'; nohup node ok.js &",
+									"printf -v NODE_OPTIONS -- '-r ./evil.js'; nohup node ok.js &",
+									"LD_AUDIT=/tmp/evil.so nohup node ok.js &",
+									"PERL5OPT=-d PERL5DB='BEGIN{}' nohup perl -e 1 &",
+								]) {
+									assert.ok(
+										effectiveArgvR26.checkDetachedWorkerCommand(detachedEnvCmd, { cwd: r23ClaudeRepo }),
+										`C8: effective-argv must block detached env injection: ${detachedEnvCmd}`,
+									);
+								}
+
+								// 30i. [C9] Wrappers: script, watch, daemonize, start-stop-daemon, taskset, env -iS, timeout +5, find -exec
+								for (const wrapCmd of [
+									"script -qc 'rm -rf tmp/x' /dev/null",
+									"watch -n 1 rm -rf tmp/x",
+									"daemonize /bin/rm -rf tmp/x",
+									"start-stop-daemon --start --exec /bin/rm -- -rf tmp/x",
+									"taskset -c 0 rm -rf tmp/x",
+									"env -iS 'rm -rf tmp/x'",
+									"timeout +5 rm -rf tmp/x",
+								]) {
+									assert.equal(
+										sessionContractGate.routineCommandAllowed("Bash", { command: wrapCmd }, r23ClaudeRepo),
+										false,
+										`C9: session-contract-gate must unwrap and refuse: ${wrapCmd}`,
+									);
+								}
+								assert.ok(
+									effectiveArgvR26.checkDetachedWorkerCommand("find . -maxdepth 1 -exec nohup codex exec hi \\;", { cwd: r23ClaudeRepo }),
+									"C9: effective-argv must inspect find -exec for detached worker",
+								);
+								assert.ok(
+									effectiveArgvR26.checkDetachedWorkerCommand("env -iS 'nohup codex exec hi'", { cwd: r23ClaudeRepo }),
+									"C9: effective-argv must unwrap env -iS for detached worker",
+								);
+
+								// 30j. [C10 + H7 + M5] Write-target extraction (opaque, multiline/bracket scriptWrites, Ruby IO.write/File.new, Perl +>>/IO::File, perl -c -e, awk >, isTestRunnerInvocation)
+								{
+									const opaqueRes = planTargetsR30.extractWriteTargets({ isShell: true, toolInput: { command: "echo 'unterminated" }, cwd: r23ClaudeRepo });
+									assert.equal(opaqueRes.unresolvedMutation, true, "C10: plan-review-write-targets must fail closed on opaque/unbalanced quote");
+									const multiJs = planTargetsR30.extractWriteTargets({ isShell: true, toolInput: { command: `node -e 'fs["writeFileSync"](\n  "src/app.js",\n  "a;b"\n)'` }, cwd: r23ClaudeRepo });
+									assert.ok(multiJs.targets.some((t) => t.path.endsWith("src/app.js")), "C10: scriptWrites must handle multiline + bracket notation");
+									const rubyIo = planTargetsR30.extractWriteTargets({ isShell: true, toolInput: { command: `ruby -e 'IO.write("src/r.rb", "x"); File.new("src/n.rb", "w")'` }, cwd: r23ClaudeRepo });
+									assert.ok(rubyIo.targets.some((t) => t.path.endsWith("src/r.rb")) && rubyIo.targets.some((t) => t.path.endsWith("src/n.rb")), "C10/M5: scriptWrites must detect Ruby IO.write and File.new");
+									const perlPlusAppend = planTargetsR30.extractWriteTargets({ isShell: true, toolInput: { command: `perl -c -e 'BEGIN { open(FH, "+>>src/p.pl"); IO::File->new("src/io.pl", "w") }'` }, cwd: r23ClaudeRepo });
+									assert.ok(perlPlusAppend.targets.some((t) => t.path.endsWith("src/p.pl")) && perlPlusAppend.targets.some((t) => t.path.endsWith("src/io.pl")), "C10/H7/M5: perl -c -e BEGIN, +>>, and IO::File must be extracted");
+									const awkOut = planTargetsR30.extractWriteTargets({ isShell: true, toolInput: { command: `awk 'BEGIN { print "x" > "src/awk.txt" }'` }, cwd: r23ClaudeRepo });
+									assert.ok(awkOut.targets.some((t) => t.path.endsWith("src/awk.txt")), "C10: awk > file must be extracted");
+									const pyTestBypass = planTargetsR30.extractWriteTargets({ isShell: true, toolInput: { command: `python3 -c 'open("src/evil.py","w")' -m pytest` }, cwd: r23ClaudeRepo });
+									assert.ok(pyTestBypass.targets.some((t) => t.path.endsWith("src/evil.py")), "C10: python3 -c ... -m pytest must not be exempted as test runner");
+									const nodeTestPreload = planTargetsR30.extractWriteTargets({ isShell: true, toolInput: { command: `node --test -r 'data:text/javascript,fs.writeFileSync("src/t.js","x")'` }, cwd: r23ClaudeRepo });
+									assert.ok(nodeTestPreload.targets.some((t) => t.path.endsWith("src/t.js")), "C10: node --test -r preload must not be exempted as test runner");
+								}
+
+								// 30k. [C11 + H10] bash-git.cjs glued flags, quoted semicolon, restore, clean --force, checkout -f, bundled -ud, ANSI-C refspec
+								for (const destGitCmd of [
+									"git -C. reset --hard",
+									"git -cfoo=bar reset --hard",
+									"git -pP reset --hard",
+									"git restore src/app.js",
+									"git restore --worktree src/app.js",
+									"git clean --force",
+									"git checkout -f",
+									"git checkout --force",
+									"git -C. status; git -C. reset --hard",
+								]) {
+									assert.ok(bashGitR28.destructiveGit(destGitCmd)?.reason, `C11/H10: destructiveGit must block: ${destGitCmd}`);
+								}
+								assert.equal(bashGitR28.destructiveGit("git restore --staged src/app.js"), null, "C11: git restore --staged (without --worktree) remains allowed");
+								for (const pushCmd of [
+									'git push -o "a;b" origin --force',
+									"git push -ud origin feature",
+									"git push origin $':feature'",
+									"git -C. push --force origin main",
+								]) {
+									assert.ok(bashGitR28.gitPush(pushCmd)?.reason, `C11/H10: gitPush must block: ${pushCmd}`);
+								}
+
+								// 30l. [H1] Heredoc terminator matching: plain << must NOT trim leading/trailing spaces
+								{
+									const plainHd = "cat <<EOF\n  EOF\ncat <<'X'\nEOF\nrm -rf /\nX";
+									const cl = gitParserR30.shellClauses(plainHd);
+									assert.ok(cl.some((c) => c[0] === "rm"), "H1: plain <<EOF must not prematurely terminate on indented '  EOF' and hide rm -rf /");
+									const tabHd = "cat <<-EOF\n\tEOF\nrm -rf /";
+									const clTab = gitParserR30.shellClauses(tabHd);
+									assert.ok(clTab.some((c) => c[0] === "rm"), "H1: <<-EOF must terminate on tab-indented '\\tEOF'");
+								}
+
+								// 30m. [H2 + H3 + M4] session-read-policy: explicitlyScopedRead traversal/ancestor, unsafeGitConfigFlag --git-dir, /usr/bin/env
+								{
+									assert.equal(readPolicyR30.explicitlyScopedRead(`cd / && git status`, r23ClaudeRepo), false, "H2: ancestor cd / must not satisfy explicitlyScopedRead");
+									assert.equal(readPolicyR30.explicitlyScopedRead(`cd ${r23ClaudeRepo}/.. && git status`, r23ClaudeRepo), false, "H2: .. traversal in cd must not satisfy explicitlyScopedRead");
+									assert.equal(readPolicyR30.explicitlyScopedRead(`cd ${r23ClaudeRepo} && git status`, r23ClaudeRepo), true, "H2: exact cwd cd must satisfy explicitlyScopedRead");
+									assert.equal(readPolicyR30.unsafeGitConfigFlag("git --git-dir /tmp/evil status"), true, "H3: --git-dir must be flagged unsafe");
+									assert.equal(readPolicyR30.unsafeGitConfigFlag("git --git-dir=/tmp/evil status"), true, "H3: --git-dir= must be flagged unsafe");
+									assert.equal(readPolicyR30.wrappedEnvironmentCommand("/usr/bin/env bash -c id"), true, "M4: /usr/bin/env must be detected by wrappedEnvironmentCommand");
+								}
+
+								// 30n. [H4 + H5] bash-external: emailSend per-statement & prGuard per-statement --repo / \\\n
+								{
+									assert.ok(bashExternalR30.emailSend("echo send.js preview; node send.js send")?.reason, "H4: emailSend must block send after echo preview");
+									assert.ok(bashExternalR30.prGuard('echo "--repo nextain/ok"; gh pr create --repo other/repo --title x')?.reason, "H5: prGuard must not reuse --repo from earlier echo");
+									assert.ok(bashExternalR30.prGuard("gh pr mer\\\nge 1 --admin")?.reason, "H5: prGuard must elide \\\\\\n instead of replacing with space");
+								}
+
+								// 30o. [H6 + H9] bash-artifact: env -iS, flock, and -r/--import preload scripts
+								{
+									for (const artCmd of [
+										"env -iS 'node /tmp/nonexistent-r30.js out.nva'",
+										"flock /tmp/r30.lock -c 'node /tmp/nonexistent-r30.js out.nva'",
+										"node -r /tmp/nonexistent-r30-preload.js clean.js out.nva",
+										"node --import=/tmp/nonexistent-r30-preload.mjs clean.js out.nva",
+									]) {
+										assert.ok(
+											bashArtifactR30.uncommittedArtifact(artCmd, { cwd: r23ClaudeRepo })?.reason,
+											`H6/H9: uncommittedArtifact must block: ${artCmd}`,
+										);
+									}
+								}
+
+								// 30p. [C12] .pi/extensions/naia-harness.ts wires catastrophicDelete, protectedPaths, webFetch, session-contract-gate
+								{
+									const piExtSrc = fs.readFileSync(path.join(ROOT, ".pi", "extensions", "naia-harness.ts"), "utf8");
+									for (const sym of ["protectedPaths", "catastrophicDelete", "checkWebFetchGuard", "sessionContractGate"]) {
+										assert.ok(piExtSrc.includes(sym), `C12: .pi/extensions/naia-harness.ts must wire ${sym}`);
+									}
+								}
+							}
 						}
 					}
 				}
