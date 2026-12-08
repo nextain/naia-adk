@@ -876,7 +876,13 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 				const snippets = [];
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
-					if (fl === "--") break;
+					if (fl === "--") {
+						if (k + 1 < tokens.length) {
+							const body = readShellInputFile(tokens[k + 1], clauseChdir ? [clauseChdir] : [], baseCwd);
+							if (body) snippets.push(body);
+						}
+						break;
+					}
 					if (/^--(?:run|process-begin|process-code|process-end)$/.test(fl) && k + 1 < tokens.length) {
 						snippets.push(tokens[++k]);
 						continue;
@@ -921,7 +927,13 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 						}
 						continue;
 					}
-					if (!snippets.length) break;
+					if (/^\d*(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(fl)) { k++; continue; }
+					if (/^\d*(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)/.test(fl)) continue;
+					if (!fl.startsWith("-")) {
+						const body = readShellInputFile(fl, clauseChdir ? [clauseChdir] : [], baseCwd);
+						if (body) snippets.push(body);
+						break;
+					}
 				}
 				if (snippets.length) {
 					const extracted = extractScriptHeredocCommands(snippets.join("\n"));
@@ -1772,14 +1784,23 @@ function stripHeredocClausePrefixes(tokens) {
 		}
 		if (base === "sudo" || base === "doas") {
 			idx++;
+			const valChars = base === "sudo" ? /[ugCDhprtTUR]/ : /[uC]/;
 			while (idx < tokens.length) {
 				const fl = String(tokens[idx] || "");
 				if (fl === "--") { idx++; break; }
 				if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) { idx++; continue; }
 				if (!fl.startsWith("-")) break;
 				idx++;
-				if (/^(?:-u|-g|-C|-D|-h|-p|-r|-t|-T|-U|-R|--user|--group|--chdir|--host|--prompt|--role|--type|--command-timeout|--other-user|--chroot)$/.test(fl) && idx < tokens.length) {
-					idx++;
+				if (/^--(?:user|group|close-from|chdir|host|prompt|role|type|command-timeout|other-user|chroot)$/.test(fl)) {
+					if (idx < tokens.length) idx++;
+					continue;
+				}
+				if (fl.startsWith("--")) continue;
+				for (let pos = 1; pos < fl.length; pos++) {
+					if (valChars.test(fl[pos])) {
+						if (pos + 1 >= fl.length && idx < tokens.length) idx++;
+						break;
+					}
 				}
 			}
 			continue;

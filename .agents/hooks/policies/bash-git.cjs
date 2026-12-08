@@ -284,7 +284,13 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 			if (head === "sudo") {
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
-					if (fl === "--") break;
+					if (fl === "--") {
+						if (/^php(?:\.exe)?$/i.test(head) && k + 1 < tokens.length) {
+							const body = gitReadInputFile(tokens[k + 1], clauseDir, baseCwd);
+							if (body) scriptPayloads.push(body);
+						}
+						break;
+					}
 					if ((fl === "-D" || fl === "--chdir") && k + 1 < tokens.length) {
 						clauseDir = joinDir(clauseDir, tokens[++k]);
 						continue;
@@ -432,7 +438,13 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 			if (head === "env") {
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
-					if (fl === "--") break;
+					if (fl === "--") {
+						if (/^php(?:\.exe)?$/i.test(head) && k + 1 < tokens.length) {
+							const body = gitReadInputFile(tokens[k + 1], clauseDir, baseCwd);
+							if (body) scriptPayloads.push(body);
+						}
+						break;
+					}
 					if ((fl === "-C" || fl === "--chdir") && k + 1 < tokens.length) {
 						clauseDir = joinDir(clauseDir, tokens[++k]);
 						continue;
@@ -460,7 +472,13 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 			if (head === "flock") {
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
-					if (fl === "--") break;
+					if (fl === "--") {
+						if (/^php(?:\.exe)?$/i.test(head) && k + 1 < tokens.length) {
+							const body = gitReadInputFile(tokens[k + 1], clauseDir, baseCwd);
+							if (body) scriptPayloads.push(body);
+						}
+						break;
+					}
 					const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 					if (shortC) {
 						const cmdStr = shortC[1] || (k + 1 < tokens.length ? tokens[k + 1] : "");
@@ -483,7 +501,13 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 				let sawScriptCommand = false;
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
-					if (fl === "--") break;
+					if (fl === "--") {
+						if (/^php(?:\.exe)?$/i.test(head) && k + 1 < tokens.length) {
+							const body = gitReadInputFile(tokens[k + 1], clauseDir, baseCwd);
+							if (body) scriptPayloads.push(body);
+						}
+						break;
+					}
 					if (fl === "-t" || fl === "--timing") continue;
 					if (scriptValOpts.has(fl)) { k++; continue; }
 					if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|logging-format|timing|echo)=/.test(fl)) continue;
@@ -566,7 +590,13 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 				if (head !== "at" && head !== "batch") {
 					for (let k = i + 1; k < tokens.length; k++) {
 						const fl = tokens[k];
-						if (fl === "--") break;
+						if (fl === "--") {
+						if (/^php(?:\.exe)?$/i.test(head) && k + 1 < tokens.length) {
+							const body = gitReadInputFile(tokens[k + 1], clauseDir, baseCwd);
+							if (body) scriptPayloads.push(body);
+						}
+						break;
+					}
 						if (head === "pwsh" || head === "powershell") {
 							const encSepM = fl.match(/^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)[:=](.+)$/i);
 							const encB64 = encSepM
@@ -646,7 +676,13 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 				const scriptPayloads = [];
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
-					if (fl === "--") break;
+					if (fl === "--") {
+						if (/^php(?:\.exe)?$/i.test(head) && k + 1 < tokens.length) {
+							const body = gitReadInputFile(tokens[k + 1], clauseDir, baseCwd);
+							if (body) scriptPayloads.push(body);
+						}
+						break;
+					}
 					if (isPy) {
 						if (fl === "--check-hash-based-pycs" && k + 1 < tokens.length) { k++; continue; }
 						if (fl.startsWith("--check-hash-based-pycs=")) continue;
@@ -675,7 +711,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 							continue;
 						}
 						if (!fl.startsWith("-")) break;
-					} else if (head === "php") {
+					} else if (/^php(?:\.exe)?$/i.test(head)) {
 						if (/^--(?:run|process-begin|process-code|process-end)$/.test(fl) && k + 1 < tokens.length) {
 							scriptPayloads.push(tokens[++k]);
 							continue;
@@ -719,6 +755,19 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 								}
 							}
 							continue;
+						}
+						if (/^\d*<<<$/.test(fl) && k + 1 < tokens.length) {
+							scriptPayloads.push(tokens[++k]);
+							continue;
+						}
+						const gluedHerePhp = fl.match(/^\d*<<<([\s\S]+)$/);
+						if (gluedHerePhp) { scriptPayloads.push(gluedHerePhp[1]); continue; }
+						if (/^\d*(?:<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(fl)) { k++; continue; }
+						if (/^\d*(?:<<-|<<|<>|<&|>&|>\||>>|>|<)/.test(fl)) continue;
+						if (!fl.startsWith("-")) {
+							const body = gitReadInputFile(fl, clauseDir, baseCwd);
+							if (body) scriptPayloads.push(body);
+							break;
 						}
 					} else {
 						if (head === "deno" && fl === "eval") {
@@ -777,10 +826,10 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 					for (let pass = 0; pass < 6 && code !== prevCode; pass++) {
 						prevCode = code;
 						code = code
-							.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*(?:\+\s*)?'([^'\\]*(?:\\.[^'\\]*)*)'/g, "'$1$2'")
-							.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*(?:\+\s*)?"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
-							.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*\+\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
-							.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*\+\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1$2"');
+							.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*(?:[+.]\s*)?'([^'\\]*(?:\\.[^'\\]*)*)'/g, "'$1$2'")
+							.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*(?:[+.]\s*)?"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
+							.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*[+.]\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
+							.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*[+.]\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1$2"');
 					}
 					const callWithArrayRe = /\b(?:execFileSync|execFile|spawnSync|spawn|fork|Deno\.Command)\s*\(\s*(?:'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)")\s*,\s*(?:\{[^}]*\bargs\s*:\s*)?\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")(?:\s*,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*"))*)\s*\]/g;
 					let cm;

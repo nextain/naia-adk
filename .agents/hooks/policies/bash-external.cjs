@@ -28,10 +28,10 @@ function foldSimpleStringConcats(code) {
 	let prev = "";
 	for (let pass = 0; pass < 6 && s !== prev; pass++) {
 		prev = s;
-		s = s.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*(?:\+\s*)?'([^'\\]*(?:\\.[^'\\]*)*)'/g, "'$1$2'");
-		s = s.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*(?:\+\s*)?"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"');
-		s = s.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*\+\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"');
-		s = s.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*\+\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1$2"');
+		s = s.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*(?:[+.]\s*)?'([^'\\]*(?:\\.[^'\\]*)*)'/g, "'$1$2'");
+		s = s.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*(?:[+.]\s*)?"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"');
+		s = s.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*[+.]\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"');
+		s = s.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*[+.]\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1$2"');
 	}
 	return s;
 }
@@ -342,7 +342,13 @@ function collectAllClauses(command, baseCwd = "") {
 				if (head === "env") {
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
-						if (fl === "--") break;
+						if (fl === "--") {
+							if (/^php(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
+								const body = readShellInputFile(toks[k + 1], clauseChdirs, baseCwd);
+								if (body) scriptPayloads.push(body);
+							}
+							break;
+						}
 						const splitM = fl.match(/^(?:-(?!-)[A-Za-z0]*?S([\s\S]*)|--split-string(?:=([\s\S]*))?)$/);
 						if (splitM) {
 							const inline = splitM[1] || splitM[2] || "";
@@ -358,7 +364,13 @@ function collectAllClauses(command, baseCwd = "") {
 				if (head === "flock") {
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
-						if (fl === "--") break;
+						if (fl === "--") {
+							if (/^php(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
+								const body = readShellInputFile(toks[k + 1], clauseChdirs, baseCwd);
+								if (body) scriptPayloads.push(body);
+							}
+							break;
+						}
 						const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 						if (shortC) {
 							const cmdStr = shortC[1] || (k + 1 < toks.length ? toks[k + 1] : "");
@@ -410,7 +422,13 @@ function collectAllClauses(command, baseCwd = "") {
 					let sawScriptCommand = false;
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
-						if (fl === "--") break;
+						if (fl === "--") {
+							if (/^php(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
+								const body = readShellInputFile(toks[k + 1], clauseChdirs, baseCwd);
+								if (body) scriptPayloads.push(body);
+							}
+							break;
+						}
 						if (fl === "-t" || fl === "--timing") continue;
 						if (scriptValOpts.has(fl)) { k++; continue; }
 						if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|logging-format|timing|echo)=/.test(fl)) continue;
@@ -493,7 +511,13 @@ function collectAllClauses(command, baseCwd = "") {
 					if (head !== "at" && head !== "batch") {
 						for (let k = i + 1; k < toks.length; k++) {
 							const fl = toks[k];
-							if (fl === "--") break;
+							if (fl === "--") {
+							if (/^php(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
+								const body = readShellInputFile(toks[k + 1], clauseChdirs, baseCwd);
+								if (body) scriptPayloads.push(body);
+							}
+							break;
+						}
 							if (head === "pwsh" || head === "powershell") {
 								const encSepM = fl.match(/^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)[:=](.+)$/i);
 								const encB64 = encSepM
@@ -573,7 +597,13 @@ function collectAllClauses(command, baseCwd = "") {
 					const scriptPayloads = [];
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
-						if (fl === "--") break;
+						if (fl === "--") {
+							if (/^php(?:\.exe)?$/i.test(head) && k + 1 < toks.length) {
+								const body = readShellInputFile(toks[k + 1], clauseChdirs, baseCwd);
+								if (body) scriptPayloads.push(body);
+							}
+							break;
+						}
 						if (isPy) {
 							if (fl === "--check-hash-based-pycs" && k + 1 < toks.length) { k++; continue; }
 							if (fl.startsWith("--check-hash-based-pycs=")) continue;
@@ -602,7 +632,7 @@ function collectAllClauses(command, baseCwd = "") {
 								continue;
 							}
 							if (!fl.startsWith("-")) break;
-						} else if (head === "php") {
+						} else if (/^php(?:\.exe)?$/i.test(head)) {
 							if (/^--(?:run|process-begin|process-code|process-end)$/.test(fl) && k + 1 < toks.length) {
 								scriptPayloads.push(toks[++k]);
 								continue;
@@ -646,6 +676,19 @@ function collectAllClauses(command, baseCwd = "") {
 									}
 								}
 								continue;
+							}
+							if (/^\d*<<<$/.test(fl) && k + 1 < toks.length) {
+								scriptPayloads.push(toks[++k]);
+								continue;
+							}
+							const gluedHerePhp = fl.match(/^\d*<<<([\s\S]+)$/);
+							if (gluedHerePhp) { scriptPayloads.push(gluedHerePhp[1]); continue; }
+							if (/^\d*(?:<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(fl)) { k++; continue; }
+							if (/^\d*(?:<<-|<<|<>|<&|>&|>\||>>|>|<)/.test(fl)) continue;
+							if (!fl.startsWith("-")) {
+								const body = readShellInputFile(fl, clauseChdirs, baseCwd);
+								if (body) scriptPayloads.push(body);
+								break;
 							}
 						} else {
 							if (head === "deno" && fl === "eval") {

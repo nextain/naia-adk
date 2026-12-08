@@ -1267,7 +1267,7 @@ function parseDownloadOutputTargets(head, args) {
 	return targets;
 }
 
-const INLINE_SCRIPT_MUTATION_RE = /(?:\bopen\s*\(|(?:\(\s*)+\bopen\s*(?:\)\s*)+\()|=\s*(?:\(\s*)*open\b|\bopen\.__call__\b|\b(?:io\.)?FileIO\b|\b_io\b|\bfileinput\.(?:input|FileInput)\s*\([\s\S]*?\binplace\s*=\s*(?:True|1)\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|symlink_to|hardlink_to|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir|link|symlink|truncate)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|exec\s*\(|__import__|importlib|runpy)\b|\bfrom\s+subprocess\s+import\b|\b__dict__\s*\[|\bfrom\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\bprocess\.(?:getBuiltinModule|binding)\b|=\s*(?:\(\s*)*require\b(?!\s*\()|\brequire\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|(?:\brequire\s*\(\s*['"`](?:node:)?fs(?:\/promises)?['"`]\s*\)|\bfrom\s+['"`](?:node:)?fs(?:\/promises)?['"`])[\s\S]*(?:\[|\bpromises\b)|\bimport\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const INLINE_SCRIPT_MUTATION_RE = /(?:\bopen\s*\(|(?:\(\s*)+\bopen\s*(?:\)\s*)+\()|=\s*(?:\(\s*)*open\b|\bopen\.__call__\b|\b(?:io\.)?FileIO\b|\b_io\b|\bfileinput\.(?:input|FileInput)\s*\([\s\S]*?\binplace\s*=\s*(?:True|1)\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bFile\.(?:write|open|delete|unlink|rename|chmod|chown|truncate)\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:copy|fopen|link|move_uploaded_file)\s*\(|\bSplFileObject\b|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|symlink_to|hardlink_to|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir|link|symlink|truncate)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|exec\s*\(|__import__|importlib|runpy)\b|\bfrom\s+subprocess\s+import\b|\b__dict__\s*\[|\bfrom\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\bprocess\.(?:getBuiltinModule|binding)\b|=\s*(?:\(\s*)*require\b(?!\s*\()|\brequire\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|(?:\brequire\s*\(\s*['"`](?:node:)?fs(?:\/promises)?['"`]\s*\)|\bfrom\s+['"`](?:node:)?fs(?:\/promises)?['"`])[\s\S]*(?:\[|\bpromises\b)|\bimport\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
 const JS_FUNCTION_CTOR_RE = /(?:\bnew\s+)?(?:globalThis\s*\.\s*)?\bFunction\s*\(/;
 const POWERSHELL_MUTATION_ALIAS_RE = /(?:^|[\s;|&({])(?:ri|clc|sc|ac|iwr|irm|saps|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i;
 
@@ -1436,14 +1436,31 @@ function inlineScriptCode(tokens) {
 				continue;
 			}
 		} else if (head === "php") {
-			if (tok === "-r" || tok === "-R" || tok === "-E" || tok === "-B" || /^-[A-Za-z]*[rREB]$/.test(tok)) {
+			if (/^--(?:run|process-begin|process-code|process-end)$/.test(tok)) {
 				if (i + 1 < tokens.length) snippets.push(String(tokens[++i]));
 				continue;
 			}
-			const phpBundled = tok.match(/^-([A-Za-z]*?)[rREB](.+)$/);
-			if (phpBundled) { snippets.push(phpBundled[2]); continue; }
-			if (tok === "-c" || tok === "-d" || tok === "-z") {
+			const phpLongEq = tok.match(/^--(?:run|process-begin|process-code|process-end)=([\s\S]*)$/);
+			if (phpLongEq) { snippets.push(phpLongEq[1]); continue; }
+			if (/^--(?:file|process-file|php-ini|define|zend-extension|server|docroot)$/.test(tok)) {
 				if (i + 1 < tokens.length) i += 1;
+				continue;
+			}
+			if (tok.startsWith("--")) continue;
+			if (tok.startsWith("-") && tok.length > 1) {
+				for (let pos = 1; pos < tok.length; pos += 1) {
+					const ch = tok[pos];
+					if (ch === "r" || ch === "R" || ch === "E" || ch === "B") {
+						const attached = tok.slice(pos + 1);
+						if (attached) snippets.push(attached);
+						else if (i + 1 < tokens.length) snippets.push(String(tokens[++i]));
+						break;
+					}
+					if (ch === "c" || ch === "d" || ch === "z" || ch === "S" || ch === "t" || ch === "f" || ch === "F") {
+						if (pos + 1 >= tok.length && i + 1 < tokens.length) i += 1;
+						break;
+					}
+				}
 				continue;
 			}
 		} else if (head === "pwsh" || head === "powershell") {
@@ -2825,9 +2842,9 @@ const PER_WRAPPER_VALUE_OPTS = {
 	]),
 	command: new Set(),
 	sudo: new Set([
-		"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-T", "-U", "-a", "-c",
+		"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-T", "-U", "-R", "-a", "-c",
 		"--user", "--group", "--host", "--prompt", "--close-from", "--chdir",
-		"--role", "--type", "--command-timeout", "--other-user",
+		"--role", "--type", "--command-timeout", "--other-user", "--chroot",
 	]),
 	doas: new Set(["-u", "-C"]),
 	chrt: new Set(["-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"]),
@@ -3201,6 +3218,24 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 					if (dirArg && Array.isArray(chdirs)) chdirs.push(dirArg);
 					continue;
 				}
+				if (!flag.startsWith("--") && flag.length > 1) {
+					let handled = false;
+					for (let pos = 1; pos < flag.length; pos += 1) {
+						const ch = flag[pos];
+						if (ch === "D") {
+							const dirArg = flag.slice(pos + 1) || rest.shift();
+							if (dirArg && Array.isArray(chdirs)) chdirs.push(dirArg);
+							handled = true;
+							break;
+						}
+						if (/[ugChprtTUR]/.test(ch)) {
+							if (pos + 1 >= flag.length && rest.length) rest.shift();
+							handled = true;
+							break;
+						}
+					}
+					if (handled) continue;
+				}
 			}
 			if (head === "systemd-run") {
 				if (flag === "-E" || flag === "--setenv") {
@@ -3566,9 +3601,39 @@ function scriptInterpreterReadsStdin(raw, tokens) {
 			break;
 		}
 		if (head === "php") {
-			if (tok === "-f" || tok === "--file") { hasScriptOrAction = true; break; }
-			if (tok === "-c" || tok === "-d" || tok === "-z") { i += 1; continue; }
-			if (tok.startsWith("-")) continue;
+			if (/^--(?:run|process-begin|process-code|process-end)(?:=|$)/.test(tok)) { hasScriptOrAction = true; break; }
+			if (/^--(?:file|process-file)(?:=|$)/.test(tok)) {
+				const eqIdx = tok.indexOf("=");
+				const target = eqIdx >= 0 ? tok.slice(eqIdx + 1) : (i + 1 < tokens.length ? String(tokens[i + 1] || "") : "");
+				if (target === "-" || target === "/dev/stdin" || /^\/(?:dev|proc\/(?:self|thread-self))\/fd\/0$/.test(target)) return true;
+				hasScriptOrAction = true;
+				break;
+			}
+			if (/^--(?:php-ini|define|zend-extension|server|docroot)$/.test(tok)) { i += 1; continue; }
+			if (tok.startsWith("--")) continue;
+			if (tok.startsWith("-") && tok.length > 1) {
+				let foundAction = false;
+				for (let pos = 1; pos < tok.length; pos += 1) {
+					const ch = tok[pos];
+					if (ch === "r" || ch === "R" || ch === "E" || ch === "B") {
+						foundAction = true;
+						break;
+					}
+					if (ch === "f" || ch === "F") {
+						const attached = tok.slice(pos + 1);
+						const target = attached || (i + 1 < tokens.length ? String(tokens[i + 1] || "") : "");
+						if (target === "-" || target === "/dev/stdin" || /^\/(?:dev|proc\/(?:self|thread-self))\/fd\/0$/.test(target)) return true;
+						foundAction = true;
+						break;
+					}
+					if (ch === "c" || ch === "d" || ch === "z" || ch === "S" || ch === "t") {
+						if (pos + 1 >= tok.length) i += 1;
+						break;
+					}
+				}
+				if (foundAction) { hasScriptOrAction = true; break; }
+				continue;
+			}
 			hasScriptOrAction = true;
 			break;
 		}

@@ -21,7 +21,7 @@ const DYNAMIC_SHELL = [
 	/\b(?:eval|xargs)\b/i,
 	/\b(?:sh|bash|rbash|zsh|dash|ksh|fish|ash)\s+(?:(?:-[A-Za-z0-9]+|--[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:-[A-Za-z]*c|--command|--execute)\b/i,
 	/\b(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?|perl|ruby|pwsh|powershell)\s+(?:(?:-[rC]\s+\S+|--(?:require|import|loader|experimental-loader|conditions|env-file|env-file-if-exists|redirect-warnings|diagnostic-dir|title|max-old-space-size|input-type)\s+\S+|-[A-Za-z]+|--[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:(?:-[A-Za-z]*e|-p|--eval|--print|--execute|--command|-[A-Za-z]*Command)\b|-[A-Za-z]*c\S*)/i,
-	/\b[pP][hH][pP](?:\.[eE][xX][eE])?\s+(?:(?:-[cdzSt]\s+\S+|--(?:php-ini|define|zend-extension|server|docroot)(?:\s+\S+|=\S+)|-[A-CDG-QS-Za-eg-qs-z]+|--(?!(?:run|file|process-begin|process-code|process-file|process-end)\b)[A-Za-z0-9_-]+(?:=\S+)?)\s+)*(?:-[A-Za-z]*[rBREfF]\S*|--(?:run|file|process-begin|process-code|process-file|process-end)(?:\b|=))/,
+	/\b[pP][hH][pP](?:\.[eE][xX][eE])?\s+(?:(?:-[A-CDG-QT-Zabeg-qsu-y]*[cdzSt]\s*(?:"[^"]*"|'[^']*'|\S+)|--(?:php-ini|define|zend-extension|server|docroot)(?:\s+|=)(?:"[^"]*"|'[^']*'|\S+)|-[A-CDG-QT-Zabeg-qsu-y]+|--(?!(?:run|file|process-begin|process-code|process-file|process-end)\b)[A-Za-z0-9_-]+(?:=(?:"[^"]*"|'[^']*'|\S+))?)\s+)*(?:-[A-CDG-QT-Zabeg-qsu-y]*[rBREfF]\S*|--(?:run|file|process-begin|process-code|process-file|process-end)(?:\b|=))/,
 	/\\(?:[0-7]{1,3}|x[0-9a-f]{2})/i,
 ];
 const SHELL_INTERPRETERS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);
@@ -220,15 +220,21 @@ function inlineShellExecutionSingle(statement) {
 			while (index < tokens.length) {
 				const fl = String(tokens[index] || "");
 				if (fl === "--") { index += 1; break; }
-				if (/^(?:-u|-g|-C|-D|-h|-p|-r|-t|-T|-U|-R|--user|--group|--chdir|--host|--prompt|--role|--type|--other-user|--command-timeout|--chroot)$/.test(fl) && index + 1 < tokens.length) {
-					index += 2;
+				if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) { index += 1; continue; }
+				if (!fl.startsWith("-")) break;
+				if (/^--(?:user|group|close-from|chdir|host|prompt|role|type|other-user|command-timeout|chroot)$/.test(fl)) {
+					index += index + 1 < tokens.length ? 2 : 1;
 					continue;
 				}
-				if (fl.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) {
-					index += 1;
-					continue;
+				if (fl.startsWith("--")) { index += 1; continue; }
+				let takesNext = false;
+				for (let pos = 1; pos < fl.length; pos += 1) {
+					if (/[ugCDhprtTUR]/.test(fl[pos])) {
+						if (pos + 1 >= fl.length && index + 1 < tokens.length) takesNext = true;
+						break;
+					}
 				}
-				break;
+				index += takesNext ? 2 : 1;
 			}
 			continue;
 		}
@@ -668,7 +674,7 @@ function pythonInlineCodeCommand(source) {
 				while (i < tokens.length) {
 					const fl = String(tokens[i] || "");
 					if (fl === "--") { i += 1; break; }
-					if (base === "env" && /^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) { i += 1; continue; }
+					if ((base === "env" || base === "sudo") && /^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) { i += 1; continue; }
 					if (base === "env") {
 						let splitStr = null;
 						let consume = 0;
@@ -698,6 +704,18 @@ function pythonInlineCodeCommand(source) {
 					}
 					if (base === "timeout" && !fl.startsWith("-") && /^\d/.test(fl)) { i += 1; break; }
 					if (!fl.startsWith("-")) break;
+					if ((base === "sudo" || base === "doas") && !fl.startsWith("--") && fl.length > 1) {
+						const valChars = base === "sudo" ? /[ugCDhprtTUR]/ : /[uC]/;
+						let takesNext = false;
+						for (let pos = 1; pos < fl.length; pos += 1) {
+							if (valChars.test(fl[pos])) {
+								if (pos + 1 >= fl.length && i + 1 < tokens.length) takesNext = true;
+								break;
+							}
+						}
+						i += takesNext ? 2 : 1;
+						continue;
+					}
 					if (valOpts && valOpts.has(fl) && i + 1 < tokens.length) { i += 2; continue; }
 					i += 1;
 				}

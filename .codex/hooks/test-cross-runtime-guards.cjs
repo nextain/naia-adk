@@ -8187,6 +8187,105 @@ async function main() {
 																assert.ok(rubyVEntries.some((e) => e.opaque || e.stdinError === "unverified-interp-stdin"), "52f [M2]: ruby -v with piped stdin must remain executing");
 																const rubyVerEntries = eaR52.effectiveCommands("some_cmd | ruby --version", r52Dirty);
 																assert.ok(!rubyVerEntries.some((e) => e.opaque || e.stdinError === "unverified-interp-stdin"), "52f [M2]: ruby --version is non-executing");
+
+																// 53. Round 53 adversarial audit regressions ([C1..C4], [H5..H7], [M8], [L9])
+																{
+																	const dccR53 = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																	fs.writeFileSync(path.join(r52Dirty, "deploy_evil.php"), '<?php system("az containerapp update -n app -g rg --image img"); ?>\n');
+																	fs.writeFileSync(path.join(r52Dirty, "evil_mail.php"), '<?php system("node send.js send"); ?>\n');
+																	fs.writeFileSync(path.join(r52Dirty, "evil_push.php"), '<?php system("git push --force"); ?>\n');
+
+																	// 53a. [CRITICAL-1] PHP inline flag + -F/-f/positional script in bash.deploy / classifyProdMutations
+																	for (const cmd of [
+																		`php -B 'echo 1;' -F deploy_evil.php`,
+																		`php -r 'echo 1;' -f deploy_evil.php`,
+																		`php -E 'echo 1;' -F deploy_evil.php`,
+																		`php -B 'echo 1;' deploy_evil.php`,
+																	]) {
+																		assert.ok((await bash.deploy(cmd, { cwd: r52Dirty }))?.reason, `53a [C1]: bash.deploy must block: ${cmd}`);
+																		assert.ok(dccR53.classifyProdMutations(cmd, r52Dirty).length > 0, `53a [C1]: classifyProdMutations must catch: ${cmd}`);
+																	}
+
+																	// 53b. [CRITICAL-2] PHP '.' string concat & positional PHP script execution
+																	assert.ok(bash.catastrophicDelete(`php -r 'system("rm -rf " . "/");'`, { cwd: r52Dirty })?.reason, "53b [C2]: catastrophicDelete PHP dot concat");
+																	assert.ok(bash.destructiveGit(`php -r 'system("git reset " . "--hard");'`, { cwd: r52Dirty })?.reason, "53b [C2]: destructiveGit PHP dot concat");
+																	assert.ok(bash.gitPush(`php -r 'system("git push " . "--force");'`, { cwd: r52Dirty })?.reason, "53b [C2]: gitPush PHP dot concat");
+																	assert.ok(bash.emailSend(`php -r 'system("node send.js " . "send");'`, { cwd: r52Dirty })?.reason, "53b [C2]: emailSend PHP dot concat");
+																	assert.ok(bash.catastrophicDelete(`php evil.php`, { cwd: r52Dirty })?.reason, "53b [C2]: catastrophicDelete positional php");
+																	assert.ok(bash.destructiveGit(`php evil.php`, { cwd: r52Dirty })?.reason, "53b [C2]: destructiveGit positional php");
+																	assert.ok(bash.gitPush(`php evil_push.php`, { cwd: r52Dirty })?.reason, "53b [C2]: gitPush positional php");
+																	assert.ok(bash.emailSend(`php evil_mail.php`, { cwd: r52Dirty })?.reason, "53b [C2]: emailSend positional php");
+
+																	// 53c. [CRITICAL-4 + HIGH-7] session-contract-gate UNBOUND & BOUND: PHP copy() / --run / attached -d + bundled sudo -nR/-nu
+																	const r53BoundDeps = {
+																		resolveHookProjectRoot: () => ws,
+																		resolveSessionContract: () => ({
+																			status: "BOUND",
+																			reason: "bound",
+																			projectRoot: ws,
+																			contract: {
+																				id: "r53-bound",
+																				allowed_paths: ["ok.rb"],
+																				target_ownership: ["ok.rb"],
+																				allowed_shell_commands: [],
+																			},
+																			progress: {},
+																		}),
+																	};
+																	for (const cmd of [
+																		`php --run 'copy("ok.rb", "forbidden.txt");'`,
+																		`php -ddisplay_errors=1 -r 'copy("ok.rb", "../../../escape.txt");'`,
+																		`php -r 'copy("ok.rb", "forbidden.txt");'`,
+																		`sudo -nR /chroot rm -rf forbidden.txt`,
+																		`sudo -nu root rm -rf forbidden.txt`,
+																	]) {
+																		for (const [label, useDeps, sid] of [
+																			["UNBOUND", { resolveHookProjectRoot: () => ws }, "ses-r53-unbound"],
+																			["BOUND", r53BoundDeps, "ses-r53-bound"],
+																		]) {
+																			const res = sessionContractGate.decide({
+																				cwd: ws,
+																				session_id: sid,
+																				tool_name: "Bash",
+																				tool_input: { command: cmd },
+																			}, env, useDeps);
+																			assert.equal(res?.decision, "block", `53c [C4/H7] ${label} must block: ${cmd}`);
+																		}
+																	}
+
+																	// 53d. [HIGH-5] bash-artifact wrapper recursion clears tool_input.workdir & updates opts.cwd
+																	const r53Sub = path.join(r52Clean, "sub");
+																	fs.mkdirSync(r53Sub, { recursive: true });
+																	fs.writeFileSync(path.join(r52Clean, "dirty_root.py"), "print(99)\n");
+																	assert.ok(
+																		bash.uncommittedArtifact(`env -C .. tmux new-session "python3 dirty_root.py out.nva"`, { cwd: r52Clean, tool_input: { workdir: "sub" } }, { cwd: r52Clean })?.reason,
+																		"53d [H5]: wrapper recursion must block dirty script in parent dir",
+																	);
+																	assert.equal(
+																		bash.uncommittedArtifact(`env -C .. tmux new-session "python3 ok.py out.nva"`, { cwd: r52Clean, tool_input: { workdir: "sub" } }, { cwd: r52Clean }),
+																		null,
+																		"53d [H5]: wrapper recursion must allow committed script in parent dir (no FP)",
+																	);
+
+																	// 53e. [HIGH-6] bash-artifact .exe script interpreter bypass
+																	fs.writeFileSync(path.join(r52Dirty, "evil_nva.php"), "<?php echo 1; ?>\n");
+																	for (const cmd of [
+																		`php.exe evil_nva.php out.nva`,
+																		`php.exe -r "echo 1;" out.nva`,
+																		`php.exe -B "echo 1;" out.nva`,
+																		`tmux new-session "php.exe -r 'echo 1;' out.nva"`,
+																	]) {
+																		assert.ok(bash.uncommittedArtifact(cmd, { cwd: r52Dirty }, { cwd: r52Dirty })?.reason, `53e [H6]: uncommittedArtifact must block: ${cmd}`);
+																	}
+
+																	// 53f. [MEDIUM-8] detachedWorker PHP backtick command execution under nohup
+																	assert.ok(bash.detachedWorker("nohup php -r '`agy -p hi`;'", { cwd: r52Dirty })?.reason, "53f [M8]: detachedWorker must block PHP backtick under nohup");
+
+																	// 53g. [LOW-9] classifyBaselineSudo bundled sudo -nR value arg
+																	const l9Hits = dccR53.classifyBaselineSudo("sudo -nR /chroot rm -rf /");
+																	assert.ok(l9Hits.length > 0 && /sudo\(rm\)/.test(l9Hits[0].label), "53g [L9]: classifyBaselineSudo must parse sudo -nR /chroot rm");
+																	assert.equal(dccR53.classifyBaselineSudo("sudo -nR /chroot ls").length, 0, "53g [L9]: classifyBaselineSudo must allow sudo -nR /chroot ls");
+																}
 															}
 														}
 													}
