@@ -2889,9 +2889,10 @@ const UV_RUN_VALUE_OPTS = new Set([
 	"--find-links", "-f", "--env-file", "--index-url", "-i", "--index-strategy",
 	"--keyring-provider", "--resolution", "--prerelease", "--fork-strategy",
 	"--exclude-newer", "--config-setting", "-C", "--extra", "--group", "--only-group",
-	"--no-group", "--script", "--gui-script", "--module", "-m", "--cache-dir",
-	"--config-file", "--color", "--allow-insecure-host", "--python-preference",
-	"--python-fetch", "--link-mode",
+	"--no-group", "--package", "--refresh-package", "--reinstall-package",
+	"--upgrade-package", "-P", "--no-build-package", "--no-binary-package",
+	"--cache-dir", "--config-file", "--color", "--allow-insecure-host",
+	"--python-preference", "--python-fetch", "--link-mode",
 ]);
 const POETRY_VALUE_OPTS = new Set(["-C", "--directory", "-P", "--project"]);
 
@@ -2946,6 +2947,25 @@ function peelUvOrPoetryRun(head, args) {
 			idx += 1;
 			continue;
 		}
+		if (head === "uv") {
+			if ((tok === "--script" || tok === "--gui-script") && idx + 1 < args.length) {
+				return { rest: ["python3", String(args[idx + 1]), ...args.slice(idx + 2)], chdirs: peeledChdirs };
+			}
+			if (tok.startsWith("--script=") || tok.startsWith("--gui-script=")) {
+				const target = tok.slice(tok.indexOf("=") + 1);
+				if (target) return { rest: ["python3", target, ...args.slice(idx + 1)], chdirs: peeledChdirs };
+			}
+			if ((tok === "-m" || tok === "--module") && idx + 1 < args.length) {
+				return { rest: ["python3", "-m", String(args[idx + 1]), ...args.slice(idx + 2)], chdirs: peeledChdirs };
+			}
+			if (tok.startsWith("--module=")) {
+				const target = tok.slice("--module=".length);
+				if (target) return { rest: ["python3", "-m", target, ...args.slice(idx + 1)], chdirs: peeledChdirs };
+			}
+			if (tok.startsWith("-m") && tok.length > 2) {
+				return { rest: ["python3", "-m", tok.slice(2), ...args.slice(idx + 1)], chdirs: peeledChdirs };
+			}
+		}
 		if (runValOpts.has(tok) && idx + 1 < args.length) {
 			idx += 2;
 			continue;
@@ -2955,15 +2975,58 @@ function peelUvOrPoetryRun(head, args) {
 	return { rest: args.slice(idx), chdirs: peeledChdirs };
 }
 
+function relocateLeadingRedirections(tokens) {
+	if (!Array.isArray(tokens) || tokens.length < 2) return tokens;
+	const leading = [];
+	let idx = 0;
+	while (idx < tokens.length) {
+		const tok = String(tokens[idx] || "");
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok)) {
+			leading.push(tokens[idx]);
+			if (idx + 1 < tokens.length) {
+				leading.push(tokens[idx + 1]);
+				idx += 2;
+			} else {
+				idx += 1;
+			}
+			continue;
+		}
+		if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok)) {
+			leading.push(tokens[idx]);
+			idx += 1;
+			continue;
+		}
+		break;
+	}
+	if (!leading.length || idx >= tokens.length) return tokens;
+	return [...tokens.slice(idx), ...leading];
+}
+
 function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignments = null, meta = null) {
 	let rest = cleanStatementTokens(tokens);
 	let bareScript = false;
 	for (let depth = 0; depth < 8 && rest.length; depth += 1) {
 		rest = cleanStatementTokens(rest);
-		while (rest.length && ASSIGNMENT.test(rest[0])) {
-			const assignment = rest.shift();
-			if (Array.isArray(envAssignments)) envAssignments.push(assignment);
+		const leadingRedirs = [];
+		while (rest.length) {
+			if (ASSIGNMENT.test(rest[0])) {
+				const assignment = rest.shift();
+				if (Array.isArray(envAssignments)) envAssignments.push(assignment);
+				continue;
+			}
+			const tok0 = String(rest[0] || "");
+			if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(tok0)) {
+				leadingRedirs.push(rest.shift());
+				if (rest.length) leadingRedirs.push(rest.shift());
+				continue;
+			}
+			if (/^(?:\d+|&)?(?:<<<|<<-|<<|<>|<&|>&|>\||>>|>|<).+$/.test(tok0)) {
+				leadingRedirs.push(rest.shift());
+				continue;
+			}
+			break;
 		}
+		if (leadingRedirs.length) rest.push(...leadingRedirs);
 		if (!rest.length) break;
 		const head = commandHead(rest[0]);
 		if (!WRAPPER_HEADS.has(head)) break;
@@ -3386,6 +3449,7 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 }
 
 function shellReadsStdin(raw, tokens) {
+	tokens = relocateLeadingRedirections(tokens);
 	if (!tokens.length) return false;
 	const head = commandHead(tokens[0]);
 	if (!SHELL_INTERPRETERS.has(head) && head !== "at" && head !== "batch") return false;
@@ -3432,6 +3496,7 @@ function shellReadsStdin(raw, tokens) {
 }
 
 function scriptInterpreterReadsStdin(raw, tokens) {
+	tokens = relocateLeadingRedirections(tokens);
 	if (!tokens.length) return false;
 	const head = commandHead(tokens[0]);
 	if (!isScriptInterpreter(head)) return false;
@@ -3460,9 +3525,25 @@ function scriptInterpreterReadsStdin(raw, tokens) {
 			return false;
 		}
 		if (VERSIONED_PYTHON_RE.test(head)) {
-			if (tok === "-m" || /^-[A-Za-z]*m$/.test(tok) || /^-[A-Za-z]*m.+/.test(tok)) { hasScriptOrAction = true; break; }
-			if (tok === "-W" || tok === "-X" || tok === "-Q" || tok === "--check-hash-based-pycs") { i += 1; continue; }
-			if (tok.startsWith("-")) continue;
+			if (tok === "--check-hash-based-pycs") { i += 1; continue; }
+			if (tok.startsWith("--")) continue;
+			if (tok.startsWith("-") && tok.length > 1) {
+				if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(tok)) continue;
+				let foundAction = false;
+				for (let pos = 1; pos < tok.length; pos += 1) {
+					const ch = tok[pos];
+					if (ch === "W" || ch === "X" || ch === "Q") {
+						if (pos + 1 >= tok.length) i += 1;
+						break;
+					}
+					if (ch === "m" || ch === "c") {
+						foundAction = true;
+						break;
+					}
+				}
+				if (foundAction) { hasScriptOrAction = true; break; }
+				continue;
+			}
 			hasScriptOrAction = true;
 			break;
 		}
@@ -3537,6 +3618,7 @@ function inlineShellProgram(tokens) {
 }
 
 function hereStringShellPrograms(tokens) {
+	tokens = relocateLeadingRedirections(tokens);
 	if (!tokens.length) return [];
 	const head = commandHead(tokens[0]);
 	if (!SHELL_INTERPRETERS.has(head) && head !== "at" && head !== "batch" && head !== "script") return [];

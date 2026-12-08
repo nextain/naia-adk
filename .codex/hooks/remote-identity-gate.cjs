@@ -50,14 +50,14 @@ function evaluateProfile(command, cwd, env = process.env) {
 	}
 	const text = core.stripHeredocs(command);
 	if (core.isPureEchoOrPrintf(text)) return null;
-	const git = core.gitInvocations(text).filter((inv) =>
+	const git = core.gitInvocations(text, cwd).filter((inv) =>
 		inv.depthExceeded ||
 		["push", "clone"].includes(inv.subcommand) ||
 		(inv.subcommand === "remote" && ["add", "set-url"].includes(inv.args.filter((arg) => !arg.startsWith("-"))[0])));
 	if (git.some((inv) => inv.depthExceeded)) {
 		return { decision: "block", reason: "⛔ [HARNESS: REMOTE IDENTITY] Command nesting depth exceeded (depth > 4); refusing to evaluate (fail-closed)." };
 	}
-	const publicOps = core.ghRepoInvocations(text).filter((inv) => {
+	const publicOps = core.ghRepoInvocations(text, cwd).filter((inv) => {
 		if (inv.subcommand === "create") return core.isPublicFlag ? core.isPublicFlag(inv.args) : inv.args.includes("--public");
 		if (inv.subcommand !== "edit") return false;
 		let value = null;

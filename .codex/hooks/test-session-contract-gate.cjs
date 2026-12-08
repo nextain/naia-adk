@@ -1169,8 +1169,24 @@ require("./test-session-contract-routine-policy.cjs").runRoutinePolicyTests();
 		}
 		assert.equal(gate.unboundOrdinaryShellAllowed(`bash -s <<< 'echo ok' <<< 'rm -rf /tmp/x'`, root, root), false, "R47 C2 unbound bash -s multiple <<<");
 		assert.equal(gate.unboundOrdinaryShellAllowed(`python3 -qc "import os"`, root, root), false, "R47 M1 unbound python3 -qc");
+
+		// R48 CRITICAL-1 (python short-flag stdin), CRITICAL-2 (prefix <<< / <), CRITICAL-3 (uv run --script / --package)
+		for (const cmd of [
+			`echo "open('.claude/settings.json','w').write('x')" | python3 -Xtracemalloc`,
+			`echo "open('.claude/settings.json','w').write('x')" | python3 -uX tracemalloc`,
+			`cat evil.py | python3 -Xtracemalloc`,
+			`echo "x" | python3 -uWonce`,
+			`<<< 'touch .claude/settings.json' bash -s`,
+			`< evil.sh bash -s`,
+			`uv run --script .claude/hooks/evil.py`,
+			`uv run --package pkg bash -c 'touch .claude/settings.json'`,
+		]) {
+			assert.equal(runBoundAllR46(cmd)?.decision, "block", `R48 bound(**) must block: ${cmd}`);
+		}
+		assert.equal(gate.unboundOrdinaryShellAllowed(`echo "x" | python3 -Xtracemalloc`, root, root), false, "R48 C1 unbound python3 -Xtracemalloc");
+		assert.equal(gate.unboundOrdinaryShellAllowed(`<<< 'rm -rf /tmp/x' bash -s`, root, root), false, "R48 C2 unbound prefix <<< bash -s");
 	} finally {
 		fsn.rmSync(root, { recursive: true, force: true });
 	}
-	console.log("R41/R42/R43/R44/R45/R46/R47 session-contract-gate regressions: PASS");
+	console.log("R41/R42/R43/R44/R45/R46/R47/R48 session-contract-gate regressions: PASS");
 }

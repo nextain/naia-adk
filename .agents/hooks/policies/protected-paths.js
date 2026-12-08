@@ -521,7 +521,39 @@ function shellTokens(command) {
 /** Options whose value is human prose (commit/PR text), never a file operand. */
 const PROSE_OPTION = /^(?:-m|--message|--body|--title|--subject|--notes|--description|--comment)(?:=|$)/;
 const PROSE_COMMANDS = new Set(["echo", "printf"]);
-const PASSTHROUGH_PIPE_FILTERS = new Set(["cat", "tee", "tr", "sed", "head", "tail", "sort", "uniq", "grep", "awk", "cut"]);
+const PASSTHROUGH_PIPE_FILTERS = new Set(["cat", "tee", "tr", "sed", "head", "tail", "sort", "uniq", "grep", "awk", "cut", "pv"]);
+
+function unescapePrintfText(s) {
+	return String(s || "").replace(/\\(?:([nrtabefv\\'"?])|x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (_, ch, hex, oct) => {
+		if (hex) return String.fromCharCode(parseInt(hex, 16));
+		if (oct) return String.fromCharCode(parseInt(oct, 8));
+		return ({ n: "\n", r: "\r", t: "\t", a: "\x07", b: "\b", e: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" })[ch] ?? ch;
+	});
+}
+
+function formatPrintfPayload(tokens) {
+	let idx = 1;
+	if (tokens[idx] === "-v") idx += 2;
+	if (tokens[idx] === "--") idx += 1;
+	const fmt = String(tokens[idx] || "");
+	const rest = tokens.slice(idx + 1);
+	if (!rest.length) return unescapePrintfText(fmt);
+	let argIdx = 0;
+	const out = [];
+	do {
+		const startArg = argIdx;
+		const rendered = fmt.replace(/%%|%([sb])|\\(?:([nrtabefv\\'"?])|x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (m, spec, ch, hex, oct) => {
+			if (m === "%%") return "%";
+			if (spec === "s" || spec === "b") return argIdx < rest.length ? unescapePrintfText(rest[argIdx++]) : "";
+			if (hex) return String.fromCharCode(parseInt(hex, 16));
+			if (oct) return String.fromCharCode(parseInt(oct, 8));
+			return ({ n: "\n", r: "\r", t: "\t", a: "\x07", b: "\b", e: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" })[ch] ?? ch;
+		});
+		out.push(rendered);
+		if (argIdx === startArg) break;
+	} while (argIdx < rest.length);
+	return out.join("");
+}
 const SHELLS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);
 const CD_BLOCKED = /[$`~]/;
 
@@ -828,7 +860,19 @@ function scanCommand(command, cwd, root, list, depth) {
 				if (!prevTokens.length) continue;
 				const prevHead = path.basename(prevTokens[0] || "").toLowerCase();
 				if (PROSE_COMMANDS.has(prevHead)) {
-					const payload = prevTokens.slice(1).filter((t) => !/^-[neE]+$/.test(t)).join(" ");
+					let payload = "";
+					if (prevHead === "printf") {
+						payload = formatPrintfPayload(prevTokens);
+					} else {
+						let eIdx = 1;
+						let interpretEscapes = false;
+						while (eIdx < prevTokens.length && /^-[neE]+$/.test(prevTokens[eIdx])) {
+							if (prevTokens[eIdx].includes("e")) interpretEscapes = true;
+							if (prevTokens[eIdx].includes("E")) interpretEscapes = false;
+							eIdx++;
+						}
+						payload = prevTokens.slice(eIdx).map((t) => (interpretEscapes ? unescapePrintfText(t) : t)).join(" ");
+					}
 					if (payload) {
 						if (effHead === "xargs") {
 							const xIdx = tokens.findIndex((t) => path.basename(t).toLowerCase() === "xargs");

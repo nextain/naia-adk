@@ -6,7 +6,7 @@ const {duplicateCodeFile}=require("./edit.js");
 const {DEFAULT_ARTIFACT_EXTENSIONS,DEFAULT_ARTIFACT_SCRIPT_DIRS,ARTIFACT_DRIFT_MESSAGE,loadArtifactExtensions,loadArtifactScriptDirs,isArtifactProducerScript,splitShellSegments,tokenizeSegment,unwrapGroupingTokens,expandShellVars,expandHomePath,matchArtifactToken}=require("./bash-artifact-context.cjs");
 const {DIRECT_SCRIPT_EXT_RE,extractFileTransferOp,skipLeadingCommandWrappers}=require("./bash-artifact-wrappers.cjs");
 const {extractScriptFromTokens,checkScriptGitStatus}=require("./bash-artifact-scripts.cjs");
-const ARTIFACT_PASSTHROUGH_PIPE_FILTERS = new Set(["tee", "tr", "sed", "head", "tail", "pv"]);
+const ARTIFACT_PASSTHROUGH_PIPE_FILTERS = new Set(["tee", "tr", "sed", "head", "tail", "pv", "grep"]);
 
 function unescapeArtifactPrintfText(s) {
 	return String(s || "").replace(/\\(?:([nrtabefv\\'"?])|x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (_, ch, hex, oct) => {
@@ -168,7 +168,7 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 		}
 
 		// Handle cat <file> | ... (or passthrough `| cat | ...`) so piped script files/payloads are inspected by downstream stdin runners
-		if (tokens[0] === "cat" && seg.sep === "|") {
+		if (path.basename(tokens[0] || "").toLowerCase() === "cat" && seg.sep === "|") {
 			const catCandidates = [];
 			const catBodies = Array.isArray(seg.heredocs) ? [...seg.heredocs] : [];
 			for (let ci = 1; ci < tokens.length; ci++) {

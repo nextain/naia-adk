@@ -335,9 +335,10 @@ const UV_RUN_VALUE_OPTS = new Set([
 	"--find-links", "-f", "--env-file", "--index-url", "-i", "--index-strategy",
 	"--keyring-provider", "--resolution", "--prerelease", "--fork-strategy",
 	"--exclude-newer", "--config-setting", "-C", "--extra", "--group", "--only-group",
-	"--no-group", "--script", "--gui-script", "--module", "-m", "--cache-dir",
-	"--config-file", "--color", "--allow-insecure-host", "--python-preference",
-	"--python-fetch", "--link-mode",
+	"--no-group", "--package", "--refresh-package", "--reinstall-package",
+	"--upgrade-package", "-P", "--no-build-package", "--no-binary-package",
+	"--cache-dir", "--config-file", "--color", "--allow-insecure-host",
+	"--python-preference", "--python-fetch", "--link-mode",
 ]);
 const POETRY_VALUE_OPTS = new Set(["-C", "--directory", "-P", "--project"]);
 
@@ -391,6 +392,25 @@ function peelUvOrPoetryRun(head, args) {
 			chdirs.push(tok.slice(2));
 			idx += 1;
 			continue;
+		}
+		if (head === "uv") {
+			if ((tok === "--script" || tok === "--gui-script") && idx + 1 < args.length) {
+				return { rest: ["python3", String(args[idx + 1]), ...args.slice(idx + 2)], chdirs };
+			}
+			if (tok.startsWith("--script=") || tok.startsWith("--gui-script=")) {
+				const target = tok.slice(tok.indexOf("=") + 1);
+				if (target) return { rest: ["python3", target, ...args.slice(idx + 1)], chdirs };
+			}
+			if ((tok === "-m" || tok === "--module") && idx + 1 < args.length) {
+				return { rest: ["python3", "-m", String(args[idx + 1]), ...args.slice(idx + 2)], chdirs };
+			}
+			if (tok.startsWith("--module=")) {
+				const target = tok.slice("--module=".length);
+				if (target) return { rest: ["python3", "-m", target, ...args.slice(idx + 1)], chdirs };
+			}
+			if (tok.startsWith("-m") && tok.length > 2) {
+				return { rest: ["python3", "-m", tok.slice(2), ...args.slice(idx + 1)], chdirs };
+			}
 		}
 		if (runValOpts.has(tok) && idx + 1 < args.length) {
 			idx += 2;
@@ -1113,7 +1133,12 @@ function formatCatOrPrintPipe(prev, root, written) {
 			if (!dashDash && args[i].startsWith("-")) return { program: null, sourceFiles: [], reason: `unsupported-cat-flag:${args[i]}` };
 			files.push(args[i]);
 		}
-		if (!files.length) return { program: null, sourceFiles: [], reason: "cat-without-files" };
+		if (!files.length) {
+			if (Array.isArray(prev.pipedStdinBodies) && prev.pipedStdinBodies.length > 0) {
+				return { program: prev.pipedStdinBodies.join("\n"), sourceFiles: prev.pipedSourceFiles || [] };
+			}
+			return { program: null, sourceFiles: [], reason: "cat-without-files" };
+		}
 		const parts = [];
 		const sourceFiles = [];
 		for (const f of files) {
@@ -1154,8 +1179,13 @@ function formatCatOrPrintPipe(prev, root, written) {
 		const formatted = formatPrintfPipe(cleanArgs);
 		return formatted === null ? { program: null, sourceFiles: [], reason: "unverified-printf" } : { program: formatted, sourceFiles: [] };
 	}
+	if (PASSTHROUGH_PIPE_FILTERS.has(head) && Array.isArray(prev.pipedStdinBodies) && prev.pipedStdinBodies.length > 0) {
+		return { program: prev.pipedStdinBodies.join("\n"), sourceFiles: prev.pipedSourceFiles || [] };
+	}
 	return { program: null, sourceFiles: [], reason: `unverified-pipe:${head}` };
 }
+
+const PASSTHROUGH_PIPE_FILTERS = new Set(["cat", "tee", "pv", "grep", "tr", "sed", "head", "tail", "sort", "uniq", "awk", "cut"]);
 
 function scriptHasCommandOption(argv) {
 	if (!Array.isArray(argv) || argv.length < 2) return false;
@@ -2839,19 +2869,36 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 				continue;
 			}
 			const pipedStdinBodies = [];
+			const pipedSourceFiles = [];
 			if (e.piped && prev) {
 				const pHead = path.basename(prev.argv[0] || "");
-				if (pHead === "cat" && Array.isArray(prev.heredocs) && prev.heredocs.length > 0) {
+				if (pHead === "cat") {
 					const catNonRedir = prev.argv.slice(1).filter((a, i, all) => !redirectSpan(all, i) && !(i > 0 && REDIR_OP.test(all[i - 1])) && a !== "-");
-					if (catNonRedir.length === 0) pipedStdinBodies.push(...prev.heredocs);
+					if (catNonRedir.length === 0) {
+						if (Array.isArray(prev.heredocs) && prev.heredocs.length > 0) {
+							pipedStdinBodies.push(...prev.heredocs);
+						} else if (Array.isArray(prev.pipedStdinBodies) && prev.pipedStdinBodies.length > 0) {
+							pipedStdinBodies.push(...prev.pipedStdinBodies);
+							if (Array.isArray(prev.pipedSourceFiles)) pipedSourceFiles.push(...prev.pipedSourceFiles);
+						}
+					} else {
+						const prod = formatCatOrPrintPipe(prev, root, written);
+						if (prod && typeof prod.program === "string" && prod.program) {
+							pipedStdinBodies.push(prod.program);
+							if (Array.isArray(prod.sourceFiles)) pipedSourceFiles.push(...prod.sourceFiles);
+						}
+					}
 				} else if (pHead === "echo" || pHead === "printf") {
 					const prod = formatCatOrPrintPipe(prev, root, written);
 					if (prod && typeof prod.program === "string" && prod.program) {
 						pipedStdinBodies.push(prod.program);
 					}
+				} else if (PASSTHROUGH_PIPE_FILTERS.has(pHead) && Array.isArray(prev.pipedStdinBodies) && prev.pipedStdinBodies.length > 0) {
+					pipedStdinBodies.push(...prev.pipedStdinBodies);
+					if (Array.isArray(prev.pipedSourceFiles)) pipedSourceFiles.push(...prev.pipedSourceFiles);
 				}
 			}
-			const entry = { argv, assigns, prefixAssigns, dir, dirKnown, ...(e.envChdirs && e.envChdirs.length ? { redirDir, redirDirKnown } : {}), ...(e.wrapperOutputs && e.wrapperOutputs.length ? { wrapperOutputs: e.wrapperOutputs } : {}), ...(pipedStdinBodies.length ? { pipedStdinBodies } : {}), shellPath: st.vars.PATH ?? undefined, shellState: shellBodyState({ ...st, dir, dirKnown }, "source"), environment: {...st.exported}, clause, heredocs:e.heredocs, heredocFds:e.heredocFds, piped: e.piped, ...(spawned ? { spawned: true } : {}), ...(e.guess ? { guess: true } : {}) };
+			const entry = { argv, assigns, prefixAssigns, dir, dirKnown, ...(e.envChdirs && e.envChdirs.length ? { redirDir, redirDirKnown } : {}), ...(e.wrapperOutputs && e.wrapperOutputs.length ? { wrapperOutputs: e.wrapperOutputs } : {}), ...(pipedStdinBodies.length ? { pipedStdinBodies } : {}), ...(pipedSourceFiles.length ? { pipedSourceFiles } : {}), shellPath: st.vars.PATH ?? undefined, shellState: shellBodyState({ ...st, dir, dirKnown }, "source"), environment: {...st.exported}, clause, heredocs:e.heredocs, heredocFds:e.heredocFds, piped: e.piped, ...(spawned ? { spawned: true } : {}), ...(e.guess ? { guess: true } : {}) };
 			out.push(entry);
 			if (shellCommand) {
 				const body = argv[shellInvocation(argv).command];
