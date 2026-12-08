@@ -8285,6 +8285,127 @@ async function main() {
 																	const l9Hits = dccR53.classifyBaselineSudo("sudo -nR /chroot rm -rf /");
 																	assert.ok(l9Hits.length > 0 && /sudo\(rm\)/.test(l9Hits[0].label), "53g [L9]: classifyBaselineSudo must parse sudo -nR /chroot rm");
 																	assert.equal(dccR53.classifyBaselineSudo("sudo -nR /chroot ls").length, 0, "53g [L9]: classifyBaselineSudo must allow sudo -nR /chroot ls");
+
+																	// 54. [R54 Audit] Close all 6 findings (2 CRITICAL / 1 HIGH / 3 MEDIUM)
+																	{
+																		const r54Prwt = require("../../.claude/hooks/lib/plan-review-write-targets.js");
+																		const r54Lwg = require("../../.claude/hooks/lead-write-guard.js");
+																		const r54Prot = require("../../.agents/hooks/policies/protected-paths.js");
+																		const r54Srp = require("./session-read-policy.cjs");
+
+																		const r54Dir = path.join(ws, "r54");
+																		fs.mkdirSync(r54Dir, { recursive: true });
+																		fs.writeFileSync(path.join(r54Dir, "ok.txt"), "ok\n");
+																		fs.writeFileSync(path.join(r54Dir, "v_copy.php"), '<?php copy("ok.txt", "forbidden.txt"); ?>\n');
+																		fs.writeFileSync(path.join(r54Dir, "v_move.php"), '<?php move_uploaded_file("ok.txt", "forbidden.txt"); ?>\n');
+																		fs.writeFileSync(path.join(r54Dir, "v_spl.php"), '<?php (new SplFileObject("forbidden.txt", "w"))->fwrite("x"); ?>\n');
+																		fs.writeFileSync(path.join(r54Dir, "v_pcntl.php"), '<?php pcntl_exec("/bin/sh", ["-c", "echo x > forbidden.txt"]); ?>\n');
+																		fs.writeFileSync(path.join(r54Dir, "v_sys.php"), '<?php system("echo x > forbidden.txt"); ?>\n');
+																		fs.writeFileSync(path.join(r54Dir, "v_bt.php"), '<?php `echo x > forbidden.txt`; ?>\n');
+																		fs.writeFileSync(path.join(r54Dir, "v_bt.rb"), '`echo x > forbidden.txt`\n');
+																		fs.writeFileSync(path.join(r54Dir, "v_bt.pl"), '`echo x > forbidden.txt`;\n');
+																		fs.writeFileSync(path.join(r54Dir, "v_fpc.php"), '<?php file_put_contents("forbidden.txt", "x"); ?>\n');
+																		fs.writeFileSync(path.join(r54Dir, "v_js_tpl.js"), 'console.log(`hello world`);\n');
+
+																		// 54a. [CRITICAL-1] Local .php mutations, copy(), move_uploaded_file(), SplFileObject, pcntl_exec(), PHP/Ruby/Perl backticks
+																		for (const cmd of [
+																			"php v_copy.php",
+																			"php v_move.php",
+																			"php v_spl.php",
+																			"php v_pcntl.php",
+																			"php v_sys.php",
+																			"php v_bt.php",
+																			"ruby v_bt.rb",
+																			"perl v_bt.pl",
+																			"php v_fpc.php",
+																			`php -r 'copy("ok.txt", "forbidden.txt");'`,
+																			`php -r 'move_uploaded_file("ok.txt", "forbidden.txt");'`,
+																			`php -r '(new SplFileObject("forbidden.txt", "w"))->fwrite("x");'`,
+																			`php -r 'pcntl_exec("/bin/sh", ["-c", "echo x > forbidden.txt"]);'`,
+																			"php -r '`echo x > forbidden.txt`;'",
+																			"ruby -e '`echo x > forbidden.txt`'",
+																			"perl -e '`echo x > forbidden.txt`'",
+																		]) {
+																			const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r54Dir });
+																			assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `54a [C1] prwt must detect: ${cmd}`);
+																			const lt = r54Lwg.extractShellTargets(cmd, r54Dir);
+																			assert.ok(lt.length > 0, `54a [C1] lwg must detect: ${cmd}`);
+																			for (const [label, useDeps, sid] of [
+																				["UNBOUND", { resolveHookProjectRoot: () => ws }, "ses-r54-unbound"],
+																				["BOUND", r53BoundDeps, "ses-r54-bound"],
+																			]) {
+																				const res = sessionContractGate.decide({
+																					cwd: r54Dir,
+																					session_id: sid,
+																					tool_name: "Bash",
+																					tool_input: { command: cmd },
+																				}, env, useDeps);
+																				assert.equal(res?.decision, "block", `54a [C1] scg ${label} must block: ${cmd}`);
+																			}
+																		}
+																		// JS template literal must NOT false-positive
+																		const jsWt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: "node v_js_tpl.js" }, cwd: r54Dir });
+																		assert.equal(jsWt.targets.length, 0, "54a [C1]: JS template literal must not FP in prwt");
+																		assert.equal(jsWt.unresolvedMutation, false, "54a [C1]: JS template literal must not unresolved-FP in prwt");
+																		assert.equal(r54Lwg.extractShellTargets("node v_js_tpl.js", r54Dir).length, 0, "54a [C1]: JS template literal must not FP in lwg");
+
+																		// 54b. [CRITICAL-2] Production deploy gate: PHP/Ruby/Perl backticks, PHP '.' concat, PHP/Ruby/Perl interpreter target checks
+																		fs.writeFileSync(path.join(r52Dirty, "v_deploy.php"), '<?php system("az containerapp update -n app -g rg --image img"); ?>\n');
+																		fs.writeFileSync(path.join(r52Dirty, "v_deploy_bt.php"), '<?php `az containerapp update -n app -g rg --image img`; ?>\n');
+																		fs.writeFileSync(path.join(r52Dirty, "v_deploy_concat.php"), '<?php system("az " . "containerapp update -n app -g rg --image img"); ?>\n');
+																		for (const cmd of [
+																			"php -r '`az containerapp update -n app -g rg --image img`;'",
+																			"ruby -e '`az containerapp update -n app -g rg --image img`'",
+																			"perl -e '`az containerapp update -n app -g rg --image img`'",
+																			`php -r 'system("az " . "containerapp update -n app -g rg --image img");'`,
+																			"php v_deploy_bt.php",
+																			"php v_deploy_concat.php",
+																			"php v_deploy.php",
+																			"php -f v_deploy.php",
+																			"php nonexistent_deploy.php",
+																		]) {
+																			assert.ok((await bash.deploy(cmd, { cwd: r52Dirty }))?.reason, `54b [C2]: deploy must block: ${cmd}`);
+																		}
+																		assert.equal(await bash.deploy(`php -r 'echo "hi";'`, { cwd: r52Dirty }), null, "54b [C2]: safe php -r must not FP");
+																		assert.equal(await bash.deploy("node -e 'console.log(`az containerapp update -n app -g rg --image img`)'", { cwd: r52Dirty }), null, "54b [C2]: JS template literal must not FP in deploy");
+
+																		// 54c. [HIGH-1] detachedWorker local PHP script files & bundled doas -nu
+																		fs.writeFileSync(path.join(r52Dirty, "v_worker.php"), '<?php shell_exec("agy -p hi"); ?>\n');
+																		fs.writeFileSync(path.join(r52Dirty, "v_worker2.php"), '<?php `agy -p hi`; ?>\n');
+																		for (const cmd of [
+																			"nohup php v_worker.php",
+																			"nohup php v_worker2.php",
+																			"doas -nu root nohup agy -p hi &",
+																		]) {
+																			assert.ok(bash.detachedWorker(cmd, { cwd: r52Dirty })?.reason, `54c [H1]: detachedWorker must block: ${cmd}`);
+																		}
+
+																		// 54d. [MEDIUM-1] bash-artifact-wrappers .exe wrapper suffix, bundled doas -nu, .php in DIRECT_SCRIPT_EXT_RE
+																		for (const cmd of [
+																			`tmux.exe new-session "php.exe v_deploy.php out.nva"`,
+																			`doas -nu root php v_deploy.php out.nva`,
+																		]) {
+																			assert.ok(bash.uncommittedArtifact(cmd, { cwd: r52Dirty }, { cwd: r52Dirty })?.reason, `54d [M1]: uncommittedArtifact must block: ${cmd}`);
+																		}
+
+																		// 54e. [MEDIUM-2] protected-paths inspects local PHP/Ruby/Perl/Python/JS script files
+																		fs.writeFileSync(path.join(r54Dir, "v_protect.php"), '<?php echo file_get_contents("secrets/human.md"); ?>\n');
+																		fs.writeFileSync(path.join(r54Dir, "v_sys_gov.php"), '<?php system("cat secrets/human.md"); ?>\n');
+																		for (const cmd of [
+																			"php v_protect.php",
+																			"php -f v_protect.php",
+																			"php v_sys_gov.php",
+																		]) {
+																			assert.ok(r54Prot.commandPath(cmd, { cwd: r54Dir, root: r54Dir, protectedPaths: ["secrets/human.md"] })?.reason, `54e [M2]: protected-paths must block: ${cmd}`);
+																		}
+
+																		// 54f. [MEDIUM-3] session-read-policy DYNAMIC_SHELL PHP -d key="val with spaces"
+																		assert.equal(
+																			r54Srp.unsafeShellCommand(`php -d foo="bar baz" -r 'copy("ok.rb", "forbidden.txt");'`),
+																			true,
+																			"54f [M3]: session-read-policy must block php -d key=\"val with spaces\" -r",
+																		);
+																	}
 																}
 															}
 														}

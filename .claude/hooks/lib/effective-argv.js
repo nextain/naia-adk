@@ -2159,6 +2159,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 	}
 	const py = /^(?:python\d*(?:\.\d+)*|py|pypy\d*(?:\.\d+)*)$/.test(headLower);
 	const isPhp = headLower === "php";
+	const backtickExec = isPhp || headLower === "ruby" || headLower === "perl";
 	const isJsRuntime = /^(?:node|nodejs|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head);
 	const valueFlags = interpValueFlags(head);
 	const preloads = [];
@@ -2184,6 +2185,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 		const out = res ? { ...res } : {};
 		if (preloads.length) out.preloads = preloads;
 		if (py) out.py = true;
+		if (backtickExec) out.backtickExec = true;
 		return out;
 	};
 	let i = 1;
@@ -2469,6 +2471,23 @@ function readLiteral(t, i, unknown = "$X") {
 	return null;
 }
 
+/** 문자열 리터럴 연접("a" + "b", "a" . "b")을 접어 하나의 리터럴로 읽는다. */
+function readConcatLiteral(t, i, unknown = "$X") {
+	const first = readLiteral(t, i, unknown);
+	if (!first) return null;
+	let val = first[0];
+	let end = first[1];
+	while (end < t.length) {
+		const m = t.slice(end).match(/^\s*(?:\+|\.)\s*/);
+		if (!m) break;
+		const next = readLiteral(t, end + m[0].length, unknown);
+		if (!next) break;
+		val += next[0];
+		end = next[1];
+	}
+	return [val, end];
+}
+
 /** 여는 괄호 다음(i)부터 짝이 맞는 닫는 괄호까지의 글. */
 function balanced(t, i, open, close) {
 	let d = 1;
@@ -2488,7 +2507,7 @@ function listItems(t, unknown = "$X") {
 	while (k < t.length) {
 		while (k < t.length && /[\s,]/.test(t[k])) k++;
 		if (k >= t.length) break;
-		const lit = readLiteral(t, k, unknown);
+		const lit = readConcatLiteral(t, k, unknown);
 		let end = k;
 		let d = 0;
 		for (; end < t.length; end++) {
@@ -2510,7 +2529,7 @@ function listItems(t, unknown = "$X") {
  */
 const GENERIC_CALL = /[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/y;
 const GATED_HEAD = /^(?:agy|gemini|grok|qwen|opencode|aider|goose|cursor-agent|crush|kimi|droid|claude|codex|az|[\w.-]*deploy[\w.-]*)$/;
-const SPAWN_CALL = /(?:asyncio\.create_subprocess_(?:exec|shell)|create_subprocess_(?:exec|shell)|subprocess\.(?:run|call|Popen|check_output|check_call|getoutput|getstatusoutput)|os\.(?:system|popen|exec[lv]p?e?)|shell_exec|passthru|proc_open|popen|system|spawnSync|spawn|execFileSync|execFile|execSync|exec|execa(?:Sync|Command|CommandSync)?|Bun\.spawn(?:Sync)?|Deno\.Command|pexpect\.spawn)\s*\(/y;
+const SPAWN_CALL = /(?:asyncio\.create_subprocess_(?:exec|shell)|create_subprocess_(?:exec|shell)|subprocess\.(?:run|call|Popen|check_output|check_call|getoutput|getstatusoutput)|os\.(?:system|popen|exec[lv]p?e?)|pcntl_exec|shell_exec|passthru|proc_open|popen|system|spawnSync|spawn|execFileSync|execFile|execSync|exec|execa(?:Sync|Command|CommandSync)?|Bun\.spawn(?:Sync)?|Deno\.Command|pexpect\.spawn)\s*\(/y;
 /** 코드 자리(문자열·주석 밖)에 있는 호출만 센다. 예시 글 속의 "execSync('agy …')" 는 호출이 아니다. */
 // 프로세스를 띄우는 모듈에서 가져온 이름(별명 포함)을 모은다(설계 검수 21회차 3번: from subprocess import run, import subprocess as sp, { execSync: sh }).
 function spawnAliases(text, py) {
@@ -2533,16 +2552,25 @@ function spawnAliases(text, py) {
 	const parts = [...[...names].map(esc), ...[...prefixes].map((p) => `${esc(p)}\\.[\\w$]+`)];
 	return parts.length ? new RegExp(`(?:${parts.join("|")})\\s*\\(`, "y") : null;
 }
-function codeCalls(text, py) {
+function codeCalls(text, py, backtickExec = false) {
 	const found = [];
 	const alias = spawnAliases(text, py);
 	for (let k = 0; k < text.length; k++) {
 		const c = text[k];
 		if (py ? c === "#" : text.startsWith("//", k)) { const nl = text.indexOf("\n", k); k = nl < 0 ? text.length : nl; continue; }
+		if (backtickExec && c === "#") { const nl = text.indexOf("\n", k); k = nl < 0 ? text.length : nl; continue; }
 		if (!py && text.startsWith("/*", k)) { const e = text.indexOf("*/", k + 2); k = e < 0 ? text.length : e + 1; continue; }
 		// python 세 겹 따옴표 글(편집 도구가 품은 코드 조각)은 통째로 글이다.
 		if (py && (text.startsWith("'''", k) || text.startsWith('"""', k))) { const e = text.indexOf(text.slice(k, k + 3), k + 3); k = e < 0 ? text.length : e + 2; continue; }
-		if (c === "'" || c === '"' || c === "`") { const l = readLiteral(text, k); k = l ? l[1] - 1 : text.length; continue; }
+		if (c === "'" || c === '"') { const l = readLiteral(text, k); k = l ? l[1] - 1 : text.length; continue; }
+		if (c === "`") {
+			const l = readLiteral(text, k);
+			if (backtickExec && l && l[0].trim()) {
+				found.push({ index: k, length: l[1] - k, backtick: true, command: l[0] });
+			}
+			k = l ? l[1] - 1 : text.length;
+			continue;
+		}
 		if (k > 0 && /[\w$]/.test(text[k - 1])) continue;
 		// 다른 객체의 메서드(RE.exec, db.exec)는 프로그램을 띄우지 않는다. child_process 쪽 이름만 받는다(설계 검수 19회차 약점).
 		if (text[k - 1] === "." && !/(?:child_process|childProcess|child|cp|proc|\))\.$/.test(text.slice(Math.max(0, k - 20), k))) {
@@ -2562,7 +2590,7 @@ function codeCalls(text, py) {
 	}
 	return found;
 }
-function spawnedCommands(text, py = false, cwd = process.cwd()) {
+function spawnedCommands(text, py = false, cwd = process.cwd(), backtickExec = false) {
 	const out = [];
 	text = String(text || "");
 	const targetMarker = word => {
@@ -2572,7 +2600,11 @@ function spawnedCommands(text, py = false, cwd = process.cwd()) {
 		}
 		return /^(?:git|systemctl)$/.test(base) ? "$?" : "$X";
 	};
-	for (const m of codeCalls(text, py)) {
+	for (const m of codeCalls(text, py, backtickExec)) {
+		if (m.backtick) {
+			if (m.command && m.command.trim()) out.push(m.command);
+			continue;
+		}
 		const args = balanced(text, m.index + m.length, "(", ")");
 		if (args === null) continue;
 		const a = args.trimStart();
@@ -2584,11 +2616,15 @@ function spawnedCommands(text, py = false, cwd = process.cwd()) {
 				if (targetMarker(argv[0]) !== "$X") argv = listItems(list, "$?");
 			}
 		} else {
-			const lit = readLiteral(a, 0);
+			const lit = readConcatLiteral(a, 0);
 			if (!lit) continue;
 			const rest = a.slice(lit[1]);
-			const li = rest.indexOf("[");
-			const list = li >= 0 && /^\s*,\s*\[/.test(rest) ? balanced(rest, li + 1, "[", "]") : null;
+			const arrM = rest.match(/^\s*,\s*(?:(\[)|array\s*(\())/i);
+			const list = arrM
+				? (arrM[1]
+					? balanced(rest, arrM[0].length, "[", "]")
+					: balanced(rest, arrM[0].length, "(", ")"))
+				: null;
 			// 인자를 하나씩 넘기는 호출(create_subprocess_exec("agy", "-p", x))은 글자 인자를 모두 argv 로 잇는다. 이름 붙은 인자(shell=True)에서 멈춘다.
 			const marker = targetMarker(lit[0]);
 			const varargs = /^\s*,/.test(rest) && list === null ? listItems(rest.replace(/^\s*,/, ""), marker).filter((x, i, all) => true) : [];
@@ -2674,11 +2710,11 @@ function wrapperValue(words, index) {
 // 파일 종류로 나눈다. 셸·틀 파일은 줄의 명령 자리, 프로그램 파일은 spawn 호출만, 자료 파일(json, md, yaml, html …)은 보지 않는다.
 // 설계 검수 20회차 3번: 틀 확장자 목록(.tpl …)은 .hbs·.ejs 같은 틀을 놓친다. 자료 파일만 빼고 나머지는 모두 틀로 본다.
 const DATA_EXT = /\.(?:json|jsonl|md|markdown|ya?ml|html?|csv|tsv|lock|xml|svg|log|png|jpe?g|gif|webp|pdf)$/i;
-const PROGRAM_EXT = /\.(?:[cm]?js|[cm]?ts|jsx|tsx|py|rb|pl)$/i;
+const PROGRAM_EXT = /\.(?:[cm]?js|[cm]?ts|jsx|tsx|py|rb|pl|php)$/i;
 function commandShaped(files) {
 	return (files || []).some(({ f, t }) => {
 		if (DATA_EXT.test(f)) return false;
-		if (PROGRAM_EXT.test(f)) return spawnedCommands(t, /\.py$/i.test(f)).some((c) => GATED_SIGNAL.test(c));
+		if (PROGRAM_EXT.test(f)) return spawnedCommands(t, /\.py$/i.test(f), process.cwd(), /\.(?:php|rb|pl)$/i.test(f)).some((c) => GATED_SIGNAL.test(c));
 		return commandLines(t) || spawnedCommands(t, false).concat(spawnedCommands(t, true)).some((c) => GATED_SIGNAL.test(c));
 	});
 }
@@ -2701,7 +2737,7 @@ function commandLines(text) {
 function hiddenCommand(f, t, depth = 0) {
 	if (!t || DATA_EXT.test(f || "")) return false;
 	// 블록 주석(/* … */)과 python 세 겹 따옴표로 감싼 띄우기 호출도 감싸개만 지우면 돈다(설계 검수 26회차 3번).
-	if (spawnedCommands(String(t).replace(/\/\*|\*\//g, "").replace(/'''|"""/g, ""), /\.py$/i.test(f || "")).some((c) => GATED_SIGNAL.test(c))) return true;
+	if (spawnedCommands(String(t).replace(/\/\*|\*\//g, "").replace(/'''|"""/g, ""), /\.py$/i.test(f || ""), process.cwd(), /\.(?:php|rb|pl)$/i.test(f || "")).some((c) => GATED_SIGNAL.test(c))) return true;
 	const hidden = [];
 	const raw = [];
 	for (const line of String(t).split("\n")) {
@@ -2717,7 +2753,7 @@ function hiddenCommand(f, t, depth = 0) {
 	// 끝 따옴표를 지운 줄은 명령 모양을 보고, 지우지 않은 줄은 spawn 호출(주석 처리된 subprocess.run([...]))을 본다.
 	// 숨은 줄 어디에든 에이전트·az 부르는 모양이 있으면(echo "DRY RUN: agy -p …", echo + agy …) 명령이다(설계 검수 26회차 3번).
 	if (hidden.some((u) => hiddenLineIsCommand(u) || GATED_CALL.test(u))) return true;
-	if (spawnedCommands(raw.join("\n"), /\.py$/i.test(f || "")).some((c) => GATED_SIGNAL.test(c))) return true;
+	if (spawnedCommands(raw.join("\n"), /\.py$/i.test(f || ""), process.cwd(), /\.(?:php|rb|pl)$/i.test(f || "")).some((c) => GATED_SIGNAL.test(c))) return true;
 	// 숨은 줄이 로컬 스크립트를 부르면(# ./steps/02-agent.sh) 그 스크립트 글을 본다. 두 단계까지만 따라간다.
 	if (depth < 2 && f) {
 		for (const u of hidden) {
@@ -3261,7 +3297,7 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 						}
 						if (typeof pText === "string" && pText && !existingTexts.has(pText)) {
 							existingTexts.add(pText);
-							preloadExtras.push({ text: pText, py: !!interp.py || /\.py$/i.test(pPath || p.file) });
+							preloadExtras.push({ text: pText, py: !!interp.py || /\.py$/i.test(pPath || p.file), backtickExec: !!interp.backtickExec || /\.(?:php|rb|pl)$/i.test(pPath || p.file) });
 						}
 					}
 				}
@@ -3273,7 +3309,7 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 				if (depth >= 4) {
 					out.push({ argv: ["<depth-exceeded>"], assigns: [], dir, dirKnown, clause, opaque: "중첩 깊이가 한도를 넘음(depth >= 4)", raw: interp.extra.map((x) => x.text).join("\n") });
 				} else {
-					const more = interp.extra.flatMap((x) => spawnedCommands(x.text, !!x.py, dir)).join("\n");
+					const more = interp.extra.flatMap((x) => spawnedCommands(x.text, !!x.py, dir, !!interp.backtickExec || !!x.backtickExec)).join("\n");
 					if (more) out.push(...effectiveCommands(more, dir, depth + 1, `${root}\n${more}`, true, shellBodyState({...entry,bodyText:interp.extra.map(x=>x.text).join("\n")},"generated")));
 				}
 			}
@@ -3285,7 +3321,7 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 				} else {
 					// 셸 스크립트 파일 안은 분류기와 에이전트 관문이 따로 읽는다. 여기서는 같은 명령이 쓴 글과 해석기 프로그램만 편다.
 					if (interp) {
-						const spawned = spawnedCommands(programText, !!interp.py, dir).join("\n");
+						const spawned = spawnedCommands(programText, !!interp.py, dir, !!interp.backtickExec).join("\n");
 						if (spawned) out.push(...effectiveCommands(spawned, dir, depth + 1, `${root}\n${spawned}`, true, shellBodyState({...entry,bodyText:programText,generatedInline:interp.text !== undefined},"generated")));
 					} else if (swPath && written.has(swPath)) out.push(...effectiveCommands(programText, dir, depth + 1, `${root}\n${programText}`,false,shellBodyState(entry,/^(?:source|\.)$/.test(argv[0]) ? "source" : "file")));
 				}
@@ -4721,6 +4757,17 @@ function detectInterpreterDetachedWorker(argv, effectiveDetach, cwd, assigns = [
 		const hit = inspectCodeForDetachedWorker(interp.text, effectiveDetach, backtickExecLang);
 		if (hit) return hit;
 	}
+	const interpFiles = Array.isArray(interp?.files) && interp.files.length
+		? interp.files
+		: (interp?.file ? [interp.file] : []);
+	for (const fileSpec of interpFiles) {
+		const loaded = readSmallLocalScript(fileSpec, cwd);
+		if (loaded) {
+			const fileBacktick = backtickExecLang || /\.(?:php|rb|pl)$/i.test(loaded.resolved || fileSpec);
+			const hit = inspectCodeForDetachedWorker(loaded.text, effectiveDetach, fileBacktick);
+			if (hit) return hit;
+		}
+	}
 	const allPreloads = [...(interp?.preloads || []), ...envPreloads.preloads];
 	for (const preload of allPreloads) {
 		if (preload.text !== undefined) {
@@ -4958,8 +5005,9 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 		if (base === "doas") {
 			i++;
 			while (i < tokens.length && tokens[i].startsWith("-")) {
-				if (tokens[i] === "--") { i++; break; }
-				if (/^-(?:u|C)$/.test(tokens[i])) i += 2;
+				const f = tokens[i];
+				if (f === "--") { i++; break; }
+				if (/^-(?!-)[A-Za-z]*[uC]$/.test(f) && i + 1 < tokens.length) i += 2;
 				else i++;
 			}
 			continue;
@@ -5858,6 +5906,7 @@ module.exports = {
 	parseGnuTargetDirectoryArgs,
 	writtenPaths,
 	interpreterProgram,
+	spawnedCommands,
 	extractEnvPreloads,
 	gitClauseDirectory,
 	gitCommandDirectory,
