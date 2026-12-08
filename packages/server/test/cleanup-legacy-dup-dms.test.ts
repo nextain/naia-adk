@@ -229,4 +229,46 @@ describe('cleanupLegacyEmptyDuplicateDms startup migration', () => {
       raw.close();
     }
   });
+
+  it('does not re-create legacy dm:<reader>:<role> in channels() when an active hashed DM exists, while auto-creating for roles without one', () => {
+    const dbPath = createTempDbPath();
+    const store = openStore(dbPath);
+    const ts = 1_800_000_000_000;
+    const legacyJinaId = 'dm:luke:jina';
+    const hashedJinaId = 'dm:32364ae58e6f1664c66dfd71';
+
+    store.db.prepare(
+      'INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)',
+    ).run(legacyJinaId, 'luke · jina', 'dm', 'public', ts - 1000);
+    store.db.prepare(
+      'INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)',
+    ).run(hashedJinaId, 'luke · jina', 'dm', 'private', ts);
+    store.db.prepare(
+      'INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)',
+    ).run(hashedJinaId, 'luke', 'human', 'member', ts);
+    store.db.prepare(
+      'INSERT INTO channel_members(channel_id,member_id,member_kind,role,added_at) VALUES (?,?,?,?,?)',
+    ).run(hashedJinaId, 'jina', 'agent', 'member', ts);
+
+    expect(store.cleanupLegacyEmptyDuplicateDms()).toBe(1);
+    expect(store.db.prepare('SELECT id FROM channels WHERE id=?').get(legacyJinaId)).toBeUndefined();
+
+    const prevRoles = process.env.NAIA_MESSENGER_ROLES;
+    process.env.NAIA_MESSENGER_ROLES = 'jina,minho';
+    try {
+      const list = store.channels({ id: 'luke', kind: 'human' }) as Array<{ id: string; name: string }>;
+      const ids = list.map((c) => c.id);
+
+      expect(ids).toContain(hashedJinaId);
+      expect(ids).not.toContain(legacyJinaId);
+      expect(ids).toContain('dm:luke:minho');
+      expect(store.db.prepare('SELECT id FROM channels WHERE id=?').get(legacyJinaId)).toBeUndefined();
+      expect(store.db.prepare('SELECT id FROM channels WHERE id=?').get('dm:luke:minho')).toEqual({
+        id: 'dm:luke:minho',
+      });
+    } finally {
+      if (prevRoles === undefined) delete process.env.NAIA_MESSENGER_ROLES;
+      else process.env.NAIA_MESSENGER_ROLES = prevRoles;
+    }
+  });
 });

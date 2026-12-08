@@ -993,9 +993,16 @@ export class MessengerStore {
   channels(reader: MessengerAuthor) {
     const readerId = reader.id;
     if (reader.kind === 'human') {
+      const dmByNameStmt = this.db.prepare(
+        "SELECT id FROM channels WHERE kind = 'dm' AND deleted_at IS NULL AND name = ?",
+      );
       for (const role of messengerRoleIds()) {
+        const dmName = `${readerId} · ${role}`;
+        const hasActiveHashedDm = (dmByNameStmt.all(dmName) as Array<{ id: string }>)
+          .some((row) => MessengerStore.HASHED_DM_ID_RE.test(String(row.id)));
+        if (hasActiveHashedDm) continue;
         const id = `dm:${encodeURIComponent(readerId)}:${role}`;
-        this.db.prepare('INSERT OR IGNORE INTO channels(id,name,kind,created_at) VALUES (?,?,?,?)').run(id,`${readerId} · ${role}`,'dm',this.now());
+        this.db.prepare('INSERT OR IGNORE INTO channels(id,name,kind,created_at) VALUES (?,?,?,?)').run(id,dmName,'dm',this.now());
         this.db.prepare('INSERT OR IGNORE INTO channel_members(channel_id,member_id,member_kind) VALUES (?,?,?)').run(id,readerId,'human');
         this.db.prepare('INSERT OR IGNORE INTO channel_members(channel_id,member_id,member_kind) VALUES (?,?,?)').run(id,role,'agent');
       }
