@@ -1601,12 +1601,12 @@ function sedInPlace(argv) {
 const INTERP = /(?:^|\/)(?:node|nodejs|python(?:\d+(?:\.\d+)?)?|py|pypy(?:\d+(?:\.\d+)?)?|deno|bun|tsx|ts-node(?:-esm)?|perl|ruby|pwsh|powershell)(?:\.exe)?$/i;
 /** 해석기 이름에 맞는 인라인 코드 옵션. 한 글자 옵션을 묶어 쓴 꼴(-pe, -Bc, -uc, -ne)과 붙여 쓴 꼴(-uc"...", -we"...")도 받는다. */
 function codeFlag(head) {
-	if (/^python/.test(head)) return /^-[A-Za-z]*c$/;
+	if (/^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(head)) return /^-[A-Za-z]*c$/;
 	if (/^(?:node|nodejs|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head)) return /^(?:-[A-Za-z]*[ep]|--eval|--print)$/;
 	return /^-[A-Za-z]*[eE]$/;
 }
 function inlineCodeSpan(head, a, next) {
-	if (/^python/.test(head)) {
+	if (/^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(head)) {
 		if (/^-[A-Za-z]*c$/.test(a)) return { code: next ?? "", span: next !== undefined ? 2 : 1 };
 		const m = a.match(/^-([A-Za-z]*?)c(.+)$/);
 		return m ? { code: m[2], span: 1 } : null;
@@ -1690,7 +1690,7 @@ const RUBY_PERL_VALUE_FLAGS = new Set([
 	"--encoding", "--external-encoding", "--internal-encoding",
 ]);
 function interpValueFlags(head) {
-	if (/^python/.test(head)) return PYTHON_VALUE_FLAGS;
+	if (/^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(head)) return PYTHON_VALUE_FLAGS;
 	if (head === "deno") return DENO_VALUE_FLAGS;
 	if (head === "bun") return BUN_VALUE_FLAGS;
 	if (head === "ruby" || head === "perl") return RUBY_PERL_VALUE_FLAGS;
@@ -2409,7 +2409,7 @@ function programWords(argv, dir, root, dirKnown) {
 	for (let i = 1; i < argv.length; i++) {
 		const w = argv[i];
 		if (INTERP.test(w)) { sawInterp = true; interpHead = path.basename(w); continue; }
-		const py = /^python/.test(interpHead);
+		const py = /^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(interpHead);
 		if (sawInterp) {
 			const inline = inlineCodeArg(interpHead, w, argv[i + 1]);
 			if (inline !== null) {

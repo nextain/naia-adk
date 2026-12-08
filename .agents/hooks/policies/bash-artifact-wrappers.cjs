@@ -264,13 +264,18 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 				}
 			};
 			let scan = idx;
-			while (scan < tokens.length && tokens[scan].startsWith("-")) {
+			let firstPositional = -1;
+			while (scan < tokens.length) {
 				const f = tokens[scan];
 				if (f === "--") { scan++; break; }
-				const scriptShort = f.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
-				if (scriptShort || f === "--command") {
-					const val = (scriptShort && scriptShort[1]) ? scriptShort[1] : (scan + 1 < tokens.length ? tokens[scan + 1] : "");
-					const consumed = (scriptShort && scriptShort[1]) ? 1 : (scan + 1 < tokens.length ? 2 : 1);
+				if (!f.startsWith("-") || f === "-") {
+					if (firstPositional < 0) firstPositional = scan;
+					scan++;
+					continue;
+				}
+				if (f === "--command") {
+					const val = scan + 1 < tokens.length ? tokens[scan + 1] : "";
+					const consumed = scan + 1 < tokens.length ? 2 : 1;
 					if (val && !cmdStr) {
 						cmdStr = val;
 						cmdIdx = scan;
@@ -295,29 +300,62 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 					scan++;
 					continue;
 				}
-				if (/^(?:-T|--log-in|--log-out|--log-io|--log-timing|-I|-O|-B)$/.test(f) && scan + 1 < tokens.length) {
+				if (/^--(?:log-in|log-out|log-io|log-timing)$/.test(f) && scan + 1 < tokens.length) {
 					recordScriptOut(tokens[scan + 1]);
 					scan += 2;
 					continue;
 				}
-				const shortVal = f.match(/^-(?!-)[A-Za-z]*?([OTtIBEo])(.+)$/);
-				if (shortVal) {
-					if (shortVal[1] !== "E" && shortVal[1] !== "o") {
-						recordScriptOut(shortVal[2]);
+				if (/^--(?:echo|output-limit|logging-format)$/.test(f) && scan + 1 < tokens.length) {
+					scan += 2;
+					continue;
+				}
+				if (f.startsWith("--")) {
+					scan++;
+					continue;
+				}
+				// Walk bundled short options left-to-right per POSIX getopt so a 'c' inside
+				// an attached filename (-Ocache.log, -qOcache.log, -Tclock.log, -tclock.log,
+				// -Irec.log, -Brec.log) or attached value (-Ecache, -mclassic) is never
+				// mistaken for -c.
+				let advanced = 1;
+				for (let pos = 1; pos < f.length; pos++) {
+					const ch = f[pos];
+					if (ch === "c") {
+						const attached = f.slice(pos + 1);
+						const val = attached || (scan + 1 < tokens.length ? tokens[scan + 1] : "");
+						const consumed = attached ? 1 : (scan + 1 < tokens.length ? 2 : 1);
+						if (val && !cmdStr) {
+							cmdStr = val;
+							cmdIdx = scan;
+							cmdConsumed = consumed;
+						}
+						advanced = consumed;
+						break;
 					}
-					scan++;
-					continue;
+					if ("OTIB".includes(ch)) {
+						const attached = f.slice(pos + 1);
+						if (attached) {
+							recordScriptOut(attached);
+							advanced = 1;
+						} else if (scan + 1 < tokens.length) {
+							recordScriptOut(tokens[scan + 1]);
+							advanced = 2;
+						}
+						break;
+					}
+					if (ch === "t") {
+						const attached = f.slice(pos + 1);
+						if (attached) recordScriptOut(attached);
+						advanced = 1;
+						break;
+					}
+					if ("Eom".includes(ch)) {
+						const attached = f.slice(pos + 1);
+						advanced = attached ? 1 : (scan + 1 < tokens.length ? 2 : 1);
+						break;
+					}
 				}
-				if (/^-(?!-)[A-Za-z]*?[OTIB]$/.test(f) && scan + 1 < tokens.length) {
-					recordScriptOut(tokens[scan + 1]);
-					scan += 2;
-					continue;
-				}
-				if ((/^(?:-E|--echo|-o|--output-limit)$/.test(f) || /^-(?!-)[A-Za-z]*?[Eo]$/.test(f)) && scan + 1 < tokens.length) {
-					scan += 2;
-				} else {
-					scan++;
-				}
+				scan += advanced;
 			}
 			if (cmdStr && cmdIdx >= 0) {
 				if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
@@ -326,7 +364,7 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 				idx = cmdIdx;
 				expandedCmd = true;
 			} else {
-				idx = scan;
+				idx = firstPositional >= 0 ? firstPositional : scan;
 			}
 			if (expandedCmd) continue;
 			continue;
