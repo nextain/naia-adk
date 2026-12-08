@@ -624,22 +624,82 @@ export async function loadRoles(fetchFn: typeof fetch = fetch): Promise<MentionR
   return roles
 }
 
-function dmMatchesAssistantId(channel: Channel, assistantId: string): boolean {
+export function extractDmPeerId(
+  channel: Pick<Channel, "id" | "name">,
+  viewerId?: string | null,
+  roles?: readonly MentionRole[],
+): string {
+  const rawName = (channel.name ?? "").trim()
+  if (!rawName) return channel.id.trim()
+  const parts = rawName
+    .split(/\s*[·•]\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+  if (!parts.length) return channel.id.trim()
+  const resolveRole = (token: string): string | null => {
+    if (!roles?.length) return null
+    const lower = token.toLowerCase()
+    const match = roles.find(
+      (r) => r.id.trim().toLowerCase() === lower || r.label.trim().toLowerCase() === lower,
+    )
+    return match ? match.id : null
+  }
+  if (parts.length >= 2) {
+    const viewerLower = (viewerId ?? "").trim().toLowerCase()
+    const isViewer = (p: string): boolean => {
+      if (!viewerLower) return false
+      if (p.toLowerCase() === viewerLower) return true
+      const roleId = resolveRole(p)
+      return roleId !== null && roleId.toLowerCase() === viewerLower
+    }
+    if (viewerLower && parts.some(isViewer)) {
+      const other = parts.find((p) => !isViewer(p))
+      if (other) return resolveRole(other) ?? other
+    }
+    for (const part of parts) {
+      const roleId = resolveRole(part)
+      if (roleId) return roleId
+    }
+    return parts[1]
+  }
+  const single = parts[0] ?? rawName
+  return resolveRole(single) ?? single
+}
+
+function dmMatchesAssistantId(
+  channel: Channel,
+  assistantId: string,
+  viewerId?: string | null,
+  roles?: readonly MentionRole[],
+): boolean {
   const norm = assistantId.trim().toLowerCase()
   if (!norm) return false
   const idLower = channel.id.trim().toLowerCase()
+  if (idLower === norm) return true
+  const viewerLower = (viewerId ?? "").trim().toLowerCase()
+  if (viewerLower && viewerLower === norm) return false
   const nameLower = channel.name.trim().toLowerCase()
-  return (
-    idLower === norm ||
+  if (
     idLower === `dm:${norm}` ||
     idLower.endsWith(`:${norm}`) ||
     nameLower === norm
-  )
+  ) {
+    return true
+  }
+  const peerLower = extractDmPeerId(channel, viewerId, roles).trim().toLowerCase()
+  if (peerLower === norm) return true
+  const tokens = nameLower
+    .split(/\s*[·•]\s*/)
+    .map((p) => p.trim())
+    .filter((p) => Boolean(p) && p !== viewerLower)
+  return tokens.includes(norm)
 }
 
 export function partitionSidebarDms(
   dmChannels: readonly Channel[],
   pinnedAssistantId: string | null | undefined,
+  viewerId?: string | null,
+  roles?: readonly MentionRole[],
 ): { pinnedDm: Channel | null; otherDms: Channel[] } {
   const target = (pinnedAssistantId ?? "").trim()
   if (!target) {
@@ -648,7 +708,7 @@ export function partitionSidebarDms(
   let pinnedDm: Channel | null = null
   const otherDms: Channel[] = []
   for (const ch of dmChannels) {
-    if (!pinnedDm && dmMatchesAssistantId(ch, target)) {
+    if (!pinnedDm && dmMatchesAssistantId(ch, target, viewerId, roles)) {
       pinnedDm = ch
     } else {
       otherDms.push(ch)

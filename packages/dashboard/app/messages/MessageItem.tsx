@@ -169,11 +169,18 @@ export function ActorAvatar({
   id: string
   kind: "human" | "agent"
   avatar?: MessengerAvatar | null
-  size?: "sm" | "md" | "lg"
+  size?: "sm" | "md" | "lg" | "xl"
   testId?: string
 }) {
   const label = authorLabel(id).slice(0, 1)
-  const sizeClass = size === "sm" ? "w-5 h-5 text-[11px]" : size === "lg" ? "w-12 h-12 text-lg" : "w-8 h-8 text-sm"
+  const sizeClass =
+    size === "sm"
+      ? "w-5 h-5 text-[11px]"
+      : size === "lg"
+        ? "w-12 h-12 text-lg"
+        : size === "xl"
+          ? "w-20 h-20 text-2xl"
+          : "w-8 h-8 text-sm"
   const colorClass =
     kind === "agent"
       ? "bg-sky-950 text-sky-300 border border-sky-800/70"
@@ -187,7 +194,19 @@ export function ActorAvatar({
       {avatar?.image_url ? (
         <img src={avatar.image_url} alt="" className="w-full h-full object-cover" />
       ) : avatar?.emoji ? (
-        <span className={size === "sm" ? "text-xs leading-none" : size === "lg" ? "text-2xl leading-none" : "text-base leading-none"}>{avatar.emoji}</span>
+        <span
+          className={
+            size === "sm"
+              ? "text-xs leading-none"
+              : size === "lg"
+                ? "text-2xl leading-none"
+                : size === "xl"
+                  ? "text-4xl leading-none"
+                  : "text-base leading-none"
+          }
+        >
+          {avatar.emoji}
+        </span>
       ) : (
         label
       )}
@@ -773,15 +792,15 @@ function MessageItemImpl({
             <div
               role="dialog"
               data-testid="actor-profile-popover"
-              className="absolute left-0 top-10 z-30 w-64 rounded-lg border border-neutral-700 bg-neutral-950 p-3 shadow-2xl"
+              className="absolute left-0 top-10 z-30 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-neutral-700 bg-neutral-950 p-4 shadow-2xl"
             >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <ActorAvatar id={message.author_id} kind={message.author_kind} avatar={avatar} size="lg" />
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <ActorAvatar id={message.author_id} kind={message.author_kind} avatar={avatar} size="xl" />
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold text-neutral-100">{messageAuthorLabel(message)}</div>
-                    <div className="truncate text-xs text-neutral-400">@{message.author_id}</div>
-                    <span className={`mt-1 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                    <div className="truncate text-base font-bold text-neutral-100">{messageAuthorLabel(message)}</div>
+                    <div className="truncate text-sm text-neutral-400">@{message.author_id}</div>
+                    <span className={`mt-1.5 inline-flex items-center rounded px-2 py-0.5 text-xs font-medium ${
                       message.author_kind === "agent"
                         ? "bg-sky-950/80 border border-sky-800/70 text-sky-300"
                         : "bg-neutral-800 border border-neutral-700 text-neutral-200"
