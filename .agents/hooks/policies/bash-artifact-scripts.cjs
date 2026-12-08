@@ -194,43 +194,50 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 				if (idx >= tokens.length) return null;
 				cmdToken = tokens[idx];
 				cmdBase = path.basename(cmdToken);
-				if (/^(?:uv|poetry|pipenv|pdm|npx|pnpx|bunx|pnpm|yarn)$/i.test(cmdBase)) continue;
+				if (/^(?:uv|poetry|pipenv|pdm|npx|pnpx|bunx|pnpm|yarn|npm)$/i.test(cmdBase)) continue;
 				if (isInterpreterName(cmdBase)) break;
 				return resolvePlaceholderScript(cmdToken, context);
 			}
 			break;
 		}
 
-		// Handle npx / pnpx / bunx / pnpm / yarn invoking tsx / ts-node / node / direct scripts / -c
-		if (/^(?:npx|pnpx|bunx|pnpm|yarn)$/i.test(cmdBase)) {
+		// Handle npx / pnpx / bunx / pnpm / yarn / npm exec invoking tsx / ts-node / node / direct scripts / -c
+		if (/^(?:npx|pnpx|bunx|pnpm|yarn|npm)$/i.test(cmdBase)) {
 			const isNpxLike = /^(?:npx|pnpx|bunx)$/i.test(cmdBase);
+			const isNpm = /^npm$/i.test(cmdBase);
 			let scan = idx + 1;
 			let callCmd = null;
 			let callFlag = "";
+			let npmExecSeen = !isNpm;
 			while (scan < tokens.length) {
 				const tok = tokens[scan];
 				if (tok === "--") {
 					scan++;
 					break;
 				}
-				if (isNpxLike && (tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && scan + 1 < tokens.length) {
+				if ((isNpxLike || isNpm) && (tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && scan + 1 < tokens.length) {
 					callCmd = tokens[scan + 1];
 					callFlag = tok;
 					scan += 2;
 					continue;
 				}
-				if (isNpxLike && tok.startsWith("--call=")) {
+				if ((isNpxLike || isNpm) && tok.startsWith("--call=")) {
 					callCmd = tok.slice("--call=".length);
 					callFlag = "--call=";
 					scan++;
 					continue;
 				}
-				if (tok === "exec" || tok === "dlx" || tok === "run" || tok === "-y" || tok === "--yes") {
+				if (isNpm && !npmExecSeen && (tok === "exec" || tok === "x")) {
+					npmExecSeen = true;
+					scan++;
+					continue;
+				}
+				if (!isNpm && (tok === "exec" || tok === "dlx" || tok === "run" || tok === "-y" || tok === "--yes")) {
 					scan++;
 					continue;
 				}
 				if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && scan + 1 < tokens.length) {
-					if (context) {
+					if (!isNpxLike && !isNpm && context) {
 						context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(tokens[scan + 1]));
 					}
 					scan += 2;
@@ -238,20 +245,20 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 				}
 				if (/^(?:--dir=|--cwd=)/.test(tok)) {
 					const dirVal = tok.slice(tok.indexOf("=") + 1);
-					if (dirVal && context) {
+					if (!isNpxLike && !isNpm && dirVal && context) {
 						context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(dirVal));
 					}
 					scan++;
 					continue;
 				}
 				if (/^-C.+$/.test(tok)) {
-					if (context) {
+					if (!isNpxLike && !isNpm && context) {
 						context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(tok.slice(2)));
 					}
 					scan++;
 					continue;
 				}
-				if (/^(?:-p|--package|-F|--filter|--shell)$/.test(tok) && scan + 1 < tokens.length) {
+				if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|-F|--filter|--shell)$/.test(tok) && scan + 1 < tokens.length) {
 					scan += 2;
 					continue;
 				}
@@ -263,6 +270,7 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 			}
 			effectiveCwd = (context && context.effectiveCwd) || effectiveCwd;
 			runCwd = effectiveCwd;
+			if (isNpm && !npmExecSeen) break;
 			if (callCmd !== null) {
 				return { inlineCommand: callCmd, inlineCode: `${cmdBase} ${callFlag}` };
 			}
@@ -273,7 +281,7 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 				if (idx >= tokens.length) return null;
 				cmdToken = tokens[idx];
 				cmdBase = path.basename(cmdToken);
-				if (/^(?:uv|poetry|pipenv|pdm|npx|pnpx|bunx|pnpm|yarn)$/i.test(cmdBase)) continue;
+				if (/^(?:uv|poetry|pipenv|pdm|npx|pnpx|bunx|pnpm|yarn|npm)$/i.test(cmdBase)) continue;
 			}
 			break;
 		}

@@ -1268,22 +1268,185 @@ function parseDownloadOutputTargets(head, args) {
 	return targets;
 }
 
-const INLINE_SCRIPT_MUTATION_RE = /(?:\bopen\s*\(|(?:\(\s*)+\bopen\s*(?:\)\s*)+\()|=\s*(?:\(\s*)*open\b|\bopen\.__call__\b|\b(?:io\.)?FileIO\b|\b_io\b|\bfileinput\.(?:input|FileInput)\s*\([\s\S]*?\binplace\s*=\s*(?:True|1)\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bPathname\b|\breadpipe\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:copy|fopen|link|move_uploaded_file)\s*\(|\bSplFileObject\b|\bSplFileInfo\b|->\s*openFile\s*\(|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|symlink_to|hardlink_to|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir|link|symlink|truncate)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|pcntl_exec\s*\(|system\s*\(|exec\s*\(|__import__|importlib|runpy)\b|\bfrom\s+subprocess\s+import\b|\b__dict__\s*\[|\bfrom\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\bprocess\.(?:getBuiltinModule|binding)\b|=\s*(?:\(\s*)*require\b(?!\s*\()|\brequire\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|(?:\brequire\s*\(\s*['"`](?:node:)?fs(?:\/promises)?['"`]\s*\)|\bfrom\s+['"`](?:node:)?fs(?:\/promises)?['"`])[\s\S]*(?:\[|\bpromises\b)|\bimport\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
+const INLINE_SCRIPT_MUTATION_RE = /(?:(?<![.\w:])open\s*\(|(?<!\bFile)(?:\.|::)open\s*\(|(?:\(\s*)+\bopen\s*(?:\)\s*)+\()|=\s*(?:\(\s*)*open\b|\bopen\.__call__\b|\b(?:io\.)?FileIO\b|\b_io\b|\bfileinput\.(?:input|FileInput)\s*\([\s\S]*?\binplace\s*=\s*(?:True|1)\b|\bopen\s+(?:(?:my|our|local)\s*)?(?:\(\s*[\$@%\w]+\s*\)|[\$@%\w]+)\s*,\s*(?:['"][>+]|[\$@%\w]+)|\bsysopen\b|\bBun\.write\b|\bBun\.file\s*\([\s\S]*\.\s*(?:writer|delete|unlink)\b|\bPathname\b|\breadpipe\b|\bDeno\.(?:write|remove|mkdir|rename|copyFile|chmod|chown|truncate|symlink|link|open|create|Command)\b|\b(?:copy|fopen|link|move_uploaded_file)\s*\(|\bSplFileObject\b|\bSplFileInfo\b|->\s*openFile\s*\(|\b(?:writeFile|writeFileSync|writeTextFile|writeTextFileSync|appendFile|appendFileSync|createWriteStream|writeSync|write_text|write_bytes|writelines|symlink_to|hardlink_to|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|chmod|chmodSync|chown|chownSync|truncate|truncateSync|symlink|symlinkSync|linkSync|file_put_contents|fwrite|fputs|touch|rmtree|makedirs|set-content|add-content|clear-content|out-file|tee-object|new-item|remove-item|move-item|copy-item|rename-item|invoke-expression|invoke-command|invoke-webrequest|invoke-restmethod|start-process)\b|\[[^\]\s]+\]::|\b(?:os\.(?:system|popen|remove|unlink|rename|replace|chmod|chown|mkdir|makedirs|rmdir|link|symlink|truncate)|shutil\.|pathlib\.|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|pcntl_exec\s*\(|system\s*\(|exec\s*\(|__import__|importlib|runpy)\b|\bfrom\s+subprocess\s+import\b|\b__dict__\s*\[|\bfrom\s+(?:builtins|io|_io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|\bfrom\s+os\s+import\s+[^\n;#]*\b(?:open|replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|link|symlink|truncate|system|popen)\b|\bfrom\s+shutil\s+import\s+[^\n;#]*\b(?:copy|copy2|copyfile|copytree|move|rmtree)\b|\bimport\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b|\bprocess\.(?:getBuiltinModule|binding)\b|=\s*(?:\(\s*)*require\b(?!\s*\()|\brequire\s*\(\s*(?:[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|(?:\brequire\s*\(\s*['"`](?:node:)?fs(?:\/promises)?['"`]\s*\)|\bfrom\s+['"`](?:node:)?fs(?:\/promises)?['"`])[\s\S]*(?:\[|\bpromises\b)|\bimport\s*\(\s*(?:['"`](?:node:)?(?:fs(?:\/promises)?|child_process)['"`]|[^'"`\s)]|['"`][^'"`]*['"`]\s*(?!\)))|\bReflect\.(?:get|apply|construct)\s*\(|\bvars\s*\(\s*__builtins__\s*\)|\b__builtins__\s*\[|\bgetattr\s*\(|\bglobals\s*\(\s*\)\s*\[|(?:^|[\s'"`=:/\\])\.(?:agents|claude|codex|pi)(?:[\/\\'"`\s]|$)/i;
 const RUBY_UNQUOTED_MUTATION_RE = /(?:(?:::)|\b)File(?:\.|::)(?:write|binwrite|delete|unlink|rename|chmod|chown|truncate)\b|(?:(?:::)|\b)FileUtils(?:\.|::)(?:rm(?:_[rf]+|tree)?|remove(?:_dir|_entry(?:_secure)?|_file)?|rmdir|mv|move|cp(?:_r)?|copy(?:_entry|_file|_stream)?|install|ln(?:_sf?)?|symlink|link|mkdir(?:_p)?|mkpath|makedirs|touch|chmod(?:_R)?|chown(?:_R)?)\b|(?:(?:::)|\b)IO(?:\.|::)(?:write|binwrite|copy_stream|popen)\b|(?:(?:::)|\b)Open3(?:\.|::)(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)\b|(?:(?:::)|\b)(?:Kernel(?:\.|::)(?:spawn|system|exec)|(?:Process|PTY)(?:\.|::)spawn)\b/i;
 const RUBY_UNPAREN_EXEC_RE = /(?:^|[\s;|&({])(?:system|exec|spawn|readpipe)[ \t]+(?!\()[^\s;)}\]#]/i;
 const LOCAL_SCRIPT_EXEC_RE = /\b(?:os\.(?:system|popen)|subprocess\.|child_process|execSync|spawnSync|execFile|shell_exec|passthru|proc_open|popen\s*\(|pcntl_exec\s*\(|system\s*\(|exec\s*\(|readpipe(?:\s*\(|\s+['"]))|(?:(?:::)|\b)Open3(?:\.|::)(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|(?:(?:::)|\b)(?:Kernel(?:\.|::)(?:spawn|system|exec)|(?:Process|PTY)(?:\.|::)spawn)(?:\s*\(|\s+[^\s;)}\]#])|(?:(?:::)|\b)IO(?:\.|::)popen(?:\s*\(|\s+['"])/i;
 
-function stripQuotedStringBodies(code) {
+const RUBY_DELIM_PAIRS = { "(": ")", "[": "]", "{": "}", "<": ">" };
+
+function scanBalancedRubyInterp(src, startIdx) {
+	// startIdx points at '{' of '#{'
+	let depth = 1;
+	let i = startIdx + 1;
+	for (; i < src.length && depth > 0; i++) {
+		const ch = src[i];
+		if (ch === "\\" && i + 1 < src.length) { i++; continue; }
+		if (ch === "'" || ch === '"') {
+			const q = ch;
+			for (i++; i < src.length; i++) {
+				if (src[i] === "\\" && i + 1 < src.length) { i++; continue; }
+				if (q === '"' && src[i] === "#" && src[i + 1] === "{") {
+					const innerEnd = scanBalancedRubyInterp(src, i + 1);
+					i = innerEnd;
+					continue;
+				}
+				if (src[i] === q) break;
+			}
+			continue;
+		}
+		if (ch === "{") depth++;
+		else if (ch === "}") depth--;
+	}
+	return i - 1;
+}
+
+function scanRubyPercentLiteral(src, idx) {
+	if (src[idx] !== "%" || (idx > 0 && /[\w$]/.test(src[idx - 1]))) return null;
+	let type = "";
+	let delimPos = idx + 1;
+	if (delimPos < src.length && "qQrRwWiIsx".includes(src[delimPos])) {
+		type = src[delimPos];
+		delimPos++;
+	} else if (delimPos < src.length && RUBY_DELIM_PAIRS[src[delimPos]]) {
+		type = "";
+	} else {
+		return null;
+	}
+	if (delimPos >= src.length) return null;
+	const open = src[delimPos];
+	if (!RUBY_DELIM_PAIRS[open] && (!/[^\w\s\\]/.test(open) || open === "=")) return null;
+	const close = RUBY_DELIM_PAIRS[open] || open;
+	const paired = Boolean(RUBY_DELIM_PAIRS[open]);
+	const interpolates = type === "" || "QrWIx".includes(type);
+	const interps = [];
+	let depth = 1;
+	let j = delimPos + 1;
+	for (; j < src.length; j++) {
+		const ch = src[j];
+		if (ch === "\\" && j + 1 < src.length) { j++; continue; }
+		if (interpolates && ch === "#" && src[j + 1] === "{") {
+			const endBrace = scanBalancedRubyInterp(src, j + 1);
+			interps.push(src.slice(j + 2, endBrace));
+			j = endBrace;
+			continue;
+		}
+		if (paired && ch === open) { depth++; continue; }
+		if (ch === close) { if (--depth === 0) break; }
+	}
+	return { end: j < src.length ? j : src.length - 1, type, interps };
+}
+
+function scanRubyRegexLiteral(src, idx) {
+	if (src[idx] !== "/") return null;
+	const next = src[idx + 1];
+	if (!next || next === "/" || next === "*" || next === "=" || next === " " || next === "\t" || next === "\n" || next === "\r") return null;
+	if (idx > 0 && /[A-Za-z0-9_$\)\]]/.test(src[idx - 1])) return null;
+	let inClass = false;
+	for (let j = idx + 1; j < src.length; j++) {
+		const ch = src[j];
+		if (ch === "\n" || ch === "\r") return null;
+		if (ch === "\\" && j + 1 < src.length) { j++; continue; }
+		if (ch === "[") { inClass = true; continue; }
+		if (ch === "]") { inClass = false; continue; }
+		if (ch === "/" && !inClass) {
+			while (j + 1 < src.length && /[a-z]/i.test(src[j + 1])) j++;
+			return j;
+		}
+	}
+	return null;
+}
+
+function extractRubyInterpolations(code, depth = 0) {
+	if (depth > 5) return [];
+	const src = String(code || "");
+	const found = [];
+	for (let i = 0; i < src.length; i++) {
+		const ch = src[i];
+		if (ch === "#") {
+			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
+			continue;
+		}
+		if (ch === "%") {
+			const pct = scanRubyPercentLiteral(src, i);
+			if (pct) {
+				for (const expr of pct.interps) {
+					found.push(expr);
+					found.push(...extractRubyInterpolations(expr, depth + 1));
+				}
+				i = pct.end;
+				continue;
+			}
+		}
+		if (ch === "/") {
+			const reEnd = scanRubyRegexLiteral(src, i);
+			if (reEnd !== null) { i = reEnd; continue; }
+		}
+		if (ch === "'") {
+			for (i++; i < src.length; i++) {
+				if (src[i] === "\\" && i + 1 < src.length) { i++; continue; }
+				if (src[i] === "'") break;
+			}
+			continue;
+		}
+		if (ch === '"') {
+			for (i++; i < src.length; i++) {
+				if (src[i] === "\\" && i + 1 < src.length) { i++; continue; }
+				if (src[i] === "#" && src[i + 1] === "{") {
+					const endBrace = scanBalancedRubyInterp(src, i + 1);
+					const expr = src.slice(i + 2, endBrace);
+					found.push(expr);
+					found.push(...extractRubyInterpolations(expr, depth + 1));
+					i = endBrace;
+					continue;
+				}
+				if (src[i] === '"') break;
+			}
+		}
+	}
+	return found;
+}
+
+function stripQuotedStringBodies(code, depth = 0) {
 	const src = String(code || "");
 	let out = "";
 	for (let i = 0; i < src.length; i++) {
 		const ch = src[i];
+		if (ch === "%") {
+			const pct = scanRubyPercentLiteral(src, i);
+			if (pct) {
+				out += '""';
+				if (depth < 5 && pct.interps.length) {
+					for (const expr of pct.interps) out += " ; " + stripQuotedStringBodies(expr, depth + 1) + " ; ";
+				}
+				i = pct.end;
+				continue;
+			}
+		}
+		if (ch === "/") {
+			const reEnd = scanRubyRegexLiteral(src, i);
+			if (reEnd !== null) {
+				out += "//";
+				i = reEnd;
+				continue;
+			}
+		}
 		if (ch === "'" || ch === '"') {
 			const q = ch;
+			const interps = [];
 			out += q;
 			for (i++; i < src.length; i++) {
 				if (src[i] === "\\" && i + 1 < src.length) { i++; continue; }
+				if (q === '"' && src[i] === "#" && src[i + 1] === "{") {
+					const endBrace = scanBalancedRubyInterp(src, i + 1);
+					interps.push(src.slice(i + 2, endBrace));
+					i = endBrace;
+					continue;
+				}
 				if (src[i] === q) { out += q; break; }
+			}
+			if (depth < 5 && interps.length) {
+				for (const expr of interps) out += " ; " + stripQuotedStringBodies(expr, depth + 1) + " ; ";
 			}
 			continue;
 		}
@@ -1292,23 +1455,53 @@ function stripQuotedStringBodies(code) {
 	return out;
 }
 
-function hasRubyFileOpenWrite(code) {
+function isRubyPosInsideQuote(src, targetPos) {
+	for (let ci = 0; ci < targetPos && ci < src.length; ci++) {
+		const ch = src[ci];
+		if (ch === "#") {
+			while (ci + 1 < src.length && src[ci + 1] !== "\n" && src[ci + 1] !== "\r") ci++;
+			if (ci >= targetPos) return true;
+			continue;
+		}
+		if (ch === "%") {
+			const pct = scanRubyPercentLiteral(src, ci);
+			if (pct) {
+				if (targetPos <= pct.end) return true;
+				ci = pct.end;
+				continue;
+			}
+		}
+		if (ch === "/") {
+			const reEnd = scanRubyRegexLiteral(src, ci);
+			if (reEnd !== null) {
+				if (targetPos <= reEnd) return true;
+				ci = reEnd;
+				continue;
+			}
+		}
+		if (ch === "'" || ch === '"') {
+			const q = ch;
+			for (ci++; ci < src.length; ci++) {
+				if (src[ci] === "\\" && ci + 1 < src.length) { ci++; continue; }
+				if (src[ci] === q) break;
+			}
+			if (ci >= targetPos) return true;
+		}
+	}
+	return false;
+}
+
+function hasRubyFileOpenWrite(code, depth = 0) {
 	const src = String(code || "");
+	if (depth < 5) {
+		for (const expr of extractRubyInterpolations(src)) {
+			if (hasRubyFileOpenWrite(expr, depth + 1)) return true;
+		}
+	}
 	const re = /(?:(?:::)|\b)File(?:\.|::)(?:open|new)(?=\s*\(|\s+[^\s;)}\]#])/g;
 	let m;
 	while ((m = re.exec(src)) !== null) {
-		// Skip matches inside string literals
-		let q = "";
-		for (let ci = 0; ci < m.index; ci++) {
-			const ch = src[ci];
-			if (q) {
-				if (ch === "\\" && ci + 1 < m.index) { ci++; continue; }
-				if (ch === q) q = "";
-			} else if (ch === "'" || ch === '"') {
-				q = ch;
-			}
-		}
-		if (q) continue;
+		if (isRubyPosInsideQuote(src, m.index)) continue;
 		let pos = m.index + m[0].length;
 		while (pos < src.length && (src[pos] === " " || src[pos] === "\t")) pos++;
 		let argText = "";
@@ -1366,24 +1559,39 @@ function hasRubyFileOpenWrite(code) {
 		if (args.length < 2) continue;
 		const restArgs = args.slice(1).join(",");
 		if (/\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND|(?:File::(?:Constants::)?)?(?:WRONLY|RDWR|CREAT|TRUNC|APPEND))\b/.test(restArgs)) return true;
-		const arg1 = args[1].replace(/^(?:mode|flags)\s*:\s*/, "").trim();
-		const litM = arg1.match(/^(['"])([\s\S]*)\1$/);
-		if (litM) {
-			if (/[wax+c]/.test(litM[2])) return true;
-			continue;
+		const roConstRe = /^(?:(?:::)?File::(?:Constants::)?)?(?:RDONLY|BINARY|NONBLOCK|NOCTTY|SYNC|DSYNC|RSYNC)(?:\s*\|\s*(?:(?:::)?File::(?:Constants::)?)?(?:RDONLY|BINARY|NONBLOCK|NOCTTY|SYNC|DSYNC|RSYNC))*$/;
+		const roKwRe = /^(?:(?:encoding|external_encoding|internal_encoding|autoclose|binmode|textmode|newline|universal_newline|crlf_newline|cr_newline|invalid|undef|replace|fallback|xml|perm)\s*:|(?::(?:encoding|external_encoding|internal_encoding|autoclose|binmode|textmode|newline|universal_newline|crlf_newline|cr_newline|invalid|undef|replace|fallback|xml|perm)|['"](?:encoding|external_encoding|internal_encoding|autoclose|binmode|textmode|newline|universal_newline|crlf_newline|cr_newline|invalid|undef|replace|fallback|xml|perm)['"])\s*=>)/;
+		for (const rawArg of args.slice(1)) {
+			const trimmed = rawArg.trim();
+			if (!trimmed) continue;
+			const modeKwM = trimmed.match(/^(?:(?:mode|flags)\s*[:=]\s*|(?::(?:mode|flags)|['"](?:mode|flags)['"])\s*=>\s*)([\s\S]+)$/);
+			if (modeKwM) {
+				const val = modeKwM[1].trim();
+				const litM = val.match(/^(['"])([\s\S]*)\1$/);
+				if (litM) {
+					if (/[wax+c]/.test(litM[2])) return true;
+					continue;
+				}
+				if (roConstRe.test(val) || /^(?:true|false|null|nil|\d+)$/i.test(val)) continue;
+				return true;
+			}
+			if (roKwRe.test(trimmed)) continue;
+			const litM = trimmed.match(/^(['"])([\s\S]*)\1$/);
+			if (litM) {
+				if (/[wax+c]/.test(litM[2])) return true;
+				continue;
+			}
+			if (roConstRe.test(trimmed) || /^(?:true|false|null|nil|\d+)$/i.test(trimmed)) continue;
+			// Unresolved mode variable or expression -> fail closed
+			return true;
 		}
-		if (/^(?:(?:::)?File::(?:Constants::)?)?(?:RDONLY|BINARY|NONBLOCK|NOCTTY|SYNC|DSYNC|RSYNC)(?:\s*\|\s*(?:(?:::)?File::(?:Constants::)?)?(?:RDONLY|BINARY|NONBLOCK|NOCTTY|SYNC|DSYNC|RSYNC))*$/.test(arg1)) continue;
-		if (/^(?:encoding|external_encoding|internal_encoding|autoclose|binmode|textmode|newline|universal_newline|crlf_newline|cr_newline|invalid|undef|replace|fallback|xml|perm)\s*:/.test(args[1])) continue;
-		if (/^(?:true|false|null|nil|\d+)$/i.test(arg1)) continue;
-		// Unresolved mode variable or expression -> fail closed
-		return true;
 	}
 	return false;
 }
 const JS_FUNCTION_CTOR_RE = /(?:\bnew\s+)?(?:globalThis\s*\.\s*)?\bFunction\s*\(/;
 const POWERSHELL_MUTATION_ALIAS_RE = /(?:^|[\s;|&({])(?:ri|clc|sc|ac|iwr|irm|saps|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i;
 
-function hasUnquotedBacktick(code) {
+function hasUnquotedBacktick(code, depth = 0) {
 	const src = String(code || "");
 	for (let i = 0; i < src.length; i++) {
 		const ch = src[i];
@@ -1400,10 +1608,35 @@ function hasUnquotedBacktick(code) {
 			i = end < 0 ? src.length : end + 1;
 			continue;
 		}
+		if (ch === "%" && src[i + 1] === "x" && (i === 0 || !/[\w$]/.test(src[i - 1])) && i + 2 < src.length && /[^\w\s\\]/.test(src[i + 2])) {
+			return true;
+		}
+		if (ch === "%") {
+			const pct = scanRubyPercentLiteral(src, i);
+			if (pct) {
+				if (depth < 5) {
+					for (const expr of pct.interps) {
+						if (hasUnquotedBacktick(expr, depth + 1)) return true;
+					}
+				}
+				i = pct.end;
+				continue;
+			}
+		}
+		if (ch === "/") {
+			const reEnd = scanRubyRegexLiteral(src, i);
+			if (reEnd !== null) { i = reEnd; continue; }
+		}
 		if (ch === "'" || ch === '"') {
 			const q = ch;
 			for (i++; i < src.length; i++) {
 				if (src[i] === "\\" && i + 1 < src.length) { i++; continue; }
+				if (q === '"' && depth < 5 && src[i] === "#" && src[i + 1] === "{") {
+					const endBrace = scanBalancedRubyInterp(src, i + 1);
+					if (hasUnquotedBacktick(src.slice(i + 2, endBrace), depth + 1)) return true;
+					i = endBrace;
+					continue;
+				}
 				if (src[i] === q) break;
 			}
 			continue;
@@ -3019,7 +3252,7 @@ const WRAPPER_HEADS = new Set([
 	"command", "env", "chrt", "nice", "nohup", "stdbuf", "timeout", "ionice", "exec", "builtin", "time",
 	"setsid", "busybox", "toybox", "sudo", "doas", "flock", "xargs", "systemd-run",
 	"script", "watch", "daemonize", "start-stop-daemon", "taskset", "uv", "poetry",
-	"pipenv", "npx", "bunx", "pnpx", "pnpm", "yarn",
+	"pipenv", "npx", "bunx", "pnpx", "pnpm", "yarn", "npm",
 ]);
 const FAIL_CLOSED_LAUNCHERS = new Set(["tmux", "screen", "runuser"]);
 const SHELL_RESERVED_TOKENS = new Set([
@@ -3224,7 +3457,56 @@ function peelPackageRunner(head, args) {
 				idx += 1;
 				continue;
 			}
-			if (/^(?:-p|--package|--shell)$/.test(tok) && idx + 1 < args.length) {
+			if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(tok) && idx + 1 < args.length) {
+				idx += 2;
+				continue;
+			}
+			idx += 1;
+		}
+		if (callCmd !== null) {
+			return { rest: ["sh", "-c", callCmd], chdirs: peeledChdirs };
+		}
+		if (idx >= args.length || String(args[idx] || "").startsWith("@")) return null;
+		return { rest: args.slice(idx), chdirs: peeledChdirs };
+	}
+	if (head === "npm") {
+		let callCmd = null;
+		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
+			const tok = String(args[idx] || "");
+			if (tok === "--") return null;
+			if ((tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && idx + 1 < args.length) {
+				callCmd = String(args[idx + 1] || "");
+				idx += 2;
+				continue;
+			}
+			if (tok.startsWith("--call=")) {
+				callCmd = tok.slice("--call=".length);
+				idx += 1;
+				continue;
+			}
+			if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(tok) && idx + 1 < args.length) {
+				idx += 2;
+				continue;
+			}
+			idx += 1;
+		}
+		const sub = String(args[idx] || "");
+		if (sub !== "exec" && sub !== "x") return null;
+		idx += 1;
+		while (idx < args.length && String(args[idx] || "").startsWith("-")) {
+			const tok = String(args[idx] || "");
+			if (tok === "--") { idx += 1; break; }
+			if ((tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && idx + 1 < args.length) {
+				callCmd = String(args[idx + 1] || "");
+				idx += 2;
+				continue;
+			}
+			if (tok.startsWith("--call=")) {
+				callCmd = tok.slice("--call=".length);
+				idx += 1;
+				continue;
+			}
+			if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(tok) && idx + 1 < args.length) {
 				idx += 2;
 				continue;
 			}
@@ -3358,7 +3640,7 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 			rest = peeled.rest;
 			continue;
 		}
-		if (head === "npx" || head === "bunx" || head === "pnpx" || head === "pnpm" || head === "yarn" || head === "pipenv") {
+		if (head === "npx" || head === "bunx" || head === "pnpx" || head === "pnpm" || head === "yarn" || head === "pipenv" || head === "npm") {
 			const peeled = peelPackageRunner(head, rest.slice(1));
 			if (!peeled) { bareScript = true; break; }
 			if (Array.isArray(peeledHeads)) peeledHeads.push(head);

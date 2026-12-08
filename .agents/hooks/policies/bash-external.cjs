@@ -219,11 +219,48 @@ function collectAllClauses(command, baseCwd = "") {
 							callCmd = fl.slice("--call=".length);
 							continue;
 						}
-						if (/^(?:-p|--package|--shell)$/.test(fl) && k + 1 < toks.length) { k++; continue; }
+						if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(fl) && k + 1 < toks.length) { k++; continue; }
 					}
 					if (callCmd !== null) {
 						visit(callCmd, depth + 1, clauseChdirs);
 						break;
+					}
+					continue;
+				}
+				if (head === "npm") {
+					let callCmd = null;
+					let k = i + 1;
+					for (; k < toks.length && toks[k].startsWith("-"); k++) {
+						const fl = toks[k];
+						if (fl === "--") break;
+						if ((fl === "-c" || fl === "--call" || /^-(?!-)[A-Za-z]*c$/.test(fl)) && k + 1 < toks.length) {
+							callCmd = toks[++k];
+							continue;
+						}
+						if (fl.startsWith("--call=")) {
+							callCmd = fl.slice("--call=".length);
+							continue;
+						}
+						if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(fl) && k + 1 < toks.length) { k++; continue; }
+					}
+					if (k < toks.length && (toks[k] === "exec" || toks[k] === "x")) {
+						for (k++; k < toks.length && toks[k].startsWith("-"); k++) {
+							const fl = toks[k];
+							if (fl === "--") break;
+							if ((fl === "-c" || fl === "--call" || /^-(?!-)[A-Za-z]*c$/.test(fl)) && k + 1 < toks.length) {
+								callCmd = toks[++k];
+								continue;
+							}
+							if (fl.startsWith("--call=")) {
+								callCmd = fl.slice("--call=".length);
+								continue;
+							}
+							if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(fl) && k + 1 < toks.length) { k++; continue; }
+						}
+						if (callCmd !== null) {
+							visit(callCmd, depth + 1, clauseChdirs);
+							break;
+						}
 					}
 					continue;
 				}
@@ -663,7 +700,18 @@ function collectAllClauses(command, baseCwd = "") {
 								if (stopPy) break;
 								continue;
 							}
-							if (!fl.startsWith("-")) break;
+							if (/^\d*<<<$/.test(fl) && k + 1 < toks.length) { scriptPayloads.push(toks[++k]); continue; }
+							const pyGluedHere = fl.match(/^\d*<<<([\s\S]+)$/);
+							if (pyGluedHere) { scriptPayloads.push(pyGluedHere[1]); continue; }
+							if (/^\d*(?:<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(fl)) { k++; continue; }
+							if (/^\d*(?:<<-|<<|<>|<&|>&|>\||>>|>|<)/.test(fl)) continue;
+							if (!fl.startsWith("-")) {
+								if (scriptPayloads.length === 0) {
+									const body = readShellInputFile(fl, clauseChdirs, baseCwd);
+									if (body) scriptPayloads.push(body);
+								}
+								break;
+							}
 						} else if (/^php(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head)) {
 							if (/^--(?:run|process-begin|process-code|process-end)$/.test(fl) && k + 1 < toks.length) {
 								scriptPayloads.push(toks[++k]);
@@ -755,37 +803,84 @@ function collectAllClauses(command, baseCwd = "") {
 								break;
 							}
 						} else {
-							if (head === "deno" && fl === "eval") {
+							if (/^\d*<<<$/.test(fl) && k + 1 < toks.length) { scriptPayloads.push(toks[++k]); continue; }
+							const othGluedHere = fl.match(/^\d*<<<([\s\S]+)$/);
+							if (othGluedHere) { scriptPayloads.push(othGluedHere[1]); continue; }
+							if (/^\d*(?:<<-|<<|<>|<&|>&|>\||>>|>|<)$/.test(fl)) { k++; continue; }
+							if (/^\d*(?:<<-|<<|<>|<&|>&|>\||>>|>|<)/.test(fl)) continue;
+							if (head === "deno" && (fl === "eval" || fl === "run")) {
 								let evalIdx = k + 1;
 								while (evalIdx < toks.length) {
 									const evTok = toks[evalIdx];
 									if (evTok === "--") { evalIdx += 1; break; }
 									if (!/^--?[a-zA-Z]/.test(evTok)) break;
-									if (/^(?:--ext|--import-map|--config|-c|--lock|--preload|--conditions|--env-file|--location|--cert|--seed|--log-level|-L|--v8-flags)$/.test(evTok) && evalIdx + 1 < toks.length) {
+									if (/^(?:--ext|--import-map|--config|-c|--lock|--preload|--conditions|--env-file|--location|--cert|--seed|--log-level|-L|--v8-flags|--permission-set|-P)$/.test(evTok) && evalIdx + 1 < toks.length) {
 										evalIdx += 2;
 									} else {
 										evalIdx += 1;
 									}
 								}
-								if (evalIdx < toks.length) scriptPayloads.push(toks[evalIdx]);
+								if (evalIdx < toks.length) {
+									if (fl === "eval") scriptPayloads.push(toks[evalIdx]);
+									else {
+										const body = readShellInputFile(toks[evalIdx], clauseChdirs, baseCwd);
+										if (body) scriptPayloads.push(body);
+									}
+								}
 								break;
 							}
 							const isPerl = /^perl(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head);
-							if ((/^(?:-e|-E|-r|-R|-p|--eval|--print)$/.test(fl) || (isPerl ? /^-(?!-)[A-Za-z0-9]*[eE]$/ : /^-(?!-)[A-Za-z]*[eE]$/).test(fl)) && k + 1 < toks.length) {
+							const isRubyHead = /^ruby(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head);
+							const isBunHead = /^bun(?:\.exe)?$/i.test(head);
+							if (isPerl || isRubyHead) {
+								if (/^--(?:encoding|external-encoding|internal-encoding)$/.test(fl) && k + 1 < toks.length) { k++; continue; }
+								if (fl.startsWith("--")) continue;
+								if (fl.startsWith("-") && fl.length > 1) {
+									for (let pos = 1; pos < fl.length; pos++) {
+										const ch = fl[pos];
+										if (ch === "e" || (isPerl && ch === "E")) {
+											const attached = fl.slice(pos + 1);
+											if (attached) scriptPayloads.push(attached);
+											else if (k + 1 < toks.length) scriptPayloads.push(toks[++k]);
+											break;
+										}
+										if ((isRubyHead ? "EIrCFKx" : "IMmDxC").includes(ch)) {
+											if (pos + 1 >= fl.length && k + 1 < toks.length) k++;
+											break;
+										}
+									}
+									continue;
+								}
+								if (scriptPayloads.length === 0) {
+									const body = readShellInputFile(fl, clauseChdirs, baseCwd);
+									if (body) scriptPayloads.push(body);
+									break;
+								}
+								continue;
+							}
+							if (isBunHead && fl === "run") continue;
+							if (isBunHead && /^(?:--config|-c|--cwd|--env-file|--preload|-r|--conditions|--tsconfig-override|--define|-d|--loader|--port|--user-agent|--origin)$/.test(fl) && k + 1 < toks.length) { k++; continue; }
+							if (!isBunHead && /^(?:-r|--require|--import|--loader|--experimental-loader|--conditions|-C|--env-file|--env-file-if-exists|--redirect-warnings|--diagnostic-dir|--title|--unhandled-rejections|--max-http-header-size|--input-type|--openssl-config|--inspect-port|--tsconfig|-P|--project)$/.test(fl) && k + 1 < toks.length) { k++; continue; }
+							if (/^(?:-e|-p|--eval|--print)$/.test(fl) && k + 1 < toks.length) {
 								scriptPayloads.push(toks[++k]);
 								continue;
 							}
-							const attM = fl.match(isPerl ? /^-(?!-)(?:[A-Za-z0-9]*[eE]|r|R|p)([\s\S]+)$/ : /^-(?!-)(?:[A-Za-z]*[eE]|r|R|p)([\s\S]+)$/);
-							if (attM && !fl.startsWith("--")) { scriptPayloads.push(attM[1]); continue; }
+							if (fl.startsWith("--eval=")) { scriptPayloads.push(fl.slice("--eval=".length)); continue; }
+							if (fl.startsWith("--print=")) { scriptPayloads.push(fl.slice("--print=".length)); continue; }
+							const attM = fl.match(/^-(?!-)[A-Za-df-oq-z]*[ep]([\s\S]*)$/);
+							if (attM && !fl.startsWith("--")) {
+								if (attM[1]) scriptPayloads.push(attM[1]);
+								else if (k + 1 < toks.length) scriptPayloads.push(toks[++k]);
+								continue;
+							}
+							if (!fl.startsWith("-")) {
+								if (scriptPayloads.length === 0) {
+									const body = readShellInputFile(fl, clauseChdirs, baseCwd);
+									if (body) scriptPayloads.push(body);
+								}
+								break;
+							}
 						}
-						if (fl.startsWith("--eval=")) { scriptPayloads.push(fl.slice("--eval=".length)); continue; }
-						if (fl.startsWith("--print=")) { scriptPayloads.push(fl.slice("--print=".length)); continue; }
-						if (/^\d*<<<$/.test(fl) && k + 1 < toks.length) {
-							scriptPayloads.push(toks[++k]);
-							continue;
-						}
-						const gluedHere = fl.match(/^\d*<<<([\s\S]+)$/);
-						if (gluedHere) scriptPayloads.push(gluedHere[1]);
 					}
 					const interpRedirSlice = toks.slice(i + 1);
 					if (Array.isArray(toks.quoted)) interpRedirSlice.quoted = toks.quoted.slice(i + 1);
@@ -805,9 +900,42 @@ function collectAllClauses(command, baseCwd = "") {
 							}
 						}
 					}
+					const isHashCommentLang = /^(?:py(?:thon|py)?|ruby|perl|php)/i.test(head);
+					const stripComments = (srcStr) => {
+						const s = String(srcStr || "");
+						let res = "";
+						let qc = "";
+						for (let ci = 0; ci < s.length; ci++) {
+							const ch = s[ci];
+							if (qc) {
+								res += ch;
+								if (ch === "\\" && ci + 1 < s.length) { res += s[++ci]; continue; }
+								if (ch === qc) qc = "";
+								continue;
+							}
+							if (ch === "'" || ch === '"' || ch === "`") { qc = ch; res += ch; continue; }
+							if (isHashCommentLang && ch === "#") {
+								while (ci < s.length && s[ci] !== "\n" && s[ci] !== "\r") ci++;
+								if (ci < s.length) res += s[ci];
+								continue;
+							}
+							if (!isHashCommentLang && ch === "/" && s[ci + 1] === "/") {
+								while (ci < s.length && s[ci] !== "\n" && s[ci] !== "\r") ci++;
+								if (ci < s.length) res += s[ci];
+								continue;
+							}
+							if (!isHashCommentLang && ch === "/" && s[ci + 1] === "*") {
+								const endC = s.indexOf("*/", ci + 2);
+								ci = endC < 0 ? s.length - 1 : endC + 1;
+								continue;
+							}
+							res += ch;
+						}
+						return res;
+					};
 					for (const rawCode of scriptPayloads) {
 						if (!rawCode) continue;
-						const code = foldSimpleStringConcats(rawCode);
+						const code = foldSimpleStringConcats(stripComments(rawCode));
 						const callWithArrayRe = /\b(?:execFileSync|execFile|spawnSync|spawn|fork|Deno\.Command)\s*\(\s*(?:'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)")\s*,\s*(?:\{[^}]*\bargs\s*:\s*)?\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")(?:\s*,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*"))*)\s*\]/g;
 						let cm;
 						while ((cm = callWithArrayRe.exec(code)) !== null) {
@@ -915,6 +1043,21 @@ function collectAllClauses(command, baseCwd = "") {
 										if (ch === "\n" || ch === "\r" || ch === ";" || ch === "#") break;
 									}
 									argText = code.slice(pos, endP);
+									// Trim trailing Ruby statement modifiers (if/unless/while/until/rescue) outside quotes
+									let mq = "";
+									for (let mi = 0; mi < argText.length; mi++) {
+										const mc = argText[mi];
+										if (mq) {
+											if (mc === "\\" && mi + 1 < argText.length) { mi++; continue; }
+											if (mc === mq) mq = "";
+											continue;
+										}
+										if (mc === "'" || mc === '"') { mq = mc; continue; }
+										if (/\s/.test(mc) && /^\s+(?:if|unless|while|until|rescue)\b/.test(argText.slice(mi))) {
+											argText = argText.slice(0, mi);
+											break;
+										}
+									}
 								}
 								const parts = argText.replace(/^\s*\[|\]\s*$/g, "").split(",");
 								for (const rawPart of parts) {

@@ -366,10 +366,35 @@ const UV_RUN_VALUE_OPTS = new Set([
 				const f = tokens[idx];
 				if (f === "--") { idx++; break; }
 				if (f === "-c" || f === "--call" || f.startsWith("--call=") || /^-(?!-)[A-Za-z]*c$/.test(f)) return "sh";
-				if (/^(?:-p|--package|--shell)$/.test(f) && idx + 1 < tokens.length) idx += 2;
+				if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(f) && idx + 1 < tokens.length) idx += 2;
 				else idx++;
 			}
 			continue;
+		}
+		if (head === "npm") {
+			let k = idx + 1;
+			let sawCall = false;
+			while (k < tokens.length && tokens[k].startsWith("-")) {
+				const f = tokens[k];
+				if (f === "--") { k++; break; }
+				if (f === "-c" || f === "--call" || /^-(?!-)[A-Za-z]*c$/.test(f)) { sawCall = true; k += 2; continue; }
+				if (f.startsWith("--call=")) { sawCall = true; k++; continue; }
+				if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(f) && k + 1 < tokens.length) k += 2;
+				else k++;
+			}
+			if (k < tokens.length && (tokens[k] === "exec" || tokens[k] === "x")) {
+				idx = k + 1;
+				while (idx < tokens.length && tokens[idx].startsWith("-")) {
+					const f = tokens[idx];
+					if (f === "--") { idx++; break; }
+					if (f === "-c" || f === "--call" || f.startsWith("--call=") || /^-(?!-)[A-Za-z]*c$/.test(f)) return "sh";
+					if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(f) && idx + 1 < tokens.length) idx += 2;
+					else idx++;
+				}
+				if (sawCall) return "sh";
+				continue;
+			}
+			return head;
 		}
 		if (head === "pnpm" || head === "yarn" || head === "poetry" || head === "pipenv") {
 			let k = idx + 1;
@@ -809,7 +834,7 @@ function scanCommand(command, cwd, root, list, depth) {
 							wIdx++;
 							continue;
 						}
-						if (/^(?:-p|--package|--shell)$/.test(a) && wIdx + 1 < tokens.length) wIdx += 2;
+						if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(a) && wIdx + 1 < tokens.length) wIdx += 2;
 						else wIdx++;
 					}
 					if (callCmd !== null) {
@@ -818,6 +843,52 @@ function scanCommand(command, cwd, root, list, depth) {
 						break;
 					}
 					continue;
+				}
+				if (wh === "npm") {
+					let k = wIdx + 1;
+					let callCmd = null;
+					while (k < tokens.length && tokens[k].startsWith("-")) {
+						const a = tokens[k];
+						if (a === "--") { k++; break; }
+						if ((a === "-c" || a === "--call" || /^-(?!-)[A-Za-z]*c$/.test(a)) && k + 1 < tokens.length) {
+							callCmd = tokens[k + 1];
+							k += 2;
+							continue;
+						}
+						if (a.startsWith("--call=")) {
+							callCmd = a.slice("--call=".length);
+							k++;
+							continue;
+						}
+						if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(a) && k + 1 < tokens.length) k += 2;
+						else k++;
+					}
+					if (k < tokens.length && (tokens[k] === "exec" || tokens[k] === "x")) {
+						wIdx = k + 1;
+						while (wIdx < tokens.length && tokens[wIdx].startsWith("-")) {
+							const a = tokens[wIdx];
+							if (a === "--") { wIdx++; break; }
+							if ((a === "-c" || a === "--call" || /^-(?!-)[A-Za-z]*c$/.test(a)) && wIdx + 1 < tokens.length) {
+								callCmd = tokens[wIdx + 1];
+								wIdx += 2;
+								continue;
+							}
+							if (a.startsWith("--call=")) {
+								callCmd = a.slice("--call=".length);
+								wIdx++;
+								continue;
+							}
+							if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(a) && wIdx + 1 < tokens.length) wIdx += 2;
+							else wIdx++;
+						}
+						if (callCmd !== null) {
+							const hit = scanCommand(callCmd, segHere, root, list, depth + 1);
+							if (hit) return hit;
+							break;
+						}
+						continue;
+					}
+					break;
 				}
 				if (wh === "pnpm" || wh === "yarn" || wh === "poetry" || wh === "pipenv") {
 					let k = wIdx + 1;
