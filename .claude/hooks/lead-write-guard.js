@@ -356,7 +356,7 @@ function scriptWrites(text, opts = {}) {
 	for (const rawLine of stmts) {
 		const line = rawLine.trim();
 		if (!line || (!isJs && line.startsWith("#")) || line.startsWith("//")) continue;
-		if (!isJs && /\b(?:vars\s*\(\s*__builtins__\s*\)|__builtins__\s*\[|getattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|globals\s*\(\s*\)\s*\[|exec\s*\(|from\s+(?:builtins|io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|import\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b)/.test(line)) {
+		if (!isJs && (/\b(?:vars\s*\(\s*__builtins__\s*\)|__builtins__\s*\[|getattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|globals\s*\(\s*\)\s*\[|exec\s*\(|io\.FileIO\b|from\s+(?:builtins|io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|from\s+shutil\s+import\s+[^\n;#]*\b(?:rmtree|copy|copy2|copyfile|copytree|move)\b|from\s+os\s+import\s+[^\n;#]*\b(?:replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|system|popen)\b|import\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b)/.test(line) || /=\s*open\b/.test(line))) {
 			hasUnresolvedWrite = true;
 		}
 		if (isJs && /\bReflect\.(?:get|apply|construct)\s*\(/.test(line)) {
@@ -728,8 +728,8 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 	const dir = clause.dir;
 	const failClosedPath = dir || baseCwd;
 	const pushFailClosed = () => {
-		if (dir) t.push({ path: dir, wholeWorktreeRemove: false });
-		if (baseCwd && baseCwd !== dir) t.push({ path: baseCwd, wholeWorktreeRemove: false });
+		if (dir) t.push({ path: dir, wholeWorktreeRemove: false, unresolvedMutation: true });
+		if (baseCwd && baseCwd !== dir) t.push({ path: baseCwd, wholeWorktreeRemove: false, unresolvedMutation: true });
 	};
 	const isPipedXargs = Boolean(clause.piped || (Array.isArray(clause.clause) && path.basename(clause.clause[0] || "") === "xargs"));
 	const abs = (w) => resolvePathWord(w, dir, command, clause.dirKnown) || (path.isAbsolute(w) ? w : clause.dirKnown === false ? null : path.resolve(dir, w));
@@ -999,8 +999,13 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 	if (interp) {
 		if (interp.ps) {
 			let psBody = interp.text || "";
-			if (interp.file) psBody = readScriptBody(interp.file) || "";
-			if (interp.opaque || /\b(?:set-content|add-content|out-file|remove-item|clear-content|new-item|move-item|copy-item|rename-item|tee-object|invoke-expression|invoke-command|start-process)\b|(?:^|[\s;|&({])(?:ri|clc|sc|ac|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i.test(psBody)) {
+			let psMissingFile = false;
+			if (interp.file) {
+				const loaded = readScriptBody(interp.file);
+				if (loaded === null) psMissingFile = true;
+				else psBody = loaded;
+			}
+			if (interp.opaque || psMissingFile || /\[[^\]\s]+\]::|\b(?:set-content|add-content|out-file|remove-item|clear-content|new-item|move-item|copy-item|rename-item|tee-object|invoke-expression|invoke-command|start-process)\b|(?:^|[\s;|&({])(?:ri|clc|sc|ac|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i.test(psBody)) {
 				pushFailClosed();
 			}
 		} else {
@@ -1128,6 +1133,9 @@ function main() {
 		}
 	}
 	for (const target of targets) {
+		if (target.unresolvedMutation) {
+			block(`[3층 쓰기 막기] 대상 경로를 확정할 수 없는 쓰기/스크립트 명령은 차단합니다 (${target.path || cwd}). 허용된 경로에 명시적으로 쓰거나 워커에 위임하세요.`, { role: lead.role, session_id: data.session_id, tool, rule: "unresolved-mutation", target: target.path || cwd });
+		}
 		const r = guard.classify(target.path, lead, target.wholeWorktreeRemove ? { wholeWorktreeRemove: true } : undefined);
 		if (r.ok && r.exception) guard.audit({ event: "exception-used", exception_id: r.exception, role: lead.role, session_id: data.session_id, tool, target: target.path });
 		if (!r.ok) block(guideMessage(target.path, r.rule, lead), { role: lead.role, session_id: data.session_id, tool, rule: r.rule, target: target.path });

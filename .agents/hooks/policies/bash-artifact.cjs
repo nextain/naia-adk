@@ -125,8 +125,15 @@ function uncommittedArtifact(command, data, opts, depth = 0) {
 			}
 		}
 
-		const wrapperCtx = { extraCommands: [] };
+		const wrapperCtx = { extraCommands: [], wrapperOutputs: [] };
 		skipLeadingCommandWrappers([...tokens], 0, wrapperCtx);
+		for (const outTok of wrapperCtx.wrapperOutputs) {
+			const matched = matchArtifactToken(outTok, artifactExts);
+			if (matched) {
+				segArtifacts.push(matched);
+				allArtifacts.push(matched);
+			}
+		}
 		for (const extraCmd of wrapperCtx.extraCommands) {
 			const nested = uncommittedArtifact(extraCmd, { ...(data || {}), cwd: effectiveCwd }, opts, depth + 1);
 			if (nested) return nested;

@@ -375,7 +375,7 @@ function statementHasMutatingOutputOrGitFlag(statement) {
 				gitSub = low;
 				continue;
 			}
-			if (low === "--ext-diff" || low === "--textconv") return true;
+			if (low === "--ext-diff" || low === "--textconv" || low === "--no-index") return true;
 			if (low.startsWith("-o") && low.length > 2 && !low.startsWith("--")) return true;
 			if (gitSub === "branch" && (/^-(?:d|D|m|M|c|C|f)$/.test(tok) || /^(?:--delete|--move|--copy|--force|--set-upstream-to|--unset-upstream)(?:=|$)/.test(low))) {
 				return true;

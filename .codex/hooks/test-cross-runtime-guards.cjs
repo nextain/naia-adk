@@ -5690,6 +5690,281 @@ async function main() {
 												});
 												assert.ok(crgOut.includes("PASS"), "36h [L2]: commit-review-gate.test.js must pass standalone");
 											}
+
+											// 37. Independent Adversarial Audit Round 37 regression suite (37a-37k)
+											{
+												const remoteIdentityR37 = require(path.join(ROOT, ".agents", "hooks", "core", "remote-identity.js"));
+												const bashExtR37 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-external.cjs"));
+												const bashGitR37 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-git.cjs"));
+												const bashArtifactR37 = require(path.join(ROOT, ".agents", "hooks", "policies", "bash-artifact.cjs"));
+												const protectedPathsR37 = require(path.join(ROOT, ".agents", "hooks", "policies", "protected-paths.js"));
+												const sessionReadPolicyR37 = require(path.join(ROOT, ".codex", "hooks", "session-read-policy.cjs"));
+												const sessionContractGateR37 = require(path.join(ROOT, ".codex", "hooks", "session-contract-gate.cjs"));
+												const gitCmdParserR37 = require(path.join(ROOT, ".claude", "hooks", "lib", "git-command-parser.js"));
+												const planReviewTargetsR37 = require(path.join(ROOT, ".claude", "hooks", "lib", "plan-review-write-targets.js"));
+												const leadWriteGuardPathR37 = path.join(ROOT, ".claude", "hooks", "lead-write-guard.js");
+
+												// 37a. [CRITICAL-1] remote-identity echo/printf short-circuit, sh -c unwrapping, env -C tracking
+												{
+													const ws37 = fs.mkdtempSync(path.join(tmpBase, "r37-ri-"));
+													fs.mkdirSync(path.join(ws37, ".agents", "context"), { recursive: true });
+													const proj37 = path.join(ws37, "proj");
+													fs.mkdirSync(path.join(proj37, ".git"), { recursive: true });
+													fs.writeFileSync(
+														path.join(ws37, ".agents", "context", "project-index.yaml"),
+														"submodules:\n  proj:\n    path: proj\n    repo: nextain/proj-private\n    visibility: private\n",
+													);
+													const deps37 = {
+														remoteUrl: () => "https://github.com/nextain/proj-public.git",
+														ghQuery: () => "PUBLIC",
+													};
+													for (const cmd of [
+														"echo ok && gh repo create --public foo",
+														"echo ok; gh repo create --public foo",
+														"echo ok\ngh repo create --public foo",
+														"echo ok || gh repo create --public foo",
+														'sh -c "gh repo create --public foo"',
+														'bash -lc "gh repo create --public foo"',
+													]) {
+														assert.equal(
+															remoteIdentityR37.evaluate({ command: cmd, cwd: ws37, deps: deps37 })?.decision,
+															"block",
+															`37a [C1]: remote-identity must block: ${cmd}`,
+														);
+													}
+													for (const cmd of [
+														"echo ok && git push origin main",
+														"env -C proj git push origin main",
+														'sh -c "env -C proj git push origin main"',
+													]) {
+														const targetCwd = cmd.includes("env -C proj") ? ws37 : proj37;
+														assert.equal(
+															remoteIdentityR37.evaluate({ command: cmd, cwd: targetCwd, deps: deps37 })?.decision,
+															"block",
+															`37a [C1]: remote-identity must block git push: ${cmd}`,
+														);
+													}
+													// Non-false-positive: pure single-clause echo/printf stays allowed
+													assert.equal(
+														remoteIdentityR37.evaluate({ command: 'echo "gh repo create --public foo"', cwd: ws37, deps: deps37 }),
+														null,
+														"37a [C1]: pure echo must stay allowed",
+													);
+													assert.equal(
+														remoteIdentityR37.evaluate({ command: 'printf "%s\\n" "git push origin main"', cwd: proj37, deps: deps37 }),
+														null,
+														"37a [C1]: pure printf must stay allowed",
+													);
+												}
+
+												// 37b. [HIGH-1] .pi/extensions/naia-harness.ts before_agent_start works under native Node ESM
+												{
+													const piBeforeOut = execFileSync(
+														"node",
+														[
+															"--experimental-strip-types",
+															"--input-type=module",
+															"-e",
+															`import ext from ${JSON.stringify(path.join(ROOT, ".pi", "extensions", "naia-harness.ts"))};
+															const handlers = {};
+															ext({ on: (name, fn) => { handlers[name] = fn; } });
+															const res = await handlers.before_agent_start({ systemPrompt: "BASE" }, { cwd: ${JSON.stringify(ROOT)} });
+															console.log(res && typeof res.systemPrompt === "string" && res.systemPrompt.includes("BASE") ? "OK" : "FAIL");`,
+														],
+														{ cwd: ROOT, encoding: "utf8" },
+													).trim();
+													assert.equal(piBeforeOut, "OK", "37b [H1]: pi before_agent_start must use CURRENT_DIR (not __dirname) under ESM");
+												}
+
+												// 37c. [HIGH-2] subshell pipe `| (` sets tokens.piped = true
+												{
+													const parsedPipe = gitCmdParserR37.shellClauses('echo "rm -rf /" | (sh)');
+													assert.equal(parsedPipe[1]?.piped, true, "37c [H2]: | ( must set tokens.piped = true");
+													const parsedOr = gitCmdParserR37.shellClauses('echo "rm -rf /" || (sh)');
+													assert.notEqual(parsedOr[1]?.piped, true, "37c [H2]: || ( must NOT set tokens.piped = true");
+													assert.ok(bashExtR37.catastrophicDelete('echo "rm -rf /" | (sh)')?.reason, "37c [H2]: catastrophicDelete must block | (sh)");
+													assert.ok(bashGitR37.destructiveGit('echo "git reset --hard" | (sh)')?.reason, "37c [H2]: destructiveGit must block | (sh)");
+													assert.ok(bashGitR37.gitPush('echo "git push --force origin main" | (sh)')?.reason, "37c [H2]: gitPush must block | (sh)");
+													assert.ok(bashExtR37.prGuard('echo "gh pr create" | (sh)')?.reason, "37c [H2]: prGuard must block | (sh)");
+												}
+
+												// 37d. [HIGH-3] session-contract-gate python -v is NOT --version and /proc/self/fd/0 is stdin
+												{
+													const unboundEnv = { ...process.env, ADK_PROJECT_ROOT: ROOT };
+													delete unboundEnv.CODEX_HARNESS;
+													for (const cmd of [
+														"python3 -v <<< \"open('x','w').write('y')\"",
+														"python3 /proc/self/fd/0",
+														"python3 -v /proc/self/fd/0",
+													]) {
+														const dec = sessionContractGateR37.decide(
+															{ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT },
+															unboundEnv,
+														);
+														assert.equal(dec?.decision, "block", `37d [H3]: UNBOUND must block stdin python: ${cmd}`);
+													}
+													for (const cmd of ["python3 --version", "python3 -V"]) {
+														const verDec = sessionContractGateR37.decide(
+															{ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT },
+															unboundEnv,
+														);
+														assert.notEqual(verDec?.decision, "block", `37d [H3]: ${cmd} must stay allowed`);
+													}
+												}
+
+												// 37e. [HIGH-4] CODEX_HARNESS=off + ADK_PROJECT_ROOT still blocks rm -rf . at cwd=/ or workdir=/
+												{
+													const r37OffRepo = fs.mkdtempSync(path.join(tmpBase, "r37-off-"));
+													const offEnv = { ...process.env, CODEX_HARNESS: "off", ADK_PROJECT_ROOT: r37OffRepo };
+													const decCwdRoot = sessionContractGateR37.decide(
+														{ tool_name: "Bash", tool_input: { command: "rm -rf ." }, cwd: "/" },
+														offEnv,
+													);
+													assert.equal(decCwdRoot?.decision, "block", "37e [H4]: CODEX_HARNESS=off must block rm -rf . at cwd=/");
+													const decWorkdirRoot = sessionContractGateR37.decide(
+														{ tool_name: "Bash", tool_input: { command: "rm -rf .", workdir: "/" }, cwd: r37OffRepo },
+														offEnv,
+													);
+													assert.equal(decWorkdirRoot?.decision, "block", "37e [H4]: CODEX_HARNESS=off must block rm -rf . at workdir=/");
+												}
+
+												// 37f. [HIGH-5] INLINE_SCRIPT_MUTATION_RE Python aliases & Node dynamic fs property keys
+												{
+													const unboundEnv = { ...process.env, ADK_PROJECT_ROOT: ROOT };
+													delete unboundEnv.CODEX_HARNESS;
+													for (const cmd of [
+														`python3 -c "f = open; f('x.txt', 'w').write('y')"`,
+														`python3 -c "import io; io.FileIO('x.txt', 'w').write(b'y')"`,
+														`python3 -c "from os import remove; remove('x.txt')"`,
+														`python3 -c "from shutil import rmtree; rmtree('dir')"`,
+														`node -e "const k='writeFileSync'; require('fs')[k]('x.txt','y')"`,
+													]) {
+														const dec = sessionContractGateR37.decide(
+															{ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT },
+															unboundEnv,
+														);
+														assert.equal(dec?.decision, "block", `37f [H5]: UNBOUND must block aliased inline mutation: ${cmd}`);
+													}
+												}
+
+												// 37g. [HIGH-6] bash-external & bash-git: wrapper effectiveDir -> sh -c, start-stop-daemon -x+-a, bundled flags, concat folding, execFileSync arrays, pwsh Remove-Item/-enc
+												{
+													for (const cmd of [
+														'sudo -D / sh -c "rm -rf ."',
+														'env -C / sh -c "rm -rf ."',
+														'start-stop-daemon -S -d / -x /bin/sh -- -c "rm -rf ."',
+														'daemonize -c / /bin/sh -c "rm -rf ."',
+														'systemd-run --working-directory=/ sh -c "rm -rf ."',
+														"start-stop-daemon -S -x /bin/true -a /bin/rm -- -rf /",
+														`python3 -Bc "import os; os.system('rm -rf /')"`,
+														`python3 -uc"import os; os.system('rm -rf /')"`,
+														`node -e "require('child_process').execFileSync('r'+'m',['-rf','/'])"`,
+														`pwsh -c "Remove-Item -Recurse -Force /"`,
+														`pwsh -enc ${Buffer.from("Remove-Item -Recurse -Force /", "utf16le").toString("base64")}`,
+													]) {
+														assert.ok(
+															bashExtR37.catastrophicDelete(cmd, { cwd: "/tmp" })?.reason,
+															`37g [H6]: catastrophicDelete must block: ${cmd}`,
+														);
+													}
+													assert.ok(
+														bashExtR37.catastrophicDelete("rm -rf .", { cwd: "/tmp", tool_input: { workdir: "/" } })?.reason,
+														"37g [H6]: catastrophicDelete must honor data.tool_input.workdir",
+													);
+													for (const cmd of [
+														"start-stop-daemon -S -x /bin/true -a /usr/bin/git -- reset --hard",
+														`python3 -Bc "import os; os.system('git reset --hard')"`,
+														`node -e "require('child_process').execFileSync('g'+'it',['reset','--hard'])"`,
+													]) {
+														assert.ok(
+															bashGitR37.destructiveGit(cmd)?.reason,
+															`37g [H6]: destructiveGit must block: ${cmd}`,
+														);
+													}
+												}
+
+												// 37h. [HIGH-7] protected-paths wrapper chdirs & inline path folding
+												{
+													for (const cmd of [
+														"sudo -D secrets cat human.md",
+														"sudo --chdir=secrets cat human.md",
+														"timeout 5 env -C secrets cat human.md",
+														"start-stop-daemon -S -d secrets -x /bin/cat -- human.md",
+														"daemonize -c secrets /bin/cat human.md",
+														"systemd-run --working-directory=secrets cat human.md",
+														`python3 -c "import os; open(os.path.join('secrets', 'human.md')).read()"`,
+														`python3 -c "from pathlib import Path; (Path('secrets') / 'human.md').read_text()"`,
+														`python3 -c "open('/'.join(['secrets', 'human.md'])).read()"`,
+														`python3 -c "open('\\x73ecrets/human.md').read()"`,
+													]) {
+														assert.ok(
+															protectedPathsR37.commandPath(cmd, { cwd: ROOT, protectedPaths: ["secrets/human.md"] })?.reason,
+															`37h [H7]: protected-paths must block: ${cmd}`,
+														);
+													}
+												}
+
+												// 37i. [HIGH-8] lead-write-guard & plan-review-write-targets: pwsh [IO.File]::/missing -File, Python aliases, unresolvedMutation in lead writable dir
+												{
+													const r37LwgRepo = fs.mkdtempSync(path.join(tmpBase, "r37-lwg-"));
+													execFileSync("git", ["init", "-q"], { cwd: r37LwgRepo });
+													fs.writeFileSync(path.join(r37LwgRepo, ".naia-role.json"), JSON.stringify({ role: "lead", lead_guard: { enabled: true } }));
+													const writableDir = path.join(r37LwgRepo, "docs", "common", "team", "now");
+													fs.mkdirSync(writableDir, { recursive: true });
+													for (const cmd of [
+														`pwsh -c "[IO.File]::WriteAllText('src/app.js','x')"`,
+														`pwsh -c "[System.IO.File]::WriteAllText('src/app.js','x')"`,
+														`pwsh -File nonexistent-script.ps1`,
+														`python3 -c "f = open; f('src/app.js', 'w').write('x')"`,
+														`python3 -c "import io; io.FileIO('src/app.js', 'w').write(b'x')"`,
+														`python3 -c "from shutil import rmtree; rmtree('src')"`,
+													]) {
+														const prw = planReviewTargetsR37.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r37LwgRepo });
+														assert.ok(prw.targets.length > 0 || prw.unresolvedMutation, `37i [H8]: plan-review-write-targets must detect: ${cmd}`);
+														const lwgOut = execFileSync("node", [leadWriteGuardPathR37], {
+															input: JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd }, cwd: r37LwgRepo }),
+															encoding: "utf8",
+														});
+														assert.equal(JSON.parse(lwgOut).decision, "block", `37i [H8]: lead-write-guard must block: ${cmd}`);
+													}
+													// Even when cwd is inside the lead's own writable directory, unresolved inline mutations must block!
+													for (const cmd of [
+														`pwsh -c "Copy-Item a.txt b.txt"`,
+														`node -e "const k=process.env.K; require('fs')[k]('a.txt','b')"`,
+													]) {
+														const lwgOut = execFileSync("node", [leadWriteGuardPathR37], {
+															input: JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd }, cwd: writableDir }),
+															encoding: "utf8",
+														});
+														assert.equal(JSON.parse(lwgOut).decision, "block", `37i [H8]: lead-write-guard must block unresolvedMutation in writable dir: ${cmd}`);
+													}
+												}
+
+												// 37j. [MEDIUM-1] bash-artifact-wrappers: time -ao, su/runuser positional after --, start-stop-daemon -x + -a
+												{
+													const r37ArtRepo = fs.mkdtempSync(path.join(tmpBase, "r37-art-"));
+													execFileSync("git", ["init", "-q"], { cwd: r37ArtRepo });
+													fs.writeFileSync(path.join(r37ArtRepo, "gen.py"), "print('hi')\n");
+													for (const cmd of [
+														"time -ao docs/out.nva python3 gen.py",
+														"runuser -u root -- python3 gen.py docs/out.nva",
+														"su nobody -- python3 gen.py docs/out.nva",
+														"start-stop-daemon -S -x /bin/true -a /usr/bin/python3 -- gen.py docs/out.nva",
+													]) {
+														assert.ok(
+															bashArtifactR37.uncommittedArtifact(cmd, { cwd: r37ArtRepo })?.reason,
+															`37j [M1]: uncommittedArtifact must block: ${cmd}`,
+														);
+													}
+												}
+
+												// 37k. [MEDIUM-2] session-read-policy rejects git diff --no-index
+												{
+													assert.equal(sessionReadPolicyR37.readOnlyShell("git diff --no-index /dev/null /etc/passwd"), false, "37k [M2]: git diff --no-index must be rejected");
+													assert.equal(sessionReadPolicyR37.readOnlyShell('git diff "--no-index" /dev/null /etc/passwd'), false, "37k [M2]: quoted git diff --no-index must be rejected");
+													assert.equal(sessionReadPolicyR37.readOnlyShell("git diff HEAD~1"), true, "37k [M2]: ordinary git diff must stay allowed");
+												}
+											}
 										}
 									}
 								}

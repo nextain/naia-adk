@@ -256,7 +256,7 @@ function scriptWrites(text, opts = {}) {
 	for (const rawLine of stmts) {
 		const line = rawLine.trim();
 		if (!line || (!isJs && line.startsWith("#")) || line.startsWith("//")) continue;
-		if (!isJs && /\b(?:vars\s*\(\s*__builtins__\s*\)|__builtins__\s*\[|getattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|globals\s*\(\s*\)\s*\[|exec\s*\(|from\s+(?:builtins|io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|import\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b)/.test(line)) {
+		if (!isJs && (/\b(?:vars\s*\(\s*__builtins__\s*\)|__builtins__\s*\[|getattr\s*\(\s*(?:__builtins__|builtins|os|shutil|pathlib|subprocess|io)\b|globals\s*\(\s*\)\s*\[|exec\s*\(|io\.FileIO\b|from\s+(?:builtins|io|codecs|os|shutil|pathlib|subprocess)\s+import\s+[^\n;#]*\bas\b|from\s+shutil\s+import\s+[^\n;#]*\b(?:rmtree|copy|copy2|copyfile|copytree|move)\b|from\s+os\s+import\s+[^\n;#]*\b(?:replace|remove|unlink|rename|mkdir|makedirs|chmod|chown|rmdir|system|popen)\b|import\s+(?:os|shutil|pathlib|subprocess|ctypes)\s+as\b)/.test(line) || /=\s*open\b/.test(line))) {
 			hasUnresolvedWrite = true;
 		}
 		if (isJs && /\bReflect\.(?:get|apply|construct)\s*\(/.test(line)) {
@@ -958,8 +958,13 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 		if (interp) {
 			if (interp.ps) {
 				let psBody = interp.text || "";
-				if (interp.file) psBody = readScriptBody(interp.file) || "";
-				if (interp.opaque || /\b(?:set-content|add-content|out-file|remove-item|clear-content|new-item|move-item|copy-item|rename-item|tee-object|invoke-expression|invoke-command|start-process)\b|(?:^|[\s;|&({])(?:ri|clc|sc|ac|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i.test(psBody)) {
+				let psMissingFile = false;
+				if (interp.file) {
+					const loaded = readScriptBody(interp.file);
+					if (loaded === null) psMissingFile = true;
+					else psBody = loaded;
+				}
+				if (interp.opaque || psMissingFile || /\[[^\]\s]+\]::|\b(?:set-content|add-content|out-file|remove-item|clear-content|new-item|move-item|copy-item|rename-item|tee-object|invoke-expression|invoke-command|start-process)\b|(?:^|[\s;|&({])(?:ri|clc|sc|ac|ni|cpi|mi|rni|del|rm|erase|rd|rmdir|iex|icm|tee)(?=$|[\s;|&)}])|(?<![=-])>>?(?!\s*&)|(?:^|[\s;|&({])(?:&|\.)\s*(?:\(|["'$])/i.test(psBody)) {
 					t.push({ path: failClosedPath, wholeRepo: true });
 				}
 			} else {

@@ -39,26 +39,122 @@ function extractPipedPayload(clauses, cIdx) {
 	return null;
 }
 
+function foldSimpleStringConcats(code) {
+	let s = String(code || "");
+	let prev = "";
+	for (let pass = 0; pass < 6 && s !== prev; pass++) {
+		prev = s;
+		s = s.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*(?:\+\s*)?'([^'\\]*(?:\\.[^'\\]*)*)'/g, "'$1$2'");
+		s = s.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*(?:\+\s*)?"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"');
+		s = s.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*\+\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"');
+		s = s.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*\+\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1$2"');
+	}
+	return s;
+}
+
+function extractClauseWrapperChdirs(toks) {
+	const dirs = [];
+	for (let idx = 0; idx < toks.length; idx++) {
+		const h = path.basename(toks[idx] || "").toLowerCase();
+		if (h === "env") {
+			for (let k = idx + 1; k < toks.length; k++) {
+				const fl = toks[k];
+				if (fl === "--") break;
+				if ((fl === "-C" || fl === "--chdir") && k + 1 < toks.length) { dirs.push(toks[++k]); continue; }
+				if (fl.startsWith("-C") && fl.length > 2) { dirs.push(fl.slice(2)); continue; }
+				if (fl.startsWith("--chdir=")) { dirs.push(fl.slice("--chdir=".length)); continue; }
+				if (/^(?:-u|--unset|-S|--split-string|-a|--argv0)$/.test(fl)) { k++; continue; }
+				if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
+			}
+		} else if (h === "sudo") {
+			for (let k = idx + 1; k < toks.length; k++) {
+				const fl = toks[k];
+				if (fl === "--") break;
+				if ((fl === "-D" || fl === "--chdir") && k + 1 < toks.length) { dirs.push(toks[++k]); continue; }
+				if (fl.startsWith("-D") && fl.length > 2) { dirs.push(fl.slice(2)); continue; }
+				if (fl.startsWith("--chdir=")) { dirs.push(fl.slice("--chdir=".length)); continue; }
+				if (/^(?:-u|-g|-C|-h|-p|-r|-t|-T|-U|--user|--group|--close-from|--host|--prompt|--role|--type|--command-timeout|--other-user)$/.test(fl)) { k++; continue; }
+				if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
+			}
+		} else if (h === "daemonize") {
+			for (let k = idx + 1; k < toks.length; k++) {
+				const fl = toks[k];
+				if (fl === "--") break;
+				if (fl === "-c" && k + 1 < toks.length) { dirs.push(toks[++k]); continue; }
+				if (fl.startsWith("-c") && fl.length > 2) { dirs.push(fl.slice(2)); continue; }
+				if (/^(?:-e|-o|-p|-l|-u|-E)$/.test(fl)) { k++; continue; }
+				if (!fl.startsWith("-")) break;
+			}
+		} else if (h === "start-stop-daemon") {
+			for (let k = idx + 1; k < toks.length; k++) {
+				const fl = toks[k];
+				if (fl === "--") break;
+				if ((fl === "-d" || fl === "--chdir") && k + 1 < toks.length) { dirs.push(toks[++k]); continue; }
+				if (fl.startsWith("-d") && fl.length > 2) { dirs.push(fl.slice(2)); continue; }
+				if (fl.startsWith("--chdir=")) { dirs.push(fl.slice("--chdir=".length)); continue; }
+				if (/^(?:-x|-a|-p|-n|-u|-g|-c|-r|-N|-P|-I|-k|-O|-s|-R|--exec|--startas|--pidfile|--name|--user|--group|--chuid|--chroot|--nicelevel|--procsched|--iosched|--umask|--output|--signal|--retry)$/.test(fl)) { k++; continue; }
+			}
+		} else if (h === "systemd-run") {
+			for (let k = idx + 1; k < toks.length; k++) {
+				const fl = toks[k];
+				if (fl === "--") break;
+				if (fl === "--working-directory" && k + 1 < toks.length) { dirs.push(toks[++k]); continue; }
+				if (fl.startsWith("--working-directory=")) { dirs.push(fl.slice("--working-directory=".length)); continue; }
+				if ((fl === "-p" || fl === "--property") && k + 1 < toks.length) {
+					const prop = toks[++k];
+					if (prop.startsWith("WorkingDirectory=")) dirs.push(prop.slice("WorkingDirectory=".length));
+					continue;
+				}
+				if (fl.startsWith("--property=WorkingDirectory=")) { dirs.push(fl.slice("--property=WorkingDirectory=".length)); continue; }
+				if (/^(?:-E|-u|-g|-H|-M|--unit|--description|--slice|--setenv|--uid|--gid|--host|--machine|--on-active|--on-boot|--on-calendar|--nice)$/.test(fl)) { k++; continue; }
+				if (!fl.startsWith("-")) break;
+			}
+		}
+	}
+	return dirs;
+}
+
 function collectAllClauses(command) {
 	const out = [];
-	const visit = (src, depth) => {
+	const visit = (src, depth, inheritedChdirs = []) => {
 		if (!src) return;
 		if (depth > 4) {
 			out.push(["<depth-exceeded>"]);
 			return;
 		}
 		const clauses = shellClauses(src);
+		let localChdirs = [...inheritedChdirs];
+		const localDirStack = [];
 		for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 			const cl = clauses[cIdx];
 			const toks = stripGroupTokens(Array.from(cl).map((t) => String(t)).filter(Boolean));
-			if (toks.length) out.push(toks);
+			if (toks.length) {
+				toks.depth = depth;
+				if (localChdirs.length) toks.inheritedChdirs = [...localChdirs];
+				out.push(toks);
+			}
+			const firstHead = path.basename(toks[0] || "").toLowerCase();
+			if (depth > 0 && (firstHead === "cd" || firstHead === "pushd")) {
+				let target = "";
+				for (let k = 1; k < toks.length; k++) {
+					if (toks[k] === "--") { target = toks[k + 1] || ""; break; }
+					if (toks[k].startsWith("-") && toks[k] !== "-") continue;
+					target = toks[k];
+					break;
+				}
+				if (firstHead === "pushd") localDirStack.push([...localChdirs]);
+				if (target) localChdirs = [...localChdirs, target];
+			} else if (depth > 0 && firstHead === "popd" && localDirStack.length > 0) {
+				localChdirs = localDirStack.pop();
+			}
+			const clauseChdirs = [...localChdirs, ...extractClauseWrapperChdirs(toks)];
 			if (Array.isArray(cl.subs)) {
-				for (const sub of cl.subs) visit(sub, depth + 1);
+				for (const sub of cl.subs) visit(sub, depth + 1, clauseChdirs);
 			}
 			for (let i = 0; i < toks.length; i++) {
 				const head = path.basename(toks[i]).replace(/\.(?:exe|cmd)$/i, "").toLowerCase();
 				if (head === "eval" && i + 1 < toks.length) {
-					visit(toks.slice(i + 1).join(" "), depth + 1);
+					visit(toks.slice(i + 1).join(" "), depth + 1, clauseChdirs);
 					break;
 				}
 				if (head === "watch") {
@@ -77,13 +173,13 @@ function collectAllClauses(command) {
 					if (cmdTokens.length > 0) {
 						if (!watchExec) {
 							const joined = cmdTokens.join(" ");
-							visit(joined, depth + 1);
+							visit(joined, depth + 1, clauseChdirs);
 							if (cmdTokens.length > 1) {
 								const quoted = cmdTokens.map(shellQuoteTok).join(" ");
-								if (quoted !== joined) visit(quoted, depth + 1);
+								if (quoted !== joined) visit(quoted, depth + 1, clauseChdirs);
 							}
 						} else {
-							visit(cmdTokens.map(shellQuoteTok).join(" "), depth + 1);
+							visit(cmdTokens.map(shellQuoteTok).join(" "), depth + 1, clauseChdirs);
 						}
 					}
 					continue;
@@ -91,16 +187,23 @@ function collectAllClauses(command) {
 				if (head === "su" || head === "runuser") {
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
-						if (fl === "--") continue;
+						if (fl === "--") {
+							const rem = toks.slice(k + 1);
+							if (rem.length > 0 && !rem[0].startsWith("-")) {
+								visit(rem.map(shellQuoteTok).join(" "), depth + 1, clauseChdirs);
+								break;
+							}
+							continue;
+						}
 						const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 						if (shortC || fl === "--command" || fl === "--session-command") {
 							const cmdStr = (shortC && shortC[1]) ? shortC[1] : (k + 1 < toks.length ? toks[k + 1] : "");
-							if (cmdStr) visit(cmdStr, depth + 1);
+							if (cmdStr) visit(cmdStr, depth + 1, clauseChdirs);
 							break;
 						}
 						if (fl.startsWith("--command=") || fl.startsWith("--session-command=")) {
 							const cmdStr = fl.slice(fl.indexOf("=") + 1);
-							if (cmdStr) visit(cmdStr, depth + 1);
+							if (cmdStr) visit(cmdStr, depth + 1, clauseChdirs);
 							break;
 						}
 						if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(fl)) { k++; continue; }
@@ -109,6 +212,7 @@ function collectAllClauses(command) {
 				}
 				if (head === "start-stop-daemon") {
 					let execBin = "";
+					let startasBin = "";
 					let chdir = "";
 					let execArgs = [];
 					for (let k = i + 1; k < toks.length; k++) {
@@ -117,17 +221,21 @@ function collectAllClauses(command) {
 						if ((fl === "-x" || fl === "--exec") && k + 1 < toks.length) { execBin = toks[++k]; continue; }
 						if (fl.startsWith("--exec=")) { execBin = fl.slice("--exec=".length); continue; }
 						if (/^-x.+/.test(fl)) { execBin = fl.slice(2); continue; }
-						if ((fl === "-a" || fl === "--startas") && k + 1 < toks.length) { const v = toks[++k]; if (!execBin) execBin = v; continue; }
-						if (fl.startsWith("--startas=")) { if (!execBin) execBin = fl.slice("--startas=".length); continue; }
-						if (/^-a.+/.test(fl)) { if (!execBin) execBin = fl.slice(2); continue; }
+						if ((fl === "-a" || fl === "--startas") && k + 1 < toks.length) { startasBin = toks[++k]; continue; }
+						if (fl.startsWith("--startas=")) { startasBin = fl.slice("--startas=".length); continue; }
+						if (/^-a.+/.test(fl)) { startasBin = fl.slice(2); continue; }
 						if ((fl === "-d" || fl === "--chdir") && k + 1 < toks.length) { chdir = toks[++k]; continue; }
 						if (fl.startsWith("--chdir=")) { chdir = fl.slice("--chdir=".length); continue; }
 						if (/^-d.+/.test(fl)) { chdir = fl.slice(2); continue; }
 						if (/^(?:-p|-n|-u|-g|-c|-r|-N|-P|-I|-k|-O|-s|-R|--pidfile|--name|--user|--group|--chuid|--chroot|--nicelevel|--procsched|--iosched|--umask|--output|--signal|--retry)$/.test(fl)) { k++; continue; }
 					}
-					if (execBin) {
-						const innerToks = chdir ? ["env", "-C", chdir, execBin, ...execArgs] : [execBin, ...execArgs];
-						visit(innerToks.map(shellQuoteTok).join(" "), depth + 1);
+					const bins = [];
+					if (execBin) bins.push(execBin);
+					if (startasBin && startasBin !== execBin) bins.push(startasBin);
+					const ssdChdirs = chdir ? [...localChdirs, chdir] : clauseChdirs;
+					for (const bin of bins) {
+						const innerToks = [bin, ...execArgs];
+						visit(innerToks.map(shellQuoteTok).join(" "), depth + 1, ssdChdirs);
 					}
 					continue;
 				}
@@ -140,7 +248,7 @@ function collectAllClauses(command) {
 						else k++;
 					}
 					const sub = toks.slice(k);
-					if (sub.length > 0) visit(sub.map(shellQuoteTok).join(" "), depth + 1);
+					if (sub.length > 0) visit(sub.map(shellQuoteTok).join(" "), depth + 1, clauseChdirs);
 					continue;
 				}
 				if (head === "tmux") {
@@ -166,12 +274,12 @@ function collectAllClauses(command) {
 						const rem = toks.slice(k);
 						if (sub === "send-keys" || sub === "send") {
 							const keyWords = rem.filter((w) => !/^(?:Enter|C-m|C-j|KP_Enter)$/i.test(w));
-							if (keyWords.length) visit(keyWords.join(" "), depth + 1);
+							if (keyWords.length) visit(keyWords.join(" "), depth + 1, clauseChdirs);
 						} else if (rem.length === 1) {
-							visit(rem[0], depth + 1);
+							visit(rem[0], depth + 1, clauseChdirs);
 						} else if (rem.length > 1) {
-							visit(rem.map(shellQuoteTok).join(" "), depth + 1);
-							if (/\s/.test(rem[rem.length - 1])) visit(rem[rem.length - 1], depth + 1);
+							visit(rem.map(shellQuoteTok).join(" "), depth + 1, clauseChdirs);
+							if (/\s/.test(rem[rem.length - 1])) visit(rem[rem.length - 1], depth + 1, clauseChdirs);
 						}
 					}
 					continue;
@@ -198,9 +306,9 @@ function collectAllClauses(command) {
 							if (subCmd.length > 0) {
 								if (repl) {
 									const expanded = subCmd.map((t) => t.split(repl).join(pl));
-									visit(expanded.map(shellQuoteTok).join(" "), depth + 1);
+									visit(expanded.map(shellQuoteTok).join(" "), depth + 1, clauseChdirs);
 								} else {
-									visit(`${subCmd.map(shellQuoteTok).join(" ")} ${pl}`, depth + 1);
+									visit(`${subCmd.map(shellQuoteTok).join(" ")} ${pl}`, depth + 1, clauseChdirs);
 								}
 							}
 						}
@@ -215,7 +323,7 @@ function collectAllClauses(command) {
 						if (splitM) {
 							const inline = splitM[1] || splitM[2] || "";
 							const splitStr = inline || (k + 1 < toks.length ? toks[k + 1] : "");
-							if (splitStr) visit(splitStr, depth + 1);
+							if (splitStr) visit(splitStr, depth + 1, clauseChdirs);
 							break;
 						}
 						if (/^(?:-u|--unset|-C|--chdir|-a|--argv0)$/.test(fl)) { k++; continue; }
@@ -230,15 +338,15 @@ function collectAllClauses(command) {
 						const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 						if (shortC) {
 							const cmdStr = shortC[1] || (k + 1 < toks.length ? toks[k + 1] : "");
-							if (cmdStr) visit(cmdStr, depth + 1);
+							if (cmdStr) visit(cmdStr, depth + 1, clauseChdirs);
 							break;
 						}
 						if (fl === "--command" && k + 1 < toks.length) {
-							visit(toks[k + 1], depth + 1);
+							visit(toks[k + 1], depth + 1, clauseChdirs);
 							break;
 						}
 						if (fl.startsWith("--command=")) {
-							visit(fl.slice("--command=".length), depth + 1);
+							visit(fl.slice("--command=".length), depth + 1, clauseChdirs);
 							break;
 						}
 					}
@@ -251,15 +359,15 @@ function collectAllClauses(command) {
 						const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
 						if (shortC) {
 							const cmdStr = shortC[1] || (k + 1 < toks.length ? toks[k + 1] : "");
-							if (cmdStr) visit(cmdStr, depth + 1);
+							if (cmdStr) visit(cmdStr, depth + 1, clauseChdirs);
 							break;
 						}
 						if (fl === "--command" && k + 1 < toks.length) {
-							visit(toks[k + 1], depth + 1);
+							visit(toks[k + 1], depth + 1, clauseChdirs);
 							break;
 						}
 						if (fl.startsWith("--command=")) {
-							visit(fl.slice("--command=".length), depth + 1);
+							visit(fl.slice("--command=".length), depth + 1, clauseChdirs);
 							break;
 						}
 					}
@@ -271,18 +379,28 @@ function collectAllClauses(command) {
 						for (let k = i + 1; k < toks.length; k++) {
 							const fl = toks[k];
 							if (fl === "--") break;
-							if (/^(?:-[A-Za-z]*c[A-Za-z]*|--command|--execute|-command|-encodedcommand|\/c)$/i.test(fl)) {
+							if ((head === "pwsh" || head === "powershell") && /^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$/i.test(fl)) {
+								if (k + 1 < toks.length) {
+									try {
+										const decoded = Buffer.from(toks[k + 1], "base64").toString("utf16le");
+										if (decoded.trim()) visit(decoded, depth + 1, clauseChdirs);
+									} catch {}
+									foundInline = true;
+								}
+								break;
+							}
+							if (/^(?:-[A-Za-z]*c[A-Za-z]*|--command|--execute|-command|\/c)$/i.test(fl)) {
 								let start = k + 1;
 								while (start < toks.length && toks[start] === "--") start++;
 								if (start < toks.length) {
-									visit(toks.slice(start).join(" "), depth + 1);
+									visit(toks.slice(start).join(" "), depth + 1, clauseChdirs);
 									foundInline = true;
 								}
 								break;
 							}
 							const eqM = fl.match(/^--(?:command|execute)=(.+)$/i);
 							if (eqM) {
-								visit(eqM[1], depth + 1);
+								visit(eqM[1], depth + 1, clauseChdirs);
 								foundInline = true;
 								break;
 							}
@@ -291,35 +409,48 @@ function collectAllClauses(command) {
 					if (!foundInline) {
 						for (let k = i + 1; k < toks.length; k++) {
 							if (/^\d*<<<$/.test(toks[k]) && k + 1 < toks.length) {
-								visit(toks[++k], depth + 1);
+								visit(toks[++k], depth + 1, clauseChdirs);
 							} else {
 								const gluedHere = toks[k].match(/^\d*<<<([\s\S]+)$/);
-								if (gluedHere) visit(gluedHere[1], depth + 1);
+								if (gluedHere) visit(gluedHere[1], depth + 1, clauseChdirs);
 							}
 						}
 					}
 					if (!foundInline && Array.isArray(cl.heredocs) && cl.heredocs.length > 0) {
 						for (const hdBody of cl.heredocs) {
-							visit(String(hdBody || ""), depth + 1);
+							visit(String(hdBody || ""), depth + 1, clauseChdirs);
 						}
 					}
 					if (!foundInline && cIdx > 0 && cl.piped) {
 						const piped = extractPipedPayload(clauses, cIdx);
 						if (piped) {
-							if (piped.payload) visit(piped.payload, depth + 1);
+							if (piped.payload) visit(piped.payload, depth + 1, clauseChdirs);
 							if (piped.heredocs) {
-								for (const hdBody of piped.heredocs) visit(hdBody, depth + 1);
+								for (const hdBody of piped.heredocs) visit(hdBody, depth + 1, clauseChdirs);
 							}
 						}
 					}
 				} else if (/^(?:python(?:\d+(?:\.\d+)?)?|node(?:js)?|ruby|perl|php|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head)) {
+					const isPy = /^python(?:\d+(?:\.\d+)?)?$/.test(head);
 					const scriptPayloads = [];
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];
 						if (fl === "--") break;
-						if (/^(?:-c|-e|-E|-r|-R|-p|--eval|--print)$/.test(fl) && k + 1 < toks.length) {
-							scriptPayloads.push(toks[++k]);
-							continue;
+						if (isPy) {
+							if ((fl === "-c" || /^-(?!-)[A-Za-z]*c$/.test(fl)) && k + 1 < toks.length) {
+								scriptPayloads.push(toks[++k]);
+								continue;
+							}
+							const pyAtt = fl.match(/^-(?!-)[A-Za-z]*c([\s\S]+)$/);
+							if (pyAtt) { scriptPayloads.push(pyAtt[1]); continue; }
+							if (/^(?:-W|-X|-Q|--check-hash-based-pycs)$/.test(fl) && k + 1 < toks.length) { k++; continue; }
+						} else {
+							if ((/^(?:-e|-E|-r|-R|-p|--eval|--print)$/.test(fl) || /^-(?!-)[A-Za-z]*[eE]$/.test(fl)) && k + 1 < toks.length) {
+								scriptPayloads.push(toks[++k]);
+								continue;
+							}
+							const attM = fl.match(/^-(?!-)(?:[A-Za-z]*[eE]|r|R|p)([\s\S]+)$/);
+							if (attM && !fl.startsWith("--")) { scriptPayloads.push(attM[1]); continue; }
 						}
 						if (fl.startsWith("--eval=")) { scriptPayloads.push(fl.slice("--eval=".length)); continue; }
 						if (fl.startsWith("--print=")) { scriptPayloads.push(fl.slice("--print=".length)); continue; }
@@ -342,8 +473,23 @@ function collectAllClauses(command) {
 							}
 						}
 					}
-					for (const code of scriptPayloads) {
-						if (!code) continue;
+					for (const rawCode of scriptPayloads) {
+						if (!rawCode) continue;
+						const code = foldSimpleStringConcats(rawCode);
+						const callWithArrayRe = /\b(?:execFileSync|execFile|spawnSync|spawn|fork)\s*\(\s*(?:'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)")\s*,\s*\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")(?:\s*,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*"))*)\s*\]/g;
+						let cm;
+						while ((cm = callWithArrayRe.exec(code)) !== null) {
+							const bin = cm[1] !== undefined ? cm[1] : cm[2];
+							const parts = [bin];
+							const itemRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
+							let im;
+							while ((im = itemRe.exec(cm[3])) !== null) {
+								parts.push(im[1] !== undefined ? im[1] : im[2]);
+							}
+							if (/(?:^|[\\/])(?:rm|gh|codex|claude|sh|bash|send(?:-cloud)?\.js|gcloud)$/i.test(parts[0])) {
+								visit(parts.map(shellQuoteTok).join(" "), depth + 1, clauseChdirs);
+							}
+						}
 						const arrayRe = /\[\s*((?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*(?:,\s*(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")\s*)+)\]/g;
 						let am;
 						while ((am = arrayRe.exec(code)) !== null) {
@@ -354,7 +500,7 @@ function collectAllClauses(command) {
 								parts.push(im[1] !== undefined ? im[1] : im[2]);
 							}
 							if (parts.length > 0 && /(?:^|[\\/])(?:rm|gh|codex|claude|sh|bash|send(?:-cloud)?\.js|gcloud)$/i.test(parts[0])) {
-								visit(parts.map(shellQuoteTok).join(" "), depth + 1);
+								visit(parts.map(shellQuoteTok).join(" "), depth + 1, clauseChdirs);
 							}
 						}
 						const strRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|`([^`\\]*(?:\\.[^`\\]*)*)`/g;
@@ -362,7 +508,7 @@ function collectAllClauses(command) {
 						while ((sm = strRe.exec(code)) !== null) {
 							const lit = sm[1] !== undefined ? sm[1] : (sm[2] !== undefined ? sm[2] : sm[3]);
 							if (lit && /(?:^|[^A-Za-z0-9_])(?:rm|gh|codex|claude|send(?:-cloud)?\.js|gcloud)\b/i.test(lit)) {
-								visit(lit, depth + 1);
+								visit(lit, depth + 1, clauseChdirs);
 							}
 						}
 					}
@@ -370,7 +516,7 @@ function collectAllClauses(command) {
 			}
 		}
 	};
-	visit(command, 0);
+	visit(command, 0, []);
 	return out;
 }
 
@@ -636,11 +782,59 @@ function checkRmTokens(tokens, home, currentDir = "") {
 	return null;
 }
 
+function checkPwshRemoveItemTokens(tokens, home, currentDir = "") {
+	for (let i = 0; i < tokens.length; i++) {
+		const head = path.basename(tokens[i] || "").toLowerCase();
+		if (head !== "remove-item" && head !== "ri" && head !== "del" && head !== "erase" && head !== "rd" && head !== "rmdir") continue;
+		const args = tokens.slice(i + 1);
+		let recursive = false;
+		let forced = false;
+		const targets = [];
+		for (let k = 0; k < args.length; k++) {
+			const a = args[k];
+			if (/^-(?:r|rec|recurs|recurse)$/i.test(a)) { recursive = true; continue; }
+			if (/^-(?:fo|for|forc|force)$/i.test(a)) { forced = true; continue; }
+			if (/^-(?:path|literalpath)$/i.test(a) && k + 1 < args.length) { targets.push(args[++k]); continue; }
+			const eqPath = a.match(/^-(?:path|literalpath)[:=](.+)$/i);
+			if (eqPath) { targets.push(eqPath[1]); continue; }
+			if (a.startsWith("-")) continue;
+			targets.push(a);
+		}
+		if (!recursive || !forced) continue;
+		for (const target of targets) {
+			const posixTarget = target.replace(/\\/g, "/");
+			const rawNorm = posixTarget.startsWith("/") ? path.posix.normalize(posixTarget) : posixTarget.replace(/\/+$/, "");
+			const normalized = rawNorm === "/" ? "/" : rawNorm.replace(/\/+$/, "");
+			const expandedRaw = normalized.replace(/^(~|\$HOME|\$\{HOME\})/, home || "~");
+			const expanded = expandedRaw.startsWith("/") ? (path.posix.normalize(expandedRaw).replace(/\/+$/, "") || "/") : expandedRaw;
+			let resolvedFromCd = "";
+			if (currentDir && !posixTarget.startsWith("/") && !/^(~|\$HOME|\$\{HOME\})/.test(posixTarget)) {
+				const joined = path.posix.normalize(path.posix.join(currentDir, posixTarget));
+				resolvedFromCd = joined === "/" ? "/" : joined.replace(/\/+$/, "");
+			}
+			const homeEsc = home ? home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : "";
+			const homeGlobRe = homeEsc ? new RegExp(`^${homeEsc}/+\\*+$`) : null;
+			const rootLike =
+				/^\/+\**$/.test(normalized) ||
+				/^(~|\$HOME|\$\{HOME\})(?:\/+\**)?$/.test(normalized) ||
+				(home && (expanded === home || (homeGlobRe && homeGlobRe.test(expanded)))) ||
+				/^\/+\**$/.test(resolvedFromCd) ||
+				(home && (resolvedFromCd === home || (homeGlobRe && homeGlobRe.test(resolvedFromCd))));
+			if (rootLike) return { reason: rootDeleteReason(target) };
+		}
+	}
+	return null;
+}
+
 function catastrophicDelete(command, data) {
 	const stripped = core.stripQuotesBlank(command);
 	if (/^\s*(echo|printf)\s/.test(stripped) && !/(?:[|;&\r\n`]|\$\(|[<>]\()/.test(stripped)) return null;
 	const home = (process.env.HOME || "").replace(/\/+$/, "");
-	const initCwd = typeof data === "string" ? data : (data && typeof data.cwd === "string" ? data.cwd : "");
+	const rawInitCwd = typeof data === "string" ? data : (data && typeof data.cwd === "string" ? data.cwd : "");
+	const workdir = data && typeof data === "object" && data.tool_input && typeof data.tool_input.workdir === "string" ? data.tool_input.workdir.trim() : "";
+	const initCwd = workdir
+		? (workdir.startsWith("/") ? workdir : (rawInitCwd ? path.posix.join(rawInitCwd.replace(/\\/g, "/"), workdir.replace(/\\/g, "/")) : workdir))
+		: rawInitCwd;
 	let currentDir = initCwd ? (path.posix.normalize(initCwd.replace(/\\/g, "/")).replace(/\/+$/, "") || "/") : "";
 	const dirStack = [];
 	const applyDirTarget = (base, target) => {
@@ -664,7 +858,7 @@ function catastrophicDelete(command, data) {
 		}
 		const head = path.basename(tokens[0] || "").toLowerCase();
 		if (head === "echo" || head === "printf") continue;
-		if (head === "cd" || head === "pushd") {
+		if ((head === "cd" || head === "pushd") && !tokens.depth) {
 			let target = "";
 			for (let k = 1; k < tokens.length; k++) {
 				if (tokens[k] === "--") { target = tokens[k + 1] || ""; break; }
@@ -676,87 +870,20 @@ function catastrophicDelete(command, data) {
 			currentDir = applyDirTarget(currentDir, target);
 			continue;
 		}
-		if (head === "popd") {
+		if (head === "popd" && !tokens.depth) {
 			if (dirStack.length > 0) currentDir = dirStack.pop();
 			continue;
 		}
 		let effectiveDir = currentDir;
-		for (let idx = 0; idx < tokens.length; idx++) {
-			const h = path.basename(tokens[idx] || "").toLowerCase();
-			if (h === "env") {
-				for (let k = idx + 1; k < tokens.length; k++) {
-					const fl = tokens[k];
-					if (fl === "--") break;
-					if ((fl === "-C" || fl === "--chdir") && k + 1 < tokens.length) {
-						effectiveDir = applyDirTarget(effectiveDir, tokens[++k]);
-						continue;
-					}
-					if (fl.startsWith("-C") && fl.length > 2) {
-						effectiveDir = applyDirTarget(effectiveDir, fl.slice(2));
-						continue;
-					}
-					if (fl.startsWith("--chdir=")) {
-						effectiveDir = applyDirTarget(effectiveDir, fl.slice("--chdir=".length));
-						continue;
-					}
-					if (/^(?:-u|--unset|-S|--split-string|-a|--argv0)$/.test(fl)) { k++; continue; }
-					if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
-				}
-			} else if (h === "sudo") {
-				for (let k = idx + 1; k < tokens.length; k++) {
-					const fl = tokens[k];
-					if (fl === "--") break;
-					if ((fl === "-D" || fl === "--chdir") && k + 1 < tokens.length) {
-						effectiveDir = applyDirTarget(effectiveDir, tokens[++k]);
-						continue;
-					}
-					if (fl.startsWith("-D") && fl.length > 2) {
-						effectiveDir = applyDirTarget(effectiveDir, fl.slice(2));
-						continue;
-					}
-					if (fl.startsWith("--chdir=")) {
-						effectiveDir = applyDirTarget(effectiveDir, fl.slice("--chdir=".length));
-						continue;
-					}
-					if (/^(?:-u|-g|-C|-h|-p|-r|-t|-T|-U|--user|--group|--close-from|--host|--prompt|--role|--type|--command-timeout|--other-user)$/.test(fl)) { k++; continue; }
-					if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
-				}
-			} else if (h === "daemonize") {
-				for (let k = idx + 1; k < tokens.length; k++) {
-					const fl = tokens[k];
-					if (fl === "--") break;
-					if (fl === "-c" && k + 1 < tokens.length) {
-						effectiveDir = applyDirTarget(effectiveDir, tokens[++k]);
-						continue;
-					}
-					if (fl.startsWith("-c") && fl.length > 2) {
-						effectiveDir = applyDirTarget(effectiveDir, fl.slice(2));
-						continue;
-					}
-					if (/^(?:-e|-o|-p|-l|-u|-E)$/.test(fl)) { k++; continue; }
-					if (!fl.startsWith("-")) break;
-				}
-			} else if (h === "start-stop-daemon") {
-				for (let k = idx + 1; k < tokens.length; k++) {
-					const fl = tokens[k];
-					if (fl === "--") break;
-					if ((fl === "-d" || fl === "--chdir") && k + 1 < tokens.length) {
-						effectiveDir = applyDirTarget(effectiveDir, tokens[++k]);
-						continue;
-					}
-					if (fl.startsWith("-d") && fl.length > 2) {
-						effectiveDir = applyDirTarget(effectiveDir, fl.slice(2));
-						continue;
-					}
-					if (fl.startsWith("--chdir=")) {
-						effectiveDir = applyDirTarget(effectiveDir, fl.slice("--chdir=".length));
-						continue;
-					}
-					if (/^(?:-x|-a|-p|-n|-u|-g|-c|-r|-N|-P|-I|-k|-O|-s|-R|--exec|--startas|--pidfile|--name|--user|--group|--chuid|--chroot|--nicelevel|--procsched|--iosched|--umask|--output|--signal|--retry)$/.test(fl)) { k++; continue; }
-				}
+		if (Array.isArray(tokens.inheritedChdirs)) {
+			for (const ch of tokens.inheritedChdirs) {
+				effectiveDir = applyDirTarget(effectiveDir, ch);
 			}
 		}
-		const hit = checkRmTokens(tokens, home, effectiveDir);
+		for (const ch of extractClauseWrapperChdirs(tokens)) {
+			effectiveDir = applyDirTarget(effectiveDir, ch);
+		}
+		const hit = checkRmTokens(tokens, home, effectiveDir) || checkPwshRemoveItemTokens(tokens, home, effectiveDir);
 		if (hit) return hit;
 	}
 	const candidates = [stripped, ...(core.extractExecutableSubstitutions ? core.extractExecutableSubstitutions(command) : [])];

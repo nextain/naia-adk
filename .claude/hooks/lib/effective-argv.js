@@ -536,7 +536,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 				return [...out, ...withOuterIo(nested(restAfter.length ? `${cmdStr} ${restAfter.map(quoteArg).join(" ")}` : cmdStr, depth, assigns))];
 			}
 			if (w === "time") {
-				if ((t[0] === "-o" || t[0] === "--output") && t[1] !== undefined) {
+				if ((t[0] === "-o" || t[0] === "--output" || /^-(?!-)[A-Za-np-z]*o$/.test(t[0])) && t[1] !== undefined) {
 					if (t[1] && t[1] !== "/dev/null") wrapperOutputs.push(t[1]);
 					t = t.slice(2);
 					continue;
@@ -547,10 +547,15 @@ function expandClause(tokens, depth = 0, inherited = []) {
 					t = t.slice(1);
 					continue;
 				}
-				if (/^-o.+$/.test(t[0])) {
-					const v = t[0].slice(2);
+				const timeBundledOut = t[0].match(/^-(?!-)[A-Za-np-z]*o(.+)$/);
+				if (timeBundledOut) {
+					const v = timeBundledOut[1];
 					if (v && v !== "/dev/null") wrapperOutputs.push(v);
 					t = t.slice(1);
+					continue;
+				}
+				if ((t[0] === "-f" || t[0] === "--format" || /^-(?!-)[A-Za-eg-z]*f$/.test(t[0])) && t[1] !== undefined) {
+					t = t.slice(2);
 					continue;
 				}
 			}
@@ -583,32 +588,31 @@ function expandClause(tokens, depth = 0, inherited = []) {
 				}
 			}
 			if (w === "start-stop-daemon") {
-				if ((t[0] === "-x" || t[0] === "--exec" || t[0] === "-a" || t[0] === "--startas") && t[1] !== undefined) {
-					const execBin = t[1];
-					const after = t.slice(2);
-					const ddIdx = after.indexOf("--");
-					const tail = ddIdx >= 0 ? after.slice(ddIdx + 1) : [];
-					t = [execBin, ...tail];
-					break;
+				let execBin = "";
+				let startasBin = "";
+				let tail = [];
+				let k = 0;
+				while (k < t.length) {
+					const fl = t[k];
+					if (fl === "--") { tail = t.slice(k + 1); break; }
+					if ((fl === "-x" || fl === "--exec") && k + 1 < t.length) { execBin = t[k + 1]; k += 2; continue; }
+					if (fl.startsWith("--exec=")) { execBin = fl.slice("--exec=".length); k++; continue; }
+					if (/^-x.+/.test(fl)) { execBin = fl.slice(2); k++; continue; }
+					if ((fl === "-a" || fl === "--startas") && k + 1 < t.length) { startasBin = t[k + 1]; k += 2; continue; }
+					if (fl.startsWith("--startas=")) { startasBin = fl.slice("--startas=".length); k++; continue; }
+					if (/^-a.+/.test(fl)) { startasBin = fl.slice(2); k++; continue; }
+					if ((fl === "-d" || fl === "--chdir") && k + 1 < t.length) { envChdirs.push(t[k + 1]); k += 2; continue; }
+					if (fl.startsWith("--chdir=")) { envChdirs.push(fl.slice("--chdir=".length)); k++; continue; }
+					if (/^-d.+/.test(fl)) { envChdirs.push(fl.slice(2)); k++; continue; }
+					if (VALUE_OPTS["start-stop-daemon"].test(fl) && k + 1 < t.length) { k += 2; continue; }
+					k++;
 				}
-				const ssdExec = t[0].match(/^--(?:exec|startas)=(.+)$/);
-				if (ssdExec) {
-					const after = t.slice(1);
-					const ddIdx = after.indexOf("--");
-					const tail = ddIdx >= 0 ? after.slice(ddIdx + 1) : [];
-					t = [ssdExec[1], ...tail];
-					break;
+				const primaryBin = startasBin || execBin;
+				if (execBin && startasBin && execBin !== startasBin) {
+					out.push(...withOuterIo(nested([execBin, ...tail].map(quoteArg).join(" "), depth, assigns)));
 				}
-				if ((t[0] === "-d" || t[0] === "--chdir") && t[1] !== undefined) {
-					envChdirs.push(t[1]);
-					t = t.slice(2);
-					continue;
-				}
-				if (t[0].startsWith("--chdir=")) {
-					envChdirs.push(t[0].slice("--chdir=".length));
-					t = t.slice(1);
-					continue;
-				}
+				t = primaryBin ? [primaryBin, ...tail] : tail;
+				break;
 			}
 			if (w === "env") {
 				if (t[0] === "-C" || t[0] === "--chdir") {
@@ -676,6 +680,10 @@ function expandClause(tokens, depth = 0, inherited = []) {
 			const a = rest[k];
 			if (a === "--") {
 				if (head === "script") break;
+				if (k + 1 < rest.length && !rest[k + 1].startsWith("-")) {
+					out.push(...nested(rest.slice(k + 1).map(quoteArg).join(" "), depth, assigns));
+					break;
+				}
 				continue;
 			}
 			if (a.startsWith("--command=") || a.startsWith("--session-command=")) {
@@ -4036,7 +4044,7 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			i++;
 			while (i < tokens.length && tokens[i].startsWith("-")) {
 				if (tokens[i] === "--") { i++; break; }
-				if (/^(?:-f|--format|-o|--output)$/.test(tokens[i])) i += 2;
+				if (/^(?:-f|--format|-o|--output)$/.test(tokens[i]) || /^-(?!-)[A-Za-np-z]*o$/.test(tokens[i]) || /^-(?!-)[A-Za-eg-z]*f$/.test(tokens[i])) i += 2;
 				else i++;
 			}
 			continue;
@@ -4117,23 +4125,19 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			let k = i + 1;
 			let isStopOrStatus = false;
 			let execBin = null;
+			let startasBin = null;
 			while (k < tokens.length) {
 				const f = tokens[k];
 				if (f === "--") { k++; break; }
 				if (/^(?:-K|--stop|-T|--status|-H|--help|-V|--version)$/.test(f)) {
 					isStopOrStatus = true;
 				}
-				if (/^(?:-x|--exec|-a|--startas)$/.test(f) && tokens[k + 1]) {
-					execBin = tokens[k + 1];
-					k += 2;
-					continue;
-				}
-				const mEq = f.match(/^--(?:exec|startas)=(.+)$/);
-				if (mEq) {
-					execBin = mEq[1];
-					k++;
-					continue;
-				}
+				if (/^(?:-x|--exec)$/.test(f) && tokens[k + 1]) { execBin = tokens[k + 1]; k += 2; continue; }
+				if (f.startsWith("--exec=")) { execBin = f.slice("--exec=".length); k++; continue; }
+				if (/^-x.+/.test(f)) { execBin = f.slice(2); k++; continue; }
+				if (/^(?:-a|--startas)$/.test(f) && tokens[k + 1]) { startasBin = tokens[k + 1]; k += 2; continue; }
+				if (f.startsWith("--startas=")) { startasBin = f.slice("--startas=".length); k++; continue; }
+				if (/^-a.+/.test(f)) { startasBin = f.slice(2); k++; continue; }
 				if (/^(?:-p|--pidfile|-u|--user|-g|--group|-c|--chuid|-r|--chroot|-d|--chdir|-n|--name|-s|--signal|-R|--retry|-k|--umask|-N|--nicelevel|-P|--procsched|-I|--iosched|-O|--output)$/.test(f)) {
 					k += 2;
 					continue;
@@ -4144,8 +4148,9 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			if (!isStopOrStatus) {
 				detach = detach || "start-stop-daemon";
 				const tail = tokens.slice(k);
-				if (execBin) {
-					return { rest: [execBin, ...tail], detach };
+				const primaryBin = startasBin || execBin;
+				if (primaryBin) {
+					return { rest: [primaryBin, ...tail], detach };
 				}
 				i = k;
 				continue;
@@ -4825,6 +4830,11 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 				const f = rest[k];
 				if (f === "--") {
 					if (headBase === "script") break;
+					if (k + 1 < rest.length && !rest[k + 1].startsWith("-")) {
+						const hit = recurse(rest.slice(k + 1).map(quoteArg).join(" "), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+						if (hit) return hit;
+						break;
+					}
 					continue;
 				}
 				if ((f === "-c" || f === "--command" || f === "--session-command") && rest[k + 1]) {
