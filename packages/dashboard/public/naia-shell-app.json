@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "land.naia.team",
+  "name": "NAIA Team",
+  "short_name": "Team",
+  "description": "Multi-tenant AI team workspace with messenger, docs, decisions, and local CLI bridge.",
+  "entry": "/shell/team",
+  "onboarding": "/team/new",
+  "workspace_pattern": "/team/{slug}",
+  "invite_pattern": "/team/{slug}/invite",
+  "embed": {
+    "protocol": "naia-shell-v1",
+    "sandbox_required": ["allow-same-origin", "allow-scripts", "allow-forms", "allow-popups"],
+    "post_message_events": ["naia:shell:ready", "naia:shell:navigate", "naia:shell:route-changed"]
+  }
+}

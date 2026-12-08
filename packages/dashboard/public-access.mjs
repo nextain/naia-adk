@@ -212,7 +212,10 @@ export function classifyPublicPath(rawPathname) {
   if (rawPathname.startsWith("/_next/static/")) return NEXT_STATIC_RE.test(rawPathname) ? "next" : null
   if (rawPathname === "/favicon.ico") return "next"
   const lower = rawPathname.toLowerCase()
+  const normalizedBlocked = normalizeBlockedPathname(rawPathname)
+  if (normalizedBlocked === null) return null
   if (lower === "/api/portal/messenger" || lower.startsWith("/api/portal/messenger/")) return null
+  if (/^\/api\/portal\/shell-manifest(?:\/|$)/.test(normalizedBlocked)) return null
   if (lower === "/api/portal" || lower.startsWith("/api/portal/")) return "api"
   if (rawPathname.startsWith("/d/")) return "short"
   return null

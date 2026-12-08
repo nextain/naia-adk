@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import type { NextRequest } from "next/server"
 import { hostGuard } from "./host-guard.mjs"
+import { buildFrameHeaders } from "./frame-policy.mjs"
 
 export const config = {
   matcher: [
@@ -32,7 +33,12 @@ export function middleware(request: NextRequest) {
       headers: requestHeaders,
     },
   })
-  response.headers.set("Content-Security-Policy", "frame-ancestors 'self'")
-  response.headers.set("X-Frame-Options", "SAMEORIGIN")
+  const frame = buildFrameHeaders(process.env)
+  response.headers.set("Content-Security-Policy", frame.cspFrameAncestors)
+  if (frame.xFrameOptions) {
+    response.headers.set("X-Frame-Options", frame.xFrameOptions)
+  } else {
+    response.headers.delete("X-Frame-Options")
+  }
   return response
 }

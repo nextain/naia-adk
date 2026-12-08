@@ -25,6 +25,7 @@ import {
   resolveShortPath,
 } from "./short-links.mjs"
 import { classifyPublicPath, createAccessVerifier, isBlockedDecisionsPath, isBlockedPublishPath, publicConfigFromEnv } from "./public-access.mjs"
+import { buildFrameHeaders, isAllowedShellOrigin } from "./frame-policy.mjs"
 
 const __filename = fileURLToPath(import.meta.url)
 const MAX_SHORT_LINK_BODY_BYTES = 4096
@@ -265,6 +266,8 @@ function isPublishPathname(pathname) {
 export function proxyToApi(req, res, forwardPath, apiPort, proxySecret, socket = null, envOrIdentity = process.env, customEnv = process.env) {
   const sock = socket || req.socket
   const publicIdentity = envOrIdentity && typeof envOrIdentity.email === "string" ? envOrIdentity : null
+  const env = publicIdentity ? customEnv : (envOrIdentity || customEnv)
+  const frame = buildFrameHeaders(env, { forceSameOrigin: Boolean(publicIdentity) })
   const headers = buildProxyHeaders(req, sock, proxySecret, apiPort, envOrIdentity, customEnv)
 
   const reqOptions = {
@@ -287,8 +290,10 @@ export function proxyToApi(req, res, forwardPath, apiPort, proxySecret, socket =
       if (lower === "content-security-policy") {
         apiCsp = val
       } else if (lower === "x-frame-options") {
-        apiXfo = val
-        res.setHeader(key, val)
+        if (frame.xFrameOptions) {
+          apiXfo = val
+          res.setHeader(key, val)
+        }
       } else {
         res.setHeader(key, val)
       }
@@ -296,14 +301,14 @@ export function proxyToApi(req, res, forwardPath, apiPort, proxySecret, socket =
 
     if (apiCsp) {
       const list = Array.isArray(apiCsp) ? [...apiCsp] : [apiCsp]
-      list.push("frame-ancestors 'self'")
+      list.push(frame.cspFrameAncestors)
       res.setHeader("content-security-policy", list)
     } else {
-      res.setHeader("content-security-policy", "frame-ancestors 'self'")
+      res.setHeader("content-security-policy", frame.cspFrameAncestors)
     }
 
-    if (!apiXfo) {
-      res.setHeader("x-frame-options", "SAMEORIGIN")
+    if (frame.xFrameOptions && !apiXfo) {
+      res.setHeader("x-frame-options", frame.xFrameOptions)
     }
 
     if (publicIdentity) {
@@ -508,6 +513,50 @@ export function createRequestHandler(nextHandler, shortLinkOpts = {}, envOrPubli
         return
       }
 
+      if (valResult.resolvedPathname === "/api/portal/shell-manifest") {
+        const method = (req.method || "GET").toUpperCase()
+        const frame = buildFrameHeaders(env)
+        const reqOrigin = typeof req.headers.origin === "string" ? req.headers.origin : ""
+        res.setHeader("vary", "Origin")
+        res.setHeader("cache-control", "no-store")
+        res.setHeader("content-security-policy", frame.cspFrameAncestors)
+        if (frame.xFrameOptions) {
+          res.setHeader("x-frame-options", frame.xFrameOptions)
+        }
+        if (reqOrigin && isAllowedShellOrigin(reqOrigin, env)) {
+          res.setHeader("access-control-allow-origin", reqOrigin)
+        }
+        if (method === "OPTIONS") {
+          res.setHeader("access-control-allow-methods", "GET, HEAD, OPTIONS")
+          res.statusCode = 204
+          res.end()
+          return
+        }
+        if (method !== "GET" && method !== "HEAD") {
+          res.setHeader("allow", "GET, HEAD, OPTIONS")
+          res.statusCode = 405
+          res.setHeader("content-type", "application/json; charset=utf-8")
+          res.end(JSON.stringify({ error: "Method Not Allowed" }))
+          return
+        }
+        try {
+          const manifestPath = path.join(__dirname, "public", "naia-shell-app.json")
+          const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"))
+          const payload = JSON.stringify({
+            ...manifest,
+            allowed_shell_origins: frame.allowedOrigins,
+          })
+          res.statusCode = 200
+          res.setHeader("content-type", "application/json; charset=utf-8")
+          res.end(method === "HEAD" ? "" : payload)
+        } catch {
+          res.statusCode = 503
+          res.setHeader("content-type", "application/json; charset=utf-8")
+          res.end(JSON.stringify({ error: "Shell manifest unavailable" }))
+        }
+        return
+      }
+
       const forwardPath = valResult.resolvedPathname + rawQuery
       const teamHeaderCheck = inspectSingleHeaderOnReq(req, "x-naia-team")
       if (teamHeaderCheck.present) {
@@ -564,8 +613,11 @@ export function createRequestHandler(nextHandler, shortLinkOpts = {}, envOrPubli
     }
 
     // 4. 일반 대시보드 화면 응답 헤더 추가
-    res.setHeader("Content-Security-Policy", "frame-ancestors 'self'")
-    res.setHeader("X-Frame-Options", "SAMEORIGIN")
+    const pageFrame = buildFrameHeaders(env)
+    res.setHeader("Content-Security-Policy", pageFrame.cspFrameAncestors)
+    if (pageFrame.xFrameOptions) {
+      res.setHeader("X-Frame-Options", pageFrame.xFrameOptions)
+    }
 
     return nextHandler(req, res)
   }

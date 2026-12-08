@@ -24,6 +24,7 @@ export async function packageStandalone() {
     "identity-header-guard.mjs",
     "short-links.mjs",
     "public-access.mjs",
+    "frame-policy.mjs",
   ].map((name) => path.join(dashboard, name))
   entries.push(path.join(root, "packages/ax-messenger/dist/index.js"))
   const { fileList, warnings } = await nodeFileTrace(entries, { base: root, processCwd: dashboard })
