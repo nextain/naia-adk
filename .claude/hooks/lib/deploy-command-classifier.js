@@ -230,7 +230,52 @@ function gateInlineCode(argv, state = {}) {
 		state.unresolved = inlineSeen && (i < 0 || options.some(a => /^--/.test(a) && !/^--(?:noprofile|norc|posix|restricted|login|verbose|debugger|rcfile|init-file)$/.test(a)));
 		return i >= 0 ? argv[i] : null;
 	}
-	if (!/^(?:node|deno|bun|tsx|ts-node|ts-node-esm|py(?:thon|py)?(?:\d+(?:\.\d+)?)?|perl|ruby)(?:\.exe)?$/i.test(tool)) return null;
+	if (!/^(?:node|deno|bun|tsx|ts-node|ts-node-esm|py(?:thon|py)?(?:\d+(?:\.\d+)?)?|perl|ruby|php)(?:\.exe)?$/i.test(tool)) return null;
+	if (/^php(?:\.exe)?$/i.test(tool)) {
+		const phpSnippets = [];
+		let unknownPhp = false;
+		for (let i = 1; i < argv.length; i++) {
+			const a = argv[i];
+			if (a === "--") break;
+			if (/^--(?:run|process-begin|process-code|process-end)$/.test(a)) {
+				const code = argv[i + 1];
+				if (code !== undefined) { phpSnippets.push(code); i++; }
+				else unknownPhp = true;
+				continue;
+			}
+			const longEq = a.match(/^--(?:run|process-begin|process-code|process-end)=([\s\S]*)$/);
+			if (longEq) {
+				phpSnippets.push(longEq[1]);
+				continue;
+			}
+			if (/^--(?:php-ini|define|zend-extension|server|docroot|file|process-file)$/.test(a)) {
+				i++;
+				continue;
+			}
+			if (a.startsWith("--")) continue;
+			if (a.startsWith("-") && a.length > 1) {
+				for (let j = 1; j < a.length; j++) {
+					const ch = a[j];
+					if (ch === "r" || ch === "B" || ch === "R" || ch === "E") {
+						const attached = a.slice(j + 1);
+						const code = attached || argv[i + 1];
+						if (!attached && argv[i + 1] !== undefined) i++;
+						if (code !== undefined) phpSnippets.push(code);
+						else unknownPhp = true;
+						break;
+					}
+					if (ch === "c" || ch === "d" || ch === "z" || ch === "S" || ch === "t" || ch === "f" || ch === "F") {
+						if (j + 1 >= a.length && i + 1 < argv.length) i++;
+						break;
+					}
+				}
+				continue;
+			}
+			if (!phpSnippets.length) break;
+		}
+		state.unresolved = unknownPhp;
+		return phpSnippets.length ? phpSnippets.join("\n") : null;
+	}
 	if (tool === "deno") {
 		const index = argv.indexOf("eval");
 		if (index >= 0) return argv[index + 1] ?? null;
@@ -320,7 +365,7 @@ function gateInlineEvidence(code, language) {
 	const receivers = new Set();
 	for (const match of mask.matchAll(/\b([A-Za-z_]\w*)\s*=\s*(?:httpx\.(?:Async)?Client|aiohttp\.ClientSession)\s*\(/g)) receivers.add(match[1]);
 	for (const match of mask.matchAll(/\b(?:httpx\.(?:Async)?Client|aiohttp\.ClientSession)\s*\([^)]*\)\s+as\s+([A-Za-z_]\w*)/g)) receivers.add(match[1]);
-	const names = ["fetch", "new\\s+Request", "axios(?:\\." + method + ")?", "got(?:\\." + method + ")?", "undici\\.request", "(?:http|https)\\.(?:request|get)", "requests\\." + method, "httpx\\." + method, "urllib\\.request\\.(?:urlopen|Request)"];
+	const names = ["fetch", "new\\s+Request", "axios(?:\\." + method + ")?", "got(?:\\." + method + ")?", "undici\\.request", "(?:http|https)\\.(?:request|get)", "requests\\." + method, "httpx\\." + method, "urllib\\.request\\.(?:urlopen|Request)", "file_get_contents", "curl_init", "curl_setopt", "fopen", "fsockopen", "stream_socket_client"];
 	for (const name of receivers) names.push(name + "\\." + method);
 	for (const match of mask.matchAll(/\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*fetch\b/g)) names.push(match[1]);
 	for (const match of mask.matchAll(/\bfrom\s+requests\s+import\s+(get|post|put|patch|delete|head|options|request)\b/g)) names.push(match[1]);
@@ -339,8 +384,8 @@ function gateInlineEvidence(code, language) {
 		const suffix = mask.slice(client.end).match(new RegExp("^\\s*\\." + method + "\\s*\\("));
 		if (suffix) requests.push(...calls(new RegExp("^" + suffix[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\($/, "\\("), "g"), mask.slice(client.end)).map(c => ({ ...c, args: lexical.clean.slice(client.end + c.open + 1, client.end + c.end - 1) })));
 	}
-	const reads = calls(/(?:^|[^\w$])(?:[\w$.]+\.)?(?:readFile(?:Sync)?|createReadStream|load_dotenv|dotenv_values|read_text|read_bytes|open)\s*\(/g);
-	const executes = calls(/(?:^|[^\w$])(?:[\w$.]+\.)?(?:exec(?:File)?(?:Sync)?|spawn(?:Sync)?|system|popen|run)\s*\(/g);
+	const reads = calls(/(?:^|[^\w$])(?:[\w$.]+\.)?(?:readFile(?:Sync)?|createReadStream|load_dotenv|dotenv_values|read_text|read_bytes|open|file_get_contents|readfile|fopen)\s*\(/g);
+	const executes = calls(/(?:^|[^\w$])(?:[\w$.]+\.)?(?:exec(?:File)?(?:Sync)?|spawn(?:Sync)?|system|popen|run|shell_exec|proc_open|passthru|pcntl_exec)\s*\(/g);
 	let members = mask;
 	for (const m of lexical.clean.matchAll(/\[\s*["'](?:exec(?:File)?(?:Sync)?|spawn(?:Sync)?)["']\s*\]\s*\(/g)) {
 		if (mask[m.index] === "[") members = members.slice(0, m.index) + m[0] + members.slice(m.index + m[0].length);
@@ -349,9 +394,9 @@ function gateInlineEvidence(code, language) {
 	const visible = lexical.clean.split("");
 	for (let i = 0; i < mask.length; i++) if (mask[i] === " " && lexical.clean[i] !== " " && lexical.clean[i] !== "\n") visible[i] = " ";
 	const visibleCode = visible.join("");
-	const env = [...visibleCode.matchAll(/\b(?:process\.env\.(?:CLOUDFLARE_|CF_API_)[A-Z0-9_]*|(?:process\.env|os\.environ)\s*\[\s*|os\.getenv\s*\()/gi)].map(m => {
+	const env = [...visibleCode.matchAll(/\b(?:process\.env\.(?:CLOUDFLARE_|CF_API_)[A-Z0-9_]*|(?:process\.env|os\.environ)\s*\[\s*|(?:os\.)?getenv\s*\()|\$_(?:ENV|SERVER)\s*\[\s*/gi)].map(m => {
 		const suffix = lexical.clean.slice(m.index);
-		return suffix.match(/^(?:process\.env\.(?:CLOUDFLARE_|CF_API_)[A-Z0-9_]*|(?:process\.env|os\.environ)\s*\[\s*["'](?:CLOUDFLARE_|CF_API_)[A-Z0-9_]*["']\s*\]|os\.getenv\s*\(\s*["'](?:CLOUDFLARE_|CF_API_)[A-Z0-9_]*["'])/i)?.[0] || "";
+		return suffix.match(/^(?:process\.env\.(?:CLOUDFLARE_|CF_API_)[A-Z0-9_]*|(?:process\.env|os\.environ|\$_ENV|\$_SERVER)\s*\[\s*["'](?:CLOUDFLARE_|CF_API_)[A-Z0-9_]*["']\s*\]|(?:os\.)?getenv\s*\(\s*["'](?:CLOUDFLARE_|CF_API_)[A-Z0-9_]*["'])/i)?.[0] || "";
 	}).join(" ");
 	return { requests: requests.map(c => c.args), reads: reads.map(c => c.args), executes: executes.map(c => c.args), shellExecutes: executes.map(c => ({ name: lexical.clean.slice(c.start, c.open), args: c.args })), env };
 }

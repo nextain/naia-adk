@@ -696,16 +696,29 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 						clauseChdir = combineChdir(clauseChdir, tokens[++k]);
 						continue;
 					}
-					if (fl.startsWith("-D") && fl.length > 2) {
-						clauseChdir = combineChdir(clauseChdir, fl.slice(2));
-						continue;
-					}
 					if (fl.startsWith("--chdir=")) {
 						clauseChdir = combineChdir(clauseChdir, fl.slice("--chdir=".length));
 						continue;
 					}
-					if (/^(?:-u|-g|-C|-h|-p|-r|-t|-T|-U|--user|--group|--close-from|--host|--prompt|--role|--type|--command-timeout|--other-user)$/.test(fl)) { k++; continue; }
-					if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
+					if (/^--(?:user|group|close-from|host|prompt|role|type|command-timeout|other-user|chroot)$/.test(fl)) { k++; continue; }
+					if (/^--(?:user|group|close-from|host|prompt|role|type|command-timeout|other-user|chroot)=/.test(fl)) continue;
+					if (fl.startsWith("--")) continue;
+					if (fl.startsWith("-") && fl.length > 1) {
+						for (let j = 1; j < fl.length; j++) {
+							const ch = fl[j];
+							if (ch === "D") {
+								const val = j + 1 < fl.length ? fl.slice(j + 1) : (k + 1 < tokens.length ? tokens[++k] : "");
+								if (val) clauseChdir = combineChdir(clauseChdir, val);
+								break;
+							}
+							if ("RTtChruUgp".includes(ch)) {
+								if (j + 1 >= fl.length && k + 1 < tokens.length) k++;
+								break;
+							}
+						}
+						continue;
+					}
+					if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
 				}
 			} else if (head === "eval") {
 				const evalPayload = tokens.slice(i + 1).join(" ");
@@ -756,6 +769,7 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 				} else {
 					for (let k = i + 1; k < tokens.length; k++) {
 						const fl = tokens[k];
+						if (tokens.redirOpQuoted && tokens.redirOpQuoted[k]) continue;
 						if (/^\d*<<<$/.test(fl) && k + 1 < tokens.length) {
 							out.push(...collectClausesWithChdir(tokens[++k], clauseChdir, depth + 1, baseCwd));
 							continue;
@@ -831,6 +845,152 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 					const fl = tokens[k];
 					if (fl === "--") break;
 					if (/^(?:-r|--require|--import|--loader|--experimental-loader|--conditions|-C|--env-file|--env-file-if-exists|--redirect-warnings|--diagnostic-dir|--title|--unhandled-rejections|--max-http-header-size)$/.test(fl)) {
+						k++;
+						continue;
+					}
+					if (fl === "-e" || fl === "--eval" || fl === "-p" || fl === "--print") {
+						codeStr = k + 1 < tokens.length ? tokens[k + 1] : null;
+						break;
+					}
+					if (fl.startsWith("--eval=")) {
+						codeStr = fl.slice("--eval=".length);
+						break;
+					}
+					if (fl.startsWith("--print=")) {
+						codeStr = fl.slice("--print=".length);
+						break;
+					}
+					const shortE = fl.match(/^-(?!-)[A-Za-df-oq-z]*[ep]([\s\S]*)$/);
+					if (shortE) {
+						codeStr = shortE[1] || (k + 1 < tokens.length ? tokens[k + 1] : null);
+						break;
+					}
+					if (!fl.startsWith("-")) break;
+				}
+				if (codeStr) {
+					const extracted = extractScriptHeredocCommands(codeStr);
+					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1, baseCwd));
+				}
+				break;
+			} else if (/^php(?:\.exe)?$/i.test(head)) {
+				const snippets = [];
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					if (/^--(?:run|process-begin|process-code|process-end)$/.test(fl) && k + 1 < tokens.length) {
+						snippets.push(tokens[++k]);
+						continue;
+					}
+					const codeEq = fl.match(/^--(?:run|process-begin|process-code|process-end)=([\s\S]*)$/);
+					if (codeEq) { snippets.push(codeEq[1]); continue; }
+					if (/^--(?:file|process-file)$/.test(fl) && k + 1 < tokens.length) {
+						const body = readShellInputFile(tokens[++k], clauseChdir ? [clauseChdir] : [], baseCwd);
+						if (body) snippets.push(body);
+						continue;
+					}
+					const fileEq = fl.match(/^--(?:file|process-file)=([\s\S]+)$/);
+					if (fileEq) {
+						const body = readShellInputFile(fileEq[1], clauseChdir ? [clauseChdir] : [], baseCwd);
+						if (body) snippets.push(body);
+						continue;
+					}
+					if (/^--(?:php-ini|define|zend-extension|server|docroot)$/.test(fl) && k + 1 < tokens.length) { k++; continue; }
+					if (fl.startsWith("--")) continue;
+					if (fl.startsWith("-") && fl.length > 1) {
+						for (let pos = 1; pos < fl.length; pos++) {
+							const ch = fl[pos];
+							if (ch === "r" || ch === "B" || ch === "R" || ch === "E") {
+								const attached = fl.slice(pos + 1);
+								if (attached) snippets.push(attached);
+								else if (k + 1 < tokens.length) snippets.push(tokens[++k]);
+								break;
+							}
+							if (ch === "f" || ch === "F") {
+								const attached = fl.slice(pos + 1);
+								const target = attached || (k + 1 < tokens.length ? tokens[++k] : "");
+								if (target) {
+									const body = readShellInputFile(target, clauseChdir ? [clauseChdir] : [], baseCwd);
+									if (body) snippets.push(body);
+								}
+								break;
+							}
+							if (ch === "c" || ch === "d" || ch === "z" || ch === "S" || ch === "t") {
+								if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
+								break;
+							}
+						}
+						continue;
+					}
+					if (!snippets.length) break;
+				}
+				if (snippets.length) {
+					const extracted = extractScriptHeredocCommands(snippets.join("\n"));
+					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1, baseCwd));
+				}
+				break;
+			} else if (/^(?:ruby|perl)(?:\.exe)?$/i.test(head)) {
+				const snippets = [];
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					if (/^--(?:encoding|external-encoding|internal-encoding)$/.test(fl) && k + 1 < tokens.length) { k++; continue; }
+					if (fl.startsWith("--")) continue;
+					if (fl.startsWith("-") && fl.length > 1) {
+						for (let pos = 1; pos < fl.length; pos++) {
+							const ch = fl[pos];
+							if (ch === "e" || ch === "E") {
+								const attached = fl.slice(pos + 1);
+								if (attached) snippets.push(attached);
+								else if (k + 1 < tokens.length) snippets.push(tokens[++k]);
+								break;
+							}
+							if ("IrCFKMmx".includes(ch)) {
+								if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
+								break;
+							}
+						}
+						continue;
+					}
+					if (!snippets.length) break;
+				}
+				if (snippets.length) {
+					const extracted = extractScriptHeredocCommands(snippets.join("\n"));
+					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1, baseCwd));
+				}
+				break;
+			} else if (/^deno(?:\.exe)?$/i.test(head)) {
+				let codeStr = null;
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					if (fl === "eval") {
+						let evalIdx = k + 1;
+						while (evalIdx < tokens.length) {
+							const evTok = tokens[evalIdx];
+							if (evTok === "--") { evalIdx += 1; break; }
+							if (!/^--?[a-zA-Z]/.test(evTok)) break;
+							if (/^(?:--ext|--import-map|--config|-c|--lock|--preload|--conditions|--env-file|--location|--cert|--seed|--log-level|-L|--v8-flags|--permission-set|-P)$/.test(evTok) && evalIdx + 1 < tokens.length) {
+								evalIdx += 2;
+							} else {
+								evalIdx += 1;
+							}
+						}
+						if (evalIdx < tokens.length) codeStr = tokens[evalIdx];
+						break;
+					}
+					if (!fl.startsWith("-")) break;
+				}
+				if (codeStr) {
+					const extracted = extractScriptHeredocCommands(codeStr);
+					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1, baseCwd));
+				}
+				break;
+			} else if (/^bun(?:\.exe)?$/i.test(head)) {
+				let codeStr = null;
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					if (/^(?:--config|-c|--cwd|--env-file|--preload|-r|--conditions|--tsconfig-override|--define|-d|--loader|--port|--user-agent|--origin)$/.test(fl)) {
 						k++;
 						continue;
 					}
@@ -969,24 +1129,27 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 				let afterDashDash = false;
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
-					if (/^\d*<<<$/.test(fl) && k + 1 < tokens.length) {
+					const isQuotedRedir = Boolean(tokens.redirOpQuoted && tokens.redirOpQuoted[k]);
+					if (!isQuotedRedir && /^\d*<<<$/.test(fl) && k + 1 < tokens.length) {
 						out.push(...collectClausesWithChdir(tokens[k + 1], clauseChdir, depth + 1, baseCwd));
 						unwrappedShell = true;
 						k++;
 						continue;
 					}
-					const gluedHere = fl.match(/^\d*<<<([\s\S]+)$/);
+					const gluedHere = !isQuotedRedir ? fl.match(/^\d*<<<([\s\S]+)$/) : null;
 					if (gluedHere) {
 						out.push(...collectClausesWithChdir(gluedHere[1], clauseChdir, depth + 1, baseCwd));
 						unwrappedShell = true;
 						continue;
 					}
 					let inFile = null;
-					if (/^\d*<$/.test(fl) && k + 1 < tokens.length) {
-						inFile = tokens[++k];
-					} else {
-						const gluedIn = fl.match(/^\d*<(?![<&(>])(.+)$/);
-						if (gluedIn) inFile = gluedIn[1];
+					if (!isQuotedRedir) {
+						if (/^\d*<$/.test(fl) && k + 1 < tokens.length) {
+							inFile = tokens[++k];
+						} else {
+							const gluedIn = fl.match(/^\d*<(?![<&(>])(.+)$/);
+							if (gluedIn) inFile = gluedIn[1];
+						}
 					}
 					if (inFile && !/[$`]/.test(inFile)) {
 						try {
@@ -1751,10 +1914,10 @@ function extractScriptHeredocCommands(body) {
 	for (let pass = 0; pass < 6 && code !== prev; pass++) {
 		prev = code;
 		code = code
-			.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*(?:\+\s*)?'([^'\\]*(?:\\.[^'\\]*)*)'/g, "'$1$2'")
-			.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*(?:\+\s*)?"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
-			.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*\+\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
-			.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*\+\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1$2"');
+			.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*(?:[+.]\s*)?'([^'\\]*(?:\\.[^'\\]*)*)'/g, "'$1$2'")
+			.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*(?:[+.]\s*)?"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
+			.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'\s*[+.]\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g, '"$1$2"')
+			.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"\s*[+.]\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1$2"');
 	}
 	const commands = [];
 	const qShell = (tok) => `'${String(tok).replace(/'/g, "'\\''")}'`;

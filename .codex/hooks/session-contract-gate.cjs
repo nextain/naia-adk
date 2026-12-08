@@ -4654,9 +4654,9 @@ function decide(data = {}, env = process.env, dependencies = {}) {
 		}
 		if (harnessOff) return deferredDeployBlock;
 		const workflowChecks = [
-			bashPolicies.detachedWorker(shellCmd, shellData, { env }),
-			bashPolicies.commit(shellCmd, shellData),
-			bashPolicies.uncommittedArtifact(shellCmd, shellData),
+			bashPolicies.detachedWorker(shellCmd, effectiveShellData, { env }),
+			bashPolicies.commit(shellCmd, effectiveShellData),
+			bashPolicies.uncommittedArtifact(shellCmd, effectiveShellData),
 		];
 		for (const hit of workflowChecks) {
 			if (hit && hit.reason) return { decision: "block", reason: hit.reason };

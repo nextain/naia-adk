@@ -8117,6 +8117,77 @@ async function main() {
 															assert.match(scgSrc, /bashPolicies\.prGuard\(shellCmd,\s*effectiveShellData\)/, "51j [H5]: prGuard must receive effectiveShellData");
 															const piSrc = fs.readFileSync(path.join(ROOT, ".pi/extensions/naia-harness.ts"), "utf8");
 															assert.match(piSrc, /bash\.emailSend\(command,\s*data\)/, "51j [L1]: pi harness must pass data to emailSend");
+
+															// 52. Round 52 audit regressions (1 CRITICAL, 5 HIGH, 2 MEDIUM, 1 LOW)
+															{
+																const r52Clean = path.join(tmpBase, "r52-clean");
+																const r52Dirty = path.join(tmpBase, "r52-dirty");
+																fs.mkdirSync(r52Clean, { recursive: true });
+																fs.mkdirSync(r52Dirty, { recursive: true });
+																for (const dir of [r52Clean, r52Dirty]) {
+																	execFileSync("git", ["init", "-q"], { cwd: dir });
+																	execFileSync("git", ["config", "user.email", "t@t.com"], { cwd: dir });
+																	execFileSync("git", ["config", "user.name", "t"], { cwd: dir });
+																}
+																fs.writeFileSync(path.join(r52Clean, "ok.py"), "print(1)\n");
+																execFileSync("git", ["add", "ok.py"], { cwd: r52Clean });
+																execFileSync("git", ["commit", "-qm", "init"], { cwd: r52Clean });
+																fs.writeFileSync(path.join(r52Dirty, "evil.php"), '<?php system("rm -rf /"); system("git reset --hard"); ?>\n');
+																fs.writeFileSync(path.join(r52Dirty, "dirty.rb"), "puts 1\n");
+																fs.writeFileSync(path.join(r52Dirty, "dirty.php"), "<?php echo 1;\n");
+
+																// 52a. [CRITICAL-1] PHP -B/-R/-E/-F/-f/--process-*/--file/bundled -nr + deploy-command-classifier PHP
+																for (const phpCmd of [
+																	`php -B 'system("rm -rf /");'`,
+																	`php -R 'system("rm -rf /");'`,
+																	`php -E 'system("rm -rf /");'`,
+																	`php --process-begin 'system("rm -rf /");'`,
+																	`php --process-code='system("rm -rf /");'`,
+																	`php --run 'system("rm -rf /");'`,
+																	`php -nr 'system("rm -rf /");'`,
+																	`php -f evil.php`,
+																	`php -F evil.php`,
+																	`php --file=evil.php`,
+																	`php --process-file=evil.php`,
+																]) {
+																	assert.ok(bash.catastrophicDelete(phpCmd, { cwd: r52Dirty })?.reason, `52a [C1]: catastrophicDelete must block: ${phpCmd}`);
+																}
+																assert.ok(bash.destructiveGit(`php -B 'system("git reset --hard");'`, { cwd: r52Dirty })?.reason, "52a [C1]: destructiveGit php -B");
+																assert.ok(bash.destructiveGit(`php --process-file=evil.php`, { cwd: r52Dirty })?.reason, "52a [C1]: destructiveGit php --process-file=");
+																assert.ok((await bash.deploy(`php -B 'shell_exec("az containerapp update -n a");'`, { cwd: r52Dirty }))?.reason, "52a [C1]: deploy php -B");
+																assert.ok((await bash.deploy(`KEY=$(cat data-private/key/cloudflare.txt); php -r "file_get_contents('https://api.cloudflare.com/client/v4/zones');"`, { cwd: r52Dirty }))?.reason, "52a [C1]: deploy php -r cloudflare");
+
+																// 52b. [HIGH-1] sudo value flags (-R/--chroot/-T/--command-timeout/-nD/-nbR)
+																const eaR52 = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																assert.ok(eaR52.effectiveCommands("sudo -R /chroot git push --force", r52Dirty).some((e) => e.argv[0] === "git"), "52b [H1]: effectiveCommands sudo -R");
+																assert.ok(eaR52.effectiveCommands("sudo -nD /tmp/sub git status", r52Dirty).some((e) => e.argv[0] === "git" && e.dir.endsWith("/tmp/sub")), "52b [H1]: effectiveCommands sudo -nD");
+																assert.ok(bash.detachedWorker("sudo -R /chroot nohup agy -p hi &", { cwd: r52Dirty })?.reason, "52b [H1]: detachedWorker sudo -R");
+																assert.ok(bash.detachedWorker("sudo -nbR /chroot agy -p hi", { cwd: r52Dirty })?.reason, "52b [H1]: detachedWorker sudo -nbR");
+
+																// 52c. [HIGH-3] detachedWorker PHP shell_exec spawn
+																assert.ok(bash.detachedWorker(`nohup php -r 'shell_exec("agy -p hi");'`, { cwd: r52Dirty })?.reason, "52c [H3]: nohup php -r shell_exec agy");
+																assert.ok(bash.detachedWorker(`php -r 'shell_exec("nohup agy -p hi &");'`, { cwd: r52Dirty })?.reason, "52c [H3]: php -r shell_exec nohup agy &");
+																assert.equal(bash.detachedWorker(`php -r 'shell_exec("agy -p hi");'`, { cwd: r52Dirty }), null, "52c [H3]: foreground php -r shell_exec agy allow");
+
+																// 52d. [HIGH-4 + LOW-1] bash-artifact env -C pipe FP, ruby -I, php -d, glued php -r + PHP dot concat, standalone .nva
+																assert.equal(bash.uncommittedArtifact(`echo "python3 ok.py" | env -C ${r52Clean} sh`, { cwd: r52Dirty }), null, "52d [H4]: env -C pipe cleanRepo allow");
+																assert.ok(bash.uncommittedArtifact("ruby -I lib dirty.rb out.nva", { cwd: r52Dirty })?.reason, "52d [H4]: ruby -I dirty.rb out.nva");
+																assert.ok(bash.uncommittedArtifact("php -d display_errors=1 dirty.php out.nva", { cwd: r52Dirty })?.reason, "52d [H4]: php -d dirty.php out.nva");
+																assert.ok(bash.uncommittedArtifact(`php -r'file_put_contents("out" . ".nva", "x");'`, { cwd: r52Dirty })?.reason, "52d [H4]: php glued -r + dot concat");
+																assert.ok(bash.uncommittedArtifact(`php -nr 'file_put_contents(".nva", "x");'`, { cwd: r52Dirty })?.reason, "52d [L1]: php -nr standalone .nva");
+
+																// 52e. [HIGH-5] bash-artifact workdir + session-contract-gate effectiveShellData in workflowChecks
+																assert.ok(bash.uncommittedArtifact("ruby dirty.rb out.nva", { cwd: r52Clean, tool_input: { workdir: r52Dirty } })?.reason, "52e [H5]: uncommittedArtifact honors tool_input.workdir");
+																assert.match(scgSrc, /bashPolicies\.detachedWorker\(shellCmd,\s*effectiveShellData/, "52e [H5]: detachedWorker must receive effectiveShellData");
+																assert.match(scgSrc, /bashPolicies\.commit\(shellCmd,\s*effectiveShellData\)/, "52e [H5]: commit must receive effectiveShellData");
+																assert.match(scgSrc, /bashPolicies\.uncommittedArtifact\(shellCmd,\s*effectiveShellData\)/, "52e [H5]: uncommittedArtifact must receive effectiveShellData");
+
+																// 52f. [MEDIUM-2] ruby -v is executing when piped stdin is present; ruby --version is not
+																const rubyVEntries = eaR52.effectiveCommands("some_cmd | ruby -v", r52Dirty);
+																assert.ok(rubyVEntries.some((e) => e.opaque || e.stdinError === "unverified-interp-stdin"), "52f [M2]: ruby -v with piped stdin must remain executing");
+																const rubyVerEntries = eaR52.effectiveCommands("some_cmd | ruby --version", r52Dirty);
+																assert.ok(!rubyVerEntries.some((e) => e.opaque || e.stdinError === "unverified-interp-stdin"), "52f [M2]: ruby --version is non-executing");
+															}
 														}
 													}
 												}

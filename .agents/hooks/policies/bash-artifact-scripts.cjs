@@ -546,22 +546,132 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 	}
 
 	if (OTHER_SCRIPT_BIN_RE.test(cmdBase)) {
+		const lowerBase = cmdBase.toLowerCase();
+		const isPhp = lowerBase === "php";
+		const isRubyPerl = lowerBase === "ruby" || lowerBase === "perl";
+		const isPwsh = lowerBase === "pwsh" || lowerBase === "powershell";
 		idx++;
+		let stdinFile = null;
+		const herePayloads = [];
 		while (idx < tokens.length) {
-			const tok = tokens[idx];
-			if (tok === "-e" || tok === "-Command" || tok === "-c" || tok === "-r") {
-				return { inlineCode: `${cmdBase} ${tok}` };
-			}
-			if (tok === "-File" || tok === "-f") {
-				if (idx + 1 < tokens.length) return resolvePlaceholderScript(tokens[idx + 1], context);
-				return null;
-			}
-			if (tok === "-") return { stdinProgram: cmdBase };
-			if (tok.startsWith("-")) {
-				idx++;
+			const redir = scanInterpRedir(tokens, idx);
+			if (redir) {
+				if (redir.here !== undefined) herePayloads.push(redir.here);
+				if (redir.inFile) stdinFile = redir.inFile;
+				idx += redir.span;
 				continue;
 			}
+			const tok = tokens[idx];
+			if (tok === "--") {
+				idx++;
+				if (idx < tokens.length) return resolvePlaceholderScript(tokens[idx], context);
+				break;
+			}
+			if (tok === "-") return { stdinProgram: cmdBase };
+			if (isPhp) {
+				if (/^--(?:run|process-begin|process-code|process-end)(?:=|$)/.test(tok)) {
+					return { inlineCode: `${cmdBase} ${tok.split("=")[0]}` };
+				}
+				if (/^--(?:file|process-file)$/.test(tok)) {
+					if (idx + 1 < tokens.length) return resolvePlaceholderScript(tokens[idx + 1], context);
+					return null;
+				}
+				const fileEq = tok.match(/^--(?:file|process-file)=(.+)$/);
+				if (fileEq) return resolvePlaceholderScript(fileEq[1], context);
+				if (/^--(?:php-ini|define|zend-extension|server|docroot)$/.test(tok)) {
+					idx += 2;
+					continue;
+				}
+				if (tok.startsWith("--")) {
+					idx++;
+					continue;
+				}
+				if (tok.startsWith("-") && tok.length > 1) {
+					let advance = 1;
+					for (let j = 1; j < tok.length; j++) {
+						const ch = tok[j];
+						if (ch === "r" || ch === "B" || ch === "R" || ch === "E") {
+							return { inlineCode: `${cmdBase} -${ch}` };
+						}
+						if (ch === "f" || ch === "F") {
+							const attached = tok.slice(j + 1);
+							const target = attached || (idx + 1 < tokens.length ? tokens[idx + 1] : null);
+							if (target) return resolvePlaceholderScript(target, context);
+							return null;
+						}
+						if (ch === "c" || ch === "d" || ch === "z" || ch === "S" || ch === "t") {
+							if (j + 1 >= tok.length && idx + 1 < tokens.length) advance = 2;
+							break;
+						}
+					}
+					idx += advance;
+					continue;
+				}
+			} else if (isRubyPerl) {
+				if (/^--(?:encoding|external-encoding|internal-encoding)$/.test(tok)) {
+					idx += 2;
+					continue;
+				}
+				if (tok.startsWith("--")) {
+					idx++;
+					continue;
+				}
+				if (tok.startsWith("-") && tok.length > 1) {
+					let advance = 1;
+					for (let j = 1; j < tok.length; j++) {
+						const ch = tok[j];
+						if (ch === "e" || ch === "E") {
+							return { inlineCode: `${cmdBase} -${ch}` };
+						}
+						if (ch === "C") {
+							const dirVal = j + 1 < tok.length ? tok.slice(j + 1) : (idx + 1 < tokens.length ? (advance = 2, tokens[idx + 1]) : "");
+							if (dirVal && context) {
+								context.effectiveCwd = path.resolve(context.effectiveCwd || effectiveCwd, expandHomePath(dirVal));
+							}
+							break;
+						}
+						if ("IrFKMmx".includes(ch)) {
+							if (j + 1 >= tok.length && idx + 1 < tokens.length) advance = 2;
+							break;
+						}
+					}
+					idx += advance;
+					continue;
+				}
+			} else if (isPwsh) {
+				if (/^-(?:c|co|com|comm|comma|comman|command|e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:=]|$)/i.test(tok)) {
+					return { inlineCode: `${cmdBase} ${tok.split(/[:=]/)[0]}` };
+				}
+				const psFile = tok.match(/^-(?:f|fi|fil|file)(?:[:=](.+))?$/i);
+				if (psFile) {
+					const target = psFile[1] || (idx + 1 < tokens.length ? tokens[idx + 1] : null);
+					if (target) return resolvePlaceholderScript(target, context);
+					return null;
+				}
+				if (tok.startsWith("-")) {
+					idx++;
+					continue;
+				}
+			} else {
+				if (tok === "-e" || tok === "-Command" || tok === "-c" || tok === "-r") {
+					return { inlineCode: `${cmdBase} ${tok}` };
+				}
+				if (tok === "-File" || tok === "-f") {
+					if (idx + 1 < tokens.length) return resolvePlaceholderScript(tokens[idx + 1], context);
+					return null;
+				}
+				if (tok.startsWith("-")) {
+					idx++;
+					continue;
+				}
+			}
 			return resolvePlaceholderScript(tok, context);
+		}
+		if (herePayloads.length > 0) {
+			return { inlineCommand: herePayloads.join("\n"), inlineCode: `${cmdBase} <<<` };
+		}
+		if (stdinFile !== null) {
+			return resolvePlaceholderScript(stdinFile, context);
 		}
 		if (context.fromPipe) return { stdinProgram: cmdBase };
 		return null;

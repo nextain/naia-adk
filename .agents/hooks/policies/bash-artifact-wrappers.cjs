@@ -733,38 +733,44 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 		if (base === "sudo") {
 			idx++;
 			while (idx < tokens.length && tokens[idx].startsWith("-")) {
-				if (tokens[idx] === "--") {
+				const fl = tokens[idx];
+				if (fl === "--") {
 					idx++;
 					break;
 				}
-				if ((tokens[idx] === "-D" || tokens[idx] === "--chdir") && idx + 1 < tokens.length) {
+				if ((fl === "-D" || fl === "--chdir") && idx + 1 < tokens.length) {
 					if (context) {
 						context.effectiveCwd = path.resolve(context.effectiveCwd || process.cwd(), expandHomePath(tokens[idx + 1]));
 					}
 					idx += 2;
-				} else if (tokens[idx].startsWith("--chdir=")) {
+				} else if (fl.startsWith("--chdir=")) {
 					if (context) {
-						context.effectiveCwd = path.resolve(context.effectiveCwd || process.cwd(), expandHomePath(tokens[idx].slice("--chdir=".length)));
+						context.effectiveCwd = path.resolve(context.effectiveCwd || process.cwd(), expandHomePath(fl.slice("--chdir=".length)));
 					}
 					idx++;
-				} else if (tokens[idx].startsWith("-D") && tokens[idx].length > 2) {
-					if (context) {
-						context.effectiveCwd = path.resolve(context.effectiveCwd || process.cwd(), expandHomePath(tokens[idx].slice(2)));
-					}
-					idx++;
-				} else if (
-					(tokens[idx] === "-u" ||
-						tokens[idx] === "-g" ||
-						tokens[idx] === "-C" ||
-						tokens[idx] === "-h" ||
-						tokens[idx] === "-p" ||
-						tokens[idx] === "-r" ||
-						tokens[idx] === "-t" ||
-						tokens[idx] === "-T" ||
-						tokens[idx] === "-U") &&
-					idx + 1 < tokens.length
-				) {
+				} else if (/^--(?:user|group|close-from|host|prompt|role|type|command-timeout|other-user|chroot)$/.test(fl) && idx + 1 < tokens.length) {
 					idx += 2;
+				} else if (/^--(?:user|group|close-from|host|prompt|role|type|command-timeout|other-user|chroot)=/.test(fl)) {
+					idx++;
+				} else if (fl.startsWith("--")) {
+					idx++;
+				} else if (fl.startsWith("-") && fl.length > 1) {
+					let advance = 1;
+					for (let j = 1; j < fl.length; j++) {
+						const ch = fl[j];
+						if (ch === "D") {
+							const val = j + 1 < fl.length ? fl.slice(j + 1) : (idx + 1 < tokens.length ? (advance = 2, tokens[idx + 1]) : "");
+							if (val && context) {
+								context.effectiveCwd = path.resolve(context.effectiveCwd || process.cwd(), expandHomePath(val));
+							}
+							break;
+						}
+						if ("RTtChruUgp".includes(ch)) {
+							if (j + 1 >= fl.length && idx + 1 < tokens.length) advance = 2;
+							break;
+						}
+					}
+					idx += advance;
 				} else {
 					idx++;
 				}

@@ -498,7 +498,7 @@ function matchArtifactToken(token, artifactExts) {
 	// so inline scripts cannot split an artifact extension across string literals.
 	let folded = token;
 	for (let pass = 0; pass < 4; pass++) {
-		const next = folded.replace(/(['"`])([^'"`]*?)\1\s*\+\s*(['"`])([^'"`]*?)\3/g, "'$2$4'");
+		const next = folded.replace(/(['"`])([^'"`]*?)\1\s*[+.]\s*(['"`])([^'"`]*?)\3/g, "'$2$4'");
 		if (next === folded) break;
 		folded = next;
 	}
@@ -514,13 +514,13 @@ function matchArtifactToken(token, artifactExts) {
 		if (!cleaned) continue;
 		const lower = cleaned.toLowerCase();
 		for (const ext of artifactExts) {
-			if (lower.length > ext.length && lower.endsWith(ext)) {
+			if (lower.length >= ext.length && lower.endsWith(ext)) {
 				return cleaned;
 			}
 		}
 	}
-	// Also detect variable + bare extension concatenation (e.g. `name + '.nva'` or `` `${name}.nva` ``).
-	const concatExtRe = /(?:\+\s*['"`]|`[^`]*\$\{[^}]+\})(\.[a-z0-9]+)/gi;
+	// Also detect variable + bare extension concatenation (e.g. `name + '.nva'`, `$name . '.nva'`, or `` `${name}.nva` ``).
+	const concatExtRe = /(?:\+\s*['"`]|\.\s*['"`]|`[^`]*\$\{[^}]+\})(\.[a-z0-9]+)/gi;
 	let cm;
 	while ((cm = concatExtRe.exec(token)) !== null) {
 		const extLower = cm[1].toLowerCase();

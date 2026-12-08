@@ -425,7 +425,7 @@ const VALUE_OPTS = {
 	time: /^(?:-f|--format|-o|--output)$/,
 	flock: /^(?:-w|--wait|--timeout|-E|--conflict-exit-code)$/,
 	"systemd-run": /^(?:-u|--unit|-p|--property|-E|--setenv|-M|--machine|--slice|--description|--working-directory|-d|--uid|--gid|--nice|--on-calendar|--on-active)$/,
-	sudo: /^(?:-u|--user|-U|--other-user|-g|--group|-C|-D|--chdir|-h|--host|-p|--prompt|-r|-t)$/,
+	sudo: /^(?:-u|--user|-U|--other-user|-g|--group|-C|--close-from|-D|--chdir|-h|--host|-p|--prompt|-r|--role|-R|--chroot|-t|--type|-T|--command-timeout)$/,
 	doas: /^(?:-u|-C)$/,
 	nice: /^(?:-n|--adjustment)$/,
 	ionice: /^(?:-c|-n|-p|-t|--class|--classdata)$/,
@@ -770,19 +770,44 @@ function expandClause(tokens, depth = 0, inherited = []) {
 				break;
 			}
 			if (w === "sudo") {
-				if ((t[0] === "-D" || t[0] === "--chdir") && t[1] !== undefined) {
+				const fl = t[0];
+				if ((fl === "-D" || fl === "--chdir") && t[1] !== undefined) {
 					envChdirs.push(t[1]);
 					t = sliceTokens(t, 2);
 					continue;
 				}
-				if (t[0].startsWith("-D") && t[0].length > 2) {
-					envChdirs.push(t[0].slice(2));
+				if (fl.startsWith("--chdir=")) {
+					envChdirs.push(fl.slice(8));
 					t = sliceTokens(t, 1);
 					continue;
 				}
-				if (t[0].startsWith("--chdir=")) {
-					envChdirs.push(t[0].slice(8));
+				if (/^--(?:chroot|command-timeout|role|type|close-from|host|user|other-user|group|prompt)$/.test(fl)) {
+					t = sliceTokens(t, t[1] !== undefined ? 2 : 1);
+					continue;
+				}
+				if (/^--(?:chroot|command-timeout|role|type|close-from|host|user|other-user|group|prompt)=/.test(fl)) {
 					t = sliceTokens(t, 1);
+					continue;
+				}
+				if (fl.startsWith("-") && !fl.startsWith("--") && fl.length > 1) {
+					let advance = 1;
+					for (let j = 1; j < fl.length; j++) {
+						const ch = fl[j];
+						if (ch === "D") {
+							if (j + 1 < fl.length) {
+								envChdirs.push(fl.slice(j + 1));
+							} else if (t[1] !== undefined) {
+								envChdirs.push(t[1]);
+								advance = 2;
+							}
+							break;
+						}
+						if ("RTtChruUgp".includes(ch)) {
+							if (j + 1 >= fl.length && t[1] !== undefined) advance = 2;
+							break;
+						}
+					}
+					t = sliceTokens(t, advance);
 					continue;
 				}
 			}
@@ -1843,8 +1868,27 @@ const INTERP = /(?:^|\/)(?:node|nodejs|python(?:\d+(?:\.\d+)?)?|py|pypy(?:\d+(?:
 function codeFlag(head) {
 	if (/^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(head)) return /^-[A-Za-z]*c$/;
 	if (/^(?:node|nodejs|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head)) return /^(?:-[A-Za-z]*[ep]|--eval|--print)$/;
-	if (/^php(?:\.exe)?$/i.test(head)) return /^-[A-Za-z]*r$/;
+	if (/^php(?:\.exe)?$/i.test(head)) return /^(?:-[A-Za-z]*[rBRE]|--run|--process-begin|--process-code|--process-end)$/;
 	return /^-[A-Za-z]*[eE]$/;
+}
+function parsePhpShortFlag(a, next) {
+	if (typeof a !== "string" || !a.startsWith("-") || a.startsWith("--") || a.length < 2) return null;
+	for (let pos = 1; pos < a.length; pos++) {
+		const ch = a[pos];
+		if (ch === "r" || ch === "B" || ch === "R" || ch === "E") {
+			const attached = a.slice(pos + 1);
+			return { kind: "code", code: attached || (next ?? ""), span: attached ? 1 : (next !== undefined ? 2 : 1) };
+		}
+		if (ch === "f" || ch === "F") {
+			const attached = a.slice(pos + 1);
+			return { kind: "file", file: attached || (next ?? ""), span: attached ? 1 : (next !== undefined ? 2 : 1) };
+		}
+		if (ch === "c" || ch === "d" || ch === "z" || ch === "S" || ch === "t") {
+			const attached = a.slice(pos + 1);
+			return { kind: "val", span: attached ? 1 : (next !== undefined ? 2 : 1) };
+		}
+	}
+	return { kind: "bool", span: 1 };
 }
 function parsePythonShortFlag(a, next) {
 	if (typeof a !== "string" || !a.startsWith("-") || a.startsWith("--") || a.length < 2) return null;
@@ -1882,9 +1926,13 @@ function inlineCodeSpan(head, a, next) {
 		return m ? { code: m[1], span: 1 } : null;
 	}
 	if (/^php(?:\.exe)?$/i.test(head)) {
-		if (/^-[A-Za-z]*r$/.test(a)) return { code: next ?? "", span: next !== undefined ? 2 : 1 };
-		const m = a.match(/^-[A-Za-z]*r(.+)$/);
-		return m ? { code: m[1], span: 1 } : null;
+		if (/^--(?:run|process-begin|process-code|process-end)$/.test(a)) {
+			return { code: next ?? "", span: next !== undefined ? 2 : 1 };
+		}
+		const longEq = a.match(/^--(?:run|process-begin|process-code|process-end)=([\s\S]*)$/);
+		if (longEq) return { code: longEq[1], span: 1 };
+		const pf = parsePhpShortFlag(a, next);
+		return pf && pf.kind === "code" ? { code: pf.code, span: pf.span } : null;
 	}
 	if (/^-[A-Za-z]*[eE]$/.test(a)) return { code: next ?? "", span: next !== undefined ? 2 : 1 };
 	const m = a.match(/^-([A-Za-z]*?)[eE](.+)$/);
@@ -1955,9 +2003,8 @@ const RUBY_PERL_VALUE_FLAGS = new Set([
 	"--encoding", "--external-encoding", "--internal-encoding",
 ]);
 const PHP_VALUE_FLAGS = new Set([
-	"-c", "-d", "-z", "-B", "-R", "-F", "-E", "-f", "-S", "-t",
-	"--php-ini", "--define", "--zend-extension", "--file", "--process-begin",
-	"--process-code", "--process-file", "--process-end", "--server", "--docroot",
+	"-c", "-d", "-z", "-S", "-t",
+	"--php-ini", "--define", "--zend-extension", "--server", "--docroot",
 ]);
 function interpValueFlags(head) {
 	if (/^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(head)) return PYTHON_VALUE_FLAGS;
@@ -2111,6 +2158,7 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 		return undefined;
 	}
 	const py = /^(?:python\d*(?:\.\d+)*|py|pypy\d*(?:\.\d+)*)$/.test(headLower);
+	const isPhp = headLower === "php";
 	const isJsRuntime = /^(?:node|nodejs|deno|bun|tsx|ts-node(?:-esm)?)$/.test(head);
 	const valueFlags = interpValueFlags(head);
 	const preloads = [];
@@ -2258,12 +2306,58 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 				}
 			}
 		}
+		if (isPhp) {
+			if (a === "--file" || a === "--process-file") {
+				const fileArg = argv[i + 1];
+				if (fileArg) {
+					if (!firstFile) firstFile = fileArg;
+					else preloads.push({ file: fileArg });
+				}
+				if (i + 1 < argv.length) i++;
+				prevOption = false;
+				continue;
+			}
+			const phpFileEq = a.match(/^--(?:file|process-file)=([\s\S]+)$/);
+			if (phpFileEq) {
+				if (!firstFile) firstFile = phpFileEq[1];
+				else preloads.push({ file: phpFileEq[1] });
+				prevOption = false;
+				continue;
+			}
+			const pf = parsePhpShortFlag(a, argv[i + 1]);
+			if (pf) {
+				if (pf.kind === "val") {
+					i += pf.span - 1;
+					prevOption = false;
+					continue;
+				}
+				if (pf.kind === "file") {
+					if (pf.file) {
+						if (!firstFile) firstFile = pf.file;
+						else preloads.push({ file: pf.file });
+					}
+					i += pf.span - 1;
+					prevOption = false;
+					continue;
+				}
+				if (pf.kind === "code") {
+					inlineSnippets.push(pf.code);
+					i += pf.span - 1;
+					prevOption = false;
+					continue;
+				}
+				if (pf.kind === "bool") {
+					prevOption = false;
+					continue;
+				}
+			}
+		}
 		const inline = inlineCodeSpan(head, a, argv[i + 1]);
 		if (inline !== null) {
 			inlineSnippets.push(inline.code);
 			i += inline.span - 1;
 			prevOption = false;
-			firstFile = null;
+			if (!isPhp) firstFile = null;
 			continue;
 		}
 		if ((head === "node" || head === "nodejs" || head === "ruby") && /^(?:-c|--check)$/.test(a)) {
@@ -2317,7 +2411,10 @@ function interpreterProgram(argv, heredocs, stdinFrom) {
 		}
 		return withPreloads({ file: a });
 	}
-	if (inlineSnippets.length) return withPreloads({ text: inlineSnippets.join("\n") });
+	if (inlineSnippets.length) {
+		if (isPhp && firstFile) preloads.push({ file: firstFile });
+		return withPreloads({ text: inlineSnippets.join("\n") });
+	}
 	if (isNodeTest) {
 		for (; i < argv.length; i++) {
 			const r = redirectSpan(argv, i);
@@ -3250,7 +3347,7 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 					if (valFlags.has(a)) { k++; continue; }
 					if (a.includes("=")) continue;
 					if (a === "--version" || a === "--help" || a === "-h") { nonExecFlag = true; break; }
-					if (a === "-v" || a === "-V") { nonExecFlag = true; break; }
+					if ((a === "-v" && headLow !== "ruby") || a === "-V") { nonExecFlag = true; break; }
 					if ((headLow === "node" || headLow === "nodejs" || headLow === "ruby") && (a === "-c" || a === "--check")) { nonExecFlag = true; break; }
 					if (a.startsWith("--") && !NODE_KNOWN_BOOL_FLAGS.has(a) && k + 1 < argv.length && /^(?:-v|-V|-c|-h|--version|--help|--check)$/.test(argv[k + 1])) {
 						k++;
@@ -4514,7 +4611,7 @@ function extractClauseStdinBodies(rawClause, cwd) {
 function inspectCodeForDetachedWorker(code, effectiveDetach) {
 	if (!code) return null;
 	const hasSpawnApi =
-		/\b(?:child_process|spawn|spawnSync|exec|execSync|execFile|execFileSync|subprocess\.(?:Popen|run|call|check_call|check_output)|os\.(?:system|popen|spawn\w*)|Kernel\.spawn|Process\.spawn)\b/.test(
+		/\b(?:child_process|spawn|spawnSync|exec|execSync|execFile|execFileSync|shell_exec|proc_open|popen|passthru|pcntl_exec|system(?=\s*\()|subprocess\.(?:Popen|run|call|check_call|check_output)|os\.(?:system|popen|spawn\w*)|Kernel\.spawn|Process\.spawn)\b/.test(
 			code,
 		);
 	if (!hasSpawnApi) return null;
@@ -4531,7 +4628,11 @@ function inspectCodeForDetachedWorker(code, effectiveDetach) {
 						? "python os.setsid"
 						: /\bsubprocess\.Popen\s*\(/.test(code) && !/\.wait\s*\(/.test(code)
 							? "python Popen"
-							: null);
+							: /\b(?:nohup|setsid|disown|daemonize|systemd-run)\b/.test(code)
+								? "inline shell detach"
+								: /(?:^|[^&])&\s*(?:['"`]|$)/.test(code)
+									? "inline &"
+									: null);
 	if (!inlineDetach) return null;
 
 	const mWorker = code.match(/\b(agy|codex|claude|muse|opencode)\b/);
@@ -4777,16 +4878,26 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 					i++;
 					continue;
 				}
-				if (/^(?:-u|--user|-U|--other-user|-g|--group|-C|--close-from|-D|--chdir|-h|--host|-p|--prompt|-r|--role|-t|--type|-T|--command-timeout)$/.test(f)) {
-					i += 2;
+				if (/^(?:-u|--user|-U|--other-user|-g|--group|-C|--close-from|-D|--chdir|-h|--host|-p|--prompt|-r|--role|-R|--chroot|-t|--type|-T|--command-timeout)$/.test(f)) {
+					i += i + 1 < tokens.length ? 2 : 1;
 					continue;
 				}
-				if (/^-[A-Za-z]{2,}$/.test(f)) {
-					if (f.includes("b")) detach = detach || "sudo -b";
-					if (/[uUgCDhprtT]$/.test(f)) {
-						i += 2;
-						continue;
+				if (/^--(?:user|other-user|group|close-from|chdir|host|prompt|role|chroot|type|command-timeout)=/.test(f)) {
+					i++;
+					continue;
+				}
+				if (f.startsWith("-") && !f.startsWith("--") && f.length > 1) {
+					let advance = 1;
+					for (let j = 1; j < f.length; j++) {
+						const ch = f[j];
+						if (ch === "b") detach = detach || "sudo -b";
+						if ("uUgCDhprRtT".includes(ch)) {
+							if (j + 1 >= f.length && i + 1 < tokens.length) advance = 2;
+							break;
+						}
 					}
+					i += advance;
+					continue;
 				}
 				i++;
 			}

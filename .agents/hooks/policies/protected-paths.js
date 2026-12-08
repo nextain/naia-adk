@@ -198,7 +198,7 @@ function decodeAnsiCEscape(source, index) {
 
 const HEREDOC_WRAPPER_VALUE_FLAGS = {
 	env: /^(?:-u|--unset|-C|--chdir|-S|--split-string|-a|--argv0)$/,
-	sudo: /^(?:-u|-g|-C|-D|-h|-p|-r|-t|-T|-U|--user|--group|--chdir|--prompt|--role|--type|--other-user)$/,
+	sudo: /^(?:-u|-g|-C|-D|-h|-p|-r|-R|-t|-T|-U|--user|--group|--close-from|--chdir|--host|--prompt|--role|--chroot|--type|--command-timeout|--other-user)$/,
 	doas: /^(?:-u|-C)$/,
 	nice: /^(?:-n|--adjustment)$/,
 	timeout: /^(?:-k|-s|--kill-after|--signal)$/,
@@ -797,9 +797,25 @@ function scanCommand(command, cwd, root, list, depth) {
 					} else if (wh === "sudo") {
 						if ((a === "-D" || a === "--chdir") && wIdx + 1 < tokens.length) { chdirVal = tokens[++wIdx]; wIdx++; }
 						else if (a.startsWith("--chdir=")) { chdirVal = a.slice("--chdir=".length); wIdx++; }
-						else if (a.startsWith("-D") && a.length > 2) { chdirVal = a.slice(2); wIdx++; }
-						else if (valRe && valRe.test(a) && wIdx + 1 < tokens.length) { wIdx += 2; }
-						else { wIdx++; }
+						else if (/^--(?:user|group|close-from|host|prompt|role|type|command-timeout|other-user|chroot)$/.test(a) && wIdx + 1 < tokens.length) { wIdx += 2; }
+						else if (/^--(?:user|group|close-from|host|prompt|role|type|command-timeout|other-user|chroot)=/.test(a)) { wIdx++; }
+						else if (a.startsWith("--")) { wIdx++; }
+						else if (a.startsWith("-") && a.length > 1) {
+							let advance = 1;
+							for (let j = 1; j < a.length; j++) {
+								const ch = a[j];
+								if (ch === "D") {
+									if (j + 1 < a.length) chdirVal = a.slice(j + 1);
+									else if (wIdx + 1 < tokens.length) { chdirVal = tokens[wIdx + 1]; advance = 2; }
+									break;
+								}
+								if ("RTtChruUgp".includes(ch)) {
+									if (j + 1 >= a.length && wIdx + 1 < tokens.length) advance = 2;
+									break;
+								}
+							}
+							wIdx += advance;
+						} else { wIdx++; }
 					} else if (wh === "daemonize") {
 						if (a === "-c" && wIdx + 1 < tokens.length) { chdirVal = tokens[++wIdx]; wIdx++; }
 						else if (a.startsWith("-c") && a.length > 2) { chdirVal = a.slice(2); wIdx++; }
