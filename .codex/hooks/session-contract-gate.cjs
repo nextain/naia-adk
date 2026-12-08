@@ -2852,13 +2852,86 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 		let flockCommandHandled = false;
 		let scriptCommandHandled = false;
 		let watchExec = false;
-		while (rest.length && (rest[0].startsWith("-") || ASSIGNMENT.test(rest[0]) || head === "script")) {
+		if (head === "script") {
+			const scriptLogFlags = new Set(["-O", "-I", "-B", "-T", "--log-out", "--log-in", "--log-io", "--log-timing"]);
+			const pushScriptOut = (outTarget) => {
+				if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
+					meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
+				}
+			};
+			const scriptCmdArgs = [];
+			let afterDash = false;
+			while (rest.length) {
+				const tok = rest.shift();
+				if (!afterDash && tok === "--") { afterDash = true; continue; }
+				if (!afterDash && tok.startsWith("-") && tok !== "-") {
+					const eqIdx = tok.indexOf("=");
+					if (eqIdx > 0 && (scriptLogFlags.has(tok.slice(0, eqIdx)) || tok.slice(0, eqIdx) === "--timing")) {
+						pushScriptOut(tok.slice(eqIdx + 1));
+						continue;
+					}
+					if (tok === "-t" || tok === "--timing") continue;
+					if (tok === "-o" || tok === "--output-limit" || tok === "-m" || tok === "--logging-format" || tok === "-E" || tok === "--echo") {
+						if (rest.length) rest.shift();
+						continue;
+					}
+					if (/^--(?:output-limit|logging-format|echo)=/.test(tok)) continue;
+					if (scriptLogFlags.has(tok)) {
+						pushScriptOut(rest.shift());
+						continue;
+					}
+					if (tok === "--command") {
+						const v = rest.length ? rest.shift() : "";
+						if (v) scriptCmdArgs.push(v);
+						continue;
+					}
+					if (tok.startsWith("--command=")) {
+						const v = tok.slice("--command=".length);
+						if (v) scriptCmdArgs.push(v);
+						continue;
+					}
+					if (!tok.startsWith("--") && tok.length > 1) {
+						for (let pos = 1; pos < tok.length; pos += 1) {
+							const ch = tok[pos];
+							if (ch === "c") {
+								const attached = tok.slice(pos + 1);
+								const v = attached || (rest.length ? rest.shift() : "");
+								if (v) scriptCmdArgs.push(v);
+								break;
+							}
+							if ("OBTI".includes(ch)) {
+								const attached = tok.slice(pos + 1);
+								pushScriptOut(attached || (rest.length ? rest.shift() : ""));
+								break;
+							}
+							if (ch === "t") {
+								pushScriptOut(tok.slice(pos + 1));
+								break;
+							}
+							if ("Eom".includes(ch)) {
+								if (pos + 1 >= tok.length && rest.length) rest.shift();
+								break;
+							}
+						}
+					}
+					continue;
+				}
+				scriptPrePositionals.push(tok);
+			}
+			if (scriptCmdArgs.length > 0) {
+				scriptCommandHandled = true;
+				for (const prePos of scriptPrePositionals) pushScriptOut(prePos);
+				if (meta && Array.isArray(meta.subCommands)) {
+					for (const cmdArg of scriptCmdArgs) meta.subCommands.push(cmdArg);
+					rest = [];
+				} else {
+					rest = shellTokens(scriptCmdArgs[scriptCmdArgs.length - 1]);
+				}
+			}
+		}
+		while (head !== "script" && rest.length && (rest[0].startsWith("-") || ASSIGNMENT.test(rest[0]))) {
 			const flag = rest.shift();
 			if (flag === "--") break;
-			if (head === "script" && !flag.startsWith("-") && !ASSIGNMENT.test(flag)) {
-				scriptPrePositionals.push(flag);
-				continue;
-			}
 			if (ASSIGNMENT.test(flag)) {
 				if (Array.isArray(envAssignments)) envAssignments.push(flag);
 				continue;
@@ -2982,127 +3055,6 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 							rest = shellTokens(cmdArg);
 						}
 						flockCommandHandled = true;
-					}
-					break;
-				}
-			}
-			if (head === "script") {
-				const scriptLogFlags = new Set(["-O", "-I", "-B", "-T", "--log-out", "--log-in", "--log-io", "--log-timing"]);
-				const pushScriptOut = (outTarget) => {
-					if (outTarget && outTarget !== "/dev/null" && meta && Array.isArray(meta.wrapperOutputs)) {
-						meta.wrapperOutputs.push({ target: outTarget, chdirs: Array.isArray(chdirs) ? [...chdirs] : [] });
-					}
-				};
-				const eqIdx = flag.indexOf("=");
-				if (eqIdx > 0 && (scriptLogFlags.has(flag.slice(0, eqIdx)) || flag.slice(0, eqIdx) === "--timing")) {
-					pushScriptOut(flag.slice(eqIdx + 1));
-					continue;
-				}
-				if (flag === "-t" || flag === "--timing") {
-					continue;
-				}
-				if (flag === "-o" || flag === "--output-limit" || flag === "-m" || flag === "--logging-format" || flag === "-E" || flag === "--echo") {
-					if (rest.length) rest.shift();
-					continue;
-				}
-				if (/^--(?:output-limit|logging-format|echo)=/.test(flag)) {
-					continue;
-				}
-				if (scriptLogFlags.has(flag)) {
-					pushScriptOut(rest.shift());
-					continue;
-				}
-				let cmdArg = null;
-				if (flag === "--command") {
-					cmdArg = rest.shift() || "";
-				} else if (flag.startsWith("--command=")) {
-					cmdArg = flag.slice("--command=".length);
-				} else if (flag.startsWith("-") && !flag.startsWith("--") && flag.length > 1) {
-					let shortHandled = false;
-					for (let pos = 1; pos < flag.length; pos += 1) {
-						const ch = flag[pos];
-						if (ch === "c") {
-							cmdArg = flag.slice(pos + 1) || rest.shift() || "";
-							shortHandled = true;
-							break;
-						}
-						if ("OBTI".includes(ch)) {
-							const outTarget = flag.slice(pos + 1) || rest.shift() || "";
-							pushScriptOut(outTarget);
-							shortHandled = true;
-							break;
-						}
-						if (ch === "t") {
-							pushScriptOut(flag.slice(pos + 1));
-							shortHandled = true;
-							break;
-						}
-						if ("Eom".includes(ch)) {
-							if (pos + 1 >= flag.length && rest.length) rest.shift();
-							shortHandled = true;
-							break;
-						}
-					}
-					if (shortHandled && cmdArg === null) continue;
-				}
-				if (cmdArg !== null) {
-					if (cmdArg) {
-						scriptCommandHandled = true;
-						for (const prePos of scriptPrePositionals) pushScriptOut(prePos);
-						// Scan remaining script flags/positional typescript file after -c
-						let afterDash = false;
-						while (rest.length) {
-							const rem = rest.shift();
-							if (!afterDash && rem === "--") { afterDash = true; continue; }
-							if (!afterDash && rem.startsWith("-")) {
-								const remEq = rem.indexOf("=");
-								if (remEq > 0 && (scriptLogFlags.has(rem.slice(0, remEq)) || rem.slice(0, remEq) === "--timing")) {
-									pushScriptOut(rem.slice(remEq + 1));
-									continue;
-								}
-								if (rem === "-t" || rem === "--timing") continue;
-								if (rem === "-o" || rem === "--output-limit" || rem === "-m" || rem === "--logging-format" || rem === "-E" || rem === "--echo") {
-									if (rest.length) rest.shift();
-									continue;
-								}
-								if (/^--(?:output-limit|logging-format|echo)=/.test(rem)) continue;
-								if (scriptLogFlags.has(rem)) {
-									pushScriptOut(rest.shift());
-									continue;
-								}
-								if (rem.startsWith("-") && !rem.startsWith("--") && rem.length > 1) {
-									let remShortHandled = false;
-									for (let pos = 1; pos < rem.length; pos += 1) {
-										const ch = rem[pos];
-										if ("OBTI".includes(ch)) {
-											pushScriptOut(rem.slice(pos + 1) || rest.shift() || "");
-											remShortHandled = true;
-											break;
-										}
-										if (ch === "t") {
-											pushScriptOut(rem.slice(pos + 1));
-											remShortHandled = true;
-											break;
-										}
-										if ("Eom".includes(ch)) {
-											if (pos + 1 >= rem.length && rest.length) rest.shift();
-											remShortHandled = true;
-											break;
-										}
-									}
-									if (remShortHandled) continue;
-								}
-								if (wrapperFlagTakesValue("script", rem) && rest.length) rest.shift();
-								continue;
-							}
-							pushScriptOut(rem);
-						}
-						if (meta && Array.isArray(meta.subCommands)) {
-							meta.subCommands.push(cmdArg);
-							rest = [];
-						} else {
-							rest = shellTokens(cmdArg);
-						}
 					}
 					break;
 				}

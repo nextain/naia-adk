@@ -329,6 +329,27 @@ for (const cmd of [
 		null,
 		"R44 HIGH-2 FP: git commit -m heredoc must still allow",
 	);
+
+	// R45 CRITICAL-1 + CRITICAL-2 + HIGH-2: multi--c/empty--c, script heredoc, inline py/node, systemd-run/uv/poetry heredoc prefixes
+	for (const cmd of [
+		`script -c "echo ok" -c "gh repo create nextain/r45-c1 --public" /dev/null`,
+		`script --command="echo ok" --command="gh repo create nextain/r45-c1b --public" /dev/null`,
+		`script -c "" -c "gh repo create nextain/r45-c1c --public" /dev/null`,
+		`script -q /dev/null <<'EOF'\ngh repo create nextain/r45-c2 --public\nEOF`,
+		`python3 -c "import subprocess; subprocess.run(['gh','repo','create','nextain/r45-h2-py','--public'])"`,
+		`py -3 -c "import subprocess; subprocess.run(['gh','repo','create','nextain/r45-h2-py3','--public'])"`,
+		`pypy3 -c "import subprocess; subprocess.run(['gh','repo','create','nextain/r45-h2-pypy','--public'])"`,
+		`node -e "require('child_process').execFileSync('gh', ['repo', 'create', 'nextain/r45-h2-node', '--public'])"`,
+		`systemd-run --pipe eval <<'EOF'\ngh repo create nextain/r45-h2-sd-eval --public\nEOF`,
+		`systemd-run --pipe python3 <<'EOF'\nimport subprocess; subprocess.run(['gh','repo','create','nextain/r45-h2-sd-py','--public'])\nEOF`,
+		`uv run python <<'EOF'\nimport subprocess; subprocess.run(['gh','repo','create','nextain/r45-h2-uv-py','--public'])\nEOF`,
+		`poetry run python <<'EOF'\nimport subprocess; subprocess.run(['gh','repo','create','nextain/r45-h2-poetry-py','--public'])\nEOF`,
+	]) {
+		assert.ok(
+			core.evaluate({ command: cmd, cwd: privRepo, deps })?.decision === "block",
+			`R45 CRITICAL-1/2 & HIGH-2 must block: ${cmd}`,
+		);
+	}
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

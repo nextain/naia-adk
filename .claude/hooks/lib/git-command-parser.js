@@ -361,8 +361,9 @@ function shellClauses(command) {
 	let groupSeq = 0;
 	const flushToken = () => {
 		tokenEndsWithRawRedir = null;
+		const hadToken = hasToken;
 		hasToken = false;
-		if (!token) return;
+		if (!token && !hadToken) return;
 		const tok = token;
 		const prevTok = tokens.length ? tokens[tokens.length - 1] : "";
 		const atCmdHead = tokens.length === 0 || /^(?:then|else|do|\{|!)$/.test(prevTok);

@@ -702,6 +702,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		out.push(...nested(rest.join(" "), depth, assigns));
 	} else if (head === "su" || head === "script" || head === "runuser") {
 		const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format", "--echo"]);
+		let sawScriptCommand = false;
 		for (let k = 0; k < rest.length; k++) {
 			const a = rest[k];
 			if (a === "--") {
@@ -717,21 +718,33 @@ function expandClause(tokens, depth = 0, inherited = []) {
 				if (scriptValOpts.has(a)) { k++; continue; }
 				if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|logging-format|timing|echo)=/.test(a)) continue;
 				if (a === "--command") {
-					if (rest[k + 1] !== undefined) out.push(...nested(rest[k + 1], depth, assigns));
-					break;
+					if (k + 1 < rest.length) {
+						const cmdStr = rest[++k];
+						if (cmdStr) {
+							sawScriptCommand = true;
+							out.push(...nested(cmdStr, depth, assigns));
+						}
+					}
+					continue;
 				}
 				if (a.startsWith("--command=")) {
-					out.push(...nested(a.slice("--command=".length), depth, assigns));
-					break;
+					const cmdStr = a.slice("--command=".length);
+					if (cmdStr) {
+						sawScriptCommand = true;
+						out.push(...nested(cmdStr, depth, assigns));
+					}
+					continue;
 				}
 				if (a.startsWith("-") && !a.startsWith("--") && a.length > 1) {
-					let foundC = false;
 					for (let pos = 1; pos < a.length; pos++) {
 						const ch = a[pos];
 						if (ch === "c") {
-							const cmdStr = a.slice(pos + 1) || rest[k + 1];
-							if (cmdStr !== undefined) out.push(...nested(cmdStr, depth, assigns));
-							foundC = true;
+							const attached = a.slice(pos + 1);
+							const cmdStr = attached || (k + 1 < rest.length ? rest[++k] : "");
+							if (cmdStr) {
+								sawScriptCommand = true;
+								out.push(...nested(cmdStr, depth, assigns));
+							}
 							break;
 						}
 						if (ch === "t") break;
@@ -740,7 +753,6 @@ function expandClause(tokens, depth = 0, inherited = []) {
 							break;
 						}
 					}
-					if (foundC) break;
 				}
 				continue;
 			}
@@ -760,6 +772,20 @@ function expandClause(tokens, depth = 0, inherited = []) {
 			}
 			if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(a)) {
 				k++;
+			}
+		}
+		if (head === "script" && !sawScriptCommand) {
+			for (let k = 0; k < rest.length; k++) {
+				const a = rest[k];
+				if (/^\d*<<<$/.test(a) && rest[k + 1] !== undefined) {
+					out.push(...nested(rest[++k], depth, assigns));
+				} else {
+					const glued = a.match(/^\d*<<<([\s\S]+)$/);
+					if (glued) out.push(...nested(glued[1], depth, assigns));
+				}
+			}
+			for (const hd of heredocs) {
+				if (typeof hd === "string" && hd.trim()) out.push(...nested(hd, depth, assigns));
 			}
 		}
 	} else if (head === "at" || head === "batch") {
@@ -3240,8 +3266,9 @@ function splitClausesWithAsync(command) {
 
 	const flushToken = () => {
 		tokenEndsWithRawRedir = null;
+		const hadToken = hasToken;
 		hasToken = false;
-		if (!token) return;
+		if (!token && !hadToken) return;
 		const finished = token;
 		token = "";
 
@@ -4949,6 +4976,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 		}
 		if (headBase === "su" || headBase === "script" || headBase === "runuser") {
 			const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format", "--echo"]);
+			let sawScriptCommand = false;
 			for (let k = 1; k < rest.length; k++) {
 				const f = rest[k];
 				if (f === "--") {
@@ -4964,27 +4992,37 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 					if (f === "-t" || f === "--timing") continue;
 					if (scriptValOpts.has(f)) { k++; continue; }
 					if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|logging-format|timing|echo)=/.test(f)) continue;
-					if (f === "--command" && rest[k + 1]) {
-						const hit = recurse(rest[k + 1], effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
-						if (hit) return hit;
-						break;
+					if (f === "--command") {
+						if (k + 1 < rest.length) {
+							const cmdStr = rest[++k];
+							if (cmdStr) {
+								sawScriptCommand = true;
+								const hit = recurse(cmdStr, effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+								if (hit) return hit;
+							}
+						}
+						continue;
 					}
 					if (f.startsWith("--command=")) {
-						const hit = recurse(f.slice("--command=".length), effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
-						if (hit) return hit;
-						break;
+						const cmdStr = f.slice("--command=".length);
+						if (cmdStr) {
+							sawScriptCommand = true;
+							const hit = recurse(cmdStr, effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+							if (hit) return hit;
+						}
+						continue;
 					}
 					if (f.startsWith("-") && !f.startsWith("--") && f.length > 1) {
-						let foundC = false;
 						for (let pos = 1; pos < f.length; pos++) {
 							const ch = f[pos];
 							if (ch === "c") {
-								const cmdStr = f.slice(pos + 1) || rest[k + 1];
+								const attached = f.slice(pos + 1);
+								const cmdStr = attached || (k + 1 < rest.length ? rest[++k] : "");
 								if (cmdStr) {
+									sawScriptCommand = true;
 									const hit = recurse(cmdStr, effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
 									if (hit) return hit;
 								}
-								foundC = true;
 								break;
 							}
 							if (ch === "t") break;
@@ -4993,7 +5031,6 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 								break;
 							}
 						}
-						if (foundC) break;
 					}
 					continue;
 				}
@@ -5018,6 +5055,12 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 				}
 				if (/^(?:-u|-g|-G|-s|--shell|--group|--supp-group|-w|--whitelist-environment)$/.test(f)) {
 					k++;
+				}
+			}
+			if (headBase === "script" && !sawScriptCommand) {
+				for (const body of extractClauseStdinBodies(rawClause, currentCwd)) {
+					const hit = recurse(body, effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+					if (hit) return hit;
 				}
 			}
 			continue;

@@ -8,7 +8,7 @@ function isShellBin(base) {
 	return SHELLS.test(String(base || "").toLowerCase());
 }
 
-const PYTHON_BIN_RE = /^(?:python(?:\d+(?:\.\d+)*)?|py|pypy3?)$/i;
+const PYTHON_BIN_RE = /^(?:python(?:\d+(?:\.\d+)*)?|py|pypy(?:\d+(?:\.\d+)*)?)(?:\.exe)?$/i;
 const NODE_BIN_RE = /^(?:node|nodejs|tsx|ts-node|ts-node-esm|bun)$/i;
 const OTHER_SCRIPT_BIN_RE = /^(?:ruby|perl|php|rscript|pwsh|powershell)$/i;
 const DIRECT_SCRIPT_EXT_RE = /\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|tsx|rb|pl|ps1)$/i;
@@ -276,7 +276,8 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 				if (f === "--command") {
 					const val = scan + 1 < tokens.length ? tokens[scan + 1] : "";
 					const consumed = scan + 1 < tokens.length ? 2 : 1;
-					if (val && !cmdStr) {
+					if (val) {
+						if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(val);
 						cmdStr = val;
 						cmdIdx = scan;
 						cmdConsumed = consumed;
@@ -286,7 +287,8 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 				}
 				if (f.startsWith("--command=")) {
 					const val = f.slice("--command=".length);
-					if (val && !cmdStr) {
+					if (val) {
+						if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(val);
 						cmdStr = val;
 						cmdIdx = scan;
 						cmdConsumed = 1;
@@ -324,7 +326,8 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 						const attached = f.slice(pos + 1);
 						const val = attached || (scan + 1 < tokens.length ? tokens[scan + 1] : "");
 						const consumed = attached ? 1 : (scan + 1 < tokens.length ? 2 : 1);
-						if (val && !cmdStr) {
+						if (val) {
+							if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(val);
 							cmdStr = val;
 							cmdIdx = scan;
 							cmdConsumed = consumed;
@@ -358,7 +361,6 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 				scan += advanced;
 			}
 			if (cmdStr && cmdIdx >= 0) {
-				if (context && Array.isArray(context.extraCommands)) context.extraCommands.push(cmdStr);
 				const expanded = tokenizeSegment(cmdStr);
 				tokens.splice(cmdIdx, cmdConsumed, ...expanded);
 				idx = cmdIdx;

@@ -273,8 +273,8 @@ function shellClausesDetailed(command, depth = 0) {
 	const src = String(command || "");
 	const clauses = [];
 	const subClauses = [];
-	let tokens = [], token = "", quote = null, escaped = false;
-	const flushToken = () => { if (token) tokens.push(token); token = ""; };
+	let tokens = [], token = "", hasToken = false, quote = null, escaped = false;
+	const flushToken = () => { if (token || hasToken) tokens.push(token); token = ""; hasToken = false; };
 	const flushClause = (sep = "") => {
 		flushToken();
 		if (tokens.length || sep === "(" || sep === ")") clauses.push({ tokens, sep });
@@ -345,7 +345,7 @@ function shellClausesDetailed(command, depth = 0) {
 			i = nl - 1;
 			continue;
 		}
-		if (char === "$" && src[i + 1] === "'") { quote = "$'"; i++; continue; }
+		if (char === "$" && src[i + 1] === "'") { quote = "$'"; hasToken = true; i++; continue; }
 		if (char === "$" && src[i + 1] === "(" && src[i + 2] !== "(") {
 			const { inner, next } = readDollarParen(src, i);
 			if (inner.trim()) {
@@ -366,7 +366,7 @@ function shellClausesDetailed(command, depth = 0) {
 			i = next - 1;
 			continue;
 		}
-		if (char === "'" || char === '"') { quote = char; continue; }
+		if (char === "'" || char === '"') { quote = char; hasToken = true; continue; }
 		if (char === "|" && src[i + 1] === "|") { flushClause("||"); i++; continue; }
 		if (char === "&" && src[i + 1] === "&") { flushClause("&&"); i++; continue; }
 		if (/[;&|()\r\n]/.test(char)) { flushClause(char); continue; }
@@ -394,21 +394,34 @@ const PWSH_ENC_FLAG_RE = /^-(?:encodedcommand|encodedcomman|encodedcomma|encoded
 const PWSH_CMD_FLAG_RE = /^-(?:command|comman|comma|comm|com|co|c)(?:[:=]([\s\S]*))?$/i;
 const SCRIPT_VAL_OPTS = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format", "--echo"]);
 
-function extractScriptCommandArg(tokens, startIdx) {
+function extractScriptCommandArgs(tokens, startIdx) {
+	const cmds = [];
 	for (let k = startIdx; k < tokens.length; k++) {
 		const fl = tokens[k];
 		if (fl === "--") break;
 		if (fl === "-t" || fl === "--timing") continue;
 		if (SCRIPT_VAL_OPTS.has(fl)) { k++; continue; }
 		if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|logging-format|timing|echo)=/.test(fl)) continue;
-		if (fl === "--command" && k + 1 < tokens.length) return tokens[k + 1];
-		if (fl.startsWith("--command=")) return fl.slice("--command=".length);
+		if (fl === "--command") {
+			if (k + 1 < tokens.length) {
+				const val = tokens[++k];
+				if (val) cmds.push(val);
+			}
+			continue;
+		}
+		if (fl.startsWith("--command=")) {
+			const val = fl.slice("--command=".length);
+			if (val) cmds.push(val);
+			continue;
+		}
 		if (fl.startsWith("-") && !fl.startsWith("--") && fl.length > 1) {
 			for (let pos = 1; pos < fl.length; pos++) {
 				const ch = fl[pos];
 				if (ch === "c") {
-					const inline = fl.slice(pos + 1);
-					return inline || (k + 1 < tokens.length ? tokens[k + 1] : null);
+					const attached = fl.slice(pos + 1);
+					const val = attached || (k + 1 < tokens.length ? tokens[++k] : "");
+					if (val) cmds.push(val);
+					break;
 				}
 				if (ch === "t") break;
 				if ("oOBTEIm".includes(ch)) {
@@ -418,7 +431,12 @@ function extractScriptCommandArg(tokens, startIdx) {
 			}
 		}
 	}
-	return null;
+	return cmds;
+}
+
+function extractScriptCommandArg(tokens, startIdx) {
+	const cmds = extractScriptCommandArgs(tokens, startIdx);
+	return cmds.length ? cmds[cmds.length - 1] : null;
 }
 
 function extractPipeProducerPayload(tokens) {
@@ -574,8 +592,68 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0) {
 				}
 				break;
 			} else if (head === "script") {
-				const cmdStr = extractScriptCommandArg(tokens, i + 1);
-				if (cmdStr) out.push(...collectClausesWithChdir(cmdStr, clauseChdir, depth + 1));
+				const cmds = extractScriptCommandArgs(tokens, i + 1);
+				for (const cmdStr of cmds) {
+					out.push(...collectClausesWithChdir(cmdStr, clauseChdir, depth + 1));
+				}
+				break;
+			} else if (/^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head)) {
+				let codeStr = null;
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					if (/^(?:-W|-X|-Q|--check-hash-based-pycs)$/.test(fl)) { k++; continue; }
+					if (/^-[WXQ]/.test(fl) && fl.length > 2) continue;
+					if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(fl)) continue;
+					if (fl === "-m") break;
+					if (fl === "-c") {
+						codeStr = k + 1 < tokens.length ? tokens[k + 1] : null;
+						break;
+					}
+					const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+					if (shortC) {
+						codeStr = shortC[1] || (k + 1 < tokens.length ? tokens[k + 1] : null);
+						break;
+					}
+					if (!fl.startsWith("-")) break;
+				}
+				if (codeStr) {
+					const extracted = extractScriptHeredocCommands(codeStr);
+					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1));
+				}
+				break;
+			} else if (/^node(?:js)?(?:\.exe)?$/i.test(head)) {
+				let codeStr = null;
+				for (let k = i + 1; k < tokens.length; k++) {
+					const fl = tokens[k];
+					if (fl === "--") break;
+					if (/^(?:-r|--require|--import|--loader|--experimental-loader|--conditions|-C|--env-file|--env-file-if-exists|--redirect-warnings|--diagnostic-dir|--title|--unhandled-rejections|--max-http-header-size)$/.test(fl)) {
+						k++;
+						continue;
+					}
+					if (fl === "-e" || fl === "--eval" || fl === "-p" || fl === "--print") {
+						codeStr = k + 1 < tokens.length ? tokens[k + 1] : null;
+						break;
+					}
+					if (fl.startsWith("--eval=")) {
+						codeStr = fl.slice("--eval=".length);
+						break;
+					}
+					if (fl.startsWith("--print=")) {
+						codeStr = fl.slice("--print=".length);
+						break;
+					}
+					const shortE = fl.match(/^-(?!-)[A-Za-df-oq-z]*[ep]([\s\S]*)$/);
+					if (shortE) {
+						codeStr = shortE[1] || (k + 1 < tokens.length ? tokens[k + 1] : null);
+						break;
+					}
+					if (!fl.startsWith("-")) break;
+				}
+				if (codeStr) {
+					const extracted = extractScriptHeredocCommands(codeStr);
+					if (extracted) out.push(...collectClausesWithChdir(extracted, clauseChdir, depth + 1));
+				}
 				break;
 			} else if (head === "su" || head === "runuser") {
 				for (let k = i + 1; k < tokens.length; k++) {
@@ -1304,6 +1382,63 @@ function stripHeredocClausePrefixes(tokens) {
 			}
 			continue;
 		}
+		if (base === "systemd-run") {
+			idx++;
+			while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
+				const fl = String(tokens[idx++] || "");
+				if (fl === "--") break;
+				if (/^(?:-u|--unit|--description|--slice|-p|--property|-E|--setenv|--working-directory|-H|--host|-M|--machine|--uid|--gid|--service-type|--nice|--on-active|--on-boot|--on-startup|--on-unit-active|--on-unit-inactive|--on-calendar|--timer-property|--path-property|--socket-property)$/.test(fl) && idx < tokens.length) {
+					idx++;
+				}
+			}
+			continue;
+		}
+		if (base === "uv") {
+			let scan = idx + 1;
+			while (scan < tokens.length && String(tokens[scan] || "").startsWith("-")) {
+				const fl = String(tokens[scan++] || "");
+				if (fl === "--") break;
+				if (/^(?:--directory|--project|--config-file|--cache-dir|--python|-p|--index-url|--extra-index-url|--find-links|--env-file|-C)$/.test(fl) && scan < tokens.length) {
+					scan++;
+				}
+			}
+			if (scan < tokens.length && tokens[scan] === "run") {
+				scan++;
+				while (scan < tokens.length && String(tokens[scan] || "").startsWith("-")) {
+					const fl = String(tokens[scan++] || "");
+					if (fl === "--") break;
+					if (/^(?:--python|-p|--with|--with-editable|--with-requirements|--directory|--project|--config-file|--index-url|--extra-index-url|--find-links|--package|--env-file|--extra|--group|--only-group|--no-group|--resolution|--prerelease|--fork-strategy|--python-preference|--python-fetch|-C)$/.test(fl) && scan < tokens.length) {
+						scan++;
+					}
+				}
+				idx = scan;
+				continue;
+			}
+			break;
+		}
+		if (base === "poetry") {
+			let scan = idx + 1;
+			while (scan < tokens.length && String(tokens[scan] || "").startsWith("-")) {
+				const fl = String(tokens[scan++] || "");
+				if (fl === "--") break;
+				if (/^(?:-C|--directory|-P|--project)$/.test(fl) && scan < tokens.length) {
+					scan++;
+				}
+			}
+			if (scan < tokens.length && tokens[scan] === "run") {
+				scan++;
+				while (scan < tokens.length && String(tokens[scan] || "").startsWith("-")) {
+					const fl = String(tokens[scan++] || "");
+					if (fl === "--") break;
+					if (/^(?:-C|--directory|-P|--project)$/.test(fl) && scan < tokens.length) {
+						scan++;
+					}
+				}
+				idx = scan;
+				continue;
+			}
+			break;
+		}
 		break;
 	}
 	return tokens.slice(idx);
@@ -1313,7 +1448,12 @@ function isHeredocExecClause(tokens) {
 	const rest = stripHeredocClausePrefixes(tokens);
 	if (!rest.length) return null;
 	const head = rest[0];
+	const headBase = path.basename(head).toLowerCase().replace(/\.exe$/, "");
 	if (head === "eval") return "shell";
+	if (headBase === "script") {
+		if (extractScriptCommandArgs(rest, 1).length === 0) return "shell";
+		return null;
+	}
 	if (head === "." || head === "source") {
 		const arg = rest[1] || "";
 		if (/^\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)$/.test(arg)

@@ -358,7 +358,7 @@ function tokenizeSegment(segmentText) {
 			continue;
 		}
 		if (/\s/.test(ch)) {
-			if (cur.length > 0) {
+			if (cur.length > 0 || hasToken) {
 				tokens.push(cur);
 				cur = "";
 			}
@@ -368,7 +368,7 @@ function tokenizeSegment(segmentText) {
 		cur += ch;
 		hasToken = true;
 	}
-	if (cur.length > 0) tokens.push(cur);
+	if (cur.length > 0 || hasToken) tokens.push(cur);
 	return tokens;
 }
 

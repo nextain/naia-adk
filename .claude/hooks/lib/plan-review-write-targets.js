@@ -629,7 +629,7 @@ function isTestRunnerInvocation(argv) {
 		}
 		return hasTest;
 	}
-	if (head.startsWith("python")) {
+	if (/^py(?:thon|py)?(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(head)) {
 		for (let i = 1; i < argv.length; i++) {
 			const a = argv[i];
 			if (a === "--") return false;

@@ -201,7 +201,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 	for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 		const rawClause = clauses[cIdx];
 		const clauseScope = String(rawClause.scope || "");
-		const tokens = gitStripGroupTokens(Array.from(rawClause).map((t) => String(t)).filter(Boolean));
+		const tokens = gitStripGroupTokens(Array.from(rawClause).filter((t) => t !== null && t !== undefined).map((t) => String(t)));
 		if (!tokens.length) continue;
 		if (tokens[0] === "cd" || tokens[0] === "pushd") {
 			const cdSubDir = dirForScope(clauseScope);
@@ -476,28 +476,41 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 			}
 			if (head === "script") {
 				const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format", "--echo"]);
+				let sawScriptCommand = false;
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
 					if (fl === "--") break;
 					if (fl === "-t" || fl === "--timing") continue;
 					if (scriptValOpts.has(fl)) { k++; continue; }
 					if (/^--(?:output-limit|log-out|log-in|log-io|log-timing|logging-format|timing|echo)=/.test(fl)) continue;
-					if (fl === "--command" && k + 1 < tokens.length) {
-						results.push(...gitInvocationsSingle(tokens[k + 1], subcommand, depth + 1, clauseDir));
-						break;
+					if (fl === "--command") {
+						if (k + 1 < tokens.length) {
+							const cmdStr = tokens[++k];
+							if (cmdStr) {
+								sawScriptCommand = true;
+								results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir));
+							}
+						}
+						continue;
 					}
 					if (fl.startsWith("--command=")) {
-						results.push(...gitInvocationsSingle(fl.slice("--command=".length), subcommand, depth + 1, clauseDir));
-						break;
+						const cmdStr = fl.slice("--command=".length);
+						if (cmdStr) {
+							sawScriptCommand = true;
+							results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir));
+						}
+						continue;
 					}
 					if (fl.startsWith("-") && !fl.startsWith("--") && fl.length > 1) {
-						let foundC = false;
 						for (let pos = 1; pos < fl.length; pos++) {
 							const ch = fl[pos];
 							if (ch === "c") {
-								const cmdStr = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[k + 1] : "");
-								if (cmdStr) results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir));
-								foundC = true;
+								const attached = fl.slice(pos + 1);
+								const cmdStr = attached || (k + 1 < tokens.length ? tokens[++k] : "");
+								if (cmdStr) {
+									sawScriptCommand = true;
+									results.push(...gitInvocationsSingle(cmdStr, subcommand, depth + 1, clauseDir));
+								}
 								break;
 							}
 							if (ch === "t") break;
@@ -506,7 +519,30 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 								break;
 							}
 						}
-						if (foundC) break;
+					}
+				}
+				if (!sawScriptCommand) {
+					for (let k = i + 1; k < tokens.length; k++) {
+						if (/^\d*<<<$/.test(tokens[k]) && k + 1 < tokens.length) {
+							results.push(...gitInvocationsSingle(tokens[++k], subcommand, depth + 1, clauseDir));
+						} else {
+							const gluedHere = tokens[k].match(/^\d*<<<([\s\S]+)$/);
+							if (gluedHere) results.push(...gitInvocationsSingle(gluedHere[1], subcommand, depth + 1, clauseDir));
+						}
+					}
+					if (Array.isArray(rawClause.heredocs) && rawClause.heredocs.length > 0) {
+						for (const hdBody of rawClause.heredocs) {
+							results.push(...gitInvocationsSingle(String(hdBody || ""), subcommand, depth + 1, clauseDir));
+						}
+					}
+					if (cIdx > 0 && rawClause.piped) {
+						const piped = extractPipedPayload(clauses, cIdx);
+						if (piped) {
+							if (piped.payload) results.push(...gitInvocationsSingle(piped.payload, subcommand, depth + 1, clauseDir));
+							if (piped.heredocs) {
+								for (const hdBody of piped.heredocs) results.push(...gitInvocationsSingle(hdBody, subcommand, depth + 1, clauseDir));
+							}
+						}
 					}
 				}
 				continue;

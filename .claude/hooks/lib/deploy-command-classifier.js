@@ -1688,14 +1688,8 @@ function classifyDeployScript(tokens, cwd, assigns = [], entry = null) {
 			// 셸은 bash 문법으로 스크립트 자리를 찾는다(설계 검수 14회차 1번: bash -e·bash -euo pipefail 뒤의 스크립트).
 			if (i > 0 && SHELLS.test(toks[0])) {
 				if (i !== require("./effective-argv.js").shellInvocation(toks).script) continue;
-			} else {
-			// 실행 자리여야 한다: 첫 토큰이거나 인터프리터 바로 뒤(옵션 건너뜀).
-			let j = i - 1;
-			while (j >= 0 && toks[j].startsWith("-")) j--;
-			// node -e·python -c 뒤의 글은 코드이지 스크립트 경로가 아니다.
-			const code = i > 0 && /^(?:-e|-c|-p|--eval|--print)$/.test(toks[i - 1]);
-			const executed = !code && (i === 0 || (j === 0 && INTERPRETERS.test(toks[0])));
-			if (!executed) continue;
+			} else if (i > 0) {
+				if (!INTERPRETERS.test(toks[0]) || i !== interpreterScriptIndex(toks)) continue;
 			}
 			const args = toks.slice(i + 1);
 			const prod = PROD_WORD.test(base) || args.some((a) => PROD_ARG.test(a) || PROD_WORD.test(a)) || assigns.some((a) => PROD_WORD.test(a.slice(a.indexOf("="))));
@@ -2118,6 +2112,35 @@ function classifyProdMutations(command, cwd, depth = 0, scriptContext = false, r
 	}
 }
 
+function interpreterScriptIndex(tokens) {
+	if (!Array.isArray(tokens) || tokens.length < 2) return -1;
+	const headBase = path.basename(tokens[0] || "");
+	const isPython = /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(headBase);
+	const isNode = /^(?:node|nodejs|tsx|ts-node|ts-node-esm|bun|deno)(?:\.exe)?$/i.test(headBase);
+	for (let i = 1; i < tokens.length; i++) {
+		const t = tokens[i];
+		if (t === "--") return i + 1 < tokens.length ? i + 1 : -1;
+		if (isPython) {
+			if (/^(?:-c|-m)$/.test(t) || /^-(?!-)[A-Za-z]*[cm]/.test(t)) return -1;
+			if (/^(?:-v|-V|--version|-h|--help)$/.test(t)) return -1;
+			if (/^(?:-W|-X|-Q|--check-hash-based-pycs)$/.test(t)) { i++; continue; }
+			if (/^-[WXQ]/.test(t) && t.length > 2) continue;
+			if (/^-[23](?:\.\d+)?(?:-(?:32|64))?$/.test(t)) continue;
+			if (t.startsWith("-")) continue;
+			return i;
+		}
+		if (/^(?:-e|-c|-p|--eval|--print|-m)$/.test(t)) return -1;
+		if (/^(?:-v|-V|--version|-h|--help)$/.test(t)) return -1;
+		if (isNode && /^(?:-r|--require|--import|--loader|--experimental-loader|--conditions|-C|--env-file|--env-file-if-exists|--redirect-warnings|--diagnostic-dir|--title|--unhandled-rejections|--max-http-header-size)$/.test(t)) {
+			i++;
+			continue;
+		}
+		if (t.startsWith("-")) continue;
+		return i;
+	}
+	return -1;
+}
+
 /** tokens 가 실행하려는 스크립트/실행 파일 경로를 꺼낸다(없으면 null). */
 function executedTargetWord(tokens) {
 	if (!Array.isArray(tokens) || !tokens.length) return null;
@@ -2134,15 +2157,8 @@ function executedTargetWord(tokens) {
 		return idx >= 0 && tokens[idx] ? { target: tokens[idx], kind: "shell" } : null;
 	}
 	if (INTERPRETERS.test(head)) {
-		for (let i = 1; i < tokens.length; i++) {
-			const t = tokens[i];
-			if (/^(?:-e|-c|-p|--eval|--print|-m)$/.test(t)) return null;
-			if (/^(?:-v|-V|--version|-h|--help)$/.test(t)) return null;
-			if (t === "--") return tokens[i + 1] ? { target: tokens[i + 1], kind: "interpreter" } : null;
-			if (t.startsWith("-")) continue;
-			return { target: t, kind: "interpreter" };
-		}
-		return null;
+		const idx = interpreterScriptIndex(tokens);
+		return idx >= 0 && tokens[idx] ? { target: tokens[idx], kind: "interpreter" } : null;
 	}
 	if (head.includes("/")) return { target: head, kind: "path-exec" };
 	return null;
