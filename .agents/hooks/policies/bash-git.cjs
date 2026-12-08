@@ -698,6 +698,16 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 			} else if (/^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|deno|bun|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i.test(head)) {
 				const isPy = /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head);
 				const scriptPayloads = [];
+				const rubyIncludeDirs = [];
+				const rubyReqArgs = [];
+				for (let m = 0; m < i; m++) {
+					const envTok = String(tokens[m] || "");
+					if (envTok.startsWith("RUBYLIB=")) {
+						for (const d of envTok.slice("RUBYLIB=".length).split(path.delimiter)) {
+							if (d.trim()) rubyIncludeDirs.push(d.trim());
+						}
+					}
+				}
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
 					if (fl === "--") {
@@ -823,13 +833,17 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 								}
 								if (ch === "r") {
 									const reqArg = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[++k] : "");
-									if (reqArg) {
-										const reqBody = gitReadPreloadScriptBody(reqArg, clauseDir, baseCwd, gitReadInputFile, [".rb"]);
-										if (reqBody) scriptPayloads.push(reqBody);
+									if (reqArg) rubyReqArgs.push(reqArg);
+									break;
+								}
+								if (ch === "I") {
+									const incArg = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[++k] : "");
+									for (const d of String(incArg || "").split(path.delimiter)) {
+										if (d.trim()) rubyIncludeDirs.push(d.trim());
 									}
 									break;
 								}
-								if ("IFKxE".includes(ch)) {
+								if ("FKxE".includes(ch)) {
 									if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
 									break;
 								}
@@ -978,6 +992,10 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 							break;
 						}
 					}
+				}
+				for (const reqArg of rubyReqArgs) {
+					const reqBody = gitReadPreloadScriptBody(reqArg, clauseDir, baseCwd, gitReadInputFile, [".rb"], rubyIncludeDirs);
+					if (reqBody) scriptPayloads.push(reqBody);
 				}
 				const interpRedirSlice = tokens.slice(i + 1);
 				if (Array.isArray(tokens.quoted)) interpRedirSlice.quoted = tokens.quoted.slice(i + 1);

@@ -13,6 +13,8 @@ const fs = require("fs");
 const path = require("path");
 const { isFileMutationTool, isShellTool } = require("./tool-names.js");
 const { effectiveCommands, parseGnuTargetDirectoryArgs, writtenPaths, interpreterProgram, extractEnvPreloads, isRubyStdlibPreload, gitClauseDirectory, resolvePathWord, SHELLS, SHELL_ALT, checkDetachedWorkerCommand } = require("./lib/effective-argv.js");
+let stripScriptComments = null;
+try { ({ stripScriptComments } = require("../../.agents/hooks/core/pipe-payload-helpers.cjs")); } catch {}
 const SHEBANG_SHELL_RE = new RegExp(`^#!\\s*/.*\\b(?:${SHELL_ALT})\\b`);
 const guard = require("./lib/lead-guard.js");
 
@@ -177,11 +179,18 @@ function splitTopLevel(str, sep) {
 	for (let i = 0; i < str.length; i++) {
 		const c = str[i];
 		if (q) {
+			if (q.length === 3) {
+				if (c === "\\" && i + 1 < str.length) { cur += c + str[++i]; continue; }
+				if (str.slice(i, i + 3) === q) { cur += q; i += 2; q = null; continue; }
+				cur += c;
+				continue;
+			}
 			cur += c;
 			if (c === "\\" && i + 1 < str.length) { cur += str[++i]; continue; }
 			if (c === q) q = null;
 			continue;
 		}
+		if ((c === "'" || c === '"') && str.slice(i, i + 3) === c.repeat(3)) { q = c.repeat(3); cur += q; i += 2; continue; }
 		if (c === "'" || c === '"' || c === "`") { q = c; cur += c; continue; }
 		if (c === "(" || c === "[" || c === "{") { depth++; cur += c; continue; }
 		if (c === ")" || c === "]" || c === "}") { depth = Math.max(0, depth - 1); cur += c; continue; }
@@ -409,25 +418,29 @@ function skipRubyCharOrGlobal(src, idx) {
 		if (nxt === "\\") {
 			if (idx + 2 >= src.length) return idx + 1;
 			let j = idx + 2;
+			while (j < src.length) {
+				if ((src[j] === "C" || src[j] === "M") && src[j + 1] === "-") {
+					j += 2;
+					if (src[j] === "\\" && j + 1 < src.length) { j++; continue; }
+					return j < src.length ? j : src.length - 1;
+				}
+				if (src[j] === "c" && j + 1 < src.length) {
+					j += 1;
+					if (src[j] === "\\" && j + 1 < src.length) { j++; continue; }
+					return j < src.length ? j : src.length - 1;
+				}
+				break;
+			}
 			if (src[j] === "u" && src[j + 1] === "{") {
 				const close = src.indexOf("}", j + 2);
 				return close >= 0 ? close : src.length - 1;
 			}
-			if ((src[j] === "C" || src[j] === "M") && src[j + 1] === "-") {
-				j += 2;
-				if (src[j] === "\\" && j + 1 < src.length) j++;
-				return j < src.length ? j : src.length - 1;
-			}
-			if (src[j] === "c" && j + 1 < src.length) {
-				j += 1;
-				if (src[j] === "\\" && j + 1 < src.length) j++;
-				return j < src.length ? j : src.length - 1;
-			}
 			if (src[j] === "x") {
-				while (j + 1 < src.length && j - (idx + 2) < 2 && /[0-9a-fA-F]/.test(src[j + 1])) j++;
+				const xStart = j;
+				while (j + 1 < src.length && j - xStart < 2 && /[0-9a-fA-F]/.test(src[j + 1])) j++;
 				return j;
 			}
-			return j;
+			return j < src.length ? j : src.length - 1;
 		}
 		if (!/\w/.test(nxt) || idx + 2 >= src.length || !/\w/.test(src[idx + 2])) return idx + 1;
 	}
@@ -539,6 +552,106 @@ function scanRubyRegexLiteral(src, idx, interpsOut = null) {
 		}
 	}
 	return null;
+}
+function extractPythonFStringExprs(code, depth = 0) {
+	if (depth > 5) return [];
+	const src = String(code || "");
+	const found = [];
+	const scanFString = (startQuoteIdx) => {
+		const q = src[startQuoteIdx];
+		const isTriple = src.slice(startQuoteIdx, startQuoteIdx + 3) === q.repeat(3);
+		const delim = isTriple ? q.repeat(3) : q;
+		let j = startQuoteIdx + delim.length;
+		for (; j < src.length; j++) {
+			const c = src[j];
+			if (c === "\\" && j + 1 < src.length) { j++; continue; }
+			if (isTriple ? src.slice(j, j + 3) === delim : c === delim) {
+				return isTriple ? j + 2 : j;
+			}
+			if (c === "{") {
+				if (src[j + 1] === "{") { j++; continue; }
+				const exprStart = j + 1;
+				let bDepth = 1;
+				let k = exprStart;
+				let innerQ = "";
+				for (; k < src.length && bDepth > 0; k++) {
+					const kc = src[k];
+					if (innerQ) {
+						if (innerQ.length === 3) {
+							if (kc === "\\" && k + 1 < src.length) { k++; continue; }
+							if (src.slice(k, k + 3) === innerQ) { k += 2; innerQ = ""; }
+							continue;
+						}
+						if (kc === "\\" && k + 1 < src.length) { k++; continue; }
+						if (kc === innerQ) innerQ = "";
+						continue;
+					}
+					if (kc === "#") {
+						while (k + 1 < src.length && src[k + 1] !== "\n" && src[k + 1] !== "\r") k++;
+						continue;
+					}
+					if ((kc === "'" || kc === '"') && src.slice(k, k + 3) === kc.repeat(3)) {
+						innerQ = kc.repeat(3);
+						k += 2;
+						continue;
+					}
+					if (kc === "'" || kc === '"') { innerQ = kc; continue; }
+					if (kc === "{") bDepth++;
+					else if (kc === "}") bDepth--;
+				}
+				const exprEnd = bDepth === 0 ? k - 1 : k;
+				const expr = src.slice(exprStart, exprEnd);
+				if (expr) {
+					found.push(expr);
+					found.push(...extractPythonFStringExprs(expr, depth + 1));
+				}
+				j = k - 1;
+				continue;
+			}
+			if (c === "}" && src[j + 1] === "}") { j++; continue; }
+		}
+		return src.length - 1;
+	};
+	for (let i = 0; i < src.length; i++) {
+		const ch = src[i];
+		if (ch === "#") {
+			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
+			continue;
+		}
+		if ((i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1])) && (ch === "f" || ch === "F" || ch === "r" || ch === "R")) {
+			let qPos = -1;
+			if ((ch === "f" || ch === "F") && (src[i + 1] === "'" || src[i + 1] === '"')) {
+				qPos = i + 1;
+			} else if (
+				((ch === "f" || ch === "F") && (src[i + 1] === "r" || src[i + 1] === "R"))
+				|| ((ch === "r" || ch === "R") && (src[i + 1] === "f" || src[i + 1] === "F"))
+			) {
+				if (src[i + 2] === "'" || src[i + 2] === '"') qPos = i + 2;
+			}
+			if (qPos >= 0) {
+				i = scanFString(qPos);
+				continue;
+			}
+		}
+		if ((ch === "'" || ch === '"') && src.slice(i, i + 3) === ch.repeat(3)) {
+			const delim = ch.repeat(3);
+			i += 3;
+			for (; i < src.length; i++) {
+				if (src[i] === "\\" && i + 1 < src.length) { i++; continue; }
+				if (src.slice(i, i + 3) === delim) { i += 2; break; }
+			}
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			const q = ch;
+			for (i++; i < src.length; i++) {
+				if (src[i] === "\\" && i + 1 < src.length) { i++; continue; }
+				if (src[i] === q) break;
+			}
+			continue;
+		}
+	}
+	return found;
 }
 function extractRubyInterpolations(code, depth = 0) {
 	if (depth > 5) return [];
@@ -669,6 +782,10 @@ function scriptWrites(text, opts = {}) {
 	for (const expr of rubyInterps) {
 		for (const subStmt of splitScriptStatements(expr, { isJs: false })) stmts.push(subStmt);
 	}
+	const pyFStringExprs = !isJs ? extractPythonFStringExprs(src) : [];
+	for (const expr of pyFStringExprs) {
+		for (const subStmt of splitScriptStatements(expr, { isJs: false })) stmts.push(subStmt);
+	}
 	for (const rawLine of stmts) {
 		const line = rawLine.trim();
 		if (!line || (!isJs && line.startsWith("#")) || line.startsWith("//")) continue;
@@ -744,6 +861,10 @@ function scriptWrites(text, opts = {}) {
 		const calls = [];
 		for (let i = 0; i < line.length; i++) {
 			const c = line[i];
+			if (!isJs && (c === "?" || c === "$")) {
+				const rbEnd = skipRubyCharOrGlobal(line, i);
+				if (rbEnd >= 0) { i = rbEnd; continue; }
+			}
 			if (!isJs && c === "%") {
 				const pct = scanRubyPercentLiteral(line, i);
 				if (pct) { i = pct.end; continue; }
@@ -751,6 +872,16 @@ function scriptWrites(text, opts = {}) {
 			if (!isJs && c === "/") {
 				const reEnd = scanRubyRegexLiteral(line, i);
 				if (reEnd !== null) { i = reEnd; continue; }
+			}
+			if (!isJs && (c === "'" || c === '"') && line.slice(i, i + 3) === c.repeat(3)) {
+				const delim = c.repeat(3);
+				i += 3;
+				while (i < line.length) {
+					if (line[i] === "\\" && i + 1 < line.length) { i += 2; continue; }
+					if (line.slice(i, i + 3) === delim) { i += 2; break; }
+					i++;
+				}
+				continue;
 			}
 			if (c === "'" || c === '"' || c === "`") {
 				const q = c; i++;
@@ -775,7 +906,19 @@ function scriptWrites(text, opts = {}) {
 			let depth = 1, j = open + 1, iq = null;
 			for (; j < line.length && depth > 0; j++) {
 				const ch = line[j];
-				if (iq) { if (ch === "\\") j++; else if (ch === iq) iq = null; continue; }
+				if (iq) {
+					if (iq.length === 3) {
+						if (ch === "\\" && j + 1 < line.length) { j++; continue; }
+						if (line.slice(j, j + 3) === iq) { j += 2; iq = null; }
+						continue;
+					}
+					if (ch === "\\") j++; else if (ch === iq) iq = null; continue;
+				}
+				if (!isJs && (ch === "?" || ch === "$")) {
+					const rbEnd = skipRubyCharOrGlobal(line, j);
+					if (rbEnd >= 0) { j = rbEnd; continue; }
+				}
+				if (!isJs && (ch === "'" || ch === '"') && line.slice(j, j + 3) === ch.repeat(3)) { iq = ch.repeat(3); j += 2; continue; }
 				if (ch === "'" || ch === '"' || ch === "`") { iq = ch; continue; }
 				if (ch === "(") depth++;
 				else if (ch === ")") depth--;
@@ -974,6 +1117,14 @@ function scriptWrites(text, opts = {}) {
 		const isInsideQuote = (str, pos) => {
 			for (let ci = 0; ci < pos && ci < str.length; ci++) {
 				const ch = str[ci];
+				if (!isJs && (ch === "?" || ch === "$")) {
+					const rbEnd = skipRubyCharOrGlobal(str, ci);
+					if (rbEnd >= 0) {
+						if (pos <= rbEnd) return true;
+						ci = rbEnd;
+						continue;
+					}
+				}
 				if (!isJs && ch === "%") {
 					const pct = scanRubyPercentLiteral(str, ci);
 					if (pct) {
@@ -1011,6 +1162,10 @@ function scriptWrites(text, opts = {}) {
 					if (ch === q) q = "";
 					continue;
 				}
+				if (!isJs && (ch === "?" || ch === "$")) {
+					const rbEnd = skipRubyCharOrGlobal(str, endP);
+					if (rbEnd >= 0) { endP = rbEnd; continue; }
+				}
 				if (ch === "'" || ch === '"') { q = ch; continue; }
 				if (ch === "\n" || ch === "\r" || ch === ";" || ch === "#") break;
 			}
@@ -1022,6 +1177,10 @@ function scriptWrites(text, opts = {}) {
 					if (mc === "\\" && mi + 1 < tail.length) { mi++; continue; }
 					if (mc === mq) mq = "";
 					continue;
+				}
+				if (!isJs && (mc === "?" || mc === "$")) {
+					const rbEnd = skipRubyCharOrGlobal(tail, mi);
+					if (rbEnd >= 0) { mi = rbEnd; continue; }
 				}
 				if (mc === "'" || mc === '"') { mq = mc; continue; }
 				if (/\s/.test(mc) && /^\s+(?:if|unless|while|until|rescue)\b/.test(tail.slice(mi))) {
@@ -1628,7 +1787,9 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 		for (const w of sw.paths) add(w);
 		if (sw.hasUnresolvedWrite) pushFailClosed();
 		const relSpecs = new Set();
-		const cleaned = String(source || "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\r\n]*/g, "");
+		const cleaned = typeof stripScriptComments === "function"
+			? stripScriptComments(source, { stripJsComments: true })
+			: String(source || "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\r\n]*/g, "");
 		if (/\bcreateRequire\b/.test(cleaned)) pushFailClosed();
 		for (const m of cleaned.matchAll(/\brequire\s*\(\s*(['"`])(\.\.?\/[^'"`\r\n]+)\1\s*\)/g)) relSpecs.add(m[2]);
 		for (const m of cleaned.matchAll(/\b(?:import|export)\s+(?:[^'"`;]*?\s+from\s+)?(['"`])(\.\.?\/[^'"`\r\n]+)\1/g)) relSpecs.add(m[2]);
@@ -1791,15 +1952,19 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 		} else if (interp.text) {
 			inspectBody(interp.text, dir);
 		}
+		const envPreloadsForInterp = extractEnvPreloads(clause.assigns);
 		for (const preload of interp.preloads || []) {
 			if (preload.text !== undefined) {
 				inspectBody(preload.text, dir);
 			} else if (preload.file) {
-				const loaded = readScriptFile(preload.file, dir, preload.includeDirs);
+				const preloadIncDirs = preload.ruby
+					? [...(preload.includeDirs || []), ...(envPreloadsForInterp.rubyLibDirs || [])]
+					: preload.includeDirs;
+				const loaded = readScriptFile(preload.file, dir, preloadIncDirs);
 				if (loaded) {
 					visitedJs.add(loaded.resolved);
 					inspectBody(loaded.body, path.dirname(loaded.resolved));
-				} else if (!(preload.ruby && typeof isRubyStdlibPreload === "function" && isRubyStdlibPreload(preload.file, preload.includeDirs))) {
+				} else if (!(preload.ruby && typeof isRubyStdlibPreload === "function" && isRubyStdlibPreload(preload.file, preloadIncDirs))) {
 					pushFailClosed();
 				}
 			}

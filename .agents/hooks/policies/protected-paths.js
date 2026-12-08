@@ -811,6 +811,11 @@ function scanCommand(command, cwd, root, list, depth) {
 						}
 					}
 					if (!parsed.isExec) break;
+					if (parsed.shellCmd !== null) {
+						const hit = scanCommand(parsed.shellCmd, segHere, root, list, depth + 1);
+						if (hit) return hit;
+						break;
+					}
 					wIdx = parsed.nextIdx;
 					continue;
 				}
@@ -1104,15 +1109,29 @@ function scanCommand(command, cwd, root, list, depth) {
 						const modPath = String(interp.pyModule).replace(/\./g, "/");
 						scriptFiles.push(`${modPath}.py`, `${modPath}/__main__.py`);
 					}
+					const envRubyLibDirs = [];
+					for (const tok of tokens) {
+						const sTok = String(tok || "");
+						if (sTok.startsWith("RUBYLIB=")) {
+							for (const d of sTok.slice("RUBYLIB=".length).split(path.delimiter)) {
+								if (d.trim()) envRubyLibDirs.push(d.trim());
+							}
+						}
+					}
 					for (const pre of interp.preloads || []) {
 						if (pre && pre.file) {
 							scriptFiles.push(pre.file);
 							if (!path.extname(pre.file)) scriptFiles.push(`${pre.file}.rb`, `${pre.file}.js`, `${pre.file}.cjs`, `${pre.file}.mjs`);
-							if (Array.isArray(pre.includeDirs)) {
-								for (const incDir of pre.includeDirs) {
-									if (!incDir || /[$`]/.test(incDir)) continue;
-									scriptFiles.push(path.join(incDir, pre.file));
-									if (!path.extname(pre.file)) scriptFiles.push(path.join(incDir, `${pre.file}.rb`));
+							const incList = [
+								...(Array.isArray(pre.includeDirs) ? pre.includeDirs : []),
+								...(pre.ruby ? envRubyLibDirs : []),
+							];
+							for (const rawIncDir of incList) {
+								for (const incDir of String(rawIncDir || "").split(path.delimiter)) {
+									const trimmedInc = incDir.trim();
+									if (!trimmedInc || /[$`]/.test(trimmedInc)) continue;
+									scriptFiles.push(path.join(trimmedInc, pre.file));
+									if (!path.extname(pre.file)) scriptFiles.push(path.join(trimmedInc, `${pre.file}.rb`));
 								}
 							}
 						}

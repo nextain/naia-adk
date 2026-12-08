@@ -711,6 +711,10 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 				let pkgChdir = clauseChdir;
 				for (const d of parsed.chdirs) pkgChdir = combineChdir(pkgChdir, d);
 				clauseChdir = pkgChdir;
+				if (parsed.isExec && parsed.shellCmd !== null) {
+					out.push(...collectClausesWithChdir(parsed.shellCmd, pkgChdir, depth + 1, baseCwd));
+					break;
+				}
 				if (parsed.isExec && parsed.nextIdx < tokens.length) {
 					out.push(...collectClausesWithChdir(tokens.slice(parsed.nextIdx).map(quoteShell).join(" "), pkgChdir, depth + 1, baseCwd));
 					break;
@@ -1012,6 +1016,18 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 			} else if (/^(?:ruby|perl)(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head)) {
 				const isRubyHead = /^ruby/i.test(head);
 				const snippets = [];
+				const rubyIncludeDirs = [];
+				const rubyReqArgs = [];
+				if (isRubyHead) {
+					for (let m = 0; m < i; m++) {
+						const envTok = String(tokens[m] || "");
+						if (envTok.startsWith("RUBYLIB=")) {
+							for (const d of envTok.slice("RUBYLIB=".length).split(path.delimiter)) {
+								if (d.trim()) rubyIncludeDirs.push(d.trim());
+							}
+						}
+					}
+				}
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
 					if (fl === "--") {
@@ -1042,13 +1058,17 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 								}
 								if (ch === "r") {
 									const reqArg = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[++k] : "");
-									if (reqArg) {
-										const reqBody = readPreloadScriptBody(reqArg, clauseChdir ? [clauseChdir] : [], baseCwd, readShellInputFile, [".rb"]);
-										if (reqBody) snippets.push(reqBody);
+									if (reqArg) rubyReqArgs.push(reqArg);
+									break;
+								}
+								if (ch === "I") {
+									const incArg = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[++k] : "");
+									for (const d of String(incArg || "").split(path.delimiter)) {
+										if (d.trim()) rubyIncludeDirs.push(d.trim());
 									}
 									break;
 								}
-								if ("EIFKx".includes(ch)) {
+								if ("EFKx".includes(ch)) {
 									if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
 									break;
 								}
@@ -1067,6 +1087,10 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 						if (body) snippets.push(body);
 						break;
 					}
+				}
+				for (const reqArg of rubyReqArgs) {
+					const reqBody = readPreloadScriptBody(reqArg, clauseChdir ? [clauseChdir] : [], baseCwd, readShellInputFile, [".rb"], rubyIncludeDirs);
+					if (reqBody) snippets.push(reqBody);
 				}
 				if (snippets.length) {
 					const extracted = extractScriptHeredocCommands(snippets.join("\n"), { lang: isRubyHead ? "ruby" : "hash" });
