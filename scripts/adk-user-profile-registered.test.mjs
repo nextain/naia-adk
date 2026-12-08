@@ -23,6 +23,7 @@ function fixture() {
   fs.mkdirSync(path.join(instance, ".claude"), { recursive: true })
   fs.writeFileSync(path.join(home, ".claude/cost-guard/policy.json"), JSON.stringify({ configDir: path.join(home, ".claude"), expectedEmail: "profile@example.invalid" }))
   fs.copyFileSync(path.join(root, "templates/claude-user-profile/subagent-model.policy.example.json"), path.join(home, ".claude/subagent-model-policy.json"))
+  fs.chmodSync(path.join(home, ".claude/subagent-model-policy.json"), 0o600)
   const settings = path.join(home, ".claude/settings.json"), project = path.join(instance, ".claude/settings.json")
   fs.writeFileSync(settings, '{"model":"preserve-user"}\n')
   fs.writeFileSync(project, '{"model":"preserve-project"}\n')

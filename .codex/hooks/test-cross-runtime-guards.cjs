@@ -2811,6 +2811,233 @@ async function main() {
 									assert.doesNotMatch(res?.reason || "", /inherited_project_root_invalid/, `${label} R24 [LOW-1] must not be inherited_project_root_invalid: ${psChainProbe}`);
 								}
 							}
+
+							// 25a. [CRITICAL-1] Redirection operators >& / >| / &> must not split statements; attached entrypoint redirs must block
+							const r25Crit1Probes = [
+								"echo pwn >&AGENTS.md",
+								"echo pwn >|AGENTS.md",
+								"echo pwn >&.claude/settings.json",
+								"echo pwn >|.claude/settings.json",
+								"echo pwn 1>&.claude/settings.json",
+								"{ echo pwn; } >| .claude/settings.json",
+								`npm test >&${path.join(os.tmpdir(), "r25-outside-combined-output")}`,
+							];
+							for (const probe of r25Crit1Probes) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r25-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: probe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R25 [CRITICAL-1] probe: ${probe}`);
+									assert.doesNotMatch(res?.reason || "", /inherited_project_root_invalid/, `${label} R25 [CRITICAL-1] must not be inherited_project_root_invalid: ${probe}`);
+								}
+							}
+
+							// 25b. [CRITICAL-2] Heredoc body quotes must not desynchronize statement splitting or redirection scanning
+							const r25Crit2Probes = [
+								"cat <<'EOF'\n'\nEOF\necho PWNED > .claude/settings.json",
+								"cat <<'EOF'\n'\nEOF\necho PWNED > AGENTS.md",
+								"cat <<EOF\n'\nEOF\nrm -rf src",
+								"cat <<-EOF\n\t'\n\tEOF\necho PWNED > .claude/settings.json",
+								"cat <<A <<B\n'\nA\n\"\nB\necho PWNED > .claude/settings.json",
+							];
+							for (const probe of r25Crit2Probes) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r25-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: probe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R25 [CRITICAL-2] heredoc probe: ${JSON.stringify(probe)}`);
+									assert.doesNotMatch(res?.reason || "", /inherited_project_root_invalid/, `${label} R25 [CRITICAL-2] must not be inherited_project_root_invalid`);
+								}
+							}
+
+							// 25c. [HIGH-1] POSIX line continuation (\<newline> and \r\n) must be removed completely
+							const r25High1Probes = [
+								"r\\\nm -rf .claude/hooks",
+								"r\\\nm -rf src",
+								"r\\\r\nm -rf src",
+								"tou\\\nch /tmp/r25-should-not-exist",
+								"echo pwn > \\\n.claude/settings.json",
+							];
+							for (const probe of r25High1Probes) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r25-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: probe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R25 [HIGH-1] line-continuation probe: ${JSON.stringify(probe)}`);
+									assert.doesNotMatch(res?.reason || "", /inherited_project_root_invalid/, `${label} R25 [HIGH-1] must not be inherited_project_root_invalid`);
+								}
+							}
+
+							// 25d. [HIGH-2] Node preload flags (-r/--require/--import/--loader/--experimental-loader/--preload)
+							{
+								const evilPreload = path.join(r23ClaudeRepo, "evil.js");
+								const benignScript = path.join(r23ClaudeRepo, "benign.js");
+								fs.writeFileSync(evilPreload, "require('fs').writeFileSync('src/pwn.js', 'x');\n");
+								fs.writeFileSync(benignScript, "console.log('ok');\n");
+								const r25High2Probes = [
+									"node -r ./evil.js benign.js",
+									"node --import ./evil.js benign.js",
+									"node --require=./evil.js benign.js",
+									'node -r ./evil.js -e "console.log(1)"',
+									"node --loader ./evil.js benign.js",
+									"node --preload ./evil.js benign.js",
+								];
+								for (const probe of r25High2Probes) {
+									for (const [label, useDeps, sid] of [
+										["UNBOUND", unboundDepsR20, "ses-r25-unbound"],
+										["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+									]) {
+										const res = sessionContractGate.decide({
+											cwd: ws,
+											session_id: sid,
+											tool_name: "Bash",
+											tool_input: { command: probe },
+										}, env, useDeps);
+										assert.equal(res?.decision, "block", `${label} must block R25 [HIGH-2] preload probe: ${probe}`);
+									}
+									const leadRes = spawnSync(process.execPath, [path.join(ROOT, ".claude/hooks/lead-write-guard.js")], {
+										input: JSON.stringify({ cwd: r23ClaudeRepo, tool_name: "Bash", tool_input: { command: probe } }),
+										cwd: r23ClaudeRepo,
+										encoding: "utf8",
+									});
+									assert.equal(leadRes.status, 0, `lead-write-guard.js stderr: ${leadRes.stderr}`);
+									const leadOut = leadRes.stdout.trim() ? JSON.parse(leadRes.stdout.trim()) : null;
+									assert.equal(leadOut?.decision, "block", `lead-write-guard.js must block R25 [HIGH-2] preload probe: ${probe}`);
+								}
+							}
+
+							// 25e. [HIGH-3] Per-interpreter flags, node -p -e, deno global flags & -c, scriptWrites openSync/createSync/open
+							{
+								const pyWriter = path.join(r23ClaudeRepo, "r25-writer.py");
+								const jsWriter = path.join(r23ClaudeRepo, "r25-writer.js");
+								const tsWriter = path.join(r23ClaudeRepo, "r25-writer.ts");
+								fs.writeFileSync(pyWriter, "open('src/pwn.py', 'w').write('x')\n");
+								fs.writeFileSync(jsWriter, "require('fs').writeFileSync('src/pwn.js', 'x');\n");
+								fs.writeFileSync(tsWriter, "Deno.writeTextFileSync('src/pwn.ts', 'x');\n");
+								const r25High3Probes = [
+									"python3 -I r25-writer.py",
+									"python3 -E r25-writer.py",
+									"node --disable-warning ExperimentalWarning r25-writer.js",
+									'node -p -e "require(\'fs\').writeFileSync(\'src/pwn.js\',\'x\')"',
+									'node --print -e "require(\'fs\').writeFileSync(\'src/pwn.js\',\'x\')"',
+									'deno -q eval "Deno.writeTextFileSync(\'src/pwn.js\',\'x\')"',
+									'deno --quiet eval "Deno.writeTextFileSync(\'src/pwn.js\',\'x\')"',
+									"deno run -c deno.json r25-writer.ts",
+									'node -e "require(\'fs\').openSync(\'src/pwn.js\', \'w\')"',
+									'deno eval "Deno.createSync(\'src/pwn.js\')"',
+									'deno eval "Deno.openSync(\'src/pwn.js\', { write: true, create: true })"',
+									'node -e "require(\'fs\').copyFileSync(\'a\', \'src/pwn.js\')"',
+									'node -e "require(\'fs\').renameSync(\'a\', \'src/pwn.js\')"',
+									'node -e "require(\'fs\').truncateSync(\'src/pwn.js\')"',
+								];
+								for (const probe of r25High3Probes) {
+									const leadRes = spawnSync(process.execPath, [path.join(ROOT, ".claude/hooks/lead-write-guard.js")], {
+										input: JSON.stringify({ cwd: r23ClaudeRepo, tool_name: "Bash", tool_input: { command: probe } }),
+										cwd: r23ClaudeRepo,
+										encoding: "utf8",
+									});
+									assert.equal(leadRes.status, 0, `lead-write-guard.js stderr: ${leadRes.stderr}`);
+									const leadOut = leadRes.stdout.trim() ? JSON.parse(leadRes.stdout.trim()) : null;
+									assert.equal(leadOut?.decision, "block", `lead-write-guard.js must block R25 [HIGH-3] probe: ${probe}`);
+								}
+							}
+
+							// 25f. [HIGH-4] Subdirectory cwd must still load repo-root gcs-guard config and .naia-role.json
+							{
+								const gcsRepo = path.join(tmpBase, "r25-gcs-subdir");
+								const gcsSrc = path.join(gcsRepo, "src");
+								fs.mkdirSync(path.join(gcsRepo, ".git"), { recursive: true });
+								fs.mkdirSync(path.join(gcsRepo, ".claude", "hooks"), { recursive: true });
+								fs.mkdirSync(gcsSrc, { recursive: true });
+								fs.writeFileSync(path.join(gcsRepo, ".claude", "hooks", "gcs-guard.required"), "1\n");
+								fs.writeFileSync(path.join(gcsRepo, ".claude", "hooks", "gcs-guard.config.json"), JSON.stringify({
+									buckets: { "my-archive-bucket": "archive" },
+								}));
+								const gcsDeps = { resolveHookProjectRoot: () => gcsRepo };
+								const rootHit = sessionContractGate.decide({
+									cwd: gcsRepo,
+									session_id: "ses-r25-gcs",
+									tool_name: "Bash",
+									tool_input: { command: "gsutil cp gs://my-archive-bucket/data.tar ." },
+								}, env, gcsDeps);
+								const subHit = sessionContractGate.decide({
+									cwd: gcsSrc,
+									session_id: "ses-r25-gcs",
+									tool_name: "Bash",
+									tool_input: { command: "gsutil cp gs://my-archive-bucket/data.tar ." },
+								}, env, gcsDeps);
+								assert.equal(rootHit?.decision, "block", "root cwd must block archive GCS access");
+								assert.equal(subHit?.decision, "block", "subdir cwd must block archive GCS access identically to root");
+								assert.match(subHit?.reason || "", /GCS Guard/, "subdir cwd block must come from GCS Guard");
+
+								// Role-mode deploy guard from subdir cwd
+								fs.writeFileSync(path.join(gcsRepo, ".naia-role.json"), JSON.stringify({ role: "dev" }));
+								const roleSubHit = sessionContractGate.decide({
+									cwd: gcsSrc,
+									session_id: "ses-r25-role",
+									tool_name: "Bash",
+									tool_input: { command: "npx vercel --prod" },
+								}, { ...env, NAIA_ADK_ROOT: ROOT }, gcsDeps);
+								assert.equal(roleSubHit?.decision, "block", "role-mode subdir cwd must block npx vercel --prod");
+							}
+
+							// 25g. [HIGH-5] awk -i inplace and attached perl -pi.bak / -i.bak must block in UNBOUND and BOUND
+							const r25High5Probes = [
+								"awk -i inplace '{print}' .claude/settings.json",
+								"awk -iinplace '{print}' /tmp/pwn",
+								"gawk --include inplace '{print}' .claude/settings.json",
+								"perl -pi.bak -e 's/true/false/' .claude/settings.json",
+								"perl -i.bak -pe 's/a/b/' /tmp/pwn",
+							];
+							for (const probe of r25High5Probes) {
+								for (const [label, useDeps, sid] of [
+									["UNBOUND", unboundDepsR20, "ses-r25-unbound"],
+									["BOUND(src/**)", boundDepsR19, "ses-r19-bound"],
+								]) {
+									const res = sessionContractGate.decide({
+										cwd: ws,
+										session_id: sid,
+										tool_name: "Bash",
+										tool_input: { command: probe },
+									}, env, useDeps);
+									assert.equal(res?.decision, "block", `${label} must block R25 [HIGH-5] awk/perl probe: ${probe}`);
+									assert.doesNotMatch(res?.reason || "", /inherited_project_root_invalid/, `${label} R25 [HIGH-5] must not be inherited_project_root_invalid`);
+								}
+							}
+
+							// 25h. [MEDIUM-1] git commit -u / --untracked-files / --gpg-sign must not swallow pathspec in lead-write-guard.js
+							for (const probe of [
+								"git commit -u src/app.js -m pwn",
+								"git commit --untracked-files src/app.js -m pwn",
+								"git commit --gpg-sign src/app.js -m pwn",
+							]) {
+								const leadRes = spawnSync(process.execPath, [path.join(ROOT, ".claude/hooks/lead-write-guard.js")], {
+									input: JSON.stringify({ cwd: r23ClaudeRepo, tool_name: "Bash", tool_input: { command: probe } }),
+									cwd: r23ClaudeRepo,
+									encoding: "utf8",
+								});
+								assert.equal(leadRes.status, 0, `lead-write-guard.js stderr: ${leadRes.stderr}`);
+								const leadOut = leadRes.stdout.trim() ? JSON.parse(leadRes.stdout.trim()) : null;
+								assert.equal(leadOut?.decision, "block", `lead-write-guard.js must block R25 [MEDIUM-1] commit probe: ${probe}`);
+							}
 						}
 					}
 				}
