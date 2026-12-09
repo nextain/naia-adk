@@ -477,6 +477,9 @@ const {
 	extractInputRedirsFromTokens,
 	extractFilterFileOperands,
 	parsePnpmYarnRunner,
+	createShellRubyEnvState,
+	updateShellRubyEnv,
+	resolveClauseRubyEnv,
 } = require("./pipe-payload-helpers.cjs");
 
 function extractPipeProducerPayload(tokens, baseDir = null, incomingPipe = null) {
@@ -546,6 +549,7 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 	const out = [];
 	const chdirStack = [];
 	let currentChdir = inheritedChdir;
+	const rubyEnvState = createShellRubyEnvState();
 	const detailed = shellClausesDetailed(command);
 	let pendingPipePayload = null;
 	const quoteShell = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
@@ -560,6 +564,7 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 			else if (sep === ")" && chdirStack.length) currentChdir = chdirStack.pop();
 			continue;
 		}
+		updateShellRubyEnv(tokens, rubyEnvState);
 		if (tokens[0] === "cd" || tokens[0] === "pushd") {
 			let target = null;
 			for (let k = 1; k < tokens.length; k++) {
@@ -1019,14 +1024,9 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 				const rubyIncludeDirs = [];
 				const rubyReqArgs = [];
 				if (isRubyHead) {
-					for (let m = 0; m < i; m++) {
-						const envTok = String(tokens[m] || "");
-						if (envTok.startsWith("RUBYLIB=")) {
-							for (const d of envTok.slice("RUBYLIB=".length).split(path.delimiter)) {
-								if (d.trim()) rubyIncludeDirs.push(d.trim());
-							}
-						}
-					}
+					const rubyEnv = resolveClauseRubyEnv(tokens, i, rubyEnvState);
+					rubyIncludeDirs.push(...rubyEnv.includeDirs);
+					rubyReqArgs.push(...rubyEnv.reqArgs);
 				}
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
