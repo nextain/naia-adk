@@ -412,7 +412,7 @@ function effectiveSegmentHead(tokens) {
 			else idx++;
 		}
 		if (head === "timeout" && idx < tokens.length) idx++;
-		if (head === "chrt" && !chrtPid && idx < tokens.length) idx++;
+		if (head === "chrt" && !chrtPid && idx < tokens.length && /^-?\d+$/.test(tokens[idx])) idx++;
 		if (head === "flock" && idx < tokens.length) {
 			idx++;
 			while (idx < tokens.length && tokens[idx].startsWith("-")) {
@@ -615,7 +615,8 @@ function shellTokens(command) {
 			continue;
 		}
 		if (ch === "(") {
-			pushSegment(false);
+			const preservePiped = nextPiped && !hasToken && current.length === 0;
+			pushSegment(preservePiped);
 			scopeGroups.push(++groupSeq);
 			continue;
 		}
@@ -665,6 +666,7 @@ const {
 	extractFilterFileOperands,
 	readShellInputFile,
 	peelPythonTaskRunner,
+	applyCompoundIsolationScopes,
 } = require("../core/pipe-payload-helpers.cjs");
 
 function attachQuoted(arr, quoted, redirOpQuoted) {
@@ -687,7 +689,14 @@ function stripBracesKeepQuotes(seg) {
 		outQ.push(Boolean(srcQ[i]));
 		outRQ.push(Boolean(srcRQ[i]));
 	}
-	return attachQuoted(out, outQ, outRQ);
+	attachQuoted(out, outQ, outRQ);
+	if (Array.isArray(seg.heredocBodies)) {
+		Object.defineProperty(out, "heredocBodies", { value: seg.heredocBodies, enumerable: false, writable: true, configurable: true });
+	}
+	if (seg.scope !== undefined) Object.defineProperty(out, "scope", { value: seg.scope, enumerable: false, writable: true, configurable: true });
+	if (seg.piped !== undefined) Object.defineProperty(out, "piped", { value: seg.piped, enumerable: false, writable: true, configurable: true });
+	if (seg.background !== undefined) Object.defineProperty(out, "background", { value: seg.background, enumerable: false, writable: true, configurable: true });
+	return out;
 }
 const SHELLS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh", "fish", "ash"]);
 const CD_BLOCKED = /[$`~]/;
@@ -834,6 +843,7 @@ function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = nul
 	const unwrapCd = (toks) => {
 		let k = 0;
 		while (k < toks.length) {
+			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(String(toks[k] || ""))) { k++; continue; }
 			const h = path.basename(toks[k] || "").toLowerCase();
 			if (h === "builtin") {
 				k++;
@@ -855,12 +865,19 @@ function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = nul
 		return k < toks.length ? toks.slice(k) : null;
 	};
 	const segments = shellTokens(command);
+	applyCompoundIsolationScopes(segments, {
+		getTokens: (seg) => seg,
+		isPipedIn: (idx) => Boolean(segments[idx]?.piped),
+		isPipedOutOrBg: (idx) => Boolean(segments[idx + 1]?.piped || segments[idx]?.background),
+		getScope: (seg) => seg.scope || "",
+		setScope: (seg, sc) => { seg.scope = sc; },
+	});
 	for (let segIdx = 0; segIdx < segments.length; segIdx++) {
 		const rawSeg = segments[segIdx];
 		const segScope = String(rawSeg.scope || "");
 		const inPipelineOrBg = Boolean(rawSeg.piped || segments[segIdx + 1]?.piped || rawSeg.background);
 		const here = hereForScope(segScope);
-		const tokens = relocateRedirections(rawSeg);
+		const tokens = relocateRedirections(stripBracesKeepQuotes(rawSeg));
 		updateShellRubyEnv(tokens, rubyEnvState);
 		const segRubyEnv = deriveChildRubyEnvState(tokens, tokens.length, rubyEnvState);
 		const scanCommand = (cmd, c, r, l, d) => scanCommandImpl(cmd, c, r, l, d, segRubyEnv);
@@ -905,7 +922,10 @@ function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = nul
 		if (cdHead === "popd") {
 			if (!inPipelineOrBg) {
 				const st = stackForScope(segScope);
-				if (st.length > 0) scopeHere.set(segScope, st.pop());
+				if (st.length > 0) {
+					scopePrevHere.set(segScope, here);
+					scopeHere.set(segScope, st.pop());
+				}
 			}
 			continue;
 		}
@@ -1105,7 +1125,7 @@ function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = nul
 					}
 				}
 				if (wh === "timeout" && wIdx < tokens.length) wIdx++;
-				if (wh === "chrt" && !chrtPid && wIdx < tokens.length) wIdx++;
+				if (wh === "chrt" && !chrtPid && wIdx < tokens.length && /^-?\d+$/.test(tokens[wIdx])) wIdx++;
 				if (wh === "taskset" && !tasksetCpu && wIdx < tokens.length) wIdx++;
 				if (wh === "env") {
 					while (wIdx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[wIdx])) wIdx++;

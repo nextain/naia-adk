@@ -522,8 +522,10 @@ function gateCodeTokens(code, language = "", depth = 0) {
 					if (nestDepth > 16) return { exprEnd: code.length, closeIdx: -1, end: code.length };
 					let k = exprStart;
 					let bDepth = 1;
+					let prevTok = "op";
 					while (k < code.length && bDepth > 0) {
 						const ec = code[k];
+						if (/\s/.test(ec)) { k++; continue; }
 						if (ec === "/" && code[k + 1] === "/") {
 							while (k < code.length && code[k] !== "\n" && code[k] !== "\r") k++;
 							continue;
@@ -532,6 +534,24 @@ function gateCodeTokens(code, language = "", depth = 0) {
 							const endC = code.indexOf("*/", k + 2);
 							k = endC < 0 ? code.length : endC + 2;
 							continue;
+						}
+						if (ec === "/" && code[k + 1] !== "=" && (prevTok === "op" || prevTok === "kw")) {
+							let rj = k + 1;
+							let inClass = false;
+							let closed = false;
+							while (rj < code.length && code[rj] !== "\n" && code[rj] !== "\r") {
+								if (code[rj] === "\\" && rj + 1 < code.length) { rj += 2; continue; }
+								if (code[rj] === "[") inClass = true;
+								else if (code[rj] === "]") inClass = false;
+								else if (code[rj] === "/" && !inClass) { closed = true; rj++; break; }
+								rj++;
+							}
+							if (closed) {
+								while (rj < code.length && /[A-Za-z]/.test(code[rj])) rj++;
+								k = rj;
+								prevTok = "val";
+								continue;
+							}
 						}
 						if (ec === "'" || ec === '"') {
 							const q = ec;
@@ -542,19 +562,34 @@ function gateCodeTokens(code, language = "", depth = 0) {
 								if (code[k] === "\n" || code[k] === "\r") break;
 								k++;
 							}
+							prevTok = "val";
 							continue;
 						}
 						if (ec === "`") {
 							k = skipNestedJsTpl(k, nestDepth + 1);
+							prevTok = "val";
 							continue;
 						}
-						if (ec === "{") { bDepth++; k++; continue; }
+						if (ec === "{") { bDepth++; prevTok = "op"; k++; continue; }
 						if (ec === "}") {
 							bDepth--;
 							if (bDepth === 0) return { exprEnd: k, closeIdx: k, end: k + 1 };
+							prevTok = "val";
 							k++;
 							continue;
 						}
+						if (/[A-Za-z_$]/.test(ec)) {
+							let endW = k + 1;
+							while (endW < code.length && /[A-Za-z0-9_$]/.test(code[endW])) endW++;
+							const w = code.slice(k, endW);
+							prevTok = (prevTok !== "." && /^(?:return|throw|case|in|of|instanceof|extends|typeof|void|delete|yield|await|new|else|do|default)$/.test(w)) ? "kw" : "val";
+							k = endW;
+							continue;
+						}
+						if (ec === "." && code[k + 1] === "." && code[k + 2] === ".") { prevTok = "op"; k += 3; continue; }
+						if (ec === ".") { prevTok = "."; k++; continue; }
+						if (/[([,:;!?=+\-*%^~<>|&\/]/.test(ec)) { prevTok = "op"; k++; continue; }
+						prevTok = "val";
 						k++;
 					}
 					return { exprEnd: k, closeIdx: -1, end: k };
@@ -652,10 +687,65 @@ function gateFoldLiterals(code, state = {}, language = "") {
 	for (let i = 0; i <= code.length * 2 + 1; i++) {
 		const wrapped = new RegExp(String.raw`\(\s*(${literal})\s*\)`, "g");
 		const interpolation = new RegExp(String.raw`\$\{\s*(${literal})\s*\}`, "g");
-		const templates = folded.replace(/`(?:\\.|[^`])*`/g, template => {
-			const value = template.slice(1, -1).replace(interpolation, (_, part) => decode(part));
-			return value.includes("${") ? template : JSON.stringify(value);
-		});
+		const foldTemplates = (src) => {
+			let out = "";
+			let pos = 0;
+			while (pos < src.length) {
+				const ch = src[pos];
+				if (ch === "'" || ch === '"') {
+					const startQ = pos++;
+					while (pos < src.length) {
+						if (src[pos] === "\\" && pos + 1 < src.length) { pos += 2; continue; }
+						if (src[pos] === ch) { pos++; break; }
+						pos++;
+					}
+					out += src.slice(startQ, pos);
+					continue;
+				}
+				if (ch === "`") {
+					const startT = pos++;
+					let closed = false;
+					while (pos < src.length) {
+						if (src[pos] === "\\" && pos + 1 < src.length) { pos += 2; continue; }
+						if (src[pos] === "`") { pos++; closed = true; break; }
+						if (src[pos] === "$" && src[pos + 1] === "{") {
+							pos += 2;
+							let bd = 1;
+							while (pos < src.length && bd > 0) {
+								const ec = src[pos];
+								if (ec === "'" || ec === '"') {
+									const eq = ec;
+									pos++;
+									while (pos < src.length) {
+										if (src[pos] === "\\" && pos + 1 < src.length) { pos += 2; continue; }
+										if (src[pos] === eq) { pos++; break; }
+										pos++;
+									}
+									continue;
+								}
+								if (ec === "{") bd++;
+								else if (ec === "}") bd--;
+								pos++;
+							}
+							continue;
+						}
+						pos++;
+					}
+					const template = src.slice(startT, pos);
+					if (closed) {
+						const value = template.slice(1, -1).replace(interpolation, (_, part) => decode(part));
+						out += value.includes("${") ? template : JSON.stringify(value);
+					} else {
+						out += template;
+					}
+					continue;
+				}
+				out += ch;
+				pos++;
+			}
+			return out;
+		};
+		const templates = foldTemplates(folded);
 		const next = templates.replace(wrapped, (all, value, offset) => /[\w$)]\s*$/.test(templates.slice(0, offset)) ? all : value).replace(concat, (m) => JSON.stringify([...m.matchAll(parts)].map(x => decode(x[0])).join("")))
 			.replace(join, (_, list) => JSON.stringify([...list.matchAll(parts)].map(m => decode(m[0])).join("")))
 			.replace(pythonJoin, (_, list) => JSON.stringify([...list.matchAll(parts)].map(m => decode(m[0])).join("")))
@@ -3355,7 +3445,7 @@ function classifyBaselineSudo(command, cwd) {
 			if (w === "timeout" && t.length) t = t.slice(1);
 			if (w === "chrt") {
 				if (chrtPidMode) return;
-				if (t.length) t = t.slice(1);
+				if (t.length && /^-?\d+$/.test(t[0])) t = t.slice(1);
 			}
 			if (w === "taskset") {
 				if (tasksetPidMode) return;

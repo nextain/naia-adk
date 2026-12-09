@@ -17,6 +17,8 @@ const {
 	extractRubyInterpolations,
 	extractPythonFStringExprs,
 	extractJsTemplateExprs,
+	extractQuotedStringLiterals,
+	applyCompoundIsolationScopes,
 	stripScriptComments,
 	unescapePrintfText,
 	formatPrintfPayload,
@@ -184,9 +186,17 @@ function collectAllClauses(command, baseCwd = "") {
 			return inheritedChdirs;
 		}
 		const clauses = shellClauses(src);
+		applyCompoundIsolationScopes(clauses, {
+			getTokens: (cl) => cl,
+			isPipedIn: (idx) => Boolean(clauses[idx]?.piped),
+			isPipedOutOrBg: (idx) => Boolean(clauses[idx + 1]?.piped || clauses[idx]?.background),
+			getScope: (cl) => cl.scope || "",
+			setScope: (cl, sc) => { cl.scope = sc; },
+		});
 		const unwrapBuiltinCd = (list) => {
 			let k = 0;
 			while (k < list.length) {
+				if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(String(list[k] || ""))) { k++; continue; }
 				const h = path.basename(list[k] || "").toLowerCase();
 				if (h === "builtin") {
 					k++;
@@ -297,7 +307,10 @@ function collectAllClauses(command, baseCwd = "") {
 				}
 			} else if (!inPipelineOrBg && firstHead === "popd") {
 				const st = stackForScope(clauseScope);
-				if (st.length > 0) scopeChdirs.set(clauseScope, st.pop());
+				if (st.length > 0) {
+					scopePrevChdirs.set(clauseScope, [...curChdirs]);
+					scopeChdirs.set(clauseScope, st.pop());
+				}
 			}
 			let clauseChdirs = [...chdirsForScope(clauseScope), ...extractClauseWrapperChdirs(toks)];
 			if (Array.isArray(cl.subs)) {
@@ -1127,10 +1140,7 @@ function collectAllClauses(command, baseCwd = "") {
 								visit(parts.map(shellQuoteTok).join(" "), depth + 1, clauseChdirs);
 							}
 						}
-						const strRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|`([^`\\]*(?:\\.[^`\\]*)*)`/g;
-						let sm;
-						while ((sm = strRe.exec(code)) !== null) {
-							const lit = sm[1] !== undefined ? sm[1] : (sm[2] !== undefined ? sm[2] : sm[3]);
+						for (const lit of extractQuotedStringLiterals(code)) {
 							if (lit && /(?:^|[^A-Za-z0-9_])(?:rm|gh|codex|claude|agy|muse|opencode|gemini|send(?:-cloud)?\.js|gcloud)\b/i.test(lit)) {
 								visit(lit, depth + 1, clauseChdirs);
 							}
@@ -1625,6 +1635,7 @@ function catastrophicDelete(command, data) {
 	const unwrapCd = (list) => {
 		let k = 0;
 		while (k < list.length) {
+			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(String(list[k] || ""))) { k++; continue; }
 			const h = path.basename(list[k] || "").toLowerCase();
 			if (h === "builtin") {
 				k++;
@@ -1681,7 +1692,10 @@ function catastrophicDelete(command, data) {
 		}
 		if (cdHead === "popd" && isTopScope && !tokens.inPipelineOrBg) {
 			const st = dirStackForScope(clauseScope);
-			if (st.length > 0) scopeDirs.set(clauseScope, st.pop());
+			if (st.length > 0) {
+				scopePrevDirs.set(clauseScope, dirForScope(clauseScope));
+				scopeDirs.set(clauseScope, st.pop());
+			}
 			continue;
 		}
 		let effectiveDir = Array.isArray(tokens.inheritedChdirs) ? baseDir : dirForScope(clauseScope);

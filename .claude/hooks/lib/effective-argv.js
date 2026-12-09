@@ -902,19 +902,124 @@ function paneProbe(argv) {
 /** tmux 가 argv 로 받은 낱말을 셸 글로 다시 적는다. */
 function tmuxQuote(t) { return /^[A-Za-z0-9_@%+=:,./-]+$/.test(t) ? t : `'${t.replace(/'/g, `'\\''`)}'`; }
 
+let nestedScopeSeq = 0;
+function applyEaCompoundIsolationScopes(clauses) {
+	if (!Array.isArray(clauses) || clauses.length === 0) return;
+	const stack = [];
+	const ranges = [];
+	let cgSeq = 0;
+	const openKind = (tok) => {
+		if (tok === "{") return "brace";
+		if (tok === "if") return "if";
+		if (tok === "for" || tok === "while" || tok === "until" || tok === "select") return "loop";
+		if (tok === "case") return "case";
+		return "";
+	};
+	const closeKind = (tok) => {
+		if (tok === "}") return "brace";
+		if (tok === "fi") return "if";
+		if (tok === "done") return "loop";
+		if (tok === "esac") return "case";
+		return "";
+	};
+	for (let idx = 0; idx < clauses.length; idx++) {
+		const cl = clauses[idx];
+		if (!Array.isArray(cl) || cl.length === 0) continue;
+		const q = Array.isArray(cl.quoted) ? cl.quoted : [];
+		const baseScope = String(cl.scope || "");
+		let k = 0;
+		while (k < cl.length) {
+			if (q[k]) break;
+			const ok = openKind(cl[k]);
+			if (ok) {
+				stack.push({ kind: ok, startIdx: idx, baseScope, pipedIn: Boolean(cl.piped) });
+				k++;
+				continue;
+			}
+			if (cl[k] === "then" || cl[k] === "else" || cl[k] === "elif" || cl[k] === "do") {
+				k++;
+				continue;
+			}
+			break;
+		}
+		for (let t = k; t < cl.length; t++) {
+			if (q[t]) continue;
+			const ck = closeKind(cl[t]);
+			if (!ck) continue;
+			for (let s = stack.length - 1; s >= 0; s--) {
+				if (stack[s].kind === ck && stack[s].baseScope === baseScope) {
+					const entry = stack.splice(s, 1)[0];
+					const isolated = entry.pipedIn || Boolean(clauses[idx + 1]?.piped || cl.background);
+					if (isolated) {
+						ranges.push({ startIdx: entry.startIdx, endIdx: idx, baseScope, id: ++cgSeq });
+					}
+					break;
+				}
+			}
+		}
+	}
+	for (const r of ranges) {
+		for (let j = r.startIdx; j <= r.endIdx; j++) {
+			const cur = String(clauses[j].scope || "");
+			if (cur === r.baseScope || (r.baseScope === "" && cur) || cur.startsWith(`${r.baseScope}.`)) {
+				const suffix = `cg${r.id}`;
+				clauses[j].scope = cur === r.baseScope
+					? (r.baseScope ? `${r.baseScope}.${suffix}` : suffix)
+					: (r.baseScope ? `${r.baseScope}.${suffix}${cur.slice(r.baseScope.length)}` : `${suffix}.${cur}`);
+			}
+		}
+	}
+}
+
 function nested(str, depth, assigns, fromEval = false) {
 	if (typeof str !== "string" || !str.trim()) return [];
 	if (depth > 4) return [{ argv: ["<depth-exceeded>"], opaque: "중첩 깊이가 한도를 넘음(depth > 4)", raw: str, assigns: [], nested: true }];
 	// 글로 넘긴 프로그램(bash -c, eval, tmux …)은 자기 셸에서 돈다. 그 안의 cd 는 밖으로 새지 않는다(설계 검수 18회차 2번).
+	const nid = ++nestedScopeSeq;
 	const clauses = shellClauses(str);
+	applyEaCompoundIsolationScopes(clauses);
+	const topKey = fromEval ? null : `top:${nid}`;
+	const scopeFor = (c, idx) => {
+		const isolated = Boolean(c.piped || clauses[idx + 1]?.piped || c.background);
+		if (isolated) return { key: `iso:${nid}:${idx}`, parent: c.scope ? `sub:${nid}:${c.scope}` : topKey };
+		if (c.scope) {
+			const dot = c.scope.lastIndexOf(".");
+			return { key: `sub:${nid}:${c.scope}`, parent: dot >= 0 ? `sub:${nid}:${c.scope.slice(0, dot)}` : topKey };
+		}
+		return { key: topKey, parent: null };
+	};
 	return clauses.flatMap((c, idx) => {
-		const isDirectEvalTop = fromEval && !c.scope && !c.piped && !clauses[idx + 1]?.piped && !c.background;
-		const subItems = subsOf(c, depth + 1, assigns).map((x) => ({ ...x, nested: true, fromEval: false }));
-		const expItems = expandClause(c, depth + 1, assigns).map((x) => ({
+		const isolated = Boolean(c.piped || clauses[idx + 1]?.piped || c.background);
+		const isDirectEvalTop = fromEval && !c.scope && !isolated;
+		const { key: clauseKey, parent: clauseParent } = scopeFor(c, idx);
+		const subItems = subsOf(c, depth + 1, assigns).map((x) => ({
 			...x,
 			nested: true,
-			fromEval: Boolean(isDirectEvalTop && (!x.nested || x.fromEval)),
+			fromEval: false,
+			nestedScope: x.nestedScope || `csub:${nid}:${idx}`,
+			nestedParentScope: x.nestedScope ? (x.nestedParentScope ?? clauseKey) : clauseKey,
 		}));
+		const expItems = expandClause(c, depth + 1, assigns).map((x) => {
+			const keepEval = Boolean(isDirectEvalTop && (!x.nested || x.fromEval));
+			if (keepEval) {
+				return { ...x, nested: true, fromEval: true };
+			}
+			if (x.nestedScope) {
+				return {
+					...x,
+					nested: true,
+					fromEval: false,
+					nestedParentScope: x.nestedParentScope ?? clauseKey,
+				};
+			}
+			return {
+				...x,
+				nested: true,
+				fromEval: false,
+				nestedScope: clauseKey || `iso:${nid}:${idx}`,
+				nestedParentScope: clauseParent,
+			};
+		});
 		return [...subItems, ...expItems];
 	});
 }
@@ -3279,6 +3384,7 @@ function eaStripTrailingJsComments(text) {
 	const parenStack = [];
 	const braceStack = [];
 	const pendingExprBrace = [];
+	const ternaryStack = [];
 	let asyncWasExpr = false;
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
@@ -3348,7 +3454,7 @@ function eaStripTrailingJsComments(text) {
 			} else if (word === "for") prevTok = "ctrl_for";
 			else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
 			else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
-			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
+			else if (/^(?:return|throw|case|in|of|instanceof|extends|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
 			else if (/^(?:else|do|default)$/.test(word)) prevTok = "stmt_kw";
 			else if (/^(?:break|continue)$/.test(word)) prevTok = "stmt_kw_nl";
 			else prevTok = "val";
@@ -3368,6 +3474,7 @@ function eaStripTrailingJsComments(text) {
 		else if (ch === ")") {
 			prevTok = parenStack.pop() ? "ctrl_close" : "val";
 			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth > parenStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].parenDepth > parenStack.length) ternaryStack.pop();
 			const topFn = pendingExprBrace[pendingExprBrace.length - 1];
 			if (topFn && topFn.kind === "fn" && topFn.parenDepth === parenStack.length && topFn.braceDepth === braceStack.length) topFn.sawParams = true;
 		}
@@ -3375,21 +3482,40 @@ function eaStripTrailingJsComments(text) {
 			const topHdr = pendingExprBrace[pendingExprBrace.length - 1];
 			const isPendingExprBody = Boolean(topHdr && topHdr.parenDepth === parenStack.length && topHdr.braceDepth === braceStack.length && (topHdr.kind === "class" || topHdr.sawParams));
 			if (isPendingExprBody) pendingExprBrace.pop();
-			braceStack.push((isPendingExprBody || prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block");
+			braceStack.push(isPendingExprBody ? "expr_block" : ((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"));
 			prevTok = "stmt_op";
 		}
 		else if (ch === "}") {
-			prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op";
+			const closedBrace = braceStack.pop();
+			prevTok = (closedBrace === "obj" || closedBrace === "expr_block") ? "val" : "stmt_op";
 			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth > braceStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].braceDepth > braceStack.length) ternaryStack.pop();
 		}
 		else if (ch === ";") {
 			prevTok = "stmt_op";
 			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth === parenStack.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth === braceStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].parenDepth === parenStack.length && ternaryStack[ternaryStack.length - 1].braceDepth === braceStack.length) ternaryStack.pop();
 		}
 		else if (ch === "=" && s[k + 1] === ">") { k++; prevTok = "arrow"; lastCodeEnd = k + 1; continue; }
+		else if (ch === "." && s[k + 1] === "." && s[k + 2] === ".") { k += 2; prevTok = "expr_op"; lastCodeEnd = k + 1; continue; }
 		else if (ch === ".") { prevTok = "."; }
+		else if (ch === "?" && s[k + 1] === "?") { k++; prevTok = "expr_op"; lastCodeEnd = k + 1; continue; }
+		else if (ch === "?" && s[k + 1] === "." && !/[0-9]/.test(s[k + 2] || "")) { k++; prevTok = "."; lastCodeEnd = k + 1; continue; }
+		else if (ch === "?") { ternaryStack.push({ parenDepth: parenStack.length, braceDepth: braceStack.length }); prevTok = "expr_op"; }
+		else if (ch === ":") {
+			while (ternaryStack.length && (ternaryStack[ternaryStack.length - 1].parenDepth > parenStack.length || ternaryStack[ternaryStack.length - 1].braceDepth > braceStack.length)) ternaryStack.pop();
+			const topTern = ternaryStack[ternaryStack.length - 1];
+			if (topTern && topTern.parenDepth === parenStack.length && topTern.braceDepth === braceStack.length) {
+				ternaryStack.pop();
+				prevTok = "expr_op";
+			} else if (braceStack[braceStack.length - 1] === "obj") {
+				prevTok = "expr_op";
+			} else {
+				prevTok = "stmt_op";
+			}
+		}
 		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; continue; }
-		else if (/[=[,:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "expr_op"; }
+		else if (/[=[,!|&+\-*%^~<>\/]/.test(ch)) { prevTok = "expr_op"; }
 		else { prevTok = "val"; }
 		lastCodeEnd = k + 1;
 	}
@@ -3405,6 +3531,7 @@ function eaStripTrailingJsSameLineComments(text) {
 	const parenStack = [];
 	const braceStack = [];
 	const pendingExprBrace = [];
+	const ternaryStack = [];
 	let asyncWasExpr = false;
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
@@ -3483,7 +3610,7 @@ function eaStripTrailingJsSameLineComments(text) {
 			} else if (word === "for") prevTok = "ctrl_for";
 			else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
 			else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
-			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
+			else if (/^(?:return|throw|case|in|of|instanceof|extends|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
 			else if (/^(?:else|do|default)$/.test(word)) prevTok = "stmt_kw";
 			else if (/^(?:break|continue)$/.test(word)) prevTok = "stmt_kw_nl";
 			else prevTok = "val";
@@ -3504,6 +3631,7 @@ function eaStripTrailingJsSameLineComments(text) {
 		else if (ch === ")") {
 			prevTok = parenStack.pop() ? "ctrl_close" : "val";
 			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth > parenStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].parenDepth > parenStack.length) ternaryStack.pop();
 			const topFn = pendingExprBrace[pendingExprBrace.length - 1];
 			if (topFn && topFn.kind === "fn" && topFn.parenDepth === parenStack.length && topFn.braceDepth === braceStack.length) topFn.sawParams = true;
 		}
@@ -3511,21 +3639,40 @@ function eaStripTrailingJsSameLineComments(text) {
 			const topHdr = pendingExprBrace[pendingExprBrace.length - 1];
 			const isPendingExprBody = Boolean(topHdr && topHdr.parenDepth === parenStack.length && topHdr.braceDepth === braceStack.length && (topHdr.kind === "class" || topHdr.sawParams));
 			if (isPendingExprBody) pendingExprBrace.pop();
-			braceStack.push((isPendingExprBody || prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block");
+			braceStack.push(isPendingExprBody ? "expr_block" : ((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"));
 			prevTok = "stmt_op";
 		}
 		else if (ch === "}") {
-			prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op";
+			const closedBrace = braceStack.pop();
+			prevTok = (closedBrace === "obj" || closedBrace === "expr_block") ? "val" : "stmt_op";
 			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth > braceStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].braceDepth > braceStack.length) ternaryStack.pop();
 		}
 		else if (ch === ";") {
 			prevTok = "stmt_op";
 			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth === parenStack.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth === braceStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].parenDepth === parenStack.length && ternaryStack[ternaryStack.length - 1].braceDepth === braceStack.length) ternaryStack.pop();
 		}
 		else if (ch === "=" && s[k + 1] === ">") { k++; prevTok = "arrow"; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		else if (ch === "." && s[k + 1] === "." && s[k + 2] === ".") { k += 2; prevTok = "expr_op"; lastCodeEnd = k + 1; sawNewline = false; continue; }
 		else if (ch === ".") { prevTok = "."; }
+		else if (ch === "?" && s[k + 1] === "?") { k++; prevTok = "expr_op"; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		else if (ch === "?" && s[k + 1] === "." && !/[0-9]/.test(s[k + 2] || "")) { k++; prevTok = "."; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		else if (ch === "?") { ternaryStack.push({ parenDepth: parenStack.length, braceDepth: braceStack.length }); prevTok = "expr_op"; }
+		else if (ch === ":") {
+			while (ternaryStack.length && (ternaryStack[ternaryStack.length - 1].parenDepth > parenStack.length || ternaryStack[ternaryStack.length - 1].braceDepth > braceStack.length)) ternaryStack.pop();
+			const topTern = ternaryStack[ternaryStack.length - 1];
+			if (topTern && topTern.parenDepth === parenStack.length && topTern.braceDepth === braceStack.length) {
+				ternaryStack.pop();
+				prevTok = "expr_op";
+			} else if (braceStack[braceStack.length - 1] === "obj") {
+				prevTok = "expr_op";
+			} else {
+				prevTok = "stmt_op";
+			}
+		}
 		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; sawNewline = false; continue; }
-		else if (/[=[,:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "expr_op"; }
+		else if (/[=[,!|&+\-*%^~<>\/]/.test(ch)) { prevTok = "expr_op"; }
 		else { prevTok = "val"; }
 		lastCodeEnd = k + 1;
 		sawNewline = false;
@@ -3548,8 +3695,8 @@ function eaEndsWithJsControlKeyword(text) {
 function eaEndsWithJsRegexKeyword(text, includeBreakContinue = false) {
 	const cleaned = eaStripTrailingJsComments(text);
 	const re = includeBreakContinue
-		? /(?:^|[^A-Za-z0-9_$])(return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/
-		: /(?:^|[^A-Za-z0-9_$])(return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default)$/;
+		? /(?:^|[^A-Za-z0-9_$])(return|throw|case|in|of|instanceof|extends|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/
+		: /(?:^|[^A-Za-z0-9_$])(return|throw|case|in|of|instanceof|extends|typeof|void|delete|yield|await|new|else|do|default)$/;
 	const m = cleaned.match(re);
 	if (!m) return false;
 	const beforeKw = eaStripTrailingJsComments(cleaned.slice(0, cleaned.length - m[1].length));
@@ -4591,6 +4738,7 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 	const earlier = [];
 	let prev = null;
 	const clauses = shellClauses(String(command || ""));
+	applyEaCompoundIsolationScopes(clauses);
 	// 따옴표가 닫히지 않은 명령은 bash 가 실행하지 않는다. 파서가 bash 와 다르게 읽었을 수 있으므로 표시만 남긴다(설계 검수 11회차 1번).
 	if (clauses.unbalanced) out.push({ argv: ["<unbalanced-quote>"], assigns: [], dir: cwd, clause: [], opaque: "따옴표가 닫히지 않은 명령" });
 	for (let clauseIndex=0;clauseIndex<clauses.length;clauseIndex++) {
@@ -4598,7 +4746,22 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 		const parent = scopeOf(clause.scope || "");
 		const outer = clause.piped || clauses[clauseIndex+1]?.piped || clause.background ? shellBodyState(parent,"subshell") : parent;
 		const substitutionScope = shellBodyState(outer, "substitution");
-		let scratch = null;
+		const nestedScopes = new Map();
+		const nestedScopeOf = (key, parentKey) => {
+			if (!key) return outer;
+			if (!nestedScopes.has(key)) {
+				let base = outer;
+				if (parentKey) {
+					const dot = parentKey.startsWith("sub:") ? parentKey.lastIndexOf(".") : -1;
+					const gp = dot > parentKey.lastIndexOf(":")
+						? parentKey.slice(0, dot)
+						: (parentKey.startsWith("sub:") ? `top:${parentKey.split(":")[1]}` : null);
+					base = nestedScopeOf(parentKey, nestedScopes.has(parentKey) ? null : (gp && gp !== parentKey ? gp : null));
+				}
+				nestedScopes.set(key, { ...shellBodyState(base, "wrapper"), uncertain: true });
+			}
+			return nestedScopes.get(key);
+		};
 		// Track shell assignments and exported environment across preceding clauses.
 		const words = Array.from(clause);
 		const expanded = expandClause(clause);
@@ -4616,7 +4779,9 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 		for (const sub of clause.subs || []) out.push(...effectiveCommands(sub, outer.dir, depth + 1, root, false, substitutionScope));
 		const shellCommand = expanded[0] && SHELLS.test(expanded[0].argv[0]) && shellInvocation(expanded[0].argv).command >= 0;
 		for (const e of expanded.filter((e,i) => !shellCommand || i === 0)) {
-			const st = (e.nested && !e.fromEval) ? (scratch = scratch || {...shellBodyState(outer,"wrapper"),uncertain:true}) : outer;
+			const st = (e.nested && !e.fromEval)
+				? nestedScopeOf(e.nestedScope || "default", e.nestedParentScope || null)
+				: outer;
 			const { argv } = e;
 			const prefixAssigns = e.assigns.map(a => a.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (_,a,b) => shellValue(st,a || b)));
 			const assigns = [...Object.entries(st.exported).filter(([k,v])=>v !== null && st.explicitExports[k]).map(([k, v]) => `${k}=${v}`), ...prefixAssigns];

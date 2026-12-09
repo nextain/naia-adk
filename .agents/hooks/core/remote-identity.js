@@ -483,6 +483,8 @@ const {
 	resolveClauseRubyEnv,
 	extractPythonFStringExprs,
 	extractJsTemplateExprs,
+	extractQuotedStringLiterals,
+	applyCompoundIsolationScopes,
 	peelPythonTaskRunner,
 } = require("./pipe-payload-helpers.cjs");
 
@@ -562,12 +564,24 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 	let hasPrevChdir = Boolean(outState?.hasPrevDir);
 	const rubyEnvState = createShellRubyEnvState(inheritedRubyEnv);
 	const detailed = shellClausesDetailed(command);
+	const compoundRanges = applyCompoundIsolationScopes(detailed, {
+		getTokens: (d) => d.tokens,
+		isPipedIn: (idx) => idx > 0 && (detailed[idx - 1].sep === "|" || detailed[idx - 1].sep === "|&"),
+		isPipedOutOrBg: (idx) => detailed[idx].sep === "|" || detailed[idx].sep === "|&" || detailed[idx].sep === "&",
+	});
+	const compoundStartCounts = new Map();
+	const compoundEndCounts = new Map();
+	for (const r of compoundRanges) {
+		compoundStartCounts.set(r.startIdx, (compoundStartCounts.get(r.startIdx) || 0) + 1);
+		compoundEndCounts.set(r.endIdx, (compoundEndCounts.get(r.endIdx) || 0) + 1);
+	}
 	let pendingPipePayload = null;
 	const quoteShell = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
 	const resolveBaseDir = (ch) => (ch ? path.resolve(baseCwd || process.cwd(), ch) : (baseCwd || process.cwd()));
 	const unwrapCd = (list) => {
 		let k = 0;
 		while (k < list.length) {
+			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(String(list[k] || ""))) { k++; continue; }
 			const h = path.basename(list[k] || "").toLowerCase();
 			if (h === "builtin") {
 				k++;
@@ -590,6 +604,22 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 	};
 	for (let ci = 0; ci < detailed.length; ci++) {
 		const { tokens: rawTokens, sep } = detailed[ci];
+		const cStarts = compoundStartCounts.get(ci) || 0;
+		for (let cs = 0; cs < cStarts; cs++) {
+			chdirStack.push({ dir: currentChdir, stack: [...dirStack], prevDir: prevChdir, hasPrevDir: hasPrevChdir });
+		}
+		const popCompoundEnds = () => {
+			const cEnds = compoundEndCounts.get(ci) || 0;
+			for (let ce = 0; ce < cEnds; ce++) {
+				if (chdirStack.length) {
+					const prev = chdirStack.pop();
+					currentChdir = prev.dir;
+					dirStack = prev.stack;
+					prevChdir = prev.prevDir;
+					hasPrevChdir = prev.hasPrevDir;
+				}
+			}
+		};
 		const prevSep = ci > 0 ? detailed[ci - 1].sep : "";
 		const inPipelineOrBg = sep === "|" || sep === "|&" || prevSep === "|" || prevSep === "|&" || sep === "&";
 		const tokens = relocateLeadingRedirections(rawTokens);
@@ -604,6 +634,7 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 				prevChdir = prev.prevDir;
 				hasPrevChdir = prev.hasPrevDir;
 			}
+			popCompoundEnds();
 			continue;
 		}
 		updateShellRubyEnv(tokens, rubyEnvState);
@@ -648,10 +679,15 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 				prevChdir = prev.prevDir;
 				hasPrevChdir = prev.hasPrevDir;
 			}
+			popCompoundEnds();
 			continue;
 		}
 		if (cdHead === "popd") {
-			if (!inPipelineOrBg && dirStack.length > 0) currentChdir = dirStack.pop();
+			if (!inPipelineOrBg && dirStack.length > 0) {
+				prevChdir = currentChdir;
+				hasPrevChdir = true;
+				currentChdir = dirStack.pop();
+			}
 			if (sep === "(") chdirStack.push({ dir: currentChdir, stack: [...dirStack], prevDir: prevChdir, hasPrevDir: hasPrevChdir });
 			else if (sep === ")" && chdirStack.length) {
 				const prev = chdirStack.pop();
@@ -660,6 +696,7 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 				prevChdir = prev.prevDir;
 				hasPrevChdir = prev.hasPrevDir;
 			}
+			popCompoundEnds();
 			continue;
 		}
 		let clauseChdir = currentChdir;
@@ -1541,6 +1578,7 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 			prevChdir = prev.prevDir;
 			hasPrevChdir = prev.hasPrevDir;
 		}
+		popCompoundEnds();
 	}
 	if (outState) {
 		outState.dir = currentChdir;
@@ -2305,10 +2343,7 @@ function extractScriptHeredocCommands(body, opts = {}) {
 			}
 			if (parts.length > 0 && binRe.test(parts[0])) commands.push(parts.map(qShell).join(" "));
 		}
-		const strRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|`([^`\\]*(?:\\.[^`\\]*)*)`/g;
-		let sm;
-		while ((sm = strRe.exec(code)) !== null) {
-			const lit = sm[1] !== undefined ? sm[1] : (sm[2] !== undefined ? sm[2] : sm[3]);
+		for (const lit of extractQuotedStringLiterals(code)) {
 			if (lit && strCmdRe.test(lit)) {
 				commands.push(lit);
 			}
