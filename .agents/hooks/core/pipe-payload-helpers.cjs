@@ -105,7 +105,7 @@ const TR_CHAR_CLASSES = {
 	upper: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
 	alpha: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
 	digit: "0123456789",
-	alnum: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+	alnum: "abcdefghijklmnopqrstuvwxyz" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ" + "0123456789",
 	space: " \t\n\r\v\f",
 	blank: " \t",
 	xdigit: "0123456789abcdefABCDEF",
