@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { runWatch, validateConfig } from './response-watch.mjs';
+import { runWatch, validateConfig, compare } from './response-watch.mjs';
 
 const explicitBase = process.env.RESPONSE_WATCH_TEST_TMP;
 const base = explicitBase ? resolve(explicitBase) : await mkdtemp(join(tmpdir(), 'response-watch-test-'));
@@ -19,7 +19,7 @@ async function fixture() {
   const directory = await mkdtemp(`${base}/response-watch-`);
   createdDirs.push(directory);
   const config = { stateFile: `${directory}/state.json`, guilds: [{ id: '10', defaultBotId: '20', channels: [{ id: '30', mode: 'all-human' }], excludeChannelIds: [], nudgeChannelId: '31', escalation: { channelId: '32', userId: '41' } }] };
-  const remote = { messages: [human(1)], posts: [], events: [], reactions: {}, channelMeta: { guild_id: '10', type: 0 }, siteOk: true, failRead: false, failPost: false, uncertain: false };
+  const remote = { messages: [human(1)], posts: [], gets: [], events: [], reactions: {}, reactStatus: null, channelMeta: { guild_id: '10', type: 0 }, siteOk: true, failRead: false, failPost: false, uncertain: false };
   const fetchImpl = async (url, options = {}) => {
     const parsed = new URL(url);
     if (parsed.hostname === 'example.org') return { ok: remote.siteOk };
@@ -29,20 +29,24 @@ async function fixture() {
       if (remote.failPost) return { ok: false, status: remote.failPost === true ? 403 : remote.failPost };
       return { ok: true, json: async () => ({ id: String(900 + remote.posts.length) }) };
     }
+    remote.gets.push(parsed.pathname);
     if (remote.failRead) return { ok: false, status: 503 };
     const channelMatch = parsed.pathname.match(/\/channels\/(\d+)$/);
     if (channelMatch) {
       const meta = remote.channelsMeta?.[channelMatch[1]] ?? remote.channelMeta;
       return { ok: true, json: async () => meta };
     }
-    const reactMatch = parsed.pathname.match(/\/messages\/(\d+)\/reactions\/([^/]+)$/);
+    const reactMatch = parsed.pathname.match(/\/messages\/([^/]+)\/reactions\/([^/]+)$/);
     if (reactMatch) {
+      if (remote.reactStatus) {
+        return { ok: false, status: remote.reactStatus, headers: new Headers(remote.retryAfter ? { 'retry-after': String(remote.retryAfter) } : {}) };
+      }
       const [, msgId, rawEmoji] = reactMatch;
       const decoded = decodeURIComponent(rawEmoji);
       const users = remote.reactions[`${msgId}/${decoded}`] ?? remote.reactions[`${msgId}/${rawEmoji}`] ?? [];
       return { ok: true, json: async () => users };
     }
-    const specific = parsed.pathname.match(/\/messages\/(\d+)$/);
+    const specific = parsed.pathname.match(/\/messages\/([^/]+)$/);
     if (specific) {
       const found = remote.messages.find(m => m.id === specific[1]);
       return { ok: !!found, status: 404, json: async () => found };
@@ -50,7 +54,7 @@ async function fixture() {
     const before = parsed.searchParams.get('before');
     const channelMsgsMatch = parsed.pathname.match(/\/channels\/(\d+)\/messages$/);
     const pool = (channelMsgsMatch && remote.channelMessages?.[channelMsgsMatch[1]]) ?? remote.messages;
-    const rows = pool.filter(m => !before || BigInt(m.id) < BigInt(before)).sort((a, b) => Number(BigInt(b.id) - BigInt(a.id))).slice(0, Number(parsed.searchParams.get('limit')));
+    const rows = pool.filter(m => !before || compare(m.id, before) < 0).sort((a, b) => compare(b.id, a.id)).slice(0, Number(parsed.searchParams.get('limit')));
     return { ok: true, json: async () => rows };
   };
   const run = (minutes = 0, extra = {}) => runWatch(config, { token: 'fixture-token', fetchImpl, now: epoch + minutes * 60000, log: event => remote.events.push(event), ...extra });
@@ -521,4 +525,187 @@ test('reaction acknowledgement: message already reacted to by watched bot on fir
   const state = await run(35);
   assert.deepEqual(state.channels['10/30'].pending, {});
   assert.equal(remote.posts.length, 0);
+});
+
+// Review finding 1 [CRITICAL]: 429 bailout, me/mine short-circuit, reaction fingerprint caching, 404 deletion cleanup
+test('reaction polling: aborts remaining REST calls immediately on HTTP 429 and records rate_limited event', async () => {
+  const { remote, run } = await fixture();
+  await run();
+  remote.messages.push(
+    human(2, { reactions: [{ emoji: { name: '👍' }, count: 1 }] }),
+    human(3, { reactions: [{ emoji: { name: '👍' }, count: 1 }] }),
+    human(4, { reactions: [{ emoji: { name: '👍' }, count: 1 }] }),
+  );
+  remote.reactStatus = 429;
+  remote.retryAfter = 12;
+  remote.gets.length = 0;
+  const state = await run(1);
+  const reactCalls = remote.gets.filter(p => p.includes('/reactions/'));
+  assert.equal(reactCalls.length, 1);
+  assert.ok(remote.events.some(e => e.stage === 'reactions' && e.result === 'rate_limited' && e.retryAfter === 12));
+  // Fingerprint must NOT be cached after 429 so next poll retries cleanly once rate limit lifts.
+  assert.equal(state.channels['10/30'].pending['2'].reactionFp, undefined);
+});
+
+test('reaction polling: me/mine short-circuit without REST calls; unchanged counts are cached; confirmed entries skip REST', async () => {
+  const { remote, run } = await fixture();
+  await run();
+  const msg2 = human(2, { reactions: [{ emoji: { name: '✅' }, count: 1, me: true }] });
+  const msg3 = human(3, { reactions: [{ emoji: '👀', count: 1, mine: true }] });
+  const msg4 = human(4, { reactions: [{ emoji: { name: '👍' }, count: 1 }] });
+  remote.reactions['4/👍'] = [{ id: '40' }];
+  remote.messages.push(msg2, msg3, msg4);
+  remote.gets.length = 0;
+  let state = await run(1);
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending), ['4']);
+  // Only msg4 needed a reaction REST call; msg2 (me) and msg3 (mine) made zero REST calls.
+  assert.equal(remote.gets.filter(p => p.includes('/reactions/')).length, 1);
+
+  // Poll 2 with unchanged reaction count on msg4: cached fingerprint -> ZERO reaction REST calls.
+  remote.gets.length = 0;
+  await run(2);
+  assert.equal(remote.gets.filter(p => p.includes('/reactions/')).length, 0);
+
+  // Poll 3 after escalate is confirmed: even if reactions change, already-confirmed entry skips REST polling.
+  await run(30);
+  msg4.reactions[0].count = 2;
+  remote.gets.length = 0;
+  await run(31);
+  assert.equal(remote.gets.filter(p => p.includes('/reactions/')).length, 0);
+});
+
+test('reaction polling: drops deleted pending message on HTTP 404 so it is not re-queried forever', async () => {
+  const { remote, run } = await fixture();
+  await run();
+  remote.messages.push(human(2));
+  await run(1);
+  // Push 110 messages so msg2 falls out of the 100-message page, then delete msg2 from remote.
+  for (let id = 3; id < 113; id++) remote.messages.push(human(id, { author: { id: '21', bot: true }, mentions: [] }));
+  remote.messages = remote.messages.filter(m => m.id !== '2');
+  const state = await run(2);
+  assert.deepEqual(state.channels['10/30'].pending, {});
+  remote.gets.length = 0;
+  await run(3);
+  assert.equal(remote.gets.filter(p => p.endsWith('/messages/2')).length, 0);
+});
+
+// Review finding 2 [HIGH]: compare() supports both numeric snowflakes and ULIDs
+test('compare and runWatch handle both numeric snowflakes and Crockford Base32 ULIDs', async () => {
+  assert.equal(compare('9', '10'), -1);
+  assert.equal(compare('10', '9'), 1);
+  assert.equal(compare('01J9Z000000000000000000001', '01J9Z000000000000000000002'), -1);
+  assert.equal(compare('01J9Z000000000000000000002', '01J9Z000000000000000000001'), 1);
+  const { remote, run } = await fixture();
+  remote.messages = [human('01J9Z000000000000000000001')];
+  await run();
+  remote.messages.push(human('01J9Z000000000000000000002'));
+  let state = await run(10);
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending), ['01J9Z000000000000000000002']);
+  assert.equal(remote.posts.length, 1);
+  remote.messages.push(human('01J9Z000000000000000000003', { author: { id: '20', bot: true }, mentions: [] }));
+  state = await run(11);
+  assert.deepEqual(state.channels['10/30'].pending, {});
+});
+
+// Review finding 3 [HIGH]: @everyone/@here, Korean particles after @전체, markdown/bracket/quote/slash wrapping
+test('public channel gating: watches @everyone/@here, mention_everyone, Korean particles on @전체, and wrapped mentions while rejecting emails', async () => {
+  const { remote, run } = await fixture();
+  await run();
+  remote.messages.push(
+    human(2, { mentions: [], mention_everyone: true, content: 'broadcast via flag' }),
+    human(3, { mentions: [], content: '@everyone deploy notice' }),
+    human(4, { mentions: [], content: '@here check this' }),
+    human(5, { mentions: [], content: '@전체에게 공지합니다' }),
+    human(6, { mentions: [], content: '@전체님 확인 부탁드립니다' }),
+    human(7, { mentions: [], content: '@전체로 공유합니다' }),
+    human(8, { mentions: [], content: '@전체한테 전달' }),
+    human(9, { mentions: [], content: '@전체도 봐주세요' }),
+    human(10, { mentions: [], content: '@전체는 필독' }),
+    human(11, { mentions: [], content: '@전체가 확인' }),
+    human(12, { mentions: [], content: '**@all** please check' }),
+    human(13, { mentions: [], content: '(@전체) 확인' }),
+    human(14, { mentions: [], content: '"@전체" 확인' }),
+    human(15, { mentions: [], content: '@전체/팀 공유' }),
+    human(16, { mentions: [], content: 'email foo@all.com and all@example.com and @all.com' }),
+  );
+  const state = await run(10);
+  const expected = ['2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15'];
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending).sort((a, b) => Number(a) - Number(b)), expected);
+});
+
+// Review finding 4 [HIGH]: Direct reply parent >100 messages old fetched via REST when referenced_message omitted
+test('public channel gating: resolves parent >100 messages old via REST for bot direct replies and bot-owned thread human-to-human exclusion', async () => {
+  const { remote, run } = await fixture();
+  remote.channelMeta = { guild_id: '10', type: 11, owner_id: '20' };
+  remote.messages.push(
+    human(2, { author: { id: '20', bot: true }, mentions: [], content: 'old bot post' }),
+    human(3, { author: { id: '42' }, mentions: [], content: 'old human post' }),
+  );
+  for (let id = 4; id < 114; id++) remote.messages.push(human(id, { author: { id: '21', bot: true }, mentions: [] }));
+  await run();
+  // Both replies omit referenced_message and point to parents >100 messages old (not in latest 100-message page).
+  remote.messages.push(
+    human(115, { type: 19, mentions: [], message_reference: { message_id: '2' }, content: 'reply to old bot post' }),
+    human(116, { type: 19, mentions: [], message_reference: { message_id: '3' }, content: 'reply to old human post' }),
+  );
+  const state = await run(12);
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending), ['115']);
+});
+
+// Review finding 5 [HIGH]: AX Messenger reaction schema (string emoji, mine, author_id)
+test('reaction acknowledgement: supports AX Messenger schema (string emoji, mine, author_id)', async () => {
+  const { remote, run } = await fixture();
+  await run();
+  remote.messages.push(
+    human(2, { reactions: [{ emoji: '✅', count: 1 }] }),
+    human(3, { reactions: [{ emoji: '👀', count: 1, users: [{ author_id: '20' }] }] }),
+    human(4, { reactions: [{ emoji: '👍', count: 1, author_id: '20' }] }),
+  );
+  remote.reactions['2/✅'] = [{ author_id: '20' }];
+  const state = await run(15);
+  assert.deepEqual(state.channels['10/30'].pending, {});
+  assert.equal(remote.posts.length, 0);
+});
+
+// Review finding 6 [HIGH]: Direct @mention & thread ownership support roleBotIds
+test('roleBotIds: direct mentions (object, string, <@!id>) and thread ownership assign the configured role bot', async () => {
+  const { config, remote, run } = await fixture();
+  config.guilds[0].roles = [{ id: '50', name: 'Helper', botId: '22' }];
+  config.guilds[0].channels.push({ id: '36', mode: 'mentions' });
+  remote.channelsMeta = {
+    30: { guild_id: '10', type: 0 },
+    36: { guild_id: '10', type: 11, owner_id: '22' },
+  };
+  remote.channelMessages = { 30: [human(1)], 36: [human(10)] };
+  await run();
+  remote.channelMessages[30].push(
+    human(2, { mentions: [{ id: '22', bot: true }], content: 'object mention' }),
+    human(3, { mentions: ['22'], content: 'string mention' }),
+    human(4, { mentions: [], content: 'ping <@!22> please' }),
+  );
+  remote.channelMessages[36].push(
+    human(11, { mentions: [], content: 'follow-up in role-bot thread' }),
+  );
+  const state = await run(10);
+  assert.equal(state.channels['10/30'].pending['2'].botId, '22');
+  assert.equal(state.channels['10/30'].pending['3'].botId, '22');
+  assert.equal(state.channels['10/30'].pending['4'].botId, '22');
+  assert.equal(state.channels['10/36'].pending['11'].botId, '22');
+});
+
+// Review finding 7 [MEDIUM]: DM guild_id: null & mention_roles exclusion in bot-owned thread
+test('DM channel with guild_id: null works and bot-owned thread excludes messages mentioning other roles', async () => {
+  const { config, remote, run } = await fixture();
+  config.guilds[0].channels.push({ id: '36', mode: 'mentions' });
+  remote.channelsMeta = {
+    30: { guild_id: null, type: 1 }, // DM with explicit null guild_id
+    36: { guild_id: '10', type: 11, owner_id: '20' },
+  };
+  remote.channelMessages = { 30: [human(1)], 36: [human(10)] };
+  await run();
+  remote.channelMessages[30].push(human(2, { mentions: [], content: 'dm with null guild_id' }));
+  remote.channelMessages[36].push(human(11, { mentions: [], mention_roles: ['999'], content: 'mentions another role' }));
+  const state = await run(10);
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending), ['2']);
+  assert.deepEqual(state.channels['10/36'].pending, {});
 });
