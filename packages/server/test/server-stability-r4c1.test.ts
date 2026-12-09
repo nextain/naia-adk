@@ -255,8 +255,9 @@ describe("R4-C1: @naia-adk/server event-loop stability & SQLite concurrency", ()
       path.resolve(import.meta.dirname, "../src/routes/portal-teams.ts"),
       "utf-8",
     )
+    // 905b6b7d 이후 messenger.db 읽기(그룹·호출자 그룹)는 portal-rbac.ts 에 있다(75·299줄).
     const portalSrc = fs.readFileSync(
-      path.resolve(import.meta.dirname, "../src/routes/portal.ts"),
+      path.resolve(import.meta.dirname, "../src/portal-rbac.ts"),
       "utf-8",
     )
 
