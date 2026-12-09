@@ -482,6 +482,7 @@ const {
 	updateShellRubyEnv,
 	resolveClauseRubyEnv,
 	extractPythonFStringExprs,
+	extractJsTemplateExprs,
 } = require("./pipe-payload-helpers.cjs");
 
 function extractPipeProducerPayload(tokens, baseDir = null, incomingPipe = null) {
@@ -2150,6 +2151,11 @@ function extractScriptHeredocCommands(body, opts = {}) {
 	}
 	if (isPython) {
 		for (const expr of extractPythonFStringExprs(raw)) {
+			if (expr) chunks.push(expr);
+		}
+	}
+	if (stripJsComments) {
+		for (const expr of extractJsTemplateExprs(raw)) {
 			if (expr) chunks.push(expr);
 		}
 	}

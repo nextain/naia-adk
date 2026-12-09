@@ -1272,10 +1272,89 @@ const INLINE_SCRIPT_MUTATION_RE = /(?:(?<!\bFile)(?:\.|::)open\s*\(|(?:\(\s*)+\b
 const BARE_OPEN_CALL_RE = /(?<![.\w:])open\s*\(/i;
 
 function extractPythonFStringExprs(code, depth = 0) {
-	if (depth > 5) return [];
+	if (depth > 8) return [];
 	const src = String(code || "");
 	const found = [];
-	const scanFString = (startQuoteIdx) => {
+	const matchFPrefix = (idx) => {
+		if (idx > 0 && /[A-Za-z0-9_]/.test(src[idx - 1])) return -1;
+		const ch = src[idx];
+		if ((ch === "f" || ch === "F") && (src[idx + 1] === "'" || src[idx + 1] === '"')) return idx + 1;
+		if (
+			((ch === "f" || ch === "F") && (src[idx + 1] === "r" || src[idx + 1] === "R"))
+			|| ((ch === "r" || ch === "R") && (src[idx + 1] === "f" || src[idx + 1] === "F"))
+		) {
+			if (src[idx + 2] === "'" || src[idx + 2] === '"') return idx + 2;
+		}
+		return -1;
+	};
+	const scanBraceExpr = (openBraceIdx, nestDepth) => {
+		if (nestDepth > 12) return src.length - 1;
+		const exprStart = openBraceIdx + 1;
+		let bDepth = 1;
+		let parenDepth = 0;
+		let bracketDepth = 0;
+		let inFormatSpec = false;
+		let exprEnd = -1;
+		let k = exprStart;
+		let innerQ = "";
+		for (; k < src.length && bDepth > 0; k++) {
+			const kc = src[k];
+			if (inFormatSpec) {
+				if (kc === "{") {
+					if (src[k + 1] === "{") { k++; continue; }
+					k = scanBraceExpr(k, nestDepth + 1);
+					continue;
+				}
+				if (kc === "}") {
+					bDepth--;
+					continue;
+				}
+				continue;
+			}
+			if (innerQ) {
+				if (innerQ.length === 3) {
+					if (kc === "\\" && k + 1 < src.length) { k++; continue; }
+					if (src.slice(k, k + 3) === innerQ) { k += 2; innerQ = ""; }
+					continue;
+				}
+				if (kc === "\\" && k + 1 < src.length) { k++; continue; }
+				if (kc === innerQ) innerQ = "";
+				continue;
+			}
+			if (kc === "#") {
+				while (k + 1 < src.length && src[k + 1] !== "\n" && src[k + 1] !== "\r") k++;
+				continue;
+			}
+			const nestedQPos = matchFPrefix(k);
+			if (nestedQPos >= 0) {
+				k = scanFString(nestedQPos, nestDepth + 1);
+				continue;
+			}
+			if ((kc === "'" || kc === '"') && src.slice(k, k + 3) === kc.repeat(3)) {
+				innerQ = kc.repeat(3);
+				k += 2;
+				continue;
+			}
+			if (kc === "'" || kc === '"') { innerQ = kc; continue; }
+			if (kc === "(") { parenDepth++; continue; }
+			if (kc === ")") { if (parenDepth > 0) parenDepth--; continue; }
+			if (kc === "[") { bracketDepth++; continue; }
+			if (kc === "]") { if (bracketDepth > 0) bracketDepth--; continue; }
+			if (kc === ":" && bDepth === 1 && parenDepth === 0 && bracketDepth === 0) {
+				exprEnd = k;
+				inFormatSpec = true;
+				continue;
+			}
+			if (kc === "{") bDepth++;
+			else if (kc === "}") bDepth--;
+		}
+		if (exprEnd < 0) exprEnd = bDepth === 0 ? k - 1 : k;
+		const expr = src.slice(exprStart, exprEnd);
+		if (expr) found.push(expr);
+		return k - 1;
+	};
+	const scanFString = (startQuoteIdx, nestDepth = 0) => {
+		if (nestDepth > 12) return src.length - 1;
 		const q = src[startQuoteIdx];
 		const isTriple = src.slice(startQuoteIdx, startQuoteIdx + 3) === q.repeat(3);
 		const delim = isTriple ? q.repeat(3) : q;
@@ -1288,42 +1367,7 @@ function extractPythonFStringExprs(code, depth = 0) {
 			}
 			if (c === "{") {
 				if (src[j + 1] === "{") { j++; continue; }
-				const exprStart = j + 1;
-				let bDepth = 1;
-				let k = exprStart;
-				let innerQ = "";
-				for (; k < src.length && bDepth > 0; k++) {
-					const kc = src[k];
-					if (innerQ) {
-						if (innerQ.length === 3) {
-							if (kc === "\\" && k + 1 < src.length) { k++; continue; }
-							if (src.slice(k, k + 3) === innerQ) { k += 2; innerQ = ""; }
-							continue;
-						}
-						if (kc === "\\" && k + 1 < src.length) { k++; continue; }
-						if (kc === innerQ) innerQ = "";
-						continue;
-					}
-					if (kc === "#") {
-						while (k + 1 < src.length && src[k + 1] !== "\n" && src[k + 1] !== "\r") k++;
-						continue;
-					}
-					if ((kc === "'" || kc === '"') && src.slice(k, k + 3) === kc.repeat(3)) {
-						innerQ = kc.repeat(3);
-						k += 2;
-						continue;
-					}
-					if (kc === "'" || kc === '"') { innerQ = kc; continue; }
-					if (kc === "{") bDepth++;
-					else if (kc === "}") bDepth--;
-				}
-				const exprEnd = bDepth === 0 ? k - 1 : k;
-				const expr = src.slice(exprStart, exprEnd);
-				if (expr) {
-					found.push(expr);
-					found.push(...extractPythonFStringExprs(expr, depth + 1));
-				}
-				j = k - 1;
+				j = scanBraceExpr(j, nestDepth + 1);
 				continue;
 			}
 			if (c === "}" && src[j + 1] === "}") { j++; continue; }
@@ -1336,20 +1380,10 @@ function extractPythonFStringExprs(code, depth = 0) {
 			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
 			continue;
 		}
-		if ((i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1])) && (ch === "f" || ch === "F" || ch === "r" || ch === "R")) {
-			let qPos = -1;
-			if ((ch === "f" || ch === "F") && (src[i + 1] === "'" || src[i + 1] === '"')) {
-				qPos = i + 1;
-			} else if (
-				((ch === "f" || ch === "F") && (src[i + 1] === "r" || src[i + 1] === "R"))
-				|| ((ch === "r" || ch === "R") && (src[i + 1] === "f" || src[i + 1] === "F"))
-			) {
-				if (src[i + 2] === "'" || src[i + 2] === '"') qPos = i + 2;
-			}
-			if (qPos >= 0) {
-				i = scanFString(qPos);
-				continue;
-			}
+		const qPos = matchFPrefix(i);
+		if (qPos >= 0) {
+			i = scanFString(qPos, 0);
+			continue;
 		}
 		if ((ch === "'" || ch === '"') && src.slice(i, i + 3) === ch.repeat(3)) {
 			const delim = ch.repeat(3);
@@ -3343,6 +3377,47 @@ const DANGEROUS_INJECTION_ENV_VARS = new Set([
 
 const ENV_DECLARE_HEADS = new Set(["export", "declare", "typeset"]);
 
+const RUBY_STDLIB_PRELOAD_MODULES = new Set([
+	"abbrev", "base64", "benchmark", "bigdecimal", "cgi", "csv", "date", "digest",
+	"digest/md5", "digest/sha1", "digest/sha2", "English", "erb", "etc", "fcntl",
+	"fileutils", "find", "forwardable", "io/console", "io/nonblock", "io/wait",
+	"ipaddr", "json", "logger", "matrix", "minitest", "monitor", "net/http",
+	"net/https", "observer", "open-uri", "open3", "openssl", "optparse", "ostruct",
+	"pathname", "pp", "pstore", "psych", "pty", "racc", "rake", "rdoc", "readline",
+	"resolv", "rexml", "rexml/document", "ripper", "rss", "rubygems", "scanf",
+	"securerandom", "set", "shellwords", "singleton", "socket", "stringio", "strscan",
+	"syslog", "tempfile", "time", "timeout", "tmpdir", "tsort", "uri", "weakref",
+	"webrick", "yaml", "zlib",
+]);
+
+function isSafeRubyOptValue(rawValue) {
+	const toks = shellTokens(rawValue);
+	if (!toks.length) return true;
+	for (let i = 0; i < toks.length; i++) {
+		const tk = String(toks[i] || "");
+		if (!tk) continue;
+		if (tk === "-r") {
+			const spec = String(toks[++i] || "");
+			if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.endsWith(".rb") || /\\/.test(spec) || !RUBY_STDLIB_PRELOAD_MODULES.has(spec)) {
+				return false;
+			}
+			continue;
+		}
+		if (tk.startsWith("-r") && tk.length > 2) {
+			const spec = tk.slice(2);
+			if (spec.startsWith(".") || spec.startsWith("/") || spec.endsWith(".rb") || /\\/.test(spec) || !RUBY_STDLIB_PRELOAD_MODULES.has(spec)) {
+				return false;
+			}
+			continue;
+		}
+		if (/^(?:-w|-W[012]?|-d|-v|-K\S*|-E\S*|--(?:encoding|external-encoding|internal-encoding|enable|disable)=[^;&|`$]+|--(?:enable|disable)-frozen-string-literal|--(?:yjit|rjit|mjit|jit|verbose|debug))$/.test(tk)) {
+			continue;
+		}
+		return false;
+	}
+	return true;
+}
+
 function dangerousEnvInjection(envAssignments) {
 	if (!Array.isArray(envAssignments) || envAssignments.length === 0) return false;
 	for (const assignment of envAssignments) {
@@ -3362,6 +3437,10 @@ function dangerousEnvInjection(envAssignments) {
 				return true;
 			}
 			continue;
+		}
+		if (name === "RUBYOPT") {
+			if (isSafeRubyOptValue(value)) continue;
+			return true;
 		}
 		return true;
 	}
@@ -3877,10 +3956,10 @@ const NPM_KNOWN_VALUE_FLAGS = new Set([
 	"--filter",
 ]);
 const NPM_INTERP_HEAD_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i;
-const NPM_NON_VALUE_HEAD_RE = /^(?:x|py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?|bash|sh|zsh|dash|ksh|fish|ash|pwsh|powershell|git|env|sudo|su|doas|npx|npm|pnpm|pnpx|yarn|bunx|uv|uvx|pip|pipx|poetry|pipenv|cargo|go|make|just|ansible|ansible-playbook|exec|command|nohup|timeout|nice|xargs|find|rm|mv|cp|chmod|chown|curl|wget|ssh|ssh-keygen|scp|rsync|tar|sed|awk|tee|dd|ln|mkdir|touch|cat|echo|printf|agy|claude|codex|opencode|pi|muse|gemini|gh|kubectl|gcloud|az|aws|vercel|wrangler|fly|flyctl|firebase|netlify|heroku|render|terraform|docker|podman|helm|railway|supabase|pulumi|serverless|sls|systemctl|service|crontab|at|batch)(?:\.exe)?$/i;
+const NPM_NON_VALUE_HEAD_RE = /^(?:x|py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?|bash|sh|zsh|dash|ksh|fish|ash|pwsh|powershell|git|env|sudo|su|doas|npx|npm|pnpm|pnpx|yarn|bunx|uv|uvx|pip|pipx|poetry|pipenv|cargo|go|make|just|ansible|ansible-playbook|exec|command|nohup|timeout|nice|setsid|tmux|screen|xargs|find|rm|shred|unlink|rmdir|truncate|mv|cp|chmod|chown|curl|wget|ssh|ssh-keygen|scp|rsync|tar|sed|awk|tee|dd|ln|mkdir|touch|cat|echo|printf|agy|claude|codex|opencode|pi|muse|gemini|goose|droid|grok|qwen|aider|cursor-agent|crush|kimi|gh|kubectl|gcloud|az|aws|vercel|wrangler|fly|flyctl|firebase|netlify|heroku|render|terraform|docker|podman|helm|railway|supabase|pulumi|serverless|sls|systemctl|service|crontab|at|batch)(?:\.exe)?$/i;
 function isNpmValueFlag(tok, nextTok) {
 	if (nextTok === undefined) return false;
-	if (/^(?:-w|-p|-F|-C)$/.test(tok)) return true;
+	if (/^(?:-w|-p|-F|-C)$/.test(tok) || /^-(?!-)[A-Za-z]*p$/.test(tok)) return true;
 	if (tok.startsWith("--") && !tok.includes("=")) {
 		const nextStr = String(nextTok);
 		if (tok === "--color") return /^(?:always|true|false)$/i.test(nextStr);
@@ -3922,7 +4001,7 @@ function isPnpmYarnValueFlag(tok, nextTok, beforeSubcmd) {
 		if (PNPM_YARN_KNOWN_BOOL_FLAGS.has(tok) || tok.startsWith("--no-")) return false;
 		if (PNPM_YARN_KNOWN_VALUE_FLAGS.has(tok)) return true;
 		if (!beforeSubcmd) {
-			if (/^\.{0,2}\//.test(nextStr)) return false;
+			if (nextStr.includes("/") || nextStr.includes("\\")) return false;
 			const nextBase = path.basename(nextStr).toLowerCase();
 			if (NPM_NON_VALUE_HEAD_RE.test(nextBase)) return false;
 		}

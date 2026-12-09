@@ -158,6 +158,7 @@ const {
 	readPreloadScriptBody: gitReadPreloadScriptBody,
 	extractRubyInterpolations: gitExtractRubyInterpolations,
 	extractPythonFStringExprs: gitExtractPythonFStringExprs,
+	extractJsTemplateExprs: gitExtractJsTemplateExprs,
 	stripScriptComments: gitStripScriptComments,
 	unescapePrintfText: gitUnescapePrintfText,
 	formatPrintfPayload: gitFormatPrintfPayload,
@@ -919,15 +920,22 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 											if (dirArg) clauseDir = joinDir(clauseDir, dirArg);
 											break;
 										}
-										if (ch === "r") {
-											const reqArg = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[++k] : "");
-											if (reqArg) {
-												const reqBody = gitReadPreloadScriptBody(reqArg, clauseDir, baseCwd, gitReadInputFile, [".rb"]);
-												if (reqBody) scriptPayloads.push(reqBody);
+										if (ch === "I") {
+											const incArg = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[++k] : "");
+											if (incArg) {
+												for (const dirEntry of String(incArg).split(path.delimiter)) {
+													const trimmedDir = dirEntry.trim();
+													if (trimmedDir) rubyIncludeDirs.push(trimmedDir);
+												}
 											}
 											break;
 										}
-										if ("EIFKx".includes(ch)) {
+										if (ch === "r") {
+											const reqArg = fl.slice(pos + 1) || (k + 1 < tokens.length ? tokens[++k] : "");
+											if (reqArg) rubyReqArgs.push(reqArg);
+											break;
+										}
+										if ("EFKx".includes(ch)) {
 											if (pos + 1 >= fl.length && k + 1 < tokens.length) k++;
 											break;
 										}
@@ -1037,6 +1045,11 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 					}
 					if (isPythonScript) {
 						for (const expr of gitExtractPythonFStringExprs(rawCode)) {
+							if (expr) allPayloads.push(expr);
+						}
+					}
+					if (!isHashCommentLang) {
+						for (const expr of gitExtractJsTemplateExprs(rawCode)) {
 							if (expr) allPayloads.push(expr);
 						}
 					}
