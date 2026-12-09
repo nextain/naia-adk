@@ -37,12 +37,32 @@ describe("docs markdown helpers", () => {
     assert.deepEqual(splitFrontmatter("# 제목"), { meta: null, body: "# 제목" })
   })
 
-  it("convertWikiLinks: [[ ]]를 링크로, 그림 끼워 넣기와 코드 안은 그대로", () => {
-    const out = convertWikiLinks("보기 [[00.AI와 함께 일하기 시작하기]] 와 [[README|안내]] ![[a.png]] `[[코드]]`")
+  it("convertWikiLinks: [[ ]]는 링크로, 미디어 끼워 넣기는 마크다운으로, 문서 끼워 넣기와 코드는 그대로", () => {
+    const out = convertWikiLinks(
+      "보기 [[00.AI와 함께 일하기 시작하기]] 와 [[README|안내]] ![[a.png]] ![[assets/demo.mp4|시연]] ![[other-note]] ![[other-note|별칭]] `[[코드]]` `![[b.png]]`",
+    )
     assert.ok(out.includes(`[00.AI와 함께 일하기 시작하기](${WIKI_HREF_PREFIX}${encodeURIComponent("00.AI와 함께 일하기 시작하기")})`))
     assert.ok(out.includes(`[안내](${WIKI_HREF_PREFIX}README)`))
-    assert.ok(out.includes(" a.png "))
+    assert.ok(out.includes("![a.png](a.png)"))
+    assert.ok(out.includes("![시연](assets/demo.mp4)"))
+    assert.ok(out.includes(" other-note "))
+    assert.ok(out.includes(" 별칭 "))
     assert.ok(out.includes("`[[코드]]`"))
+    assert.ok(out.includes("`![[b.png]]`"))
+  })
+
+  it("convertWikiLinks: 대소문자 미디어 확장자·공백·괄호·코드 블록을 올바르게 다룬다", () => {
+    const exts = ["png", "JPG", "jpeg", "gif", "webp", "svg", "avif", "mp4", "WEBM", "mov", "m4v"]
+    for (const ext of exts) {
+      assert.equal(convertWikiLinks(`![[media/file.${ext}]]`), `![media/file.${ext}](media/file.${ext})`)
+    }
+    assert.equal(
+      convertWikiLinks("![[assets/my clip (1).mp4|클립]]"),
+      "![클립](assets/my%20clip%20%281%29.mp4)",
+    )
+    assert.equal(convertWikiLinks("![[guide.md]]"), "guide.md")
+    const fenced = "```\n![[demo.mp4]]\n```"
+    assert.equal(convertWikiLinks(fenced), fenced)
   })
 
   it("findWikiTarget: 이름만으로, 경로까지 적은 것으로 찾는다", () => {

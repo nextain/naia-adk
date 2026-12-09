@@ -151,6 +151,24 @@ export function isUnsafeMarkdownHref(rawHref: string | null | undefined): boolea
   return false
 }
 
+const VIDEO_ASSET_EXT_RE = /\.(?:mp4|webm|mov|m4v)$/i
+
+export function isVideoAssetUrl(rawUrl: string | null | undefined): boolean {
+  const trimmed = String(rawUrl ?? "").trim()
+  if (!trimmed || isUnsafeMarkdownHref(trimmed) || /^mailto:/i.test(trimmed)) return false
+  try {
+    const parsed = new URL(trimmed, "https://example.invalid")
+    if (parsed.pathname === "/api/portal/asset" || parsed.pathname.endsWith("/api/portal/asset")) {
+      const assetPath = parsed.searchParams.get("path")
+      if (!assetPath) return false
+      return VIDEO_ASSET_EXT_RE.test(assetPath.split("#")[0].split("?")[0])
+    }
+    return VIDEO_ASSET_EXT_RE.test(parsed.pathname)
+  } catch {
+    return VIDEO_ASSET_EXT_RE.test(trimmed.split("#")[0].split("?")[0])
+  }
+}
+
 export interface MarkdownLinkRendererOptions {
   sourceId: string
   path: string
@@ -424,19 +442,43 @@ export function DocMarkdown({
 
   const renderMarkdownImage = (props: React.ImgHTMLAttributes<HTMLImageElement>) => {
     const { src, alt, ...rest } = props
-    if (!src || typeof src !== "string") return null
-
-    if (src.startsWith("http://") || src.startsWith("https://") || src.startsWith("/")) {
-      return <img src={appendTeamQuery(src, teamSlug)} alt={alt || ""} className="max-w-full rounded border border-neutral-800 my-4" {...rest} />
+    if (!src || typeof src !== "string" || isUnsafeMarkdownHref(src) || /^mailto:/i.test(src.trim())) {
+      return null
     }
 
-    if (sourceId && path) {
-      const resolved = resolveRelativePath(path, src)
-      const assetUrl = appendTeamQuery(`/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(resolved)}`, teamSlug)
-      return <img src={assetUrl} alt={alt || ""} className="max-w-full rounded border border-neutral-800 my-4" {...rest} />
+    const trimmedSrc = src.trim()
+    let resolvedSrc: string
+    if (
+      trimmedSrc.startsWith("http://") ||
+      trimmedSrc.startsWith("https://") ||
+      trimmedSrc.startsWith("//") ||
+      trimmedSrc.startsWith("/")
+    ) {
+      resolvedSrc = appendTeamQuery(trimmedSrc, teamSlug)
+    } else if (sourceId && path) {
+      const resolved = resolveRelativePath(path, trimmedSrc.split("#")[0].split("?")[0])
+      resolvedSrc = appendTeamQuery(
+        `/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(resolved)}`,
+        teamSlug,
+      )
+    } else {
+      resolvedSrc = trimmedSrc
     }
 
-    return <img src={src} alt={alt || ""} className="max-w-full rounded border border-neutral-800 my-4" {...rest} />
+    if (isVideoAssetUrl(trimmedSrc) || isVideoAssetUrl(resolvedSrc)) {
+      return (
+        <video
+          src={resolvedSrc}
+          controls
+          playsInline
+          preload="metadata"
+          aria-label={alt || "video"}
+          className="max-w-full rounded border border-neutral-800 my-4"
+        />
+      )
+    }
+
+    return <img src={resolvedSrc} alt={alt || ""} className="max-w-full rounded border border-neutral-800 my-4" {...rest} />
   }
 
   return (

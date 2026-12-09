@@ -21,8 +21,15 @@ export function splitFrontmatter(text: string): { meta: string | null; body: str
   return { meta: match[1], body: text.slice(match[0].length) }
 }
 
+const WIKI_MEDIA_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|avif|mp4|webm|mov|m4v)$/i
+
+function encodeWikiMediaDest(target: string): string {
+  return target.replace(/ /g, "%20").replace(/\(/g, "%28").replace(/\)/g, "%29")
+}
+
 // [[대상]], [[대상|보이는 글]], [[대상#제목]]을 일반 마크다운 링크로 바꾼다.
-// 그림 끼워 넣기(![[...]])는 문서 화면에서 다루지 않으므로 보이는 글로만 남긴다.
+// 미디어 확장자를 가진 끼워 넣기(![[a.png]], ![[demo.mp4|설명]])는 마크다운 미디어 문법으로 바꾸고,
+// 일반 문서 끼워 넣기(![[문서]])는 보이는 글로만 남긴다.
 // 코드 블록 안은 바꾸지 않는다.
 export function convertWikiLinks(body: string): string {
   const parts = body.split(/(```[\s\S]*?```|`[^`\n]*`)/)
@@ -33,7 +40,13 @@ export function convertWikiLinks(body: string): string {
         const [targetWithHeading, label] = inner.split("|")
         const target = targetWithHeading.split("#")[0].trim()
         const text = (label ?? targetWithHeading).trim()
-        if (bang || !target) return text
+        if (!target) return text
+        if (bang) {
+          if (WIKI_MEDIA_EXT_RE.test(target)) {
+            return `![${text.replace(/[[\]]/g, "")}](${encodeWikiMediaDest(target)})`
+          }
+          return text
+        }
         return `[${text.replace(/[[\]]/g, "")}](${WIKI_HREF_PREFIX}${encodeURIComponent(target)})`
       })
     })

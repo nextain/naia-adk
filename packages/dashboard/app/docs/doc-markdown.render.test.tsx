@@ -7,6 +7,7 @@ import {
   handleCodeBlockCopy,
   isUnsafeMarkdownHref,
   isUnsafeSvgHrefValue,
+  isVideoAssetUrl,
   MermaidBlock,
   sanitizeMermaidSvg,
   slugifyHeading,
@@ -177,6 +178,98 @@ describe("DocMarkdown 렌더 (frontmatter·코드·섹션·mermaid)", () => {
       "failed",
     )
     assert.equal(await handleCodeBlockCopy(null, async () => true), "copied")
+  })
+
+  it("isVideoAssetUrl이 영상 확장자와 /api/portal/asset path 쿼리를 판별하고 위험 스킴을 거절한다", () => {
+    assert.equal(isVideoAssetUrl("demo.mp4"), true)
+    assert.equal(isVideoAssetUrl("./assets/CLIP.MOV?v=1#t=5"), true)
+    assert.equal(isVideoAssetUrl("https://cdn.example.com/v/demo.webm?token=abc#t=3"), true)
+    assert.equal(isVideoAssetUrl("clip.m4v"), true)
+    assert.equal(isVideoAssetUrl("/api/portal/asset?source=adk&path=docs%2Fdemo.mp4"), true)
+    assert.equal(isVideoAssetUrl("/api/portal/asset?source=adk&path=docs%2Fdemo.MP4&team=core"), true)
+    assert.equal(isVideoAssetUrl("/api/portal/asset?source=adk&path=docs%2Fimage.png"), false)
+    assert.equal(isVideoAssetUrl("https://example.com/watch?v=demo.mp4"), false)
+    assert.equal(isVideoAssetUrl("photo.png"), false)
+    assert.equal(isVideoAssetUrl("photo.mp4.png"), false)
+    assert.equal(isVideoAssetUrl("javascript:alert('x.mp4')"), false)
+    assert.equal(isVideoAssetUrl("data:video/mp4;base64,AAA"), false)
+    assert.equal(isVideoAssetUrl("vbscript:x.mp4"), false)
+    assert.equal(isVideoAssetUrl("mailto:a@example.mp4"), false)
+    assert.equal(isVideoAssetUrl(""), false)
+    assert.equal(isVideoAssetUrl(null), false)
+  })
+
+  it("마크다운 영상 링크는 <video>로, 이미지는 <img>로 그린다", () => {
+    const html = renderToStaticMarkup(
+      <DocMarkdown
+        {...base}
+        content={"![시연 영상](assets/demo.mp4)\n\n![그림](assets/pic.png)\n\n![](clip.m4v)"}
+      />,
+    )
+    assert.ok(html.includes("<video"))
+    assert.ok(html.includes('src="/api/portal/asset?source=adk&amp;path=developer%2Fassets%2Fdemo.mp4"'))
+    assert.ok(/\bcontrols\b/i.test(html))
+    assert.ok(/\bplaysinline\b/i.test(html))
+    assert.ok(html.includes('preload="metadata"'))
+    assert.ok(html.includes('aria-label="시연 영상"'))
+    assert.ok(html.includes('aria-label="video"'))
+    assert.ok(html.includes('src="/api/portal/asset?source=adk&amp;path=developer%2Fclip.m4v"'))
+    assert.ok(html.includes("<img"))
+    assert.ok(html.includes('src="/api/portal/asset?source=adk&amp;path=developer%2Fassets%2Fpic.png"'))
+    assert.ok(html.includes('alt="그림"'))
+  })
+
+  it("외부 영상 URL과 /api/portal/asset 영상 URL도 <video>로 그린다", () => {
+    const html = renderToStaticMarkup(
+      <DocMarkdown
+        {...base}
+        content={
+          "![외부](https://cdn.example.com/a/clip.webm?v=2#t=4)\n\n" +
+          "![직접](/api/portal/asset?source=adk&path=video%2Fintro.mov)"
+        }
+      />,
+    )
+    assert.ok(html.includes('src="https://cdn.example.com/a/clip.webm?v=2#t=4"'))
+    assert.ok(html.includes('src="/api/portal/asset?source=adk&amp;path=video%2Fintro.mov"'))
+    assert.ok(!html.includes("<img"))
+  })
+
+  it("Obsidian ![[...]] 미디어 끼워 넣기는 <img>/<video>로, 일반 문서 끼워 넣기는 글자로 그린다", () => {
+    const html = renderToStaticMarkup(
+      <DocMarkdown
+        {...base}
+        content={
+          "![[assets/pic.png|스크린샷]]\n\n" +
+          "![[assets/demo.mp4|데모]]\n\n" +
+          "![[assets/my clip (1).mp4]]\n\n" +
+          "![[other-note]]"
+        }
+      />,
+    )
+    assert.ok(html.includes('<img src="/api/portal/asset?source=adk&amp;path=developer%2Fassets%2Fpic.png" alt="스크린샷"'))
+    assert.ok(html.includes('<video src="/api/portal/asset?source=adk&amp;path=developer%2Fassets%2Fdemo.mp4"'))
+    assert.ok(html.includes('aria-label="데모"'))
+    assert.ok(html.includes('src="/api/portal/asset?source=adk&amp;path=developer%2Fassets%2Fmy%20clip%20(1).mp4"'))
+    assert.ok(html.includes("other-note"))
+  })
+
+  it("위험 스킴(javascript:, data:, vbscript:) 이미지·영상은 렌더링하지 않는다", () => {
+    const html = renderToStaticMarkup(
+      <DocMarkdown
+        {...base}
+        content={
+          "![x](javascript:alert(1))\n\n" +
+          "![y](data:text/html,<script>alert(1)</script>)\n\n" +
+          "![z](vbscript:x.mp4)\n\n" +
+          "![w](javascript:alert('demo.mp4'))"
+        }
+      />,
+    )
+    assert.ok(!html.includes("<img"))
+    assert.ok(!html.includes("<video"))
+    assert.ok(!html.includes("javascript:"))
+    assert.ok(!html.includes("data:text/html"))
+    assert.ok(!html.includes("vbscript:"))
   })
 })
 
