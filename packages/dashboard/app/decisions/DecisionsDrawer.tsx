@@ -13,6 +13,7 @@ import {
   type DecisionKind,
   type DecisionsSnapshot,
 } from "./decisions-client"
+import { DecisionFullDetailSheet } from "./DecisionFullDetail"
 import { copyTextToClipboard } from "../docs/clipboard"
 import { extractApprovalCodesFromBody } from "../messages/messenger"
 import { useT } from "../i18n/provider.tsx"
@@ -81,6 +82,7 @@ function DecisionRow({
   const t = useT()
   const [expanded, setExpanded] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [sheetOpen, setSheetOpen] = useState(false)
   const href = decisionHref(item)
   const docLink = item.kind === "work" || item.kind === "approval" ? decisionDocHref(item) : null
   const isExpandable = Boolean(item.detail && (item.detail.includes("\n") || item.detail.length > 100))
@@ -129,6 +131,27 @@ function DecisionRow({
             </button>
           )}
         </div>
+      )}
+      {item.kind === "approval" && (
+        <div>
+          <button
+            type="button"
+            data-testid={`decision-full-detail-button-${item.id}`}
+            onClick={() => setSheetOpen(true)}
+            className="text-[11px] font-medium text-emerald-400 underline hover:text-emerald-300"
+          >
+            {t("dec.viewFullDetail")}
+          </button>
+        </div>
+      )}
+      {sheetOpen && item.kind === "approval" && (
+        <DecisionFullDetailSheet
+          item={item}
+          approvalCode={approvalCode}
+          busy={busy}
+          onClose={() => setSheetOpen(false)}
+          onResolve={onResolve}
+        />
       )}
       {approvalCode && (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">

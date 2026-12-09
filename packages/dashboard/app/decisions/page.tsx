@@ -13,6 +13,8 @@ import {
   type DecisionKind,
   type DecisionsSnapshot,
 } from "./decisions-client"
+import { DecisionFullDetailSheet } from "./DecisionFullDetail"
+import { extractDecisionApprovalCode } from "./DecisionsDrawer"
 import { useT } from "../i18n/provider.tsx"
 
 type MainTab = "pending" | "history"
@@ -67,8 +69,10 @@ function DecisionsRow({
   onResolve: (id: string, action: DecisionAction) => void
 }) {
   const t = useT()
+  const [sheetOpen, setSheetOpen] = useState(false)
   const href = decisionHref(item)
   const docLink = item.kind === "work" ? decisionDocHref(item) : null
+  const approvalCode = item.kind === "approval" ? extractDecisionApprovalCode(item) : null
   return (
     <div
       data-testid={`decision-row-${item.id}`}
@@ -84,6 +88,27 @@ function DecisionsRow({
         </span>
       </div>
       {item.detail && <p className="text-xs text-neutral-400 break-words whitespace-pre-wrap">{item.detail}</p>}
+      {item.kind === "approval" && (
+        <div>
+          <button
+            type="button"
+            data-testid={`decision-full-detail-button-${item.id}`}
+            onClick={() => setSheetOpen(true)}
+            className="text-[11px] font-medium text-emerald-400 underline hover:text-emerald-300"
+          >
+            {t("dec.viewFullDetail")}
+          </button>
+        </div>
+      )}
+      {sheetOpen && item.kind === "approval" && (
+        <DecisionFullDetailSheet
+          item={item}
+          approvalCode={approvalCode}
+          busy={busy}
+          onClose={() => setSheetOpen(false)}
+          onResolve={onResolve}
+        />
+      )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-neutral-500">
         <span>{item.kind}</span>
         {item.actor && <span>{item.actor}</span>}
