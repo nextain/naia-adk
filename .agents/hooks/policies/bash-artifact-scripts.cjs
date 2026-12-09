@@ -27,7 +27,7 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 
 	if (idx >= tokens.length) return null;
 	let cmdToken = tokens[idx];
-	let cmdBase = path.basename(cmdToken);
+	let cmdBase = path.basename(cmdToken).replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
 
 	const resolvePythonModule = (modName, baseCwd) => {
 		if (!modName) return null;
