@@ -555,38 +555,83 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 	if (depth > 4) return [{ tokens: [], chdir: inheritedChdir, depthExceeded: true }];
 	const out = [];
 	const chdirStack = [];
+	let dirStack = [];
 	let currentChdir = inheritedChdir;
 	const rubyEnvState = createShellRubyEnvState(inheritedRubyEnv);
 	const detailed = shellClausesDetailed(command);
 	let pendingPipePayload = null;
 	const quoteShell = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
 	const resolveBaseDir = (ch) => (ch ? path.resolve(baseCwd || process.cwd(), ch) : (baseCwd || process.cwd()));
+	const unwrapCd = (list) => {
+		let k = 0;
+		while (k < list.length) {
+			const h = path.basename(list[k] || "").toLowerCase();
+			if (h === "builtin") {
+				k++;
+				if (list[k] === "--") k++;
+				continue;
+			}
+			if (h === "command") {
+				k++;
+				while (k < list.length && String(list[k] || "").startsWith("-")) {
+					const fl = String(list[k] || "");
+					k++;
+					if (fl === "--") break;
+					if (/^-[A-Za-z]*[vV]/.test(fl)) return null;
+				}
+				continue;
+			}
+			break;
+		}
+		return k < list.length ? list.slice(k) : null;
+	};
 	for (let ci = 0; ci < detailed.length; ci++) {
 		const { tokens: rawTokens, sep } = detailed[ci];
 		const tokens = relocateLeadingRedirections(rawTokens);
 		const incomingPipe = pendingPipePayload;
 		pendingPipePayload = null;
 		if (!tokens.length) {
-			if (sep === "(") chdirStack.push(currentChdir);
-			else if (sep === ")" && chdirStack.length) currentChdir = chdirStack.pop();
+			if (sep === "(") chdirStack.push({ dir: currentChdir, stack: [...dirStack] });
+			else if (sep === ")" && chdirStack.length) {
+				const prev = chdirStack.pop();
+				currentChdir = prev.dir;
+				dirStack = prev.stack;
+			}
 			continue;
 		}
 		updateShellRubyEnv(tokens, rubyEnvState);
 		const clauseRubyEnv = deriveChildRubyEnvState(tokens, tokens.length, rubyEnvState);
 		const collectClausesWithChdir = (cmd, ch, d, cwd) => collectClausesWithChdirImpl(cmd, ch, d, cwd, clauseRubyEnv);
-		if (tokens[0] === "cd" || tokens[0] === "pushd") {
+		const cdToks = unwrapCd(tokens);
+		const cdHead = cdToks ? cdToks[0] : "";
+		if (cdHead === "cd" || cdHead === "pushd") {
 			let target = null;
-			for (let k = 1; k < tokens.length; k++) {
-				if (tokens[k] === "--") { target = tokens[k + 1] || null; break; }
-				if (tokens[k].startsWith("-") && tokens[k] !== "-") continue;
-				target = tokens[k];
+			for (let k = 1; k < cdToks.length; k++) {
+				if (cdToks[k] === "--") { target = cdToks[k + 1] || null; break; }
+				if (cdToks[k].startsWith("-") && cdToks[k] !== "-") continue;
+				target = cdToks[k];
 				break;
 			}
+			if (cdHead === "pushd") dirStack.push(currentChdir);
 			if (target && target !== "-") {
 				currentChdir = combineChdir(currentChdir, target.replace(/^~(?=$|\/)/, process.env.HOME || "~"));
 			}
-			if (sep === "(") chdirStack.push(currentChdir);
-			else if (sep === ")" && chdirStack.length) currentChdir = chdirStack.pop();
+			if (sep === "(") chdirStack.push({ dir: currentChdir, stack: [...dirStack] });
+			else if (sep === ")" && chdirStack.length) {
+				const prev = chdirStack.pop();
+				currentChdir = prev.dir;
+				dirStack = prev.stack;
+			}
+			continue;
+		}
+		if (cdHead === "popd") {
+			if (dirStack.length > 0) currentChdir = dirStack.pop();
+			if (sep === "(") chdirStack.push({ dir: currentChdir, stack: [...dirStack] });
+			else if (sep === ")" && chdirStack.length) {
+				const prev = chdirStack.pop();
+				currentChdir = prev.dir;
+				dirStack = prev.stack;
+			}
 			continue;
 		}
 		let clauseChdir = currentChdir;
@@ -1437,8 +1482,12 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 			}
 		}
 		out.push({ tokens, chdir: clauseChdir });
-		if (sep === "(") chdirStack.push(currentChdir);
-		else if (sep === ")" && chdirStack.length) currentChdir = chdirStack.pop();
+		if (sep === "(") chdirStack.push({ dir: currentChdir, stack: [...dirStack] });
+		else if (sep === ")" && chdirStack.length) {
+			const prev = chdirStack.pop();
+			currentChdir = prev.dir;
+			dirStack = prev.stack;
+		}
 	}
 	return out;
 }
@@ -1903,7 +1952,7 @@ function stripHeredocClausePrefixes(tokens) {
 			while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
 				const fl = String(tokens[idx++] || "");
 				if (fl === "--") break;
-				if (fl === "-a" && idx < tokens.length) idx++;
+				if (/^-[cl]*a$/.test(fl) && idx < tokens.length) idx++;
 			}
 			continue;
 		}
@@ -1964,9 +2013,9 @@ function stripHeredocClausePrefixes(tokens) {
 			while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
 				const fl = String(tokens[idx++] || "");
 				if (fl === "--") break;
-				if (/^(?:-p|--pid)$/.test(fl) && idx < tokens.length) idx++;
+				if (/^(?:-p|--pid|-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline|-(?!-)[A-Za-z]*[TPD])$/.test(fl) && idx < tokens.length) idx++;
 			}
-			if (idx < tokens.length && /^\d+$/.test(String(tokens[idx] || ""))) idx++;
+			if (idx < tokens.length && /^-?\d+$/.test(String(tokens[idx] || ""))) idx++;
 			continue;
 		}
 		if (base === "taskset") {

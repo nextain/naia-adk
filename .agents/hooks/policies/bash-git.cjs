@@ -194,6 +194,7 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 	]);
 	const results = [];
 	const scopeDir = new Map([["", inheritedDir]]);
+	const scopeStack = new Map([["", []]]);
 	const dirForScope = (scope) => {
 		let key = String(scope || "");
 		while (true) {
@@ -202,6 +203,44 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 			if (dot < 0) return scopeDir.get("") || "";
 			key = key.slice(0, dot);
 		}
+	};
+	const dirStackForScope = (scope) => {
+		const sKey = String(scope || "");
+		if (scopeStack.has(sKey)) return scopeStack.get(sKey);
+		let key = sKey;
+		let parentStack = [];
+		while (true) {
+			const dot = key.lastIndexOf(".");
+			if (dot < 0) { parentStack = scopeStack.get("") || []; break; }
+			key = key.slice(0, dot);
+			if (scopeStack.has(key)) { parentStack = scopeStack.get(key); break; }
+		}
+		const copy = [...parentStack];
+		scopeStack.set(sKey, copy);
+		return copy;
+	};
+	const unwrapCd = (list) => {
+		let k = 0;
+		while (k < list.length) {
+			const h = path.basename(list[k] || "").toLowerCase();
+			if (h === "builtin") {
+				k++;
+				if (list[k] === "--") k++;
+				continue;
+			}
+			if (h === "command") {
+				k++;
+				while (k < list.length && String(list[k] || "").startsWith("-")) {
+					const fl = String(list[k] || "");
+					k++;
+					if (fl === "--") break;
+					if (/^-[A-Za-z]*[vV]/.test(fl)) return null;
+				}
+				continue;
+			}
+			break;
+		}
+		return k < list.length ? list.slice(k) : null;
 	};
 
 	const clauses = shellClauses(command);
@@ -214,7 +253,9 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 		gitUpdateShellRubyEnv(tokens, rubyEnvState);
 		const clauseRubyEnv = gitDeriveChildRubyEnvState(tokens, tokens.length, rubyEnvState);
 		const gitInvocationsSingle = (cmd, sub, d, dir, seen, cwd) => gitInvocationsSingleImpl(cmd, sub, d, dir, seen, cwd, clauseRubyEnv);
-		if (tokens[0] === "cd" || tokens[0] === "pushd") {
+		const cdToks = unwrapCd(tokens);
+		const cdHead = cdToks ? cdToks[0] : "";
+		if (cdHead === "cd" || cdHead === "pushd") {
 			const cdSubDir = dirForScope(clauseScope);
 			if (Array.isArray(rawClause.subs) && rawClause.subs.length > 0) {
 				for (const sub of rawClause.subs) {
@@ -223,16 +264,31 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 				}
 			}
 			let cdTarget = "";
-			for (let k = 1; k < tokens.length; k++) {
-				const arg = tokens[k];
-				if (arg === "--") { cdTarget = tokens[k + 1] || ""; break; }
+			for (let k = 1; k < cdToks.length; k++) {
+				const arg = cdToks[k];
+				if (arg === "--") { cdTarget = cdToks[k + 1] || ""; break; }
 				if (arg.startsWith("-") && arg !== "-") continue;
 				cdTarget = arg;
 				break;
 			}
+			if (cdHead === "pushd") {
+				dirStackForScope(clauseScope).push(dirForScope(clauseScope));
+			}
 			if (cdTarget && cdTarget !== "-" && !cdTarget.startsWith("~") && !/[$`]/.test(cdTarget)) {
 				scopeDir.set(clauseScope, joinDir(dirForScope(clauseScope), cdTarget));
 			}
+			continue;
+		}
+		if (cdHead === "popd") {
+			const cdSubDir = dirForScope(clauseScope);
+			if (Array.isArray(rawClause.subs) && rawClause.subs.length > 0) {
+				for (const sub of rawClause.subs) {
+					if (seenSubs) seenSubs.add(sub);
+					results.push(...gitInvocationsSingle(sub, subcommand, depth + 1, cdSubDir, seenSubs, baseCwd));
+				}
+			}
+			const st = dirStackForScope(clauseScope);
+			if (st.length > 0) scopeDir.set(clauseScope, st.pop());
 			continue;
 		}
 		let clauseDir = dirForScope(clauseScope);

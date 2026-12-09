@@ -319,11 +319,77 @@ function splitScriptStatements(src, opts = {}) {
 				continue;
 			}
 		}
-		if (!isJs && (ch === "'" || ch === '"') && src.slice(i, i + 3) === ch.repeat(3)) {
-			q = ch.repeat(3);
-			cur += q;
-			i += 2;
-			continue;
+		if (!isJs && (ch === "'" || ch === '"')) {
+			const isTriple = src.slice(i, i + 3) === ch.repeat(3);
+			let ps = i;
+			while (ps > 0 && /[rRbBuUfF]/.test(src[ps - 1]) && i - ps < 2) ps--;
+			const pfx = (ps === 0 || !/[A-Za-z0-9_]/.test(src[ps - 1])) ? src.slice(ps, i) : "";
+			const isPyFStr = /[fF]/.test(pfx);
+			if (isTriple || isPyFStr) {
+				const scanPyExpr = (braceIdx, depth) => {
+					if (depth > 16) return src.length;
+					let j = braceIdx + 1;
+					let eDepth = 1;
+					let pDepth = 0;
+					let inFmt = false;
+					while (j < src.length && eDepth > 0) {
+						const ec = src[j];
+						if (!inFmt) {
+							if (ec === "#") {
+								while (j < src.length && src[j] !== "\n" && src[j] !== "\r") j++;
+								continue;
+							}
+							if (ec === "'" || ec === '"') {
+								j = scanPyStr(j, depth + 1);
+								continue;
+							}
+							if (ec === "(" || ec === "[") { pDepth++; j++; continue; }
+							if (ec === ")" || ec === "]") { if (pDepth > 0) pDepth--; j++; continue; }
+							if (ec === "{") { eDepth++; j++; continue; }
+							if (ec === "}") { eDepth--; j++; if (eDepth === 0) return j; continue; }
+							if (ec === ":" && eDepth === 1 && pDepth === 0 && src[j + 1] !== "=") { inFmt = true; j++; continue; }
+							j++;
+						} else {
+							if (ec === "{") { j = scanPyExpr(j, depth + 1); continue; }
+							if (ec === "}") return j + 1;
+							j++;
+						}
+					}
+					return j;
+				};
+				const scanPyStr = (startIdx, depth) => {
+					const qch = src[startIdx];
+					const isT = src.slice(startIdx, startIdx + 3) === qch.repeat(3);
+					const delim = isT ? qch.repeat(3) : qch;
+					let p = startIdx;
+					while (p > 0 && /[rRbBuUfF]/.test(src[p - 1]) && startIdx - p < 2) p--;
+					const pf = (p === 0 || !/[A-Za-z0-9_]/.test(src[p - 1])) ? src.slice(p, startIdx) : "";
+					const fStr = /[fF]/.test(pf);
+					let j = startIdx + delim.length;
+					if (depth > 16) return src.length;
+					while (j < src.length) {
+						const tc = src[j];
+						if (tc === "\\" && j + 1 < src.length) { j += 2; continue; }
+						if (fStr && tc === "{") {
+							if (src[j + 1] === "{") { j += 2; continue; }
+							j = scanPyExpr(j, depth + 1);
+							continue;
+						}
+						if (src.slice(j, j + delim.length) === delim) {
+							return j + delim.length;
+						}
+						if (!isT && (tc === "\n" || tc === "\r")) {
+							return j;
+						}
+						j++;
+					}
+					return src.length;
+				};
+				const end = scanPyStr(i, 0);
+				cur += src.slice(i, end);
+				i = end - 1;
+				continue;
+			}
 		}
 		if (isJs && ch === "`" && typeof scanJsTemplateLiteralEnd === "function") {
 			const tplEnd = scanJsTemplateLiteralEnd(src, i);
@@ -364,13 +430,15 @@ function splitScriptStatements(src, opts = {}) {
 				const s = String(text || "");
 				let lastCodeEnd = 0;
 				let lq = "";
+				let prevTok = "";
 				const tplDepths = [];
+				const parenStack = [];
 				for (let k = 0; k < s.length; k++) {
 					const c = s[k];
 					if (lq) {
 						if (c === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; continue; }
-						if (lq === "`" && c === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; k++; lastCodeEnd = k + 1; continue; }
-						if (c === lq) lq = "";
+						if (lq === "`" && c === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "op"; k++; lastCodeEnd = k + 1; continue; }
+						if (c === lq) { lq = ""; prevTok = "val"; }
 						lastCodeEnd = k + 1;
 						continue;
 					}
@@ -387,14 +455,53 @@ function splitScriptStatements(src, opts = {}) {
 						continue;
 					}
 					if (/\s/.test(c)) continue;
-					if (c === "'" || c === '"' || c === "`") { lq = c; lastCodeEnd = k + 1; continue; }
+					if (c === "'" || c === '"' || c === "`") { lq = c; prevTok = "val"; lastCodeEnd = k + 1; continue; }
+					if (c === "/" && (prevTok === "" || prevTok === "op" || prevTok === "kw")) {
+						let j = k + 1;
+						let inClass = false;
+						let closed = false;
+						while (j < s.length) {
+							const rc = s[j];
+							if (rc === "\n" || rc === "\r") break;
+							if (rc === "\\" && j + 1 < s.length) { j += 2; continue; }
+							if (rc === "[") inClass = true;
+							else if (rc === "]") inClass = false;
+							else if (rc === "/" && !inClass) { closed = true; break; }
+							j++;
+						}
+						if (closed) {
+							while (j + 1 < s.length && /[A-Za-z]/.test(s[j + 1])) j++;
+							k = j;
+							lastCodeEnd = j + 1;
+							prevTok = "val";
+							continue;
+						}
+					}
+					if (/[A-Za-z_$]/.test(c)) {
+						let end = k + 1;
+						while (end < s.length && /[A-Za-z0-9_$]/.test(s[end])) end++;
+						const word = s.slice(k, end);
+						if (prevTok === ".") prevTok = "val";
+						else if (/^(?:if|while|for|with)$/.test(word)) prevTok = "ctrl";
+						else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/.test(word)) prevTok = "kw";
+						else prevTok = "val";
+						k = end - 1;
+						lastCodeEnd = end;
+						continue;
+					}
 					if (tplDepths.length > 0) {
 						if (c === "{") tplDepths[tplDepths.length - 1]++;
 						else if (c === "}") {
 							tplDepths[tplDepths.length - 1]--;
-							if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; }
+							if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; prevTok = "val"; lastCodeEnd = k + 1; continue; }
 						}
 					}
+					if (c === "(") { parenStack.push(prevTok === "ctrl"); prevTok = "op"; }
+					else if (c === ")") { prevTok = parenStack.pop() ? "op" : "val"; }
+					else if (c === ".") { prevTok = "."; }
+					else if ((c === "+" || c === "-") && s[k + 1] === c) { k++; prevTok = c === "+" ? "++" : "--"; lastCodeEnd = k + 1; continue; }
+					else if (/[=[{},;:!&|?+\-*%^~<>\/]/.test(c)) { prevTok = "op"; }
+					else { prevTok = "val"; }
 					lastCodeEnd = k + 1;
 				}
 				return s.slice(0, lastCodeEnd);

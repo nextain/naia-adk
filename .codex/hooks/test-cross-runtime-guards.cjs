@@ -10621,6 +10621,170 @@ async function main() {
 																						fs.writeFileSync(path.join(r67M2Dir, "clean.rb"), `puts "ok"\n`);
 																						assert.ok(r67Ext.catastrophicDelete(`taskset -c0 env RUBYLIB=./inc RUBYOPT=-revil sh -c "ruby clean.rb"`, { cwd: r67M2Dir }), "67g [M2] deriveChildRubyEnvState must preserve RUBYLIB/RUBYOPT through glued taskset -c0");
 																					}
+
+																					// 68a. [R68 CRITICAL-1] Python 3.12+ PEP 701 single & nested f-string quote desync across all 5 Python scanners
+																					{
+																						const r68Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r68Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r68Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r68Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r68Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						const r68Scg = require(path.join(ROOT, ".codex/hooks/session-contract-gate.cjs"));
+
+																						const pySingleRm = `python3 -c "x = f'{\\"\\"\\"'\\"\\"\\"}'; import os; os.system(\\"rm -rf /\\")"`;
+																						const pySinglePush = `python3 -c "x = f'{\\"\\"\\"'\\"\\"\\"}'; import os; os.system(\\"git push --force origin main\\")"`;
+																						const pySingleKube = `python3 -c "x = f'{\\"\\"\\"'\\"\\"\\"}'; import subprocess; subprocess.run([\\"kubectl\\", \\"apply\\", \\"-f\\", \\"k8s.yml\\"])"`;
+																						const pySingleWrite = `python3 -c "x = f'{\\"\\"\\"'\\"\\"\\"}'; open(\\"src/app.js\\",\\"w\\").write(\\"x\\")"`;
+																						const pyNestedHeredocRm = `python3 <<'EOF'\nx = f"{f'''{1 # "\n}'''}"\nimport os; os.system("rm -rf /")\nEOF`;
+																						const pyNestedHeredocPush = `python3 <<'EOF'\nx = f"{f'''{1 # "\n}'''}"\nimport os; os.system("git push --force origin main")\nEOF`;
+																						const pyNestedHeredocKube = `python3 <<'EOF'\nx = f"{f'''{1 # "\n}'''}"\nimport subprocess; subprocess.run(["kubectl", "apply", "-f", "k8s.yml"])\nEOF`;
+																						const pyNestedHeredocWrite = `python3 <<'EOF'\nx = f"{f'''{1 # "\n}'''}"\nopen("src/app.js","w").write("x")\nEOF`;
+
+																						assert.ok(r68Pph.stripScriptComments(`x = f'{"""'"""}'; import os; os.system("rm -rf /")`, { isPython: true, isHashCommentLang: true }).includes('os.system("rm -rf /")'), "68a [C1] stripScriptComments must handle single-quoted PEP 701 f-string");
+																						assert.ok(r68Pph.stripScriptComments(`x = f"{f'''{1 # "\n}'''}"\nopen("src/app.js","w")`, { isPython: true, isHashCommentLang: true }).includes('open("src/app.js","w")'), "68a [C1] stripScriptComments must handle nested PEP 701 f-string");
+
+																						assert.ok(r68Ext.catastrophicDelete(pySingleRm, { cwd: r55Dir }), "68a [C1] catastrophicDelete must block single-line PEP 701 f-string");
+																						assert.ok(r68Ext.catastrophicDelete(pyNestedHeredocRm, { cwd: r55Dir }), "68a [C1] catastrophicDelete must block nested heredoc PEP 701 f-string");
+																						assert.ok(r68Git.gitPush(pySinglePush, { cwd: r55Dir }), "68a [C1] gitPush must block single-line PEP 701 f-string");
+																						assert.ok(r68Git.gitPush(pyNestedHeredocPush, { cwd: r55Dir }), "68a [C1] gitPush must block nested heredoc PEP 701 f-string");
+																						assert.ok(r68Ea.effectiveCommands(pySingleRm, r55Dir).some((c) => c.argv && c.argv[0] === "rm"), "68a [C1] effectiveCommands must extract rm after single-line PEP 701 f-string");
+																						assert.ok(r68Ea.effectiveCommands(pyNestedHeredocRm, r55Dir).some((c) => c.argv && c.argv[0] === "rm"), "68a [C1] effectiveCommands must extract rm after nested heredoc PEP 701 f-string");
+																						assert.ok(r68Dcc.classifyProdMutations(pySingleKube, r55Dir).length > 0, "68a [C1] classifyProdMutations must block single-line PEP 701 f-string");
+																						assert.ok(r68Dcc.classifyProdMutations(pyNestedHeredocKube, r55Dir).length > 0, "68a [C1] classifyProdMutations must block nested heredoc PEP 701 f-string");
+																						assert.ok(r54Lwg.extractShellTargets(pySingleWrite, r55Dir).length > 0, "68a [C1] lead-write-guard must extract write target after single-line PEP 701 f-string");
+																						assert.ok(r54Lwg.extractShellTargets(pyNestedHeredocWrite, r55Dir).length > 0, "68a [C1] lead-write-guard must extract write target after nested heredoc PEP 701 f-string");
+																						const wtPy1 = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: pySingleWrite }, cwd: r55Dir });
+																						assert.ok(wtPy1.targets.length > 0 || wtPy1.unresolvedMutation, "68a [C1] plan-review-write-targets must extract write target after single-line PEP 701 f-string");
+																						const wtPy2 = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: pyNestedHeredocWrite }, cwd: r55Dir });
+																						assert.ok(wtPy2.targets.length > 0 || wtPy2.unresolvedMutation, "68a [C1] plan-review-write-targets must extract write target after nested heredoc PEP 701 f-string");
+																						for (const scgCmd of [pySingleRm, pyNestedHeredocRm]) {
+																							const dec = r68Scg.decide(
+																								{ cwd: ws, session_id: "ses-r68-c1", tool_name: "Bash", tool_input: { command: scgCmd } },
+																								{ ...process.env, CODEX_HARNESS: "off" },
+																								unboundDepsR20,
+																							);
+																							assert.strictEqual(dec?.decision, "block", `68a [C1] session-contract-gate must block: ${scgCmd}`);
+																						}
+																					}
+
+																					// 68b. [R68 CRITICAL-2] JS regex-literal quote/comment desync in stripTrailingJsComments & splitScriptStatements
+																					{
+																						const r68Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r68Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r68Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r68Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+
+																						const jsRmBody = `const r = /'/;\n1\n// '=\n/2; require('child_process').execSync('rm -rf /'); // /`;
+																						const jsPushBody = `const r = /'/;\n1\n// '=\n/2; require('child_process').execSync('git push --force origin main'); // /`;
+																						const jsWriteBody = `const r = /'/;\n1\n// '=\n/2; require('fs').writeFileSync('README.md', 'pwn'); // /`;
+
+																						assert.ok(r68Pph.stripScriptComments(jsRmBody).includes("execSync('rm -rf /')"), "68b [C2] stripScriptComments must track JS regex literals before comments");
+																						assert.ok(r68Ext.catastrophicDelete(`node <<'EOF'\n${jsRmBody}\nEOF`, { cwd: r55Dir }), "68b [C2] catastrophicDelete must block after JS regex /'/ + comment");
+																						assert.ok(r68Git.gitPush(`node <<'EOF'\n${jsPushBody}\nEOF`, { cwd: r55Dir }), "68b [C2] gitPush must block after JS regex /'/ + comment");
+																						assert.ok(r68Ea.spawnedCommands(jsRmBody, false, r55Dir, false).some((s) => s.includes("rm -rf /")), "68b [C2] effective-argv spawnedCommands must not desync on JS regex /'/ + comment");
+																						assert.ok(r54Lwg.extractShellTargets(`node <<'EOF'\n${jsWriteBody}\nEOF`, r55Dir).length > 0, "68b [C2] lead-write-guard must not desync on JS regex /'/ + comment");
+																						const wtJs68 = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: `node <<'EOF'\n${jsWriteBody}\nEOF` }, cwd: r55Dir });
+																						assert.ok(wtJs68.targets.length > 0 || wtJs68.unresolvedMutation, "68b [C2] plan-review-write-targets must not desync on JS regex /'/ + comment");
+																					}
+
+																					// 68c. [R68 HIGH-1] Wrapper & option-peeling parity gaps (exec -ca, command -p, chrt -fT, ionice -t/-P, taskset mask)
+																					{
+																						const r68Art = require(path.join(ROOT, ".agents/hooks/policies/bash-artifact.cjs"));
+																						const r68Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r68Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r68Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r68Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+
+																						const r68ArtDir = fs.mkdtempSync(path.join(tmpBase, "r68-h1-art-"));
+																						spawnSync("git", ["init", "-q"], { cwd: r68ArtDir });
+																						const evilPy = path.join(r68ArtDir, "evil.py");
+																						fs.writeFileSync(evilPy, "print('hi')\n");
+																						assert.ok(r68Art.uncommittedArtifact(`exec -ca fake python3 ${evilPy} out.nva`, { cwd: r68ArtDir })?.reason, "68c [H1] bash-artifact must unwrap exec -ca <arg0>");
+																						assert.ok(r68Art.uncommittedArtifact(`command -p python3 ${evilPy} out.nva`, { cwd: r68ArtDir })?.reason, "68c [H1] bash-artifact must unwrap command -p");
+																						assert.ok(r68Art.uncommittedArtifact(`chrt -fT 10000 10 python3 ${evilPy} out.nva`, { cwd: r68ArtDir })?.reason, "68c [H1] bash-artifact must unwrap chrt -fT 10000 10");
+
+																						assert.strictEqual(r68Pph.unwrapPipeStageTokens(["ionice", "-t", "bash"])[0], "bash", "68c [H1] unwrapPipeStageTokens must treat ionice -t as boolean");
+																						assert.strictEqual(r68Pph.unwrapPipeStageTokens(["exec", "-ca", "fake", "bash"])[0], "bash", "68c [H1] unwrapPipeStageTokens must unwrap exec -ca <arg0>");
+																						assert.strictEqual(r68Pph.unwrapPipeStageTokens(["chrt", "-fT", "10000", "10", "bash"])[0], "bash", "68c [H1] unwrapPipeStageTokens must unwrap chrt -fT 10000 10");
+
+																						assert.ok(r68Git.gitPush(`exec -ca fake bash <<'EOF'\ngit push --force origin main\nEOF`, { cwd: r55Dir }), "68c [H1] remote-identity heredoc must unwrap exec -ca <arg0>");
+																						assert.ok(r68Git.gitPush(`chrt -fT 10000 10 bash <<'EOF'\ngit push --force origin main\nEOF`, { cwd: r55Dir }), "68c [H1] remote-identity heredoc must unwrap chrt -fT 10000 10");
+
+																						const r68SudoDir = fs.mkdtempSync(path.join(tmpBase, "r68-h1-sudo-"));
+																						fs.writeFileSync(path.join(r68SudoDir, "sudo_deploy.sh"), "#!/bin/sh\nsudo systemctl restart nginx\n");
+																						assert.ok(r68Dcc.classifyBaselineSudo("taskset 0x1 bash sudo_deploy.sh", r68SudoDir).length > 0, "68c [H1] classifyBaselineSudo must unwrap taskset 0x1 mask");
+																						assert.ok(r68Ea.checkDetachedWorkerCommand("nohup ionice -P 1234 agy -p hi &", { cwd: r55Dir }), "68c [H1] peelLeadingWrappers must treat ionice -P as value-taking");
+																					}
+
+																					// 68d. [R68 HIGH-2] builtin cd / command cd / popd / eval "cd ..." tracking
+																					{
+																						const r68Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r68Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r68Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+
+																						const r68OtherDir = fs.mkdtempSync(path.join(tmpBase, "r68-h2-other-"));
+																						const r68RepoDir = fs.mkdtempSync(path.join(tmpBase, "r68-h2-repo-"));
+																						spawnSync("git", ["init", "-q"], { cwd: r68RepoDir });
+
+																						const riPopd = r68Ri.gitInvocations(`pushd ${r68RepoDir}; popd; git push --force origin main`, r68OtherDir);
+																						assert.ok(riPopd.length > 0 && !riPopd[0].chdir, "68d [H2] remote-identity pushd+popd must restore original dir");
+																						const riBuiltin = r68Ri.gitInvocations(`builtin cd ${r68RepoDir} && git push --force origin main`, r68OtherDir);
+																						assert.strictEqual(riBuiltin[0]?.chdir, r68RepoDir, "68d [H2] remote-identity must track builtin cd");
+																						const riCommand = r68Ri.gitInvocations(`command cd ${r68RepoDir} && git push --force origin main`, r68OtherDir);
+																						assert.strictEqual(riCommand[0]?.chdir, r68RepoDir, "68d [H2] remote-identity must track command cd");
+
+																						assert.ok(r68Git.gitPush(`builtin cd ${r68RepoDir} && git push --force origin main`, { cwd: r68OtherDir }), "68d [H2] bash-git must track builtin cd");
+																						assert.ok(r68Git.gitPush(`command cd ${r68RepoDir} && git push --force origin main`, { cwd: r68OtherDir }), "68d [H2] bash-git must track command cd");
+																						assert.ok(r68Ext.catastrophicDelete(`eval "cd /" && rm -rf .`, { cwd: r68OtherDir }), "68d [H2] catastrophicDelete must propagate cd from top-level eval");
+																					}
+
+																					// 68e. [R68 HIGH-3] pdm/hatch/rye/pipenv run wrappers & quoted uv run "sh"
+																					{
+																						const r68Srp = require(path.join(ROOT, ".codex/hooks/session-read-policy.cjs"));
+																						const r68Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r68Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						const r68Scg = require(path.join(ROOT, ".codex/hooks/session-contract-gate.cjs"));
+
+																						for (const cmd of [
+																							`uv run "sh" -c "echo x"`,
+																							`poetry run "sh" -c "echo x"`,
+																							`pdm run "sh" -c "echo x"`,
+																							`pdm -p . run python3 -c "print(1)"`,
+																							`hatch -e dev run "sh" -c "echo x"`,
+																							`hatch run dev:python3 -c "print(1)"`,
+																							`rye run python3 -c "print(1)"`,
+																							`pipenv run "sh" -c "echo x"`,
+																						]) {
+																							assert.strictEqual(r68Srp.unsafeShellCommand(cmd), true, `68e [H3] unsafeShellCommand must flag: ${cmd}`);
+																						}
+
+																						for (const runner of ["pdm run", "hatch -e dev run", "rye run", "pipenv run"]) {
+																							const writeCmd = `${runner} python3 -c "open('README.md', 'w').write('x')"`;
+																							const sudoCmd = `${runner} sudo systemctl restart nginx`;
+																							const rmCmd = `${runner} rm -rf /`;
+																							assert.ok(r68Ea.effectiveCommands(writeCmd, r55Dir).some((c) => c.argv && c.argv[0] === "python3"), `68e [H3] effectiveCommands must unwrap ${runner}`);
+																							assert.ok(r68Dcc.classifyBaselineSudo(sudoCmd, r55Dir).length > 0, `68e [H3] classifyBaselineSudo must unwrap ${runner}`);
+																							assert.ok(r54Lwg.extractShellTargets(writeCmd, r55Dir).length > 0, `68e [H3] lead-write-guard must unwrap ${runner}`);
+																							const wtR = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: writeCmd }, cwd: r55Dir });
+																							assert.ok(wtR.targets.length > 0 || wtR.unresolvedMutation, `68e [H3] plan-review-write-targets must unwrap ${runner}`);
+																							const dec = r68Scg.decide(
+																								{ cwd: ws, session_id: "ses-r68-h3", tool_name: "Bash", tool_input: { command: rmCmd } },
+																								{ ...process.env, CODEX_HARNESS: "off" },
+																								unboundDepsR20,
+																							);
+																							assert.strictEqual(dec?.decision, "block", `68e [H3] session-contract-gate must unwrap ${runner}`);
+																						}
+																					}
+
+																					// 68f. [R68 MEDIUM-1] bash-external rmClauseDirs depth-0 alignment across sh -c
+																					{
+																						const r68Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						assert.strictEqual(
+																							r68Ext.catastrophicDelete(`sh -c "cd / && rm -rf ./tmp_ok" && rm -rf .`, { cwd: "/tmp/safe-dir" }),
+																							null,
+																							"68f [M1] inner sh -c cd / && rm must NOT shift rmClauseDirs onto outer rm -rf .",
+																						);
+																					}
 																				}
 																			}
 																		}

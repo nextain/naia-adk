@@ -337,7 +337,7 @@ function sourceFile(word, dir, root, dirKnown = true, shellPath = process.env.PA
 }
 
 const MULTICALL_BINARIES = ["busybox", "toybox"];
-const ARGV_WRAPPERS = new Set(["sudo", "doas", "nohup", "time", "env", "exec", "command", "stdbuf", "nice", "ionice", "setsid", "chronic", "caffeinate", "systemd-run", "xargs", "timeout", "flock", "unbuffer", "builtin", "taskset", "chrt", "daemonize", "start-stop-daemon", "uv", "uvx", "poetry", "pipenv", "npx", "bunx", "pnpx", "pnpm", "yarn", "npm", ...MULTICALL_BINARIES]);
+const ARGV_WRAPPERS = new Set(["sudo", "doas", "nohup", "time", "env", "exec", "command", "stdbuf", "nice", "ionice", "setsid", "chronic", "caffeinate", "systemd-run", "xargs", "timeout", "flock", "unbuffer", "builtin", "taskset", "chrt", "daemonize", "start-stop-daemon", "uv", "uvx", "poetry", "pipenv", "pdm", "hatch", "rye", "npx", "bunx", "pnpx", "pnpm", "yarn", "npm", ...MULTICALL_BINARIES]);
 const UV_GLOBAL_VALUE_OPTS = new Set([
 	"--directory", "--project", "--cache-dir", "--python-preference", "--python-fetch",
 	"--config-file", "--color", "--allow-insecure-host",
@@ -356,24 +356,53 @@ const UV_RUN_VALUE_OPTS = new Set([
 	"--python-preference", "--python-fetch", "--link-mode",
 ]);
 const POETRY_VALUE_OPTS = new Set(["-C", "--directory", "-P", "--project"]);
+const PDM_VALUE_OPTS = new Set(["-p", "--project", "-c", "--config", "--venv"]);
+const HATCH_VALUE_OPTS = new Set(["-e", "--env", "-p", "--project", "--data-dir", "--cache-dir", "--config"]);
+const RYE_VALUE_OPTS = new Set(["--pyproject", "--env-file"]);
+const PIPENV_VALUE_OPTS = new Set(["--python", "--pypi-mirror"]);
 
 function peelUvOrPoetryRun(head, args) {
 	let idx = 0;
 	const chdirs = [];
-	const globalValOpts = (head === "uv" || head === "uvx") ? UV_GLOBAL_VALUE_OPTS : POETRY_VALUE_OPTS;
-	const runValOpts = (head === "uv" || head === "uvx") ? UV_RUN_VALUE_OPTS : POETRY_VALUE_OPTS;
+	const globalValOpts = (head === "uv" || head === "uvx")
+		? UV_GLOBAL_VALUE_OPTS
+		: head === "pdm"
+			? PDM_VALUE_OPTS
+			: head === "hatch"
+				? HATCH_VALUE_OPTS
+				: head === "rye"
+					? RYE_VALUE_OPTS
+					: head === "pipenv"
+						? PIPENV_VALUE_OPTS
+						: POETRY_VALUE_OPTS;
+	const runValOpts = (head === "uv" || head === "uvx")
+		? UV_RUN_VALUE_OPTS
+		: head === "pdm"
+			? PDM_VALUE_OPTS
+			: head === "hatch"
+				? HATCH_VALUE_OPTS
+				: head === "rye"
+					? RYE_VALUE_OPTS
+					: head === "pipenv"
+						? PIPENV_VALUE_OPTS
+						: POETRY_VALUE_OPTS;
 	if (head !== "uvx") {
 		while (idx < args.length) {
 			const tok = String(args[idx] || "");
 			if (tok === "--") return null;
 			if (!tok.startsWith("-")) break;
-			if ((tok === "--directory" || (head === "poetry" && tok === "-C")) && idx + 1 < args.length) {
+			if ((tok === "--directory" || (head === "poetry" && tok === "-C") || (head === "pdm" && (tok === "-p" || tok === "--project"))) && idx + 1 < args.length) {
 				chdirs.push(String(args[idx + 1]));
 				idx += 2;
 				continue;
 			}
 			if (tok.startsWith("--directory=")) {
 				chdirs.push(tok.slice("--directory=".length));
+				idx += 1;
+				continue;
+			}
+			if (head === "pdm" && tok.startsWith("--project=")) {
+				chdirs.push(tok.slice("--project=".length));
 				idx += 1;
 				continue;
 			}
@@ -395,13 +424,18 @@ function peelUvOrPoetryRun(head, args) {
 		const tok = String(args[idx] || "");
 		if (tok === "--") { idx += 1; break; }
 		if (!tok.startsWith("-")) break;
-		if ((tok === "--directory" || (head === "poetry" && tok === "-C")) && idx + 1 < args.length) {
+		if ((tok === "--directory" || (head === "poetry" && tok === "-C") || (head === "pdm" && (tok === "-p" || tok === "--project"))) && idx + 1 < args.length) {
 			chdirs.push(String(args[idx + 1]));
 			idx += 2;
 			continue;
 		}
 		if (tok.startsWith("--directory=")) {
 			chdirs.push(tok.slice("--directory=".length));
+			idx += 1;
+			continue;
+		}
+		if (head === "pdm" && tok.startsWith("--project=")) {
+			chdirs.push(tok.slice("--project=".length));
 			idx += 1;
 			continue;
 		}
@@ -437,6 +471,10 @@ function peelUvOrPoetryRun(head, args) {
 	}
 	const rest = sliceTokens(args, idx);
 	if (rest.length === 0) return null;
+	if (head === "hatch" && /^[A-Za-z0-9._+-]{2,}:(.+)$/.test(String(rest[0] || ""))) {
+		const m = String(rest[0]).match(/^[A-Za-z0-9._+-]{2,}:(.+)$/);
+		if (m && m[1]) rest[0] = m[1];
+	}
 	if (head === "uv" && /\.pyw?$/i.test(String(rest[0] || ""))) {
 		return { rest: ["python3", ...rest], chdirs };
 	}
@@ -915,7 +953,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		if (ASSIGN.test(t[0])) { assigns.push(t[0]); t = sliceTokens(t, 1); continue; }
 		const w = path.basename(t[0]);
 		if (!ARGV_WRAPPERS.has(w)) break;
-		if (w === "uv" || w === "uvx" || w === "poetry") {
+		if (w === "uv" || w === "uvx" || w === "poetry" || w === "pipenv" || w === "pdm" || w === "hatch" || w === "rye") {
 			const peeled = peelUvOrPoetryRun(w, sliceTokens(t, 1));
 			if (!peeled) break;
 			envChdirs.push(...peeled.chdirs);
@@ -3223,13 +3261,15 @@ function eaStripTrailingJsComments(text) {
 	const s = String(text || "");
 	let lastCodeEnd = 0;
 	let lq = "";
+	let prevTok = "";
 	const tplDepths = [];
+	const parenStack = [];
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
 		if (lq) {
 			if (ch === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; continue; }
-			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; k++; lastCodeEnd = k + 1; continue; }
-			if (ch === lq) lq = "";
+			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "op"; k++; lastCodeEnd = k + 1; continue; }
+			if (ch === lq) { lq = ""; prevTok = "val"; }
 			lastCodeEnd = k + 1;
 			continue;
 		}
@@ -3246,14 +3286,53 @@ function eaStripTrailingJsComments(text) {
 			continue;
 		}
 		if (/\s/.test(ch)) continue;
-		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; lastCodeEnd = k + 1; continue; }
+		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; lastCodeEnd = k + 1; continue; }
+		if (ch === "/" && (prevTok === "" || prevTok === "op" || prevTok === "kw")) {
+			let j = k + 1;
+			let inClass = false;
+			let closed = false;
+			while (j < s.length) {
+				const rc = s[j];
+				if (rc === "\n" || rc === "\r") break;
+				if (rc === "\\" && j + 1 < s.length) { j += 2; continue; }
+				if (rc === "[") inClass = true;
+				else if (rc === "]") inClass = false;
+				else if (rc === "/" && !inClass) { closed = true; break; }
+				j++;
+			}
+			if (closed) {
+				while (j + 1 < s.length && /[A-Za-z]/.test(s[j + 1])) j++;
+				k = j;
+				lastCodeEnd = j + 1;
+				prevTok = "val";
+				continue;
+			}
+		}
+		if (/[A-Za-z_$]/.test(ch)) {
+			let end = k + 1;
+			while (end < s.length && /[A-Za-z0-9_$]/.test(s[end])) end++;
+			const word = s.slice(k, end);
+			if (prevTok === ".") prevTok = "val";
+			else if (/^(?:if|while|for|with)$/.test(word)) prevTok = "ctrl";
+			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/.test(word)) prevTok = "kw";
+			else prevTok = "val";
+			k = end - 1;
+			lastCodeEnd = end;
+			continue;
+		}
 		if (tplDepths.length > 0) {
 			if (ch === "{") tplDepths[tplDepths.length - 1]++;
 			else if (ch === "}") {
 				tplDepths[tplDepths.length - 1]--;
-				if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; }
+				if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; prevTok = "val"; lastCodeEnd = k + 1; continue; }
 			}
 		}
+		if (ch === "(") { parenStack.push(prevTok === "ctrl"); prevTok = "op"; }
+		else if (ch === ")") { prevTok = parenStack.pop() ? "op" : "val"; }
+		else if (ch === ".") { prevTok = "."; }
+		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; continue; }
+		else if (/[=[{},;:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "op"; }
+		else { prevTok = "val"; }
 		lastCodeEnd = k + 1;
 	}
 	return s.slice(0, lastCodeEnd);
@@ -3263,13 +3342,15 @@ function eaStripTrailingJsSameLineComments(text) {
 	let lastCodeEnd = 0;
 	let sawNewline = false;
 	let lq = "";
+	let prevTok = "";
 	const tplDepths = [];
+	const parenStack = [];
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
 		if (lq) {
 			if (ch === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
-			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
-			if (ch === lq) lq = "";
+			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "op"; k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
+			if (ch === lq) { lq = ""; prevTok = "val"; }
 			lastCodeEnd = k + 1;
 			sawNewline = false;
 			continue;
@@ -3293,14 +3374,56 @@ function eaStripTrailingJsSameLineComments(text) {
 			continue;
 		}
 		if (ch === " " || ch === "\t" || ch === "\f" || ch === "\v") continue;
-		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		if (ch === "\n" || ch === "\r") { lastCodeEnd = k + 1; sawNewline = false; continue; }
+		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		if (ch === "/" && (prevTok === "" || prevTok === "op" || prevTok === "kw")) {
+			let j = k + 1;
+			let inClass = false;
+			let closed = false;
+			while (j < s.length) {
+				const rc = s[j];
+				if (rc === "\n" || rc === "\r") break;
+				if (rc === "\\" && j + 1 < s.length) { j += 2; continue; }
+				if (rc === "[") inClass = true;
+				else if (rc === "]") inClass = false;
+				else if (rc === "/" && !inClass) { closed = true; break; }
+				j++;
+			}
+			if (closed) {
+				while (j + 1 < s.length && /[A-Za-z]/.test(s[j + 1])) j++;
+				k = j;
+				lastCodeEnd = j + 1;
+				sawNewline = false;
+				prevTok = "val";
+				continue;
+			}
+		}
+		if (/[A-Za-z_$]/.test(ch)) {
+			let end = k + 1;
+			while (end < s.length && /[A-Za-z0-9_$]/.test(s[end])) end++;
+			const word = s.slice(k, end);
+			if (prevTok === ".") prevTok = "val";
+			else if (/^(?:if|while|for|with)$/.test(word)) prevTok = "ctrl";
+			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/.test(word)) prevTok = "kw";
+			else prevTok = "val";
+			k = end - 1;
+			lastCodeEnd = end;
+			sawNewline = false;
+			continue;
+		}
 		if (tplDepths.length > 0) {
 			if (ch === "{") tplDepths[tplDepths.length - 1]++;
 			else if (ch === "}") {
 				tplDepths[tplDepths.length - 1]--;
-				if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; }
+				if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; prevTok = "val"; lastCodeEnd = k + 1; sawNewline = false; continue; }
 			}
 		}
+		if (ch === "(") { parenStack.push(prevTok === "ctrl"); prevTok = "op"; }
+		else if (ch === ")") { prevTok = parenStack.pop() ? "op" : "val"; }
+		else if (ch === ".") { prevTok = "."; }
+		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		else if (/[=[{},;:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "op"; }
+		else { prevTok = "val"; }
 		lastCodeEnd = k + 1;
 		sawNewline = false;
 	}
@@ -3549,21 +3672,17 @@ function codeCalls(text, py, backtickExec = false) {
 		if (py ? c === "#" : text.startsWith("//", k)) { const nl = text.indexOf("\n", k); k = nl < 0 ? text.length : nl; if (nl >= 0) lastTok = "\n"; continue; }
 		if (backtickExec && c === "#") { const nl = text.indexOf("\n", k); k = nl < 0 ? text.length : nl; if (nl >= 0) lastTok = "\n"; continue; }
 		if (!py && text.startsWith("/*", k)) { const e = text.indexOf("*/", k + 2); k = e < 0 ? text.length : e + 1; continue; }
-		// python 세 겹 따옴표 글(편집 도구가 품은 코드 조각)은 통째로 글이다.
-		if (py && (text.startsWith("'''", k) || text.startsWith('"""', k))) {
-			const triple = text.slice(k, k + 3);
+		// python 문자열(세 겹 따옴표 및 PEP 701 단일/중첩 f-string 포함)은 통째로 글이다.
+		if (py && (c === "'" || c === '"')) {
+			const isTriple = text.startsWith(c.repeat(3), k);
 			let pStart = k;
 			while (pStart > 0 && /[rRbBuUfF]/.test(text[pStart - 1]) && k - pStart < 2) pStart--;
 			const pyPrefix = (pStart === 0 || !/[A-Za-z0-9_]/.test(text[pStart - 1])) ? text.slice(pStart, k) : "";
 			const isPyFStr = /[fF]/.test(pyPrefix);
-			let j = k + 3;
-			let closed = false;
-			while (j < text.length) {
-				const tc = text[j];
-				if (tc === "\\" && j + 1 < text.length) { j += 2; continue; }
-				if (isPyFStr && tc === "{") {
-					if (text[j + 1] === "{") { j += 2; continue; }
-					j++;
+			if (isTriple || isPyFStr) {
+				const scanPyExpr = (braceIdx, depth) => {
+					if (depth > 16) return text.length;
+					let j = braceIdx + 1;
 					let eDepth = 1;
 					let pDepth = 0;
 					let inFmt = false;
@@ -3575,48 +3694,56 @@ function codeCalls(text, py, backtickExec = false) {
 								continue;
 							}
 							if (ec === "'" || ec === '"') {
-								if (text.startsWith(ec.repeat(3), j)) {
-									const innerT = ec.repeat(3);
-									j += 3;
-									while (j < text.length) {
-										if (text[j] === "\\" && j + 1 < text.length) { j += 2; continue; }
-										if (text.startsWith(innerT, j)) { j += 3; break; }
-										j++;
-									}
-									continue;
-								}
-								j++;
-								while (j < text.length) {
-									if (text[j] === "\\" && j + 1 < text.length) { j += 2; continue; }
-									if (text[j] === ec) { j++; break; }
-									j++;
-								}
+								j = scanPyStr(j, depth + 1).end;
 								continue;
 							}
 							if (ec === "(" || ec === "[") { pDepth++; j++; continue; }
 							if (ec === ")" || ec === "]") { if (pDepth > 0) pDepth--; j++; continue; }
 							if (ec === "{") { eDepth++; j++; continue; }
-							if (ec === "}") { eDepth--; j++; continue; }
+							if (ec === "}") { eDepth--; j++; if (eDepth === 0) return j; continue; }
 							if (ec === ":" && eDepth === 1 && pDepth === 0 && text[j + 1] !== "=") { inFmt = true; j++; continue; }
 							j++;
 						} else {
-							if (ec === "{") eDepth++;
-							else if (ec === "}") eDepth--;
+							if (ec === "{") { j = scanPyExpr(j, depth + 1); continue; }
+							if (ec === "}") return j + 1;
 							j++;
 						}
 					}
-					continue;
-				}
-				if (text.startsWith(triple, j)) {
-					k = j + 2;
-					closed = true;
-					break;
-				}
-				j++;
+					return j;
+				};
+				const scanPyStr = (startIdx, depth) => {
+					const qch = text[startIdx];
+					const triple = text.startsWith(qch.repeat(3), startIdx);
+					const delim = triple ? qch.repeat(3) : qch;
+					let ps = startIdx;
+					while (ps > 0 && /[rRbBuUfF]/.test(text[ps - 1]) && startIdx - ps < 2) ps--;
+					const pfx = (ps === 0 || !/[A-Za-z0-9_]/.test(text[ps - 1])) ? text.slice(ps, startIdx) : "";
+					const fStr = /[fF]/.test(pfx);
+					let j = startIdx + delim.length;
+					if (depth > 16) return { end: text.length, closed: false };
+					while (j < text.length) {
+						const tc = text[j];
+						if (tc === "\\" && j + 1 < text.length) { j += 2; continue; }
+						if (fStr && tc === "{") {
+							if (text[j + 1] === "{") { j += 2; continue; }
+							j = scanPyExpr(j, depth + 1);
+							continue;
+						}
+						if (text.startsWith(delim, j)) {
+							return { end: j + delim.length, closed: true };
+						}
+						if (!triple && (tc === "\n" || tc === "\r")) {
+							return { end: j, closed: false };
+						}
+						j++;
+					}
+					return { end: text.length, closed: false };
+				};
+				const sr = scanPyStr(k, 0);
+				k = sr.closed ? sr.end - 1 : text.length;
+				lastTok = "0";
+				continue;
 			}
-			if (!closed) k = text.length;
-			lastTok = "0";
-			continue;
 		}
 		if (backtickExec && (c === "?" || c === "$")) {
 			const rbEnd = eaSkipRubyCharOrGlobal(text, k);
@@ -6590,7 +6717,7 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			i++;
 			while (i < tokens.length && tokens[i].startsWith("-")) {
 				if (tokens[i] === "--") { i++; break; }
-				if (/^(?:-c|-n|-p|--class|--classdata)$/.test(tokens[i])) i += 2;
+				if (/^(?:-c|-n|-p|-P|--class|--classdata)$/.test(tokens[i])) i += 2;
 				else i++;
 			}
 			continue;
@@ -7178,7 +7305,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 				continue;
 			}
 		}
-		if (headBase === "uv" || headBase === "uvx" || headBase === "poetry") {
+		if (headBase === "uv" || headBase === "uvx" || headBase === "poetry" || headBase === "pipenv" || headBase === "pdm" || headBase === "hatch" || headBase === "rye") {
 			const peeled = peelUvOrPoetryRun(headBase, rest.slice(1));
 			if (peeled && peeled.rest.length) {
 				let nextCwd = currentCwd;

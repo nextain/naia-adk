@@ -838,12 +838,12 @@ function unwrapPipeStageTokens(tokens) {
 				const tk = cur[i];
 				if (tk === "--") { i++; break; }
 				if (tk === "-p" || tk === "--pid" || tk === "-m" || tk === "--max") { pidMode = true; i++; continue; }
-				if (/^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline)$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
+				if (/^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline|-(?!-)[A-Za-z]*[TPD])$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
 				if (tk.startsWith("-")) { i++; continue; }
 				break;
 			}
 			if (pidMode) break;
-			if (i < cur.length && /^\d+$/.test(cur[i])) i++; // priority positional
+			if (i < cur.length && /^-?\d+$/.test(cur[i])) i++; // priority positional
 			if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
 			break;
 		}
@@ -852,11 +852,11 @@ function unwrapPipeStageTokens(tokens) {
 			while (i < cur.length) {
 				const tk = cur[i];
 				if (tk === "--") { i++; break; }
-				if (head === "exec" && tk === "-a" && i + 1 < cur.length) { i += 2; continue; }
+				if (head === "exec" && /^-[cl]*a$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
 				if (head === "nice" && (tk === "-n" || tk === "--adjustment") && i + 1 < cur.length) { i += 2; continue; }
 				if (head === "stdbuf" && (/^-[ioe]$/.test(tk)) && i + 1 < cur.length) { i += 2; continue; }
 				if (head === "time" && (tk === "-f" || tk === "--format" || tk === "-o" || tk === "--output") && i + 1 < cur.length) { i += 2; continue; }
-				if (head === "ionice" && /^(?:-c|-n|-p|-P|-t|-u|--class|--classdata)$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
+				if (head === "ionice" && /^(?:-c|-n|-p|-P|-u|--class|--classdata)$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
 				if (head === "daemonize" && /^(?:-c|-e|-o|-p|-l|-u|-E|-a)$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
 				if (head === "systemd-run" && /^(?:-u|--unit|-p|--property|-E|--setenv|-g|-H|--host|-M|--machine|--slice|--description|--working-directory|-d|--uid|--gid|--nice|--on-calendar|--on-active|--on-boot)$/.test(tk) && i + 1 < cur.length) { i += 2; continue; }
 				if (tk.startsWith("-")) { i++; continue; }
@@ -1529,13 +1529,15 @@ function stripTrailingJsComments(text) {
 	const s = String(text || "");
 	let lastCodeEnd = 0;
 	let lq = "";
+	let prevTok = "";
 	const tplDepths = [];
+	const parenStack = [];
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
 		if (lq) {
 			if (ch === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; continue; }
-			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; k++; lastCodeEnd = k + 1; continue; }
-			if (ch === lq) lq = "";
+			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "op"; k++; lastCodeEnd = k + 1; continue; }
+			if (ch === lq) { lq = ""; prevTok = "val"; }
 			lastCodeEnd = k + 1;
 			continue;
 		}
@@ -1552,14 +1554,53 @@ function stripTrailingJsComments(text) {
 			continue;
 		}
 		if (/\s/.test(ch)) continue;
-		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; lastCodeEnd = k + 1; continue; }
+		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; lastCodeEnd = k + 1; continue; }
+		if (ch === "/" && (prevTok === "" || prevTok === "op" || prevTok === "kw")) {
+			let j = k + 1;
+			let inClass = false;
+			let closed = false;
+			while (j < s.length) {
+				const rc = s[j];
+				if (rc === "\n" || rc === "\r") break;
+				if (rc === "\\" && j + 1 < s.length) { j += 2; continue; }
+				if (rc === "[") inClass = true;
+				else if (rc === "]") inClass = false;
+				else if (rc === "/" && !inClass) { closed = true; break; }
+				j++;
+			}
+			if (closed) {
+				while (j + 1 < s.length && /[A-Za-z]/.test(s[j + 1])) j++;
+				k = j;
+				lastCodeEnd = j + 1;
+				prevTok = "val";
+				continue;
+			}
+		}
+		if (/[A-Za-z_$]/.test(ch)) {
+			let end = k + 1;
+			while (end < s.length && /[A-Za-z0-9_$]/.test(s[end])) end++;
+			const word = s.slice(k, end);
+			if (prevTok === ".") prevTok = "val";
+			else if (/^(?:if|while|for|with)$/.test(word)) prevTok = "ctrl";
+			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/.test(word)) prevTok = "kw";
+			else prevTok = "val";
+			k = end - 1;
+			lastCodeEnd = end;
+			continue;
+		}
 		if (tplDepths.length > 0) {
 			if (ch === "{") tplDepths[tplDepths.length - 1]++;
 			else if (ch === "}") {
 				tplDepths[tplDepths.length - 1]--;
-				if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; }
+				if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; prevTok = "val"; lastCodeEnd = k + 1; continue; }
 			}
 		}
+		if (ch === "(") { parenStack.push(prevTok === "ctrl"); prevTok = "op"; }
+		else if (ch === ")") { prevTok = parenStack.pop() ? "op" : "val"; }
+		else if (ch === ".") { prevTok = "."; }
+		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; continue; }
+		else if (/[=[{},;:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "op"; }
+		else { prevTok = "val"; }
 		lastCodeEnd = k + 1;
 	}
 	return s.slice(0, lastCodeEnd);
@@ -1570,13 +1611,15 @@ function stripTrailingJsSameLineComments(text) {
 	let lastCodeEnd = 0;
 	let sawNewline = false;
 	let lq = "";
+	let prevTok = "";
 	const tplDepths = [];
+	const parenStack = [];
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
 		if (lq) {
 			if (ch === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
-			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
-			if (ch === lq) lq = "";
+			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "op"; k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
+			if (ch === lq) { lq = ""; prevTok = "val"; }
 			lastCodeEnd = k + 1;
 			sawNewline = false;
 			continue;
@@ -1600,14 +1643,56 @@ function stripTrailingJsSameLineComments(text) {
 			continue;
 		}
 		if (ch === " " || ch === "\t" || ch === "\f" || ch === "\v") continue;
-		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		if (ch === "\n" || ch === "\r") { lastCodeEnd = k + 1; sawNewline = false; continue; }
+		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		if (ch === "/" && (prevTok === "" || prevTok === "op" || prevTok === "kw")) {
+			let j = k + 1;
+			let inClass = false;
+			let closed = false;
+			while (j < s.length) {
+				const rc = s[j];
+				if (rc === "\n" || rc === "\r") break;
+				if (rc === "\\" && j + 1 < s.length) { j += 2; continue; }
+				if (rc === "[") inClass = true;
+				else if (rc === "]") inClass = false;
+				else if (rc === "/" && !inClass) { closed = true; break; }
+				j++;
+			}
+			if (closed) {
+				while (j + 1 < s.length && /[A-Za-z]/.test(s[j + 1])) j++;
+				k = j;
+				lastCodeEnd = j + 1;
+				sawNewline = false;
+				prevTok = "val";
+				continue;
+			}
+		}
+		if (/[A-Za-z_$]/.test(ch)) {
+			let end = k + 1;
+			while (end < s.length && /[A-Za-z0-9_$]/.test(s[end])) end++;
+			const word = s.slice(k, end);
+			if (prevTok === ".") prevTok = "val";
+			else if (/^(?:if|while|for|with)$/.test(word)) prevTok = "ctrl";
+			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/.test(word)) prevTok = "kw";
+			else prevTok = "val";
+			k = end - 1;
+			lastCodeEnd = end;
+			sawNewline = false;
+			continue;
+		}
 		if (tplDepths.length > 0) {
 			if (ch === "{") tplDepths[tplDepths.length - 1]++;
 			else if (ch === "}") {
 				tplDepths[tplDepths.length - 1]--;
-				if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; }
+				if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; prevTok = "val"; lastCodeEnd = k + 1; sawNewline = false; continue; }
 			}
 		}
+		if (ch === "(") { parenStack.push(prevTok === "ctrl"); prevTok = "op"; }
+		else if (ch === ")") { prevTok = parenStack.pop() ? "op" : "val"; }
+		else if (ch === ".") { prevTok = "."; }
+		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		else if (/[=[{},;:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "op"; }
+		else { prevTok = "val"; }
 		lastCodeEnd = k + 1;
 		sawNewline = false;
 	}
@@ -1936,104 +2021,102 @@ function stripScriptComments(srcStr, opts = {}) {
 				continue;
 			}
 		}
-		if (isPython && (ch === "'" || ch === '"') && s.slice(ci, ci + 3) === ch.repeat(3)) {
-			const delim = ch.repeat(3);
+		if (isPython && (ch === "'" || ch === '"')) {
+			const isTriple = s.slice(ci, ci + 3) === ch.repeat(3);
 			let pStart = ci;
 			while (pStart > 0 && /[rRbBuUfF]/.test(s[pStart - 1]) && ci - pStart < 2) pStart--;
 			const pyPrefix = (pStart === 0 || !/[A-Za-z0-9_]/.test(s[pStart - 1])) ? s.slice(pStart, ci) : "";
 			const isPyFStr = /[fF]/.test(pyPrefix);
-			res += ch;
-			ci += 3;
-			while (ci < s.length) {
-				const c = s[ci];
-				if (c === "\\" && ci + 1 < s.length) {
-					res += "\\" + s[ci + 1];
-					ci += 2;
-					continue;
-				}
-				if (isPyFStr && c === "{") {
-					if (s[ci + 1] === "{") {
-						res += "{{";
-						ci += 2;
-						continue;
-					}
-					res += "{";
-					ci++;
+			if (isTriple || isPyFStr) {
+				const scanPyExprForStrip = (braceIdx, escQ, depth) => {
+					if (depth > 16) return { out: s.slice(braceIdx), end: s.length };
+					let out = "{";
+					let i = braceIdx + 1;
 					let eDepth = 1;
 					let pDepth = 0;
 					let inFmt = false;
-					while (ci < s.length && eDepth > 0) {
-						const ec = s[ci];
+					while (i < s.length && eDepth > 0) {
+						const ec = s[i];
 						if (!inFmt) {
 							if (ec === "#") {
-								while (ci < s.length && s[ci] !== "\n" && s[ci] !== "\r") ci++;
-								if (ci < s.length) { res += s[ci]; ci++; }
+								while (i < s.length && s[i] !== "\n" && s[i] !== "\r") i++;
+								if (i < s.length) { out += s[i]; i++; }
 								continue;
 							}
 							if (ec === "'" || ec === '"') {
-								if (s.slice(ci, ci + 3) === ec.repeat(3)) {
-									const innerT = ec.repeat(3);
-									res += (ec === ch ? "\\" + ch : ec).repeat(3);
-									ci += 3;
-									while (ci < s.length) {
-										if (s[ci] === "\\" && ci + 1 < s.length) {
-											res += "\\" + s[ci + 1];
-											ci += 2;
-											continue;
-										}
-										if (s.slice(ci, ci + 3) === innerT) {
-											res += (ec === ch ? "\\" + ch : ec).repeat(3);
-											ci += 3;
-											break;
-										}
-										res += s[ci] === ch ? "\\" + ch : s[ci];
-										ci++;
-									}
-									continue;
-								}
-								res += ec === ch ? "\\" + ch : ec;
-								ci++;
-								while (ci < s.length) {
-									if (s[ci] === "\\" && ci + 1 < s.length) {
-										res += "\\" + s[ci + 1];
-										ci += 2;
-										continue;
-									}
-									res += s[ci] === ch ? "\\" + ch : s[ci];
-									if (s[ci] === ec) { ci++; break; }
-									ci++;
-								}
+								const sr = scanPyStrForStrip(i, escQ, depth + 1);
+								out += sr.out;
+								i = sr.end;
 								continue;
 							}
-							if (ec === "(" || ec === "[") { pDepth++; res += ec; ci++; continue; }
-							if (ec === ")" || ec === "]") { if (pDepth > 0) pDepth--; res += ec; ci++; continue; }
-							if (ec === "{") { eDepth++; res += ec; ci++; continue; }
-							if (ec === "}") { eDepth--; res += ec; ci++; continue; }
-							if (ec === ":" && eDepth === 1 && pDepth === 0 && s[ci + 1] !== "=") { inFmt = true; res += ec; ci++; continue; }
-							res += ec === ch ? "\\" + ch : ec;
-							ci++;
+							if (ec === "(" || ec === "[") { pDepth++; out += ec; i++; continue; }
+							if (ec === ")" || ec === "]") { if (pDepth > 0) pDepth--; out += ec; i++; continue; }
+							if (ec === "{") { eDepth++; out += ec; i++; continue; }
+							if (ec === "}") { eDepth--; out += ec; i++; if (eDepth === 0) return { out, end: i }; continue; }
+							if (ec === ":" && eDepth === 1 && pDepth === 0 && s[i + 1] !== "=") { inFmt = true; out += ec; i++; continue; }
+							out += ec === escQ ? "\\" + escQ : ec;
+							i++;
 						} else {
-							if (ec === "{") eDepth++;
-							else if (ec === "}") eDepth--;
-							res += ec === ch ? "\\" + ch : ec;
-							ci++;
+							if (ec === "{") {
+								const er = scanPyExprForStrip(i, escQ, depth + 1);
+								out += er.out;
+								i = er.end;
+								continue;
+							}
+							if (ec === "}") { out += "}"; return { out, end: i + 1 }; }
+							out += ec === escQ ? "\\" + escQ : ec;
+							i++;
 						}
 					}
-					continue;
-				}
-				if (s.slice(ci, ci + 3) === delim) {
-					ci += 2;
-					break;
-				}
-				if (c === ch) {
-					res += "\\" + ch;
-				} else {
-					res += c;
-				}
-				ci++;
+					return { out, end: i };
+				};
+				const scanPyStrForStrip = (startIdx, escQ, depth) => {
+					const qch = s[startIdx];
+					const triple = s.slice(startIdx, startIdx + 3) === qch.repeat(3);
+					const delim = triple ? qch.repeat(3) : qch;
+					let ps = startIdx;
+					while (ps > 0 && /[rRbBuUfF]/.test(s[ps - 1]) && startIdx - ps < 2) ps--;
+					const pfx = (ps === 0 || !/[A-Za-z0-9_]/.test(s[ps - 1])) ? s.slice(ps, startIdx) : "";
+					const fStr = /[fF]/.test(pfx);
+					const emitDelim = depth === 0 ? qch : (qch === escQ ? "\\" + escQ : qch).repeat(delim.length);
+					let out = emitDelim;
+					let i = startIdx + delim.length;
+					if (depth > 16) return { out: out + s.slice(i), end: s.length };
+					while (i < s.length) {
+						const c = s[i];
+						if (c === "\\" && i + 1 < s.length) {
+							out += "\\" + s[i + 1];
+							i += 2;
+							continue;
+						}
+						if (fStr && c === "{") {
+							if (s[i + 1] === "{") {
+								out += "{{";
+								i += 2;
+								continue;
+							}
+							const er = scanPyExprForStrip(i, escQ, depth + 1);
+							out += er.out;
+							i = er.end;
+							continue;
+						}
+						if (s.slice(i, i + delim.length) === delim) {
+							out += emitDelim;
+							return { out, end: i + delim.length };
+						}
+						if (!triple && (c === "\n" || c === "\r")) {
+							return { out, end: i };
+						}
+						out += c === escQ ? "\\" + escQ : c;
+						i++;
+					}
+					return { out, end: s.length };
+				};
+				const sr = scanPyStrForStrip(ci, ch, 0);
+				res += sr.out;
+				ci = sr.end - 1;
+				continue;
 			}
-			res += ch;
-			continue;
 		}
 		if (ch === "'" || ch === '"' || ch === "`") { qc = ch; res += ch; continue; }
 		if (isHashCommentLang && ch === "#") {
@@ -2055,7 +2138,7 @@ function stripScriptComments(srcStr, opts = {}) {
 		if (stripJsComments && !isRuby && ch === "/") {
 			const jsReEnd = scanJsRegexLiteral(s, ci, res);
 			if (jsReEnd >= 0) {
-				res += s.slice(ci, jsReEnd + 1);
+				res += "/_/";
 				ci = jsReEnd;
 				continue;
 			}

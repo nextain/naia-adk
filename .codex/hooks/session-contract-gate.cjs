@@ -3746,7 +3746,7 @@ const SHELL_INTERPRETERS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh",
 const WRAPPER_HEADS = new Set([
 	"command", "env", "chrt", "nice", "nohup", "stdbuf", "timeout", "ionice", "exec", "builtin", "time",
 	"setsid", "busybox", "toybox", "sudo", "doas", "flock", "xargs", "systemd-run",
-	"script", "watch", "daemonize", "start-stop-daemon", "taskset", "uv", "uvx", "poetry",
+	"script", "watch", "daemonize", "start-stop-daemon", "taskset", "uv", "uvx", "poetry", "pipenv", "pdm", "hatch", "rye",
 	"pipenv", "npx", "bunx", "pnpx", "pnpm", "yarn", "npm",
 ]);
 const FAIL_CLOSED_LAUNCHERS = new Set(["tmux", "screen", "runuser"]);
@@ -3854,24 +3854,53 @@ const UV_RUN_VALUE_OPTS = new Set([
 	"--python-preference", "--python-fetch", "--link-mode",
 ]);
 const POETRY_VALUE_OPTS = new Set(["-C", "--directory", "-P", "--project"]);
+const PDM_VALUE_OPTS = new Set(["-p", "--project", "-c", "--config", "--venv"]);
+const HATCH_VALUE_OPTS = new Set(["-e", "--env", "-p", "--project", "--data-dir", "--cache-dir", "--config"]);
+const RYE_VALUE_OPTS = new Set(["--pyproject", "--env-file"]);
+const PIPENV_VALUE_OPTS = new Set(["--python", "--pypi-mirror"]);
 
 function peelUvOrPoetryRun(head, args) {
 	let idx = 0;
 	const peeledChdirs = [];
-	const globalValOpts = (head === "uv" || head === "uvx") ? UV_GLOBAL_VALUE_OPTS : POETRY_VALUE_OPTS;
-	const runValOpts = (head === "uv" || head === "uvx") ? UV_RUN_VALUE_OPTS : POETRY_VALUE_OPTS;
+	const globalValOpts = (head === "uv" || head === "uvx")
+		? UV_GLOBAL_VALUE_OPTS
+		: head === "pdm"
+			? PDM_VALUE_OPTS
+			: head === "hatch"
+				? HATCH_VALUE_OPTS
+				: head === "rye"
+					? RYE_VALUE_OPTS
+					: head === "pipenv"
+						? PIPENV_VALUE_OPTS
+						: POETRY_VALUE_OPTS;
+	const runValOpts = (head === "uv" || head === "uvx")
+		? UV_RUN_VALUE_OPTS
+		: head === "pdm"
+			? PDM_VALUE_OPTS
+			: head === "hatch"
+				? HATCH_VALUE_OPTS
+				: head === "rye"
+					? RYE_VALUE_OPTS
+					: head === "pipenv"
+						? PIPENV_VALUE_OPTS
+						: POETRY_VALUE_OPTS;
 	if (head !== "uvx") {
 		while (idx < args.length) {
 			const tok = String(args[idx] || "");
 			if (tok === "--") return null;
 			if (!tok.startsWith("-")) break;
-			if ((tok === "--directory" || (head === "poetry" && tok === "-C")) && idx + 1 < args.length) {
+			if ((tok === "--directory" || (head === "poetry" && tok === "-C") || (head === "pdm" && (tok === "-p" || tok === "--project"))) && idx + 1 < args.length) {
 				peeledChdirs.push(String(args[idx + 1]));
 				idx += 2;
 				continue;
 			}
 			if (tok.startsWith("--directory=")) {
 				peeledChdirs.push(tok.slice("--directory=".length));
+				idx += 1;
+				continue;
+			}
+			if (head === "pdm" && tok.startsWith("--project=")) {
+				peeledChdirs.push(tok.slice("--project=".length));
 				idx += 1;
 				continue;
 			}
@@ -3893,13 +3922,18 @@ function peelUvOrPoetryRun(head, args) {
 		const tok = String(args[idx] || "");
 		if (tok === "--") { idx += 1; break; }
 		if (!tok.startsWith("-")) break;
-		if ((tok === "--directory" || (head === "poetry" && tok === "-C")) && idx + 1 < args.length) {
+		if ((tok === "--directory" || (head === "poetry" && tok === "-C") || (head === "pdm" && (tok === "-p" || tok === "--project"))) && idx + 1 < args.length) {
 			peeledChdirs.push(String(args[idx + 1]));
 			idx += 2;
 			continue;
 		}
 		if (tok.startsWith("--directory=")) {
 			peeledChdirs.push(tok.slice("--directory=".length));
+			idx += 1;
+			continue;
+		}
+		if (head === "pdm" && tok.startsWith("--project=")) {
+			peeledChdirs.push(tok.slice("--project=".length));
 			idx += 1;
 			continue;
 		}
@@ -3935,6 +3969,10 @@ function peelUvOrPoetryRun(head, args) {
 	}
 	const rest = args.slice(idx);
 	if (rest.length === 0) return null;
+	if (head === "hatch" && /^[A-Za-z0-9._+-]{2,}:(.+)$/.test(String(rest[0] || ""))) {
+		const m = String(rest[0]).match(/^[A-Za-z0-9._+-]{2,}:(.+)$/);
+		if (m && m[1]) rest[0] = m[1];
+	}
 	if (head === "uv" && /\.pyw?$/i.test(String(rest[0] || ""))) {
 		return { rest: ["python3", ...rest], chdirs: peeledChdirs };
 	}
@@ -4266,7 +4304,7 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 		if (!rest.length) break;
 		const head = commandHead(rest[0]);
 		if (!WRAPPER_HEADS.has(head)) break;
-		if (head === "uv" || head === "uvx" || head === "poetry") {
+		if (head === "uv" || head === "uvx" || head === "poetry" || head === "pipenv" || head === "pdm" || head === "hatch" || head === "rye") {
 			const peeled = peelUvOrPoetryRun(head, rest.slice(1));
 			if (!peeled) { bareScript = true; break; }
 			if (Array.isArray(peeledHeads)) peeledHeads.push(head);
