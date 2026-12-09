@@ -1000,7 +1000,9 @@ test('rev1 blocker 1: generalized detached-worker gate blocks systemd-run, at/ba
   // Allowed normal commands + the ONLY two standard entrypoints:
   // (1) scripts/worker-runner/spawn-worker.mjs, (2) configured server standard adapter path.
   const allowedCommands = [
-    'node --test scripts/watch-wake-faults.test.mjs',
+    // A local script is now scanned for detached worker spawns (c84c23d5), so the example must not be
+    // this file, whose bypass fixtures would match themselves.
+    'node --test scripts/notify.test.mjs',
     'node -e \'const s = "nohup codex exec hi & setsid --fork agy"; console.log(s.length)\'',
     'grep -rn "nohup codex\\|setsid --fork\\|systemd-run" scripts/',
     'claude -p "2+2만 답해"',
