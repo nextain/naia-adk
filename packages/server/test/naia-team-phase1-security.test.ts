@@ -12,7 +12,7 @@ describe("NAIA Team Phase 1 — Fresh-Tenant Onboarding & Full Security RBAC", (
   let tokensFile: string
   const proxySecret = "phase1-test-proxy-secret"
   const nonMemberAgentToken = "tok-agent-dev-only"
-  const stratAgentToken = "tok-agent-strategy-member"
+  const stratAgentToken = "tok-test-agent-strategy-member"
 
   beforeAll(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "naia-team-phase1-"))
