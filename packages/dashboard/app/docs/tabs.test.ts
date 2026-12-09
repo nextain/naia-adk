@@ -11,6 +11,7 @@ import {
   computeActiveTab,
   docVisibleInTab,
   firstCurrentDoc,
+  resolveActiveUnitId,
   isArchiveDirName,
   isArchivedDocPath,
   orderArchiveLast,
@@ -554,5 +555,50 @@ describe("dynamic units tabs (buildDynamicUnitTabs / sectionsForUnitTab)", () =>
     const baseSections = sectionsForUnitTab(unitSources, fiveUnits, "base", "ko")
     assert.deepEqual(ghostSections, baseSections)
     assert.ok(ghostSections.some((s) => s.unclassified))
+  })
+
+  it("resolveActiveUnitId resolves owning unit from source+path when tabParam is missing or legacy", () => {
+    assert.equal(
+      resolveActiveUnitId("brand", "company:nextain-docs", "05. 마케팅/brand.md", fiveUnits),
+      "marketing",
+      "legacy tabParam=brand must resolve to owning unit 'marketing'",
+    )
+    assert.equal(
+      resolveActiveUnitId(null, "adk", "brand-marketing/tone.md", fiveUnits),
+      "marketing",
+      "missing tabParam must resolve to owning unit 'marketing'",
+    )
+    assert.equal(
+      resolveActiveUnitId("developer", "adk", "common/start.md", fiveUnits),
+      "base",
+      "legacy tabParam=developer must resolve to owning unit 'base'",
+    )
+    assert.equal(
+      resolveActiveUnitId("marketing", "adk", "common/start.md", fiveUnits),
+      "marketing",
+      "explicit valid unit id tabParam must be preserved",
+    )
+    assert.equal(
+      resolveActiveUnitId(null, null, null, fiveUnits),
+      "base",
+      "no tab/source/path falls back to first unit",
+    )
+    assert.equal(resolveActiveUnitId("marketing", "adk", "common/start.md", undefined), undefined)
+
+    // When units[0] is NOT the base/fallback unit, unclassified source+path must route to fallbackUnclassifiedUnitId
+    const deptFirstUnits = [
+      { id: "marketing", label: { ko: "마케팅", en: "Marketing" }, kind: "department" as const, docs: [{ source: "adk", path: "brand-marketing" }] },
+      { id: "base", label: { ko: "기본", en: "Base" }, kind: "base" as const, docs: [{ source: "adk", path: "common" }] },
+    ]
+    assert.equal(
+      resolveActiveUnitId("developer", "adk", "orphan/unclassified.md", deptFirstUnits),
+      "base",
+      "unclassified doc must route to fallbackUnclassifiedUnitId (base), not units[0]",
+    )
+    assert.equal(
+      resolveActiveUnitId(null, null, null, deptFirstUnits),
+      "marketing",
+      "absent source/path falls back to units[0]",
+    )
   })
 })

@@ -416,6 +416,28 @@ export function fallbackUnclassifiedUnitId(units: readonly PortalUnit[]): string
   return units[units.length - 1].id
 }
 
+export function resolveActiveUnitId(
+  tabParam: string | null | undefined,
+  sourceParam: string | null | undefined,
+  pathParam: string | null | undefined,
+  units: readonly PortalUnit[] | null | undefined,
+): string | undefined {
+  if (!units || units.length === 0) return undefined
+  if (tabParam && units.some((u) => u.id === tabParam)) {
+    return tabParam
+  }
+  if (sourceParam && pathParam) {
+    const matched = classifyDocByUnits(sourceParam, pathParam, units)
+    if (matched) return matched
+  }
+  if (sourceParam) {
+    const matchedRoot = classifyDocByUnits(sourceParam, "", units)
+    if (matchedRoot) return matchedRoot
+    return fallbackUnclassifiedUnitId(units)
+  }
+  return units[0].id
+}
+
 export function sectionsForUnitTab(
   sources: TabSourceItem[],
   units: readonly PortalUnit[] | null | undefined,

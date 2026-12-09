@@ -8,12 +8,14 @@ import {
   DOC_TAB_RULES,
   buildDynamicUnitTabs,
   inferTab,
+  resolveActiveUnitId,
   sectionsForUnitTab,
   type DocTab,
   type PortalUnit,
   type TabSection,
   type TabSourceItem,
 } from "../docs/tabs.ts"
+import { createBreadcrumbs } from "../docs/kinds.ts"
 import type { DocTreeNode } from "../docs/markdown.ts"
 import { useLocale, useT } from "../i18n/provider.tsx"
 import type { Locale } from "../i18n/types.ts"
@@ -246,6 +248,59 @@ export function findDeveloperDocsTarget(
     }
   }
   return null
+}
+
+function treeContainsFolder(tree: readonly PortalTreeNode[] | undefined, folderPath: string): boolean {
+  if (!folderPath) return true
+  let nodes = tree ?? []
+  for (const seg of folderPath.split("/").filter(Boolean)) {
+    const next = nodes.find((n) => (n.type === "directory" || n.type === "dir") && n.name === seg)
+    if (!next) return false
+    nodes = Array.isArray(next.children) ? next.children : []
+  }
+  return true
+}
+
+export function resolveWorkspaceFolderTarget(params: {
+  sourceId: string
+  folderPath: string
+  tabSources: TabSourceItem[]
+  units?: readonly PortalUnit[]
+  currentTab: string
+  locale: Locale
+}): {
+  tabId: string
+  drilldown: { sourceId: string; unclassified: boolean; path: string } | null
+} {
+  const { sourceId, folderPath, tabSources, units, currentTab, locale } = params
+  const cleanPath = folderPath.replace(/^\/+|\/+$/g, "")
+  const srcItem = tabSources.find((s) => s.id === sourceId)
+  const resolvedTab =
+    units && units.length > 0
+      ? (resolveActiveUnitId(null, sourceId, cleanPath, units) ?? currentTab)
+      : inferTab(sourceId, cleanPath, undefined, DOC_TAB_RULES, srcItem?.tab)
+  if (!cleanPath) {
+    return { tabId: resolvedTab, drilldown: null }
+  }
+  const allTabIds =
+    units && units.length > 0 ? units.map((u) => u.id) : (["common", "brand", "developer"] as const)
+  const candidateTabs: string[] = []
+  for (const id of [resolvedTab, currentTab, ...allTabIds]) {
+    if (id && !candidateTabs.includes(id)) candidateTabs.push(id)
+  }
+  for (const tabId of candidateTabs) {
+    const sections = sectionsForUnitTab(tabSources, units, tabId, locale)
+    const exactSec = sections.find(
+      (s) => s.sourceId === sourceId && treeContainsFolder(s.tree as unknown as PortalTreeNode[], cleanPath),
+    )
+    if (exactSec) {
+      return {
+        tabId,
+        drilldown: { sourceId, unclassified: exactSec.unclassified, path: cleanPath },
+      }
+    }
+  }
+  return { tabId: resolvedTab, drilldown: null }
 }
 
 function listFromTree(tree: PortalTreeNode[], folderPath: string): { folders: string[]; files: WorkspaceDocFile[] } {
@@ -1444,6 +1499,32 @@ export function WorkspaceDrawer({
     setSelectedDocKey(null)
   }, [])
 
+  const handleNavigateFolder = useCallback(
+    (src: string, folderPath: string, closeDoc: boolean) => {
+      setDocSearchQuery("")
+      if (closeDoc) {
+        setUserBrowsingList(true)
+        setSelectedDocKey(null)
+      }
+      if (hasTrees) {
+        const target = resolveWorkspaceFolderTarget({
+          sourceId: src,
+          folderPath,
+          tabSources,
+          units: docsState.units,
+          currentTab: activeDocTab,
+          locale,
+        })
+        setActiveDocTab(target.tabId)
+        setDrilldown(target.drilldown)
+        setDocsState((prev) => ({ ...prev, source: src, path: folderPath }))
+      } else {
+        void loadFolder(src, folderPath)
+      }
+    },
+    [hasTrees, tabSources, docsState.units, activeDocTab, locale, loadFolder],
+  )
+
   const selectedDocLabel = useMemo(() => {
     if (!selectedDocKey) return ""
     const stripped = selectedDocKey.replace(/^\/d\/[^/]+\//, "")
@@ -1657,23 +1738,72 @@ export function WorkspaceDrawer({
                 activeDrillSection.tree as unknown as PortalTreeNode[],
                 drilldown.path,
               )
+              const drillSourceLabel =
+                docsState.sources.find((s) => s.name === drilldown.sourceId)?.label ||
+                activeDrillSection.title ||
+                drilldown.sourceId
+              const drillCrumbs = createBreadcrumbs(drillSourceLabel, drilldown.path)
               return (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (drillParent) {
-                        setDrilldown({ ...drilldown, path: drillParent })
-                        setDocsState((prev) => ({ ...prev, source: drilldown.sourceId, path: drillParent }))
-                      } else {
-                        setDrilldown(null)
-                        setDocsState((prev) => ({ ...prev, source: drilldown.sourceId, path: "" }))
-                      }
-                    }}
-                    className="text-xs text-neutral-400 hover:text-white"
+                  <nav
+                    data-testid="workspace-docs-breadcrumb"
+                    aria-label={t("docs.folderPath")}
+                    className="flex items-center gap-1 flex-wrap text-xs text-neutral-400 pb-1 border-b border-neutral-800/70"
                   >
-                    ← ../{drillParent}
-                  </button>
+                    <button
+                      type="button"
+                      data-testid="workspace-docs-breadcrumb-up"
+                      aria-label={t("docs.goParentFolder")}
+                      title={t("docs.goParentFolder")}
+                      onClick={() => {
+                        if (drillParent) {
+                          setDrilldown({ ...drilldown, path: drillParent })
+                          setDocsState((prev) => ({ ...prev, source: drilldown.sourceId, path: drillParent }))
+                        } else {
+                          setDrilldown(null)
+                          setDocsState((prev) => ({ ...prev, source: drilldown.sourceId, path: "" }))
+                        }
+                      }}
+                      className="inline-flex items-center justify-center px-1.5 py-0.5 rounded border border-neutral-800 bg-neutral-900/70 hover:bg-neutral-800 text-neutral-300 hover:text-white transition-colors shrink-0"
+                    >
+                      <span aria-hidden="true">↑</span>
+                    </button>
+                    <ol className="flex items-center gap-1 flex-wrap min-w-0">
+                      {drillCrumbs.map((crumb, idx) => {
+                        const isLast = idx === drillCrumbs.length - 1
+                        return (
+                          <li key={`${idx}:${crumb.path || "root"}`} className="flex items-center gap-1 min-w-0 max-w-full">
+                            {isLast ? (
+                              <span aria-current="page" title={crumb.name} className="font-medium text-neutral-200 truncate">
+                                {crumb.name}
+                              </span>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  data-testid={`workspace-docs-crumb-${idx}`}
+                                  title={crumb.name}
+                                  onClick={() => {
+                                    if (crumb.path) {
+                                      setDrilldown({ ...drilldown, path: crumb.path })
+                                      setDocsState((prev) => ({ ...prev, source: drilldown.sourceId, path: crumb.path }))
+                                    } else {
+                                      setDrilldown(null)
+                                      setDocsState((prev) => ({ ...prev, source: drilldown.sourceId, path: "" }))
+                                    }
+                                  }}
+                                  className="hover:text-neutral-100 transition-colors truncate max-w-[10rem]"
+                                >
+                                  {crumb.name}
+                                </button>
+                                <span aria-hidden="true" className="text-neutral-600 shrink-0 select-none">/</span>
+                              </>
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ol>
+                  </nav>
                   {folders.length === 0 && files.length === 0 && (
                     <p className="text-xs text-neutral-500">{t("msg.wsDocsEmpty")}</p>
                   )}
@@ -1820,15 +1950,56 @@ export function WorkspaceDrawer({
         </>
       ) : (
         <>
-          {docsState.path && (
-            <button
-              type="button"
-              onClick={() => void loadFolder(docsState.source, parentPath)}
-              className="text-xs text-neutral-400 hover:text-white"
-            >
-              ← ../{parentPath}
-            </button>
-          )}
+          {docsState.path && (() => {
+            const flatSourceLabel =
+              docsState.sources.find((s) => s.name === docsState.source)?.label || docsState.source
+            const flatCrumbs = createBreadcrumbs(flatSourceLabel, docsState.path)
+            return (
+              <nav
+                data-testid="workspace-docs-breadcrumb"
+                aria-label={t("docs.folderPath")}
+                className="flex items-center gap-1 flex-wrap text-xs text-neutral-400 pb-1 border-b border-neutral-800/70"
+              >
+                <button
+                  type="button"
+                  data-testid="workspace-docs-breadcrumb-up"
+                  aria-label={t("docs.goParentFolder")}
+                  title={t("docs.goParentFolder")}
+                  onClick={() => void loadFolder(docsState.source, parentPath)}
+                  className="inline-flex items-center justify-center px-1.5 py-0.5 rounded border border-neutral-800 bg-neutral-900/70 hover:bg-neutral-800 text-neutral-300 hover:text-white transition-colors shrink-0"
+                >
+                  <span aria-hidden="true">↑</span>
+                </button>
+                <ol className="flex items-center gap-1 flex-wrap min-w-0">
+                  {flatCrumbs.map((crumb, idx) => {
+                    const isLast = idx === flatCrumbs.length - 1
+                    return (
+                      <li key={`${idx}:${crumb.path || "root"}`} className="flex items-center gap-1 min-w-0 max-w-full">
+                        {isLast ? (
+                          <span aria-current="page" title={crumb.name} className="font-medium text-neutral-200 truncate">
+                            {crumb.name}
+                          </span>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              data-testid={`workspace-docs-crumb-${idx}`}
+                              title={crumb.name}
+                              onClick={() => void loadFolder(docsState.source, crumb.path)}
+                              className="hover:text-neutral-100 transition-colors truncate max-w-[10rem]"
+                            >
+                              {crumb.name}
+                            </button>
+                            <span aria-hidden="true" className="text-neutral-600 shrink-0 select-none">/</span>
+                          </>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ol>
+              </nav>
+            )
+          })()}
           {docsStatus === "loading" && <p className="text-xs text-neutral-400">{t("msg.wsLoading")}</p>}
           {docsStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
           {docsStatus === "ready" && docsState.folders.length === 0 && docsState.files.length === 0 && (
@@ -2042,6 +2213,7 @@ export function WorkspaceDrawer({
                   docKey={selectedDocKey}
                   onClose={backToDocList}
                   onNavigateDoc={(nextKey) => setSelectedDocKey(nextKey)}
+                  onNavigateFolder={(src, folderPath) => handleNavigateFolder(src, folderPath, false)}
                   onQuoteToChat={onQuoteDocToChat}
                   fetchFn={fetchFn}
                   expanded={expanded}
@@ -2076,6 +2248,7 @@ export function WorkspaceDrawer({
                 docKey={selectedDocKey}
                 onClose={backToDocList}
                 onNavigateDoc={(nextKey) => setSelectedDocKey(nextKey)}
+                onNavigateFolder={(src, folderPath) => handleNavigateFolder(src, folderPath, true)}
                 onQuoteToChat={onQuoteDocToChat}
                 fetchFn={fetchFn}
                 expanded={expanded}
