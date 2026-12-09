@@ -172,6 +172,15 @@ export class PublishService {
     return { ok: true, enabled, slug, can_request_review: enabled && slug !== null && !source.readOnly }
   }
 
+  /** RBAC 사전 검사용 가벼운 조회: 출처·원고 검증 없이 설정의 source/path만 읽는다(오류 분류는 이후 서비스 호출이 맡는다). */
+  descriptorRef(slug: string): { source: string; path: string } | null {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return null
+    try {
+      const descriptor = this.store.json<PublishDescriptor>(`descriptors/${slug}.json`)
+      return descriptor && typeof descriptor.source === "string" && typeof descriptor.path === "string" ? { source: descriptor.source, path: descriptor.path } : null
+    } catch { return null }
+  }
+
   descriptor(slug: string, write = false): { descriptor: PublishDescriptor; source: ResolvedSource } {
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw new PublishError(404, "PUBLISH_NOT_FOUND", "게시 대상을 찾지 못했습니다")
     let descriptor: PublishDescriptor | null
