@@ -98,9 +98,12 @@ export const portalPublishRoutes: FastifyPluginCallback<PublishRouteOptions> = (
       throw new PublishError(404, "DOCUMENT_NOT_FOUND", "문서를 찾지 못했습니다")
     }
   }
-  const assertPublishSlugAllowed = (request: FastifyRequest, svc: PublishService, slug: string) => {
+  // 현재 설정의 경로와, 실제로 내주는 보관판(revisions)의 경로를 모두 검사한다.
+  // 설정이 없거나 깨져도 보관판 경로로 닫힌다. 판 경로도 못 얻으면 서비스가 이전처럼 404/403 으로 답한다.
+  const assertPublishSlugAllowed = (request: FastifyRequest, svc: PublishService, slug: string, revisions: unknown[] = []) => {
     const ref = svc.descriptorRef(slug)
     if (ref) assertPublishDocAllowed(request, ref.source, ref.path)
+    for (const archived of svc.archivedRefs(slug, revisions)) assertPublishDocAllowed(request, archived.source, archived.path)
   }
   const sendError = (request: FastifyRequest, reply: FastifyReply, error: any) => {
     if (error instanceof TeamContextError) {
@@ -278,13 +281,17 @@ export const portalPublishRoutes: FastifyPluginCallback<PublishRouteOptions> = (
     const res = await service.operationStatus(actor, params(request).operation_id)
     const opSlug = typeof (res as any)?.scope?.slug === "string" ? (res as any).scope.slug : ""
     if (opSlug) {
-      assertPublishSlugAllowed(request, service, opSlug)
+      assertPublishSlugAllowed(request, service, opSlug, [(res as any)?.result?.revision_id])
     }
     return res
   }))
   app.get("/:slug/status", (request, reply) => run(request, reply, false, (service, actor) => {
     assertPublishSlugAllowed(request, service, params(request).slug)
-    return service.status(actor, params(request).slug)
+    return service.status(actor, params(request).slug).then((res) => {
+      // 설정이 없어도 내주는 승인판·현재판의 경로로 닫는다(status 는 승인 이력이 있으면 설정 없이도 200).
+      assertPublishSlugAllowed(request, service, params(request).slug, [(res as any).approved_revision_id, (res as any).revision_id])
+      return res
+    })
   }))
   app.post("/:slug/request-review", (request, reply) => run(request, reply, true, (service, actor) => {
     assertPublishSlugAllowed(request, service, params(request).slug)
@@ -300,12 +307,12 @@ export const portalPublishRoutes: FastifyPluginCallback<PublishRouteOptions> = (
     return service.approve(actor, params(request).slug, key(request), body(request, ["review_id", "revision_id", "saved_revision", "preview_hash"]))
   }, true))
   app.get("/:slug/revisions/:revision_id", (request, reply) => run(request, reply, false, (service) => {
-    assertPublishSlugAllowed(request, service, params(request).slug)
+    assertPublishSlugAllowed(request, service, params(request).slug, [params(request).revision_id])
     return service.approvedRevision(params(request).slug, params(request).revision_id)
   }))
   app.get("/:slug/revisions/:revision_id/assets/:asset_hash", (request, reply) => run(request, reply, false, async (service) => {
     const { slug, revision_id, asset_hash } = params(request)
-    assertPublishSlugAllowed(request, service, slug)
+    assertPublishSlugAllowed(request, service, slug, [revision_id])
     const { bytes, format } = await service.asset(slug, revision_id, asset_hash)
     reply.type(format === "jpg" ? "image/jpeg" : `image/${format}`).header("X-Content-Type-Options", "nosniff")
     return bytes
