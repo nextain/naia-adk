@@ -103,6 +103,46 @@ describe("Decision fullDetail (untruncated approval text + attachments)", () => 
     ])
   })
 
+  it("keeps each scope's items and attachments isolated across teams (no cross-team leakage)", async () => {
+    const TEAM_BODY = LONG_BODY.replace("PLAN-AAAAAA STEP-BBBBBB", "PLAN-TEAM01 STEP-TEAM02").replace(
+      "1. 제목: [메일 발송] 고객 안내문 발송",
+      "1. 제목: [팀 메일] 팀 안내문 발송",
+    )
+    const store = new MessengerStore(dbPath)
+    let publicId: string
+    let teamId: string
+    try {
+      const pub = store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, LONG_BODY)
+      publicId = pub.id
+      seedAttachment(store, publicId, { id: "att-public-1", name: "공개.pdf", mime: "application/pdf", size: 111 })
+      const teamCh = store.createChannel({ name: "업무-요청" }, { id: "alpha", kind: "agent" }, "team-a")
+      const team = store.createMessage(teamCh.id, { id: "alpha", kind: "agent" }, TEAM_BODY)
+      teamId = team.id
+      seedAttachment(store, teamId, { id: "att-team-1", name: "팀.pdf", mime: "application/pdf", size: 222 })
+    } finally {
+      store.close()
+    }
+
+    const teamSnap = await collectDecisions(tempRoot, { dbPath, teamSlug: "team-a" })
+    const teamItem = teamSnap.pending.find((i) => i.id === `approval:${teamId}`)
+    expect(teamItem).toBeTruthy()
+    expect(teamItem!.fullDetail).toBe(TEAM_BODY.trim())
+    expect(teamItem!.attachments).toEqual([{ id: "att-team-1", name: "팀.pdf", mime: "application/pdf", size: 222 }])
+    expect(teamSnap.pending.some((i) => i.id === `approval:${publicId}`)).toBe(false)
+    for (const item of [...teamSnap.pending, ...teamSnap.history]) {
+      for (const att of item.attachments ?? []) expect(att.id).not.toBe("att-public-1")
+    }
+
+    const publicSnap = await collectDecisions(tempRoot, { dbPath })
+    const publicItem = publicSnap.pending.find((i) => i.id === `approval:${publicId}`)
+    expect(publicItem).toBeTruthy()
+    expect(publicItem!.attachments).toEqual([{ id: "att-public-1", name: "공개.pdf", mime: "application/pdf", size: 111 }])
+    expect(publicSnap.pending.some((i) => i.id === `approval:${teamId}`)).toBe(false)
+    for (const item of [...publicSnap.pending, ...publicSnap.history]) {
+      for (const att of item.attachments ?? []) expect(att.id).not.toBe("att-team-1")
+    }
+  })
+
   it("approval:* exposes the request message messenger attachments", async () => {
     const store = new MessengerStore(dbPath)
     let messageId: string
