@@ -278,8 +278,8 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 				}
 				continue;
 			}
-			if (head === "uv") {
-				let inRun = false;
+			if (head === "uv" || head === "uvx") {
+				let inRun = head === "uvx";
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];
 					if (fl === "--") break;
@@ -287,7 +287,7 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 					if (fl.startsWith("--directory=")) { clauseDir = joinDir(clauseDir, fl.slice("--directory=".length)); continue; }
 					if (!inRun && fl === "run") { inRun = true; continue; }
 					if (!fl.startsWith("-")) break;
-					if (/^(?:--project|--config-file|--cache-dir|--python-preference|--python-fetch|--color|--allow-insecure-host|-p|--python|--with|--with-editable|--with-requirements|--from|--env-file|--group|--extra|--index|--default-index|--extra-index-url|--find-links|-f|--index-url|-i|--index-strategy|--keyring-provider|--resolution|--prerelease|--fork-strategy|--exclude-newer|--config-setting|-C|--only-group|--no-group|--package|--refresh-package|--reinstall-package|--upgrade-package|-P|--no-build-package|--no-binary-package|--link-mode|-m|--module|--script|--gui-script)$/.test(fl) && k + 1 < tokens.length) {
+					if (/^(?:--project|--config-file|--cache-dir|--python-preference|--python-fetch|--color|--allow-insecure-host|-p|--python|--with|--with-editable|--with-requirements|--from|--constraints|-c|--overrides|--build-constraints|-b|--env-file|--group|--extra|--index|--default-index|--extra-index-url|--find-links|-f|--index-url|-i|--index-strategy|--keyring-provider|--resolution|--prerelease|--fork-strategy|--exclude-newer|--exclude-newer-package|--config-setting|--config-settings-package|-C|--only-group|--no-group|--package|--refresh-package|--reinstall-package|--upgrade-package|-P|--no-build-package|--no-binary-package|--link-mode|-m|--module|--script|--gui-script)$/.test(fl) && k + 1 < tokens.length) {
 						k++;
 						continue;
 					}

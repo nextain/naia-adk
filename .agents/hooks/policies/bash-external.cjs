@@ -156,8 +156,8 @@ function extractClauseWrapperChdirs(toks) {
 				if (fl === "run") continue;
 				if (!fl.startsWith("-")) break;
 			}
-		} else if (h === "uv") {
-			let inRun = false;
+		} else if (h === "uv" || h === "uvx") {
+			let inRun = h === "uvx";
 			for (let k = idx + 1; k < toks.length; k++) {
 				const fl = toks[k];
 				if (fl === "--") break;
@@ -165,7 +165,7 @@ function extractClauseWrapperChdirs(toks) {
 				if (fl.startsWith("--directory=")) { dirs.push(fl.slice("--directory=".length)); continue; }
 				if (!inRun && fl === "run") { inRun = true; continue; }
 				if (!fl.startsWith("-")) break;
-				if (/^(?:--project|--config-file|--cache-dir|--python-preference|--python-fetch|--color|--allow-insecure-host|-p|--python|--with|--with-editable|--with-requirements|--from|--env-file|--group|--extra|--index|--default-index|--extra-index-url|--find-links|-f|--index-url|-i|--index-strategy|--keyring-provider|--resolution|--prerelease|--fork-strategy|--exclude-newer|--config-setting|-C|--only-group|--no-group|--package|--refresh-package|--reinstall-package|--upgrade-package|-P|--no-build-package|--no-binary-package|--link-mode|-m|--module|--script|--gui-script)$/.test(fl) && k + 1 < toks.length) {
+				if (/^(?:--project|--config-file|--cache-dir|--python-preference|--python-fetch|--color|--allow-insecure-host|-p|--python|--with|--with-editable|--with-requirements|--from|--constraints|-c|--overrides|--build-constraints|-b|--env-file|--group|--extra|--index|--default-index|--extra-index-url|--find-links|-f|--index-url|-i|--index-strategy|--keyring-provider|--resolution|--prerelease|--fork-strategy|--exclude-newer|--exclude-newer-package|--config-setting|--config-settings-package|-C|--only-group|--no-group|--package|--refresh-package|--reinstall-package|--upgrade-package|-P|--no-build-package|--no-binary-package|--link-mode|-m|--module|--script|--gui-script)$/.test(fl) && k + 1 < toks.length) {
 					k++;
 					continue;
 				}
@@ -199,7 +199,7 @@ function collectAllClauses(command, baseCwd = "") {
 			const clauseRubyEnv = deriveChildRubyEnvState(toks, toks.length, rubyEnvState);
 			const visit = (subSrc, subDepth, subChdirs) => visitImpl(subSrc, subDepth, subChdirs, clauseRubyEnv);
 			const firstHead = path.basename(toks[0] || "").toLowerCase();
-			if (depth > 0 && (firstHead === "cd" || firstHead === "pushd")) {
+			if (firstHead === "cd" || firstHead === "pushd") {
 				let target = "";
 				for (let k = 1; k < toks.length; k++) {
 					if (toks[k] === "--") { target = toks[k + 1] || ""; break; }
@@ -208,8 +208,9 @@ function collectAllClauses(command, baseCwd = "") {
 					break;
 				}
 				if (firstHead === "pushd") localDirStack.push([...localChdirs]);
-				if (target) localChdirs = [...localChdirs, target];
-			} else if (depth > 0 && firstHead === "popd" && localDirStack.length > 0) {
+				const cdTarget = target || (firstHead === "cd" ? os.homedir() : "");
+				if (cdTarget) localChdirs = [...localChdirs, cdTarget];
+			} else if (firstHead === "popd" && localDirStack.length > 0) {
 				localChdirs = localDirStack.pop();
 			}
 			let clauseChdirs = [...localChdirs, ...extractClauseWrapperChdirs(toks)];
@@ -1465,6 +1466,7 @@ function catastrophicDelete(command, data) {
 		}
 		return base;
 	};
+	const baseDir = currentDir;
 	for (const tokens of collectAllClauses(command, initCwd || process.cwd())) {
 		if (tokens[0] === "<depth-exceeded>") {
 			return { reason: "[Harness] 명령 중첩 깊이가 한도(depth > 4)를 초과하여 안전을 위해 차단합니다." };
@@ -1487,7 +1489,7 @@ function catastrophicDelete(command, data) {
 			if (dirStack.length > 0) currentDir = dirStack.pop();
 			continue;
 		}
-		let effectiveDir = currentDir;
+		let effectiveDir = Array.isArray(tokens.inheritedChdirs) ? baseDir : currentDir;
 		if (Array.isArray(tokens.inheritedChdirs)) {
 			for (const ch of tokens.inheritedChdirs) {
 				effectiveDir = applyDirTarget(effectiveDir, ch);

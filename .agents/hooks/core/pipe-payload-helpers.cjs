@@ -865,20 +865,23 @@ function unwrapPipeStageTokens(tokens) {
 			if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
 			break;
 		}
-		if (head === "uv") {
+		if (head === "uv" || head === "uvx") {
 			let i = 1;
-			while (i < cur.length && cur[i].startsWith("-")) {
-				const tk = cur[i];
-				if (tk === "--") { i++; break; }
-				if (/^(?:--directory|--project|--config-file|--cache-dir|--python-preference|--python-fetch|--color|--allow-insecure-host)$/.test(tk) && i + 1 < cur.length) i += 2;
-				else i++;
-			}
-			if (i < cur.length && cur[i] === "run") {
-				i++;
-				let synthesized = null;
+			if (head === "uv") {
 				while (i < cur.length && cur[i].startsWith("-")) {
 					const tk = cur[i];
 					if (tk === "--") { i++; break; }
+					if (/^(?:--directory|--project|--config-file|--cache-dir|--python-preference|--python-fetch|--color|--allow-insecure-host)$/.test(tk) && i + 1 < cur.length) i += 2;
+					else i++;
+				}
+				if (i >= cur.length || cur[i] !== "run") break;
+				i++;
+			}
+			let synthesized = null;
+			while (i < cur.length && cur[i].startsWith("-")) {
+				const tk = cur[i];
+				if (tk === "--") { i++; break; }
+				if (head === "uv") {
 					if ((tk === "--script" || tk === "--gui-script") && i + 1 < cur.length) {
 						synthesized = ["python3", cur[i + 1], ...cur.slice(i + 2)];
 						break;
@@ -899,15 +902,15 @@ function unwrapPipeStageTokens(tokens) {
 						synthesized = ["python3", "-m", tk.slice(2), ...cur.slice(i + 1)];
 						break;
 					}
-					if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--directory|--project|--env-file|--group|--extra|--index|--default-index|--extra-index-url|--find-links|-f|--index-url|-i|--index-strategy|--keyring-provider|--resolution|--prerelease|--fork-strategy|--exclude-newer|--config-setting|-C|--only-group|--no-group|--package|--refresh-package|--reinstall-package|--upgrade-package|-P|--no-build-package|--no-binary-package|--cache-dir|--config-file|--color|--allow-insecure-host|--python-preference|--python-fetch|--link-mode)$/.test(tk) && i + 1 < cur.length) i += 2;
-					else i++;
 				}
-				if (synthesized) { cur = synthesized; continue; }
-				if (i < cur.length) {
-					if (/\.pyw?$/i.test(cur[i])) { cur = ["python3", ...cur.slice(i)]; continue; }
-					cur = sliceWithMeta(cur, i);
-					continue;
-				}
+				if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--constraints|-c|--overrides|--build-constraints|-b|--directory|--project|--env-file|--group|--extra|--index|--default-index|--extra-index-url|--find-links|-f|--index-url|-i|--index-strategy|--keyring-provider|--resolution|--prerelease|--fork-strategy|--exclude-newer|--exclude-newer-package|--config-setting|--config-settings-package|-C|--only-group|--no-group|--package|--refresh-package|--reinstall-package|--upgrade-package|-P|--no-build-package|--no-binary-package|--cache-dir|--config-file|--color|--allow-insecure-host|--python-preference|--python-fetch|--link-mode)$/.test(tk) && i + 1 < cur.length) i += 2;
+				else i++;
+			}
+			if (synthesized) { cur = synthesized; continue; }
+			if (i < cur.length) {
+				if (head === "uv" && /\.pyw?$/i.test(cur[i])) { cur = ["python3", ...cur.slice(i)]; continue; }
+				cur = sliceWithMeta(cur, i);
+				continue;
 			}
 			break;
 		}
@@ -1522,22 +1525,86 @@ function skipRubyCharOrGlobal(src, idx) {
 	return -1;
 }
 
+function stripTrailingJsComments(text) {
+	let s = String(text || "").trimEnd();
+	while (s) {
+		const prev = s;
+		if (s.endsWith("*/")) {
+			const open = s.lastIndexOf("/*");
+			if (open >= 0) {
+				s = s.slice(0, open).trimEnd();
+				continue;
+			}
+		}
+		const lineStart = Math.max(s.lastIndexOf("\n"), s.lastIndexOf("\r")) + 1;
+		const line = s.slice(lineStart);
+		let lineCommentPos = -1;
+		let lq = "";
+		for (let k = 0; k < line.length; k++) {
+			const ch = line[k];
+			if (lq) {
+				if (ch === "\\" && k + 1 < line.length) { k++; continue; }
+				if (ch === lq) lq = "";
+				continue;
+			}
+			if (ch === "'" || ch === '"' || ch === "`") { lq = ch; continue; }
+			if (ch === "/" && line[k + 1] === "*") {
+				const endB = line.indexOf("*/", k + 2);
+				if (endB < 0) break;
+				k = endB + 1;
+				continue;
+			}
+			if (ch === "/" && line[k + 1] === "/") {
+				lineCommentPos = k;
+				break;
+			}
+		}
+		if (lineCommentPos >= 0) {
+			s = s.slice(0, lineStart + lineCommentPos).trimEnd();
+			continue;
+		}
+		if (s === prev) break;
+	}
+	return s;
+}
+
+function stripTrailingJsSameLineComments(text) {
+	let s = String(text || "").replace(/[ \t\f\v]+$/, "");
+	let sawNewline = false;
+	while (s.endsWith("*/")) {
+		const open = s.lastIndexOf("/*");
+		if (open < 0) break;
+		if (/[\n\r]/.test(s.slice(open + 2, s.length - 2))) sawNewline = true;
+		s = s.slice(0, open).replace(/[ \t\f\v]+$/, "");
+	}
+	return { text: s, sawNewline };
+}
+
+function endsWithJsControlKeyword(text) {
+	const cleaned = stripTrailingJsComments(text);
+	const m = cleaned.match(/(?:^|[^A-Za-z0-9_$])(if|while|for|with)$/);
+	if (!m) return false;
+	const beforeKw = stripTrailingJsComments(cleaned.slice(0, cleaned.length - m[1].length));
+	return !beforeKw.endsWith(".");
+}
+
 function endsWithJsRegexKeyword(text, includeBreakContinue = false) {
+	const cleaned = stripTrailingJsComments(text);
 	const re = includeBreakContinue
 		? /(?:^|[^A-Za-z0-9_$])(return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/
 		: /(?:^|[^A-Za-z0-9_$])(return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default)$/;
-	const m = text.match(re);
+	const m = cleaned.match(re);
 	if (!m) return false;
-	const beforeKw = text.slice(0, text.length - m[1].length).trimEnd();
+	const beforeKw = stripTrailingJsComments(cleaned.slice(0, cleaned.length - m[1].length));
 	return !beforeKw.endsWith(".");
 }
 
 function classifyJsRegexPrev(prevText) {
 	const raw = String(prevText || "");
-	const t = raw.replace(/[ \t\f\v]+$/, "");
+	const { text: t, sawNewline } = stripTrailingJsSameLineComments(raw);
 	if (!t) return "yes";
-	if (/[\n\r]$/.test(t)) {
-		const before = t.trimEnd();
+	if (sawNewline || /[\n\r]$/.test(t)) {
+		const before = stripTrailingJsComments(t);
 		if (!before) return "yes";
 		if (/(?:\+\+|--)$/.test(before)) return "nl_after_expr";
 		if (/[=([{},;:!&|?+\-*%^~<>]$/.test(before)) return "yes";
@@ -1551,7 +1618,7 @@ function classifyJsRegexPrev(prevText) {
 					if (--depth === 0) break;
 				}
 			}
-			if (depth === 0 && i > 0 && /(?:^|[^A-Za-z0-9_$])(?:if|while|for|with)$/.test(before.slice(0, i).trimEnd())) {
+			if (depth === 0 && i > 0 && endsWithJsControlKeyword(before.slice(0, i))) {
 				return "yes";
 			}
 		}
@@ -1569,8 +1636,7 @@ function classifyJsRegexPrev(prevText) {
 			}
 		}
 		if (depth === 0 && i > 0) {
-			const beforeParen = t.slice(0, i).trimEnd();
-			if (/(?:^|[^A-Za-z0-9_$])(?:if|while|for|with)$/.test(beforeParen)) return "yes";
+			if (endsWithJsControlKeyword(t.slice(0, i))) return "yes";
 		}
 		return "no";
 	}
@@ -1788,6 +1854,7 @@ function stripScriptComments(srcStr, opts = {}) {
 	const s = String(srcStr || "");
 	const isHashCommentLang = Boolean(opts.isHashCommentLang);
 	const isRuby = Boolean(opts.isRuby);
+	const isPython = opts.isPython !== undefined ? Boolean(opts.isPython) : (isHashCommentLang && !isRuby);
 	const stripJsComments = opts.stripJsComments !== undefined ? Boolean(opts.stripJsComments) : !isHashCommentLang;
 	let res = "";
 	let qc = "";
@@ -1834,6 +1901,31 @@ function stripScriptComments(srcStr, opts = {}) {
 				ci = re.end;
 				continue;
 			}
+		}
+		if (isPython && (ch === "'" || ch === '"') && s.slice(ci, ci + 3) === ch.repeat(3)) {
+			const delim = ch.repeat(3);
+			res += ch;
+			ci += 3;
+			while (ci < s.length) {
+				const c = s[ci];
+				if (c === "\\" && ci + 1 < s.length) {
+					res += "\\" + s[ci + 1];
+					ci += 2;
+					continue;
+				}
+				if (s.slice(ci, ci + 3) === delim) {
+					ci += 2;
+					break;
+				}
+				if (c === ch) {
+					res += "\\" + ch;
+				} else {
+					res += c;
+				}
+				ci++;
+			}
+			res += ch;
+			continue;
 		}
 		if (ch === "'" || ch === '"' || ch === "`") { qc = ch; res += ch; continue; }
 		if (isHashCommentLang && ch === "#") {
@@ -2195,10 +2287,72 @@ function deriveChildRubyEnvState(tokens, limitIdx, state) {
 	for (let m = 0; m < lim; m++) {
 		const tok = String(tokens[m] || "");
 		if (!tok) continue;
-		if (tok === "{" || tok === "}" || tok === "!" || tok === "time" || tok === "command" || tok === "exec" || tok === "nohup" || tok === "setsid") {
+		if (tok === "{" || tok === "}" || tok === "!" || tok === "nohup") {
 			continue;
 		}
 		const base = path.basename(tok).toLowerCase();
+		if (base === "command") {
+			while (m + 1 < lim && String(tokens[m + 1] || "").startsWith("-")) {
+				const fl = String(tokens[++m] || "");
+				if (fl === "--") break;
+			}
+			continue;
+		}
+		if (base === "exec") {
+			while (m + 1 < lim && String(tokens[m + 1] || "").startsWith("-")) {
+				const fl = String(tokens[++m] || "");
+				if (fl === "--") break;
+				if (fl === "-a" && m + 1 < lim) m++;
+			}
+			continue;
+		}
+		if (base === "time") {
+			while (m + 1 < lim && String(tokens[m + 1] || "").startsWith("-")) {
+				const fl = String(tokens[++m] || "");
+				if (fl === "--") break;
+				if (/^(?:-f|--format|-o|--output)$/.test(fl) && m + 1 < lim) m++;
+			}
+			continue;
+		}
+		if (base === "setsid") {
+			while (m + 1 < lim && String(tokens[m + 1] || "").startsWith("-")) {
+				const fl = String(tokens[++m] || "");
+				if (fl === "--") break;
+			}
+			continue;
+		}
+		if (base === "chrt") {
+			let chrtPid = false;
+			while (m + 1 < lim && String(tokens[m + 1] || "").startsWith("-")) {
+				const fl = String(tokens[++m] || "");
+				if (fl === "--") break;
+				if (fl === "-p" || fl === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(fl)) chrtPid = true;
+				if (/^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline)$/.test(fl) && m + 1 < lim) m++;
+			}
+			if (!chrtPid && m + 1 < lim) m++; // skip priority operand
+			continue;
+		}
+		if (base === "ionice") {
+			while (m + 1 < lim && String(tokens[m + 1] || "").startsWith("-")) {
+				const fl = String(tokens[++m] || "");
+				if (fl === "--") break;
+				if (/^(?:-c|-n|-p|-P|-u|--class|--classdata|--pid|--pgid|--uid)$/.test(fl) && m + 1 < lim) m++;
+			}
+			continue;
+		}
+		if (base === "taskset") {
+			let hasCpuList = false;
+			let pidMode = false;
+			while (m + 1 < lim && String(tokens[m + 1] || "").startsWith("-")) {
+				const fl = String(tokens[++m] || "");
+				if (fl === "--") break;
+				if (fl === "-p" || fl === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(fl)) pidMode = true;
+				if ((fl === "-c" || fl === "--cpu-list") && m + 1 < lim) { hasCpuList = true; m++; continue; }
+				if (fl.startsWith("--cpu-list=")) { hasCpuList = true; continue; }
+			}
+			if (!pidMode && !hasCpuList && m + 1 < lim) m++; // skip CPU mask operand
+			continue;
+		}
 		if (base === "timeout") {
 			while (m + 1 < lim && String(tokens[m + 1] || "").startsWith("-")) {
 				const fl = String(tokens[++m] || "");
@@ -2309,20 +2463,19 @@ function updateShellRubyEnv(tokens, state) {
 	}
 	if (first === "export" || first === "declare" || first === "typeset") {
 		const isExportBuiltIn = first === "export" || tokens.slice(1).some((t) => /^-(?!-)[A-Za-z]*x[A-Za-z]*$/.test(String(t || "")));
-		if (!isExportBuiltIn) return false;
 		for (let k = 1; k < tokens.length; k++) {
 			const arg = String(tokens[k] || "");
-			if (arg === "--" || arg.startsWith("-")) continue;
+			if (arg === "--" || arg.startsWith("-") || arg.startsWith("+")) continue;
 			const m = arg.match(/^([A-Za-z_][A-Za-z0-9_]*)(\+?=)([\s\S]*)$/);
 			if (m) {
 				const [, name, op, val] = m;
 				if (name === "RUBYLIB" || name === "RUBYOPT") {
 					const nextVal = op === "+=" ? (state.local[name] || "") + val : val;
 					state.local[name] = nextVal;
-					state.exported[name] = nextVal;
-					state.exportedKeys.add(name);
+					if (isExportBuiltIn || state.allExport) state.exportedKeys.add(name);
+					if (state.exportedKeys.has(name)) state.exported[name] = nextVal;
 				}
-			} else if (arg === "RUBYLIB" || arg === "RUBYOPT") {
+			} else if (isExportBuiltIn && (arg === "RUBYLIB" || arg === "RUBYOPT")) {
 				state.exported[arg] = state.local[arg] || "";
 				state.exportedKeys.add(arg);
 			}

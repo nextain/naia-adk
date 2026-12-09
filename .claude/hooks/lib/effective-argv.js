@@ -337,17 +337,19 @@ function sourceFile(word, dir, root, dirKnown = true, shellPath = process.env.PA
 }
 
 const MULTICALL_BINARIES = ["busybox", "toybox"];
-const ARGV_WRAPPERS = new Set(["sudo", "doas", "nohup", "time", "env", "exec", "command", "stdbuf", "nice", "ionice", "setsid", "chronic", "caffeinate", "systemd-run", "xargs", "timeout", "flock", "unbuffer", "builtin", "taskset", "daemonize", "start-stop-daemon", "uv", "poetry", "pipenv", "npx", "bunx", "pnpx", "pnpm", "yarn", "npm", ...MULTICALL_BINARIES]);
+const ARGV_WRAPPERS = new Set(["sudo", "doas", "nohup", "time", "env", "exec", "command", "stdbuf", "nice", "ionice", "setsid", "chronic", "caffeinate", "systemd-run", "xargs", "timeout", "flock", "unbuffer", "builtin", "taskset", "chrt", "daemonize", "start-stop-daemon", "uv", "uvx", "poetry", "pipenv", "npx", "bunx", "pnpx", "pnpm", "yarn", "npm", ...MULTICALL_BINARIES]);
 const UV_GLOBAL_VALUE_OPTS = new Set([
 	"--directory", "--project", "--cache-dir", "--python-preference", "--python-fetch",
 	"--config-file", "--color", "--allow-insecure-host",
 ]);
 const UV_RUN_VALUE_OPTS = new Set([
-	"--from", "--with", "--with-editable", "--with-requirements", "--python", "-p",
+	"--from", "--with", "--with-editable", "--with-requirements", "--constraints", "-c",
+	"--overrides", "--build-constraints", "-b", "--python", "-p",
 	"--directory", "--project", "--index", "--default-index", "--extra-index-url",
 	"--find-links", "-f", "--env-file", "--index-url", "-i", "--index-strategy",
 	"--keyring-provider", "--resolution", "--prerelease", "--fork-strategy",
-	"--exclude-newer", "--config-setting", "-C", "--extra", "--group", "--only-group",
+	"--exclude-newer", "--exclude-newer-package", "--config-setting", "--config-settings-package",
+	"-C", "--extra", "--group", "--only-group",
 	"--no-group", "--package", "--refresh-package", "--reinstall-package",
 	"--upgrade-package", "-P", "--no-build-package", "--no-binary-package",
 	"--cache-dir", "--config-file", "--color", "--allow-insecure-host",
@@ -358,35 +360,37 @@ const POETRY_VALUE_OPTS = new Set(["-C", "--directory", "-P", "--project"]);
 function peelUvOrPoetryRun(head, args) {
 	let idx = 0;
 	const chdirs = [];
-	const globalValOpts = head === "uv" ? UV_GLOBAL_VALUE_OPTS : POETRY_VALUE_OPTS;
-	const runValOpts = head === "uv" ? UV_RUN_VALUE_OPTS : POETRY_VALUE_OPTS;
-	while (idx < args.length) {
-		const tok = String(args[idx] || "");
-		if (tok === "--") return null;
-		if (!tok.startsWith("-")) break;
-		if ((tok === "--directory" || (head === "poetry" && tok === "-C")) && idx + 1 < args.length) {
-			chdirs.push(String(args[idx + 1]));
-			idx += 2;
-			continue;
-		}
-		if (tok.startsWith("--directory=")) {
-			chdirs.push(tok.slice("--directory=".length));
+	const globalValOpts = (head === "uv" || head === "uvx") ? UV_GLOBAL_VALUE_OPTS : POETRY_VALUE_OPTS;
+	const runValOpts = (head === "uv" || head === "uvx") ? UV_RUN_VALUE_OPTS : POETRY_VALUE_OPTS;
+	if (head !== "uvx") {
+		while (idx < args.length) {
+			const tok = String(args[idx] || "");
+			if (tok === "--") return null;
+			if (!tok.startsWith("-")) break;
+			if ((tok === "--directory" || (head === "poetry" && tok === "-C")) && idx + 1 < args.length) {
+				chdirs.push(String(args[idx + 1]));
+				idx += 2;
+				continue;
+			}
+			if (tok.startsWith("--directory=")) {
+				chdirs.push(tok.slice("--directory=".length));
+				idx += 1;
+				continue;
+			}
+			if (head === "poetry" && tok.startsWith("-C") && tok.length > 2) {
+				chdirs.push(tok.slice(2));
+				idx += 1;
+				continue;
+			}
+			if (globalValOpts.has(tok) && idx + 1 < args.length) {
+				idx += 2;
+				continue;
+			}
 			idx += 1;
-			continue;
 		}
-		if (head === "poetry" && tok.startsWith("-C") && tok.length > 2) {
-			chdirs.push(tok.slice(2));
-			idx += 1;
-			continue;
-		}
-		if (globalValOpts.has(tok) && idx + 1 < args.length) {
-			idx += 2;
-			continue;
-		}
+		if (idx >= args.length || String(args[idx] || "") !== "run") return null;
 		idx += 1;
 	}
-	if (idx >= args.length || String(args[idx] || "") !== "run") return null;
-	idx += 1;
 	while (idx < args.length) {
 		const tok = String(args[idx] || "");
 		if (tok === "--") { idx += 1; break; }
@@ -432,7 +436,8 @@ function peelUvOrPoetryRun(head, args) {
 		idx += 1;
 	}
 	const rest = sliceTokens(args, idx);
-	if (head === "uv" && rest.length > 0 && /\.pyw?$/i.test(String(rest[0] || ""))) {
+	if (rest.length === 0) return null;
+	if (head === "uv" && /\.pyw?$/i.test(String(rest[0] || ""))) {
 		return { rest: ["python3", ...rest], chdirs };
 	}
 	return { rest, chdirs };
@@ -717,6 +722,8 @@ const VALUE_OPTS = {
 	stdbuf: /^(?:-i|-o|-e)$/,
 	xargs: /^(?:-I|-L|-n|-P|-d|-s|-a|-E|--max-args|--max-procs|--delimiter|--arg-file)$/,
 	env: /^(?:-u|--unset|-C|--chdir)$/,
+	exec: /^-a$/,
+	chrt: /^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline)$/,
 	daemonize: /^(?:-c|-e|-o|-p|-l|-u|-E|-a)$/,
 	"start-stop-daemon": /^(?:-x|--exec|-a|--startas|-p|--pidfile|-u|--user|-g|--group|-c|--chuid|-r|--chroot|-d|--chdir|-n|--name|-s|--signal|-R|--retry|-k|--umask|-N|--nicelevel|-P|--procsched|-I|--iosched|-O|--output)$/,
 };
@@ -908,7 +915,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		if (ASSIGN.test(t[0])) { assigns.push(t[0]); t = sliceTokens(t, 1); continue; }
 		const w = path.basename(t[0]);
 		if (!ARGV_WRAPPERS.has(w)) break;
-		if (w === "uv" || w === "poetry") {
+		if (w === "uv" || w === "uvx" || w === "poetry") {
 			const peeled = peelUvOrPoetryRun(w, sliceTokens(t, 1));
 			if (!peeled) break;
 			envChdirs.push(...peeled.chdirs);
@@ -925,9 +932,13 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		t = sliceTokens(t, 1);
 		let tasksetCpuList = false;
 		let tasksetPidMode = false;
+		let chrtPidMode = false;
 		while (t.length && t[0].startsWith("-")) {
 			if (t[0] === "--") { t = sliceTokens(t, 1); break; }
 			if (w === "command" && /^-[a-zA-Z]*[vV]/.test(t[0])) return out; // command -v 는 찾기만 하고 실행하지 않는다
+			if (w === "chrt" && (t[0] === "-p" || t[0] === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(t[0]))) {
+				chrtPidMode = true;
+			}
 			if (w === "taskset") {
 				if (t[0] === "-p" || t[0] === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(t[0])) {
 					tasksetPidMode = true;
@@ -1146,6 +1157,10 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		// timeout's first positional argument is always DURATION. It may be a variable or
 		// another non-numeric value; treating it as argv[0] hides the real command.
 		if (w === "timeout" && t.length) t = sliceTokens(t, 1);
+		if (w === "chrt") {
+			if (chrtPidMode) return out;
+			if (t.length) t = sliceTokens(t, 1); // positional priority
+		}
 		if (w === "taskset") {
 			if (tasksetPidMode) return out;
 			if (!tasksetCpuList && t.length) t = sliceTokens(t, 1); // positional hex CPU mask
@@ -3204,20 +3219,81 @@ function eaSkipRubyCharOrGlobal(src, idx) {
 	}
 	return -1;
 }
+function eaStripTrailingJsComments(text) {
+	let s = String(text || "").trimEnd();
+	while (s) {
+		const prev = s;
+		if (s.endsWith("*/")) {
+			const open = s.lastIndexOf("/*");
+			if (open >= 0) {
+				s = s.slice(0, open).trimEnd();
+				continue;
+			}
+		}
+		const lineStart = Math.max(s.lastIndexOf("\n"), s.lastIndexOf("\r")) + 1;
+		const line = s.slice(lineStart);
+		let lineCommentPos = -1;
+		let lq = "";
+		for (let k = 0; k < line.length; k++) {
+			const ch = line[k];
+			if (lq) {
+				if (ch === "\\" && k + 1 < line.length) { k++; continue; }
+				if (ch === lq) lq = "";
+				continue;
+			}
+			if (ch === "'" || ch === '"' || ch === "`") { lq = ch; continue; }
+			if (ch === "/" && line[k + 1] === "*") {
+				const endB = line.indexOf("*/", k + 2);
+				if (endB < 0) break;
+				k = endB + 1;
+				continue;
+			}
+			if (ch === "/" && line[k + 1] === "/") {
+				lineCommentPos = k;
+				break;
+			}
+		}
+		if (lineCommentPos >= 0) {
+			s = s.slice(0, lineStart + lineCommentPos).trimEnd();
+			continue;
+		}
+		if (s === prev) break;
+	}
+	return s;
+}
+function eaStripTrailingJsSameLineComments(text) {
+	let s = String(text || "").replace(/[ \t\f\v]+$/, "");
+	let sawNewline = false;
+	while (s.endsWith("*/")) {
+		const open = s.lastIndexOf("/*");
+		if (open < 0) break;
+		if (/[\n\r]/.test(s.slice(open + 2, s.length - 2))) sawNewline = true;
+		s = s.slice(0, open).replace(/[ \t\f\v]+$/, "");
+	}
+	return { text: s, sawNewline };
+}
+function eaEndsWithJsControlKeyword(text) {
+	const cleaned = eaStripTrailingJsComments(text);
+	const m = cleaned.match(/(?:^|[^A-Za-z0-9_$])(if|while|for|with)$/);
+	if (!m) return false;
+	const beforeKw = eaStripTrailingJsComments(cleaned.slice(0, cleaned.length - m[1].length));
+	return !beforeKw.endsWith(".");
+}
 function eaEndsWithJsRegexKeyword(text, includeBreakContinue = false) {
+	const cleaned = eaStripTrailingJsComments(text);
 	const re = includeBreakContinue
 		? /(?:^|[^A-Za-z0-9_$])(return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/
 		: /(?:^|[^A-Za-z0-9_$])(return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default)$/;
-	const m = text.match(re);
+	const m = cleaned.match(re);
 	if (!m) return false;
-	const beforeKw = text.slice(0, text.length - m[1].length).trimEnd();
+	const beforeKw = eaStripTrailingJsComments(cleaned.slice(0, cleaned.length - m[1].length));
 	return !beforeKw.endsWith(".");
 }
 function eaScanJsRegex(src, idx, lastTok) {
 	if (src[idx] !== "/") return -1;
 	const next = src[idx + 1];
 	if (!next || next === "/" || next === "*" || next === "\n" || next === "\r") return -1;
-	const beforeSameLine = src.slice(0, idx).replace(/[ \t\f\v]+$/, "");
+	const { text: beforeSameLine, sawNewline } = eaStripTrailingJsSameLineComments(src.slice(0, idx));
 	if (lastTok === "+" || lastTok === "-") {
 		if (/(?:\+\+|--)$/.test(beforeSameLine)) return -1;
 	}
@@ -3225,13 +3301,13 @@ function eaScanJsRegex(src, idx, lastTok) {
 		|| /^[=([{},;:!&|?+\-*%^~<>]$/.test(lastTok);
 	if (!canStart && /^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default)$/.test(lastTok)) {
 		const beforeKw = beforeSameLine.endsWith(lastTok)
-			? beforeSameLine.slice(0, beforeSameLine.length - lastTok.length).trimEnd()
+			? eaStripTrailingJsComments(beforeSameLine.slice(0, beforeSameLine.length - lastTok.length))
 			: beforeSameLine;
 		if (!beforeKw.endsWith(".")) canStart = true;
 	}
 	let nlAfterExpr = false;
-	if (!canStart && (lastTok === "\n" || lastTok === "\r")) {
-		const before = src.slice(0, idx).trimEnd();
+	if (!canStart && (lastTok === "\n" || lastTok === "\r" || sawNewline)) {
+		const before = eaStripTrailingJsComments(beforeSameLine);
 		if (!before) {
 			canStart = true;
 		} else if (/(?:\+\+|--)$/.test(before)) {
@@ -3248,7 +3324,7 @@ function eaScanJsRegex(src, idx, lastTok) {
 					if (--depth === 0) break;
 				}
 			}
-			if (depth === 0 && i > 0 && /(?:^|[^A-Za-z0-9_$])(?:if|while|for|with)$/.test(before.slice(0, i).trimEnd())) {
+			if (depth === 0 && i > 0 && eaEndsWithJsControlKeyword(before.slice(0, i))) {
 				canStart = true;
 			} else {
 				canStart = true;
@@ -3271,8 +3347,7 @@ function eaScanJsRegex(src, idx, lastTok) {
 				}
 			}
 			if (depth === 0 && i > 0) {
-				const beforeParen = before.slice(0, i).trimEnd();
-				if (/(?:^|[^A-Za-z0-9_$])(?:if|while|for|with)$/.test(beforeParen)) canStart = true;
+				if (eaEndsWithJsControlKeyword(before.slice(0, i))) canStart = true;
 			}
 		}
 	}
@@ -6379,7 +6454,16 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			}
 			continue;
 		}
-		if (base === "command" || base === "exec" || base === "builtin" || base === "chronic" || base === "unbuffer" || base === "caffeinate") {
+		if (base === "exec") {
+			i++;
+			while (i < tokens.length && tokens[i].startsWith("-")) {
+				if (tokens[i] === "--") { i++; break; }
+				if (tokens[i] === "-a" && i + 1 < tokens.length) { i += 2; continue; }
+				i++;
+			}
+			continue;
+		}
+		if (base === "command" || base === "builtin" || base === "chronic" || base === "unbuffer" || base === "caffeinate") {
 			i++;
 			while (i < tokens.length && tokens[i].startsWith("-")) {
 				if (tokens[i] === "--") { i++; break; }
@@ -6415,8 +6499,9 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			let pidMode = false;
 			while (i < tokens.length && tokens[i].startsWith("-")) {
 				if (tokens[i] === "--") { i++; break; }
-				if (tokens[i] === "-p" || tokens[i] === "--pid") pidMode = true;
-				i++;
+				if (tokens[i] === "-p" || tokens[i] === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(tokens[i])) pidMode = true;
+				if (/^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline)$/.test(tokens[i])) i += 2;
+				else i++;
 			}
 			if (!pidMode && i < tokens.length && /^-?\d+$/.test(tokens[i])) i++;
 			continue;
@@ -6992,7 +7077,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 				continue;
 			}
 		}
-		if (headBase === "uv" || headBase === "poetry") {
+		if (headBase === "uv" || headBase === "uvx" || headBase === "poetry") {
 			const peeled = peelUvOrPoetryRun(headBase, rest.slice(1));
 			if (peeled && peeled.rest.length) {
 				let nextCwd = currentCwd;

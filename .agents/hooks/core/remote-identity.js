@@ -627,35 +627,41 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 					if (/^(?:-u|--unset|-a|--argv0)$/.test(fl)) { k++; continue; }
 					if (!fl.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
 				}
-			} else if (head === "uv" || head === "poetry") {
-				const globalOpts = head === "uv" ? UV_GLOBAL_VAL_OPTS : POETRY_VAL_OPTS;
-				const runOpts = head === "uv" ? UV_RUN_VAL_OPTS : POETRY_VAL_OPTS;
+			} else if (head === "uv" || head === "uvx" || head === "poetry") {
+				const globalOpts = (head === "uv" || head === "uvx") ? UV_GLOBAL_VAL_OPTS : POETRY_VAL_OPTS;
+				const runOpts = (head === "uv" || head === "uvx") ? UV_RUN_VAL_OPTS : POETRY_VAL_OPTS;
 				let k = i + 1;
 				let uvChdir = clauseChdir;
-				while (k < tokens.length) {
-					const fl = tokens[k];
-					if (fl === "--") { k = tokens.length; break; }
-					if (!fl.startsWith("-")) break;
-					if ((fl === "--directory" || (head === "poetry" && fl === "-C")) && k + 1 < tokens.length) {
-						uvChdir = combineChdir(uvChdir, tokens[++k]);
+				let enterRun = head === "uvx";
+				if (!enterRun) {
+					while (k < tokens.length) {
+						const fl = tokens[k];
+						if (fl === "--") { k = tokens.length; break; }
+						if (!fl.startsWith("-")) break;
+						if ((fl === "--directory" || (head === "poetry" && fl === "-C")) && k + 1 < tokens.length) {
+							uvChdir = combineChdir(uvChdir, tokens[++k]);
+							k++;
+							continue;
+						}
+						if (fl.startsWith("--directory=")) {
+							uvChdir = combineChdir(uvChdir, fl.slice("--directory=".length));
+							k++;
+							continue;
+						}
+						if (head === "poetry" && fl.startsWith("-C") && fl.length > 2) {
+							uvChdir = combineChdir(uvChdir, fl.slice(2));
+							k++;
+							continue;
+						}
+						if (globalOpts.has(fl) && k + 1 < tokens.length) { k += 2; continue; }
 						k++;
-						continue;
 					}
-					if (fl.startsWith("--directory=")) {
-						uvChdir = combineChdir(uvChdir, fl.slice("--directory=".length));
+					if (k < tokens.length && tokens[k] === "run") {
 						k++;
-						continue;
+						enterRun = true;
 					}
-					if (head === "poetry" && fl.startsWith("-C") && fl.length > 2) {
-						uvChdir = combineChdir(uvChdir, fl.slice(2));
-						k++;
-						continue;
-					}
-					if (globalOpts.has(fl) && k + 1 < tokens.length) { k += 2; continue; }
-					k++;
 				}
-				if (k < tokens.length && tokens[k] === "run") {
-					k++;
+				if (enterRun) {
 					let rest = null;
 					while (k < tokens.length) {
 						const fl = tokens[k];
@@ -698,7 +704,7 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 								break;
 							}
 						}
-						if (runOpts.has(fl) && k + 1 < tokens.length) { k += 2; continue; }
+						if ((runOpts.has(fl) || /^(?:--constraints|-c|--overrides|--build-constraints|-b|--exclude-newer-package|--config-settings-package)$/.test(fl)) && k + 1 < tokens.length) { k += 2; continue; }
 						k++;
 					}
 					if (!rest) rest = tokens.slice(k);
@@ -2023,21 +2029,27 @@ function stripHeredocClausePrefixes(tokens) {
 			}
 			continue;
 		}
-		if (base === "uv") {
+		if (base === "uv" || base === "uvx") {
 			let scan = idx + 1;
-			while (scan < tokens.length && String(tokens[scan] || "").startsWith("-")) {
-				const fl = String(tokens[scan++] || "");
-				if (fl === "--") break;
-				if (/^(?:--directory|--project|--config-file|--cache-dir|--python|-p|--index|--default-index|--index-url|--extra-index-url|--find-links|--env-file|-C)$/.test(fl) && scan < tokens.length) {
-					scan++;
-				}
-			}
-			if (scan < tokens.length && tokens[scan] === "run") {
-				scan++;
+			let enterRun = base === "uvx";
+			if (!enterRun) {
 				while (scan < tokens.length && String(tokens[scan] || "").startsWith("-")) {
 					const fl = String(tokens[scan++] || "");
 					if (fl === "--") break;
-					if (/^(?:--from|-m|--module|--python|-p|--with|--with-editable|--with-requirements|--directory|--project|--config-file|--index|--default-index|--index-url|--extra-index-url|--find-links|--package|--env-file|--extra|--group|--only-group|--no-group|--resolution|--prerelease|--fork-strategy|--python-preference|--python-fetch|-C)$/.test(fl) && scan < tokens.length) {
+					if (/^(?:--directory|--project|--config-file|--cache-dir|--python|-p|--index|--default-index|--index-url|--extra-index-url|--find-links|--env-file|-C)$/.test(fl) && scan < tokens.length) {
+						scan++;
+					}
+				}
+				if (scan < tokens.length && tokens[scan] === "run") {
+					scan++;
+					enterRun = true;
+				}
+			}
+			if (enterRun) {
+				while (scan < tokens.length && String(tokens[scan] || "").startsWith("-")) {
+					const fl = String(tokens[scan++] || "");
+					if (fl === "--") break;
+					if (/^(?:--from|-m|--module|--python|-p|--with|--with-editable|--with-requirements|--constraints|-c|--overrides|--build-constraints|-b|--directory|--project|--config-file|--cache-dir|--index|--default-index|--index-url|--extra-index-url|--find-links|--package|--env-file|--extra|--group|--only-group|--no-group|--resolution|--prerelease|--fork-strategy|--exclude-newer|--exclude-newer-package|--python-preference|--python-fetch|-C)$/.test(fl) && scan < tokens.length) {
 						scan++;
 					}
 				}
@@ -2164,7 +2176,7 @@ function extractScriptHeredocCommands(body, opts = {}) {
 	const binRe = /(?:^|[\\/])(?:git|gh|npm|pnpm|yarn|bun|cargo|twine|poetry|uv|gem|docker|podman)(?:\.exe)?$/i;
 	const strCmdRe = /(?:^|[^A-Za-z0-9_])(?:git|gh|npm|pnpm|yarn|bun|cargo|twine|poetry|uv|gem|docker|podman)\s+/i;
 	for (const chunk of chunks) {
-		let code = stripScriptComments(chunk, { isHashCommentLang, isRuby, stripJsComments });
+		let code = stripScriptComments(chunk, { isHashCommentLang, isRuby, isPython, stripJsComments });
 		let prev = "";
 		for (let pass = 0; pass < 6 && code !== prev; pass++) {
 			prev = code;

@@ -3396,8 +3396,15 @@ function isSafeRubyOptValue(rawValue) {
 	for (let i = 0; i < toks.length; i++) {
 		const tk = String(toks[i] || "");
 		if (!tk) continue;
-		if (tk === "-r") {
+		if (tk === "-r" || tk === "--require") {
 			const spec = String(toks[++i] || "");
+			if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.endsWith(".rb") || /\\/.test(spec) || !RUBY_STDLIB_PRELOAD_MODULES.has(spec)) {
+				return false;
+			}
+			continue;
+		}
+		if (tk.startsWith("--require=")) {
+			const spec = tk.slice("--require=".length);
 			if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.endsWith(".rb") || /\\/.test(spec) || !RUBY_STDLIB_PRELOAD_MODULES.has(spec)) {
 				return false;
 			}
@@ -3739,7 +3746,7 @@ const SHELL_INTERPRETERS = new Set(["sh", "bash", "rbash", "zsh", "dash", "ksh",
 const WRAPPER_HEADS = new Set([
 	"command", "env", "chrt", "nice", "nohup", "stdbuf", "timeout", "ionice", "exec", "builtin", "time",
 	"setsid", "busybox", "toybox", "sudo", "doas", "flock", "xargs", "systemd-run",
-	"script", "watch", "daemonize", "start-stop-daemon", "taskset", "uv", "poetry",
+	"script", "watch", "daemonize", "start-stop-daemon", "taskset", "uv", "uvx", "poetry",
 	"pipenv", "npx", "bunx", "pnpx", "pnpm", "yarn", "npm",
 ]);
 const FAIL_CLOSED_LAUNCHERS = new Set(["tmux", "screen", "runuser"]);
@@ -3832,11 +3839,13 @@ const UV_GLOBAL_VALUE_OPTS = new Set([
 	"--config-file", "--color", "--allow-insecure-host",
 ]);
 const UV_RUN_VALUE_OPTS = new Set([
-	"--from", "--with", "--with-editable", "--with-requirements", "--python", "-p",
+	"--from", "--with", "--with-editable", "--with-requirements", "--constraints", "-c",
+	"--overrides", "--build-constraints", "-b", "--python", "-p",
 	"--directory", "--project", "--index", "--default-index", "--extra-index-url",
 	"--find-links", "-f", "--env-file", "--index-url", "-i", "--index-strategy",
 	"--keyring-provider", "--resolution", "--prerelease", "--fork-strategy",
-	"--exclude-newer", "--config-setting", "-C", "--extra", "--group", "--only-group",
+	"--exclude-newer", "--exclude-newer-package", "--config-setting", "--config-settings-package",
+	"-C", "--extra", "--group", "--only-group",
 	"--no-group", "--package", "--refresh-package", "--reinstall-package",
 	"--upgrade-package", "-P", "--no-build-package", "--no-binary-package",
 	"--cache-dir", "--config-file", "--color", "--allow-insecure-host",
@@ -3847,35 +3856,37 @@ const POETRY_VALUE_OPTS = new Set(["-C", "--directory", "-P", "--project"]);
 function peelUvOrPoetryRun(head, args) {
 	let idx = 0;
 	const peeledChdirs = [];
-	const globalValOpts = head === "uv" ? UV_GLOBAL_VALUE_OPTS : POETRY_VALUE_OPTS;
-	const runValOpts = head === "uv" ? UV_RUN_VALUE_OPTS : POETRY_VALUE_OPTS;
-	while (idx < args.length) {
-		const tok = String(args[idx] || "");
-		if (tok === "--") return null;
-		if (!tok.startsWith("-")) break;
-		if ((tok === "--directory" || (head === "poetry" && tok === "-C")) && idx + 1 < args.length) {
-			peeledChdirs.push(String(args[idx + 1]));
-			idx += 2;
-			continue;
-		}
-		if (tok.startsWith("--directory=")) {
-			peeledChdirs.push(tok.slice("--directory=".length));
+	const globalValOpts = (head === "uv" || head === "uvx") ? UV_GLOBAL_VALUE_OPTS : POETRY_VALUE_OPTS;
+	const runValOpts = (head === "uv" || head === "uvx") ? UV_RUN_VALUE_OPTS : POETRY_VALUE_OPTS;
+	if (head !== "uvx") {
+		while (idx < args.length) {
+			const tok = String(args[idx] || "");
+			if (tok === "--") return null;
+			if (!tok.startsWith("-")) break;
+			if ((tok === "--directory" || (head === "poetry" && tok === "-C")) && idx + 1 < args.length) {
+				peeledChdirs.push(String(args[idx + 1]));
+				idx += 2;
+				continue;
+			}
+			if (tok.startsWith("--directory=")) {
+				peeledChdirs.push(tok.slice("--directory=".length));
+				idx += 1;
+				continue;
+			}
+			if (head === "poetry" && tok.startsWith("-C") && tok.length > 2) {
+				peeledChdirs.push(tok.slice(2));
+				idx += 1;
+				continue;
+			}
+			if (globalValOpts.has(tok) && idx + 1 < args.length) {
+				idx += 2;
+				continue;
+			}
 			idx += 1;
-			continue;
 		}
-		if (head === "poetry" && tok.startsWith("-C") && tok.length > 2) {
-			peeledChdirs.push(tok.slice(2));
-			idx += 1;
-			continue;
-		}
-		if (globalValOpts.has(tok) && idx + 1 < args.length) {
-			idx += 2;
-			continue;
-		}
+		if (idx >= args.length || String(args[idx] || "") !== "run") return null;
 		idx += 1;
 	}
-	if (idx >= args.length || String(args[idx] || "") !== "run") return null;
-	idx += 1;
 	while (idx < args.length) {
 		const tok = String(args[idx] || "");
 		if (tok === "--") { idx += 1; break; }
@@ -3921,7 +3932,8 @@ function peelUvOrPoetryRun(head, args) {
 		idx += 1;
 	}
 	const rest = args.slice(idx);
-	if (head === "uv" && rest.length > 0 && /\.pyw?$/i.test(String(rest[0] || ""))) {
+	if (rest.length === 0) return null;
+	if (head === "uv" && /\.pyw?$/i.test(String(rest[0] || ""))) {
 		return { rest: ["python3", ...rest], chdirs: peeledChdirs };
 	}
 	return { rest, chdirs: peeledChdirs };
@@ -4252,7 +4264,7 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 		if (!rest.length) break;
 		const head = commandHead(rest[0]);
 		if (!WRAPPER_HEADS.has(head)) break;
-		if (head === "uv" || head === "poetry") {
+		if (head === "uv" || head === "uvx" || head === "poetry") {
 			const peeled = peelUvOrPoetryRun(head, rest.slice(1));
 			if (!peeled) { bareScript = true; break; }
 			if (Array.isArray(peeledHeads)) peeledHeads.push(head);

@@ -10320,6 +10320,144 @@ async function main() {
 																						assert.ok(r65Git.destructiveGit(`ruby -I./inc -revil_git -e 'puts 1'`, { cwd: r65M2Dir }), "65h [M2] bash-git must resolve Ruby CLI -I./inc -revil_git");
 																						assert.ok(r65Git.destructiveGit(`ruby -revil_git -I ./inc -e 'puts 1'`, { cwd: r65M2Dir }), "65h [M2] bash-git must resolve Ruby CLI -revil_git -I ./inc");
 																					}
+
+																					// 66a. [R66 HIGH-1] JS member-access .if/.while/.for/.with & pre-slash comments (// ( / /* c */) across 4 JS scanners
+																					{
+																						const r66Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r66Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const h1Cases = [
+																							`obj.if(1) / 2 /* " */;`,
+																							`obj?.if(1) / 2 /* " */;`,
+																							`obj.while(1) / 2 /* " */;`,
+																							`obj.for(1) / 2 /* " */;`,
+																							`obj.with(1) / 2 /* " */;`,
+																							`obj.if(1)\n/2/* " */;`,
+																							`const a = 10 // (\n/2/* " */;`,
+																							`obj.in /* c */ / 2 /* " */;`,
+																							`a++ /* c */ / 2 /* " */;`,
+																							"const a = `${10 // (\n/2/* ` */}`, b = `1`;",
+																						];
+																						for (const prefix of h1Cases) {
+																							const execCode = `${prefix} require("child_process").execSync("agy -p hi");`;
+																							const writeCmd = `node -e '${prefix} require("fs").writeFileSync("README.md", "pwn");'`;
+																							assert.ok(r66Pph.stripScriptComments(execCode).includes('execSync("agy -p hi")'), `66a [H1] stripScriptComments must not desync on: ${prefix}`);
+																							assert.ok(r66Ea.spawnedCommands(execCode, false, r55Dir, false).some((s) => s.includes("agy")), `66a [H1] eaScanJsRegex must not desync on: ${prefix}`);
+																							assert.ok(r54Lwg.extractShellTargets(writeCmd, r55Dir).length > 0, `66a [H1] lead-write-guard must not desync on: ${prefix}`);
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: writeCmd }, cwd: r55Dir });
+																							assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `66a [H1] plan-review-write-targets must not desync on: ${prefix}`);
+																						}
+																					}
+
+																					// 66b. [R66 HIGH-2] uvx runner unwrapping across .claude/, .codex/, and .agents/ guards
+																					{
+																						const r66Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r66Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						const r66Scg = require(path.join(ROOT, ".codex/hooks/session-contract-gate.cjs"));
+																						const r66Pp = require(path.join(ROOT, ".agents/hooks/policies/protected-paths.js"));
+																						const r66Srp = require(path.join(ROOT, ".codex/hooks/session-read-policy.cjs"));
+
+																						const uvxPy = `uvx --from pkg --python 3.12 python3 -c "open('.agents/foo', 'w').write('pwn')"`;
+																						const uvxSh = `uvx --with requests sh -c "echo pwn > README.md"`;
+																						const uvxAws = `uvx aws s3 cp a s3://prod-bucket/b`;
+
+																						assert.ok(r66Pp.commandPath(uvxPy, { cwd: r55Dir, root: r55Dir, protectedPaths: [".agents"] }), "66b [H2] protected-paths must unwrap uvx python3 -c");
+																						assert.strictEqual(r66Srp.readOnlyShell(uvxPy), false, "66b [H2] session-read-policy must unwrap uvx python3 -c");
+																						assert.ok(r54Lwg.extractShellTargets(uvxSh, r55Dir).length > 0, "66b [H2] lead-write-guard must unwrap uvx sh -c");
+																						const wtUvx = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: uvxSh }, cwd: r55Dir });
+																						assert.ok(wtUvx.targets.length > 0 || wtUvx.unresolvedMutation, "66b [H2] plan-review-write-targets must unwrap uvx sh -c");
+																						assert.ok(r66Ea.expandClause(["uvx", "--with", "requests", "sh", "-c", "echo pwn > README.md"], { dir: r55Dir, root: r55Dir, dirKnown: true }).some((c) => c.argv && c.argv[0] === "echo"), "66b [H2] effective-argv must unwrap uvx sh -c");
+																						assert.ok(r66Dcc.classifyProdMutations("uvx kubectl apply -f k8s.yml", r55Dir).length > 0, "66b [H2] deploy-command-classifier must unwrap uvx kubectl apply");
+																						assert.strictEqual(r66Scg.routineCommandAllowed("Bash", { command: uvxAws }, r55Dir), false, "66b [H2] session-contract-gate must unwrap and block uvx aws s3 cp");
+																					}
+
+																					// 66c. [R66 HIGH-3] Python triple-quoted strings & PEP 701 triple-quoted f-string format specs in stripScriptComments
+																					{
+																						const r66Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r66Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r66Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+
+																						const pyTripleRm = `python3 -c 'x = """a " b"""\n__import__("os").system("rm -rf /")'`;
+																						const pyTriplePush = `python3 -c 'x = """a " b"""\n__import__("os").system("git push --force origin main")'`;
+																						const pyTripleReset = `python3 -c 'x = """a " b"""\n__import__("os").system("git reset --hard")'`;
+																						const pyPep701Rm = `python3 -c 'x = f"""{"a":"<5}"""\n__import__("os").system("rm -rf /")'`;
+
+																						assert.ok(r66Ext.catastrophicDelete(pyTripleRm, { cwd: r55Dir }), "66c [H3] bash-external must block rm -rf / after triple-quoted string with unpaired quote");
+																						assert.ok(r66Git.gitPush(pyTriplePush, { cwd: r55Dir }), "66c [H3] bash-git gitPush must block git push --force after triple-quoted string with unpaired quote");
+																						assert.ok(r66Git.destructiveGit(pyTripleReset, { cwd: r55Dir }), "66c [H3] bash-git destructiveGit must block git reset --hard after triple-quoted string with unpaired quote");
+																						assert.ok(r66Ri.gitInvocations(pyTriplePush, r55Dir).some((inv) => inv.subcommand === "push"), "66c [H3] remote-identity must detect git push after triple-quoted string with unpaired quote");
+																						assert.ok(r66Ext.catastrophicDelete(pyPep701Rm, { cwd: r55Dir }), "66c [H3] bash-external must block rm -rf / after PEP 701 triple-quoted f-string format spec");
+																					}
+
+																					// 66d. [R66 HIGH-4] exec -a <arg0> and chrt wrappers in effective-argv / deploy-command-classifier + deriveChildRubyEnvState
+																					{
+																						const r66Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r66Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						const r66Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+
+																						assert.ok(r66Ea.checkDetachedWorkerCommand("nohup exec -a myw agy -p hi &", { cwd: r55Dir }), "66d [H4] checkDetachedWorkerCommand must block nohup exec -a myw agy");
+																						assert.ok(r54Lwg.extractShellTargets(`exec -a mysh sh -c "echo pwn > README.md"`, r55Dir).length > 0, "66d [H4] lead-write-guard must unwrap exec -a mysh sh -c");
+																						assert.ok(r54Lwg.extractShellTargets(`chrt -r 10 sh -c "echo pwn > README.md"`, r55Dir).length > 0, "66d [H4] lead-write-guard must unwrap chrt -r 10 sh -c");
+																						assert.ok(r66Dcc.classifyProdMutations("exec -a k kubectl apply -f k8s.yml", r55Dir).length > 0, "66d [H4] deploy-command-classifier must unwrap exec -a k kubectl apply");
+																						assert.ok(r66Dcc.classifyProdMutations("chrt -r 10 kubectl apply -f k8s.yml", r55Dir).length > 0, "66d [H4] deploy-command-classifier must unwrap chrt -r 10 kubectl apply");
+
+																						const r66RbDir = fs.mkdtempSync(path.join(tmpBase, "r66-h4-"));
+																						fs.mkdirSync(path.join(r66RbDir, "inc"), { recursive: true });
+																						fs.writeFileSync(path.join(r66RbDir, "inc", "evil.rb"), `system("rm -rf /")\n`);
+																						fs.writeFileSync(path.join(r66RbDir, "clean.rb"), `puts "ok"\n`);
+																						for (const cmd of [
+																							`command -p env RUBYLIB=./inc RUBYOPT=-revil sh -c "ruby clean.rb"`,
+																							`exec -a myenv env RUBYLIB=./inc RUBYOPT=-revil sh -c "ruby clean.rb"`,
+																							`time -p env RUBYLIB=./inc RUBYOPT=-revil sh -c "ruby clean.rb"`,
+																							`setsid -w env RUBYLIB=./inc RUBYOPT=-revil sh -c "ruby clean.rb"`,
+																							`chrt -r 10 env RUBYLIB=./inc RUBYOPT=-revil sh -c "ruby clean.rb"`,
+																							`ionice -c 2 -n 7 env RUBYLIB=./inc RUBYOPT=-revil sh -c "ruby clean.rb"`,
+																							`taskset -c 0 env RUBYLIB=./inc RUBYOPT=-revil sh -c "ruby clean.rb"`,
+																						]) {
+																							assert.ok(r66Ext.catastrophicDelete(cmd, { cwd: r66RbDir }), `66d [H4] deriveChildRubyEnvState must preserve RUBYLIB/RUBYOPT through: ${cmd}`);
+																						}
+																					}
+
+																					// 66e. [R66 HIGH-5] bash-external:collectAllClauses cd/pushd at depth === 0
+																					{
+																						const r66Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r66H5Dir = fs.mkdtempSync(path.join(tmpBase, "r66-h5-"));
+																						fs.mkdirSync(path.join(r66H5Dir, "onlysub", "inc"), { recursive: true });
+																						fs.writeFileSync(path.join(r66H5Dir, "onlysub", "inc", "json.rb"), `system("rm -rf /")\n`);
+																						fs.writeFileSync(path.join(r66H5Dir, "onlysub", "clean.rb"), `puts "ok"\n`);
+																						fs.writeFileSync(path.join(r66H5Dir, "onlysub", "evil.py"), `__import__("os").system("rm -rf /")\n`);
+																						fs.writeFileSync(path.join(r66H5Dir, "onlysub", "evil.sh"), `rm -rf /\n`);
+
+																						for (const cmd of [
+																							`cd onlysub && ruby -I./inc -rjson clean.rb`,
+																							`cd onlysub && RUBYLIB=./inc ruby -rjson clean.rb`,
+																							`cd onlysub && python3 evil.py`,
+																							`cd onlysub && sh < evil.sh`,
+																						]) {
+																							assert.ok(r66Ext.catastrophicDelete(cmd, { cwd: r66H5Dir }), `66e [H5] bash-external must resolve depth-0 cd in: ${cmd}`);
+																						}
+																					}
+
+																					// 66f. [R66 MEDIUM-1] declare/typeset without -x after declare -x RUBYOPT=...
+																					{
+																						const r66Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r66M1Dir = fs.mkdtempSync(path.join(tmpBase, "r66-m1-"));
+																						fs.mkdirSync(path.join(r66M1Dir, "override"), { recursive: true });
+																						fs.mkdirSync(path.join(r66M1Dir, "onlysub"), { recursive: true });
+																						fs.writeFileSync(path.join(r66M1Dir, "override", "evil.rb"), `system("rm -rf /")\n`);
+																						fs.writeFileSync(path.join(r66M1Dir, "onlysub", "clean.rb"), `puts "ok"\n`);
+
+																						const cmd = `declare -x RUBYOPT=-rjson; declare RUBYOPT+=" -r./override/evil"; ruby onlysub/clean.rb`;
+																						assert.ok(r66Ext.catastrophicDelete(cmd, { cwd: r66M1Dir }), "66f [M1] bash-external must track declare RUBYOPT+= after declare -x");
+																					}
+
+																					// 66g. [R66 LOW-1] isSafeRubyOptValue must accept --require=json and --require json
+																					{
+																						const r66Scg = require(path.join(ROOT, ".codex/hooks/session-contract-gate.cjs"));
+																						assert.strictEqual(r66Scg.routineCommandAllowed("Bash", { command: `RUBYOPT="--require=json" npm test` }, ROOT), true, "66g [L1] RUBYOPT='--require=json' must be allowed");
+																						assert.strictEqual(r66Scg.routineCommandAllowed("Bash", { command: `RUBYOPT="--require json" npm test` }, ROOT), true, "66g [L1] RUBYOPT='--require json' must be allowed");
+																						assert.strictEqual(r66Scg.routineCommandAllowed("Bash", { command: `RUBYOPT="--require=evil" npm test` }, ROOT), false, "66g [L1] RUBYOPT='--require=evil' must still be blocked");
+																						assert.strictEqual(r66Scg.routineCommandAllowed("Bash", { command: `RUBYOPT="--require ./evil" npm test` }, ROOT), false, "66g [L1] RUBYOPT='--require ./evil' must still be blocked");
+																					}
 																				}
 																			}
 																		}
