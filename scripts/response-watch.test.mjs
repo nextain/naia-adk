@@ -48,6 +48,9 @@ async function fixture() {
     }
     const specific = parsed.pathname.match(/\/messages\/([^/]+)$/);
     if (specific) {
+      if (remote.specificStatus) {
+        return { ok: false, status: remote.specificStatus, headers: new Headers(remote.retryAfter ? { 'retry-after': String(remote.retryAfter) } : {}) };
+      }
       const found = remote.messages.find(m => m.id === specific[1]);
       return { ok: !!found, status: 404, json: async () => found };
     }
@@ -708,4 +711,77 @@ test('DM channel with guild_id: null works and bot-owned thread excludes message
   const state = await run(10);
   assert.deepEqual(Object.keys(state.channels['10/30'].pending), ['2']);
   assert.deepEqual(state.channels['10/36'].pending, {});
+});
+
+// R2 finding 1 [HIGH]: old-parent lookup rethrows on 429/5xx/transport instead of swallowing and advancing cursor
+test('old-parent lookup: 503 and 429 retain cursor and mark degraded instead of dropping replies', async () => {
+  const { remote, run } = await fixture();
+  remote.messages.push(human(2, { author: { id: '20', bot: true }, mentions: [], content: 'old bot post' }));
+  for (let id = 3; id < 113; id++) remote.messages.push(human(id, { author: { id: '21', bot: true }, mentions: [] }));
+  await run();
+  remote.messages.push(human(114, { type: 19, mentions: [], message_reference: { message_id: '2' }, content: 'reply to old bot post' }));
+
+  remote.specificStatus = 503;
+  let state = await run(1);
+  assert.equal(state.lastRun.result, 'degraded');
+  assert.equal(state.channels['10/30'].cursor, '112');
+  assert.deepEqual(state.channels['10/30'].pending, {});
+
+  remote.specificStatus = 429;
+  remote.retryAfter = 7;
+  state = await run(2);
+  assert.equal(state.lastRun.result, 'degraded');
+  assert.equal(state.channels['10/30'].cursor, '112');
+  assert.ok(remote.events.some(e => e.stage === 'channel' && e.result === 'rate_limited' && e.retryAfter === 7));
+
+  // Once transient error clears, cursor advances and reply is tracked properly.
+  remote.specificStatus = null;
+  state = await run(12);
+  assert.equal(state.lastRun.result, 'complete');
+  assert.equal(state.channels['10/30'].cursor, '114');
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending), ['114']);
+});
+
+// R2 finding 2 [MEDIUM]: reaction polling 429 marks degraded and defers alerts for unchecked pending entries
+test('reaction polling: HTTP 429 marks run degraded, defers alerts for unchecked entries, and still resolves local me/mine', async () => {
+  const { remote, run } = await ackSetup();
+  await run();
+  const msg2 = human(2, { reactions: [{ emoji: { name: '👍' }, count: 1 }] });
+  const msg3 = human(3, { reactions: [{ emoji: { name: '✅' }, count: 1, me: true }] });
+  const msg4 = human(4, { reactions: [{ emoji: { name: '👍' }, count: 1 }] });
+  remote.messages.push(msg2, msg3, msg4);
+  remote.reactStatus = 429;
+  remote.retryAfter = 15;
+  remote.gets.length = 0;
+  const state = await run(15);
+  assert.equal(state.lastRun.result, 'degraded');
+  assert.equal(remote.gets.filter(p => p.includes('/reactions/')).length, 1);
+  // msg3 was cleared locally via me:true; msg2 & msg4 stayed pending with alerts DEFERRED (0 posts).
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending).sort(), ['2', '4']);
+  assert.equal(remote.posts.length, 0);
+});
+
+// R2 finding 3 [LOW]: author_id: null falls through to REST reaction lookup
+test('reaction acknowledgement: author_id null falls through to REST lookup instead of skipping', async () => {
+  const { remote, run } = await fixture();
+  await run();
+  remote.messages.push(human(2, { reactions: [{ emoji: '✅', count: 1, author_id: null }] }));
+  remote.reactions['2/✅'] = [{ id: '20', bot: true }];
+  const state = await run(15);
+  assert.deepEqual(state.channels['10/30'].pending, {});
+  assert.equal(remote.posts.length, 0);
+});
+
+// R2 finding 4 [LOW]: bot-owned thread excludes raw <@id> mentions in content when mentions array is empty
+test('bot-owned thread: excludes messages with raw <@id> mention in content even when mentions array is empty', async () => {
+  const { remote, run } = await fixture();
+  remote.channelMeta = { guild_id: '10', type: 11, owner_id: '20' };
+  await run();
+  remote.messages.push(
+    human(2, { mentions: [], content: 'cc <@999> please check this' }),
+    human(3, { mentions: [], content: 'hey <@!other_user> take a look' }),
+    human(4, { mentions: [], content: 'plain follow-up for thread owner' }),
+  );
+  const state = await run(10);
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending), ['4']);
 });

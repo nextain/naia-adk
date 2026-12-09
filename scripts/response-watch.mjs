@@ -73,7 +73,7 @@ async function checkBotReaction(api, channelId, message, botId) {
       continue;
     }
     const singleUser = reaction.user_id ?? reaction.author_id;
-    if (singleUser !== undefined) {
+    if (singleUser != null) {
       if (singleUser === botId) return { acked: true, complete: true };
       continue;
     }
@@ -296,11 +296,16 @@ export async function runWatch(config, { fetchImpl = fetch, token, dry = false, 
                     const found = parent.find(m => m?.id === refId);
                     if (found) { recentById.set(refId, found); refAuthorId = found.author?.id; }
                   }
-                } catch { /* Ignore deleted/unresolvable parent reference. */ }
+                } catch (error) {
+                  if (error?.status !== 404) {
+                    if (error?.status === 429) emit('channel', 'rate_limited', { channel: fingerprint(key), ...(error.retryAfter != null ? { retryAfter: error.retryAfter } : {}) });
+                    throw error;
+                  }
+                }
               }
               if (refId && refAuthorId && watchedBotIds.has(refAuthorId)) {
                 assigned = refAuthorId;
-              } else if (thread && metadata.owner_id && watchedBotIds.has(metadata.owner_id) && !mentions.length && !(message.mention_roles?.length) && (!refAuthorId || refAuthorId === metadata.owner_id)) {
+              } else if (thread && metadata.owner_id && watchedBotIds.has(metadata.owner_id) && !mentions.length && !(message.mention_roles?.length) && !/<@!?[0-9A-Za-z_-]+>/.test(content) && (!refAuthorId || refAuthorId === metadata.owner_id)) {
                 assigned = metadata.owner_id;
               }
             }
@@ -311,6 +316,30 @@ export async function runWatch(config, { fetchImpl = fetch, token, dry = false, 
           next.pending[message.id] = { botId: assigned, at: timestamp, stages: {}, ...(config.ack?.humanUserIds.includes(message.author.id) ? { human: true } : {}) };
         }
         // Reaction acknowledgement: clear any pending message where the assigned bot has reacted.
+        let reactionRateLimited = false;
+        const deferredAlertIds = new Set();
+        const checkLocalReaction = (reactions, botId) => {
+          if (!Array.isArray(reactions) || !reactions.length) return { acked: false, needsRest: false };
+          let needsRest = false;
+          for (const reaction of reactions) {
+            if (reaction.me === true || reaction.mine === true) return { acked: true, needsRest: false };
+            if (Array.isArray(reaction.users)) {
+              if (reaction.users.some(u => extractUserId(u) === botId)) return { acked: true, needsRest: false };
+              continue;
+            }
+            if (Array.isArray(reaction.user_ids)) {
+              if (reaction.user_ids.includes(botId)) return { acked: true, needsRest: false };
+              continue;
+            }
+            const singleUser = reaction.user_id ?? reaction.author_id;
+            if (singleUser != null) {
+              if (singleUser === botId) return { acked: true, needsRest: false };
+              continue;
+            }
+            if (reactionEmojiParam(reaction.emoji)) needsRest = true;
+          }
+          return { acked: false, needsRest };
+        };
         for (const [messageId, request] of Object.entries(next.pending)) {
           const allConfirmed = request.stages[`${key}/${messageId}/escalate`]?.status === 'confirmed'
             && request.stages[`${key}/${messageId}/nudge`]?.status === 'confirmed'
@@ -318,6 +347,7 @@ export async function runWatch(config, { fetchImpl = fetch, token, dry = false, 
           if (allConfirmed) continue;
           let source = recentById.get(messageId);
           if (!source) {
+            if (reactionRateLimited) { deferredAlertIds.add(messageId); continue; }
             try {
               const fetched = await api(`/channels/${channel.id}/messages/${messageId}`);
               if (fetched && !Array.isArray(fetched) && fetched.id === messageId) source = fetched;
@@ -325,8 +355,11 @@ export async function runWatch(config, { fetchImpl = fetch, token, dry = false, 
             } catch (error) {
               if (error.status === 404) { delete next.pending[messageId]; continue; }
               if (error.status === 429) {
+                reactionRateLimited = true;
+                degraded = true;
+                deferredAlertIds.add(messageId);
                 emit('reactions', 'rate_limited', { channel: fingerprint(key), ...(error.retryAfter != null ? { retryAfter: error.retryAfter } : {}) });
-                break;
+                continue;
               }
               continue;
             }
@@ -335,14 +368,23 @@ export async function runWatch(config, { fetchImpl = fetch, token, dry = false, 
           const fp = reactionFingerprint(source.reactions);
           if (!fp) { delete request.reactionFp; continue; }
           if (request.reactionFp === fp) continue;
+          if (reactionRateLimited) {
+            const local = checkLocalReaction(source.reactions, request.botId);
+            if (local.acked) delete next.pending[messageId];
+            else if (local.needsRest) deferredAlertIds.add(messageId);
+            else request.reactionFp = fp;
+            continue;
+          }
           try {
             const { acked, complete: reactionComplete } = await checkBotReaction(api, channel.id, source, request.botId);
             if (acked) delete next.pending[messageId];
             else if (reactionComplete) request.reactionFp = fp;
           } catch (error) {
             if (error.status === 429) {
+              reactionRateLimited = true;
+              degraded = true;
+              deferredAlertIds.add(messageId);
               emit('reactions', 'rate_limited', { channel: fingerprint(key), ...(error.retryAfter != null ? { retryAfter: error.retryAfter } : {}) });
-              break;
             }
           }
         }
@@ -351,6 +393,7 @@ export async function runWatch(config, { fetchImpl = fetch, token, dry = false, 
         delete state.errors[key];
         state.channels[key] = next; state.replies = replies; await save();
         for (const [messageId, request] of Object.entries(next.pending)) {
+          if (deferredAlertIds.has(messageId)) continue;
           const age = (now - request.at) / 60000;
           const link = `https://discord.com/channels/${guild.id}/${channel.id}/${messageId}`;
           // Same-channel late notice: re-calls the bot (its mention wakes it) and tells the room once.
