@@ -119,7 +119,7 @@ describe('messenger wake and response watch', () => {
     expect(s.store.db.prepare('SELECT * FROM watch_state').all()).toHaveLength(0)
     expect(s.store.eventsAfter(0)).toEqual([
       expect.objectContaining({ type: 'alert', data: expect.objectContaining({ stage: 'alert30' }) }),
-      expect.objectContaining({ type: 'alert', data: { message_id: message.id, target_id: 'designer', channel_id: '업무-요청', stage: 'none', cleared: true } }),
+      expect.objectContaining({ type: 'alert', data: { message_id: message.id, target_id: 'designer', channel_id: '업무-요청', team_slug: null, stage: 'none', cleared: true } }),
     ])
   })
   it('persists deadlines across watcher recreation', () => {
