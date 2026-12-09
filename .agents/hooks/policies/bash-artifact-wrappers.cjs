@@ -48,6 +48,13 @@ const UV_TWO_ARG_FLAGS = new Set([
 	"--only-group",
 	"--no-group",
 	"--config-setting",
+	"--config-settings-package",
+	"--constraints",
+	"-c",
+	"--overrides",
+	"--build-constraints",
+	"-b",
+	"--exclude-newer-package",
 	"-C",
 ]);
 

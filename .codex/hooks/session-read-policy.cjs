@@ -180,12 +180,94 @@ function inlineShellExecutionSingle(statement) {
 			continue;
 		}
 		const base = path.basename(cur).replace(/\.(exe|cmd)$/i, "").toLowerCase();
-		if (base === "command" || base === "builtin" || base === "exec" || base === "nohup") {
+		if (base === "command" || base === "builtin" || base === "nohup" || base === "setsid") {
 			index += 1;
 			while (index < tokens.length && String(tokens[index] || "").startsWith("-")) {
 				const fl = String(tokens[index] || "");
 				index += 1;
 				if (fl === "--") break;
+			}
+			continue;
+		}
+		if (base === "exec") {
+			index += 1;
+			while (index < tokens.length && String(tokens[index] || "").startsWith("-")) {
+				const fl = String(tokens[index] || "");
+				index += 1;
+				if (fl === "--") break;
+				if (/^-[cl]*a$/.test(fl) && index < tokens.length) index += 1;
+			}
+			continue;
+		}
+		if (base === "chrt") {
+			index += 1;
+			let chrtPid = false;
+			while (index < tokens.length && String(tokens[index] || "").startsWith("-")) {
+				const fl = String(tokens[index] || "");
+				index += 1;
+				if (fl === "--") break;
+				if (fl === "-p" || fl === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(fl)) chrtPid = true;
+				if (/^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline|-(?!-)[A-Za-z]*[TPD])$/.test(fl) && index < tokens.length) index += 1;
+			}
+			if (!chrtPid && index < tokens.length && /^-?\d+$/.test(String(tokens[index] || ""))) index += 1;
+			continue;
+		}
+		if (base === "taskset") {
+			index += 1;
+			let hasCpuList = false;
+			let pidMode = false;
+			while (index < tokens.length && String(tokens[index] || "").startsWith("-")) {
+				const fl = String(tokens[index] || "");
+				index += 1;
+				if (fl === "--") break;
+				if (fl === "-p" || fl === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(fl)) pidMode = true;
+				if ((fl === "-c" || fl === "--cpu-list") && index < tokens.length) { hasCpuList = true; index += 1; continue; }
+				if (fl.startsWith("--cpu-list=")) { hasCpuList = true; continue; }
+				const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+				if (shortC) {
+					hasCpuList = true;
+					if (!shortC[1] && index < tokens.length) index += 1;
+					continue;
+				}
+			}
+			if (!pidMode && !hasCpuList && index < tokens.length) index += 1;
+			continue;
+		}
+		if (base === "ionice") {
+			index += 1;
+			while (index < tokens.length && String(tokens[index] || "").startsWith("-")) {
+				const fl = String(tokens[index] || "");
+				index += 1;
+				if (fl === "--") break;
+				if (/^(?:-c|-n|-p|-P|-u|--class|--classdata|--pid|--pgid|--uid)$/.test(fl) && index < tokens.length) index += 1;
+			}
+			continue;
+		}
+		if (base === "nice" || base === "stdbuf" || base === "timeout" || base === "time") {
+			index += 1;
+			const valRe = base === "nice"
+				? /^(?:-n|--adjustment)$/
+				: base === "stdbuf"
+					? /^(?:-i|-o|-e|--input|--output|--error)$/
+					: base === "timeout"
+						? /^(?:-k|-s|--kill-after|--signal)$/
+						: /^(?:-f|-o|--format|--output)$/;
+			while (index < tokens.length && String(tokens[index] || "").startsWith("-")) {
+				const fl = String(tokens[index] || "");
+				index += 1;
+				if (fl === "--") break;
+				if (valRe.test(fl) && index < tokens.length) index += 1;
+			}
+			if (base === "timeout" && index < tokens.length && /^\d/.test(String(tokens[index] || ""))) index += 1;
+			continue;
+		}
+		if (base === "uvx") {
+			index += 1;
+			while (index < tokens.length && String(tokens[index] || "").startsWith("-")) {
+				const fl = String(tokens[index] || "");
+				index += 1;
+				if (fl === "--") break;
+				if (/^(?:--from|--with|--with-editable|--with-requirements|--constraints|-c|--overrides|--build-constraints|-b|--python|-p|--resolution|--prerelease|--fork-strategy|--exclude-newer|--exclude-newer-package|--index-strategy|--keyring-provider|--link-mode|--directory|--project|--package|-P|--refresh-package|--reinstall-package|--upgrade-package|--no-build-package|--no-binary-package|--cache-dir|--config-file|--env-file|--index-url|-i|--default-index|--index|--extra-index-url|--find-links|-f|--extra|--group|--only-group|--no-group|--config-setting|--config-settings-package|--python-preference|--python-fetch|--color|--allow-insecure-host|-C)$/.test(fl) && index < tokens.length) index += 1;
 			}
 			continue;
 		}
@@ -644,7 +726,7 @@ function pythonInlineCodeCommand(source) {
 		sudo: new Set(["-u", "--user", "-U", "--other-user", "-g", "--group", "-C", "-D", "--chdir", "-h", "--host", "-p", "--prompt", "-r", "--role", "-t", "--type", "-T", "--command-timeout", "-R", "--chroot"]),
 		doas: new Set(["-u", "-C"]),
 		stdbuf: new Set(["-i", "-o", "-e"]),
-		ionice: new Set(["-c", "-n", "-p", "-t", "--class", "--classdata"]),
+		ionice: new Set(["-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"]),
 	};
 	for (const statement of splitStatements(source)) {
 		const tokens = shellTokens(statement);
@@ -716,9 +798,44 @@ function pythonInlineCodeCommand(source) {
 						i += takesNext ? 2 : 1;
 						continue;
 					}
+					if (base === "exec" && /^-[cl]*a$/.test(fl) && i + 1 < tokens.length) { i += 2; continue; }
 					if (valOpts && valOpts.has(fl) && i + 1 < tokens.length) { i += 2; continue; }
 					i += 1;
 				}
+				continue;
+			}
+			if (base === "chrt") {
+				i += 1;
+				let chrtPid = false;
+				while (i < tokens.length && String(tokens[i] || "").startsWith("-")) {
+					const fl = String(tokens[i] || "");
+					i += 1;
+					if (fl === "--") break;
+					if (fl === "-p" || fl === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(fl)) chrtPid = true;
+					if (/^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline|-(?!-)[A-Za-z]*[TPD])$/.test(fl) && i < tokens.length) i += 1;
+				}
+				if (!chrtPid && i < tokens.length && /^-?\d+$/.test(String(tokens[i] || ""))) i += 1;
+				continue;
+			}
+			if (base === "taskset") {
+				i += 1;
+				let hasCpuList = false;
+				let pidMode = false;
+				while (i < tokens.length && String(tokens[i] || "").startsWith("-")) {
+					const fl = String(tokens[i] || "");
+					i += 1;
+					if (fl === "--") break;
+					if (fl === "-p" || fl === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(fl)) pidMode = true;
+					if ((fl === "-c" || fl === "--cpu-list") && i < tokens.length) { hasCpuList = true; i += 1; continue; }
+					if (fl.startsWith("--cpu-list=")) { hasCpuList = true; continue; }
+					const shortC = fl.match(/^-(?!-)[A-Za-bd-z]*c([\s\S]*)$/);
+					if (shortC) {
+						hasCpuList = true;
+						if (!shortC[1] && i < tokens.length) i += 1;
+						continue;
+					}
+				}
+				if (!pidMode && !hasCpuList && i < tokens.length) i += 1;
 				continue;
 			}
 			if (base === "uvx") {
@@ -744,7 +861,7 @@ function pythonInlineCodeCommand(source) {
 					while (i < tokens.length && String(tokens[i] || "").startsWith("-")) {
 						const fl = String(tokens[i] || "");
 						if (fl === "--") { i += 1; break; }
-						if (/^(?:--from|--with|--with-editable|--with-requirements|--python|-p|--resolution|--prerelease|--fork-strategy|--exclude-newer|--index-strategy|--keyring-provider|--link-mode|--directory|--project|--package|-P|--refresh-package|--reinstall-package|--upgrade-package|--no-build-package|--no-binary-package|--cache-dir|--config-file|--env-file|--index-url|-i|--default-index|--index|--extra-index-url|--find-links|-f|--extra|--group|--only-group|--no-group|--config-setting|--python-preference|--python-fetch|--color|--allow-insecure-host|-C)$/.test(fl) && i + 1 < tokens.length) { i += 2; continue; }
+						if (/^(?:--from|--with|--with-editable|--with-requirements|--constraints|-c|--overrides|--build-constraints|-b|--python|-p|--resolution|--prerelease|--fork-strategy|--exclude-newer|--exclude-newer-package|--index-strategy|--keyring-provider|--link-mode|--directory|--project|--package|-P|--refresh-package|--reinstall-package|--upgrade-package|--no-build-package|--no-binary-package|--cache-dir|--config-file|--env-file|--index-url|-i|--default-index|--index|--extra-index-url|--find-links|-f|--extra|--group|--only-group|--no-group|--config-setting|--config-settings-package|--python-preference|--python-fetch|--color|--allow-insecure-host|-C)$/.test(fl) && i + 1 < tokens.length) { i += 2; continue; }
 						i += 1;
 					}
 					continue;

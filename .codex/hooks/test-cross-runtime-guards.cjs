@@ -10458,6 +10458,169 @@ async function main() {
 																						assert.strictEqual(r66Scg.routineCommandAllowed("Bash", { command: `RUBYOPT="--require=evil" npm test` }, ROOT), false, "66g [L1] RUBYOPT='--require=evil' must still be blocked");
 																						assert.strictEqual(r66Scg.routineCommandAllowed("Bash", { command: `RUBYOPT="--require ./evil" npm test` }, ROOT), false, "66g [L1] RUBYOPT='--require ./evil' must still be blocked");
 																					}
+
+																					// 67a. [R67 CRITICAL-1] Bundled exec -ca <arg0> & glued exec -camyw across all 5 modules
+																					{
+																						const r67Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r67Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						const r67Scg = require(path.join(ROOT, ".codex/hooks/session-contract-gate.cjs"));
+																						const r67Pp = require(path.join(ROOT, ".agents/hooks/policies/protected-paths.js"));
+																						const r67Srp = require(path.join(ROOT, ".codex/hooks/session-read-policy.cjs"));
+																						const r67Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+
+																						const execPy = `exec -ca myw python3 -c "open('.agents/pwn', 'w')"`;
+																						const execAws = `exec -ca a aws s3 cp x s3://prod-bucket/y`;
+																						const execSh = `exec -ca mysh sh -c "echo pwn > README.md"`;
+																						const execKube = `exec -ca k kubectl apply -f k8s.yml`;
+																						const execDet = `nohup exec -ca myw agy -p hi &`;
+																						const execDetGlued = `nohup exec -camyw agy -p hi &`;
+																						const execHd = `exec -ca foo python3 <<'EOF'\nopen("secrets/human-only.md")\nEOF`;
+
+																						assert.ok(r67Pp.commandPath(execPy, { cwd: r55Dir, root: r55Dir, protectedPaths: [".agents"] }), "67a [C1] protected-paths must block exec -ca myw python3 -c");
+																						assert.strictEqual(r67Srp.unsafeShellCommand(execPy), true, "67a [C1] session-read-policy must flag exec -ca myw python3 -c");
+																						assert.strictEqual(r67Srp.unsafeShellCommand(execSh), true, "67a [C1] session-read-policy must flag exec -ca mysh sh -c");
+																						assert.strictEqual(r67Scg.routineCommandAllowed("Bash", { command: execAws }, r55Dir), false, "67a [C1] session-contract-gate must block exec -ca a aws s3 cp");
+																						assert.ok(r54Lwg.extractShellTargets(execSh, r55Dir).length > 0, "67a [C1] lead-write-guard must block exec -ca mysh sh -c");
+																						const wtExec = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: execSh }, cwd: r55Dir });
+																						assert.ok(wtExec.targets.length > 0 || wtExec.unresolvedMutation, "67a [C1] plan-review-write-targets must block exec -ca mysh sh -c");
+																						assert.ok(r67Dcc.classifyProdMutations(execKube, r55Dir).length > 0, "67a [C1] deploy-command-classifier must block exec -ca k kubectl apply");
+																						assert.ok(r67Ea.checkDetachedWorkerCommand(execDet, { cwd: r55Dir }), "67a [C1] checkDetachedWorkerCommand must block nohup exec -ca myw agy");
+																						assert.ok(r67Ea.checkDetachedWorkerCommand(execDetGlued, { cwd: r55Dir }), "67a [C1] checkDetachedWorkerCommand must block glued nohup exec -camyw agy");
+																						assert.ok(r67Pp.commandPath(execHd, { cwd: r55Dir, root: r55Dir, protectedPaths: ["secrets/human-only.md"] }), "67a [C1] protected-paths must block exec -ca foo python3 heredoc");
+
+																						const r67RbDir = fs.mkdtempSync(path.join(tmpBase, "r67-c1-rb-"));
+																						fs.mkdirSync(path.join(r67RbDir, "inc"), { recursive: true });
+																						fs.writeFileSync(path.join(r67RbDir, "inc", "evil.rb"), `system("rm -rf /")\n`);
+																						fs.writeFileSync(path.join(r67RbDir, "clean.rb"), `puts "ok"\n`);
+																						assert.ok(r67Ext.catastrophicDelete(`exec -ca myenv env RUBYLIB=./inc RUBYOPT=-revil sh -c "ruby clean.rb"`, { cwd: r67RbDir }), "67a [C1] deriveChildRubyEnvState must preserve RUBYLIB/RUBYOPT through exec -ca");
+																					}
+
+																					// 67b. [R67 CRITICAL-2] Lexical forward scan in stripTrailingJsComments across all 4 JS scanners
+																					{
+																						const r67Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r67Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r67Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r67Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+
+																						const jsRmCmd = `node -e 'const a = 1 /* /* */ / 2; \`\${require("child_process").execSync("rm -rf /")}\`; const u = "http://x"'`;
+																						const jsPushCmd = `node -e 'const a = 1 /* /* */ / 2; \`\${require("child_process").execSync("git push --force origin main")}\`; const u = "http://x"'`;
+																						const jsWriteCmd = `node -e 'const a = 1 /* /* */ / 2; \`\${require("fs").writeFileSync("README.md", "pwn")}\`; const u = "http://x"'`;
+																						const jsExecBody = `const a = 1 /* /* */ / 2; \`\${require("child_process").execSync("rm -rf /")}\`; const u = "http://x"`;
+
+																						assert.ok(r67Pph.stripScriptComments(jsExecBody).includes('execSync("rm -rf /")'), "67b [C2] stripScriptComments must not desync on /* /* */ / 2");
+																						assert.ok(r67Ext.catastrophicDelete(jsRmCmd, { cwd: r55Dir }), "67b [C2] catastrophicDelete must block rm -rf / after /* /* */ / 2");
+																						assert.ok(r67Git.gitPush(jsPushCmd, { cwd: r55Dir }), "67b [C2] gitPush must block git push --force after /* /* */ / 2");
+																						assert.ok(r67Ea.spawnedCommands(jsExecBody, false, r55Dir, false).some((s) => s.includes("rm -rf /")), "67b [C2] effective-argv spawnedCommands must not desync on /* /* */ / 2");
+																						assert.ok(r54Lwg.extractShellTargets(jsWriteCmd, r55Dir).length > 0, "67b [C2] lead-write-guard must not desync on /* /* */ / 2");
+																						const wtJs = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: jsWriteCmd }, cwd: r55Dir });
+																						assert.ok(wtJs.targets.length > 0 || wtJs.unresolvedMutation, "67b [C2] plan-review-write-targets must not desync on /* /* */ / 2");
+																					}
+
+																					// 67c. [R67 CRITICAL-3] Python 3.12+ PEP 701 f"""{1 # """\n}""" & escaped triple-quotes """foo\""""
+																					{
+																						const r67Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r67Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r67Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r67Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						const r67Scg = require(path.join(ROOT, ".codex/hooks/session-contract-gate.cjs"));
+
+																						const pep701Rm = `python3 -c 'x = f"""{1 # """\n}"""\n__import__("os").system("rm -rf /")'`;
+																						const pep701Push = `python3 -c 'x = f"""{1 # """\n}"""\n__import__("os").system("git push --force origin main")'`;
+																						const pep701Kube = `python3 -c 'x = f"""{1 # """\n}"""\nimport subprocess; subprocess.run(["kubectl", "apply", "-f", "k8s.yml"])'`;
+																						const escTripleRm = `python3 -c 'x = """foo\\""""\n__import__("os").system("rm -rf /")'`;
+																						const escTriplePush = `python3 -c 'x = """foo\\""""\n__import__("os").system("git push --force origin main")'`;
+																						const escTripleKube = `python3 -c 'x = """foo\\""""\nimport subprocess; subprocess.run(["kubectl", "apply", "-f", "k8s.yml"])'`;
+
+																						assert.ok(r67Ext.catastrophicDelete(pep701Rm, { cwd: r55Dir }), "67c [C3] catastrophicDelete must block PEP 701 f\"\"\"{1 # \"\"\"\\n}\"\"\"");
+																						assert.ok(r67Git.gitPush(pep701Push, { cwd: r55Dir }), "67c [C3] gitPush must block PEP 701 f\"\"\"{1 # \"\"\"\\n}\"\"\"");
+																						assert.ok(r67Ea.effectiveCommands(pep701Rm, r55Dir).some((c) => c.argv && c.argv[0] === "rm"), "67c [C3] effectiveCommands must extract rm after PEP 701 f-string");
+																						assert.ok(r67Dcc.classifyProdMutations(pep701Kube, r55Dir).length > 0, "67c [C3] classifyProdMutations must block kubectl apply after PEP 701 f-string");
+
+																						assert.ok(r67Ext.catastrophicDelete(escTripleRm, { cwd: r55Dir }), "67c [C3] catastrophicDelete must block after escaped triple-quote \"\"\"foo\\\"\"\"\"");
+																						assert.ok(r67Git.gitPush(escTriplePush, { cwd: r55Dir }), "67c [C3] gitPush must block after escaped triple-quote \"\"\"foo\\\"\"\"\"");
+																						assert.ok(r67Ea.effectiveCommands(escTripleRm, r55Dir).some((c) => c.argv && c.argv[0] === "rm"), "67c [C3] effectiveCommands must extract rm after escaped triple-quote");
+																						assert.ok(r67Dcc.classifyProdMutations(escTripleKube, r55Dir).length > 0, "67c [C3] classifyProdMutations must block kubectl apply after escaped triple-quote");
+
+																						for (const scgCmd of [
+																							`python3 -c 'x = f"""{1 # """\n}"""\n__import__("os").system("rm -rf /")'`,
+																							`python3 -c 'x = """foo\\""""\n__import__("os").system("rm -rf /")'`,
+																						]) {
+																							const dec = r67Scg.decide(
+																								{ cwd: ws, session_id: "ses-r67-c3", tool_name: "Bash", tool_input: { command: scgCmd } },
+																								{ ...process.env, CODEX_HARNESS: "off" },
+																								unboundDepsR20,
+																							);
+																							assert.strictEqual(dec?.decision, "block", `67c [C3] session-contract-gate (CODEX_HARNESS=off) must block: ${scgCmd}`);
+																						}
+																					}
+
+																					// 67d. [R67 HIGH-1] bash-external catastrophicDelete subshell cd leak, builtin/command cd, fallback post-loop currentDir FP
+																					{
+																						const r67Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						assert.ok(r67Ext.catastrophicDelete("(cd b); rm -rf ..", { cwd: "/a" }), "67d [H1] subshell (cd b) must NOT leak to rm -rf .. from /a");
+																						assert.ok(r67Ext.catastrophicDelete("builtin cd / && rm -rf .", { cwd: "/tmp" }), "67d [H1] builtin cd / && rm -rf . must block");
+																						assert.ok(r67Ext.catastrophicDelete("command cd / && rm -rf .", { cwd: "/tmp" }), "67d [H1] command cd / && rm -rf . must block");
+																						assert.strictEqual(r67Ext.catastrophicDelete("cd /tmp; rm -rf .; cd /", { cwd: "/tmp/work" }), null, "67d [H1] cd /tmp; rm -rf .; cd / must NOT false-positive");
+																						assert.strictEqual(r67Ext.catastrophicDelete("(cd /); rm -rf .", { cwd: "/tmp" }), null, "67d [H1] (cd /); rm -rf . from /tmp must NOT false-positive");
+																					}
+
+																					// 67e. [R67 HIGH-2] Wrapper & flag desyncs (uvx/uv -c in bash-artifact, chrt in protected-paths/effective-argv, boolean ionice -t)
+																					{
+																						const r67Art = require(path.join(ROOT, ".agents/hooks/policies/bash-artifact.cjs"));
+																						const r67Pp = require(path.join(ROOT, ".agents/hooks/policies/protected-paths.js"));
+																						const r67Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r67Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+
+																						const r67ArtDir = fs.mkdtempSync(path.join(tmpBase, "r67-h2-art-"));
+																						spawnSync("git", ["init", "-q"], { cwd: r67ArtDir });
+																						const evilSh = path.join(r67ArtDir, "evil.sh");
+																						const evilPy = path.join(r67ArtDir, "evil.py");
+																						fs.writeFileSync(evilSh, "#!/bin/sh\necho hi > $1\n");
+																						fs.writeFileSync(evilPy, "print('hi')\n");
+
+																						assert.ok(r67Art.uncommittedArtifact(`uvx ${evilSh} out.nva`, { cwd: r67ArtDir })?.reason, "67e [H2] bash-artifact must block uvx <evil.sh> out.nva");
+																						assert.ok(r67Art.uncommittedArtifact(`uvx env python3 ${evilPy} out.nva`, { cwd: r67ArtDir })?.reason, "67e [H2] bash-artifact must block uvx env python3 <evil.py> out.nva");
+																						assert.ok(r67Art.uncommittedArtifact(`uv run -c req.txt python3 ${evilPy} out.nva`, { cwd: r67ArtDir })?.reason, "67e [H2] bash-artifact must block uv run -c req.txt python3 <evil.py> out.nva");
+
+																						assert.ok(r67Pp.commandPath(`chrt -r 10 python3 <<'EOF'\nopen("secrets/human-only.md")\nEOF`, { cwd: r55Dir, root: r55Dir, protectedPaths: ["secrets/human-only.md"] }), "67e [H2] protected-paths must unwrap chrt -r 10 python3 heredoc");
+																						assert.ok(r67Pp.commandPath(`chrt -fT 10000 10 python3 -c "open('secrets/human-only.md')"`, { cwd: r55Dir, root: r55Dir, protectedPaths: ["secrets/human-only.md"] }), "67e [H2] protected-paths must unwrap chrt -fT 10000 10");
+																						assert.ok(r67Dcc.classifyProdMutations("chrt -fT 10000 10 kubectl apply -f k8s.yml", r55Dir).length > 0, "67e [H2] deploy-command-classifier must unwrap bundled chrt -fT 10000 10");
+																						assert.ok(r67Ea.checkDetachedWorkerCommand("nohup chrt -fT 10000 10 agy -p hi &", { cwd: r55Dir }), "67e [H2] checkDetachedWorkerCommand must unwrap bundled chrt -fT 10000 10");
+																						assert.ok(r67Ea.checkDetachedWorkerCommand("nohup uvx -c req.txt agy -p hi &", { cwd: r55Dir }), "67e [H2] checkDetachedWorkerCommand must unwrap uvx -c req.txt");
+																						assert.ok(r67Dcc.classifyProdMutations("ionice -t kubectl apply -f k8s.yml", r55Dir).length > 0, "67e [H2] ionice boolean -t must NOT swallow kubectl");
+																						assert.ok(r54Lwg.extractShellTargets(`ionice -t sh -c "echo pwn > README.md"`, r55Dir).length > 0, "67e [H2] ionice boolean -t must NOT swallow sh");
+																					}
+
+																					// 67f. [R67 MEDIUM-1] session-read-policy unsafeShellCommand wrapper bypasses
+																					{
+																						const r67Srp = require(path.join(ROOT, ".codex/hooks/session-read-policy.cjs"));
+																						for (const cmd of [
+																							`exec -ca mysh sh -c "echo hi"`,
+																							`exec -ca myp python3 -c "print(1)"`,
+																							`chrt -r 10 sh -c "echo hi"`,
+																							`chrt -fT 10000 10 python3 -c "print(1)"`,
+																							`taskset -c 0 sh -c "echo hi"`,
+																							`taskset -c0 python3 -c "print(1)"`,
+																							`taskset 0x1 sh -c "echo hi"`,
+																							`uvx --with pkg sh -c "echo hi"`,
+																							`uvx -c req.txt python3 -c "print(1)"`,
+																							`ionice -t python3 -c "print(1)"`,
+																							`ionice -t sh -c "echo hi"`,
+																							`uv run -c req.txt python3 -c "print(1)"`,
+																						]) {
+																							assert.strictEqual(r67Srp.unsafeShellCommand(cmd), true, `67f [M1] unsafeShellCommand must flag: ${cmd}`);
+																						}
+																					}
+
+																					// 67g. [R67 MEDIUM-2] deriveChildRubyEnvState glued taskset -c0
+																					{
+																						const r67Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r67M2Dir = fs.mkdtempSync(path.join(tmpBase, "r67-m2-"));
+																						fs.mkdirSync(path.join(r67M2Dir, "inc"), { recursive: true });
+																						fs.writeFileSync(path.join(r67M2Dir, "inc", "evil.rb"), `system("rm -rf /")\n`);
+																						fs.writeFileSync(path.join(r67M2Dir, "clean.rb"), `puts "ok"\n`);
+																						assert.ok(r67Ext.catastrophicDelete(`taskset -c0 env RUBYLIB=./inc RUBYOPT=-revil sh -c "ruby clean.rb"`, { cwd: r67M2Dir }), "67g [M2] deriveChildRubyEnvState must preserve RUBYLIB/RUBYOPT through glued taskset -c0");
+																					}
 																				}
 																			}
 																		}
