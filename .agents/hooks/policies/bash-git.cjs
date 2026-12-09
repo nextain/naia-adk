@@ -150,6 +150,10 @@ const {
 	PASSTHROUGH_PIPE_FILTERS: GIT_PASSTHROUGH_PIPE_FILTERS,
 	NODE_VALUE_FLAGS: GIT_NODE_VALUE_FLAGS,
 	parseNpmRunner: gitParseNpmRunner,
+	parsePnpmYarnRunner: gitParsePnpmYarnRunner,
+	createShellRubyEnvState: gitCreateShellRubyEnvState,
+	updateShellRubyEnv: gitUpdateShellRubyEnv,
+	resolveClauseRubyEnv: gitResolveClauseRubyEnv,
 	readPreloadScriptBody: gitReadPreloadScriptBody,
 	extractRubyInterpolations: gitExtractRubyInterpolations,
 	stripScriptComments: gitStripScriptComments,
@@ -194,11 +198,13 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 	};
 
 	const clauses = shellClauses(command);
+	const rubyEnvState = gitCreateShellRubyEnvState();
 	for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 		const rawClause = clauses[cIdx];
 		const clauseScope = String(rawClause.scope || "");
 		const tokens = gitRelocateLeadingRedirections(gitStripGroupTokens(gitCloneClauseWithQuotes(rawClause, false)));
 		if (!tokens.length) continue;
+		gitUpdateShellRubyEnv(tokens, rubyEnvState);
 		if (tokens[0] === "cd" || tokens[0] === "pushd") {
 			const cdSubDir = dirForScope(clauseScope);
 			if (Array.isArray(rawClause.subs) && rawClause.subs.length > 0) {
@@ -242,14 +248,11 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 				continue;
 			}
 			if (head === "pnpm" || head === "yarn") {
-				for (let k = i + 1; k < tokens.length; k++) {
-					const fl = tokens[k];
-					if (fl === "--") break;
-					if ((fl === "-C" || fl === "--dir" || fl === "--cwd") && k + 1 < tokens.length) { clauseDir = joinDir(clauseDir, tokens[++k]); continue; }
-					if (fl.startsWith("-C") && fl.length > 2) { clauseDir = joinDir(clauseDir, fl.slice(2)); continue; }
-					if (fl.startsWith("--dir=") || fl.startsWith("--cwd=")) { clauseDir = joinDir(clauseDir, fl.slice(fl.indexOf("=") + 1)); continue; }
-					if ((fl === "-F" || fl === "--filter") && k + 1 < tokens.length) { k++; continue; }
-					if (!fl.startsWith("-")) break;
+				const parsed = gitParsePnpmYarnRunner(tokens, i + 1);
+				for (const cd of parsed.chdirs || []) clauseDir = joinDir(clauseDir, cd);
+				if (parsed.isExec && parsed.shellCmd !== null) {
+					results.push(...gitInvocationsSingle(parsed.shellCmd, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
+					break;
 				}
 				continue;
 			}
@@ -700,13 +703,10 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 				const scriptPayloads = [];
 				const rubyIncludeDirs = [];
 				const rubyReqArgs = [];
-				for (let m = 0; m < i; m++) {
-					const envTok = String(tokens[m] || "");
-					if (envTok.startsWith("RUBYLIB=")) {
-						for (const d of envTok.slice("RUBYLIB=".length).split(path.delimiter)) {
-							if (d.trim()) rubyIncludeDirs.push(d.trim());
-						}
-					}
+				if (/^ruby/i.test(head)) {
+					const rubyEnv = gitResolveClauseRubyEnv(tokens, i, rubyEnvState);
+					rubyIncludeDirs.push(...rubyEnv.includeDirs);
+					rubyReqArgs.push(...rubyEnv.reqArgs);
 				}
 				for (let k = i + 1; k < tokens.length; k++) {
 					const fl = tokens[k];

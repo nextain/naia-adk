@@ -8,6 +8,10 @@ const {
 	PASSTHROUGH_PIPE_FILTERS,
 	NODE_VALUE_FLAGS,
 	parseNpmRunner,
+	parsePnpmYarnRunner,
+	createShellRubyEnvState,
+	updateShellRubyEnv,
+	resolveClauseRubyEnv,
 	readPreloadScriptBody,
 	extractRubyInterpolations,
 	stripScriptComments,
@@ -179,10 +183,12 @@ function collectAllClauses(command, baseCwd = "") {
 		const clauses = shellClauses(src);
 		let localChdirs = [...inheritedChdirs];
 		const localDirStack = [];
+		const rubyEnvState = createShellRubyEnvState();
 		for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 			const cl = clauses[cIdx];
 			const toks = relocateLeadingRedirections(stripGroupTokens(cloneClauseWithQuotes(cl, false)));
 			if (toks.length) {
+				updateShellRubyEnv(toks, rubyEnvState);
 				toks.depth = depth;
 				if (localChdirs.length) toks.inheritedChdirs = [...localChdirs];
 				out.push(toks);
@@ -215,6 +221,15 @@ function collectAllClauses(command, baseCwd = "") {
 					const parsed = parseNpmRunner(toks, i + 1, head === "npm");
 					if (parsed.isExec && parsed.callCmd !== null) {
 						visit(parsed.callCmd, depth + 1, clauseChdirs);
+						break;
+					}
+					continue;
+				}
+				if (head === "pnpm" || head === "yarn") {
+					const parsed = parsePnpmYarnRunner(toks, i + 1);
+					if (parsed.isExec && parsed.shellCmd !== null) {
+						const nextChdirs = [...clauseChdirs, ...(parsed.chdirs || [])];
+						visit(parsed.shellCmd, depth + 1, nextChdirs);
 						break;
 					}
 					continue;
@@ -621,13 +636,10 @@ function collectAllClauses(command, baseCwd = "") {
 					const scriptPayloads = [];
 					const rubyIncludeDirs = [];
 					const rubyReqArgs = [];
-					for (let m = 0; m < i; m++) {
-						const envTok = String(toks[m] || "");
-						if (envTok.startsWith("RUBYLIB=")) {
-							for (const d of envTok.slice("RUBYLIB=".length).split(path.delimiter)) {
-								if (d.trim()) rubyIncludeDirs.push(d.trim());
-							}
-						}
+					if (/^ruby/i.test(head)) {
+						const rubyEnv = resolveClauseRubyEnv(toks, i, rubyEnvState);
+						rubyIncludeDirs.push(...rubyEnv.includeDirs);
+						rubyReqArgs.push(...rubyEnv.reqArgs);
 					}
 					for (let k = i + 1; k < toks.length; k++) {
 						const fl = toks[k];

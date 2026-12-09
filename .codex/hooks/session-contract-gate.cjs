@@ -1282,7 +1282,7 @@ function extractPythonFStringExprs(code, depth = 0) {
 		let j = startQuoteIdx + delim.length;
 		for (; j < src.length; j++) {
 			const c = src[j];
-			if (c === "\\" && j + 1 < src.length) { j++; continue; }
+			if (c === "\\" && j + 1 < src.length && (src[j + 1] === "\\" || src[j + 1] === "'" || src[j + 1] === '"')) { j++; continue; }
 			if (isTriple ? src.slice(j, j + 3) === delim : c === delim) {
 				return isTriple ? j + 2 : j;
 			}
@@ -3856,6 +3856,7 @@ const NPM_KNOWN_BOOL_FLAGS = new Set([
 	"--strict-ssl", "--update-notifier", "--usage", "--all", "-a", "--bun",
 	"--prefer-dedupe", "--global-style", "--legacy-bundling", "--bin-links",
 	"--rebuild-bundle", "--read-only", "--engine-strict", "--frozen-lockfile",
+	"--production", "--ignore-existing",
 	"--help", "-h", "--version", "-v", "-d", "-dd", "-ddd",
 ]);
 const NPM_KNOWN_VALUE_FLAGS = new Set([
@@ -3870,16 +3871,18 @@ const NPM_KNOWN_VALUE_FLAGS = new Set([
 	"--filter",
 ]);
 const NPM_INTERP_HEAD_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i;
-const NPM_NON_VALUE_HEAD_RE = /^(?:x|py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?|bash|sh|zsh|dash|ksh|fish|ash|pwsh|powershell|git|env|sudo|su|doas|npx|npm|pnpm|pnpx|yarn|bunx|uv|uvx|poetry|pipenv|exec|command|nohup|timeout|nice|xargs|find|rm|mv|cp|chmod|chown|curl|wget|ssh|scp|rsync|tar|sed|awk|tee|dd|ln|mkdir|touch|cat|echo|printf|agy|claude|codex|opencode|pi|gh|kubectl|gcloud|az|aws|vercel|wrangler|fly|flyctl|terraform|docker|podman)(?:\.exe)?$/i;
+const NPM_NON_VALUE_HEAD_RE = /^(?:x|py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?|bash|sh|zsh|dash|ksh|fish|ash|pwsh|powershell|git|env|sudo|su|doas|npx|npm|pnpm|pnpx|yarn|bunx|uv|uvx|poetry|pipenv|exec|command|nohup|timeout|nice|xargs|find|rm|mv|cp|chmod|chown|curl|wget|ssh|scp|rsync|tar|sed|awk|tee|dd|ln|mkdir|touch|cat|echo|printf|agy|claude|codex|opencode|pi|muse|gh|kubectl|gcloud|az|aws|vercel|wrangler|fly|flyctl|terraform|docker|podman|helm|railway|supabase|pulumi|serverless|sls|systemctl|service|crontab|at|batch)(?:\.exe)?$/i;
 function isNpmValueFlag(tok, nextTok) {
 	if (nextTok === undefined) return false;
 	if (/^(?:-w|-p|-F|-C)$/.test(tok)) return true;
 	if (tok.startsWith("--") && !tok.includes("=")) {
-		if (tok === "--color") return /^(?:always|true|false)$/i.test(String(nextTok));
+		const nextStr = String(nextTok);
+		if (tok === "--color") return /^(?:always|true|false)$/i.test(nextStr);
 		if (NPM_KNOWN_BOOL_FLAGS.has(tok) || tok.startsWith("--no-")) return false;
-		if (String(nextTok).startsWith("-")) return false;
+		if (nextStr.startsWith("-")) return false;
 		if (NPM_KNOWN_VALUE_FLAGS.has(tok)) return true;
-		const nextBase = path.basename(String(nextTok)).toLowerCase();
+		if (/^\.{0,2}\//.test(nextStr)) return false;
+		const nextBase = path.basename(nextStr).toLowerCase();
 		if (NPM_NON_VALUE_HEAD_RE.test(nextBase)) return false;
 		return true;
 	}
@@ -3913,6 +3916,7 @@ function isPnpmYarnValueFlag(tok, nextTok, beforeSubcmd) {
 		if (PNPM_YARN_KNOWN_BOOL_FLAGS.has(tok) || tok.startsWith("--no-")) return false;
 		if (PNPM_YARN_KNOWN_VALUE_FLAGS.has(tok)) return true;
 		if (!beforeSubcmd) {
+			if (/^\.{0,2}\//.test(nextStr)) return false;
 			const nextBase = path.basename(nextStr).toLowerCase();
 			if (NPM_NON_VALUE_HEAD_RE.test(nextBase)) return false;
 		}
@@ -3927,16 +3931,6 @@ function parsePnpmYarnRunner(tokens, startIdx, allowRun = false) {
 	while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
 		const tok = String(tokens[idx] || "");
 		if (tok === "--") return { isExec: false, nextIdx: idx, chdirs, shellCmd: null };
-		if (tok === "-c" || tok === "--shell-mode" || tok === "--shell-mode=true" || /^-(?!-)[A-Za-z]*c[A-Za-z]*$/.test(tok)) {
-			shellMode = true;
-			idx += 1;
-			continue;
-		}
-		if (tok === "--no-shell-mode" || tok === "--shell-mode=false") {
-			shellMode = false;
-			idx += 1;
-			continue;
-		}
 		if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && idx + 1 < tokens.length) {
 			chdirs.push(String(tokens[idx + 1]));
 			idx += 2;
@@ -3949,6 +3943,16 @@ function parsePnpmYarnRunner(tokens, startIdx, allowRun = false) {
 		}
 		if (tok.startsWith("-C") && tok.length > 2) {
 			chdirs.push(tok.slice(2));
+			idx += 1;
+			continue;
+		}
+		if (tok === "-c" || tok === "--shell-mode" || tok === "--shell-mode=true" || /^-(?!-)[A-Za-z]*c[A-Za-z]*$/.test(tok)) {
+			shellMode = true;
+			idx += 1;
+			continue;
+		}
+		if (tok === "--no-shell-mode" || tok === "--shell-mode=false") {
+			shellMode = false;
 			idx += 1;
 			continue;
 		}
@@ -3966,16 +3970,6 @@ function parsePnpmYarnRunner(tokens, startIdx, allowRun = false) {
 	while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
 		const tok = String(tokens[idx] || "");
 		if (tok === "--") { idx += 1; break; }
-		if (sub === "exec" && (tok === "-c" || tok === "--shell-mode" || tok === "--shell-mode=true" || /^-(?!-)[A-Za-z]*c[A-Za-z]*$/.test(tok))) {
-			shellMode = true;
-			idx += 1;
-			continue;
-		}
-		if (sub === "exec" && (tok === "--no-shell-mode" || tok === "--shell-mode=false")) {
-			shellMode = false;
-			idx += 1;
-			continue;
-		}
 		if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && idx + 1 < tokens.length) {
 			chdirs.push(String(tokens[idx + 1]));
 			idx += 2;
@@ -3988,6 +3982,16 @@ function parsePnpmYarnRunner(tokens, startIdx, allowRun = false) {
 		}
 		if (tok.startsWith("-C") && tok.length > 2) {
 			chdirs.push(tok.slice(2));
+			idx += 1;
+			continue;
+		}
+		if (sub === "exec" && (tok === "-c" || tok === "--shell-mode" || tok === "--shell-mode=true" || /^-(?!-)[A-Za-z]*c[A-Za-z]*$/.test(tok))) {
+			shellMode = true;
+			idx += 1;
+			continue;
+		}
+		if (sub === "exec" && (tok === "--no-shell-mode" || tok === "--shell-mode=false")) {
+			shellMode = false;
 			idx += 1;
 			continue;
 		}
@@ -4006,9 +4010,13 @@ function scanNpmFlagLoop(tokens, startIdx) {
 	let idx = startIdx;
 	let callCmd = null;
 	let sawDashDash = false;
+	let sawPackageFlag = false;
 	while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
 		const tok = String(tokens[idx] || "");
 		if (tok === "--") { idx += 1; sawDashDash = true; break; }
+		if (tok === "-p" || tok === "--package" || tok.startsWith("--package=") || /^-(?!-)[A-Za-z]*p$/.test(tok)) {
+			sawPackageFlag = true;
+		}
 		if ((tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && idx + 1 < tokens.length) {
 			callCmd = String(tokens[idx + 1] || "");
 			idx += 2;
@@ -4019,13 +4027,19 @@ function scanNpmFlagLoop(tokens, startIdx) {
 			idx += 1;
 			continue;
 		}
+		const eqCall = /^-(?!-)[A-Za-z]*c=([\s\S]*)$/.exec(tok);
+		if (eqCall) {
+			callCmd = eqCall[1];
+			idx += 1;
+			continue;
+		}
 		if (isNpmValueFlag(tok, tokens[idx + 1])) {
 			idx += 2;
 			continue;
 		}
 		idx += 1;
 	}
-	return { idx, callCmd, sawDashDash };
+	return { idx, callCmd, sawDashDash, sawPackageFlag };
 }
 function scanNpmPreDashDashCall(tokens, startIdx) {
 	if (startIdx < tokens.length) {
@@ -4039,6 +4053,8 @@ function scanNpmPreDashDashCall(tokens, startIdx) {
 			return String(tokens[k + 1] || "");
 		}
 		if (tok.startsWith("--call=")) return tok.slice("--call=".length);
+		const eqCall = /^-(?!-)[A-Za-z]*c=([\s\S]*)$/.exec(tok);
+		if (eqCall) return eqCall[1];
 		if (isNpmValueFlag(tok, tokens[k + 1])) { k += 1; continue; }
 	}
 	return null;
@@ -4047,7 +4063,7 @@ function parseNpmRunner(tokens, startIdx, isNpm) {
 	const first = scanNpmFlagLoop(tokens, startIdx);
 	let callCmd = first.callCmd;
 	if (!isNpm) {
-		if (callCmd === null && !first.sawDashDash) callCmd = scanNpmPreDashDashCall(tokens, first.idx);
+		if (callCmd === null && !first.sawDashDash && first.sawPackageFlag) callCmd = scanNpmPreDashDashCall(tokens, first.idx);
 		return { isExec: true, nextIdx: first.idx, callCmd };
 	}
 	if (first.sawDashDash || first.idx >= tokens.length) return { isExec: false, nextIdx: first.idx, callCmd: null };
@@ -4055,7 +4071,7 @@ function parseNpmRunner(tokens, startIdx, isNpm) {
 	if (sub !== "exec" && sub !== "x") return { isExec: false, nextIdx: first.idx, callCmd: null };
 	const second = scanNpmFlagLoop(tokens, first.idx + 1);
 	if (second.callCmd !== null) callCmd = second.callCmd;
-	if (callCmd === null && !second.sawDashDash) callCmd = scanNpmPreDashDashCall(tokens, second.idx);
+	if (callCmd === null && !second.sawDashDash && (first.sawPackageFlag || second.sawPackageFlag)) callCmd = scanNpmPreDashDashCall(tokens, second.idx);
 	return { isExec: true, nextIdx: second.idx, callCmd };
 }
 

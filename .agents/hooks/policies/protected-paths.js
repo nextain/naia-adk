@@ -367,21 +367,27 @@ const UV_RUN_VALUE_OPTS = new Set([
 			idx = parsed.nextIdx;
 			continue;
 		}
-		if (head === "pnpm" || head === "yarn" || head === "poetry" || head === "pipenv") {
+		if (head === "pnpm" || head === "yarn") {
+			const parsed = parsePnpmYarnRunner(tokens, idx + 1);
+			if (!parsed.isExec) return head;
+			if (parsed.shellCmd !== null) return "sh";
+			idx = parsed.nextIdx;
+			continue;
+		}
+		if (head === "poetry" || head === "pipenv") {
 			let k = idx + 1;
 			while (k < tokens.length && tokens[k].startsWith("-")) {
 				const f = tokens[k];
 				if (f === "--") { k++; break; }
-				if (/^(?:-C|-F|--dir|--filter|--directory|--cwd|--python|-P|--project)$/.test(f) && k + 1 < tokens.length) k += 2;
+				if (/^(?:-C|--directory|--cwd|--python|-P|--project)$/.test(f) && k + 1 < tokens.length) k += 2;
 				else k++;
 			}
-			if (k < tokens.length && ((head === "pnpm" || head === "yarn") ? (tokens[k] === "exec" || tokens[k] === "dlx") : tokens[k] === "run")) {
+			if (k < tokens.length && tokens[k] === "run") {
 				idx = k + 1;
 				while (idx < tokens.length && tokens[idx].startsWith("-")) {
 					const f = tokens[idx];
 					if (f === "--") { idx++; break; }
-					if ((head === "pnpm" || head === "yarn") && (f === "-p" || f === "--package") && idx + 1 < tokens.length) idx += 2;
-					else idx++;
+					idx++;
 				}
 				continue;
 			}
@@ -590,6 +596,9 @@ const {
 	PASSTHROUGH_PIPE_FILTERS,
 	parseNpmRunner,
 	parsePnpmYarnRunner,
+	createShellRubyEnvState,
+	updateShellRubyEnv,
+	resolveClauseRubyEnv,
 	unescapePrintfText,
 	formatPrintfPayload,
 	extractMutatingFilterPayload,
@@ -726,9 +735,11 @@ function scanCommand(command, cwd, root, list, depth) {
 	if (depth > 4) return list.length > 0 ? "<nesting-depth-exceeded>" : null;
 	let here = cwd;
 	const dirStack = [];
+	const rubyEnvState = createShellRubyEnvState();
 	const segments = shellTokens(command);
 	for (let segIdx = 0; segIdx < segments.length; segIdx++) {
 		const tokens = relocateRedirections(segments[segIdx]);
+		updateShellRubyEnv(tokens, rubyEnvState);
 		if (tokens[0] === "cd" || tokens[0] === "pushd") {
 			let cdIdx = 1;
 			while (cdIdx < tokens.length && (tokens[cdIdx] === "-P" || tokens[cdIdx] === "-L" || tokens[cdIdx] === "--")) {
@@ -1109,22 +1120,22 @@ function scanCommand(command, cwd, root, list, depth) {
 						const modPath = String(interp.pyModule).replace(/\./g, "/");
 						scriptFiles.push(`${modPath}.py`, `${modPath}/__main__.py`);
 					}
-					const envRubyLibDirs = [];
-					for (const tok of tokens) {
-						const sTok = String(tok || "");
-						if (sTok.startsWith("RUBYLIB=")) {
-							for (const d of sTok.slice("RUBYLIB=".length).split(path.delimiter)) {
-								if (d.trim()) envRubyLibDirs.push(d.trim());
-							}
+					const isRubyInterp = /^ruby/i.test(effHead);
+					const rubyEnv = isRubyInterp ? resolveClauseRubyEnv(tokens, tokens.length, rubyEnvState) : { includeDirs: [], reqArgs: [] };
+					const envRubyLibDirs = rubyEnv.includeDirs;
+					const allPreloads = [...(interp.preloads || [])];
+					if (isRubyInterp && rubyEnv.reqArgs.length) {
+						for (const req of rubyEnv.reqArgs) {
+							allPreloads.push({ file: req, ruby: true, includeDirs: [] });
 						}
 					}
-					for (const pre of interp.preloads || []) {
+					for (const pre of allPreloads) {
 						if (pre && pre.file) {
 							scriptFiles.push(pre.file);
 							if (!path.extname(pre.file)) scriptFiles.push(`${pre.file}.rb`, `${pre.file}.js`, `${pre.file}.cjs`, `${pre.file}.mjs`);
 							const incList = [
 								...(Array.isArray(pre.includeDirs) ? pre.includeDirs : []),
-								...(pre.ruby ? envRubyLibDirs : []),
+								...(pre.ruby || isRubyInterp ? envRubyLibDirs : []),
 							];
 							for (const rawIncDir of incList) {
 								for (const incDir of String(rawIncDir || "").split(path.delimiter)) {

@@ -467,7 +467,7 @@ function extractPythonFStringExprs(code, depth = 0) {
 		let j = startQuoteIdx + delim.length;
 		for (; j < src.length; j++) {
 			const c = src[j];
-			if (c === "\\" && j + 1 < src.length) { j++; continue; }
+			if (c === "\\" && j + 1 < src.length && (src[j + 1] === "\\" || src[j + 1] === "'" || src[j + 1] === '"')) { j++; continue; }
 			if (isTriple ? src.slice(j, j + 3) === delim : c === delim) {
 				return isTriple ? j + 2 : j;
 			}

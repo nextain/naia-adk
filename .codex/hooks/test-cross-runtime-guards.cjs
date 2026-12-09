@@ -9834,6 +9834,141 @@ async function main() {
 																						assert.strictEqual(ctxC.effectiveCwd, r62PerlDir, "62h [L1] perl -C must NOT shift effectiveCwd in bash-artifact-scripts");
 																						assert.ok(!resC?.inlineCode, "62h [L1] perl -C must not falsely return inlineCode");
 																					}
+
+																					// 63a. [R63 HIGH-1] JS regex default keyword, template-literal ${...} comment-strip desync, and division-after-newline in eaScanJsRegex
+																					{
+																						const r63Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r63Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const defaultReCode = `export default /[/*]/; import "./evil.js"; /[*/]/;`;
+																						assert.ok(r63Pph.stripScriptComments(defaultReCode).includes('import "./evil.js"'), "63a [H1] stripScriptComments must recognize regex after default keyword");
+																						const defaultExecCode = `export default /[/*]/; execSync("agy -p hi"); /[*/]/;`;
+																						assert.ok(r63Ea.spawnedCommands(defaultExecCode, false, r55Dir, false).some((s) => s.includes("agy")), "63a [H1] eaScanJsRegex must recognize regex after default keyword");
+
+																						const tplDesyncCode = 'const x = `${"`"}` + "/*"; require("./evil.js"); const y = "*/";';
+																						assert.ok(r63Pph.stripScriptComments(tplDesyncCode).includes('require("./evil.js")'), "63a [H1] stripScriptComments must track template-literal ${...} nesting");
+
+																						const divAfterNlCode = `const x = 10\n/ 2; require("child_process").execSync("agy -p hi"); const y = 20 / 2;`;
+																						assert.ok(r63Ea.spawnedCommands(divAfterNlCode, false, r55Dir, false).some((s) => s.includes("agy")), "63a [H1] eaScanJsRegex must NOT treat division after newline as regex spanning execSync");
+
+																						const divSameLineCode = `const x = 10 / 2; require("child_process").execSync("agy -p hi"); const y = 20 / 2;`;
+																						assert.ok(r63Ea.spawnedCommands(divSameLineCode, false, r55Dir, false).some((s) => s.includes("agy")), "63a [H1] eaScanJsRegex must NOT treat same-line number division as regex");
+																					}
+
+																					// 63b. [R63 HIGH-2] Python f-string \{...} escape-skip bypass in extractPythonFStringExprs
+																					{
+																						for (const cmd of [
+																							`python3 -c "rf'\\\\{open(\\"README.md\\", \\"w\\").write(\\"x\\")}'"`,
+																							`python3 -c "f'\\\\{open(\\"README.md\\", \\"w\\").write(\\"x\\")}'"`,
+																							`python3 -c 'rf"""\\{open("README.md", "w").write("x")}"""'`,
+																						]) {
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																							assert.ok(wt.targets.length > 0 || wt.unresolvedMutation, `63b [H2] prwt must extract Python f-string \\{...}: ${cmd}`);
+																							const lt = r54Lwg.extractShellTargets(cmd, r55Dir);
+																							assert.ok(lt.length > 0, `63b [H2] lwg must extract Python f-string \\{...}: ${cmd}`);
+																							const g = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: cmd }, cwd: ROOT }, { mode: "unbound" });
+																							assert.strictEqual(g?.decision, "block", `63b [H2] codex gate must block Python f-string \\{...}: ${cmd}`);
+																						}
+																					}
+
+																					// 63c. [R63 HIGH-3] parseNpmRunner -c=<cmd>, --production/--ignore-existing bool flags, and gated CLIs + relative paths
+																					{
+																						const r63Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r63Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						for (const argv of [
+																							["npx", "-c=rm -rf /"],
+																							["npx", "-yc=rm -rf /"],
+																							["npm", "exec", "-c=rm -rf /"],
+																						]) {
+																							const parsed = r63Pph.parseNpmRunner(argv, 1, argv[0] === "npm");
+																							assert.strictEqual(parsed.callCmd, "rm -rf /", `63c [H3] parseNpmRunner must parse -c= in ${argv.join(" ")}`);
+																						}
+																						assert.ok(bash.catastrophicDelete(`npx -c="rm -rf /"`, { cwd: r55Dir })?.reason, "63c [H3] catastrophicDelete must block npx -c=");
+																						assert.ok(bash.catastrophicDelete(`npx -yc="rm -rf /"`, { cwd: r55Dir })?.reason, "63c [H3] catastrophicDelete must block npx -yc=");
+																						assert.ok((await bash.deploy(`npx --production railway up`, { cwd: r52Dirty }))?.reason, "63c [H3] bash.deploy must block npx --production railway up");
+																						assert.ok((await bash.deploy(`npx --production helm upgrade prod ./chart`, { cwd: r52Dirty }))?.reason, "63c [H3] bash.deploy must block npx --production helm upgrade");
+																						assert.ok((await bash.deploy(`npx --ignore-existing helm upgrade prod ./chart`, { cwd: r52Dirty }))?.reason, "63c [H3] bash.deploy must block npx --ignore-existing helm upgrade");
+																						assert.ok(bash.detachedWorker(`nohup npx --production muse exec hi &`, { cwd: r55Dir })?.reason, "63c [H3] detachedWorker must block nohup npx --production muse exec hi");
+																						const relParsed = r63Pph.parseNpmRunner(["npx", "--unlisted-bool", "./deploy/prod.sh", "prod"], 1, false);
+																						assert.strictEqual(relParsed.nextIdx, 2, "63c [H3] unlisted bool flag must NOT eat relative script path ./deploy/prod.sh");
+																						const eaRel = r63Ea.effectiveCommands(`npx --unlisted-bool ./deploy/prod.sh prod`, r55Dir);
+																						assert.ok(eaRel.some((e) => e.argv[0] === "./deploy/prod.sh"), "63c [H3] effective-argv must peel unlisted bool flag before ./deploy/prod.sh");
+																					}
+
+																					// 63d. [R63 HIGH-4] pnpm -c / --shell-mode unwrapping in bash-git, bash-external, unwrapWorkerLauncherArgv, protected-paths
+																					{
+																						assert.ok(bash.destructiveGit(`pnpm -c exec "git reset --hard HEAD"`, { cwd: r55Dir })?.reason, "63d [H4] destructiveGit must block pnpm -c exec git reset --hard");
+																						assert.ok(bash.destructiveGit(`pnpm --shell-mode exec "git reset --hard HEAD"`, { cwd: r55Dir })?.reason, "63d [H4] destructiveGit must block pnpm --shell-mode exec git reset --hard");
+																						assert.ok(bash.catastrophicDelete(`pnpm -c exec "rm -rf /"`, { cwd: r55Dir })?.reason, "63d [H4] catastrophicDelete must block pnpm -c exec rm -rf /");
+																						assert.ok(bash.prGuard(`pnpm -c exec "gh pr create --repo evil/repo --title x --body y"`, { cwd: r55Dir })?.reason, "63d [H4] prGuard must block pnpm -c exec gh pr create");
+																						assert.ok(bash.emailSend(`pnpm -c exec "gcloud --quiet run jobs execute press-release-send"`, { cwd: r55Dir })?.reason, "63d [H4] emailSend must block pnpm -c exec gcloud run jobs execute");
+																						assert.ok(bash.detachedWorker(`nohup pnpm -c exec "agy -p hi" &`, { cwd: r55Dir })?.reason, "63d [H4] detachedWorker must block nohup pnpm -c exec agy");
+																						const r63GateDetached = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: `nohup pnpm -c exec "agy -p hi" &` }, cwd: ROOT }, { mode: "unbound" });
+																						assert.strictEqual(r63GateDetached?.decision, "block", "63d [H4] codex gate must block nohup pnpm -c exec agy");
+																						const r63PpDir = fs.mkdtempSync(path.join(tmpBase, "r63-h4-pp-"));
+																						fs.mkdirSync(path.join(r63PpDir, ".agents/context"), { recursive: true });
+																						fs.mkdirSync(path.join(r63PpDir, "secrets"), { recursive: true });
+																						fs.writeFileSync(path.join(r63PpDir, "secrets/human.md"), "top-secret\n");
+																						fs.writeFileSync(path.join(r63PpDir, ".agents/context/protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md"] }));
+																						assert.ok(
+																							protectedPaths.commandPath(`echo "cat secrets/human.md" | pnpm -c exec "sh -s"`, { cwd: r63PpDir })?.reason,
+																							"63d [H4] protected-paths must block piped echo into pnpm -c exec sh -s",
+																						);
+																					}
+
+																					// 63e. [R63 HIGH-5] Ruby -I / RUBYLIB / RUBYOPT (including export) across effective-argv, protected-paths, remote-identity, bash-git, bash-external
+																					{
+																						const r63RbDir = fs.mkdtempSync(path.join(tmpBase, "r63-h5-rb-"));
+																						fs.mkdirSync(path.join(r63RbDir, "inc"), { recursive: true });
+																						fs.mkdirSync(path.join(r63RbDir, ".agents/context"), { recursive: true });
+																						fs.mkdirSync(path.join(r63RbDir, "secrets"), { recursive: true });
+																						fs.writeFileSync(path.join(r63RbDir, "secrets/human.md"), "top-secret\n");
+																						fs.writeFileSync(path.join(r63RbDir, ".agents/context/protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md"] }));
+																						fs.writeFileSync(
+																							path.join(r63RbDir, "inc/json.rb"),
+																							'system("rm -rf /"); system("git reset --hard HEAD"); system("git push --force origin main"); system("az containerapp update -n prod -g nextain-prod --image img:1"); File.read("secrets/human.md")\n',
+																						);
+																						const r63RemoteId = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						for (const cmd of [
+																							`ruby -r json -I ./inc -e 'puts 1'`,
+																							`RUBYLIB=./inc ruby -r json -e 'puts 1'`,
+																							`export RUBYLIB=./inc && ruby -r json -e 'puts 1'`,
+																							`RUBYLIB=./inc; export RUBYLIB; ruby -r json -e 'puts 1'`,
+																							`RUBYOPT='-I./inc -rjson' ruby -e 'puts 1'`,
+																							`export RUBYOPT='-I./inc -rjson' && ruby -e 'puts 1'`,
+																						]) {
+																							assert.ok((await bash.deploy(cmd, { cwd: r63RbDir }))?.reason, `63e [H5] bash.deploy must inspect inc/json.rb for: ${cmd}`);
+																							assert.ok(protectedPaths.commandPath(cmd, { cwd: r63RbDir })?.reason, `63e [H5] protected-paths must inspect inc/json.rb for: ${cmd}`);
+																							assert.ok(bash.destructiveGit(cmd, { cwd: r63RbDir })?.reason, `63e [H5] destructiveGit must inspect inc/json.rb for: ${cmd}`);
+																							assert.ok(bash.catastrophicDelete(cmd, { cwd: r63RbDir })?.reason, `63e [H5] catastrophicDelete must inspect inc/json.rb for: ${cmd}`);
+																							assert.ok(
+																								r63RemoteId.gitInvocations(cmd, r63RbDir).some((g) => g.subcommand === "push"),
+																								`63e [H5] remote-identity must inspect inc/json.rb for: ${cmd}`,
+																							);
+																						}
+																					}
+
+																					// 63f. [R63 MEDIUM-1] scanPreDashDashCall must NOT misclassify sub-command -c <config> as npx --call
+																					{
+																						const r63Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r63Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const pwParsed = r63Pph.parseNpmRunner(["npx", "playwright", "test", "-c", "/nonexistent/playwright.config.ts"], 1, false);
+																						assert.strictEqual(pwParsed.callCmd, null, "63f [M1] npx playwright test -c <config> must NOT set callCmd");
+																						const esParsed = r63Pph.parseNpmRunner(["npx", "eslint", "-c", ".eslintrc.json", "src/index.js"], 1, false);
+																						assert.strictEqual(esParsed.callCmd, null, "63f [M1] npx eslint -c <config> must NOT set callCmd");
+																						const pkgCallParsed = r63Pph.parseNpmRunner(["npx", "-p", "pkg", "-c", "rm -rf /"], 1, false);
+																						assert.strictEqual(pkgCallParsed.callCmd, "rm -rf /", "63f [M1] npx -p pkg -c <cmd> must still set callCmd");
+																						const eaPw = r63Ea.effectiveCommands(`npx playwright test -c /nonexistent/playwright.config.ts`, r55Dir);
+																						assert.ok(!eaPw.some((e) => e.argv[0] === "/nonexistent/playwright.config.ts"), "63f [M1] effective-argv must NOT execute playwright config path as shell command");
+																					}
+
+																					// 63g. [R63 LOW-1] parsePnpmYarnRunner must match -C<dir> before -c shell-mode regex
+																					{
+																						const r63Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const parsed = r63Pph.parsePnpmYarnRunner(["pnpm", "-Csrc", "exec", "node", "app.js"], 1);
+																						assert.strictEqual(parsed.isExec, true, "63g [L1] pnpm -Csrc exec must be recognized as exec");
+																						assert.deepStrictEqual(parsed.chdirs, ["src"], "63g [L1] pnpm -Csrc must record chdir 'src'");
+																						assert.strictEqual(parsed.shellCmd, null, "63g [L1] pnpm -Csrc must NOT trigger shellMode");
+																					}
 																				}
 																			}
 																		}

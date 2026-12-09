@@ -437,6 +437,7 @@ const NPM_KNOWN_BOOL_FLAGS = new Set([
 	"--strict-ssl", "--update-notifier", "--usage", "--all", "-a", "--bun",
 	"--prefer-dedupe", "--global-style", "--legacy-bundling", "--bin-links",
 	"--rebuild-bundle", "--read-only", "--engine-strict", "--frozen-lockfile",
+	"--production", "--ignore-existing",
 	"--help", "-h", "--version", "-v", "-d", "-dd", "-ddd",
 ]);
 const NPM_KNOWN_VALUE_FLAGS = new Set([
@@ -451,16 +452,18 @@ const NPM_KNOWN_VALUE_FLAGS = new Set([
 	"--filter",
 ]);
 const NPM_INTERP_HEAD_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i;
-const NPM_NON_VALUE_HEAD_RE = /^(?:x|py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?|bash|sh|zsh|dash|ksh|fish|ash|pwsh|powershell|git|env|sudo|su|doas|npx|npm|pnpm|pnpx|yarn|bunx|uv|uvx|poetry|pipenv|exec|command|nohup|timeout|nice|xargs|find|rm|mv|cp|chmod|chown|curl|wget|ssh|scp|rsync|tar|sed|awk|tee|dd|ln|mkdir|touch|cat|echo|printf|agy|claude|codex|opencode|pi|gh|kubectl|gcloud|az|aws|vercel|wrangler|fly|flyctl|terraform|docker|podman)(?:\.exe)?$/i;
+const NPM_NON_VALUE_HEAD_RE = /^(?:x|py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?|bash|sh|zsh|dash|ksh|fish|ash|pwsh|powershell|git|env|sudo|su|doas|npx|npm|pnpm|pnpx|yarn|bunx|uv|uvx|poetry|pipenv|exec|command|nohup|timeout|nice|xargs|find|rm|mv|cp|chmod|chown|curl|wget|ssh|scp|rsync|tar|sed|awk|tee|dd|ln|mkdir|touch|cat|echo|printf|agy|claude|codex|opencode|pi|muse|gh|kubectl|gcloud|az|aws|vercel|wrangler|fly|flyctl|terraform|docker|podman|helm|railway|supabase|pulumi|serverless|sls|systemctl|service|crontab|at|batch)(?:\.exe)?$/i;
 function isNpmValueFlag(tok, nextTok) {
 	if (nextTok === undefined) return false;
 	if (/^(?:-w|-p|-F|-C)$/.test(tok)) return true;
 	if (tok.startsWith("--") && !tok.includes("=")) {
-		if (tok === "--color") return /^(?:always|true|false)$/i.test(String(nextTok));
+		const nextStr = String(nextTok);
+		if (tok === "--color") return /^(?:always|true|false)$/i.test(nextStr);
 		if (NPM_KNOWN_BOOL_FLAGS.has(tok) || tok.startsWith("--no-")) return false;
-		if (String(nextTok).startsWith("-")) return false;
+		if (nextStr.startsWith("-")) return false;
 		if (NPM_KNOWN_VALUE_FLAGS.has(tok)) return true;
-		const nextBase = path.basename(String(nextTok)).toLowerCase();
+		if (/^\.{0,2}\//.test(nextStr)) return false;
+		const nextBase = path.basename(nextStr).toLowerCase();
 		if (NPM_NON_VALUE_HEAD_RE.test(nextBase)) return false;
 		return true;
 	}
@@ -494,6 +497,7 @@ function isPnpmYarnValueFlag(tok, nextTok, beforeSubcmd) {
 		if (PNPM_YARN_KNOWN_BOOL_FLAGS.has(tok) || tok.startsWith("--no-")) return false;
 		if (PNPM_YARN_KNOWN_VALUE_FLAGS.has(tok)) return true;
 		if (!beforeSubcmd) {
+			if (/^\.{0,2}\//.test(nextStr)) return false;
 			const nextBase = path.basename(nextStr).toLowerCase();
 			if (NPM_NON_VALUE_HEAD_RE.test(nextBase)) return false;
 		}
@@ -508,16 +512,6 @@ function parsePnpmYarnRunner(tokens, startIdx, allowRun = false) {
 	while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
 		const tok = String(tokens[idx] || "");
 		if (tok === "--") return { isExec: false, nextIdx: idx, chdirs, shellCmd: null };
-		if (tok === "-c" || tok === "--shell-mode" || tok === "--shell-mode=true" || /^-(?!-)[A-Za-z]*c[A-Za-z]*$/.test(tok)) {
-			shellMode = true;
-			idx += 1;
-			continue;
-		}
-		if (tok === "--no-shell-mode" || tok === "--shell-mode=false") {
-			shellMode = false;
-			idx += 1;
-			continue;
-		}
 		if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && idx + 1 < tokens.length) {
 			chdirs.push(String(tokens[idx + 1]));
 			idx += 2;
@@ -530,6 +524,16 @@ function parsePnpmYarnRunner(tokens, startIdx, allowRun = false) {
 		}
 		if (tok.startsWith("-C") && tok.length > 2) {
 			chdirs.push(tok.slice(2));
+			idx += 1;
+			continue;
+		}
+		if (tok === "-c" || tok === "--shell-mode" || tok === "--shell-mode=true" || /^-(?!-)[A-Za-z]*c[A-Za-z]*$/.test(tok)) {
+			shellMode = true;
+			idx += 1;
+			continue;
+		}
+		if (tok === "--no-shell-mode" || tok === "--shell-mode=false") {
+			shellMode = false;
 			idx += 1;
 			continue;
 		}
@@ -547,16 +551,6 @@ function parsePnpmYarnRunner(tokens, startIdx, allowRun = false) {
 	while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
 		const tok = String(tokens[idx] || "");
 		if (tok === "--") { idx += 1; break; }
-		if (sub === "exec" && (tok === "-c" || tok === "--shell-mode" || tok === "--shell-mode=true" || /^-(?!-)[A-Za-z]*c[A-Za-z]*$/.test(tok))) {
-			shellMode = true;
-			idx += 1;
-			continue;
-		}
-		if (sub === "exec" && (tok === "--no-shell-mode" || tok === "--shell-mode=false")) {
-			shellMode = false;
-			idx += 1;
-			continue;
-		}
 		if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && idx + 1 < tokens.length) {
 			chdirs.push(String(tokens[idx + 1]));
 			idx += 2;
@@ -569,6 +563,16 @@ function parsePnpmYarnRunner(tokens, startIdx, allowRun = false) {
 		}
 		if (tok.startsWith("-C") && tok.length > 2) {
 			chdirs.push(tok.slice(2));
+			idx += 1;
+			continue;
+		}
+		if (sub === "exec" && (tok === "-c" || tok === "--shell-mode" || tok === "--shell-mode=true" || /^-(?!-)[A-Za-z]*c[A-Za-z]*$/.test(tok))) {
+			shellMode = true;
+			idx += 1;
+			continue;
+		}
+		if (sub === "exec" && (tok === "--no-shell-mode" || tok === "--shell-mode=false")) {
+			shellMode = false;
 			idx += 1;
 			continue;
 		}
@@ -587,9 +591,13 @@ function scanNpmFlagLoop(tokens, startIdx) {
 	let idx = startIdx;
 	let callCmd = null;
 	let sawDashDash = false;
+	let sawPackageFlag = false;
 	while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
 		const tok = String(tokens[idx] || "");
 		if (tok === "--") { idx += 1; sawDashDash = true; break; }
+		if (tok === "-p" || tok === "--package" || tok.startsWith("--package=") || /^-(?!-)[A-Za-z]*p$/.test(tok)) {
+			sawPackageFlag = true;
+		}
 		if ((tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && idx + 1 < tokens.length) {
 			callCmd = String(tokens[idx + 1] || "");
 			idx += 2;
@@ -600,13 +608,19 @@ function scanNpmFlagLoop(tokens, startIdx) {
 			idx += 1;
 			continue;
 		}
+		const eqCall = /^-(?!-)[A-Za-z]*c=([\s\S]*)$/.exec(tok);
+		if (eqCall) {
+			callCmd = eqCall[1];
+			idx += 1;
+			continue;
+		}
 		if (isNpmValueFlag(tok, tokens[idx + 1])) {
 			idx += 2;
 			continue;
 		}
 		idx += 1;
 	}
-	return { idx, callCmd, sawDashDash };
+	return { idx, callCmd, sawDashDash, sawPackageFlag };
 }
 function scanNpmPreDashDashCall(tokens, startIdx) {
 	if (startIdx < tokens.length) {
@@ -620,6 +634,8 @@ function scanNpmPreDashDashCall(tokens, startIdx) {
 			return String(tokens[k + 1] || "");
 		}
 		if (tok.startsWith("--call=")) return tok.slice("--call=".length);
+		const eqCall = /^-(?!-)[A-Za-z]*c=([\s\S]*)$/.exec(tok);
+		if (eqCall) return eqCall[1];
 		if (isNpmValueFlag(tok, tokens[k + 1])) { k += 1; continue; }
 	}
 	return null;
@@ -628,7 +644,7 @@ function parseNpmRunner(tokens, startIdx, isNpm) {
 	const first = scanNpmFlagLoop(tokens, startIdx);
 	let callCmd = first.callCmd;
 	if (!isNpm) {
-		if (callCmd === null && !first.sawDashDash) callCmd = scanNpmPreDashDashCall(tokens, first.idx);
+		if (callCmd === null && !first.sawDashDash && first.sawPackageFlag) callCmd = scanNpmPreDashDashCall(tokens, first.idx);
 		return { isExec: true, nextIdx: first.idx, callCmd };
 	}
 	if (first.sawDashDash || first.idx >= tokens.length) return { isExec: false, nextIdx: first.idx, callCmd: null };
@@ -636,7 +652,7 @@ function parseNpmRunner(tokens, startIdx, isNpm) {
 	if (sub !== "exec" && sub !== "x") return { isExec: false, nextIdx: first.idx, callCmd: null };
 	const second = scanNpmFlagLoop(tokens, first.idx + 1);
 	if (second.callCmd !== null) callCmd = second.callCmd;
-	if (callCmd === null && !second.sawDashDash) callCmd = scanNpmPreDashDashCall(tokens, second.idx);
+	if (callCmd === null && !second.sawDashDash && (first.sawPackageFlag || second.sawPackageFlag)) callCmd = scanNpmPreDashDashCall(tokens, second.idx);
 	return { isExec: true, nextIdx: second.idx, callCmd };
 }
 function peelPackageRunner(head, args) {
@@ -2412,19 +2428,34 @@ function extractEnvPreloads(assigns) {
 			const toks = parsed.flatMap((c) => Array.from(c));
 			for (let k = 0; k < toks.length; k++) {
 				const tok = toks[k];
+				const incEq = tok.match(/^--include=(.+)$/);
+				if (incEq) {
+					rubyLibDirs.push(...splitRubyIncludePaths(incEq[1]));
+					continue;
+				}
+				if (tok === "-I" || tok === "--include") {
+					if (k + 1 < toks.length) rubyLibDirs.push(...splitRubyIncludePaths(toks[++k]));
+					else unresolved = true;
+					continue;
+				}
+				const shortInc = tok.match(/^-(?!-)[A-Za-z0-9]*I(.+)$/);
+				if (shortInc) {
+					rubyLibDirs.push(...splitRubyIncludePaths(shortInc[1]));
+					continue;
+				}
 				const reqEq = tok.match(/^--require=(.+)$/);
 				if (reqEq) {
-					preloads.push({ file: reqEq[1] });
+					preloads.push({ file: reqEq[1], ruby: true, includeDirs: [] });
 					continue;
 				}
 				if (tok === "-r" || tok === "--require") {
-					if (k + 1 < toks.length) preloads.push({ file: toks[++k] });
+					if (k + 1 < toks.length) preloads.push({ file: toks[++k], ruby: true, includeDirs: [] });
 					else unresolved = true;
 					continue;
 				}
 				const shortReq = tok.match(/^-(?!-)[A-Za-z0-9]*r(.+)$/);
 				if (shortReq) {
-					preloads.push({ file: shortReq[1] });
+					preloads.push({ file: shortReq[1], ruby: true, includeDirs: [] });
 					continue;
 				}
 				if (/^-(?!-)[A-Za-z0-9]*[reI]/.test(tok) || /^(?:--eval|--include)(?:=|$)/.test(tok)) {
@@ -3107,9 +3138,35 @@ function eaScanJsRegex(src, idx, lastTok) {
 	const next = src[idx + 1];
 	if (!next || next === "/" || next === "*" || next === "\n" || next === "\r") return -1;
 	let canStart = !lastTok
-		|| lastTok === "\n" || lastTok === "\r"
 		|| /^[=([{},;:!&|?+\-*%^~<>]$/.test(lastTok)
-		|| /^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do)$/.test(lastTok);
+		|| /^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default)$/.test(lastTok);
+	let nlAfterExpr = false;
+	if (!canStart && (lastTok === "\n" || lastTok === "\r")) {
+		const before = src.slice(0, idx).trimEnd();
+		if (!before
+			|| /[=([{},;:!&|?+\-*%^~<>]$/.test(before)
+			|| /(?:^|[^A-Za-z0-9_$])(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/.test(before)) {
+			canStart = true;
+		} else if (before.endsWith(")")) {
+			let depth = 0;
+			let i = before.length - 1;
+			for (; i >= 0; i--) {
+				if (before[i] === ")") depth++;
+				else if (before[i] === "(") {
+					if (--depth === 0) break;
+				}
+			}
+			if (depth === 0 && i > 0 && /(?:^|[^A-Za-z0-9_$])(?:if|while|for|with)$/.test(before.slice(0, i).trimEnd())) {
+				canStart = true;
+			} else {
+				canStart = true;
+				nlAfterExpr = true;
+			}
+		} else {
+			canStart = true;
+			nlAfterExpr = true;
+		}
+	}
 	if (!canStart && lastTok === ")") {
 		const before = src.slice(0, idx).replace(/[ \t\f\v]+$/, "");
 		if (before.endsWith(")")) {
@@ -3135,6 +3192,7 @@ function eaScanJsRegex(src, idx, lastTok) {
 		if (ch === "\\" && j + 1 < src.length && src[j + 1] !== "\n" && src[j + 1] !== "\r") { j++; continue; }
 		if (ch === "[" && !inClass) { inClass = true; continue; }
 		if (ch === "]" && inClass) { inClass = false; continue; }
+		if (nlAfterExpr && !inClass && (ch === ";" || ch === "(")) return -1;
 		if (ch === "/" && !inClass) {
 			while (j + 1 < src.length && /[a-z]/i.test(src[j + 1])) j++;
 			return j;
@@ -3337,6 +3395,8 @@ function codeCalls(text, py, backtickExec = false) {
 				let wEnd = k + 1;
 				while (wEnd < text.length && /[A-Za-z0-9_$]/.test(text[wEnd])) wEnd++;
 				lastTok = text.slice(k, wEnd);
+			} else if (/[0-9]/.test(c) && (k === 0 || !/[A-Za-z0-9_$]/.test(text[k - 1]))) {
+				lastTok = "0";
 			} else if (!/[A-Za-z0-9_$]/.test(c)) {
 				lastTok = c;
 			}
@@ -4073,42 +4133,85 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 			if (interp && interp.text !== undefined) programText = interp.text;
 			if (/^(?:source|\.)$/.test(argv[0]) && programText && /(?:^|[\s;])(?:export|unset|declare|typeset|local|readonly|set|source|\.|[A-Za-z_]\w*=)/m.test(programText)) st.uncertain=true;
 			if (interp && interp.missing && !interp.file && interp.text === undefined) out.push({ argv: ["<unread-program>"], assigns: [], dir, clause, opaque: `실행기가 돌리는 프로그램 파일을 찾을 수 없음(${interp.missing}). 그 파일이 있는 디렉터리로 cd 한 뒤 실행할 것` });
-			if (interp && Array.isArray(interp.preloads) && interp.preloads.length) {
-				const existingTexts = new Set((interp.extra || []).map((x) => x.text));
-				if (programText !== undefined) existingTexts.add(programText);
-				const preloadExtras = [];
-				for (const p of interp.preloads) {
-					if (!p) continue;
-					if (typeof p.text === "string" && p.text && !existingTexts.has(p.text)) {
-						existingTexts.add(p.text);
-						preloadExtras.push({ text: p.text, py: !!interp.py });
-						continue;
-					}
-					if (p.file) {
-						const pPath = resolvePathWord(p.file, dir, root, dirKnown)
-							|| (!dirKnown && !/[$`*?[\]{}]/.test(p.file) && !/^[~/]/.test(p.file) ? resolvePathWord(p.file, dir, root, true) : null);
-						let pText = null;
-						if (pPath && written.has(pPath)) {
-							const wt = written.get(pPath);
-							if (typeof wt === "string") pText = wt;
-							else if (wt === null) {
-								const by = writtenBy.get(pPath);
-								if (!by || !by.known || GATED_SIGNAL.test(by.blob) || commandShaped(by.refs)) {
-									out.push({ argv: ["<unread-program>"], assigns: [], dir, clause, opaque: `같은 명령이 쓰고 곧바로 실행하는 파일. 쓰는 명령과 실행하는 명령을 나눌 것(${p.file})` });
-								}
-							}
-						} else if (pPath) {
-							const foundP = [pPath, ...[".js", ".mjs", ".cjs", ".ts", ".py", ".php", ".rb", ".pl"].map((x) => pPath + x)].find((f) => require("fs").existsSync(f));
-							if (foundP) pText = readLocal(foundP, "/");
-						}
-						if (typeof pText === "string" && pText && !existingTexts.has(pText)) {
-							existingTexts.add(pText);
-							preloadExtras.push({ text: pText, py: !!interp.py || /\.py$/i.test(pPath || p.file), backtickExec: !!interp.backtickExec || /\.(?:php|rb|pl)$/i.test(pPath || p.file) });
-						}
+			if (interp) {
+				const rubyHead = /^ruby(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(path.basename(String(argv[0] || "")));
+				const envAssignList = [];
+				if (st && st.exported) {
+					for (const [ek, ev] of Object.entries(st.exported)) {
+						if (typeof ev === "string") envAssignList.push(`${ek}=${ev}`);
 					}
 				}
-				if (preloadExtras.length) {
-					interp.extra = [...(interp.extra || []), ...preloadExtras];
+				if (Array.isArray(assigns)) envAssignList.push(...assigns);
+				if (Array.isArray(prefixAssigns)) envAssignList.push(...prefixAssigns);
+				const envPre = envAssignList.length ? extractEnvPreloads(envAssignList) : { preloads: [], rubyLibDirs: [] };
+				const mergedPreloads = [...(Array.isArray(interp.preloads) ? interp.preloads : [])];
+				if (rubyHead && envPre.preloads.length) {
+					for (const ep of envPre.preloads) {
+						if (ep && ep.ruby && ep.file) mergedPreloads.push(ep);
+					}
+				}
+				if (mergedPreloads.length) {
+					const existingTexts = new Set((interp.extra || []).map((x) => x.text));
+					if (programText !== undefined) existingTexts.add(programText);
+					const preloadExtras = [];
+					const fsMod = require("fs");
+					for (const p of mergedPreloads) {
+						if (!p) continue;
+						if (typeof p.text === "string" && p.text && !existingTexts.has(p.text)) {
+							existingTexts.add(p.text);
+							preloadExtras.push({ text: p.text, py: !!interp.py });
+							continue;
+						}
+						if (p.file) {
+							const incDirs = [];
+							if (Array.isArray(p.includeDirs)) incDirs.push(...p.includeDirs);
+							if ((p.ruby || rubyHead) && Array.isArray(envPre.rubyLibDirs)) incDirs.push(...envPre.rubyLibDirs);
+							const candSpecs = [p.file];
+							if (!path.isAbsolute(p.file) && incDirs.length) {
+								for (const rawInc of incDirs) {
+									for (const incDir of String(rawInc || "").split(path.delimiter)) {
+										const trimmedInc = incDir.trim();
+										if (!trimmedInc || /[$`]/.test(trimmedInc)) continue;
+										candSpecs.push(path.join(trimmedInc, p.file));
+									}
+								}
+							}
+							let pText = null;
+							let matchedPath = null;
+							for (const spec of candSpecs) {
+								const pPath = resolvePathWord(spec, dir, root, dirKnown)
+									|| (!dirKnown && !/[$`*?[\]{}]/.test(spec) && !/^[~/]/.test(spec) ? resolvePathWord(spec, dir, root, true) : null);
+								if (!pPath) continue;
+								if (written.has(pPath)) {
+									const wt = written.get(pPath);
+									if (typeof wt === "string") { pText = wt; matchedPath = pPath; break; }
+									if (wt === null) {
+										const by = writtenBy.get(pPath);
+										if (!by || !by.known || GATED_SIGNAL.test(by.blob) || commandShaped(by.refs)) {
+											out.push({ argv: ["<unread-program>"], assigns: [], dir, clause, opaque: `같은 명령이 쓰고 곧바로 실행하는 파일. 쓰는 명령과 실행하는 명령을 나눌 것(${p.file})` });
+										}
+									}
+								} else {
+									const exts = (p.ruby || rubyHead)
+										? [".rb", ".js", ".mjs", ".cjs", ".ts", ".py", ".php", ".pl"]
+										: [".js", ".mjs", ".cjs", ".ts", ".py", ".php", ".rb", ".pl"];
+									const foundP = [pPath, ...exts.map((x) => pPath + x)].find((f) => fsMod.existsSync(f) && fsMod.statSync(f).isFile());
+									if (foundP) {
+										pText = readLocal(foundP, "/");
+										matchedPath = foundP;
+										break;
+									}
+								}
+							}
+							if (typeof pText === "string" && pText && !existingTexts.has(pText)) {
+								existingTexts.add(pText);
+								preloadExtras.push({ text: pText, py: !!interp.py || /\.py$/i.test(matchedPath || p.file), backtickExec: !!interp.backtickExec || !!p.ruby || rubyHead || /\.(?:php|rb|pl)$/i.test(matchedPath || p.file) });
+							}
+						}
+					}
+					if (preloadExtras.length) {
+						interp.extra = [...(interp.extra || []), ...preloadExtras];
+					}
 				}
 			}
 			if (interp && interp.extra && interp.extra.length) {
@@ -5243,22 +5346,13 @@ function unwrapWorkerLauncherArgv(argv) {
 			continue;
 		}
 		if (/^(?:pnpm|yarn)(?:\.(?:cmd|exe|cjs|js))?$/.test(head)) {
-			let k = 1;
-			while (k < cur.length && cur[k].startsWith("-")) {
-				const tk = cur[k];
-				if (tk === "--") { k++; break; }
-				if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(tk)) k += 2;
-				else k++;
-			}
-			if (k < cur.length && (cur[k] === "dlx" || cur[k] === "exec")) {
-				k++;
-				while (k < cur.length && cur[k].startsWith("-")) {
-					const tk = cur[k];
-					if (tk === "--") { k++; break; }
-					if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir)$/.test(tk)) k += 2;
-					else k++;
+			const parsed = parsePnpmYarnRunner(cur, 1);
+			if (parsed.isExec) {
+				if (parsed.shellCmd !== null) {
+					cur = ["sh", "-c", parsed.shellCmd];
+					break;
 				}
-				cur = cur.slice(k);
+				cur = cur.slice(parsed.nextIdx);
 				continue;
 			}
 		}
@@ -6215,11 +6309,12 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 		"PERL5DB",
 		"PYTHONSTARTUP",
 		"RUBYOPT",
+		"RUBYLIB",
 		"LD_PRELOAD",
 		"LD_AUDIT",
 		"BASH_ENV",
 	]);
-	const TRACKED_PRELOAD_ENV_RE = /^(?:NODE_OPTIONS|BUN_OPTIONS|DENO_ARGS|PERL5OPT|PERL5LIB|PERL5DB|PYTHONSTARTUP|RUBYOPT|LD_PRELOAD|LD_AUDIT|BASH_ENV)\+?=/;
+	const TRACKED_PRELOAD_ENV_RE = /^(?:NODE_OPTIONS|BUN_OPTIONS|DENO_ARGS|PERL5OPT|PERL5LIB|PERL5DB|PYTHONSTARTUP|RUBYOPT|RUBYLIB|LD_PRELOAD|LD_AUDIT|BASH_ENV)\+?=/;
 	let allexport = false;
 	const expandLocalVars = (value) => {
 		let out = String(value || "");
@@ -6485,6 +6580,16 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			const parsed = parseNpmRunner(rest, 1, headBase === "npm");
 			if (parsed.isExec && parsed.callCmd !== null) {
 				const hit = recurse(parsed.callCmd, effectiveDetach, currentCwd, seenScripts, effectiveAssigns);
+				if (hit) return hit;
+				continue;
+			}
+		}
+		if (headBase === "pnpm" || headBase === "yarn") {
+			const parsed = parsePnpmYarnRunner(rest, 1);
+			if (parsed.isExec && parsed.shellCmd !== null) {
+				let nextCwd = currentCwd;
+				for (const d of parsed.chdirs || []) nextCwd = path.resolve(nextCwd, d);
+				const hit = recurse(parsed.shellCmd, effectiveDetach, nextCwd, seenScripts, effectiveAssigns);
 				if (hit) return hit;
 				continue;
 			}

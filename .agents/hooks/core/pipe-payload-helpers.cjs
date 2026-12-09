@@ -1163,6 +1163,7 @@ const NPM_KNOWN_BOOL_FLAGS = new Set([
 	"--strict-ssl", "--update-notifier", "--usage", "--all", "-a", "--bun",
 	"--prefer-dedupe", "--global-style", "--legacy-bundling", "--bin-links",
 	"--rebuild-bundle", "--read-only", "--engine-strict", "--frozen-lockfile",
+	"--production", "--ignore-existing",
 	"--help", "-h", "--version", "-v", "-d", "-dd", "-ddd",
 ]);
 
@@ -1179,17 +1180,19 @@ const NPM_KNOWN_VALUE_FLAGS = new Set([
 ]);
 
 const NPM_INTERP_HEAD_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i;
-const NPM_NON_VALUE_HEAD_RE = /^(?:x|py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?|bash|sh|zsh|dash|ksh|fish|ash|pwsh|powershell|git|env|sudo|su|doas|npx|npm|pnpm|pnpx|yarn|bunx|uv|uvx|poetry|pipenv|exec|command|nohup|timeout|nice|xargs|find|rm|mv|cp|chmod|chown|curl|wget|ssh|scp|rsync|tar|sed|awk|tee|dd|ln|mkdir|touch|cat|echo|printf|agy|claude|codex|opencode|pi|gh|kubectl|gcloud|az|aws|vercel|wrangler|fly|flyctl|terraform|docker|podman)(?:\.exe)?$/i;
+const NPM_NON_VALUE_HEAD_RE = /^(?:x|py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?|bash|sh|zsh|dash|ksh|fish|ash|pwsh|powershell|git|env|sudo|su|doas|npx|npm|pnpm|pnpx|yarn|bunx|uv|uvx|poetry|pipenv|exec|command|nohup|timeout|nice|xargs|find|rm|mv|cp|chmod|chown|curl|wget|ssh|scp|rsync|tar|sed|awk|tee|dd|ln|mkdir|touch|cat|echo|printf|agy|claude|codex|opencode|pi|muse|gh|kubectl|gcloud|az|aws|vercel|wrangler|fly|flyctl|terraform|docker|podman|helm|railway|supabase|pulumi|serverless|sls|systemctl|service|crontab|at|batch)(?:\.exe)?$/i;
 
 function isNpmValueFlag(tok, nextTok) {
 	if (nextTok === undefined) return false;
 	if (/^(?:-w|-p|-F|-C)$/.test(tok)) return true;
 	if (tok.startsWith("--") && !tok.includes("=")) {
-		if (tok === "--color") return /^(?:always|true|false)$/i.test(String(nextTok));
+		const nextStr = String(nextTok);
+		if (tok === "--color") return /^(?:always|true|false)$/i.test(nextStr);
 		if (NPM_KNOWN_BOOL_FLAGS.has(tok) || tok.startsWith("--no-")) return false;
-		if (String(nextTok).startsWith("-")) return false;
+		if (nextStr.startsWith("-")) return false;
 		if (NPM_KNOWN_VALUE_FLAGS.has(tok)) return true;
-		const nextBase = path.basename(String(nextTok)).toLowerCase();
+		if (/^\.{0,2}\//.test(nextStr)) return false;
+		const nextBase = path.basename(nextStr).toLowerCase();
 		if (NPM_NON_VALUE_HEAD_RE.test(nextBase)) return false;
 		return true;
 	}
@@ -1226,6 +1229,7 @@ function isPnpmYarnValueFlag(tok, nextTok, beforeSubcmd) {
 		if (PNPM_YARN_KNOWN_BOOL_FLAGS.has(tok) || tok.startsWith("--no-")) return false;
 		if (PNPM_YARN_KNOWN_VALUE_FLAGS.has(tok)) return true;
 		if (!beforeSubcmd) {
+			if (/^\.{0,2}\//.test(nextStr)) return false;
 			const nextBase = path.basename(nextStr).toLowerCase();
 			if (NPM_NON_VALUE_HEAD_RE.test(nextBase)) return false;
 		}
@@ -1241,16 +1245,6 @@ function parsePnpmYarnRunner(tokens, startIdx, allowRun = false) {
 	while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
 		const tok = String(tokens[idx] || "");
 		if (tok === "--") return { isExec: false, nextIdx: idx, chdirs, shellCmd: null };
-		if (tok === "-c" || tok === "--shell-mode" || tok === "--shell-mode=true" || /^-(?!-)[A-Za-z]*c[A-Za-z]*$/.test(tok)) {
-			shellMode = true;
-			idx += 1;
-			continue;
-		}
-		if (tok === "--no-shell-mode" || tok === "--shell-mode=false") {
-			shellMode = false;
-			idx += 1;
-			continue;
-		}
 		if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && idx + 1 < tokens.length) {
 			chdirs.push(String(tokens[idx + 1]));
 			idx += 2;
@@ -1263,6 +1257,16 @@ function parsePnpmYarnRunner(tokens, startIdx, allowRun = false) {
 		}
 		if (tok.startsWith("-C") && tok.length > 2) {
 			chdirs.push(tok.slice(2));
+			idx += 1;
+			continue;
+		}
+		if (tok === "-c" || tok === "--shell-mode" || tok === "--shell-mode=true" || /^-(?!-)[A-Za-z]*c[A-Za-z]*$/.test(tok)) {
+			shellMode = true;
+			idx += 1;
+			continue;
+		}
+		if (tok === "--no-shell-mode" || tok === "--shell-mode=false") {
+			shellMode = false;
 			idx += 1;
 			continue;
 		}
@@ -1280,16 +1284,6 @@ function parsePnpmYarnRunner(tokens, startIdx, allowRun = false) {
 	while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
 		const tok = String(tokens[idx] || "");
 		if (tok === "--") { idx += 1; break; }
-		if (sub === "exec" && (tok === "-c" || tok === "--shell-mode" || tok === "--shell-mode=true" || /^-(?!-)[A-Za-z]*c[A-Za-z]*$/.test(tok))) {
-			shellMode = true;
-			idx += 1;
-			continue;
-		}
-		if (sub === "exec" && (tok === "--no-shell-mode" || tok === "--shell-mode=false")) {
-			shellMode = false;
-			idx += 1;
-			continue;
-		}
 		if ((tok === "-C" || tok === "--dir" || tok === "--cwd") && idx + 1 < tokens.length) {
 			chdirs.push(String(tokens[idx + 1]));
 			idx += 2;
@@ -1302,6 +1296,16 @@ function parsePnpmYarnRunner(tokens, startIdx, allowRun = false) {
 		}
 		if (tok.startsWith("-C") && tok.length > 2) {
 			chdirs.push(tok.slice(2));
+			idx += 1;
+			continue;
+		}
+		if (sub === "exec" && (tok === "-c" || tok === "--shell-mode" || tok === "--shell-mode=true" || /^-(?!-)[A-Za-z]*c[A-Za-z]*$/.test(tok))) {
+			shellMode = true;
+			idx += 1;
+			continue;
+		}
+		if (sub === "exec" && (tok === "--no-shell-mode" || tok === "--shell-mode=false")) {
+			shellMode = false;
 			idx += 1;
 			continue;
 		}
@@ -1322,9 +1326,13 @@ function scanNpmFlagLoop(tokens, startIdx) {
 	let callCmd = null;
 	let callFlag = "";
 	let sawDashDash = false;
+	let sawPackageFlag = false;
 	while (idx < tokens.length && String(tokens[idx] || "").startsWith("-")) {
 		const tok = String(tokens[idx] || "");
 		if (tok === "--") { idx += 1; sawDashDash = true; break; }
+		if (tok === "-p" || tok === "--package" || tok.startsWith("--package=") || /^-(?!-)[A-Za-z]*p$/.test(tok)) {
+			sawPackageFlag = true;
+		}
 		if ((tok === "-c" || tok === "--call" || /^-(?!-)[A-Za-z]*c$/.test(tok)) && idx + 1 < tokens.length) {
 			callCmd = String(tokens[idx + 1] || "");
 			callFlag = tok;
@@ -1337,13 +1345,20 @@ function scanNpmFlagLoop(tokens, startIdx) {
 			idx += 1;
 			continue;
 		}
+		const eqCall = /^-(?!-)[A-Za-z]*c=([\s\S]*)$/.exec(tok);
+		if (eqCall) {
+			callCmd = eqCall[1];
+			callFlag = tok.slice(0, tok.indexOf("=") + 1);
+			idx += 1;
+			continue;
+		}
 		if (isNpmValueFlag(tok, tokens[idx + 1])) {
 			idx += 2;
 			continue;
 		}
 		idx += 1;
 	}
-	return { idx, callCmd, callFlag, sawDashDash };
+	return { idx, callCmd, callFlag, sawDashDash, sawPackageFlag };
 }
 
 function scanPreDashDashCall(tokens, startIdx) {
@@ -1360,6 +1375,10 @@ function scanPreDashDashCall(tokens, startIdx) {
 		if (tok.startsWith("--call=")) {
 			return { callCmd: tok.slice("--call=".length), callFlag: "--call=" };
 		}
+		const eqCall = /^-(?!-)[A-Za-z]*c=([\s\S]*)$/.exec(tok);
+		if (eqCall) {
+			return { callCmd: eqCall[1], callFlag: tok.slice(0, tok.indexOf("=") + 1) };
+		}
 		if (isNpmValueFlag(tok, tokens[k + 1])) {
 			k += 1;
 			continue;
@@ -1373,7 +1392,7 @@ function parseNpmRunner(tokens, startIdx, isNpm) {
 	let callCmd = first.callCmd;
 	let callFlag = first.callFlag;
 	if (!isNpm) {
-		if (callCmd === null && !first.sawDashDash) {
+		if (callCmd === null && !first.sawDashDash && first.sawPackageFlag) {
 			const extra = scanPreDashDashCall(tokens, first.idx);
 			if (extra.callCmd !== null) { callCmd = extra.callCmd; callFlag = extra.callFlag; }
 		}
@@ -1388,7 +1407,7 @@ function parseNpmRunner(tokens, startIdx, isNpm) {
 	}
 	const second = scanNpmFlagLoop(tokens, first.idx + 1);
 	if (second.callCmd !== null) { callCmd = second.callCmd; callFlag = second.callFlag; }
-	if (callCmd === null && !second.sawDashDash) {
+	if (callCmd === null && !second.sawDashDash && (first.sawPackageFlag || second.sawPackageFlag)) {
 		const extra = scanPreDashDashCall(tokens, second.idx);
 		if (extra.callCmd !== null) { callCmd = extra.callCmd; callFlag = extra.callFlag; }
 	}
@@ -1523,7 +1542,7 @@ function canStartJsRegex(prevText) {
 		}
 		return false;
 	}
-	return /(?:^|[^A-Za-z0-9_$])(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do)$/.test(t);
+	return /(?:^|[^A-Za-z0-9_$])(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default)$/.test(t);
 }
 
 function scanJsRegexLiteral(src, idx, prevText) {
@@ -1725,11 +1744,18 @@ function stripScriptComments(srcStr, opts = {}) {
 	const stripJsComments = opts.stripJsComments !== undefined ? Boolean(opts.stripJsComments) : !isHashCommentLang;
 	let res = "";
 	let qc = "";
+	const tplBraceDepths = [];
 	for (let ci = 0; ci < s.length; ci++) {
 		const ch = s[ci];
 		if (qc) {
 			res += ch;
 			if (ch === "\\" && ci + 1 < s.length) { res += s[++ci]; continue; }
+			if (qc === "`" && stripJsComments && !isRuby && ch === "$" && s[ci + 1] === "{") {
+				res += s[++ci];
+				tplBraceDepths.push(1);
+				qc = "";
+				continue;
+			}
 			if (ch === qc) qc = "";
 			continue;
 		}
@@ -1787,9 +1813,174 @@ function stripScriptComments(srcStr, opts = {}) {
 				continue;
 			}
 		}
+		if (tplBraceDepths.length > 0) {
+			if (ch === "{") {
+				tplBraceDepths[tplBraceDepths.length - 1]++;
+			} else if (ch === "}") {
+				tplBraceDepths[tplBraceDepths.length - 1]--;
+				if (tplBraceDepths[tplBraceDepths.length - 1] === 0) {
+					tplBraceDepths.pop();
+					qc = "`";
+				}
+			}
+		}
 		res += ch;
 	}
 	return res;
+}
+
+function parseRubyOptFlags(rawVal) {
+	const includeDirs = [];
+	const reqArgs = [];
+	const str = String(rawVal || "").trim();
+	if (!str) return { includeDirs, reqArgs };
+	const toks = [];
+	let cur = "";
+	let q = "";
+	for (let i = 0; i < str.length; i++) {
+		const ch = str[i];
+		if (q) {
+			if (q === '"' && ch === "\\" && i + 1 < str.length) { cur += str[++i]; continue; }
+			if (ch === q) { q = ""; continue; }
+			cur += ch;
+			continue;
+		}
+		if (ch === "'" || ch === '"') { q = ch; continue; }
+		if (ch === "\\" && i + 1 < str.length) { cur += str[++i]; continue; }
+		if (/\s/.test(ch)) {
+			if (cur) { toks.push(cur); cur = ""; }
+			continue;
+		}
+		cur += ch;
+	}
+	if (cur) toks.push(cur);
+	for (let k = 0; k < toks.length; k++) {
+		const tok = toks[k];
+		if (tok.startsWith("--include=")) {
+			for (const d of tok.slice("--include=".length).split(path.delimiter)) {
+				if (d.trim()) includeDirs.push(d.trim());
+			}
+			continue;
+		}
+		if (tok === "--include" && k + 1 < toks.length) {
+			for (const d of toks[++k].split(path.delimiter)) {
+				if (d.trim()) includeDirs.push(d.trim());
+			}
+			continue;
+		}
+		if (tok.startsWith("--require=")) {
+			const r = tok.slice("--require=".length).trim();
+			if (r) reqArgs.push(r);
+			continue;
+		}
+		if (tok === "--require" && k + 1 < toks.length) {
+			const r = toks[++k].trim();
+			if (r) reqArgs.push(r);
+			continue;
+		}
+		if (tok.startsWith("-") && !tok.startsWith("--") && tok.length > 1) {
+			for (let pos = 1; pos < tok.length; pos++) {
+				const c = tok[pos];
+				if (c === "I") {
+					const val = tok.slice(pos + 1) || (k + 1 < toks.length ? toks[++k] : "");
+					for (const d of String(val).split(path.delimiter)) {
+						if (d.trim()) includeDirs.push(d.trim());
+					}
+					break;
+				}
+				if (c === "r") {
+					const val = tok.slice(pos + 1) || (k + 1 < toks.length ? toks[++k] : "");
+					if (val && String(val).trim()) reqArgs.push(String(val).trim());
+					break;
+				}
+			}
+		}
+	}
+	return { includeDirs, reqArgs };
+}
+
+function createShellRubyEnvState() {
+	return {
+		local: { RUBYLIB: "", RUBYOPT: "" },
+		exported: { RUBYLIB: "", RUBYOPT: "" },
+		exportedKeys: new Set(),
+	};
+}
+
+function updateShellRubyEnv(tokens, state) {
+	if (!Array.isArray(tokens) || !tokens.length || !state) return false;
+	const first = String(tokens[0] || "");
+	if (tokens.every((t) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(String(t || "")))) {
+		for (const t of tokens) {
+			const s = String(t);
+			const eq = s.indexOf("=");
+			const k = s.slice(0, eq);
+			if (k === "RUBYLIB" || k === "RUBYOPT") {
+				const v = s.slice(eq + 1);
+				state.local[k] = v;
+				if (state.exportedKeys.has(k)) state.exported[k] = v;
+			}
+		}
+		return true;
+	}
+	if (first === "export" || first === "declare" || first === "typeset") {
+		const isExportBuiltIn = first === "export" || tokens.slice(1).some((t) => /^-(?!-)[A-Za-z]*x[A-Za-z]*$/.test(String(t || "")));
+		if (!isExportBuiltIn) return false;
+		for (let k = 1; k < tokens.length; k++) {
+			const arg = String(tokens[k] || "");
+			if (arg === "--" || arg.startsWith("-")) continue;
+			const eq = arg.indexOf("=");
+			if (eq > 0) {
+				const name = arg.slice(0, eq);
+				if (name === "RUBYLIB" || name === "RUBYOPT") {
+					const val = arg.slice(eq + 1);
+					state.local[name] = val;
+					state.exported[name] = val;
+					state.exportedKeys.add(name);
+				}
+			} else if (arg === "RUBYLIB" || arg === "RUBYOPT") {
+				state.exported[arg] = state.local[arg] || "";
+				state.exportedKeys.add(arg);
+			}
+		}
+		return true;
+	}
+	if (first === "unset") {
+		for (let k = 1; k < tokens.length; k++) {
+			const arg = String(tokens[k] || "");
+			if (arg === "RUBYLIB" || arg === "RUBYOPT") {
+				state.local[arg] = "";
+				state.exported[arg] = "";
+				state.exportedKeys.delete(arg);
+			}
+		}
+		return true;
+	}
+	return false;
+}
+
+function resolveClauseRubyEnv(tokens, limitIdx, state) {
+	let effRubyLib = (state && state.exported && state.exported.RUBYLIB) || "";
+	let effRubyOpt = (state && state.exported && state.exported.RUBYOPT) || "";
+	const lim = Math.min(limitIdx, Array.isArray(tokens) ? tokens.length : 0);
+	for (let m = 0; m < lim; m++) {
+		const tok = String(tokens[m] || "");
+		if (tok.startsWith("RUBYLIB=")) effRubyLib = tok.slice("RUBYLIB=".length);
+		else if (tok.startsWith("RUBYOPT=")) effRubyOpt = tok.slice("RUBYOPT=".length);
+	}
+	const includeDirs = [];
+	const reqArgs = [];
+	if (effRubyLib) {
+		for (const d of effRubyLib.split(path.delimiter)) {
+			if (d.trim()) includeDirs.push(d.trim());
+		}
+	}
+	if (effRubyOpt) {
+		const parsed = parseRubyOptFlags(effRubyOpt);
+		includeDirs.push(...parsed.includeDirs);
+		reqArgs.push(...parsed.reqArgs);
+	}
+	return { includeDirs, reqArgs };
 }
 
 module.exports = {
@@ -1804,6 +1995,10 @@ module.exports = {
 	isPnpmYarnValueFlag,
 	parsePnpmYarnRunner,
 	readPreloadScriptBody,
+	parseRubyOptFlags,
+	createShellRubyEnvState,
+	updateShellRubyEnv,
+	resolveClauseRubyEnv,
 	skipRubyCharOrGlobal,
 	scanJsRegexLiteral,
 	scanBalancedRubyInterp,
