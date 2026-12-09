@@ -1,11 +1,16 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createServer } from '../src/server.js'
 
 const cleanups: (() => Promise<void>)[] = []
+const prevAdmins = process.env.NAIA_ADMIN_ACCOUNTS
+// 905b6b7d: restricted/docs-box 그룹 생성은 팀 관리자만(messenger-store.ts:2318)
+beforeEach(() => { process.env.NAIA_ADMIN_ACCOUNTS = "luke" })
 afterEach(async () => {
+  if (prevAdmins === undefined) delete process.env.NAIA_ADMIN_ACCOUNTS
+  else process.env.NAIA_ADMIN_ACCOUNTS = prevAdmins
   for (const fn of cleanups.splice(0)) await fn()
 })
 
