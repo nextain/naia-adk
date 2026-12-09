@@ -122,4 +122,33 @@ describe("Decision fullDetail (untruncated approval text + attachments)", () => 
       { id: attached!.id, name: attached!.name, mime: attached!.mime, size: attached!.size },
     ])
   })
+
+  it("approval:* exposes only its own message attachments (no cross-message leakage)", async () => {
+    const secondBody = LONG_BODY.replace("PLAN-AAAAAA STEP-BBBBBB", "PLAN-CCCCCC STEP-DDDDDD")
+    const store = new MessengerStore(dbPath)
+    let firstId: string
+    let secondId: string
+    try {
+      const first = store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, LONG_BODY)
+      firstId = first.id
+      seedAttachment(store, firstId, { id: "att-first-1", name: "첫번째.pdf", size: 111 })
+      const second = store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, secondBody)
+      secondId = second.id
+      seedAttachment(store, secondId, { id: "att-second-1", name: "두번째.pdf", size: 222 })
+    } finally {
+      store.close()
+    }
+
+    const snap = await collectDecisions(tempRoot, { dbPath })
+    const first = snap.pending.find((i) => i.id === `approval:${firstId}`)
+    const second = snap.pending.find((i) => i.id === `approval:${secondId}`)
+    expect(first).toBeTruthy()
+    expect(second).toBeTruthy()
+    expect(first!.attachments).toEqual([
+      { id: "att-first-1", name: "첫번째.pdf", mime: "application/pdf", size: 111 },
+    ])
+    expect(second!.attachments).toEqual([
+      { id: "att-second-1", name: "두번째.pdf", mime: "application/pdf", size: 222 },
+    ])
+  })
 })
