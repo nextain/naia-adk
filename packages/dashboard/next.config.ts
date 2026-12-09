@@ -5,6 +5,12 @@ const apiTarget = `http://127.0.0.1:${process.env.NAIA_API_PORT || 3141}`
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  // r2: hide the dev-only Next.js indicator (bottom-left #next-logo button,
+  // shadow-DOM overlay at --top-z-index: 2147483647). It sat above the
+  // full-detail sheet footer and overlapped the approval code-copy button on
+  // phones, and no in-app z-index can outrank it. Dev-only effect; production
+  // builds never render the indicator.
+  devIndicators: false,
   // Core exposes TypeScript source to the schedule pages in the workspace.
   transpilePackages: ["@naia-adk/core"],
   // The custom dashboard server loads the Matrix package at runtime.
