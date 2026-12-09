@@ -4282,3 +4282,65 @@ describe("Mobile Hands-Free Voice Mode SSR markup (v2.4)", () => {
     assert.doesNotMatch(errorNoFallback, /data-testid="handsfree-fallback-record-btn"/)
   })
 })
+
+describe("DocPreview binary asset rendering & multi-tenant team query", () => {
+  it("renders PNG as <img> and PDF as <object> with fallback download link and appends &team= under TeamSlugContext", async () => {
+    const { TeamSlugContext } = await import("../team/TeamSlugContext.tsx")
+
+    const pngHtml = renderToStaticMarkup(
+      <TeamSlugContext.Provider value="acme">
+        <I18nProvider initialLocale="ko">
+          <DocPreview
+            docKey="/d/adk/assets/shot.png"
+            onClose={() => {}}
+            initial={{
+              kind: "ready",
+              source: "adk",
+              path: "assets/shot.png",
+              content: "",
+              fileKind: "image",
+            }}
+          />
+        </I18nProvider>
+      </TeamSlugContext.Provider>,
+    )
+    assert.ok(pngHtml.includes('data-testid="doc-preview-image"'), "PNG should render doc-preview-image")
+    assert.ok(
+      pngHtml.includes('src="/api/portal/asset?source=adk&amp;path=assets%2Fshot.png&amp;team=acme"'),
+      "PNG asset URL must include &team=acme",
+    )
+    assert.ok(!pngHtml.includes('data-testid="doc-preview-edit-btn"'), "Binary PNG should hide Edit button")
+
+    const pdfHtml = renderToStaticMarkup(
+      <TeamSlugContext.Provider value="acme">
+        <I18nProvider initialLocale="ko">
+          <DocPreview
+            docKey="/d/adk/reports/spec.pdf"
+            onClose={() => {}}
+            initial={{
+              kind: "ready",
+              source: "adk",
+              path: "reports/spec.pdf",
+              content: "",
+              fileKind: "pdf",
+            }}
+          />
+        </I18nProvider>
+      </TeamSlugContext.Provider>,
+    )
+    assert.ok(pdfHtml.includes('data-testid="doc-preview-pdf-container"'))
+    assert.ok(
+      pdfHtml.includes('data="/api/portal/asset?source=adk&amp;path=reports%2Fspec.pdf&amp;team=acme"'),
+      "PDF object data URL must include &team=acme",
+    )
+    assert.ok(
+      pdfHtml.includes('data-testid="doc-preview-pdf-download"'),
+      "PDF object must include unsupported-browser fallback download link",
+    )
+    assert.ok(
+      pdfHtml.includes('href="/api/portal/asset?source=adk&amp;path=reports%2Fspec.pdf&amp;download=1&amp;team=acme"'),
+      "PDF fallback download link must include &download=1&team=acme",
+    )
+    assert.ok(!pdfHtml.includes('data-testid="doc-preview-edit-btn"'), "Binary PDF should hide Edit button")
+  })
+})

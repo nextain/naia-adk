@@ -1,11 +1,12 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { ArrowLeft, ChevronDown, ChevronRight, ClipboardList, ExternalLink, Maximize2, MessageSquare, MessageSquareQuote, Minimize2, Pencil, X } from "lucide-react"
+import { ArrowLeft, ChevronDown, ChevronRight, ClipboardList, Download, ExternalLink, FileText, Maximize2, MessageSquare, MessageSquareQuote, Minimize2, Pencil, X } from "lucide-react"
 import { DocMarkdown } from "../docs/DocMarkdown"
 import { saveDocument } from "../docs/DocEditor"
 import { inferKindFromPath, isBinaryMediaKind, type FileKind } from "../docs/kinds"
 import { docHref, inferTab } from "../docs/tabs"
+import { appendTeamQuery, useTeamSlug } from "../team/TeamSlugContext.tsx"
 import { getMessengerStrings, resolveDocLink, searchMessages, type SearchResultItem } from "./messenger"
 import { useLocale, useT } from "../i18n/provider.tsx"
 
@@ -151,6 +152,77 @@ export function resolveInFrameDocKey(
   return `/d/${source}/${baseSegments.join("/")}`
 }
 
+function DocPreviewBinaryAsset({
+  source,
+  path,
+  fileKind,
+}: {
+  source: string
+  path: string
+  fileKind: "image" | "pdf" | "video" | "audio"
+}) {
+  const t = useT()
+  const teamSlug = useTeamSlug()
+  const fileName = path.split("/").pop() || path
+  const rawBase = `/api/portal/asset?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`
+  const assetUrl = appendTeamQuery(rawBase, teamSlug)
+  const downloadUrl = appendTeamQuery(`${rawBase}&download=1`, teamSlug)
+
+  if (fileKind === "image") {
+    return (
+      <div className="flex items-center justify-center rounded-lg border border-neutral-800 bg-neutral-900/40 p-2">
+        <img
+          src={assetUrl}
+          alt={fileName}
+          data-testid="doc-preview-image"
+          className="max-w-full max-h-[75vh] h-auto rounded object-contain"
+        />
+      </div>
+    )
+  }
+  if (fileKind === "pdf") {
+    return (
+      <div
+        data-testid="doc-preview-pdf-container"
+        className="w-full rounded-lg border border-neutral-800 bg-neutral-950 overflow-hidden"
+      >
+        <object
+          data={assetUrl}
+          type="application/pdf"
+          data-testid="doc-preview-pdf"
+          className="block w-full h-[calc(100dvh-10rem)] min-h-[540px]"
+        >
+          <div className="p-8 text-center text-neutral-400 space-y-3">
+            <FileText className="w-10 h-10 mx-auto text-neutral-500" />
+            <p className="text-sm">{t("docs.pdfUnsupported")}</p>
+            <a
+              href={downloadUrl}
+              download={fileName}
+              data-testid="doc-preview-pdf-download"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-neutral-800 text-neutral-200 text-xs hover:bg-neutral-700"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {t("common.download")}
+            </a>
+          </div>
+        </object>
+      </div>
+    )
+  }
+  if (fileKind === "video") {
+    return (
+      <video src={assetUrl} controls className="max-w-full max-h-[75vh] rounded" preload="metadata">
+        {t("docs.videoUnsupported")}
+      </video>
+    )
+  }
+  return (
+    <audio src={assetUrl} controls className="w-full" preload="metadata">
+      {t("docs.audioUnsupported")}
+    </audio>
+  )
+}
+
 // 글 속 /d/<키> 또는 /docs?source=...&path=... 문서를 오른쪽 나뉜 창에서 기존 문서 보기(DocMarkdown)로 보여 준다.
 export function DocPreview({
   docKey,
@@ -284,40 +356,8 @@ export function DocPreview({
   const renderedDoc = useMemo(() => {
     if (state.kind !== "ready") return null
     const fileKind = inferKindFromPath(state.path, state.fileKind)
-    const assetUrl = `/api/portal/asset?source=${encodeURIComponent(state.source)}&path=${encodeURIComponent(state.path)}`
-    const fileName = state.path.split("/").pop() || state.path
-    if (fileKind === "image") {
-      return (
-        <div className="flex items-center justify-center rounded-lg border border-neutral-800 bg-neutral-900/40 p-2">
-          <img
-            src={assetUrl}
-            alt={fileName}
-            data-testid="doc-preview-image"
-            className="max-w-full max-h-[75vh] h-auto rounded object-contain"
-          />
-        </div>
-      )
-    }
-    if (fileKind === "pdf") {
-      return (
-        <div
-          data-testid="doc-preview-pdf-container"
-          className="w-full rounded-lg border border-neutral-800 bg-neutral-950 overflow-hidden"
-        >
-          <object
-            data={assetUrl}
-            type="application/pdf"
-            data-testid="doc-preview-pdf"
-            className="block w-full h-[calc(100dvh-10rem)] min-h-[540px]"
-          />
-        </div>
-      )
-    }
-    if (fileKind === "video") {
-      return <video src={assetUrl} controls className="max-w-full max-h-[75vh] rounded" preload="metadata" />
-    }
-    if (fileKind === "audio") {
-      return <audio src={assetUrl} controls className="w-full" preload="metadata" />
+    if (fileKind === "image" || fileKind === "pdf" || fileKind === "video" || fileKind === "audio") {
+      return <DocPreviewBinaryAsset source={state.source} path={state.path} fileKind={fileKind} />
     }
     return <DocMarkdown content={state.content} sourceId={state.source} path={state.path} activeTab={tab} />
   }, [state, tab])
