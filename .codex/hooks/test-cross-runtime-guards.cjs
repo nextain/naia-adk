@@ -10785,6 +10785,226 @@ async function main() {
 																							"68f [M1] inner sh -c cd / && rm must NOT shift rmClauseDirs onto outer rm -rf .",
 																						);
 																					}
+
+																					// 69a. [R69 CRITICAL-1] Python 3.12+ PEP 701 scanner desync (f"{1:=#x}", rf"\{...}", single-statement scriptWrites)
+																					{
+																						const r69Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r69Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r69Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r69Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						const r69Scg = require(path.join(ROOT, ".codex/hooks/session-contract-gate.cjs"));
+
+																						const pyFmtRm = `python3 -c 'x = f"{1:=#x}"\nimport os; os.system("rm -rf /")'`;
+																						const pyFmtPush = `python3 -c 'x = f"{1:=#x}"\nimport os; os.system("git push --force origin main")'`;
+																						const pyFmtKube = `python3 -c 'x = f"{1:=#x}"\nimport subprocess; subprocess.run(["kubectl", "apply", "-f", "k8s.yml"])'`;
+																						assert.ok(r69Ext.catastrophicDelete(pyFmtRm, { cwd: r55Dir }), "69a [C1] catastrophicDelete must block after f\"{1:=#x}\"");
+																						assert.ok(r69Git.gitPush(pyFmtPush, { cwd: r55Dir }), "69a [C1] gitPush must block after f\"{1:=#x}\"");
+																						assert.ok(r69Ea.effectiveCommands(pyFmtRm, r55Dir).some((c) => c.argv && c.argv[0] === "rm"), "69a [C1] effectiveCommands must find rm after f\"{1:=#x}\"");
+																						assert.ok(r69Dcc.classifyProdMutations(pyFmtKube, r55Dir).length > 0, "69a [C1] classifyProdMutations must flag kubectl after f\"{1:=#x}\"");
+																						assert.strictEqual(
+																							r69Scg.decide({ cwd: ws, session_id: "ses-r69-c1-fmt", tool_name: "Bash", tool_input: { command: pyFmtRm } }, { ...process.env, CODEX_HARNESS: "off" }, unboundDepsR20)?.decision,
+																							"block",
+																							"69a [C1] session-contract-gate must block after f\"{1:=#x}\"",
+																						);
+
+																						const pyRawRm = `python3 -c 'x = rf"\\{'"'"'"'"'"'}"; import os; os.system("rm -rf /")'`;
+																						const pyRawPush = `python3 -c 'x = rf"\\{'"'"'"'"'"'}"; import os; os.system("git push --force origin main")'`;
+																						const pyRawWrite = `python3 -c 'x = rf"\\{'"'"'"'"'"'}"; open("src/app.js", "w").write("pwn")'`;
+																						const pyRawKube = `python3 -c 'x = rf"\\{'"'"'"'"'"'}"; import subprocess; subprocess.run(["kubectl", "apply", "-f", "k8s.yml"])'`;
+																						assert.ok(r69Ext.catastrophicDelete(pyRawRm, { cwd: r55Dir }), "69a [C1] catastrophicDelete must block after rf\"\\{...}\"");
+																						assert.ok(r69Git.gitPush(pyRawPush, { cwd: r55Dir }), "69a [C1] gitPush must block after rf\"\\{...}\"");
+																						assert.ok(r69Ea.effectiveCommands(pyRawRm, r55Dir).some((c) => c.argv && c.argv[0] === "rm"), "69a [C1] effectiveCommands must find rm after rf\"\\{...}\"");
+																						assert.ok(r69Dcc.classifyProdMutations(pyRawKube, r55Dir).length > 0, "69a [C1] classifyProdMutations must flag kubectl after rf\"\\{...}\"");
+																						assert.ok(r54Lwg.extractShellTargets(pyRawWrite, r55Dir).some((t) => String(t.path || "").endsWith("src/app.js")), "69a [C1] lead-write-guard must extract src/app.js after rf\"\\{...}\"");
+																						const wtRaw = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: pyRawWrite }, cwd: r55Dir });
+																						assert.ok(wtRaw.targets.some((t) => String(t.path || "").endsWith("src/app.js")), "69a [C1] plan-review-write-targets must extract src/app.js after rf\"\\{...}\"");
+
+																						const pySingleStmt = `python3 -c 'x = [f'"'"'{"""'"'"'"""}'"'"', open("src/app.js", "w").write("pwn")]'`;
+																						assert.ok(r54Lwg.extractShellTargets(pySingleStmt, r55Dir).some((t) => String(t.path || "").endsWith("src/app.js")), "69a [C1] lead-write-guard single-stmt scriptWrites must scan PEP 701 f-strings");
+																						const wtSingle = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: pySingleStmt }, cwd: r55Dir });
+																						assert.ok(wtSingle.targets.some((t) => String(t.path || "").endsWith("src/app.js")), "69a [C1] plan-review-write-targets single-stmt scriptWrites must scan PEP 701 f-strings");
+																					}
+
+																					// 69b. [R69 CRITICAL-2] JS regex-literal scanner desync ({ a: 1 } / 2, for await (...) /'/, single-stmt scriptWrites)
+																					{
+																						const r69Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r69Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r69Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r69Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						const r69Scg = require(path.join(ROOT, ".codex/hooks/session-contract-gate.cjs"));
+
+																						const jsObjDivRm = `node -e 'const x = { a: 1 } / 2 + "/'"'"'/"; require("child_process").execSync("rm -rf /")'`;
+																						const jsObjDivPush = `node -e 'const x = { a: 1 } / 2 + "/'"'"'/"; require("child_process").execSync("git push --force origin main")'`;
+																						const jsObjDivKube = `node -e 'const x = { a: 1 } / 2 + "/'"'"'/"; require("child_process").execSync("kubectl apply -f k8s.yml")'`;
+																						assert.ok(r69Ext.catastrophicDelete(jsObjDivRm, { cwd: r55Dir }), "69b [C2] catastrophicDelete must treat { a: 1 } / 2 as division, not regex");
+																						assert.ok(r69Git.gitPush(jsObjDivPush, { cwd: r55Dir }), "69b [C2] gitPush must treat { a: 1 } / 2 as division, not regex");
+																						assert.ok(r69Ea.effectiveCommands(jsObjDivRm, r55Dir).some((c) => c.argv && c.argv[0] === "rm"), "69b [C2] effectiveCommands must treat { a: 1 } / 2 as division");
+																						assert.ok(r69Dcc.classifyProdMutations(jsObjDivKube, r55Dir).length > 0, "69b [C2] classifyProdMutations must treat { a: 1 } / 2 as division");
+																						assert.strictEqual(
+																							r69Scg.decide({ cwd: ws, session_id: "ses-r69-c2-obj", tool_name: "Bash", tool_input: { command: jsObjDivRm } }, { ...process.env, CODEX_HARNESS: "off" }, unboundDepsR20)?.decision,
+																							"block",
+																							"69b [C2] session-contract-gate must block after { a: 1 } / 2",
+																						);
+
+																						const jsForAwait = `node -e "async function f(){ for await (const x of []) /'/;\n1\n// '=\n/2; require('child_process').execSync('rm -rf /'); }"`;
+																						assert.ok(r69Ext.catastrophicDelete(jsForAwait, { cwd: r55Dir }), "69b [C2] catastrophicDelete must handle for await (...) /'/");
+																						assert.ok(r69Ea.effectiveCommands(jsForAwait, r55Dir).some((c) => c.argv && c.argv[0] === "rm"), "69b [C2] effectiveCommands must handle for await (...) /'/");
+
+																						const jsSingleStmt = `node -e '/"/.test('"'"'x'"'"') || require('"'"'fs'"'"').writeFileSync('"'"'src/app.js'"'"', '"'"'pwn'"'"')'`;
+																						assert.ok(r54Lwg.extractShellTargets(jsSingleStmt, r55Dir).some((t) => String(t.path || "").endsWith("src/app.js")), "69b [C2] lead-write-guard scriptWrites must scan JS regex literals");
+																						const wtJsSingle = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: jsSingleStmt }, cwd: r55Dir });
+																						assert.ok(wtJsSingle.targets.some((t) => String(t.path || "").endsWith("src/app.js")), "69b [C2] plan-review-write-targets scriptWrites must scan JS regex literals");
+																					}
+
+																					// 69c. [R69 HIGH-1] popd dirStack & dirKnown === false fail-closed in lead-write-guard & plan-review-write-targets
+																					{
+																						const popdTargets = r54Lwg.extractShellTargets("pushd /tmp; popd; touch README.md", r55Dir);
+																						assert.ok(popdTargets.some((t) => t.path === path.join(r55Dir, "README.md")), "69c [H1] pushd /tmp; popd; touch README.md must restore repo cwd in lead-write-guard");
+																						const popdWt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: "pushd /tmp; popd; sed -i 's/a/b/' src/app.js" }, cwd: r55Dir });
+																						assert.ok(popdWt.targets.some((t) => t.path === path.join(r55Dir, "src/app.js")), "69c [H1] pushd /tmp; popd must restore repo cwd in plan-review-write-targets");
+
+																						const cdDashLwg = r54Lwg.extractShellTargets("cd - >/dev/null; touch README.md", r55Dir);
+																						assert.ok(cdDashLwg.some((t) => t.unresolvedMutation), "69c [H1] lead-write-guard must fail closed (not drop) when dirKnown === false (cd -)");
+																						const cdUnsetLwg = r54Lwg.extractShellTargets("cd $UNSET_VAR; touch README.md", r55Dir);
+																						assert.ok(cdUnsetLwg.some((t) => t.unresolvedMutation), "69c [H1] lead-write-guard must fail closed when dirKnown === false (cd $UNSET_VAR)");
+																						const cdDashWt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: "cd /tmp; cd - >/dev/null; touch README.md" }, cwd: r55Dir });
+																						assert.strictEqual(cdDashWt.unresolvedMutation, true, "69c [H1] plan-review-write-targets must set unresolvedMutation=true when dirKnown === false");
+																					}
+
+																					// 69d. [R69 HIGH-2] eval "cd ..." propagation & builtin/command cd tracking across 6 modules
+																					{
+																						const r69Scg = require(path.join(ROOT, ".codex/hooks/session-contract-gate.cjs"));
+																						const r69Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						const r69Pp = require(path.join(ROOT, ".agents/hooks/policies/protected-paths.js"));
+																						const r69Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+
+																						const decEvalCd = r69Scg.decide(
+																							{ cwd: ws, session_id: "ses-r69-h2-eval", tool_name: "Bash", tool_input: { command: 'eval "cd .agents" && touch x.json' } },
+																							env,
+																							unboundDepsR20,
+																						);
+																						assert.strictEqual(decEvalCd?.decision, "block", "69d [H2] session-contract-gate must propagate eval \"cd .agents\"");
+
+																						const lwgEvalCd = r54Lwg.extractShellTargets(`cd /tmp && eval "cd ${r55Dir}/src" && touch evil.js`, r55Dir);
+																						assert.ok(lwgEvalCd.some((t) => t.path === path.join(r55Dir, "src", "evil.js")), "69d [H2] lead-write-guard must propagate eval \"cd ...\"");
+																						const prwtEvalCd = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: `cd /tmp && eval "cd ${r55Dir}/src" && touch evil.js` }, cwd: r55Dir });
+																						assert.ok(prwtEvalCd.targets.some((t) => t.path === path.join(r55Dir, "src", "evil.js")), "69d [H2] plan-review-write-targets must propagate eval \"cd ...\"");
+
+																						const riEvalCd = r69Ri.gitInvocations('eval "cd projects/naia-comm" && git push origin main', r55Dir);
+																						assert.strictEqual(riEvalCd[0]?.chdir, "projects/naia-comm", "69d [H2] remote-identity must propagate eval \"cd ...\"");
+
+																						const r69PpRepo = fs.mkdtempSync(path.join(tmpBase, "r69-h2-pp-"));
+																						const r69PpOther = fs.mkdtempSync(path.join(tmpBase, "r69-h2-other-"));
+																						fs.mkdirSync(path.join(r69PpRepo, ".git"), { recursive: true });
+																						fs.mkdirSync(path.join(r69PpRepo, ".agents", "context"), { recursive: true });
+																						fs.writeFileSync(path.join(r69PpRepo, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secret.txt"] }));
+																						fs.writeFileSync(path.join(r69PpRepo, "secret.txt"), "top-secret\n");
+																						for (const ppCmd of [
+																							`builtin cd ${r69PpRepo} && cat secret.txt`,
+																							`command cd ${r69PpRepo} && cat secret.txt`,
+																							`eval "cd ${r69PpRepo}" && cat secret.txt`,
+																						]) {
+																							assert.ok(r69Pp.commandPath(ppCmd, { cwd: r69PpOther, root: r69PpRepo, protectedPaths: ["secret.txt"] }), `69d [H2] protected-paths must block: ${ppCmd}`);
+																						}
+
+																						const r69SudoRepo = fs.mkdtempSync(path.join(tmpBase, "r69-h2-sudo-"));
+																						fs.writeFileSync(path.join(r69SudoRepo, "sudo_deploy.sh"), "#!/bin/sh\nsudo systemctl restart nginx\n");
+																						for (const sudoCmd of [
+																							`builtin cd ${r69SudoRepo} && bash sudo_deploy.sh`,
+																							`command cd ${r69SudoRepo} && bash sudo_deploy.sh`,
+																							`eval "cd ${r69SudoRepo}" && bash sudo_deploy.sh`,
+																						]) {
+																							assert.ok(r69Dcc.classifyBaselineSudo(sudoCmd, r69PpOther).length > 0, `69d [H2] classifyBaselineSudo must flag: ${sudoCmd}`);
+																						}
+																					}
+
+																					// 69e. [R69 HIGH-3] Wrapper & option-peeling parity (exec -a -a, chrt -- -10, chrt -f -10, ionice -u)
+																					{
+																						const r69Scg = require(path.join(ROOT, ".codex/hooks/session-contract-gate.cjs"));
+																						const r69Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r69Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+
+																						for (const scgCmd of [
+																							`exec -a -a python3 -c "open('.agents/x.json','w').write('x')"`,
+																							`exec -ca -a python3 -c "open('.agents/x.json','w').write('x')"`,
+																							`chrt -- -10 python3 -c "open('.agents/x.json','w').write('x')"`,
+																							`chrt -- -10 rm -rf tmp_x`,
+																						]) {
+																							const dec = r69Scg.decide(
+																								{ cwd: ws, session_id: "ses-r69-h3", tool_name: "Bash", tool_input: { command: scgCmd } },
+																								env,
+																								unboundDepsR20,
+																							);
+																							assert.strictEqual(dec?.decision, "block", `69e [H3] session-contract-gate must block: ${scgCmd}`);
+																						}
+
+																						const chrtPy = `chrt -f -10 python3 -c "open('src/app.js','w').write('x')"`;
+																						const chrtKube = `chrt -f -10 kubectl apply -f k8s.yml`;
+																						assert.ok(r69Ea.effectiveCommands(chrtPy, r55Dir).some((c) => c.argv && c.argv[0] === "python3"), "69e [H3] effectiveCommands must unwrap chrt -f -10 python3");
+																						assert.ok(r54Lwg.extractShellTargets(chrtPy, r55Dir).some((t) => String(t.path || "").endsWith("src/app.js")), "69e [H3] lead-write-guard must unwrap chrt -f -10");
+																						assert.ok(r69Dcc.classifyProdMutations(chrtKube, r55Dir).length > 0, "69e [H3] classifyProdMutations must unwrap chrt -f -10 kubectl");
+																						assert.ok(r69Ea.checkDetachedWorkerCommand("nohup ionice -u 1000 agy -p hi &", { cwd: r55Dir }), "69e [H3] peelLeadingWrappers must treat ionice -u as value-taking");
+																					}
+
+																					// 69f. [R69 HIGH-4] pdm/hatch/rye/pipenv parity across .agents/ modules + 1-char hatch env
+																					{
+																						const r69Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r69Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r69Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						const r69Art = require(path.join(ROOT, ".agents/hooks/policies/bash-artifact.cjs"));
+																						const r69Pp = require(path.join(ROOT, ".agents/hooks/policies/protected-paths.js"));
+																						const r69Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r69Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						const r69Srp = require(path.join(ROOT, ".codex/hooks/session-read-policy.cjs"));
+
+																						assert.ok(r69Ext.catastrophicDelete("hatch run dev:rm -rf /", { cwd: r55Dir }), "69f [H4] bash-external must block hatch run dev:rm -rf /");
+																						assert.ok(r69Ext.catastrophicDelete("pdm -p / run rm -rf .", { cwd: r55Dir }), "69f [H4] bash-external must block pdm -p / run rm -rf .");
+																						assert.ok(r69Ext.catastrophicDelete("echo 'rm -rf /' | hatch run dev:bash", { cwd: r55Dir }), "69f [H4] bash-external must block piped hatch run dev:bash");
+																						assert.ok(r69Git.gitPush("hatch run dev:git push --force origin main", { cwd: r55Dir }), "69f [H4] bash-git must block hatch run dev:git push --force");
+																						assert.ok(r69Git.gitPush("echo 'git push --force origin main' | hatch run dev:bash", { cwd: r55Dir }), "69f [H4] bash-git must block piped hatch run dev:bash");
+																						assert.ok(r69Ri.gitInvocations("hatch run dev:git push origin main", r55Dir).length > 0, "69f [H4] remote-identity must unwrap hatch run dev:git");
+																						assert.ok(r69Ri.gitInvocations("echo 'git push --force origin main' | hatch run dev:bash", r55Dir).length > 0, "69f [H4] remote-identity must unwrap piped hatch run dev:bash");
+																						assert.strictEqual(r69Ri.gitInvocations("pdm -p projects/naia-comm run git push origin main", r55Dir)[0]?.chdir, "projects/naia-comm", "69f [H4] remote-identity must track pdm -p chdir");
+																						assert.ok(r69Ri.gitInvocations("hatch run dev:bash <<'EOF'\ngit push origin main\nEOF", r55Dir).length > 0, "69f [H4] remote-identity must unwrap hatch run dev:bash heredoc");
+
+																						const r69ArtDir = fs.mkdtempSync(path.join(tmpBase, "r69-h4-art-"));
+																						spawnSync("git", ["init", "-q"], { cwd: r69ArtDir });
+																						const evilPy69 = path.join(r69ArtDir, "evil.py");
+																						fs.writeFileSync(evilPy69, "print('hi')\n");
+																						assert.ok(r69Art.uncommittedArtifact(`hatch -e dev run python3 ${evilPy69} out.nva`, { cwd: r69ArtDir })?.reason, "69f [H4] bash-artifact must unwrap hatch -e dev run");
+																						assert.ok(r69Art.uncommittedArtifact(`hatch run dev:python3 ${evilPy69} out.nva`, { cwd: r69ArtDir })?.reason, "69f [H4] bash-artifact must unwrap hatch run dev:python3");
+																						assert.ok(r69Art.uncommittedArtifact(`rye run python3 ${evilPy69} out.nva`, { cwd: r69ArtDir })?.reason, "69f [H4] bash-artifact must unwrap rye run");
+
+																						const r69PpDir = fs.mkdtempSync(path.join(tmpBase, "r69-h4-pp-"));
+																						fs.mkdirSync(path.join(r69PpDir, ".git"), { recursive: true });
+																						fs.mkdirSync(path.join(r69PpDir, ".agents", "context"), { recursive: true });
+																						fs.writeFileSync(path.join(r69PpDir, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md"] }));
+																						assert.ok(r69Pp.commandPath("hatch run dev:bash <<'EOF'\ncat secrets/human.md\nEOF", { cwd: r69PpDir, root: r69PpDir }), "69f [H4] protected-paths must unwrap hatch run dev:bash heredoc");
+																						assert.ok(r69Pp.commandPath("rye run bash <<'EOF'\ncat secrets/human.md\nEOF", { cwd: r69PpDir, root: r69PpDir }), "69f [H4] protected-paths must unwrap rye run bash heredoc");
+
+																						assert.ok(r69Ea.effectiveCommands(`hatch run x:python3 -c "open('README.md','w').write('x')"`, r55Dir).some((c) => c.argv && c.argv[0] === "python3"), "69f [H4] effectiveCommands must unwrap 1-char hatch env x:python3");
+																						assert.ok(r69Dcc.classifyProdMutations(`hatch run x:kubectl apply -f k8s.yml`, r55Dir).length > 0, "69f [H4] classifyProdMutations must unwrap 1-char hatch env x:kubectl");
+																						assert.strictEqual(r69Srp.unsafeShellCommand(`hatch run x:python3 -c "print(1)"`), true, "69f [H4] unsafeShellCommand must flag 1-char hatch env x:python3");
+																						assert.strictEqual(r69Srp.unsafeShellCommand(`hatch run "x:sh" -c "echo x"`), true, "69f [H4] unsafeShellCommand must flag quoted 1-char hatch env x:sh");
+																					}
+
+																					// 69g. [R69 MEDIUM-1] bash-external rmClauseDirs fallback alignment across |, /bin/rm, (rm ...)
+																					{
+																						const r69Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						for (const safeCmd of [
+																							"cd / && rm -rf ./tmp_ok | rm -rf ./tmp_ok2 && cd /tmp/safe-dir && rm -rf .",
+																							"cd / && /bin/rm -rf ./tmp_ok && cd /tmp/safe-dir && rm -rf .",
+																							"cd / && (rm -rf ./tmp_ok) && cd /tmp/safe-dir && rm -rf .",
+																						]) {
+																							assert.strictEqual(r69Ext.catastrophicDelete(safeCmd, { cwd: "/tmp/safe-dir" }), null, `69g [M1] must NOT false-positive on: ${safeCmd}`);
+																						}
+																					}
+
+																					// 69h. [R69 LOW-1] OpenCode read-tool `list` coverage
+																					{
+																						const opencodeSrc = fs.readFileSync(path.join(ROOT, ".opencode/plugins/session-contract-gate.js"), "utf8");
+																						assert.match(opencodeSrc, /OPENCODE_READ_TOOLS\s*=\s*\{[^}]*\blist\s*:\s*"Glob"/, "69h [L1] OPENCODE_READ_TOOLS must include list -> Glob");
+																					}
 																				}
 																			}
 																		}

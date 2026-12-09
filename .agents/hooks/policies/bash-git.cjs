@@ -171,6 +171,7 @@ const {
 	readShellInputFile: gitReadInputFile,
 	extractInputRedirsFromTokens: gitExtractInputRedirsFromTokens,
 	extractPipedPayload: gitExtractPipedPayload,
+	peelPythonTaskRunner: gitPeelPythonTaskRunner,
 } = require("../core/pipe-payload-helpers.cjs");
 
 function gitShellQuoteTok(t) {
@@ -181,7 +182,7 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 	return gitInvocationsSingleImpl(command, subcommand, depth, inheritedDir, seenSubs, baseCwd, inheritedRubyEnv);
 }
 
-function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir = "", seenSubs = null, baseCwd = "", inheritedRubyEnv = null) {
+function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir = "", seenSubs = null, baseCwd = "", inheritedRubyEnv = null, outState = null) {
 	if (!command) return [];
 	if (depth > 4) return [{ args: [], dir: inheritedDir, gitDir: "", workTree: "", depthExceeded: true }];
 	const optionWithValue = new Set([
@@ -194,7 +195,7 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 	]);
 	const results = [];
 	const scopeDir = new Map([["", inheritedDir]]);
-	const scopeStack = new Map([["", []]]);
+	const scopeStack = new Map([["", outState?.dirStack ? [...outState.dirStack] : []]]);
 	const dirForScope = (scope) => {
 		let key = String(scope || "");
 		while (true) {
@@ -301,7 +302,16 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 		for (let i = 0; i < tokens.length; i++) {
 			const head = path.basename(tokens[i]).replace(/\.(?:exe|cmd)$/i, "").toLowerCase();
 			if (head === "eval" && i + 1 < tokens.length) {
-				results.push(...gitInvocationsSingle(tokens.slice(i + 1).join(" "), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
+				const evalToks = tokens[i + 1] === "--" ? tokens.slice(i + 2) : tokens.slice(i + 1);
+				const evalPayload = evalToks.join(" ");
+				if (evalPayload.trim()) {
+					const evalState = { dir: dirForScope(clauseScope), dirStack: [...dirStackForScope(clauseScope)] };
+					results.push(...gitInvocationsSingleImpl(evalPayload, subcommand, depth + 1, clauseDir, seenSubs, baseCwd, clauseRubyEnv, evalState));
+					if (clauseDir === dirForScope(clauseScope) && !rawClause.piped) {
+						scopeDir.set(clauseScope, evalState.dir);
+						scopeStack.set(clauseScope, evalState.dirStack);
+					}
+				}
 				break;
 			}
 			if (head === "npx" || head === "bunx" || head === "pnpx" || head === "npm") {
@@ -321,16 +331,16 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 				}
 				continue;
 			}
-			if (head === "poetry") {
-				for (let k = i + 1; k < tokens.length; k++) {
-					const fl = tokens[k];
-					if (fl === "--") break;
-					if ((fl === "-C" || fl === "--directory") && k + 1 < tokens.length) { clauseDir = joinDir(clauseDir, tokens[++k]); continue; }
-					if (fl.startsWith("-C") && fl.length > 2) { clauseDir = joinDir(clauseDir, fl.slice(2)); continue; }
-					if (fl.startsWith("--directory=")) { clauseDir = joinDir(clauseDir, fl.slice("--directory=".length)); continue; }
-					if ((fl === "-P" || fl === "--project") && k + 1 < tokens.length) { k++; continue; }
-					if (fl === "run") continue;
-					if (!fl.startsWith("-")) break;
+			if (head === "poetry" || head === "pipenv" || head === "pdm" || head === "hatch" || head === "rye") {
+				const parsed = gitPeelPythonTaskRunner(head, tokens, i + 1);
+				if (parsed) {
+					for (const cd of parsed.chdirs) clauseDir = joinDir(clauseDir, cd);
+					if (parsed.isRun && parsed.nextIdx < tokens.length) {
+						if (parsed.headOverride) {
+							tokens[parsed.nextIdx] = parsed.headOverride;
+						}
+						if (parsed.nextIdx > i) i = parsed.nextIdx - 1;
+					}
 				}
 				continue;
 			}
@@ -1209,6 +1219,10 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 				results.push({ args: tokens.slice(j + 1), dir, gitDir, workTree });
 			}
 		}
+	}
+	if (outState) {
+		outState.dir = dirForScope("");
+		outState.dirStack = dirStackForScope("");
 	}
 	return results;
 }

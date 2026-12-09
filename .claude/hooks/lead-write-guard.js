@@ -16,7 +16,9 @@ const { effectiveCommands, parseGnuTargetDirectoryArgs, writtenPaths, interprete
 let stripScriptComments = null;
 let extractJsTemplateExprs = null;
 let scanJsTemplateLiteralEnd = null;
-try { ({ stripScriptComments, extractJsTemplateExprs, scanJsTemplateLiteralEnd } = require("../../.agents/hooks/core/pipe-payload-helpers.cjs")); } catch {}
+let scanPyStringEnd = null;
+let scanJsRegexLiteral = null;
+try { ({ stripScriptComments, extractJsTemplateExprs, scanJsTemplateLiteralEnd, scanPyStringEnd, scanJsRegexLiteral } = require("../../.agents/hooks/core/pipe-payload-helpers.cjs")); } catch {}
 const SHEBANG_SHELL_RE = new RegExp(`^#!\\s*/.*\\b(?:${SHELL_ALT})\\b`);
 const guard = require("./lib/lead-guard.js");
 
@@ -347,7 +349,7 @@ function splitScriptStatements(src, opts = {}) {
 							if (ec === ")" || ec === "]") { if (pDepth > 0) pDepth--; j++; continue; }
 							if (ec === "{") { eDepth++; j++; continue; }
 							if (ec === "}") { eDepth--; j++; if (eDepth === 0) return j; continue; }
-							if (ec === ":" && eDepth === 1 && pDepth === 0 && src[j + 1] !== "=") { inFmt = true; j++; continue; }
+							if (ec === ":" && eDepth === 1 && pDepth === 0) { inFmt = true; j++; continue; }
 							j++;
 						} else {
 							if (ec === "{") { j = scanPyExpr(j, depth + 1); continue; }
@@ -369,7 +371,7 @@ function splitScriptStatements(src, opts = {}) {
 					if (depth > 16) return src.length;
 					while (j < src.length) {
 						const tc = src[j];
-						if (tc === "\\" && j + 1 < src.length) { j += 2; continue; }
+						if (tc === "\\" && j + 1 < src.length && (!fStr || src[j + 1] !== "{")) { j += 2; continue; }
 						if (fStr && tc === "{") {
 							if (src[j + 1] === "{") { j += 2; continue; }
 							j = scanPyExpr(j, depth + 1);
@@ -424,6 +426,16 @@ function splitScriptStatements(src, opts = {}) {
 			if (rbReEnd !== null) {
 				cur += src.slice(i, rbReEnd + 1);
 				i = rbReEnd;
+				continue;
+			}
+			if (isJs && typeof scanJsRegexLiteral === "function") {
+				const jsReEnd = scanJsRegexLiteral(src, i, src.slice(0, i));
+				if (jsReEnd >= 0) {
+					cur += src.slice(i, jsReEnd + 1);
+					i = jsReEnd;
+					continue;
+				}
+				cur += ch;
 				continue;
 			}
 			const stripTrailingJsComments = (text) => {
@@ -1123,15 +1135,19 @@ function scriptWrites(text, opts = {}) {
 				const reEnd = scanRubyRegexLiteral(line, i);
 				if (reEnd !== null) { i = reEnd; continue; }
 			}
-			if (!isJs && (c === "'" || c === '"') && line.slice(i, i + 3) === c.repeat(3)) {
-				const delim = c.repeat(3);
-				i += 3;
-				while (i < line.length) {
-					if (line[i] === "\\" && i + 1 < line.length) { i += 2; continue; }
-					if (line.slice(i, i + 3) === delim) { i += 2; break; }
-					i++;
+			if (isJs && c === "/" && typeof scanJsRegexLiteral === "function") {
+				const reEnd = scanJsRegexLiteral(line, i, line.slice(0, i));
+				if (reEnd >= 0) { i = reEnd; continue; }
+			}
+			if (!isJs && (c === "'" || c === '"')) {
+				const isT = line.slice(i, i + 3) === c.repeat(3);
+				let p = i;
+				while (p > 0 && /[rRbBuUfF]/.test(line[p - 1]) && i - p < 2) p--;
+				const pf = (p === 0 || !/[A-Za-z0-9_]/.test(line[p - 1])) ? line.slice(p, i) : "";
+				if ((isT || /[fF]/.test(pf)) && typeof scanPyStringEnd === "function") {
+					i = scanPyStringEnd(line, i).end - 1;
+					continue;
 				}
-				continue;
 			}
 			if (isJs && c === "`" && typeof scanJsTemplateLiteralEnd === "function") {
 				i = scanJsTemplateLiteralEnd(line, i);
@@ -1172,7 +1188,21 @@ function scriptWrites(text, opts = {}) {
 					const rbEnd = skipRubyCharOrGlobal(line, j);
 					if (rbEnd >= 0) { j = rbEnd; continue; }
 				}
-				if (!isJs && (ch === "'" || ch === '"') && line.slice(j, j + 3) === ch.repeat(3)) { iq = ch.repeat(3); j += 2; continue; }
+				if (isJs && ch === "/" && typeof scanJsRegexLiteral === "function") {
+					const reEnd = scanJsRegexLiteral(line, j, line.slice(0, j));
+					if (reEnd >= 0) { j = reEnd; continue; }
+				}
+				if (!isJs && (ch === "'" || ch === '"')) {
+					const isT = line.slice(j, j + 3) === ch.repeat(3);
+					let p = j;
+					while (p > 0 && /[rRbBuUfF]/.test(line[p - 1]) && j - p < 2) p--;
+					const pf = (p === 0 || !/[A-Za-z0-9_]/.test(line[p - 1])) ? line.slice(p, j) : "";
+					if ((isT || /[fF]/.test(pf)) && typeof scanPyStringEnd === "function") {
+						j = scanPyStringEnd(line, j).end - 1;
+						continue;
+					}
+					if (isT) { iq = ch.repeat(3); j += 2; continue; }
+				}
 				if (ch === "'" || ch === '"' || ch === "`") { iq = ch; continue; }
 				if (ch === "(") depth++;
 				else if (ch === ")") depth--;
@@ -1777,7 +1807,9 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 	const add = (w, wholeWorktreeRemove = false) => {
 		if (!w || (isPipedXargs && /\{\}/.test(w))) return;
 		if (/(?<!\\)\$[A-Za-z_{]/.test(String(w))) { pushFailClosed(); return; }
-		const a = abs(w); if (a) t.push({ path: a, wholeWorktreeRemove });
+		const a = abs(w);
+		if (a) t.push({ path: a, wholeWorktreeRemove });
+		else pushFailClosed();
 	};
 	const heredocs = clause.heredocs || (clause.clause && clause.clause.heredocs);
 	for (const [p] of writtenPaths(argv, dir, command, clause.dirKnown, heredocs, new Map(), clause.redirDir ?? dir, clause.redirDirKnown ?? clause.dirKnown)) t.push({ path: p, wholeWorktreeRemove: false });

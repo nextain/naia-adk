@@ -289,7 +289,7 @@ function inlineShellExecutionSingle(statement) {
 				}
 				if (base === "hatch" && index < tokens.length) {
 					const cleaned = String(tokens[index] || "").replace(/^['"]|['"]$/g, "");
-					const hm = cleaned.match(/^[A-Za-z0-9._+-]{2,}:(.+)$/);
+					const hm = !/^[A-Za-z]:[\\/]/.test(cleaned) ? cleaned.match(/^[A-Za-z0-9._+-]+:(.+)$/) : null;
 					if (hm && hm[1]) tokens[index] = hm[1];
 				}
 				continue;
@@ -890,7 +890,7 @@ function pythonInlineCodeCommand(source) {
 					}
 					if (base === "hatch" && i < tokens.length) {
 						const cleaned = String(tokens[i] || "").replace(/^['"]|['"]$/g, "");
-						const hm = cleaned.match(/^[A-Za-z0-9._+-]{2,}:(.+)$/);
+						const hm = !/^[A-Za-z]:[\\/]/.test(cleaned) ? cleaned.match(/^[A-Za-z0-9._+-]+:(.+)$/) : null;
 						if (hm && hm[1]) tokens[i] = hm[1];
 					}
 					continue;

@@ -710,6 +710,64 @@ function stripRedirections(tokens) {
 	return out;
 }
 
+function stripHatchEnvPrefix(tok) {
+	const raw = String(tok || "").replace(/^['"]|['"]$/g, "");
+	if (/^[A-Za-z]:[\\/]/.test(raw)) return null;
+	const m = raw.match(/^[A-Za-z0-9._+-]+:(.+)$/);
+	return (m && m[1]) ? m[1] : null;
+}
+
+/**
+ * Unwrap Python task runners (`poetry`, `pipenv`, `pdm`, `hatch`, `rye`) around `run`.
+ * Returns `{ isRun, nextIdx, chdirs, headOverride }` or `null` if `head` is not a supported runner.
+ */
+function peelPythonTaskRunner(head, tokens, startIdx = 1) {
+	const h = String(head || "").toLowerCase();
+	if (h !== "poetry" && h !== "pipenv" && h !== "pdm" && h !== "hatch" && h !== "rye") return null;
+	const chdirs = [];
+	let k = startIdx;
+	const consumeFlag = (phase) => {
+		const fl = String(tokens[k] || "");
+		if (fl === "--") { k++; return "end"; }
+		if (!fl.startsWith("-")) return "stop";
+		if (fl === "--directory" && k + 1 < tokens.length) { chdirs.push(String(tokens[++k])); k++; return "cont"; }
+		if (fl.startsWith("--directory=")) { chdirs.push(fl.slice("--directory=".length)); k++; return "cont"; }
+		if (h === "poetry") {
+			if (fl === "-C" && k + 1 < tokens.length) { chdirs.push(String(tokens[++k])); k++; return "cont"; }
+			if (fl.startsWith("-C") && fl.length > 2) { chdirs.push(fl.slice(2)); k++; return "cont"; }
+			if ((fl === "-P" || fl === "--project") && k + 1 < tokens.length) { k += 2; return "cont"; }
+		} else if (h === "pdm") {
+			if ((fl === "-p" || fl === "--project") && k + 1 < tokens.length) { chdirs.push(String(tokens[++k])); k++; return "cont"; }
+			if (fl.startsWith("--project=")) { chdirs.push(fl.slice("--project=".length)); k++; return "cont"; }
+			if (/^(?:-c|--config|--venv)$/.test(fl) && k + 1 < tokens.length) { k += 2; return "cont"; }
+		} else if (h === "hatch") {
+			if (/^(?:-e|--env|-p|--project|--data-dir|--cache-dir|--config)$/.test(fl) && k + 1 < tokens.length) { k += 2; return "cont"; }
+		} else if (h === "rye") {
+			if (/^(?:--pyproject|--env-file)$/.test(fl) && k + 1 < tokens.length) { k += 2; return "cont"; }
+		} else if (h === "pipenv") {
+			if (/^(?:--python|--pypi-mirror)$/.test(fl) && k + 1 < tokens.length) { k += 2; return "cont"; }
+		}
+		if (phase === "global" && /^(?:--cwd|--python|-P|--project)$/.test(fl) && k + 1 < tokens.length) { k += 2; return "cont"; }
+		k++;
+		return "cont";
+	};
+	while (k < tokens.length) {
+		const res = consumeFlag("global");
+		if (res === "end") return { isRun: false, nextIdx: k, chdirs, headOverride: null };
+		if (res === "stop") break;
+	}
+	if (k >= tokens.length || String(tokens[k] || "").replace(/^['"]|['"]$/g, "") !== "run") {
+		return { isRun: false, nextIdx: k, chdirs, headOverride: null };
+	}
+	k++;
+	while (k < tokens.length) {
+		const res = consumeFlag("run");
+		if (res === "end" || res === "stop") break;
+	}
+	const headOverride = (h === "hatch" && k < tokens.length) ? stripHatchEnvPrefix(tokens[k]) : null;
+	return { isRun: true, nextIdx: k, chdirs, headOverride };
+}
+
 function unwrapPipeStageTokens(tokens) {
 	if (!Array.isArray(tokens) || !tokens.length) return tokens;
 	let cur = tokens;
@@ -928,22 +986,12 @@ function unwrapPipeStageTokens(tokens) {
 			if (parsed.nextIdx < cur.length) { cur = sliceWithMeta(cur, parsed.nextIdx); continue; }
 			break;
 		}
-		if (head === "poetry" || head === "pipenv") {
-			let i = 1;
-			while (i < cur.length && cur[i].startsWith("-")) {
-				const tk = cur[i];
-				if (tk === "--") { i++; break; }
-				if (/^(?:-C|--directory|--cwd|--python|-P|--project)$/.test(tk) && i + 1 < cur.length) i += 2;
-				else i++;
-			}
-			if (i < cur.length && cur[i] === "run") {
-				i++;
-				while (i < cur.length && cur[i].startsWith("-")) {
-					const tk = cur[i];
-					if (tk === "--") { i++; break; }
-					i++;
-				}
-				if (i < cur.length) { cur = sliceWithMeta(cur, i); continue; }
+		if (head === "poetry" || head === "pipenv" || head === "pdm" || head === "hatch" || head === "rye") {
+			const parsed = peelPythonTaskRunner(head, cur, 1);
+			if (parsed && parsed.isRun && parsed.nextIdx < cur.length) {
+				cur = sliceWithMeta(cur, parsed.nextIdx);
+				if (parsed.headOverride) cur[0] = parsed.headOverride;
+				continue;
 			}
 			break;
 		}
@@ -1525,6 +1573,8 @@ function skipRubyCharOrGlobal(src, idx) {
 	return -1;
 }
 
+const JS_REGEX_ALLOW_PREV = new Set(["", "expr_op", "stmt_op", "arrow", "ctrl_close", "expr_kw", "stmt_kw"]);
+
 function stripTrailingJsComments(text) {
 	const s = String(text || "");
 	let lastCodeEnd = 0;
@@ -1532,11 +1582,12 @@ function stripTrailingJsComments(text) {
 	let prevTok = "";
 	const tplDepths = [];
 	const parenStack = [];
+	const braceStack = [];
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
 		if (lq) {
 			if (ch === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; continue; }
-			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "op"; k++; lastCodeEnd = k + 1; continue; }
+			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "expr_op"; k++; lastCodeEnd = k + 1; continue; }
 			if (ch === lq) { lq = ""; prevTok = "val"; }
 			lastCodeEnd = k + 1;
 			continue;
@@ -1555,7 +1606,7 @@ function stripTrailingJsComments(text) {
 		}
 		if (/\s/.test(ch)) continue;
 		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; lastCodeEnd = k + 1; continue; }
-		if (ch === "/" && (prevTok === "" || prevTok === "op" || prevTok === "kw")) {
+		if (ch === "/" && JS_REGEX_ALLOW_PREV.has(prevTok)) {
 			let j = k + 1;
 			let inClass = false;
 			let closed = false;
@@ -1581,8 +1632,12 @@ function stripTrailingJsComments(text) {
 			while (end < s.length && /[A-Za-z0-9_$]/.test(s[end])) end++;
 			const word = s.slice(k, end);
 			if (prevTok === ".") prevTok = "val";
-			else if (/^(?:if|while|for|with)$/.test(word)) prevTok = "ctrl";
-			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/.test(word)) prevTok = "kw";
+			else if (word === "for") prevTok = "ctrl_for";
+			else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
+			else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
+			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
+			else if (/^(?:else|do|default)$/.test(word)) prevTok = "stmt_kw";
+			else if (/^(?:break|continue)$/.test(word)) prevTok = "stmt_kw_nl";
 			else prevTok = "val";
 			k = end - 1;
 			lastCodeEnd = end;
@@ -1595,11 +1650,15 @@ function stripTrailingJsComments(text) {
 				if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; prevTok = "val"; lastCodeEnd = k + 1; continue; }
 			}
 		}
-		if (ch === "(") { parenStack.push(prevTok === "ctrl"); prevTok = "op"; }
-		else if (ch === ")") { prevTok = parenStack.pop() ? "op" : "val"; }
+		if (ch === "(") { parenStack.push(prevTok === "ctrl" || prevTok === "ctrl_for"); prevTok = "expr_op"; }
+		else if (ch === ")") { prevTok = parenStack.pop() ? "ctrl_close" : "val"; }
+		else if (ch === "{") { braceStack.push((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"); prevTok = "stmt_op"; }
+		else if (ch === "}") { prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op"; }
+		else if (ch === ";") { prevTok = "stmt_op"; }
+		else if (ch === "=" && s[k + 1] === ">") { k++; prevTok = "arrow"; lastCodeEnd = k + 1; continue; }
 		else if (ch === ".") { prevTok = "."; }
 		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; continue; }
-		else if (/[=[{},;:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "op"; }
+		else if (/[=[,:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "expr_op"; }
 		else { prevTok = "val"; }
 		lastCodeEnd = k + 1;
 	}
@@ -1614,11 +1673,12 @@ function stripTrailingJsSameLineComments(text) {
 	let prevTok = "";
 	const tplDepths = [];
 	const parenStack = [];
+	const braceStack = [];
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
 		if (lq) {
 			if (ch === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
-			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "op"; k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
+			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "expr_op"; k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
 			if (ch === lq) { lq = ""; prevTok = "val"; }
 			lastCodeEnd = k + 1;
 			sawNewline = false;
@@ -1645,7 +1705,7 @@ function stripTrailingJsSameLineComments(text) {
 		if (ch === " " || ch === "\t" || ch === "\f" || ch === "\v") continue;
 		if (ch === "\n" || ch === "\r") { lastCodeEnd = k + 1; sawNewline = false; continue; }
 		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; lastCodeEnd = k + 1; sawNewline = false; continue; }
-		if (ch === "/" && (prevTok === "" || prevTok === "op" || prevTok === "kw")) {
+		if (ch === "/" && JS_REGEX_ALLOW_PREV.has(prevTok)) {
 			let j = k + 1;
 			let inClass = false;
 			let closed = false;
@@ -1672,8 +1732,12 @@ function stripTrailingJsSameLineComments(text) {
 			while (end < s.length && /[A-Za-z0-9_$]/.test(s[end])) end++;
 			const word = s.slice(k, end);
 			if (prevTok === ".") prevTok = "val";
-			else if (/^(?:if|while|for|with)$/.test(word)) prevTok = "ctrl";
-			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/.test(word)) prevTok = "kw";
+			else if (word === "for") prevTok = "ctrl_for";
+			else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
+			else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
+			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
+			else if (/^(?:else|do|default)$/.test(word)) prevTok = "stmt_kw";
+			else if (/^(?:break|continue)$/.test(word)) prevTok = "stmt_kw_nl";
 			else prevTok = "val";
 			k = end - 1;
 			lastCodeEnd = end;
@@ -1687,24 +1751,34 @@ function stripTrailingJsSameLineComments(text) {
 				if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; prevTok = "val"; lastCodeEnd = k + 1; sawNewline = false; continue; }
 			}
 		}
-		if (ch === "(") { parenStack.push(prevTok === "ctrl"); prevTok = "op"; }
-		else if (ch === ")") { prevTok = parenStack.pop() ? "op" : "val"; }
+		if (ch === "(") { parenStack.push(prevTok === "ctrl" || prevTok === "ctrl_for"); prevTok = "expr_op"; }
+		else if (ch === ")") { prevTok = parenStack.pop() ? "ctrl_close" : "val"; }
+		else if (ch === "{") { braceStack.push((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"); prevTok = "stmt_op"; }
+		else if (ch === "}") { prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op"; }
+		else if (ch === ";") { prevTok = "stmt_op"; }
+		else if (ch === "=" && s[k + 1] === ">") { k++; prevTok = "arrow"; lastCodeEnd = k + 1; sawNewline = false; continue; }
 		else if (ch === ".") { prevTok = "."; }
 		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; sawNewline = false; continue; }
-		else if (/[=[{},;:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "op"; }
+		else if (/[=[,:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "expr_op"; }
 		else { prevTok = "val"; }
 		lastCodeEnd = k + 1;
 		sawNewline = false;
 	}
-	return { text: s.slice(0, lastCodeEnd), sawNewline };
+	return { text: s.slice(0, lastCodeEnd), sawNewline, prevTok };
 }
 
 function endsWithJsControlKeyword(text) {
 	const cleaned = stripTrailingJsComments(text);
-	const m = cleaned.match(/(?:^|[^A-Za-z0-9_$])(if|while|for|with)$/);
+	const m = cleaned.match(/(?:^|[^A-Za-z0-9_$])(if|while|for|with|await)$/);
 	if (!m) return false;
 	const beforeKw = stripTrailingJsComments(cleaned.slice(0, cleaned.length - m[1].length));
-	return !beforeKw.endsWith(".");
+	if (beforeKw.endsWith(".")) return false;
+	if (m[1] === "await") {
+		const fm = beforeKw.match(/(?:^|[^A-Za-z0-9_$])(for)$/);
+		if (!fm) return false;
+		return !stripTrailingJsComments(beforeKw.slice(0, beforeKw.length - 3)).endsWith(".");
+	}
+	return true;
 }
 
 function endsWithJsRegexKeyword(text, includeBreakContinue = false) {
@@ -1720,46 +1794,13 @@ function endsWithJsRegexKeyword(text, includeBreakContinue = false) {
 
 function classifyJsRegexPrev(prevText) {
 	const raw = String(prevText || "");
-	const { text: t, sawNewline } = stripTrailingJsSameLineComments(raw);
-	if (!t) return "yes";
+	const { text: t, sawNewline, prevTok } = stripTrailingJsSameLineComments(raw);
+	if (!t || prevTok === "") return "yes";
 	if (sawNewline || /[\n\r]$/.test(t)) {
-		const before = stripTrailingJsComments(t);
-		if (!before) return "yes";
-		if (/(?:\+\+|--)$/.test(before)) return "nl_after_expr";
-		if (/[=([{},;:!&|?+\-*%^~<>]$/.test(before)) return "yes";
-		if (endsWithJsRegexKeyword(before, true)) return "yes";
-		if (before.endsWith(")")) {
-			let depth = 0;
-			let i = before.length - 1;
-			for (; i >= 0; i--) {
-				if (before[i] === ")") depth++;
-				else if (before[i] === "(") {
-					if (--depth === 0) break;
-				}
-			}
-			if (depth === 0 && i > 0 && endsWithJsControlKeyword(before.slice(0, i))) {
-				return "yes";
-			}
-		}
+		if (JS_REGEX_ALLOW_PREV.has(prevTok) || prevTok === "stmt_kw_nl") return "yes";
 		return "nl_after_expr";
 	}
-	if (/(?:\+\+|--)$/.test(t)) return "no";
-	if (/[=([{},;:!&|?+\-*%^~<>]$/.test(t)) return "yes";
-	if (/\)$/.test(t)) {
-		let depth = 0;
-		let i = t.length - 1;
-		for (; i >= 0; i--) {
-			if (t[i] === ")") depth++;
-			else if (t[i] === "(") {
-				if (--depth === 0) break;
-			}
-		}
-		if (depth === 0 && i > 0) {
-			if (endsWithJsControlKeyword(t.slice(0, i))) return "yes";
-		}
-		return "no";
-	}
-	return endsWithJsRegexKeyword(t, false) ? "yes" : "no";
+	return JS_REGEX_ALLOW_PREV.has(prevTok) ? "yes" : "no";
 }
 
 function canStartJsRegex(prevText) {
@@ -2053,7 +2094,7 @@ function stripScriptComments(srcStr, opts = {}) {
 							if (ec === ")" || ec === "]") { if (pDepth > 0) pDepth--; out += ec; i++; continue; }
 							if (ec === "{") { eDepth++; out += ec; i++; continue; }
 							if (ec === "}") { eDepth--; out += ec; i++; if (eDepth === 0) return { out, end: i }; continue; }
-							if (ec === ":" && eDepth === 1 && pDepth === 0 && s[i + 1] !== "=") { inFmt = true; out += ec; i++; continue; }
+							if (ec === ":" && eDepth === 1 && pDepth === 0) { inFmt = true; out += ec; i++; continue; }
 							out += ec === escQ ? "\\" + escQ : ec;
 							i++;
 						} else {
@@ -2084,7 +2125,7 @@ function stripScriptComments(srcStr, opts = {}) {
 					if (depth > 16) return { out: out + s.slice(i), end: s.length };
 					while (i < s.length) {
 						const c = s[i];
-						if (c === "\\" && i + 1 < s.length) {
+						if (c === "\\" && i + 1 < s.length && (!fStr || s[i + 1] !== "{")) {
 							out += "\\" + s[i + 1];
 							i += 2;
 							continue;
@@ -2719,6 +2760,72 @@ function resolveClauseRubyEnv(tokens, limitIdx, state) {
 	return { includeDirs, reqArgs };
 }
 
+/**
+ * Scan a Python string literal (including PEP 701 nested/multi-line f-strings,
+ * triple-quoted strings, and raw f-strings `rf"\{...}"`) starting at quote index `startIdx`.
+ * Returns `{ end, closed }` where `end` is the index just past the closing delimiter.
+ */
+function scanPyStringEnd(src, startIdx, depth = 0) {
+	const qch = src[startIdx];
+	if (qch !== "'" && qch !== '"') return { end: startIdx + 1, closed: false };
+	const isT = src.slice(startIdx, startIdx + 3) === qch.repeat(3);
+	const delim = isT ? qch.repeat(3) : qch;
+	let ps = startIdx;
+	while (ps > 0 && /[rRbBuUfF]/.test(src[ps - 1]) && startIdx - ps < 2) ps--;
+	const pfx = (ps === 0 || !/[A-Za-z0-9_]/.test(src[ps - 1])) ? src.slice(ps, startIdx) : "";
+	const fStr = /[fF]/.test(pfx);
+	let j = startIdx + delim.length;
+	if (depth > 16) return { end: src.length, closed: false };
+	const scanExpr = (braceIdx, d) => {
+		if (d > 16) return src.length;
+		let k = braceIdx + 1;
+		let eDepth = 1;
+		let pDepth = 0;
+		let inFmt = false;
+		while (k < src.length && eDepth > 0) {
+			const ec = src[k];
+			if (!inFmt) {
+				if (ec === "#") {
+					while (k < src.length && src[k] !== "\n" && src[k] !== "\r") k++;
+					continue;
+				}
+				if (ec === "'" || ec === '"') {
+					k = scanPyStringEnd(src, k, d + 1).end;
+					continue;
+				}
+				if (ec === "(" || ec === "[") { pDepth++; k++; continue; }
+				if (ec === ")" || ec === "]") { if (pDepth > 0) pDepth--; k++; continue; }
+				if (ec === "{") { eDepth++; k++; continue; }
+				if (ec === "}") { eDepth--; k++; if (eDepth === 0) return k; continue; }
+				if (ec === ":" && eDepth === 1 && pDepth === 0) { inFmt = true; k++; continue; }
+				k++;
+			} else {
+				if (ec === "{") { k = scanExpr(k, d + 1); continue; }
+				if (ec === "}") return k + 1;
+				k++;
+			}
+		}
+		return k;
+	};
+	while (j < src.length) {
+		const tc = src[j];
+		if (tc === "\\" && j + 1 < src.length && (!fStr || src[j + 1] !== "{")) { j += 2; continue; }
+		if (fStr && tc === "{") {
+			if (src[j + 1] === "{") { j += 2; continue; }
+			j = scanExpr(j, depth + 1);
+			continue;
+		}
+		if (src.slice(j, j + delim.length) === delim) {
+			return { end: j + delim.length, closed: true };
+		}
+		if (!isT && (tc === "\n" || tc === "\r")) {
+			return { end: j, closed: false };
+		}
+		j++;
+	}
+	return { end: src.length, closed: false };
+}
+
 module.exports = {
 	PASSTHROUGH_PIPE_FILTERS,
 	NPM_KNOWN_BOOL_FLAGS,
@@ -2730,6 +2837,8 @@ module.exports = {
 	parseNpmRunner,
 	isPnpmYarnValueFlag,
 	parsePnpmYarnRunner,
+	stripHatchEnvPrefix,
+	peelPythonTaskRunner,
 	readPreloadScriptBody,
 	parseRubyOptFlags,
 	createShellRubyEnvState,
@@ -2743,6 +2852,7 @@ module.exports = {
 	scanRubyRegexLiteral,
 	extractRubyInterpolations,
 	extractPythonFStringExprs,
+	scanPyStringEnd,
 	scanJsTemplateLiteralEnd,
 	extractJsTemplateExprs,
 	stripScriptComments,

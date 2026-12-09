@@ -364,7 +364,7 @@ function gateCodeTokens(code, language = "") {
 							if (ec === ")" || ec === "]") { if (pDepth > 0) pDepth--; j++; continue; }
 							if (ec === "{") { eDepth++; j++; continue; }
 							if (ec === "}") { eDepth--; j++; if (eDepth === 0) return j; continue; }
-							if (ec === ":" && eDepth === 1 && pDepth === 0 && code[j + 1] !== "=") { inFmt = true; j++; continue; }
+							if (ec === ":" && eDepth === 1 && pDepth === 0) { inFmt = true; j++; continue; }
 							j++;
 						} else {
 							if (ec === "{") { j = scanPyExpr(j, depth + 1); continue; }
@@ -386,7 +386,7 @@ function gateCodeTokens(code, language = "") {
 					if (depth > 16) return { end: code.length, closed: false };
 					while (j < code.length) {
 						const tc = code[j];
-						if (tc === "\\" && j + 1 < code.length) { j += 2; continue; }
+						if (tc === "\\" && j + 1 < code.length && (!fStr || code[j + 1] !== "{")) { j += 2; continue; }
 						if (fStr && tc === "{") {
 							if (code[j + 1] === "{") { j += 2; continue; }
 							j = scanPyExpr(j, depth + 1);
@@ -3255,15 +3255,67 @@ function classifyBaselineSudo(command, cwd) {
 		}
 	};
 
-	const inspectText = (text, baseDir, depth, inheritedSudo) => {
+	const unwrapCd = (toks) => {
+		let k = 0;
+		while (k < toks.length) {
+			const h = path.basename(toks[k] || "").toLowerCase();
+			if (h === "builtin") {
+				k++;
+				if (toks[k] === "--") k++;
+				continue;
+			}
+			if (h === "command") {
+				k++;
+				while (k < toks.length && String(toks[k] || "").startsWith("-")) {
+					const fl = String(toks[k] || "");
+					k++;
+					if (fl === "--") break;
+					if (/^-[A-Za-z]*[vV]/.test(fl)) return null;
+				}
+				continue;
+			}
+			break;
+		}
+		return k < toks.length ? toks.slice(k) : null;
+	};
+
+	const inspectText = (text, baseDir, depth, inheritedSudo, outState = null) => {
 		if (depth > 3 || !String(text || "").trim()) return;
 		let clauses = [];
 		try { clauses = shellClauses(String(text || "")); } catch { return; }
 		let curDir = baseDir || cwd || "/";
+		let dirStack = outState?.dirStack ? [...outState.dirStack] : [];
 		let prevExp = null;
 		for (const c of clauses) {
-			if (Array.isArray(c) && c[0] === "cd" && c[1] && !c[1].startsWith("-") && !/\$|\$\{/.test(c[1])) {
-				curDir = path.resolve(curDir, c[1]);
+			if (Array.isArray(c)) {
+				const cdToks = unwrapCd(c);
+				const cdHead = cdToks ? cdToks[0] : "";
+				if (cdHead === "cd" || cdHead === "pushd") {
+					let target = "";
+					for (let k = 1; k < cdToks.length; k++) {
+						if (cdToks[k] === "--") { target = cdToks[k + 1] || ""; break; }
+						if (cdToks[k].startsWith("-") && cdToks[k] !== "-") continue;
+						target = cdToks[k];
+						break;
+					}
+					if (cdHead === "pushd") dirStack.push(curDir);
+					if (target && target !== "-" && !/\$|\$\{/.test(target)) {
+						curDir = path.resolve(curDir, target);
+					}
+				} else if (cdHead === "popd") {
+					if (dirStack.length > 0) curDir = dirStack.pop();
+				} else if (cdHead === "eval" && cdToks.length > 1) {
+					const evalArgs = cdToks[1] === "--" ? cdToks.slice(2) : cdToks.slice(1);
+					const evalPayload = evalArgs.join(" ");
+					if (evalPayload.trim()) {
+						const evalState = { dir: curDir, dirStack: [...dirStack] };
+						inspectText(evalPayload, curDir, depth + 1, inheritedSudo, evalState);
+						if (!c.piped) {
+							curDir = evalState.dir;
+							dirStack = evalState.dirStack;
+						}
+					}
+				}
 			}
 			unwrapAndInspectClause(c, curDir, depth, inheritedSudo, prevExp);
 			try {
@@ -3272,6 +3324,10 @@ function classifyBaselineSudo(command, cwd) {
 			} catch {
 				prevExp = null;
 			}
+		}
+		if (outState) {
+			outState.dir = curDir;
+			outState.dirStack = dirStack;
 		}
 	};
 
