@@ -12,6 +12,13 @@ export type DecisionStatus =
   | "expired"
 export type DecisionAction = "approve" | "reject" | "acknowledge"
 
+export interface DecisionAttachment {
+  id: string
+  name: string
+  mime: string
+  size: number
+}
+
 export interface DecisionItem {
   id: string
   decisionId: string
@@ -19,6 +26,10 @@ export interface DecisionItem {
   status: DecisionStatus
   title: string
   detail: string | null
+  /** Untruncated request text for approval items (list `detail` stays short). */
+  fullDetail?: string | null
+  /** Messenger attachments of the approval request message. */
+  attachments?: DecisionAttachment[] | null
   source: string | null
   path: string | null
   url: string | null
