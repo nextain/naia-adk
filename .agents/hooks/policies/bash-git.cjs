@@ -159,6 +159,8 @@ const {
 	extractRubyInterpolations: gitExtractRubyInterpolations,
 	extractPythonFStringExprs: gitExtractPythonFStringExprs,
 	extractJsTemplateExprs: gitExtractJsTemplateExprs,
+	extractQuotedStringLiterals: gitExtractQuotedStringLiterals,
+	applyCompoundIsolationScopes: gitApplyCompoundIsolationScopes,
 	stripScriptComments: gitStripScriptComments,
 	unescapePrintfText: gitUnescapePrintfText,
 	formatPrintfPayload: gitFormatPrintfPayload,
@@ -233,6 +235,7 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 	const unwrapCd = (list) => {
 		let k = 0;
 		while (k < list.length) {
+			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(String(list[k] || ""))) { k++; continue; }
 			const h = path.basename(list[k] || "").toLowerCase();
 			if (h === "builtin") {
 				k++;
@@ -255,6 +258,13 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 	};
 
 	const clauses = shellClauses(command);
+	gitApplyCompoundIsolationScopes(clauses, {
+		getTokens: (cl) => cl,
+		isPipedIn: (idx) => Boolean(clauses[idx]?.piped),
+		isPipedOutOrBg: (idx) => Boolean(clauses[idx + 1]?.piped || clauses[idx]?.background),
+		getScope: (cl) => cl.scope || "",
+		setScope: (cl, sc) => { cl.scope = sc; },
+	});
 	const rubyEnvState = gitCreateShellRubyEnvState(inheritedRubyEnv);
 	for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 		const rawClause = clauses[cIdx];
@@ -313,7 +323,10 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 			}
 			if (!inPipelineOrBg) {
 				const st = dirStackForScope(clauseScope);
-				if (st.length > 0) scopeDir.set(clauseScope, st.pop());
+				if (st.length > 0) {
+					scopePrevDir.set(clauseScope, cdSubDir);
+					scopeDir.set(clauseScope, st.pop());
+				}
 			}
 			continue;
 		}
@@ -1185,10 +1198,7 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 							results.push(...gitInvocationsSingle(parts.map(gitShellQuoteTok).join(" "), subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						}
 					}
-					const strRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|`([^`\\]*(?:\\.[^`\\]*)*)`/g;
-					let sm;
-					while ((sm = strRe.exec(code)) !== null) {
-						const lit = sm[1] !== undefined ? sm[1] : (sm[2] !== undefined ? sm[2] : sm[3]);
+					for (const lit of gitExtractQuotedStringLiterals(code)) {
 						if (lit && /(?:^|[^A-Za-z0-9_])git\b/i.test(lit)) {
 							results.push(...gitInvocationsSingle(lit, subcommand, depth + 1, clauseDir, seenSubs, baseCwd));
 						}

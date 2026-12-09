@@ -1584,6 +1584,7 @@ function stripTrailingJsComments(text) {
 	const parenStack = [];
 	const braceStack = [];
 	const pendingExprBrace = [];
+	const ternaryStack = [];
 	let asyncWasExpr = false;
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
@@ -1653,7 +1654,7 @@ function stripTrailingJsComments(text) {
 			} else if (word === "for") prevTok = "ctrl_for";
 			else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
 			else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
-			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
+			else if (/^(?:return|throw|case|in|of|instanceof|extends|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
 			else if (/^(?:else|do|default)$/.test(word)) prevTok = "stmt_kw";
 			else if (/^(?:break|continue)$/.test(word)) prevTok = "stmt_kw_nl";
 			else prevTok = "val";
@@ -1673,6 +1674,7 @@ function stripTrailingJsComments(text) {
 		else if (ch === ")") {
 			prevTok = parenStack.pop() ? "ctrl_close" : "val";
 			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth > parenStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].parenDepth > parenStack.length) ternaryStack.pop();
 			const topFn = pendingExprBrace[pendingExprBrace.length - 1];
 			if (topFn && topFn.kind === "fn" && topFn.parenDepth === parenStack.length && topFn.braceDepth === braceStack.length) topFn.sawParams = true;
 		}
@@ -1680,21 +1682,40 @@ function stripTrailingJsComments(text) {
 			const topHdr = pendingExprBrace[pendingExprBrace.length - 1];
 			const isPendingExprBody = Boolean(topHdr && topHdr.parenDepth === parenStack.length && topHdr.braceDepth === braceStack.length && (topHdr.kind === "class" || topHdr.sawParams));
 			if (isPendingExprBody) pendingExprBrace.pop();
-			braceStack.push((isPendingExprBody || prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block");
+			braceStack.push(isPendingExprBody ? "expr_block" : ((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"));
 			prevTok = "stmt_op";
 		}
 		else if (ch === "}") {
-			prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op";
+			const closedBrace = braceStack.pop();
+			prevTok = (closedBrace === "obj" || closedBrace === "expr_block") ? "val" : "stmt_op";
 			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth > braceStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].braceDepth > braceStack.length) ternaryStack.pop();
 		}
 		else if (ch === ";") {
 			prevTok = "stmt_op";
 			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth === parenStack.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth === braceStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].parenDepth === parenStack.length && ternaryStack[ternaryStack.length - 1].braceDepth === braceStack.length) ternaryStack.pop();
 		}
 		else if (ch === "=" && s[k + 1] === ">") { k++; prevTok = "arrow"; lastCodeEnd = k + 1; continue; }
+		else if (ch === "." && s[k + 1] === "." && s[k + 2] === ".") { k += 2; prevTok = "expr_op"; lastCodeEnd = k + 1; continue; }
 		else if (ch === ".") { prevTok = "."; }
+		else if (ch === "?" && s[k + 1] === "?") { k++; prevTok = "expr_op"; lastCodeEnd = k + 1; continue; }
+		else if (ch === "?" && s[k + 1] === "." && !/[0-9]/.test(s[k + 2] || "")) { k++; prevTok = "."; lastCodeEnd = k + 1; continue; }
+		else if (ch === "?") { ternaryStack.push({ parenDepth: parenStack.length, braceDepth: braceStack.length }); prevTok = "expr_op"; }
+		else if (ch === ":") {
+			while (ternaryStack.length && (ternaryStack[ternaryStack.length - 1].parenDepth > parenStack.length || ternaryStack[ternaryStack.length - 1].braceDepth > braceStack.length)) ternaryStack.pop();
+			const topTern = ternaryStack[ternaryStack.length - 1];
+			if (topTern && topTern.parenDepth === parenStack.length && topTern.braceDepth === braceStack.length) {
+				ternaryStack.pop();
+				prevTok = "expr_op";
+			} else if (braceStack[braceStack.length - 1] === "obj") {
+				prevTok = "expr_op";
+			} else {
+				prevTok = "stmt_op";
+			}
+		}
 		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; continue; }
-		else if (/[=[,:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "expr_op"; }
+		else if (/[=[,!|&+\-*%^~<>\/]/.test(ch)) { prevTok = "expr_op"; }
 		else { prevTok = "val"; }
 		lastCodeEnd = k + 1;
 	}
@@ -1711,6 +1732,7 @@ function stripTrailingJsSameLineComments(text) {
 	const parenStack = [];
 	const braceStack = [];
 	const pendingExprBrace = [];
+	const ternaryStack = [];
 	let asyncWasExpr = false;
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
@@ -1789,7 +1811,7 @@ function stripTrailingJsSameLineComments(text) {
 			} else if (word === "for") prevTok = "ctrl_for";
 			else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
 			else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
-			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
+			else if (/^(?:return|throw|case|in|of|instanceof|extends|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
 			else if (/^(?:else|do|default)$/.test(word)) prevTok = "stmt_kw";
 			else if (/^(?:break|continue)$/.test(word)) prevTok = "stmt_kw_nl";
 			else prevTok = "val";
@@ -1810,6 +1832,7 @@ function stripTrailingJsSameLineComments(text) {
 		else if (ch === ")") {
 			prevTok = parenStack.pop() ? "ctrl_close" : "val";
 			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth > parenStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].parenDepth > parenStack.length) ternaryStack.pop();
 			const topFn = pendingExprBrace[pendingExprBrace.length - 1];
 			if (topFn && topFn.kind === "fn" && topFn.parenDepth === parenStack.length && topFn.braceDepth === braceStack.length) topFn.sawParams = true;
 		}
@@ -1817,21 +1840,40 @@ function stripTrailingJsSameLineComments(text) {
 			const topHdr = pendingExprBrace[pendingExprBrace.length - 1];
 			const isPendingExprBody = Boolean(topHdr && topHdr.parenDepth === parenStack.length && topHdr.braceDepth === braceStack.length && (topHdr.kind === "class" || topHdr.sawParams));
 			if (isPendingExprBody) pendingExprBrace.pop();
-			braceStack.push((isPendingExprBody || prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block");
+			braceStack.push(isPendingExprBody ? "expr_block" : ((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"));
 			prevTok = "stmt_op";
 		}
 		else if (ch === "}") {
-			prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op";
+			const closedBrace = braceStack.pop();
+			prevTok = (closedBrace === "obj" || closedBrace === "expr_block") ? "val" : "stmt_op";
 			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth > braceStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].braceDepth > braceStack.length) ternaryStack.pop();
 		}
 		else if (ch === ";") {
 			prevTok = "stmt_op";
 			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth === parenStack.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth === braceStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].parenDepth === parenStack.length && ternaryStack[ternaryStack.length - 1].braceDepth === braceStack.length) ternaryStack.pop();
 		}
 		else if (ch === "=" && s[k + 1] === ">") { k++; prevTok = "arrow"; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		else if (ch === "." && s[k + 1] === "." && s[k + 2] === ".") { k += 2; prevTok = "expr_op"; lastCodeEnd = k + 1; sawNewline = false; continue; }
 		else if (ch === ".") { prevTok = "."; }
+		else if (ch === "?" && s[k + 1] === "?") { k++; prevTok = "expr_op"; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		else if (ch === "?" && s[k + 1] === "." && !/[0-9]/.test(s[k + 2] || "")) { k++; prevTok = "."; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		else if (ch === "?") { ternaryStack.push({ parenDepth: parenStack.length, braceDepth: braceStack.length }); prevTok = "expr_op"; }
+		else if (ch === ":") {
+			while (ternaryStack.length && (ternaryStack[ternaryStack.length - 1].parenDepth > parenStack.length || ternaryStack[ternaryStack.length - 1].braceDepth > braceStack.length)) ternaryStack.pop();
+			const topTern = ternaryStack[ternaryStack.length - 1];
+			if (topTern && topTern.parenDepth === parenStack.length && topTern.braceDepth === braceStack.length) {
+				ternaryStack.pop();
+				prevTok = "expr_op";
+			} else if (braceStack[braceStack.length - 1] === "obj") {
+				prevTok = "expr_op";
+			} else {
+				prevTok = "stmt_op";
+			}
+		}
 		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; sawNewline = false; continue; }
-		else if (/[=[,:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "expr_op"; }
+		else if (/[=[,!|&+\-*%^~<>\/]/.test(ch)) { prevTok = "expr_op"; }
 		else { prevTok = "val"; }
 		lastCodeEnd = k + 1;
 		sawNewline = false;
@@ -1856,8 +1898,8 @@ function endsWithJsControlKeyword(text) {
 function endsWithJsRegexKeyword(text, includeBreakContinue = false) {
 	const cleaned = stripTrailingJsComments(text);
 	const re = includeBreakContinue
-		? /(?:^|[^A-Za-z0-9_$])(return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/
-		: /(?:^|[^A-Za-z0-9_$])(return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default)$/;
+		? /(?:^|[^A-Za-z0-9_$])(return|throw|case|in|of|instanceof|extends|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/
+		: /(?:^|[^A-Za-z0-9_$])(return|throw|case|in|of|instanceof|extends|typeof|void|delete|yield|await|new|else|do|default)$/;
 	const m = cleaned.match(re);
 	if (!m) return false;
 	const beforeKw = stripTrailingJsComments(cleaned.slice(0, cleaned.length - m[1].length));
@@ -2565,6 +2607,115 @@ function extractJsTemplateExprs(code) {
 	return found;
 }
 
+function extractQuotedStringLiterals(code, depth = 0) {
+	if (depth > 8) return [];
+	const src = String(code || "");
+	const out = [];
+	for (let i = 0; i < src.length; i++) {
+		const ch = src[i];
+		if (ch === "'" || ch === '"') {
+			const start = i + 1;
+			let j = start;
+			let closed = false;
+			for (; j < src.length; j++) {
+				if (src[j] === "\\" && j + 1 < src.length) { j++; continue; }
+				if (src[j] === ch) { closed = true; break; }
+			}
+			if (closed) {
+				out.push(src.slice(start, j));
+				i = j;
+			}
+			continue;
+		}
+		if (ch === "`") {
+			const exprs = [];
+			const endIdx = scanJsTemplateLiteral(src, i, exprs, 0);
+			if (endIdx > i && src[endIdx] === "`") {
+				out.push(src.slice(i + 1, endIdx));
+				i = endIdx;
+			}
+			for (const expr of exprs) {
+				out.push(...extractQuotedStringLiterals(expr, depth + 1));
+			}
+			continue;
+		}
+	}
+	return out;
+}
+
+function applyCompoundIsolationScopes(clauses, { getTokens, isPipedIn, isPipedOutOrBg, getScope, setScope } = {}) {
+	if (!Array.isArray(clauses) || clauses.length === 0) return [];
+	const stack = [];
+	const ranges = [];
+	let cgSeq = 0;
+	const openKind = (tok) => {
+		if (tok === "{") return "brace";
+		if (tok === "if") return "if";
+		if (tok === "for" || tok === "while" || tok === "until" || tok === "select") return "loop";
+		if (tok === "case") return "case";
+		return "";
+	};
+	const closeKind = (tok) => {
+		if (tok === "}") return "brace";
+		if (tok === "fi") return "if";
+		if (tok === "done") return "loop";
+		if (tok === "esac") return "case";
+		return "";
+	};
+	for (let idx = 0; idx < clauses.length; idx++) {
+		const cl = clauses[idx];
+		const toks = getTokens ? getTokens(cl) : cl;
+		if (!Array.isArray(toks) || toks.length === 0) continue;
+		const q = Array.isArray(toks.quoted) ? toks.quoted : [];
+		const baseScope = getScope ? String(getScope(cl) || "") : String(cl.scope || "");
+		let k = 0;
+		while (k < toks.length) {
+			if (q[k]) break;
+			const ok = openKind(toks[k]);
+			if (ok) {
+				stack.push({ kind: ok, startIdx: idx, baseScope, pipedIn: Boolean(isPipedIn && isPipedIn(idx)) });
+				k++;
+				continue;
+			}
+			if (toks[k] === "then" || toks[k] === "else" || toks[k] === "elif" || toks[k] === "do") {
+				k++;
+				continue;
+			}
+			break;
+		}
+		for (let t = k; t < toks.length; t++) {
+			if (q[t]) continue;
+			const ck = closeKind(toks[t]);
+			if (!ck) continue;
+			for (let s = stack.length - 1; s >= 0; s--) {
+				if (stack[s].kind === ck && stack[s].baseScope === baseScope) {
+					const entry = stack.splice(s, 1)[0];
+					const isolated = entry.pipedIn || Boolean(isPipedOutOrBg && isPipedOutOrBg(idx));
+					if (isolated) {
+						ranges.push({ startIdx: entry.startIdx, endIdx: idx, baseScope, id: ++cgSeq });
+					}
+					break;
+				}
+			}
+		}
+	}
+	if (ranges.length > 0 && setScope) {
+		for (const r of ranges) {
+			for (let j = r.startIdx; j <= r.endIdx; j++) {
+				const cur = getScope ? String(getScope(clauses[j]) || "") : String(clauses[j].scope || "");
+				if (cur === r.baseScope || (r.baseScope === "" && cur) || cur.startsWith(`${r.baseScope}.`)) {
+					const suffix = `cg${r.id}`;
+					const nextScope = cur === r.baseScope
+						? (r.baseScope ? `${r.baseScope}.${suffix}` : suffix)
+						: (r.baseScope ? `${r.baseScope}.${suffix}${cur.slice(r.baseScope.length)}` : `${suffix}.${cur}`);
+					setScope(clauses[j], nextScope);
+				}
+			}
+		}
+	}
+	return ranges;
+}
+
 function createShellRubyEnvState(inheritedState = null) {
 	const exported = {
 		RUBYLIB: (inheritedState && inheritedState.exported && inheritedState.exported.RUBYLIB) || "",
@@ -2633,7 +2784,7 @@ function deriveChildRubyEnvState(tokens, limitIdx, state) {
 				if (fl === "-p" || fl === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(fl)) chrtPid = true;
 				if (/^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline|-(?!-)[A-Za-z]*[TPD])$/.test(fl) && m + 1 < lim) m++;
 			}
-			if (!chrtPid && m + 1 < lim) m++; // skip priority operand
+			if (!chrtPid && m + 1 < lim && /^-?\d+$/.test(String(tokens[m + 1] || ""))) m++; // skip priority operand
 			continue;
 		}
 		if (base === "ionice") {
@@ -2927,6 +3078,8 @@ module.exports = {
 	scanPyStringEnd,
 	scanJsTemplateLiteralEnd,
 	extractJsTemplateExprs,
+	extractQuotedStringLiterals,
+	applyCompoundIsolationScopes,
 	stripScriptComments,
 	unescapePrintfText,
 	formatPrintfPayload,

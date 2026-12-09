@@ -248,7 +248,7 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 				runCwd = effectiveCwd;
 				if (idx >= tokens.length) return null;
 				cmdToken = tokens[idx];
-				cmdBase = path.basename(cmdToken);
+				cmdBase = path.basename(cmdToken).replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
 				if (/^(?:uv|uvx|poetry|pipenv|pdm|hatch|rye|npx|pnpx|bunx|pnpm|yarn|npm)$/i.test(cmdBase)) continue;
 				if (isInterpreterName(cmdBase)) break;
 				return resolvePlaceholderScript(cmdToken, context);
@@ -269,6 +269,9 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 				idx = skipLeadingCommandWrappers(tokens, parsed.nextIdx, context);
 				effectiveCwd = (context && context.effectiveCwd) || effectiveCwd;
 				runCwd = effectiveCwd;
+				if (idx >= tokens.length) return null;
+				cmdToken = tokens[idx];
+				cmdBase = path.basename(cmdToken).replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
 				continue;
 			}
 			break;
@@ -292,7 +295,7 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 				runCwd = effectiveCwd;
 				if (idx >= tokens.length) return null;
 				cmdToken = tokens[idx];
-				cmdBase = path.basename(cmdToken);
+				cmdBase = path.basename(cmdToken).replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
 				if (/^(?:uv|uvx|poetry|pipenv|pdm|hatch|rye|npx|pnpx|bunx|pnpm|yarn|npm)$/i.test(cmdBase)) continue;
 			}
 			break;

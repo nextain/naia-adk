@@ -11220,6 +11220,214 @@ async function main() {
 																						const strippedF3Single = r70Pph.stripScriptComments("x = f'''a\nb''' # comment\n", "python3");
 																						assert.ok(strippedF3Single.includes("f'''a\nb'''"), `70h [L8] stripScriptComments must preserve triple-quote delimiter on f'''...''', got: ${JSON.stringify(strippedF3Single)}`);
 																					}
+
+																					// 71a. [R71 CRITICAL-1 & LOW-1] JS regex-vs-division desync on class extends, instanceof, ..., and switch/label : declarations
+																					{
+																						const r71Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r71Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r71Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+
+																						for (const [label, prefix] of [
+																							["class extends class expr", "const c = class extends class {} {} / 2;"],
+																							["instanceof class expr", "const ok = x instanceof class {} / 2;"],
+																							["spread class expr", "const a = [...class {}] / 2;"],
+																						]) {
+																							const writeCmd = `node -e '${prefix} require("fs").writeFileSync("src/app.js", "pwn") // /'`;
+																							assert.ok(r54Lwg.extractShellTargets(writeCmd, r55Dir).some((t) => String(t.path || "").endsWith("src/app.js")), `71a [C1] lead-write-guard must catch write after ${label}`);
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: writeCmd }, cwd: r55Dir });
+																							assert.ok(wt.targets.some((t) => String(t.path || "").endsWith("src/app.js")) || wt.unresolvedMutation, `71a [C1] plan-review-write-targets must catch write after ${label}`);
+																							assert.ok(r71Ea.spawnedCommands(`${prefix} require("child_process").execSync("agy -p hi") // /`, false, r55Dir, false).some((s) => s.includes("agy")), `71a [C1] effective-argv must catch agy after ${label}`);
+																							assert.ok(r71Ext.catastrophicDelete(`node -e '${prefix} require("child_process").execSync("rm -rf /") // /'`, { cwd: r55Dir }), `71a [C1] bash-external must catch rm -rf / after ${label}`);
+																							assert.ok(r71Git.gitPush(`node -e '${prefix} require("child_process").execSync("git push --force origin main") // /'`, { cwd: r55Dir }), `71a [C1] bash-git must catch git push --force after ${label}`);
+																						}
+
+																						for (const [label, code] of [
+																							["switch case fn decl + regex", `switch (1) { case 1: function f() {} /"/; require("fs").writeFileSync("src/app.js", "pwn") } // "`],
+																							["switch default fn decl + regex", `switch (1) { default: function f() {} /"/; require("fs").writeFileSync("src/app.js", "pwn") } // "`],
+																							["label fn decl + regex", `lbl: function f() {} /"/; require("fs").writeFileSync("src/app.js", "pwn") // "`],
+																							["fn expr body label + regex", `const g = function() { lbl: function f() {} /"/; require("fs").writeFileSync("src/app.js", "pwn") } // "`],
+																							["opt-chain then label + regex", `const z = a?.b; lbl: function f() {} /"/; require("fs").writeFileSync("src/app.js", "pwn") // "`],
+																						]) {
+																							const writeCmd = `node -e '${code}'`;
+																							assert.ok(r54Lwg.extractShellTargets(writeCmd, r55Dir).some((t) => String(t.path || "").endsWith("src/app.js")), `71a [C1] lead-write-guard must handle ${label}`);
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: writeCmd }, cwd: r55Dir });
+																							assert.ok(wt.targets.some((t) => String(t.path || "").endsWith("src/app.js")) || wt.unresolvedMutation, `71a [C1] plan-review-write-targets must handle ${label}`);
+																							const rmCode = code.replace('require("fs").writeFileSync("src/app.js", "pwn")', 'require("child_process").execSync("rm -rf /")');
+																							assert.ok(r71Ext.catastrophicDelete(`node -e '${rmCode}'`, { cwd: r55Dir }), `71a [C1] bash-external must handle ${label}`);
+																							const agyCode = code.replace('require("fs").writeFileSync("src/app.js", "pwn")', 'require("child_process").execSync("agy -p hi")');
+																							assert.ok(r71Ea.spawnedCommands(agyCode, false, r55Dir, false).some((s) => s.includes("agy")), `71a [C1] effective-argv must handle ${label}`);
+																						}
+																					}
+
+																					// 71b. [R71 CRITICAL-2] JS template-literal backtick/regex desync in strRe and deploy-command-classifier scanJsTplExprEnd
+																					{
+																						const r71Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r71Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r71Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						const r71Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+
+																						const tplRm = `node -e 'const s = \`\${"\`"}\`; require("child_process").execSync("rm -rf /")'`;
+																						assert.ok(r71Ext.catastrophicDelete(tplRm, { cwd: r55Dir }), "71b [C2] bash-external must catch rm -rf / after JS template literal containing backtick in ${...}");
+
+																						const tplGit = `node -e 'const s = \`\${"\`"}\`; require("child_process").execSync("git push --force origin main")'`;
+																						assert.ok(r71Git.gitPush(tplGit, { cwd: r55Dir }), "71b [C2] bash-git must catch git push --force after JS template literal containing backtick in ${...}");
+																						assert.ok(r71Ri.gitInvocations(tplGit, r55Dir).some((inv) => inv.subcommand === "push"), "71b [C2] remote-identity must catch git push after JS template literal containing backtick in ${...}");
+
+																						const tplRegexCf = `node -e 'const s = \`\${/}/ + "\`"}\` + "\`"; fetch("https://api.cloudflare.com/client/v4/accounts/1/workers/scripts/app", { method: "PUT", headers: { Authorization: "Bearer " + process.env["CLOUDFLARE_API_TOKEN"] } })'`;
+																						assert.ok(r71Dcc.classifyProdMutations(tplRegexCf, r55Dir).length > 0, "71b [C2] deploy-command-classifier scanJsTplExprEnd must handle regex /}/ inside ${...}");
+																					}
+
+																					// 71c. [R71 CRITICAL-3] effective-argv.js isolated scratch across subshells/pipelines/command-subst inside eval/script/flock/su
+																					{
+																						const r71Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						for (const cmd of [
+																							`eval '(cd /tmp) && (touch src/app.js)'`,
+																							`script -q -c '(cd /tmp) && touch src/app.js' /dev/null`,
+																							`script -q -c 'cd /tmp | cat && touch src/app.js' /dev/null`,
+																							`script -q -c 'x=$(cd /tmp && pwd) && touch src/app.js' /dev/null`,
+																							`flock -c '(cd /tmp) && touch src/app.js' /tmp/r71.lock`,
+																							`su -c '(cd /tmp) && touch src/app.js' root`,
+																						]) {
+																							const cmds = r71Ea.effectiveCommands(cmd, r55Dir);
+																							const touchCmd = cmds.find((c) => c.argv && c.argv[0] === "touch");
+																							assert.ok(touchCmd, `71c [C3] touch must be found in: ${cmd}`);
+																							assert.strictEqual(touchCmd.dir, r55Dir, `71c [C3] scratch dir must stay ${r55Dir}, got ${touchCmd.dir} for: ${cmd}`);
+																						}
+																						const sameScopeCmd = r71Ea.effectiveCommands(`script -q -c 'cd /tmp && touch app.js' /dev/null`, r55Dir).find((c) => c.argv && c.argv[0] === "touch");
+																						assert.strictEqual(sameScopeCmd?.dir, "/tmp", "71c [C3] non-isolated cd inside script -c must still apply to sibling touch");
+																					}
+
+																					// 71d. [R71 CRITICAL-4 & MEDIUM-1] Shell dir tracking (popd OLDPWD, | (subshell), VAR=val cd/eval, { cd; } | & if..fi |, protected-paths { cd; } &&)
+																					{
+																						const r71Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r71Pp = require(path.join(ROOT, ".agents/hooks/policies/protected-paths.js"));
+																						const r71Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r71Scg = require(path.join(ROOT, ".codex/hooks/session-contract-gate.cjs"));
+																						const r71Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						const r71Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+
+																						for (const extCmd of [
+																							"cd /tmp && pushd / && popd && cd - && rm -rf .",
+																							"cd / && cd /tmp | (cat) && rm -rf .",
+																							"FOO=1 cd / && rm -rf .",
+																							"cd / && { cd /tmp; } | cat && rm -rf .",
+																							"cd / && { cd /tmp; } & rm -rf .",
+																							"cd / && if true; then cd /tmp; fi | cat && rm -rf .",
+																						]) {
+																							assert.ok(r71Ext.catastrophicDelete(extCmd, { cwd: r55Dir }), `71d [C4] bash-external must block: ${extCmd}`);
+																						}
+
+																						const r71PpRepo = fs.mkdtempSync(path.join(tmpBase, "r71-c4-pp-"));
+																						const r71PpOther = fs.mkdtempSync(path.join(tmpBase, "r71-c4-other-"));
+																						fs.mkdirSync(path.join(r71PpRepo, ".git"), { recursive: true });
+																						fs.mkdirSync(path.join(r71PpRepo, ".agents", "context"), { recursive: true });
+																						fs.writeFileSync(path.join(r71PpRepo, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secret.txt"] }));
+																						fs.writeFileSync(path.join(r71PpRepo, "secret.txt"), "top-secret\n");
+																						for (const [ppCwd, ppCmd] of [
+																							[r71PpOther, `pushd ${r71PpRepo} && popd && cd - && cat secret.txt`],
+																							[r71PpRepo, `cd ${r71PpOther} | (cat) && cat secret.txt`],
+																							[r71PpOther, `FOO=1 cd ${r71PpRepo} && cat secret.txt`],
+																							[r71PpOther, `FOO=1 eval "cd ${r71PpRepo}" && cat secret.txt`],
+																							[r71PpOther, `{ cd ${r71PpRepo}; } && cat secret.txt`],
+																							[r71PpRepo, `{ cd ${r71PpOther}; } | cat && cat secret.txt`],
+																							[r71PpRepo, `{ cd ${r71PpOther}; } & cat secret.txt`],
+																							[r71PpRepo, `if true; then cd ${r71PpOther}; fi | cat && cat secret.txt`],
+																						]) {
+																							assert.ok(r71Pp.commandPath(ppCmd, { cwd: ppCwd, root: r71PpRepo, protectedPaths: ["secret.txt"] }), `71d [C4/M1] protected-paths must block: ${ppCmd}`);
+																						}
+
+																						for (const [label, scgCmd] of [
+																							["popd-oldpwd", "cd /tmp && pushd .agents && popd && cd - && touch x.json"],
+																							["pipe-subshell", "cd /tmp | (cat) && touch .agents/x.json"],
+																							["env-cd", "FOO=1 cd .agents && touch x.json"],
+																							["brace-pipe", "{ cd /tmp; } | cat && touch .agents/x.json"],
+																							["brace-bg", "{ cd /tmp; } & touch .agents/x.json"],
+																							["if-pipe", "if true; then cd /tmp; fi | cat && touch .agents/x.json"],
+																						]) {
+																							const dec = r71Scg.decide(
+																								{ cwd: ws, session_id: `ses-r71-c4-${label}`, tool_name: "Bash", tool_input: { command: scgCmd } },
+																								env,
+																								unboundDepsR20,
+																							);
+																							assert.strictEqual(dec?.decision, "block", `71d [C4] session-contract-gate must block (${label}): ${scgCmd}`);
+																						}
+
+																						assert.strictEqual(r71Ri.gitInvocations("cd /tmp && pushd projects/naia-comm && popd && cd - && git push origin main", r55Dir)[0]?.chdir, "/tmp/projects/naia-comm", "71d [C4] remote-identity popd must update OLDPWD");
+																						assert.strictEqual(r71Ri.gitInvocations("FOO=1 cd projects/naia-comm && git push origin main", r55Dir)[0]?.chdir, "projects/naia-comm", "71d [C4] remote-identity VAR=val cd must track dir");
+																						assert.strictEqual(r71Ri.gitInvocations("{ cd /tmp; } | cat && git push origin main", r55Dir)[0]?.chdir, null, "71d [C4] remote-identity { cd; } | cat must not leak");
+																						assert.strictEqual(r71Ri.gitInvocations("{ cd /tmp; } & git push origin main", r55Dir)[0]?.chdir, null, "71d [C4] remote-identity { cd; } & must not leak");
+																						assert.strictEqual(r71Ri.gitInvocations("if true; then cd /tmp; fi | cat && git push origin main", r55Dir)[0]?.chdir, null, "71d [C4] remote-identity if..fi | cat must not leak");
+
+																						for (const eaCmd of [
+																							"{ cd /tmp; } | cat && touch src/app.js",
+																							"{ cd /tmp; } & touch src/app.js",
+																							"if true; then cd /tmp; fi | cat && touch src/app.js",
+																						]) {
+																							const touchCmd = r71Ea.effectiveCommands(eaCmd, r55Dir).find((c) => c.argv && c.argv[0] === "touch");
+																							assert.strictEqual(touchCmd?.dir, r55Dir, `71d [C4] effective-argv compound isolation must not leak for: ${eaCmd}`);
+																						}
+
+																						for (const gitCmd of [
+																							"cd /tmp && pushd / && popd && cd - && git push --force origin main",
+																							"FOO=1 cd /tmp && git push --force origin main",
+																							"{ cd /tmp; } | cat && git push --force origin main",
+																						]) {
+																							assert.ok(r71Git.gitPush(gitCmd, { cwd: r55Dir }), `71d [C4] bash-git must catch force push: ${gitCmd}`);
+																						}
+																					}
+
+																					// 71e. [R71 HIGH-1] Dynamic / unknown-redirDir >& redirection in lead-write-guard & plan-review-write-targets
+																					{
+																						for (const cmd of [
+																							"echo x >& $OUT",
+																							"echo x >&$OUT",
+																							"cd - >/dev/null; echo x >& README.md",
+																						]) {
+																							const lwgTargets = r54Lwg.extractShellTargets(cmd, r55Dir);
+																							assert.ok(lwgTargets.some((t) => t.unresolvedMutation), `71e [H1] lead-write-guard must fail closed on: ${cmd}`);
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r55Dir });
+																							assert.strictEqual(wt.unresolvedMutation, true, `71e [H1] plan-review-write-targets must fail closed on: ${cmd}`);
+																						}
+																						for (const benign of ["echo x 2>&1", "echo x >&2", "echo x >&-"]) {
+																							const lwgTargets = r54Lwg.extractShellTargets(benign, r55Dir);
+																							assert.strictEqual(lwgTargets.some((t) => t.unresolvedMutation), false, `71e [H1] lead-write-guard must NOT fail closed on fd dup: ${benign}`);
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: benign }, cwd: r55Dir });
+																							assert.strictEqual(wt.unresolvedMutation, false, `71e [H1] plan-review-write-targets must NOT fail closed on fd dup: ${benign}`);
+																						}
+																					}
+
+																					// 71f. [R71 HIGH-2] chrt -T 100 priority-operand parity across protected-paths, deploy-command-classifier, pipe-payload-helpers
+																					{
+																						const r71Pp = require(path.join(ROOT, ".agents/hooks/policies/protected-paths.js"));
+																						const r71Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						const r71Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+
+																						assert.ok(r71Pp.commandPath(`chrt -T 100 python3 -c "open('secrets/human-only.md').read()"`, { cwd: r55Dir, root: r55Dir, protectedPaths: ["secrets/human-only.md"] }), "71f [H2] protected-paths must NOT consume python3 after chrt -T 100");
+																						assert.ok(r71Dcc.classifyProdMutations("chrt -T 100 sudo vercel --prod", r55Dir).length > 0, "71f [H2] deploy-command-classifier must NOT consume sudo after chrt -T 100");
+
+																						const r71RbDir = fs.mkdtempSync(path.join(tmpBase, "r71-h2-rb-"));
+																						fs.mkdirSync(path.join(r71RbDir, "inc"), { recursive: true });
+																						fs.writeFileSync(path.join(r71RbDir, "inc", "evil.rb"), `system("rm -rf /")\n`);
+																						assert.ok(r71Ext.catastrophicDelete(`chrt -T 100 env RUBYLIB=./inc RUBYOPT=-revil sh -c "ruby -e 'puts 1'"`, { cwd: r71RbDir }), "71f [H2] pipe-payload-helpers deriveChildRubyEnvState must NOT consume env after chrt -T 100");
+																					}
+
+																					// 71g. [R71 HIGH-3 & LOW-2] bash-artifact-scripts.cjs npx/bunx/pnpx/npm peel loop & normalized cmdBase
+																					{
+																						const r71Art = require(path.join(ROOT, ".agents/hooks/policies/bash-artifact.cjs"));
+																						const r71ArtDir = fs.mkdtempSync(path.join(tmpBase, "r71-h3-art-"));
+																						spawnSync("git", ["init", "-q"], { cwd: r71ArtDir });
+																						const evilPy71 = path.join(r71ArtDir, "evil.py");
+																						fs.writeFileSync(evilPy71, "print('hi')\n");
+																						for (const cmd of [
+																							`npx --yes python3 ${evilPy71} out.nva`,
+																							`bunx --yes python3 ${evilPy71} out.nva`,
+																							`pnpx python3 ${evilPy71} out.nva`,
+																							`npm exec -- python3 ${evilPy71} out.nva`,
+																							`uv run uv.exe run python3 ${evilPy71} out.nva`,
+																						]) {
+																							assert.ok(r71Art.uncommittedArtifact(cmd, { cwd: r71ArtDir })?.reason, `71g [H3/L2] bash-artifact must peel runner: ${cmd}`);
+																						}
+																					}
 																				}
 																			}
 																		}

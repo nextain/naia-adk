@@ -348,12 +348,17 @@ function splitScriptStatements(src, opts = {}) {
 				let prevTok = "";
 				const tplDepths = [];
 				const parenStack = [];
+				const braceStack = [];
+				const pendingExprBrace = [];
+				const ternaryStack = [];
+				let asyncWasExpr = false;
+				const allowRegex = new Set(["", "expr_op", "stmt_op", "arrow", "ctrl_close", "expr_kw", "stmt_kw"]);
 				for (let k = 0; k < s.length; k++) {
 					const c = s[k];
 					if (lq) {
 						if (c === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; continue; }
-						if (lq === "`" && c === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "op"; k++; lastCodeEnd = k + 1; continue; }
-						if (c === lq) { lq = ""; prevTok = "val"; }
+						if (lq === "`" && c === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "expr_op"; asyncWasExpr = false; k++; lastCodeEnd = k + 1; continue; }
+						if (c === lq) { lq = ""; prevTok = "val"; asyncWasExpr = false; }
 						lastCodeEnd = k + 1;
 						continue;
 					}
@@ -370,8 +375,8 @@ function splitScriptStatements(src, opts = {}) {
 						continue;
 					}
 					if (/\s/.test(c)) continue;
-					if (c === "'" || c === '"' || c === "`") { lq = c; prevTok = "val"; lastCodeEnd = k + 1; continue; }
-					if (c === "/" && (prevTok === "" || prevTok === "op" || prevTok === "kw")) {
+					if (c === "'" || c === '"' || c === "`") { lq = c; prevTok = "val"; asyncWasExpr = false; lastCodeEnd = k + 1; continue; }
+					if (c === "/" && allowRegex.has(prevTok)) {
 						let j = k + 1;
 						let inClass = false;
 						let closed = false;
@@ -389,6 +394,7 @@ function splitScriptStatements(src, opts = {}) {
 							k = j;
 							lastCodeEnd = j + 1;
 							prevTok = "val";
+							asyncWasExpr = false;
 							continue;
 						}
 					}
@@ -396,14 +402,34 @@ function splitScriptStatements(src, opts = {}) {
 						let end = k + 1;
 						while (end < s.length && /[A-Za-z0-9_$]/.test(s[end])) end++;
 						const word = s.slice(k, end);
+						const wasAsyncExpr = asyncWasExpr;
+						asyncWasExpr = false;
 						if (prevTok === ".") prevTok = "val";
-						else if (/^(?:if|while|for|with)$/.test(word)) prevTok = "ctrl";
-						else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/.test(word)) prevTok = "kw";
+						else if (word === "async") {
+							asyncWasExpr = prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow";
+							prevTok = "val";
+						} else if (word === "function") {
+							if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow" || wasAsyncExpr) {
+								pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "fn", sawParams: false });
+							}
+							prevTok = "val";
+						} else if (word === "class") {
+							if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow") {
+								pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "class", sawParams: true });
+							}
+							prevTok = "val";
+						} else if (word === "for") prevTok = "ctrl_for";
+						else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
+						else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
+						else if (/^(?:return|throw|case|in|of|instanceof|extends|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
+						else if (/^(?:else|do|default)$/.test(word)) prevTok = "stmt_kw";
+						else if (/^(?:break|continue)$/.test(word)) prevTok = "stmt_kw_nl";
 						else prevTok = "val";
 						k = end - 1;
 						lastCodeEnd = end;
 						continue;
 					}
+					asyncWasExpr = false;
 					if (tplDepths.length > 0) {
 						if (c === "{") tplDepths[tplDepths.length - 1]++;
 						else if (c === "}") {
@@ -411,11 +437,52 @@ function splitScriptStatements(src, opts = {}) {
 							if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; prevTok = "val"; lastCodeEnd = k + 1; continue; }
 						}
 					}
-					if (c === "(") { parenStack.push(prevTok === "ctrl"); prevTok = "op"; }
-					else if (c === ")") { prevTok = parenStack.pop() ? "op" : "val"; }
+					if (c === "(") { parenStack.push(prevTok === "ctrl" || prevTok === "ctrl_for"); prevTok = "expr_op"; }
+					else if (c === ")") {
+						prevTok = parenStack.pop() ? "ctrl_close" : "val";
+						while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth > parenStack.length) pendingExprBrace.pop();
+						while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].parenDepth > parenStack.length) ternaryStack.pop();
+						const topFn = pendingExprBrace[pendingExprBrace.length - 1];
+						if (topFn && topFn.kind === "fn" && topFn.parenDepth === parenStack.length && topFn.braceDepth === braceStack.length) topFn.sawParams = true;
+					}
+					else if (c === "{") {
+						const topHdr = pendingExprBrace[pendingExprBrace.length - 1];
+						const isPendingExprBody = Boolean(topHdr && topHdr.parenDepth === parenStack.length && topHdr.braceDepth === braceStack.length && (topHdr.kind === "class" || topHdr.sawParams));
+						if (isPendingExprBody) pendingExprBrace.pop();
+						braceStack.push(isPendingExprBody ? "expr_block" : ((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"));
+						prevTok = "stmt_op";
+					}
+					else if (c === "}") {
+						const closedBrace = braceStack.pop();
+						prevTok = (closedBrace === "obj" || closedBrace === "expr_block") ? "val" : "stmt_op";
+						while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth > braceStack.length) pendingExprBrace.pop();
+						while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].braceDepth > braceStack.length) ternaryStack.pop();
+					}
+					else if (c === ";") {
+						prevTok = "stmt_op";
+						while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth === parenStack.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth === braceStack.length) pendingExprBrace.pop();
+						while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].parenDepth === parenStack.length && ternaryStack[ternaryStack.length - 1].braceDepth === braceStack.length) ternaryStack.pop();
+					}
+					else if (c === "=" && s[k + 1] === ">") { k++; prevTok = "arrow"; lastCodeEnd = k + 1; continue; }
+					else if (c === "." && s[k + 1] === "." && s[k + 2] === ".") { k += 2; prevTok = "expr_op"; lastCodeEnd = k + 1; continue; }
 					else if (c === ".") { prevTok = "."; }
+					else if (c === "?" && s[k + 1] === "?") { k++; prevTok = "expr_op"; lastCodeEnd = k + 1; continue; }
+					else if (c === "?" && s[k + 1] === "." && !/[0-9]/.test(s[k + 2] || "")) { k++; prevTok = "."; lastCodeEnd = k + 1; continue; }
+					else if (c === "?") { ternaryStack.push({ parenDepth: parenStack.length, braceDepth: braceStack.length }); prevTok = "expr_op"; }
+					else if (c === ":") {
+						while (ternaryStack.length && (ternaryStack[ternaryStack.length - 1].parenDepth > parenStack.length || ternaryStack[ternaryStack.length - 1].braceDepth > braceStack.length)) ternaryStack.pop();
+						const topTern = ternaryStack[ternaryStack.length - 1];
+						if (topTern && topTern.parenDepth === parenStack.length && topTern.braceDepth === braceStack.length) {
+							ternaryStack.pop();
+							prevTok = "expr_op";
+						} else if (braceStack[braceStack.length - 1] === "obj") {
+							prevTok = "expr_op";
+						} else {
+							prevTok = "stmt_op";
+						}
+					}
 					else if ((c === "+" || c === "-") && s[k + 1] === c) { k++; prevTok = c === "+" ? "++" : "--"; lastCodeEnd = k + 1; continue; }
-					else if (/[=[{},;:!&|?+\-*%^~<>\/]/.test(c)) { prevTok = "op"; }
+					else if (/[=[,!|&+\-*%^~<>\/]/.test(c)) { prevTok = "expr_op"; }
 					else { prevTok = "val"; }
 					lastCodeEnd = k + 1;
 				}
@@ -1776,7 +1843,7 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 			return;
 		}
 		const prefix = staticPrefixBeforeExpansion(w, redirDir);
-		t.push({ path: prefix || redirDir || fallbackCwd, wholeRepo: true });
+		t.push({ path: prefix || redirDir || fallbackCwd, wholeRepo: true, unresolved: true });
 	};
 
 	const heredocs = clause.heredocs || (clause.clause && clause.clause.heredocs);
@@ -1792,12 +1859,21 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 	for (let i = 0; i < argv.length; i++) {
 		if (Array.isArray(argv.redirOpQuoted) && argv.redirOpQuoted[i]) continue;
 		const tok = String(argv[i] || "");
-		if (/^(?:\d*>>|\d*>\|?|\d*<>|\d*&>>?)$/.test(tok) && argv[i + 1]) {
+		if (/^(?:\d*>>|\d*>[|&]?|\d*<>|\d*&>>?)$/.test(tok) && argv[i + 1]) {
 			const next = String(argv[i + 1]);
-			if (next !== "/dev/null" && !/^&(?:\d+|-)$/.test(next) && (/[$`]/.test(next) || (redirDirKnown === false && !path.isAbsolute(next)))) addRedir(next, true);
-		} else if (/^(?:\d*>>|\d*>\|?|\d*<>|\d*&>>?)(?!&(?:\d+|-))(.+)$/.test(tok)) {
-			const rest = tok.replace(/^(?:\d*>>|\d*>\|?|\d*<>|\d*&>>?)/, "");
-			if (rest && rest !== "/dev/null" && (/[$`]/.test(rest) || (redirDirKnown === false && !path.isAbsolute(rest)))) addRedir(rest, true);
+			const isDupOp = /^\d*>&$/.test(tok);
+			if (isDupOp && /^(?:\d+-?|-)$/.test(next)) continue;
+			if (next !== "/dev/null" && !/^&(?:\d+-?|-)$/.test(next) && (/[$`]/.test(next) || (redirDirKnown === false && !path.isAbsolute(next)))) addRedir(next, true);
+		} else {
+			const gm = tok.match(/^(\d*>>|\d*>[|&]?|\d*<>|\d*&>>?)(.+)$/);
+			if (gm) {
+				const op = gm[1];
+				const rest = gm[2];
+				const isDupOp = /^\d*>&$/.test(op);
+				if (isDupOp && /^(?:\d+-?|-)$/.test(rest)) continue;
+				if (!isDupOp && /^&(?:\d+-?|-)$/.test(rest)) continue;
+				if (rest && rest !== "/dev/null" && (/[$`]/.test(rest) || (redirDirKnown === false && !path.isAbsolute(rest)))) addRedir(rest, true);
+			}
 		}
 	}
 

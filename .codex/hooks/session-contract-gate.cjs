@@ -3137,7 +3137,8 @@ function splitShellStatementsDetailed(source) {
 				continue;
 			}
 			lastUnescapedRedir = null;
-			pushCurrent(false);
+			const preservePiped = currentPiped && !current.trim();
+			pushCurrent(preservePiped);
 			scopeGroups.push(++groupSeq);
 			continue;
 		}
@@ -5087,6 +5088,16 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = [], ou
 		return copy;
 	};
 	const stmts = splitShellStatementsDetailed(command);
+	{
+		const { applyCompoundIsolationScopes } = require("../../.agents/hooks/core/pipe-payload-helpers.cjs");
+		applyCompoundIsolationScopes(stmts, {
+			getTokens: (s) => shellTokens(s.raw),
+			isPipedIn: (idx) => Boolean(stmts[idx]?.piped),
+			isPipedOutOrBg: (idx) => Boolean(stmts[idx + 1]?.piped || stmts[idx]?.background),
+			getScope: (s) => s.scope || "",
+			setScope: (s, sc) => { s.scope = sc; },
+		});
+	}
 	for (let stmtIdx = 0; stmtIdx < stmts.length; stmtIdx += 1) {
 		const stmt = stmts[stmtIdx];
 		const stmtScope = String(stmt.scope || "");
@@ -5193,6 +5204,7 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = [], ou
 			} else if (head === "popd") {
 				const st = stackForScope(stmtScope);
 				if (st.length > 0) {
+					scopePrevChdirs.set(stmtScope, [...currentChdirs]);
 					scopeChdirs.set(stmtScope, st.pop());
 				}
 			}
