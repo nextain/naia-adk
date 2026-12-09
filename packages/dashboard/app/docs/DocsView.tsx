@@ -18,6 +18,8 @@ import {
 import {
   canEditDoc,
   getFileName,
+  inferKindFromPath,
+  isBinaryMediaKind,
   truncateQuote,
   type DocNoteItem,
   type FavoriteItem,
@@ -273,7 +275,8 @@ function TreeItem({
   }
 
   // 파일 노드 (7종류 아이콘 및 메모 숫자)
-  const isDoc = !node.kind || node.kind === "doc"
+  const resolvedKind = inferKindFromPath(node.path, node.kind)
+  const isDoc = resolvedKind === "doc"
   const displayName = node.title || (isDoc ? node.name.replace(/\.md$/i, "") : node.name)
   const tooltipTitle = node.title ? `${node.title} (${node.name})` : node.name
   const fileHref = docHref(tab, sourceId, node.path)
@@ -295,7 +298,7 @@ function TreeItem({
       style={{ paddingLeft: `${Math.max(level * 12 + 8, 8)}px` }}
     >
       <div className="flex items-center gap-1.5 min-w-0 truncate">
-        <TreeNodeKindIcon kind={node.kind} />
+        <TreeNodeKindIcon kind={resolvedKind} />
         <span className="truncate">{displayName}</span>
       </div>
 
@@ -507,8 +510,12 @@ export function DocsView({
   const sourceTitle = currentSourceObj?.title || activeSource || t("docs.sourceFallback")
   const isReadOnly = Boolean(currentSourceObj?.readOnly || activeSource?.startsWith("data:"))
   const canEdit = canEditDoc(activeSource, isReadOnly, currentSourceObj?.missing)
+  const inferredPathKind = currentPath ? inferKindFromPath(currentPath, fileData?.kind) : undefined
+  const effectiveViewMode: "grid" | "doc" | "file" =
+    viewMode === "doc" && currentPath && isBinaryMediaKind(inferredPathKind) ? "file" : viewMode
+  const isPdfFileView = effectiveViewMode === "file" && inferredPathKind === "pdf"
   const docOwner =
-    viewMode === "doc"
+    effectiveViewMode === "doc"
       ? resolveDocOwner({
           path: currentPath,
           markdown: docContent,
@@ -1091,7 +1098,12 @@ export function DocsView({
         )}
 
         {/* 6. 오른쪽 본문 영역 */}
-        <article className="flex-1 min-w-0 w-full rounded-lg border border-neutral-800 bg-neutral-950 p-6 sm:p-8">
+        <article
+          data-testid="docs-main-article"
+          className={`flex-1 min-w-0 w-full rounded-lg border border-neutral-800 bg-neutral-950 ${
+            isPdfFileView ? "p-2 sm:p-3" : "p-6 sm:p-8"
+          }`}
+        >
           {/* 검색 중일 때: 검색 결과 목록 */}
           {searching && (
             <div className="space-y-4">
@@ -1176,8 +1188,8 @@ export function DocsView({
                 <div className="text-neutral-500 py-12 text-center text-sm">{t("docs.loading")}</div>
               ) : (
                 <>
-                  {/* (1) 폴더 격자 (viewMode === "grid") */}
-                  {viewMode === "grid" && (
+                  {/* (1) 폴더 격자 (effectiveViewMode === "grid") */}
+                  {effectiveViewMode === "grid" && (
                 <FolderGrid
                   sourceId={activeSource || "adk"}
                   sourceTitle={sourceTitle}
@@ -1194,14 +1206,14 @@ export function DocsView({
                 />
               )}
 
-              {/* (2) 파일 보기 (viewMode === "file") */}
-              {viewMode === "file" && currentPath && (
+              {/* (2) 파일 보기 (effectiveViewMode === "file") */}
+              {effectiveViewMode === "file" && currentPath && (
                 <FileView
                   sourceId={activeSource || "adk"}
                   sourceTitle={sourceTitle}
                   path={currentPath}
                   tab={activeTab}
-                  kind={fileData?.kind}
+                  kind={inferredPathKind}
                   size={fileData?.size}
                   textContent={fileData?.textContent}
                   textTruncated={fileData?.textTruncated}
@@ -1213,8 +1225,8 @@ export function DocsView({
                 />
               )}
 
-              {/* (3) 문서 보기 또는 편집 (viewMode === "doc") */}
-              {viewMode === "doc" && (
+              {/* (3) 문서 보기 또는 편집 (effectiveViewMode === "doc") */}
+              {effectiveViewMode === "doc" && (
                 <div className="space-y-6">
                   {docLoading && (
                     <div className="text-neutral-500 py-12 text-center text-sm">{t("docs.docLoading")}</div>

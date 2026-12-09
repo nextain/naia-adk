@@ -53,9 +53,23 @@ describe("파일 종류 판정 (inferKindFromPath)", () => {
     assert.equal(inferKindFromPath("binary.exe"), "other")
   })
 
-  it("서버가 kind를 주면 서버 값을 우선한다", () => {
+  it("서버가 kind를 주면 서버 값을 우선하되, 바이너리/미디어/PDF 확장자가 doc·text로 강등되지는 않는다", () => {
     assert.equal(inferKindFromPath("unknown.ext", "text"), "text")
     assert.equal(inferKindFromPath("image.png", "other"), "other")
+    // PNG/JPG/WEBP/GIF/SVG/AVIF/PDF/MP4/MP3는 stale serverKind="doc"|"text"여도 확장자 기준 종류를 유지
+    assert.equal(inferKindFromPath("assets/screen.png", "doc"), "image")
+    assert.equal(inferKindFromPath("assets/screen.png", "text"), "image")
+    assert.equal(inferKindFromPath("assets/photo.webp", "doc"), "image")
+    assert.equal(inferKindFromPath("reports/spec.pdf", "doc"), "pdf")
+    assert.equal(inferKindFromPath("reports/spec.pdf", "text"), "pdf")
+    assert.equal(inferKindFromPath("media/clip.mp4", "doc"), "video")
+    assert.equal(inferKindFromPath("media/voice.mp3", "text"), "audio")
+    // 확장자 없는 경로 이름이 png/md여도 확장자로 오판하지 않는다
+    assert.equal(inferKindFromPath("folder/png"), "other")
+    assert.equal(inferKindFromPath("png"), "other")
+    // determineDocViewMode도 PNG/PDF는 kind="doc"이 넘어와도 file로 판정한다
+    assert.equal(determineDocViewMode({ path: "assets/screen.png", kind: "doc" }), "file")
+    assert.equal(determineDocViewMode({ path: "reports/spec.pdf", kind: "doc" }), "file")
   })
 })
 

@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ArrowLeft, ChevronDown, ChevronRight, ClipboardList, ExternalLink, Maximize2, MessageSquare, MessageSquareQuote, Minimize2, Pencil, X } from "lucide-react"
 import { DocMarkdown } from "../docs/DocMarkdown"
 import { saveDocument } from "../docs/DocEditor"
+import { inferKindFromPath, isBinaryMediaKind, type FileKind } from "../docs/kinds"
 import { docHref, inferTab } from "../docs/tabs"
 import { getMessengerStrings, resolveDocLink, searchMessages, type SearchResultItem } from "./messenger"
 import { useLocale, useT } from "../i18n/provider.tsx"
@@ -11,7 +12,7 @@ import { useLocale, useT } from "../i18n/provider.tsx"
 type DocState =
   | { kind: "loading" }
   | { kind: "error" }
-  | { kind: "ready"; source: string; path: string; content: string; baseHash?: string }
+  | { kind: "ready"; source: string; path: string; content: string; baseHash?: string; fileKind?: FileKind }
 
 export interface DocQuotePayload {
   docKey: string
@@ -275,14 +276,51 @@ export function DocPreview({
   }, [])
 
   const tab = state.kind === "ready" ? inferTab(state.source, state.path) : "common"
+  const readyFileKind: FileKind | undefined =
+    state.kind === "ready" ? inferKindFromPath(state.path, state.fileKind) : undefined
+  const isBinaryReady = isBinaryMediaKind(readyFileKind)
+  const isPdfReady = readyFileKind === "pdf"
   const title = (state.kind === "ready" ? state.path.split("/").pop() : activeDocKey) || activeDocKey
-  const renderedDoc = useMemo(
-    () =>
-      state.kind === "ready" ? (
-        <DocMarkdown content={state.content} sourceId={state.source} path={state.path} activeTab={tab} />
-      ) : null,
-    [state, tab],
-  )
+  const renderedDoc = useMemo(() => {
+    if (state.kind !== "ready") return null
+    const fileKind = inferKindFromPath(state.path, state.fileKind)
+    const assetUrl = `/api/portal/asset?source=${encodeURIComponent(state.source)}&path=${encodeURIComponent(state.path)}`
+    const fileName = state.path.split("/").pop() || state.path
+    if (fileKind === "image") {
+      return (
+        <div className="flex items-center justify-center rounded-lg border border-neutral-800 bg-neutral-900/40 p-2">
+          <img
+            src={assetUrl}
+            alt={fileName}
+            data-testid="doc-preview-image"
+            className="max-w-full max-h-[75vh] h-auto rounded object-contain"
+          />
+        </div>
+      )
+    }
+    if (fileKind === "pdf") {
+      return (
+        <div
+          data-testid="doc-preview-pdf-container"
+          className="w-full rounded-lg border border-neutral-800 bg-neutral-950 overflow-hidden"
+        >
+          <object
+            data={assetUrl}
+            type="application/pdf"
+            data-testid="doc-preview-pdf"
+            className="block w-full h-[calc(100dvh-10rem)] min-h-[540px]"
+          />
+        </div>
+      )
+    }
+    if (fileKind === "video") {
+      return <video src={assetUrl} controls className="max-w-full max-h-[75vh] rounded" preload="metadata" />
+    }
+    if (fileKind === "audio") {
+      return <audio src={assetUrl} controls className="w-full" preload="metadata" />
+    }
+    return <DocMarkdown content={state.content} sourceId={state.source} path={state.path} activeTab={tab} />
+  }, [state, tab])
 
   const handleDocContentClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -398,7 +436,7 @@ export function DocPreview({
             {title}
           </div>
         </div>
-        {state.kind === "ready" && !editing && (
+        {state.kind === "ready" && !editing && !isBinaryReady && (
           <button
             type="button"
             data-testid="doc-preview-edit-btn"
@@ -496,7 +534,7 @@ export function DocPreview({
           ref={bodyRef}
           onMouseUp={readSelection}
           onKeyUp={readSelection}
-          className="min-h-0 flex-1 overflow-y-auto px-4 py-3"
+          className={`min-h-0 flex-1 overflow-y-auto ${isPdfReady ? "p-2" : "px-4 py-3"}`}
         >
           {state.kind === "loading" && <p className="text-sm text-neutral-400">{S.docLoading}</p>}
           {state.kind === "error" && <p className="text-sm text-red-300">{S.docFailed}</p>}

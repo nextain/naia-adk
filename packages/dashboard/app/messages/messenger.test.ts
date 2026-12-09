@@ -166,6 +166,43 @@ describe("메신저 REST 호출 모양(약속)", () => {
     const direct = await resolveDocLink("/d/adk/common/a.md", fake)
     assert.equal(direct.path, "common/a.md")
   })
+
+  it("resolveDocLink는 PNG/PDF 등 바이너리 미디어 경로에서 /api/portal/doc·/text를 호출하지 않고 fileKind를 반환한다", async () => {
+    const called: string[] = []
+    const fake = (async (url: string) => {
+      called.push(url)
+      if (url === "/d/img123") {
+        return { ok: true, url: "http://x/docs?tab=common&source=adk&path=assets%2Fshot.png" } as Response
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    }) as unknown as typeof fetch
+
+    const directPng = await resolveDocLink("/d/adk/assets/diagram.png", fake)
+    assert.deepEqual(directPng, {
+      source: "adk",
+      path: "assets/diagram.png",
+      content: "",
+      fileKind: "image",
+    })
+    assert.equal(called.length, 0)
+
+    const shortPng = await resolveDocLink("/d/img123", fake)
+    assert.deepEqual(shortPng, {
+      source: "adk",
+      path: "assets/shot.png",
+      content: "",
+      fileKind: "image",
+    })
+    assert.deepEqual(called, ["/d/img123"])
+
+    const directPdf = await resolveDocLink("/d/adk/reports/spec.pdf", fake)
+    assert.deepEqual(directPdf, {
+      source: "adk",
+      path: "reports/spec.pdf",
+      content: "",
+      fileKind: "pdf",
+    })
+  })
 })
 
 describe("SSE 이벤트 반영", () => {
