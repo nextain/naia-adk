@@ -6564,9 +6564,12 @@ function inspectCodeForDetachedWorker(code, effectiveDetach, backtickExecLang = 
 			}
 		}
 	}
+	// A spawn API name only counts outside single-line quoted strings, so prose such as
+	// `const s = "nohup codex exec hi &"` is not mistaken for a call to `exec`.
+	const apiScan = code.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, '""');
 	const hasSpawnApi =
 		/(?:\b(?:child_process|spawn|spawnSync|exec|execSync|execFile|execFileSync|shell_exec|proc_open|popen|passthru|pcntl_exec|readpipe|system(?=\s*\()|subprocess\.(?:Popen|run|call|check_call|check_output)|os\.(?:system|popen|spawn\w*))|(?:(?:::)|\b)(?:IO(?:\.|::)popen|PTY(?:\.|::)spawn|Open3(?:\.|::)(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|Kernel(?:\.|::)spawn|Process(?:\.|::)spawn))\b/.test(
-			code,
+			apiScan,
 		) || (backtickExecLang && (/`[^`]*\b(?:agy|codex|claude|muse|opencode)\b[^`]*`/.test(code) || delimitedHasWorker));
 	if (!hasSpawnApi) return null;
 
