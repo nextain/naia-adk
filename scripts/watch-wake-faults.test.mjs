@@ -950,6 +950,23 @@ test('fault 5: multi-mount disk floor blocks worker launch when root, home, cach
   );
 });
 
+test('rev1 fix1: spawn API names that live only inside quoted strings still trip the detached-worker gate', () => {
+  const quotedApiBypasses = [
+    `node -e "require('child_process')['spawn']('codex',['exec','x'],{detached:true}).unref()"`,
+    `python3 -c "__import__('subprocess').__dict__['Popen'](['codex','exec'],start_new_session=True)"`,
+    `node -e 'require("child_process")["exec"]("nohup codex exec hi &")'`,
+    `node -e 'import("child_process").then(m=>m["spawn"]("codex",["exec"],{detached:true}))'`,
+    `node -e "process.mainModule.require('child_process')['execSync']('nohup codex exec x &')"`,
+    `node -e "eval(\\"require('child_process').spawn('codex',[],{detached:true})\\")"`,
+  ];
+  for (const cmd of quotedApiBypasses) {
+    const det = checkDetachedWorkerCommand(cmd, { cwd: REPO_ROOT, env: {} });
+    assert.ok(det && det.worker && det.detach, `expected checkDetachedWorkerCommand to block: ${cmd}`);
+  }
+  const valueOnly = 'node -e \'const s = "nohup codex exec hi & setsid --fork agy"; console.log(s.length)\'';
+  assert.equal(checkDetachedWorkerCommand(valueOnly, { cwd: REPO_ROOT, env: {} }), null);
+});
+
 test('rev1 blocker 1: generalized detached-worker gate blocks systemd-run, at/batch, daemonize, disown, setsid long flags, subshells, bash -c, and opencode run across .claude/.codex/.pi while allowing only 2 standard entrypoints and normal foreground commands', async () => {
   const dir = await makeTempDir('rev1-gate-');
   const jobFile = path.join(dir, 'queued-worker.sh');
