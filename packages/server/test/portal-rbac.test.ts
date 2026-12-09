@@ -10,7 +10,7 @@ describe("Portal RBAC for restricted units", () => {
   let root: string
   let dbPath: string
   let tokensFile: string
-  const financeAgentToken = "tok-finance-agent-secret"
+  const financeAgentToken = "tok-test-finance-agent-secret"
   const devOnlyAgentToken = "tok-dev-agent-secret"
 
   beforeAll(() => {

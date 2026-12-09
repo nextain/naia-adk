@@ -202,6 +202,7 @@ function hookRender<Props>(Component: (props: Props) => React.ReactNode, props: 
       },
       useEffect(effect: () => void) { effects.push(effect) },
       useCallback(callback: unknown) { return callback },
+      useContext() { return null }, // TeamSlugContext 기본값(팀 범위 없음)
       useRef(initial: unknown) {
         const index = cursor++
         if (!(index in values)) values[index] = { current: initial }
