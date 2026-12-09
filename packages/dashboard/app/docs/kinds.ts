@@ -102,13 +102,28 @@ const KIND_EXT_MAP: Record<string, FileKind> = {
   toml: "text",
 }
 
+const BINARY_MEDIA_KINDS: ReadonlySet<FileKind> = new Set(["image", "video", "audio", "pdf"])
+
+export function isBinaryMediaKind(kind?: FileKind | string): boolean {
+  return Boolean(kind && BINARY_MEDIA_KINDS.has(kind as FileKind))
+}
+
 export function inferKindFromPath(path: string, serverKind?: string): FileKind {
+  const clean = path.split("?")[0].split("#")[0]
+  const baseName = clean.split("/").pop() ?? ""
+  const dotIdx = baseName.lastIndexOf(".")
+  const ext = dotIdx > 0 ? baseName.slice(dotIdx + 1).toLowerCase() : ""
+  const extKind = ext ? KIND_EXT_MAP[ext] : undefined
+
   if (serverKind && serverKind in { doc: 1, image: 1, video: 1, audio: 1, pdf: 1, text: 1, other: 1 }) {
+    // Never let a stale/default serverKind ("doc" or "text") force binary media/PDF
+    // extensions (.png, .jpg, .webp, .pdf, etc.) to be read as UTF-8 text.
+    if (extKind && BINARY_MEDIA_KINDS.has(extKind) && (serverKind === "doc" || serverKind === "text")) {
+      return extKind
+    }
     return serverKind as FileKind
   }
-  const clean = path.split("?")[0].split("#")[0]
-  const ext = clean.split(".").pop()?.toLowerCase() ?? ""
-  return KIND_EXT_MAP[ext] ?? "other"
+  return extKind ?? "other"
 }
 
 export const MSG_READ_ONLY_DOC = "이 출처는 보기 전용이라 문서를 고칠 수 없습니다"
@@ -219,7 +234,8 @@ export function determineDocViewMode(params: {
   if (!path || path.trim() === "" || type === "directory") {
     return "grid"
   }
-  if (kind === "doc" || (!kind && path.toLowerCase().endsWith(".md"))) {
+  const effectiveKind = inferKindFromPath(path, kind)
+  if (effectiveKind === "doc") {
     return "doc"
   }
   return "file"

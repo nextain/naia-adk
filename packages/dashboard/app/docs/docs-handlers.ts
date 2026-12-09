@@ -116,9 +116,9 @@ export async function loadDocsViewState(params: {
       return state
     }
 
-    // 파일인 경우
-    const kind: FileKind = (treeNode.kind as FileKind) || inferKindFromPath(path)
-    if (kind === "doc" || path.toLowerCase().endsWith(".md")) {
+    // 파일인 경우 (확장자 기반 바이너리/이미지/PDF 판정이 stale treeNode.kind="doc"|"text"보다 우선)
+    const kind: FileKind = inferKindFromPath(path, treeNode.kind)
+    if (kind === "doc") {
       state.viewMode = "doc"
       try {
         const res = await fetcher(`/api/portal/doc?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`)

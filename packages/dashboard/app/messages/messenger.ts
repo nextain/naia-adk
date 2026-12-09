@@ -1771,17 +1771,22 @@ export function parseDocTargetFromUrl(url: string): { source: string; path: stri
 }
 
 import { docHashFromResponse } from "../docs/doc-hash"
+import { inferKindFromPath, isBinaryMediaKind, type FileKind } from "../docs/kinds"
 
 export async function resolveDocLink(
   key: string,
   fetchFn: typeof fetch = fetch,
-): Promise<{ source: string; path: string; content: string; baseHash?: string }> {
+): Promise<{ source: string; path: string; content: string; baseHash?: string; fileKind?: FileKind }> {
   let target = parseDocTargetFromUrl(key)
   if (!target) {
     const res = await fetchFn(key, { redirect: "follow", cache: "no-store" })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     target = parseDocTargetFromUrl(res.url)
     if (!target) throw new Error("not a document")
+  }
+  const fileKind = inferKindFromPath(target.path)
+  if (isBinaryMediaKind(fileKind)) {
+    return { ...target, content: "", fileKind }
   }
   if (target.path.toLowerCase().endsWith(".md")) {
     try {

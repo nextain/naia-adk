@@ -60,7 +60,7 @@ export function FileView({
   const locale = useLocale()
   const teamSlug = useTeamSlug()
   const fileName = getFileName(path)
-  const kind = propKind || inferKindFromPath(path)
+  const kind = inferKindFromPath(path, propKind)
   const isHtml = kind === "other" && isHtmlFilePath(path)
   const breadcrumbs = createBreadcrumbs(sourceTitle, path)
   const [fitToWidth, setFitToWidth] = useState(true)
@@ -153,10 +153,16 @@ export function FileView({
 
   const dimensionText = formatDimensions(imageDimensions?.width, imageDimensions?.height)
 
+  const isPdf = kind === "pdf"
+
   return (
-    <div className="space-y-6">
+    <div className={isPdf ? "space-y-3" : "space-y-6"}>
       {/* 상단 헤더: 이동 경로, 파일 이름, 별, 크기, 가로세로, 내려받기 */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-neutral-800">
+      <div
+        className={`flex flex-col sm:flex-row sm:items-center justify-between border-b border-neutral-800 ${
+          isPdf ? "gap-2 pb-3" : "gap-4 pb-4"
+        }`}
+      >
         <div className="space-y-1 min-w-0">
           {/* 누를 수 있는 이동 경로 (breadcrumbs) */}
           <nav aria-label={t("docs.filePath")} className="flex items-center gap-1.5 text-xs text-neutral-400 flex-wrap">
@@ -269,8 +275,16 @@ export function FileView({
         )}
 
         {kind === "pdf" && (
-          <div className="rounded-lg bg-neutral-950 border border-neutral-800 overflow-hidden">
-            <object data={assetUrl} type="application/pdf" className="w-full h-[750px]">
+          <div
+            data-testid="pdf-viewer-container"
+            className="w-full rounded-lg bg-neutral-950 border border-neutral-800 overflow-hidden"
+          >
+            <object
+              data={assetUrl}
+              type="application/pdf"
+              data-testid="pdf-viewer-object"
+              className="block w-full h-[calc(100dvh-11rem)] min-h-[600px]"
+            >
               <div className="p-8 text-center text-neutral-400 space-y-3">
                 <FileText className="w-10 h-10 mx-auto text-neutral-500" />
                 <p className="text-sm">{t("docs.pdfUnsupported")}</p>

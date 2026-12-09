@@ -2318,6 +2318,24 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return
     }
 
+    const reqKind = getFileKind(normPath)
+    const realKind = getFileKind(result.absPath)
+    if (
+      reqKind === "image" ||
+      reqKind === "video" ||
+      reqKind === "audio" ||
+      reqKind === "pdf" ||
+      realKind === "image" ||
+      realKind === "video" ||
+      realKind === "audio" ||
+      realKind === "pdf"
+    ) {
+      if (result.fd !== undefined) {
+        try { fs.closeSync(result.fd) } catch {}
+      }
+      return reply.code(415).send({ error: "Binary file cannot be read as text", kind: realKind })
+    }
+
     try {
       const MAX_TEXT_BYTES = 1024 * 1024
       const truncated = result.stat.size > MAX_TEXT_BYTES

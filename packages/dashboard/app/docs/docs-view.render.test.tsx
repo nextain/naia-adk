@@ -3,6 +3,7 @@ import { describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { DocsView, filterVisibleDocSources, type SearchHit, type Source } from "./DocsView.tsx"
+import { loadDocsViewState } from "./docs-handlers.ts"
 import { I18nProvider } from "../i18n/provider.tsx"
 import {
   isSafeVisibleText,
@@ -626,5 +627,106 @@ describe("DocsView 화면 전체 렌더 시험 (검수 2회차 반영)", () => {
       html.includes('title="plain-doc.md"'),
       "title이 없는 파일은 title HTML 속성에 파일명이 포함되어야 한다",
     )
+  })
+
+  it("PNG 직접 경로(트리 누락 또는 stale kind=doc)는 /api/portal/doc·/text를 호출하지 않고 이미지 뷰어(<img>)로 렌더한다", async () => {
+    const calledUrls: string[] = []
+    const fakeFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+      calledUrls.push(url)
+      if (url.includes("/api/portal/folder?source=adk&path=assets%2Fshot.png")) {
+        return new Response(JSON.stringify({ error: "Not found" }), { status: 404 })
+      }
+      if (url.includes("/api/portal/folder?source=adk&path=assets")) {
+        return new Response(
+          JSON.stringify({
+            entries: [{ name: "shot.png", path: "assets/shot.png", type: "file", kind: "image", size: 4096 }],
+          }),
+          { status: 200 },
+        )
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    }) as typeof fetch
+
+    // 1) 트리에 없는 직접 경로 /docs?...&path=assets/shot.png
+    const missingTreeState = await loadDocsViewState({
+      tab: "common",
+      source: "adk",
+      path: "assets/shot.png",
+      sources: dummySources,
+      fetchFn: fakeFetch,
+    })
+    assert.equal(missingTreeState.viewMode, "file")
+    assert.equal(missingTreeState.fileData?.kind, "image")
+    assert.equal(
+      calledUrls.some((u) => u.includes("/api/portal/doc") || u.includes("/api/portal/text")),
+      false,
+      "PNG 열기에서 /api/portal/doc 또는 /api/portal/text를 절대 호출하면 안 된다",
+    )
+
+    // 2) 트리 노드에 stale kind="doc"이 들어있더라도 PNG는 절대 /api/portal/doc을 호출하지 않는다
+    const staleSources: Source[] = [
+      {
+        id: "adk",
+        title: "ADK 문서",
+        tree: [{ name: "broken.png", path: "assets/broken.png", type: "file", kind: "doc" }],
+      },
+    ]
+    const staleUrls: string[] = []
+    const staleState = await loadDocsViewState({
+      tab: "common",
+      source: "adk",
+      path: "assets/broken.png",
+      sources: staleSources,
+      fetchFn: (async (input: string | URL | Request) => {
+        staleUrls.push(String(input))
+        throw new Error(`unexpected fetch: ${String(input)}`)
+      }) as typeof fetch,
+    })
+    assert.equal(staleState.viewMode, "file")
+    assert.equal(staleState.fileData?.kind, "image")
+    assert.equal(staleUrls.length, 0)
+
+    // 3) DocsView에 실수로 viewMode="doc"이 전달되어도 PNG 경로면 FileView(<img>)로 렌더한다
+    const html = renderToStaticMarkup(
+      <DocsView
+        activeTab="common"
+        sources={dummySources}
+        tabSections={tabSections}
+        currentSource="adk"
+        currentPath="assets/shot.png"
+        viewMode="doc"
+        docContent="PNG binary garbage"
+      />,
+    )
+    assert.ok(html.includes('<img '), "PNG 경로는 <img> 태그로 렌더되어야 한다")
+    assert.ok(
+      html.includes('src="/api/portal/asset?source=adk&amp;path=assets%2Fshot.png"'),
+      "PNG 이미지는 /api/portal/asset 경로를 사용해야 한다",
+    )
+    assert.ok(!html.includes("PNG binary garbage"), "바이너리 텍스트가 마크다운으로 노출되면 안 된다")
+  })
+
+  it("PDF 뷰어는 과도한 본문 패딩(p-6 sm:p-8)과 고정 높이(h-[750px]) 없이 전체 너비·뷰포트 높이로 렌더한다", () => {
+    const html = renderToStaticMarkup(
+      <DocsView
+        activeTab="common"
+        sources={dummySources}
+        tabSections={tabSections}
+        currentSource="adk"
+        currentPath="reports/manual.pdf"
+        viewMode="file"
+        fileData={{ kind: "pdf", size: 123456 }}
+      />,
+    )
+
+    assert.ok(
+      html.includes('data-testid="docs-main-article" class="flex-1 min-w-0 w-full rounded-lg border border-neutral-800 bg-neutral-950 p-2 sm:p-3"'),
+      "PDF 보기에서는 article 외부 여백을 p-2 sm:p-3으로 최소화해야 한다",
+    )
+    assert.ok(html.includes('data-testid="pdf-viewer-container"'))
+    assert.ok(html.includes('data-testid="pdf-viewer-object"'))
+    assert.ok(html.includes("h-[calc(100dvh-11rem)]"), "PDF object는 뷰포트 기반 동적 높이를 사용해야 한다")
+    assert.ok(!html.includes("h-[750px]"), "고정 750px 높이는 제거되어야 한다")
   })
 })

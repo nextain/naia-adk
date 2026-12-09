@@ -385,6 +385,23 @@ describe("W1b 지시서 포괄 시험 (vitest)", () => {
     const jsonSmall = JSON.parse(resSmall.payload)
     expect(jsonSmall.truncated).toBe(false)
     expect(jsonSmall.content).toBe("작은 텍스트")
+
+    // PNG·PDF 같은 바이너리 파일은 /api/portal/text로 읽지 못하도록 415로 차단
+    const resPng = await app.inject({
+      method: "GET",
+      url: "/api/portal/text?source=adk&path=sample.png",
+      headers: trustedHeaders,
+    })
+    expect(resPng.statusCode).toBe(415)
+    expect(JSON.parse(resPng.payload).kind).toBe("image")
+
+    const resPdf = await app.inject({
+      method: "GET",
+      url: "/api/portal/text?source=adk&path=sample.pdf",
+      headers: trustedHeaders,
+    })
+    expect(resPdf.statusCode).toBe(415)
+    expect(JSON.parse(resPdf.payload).kind).toBe("pdf")
   })
 
   // 9. /folder 순서·total·cover(깊이 3·2000개 중단)·숨김 제외 (FE 3장)
