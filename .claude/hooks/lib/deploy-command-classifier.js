@@ -278,7 +278,8 @@ function gateExtractRubyInterpolations(code, depth = 0) {
 	return found;
 }
 
-function gateCodeTokens(code, language = "") {
+function gateCodeTokens(code, language = "", depth = 0) {
+	if (depth > 16) return { tokens: [], clean: String(code || ""), failed: true };
 	const tokens = [];
 	let clean = "", failed = false;
 	const js = /^(?:node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i.test(language);
@@ -343,38 +344,19 @@ function gateCodeTokens(code, language = "") {
 				isPyFStr = /[fF]/.test(pfx);
 			}
 			if (!js && isPyFStr) {
-				const scanPyExpr = (braceIdx, depth) => {
-					if (depth > 16) return code.length;
-					let j = braceIdx + 1;
-					let eDepth = 1;
-					let pDepth = 0;
-					let inFmt = false;
-					while (j < code.length && eDepth > 0) {
-						const ec = code[j];
-						if (!inFmt) {
-							if (ec === "#") {
-								while (j < code.length && code[j] !== "\n" && code[j] !== "\r") j++;
-								continue;
-							}
-							if (ec === "'" || ec === '"') {
-								j = scanPyStr(j, depth + 1).end;
-								continue;
-							}
-							if (ec === "(" || ec === "[") { pDepth++; j++; continue; }
-							if (ec === ")" || ec === "]") { if (pDepth > 0) pDepth--; j++; continue; }
-							if (ec === "{") { eDepth++; j++; continue; }
-							if (ec === "}") { eDepth--; j++; if (eDepth === 0) return j; continue; }
-							if (ec === ":" && eDepth === 1 && pDepth === 0) { inFmt = true; j++; continue; }
-							j++;
-						} else {
-							if (ec === "{") { j = scanPyExpr(j, depth + 1); continue; }
-							if (ec === "}") return j + 1;
-							j++;
-						}
-					}
-					return j;
+				const emitLit = (s) => {
+					if (!s) return;
+					tokens.push({ type: "string", value: s });
+					clean += s;
 				};
-				const scanPyStr = (startIdx, depth) => {
+				const emitSubExpr = (exprCode, nestDepth) => {
+					const sub = gateCodeTokens(exprCode, language, nestDepth);
+					for (const st of sub.tokens) tokens.push(st);
+					clean += sub.clean;
+					if (sub.failed) failed = true;
+				};
+				const scanPyStrEndOnly = (startIdx, nestDepth) => {
+					if (nestDepth > 16) return code.length;
 					const qch = code[startIdx];
 					const isT = code.slice(startIdx, startIdx + 3) === qch.repeat(3);
 					const delim = isT ? qch.repeat(3) : qch;
@@ -383,29 +365,236 @@ function gateCodeTokens(code, language = "") {
 					const pfx = (ps === 0 || !/[A-Za-z0-9_]/.test(code[ps - 1])) ? code.slice(ps, startIdx) : "";
 					const fStr = /[fF]/.test(pfx);
 					let j = startIdx + delim.length;
-					if (depth > 16) return { end: code.length, closed: false };
 					while (j < code.length) {
 						const tc = code[j];
 						if (tc === "\\" && j + 1 < code.length && (!fStr || code[j + 1] !== "{")) { j += 2; continue; }
 						if (fStr && tc === "{") {
 							if (code[j + 1] === "{") { j += 2; continue; }
-							j = scanPyExpr(j, depth + 1);
+							j = scanPyExprBounds(j, nestDepth + 1).end;
+							continue;
+						}
+						if (code.slice(j, j + delim.length) === delim) return j + delim.length;
+						if (!isT && (tc === "\n" || tc === "\r")) return j;
+						j++;
+					}
+					return code.length;
+				};
+				const scanPyExprBounds = (braceIdx, nestDepth) => {
+					if (nestDepth > 16) return { exprEnd: code.length, closeIdx: -1, end: code.length, fmtStart: -1 };
+					let j = braceIdx + 1;
+					let eDepth = 1;
+					let pDepth = 0;
+					let fmtStart = -1;
+					let exprEnd = -1;
+					while (j < code.length && eDepth > 0) {
+						const ec = code[j];
+						if (fmtStart < 0) {
+							if (ec === "#") {
+								while (j < code.length && code[j] !== "\n" && code[j] !== "\r") j++;
+								continue;
+							}
+							if (ec === "'" || ec === '"') {
+								j = scanPyStrEndOnly(j, nestDepth + 1);
+								continue;
+							}
+							if (ec === "(" || ec === "[") { pDepth++; j++; continue; }
+							if (ec === ")" || ec === "]") { if (pDepth > 0) pDepth--; j++; continue; }
+							if (ec === "{") { eDepth++; j++; continue; }
+							if (ec === "}") {
+								eDepth--;
+								if (eDepth === 0) return { exprEnd: j, closeIdx: j, end: j + 1, fmtStart: -1 };
+								j++;
+								continue;
+							}
+							if (ec === ":" && eDepth === 1 && pDepth === 0) {
+								exprEnd = j;
+								fmtStart = j;
+								j++;
+								continue;
+							}
+							j++;
+						} else {
+							if (ec === "{") {
+								if (code[j + 1] === "{") { j += 2; continue; }
+								j = scanPyExprBounds(j, nestDepth + 1).end;
+								continue;
+							}
+							if (ec === "}") return { exprEnd, closeIdx: j, end: j + 1, fmtStart };
+							j++;
+						}
+					}
+					return { exprEnd: exprEnd >= 0 ? exprEnd : j, closeIdx: -1, end: j, fmtStart };
+				};
+				const emitFmtSpec = (fmtFrom, fmtTo, nestDepth) => {
+					let seg = fmtFrom;
+					let k = fmtFrom;
+					while (k < fmtTo) {
+						if (code[k] === "{") {
+							if (code[k + 1] === "{") { k += 2; continue; }
+							emitLit(code.slice(seg, k));
+							tokens.push({ type: "punctuation", value: "{" });
+							clean += "{";
+							const b = scanPyExprBounds(k, nestDepth + 1);
+							emitSubExpr(code.slice(k + 1, b.exprEnd), nestDepth + 1);
+							if (b.fmtStart >= 0 && b.closeIdx >= 0) emitFmtSpec(b.fmtStart, b.closeIdx, nestDepth + 1);
+							if (b.closeIdx >= 0) {
+								tokens.push({ type: "punctuation", value: "}" });
+								clean += "}";
+							}
+							k = b.end;
+							seg = k;
+							continue;
+						}
+						k++;
+					}
+					emitLit(code.slice(seg, fmtTo));
+				};
+				const scanPyFStr = (startIdx, nestDepth) => {
+					const qch = code[startIdx];
+					const isT = code.slice(startIdx, startIdx + 3) === qch.repeat(3);
+					const delim = isT ? qch.repeat(3) : qch;
+					let segStart = startIdx;
+					let j = startIdx + delim.length;
+					if (nestDepth > 16) {
+						emitLit(code.slice(startIdx));
+						return { end: code.length, closed: false };
+					}
+					while (j < code.length) {
+						const tc = code[j];
+						if (tc === "\\" && j + 1 < code.length && code[j + 1] !== "{") { j += 2; continue; }
+						if (tc === "{") {
+							if (code[j + 1] === "{") { j += 2; continue; }
+							emitLit(code.slice(segStart, j));
+							tokens.push({ type: "punctuation", value: "{" });
+							clean += "{";
+							const b = scanPyExprBounds(j, nestDepth + 1);
+							emitSubExpr(code.slice(j + 1, b.exprEnd), nestDepth + 1);
+							if (b.fmtStart >= 0 && b.closeIdx >= 0) emitFmtSpec(b.fmtStart, b.closeIdx, nestDepth + 1);
+							if (b.closeIdx >= 0) {
+								tokens.push({ type: "punctuation", value: "}" });
+								clean += "}";
+							} else {
+								failed = true;
+							}
+							j = b.end;
+							segStart = j;
 							continue;
 						}
 						if (code.slice(j, j + delim.length) === delim) {
+							emitLit(code.slice(segStart, j + delim.length));
 							return { end: j + delim.length, closed: true };
 						}
 						if (!isT && (tc === "\n" || tc === "\r")) {
+							emitLit(code.slice(segStart, j));
 							return { end: j, closed: false };
 						}
 						j++;
 					}
+					emitLit(code.slice(segStart));
 					return { end: code.length, closed: false };
 				};
-				const sr = scanPyStr(start, 0);
+				const sr = scanPyFStr(start, depth);
 				i = sr.end;
 				if (!sr.closed) failed = true;
-				const value = code.slice(start, i); tokens.push({ type: "string", value }); clean += value; continue;
+				continue;
+			}
+			if (js && c === "`") {
+				const emitLit = (s) => {
+					if (!s) return;
+					tokens.push({ type: "string", value: s });
+					clean += s;
+				};
+				const skipNestedJsTpl = (tplStart, nestDepth) => {
+					if (nestDepth > 16) return code.length;
+					let k = tplStart + 1;
+					while (k < code.length) {
+						if (code[k] === "\\" && k + 1 < code.length) { k += 2; continue; }
+						if (code[k] === "`") return k + 1;
+						if (code[k] === "$" && code[k + 1] === "{") {
+							k = scanJsTplExprEnd(k + 2, nestDepth + 1).end;
+							continue;
+						}
+						k++;
+					}
+					return code.length;
+				};
+				const scanJsTplExprEnd = (exprStart, nestDepth) => {
+					if (nestDepth > 16) return { exprEnd: code.length, closeIdx: -1, end: code.length };
+					let k = exprStart;
+					let bDepth = 1;
+					while (k < code.length && bDepth > 0) {
+						const ec = code[k];
+						if (ec === "/" && code[k + 1] === "/") {
+							while (k < code.length && code[k] !== "\n" && code[k] !== "\r") k++;
+							continue;
+						}
+						if (ec === "/" && code[k + 1] === "*") {
+							const endC = code.indexOf("*/", k + 2);
+							k = endC < 0 ? code.length : endC + 2;
+							continue;
+						}
+						if (ec === "'" || ec === '"') {
+							const q = ec;
+							k++;
+							while (k < code.length) {
+								if (code[k] === "\\" && k + 1 < code.length) { k += 2; continue; }
+								if (code[k] === q) { k++; break; }
+								if (code[k] === "\n" || code[k] === "\r") break;
+								k++;
+							}
+							continue;
+						}
+						if (ec === "`") {
+							k = skipNestedJsTpl(k, nestDepth + 1);
+							continue;
+						}
+						if (ec === "{") { bDepth++; k++; continue; }
+						if (ec === "}") {
+							bDepth--;
+							if (bDepth === 0) return { exprEnd: k, closeIdx: k, end: k + 1 };
+							k++;
+							continue;
+						}
+						k++;
+					}
+					return { exprEnd: k, closeIdx: -1, end: k };
+				};
+				let segStart = start;
+				let j = start + 1;
+				let closed = false;
+				while (j < code.length) {
+					if (code[j] === "\\" && j + 1 < code.length) { j += 2; continue; }
+					if (code[j] === "`") {
+						emitLit(code.slice(segStart, j + 1));
+						j += 1;
+						closed = true;
+						break;
+					}
+					if (code[j] === "$" && code[j + 1] === "{") {
+						emitLit(code.slice(segStart, j + 2));
+						const b = scanJsTplExprEnd(j + 2, depth + 1);
+						const sub = gateCodeTokens(code.slice(j + 2, b.exprEnd), language, depth + 1);
+						for (const st of sub.tokens) tokens.push(st);
+						clean += sub.clean;
+						if (sub.failed) failed = true;
+						if (b.closeIdx >= 0) {
+							tokens.push({ type: "punctuation", value: "}" });
+							clean += "}";
+						} else {
+							failed = true;
+						}
+						j = b.end;
+						segStart = j;
+						continue;
+					}
+					j++;
+				}
+				if (!closed) {
+					emitLit(code.slice(segStart, j));
+					failed = true;
+				}
+				i = j;
+				continue;
 			}
 			const delimiter = triple ? c.repeat(3) : c;
 			i += delimiter.length;

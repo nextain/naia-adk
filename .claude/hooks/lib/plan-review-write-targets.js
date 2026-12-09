@@ -1790,12 +1790,13 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 	}
 	// 동적 리다이렉션(> $OUT 등) 및 불명확한 dirKnown 상대 리다이렉션 보강
 	for (let i = 0; i < argv.length; i++) {
+		if (Array.isArray(argv.redirOpQuoted) && argv.redirOpQuoted[i]) continue;
 		const tok = String(argv[i] || "");
-		if (/^(?:\d*>>?|\d*&>>?)$/.test(tok) && argv[i + 1]) {
+		if (/^(?:\d*>>|\d*>\|?|\d*<>|\d*&>>?)$/.test(tok) && argv[i + 1]) {
 			const next = String(argv[i + 1]);
-			if (next !== "/dev/null" && !/^&\d+$/.test(next) && (/[$`]/.test(next) || (redirDirKnown === false && !path.isAbsolute(next)))) addRedir(next, true);
-		} else if (/^(?:\d*>>?|\d*&>>?)(?!&\d)(.+)$/.test(tok)) {
-			const rest = tok.replace(/^(?:\d*>>?|\d*&>>?)/, "");
+			if (next !== "/dev/null" && !/^&(?:\d+|-)$/.test(next) && (/[$`]/.test(next) || (redirDirKnown === false && !path.isAbsolute(next)))) addRedir(next, true);
+		} else if (/^(?:\d*>>|\d*>\|?|\d*<>|\d*&>>?)(?!&(?:\d+|-))(.+)$/.test(tok)) {
+			const rest = tok.replace(/^(?:\d*>>|\d*>\|?|\d*<>|\d*&>>?)/, "");
 			if (rest && rest !== "/dev/null" && (/[$`]/.test(rest) || (redirDirKnown === false && !path.isAbsolute(rest)))) addRedir(rest, true);
 		}
 	}

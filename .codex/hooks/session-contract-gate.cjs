@@ -3020,9 +3020,11 @@ function splitShellStatementsDetailed(source) {
 	const statements = [];
 	let current = "";
 	let currentPiped = false;
+	const scopeGroups = [];
+	let groupSeq = 0;
 	const pushCurrent = (nextPiped = false) => {
 		const trimmed = current.trim();
-		const entry = trimmed ? { raw: trimmed, piped: currentPiped, heredocs: [] } : null;
+		const entry = trimmed ? { raw: trimmed, piped: currentPiped, background: false, scope: scopeGroups.join("."), heredocs: [] } : null;
 		if (entry) statements.push(entry);
 		current = "";
 		currentPiped = nextPiped;
@@ -3127,6 +3129,24 @@ function splitShellStatementsDetailed(source) {
 			i += 1;
 			continue;
 		}
+		if (character === "(" && parenStack.length === 0) {
+			if (current.length > 0 && !/[\s;&|(]$/.test(current)) {
+				lastUnescapedRedir = null;
+				parenStack.push("paren");
+				current += character;
+				continue;
+			}
+			lastUnescapedRedir = null;
+			pushCurrent(false);
+			scopeGroups.push(++groupSeq);
+			continue;
+		}
+		if (character === ")" && parenStack.length === 0) {
+			lastUnescapedRedir = null;
+			pushCurrent(false);
+			scopeGroups.pop();
+			continue;
+		}
 		if (character === "(" && parenStack.length > 0) {
 			lastUnescapedRedir = null;
 			parenStack.push("paren");
@@ -3171,7 +3191,8 @@ function splitShellStatementsDetailed(source) {
 				i += 1;
 				continue;
 			}
-			pushCurrent(false);
+			const bgEntry = pushCurrent(false);
+			if (bgEntry) bgEntry.background = true;
 			continue;
 		}
 		if (character === "|") {
@@ -5023,9 +5044,54 @@ function hereStringShellProgram(tokens) {
  */
 function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = [], outState = null) {
 	const results = [];
-	const dirStack = outState?.dirStack ? outState.dirStack.map((d) => [...d]) : [];
-	let currentChdirs = [...inheritedChdirs];
-	for (const stmt of splitShellStatementsDetailed(command)) {
+	const scopeChdirs = new Map([["", [...inheritedChdirs]]]);
+	const scopeDirStacks = new Map([["", outState?.dirStack ? outState.dirStack.map((d) => [...d]) : []]]);
+	const scopePrevChdirs = new Map([["", outState?.prevChdirs ? [...outState.prevChdirs] : null]]);
+	const chdirsForScope = (scope) => {
+		let key = String(scope || "");
+		while (true) {
+			if (scopeChdirs.has(key)) return [...scopeChdirs.get(key)];
+			const dot = key.lastIndexOf(".");
+			if (dot < 0) return [...(scopeChdirs.get("") || [])];
+			key = key.slice(0, dot);
+		}
+	};
+	const prevChdirsForScope = (scope) => {
+		let key = String(scope || "");
+		while (true) {
+			if (scopePrevChdirs.has(key)) {
+				const v = scopePrevChdirs.get(key);
+				return v ? [...v] : null;
+			}
+			const dot = key.lastIndexOf(".");
+			if (dot < 0) {
+				const v = scopePrevChdirs.get("");
+				return v ? [...v] : null;
+			}
+			key = key.slice(0, dot);
+		}
+	};
+	const stackForScope = (scope) => {
+		const sKey = String(scope || "");
+		if (scopeDirStacks.has(sKey)) return scopeDirStacks.get(sKey);
+		let key = sKey;
+		let parentStack = [];
+		while (true) {
+			const dot = key.lastIndexOf(".");
+			if (dot < 0) { parentStack = scopeDirStacks.get("") || []; break; }
+			key = key.slice(0, dot);
+			if (scopeDirStacks.has(key)) { parentStack = scopeDirStacks.get(key); break; }
+		}
+		const copy = parentStack.map((d) => [...d]);
+		scopeDirStacks.set(sKey, copy);
+		return copy;
+	};
+	const stmts = splitShellStatementsDetailed(command);
+	for (let stmtIdx = 0; stmtIdx < stmts.length; stmtIdx += 1) {
+		const stmt = stmts[stmtIdx];
+		const stmtScope = String(stmt.scope || "");
+		const inPipelineOrBg = Boolean(stmt.piped || stmts[stmtIdx + 1]?.piped || stmt.background);
+		const currentChdirs = chdirsForScope(stmtScope);
 		const raw = stmt.raw;
 		const wrapperHeads = [];
 		const localChdirs = [];
@@ -5072,16 +5138,16 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = [], ou
 				results.push(...collectUnwrappedStatements(hereProgram, depth + 1, chdirs));
 			}
 			if (evalBody) {
-				const evalState = { chdirs: [...currentChdirs], dirStack: dirStack.map((d) => [...d]) };
+				const evalState = { chdirs: [...currentChdirs], dirStack: stackForScope(stmtScope).map((d) => [...d]), prevChdirs: prevChdirsForScope(stmtScope) };
 				results.push(...collectUnwrappedStatements(evalBody, depth + 1, chdirs, evalState));
-				if (localChdirs.length === 0) {
-					currentChdirs = evalState.chdirs;
-					dirStack.length = 0;
-					dirStack.push(...evalState.dirStack);
+				if (localChdirs.length === 0 && !inPipelineOrBg) {
+					scopeChdirs.set(stmtScope, evalState.chdirs);
+					scopeDirStacks.set(stmtScope, evalState.dirStack);
+					scopePrevChdirs.set(stmtScope, evalState.prevChdirs);
 				}
 			}
 		}
-		if (tokens.length > 0 && localChdirs.length === 0) {
+		if (tokens.length > 0 && localChdirs.length === 0 && !inPipelineOrBg) {
 			const head = commandHead(tokens[0]);
 			if (head === "cd" || head === "pushd") {
 				let target = null;
@@ -5096,32 +5162,46 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = [], ou
 					break;
 				}
 				if (sawDashTarget) {
-					target = os.homedir();
-				} else if (!target && head === "cd") {
-					target = os.homedir();
-				} else if (target === "~") {
-					target = os.homedir();
-				} else if (target && (target.startsWith("~/") || target.startsWith("~\\"))) {
-					target = path.join(os.homedir(), target.slice(2));
-				} else if (target && target.startsWith("~")) {
-					target = os.homedir();
-				} else if (target && target.includes("$")) {
-					target = os.homedir();
-				}
-				if (target) {
-					if (head === "pushd") dirStack.push([...currentChdirs]);
-					currentChdirs = [...currentChdirs, target];
+					const prev = prevChdirsForScope(stmtScope);
+					if (prev !== null) {
+						if (head === "pushd") stackForScope(stmtScope).push([...currentChdirs]);
+						scopePrevChdirs.set(stmtScope, [...currentChdirs]);
+						scopeChdirs.set(stmtScope, [...prev]);
+					} else {
+						if (head === "pushd") stackForScope(stmtScope).push([...currentChdirs]);
+						scopePrevChdirs.set(stmtScope, [...currentChdirs]);
+						scopeChdirs.set(stmtScope, [...currentChdirs, os.homedir()]);
+					}
+				} else {
+					if (!target && head === "cd") {
+						target = os.homedir();
+					} else if (target === "~") {
+						target = os.homedir();
+					} else if (target && (target.startsWith("~/") || target.startsWith("~\\"))) {
+						target = path.join(os.homedir(), target.slice(2));
+					} else if (target && target.startsWith("~")) {
+						target = os.homedir();
+					} else if (target && target.includes("$")) {
+						target = os.homedir();
+					}
+					if (target) {
+						if (head === "pushd") stackForScope(stmtScope).push([...currentChdirs]);
+						scopePrevChdirs.set(stmtScope, [...currentChdirs]);
+						scopeChdirs.set(stmtScope, [...currentChdirs, target]);
+					}
 				}
 			} else if (head === "popd") {
-				if (dirStack.length > 0) {
-					currentChdirs = dirStack.pop();
+				const st = stackForScope(stmtScope);
+				if (st.length > 0) {
+					scopeChdirs.set(stmtScope, st.pop());
 				}
 			}
 		}
 	}
 	if (outState) {
-		outState.chdirs = currentChdirs;
-		outState.dirStack = dirStack;
+		outState.chdirs = chdirsForScope("");
+		outState.dirStack = stackForScope("").map((d) => [...d]);
+		outState.prevChdirs = prevChdirsForScope("");
 	}
 	return results;
 }

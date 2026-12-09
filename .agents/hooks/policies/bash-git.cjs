@@ -196,12 +196,22 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 	const results = [];
 	const scopeDir = new Map([["", inheritedDir]]);
 	const scopeStack = new Map([["", outState?.dirStack ? [...outState.dirStack] : []]]);
+	const scopePrevDir = new Map([["", outState?.prevDir !== undefined ? outState.prevDir : null]]);
 	const dirForScope = (scope) => {
 		let key = String(scope || "");
 		while (true) {
 			if (scopeDir.has(key)) return scopeDir.get(key);
 			const dot = key.lastIndexOf(".");
 			if (dot < 0) return scopeDir.get("") || "";
+			key = key.slice(0, dot);
+		}
+	};
+	const prevDirForScope = (scope) => {
+		let key = String(scope || "");
+		while (true) {
+			if (scopePrevDir.has(key)) return scopePrevDir.get(key);
+			const dot = key.lastIndexOf(".");
+			if (dot < 0) return scopePrevDir.get("") ?? null;
 			key = key.slice(0, dot);
 		}
 	};
@@ -249,6 +259,7 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 	for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 		const rawClause = clauses[cIdx];
 		const clauseScope = String(rawClause.scope || "");
+		const inPipelineOrBg = Boolean(rawClause.piped || clauses[cIdx + 1]?.piped || rawClause.background);
 		const tokens = gitRelocateLeadingRedirections(gitStripGroupTokens(gitCloneClauseWithQuotes(rawClause, false)));
 		if (!tokens.length) continue;
 		gitUpdateShellRubyEnv(tokens, rubyEnvState);
@@ -264,19 +275,31 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 					results.push(...gitInvocationsSingle(sub, subcommand, depth + 1, cdSubDir, seenSubs, baseCwd));
 				}
 			}
-			let cdTarget = "";
-			for (let k = 1; k < cdToks.length; k++) {
-				const arg = cdToks[k];
-				if (arg === "--") { cdTarget = cdToks[k + 1] || ""; break; }
-				if (arg.startsWith("-") && arg !== "-") continue;
-				cdTarget = arg;
-				break;
-			}
-			if (cdHead === "pushd") {
-				dirStackForScope(clauseScope).push(dirForScope(clauseScope));
-			}
-			if (cdTarget && cdTarget !== "-" && !cdTarget.startsWith("~") && !/[$`]/.test(cdTarget)) {
-				scopeDir.set(clauseScope, joinDir(dirForScope(clauseScope), cdTarget));
+			if (!inPipelineOrBg) {
+				let cdTarget = "";
+				for (let k = 1; k < cdToks.length; k++) {
+					const arg = cdToks[k];
+					if (arg === "--") { cdTarget = cdToks[k + 1] || ""; break; }
+					if (arg.startsWith("-") && arg !== "-") continue;
+					cdTarget = arg;
+					break;
+				}
+				if (cdTarget === "-") {
+					const prev = prevDirForScope(clauseScope);
+					if (prev !== null) {
+						if (cdHead === "pushd") dirStackForScope(clauseScope).push(cdSubDir);
+						scopePrevDir.set(clauseScope, cdSubDir);
+						scopeDir.set(clauseScope, prev);
+					}
+				} else {
+					if (cdHead === "pushd") {
+						dirStackForScope(clauseScope).push(cdSubDir);
+					}
+					if (cdTarget && !cdTarget.startsWith("~") && !/[$`]/.test(cdTarget)) {
+						scopePrevDir.set(clauseScope, cdSubDir);
+						scopeDir.set(clauseScope, joinDir(cdSubDir, cdTarget));
+					}
+				}
 			}
 			continue;
 		}
@@ -288,8 +311,10 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 					results.push(...gitInvocationsSingle(sub, subcommand, depth + 1, cdSubDir, seenSubs, baseCwd));
 				}
 			}
-			const st = dirStackForScope(clauseScope);
-			if (st.length > 0) scopeDir.set(clauseScope, st.pop());
+			if (!inPipelineOrBg) {
+				const st = dirStackForScope(clauseScope);
+				if (st.length > 0) scopeDir.set(clauseScope, st.pop());
+			}
 			continue;
 		}
 		let clauseDir = dirForScope(clauseScope);
@@ -305,11 +330,12 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 				const evalToks = tokens[i + 1] === "--" ? tokens.slice(i + 2) : tokens.slice(i + 1);
 				const evalPayload = evalToks.join(" ");
 				if (evalPayload.trim()) {
-					const evalState = { dir: dirForScope(clauseScope), dirStack: [...dirStackForScope(clauseScope)] };
+					const evalState = { dir: dirForScope(clauseScope), dirStack: [...dirStackForScope(clauseScope)], prevDir: prevDirForScope(clauseScope) };
 					results.push(...gitInvocationsSingleImpl(evalPayload, subcommand, depth + 1, clauseDir, seenSubs, baseCwd, clauseRubyEnv, evalState));
-					if (clauseDir === dirForScope(clauseScope) && !rawClause.piped) {
+					if (clauseDir === dirForScope(clauseScope) && !inPipelineOrBg) {
 						scopeDir.set(clauseScope, evalState.dir);
 						scopeStack.set(clauseScope, evalState.dirStack);
+						scopePrevDir.set(clauseScope, evalState.prevDir);
 					}
 				}
 				break;
@@ -1223,6 +1249,7 @@ function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir =
 	if (outState) {
 		outState.dir = dirForScope("");
 		outState.dirStack = dirStackForScope("");
+		outState.prevDir = prevDirForScope("");
 	}
 	return results;
 }

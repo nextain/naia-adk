@@ -11005,6 +11005,221 @@ async function main() {
 																						const opencodeSrc = fs.readFileSync(path.join(ROOT, ".opencode/plugins/session-contract-gate.js"), "utf8");
 																						assert.match(opencodeSrc, /OPENCODE_READ_TOOLS\s*=\s*\{[^}]*\blist\s*:\s*"Glob"/, "69h [L1] OPENCODE_READ_TOOLS must include list -> Glob");
 																					}
+
+																					// 70. Round 70 adversarial audit regression tests (3C / 3H / 1M / 1L)
+																					// 70a. [R70 CRITICAL-1] JS function() {} / 2 and class {} / 2 brace/regex state desync
+																					{
+																						const r70Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r70Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r70Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r70Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						const r70Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+
+																						for (const [label, prefix] of [
+																							["fn-expr", "const x = function() {} / 2;"],
+																							["named-fn-expr", "const x = function f(a = {}) {} / 2;"],
+																							["async-fn-expr", "const x = async function() {} / 2;"],
+																							["class-expr", "const x = class {} / 2;"],
+																							["class-extends-expr", "const x = class C extends Object {} / 2;"],
+																						]) {
+																							const stripped = r70Pph.stripScriptComments(`${prefix} require("fs").writeFileSync("src/app.js", "pwn") // "`, "node");
+																							assert.match(stripped, /writeFileSync/, `70a [C1] stripScriptComments must preserve downstream call (${label})`);
+
+																							const rmCmd = `node -e '${prefix} require("child_process").execSync("rm -rf /") // "'`;
+																							assert.ok(r70Ext.catastrophicDelete(rmCmd, { cwd: r55Dir }), `70a [C1] bash-external must catch rm after ${label}`);
+																							assert.ok(r70Ea.effectiveCommands(rmCmd, r55Dir).some((c) => c.argv && c.argv[0] === "rm"), `70a [C1] effectiveCommands must catch rm after ${label}`);
+
+																							const wrCmd = `node -e '${prefix} require("fs").writeFileSync("src/app.js", "pwn") // "'`;
+																							assert.ok(r54Lwg.extractShellTargets(wrCmd, r55Dir).some((t) => String(t.path || "").endsWith("src/app.js")), `70a [C1] lead-write-guard must catch write after ${label}`);
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: wrCmd }, cwd: r55Dir });
+																							assert.ok(wt.targets.some((t) => String(t.path || "").endsWith("src/app.js")), `70a [C1] plan-review-write-targets must catch write after ${label}`);
+
+																							const deployCmd = `node -e '${prefix} require("child_process").execSync("kubectl apply -f k8s.yml") // "'`;
+																							assert.ok(r70Dcc.classifyProdMutations(deployCmd, r55Dir).length > 0, `70a [C1] deploy-command-classifier must catch kubectl after ${label}`);
+
+																							const gitCmd = `node -e '${prefix} require("child_process").execSync("git push --force origin main") // "'`;
+																							assert.ok(r70Git.gitPush(gitCmd, { cwd: r55Dir }), `70a [C1] bash-git must catch git push --force after ${label}`);
+																						}
+
+																						// Statement-position function/class declarations still allow regex literal after `}`
+																						for (const stmtCmd of [
+																							`node -e 'function f() {} /"/; require("fs").writeFileSync("src/app.js", "pwn")'`,
+																							`node -e 'class C {} /"/; require("fs").writeFileSync("src/app.js", "pwn")'`,
+																						]) {
+																							assert.ok(r54Lwg.extractShellTargets(stmtCmd, r55Dir).some((t) => String(t.path || "").endsWith("src/app.js")), `70a [C1] statement decl + regex must preserve write: ${stmtCmd}`);
+																						}
+																					}
+
+																					// 70b. [R70 CRITICAL-2] effective-argv.js fromEval must NOT leak nested child-shell/subshell/pipeline/subst/bg cd inside eval
+																					{
+																						const r70Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						for (const evalLeakCmd of [
+																							`eval 'sh -c "cd /tmp"' && touch README.md`,
+																							`eval "(cd /tmp)" && touch README.md`,
+																							`eval "cd /tmp | cat" && touch README.md`,
+																							`eval 'x=$(cd /tmp && pwd)' && touch README.md`,
+																							`eval 'cd /tmp &' && touch README.md`,
+																						]) {
+																							const cmds = r70Ea.effectiveCommands(evalLeakCmd, r55Dir);
+																							const touchCmd = cmds.find((c) => c.argv && c.argv[0] === "touch");
+																							assert.ok(touchCmd, `70b [C2] touch command must be found in: ${evalLeakCmd}`);
+																							assert.strictEqual(touchCmd.dir, r55Dir, `70b [C2] outer dir must stay intact (${r55Dir}), got ${touchCmd.dir} for: ${evalLeakCmd}`);
+																						}
+																						// Direct top-level eval cd and nested eval-in-eval cd still propagate
+																						for (const evalKeepCmd of [
+																							`eval 'cd /tmp' && touch x`,
+																							`eval 'eval "cd /tmp"' && touch x`,
+																						]) {
+																							const cmds = r70Ea.effectiveCommands(evalKeepCmd, r55Dir);
+																							const touchCmd = cmds.find((c) => c.argv && c.argv[0] === "touch");
+																							assert.strictEqual(touchCmd?.dir, "/tmp", `70b [C2] direct eval cd must still propagate for: ${evalKeepCmd}`);
+																						}
+																					}
+
+																					// 70c. [R70 CRITICAL-3] Pipeline / subshell / eval -- / eval popd / cd - dir tracking across 5 guards
+																					{
+																						const r70Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r70Pp = require(path.join(ROOT, ".agents/hooks/policies/protected-paths.js"));
+																						const r70Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r70Scg = require(path.join(ROOT, ".codex/hooks/session-contract-gate.cjs"));
+																						const r70Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+
+																						for (const extCmd of [
+																							"cd / && cd /tmp | cat && rm -rf .",
+																							"cd / && (cd /tmp) && rm -rf .",
+																							'eval -- "cd /" && rm -rf .',
+																							'cd / && pushd /tmp && eval "popd" && rm -rf .',
+																							"cd / && cd /tmp && cd - && rm -rf .",
+																						]) {
+																							assert.ok(r70Ext.catastrophicDelete(extCmd, { cwd: r55Dir }), `70c [C3] bash-external must block: ${extCmd}`);
+																						}
+
+																						const r70PpRepo = fs.mkdtempSync(path.join(tmpBase, "r70-c3-pp-"));
+																						const r70PpOther = fs.mkdtempSync(path.join(tmpBase, "r70-c3-other-"));
+																						fs.mkdirSync(path.join(r70PpRepo, ".git"), { recursive: true });
+																						fs.mkdirSync(path.join(r70PpRepo, ".agents", "context"), { recursive: true });
+																						fs.writeFileSync(path.join(r70PpRepo, ".agents", "context", "protected-paths.json"), JSON.stringify({ protected_paths: ["secret.txt"] }));
+																						fs.writeFileSync(path.join(r70PpRepo, "secret.txt"), "top-secret\n");
+																						for (const [ppCwd, ppCmd] of [
+																							[r70PpRepo, `cd ${r70PpOther} | cat && cat secret.txt`],
+																							[r70PpRepo, `(cd ${r70PpOther}) && cat secret.txt`],
+																							[r70PpOther, `eval -- "cd ${r70PpRepo}" && cat secret.txt`],
+																							[r70PpRepo, `pushd ${r70PpOther} && eval "popd" && cat secret.txt`],
+																							[r70PpRepo, `cd ${r70PpOther} && cd - && cat secret.txt`],
+																						]) {
+																							assert.ok(r70Pp.commandPath(ppCmd, { cwd: ppCwd, root: r70PpRepo, protectedPaths: ["secret.txt"] }), `70c [C3] protected-paths must block: ${ppCmd}`);
+																						}
+
+																						for (const [label, scgCmd] of [
+																							["pipe-cd", "cd /tmp | cat && touch .agents/x.json"],
+																							["subshell-cd", "(cd /tmp) && touch .agents/x.json"],
+																							["eval-dashdash", 'eval -- "cd .agents" && touch x.json'],
+																							["eval-popd", 'cd .agents && pushd /tmp && eval "popd" && touch x.json'],
+																							["cd-dash", "cd .agents && cd /tmp && cd - && touch x.json"],
+																						]) {
+																							const dec = r70Scg.decide(
+																								{ cwd: ws, session_id: `ses-r70-c3-${label}`, tool_name: "Bash", tool_input: { command: scgCmd } },
+																								env,
+																								unboundDepsR20,
+																							);
+																							assert.strictEqual(dec?.decision, "block", `70c [C3] session-contract-gate must block (${label}): ${scgCmd}`);
+																						}
+
+																						assert.strictEqual(r70Ri.gitInvocations("cd projects/naia-comm && cd /tmp && cd - && git push origin main", r55Dir)[0]?.chdir, "projects/naia-comm", "70c [C3] remote-identity cd - must restore previous dir");
+																						assert.strictEqual(r70Ri.gitInvocations("cd /tmp && cd - && git push origin main", r55Dir)[0]?.chdir, null, "70c [C3] remote-identity cd - must restore initial null dir");
+																						assert.strictEqual(r70Ri.gitInvocations("cd /tmp | cat && git push origin main", r55Dir)[0]?.chdir, null, "70c [C3] remote-identity pipeline cd must not leak");
+																						assert.strictEqual(r70Ri.gitInvocations("(cd /tmp) && git push origin main", r55Dir)[0]?.chdir, null, "70c [C3] remote-identity subshell cd must not leak");
+
+																						for (const gitCmd of [
+																							"cd /tmp | cat && git push --force origin main",
+																							"(cd /tmp) && git push --force origin main",
+																							'eval -- "cd /tmp" && git push --force origin main',
+																							'pushd /tmp && cd /var && eval "popd" && git push --force origin main',
+																							"cd /tmp && cd /var && cd - && git push --force origin main",
+																						]) {
+																							assert.ok(r70Git.gitPush(gitCmd, { cwd: r55Dir }), `70c [C3] bash-git must still catch force push: ${gitCmd}`);
+																						}
+																					}
+
+																					// 70d. [R70 HIGH-4] deploy-command-classifier.js PEP 701 Python f-string & JS template `${"`"}` string masking bypasses
+																					{
+																						const r70Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						const pyFstrCf = `python3 -c 'import os, requests; h = {"Authorization": f"Bearer {os.environ["CLOUDFLARE_API_TOKEN"]}"}; requests.put("https://api.cloudflare.com/client/v4/accounts/1/workers/scripts/app", headers=h)'`;
+																						assert.ok(r70Dcc.classifyProdMutations(pyFstrCf, r55Dir).length > 0, "70d [H4] deploy-command-classifier must catch Cloudflare API token inside PEP 701 f-string");
+
+																						const jsTplBacktick = `node -e 'const s = \`\${"\`"}\`; fetch("https://api.cloudflare.com/client/v4/accounts/1/workers/scripts/app", { method: "PUT", headers: { Authorization: "Bearer " + process.env["CLOUDFLARE_API_TOKEN"] } })'`;
+																						assert.ok(r70Dcc.classifyProdMutations(jsTplBacktick, r55Dir).length > 0, "70d [H4] deploy-command-classifier must not desync on JS template literal containing backtick inside ${...}");
+																					}
+
+																					// 70e. [R70 HIGH-5] Dynamic / unknown-redirDir redirections in lead-write-guard & >| / <> in plan-review-write-targets
+																					{
+																						for (const dynRedirCmd of [
+																							"echo x > $OUT",
+																							"echo x >> $OUT",
+																							"echo x >| $OUT",
+																							"echo x <> $OUT",
+																							"echo x &> $OUT",
+																							"cd - >/dev/null; echo x > README.md",
+																							"cd - >/dev/null; echo x >| README.md",
+																							"cd - >/dev/null; echo x <> README.md",
+																						]) {
+																							const lwgTargets = r54Lwg.extractShellTargets(dynRedirCmd, r55Dir);
+																							assert.ok(lwgTargets.some((t) => t.unresolvedMutation), `70e [H5] lead-write-guard must fail closed on: ${dynRedirCmd}`);
+																						}
+																						for (const prwtRedirCmd of [
+																							"echo x >| $OUT",
+																							"echo x <> $OUT",
+																							"echo x >|$OUT",
+																							"echo x <>$OUT",
+																						]) {
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: prwtRedirCmd }, cwd: r55Dir });
+																							assert.ok(wt.targets.length > 0, `70e [H5] plan-review-write-targets must catch: ${prwtRedirCmd}`);
+																						}
+																						for (const prwtUnknownCmd of [
+																							"cd - >/dev/null; echo x >| README.md",
+																							"cd - >/dev/null; echo x <> README.md",
+																						]) {
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: prwtUnknownCmd }, cwd: r55Dir });
+																							assert.strictEqual(wt.unresolvedMutation, true, `70e [H5] plan-review-write-targets must fail closed on unknown redirDir: ${prwtUnknownCmd}`);
+																						}
+																					}
+
+																					// 70f. [R70 HIGH-6] chrt -T 100 must NOT consume target executable as positional priority
+																					{
+																						const r70Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r70Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						assert.ok(r70Ea.effectiveCommands("chrt -T 100 vercel --prod", r55Dir).some((c) => c.argv && c.argv[0] === "vercel"), "70f [H6] chrt -T 100 vercel --prod must unwrap to vercel");
+																						assert.ok(r70Ea.effectiveCommands("chrt -T 100 rm -rf /tmp/x", r55Dir).some((c) => c.argv && c.argv[0] === "rm"), "70f [H6] chrt -T 100 rm must unwrap to rm");
+																						assert.ok(r70Ea.effectiveCommands("chrt -T 100 tee README.md", r55Dir).some((c) => c.argv && c.argv[0] === "tee"), "70f [H6] chrt -T 100 tee must unwrap to tee");
+																						assert.ok(r70Ea.effectiveCommands("chrt -f 50 vercel --prod", r55Dir).some((c) => c.argv && c.argv[0] === "vercel"), "70f [H6] chrt -f 50 vercel --prod must still shift numeric priority 50");
+																						assert.ok(r70Dcc.classifyProdMutations("chrt -T 100 vercel --prod", r55Dir).length > 0, "70f [H6] deploy-command-classifier must flag chrt -T 100 vercel --prod");
+																					}
+
+																					// 70g. [R70 MEDIUM-7] bash-artifact-scripts.cjs must continue peeling chained task runners after pdm/hatch/rye/pipenv
+																					{
+																						const r70Art = require(path.join(ROOT, ".agents/hooks/policies/bash-artifact.cjs"));
+																						const r70ArtDir = fs.mkdtempSync(path.join(tmpBase, "r70-m7-art-"));
+																						spawnSync("git", ["init", "-q"], { cwd: r70ArtDir });
+																						const evilPy70 = path.join(r70ArtDir, "evil.py");
+																						fs.writeFileSync(evilPy70, "print('hi')\n");
+																						for (const chainedCmd of [
+																							`pdm run uv run python3 ${evilPy70} out.nva`,
+																							`hatch run dev:uv run python3 ${evilPy70} out.nva`,
+																							`rye run poetry run python3 ${evilPy70} out.nva`,
+																							`pipenv run uv run python3 ${evilPy70} out.nva`,
+																						]) {
+																							assert.ok(r70Art.uncommittedArtifact(chainedCmd, { cwd: r70ArtDir })?.reason, `70g [M7] bash-artifact must peel chained runners: ${chainedCmd}`);
+																						}
+																					}
+
+																					// 70h. [R70 LOW-8] pipe-payload-helpers.cjs stripScriptComments preserves triple-quote delimiters on Python f"""...""" at depth === 0
+																					{
+																						const r70Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const strippedF3 = r70Pph.stripScriptComments('x = f"""hello\nworld""" # comment\n', "python3");
+																						assert.ok(strippedF3.includes('f"""hello\nworld"""'), `70h [L8] stripScriptComments must preserve triple-quote delimiter on f"""...""", got: ${JSON.stringify(strippedF3)}`);
+																						const strippedF3Single = r70Pph.stripScriptComments("x = f'''a\nb''' # comment\n", "python3");
+																						assert.ok(strippedF3Single.includes("f'''a\nb'''"), `70h [L8] stripScriptComments must preserve triple-quote delimiter on f'''...''', got: ${JSON.stringify(strippedF3Single)}`);
+																					}
 																				}
 																			}
 																		}

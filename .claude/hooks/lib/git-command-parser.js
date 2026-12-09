@@ -495,6 +495,9 @@ function shellClauses(command) {
 		if (char === "&" && s[i + 1] === ">") { flushToken(); token = "&"; hasToken = true; tokenEndsWithRawRedir = null; continue; }
 		if (/[;&|()]/.test(char)) {
 			flushClause();
+			if (char === "&" && s[i + 1] !== "&" && (i === 0 || (s[i - 1] !== "&" && s[i - 1] !== "|" && s[i - 1] !== ";")) && clauses.length > 0) {
+				clauses[clauses.length - 1].background = true;
+			}
 			const cTop = caseStack.length ? caseStack[caseStack.length - 1] : null;
 			if (char === ";" && (s[i + 1] === ";" || s[i + 1] === "&")) {
 				if (cTop && cTop.state === "body" && cTop.parenDepth === 0) {
