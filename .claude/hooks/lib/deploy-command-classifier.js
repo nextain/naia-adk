@@ -335,6 +335,78 @@ function gateCodeTokens(code, language = "") {
 		}
 		if (c === '"' || c === "'" || (js && c === "`")) {
 			const triple = !js && code.slice(i, i + 3) === c.repeat(3);
+			let isPyFStr = false;
+			if (!js && (c === '"' || c === "'")) {
+				let ps = start;
+				while (ps > 0 && /[rRbBuUfF]/.test(code[ps - 1]) && start - ps < 2) ps--;
+				const pfx = (ps === 0 || !/[A-Za-z0-9_]/.test(code[ps - 1])) ? code.slice(ps, start) : "";
+				isPyFStr = /[fF]/.test(pfx);
+			}
+			if (!js && isPyFStr) {
+				const scanPyExpr = (braceIdx, depth) => {
+					if (depth > 16) return code.length;
+					let j = braceIdx + 1;
+					let eDepth = 1;
+					let pDepth = 0;
+					let inFmt = false;
+					while (j < code.length && eDepth > 0) {
+						const ec = code[j];
+						if (!inFmt) {
+							if (ec === "#") {
+								while (j < code.length && code[j] !== "\n" && code[j] !== "\r") j++;
+								continue;
+							}
+							if (ec === "'" || ec === '"') {
+								j = scanPyStr(j, depth + 1).end;
+								continue;
+							}
+							if (ec === "(" || ec === "[") { pDepth++; j++; continue; }
+							if (ec === ")" || ec === "]") { if (pDepth > 0) pDepth--; j++; continue; }
+							if (ec === "{") { eDepth++; j++; continue; }
+							if (ec === "}") { eDepth--; j++; if (eDepth === 0) return j; continue; }
+							if (ec === ":" && eDepth === 1 && pDepth === 0 && code[j + 1] !== "=") { inFmt = true; j++; continue; }
+							j++;
+						} else {
+							if (ec === "{") { j = scanPyExpr(j, depth + 1); continue; }
+							if (ec === "}") return j + 1;
+							j++;
+						}
+					}
+					return j;
+				};
+				const scanPyStr = (startIdx, depth) => {
+					const qch = code[startIdx];
+					const isT = code.slice(startIdx, startIdx + 3) === qch.repeat(3);
+					const delim = isT ? qch.repeat(3) : qch;
+					let ps = startIdx;
+					while (ps > 0 && /[rRbBuUfF]/.test(code[ps - 1]) && startIdx - ps < 2) ps--;
+					const pfx = (ps === 0 || !/[A-Za-z0-9_]/.test(code[ps - 1])) ? code.slice(ps, startIdx) : "";
+					const fStr = /[fF]/.test(pfx);
+					let j = startIdx + delim.length;
+					if (depth > 16) return { end: code.length, closed: false };
+					while (j < code.length) {
+						const tc = code[j];
+						if (tc === "\\" && j + 1 < code.length) { j += 2; continue; }
+						if (fStr && tc === "{") {
+							if (code[j + 1] === "{") { j += 2; continue; }
+							j = scanPyExpr(j, depth + 1);
+							continue;
+						}
+						if (code.slice(j, j + delim.length) === delim) {
+							return { end: j + delim.length, closed: true };
+						}
+						if (!isT && (tc === "\n" || tc === "\r")) {
+							return { end: j, closed: false };
+						}
+						j++;
+					}
+					return { end: code.length, closed: false };
+				};
+				const sr = scanPyStr(start, 0);
+				i = sr.end;
+				if (!sr.closed) failed = true;
+				const value = code.slice(start, i); tokens.push({ type: "string", value }); clean += value; continue;
+			}
 			const delimiter = triple ? c.repeat(3) : c;
 			i += delimiter.length;
 			let closed = false;
@@ -3032,7 +3104,7 @@ function classifyBaselineSudo(command, cwd) {
 			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t[0])) { t = t.slice(1); continue; }
 			const w = path.basename(t[0]).toLowerCase();
 			if (!ARGV_WRAPPERS.has(w)) break;
-			if (w === "uv" || w === "uvx" || w === "poetry") {
+			if (w === "uv" || w === "uvx" || w === "poetry" || w === "pipenv" || w === "pdm" || w === "hatch" || w === "rye") {
 				const peeled = peelUvOrPoetryRun(w, t.slice(1));
 				if (!peeled) break;
 				for (const d of peeled.chdirs) baseDir = path.resolve(baseDir || cwd || "/", d);
@@ -3041,12 +3113,18 @@ function classifyBaselineSudo(command, cwd) {
 			}
 			if (w === "sudo" || w === "doas") underSudo = true;
 			let chrtPidMode = false;
+			let tasksetCpuList = false;
+			let tasksetPidMode = false;
 			t = t.slice(1);
 			while (t.length && t[0].startsWith("-")) {
 				const opt = t[0];
 				if (opt === "--") { t = t.slice(1); break; }
 				if (w === "chrt" && (opt === "-p" || opt === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(opt))) {
 					chrtPidMode = true;
+				}
+				if (w === "taskset") {
+					if (opt === "-p" || opt === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(opt)) tasksetPidMode = true;
+					if (opt === "-c" || opt === "--cpu-list" || opt.startsWith("--cpu-list=") || /^-(?!-)[A-Za-z]*c/.test(opt)) tasksetCpuList = true;
 				}
 				const valRe = VALUE_OPTS[w];
 				let isValOpt = !!(valRe && valRe.test(opt));
@@ -3089,6 +3167,10 @@ function classifyBaselineSudo(command, cwd) {
 			if (w === "chrt") {
 				if (chrtPidMode) return;
 				if (t.length) t = t.slice(1);
+			}
+			if (w === "taskset") {
+				if (tasksetPidMode) return;
+				if (!tasksetCpuList && t.length) t = t.slice(1);
 			}
 			if (w === "flock" && t.length) {
 				t = t.slice(1);

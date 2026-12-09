@@ -158,8 +158,31 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 				continue;
 			}
 		}
-		if (t === "(" || t === "{" || t === "!" || t === "command" || t === "builtin" || t === "exec" || t === "if" || t === "then" || t === "elif" || t === "else" || t === "do") {
+		if (t === "(" || t === "{" || t === "!" || t === "builtin" || t === "if" || t === "then" || t === "elif" || t === "else" || t === "do") {
 			idx++;
+			continue;
+		}
+		if (t === "command") {
+			idx++;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if (/^-[p]+$/.test(f)) { idx++; continue; }
+				break;
+			}
+			continue;
+		}
+		if (t === "exec") {
+			idx++;
+			while (idx < tokens.length && tokens[idx].startsWith("-")) {
+				const f = tokens[idx];
+				if (f === "--") { idx++; break; }
+				if (/^-[cl]*a$/.test(f) && idx + 1 < tokens.length) {
+					idx += 2;
+				} else {
+					idx++;
+				}
+			}
 			continue;
 		}
 		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) {
@@ -510,13 +533,13 @@ function skipLeadingCommandWrappers(tokens, startIdx = 0, context = {}) {
 			while (idx < tokens.length && tokens[idx].startsWith("-")) {
 				const f = tokens[idx];
 				if (f === "--") { idx++; break; }
-				if (/^(?:-p|--pid)$/.test(f) && idx + 1 < tokens.length) {
+				if (/^(?:-p|--pid|-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline|-(?!-)[A-Za-z]*[TPD])$/.test(f) && idx + 1 < tokens.length) {
 					idx += 2;
 				} else {
 					idx++;
 				}
 			}
-			if (idx < tokens.length && /^\d+$/.test(tokens[idx])) idx++; // skip priority
+			if (idx < tokens.length && /^-?\d+$/.test(tokens[idx])) idx++; // skip priority
 			continue;
 		}
 		if (base === "daemonize") {

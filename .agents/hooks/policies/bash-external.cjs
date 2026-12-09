@@ -177,11 +177,11 @@ function extractClauseWrapperChdirs(toks) {
 
 function collectAllClauses(command, baseCwd = "") {
 	const out = [];
-	const visitImpl = (src, depth, inheritedChdirs = [], inheritedRubyEnv = null) => {
-		if (!src) return;
+	const visitImpl = (src, depth, inheritedChdirs = [], inheritedRubyEnv = null, sameShellMeta = null) => {
+		if (!src) return inheritedChdirs;
 		if (depth > 4) {
 			out.push(["<depth-exceeded>"]);
-			return;
+			return inheritedChdirs;
 		}
 		const clauses = shellClauses(src);
 		const unwrapBuiltinCd = (list) => {
@@ -243,6 +243,10 @@ function collectAllClauses(command, baseCwd = "") {
 				updateShellRubyEnv(toks, rubyEnvState);
 				toks.depth = depth;
 				toks.scope = clauseScope;
+				if (sameShellMeta && sameShellMeta.evalTopLevel && clauseScope === "") {
+					toks.evalSameShell = true;
+					toks.evalParentScope = sameShellMeta.parentScope;
+				}
 				if (curChdirs.length) toks.inheritedChdirs = [...curChdirs];
 				out.push(toks);
 			}
@@ -272,7 +276,12 @@ function collectAllClauses(command, baseCwd = "") {
 			for (let i = 0; i < toks.length; i++) {
 				const head = path.basename(toks[i]).replace(/\.(?:exe|cmd)$/i, "").toLowerCase();
 				if (head === "eval" && i + 1 < toks.length) {
-					visit(toks.slice(i + 1).join(" "), depth + 1, clauseChdirs);
+					const isTopEval = depth === 0 || Boolean(sameShellMeta && sameShellMeta.evalTopLevel && clauseScope === "");
+					const evalParentScope = (sameShellMeta && sameShellMeta.evalTopLevel && clauseScope === "") ? sameShellMeta.parentScope : clauseScope;
+					const evalChdirs = visitImpl(toks.slice(i + 1).join(" "), depth + 1, clauseChdirs, clauseRubyEnv, isTopEval ? { evalTopLevel: true, parentScope: evalParentScope } : null);
+					if (Array.isArray(evalChdirs)) {
+						scopeChdirs.set(clauseScope, evalChdirs);
+					}
 					break;
 				}
 				if (head === "npx" || head === "bunx" || head === "pnpx" || head === "npm") {
@@ -1180,6 +1189,7 @@ function collectAllClauses(command, baseCwd = "") {
 				}
 			}
 		}
+		return chdirsForScope("");
 	};
 	visitImpl(command, 0, [], null);
 	return out;
@@ -1575,10 +1585,11 @@ function catastrophicDelete(command, data) {
 		}
 		const head = path.basename(tokens[0] || "").toLowerCase();
 		if (head === "echo" || head === "printf") continue;
-		const clauseScope = String(tokens.scope || "");
-		const cdToks = !tokens.depth ? unwrapCd(tokens) : null;
+		const isTopScope = !tokens.depth || Boolean(tokens.evalSameShell);
+		const clauseScope = tokens.evalSameShell ? String(tokens.evalParentScope || "") : String(tokens.scope || "");
+		const cdToks = isTopScope ? unwrapCd(tokens) : null;
 		const cdHead = cdToks ? path.basename(cdToks[0] || "").toLowerCase() : "";
-		if ((cdHead === "cd" || cdHead === "pushd") && !tokens.depth) {
+		if ((cdHead === "cd" || cdHead === "pushd") && isTopScope) {
 			let target = "";
 			for (let k = 1; k < cdToks.length; k++) {
 				if (cdToks[k] === "--") { target = cdToks[k + 1] || ""; break; }
@@ -1591,7 +1602,7 @@ function catastrophicDelete(command, data) {
 			scopeDirs.set(clauseScope, applyDirTarget(curScopeDir, target));
 			continue;
 		}
-		if (cdHead === "popd" && !tokens.depth) {
+		if (cdHead === "popd" && isTopScope) {
 			const st = dirStackForScope(clauseScope);
 			if (st.length > 0) scopeDirs.set(clauseScope, st.pop());
 			continue;
@@ -1605,7 +1616,7 @@ function catastrophicDelete(command, data) {
 		for (const ch of extractClauseWrapperChdirs(tokens)) {
 			effectiveDir = applyDirTarget(effectiveDir, ch);
 		}
-		if (tokens.some((t) => path.basename(String(t || "")).toLowerCase() === "rm")) {
+		if (!tokens.depth && tokens.some((t) => path.basename(String(t || "")).toLowerCase() === "rm")) {
 			rmClauseDirs.push(effectiveDir);
 		}
 		const hit = checkRmTokens(tokens, home, effectiveDir) || checkPwshRemoveItemTokens(tokens, home, effectiveDir);

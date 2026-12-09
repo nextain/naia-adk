@@ -162,7 +162,7 @@ function inlineShellExecutionSingle(statement) {
 	let index = 0;
 	let guard = 0;
 	while (index < tokens.length && guard++ < 16) {
-		const cur = String(tokens[index] || "");
+		const cur = String(tokens[index] || "").replace(/^['"]|['"]$/g, "");
 		if (cur === "(" || cur === "{" || cur === "!" || cur === "then" || cur === "do" || cur === "else" || cur === "elif") {
 			index += 1;
 			continue;
@@ -271,6 +271,30 @@ function inlineShellExecutionSingle(statement) {
 			}
 			continue;
 		}
+		if (base === "uv" || base === "poetry" || base === "pdm" || base === "hatch" || base === "rye" || base === "pipenv") {
+			let k = index + 1;
+			while (k < tokens.length && String(tokens[k] || "").startsWith("-")) {
+				const fl = String(tokens[k] || "");
+				if (fl === "--") { k = tokens.length; break; }
+				if ((/^(?:--directory|--project|--cache-dir|--config-file|--python|-p|--resolution|--link-mode|--python-preference|--python-fetch|--color|--allow-insecure-host|--refresh-package|--reinstall-package|--upgrade-package|-P|--package|-c|--config|--venv|-e|--env|--data-dir|--pyproject|--env-file|--pypi-mirror)$/.test(fl) || (base === "poetry" && fl === "-C")) && k + 1 < tokens.length) { k += 2; continue; }
+				k += 1;
+			}
+			if (k < tokens.length && String(tokens[k] || "").replace(/^['"]|['"]$/g, "") === "run") {
+				index = k + 1;
+				while (index < tokens.length && String(tokens[index] || "").startsWith("-")) {
+					const fl = String(tokens[index] || "");
+					if (fl === "--") { index += 1; break; }
+					if (/^(?:--from|--with|--with-editable|--with-requirements|--constraints|-c|--overrides|--build-constraints|-b|--python|-p|--resolution|--prerelease|--fork-strategy|--exclude-newer|--exclude-newer-package|--index-strategy|--keyring-provider|--link-mode|--directory|--project|--package|-P|--refresh-package|--reinstall-package|--upgrade-package|--no-build-package|--no-binary-package|--cache-dir|--config-file|--env-file|--index-url|-i|--default-index|--index|--extra-index-url|--find-links|-f|--extra|--group|--only-group|--no-group|--config-setting|--config-settings-package|--python-preference|--python-fetch|--color|--allow-insecure-host|-C|--config|--venv|-e|--env|--data-dir|--pyproject|--pypi-mirror)$/.test(fl) && index + 1 < tokens.length) { index += 2; continue; }
+					index += 1;
+				}
+				if (base === "hatch" && index < tokens.length) {
+					const cleaned = String(tokens[index] || "").replace(/^['"]|['"]$/g, "");
+					const hm = cleaned.match(/^[A-Za-z0-9._+-]{2,}:(.+)$/);
+					if (hm && hm[1]) tokens[index] = hm[1];
+				}
+				continue;
+			}
+		}
 		if (base === "env") {
 			index += 1;
 			while (index < tokens.length) {
@@ -323,7 +347,7 @@ function inlineShellExecutionSingle(statement) {
 		break;
 	}
 	if (index >= tokens.length) return false;
-	const head = path.basename(String(tokens[index] || "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
+	const head = path.basename(String(tokens[index] || "").replace(/^['"]|['"]$/g, "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
 	if (!SHELL_INTERPRETERS.has(head)) return false;
 	for (let cursor = index + 1; cursor < tokens.length; cursor += 1) {
 		const rawOpt = String(tokens[cursor] || "");
@@ -439,7 +463,7 @@ function statementHasRgPre(statement) {
 	if (tokens.length === 0) return false;
 	let index = 0;
 	while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index += 1;
-	const head = path.basename(String(tokens[index] || "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
+	const head = path.basename(String(tokens[index] || "").replace(/^['"]|['"]$/g, "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
 	if (head !== "rg") return false;
 	for (let i = index + 1; i < tokens.length; i += 1) {
 		const tok = String(tokens[i] || "").toLowerCase();
@@ -460,7 +484,7 @@ function unsafeGitConfigFlag(statement) {
 	if (tokens.length === 0) return false;
 	let index = 0;
 	while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index += 1;
-	const head = path.basename(String(tokens[index] || "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
+	const head = path.basename(String(tokens[index] || "").replace(/^['"]|['"]$/g, "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
 	if (head !== "git") return false;
 	for (let i = index + 1; i < tokens.length; i += 1) {
 		const tok = String(tokens[i] || "");
@@ -534,7 +558,7 @@ function statementHasMutatingOutputOrGitFlag(statement) {
 		if (/^GIT_EXTERNAL_DIFF=/i.test(tokens[index])) return true;
 		index += 1;
 	}
-	const head = path.basename(String(tokens[index] || "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
+	const head = path.basename(String(tokens[index] || "").replace(/^['"]|['"]$/g, "")).replace(/\.(exe|cmd)$/i, "").toLowerCase();
 	let gitSub = "";
 	for (let i = index + 1; i < tokens.length; i += 1) {
 		const tok = String(tokens[i] || "");
@@ -848,21 +872,26 @@ function pythonInlineCodeCommand(source) {
 				}
 				continue;
 			}
-			if (base === "uv" || base === "poetry") {
+			if (base === "uv" || base === "poetry" || base === "pdm" || base === "hatch" || base === "rye" || base === "pipenv") {
 				let k = i + 1;
 				while (k < tokens.length && String(tokens[k] || "").startsWith("-")) {
 					const fl = String(tokens[k] || "");
 					if (fl === "--") { k = tokens.length; break; }
-					if ((/^(?:--directory|--project|--cache-dir|--config-file|--python|-p|--resolution|--link-mode|--python-preference|--python-fetch|--color|--allow-insecure-host|--refresh-package|--reinstall-package|--upgrade-package|-P|--package)$/.test(fl) || (base === "poetry" && fl === "-C")) && k + 1 < tokens.length) { k += 2; continue; }
+					if ((/^(?:--directory|--project|--cache-dir|--config-file|--python|-p|--resolution|--link-mode|--python-preference|--python-fetch|--color|--allow-insecure-host|--refresh-package|--reinstall-package|--upgrade-package|-P|--package|-c|--config|--venv|-e|--env|--data-dir|--pyproject|--env-file|--pypi-mirror)$/.test(fl) || (base === "poetry" && fl === "-C")) && k + 1 < tokens.length) { k += 2; continue; }
 					k += 1;
 				}
-				if (k < tokens.length && String(tokens[k] || "") === "run") {
+				if (k < tokens.length && String(tokens[k] || "").replace(/^['"]|['"]$/g, "") === "run") {
 					i = k + 1;
 					while (i < tokens.length && String(tokens[i] || "").startsWith("-")) {
 						const fl = String(tokens[i] || "");
 						if (fl === "--") { i += 1; break; }
-						if (/^(?:--from|--with|--with-editable|--with-requirements|--constraints|-c|--overrides|--build-constraints|-b|--python|-p|--resolution|--prerelease|--fork-strategy|--exclude-newer|--exclude-newer-package|--index-strategy|--keyring-provider|--link-mode|--directory|--project|--package|-P|--refresh-package|--reinstall-package|--upgrade-package|--no-build-package|--no-binary-package|--cache-dir|--config-file|--env-file|--index-url|-i|--default-index|--index|--extra-index-url|--find-links|-f|--extra|--group|--only-group|--no-group|--config-setting|--config-settings-package|--python-preference|--python-fetch|--color|--allow-insecure-host|-C)$/.test(fl) && i + 1 < tokens.length) { i += 2; continue; }
+						if (/^(?:--from|--with|--with-editable|--with-requirements|--constraints|-c|--overrides|--build-constraints|-b|--python|-p|--resolution|--prerelease|--fork-strategy|--exclude-newer|--exclude-newer-package|--index-strategy|--keyring-provider|--link-mode|--directory|--project|--package|-P|--refresh-package|--reinstall-package|--upgrade-package|--no-build-package|--no-binary-package|--cache-dir|--config-file|--env-file|--index-url|-i|--default-index|--index|--extra-index-url|--find-links|-f|--extra|--group|--only-group|--no-group|--config-setting|--config-settings-package|--python-preference|--python-fetch|--color|--allow-insecure-host|-C|--config|--venv|-e|--env|--data-dir|--pyproject|--pypi-mirror)$/.test(fl) && i + 1 < tokens.length) { i += 2; continue; }
 						i += 1;
+					}
+					if (base === "hatch" && i < tokens.length) {
+						const cleaned = String(tokens[i] || "").replace(/^['"]|['"]$/g, "");
+						const hm = cleaned.match(/^[A-Za-z0-9._+-]{2,}:(.+)$/);
+						if (hm && hm[1]) tokens[i] = hm[1];
 					}
 					continue;
 				}
