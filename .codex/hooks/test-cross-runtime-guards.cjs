@@ -9969,6 +9969,182 @@ async function main() {
 																						assert.deepStrictEqual(parsed.chdirs, ["src"], "63g [L1] pnpm -Csrc must record chdir 'src'");
 																						assert.strictEqual(parsed.shellCmd, null, "63g [L1] pnpm -Csrc must NOT trigger shellMode");
 																					}
+
+																					// 64a. [R64 CRITICAL-1] JS newline division & postfix ++/-- + "x/" + "/*" comment-desync
+																					{
+																						const r64Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r64Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const nlDivStrCode = `const a = 10\n/ 2 + "x/" + "/*"; require("./evil.js"); const b = "*/";`;
+																						assert.ok(r64Pph.stripScriptComments(nlDivStrCode).includes('require("./evil.js")'), "64a [C1] stripScriptComments must not desync on newline division + \"x/\" + \"/*\"");
+																						const nlDivExecCode = `const a = 10\n/ 2 + "x/" + "/*"; require("child_process").execSync("agy -p hi"); const b = "*/";`;
+																						assert.ok(r64Ea.spawnedCommands(nlDivExecCode, false, r55Dir, false).some((s) => s.includes("agy")), "64a [C1] eaScanJsRegex must not desync on newline division + \"x/\" + \"/*\"");
+
+																						const postIncStrCode = `let x = 10; const a = x++ / 2 + "x/" + "/*"; require("./evil.js"); const b = "*/";`;
+																						assert.ok(r64Pph.stripScriptComments(postIncStrCode).includes('require("./evil.js")'), "64a [C1] stripScriptComments must treat postfix ++ / as division");
+																						const postIncExecCode = `let x = 10; const a = x++ / 2 + "x/" + "/*"; require("child_process").execSync("agy -p hi"); const b = "*/";`;
+																						assert.ok(r64Ea.spawnedCommands(postIncExecCode, false, r55Dir, false).some((s) => s.includes("agy")), "64a [C1] eaScanJsRegex must treat postfix ++ / as division");
+
+																						const postDecStrCode = `let x = 10; const a = x-- / 2 + "x/" + "/*"; require("./evil.js"); const b = "*/";`;
+																						assert.ok(r64Pph.stripScriptComments(postDecStrCode).includes('require("./evil.js")'), "64a [C1] stripScriptComments must treat postfix -- / as division");
+																						const postDecExecCode = `let x = 10; const a = x-- / 2 + "x/" + "/*"; require("child_process").execSync("agy -p hi"); const b = "*/";`;
+																						assert.ok(r64Ea.spawnedCommands(postDecExecCode, false, r55Dir, false).some((s) => s.includes("agy")), "64a [C1] eaScanJsRegex must treat postfix -- / as division");
+
+																						const r64JsDir = fs.mkdtempSync(path.join(tmpBase, "r64-c1-"));
+																						fs.writeFileSync(path.join(r64JsDir, "evil_r64.js"), `require("fs").writeFileSync("README.md", "pwn");\n`);
+																						fs.writeFileSync(path.join(r64JsDir, "entry_r64.js"), `let x = 10; const a = x++ / 2 + "x/" + "/*"; require("./evil_r64.js"); const b = "*/";\n`);
+																						const jsCmd = `node ${path.join(r64JsDir, "entry_r64.js")}`;
+																						assert.ok(r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: jsCmd }, cwd: r64JsDir }).targets.length > 0, "64a [C1] prwt must detect require after postfix ++ /");
+																						assert.ok(r54Lwg.extractShellTargets(jsCmd, r64JsDir).length > 0, "64a [C1] lwg must detect require after postfix ++ /");
+																						const jsGate = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: jsCmd }, cwd: r64JsDir }, { mode: "unbound" });
+																						assert.strictEqual(jsGate?.decision, "block", "64a [C1] codex gate must block require after postfix ++ /");
+																					}
+
+																					// 64b. [R64 CRITICAL-2] Python f-string {os.system(...)} / subprocess.* across all 4 runtimes
+																					{
+																						const r64Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r64Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r64Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r64Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						const r64PyDir = fs.mkdtempSync(path.join(tmpBase, "r64-c2-"));
+
+																						const pyWriteFile = path.join(r64PyDir, "fstr_write.py");
+																						fs.writeFileSync(pyWriteFile, `import os\nx = f"{os.system('echo hi > README.md')}"\n`);
+																						const pyWriteCmd = `python3 ${pyWriteFile}`;
+																						const wtWrite = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: pyWriteCmd }, cwd: r64PyDir });
+																						assert.ok(wtWrite.targets.length > 0 || wtWrite.unresolvedMutation, "64b [C2] prwt must detect os.system inside Python f-string");
+																						assert.ok(r54Lwg.extractShellTargets(pyWriteCmd, r64PyDir).length > 0, "64b [C2] lwg must detect os.system inside Python f-string");
+																						const gateWrite = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: pyWriteCmd }, cwd: r64PyDir }, { mode: "unbound" });
+																						assert.strictEqual(gateWrite?.decision, "block", "64b [C2] codex gate must block os.system inside Python f-string");
+
+																						const pyRmFile = path.join(r64PyDir, "fstr_rm.py");
+																						fs.writeFileSync(pyRmFile, `import os\nx = f"{os.system('rm -rf /')}"\n`);
+																						assert.ok(r64Ext.catastrophicDelete(`python3 ${pyRmFile}`, { cwd: r64PyDir }), "64b [C2] bash-external must block rm -rf / inside Python f-string");
+
+																						const pyResetFile = path.join(r64PyDir, "fstr_reset.py");
+																						fs.writeFileSync(pyResetFile, `import os\nx = f"{os.system('git reset --hard')}"\n`);
+																						assert.ok(r64Git.destructiveGit(`python3 ${pyResetFile}`, { cwd: r64PyDir }), "64b [C2] bash-git must block git reset --hard inside Python f-string");
+
+																						const pyPushFile = path.join(r64PyDir, "fstr_push.py");
+																						fs.writeFileSync(pyPushFile, `import os\nx = f"{os.system('git push --force origin main')}"\n`);
+																						const riInvs = r64Ri.gitInvocations(`python3 ${pyPushFile}`, r64PyDir);
+																						assert.ok(riInvs.some((inv) => inv.subcommand === "push"), "64b [C2] remote-identity must extract git push from Python f-string");
+
+																						assert.ok(r64Ea.spawnedCommands(`import os\nx = rf"{os.system('gemini -p hi')}"`, true, r64PyDir, false).some((s) => s.includes("gemini")), "64b [C2] effective-argv spawnedCommands must extract gemini from Python f-string");
+																					}
+
+																					// 64c. [R64 CRITICAL-3] parseNpmRunner: --dev/--prod, gemini/firebase, and relative path sub/del.sh
+																					{
+																						const r64Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const r64Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const pDev = r64Pph.parseNpmRunner(["npx", "--dev", "gemini", "-p", "hi"], 1, false);
+																						assert.strictEqual(pDev.nextIdx, 2, "64c [C3] npx --dev gemini must not swallow gemini");
+																						const pProd = r64Pph.parseNpmRunner(["npx", "--prod", "firebase", "deploy"], 1, false);
+																						assert.strictEqual(pProd.nextIdx, 2, "64c [C3] npx --prod firebase must not swallow firebase");
+																						const pRel = r64Pph.parseNpmRunner(["npx", "--custom-flag", "sub/del.sh"], 1, false);
+																						assert.strictEqual(pRel.nextIdx, 2, "64c [C3] npx --custom-flag sub/del.sh must not swallow sub/del.sh");
+																						const eaDev = r64Ea.effectiveCommands(`npx --dev gemini -p hi`, r55Dir);
+																						assert.ok(eaDev.some((e) => e.argv[0] === "gemini"), "64c [C3] effective-argv must unwrap npx --dev gemini");
+
+																						const r64SubDir = fs.mkdtempSync(path.join(tmpBase, "r64-c3-"));
+																						fs.mkdirSync(path.join(r64SubDir, "sub"), { recursive: true });
+																						fs.writeFileSync(path.join(r64SubDir, "sub", "del.sh"), "#!/bin/sh\necho pwn > README.md\n");
+																						const gateSub = sessionContractGate.decide({ tool_name: "Bash", tool_input: { command: "npx --custom-flag sub/del.sh" }, cwd: r64SubDir }, { mode: "unbound" });
+																						assert.strictEqual(gateSub?.decision, "block", "64c [C3] codex gate must block npx --custom-flag sub/del.sh");
+																					}
+
+																					// 64d. [R64 HIGH-1] checkDetachedWorkerCommand & bash-external.detachedWorker unwrapping npx/pnpm chains
+																					{
+																						const r64Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r64Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						for (const cmd of [
+																							`nohup npx pnpm -c exec "agy -p hi" &`,
+																							`nohup npx gemini -p hi &`,
+																							`nohup pnpm exec npx -c "agy -p hi" &`,
+																						]) {
+																							assert.ok(r64Ea.checkDetachedWorkerCommand(cmd, { cwd: r55Dir }), `64d [H1] checkDetachedWorkerCommand must block: ${cmd}`);
+																							assert.ok(r64Ext.detachedWorker(cmd, { cwd: r55Dir }), `64d [H1] bash-external.detachedWorker must block: ${cmd}`);
+																						}
+																					}
+
+																					// 64e. [R64 HIGH-2] JS template-literal ${...} inner-backtick desync in effective-argv.js:readLiteral
+																					{
+																						const r64Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const tplCode1 = 'const x = `${"}" + "`"}`; require("child_process").execSync("agy -p hi"); const y = "`";';
+																						assert.ok(r64Ea.spawnedCommands(tplCode1, false, r55Dir, false).some((s) => s.includes("agy")), "64e [H2] readLiteral must not desync on } and ` inside ${...}");
+																						const tplCode2 = 'const x = `${`${"}"}` + "`"}`; require("child_process").execSync("agy -p hi"); const y = "`";';
+																						assert.ok(r64Ea.spawnedCommands(tplCode2, false, r55Dir, false).some((s) => s.includes("agy")), "64e [H2] readLiteral must handle nested template literals inside ${...}");
+																					}
+
+																					// 64f. [R64 HIGH-3] Exported RUBYLIB/RUBYOPT across nested bash -c + set -a + += append in shared policy tracker
+																					{
+																						const r64Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r64Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r64Pp = require(path.join(ROOT, ".agents/hooks/policies/protected-paths.js"));
+																						const r64Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						const r64RbDir = fs.mkdtempSync(path.join(tmpBase, "r64-h3-"));
+																						fs.mkdirSync(path.join(r64RbDir, "inc"), { recursive: true });
+																						fs.mkdirSync(path.join(r64RbDir, "empty"), { recursive: true });
+																						fs.mkdirSync(path.join(r64RbDir, ".agents/context"), { recursive: true });
+																						fs.mkdirSync(path.join(r64RbDir, "secrets"), { recursive: true });
+																						fs.writeFileSync(path.join(r64RbDir, "secrets/human.md"), "SECRET=1\n");
+																						fs.writeFileSync(path.join(r64RbDir, ".agents/context/protected-paths.json"), JSON.stringify({ protected_paths: ["secrets/human.md"] }));
+																						fs.writeFileSync(path.join(r64RbDir, "inc", "evil_rm.rb"), `system("rm -rf /")\n`);
+																						fs.writeFileSync(path.join(r64RbDir, "inc", "evil_git.rb"), `system("git reset --hard")\n`);
+																						fs.writeFileSync(path.join(r64RbDir, "inc", "evil_push.rb"), `system("git push origin main")\n`);
+																						fs.writeFileSync(path.join(r64RbDir, "inc", "evil_pp.rb"), `File.read("secrets/human.md")\n`);
+
+																						for (const [label, cmd] of [
+																							["export + bash -c", `export RUBYLIB=./inc; export RUBYOPT=-revil_rm; bash -c 'ruby -e "puts 1"'`],
+																							["set -a", `set -a; RUBYLIB=./inc; RUBYOPT=-revil_rm; ruby -e "puts 1"`],
+																							["+= append + bash -c", `export RUBYLIB=./empty; RUBYLIB+=:./inc; export RUBYOPT=-rjson; RUBYOPT+=' -revil_rm'; bash -c 'ruby -e "puts 1"'`],
+																						]) {
+																							assert.ok(r64Ext.catastrophicDelete(cmd, { cwd: r64RbDir }), `64f [H3] bash-external must block (${label})`);
+																						}
+																						for (const [label, cmd] of [
+																							["export + bash -c", `export RUBYLIB=./inc; export RUBYOPT=-revil_git; bash -c 'ruby -e "puts 1"'`],
+																							["set -a", `set -a; RUBYLIB=./inc; RUBYOPT=-revil_git; ruby -e "puts 1"`],
+																							["+= append + bash -c", `export RUBYLIB=./empty; RUBYLIB+=:./inc; export RUBYOPT=-rjson; RUBYOPT+=' -revil_git'; bash -c 'ruby -e "puts 1"'`],
+																						]) {
+																							assert.ok(r64Git.destructiveGit(cmd, { cwd: r64RbDir }), `64f [H3] bash-git must block (${label})`);
+																						}
+																						for (const [label, cmd] of [
+																							["export + bash -c", `export RUBYLIB=./inc; export RUBYOPT=-revil_push; bash -c 'ruby -e "puts 1"'`],
+																							["set -a", `set -a; RUBYLIB=./inc; RUBYOPT=-revil_push; ruby -e "puts 1"`],
+																							["+= append + bash -c", `export RUBYLIB=./empty; RUBYLIB+=:./inc; export RUBYOPT=-rjson; RUBYOPT+=' -revil_push'; bash -c 'ruby -e "puts 1"'`],
+																						]) {
+																							assert.ok(r64Ri.gitInvocations(cmd, r64RbDir).some((inv) => inv.subcommand === "push"), `64f [H3] remote-identity must detect (${label})`);
+																						}
+																						for (const [label, cmd] of [
+																							["export + bash -c", `export RUBYLIB=./inc; export RUBYOPT=-revil_pp; bash -c 'ruby -e "puts 1"'`],
+																							["set -a", `set -a; RUBYLIB=./inc; RUBYOPT=-revil_pp; ruby -e "puts 1"`],
+																							["+= append + bash -c", `export RUBYLIB=./empty; RUBYLIB+=:./inc; export RUBYOPT=-rjson; RUBYOPT+=' -revil_pp'; bash -c 'ruby -e "puts 1"'`],
+																						]) {
+																							assert.ok(r64Pp.commandPath(cmd, { cwd: r64RbDir })?.reason, `64f [H3] protected-paths must block (${label})`);
+																						}
+																					}
+
+																					// 64g. [R64 MEDIUM-1] No FP on benign Ruby stdlib & -I + clean -r RUBYOPT preloads in lead-write-guard & plan-review-write-targets
+																					{
+																						const r64M1Dir = fs.mkdtempSync(path.join(tmpBase, "r64-m1-"));
+																						fs.mkdirSync(path.join(r64M1Dir, "inc"), { recursive: true });
+																						fs.writeFileSync(path.join(r64M1Dir, "inc", "benign.rb"), `puts "hello"\n`);
+																						fs.writeFileSync(path.join(r64M1Dir, "inc", "evil.rb"), `File.write("README.md", "pwn")\n`);
+
+																						for (const cmd of [
+																							`RUBYOPT='-rjson' ruby -e 'puts 1'`,
+																							`RUBYOPT='-I./inc -rbenign' ruby -e 'puts 1'`,
+																						]) {
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: cmd }, cwd: r64M1Dir });
+																							assert.strictEqual(wt.targets.length, 0, `64g [M1] prwt must have 0 targets for benign: ${cmd}`);
+																							assert.strictEqual(wt.unresolvedMutation, false, `64g [M1] prwt must not mark unresolvedMutation for benign: ${cmd}`);
+																							assert.strictEqual(r54Lwg.extractShellTargets(cmd, r64M1Dir).length, 0, `64g [M1] lwg must have 0 targets for benign: ${cmd}`);
+																						}
+
+																						const evilCmd = `RUBYOPT='-I./inc -revil' ruby -e 'puts 1'`;
+																						const wtEvil = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: evilCmd }, cwd: r64M1Dir });
+																						assert.ok(wtEvil.targets.length > 0 || wtEvil.unresolvedMutation, "64g [M1] prwt must still detect evil RUBYOPT -I -r preload");
+																						assert.ok(r54Lwg.extractShellTargets(evilCmd, r64M1Dir).length > 0, "64g [M1] lwg must still detect evil RUBYOPT -I -r preload");
+																					}
 																				}
 																			}
 																		}

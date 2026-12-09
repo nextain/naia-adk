@@ -478,8 +478,10 @@ const {
 	extractFilterFileOperands,
 	parsePnpmYarnRunner,
 	createShellRubyEnvState,
+	deriveChildRubyEnvState,
 	updateShellRubyEnv,
 	resolveClauseRubyEnv,
+	extractPythonFStringExprs,
 } = require("./pipe-payload-helpers.cjs");
 
 function extractPipeProducerPayload(tokens, baseDir = null, incomingPipe = null) {
@@ -544,12 +546,16 @@ const UV_RUN_VAL_OPTS = new Set([
 ]);
 const POETRY_VAL_OPTS = new Set(["-C", "--directory", "-P", "--project"]);
 
-function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, baseCwd = null) {
+function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, baseCwd = null, inheritedRubyEnv = null) {
+	return collectClausesWithChdirImpl(command, inheritedChdir, depth, baseCwd, inheritedRubyEnv);
+}
+
+function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, baseCwd = null, inheritedRubyEnv = null) {
 	if (depth > 4) return [{ tokens: [], chdir: inheritedChdir, depthExceeded: true }];
 	const out = [];
 	const chdirStack = [];
 	let currentChdir = inheritedChdir;
-	const rubyEnvState = createShellRubyEnvState();
+	const rubyEnvState = createShellRubyEnvState(inheritedRubyEnv);
 	const detailed = shellClausesDetailed(command);
 	let pendingPipePayload = null;
 	const quoteShell = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
@@ -565,6 +571,8 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 			continue;
 		}
 		updateShellRubyEnv(tokens, rubyEnvState);
+		const clauseRubyEnv = deriveChildRubyEnvState(tokens, tokens.length, rubyEnvState);
+		const collectClausesWithChdir = (cmd, ch, d, cwd) => collectClausesWithChdirImpl(cmd, ch, d, cwd, clauseRubyEnv);
 		if (tokens[0] === "cd" || tokens[0] === "pushd") {
 			let target = null;
 			for (let k = 1; k < tokens.length; k++) {
@@ -2131,11 +2139,17 @@ function extractScriptHeredocCommands(body, opts = {}) {
 	const lang = (opts && opts.lang) || "unknown";
 	const raw = String(body || "");
 	const isRuby = lang === "ruby" || lang === "unknown";
+	const isPython = lang === "python" || lang === "py" || lang === "unknown";
 	const isHashCommentLang = lang !== "js";
 	const stripJsComments = lang === "js" || lang === "unknown";
 	const chunks = [raw];
 	if (isRuby) {
 		for (const expr of extractRubyInterpolations(raw)) {
+			if (expr) chunks.push(expr);
+		}
+	}
+	if (isPython) {
+		for (const expr of extractPythonFStringExprs(raw)) {
 			if (expr) chunks.push(expr);
 		}
 	}

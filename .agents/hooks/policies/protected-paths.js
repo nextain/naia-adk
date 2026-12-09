@@ -597,6 +597,7 @@ const {
 	parseNpmRunner,
 	parsePnpmYarnRunner,
 	createShellRubyEnvState,
+	deriveChildRubyEnvState,
 	updateShellRubyEnv,
 	resolveClauseRubyEnv,
 	unescapePrintfText,
@@ -731,15 +732,21 @@ function matchesEntry(token, cwd, root, entry) {
 }
 
 /** → first protected entry the command touches, or null. cwd follows `cd` across segments. */
-function scanCommand(command, cwd, root, list, depth) {
+function scanCommand(command, cwd, root, list, depth, inheritedRubyEnv = null) {
+	return scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv);
+}
+
+function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = null) {
 	if (depth > 4) return list.length > 0 ? "<nesting-depth-exceeded>" : null;
 	let here = cwd;
 	const dirStack = [];
-	const rubyEnvState = createShellRubyEnvState();
+	const rubyEnvState = createShellRubyEnvState(inheritedRubyEnv);
 	const segments = shellTokens(command);
 	for (let segIdx = 0; segIdx < segments.length; segIdx++) {
 		const tokens = relocateRedirections(segments[segIdx]);
 		updateShellRubyEnv(tokens, rubyEnvState);
+		const segRubyEnv = deriveChildRubyEnvState(tokens, tokens.length, rubyEnvState);
+		const scanCommand = (cmd, c, r, l, d) => scanCommandImpl(cmd, c, r, l, d, segRubyEnv);
 		if (tokens[0] === "cd" || tokens[0] === "pushd") {
 			let cdIdx = 1;
 			while (cdIdx < tokens.length && (tokens[cdIdx] === "-P" || tokens[cdIdx] === "-L" || tokens[cdIdx] === "--")) {

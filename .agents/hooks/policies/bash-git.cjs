@@ -152,10 +152,12 @@ const {
 	parseNpmRunner: gitParseNpmRunner,
 	parsePnpmYarnRunner: gitParsePnpmYarnRunner,
 	createShellRubyEnvState: gitCreateShellRubyEnvState,
+	deriveChildRubyEnvState: gitDeriveChildRubyEnvState,
 	updateShellRubyEnv: gitUpdateShellRubyEnv,
 	resolveClauseRubyEnv: gitResolveClauseRubyEnv,
 	readPreloadScriptBody: gitReadPreloadScriptBody,
 	extractRubyInterpolations: gitExtractRubyInterpolations,
+	extractPythonFStringExprs: gitExtractPythonFStringExprs,
 	stripScriptComments: gitStripScriptComments,
 	unescapePrintfText: gitUnescapePrintfText,
 	formatPrintfPayload: gitFormatPrintfPayload,
@@ -174,7 +176,11 @@ function gitShellQuoteTok(t) {
 	return /^[A-Za-z0-9_@%+=:,./-]+$/.test(t) ? t : `'${String(t).replace(/'/g, `'\\''`)}'`;
 }
 
-function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "", seenSubs = null, baseCwd = "") {
+function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "", seenSubs = null, baseCwd = "", inheritedRubyEnv = null) {
+	return gitInvocationsSingleImpl(command, subcommand, depth, inheritedDir, seenSubs, baseCwd, inheritedRubyEnv);
+}
+
+function gitInvocationsSingleImpl(command, subcommand, depth = 0, inheritedDir = "", seenSubs = null, baseCwd = "", inheritedRubyEnv = null) {
 	if (!command) return [];
 	if (depth > 4) return [{ args: [], dir: inheritedDir, gitDir: "", workTree: "", depthExceeded: true }];
 	const optionWithValue = new Set([
@@ -198,13 +204,15 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 	};
 
 	const clauses = shellClauses(command);
-	const rubyEnvState = gitCreateShellRubyEnvState();
+	const rubyEnvState = gitCreateShellRubyEnvState(inheritedRubyEnv);
 	for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 		const rawClause = clauses[cIdx];
 		const clauseScope = String(rawClause.scope || "");
 		const tokens = gitRelocateLeadingRedirections(gitStripGroupTokens(gitCloneClauseWithQuotes(rawClause, false)));
 		if (!tokens.length) continue;
 		gitUpdateShellRubyEnv(tokens, rubyEnvState);
+		const clauseRubyEnv = gitDeriveChildRubyEnvState(tokens, tokens.length, rubyEnvState);
+		const gitInvocationsSingle = (cmd, sub, d, dir, seen, cwd) => gitInvocationsSingleImpl(cmd, sub, d, dir, seen, cwd, clauseRubyEnv);
 		if (tokens[0] === "cd" || tokens[0] === "pushd") {
 			const cdSubDir = dirForScope(clauseScope);
 			if (Array.isArray(rawClause.subs) && rawClause.subs.length > 0) {
@@ -1017,12 +1025,18 @@ function gitInvocationsSingle(command, subcommand, depth = 0, inheritedDir = "",
 				}
 				const isHashCommentLang = /^(?:py(?:thon|py)?|ruby|perl|php)/i.test(head);
 				const isRubyScript = /^ruby(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head);
+				const isPythonScript = /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head);
 				const allPayloads = [];
 				for (const rawCode of scriptPayloads) {
 					if (!rawCode) continue;
 					allPayloads.push(rawCode);
 					if (isRubyScript) {
 						for (const expr of gitExtractRubyInterpolations(rawCode)) {
+							if (expr) allPayloads.push(expr);
+						}
+					}
+					if (isPythonScript) {
+						for (const expr of gitExtractPythonFStringExprs(rawCode)) {
 							if (expr) allPayloads.push(expr);
 						}
 					}

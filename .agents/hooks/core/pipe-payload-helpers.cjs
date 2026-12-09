@@ -1163,7 +1163,7 @@ const NPM_KNOWN_BOOL_FLAGS = new Set([
 	"--strict-ssl", "--update-notifier", "--usage", "--all", "-a", "--bun",
 	"--prefer-dedupe", "--global-style", "--legacy-bundling", "--bin-links",
 	"--rebuild-bundle", "--read-only", "--engine-strict", "--frozen-lockfile",
-	"--production", "--ignore-existing",
+	"--production", "--prod", "--dev", "--optional", "--peer", "--ignore-existing",
 	"--help", "-h", "--version", "-v", "-d", "-dd", "-ddd",
 ]);
 
@@ -1171,6 +1171,7 @@ const NPM_KNOWN_VALUE_FLAGS = new Set([
 	"-w", "-p", "-F", "-C",
 	"--package", "--workspace", "--prefix", "--cache", "--userconfig", "--globalconfig",
 	"--registry", "--tag", "--loglevel", "--shell", "--script-shell", "--omit", "--include",
+	"--only", "--also",
 	"--scope", "--otp", "--location", "--cpu", "--os", "--libc", "--fetch-retries",
 	"--fetch-timeout", "--maxsockets", "--network-timeout", "--proxy", "--https-proxy",
 	"--noproxy", "--ca", "--cafile", "--cert", "--key", "--local-address", "--umask",
@@ -1180,7 +1181,7 @@ const NPM_KNOWN_VALUE_FLAGS = new Set([
 ]);
 
 const NPM_INTERP_HEAD_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i;
-const NPM_NON_VALUE_HEAD_RE = /^(?:x|py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?|bash|sh|zsh|dash|ksh|fish|ash|pwsh|powershell|git|env|sudo|su|doas|npx|npm|pnpm|pnpx|yarn|bunx|uv|uvx|poetry|pipenv|exec|command|nohup|timeout|nice|xargs|find|rm|mv|cp|chmod|chown|curl|wget|ssh|scp|rsync|tar|sed|awk|tee|dd|ln|mkdir|touch|cat|echo|printf|agy|claude|codex|opencode|pi|muse|gh|kubectl|gcloud|az|aws|vercel|wrangler|fly|flyctl|terraform|docker|podman|helm|railway|supabase|pulumi|serverless|sls|systemctl|service|crontab|at|batch)(?:\.exe)?$/i;
+const NPM_NON_VALUE_HEAD_RE = /^(?:x|py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?|bash|sh|zsh|dash|ksh|fish|ash|pwsh|powershell|git|env|sudo|su|doas|npx|npm|pnpm|pnpx|yarn|bunx|uv|uvx|pip|pipx|poetry|pipenv|cargo|go|make|just|ansible|ansible-playbook|exec|command|nohup|timeout|nice|xargs|find|rm|mv|cp|chmod|chown|curl|wget|ssh|ssh-keygen|scp|rsync|tar|sed|awk|tee|dd|ln|mkdir|touch|cat|echo|printf|agy|claude|codex|opencode|pi|muse|gemini|gh|kubectl|gcloud|az|aws|vercel|wrangler|fly|flyctl|firebase|netlify|heroku|render|terraform|docker|podman|helm|railway|supabase|pulumi|serverless|sls|systemctl|service|crontab|at|batch)(?:\.exe)?$/i;
 
 function isNpmValueFlag(tok, nextTok) {
 	if (nextTok === undefined) return false;
@@ -1191,7 +1192,7 @@ function isNpmValueFlag(tok, nextTok) {
 		if (NPM_KNOWN_BOOL_FLAGS.has(tok) || tok.startsWith("--no-")) return false;
 		if (nextStr.startsWith("-")) return false;
 		if (NPM_KNOWN_VALUE_FLAGS.has(tok)) return true;
-		if (/^\.{0,2}\//.test(nextStr)) return false;
+		if (nextStr.includes("/") || nextStr.includes("\\")) return false;
 		const nextBase = path.basename(nextStr).toLowerCase();
 		if (NPM_NON_VALUE_HEAD_RE.test(nextBase)) return false;
 		return true;
@@ -1521,12 +1522,33 @@ function skipRubyCharOrGlobal(src, idx) {
 	return -1;
 }
 
-function canStartJsRegex(prevText) {
+function classifyJsRegexPrev(prevText) {
 	const raw = String(prevText || "");
 	const t = raw.replace(/[ \t\f\v]+$/, "");
-	if (!t) return true;
-	if (/[\n\r]$/.test(t)) return true;
-	if (/[=([{},;:!&|?+\-*%^~<>]$/.test(t)) return true;
+	if (!t) return "yes";
+	if (/[\n\r]$/.test(t)) {
+		const before = t.trimEnd();
+		if (!before) return "yes";
+		if (/(?:\+\+|--)$/.test(before)) return "nl_after_expr";
+		if (/[=([{},;:!&|?+\-*%^~<>]$/.test(before)) return "yes";
+		if (/(?:^|[^A-Za-z0-9_$])(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/.test(before)) return "yes";
+		if (before.endsWith(")")) {
+			let depth = 0;
+			let i = before.length - 1;
+			for (; i >= 0; i--) {
+				if (before[i] === ")") depth++;
+				else if (before[i] === "(") {
+					if (--depth === 0) break;
+				}
+			}
+			if (depth === 0 && i > 0 && /(?:^|[^A-Za-z0-9_$])(?:if|while|for|with)$/.test(before.slice(0, i).trimEnd())) {
+				return "yes";
+			}
+		}
+		return "nl_after_expr";
+	}
+	if (/(?:\+\+|--)$/.test(t)) return "no";
+	if (/[=([{},;:!&|?+\-*%^~<>]$/.test(t)) return "yes";
 	if (/\)$/.test(t)) {
 		let depth = 0;
 		let i = t.length - 1;
@@ -1538,25 +1560,34 @@ function canStartJsRegex(prevText) {
 		}
 		if (depth === 0 && i > 0) {
 			const beforeParen = t.slice(0, i).trimEnd();
-			if (/(?:^|[^A-Za-z0-9_$])(?:if|while|for|with)$/.test(beforeParen)) return true;
+			if (/(?:^|[^A-Za-z0-9_$])(?:if|while|for|with)$/.test(beforeParen)) return "yes";
 		}
-		return false;
+		return "no";
 	}
-	return /(?:^|[^A-Za-z0-9_$])(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default)$/.test(t);
+	return /(?:^|[^A-Za-z0-9_$])(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default)$/.test(t) ? "yes" : "no";
+}
+
+function canStartJsRegex(prevText) {
+	return classifyJsRegexPrev(prevText) !== "no";
 }
 
 function scanJsRegexLiteral(src, idx, prevText) {
 	if (src[idx] !== "/") return -1;
 	const next = src[idx + 1];
 	if (!next || next === "/" || next === "*" || next === "\n" || next === "\r") return -1;
-	if (!canStartJsRegex(prevText)) return -1;
+	const prevKind = classifyJsRegexPrev(prevText);
+	if (prevKind === "no") return -1;
+	const nlAfterExpr = prevKind === "nl_after_expr";
+	if (nlAfterExpr && (next === " " || next === "\t")) return -1;
 	let inClass = false;
 	for (let j = idx + 1; j < src.length; j++) {
 		const ch = src[j];
 		if (ch === "\n" || ch === "\r") return -1;
 		if (ch === "\\" && j + 1 < src.length && src[j + 1] !== "\n" && src[j + 1] !== "\r") { j++; continue; }
+		if (nlAfterExpr && (ch === '"' || ch === "'" || ch === "`")) return -1;
 		if (ch === "[" && !inClass) { inClass = true; continue; }
 		if (ch === "]" && inClass) { inClass = false; continue; }
+		if (nlAfterExpr && !inClass && (ch === ";" || ch === "(" || ch === "+" || ch === "-" || ch === "*" || ch === ",")) return -1;
 		if (ch === "/" && !inClass) {
 			while (j + 1 < src.length && /[a-z]/i.test(src[j + 1])) j++;
 			return j;
@@ -1899,26 +1930,208 @@ function parseRubyOptFlags(rawVal) {
 	return { includeDirs, reqArgs };
 }
 
-function createShellRubyEnvState() {
-	return {
-		local: { RUBYLIB: "", RUBYOPT: "" },
-		exported: { RUBYLIB: "", RUBYOPT: "" },
-		exportedKeys: new Set(),
+function extractPythonFStringExprs(code, depth = 0) {
+	if (depth > 5) return [];
+	const src = String(code || "");
+	const found = [];
+	const scanFString = (startQuoteIdx) => {
+		const q = src[startQuoteIdx];
+		const isTriple = src.slice(startQuoteIdx, startQuoteIdx + 3) === q.repeat(3);
+		const delim = isTriple ? q.repeat(3) : q;
+		let j = startQuoteIdx + delim.length;
+		for (; j < src.length; j++) {
+			const c = src[j];
+			if (c === "\\" && j + 1 < src.length && (src[j + 1] === "\\" || src[j + 1] === "'" || src[j + 1] === '"')) { j++; continue; }
+			if (isTriple ? src.slice(j, j + 3) === delim : c === delim) {
+				return isTriple ? j + 2 : j;
+			}
+			if (c === "{") {
+				if (src[j + 1] === "{") { j++; continue; }
+				const exprStart = j + 1;
+				let bDepth = 1;
+				let k = exprStart;
+				let innerQ = "";
+				for (; k < src.length && bDepth > 0; k++) {
+					const kc = src[k];
+					if (innerQ) {
+						if (innerQ.length === 3) {
+							if (kc === "\\" && k + 1 < src.length) { k++; continue; }
+							if (src.slice(k, k + 3) === innerQ) { k += 2; innerQ = ""; }
+							continue;
+						}
+						if (kc === "\\" && k + 1 < src.length) { k++; continue; }
+						if (kc === innerQ) innerQ = "";
+						continue;
+					}
+					if (kc === "#") {
+						while (k + 1 < src.length && src[k + 1] !== "\n" && src[k + 1] !== "\r") k++;
+						continue;
+					}
+					if ((kc === "'" || kc === '"') && src.slice(k, k + 3) === kc.repeat(3)) {
+						innerQ = kc.repeat(3);
+						k += 2;
+						continue;
+					}
+					if (kc === "'" || kc === '"') { innerQ = kc; continue; }
+					if (kc === "{") bDepth++;
+					else if (kc === "}") bDepth--;
+				}
+				const exprEnd = bDepth === 0 ? k - 1 : k;
+				const expr = src.slice(exprStart, exprEnd);
+				if (expr) {
+					found.push(expr);
+					found.push(...extractPythonFStringExprs(expr, depth + 1));
+				}
+				j = k - 1;
+				continue;
+			}
+			if (c === "}" && src[j + 1] === "}") { j++; continue; }
+		}
+		return src.length - 1;
 	};
+	for (let i = 0; i < src.length; i++) {
+		const ch = src[i];
+		if (ch === "#") {
+			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
+			continue;
+		}
+		if ((i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1])) && (ch === "f" || ch === "F" || ch === "r" || ch === "R")) {
+			let qPos = -1;
+			if ((ch === "f" || ch === "F") && (src[i + 1] === "'" || src[i + 1] === '"')) {
+				qPos = i + 1;
+			} else if (
+				((ch === "f" || ch === "F") && (src[i + 1] === "r" || src[i + 1] === "R"))
+				|| ((ch === "r" || ch === "R") && (src[i + 1] === "f" || src[i + 1] === "F"))
+			) {
+				if (src[i + 2] === "'" || src[i + 2] === '"') qPos = i + 2;
+			}
+			if (qPos >= 0) {
+				i = scanFString(qPos);
+				continue;
+			}
+		}
+		if ((ch === "'" || ch === '"') && src.slice(i, i + 3) === ch.repeat(3)) {
+			const delim = ch.repeat(3);
+			i += 3;
+			for (; i < src.length; i++) {
+				if (src[i] === "\\" && i + 1 < src.length) { i++; continue; }
+				if (src.slice(i, i + 3) === delim) { i += 2; break; }
+			}
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			const q = ch;
+			for (i++; i < src.length; i++) {
+				if (src[i] === "\\" && i + 1 < src.length) { i++; continue; }
+				if (src[i] === q) break;
+			}
+			continue;
+		}
+	}
+	return found;
+}
+
+function createShellRubyEnvState(inheritedState = null) {
+	const exported = {
+		RUBYLIB: (inheritedState && inheritedState.exported && inheritedState.exported.RUBYLIB) || "",
+		RUBYOPT: (inheritedState && inheritedState.exported && inheritedState.exported.RUBYOPT) || "",
+	};
+	const exportedKeys = new Set();
+	if (inheritedState && inheritedState.exportedKeys) {
+		for (const k of inheritedState.exportedKeys) exportedKeys.add(k);
+	}
+	if (exported.RUBYLIB) exportedKeys.add("RUBYLIB");
+	if (exported.RUBYOPT) exportedKeys.add("RUBYOPT");
+	return {
+		local: { RUBYLIB: exported.RUBYLIB, RUBYOPT: exported.RUBYOPT },
+		exported,
+		exportedKeys,
+		allExport: false,
+	};
+}
+
+function deriveChildRubyEnvState(tokens, limitIdx, state) {
+	const child = createShellRubyEnvState(state);
+	const lim = Math.min(typeof limitIdx === "number" ? limitIdx : (Array.isArray(tokens) ? tokens.length : 0), Array.isArray(tokens) ? tokens.length : 0);
+	let inEnv = false;
+	for (let m = 0; m < lim; m++) {
+		const tok = String(tokens[m] || "");
+		if (!tok) continue;
+		if (tok === "{" || tok === "}" || tok === "!" || tok === "time" || tok === "command" || tok === "exec" || tok === "nohup" || tok === "setsid") {
+			continue;
+		}
+		const base = path.basename(tok).toLowerCase();
+		if (base === "env") {
+			inEnv = true;
+			continue;
+		}
+		if (inEnv && tok.startsWith("-")) {
+			if (tok === "--") { inEnv = false; continue; }
+			if (tok === "-i" || tok === "--ignore-environment") {
+				child.local.RUBYLIB = "";
+				child.exported.RUBYLIB = "";
+				child.exportedKeys.delete("RUBYLIB");
+				child.local.RUBYOPT = "";
+				child.exported.RUBYOPT = "";
+				child.exportedKeys.delete("RUBYOPT");
+				continue;
+			}
+			if (tok === "-u" || tok === "--unset") {
+				const uKey = String(tokens[++m] || "");
+				if (uKey === "RUBYLIB" || uKey === "RUBYOPT") {
+					child.local[uKey] = "";
+					child.exported[uKey] = "";
+					child.exportedKeys.delete(uKey);
+				}
+				continue;
+			}
+			if (/^(?:-C|--chdir|-S|--split-string|--block-signal|--default-signal|--ignore-signal)$/.test(tok)) {
+				m++;
+				continue;
+			}
+			continue;
+		}
+		if (/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(tok)) {
+			const mAssign = tok.match(/^(RUBYLIB|RUBYOPT)(\+?=)([\s\S]*)$/);
+			if (mAssign) {
+				const [, name, op, val] = mAssign;
+				const nextVal = op === "+=" ? (child.exported[name] || "") + val : val;
+				child.local[name] = nextVal;
+				child.exported[name] = nextVal;
+				child.exportedKeys.add(name);
+			}
+			continue;
+		}
+		break;
+	}
+	return child;
 }
 
 function updateShellRubyEnv(tokens, state) {
 	if (!Array.isArray(tokens) || !tokens.length || !state) return false;
 	const first = String(tokens[0] || "");
-	if (tokens.every((t) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(String(t || "")))) {
+	if (first === "set") {
+		for (let k = 1; k < tokens.length; k++) {
+			const arg = String(tokens[k] || "");
+			if (arg === "--") break;
+			if (/^-(?!-)[A-Za-z]*a[A-Za-z]*$/.test(arg)) { state.allExport = true; continue; }
+			if (/^\+[A-Za-z]*a[A-Za-z]*$/.test(arg)) { state.allExport = false; continue; }
+			if (arg === "-o" && String(tokens[k + 1] || "") === "allexport") { state.allExport = true; k++; continue; }
+			if (arg === "+o" && String(tokens[k + 1] || "") === "allexport") { state.allExport = false; k++; continue; }
+		}
+		return true;
+	}
+	if (tokens.every((t) => /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(String(t || "")))) {
 		for (const t of tokens) {
 			const s = String(t);
-			const eq = s.indexOf("=");
-			const k = s.slice(0, eq);
+			const m = s.match(/^([A-Za-z_][A-Za-z0-9_]*)(\+?=)([\s\S]*)$/);
+			if (!m) continue;
+			const [, k, op, v] = m;
 			if (k === "RUBYLIB" || k === "RUBYOPT") {
-				const v = s.slice(eq + 1);
-				state.local[k] = v;
-				if (state.exportedKeys.has(k)) state.exported[k] = v;
+				const nextVal = op === "+=" ? (state.local[k] || "") + v : v;
+				state.local[k] = nextVal;
+				if (state.allExport) state.exportedKeys.add(k);
+				if (state.exportedKeys.has(k)) state.exported[k] = nextVal;
 			}
 		}
 		return true;
@@ -1929,13 +2142,13 @@ function updateShellRubyEnv(tokens, state) {
 		for (let k = 1; k < tokens.length; k++) {
 			const arg = String(tokens[k] || "");
 			if (arg === "--" || arg.startsWith("-")) continue;
-			const eq = arg.indexOf("=");
-			if (eq > 0) {
-				const name = arg.slice(0, eq);
+			const m = arg.match(/^([A-Za-z_][A-Za-z0-9_]*)(\+?=)([\s\S]*)$/);
+			if (m) {
+				const [, name, op, val] = m;
 				if (name === "RUBYLIB" || name === "RUBYOPT") {
-					const val = arg.slice(eq + 1);
-					state.local[name] = val;
-					state.exported[name] = val;
+					const nextVal = op === "+=" ? (state.local[name] || "") + val : val;
+					state.local[name] = nextVal;
+					state.exported[name] = nextVal;
 					state.exportedKeys.add(name);
 				}
 			} else if (arg === "RUBYLIB" || arg === "RUBYOPT") {
@@ -1965,7 +2178,9 @@ function resolveClauseRubyEnv(tokens, limitIdx, state) {
 	const lim = Math.min(limitIdx, Array.isArray(tokens) ? tokens.length : 0);
 	for (let m = 0; m < lim; m++) {
 		const tok = String(tokens[m] || "");
-		if (tok.startsWith("RUBYLIB=")) effRubyLib = tok.slice("RUBYLIB=".length);
+		if (tok.startsWith("RUBYLIB+=")) effRubyLib = (effRubyLib || "") + tok.slice("RUBYLIB+=".length);
+		else if (tok.startsWith("RUBYLIB=")) effRubyLib = tok.slice("RUBYLIB=".length);
+		else if (tok.startsWith("RUBYOPT+=")) effRubyOpt = (effRubyOpt || "") + tok.slice("RUBYOPT+=".length);
 		else if (tok.startsWith("RUBYOPT=")) effRubyOpt = tok.slice("RUBYOPT=".length);
 	}
 	const includeDirs = [];
@@ -1997,6 +2212,7 @@ module.exports = {
 	readPreloadScriptBody,
 	parseRubyOptFlags,
 	createShellRubyEnvState,
+	deriveChildRubyEnvState,
 	updateShellRubyEnv,
 	resolveClauseRubyEnv,
 	skipRubyCharOrGlobal,
@@ -2005,6 +2221,7 @@ module.exports = {
 	scanRubyPercentLiteral,
 	scanRubyRegexLiteral,
 	extractRubyInterpolations,
+	extractPythonFStringExprs,
 	stripScriptComments,
 	unescapePrintfText,
 	formatPrintfPayload,
