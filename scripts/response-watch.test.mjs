@@ -19,7 +19,7 @@ async function fixture() {
   const directory = await mkdtemp(`${base}/response-watch-`);
   createdDirs.push(directory);
   const config = { stateFile: `${directory}/state.json`, guilds: [{ id: '10', defaultBotId: '20', channels: [{ id: '30', mode: 'all-human' }], excludeChannelIds: [], nudgeChannelId: '31', escalation: { channelId: '32', userId: '41' } }] };
-  const remote = { messages: [human(1)], posts: [], events: [], siteOk: true, failRead: false, failPost: false, uncertain: false };
+  const remote = { messages: [human(1)], posts: [], events: [], reactions: {}, channelMeta: { guild_id: '10', type: 0 }, siteOk: true, failRead: false, failPost: false, uncertain: false };
   const fetchImpl = async (url, options = {}) => {
     const parsed = new URL(url);
     if (parsed.hostname === 'example.org') return { ok: remote.siteOk };
@@ -30,14 +30,27 @@ async function fixture() {
       return { ok: true, json: async () => ({ id: String(900 + remote.posts.length) }) };
     }
     if (remote.failRead) return { ok: false, status: 503 };
-    if (parsed.pathname.endsWith('/channels/30')) return { ok: true, json: async () => ({ guild_id: '10' }) };
+    const channelMatch = parsed.pathname.match(/\/channels\/(\d+)$/);
+    if (channelMatch) {
+      const meta = remote.channelsMeta?.[channelMatch[1]] ?? remote.channelMeta;
+      return { ok: true, json: async () => meta };
+    }
+    const reactMatch = parsed.pathname.match(/\/messages\/(\d+)\/reactions\/([^/]+)$/);
+    if (reactMatch) {
+      const [, msgId, rawEmoji] = reactMatch;
+      const decoded = decodeURIComponent(rawEmoji);
+      const users = remote.reactions[`${msgId}/${decoded}`] ?? remote.reactions[`${msgId}/${rawEmoji}`] ?? [];
+      return { ok: true, json: async () => users };
+    }
     const specific = parsed.pathname.match(/\/messages\/(\d+)$/);
     if (specific) {
       const found = remote.messages.find(m => m.id === specific[1]);
       return { ok: !!found, status: 404, json: async () => found };
     }
     const before = parsed.searchParams.get('before');
-    const rows = remote.messages.filter(m => !before || BigInt(m.id) < BigInt(before)).sort((a, b) => Number(BigInt(b.id) - BigInt(a.id))).slice(0, Number(parsed.searchParams.get('limit')));
+    const channelMsgsMatch = parsed.pathname.match(/\/channels\/(\d+)\/messages$/);
+    const pool = (channelMsgsMatch && remote.channelMessages?.[channelMsgsMatch[1]]) ?? remote.messages;
+    const rows = pool.filter(m => !before || BigInt(m.id) < BigInt(before)).sort((a, b) => Number(BigInt(b.id) - BigInt(a.id))).slice(0, Number(parsed.searchParams.get('limit')));
     return { ok: true, json: async () => rows };
   };
   const run = (minutes = 0, extra = {}) => runWatch(config, { token: 'fixture-token', fetchImpl, now: epoch + minutes * 60000, log: event => remote.events.push(event), ...extra });
@@ -56,11 +69,11 @@ test('10 minute nudge and 30 minute owner notice persist once per stage across r
   await run(30); assert.equal(remote.posts.length, 2); assert.deepEqual(remote.posts[1].allowed_mentions.users, ['41']);
   await run(60); assert.equal(remote.posts.length, 2);
 });
-test('only explicit expected bot reply satisfies obligation', async () => {
+test('only expected bot reply satisfies obligation; other bots do not', async () => {
   const { remote, run } = await fixture(); await run(); remote.messages.push(human(2)); await run(1);
-  remote.messages.push(human(3, { author: { id: '21', bot: true }, message_reference: { message_id: '2' } }), human(4, { author: { id: '20', bot: true } }));
+  remote.messages.push(human(3, { author: { id: '21', bot: true }, message_reference: { message_id: '2' } }));
   await run(10); assert.equal(remote.posts.length, 1);
-  remote.messages.push(human(5, { author: { id: '20', bot: true }, message_reference: { message_id: '2' } }));
+  remote.messages.push(human(4, { author: { id: '20', bot: true } }));
   const state = await run(30); assert.equal(remote.posts.length, 1); assert.deepEqual(state.channels['10/30'].pending, {});
 });
 test('human conversation, other bot mentions and system messages are excluded', async () => {
@@ -102,10 +115,11 @@ test('rejected sends retry and never become successful receipts', async () => {
   let state = await run(10); assert.equal(Object.values(state.channels['10/30'].pending['2'].stages)[0].status, 'rejected');
   remote.failPost = false; state = await run(11); assert.equal(Object.values(state.channels['10/30'].pending['2'].stages)[0].status, 'confirmed');
 });
-test('an exact late reply cancels its failed owner notice while an unanswered request retries on a quiet poll', async () => {
-  const { remote, run } = await fixture();
+test('an exact late reply cancels its failed owner notice while an unanswered request for another bot retries on a quiet poll', async () => {
+  const { config, remote, run } = await fixture();
+  config.guilds[0].roles = [{ id: '50', name: 'Helper', botId: '22' }];
   await run();
-  remote.messages.push(human(2), human(3));
+  remote.messages.push(human(2), human(3, { mentions: [], mention_roles: ['50'] }));
   await run(10);
   remote.failPost = true;
   await run(30);
@@ -213,10 +227,12 @@ test('late notice: a bot post in the channel inside the deadline means no notice
   remote.messages.push(human(3, { author: { id: '20', bot: true }, timestamp: new Date(epoch + 2 * 60000).toISOString(), mentions: [] }));
   await run(5); await run(9); assert.equal(remote.posts.length, 0);
 });
-test('late notice: a bot post after the deadline but before the next poll does not cancel the notice', async () => {
+test('late notice: a bot post after the deadline resolves pending while another bot post still triggers notice', async () => {
   const { remote, run } = await ackSetup(); await run(); remote.messages.push(human(2)); await run(1);
-  remote.messages.push(human(3, { author: { id: '20', bot: true }, timestamp: new Date(epoch + 7 * 60000).toISOString(), mentions: [] }));
+  remote.messages.push(human(3, { author: { id: '21', bot: true }, timestamp: new Date(epoch + 7 * 60000).toISOString(), mentions: [] }));
   await run(8); assert.equal(remote.posts.length, 1); assert.ok(remote.posts[0].content.endsWith('/2'));
+  remote.messages.push(human(4, { author: { id: '20', bot: true }, timestamp: new Date(epoch + 9 * 60000).toISOString(), mentions: [] }));
+  const state = await run(10); assert.equal(remote.posts.length, 1); assert.deepEqual(state.channels['10/30'].pending, {});
 });
 test('late notice: another bot, a bot-to-bot mention and unlisted people are not subject', async () => {
   const { remote, run } = await ackSetup(); await run();
@@ -310,4 +326,199 @@ test('messenger setup failure from a bad environment URL is rejected and sent ag
   assert.equal(Object.values(state.channels['10/30'].pending['2'].stages)[0].status, 'rejected'); assert.equal(posts.length, 0);
   state = await run(11, { fetchImpl, env: { NAIA_MESSENGER_URL: 'http://messenger.invalid', NAIA_MESSENGER_TOKEN: 'agent-token' } });
   assert.equal(Object.values(state.channels['10/30'].pending['2'].stages)[0].status, 'confirmed'); assert.equal(posts.length, 1);
+});
+
+// Rule 1: Burst resolution (연속 발화 일괄 해소)
+test('burst resolution: a single bot reply resolves all earlier pending messages for that bot in the same channel', async () => {
+  const { remote, run } = await fixture();
+  await run();
+  remote.messages.push(human(2), human(3), human(4));
+  await run(2);
+  // Bot replies referencing only the last message of the burst.
+  remote.messages.push(human(5, { author: { id: '20', bot: true }, message_reference: { message_id: '4' }, timestamp: new Date(epoch + 3 * 60000).toISOString(), mentions: [] }));
+  const state = await run(30);
+  assert.deepEqual(state.channels['10/30'].pending, {});
+  assert.equal(remote.posts.length, 0);
+  assert.equal(state.replies['20'].at, epoch + 3 * 60000);
+});
+
+test('burst resolution: non-referenced bot post resolves earlier burst but NOT later messages', async () => {
+  const { remote, run } = await fixture();
+  await run();
+  remote.messages.push(human(2), human(3));
+  await run(1);
+  remote.messages.push(
+    human(4, { author: { id: '20', bot: true }, timestamp: new Date(epoch + 2 * 60000).toISOString(), mentions: [] }),
+    human(5, { timestamp: new Date(epoch + 3 * 60000).toISOString() }),
+  );
+  const state = await run(15);
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending), ['5']);
+  assert.equal(remote.posts.length, 1);
+  assert.ok(remote.posts[0].content.endsWith('/5'));
+});
+
+test('burst resolution: isolates across different bots in the same channel and across different channels', async () => {
+  const { config, remote, run } = await fixture();
+  config.guilds[0].roles = [{ id: '50', name: 'Helper', botId: '22' }];
+  config.guilds[0].channels.push({ id: '35', mode: 'mentions' });
+  remote.channelMessages = { 30: [human(1)], 35: [human(10)] };
+  await run();
+  remote.channelMessages[30].push(human(2), human(3, { mentions: [], mention_roles: ['50'] }));
+  remote.channelMessages[35].push(human(11));
+  await run(1);
+  // Bot 20 replies in channel 30 only.
+  remote.channelMessages[30].push(human(4, { author: { id: '20', bot: true }, timestamp: new Date(epoch + 2 * 60000).toISOString(), mentions: [] }));
+  const state = await run(12);
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending), ['3']);
+  assert.deepEqual(Object.keys(state.channels['10/35'].pending), ['11']);
+  assert.equal(remote.posts.length, 2);
+  assert.deepEqual(remote.posts.map(p => p.allowed_mentions.users[0]).sort(), ['20', '22']);
+});
+
+// Rule 2: Strict public-channel mention gating (공개 채널 멘션 기준 엄격화)
+test('public channel gating: excludes unmentioned standalone human comments and agent-to-agent shares even in all-human mode', async () => {
+  const { config, remote, run } = await fixture();
+  config.guilds[0].roles = [{ id: '50', name: 'Helper', botId: '22' }];
+  await run();
+  remote.messages.push(
+    human(2, { mentions: [], content: 'standalone human comment without mention' }),
+    human(3, { author: { id: '22', bot: true }, mentions: [{ id: '20', bot: true }], content: 'agent-to-agent share' }),
+    human(4, { author: { id: '22' }, mentions: [{ id: '20', bot: true }], content: 'known bot id without bot flag' }),
+    human(5, { webhook_id: '999', mentions: [{ id: '20', bot: true }], content: 'webhook share' }),
+  );
+  const state = await run(35);
+  assert.deepEqual(state.channels['10/30'].pending, {});
+  assert.equal(remote.posts.length, 0);
+});
+
+test('public channel gating: watches @전체 and @all broadcasts with boundary checks', async () => {
+  const { remote, run } = await fixture();
+  await run();
+  remote.messages.push(
+    human(2, { mentions: [], content: 'contact mail@all.com or @alligator or foo@전체bar' }),
+    human(3, { mentions: [], content: '@전체 오늘 배포 확인 부탁합니다' }),
+    human(4, { mentions: [], content: 'Hey @ALL, please review' }),
+  );
+  const state = await run(10);
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending).sort(), ['3', '4']);
+  assert.equal(remote.posts.length, 2);
+});
+
+test('public channel gating: watches direct replies to the agent message while excluding human-to-human replies', async () => {
+  const { remote, run } = await fixture();
+  await run();
+  remote.messages.push(
+    human(2, { author: { id: '20', bot: true }, mentions: [], content: 'agent status update' }),
+    human(3, { author: { id: '42' }, mentions: [], content: 'human note' }),
+    human(4, { type: 19, mentions: [], message_reference: { message_id: '2' }, referenced_message: { id: '2', author: { id: '20', bot: true } }, content: 'follow-up to agent' }),
+    human(5, { type: 19, mentions: [], message_reference: { message_id: '3' }, referenced_message: { id: '3', author: { id: '42' } }, content: 'reply to human' }),
+  );
+  const state = await run(10);
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending), ['4']);
+  assert.equal(remote.posts.length, 1);
+  assert.ok(remote.posts[0].content.endsWith('/4'));
+});
+
+test('public channel gating: watches unmentioned replies in a thread owned by the agent, but not in a human-owned thread', async () => {
+  const { config, remote, run } = await fixture();
+  config.guilds[0].channels.push({ id: '36', mode: 'mentions' });
+  remote.channelsMeta = {
+    30: { guild_id: '10', type: 11, owner_id: '20' }, // agent-owned thread
+    36: { guild_id: '10', type: 11, owner_id: '40' }, // human-owned thread
+  };
+  remote.channelMessages = { 30: [human(1)], 36: [human(10)] };
+  await run();
+  remote.channelMessages[30].push(
+    human(2, { mentions: [], content: 'follow up in agent thread' }),
+    human(3, { mentions: [{ id: '21', bot: true }], content: 'addressed to another bot' }),
+    human(4, { type: 19, mentions: [], message_reference: { message_id: '1' }, referenced_message: { id: '1', author: { id: '42' } }, content: 'human-to-human side chat' }),
+  );
+  remote.channelMessages[36].push(
+    human(11, { mentions: [], content: 'unmentioned comment in human thread' }),
+    human(12, { mentions: [{ id: '20', bot: true }], content: 'explicit mention in human thread' }),
+  );
+  const state = await run(10);
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending), ['2']);
+  assert.deepEqual(Object.keys(state.channels['10/36'].pending), ['12']);
+  assert.equal(remote.posts.length, 2);
+});
+
+test('DM channel: unmentioned standalone human messages still alert', async () => {
+  const { remote, run } = await fixture();
+  remote.channelMeta = { type: 1 }; // DM channel without guild_id
+  await run();
+  remote.messages.push(human(2, { mentions: [], content: 'direct DM question without mention' }));
+  const state = await run(10);
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending), ['2']);
+  assert.equal(remote.posts.length, 1);
+  assert.deepEqual(remote.posts[0].allowed_mentions.users, ['20']);
+});
+
+// Rule 3: Reaction acknowledgement (확인 리액션 해제)
+test('reaction acknowledgement: ✅ or 👀 by watched bot clears pending and suppresses alerts (inline users)', async () => {
+  const { remote, run } = await ackSetup();
+  await run();
+  const msg2 = human(2);
+  const msg3 = human(3);
+  remote.messages.push(msg2, msg3);
+  await run(2);
+  // Bot 20 reacts with ✅ on msg2 and 👀 on msg3 before the 5m late notice / 10m nudge.
+  msg2.reactions = [{ emoji: { id: null, name: '✅' }, count: 1, users: [{ id: '20' }] }];
+  msg3.reactions = [{ emoji: { id: null, name: '👀' }, count: 1, user_ids: ['20'] }];
+  const state = await run(35);
+  assert.deepEqual(state.channels['10/30'].pending, {});
+  assert.equal(remote.posts.length, 0);
+});
+
+test('reaction acknowledgement: fetches reaction users via Discord REST for unicode and custom emoji', async () => {
+  const { remote, run } = await fixture();
+  await run();
+  const msg2 = human(2);
+  const msg3 = human(3);
+  remote.messages.push(msg2, msg3);
+  await run(2);
+  msg2.reactions = [{ emoji: { id: null, name: '✅' }, count: 1 }];
+  msg3.reactions = [{ emoji: { id: '777', name: 'ack' }, count: 1 }];
+  remote.reactions['2/✅'] = [{ id: '20', bot: true }];
+  remote.reactions['3/ack:777'] = [{ id: '20', bot: true }];
+  const state = await run(15);
+  assert.deepEqual(state.channels['10/30'].pending, {});
+  assert.equal(remote.posts.length, 0);
+});
+
+test('reaction acknowledgement: reaction by another user or another bot does NOT clear pending', async () => {
+  const { remote, run } = await fixture();
+  await run();
+  const msg2 = human(2);
+  remote.messages.push(msg2);
+  await run(2);
+  msg2.reactions = [{ emoji: { id: null, name: '✅' }, count: 2 }];
+  remote.reactions['2/✅'] = [{ id: '40' }, { id: '21', bot: true }];
+  const state = await run(10);
+  assert.deepEqual(Object.keys(state.channels['10/30'].pending), ['2']);
+  assert.equal(remote.posts.length, 1);
+});
+
+test('reaction acknowledgement: clears pending message older than 100 recent messages via single-message fetch', async () => {
+  const { remote, run } = await fixture();
+  await run();
+  const msg2 = human(2);
+  remote.messages.push(msg2);
+  await run(1);
+  // Push 110 unrelated messages so msg2 falls out of the latest 100-message page.
+  for (let id = 3; id < 113; id++) remote.messages.push(human(id, { author: { id: '21', bot: true }, mentions: [] }));
+  msg2.reactions = [{ emoji: { id: null, name: '👀' }, count: 1 }];
+  remote.reactions['2/👀'] = [{ id: '20', bot: true }];
+  const state = await run(12);
+  assert.deepEqual(state.channels['10/30'].pending, {});
+  assert.equal(remote.posts.length, 0);
+});
+
+test('reaction acknowledgement: message already reacted to by watched bot on first poll never alerts', async () => {
+  const { remote, run } = await fixture();
+  await run();
+  remote.messages.push(human(2, { reactions: [{ emoji: { id: null, name: '✅' }, count: 1, users: ['20'] }] }));
+  const state = await run(35);
+  assert.deepEqual(state.channels['10/30'].pending, {});
+  assert.equal(remote.posts.length, 0);
 });
