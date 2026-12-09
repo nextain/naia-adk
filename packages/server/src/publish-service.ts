@@ -177,8 +177,22 @@ export class PublishService {
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return null
     try {
       const descriptor = this.store.json<PublishDescriptor>(`descriptors/${slug}.json`)
-      return descriptor && typeof descriptor.source === "string" && typeof descriptor.path === "string" ? { source: descriptor.source, path: descriptor.path } : null
+      return descriptor && descriptor.slug === slug && typeof descriptor.source === "string" && typeof descriptor.path === "string" ? { source: descriptor.source, path: descriptor.path } : null
     } catch { return null }
+  }
+
+  /** RBAC 사전 검사용: 실제로 내주는 보관판(manifest)의 source/path. 읽지 못하면 건너뛴다(내주는 쪽 checkResultAccess 가 막는다). */
+  archivedRefs(slug: string, revisions: unknown[]): Array<{ source: string; path: string }> {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return []
+    const refs: Array<{ source: string; path: string }> = []
+    for (const revision of revisions) {
+      if (typeof revision !== "string" || !/^rev_[a-f0-9]{64}$/.test(revision)) continue
+      try {
+        const manifest = this.store.json<any>(`objects/${revision.slice(4)}/manifest.json`)
+        if (manifest && manifest.slug === slug && typeof manifest.source === "string" && typeof manifest.path === "string") refs.push({ source: manifest.source, path: manifest.path })
+      } catch { /* 읽지 못한 판은 서비스 쪽에서 닫힘 */ }
+    }
+    return refs
   }
 
   descriptor(slug: string, write = false): { descriptor: PublishDescriptor; source: ResolvedSource } {
