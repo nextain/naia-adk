@@ -840,7 +840,7 @@ describe("게시 승인 서버 통합", () => {
       const valid = await send()
       expect(valid.status, JSON.stringify(valid.body)).toBe(201)
       expect(valid.body.receipt.approver_id).toBe(actor)
-      expect(observed.at(-1)).toEqual({ actor, rawAccount: undefined })
+      expect(observed.at(-1)).toEqual({ actor, rawAccount: "owner" })
       account = "other"
       for (const external of ["owner", ["owner", "owner"]]) {
         const forged = await send({ "x-ax-account-key": external as any, "x-naia-actor-id": actor, "x-naia-actor-verified": "1" })

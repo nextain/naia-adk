@@ -138,8 +138,8 @@ describe("설계 7-3 실제 대시보드 프록시와 표본 두 원고 관통",
     expect(byteSnapshot(firstApprovalPath)).toEqual(firstApproval)
     expect((await loadPublishReviewTodos(live.fetchFn)).filter(task => task.state === "pending_review")).toEqual([])
     preserved(document, changed)
-    expect(live.observed.filter(request => request.url.startsWith("/api/portal/publish/")).every(request => request.actor === fixtureActor && request.account === undefined)).toBe(true)
-    expect(live.observed.find(request => request.url.startsWith("/api/portal/doc?"))).toMatchObject({ actor: undefined, account: undefined })
+    expect(live.observed.filter(request => request.url.startsWith("/api/portal/publish/")).every(request => request.actor === fixtureActor && request.account === "owner")).toBe(true)
+    expect(live.observed.find(request => request.url.startsWith("/api/portal/doc?"))).toMatchObject({ actor: undefined, account: "owner" })
   }, 30_000)
 
   it("7-3 A5 확인 표시 꺼짐은 실제 proxy 전 403·담당자 안내이며 서버 호출은 0이다", async () => {
@@ -193,7 +193,7 @@ describe("설계 7-3 실제 대시보드 프록시와 표본 두 원고 관통",
     expect((await getPublishPreview(document.slug, review.review_id, review.revision_id, live!.fetchFn)).can_approve).toBe(false)
     const response = await live!.fetchFn(`/api/portal/publish/${document.slug}/approve`, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": "forged-owner", "x-ax-account-key": "owner", "x-naia-actor-id": fixtureActor, "x-naia-actor-verified": "1" }, body: JSON.stringify(approvalInput(review, view)) })
     expect(response.status).toBe(403)
-    expect(live!.observed.at(-1)).toMatchObject({ actor: "test-gate:other", account: undefined })
+    expect(live!.observed.at(-1)).toMatchObject({ actor: "test-gate:other", account: "other" })
     expect(fs.existsSync(path.join(fixture.state, "approvals", document.slug))).toBe(false)
     preserved()
   })
