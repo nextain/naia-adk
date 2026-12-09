@@ -101,6 +101,33 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 
 	// Recursively peel runner prefixes (uv/poetry/pipenv/pdm run, npx/pnpx/bunx/pnpm/yarn) and interleaved wrappers (env, etc.)
 	for (let peelGuard = 0; peelGuard < 6 && idx < tokens.length; peelGuard++) {
+		if (cmdBase === "uvx") {
+			idx++;
+			while (idx < tokens.length) {
+				const tok = tokens[idx];
+				if (tok === "--") { idx++; break; }
+				if (tok === "--directory" && idx + 1 < tokens.length) {
+					runCwd = path.resolve(runCwd, expandHomePath(tokens[idx + 1]));
+					idx += 2;
+					continue;
+				}
+				if (tok.startsWith("--directory=")) {
+					runCwd = path.resolve(runCwd, expandHomePath(tok.slice("--directory=".length)));
+					idx++;
+					continue;
+				}
+				if ((UV_TWO_ARG_FLAGS.has(tok) || /^(?:--constraints|-c|--overrides|--build-constraints|-b|--exclude-newer-package|--config-settings-package)$/.test(tok)) && idx + 1 < tokens.length) {
+					idx += 2;
+					continue;
+				}
+				if (tok.startsWith("-")) { idx++; continue; }
+				break;
+			}
+			context.effectiveCwd = runCwd;
+			if (idx >= tokens.length) return null;
+			cmdBase = path.basename(tokens[idx]).replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
+			continue;
+		}
 		if (cmdBase === "uv" || cmdBase === "poetry" || cmdBase === "pipenv" || cmdBase === "pdm") {
 			let runIdx = idx + 1;
 			while (runIdx < tokens.length) {

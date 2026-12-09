@@ -320,41 +320,49 @@ function effectiveSegmentHead(tokens) {
 			if (chosen) return path.basename(chosen).toLowerCase();
 			return head;
 		}
-		if (head === "uv") {
+		if (head === "uv" || head === "uvx") {
 			let k = idx + 1;
-const UV_GLOBAL_VALUE_OPTS = new Set([
-	"--directory", "--project", "--cache-dir", "--python-preference", "--python-fetch",
-	"--config-file", "--color", "--allow-insecure-host",
-]);
-const UV_RUN_VALUE_OPTS = new Set([
-	"--from", "--with", "--with-editable", "--with-requirements", "--python", "-p",
-	"--directory", "--project", "--index", "--default-index", "--extra-index-url",
-	"--find-links", "-f", "--env-file", "--index-url", "-i", "--index-strategy",
-	"--keyring-provider", "--resolution", "--prerelease", "--fork-strategy",
-	"--exclude-newer", "--config-setting", "-C", "--extra", "--group", "--only-group",
-	"--no-group", "--package", "--refresh-package", "--reinstall-package",
-	"--upgrade-package", "-P", "--no-build-package", "--no-binary-package",
-	"--cache-dir", "--config-file", "--color", "--allow-insecure-host",
-	"--python-preference", "--python-fetch", "--link-mode",
-]);
-			while (k < tokens.length && tokens[k].startsWith("-")) {
-				const f = tokens[k];
-				if (f === "--") { k++; break; }
-				if (UV_GLOBAL_VALUE_OPTS.has(f) && k + 1 < tokens.length) k += 2;
-				else k++;
-			}
-			if (k < tokens.length && tokens[k] === "run") {
-				k++;
+			const UV_GLOBAL_VALUE_OPTS = new Set([
+				"--directory", "--project", "--cache-dir", "--python-preference", "--python-fetch",
+				"--config-file", "--color", "--allow-insecure-host",
+			]);
+			const UV_RUN_VALUE_OPTS = new Set([
+				"--from", "--with", "--with-editable", "--with-requirements", "--constraints", "-c",
+				"--overrides", "--build-constraints", "-b", "--python", "-p",
+				"--directory", "--project", "--index", "--default-index", "--extra-index-url",
+				"--find-links", "-f", "--env-file", "--index-url", "-i", "--index-strategy",
+				"--keyring-provider", "--resolution", "--prerelease", "--fork-strategy",
+				"--exclude-newer", "--exclude-newer-package", "--config-setting", "--config-settings-package",
+				"-C", "--extra", "--group", "--only-group",
+				"--no-group", "--package", "--refresh-package", "--reinstall-package",
+				"--upgrade-package", "-P", "--no-build-package", "--no-binary-package",
+				"--cache-dir", "--config-file", "--color", "--allow-insecure-host",
+				"--python-preference", "--python-fetch", "--link-mode",
+			]);
+			let enterRun = head === "uvx";
+			if (!enterRun) {
 				while (k < tokens.length && tokens[k].startsWith("-")) {
 					const f = tokens[k];
 					if (f === "--") { k++; break; }
-					if (f === "--script" || f === "--gui-script" || f.startsWith("--script=") || f.startsWith("--gui-script=") || f === "-m" || f === "--module" || f.startsWith("--module=") || (f.startsWith("-m") && f.length > 2)) {
+					if (UV_GLOBAL_VALUE_OPTS.has(f) && k + 1 < tokens.length) k += 2;
+					else k++;
+				}
+				if (k < tokens.length && tokens[k] === "run") {
+					k++;
+					enterRun = true;
+				}
+			}
+			if (enterRun) {
+				while (k < tokens.length && tokens[k].startsWith("-")) {
+					const f = tokens[k];
+					if (f === "--") { k++; break; }
+					if (head === "uv" && (f === "--script" || f === "--gui-script" || f.startsWith("--script=") || f.startsWith("--gui-script=") || f === "-m" || f === "--module" || f.startsWith("--module=") || (f.startsWith("-m") && f.length > 2))) {
 						return "python3";
 					}
 					if (UV_RUN_VALUE_OPTS.has(f) && k + 1 < tokens.length) k += 2;
 					else k++;
 				}
-				if (k < tokens.length && /\.pyw?$/i.test(tokens[k])) return "python3";
+				if (head === "uv" && k < tokens.length && /\.pyw?$/i.test(tokens[k])) return "python3";
 				idx = k;
 				continue;
 			}
@@ -774,30 +782,36 @@ function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = nul
 				while (wIdx < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[wIdx]) || tokens[wIdx] === "{" || tokens[wIdx] === "}")) wIdx++;
 				if (wIdx >= tokens.length) break;
 				const wh = path.basename(tokens[wIdx] || "").replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
-				if (wh === "uv") {
+				if (wh === "uv" || wh === "uvx") {
 					let k = wIdx + 1;
-					while (k < tokens.length && tokens[k].startsWith("-")) {
-						const a = tokens[k];
-						if (a === "--") { k++; break; }
-						let chdirVal = null;
-						if (a === "--directory" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
-						else if (a.startsWith("--directory=")) { chdirVal = a.slice("--directory=".length); k++; }
-						else if (/^(?:--project|--config-file|--cache-dir|--python-preference|--python-fetch|--color|--allow-insecure-host)$/.test(a) && k + 1 < tokens.length) { k += 2; }
-						else { k++; }
-						if (chdirVal && !CD_BLOCKED.test(chdirVal)) {
-							for (const entry of list) if (matchesEntry(chdirVal, segHere, root, entry)) return entry;
-							segHere = path.resolve(segHere, chdirVal);
-						}
-					}
-					if (k < tokens.length && tokens[k] === "run") {
-						k++;
+					let enterRun = wh === "uvx";
+					if (!enterRun) {
 						while (k < tokens.length && tokens[k].startsWith("-")) {
 							const a = tokens[k];
 							if (a === "--") { k++; break; }
 							let chdirVal = null;
 							if (a === "--directory" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
 							else if (a.startsWith("--directory=")) { chdirVal = a.slice("--directory=".length); k++; }
-							else if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--project|--env-file|--group|--extra|-m|--module|--index|--default-index|--extra-index-url|--find-links|-f|--index-url|-i|--index-strategy|--keyring-provider|--resolution|--prerelease|--fork-strategy|--exclude-newer|--config-setting|-C|--only-group|--no-group|--package|--refresh-package|--reinstall-package|--upgrade-package|-P|--no-build-package|--no-binary-package|--cache-dir|--config-file|--color|--allow-insecure-host|--python-preference|--python-fetch|--link-mode)$/.test(a) && k + 1 < tokens.length) { k += 2; }
+							else if (/^(?:--project|--config-file|--cache-dir|--python-preference|--python-fetch|--color|--allow-insecure-host)$/.test(a) && k + 1 < tokens.length) { k += 2; }
+							else { k++; }
+							if (chdirVal && !CD_BLOCKED.test(chdirVal)) {
+								for (const entry of list) if (matchesEntry(chdirVal, segHere, root, entry)) return entry;
+								segHere = path.resolve(segHere, chdirVal);
+							}
+						}
+						if (k < tokens.length && tokens[k] === "run") {
+							k++;
+							enterRun = true;
+						}
+					}
+					if (enterRun) {
+						while (k < tokens.length && tokens[k].startsWith("-")) {
+							const a = tokens[k];
+							if (a === "--") { k++; break; }
+							let chdirVal = null;
+							if (a === "--directory" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
+							else if (a.startsWith("--directory=")) { chdirVal = a.slice("--directory=".length); k++; }
+							else if (/^(?:-p|--python|--with|--with-editable|--with-requirements|--from|--constraints|-c|--overrides|--build-constraints|-b|--project|--env-file|--group|--extra|-m|--module|--index|--default-index|--extra-index-url|--find-links|-f|--index-url|-i|--index-strategy|--keyring-provider|--resolution|--prerelease|--fork-strategy|--exclude-newer|--exclude-newer-package|--config-setting|--config-settings-package|-C|--only-group|--no-group|--package|--refresh-package|--reinstall-package|--upgrade-package|-P|--no-build-package|--no-binary-package|--cache-dir|--config-file|--color|--allow-insecure-host|--python-preference|--python-fetch|--link-mode)$/.test(a) && k + 1 < tokens.length) { k += 2; }
 							else { k++; }
 							if (chdirVal && !CD_BLOCKED.test(chdirVal)) {
 								for (const entry of list) if (matchesEntry(chdirVal, segHere, root, entry)) return entry;

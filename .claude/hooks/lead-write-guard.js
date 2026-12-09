@@ -360,18 +360,57 @@ function splitScriptStatements(src, opts = {}) {
 				i = rbReEnd;
 				continue;
 			}
-			const trimmed = cur.trimEnd();
+			const stripTrailingJsComments = (text) => {
+				let s = String(text || "").trimEnd();
+				while (s) {
+					const prev = s;
+					if (s.endsWith("*/")) {
+						const open = s.lastIndexOf("/*");
+						if (open >= 0) { s = s.slice(0, open).trimEnd(); continue; }
+					}
+					const lineStart = Math.max(s.lastIndexOf("\n"), s.lastIndexOf("\r")) + 1;
+					const line = s.slice(lineStart);
+					let lineCommentPos = -1;
+					let lq = "";
+					for (let k = 0; k < line.length; k++) {
+						const c = line[k];
+						if (lq) {
+							if (c === "\\" && k + 1 < line.length) { k++; continue; }
+							if (c === lq) lq = "";
+							continue;
+						}
+						if (c === "'" || c === '"' || c === "`") { lq = c; continue; }
+						if (c === "/" && line[k + 1] === "*") {
+							const endB = line.indexOf("*/", k + 2);
+							if (endB < 0) break;
+							k = endB + 1;
+							continue;
+						}
+						if (c === "/" && line[k + 1] === "/") { lineCommentPos = k; break; }
+					}
+					if (lineCommentPos >= 0) { s = s.slice(0, lineStart + lineCommentPos).trimEnd(); continue; }
+					if (s === prev) break;
+				}
+				return s;
+			};
+			const endsWithCtrlKw = (text) => {
+				const cleaned = stripTrailingJsComments(text);
+				const m = cleaned.match(/(?:^|[^A-Za-z0-9_$])(if|while|for|with)$/);
+				if (!m) return false;
+				return !stripTrailingJsComments(cleaned.slice(0, cleaned.length - m[1].length)).endsWith(".");
+			};
+			const trimmed = isJs ? stripTrailingJsComments(cur) : cur.trimEnd();
 			const kwMatch = trimmed.match(/(?:^|[^A-Za-z0-9_$])(return|case|throw|in|of|typeof|void|delete|yield|await|new|else|do|default)$/);
-			const isNonMemberKw = Boolean(kwMatch && !trimmed.slice(0, trimmed.length - kwMatch[1].length).trimEnd().endsWith("."));
+			const isNonMemberKw = Boolean(kwMatch && !stripTrailingJsComments(trimmed.slice(0, trimmed.length - kwMatch[1].length)).endsWith("."));
 			let nlAfterExpr = false;
 			let canStartRegex = false;
 			if (!trimmed) {
 				canStartRegex = true;
 				if (isJs) {
-					const beforeNl = src.slice(0, i).trimEnd();
+					const beforeNl = stripTrailingJsComments(src.slice(0, i));
 					if (beforeNl) {
 						const prevKw = beforeNl.match(/(?:^|[^A-Za-z0-9_$])(return|case|throw|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/);
-						const prevIsKw = Boolean(prevKw && !beforeNl.slice(0, beforeNl.length - prevKw[1].length).trimEnd().endsWith("."));
+						const prevIsKw = Boolean(prevKw && !stripTrailingJsComments(beforeNl.slice(0, beforeNl.length - prevKw[1].length)).endsWith("."));
 						if (/(?:\+\+|--)$/.test(beforeNl)) {
 							nlAfterExpr = true;
 						} else if (!/[=([{},;:!&|?+\-*%^~<>]$/.test(beforeNl) && !prevIsKw) {
@@ -382,7 +421,7 @@ function splitScriptStatements(src, opts = {}) {
 									if (beforeNl[p] === ")") d++;
 									else if (beforeNl[p] === "(" && --d === 0) break;
 								}
-								if (d === 0 && p > 0 && /(?:^|[^A-Za-z0-9_$])(?:if|while|for|with)$/.test(beforeNl.slice(0, p).trimEnd())) {
+								if (d === 0 && p > 0 && endsWithCtrlKw(beforeNl.slice(0, p))) {
 									isCtrlParen = true;
 								}
 							}
@@ -399,7 +438,7 @@ function splitScriptStatements(src, opts = {}) {
 						if (trimmed[p] === ")") d++;
 						else if (trimmed[p] === "(" && --d === 0) break;
 					}
-					if (d === 0 && p > 0 && /(?:^|[^A-Za-z0-9_$])(?:if|while|for|with)$/.test(trimmed.slice(0, p).trimEnd())) {
+					if (d === 0 && p > 0 && endsWithCtrlKw(trimmed.slice(0, p))) {
 						canStartRegex = true;
 					}
 				}

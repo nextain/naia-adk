@@ -3032,7 +3032,7 @@ function classifyBaselineSudo(command, cwd) {
 			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t[0])) { t = t.slice(1); continue; }
 			const w = path.basename(t[0]).toLowerCase();
 			if (!ARGV_WRAPPERS.has(w)) break;
-			if (w === "uv" || w === "poetry") {
+			if (w === "uv" || w === "uvx" || w === "poetry") {
 				const peeled = peelUvOrPoetryRun(w, t.slice(1));
 				if (!peeled) break;
 				for (const d of peeled.chdirs) baseDir = path.resolve(baseDir || cwd || "/", d);
@@ -3040,10 +3040,14 @@ function classifyBaselineSudo(command, cwd) {
 				continue;
 			}
 			if (w === "sudo" || w === "doas") underSudo = true;
+			let chrtPidMode = false;
 			t = t.slice(1);
 			while (t.length && t[0].startsWith("-")) {
 				const opt = t[0];
 				if (opt === "--") { t = t.slice(1); break; }
+				if (w === "chrt" && (opt === "-p" || opt === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(opt))) {
+					chrtPidMode = true;
+				}
 				const valRe = VALUE_OPTS[w];
 				let isValOpt = !!(valRe && valRe.test(opt));
 				if ((w === "sudo" || w === "doas") && !opt.startsWith("--") && opt.length > 1) {
@@ -3082,6 +3086,10 @@ function classifyBaselineSudo(command, cwd) {
 				t = t.slice(isValOpt ? 2 : 1);
 			}
 			if (w === "timeout" && t.length) t = t.slice(1);
+			if (w === "chrt") {
+				if (chrtPidMode) return;
+				if (t.length) t = t.slice(1);
+			}
 			if (w === "flock" && t.length) {
 				t = t.slice(1);
 				while (t.length && t[0].startsWith("-")) {

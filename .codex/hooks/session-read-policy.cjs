@@ -721,6 +721,16 @@ function pythonInlineCodeCommand(source) {
 				}
 				continue;
 			}
+			if (base === "uvx") {
+				i += 1;
+				while (i < tokens.length && String(tokens[i] || "").startsWith("-")) {
+					const fl = String(tokens[i] || "");
+					if (fl === "--") { i += 1; break; }
+					if (/^(?:--from|--with|--with-editable|--with-requirements|--constraints|-c|--overrides|--build-constraints|-b|--python|-p|--resolution|--prerelease|--fork-strategy|--exclude-newer|--exclude-newer-package|--index-strategy|--keyring-provider|--link-mode|--directory|--project|--package|-P|--refresh-package|--reinstall-package|--upgrade-package|--no-build-package|--no-binary-package|--cache-dir|--config-file|--env-file|--index-url|-i|--default-index|--index|--extra-index-url|--find-links|-f|--extra|--group|--only-group|--no-group|--config-setting|--config-settings-package|--python-preference|--python-fetch|--color|--allow-insecure-host|-C)$/.test(fl) && i + 1 < tokens.length) { i += 2; continue; }
+					i += 1;
+				}
+				continue;
+			}
 			if (base === "uv" || base === "poetry") {
 				let k = i + 1;
 				while (k < tokens.length && String(tokens[k] || "").startsWith("-")) {
