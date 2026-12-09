@@ -11,14 +11,47 @@ export function fill(template, values) { return String(template).replace(/\{(\w+
 const compare = (a, b) => BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0;
 const eligible = m => [0, 19].includes(m.type ?? 0) && !!m.author?.id && !m.author.bot && !m.webhook_id;
 const ref = m => m.message_reference?.message_id;
-const namedRole = (content, name) => {
-  const marker = `@${name}`;
-  for (let at = content.indexOf(marker); at >= 0; at = content.indexOf(marker, at + marker.length)) {
-    const preceding = content[at - 1], following = content[at + marker.length];
+const namedRole = (content, name, { ignoreCase = false } = {}) => {
+  const haystack = ignoreCase ? content.toLowerCase() : content;
+  const marker = `@${ignoreCase ? name.toLowerCase() : name}`;
+  for (let at = haystack.indexOf(marker); at >= 0; at = haystack.indexOf(marker, at + marker.length)) {
+    const preceding = haystack[at - 1], following = haystack[at + marker.length];
     if ((!preceding || /\s/u.test(preceding)) && (!following || /[\s,.:;!?()[\]{}]/u.test(following))) return true;
   }
   return false;
 };
+const isBroadcastMention = content => namedRole(content, '전체') || namedRole(content, 'all', { ignoreCase: true });
+const isDmChannel = (channel, metadata) => channel.isDm === true || metadata.type === 1 || metadata.type === 3;
+const isThreadChannel = metadata => [10, 11, 12].includes(metadata.type);
+const reactionEmojiParam = emoji => {
+  if (!emoji?.name && !emoji?.id) return null;
+  return emoji.id ? `${encodeURIComponent(emoji.name ?? 'e')}:${emoji.id}` : encodeURIComponent(emoji.name);
+};
+async function hasBotReaction(api, channelId, message, botId) {
+  const reactions = message?.reactions;
+  if (!Array.isArray(reactions) || !reactions.length) return false;
+  for (const reaction of reactions) {
+    if (Array.isArray(reaction.users)) {
+      if (reaction.users.some(u => (typeof u === 'string' ? u : u?.id) === botId)) return true;
+      continue;
+    }
+    if (Array.isArray(reaction.user_ids)) {
+      if (reaction.user_ids.includes(botId)) return true;
+      continue;
+    }
+    if (reaction.user_id !== undefined) {
+      if (reaction.user_id === botId) return true;
+      continue;
+    }
+    const emoji = reactionEmojiParam(reaction.emoji);
+    if (!emoji) continue;
+    try {
+      const users = await api(`/channels/${channelId}/messages/${message.id}/reactions/${emoji}?limit=100`);
+      if (Array.isArray(users) && users.some(u => (typeof u === 'string' ? u : u?.id) === botId)) return true;
+    } catch { /* Ignore reaction lookup failure so genuine alerts are not suppressed. */ }
+  }
+  return false;
+}
 const fingerprint = value => createHash('sha256').update(value).digest('hex').slice(0, 16);
 
 export function validateConfig(config) {
@@ -134,7 +167,8 @@ export async function runWatch(config, { fetchImpl = fetch, token, dry = false, 
       try {
         // Validate membership before consuming a cursor: a typo cannot silently monitor another guild.
         const metadata = await api(`/channels/${channel.id}`);
-        if (metadata.guild_id !== guild.id) throw new Error('channel guild mismatch');
+        const dm = isDmChannel(channel, metadata);
+        if (metadata.guild_id !== undefined ? metadata.guild_id !== guild.id : !dm) throw new Error('channel guild mismatch');
         if (!previous) {
           const latest = await api(`/channels/${channel.id}/messages?limit=1`);
           if (!Array.isArray(latest)) throw new Error('invalid message page');
@@ -143,11 +177,15 @@ export async function runWatch(config, { fetchImpl = fetch, token, dry = false, 
           await save(); emit('baseline', 'recorded', { channel: fingerprint(key) }); continue;
         }
         const messages = [];
+        const recentById = new Map();
         let before, complete = false;
         for (let page = 0; page < (config.maxPages ?? 100); page++) {
           const rows = await api(`/channels/${channel.id}/messages?limit=100${before ? `&before=${before}` : ''}`);
           if (!Array.isArray(rows)) throw new Error('invalid message page');
-          for (const message of rows) if (compare(message.id, previous.cursor) > 0) messages.push(message);
+          for (const message of rows) {
+            if (message?.id) recentById.set(message.id, message);
+            if (compare(message.id, previous.cursor) > 0) messages.push(message);
+          }
           if (rows.length < 100 || rows.some(m => compare(m.id, previous.cursor) <= 0)) { complete = true; break; }
           const oldest = rows.reduce((a, b) => compare(a.id, b.id) < 0 ? a : b).id;
           if (oldest === before) throw new Error('pagination did not advance');
@@ -156,36 +194,74 @@ export async function runWatch(config, { fetchImpl = fetch, token, dry = false, 
         if (!complete) throw new Error('pagination limit reached; cursor retained');
         const next = structuredClone(previous);
         const replies = structuredClone(state.replies ?? {});
+        const botId = channel.botId ?? guild.defaultBotId;
+        const roleBotIds = new Set((guild.roles ?? []).map(r => r.botId));
+        const knownBotIds = new Set([guild.defaultBotId, ...(guild.channels ?? []).map(c => c.botId).filter(Boolean), ...roleBotIds]);
+        const watchedBotIds = new Set([botId, ...roleBotIds]);
+        const thread = isThreadChannel(metadata);
         for (const message of messages.sort((a, b) => compare(a.id, b.id))) {
           if (![0, 19].includes(message.type ?? 0)) continue;
-          if (message.author?.bot) {
-            // Any post by the assigned bot after a person's request, in this channel or thread, is a receipt for the late notice — only when it landed inside the deadline.
+          if (message.author?.bot || (message.author?.id && knownBotIds.has(message.author.id))) {
+            // Burst resolution: any reply/post by the assigned bot in this channel or thread resolves all earlier pending requests for that bot.
             const postedAt = Date.parse(message.timestamp) || now;
-            for (const [id, pending] of Object.entries(next.pending)) if (pending.human && !pending.ackedAt && pending.botId === message.author.id && compare(message.id, id) > 0 && postedAt < pending.at + (config.ack?.minutes ?? 5) * 60000) pending.ackedAt = postedAt;
-            const request = next.pending[ref(message)];
-            if (request && message.author.id === request.botId) {
+            let resolvedAny = false;
+            for (const [id, pending] of Object.entries(next.pending)) {
+              if (pending.botId !== message.author.id || compare(message.id, id) <= 0) continue;
+              if (pending.human && !pending.ackedAt && postedAt < pending.at + (config.ack?.minutes ?? 5) * 60000) pending.ackedAt = postedAt;
+              delete next.pending[id];
+              resolvedAny = true;
+            }
+            if (resolvedAny) {
               const at = Date.parse(message.timestamp);
               if (Number.isFinite(at) && at <= now) {
-                const old = replies[request.botId]?.at ?? 0;
-                replies[request.botId] = { at: Math.max(old, at) };
+                const old = replies[message.author.id]?.at ?? 0;
+                replies[message.author.id] = { at: Math.max(old, at) };
               }
-              delete next.pending[ref(message)];
             }
             continue;
           }
           if (!eligible(message)) continue;
-          const botId = channel.botId ?? guild.defaultBotId;
+          const content = message.content ?? '';
           const mentions = message.mentions ?? [];
-          const roles = (guild.roles ?? []).filter(role => (message.mention_roles ?? []).includes(role.id) || (role.name && namedRole(message.content ?? '', role.name)));
+          const roles = (guild.roles ?? []).filter(role => (message.mention_roles ?? []).includes(role.id) || (role.name && namedRole(content, role.name)));
           const direct = mentions.some(user => user.id === botId);
           const candidates = new Set(roles.map(role => role.botId));
           if (direct) candidates.add(botId);
           if (candidates.size > 1) throw new Error('ambiguous assignment; cursor retained');
-          const assigned = [...candidates][0] ?? (channel.mode === 'all-human' && !mentions.length && !ref(message) ? botId : undefined);
+          let assigned = [...candidates][0];
+          if (!assigned) {
+            if (dm) {
+              assigned = botId;
+            } else if (isBroadcastMention(content)) {
+              assigned = botId;
+            } else {
+              const refId = ref(message);
+              const refAuthorId = message.referenced_message?.author?.id ?? (refId ? recentById.get(refId)?.author?.id : undefined);
+              if (refId && refAuthorId && watchedBotIds.has(refAuthorId)) {
+                assigned = refAuthorId;
+              } else if (thread && metadata.owner_id === botId && !mentions.length && (!refAuthorId || refAuthorId === botId)) {
+                assigned = botId;
+              }
+            }
+          }
           if (!assigned) continue;
           const timestamp = Date.parse(message.timestamp);
           if (!Number.isFinite(timestamp)) throw new Error('invalid request timestamp');
           next.pending[message.id] = { botId: assigned, at: timestamp, stages: {}, ...(config.ack?.humanUserIds.includes(message.author.id) ? { human: true } : {}) };
+        }
+        // Reaction acknowledgement: clear any pending message where the assigned bot has reacted.
+        for (const [messageId, request] of Object.entries(next.pending)) {
+          let source = recentById.get(messageId);
+          if (!source) {
+            try {
+              const fetched = await api(`/channels/${channel.id}/messages/${messageId}`);
+              if (fetched && !Array.isArray(fetched) && fetched.id === messageId) source = fetched;
+              else if (Array.isArray(fetched)) source = fetched.find(m => m?.id === messageId);
+            } catch { /* Keep pending if single-message fetch fails. */ }
+          }
+          if (source && await hasBotReaction(api, channel.id, source, request.botId)) {
+            delete next.pending[messageId];
+          }
         }
         if (messages.length) next.cursor = messages.at(-1).id;
         delete next.error;
