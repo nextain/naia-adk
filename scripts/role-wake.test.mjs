@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { readWorkLedgerMeta, readWorkLedgerMetaSync } from '../packages/core/work-ledger-meta.mjs';
-import { boardSection, compareViews, deliver, detectTool, inspect, legacyView, loadRegistry, main, readFailures, readLedger, sweep, waitRunning, watch } from './role-wake.mjs';
+import { batchHandovers, boardSection, compareViews, deliver, detectTool, inspect, legacyView, loadRegistry, main, readFailures, readLedger, sweep, waitRunning, watch } from './role-wake.mjs';
 import { ledgerPath } from './work-ledger/ledger.mjs';
 import { writeLedgerWake } from './work-ledger/ledger-watch.mjs';
 import { cardWakePublisher, escalationReason } from './work-ledger/card-wake.mjs';
@@ -2319,4 +2319,75 @@ test('failed batch delivery keeps every member pending', t => {
   assert.equal(readLedger(registry, registry.roles[0]).size, 0);
   assert.ok(files.every(file => fs.existsSync(file)));
   assert.deepEqual(fs.readdirSync(path.join(f.dir, 'state', 'spool', 'role-a')), []);
+});
+
+test('batch recovered through a pending submission still marks each message id', t => {
+  const f = setup(t);
+  f.doc.delivery.batch = true;
+  f.doc.roles['role-a'].verify_submission = ['/opt/verify'];
+  f.write();
+  const registry = f.load();
+  deliver(registry, f.deps);
+  f.put('role-a', '0001-100000000000000001-gw.md');
+  f.put('role-a', '0002-100000000000000002-gw.md');
+  let accepted = false, delivers = 0;
+  f.deps.run = (bin, args, options) => {
+    if (bin === '/opt/deliver') { delivers += 1; return ''; }
+    const env = options.env;
+    if (!accepted) return '';
+    return JSON.stringify({ status: 'accepted', attempt: env.ADK_WAKE_ATTEMPT, sha256: env.ADK_WAKE_PAYLOAD_SHA256,
+      role: env.ADK_WAKE_ROLE, pane: env.ADK_WAKE_PANE, session: 'receiver', receipt: 'native-' + env.ADK_WAKE_ATTEMPT });
+  };
+  assert.equal(deliver(registry, f.deps).roles['role-a'].deferred, 2);
+  assert.equal(delivers, 1);
+  accepted = true;
+  deliver(registry, f.deps);
+  const ledger = readLedger(registry, registry.roles[0]);
+  assert.ok(ledger.has('message:100000000000000001') && ledger.has('message:100000000000000002'));
+  const late = f.put('role-a', '0004-100000000000000001-route-role-a.md');
+  fs.writeFileSync(late, '[relay] https://discord.com/channels/1/2/100000000000000001\n');
+  deliver(registry, f.deps);
+  assert.equal(delivers, 1);
+});
+
+test('a failed batch is retried one by one and only the bad body is retried or deadlettered', t => {
+  const f = setup(t);
+  f.doc.delivery.batch = true;
+  f.doc.delivery.max_retry_attempts = 2;
+  f.write();
+  const registry = f.load();
+  deliver(registry, f.deps);
+  const ids = [1, 2, 3, 4, 5].map(n => `10000000000000000${n}`);
+  const files = ids.map((id, i) => f.put('role-a', `000${i + 1}-${id}-gw.md`));
+  fs.writeFileSync(files[2], 'BAD body\n');
+  const received = [];
+  f.deps.run = (command, args) => {
+    const text = fs.readFileSync(args[1], 'utf8');
+    received.push(text);
+    if (text.includes('BAD')) throw Object.assign(new Error('exit 2'), { status: 2 });
+    return '';
+  };
+  const first = deliver(registry, f.deps).roles['role-a'];
+  assert.equal(first.delivered, 0);
+  assert.equal(first.failed, 0);
+  assert.equal(first.pending, 5);
+  const second = deliver(registry, f.deps).roles['role-a'];
+  assert.equal(second.delivered, 4);
+  assert.equal(second.failed, 1);
+  assert.equal(received.length, 6);
+  assert.equal(readLedger(registry, registry.roles[0]).has(path.basename(files[2])), false);
+  f.state.now += 3600e3;
+  const third = deliver(registry, f.deps).roles['role-a'];
+  assert.equal(third.deadlettered, 1);
+  assert.equal(third.pending, 0);
+  assert.equal(received.length, 7);
+  assert.equal(received.filter(text => text.includes('BAD')).length, 3);
+  assert.ok(!fs.existsSync(path.join(registry.stateDir, 'batch-split-role-a.json')));
+});
+
+test('batch size budget counts the header', t => {
+  const f = setup(t);
+  const make = () => ['a'.repeat(100), 'b'.repeat(100)].map((body, i) => ({ members: [{ key: `k${i}` }], body }));
+  assert.equal(batchHandovers(make(), f.deps, 290)[0].batched, undefined);
+  assert.equal(batchHandovers(make(), f.deps, 400)[0].batched, 2);
 });
