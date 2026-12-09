@@ -34,7 +34,7 @@ const BASELINE_RELATIVE = path.join(".agents", "harness", "session-baseline.cjs"
 const CONTRACT_CORE_RELATIVE = path.join(".agents", "hooks", "core", "session-contract.js");
 const PROTECTED_PATHS_RELATIVE = path.join(".agents", "hooks", "policies", "protected-paths.js");
 const REMOTE_IDENTITY_RELATIVE = path.join(".agents", "hooks", "core", "remote-identity.js");
-const OPENCODE_READ_TOOLS = { read: "Read", notebookread: "NotebookRead", grep: "Grep", glob: "Glob" };
+const OPENCODE_READ_TOOLS = { read: "Read", notebookread: "NotebookRead", grep: "Grep", glob: "Glob", list: "Glob" };
 
 /** Walk up from `directory` to the installed harness root. */
 export function findHarnessRoot(directory) {

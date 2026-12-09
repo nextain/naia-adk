@@ -197,8 +197,8 @@ function parseShellClauses(command) {
 
 function shellState(inherited, dir) {
 	const initial = {};
-	return { dirKnown: true, vars: {...initial}, exported: {...initial}, autoExport:false, uncertain:false,
-		...inherited, dir: dir ?? inherited?.dir, vars:{...(inherited ? inherited.vars : initial)}, exported:{...(inherited ? inherited.exported : initial)}, exportFlags:{...inherited?.exportFlags}, explicitExports:{...inherited?.explicitExports}, readonly:{...inherited?.readonly}, fds:new Map(inherited?.fds || []) };
+	return { dirKnown: true, dirStack: [], vars: {...initial}, exported: {...initial}, autoExport:false, uncertain:false,
+		...inherited, dir: dir ?? inherited?.dir, dirStack: [...(inherited?.dirStack || [])], vars:{...(inherited ? inherited.vars : initial)}, exported:{...(inherited ? inherited.exported : initial)}, exportFlags:{...inherited?.exportFlags}, explicitExports:{...inherited?.explicitExports}, readonly:{...inherited?.readonly}, fds:new Map(inherited?.fds || []) };
 }
 
 // Every body entry uses this function: files, source, -c, stdin (heredoc,
@@ -471,8 +471,8 @@ function peelUvOrPoetryRun(head, args) {
 	}
 	const rest = sliceTokens(args, idx);
 	if (rest.length === 0) return null;
-	if (head === "hatch" && /^[A-Za-z0-9._+-]{2,}:(.+)$/.test(String(rest[0] || ""))) {
-		const m = String(rest[0]).match(/^[A-Za-z0-9._+-]{2,}:(.+)$/);
+	if (head === "hatch" && !/^[A-Za-z]:[\\/]/.test(String(rest[0] || "")) && /^[A-Za-z0-9._+-]+:(.+)$/.test(String(rest[0] || ""))) {
+		const m = String(rest[0]).match(/^[A-Za-z0-9._+-]+:(.+)$/);
 		if (m && m[1]) rest[0] = m[1];
 	}
 	if (head === "uv" && /\.pyw?$/i.test(String(rest[0] || ""))) {
@@ -973,6 +973,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		let chrtPidMode = false;
 		while (t.length && t[0].startsWith("-")) {
 			if (t[0] === "--") { t = sliceTokens(t, 1); break; }
+			if (w === "chrt" && /^-\d+$/.test(t[0])) break;
 			if (w === "command" && /^-[a-zA-Z]*[vV]/.test(t[0])) return out; // command -v 는 찾기만 하고 실행하지 않는다
 			if (w === "chrt" && (t[0] === "-p" || t[0] === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(t[0]))) {
 				chrtPidMode = true;
@@ -1231,7 +1232,8 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		const c = shellInvocation(t).command;
 		if (c >= 0) out.push(...nested(t[c], depth, assigns));
 	} else if (head === "eval") {
-		out.push(...nested(rest.join(" "), depth, assigns));
+		const evalArgs = rest[0] === "--" ? rest.slice(1) : rest;
+		out.push(...nested(evalArgs.join(" "), depth, assigns).map((item) => ({ ...item, fromEval: true })));
 	} else if (head === "su" || head === "script" || head === "runuser") {
 		const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format", "--echo"]);
 		let sawScriptCommand = false;
@@ -3257,6 +3259,7 @@ function eaSkipRubyCharOrGlobal(src, idx) {
 	}
 	return -1;
 }
+const EA_JS_REGEX_ALLOW_PREV = new Set(["", "expr_op", "stmt_op", "arrow", "ctrl_close", "expr_kw", "stmt_kw"]);
 function eaStripTrailingJsComments(text) {
 	const s = String(text || "");
 	let lastCodeEnd = 0;
@@ -3264,11 +3267,12 @@ function eaStripTrailingJsComments(text) {
 	let prevTok = "";
 	const tplDepths = [];
 	const parenStack = [];
+	const braceStack = [];
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
 		if (lq) {
 			if (ch === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; continue; }
-			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "op"; k++; lastCodeEnd = k + 1; continue; }
+			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "expr_op"; k++; lastCodeEnd = k + 1; continue; }
 			if (ch === lq) { lq = ""; prevTok = "val"; }
 			lastCodeEnd = k + 1;
 			continue;
@@ -3287,7 +3291,7 @@ function eaStripTrailingJsComments(text) {
 		}
 		if (/\s/.test(ch)) continue;
 		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; lastCodeEnd = k + 1; continue; }
-		if (ch === "/" && (prevTok === "" || prevTok === "op" || prevTok === "kw")) {
+		if (ch === "/" && EA_JS_REGEX_ALLOW_PREV.has(prevTok)) {
 			let j = k + 1;
 			let inClass = false;
 			let closed = false;
@@ -3313,8 +3317,12 @@ function eaStripTrailingJsComments(text) {
 			while (end < s.length && /[A-Za-z0-9_$]/.test(s[end])) end++;
 			const word = s.slice(k, end);
 			if (prevTok === ".") prevTok = "val";
-			else if (/^(?:if|while|for|with)$/.test(word)) prevTok = "ctrl";
-			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/.test(word)) prevTok = "kw";
+			else if (word === "for") prevTok = "ctrl_for";
+			else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
+			else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
+			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
+			else if (/^(?:else|do|default)$/.test(word)) prevTok = "stmt_kw";
+			else if (/^(?:break|continue)$/.test(word)) prevTok = "stmt_kw_nl";
 			else prevTok = "val";
 			k = end - 1;
 			lastCodeEnd = end;
@@ -3327,11 +3335,15 @@ function eaStripTrailingJsComments(text) {
 				if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; prevTok = "val"; lastCodeEnd = k + 1; continue; }
 			}
 		}
-		if (ch === "(") { parenStack.push(prevTok === "ctrl"); prevTok = "op"; }
-		else if (ch === ")") { prevTok = parenStack.pop() ? "op" : "val"; }
+		if (ch === "(") { parenStack.push(prevTok === "ctrl" || prevTok === "ctrl_for"); prevTok = "expr_op"; }
+		else if (ch === ")") { prevTok = parenStack.pop() ? "ctrl_close" : "val"; }
+		else if (ch === "{") { braceStack.push((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"); prevTok = "stmt_op"; }
+		else if (ch === "}") { prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op"; }
+		else if (ch === ";") { prevTok = "stmt_op"; }
+		else if (ch === "=" && s[k + 1] === ">") { k++; prevTok = "arrow"; lastCodeEnd = k + 1; continue; }
 		else if (ch === ".") { prevTok = "."; }
 		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; continue; }
-		else if (/[=[{},;:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "op"; }
+		else if (/[=[,:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "expr_op"; }
 		else { prevTok = "val"; }
 		lastCodeEnd = k + 1;
 	}
@@ -3345,11 +3357,12 @@ function eaStripTrailingJsSameLineComments(text) {
 	let prevTok = "";
 	const tplDepths = [];
 	const parenStack = [];
+	const braceStack = [];
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
 		if (lq) {
 			if (ch === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
-			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "op"; k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
+			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "expr_op"; k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
 			if (ch === lq) { lq = ""; prevTok = "val"; }
 			lastCodeEnd = k + 1;
 			sawNewline = false;
@@ -3376,7 +3389,7 @@ function eaStripTrailingJsSameLineComments(text) {
 		if (ch === " " || ch === "\t" || ch === "\f" || ch === "\v") continue;
 		if (ch === "\n" || ch === "\r") { lastCodeEnd = k + 1; sawNewline = false; continue; }
 		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; lastCodeEnd = k + 1; sawNewline = false; continue; }
-		if (ch === "/" && (prevTok === "" || prevTok === "op" || prevTok === "kw")) {
+		if (ch === "/" && EA_JS_REGEX_ALLOW_PREV.has(prevTok)) {
 			let j = k + 1;
 			let inClass = false;
 			let closed = false;
@@ -3403,8 +3416,12 @@ function eaStripTrailingJsSameLineComments(text) {
 			while (end < s.length && /[A-Za-z0-9_$]/.test(s[end])) end++;
 			const word = s.slice(k, end);
 			if (prevTok === ".") prevTok = "val";
-			else if (/^(?:if|while|for|with)$/.test(word)) prevTok = "ctrl";
-			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/.test(word)) prevTok = "kw";
+			else if (word === "for") prevTok = "ctrl_for";
+			else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
+			else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
+			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
+			else if (/^(?:else|do|default)$/.test(word)) prevTok = "stmt_kw";
+			else if (/^(?:break|continue)$/.test(word)) prevTok = "stmt_kw_nl";
 			else prevTok = "val";
 			k = end - 1;
 			lastCodeEnd = end;
@@ -3418,23 +3435,33 @@ function eaStripTrailingJsSameLineComments(text) {
 				if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; prevTok = "val"; lastCodeEnd = k + 1; sawNewline = false; continue; }
 			}
 		}
-		if (ch === "(") { parenStack.push(prevTok === "ctrl"); prevTok = "op"; }
-		else if (ch === ")") { prevTok = parenStack.pop() ? "op" : "val"; }
+		if (ch === "(") { parenStack.push(prevTok === "ctrl" || prevTok === "ctrl_for"); prevTok = "expr_op"; }
+		else if (ch === ")") { prevTok = parenStack.pop() ? "ctrl_close" : "val"; }
+		else if (ch === "{") { braceStack.push((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"); prevTok = "stmt_op"; }
+		else if (ch === "}") { prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op"; }
+		else if (ch === ";") { prevTok = "stmt_op"; }
+		else if (ch === "=" && s[k + 1] === ">") { k++; prevTok = "arrow"; lastCodeEnd = k + 1; sawNewline = false; continue; }
 		else if (ch === ".") { prevTok = "."; }
 		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; sawNewline = false; continue; }
-		else if (/[=[{},;:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "op"; }
+		else if (/[=[,:!&|?+\-*%^~<>\/]/.test(ch)) { prevTok = "expr_op"; }
 		else { prevTok = "val"; }
 		lastCodeEnd = k + 1;
 		sawNewline = false;
 	}
-	return { text: s.slice(0, lastCodeEnd), sawNewline };
+	return { text: s.slice(0, lastCodeEnd), sawNewline, prevTok };
 }
 function eaEndsWithJsControlKeyword(text) {
 	const cleaned = eaStripTrailingJsComments(text);
-	const m = cleaned.match(/(?:^|[^A-Za-z0-9_$])(if|while|for|with)$/);
+	const m = cleaned.match(/(?:^|[^A-Za-z0-9_$])(if|while|for|with|await)$/);
 	if (!m) return false;
 	const beforeKw = eaStripTrailingJsComments(cleaned.slice(0, cleaned.length - m[1].length));
-	return !beforeKw.endsWith(".");
+	if (beforeKw.endsWith(".")) return false;
+	if (m[1] === "await") {
+		const fm = beforeKw.match(/(?:^|[^A-Za-z0-9_$])(for)$/);
+		if (!fm) return false;
+		return !eaStripTrailingJsComments(beforeKw.slice(0, beforeKw.length - 3)).endsWith(".");
+	}
+	return true;
 }
 function eaEndsWithJsRegexKeyword(text, includeBreakContinue = false) {
 	const cleaned = eaStripTrailingJsComments(text);
@@ -3446,67 +3473,22 @@ function eaEndsWithJsRegexKeyword(text, includeBreakContinue = false) {
 	const beforeKw = eaStripTrailingJsComments(cleaned.slice(0, cleaned.length - m[1].length));
 	return !beforeKw.endsWith(".");
 }
-function eaScanJsRegex(src, idx, lastTok) {
+function eaScanJsRegex(src, idx, _lastTok) {
 	if (src[idx] !== "/") return -1;
 	const next = src[idx + 1];
 	if (!next || next === "/" || next === "*" || next === "\n" || next === "\r") return -1;
-	const { text: beforeSameLine, sawNewline } = eaStripTrailingJsSameLineComments(src.slice(0, idx));
-	if (lastTok === "+" || lastTok === "-") {
-		if (/(?:\+\+|--)$/.test(beforeSameLine)) return -1;
-	}
-	let canStart = !lastTok
-		|| /^[=([{},;:!&|?+\-*%^~<>]$/.test(lastTok);
-	if (!canStart && /^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new|else|do|default)$/.test(lastTok)) {
-		const beforeKw = beforeSameLine.endsWith(lastTok)
-			? eaStripTrailingJsComments(beforeSameLine.slice(0, beforeSameLine.length - lastTok.length))
-			: beforeSameLine;
-		if (!beforeKw.endsWith(".")) canStart = true;
-	}
+	const { text: beforeSameLine, sawNewline, prevTok } = eaStripTrailingJsSameLineComments(src.slice(0, idx));
+	let canStart = false;
 	let nlAfterExpr = false;
-	if (!canStart && (lastTok === "\n" || lastTok === "\r" || sawNewline)) {
-		const before = eaStripTrailingJsComments(beforeSameLine);
-		if (!before) {
-			canStart = true;
-		} else if (/(?:\+\+|--)$/.test(before)) {
-			canStart = true;
-			nlAfterExpr = true;
-		} else if (/[=([{},;:!&|?+\-*%^~<>]$/.test(before) || eaEndsWithJsRegexKeyword(before, true)) {
-			canStart = true;
-		} else if (before.endsWith(")")) {
-			let depth = 0;
-			let i = before.length - 1;
-			for (; i >= 0; i--) {
-				if (before[i] === ")") depth++;
-				else if (before[i] === "(") {
-					if (--depth === 0) break;
-				}
-			}
-			if (depth === 0 && i > 0 && eaEndsWithJsControlKeyword(before.slice(0, i))) {
-				canStart = true;
-			} else {
-				canStart = true;
-				nlAfterExpr = true;
-			}
-		} else {
-			canStart = true;
+	if (!beforeSameLine || prevTok === "") {
+		canStart = true;
+	} else if (sawNewline || /[\n\r]$/.test(beforeSameLine)) {
+		canStart = true;
+		if (!EA_JS_REGEX_ALLOW_PREV.has(prevTok) && prevTok !== "stmt_kw_nl") {
 			nlAfterExpr = true;
 		}
-	}
-	if (!canStart && lastTok === ")") {
-		const before = beforeSameLine;
-		if (before.endsWith(")")) {
-			let depth = 0;
-			let i = before.length - 1;
-			for (; i >= 0; i--) {
-				if (before[i] === ")") depth++;
-				else if (before[i] === "(") {
-					if (--depth === 0) break;
-				}
-			}
-			if (depth === 0 && i > 0) {
-				if (eaEndsWithJsControlKeyword(before.slice(0, i))) canStart = true;
-			}
-		}
+	} else if (EA_JS_REGEX_ALLOW_PREV.has(prevTok)) {
+		canStart = true;
 	}
 	if (!canStart) return -1;
 	if (nlAfterExpr && (next === " " || next === "\t")) return -1;
@@ -3701,7 +3683,7 @@ function codeCalls(text, py, backtickExec = false) {
 							if (ec === ")" || ec === "]") { if (pDepth > 0) pDepth--; j++; continue; }
 							if (ec === "{") { eDepth++; j++; continue; }
 							if (ec === "}") { eDepth--; j++; if (eDepth === 0) return j; continue; }
-							if (ec === ":" && eDepth === 1 && pDepth === 0 && text[j + 1] !== "=") { inFmt = true; j++; continue; }
+							if (ec === ":" && eDepth === 1 && pDepth === 0) { inFmt = true; j++; continue; }
 							j++;
 						} else {
 							if (ec === "{") { j = scanPyExpr(j, depth + 1); continue; }
@@ -3723,7 +3705,7 @@ function codeCalls(text, py, backtickExec = false) {
 					if (depth > 16) return { end: text.length, closed: false };
 					while (j < text.length) {
 						const tc = text[j];
-						if (tc === "\\" && j + 1 < text.length) { j += 2; continue; }
+						if (tc === "\\" && j + 1 < text.length && (!fStr || text[j + 1] !== "{")) { j += 2; continue; }
 						if (fStr && tc === "{") {
 							if (text[j + 1] === "{") { j += 2; continue; }
 							j = scanPyExpr(j, depth + 1);
@@ -4552,7 +4534,7 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 		for (const sub of clause.subs || []) out.push(...effectiveCommands(sub, outer.dir, depth + 1, root, false, substitutionScope));
 		const shellCommand = expanded[0] && SHELLS.test(expanded[0].argv[0]) && shellInvocation(expanded[0].argv).command >= 0;
 		for (const e of expanded.filter((e,i) => !shellCommand || i === 0)) {
-			const st = e.nested ? (scratch = scratch || {...shellBodyState(outer,"wrapper"),uncertain:true}) : outer;
+			const st = (e.nested && !e.fromEval) ? (scratch = scratch || {...shellBodyState(outer,"wrapper"),uncertain:true}) : outer;
 			const { argv } = e;
 			const prefixAssigns = e.assigns.map(a => a.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (_,a,b) => shellValue(st,a || b)));
 			const assigns = [...Object.entries(st.exported).filter(([k,v])=>v !== null && st.explicitExports[k]).map(([k, v]) => `${k}=${v}`), ...prefixAssigns];
@@ -4614,12 +4596,27 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 			// 그 뒤의 상대 경로 스크립트는 읽을 수 없는 것으로 본다(설계 검수 17회차 2번).
 			if (argv[0] === "cd" || argv[0] === "pushd" || argv[0] === "popd") {
 				let i = 1;
-				while (argv[i] && /^-[LPe@]+$/.test(argv[i])) i++;
+				while (argv[i] && /^-[LPe@n]+$/.test(argv[i])) i++;
 				if (argv[i] === "--") i++;
 				const t = argv[i];
-				if (argv[0] === "popd" || t === "-" || /^[+-]\d+$/.test(t || "") || (t === undefined && argv[0] === "pushd")) st.dirKnown = false;
-				else {
+				if (argv[0] === "popd") {
+					if (t !== undefined && /^[+-]\d+$/.test(t)) {
+						st.dirKnown = false;
+					} else if (Array.isArray(st.dirStack) && st.dirStack.length > 0) {
+						const popped = st.dirStack.pop();
+						st.dir = popped.dir;
+						st.dirKnown = popped.dirKnown;
+					} else {
+						st.dirKnown = false;
+					}
+				} else if (t === "-" || /^[+-]\d+$/.test(t || "") || (t === undefined && argv[0] === "pushd")) {
+					st.dirKnown = false;
+				} else {
 					const r = t === undefined ? require("os").homedir() : resolvePathWord(t, dir, root, dirKnown);
+					if (argv[0] === "pushd") {
+						if (!Array.isArray(st.dirStack)) st.dirStack = [];
+						st.dirStack.push({ dir: st.dir, dirKnown: st.dirKnown });
+					}
 					if (r) { st.dir = r; st.dirKnown = true; } else st.dirKnown = false;
 				}
 				prev = null;
@@ -6717,7 +6714,7 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			i++;
 			while (i < tokens.length && tokens[i].startsWith("-")) {
 				if (tokens[i] === "--") { i++; break; }
-				if (/^(?:-c|-n|-p|-P|--class|--classdata)$/.test(tokens[i])) i += 2;
+				if (/^(?:-c|-n|-p|-P|-u|--class|--classdata|--pid|--pgid|--uid|-(?!-)[A-Za-z]*[cnpPu])$/.test(tokens[i])) i += 2;
 				else i++;
 			}
 			continue;
@@ -6727,6 +6724,7 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			let pidMode = false;
 			while (i < tokens.length && tokens[i].startsWith("-")) {
 				if (tokens[i] === "--") { i++; break; }
+				if (/^-\d+$/.test(tokens[i])) break;
 				if (tokens[i] === "-p" || tokens[i] === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(tokens[i])) pidMode = true;
 				if (/^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline|-(?!-)[A-Za-z]*[TPD])$/.test(tokens[i])) i += 2;
 				else i++;
@@ -7079,9 +7077,37 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 		const tokens = stripRedirectionTokens(rawClause);
 		if (!tokens.length) continue;
 
-		if (tokens[0] === "cd" && tokens[1] && !rawClause.scope && !/[$`]/.test(tokens[1]) && tokens[1] !== "-") {
-			currentCwd = path.resolve(currentCwd, tokens[1]);
-			continue;
+		let cdHead = tokens[0];
+		let cdRest = tokens.slice(1);
+		while (cdHead === "builtin" || cdHead === "command") {
+			let idx = 0;
+			if (cdHead === "command") {
+				let isQuery = false;
+				while (idx < cdRest.length && String(cdRest[idx] || "").startsWith("-")) {
+					const fl = String(cdRest[idx] || "");
+					idx++;
+					if (fl === "--") break;
+					if (/^-[A-Za-z]*[vV]/.test(fl)) { isQuery = true; break; }
+				}
+				if (isQuery) { cdHead = ""; cdRest = []; break; }
+			} else if (cdRest[0] === "--") {
+				idx = 1;
+			}
+			cdHead = cdRest[idx] || "";
+			cdRest = cdRest.slice(idx + 1);
+		}
+		if ((cdHead === "cd" || cdHead === "pushd") && !rawClause.scope) {
+			let cdTarget = "";
+			for (let k = 0; k < cdRest.length; k++) {
+				if (cdRest[k] === "--") { cdTarget = cdRest[k + 1] || ""; break; }
+				if (cdRest[k].startsWith("-") && cdRest[k] !== "-") continue;
+				cdTarget = cdRest[k];
+				break;
+			}
+			if (cdTarget && !/[$`]/.test(cdTarget) && cdTarget !== "-") {
+				currentCwd = path.resolve(currentCwd, cdTarget);
+				continue;
+			}
 		}
 
 		if (tokens[0] === "set") {

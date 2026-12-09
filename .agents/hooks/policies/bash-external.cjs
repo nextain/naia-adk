@@ -29,6 +29,7 @@ const {
 	readShellInputFile,
 	extractInputRedirsFromTokens,
 	extractPipedPayload,
+	peelPythonTaskRunner,
 } = require("../core/pipe-payload-helpers.cjs");
 
 function shellQuoteTok(t) {
@@ -145,17 +146,9 @@ function extractClauseWrapperChdirs(toks) {
 				if ((fl === "-F" || fl === "--filter") && k + 1 < toks.length) { k++; continue; }
 				if (!fl.startsWith("-")) break;
 			}
-		} else if (h === "poetry") {
-			for (let k = idx + 1; k < toks.length; k++) {
-				const fl = toks[k];
-				if (fl === "--") break;
-				if ((fl === "-C" || fl === "--directory") && k + 1 < toks.length) { dirs.push(toks[++k]); continue; }
-				if (fl.startsWith("-C") && fl.length > 2) { dirs.push(fl.slice(2)); continue; }
-				if (fl.startsWith("--directory=")) { dirs.push(fl.slice("--directory=".length)); continue; }
-				if ((fl === "-P" || fl === "--project") && k + 1 < toks.length) { k++; continue; }
-				if (fl === "run") continue;
-				if (!fl.startsWith("-")) break;
-			}
+		} else if (h === "poetry" || h === "pipenv" || h === "pdm" || h === "hatch" || h === "rye") {
+			const parsed = peelPythonTaskRunner(h, toks, idx + 1);
+			if (parsed && parsed.chdirs.length) dirs.push(...parsed.chdirs);
 		} else if (h === "uv" || h === "uvx") {
 			let inRun = h === "uvx";
 			for (let k = idx + 1; k < toks.length; k++) {
@@ -298,6 +291,17 @@ function collectAllClauses(command, baseCwd = "") {
 						const nextChdirs = [...clauseChdirs, ...(parsed.chdirs || [])];
 						visit(parsed.shellCmd, depth + 1, nextChdirs);
 						break;
+					}
+					continue;
+				}
+				if (head === "poetry" || head === "pipenv" || head === "pdm" || head === "hatch" || head === "rye") {
+					const parsed = peelPythonTaskRunner(head, toks, i + 1);
+					if (parsed && parsed.isRun && parsed.nextIdx < toks.length) {
+						clauseChdirs = [...clauseChdirs, ...parsed.chdirs];
+						if (parsed.headOverride) {
+							toks[parsed.nextIdx] = parsed.headOverride;
+						}
+						i = parsed.nextIdx - 1;
 					}
 					continue;
 				}
@@ -1578,8 +1582,8 @@ function catastrophicDelete(command, data) {
 		}
 		return k < list.length ? list.slice(k) : null;
 	};
-	const rmClauseDirs = [];
-	for (const tokens of collectAllClauses(command, initCwd || process.cwd())) {
+	const allClauses = collectAllClauses(command, initCwd || process.cwd());
+	for (const tokens of allClauses) {
 		if (tokens[0] === "<depth-exceeded>") {
 			return { reason: "[Harness] 명령 중첩 깊이가 한도(depth > 4)를 초과하여 안전을 위해 차단합니다." };
 		}
@@ -1616,23 +1620,21 @@ function catastrophicDelete(command, data) {
 		for (const ch of extractClauseWrapperChdirs(tokens)) {
 			effectiveDir = applyDirTarget(effectiveDir, ch);
 		}
-		if (!tokens.depth && tokens.some((t) => path.basename(String(t || "")).toLowerCase() === "rm")) {
-			rmClauseDirs.push(effectiveDir);
-		}
 		const hit = checkRmTokens(tokens, home, effectiveDir) || checkPwshRemoveItemTokens(tokens, home, effectiveDir);
 		if (hit) return hit;
 	}
-	const candidates = [stripped, ...(core.extractExecutableSubstitutions ? core.extractExecutableSubstitutions(command) : [])];
+	const candidates = [
+		...(allClauses.length === 0 ? [stripped] : []),
+		...(core.extractExecutableSubstitutions ? core.extractExecutableSubstitutions(command) : []),
+	];
 	// Split only on statement separators. A pipe is overwhelmingly ordinary usage
 	// (`... | xargs rm`) and splitting on it produced false positives.
-	let rmFallbackIdx = 0;
 	for (const candidate of candidates) {
 		for (const segment of candidate.split(/&&|\|\||;|\n/)) {
 			const match = segment.match(/(?:^|\s)rm(\s+.*)?$/);
 			if (!match) continue;
 			const args = (match[1] || "").trim().split(/\s+/).filter(Boolean);
-			const fallbackDir = rmFallbackIdx < rmClauseDirs.length ? rmClauseDirs[rmFallbackIdx++] : baseDir;
-			const hit = checkRmTokens(["rm", ...args], home, fallbackDir);
+			const hit = checkRmTokens(["rm", ...args], home, baseDir);
 			if (hit) return hit;
 		}
 	}

@@ -3969,8 +3969,8 @@ function peelUvOrPoetryRun(head, args) {
 	}
 	const rest = args.slice(idx);
 	if (rest.length === 0) return null;
-	if (head === "hatch" && /^[A-Za-z0-9._+-]{2,}:(.+)$/.test(String(rest[0] || ""))) {
-		const m = String(rest[0]).match(/^[A-Za-z0-9._+-]{2,}:(.+)$/);
+	if (head === "hatch" && !/^[A-Za-z]:[\\/]/.test(String(rest[0] || "")) && /^[A-Za-z0-9._+-]+:(.+)$/.test(String(rest[0] || ""))) {
+		const m = String(rest[0]).match(/^[A-Za-z0-9._+-]+:(.+)$/);
 		if (m && m[1]) rest[0] = m[1];
 	}
 	if (head === "uv" && /\.pyw?$/i.test(String(rest[0] || ""))) {
@@ -4663,7 +4663,7 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 					continue;
 				}
 			}
-			if (wrapperFlagTakesValue(head, flag) && rest.length && !rest[0].startsWith("-")) rest.shift();
+			if (wrapperFlagTakesValue(head, flag) && rest.length) rest.shift();
 		}
 		if (head === "script" && !scriptCommandHandled && savedWrapperTokens) {
 			// Bare `script <file>` / `script -f <file>` writes a typescript file rather than wrapping a `-c` command.
@@ -4747,13 +4747,14 @@ function unwrapStatement(tokens, peeledHeads = null, chdirs = null, envAssignmen
 					}
 					break;
 				}
-				if (wrapperFlagTakesValue(head, flag) && rest.length && !rest[0].startsWith("-")) rest.shift();
+				if (wrapperFlagTakesValue(head, flag) && rest.length) rest.shift();
 			}
 		}
 		if (head === "taskset" && !flockCommandHandled && rest.length > 1) rest.shift();
 		if (head === "timeout" && rest.length && /^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)[smhd]?|inf(?:inity)?)$/i.test(rest[0])) rest.shift();
 		if (head === "nice" && rest.length && /^[+-]\d+$/.test(rest[0])) rest.shift();
-		if ((head === "chrt" || head === "ionice") && rest.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(rest[0])) rest.shift();
+		if (head === "chrt" && rest.length && /^-?\d+(?:\.\d+)?[smhd]?$/i.test(rest[0])) rest.shift();
+		if (head === "ionice" && rest.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(rest[0])) rest.shift();
 	}
 	const finalTokens = cleanStatementTokens(rest);
 	if (meta && finalTokens.length > 0 && !bareScript && (WRAPPER_HEADS.has(commandHead(finalTokens[0])) || ASSIGNMENT.test(finalTokens[0]))) {
@@ -5020,9 +5021,9 @@ function hereStringShellProgram(tokens) {
  * `sh <<< ...`, `eval ...`, and `$(...)`/backtick substitutions up to bounded
  * depth so mutation/governance/routine checks inspect every effective command.
  */
-function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
+function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = [], outState = null) {
 	const results = [];
-	const dirStack = [];
+	const dirStack = outState?.dirStack ? outState.dirStack.map((d) => [...d]) : [];
 	let currentChdirs = [...inheritedChdirs];
 	for (const stmt of splitShellStatementsDetailed(command)) {
 		const raw = stmt.raw;
@@ -5071,7 +5072,13 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 				results.push(...collectUnwrappedStatements(hereProgram, depth + 1, chdirs));
 			}
 			if (evalBody) {
-				results.push(...collectUnwrappedStatements(evalBody, depth + 1, chdirs));
+				const evalState = { chdirs: [...currentChdirs], dirStack: dirStack.map((d) => [...d]) };
+				results.push(...collectUnwrappedStatements(evalBody, depth + 1, chdirs, evalState));
+				if (localChdirs.length === 0) {
+					currentChdirs = evalState.chdirs;
+					dirStack.length = 0;
+					dirStack.push(...evalState.dirStack);
+				}
 			}
 		}
 		if (tokens.length > 0 && localChdirs.length === 0) {
@@ -5111,6 +5118,10 @@ function collectUnwrappedStatements(command, depth = 0, inheritedChdirs = []) {
 				}
 			}
 		}
+	}
+	if (outState) {
+		outState.chdirs = currentChdirs;
+		outState.dirStack = dirStack;
 	}
 	return results;
 }

@@ -483,6 +483,7 @@ const {
 	resolveClauseRubyEnv,
 	extractPythonFStringExprs,
 	extractJsTemplateExprs,
+	peelPythonTaskRunner,
 } = require("./pipe-payload-helpers.cjs");
 
 function extractPipeProducerPayload(tokens, baseDir = null, incomingPipe = null) {
@@ -551,11 +552,11 @@ function collectClausesWithChdir(command, inheritedChdir = null, depth = 0, base
 	return collectClausesWithChdirImpl(command, inheritedChdir, depth, baseCwd, inheritedRubyEnv);
 }
 
-function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, baseCwd = null, inheritedRubyEnv = null) {
+function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, baseCwd = null, inheritedRubyEnv = null, outState = null) {
 	if (depth > 4) return [{ tokens: [], chdir: inheritedChdir, depthExceeded: true }];
 	const out = [];
 	const chdirStack = [];
-	let dirStack = [];
+	let dirStack = outState?.dirStack ? [...outState.dirStack] : [];
 	let currentChdir = inheritedChdir;
 	const rubyEnvState = createShellRubyEnvState(inheritedRubyEnv);
 	const detailed = shellClausesDetailed(command);
@@ -759,6 +760,19 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 					}
 					break;
 				}
+			} else if (head === "pdm" || head === "hatch" || head === "rye" || head === "pipenv") {
+				const parsed = peelPythonTaskRunner(head, tokens, i + 1);
+				if (parsed && parsed.isRun) {
+					let runnerChdir = clauseChdir;
+					for (const cd of parsed.chdirs) runnerChdir = combineChdir(runnerChdir, cd);
+					clauseChdir = runnerChdir;
+					if (parsed.nextIdx < tokens.length) {
+						if (parsed.headOverride) tokens[parsed.nextIdx] = parsed.headOverride;
+						i = parsed.nextIdx - 1;
+						continue;
+					}
+					break;
+				}
 			} else if (head === "npx" || head === "bunx" || head === "pnpx" || head === "npm") {
 				const parsed = parseNpmRunner(tokens, i + 1, head === "npm");
 				if (parsed.isExec) {
@@ -817,8 +831,16 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 					if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(fl)) break;
 				}
 			} else if (head === "eval") {
-				const evalPayload = tokens.slice(i + 1).join(" ");
-				if (evalPayload.trim()) out.push(...collectClausesWithChdir(evalPayload, clauseChdir, depth + 1, baseCwd));
+				const evalToks = tokens[i + 1] === "--" ? tokens.slice(i + 2) : tokens.slice(i + 1);
+				const evalPayload = evalToks.join(" ");
+				if (evalPayload.trim()) {
+					const evalState = { dir: currentChdir, dirStack: [...dirStack] };
+					out.push(...collectClausesWithChdirImpl(evalPayload, clauseChdir, depth + 1, baseCwd, clauseRubyEnv, evalState));
+					if (clauseChdir === currentChdir && sep !== "|") {
+						currentChdir = evalState.dir;
+						dirStack = evalState.dirStack;
+					}
+				}
 				break;
 			} else if (head === "flock") {
 				let afterDash = false;
@@ -1489,6 +1511,10 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 			dirStack = prev.stack;
 		}
 	}
+	if (outState) {
+		outState.dir = currentChdir;
+		outState.dirStack = dirStack;
+	}
 	return out;
 }
 
@@ -2107,25 +2133,13 @@ function stripHeredocClausePrefixes(tokens) {
 			}
 			break;
 		}
-		if (base === "poetry") {
-			let scan = idx + 1;
-			while (scan < tokens.length && String(tokens[scan] || "").startsWith("-")) {
-				const fl = String(tokens[scan++] || "");
-				if (fl === "--") break;
-				if (/^(?:-C|--directory|-P|--project)$/.test(fl) && scan < tokens.length) {
-					scan++;
+		if (base === "poetry" || base === "pipenv" || base === "pdm" || base === "hatch" || base === "rye") {
+			const parsed = peelPythonTaskRunner(base, tokens, idx + 1);
+			if (parsed && parsed.isRun && parsed.nextIdx < tokens.length) {
+				if (parsed.headOverride) {
+					tokens = [...tokens.slice(0, parsed.nextIdx), parsed.headOverride, ...tokens.slice(parsed.nextIdx + 1)];
 				}
-			}
-			if (scan < tokens.length && tokens[scan] === "run") {
-				scan++;
-				while (scan < tokens.length && String(tokens[scan] || "").startsWith("-")) {
-					const fl = String(tokens[scan++] || "");
-					if (fl === "--") break;
-					if (/^(?:-C|--directory|-P|--project)$/.test(fl) && scan < tokens.length) {
-						scan++;
-					}
-				}
-				idx = scan;
+				idx = parsed.nextIdx;
 				continue;
 			}
 			break;

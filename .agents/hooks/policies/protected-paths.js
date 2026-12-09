@@ -382,21 +382,13 @@ function effectiveSegmentHead(tokens) {
 			idx = parsed.nextIdx;
 			continue;
 		}
-		if (head === "poetry" || head === "pipenv") {
-			let k = idx + 1;
-			while (k < tokens.length && tokens[k].startsWith("-")) {
-				const f = tokens[k];
-				if (f === "--") { k++; break; }
-				if (/^(?:-C|--directory|--cwd|--python|-P|--project)$/.test(f) && k + 1 < tokens.length) k += 2;
-				else k++;
-			}
-			if (k < tokens.length && tokens[k] === "run") {
-				idx = k + 1;
-				while (idx < tokens.length && tokens[idx].startsWith("-")) {
-					const f = tokens[idx];
-					if (f === "--") { idx++; break; }
-					idx++;
+		if (head === "poetry" || head === "pipenv" || head === "pdm" || head === "hatch" || head === "rye") {
+			const parsed = peelPythonTaskRunner(head, tokens, idx + 1);
+			if (parsed && parsed.isRun && parsed.nextIdx < tokens.length) {
+				if (parsed.headOverride) {
+					tokens = [...tokens.slice(0, parsed.nextIdx), parsed.headOverride, ...tokens.slice(parsed.nextIdx + 1)];
 				}
+				idx = parsed.nextIdx;
 				continue;
 			}
 			return head;
@@ -622,6 +614,7 @@ const {
 	extractInputRedirsFromTokens,
 	extractFilterFileOperands,
 	readShellInputFile,
+	peelPythonTaskRunner,
 } = require("../core/pipe-payload-helpers.cjs");
 
 function attachQuoted(arr, quoted, redirOpQuoted) {
@@ -749,34 +742,72 @@ function scanCommand(command, cwd, root, list, depth, inheritedRubyEnv = null) {
 	return scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv);
 }
 
-function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = null) {
+function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = null, outState = null) {
 	if (depth > 4) return list.length > 0 ? "<nesting-depth-exceeded>" : null;
 	let here = cwd;
-	const dirStack = [];
+	const dirStack = outState?.dirStack ? [...outState.dirStack] : [];
 	const rubyEnvState = createShellRubyEnvState(inheritedRubyEnv);
+	const unwrapCd = (toks) => {
+		let k = 0;
+		while (k < toks.length) {
+			const h = path.basename(toks[k] || "").toLowerCase();
+			if (h === "builtin") {
+				k++;
+				if (toks[k] === "--") k++;
+				continue;
+			}
+			if (h === "command") {
+				k++;
+				while (k < toks.length && String(toks[k] || "").startsWith("-")) {
+					const fl = String(toks[k] || "");
+					k++;
+					if (fl === "--") break;
+					if (/^-[A-Za-z]*[vV]/.test(fl)) return null;
+				}
+				continue;
+			}
+			break;
+		}
+		return k < toks.length ? toks.slice(k) : null;
+	};
 	const segments = shellTokens(command);
 	for (let segIdx = 0; segIdx < segments.length; segIdx++) {
 		const tokens = relocateRedirections(segments[segIdx]);
 		updateShellRubyEnv(tokens, rubyEnvState);
 		const segRubyEnv = deriveChildRubyEnvState(tokens, tokens.length, rubyEnvState);
 		const scanCommand = (cmd, c, r, l, d) => scanCommandImpl(cmd, c, r, l, d, segRubyEnv);
-		if (tokens[0] === "cd" || tokens[0] === "pushd") {
+		const cdToks = unwrapCd(tokens);
+		const cdHead = cdToks ? cdToks[0] : "";
+		if (cdHead === "cd" || cdHead === "pushd") {
 			let cdIdx = 1;
-			while (cdIdx < tokens.length && (tokens[cdIdx] === "-P" || tokens[cdIdx] === "-L" || tokens[cdIdx] === "--")) {
-				if (tokens[cdIdx] === "--") { cdIdx++; break; }
+			while (cdIdx < cdToks.length && (cdToks[cdIdx] === "-P" || cdToks[cdIdx] === "-L" || cdToks[cdIdx] === "--")) {
+				if (cdToks[cdIdx] === "--") { cdIdx++; break; }
 				cdIdx++;
 			}
-			const cdTarget = tokens[cdIdx];
+			const cdTarget = cdToks[cdIdx];
 			if (cdTarget && !CD_BLOCKED.test(cdTarget)) {
 				const next = path.resolve(here, cdTarget);
 				for (const entry of list) if (matchesEntry(cdTarget, here, root, entry)) return entry;
-				if (tokens[0] === "pushd") dirStack.push(here);
+				if (cdHead === "pushd") dirStack.push(here);
 				here = next;
 				continue;
 			}
 		}
-		if (tokens[0] === "popd") {
+		if (cdHead === "popd") {
 			if (dirStack.length > 0) here = dirStack.pop();
+			continue;
+		}
+		if (cdHead === "eval" && cdToks.length > 1) {
+			const evalArgs = cdToks[1] === "--" ? cdToks.slice(2) : cdToks.slice(1);
+			const evalPayload = evalArgs.join(" ");
+			if (evalPayload.trim()) {
+				const evalState = { here, dirStack: [...dirStack] };
+				const hit = scanCommandImpl(evalPayload, here, root, list, depth + 1, segRubyEnv, evalState);
+				if (hit) return hit;
+				here = evalState.here;
+				dirStack.length = 0;
+				dirStack.push(...evalState.dirStack);
+			}
 			continue;
 		}
 		const headBase = path.basename(tokens[0] || "").toLowerCase();
@@ -856,31 +887,22 @@ function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = nul
 					wIdx = parsed.nextIdx;
 					continue;
 				}
-				if (wh === "poetry" || wh === "pipenv") {
-					let k = wIdx + 1;
-					while (k < tokens.length && tokens[k].startsWith("-")) {
-						const a = tokens[k];
-						if (a === "--") { k++; break; }
-						let chdirVal = null;
-						if (wh === "poetry" && a === "-C" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
-						else if (wh === "poetry" && a.startsWith("-C") && a.length > 2) { chdirVal = a.slice(2); k++; }
-						else if (wh === "poetry" && a === "--directory" && k + 1 < tokens.length) { chdirVal = tokens[++k]; k++; }
-						else if (wh === "poetry" && a.startsWith("--directory=")) { chdirVal = a.slice("--directory=".length); k++; }
-						else if (/^(?:--python|-P|--project)$/.test(a) && k + 1 < tokens.length) { k += 2; }
-						else { k++; }
-						if (chdirVal && !CD_BLOCKED.test(chdirVal)) {
-							for (const entry of list) if (matchesEntry(chdirVal, segHere, root, entry)) return entry;
-							segHere = path.resolve(segHere, chdirVal);
+				if (wh === "poetry" || wh === "pipenv" || wh === "pdm" || wh === "hatch" || wh === "rye") {
+					const parsed = peelPythonTaskRunner(wh, tokens, wIdx + 1);
+					if (parsed) {
+						for (const chdirVal of parsed.chdirs) {
+							if (chdirVal && !CD_BLOCKED.test(chdirVal)) {
+								for (const entry of list) if (matchesEntry(chdirVal, segHere, root, entry)) return entry;
+								segHere = path.resolve(segHere, chdirVal);
+							}
 						}
-					}
-					if (k < tokens.length && tokens[k] === "run") {
-						wIdx = k + 1;
-						while (wIdx < tokens.length && tokens[wIdx].startsWith("-")) {
-							const a = tokens[wIdx];
-							if (a === "--") { wIdx++; break; }
-							wIdx++;
+						if (parsed.isRun && parsed.nextIdx < tokens.length) {
+							if (parsed.headOverride) {
+								tokens[parsed.nextIdx] = parsed.headOverride;
+							}
+							wIdx = parsed.nextIdx;
+							continue;
 						}
-						continue;
 					}
 					break;
 				}
@@ -1253,6 +1275,10 @@ function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = nul
 			const candidateTok = isScriptInterp ? foldConcatenatedLiterals(tok) : tok;
 			for (const entry of list) if (matchesEntry(candidateTok, segHere, root, entry)) return entry;
 		}
+	}
+	if (outState) {
+		outState.here = here;
+		outState.dirStack = dirStack;
 	}
 	return null;
 }
