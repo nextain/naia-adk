@@ -16,6 +16,7 @@ const {
 	readPreloadScriptBody,
 	extractRubyInterpolations,
 	extractPythonFStringExprs,
+	extractJsTemplateExprs,
 	stripScriptComments,
 	unescapePrintfText,
 	formatPrintfPayload,
@@ -848,15 +849,22 @@ function collectAllClauses(command, baseCwd = "") {
 												if (dirArg) clauseChdirs = [...clauseChdirs, dirArg];
 												break;
 											}
-											if (ch === "r") {
-												const reqArg = fl.slice(pos + 1) || (k + 1 < toks.length ? toks[++k] : "");
-												if (reqArg) {
-													const reqBody = readPreloadScriptBody(reqArg, clauseChdirs, baseCwd, readShellInputFile, [".rb"]);
-													if (reqBody) scriptPayloads.push(reqBody);
+											if (ch === "I") {
+												const incArg = fl.slice(pos + 1) || (k + 1 < toks.length ? toks[++k] : "");
+												if (incArg) {
+													for (const dirEntry of String(incArg).split(path.delimiter)) {
+														const trimmedDir = dirEntry.trim();
+														if (trimmedDir) rubyIncludeDirs.push(trimmedDir);
+													}
 												}
 												break;
 											}
-											if ("EIFKx".includes(ch)) {
+											if (ch === "r") {
+												const reqArg = fl.slice(pos + 1) || (k + 1 < toks.length ? toks[++k] : "");
+												if (reqArg) rubyReqArgs.push(reqArg);
+												break;
+											}
+											if ("EFKx".includes(ch)) {
 												if (pos + 1 >= fl.length && k + 1 < toks.length) k++;
 												break;
 											}
@@ -966,6 +974,11 @@ function collectAllClauses(command, baseCwd = "") {
 						}
 						if (isPythonScript) {
 							for (const expr of extractPythonFStringExprs(rawCode)) {
+								if (expr) allPayloads.push(expr);
+							}
+						}
+						if (!isHashCommentLang) {
+							for (const expr of extractJsTemplateExprs(rawCode)) {
 								if (expr) allPayloads.push(expr);
 							}
 						}

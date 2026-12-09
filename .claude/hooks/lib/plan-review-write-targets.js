@@ -19,7 +19,9 @@ const {
 	isRubyStdlibPreload,
 } = require("./effective-argv.js");
 let stripScriptComments = null;
-try { ({ stripScriptComments } = require("../../../.agents/hooks/core/pipe-payload-helpers.cjs")); } catch {}
+let extractJsTemplateExprs = null;
+let scanJsTemplateLiteralEnd = null;
+try { ({ stripScriptComments, extractJsTemplateExprs, scanJsTemplateLiteralEnd } = require("../../../.agents/hooks/core/pipe-payload-helpers.cjs")); } catch {}
 const { extractPatchPaths } = require("../../../.agents/hooks/policies/edit.js");
 
 const SHEBANG_SHELL_RE = new RegExp(`^#!\\s*/.*\\b(?:${SHELL_ALT})\\b`);
@@ -226,6 +228,12 @@ function splitScriptStatements(src, opts = {}) {
 			i += 2;
 			continue;
 		}
+		if (isJs && ch === "`" && typeof scanJsTemplateLiteralEnd === "function") {
+			const tplEnd = scanJsTemplateLiteralEnd(src, i);
+			cur += src.slice(i, tplEnd + 1);
+			i = tplEnd;
+			continue;
+		}
 		if (ch === "'" || ch === '"' || ch === "`") {
 			q = ch;
 			cur += ch;
@@ -256,10 +264,50 @@ function splitScriptStatements(src, opts = {}) {
 				continue;
 			}
 			const trimmed = cur.trimEnd();
-			const canStartRegex = !trimmed
-				|| /[=([{}),;:!&|?+\-*%^~<>\n\r]$/.test(trimmed)
-				|| /(?:^|[^A-Za-z0-9_$])(?:return|case|throw|in|of|typeof|void|delete|new|else|do)$/.test(trimmed);
-			if (canStartRegex) {
+			const kwMatch = trimmed.match(/(?:^|[^A-Za-z0-9_$])(return|case|throw|in|of|typeof|void|delete|yield|await|new|else|do|default)$/);
+			const isNonMemberKw = Boolean(kwMatch && !trimmed.slice(0, trimmed.length - kwMatch[1].length).trimEnd().endsWith("."));
+			let nlAfterExpr = false;
+			let canStartRegex = false;
+			if (!trimmed) {
+				canStartRegex = true;
+				if (isJs) {
+					const beforeNl = src.slice(0, i).trimEnd();
+					if (beforeNl) {
+						const prevKw = beforeNl.match(/(?:^|[^A-Za-z0-9_$])(return|case|throw|in|of|typeof|void|delete|yield|await|new|else|do|default|break|continue)$/);
+						const prevIsKw = Boolean(prevKw && !beforeNl.slice(0, beforeNl.length - prevKw[1].length).trimEnd().endsWith("."));
+						if (/(?:\+\+|--)$/.test(beforeNl)) {
+							nlAfterExpr = true;
+						} else if (!/[=([{},;:!&|?+\-*%^~<>]$/.test(beforeNl) && !prevIsKw) {
+							let isCtrlParen = false;
+							if (beforeNl.endsWith(")")) {
+								let d = 0, p = beforeNl.length - 1;
+								for (; p >= 0; p--) {
+									if (beforeNl[p] === ")") d++;
+									else if (beforeNl[p] === "(" && --d === 0) break;
+								}
+								if (d === 0 && p > 0 && /(?:^|[^A-Za-z0-9_$])(?:if|while|for|with)$/.test(beforeNl.slice(0, p).trimEnd())) {
+									isCtrlParen = true;
+								}
+							}
+							if (!isCtrlParen) nlAfterExpr = true;
+						}
+					}
+				}
+			} else if (!/(?:\+\+|--)$/.test(trimmed)) {
+				if (/[=([{},;:!&|?+\-*%^~<>\n\r]$/.test(trimmed) || isNonMemberKw) {
+					canStartRegex = true;
+				} else if (trimmed.endsWith(")")) {
+					let d = 0, p = trimmed.length - 1;
+					for (; p >= 0; p--) {
+						if (trimmed[p] === ")") d++;
+						else if (trimmed[p] === "(" && --d === 0) break;
+					}
+					if (d === 0 && p > 0 && /(?:^|[^A-Za-z0-9_$])(?:if|while|for|with)$/.test(trimmed.slice(0, p).trimEnd())) {
+						canStartRegex = true;
+					}
+				}
+			}
+			if (canStartRegex && !(nlAfterExpr && (src[i + 1] === " " || src[i + 1] === "\t"))) {
 				let j = i + 1;
 				let inClass = false;
 				let closed = false;
@@ -268,9 +316,21 @@ function splitScriptStatements(src, opts = {}) {
 						j += 2;
 						continue;
 					}
+					if (nlAfterExpr && (src[j] === '"' || src[j] === "'" || src[j] === "`")) break;
 					if (src[j] === "[" && !inClass) { inClass = true; j++; continue; }
 					if (src[j] === "]" && inClass) { inClass = false; j++; continue; }
-					if (src[j] === "/" && !inClass) { closed = true; j++; break; }
+					if (nlAfterExpr && !inClass && (src[j] === ";" || src[j] === "(" || src[j] === "+" || src[j] === "-" || src[j] === "*" || src[j] === ",")) break;
+					if (src[j] === "/" && !inClass) {
+						if (nlAfterExpr) {
+							const afterClose = src[j + 1] || "";
+							if (afterClose === "*" || afterClose === "/") break;
+							const body = src.slice(i + 1, j);
+							if (/^\s*(?:\d+(?:\.\d+)?|[A-Za-z_$][A-Za-z0-9_$]*)\s*$/.test(body) && /^[0-9(\s]/.test(afterClose)) break;
+						}
+						closed = true;
+						j++;
+						break;
+					}
 					j++;
 				}
 				if (closed) {
@@ -457,10 +517,89 @@ function scanRubyRegexLiteral(src, idx, interpsOut = null) {
 	return null;
 }
 function extractPythonFStringExprs(code, depth = 0) {
-	if (depth > 5) return [];
+	if (depth > 8) return [];
 	const src = String(code || "");
 	const found = [];
-	const scanFString = (startQuoteIdx) => {
+	const matchFPrefix = (idx) => {
+		if (idx > 0 && /[A-Za-z0-9_]/.test(src[idx - 1])) return -1;
+		const ch = src[idx];
+		if ((ch === "f" || ch === "F") && (src[idx + 1] === "'" || src[idx + 1] === '"')) return idx + 1;
+		if (
+			((ch === "f" || ch === "F") && (src[idx + 1] === "r" || src[idx + 1] === "R"))
+			|| ((ch === "r" || ch === "R") && (src[idx + 1] === "f" || src[idx + 1] === "F"))
+		) {
+			if (src[idx + 2] === "'" || src[idx + 2] === '"') return idx + 2;
+		}
+		return -1;
+	};
+	const scanBraceExpr = (openBraceIdx, nestDepth) => {
+		if (nestDepth > 12) return src.length - 1;
+		const exprStart = openBraceIdx + 1;
+		let bDepth = 1;
+		let parenDepth = 0;
+		let bracketDepth = 0;
+		let inFormatSpec = false;
+		let exprEnd = -1;
+		let k = exprStart;
+		let innerQ = "";
+		for (; k < src.length && bDepth > 0; k++) {
+			const kc = src[k];
+			if (inFormatSpec) {
+				if (kc === "{") {
+					if (src[k + 1] === "{") { k++; continue; }
+					k = scanBraceExpr(k, nestDepth + 1);
+					continue;
+				}
+				if (kc === "}") {
+					bDepth--;
+					continue;
+				}
+				continue;
+			}
+			if (innerQ) {
+				if (innerQ.length === 3) {
+					if (kc === "\\" && k + 1 < src.length) { k++; continue; }
+					if (src.slice(k, k + 3) === innerQ) { k += 2; innerQ = ""; }
+					continue;
+				}
+				if (kc === "\\" && k + 1 < src.length) { k++; continue; }
+				if (kc === innerQ) innerQ = "";
+				continue;
+			}
+			if (kc === "#") {
+				while (k + 1 < src.length && src[k + 1] !== "\n" && src[k + 1] !== "\r") k++;
+				continue;
+			}
+			const nestedQPos = matchFPrefix(k);
+			if (nestedQPos >= 0) {
+				k = scanFString(nestedQPos, nestDepth + 1);
+				continue;
+			}
+			if ((kc === "'" || kc === '"') && src.slice(k, k + 3) === kc.repeat(3)) {
+				innerQ = kc.repeat(3);
+				k += 2;
+				continue;
+			}
+			if (kc === "'" || kc === '"') { innerQ = kc; continue; }
+			if (kc === "(") { parenDepth++; continue; }
+			if (kc === ")") { if (parenDepth > 0) parenDepth--; continue; }
+			if (kc === "[") { bracketDepth++; continue; }
+			if (kc === "]") { if (bracketDepth > 0) bracketDepth--; continue; }
+			if (kc === ":" && bDepth === 1 && parenDepth === 0 && bracketDepth === 0) {
+				exprEnd = k;
+				inFormatSpec = true;
+				continue;
+			}
+			if (kc === "{") bDepth++;
+			else if (kc === "}") bDepth--;
+		}
+		if (exprEnd < 0) exprEnd = bDepth === 0 ? k - 1 : k;
+		const expr = src.slice(exprStart, exprEnd);
+		if (expr) found.push(expr);
+		return k - 1;
+	};
+	const scanFString = (startQuoteIdx, nestDepth = 0) => {
+		if (nestDepth > 12) return src.length - 1;
 		const q = src[startQuoteIdx];
 		const isTriple = src.slice(startQuoteIdx, startQuoteIdx + 3) === q.repeat(3);
 		const delim = isTriple ? q.repeat(3) : q;
@@ -473,42 +612,7 @@ function extractPythonFStringExprs(code, depth = 0) {
 			}
 			if (c === "{") {
 				if (src[j + 1] === "{") { j++; continue; }
-				const exprStart = j + 1;
-				let bDepth = 1;
-				let k = exprStart;
-				let innerQ = "";
-				for (; k < src.length && bDepth > 0; k++) {
-					const kc = src[k];
-					if (innerQ) {
-						if (innerQ.length === 3) {
-							if (kc === "\\" && k + 1 < src.length) { k++; continue; }
-							if (src.slice(k, k + 3) === innerQ) { k += 2; innerQ = ""; }
-							continue;
-						}
-						if (kc === "\\" && k + 1 < src.length) { k++; continue; }
-						if (kc === innerQ) innerQ = "";
-						continue;
-					}
-					if (kc === "#") {
-						while (k + 1 < src.length && src[k + 1] !== "\n" && src[k + 1] !== "\r") k++;
-						continue;
-					}
-					if ((kc === "'" || kc === '"') && src.slice(k, k + 3) === kc.repeat(3)) {
-						innerQ = kc.repeat(3);
-						k += 2;
-						continue;
-					}
-					if (kc === "'" || kc === '"') { innerQ = kc; continue; }
-					if (kc === "{") bDepth++;
-					else if (kc === "}") bDepth--;
-				}
-				const exprEnd = bDepth === 0 ? k - 1 : k;
-				const expr = src.slice(exprStart, exprEnd);
-				if (expr) {
-					found.push(expr);
-					found.push(...extractPythonFStringExprs(expr, depth + 1));
-				}
-				j = k - 1;
+				j = scanBraceExpr(j, nestDepth + 1);
 				continue;
 			}
 			if (c === "}" && src[j + 1] === "}") { j++; continue; }
@@ -521,20 +625,10 @@ function extractPythonFStringExprs(code, depth = 0) {
 			while (i + 1 < src.length && src[i + 1] !== "\n" && src[i + 1] !== "\r") i++;
 			continue;
 		}
-		if ((i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1])) && (ch === "f" || ch === "F" || ch === "r" || ch === "R")) {
-			let qPos = -1;
-			if ((ch === "f" || ch === "F") && (src[i + 1] === "'" || src[i + 1] === '"')) {
-				qPos = i + 1;
-			} else if (
-				((ch === "f" || ch === "F") && (src[i + 1] === "r" || src[i + 1] === "R"))
-				|| ((ch === "r" || ch === "R") && (src[i + 1] === "f" || src[i + 1] === "F"))
-			) {
-				if (src[i + 2] === "'" || src[i + 2] === '"') qPos = i + 2;
-			}
-			if (qPos >= 0) {
-				i = scanFString(qPos);
-				continue;
-			}
+		const qPos = matchFPrefix(i);
+		if (qPos >= 0) {
+			i = scanFString(qPos, 0);
+			continue;
 		}
 		if ((ch === "'" || ch === '"') && src.slice(i, i + 3) === ch.repeat(3)) {
 			const delim = ch.repeat(3);
@@ -687,6 +781,10 @@ function scriptWrites(text, opts = {}) {
 	for (const expr of pyFStringExprs) {
 		for (const subStmt of splitScriptStatements(expr, { isJs: false })) stmts.push(subStmt);
 	}
+	const jsTemplateExprs = isJs && typeof extractJsTemplateExprs === "function" ? extractJsTemplateExprs(src) : [];
+	for (const expr of jsTemplateExprs) {
+		for (const subStmt of splitScriptStatements(expr, { isJs: true })) stmts.push(subStmt);
+	}
 	for (const rawLine of stmts) {
 		const line = rawLine.trim();
 		if (!line || (!isJs && line.startsWith("#")) || line.startsWith("//")) continue;
@@ -782,6 +880,10 @@ function scriptWrites(text, opts = {}) {
 					if (line.slice(i, i + 3) === delim) { i += 2; break; }
 					i++;
 				}
+				continue;
+			}
+			if (isJs && c === "`" && typeof scanJsTemplateLiteralEnd === "function") {
+				i = scanJsTemplateLiteralEnd(line, i);
 				continue;
 			}
 			if (c === "'" || c === '"' || c === "`") {
@@ -1922,7 +2024,7 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 						: preload.includeDirs;
 					const loaded = readScriptFile(preload.file, dir, preloadIncDirs);
 					if (!loaded) {
-						if (preload.ruby && typeof isRubyStdlibPreload === "function" && isRubyStdlibPreload(preload.file, preloadIncDirs)) continue;
+						if (preload.ruby && typeof isRubyStdlibPreload === "function" && isRubyStdlibPreload(preload.file, preloadIncDirs, dir)) continue;
 						pushUnresolved();
 						continue;
 					}
@@ -1964,7 +2066,7 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 					const psw = scriptWrites(loaded.body);
 					for (const w of psw.paths) add(w);
 					if (psw.hasUnresolvedWrite) pushUnresolved();
-				} else if (!(preload.ruby && typeof isRubyStdlibPreload === "function" && isRubyStdlibPreload(preload.file, preloadIncDirs))) {
+				} else if (!(preload.ruby && typeof isRubyStdlibPreload === "function" && isRubyStdlibPreload(preload.file, preloadIncDirs, dir))) {
 					pushUnresolved();
 				}
 			}
