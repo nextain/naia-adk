@@ -34,6 +34,13 @@ export type DecisionStatus =
   | "expired"
 export type DecisionAction = "approve" | "reject" | "acknowledge"
 
+export interface DecisionAttachment {
+  id: string
+  name: string
+  mime: string
+  size: number
+}
+
 export interface DecisionItem {
   /** Namespaced id: `approval:<messageId>` | `note:<noteId>` | `work:<role>:<itemId>` | `publish:<key>`. */
   id: string
@@ -43,6 +50,16 @@ export interface DecisionItem {
   status: DecisionStatus
   title: string
   detail: string | null
+  /**
+   * Untruncated request text for approval items (list `detail` stays short).
+   * Present on `approval:*` / `channel-approval:*`; null or absent otherwise.
+   */
+  fullDetail?: string | null
+  /**
+   * Messenger attachments of the approval request message
+   * (`approval:*` message itself, `channel-approval:*` preceding request message).
+   */
+  attachments?: DecisionAttachment[] | null
   source: string | null
   path: string | null
   url: string | null
@@ -226,14 +243,17 @@ function readApprovalItems(
       const body = String(row.body ?? "")
       const titleMatch = body.match(/^1\.\s*제목:\s*(.+)$/m)
       const rawTitle = titleMatch ? titleMatch[1].trim() : body.split("\n").map((l) => l.trim()).find(Boolean) ?? ""
+      const messageId = String(row.message_id)
       const codeLabel = formatApprovalCodeLabel(row.plan_code, row.step_code)
       const item: DecisionItem = {
-        id: `approval:${String(row.message_id)}`,
+        id: `approval:${messageId}`,
         decisionId: formatApprovalDecisionId(row.plan_code, row.step_code),
         kind: "approval",
         status: row.status === "approved" ? "approved" : row.status === "rejected" ? "rejected" : "pending",
         title: oneLine(rawTitle) || codeLabel,
         detail: formatApprovalDetail(body, `${codeLabel} · ${oneLine(String(row.channel_id ?? ""), 80)}`),
+        fullDetail: formatFullDetail(body, `${codeLabel} · ${oneLine(String(row.channel_id ?? ""), 80)}`),
+        attachments: queryDecisionAttachments(db, messageId, effectiveSlug),
         source: `messenger:${String(row.channel_id ?? "")}`,
         path: null,
         url: extractApprovalDocUrl(body),
@@ -275,6 +295,8 @@ const CHANNEL_APPROVAL_TITLE_RE = /^(?:1\.\s*)?제목:\s*(.+)$/m
 const CHANNEL_APPROVAL_URL_RE = /^(?:\d+\.\s*)?문서:\s*(\S+)$/m
 const CHANNEL_APPROVAL_INLINE_URL_RE = /(https?:\/\/[^\s)>"'<>]+\/d\/[^\s)>"'<>]+|\/docs(?:\/|\?)[^\s)>"'<>]+)/
 const APPROVAL_DETAIL_MAX_LEN = 2000
+/** Untruncated approval request text cap for `fullDetail` (list `detail` stays at 2000). */
+export const FULL_DETAIL_MAX_LEN = 20000
 
 function isSafeDocUrl(raw: unknown): raw is string {
   if (typeof raw !== "string") return false
@@ -296,6 +318,73 @@ function formatApprovalDetail(body: string, fallback: string): string {
   const trimmed = String(body ?? "").trim()
   if (!trimmed) return fallback
   return trimmed.length > APPROVAL_DETAIL_MAX_LEN ? trimmed.slice(0, APPROVAL_DETAIL_MAX_LEN) : trimmed
+}
+
+function formatFullDetail(body: string, fallback: string): string {
+  const trimmed = String(body ?? "").trim()
+  if (!trimmed) return fallback
+  return trimmed.length > FULL_DETAIL_MAX_LEN ? trimmed.slice(0, FULL_DETAIL_MAX_LEN) : trimmed
+}
+
+type AttachmentsQueryable = { prepare: (sql: string) => { all: (...args: any[]) => any[] } }
+
+/**
+ * Messenger attachments of one request message. Team-scoped: when `teamSlug`
+ * is given, the message's channel must belong to the same scope (`null` =
+ * team-less channels only), otherwise null is returned so another team's
+ * attachments never leak across. Legacy DBs without `channels.team_slug`
+ * skip the scope check.
+ */
+function queryDecisionAttachments(
+  db: AttachmentsQueryable | null | undefined,
+  messageId: string,
+  teamSlug?: string | null,
+): DecisionAttachment[] | null {
+  if (!db || !messageId) return null
+  try {
+    if (teamSlug !== undefined) {
+      let hasTeamSlugCol = false
+      try {
+        hasTeamSlugCol = (
+          db.prepare("PRAGMA table_info(channels)").all() as Array<{ name?: string }>
+        ).some((c) => c?.name === "team_slug")
+      } catch {
+        hasTeamSlugCol = false
+      }
+      if (hasTeamSlugCol) {
+        let scopeOk = false
+        try {
+          const scopeRows = db
+            .prepare(
+              `SELECT c.team_slug AS team_slug FROM messages m LEFT JOIN channels c ON c.id = m.channel_id WHERE m.id = ? AND m.deleted_at IS NULL LIMIT 1`,
+            )
+            .all(messageId) as Array<{ team_slug?: string | null }>
+          const found = Array.isArray(scopeRows) ? scopeRows[0] : undefined
+          if (found) {
+            const msgSlug = found.team_slug ?? null
+            scopeOk = teamSlug ? msgSlug === teamSlug : msgSlug == null
+          }
+        } catch {
+          scopeOk = false
+        }
+        if (!scopeOk) return null
+      }
+    }
+    const rows = db
+      .prepare("SELECT id, name, mime, size FROM attachments WHERE message_id = ? ORDER BY rowid ASC")
+      .all(messageId) as any[]
+    const list = (Array.isArray(rows) ? rows : [])
+      .filter((r) => r && typeof r.id === "string" && typeof r.name === "string")
+      .map((r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        mime: typeof r.mime === "string" ? r.mime : "application/octet-stream",
+        size: Number(r.size) || 0,
+      }))
+    return list.length > 0 ? list : null
+  } catch {
+    return null
+  }
 }
 
 function escapeRegExp(value: string): string {
@@ -328,6 +417,8 @@ interface ParsedChannelCodeApproval {
   item: DecisionItem
   code: string
   messageId: string
+  /** Request message carrying `contextBody` (preceding agent message, or the code message itself when inline). */
+  contextMessageId: string | null
 }
 
 function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessageRow[]): ParsedChannelCodeApproval[] {
@@ -358,12 +449,16 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
     const reqIso = reqMs !== null ? msToIso(reqMs) : null
 
     let contextBody: string
+    let contextMessageId: string | null = null
     if (isInline && CHANNEL_APPROVAL_TITLE_RE.test(rawBody)) {
       contextBody = rawBody
+      contextMessageId = String(row.id)
     } else {
       // Find preceding message from the same agent within 5 messages and 10 minutes.
       let titleRowBody: string | null = null
+      let titleRowId: string | null = null
       let fallbackBody: string | null = null
+      let fallbackId: string | null = null
       let sameAuthorChecked = 0
       for (let j = i - 1; j >= 0 && sameAuthorChecked < CHANNEL_APPROVAL_LOOKBACK_LIMIT; j -= 1) {
         const prev = rows[j]
@@ -377,13 +472,16 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
         const prevBody = String(prev.body ?? "")
         if (CHANNEL_APPROVAL_TITLE_RE.test(prevBody)) {
           titleRowBody = prevBody
+          titleRowId = String(prev.id)
           break
         }
         if (fallbackBody === null && !STANDALONE_APPROVAL_CODE_RE.test(prevBody.trim())) {
           fallbackBody = prevBody
+          fallbackId = String(prev.id)
         }
       }
       contextBody = titleRowBody ?? fallbackBody ?? (isInline ? rawBody : "")
+      contextMessageId = titleRowId ?? fallbackId ?? (isInline ? String(row.id) : null)
     }
 
     const titleMatch = contextBody.match(CHANNEL_APPROVAL_TITLE_RE)
@@ -428,6 +526,7 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
       status,
       title: oneLine(rawTitle, 160) || code,
       detail: formatApprovalDetail(contextBody, `${code} · ${CHANNEL_APPROVAL_CHANNEL_ID}`),
+      fullDetail: formatFullDetail(contextBody, `${code} · ${CHANNEL_APPROVAL_CHANNEL_ID}`),
       source: `messenger:${CHANNEL_APPROVAL_CHANNEL_ID}`,
       path: null,
       url,
@@ -436,7 +535,7 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
       createdAt: reqIso,
       updatedAt,
     }
-    entries.push({ item, code, messageId: String(row.id) })
+    entries.push({ item, code, messageId: String(row.id), contextMessageId })
   }
 
   return entries
@@ -495,7 +594,14 @@ function readChannelCodeApprovalItems(
          ORDER BY id ASC`,
       )
       .all(targetChannelId) as unknown as ChannelApprovalMessageRow[]
-    return parseChannelCodeApprovals(rows)
+    const pending: DecisionItem[] = []
+    const history: DecisionItem[] = []
+    for (const entry of parseChannelCodeApprovalsDetailed(rows)) {
+      entry.item.attachments = queryDecisionAttachments(db, entry.contextMessageId ?? entry.messageId, effectiveSlug)
+      if (entry.item.status === "pending") pending.push(entry.item)
+      else history.push(entry.item)
+    }
+    return { pending, history }
   } catch {
     return { pending: [], history: [] }
   } finally {
@@ -1179,6 +1285,8 @@ export async function resolveDecisionItem(
           status: action === "acknowledge" ? "acknowledged" : after.status === "approved" ? "approved" : after.status === "rejected" ? "rejected" : outcome,
           title,
           detail: comment,
+          fullDetail: formatFullDetail(String(after.body ?? ""), title),
+          attachments: queryDecisionAttachments(store.db, targetMessageId, effectiveSlug),
           source: `messenger:${String(after.channel_id ?? "")}`,
           path: null,
           url: extractApprovalDocUrl(String(after.body ?? "")),
@@ -1225,6 +1333,7 @@ export async function resolveDecisionItem(
         id,
         status: nextStatus,
         detail: comment ?? matched.item.detail,
+        attachments: queryDecisionAttachments(store.db, matched.contextMessageId ?? matched.messageId, effectiveSlug),
         actor: messengerActor,
         updatedAt: at,
       }
