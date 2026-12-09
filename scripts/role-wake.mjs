@@ -65,6 +65,7 @@ export function loadRegistry(file) {
     maxRetryAttempts: positive(doc.delivery.max_retry_attempts, DEFAULTS.maxRetryAttempts, 'delivery.max_retry_attempts'),
     staleSubmissionSeconds: positive(doc.delivery.stale_submission_seconds, DEFAULTS.staleSubmissionSeconds, 'delivery.stale_submission_seconds'),
     priorityUserIds: doc.delivery.priority_user_ids === undefined ? [] : Array.isArray(doc.delivery.priority_user_ids) && doc.delivery.priority_user_ids.every(id => typeof id === 'string' && SNOWFLAKE.test(id)) ? [...new Set(doc.delivery.priority_user_ids)] : fail('delivery.priority_user_ids must be an array of user ids'),
+    batch: doc.delivery.batch === undefined ? false : typeof doc.delivery.batch === 'boolean' ? doc.delivery.batch : fail('delivery.batch must be a boolean'),
     baselineSeenFile: doc.delivery.baseline_seen_file === undefined ? null : typeof doc.delivery.baseline_seen_file === 'string' && path.isAbsolute(doc.delivery.baseline_seen_file) ? doc.delivery.baseline_seen_file : fail('delivery.baseline_seen_file must be an absolute path'),
   };
   if (delivery && !delivery.command.some(part => part.includes('{file}'))) fail('delivery.command needs a {file} placeholder');
@@ -542,6 +543,39 @@ export function mergeBodies(id, bodies) {
   if (head.length + joined.length <= MERGE_MAX_CHARS) return head + joined;
   throw new RangeError('Merged wake exceeds the delivery size limit');
 }
+// 2026-12-10 대표님 #사내-인프라 01M9E9XFD29VPBG6A9HEEPRYW0 "비용 폭주는 가능한 빠르게":
+// one handover is one model turn over the whole session context, so the ordinary
+// handovers waiting in one pass go in as a single input. Gateway-attested
+// originals stay separate; bodies that do not fit wait for the next pass.
+export function batchHandovers(handovers, deps, maxChars = MERGE_MAX_CHARS) {
+  const picked = [], bodies = [];
+  let size = 0;
+  for (const handover of handovers) {
+    if (handover.origin) continue;
+    let body;
+    try { body = handover.body ?? readWakeBody(handover.entry, deps); } catch { continue; }
+    const cost = body.length + 32;
+    if (size + cost > maxChars) { if (picked.length) break; continue; }
+    picked.push(handover); bodies.push(body); size += cost;
+  }
+  if (picked.length < 2) return handovers;
+  const head = `[묶음 ${picked.length}건 — 쌓인 깨움을 칸 입력 한 번으로 모음. 위에서부터 읽고 각 글은 그 글의 답글 명령으로 답할 것]\n`;
+  const batch = {
+    members: picked.flatMap(handover => handover.members),
+    body: head + bodies.map((body, index) => `### ${index + 1}/${picked.length}\n${body}`).join('\n\n---\n\n'),
+    sourceBody: bodies[0],
+    messageId: null,
+    messageIds: picked.flatMap(handover => handover.messageIds ?? (handover.messageId ? [handover.messageId] : [])),
+    priorityId: picked.find(handover => handover.priorityId)?.priorityId ?? null,
+    batched: picked.length,
+  };
+  const first = handovers.indexOf(picked[0]);
+  const rest = handovers.filter(handover => !picked.includes(handover));
+  rest.splice(first, 0, batch);
+  handovers.splice(0, handovers.length, ...rest);
+  return handovers;
+}
+
 function deliverRole(registry, role, deps, now, at) {
   const { entries, errors, unreadable } = boxEntries(role, deps);
   const append = (keys, status, messageId, submission, extra = {}) => {
@@ -785,6 +819,7 @@ function deliverRole(registry, role, deps, now, at) {
       for (const member of group.members) handovers.push({ members: [member], entry: member, priorityId: group.priorityId });
     }
   }
+  if (registry.delivery.batch) batchHandovers(handovers, deps);
   for (let index = 0; index < handovers.length; index += 1) {
     if (attempts >= registry.delivery.maxPerRun || streak >= FAIL_STREAK) break;
     if (registry.delivery.priorityUserIds.length && priorityStreak >= 3) {
@@ -843,6 +878,11 @@ function deliverRole(registry, role, deps, now, at) {
     if (ok) {
       if (submission) acceptSubmission(submission, evidence);
       else acknowledge(keys, handover.messageId);
+      for (const id of handover.messageIds ?? []) {
+        if (seen.has(messageMark(id))) continue;
+        append([messageMark(id)], 'message');
+        seen.add(messageMark(id));
+      }
       for (const member of handover.members) delete failures[member.key];
       delivered += 1; filesDone += handover.members.length; streak = 0;
       if (!submission && registry.delivery.priorityUserIds.length) {
