@@ -73,11 +73,13 @@ import {
   parseStoredNumber,
   setStoredItem,
   NOTES_WIDTH_DEFAULT,
+  NOTES_WIDTH_KEY,
   NOTES_WIDTH_MAX,
   NOTES_WIDTH_MIN,
   NOTES_WIDTH_STEP,
   TREE_COLLAPSED_KEY,
   TREE_WIDTH_DEFAULT,
+  TREE_WIDTH_KEY,
   TREE_WIDTH_MAX,
   TREE_WIDTH_MIN,
   TREE_WIDTH_STEP,
@@ -201,8 +203,10 @@ function TreeItem({
       <div className="text-sm" data-tree-dir-path={node.path} data-tree-expanded={open ? "true" : "false"}>
         <div
           ref={dirRowRef}
-          className={`flex items-center justify-between py-1 px-2 rounded hover:bg-neutral-800 transition-colors ${
-            isSelected || isFocusedFolder ? "bg-neutral-800 text-white font-medium" : "text-neutral-300 hover:text-white"
+          className={`flex items-center justify-between py-1 px-2 rounded border-l-2 transition-colors ${
+            isSelected || isFocusedFolder
+              ? "bg-neutral-800 text-white font-medium border-blue-500"
+              : "border-transparent text-neutral-300 hover:text-white hover:bg-neutral-800"
           }`}
           style={{ paddingLeft: `${Math.max(level * 12 + 8, 8)}px` }}
         >
@@ -283,10 +287,10 @@ function TreeItem({
           e.preventDefault()
         }
       }}
-      className={`flex items-center justify-between py-1 px-2 rounded text-sm transition-colors ${
+      className={`flex items-center justify-between py-1 px-2 rounded text-sm border-l-2 transition-colors ${
         isSelected
-          ? "bg-neutral-800 text-white font-medium border-l-2 border-blue-500"
-          : "text-neutral-400 hover:text-neutral-200 hover:bg-neutral-900"
+          ? "bg-neutral-800 text-white font-medium border-blue-500"
+          : "border-transparent text-neutral-400 hover:text-neutral-200 hover:bg-neutral-900"
       }`}
       style={{ paddingLeft: `${Math.max(level * 12 + 8, 8)}px` }}
     >
@@ -574,33 +578,63 @@ export function DocsView({
     if (initialTreeWidth !== undefined) {
       return clampSize(initialTreeWidth, TREE_WIDTH_MIN, TREE_WIDTH_MAX)
     }
-    return parseStoredNumber(
-      getStoredItem("docs.treeWidth", storage),
-      TREE_WIDTH_DEFAULT,
-      TREE_WIDTH_MIN,
-      TREE_WIDTH_MAX,
-    )
+    if (storage) {
+      return parseStoredNumber(
+        getStoredItem(TREE_WIDTH_KEY, storage),
+        TREE_WIDTH_DEFAULT,
+        TREE_WIDTH_MIN,
+        TREE_WIDTH_MAX,
+      )
+    }
+    return TREE_WIDTH_DEFAULT
   })
+  useEffect(() => {
+    if (initialTreeWidth !== undefined || storage) return
+    setTreeWidth(
+      parseStoredNumber(
+        getStoredItem(TREE_WIDTH_KEY, storage),
+        TREE_WIDTH_DEFAULT,
+        TREE_WIDTH_MIN,
+        TREE_WIDTH_MAX,
+      ),
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const handleTreeWidthChange = (val: number) => {
     const clamped = clampSize(val, TREE_WIDTH_MIN, TREE_WIDTH_MAX)
     setTreeWidth(clamped)
-    setStoredItem("docs.treeWidth", String(clamped), storage)
+    setStoredItem(TREE_WIDTH_KEY, String(clamped), storage)
   }
   const [notesWidth, setNotesWidth] = useState<number>(() => {
     if (initialNotesWidth !== undefined) {
       return clampSize(initialNotesWidth, NOTES_WIDTH_MIN, NOTES_WIDTH_MAX)
     }
-    return parseStoredNumber(
-      getStoredItem("docs.notesWidth", storage),
-      NOTES_WIDTH_DEFAULT,
-      NOTES_WIDTH_MIN,
-      NOTES_WIDTH_MAX,
-    )
+    if (storage) {
+      return parseStoredNumber(
+        getStoredItem(NOTES_WIDTH_KEY, storage),
+        NOTES_WIDTH_DEFAULT,
+        NOTES_WIDTH_MIN,
+        NOTES_WIDTH_MAX,
+      )
+    }
+    return NOTES_WIDTH_DEFAULT
   })
+  useEffect(() => {
+    if (initialNotesWidth !== undefined || storage) return
+    setNotesWidth(
+      parseStoredNumber(
+        getStoredItem(NOTES_WIDTH_KEY, storage),
+        NOTES_WIDTH_DEFAULT,
+        NOTES_WIDTH_MIN,
+        NOTES_WIDTH_MAX,
+      ),
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const handleNotesWidthChange = (val: number) => {
     const clamped = clampSize(val, NOTES_WIDTH_MIN, NOTES_WIDTH_MAX)
     setNotesWidth(clamped)
-    setStoredItem("docs.notesWidth", String(clamped), storage)
+    setStoredItem(NOTES_WIDTH_KEY, String(clamped), storage)
   }
 
   // Doc body + memo panel refs for independent scroll and touch memo flow.

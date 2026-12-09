@@ -1,8 +1,8 @@
 "use client"
 
-import React, { useState } from "react"
+import React, { useEffect, useState } from "react"
 import Link from "next/link"
-import { Star, Download, FileText, Music, File as FileIcon } from "lucide-react"
+import { Star, Download, FileText, Music, File as FileIcon, Eye, Code2 } from "lucide-react"
 import {
   createBreadcrumbs,
   formatDimensions,
@@ -13,10 +13,17 @@ import {
   type FileKind,
 } from "./kinds"
 import { useTeamSlug, appendTeamQuery } from "../team/TeamSlugContext.tsx"
-import { useT } from "../i18n/provider.tsx"
+import { useLocale, useT } from "../i18n/provider.tsx"
 import { docHref, type DocTab } from "./tabs"
 import { LinkedCardsPanel } from "./LinkedCardsPanel"
 import type { LedgerCardItem } from "../work/work-ledger-view"
+
+const MAX_HTML_PREVIEW_BYTES = 1024 * 1024
+
+export function isHtmlFilePath(filePath: string): boolean {
+  const clean = filePath.split("?")[0].split("#")[0]
+  return /\.(html|htm)$/i.test(clean)
+}
 
 export interface FileViewProps {
   sourceId: string
@@ -50,15 +57,99 @@ export function FileView({
   linkedCards = [],
 }: FileViewProps) {
   const t = useT()
+  const locale = useLocale()
   const teamSlug = useTeamSlug()
   const fileName = getFileName(path)
   const kind = propKind || inferKindFromPath(path)
+  const isHtml = kind === "other" && isHtmlFilePath(path)
   const breadcrumbs = createBreadcrumbs(sourceTitle, path)
   const [fitToWidth, setFitToWidth] = useState(true)
   const [imageDimensions, setImageDimensions] = useState<{ width: number; height: number } | null>(null)
+  const [htmlViewMode, setHtmlViewMode] = useState<"preview" | "source">("preview")
+  const [fetchedHtml, setFetchedHtml] = useState<string | null>(null)
+  const [htmlTruncated, setHtmlTruncated] = useState(false)
+  const [htmlLoading, setHtmlLoading] = useState(false)
+  const [htmlError, setHtmlError] = useState<string | null>(null)
 
   const assetUrl = appendTeamQuery(`/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(path)}`, teamSlug)
   const downloadUrl = appendTeamQuery(`/api/portal/asset?source=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(path)}&download=1`, teamSlug)
+
+  const effectiveHtmlContent = typeof textContent === "string" ? textContent : fetchedHtml
+  const effectiveHtmlTruncated = Boolean(textTruncated || htmlTruncated)
+
+  useEffect(() => {
+    setHtmlViewMode("preview")
+    setFetchedHtml(null)
+    setHtmlTruncated(false)
+    setHtmlError(null)
+
+    if (!isHtml || typeof textContent === "string") {
+      setHtmlLoading(false)
+      return
+    }
+
+    const controller = new AbortController()
+    let cancelled = false
+    setHtmlLoading(true)
+
+    ;(async () => {
+      try {
+        const res = await fetch(assetUrl, { credentials: "same-origin", signal: controller.signal })
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`)
+        }
+        let html = ""
+        let truncated = false
+        if (res.body && typeof res.body.getReader === "function") {
+          const reader = res.body.getReader()
+          const decoder = new TextDecoder("utf-8")
+          let totalBytes = 0
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            if (!value) continue
+            if (totalBytes + value.byteLength > MAX_HTML_PREVIEW_BYTES) {
+              const remaining = MAX_HTML_PREVIEW_BYTES - totalBytes
+              if (remaining > 0) {
+                html += decoder.decode(value.subarray(0, remaining), { stream: false })
+              }
+              truncated = true
+              await reader.cancel().catch(() => {})
+              break
+            }
+            totalBytes += value.byteLength
+            html += decoder.decode(value, { stream: true })
+          }
+          if (!truncated) {
+            html += decoder.decode()
+          }
+        } else {
+          const raw = await res.text()
+          if (raw.length > MAX_HTML_PREVIEW_BYTES) {
+            html = raw.slice(0, MAX_HTML_PREVIEW_BYTES)
+            truncated = true
+          } else {
+            html = raw
+          }
+        }
+        if (!cancelled) {
+          setFetchedHtml(html)
+          setHtmlTruncated(truncated)
+          setHtmlLoading(false)
+        }
+      } catch (err) {
+        if (!cancelled && !(err instanceof DOMException && err.name === "AbortError")) {
+          setHtmlError(err instanceof Error ? err.message : String(err))
+          setHtmlLoading(false)
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [assetUrl, isHtml, textContent])
 
   const dimensionText = formatDimensions(imageDimensions?.width, imageDimensions?.height)
 
@@ -209,7 +300,87 @@ export function FileView({
           </div>
         )}
 
-        {kind === "other" && (
+        {isHtml && (
+          <div className="space-y-3" data-testid="html-viewer">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="inline-flex rounded-md border border-neutral-800 bg-neutral-900 p-0.5">
+                <button
+                  type="button"
+                  data-testid="html-mode-preview"
+                  onClick={() => setHtmlViewMode("preview")}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-medium transition-colors ${
+                    htmlViewMode === "preview"
+                      ? "bg-neutral-700 text-white"
+                      : "text-neutral-400 hover:text-neutral-200"
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  {locale === "en" ? "Preview" : "미리보기"}
+                </button>
+                <button
+                  type="button"
+                  data-testid="html-mode-source"
+                  onClick={() => setHtmlViewMode("source")}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-medium transition-colors ${
+                    htmlViewMode === "source"
+                      ? "bg-neutral-700 text-white"
+                      : "text-neutral-400 hover:text-neutral-200"
+                  }`}
+                >
+                  <Code2 className="w-3.5 h-3.5" />
+                  {locale === "en" ? "Source" : "소스 보기"}
+                </button>
+              </div>
+              <span className="text-[11px] text-neutral-500">
+                {locale === "en"
+                  ? "Sandboxed HTML preview (scripts disabled)"
+                  : "보안 샌드박스 HTML 미리보기 (스크립트 차단)"}
+              </span>
+            </div>
+
+            {effectiveHtmlTruncated && (
+              <div className="px-3 py-2 rounded bg-amber-950/40 border border-amber-900/60 text-amber-300 text-xs">
+                {t("docs.truncatedText")}
+              </div>
+            )}
+
+            {htmlLoading && effectiveHtmlContent === null && (
+              <div className="p-10 rounded-lg bg-neutral-950 border border-neutral-800 text-center text-xs text-neutral-400">
+                {locale === "en" ? "Loading HTML preview..." : "HTML 미리보기 불러오는 중..."}
+              </div>
+            )}
+
+            {htmlError && (
+              <div className="p-4 rounded-lg bg-red-950/40 border border-red-900/60 text-red-300 text-xs">
+                {locale === "en" ? `Failed to load HTML: ${htmlError}` : `HTML을 불러오지 못했습니다: ${htmlError}`}
+              </div>
+            )}
+
+            {effectiveHtmlContent !== null && htmlViewMode === "preview" && (
+              <div className="rounded-lg bg-white border border-neutral-800 overflow-hidden">
+                <iframe
+                  data-testid="html-preview-iframe"
+                  title={fileName}
+                  sandbox=""
+                  referrerPolicy="no-referrer"
+                  srcDoc={effectiveHtmlContent}
+                  className="w-full h-[75vh] min-h-[560px] border-0 bg-white block"
+                />
+              </div>
+            )}
+
+            {effectiveHtmlContent !== null && htmlViewMode === "source" && (
+              <pre
+                data-testid="html-source-pre"
+                className="p-4 rounded-lg bg-neutral-900 border border-neutral-800 overflow-x-auto text-xs font-mono text-neutral-200 whitespace-pre-wrap leading-relaxed max-h-[75vh]"
+              >
+                {effectiveHtmlContent}
+              </pre>
+            )}
+          </div>
+        )}
+
+        {kind === "other" && !isHtml && (
           <div className="p-12 rounded-lg bg-neutral-950 border border-neutral-800 text-center space-y-4">
             <FileIcon className="w-12 h-12 mx-auto text-neutral-600" />
             <div className="space-y-1">
