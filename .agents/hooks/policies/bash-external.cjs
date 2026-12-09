@@ -10,10 +10,12 @@ const {
 	parseNpmRunner,
 	parsePnpmYarnRunner,
 	createShellRubyEnvState,
+	deriveChildRubyEnvState,
 	updateShellRubyEnv,
 	resolveClauseRubyEnv,
 	readPreloadScriptBody,
 	extractRubyInterpolations,
+	extractPythonFStringExprs,
 	stripScriptComments,
 	unescapePrintfText,
 	formatPrintfPayload,
@@ -174,7 +176,7 @@ function extractClauseWrapperChdirs(toks) {
 
 function collectAllClauses(command, baseCwd = "") {
 	const out = [];
-	const visit = (src, depth, inheritedChdirs = []) => {
+	const visitImpl = (src, depth, inheritedChdirs = [], inheritedRubyEnv = null) => {
 		if (!src) return;
 		if (depth > 4) {
 			out.push(["<depth-exceeded>"]);
@@ -183,7 +185,7 @@ function collectAllClauses(command, baseCwd = "") {
 		const clauses = shellClauses(src);
 		let localChdirs = [...inheritedChdirs];
 		const localDirStack = [];
-		const rubyEnvState = createShellRubyEnvState();
+		const rubyEnvState = createShellRubyEnvState(inheritedRubyEnv);
 		for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 			const cl = clauses[cIdx];
 			const toks = relocateLeadingRedirections(stripGroupTokens(cloneClauseWithQuotes(cl, false)));
@@ -193,6 +195,8 @@ function collectAllClauses(command, baseCwd = "") {
 				if (localChdirs.length) toks.inheritedChdirs = [...localChdirs];
 				out.push(toks);
 			}
+			const clauseRubyEnv = deriveChildRubyEnvState(toks, toks.length, rubyEnvState);
+			const visit = (subSrc, subDepth, subChdirs) => visitImpl(subSrc, subDepth, subChdirs, clauseRubyEnv);
 			const firstHead = path.basename(toks[0] || "").toLowerCase();
 			if (depth > 0 && (firstHead === "cd" || firstHead === "pushd")) {
 				let target = "";
@@ -950,12 +954,18 @@ function collectAllClauses(command, baseCwd = "") {
 					}
 					const isHashCommentLang = /^(?:py(?:thon|py)?|ruby|perl|php)/i.test(head);
 					const isRubyScript = /^ruby(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head);
+					const isPythonScript = /^py(?:thon|py)?(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head);
 					const allPayloads = [];
 					for (const rawCode of scriptPayloads) {
 						if (!rawCode) continue;
 						allPayloads.push(rawCode);
 						if (isRubyScript) {
 							for (const expr of extractRubyInterpolations(rawCode)) {
+								if (expr) allPayloads.push(expr);
+							}
+						}
+						if (isPythonScript) {
+							for (const expr of extractPythonFStringExprs(rawCode)) {
 								if (expr) allPayloads.push(expr);
 							}
 						}
@@ -1105,7 +1115,7 @@ function collectAllClauses(command, baseCwd = "") {
 			}
 		}
 	};
-	visit(command, 0, []);
+	visitImpl(command, 0, [], null);
 	return out;
 }
 

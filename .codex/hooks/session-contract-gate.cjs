@@ -2345,7 +2345,8 @@ function inspectLocalScriptExecution(tokens, baseCwd) {
 			for (const w of sw.paths) targets.push(w);
 			if (sw.hasUnresolvedWrite) hasUnresolved = true;
 			if (isLocalFile) {
-				const unquotedBody = stripQuotedStringBodies(body);
+				const pyFExprs = interp.py ? extractPythonFStringExprs(body) : [];
+				const unquotedBody = stripQuotedStringBodies(body) + (pyFExprs.length ? "\n" + pyFExprs.map((e) => stripQuotedStringBodies(e)).join("\n") : "");
 				if (LOCAL_SCRIPT_EXEC_RE.test(unquotedBody) || (isBacktickInterp && RUBY_UNPAREN_EXEC_RE.test(unquotedBody)) || (isJsInterp && JS_FUNCTION_CTOR_RE.test(body)) || (isBacktickInterp && hasUnquotedBacktick(body))) {
 					hasUnresolved = true;
 				}
@@ -2355,8 +2356,12 @@ function inspectLocalScriptExecution(tokens, baseCwd) {
 					hasUnresolved = true;
 				}
 			}
-		} else if (INLINE_SCRIPT_MUTATION_RE.test(body) || (!interp.py && BARE_OPEN_CALL_RE.test(body)) || (interp.py && hasPythonOpenWrite(body)) || RUBY_UNQUOTED_MUTATION_RE.test(stripQuotedStringBodies(body)) || hasRubyFileOpenWrite(body) || (isBacktickInterp && RUBY_UNPAREN_EXEC_RE.test(stripQuotedStringBodies(body))) || (isJsInterp && JS_FUNCTION_CTOR_RE.test(body)) || (isBacktickInterp && hasUnquotedBacktick(body))) {
-			hasUnresolved = true;
+		} else {
+			const pyFExprs = interp.py ? extractPythonFStringExprs(body) : [];
+			const fbBody = pyFExprs.length ? `${body}\n${pyFExprs.join("\n")}` : body;
+			if (INLINE_SCRIPT_MUTATION_RE.test(fbBody) || (!interp.py && BARE_OPEN_CALL_RE.test(fbBody)) || (interp.py && hasPythonOpenWrite(fbBody)) || RUBY_UNQUOTED_MUTATION_RE.test(stripQuotedStringBodies(fbBody)) || hasRubyFileOpenWrite(fbBody) || (isBacktickInterp && RUBY_UNPAREN_EXEC_RE.test(stripQuotedStringBodies(fbBody))) || (isJsInterp && JS_FUNCTION_CTOR_RE.test(fbBody)) || (isBacktickInterp && hasUnquotedBacktick(fbBody))) {
+				hasUnresolved = true;
+			}
 		}
 		if (isJsInterp) {
 			const relSpecs = new Set();
@@ -3856,13 +3861,14 @@ const NPM_KNOWN_BOOL_FLAGS = new Set([
 	"--strict-ssl", "--update-notifier", "--usage", "--all", "-a", "--bun",
 	"--prefer-dedupe", "--global-style", "--legacy-bundling", "--bin-links",
 	"--rebuild-bundle", "--read-only", "--engine-strict", "--frozen-lockfile",
-	"--production", "--ignore-existing",
+	"--production", "--prod", "--dev", "--optional", "--peer", "--ignore-existing",
 	"--help", "-h", "--version", "-v", "-d", "-dd", "-ddd",
 ]);
 const NPM_KNOWN_VALUE_FLAGS = new Set([
 	"-w", "-p", "-F", "-C",
 	"--package", "--workspace", "--prefix", "--cache", "--userconfig", "--globalconfig",
 	"--registry", "--tag", "--loglevel", "--shell", "--script-shell", "--omit", "--include",
+	"--only", "--also",
 	"--scope", "--otp", "--location", "--cpu", "--os", "--libc", "--fetch-retries",
 	"--fetch-timeout", "--maxsockets", "--network-timeout", "--proxy", "--https-proxy",
 	"--noproxy", "--ca", "--cafile", "--cert", "--key", "--local-address", "--umask",
@@ -3871,7 +3877,7 @@ const NPM_KNOWN_VALUE_FLAGS = new Set([
 	"--filter",
 ]);
 const NPM_INTERP_HEAD_RE = /^(?:py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i;
-const NPM_NON_VALUE_HEAD_RE = /^(?:x|py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?|bash|sh|zsh|dash|ksh|fish|ash|pwsh|powershell|git|env|sudo|su|doas|npx|npm|pnpm|pnpx|yarn|bunx|uv|uvx|poetry|pipenv|exec|command|nohup|timeout|nice|xargs|find|rm|mv|cp|chmod|chown|curl|wget|ssh|scp|rsync|tar|sed|awk|tee|dd|ln|mkdir|touch|cat|echo|printf|agy|claude|codex|opencode|pi|muse|gh|kubectl|gcloud|az|aws|vercel|wrangler|fly|flyctl|terraform|docker|podman|helm|railway|supabase|pulumi|serverless|sls|systemctl|service|crontab|at|batch)(?:\.exe)?$/i;
+const NPM_NON_VALUE_HEAD_RE = /^(?:x|py(?:thon|py)?(?:\d+(?:\.\d+)*)?|node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|tsx|ts-node(?:-esm)?|bash|sh|zsh|dash|ksh|fish|ash|pwsh|powershell|git|env|sudo|su|doas|npx|npm|pnpm|pnpx|yarn|bunx|uv|uvx|pip|pipx|poetry|pipenv|cargo|go|make|just|ansible|ansible-playbook|exec|command|nohup|timeout|nice|xargs|find|rm|mv|cp|chmod|chown|curl|wget|ssh|ssh-keygen|scp|rsync|tar|sed|awk|tee|dd|ln|mkdir|touch|cat|echo|printf|agy|claude|codex|opencode|pi|muse|gemini|gh|kubectl|gcloud|az|aws|vercel|wrangler|fly|flyctl|firebase|netlify|heroku|render|terraform|docker|podman|helm|railway|supabase|pulumi|serverless|sls|systemctl|service|crontab|at|batch)(?:\.exe)?$/i;
 function isNpmValueFlag(tok, nextTok) {
 	if (nextTok === undefined) return false;
 	if (/^(?:-w|-p|-F|-C)$/.test(tok)) return true;
@@ -3881,7 +3887,7 @@ function isNpmValueFlag(tok, nextTok) {
 		if (NPM_KNOWN_BOOL_FLAGS.has(tok) || tok.startsWith("--no-")) return false;
 		if (nextStr.startsWith("-")) return false;
 		if (NPM_KNOWN_VALUE_FLAGS.has(tok)) return true;
-		if (/^\.{0,2}\//.test(nextStr)) return false;
+		if (nextStr.includes("/") || nextStr.includes("\\")) return false;
 		const nextBase = path.basename(nextStr).toLowerCase();
 		if (NPM_NON_VALUE_HEAD_RE.test(nextBase)) return false;
 		return true;

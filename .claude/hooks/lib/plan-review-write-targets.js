@@ -1935,18 +1935,36 @@ function clauseTargets(clause, command, fallbackCwd, depth = 0, seenScripts = ne
 	}
 	const envPreloads = extractEnvPreloads(clause.assigns);
 	if (envPreloads.preloads.length || envPreloads.unresolved) {
+		const cliRubyIncDirs = [];
+		if (/^ruby(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(head)) {
+			for (let k = 1; k < argv.length; k++) {
+				const a = argv[k];
+				if (a === "--") break;
+				if (a === "-I" || a === "--include") {
+					if (k + 1 < argv.length) cliRubyIncDirs.push(...String(argv[++k]).split(path.delimiter).map((s) => s.trim()).filter(Boolean));
+				} else if (a.startsWith("--include=")) {
+					cliRubyIncDirs.push(...a.slice("--include=".length).split(path.delimiter).map((s) => s.trim()).filter(Boolean));
+				} else {
+					const shortInc = a.match(/^-(?!-)[A-Za-z0-9]*I(.+)$/);
+					if (shortInc) cliRubyIncDirs.push(...shortInc[1].split(path.delimiter).map((s) => s.trim()).filter(Boolean));
+				}
+			}
+		}
 		for (const preload of envPreloads.preloads) {
 			if (preload.text !== undefined) {
 				const psw = scriptWrites(preload.text);
 				for (const w of psw.paths) add(w);
 				if (psw.hasUnresolvedWrite) pushUnresolved();
 			} else if (preload.file) {
-				const pBody = readScriptBody(preload.file);
-				if (pBody !== null) {
-					const psw = scriptWrites(pBody);
+				const preloadIncDirs = preload.ruby
+					? [...(preload.includeDirs || []), ...(envPreloads.rubyLibDirs || []), ...cliRubyIncDirs]
+					: preload.includeDirs;
+				const loaded = readScriptFile(preload.file, dir, preloadIncDirs);
+				if (loaded) {
+					const psw = scriptWrites(loaded.body);
 					for (const w of psw.paths) add(w);
 					if (psw.hasUnresolvedWrite) pushUnresolved();
-				} else {
+				} else if (!(preload.ruby && typeof isRubyStdlibPreload === "function" && isRubyStdlibPreload(preload.file, preloadIncDirs))) {
 					pushUnresolved();
 				}
 			}
