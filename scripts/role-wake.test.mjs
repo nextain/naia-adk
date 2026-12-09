@@ -2254,3 +2254,69 @@ test('P0-3 R3-C3: detectTool follows wrapper descendant process tree (sudo/bash/
   ];
   assert.deepEqual(detectTool(fg, known, allProcs), { alive: true, tool: 'agy' });
 });
+
+test('batch delivery puts every waiting input into one handover and records each message', t => {
+  const f = setup(t);
+  f.doc.delivery.max_per_run = 1;
+  f.doc.delivery.batch = true;
+  f.write();
+  const registry = f.load();
+  deliver(registry, f.deps);
+  const a = f.put('role-a', '0001-100000000000000001-gw.md');
+  const b = f.put('role-a', '0002-100000000000000002-gw.md');
+  const card = f.put('role-a', '0003-ledger-card-a-route-role-a.md');
+  fs.writeFileSync(a, '# Discord wake\nMessage ID: 100000000000000001\nfirst\n');
+  fs.writeFileSync(b, '# Discord wake\nMessage ID: 100000000000000002\nsecond\n');
+  fs.writeFileSync(card, '[장부] card-a\n');
+  const received = [];
+  f.deps.run = (command, args) => received.push(fs.readFileSync(args[1], 'utf8'));
+  const result = deliver(registry, f.deps).roles['role-a'];
+  assert.equal(result.delivered, 1);
+  assert.equal(result.pending, 0);
+  assert.equal(received.length, 1);
+  assert.match(received[0], /^\[묶음 3건/);
+  for (const word of ['first', 'second', '[장부] card-a']) assert.ok(received[0].includes(word), word);
+  const ledger = readLedger(registry, registry.roles[0]);
+  for (const file of [a, b, card]) assert.ok(ledger.has(path.basename(file)));
+  assert.ok(ledger.has('message:100000000000000001') && ledger.has('message:100000000000000002'));
+  const late = f.put('role-a', '0004-100000000000000001-route-role-a.md');
+  fs.writeFileSync(late, '[relay] https://discord.com/channels/1/2/100000000000000001\n');
+  deliver(registry, f.deps);
+  assert.equal(received.length, 1);
+  assert.deepEqual(fs.readdirSync(path.join(f.dir, 'state', 'spool', 'role-a')), []);
+});
+
+test('batch delivery leaves inputs that do not fit for the next pass', t => {
+  const f = setup(t);
+  f.doc.delivery.batch = true;
+  f.doc.delivery.max_per_run = 1;
+  f.write();
+  const registry = f.load();
+  deliver(registry, f.deps);
+  const files = ['0001-100000000000000001-gw.md', '0002-100000000000000002-gw.md', '0003-100000000000000003-gw.md'].map(name => f.put('role-a', name));
+  const bodies = ['a'.repeat(20000), 'b'.repeat(100), 'c'.repeat(20000)];
+  files.forEach((file, i) => fs.writeFileSync(file, bodies[i]));
+  const received = [];
+  f.deps.run = (command, args) => received.push(fs.readFileSync(args[1], 'utf8'));
+  assert.equal(deliver(registry, f.deps).roles['role-a'].pending, 1);
+  assert.match(received[0], /^\[묶음 2건/);
+  assert.ok(received[0].includes(bodies[0]) && received[0].includes(bodies[1]) && !received[0].includes('c'.repeat(100)));
+  assert.equal(deliver(registry, f.deps).roles['role-a'].pending, 0);
+  assert.equal(received[1], bodies[2]);
+});
+
+test('failed batch delivery keeps every member pending', t => {
+  const f = setup(t);
+  f.doc.delivery.batch = true;
+  f.write();
+  const registry = f.load();
+  deliver(registry, f.deps);
+  const files = ['0001-100000000000000001-gw.md', '0002-100000000000000002-gw.md'].map(name => f.put('role-a', name));
+  f.state.failOn = '.merged.md';
+  const failed = deliver(registry, f.deps).roles['role-a'];
+  assert.equal(failed.delivered, 0);
+  assert.equal(failed.pending, 2);
+  assert.equal(readLedger(registry, registry.roles[0]).size, 0);
+  assert.ok(files.every(file => fs.existsSync(file)));
+  assert.deepEqual(fs.readdirSync(path.join(f.dir, 'state', 'spool', 'role-a')), []);
+});

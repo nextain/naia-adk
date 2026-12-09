@@ -85,7 +85,9 @@ test('Codex hint recognition preserves activity guards and other-provider fallba
   for (const activity of ['• Working (2m • esc', '• Compacting context (50s • esc'])
     assert.equal(classifyComposerScreen(activity + '\n' + screen, 'codex'), 'busy');
   assert.equal(classifyComposerScreen(screen, 'muse'), 'unknown');
-  for (const tool of ['claude', 'agy', '']) assert.equal(classifyComposerScreen(screen, tool), 'draft', tool);
+  // claude is excluded: fully dim text after the marker is its suggestion, so idle (see claude dim test).
+  for (const tool of ['agy', '']) assert.equal(classifyComposerScreen(screen, tool), 'draft', tool);
+  assert.equal(classifyComposerScreen(screen, 'claude'), 'idle');
 });
 
 test('Codex CLI reports the clipped styled hint without echoing screen contents', () => {
@@ -113,4 +115,20 @@ test('P0-3 R3-H1: auth-expired detection for Login expired, 401 Unauthorized, an
       assert.equal(classifyComposerScreen(screen, tool), 'auth-expired', `${tool}: ${screen}`);
     }
   }
+});
+
+const claudeFrame = (text, style = '') => `────────────────\n❯ ${style}${text}\x1b[0m\n────────────────\n  ? for shortcuts`;
+
+test('NBSP after the input marker is an idle placeholder or a draft, never unknown', () => {
+  assert.equal(classifyComposerScreen('────\n❯ \n────\n  ? for shortcuts', 'claude'), 'idle');
+  assert.equal(classifyComposerScreen('────\n❯ Ask Claude anything\n────\n  ? for shortcuts', 'claude'), 'idle');
+  assert.equal(classifyComposerScreen(claudeFrame('real work in progress'), 'claude'), 'draft');
+  assert.equal(classifyComposerScreen(claudeFrame('real work in progress'), 'codex'), 'draft');
+});
+
+test('claude fully dim suggestion is idle while plain or partly dim text stays draft', () => {
+  assert.equal(classifyComposerScreen(claudeFrame('run the tests', '\x1b[2m'), 'claude'), 'idle');
+  assert.equal(classifyComposerScreen(claudeFrame('run the tests'), 'claude'), 'draft');
+  assert.equal(classifyComposerScreen(`────\n❯ typed \x1b[2mghost\x1b[0m\n────\n  ? for shortcuts`, 'claude'), 'draft');
+  assert.equal(classifyComposerScreen(claudeFrame('run the tests', '\x1b[2m'), 'codex'), 'draft');
 });

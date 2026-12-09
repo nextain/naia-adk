@@ -27,7 +27,7 @@ export const museComposerHints = [
   '/export saves the conversation to a text file',
 ];
 const ansi = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))/g;
-const prompt = /^[ \t]*([❯›➜»>])(?:[ \t]+(.*)|$)/;
+const prompt = /^[ \t]*([❯›➜»>])(?:[ \t\u00a0]+(.*)|$)/;
 const footer = /^(?:[─━═]{3,}|GPT[- ]\d|muse[- ·]|claude[- ·]|gemini[- ·]|\[default\]|tab\s+to\s+queue|\?\s+for\s+shortcuts|\d+%\s+context)/i;
 const placeholder = /^(?:type a message|type your message|send a message|ask anything|ask codex to do anything|ask antigravity(?: anything)?|ask claude(?: anything)?|ask opencode(?: anything)?|\/usage shows this|메시지를 입력하세요)?$/i;
 const active = /^[ \t]*(?:#[ \t]*)?(?:[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒✶✳✢✻✽✼◈◇•][ \t]+[^\n]*\(\s*\d+(?:\.\d+)?\s*[smh]\b|(?:thinking|working|running|double\s+checking)(?:[.…]|\s*\()|(?:esc|escape)\s+to\s+(?:cancel|interr\w*))/im;
@@ -92,6 +92,23 @@ export function classifyComposerScreen(screen, tool) {
   const ordinary = ordinaryScreenState(screen);
   if (ordinary === 'auth-expired') return 'auth-expired';
   if (tool === 'agy' && typeof screen === 'string' && agyQueued.test(clean(screen))) return 'queued';
+  if (tool === 'claude' && ordinary === 'draft') {
+    // Claude Code renders prompt suggestions dim after "❯\u00a0"; typed input is never dim.
+    const rows = screen.replaceAll('\r', '').split('\n');
+    let at = -1;
+    for (let row = 0; row < rows.length; row++) if (prompt.exec(clean(rows[row]))) at = row;
+    if (at >= 0) {
+      const head = styledChars(rows[at]);
+      const payload = head.slice(head.findIndex(({ char }) => '❯›➜»>'.includes(char)) + 1);
+      for (const raw of rows.slice(at + 1)) {
+        if (footer.test(clean(raw).trim())) break;
+        payload.push(...styledChars(raw));
+      }
+      const glyphs = payload.filter(({ char }) => !/\s/.test(char));
+      if (glyphs.length && glyphs.every(({ dim }) => dim)) return 'idle';
+    }
+    return ordinary;
+  }
   if (!['muse', 'codex'].includes(tool) || ['busy', 'unknown'].includes(ordinary)) return ordinary;
   const lines = screen.replaceAll('\r', '').split('\n');
   let index = -1, match;
