@@ -766,4 +766,20 @@ describe("DocsView 화면 전체 렌더 시험 (검수 2회차 반영)", () => {
       "로딩 중에는 기본 p-6 sm:p-8 패딩을 유지해야 한다",
     )
   })
+
+  it("빈 마크다운 문서(docContent === '')에서도 상단 DocBreadcrumb과 제목이 유지된다", () => {
+    const html = renderToStaticMarkup(
+      <DocsView
+        activeTab="common"
+        sources={dummySources}
+        tabSections={tabSections}
+        currentSource="adk"
+        currentPath="common/empty.md"
+        viewMode="doc"
+        docContent=""
+      />,
+    )
+    assert.ok(html.includes('data-testid="doc-breadcrumb"'), "빈 문서에서도 DocBreadcrumb이 렌더되어야 한다")
+    assert.ok(html.includes(">empty<"), "빈 문서에서도 제목이 렌더되어야 한다")
+  })
 })

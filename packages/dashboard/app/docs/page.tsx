@@ -7,6 +7,7 @@ import {
   computeActiveTab,
   docHref,
   firstCurrentDoc,
+  resolveActiveUnitId,
   searchApiUrl,
   sectionsForTab,
   sectionsForUnitTab,
@@ -407,9 +408,7 @@ function DocsViewer() {
   }
 
   const portalUnits = portal?.units && portal.units.length > 0 ? portal.units : undefined
-  const activeUnitId = portalUnits
-    ? (portalUnits.some((u) => u.id === tabParam) ? tabParam! : portalUnits[0].id)
-    : undefined
+  const activeUnitId = resolveActiveUnitId(tabParam, sourceParam, pathParam, portalUnits)
   const tabSections = portalUnits && activeUnitId
     ? sectionsForUnitTab(sources, portalUnits, activeUnitId, locale)
     : sectionsForTab(sources, activeTab, undefined, locale)
@@ -417,7 +416,7 @@ function DocsViewer() {
 
   const publish = useDocumentPublish({
     source: sourceParam, path: pathParam, savedRevision: docBaseHash,
-    enabled: viewMode === "doc" && !docLoading && !docError && !!docContent,
+    enabled: viewMode === "doc" && !docLoading && !docError && typeof docContent === "string",
     canEdit: !forbidden && canEditDoc(sourceParam, Boolean(currentSourceObj?.readOnly || sourceParam?.startsWith("data:")), currentSourceObj?.missing),
     isDirty, pendingUploads, reviewId: searchParams.get("publishReview"), revisionId: searchParams.get("publishRevision"), onNavigate: handleNavigate,
   })

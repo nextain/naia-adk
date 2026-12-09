@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ArrowLeft, ChevronDown, ChevronRight, ClipboardList, Download, ExternalLink, FileText, Maximize2, MessageSquare, MessageSquareQuote, Minimize2, Pencil, X } from "lucide-react"
 import { DocMarkdown } from "../docs/DocMarkdown"
 import { saveDocument } from "../docs/DocEditor"
-import { inferKindFromPath, isBinaryMediaKind, type FileKind } from "../docs/kinds"
+import { createBreadcrumbs, inferKindFromPath, isBinaryMediaKind, type FileKind } from "../docs/kinds"
 import { docHref, inferTab } from "../docs/tabs"
 import { appendTeamQuery, useTeamSlug } from "../team/TeamSlugContext.tsx"
 import { getMessengerStrings, resolveDocLink, searchMessages, type SearchResultItem } from "./messenger"
@@ -228,6 +228,7 @@ export function DocPreview({
   docKey,
   onClose,
   onNavigateDoc,
+  onNavigateFolder,
   onQuoteToChat,
   fetchFn,
   initial,
@@ -241,6 +242,7 @@ export function DocPreview({
   docKey: string
   onClose: () => void
   onNavigateDoc?: (nextDocKey: string) => void
+  onNavigateFolder?: (source: string, folderPath: string) => void
   onQuoteToChat?: (payload: DocQuotePayload) => void
   fetchFn?: typeof fetch
   initial?: DocState
@@ -514,6 +516,61 @@ export function DocPreview({
           <X className="w-4 h-4" />
         </button>
       </header>
+      {state.kind === "ready" && (
+        <nav
+          data-testid="doc-preview-breadcrumb"
+          aria-label={t("docs.docPath")}
+          className="flex items-center gap-1 flex-wrap border-b border-neutral-800/70 bg-neutral-900/40 px-3 py-1.5 text-xs text-neutral-400 min-w-0"
+        >
+          <ol className="flex items-center gap-1 flex-wrap min-w-0">
+            {createBreadcrumbs(state.source, state.path).map((crumb, idx, arr) => {
+              const isLast = idx === arr.length - 1
+              const key = `${idx}:${crumb.path || "root"}`
+              if (isLast) {
+                return (
+                  <li key={key} className="min-w-0 max-w-full">
+                    <span
+                      aria-current="page"
+                      className="block font-medium text-neutral-200 truncate"
+                      title={state.path}
+                    >
+                      {crumb.name}
+                    </span>
+                  </li>
+                )
+              }
+              const folderHref = docHref(tab, state.source, crumb.path)
+              return (
+                <li key={key} className="flex items-center gap-1 min-w-0 max-w-full">
+                  {onNavigateFolder ? (
+                    <button
+                      type="button"
+                      data-testid={`doc-preview-crumb-${idx}`}
+                      title={crumb.name}
+                      onClick={() => onNavigateFolder(state.source, crumb.path)}
+                      className="hover:text-neutral-100 transition-colors truncate max-w-[12rem]"
+                    >
+                      {crumb.name}
+                    </button>
+                  ) : (
+                    <a
+                      href={folderHref}
+                      data-testid={`doc-preview-crumb-${idx}`}
+                      title={crumb.name}
+                      className="hover:text-neutral-100 transition-colors truncate max-w-[12rem]"
+                    >
+                      {crumb.name}
+                    </a>
+                  )}
+                  <span aria-hidden="true" className="text-neutral-600 shrink-0 select-none">
+                    /
+                  </span>
+                </li>
+              )
+            })}
+          </ol>
+        </nav>
+      )}
       {selectedQuote && onQuoteToChat && state.kind === "ready" && !editing && (
         <div
           data-testid="doc-selection-quote-bar"

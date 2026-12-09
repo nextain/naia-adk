@@ -542,7 +542,7 @@ export function DocsView({
   })
 
   useEffect(() => {
-    if (viewMode !== "doc" || isEditing || !canEdit || !activeSource || !currentPath || !docContent) {
+    if (viewMode !== "doc" || isEditing || !canEdit || !activeSource || !currentPath || typeof docContent !== "string") {
       setReadModeDraft(null)
       return
     }
@@ -1239,7 +1239,7 @@ export function DocsView({
                     </div>
                   )}
 
-                  {!docLoading && !docError && docContent && (
+                  {!docLoading && !docError && typeof docContent === "string" && (
                     <>
                       {/* 편집 모드인 경우 */}
                       {isEditing ? (

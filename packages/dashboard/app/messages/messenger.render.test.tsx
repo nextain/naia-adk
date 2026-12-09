@@ -4343,4 +4343,198 @@ describe("DocPreview binary asset rendering & multi-tenant team query", () => {
     )
     assert.ok(!pdfHtml.includes('data-testid="doc-preview-edit-btn"'), "Binary PDF should hide Edit button")
   })
+
+  it("DocPreview and WorkspaceDrawer render clickable document location breadcrumbs", async () => {
+    const { TeamSlugContext } = await import("../team/TeamSlugContext.tsx")
+    const { WorkspaceDrawer } = await import("./WorkspaceDrawer")
+
+    const linkBreadcrumbHtml = renderToStaticMarkup(
+      <TeamSlugContext.Provider value="acme">
+        <I18nProvider initialLocale="ko">
+          <DocPreview
+            docKey="/d/adk/docs/business/edu/guide.md"
+            onClose={() => {}}
+            initial={{
+              kind: "ready",
+              source: "adk",
+              path: "docs/business/edu/guide.md",
+              content: "# Guide",
+            }}
+          />
+        </I18nProvider>
+      </TeamSlugContext.Provider>,
+    )
+    assert.ok(linkBreadcrumbHtml.includes('data-testid="doc-preview-breadcrumb"'), "DocPreview must render breadcrumb nav")
+    assert.ok(linkBreadcrumbHtml.includes('data-testid="doc-preview-crumb-0"'), "DocPreview must render root source crumb")
+    assert.ok(linkBreadcrumbHtml.includes('data-testid="doc-preview-crumb-2"'), "DocPreview must render parent folder crumb")
+    assert.ok(
+      linkBreadcrumbHtml.includes('href="/docs?tab=developer&amp;source=adk&amp;path=docs%2Fbusiness"'),
+      "DocPreview folder crumb link must point to parent folder in /docs",
+    )
+    assert.ok(
+      linkBreadcrumbHtml.includes('aria-current="page"') && linkBreadcrumbHtml.includes(">guide.md<"),
+      "DocPreview breadcrumb must highlight current document",
+    )
+
+    const buttonBreadcrumbHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <DocPreview
+          docKey="/d/adk/docs/business/guide.md"
+          onClose={() => {}}
+          onNavigateFolder={() => {}}
+          initial={{
+            kind: "ready",
+            source: "adk",
+            path: "docs/business/guide.md",
+            content: "# Guide",
+          }}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(
+      buttonBreadcrumbHtml.includes('<button type="button" data-testid="doc-preview-crumb-1"'),
+      "DocPreview must render interactive button crumbs when onNavigateFolder is provided",
+    )
+
+    const drawerHtml = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer
+          tab="docs"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          initialData={{
+            docs: {
+              sources: [{ name: "adk", label: "ADK 문서" }],
+              source: "adk",
+              path: "docs/business/edu",
+              folders: ["assets"],
+              files: [{ name: "guide.md", path: "docs/business/edu/guide.md" }],
+            },
+          }}
+        />
+      </I18nProvider>,
+    )
+    assert.ok(drawerHtml.includes('data-testid="workspace-docs-breadcrumb"'), "WorkspaceDrawer must render folder breadcrumb nav")
+    assert.ok(drawerHtml.includes('data-testid="workspace-docs-breadcrumb-up"'), "WorkspaceDrawer must render parent up button")
+    assert.ok(drawerHtml.includes(">ADK 문서<") && drawerHtml.includes(">business<") && drawerHtml.includes(">edu<"))
+    assert.ok(drawerHtml.includes('title="business"') && drawerHtml.includes('title="edu"'), "Truncated crumbs must include title tooltips")
+
+    // Cross-tab & unclassified section resolution via resolveWorkspaceFolderTarget
+    const { resolveWorkspaceFolderTarget } = await import("./WorkspaceDrawer")
+    const unitSources = [
+      {
+        id: "adk",
+        title: "ADK 문서",
+        tree: [
+          {
+            name: "common",
+            path: "common",
+            type: "directory" as const,
+            children: [{ name: "start.md", path: "common/start.md", type: "file" as const }],
+          },
+          {
+            name: "brand-marketing",
+            path: "brand-marketing",
+            type: "directory" as const,
+            children: [{ name: "tone.md", path: "brand-marketing/tone.md", type: "file" as const }],
+          },
+          {
+            name: "misc",
+            path: "misc",
+            type: "directory" as const,
+            children: [{ name: "notes.md", path: "misc/notes.md", type: "file" as const }],
+          },
+        ],
+      },
+    ]
+    const units = [
+      { id: "base", label: { ko: "기본", en: "Base" }, kind: "base" as const, docs: [{ source: "adk", path: "common" }] },
+      { id: "marketing", label: { ko: "마케팅", en: "Marketing" }, kind: "department" as const, docs: [{ source: "adk", path: "brand-marketing" }] },
+    ]
+    const crossTab = resolveWorkspaceFolderTarget({
+      sourceId: "adk",
+      folderPath: "brand-marketing",
+      tabSources: unitSources,
+      units,
+      currentTab: "base",
+      locale: "ko",
+    })
+    assert.equal(crossTab.tabId, "marketing", "Cross-tab breadcrumb must switch to owning unit tab")
+    assert.deepEqual(crossTab.drilldown, { sourceId: "adk", unclassified: false, path: "brand-marketing" })
+
+    const unclassifiedTarget = resolveWorkspaceFolderTarget({
+      sourceId: "adk",
+      folderPath: "misc",
+      tabSources: unitSources,
+      units,
+      currentTab: "marketing",
+      locale: "ko",
+    })
+    assert.equal(unclassifiedTarget.tabId, "base", "Unclassified folder must route to base fallback unit")
+    assert.deepEqual(unclassifiedTarget.drilldown, { sourceId: "adk", unclassified: true, path: "misc" })
+
+    const rootTarget = resolveWorkspaceFolderTarget({
+      sourceId: "adk",
+      folderPath: "",
+      tabSources: unitSources,
+      units,
+      currentTab: "marketing",
+      locale: "ko",
+    })
+    assert.equal(rootTarget.drilldown, null, "Root folder must clear drilldown")
+
+    // Nested binding ancestor folder (marketing binds docs/business/marketing; clicking ancestor docs/business)
+    const nestedSources = [
+      {
+        id: "adk",
+        title: "ADK 문서",
+        tree: [
+          {
+            name: "docs",
+            path: "docs",
+            type: "directory" as const,
+            children: [
+              {
+                name: "business",
+                path: "docs/business",
+                type: "directory" as const,
+                children: [
+                  {
+                    name: "marketing",
+                    path: "docs/business/marketing",
+                    type: "directory" as const,
+                    children: [{ name: "plan.md", path: "docs/business/marketing/plan.md", type: "file" as const }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]
+    const nestedUnits = [
+      { id: "marketing", label: { ko: "마케팅", en: "Marketing" }, kind: "department" as const, docs: [{ source: "adk", path: "docs/business/marketing" }] },
+      { id: "base", label: { ko: "기본", en: "Base" }, kind: "base" as const, docs: [{ source: "adk", path: "common" }] },
+    ]
+    const ancestorTarget = resolveWorkspaceFolderTarget({
+      sourceId: "adk",
+      folderPath: "docs/business",
+      tabSources: nestedSources,
+      units: nestedUnits,
+      currentTab: "marketing",
+      locale: "ko",
+    })
+    assert.equal(ancestorTarget.tabId, "marketing", "Ancestor folder of nested binding must resolve to the tab whose tree retains it")
+    assert.deepEqual(ancestorTarget.drilldown, { sourceId: "adk", unclassified: false, path: "docs/business" })
+
+    const missingFolderTarget = resolveWorkspaceFolderTarget({
+      sourceId: "adk",
+      folderPath: "does/not/exist",
+      tabSources: nestedSources,
+      units: nestedUnits,
+      currentTab: "marketing",
+      locale: "ko",
+    })
+    assert.equal(missingFolderTarget.drilldown, null, "Non-existent folder must return drilldown=null instead of empty unrelated section")
+  })
 })
