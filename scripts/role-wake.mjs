@@ -547,11 +547,12 @@ export function mergeBodies(id, bodies) {
 // one handover is one model turn over the whole session context, so the ordinary
 // handovers waiting in one pass go in as a single input. Gateway-attested
 // originals stay separate; bodies that do not fit wait for the next pass.
-export function batchHandovers(handovers, deps, maxChars = MERGE_MAX_CHARS) {
+const batchHead = count => `[묶음 ${count}건 — 쌓인 깨움을 칸 입력 한 번으로 모음. 위에서부터 읽고 각 글은 그 글의 답글 명령으로 답할 것]\n`;
+export function batchHandovers(handovers, deps, maxChars = MERGE_MAX_CHARS, skip = () => false) {
   const picked = [], bodies = [];
-  let size = 0;
+  let size = batchHead(handovers.length).length;
   for (const handover of handovers) {
-    if (handover.origin) continue;
+    if (handover.origin || skip(handover)) continue;
     let body;
     try { body = handover.body ?? readWakeBody(handover.entry, deps); } catch { continue; }
     const cost = body.length + 32;
@@ -559,10 +560,9 @@ export function batchHandovers(handovers, deps, maxChars = MERGE_MAX_CHARS) {
     picked.push(handover); bodies.push(body); size += cost;
   }
   if (picked.length < 2) return handovers;
-  const head = `[묶음 ${picked.length}건 — 쌓인 깨움을 칸 입력 한 번으로 모음. 위에서부터 읽고 각 글은 그 글의 답글 명령으로 답할 것]\n`;
   const batch = {
     members: picked.flatMap(handover => handover.members),
-    body: head + bodies.map((body, index) => `### ${index + 1}/${picked.length}\n${body}`).join('\n\n---\n\n'),
+    body: batchHead(picked.length) + bodies.map((body, index) => `### ${index + 1}/${picked.length}\n${body}`).join('\n\n---\n\n'),
     sourceBody: bodies[0],
     messageId: null,
     messageIds: picked.flatMap(handover => handover.messageIds ?? (handover.messageId ? [handover.messageId] : [])),
@@ -678,6 +678,13 @@ function deliverRole(registry, role, deps, now, at) {
     }
     return freshKeys.length > 0;
   };
+  const markMessages = ids => {
+    for (const id of ids ?? []) {
+      if (seen.has(messageMark(id))) continue;
+      append([messageMark(id)], 'message');
+      seen.add(messageMark(id));
+    }
+  };
   const acceptSubmission = (submission, evidence, alreadySaved = false) => {
     // Keep the receiver's evidence until every original has its delivery receipt.
     if (!alreadySaved) atomic(submissionFile, JSON.stringify({ ...submission, confirmed: evidence }));
@@ -685,6 +692,7 @@ function deliverRole(registry, role, deps, now, at) {
     const recorded = acknowledge(submission.keys, submission.messageId, { ...evidence,
       ...(submission.source_wake_sha256 && { source_wake_sha256: submission.source_wake_sha256 }),
       ...(gateway && { gateway_only: true, gateway_wake_sha256: gateway }) });
+    markMessages(submission.messageIds);
     if (submission.source_wake_sha256) presentedDigests.set(submission.messageId, submission.source_wake_sha256);
     if (gateway) gatewayDigests.set(submission.messageId, gateway);
     // While this attempt is unresolved the role cannot present another input.
@@ -819,7 +827,9 @@ function deliverRole(registry, role, deps, now, at) {
       for (const member of group.members) handovers.push({ members: [member], entry: member, priorityId: group.priorityId });
     }
   }
-  if (registry.delivery.batch) batchHandovers(handovers, deps);
+  const splitFile = path.join(registry.stateDir, `batch-split-${role.id}.json`);
+  const splitPass = fs.existsSync(splitFile);
+  if (registry.delivery.batch && !splitPass) batchHandovers(handovers, deps, undefined, handover => handover.members.some(member => failures[member.key]));
   for (let index = 0; index < handovers.length; index += 1) {
     if (attempts >= registry.delivery.maxPerRun || streak >= FAIL_STREAK) break;
     if (registry.delivery.priorityUserIds.length && priorityStreak >= 3) {
@@ -848,7 +858,7 @@ function deliverRole(registry, role, deps, now, at) {
         const attempt = { role: role.id, pane: role.paneId, attempt: randomUUID(), sha256: createHash('sha256').update(payload).digest('hex'),
           ...(role.activeMentions && handover.messageId && { source_wake_sha256: wakeDigest(original) }),
           ...(gateway && { gateway_only: true, gateway_wake_sha256: handover.origin.wake_sha256 }),
-          keys, messageId: handover.messageId ?? null, at,
+          keys, messageId: handover.messageId ?? null, ...(handover.messageIds?.length && { messageIds: handover.messageIds }), at,
           ...(registry.delivery.priorityUserIds.length && { priorityStreakAfter: handover.priorityId ? priorityStreak + 1 : 0 }) };
         atomic(submissionFile, JSON.stringify(attempt));
         submission = attempt;
@@ -878,11 +888,7 @@ function deliverRole(registry, role, deps, now, at) {
     if (ok) {
       if (submission) acceptSubmission(submission, evidence);
       else acknowledge(keys, handover.messageId);
-      for (const id of handover.messageIds ?? []) {
-        if (seen.has(messageMark(id))) continue;
-        append([messageMark(id)], 'message');
-        seen.add(messageMark(id));
-      }
+      markMessages(handover.messageIds);
       for (const member of handover.members) delete failures[member.key];
       delivered += 1; filesDone += handover.members.length; streak = 0;
       if (!submission && registry.delivery.priorityUserIds.length) {
@@ -897,10 +903,14 @@ function deliverRole(registry, role, deps, now, at) {
       if (submission && fs.existsSync(submissionFile)) break;
       continue;
     } else {
-      for (const member of handover.members) noteFailure(member, deliveryError);
+      // A failed batch says nothing about which body is bad: send the next pass
+      // one by one and count failures only against members sent alone.
+      if (handover.batched) atomic(splitFile, JSON.stringify({ at }));
+      else for (const member of handover.members) noteFailure(member, deliveryError);
       streak += 1;
     }
   }
+  if (splitPass && attempts > 0) fs.rmSync(splitFile, { force: true });
   filesDone += closeCopies();
   for (const key of Object.keys(failures)) if (seen.has(key)) delete failures[key];
   if (JSON.stringify(failures) !== JSON.stringify(before)) atomic(failureFile(registry, role), JSON.stringify(failures));
