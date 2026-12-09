@@ -99,8 +99,8 @@ export const portalPublishRoutes: FastifyPluginCallback<PublishRouteOptions> = (
     }
   }
   const assertPublishSlugAllowed = (request: FastifyRequest, svc: PublishService, slug: string) => {
-    const { descriptor } = svc.descriptor(slug)
-    assertPublishDocAllowed(request, descriptor.source, descriptor.path)
+    const ref = svc.descriptorRef(slug)
+    if (ref) assertPublishDocAllowed(request, ref.source, ref.path)
   }
   const sendError = (request: FastifyRequest, reply: FastifyReply, error: any) => {
     if (error instanceof TeamContextError) {
