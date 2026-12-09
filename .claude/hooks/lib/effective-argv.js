@@ -902,11 +902,21 @@ function paneProbe(argv) {
 /** tmux 가 argv 로 받은 낱말을 셸 글로 다시 적는다. */
 function tmuxQuote(t) { return /^[A-Za-z0-9_@%+=:,./-]+$/.test(t) ? t : `'${t.replace(/'/g, `'\\''`)}'`; }
 
-function nested(str, depth, assigns) {
+function nested(str, depth, assigns, fromEval = false) {
 	if (typeof str !== "string" || !str.trim()) return [];
 	if (depth > 4) return [{ argv: ["<depth-exceeded>"], opaque: "중첩 깊이가 한도를 넘음(depth > 4)", raw: str, assigns: [], nested: true }];
 	// 글로 넘긴 프로그램(bash -c, eval, tmux …)은 자기 셸에서 돈다. 그 안의 cd 는 밖으로 새지 않는다(설계 검수 18회차 2번).
-	return shellClauses(str).flatMap((c) => [...subsOf(c, depth + 1, assigns), ...expandClause(c, depth + 1, assigns)]).map((x) => ({ ...x, nested: true }));
+	const clauses = shellClauses(str);
+	return clauses.flatMap((c, idx) => {
+		const isDirectEvalTop = fromEval && !c.scope && !c.piped && !clauses[idx + 1]?.piped && !c.background;
+		const subItems = subsOf(c, depth + 1, assigns).map((x) => ({ ...x, nested: true, fromEval: false }));
+		const expItems = expandClause(c, depth + 1, assigns).map((x) => ({
+			...x,
+			nested: true,
+			fromEval: Boolean(isDirectEvalTop && (!x.nested || x.fromEval)),
+		}));
+		return [...subItems, ...expItems];
+	});
 }
 
 function expandClause(tokens, depth = 0, inherited = []) {
@@ -1198,7 +1208,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		if (w === "timeout" && t.length) t = sliceTokens(t, 1);
 		if (w === "chrt") {
 			if (chrtPidMode) return out;
-			if (t.length) t = sliceTokens(t, 1); // positional priority
+			if (t.length && /^-?\d+$/.test(String(t[0] || ""))) t = sliceTokens(t, 1); // positional priority
 		}
 		if (w === "taskset") {
 			if (tasksetPidMode) return out;
@@ -1233,7 +1243,7 @@ function expandClause(tokens, depth = 0, inherited = []) {
 		if (c >= 0) out.push(...nested(t[c], depth, assigns));
 	} else if (head === "eval") {
 		const evalArgs = rest[0] === "--" ? rest.slice(1) : rest;
-		out.push(...nested(evalArgs.join(" "), depth, assigns).map((item) => ({ ...item, fromEval: true })));
+		out.push(...nested(evalArgs.join(" "), depth, assigns, true));
 	} else if (head === "su" || head === "script" || head === "runuser") {
 		const scriptValOpts = new Set(["-o", "-O", "-B", "-T", "-E", "-I", "-m", "--output-limit", "--log-out", "--log-in", "--log-io", "--log-timing", "--logging-format", "--echo"]);
 		let sawScriptCommand = false;
@@ -3268,12 +3278,14 @@ function eaStripTrailingJsComments(text) {
 	const tplDepths = [];
 	const parenStack = [];
 	const braceStack = [];
+	const pendingExprBrace = [];
+	let asyncWasExpr = false;
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
 		if (lq) {
 			if (ch === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; continue; }
-			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "expr_op"; k++; lastCodeEnd = k + 1; continue; }
-			if (ch === lq) { lq = ""; prevTok = "val"; }
+			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "expr_op"; asyncWasExpr = false; k++; lastCodeEnd = k + 1; continue; }
+			if (ch === lq) { lq = ""; prevTok = "val"; asyncWasExpr = false; }
 			lastCodeEnd = k + 1;
 			continue;
 		}
@@ -3290,7 +3302,7 @@ function eaStripTrailingJsComments(text) {
 			continue;
 		}
 		if (/\s/.test(ch)) continue;
-		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; lastCodeEnd = k + 1; continue; }
+		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; asyncWasExpr = false; lastCodeEnd = k + 1; continue; }
 		if (ch === "/" && EA_JS_REGEX_ALLOW_PREV.has(prevTok)) {
 			let j = k + 1;
 			let inClass = false;
@@ -3309,6 +3321,7 @@ function eaStripTrailingJsComments(text) {
 				k = j;
 				lastCodeEnd = j + 1;
 				prevTok = "val";
+				asyncWasExpr = false;
 				continue;
 			}
 		}
@@ -3316,8 +3329,23 @@ function eaStripTrailingJsComments(text) {
 			let end = k + 1;
 			while (end < s.length && /[A-Za-z0-9_$]/.test(s[end])) end++;
 			const word = s.slice(k, end);
+			const wasAsyncExpr = asyncWasExpr;
+			asyncWasExpr = false;
 			if (prevTok === ".") prevTok = "val";
-			else if (word === "for") prevTok = "ctrl_for";
+			else if (word === "async") {
+				asyncWasExpr = prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow";
+				prevTok = "val";
+			} else if (word === "function") {
+				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow" || wasAsyncExpr) {
+					pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "fn", sawParams: false });
+				}
+				prevTok = "val";
+			} else if (word === "class") {
+				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow") {
+					pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "class", sawParams: true });
+				}
+				prevTok = "val";
+			} else if (word === "for") prevTok = "ctrl_for";
 			else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
 			else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
 			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
@@ -3328,6 +3356,7 @@ function eaStripTrailingJsComments(text) {
 			lastCodeEnd = end;
 			continue;
 		}
+		asyncWasExpr = false;
 		if (tplDepths.length > 0) {
 			if (ch === "{") tplDepths[tplDepths.length - 1]++;
 			else if (ch === "}") {
@@ -3336,10 +3365,27 @@ function eaStripTrailingJsComments(text) {
 			}
 		}
 		if (ch === "(") { parenStack.push(prevTok === "ctrl" || prevTok === "ctrl_for"); prevTok = "expr_op"; }
-		else if (ch === ")") { prevTok = parenStack.pop() ? "ctrl_close" : "val"; }
-		else if (ch === "{") { braceStack.push((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"); prevTok = "stmt_op"; }
-		else if (ch === "}") { prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op"; }
-		else if (ch === ";") { prevTok = "stmt_op"; }
+		else if (ch === ")") {
+			prevTok = parenStack.pop() ? "ctrl_close" : "val";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth > parenStack.length) pendingExprBrace.pop();
+			const topFn = pendingExprBrace[pendingExprBrace.length - 1];
+			if (topFn && topFn.kind === "fn" && topFn.parenDepth === parenStack.length && topFn.braceDepth === braceStack.length) topFn.sawParams = true;
+		}
+		else if (ch === "{") {
+			const topHdr = pendingExprBrace[pendingExprBrace.length - 1];
+			const isPendingExprBody = Boolean(topHdr && topHdr.parenDepth === parenStack.length && topHdr.braceDepth === braceStack.length && (topHdr.kind === "class" || topHdr.sawParams));
+			if (isPendingExprBody) pendingExprBrace.pop();
+			braceStack.push((isPendingExprBody || prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block");
+			prevTok = "stmt_op";
+		}
+		else if (ch === "}") {
+			prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth > braceStack.length) pendingExprBrace.pop();
+		}
+		else if (ch === ";") {
+			prevTok = "stmt_op";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth === parenStack.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth === braceStack.length) pendingExprBrace.pop();
+		}
 		else if (ch === "=" && s[k + 1] === ">") { k++; prevTok = "arrow"; lastCodeEnd = k + 1; continue; }
 		else if (ch === ".") { prevTok = "."; }
 		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; continue; }
@@ -3358,12 +3404,14 @@ function eaStripTrailingJsSameLineComments(text) {
 	const tplDepths = [];
 	const parenStack = [];
 	const braceStack = [];
+	const pendingExprBrace = [];
+	let asyncWasExpr = false;
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
 		if (lq) {
 			if (ch === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
-			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "expr_op"; k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
-			if (ch === lq) { lq = ""; prevTok = "val"; }
+			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "expr_op"; asyncWasExpr = false; k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
+			if (ch === lq) { lq = ""; prevTok = "val"; asyncWasExpr = false; }
 			lastCodeEnd = k + 1;
 			sawNewline = false;
 			continue;
@@ -3388,7 +3436,7 @@ function eaStripTrailingJsSameLineComments(text) {
 		}
 		if (ch === " " || ch === "\t" || ch === "\f" || ch === "\v") continue;
 		if (ch === "\n" || ch === "\r") { lastCodeEnd = k + 1; sawNewline = false; continue; }
-		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; asyncWasExpr = false; lastCodeEnd = k + 1; sawNewline = false; continue; }
 		if (ch === "/" && EA_JS_REGEX_ALLOW_PREV.has(prevTok)) {
 			let j = k + 1;
 			let inClass = false;
@@ -3408,6 +3456,7 @@ function eaStripTrailingJsSameLineComments(text) {
 				lastCodeEnd = j + 1;
 				sawNewline = false;
 				prevTok = "val";
+				asyncWasExpr = false;
 				continue;
 			}
 		}
@@ -3415,8 +3464,23 @@ function eaStripTrailingJsSameLineComments(text) {
 			let end = k + 1;
 			while (end < s.length && /[A-Za-z0-9_$]/.test(s[end])) end++;
 			const word = s.slice(k, end);
+			const wasAsyncExpr = asyncWasExpr;
+			asyncWasExpr = false;
 			if (prevTok === ".") prevTok = "val";
-			else if (word === "for") prevTok = "ctrl_for";
+			else if (word === "async") {
+				asyncWasExpr = prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow";
+				prevTok = "val";
+			} else if (word === "function") {
+				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow" || wasAsyncExpr) {
+					pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "fn", sawParams: false });
+				}
+				prevTok = "val";
+			} else if (word === "class") {
+				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow") {
+					pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "class", sawParams: true });
+				}
+				prevTok = "val";
+			} else if (word === "for") prevTok = "ctrl_for";
 			else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
 			else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
 			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
@@ -3428,6 +3492,7 @@ function eaStripTrailingJsSameLineComments(text) {
 			sawNewline = false;
 			continue;
 		}
+		asyncWasExpr = false;
 		if (tplDepths.length > 0) {
 			if (ch === "{") tplDepths[tplDepths.length - 1]++;
 			else if (ch === "}") {
@@ -3436,10 +3501,27 @@ function eaStripTrailingJsSameLineComments(text) {
 			}
 		}
 		if (ch === "(") { parenStack.push(prevTok === "ctrl" || prevTok === "ctrl_for"); prevTok = "expr_op"; }
-		else if (ch === ")") { prevTok = parenStack.pop() ? "ctrl_close" : "val"; }
-		else if (ch === "{") { braceStack.push((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"); prevTok = "stmt_op"; }
-		else if (ch === "}") { prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op"; }
-		else if (ch === ";") { prevTok = "stmt_op"; }
+		else if (ch === ")") {
+			prevTok = parenStack.pop() ? "ctrl_close" : "val";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth > parenStack.length) pendingExprBrace.pop();
+			const topFn = pendingExprBrace[pendingExprBrace.length - 1];
+			if (topFn && topFn.kind === "fn" && topFn.parenDepth === parenStack.length && topFn.braceDepth === braceStack.length) topFn.sawParams = true;
+		}
+		else if (ch === "{") {
+			const topHdr = pendingExprBrace[pendingExprBrace.length - 1];
+			const isPendingExprBody = Boolean(topHdr && topHdr.parenDepth === parenStack.length && topHdr.braceDepth === braceStack.length && (topHdr.kind === "class" || topHdr.sawParams));
+			if (isPendingExprBody) pendingExprBrace.pop();
+			braceStack.push((isPendingExprBody || prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block");
+			prevTok = "stmt_op";
+		}
+		else if (ch === "}") {
+			prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth > braceStack.length) pendingExprBrace.pop();
+		}
+		else if (ch === ";") {
+			prevTok = "stmt_op";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth === parenStack.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth === braceStack.length) pendingExprBrace.pop();
+		}
 		else if (ch === "=" && s[k + 1] === ">") { k++; prevTok = "arrow"; lastCodeEnd = k + 1; sawNewline = false; continue; }
 		else if (ch === ".") { prevTok = "."; }
 		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; sawNewline = false; continue; }
@@ -4514,7 +4596,7 @@ function effectiveCommandsInner(command, cwd, depth, root, spawned, inherited) {
 	for (let clauseIndex=0;clauseIndex<clauses.length;clauseIndex++) {
 		const clause=clauses[clauseIndex];
 		const parent = scopeOf(clause.scope || "");
-		const outer = clause.piped || clauses[clauseIndex+1]?.piped ? shellBodyState(parent,"subshell") : parent;
+		const outer = clause.piped || clauses[clauseIndex+1]?.piped || clause.background ? shellBodyState(parent,"subshell") : parent;
 		const substitutionScope = shellBodyState(outer, "substitution");
 		let scratch = null;
 		// Track shell assignments and exported environment across preceding clauses.

@@ -1811,8 +1811,21 @@ function clauseTargets(clause, command, depth = 0, seenScripts = new Set(), allC
 		if (a) t.push({ path: a, wholeWorktreeRemove });
 		else pushFailClosed();
 	};
+	const redirDir = clause.redirDir ?? dir;
+	const redirDirKnown = clause.redirDirKnown ?? clause.dirKnown;
 	const heredocs = clause.heredocs || (clause.clause && clause.clause.heredocs);
-	for (const [p] of writtenPaths(argv, dir, command, clause.dirKnown, heredocs, new Map(), clause.redirDir ?? dir, clause.redirDirKnown ?? clause.dirKnown)) t.push({ path: p, wholeWorktreeRemove: false });
+	for (const [p] of writtenPaths(argv, dir, command, clause.dirKnown, heredocs, new Map(), redirDir, redirDirKnown)) t.push({ path: p, wholeWorktreeRemove: false });
+	for (let i = 0; i < argv.length; i++) {
+		if (Array.isArray(argv.redirOpQuoted) && argv.redirOpQuoted[i]) continue;
+		const tok = String(argv[i] || "");
+		if (/^(?:\d*>>|\d*>\|?|\d*<>|\d*&>>?)$/.test(tok) && argv[i + 1]) {
+			const next = String(argv[i + 1]);
+			if (next !== "/dev/null" && !/^&(?:\d+|-)$/.test(next) && (/[$`]/.test(next) || (redirDirKnown === false && !path.isAbsolute(next)))) pushFailClosed();
+		} else if (/^(?:\d*>>|\d*>\|?|\d*<>|\d*&>>?)(?!&(?:\d+|-))(.+)$/.test(tok)) {
+			const rest = tok.replace(/^(?:\d*>>|\d*>\|?|\d*<>|\d*&>>?)/, "");
+			if (rest && rest !== "/dev/null" && (/[$`]/.test(rest) || (redirDirKnown === false && !path.isAbsolute(rest)))) pushFailClosed();
+		}
+	}
 	if (Array.isArray(clause.wrapperOutputs)) {
 		for (const w of clause.wrapperOutputs) {
 			if (w && w !== "/dev/null") add(w);

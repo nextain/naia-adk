@@ -14,6 +14,7 @@
  * locate the policy and resolve relative entries.
  */
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { extractPatchPaths } = require("./edit.js");
 const core = require("../core/harness-core.js");
@@ -444,6 +445,10 @@ function shellTokens(command) {
 	let lineStartIdx = 0;
 	const pendingHeredocs = [];
 	const parenStack = [];
+	const scopeGroups = [];
+	let groupSeq = 0;
+	let nextPiped = false;
+	let inBacktick = false;
 	const pushToken = () => {
 		if (hasToken) {
 			current.push(token);
@@ -455,16 +460,23 @@ function shellTokens(command) {
 		tokenQuoted = false;
 		tokenRedirOpQuoted = false;
 	};
-	const pushSegment = () => {
+	const pushSegment = (pipedAfter = false) => {
 		pushToken();
+		let pushed = null;
 		if (current.length) {
 			Object.defineProperty(current, "quoted", { value: currentQ, enumerable: false, writable: true, configurable: true });
 			Object.defineProperty(current, "redirOpQuoted", { value: currentRQ, enumerable: false, writable: true, configurable: true });
+			Object.defineProperty(current, "scope", { value: scopeGroups.join("."), enumerable: false, writable: true, configurable: true });
+			Object.defineProperty(current, "piped", { value: nextPiped, enumerable: false, writable: true, configurable: true });
+			Object.defineProperty(current, "background", { value: false, enumerable: false, writable: true, configurable: true });
 			segments.push(current);
+			pushed = current;
 		}
 		current = [];
 		currentQ = [];
 		currentRQ = [];
+		nextPiped = pipedAfter;
+		return pushed;
 	};
 	const text = String(command ?? "");
 	for (let i = 0; i < text.length; i++) {
@@ -518,7 +530,8 @@ function shellTokens(command) {
 		}
 		if (ch === ")" && parenStack.length > 0) {
 			const top = parenStack.pop();
-			pushSegment();
+			pushSegment(false);
+			if (top === "subst") scopeGroups.pop();
 			if (top === "arith" && text[i + 1] === ")") i += 1;
 			continue;
 		}
@@ -585,8 +598,45 @@ function shellTokens(command) {
 			continue;
 		}
 		if (ch === " " || ch === "\t") { pushToken(); continue; }
-		if (ch === ";" || ch === "|" || ch === "&" || ch === "(" || ch === ")" || ch === "`") { pushSegment(); continue; }
-		if (ch === "$" && text[i + 1] === "(") { pushSegment(); i++; continue; }
+		if (ch === ";") { pushSegment(false); continue; }
+		if (ch === "|") {
+			if (hasToken && token.endsWith(">")) { token += ch; continue; }
+			if (text[i + 1] === "|") { pushSegment(false); i++; continue; }
+			if (text[i + 1] === "&") { pushSegment(true); i++; continue; }
+			pushSegment(true);
+			continue;
+		}
+		if (ch === "&") {
+			if (hasToken && (token.endsWith(">") || token.endsWith("<"))) { token += ch; continue; }
+			if (text[i + 1] === ">") { token += "&>"; hasToken = true; i++; continue; }
+			if (text[i + 1] === "&") { pushSegment(false); i++; continue; }
+			const bgSeg = pushSegment(false);
+			if (bgSeg) bgSeg.background = true;
+			continue;
+		}
+		if (ch === "(") {
+			pushSegment(false);
+			scopeGroups.push(++groupSeq);
+			continue;
+		}
+		if (ch === ")") {
+			pushSegment(false);
+			scopeGroups.pop();
+			continue;
+		}
+		if (ch === "`") {
+			pushSegment(false);
+			if (!inBacktick) { inBacktick = true; scopeGroups.push(++groupSeq); }
+			else { inBacktick = false; scopeGroups.pop(); }
+			continue;
+		}
+		if (ch === "$" && text[i + 1] === "(") {
+			pushSegment(false);
+			scopeGroups.push(++groupSeq);
+			parenStack.push("subst");
+			i++;
+			continue;
+		}
 		token += ch;
 		hasToken = true;
 	}
@@ -744,8 +794,42 @@ function scanCommand(command, cwd, root, list, depth, inheritedRubyEnv = null) {
 
 function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = null, outState = null) {
 	if (depth > 4) return list.length > 0 ? "<nesting-depth-exceeded>" : null;
-	let here = cwd;
-	const dirStack = outState?.dirStack ? [...outState.dirStack] : [];
+	const scopeHere = new Map([["", cwd]]);
+	const scopeDirStack = new Map([["", outState?.dirStack ? [...outState.dirStack] : []]]);
+	const scopePrevHere = new Map([["", outState?.prevHere ?? null]]);
+	const hereForScope = (scope) => {
+		let key = String(scope || "");
+		while (true) {
+			if (scopeHere.has(key)) return scopeHere.get(key);
+			const dot = key.lastIndexOf(".");
+			if (dot < 0) return scopeHere.get("") || cwd;
+			key = key.slice(0, dot);
+		}
+	};
+	const prevHereForScope = (scope) => {
+		let key = String(scope || "");
+		while (true) {
+			if (scopePrevHere.has(key)) return scopePrevHere.get(key);
+			const dot = key.lastIndexOf(".");
+			if (dot < 0) return scopePrevHere.get("") ?? null;
+			key = key.slice(0, dot);
+		}
+	};
+	const stackForScope = (scope) => {
+		const sKey = String(scope || "");
+		if (scopeDirStack.has(sKey)) return scopeDirStack.get(sKey);
+		let key = sKey;
+		let parentStack = [];
+		while (true) {
+			const dot = key.lastIndexOf(".");
+			if (dot < 0) { parentStack = scopeDirStack.get("") || []; break; }
+			key = key.slice(0, dot);
+			if (scopeDirStack.has(key)) { parentStack = scopeDirStack.get(key); break; }
+		}
+		const copy = [...parentStack];
+		scopeDirStack.set(sKey, copy);
+		return copy;
+	};
 	const rubyEnvState = createShellRubyEnvState(inheritedRubyEnv);
 	const unwrapCd = (toks) => {
 		let k = 0;
@@ -772,7 +856,11 @@ function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = nul
 	};
 	const segments = shellTokens(command);
 	for (let segIdx = 0; segIdx < segments.length; segIdx++) {
-		const tokens = relocateRedirections(segments[segIdx]);
+		const rawSeg = segments[segIdx];
+		const segScope = String(rawSeg.scope || "");
+		const inPipelineOrBg = Boolean(rawSeg.piped || segments[segIdx + 1]?.piped || rawSeg.background);
+		const here = hereForScope(segScope);
+		const tokens = relocateRedirections(rawSeg);
 		updateShellRubyEnv(tokens, rubyEnvState);
 		const segRubyEnv = deriveChildRubyEnvState(tokens, tokens.length, rubyEnvState);
 		const scanCommand = (cmd, c, r, l, d) => scanCommandImpl(cmd, c, r, l, d, segRubyEnv);
@@ -785,28 +873,54 @@ function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = nul
 				cdIdx++;
 			}
 			const cdTarget = cdToks[cdIdx];
+			if (cdTarget === "-") {
+				if (!inPipelineOrBg) {
+					const prev = prevHereForScope(segScope);
+					if (prev) {
+						if (cdHead === "pushd") stackForScope(segScope).push(here);
+						scopePrevHere.set(segScope, here);
+						scopeHere.set(segScope, prev);
+					}
+				}
+				continue;
+			}
 			if (cdTarget && !CD_BLOCKED.test(cdTarget)) {
 				const next = path.resolve(here, cdTarget);
 				for (const entry of list) if (matchesEntry(cdTarget, here, root, entry)) return entry;
-				if (cdHead === "pushd") dirStack.push(here);
-				here = next;
+				if (!inPipelineOrBg) {
+					if (cdHead === "pushd") stackForScope(segScope).push(here);
+					scopePrevHere.set(segScope, here);
+					scopeHere.set(segScope, next);
+				}
+				continue;
+			}
+			if (!cdTarget && cdHead === "cd") {
+				if (!inPipelineOrBg) {
+					scopePrevHere.set(segScope, here);
+					scopeHere.set(segScope, os.homedir());
+				}
 				continue;
 			}
 		}
 		if (cdHead === "popd") {
-			if (dirStack.length > 0) here = dirStack.pop();
+			if (!inPipelineOrBg) {
+				const st = stackForScope(segScope);
+				if (st.length > 0) scopeHere.set(segScope, st.pop());
+			}
 			continue;
 		}
 		if (cdHead === "eval" && cdToks.length > 1) {
 			const evalArgs = cdToks[1] === "--" ? cdToks.slice(2) : cdToks.slice(1);
 			const evalPayload = evalArgs.join(" ");
 			if (evalPayload.trim()) {
-				const evalState = { here, dirStack: [...dirStack] };
+				const evalState = { here, dirStack: [...stackForScope(segScope)], prevHere: prevHereForScope(segScope) };
 				const hit = scanCommandImpl(evalPayload, here, root, list, depth + 1, segRubyEnv, evalState);
 				if (hit) return hit;
-				here = evalState.here;
-				dirStack.length = 0;
-				dirStack.push(...evalState.dirStack);
+				if (!inPipelineOrBg) {
+					scopeHere.set(segScope, evalState.here);
+					scopeDirStack.set(segScope, evalState.dirStack);
+					scopePrevHere.set(segScope, evalState.prevHere);
+				}
 			}
 			continue;
 		}
@@ -1277,8 +1391,9 @@ function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = nul
 		}
 	}
 	if (outState) {
-		outState.here = here;
-		outState.dirStack = dirStack;
+		outState.here = hereForScope("");
+		outState.dirStack = stackForScope("");
+		outState.prevHere = prevHereForScope("");
 	}
 	return null;
 }

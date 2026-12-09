@@ -170,8 +170,15 @@ function extractClauseWrapperChdirs(toks) {
 
 function collectAllClauses(command, baseCwd = "") {
 	const out = [];
-	const visitImpl = (src, depth, inheritedChdirs = [], inheritedRubyEnv = null, sameShellMeta = null) => {
-		if (!src) return inheritedChdirs;
+	const visitImpl = (src, depth, inheritedChdirs = [], inheritedRubyEnv = null, sameShellMeta = null, outState = null) => {
+		if (!src) {
+			if (outState) {
+				outState.chdirs = [...inheritedChdirs];
+				outState.dirStack = outState.dirStack ? outState.dirStack.map((arr) => [...arr]) : [];
+				outState.prevChdirs = outState.prevChdirs ? [...outState.prevChdirs] : null;
+			}
+			return inheritedChdirs;
+		}
 		if (depth > 4) {
 			out.push(["<depth-exceeded>"]);
 			return inheritedChdirs;
@@ -201,13 +208,29 @@ function collectAllClauses(command, baseCwd = "") {
 			return k < list.length ? list.slice(k) : null;
 		};
 		const scopeChdirs = new Map([["", [...inheritedChdirs]]]);
-		const scopeDirStacks = new Map([["", []]]);
+		const scopeDirStacks = new Map([["", outState?.dirStack ? outState.dirStack.map((arr) => [...arr]) : []]]);
+		const scopePrevChdirs = new Map([["", outState?.prevChdirs ? [...outState.prevChdirs] : null]]);
 		const chdirsForScope = (scope) => {
 			let key = String(scope || "");
 			while (true) {
 				if (scopeChdirs.has(key)) return [...scopeChdirs.get(key)];
 				const dot = key.lastIndexOf(".");
 				if (dot < 0) return [...(scopeChdirs.get("") || [])];
+				key = key.slice(0, dot);
+			}
+		};
+		const prevChdirsForScope = (scope) => {
+			let key = String(scope || "");
+			while (true) {
+				if (scopePrevChdirs.has(key)) {
+					const v = scopePrevChdirs.get(key);
+					return v ? [...v] : null;
+				}
+				const dot = key.lastIndexOf(".");
+				if (dot < 0) {
+					const v = scopePrevChdirs.get("");
+					return v ? [...v] : null;
+				}
 				key = key.slice(0, dot);
 			}
 		};
@@ -230,13 +253,15 @@ function collectAllClauses(command, baseCwd = "") {
 		for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 			const cl = clauses[cIdx];
 			const clauseScope = String(cl.scope || "");
+			const inPipelineOrBg = Boolean(cl.piped || clauses[cIdx + 1]?.piped || cl.background);
 			const curChdirs = chdirsForScope(clauseScope);
 			const toks = relocateLeadingRedirections(stripGroupTokens(cloneClauseWithQuotes(cl, false)));
 			if (toks.length) {
 				updateShellRubyEnv(toks, rubyEnvState);
 				toks.depth = depth;
 				toks.scope = clauseScope;
-				if (sameShellMeta && sameShellMeta.evalTopLevel && clauseScope === "") {
+				toks.inPipelineOrBg = inPipelineOrBg;
+				if (sameShellMeta && sameShellMeta.evalTopLevel && clauseScope === "" && !inPipelineOrBg) {
 					toks.evalSameShell = true;
 					toks.evalParentScope = sameShellMeta.parentScope;
 				}
@@ -247,7 +272,7 @@ function collectAllClauses(command, baseCwd = "") {
 			const visit = (subSrc, subDepth, subChdirs) => visitImpl(subSrc, subDepth, subChdirs, clauseRubyEnv);
 			const cdToks = unwrapBuiltinCd(toks);
 			const firstHead = cdToks ? path.basename(cdToks[0] || "").toLowerCase() : "";
-			if (firstHead === "cd" || firstHead === "pushd") {
+			if (!inPipelineOrBg && (firstHead === "cd" || firstHead === "pushd")) {
 				let target = "";
 				for (let k = 1; k < cdToks.length; k++) {
 					if (cdToks[k] === "--") { target = cdToks[k + 1] || ""; break; }
@@ -255,10 +280,22 @@ function collectAllClauses(command, baseCwd = "") {
 					target = cdToks[k];
 					break;
 				}
-				if (firstHead === "pushd") stackForScope(clauseScope).push([...curChdirs]);
-				const cdTarget = target || (firstHead === "cd" ? os.homedir() : "");
-				if (cdTarget) scopeChdirs.set(clauseScope, [...curChdirs, cdTarget]);
-			} else if (firstHead === "popd") {
+				if (target === "-") {
+					const prev = prevChdirsForScope(clauseScope);
+					if (prev !== null) {
+						if (firstHead === "pushd") stackForScope(clauseScope).push([...curChdirs]);
+						scopePrevChdirs.set(clauseScope, [...curChdirs]);
+						scopeChdirs.set(clauseScope, [...prev]);
+					}
+				} else {
+					if (firstHead === "pushd") stackForScope(clauseScope).push([...curChdirs]);
+					const cdTarget = target || (firstHead === "cd" ? os.homedir() : "");
+					if (cdTarget) {
+						scopePrevChdirs.set(clauseScope, [...curChdirs]);
+						scopeChdirs.set(clauseScope, [...curChdirs, cdTarget]);
+					}
+				}
+			} else if (!inPipelineOrBg && firstHead === "popd") {
 				const st = stackForScope(clauseScope);
 				if (st.length > 0) scopeChdirs.set(clauseScope, st.pop());
 			}
@@ -269,11 +306,22 @@ function collectAllClauses(command, baseCwd = "") {
 			for (let i = 0; i < toks.length; i++) {
 				const head = path.basename(toks[i]).replace(/\.(?:exe|cmd)$/i, "").toLowerCase();
 				if (head === "eval" && i + 1 < toks.length) {
-					const isTopEval = depth === 0 || Boolean(sameShellMeta && sameShellMeta.evalTopLevel && clauseScope === "");
-					const evalParentScope = (sameShellMeta && sameShellMeta.evalTopLevel && clauseScope === "") ? sameShellMeta.parentScope : clauseScope;
-					const evalChdirs = visitImpl(toks.slice(i + 1).join(" "), depth + 1, clauseChdirs, clauseRubyEnv, isTopEval ? { evalTopLevel: true, parentScope: evalParentScope } : null);
-					if (Array.isArray(evalChdirs)) {
-						scopeChdirs.set(clauseScope, evalChdirs);
+					const evalToks = toks[i + 1] === "--" ? toks.slice(i + 2) : toks.slice(i + 1);
+					const evalPayload = evalToks.join(" ");
+					if (evalPayload.trim()) {
+						const isTopEval = (depth === 0 || Boolean(sameShellMeta && sameShellMeta.evalTopLevel && clauseScope === "")) && !inPipelineOrBg;
+						const evalParentScope = (sameShellMeta && sameShellMeta.evalTopLevel && clauseScope === "") ? sameShellMeta.parentScope : clauseScope;
+						const evalState = {
+							chdirs: [...chdirsForScope(clauseScope)],
+							dirStack: stackForScope(clauseScope).map((arr) => [...arr]),
+							prevChdirs: prevChdirsForScope(clauseScope),
+						};
+						visitImpl(evalPayload, depth + 1, clauseChdirs, clauseRubyEnv, isTopEval ? { evalTopLevel: true, parentScope: evalParentScope } : null, evalState);
+						if (!inPipelineOrBg) {
+							scopeChdirs.set(clauseScope, evalState.chdirs);
+							scopeDirStacks.set(clauseScope, evalState.dirStack);
+							scopePrevChdirs.set(clauseScope, evalState.prevChdirs);
+						}
 					}
 					break;
 				}
@@ -1193,6 +1241,11 @@ function collectAllClauses(command, baseCwd = "") {
 				}
 			}
 		}
+		if (outState) {
+			outState.chdirs = chdirsForScope("");
+			outState.dirStack = stackForScope("").map((arr) => [...arr]);
+			outState.prevChdirs = prevChdirsForScope("");
+		}
 		return chdirsForScope("");
 	};
 	visitImpl(command, 0, [], null);
@@ -1535,12 +1588,22 @@ function catastrophicDelete(command, data) {
 	const baseDir = currentDir;
 	const scopeDirs = new Map([["", baseDir]]);
 	const scopeStacks = new Map([["", []]]);
+	const scopePrevDirs = new Map([["", null]]);
 	const dirForScope = (scope) => {
 		let key = String(scope || "");
 		while (true) {
 			if (scopeDirs.has(key)) return scopeDirs.get(key);
 			const dot = key.lastIndexOf(".");
 			if (dot < 0) return scopeDirs.get("") || baseDir;
+			key = key.slice(0, dot);
+		}
+	};
+	const prevDirForScope = (scope) => {
+		let key = String(scope || "");
+		while (true) {
+			if (scopePrevDirs.has(key)) return scopePrevDirs.get(key);
+			const dot = key.lastIndexOf(".");
+			if (dot < 0) return scopePrevDirs.get("") ?? null;
 			key = key.slice(0, dot);
 		}
 	};
@@ -1593,7 +1656,7 @@ function catastrophicDelete(command, data) {
 		const clauseScope = tokens.evalSameShell ? String(tokens.evalParentScope || "") : String(tokens.scope || "");
 		const cdToks = isTopScope ? unwrapCd(tokens) : null;
 		const cdHead = cdToks ? path.basename(cdToks[0] || "").toLowerCase() : "";
-		if ((cdHead === "cd" || cdHead === "pushd") && isTopScope) {
+		if ((cdHead === "cd" || cdHead === "pushd") && isTopScope && !tokens.inPipelineOrBg) {
 			let target = "";
 			for (let k = 1; k < cdToks.length; k++) {
 				if (cdToks[k] === "--") { target = cdToks[k + 1] || ""; break; }
@@ -1602,11 +1665,21 @@ function catastrophicDelete(command, data) {
 				break;
 			}
 			const curScopeDir = dirForScope(clauseScope);
-			if (cdHead === "pushd") dirStackForScope(clauseScope).push(curScopeDir);
-			scopeDirs.set(clauseScope, applyDirTarget(curScopeDir, target));
+			if (target === "-") {
+				const prev = prevDirForScope(clauseScope);
+				if (prev !== null) {
+					if (cdHead === "pushd") dirStackForScope(clauseScope).push(curScopeDir);
+					scopePrevDirs.set(clauseScope, curScopeDir);
+					scopeDirs.set(clauseScope, prev);
+				}
+			} else {
+				if (cdHead === "pushd") dirStackForScope(clauseScope).push(curScopeDir);
+				scopePrevDirs.set(clauseScope, curScopeDir);
+				scopeDirs.set(clauseScope, applyDirTarget(curScopeDir, target));
+			}
 			continue;
 		}
-		if (cdHead === "popd" && isTopScope) {
+		if (cdHead === "popd" && isTopScope && !tokens.inPipelineOrBg) {
 			const st = dirStackForScope(clauseScope);
 			if (st.length > 0) scopeDirs.set(clauseScope, st.pop());
 			continue;

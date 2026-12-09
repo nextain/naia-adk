@@ -149,7 +149,8 @@ function extractScriptFromTokens(rawTokens, effectiveCwd, context = {}) {
 				runCwd = effectiveCwd;
 				if (idx >= tokens.length) return null;
 				cmdToken = tokens[idx];
-				cmdBase = path.basename(cmdToken).toLowerCase();
+				cmdBase = path.basename(cmdToken).replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
+				if (/^(?:uv|uvx|poetry|pipenv|pdm|hatch|rye|npx|pnpx|bunx|pnpm|yarn|npm)$/i.test(cmdBase)) continue;
 				if (isInterpreterName(cmdBase)) break;
 				return resolvePlaceholderScript(cmdToken, context);
 			}

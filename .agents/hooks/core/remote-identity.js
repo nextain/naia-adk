@@ -558,6 +558,8 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 	const chdirStack = [];
 	let dirStack = outState?.dirStack ? [...outState.dirStack] : [];
 	let currentChdir = inheritedChdir;
+	let prevChdir = outState?.hasPrevDir ? outState.prevDir : null;
+	let hasPrevChdir = Boolean(outState?.hasPrevDir);
 	const rubyEnvState = createShellRubyEnvState(inheritedRubyEnv);
 	const detailed = shellClausesDetailed(command);
 	let pendingPipePayload = null;
@@ -588,15 +590,19 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 	};
 	for (let ci = 0; ci < detailed.length; ci++) {
 		const { tokens: rawTokens, sep } = detailed[ci];
+		const prevSep = ci > 0 ? detailed[ci - 1].sep : "";
+		const inPipelineOrBg = sep === "|" || sep === "|&" || prevSep === "|" || prevSep === "|&" || sep === "&";
 		const tokens = relocateLeadingRedirections(rawTokens);
 		const incomingPipe = pendingPipePayload;
 		pendingPipePayload = null;
 		if (!tokens.length) {
-			if (sep === "(") chdirStack.push({ dir: currentChdir, stack: [...dirStack] });
+			if (sep === "(") chdirStack.push({ dir: currentChdir, stack: [...dirStack], prevDir: prevChdir, hasPrevDir: hasPrevChdir });
 			else if (sep === ")" && chdirStack.length) {
 				const prev = chdirStack.pop();
 				currentChdir = prev.dir;
 				dirStack = prev.stack;
+				prevChdir = prev.prevDir;
+				hasPrevChdir = prev.hasPrevDir;
 			}
 			continue;
 		}
@@ -606,32 +612,53 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 		const cdToks = unwrapCd(tokens);
 		const cdHead = cdToks ? cdToks[0] : "";
 		if (cdHead === "cd" || cdHead === "pushd") {
-			let target = null;
-			for (let k = 1; k < cdToks.length; k++) {
-				if (cdToks[k] === "--") { target = cdToks[k + 1] || null; break; }
-				if (cdToks[k].startsWith("-") && cdToks[k] !== "-") continue;
-				target = cdToks[k];
-				break;
+			if (!inPipelineOrBg) {
+				let target = null;
+				for (let k = 1; k < cdToks.length; k++) {
+					if (cdToks[k] === "--") { target = cdToks[k + 1] || null; break; }
+					if (cdToks[k].startsWith("-") && cdToks[k] !== "-") continue;
+					target = cdToks[k];
+					break;
+				}
+				if (target === "-") {
+					if (hasPrevChdir) {
+						if (cdHead === "pushd") dirStack.push(currentChdir);
+						const next = prevChdir;
+						prevChdir = currentChdir;
+						currentChdir = next;
+					}
+				} else {
+					if (cdHead === "pushd") dirStack.push(currentChdir);
+					if (target) {
+						prevChdir = currentChdir;
+						hasPrevChdir = true;
+						currentChdir = combineChdir(currentChdir, target.replace(/^~(?=$|\/)/, process.env.HOME || "~"));
+					} else if (cdHead === "cd") {
+						prevChdir = currentChdir;
+						hasPrevChdir = true;
+						currentChdir = process.env.HOME || "~";
+					}
+				}
 			}
-			if (cdHead === "pushd") dirStack.push(currentChdir);
-			if (target && target !== "-") {
-				currentChdir = combineChdir(currentChdir, target.replace(/^~(?=$|\/)/, process.env.HOME || "~"));
-			}
-			if (sep === "(") chdirStack.push({ dir: currentChdir, stack: [...dirStack] });
+			if (sep === "(") chdirStack.push({ dir: currentChdir, stack: [...dirStack], prevDir: prevChdir, hasPrevDir: hasPrevChdir });
 			else if (sep === ")" && chdirStack.length) {
 				const prev = chdirStack.pop();
 				currentChdir = prev.dir;
 				dirStack = prev.stack;
+				prevChdir = prev.prevDir;
+				hasPrevChdir = prev.hasPrevDir;
 			}
 			continue;
 		}
 		if (cdHead === "popd") {
-			if (dirStack.length > 0) currentChdir = dirStack.pop();
-			if (sep === "(") chdirStack.push({ dir: currentChdir, stack: [...dirStack] });
+			if (!inPipelineOrBg && dirStack.length > 0) currentChdir = dirStack.pop();
+			if (sep === "(") chdirStack.push({ dir: currentChdir, stack: [...dirStack], prevDir: prevChdir, hasPrevDir: hasPrevChdir });
 			else if (sep === ")" && chdirStack.length) {
 				const prev = chdirStack.pop();
 				currentChdir = prev.dir;
 				dirStack = prev.stack;
+				prevChdir = prev.prevDir;
+				hasPrevChdir = prev.hasPrevDir;
 			}
 			continue;
 		}
@@ -834,11 +861,13 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 				const evalToks = tokens[i + 1] === "--" ? tokens.slice(i + 2) : tokens.slice(i + 1);
 				const evalPayload = evalToks.join(" ");
 				if (evalPayload.trim()) {
-					const evalState = { dir: currentChdir, dirStack: [...dirStack] };
+					const evalState = { dir: currentChdir, dirStack: [...dirStack], prevDir: prevChdir, hasPrevDir: hasPrevChdir };
 					out.push(...collectClausesWithChdirImpl(evalPayload, clauseChdir, depth + 1, baseCwd, clauseRubyEnv, evalState));
-					if (clauseChdir === currentChdir && sep !== "|") {
+					if (clauseChdir === currentChdir && !inPipelineOrBg) {
 						currentChdir = evalState.dir;
 						dirStack = evalState.dirStack;
+						prevChdir = evalState.prevDir;
+						hasPrevChdir = evalState.hasPrevDir;
 					}
 				}
 				break;
@@ -1504,16 +1533,20 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 			}
 		}
 		out.push({ tokens, chdir: clauseChdir });
-		if (sep === "(") chdirStack.push({ dir: currentChdir, stack: [...dirStack] });
+		if (sep === "(") chdirStack.push({ dir: currentChdir, stack: [...dirStack], prevDir: prevChdir, hasPrevDir: hasPrevChdir });
 		else if (sep === ")" && chdirStack.length) {
 			const prev = chdirStack.pop();
 			currentChdir = prev.dir;
 			dirStack = prev.stack;
+			prevChdir = prev.prevDir;
+			hasPrevChdir = prev.hasPrevDir;
 		}
 	}
 	if (outState) {
 		outState.dir = currentChdir;
 		outState.dirStack = dirStack;
+		outState.prevDir = prevChdir;
+		outState.hasPrevDir = hasPrevChdir;
 	}
 	return out;
 }

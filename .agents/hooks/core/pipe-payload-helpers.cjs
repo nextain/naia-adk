@@ -1583,12 +1583,14 @@ function stripTrailingJsComments(text) {
 	const tplDepths = [];
 	const parenStack = [];
 	const braceStack = [];
+	const pendingExprBrace = [];
+	let asyncWasExpr = false;
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
 		if (lq) {
 			if (ch === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; continue; }
-			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "expr_op"; k++; lastCodeEnd = k + 1; continue; }
-			if (ch === lq) { lq = ""; prevTok = "val"; }
+			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "expr_op"; asyncWasExpr = false; k++; lastCodeEnd = k + 1; continue; }
+			if (ch === lq) { lq = ""; prevTok = "val"; asyncWasExpr = false; }
 			lastCodeEnd = k + 1;
 			continue;
 		}
@@ -1605,7 +1607,7 @@ function stripTrailingJsComments(text) {
 			continue;
 		}
 		if (/\s/.test(ch)) continue;
-		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; lastCodeEnd = k + 1; continue; }
+		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; asyncWasExpr = false; lastCodeEnd = k + 1; continue; }
 		if (ch === "/" && JS_REGEX_ALLOW_PREV.has(prevTok)) {
 			let j = k + 1;
 			let inClass = false;
@@ -1624,6 +1626,7 @@ function stripTrailingJsComments(text) {
 				k = j;
 				lastCodeEnd = j + 1;
 				prevTok = "val";
+				asyncWasExpr = false;
 				continue;
 			}
 		}
@@ -1631,8 +1634,23 @@ function stripTrailingJsComments(text) {
 			let end = k + 1;
 			while (end < s.length && /[A-Za-z0-9_$]/.test(s[end])) end++;
 			const word = s.slice(k, end);
+			const wasAsyncExpr = asyncWasExpr;
+			asyncWasExpr = false;
 			if (prevTok === ".") prevTok = "val";
-			else if (word === "for") prevTok = "ctrl_for";
+			else if (word === "async") {
+				asyncWasExpr = prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow";
+				prevTok = "val";
+			} else if (word === "function") {
+				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow" || wasAsyncExpr) {
+					pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "fn", sawParams: false });
+				}
+				prevTok = "val";
+			} else if (word === "class") {
+				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow") {
+					pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "class", sawParams: true });
+				}
+				prevTok = "val";
+			} else if (word === "for") prevTok = "ctrl_for";
 			else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
 			else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
 			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
@@ -1643,6 +1661,7 @@ function stripTrailingJsComments(text) {
 			lastCodeEnd = end;
 			continue;
 		}
+		asyncWasExpr = false;
 		if (tplDepths.length > 0) {
 			if (ch === "{") tplDepths[tplDepths.length - 1]++;
 			else if (ch === "}") {
@@ -1651,10 +1670,27 @@ function stripTrailingJsComments(text) {
 			}
 		}
 		if (ch === "(") { parenStack.push(prevTok === "ctrl" || prevTok === "ctrl_for"); prevTok = "expr_op"; }
-		else if (ch === ")") { prevTok = parenStack.pop() ? "ctrl_close" : "val"; }
-		else if (ch === "{") { braceStack.push((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"); prevTok = "stmt_op"; }
-		else if (ch === "}") { prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op"; }
-		else if (ch === ";") { prevTok = "stmt_op"; }
+		else if (ch === ")") {
+			prevTok = parenStack.pop() ? "ctrl_close" : "val";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth > parenStack.length) pendingExprBrace.pop();
+			const topFn = pendingExprBrace[pendingExprBrace.length - 1];
+			if (topFn && topFn.kind === "fn" && topFn.parenDepth === parenStack.length && topFn.braceDepth === braceStack.length) topFn.sawParams = true;
+		}
+		else if (ch === "{") {
+			const topHdr = pendingExprBrace[pendingExprBrace.length - 1];
+			const isPendingExprBody = Boolean(topHdr && topHdr.parenDepth === parenStack.length && topHdr.braceDepth === braceStack.length && (topHdr.kind === "class" || topHdr.sawParams));
+			if (isPendingExprBody) pendingExprBrace.pop();
+			braceStack.push((isPendingExprBody || prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block");
+			prevTok = "stmt_op";
+		}
+		else if (ch === "}") {
+			prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth > braceStack.length) pendingExprBrace.pop();
+		}
+		else if (ch === ";") {
+			prevTok = "stmt_op";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth === parenStack.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth === braceStack.length) pendingExprBrace.pop();
+		}
 		else if (ch === "=" && s[k + 1] === ">") { k++; prevTok = "arrow"; lastCodeEnd = k + 1; continue; }
 		else if (ch === ".") { prevTok = "."; }
 		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; continue; }
@@ -1674,12 +1710,14 @@ function stripTrailingJsSameLineComments(text) {
 	const tplDepths = [];
 	const parenStack = [];
 	const braceStack = [];
+	const pendingExprBrace = [];
+	let asyncWasExpr = false;
 	for (let k = 0; k < s.length; k++) {
 		const ch = s[k];
 		if (lq) {
 			if (ch === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
-			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "expr_op"; k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
-			if (ch === lq) { lq = ""; prevTok = "val"; }
+			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; prevTok = "expr_op"; asyncWasExpr = false; k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
+			if (ch === lq) { lq = ""; prevTok = "val"; asyncWasExpr = false; }
 			lastCodeEnd = k + 1;
 			sawNewline = false;
 			continue;
@@ -1704,7 +1742,7 @@ function stripTrailingJsSameLineComments(text) {
 		}
 		if (ch === " " || ch === "\t" || ch === "\f" || ch === "\v") continue;
 		if (ch === "\n" || ch === "\r") { lastCodeEnd = k + 1; sawNewline = false; continue; }
-		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; asyncWasExpr = false; lastCodeEnd = k + 1; sawNewline = false; continue; }
 		if (ch === "/" && JS_REGEX_ALLOW_PREV.has(prevTok)) {
 			let j = k + 1;
 			let inClass = false;
@@ -1724,6 +1762,7 @@ function stripTrailingJsSameLineComments(text) {
 				lastCodeEnd = j + 1;
 				sawNewline = false;
 				prevTok = "val";
+				asyncWasExpr = false;
 				continue;
 			}
 		}
@@ -1731,8 +1770,23 @@ function stripTrailingJsSameLineComments(text) {
 			let end = k + 1;
 			while (end < s.length && /[A-Za-z0-9_$]/.test(s[end])) end++;
 			const word = s.slice(k, end);
+			const wasAsyncExpr = asyncWasExpr;
+			asyncWasExpr = false;
 			if (prevTok === ".") prevTok = "val";
-			else if (word === "for") prevTok = "ctrl_for";
+			else if (word === "async") {
+				asyncWasExpr = prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow";
+				prevTok = "val";
+			} else if (word === "function") {
+				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow" || wasAsyncExpr) {
+					pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "fn", sawParams: false });
+				}
+				prevTok = "val";
+			} else if (word === "class") {
+				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow") {
+					pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "class", sawParams: true });
+				}
+				prevTok = "val";
+			} else if (word === "for") prevTok = "ctrl_for";
 			else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
 			else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
 			else if (/^(?:return|throw|case|in|of|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
@@ -1744,6 +1798,7 @@ function stripTrailingJsSameLineComments(text) {
 			sawNewline = false;
 			continue;
 		}
+		asyncWasExpr = false;
 		if (tplDepths.length > 0) {
 			if (ch === "{") tplDepths[tplDepths.length - 1]++;
 			else if (ch === "}") {
@@ -1752,10 +1807,27 @@ function stripTrailingJsSameLineComments(text) {
 			}
 		}
 		if (ch === "(") { parenStack.push(prevTok === "ctrl" || prevTok === "ctrl_for"); prevTok = "expr_op"; }
-		else if (ch === ")") { prevTok = parenStack.pop() ? "ctrl_close" : "val"; }
-		else if (ch === "{") { braceStack.push((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"); prevTok = "stmt_op"; }
-		else if (ch === "}") { prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op"; }
-		else if (ch === ";") { prevTok = "stmt_op"; }
+		else if (ch === ")") {
+			prevTok = parenStack.pop() ? "ctrl_close" : "val";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth > parenStack.length) pendingExprBrace.pop();
+			const topFn = pendingExprBrace[pendingExprBrace.length - 1];
+			if (topFn && topFn.kind === "fn" && topFn.parenDepth === parenStack.length && topFn.braceDepth === braceStack.length) topFn.sawParams = true;
+		}
+		else if (ch === "{") {
+			const topHdr = pendingExprBrace[pendingExprBrace.length - 1];
+			const isPendingExprBody = Boolean(topHdr && topHdr.parenDepth === parenStack.length && topHdr.braceDepth === braceStack.length && (topHdr.kind === "class" || topHdr.sawParams));
+			if (isPendingExprBody) pendingExprBrace.pop();
+			braceStack.push((isPendingExprBody || prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block");
+			prevTok = "stmt_op";
+		}
+		else if (ch === "}") {
+			prevTok = braceStack.pop() === "obj" ? "val" : "stmt_op";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth > braceStack.length) pendingExprBrace.pop();
+		}
+		else if (ch === ";") {
+			prevTok = "stmt_op";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth === parenStack.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth === braceStack.length) pendingExprBrace.pop();
+		}
 		else if (ch === "=" && s[k + 1] === ">") { k++; prevTok = "arrow"; lastCodeEnd = k + 1; sawNewline = false; continue; }
 		else if (ch === ".") { prevTok = "."; }
 		else if ((ch === "+" || ch === "-") && s[k + 1] === ch) { k++; prevTok = ch === "+" ? "++" : "--"; lastCodeEnd = k + 1; sawNewline = false; continue; }
@@ -2119,7 +2191,7 @@ function stripScriptComments(srcStr, opts = {}) {
 					while (ps > 0 && /[rRbBuUfF]/.test(s[ps - 1]) && startIdx - ps < 2) ps--;
 					const pfx = (ps === 0 || !/[A-Za-z0-9_]/.test(s[ps - 1])) ? s.slice(ps, startIdx) : "";
 					const fStr = /[fF]/.test(pfx);
-					const emitDelim = depth === 0 ? qch : (qch === escQ ? "\\" + escQ : qch).repeat(delim.length);
+					const emitDelim = depth === 0 ? delim : (qch === escQ ? "\\" + escQ : qch).repeat(delim.length);
 					let out = emitDelim;
 					let i = startIdx + delim.length;
 					if (depth > 16) return { out: out + s.slice(i), end: s.length };
