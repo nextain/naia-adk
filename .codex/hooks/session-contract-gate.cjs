@@ -3830,6 +3830,8 @@ function cleanStatementTokens(tokens) {
 
 function wrapperFlagTakesValue(head, flag) {
 	if (head === "doas" && /^-(?!-)[A-Za-z]*[uC]$/.test(flag)) return true;
+	if (head === "exec" && /^-[cl]*a$/.test(flag)) return true;
+	if (head === "chrt" && /^-(?!-)[A-Za-z]*[TPD]$/.test(flag)) return true;
 	const opts = PER_WRAPPER_VALUE_OPTS[head];
 	return Boolean(opts && opts.has(flag));
 }

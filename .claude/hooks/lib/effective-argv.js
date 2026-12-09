@@ -718,12 +718,12 @@ const VALUE_OPTS = {
 	sudo: /^(?:-u|--user|-U|--other-user|-g|--group|-C|--close-from|-D|--chdir|-h|--host|-p|--prompt|-r|--role|-R|--chroot|-t|--type|-T|--command-timeout)$/,
 	doas: /^(?:-u|-C|-(?!-)[A-Za-z]*[uC])$/,
 	nice: /^(?:-n|--adjustment)$/,
-	ionice: /^(?:-c|-n|-p|-t|--class|--classdata)$/,
+	ionice: /^(?:-c|-n|-p|-P|-u|--class|--classdata|--pid|--pgid|--uid)$/,
 	stdbuf: /^(?:-i|-o|-e)$/,
 	xargs: /^(?:-I|-L|-n|-P|-d|-s|-a|-E|--max-args|--max-procs|--delimiter|--arg-file)$/,
 	env: /^(?:-u|--unset|-C|--chdir)$/,
-	exec: /^-a$/,
-	chrt: /^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline)$/,
+	exec: /^-[cl]*a$/,
+	chrt: /^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline|-(?!-)[A-Za-z]*[TPD])$/,
 	daemonize: /^(?:-c|-e|-o|-p|-l|-u|-E|-a)$/,
 	"start-stop-daemon": /^(?:-x|--exec|-a|--startas|-p|--pidfile|-u|--user|-g|--group|-c|--chuid|-r|--chroot|-d|--chdir|-n|--name|-s|--signal|-R|--retry|-k|--umask|-N|--nicelevel|-P|--procsched|-I|--iosched|-O|--output)$/,
 };
@@ -3220,57 +3220,91 @@ function eaSkipRubyCharOrGlobal(src, idx) {
 	return -1;
 }
 function eaStripTrailingJsComments(text) {
-	let s = String(text || "").trimEnd();
-	while (s) {
-		const prev = s;
-		if (s.endsWith("*/")) {
-			const open = s.lastIndexOf("/*");
-			if (open >= 0) {
-				s = s.slice(0, open).trimEnd();
-				continue;
-			}
-		}
-		const lineStart = Math.max(s.lastIndexOf("\n"), s.lastIndexOf("\r")) + 1;
-		const line = s.slice(lineStart);
-		let lineCommentPos = -1;
-		let lq = "";
-		for (let k = 0; k < line.length; k++) {
-			const ch = line[k];
-			if (lq) {
-				if (ch === "\\" && k + 1 < line.length) { k++; continue; }
-				if (ch === lq) lq = "";
-				continue;
-			}
-			if (ch === "'" || ch === '"' || ch === "`") { lq = ch; continue; }
-			if (ch === "/" && line[k + 1] === "*") {
-				const endB = line.indexOf("*/", k + 2);
-				if (endB < 0) break;
-				k = endB + 1;
-				continue;
-			}
-			if (ch === "/" && line[k + 1] === "/") {
-				lineCommentPos = k;
-				break;
-			}
-		}
-		if (lineCommentPos >= 0) {
-			s = s.slice(0, lineStart + lineCommentPos).trimEnd();
+	const s = String(text || "");
+	let lastCodeEnd = 0;
+	let lq = "";
+	const tplDepths = [];
+	for (let k = 0; k < s.length; k++) {
+		const ch = s[k];
+		if (lq) {
+			if (ch === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; continue; }
+			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; k++; lastCodeEnd = k + 1; continue; }
+			if (ch === lq) lq = "";
+			lastCodeEnd = k + 1;
 			continue;
 		}
-		if (s === prev) break;
+		if (ch === "/" && s[k + 1] === "/") {
+			k += 2;
+			while (k < s.length && s[k] !== "\n" && s[k] !== "\r") k++;
+			k--;
+			continue;
+		}
+		if (ch === "/" && s[k + 1] === "*") {
+			const endB = s.indexOf("*/", k + 2);
+			if (endB < 0) break;
+			k = endB + 1;
+			continue;
+		}
+		if (/\s/.test(ch)) continue;
+		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; lastCodeEnd = k + 1; continue; }
+		if (tplDepths.length > 0) {
+			if (ch === "{") tplDepths[tplDepths.length - 1]++;
+			else if (ch === "}") {
+				tplDepths[tplDepths.length - 1]--;
+				if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; }
+			}
+		}
+		lastCodeEnd = k + 1;
 	}
-	return s;
+	return s.slice(0, lastCodeEnd);
 }
 function eaStripTrailingJsSameLineComments(text) {
-	let s = String(text || "").replace(/[ \t\f\v]+$/, "");
+	const s = String(text || "");
+	let lastCodeEnd = 0;
 	let sawNewline = false;
-	while (s.endsWith("*/")) {
-		const open = s.lastIndexOf("/*");
-		if (open < 0) break;
-		if (/[\n\r]/.test(s.slice(open + 2, s.length - 2))) sawNewline = true;
-		s = s.slice(0, open).replace(/[ \t\f\v]+$/, "");
+	let lq = "";
+	const tplDepths = [];
+	for (let k = 0; k < s.length; k++) {
+		const ch = s[k];
+		if (lq) {
+			if (ch === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
+			if (lq === "`" && ch === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; k++; lastCodeEnd = k + 1; sawNewline = false; continue; }
+			if (ch === lq) lq = "";
+			lastCodeEnd = k + 1;
+			sawNewline = false;
+			continue;
+		}
+		if (ch === "/" && s[k + 1] === "/") {
+			k += 2;
+			while (k < s.length && s[k] !== "\n" && s[k] !== "\r") k++;
+			lastCodeEnd = k;
+			sawNewline = false;
+			k--;
+			continue;
+		}
+		if (ch === "/" && s[k + 1] === "*") {
+			const endB = s.indexOf("*/", k + 2);
+			if (endB < 0) {
+				if (/[\n\r]/.test(s.slice(k + 2))) sawNewline = true;
+				break;
+			}
+			if (/[\n\r]/.test(s.slice(k + 2, endB))) sawNewline = true;
+			k = endB + 1;
+			continue;
+		}
+		if (ch === " " || ch === "\t" || ch === "\f" || ch === "\v") continue;
+		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; lastCodeEnd = k + 1; sawNewline = false; continue; }
+		if (tplDepths.length > 0) {
+			if (ch === "{") tplDepths[tplDepths.length - 1]++;
+			else if (ch === "}") {
+				tplDepths[tplDepths.length - 1]--;
+				if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; }
+			}
+		}
+		lastCodeEnd = k + 1;
+		sawNewline = false;
 	}
-	return { text: s, sawNewline };
+	return { text: s.slice(0, lastCodeEnd), sawNewline };
 }
 function eaEndsWithJsControlKeyword(text) {
 	const cleaned = eaStripTrailingJsComments(text);
@@ -3516,7 +3550,74 @@ function codeCalls(text, py, backtickExec = false) {
 		if (backtickExec && c === "#") { const nl = text.indexOf("\n", k); k = nl < 0 ? text.length : nl; if (nl >= 0) lastTok = "\n"; continue; }
 		if (!py && text.startsWith("/*", k)) { const e = text.indexOf("*/", k + 2); k = e < 0 ? text.length : e + 1; continue; }
 		// python 세 겹 따옴표 글(편집 도구가 품은 코드 조각)은 통째로 글이다.
-		if (py && (text.startsWith("'''", k) || text.startsWith('"""', k))) { const e = text.indexOf(text.slice(k, k + 3), k + 3); k = e < 0 ? text.length : e + 2; lastTok = "0"; continue; }
+		if (py && (text.startsWith("'''", k) || text.startsWith('"""', k))) {
+			const triple = text.slice(k, k + 3);
+			let pStart = k;
+			while (pStart > 0 && /[rRbBuUfF]/.test(text[pStart - 1]) && k - pStart < 2) pStart--;
+			const pyPrefix = (pStart === 0 || !/[A-Za-z0-9_]/.test(text[pStart - 1])) ? text.slice(pStart, k) : "";
+			const isPyFStr = /[fF]/.test(pyPrefix);
+			let j = k + 3;
+			let closed = false;
+			while (j < text.length) {
+				const tc = text[j];
+				if (tc === "\\" && j + 1 < text.length) { j += 2; continue; }
+				if (isPyFStr && tc === "{") {
+					if (text[j + 1] === "{") { j += 2; continue; }
+					j++;
+					let eDepth = 1;
+					let pDepth = 0;
+					let inFmt = false;
+					while (j < text.length && eDepth > 0) {
+						const ec = text[j];
+						if (!inFmt) {
+							if (ec === "#") {
+								while (j < text.length && text[j] !== "\n" && text[j] !== "\r") j++;
+								continue;
+							}
+							if (ec === "'" || ec === '"') {
+								if (text.startsWith(ec.repeat(3), j)) {
+									const innerT = ec.repeat(3);
+									j += 3;
+									while (j < text.length) {
+										if (text[j] === "\\" && j + 1 < text.length) { j += 2; continue; }
+										if (text.startsWith(innerT, j)) { j += 3; break; }
+										j++;
+									}
+									continue;
+								}
+								j++;
+								while (j < text.length) {
+									if (text[j] === "\\" && j + 1 < text.length) { j += 2; continue; }
+									if (text[j] === ec) { j++; break; }
+									j++;
+								}
+								continue;
+							}
+							if (ec === "(" || ec === "[") { pDepth++; j++; continue; }
+							if (ec === ")" || ec === "]") { if (pDepth > 0) pDepth--; j++; continue; }
+							if (ec === "{") { eDepth++; j++; continue; }
+							if (ec === "}") { eDepth--; j++; continue; }
+							if (ec === ":" && eDepth === 1 && pDepth === 0 && text[j + 1] !== "=") { inFmt = true; j++; continue; }
+							j++;
+						} else {
+							if (ec === "{") eDepth++;
+							else if (ec === "}") eDepth--;
+							j++;
+						}
+					}
+					continue;
+				}
+				if (text.startsWith(triple, j)) {
+					k = j + 2;
+					closed = true;
+					break;
+				}
+				j++;
+			}
+			if (!closed) k = text.length;
+			lastTok = "0";
+			continue;
+		}
 		if (backtickExec && (c === "?" || c === "$")) {
 			const rbEnd = eaSkipRubyCharOrGlobal(text, k);
 			if (rbEnd >= 0) { k = rbEnd; lastTok = "0"; continue; }
@@ -6458,7 +6559,7 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			i++;
 			while (i < tokens.length && tokens[i].startsWith("-")) {
 				if (tokens[i] === "--") { i++; break; }
-				if (tokens[i] === "-a" && i + 1 < tokens.length) { i += 2; continue; }
+				if (/^-[cl]*a$/.test(tokens[i]) && i + 1 < tokens.length) { i += 2; continue; }
 				i++;
 			}
 			continue;
@@ -6500,7 +6601,7 @@ function peelLeadingWrappers(tokens, opts, depth, recurse) {
 			while (i < tokens.length && tokens[i].startsWith("-")) {
 				if (tokens[i] === "--") { i++; break; }
 				if (tokens[i] === "-p" || tokens[i] === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(tokens[i])) pidMode = true;
-				if (/^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline)$/.test(tokens[i])) i += 2;
+				if (/^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline|-(?!-)[A-Za-z]*[TPD])$/.test(tokens[i])) i += 2;
 				else i++;
 			}
 			if (!pidMode && i < tokens.length && /^-?\d+$/.test(tokens[i])) i++;
@@ -7068,7 +7169,7 @@ function checkDetachedWorkerCommand(command, opts = {}) {
 			while (k < rest.length && String(rest[k] || "").startsWith("-")) {
 				const tk = String(rest[k]);
 				if (tk === "--") { k++; break; }
-				if (/^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|-p|--package|--shell|-F|--filter|-C|--dir|--from|--with|--python|--python-preference|--index|--default-index|--index-url|--extra-index-url|--with-requirements)$/.test(tk)) k += 2;
+				if (UV_RUN_VALUE_OPTS.has(tk) || /^(?:-w|--workspace|--prefix|--cache|--userconfig|--registry|--tag|--cwd|--shell|-F|--filter|--dir)$/.test(tk)) k += 2;
 				else k++;
 			}
 			if (k < rest.length) {

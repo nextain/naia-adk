@@ -361,37 +361,43 @@ function splitScriptStatements(src, opts = {}) {
 				continue;
 			}
 			const stripTrailingJsComments = (text) => {
-				let s = String(text || "").trimEnd();
-				while (s) {
-					const prev = s;
-					if (s.endsWith("*/")) {
-						const open = s.lastIndexOf("/*");
-						if (open >= 0) { s = s.slice(0, open).trimEnd(); continue; }
+				const s = String(text || "");
+				let lastCodeEnd = 0;
+				let lq = "";
+				const tplDepths = [];
+				for (let k = 0; k < s.length; k++) {
+					const c = s[k];
+					if (lq) {
+						if (c === "\\" && k + 1 < s.length) { k++; lastCodeEnd = k + 1; continue; }
+						if (lq === "`" && c === "$" && s[k + 1] === "{") { tplDepths.push(1); lq = ""; k++; lastCodeEnd = k + 1; continue; }
+						if (c === lq) lq = "";
+						lastCodeEnd = k + 1;
+						continue;
 					}
-					const lineStart = Math.max(s.lastIndexOf("\n"), s.lastIndexOf("\r")) + 1;
-					const line = s.slice(lineStart);
-					let lineCommentPos = -1;
-					let lq = "";
-					for (let k = 0; k < line.length; k++) {
-						const c = line[k];
-						if (lq) {
-							if (c === "\\" && k + 1 < line.length) { k++; continue; }
-							if (c === lq) lq = "";
-							continue;
-						}
-						if (c === "'" || c === '"' || c === "`") { lq = c; continue; }
-						if (c === "/" && line[k + 1] === "*") {
-							const endB = line.indexOf("*/", k + 2);
-							if (endB < 0) break;
-							k = endB + 1;
-							continue;
-						}
-						if (c === "/" && line[k + 1] === "/") { lineCommentPos = k; break; }
+					if (c === "/" && s[k + 1] === "/") {
+						k += 2;
+						while (k < s.length && s[k] !== "\n" && s[k] !== "\r") k++;
+						k--;
+						continue;
 					}
-					if (lineCommentPos >= 0) { s = s.slice(0, lineStart + lineCommentPos).trimEnd(); continue; }
-					if (s === prev) break;
+					if (c === "/" && s[k + 1] === "*") {
+						const endB = s.indexOf("*/", k + 2);
+						if (endB < 0) break;
+						k = endB + 1;
+						continue;
+					}
+					if (/\s/.test(c)) continue;
+					if (c === "'" || c === '"' || c === "`") { lq = c; lastCodeEnd = k + 1; continue; }
+					if (tplDepths.length > 0) {
+						if (c === "{") tplDepths[tplDepths.length - 1]++;
+						else if (c === "}") {
+							tplDepths[tplDepths.length - 1]--;
+							if (tplDepths[tplDepths.length - 1] === 0) { tplDepths.pop(); lq = "`"; }
+						}
+					}
+					lastCodeEnd = k + 1;
 				}
-				return s;
+				return s.slice(0, lastCodeEnd);
 			};
 			const endsWithCtrlKw = (text) => {
 				const cleaned = stripTrailingJsComments(text);

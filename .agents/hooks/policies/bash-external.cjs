@@ -184,36 +184,88 @@ function collectAllClauses(command, baseCwd = "") {
 			return;
 		}
 		const clauses = shellClauses(src);
-		let localChdirs = [...inheritedChdirs];
-		const localDirStack = [];
+		const unwrapBuiltinCd = (list) => {
+			let k = 0;
+			while (k < list.length) {
+				const h = path.basename(list[k] || "").toLowerCase();
+				if (h === "builtin") {
+					k++;
+					if (list[k] === "--") k++;
+					continue;
+				}
+				if (h === "command") {
+					k++;
+					while (k < list.length && String(list[k] || "").startsWith("-")) {
+						const fl = String(list[k] || "");
+						k++;
+						if (fl === "--") break;
+						if (/^-[A-Za-z]*[vV]/.test(fl)) return null;
+					}
+					continue;
+				}
+				break;
+			}
+			return k < list.length ? list.slice(k) : null;
+		};
+		const scopeChdirs = new Map([["", [...inheritedChdirs]]]);
+		const scopeDirStacks = new Map([["", []]]);
+		const chdirsForScope = (scope) => {
+			let key = String(scope || "");
+			while (true) {
+				if (scopeChdirs.has(key)) return [...scopeChdirs.get(key)];
+				const dot = key.lastIndexOf(".");
+				if (dot < 0) return [...(scopeChdirs.get("") || [])];
+				key = key.slice(0, dot);
+			}
+		};
+		const stackForScope = (scope) => {
+			const sKey = String(scope || "");
+			if (scopeDirStacks.has(sKey)) return scopeDirStacks.get(sKey);
+			let key = sKey;
+			let parentStack = [];
+			while (true) {
+				const dot = key.lastIndexOf(".");
+				if (dot < 0) { parentStack = scopeDirStacks.get("") || []; break; }
+				key = key.slice(0, dot);
+				if (scopeDirStacks.has(key)) { parentStack = scopeDirStacks.get(key); break; }
+			}
+			const copy = parentStack.map((arr) => [...arr]);
+			scopeDirStacks.set(sKey, copy);
+			return copy;
+		};
 		const rubyEnvState = createShellRubyEnvState(inheritedRubyEnv);
 		for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
 			const cl = clauses[cIdx];
+			const clauseScope = String(cl.scope || "");
+			const curChdirs = chdirsForScope(clauseScope);
 			const toks = relocateLeadingRedirections(stripGroupTokens(cloneClauseWithQuotes(cl, false)));
 			if (toks.length) {
 				updateShellRubyEnv(toks, rubyEnvState);
 				toks.depth = depth;
-				if (localChdirs.length) toks.inheritedChdirs = [...localChdirs];
+				toks.scope = clauseScope;
+				if (curChdirs.length) toks.inheritedChdirs = [...curChdirs];
 				out.push(toks);
 			}
 			const clauseRubyEnv = deriveChildRubyEnvState(toks, toks.length, rubyEnvState);
 			const visit = (subSrc, subDepth, subChdirs) => visitImpl(subSrc, subDepth, subChdirs, clauseRubyEnv);
-			const firstHead = path.basename(toks[0] || "").toLowerCase();
+			const cdToks = unwrapBuiltinCd(toks);
+			const firstHead = cdToks ? path.basename(cdToks[0] || "").toLowerCase() : "";
 			if (firstHead === "cd" || firstHead === "pushd") {
 				let target = "";
-				for (let k = 1; k < toks.length; k++) {
-					if (toks[k] === "--") { target = toks[k + 1] || ""; break; }
-					if (toks[k].startsWith("-") && toks[k] !== "-") continue;
-					target = toks[k];
+				for (let k = 1; k < cdToks.length; k++) {
+					if (cdToks[k] === "--") { target = cdToks[k + 1] || ""; break; }
+					if (cdToks[k].startsWith("-") && cdToks[k] !== "-") continue;
+					target = cdToks[k];
 					break;
 				}
-				if (firstHead === "pushd") localDirStack.push([...localChdirs]);
+				if (firstHead === "pushd") stackForScope(clauseScope).push([...curChdirs]);
 				const cdTarget = target || (firstHead === "cd" ? os.homedir() : "");
-				if (cdTarget) localChdirs = [...localChdirs, cdTarget];
-			} else if (firstHead === "popd" && localDirStack.length > 0) {
-				localChdirs = localDirStack.pop();
+				if (cdTarget) scopeChdirs.set(clauseScope, [...curChdirs, cdTarget]);
+			} else if (firstHead === "popd") {
+				const st = stackForScope(clauseScope);
+				if (st.length > 0) scopeChdirs.set(clauseScope, st.pop());
 			}
-			let clauseChdirs = [...localChdirs, ...extractClauseWrapperChdirs(toks)];
+			let clauseChdirs = [...chdirsForScope(clauseScope), ...extractClauseWrapperChdirs(toks)];
 			if (Array.isArray(cl.subs)) {
 				for (const sub of cl.subs) visit(sub, depth + 1, clauseChdirs);
 			}
@@ -325,7 +377,7 @@ function collectAllClauses(command, baseCwd = "") {
 					const bins = [];
 					if (execBin) bins.push(execBin);
 					if (startasBin && startasBin !== execBin) bins.push(startasBin);
-					const ssdChdirs = chdir ? [...localChdirs, chdir] : clauseChdirs;
+					const ssdChdirs = chdir ? [...chdirsForScope(clauseScope), chdir] : clauseChdirs;
 					for (const bin of bins) {
 						const innerToks = [bin, ...execArgs];
 						visit(innerToks.map(shellQuoteTok).join(" "), depth + 1, ssdChdirs);
@@ -1467,29 +1519,84 @@ function catastrophicDelete(command, data) {
 		return base;
 	};
 	const baseDir = currentDir;
+	const scopeDirs = new Map([["", baseDir]]);
+	const scopeStacks = new Map([["", []]]);
+	const dirForScope = (scope) => {
+		let key = String(scope || "");
+		while (true) {
+			if (scopeDirs.has(key)) return scopeDirs.get(key);
+			const dot = key.lastIndexOf(".");
+			if (dot < 0) return scopeDirs.get("") || baseDir;
+			key = key.slice(0, dot);
+		}
+	};
+	const dirStackForScope = (scope) => {
+		const sKey = String(scope || "");
+		if (scopeStacks.has(sKey)) return scopeStacks.get(sKey);
+		let key = sKey;
+		let parentStack = [];
+		while (true) {
+			const dot = key.lastIndexOf(".");
+			if (dot < 0) { parentStack = scopeStacks.get("") || []; break; }
+			key = key.slice(0, dot);
+			if (scopeStacks.has(key)) { parentStack = scopeStacks.get(key); break; }
+		}
+		const copy = [...parentStack];
+		scopeStacks.set(sKey, copy);
+		return copy;
+	};
+	const unwrapCd = (list) => {
+		let k = 0;
+		while (k < list.length) {
+			const h = path.basename(list[k] || "").toLowerCase();
+			if (h === "builtin") {
+				k++;
+				if (list[k] === "--") k++;
+				continue;
+			}
+			if (h === "command") {
+				k++;
+				while (k < list.length && String(list[k] || "").startsWith("-")) {
+					const fl = String(list[k] || "");
+					k++;
+					if (fl === "--") break;
+					if (/^-[A-Za-z]*[vV]/.test(fl)) return null;
+				}
+				continue;
+			}
+			break;
+		}
+		return k < list.length ? list.slice(k) : null;
+	};
+	const rmClauseDirs = [];
 	for (const tokens of collectAllClauses(command, initCwd || process.cwd())) {
 		if (tokens[0] === "<depth-exceeded>") {
 			return { reason: "[Harness] 명령 중첩 깊이가 한도(depth > 4)를 초과하여 안전을 위해 차단합니다." };
 		}
 		const head = path.basename(tokens[0] || "").toLowerCase();
 		if (head === "echo" || head === "printf") continue;
-		if ((head === "cd" || head === "pushd") && !tokens.depth) {
+		const clauseScope = String(tokens.scope || "");
+		const cdToks = !tokens.depth ? unwrapCd(tokens) : null;
+		const cdHead = cdToks ? path.basename(cdToks[0] || "").toLowerCase() : "";
+		if ((cdHead === "cd" || cdHead === "pushd") && !tokens.depth) {
 			let target = "";
-			for (let k = 1; k < tokens.length; k++) {
-				if (tokens[k] === "--") { target = tokens[k + 1] || ""; break; }
-				if (tokens[k].startsWith("-") && tokens[k] !== "-") continue;
-				target = tokens[k];
+			for (let k = 1; k < cdToks.length; k++) {
+				if (cdToks[k] === "--") { target = cdToks[k + 1] || ""; break; }
+				if (cdToks[k].startsWith("-") && cdToks[k] !== "-") continue;
+				target = cdToks[k];
 				break;
 			}
-			if (head === "pushd") dirStack.push(currentDir);
-			currentDir = applyDirTarget(currentDir, target);
+			const curScopeDir = dirForScope(clauseScope);
+			if (cdHead === "pushd") dirStackForScope(clauseScope).push(curScopeDir);
+			scopeDirs.set(clauseScope, applyDirTarget(curScopeDir, target));
 			continue;
 		}
-		if (head === "popd" && !tokens.depth) {
-			if (dirStack.length > 0) currentDir = dirStack.pop();
+		if (cdHead === "popd" && !tokens.depth) {
+			const st = dirStackForScope(clauseScope);
+			if (st.length > 0) scopeDirs.set(clauseScope, st.pop());
 			continue;
 		}
-		let effectiveDir = Array.isArray(tokens.inheritedChdirs) ? baseDir : currentDir;
+		let effectiveDir = Array.isArray(tokens.inheritedChdirs) ? baseDir : dirForScope(clauseScope);
 		if (Array.isArray(tokens.inheritedChdirs)) {
 			for (const ch of tokens.inheritedChdirs) {
 				effectiveDir = applyDirTarget(effectiveDir, ch);
@@ -1498,18 +1605,23 @@ function catastrophicDelete(command, data) {
 		for (const ch of extractClauseWrapperChdirs(tokens)) {
 			effectiveDir = applyDirTarget(effectiveDir, ch);
 		}
+		if (tokens.some((t) => path.basename(String(t || "")).toLowerCase() === "rm")) {
+			rmClauseDirs.push(effectiveDir);
+		}
 		const hit = checkRmTokens(tokens, home, effectiveDir) || checkPwshRemoveItemTokens(tokens, home, effectiveDir);
 		if (hit) return hit;
 	}
 	const candidates = [stripped, ...(core.extractExecutableSubstitutions ? core.extractExecutableSubstitutions(command) : [])];
 	// Split only on statement separators. A pipe is overwhelmingly ordinary usage
 	// (`... | xargs rm`) and splitting on it produced false positives.
+	let rmFallbackIdx = 0;
 	for (const candidate of candidates) {
 		for (const segment of candidate.split(/&&|\|\||;|\n/)) {
 			const match = segment.match(/(?:^|\s)rm(\s+.*)?$/);
 			if (!match) continue;
 			const args = (match[1] || "").trim().split(/\s+/).filter(Boolean);
-			const hit = checkRmTokens(["rm", ...args], home, currentDir);
+			const fallbackDir = rmFallbackIdx < rmClauseDirs.length ? rmClauseDirs[rmFallbackIdx++] : baseDir;
+			const hit = checkRmTokens(["rm", ...args], home, fallbackDir);
 			if (hit) return hit;
 		}
 	}

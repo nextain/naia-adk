@@ -211,14 +211,14 @@ const HEREDOC_WRAPPER_VALUE_FLAGS = {
 	env: /^(?:-u|--unset|-C|--chdir|-S|--split-string|-a|--argv0)$/,
 	sudo: /^(?:-u|-g|-C|-D|-h|-p|-r|-R|-t|-T|-U|--user|--group|--close-from|--chdir|--host|--prompt|--role|--chroot|--type|--command-timeout|--other-user)$/,
 	doas: /^-(?!-)[A-Za-z]*[uC]$/,
-	exec: /^-a$/,
+	exec: /^-[cl]*a$/,
 	flock: /^(?:-w|--wait|--timeout|-E|--conflict-exit-code)$/,
 	nice: /^(?:-n|--adjustment)$/,
 	timeout: /^(?:-k|-s|--kill-after|--signal)$/,
 	stdbuf: /^(?:-i|-o|-e|--input|--output|--error)$/,
 	ionice: /^(?:-c|-n|-p|-P|-u|--class|--classdata)$/,
 	taskset: /^(?:--cpu-list|-(?!-)[A-Za-z]*[cp])$/,
-	chrt: /^(?:-p|--pid)$/,
+	chrt: /^(?:-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline|-(?!-)[A-Za-z]*[TPD])$/,
 	time: /^(?:-f|-o|--format|--output)$/,
 	daemonize: /^(?:-c|-e|-o|-p|-l|-u|-E)$/,
 	"systemd-run": /^(?:-p|-E|-u|-g|-H|-M|--property|--unit|--description|--slice|--setenv|--working-directory|--uid|--gid|--host|--machine|--on-active|--on-boot|--on-calendar|--nice)$/,
@@ -405,16 +405,21 @@ function effectiveSegmentHead(tokens) {
 		idx++;
 		const valRe = HEREDOC_WRAPPER_VALUE_FLAGS[head];
 		let tasksetCpu = false;
+		let chrtPid = false;
 		while (idx < tokens.length && tokens[idx].startsWith("-")) {
 			const f = tokens[idx];
 			if (f === "--") { idx++; break; }
 			if (head === "taskset" && (f === "-c" || f === "--cpu-list" || /^--cpu-list=/.test(f) || /^-(?!-)[A-Za-bd-z]*c/.test(f))) {
 				tasksetCpu = true;
 			}
+			if (head === "chrt" && (f === "-p" || f === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(f))) {
+				chrtPid = true;
+			}
 			if (valRe && valRe.test(f) && idx + 1 < tokens.length) idx += 2;
 			else idx++;
 		}
 		if (head === "timeout" && idx < tokens.length) idx++;
+		if (head === "chrt" && !chrtPid && idx < tokens.length) idx++;
 		if (head === "flock" && idx < tokens.length) {
 			idx++;
 			while (idx < tokens.length && tokens[idx].startsWith("-")) {
@@ -883,6 +888,7 @@ function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = nul
 				wIdx++;
 				const valRe = HEREDOC_WRAPPER_VALUE_FLAGS[wh];
 				let tasksetCpu = false;
+				let chrtPid = false;
 				while (wIdx < tokens.length && tokens[wIdx].startsWith("-")) {
 					const a = tokens[wIdx];
 					if (a === "--") { wIdx++; break; }
@@ -953,6 +959,7 @@ function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = nul
 						else { wIdx++; }
 					} else {
 						if (wh === "taskset" && (a === "-c" || a === "--cpu-list" || /^--cpu-list=/.test(a) || /^-(?!-)[A-Za-bd-z]*c/.test(a))) tasksetCpu = true;
+						if (wh === "chrt" && (a === "-p" || a === "--pid" || /^-(?!-)[A-Za-z]*p[A-Za-z]*$/.test(a))) chrtPid = true;
 						if (valRe && valRe.test(a) && wIdx + 1 < tokens.length) wIdx += 2;
 						else wIdx++;
 					}
@@ -962,6 +969,7 @@ function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = nul
 					}
 				}
 				if (wh === "timeout" && wIdx < tokens.length) wIdx++;
+				if (wh === "chrt" && !chrtPid && wIdx < tokens.length) wIdx++;
 				if (wh === "taskset" && !tasksetCpu && wIdx < tokens.length) wIdx++;
 				if (wh === "env") {
 					while (wIdx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[wIdx])) wIdx++;
