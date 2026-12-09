@@ -728,5 +728,42 @@ describe("DocsView 화면 전체 렌더 시험 (검수 2회차 반영)", () => {
     assert.ok(html.includes('data-testid="pdf-viewer-object"'))
     assert.ok(html.includes("h-[calc(100dvh-11rem)]"), "PDF object는 뷰포트 기반 동적 높이를 사용해야 한다")
     assert.ok(!html.includes("h-[750px]"), "고정 750px 높이는 제거되어야 한다")
+
+    // 검색 중 또는 포털 로딩 중에는 PDF 경로여도 기본 article 패딩(p-6 sm:p-8)을 유지한다
+    const searchingHtml = renderToStaticMarkup(
+      <DocsView
+        activeTab="common"
+        sources={dummySources}
+        tabSections={tabSections}
+        currentSource="adk"
+        currentPath="reports/manual.pdf"
+        viewMode="file"
+        fileData={{ kind: "pdf", size: 123456 }}
+        searching={true}
+        queryInput="manual"
+        hits={[]}
+      />,
+    )
+    assert.ok(
+      searchingHtml.includes('data-testid="docs-main-article" class="flex-1 min-w-0 w-full rounded-lg border border-neutral-800 bg-neutral-950 p-6 sm:p-8"'),
+      "검색 중에는 기본 p-6 sm:p-8 패딩을 유지해야 한다",
+    )
+
+    const loadingHtml = renderToStaticMarkup(
+      <DocsView
+        activeTab="common"
+        sources={dummySources}
+        tabSections={tabSections}
+        currentSource="adk"
+        currentPath="reports/manual.pdf"
+        viewMode="file"
+        fileData={{ kind: "pdf", size: 123456 }}
+        portalStatus="loading"
+      />,
+    )
+    assert.ok(
+      loadingHtml.includes('data-testid="docs-main-article" class="flex-1 min-w-0 w-full rounded-lg border border-neutral-800 bg-neutral-950 p-6 sm:p-8"'),
+      "로딩 중에는 기본 p-6 sm:p-8 패딩을 유지해야 한다",
+    )
   })
 })

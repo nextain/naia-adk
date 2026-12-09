@@ -513,7 +513,8 @@ export function DocsView({
   const inferredPathKind = currentPath ? inferKindFromPath(currentPath, fileData?.kind) : undefined
   const effectiveViewMode: "grid" | "doc" | "file" =
     viewMode === "doc" && currentPath && isBinaryMediaKind(inferredPathKind) ? "file" : viewMode
-  const isPdfFileView = effectiveViewMode === "file" && inferredPathKind === "pdf"
+  const isPdfFileView =
+    !searching && portalStatus !== "loading" && effectiveViewMode === "file" && inferredPathKind === "pdf"
   const docOwner =
     effectiveViewMode === "doc"
       ? resolveDocOwner({
