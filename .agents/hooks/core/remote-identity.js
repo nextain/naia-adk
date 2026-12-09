@@ -389,7 +389,9 @@ function shellClausesDetailed(command, depth = 0) {
 		}
 		if (char === "'" || char === '"') { if (!RAW_REDIR_PREFIX.test(token)) tokenRedirOpQuoted = true; quote = char; hasToken = true; tokenQuoted = true; continue; }
 		if (char === "|" && src[i + 1] === "|") { flushClause("||"); i++; continue; }
+		if (char === "|" && src[i + 1] === "&") { flushClause("|&"); i++; continue; }
 		if (char === "&" && src[i + 1] === "&") { flushClause("&&"); i++; continue; }
+		if (char === "&" && (/[<>]$/.test(token) || src[i + 1] === ">")) { token += char; continue; }
 		if (/[;&|()\r\n]/.test(char)) { flushClause(char); continue; }
 		if (/\s/.test(char)) { flushToken(); continue; }
 		token += char;
@@ -580,9 +582,17 @@ function collectClausesWithChdirImpl(command, inheritedChdir = null, depth = 0, 
 	const resolveBaseDir = (ch) => (ch ? path.resolve(baseCwd || process.cwd(), ch) : (baseCwd || process.cwd()));
 	const unwrapCd = (list) => {
 		let k = 0;
+		const q = Array.isArray(list.quoted) ? list.quoted : null;
 		while (k < list.length) {
-			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(String(list[k] || ""))) { k++; continue; }
-			const h = path.basename(list[k] || "").toLowerCase();
+			const rawTok = String(list[k] || "");
+			if (!q?.[k] && (rawTok === "then" || rawTok === "else" || rawTok === "elif" || rawTok === "do" || rawTok === "!" || rawTok === "{" || rawTok === "}")) { k++; continue; }
+			if (!q?.[k] && rawTok === "time") {
+				k++;
+				while (k < list.length && !q?.[k] && (list[k] === "-p" || list[k] === "--")) k++;
+				continue;
+			}
+			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rawTok)) { k++; continue; }
+			const h = path.basename(rawTok).toLowerCase();
 			if (h === "builtin") {
 				k++;
 				if (list[k] === "--") k++;

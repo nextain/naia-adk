@@ -1573,7 +1573,7 @@ function skipRubyCharOrGlobal(src, idx) {
 	return -1;
 }
 
-const JS_REGEX_ALLOW_PREV = new Set(["", "expr_op", "stmt_op", "arrow", "ctrl_close", "expr_kw", "stmt_kw"]);
+const JS_REGEX_ALLOW_PREV = new Set(["", "expr_op", "stmt_op", "arrow", "ctrl_close", "expr_kw", "expr_kw_nl", "stmt_kw"]);
 
 function stripTrailingJsComments(text) {
 	const s = String(text || "");
@@ -1604,7 +1604,16 @@ function stripTrailingJsComments(text) {
 		if (ch === "/" && s[k + 1] === "*") {
 			const endB = s.indexOf("*/", k + 2);
 			if (endB < 0) break;
+			if (/[\n\r]/.test(s.slice(k + 2, endB))) {
+				if (prevTok === "expr_kw_nl" || prevTok === "stmt_kw_nl") prevTok = "stmt_op";
+				asyncWasExpr = false;
+			}
 			k = endB + 1;
+			continue;
+		}
+		if (ch === "\n" || ch === "\r") {
+			if (prevTok === "expr_kw_nl" || prevTok === "stmt_kw_nl") prevTok = "stmt_op";
+			asyncWasExpr = false;
 			continue;
 		}
 		if (/\s/.test(ch)) continue;
@@ -1639,22 +1648,23 @@ function stripTrailingJsComments(text) {
 			asyncWasExpr = false;
 			if (prevTok === ".") prevTok = "val";
 			else if (word === "async") {
-				asyncWasExpr = prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow";
+				asyncWasExpr = prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "expr_kw_nl" || prevTok === "arrow";
 				prevTok = "val";
 			} else if (word === "function") {
-				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow" || wasAsyncExpr) {
+				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "expr_kw_nl" || prevTok === "arrow" || wasAsyncExpr) {
 					pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "fn", sawParams: false });
 				}
 				prevTok = "val";
 			} else if (word === "class") {
-				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow") {
+				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "expr_kw_nl" || prevTok === "arrow") {
 					pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "class", sawParams: true });
 				}
 				prevTok = "val";
 			} else if (word === "for") prevTok = "ctrl_for";
 			else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
 			else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
-			else if (/^(?:return|throw|case|in|of|instanceof|extends|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
+			else if (/^(?:return|throw|yield)$/.test(word)) prevTok = "expr_kw_nl";
+			else if (/^(?:case|in|of|instanceof|extends|typeof|void|delete|await|new)$/.test(word)) prevTok = "expr_kw";
 			else if (/^(?:else|do|default)$/.test(word)) prevTok = "stmt_kw";
 			else if (/^(?:break|continue)$/.test(word)) prevTok = "stmt_kw_nl";
 			else prevTok = "val";
@@ -1682,7 +1692,7 @@ function stripTrailingJsComments(text) {
 			const topHdr = pendingExprBrace[pendingExprBrace.length - 1];
 			const isPendingExprBody = Boolean(topHdr && topHdr.parenDepth === parenStack.length && topHdr.braceDepth === braceStack.length && (topHdr.kind === "class" || topHdr.sawParams));
 			if (isPendingExprBody) pendingExprBrace.pop();
-			braceStack.push(isPendingExprBody ? "expr_block" : ((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"));
+			braceStack.push(isPendingExprBody ? "expr_block" : ((prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "expr_kw_nl") ? "obj" : "block"));
 			prevTok = "stmt_op";
 		}
 		else if (ch === "}") {
@@ -1758,12 +1768,22 @@ function stripTrailingJsSameLineComments(text) {
 				if (/[\n\r]/.test(s.slice(k + 2))) sawNewline = true;
 				break;
 			}
-			if (/[\n\r]/.test(s.slice(k + 2, endB))) sawNewline = true;
+			if (/[\n\r]/.test(s.slice(k + 2, endB))) {
+				sawNewline = true;
+				if (prevTok === "expr_kw_nl" || prevTok === "stmt_kw_nl") prevTok = "stmt_op";
+				asyncWasExpr = false;
+			}
 			k = endB + 1;
 			continue;
 		}
 		if (ch === " " || ch === "\t" || ch === "\f" || ch === "\v") continue;
-		if (ch === "\n" || ch === "\r") { lastCodeEnd = k + 1; sawNewline = false; continue; }
+		if (ch === "\n" || ch === "\r") {
+			if (prevTok === "expr_kw_nl" || prevTok === "stmt_kw_nl") prevTok = "stmt_op";
+			asyncWasExpr = false;
+			lastCodeEnd = k + 1;
+			sawNewline = false;
+			continue;
+		}
 		if (ch === "'" || ch === '"' || ch === "`") { lq = ch; prevTok = "val"; asyncWasExpr = false; lastCodeEnd = k + 1; sawNewline = false; continue; }
 		if (ch === "/" && JS_REGEX_ALLOW_PREV.has(prevTok)) {
 			let j = k + 1;
@@ -1796,22 +1816,23 @@ function stripTrailingJsSameLineComments(text) {
 			asyncWasExpr = false;
 			if (prevTok === ".") prevTok = "val";
 			else if (word === "async") {
-				asyncWasExpr = prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow";
+				asyncWasExpr = prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "expr_kw_nl" || prevTok === "arrow";
 				prevTok = "val";
 			} else if (word === "function") {
-				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow" || wasAsyncExpr) {
+				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "expr_kw_nl" || prevTok === "arrow" || wasAsyncExpr) {
 					pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "fn", sawParams: false });
 				}
 				prevTok = "val";
 			} else if (word === "class") {
-				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "arrow") {
+				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "expr_kw_nl" || prevTok === "arrow") {
 					pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "class", sawParams: true });
 				}
 				prevTok = "val";
 			} else if (word === "for") prevTok = "ctrl_for";
 			else if (word === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
 			else if (/^(?:if|while|with)$/.test(word)) prevTok = "ctrl";
-			else if (/^(?:return|throw|case|in|of|instanceof|extends|typeof|void|delete|yield|await|new)$/.test(word)) prevTok = "expr_kw";
+			else if (/^(?:return|throw|yield)$/.test(word)) prevTok = "expr_kw_nl";
+			else if (/^(?:case|in|of|instanceof|extends|typeof|void|delete|await|new)$/.test(word)) prevTok = "expr_kw";
 			else if (/^(?:else|do|default)$/.test(word)) prevTok = "stmt_kw";
 			else if (/^(?:break|continue)$/.test(word)) prevTok = "stmt_kw_nl";
 			else prevTok = "val";
@@ -1840,7 +1861,7 @@ function stripTrailingJsSameLineComments(text) {
 			const topHdr = pendingExprBrace[pendingExprBrace.length - 1];
 			const isPendingExprBody = Boolean(topHdr && topHdr.parenDepth === parenStack.length && topHdr.braceDepth === braceStack.length && (topHdr.kind === "class" || topHdr.sawParams));
 			if (isPendingExprBody) pendingExprBrace.pop();
-			braceStack.push(isPendingExprBody ? "expr_block" : ((prevTok === "expr_op" || prevTok === "expr_kw") ? "obj" : "block"));
+			braceStack.push(isPendingExprBody ? "expr_block" : ((prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "expr_kw_nl") ? "obj" : "block"));
 			prevTok = "stmt_op";
 		}
 		else if (ch === "}") {
@@ -2613,6 +2634,21 @@ function extractQuotedStringLiterals(code, depth = 0) {
 	const out = [];
 	for (let i = 0; i < src.length; i++) {
 		const ch = src[i];
+		if ((ch === "'" || ch === '"') && src.slice(i, i + 3) === ch.repeat(3)) {
+			const delim = ch.repeat(3);
+			const start = i + 3;
+			let j = start;
+			let closed = false;
+			for (; j < src.length; j++) {
+				if (src[j] === "\\" && j + 1 < src.length) { j++; continue; }
+				if (src.slice(j, j + 3) === delim) { closed = true; break; }
+			}
+			if (closed) {
+				out.push(src.slice(start, j));
+				i = j + 2;
+			}
+			continue;
+		}
 		if (ch === "'" || ch === '"') {
 			const start = i + 1;
 			let j = start;
@@ -2671,6 +2707,15 @@ function applyCompoundIsolationScopes(clauses, { getTokens, isPipedIn, isPipedOu
 		let k = 0;
 		while (k < toks.length) {
 			if (q[k]) break;
+			if (toks[k] === "!") {
+				k++;
+				continue;
+			}
+			if (toks[k] === "time") {
+				k++;
+				while (k < toks.length && !q[k] && (toks[k] === "-p" || toks[k] === "--")) k++;
+				continue;
+			}
 			const ok = openKind(toks[k]);
 			if (ok) {
 				stack.push({ kind: ok, startIdx: idx, baseScope, pipedIn: Boolean(isPipedIn && isPipedIn(idx)) });
@@ -2681,22 +2726,22 @@ function applyCompoundIsolationScopes(clauses, { getTokens, isPipedIn, isPipedOu
 				k++;
 				continue;
 			}
-			break;
-		}
-		for (let t = k; t < toks.length; t++) {
-			if (q[t]) continue;
-			const ck = closeKind(toks[t]);
-			if (!ck) continue;
-			for (let s = stack.length - 1; s >= 0; s--) {
-				if (stack[s].kind === ck && stack[s].baseScope === baseScope) {
-					const entry = stack.splice(s, 1)[0];
-					const isolated = entry.pipedIn || Boolean(isPipedOutOrBg && isPipedOutOrBg(idx));
-					if (isolated) {
-						ranges.push({ startIdx: entry.startIdx, endIdx: idx, baseScope, id: ++cgSeq });
+			const ck = closeKind(toks[k]);
+			if (ck) {
+				for (let s = stack.length - 1; s >= 0; s--) {
+					if (stack[s].kind === ck && stack[s].baseScope === baseScope) {
+						const entry = stack.splice(s, 1)[0];
+						const isolated = entry.pipedIn || Boolean(isPipedOutOrBg && isPipedOutOrBg(idx));
+						if (isolated) {
+							ranges.push({ startIdx: entry.startIdx, endIdx: idx, baseScope, id: ++cgSeq });
+						}
+						break;
 					}
-					break;
 				}
+				k++;
+				continue;
 			}
+			break;
 		}
 	}
 	if (ranges.length > 0 && setScope) {

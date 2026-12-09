@@ -842,9 +842,17 @@ function scanCommandImpl(command, cwd, root, list, depth, inheritedRubyEnv = nul
 	const rubyEnvState = createShellRubyEnvState(inheritedRubyEnv);
 	const unwrapCd = (toks) => {
 		let k = 0;
+		const q = Array.isArray(toks.quoted) ? toks.quoted : null;
 		while (k < toks.length) {
-			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(String(toks[k] || ""))) { k++; continue; }
-			const h = path.basename(toks[k] || "").toLowerCase();
+			const rawTok = String(toks[k] || "");
+			if (!q?.[k] && (rawTok === "then" || rawTok === "else" || rawTok === "elif" || rawTok === "do" || rawTok === "!" || rawTok === "{" || rawTok === "}")) { k++; continue; }
+			if (!q?.[k] && rawTok === "time") {
+				k++;
+				while (k < toks.length && !q?.[k] && (toks[k] === "-p" || toks[k] === "--")) k++;
+				continue;
+			}
+			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rawTok)) { k++; continue; }
+			const h = path.basename(rawTok).toLowerCase();
 			if (h === "builtin") {
 				k++;
 				if (toks[k] === "--") k++;

@@ -278,6 +278,191 @@ function gateExtractRubyInterpolations(code, depth = 0) {
 	return found;
 }
 
+const GATE_JS_REGEX_ALLOW_PREV = new Set(["", "expr_op", "stmt_op", "arrow", "ctrl_close", "expr_kw", "expr_kw_nl", "stmt_kw"]);
+
+function gateSkipNestedJsTpl(src, tplStart, nestDepth) {
+	if (nestDepth > 16) return src.length;
+	let k = tplStart + 1;
+	while (k < src.length) {
+		if (src[k] === "\\" && k + 1 < src.length) { k += 2; continue; }
+		if (src[k] === "`") return k + 1;
+		if (src[k] === "$" && src[k + 1] === "{") {
+			k = gateScanJsTplExprEnd(src, k + 2, nestDepth + 1).end;
+			continue;
+		}
+		k++;
+	}
+	return src.length;
+}
+
+function gateScanJsTplExprEnd(src, exprStart, nestDepth) {
+	if (nestDepth > 16) return { exprEnd: src.length, closeIdx: -1, end: src.length };
+	let k = exprStart;
+	let bDepth = 1;
+	let prevTok = "expr_op";
+	const parenStack = [];
+	const braceStack = [];
+	const pendingExprBrace = [];
+	const ternaryStack = [];
+	let asyncWasExpr = false;
+	while (k < src.length && bDepth > 0) {
+		const ec = src[k];
+		if (ec === "\n" || ec === "\r") {
+			if (prevTok === "expr_kw_nl" || prevTok === "stmt_kw_nl") prevTok = "stmt_op";
+			asyncWasExpr = false;
+			k++;
+			continue;
+		}
+		if (/\s/.test(ec)) { k++; continue; }
+		if (ec === "/" && src[k + 1] === "/") {
+			while (k < src.length && src[k] !== "\n" && src[k] !== "\r") k++;
+			continue;
+		}
+		if (ec === "/" && src[k + 1] === "*") {
+			const endC = src.indexOf("*/", k + 2);
+			if (endC < 0) return { exprEnd: src.length, closeIdx: -1, end: src.length };
+			if (/[\n\r]/.test(src.slice(k + 2, endC))) {
+				if (prevTok === "expr_kw_nl" || prevTok === "stmt_kw_nl") prevTok = "stmt_op";
+				asyncWasExpr = false;
+			}
+			k = endC + 2;
+			continue;
+		}
+		if (ec === "/" && GATE_JS_REGEX_ALLOW_PREV.has(prevTok)) {
+			let rj = k + 1;
+			let inClass = false;
+			let closed = false;
+			while (rj < src.length && src[rj] !== "\n" && src[rj] !== "\r") {
+				if (src[rj] === "\\" && rj + 1 < src.length) { rj += 2; continue; }
+				if (src[rj] === "[") inClass = true;
+				else if (src[rj] === "]") inClass = false;
+				else if (src[rj] === "/" && !inClass) { closed = true; rj++; break; }
+				rj++;
+			}
+			if (closed) {
+				while (rj < src.length && /[A-Za-z]/.test(src[rj])) rj++;
+				k = rj;
+				prevTok = "val";
+				asyncWasExpr = false;
+				continue;
+			}
+		}
+		if (ec === "'" || ec === '"') {
+			const q = ec;
+			k++;
+			while (k < src.length) {
+				if (src[k] === "\\" && k + 1 < src.length) { k += 2; continue; }
+				if (src[k] === q) { k++; break; }
+				if (src[k] === "\n" || src[k] === "\r") break;
+				k++;
+			}
+			prevTok = "val";
+			asyncWasExpr = false;
+			continue;
+		}
+		if (ec === "`") {
+			k = gateSkipNestedJsTpl(src, k, nestDepth + 1);
+			prevTok = "val";
+			asyncWasExpr = false;
+			continue;
+		}
+		if (/[A-Za-z_$]/.test(ec)) {
+			let endW = k + 1;
+			while (endW < src.length && /[A-Za-z0-9_$]/.test(src[endW])) endW++;
+			const w = src.slice(k, endW);
+			const wasAsyncExpr = asyncWasExpr;
+			asyncWasExpr = false;
+			if (prevTok === ".") prevTok = "val";
+			else if (w === "async") {
+				asyncWasExpr = prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "expr_kw_nl" || prevTok === "arrow";
+				prevTok = "val";
+			} else if (w === "function") {
+				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "expr_kw_nl" || prevTok === "arrow" || wasAsyncExpr) {
+					pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "fn", sawParams: false });
+				}
+				prevTok = "val";
+			} else if (w === "class") {
+				if (prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "expr_kw_nl" || prevTok === "arrow") {
+					pendingExprBrace.push({ parenDepth: parenStack.length, braceDepth: braceStack.length, kind: "class", sawParams: true });
+				}
+				prevTok = "val";
+			} else if (w === "for") prevTok = "ctrl_for";
+			else if (w === "await" && prevTok === "ctrl_for") prevTok = "ctrl";
+			else if (/^(?:if|while|with)$/.test(w)) prevTok = "ctrl";
+			else if (/^(?:return|throw|yield)$/.test(w)) prevTok = "expr_kw_nl";
+			else if (/^(?:case|in|of|instanceof|extends|typeof|void|delete|await|new)$/.test(w)) prevTok = "expr_kw";
+			else if (/^(?:else|do|default)$/.test(w)) prevTok = "stmt_kw";
+			else if (/^(?:break|continue)$/.test(w)) prevTok = "stmt_kw_nl";
+			else prevTok = "val";
+			k = endW;
+			continue;
+		}
+		asyncWasExpr = false;
+		if (ec === "(") { parenStack.push(prevTok === "ctrl" || prevTok === "ctrl_for"); prevTok = "expr_op"; k++; continue; }
+		if (ec === ")") {
+			prevTok = parenStack.pop() ? "ctrl_close" : "val";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth > parenStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].parenDepth > parenStack.length) ternaryStack.pop();
+			const topFn = pendingExprBrace[pendingExprBrace.length - 1];
+			if (topFn && topFn.kind === "fn" && topFn.parenDepth === parenStack.length && topFn.braceDepth === braceStack.length) topFn.sawParams = true;
+			k++;
+			continue;
+		}
+		if (ec === "{") {
+			bDepth++;
+			const topHdr = pendingExprBrace[pendingExprBrace.length - 1];
+			const isPendingExprBody = Boolean(topHdr && topHdr.parenDepth === parenStack.length && topHdr.braceDepth === braceStack.length && (topHdr.kind === "class" || topHdr.sawParams));
+			if (isPendingExprBody) pendingExprBrace.pop();
+			braceStack.push(isPendingExprBody ? "expr_block" : ((prevTok === "expr_op" || prevTok === "expr_kw" || prevTok === "expr_kw_nl") ? "obj" : "block"));
+			prevTok = "stmt_op";
+			k++;
+			continue;
+		}
+		if (ec === "}") {
+			bDepth--;
+			if (bDepth === 0) return { exprEnd: k, closeIdx: k, end: k + 1 };
+			const closedBrace = braceStack.pop();
+			prevTok = (closedBrace === "obj" || closedBrace === "expr_block") ? "val" : "stmt_op";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth > braceStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].braceDepth > braceStack.length) ternaryStack.pop();
+			k++;
+			continue;
+		}
+		if (ec === ";") {
+			prevTok = "stmt_op";
+			while (pendingExprBrace.length && pendingExprBrace[pendingExprBrace.length - 1].parenDepth === parenStack.length && pendingExprBrace[pendingExprBrace.length - 1].braceDepth === braceStack.length) pendingExprBrace.pop();
+			while (ternaryStack.length && ternaryStack[ternaryStack.length - 1].parenDepth === parenStack.length && ternaryStack[ternaryStack.length - 1].braceDepth === braceStack.length) ternaryStack.pop();
+			k++;
+			continue;
+		}
+		if (ec === "=" && src[k + 1] === ">") { prevTok = "arrow"; k += 2; continue; }
+		if (ec === "." && src[k + 1] === "." && src[k + 2] === ".") { prevTok = "expr_op"; k += 3; continue; }
+		if (ec === ".") { prevTok = "."; k++; continue; }
+		if (ec === "?" && src[k + 1] === "?") { prevTok = "expr_op"; k += 2; continue; }
+		if (ec === "?" && src[k + 1] === "." && !/[0-9]/.test(src[k + 2] || "")) { prevTok = "."; k += 2; continue; }
+		if (ec === "?") { ternaryStack.push({ parenDepth: parenStack.length, braceDepth: braceStack.length }); prevTok = "expr_op"; k++; continue; }
+		if (ec === ":") {
+			while (ternaryStack.length && (ternaryStack[ternaryStack.length - 1].parenDepth > parenStack.length || ternaryStack[ternaryStack.length - 1].braceDepth > braceStack.length)) ternaryStack.pop();
+			const topTern = ternaryStack[ternaryStack.length - 1];
+			if (topTern && topTern.parenDepth === parenStack.length && topTern.braceDepth === braceStack.length) {
+				ternaryStack.pop();
+				prevTok = "expr_op";
+			} else if (braceStack[braceStack.length - 1] === "obj") {
+				prevTok = "expr_op";
+			} else {
+				prevTok = "stmt_op";
+			}
+			k++;
+			continue;
+		}
+		if ((ec === "+" || ec === "-") && src[k + 1] === ec) { prevTok = ec === "+" ? "++" : "--"; k += 2; continue; }
+		if (/[=[,!|&+\-*%^~<>\/]/.test(ec)) { prevTok = "expr_op"; k++; continue; }
+		prevTok = "val";
+		k++;
+	}
+	return { exprEnd: k, closeIdx: -1, end: k };
+}
+
 function gateCodeTokens(code, language = "", depth = 0) {
 	if (depth > 16) return { tokens: [], clean: String(code || ""), failed: true };
 	const tokens = [];
@@ -285,13 +470,31 @@ function gateCodeTokens(code, language = "", depth = 0) {
 	const js = /^(?:node(?:\d+(?:\.\d+)*)?|nodejs|bun|deno|tsx|ts-node(?:-esm)?)(?:\.exe)?$/i.test(language);
 	const isRubyLang = /^ruby(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(language);
 	const isPerlLang = /^perl(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(language);
+	let jsPrevTok = "";
+	const jsParenStack = [];
+	const jsBraceStack = [];
+	const jsPendingExprBrace = [];
+	const jsTernaryStack = [];
+	let jsAsyncWasExpr = false;
 	for (let i = 0; i < code.length;) {
 		const start = i, c = code[i], next = code[i + 1];
-		if (/\s/.test(c)) { clean += c; i++; continue; }
+		if (/\s/.test(c)) {
+			if (js && (c === "\n" || c === "\r")) {
+				if (jsPrevTok === "expr_kw_nl" || jsPrevTok === "stmt_kw_nl") jsPrevTok = "stmt_op";
+				jsAsyncWasExpr = false;
+			}
+			clean += c; i++; continue;
+		}
 		if ((js && c === "/" && (next === "/" || next === "*")) || (!js && c === "#")) {
 			if (c === "/" && next === "*") {
 				const end = code.indexOf("*/", i + 2);
-				if (end < 0) { failed = true; i = code.length; } else i = end + 2;
+				if (end < 0) { failed = true; i = code.length; } else {
+					if (js && /[\n\r]/.test(code.slice(i + 2, end))) {
+						if (jsPrevTok === "expr_kw_nl" || jsPrevTok === "stmt_kw_nl") jsPrevTok = "stmt_op";
+						jsAsyncWasExpr = false;
+					}
+					i = end + 2;
+				}
 			} else { while (i < code.length && code[i] !== "\n") i++; }
 			clean += code.slice(start, i).replace(/[^\n]/g, " "); continue;
 		}
@@ -315,10 +518,13 @@ function gateCodeTokens(code, language = "", depth = 0) {
 				continue;
 			}
 		}
-		if ((js || isRubyLang || isPerlLang) && c === "/" && next !== "=" && (!isRubyLang || (next !== " " && next !== "\t"))) {
+		if ((js || isRubyLang || isPerlLang) && c === "/" && (js || next !== "=") && (!isRubyLang || (next !== " " && next !== "\t"))) {
 			const prev = tokens[tokens.length - 1];
 			const allowRbRegex = isRubyLang && (start === 0 || !/[A-Za-z0-9_$\)\]]/.test(code[start - 1]));
-			if (allowRbRegex || !prev || !(prev.type === "identifier" || prev.type === "number" || prev.type === "string" || prev.type === "regex" || [")", "]", "}"].includes(prev.value))) {
+			const allowRegex = js
+				? GATE_JS_REGEX_ALLOW_PREV.has(jsPrevTok)
+				: (allowRbRegex || !prev || !(prev.type === "identifier" || prev.type === "number" || prev.type === "string" || prev.type === "regex" || [")", "]", "}"].includes(prev.value)));
+			if (allowRegex) {
 				let j = i + 1, inClass = false, closed = false;
 				while (j < code.length && code[j] !== "\n" && code[j] !== "\r") {
 					if (code[j] === "\\") { j += 2; continue; }
@@ -330,7 +536,10 @@ function gateCodeTokens(code, language = "", depth = 0) {
 				if (closed) {
 					while (/[A-Za-z]/.test(code[j] || "")) j++;
 					i = j; tokens.push({ type: "regex", value: code.slice(start, i) });
-					clean += code.slice(start, i).replace(/[^\n]/g, " "); continue;
+					clean += code.slice(start, i).replace(/[^\n]/g, " ");
+					jsPrevTok = "val";
+					jsAsyncWasExpr = false;
+					continue;
 				}
 			}
 		}
@@ -504,96 +713,6 @@ function gateCodeTokens(code, language = "", depth = 0) {
 					tokens.push({ type: "string", value: s });
 					clean += s;
 				};
-				const skipNestedJsTpl = (tplStart, nestDepth) => {
-					if (nestDepth > 16) return code.length;
-					let k = tplStart + 1;
-					while (k < code.length) {
-						if (code[k] === "\\" && k + 1 < code.length) { k += 2; continue; }
-						if (code[k] === "`") return k + 1;
-						if (code[k] === "$" && code[k + 1] === "{") {
-							k = scanJsTplExprEnd(k + 2, nestDepth + 1).end;
-							continue;
-						}
-						k++;
-					}
-					return code.length;
-				};
-				const scanJsTplExprEnd = (exprStart, nestDepth) => {
-					if (nestDepth > 16) return { exprEnd: code.length, closeIdx: -1, end: code.length };
-					let k = exprStart;
-					let bDepth = 1;
-					let prevTok = "op";
-					while (k < code.length && bDepth > 0) {
-						const ec = code[k];
-						if (/\s/.test(ec)) { k++; continue; }
-						if (ec === "/" && code[k + 1] === "/") {
-							while (k < code.length && code[k] !== "\n" && code[k] !== "\r") k++;
-							continue;
-						}
-						if (ec === "/" && code[k + 1] === "*") {
-							const endC = code.indexOf("*/", k + 2);
-							k = endC < 0 ? code.length : endC + 2;
-							continue;
-						}
-						if (ec === "/" && code[k + 1] !== "=" && (prevTok === "op" || prevTok === "kw")) {
-							let rj = k + 1;
-							let inClass = false;
-							let closed = false;
-							while (rj < code.length && code[rj] !== "\n" && code[rj] !== "\r") {
-								if (code[rj] === "\\" && rj + 1 < code.length) { rj += 2; continue; }
-								if (code[rj] === "[") inClass = true;
-								else if (code[rj] === "]") inClass = false;
-								else if (code[rj] === "/" && !inClass) { closed = true; rj++; break; }
-								rj++;
-							}
-							if (closed) {
-								while (rj < code.length && /[A-Za-z]/.test(code[rj])) rj++;
-								k = rj;
-								prevTok = "val";
-								continue;
-							}
-						}
-						if (ec === "'" || ec === '"') {
-							const q = ec;
-							k++;
-							while (k < code.length) {
-								if (code[k] === "\\" && k + 1 < code.length) { k += 2; continue; }
-								if (code[k] === q) { k++; break; }
-								if (code[k] === "\n" || code[k] === "\r") break;
-								k++;
-							}
-							prevTok = "val";
-							continue;
-						}
-						if (ec === "`") {
-							k = skipNestedJsTpl(k, nestDepth + 1);
-							prevTok = "val";
-							continue;
-						}
-						if (ec === "{") { bDepth++; prevTok = "op"; k++; continue; }
-						if (ec === "}") {
-							bDepth--;
-							if (bDepth === 0) return { exprEnd: k, closeIdx: k, end: k + 1 };
-							prevTok = "val";
-							k++;
-							continue;
-						}
-						if (/[A-Za-z_$]/.test(ec)) {
-							let endW = k + 1;
-							while (endW < code.length && /[A-Za-z0-9_$]/.test(code[endW])) endW++;
-							const w = code.slice(k, endW);
-							prevTok = (prevTok !== "." && /^(?:return|throw|case|in|of|instanceof|extends|typeof|void|delete|yield|await|new|else|do|default)$/.test(w)) ? "kw" : "val";
-							k = endW;
-							continue;
-						}
-						if (ec === "." && code[k + 1] === "." && code[k + 2] === ".") { prevTok = "op"; k += 3; continue; }
-						if (ec === ".") { prevTok = "."; k++; continue; }
-						if (/[([,:;!?=+\-*%^~<>|&\/]/.test(ec)) { prevTok = "op"; k++; continue; }
-						prevTok = "val";
-						k++;
-					}
-					return { exprEnd: k, closeIdx: -1, end: k };
-				};
 				let segStart = start;
 				let j = start + 1;
 				let closed = false;
@@ -607,7 +726,7 @@ function gateCodeTokens(code, language = "", depth = 0) {
 					}
 					if (code[j] === "$" && code[j + 1] === "{") {
 						emitLit(code.slice(segStart, j + 2));
-						const b = scanJsTplExprEnd(j + 2, depth + 1);
+						const b = gateScanJsTplExprEnd(code, j + 2, depth + 1);
 						const sub = gateCodeTokens(code.slice(j + 2, b.exprEnd), language, depth + 1);
 						for (const st of sub.tokens) tokens.push(st);
 						clean += sub.clean;
@@ -629,6 +748,8 @@ function gateCodeTokens(code, language = "", depth = 0) {
 					failed = true;
 				}
 				i = j;
+				jsPrevTok = "val";
+				jsAsyncWasExpr = false;
 				continue;
 			}
 			const delimiter = triple ? c.repeat(3) : c;
@@ -641,17 +762,100 @@ function gateCodeTokens(code, language = "", depth = 0) {
 				i++;
 			}
 			if (!closed) failed = true;
-			const value = code.slice(start, i); tokens.push({ type: "string", value }); clean += value; continue;
+			const value = code.slice(start, i); tokens.push({ type: "string", value }); clean += value;
+			jsPrevTok = "val";
+			jsAsyncWasExpr = false;
+			continue;
 		}
 		if (/[A-Za-z_$]/.test(c)) {
 			i++; while (i < code.length && /[\w$]/.test(code[i])) i++;
-			const value = code.slice(start, i); tokens.push({ type: "identifier", value }); clean += value; continue;
+			const value = code.slice(start, i); tokens.push({ type: "identifier", value }); clean += value;
+			if (js) {
+				const wasAsyncExpr = jsAsyncWasExpr;
+				jsAsyncWasExpr = false;
+				if (jsPrevTok === ".") jsPrevTok = "val";
+				else if (value === "async") {
+					jsAsyncWasExpr = jsPrevTok === "expr_op" || jsPrevTok === "expr_kw" || jsPrevTok === "expr_kw_nl" || jsPrevTok === "arrow";
+					jsPrevTok = "val";
+				} else if (value === "function") {
+					if (jsPrevTok === "expr_op" || jsPrevTok === "expr_kw" || jsPrevTok === "expr_kw_nl" || jsPrevTok === "arrow" || wasAsyncExpr) {
+						jsPendingExprBrace.push({ parenDepth: jsParenStack.length, braceDepth: jsBraceStack.length, kind: "fn", sawParams: false });
+					}
+					jsPrevTok = "val";
+				} else if (value === "class") {
+					if (jsPrevTok === "expr_op" || jsPrevTok === "expr_kw" || jsPrevTok === "expr_kw_nl" || jsPrevTok === "arrow") {
+						jsPendingExprBrace.push({ parenDepth: jsParenStack.length, braceDepth: jsBraceStack.length, kind: "class", sawParams: true });
+					}
+					jsPrevTok = "val";
+				} else if (value === "for") jsPrevTok = "ctrl_for";
+				else if (value === "await" && jsPrevTok === "ctrl_for") jsPrevTok = "ctrl";
+				else if (/^(?:if|while|with)$/.test(value)) jsPrevTok = "ctrl";
+				else if (/^(?:return|throw|yield)$/.test(value)) jsPrevTok = "expr_kw_nl";
+				else if (/^(?:case|in|of|instanceof|extends|typeof|void|delete|await|new)$/.test(value)) jsPrevTok = "expr_kw";
+				else if (/^(?:else|do|default)$/.test(value)) jsPrevTok = "stmt_kw";
+				else if (/^(?:break|continue)$/.test(value)) jsPrevTok = "stmt_kw_nl";
+				else jsPrevTok = "val";
+			}
+			continue;
 		}
 		if (/[0-9]/.test(c)) {
 			i++; while (i < code.length && /[\w.]/.test(code[i])) i++;
-			const value = code.slice(start, i); tokens.push({ type: "number", value }); clean += value; continue;
+			const value = code.slice(start, i); tokens.push({ type: "number", value }); clean += value;
+			jsPrevTok = "val";
+			jsAsyncWasExpr = false;
+			continue;
 		}
 		i++; tokens.push({ type: "punctuation", value: c }); clean += c;
+		if (js) {
+			jsAsyncWasExpr = false;
+			if (c === "(") { jsParenStack.push(jsPrevTok === "ctrl" || jsPrevTok === "ctrl_for"); jsPrevTok = "expr_op"; }
+			else if (c === ")") {
+				jsPrevTok = jsParenStack.pop() ? "ctrl_close" : "val";
+				while (jsPendingExprBrace.length && jsPendingExprBrace[jsPendingExprBrace.length - 1].parenDepth > jsParenStack.length) jsPendingExprBrace.pop();
+				while (jsTernaryStack.length && jsTernaryStack[jsTernaryStack.length - 1].parenDepth > jsParenStack.length) jsTernaryStack.pop();
+				const topFn = jsPendingExprBrace[jsPendingExprBrace.length - 1];
+				if (topFn && topFn.kind === "fn" && topFn.parenDepth === jsParenStack.length && topFn.braceDepth === jsBraceStack.length) topFn.sawParams = true;
+			}
+			else if (c === "{") {
+				const topHdr = jsPendingExprBrace[jsPendingExprBrace.length - 1];
+				const isPendingExprBody = Boolean(topHdr && topHdr.parenDepth === jsParenStack.length && topHdr.braceDepth === jsBraceStack.length && (topHdr.kind === "class" || topHdr.sawParams));
+				if (isPendingExprBody) jsPendingExprBrace.pop();
+				jsBraceStack.push(isPendingExprBody ? "expr_block" : ((jsPrevTok === "expr_op" || jsPrevTok === "expr_kw" || jsPrevTok === "expr_kw_nl") ? "obj" : "block"));
+				jsPrevTok = "stmt_op";
+			}
+			else if (c === "}") {
+				const closedBrace = jsBraceStack.pop();
+				jsPrevTok = (closedBrace === "obj" || closedBrace === "expr_block") ? "val" : "stmt_op";
+				while (jsPendingExprBrace.length && jsPendingExprBrace[jsPendingExprBrace.length - 1].braceDepth > jsBraceStack.length) jsPendingExprBrace.pop();
+				while (jsTernaryStack.length && jsTernaryStack[jsTernaryStack.length - 1].braceDepth > jsBraceStack.length) jsTernaryStack.pop();
+			}
+			else if (c === ";") {
+				jsPrevTok = "stmt_op";
+				while (jsPendingExprBrace.length && jsPendingExprBrace[jsPendingExprBrace.length - 1].parenDepth === jsParenStack.length && jsPendingExprBrace[jsPendingExprBrace.length - 1].braceDepth === jsBraceStack.length) jsPendingExprBrace.pop();
+				while (jsTernaryStack.length && jsTernaryStack[jsTernaryStack.length - 1].parenDepth === jsParenStack.length && jsTernaryStack[jsTernaryStack.length - 1].braceDepth === jsBraceStack.length) jsTernaryStack.pop();
+			}
+			else if (c === ">" && start > 0 && code[start - 1] === "=") { jsPrevTok = "arrow"; }
+			else if (c === "." && start >= 2 && code[start - 1] === "." && code[start - 2] === ".") { jsPrevTok = "expr_op"; }
+			else if (c === ".") { jsPrevTok = "."; }
+			else if (c === "?" && (next === "?" || (start > 0 && code[start - 1] === "?"))) { jsPrevTok = "expr_op"; }
+			else if (c === "?" && next === "." && !/[0-9]/.test(code[start + 2] || "")) { jsPrevTok = "."; }
+			else if (c === "?") { jsTernaryStack.push({ parenDepth: jsParenStack.length, braceDepth: jsBraceStack.length }); jsPrevTok = "expr_op"; }
+			else if (c === ":") {
+				while (jsTernaryStack.length && (jsTernaryStack[jsTernaryStack.length - 1].parenDepth > jsParenStack.length || jsTernaryStack[jsTernaryStack.length - 1].braceDepth > jsBraceStack.length)) jsTernaryStack.pop();
+				const topTern = jsTernaryStack[jsTernaryStack.length - 1];
+				if (topTern && topTern.parenDepth === jsParenStack.length && topTern.braceDepth === jsBraceStack.length) {
+					jsTernaryStack.pop();
+					jsPrevTok = "expr_op";
+				} else if (jsBraceStack[jsBraceStack.length - 1] === "obj") {
+					jsPrevTok = "expr_op";
+				} else {
+					jsPrevTok = "stmt_op";
+				}
+			}
+			else if ((c === "+" || c === "-") && start > 0 && code[start - 1] === c) { jsPrevTok = c === "+" ? "++" : "--"; }
+			else if (/[=[,!|&+\-*%^~<>\/]/.test(c)) { jsPrevTok = "expr_op"; }
+			else { jsPrevTok = "val"; }
+		}
 	}
 	return { tokens, clean, failed };
 }
@@ -709,24 +913,7 @@ function gateFoldLiterals(code, state = {}, language = "") {
 						if (src[pos] === "\\" && pos + 1 < src.length) { pos += 2; continue; }
 						if (src[pos] === "`") { pos++; closed = true; break; }
 						if (src[pos] === "$" && src[pos + 1] === "{") {
-							pos += 2;
-							let bd = 1;
-							while (pos < src.length && bd > 0) {
-								const ec = src[pos];
-								if (ec === "'" || ec === '"') {
-									const eq = ec;
-									pos++;
-									while (pos < src.length) {
-										if (src[pos] === "\\" && pos + 1 < src.length) { pos += 2; continue; }
-										if (src[pos] === eq) { pos++; break; }
-										pos++;
-									}
-									continue;
-								}
-								if (ec === "{") bd++;
-								else if (ec === "}") bd--;
-								pos++;
-							}
+							pos = gateScanJsTplExprEnd(src, pos + 2, 0).end;
 							continue;
 						}
 						pos++;

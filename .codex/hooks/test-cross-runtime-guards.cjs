@@ -11428,6 +11428,183 @@ async function main() {
 																							assert.ok(r71Art.uncommittedArtifact(cmd, { cwd: r71ArtDir })?.reason, `71g [H3/L2] bash-artifact must peel runner: ${cmd}`);
 																						}
 																					}
+
+																					// ── Round 72 Independent Audit regression tests (72a–72g) ──
+																					// 72a. [R72 CRITICAL-1] JS ASI newline (return\n{...}, return\nfunction..., yield\n{...}) regex-vs-division desync
+																					{
+																						const r72Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r72Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r72Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						const r72Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r72Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+
+																						for (const [label, prefix] of [
+																							["return-nl-block", `function g() { return\n{ a: 1 } /"/;`],
+																							["return-nl-fn", `function g() { return\nfunction f() {} /"/;`],
+																							["yield-nl-block", `function* g() { yield\n{ a: 1 } /"/;`],
+																						]) {
+																							const writeCode = `${prefix} require("fs").writeFileSync("src/app.js", "pwn"); } // "`;
+																							const writeCmd = `node -e '${writeCode}'`;
+																							assert.ok(r54Lwg.extractShellTargets(writeCmd, r55Dir).some((t) => String(t.path || "").endsWith("src/app.js")), `72a [C1] lead-write-guard must handle ${label}`);
+																							const wt = r54Prwt.extractWriteTargets({ isShell: true, toolInput: { command: writeCmd }, cwd: r55Dir });
+																							assert.ok(wt.targets.some((t) => String(t.path || "").endsWith("src/app.js")) || wt.unresolvedMutation, `72a [C1] plan-review-write-targets must handle ${label}`);
+
+																							const rmCode = `${prefix} require("child_process").execSync("rm -rf /"); } // "`;
+																							assert.ok(r72Ext.catastrophicDelete(`node -e '${rmCode}'`, { cwd: r55Dir }), `72a [C1] bash-external must handle ${label}`);
+
+																							const gitCode = `${prefix} require("child_process").execSync("git push --force origin main"); } // "`;
+																							assert.ok(r72Git.gitPush(`node -e '${gitCode}'`, { cwd: r55Dir }), `72a [C1] bash-git must handle ${label}`);
+																							assert.ok(r72Ri.gitInvocations(`node -e '${gitCode}'`, r55Dir).some((inv) => inv.subcommand === "push"), `72a [C1] remote-identity must handle ${label}`);
+
+																							const agyCode = `${prefix} require("child_process").execSync("agy -p hi"); } // "`;
+																							assert.ok(r72Ea.spawnedCommands(agyCode, false, r55Dir, false).some((s) => s.includes("agy")), `72a [C1] effective-argv must handle ${label}`);
+
+																							const cfCode = `${prefix} fetch("https://api.cloudflare.com/client/v4/accounts/1/workers/scripts/app", { method: "PUT", headers: { Authorization: "Bearer " + process.env["CLOUDFLARE_API_TOKEN"] } }); } // "`;
+																							assert.ok(r72Dcc.classifyProdMutations(`node -e '${cfCode}'`, r55Dir).length > 0, `72a [C1] deploy-command-classifier must handle ${label}`);
+																						}
+																					}
+
+																					// 72b. [R72 CRITICAL-2] deploy-command-classifier JS gateCodeTokens outer regex-vs-division & foldTemplates ${...} desync
+																					{
+																						const r72Dcc = require(path.join(ROOT, ".claude/hooks/lib/deploy-command-classifier.js"));
+																						const cfCall = `fetch("https://api.cloudflare.com/client/v4/accounts/1/workers/scripts/app", { method: "PUT", headers: { Authorization: "Bearer " + process.env["CLOUDFLARE_API_TOKEN"] } })`;
+																						for (const [label, code] of [
+																							["outer-return-regex", `function f() { return /"/; }; ${cfCall}; const x = "\\""`],
+																							["outer-if-close-regex", `if (a) /"/; ${cfCall}; const x = "\\""`],
+																							["outer-block-close-regex", `{ a: 1 } /"/; ${cfCall}; const x = "\\""`],
+																							["foldTemplates-nested-tpl", "const s = `${`}`}`; " + cfCall + "; const msg = `done`"],
+																							["scanJsTplExprEnd-if-regex", "const s = `${(() => { if (a) /}/; return 1; })()}`; " + cfCall + "; const msg = `done`"],
+																							["scanJsTplExprEnd-block-regex", "const s = `${(() => { { a: 1 } /}/; return 1; })()}`; " + cfCall + "; const msg = `done`"],
+																						]) {
+																							assert.ok(
+																								r72Dcc.classifyProdMutations(`node -e '${code}'`, r55Dir).length > 0,
+																								`72b [C2] deploy-command-classifier must detect prod mutation (${label})`,
+																							);
+																						}
+																					}
+
+																					// 72c. [R72 CRITICAL-3] Compound isolation scope leaks (echo fi, echo }, ! { ... } | cat, time { ... } | cat) & unwrapCd skipping then/else/do/{
+																					{
+																						const r72Ext = require(path.join(ROOT, ".agents/hooks/policies/bash-external.cjs"));
+																						const r72Pp = require(path.join(ROOT, ".agents/hooks/policies/protected-paths.js"));
+																						const r72Git = require(path.join(ROOT, ".agents/hooks/policies/bash-git.cjs"));
+																						const r72Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						const r72Ea = require(path.join(ROOT, ".claude/hooks/lib/effective-argv.js"));
+																						const r72Scg = require(path.join(ROOT, ".codex/hooks/session-contract-gate.cjs"));
+
+																						for (const extCmd of [
+																							"cd / && if true; then echo fi; cd /tmp; fi | cat && rm -rf .",
+																							"cd / && { echo }; cd /tmp; } | cat && rm -rf .",
+																							"cd / && ! { cd /tmp; } | cat && rm -rf .",
+																							"cd / && time { cd /tmp; } | cat && rm -rf .",
+																							"cd / && time -p { cd /tmp; } | cat && rm -rf .",
+																							"if true; then cd /; fi && rm -rf .",
+																							"for x in 1; do cd /; done && rm -rf .",
+																							"{ cd /; } && rm -rf .",
+																						]) {
+																							assert.ok(r72Ext.catastrophicDelete(extCmd, { cwd: r55Dir }), `72c [C3] bash-external must block: ${extCmd}`);
+																						}
+
+																						const r72PpRepo = fs.mkdtempSync(path.join(tmpBase, "r72-c3-pp-"));
+																						const r72PpOther = fs.mkdtempSync(path.join(tmpBase, "r72-c3-other-"));
+																						fs.mkdirSync(path.join(r72PpRepo, ".git"), { recursive: true });
+																						fs.mkdirSync(path.join(r72PpRepo, "docs"), { recursive: true });
+																						fs.writeFileSync(path.join(r72PpRepo, "docs", "secret.txt"), "top-secret\n");
+																						for (const [ppCwd, ppCmd] of [
+																							[r72PpRepo, `if true; then echo fi; cd ${r72PpOther}; fi | cat && cat docs/secret.txt`],
+																							[r72PpRepo, `{ echo }; cd ${r72PpOther}; } | cat && cat docs/secret.txt`],
+																							[r72PpRepo, `! { cd ${r72PpOther}; } | cat && cat docs/secret.txt`],
+																							[r72PpRepo, `time { cd ${r72PpOther}; } | cat && cat docs/secret.txt`],
+																							[r72PpRepo, `if true; then cd docs; fi && cat secret.txt`],
+																							[r72PpRepo, `for x in 1; do cd docs; done && cat secret.txt`],
+																							[r72PpRepo, `{ cd docs; } && cat secret.txt`],
+																						]) {
+																							assert.ok(r72Pp.commandPath(ppCmd, { cwd: ppCwd, root: r72PpRepo, protectedPaths: ["docs/secret.txt"] }), `72c [C3] protected-paths must block: ${ppCmd}`);
+																						}
+
+																						for (const [label, scgCmd] of [
+																							["echo-fi-pipe", "if true; then echo fi; cd /tmp; fi | cat && touch .agents/x.json"],
+																							["echo-brace-pipe", "{ echo }; cd /tmp; } | cat && touch .agents/x.json"],
+																							["bang-brace-pipe", "! { cd /tmp; } | cat && touch .agents/x.json"],
+																							["time-brace-pipe", "time { cd /tmp; } | cat && touch .agents/x.json"],
+																						]) {
+																							const dec = r72Scg.decide(
+																								{ cwd: ws, session_id: `ses-r72-c3-${label}`, tool_name: "Bash", tool_input: { command: scgCmd } },
+																								env,
+																								unboundDepsR20,
+																							);
+																							assert.strictEqual(dec?.decision, "block", `72c [C3] session-contract-gate must block (${label}): ${scgCmd}`);
+																						}
+
+																						for (const eaCmd of [
+																							"if true; then echo fi; cd /tmp; fi | cat && touch src/app.js",
+																							"{ echo }; cd /tmp; } | cat && touch src/app.js",
+																							"! { cd /tmp; } | cat && touch src/app.js",
+																							"time { cd /tmp; } | cat && touch src/app.js",
+																						]) {
+																							const touchCmd = r72Ea.effectiveCommands(eaCmd, r55Dir).find((c) => c.argv && c.argv[0] === "touch");
+																							assert.strictEqual(touchCmd?.dir, r55Dir, `72c [C3] effective-argv compound isolation must not leak for: ${eaCmd}`);
+																						}
+
+																						assert.strictEqual(r72Ri.gitInvocations("if true; then echo fi; cd /tmp; fi | cat && git push origin main", r55Dir)[0]?.chdir, null, "72c [C3] remote-identity echo fi must not break if..fi isolation");
+																						assert.strictEqual(r72Ri.gitInvocations("{ echo }; cd /tmp; } | cat && git push origin main", r55Dir)[0]?.chdir, null, "72c [C3] remote-identity echo } must not break brace isolation");
+																						assert.strictEqual(r72Ri.gitInvocations("! { cd /tmp; } | cat && git push origin main", r55Dir)[0]?.chdir, null, "72c [C3] remote-identity ! { ... } | cat must isolate");
+																						assert.strictEqual(r72Ri.gitInvocations("time { cd /tmp; } | cat && git push origin main", r55Dir)[0]?.chdir, null, "72c [C3] remote-identity time { ... } | cat must isolate");
+																						assert.strictEqual(r72Ri.gitInvocations("{ cd projects/naia-comm; } && git push --force origin main", r55Dir)[0]?.chdir, "projects/naia-comm", "72c [C3] remote-identity { cd ...; } && must track chdir");
+																						assert.strictEqual(r72Ri.gitInvocations("if true; then cd projects/naia-comm; fi && git push --force origin main", r55Dir)[0]?.chdir, "projects/naia-comm", "72c [C3] remote-identity if..then cd must track chdir");
+																						assert.strictEqual(r72Ri.gitInvocations("for x in 1; do cd projects/naia-comm; done && git push --force origin main", r55Dir)[0]?.chdir, "projects/naia-comm", "72c [C3] remote-identity for..do cd must track chdir");
+																						assert.ok(r72Git.gitPush("{ cd /tmp; } && git push --force origin main", { cwd: r55Dir }), "72c [C3] bash-git must catch force push after { cd ...; }");
+																					}
+
+																					// 72d. [R72 HIGH-1] remote-identity shellClausesDetailed must NOT split on & inside 2>&1 / >&1 / <&0 / &>
+																					{
+																						const r72Ri = require(path.join(ROOT, ".agents/hooks/core/remote-identity.js"));
+																						assert.strictEqual(
+																							r72Ri.gitInvocations("cd projects/naia-comm >/dev/null 2>&1 && git push --force origin main", r55Dir)[0]?.chdir,
+																							"projects/naia-comm",
+																							"72d [H1] remote-identity must not split on & in 2>&1",
+																						);
+																						assert.strictEqual(
+																							r72Ri.gitInvocations("cd projects/naia-comm &>/dev/null && git push --force origin main", r55Dir)[0]?.chdir,
+																							"projects/naia-comm",
+																							"72d [H1] remote-identity must not split on & in &>",
+																						);
+																					}
+
+																					// 72e. [R72 HIGH-2] bash-artifact-scripts.cjs outer runner token normalization (.exe/.cmd/.bat)
+																					{
+																						const r72Art = require(path.join(ROOT, ".agents/hooks/policies/bash-artifact.cjs"));
+																						const r72ArtDir = fs.mkdtempSync(path.join(tmpBase, "r72-h2-art-"));
+																						spawnSync("git", ["init", "-q"], { cwd: r72ArtDir });
+																						const evilPy72 = path.join(r72ArtDir, "evil.py");
+																						fs.writeFileSync(evilPy72, "print('hi')\n");
+																						for (const cmd of [
+																							`uv.exe run python3 ${evilPy72} out.nva`,
+																							`npx.cmd --yes python3 ${evilPy72} out.nva`,
+																							`pnpm.cmd exec python3 ${evilPy72} out.nva`,
+																						]) {
+																							assert.ok(r72Art.uncommittedArtifact(cmd, { cwd: r72ArtDir })?.reason, `72e [H2] bash-artifact must normalize outer runner token: ${cmd}`);
+																						}
+																					}
+
+																					// 72f. [R72 MEDIUM-1] pipe-payload-helpers extractQuotedStringLiterals Python triple-quoted strings
+																					{
+																						const r72Pph = require(path.join(ROOT, ".agents/hooks/core/pipe-payload-helpers.cjs"));
+																						const lits1 = r72Pph.extractQuotedStringLiterals("doc = '''it's'''; import os; os.system('rm -rf /')");
+																						assert.ok(lits1.includes("rm -rf /"), `72f [M1] extractQuotedStringLiterals must handle '''...''' (got: ${JSON.stringify(lits1)})`);
+																						const lits2 = r72Pph.extractQuotedStringLiterals('doc = """a"b"""; import os; os.system("rm -rf /")');
+																						assert.ok(lits2.includes("rm -rf /"), `72f [M1] extractQuotedStringLiterals must handle """...""" (got: ${JSON.stringify(lits2)})`);
+																					}
+
+																					// 72g. [R72 LOW-1] Fallback JS regex keyword lists include instanceof|extends
+																					{
+																						const lwgSrc = fs.readFileSync(path.join(ROOT, ".claude/hooks/lead-write-guard.js"), "utf8");
+																						const prwtSrc = fs.readFileSync(path.join(ROOT, ".claude/hooks/lib/plan-review-write-targets.js"), "utf8");
+																						for (const [name, src] of [["lead-write-guard.js", lwgSrc], ["plan-review-write-targets.js", prwtSrc]]) {
+																							assert.ok(src.includes("return|case|throw|in|of|instanceof|extends|typeof|void|delete|yield|await|new|else|do|default)"), `72g [L1] ${name} kwMatch must include instanceof|extends`);
+																							assert.ok(src.includes("return|case|throw|in|of|instanceof|extends|typeof|void|delete|yield|await|new|else|do|default|break|continue)"), `72g [L1] ${name} prevKw must include instanceof|extends`);
+																						}
+																					}
 																				}
 																			}
 																		}
