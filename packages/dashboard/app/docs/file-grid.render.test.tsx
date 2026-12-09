@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { FileView } from "./FileView.tsx"
+import { FileView, isHtmlFilePath } from "./FileView.tsx"
 import { FolderGrid } from "./FolderGrid.tsx"
 import {
   MSG_FORBIDDEN,
@@ -98,6 +98,32 @@ describe("FileView 렌더 시험 (SP-03)", () => {
     )
     assert.ok(html.includes(MSG_UNSUPPORTED_PREVIEW))
     assert.ok(html.includes("내려받기"))
+  })
+
+  it("HTML 파일 보기: 완전 격리 샌드박스 iframe(sandbox=\"\") 미리보기와 소스 보기 토글을 렌더한다", () => {
+    assert.equal(isHtmlFilePath("brochure.html"), true)
+    assert.equal(isHtmlFilePath("slides/deck.HTM?v=1#top"), true)
+    assert.equal(isHtmlFilePath("archive.zip"), false)
+    assert.equal(isHtmlFilePath("notes.md"), false)
+
+    const html = renderToStaticMarkup(
+      <FileView
+        sourceId="adk"
+        sourceTitle="ADK 문서"
+        path="business/brochure.html"
+        tab="common"
+        size={2048}
+        kind="other"
+        textContent="<!doctype html><html><body><h1>Hello</h1><script>alert(1)</script></body></html>"
+      />,
+    )
+    assert.ok(html.includes('data-testid="html-viewer"'))
+    assert.ok(html.includes('data-testid="html-preview-iframe"'))
+    assert.ok(html.includes('sandbox=""'))
+    assert.ok(html.includes('referrerPolicy="no-referrer"') || html.includes('referrerpolicy="no-referrer"'))
+    assert.ok(html.includes('data-testid="html-mode-preview"'))
+    assert.ok(html.includes('data-testid="html-mode-source"'))
+    assert.ok(!html.includes(MSG_UNSUPPORTED_PREVIEW))
   })
 })
 

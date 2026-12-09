@@ -163,4 +163,19 @@ describe("문서 트리 접기·펴기 렌더 및 상태 (docs.treeCollapsed)", 
     assert.ok(html.includes('data-testid="doc-body-shell"'))
     assert.ok(html.includes('data-testid="notes-resizer"'))
   })
+
+  it("문서목록·메모 가로 크기: 명시 storage가 있으면 저장값을 복원하고, 없으면 SSR 기본값(288px)으로 결정적 렌더한다", () => {
+    const htmlDefault = renderGrid()
+    assert.ok(htmlDefault.includes("--tree-width:288px"))
+
+    const fakeStorage = {
+      getItem(key: string) {
+        if (key === "docs.treeWidth") return "440"
+        return null
+      },
+      setItem() {},
+    }
+    const htmlStored = renderGrid({ storage: fakeStorage })
+    assert.ok(htmlStored.includes("--tree-width:440px"))
+  })
 })
