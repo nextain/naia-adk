@@ -26,6 +26,7 @@ only; the script is the same on every server.
 | `delivery.command` | Instance command that puts one wake file in front of a role (`{role}`, `{file}`). |
 | `delivery.workHeader` | Set to `true` to prepend the role's work ledger summary to a private delivery copy. Defaults to `false`. |
 | `delivery.busy_probe` | Optional command array with `{role}` and `{pane}` placeholders. At the start of a role's delivery attempts it may report `busy` or `idle` on stdout. The delivery summary records `true`, `false`, or `null` when the probe fails, times out after five seconds, or returns another value. Delivery proceeds in each case. |
+| `delivery.batch` | Boolean, defaults to `false`. When `true`, wakes that have piled up for a role are combined into one input. If the combined delivery fails, the next round delivers them one by one. |
 | `delivery.retry_max_seconds` | Longest gap between retries of a file that failed (default 300). |
 | `delivery.priority_user_ids` | Optional Discord user ids whose direct requests may precede older inputs. Defaults to `[]`. |
 | `delivery.baseline_seen_file` | The old deliverer's record, one delivered path per line. Used when a box is first seen; see Migration order. |
