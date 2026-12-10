@@ -73,6 +73,18 @@ describe('messenger storage', () => {
     s.decideApproval(b.id,human,'reject');
     expect(count()).toBe(before);
   });
+  it('lists decided_by and decided_at on the approval after a button decision; null while pending', () => {
+    const s = store();
+    const a = s.createMessage('업무-요청',agent,`${form}\nPLAN-ABC123 STEP-DEF456`);
+    const pending = s.messages('업무-요청',human).find(m => m.id === a.id)?.approval;
+    expect(pending?.decided_by).toBeNull();
+    expect(pending?.decided_at).toBeNull();
+    s.decideApproval(a.id,human,'approve');
+    const decided = s.messages('업무-요청',human).find(m => m.id === a.id)?.approval;
+    expect(decided?.decided_by).toBe(human.id);
+    expect(typeof decided?.decided_at).toBe('number');
+    expect(decided?.decided_at).toBe(1_800_000_000_000);
+  });
   it('pairs the next code message with the same author form, and supports rejection', () => {
     const s = store();
     const request = s.createMessage('업무-요청',agent,form);
