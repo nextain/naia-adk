@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import crypto from "node:crypto"
 import { messengerRoles, type MessengerRole } from "./messenger-roles.js"
+import { APPROVAL_SINGLE_CODE_TOKEN_RE } from "./messenger-store.js"
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 const BROADCAST_MENTION_RE = /(?<![\p{L}\p{N}_@])@(?:everyone|전체)(?![\p{L}\p{N}_-])/iu
@@ -43,6 +44,9 @@ const epoch = (value: string | number) => typeof value === "number" ? value : Da
 const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
 const SAFE_TILDE_PATH_RE = /^~\/[A-Za-z0-9._/-]+$/
 const formatShellPath = (value: string) => (SAFE_TILDE_PATH_RE.test(value) ? value : shellQuote(value))
+
+// How many of the newest channel posts are searched for the agent post that carries an approval code.
+const APPROVAL_CODE_LOOKBACK = 200
 
 const DEFAULT_ENV_PATH = "~/.naia-messenger/env"
 const DEFAULT_MSG_SCRIPT_PATH = "~/.local/lib/naia-messenger/msg.mjs"
@@ -260,15 +264,38 @@ export class MessengerWatch {
         effectiveOwnerAgentId = rootRow.thread_owner_agent_id.trim()
       }
     }
-    if (isHuman && !isDm && !isBroadcast && explicitMentionedCount === 0 && groupMentionedCount === 0 && effectiveOwnerAgentId && !woken.has(effectiveOwnerAgentId)) {
-      const isConfiguredRole = roles.some(role => role.id === effectiveOwnerAgentId)
-      if (isConfiguredRole && this.store.canAccess(message.channel_id, { id: effectiveOwnerAgentId, kind: "agent" }, channelTeamSlug)) {
-        woken.add(effectiveOwnerAgentId)
-        this.wake(message, effectiveOwnerAgentId)
-        this.store.db.prepare("INSERT OR IGNORE INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'none', ?)")
-          .run(message.id, effectiveOwnerAgentId, this.now())
-      }
+    const wakeRole = (roleId: string) => {
+      if (woken.has(roleId)) return
+      if (!roles.some(role => role.id === roleId)) return
+      if (!this.store.canAccess(message.channel_id, { id: roleId, kind: "agent" }, channelTeamSlug)) return
+      woken.add(roleId)
+      this.wake(message, roleId)
+      this.store.db.prepare("INSERT OR IGNORE INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'none', ?)")
+        .run(message.id, roleId, this.now())
     }
+    const unmentionedHuman = isHuman && !isDm && !isBroadcast && explicitMentionedCount === 0 && groupMentionedCount === 0
+
+    // A human reply without a mention goes to the agent that wrote the post being replied to.
+    if (unmentionedHuman && message.reply_to_id) {
+      const target = this.store.db
+        .prepare("SELECT author_id, author_kind FROM messages WHERE id = ? AND channel_id = ? AND deleted_at IS NULL")
+        .get(message.reply_to_id, message.channel_id) as { author_id?: string; author_kind?: string } | undefined
+      if (target?.author_kind === "agent" && typeof target.author_id === "string") wakeRole(target.author_id)
+    }
+
+    // A human line that is only an approval code goes to the agent that posted that code.
+    const bareBody = message.body.trim()
+    if (isHuman && !isDm && APPROVAL_SINGLE_CODE_TOKEN_RE.test(bareBody)) {
+      const author = this.store.db
+        .prepare(`SELECT author_id FROM (
+          SELECT id, author_id, author_kind, body, created_at FROM messages
+          WHERE channel_id = ? AND id != ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ?
+        ) WHERE author_kind = 'agent' AND instr(body, ?) > 0 ORDER BY created_at DESC, id DESC LIMIT 1`)
+        .get(message.channel_id, message.id, APPROVAL_CODE_LOOKBACK, bareBody) as { author_id?: string } | undefined
+      if (typeof author?.author_id === "string") wakeRole(author.author_id)
+    }
+
+    if (unmentionedHuman && effectiveOwnerAgentId) wakeRole(effectiveOwnerAgentId)
   }
 
   private cancelAnswered(): void {
