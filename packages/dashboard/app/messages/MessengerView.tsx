@@ -2961,6 +2961,7 @@ export function MessengerView({
               title,
               body,
               url,
+              tag: msg.id,
               onClick: () => selectChannel(msg.channel_id, msg.id),
             })
           }
