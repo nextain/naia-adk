@@ -2973,7 +2973,7 @@ export function MessengerView({
           setThreads((prev) => prev.filter((x) => x.id !== deleted.id))
         }
       }
-      // 같은 순간에 이벤트가 여럿 오면(승인 → 코드 글) 앞 이벤트 반영을 덮지 않도록 함수형으로 갱신한다.
+      // 같은 순간에 이벤트가 여럿 오면(예: 승인 카드 + 다른 이벤트) 앞 이벤트 반영을 덮지 않도록 함수형으로 갱신한다.
       const ctx = {
         activeChannelId: activeRef.current,
         activeThreadId: activeThreadIdRef.current,

@@ -161,7 +161,6 @@ const server = http.createServer(async (req, res) => {
     const { decision } = await readBody(req)
     msg.approval = { ...msg.approval, status: decision === "approve" ? "approved" : "rejected", decided_by: "owner", decided_at: new Date().toISOString() }
     emit("approval", { message_id: msg.id, ...msg.approval })
-    if (decision === "approve") emit("message", add({ channel_id: msg.channel_id, author_id: "owner", body: `${msg.approval.plan_code} ${msg.approval.step_code}`, created_at: new Date().toISOString() }))
     return send(res, 200, { ok: true })
   }
   if (p === `${M}/attachments` && req.method === "POST") {

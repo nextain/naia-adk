@@ -931,7 +931,6 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       throw error
     }
     publish('approval',result.message)
-    if (result.codeMessage) publish('message',result.codeMessage)
     // 메신저 쪽 해결도 영구 감사 기록에 비춘다. DB가 나중에 없어져도
     // /api/portal/decisions history에 남는다. 커밋 뒤 쓰기가 실패하면
     // 200을 속이지 않고 500으로 알린다.

@@ -185,11 +185,12 @@ try:
         expect(thread.get_by_test_id("composer-input")).to_have_value("같은 문장")
         checks.append("전송 중 삭제 후 같은 문장으로 다시 쓴 새 초안 보존")
 
+        items_before_approve = page.get_by_test_id("msg-item").count()
         page.get_by_test_id("approval-approve").click()
         expect(page.get_by_test_id("approval-status")).to_have_text("승인됨")
         expect(page.get_by_test_id("approval-approve")).to_have_count(0)
-        expect(page.get_by_test_id("msg-item").filter(has_text="PLAN-MSG001 STEP-UI0001").last).to_be_visible()
-        checks.append("승인 → 승인됨 + 코드 글")
+        expect(page.get_by_test_id("msg-item")).to_have_count(items_before_approve)
+        checks.append("승인 → 승인됨, 코드 글 없음(msg-item 수 그대로)")
 
         infra = page.locator('[data-testid="channel-item"][data-channel-id="infra"]')
         expect(infra.get_by_test_id("channel-unread")).to_have_text("3")

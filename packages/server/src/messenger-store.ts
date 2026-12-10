@@ -1869,14 +1869,8 @@ export class MessengerStore {
     try {
       const changed = this.db.prepare("UPDATE approvals SET status=?,decided_by=?,decided_at=? WHERE message_id=? AND status='pending'").run(decision === 'approve' ? 'approved' : 'rejected',author.id,this.now(),id);
       if (!changed.changes) fail('Approval already decided',409);
-      const approvalCodeText = message.approval.step_code
-        ? `${message.approval.plan_code} ${message.approval.step_code}`
-        : message.approval.plan_code;
-      const codeMessage = decision === 'approve'
-        ? this.createMessageWithStatus(message.channel_id, author, approvalCodeText, undefined, false, { skipTextApproval: true }).message
-        : undefined;
       this.db.exec('COMMIT');
-      return {message: this.message(id,author)!, codeMessage};
+      return {message: this.message(id,author)!};
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   addEvent(type: string, data: unknown) {

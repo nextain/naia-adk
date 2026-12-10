@@ -315,7 +315,7 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
     try {
       const types = (store.db.prepare("SELECT type FROM messenger_events ORDER BY id").all() as any[]).map((r) => String(r.type))
       expect(types).toContain("approval")
-      expect(types).toContain("message")
+      expect(types).not.toContain("message")
     } finally {
       store.close()
     }

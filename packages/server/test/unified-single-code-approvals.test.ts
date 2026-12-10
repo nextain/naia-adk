@@ -312,8 +312,7 @@ describe("Unified single-code approvals (#업무-요청 -> approvals table -> /a
 
       const approved = store.decideApproval(approveId, { id: "reviewer", kind: "human" }, "approve")
       expect(approved.message.approval?.status).toBe("approved")
-      expect(approved.codeMessage?.body).toBe("MAIL-B8FBD3")
-      expect(approved.codeMessage?.body.endsWith(" ")).toBe(false)
+      expect((approved as any).codeMessage).toBeUndefined()
     } finally {
       store.close()
     }
@@ -418,7 +417,7 @@ describe("Unified single-code approvals (#업무-요청 -> approvals table -> /a
         status: "pending",
       })
       const decided = store.decideApproval(pairMsgId, { id: "reviewer", kind: "human" }, "approve")
-      expect(decided.codeMessage?.body).toBe("PLAN-AB12CD STEP-EF34GH")
+      expect((decided as any).codeMessage).toBeUndefined()
     } finally {
       store.close()
     }
