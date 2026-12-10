@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import crypto from "node:crypto"
 import { messengerRoles, type MessengerRole } from "./messenger-roles.js"
-import { APPROVAL_SINGLE_CODE_TOKEN_RE } from "./messenger-store.js"
+import { APPROVAL_SINGLE_CODE_SCAN_GLOBAL_RE, APPROVAL_SINGLE_CODE_TOKEN_RE } from "./messenger-store.js"
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 const BROADCAST_MENTION_RE = /(?<![\p{L}\p{N}_@])@(?:everyone|전체)(?![\p{L}\p{N}_-])/iu
@@ -286,13 +286,16 @@ export class MessengerWatch {
     // A human line that is only an approval code goes to the agent that posted that code.
     const bareBody = message.body.trim()
     if (isHuman && !isDm && APPROVAL_SINGLE_CODE_TOKEN_RE.test(bareBody)) {
-      const author = this.store.db
-        .prepare(`SELECT author_id FROM (
+      // SQL only narrows the candidates; the code must be a whole token of the post, not a part of a longer one.
+      const candidates = this.store.db
+        .prepare(`SELECT author_id, body FROM (
           SELECT id, author_id, author_kind, body, created_at FROM messages
           WHERE channel_id = ? AND id != ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ?
-        ) WHERE author_kind = 'agent' AND instr(body, ?) > 0 ORDER BY created_at DESC, id DESC LIMIT 1`)
-        .get(message.channel_id, message.id, APPROVAL_CODE_LOOKBACK, bareBody) as { author_id?: string } | undefined
-      if (typeof author?.author_id === "string") wakeRole(author.author_id)
+        ) WHERE author_kind = 'agent' AND instr(body, ?) > 0 ORDER BY created_at DESC, id DESC`)
+        .all(message.channel_id, message.id, APPROVAL_CODE_LOOKBACK, bareBody) as { author_id?: string; body?: string }[]
+      const match = candidates.find(row => typeof row.author_id === "string" && typeof row.body === "string"
+        && [...row.body.matchAll(APPROVAL_SINGLE_CODE_SCAN_GLOBAL_RE)].some(m => m[1] === bareBody))
+      if (match?.author_id) wakeRole(match.author_id)
     }
 
     if (unmentionedHuman && effectiveOwnerAgentId) wakeRole(effectiveOwnerAgentId)

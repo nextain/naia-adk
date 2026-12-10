@@ -236,7 +236,7 @@ export interface ExtractedApprovalCodes {
 }
 const APPROVAL_CODE_PAIR_RE = /\b(PLAN-[A-Z0-9]{6})\s+(STEP-[A-Z0-9]{6})\b/;
 export const APPROVAL_SINGLE_CODE_TOKEN_RE = /^[A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4}$/;
-const APPROVAL_SINGLE_CODE_SCAN_GLOBAL_RE = /(?<![A-Z0-9-])([A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4})(?![A-Z0-9-])/g;
+export const APPROVAL_SINGLE_CODE_SCAN_GLOBAL_RE = /(?<![A-Z0-9-])([A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4})(?![A-Z0-9-])/g;
 const APPROVAL_SINGLE_INLINE_RE =
   /^[ \t]*(?:[-*][ \t]*|\d+\.[ \t]*)?(?:\*\*)?승인[ \t]*코드(?:\*\*)?[ \t]*[:：]?[ \t]*`?([A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4})`?(?![A-Z0-9-])/m;
 const APPROVAL_REJECT_RE = /(?:반려|거절|취소|\breject(?:ed)?\b|\bdeny\b|\bdenied\b)/i;
