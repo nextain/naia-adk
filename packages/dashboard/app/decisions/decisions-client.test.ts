@@ -5,6 +5,7 @@ import {
   decisionDocHref,
   decisionHref,
   groupDecisionsByKind,
+  resolveDecisionItem,
   workCardHref,
   workDecisionId,
   type DecisionItem,
@@ -109,5 +110,25 @@ describe("decisions-client (pure helpers)", () => {
 
   it("workDecisionId builds the namespaced work item id", () => {
     assert.equal(workDecisionId("helper", "w1"), "work:helper:w1")
+  })
+})
+
+describe("resolveDecisionItem approval code", () => {
+  const item = { id: "approval:m1", kind: "approval", status: "approved" }
+  const capture = () => {
+    const calls: { url: string; body: any }[] = []
+    const fetchFn = (async (url: string, init: any) => {
+      calls.push({ url, body: JSON.parse(init.body) })
+      return { ok: true, status: 200, json: async () => ({ item }) }
+    }) as unknown as typeof fetch
+    return { calls, fetchFn }
+  }
+  it("sends the typed code with approve and omits it for reject", async () => {
+    const a = capture()
+    await resolveDecisionItem("approval:m1", "approve", { code: "PLAN-AAAAAA STEP-BBBBBB", fetchFn: a.fetchFn })
+    assert.deepEqual(a.calls[0]!.body, { action: "approve", code: "PLAN-AAAAAA STEP-BBBBBB" })
+    const r = capture()
+    await resolveDecisionItem("approval:m1", "reject", { fetchFn: r.fetchFn })
+    assert.deepEqual(r.calls[0]!.body, { action: "reject" })
   })
 })

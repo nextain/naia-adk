@@ -14,6 +14,7 @@ import {
   type DecisionsSnapshot,
 } from "./decisions-client"
 import { DecisionFullDetailSheet } from "./DecisionFullDetail"
+import { ApprovalCodeConfirm } from "./ApprovalCodeConfirm"
 import { extractDecisionApprovalCode } from "./DecisionsDrawer"
 import { useT } from "../i18n/provider.tsx"
 
@@ -66,9 +67,10 @@ function DecisionsRow({
   item: DecisionItem
   highlight: boolean
   busy: boolean
-  onResolve: (id: string, action: DecisionAction) => void
+  onResolve: (id: string, action: DecisionAction, code?: string) => void
 }) {
   const t = useT()
+  const [confirming, setConfirming] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
   const href = decisionHref(item)
   const docLink = item.kind === "work" ? decisionDocHref(item) : null
@@ -148,7 +150,7 @@ function DecisionsRow({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => onResolve(item.id, "approve")}
+                  onClick={() => setConfirming(true)}
                   className="rounded bg-emerald-700 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
                 >
                   {t("dec.approve")}
@@ -175,6 +177,18 @@ function DecisionsRow({
           </span>
         )}
       </div>
+      {confirming && item.status === "pending" && item.kind === "approval" && (
+        <ApprovalCodeConfirm
+          expectedCode={approvalCode}
+          busy={busy}
+          testIdPrefix={`decision-page-${item.id}`}
+          onConfirm={(code) => {
+            setConfirming(false)
+            onResolve(item.id, "approve", code)
+          }}
+          onCancel={() => setConfirming(false)}
+        />
+      )}
     </div>
   )
 }
@@ -213,9 +227,9 @@ function DecisionsInner() {
   }, [focusItem, snapshot])
 
   const handleResolve = useCallback(
-    async (id: string, action: DecisionAction) => {
+    async (id: string, action: DecisionAction, code?: string) => {
       setBusyId(id)
-      const res = await resolveDecisionItem(id, action)
+      const res = await resolveDecisionItem(id, action, { code })
       setBusyId(null)
       if (res.ok) await refresh()
       else setError(t("dec.resolveFailed"))

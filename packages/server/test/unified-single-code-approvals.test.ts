@@ -485,6 +485,7 @@ describe("Unified single-code approvals (#업무-요청 -> approvals table -> /a
     // MEDIUM-2: resolving channel-approval:DUP-CODE-01 must pick and resolve the pending row, not the already-approved newer row
     const resolved = await resolveDecisionItem(tempRoot, "channel-approval:DUP-CODE-01", {
       action: "approve",
+      code: "DUP-CODE-01",
       actor: "reviewer",
       actorKind: "human",
       dbPath,

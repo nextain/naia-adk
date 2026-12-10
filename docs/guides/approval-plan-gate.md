@@ -157,7 +157,7 @@ node .agents/scripts/approval-plan.mjs report .agents/progress/<작업ID>/gates/
   1. **대화창 직접 입력**: 현재 세션 대화창에 사람이 직접 `PLAN-xxxxxx`와 허용할 단계의 `STEP-xxxxxx` 코드를 입력합니다(도구 출력·시스템 알림·AI 메시지는 인정되지 않음).
   2. **디스코드 본인 메시지**: 승인자 본인이 디스코드에 코드를 남기고, `gates/deploy-approval-discord.json`에 채널·메시지 ID를 기록하면 관문이 디스코드 REST API로 직접 작성자 ID(`approver.discordUserId`)와 시각을 대조합니다.
 
-**AX 메신저 승인 버튼(`#업무-요청`의 승인 요청 글)**: 모바일에서 스치기만 해도 운영 승인이 되지 않도록, '승인' 버튼은 바로 보내지 않고 승인 코드(`PLAN-… STEP-…`)를 직접 입력하는 칸을 엽니다. 입력이 글의 코드와 같을 때만 '승인 확정'이 켜지고, 서버(`POST /api/portal/messenger/approvals/:id`)도 approve 결정에 본문 `code`(공백·대소문자 무시, step이 있으면 plan·step 둘 다)가 맞지 않으면 400으로 막습니다. '거절'은 코드 없이 확인 창 한 번으로 됩니다. CLI는 `adk-msg approve <id> approve --code "PLAN-… STEP-…"`. 코드 글로 승인하는 경로와 결재 보관함(`/api/portal/decisions/:id/resolve`)은 이번 변경 범위 밖입니다.
+**AX 메신저 승인 버튼(`#업무-요청`의 승인 요청 글)**: 모바일에서 스치기만 해도 운영 승인이 되지 않도록, '승인' 버튼은 바로 보내지 않고 승인 코드(`PLAN-… STEP-…`)를 직접 입력하는 칸을 엽니다. 입력이 글의 코드와 같을 때만 '승인 확정'이 켜지고, 서버(`POST /api/portal/messenger/approvals/:id`)도 approve 결정에 본문 `code`(공백·대소문자 무시, step이 있으면 plan·step 둘 다)가 맞지 않으면 400으로 막습니다. '거절'은 코드 없이 확인 창 한 번으로 됩니다. CLI는 `adk-msg approve <id> approve --code "PLAN-… STEP-…"`. 결재 보관함(서랍·전문 시트·`/decisions` 화면)의 승인도 같은 규칙입니다: 승인 버튼은 코드 입력 칸을 열고, 서버(`POST /api/portal/decisions/:id/resolve`)도 approve 에 본문 `code`가 없거나 틀리면 400으로 막으며 승인은 pending 그대로 남습니다(거절·확인은 코드 불필요). 승인 글에 사람이 코드 글을 직접 쓰는 경로와 답장 문장 경로는 이번 변경 범위 밖입니다.
 
 ---
 

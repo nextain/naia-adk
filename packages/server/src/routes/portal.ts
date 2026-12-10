@@ -4163,7 +4163,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     if (!id || typeof id !== "string" || id.length > 512) {
       return reply.code(400).send({ error: "Invalid id" })
     }
-    const body = req.body as { action?: unknown; comment?: unknown } | undefined
+    const body = req.body as { action?: unknown; comment?: unknown; code?: unknown } | undefined
     let actor = dashboardActor(req)
     let actorKind = "dashboard"
     if (id.startsWith("approval:") || id.startsWith("channel-approval:")) {
@@ -4181,6 +4181,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         actorKind,
         via: "portal-decisions",
         comment: typeof body?.comment === "string" ? body.comment : undefined,
+        code: body?.code,
         dbPath: opts?.messengerDbPath,
         teamSlug: teamSlugOf(req),
       })

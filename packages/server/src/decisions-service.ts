@@ -20,7 +20,7 @@ import { DatabaseSync } from "node:sqlite"
 import { withFileLock } from "./file-lock.js"
 import { listNotes, noteAwaiting, readNote, saveNote } from "./notes.js"
 import { isHumanConfirmEligiblePortalItem, queryPortalWorkLedger } from "./work-ledger-portal.js"
-import { MessengerStore, classifyApprovalDecision, stripCodeBlocksAndUrls } from "./messenger-store.js"
+import { MessengerStore, approvalCodeMatches, classifyApprovalDecision, stripCodeBlocksAndUrls } from "./messenger-store.js"
 import { PublishStore } from "./publish-store.js"
 import { inferTenantSlugFromRoot, resolveTenantOverridePath } from "./team-context.js"
 
@@ -1197,6 +1197,8 @@ export interface ResolveOptions {
   /** 고정된 메신저 DB 경로(없으면 env/기본값). */
   dbPath?: string
   teamSlug?: string | null
+  /** 승인(approve)은 사람이 직접 입력한 승인 코드가 있어야 한다(거절·확인은 불필요). */
+  code?: unknown
 }
 
 const TERMINAL: Record<DecisionAction, DecisionStatus> = {
@@ -1267,6 +1269,12 @@ export async function resolveDecisionItem(
         if (action === "acknowledge") {
           // 이미 끝난 승인에 대한 확인: 승인 코드 쓰기 없이 감사 기록만 남긴다.
         } else if (before.status === "pending") {
+          if (
+            action === "approve" &&
+            !approvalCodeMatches({ plan_code: String(before.plan_code ?? ""), step_code: String(before.step_code ?? "") }, opts.code)
+          ) {
+            fail("Approval code required", 400)
+          }
           // 메신저 쪽 해결과 같은 쓰기 + 같은 SSE 방출(DB 사건 기록).
           const decided = store.decideApproval(targetMessageId, { id: messengerActor, kind: "human" }, action)
           store.addEvent("approval", { ...decided.message, team_slug: effectiveSlug })

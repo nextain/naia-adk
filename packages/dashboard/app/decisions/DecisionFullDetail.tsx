@@ -1,5 +1,6 @@
 "use client"
 
+import { ApprovalCodeConfirm } from "./ApprovalCodeConfirm"
 import React, { useEffect, useState } from "react"
 import { Check, Copy, X } from "lucide-react"
 import { copyTextToClipboard } from "../docs/clipboard"
@@ -42,7 +43,7 @@ export interface DecisionFullDetailSheetProps {
   approvalCode: string | null
   busy: boolean
   onClose: () => void
-  onResolve: (id: string, action: DecisionAction) => void
+  onResolve: (id: string, action: DecisionAction, code?: string) => void
 }
 
 /**
@@ -52,6 +53,7 @@ export interface DecisionFullDetailSheetProps {
 export function DecisionFullDetailSheet({ item, approvalCode, busy, onClose, onResolve }: DecisionFullDetailSheetProps) {
   const t = useT()
   const [copied, setCopied] = useState(false)
+  const [confirming, setConfirming] = useState(false)
   const fullText = decisionFullText(item)
   const attachmentNames = parseAttachmentLines(fullText)
   const attachments: DecisionAttachment[] = Array.isArray(item.attachments)
@@ -172,7 +174,7 @@ export function DecisionFullDetailSheet({ item, approvalCode, busy, onClose, onR
               type="button"
               data-testid={`decision-full-approve-${item.id}`}
               disabled={busy}
-              onClick={() => onResolve(item.id, "approve")}
+              onClick={() => setConfirming(true)}
               className="rounded bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
             >
               {t("dec.approve")}
@@ -188,6 +190,18 @@ export function DecisionFullDetailSheet({ item, approvalCode, busy, onClose, onR
             </button>
           </span>
         </div>
+        {confirming && (
+          <ApprovalCodeConfirm
+            expectedCode={approvalCode}
+            busy={busy}
+            testIdPrefix={`decision-full-${item.id}`}
+            onConfirm={(code) => {
+              setConfirming(false)
+              onResolve(item.id, "approve", code)
+            }}
+            onCancel={() => setConfirming(false)}
+          />
+        )}
       </div>
     </div>
   )
