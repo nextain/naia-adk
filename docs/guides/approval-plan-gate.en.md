@@ -163,6 +163,7 @@ service list and combination rules with `config/deploy-gate.json` (example:
       different body may run if the disk changes mid-execution).
   - `approver.discordUserId`: the approver's own Discord user ID (Snowflake)
     to compare on Discord approval
+  - `stepRisk` (optional): `{ "<class name>": { "patterns": ["<regex>"], "approvalWindowMinutes": 15, "approvalVia": ["discord"] } }`. Class names such as `prod-db-write` are examples chosen by each instance. Without it, behavior is unchanged. A step whose pinned file bodies or command text match `patterns` (case-insensitive) is risky; a plan `risk` naming a configured class can only raise, never lower. Risky steps ignore terminal input: only a Discord post fetched through REST by the gate, authored by `approver.discordUserId` (bot, webhook and app posts rejected), posted after code issuance, and executed within `approvalWindowMinutes` (default 15) of the post time passes. Without a bot token the step stays blocked. The block reason tells the approver to re-post this step's code. A pass writes `gates/deploy-leases/<step>-<time>.json` with plan sha, step, command sha, class, post location, approval time, window end, execution time and code sha12 (never the code).
   - `plugin`: optional module path for per-service detailed combination
     verification (`assessService(service, ctx)`) or extra command
     classification (`classifyCommand(ctx)`)

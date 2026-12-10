@@ -52,7 +52,73 @@ async function humanConfirmed(row, plan, ctx) {
 	return d.ok ? d : { ok: false, why: d.why };
 }
 
+const DEFAULT_RISK_WINDOW_MINUTES = 15;
+const RISK_FILE_MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * 위험 단계 등급. 고정 파일 본문(entry.files)과 명령 글자를 gateCfg.stepRisk.<등급>.patterns 와 대조한다.
+ * 계획서의 risk 선언은 설정에 있는 등급 이름일 때만 등급을 올리고, 내리지는 못한다.
+ * 정규식이 깨졌거나 patterns 가 없는 등급은 닫힌 쪽(위험)으로 본다. stepRisk 설정이 없으면 null.
+ */
+function stepRiskClass(entry, gateCfg, root) {
+	const risk = gateCfg?.stepRisk;
+	if (!risk || typeof risk !== "object" || Array.isArray(risk)) return null;
+	const names = Object.keys(risk);
+	if (names.length === 0) return null;
+	const fs = require("fs");
+	const texts = [...(Array.isArray(entry?.commands) ? entry.commands : [])].map(String);
+	for (const rel of Object.keys(entry?.files || {})) {
+		try {
+			const abs = path.resolve(root || ROOT, rel);
+			if (fs.statSync(abs).size <= RISK_FILE_MAX_BYTES) texts.push(fs.readFileSync(abs, "utf8"));
+			else return { name: names[0], spec: risk[names[0]], why: "oversize-pinned-file" };
+		} catch {}
+	}
+	const declared = typeof entry?.risk === "string" ? entry.risk : null;
+	for (const name of names) {
+		const spec = risk[name];
+		if (declared === name) return { name, spec, why: "plan-declared" };
+		const patterns = Array.isArray(spec?.patterns) ? spec.patterns : null;
+		if (!patterns || patterns.length === 0) return { name, spec, why: "no-patterns" };
+		for (const pattern of patterns) {
+			let re;
+			try { re = new RegExp(String(pattern), "i"); } catch { return { name, spec, why: "invalid-pattern" }; }
+			if (texts.some((text) => re.test(text))) return { name, spec, why: "pattern" };
+		}
+	}
+	return null;
+}
+
+function riskWindowMs(spec) {
+	const minutes = Number(spec?.approvalWindowMinutes);
+	return (Number.isFinite(minutes) && minutes > 0 ? minutes : DEFAULT_RISK_WINDOW_MINUTES) * 60000;
+}
+
+/**
+ * 위험 단계 확인: 터미널(대화 기록) 경로 없음. 디스코드 REST 로 받은 승인자 본인 글만,
+ * 글 시각부터 approvalWindowMinutes 안일 때만 통과한다. 봇 열쇠가 없으면 막힘.
+ */
+async function riskConfirmed(row, plan, ctx, risk, now) {
+	const via = Array.isArray(risk.spec?.approvalVia) ? risk.spec.approvalVia : ["discord"];
+	if (!via.includes("discord")) return { ok: false, why: "risk-approval-via-unsupported" };
+	const refs = readJson(path.join(ctx.gatesDir, DISCORD_FILE));
+	const list = Array.isArray(refs?.approvals) ? refs.approvals.filter((r) => r && r.code === row.code) : [];
+	if (list.length === 0) return { ok: false, why: "no-discord-ref" };
+	const gateCfg = readJson(path.join(ctx.repoRoot || ROOT, "config", "deploy-gate.json")) || {};
+	const expectedApproverId = gateCfg?.approver?.discordUserId !== undefined ? gateCfg.approver.discordUserId : ctx.approverId;
+	const approverId = ctx.approverId !== undefined ? ctx.approverId : expectedApproverId;
+	const token = ctx.discordToken !== undefined ? ctx.discordToken : await loadDiscordToken(ctx.repoRoot);
+	if (typeof token !== "string" || !token) return { ok: false, why: "token-unavailable" };
+	const d = await discordConfirms({ code: row.code, sinceIso: row.createdAt, until: approvalExpiresAt(row, plan), refs: list, approverId, expectedApproverId, token, fetchImpl: ctx.fetchImpl, messages: ctx.messages });
+	if (!d.ok) return { ok: false, why: d.why };
+	const windowEndsAt = Date.parse(d.at) + riskWindowMs(risk.spec);
+	if (!Number.isFinite(windowEndsAt) || now > windowEndsAt) return { ok: false, why: "approval-window-expired" };
+	return { ...d, windowEndsAt };
+}
+
 module.exports = {
 	loadDiscordToken,
 	humanConfirmed,
+	stepRiskClass,
+	riskConfirmed,
 };
