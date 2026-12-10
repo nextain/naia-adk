@@ -325,6 +325,40 @@ test('hasFutureKstStamp fix1: whole clause, clause boundaries, yesterday words, 
   assert.equal(hasFutureKstStamp('23:50 KST', new Date('2026-12-10T15:05:00Z')), false);
 });
 
+test('hasFutureKstStamp fix2: full-word markers, after-word bounds, date-word scope', () => {
+  const now = new Date('2026-12-10T11:40:00Z');
+  // 1. 드 표지는 어미 전체로: 완료형은 막히고 예정형만 통과
+  for (const text of ['20:50 KST에 올려드렸습니다', '20:50 KST에 보내드렸습니다', '20:50 KST에 보여드렸습니다']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text);
+  }
+  for (const text of ['20:50 KST에 올려드리겠습니다', '20:50 KST에 올려드릴게요', '20:50 KST에 올려드립니다', '20:50 KST에 보내드릴 예정', '20:50 KST에 보내드립니다', '20:50 KST에 보여드리겠습니다', '20:50 KST에 보여드릴게요']) {
+    assert.equal(hasFutureKstStamp(text, now), false, text);
+  }
+  // 볼·보자도 낱말 전체로: 볼펜·볼일은 표지 아님
+  assert.equal(hasFutureKstStamp('20:50 KST에 볼펜으로 적었습니다', now), true);
+  assert.equal(hasFutureKstStamp('20:50 KST에 볼일을 봅니다', now), true);
+  assert.equal(hasFutureKstStamp('20:50 KST에 볼게요', now), false);
+  // 2. 후·뒤는 에·로 계열 뒤에만 표지
+  for (const text of ['20:50 KST 후임에게 전달했습니다', '20:50 KST 뒤이어 완료했습니다']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text);
+  }
+  for (const text of ['20:50 KST 후에 확인하겠습니다', '20:50 KST 뒤에 공유할 예정', '20:50 KST 후로 미루겠습니다']) {
+    assert.equal(hasFutureKstStamp(text, now), false, text);
+  }
+  // 3. 다른 절·별개 내용의 어제·그제는 무시
+  for (const text of ['어제와 별개로 20:50 KST에 완료했습니다', '어제 논의했고 20:50 KST에 완료했습니다', '그제 논의했고 20:50 KST에 완료했습니다']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text);
+  }
+  // 4. 같은 절 안이면 멀어도 어제 적용
+  assert.equal(hasFutureKstStamp('어제 오후 세 시에 확인했던 23:50 KST 글', now), false);
+  assert.equal(hasFutureKstStamp('어제 있었던 일을 정리한 19:00 KST 보고', now), false);
+  // REVIEW-2 정상 사례 보강: 목표·시작 표지, 그제 단독, -려던 회상은 표지 아님
+  for (const text of ['22:00 KST 목표', '22:00 KST에 시작합니다', '그제 20:50 KST 글']) {
+    assert.equal(hasFutureKstStamp(text, now), false, text);
+  }
+  assert.equal(hasFutureKstStamp('20:50 KST에 올리려던 글입니다', now), true);
+});
+
 test('hasFutureKstStamp has no blowup on 50k-char input (each under 50ms)', () => {
   const now = new Date('2026-12-10T11:40:00Z');
   const inputs = [
@@ -341,6 +375,9 @@ test('hasFutureKstStamp has no blowup on 50k-char input (each under 50ms)', () =
     '22:00 KST '.repeat(5000) + 'x',
     '22:00 KST 확인 '.repeat(3500) + '예정',
     '20:50 KST' + ' '.repeat(50000) + '예정',
+    '어제 ' + '20:50 KST '.repeat(5000),
+    '어제 논의했고 20:50 KST '.repeat(3000),
+    '어제 ' + 'x'.repeat(49000) + ' 20:50 KST',
   ];
   for (const x of inputs) {
     const t0 = performance.now();
