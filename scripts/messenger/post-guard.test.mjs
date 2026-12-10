@@ -199,3 +199,29 @@ test('hasUtcClockToken catches hyphen ranges and other UTC spellings', () => {
   ];
   for (const text of hit) assert.equal(hasUtcClockToken(text), true, text);
 });
+
+test('hasUtcClockToken fx3: UTC+0, AM/PM, prefix forms, URL edges', () => {
+  const hit = [
+    '07:15:30Z', '07:15~07:30Z', '07:15 UTC+0', '07:15 UTC+00:00',
+    'https://x.io/d/abc,07:15Z', '<https://x.io/a>07:15Z',
+    '7 AM UTC', '7am UTC', '07:15 AM UTC', '7:15 PM UTC', 'UTC: 07:15', 'UTC 2026-12-10 07:15', 'UTC 7시',
+    '07:15 Z', '07:15 Zulu', '16:15 KST (UTC 07:15)', // 마지막은 KST 먼저 쓰고 UTC 곁들인 글. 막는 것이 의도.
+  ];
+  for (const text of hit) assert.equal(hasUtcClockToken(text), true, text);
+  const miss = [
+    '16:15 UTC+9', '16:15 UTC+09:00', '16:15 UTC  +9', 'UTC+9 16:15',
+    'HTTPS://x.io/?t=2026-12-10T07:15:00Z', 'https://x.io/?t=2026-12-10T07:15:00Z',
+    '[문서](https://x.io/?t=2026-12-10T07:15:00Z) 16:15 KST',
+    'UTC 기준 문서 07:15 KST', 'UTC 기준으로 정리, 16:15 KST',
+    '글 01M9FDE66ZVA4G9DT8VBKWTZD8', '커밋 09df774d3a1b', 'A:BZ', '12:34Zebra', 'v1:2Z',
+    '/home/x/07:15Z.log', '```\n07:15Z\n```', '16:15 KST', '16:15', '10:00 utcnow', 'quiz 12:30 Zeal',
+  ];
+  for (const text of miss) assert.equal(hasUtcClockToken(text), false, text);
+});
+
+test('hasUtcClockToken has no backtracking blowup on 50k-char input', () => {
+  const inputs = [' '.repeat(50000) + 'x', '07:15' + ' '.repeat(50000), '7 '.repeat(25000), 'UTC '.repeat(12500), '07:15 (UTC'.repeat(5000), '06:00-'.repeat(8000), '7am '.repeat(12500)];
+  const t0 = Date.now();
+  for (const x of inputs) hasUtcClockToken(x);
+  assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0}ms`);
+});
