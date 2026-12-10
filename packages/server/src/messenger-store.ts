@@ -236,6 +236,7 @@ export interface ExtractedApprovalCodes {
 }
 const APPROVAL_CODE_PAIR_RE = /\b(PLAN-[A-Z0-9]{6})\s+(STEP-[A-Z0-9]{6})\b/;
 export const APPROVAL_SINGLE_CODE_TOKEN_RE = /^[A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4}$/;
+// /g 정규식: 다른 모듈은 matchAll 로만 쓰거나 지역 복사본을 쓴다
 export const APPROVAL_SINGLE_CODE_SCAN_GLOBAL_RE = /(?<![A-Z0-9-])([A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4})(?![A-Z0-9-])/g;
 const APPROVAL_SINGLE_INLINE_RE =
   /^[ \t]*(?:[-*][ \t]*|\d+\.[ \t]*)?(?:\*\*)?승인[ \t]*코드(?:\*\*)?[ \t]*[:：]?[ \t]*`?([A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4})`?(?![A-Z0-9-])/m;

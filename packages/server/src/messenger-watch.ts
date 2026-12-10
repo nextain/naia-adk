@@ -294,7 +294,7 @@ export class MessengerWatch {
         ) WHERE author_kind = 'agent' AND instr(body, ?) > 0 ORDER BY created_at DESC, id DESC`)
         .all(message.channel_id, message.id, APPROVAL_CODE_LOOKBACK, bareBody) as { author_id?: string; body?: string }[]
       const match = candidates.find(row => typeof row.author_id === "string" && typeof row.body === "string"
-        && [...row.body.matchAll(APPROVAL_SINGLE_CODE_SCAN_GLOBAL_RE)].some(m => m[1] === bareBody))
+        && [...row.body.matchAll(new RegExp(APPROVAL_SINGLE_CODE_SCAN_GLOBAL_RE.source, "g"))].some(m => m[1] === bareBody))
       if (match?.author_id) wakeRole(match.author_id)
     }
 
