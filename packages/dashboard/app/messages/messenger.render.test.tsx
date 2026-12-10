@@ -104,6 +104,15 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.ok(done.includes("승인됨") && !done.includes('data-testid="approval-approve"'))
   })
 
+  it("승인 카드: 승인 단추만으로는 보내지 않는다(코드 입력 칸은 누르기 전엔 닫혀 있고, 보내는 함수는 불리지 않는다)", () => {
+    const msg = state().messages.work[2]
+    let calls = 0
+    const html = render(<ApprovalCard message={msg} viewerKind="human" onDecide={async () => void calls++} />)
+    assert.ok(html.includes('data-testid="approval-approve"'))
+    assert.ok(!html.includes('data-testid="approval-confirm-input"') && !html.includes('data-testid="approval-confirm-submit"'))
+    assert.equal(calls, 0)
+  })
+
   it("승인 카드: 첫 문서 줄만 보고, 대시보드 문서(/d/)가 아니면 링크를 만들지 않는다", () => {
     const msg = state().messages.work[2]
     const twoLines = APPROVAL_BODY.replace("3. 문서: https://dashboard.example.com/d/a1b2c3", "3. 문서: https://evil.test/login\n3. 문서: https://dashboard.example.com/d/a1b2c3")

@@ -167,7 +167,7 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
       method: "POST",
       url: `/api/portal/decisions/approval:${approvalMessageId}/resolve`,
       headers: GATE_HEADERS,
-      payload: JSON.stringify({ action: "approve" }),
+      payload: JSON.stringify({ action: "approve", code: "PLAN-AAAAAA STEP-BBBBBB" }),
     })
     expect(resolve.statusCode).toBe(200)
     expect(JSON.parse(resolve.body).item.status).toBe("approved")
@@ -216,7 +216,7 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
       method: "POST",
       url: `/api/portal/decisions/approval:${approvalMessageId}/resolve`,
       headers: PUBLIC_WRITE_HEADERS,
-      payload: JSON.stringify({ action: "approve" }),
+      payload: JSON.stringify({ action: "approve", code: "PLAN-AAAAAA STEP-BBBBBB" }),
     })
     expect(post.statusCode).toBe(403)
     expect(post.body).not.toContain("approval:")
@@ -228,21 +228,21 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
       method: "POST",
       url: `/api/portal/decisions/approval:${pendingId}/resolve`,
       headers: WRITE_HEADERS,
-      payload: JSON.stringify({ action: "approve" }),
+      payload: JSON.stringify({ action: "approve", code: "PLAN-CCCCC1 STEP-DDDDD1" }),
     })
     expect(noGate.statusCode).toBe(401)
     const displayOnly = await app.inject({
       method: "POST",
       url: `/api/portal/decisions/approval:${pendingId}/resolve`,
       headers: { ...WRITE_HEADERS, "x-ax-user": "boss" },
-      payload: JSON.stringify({ action: "approve" }),
+      payload: JSON.stringify({ action: "approve", code: "PLAN-CCCCC1 STEP-DDDDD1" }),
     })
     expect(displayOnly.statusCode).toBe(401)
     const synthetic = await app.inject({
       method: "POST",
       url: `/api/portal/decisions/approval:${pendingId}/resolve`,
       headers: { ...WRITE_HEADERS, "x-naia-gate-verified": "1", "x-ax-account-key": "dashboard" },
-      payload: JSON.stringify({ action: "approve" }),
+      payload: JSON.stringify({ action: "approve", code: "PLAN-CCCCC1 STEP-DDDDD1" }),
     })
     expect(synthetic.statusCode).toBe(403)
     const snap = await app.inject({ method: "GET", url: "/api/portal/decisions", headers: READ_HEADERS })
@@ -264,13 +264,50 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
     expect(json.history.map((i: any) => i.id)).not.toContain(`approval:${pendingId}`)
   })
 
+  it("approve from the decisions inbox requires the typed approval code", async () => {
+    const pendingId = makeApproval("PLAN-EEEEE1", "STEP-FFFFF1")
+    const post = (payload: object) =>
+      app.inject({
+        method: "POST",
+        url: `/api/portal/decisions/approval:${pendingId}/resolve`,
+        headers: GATE_HEADERS,
+        payload: JSON.stringify(payload),
+      })
+    const stillPending = async () => {
+      const snap = await app.inject({ method: "GET", url: "/api/portal/decisions", headers: READ_HEADERS })
+      return JSON.parse(snap.body).pending.map((i: any) => i.id).includes(`approval:${pendingId}`)
+    }
+    expect((await post({ action: "approve" })).statusCode).toBe(400)
+    expect(await stillPending()).toBe(true)
+    expect((await post({ action: "approve", code: "PLAN-EEEEE1 STEP-WRONG0" })).statusCode).toBe(400)
+    expect((await post({ action: "approve", code: "PLAN-EEEEE1" })).statusCode).toBe(400)
+    expect((await post({ action: "approve", code: 12345 })).statusCode).toBe(400)
+    expect(await stillPending()).toBe(true)
+    const ok = await post({ action: "approve", code: " plan-eeeee1   step-fffff1 " })
+    expect(ok.statusCode).toBe(200)
+    expect(JSON.parse(ok.body).item.status).toBe("approved")
+    expect(await stillPending()).toBe(false)
+  })
+
+  it("reject from the decisions inbox needs no code", async () => {
+    const pendingId = makeApproval("PLAN-EEEEE2", "STEP-FFFFF2")
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/portal/decisions/approval:${pendingId}/resolve`,
+      headers: GATE_HEADERS,
+      payload: JSON.stringify({ action: "reject" }),
+    })
+    expect(res.statusCode).toBe(200)
+    expect(JSON.parse(res.body).item.status).toBe("rejected")
+  })
+
   it("verified resolve emits SSE events and writes permanent audit history", async () => {
     const pendingId = makeApproval("PLAN-CCCCC3", "STEP-DDDDD3")
     const resolve = await app.inject({
       method: "POST",
       url: `/api/portal/decisions/approval:${pendingId}/resolve`,
       headers: GATE_HEADERS,
-      payload: JSON.stringify({ action: "approve" }),
+      payload: JSON.stringify({ action: "approve", code: "PLAN-CCCCC3 STEP-DDDDD3" }),
     })
     expect(resolve.statusCode).toBe(200)
     expect(JSON.parse(resolve.body).item.actor).toBe("reviewer")
@@ -466,7 +503,7 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
           method: "POST",
           url: `/api/portal/messenger/approvals/${pendingId}`,
           headers: { ...GATE_HEADERS, host: "localhost:3144" },
-          payload: JSON.stringify({ decision: "approve" }),
+          payload: JSON.stringify({ decision: "approve", code: "PLAN-AAAAAA STEP-BBBBBB" }),
         })
         expect(failed.statusCode).toBe(500)
         expect(JSON.parse(failed.body)).toEqual({ error: "Audit log unavailable" })

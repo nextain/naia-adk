@@ -33,6 +33,7 @@ import {
   tableToTsv,
   toggleReaction,
   decideApproval,
+  approvalCodeMatches,
   type Message,
   type MessengerState,
 } from "./messenger.ts"
@@ -91,6 +92,16 @@ describe("메신저 REST 호출 모양(약속)", () => {
     await decideApproval("m1", "approve", fake)
     assert.equal(calls[5][0], "/api/portal/messenger/approvals/m1")
     assert.deepEqual(JSON.parse(String(calls[5][1]?.body)), { decision: "approve" })
+    await decideApproval("m1", "approve", fake, "PLAN-AB12CD STEP-EF34GH")
+    assert.deepEqual(JSON.parse(String(calls[6][1]?.body)), { decision: "approve", code: "PLAN-AB12CD STEP-EF34GH" })
+  })
+
+  it("승인 코드 비교: 공백·대소문자 무시, step_code가 있으면 둘 다 맞아야 한다", () => {
+    const a = { plan_code: "PLAN-AB12CD", step_code: "STEP-EF34GH" }
+    assert.equal(approvalCodeMatches(a, " plan-ab12cd   step-ef34gh "), true)
+    assert.equal(approvalCodeMatches(a, "PLAN-AB12CD"), false)
+    assert.equal(approvalCodeMatches(a, ""), false)
+    assert.equal(approvalCodeMatches({ plan_code: "PLAN-AB12CD", step_code: "" }, "plan-ab12cd"), true)
   })
 
   it("첨부만 있는 글은 빈 본문과 첨부 번호를 함께 보낸다", async () => {

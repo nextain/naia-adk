@@ -256,6 +256,11 @@ export const MSG = {
   approvalApproved: "승인됨",
   approvalRejected: "거절됨",
   approvalFailed: "처리하지 못했습니다. 다시 시도해 주세요.",
+  approvalConfirmPrompt: "승인하려면 승인 코드를 직접 입력하세요",
+  approvalConfirmPlaceholder: "승인 코드 입력",
+  approvalConfirm: "승인 확정",
+  approvalConfirmCancel: "취소",
+  rejectConfirm: "이 요청을 거절할까요?",
   live: "실시간 연결됨",
   reconnecting: "연결이 끊겨 다시 붙는 중",
   alertTitle: "무응답 알림",
@@ -347,6 +352,11 @@ export function getMessengerStrings(locale: Locale = "ko"): LocalizedMessengerSt
     approvalApproved: dict["msg.approvalApproved"],
     approvalRejected: dict["msg.approvalRejected"],
     approvalFailed: dict["msg.approvalFailed"],
+    approvalConfirmPrompt: dict["msg.approvalConfirmPrompt"],
+    approvalConfirmPlaceholder: dict["msg.approvalConfirmPlaceholder"],
+    approvalConfirm: dict["msg.approvalConfirm"],
+    approvalConfirmCancel: dict["msg.approvalConfirmCancel"],
+    rejectConfirm: dict["msg.rejectConfirm"],
     live: dict["msg.live"],
     reconnecting: dict["msg.reconnecting"],
     alertTitle: dict["msg.alertTitle"],
@@ -1063,12 +1073,20 @@ export async function markThreadRead(
   )
 }
 
+/** 승인 코드 비교(서버와 같은 규칙): 공백·대소문자 무시, step_code가 있으면 "plan step" 둘 다. */
+export function approvalCodeMatches(approval: Pick<Approval, "plan_code" | "step_code">, input: string): boolean {
+  const norm = (v: string) => v.replace(/\s+/g, "").toUpperCase()
+  const given = norm(input)
+  return given !== "" && given === norm(`${approval.plan_code}${approval.step_code}`)
+}
+
 export async function decideApproval(
   messageId: string,
   decision: "approve" | "reject",
   fetchFn: typeof fetch = fetch,
+  code?: string,
 ): Promise<void> {
-  const res = await fetchFn(messengerUrl(`/approvals/${encodeURIComponent(messageId)}`), jsonInit("POST", { decision }))
+  const res = await fetchFn(messengerUrl(`/approvals/${encodeURIComponent(messageId)}`), jsonInit("POST", code === undefined ? { decision } : { decision, code }))
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
 }
 

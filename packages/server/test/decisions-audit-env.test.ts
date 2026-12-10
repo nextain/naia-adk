@@ -158,6 +158,7 @@ describe("NAIA_DECISIONS_AUDIT_FILE env override", () => {
 
     const resolvedApproval = await resolveDecisionItem(root, `approval:${msg.id}`, {
       action: "approve",
+      code: "PLAN-ENVAAA STEP-ENVBBB",
       actor: "reviewer",
       actorKind: "human",
       env,
