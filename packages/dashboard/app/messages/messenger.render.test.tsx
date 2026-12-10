@@ -3324,6 +3324,26 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.ok(koHtml.includes("DEPLOY-86CD51"), "detected DEPLOY code must render in copy bar")
     assert.ok(koHtml.includes("PLAN-1A2B3C"), "detected backtick code must render in copy bar")
 
+    const oneCardHtml = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={{
+            ...agentApprovalMsg,
+            id: "one-post-card",
+            body: "1. 제목: [메일] 적용\n2. 요약: 적용 승인 부탁합니다\n3. 문서: https://ax.nextain.io/d/a1b2c3\n4. 승인 코드: MAIL-AB12CD",
+            approval: { plan_code: "MAIL-AB12CD", step_code: "", status: "pending" },
+          }}
+          viewerId="me"
+          viewerKind="human"
+          onDelete={() => {}}
+        />
+      </I18nProvider>,
+    )
+    assert.equal(oneCardHtml.split("MAIL-AB12CD").length - 1, 1, "코드는 카드에 한 번만 보인다")
+    assert.match(oneCardHtml, /data-testid="approval-copy-code"/)
+    assert.doesNotMatch(oneCardHtml, /data-testid="msg-copy-code-btn"/)
+    assert.doesNotMatch(oneCardHtml, /data-testid="msg-approval-code-bar"/)
+
     const humanApprovalReplyHtml = render(
       <I18nProvider initialLocale="ko">
         <MessageItem

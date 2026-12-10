@@ -601,6 +601,14 @@ export function areMessageItemPropsEqual(prev: MessageItemProps, next: MessageIt
   return true
 }
 
+// 승인 카드가 이미 보여 주는 코드(plan_code/step_code)는 카드 아래 코드 막대에서 뺀다(한 글에 코드 두 번 방지).
+function isApprovalCardCode(approval: Message["approval"], code: string): boolean {
+  if (!approval) return false
+  const norm = (v: string) => v.replace(/\s+/g, "").toUpperCase()
+  const c = norm(code)
+  return c !== "" && (c === norm(approval.plan_code) || c === norm(approval.step_code))
+}
+
 function MessageItemImpl({
   message,
   replyCount = 0,
@@ -753,7 +761,7 @@ function MessageItemImpl({
       channelId: message.channel_id,
       hasApproval: Boolean(message.approval),
     })
-      ? extractApprovalCodesFromBody(message.body)
+      ? extractApprovalCodesFromBody(message.body).filter((code) => !isApprovalCardCode(message.approval, code))
       : []
   const deletePreviewText = (() => {
     const singleLine = message.body.replace(/\s+/g, " ").trim()
