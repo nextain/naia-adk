@@ -335,6 +335,48 @@ describe("Channel 2-message approval code parsing (#업무-요청 -> /api/portal
     expect(afterSnap.history.some((i) => i.decisionId === "PROD-AX-REJ02" && i.status === "rejected")).toBe(true)
     expect(codeMsgId).toBeTruthy()
   })
+
+  it("text-format approval (approval:<messageId> fallback and channel-approval:<code>) requires the typed code to approve; reject does not", async () => {
+    const ids: string[] = []
+    const store = new MessengerStore(dbPath)
+    try {
+      for (const [code, tag] of [["PROD-AX-FB01", "fb01"], ["PROD-AX-FB02", "fb02"], ["PROD-AX-FB03", "fb03"]]) {
+        store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, `1. 제목: [배포] 글 형식 ${tag}\n3. 문서: https://docs.example.test/d/${tag}`)
+        ids.push(String(store.createMessage("업무-요청", { id: "alpha", kind: "agent" }, code).id))
+      }
+    } finally {
+      store.close()
+    }
+    const humanBodies = () => {
+      const db = new DatabaseSync(dbPath)
+      try {
+        return (db.prepare("SELECT body FROM messages WHERE channel_id = '업무-요청' AND author_kind = 'human'").all() as Array<{ body: string }>).map((r) => r.body)
+      } finally {
+        db.close()
+      }
+    }
+    const base = { action: "approve" as const, actor: "reviewer", actorKind: "human" as const, dbPath }
+
+    // No code / wrong code -> 400, still pending, no code message posted to the channel
+    for (const id of [`approval:${ids[0]}`, "channel-approval:PROD-AX-FB01"]) {
+      await expect(resolveDecisionItem(tempRoot, id, base)).rejects.toMatchObject({ statusCode: 400 })
+      await expect(resolveDecisionItem(tempRoot, id, { ...base, code: "WRONG-CODE" })).rejects.toMatchObject({ statusCode: 400 })
+      await expect(resolveDecisionItem(tempRoot, id, { ...base, code: "" })).rejects.toMatchObject({ statusCode: 400 })
+    }
+    expect(humanBodies()).toEqual([])
+    expect((await collectDecisions(tempRoot, { dbPath })).pending).toHaveLength(3)
+
+    // Right code (whitespace / lowercase ignored) -> approved, code message posted
+    const a = await resolveDecisionItem(tempRoot, `approval:${ids[0]}`, { ...base, code: " prod-ax- fb01 " })
+    expect(a.status).toBe("approved")
+    const b = await resolveDecisionItem(tempRoot, "channel-approval:PROD-AX-FB02", { ...base, code: "prod-ax-fb02" })
+    expect(b.status).toBe("approved")
+    expect(humanBodies()).toEqual(["PROD-AX-FB01", "PROD-AX-FB02"])
+
+    // Reject needs no code
+    const r = await resolveDecisionItem(tempRoot, `approval:${ids[2]}`, { action: "reject", actor: "reviewer", actorKind: "human", dbPath })
+    expect(r.status).toBe("rejected")
+  })
 })
 
 describe("POST /api/portal/decisions/channel-approval:<code>/resolve HTTP route", () => {
