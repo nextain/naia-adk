@@ -10,6 +10,9 @@ const { sha256, readTargetFile, ROOT, resultFile } = require("./deploy-plan-comm
 
 // 승인 확인은 비동기이며 검증 함수들은 동기식이다. 검증 범위마다 확인된 스냅샷만 전달한다.
 const gateConfigContext = new AsyncLocalStorage();
+// 인스턴스 코드가 withGateConfig({ stepRisk: "approved-config" }) 로 위험 단계 규칙을 승인 설정에서 읽겠다고 선언했는지.
+// 승인 맥락(gateConfigContext)과 따로 둔다: 승인 확인이 실패해도 선언은 남아야 닫힌 쪽으로 판정할 수 있다.
+const stepRiskDeclaration = new AsyncLocalStorage();
 
 async function approvedConfigAt(options, root) {
 	const before = gateConfigPin.snapshotGateConfig(root);
@@ -83,6 +86,12 @@ function strictReviewPolicy(root) {
 }
 
 async function withGateConfig(options, fn) {
+	if (options.stepRisk !== undefined) {
+		if (options.stepRisk !== "approved-config") throw new Error("stepRisk option must be \"approved-config\"");
+		const root = path.resolve(options.root || ROOT);
+		const { stepRisk, ...rest } = options;
+		return stepRiskDeclaration.run({ root }, () => withGateConfig(rest, fn));
+	}
 	const root = path.resolve(options.root || ROOT);
 	const trusted = await approvedConfigAt(options, root);
 	if (options.reviewProfiles === undefined) {
@@ -180,6 +189,11 @@ function trustedGateConfig(root) {
 	return current && current.hash === ctx.hash ? ctx.config : null;
 }
 
+/** 이 root 에 대해 인스턴스 코드가 승인 설정 기반 stepRisk 를 선언했는가. */
+function stepRiskDeclared(root) {
+	return stepRiskDeclaration.getStore()?.root === path.resolve(root);
+}
+
 // Extraction must not expose the previously private storage writer or mutable
 // policy snapshots. Other responsibilities receive read-only detached views.
 const copyContext = value => value == null ? value : structuredClone(value);
@@ -204,4 +218,5 @@ module.exports = {
 	reviewProfileBinding,
 	reviewRecordDirectory,
 	trustedGateConfig: (...args) => copyContext(trustedGateConfig(...args)),
+	stepRiskDeclared,
 };
