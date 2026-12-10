@@ -41,6 +41,7 @@ service list and combination rules with `config/deploy-gate.json` (example:
   (`az`, `kubectl`, …) are always blocked. Old
   `.claude/deploy/config.json` dev-service (`dev_service` · `-dev`)
   exceptions apply only to the matching clause of compound commands.
+- **`az rest` cost queries are reads**: `az rest --method post` is production by default, except one `--uri`/`--url` that is a literal `https://management.azure.com/(subscriptions/<id>(/resourceGroups/<rg>)?|providers/Microsoft.Billing/billingAccounts/<id>(/billingProfiles/<id>)?)/providers/Microsoft.CostManagement/(query|forecast)` (query string allowed, case-insensitive). Variables, `generateCostDetailsReport`, exports, budgets, other methods or hosts, extra path segments, `%`-encoding, `..`, and repeated or abbreviated (`-u`) URI options stay production.
 - **Gate-root-based extension config loading**: `config/deploy-gate.json` is
   read from the gate root (repository root) found by the policy, even when a
   command runs in a subdirectory or after `cd <subdirectory>`.

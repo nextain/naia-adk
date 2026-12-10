@@ -1626,6 +1626,25 @@ function idsValues(tokens) {
 	return out;
 }
 
+// Cost Management query·forecast 는 POST 지만 읽기 전용이다. 구독·리소스 그룹·청구 계정(·청구 프로필) 범위의 글자 그대로 한 URI 하나일 때만 읽기로 본다.
+const AZ_COST_READ_URI = /^https:\/\/management\.azure\.com\/(?:subscriptions\/[\w.:-]+(?:\/resourceGroups\/[\w.:-]+)?|providers\/Microsoft\.Billing\/billingAccounts\/[\w.:-]+(?:\/billingProfiles\/[\w.:-]+)?)\/providers\/Microsoft\.CostManagement\/(?:query|forecast)(?:\?[\w.~:=&,+@!*%-]*)?$/i;
+
+function isAzCostQueryRead(rest, method) {
+	if (!/^post$/i.test(method)) return false;
+	const count = (re) => rest.filter((t) => re.test(t)).length;
+	// --method·--uri 는 정확히 한 번만 쓴다. 두 번째 값이 실제 대상을 바꾸는 꼴을 막는다.
+	if (count(/^--m(?:e(?:t(?:h(?:o(?:d)?)?)?)?)?(?:=|$)|^-m/) !== 1) return false;
+	if (count(/^--u(?:r[il]?)?(?:=|$)|^-u/) !== 1) return false;
+	// 줄임(-u·--ur)은 읽기로 보지 않는다. 정확한 --uri·--url 한 번만 읽기 후보다.
+	if (!rest.some((t) => /^--ur[il](?:=|$)/.test(t))) return false;
+	const uri = optionValue(rest, ["--uri", "--url"]);
+	if (!uri || /[$`\\\s]/.test(uri) || !AZ_COST_READ_URI.test(uri)) return false;
+	// 인코딩된 구분자(%2F·%5C)와 점 경로 조각은 운영으로 둔다.
+	const path = uri.split("?", 1)[0];
+	if (/%/.test(path) || path.split("/").some((seg) => seg === "." || seg === "..")) return false;
+	return true;
+}
+
 function classifyAzAll(tokens) {
 	const azIndex = tokens.findIndex((t) => /(?:^|\/)az$/.test(t));
 	if (azIndex < 0) return [];
@@ -1652,6 +1671,7 @@ function classifyAzAll(tokens) {
 		const rest = tokens.slice(azIndex + 2);
 		const method = optionValue(rest, ["--method", "-m"]);
 		if (!method || /^(?:get|head)$/i.test(method)) return [];
+		if (isAzCostQueryRead(rest, method)) return [];
 		const uri = optionValue(rest, ["--uri", "--url"]);
 		const target = uri || "(이름 없음)";
 		return [{
