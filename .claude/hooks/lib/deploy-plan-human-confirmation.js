@@ -56,6 +56,17 @@ const DEFAULT_RISK_WINDOW_MINUTES = 15;
 const RISK_FILE_MAX_BYTES = 4 * 1024 * 1024;
 
 /**
+ * 판정용 글자 변형. 원문과 함께 SQL 주석(/* … *\/, -- …)과 셸 따옴표·역슬래시를 지운 꼴도 본다.
+ * 변형은 더하기만 하므로(원문도 계속 검사) 정규화 때문에 걸리던 것이 빠지지는 않는다.
+ */
+function riskTextVariants(text) {
+	const noBlock = text.replace(/\/\*[\s\S]*?\*\//g, " ");
+	const noQuotes = noBlock.replace(/["'`\\]/g, "");
+	const noLine = noQuotes.replace(/--[^\n]*/g, " ");
+	return [...new Set([text, noBlock, noQuotes, noLine])];
+}
+
+/**
  * 위험 단계 등급. 고정 파일 본문(entry.files)과 명령 글자를 gateCfg.stepRisk.<등급>.patterns 와 대조한다.
  * 계획서의 risk 선언은 설정에 있는 등급 이름일 때만 등급을 올리고, 내리지는 못한다.
  * 정규식이 깨졌거나 patterns 가 없는 등급은 닫힌 쪽(위험)으로 본다. stepRisk 설정이 없으면 null.
@@ -66,14 +77,15 @@ function stepRiskClass(entry, gateCfg, root) {
 	const names = Object.keys(risk);
 	if (names.length === 0) return null;
 	const fs = require("fs");
-	const texts = [...(Array.isArray(entry?.commands) ? entry.commands : [])].map(String);
+	const raw = [...(Array.isArray(entry?.commands) ? entry.commands : [])].map(String);
 	for (const rel of Object.keys(entry?.files || {})) {
 		try {
 			const abs = path.resolve(root || ROOT, rel);
-			if (fs.statSync(abs).size <= RISK_FILE_MAX_BYTES) texts.push(fs.readFileSync(abs, "utf8"));
+			if (fs.statSync(abs).size <= RISK_FILE_MAX_BYTES) raw.push(fs.readFileSync(abs, "utf8"));
 			else return { name: names[0], spec: risk[names[0]], why: "oversize-pinned-file" };
 		} catch {}
 	}
+	const texts = raw.flatMap(riskTextVariants);
 	const declared = typeof entry?.risk === "string" ? entry.risk : null;
 	for (const name of names) {
 		const spec = risk[name];
@@ -89,18 +101,23 @@ function stepRiskClass(entry, gateCfg, root) {
 	return null;
 }
 
-function riskWindowMs(spec) {
-	const minutes = Number(spec?.approvalWindowMinutes);
-	return (Number.isFinite(minutes) && minutes > 0 ? minutes : DEFAULT_RISK_WINDOW_MINUTES) * 60000;
+/** 창 길이(분). 값이 없으면 15분, 양의 유한 숫자가 아니면(0·음수·문자열 등) null = 막힘. */
+function riskWindowMinutes(spec) {
+	const minutes = spec?.approvalWindowMinutes;
+	if (minutes === undefined) return DEFAULT_RISK_WINDOW_MINUTES;
+	return typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0 ? minutes : null;
 }
 
 /**
  * 위험 단계 확인: 터미널(대화 기록) 경로 없음. 디스코드 REST 로 받은 승인자 본인 글만,
- * 글 시각부터 approvalWindowMinutes 안일 때만 통과한다. 봇 열쇠가 없으면 막힘.
+ * 글을 처음 올린 시각(수정 시각은 무시)부터 approvalWindowMinutes 안일 때만 통과한다.
+ * 맞는 글이 여럿이면 가장 늦게 올린 글을 쓴다. 봇 열쇠가 없으면 막힘.
  */
 async function riskConfirmed(row, plan, ctx, risk, now) {
 	const via = Array.isArray(risk.spec?.approvalVia) ? risk.spec.approvalVia : ["discord"];
 	if (!via.includes("discord")) return { ok: false, why: "risk-approval-via-unsupported" };
+	const minutes = riskWindowMinutes(risk.spec);
+	if (minutes === null) return { ok: false, why: "invalid-approval-window" };
 	const refs = readJson(path.join(ctx.gatesDir, DISCORD_FILE));
 	const list = Array.isArray(refs?.approvals) ? refs.approvals.filter((r) => r && r.code === row.code) : [];
 	if (list.length === 0) return { ok: false, why: "no-discord-ref" };
@@ -109,16 +126,26 @@ async function riskConfirmed(row, plan, ctx, risk, now) {
 	const approverId = ctx.approverId !== undefined ? ctx.approverId : expectedApproverId;
 	const token = ctx.discordToken !== undefined ? ctx.discordToken : await loadDiscordToken(ctx.repoRoot);
 	if (typeof token !== "string" || !token) return { ok: false, why: "token-unavailable" };
-	const d = await discordConfirms({ code: row.code, sinceIso: row.createdAt, until: approvalExpiresAt(row, plan), refs: list, approverId, expectedApproverId, token, fetchImpl: ctx.fetchImpl, messages: ctx.messages });
-	if (!d.ok) return { ok: false, why: d.why };
-	const windowEndsAt = Date.parse(d.at) + riskWindowMs(risk.spec);
-	if (!Number.isFinite(windowEndsAt) || now > windowEndsAt) return { ok: false, why: "approval-window-expired" };
-	return { ...d, windowEndsAt };
+	let best = null;
+	let why = "no-discord-confirmation";
+	for (const ref of list) {
+		const d = await discordConfirms({ code: row.code, sinceIso: row.createdAt, until: approvalExpiresAt(row, plan), refs: [ref], approverId, expectedApproverId, token, fetchImpl: ctx.fetchImpl, messages: ctx.messages });
+		if (!d.ok) { why = d.why; continue; }
+		const postedAt = Date.parse(d.postedAt);
+		if (Number.isFinite(postedAt) && (!best || postedAt > best.postedMs)) best = { ...d, postedMs: postedAt };
+	}
+	if (!best) return { ok: false, why };
+	const windowEndsAt = best.postedMs + minutes * 60000;
+	if (now > windowEndsAt) return { ok: false, why: "approval-window-expired" };
+	const { postedMs, ...d } = best;
+	return { ...d, at: d.postedAt, windowEndsAt };
 }
 
 module.exports = {
 	loadDiscordToken,
 	humanConfirmed,
 	stepRiskClass,
+	riskTextVariants,
+	riskWindowMinutes,
 	riskConfirmed,
 };

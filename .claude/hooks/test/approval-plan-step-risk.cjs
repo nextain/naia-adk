@@ -59,7 +59,7 @@ test("step-risk 3. post 16 minutes ago is blocked with a re-post hint", async (t
 	const posted = s.issuedAt + MIN;
 	const d = await s.decide(posted + 16 * MIN, at(posted));
 	assert.equal(d.allow, false);
-	assert.match(d.reason, /승인자가 이 단계 코드를 디스코드 본인 글로 다시 올리면/);
+	assert.match(d.reason, /승인자가 이 코드를 디스코드 본인 새 글로 다시 올리면/);
 	assert.match(d.reason, /허용 시간이 지남/);
 	assert.equal(receipts(s.gatesDir).length, 0);
 });
