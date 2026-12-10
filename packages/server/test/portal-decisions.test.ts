@@ -466,7 +466,7 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
           method: "POST",
           url: `/api/portal/messenger/approvals/${pendingId}`,
           headers: { ...GATE_HEADERS, host: "localhost:3144" },
-          payload: JSON.stringify({ decision: "approve" }),
+          payload: JSON.stringify({ decision: "approve", code: "PLAN-AAAAAA STEP-BBBBBB" }),
         })
         expect(failed.statusCode).toBe(500)
         expect(JSON.parse(failed.body)).toEqual({ error: "Audit log unavailable" })

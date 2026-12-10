@@ -6,6 +6,7 @@ import {
   MessengerStore,
   MAX_LIST_LIMIT,
   SAFE_BRIDGE_ID_RE,
+  approvalCodeMatches,
   approvalDocWarning,
   extractApprovalCodes,
   extractMentions,
@@ -901,6 +902,11 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (who.kind !== 'human') throw failure(403,'Human approval required')
     const decision = (req.body as any)?.decision
     if (decision !== 'approve' && decision !== 'reject') throw failure(400,'Invalid decision')
+    // 모바일에서 스치기만 해도 승인되지 않도록, 승인(approve)은 승인 코드를 직접 보내야 한다. 거절은 그대로.
+    if (decision === 'approve') {
+      const target = store.message(id(req),who)
+      if (target?.approval && target.approval.status === 'pending' && !approvalCodeMatches(target.approval,(req.body as any)?.code)) throw failure(400,'Approval code required')
+    }
     const auditRoot = effectiveRootOf(req)
     const auditTeamSlug = teamSlugOf(req)
     // 영구 감사 미러가 쓰기 가능해야 해결을 커밋한다(fail closed).
