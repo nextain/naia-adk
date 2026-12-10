@@ -290,6 +290,41 @@ test('hasFutureKstStamp marks only bare future stamps: paren check and midnight 
   assert.equal(hasFutureKstStamp('00:10 KST 예정', midnight), false);
 });
 
+test('hasFutureKstStamp fix1: whole clause, clause boundaries, yesterday words, word-boundary markers', () => {
+  const now = new Date('2026-12-10T11:40:00Z');
+  // 1. 절 안 표지는 길이 제한 없이 본다
+  assert.equal(hasFutureKstStamp('20:50 KST' + ' '.repeat(101) + '예정', now), false);
+  assert.equal(hasFutureKstStamp('20:50 KST' + ' '.repeat(60000) + '예정', now), false);
+  // 2. ; ! ? ] } 는 절 경계가 아니다. , . ) 줄바꿈은 경계다
+  for (const text of ['20:50 KST 확인; 예정', '20:50 KST 확인! 예정', '20:50 KST 확인? 예정', '[20:50 KST 확인] 예정', '{20:50 KST 확인} 예정']) {
+    assert.equal(hasFutureKstStamp(text, now), false, text);
+  }
+  for (const text of ['20:50 KST 확인, 예정', '20:50 KST 확인. 예정', '(20:50 KST 확인) 예정', '20:50 KST 확인\n예정', '20:50 KST 확인，예정', '20:50 KST 확인。예정']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text);
+  }
+  // 3. 날짜 없이 어제·그제·그저께
+  for (const text of ['어제 23:50 KST에 게시한 글입니다', '그제 23:50 KST 글', '그저께 20:50 KST 글', '어제 오전 20:50 KST 글']) {
+    assert.equal(hasFutureKstStamp(text, now), false, text);
+  }
+  assert.equal(hasFutureKstStamp('오늘 20:50 KST 글', now), true);
+  assert.equal(hasFutureKstStamp('어제 확인했고 오늘 20:50 KST 글', now), true);
+  assert.equal(hasFutureKstStamp('어제 일했다. 20:50 KST 글', now), true);
+  // 4. 표지는 낱말·어미 경계로
+  for (const text of ['20:50 KST에 환경을 확인했습니다', '20:50 KST에 올린 글입니다', '20:50 KST 경로를 확인', '20:50 KST 경우에 따라', '20:50 KST에 올렸습니다', '20:50 KST 후보 확인', '20:50 KST 사후 보고', '20:50 KST에 보낸 글']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text);
+  }
+  for (const text of ['20:50 KST경 올립니다', '20:50 KST 경에 봅니다', '20:50 KST쯤', '20:50 KST 쯤 도착', '20:50 KST에 올리겠습니다', '20:50 KST에 올릴 예정', '20:50 KST에 올립니다', '20:50 KST 후에 확인', '20:50 KST까지', '20:50 KST 예정입니다', '20:50 KST에 보낼게요', '20:50 KST에 다시 올립니다']) {
+    assert.equal(hasFutureKstStamp(text, now), false, text);
+  }
+  // 지켜야 할 기존 사례
+  assert.equal(hasFutureKstStamp('12/11 01:00 KST 까지', now), false);
+  assert.equal(hasFutureKstStamp('12/09 21:00 KST', now), false);
+  assert.equal(hasFutureKstStamp('(20:30 KST)', now), false);
+  assert.equal(hasFutureKstStamp('20:43 KST', now), false);
+  assert.equal(hasFutureKstStamp('20:44 KST', now), true);
+  assert.equal(hasFutureKstStamp('23:50 KST', new Date('2026-12-10T15:05:00Z')), false);
+});
+
 test('hasFutureKstStamp has no blowup on 50k-char input (each under 50ms)', () => {
   const now = new Date('2026-12-10T11:40:00Z');
   const inputs = [
@@ -299,6 +334,13 @@ test('hasFutureKstStamp has no blowup on 50k-char input (each under 50ms)', () =
     '22:00 KST 예정 '.repeat(4000),
     '12월 10일 '.repeat(5000),
     '20:50' + ' '.repeat(50000),
+    '1'.repeat(50000),
+    '1:'.repeat(25000),
+    '12/10 '.repeat(8000),
+    '22:00 KST '.repeat(5000) + '예정',
+    '22:00 KST '.repeat(5000) + 'x',
+    '22:00 KST 확인 '.repeat(3500) + '예정',
+    '20:50 KST' + ' '.repeat(50000) + '예정',
   ];
   for (const x of inputs) {
     const t0 = performance.now();
