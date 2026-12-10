@@ -214,40 +214,33 @@ export function hasUtcClockToken(content) {
 }
 
 // 사람에게 가는 글의 KST 미래 시각 표기를 막는 문구와 판별기. 로컬 경로·UTC 관문과 같이 끌 수 있는 환경 변수는 두지 않는다.
-export const KST_FUTURE_STAMP_GUIDE = '본문 시각이 지금보다 늦습니다: 올리기 직전 `TZ=Asia/Seoul date` 로 확인한 시각을 적거나, 앞으로 할 시각이면 "까지·예정·목표" 를 붙이십시오';
+export const KST_FUTURE_STAMP_GUIDE = '본문 시각이 지금보다 늦습니다: 올리기 직전 `TZ=Asia/Seoul date` 로 확인한 시각을 적거나, 앞으로 할 시각이면 시각 바로 뒤에 "까지·예정·목표·부터·이후" 중 하나를 붙이십시오(예: 21:00 KST 예정)';
 
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 // 날짜가 붙지 않은 시각은 오늘로 보되, now 보다 12시간 넘게 뒤면 어제로 본다(자정 넘김).
 const KST_YESTERDAY_MS = 12 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
-// 절은 시각 바로 뒤부터 쉼표·마침표·닫는 괄호·줄바꿈 전까지다. 절 끝은 절마다 한 번만 구한다(시각이 많아도 선형).
-const KST_CLAUSE_END_RE = /[,，.。)）\n\r]/g;
-// 표지는 낱말·어미 경계로 맞춘다. 한글 낱말 안에 끼어 맞으면(환경·경로·후보·에 올린) 표지가 아니다.
-// `후·뒤`는 한 글자라 `후임·뒤이어` 같은 낱말과 겹치기 쉬우므로, 조사 `에·로` 계열이나
-// 낱말 끝이 바로 뒤에 올 때만 표지다(`후에·뒤에·후로`, `후임·뒤이어`는 표지 아님).
-const KST_WORD_FOLLOW = String.raw`(?:(?![가-힣])|(?=(?:에는|에도|에|엔|로|으로|의|는|은|이|가|도|입니다|임|인|만|라|다|면|일)))`;
-const KST_AFTER_FOLLOW = String.raw`(?:(?![가-힣])|(?=(?:에는|에도|에|엔|로|으로)))`;
-// `올려드·보내드·보여드`는 앞부분만 보면 완료(`드렸습니다`)와 예정(`드리겠·드릴·드립니다`)을
-// 가릴 수 없으므로 앞으로 뜻이 분명한 어미까지 전부 적는다. `볼·보자`도 낱말 전체로 맞추고,
-// `-려던` 회상은 예정이 아니므로 뺀다.
-const KST_FUTURE_VERBS = String.raw`(?:올리겠|올릴|올립니다|올려[ ]?드리겠|올려[ ]?드릴|올려[ ]?드립니다|올리려(?!던)|올릴게|보낼|보냅니다|보내[ ]?드리겠|보내[ ]?드릴|보내[ ]?드립니다|보여[ ]?드리겠|보여[ ]?드릴|보여[ ]?드립니다|봅니다|볼게|보려(?!던)|보내려(?!던)|보자(?:고|(?![가-힣]))|볼(?:게요|게|겁니다|거예요|거에요|(?![가-힣]))|확인할|확인합니다|시작합니다|시작할|시작해요|시작됩니다|시작될|시작하려(?!던)|시작한다|시작(?![가-힣]))`;
-const KST_FUTURE_MARKER_RE = new RegExp(
-  String.raw`(?<![가-힣])(?:까지|예정|목표|부터|전에|전까지|이후|마감|기한)${KST_WORD_FOLLOW}` +
-    String.raw`|(?<![가-힣])(?:뒤|후)${KST_AFTER_FOLLOW}` +
-    String.raw`|겠|에[ ]?(?:다시[ ]?)?${KST_FUTURE_VERBS}`,
-  'g',
-);
-// 경·쯤 은 시각 바로 뒤(공백 0~1개)에 붙은 독립 낱말일 때만 표지다.
-const KST_APPROX_RE = /[ ]?(?:경|쯤)(?:(?![가-힣])|(?=(?:에|엔|까지|부터|입니다)))/y;
-// 날짜 없는 시각의 날짜를 정하는 날짜 낱말(어제·그제·그저께·오늘) 규칙: 시각과 같은 절에 있고,
-// 낱말과 시각 사이에 절 경계(쉼표·마침표·닫는 괄호·줄바꿈), 접속 어미 `-고`(`논의했고 `처럼
-// 고 바로 뒤 공백), `별개`(`어제와 별개로`)가 없을 때만 그 시각을 직접 꾸민 것으로 본다.
-// 같은 범위 안에 여러 개가 있으면 시각에 가장 가까운 것을 쓴다. 절 길이 제한은 없다.
-const KST_DAY_WORD_RE = /오늘|어제|그저께|그제/g;
-const KST_DAY_SEP_RE = /(?<=[가-힣])고(?=[ \t])|별개|[,，.。)）\n\r]/g;
-// 날짜(연-월-일, 월/일, M월 D일)는 반드시 숫자로 시작한다. 공백 뭉치에서 O(1)로
+// 3회차 규칙(짧고 예측 가능하게): 동사 뜻 읽기를 버리고, 날짜는 시각에 바로 붙은 것만,
+// 미래 표지는 시각 바로 뒤 6자 창 안의 고정 낱말만 본다. 애매하면 막는다.
+// 시각 바로 앞 날짜: 시각과 날짜 사이에 공백·때말(오전·오후·아침·저녁·밤·새벽)만 올 수 있다.
+// 낱말 경계가 있어야 해서 `그제야`·`어제오늘`은 날짜가 아니다.
+// `어제(12/09)`처럼 낱말 날짜 뒤에 바로 붙은 숫자 날짜 괄호도 붙은 날짜다.
+// 그 밖 자리(다른 낱말이 낀 날짜, 다른 절의 날짜)는 날짜가 없는 것으로 본다.
+// 본문 전체를 훑지 않고 시각 앞 64자만 본다.
+const KST_PREFIX_DATE_RE = /(?<![가-힣A-Za-z0-9])(오늘|어제|그저께|그제)(?:\([ \t]*(?:\d{1,2}[\/.]\d{1,2}|\d{1,2}월[ \t]*\d{1,2}일)[ \t]*\))?[ \t]*(?:(?:오전|오후|아침|저녁|밤|새벽)[ \t]*)*$/;
+// 시각+KST 바로 뒤 날짜 괄호: `(어제)`, `(12/09)`. 공백 1개 정도는 사이에 둬도 된다.
+const KST_SUFFIX_DATE_RE = /^[ \t]*\([ \t]*(오늘|어제|그저께|그제|\d{4}[-.\/]\d{1,2}[-.\/]\d{1,2}|\d{1,2}[\/.]\d{1,2}|\d{1,2}월[ \t]*\d{1,2}일)[ \t]*\)/;
+const KST_SUFFIX_NUM_RE = /^(\d{4})[-.\/](\d{1,2})[-.\/](\d{1,2})$|^(\d{1,2})[\/.](\d{1,2})$|^(\d{1,2})월[ \t]*(\d{1,2})일$/;
+// 미래 표지 창: 시각(+바로 뒤 날짜 괄호) 뒤 최대 6자. 창 안에는 공백·조사(에·는·으로·로)
+// 한 개까지만 끼울 수 있고, 창 끝에서 표지 낱말이 바로 시작해야 한다.
+// 표지는 낱말 경계까지 본다: `후임`·`뒤이어`·`전에서`·`경로`·`예정보다`·`예정입니다`는 표지가 아니다.
+// `후`·`뒤`만 `후에`·`뒤에`·`후로`처럼 조사 `에·로`가 바로 붙으면 표지다. 동사 어미 표지는 없다.
+const KST_MARKER_GAP_RE = /^[ \t]*(?:에|는|으로|로)?[ \t]*/;
+const KST_MARKER_RE = /^(?:까지|예정|목표|부터|이후|전까지|마감|기한|시작[ \t]*예정|전|경|쯤)(?![가-힣A-Za-z0-9])|^(?:후|뒤)(?:(?![가-힣A-Za-z0-9])|(?=[에로](?![가-힣A-Za-z0-9])))/;
+// 날짜(숫자)는 반드시 숫자로 시작한다. 공백 뭉치에서 O(1)로
 // 실패해야 5만 자 본문이 2차 폭발하지 않는다(UTC 관문 1c1bbb75 고침과 같은 이유).
-const KST_DATE = String.raw`(?:(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})|(\d{1,2})\/(\d{1,2})|(\d{1,2})월[ \t]*(\d{1,2})일)`;
+// 뒤 요일 괄호(`12/09(수)`, `12월 9일(수)`)는 읽고 버린다. 점 구분(`2026.12.09`, `12.09`)도 날짜다.
+const KST_DATE = String.raw`(?:(\d{4})[-.\/](\d{1,2})[-.\/](\d{1,2})|(\d{1,2})[\/.](\d{1,2})|(\d{1,2})월[ \t]*(\d{1,2})일)(?:[ \t]*\([ \t]*[가-힣A-Za-z0-9][ \t]*\))?`;
 const KST_SUFFIX = String.raw`(?:[ \t]*\([ \t]*KST[ \t]*\)|[ \t]*KST(?![A-Za-z0-9]))`;
 const KST_STAMP_RE = new RegExp(
   String.raw`(?<![\w.\/=@#%:])(?:${KST_DATE}[ \t]+)?(\d{1,2}):(\d{2})${KST_SUFFIX}`,
@@ -259,6 +252,12 @@ function kstDateParts(ms) {
   return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, day: d.getUTCDate() };
 }
 
+function kstValidDate(year, month, day) {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  return probe.getUTCFullYear() === year && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day;
+}
+
 export function hasFutureKstStamp(content, now = new Date(), toleranceMin = 3) {
   const nowMs = now instanceof Date ? now.getTime() : Number(now);
   const toleranceMs = Number(toleranceMin) * 60 * 1000;
@@ -267,75 +266,79 @@ export function hasFutureKstStamp(content, now = new Date(), toleranceMin = 3) {
   const text = stripFencedCodeBlocks(content).replace(ZERO_WIDTH_RE, '').replace(/https?:\/\/[^\s<>()\[\]"',]+/gi, ' ').replace(/：/g, ':');
   KST_STAMP_RE.lastIndex = 0;
   let match;
-  // 날짜 낱말·날짜 절분리 위치는 본문 전체에서 한 번만 구한다(시각마다 뒤를 훑으면 시각 수 × 본문 길이로 느려진다).
-  const dayHits = [];
-  KST_DAY_WORD_RE.lastIndex = 0;
-  let dayMatch;
-  while ((dayMatch = KST_DAY_WORD_RE.exec(text)) !== null) {
-    dayHits.push({ index: dayMatch.index, end: dayMatch.index + dayMatch[0].length, word: dayMatch[0] });
-  }
-  const daySeps = [];
-  KST_DAY_SEP_RE.lastIndex = 0;
-  let daySepMatch;
-  while ((daySepMatch = KST_DAY_SEP_RE.exec(text)) !== null) daySeps.push(daySepMatch.index);
-  let dayPtr = 0;
-  let daySepPtr = 0;
-  // 현재 절 캐시: 절 끝과 절 안 마지막 표지 위치(시각마다 다시 훑지 않는다).
-  let clauseEnd = -1;
-  let lastMarker = -1;
+  const { y: nowY, m: nowM, day: nowDay } = kstDateParts(nowMs);
   while ((match = KST_STAMP_RE.exec(text)) !== null) {
     const hour = Number(match[8]);
     const minute = Number(match[9]);
     if (hour > 23 || minute > 59) continue;
-    const hasDate = match[1] !== undefined || match[4] !== undefined || match[6] !== undefined;
-    let year;
-    let month;
-    let day;
-    if (match[1] !== undefined) {
-      year = Number(match[1]);
-      month = Number(match[2]);
-      day = Number(match[3]);
-    } else if (match[4] !== undefined) {
-      ({ y: year } = kstDateParts(nowMs));
-      month = Number(match[4]);
-      day = Number(match[5]);
-    } else if (match[6] !== undefined) {
-      ({ y: year } = kstDateParts(nowMs));
-      month = Number(match[6]);
-      day = Number(match[7]);
+    const hasDateInMatch = match[1] !== undefined || match[4] !== undefined || match[6] !== undefined;
+    let year = nowY;
+    let month = nowM;
+    let day = nowDay;
+    let dated = hasDateInMatch;
+    if (hasDateInMatch) {
+      if (match[1] !== undefined) {
+        year = Number(match[1]);
+        month = Number(match[2]);
+        day = Number(match[3]);
+      } else if (match[4] !== undefined) {
+        month = Number(match[4]);
+        day = Number(match[5]);
+      } else {
+        month = Number(match[6]);
+        day = Number(match[7]);
+      }
+      if (!kstValidDate(year, month, day)) continue;
     } else {
-      ({ y: year, m: month, day } = kstDateParts(nowMs));
+      // 붙은 낱말 날짜만 본다. 멀리 있거나 다른 낱말이 낀 날짜는 무시한다.
+      const prefix = text.slice(Math.max(0, match.index - 64), match.index);
+      const found = KST_PREFIX_DATE_RE.exec(prefix);
+      if (found) {
+        dated = true;
+        if (found[1] === '어제') day -= 1;
+        else if (found[1] === '그제' || found[1] === '그저께') day -= 2;
+      }
     }
-    if (month < 1 || month > 12 || day < 1 || day > 31) continue;
-    const probe = new Date(Date.UTC(year, month - 1, day));
-    if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) continue;
     let stamp = Date.UTC(year, month - 1, day, hour - 9, minute);
-    if (!hasDate) {
-      // 시각 앞 마지막 날짜 낱말을 쓰되, 낱말과 시각 사이에 날짜 절분리가 있으면 다른 내용으로 보고 무시한다.
-      // 시각 목록이 앞쪽부터 나오므로 포인터는 뒤로 가지 않는다(시각 수와 무관하게 전체 한 번 훑기).
-      while (dayPtr < dayHits.length && dayHits[dayPtr].index < match.index) dayPtr++;
-      while (daySepPtr < daySeps.length && daySeps[daySepPtr] < match.index) daySepPtr++;
-      const prev = dayPtr > 0 ? dayHits[dayPtr - 1] : null;
-      const lastSep = daySepPtr > 0 ? daySeps[daySepPtr - 1] : -1;
-      const word = prev && lastSep < prev.end ? prev.word : '';
-      if (word === '어제') stamp -= DAY_MS;
-      else if (word === '그제' || word === '그저께') stamp -= 2 * DAY_MS;
-      else if (!word && stamp - nowMs > KST_YESTERDAY_MS) stamp -= DAY_MS;
+    // 시각+KST 바로 뒤 날짜 괄호 `(어제)`·`(12/09)`도 붙은 날짜다.
+    let windowFrom = KST_STAMP_RE.lastIndex;
+    const suffix = KST_SUFFIX_DATE_RE.exec(text.slice(windowFrom, windowFrom + 32));
+    if (suffix) {
+      const word = suffix[1];
+      if (word === '어제') {
+        stamp -= DAY_MS;
+      } else if (word === '그제' || word === '그저께') {
+        stamp -= 2 * DAY_MS;
+      } else if (word !== '오늘') {
+        const num = KST_SUFFIX_NUM_RE.exec(word);
+        let sy = nowY;
+        let sm;
+        let sd;
+        if (num[1] !== undefined) {
+          sy = Number(num[1]);
+          sm = Number(num[2]);
+          sd = Number(num[3]);
+        } else if (num[4] !== undefined) {
+          sm = Number(num[4]);
+          sd = Number(num[5]);
+        } else {
+          sm = Number(num[6]);
+          sd = Number(num[7]);
+        }
+        if (!kstValidDate(sy, sm, sd)) continue;
+        stamp = Date.UTC(sy, sm - 1, sd, hour - 9, minute);
+      }
+      dated = true;
+      windowFrom += suffix[0].length;
     }
+    if (!dated && stamp - nowMs > KST_YESTERDAY_MS) stamp -= DAY_MS;
     if (stamp <= nowMs + toleranceMs) continue;
-    const from = KST_STAMP_RE.lastIndex;
-    KST_APPROX_RE.lastIndex = from;
-    if (KST_APPROX_RE.test(text)) continue;
-    if (from > clauseEnd) {
-      KST_CLAUSE_END_RE.lastIndex = from;
-      const end = KST_CLAUSE_END_RE.exec(text);
-      clauseEnd = end ? end.index : text.length;
-      lastMarker = -1;
-      KST_FUTURE_MARKER_RE.lastIndex = from;
-      let m;
-      while ((m = KST_FUTURE_MARKER_RE.exec(text)) !== null && m.index < clauseEnd) lastMarker = m.index;
-    }
-    if (lastMarker < from) return true;
+    // 미래 표지는 시각 바로 뒤 6자 창 안의 고정 낱말만 인정한다.
+    const gap = KST_MARKER_GAP_RE.exec(text.slice(windowFrom, windowFrom + 16));
+    const gapLen = gap ? gap[0].length : 0;
+    if (gapLen > 6) return true;
+    if (KST_MARKER_RE.test(text.slice(windowFrom + gapLen, windowFrom + gapLen + 16))) continue;
+    return true;
   }
   return false;
 }
