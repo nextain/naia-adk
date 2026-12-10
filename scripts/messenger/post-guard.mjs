@@ -193,7 +193,7 @@ export const UTC_TIME_GUIDE = '사람에게 가는 글의 시각은 한국 시�
 
 // 시각 뒤붙임(Z·Zulu·UTC·GMT·+00:00, 공백·NBSP·괄호 허용). "UTC+9"·"UTC+09:00" 은 한국 시각 표기라 뺀다(UTC+0·UTC+00:00 은 UTC 그 자체라 막는다).
 const UTC_NAME = String.raw`[^\S\r\n]*\(?(?:UTC|GMT)\)?(?!\s*\+\s*0*[1-9])`;
-const UTC_SUFFIX = String.raw`(?:Z(?:ulu)?|[^\S\r\n]Z(?:ulu)?|${UTC_NAME}|\+00:?00(?!\d))(?![A-Za-z0-9])`;
+const UTC_SUFFIX = String.raw`(?:Z(?:ulu)?|[^\S\r\n]Z(?:ulu)?(?![가-힣\/-])|${UTC_NAME}|\+00:?00(?!\d))(?![A-Za-z0-9])`;
 const AM_PM = String.raw`[^\S\r\n]*[AP]\.?M\.?`;
 const UTC_CLOCK_RES = [
   // 07:15Z, 07:15:30Z, 07:15 UTC, 07:15 (utc), 07:15 PM UTC. 앞이 단어·경로 글자면 제외, 단 "06:00-" 범위 뒤와 "2026-12-10T" 뒤는 허용
@@ -203,7 +203,7 @@ const UTC_CLOCK_RES = [
   // 07시 15분 UTC, 07시 UTC
   new RegExp(String.raw`(?<!\d)\d{1,2}시(?:[^\S\r\n]*\d{1,2}분)?(?:${UTC_NAME}|\+00:?00(?!\d))(?![A-Za-z0-9])`, 'i'),
   // UTC 07:15, UTC: 07:15, UTC 2026-12-10 07:15, UTC 7시. "16:15 KST (UTC 07:15)" 처럼 KST 뒤에 곁들인 UTC 도 막는 것이 의도.
-  /(?<![A-Za-z])UTC[^\S\r\n]*:?[^\S\r\n]*(?:\d{4}-\d{2}-\d{2}[^\S\r\n]+)?\d{1,2}(?::\d{2}(?::\d{2})?(?!\d)|시(?!간))/i,
+  /(?<![A-Za-z])UTC[^\S\r\n]*(?::[^\S\r\n]*)?(?:\d{4}-\d{2}-\d{2}[^\S\r\n]+)?\d{1,2}(?::\d{2}(?::\d{2})?(?!\d)|시(?!간))/i,
 ];
 
 // 인라인 코드(`07:15Z`) 안도 사람은 07시로 읽으므로 일부러 막는다. 펜스 블록만 뺀다.

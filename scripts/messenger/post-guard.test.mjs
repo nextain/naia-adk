@@ -225,3 +225,21 @@ test('hasUtcClockToken has no backtracking blowup on 50k-char input', () => {
   for (const x of inputs) hasUtcClockToken(x);
   assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0}ms`);
 });
+
+test('hasUtcClockToken fx4: no quadratic backtracking after UTC (each under 1s)', () => {
+  const inputs = [
+    'UTC' + ' '.repeat(50000) + 'x',
+    'UTC' + '\u00a0'.repeat(50000) + 'x',
+    'UTC' + ' '.repeat(25000) + ':' + ' '.repeat(25000) + 'x',
+  ];
+  for (const x of inputs) {
+    const t0 = Date.now();
+    hasUtcClockToken(x);
+    assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0}ms`);
+  }
+});
+
+test('hasUtcClockToken fx4: spaced Z is not a time before Hangul, hyphen, slash', () => {
+  for (const text of ['오후 3:00 Z세대 설명회', '1:20 z-score', '3:00 Z/A 판정']) assert.equal(hasUtcClockToken(text), false, text);
+  for (const text of ['07:15 Z', '(07:15 Z)', '10:00 Z,']) assert.equal(hasUtcClockToken(text), true, text);
+});
