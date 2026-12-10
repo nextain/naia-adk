@@ -958,12 +958,16 @@ test('rev1 fix1: spawn API names that live only inside quoted strings still trip
     `node -e 'import("child_process").then(m=>m["spawn"]("codex",["exec"],{detached:true}))'`,
     `node -e "process.mainModule.require('child_process')['execSync']('nohup codex exec x &')"`,
     `node -e "eval(\\"require('child_process').spawn('codex',[],{detached:true})\\")"`,
+    `python3 -c "from subprocess import Popen as P;P(['codex','exec'],start_new_session=True)"`,
+    `python3 -c "import os;os.setsid();os.execvp('codex',['codex','exec'])"`,
+    `python3 -c "import subprocess as s;s.__getattribute__('Popen')(['codex','exec'],start_new_session=True)"`,
   ];
   for (const cmd of quotedApiBypasses) {
     const det = checkDetachedWorkerCommand(cmd, { cwd: REPO_ROOT, env: {} });
     assert.ok(det && det.worker && det.detach, `expected checkDetachedWorkerCommand to block: ${cmd}`);
   }
-  const valueOnly = 'node -e \'const s = "nohup codex exec hi & setsid --fork agy"; console.log(s.length)\'';
+  // 값 문자열에 spawn API 이름과 분리 표시가 함께 있으면 관문은 막는다(fail closed, 12/10 민호 결정, REVIEW1-3).
+  const valueOnly = 'node -e \'const s = "nohup codex review hi & setsid --fork agy"; console.log(s.length)\'';
   assert.equal(checkDetachedWorkerCommand(valueOnly, { cwd: REPO_ROOT, env: {} }), null);
 });
 
@@ -1040,7 +1044,8 @@ test('rev1 blocker 1: generalized detached-worker gate blocks systemd-run, at/ba
     // A local script is now scanned for detached worker spawns (c84c23d5), so the example must not be
     // this file, whose bypass fixtures would match themselves.
     'node --test scripts/notify.test.mjs',
-    'node -e \'const s = "nohup codex exec hi & setsid --fork agy"; console.log(s.length)\'',
+    // 값 문자열에 spawn API 이름과 분리 표시가 함께 있으면 관문은 막는다(fail closed, 12/10 민호 결정, REVIEW1-3).
+    'node -e \'const s = "nohup codex review hi & setsid --fork agy"; console.log(s.length)\'',
     'grep -rn "nohup codex\\|setsid --fork\\|systemd-run" scripts/',
     'claude -p "2+2만 답해"',
     'claude --print "한 줄로 요약해줘"',
