@@ -6569,7 +6569,7 @@ function inspectCodeForDetachedWorker(code, effectiveDetach, backtickExecLang = 
 	const apiScan = code.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, '""');
 	// Quoted names that are themselves the call (module name, bracket access, __import__, string eval) still count.
 	const quotedSpawnSignal =
-		/['"](?:node:)?(?:child_process|subprocess)['"]|\[\s*['"](?:spawn|spawnSync|exec|execSync|execFile|execFileSync|Popen|popen|system|run|call|check_call|check_output)\w*['"]\s*\]|\b__import__\s*\(|\b(?:eval|Function|execScript)\s*\(\s*['"`]/.test(
+		/['"](?:node:)?(?:child_process|subprocess)['"]|\[\s*['"](?:spawn|spawnSync|exec|execSync|execFile|execFileSync|Popen|popen|system|run|call|check_call|check_output)\w*['"]\s*\]|\b__import__\s*\(|\b(?:getattr|attrgetter|vars)\s*\(|\b__dict__\s*\[|\bReflect\s*\.\s*(?:get|apply|construct)\s*\(|\bObject\s*\.\s*(?:getOwnPropertyDescriptors?|entries|fromEntries)\s*\(|\b(?:eval|Function|execScript)\s*\(\s*['"`]/.test(
 			code,
 		);
 	const hasSpawnApi =
