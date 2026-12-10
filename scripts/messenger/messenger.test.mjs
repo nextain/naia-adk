@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { mkdtempSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createClient, watch, validateApproval } from './msg.mjs';
+import { createClient, watch, validateApproval, APPROVAL_OLD_FORM_WARNING } from './msg.mjs';
 import { LOCAL_PATH_GUIDE, bodyMentionIds, hasLocalPathToken } from './post-guard.mjs';
 import { updateTokens, hashToken } from './issue-agent-token.mjs';
 import { spawn } from 'node:child_process';
@@ -144,6 +144,14 @@ test('approval asksApproval catches indirect lists (지금 승인하실 것/결�
  // 같은 꼴이 #업무-요청 양식이면 통과
  const form = '1. 제목: [배포] 조치\n2. 요약: 지금 승인하실 것 정리\n3. 문서: https://ax.nextain.io/d/03a4dd\n4. 승인 코드 (다음 글)';
  assert.doesNotThrow(() => validateApproval(form, '업무-요청', {}));
+ // 한 글 꼴: 코드가 양식 안에 있으면 경고 없이 통과, 옛 "(다음 글)" 꼴은 통과하되 경고 문구를 돌려줌
+ const oneForm = form.replace('4. 승인 코드 (다음 글)', '4. 승인 코드: MAIL-AB12CD');
+ assert.equal(validateApproval(oneForm, '업무-요청', {}, { humanDirected: true }), undefined);
+ assert.equal(validateApproval(form.replace('4. 승인 코드 (다음 글)', '4. 승인 코드: `MAIL-AB12CD`'), '업무-요청', {}, { humanDirected: true }), undefined);
+ assert.equal(validateApproval(form.replace('4. 승인 코드 (다음 글)', '4. 승인 코드\nPLAN-ABC123 STEP-DEF456'), '업무-요청', {}, { humanDirected: true }), undefined);
+ assert.equal(validateApproval(form, '업무-요청', {}, { humanDirected: true }), APPROVAL_OLD_FORM_WARNING);
+ // 양식이 아니면 오류 안내가 한 글 꼴을 보여 줌
+ assert.throws(() => validateApproval('승인 부탁합니다', '업무-요청', {}), /4\. 승인 코드: <코드>/);
  // 통과해야 하는 알림 꼴은 그대로 통과
  assert.doesNotThrow(() => validateApproval('승인 코드 (다음 글)\n승인 코드 ABCD-1234', '나이아-adk'));
  assert.doesNotThrow(() => validateApproval('올렸습니다(글 번호 m123)', '나이아-adk'));
