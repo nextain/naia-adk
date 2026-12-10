@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdir, open, rename, unlink, writeFile } from "node:fs/promises"
+import { chmod, chown, mkdir, open, rename, stat, unlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 export const ERR_LEDGER_LOCK_TIMEOUT = "ERR_LEDGER_LOCK_TIMEOUT"
@@ -81,11 +81,26 @@ export async function withLock(file, fn, options = {}) {
   }
 }
 
+// rename() replaces the inode, so without this a file shared through a group (e.g. 660
+// with another role account's group) would fall back to 0600 and the writer's group.
+// A new file keeps 0600 (and the directory's group when it is setgid).
+async function inheritFileAttributes(file, temporary) {
+  const existing = await stat(file).catch((error) => {
+    if (error.code === "ENOENT") return null
+    throw error
+  })
+  if (!existing) return
+  // Not a member of the group: keep the mode anyway.
+  await chown(temporary, -1, existing.gid).catch(() => {})
+  await chmod(temporary, existing.mode & 0o7777)
+}
+
 export async function atomicJson(file, value) {
   const temporary = `${file}.${randomUUID()}.tmp`
   try {
     await (await open(temporary, "wx", 0o600)).close()
     await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`)
+    await inheritFileAttributes(file, temporary)
     await rename(temporary, file)
   } finally {
     await unlink(temporary).catch((error) => {
