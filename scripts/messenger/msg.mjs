@@ -23,7 +23,7 @@ export function validateApproval(content, channelName, env = process.env, { huma
   const asksApproval = /(승인|허락|허가)\s*(해\s*주|부탁|주시면|주세요|여쭙|요청드)|올려\s*라고|"올려"\s*라고|코드\s*(를\s*)?주시면/.test(content)
     || (humanDirected && /결정\s*(해\s*주|하실\s*것|할\s*것|부탁|주시면|주세요|여쭙|요청드)|정해\s*(주|부탁)|(승인|허락|허가)\s*(하실\s*것|할\s*것)/.test(content));
   if (asksApproval) {
-    const formatted = /1\.\s*제목:\s*\[/.test(content) && /2\.\s*요약:/.test(content) && approvalDocOk(content, env) && /4\.\s*승인 코드/.test(content);
+    const formatted = /1\.\s*제목:\s*\[/.test(content) && /2\.\s*요약:/.test(content) && approvalDocOk(content, env) && /4\.\s*승인\s*코드/.test(content);
     if (channelName !== '업무-요청') throw new Error("승인 묻는 글은 #업무-요청 에 양식으로만 올림: 이 채널에는 '올렸습니다(글 번호)'만");
     if (!formatted) throw new Error('승인 양식 아님: 1. 제목: [분류] 조치 / 2. 요약: / 3. 문서: https://<대시보드 주소>/d/키 (NAIA_DASHBOARD_PUBLIC_URL 이 있으면 그 주소) / 4. 승인 코드: <코드> (한 글 안에, 예: 4. 승인 코드: MAIL-AB12CD)');
     // 이행 기간: 옛 꼴(코드 줄이 "4. 승인 코드 (다음 글)" 뿐이고 코드를 다음 글에 따로 올림)도 받되 경고만 돌려준다.
@@ -102,7 +102,6 @@ export function createClient({ url, token, fetchImpl = fetch, env = process.env,
       if (!body.trim() || body.length > 64000) throw new Error('본문은 1~64000자입니다');
       const humanDirected = await isHumanDirected({ body, channelName: ch.name, channelId: ch.id, reply });
       const approvalWarning = validateApproval(body, ch.name, env, { humanDirected });
-      if (approvalWarning) console.error(approvalWarning);
       if (postGuard !== false) assertPostGuard(body, { env, ...(postGuard && typeof postGuard === 'object' ? postGuard : {}) });
       if (hasLocalPathToken(body) && humanDirected) {
         throw new Error(LOCAL_PATH_GUIDE);
@@ -112,6 +111,7 @@ export function createClient({ url, token, fetchImpl = fetch, env = process.env,
         if (file.bytes.length > 25 * 1024 * 1024 || !/^[^.]+\.(png|jpg|webp|gif|pdf|txt|md|csv|json|zip)$/i.test(file.name)) throw new Error('첨부 확장자 또는 25MB 제한을 확인하세요');
       }
       const message = await json(`/channels/${encodeURIComponent(ch.id)}/messages`, { body, ...(reply === '-' ? {} : {reply_to_id:reply}) });
+      if (approvalWarning) console.error(approvalWarning);
       for (const file of files) {
         const form = new FormData(); form.append('file', new Blob([file.bytes]), file.name);
         try { await request(`/attachments?message_id=${encodeURIComponent(message.id)}`, {method:'POST', body:form}); }

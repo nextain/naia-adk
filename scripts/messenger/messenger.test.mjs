@@ -150,6 +150,8 @@ test('approval asksApproval catches indirect lists (지금 승인하실 것/결�
  assert.equal(validateApproval(form.replace('4. 승인 코드 (다음 글)', '4. 승인 코드: `MAIL-AB12CD`'), '업무-요청', {}, { humanDirected: true }), undefined);
  assert.equal(validateApproval(form.replace('4. 승인 코드 (다음 글)', '4. 승인 코드\nPLAN-ABC123 STEP-DEF456'), '업무-요청', {}, { humanDirected: true }), undefined);
  assert.equal(validateApproval(form, '업무-요청', {}, { humanDirected: true }), APPROVAL_OLD_FORM_WARNING);
+ // 공백 없는 "승인코드" 도 양식으로 인정(서버·대시보드 정규식과 같음)
+ assert.equal(validateApproval(form.replace('4. 승인 코드 (다음 글)', '4. 승인코드: MAIL-AB12CD'), '업무-요청', {}, { humanDirected: true }), undefined);
  // 양식이 아니면 오류 안내가 한 글 꼴을 보여 줌
  assert.throws(() => validateApproval('승인 부탁합니다', '업무-요청', {}), /4\. 승인 코드: <코드>/);
  // 통과해야 하는 알림 꼴은 그대로 통과
@@ -200,7 +202,10 @@ test('local path posts: human reply blocked, agent reply/short link/lookup failu
  await assert.rejects(() => client.post('나이아-adk', 'p-human', write('a.md', '지금 승인하실 것 1. A 2. B')), /업무-요청/);
  // (b) 같은 글이 #업무-요청 양식이면 통과
  const form = '1. 제목: [배포] 조치\n2. 요약: 지금 승인하실 것 정리\n3. 문서: https://ax.nextain.io/d/03a4dd\n4. 승인 코드 (다음 글)';
- await client.post('업무-요청', '-', write('b.md', form));
+ // 옛 꼴 경고는 전송 성공 뒤에만 stderr 로 나감
+ const errs = []; const origErr = console.error; console.error = (...args) => errs.push(args.join(' '));
+ try { await client.post('업무-요청', '-', write('b.md', form)); } finally { console.error = origErr; }
+ assert.deepEqual(errs, [APPROVAL_OLD_FORM_WARNING]);
  // (c) 사람 글에 단 답글이 /home/ 경로면 막힘(정확한 문구)
  const blocked = await client.post('나이아-adk', 'p-human', write('c.md', '결과 정리했습니다. 파일: /home/x/RESULT.md')).then(() => null, (error) => error);
  assert.ok(blocked instanceof Error);
