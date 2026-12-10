@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClient, watch, validateApproval } from './msg.mjs';
-import { LOCAL_PATH_GUIDE, bodyMentionsHuman, hasLocalPathToken } from './post-guard.mjs';
+import { LOCAL_PATH_GUIDE, bodyMentionIds, hasLocalPathToken } from './post-guard.mjs';
 import { updateTokens, hashToken } from './issue-agent-token.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -135,9 +135,12 @@ test('approval asksApproval catches indirect lists (지금 승인하실 것/결�
   '정해 부탁합니다',
  ];
  for (const body of indirect) {
-  assert.throws(() => validateApproval(body, '나이아-adk'), /업무-요청/);
-  assert.throws(() => validateApproval(body, '업무-요청'), /양식 아님/);
- }
+  assert.throws(() => validateApproval(body, '나이아-adk', {}, { humanDirected: true }), /업무-요청/);
+  assert.throws(() => validateApproval(body, '업무-요청', {}, { humanDirected: true }), /양식 아님/);
+  }
+ // 사람 대상이 아니면(에이전트끼리) 새로 더한 꼴은 막지 않음
+ assert.doesNotThrow(() => validateApproval('결정 부탁드립니다', '나이아-adk', {}));
+ assert.throws(() => validateApproval('승인 부탁드립니다', '나이아-adk', {}), /업무-요청/);
  // 같은 꼴이 #업무-요청 양식이면 통과
  const form = '1. 제목: [배포] 조치\n2. 요약: 지금 승인하실 것 정리\n3. 문서: https://ax.nextain.io/d/03a4dd\n4. 승인 코드 (다음 글)';
  assert.doesNotThrow(() => validateApproval(form, '업무-요청', {}));
@@ -153,9 +156,8 @@ test('local path token and human-mention detectors', () => {
  for (const miss of ['결과 https://ax.nextain.io/d/03a4dd', '경로 /home', 'C:\\home\\x', '표 | A |']) {
   assert.equal(hasLocalPathToken(miss), false, miss);
  }
- assert.equal(bodyMentionsHuman('@홍길동 확인 바람', {}), true);
- assert.equal(bodyMentionsHuman('@coder 확인 바람', { NAIA_MESSENGER_ROLES: 'coder,naia' }), false);
- assert.equal(bodyMentionsHuman('멘션 없음', {}), false);
+ assert.deepEqual(bodyMentionIds('@홍길동 확인 @Coder. 바람'), ['홍길동', 'coder']);
+ assert.deepEqual(bodyMentionIds('멘션 없음'), []);
 });
 
 test('local path posts: human reply blocked, agent reply/short link/lookup failure pass', async t => {
@@ -166,6 +168,7 @@ test('local path posts: human reply blocked, agent reply/short link/lookup failu
   const url = new URL(req.url, 'http://localhost');
   const path = url.pathname.replace('/api/portal/messenger', '');
   res.setHeader('Content-Type', 'application/json');
+  if (path === '/channels/c1/members') return res.end(JSON.stringify({ members: [{ memberId: '홍길동', memberKind: 'human' }, { memberId: '지나', memberKind: 'agent' }, { memberId: 'coder', memberKind: 'agent' }] }));
   if (path === '/channels') return res.end(JSON.stringify([{ id: 'c1', name: '나이아-adk' }, { id: 'c2', name: '업무-요청' }]));
   if (path === '/messages') {
    const only = url.searchParams.get('channel_id') === 'c1' ? [parentHuman, parentAgent] : [];
@@ -185,8 +188,8 @@ test('local path posts: human reply blocked, agent reply/short link/lookup failu
  const client = createClient({ url: `http://127.0.0.1:${server.address().port}`, token: 'test-only', env: {} });
  const dir = temporary();
  const write = (name, body) => { const file = join(dir, name); writeFileSync(file, body); return file; };
- // (a) "지금 승인하실 것" 목록이 #나이아-adk 답글이면 막힘
- await assert.rejects(() => client.post('나이아-adk', 'p-agent', write('a.md', '지금 승인하실 것 1. A 2. B')), /업무-요청/);
+ // (a) "지금 승인하실 것" 목록이 사람 글 답글이면 막힘
+ await assert.rejects(() => client.post('나이아-adk', 'p-human', write('a.md', '지금 승인하실 것 1. A 2. B')), /업무-요청/);
  // (b) 같은 글이 #업무-요청 양식이면 통과
  const form = '1. 제목: [배포] 조치\n2. 요약: 지금 승인하실 것 정리\n3. 문서: https://ax.nextain.io/d/03a4dd\n4. 승인 코드 (다음 글)';
  await client.post('업무-요청', '-', write('b.md', form));
@@ -203,7 +206,15 @@ test('local path posts: human reply blocked, agent reply/short link/lookup failu
  await flaky.post('나이아-adk', 'p-human', write('f.md', '결과 정리했습니다. 파일: /home/x/RESULT.md'));
  // 사람 멘션이 있으면 새 글이라도 막힘
  await assert.rejects(() => client.post('나이아-adk', '-', write('g.md', '@홍길동 확인 바람: /home/x/RESULT.md')), (error) => error.message === LOCAL_PATH_GUIDE);
- assert.equal(postHits, 4);
+ // (g) 에이전트 글에 단 답글의 "결정해 주세요"는 통과
+ await client.post('나이아-adk', 'p-agent', write('h.md', '알파님 결정해 주세요: A vs B'));
+ // (h) 사람 글에 단 답글의 "결정해 주세요"는 막힘
+ await assert.rejects(() => client.post('나이아-adk', 'p-human', write('i.md', '결정해 주세요: A vs B')), /업무-요청/);
+ // (i) 에이전트 멘션(답글 없음)은 경로가 있어도 통과
+ await client.post('나이아-adk', '-', write('j.md', '@지나 /home/x/a.md 보세요'));
+ // (j) @전체 는 사람 대상으로 막힘
+ await assert.rejects(() => client.post('나이아-adk', '-', write('k.md', '@전체 /home/x/a.md')), (error) => error.message === LOCAL_PATH_GUIDE);
+ assert.equal(postHits, 6);
 });
 
 test('CLI humans / read --humans / messages pass filter query params and reject invalid flag combos', async t => {

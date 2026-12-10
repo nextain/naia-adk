@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { assertPostGuard, bodyMentionsHuman, hasLocalPathToken, LOCAL_PATH_GUIDE } from './post-guard.mjs';
+import { assertPostGuard, bodyMentionIds, GROUP_MENTION_IDS, hasLocalPathToken, LOCAL_PATH_GUIDE } from './post-guard.mjs';
 // 승인 양식의 문서 주소 검사. 서버(packages/server/src/messenger-store.ts approvalDocPattern)와 같은 규칙:
 // 첫 "3. 문서:" 줄만 본다. NAIA_DASHBOARD_PUBLIC_URL 이 있으면 그 원점 아래 /d/ 만, 없으면 아무 https 주소의 /d/.
 // 값이 있는데 https 원점(https://호스트[:포트]) 꼴이 아니면 어떤 양식도 받지 않는다.
@@ -16,8 +16,9 @@ export function approvalDocOk(content, env = process.env) {
   return !!line && new RegExp(`^3\\.\\s*문서:\\s*${base}\\/d\\/[^\\s]+`).test(line);
 }
 // 승인을 묻는 글은 #업무-요청 에 양식으로만 올린다. 서버도 같은 채널·같은 문서 규칙으로만 승인 카드를 만든다.
-export function validateApproval(content, channelName, env = process.env) {
-  const asksApproval = /(승인|허락|허가)\s*(해\s*주|하실\s*것|할\s*것|부탁|주시면|주세요|여쭙|요청드)|올려\s*라고|"올려"\s*라고|코드\s*(를\s*)?주시면|결정\s*(해\s*주|하실\s*것|할\s*것|부탁|주시면|주세요|여쭙|요청드)|정해\s*(주|부탁)/.test(content);
+export function validateApproval(content, channelName, env = process.env, { humanDirected = false } = {}) {
+  const asksApproval = /(승인|허락|허가)\s*(해\s*주|부탁|주시면|주세요|여쭙|요청드)|올려\s*라고|"올려"\s*라고|코드\s*(를\s*)?주시면/.test(content)
+    || (humanDirected && /결정\s*(해\s*주|하실\s*것|할\s*것|부탁|주시면|주세요|여쭙|요청드)|정해\s*(주|부탁)|(승인|허락|허가)\s*(하실\s*것|할\s*것)/.test(content));
   if (asksApproval) {
     const formatted = /1\.\s*제목:\s*\[/.test(content) && /2\.\s*요약:/.test(content) && approvalDocOk(content, env) && /4\.\s*승인 코드/.test(content);
     if (channelName !== '업무-요청') throw new Error("승인 묻는 글은 #업무-요청 에 양식으로만 올림: 이 채널에는 '올렸습니다(글 번호)'만");
@@ -61,9 +62,24 @@ export function createClient({ url, token, fetchImpl = fetch, env = process.env,
     }
     return undefined;
   }
+  // 멘션 대상의 종류는 이미 있는 채널 멤버 API(GET /channels/:id/members, memberKind)로 푼다.
+  // 에이전트 역할(@지나 등)은 멤버 목록에 agent 로 나오므로 사람이 아니다. 조회 실패·목록에 없는 이름은 사람 아님.
+  async function mentionsHuman(body, channelId) {
+    const ids = bodyMentionIds(body);
+    if (!ids.length) return false;
+    if (ids.some((id) => GROUP_MENTION_IDS.includes(id))) return true;
+    try {
+      const { members } = await json(`/channels/${encodeURIComponent(channelId)}/members`);
+      if (!Array.isArray(members)) return false;
+      const humans = new Set(members.filter((item) => item && item.memberKind === 'human').map((item) => String(item.memberId).toLowerCase()));
+      return ids.some((id) => humans.has(id));
+    } catch {
+      return false;
+    }
+  }
   async function isHumanDirected({ body, channelName, channelId, reply }) {
     if (channelName === '업무-요청') return true;
-    if (bodyMentionsHuman(body, env)) return true;
+    if (await mentionsHuman(body, channelId)) return true;
     if (reply && reply !== '-') {
       let kind;
       try {
@@ -79,9 +95,10 @@ export function createClient({ url, token, fetchImpl = fetch, env = process.env,
     async post(value, reply, bodyFile, attachments = []) {
       const ch = await channel(value), body = readFileSync(bodyFile, 'utf8');
       if (!body.trim() || body.length > 64000) throw new Error('본문은 1~64000자입니다');
-      validateApproval(body, ch.name, env);
+      const humanDirected = await isHumanDirected({ body, channelName: ch.name, channelId: ch.id, reply });
+      validateApproval(body, ch.name, env, { humanDirected });
       if (postGuard !== false) assertPostGuard(body, { env, ...(postGuard && typeof postGuard === 'object' ? postGuard : {}) });
-      if (hasLocalPathToken(body) && await isHumanDirected({ body, channelName: ch.name, channelId: ch.id, reply })) {
+      if (hasLocalPathToken(body) && humanDirected) {
         throw new Error(LOCAL_PATH_GUIDE);
       }
       const files = attachments.map(path => ({name:basename(path), bytes:readFileSync(path)}));
