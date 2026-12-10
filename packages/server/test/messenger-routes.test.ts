@@ -57,12 +57,35 @@ describe('messenger REST',()=>{
   expect((await app.inject({method:'DELETE',url:url+'/messages/'+message.id+'/reactions?emoji='+encodeURIComponent('👍'),headers})).json().reactions).toEqual([])
   expect((await app.inject({method:'POST',url:url+'/channels/'+encodeURIComponent('업무-요청')+'/read',headers,payload:{last_message_id:message.id}})).statusCode).toBe(200)
  })
+ it('requires the typed approval code for approve but not for reject',async()=>{
+  const {app,headers,agent,url,post}=await fixture()
+  const form='1. 제목: [배포] 조치\n2. 요약: 시험\n3. 문서: https://dashboard.example.com/d/test\n4. 승인 코드\nPLAN-ABC123 STEP-DEF456'
+  const status=async(id:string)=>(await app.inject({url:url+'/channels/'+encodeURIComponent('업무-요청')+'/messages',headers})).json().messages.find((m:any)=>m.id===id).approval.status
+  const a=(await post(form,agent as any)).json()
+  const send=(id:string,payload:any)=>app.inject({method:'POST',url:url+'/approvals/'+id,headers,payload})
+  // (a) code 없음
+  expect((await send(a.id,{decision:'approve'})).statusCode).toBe(400)
+  expect(await status(a.id)).toBe('pending')
+  // (b) 틀린 code, plan만 보낸 code
+  expect((await send(a.id,{decision:'approve',code:'PLAN-ABC123 STEP-000000'})).statusCode).toBe(400)
+  expect((await send(a.id,{decision:'approve',code:'PLAN-ABC123'})).statusCode).toBe(400)
+  expect(await status(a.id)).toBe('pending')
+  // (c) 맞는 code, 대소문자·공백 달라도
+  const ok=await send(a.id,{decision:'approve',code:'  plan-abc123   step-def456 '})
+  expect(ok.statusCode).toBe(200)
+  expect(ok.json().approval.status).toBe('approved')
+  // (d) reject는 code 없이
+  const b=(await post(form.replace('ABC123','ZZZ999'),agent as any)).json()
+  const rej=await send(b.id,{decision:'reject'})
+  expect(rej.statusCode).toBe(200)
+  expect(rej.json().approval.status).toBe('rejected')
+ })
  it('requires human approval, rejects plain messages and creates human code post',async()=>{
   const {app,headers,agent,url,post}=await fixture()
   const form='1. 제목: [배포] 조치\n2. 요약: 시험\n3. 문서: https://dashboard.example.com/d/test\n4. 승인 코드\nPLAN-ABC123 STEP-DEF456'
   const message=(await post(form,agent as any)).json();expect(message.author_kind).toBe('agent')
   expect((await app.inject({method:'POST',url:url+'/approvals/'+message.id,headers:agent,payload:{decision:'approve'}})).statusCode).toBe(403)
-  expect((await app.inject({method:'POST',url:url+'/approvals/'+message.id,headers,payload:{decision:'approve'}})).json().approval.status).toBe('approved')
+  expect((await app.inject({method:'POST',url:url+'/approvals/'+message.id,headers,payload:{decision:'approve',code:'PLAN-ABC123 STEP-DEF456'}})).json().approval.status).toBe('approved')
   const plain=(await post('ordinary')).json()
   expect((await app.inject({method:'POST',url:url+'/approvals/'+plain.id,headers,payload:{decision:'approve'}})).statusCode).toBe(400)
   const list=(await app.inject({url:url+'/channels/'+encodeURIComponent('업무-요청')+'/messages',headers})).json().messages

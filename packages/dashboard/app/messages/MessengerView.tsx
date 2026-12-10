@@ -635,7 +635,7 @@ export interface ThreadPanelProps {
     onReact: (m: Message, emoji: string) => void
     onOpenThread: (m: Message) => void
     onOpenDoc: (key: string) => void
-    onDecide: (m: Message, decision: "approve" | "reject") => Promise<void>
+    onDecide: (m: Message, decision: "approve" | "reject", code?: string) => Promise<void>
     onAddToSchedule: (m: Message) => void
   }
   onClose: () => void
@@ -3125,8 +3125,8 @@ export function MessengerView({
     }
   }
 
-  const decide = async (m: Message, decision: "approve" | "reject") => {
-    await decideApproval(m.id, decision, f)
+  const decide = async (m: Message, decision: "approve" | "reject", code?: string) => {
+    await decideApproval(m.id, decision, f, code)
     setState((s) => ({
       ...s,
       messages: {
@@ -3332,7 +3332,7 @@ export function MessengerView({
       onReply: (m: Message) => actionsRef.current.onReply(m),
       onOpenThread: (m: Message) => actionsRef.current.onOpenThread(m),
       onOpenDoc: (key: string) => actionsRef.current.onOpenDoc(key),
-      onDecide: (m: Message, decision: "approve" | "reject") => actionsRef.current.onDecide(m, decision),
+      onDecide: (m: Message, decision: "approve" | "reject", code?: string) => actionsRef.current.onDecide(m, decision, code),
       onAddToSchedule: (m: Message) => actionsRef.current.onAddToSchedule(m),
       onEdit: (m: Message, body: string) => actionsRef.current.onEdit(m, body),
       onDelete: (m: Message) => actionsRef.current.onDelete(m),

@@ -176,6 +176,13 @@ export interface MessengerMessageAuditRecord {
 }
 export const SAFE_BRIDGE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 function fail(message: string, statusCode = 400): never { throw Object.assign(new Error(message), { statusCode }); }
+/** 승인 코드 비교: 공백·대소문자 무시. step_code가 있으면 "plan step" 둘 다 맞아야 한다. */
+export function approvalCodeMatches(approval: { plan_code: string; step_code: string }, code: unknown): boolean {
+  if (typeof code !== 'string') return false;
+  const norm = (v: string) => v.replace(/\s+/g, '').toUpperCase();
+  const given = norm(code);
+  return given !== '' && given === norm(`${approval.plan_code}${approval.step_code}`);
+}
 const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 let previousTime = -1;
 let previousRandom = 0n;
