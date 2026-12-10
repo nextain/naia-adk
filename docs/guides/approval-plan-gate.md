@@ -38,6 +38,10 @@
     - 설정에 없는 `(sha256, path, service)`, `config/deploy-gate.json`이나 대본의 미추적·미커밋 변경, 인라인 명령(`bash -c`·`--scripts "..."`), `kind !== "ops"`, 적대 리뷰 미통과 시에는 기존 동작 그대로 차단되거나 사람 승인 코드를 요구합니다.
     - **남는 위험**: (1) 관문 훅은 실행 시점에 리뷰 영수증·HEAD 일치를 검사할 뿐 `git commit` 자체를 막지는 않으므로(범위 밖), 설정 파일(`config/deploy-gate.json`) 변경 커밋 통제는 PR 리뷰·브랜치 보호에 의존합니다. (2) 훅이 대본 `sha256`과 HEAD 일치를 검사한 시각과 실제 `az`/`bash` 프로세스가 대본을 여는 시각 사이에는 짧은 TOCTOU 창이 남습니다(실행 중 디스크 변경 시 다른 내용이 실행될 수 있음).
   - `approver.discordUserId`: 디스코드 승인 시 대조할 승인자 본인의 디스코드 사용자 ID(Snowflake)
+  - `stepRisk`: 위험 단계 규칙(선택). `{ "<등급 이름>": { "patterns": ["<정규식>"], "approvalWindowMinutes": 15, "approvalVia": ["discord"] } }` 꼴이며 등급 이름(`prod-db-write` 등)은 인스턴스가 정하는 예시일 뿐입니다. 설정이 없으면 기존 동작 그대로입니다.
+    - **판정**: 단계의 고정 파일(`files`) 본문과 명령 글자를 `patterns`(대소문자 무시)와 대조합니다. 계획서 단계의 `risk` 가 설정에 있는 등급 이름이면 등급을 올리기만 하며, `read` 같은 낮은 선언으로 패턴 적중을 내릴 수 없습니다. 정규식이 깨졌거나 `patterns` 가 비면 위험 단계로 봅니다.
+    - **확인**: 위험 단계는 대화창(terminal) 입력을 받지 않습니다. 관문이 디스코드 REST 로 직접 받은 글의 작성자가 `approver.discordUserId` 이고(봇·웹훅·앱 글 거부), 글 시각이 코드 발급 이후이며, 글 시각부터 `approvalWindowMinutes`(기본 15) 분 안에 실행될 때만 통과합니다. 봇 열쇠를 읽지 못하면 막힙니다(terminal 로 넘어가지 않음). 막힘 사유에 "승인자가 이 단계 코드를 다시 올리면 됨" 안내가 붙습니다.
+    - **영수증**: 통과하면 `gates/deploy-leases/<단계>-<시각>.json` 에 계획 sha·단계·명령 sha·등급·승인 글 위치·승인 시각·창 끝·실행 시각·코드 sha12 를 남깁니다(코드 원문 없음). 계획·단계·명령·고정 파일 sha 묶음과 1회 소진은 그대로입니다.
   - `plugin`: 서비스별 세부 결합 검증(`assessService(service, ctx)`)이나 추가 명령 분류(`classifyCommand(ctx)`)를 수행하는 선택 모듈 경로
 
 ---

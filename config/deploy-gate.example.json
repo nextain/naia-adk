@@ -24,6 +24,14 @@
   "testHosts": [],
   "readOnlyScriptsNote": "사람 승인 코드 없이 반복 실행할 kind=ops 고정 읽기 대본 목록([{sha256, path, service, note}]). service 와일드카드(*, ? 등) 금지, 설정·대본 모두 심볼릭 링크 없이 git 추적 및 HEAD 블롭과 일치하고 적대 리뷰 영수증에 동일 항목·대본 지문이 묶였으며 허용된 정확한 명령 꼴일 때만 적용",
   "readOnlyScripts": [],
+  "stepRiskNote": "위험 단계 규칙(선택). 고정 파일 본문·명령 글자가 patterns(정규식, 대소문자 무시)에 걸리는 단계는 대화창 승인을 받지 않고, 승인자 본인의 디스코드 글만, 글 시각부터 approvalWindowMinutes 분 안에서만 통과합니다. 등급 이름은 예시입니다.",
+  "stepRisk": {
+    "prod-db-write": {
+      "patterns": ["\\bALTER\\s+TABLE\\b", "\\bDROP\\s+TABLE\\b", "\\bINSERT\\s+INTO\\b"],
+      "approvalWindowMinutes": 15,
+      "approvalVia": ["discord"]
+    }
+  },
   "services": {
     "azure:containerapp:my-app-prod": {
       "label": "운영 웹 컨테이너 앱",

@@ -2,6 +2,7 @@
 // Keep the established CI/test entry; each behavior suite is registered once.
 require("./approval-plan-guard-basics.cjs");
 require("./approval-plan-approval-lifecycle.cjs");
+require("./approval-plan-step-risk.cjs");
 require("./approval-plan-host-adapters.cjs");
 require("./approval-plan-shell-targets.cjs");
 require("./approval-plan-local-operations.cjs");

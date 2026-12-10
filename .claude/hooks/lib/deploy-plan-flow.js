@@ -2,9 +2,14 @@
 // Plan gate responsibility: flow.
 const path = require("path");
 const { approvalScope, sameScope, matchesIssuedApproval, activeApproval, approvalExpiresAt } = require("./deploy-plan-approval-state.js");
-const { sha256, DISCORD_FILE } = require("./deploy-plan-common.js");
-const { humanConfirmed } = require("./deploy-plan-human-confirmation.js");
+const { sha256, DISCORD_FILE, readJson, ROOT } = require("./deploy-plan-common.js");
+const { humanConfirmed, stepRiskClass, riskConfirmed } = require("./deploy-plan-human-confirmation.js");
 const { renderReport, reportPending, incidentVerdict, stepSuccessProblem, stepSuccessSummary } = require("./deploy-plan-evidence.js");
+
+function riskWindowMinutes(spec) {
+	const m = Number(spec?.approvalWindowMinutes);
+	return Number.isFinite(m) && m > 0 ? m : 15;
+}
 
 function stillReadOnly(request, entry, command, cwd) {
 	if (typeof cwd !== "string" || !path.isAbsolute(cwd)) return false;
@@ -37,6 +42,28 @@ async function stepCommandsComplete(state, request, step, evidence, current) {
 		if (!missing.size) return true;
 	}
 	return false;
+}
+
+const RISK_WHY = {
+	"no-discord-ref": "이 단계 코드를 가리키는 디스코드 글 위치가 gates/" + DISCORD_FILE + " 에 없음",
+	"token-unavailable": "디스코드 봇 열쇠를 읽지 못해 승인 글을 확인할 수 없음(대화창 입력으로는 넘어가지 않음)",
+	"approval-window-expired": "승인 글 시각부터 허용 시간이 지남",
+	"no-discord-confirmation": "승인자 본인의 디스코드 글에서 이 단계 코드를 확인하지 못함(작성자 불일치·봇·웹훅·앱 글·코드 발급 전 글 포함)",
+};
+
+/** 위험 단계 영수증. 코드 원문은 넣지 않고 sha12 만 적는다. 쓰지 못하면 던진다(통과시키지 않음). */
+function writeRiskReceipt({ gatesDir, plan, step, commandSha, risk, row, ok, now }) {
+	const fs = require("fs");
+	const dir = path.join(gatesDir, "deploy-leases");
+	fs.mkdirSync(dir, { recursive: true });
+	const executedAt = new Date(now).toISOString();
+	const file = path.join(dir, `${step.id}-${executedAt.replace(/[:.]/g, "-")}.json`);
+	fs.writeFileSync(file, JSON.stringify({
+		plan_sha256: row.planSha, plan_id: plan.planId, step: step.id, command_sha256: commandSha, risk: risk.name,
+		approved_via: ok.via, approved_at: ok.at, window_expires_at: new Date(ok.windowEndsAt).toISOString(), executed_at: executedAt,
+		code_sha256_12: sha256(row.code).slice(0, 12),
+	}, null, 2) + "\n", { flag: "wx" });
+	return file;
 }
 
 async function approvalFlow({ ctx, state, now, h, f, rel, review, factLines, hostNote, verdictEarly, readOnlyNoCode = false }) {
@@ -111,8 +138,10 @@ async function approvalFlow({ ctx, state, now, h, f, rel, review, factLines, hos
 
 	const stepCh = activeApproval(state, scope, f.plan, now, { commandSha });
 	// 단계 승인은 상태 파일에 적힌 approvedAt 을 믿지 않고 실행할 때마다 사람 입력(대화 기록·디스코드)을 다시 확인한다.
+	const gateCfg = readJson(path.join(ctx.root || ROOT, "config", "deploy-gate.json")) || {};
+	const risk = stepRiskClass(f.step, gateCfg, ctx.root);
 	{
-		const ok = await humanConfirmed(stepCh, f.plan, ctxH);
+		const ok = risk ? await riskConfirmed(stepCh, f.plan, ctxH, risk, now) : await humanConfirmed(stepCh, f.plan, ctxH);
 		if (!ok.ok) {
 			const prev = steps.slice(0, idx).filter((s) => s.branch !== "rollback").pop();
 			const prevOut = prev ? stepSuccessSummary(f.gatesDir, prev.id) : null;
@@ -127,9 +156,18 @@ async function approvalFlow({ ctx, state, now, h, f, rel, review, factLines, hos
 				"",
 				...factLines,
 				"",
-				`단계 승인 코드: ${stepCh.code}  — 승인자가 대화창에 치거나 디스코드 본인 글로 남기면 이 단계 명령이 각각 한 번 통과합니다.`,
+				...(risk ? [
+					`위험 단계(${risk.name}): 대화창 입력은 인정하지 않습니다. 승인자 본인의 디스코드 글만, 글 시각부터 ${riskWindowMinutes(risk.spec)}분 안에 실행할 때만 통과합니다.`,
+					`막힘 사유: ${RISK_WHY[ok.why] || ok.why || "확인 실패"}`,
+					`단계 승인 코드: ${stepCh.code}  — 승인자가 이 단계 코드를 디스코드 본인 글로 다시 올리면 됩니다(글 위치를 gates/${DISCORD_FILE} 에 적음). 시간이 지났으면 이 단계 코드를 다시 올려야 합니다.`,
+				] : [`단계 승인 코드: ${stepCh.code}  — 승인자가 대화창에 치거나 디스코드 본인 글로 남기면 이 단계 명령이 각각 한 번 통과합니다.`]),
 				...hostNote,
 			].join("\n") };
+		}
+		if (risk) {
+			try { writeRiskReceipt({ gatesDir: f.gatesDir, plan: f.plan, step: f.step, commandSha, risk, row: stepCh, ok, now }); } catch (e) {
+				return { allow: false, audit: { event: "blocked-risk-receipt", plan: rel, step: f.step.id, why: e.code || "write-failed" }, reason: `[Harness] 위험 단계 영수증(gates/deploy-leases)을 쓰지 못해 막습니다: ${e.code || e.message}` };
+			}
 		}
 		stepCh.approvedAt = ok.at;
 		stepCh.approvedVia = ok.via;
