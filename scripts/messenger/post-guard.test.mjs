@@ -10,6 +10,7 @@ import {
   assertPostGuard,
   hasMarkdownTable,
   hasUtcClockToken,
+  hasFutureKstStamp,
   extractBannedPhrasesFromConfig,
 } from './post-guard.mjs';
 import { createClient } from './msg.mjs';
@@ -242,4 +243,66 @@ test('hasUtcClockToken fx4: no quadratic backtracking after UTC (each under 1s)'
 test('hasUtcClockToken fx4: spaced Z is not a time before Hangul, hyphen, slash', () => {
   for (const text of ['오후 3:00 Z세대 설명회', '1:20 z-score', '3:00 Z/A 판정']) assert.equal(hasUtcClockToken(text), false, text);
   for (const text of ['07:15 Z', '(07:15 Z)', '10:00 Z,']) assert.equal(hasUtcClockToken(text), true, text);
+});
+
+test('hasFutureKstStamp blocks the 12/10 accident stamps (now fixed at 20:40 KST)', () => {
+  const now = new Date('2026-12-10T11:40:00Z');
+  // 실제 사고 세 건: 본문 20:50/20:55/21:00, 실제 올린 시각 20:40/20:41/20:43 KST
+  const hit = [
+    '작업 끝났어요. 지금 20:50 KST',
+    '완료했습니다 20:55 KST',
+    '배포합니다 21:00 KST',
+    '20:50(KST)',
+    '12/10 21:00 KST',
+    '12월 10일 21:00 KST',
+    '2026-12-10 21:00 KST',
+    '2026-12-10 20:55 KST 도착',
+    '20:44 KST',
+  ];
+  for (const text of hit) assert.equal(hasFutureKstStamp(text, now), true, text);
+  const miss = [
+    '22:00 KST 예정',
+    '22:00 KST까지 드리겠습니다',
+    '01:00 KST 까지 드리겠습니다',
+    '19:00 KST에 끝났습니다',
+    '20:42 KST',
+    '20:43 KST',
+    '12/09 20:50 KST',
+    '12월 9일 20:50 KST',
+    '2026-12-09 20:50 KST',
+    '20:50',
+    '내일 20:50에 봅시다',
+    '```\n20:50 KST\n```',
+    'https://x.io/21:30KST',
+  ];
+  for (const text of miss) assert.equal(hasFutureKstStamp(text, now), false, text);
+});
+
+test('hasFutureKstStamp marks only bare future stamps: paren check and midnight rollover', () => {
+  // "(21:30 KST 확인)"·"현재 21:30 KST" 는 21:10 에 막힌다. 뒤에 표지가 있어야 통과.
+  const evening = new Date('2026-12-10T12:10:00Z');
+  for (const text of ['(21:30 KST 확인)', '현재 21:30 KST']) assert.equal(hasFutureKstStamp(text, evening), true, text);
+  assert.equal(hasFutureKstStamp('21:30 KST 예정', evening), false);
+  // 자정 넘김: 00:05 에 쓴 "23:50 KST" 는 어제로 본다. "00:10 KST" 는 미래라 막힌다.
+  const midnight = new Date('2026-12-10T15:05:00Z');
+  assert.equal(hasFutureKstStamp('23:50 KST', midnight), false);
+  assert.equal(hasFutureKstStamp('00:10 KST', midnight), true);
+  assert.equal(hasFutureKstStamp('00:10 KST 예정', midnight), false);
+});
+
+test('hasFutureKstStamp has no blowup on 50k-char input (each under 50ms)', () => {
+  const now = new Date('2026-12-10T11:40:00Z');
+  const inputs = [
+    'x'.repeat(50000),
+    ' '.repeat(50000),
+    '19:00 KST '.repeat(5000),
+    '22:00 KST 예정 '.repeat(4000),
+    '12월 10일 '.repeat(5000),
+    '20:50' + ' '.repeat(50000),
+  ];
+  for (const x of inputs) {
+    const t0 = performance.now();
+    hasFutureKstStamp(x, now);
+    assert.ok(performance.now() - t0 < 50, `took ${performance.now() - t0}ms`);
+  }
 });

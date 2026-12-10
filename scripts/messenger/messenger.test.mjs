@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClient, watch, validateApproval, APPROVAL_OLD_FORM_WARNING } from './msg.mjs';
-import { LOCAL_PATH_GUIDE, UTC_TIME_GUIDE, bodyMentionIds, hasLocalPathToken } from './post-guard.mjs';
+import { KST_FUTURE_STAMP_GUIDE, LOCAL_PATH_GUIDE, UTC_TIME_GUIDE, bodyMentionIds, hasLocalPathToken } from './post-guard.mjs';
 import { updateTokens, hashToken } from './issue-agent-token.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -235,6 +235,42 @@ test('local path posts: human reply blocked, agent reply/short link/lookup failu
  await assert.rejects(() => client.post('나이아-adk', '-', write('o.md', '@홍길동 작업 창은 06:00-07:15Z 입니다')), (error) => error.message === UTC_TIME_GUIDE);
  await assert.rejects(() => client.post('업무-요청', '-', write('p.md', '1. 제목: [배포] 조치\n2. 요약: UTC 07:15 에 끝남\n3. 문서: https://ax.nextain.io/d/03a4dd\n4. 승인 코드 (다음 글)')), (error) => error.message === UTC_TIME_GUIDE);
  assert.equal(postHits, 8);
+});
+
+test('future KST stamp posts: human reply blocked, agent reply passes', async t => {
+ const parentHuman = { id: 'p-human', channel_id: 'c1', author_id: 'minho', author_kind: 'human', body: '검토 요청' };
+ const parentAgent = { id: 'p-agent', channel_id: 'c1', author_id: 'coder', author_kind: 'agent', body: '작업 완료' };
+ let postHits = 0;
+ const server = createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  const path = url.pathname.replace('/api/portal/messenger', '');
+  res.setHeader('Content-Type', 'application/json');
+  if (path === '/channels/c1/members') return res.end(JSON.stringify({ members: [{ memberId: '홍길동', memberKind: 'human' }, { memberId: '지나', memberKind: 'agent' }] }));
+  if (path === '/channels') return res.end(JSON.stringify([{ id: 'c1', name: '나이아-adk' }]));
+  if (path === '/messages') return res.end(JSON.stringify({ messages: [parentHuman, parentAgent] }));
+  if (path === '/channels/c1/messages') {
+   let body = '';
+   for await (const chunk of req) body += chunk;
+   postHits++;
+   return res.end(JSON.stringify({ id: 'new', ...JSON.parse(body) }));
+  }
+  res.statusCode = 404;
+  res.end('{}');
+ });
+ await new Promise((r) => server.listen(0, '127.0.0.1', r));
+ t.after(() => server.close());
+ const client = createClient({ url: `http://127.0.0.1:${server.address().port}`, token: 'test-only', env: {} });
+ const dir = temporary();
+ const write = (name, body) => { const file = join(dir, name); writeFileSync(file, body); return file; };
+ // 2099년 날짜라 실제 지금보다 항상 늦다. 표지가 없어 사람 대상이면 막힌다.
+ const future = '완료 시각 2099-12-31 23:59 KST';
+ await assert.rejects(() => client.post('나이아-adk', 'p-human', write('kst-human.md', future)), (error) => error.message === KST_FUTURE_STAMP_GUIDE);
+ await client.post('나이아-adk', 'p-agent', write('kst-agent.md', future));
+ await assert.rejects(() => client.post('나이아-adk', '-', write('kst-mention.md', `@홍길동 ${future}`)), (error) => error.message === KST_FUTURE_STAMP_GUIDE);
+ await client.post('나이아-adk', '-', write('kst-agent-mention.md', `@지나 ${future}`));
+ // 표지가 있으면 사람 대상이라도 통과한다.
+ await client.post('나이아-adk', 'p-human', write('kst-planned.md', '완료 시각 2099-12-31 23:59 KST 예정'));
+ assert.equal(postHits, 3);
 });
 
 test('CLI humans / read --humans / messages pass filter query params and reject invalid flag combos', async t => {

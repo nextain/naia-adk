@@ -213,6 +213,77 @@ export function hasUtcClockToken(content) {
   return UTC_CLOCK_RES.some((re) => re.test(text));
 }
 
+// 사람에게 가는 글의 KST 미래 시각 표기를 막는 문구와 판별기. 로컬 경로·UTC 관문과 같이 끌 수 있는 환경 변수는 두지 않는다.
+export const KST_FUTURE_STAMP_GUIDE = '본문 시각이 지금보다 늦습니다: 올리기 직전 `TZ=Asia/Seoul date` 로 확인한 시각을 적거나, 앞으로 할 시각이면 "까지·예정·목표" 를 붙이십시오';
+
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+// 날짜가 붙지 않은 시각은 오늘로 보되, now 보다 12시간 넘게 뒤면 어제로 본다(자정 넘김).
+const KST_YESTERDAY_MS = 12 * 60 * 60 * 1000;
+// 표지는 시각 바로 뒤 같은 절에서만 본다. 절이 길어도 100자까지만 훑는다(5만 자 본문 50ms 안에).
+const KST_CLAUSE_SCAN_LEN = 100;
+const KST_CLAUSE_END_RE = /[,.;!?，。．、；！？)）\]\}\n\r]/;
+const KST_FUTURE_MARKERS = Object.freeze([
+  '까지', '예정', '목표', '부터', '전에', '전까지', '뒤', '후', '이후',
+  '마감', '기한', '쯤', '경', '에 시작', '에 다시', '에 올', '에 보', '에 확인하겠', '겠',
+]);
+// 날짜(연-월-일, 월/일, M월 D일)는 반드시 숫자로 시작한다. 공백 뭉치에서 O(1)로
+// 실패해야 5만 자 본문이 2차 폭발하지 않는다(UTC 관문 1c1bbb75 고침과 같은 이유).
+const KST_DATE = String.raw`(?:(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})|(\d{1,2})\/(\d{1,2})|(\d{1,2})월[ \t]*(\d{1,2})일)`;
+const KST_SUFFIX = String.raw`(?:[ \t]*\([ \t]*KST[ \t]*\)|[ \t]*KST(?![A-Za-z0-9]))`;
+const KST_STAMP_RE = new RegExp(
+  String.raw`(?<![\w.\/=@#%:])(?:${KST_DATE}[ \t]+)?(\d{1,2}):(\d{2})${KST_SUFFIX}`,
+  'gi',
+);
+
+function kstDateParts(ms) {
+  const d = new Date(ms + KST_OFFSET_MS);
+  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, day: d.getUTCDate() };
+}
+
+export function hasFutureKstStamp(content, now = new Date(), toleranceMin = 3) {
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  const toleranceMs = Number(toleranceMin) * 60 * 1000;
+  if (!Number.isFinite(nowMs) || !Number.isFinite(toleranceMs)) return false;
+  // UTC 관문과 같게 펜스 블록·주소·제로폭·전각 콜론을 먼저 걷는다. 인라인 코드는 본다.
+  const text = stripFencedCodeBlocks(content).replace(ZERO_WIDTH_RE, '').replace(/https?:\/\/[^\s<>()\[\]"',]+/gi, ' ').replace(/：/g, ':');
+  KST_STAMP_RE.lastIndex = 0;
+  let match;
+  while ((match = KST_STAMP_RE.exec(text)) !== null) {
+    const hour = Number(match[8]);
+    const minute = Number(match[9]);
+    if (hour > 23 || minute > 59) continue;
+    const hasDate = match[1] !== undefined || match[4] !== undefined || match[6] !== undefined;
+    let year;
+    let month;
+    let day;
+    if (match[1] !== undefined) {
+      year = Number(match[1]);
+      month = Number(match[2]);
+      day = Number(match[3]);
+    } else if (match[4] !== undefined) {
+      ({ y: year } = kstDateParts(nowMs));
+      month = Number(match[4]);
+      day = Number(match[5]);
+    } else if (match[6] !== undefined) {
+      ({ y: year } = kstDateParts(nowMs));
+      month = Number(match[6]);
+      day = Number(match[7]);
+    } else {
+      ({ y: year, m: month, day } = kstDateParts(nowMs));
+    }
+    if (month < 1 || month > 12 || day < 1 || day > 31) continue;
+    const probe = new Date(Date.UTC(year, month - 1, day));
+    if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) continue;
+    let stamp = Date.UTC(year, month - 1, day, hour - 9, minute);
+    if (!hasDate && stamp - nowMs > KST_YESTERDAY_MS) stamp -= 24 * 60 * 60 * 1000;
+    if (stamp <= nowMs + toleranceMs) continue;
+    const end = KST_CLAUSE_END_RE.exec(text.slice(KST_STAMP_RE.lastIndex, KST_STAMP_RE.lastIndex + KST_CLAUSE_SCAN_LEN));
+    const clause = text.slice(KST_STAMP_RE.lastIndex, KST_STAMP_RE.lastIndex + (end ? end.index : KST_CLAUSE_SCAN_LEN));
+    if (!KST_FUTURE_MARKERS.some((marker) => clause.includes(marker))) return true;
+  }
+  return false;
+}
+
 const HUMAN_MENTION_RE = /(?:^|[\s(\[{'"“‘])@([^\s@.,;:!?)\]}'"”’]+)/gu;
 
 // 본문의 @이름 목록(소문자). 사람인지 에이전트인지는 서버 멤버 목록으로 풀어야 알 수 있다(msg.mjs).
