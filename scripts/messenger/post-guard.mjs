@@ -214,7 +214,7 @@ export function hasUtcClockToken(content) {
 }
 
 // 사람에게 가는 글의 KST 미래 시각 표기를 막는 문구와 판별기. 로컬 경로·UTC 관문과 같이 끌 수 있는 환경 변수는 두지 않는다.
-export const KST_FUTURE_STAMP_GUIDE = '본문 시각이 지금보다 늦습니다: 올리기 직전 `TZ=Asia/Seoul date` 로 확인한 시각을 적거나, 앞으로 할 시각이면 시각 바로 뒤에 "까지·예정·목표·부터·이후" 중 하나를 붙이십시오(예: 21:00 KST 예정)';
+export const KST_FUTURE_STAMP_GUIDE = '본문 시각이 지금보다 늦습니다: 올리기 직전 `TZ=Asia/Seoul date` 로 확인한 시각을 적거나, 앞으로 할 시각이면 시각 바로 뒤에 "까지·예정·목표·부터·이후" 중 하나를 붙이십시오(예: 21:00 KST 예정). 표지 바로 뒤에 다른 글자를 붙이지 마십시오(`예정입니다`·`까지는` 은 표지로 안 봅니다)';
 
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 // 날짜가 붙지 않은 시각은 오늘로 보되, now 보다 12시간 넘게 뒤면 어제로 본다(자정 넘김).
@@ -234,9 +234,11 @@ const KST_SUFFIX_NUM_RE = /^(\d{4})[-.\/](\d{1,2})[-.\/](\d{1,2})$|^(\d{1,2})[\/
 // 미래 표지 창: 시각(+바로 뒤 날짜 괄호) 뒤 최대 6자. 창 안에는 공백·조사(에·는·으로·로)
 // 한 개까지만 끼울 수 있고, 창 끝에서 표지 낱말이 바로 시작해야 한다.
 // 표지는 낱말 경계까지 본다: `후임`·`뒤이어`·`전에서`·`경로`·`예정보다`·`예정입니다`는 표지가 아니다.
-// `후`·`뒤`만 `후에`·`뒤에`·`후로`처럼 조사 `에·로`가 바로 붙으면 표지다. 동사 어미 표지는 없다.
+// `전`도 맨 뒤 공백(`전 직원`·`전 구간`)은 표지가 아니다.
+// `후`·`뒤`는 `후에`·`뒤에`·`후로`처럼 조사 `에·로`가 바로 붙으면 표지이고,
+// `전`은 `전까지`·`전에`처럼 뒤에 `까지`·`에`가 바로 붙을 때만 표지다. 동사 어미 표지는 없다.
 const KST_MARKER_GAP_RE = /^[ \t]*(?:에|는|으로|로)?[ \t]*/;
-const KST_MARKER_RE = /^(?:까지|예정|목표|부터|이후|전까지|마감|기한|시작[ \t]*예정|전|경|쯤)(?![가-힣A-Za-z0-9])|^(?:후|뒤)(?:(?![가-힣A-Za-z0-9])|(?=[에로](?![가-힣A-Za-z0-9])))/;
+const KST_MARKER_RE = /^(?:까지|예정|목표|부터|이후|전까지|전에|마감|기한|시작[ \t]*예정|경|쯤)(?![가-힣A-Za-z0-9])|^(?:후|뒤)(?:(?![가-힣A-Za-z0-9])|(?=[에로](?![가-힣A-Za-z0-9])))/;
 // 날짜(숫자)는 반드시 숫자로 시작한다. 공백 뭉치에서 O(1)로
 // 실패해야 5만 자 본문이 2차 폭발하지 않는다(UTC 관문 1c1bbb75 고침과 같은 이유).
 // 뒤 요일 괄호(`12/09(수)`, `12월 9일(수)`)는 읽고 버린다. 점 구분(`2026.12.09`, `12.09`)도 날짜다.
@@ -288,8 +290,15 @@ export function hasFutureKstStamp(content, now = new Date(), toleranceMin = 3) {
         month = Number(match[6]);
         day = Number(match[7]);
       }
-      if (!kstValidDate(year, month, day)) continue;
-    } else {
+      if (!kstValidDate(year, month, day)) {
+        // 날짜 꼴이 성립하지 않으면 날짜만 버리고 날짜 없는 시각으로 본다(건너뛰지 않음).
+        year = nowY;
+        month = nowM;
+        day = nowDay;
+        dated = false;
+      }
+    }
+    if (!dated) {
       // 붙은 낱말 날짜만 본다. 멀리 있거나 다른 낱말이 낀 날짜는 무시한다.
       const prefix = text.slice(Math.max(0, match.index - 64), match.index);
       const found = KST_PREFIX_DATE_RE.exec(prefix);
@@ -305,6 +314,7 @@ export function hasFutureKstStamp(content, now = new Date(), toleranceMin = 3) {
     const suffix = KST_SUFFIX_DATE_RE.exec(text.slice(windowFrom, windowFrom + 32));
     if (suffix) {
       const word = suffix[1];
+      let suffixOk = true;
       if (word === '어제') {
         stamp -= DAY_MS;
       } else if (word === '그제' || word === '그저께') {
@@ -325,11 +335,17 @@ export function hasFutureKstStamp(content, now = new Date(), toleranceMin = 3) {
           sm = Number(num[6]);
           sd = Number(num[7]);
         }
-        if (!kstValidDate(sy, sm, sd)) continue;
-        stamp = Date.UTC(sy, sm - 1, sd, hour - 9, minute);
+        if (!kstValidDate(sy, sm, sd)) {
+          // 뒤 괄호가 날짜 꼴이 아니면 괄호를 무시한다: 날짜로 보지 않고 표지 창도 시각(+KST) 바로 뒤에서 본다.
+          suffixOk = false;
+        } else {
+          stamp = Date.UTC(sy, sm - 1, sd, hour - 9, minute);
+        }
       }
-      dated = true;
-      windowFrom += suffix[0].length;
+      if (suffixOk) {
+        dated = true;
+        windowFrom += suffix[0].length;
+      }
     }
     if (!dated && stamp - nowMs > KST_YESTERDAY_MS) stamp -= DAY_MS;
     if (stamp <= nowMs + toleranceMs) continue;
