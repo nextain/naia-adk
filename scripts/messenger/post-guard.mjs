@@ -190,16 +190,15 @@ export function hasLocalPathToken(content) {
 
 const HUMAN_MENTION_RE = /(?:^|[\s(\[{'"“‘])@([^\s@.,;:!?)\]}'"”’]+)/gu;
 
-export function bodyMentionsHuman(content, env = process.env) {
-  const roles = new Set(
-    String(env.NAIA_MESSENGER_ROLES ?? 'naia')
-      .split(',')
-      .map((role) => role.trim().toLowerCase())
-      .filter(Boolean),
-  );
+// 본문의 @이름 목록(소문자). 사람인지 에이전트인지는 서버 멤버 목록으로 풀어야 알 수 있다(msg.mjs).
+export function bodyMentionIds(content) {
+  const ids = [];
   for (const match of String(content ?? '').matchAll(HUMAN_MENTION_RE)) {
     const id = match[1].replace(/[._-]+$/u, '').toLowerCase();
-    if (id && !roles.has(id)) return true;
+    if (id) ids.push(id);
   }
-  return false;
+  return ids;
 }
+
+// 전체 멘션은 대표님을 포함한 모두가 받는 글이다.
+export const GROUP_MENTION_IDS = Object.freeze(['전체', 'everyone']);
