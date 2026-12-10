@@ -950,7 +950,11 @@ describe("PWA & Push Notifications", () => {
     assert.deepEqual(Array.from(bytes), [1, 2, 3, 255, 239])
   })
 
-  it("shouldNotifyIncomingMessage only fires for granted permission, other authors, and hidden tab or different channel", async () => {
+  // ax-pwa-no-popup-while-open-20261210 changed the rule: while the app is
+  // visible, other-channel mail must NOT pop an OS notification (it surfaces
+  // as an unread count instead). Only the hidden tab notifies. The
+  // visible+different-channel case below was therefore flipped true -> false.
+  it("shouldNotifyIncomingMessage only fires for granted permission, other authors, and hidden tab", async () => {
     const mod = await import("./pwa-push.ts")
     assert.equal(
       mod.shouldNotifyIncomingMessage({
@@ -970,7 +974,7 @@ describe("PWA & Push Notifications", () => {
         viewerId: "alice",
         message: { id: "m2", channel_id: "c2", author_id: "naia", author_kind: "agent", body: "ping" },
       }),
-      true,
+      false,
     )
     assert.equal(
       mod.shouldNotifyIncomingMessage({
