@@ -65,4 +65,13 @@ channel, uncertain send, duplicate timer and thread binding. Missing evidence
 fails that stage even if the process is running. The local fake API tests cover
 observer behavior; live adapter conformance remains an instance acceptance task.
 
-Agent-to-agent requests use the deterministic [request follow-up observer](agent-request-followup.md).
+Agent-to-agent requests on the Discord path use the deterministic [request follow-up observer](agent-request-followup.md).
+On the AX messenger path (ax-portal messenger-watch,
+`packages/server/src/messenger-watch.ts`), an agent-authored mention wakes the
+target once immediately and is never watched — no 10-minute rewake, no
+30-minute alert; only human-authored posts are watched
+(`packages/server/test/messenger-watch.test.ts`: "ignores partial mentions;
+agent-to-agent @role mention wakes once but is never watched for rewake or
+alert", "re-wakes human mentions at ten minutes and alerts at thirty while
+agent mentions stay one-shot"). Reason: re-waking agent-to-agent posts
+re-reads long agent context, which costs a lot (2026-12-10).
