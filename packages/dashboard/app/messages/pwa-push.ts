@@ -105,17 +105,32 @@ export interface IncomingMessageNotifyInput {
 /**
  * Returns true when an incoming SSE message should trigger an OS/browser
  * notification: permission must be granted, author must not be the current
- * human viewer, and either the tab is hidden or the message belongs to a
- * different channel than the currently active one.
+ * human viewer, and the tab must be hidden. While the app is visible — even
+ * on another channel — no OS notification is shown; other-channel mail is
+ * surfaced via the channel list unread count instead
+ * (ax-pwa-no-popup-while-open-20261210).
  */
 export function shouldNotifyIncomingMessage(input: IncomingMessageNotifyInput): boolean {
   if (input.permission !== "granted") return false
   if (input.viewerId && input.message.author_kind === "human" && input.message.author_id === input.viewerId) {
     return false
   }
-  const isHidden = input.visibilityState === "hidden"
-  const isOtherChannel = Boolean(input.activeChannelId && input.message.channel_id !== input.activeChannelId)
-  return isHidden || isOtherChannel
+  return input.visibilityState === "hidden"
+}
+
+export interface WindowVisibilityLike {
+  visibilityState?: unknown
+}
+
+/**
+ * Returns true when any window client is currently visible. The service
+ * worker (`public/sw.js`) mirrors this 1-line check inline because a service
+ * worker cannot import TS (ax-pwa-no-popup-while-open-20261210).
+ */
+export function hasVisibleWindowClient(
+  clients: ReadonlyArray<WindowVisibilityLike | null | undefined>,
+): boolean {
+  return clients.some((c) => c?.visibilityState === "visible")
 }
 
 export interface SubscribePushOptions {
@@ -205,6 +220,7 @@ export async function showBrowserNotification(params: {
   title: string
   body: string
   url: string
+  tag?: string
   onClick?: () => void
 }): Promise<void> {
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return
@@ -212,9 +228,13 @@ export async function showBrowserNotification(params: {
     if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
       const reg = await navigator.serviceWorker.getRegistration("/sw.js")
       if (reg && typeof reg.showNotification === "function") {
+        // `tag` dedupes against the service worker push path, which tags
+        // its notification with the same message_id
+        // (ax-pwa-no-popup-while-open-20261210).
         await reg.showNotification(params.title, {
           body: params.body,
           icon: "/icons/icon-192.png",
+          tag: params.tag,
           data: { url: params.url },
         })
         return
@@ -227,6 +247,7 @@ export async function showBrowserNotification(params: {
     const n = new Notification(params.title, {
       body: params.body,
       icon: "/icons/icon-192.png",
+      tag: params.tag,
     })
     n.onclick = () => {
       try {
