@@ -221,7 +221,7 @@ describe('adk-msg CLI end-to-end (real Fastify + SQLite)', () => {
     const approvalId = postIo.getOut().trim()
 
     const approveIo = captureIo()
-    const code = await runAdkMsgCli(['approve', approvalId, 'approve', 'LGTM'], { ...approveIo, config: humanConfig })
+    const code = await runAdkMsgCli(['approve', approvalId, 'approve', '--code', 'plan-abc123 step-def456', 'LGTM'], { ...approveIo, config: humanConfig })
     expect(code).toBe(0)
     expect(approveIo.getOut()).toContain('approved')
   })

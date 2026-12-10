@@ -282,7 +282,7 @@ export async function runAdkMsgCli(argv: string[], io: AdkMsgIo): Promise<number
         '  file <channelId> <replyMsgId|-> <bodyFile> <att1> [att2...]',
         '  mentions [--unread]',
         '  wait [--timeout-ms N]',
-        '  approve <approvalId> <approve|reject> [note]',
+        '  approve <approvalId> <approve|reject> [--code <approvalCode>] [note]   (approve requires --code)',
         '  migrate <channelId> <dumpJsonPath>',
       ].join('\n') + '\n',
     )
@@ -405,13 +405,23 @@ export async function runAdkMsgCli(argv: string[], io: AdkMsgIo): Promise<number
       }
 
       case 'approve': {
-        const [approvalId, decision, ...noteParts] = rest
+        const [approvalId, decision, ...restParts] = rest
         if (!approvalId || (decision !== 'approve' && decision !== 'reject')) {
-          throw new AdkMsgError('Usage: adk-msg approve <approvalId> <approve|reject> [note]')
+          throw new AdkMsgError('Usage: adk-msg approve <approvalId> <approve|reject> [--code <approvalCode>] [note]')
+        }
+        // 승인(approve)은 서버가 승인 코드를 요구한다: --code "PLAN-... STEP-..."
+        const noteParts = [...restParts]
+        let approvalCode: string | undefined
+        const codeAt = noteParts.indexOf('--code')
+        if (codeAt >= 0) {
+          approvalCode = noteParts[codeAt + 1]
+          if (!approvalCode) throw new AdkMsgError('--code requires a value')
+          noteParts.splice(codeAt, 2)
         }
         const note = noteParts.length > 0 ? noteParts.join(' ') : undefined
         const payload: Record<string, unknown> = { decision }
         if (note) payload.note = note
+        if (approvalCode) payload.code = approvalCode
         const res = await apiJson<{ id: string; approval?: { status?: string } }>(
           config,
           'POST',

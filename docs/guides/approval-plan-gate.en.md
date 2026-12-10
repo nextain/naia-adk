@@ -469,6 +469,21 @@ node .agents/scripts/approval-plan.mjs report .agents/progress/<task-ID>/gates/d
      `gates/deploy-approval-discord.json` the gate compares the author ID
      (`approver.discordUserId`) and time directly via the Discord REST API.
 
+**AX messenger approval (approval request posts in `#업무-요청`)**: so that a
+stray mobile touch cannot approve an operation, the "Approve" button does not
+send immediately; it opens a field where the approver types the approval code
+(`PLAN-… STEP-…`). "Confirm approval" only enables when the input equals the
+post's code, and the server (`POST /api/portal/messenger/approvals/:id`) also
+rejects an approve decision with 400 unless the body `code` matches
+(whitespace/case ignored; plan and step when a step exists). "Reject" needs no
+code. CLI: `adk-msg approve <id> approve --code "PLAN-… STEP-…"`. The decisions
+inbox follows the same rule (`POST /api/portal/decisions/:id/resolve`),
+including text-format requests (`approval:<messageId>` fallback and
+`channel-approval:<code>`): approve without the right `code` returns 400, posts
+no code message to the channel, and the item stays pending (reject and
+acknowledge need no code). A human typing the code post into the channel
+directly and the reply-sentence path are outside this change.
+
 ---
 
 ## 5. Execution and per-step success confirmation (`step-ok`)

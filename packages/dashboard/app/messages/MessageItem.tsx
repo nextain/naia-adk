@@ -8,6 +8,7 @@ import { NAIA_TTS_CLAIM_EVENT, stripMarkdownForSpeech } from "./voice-session"
 export { stripMarkdownForSpeech }
 import { MessageBody } from "./MessageBody"
 import {
+  approvalCodeMatches,
   attachmentHref,
   authorLabel,
   messageAuthorLabel,
@@ -35,7 +36,7 @@ export interface MessageActions {
   onReply?: (m: Message) => void
   onOpenThread?: (m: Message) => void
   onOpenDoc?: (key: string) => void
-  onDecide?: (m: Message, decision: "approve" | "reject") => Promise<void> | void
+  onDecide?: (m: Message, decision: "approve" | "reject", code?: string) => Promise<void> | void
   /** "일정에 넣기": 보는 사람 본인의 개인 일정에 이 글로 한 줄을 만든다(사람 화면에서만). */
   onAddToSchedule?: (m: Message) => void
   onEdit?: (m: Message, body: string) => Promise<void> | void
@@ -355,12 +356,17 @@ export function ApprovalCard({
       : status === "rejected"
         ? "bg-rose-950/60 border-rose-800 text-rose-300"
         : "bg-amber-950/60 border-amber-800 text-amber-300"
-  const decide = async (d: "approve" | "reject") => {
+  // 승인은 한 번 눌러서 되지 않는다: 승인 코드를 직접 입력해야 '승인 확정'이 켜진다(모바일 오터치 방지).
+  const [confirming, setConfirming] = useState(false)
+  const [typed, setTyped] = useState("")
+  const codeOk = approvalCodeMatches(approval, typed)
+  const decide = async (d: "approve" | "reject", code?: string) => {
     if (!onDecide || busy) return
+    if (d === "approve" && !(code !== undefined && approvalCodeMatches(approval, code))) return
     setBusy(true)
     setError(false)
     try {
-      await onDecide(message, d)
+      await onDecide(message, d, code)
     } catch {
       setError(true)
     } finally {
@@ -417,7 +423,7 @@ export function ApprovalCard({
                 type="button"
                 data-testid="approval-approve"
                 disabled={busy}
-                onClick={() => decide("approve")}
+                onClick={() => setConfirming(true)}
                 className="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium disabled:opacity-50 transition-colors"
               >
                 {S.approve}
@@ -426,7 +432,10 @@ export function ApprovalCard({
                 type="button"
                 data-testid="approval-reject"
                 disabled={busy}
-                onClick={() => decide("reject")}
+                onClick={() => {
+                  if (typeof window !== "undefined" && !window.confirm(S.rejectConfirm)) return
+                  void decide("reject")
+                }}
                 className="px-3 py-1.5 rounded-md border border-neutral-700 bg-neutral-900 hover:bg-neutral-800 text-neutral-200 text-sm font-medium disabled:opacity-50 transition-colors"
               >
                 {S.reject}
@@ -447,6 +456,47 @@ export function ApprovalCard({
               {copy === "copied" ? S.copied : copy === "failed" ? S.copyFailed : S.copyCode}
             </button>
           )}
+        </div>
+      )}
+      {viewerKind === "human" && status === "pending" && confirming && (
+        <div data-testid="approval-confirm" className="mt-3 flex flex-col gap-2">
+          <label htmlFor={`approval-confirm-${message.id}`} className="text-xs text-neutral-400">
+            {S.approvalConfirmPrompt}
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              id={`approval-confirm-${message.id}`}
+              data-testid="approval-confirm-input"
+              type="text"
+              value={typed}
+              autoComplete="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              placeholder={S.approvalConfirmPlaceholder}
+              onChange={(e) => setTyped(e.target.value)}
+              className="min-w-0 flex-1 px-2 py-1.5 rounded-md border border-neutral-700 bg-neutral-950 font-mono text-xs text-neutral-100"
+            />
+            <button
+              type="button"
+              data-testid="approval-confirm-submit"
+              disabled={busy || !codeOk}
+              onClick={() => void decide("approve", typed)}
+              className="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium disabled:opacity-50 transition-colors"
+            >
+              {S.approvalConfirm}
+            </button>
+            <button
+              type="button"
+              data-testid="approval-confirm-cancel"
+              onClick={() => {
+                setConfirming(false)
+                setTyped("")
+              }}
+              className="px-3 py-1.5 rounded-md border border-neutral-700 bg-neutral-900 hover:bg-neutral-800 text-neutral-200 text-sm transition-colors"
+            >
+              {S.approvalConfirmCancel}
+            </button>
+          </div>
         </div>
       )}
       {status !== "pending" && approval.decided_by && (
