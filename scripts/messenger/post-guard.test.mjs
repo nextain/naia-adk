@@ -292,12 +292,12 @@ test('hasFutureKstStamp marks only bare future stamps: paren check and midnight 
 
 test('hasFutureKstStamp fix1: whole clause, clause boundaries, yesterday words, word-boundary markers', () => {
   const now = new Date('2026-12-10T11:40:00Z');
-  // 1. 절 안 표지는 길이 제한 없이 본다
-  assert.equal(hasFutureKstStamp('20:50 KST' + ' '.repeat(101) + '예정', now), false);
-  assert.equal(hasFutureKstStamp('20:50 KST' + ' '.repeat(60000) + '예정', now), false);
-  // 2. ; ! ? ] } 는 절 경계가 아니다. , . ) 줄바꿈은 경계다
+  // 1. 3회차 규칙: 6자 창 밖 표지는 인정하지 않는다
+  assert.equal(hasFutureKstStamp('20:50 KST' + ' '.repeat(101) + '예정', now), true); // 3회차 규칙: 동사 표지 없음
+  assert.equal(hasFutureKstStamp('20:50 KST' + ' '.repeat(60000) + '예정', now), true); // 3회차 규칙: 동사 표지 없음
+  // 2. 3회차 규칙: ; ! ? ] } 뒤 표지도 6자 창 밖이면 막는다. , . ) 줄바꿈 뒤는 그대로 막는다
   for (const text of ['20:50 KST 확인; 예정', '20:50 KST 확인! 예정', '20:50 KST 확인? 예정', '[20:50 KST 확인] 예정', '{20:50 KST 확인} 예정']) {
-    assert.equal(hasFutureKstStamp(text, now), false, text);
+    assert.equal(hasFutureKstStamp(text, now), true, text); // 3회차 규칙: 동사 표지 없음
   }
   for (const text of ['20:50 KST 확인, 예정', '20:50 KST 확인. 예정', '(20:50 KST 확인) 예정', '20:50 KST 확인\n예정', '20:50 KST 확인，예정', '20:50 KST 확인。예정']) {
     assert.equal(hasFutureKstStamp(text, now), true, text);
@@ -313,8 +313,12 @@ test('hasFutureKstStamp fix1: whole clause, clause boundaries, yesterday words, 
   for (const text of ['20:50 KST에 환경을 확인했습니다', '20:50 KST에 올린 글입니다', '20:50 KST 경로를 확인', '20:50 KST 경우에 따라', '20:50 KST에 올렸습니다', '20:50 KST 후보 확인', '20:50 KST 사후 보고', '20:50 KST에 보낸 글']) {
     assert.equal(hasFutureKstStamp(text, now), true, text);
   }
-  for (const text of ['20:50 KST경 올립니다', '20:50 KST 경에 봅니다', '20:50 KST쯤', '20:50 KST 쯤 도착', '20:50 KST에 올리겠습니다', '20:50 KST에 올릴 예정', '20:50 KST에 올립니다', '20:50 KST 후에 확인', '20:50 KST까지', '20:50 KST 예정입니다', '20:50 KST에 보낼게요', '20:50 KST에 다시 올립니다']) {
+  for (const text of ['20:50 KST경 올립니다', '20:50 KST쯤', '20:50 KST 쯤 도착', '20:50 KST 후에 확인', '20:50 KST까지']) {
     assert.equal(hasFutureKstStamp(text, now), false, text);
+  }
+  // 3회차 규칙: 동사 표지 없음 (`경에`는 낱말 경계가 아니라 표지 아님)
+  for (const text of ['20:50 KST 경에 봅니다', '20:50 KST에 올리겠습니다', '20:50 KST에 올릴 예정', '20:50 KST에 올립니다', '20:50 KST 예정입니다', '20:50 KST에 보낼게요', '20:50 KST에 다시 올립니다']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text); // 3회차 규칙: 동사 표지 없음
   }
   // 지켜야 할 기존 사례
   assert.equal(hasFutureKstStamp('12/11 01:00 KST 까지', now), false);
@@ -331,13 +335,14 @@ test('hasFutureKstStamp fix2: full-word markers, after-word bounds, date-word sc
   for (const text of ['20:50 KST에 올려드렸습니다', '20:50 KST에 보내드렸습니다', '20:50 KST에 보여드렸습니다']) {
     assert.equal(hasFutureKstStamp(text, now), true, text);
   }
+  // 3회차 규칙: 동사 표지 없음 (예정형 드림도 막힌다)
   for (const text of ['20:50 KST에 올려드리겠습니다', '20:50 KST에 올려드릴게요', '20:50 KST에 올려드립니다', '20:50 KST에 보내드릴 예정', '20:50 KST에 보내드립니다', '20:50 KST에 보여드리겠습니다', '20:50 KST에 보여드릴게요']) {
-    assert.equal(hasFutureKstStamp(text, now), false, text);
+    assert.equal(hasFutureKstStamp(text, now), true, text); // 3회차 규칙: 동사 표지 없음
   }
   // 볼·보자도 낱말 전체로: 볼펜·볼일은 표지 아님
   assert.equal(hasFutureKstStamp('20:50 KST에 볼펜으로 적었습니다', now), true);
   assert.equal(hasFutureKstStamp('20:50 KST에 볼일을 봅니다', now), true);
-  assert.equal(hasFutureKstStamp('20:50 KST에 볼게요', now), false);
+  assert.equal(hasFutureKstStamp('20:50 KST에 볼게요', now), true); // 3회차 규칙: 동사 표지 없음
   // 2. 후·뒤는 에·로 계열 뒤에만 표지
   for (const text of ['20:50 KST 후임에게 전달했습니다', '20:50 KST 뒤이어 완료했습니다']) {
     assert.equal(hasFutureKstStamp(text, now), true, text);
@@ -349,14 +354,52 @@ test('hasFutureKstStamp fix2: full-word markers, after-word bounds, date-word sc
   for (const text of ['어제와 별개로 20:50 KST에 완료했습니다', '어제 논의했고 20:50 KST에 완료했습니다', '그제 논의했고 20:50 KST에 완료했습니다']) {
     assert.equal(hasFutureKstStamp(text, now), true, text);
   }
-  // 4. 같은 절 안이면 멀어도 어제 적용
-  assert.equal(hasFutureKstStamp('어제 오후 세 시에 확인했던 23:50 KST 글', now), false);
+  // 4. 3회차 규칙: 붙은 날짜만 본다 (멀리 있는 어제는 무시)
+  assert.equal(hasFutureKstStamp('어제 오후 세 시에 확인했던 23:50 KST 글', now), true); // 3회차 규칙: 동사 표지 없음
   assert.equal(hasFutureKstStamp('어제 있었던 일을 정리한 19:00 KST 보고', now), false);
-  // REVIEW-2 정상 사례 보강: 목표·시작 표지, 그제 단독, -려던 회상은 표지 아님
-  for (const text of ['22:00 KST 목표', '22:00 KST에 시작합니다', '그제 20:50 KST 글']) {
+  // REVIEW-2 정상 사례 보강: 목표 표지, 그제 단독, -려던 회상은 표지 아님
+  for (const text of ['22:00 KST 목표', '그제 20:50 KST 글']) {
     assert.equal(hasFutureKstStamp(text, now), false, text);
   }
+  assert.equal(hasFutureKstStamp('22:00 KST에 시작합니다', now), true); // 3회차 규칙: 동사 표지 없음
   assert.equal(hasFutureKstStamp('20:50 KST에 올리려던 글입니다', now), true);
+});
+
+test('hasFutureKstStamp fix3: attached dates only, 6-char window, no verb markers', () => {
+  const now = new Date('2026-12-10T11:40:00Z');
+  // REVIEW-3 1번: 보고·최고·별개 꼴. 날짜가 시각에 바로 붙지 않으면 오늘로 보고 막는다.
+  for (const text of ['어제 받은 보고 23:50 KST 분을 확인했습니다', '어제 드린 보고 23:50 KST 기준입니다', '어제 최고 기록 23:50 KST 였습니다', '어제 별개 건으로 23:50 KST 배포']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text);
+  }
+  // REVIEW-3 2번: 다른 절의 어제. 낱말이 사이에 끼면 붙은 날짜가 아니다.
+  for (const text of ['어제는 쉬었지만 20:50 KST에 완료했습니다', '어제 논의했는데 20:50 KST에 완료했습니다', '어제 논의했으며 20:50 KST에 완료했습니다', '어제 논의해서 20:50 KST에 완료했습니다', '어제 논의하고서 20:50 KST에 완료했습니다', '어제 논의했지만 별 문제 없이 20:50 KST에 완료했습니다', '어제 말씀드린 건 20:50 KST에 완료했습니다']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text);
+  }
+  // REVIEW-3 3번: 낱말 경계 없는 어제·그제.
+  for (const text of ['그제야 20:50 KST에 완료했습니다', '어제오늘 20:50 KST에 완료했습니다']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text);
+  }
+  // REVIEW-3 4번: 과거 완료 보고. 동사 표지가 없으므로 막는다.
+  for (const text of ['20:50 KST에 확인할 것을 확인했습니다', '20:50 KST에 확인할 수 있었습니다', '20:50 KST에 올릴 때 확인했습니다', '20:50 KST에 보낼 때 첨부했습니다', '20:50 KST에 보자고 했던 건 끝냈습니다']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text);
+  }
+  // REVIEW-3 권고 5: 맨 `겠` 꼴. 동사 표지가 없으므로 막는다.
+  for (const text of ['20:50 KST에 배포 완료했습니다 확인 부탁드리겠습니다', '20:50 KST에 완료했는데 원인은 모르겠습니다', '20:50 KST에 확인했겠지만 완료입니다']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text);
+  }
+  // REVIEW-3 권고 6: 흔한 과거 날짜 꼴. 붙은 날짜라 어제로 보고 통과한다.
+  for (const text of ['12/09(수) 21:00 KST 배포', '2026.12.09 21:00 KST 배포', '어제(12/09) 21:00 KST 배포']) {
+    assert.equal(hasFutureKstStamp(text, now), false, text);
+  }
+  // REVIEW-3 권고 7: 시각 뒤 날짜 괄호.
+  assert.equal(hasFutureKstStamp('23:50 KST (어제) 글', now), false);
+  assert.equal(hasFutureKstStamp('23:50 KST (12/09) 글', now), false);
+  // 지시서 5번: `에 올리겠습니다`는 막힌다.
+  assert.equal(hasFutureKstStamp('21:00 KST 에 올리겠습니다', now), true);
+  // 엄격한 낱말 경계: `예정보다`·`예정입니다`는 표지가 아니다(문서에도 적음).
+  for (const text of ['20:50 KST 예정보다 빠릅니다', '20:50 KST 예정입니다']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text);
+  }
 });
 
 test('hasFutureKstStamp has no blowup on 50k-char input (each under 50ms)', () => {
