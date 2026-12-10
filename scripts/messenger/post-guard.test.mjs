@@ -9,6 +9,7 @@ import {
   checkPostGuard,
   assertPostGuard,
   hasMarkdownTable,
+  hasUtcClockToken,
   extractBannedPhrasesFromConfig,
 } from './post-guard.mjs';
 import { createClient } from './msg.mjs';
@@ -173,4 +174,15 @@ test('hasMarkdownTable and checkPostGuard catch zero-width obfuscated Markdown t
   const res = checkPostGuard(zwTable, { blockTables: true });
   assert.equal(res.ok, false);
   assert.ok(res.violations.some((v) => v.kind === 'markdown_table'), `expected table violation, got: ${JSON.stringify(res.violations)}`);
+});
+
+test('hasUtcClockToken catches UTC clock times, not look-alikes', () => {
+  for (const hit of ['07:15Z 에 끝', '7:15Z', '07:15:30Z', '2026-12-10T07:15:00Z', '07:15 UTC', '07:15UTC']) {
+    assert.equal(hasUtcClockToken(hit), true, hit);
+  }
+  const miss = [
+    '16:15 KST', '16:15', '글 01M9FDE66ZVA4G9DT8VBKWTZD8', '커밋 09df774d3a1b', 'Zoo of 3 Buzz', 'quiz 12:30 Zeal',
+    'https://x.io/a/07:15Z', '```\n07:15Z\n```',
+  ];
+  for (const text of miss) assert.equal(hasUtcClockToken(text), false, text);
 });
