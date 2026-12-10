@@ -183,6 +183,19 @@ test('hasUtcClockToken catches UTC clock times, not look-alikes', () => {
   const miss = [
     '16:15 KST', '16:15', '글 01M9FDE66ZVA4G9DT8VBKWTZD8', '커밋 09df774d3a1b', 'Zoo of 3 Buzz', 'quiz 12:30 Zeal',
     'https://x.io/a/07:15Z', '```\n07:15Z\n```',
+    'A:BZ', '12:34Zebra', 'v1:2Z', '/home/x/07:15Z.log',
+    '16:15 UTC+9', '16:15 UTC+09:00', 'UTC+9 16:15', 'UTC+09:00 16:15',
+    'https://x.io/?t=2026-12-10T07:15:00Z',
   ];
   for (const text of miss) assert.equal(hasUtcClockToken(text), false, text);
+});
+
+test('hasUtcClockToken catches hyphen ranges and other UTC spellings', () => {
+  const hit = [
+    '06:00-07:15Z', '06:00-07:15 UTC', '기간 06:00-07:15 UTC 사이',
+    '07:15 utc', '07:15 (UTC)', '07:15  UTC', '07:15\u00a0UTC', 'UTC 07:15', 'utc07:15',
+    '07시 15분 UTC', '07시 UTC', '07:15+00:00', '07:15 GMT', '시각:07:15Z', '07：15Z',
+    '`07:15Z`', 'https://x.io/a 07:15Z',
+  ];
+  for (const text of hit) assert.equal(hasUtcClockToken(text), true, text);
 });
