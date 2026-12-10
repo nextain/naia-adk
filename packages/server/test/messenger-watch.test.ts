@@ -501,6 +501,26 @@ describe('messenger wake and response watch', () => {
         expect(roleNames(s, m.id)).toEqual(['minho'])
       })
     })
+    it('(r3) does not wake an agent whose post in another channel is the reply target', () => {
+      withRoles((s, human) => {
+        ;(s.store as any).createChannel({ id: 'other', name: '다른-채널', visibility: 'public', owner_agent_id: 'minho' }, human)
+        const otherPost = s.post('확인 부탁합니다', { id: 'alpha', kind: 'agent' }, undefined, 'other')
+        // The store refuses a cross-channel reply, so hand the watcher a forged reply_to_id directly.
+        const m = s.store.createMessage('req', human, '좋습니다')
+        s.watch.onMessage({ ...m, reply_to_id: otherPost.id })
+        expect(roleNames(s, m.id)).toEqual(['minho'])
+      })
+    })
+    it('(a3) does not match a code that only contains the human code as a part', () => {
+      withRoles((s, human) => {
+        s.post('see PR-123', { id: 'alpha', kind: 'agent' }, undefined, 'req')
+        const m = s.post('PR-12', human, undefined, 'req')
+        expect(roleNames(s, m.id)).toEqual(['minho'])
+        s.post('see PR-12 here', { id: 'naia', kind: 'agent' }, undefined, 'req')
+        const m2 = s.post('PR-12', human, undefined, 'req')
+        expect(roleNames(s, m2.id)).toEqual(['minho', 'naia'])
+      })
+    })
     it('(a) wakes the agent that wrote the code, and keeps the channel owner', () => {
       withRoles((s, human) => {
         request(s)

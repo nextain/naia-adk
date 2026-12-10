@@ -280,8 +280,6 @@ importers:
         specifier: ^3.2.4
         version: 3.2.4(@types/debug@4.1.13)(@types/node@26.0.0)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.21.0)(yaml@2.8.3)
 
-  packages/team-mobile: {}
-
 packages:
 
   '@alloc/quick-lru@5.2.0':
