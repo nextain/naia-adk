@@ -15,6 +15,9 @@ export function approvalDocOk(content, env = process.env) {
   const line = content.match(/3\.\s*문서:[^\r\n]*/)?.[0];
   return !!line && new RegExp(`^3\\.\\s*문서:\\s*${base}\\/d\\/[^\\s]+`).test(line);
 }
+// 양식 글 안에 코드가 있는지(서버 messenger-store.ts extractApprovalCodes 의 pair·inline 꼴과 같다).
+const APPROVAL_CODE_IN_POST_RE = /\bPLAN-[A-Z0-9]{6}\s+STEP-[A-Z0-9]{6}\b|^[ \t]*(?:[-*][ \t]*|\d+\.[ \t]*)?(?:\*\*)?승인[ \t]*코드(?:\*\*)?[ \t]*[:：]?[ \t]*`?[A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4}`?(?![A-Z0-9-])/m;
+export const APPROVAL_OLD_FORM_WARNING = '경고: 승인 코드를 다음 글에 따로 올리는 옛 꼴입니다. 앞으로는 양식 글 안에 "4. 승인 코드: <코드>" 로 한 번에 올리세요(카드에 코드 복사 버튼이 있어 다음 글은 필요 없습니다).';
 // 승인을 묻는 글은 #업무-요청 에 양식으로만 올린다. 서버도 같은 채널·같은 문서 규칙으로만 승인 카드를 만든다.
 export function validateApproval(content, channelName, env = process.env, { humanDirected = false } = {}) {
   const asksApproval = /(승인|허락|허가)\s*(해\s*주|부탁|주시면|주세요|여쭙|요청드)|올려\s*라고|"올려"\s*라고|코드\s*(를\s*)?주시면/.test(content)
@@ -22,7 +25,9 @@ export function validateApproval(content, channelName, env = process.env, { huma
   if (asksApproval) {
     const formatted = /1\.\s*제목:\s*\[/.test(content) && /2\.\s*요약:/.test(content) && approvalDocOk(content, env) && /4\.\s*승인 코드/.test(content);
     if (channelName !== '업무-요청') throw new Error("승인 묻는 글은 #업무-요청 에 양식으로만 올림: 이 채널에는 '올렸습니다(글 번호)'만");
-    if (!formatted) throw new Error('승인 양식 아님: 1. 제목: [분류] 조치 / 2. 요약: / 3. 문서: https://<대시보드 주소>/d/키 (NAIA_DASHBOARD_PUBLIC_URL 이 있으면 그 주소) / 4. 승인 코드 (다음 글)');
+    if (!formatted) throw new Error('승인 양식 아님: 1. 제목: [분류] 조치 / 2. 요약: / 3. 문서: https://<대시보드 주소>/d/키 (NAIA_DASHBOARD_PUBLIC_URL 이 있으면 그 주소) / 4. 승인 코드: <코드> (한 글 안에, 예: 4. 승인 코드: MAIL-AB12CD)');
+    // 이행 기간: 옛 꼴(코드 줄이 "4. 승인 코드 (다음 글)" 뿐이고 코드를 다음 글에 따로 올림)도 받되 경고만 돌려준다.
+    if (!APPROVAL_CODE_IN_POST_RE.test(content)) return APPROVAL_OLD_FORM_WARNING;
   }
 }
 export function createClient({ url, token, fetchImpl = fetch, env = process.env, postGuard } = {}) {
@@ -96,7 +101,8 @@ export function createClient({ url, token, fetchImpl = fetch, env = process.env,
       const ch = await channel(value), body = readFileSync(bodyFile, 'utf8');
       if (!body.trim() || body.length > 64000) throw new Error('본문은 1~64000자입니다');
       const humanDirected = await isHumanDirected({ body, channelName: ch.name, channelId: ch.id, reply });
-      validateApproval(body, ch.name, env, { humanDirected });
+      const approvalWarning = validateApproval(body, ch.name, env, { humanDirected });
+      if (approvalWarning) console.error(approvalWarning);
       if (postGuard !== false) assertPostGuard(body, { env, ...(postGuard && typeof postGuard === 'object' ? postGuard : {}) });
       if (hasLocalPathToken(body) && humanDirected) {
         throw new Error(LOCAL_PATH_GUIDE);

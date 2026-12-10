@@ -54,6 +54,15 @@ describe("Unified single-code approval helpers", () => {
       planCode: "MAIL-ITD1208",
       stepCode: "",
     })
+    // 한 글 꼴(msg.mjs 가 안내하는 "4. 승인 코드: <코드>"): 코드 복사 칸 백틱도 받는다
+    expect(extractApprovalCodes(makeSingleCodeForm("MAIL-ABC123"), true)).toEqual({
+      planCode: "MAIL-ABC123",
+      stepCode: "",
+    })
+    expect(extractApprovalCodes(makeSingleCodeForm("`MAIL-ABC123`"), true)).toEqual({
+      planCode: "MAIL-ABC123",
+      stepCode: "",
+    })
     expect(extractApprovalCodes("MAIL-B8FBD3", false)).toEqual({
       planCode: "MAIL-B8FBD3",
       stepCode: "",
