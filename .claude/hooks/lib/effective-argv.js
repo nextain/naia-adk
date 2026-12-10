@@ -6564,18 +6564,9 @@ function inspectCodeForDetachedWorker(code, effectiveDetach, backtickExecLang = 
 			}
 		}
 	}
-	// A spawn API name only counts outside single-line quoted strings, so prose such as
-	// `const s = "nohup codex exec hi &"` is not mistaken for a call to `exec`.
-	const apiScan = code.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, '""');
-	// Quoted names that are themselves the call (module name, bracket access, __import__, string eval) still count.
-	const quotedSpawnSignal =
-		/['"](?:node:)?(?:child_process|subprocess)['"]|\[\s*['"](?:spawn|spawnSync|exec|execSync|execFile|execFileSync|Popen|popen|system|run|call|check_call|check_output)\w*['"]\s*\]|\b__import__\s*\(|\b(?:getattr|attrgetter|vars)\s*\(|\b__dict__\s*\[|\bReflect\s*\.\s*(?:get|apply|construct)\s*\(|\bObject\s*\.\s*(?:getOwnPropertyDescriptors?|entries|fromEntries)\s*\(|\b(?:eval|Function|execScript)\s*\(\s*['"`]/.test(
-			code,
-		);
 	const hasSpawnApi =
-		quotedSpawnSignal ||
 		/(?:\b(?:child_process|spawn|spawnSync|exec|execSync|execFile|execFileSync|shell_exec|proc_open|popen|passthru|pcntl_exec|readpipe|system(?=\s*\()|subprocess\.(?:Popen|run|call|check_call|check_output)|os\.(?:system|popen|spawn\w*))|(?:(?:::)|\b)(?:IO(?:\.|::)popen|PTY(?:\.|::)spawn|Open3(?:\.|::)(?:capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)|Kernel(?:\.|::)spawn|Process(?:\.|::)spawn))\b/.test(
-			apiScan,
+			code,
 		) || (backtickExecLang && (/`[^`]*\b(?:agy|codex|claude|muse|opencode)\b[^`]*`/.test(code) || delimitedHasWorker));
 	if (!hasSpawnApi) return null;
 
