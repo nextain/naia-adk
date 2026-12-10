@@ -238,3 +238,49 @@ test("10. 유효한 옛 승인(approvals.json)과 프로젝트 설정이 있어�
 		assert.match(hookDecision.reason, expectedService);
 	}
 });
+
+test("11. az rest 비용 조회(Cost Management query·forecast POST)만 읽기, 그 밖은 운영 유지", (t) => {
+	const { root } = makeWorkspace(t);
+	writeGateConfig(root);
+	const sub = "00000000-0000-0000-0000-000000000000";
+	const base = "https://management.azure.com";
+	const cm = "providers/Microsoft.CostManagement";
+	const az = (method, uri) => `az rest --method ${method} --uri "${uri}" --body '{}'`;
+	const q = `${base}/subscriptions/${sub}/${cm}/query?api-version=2023-11-01`;
+	const reads = [
+		az("post", q),
+		az("POST", `${base}/subscriptions/${sub}/${cm}/forecast?api-version=2023-11-01`),
+		az("post", `${base}/subscriptions/${sub}/resourceGroups/sample-rg/${cm}/query?api-version=2023-11-01`),
+		az("post", `${base}/subscriptions/${sub}/RESOURCEGROUPS/sample-rg/${cm.toLowerCase()}/QUERY`),
+		az("post", `${base}/providers/Microsoft.Billing/billingAccounts/sample-acct/${cm}/query?api-version=2023-11-01`),
+		az("post", `${base}/providers/Microsoft.Billing/billingAccounts/sample-acct/billingProfiles/sample-prof/${cm}/forecast?api-version=2023-11-01`),
+		`az rest --method post --url ${q} --body '{}'`,
+	];
+	for (const cmd of reads) assert.deepEqual(classifyProdMutations(cmd, root), [], `읽기여야 함: ${cmd}`);
+
+	const restart = `${base}/subscriptions/${sub}/resourceGroups/rg/providers/Microsoft.Web/sites/x/restart`;
+	const prods = [
+		az("post", "$URI"),
+		az("post", "`echo x`"),
+		az("post", `${base}/subscriptions/\${SUB}/${cm}/query`),
+		az("put", `${base}/subscriptions/${sub}/${cm}/exports/e1?api-version=2023-11-01`),
+		az("put", `${base}/subscriptions/${sub}/${cm}/budgets/b1?api-version=2023-11-01`),
+		az("post", `${base}/subscriptions/${sub}/${cm}/budgets/b1`),
+		az("post", `${base}/subscriptions/${sub}/${cm}/generateCostDetailsReport?api-version=2023-11-01`),
+		az("post", `${base}/subscriptions/${sub}/${cm}/query/x`),
+		az("post", `${base}/subscriptions/${sub}/${cm}/query%2Fx`),
+		az("post", `${base}/subscriptions/${sub}%2F${cm}/query`),
+		az("post", `${base}/subscriptions/${sub}/../${cm}/query`),
+		az("post", `https://example.com/subscriptions/${sub}/${cm}/query`),
+		az("post", `https://management.azure.com.evil.test/subscriptions/${sub}/${cm}/query`),
+		az("put", q),
+		az("patch", q),
+		az("delete", q),
+		`az rest --method post --uri "${q}" --uri "${restart}" --body '{}'`,
+		`az rest --method post --uri "${restart}" --uri "${q}" --body '{}'`,
+		`az rest --method post -u "${restart}" --uri "${q}" --body '{}'`,
+		`az rest --method post --uri "${q}" --url "${restart}" --body '{}'`,
+		`az rest --method post -u "${q}" --body '{}'`,
+	];
+	for (const cmd of prods) assert.ok(classifyProdMutations(cmd, root).length > 0, `운영으로 막혀야 함: ${cmd}`);
+});
