@@ -3292,6 +3292,37 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.ok(enWorkHtml.includes("All Groups"), "en all groups chip must render")
   })
 
+  it("승인된 카드만 그려지고 같은 코드의 사람 글은 따로 없다 (버튼 승인은 코드 글을 남기지 않는다)", async () => {
+    const { MessageItem } = await import("./MessageItem.tsx")
+    const approvedCard = {
+      id: "m-approved-only",
+      channel_id: "업무-요청",
+      author_id: "naia",
+      author_kind: "agent" as const,
+      body: "1. 제목: [메일] 적용\n2. 요약: 적용 승인 부탁합니다\n3. 문서: https://ax.nextain.io/d/a1b2c3\n4. 승인 코드: MAIL-AB12CD",
+      reply_to_id: null,
+      thread_root_id: null,
+      created_at: "2026-12-10T00:00:00Z",
+      attachments: [],
+      reactions: [],
+      approval: { plan_code: "MAIL-AB12CD", step_code: "", status: "approved" as const },
+    }
+    // 버튼 승인 뒤 채널 글 목록 = 카드 하나뿐이다.
+    const channel = [approvedCard]
+    const html = channel
+      .map((message) =>
+        render(
+          <I18nProvider initialLocale="ko">
+            <MessageItem message={message} viewerId="me" viewerKind="human" onDelete={() => {}} />
+          </I18nProvider>,
+        ),
+      )
+      .join("")
+    assert.equal(html.split('data-testid="approval-code"').length - 1, 1, "승인 카드 코드는 한 곳")
+    assert.equal(html.split("MAIL-AB12CD").length - 1, 1, "같은 코드가 다른 글로 또 보이지 않는다")
+    assert.equal(channel.filter((m) => m.author_kind === "human" && m.body.trim() === "MAIL-AB12CD").length, 0)
+  })
+
   it("MessageItem renders approval code copy bar only for non-human messages without duplicate template button and guards msg-delete behind 2-step confirm modal", async () => {
     const { MessageItem } = await import("./MessageItem.tsx")
     const agentApprovalMsg = {

@@ -314,11 +314,11 @@ describe("Channel 2-message approval code parsing (#업무-요청 -> /api/portal
       const humanReplies = db
         .prepare("SELECT author_id, author_kind, body FROM messages WHERE channel_id = '업무-요청' AND author_kind = 'human' ORDER BY id ASC")
         .all() as Array<{ author_id: string; author_kind: string; body: string }>
-      expect(humanReplies.map((r) => r.body)).toEqual(["MAIL-217BBD", "반려 PROD-AX-REJ02"])
+      expect(humanReplies.map((r) => r.body)).toEqual(["반려 PROD-AX-REJ02"])
       expect(humanReplies.every((r) => r.author_id === "reviewer")).toBe(true)
 
       const events = db.prepare("SELECT type, data FROM messenger_events WHERE type = 'message'").all() as Array<{ type: string; data: string }>
-      expect(events.some((e) => e.data.includes("MAIL-217BBD"))).toBe(true)
+      expect(events.some((e) => e.data.includes("MAIL-217BBD"))).toBe(false)
       expect(events.some((e) => e.data.includes("반려 PROD-AX-REJ02"))).toBe(true)
     } finally {
       db.close()
@@ -366,7 +366,7 @@ describe("Channel 2-message approval code parsing (#업무-요청 -> /api/portal
     expect(humanBodies()).toEqual([])
     expect((await collectDecisions(tempRoot, { dbPath })).pending).toHaveLength(3)
 
-    // Right code (whitespace / lowercase ignored) -> approved, code message posted
+    // Right code (whitespace / lowercase ignored) -> approved; text-format items (no approvals row) still post the human code message
     const a = await resolveDecisionItem(tempRoot, `approval:${ids[0]}`, { ...base, code: " prod-ax- fb01 " })
     expect(a.status).toBe("approved")
     const b = await resolveDecisionItem(tempRoot, "channel-approval:PROD-AX-FB02", { ...base, code: "prod-ax-fb02" })
@@ -445,8 +445,7 @@ describe("POST /api/portal/decisions/channel-approval:<code>/resolve HTTP route"
       const replies = db
         .prepare("SELECT author_id, author_kind, body FROM messages WHERE channel_id = '업무-요청' AND author_kind = 'human'")
         .all() as Array<{ author_id: string; author_kind: string; body: string }>
-      expect(replies).toHaveLength(1)
-      expect(replies[0]).toEqual({ author_id: "reviewer", author_kind: "human", body: "TEST-CODE-01" })
+      expect(replies).toEqual([])
     } finally {
       db.close()
     }

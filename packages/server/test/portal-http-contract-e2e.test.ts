@@ -207,7 +207,7 @@ describe("Portal Real Fastify HTTP Contract E2E (R3-H2)", () => {
       const rows = db
         .prepare("SELECT author_id, author_kind, body FROM messages WHERE channel_id = '업무-요청' AND author_kind = 'human'")
         .all() as Array<{ author_id: string; author_kind: string; body: string }>
-      expect(rows.some((r) => r.author_id === "reviewer" && r.body === "PROD-E2E-0001")).toBe(true)
+      expect(rows.some((r) => r.body === "PROD-E2E-0001")).toBe(false)
     } finally {
       db.close()
     }
