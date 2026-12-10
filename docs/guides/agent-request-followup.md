@@ -6,6 +6,17 @@ relationships; it does not ask a model to classify prose. Existing human
 [response observation](response-watch.md) and [session health](session-health.md)
 continue to serve their own scopes.
 
+> Scope: this guide describes only the Discord path (`scripts/agent-request-watch.mjs`).
+> The AX messenger path (ax-portal messenger-watch,
+> `packages/server/src/messenger-watch.ts`) is different: an agent-authored
+> mention wakes the target once immediately and is never watched — no 10-minute
+> rewake, no 30-minute alert; only human-authored posts are watched
+> (`packages/server/test/messenger-watch.test.ts`: "ignores partial mentions;
+> agent-to-agent @role mention wakes once but is never watched for rewake or
+> alert", "re-wakes human mentions at ten minutes and alerts at thirty while
+> agent mentions stay one-shot"). Reason: re-waking agent-to-agent posts
+> re-reads long agent context, which costs a lot (2026-12-10).
+
 ## Request, receipt and result rules
 
 A request is a normal message or reply authored by a configured bot, addressed
