@@ -246,7 +246,9 @@ export class MessengerWatch {
       if (!this.store.canAccess(message.channel_id, { id: role.id, kind: "agent" }, channelTeamSlug)) continue
       woken.add(role.id)
       this.wake(message, role.id)
-      if (isHuman || (message.author_kind === "agent" && mentioned)) {
+      // Only human-authored messages are watched: an agent-to-agent mention still wakes
+      // immediately above, but must not rewake at 10m or alert at 30m (cost: re-reading long agent context).
+      if (isHuman) {
         this.store.db.prepare(
           "INSERT OR IGNORE INTO watch_state (message_id, target_id, stage, updated_at) SELECT ?, ?, 'none', ? WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?)",
         ).run(message.id, role.id, this.now(), message.id)

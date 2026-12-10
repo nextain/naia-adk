@@ -220,25 +220,40 @@ describe('messenger wake and response watch', () => {
       expect(fs.readdirSync(s.spool).map(name => name.replace(/^.*-route-/, ''))).toEqual(['foo-bar.json'])
     } finally { process.env.NAIA_MESSENGER_ROLES = previous }
   })
-  it('ignores partial mentions and watches agent-to-agent @role mentions for 10m rewake and 30m alert', () => {
+  it('ignores partial mentions; agent-to-agent @role mention wakes once but is never watched for rewake or alert', () => {
     const s = setup()
     s.post('@coderc @coder_extra email@coder')
     expect(s.store.db.prepare('SELECT * FROM watch_state').all()).toHaveLength(0)
 
     const agentReq = s.post('@coder 확인', { id: 'planner', kind: 'agent' })
-    expect(s.store.db.prepare('SELECT message_id, target_id, stage FROM watch_state').all()).toEqual([
-      { message_id: agentReq.id, target_id: 'coder', stage: 'none' },
-    ])
-    s.advance(600_000); s.watch.tick()
-    expect(s.files()).toHaveLength(2)
-    expect(s.store.db.prepare('SELECT stage FROM watch_state WHERE message_id=?').get(agentReq.id)?.stage).toBe('rewoke10')
-    s.advance(1_200_000); s.watch.tick()
-    expect(s.store.eventsAfter(0)).toEqual([
-      expect.objectContaining({ type: 'alert', data: expect.objectContaining({ message_id: agentReq.id, target_id: 'coder', stage: 'alert30' }) }),
-    ])
-    // Replying clears the agent-to-agent watch_state and emits cleared alert
-    s.post('확인 완료', { id: 'coder', kind: 'agent' }, agentReq.id)
+    // Immediate wake still happens exactly once...
+    expect(fs.readdirSync(s.spool).filter(name => name.includes(`-${agentReq.id}-`))).toHaveLength(1)
+    // ...but nothing is watched, so no 10m rewake and no 30m alert.
     expect(s.store.db.prepare('SELECT * FROM watch_state').all()).toHaveLength(0)
+    s.advance(600_000); s.watch.tick()
+    expect(fs.readdirSync(s.spool).filter(name => name.includes(`-${agentReq.id}-`))).toHaveLength(1)
+    s.advance(1_200_000); s.watch.tick()
+    expect(fs.readdirSync(s.spool).filter(name => name.includes(`-${agentReq.id}-`))).toHaveLength(1)
+    expect(s.store.eventsAfter(0)).toHaveLength(0)
+    expect(s.store.db.prepare('SELECT * FROM watch_state').all()).toHaveLength(0)
+  })
+  it('re-wakes human mentions at ten minutes and alerts at thirty while agent mentions stay one-shot', () => {
+    const s = setup()
+    const agentReq = s.post('@coder 에이전트 확인', { id: 'planner', kind: 'agent' })
+    const humanReq = s.post('@coder 사람 확인')
+    // Both wake immediately; only the human message is watched.
+    expect(fs.readdirSync(s.spool).filter(name => name.includes(`-${agentReq.id}-`))).toHaveLength(1)
+    expect(fs.readdirSync(s.spool).filter(name => name.includes(`-${humanReq.id}-`))).toHaveLength(1)
+    expect(s.store.db.prepare('SELECT message_id FROM watch_state').all()).toEqual([{ message_id: humanReq.id }])
+    s.advance(600_000); s.watch.tick()
+    expect(fs.readdirSync(s.spool).filter(name => name.includes(`-${agentReq.id}-`))).toHaveLength(1)
+    expect(fs.readdirSync(s.spool).filter(name => name.includes(`-${humanReq.id}-`))).toHaveLength(2)
+    expect(s.store.db.prepare('SELECT stage FROM watch_state WHERE message_id=?').get(humanReq.id)?.stage).toBe('rewoke10')
+    s.advance(1_200_000); s.watch.tick()
+    expect(fs.readdirSync(s.spool).filter(name => name.includes(`-${agentReq.id}-`))).toHaveLength(1)
+    expect(s.store.eventsAfter(0)).toEqual([
+      expect.objectContaining({ type: 'alert', data: expect.objectContaining({ message_id: humanReq.id, target_id: 'coder', stage: 'alert30' }) }),
+    ])
   })
   it('wakes only DM members while preserving ordinary channel mentions and member reminders', () => {
     const s = setup()
@@ -417,7 +432,7 @@ describe('messenger wake and response watch', () => {
     }
   })
 
-  it('ignores non-boundary @everyone/@전체 tokens and watches other agent on agent-authored Korean @label mention', () => {
+  it('ignores non-boundary @everyone/@전체 tokens; agent-authored Korean @label mention wakes once without watch', () => {
     const previous = process.env.NAIA_MESSENGER_ROLES
     process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나'
     try {
@@ -428,7 +443,7 @@ describe('messenger wake and response watch', () => {
       const m = s.post('@지나 확인 부탁', { id: 'minho', kind: 'agent' })
       const files = fs.readdirSync(s.spool).filter(name => name.includes(`-${m.id}-`))
       expect(files.map(name => name.replace(/^.*-route-/, ''))).toEqual(['jina.json'])
-      expect(s.store.db.prepare('SELECT target_id FROM watch_state WHERE message_id=?').all(m.id)).toEqual([{ target_id: 'jina' }])
+      expect(s.store.db.prepare('SELECT target_id FROM watch_state WHERE message_id=?').all(m.id)).toEqual([])
     } finally {
       process.env.NAIA_MESSENGER_ROLES = previous
     }
