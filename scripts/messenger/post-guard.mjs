@@ -191,10 +191,22 @@ export function hasLocalPathToken(content) {
 // 사람에게 가는 글의 UTC 시각 표기를 막는 문구와 판별기. 로컬 경로 관문과 같이 끌 수 있는 환경 변수는 두지 않는다.
 export const UTC_TIME_GUIDE = '사람에게 가는 글의 시각은 한국 시각으로: "07:15Z" 대신 "16:15 KST" 또는 "오후 4시 15분"';
 
-const UTC_CLOCK_RE = /(?:(?<=\d{4}-\d{2}-\d{2}T)|(?<![\w:.\/=@#%-]))\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[ \t]?UTC)(?![A-Za-z0-9])/;
+// 시각 뒤붙임(Z·UTC·GMT·+00:00, 공백·NBSP·괄호 허용). "UTC+9"·"UTC+09:00" 은 한국 시각 표기라 뺀다.
+const UTC_SUFFIX = String.raw`(?:Z|[^\S\r\n]*\(?(?:UTC|GMT)\)?(?!\s?\+\s?\d)|\+00:?00(?!\d))(?![A-Za-z0-9])`;
+const UTC_CLOCK_RES = [
+  // 07:15Z, 07:15:30Z, 07:15 UTC, 07:15 (utc). 앞이 단어·경로 글자면 제외, 단 "06:00-" 범위 뒤와 "2026-12-10T" 뒤는 허용
+  new RegExp(String.raw`(?:(?<=\d{4}-\d{2}-\d{2}T)|(?<=\d:\d{2}-)|(?<![\w.\/=@#%-]|\d:))\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?` + UTC_SUFFIX, 'i'),
+  // 07시 15분 UTC, 07시 UTC
+  new RegExp(String.raw`(?<!\d)\d{1,2}시(?:[^\S\r\n]*\d{1,2}분)?` + UTC_SUFFIX.replace(/^\(\?:Z\|/, '(?:'), 'i'),
+  // UTC 07:15
+  /(?<![A-Za-z])UTC[^\S\r\n]*\d{1,2}:\d{2}(?![\d:])/i,
+];
 
+// 인라인 코드(`07:15Z`) 안도 사람은 07시로 읽으므로 일부러 막는다. 펜스 블록만 뺀다.
+// 주소 안 시각(?t=...T07:15:00Z)은 검사 전에 주소째 지운다. 전각 콜론은 반각으로 바꾼다.
 export function hasUtcClockToken(content) {
-  return UTC_CLOCK_RE.test(stripFencedCodeBlocks(content).replace(ZERO_WIDTH_RE, ''));
+  const text = stripFencedCodeBlocks(content).replace(ZERO_WIDTH_RE, '').replace(/https?:\/\/\S+/g, ' ').replace(/：/g, ':');
+  return UTC_CLOCK_RES.some((re) => re.test(text));
 }
 
 const HUMAN_MENTION_RE = /(?:^|[\s(\[{'"“‘])@([^\s@.,;:!?)\]}'"”’]+)/gu;

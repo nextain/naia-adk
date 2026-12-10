@@ -231,6 +231,9 @@ test('local path posts: human reply blocked, agent reply/short link/lookup failu
  await assert.rejects(() => client.post('나이아-adk', 'p-human', write('l.md', '배포는 07:15Z 에 끝났습니다')), (error) => error.message === UTC_TIME_GUIDE);
  await client.post('나이아-adk', 'p-agent', write('m.md', '배포는 07:15Z 에 끝났습니다'));
  await client.post('나이아-adk', 'p-human', write('n.md', '배포는 16:15 KST 에 끝났습니다'));
+ // (l) @사람 멘션 경로와 #업무-요청 경로에서도 UTC 시각은 막힘
+ await assert.rejects(() => client.post('나이아-adk', '-', write('o.md', '@홍길동 작업 창은 06:00-07:15Z 입니다')), (error) => error.message === UTC_TIME_GUIDE);
+ await assert.rejects(() => client.post('업무-요청', '-', write('p.md', '1. 제목: [배포] 조치\n2. 요약: UTC 07:15 에 끝남\n3. 문서: https://ax.nextain.io/d/03a4dd\n4. 승인 코드 (다음 글)')), (error) => error.message === UTC_TIME_GUIDE);
  assert.equal(postHits, 8);
 });
 
