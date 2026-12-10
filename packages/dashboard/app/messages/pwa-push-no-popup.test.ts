@@ -154,4 +154,14 @@ describe("ax-pwa-no-popup-while-open: visible app suppresses OS notifications", 
     assert.equal(closedShown.length, 1)
     assert.equal(closedShown[0].opts.tag, "m1")
   })
+
+  it("MessengerView call site passes tag: msg.id so same-message alerts dedupe", async () => {
+    const { readFileSync } = await import("node:fs")
+    // Static call-site check (same src-assertion pattern as
+    // messenger.render.test.tsx): the in-app SSE path must forward the
+    // message id as the notification tag so it dedupes against the SW push
+    // path (review finding #2, rv-jina-ax-pwa-no-popup-20261210-opus-low).
+    const src = readFileSync(new URL("./MessengerView.tsx", import.meta.url), "utf8")
+    assert.match(src, /showBrowserNotification\(\{[^}]*tag: msg\.id,/)
+  })
 })
