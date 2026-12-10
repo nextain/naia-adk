@@ -1278,7 +1278,6 @@ export async function resolveDecisionItem(
           // 메신저 쪽 해결과 같은 쓰기 + 같은 SSE 방출(DB 사건 기록).
           const decided = store.decideApproval(targetMessageId, { id: messengerActor, kind: "human" }, action)
           store.addEvent("approval", { ...decided.message, team_slug: effectiveSlug })
-          if (decided.codeMessage) store.addEvent("message", { ...decided.codeMessage, team_slug: effectiveSlug })
         }
         const after = store.db.prepare(
           `SELECT a.status, a.decided_by, a.decided_at, a.plan_code, a.step_code, m.channel_id, m.author_id, m.body, m.created_at

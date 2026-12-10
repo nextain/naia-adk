@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { createServer } from '../src/server.js'
+import { DatabaseSync } from 'node:sqlite'
 import { MessengerStore } from '../src/messenger-store.js'
 import { MessengerWatch } from '../src/messenger-watch.js'
 // Fixture roles; a real install names its own in NAIA_MESSENGER_ROLES (default: naia).
@@ -80,8 +81,11 @@ describe('messenger REST',()=>{
   expect(rej.statusCode).toBe(200)
   expect(rej.json().approval.status).toBe('rejected')
  })
- it('requires human approval, rejects plain messages and creates human code post',async()=>{
-  const {app,headers,agent,url,post}=await fixture()
+ it('requires human approval, rejects plain messages and posts no code message on button approval',async()=>{
+  const dbDir=fs.mkdtempSync(path.join(os.tmpdir(),'messenger-approve-events-'))
+  cleanups.push(async()=>{fs.rmSync(dbDir,{recursive:true,force:true})})
+  const dbPath=path.join(dbDir,'messenger.db')
+  const {app,headers,agent,url,post}=await fixture({dbPath})
   const form='1. 제목: [배포] 조치\n2. 요약: 시험\n3. 문서: https://dashboard.example.com/d/test\n4. 승인 코드\nPLAN-ABC123 STEP-DEF456'
   const message=(await post(form,agent as any)).json();expect(message.author_kind).toBe('agent')
   expect((await app.inject({method:'POST',url:url+'/approvals/'+message.id,headers:agent,payload:{decision:'approve'}})).statusCode).toBe(403)
@@ -89,7 +93,18 @@ describe('messenger REST',()=>{
   const plain=(await post('ordinary')).json()
   expect((await app.inject({method:'POST',url:url+'/approvals/'+plain.id,headers,payload:{decision:'approve'}})).statusCode).toBe(400)
   const list=(await app.inject({url:url+'/channels/'+encodeURIComponent('업무-요청')+'/messages',headers})).json().messages
-  expect(list.find((m:any)=>m.body==='PLAN-ABC123 STEP-DEF456').author_kind).toBe('human')
+  expect(list.filter((m:any)=>m.author_kind==='human'&&m.body==='PLAN-ABC123 STEP-DEF456')).toEqual([])
+  expect(list.filter((m:any)=>m.body.includes('PLAN-ABC123 STEP-DEF456')).map((m:any)=>m.id)).toEqual([message.id])
+  const db=new DatabaseSync(dbPath)
+  try{
+   const events=db.prepare('SELECT type,data FROM messenger_events ORDER BY id').all() as Array<{type:string;data:string}>
+   const approvalEvents=events.filter(e=>e.type==='approval')
+   expect(approvalEvents).toHaveLength(1)
+   expect(JSON.parse(approvalEvents[0].data).approval.status).toBe('approved')
+   const approvedAt=events.findIndex(e=>e.type==='approval')
+   const humanCodeEvents=events.slice(approvedAt).filter(e=>e.type==='message'&&JSON.parse(e.data).body==='PLAN-ABC123 STEP-DEF456')
+   expect(humanCodeEvents).toEqual([])
+  }finally{db.close()}
  })
  it('rejects anonymous and invalid agent identities even with human header',async()=>{
   const {app,url,headers}=await fixture()
