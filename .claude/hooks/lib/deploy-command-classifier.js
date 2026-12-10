@@ -1633,8 +1633,10 @@ function isAzCostQueryRead(rest, method) {
 	if (!/^post$/i.test(method)) return false;
 	const count = (re) => rest.filter((t) => re.test(t)).length;
 	// --method·--uri 는 정확히 한 번만 쓴다. 두 번째 값이 실제 대상을 바꾸는 꼴을 막는다.
-	if (count(/^--m(?:e(?:t(?:h(?:o(?:d)?)?)?)?)?(?:=|$)|^-m/) !== 1) return false;
-	if (count(/^--u(?:r[il]?)?(?:=|$)|^-u/) !== 1) return false;
+	if (count(/^--m(?:e(?:t(?:h(?:o(?:d)?)?)?)?)?(?:=|$)|^-m/i) !== 1) return false;
+	if (count(/^--u(?:r[il]?)?(?:=|$)|^-u/i) !== 1) return false;
+	// 메서드 덮어쓰기 헤더(X-HTTP-Method-Override 등)는 실제 동작을 바꾸므로 운영으로 둔다.
+	if (rest.some((t) => /method-override/i.test(t))) return false;
 	// 줄임(-u·--ur)은 읽기로 보지 않는다. 정확한 --uri·--url 한 번만 읽기 후보다.
 	if (!rest.some((t) => /^--ur[il](?:=|$)/.test(t))) return false;
 	const uri = optionValue(rest, ["--uri", "--url"]);

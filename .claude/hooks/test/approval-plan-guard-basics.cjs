@@ -281,6 +281,10 @@ test("11. az rest 비용 조회(Cost Management query·forecast POST)만 읽기,
 		`az rest --method post -u "${restart}" --uri "${q}" --body '{}'`,
 		`az rest --method post --uri "${q}" --url "${restart}" --body '{}'`,
 		`az rest --method post -u "${q}" --body '{}'`,
+		`az rest --method post --METHOD delete --uri "${q}" --body '{}'`,
+		`az rest --method post --uri "${q}" --URI "${restart}" --body '{}'`,
+		`az rest --method post --uri "${q}" --headers "X-HTTP-Method-Override=DELETE" --body '{}'`,
+		`az rest --method post --uri "${q}" --headers 'x-http-method-override=PUT' --body '{}'`,
 	];
 	for (const cmd of prods) assert.ok(classifyProdMutations(cmd, root).length > 0, `운영으로 막혀야 함: ${cmd}`);
 });
