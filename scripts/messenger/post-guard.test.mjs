@@ -402,6 +402,35 @@ test('hasFutureKstStamp fix3: attached dates only, 6-char window, no verb marker
   }
 });
 
+test('hasFutureKstStamp fix4: invalid dates are dropped, not skipped (REVIEW-4 blocking 1)', () => {
+  const now = new Date('2026-12-10T11:40:00Z');
+  // 앞 날짜가 날짜 꼴이 아니면 날짜만 버리고 오늘 시각으로 보고 막는다.
+  for (const text of ['빌드 2.40 21:00 KST에 배포했습니다', '99.9 21:00 KST 완료', '13/45 21:00 KST에 배포했습니다']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text);
+  }
+  // 뒤 괄호가 날짜 꼴이 아니면 괄호를 무시하고 창은 시각(+KST) 바로 뒤에서 본다.
+  for (const text of ['21:00 KST (34/34) 통과했습니다', '21:00 KST (2/40) 진행', '21:00 KST (0.5) 완료']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text);
+  }
+  // 문서에 고정한 결정: 날짜 꼴이 아닌 괄호 뒤 표지는 보지 않으므로 막힌다.
+  assert.equal(hasFutureKstStamp('21:00 KST (34/34) 예정', now), true);
+  // 날짜 꼴이 성립하는 괄호는 그대로 날짜로 본다.
+  assert.equal(hasFutureKstStamp('23:50 KST (어제) 글', now), false);
+  assert.equal(hasFutureKstStamp('23:50 KST (12/09) 글', now), false);
+});
+
+test('hasFutureKstStamp fix4: bare 전 is not a marker, only 전까지·전에 (REVIEW-4 rec 3)', () => {
+  const now = new Date('2026-12-10T11:40:00Z');
+  // 맨 `전` 뒤 공백(`전 직원`, `전 구간`)은 표지가 아니라 막는다.
+  for (const text of ['21:00 KST에 전 직원에게 공지했습니다', '21:00 KST 전 구간 배포 완료했습니다']) {
+    assert.equal(hasFutureKstStamp(text, now), true, text);
+  }
+  // `전까지`·`전에`처럼 뒤에 `까지`·`에`가 바로 붙을 때만 표지라 통과한다.
+  for (const text of ['21:00 KST 전까지 배포 완료', '21:00 KST 전에 올리겠습니다']) {
+    assert.equal(hasFutureKstStamp(text, now), false, text);
+  }
+});
+
 test('hasFutureKstStamp has no blowup on 50k-char input (each under 50ms)', () => {
   const now = new Date('2026-12-10T11:40:00Z');
   const inputs = [
