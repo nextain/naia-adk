@@ -1325,6 +1325,9 @@ export async function resolveDecisionItem(
       if (action === "acknowledge" && matched.item.status === "pending") {
         fail("Pending approvals require approve or reject", 400)
       }
+      if (action === "approve" && matched.item.status === "pending" && !approvalCodeMatches({ plan_code: matched.code, step_code: "" }, opts.code)) {
+        fail("Approval code required", 400)
+      }
       if (action !== "acknowledge" && matched.item.status === "pending") {
         const replyBody = action === "approve" ? matched.code : `반려 ${matched.code}`
         const posted = store.createMessage(targetApprovalChannelId, { id: messengerActor, kind: "human" }, replyBody)
