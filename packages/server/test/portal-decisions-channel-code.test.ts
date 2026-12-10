@@ -288,6 +288,7 @@ describe("Channel 2-message approval code parsing (#업무-요청 -> /api/portal
     // Approve via channel-approval:<code>
     const approved = await resolveDecisionItem(tempRoot, "channel-approval:MAIL-217BBD", {
       action: "approve",
+      code: "MAIL-217BBD",
       actor: "reviewer",
       actorKind: "human",
       dbPath,
@@ -388,7 +389,7 @@ describe("POST /api/portal/decisions/channel-approval:<code>/resolve HTTP route"
       method: "POST",
       url: `/api/portal/decisions/${encodeURIComponent("channel-approval:TEST-CODE-01")}/resolve`,
       headers: GATE_HEADERS,
-      payload: JSON.stringify({ action: "approve" }),
+      payload: JSON.stringify({ action: "approve", code: "TEST-CODE-01" }),
     })
     expect(res.statusCode).toBe(200)
     const body = JSON.parse(res.body)

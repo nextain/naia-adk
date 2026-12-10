@@ -190,7 +190,7 @@ describe("Portal Real Fastify HTTP Contract E2E (R3-H2)", () => {
     const approveRes = await fetch(resolveUrl, {
       method: "POST",
       headers: humanGateHeaders("reviewer", { "content-type": "application/json" }),
-      body: JSON.stringify({ action: "approve" }),
+      body: JSON.stringify({ action: "approve", code: "PROD-E2E-0001" }),
     })
     expect(approveRes.status).toBe(200)
     const approveBody = (await approveRes.json()) as {

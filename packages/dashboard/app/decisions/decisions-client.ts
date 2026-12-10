@@ -80,14 +80,14 @@ export async function fetchDecisions(
 export async function resolveDecisionItem(
   id: string,
   action: DecisionAction,
-  opts: { comment?: string; fetchFn?: typeof fetch } = {},
+  opts: { comment?: string; code?: string; fetchFn?: typeof fetch } = {},
 ): Promise<{ ok: true; item: DecisionItem } | { ok: false; status: number; error: string }> {
   const fetchFn = opts.fetchFn ?? fetch
   try {
     const res = await fetchFn(`/api/portal/decisions/${encodeURIComponent(id)}/resolve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, ...(opts.comment ? { comment: opts.comment } : {}) }),
+      body: JSON.stringify({ action, ...(opts.comment ? { comment: opts.comment } : {}), ...(opts.code !== undefined ? { code: opts.code } : {}) }),
     })
     const json = (await res.json().catch(() => ({}))) as { item?: DecisionItem; error?: string }
     if (!res.ok || !json.item) return { ok: false, status: res.status, error: json.error ?? `resolve ${res.status}` }
