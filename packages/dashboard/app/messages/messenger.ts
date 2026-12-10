@@ -77,7 +77,7 @@ export interface Approval {
   step_code: string
   status: ApprovalStatus
   decided_by?: string | null
-  decided_at?: string | null
+  decided_at?: string | number | null
 }
 
 export interface ChannelThread {
