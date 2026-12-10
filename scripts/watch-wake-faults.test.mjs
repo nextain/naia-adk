@@ -966,7 +966,7 @@ test('rev1 fix1: spawn API names that live only inside quoted strings still trip
     const det = checkDetachedWorkerCommand(cmd, { cwd: REPO_ROOT, env: {} });
     assert.ok(det && det.worker && det.detach, `expected checkDetachedWorkerCommand to block: ${cmd}`);
   }
-  // 값 문자열에 spawn API 이름과 분리 표시가 함께 있으면 관문은 막는다(fail closed, 12/10 민호 결정, REVIEW1-3).
+  // 값 문자열에 spawn API 이름과 분리 표시가 함께 있으면 관문은 막으므로(fail closed, 12/10 민호 결정, REVIEW1-3) 허용 예에는 spawn API 이름(exec 등)이 없는 값 문자열만 쓴다.
   const valueOnly = 'node -e \'const s = "nohup codex review hi & setsid --fork agy"; console.log(s.length)\'';
   assert.equal(checkDetachedWorkerCommand(valueOnly, { cwd: REPO_ROOT, env: {} }), null);
 });
@@ -1044,7 +1044,7 @@ test('rev1 blocker 1: generalized detached-worker gate blocks systemd-run, at/ba
     // A local script is now scanned for detached worker spawns (c84c23d5), so the example must not be
     // this file, whose bypass fixtures would match themselves.
     'node --test scripts/notify.test.mjs',
-    // 값 문자열에 spawn API 이름과 분리 표시가 함께 있으면 관문은 막는다(fail closed, 12/10 민호 결정, REVIEW1-3).
+    // 값 문자열에 spawn API 이름과 분리 표시가 함께 있으면 관문은 막으므로(fail closed, 12/10 민호 결정, REVIEW1-3) 허용 예에는 spawn API 이름(exec 등)이 없는 값 문자열만 쓴다.
     'node -e \'const s = "nohup codex review hi & setsid --fork agy"; console.log(s.length)\'',
     'grep -rn "nohup codex\\|setsid --fork\\|systemd-run" scripts/',
     'claude -p "2+2만 답해"',
