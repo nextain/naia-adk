@@ -967,6 +967,26 @@ test('rev1 fix1: spawn API names that live only inside quoted strings still trip
   assert.equal(checkDetachedWorkerCommand(valueOnly, { cwd: REPO_ROOT, env: {} }), null);
 });
 
+test('rev2 fixA: names fetched by dynamic attribute access (getattr, Reflect.get/apply, vars, __dict__, attrgetter, getOwnPropertyDescriptor) still trip the detached-worker gate', () => {
+  const dynamicAccessBypasses = [
+    `python3 -c "import subprocess;getattr(subprocess,'Popen')(['codex','exec'],start_new_session=True)"`,
+    `python3 -c "import subprocess as s;getattr(s,'run')(['setsid','codex','exec'])"`,
+    `python3 -c "import os;getattr(os,'system')('nohup codex exec x &')"`,
+    `python3 -c "import os;getattr(os,'sys'+'tem')('nohup codex exec x &')"`,
+    `python3 -c "import os;vars(os)['system']('nohup codex exec x &')"`,
+    `python3 -c "import os;os.__dict__['system']('nohup codex exec x &')"`,
+    `python3 -c "import os,operator;operator.attrgetter('system')(os)('nohup codex exec x &')"`,
+    `node -e "Reflect.get(require('child_process'),'spawn')('codex',['exec'],{detached:true})"`,
+    `node -e "Reflect.apply(Reflect.get(require('child_process'),'spawn'),null,['codex',['exec'],{detached:true}])"`,
+    `node -e "Object.getOwnPropertyDescriptor(require('child_process'),'spawn').value('codex',['exec'],{detached:true})"`,
+  ];
+  const missed = dynamicAccessBypasses.filter((cmd) => {
+    const det = checkDetachedWorkerCommand(cmd, { cwd: REPO_ROOT, env: {} });
+    return !(det && det.worker && det.detach);
+  });
+  assert.deepEqual(missed, [], 'detached-worker gate let these through');
+});
+
 test('rev1 blocker 1: generalized detached-worker gate blocks systemd-run, at/batch, daemonize, disown, setsid long flags, subshells, bash -c, and opencode run across .claude/.codex/.pi while allowing only 2 standard entrypoints and normal foreground commands', async () => {
   const dir = await makeTempDir('rev1-gate-');
   const jobFile = path.join(dir, 'queued-worker.sh');
