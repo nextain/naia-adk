@@ -2,13 +2,50 @@
 // Plan gate responsibility: flow.
 const path = require("path");
 const { approvalScope, sameScope, matchesIssuedApproval, activeApproval, approvalExpiresAt } = require("./deploy-plan-approval-state.js");
-const { sha256, DISCORD_FILE, readJson, ROOT } = require("./deploy-plan-common.js");
-const { humanConfirmed, stepRiskClass, riskConfirmed } = require("./deploy-plan-human-confirmation.js");
+const { sha256, DISCORD_FILE, ROOT } = require("./deploy-plan-common.js");
+const { humanConfirmed, stepRiskClass, riskConfirmed, riskWindowMinutes } = require("./deploy-plan-human-confirmation.js");
+const { trustedGateConfig, stepRiskDeclared } = require("./deploy-plan-context.js");
 const { renderReport, reportPending, incidentVerdict, stepSuccessProblem, stepSuccessSummary } = require("./deploy-plan-evidence.js");
 
-function riskWindowMinutes(spec) {
-	const m = Number(spec?.approvalWindowMinutes);
-	return Number.isFinite(m) && m > 0 ? m : 15;
+const has = (o, k) => !!o && typeof o === "object" && Object.prototype.hasOwnProperty.call(o, k);
+const validRiskTable = (v) => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length > 0;
+
+/** 원본 JSON 파일: 없으면 missing, 읽거나 풀지 못하면 broken. */
+function rawJson(file) {
+	const fs = require("fs");
+	let text;
+	try { text = fs.readFileSync(file, "utf8"); } catch (e) { return e.code === "ENOENT" ? { missing: true } : { broken: true }; }
+	try { return { value: JSON.parse(text) }; } catch { return { broken: true }; }
+}
+
+/**
+ * 위험 단계 규칙을 어디서 읽을지 정한다. 반환: { gateCfg } 또는 { closed } (모든 단계를 위험으로).
+ * 1) 디스코드 CFG 승인 설정(.claude/deploy/config.json, trustedGateConfig)에 stepRisk 가 있으면 그것만 쓴다.
+ * 2) 인스턴스 코드가 withGateConfig({ stepRisk: "approved-config" }) 로 선언했는데 승인 설정을 확인하지 못했거나
+ *    거기에 쓸 수 있는 stepRisk 가 없으면 닫힌 쪽.
+ * 3) 승인 확인이 안 된 CFG 파일에 stepRisk 가 적혀 있으면(승인 뒤 고쳐진 판 포함) 닫힌 쪽.
+ * 4) 그 밖에는 기존처럼 config/deploy-gate.json 의 stepRisk. 이 파일이 깨졌으면 닫힌 쪽, 없으면 규칙 없음.
+ */
+function stepRiskPolicy(root) {
+	const base = root || ROOT;
+	let trusted = null;
+	try { trusted = trustedGateConfig(base); } catch { trusted = null; }
+	if (has(trusted, "stepRisk")) {
+		return validRiskTable(trusted.stepRisk) ? { gateCfg: { stepRisk: trusted.stepRisk } } : { closed: "approved-config-step-risk-invalid" };
+	}
+	if (stepRiskDeclared(base)) return { closed: trusted ? "approved-config-step-risk-missing" : "approved-config-unverified" };
+	const cfgFile = rawJson(path.join(base, ".claude", "deploy", "config.json"));
+	if (!trusted && has(cfgFile.value, "stepRisk")) return { closed: "approved-config-unverified" };
+	const gateFile = rawJson(path.join(base, "config", "deploy-gate.json"));
+	if (gateFile.broken || (!gateFile.missing && (!gateFile.value || typeof gateFile.value !== "object" || Array.isArray(gateFile.value)))) return { closed: "deploy-gate-config-broken" };
+	return { gateCfg: gateFile.value || {} };
+}
+
+/** 단계·선조치 등급. 규칙을 확인하지 못한 닫힌 쪽이면 모든 단계를 위험으로(창 15분). */
+function entryRisk(entry, root) {
+	const policy = stepRiskPolicy(root);
+	if (policy.closed) return { name: "unverified-step-risk-config", spec: { approvalVia: ["discord"] }, why: policy.closed };
+	return stepRiskClass(entry, policy.gateCfg, root);
 }
 
 function stillReadOnly(request, entry, command, cwd) {
@@ -47,7 +84,9 @@ async function stepCommandsComplete(state, request, step, evidence, current) {
 const RISK_WHY = {
 	"no-discord-ref": "이 단계 코드를 가리키는 디스코드 글 위치가 gates/" + DISCORD_FILE + " 에 없음",
 	"token-unavailable": "디스코드 봇 열쇠를 읽지 못해 승인 글을 확인할 수 없음(대화창 입력으로는 넘어가지 않음)",
-	"approval-window-expired": "승인 글 시각부터 허용 시간이 지남",
+	"approval-window-expired": "승인 글을 올린 시각부터 허용 시간이 지남(글 수정은 창을 늘리지 않음)",
+	"invalid-approval-window": "설정의 approvalWindowMinutes 가 양수 숫자가 아님(0·음수·문자열은 막음)",
+	"risk-approval-via-unsupported": "설정의 approvalVia 에 discord 가 없음",
 	"no-discord-confirmation": "승인자 본인의 디스코드 글에서 이 단계 코드를 확인하지 못함(작성자 불일치·봇·웹훅·앱 글·코드 발급 전 글 포함)",
 };
 
@@ -64,6 +103,20 @@ function writeRiskReceipt({ gatesDir, plan, step, commandSha, risk, row, ok, now
 		code_sha256_12: sha256(row.code).slice(0, 12),
 	}, null, 2) + "\n", { flag: "wx" });
 	return file;
+}
+
+/** 위험 단계·선조치 막힘 안내. */
+function riskHint(risk, ok, code, label) {
+	const minutes = riskWindowMinutes(risk.spec);
+	const span = minutes === null ? "(창 설정 오류)" : `${minutes}분`;
+	return [
+		risk.name === "unverified-step-risk-config"
+			? `위험 규칙 설정을 확인하지 못해(${risk.why}) 모든 운영 단계를 위험으로 봅니다. 대화창 입력은 인정하지 않습니다. 승인자 본인의 디스코드 글만, 글을 올린 시각부터 ${span} 안에 실행할 때만 통과합니다.`
+			: `위험 단계(${risk.name}): 대화창 입력은 인정하지 않습니다. 승인자 본인의 디스코드 글만, 글을 올린 시각부터 ${span} 안에 실행할 때만 통과합니다.`,
+		`막힘 사유: ${RISK_WHY[ok.why] || ok.why || "확인 실패"}`,
+		`${label}: ${code}  — 승인자가 이 코드를 디스코드 본인 새 글로 다시 올리면 됩니다(옛 글 수정은 창을 늘리지 않음). 새 글 위치를 gates/${DISCORD_FILE} 에 추가하십시오. 위치가 여럿이면 가장 늦게 올린 글을 씁니다.`,
+		"시간이 지났으면 승인자가 같은 코드를 새 글로 다시 올리고 그 새 글 위치를 추가(또는 옛 위치를 지우고 새 위치로 바꿈)해야 합니다.",
+	];
 }
 
 async function approvalFlow({ ctx, state, now, h, f, rel, review, factLines, hostNote, verdictEarly, readOnlyNoCode = false }) {
@@ -100,6 +153,20 @@ async function approvalFlow({ ctx, state, now, h, f, rel, review, factLines, hos
 	// 장애 선조치: 계획 승인 + 독립 판정
 	if (f.action) {
 		const v = verdictEarly.ok ? verdictEarly : incidentVerdict(f.gatesDir, f.sha, ctx.sessionId, now, ctx.root);
+		const actionRisk = v.ok ? entryRisk(f.action, ctx.root) : null;
+		if (actionRisk) {
+			const ok = planCh ? await riskConfirmed(planCh, f.plan, ctxH, actionRisk, now) : { ok: false, why: "no-discord-ref" };
+			if (!ok.ok) {
+				return { allow: false, audit: { event: "incident-action-risk-approval-requested", plan: rel, action: f.action.id, risk: actionRisk.name }, reason: [
+					`[Harness] 위험 선조치: ${f.plan.planId} / ${f.action.id}. 독립 장애 판정이 있어도 위험 선조치는 계획 승인만으로 실행하지 않습니다.`,
+					...riskHint(actionRisk, ok, planCh ? planCh.code : "(계획 승인 코드 없음)", "계획 승인 코드"),
+					...hostNote,
+				].join("\n") };
+			}
+			try { writeRiskReceipt({ gatesDir: f.gatesDir, plan: f.plan, step: f.action, commandSha: h, risk: actionRisk, row: planCh, ok, now }); } catch (e) {
+				return { allow: false, audit: { event: "blocked-risk-receipt", plan: rel, action: f.action.id, why: e.code || "write-failed" }, reason: `[Harness] 위험 선조치 영수증(gates/deploy-leases)을 쓰지 못해 막습니다: ${e.code || e.message}` };
+			}
+		}
 		if (v.ok) {
 			state.incidents.push({ planSha: f.sha, plan: rel, action: f.action.id, command_sha256: h, at: new Date(now).toISOString(), judge: v.judge });
 			return { allow: true, expiresAt: approvalExpiresAt(planCh, f.plan), audit: { event: "incident-action-executed", plan: rel, plan_sha256: f.sha, action: f.action.id, judge: v.judge, verdict_file: v.file, approved_by: "plan-approval+independent-incident-verdict" }, notice: `장애 선조치 ${f.action.id} 실행. 실행 직후 gates/deploy-incident-report-*.md 로 보고(무슨 일·한 조치·지금 상태·다음 선택지)하십시오. 보고 전에는 다음 단계 승인을 받을 수 없습니다.` };
@@ -138,8 +205,7 @@ async function approvalFlow({ ctx, state, now, h, f, rel, review, factLines, hos
 
 	const stepCh = activeApproval(state, scope, f.plan, now, { commandSha });
 	// 단계 승인은 상태 파일에 적힌 approvedAt 을 믿지 않고 실행할 때마다 사람 입력(대화 기록·디스코드)을 다시 확인한다.
-	const gateCfg = readJson(path.join(ctx.root || ROOT, "config", "deploy-gate.json")) || {};
-	const risk = stepRiskClass(f.step, gateCfg, ctx.root);
+	const risk = entryRisk(f.step, ctx.root);
 	{
 		const ok = risk ? await riskConfirmed(stepCh, f.plan, ctxH, risk, now) : await humanConfirmed(stepCh, f.plan, ctxH);
 		if (!ok.ok) {
@@ -156,11 +222,7 @@ async function approvalFlow({ ctx, state, now, h, f, rel, review, factLines, hos
 				"",
 				...factLines,
 				"",
-				...(risk ? [
-					`위험 단계(${risk.name}): 대화창 입력은 인정하지 않습니다. 승인자 본인의 디스코드 글만, 글 시각부터 ${riskWindowMinutes(risk.spec)}분 안에 실행할 때만 통과합니다.`,
-					`막힘 사유: ${RISK_WHY[ok.why] || ok.why || "확인 실패"}`,
-					`단계 승인 코드: ${stepCh.code}  — 승인자가 이 단계 코드를 디스코드 본인 글로 다시 올리면 됩니다(글 위치를 gates/${DISCORD_FILE} 에 적음). 시간이 지났으면 이 단계 코드를 다시 올려야 합니다.`,
-				] : [`단계 승인 코드: ${stepCh.code}  — 승인자가 대화창에 치거나 디스코드 본인 글로 남기면 이 단계 명령이 각각 한 번 통과합니다.`]),
+				...(risk ? riskHint(risk, ok, stepCh.code, "단계 승인 코드") : [`단계 승인 코드: ${stepCh.code}  — 승인자가 대화창에 치거나 디스코드 본인 글로 남기면 이 단계 명령이 각각 한 번 통과합니다.`]),
 				...hostNote,
 			].join("\n") };
 		}
