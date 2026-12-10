@@ -223,19 +223,28 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // 절은 시각 바로 뒤부터 쉼표·마침표·닫는 괄호·줄바꿈 전까지다. 절 끝은 절마다 한 번만 구한다(시각이 많아도 선형).
 const KST_CLAUSE_END_RE = /[,，.。)）\n\r]/g;
 // 표지는 낱말·어미 경계로 맞춘다. 한글 낱말 안에 끼어 맞으면(환경·경로·후보·에 올린) 표지가 아니다.
+// `후·뒤`는 한 글자라 `후임·뒤이어` 같은 낱말과 겹치기 쉬우므로, 조사 `에·로` 계열이나
+// 낱말 끝이 바로 뒤에 올 때만 표지다(`후에·뒤에·후로`, `후임·뒤이어`는 표지 아님).
 const KST_WORD_FOLLOW = String.raw`(?:(?![가-힣])|(?=(?:에는|에도|에|엔|로|으로|의|는|은|이|가|도|입니다|임|인|만|라|다|면|일)))`;
-const KST_FUTURE_VERBS = String.raw`(?:올리겠|올릴|올립니다|올려[ ]?드|올리려|올릴게|보낼|보냅니다|보내[ ]?드|보여[ ]?드|봅니다|볼게|보려|보내려|보자|볼|확인할|확인합니다|시작합니다|시작할|시작해요|시작됩니다|시작될|시작하려|시작한다|시작(?![가-힣]))`;
+const KST_AFTER_FOLLOW = String.raw`(?:(?![가-힣])|(?=(?:에는|에도|에|엔|로|으로)))`;
+// `올려드·보내드·보여드`는 앞부분만 보면 완료(`드렸습니다`)와 예정(`드리겠·드릴·드립니다`)을
+// 가릴 수 없으므로 앞으로 뜻이 분명한 어미까지 전부 적는다. `볼·보자`도 낱말 전체로 맞추고,
+// `-려던` 회상은 예정이 아니므로 뺀다.
+const KST_FUTURE_VERBS = String.raw`(?:올리겠|올릴|올립니다|올려[ ]?드리겠|올려[ ]?드릴|올려[ ]?드립니다|올리려(?!던)|올릴게|보낼|보냅니다|보내[ ]?드리겠|보내[ ]?드릴|보내[ ]?드립니다|보여[ ]?드리겠|보여[ ]?드릴|보여[ ]?드립니다|봅니다|볼게|보려(?!던)|보내려(?!던)|보자(?:고|(?![가-힣]))|볼(?:게요|게|겁니다|거예요|거에요|(?![가-힣]))|확인할|확인합니다|시작합니다|시작할|시작해요|시작됩니다|시작될|시작하려(?!던)|시작한다|시작(?![가-힣]))`;
 const KST_FUTURE_MARKER_RE = new RegExp(
-  String.raw`(?<![가-힣])(?:까지|예정|목표|부터|전에|전까지|뒤|후|이후|마감|기한)${KST_WORD_FOLLOW}` +
+  String.raw`(?<![가-힣])(?:까지|예정|목표|부터|전에|전까지|이후|마감|기한)${KST_WORD_FOLLOW}` +
+    String.raw`|(?<![가-힣])(?:뒤|후)${KST_AFTER_FOLLOW}` +
     String.raw`|겠|에[ ]?(?:다시[ ]?)?${KST_FUTURE_VERBS}`,
   'g',
 );
 // 경·쯤 은 시각 바로 뒤(공백 0~1개)에 붙은 독립 낱말일 때만 표지다.
 const KST_APPROX_RE = /[ ]?(?:경|쯤)(?:(?![가-힣])|(?=(?:에|엔|까지|부터|입니다)))/y;
-// 날짜 없는 시각 앞(같은 절)의 "어제·그제·그저께·오늘" 중 마지막 것이 날짜를 정한다.
+// 날짜 없는 시각의 날짜를 정하는 날짜 낱말(어제·그제·그저께·오늘) 규칙: 시각과 같은 절에 있고,
+// 낱말과 시각 사이에 절 경계(쉼표·마침표·닫는 괄호·줄바꿈), 접속 어미 `-고`(`논의했고 `처럼
+// 고 바로 뒤 공백), `별개`(`어제와 별개로`)가 없을 때만 그 시각을 직접 꾸민 것으로 본다.
+// 같은 범위 안에 여러 개가 있으면 시각에 가장 가까운 것을 쓴다. 절 길이 제한은 없다.
 const KST_DAY_WORD_RE = /오늘|어제|그저께|그제/g;
-const KST_DAY_WORD_BACK = 12;
-const KST_DAY_BACK_BOUNDARY_RE = /[,，.。)）\n\r][^,，.。)）\n\r]*$/;
+const KST_DAY_SEP_RE = /(?<=[가-힣])고(?=[ \t])|별개|[,，.。)）\n\r]/g;
 // 날짜(연-월-일, 월/일, M월 D일)는 반드시 숫자로 시작한다. 공백 뭉치에서 O(1)로
 // 실패해야 5만 자 본문이 2차 폭발하지 않는다(UTC 관문 1c1bbb75 고침과 같은 이유).
 const KST_DATE = String.raw`(?:(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})|(\d{1,2})\/(\d{1,2})|(\d{1,2})월[ \t]*(\d{1,2})일)`;
@@ -258,6 +267,19 @@ export function hasFutureKstStamp(content, now = new Date(), toleranceMin = 3) {
   const text = stripFencedCodeBlocks(content).replace(ZERO_WIDTH_RE, '').replace(/https?:\/\/[^\s<>()\[\]"',]+/gi, ' ').replace(/：/g, ':');
   KST_STAMP_RE.lastIndex = 0;
   let match;
+  // 날짜 낱말·날짜 절분리 위치는 본문 전체에서 한 번만 구한다(시각마다 뒤를 훑으면 시각 수 × 본문 길이로 느려진다).
+  const dayHits = [];
+  KST_DAY_WORD_RE.lastIndex = 0;
+  let dayMatch;
+  while ((dayMatch = KST_DAY_WORD_RE.exec(text)) !== null) {
+    dayHits.push({ index: dayMatch.index, end: dayMatch.index + dayMatch[0].length, word: dayMatch[0] });
+  }
+  const daySeps = [];
+  KST_DAY_SEP_RE.lastIndex = 0;
+  let daySepMatch;
+  while ((daySepMatch = KST_DAY_SEP_RE.exec(text)) !== null) daySeps.push(daySepMatch.index);
+  let dayPtr = 0;
+  let daySepPtr = 0;
   // 현재 절 캐시: 절 끝과 절 안 마지막 표지 위치(시각마다 다시 훑지 않는다).
   let clauseEnd = -1;
   let lastMarker = -1;
@@ -289,11 +311,13 @@ export function hasFutureKstStamp(content, now = new Date(), toleranceMin = 3) {
     if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) continue;
     let stamp = Date.UTC(year, month - 1, day, hour - 9, minute);
     if (!hasDate) {
-      let back = text.slice(Math.max(0, match.index - KST_DAY_WORD_BACK), match.index);
-      const cut = KST_DAY_BACK_BOUNDARY_RE.exec(back);
-      if (cut) back = back.slice(back.length - cut[0].length + 1);
-      const words = back.match(KST_DAY_WORD_RE);
-      const word = words ? words[words.length - 1] : '';
+      // 시각 앞 마지막 날짜 낱말을 쓰되, 낱말과 시각 사이에 날짜 절분리가 있으면 다른 내용으로 보고 무시한다.
+      // 시각 목록이 앞쪽부터 나오므로 포인터는 뒤로 가지 않는다(시각 수와 무관하게 전체 한 번 훑기).
+      while (dayPtr < dayHits.length && dayHits[dayPtr].index < match.index) dayPtr++;
+      while (daySepPtr < daySeps.length && daySeps[daySepPtr] < match.index) daySepPtr++;
+      const prev = dayPtr > 0 ? dayHits[dayPtr - 1] : null;
+      const lastSep = daySepPtr > 0 ? daySeps[daySepPtr - 1] : -1;
+      const word = prev && lastSep < prev.end ? prev.word : '';
       if (word === '어제') stamp -= DAY_MS;
       else if (word === '그제' || word === '그저께') stamp -= 2 * DAY_MS;
       else if (!word && stamp - nowMs > KST_YESTERDAY_MS) stamp -= DAY_MS;
