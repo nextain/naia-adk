@@ -198,6 +198,8 @@ describe("Unified single-code approvals (#업무-요청 -> approvals table -> /a
         plan_code: "MAIL-B8FBD3",
         step_code: "",
         status: "pending",
+        decided_by: null,
+        decided_at: null,
       })
     } finally {
       store.close()
@@ -415,6 +417,8 @@ describe("Unified single-code approvals (#업무-요청 -> approvals table -> /a
         plan_code: "PLAN-AB12CD",
         step_code: "STEP-EF34GH",
         status: "pending",
+        decided_by: null,
+        decided_at: null,
       })
       const decided = store.decideApproval(pairMsgId, { id: "reviewer", kind: "human" }, "approve")
       expect((decided as any).codeMessage).toBeUndefined()

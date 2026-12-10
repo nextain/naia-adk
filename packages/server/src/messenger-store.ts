@@ -156,7 +156,7 @@ export interface MessengerMessage {
   created_at: number; edited_at: number | null; deleted_at?: number | null; deleted_by?: string | null;
   reactions: { emoji: string; count: number; mine: boolean }[];
   attachments: Record<string, unknown>[];
-  approval: { plan_code: string; step_code: string; status: string } | null;
+  approval: { plan_code: string; step_code: string; status: string; decided_by: string | null; decided_at: number | null } | null;
 }
 export interface MessengerMessageAuditRecord {
   id: string;
@@ -1201,7 +1201,7 @@ export class MessengerStore {
     const isDeleted = row.deleted_at !== null && row.deleted_at !== undefined;
     const reactions = this.db.prepare('SELECT emoji,count(*) AS count,max(author_id=? AND author_kind=?) AS mine FROM reactions WHERE message_id=? GROUP BY emoji ORDER BY emoji').all(reader.id,reader.kind,id).map(r => ({emoji: String(r.emoji),count: Number(r.count),mine: Boolean(r.mine)}));
     const attachments = this.db.prepare('SELECT id,message_id,name,mime,size,sha256 FROM attachments WHERE message_id=?').all(id);
-    const approval = this.db.prepare('SELECT plan_code,step_code,status FROM approvals WHERE message_id=?').get(id) ?? null;
+    const approval = this.db.prepare('SELECT plan_code,step_code,status,decided_by,decided_at FROM approvals WHERE message_id=?').get(id) ?? null;
     const named = row.author_kind === 'human' ? this.db.prepare('SELECT name FROM human_names WHERE id=?').get(String(row.author_id)) : undefined;
     return { ...row, body: isDeleted ? '' : String(row.body), author_name: named ? String(named.name) : null, reactions, attachments, approval } as unknown as MessengerMessage;
   }
