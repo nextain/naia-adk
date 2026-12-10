@@ -48,24 +48,37 @@ describe('messenger storage', () => {
     expect(nestedThreadReply.reply_to_id).toBe(threadReply.id);
     expect(nestedThreadReply.thread_root_id).toBe(root.id);
   });
-  it('allows only human approval of a form and posts its exact codes', () => {
+  it('allows only human approval of a form and leaves the channel without a code post', () => {
     const s = store();
     const request = s.createMessage('업무-요청',agent,`${form}\nPLAN-ABC123 STEP-DEF456`);
     expect(request.approval?.status).toBe('pending');
     expect(() => s.decideApproval(request.id,agent,'approve')).toThrow('Human');
     const approved = s.decideApproval(request.id,human,'approve');
     expect(approved.message.approval?.status).toBe('approved');
-    expect(approved.codeMessage).toMatchObject({body:'PLAN-ABC123 STEP-DEF456',author_kind:'human',author_id:'owner'});
+    expect((approved as any).codeMessage).toBeUndefined();
     expect(() => s.decideApproval(request.id,human,'approve')).toThrow('already');
     const ordinary = s.createMessage('업무-요청',agent,'PLAN-ABC123 STEP-DEF456');
     expect(() => s.decideApproval(ordinary.id,human,'approve')).toThrow('form');
+  });
+  it('does not post any channel message when a button approval or rejection is decided', () => {
+    const s = store();
+    const count = () => s.messages('업무-요청', human).length;
+    const a = s.createMessage('업무-요청',agent,`${form}\nPLAN-ABC123 STEP-DEF456`);
+    const b = s.createMessage('업무-요청',agent,`${form}\nPLAN-ZZZ999 STEP-DEF456`);
+    const before = count();
+    const approved = s.decideApproval(a.id,human,'approve');
+    expect(approved.message.approval?.status).toBe('approved');
+    expect((approved as any).codeMessage).toBeUndefined();
+    expect(count()).toBe(before);
+    s.decideApproval(b.id,human,'reject');
+    expect(count()).toBe(before);
   });
   it('pairs the next code message with the same author form, and supports rejection', () => {
     const s = store();
     const request = s.createMessage('업무-요청',agent,form);
     s.createMessage('업무-요청',agent,'PLAN-000000 STEP-111111');
     expect(s.message(request.id,human)?.approval?.status).toBe('pending');
-    expect(s.decideApproval(request.id,human,'reject').codeMessage).toBeUndefined();
+    expect((s.decideApproval(request.id,human,'reject') as any).codeMessage).toBeUndefined();
     expect(s.message(request.id,human)?.approval?.status).toBe('rejected');
   });
   it('creates private DMs with isolated membership and validates next-message identity kind', () => {
