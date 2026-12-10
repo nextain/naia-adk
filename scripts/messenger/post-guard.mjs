@@ -219,13 +219,23 @@ export const KST_FUTURE_STAMP_GUIDE = '본문 시각이 지금보다 늦습니�
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 // 날짜가 붙지 않은 시각은 오늘로 보되, now 보다 12시간 넘게 뒤면 어제로 본다(자정 넘김).
 const KST_YESTERDAY_MS = 12 * 60 * 60 * 1000;
-// 표지는 시각 바로 뒤 같은 절에서만 본다. 절이 길어도 100자까지만 훑는다(5만 자 본문 50ms 안에).
-const KST_CLAUSE_SCAN_LEN = 100;
-const KST_CLAUSE_END_RE = /[,.;!?，。．、；！？)）\]\}\n\r]/;
-const KST_FUTURE_MARKERS = Object.freeze([
-  '까지', '예정', '목표', '부터', '전에', '전까지', '뒤', '후', '이후',
-  '마감', '기한', '쯤', '경', '에 시작', '에 다시', '에 올', '에 보', '에 확인하겠', '겠',
-]);
+const DAY_MS = 24 * 60 * 60 * 1000;
+// 절은 시각 바로 뒤부터 쉼표·마침표·닫는 괄호·줄바꿈 전까지다. 절 끝은 절마다 한 번만 구한다(시각이 많아도 선형).
+const KST_CLAUSE_END_RE = /[,，.。)）\n\r]/g;
+// 표지는 낱말·어미 경계로 맞춘다. 한글 낱말 안에 끼어 맞으면(환경·경로·후보·에 올린) 표지가 아니다.
+const KST_WORD_FOLLOW = String.raw`(?:(?![가-힣])|(?=(?:에는|에도|에|엔|로|으로|의|는|은|이|가|도|입니다|임|인|만|라|다|면|일)))`;
+const KST_FUTURE_VERBS = String.raw`(?:올리겠|올릴|올립니다|올려[ ]?드|올리려|올릴게|보낼|보냅니다|보내[ ]?드|보여[ ]?드|봅니다|볼게|보려|보내려|보자|볼|확인할|확인합니다|시작합니다|시작할|시작해요|시작됩니다|시작될|시작하려|시작한다|시작(?![가-힣]))`;
+const KST_FUTURE_MARKER_RE = new RegExp(
+  String.raw`(?<![가-힣])(?:까지|예정|목표|부터|전에|전까지|뒤|후|이후|마감|기한)${KST_WORD_FOLLOW}` +
+    String.raw`|겠|에[ ]?(?:다시[ ]?)?${KST_FUTURE_VERBS}`,
+  'g',
+);
+// 경·쯤 은 시각 바로 뒤(공백 0~1개)에 붙은 독립 낱말일 때만 표지다.
+const KST_APPROX_RE = /[ ]?(?:경|쯤)(?:(?![가-힣])|(?=(?:에|엔|까지|부터|입니다)))/y;
+// 날짜 없는 시각 앞(같은 절)의 "어제·그제·그저께·오늘" 중 마지막 것이 날짜를 정한다.
+const KST_DAY_WORD_RE = /오늘|어제|그저께|그제/g;
+const KST_DAY_WORD_BACK = 12;
+const KST_DAY_BACK_BOUNDARY_RE = /[,，.。)）\n\r][^,，.。)）\n\r]*$/;
 // 날짜(연-월-일, 월/일, M월 D일)는 반드시 숫자로 시작한다. 공백 뭉치에서 O(1)로
 // 실패해야 5만 자 본문이 2차 폭발하지 않는다(UTC 관문 1c1bbb75 고침과 같은 이유).
 const KST_DATE = String.raw`(?:(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})|(\d{1,2})\/(\d{1,2})|(\d{1,2})월[ \t]*(\d{1,2})일)`;
@@ -248,6 +258,9 @@ export function hasFutureKstStamp(content, now = new Date(), toleranceMin = 3) {
   const text = stripFencedCodeBlocks(content).replace(ZERO_WIDTH_RE, '').replace(/https?:\/\/[^\s<>()\[\]"',]+/gi, ' ').replace(/：/g, ':');
   KST_STAMP_RE.lastIndex = 0;
   let match;
+  // 현재 절 캐시: 절 끝과 절 안 마지막 표지 위치(시각마다 다시 훑지 않는다).
+  let clauseEnd = -1;
+  let lastMarker = -1;
   while ((match = KST_STAMP_RE.exec(text)) !== null) {
     const hour = Number(match[8]);
     const minute = Number(match[9]);
@@ -275,11 +288,30 @@ export function hasFutureKstStamp(content, now = new Date(), toleranceMin = 3) {
     const probe = new Date(Date.UTC(year, month - 1, day));
     if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) continue;
     let stamp = Date.UTC(year, month - 1, day, hour - 9, minute);
-    if (!hasDate && stamp - nowMs > KST_YESTERDAY_MS) stamp -= 24 * 60 * 60 * 1000;
+    if (!hasDate) {
+      let back = text.slice(Math.max(0, match.index - KST_DAY_WORD_BACK), match.index);
+      const cut = KST_DAY_BACK_BOUNDARY_RE.exec(back);
+      if (cut) back = back.slice(back.length - cut[0].length + 1);
+      const words = back.match(KST_DAY_WORD_RE);
+      const word = words ? words[words.length - 1] : '';
+      if (word === '어제') stamp -= DAY_MS;
+      else if (word === '그제' || word === '그저께') stamp -= 2 * DAY_MS;
+      else if (!word && stamp - nowMs > KST_YESTERDAY_MS) stamp -= DAY_MS;
+    }
     if (stamp <= nowMs + toleranceMs) continue;
-    const end = KST_CLAUSE_END_RE.exec(text.slice(KST_STAMP_RE.lastIndex, KST_STAMP_RE.lastIndex + KST_CLAUSE_SCAN_LEN));
-    const clause = text.slice(KST_STAMP_RE.lastIndex, KST_STAMP_RE.lastIndex + (end ? end.index : KST_CLAUSE_SCAN_LEN));
-    if (!KST_FUTURE_MARKERS.some((marker) => clause.includes(marker))) return true;
+    const from = KST_STAMP_RE.lastIndex;
+    KST_APPROX_RE.lastIndex = from;
+    if (KST_APPROX_RE.test(text)) continue;
+    if (from > clauseEnd) {
+      KST_CLAUSE_END_RE.lastIndex = from;
+      const end = KST_CLAUSE_END_RE.exec(text);
+      clauseEnd = end ? end.index : text.length;
+      lastMarker = -1;
+      KST_FUTURE_MARKER_RE.lastIndex = from;
+      let m;
+      while ((m = KST_FUTURE_MARKER_RE.exec(text)) !== null && m.index < clauseEnd) lastMarker = m.index;
+    }
+    if (lastMarker < from) return true;
   }
   return false;
 }
