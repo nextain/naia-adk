@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClient, watch, validateApproval } from './msg.mjs';
+import { LOCAL_PATH_GUIDE, bodyMentionsHuman, hasLocalPathToken } from './post-guard.mjs';
 import { updateTokens, hashToken } from './issue-agent-token.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -120,6 +121,89 @@ test('CLI executes main() when invoked via a symlink', async t => {
  const res=await new Promise(resolve=>{const child=spawn(process.execPath,[link,'channels'],{env:{PATH:process.env.PATH,NAIA_MESSENGER_URL:`http://127.0.0.1:${server.address().port}`,NAIA_MESSENGER_TOKEN:'test-only'}});let stdout='',stderr='';child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);child.on('close',status=>resolve({status,stdout,stderr}));});
  assert.equal(res.status,0);
  assert.deepEqual(JSON.parse(res.stdout),[{id:'c',name:'자유'}]);
+});
+
+test('approval asksApproval catches indirect lists (지금 승인하실 것/결정 부탁/정해 주시면)', () => {
+ const indirect = [
+  '지금 승인하실 것 1. A 2. B',
+  '승인하실 것 1. A 2. B',
+  '승인할 것 정리해서 올림',
+  '허락해 주실 것 1. A',
+  '결정해 주세요: A vs B',
+  '결정 부탁드립니다',
+  '정해 주시면 진행하겠습니다',
+  '정해 부탁합니다',
+ ];
+ for (const body of indirect) {
+  assert.throws(() => validateApproval(body, '나이아-adk'), /업무-요청/);
+  assert.throws(() => validateApproval(body, '업무-요청'), /양식 아님/);
+ }
+ // 같은 꼴이 #업무-요청 양식이면 통과
+ const form = '1. 제목: [배포] 조치\n2. 요약: 지금 승인하실 것 정리\n3. 문서: https://ax.nextain.io/d/03a4dd\n4. 승인 코드 (다음 글)';
+ assert.doesNotThrow(() => validateApproval(form, '업무-요청', {}));
+ // 통과해야 하는 알림 꼴은 그대로 통과
+ assert.doesNotThrow(() => validateApproval('승인 코드 (다음 글)\n승인 코드 ABCD-1234', '나이아-adk'));
+ assert.doesNotThrow(() => validateApproval('올렸습니다(글 번호 m123)', '나이아-adk'));
+});
+
+test('local path token and human-mention detectors', () => {
+ for (const hit of ['결과 /home/x/RESULT.md 확인', '~/RESULT.md', '/tmp/a.txt', '/opt/ax/x', '/var/log/x']) {
+  assert.equal(hasLocalPathToken(hit), true, hit);
+ }
+ for (const miss of ['결과 https://ax.nextain.io/d/03a4dd', '경로 /home', 'C:\\home\\x', '표 | A |']) {
+  assert.equal(hasLocalPathToken(miss), false, miss);
+ }
+ assert.equal(bodyMentionsHuman('@홍길동 확인 바람', {}), true);
+ assert.equal(bodyMentionsHuman('@coder 확인 바람', { NAIA_MESSENGER_ROLES: 'coder,naia' }), false);
+ assert.equal(bodyMentionsHuman('멘션 없음', {}), false);
+});
+
+test('local path posts: human reply blocked, agent reply/short link/lookup failure pass', async t => {
+ const parentHuman = { id: 'p-human', channel_id: 'c1', author_id: 'minho', author_kind: 'human', body: '검토 요청' };
+ const parentAgent = { id: 'p-agent', channel_id: 'c1', author_id: 'coder', author_kind: 'agent', body: '작업 완료' };
+ let postHits = 0;
+ const server = createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  const path = url.pathname.replace('/api/portal/messenger', '');
+  res.setHeader('Content-Type', 'application/json');
+  if (path === '/channels') return res.end(JSON.stringify([{ id: 'c1', name: '나이아-adk' }, { id: 'c2', name: '업무-요청' }]));
+  if (path === '/messages') {
+   const only = url.searchParams.get('channel_id') === 'c1' ? [parentHuman, parentAgent] : [];
+   return res.end(JSON.stringify({ messages: only }));
+  }
+  if (path === '/channels/c1/messages' || path === '/channels/c2/messages') {
+   let body = '';
+   for await (const chunk of req) body += chunk;
+   postHits++;
+   return res.end(JSON.stringify({ id: 'new', ...JSON.parse(body) }));
+  }
+  res.statusCode = 404;
+  res.end('{}');
+ });
+ await new Promise((r) => server.listen(0, '127.0.0.1', r));
+ t.after(() => server.close());
+ const client = createClient({ url: `http://127.0.0.1:${server.address().port}`, token: 'test-only', env: {} });
+ const dir = temporary();
+ const write = (name, body) => { const file = join(dir, name); writeFileSync(file, body); return file; };
+ // (a) "지금 승인하실 것" 목록이 #나이아-adk 답글이면 막힘
+ await assert.rejects(() => client.post('나이아-adk', 'p-agent', write('a.md', '지금 승인하실 것 1. A 2. B')), /업무-요청/);
+ // (b) 같은 글이 #업무-요청 양식이면 통과
+ const form = '1. 제목: [배포] 조치\n2. 요약: 지금 승인하실 것 정리\n3. 문서: https://ax.nextain.io/d/03a4dd\n4. 승인 코드 (다음 글)';
+ await client.post('업무-요청', '-', write('b.md', form));
+ // (c) 사람 글에 단 답글이 /home/ 경로면 막힘(정확한 문구)
+ const blocked = await client.post('나이아-adk', 'p-human', write('c.md', '결과 정리했습니다. 파일: /home/x/RESULT.md')).then(() => null, (error) => error);
+ assert.ok(blocked instanceof Error);
+ assert.equal(blocked.message, LOCAL_PATH_GUIDE);
+ // (d) 에이전트 글에 단 답글은 통과
+ await client.post('나이아-adk', 'p-agent', write('d.md', '결과 정리했습니다. 파일: /home/x/RESULT.md'));
+ // (e) 짧은 주소만 있으면 통과(사람 글 답글이라도)
+ await client.post('나이아-adk', 'p-human', write('e.md', 'https://ax.nextain.io/d/03a4dd'));
+ // (f) 답글 대상 조회 실패면 통과
+ const flaky = createClient({ url: `http://127.0.0.1:${server.address().port}`, token: 'test-only', env: {}, fetchImpl: (url, options) => (String(url).includes('/messages?') ? Promise.reject(new Error('lookup boom')) : fetch(url, options)) });
+ await flaky.post('나이아-adk', 'p-human', write('f.md', '결과 정리했습니다. 파일: /home/x/RESULT.md'));
+ // 사람 멘션이 있으면 새 글이라도 막힘
+ await assert.rejects(() => client.post('나이아-adk', '-', write('g.md', '@홍길동 확인 바람: /home/x/RESULT.md')), (error) => error.message === LOCAL_PATH_GUIDE);
+ assert.equal(postHits, 4);
 });
 
 test('CLI humans / read --humans / messages pass filter query params and reject invalid flag combos', async t => {

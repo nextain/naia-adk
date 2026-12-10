@@ -177,3 +177,29 @@ export function assertPostGuard(content, options = {}) {
   }
   return result;
 }
+
+// 사람에게 가는 글의 로컬 절대 경로 보고를 막는 문구와 판별기.
+// 승인·금지어 관문과 달리 끌 수 있는 환경 변수는 두지 않는다.
+export const LOCAL_PATH_GUIDE = '사람에게 로컬 경로를 보내지 않음: 문서를 AX 문서로 올리고 /d/키 짧은 주소를 붙임 (short-link make)';
+
+const LOCAL_PATH_RE = /(^|[\s(\[{'"“‘])(\/(home|tmp|opt|var)\/[^\s]*|~\/[^\s]*)/;
+
+export function hasLocalPathToken(content) {
+  return LOCAL_PATH_RE.test(String(content ?? ''));
+}
+
+const HUMAN_MENTION_RE = /(?:^|[\s(\[{'"“‘])@([^\s@.,;:!?)\]}'"”’]+)/gu;
+
+export function bodyMentionsHuman(content, env = process.env) {
+  const roles = new Set(
+    String(env.NAIA_MESSENGER_ROLES ?? 'naia')
+      .split(',')
+      .map((role) => role.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  for (const match of String(content ?? '').matchAll(HUMAN_MENTION_RE)) {
+    const id = match[1].replace(/[._-]+$/u, '').toLowerCase();
+    if (id && !roles.has(id)) return true;
+  }
+  return false;
+}
