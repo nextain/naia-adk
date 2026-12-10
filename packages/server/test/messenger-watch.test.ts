@@ -467,6 +467,93 @@ describe('messenger wake and response watch', () => {
     }
   })
 
+  describe('approval code route', () => {
+    const roleNames = (s: ReturnType<typeof setup>, id: string) => fs.readdirSync(s.spool)
+      .filter(name => name.includes(`-${id}-`))
+      .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+      .sort()
+    const withRoles = (run: (s: ReturnType<typeof setup>, human: { id: string; kind: 'human' }) => void) => {
+      const previous = process.env.NAIA_MESSENGER_ROLES
+      process.env.NAIA_MESSENGER_ROLES = 'minho:민호,alpha:알파,naia:나이아'
+      try {
+        const s = setup()
+        const human = { id: 'luke', kind: 'human' as const }
+        ;(s.store as any).createChannel({ id: 'req', name: '업무-요청2', visibility: 'public', owner_agent_id: 'minho' }, human)
+        run(s, human)
+      } finally {
+        process.env.NAIA_MESSENGER_ROLES = previous
+      }
+    }
+    const request = (s: ReturnType<typeof setup>, channel = 'req') =>
+      s.post('메일 발송 승인 요청\n승인 코드: MAIL-DCFB5B', { id: 'alpha', kind: 'agent' }, undefined, channel)
+
+    it('(r) wakes the agent whose post a mention-free human reply answers, and keeps the channel owner', () => {
+      withRoles((s, human) => {
+        const agentPost = s.post('확인 부탁합니다', { id: 'alpha', kind: 'agent' }, undefined, 'req')
+        const m = s.post('좋습니다', human, agentPost.id, 'req')
+        expect(roleNames(s, m.id)).toEqual(['alpha', 'minho'])
+      })
+    })
+    it('(r2) is unchanged when the reply target is a human post', () => {
+      withRoles((s, human) => {
+        const humanPost = s.post('질문', human, undefined, 'req')
+        const m = s.post('덧붙임', human, humanPost.id, 'req')
+        expect(roleNames(s, m.id)).toEqual(['minho'])
+      })
+    })
+    it('(a) wakes the agent that wrote the code, and keeps the channel owner', () => {
+      withRoles((s, human) => {
+        request(s)
+        const m = s.post('MAIL-DCFB5B', human, undefined, 'req')
+        expect(roleNames(s, m.id)).toEqual(['alpha', 'minho'])
+        expect(s.store.db.prepare('SELECT target_id FROM watch_state WHERE message_id=? ORDER BY target_id').all(m.id))
+          .toEqual([{ target_id: 'alpha' }, { target_id: 'minho' }])
+      })
+    })
+    it('(a2) picks the most recent agent post carrying the code', () => {
+      withRoles((s, human) => {
+        request(s)
+        s.post('승인 코드: MAIL-DCFB5B 다시', { id: 'naia', kind: 'agent' }, undefined, 'req')
+        const m = s.post('  MAIL-DCFB5B \n', human, undefined, 'req')
+        expect(roleNames(s, m.id)).toEqual(['minho', 'naia'])
+      })
+    })
+    it('(b) does not route a body that is not a bare code line', () => {
+      withRoles((s, human) => {
+        request(s)
+        const m = s.post('MAIL-DCFB5B 승인합니다', human, undefined, 'req')
+        expect(roleNames(s, m.id)).toEqual(['minho'])
+        const m2 = s.post('MAIL-FFFFFF', human, undefined, 'req')
+        expect(roleNames(s, m2.id)).toEqual(['minho'])
+      })
+    })
+    it('(c) is unchanged when no agent wrote the code', () => {
+      withRoles((s, human) => {
+        s.post('승인 코드: MAIL-DCFB5B', human, undefined, 'req')
+        const m = s.post('MAIL-DCFB5B', human, undefined, 'req')
+        expect(roleNames(s, m.id)).toEqual(['minho'])
+      })
+    })
+    it('(d) is unchanged in a DM', () => {
+      withRoles((s, human) => {
+        s.store.channels(human)
+        const dm = 'dm:luke:minho'
+        s.store.createMessage(dm, { id: 'alpha', kind: 'agent' }, '승인 코드: MAIL-DCFB5B')
+        const m = s.post('MAIL-DCFB5B', human, undefined, dm)
+        expect(roleNames(s, m.id)).toEqual(['minho'])
+      })
+    })
+    it('(e) does not send to a code author that cannot access the channel', () => {
+      withRoles((s, human) => {
+        ;(s.store as any).createChannel({ id: 'priv', name: '비공개2', visibility: 'private', owner_agent_id: 'minho' }, human)
+        s.store.db.prepare('INSERT OR IGNORE INTO channel_members(channel_id,member_id,member_kind) VALUES (?,?,?)').run('priv', 'minho', 'agent')
+        s.store.createMessage('priv', { id: 'alpha', kind: 'agent' }, '승인 코드: MAIL-DCFB5B')
+        const m = s.post('MAIL-DCFB5B', human, undefined, 'priv')
+        expect(roleNames(s, m.id)).toEqual(['minho'])
+      })
+    })
+  })
+
   it('wakes group agent members on human @group mention without owner fallback, ignores agent @group, and scopes @everyone to channel members', () => {
     const previous = process.env.NAIA_MESSENGER_ROLES
     process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나,naia:나이아'
