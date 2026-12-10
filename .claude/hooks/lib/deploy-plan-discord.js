@@ -41,7 +41,7 @@ async function discordConfirms({ code, sinceIso, refs, approverId, expectedAppro
 		const posted = Date.parse(m.timestamp);
 		const contentAt = Date.parse(at);
 		if (checkTimestamp && (!Number.isFinite(posted) || posted < since || !Number.isFinite(contentAt) || contentAt < posted || contentAt >= until)) continue;
-		return { ok: true, at, via: `discord:${r.channelId}/${r.messageId}` };
+		return { ok: true, at, postedAt: m.timestamp, via: `discord:${r.channelId}/${r.messageId}` };
 	}
 	return { ok: false, why: "no-discord-confirmation" };
 }
