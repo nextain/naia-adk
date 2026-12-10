@@ -20,6 +20,12 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(fetch(event.request))
 })
 
+// Mirrors hasVisibleWindowClient() in app/messages/pwa-push.ts: a service
+// worker cannot import TS, so the 1-line check is duplicated here.
+function hasVisibleWindowClient(clientList) {
+  return Array.isArray(clientList) && clientList.some((c) => c && c.visibilityState === "visible")
+}
+
 self.addEventListener("push", (event) => {
   let payload = {
     title: "NAIA AX",
@@ -53,17 +59,41 @@ self.addEventListener("push", (event) => {
     }
   }
 
+  // While the app is visible, never pop an OS notification: the open page
+  // already receives the message via SSE and surfaces other-channel mail as
+  // unread counts (ax-pwa-no-popup-while-open-20261210). Chromium skips its
+  // userVisibleOnly enforcement for origins with a visible tab; on engines
+  // that still count skipped pushes (Firefox quota, Safari revocation) this
+  // is the documented trade-off, see RESULT.md.
   event.waitUntil(
-    self.registration.showNotification(payload.title, {
-      body: payload.body,
-      icon: "/icons/icon-192.png",
-      badge: "/icons/icon-192.png",
-      data: {
-        url: payload.url,
-        channel_id: payload.channel_id,
-        message_id: payload.message_id,
-      },
-    }),
+    (async () => {
+      try {
+        if (
+          self.clients &&
+          typeof self.clients.matchAll === "function" &&
+          hasVisibleWindowClient(
+            await self.clients.matchAll({ type: "window", includeUncontrolled: true }),
+          )
+        ) {
+          return undefined
+        }
+      } catch {
+        // fall through and notify: a failed visibility check must not drop alerts
+      }
+      return self.registration.showNotification(payload.title, {
+        body: payload.body,
+        icon: "/icons/icon-192.png",
+        badge: "/icons/icon-192.png",
+        // Same tag as the in-app path (message_id) so one message never
+        // produces two popups: the second replaces the first.
+        tag: payload.message_id || undefined,
+        data: {
+          url: payload.url,
+          channel_id: payload.channel_id,
+          message_id: payload.message_id,
+        },
+      })
+    })(),
   )
 })
 
