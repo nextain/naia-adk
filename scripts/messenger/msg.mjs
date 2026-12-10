@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { assertPostGuard, bodyMentionIds, GROUP_MENTION_IDS, hasLocalPathToken, LOCAL_PATH_GUIDE } from './post-guard.mjs';
+import { assertPostGuard, bodyMentionIds, GROUP_MENTION_IDS, hasLocalPathToken, hasUtcClockToken, LOCAL_PATH_GUIDE, UTC_TIME_GUIDE } from './post-guard.mjs';
 // 승인 양식의 문서 주소 검사. 서버(packages/server/src/messenger-store.ts approvalDocPattern)와 같은 규칙:
 // 첫 "3. 문서:" 줄만 본다. NAIA_DASHBOARD_PUBLIC_URL 이 있으면 그 원점 아래 /d/ 만, 없으면 아무 https 주소의 /d/.
 // 값이 있는데 https 원점(https://호스트[:포트]) 꼴이 아니면 어떤 양식도 받지 않는다.
@@ -105,6 +105,9 @@ export function createClient({ url, token, fetchImpl = fetch, env = process.env,
       if (postGuard !== false) assertPostGuard(body, { env, ...(postGuard && typeof postGuard === 'object' ? postGuard : {}) });
       if (hasLocalPathToken(body) && humanDirected) {
         throw new Error(LOCAL_PATH_GUIDE);
+      }
+      if (hasUtcClockToken(body) && humanDirected) {
+        throw new Error(UTC_TIME_GUIDE);
       }
       const files = attachments.map(path => ({name:basename(path), bytes:readFileSync(path)}));
       for (const file of files) {

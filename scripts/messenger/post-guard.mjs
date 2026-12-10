@@ -188,6 +188,15 @@ export function hasLocalPathToken(content) {
   return LOCAL_PATH_RE.test(String(content ?? ''));
 }
 
+// 사람에게 가는 글의 UTC 시각 표기를 막는 문구와 판별기. 로컬 경로 관문과 같이 끌 수 있는 환경 변수는 두지 않는다.
+export const UTC_TIME_GUIDE = '사람에게 가는 글의 시각은 한국 시각으로: "07:15Z" 대신 "16:15 KST" 또는 "오후 4시 15분"';
+
+const UTC_CLOCK_RE = /(?:(?<=\d{4}-\d{2}-\d{2}T)|(?<![\w:.\/=@#%-]))\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[ \t]?UTC)(?![A-Za-z0-9])/;
+
+export function hasUtcClockToken(content) {
+  return UTC_CLOCK_RE.test(stripFencedCodeBlocks(content).replace(ZERO_WIDTH_RE, ''));
+}
+
 const HUMAN_MENTION_RE = /(?:^|[\s(\[{'"“‘])@([^\s@.,;:!?)\]}'"”’]+)/gu;
 
 // 본문의 @이름 목록(소문자). 사람인지 에이전트인지는 서버 멤버 목록으로 풀어야 알 수 있다(msg.mjs).

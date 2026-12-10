@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClient, watch, validateApproval, APPROVAL_OLD_FORM_WARNING } from './msg.mjs';
-import { LOCAL_PATH_GUIDE, bodyMentionIds, hasLocalPathToken } from './post-guard.mjs';
+import { LOCAL_PATH_GUIDE, UTC_TIME_GUIDE, bodyMentionIds, hasLocalPathToken } from './post-guard.mjs';
 import { updateTokens, hashToken } from './issue-agent-token.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -227,7 +227,11 @@ test('local path posts: human reply blocked, agent reply/short link/lookup failu
  await client.post('나이아-adk', '-', write('j.md', '@지나 /home/x/a.md 보세요'));
  // (j) @전체 는 사람 대상으로 막힘
  await assert.rejects(() => client.post('나이아-adk', '-', write('k.md', '@전체 /home/x/a.md')), (error) => error.message === LOCAL_PATH_GUIDE);
- assert.equal(postHits, 6);
+ // (k) 사람 대상 글의 UTC 시각은 막힘, 에이전트 대상은 통과
+ await assert.rejects(() => client.post('나이아-adk', 'p-human', write('l.md', '배포는 07:15Z 에 끝났습니다')), (error) => error.message === UTC_TIME_GUIDE);
+ await client.post('나이아-adk', 'p-agent', write('m.md', '배포는 07:15Z 에 끝났습니다'));
+ await client.post('나이아-adk', 'p-human', write('n.md', '배포는 16:15 KST 에 끝났습니다'));
+ assert.equal(postHits, 8);
 });
 
 test('CLI humans / read --humans / messages pass filter query params and reject invalid flag combos', async t => {
