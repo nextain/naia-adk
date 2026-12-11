@@ -2,7 +2,7 @@
 // Plan gate responsibility: schema.
 const { commandHash } = require("./deploy-human-approval.js");
 const { str, strList } = require("./deploy-plan-common.js");
-const { AUTHOR_MODELS } = require("./deploy-plan-review-policy.js");
+const { isProfileId } = require("./deploy-plan-tier-profile.js");
 
 // 적대 리뷰 기준. 기준마다 결과 파일에 "<id>: PASS" 줄이 있어야 한다.
 const CRITERIA = [
@@ -162,7 +162,8 @@ function formProblems(plan) {
 	const p = [];
 	if (!plan || typeof plan !== "object") return ["계획서를 JSON 으로 읽지 못함"];
 	if (plan.schema !== "deploy-plan/v1") p.push('schema 가 "deploy-plan/v1" 이 아님');
-	if (!AUTHOR_MODELS.includes(plan.author_model)) p.push("author_model(sol|muse|argon|codex|claude) 필수");
+	// 작성자 id 모양만 본다(프로파일 후보·옛 목록 대조는 기록 검증과 review 명령이 한다).
+	if (!isProfileId(plan.author_model)) p.push("author_model(프로파일 후보 id·옛 목록) 필수");
 	p.push(...riskAcceptanceProblems(plan));
 	if (plan.approval_mode !== undefined && plan.approval_mode !== "preapprove_steps") p.push('approval_mode 는 "preapprove_steps" 만 쓸 수 있음');
 	if (!str(plan.planId, 3)) p.push("planId(계획 이름) 없음");

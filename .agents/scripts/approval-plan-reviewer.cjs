@@ -10,8 +10,9 @@ const { statePath } = require("../../.claude/hooks/lib/deploy-human-approval.js"
 const { MUSE, die, ROOT, sha256 } = require("./approval-plan-files.cjs");
 const { isRecoveryMode, readOnlySnapshot, stateSnapshot, reviewErrorDetails } = require("./approval-plan-snapshot.cjs");
 
-function runMuse(prompt, museCfg = lib.REVIEW_MODELS.muse, registeredProvider = null) {
-	const validated = lib.validateReviewModelEntry("muse", museCfg);
+function runMuse(prompt, museCfg, registeredProvider = null) {
+	if (!museCfg || typeof museCfg.model !== "string" || typeof museCfg.effort !== "string") throw new Error("판정 모델을 정하지 못함(프로파일 단일 출처): judgeModelConfig 필요");
+	const validated = lib.validateReviewModelEntry("muse", { ...museCfg, runner: "muse" });
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "approval-plan-"));
 	const file = path.join(dir, "prompt.txt");
 	fs.writeFileSync(file, prompt, { mode: 0o600 });

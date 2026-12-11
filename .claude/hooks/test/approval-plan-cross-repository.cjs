@@ -1,6 +1,6 @@
 "use strict";
 // Approval gate tests: cross-repository.
-const { test, fs, path, os, populatePlanRepo, createValidPlan, sha256, writePassingReviewReceipt, spawnSync, SCRIPT_PATH, REPO_ROOT, assert, writeGateConfig, deployPlan, gitRun } = require("./approval-plan-fixtures.cjs");
+const { test, fs, path, os, populatePlanRepo, createValidPlan, sha256, writePassingReviewReceipt, writeReviewProfile, spawnSync, SCRIPT_PATH, REPO_ROOT, assert, writeGateConfig, deployPlan, gitRun } = require("./approval-plan-fixtures.cjs");
 const { setupReadOnlyOpsWorkspace } = require("./approval-plan-readonly-fixtures.cjs");
 
 test("cross-repo: 다른 git 저장소·worktree 계획서 check·report·review-prompt(readOnlyScripts)·preapprove·step-ok 및 심볼릭 거부", (t) => {
@@ -127,11 +127,13 @@ test("cross-repo review: 외부 저장소 계획서 review 가 planRoot 기준�
 	assert.equal(spawnSync("git", ["-C", extRoot, "config", "user.name", "Ext"], { encoding: "utf8" }).status, 0);
 
 	// 주의: external-app 안에는 .agents/scripts 실행기 파일이 전혀 없다(순수 외부 저장소).
+	// 관문 단일 출처(review_profile + tier-profile)는 외부 저장소에도 둔다.
 	const { planFile, scriptRel, gatesDir } = createValidPlan(extRoot, { name: "ext-web-rollout-01" });
 	// createValidPlan 이 복사한 실행기 파일은 제거해 "실행기 없는 순수 외부 저장소" 조건 검증
 	fs.rmSync(path.join(extRoot, ".agents/scripts"), { recursive: true, force: true });
 	fs.rmSync(path.join(extRoot, ".claude/hooks"), { recursive: true, force: true });
 	fs.rmSync(path.join(extRoot, ".claude/deploy"), { recursive: true, force: true });
+	writeReviewProfile(extRoot);
 
 	const pinnedScript = "#!/usr/bin/env bash\n# external-pinned-unique-marker\naz containerapp update -n sample-web-prod -g sample-rg --image sample/web:v9\n";
 	fs.writeFileSync(path.join(extRoot, scriptRel), pinnedScript, { mode: 0o755 });
@@ -247,7 +249,8 @@ test("review snapshot ignores only the deploy audit log during review", (t) => {
 		gitRun(root, ["config", "user.email", "test@example.invalid"]);
 		gitRun(root, ["config", "user.name", "Test"]);
 		const { planFile } = createValidPlan(root);
-		writeGateConfig(root, { planReview: { reviewer: "argon", until: new Date(Date.now() + 60000).toISOString() } });
+		writeReviewProfile(root);
+		writeGateConfig(root, {});
 		for (const rel of [".claude/deploy/audit.jsonl", "src/code.js", ".claude/deploy/audit.jsonl.extra"]) {
 			const file = path.join(root, rel);
 			fs.mkdirSync(path.dirname(file), { recursive: true });

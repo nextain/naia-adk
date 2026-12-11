@@ -4,7 +4,8 @@
   "worker_steps": {
     "implementation": { "tier": 2, "candidate": "primary" },
     "design": { "tier": 2, "candidate": "designer" },
-    "review": { "tier": 4, "candidate": "reviewer" }
+    "review": { "tier": 4, "candidate": "reviewer" },
+    "verification": { "tier": 2, "candidate": "primary" }
   },
   "tiers": {
     "1": {
@@ -22,6 +23,7 @@
           "cli": "<CLI_1>",
           "family": "<FAMILY_1>",
           "model": "<TIER2_MODEL_1>",
+          "effort": "<EFFORT>",
           "argv": ["{cli}", "--model", "{model}"]
         },
         {
@@ -57,6 +59,7 @@
           "cli": "<CLI_2>",
           "family": "<FAMILY_2>",
           "model": "<TIER4_MODEL_1>",
+          "effort": "<EFFORT>",
           "argv": ["{cli}", "--model", "{model}"]
         }
       ]

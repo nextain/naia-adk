@@ -3,7 +3,7 @@
 
 const path = require("path");
 const { GATE_CONFIG_FILES, snapshotGateConfig, approvalCode, approvedGateConfig } = require("./lib/gate-config-pin.js");
-const { resolveReviewModels, canonicalReviewModels, orderedReviewersForConfig, ROTATION } = require("./lib/deploy-plan.js");
+const { resolveReviewModels, canonicalReviewModels, orderedReviewersForConfig } = require("./lib/deploy-plan.js");
 
 async function main() {
 	const args = process.argv.slice(2);
@@ -18,14 +18,14 @@ async function main() {
 	if (!snapshot) throw new Error("관문 설정 파일을 읽을 수 없습니다: " + GATE_CONFIG_FILES.join(", "));
 	const config = JSON.parse(snapshot.files[GATE_CONFIG_FILES[0]].toString("utf8"));
 	if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("관문 설정은 객체여야 합니다");
-	const models = canonicalReviewModels(resolveReviewModels(config));
+	const models = canonicalReviewModels(resolveReviewModels(config, root));
 	const formatModel = (m) => [m.id, m.model, m.effort, m.runner].map(JSON.stringify).join(" / ");
 	console.log(`관문 설정 승인 요청\nSHA-256: ${snapshot.hash}\n승인 코드: ${approvalCode(snapshot.hash)}`);
-	console.log("풀린 리뷰어 전체 목록 (id / 모델 / 강도 / 실행기):");
+	console.log("풀린 리뷰어 전체 목록 (id / 모델 / 강도 / 실행기, 프로파일 단일 출처):");
 	for (const m of models) console.log(formatModel(m));
-	console.log("실제 불릴 리뷰어 차례 (이 설정 승인 시, 작성자별, 현재 시각):");
-	for (const author of ROTATION) {
-		try { console.log(`${author}: ${orderedReviewersForConfig(author, config).slice(0, 2).join(" → ")}`); }
+	console.log("실제 불릴 리뷰어 차례 (이 설정 승인 시, 프로파일 후보 작성자별, 현재 시각):");
+	for (const author of Object.keys(resolveReviewModels(config, root))) {
+		try { console.log(`${author}: ${orderedReviewersForConfig(author, config, root).slice(0, 2).join(" → ")}`); }
 		catch (error) { console.log(`${author}: ${error.message}`); }
 	}
 	if (Object.keys(options).length) {
@@ -35,7 +35,7 @@ async function main() {
 		const code = before && approvalCode(before.hash);
 		const approved = before && await approvedGateConfig({ root: approvedRoot, approverId: options["--approver-id"], token: process.env.DISCORD_BOT_TOKEN, refs: [{ code, channelId: options["--channel-id"], messageId: options["--message-id"] }] });
 		if (!approved || approved.hash !== before.hash) throw new Error("비교할 승인 판을 확인하지 못했습니다");
-		const old = new Map(canonicalReviewModels(resolveReviewModels(approved.config)).map((m) => [m.id, m]));
+		const old = new Map(canonicalReviewModels(resolveReviewModels(approved.config, approvedRoot)).map((m) => [m.id, m]));
 		const next = new Map(models.map((m) => [m.id, m]));
 		console.log(`승인 판 ${approved.hash} 대비 리뷰어 차이:`);
 		let changed = false;

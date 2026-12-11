@@ -16,10 +16,10 @@ const receipts = (gatesDir) => (fs.existsSync(path.join(gatesDir, "deploy-leases
 async function setup(t, { stepRisk = STEP_RISK, script = RISKY_SCRIPT, cfg, overrides } = {}) {
 	const { root, stateDir, transcriptPath } = makeWorkspace(t);
 	writeGateConfig(root, { approver: { discordUserId: AUTHOR }, ...(stepRisk ? { stepRisk } : {}) });
-	if (cfg !== undefined) {
-		fs.mkdirSync(path.join(root, ".claude", "deploy"), { recursive: true });
-		fs.writeFileSync(path.join(root, ".claude", "deploy", "config.json"), typeof cfg === "string" ? cfg : JSON.stringify(cfg));
-	}
+	// 관문 단일 출처: deploy config에는 review_profile을 항상 둔다(문자열 cfg는 그대로 둔다).
+	fs.mkdirSync(path.join(root, ".claude", "deploy"), { recursive: true });
+	const merged = typeof cfg === "string" ? cfg : JSON.stringify({ review_profile: "config/tier-profile.json", ...(cfg || {}) });
+	fs.writeFileSync(path.join(root, ".claude", "deploy", "config.json"), merged);
 	fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
 	fs.writeFileSync(path.join(root, "scripts", "rollout.sh"), script);
 	const { planFile, gatesDir, plan, step1Cmd } = createValidPlan(root, overrides);
@@ -246,20 +246,30 @@ test("harden 13. stepRisk in the approved instance config applies even when depl
 });
 
 test("harden 14. declared stepRisk with a deleted, broken or changed config treats every step as risky", async (t) => {
-	for (const damage of ["delete", "break", "change", "drop-stepRisk"]) {
+	const keepReview = { review_profile: "config/tier-profile.json" };
+	for (const damage of ["delete", "change", "drop-stepRisk"]) {
 		const s = await setup(t, { stepRisk: null, script: SAFE_SCRIPT, cfg: { stepRisk: STEP_RISK } });
 		const options = approvedOptions(s.root, { stepRisk: "approved-config" });
 		const file = path.join(s.root, ".claude", "deploy", "config.json");
-		if (damage === "delete") fs.rmSync(file);
-		if (damage === "break") fs.writeFileSync(file, "{");
-		if (damage === "change") fs.writeFileSync(file, JSON.stringify({ stepRisk: { w: { patterns: ["never-matches-anything"] } } }));
-		if (damage === "drop-stepRisk") fs.writeFileSync(file, JSON.stringify({}));
+		if (damage === "delete") fs.writeFileSync(file, JSON.stringify(keepReview));
+		if (damage === "change") fs.writeFileSync(file, JSON.stringify({ ...keepReview, stepRisk: { w: { patterns: ["never-matches-anything"] } } }));
+		if (damage === "drop-stepRisk") fs.writeFileSync(file, JSON.stringify(keepReview));
 		const d = await deployPlan.withGateConfig(options, () => terminalOnly(s));
 		assert.equal(d.allow, false, damage);
 		assert.match(d.reason, /모든 운영 단계를 위험으로/, damage);
 		const p = s.issuedAt + MIN;
 		const ok = await deployPlan.withGateConfig(options, () => s.evaluate(p + MIN, s.rest({ [MESSAGE]: { timestamp: iso(p) } })));
 		assert.equal(ok.allow, true, `${damage}: the approver's Discord post inside the window still opens it`);
+	}
+	// 통째로 깨진 설정은 리뷰 단계에서 fail closed(관문 단일 출처) — stepRisk 판정까지 가지 않는다.
+	{
+		const s = await setup(t, { stepRisk: null, script: SAFE_SCRIPT, cfg: { stepRisk: STEP_RISK } });
+		const options = approvedOptions(s.root, { stepRisk: "approved-config" });
+		const file = path.join(s.root, ".claude", "deploy", "config.json");
+		fs.writeFileSync(file, "{");
+		const d = await deployPlan.withGateConfig(options, () => terminalOnly(s));
+		assert.equal(d.allow, false, "break");
+		assert.match(d.reason, /적대 리뷰를 통과하지 않아/, "break");
 	}
 });
 

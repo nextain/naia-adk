@@ -3,7 +3,7 @@
 const path = require("path");
 const fs = require("fs");
 const { readJson, sha256, resolveRepoRoot, PLAN_FILE, INCIDENT_VERDICT_TTL_MS, str } = require("./deploy-plan-common.js");
-const { reviewModelsFor } = require("./deploy-plan-review-policy.js");
+const { judgeModelConfig } = require("./deploy-plan-review-policy.js");
 const { planReadOnlyScriptsBinding } = require("./deploy-plan-readonly-binding.js");
 const { reviewInputManifest } = require("./deploy-plan-review-input.js");
 const { CRITERIA, formWarnings } = require("./deploy-plan-schema.js");
@@ -34,15 +34,15 @@ function stepSuccessSummary(gatesDir, stepId) {
 	}
 }
 
-/** 독립 장애 판정 기록. 판정자 세션은 실행 세션과 달라야 하며, 판정 모델·강도·manifest 가 지금 설정과 맞아야 한다. */
+/** 독립 장애 판정 기록. 판정자 세션은 실행 세션과 달라야 하며, 판정 모델·강도·manifest 가 지금 설정과 맞아야 한다.
+ *  판정 모델·강도는 tier-profile worker_steps.verification 한 곳에서만 읽는다. */
 function incidentVerdict(gatesDir, sha, sessionId, now = Date.now(), root) {
 	const base = root ? path.resolve(root) : resolveRepoRoot(gatesDir);
 	let museCfg;
-	try { museCfg = reviewModelsFor(base).muse; }
+	try { museCfg = judgeModelConfig(base); }
 	catch (error) {
-		return { ok: false, why: `review_models 설정을 읽지 못함: ${error.message}` };
+		return { ok: false, why: `판정 모델을 정하지 못함(프로파일 단일 출처): ${error.message}` };
 	}
-	if (!museCfg || (museCfg.runner && museCfg.runner !== "muse")) return { ok: false, why: "장애 판정자는 muse 실행기여야 함" };
 	let currentManifest = null;
 	try {
 		const plan = readJson(path.join(gatesDir, PLAN_FILE));

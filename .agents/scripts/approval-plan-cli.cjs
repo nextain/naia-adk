@@ -164,8 +164,11 @@ switch (cmd) {
 		}
 		if (bindProblems.length) die(bindProblems.join("\n"), 1);
 		const author = opt(args, "--author");
-		if (!lib.ROTATION.includes(author)) die("--author argon|codex|muse|claude 가 필요합니다(차례 작성자 중 계획서 author_model 과 같은 것)");
-		if (plan.author_model !== author) die("--author(argon|codex|muse|claude) 와 계획서 author_model 이 다릅니다");
+		let candidateIds;
+		try { candidateIds = Object.keys(lib.reviewersFor(planRoot)); }
+		catch (error) { die(`리뷰 차례를 정하지 못함: ${error.message}`); }
+		if (!candidateIds.includes(author)) die(`--author <프로파일 후보 id> 가 필요합니다(후보: ${candidateIds.join(", ")})`);
+		if (plan.author_model !== author) die(`--author(${candidateIds.join("|")}) 와 계획서 author_model 이 다릅니다`);
 		const form = lib.formProblems(plan);
 		if (form.length) die(`양식 빈 칸 ${form.length}건 — 먼저 채우십시오\n${form.join("\n")}`, 1);
 		const warnings = typeof lib.formWarnings === "function" ? lib.formWarnings(plan) : [];
@@ -222,7 +225,7 @@ switch (cmd) {
 				const [first] = await runReviewers([ids[0]], prompt, abs, early.digest, roOpt, planRoot, cancellation.signal);
 				if (cancellation.signal.aborted) return;
 				if (lib.isLimitFailure(first.receipt?.exit_code, limitTextOf(first)) && ids.length > 1) {
-					rec.skipped.push({ id: ids[0], model: first.model, effort: first.effort, reason: "limit", exit_code: first.receipt.exit_code, ended_at: first.receipt.ended_at });
+					rec.skipped.push({ id: ids[0], model: first.model, effort: first.effort, reason: "limit", exit_code: first.receipt.exit_code, ended_at: first.receipt.ended_at, stderr_sha256: sha256(first.stderr || "") });
 					console.log(`한도 실패로 다음 차례 리뷰어로 넘어감: ${ids[0]} → ${ids[1]}`);
 					const [second] = await runReviewers([ids[1]], prompt, abs, early.digest, roOpt, planRoot, cancellation.signal);
 					actual = second; actualOutput = outputs[1];
@@ -295,9 +298,8 @@ switch (cmd) {
 	case "judge": {
 		const { abs, plan, gatesDir, sha, root: planRoot } = loadPlan(args[0]);
 		let museCfg;
-		try { museCfg = lib.reviewModelsFor(planRoot).muse; }
-		catch (error) { die(`리뷰 모델 설정을 읽지 못함: ${error.message}`, 1); }
-		if (!museCfg || (museCfg.runner && museCfg.runner !== "muse")) die("장애 판정자는 muse 실행기여야 합니다", 1);
+		try { museCfg = lib.judgeModelConfig(planRoot); }
+		catch (error) { die(`판정 모델을 정하지 못함: ${error.message}`, 1); }
 		const roBind = lib.planReadOnlyScriptsBinding(plan, planRoot);
 		if (!roBind.ok) die(roBind.why, 1);
 		let judgeManifest;

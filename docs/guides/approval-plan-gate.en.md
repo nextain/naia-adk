@@ -253,13 +253,13 @@ nature as the existing `bash <file>` branch).
 
 ## 2. Adversarial review (`review`)
 
-When the plan form and pinned-file SHA-256 both check out, the next model in
-rotation (`argon`→`codex`→`muse`→`argon`) adversarially reviews it against
+When the plan form and pinned-file SHA-256 both check out, the first
+candidate in profile order adversarially reviews it against
 ten criteria (`correctness`, `disconnect`, `rerun`, `rollback`,
 `irreversible`, `security`, `impact`, `honesty`, `incident_safety`,
 `architecture_fit` — plans written before the criteria date stay compatible
-with the old 9-criteria set). The author is one of `argon`, `codex`, `muse`,
-`claude`; when the first candidate hits a limit, the remaining one takes
+with the old 9-criteria set). The author is one of the profile reviewer
+candidate ids; when the first candidate hits a limit, the next one takes
 over and the skipped record is kept as `skipped`.
 
 Muse reviewers run as-is with a read-only call
@@ -268,59 +268,63 @@ Muse reviewers run as-is with a read-only call
 `bwrap` the run is rejected. Argon (`agy`) reviewers require `bwrap`
 read-only isolation in **recovery mode**; in **normal mode** they run under a
 `bwrap` read-only bind (`bwrap-ro-bind`) when `bwrap` is installed and fall
-back to snapshot-only (`--mode plan --sandbox`) when it is absent. Without a
-fixed `planReview`, the next model in rotation reviews first. An approver
-decision can pin a reviewer to be used first until a given time by adding
-the following `planReview` to the approved instance config
-`.claude/deploy/config.json`. A limit failure hands over to the remaining
-one only. A limit failure is a nonzero integer exit code with a limit phrase
-(rate limit, quota, usage limit, 429, `RESOURCE_EXHAUSTED`, exhausted) in the
-runner stderr or execution error. Review bodies are not used for the
-decision. Signal-terminated runs (no exit code) do not count as limits. Other
-existing config entries are kept.
+back to snapshot-only (`--mode plan --sandbox`) when it is absent. Reviewer candidates, order,
+models, efforts, and runners come from exactly one tier-profile (single
+source). The instance `.claude/deploy/config.json` carries only
+`review_profile` (tier-profile path; repository-relative
+`config/tier-profile.json` recommended). Relative paths resolve against the
+repository root. A `review_models` or `planReview` field is a migration
+error; a missing `review_profile`, an unreadable profile, or an empty
+candidate list refuses the review run and fails the gate closed (refusal with
+a reason). There are no reviewer defaults in code or gate config.
 
 ```json
-"planReview": {
-  "reviewer": "codex",
-  "until": "2026-11-13T23:40:00Z",
-  "reason": "temporary reassignment by approver decision"
-}
+"review_profile": "config/tier-profile.json"
 ```
 
-When `until` is missing or past, or `reviewer` equals the author, rotation
-applies. Unapproved or unreadable configs use the default rotation. Format
-errors in an approved config (`reviewer` outside the approved list, `until`
-not an ISO time) are rejected. The gate takes one reviewer receipt with the
-rotation record (`rotation: true`). It rebuilds the rotation at the record
-time (`reviewedAt`) and compares: the `skipped` list matches the skipped
-candidates from the front (each with nonzero `exit_code`) and the actual
-reviewer is the next candidate. `reviewedAt` must be a UTC ISO time within 90
+The tier's candidates pointed at by the tier-profile `worker_steps.review`
+are used in tier order, minus the author's own family (same id, same
+`family`, same runner family, same model), taking the first two as the
+rotation. Only a limit failure of the first candidate runs the next
+candidate; ordinary failures do not fall over. A limit failure is a nonzero
+integer exit code with a limit phrase (429 family, `rate_limit_error`, `hit
+your limit`, `quota exceeded`, and similar; `SyntaxError` line numbers,
+`quota` file paths, or disk-quota words are not limits) in the runner stderr
+or execution error. Review bodies (stdout) can repeat plan words, so they are
+not used for the decision. Signal-terminated runs (no exit code) do not count
+as limits. Other existing config entries are kept.
+
+Muse reviewers run as-is with a read-only call
+(`--disable-write --disable-shell`). Codex and Claude reviewers require
+`bwrap` read-only isolation in **both normal and recovery modes** — without
+`bwrap` the run is rejected. Agy reviewers require `bwrap`
+read-only isolation in **recovery mode**; in **normal mode** they run under a
+`bwrap` read-only bind (`bwrap-ro-bind`) when `bwrap` is installed and fall
+back to snapshot-only (`--mode plan --sandbox`) when it is absent. The Claude
+runner is invoked as `claude -p --model <exact name> --effort <strength>`
+(subscription tokens and session values are stripped before execution).
+Model family or word choice is not used to judge approval. The receipt's
+`receipt.effort` is also required and must match the profile.
+
+The gate takes one reviewer receipt with the
+rotation record (`rotation: true`). The record's reviewer id must be a
+profile candidate at that time (no name-list constants). It rebuilds the
+rotation at the record time (`reviewedAt`) and compares: the `skipped` list
+matches the skipped candidates from the front (each with nonzero `exit_code`
+and a stderr hash) and the actual reviewer is the next candidate.
+`reviewedAt` must be a UTC ISO time within 90
 minutes before the reviewer receipt's start time (`started_at`). Records that
-shift time to fabricate a rotation are blocked. Same-model-as-author,
+shift time to fabricate a rotation are blocked. Same-family-as-author,
 off-rotation, no-limit-record followers, and 2-person records are blocked.
-Old-shape records (no `rotation` field) are accepted only when both
-`reviewedAt` and the reviewer receipt start time predate the rotation
-introduction (`2026-11-10T10:00:00Z`). Deleting the `rotation` field from new
-records to skip rotation comparison is blocked. Changing `planReview` after
+Old-shape records (no `rotation` field) are read from the read-only legacy
+fixed file only when the plan `createdAt`, the record `reviewedAt`, and the
+receipt start/end times all predate that file's `legacy_cutoff`
+(`deploy-plan-legacy-reviewers.json`); anything later or undated needs
+re-review. Deleting the `rotation` field from new
+records to skip rotation comparison is blocked. Changing the profile after
 review may change the rotation and require re-review. Author and reviewer
-must differ.
-
-Per-reviewer default models and minimum strengths are pinned in code
-(`argon`: `gemini-4-argon-medium`/`medium`, `codex`: `gpt-6.1-terra`/`high`,
-`muse`: `muse-spark-1.3`/`xhigh`, `sol`: `gpt-6.1-sol`/`high` for old
-records). An instance's `.claude/deploy/config.json` may set `review_models`
-— the exact reviewer-id model name (`model`), minimum effort (`effort`), and
-runner (`runner`: `agy`, `muse`, `codex`, `claude`) — for approved configs
-only. Approved `review_models` is the complete reviewer list to use; list the
-default reviewers too to keep using them. The Claude runner is invoked as
-`claude -p --model <exact name> --effort <strength>`. Model family or word
-choice is not used to judge approval. Unapproved configs use the code
-defaults. The receipt's `receipt.effort` is also required and must match the
-config.
-
-The default rotation uses only the first two candidates after excluding the
-author; other reviewers can be used first via a valid `planReview.reviewer`.
-A Claude-authored plan is never reviewed by a `claude`-runner reviewer.
+must differ. A Claude-authored plan is never reviewed by a `claude`-runner
+reviewer.
 
 After changing gate configs, get approval in this order:
 
@@ -339,8 +343,10 @@ After changing gate configs, get approval in this order:
 3. The gate recomputes the hash and the `CFG-` approval code from the current
    contents of the config file pinned in code and compares them against the
    author's own post. A single changed character needs a new approval code.
-   Local issuance records and issuance times are not checked. Unverifiable or
-   unapproved configs use the defaults.
+   Local issuance records and issuance times are not checked. Without an
+   approval context, the repository's `config.json` file and the tier-profile
+   its `review_profile` points at are read directly (no reviewer defaults in
+   code).
 
 Instance code wraps gate checks with `withGateConfig({root, approverId,
 refs, token}, () => evaluate(ctx))` from `deploy-plan.js`, and the CLI calls
@@ -351,21 +357,20 @@ the same approval context for receipts written with approved reviewers to
 verify at the gate.
 
 ```json
-"review_models": {
-  "argon": { "model": "gemini-4-argon-high", "effort": "high", "runner": "agy" },
-  "codex": { "model": "gpt-6.1-terra", "effort": "high", "runner": "codex" },
-  "muse": { "model": "muse-spark-1.3", "effort": "xhigh", "runner": "muse" }
-}
+"review_profile": "config/tier-profile.json"
 ```
 
-The finalized reviewer list is bound into `input_manifest_sha256`. After
+The finalized reviewer list resolved from the profile is bound into
+`input_manifest_sha256`. After
 this change merges, runners and input lists differ, so **open plans must be
-re-reviewed and re-judged**. Changing an approved config so the finalized
+re-reviewed and re-judged**. Changing the profile so the finalized
 list changes also requires re-issuing prior review receipts, skipped-reviewer
-records, and failure-judgment records.
+records, and failure-judgment records. The `judge` model and effort come from
+the tier-profile `worker_steps.verification` candidate (runner fixed to
+`muse`); an unreadable profile refuses the judgment (fail closed).
 
 ```bash
-node .agents/scripts/approval-plan.mjs review .agents/progress/<task-ID>/gates/deploy-plan.json --author muse
+node .agents/scripts/approval-plan.mjs review .agents/progress/<task-ID>/gates/deploy-plan.json --author <profile-candidate-id>
 ```
 
 - Every criterion must be `PASS` with `remaining: 0` (zero blocking
@@ -381,9 +386,10 @@ node .agents/scripts/approval-plan.mjs review .agents/progress/<task-ID>/gates/d
   are rejected. Use only when emitting the same value already emitted;
   never for new exposure.
 - The review receipt (`gates/deploy-plan-review.json`) binds the plan
-  SHA-256, request-text SHA-256, pinned-file/runner/finalized-`review_models`
-  (per-reviewer `model`·`effort`·`runner`) input-list hash
-  (`input_manifest_sha256`), skipped reviewers (`skipped`) with model and
+  SHA-256, request-text SHA-256, pinned-file/runner/profile-finalized
+  reviewers (per-reviewer `model`·`effort`·`runner`) input-list hash
+  (`input_manifest_sha256`), skipped reviewers (`skipped`, stderr hash
+  included) with model and
   effort, and the `readOnlyScripts` binding list at review time
   (`read_only_scripts`, per-entry `sha256`·`path`·`service`).
 - **Editing the plan or pinned files after review immediately invalidates the
@@ -533,7 +539,8 @@ Once the approver enters the codes, the plan's step commands run in order.
      immediate action (`incident.actions`), an independent-session judgment
      (`node .agents/scripts/approval-plan.mjs judge <plan> --evidence <log>
      --executor-session <session-ID>`) is required (passes only when the
-     judge model/effort `review_models.muse` and `input_manifest_sha256`
-     match the current config), and a `gates/deploy-incident-report-*.md`
+     judge model/effort from tier-profile `worker_steps.verification` and
+     `input_manifest_sha256` match the current profile and config), and a
+     `gates/deploy-incident-report-*.md`
      report must be written right after the immediate action before the next
      step proceeds.

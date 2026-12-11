@@ -22,6 +22,21 @@ const HOOK_PATH = path.join(REPO_ROOT, ".claude/hooks/deploy-guard.js");
 
 const SCRIPT_PATH = path.join(REPO_ROOT, ".agents/scripts/approval-plan.mjs");
 
+const REVIEW_PROFILE_FIXTURE = path.join(__dirname, "fixtures", "tier-profile.review.json");
+
+// 고정 프로파일 fixture: 리뷰어 선택·검증의 단일 출처. 저장소 상대 경로
+// config/tier-profile.json에 두고 deploy config review_profile 한 칸으로 가리킨다.
+function writeReviewProfile(root, profileDoc) {
+	const doc = profileDoc !== undefined ? profileDoc : JSON.parse(fs.readFileSync(REVIEW_PROFILE_FIXTURE, "utf8"));
+	const profilePath = path.join(root, "config", "tier-profile.json");
+	fs.mkdirSync(path.dirname(profilePath), { recursive: true });
+	fs.writeFileSync(profilePath, typeof doc === "string" ? doc : JSON.stringify(doc, null, 2));
+	const configPath = path.join(root, ".claude", "deploy", "config.json");
+	fs.mkdirSync(path.dirname(configPath), { recursive: true });
+	fs.writeFileSync(configPath, JSON.stringify({ review_profile: "config/tier-profile.json" }, null, 2));
+	return { profilePath, configPath };
+}
+
 const deployPlan = require("../lib/deploy-plan.js");
 
 const { assessReadiness } = require("../lib/deploy-readiness.js");
@@ -41,6 +56,8 @@ function makeWorkspace(t) {
 	fs.mkdirSync(path.join(root, ".git"), { recursive: true });
 	fs.mkdirSync(stateDir, { recursive: true });
 	fs.writeFileSync(transcriptPath, "");
+	// 관문 단일 출처: 고정 프로파일 fixture + review_profile 한 칸.
+	writeReviewProfile(root);
 
 	// Copy executor files into workspace so reviewInputManifest(planFile, root) binds to them
 	for (const rel of deployPlan.REVIEW_EXECUTOR_FILES) {
@@ -190,24 +207,38 @@ function writePassingReviewReceipt(root, planFile, options = {}) {
 	const body = bodyLines.join("\n");
 	const stdoutSha = sha256(body);
 	const finalText = `${body}review-run: target_sha256=${planSha} prompt_sha256=${promptSha} stdout_sha256=${stdoutSha}\n`;
-	const reviewer = options.reviewer || "argon";
+	// 새 기록은 차례(rotation:true) 1인 기록이다. 리뷰어는 프로파일 차례 첫 후보.
+	// options.legacy 가 참이면 옛 모양(rotation 칸 없음) 기록을 옛 고정본 모델로,
+	// 차례 도입 시각 앞선 시각으로 쓴다(계획서 createdAt도 그 앞이어야 옛 경로로 읽힘).
+	const legacy = options.legacy === true;
+	const order = legacy ? null : deployPlan.orderedReviewers(plan.author_model, root);
+	const reviewer = options.reviewer || (legacy ? "argon" : order[0]);
 	const resultRel = `deploy-plan-review-${reviewer}.md`;
 	fs.writeFileSync(path.join(gatesDir, resultRel), finalText);
 
-	// 옛 모양(rotation 칸 없음) 기록은 차례 도입 시각 앞선 것만 받으므로 그 앞 시각으로 쓴다.
+	const reviewerCfg = legacy
+		? deployPlan.LEGACY_REVIEWERS[reviewer]
+		: deployPlan.reviewModelsFor(root)[reviewer];
+	if (!reviewerCfg) throw new Error(`fixture reviewer not found: ${reviewer}`);
 	const legacyEnd = Date.parse(deployPlan.LEGACY_REVIEW_CUTOFF) - 60_000;
-	const startedAt = options.startedAt || new Date(legacyEnd - 2000).toISOString();
-	const endedAt = new Date(legacyEnd).toISOString();
-	const reviewerCfg = deployPlan.reviewModelsFor(root)[reviewer];
+	const startedAt = options.startedAt || (legacy ? new Date(legacyEnd - 2000).toISOString() : new Date(Date.now() - 2000).toISOString());
+	const endedAt = legacy ? new Date(legacyEnd).toISOString() : new Date().toISOString();
+	const reviewedAt = legacy ? new Date(legacyEnd).toISOString() : new Date(Date.parse(startedAt) - 1000).toISOString();
+	const profileModels = legacy ? null : deployPlan.reviewModelsFor(root);
+	const skipped = !legacy && Array.isArray(options.skipped)
+		? options.skipped.map((id) => ({ id, model: profileModels[id].model, effort: profileModels[id].effort, reason: "limit", exit_code: 1, ended_at: new Date().toISOString(), stderr_sha256: sha256("limit") }))
+		: [];
 	const reviewRecord = {
 		plan_sha256: planSha,
 		plan: path.relative(root, planFile),
 		author_model: plan.author_model,
 		prompt_sha256: promptSha,
 		...(Array.isArray(roItems) ? { read_only_scripts: roItems } : {}),
-		reviewedAt: endedAt,
+		...(legacy ? {} : { rotation: true, skipped }),
+		reviewedAt,
 		reviewers: [
 			{
+				id: reviewer,
 				model: reviewerCfg.model,
 				effort: reviewerCfg.effort,
 				result: resultRel,
@@ -228,7 +259,7 @@ function writePassingReviewReceipt(root, planFile, options = {}) {
 		],
 	};
 	fs.writeFileSync(path.join(gatesDir, deployPlan.REVIEW_FILE), JSON.stringify(reviewRecord, null, 2));
-	return { planSha, promptSha, manifestSha };
+	return { planSha, promptSha, manifestSha, reviewer, reviewedAt };
 }
 
 function appendHumanTurn(transcriptPath, text) {
@@ -297,6 +328,8 @@ function populatePlanRepo(repoRoot, options = {}) {
 		fs.mkdirSync(path.dirname(dst), { recursive: true });
 		fs.copyFileSync(path.join(REPO_ROOT, rel), dst);
 	}
+	// 실행기 사본과 함께 관문 단일 출처(고정 프로파일)도 둔다.
+	writeReviewProfile(repoRoot);
 	if (options.foreignMarker) {
 		fs.appendFileSync(path.join(repoRoot, ".agents/scripts/approval-plan.mjs"), `\n// ${options.foreignMarker}\n`);
 	}
@@ -313,6 +346,8 @@ module.exports = {
 	REPO_ROOT,
 	HOOK_PATH,
 	SCRIPT_PATH,
+	REVIEW_PROFILE_FIXTURE,
+	writeReviewProfile,
 	deployPlan,
 	assessReadiness,
 	classifyProdMutations,

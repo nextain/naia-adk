@@ -1,6 +1,6 @@
 "use strict";
 // Approval gate tests: execution-isolation.
-const { test, fs, path, os, assert, classifyProdMutations, spawnSync, HOOK_PATH, writePassingReviewReceipt, ISSUED_APPROVAL_CODE, appendHumanTurn } = require("./approval-plan-fixtures.cjs");
+const { test, fs, path, os, assert, classifyProdMutations, spawnSync, HOOK_PATH, writePassingReviewReceipt, writeReviewProfile, ISSUED_APPROVAL_CODE, appendHumanTurn } = require("./approval-plan-fixtures.cjs");
 
 test("참고-1: heredoc 꼴(<<-, 따옴표 구분자, 한 줄 둘, 닫힘 없음, bash/ssh/az run-command) 분류기 검증", (t) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "heredoc-classifier-"));
@@ -266,6 +266,7 @@ test("2회차: sudo 기본 허용·거부 목록 (비파괴 조회 통과·상�
 	fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
 	fs.mkdirSync(path.join(repo, "config"), { recursive: true });
 	fs.mkdirSync(path.join(repo, ".agents", "progress", "sudo-rollout", "gates"), { recursive: true });
+	writeReviewProfile(repo);
 	fs.mkdirSync(stateDir, { recursive: true });
 	fs.writeFileSync(transcriptPath, "");
 

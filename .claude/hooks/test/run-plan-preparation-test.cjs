@@ -1,11 +1,11 @@
 "use strict";
 const test=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),os=require("node:os"),crypto=require("node:crypto");
 const {spawnSync}=require("node:child_process"),{pathToFileURL}=require("node:url");
-const readiness=require("../lib/deploy-readiness.js"),planLib=require("../lib/deploy-plan.js");
+const readiness=require("../lib/deploy-readiness.js"),planLib=require("../lib/deploy-plan.js"),{writeReviewProfile}=require("./approval-plan-fixtures.cjs");
 const sha=x=>crypto.createHash("sha256").update(x).digest("hex");
 function fixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),"plan-preparation-"));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
- const gates=path.join(root,".agents/progress/test/gates"),script=path.join(root,"change.cjs"),target=path.join(root,"target.txt"),before=path.join(root,"before.txt"),after=path.join(root,"after.txt");fs.mkdirSync(gates,{recursive:true});fs.mkdirSync(path.join(root,"config"));
+ const gates=path.join(root,".agents/progress/test/gates"),script=path.join(root,"change.cjs"),target=path.join(root,"target.txt"),before=path.join(root,"before.txt"),after=path.join(root,"after.txt");fs.mkdirSync(gates,{recursive:true});fs.mkdirSync(path.join(root,"config"));writeReviewProfile(root);
  fs.writeFileSync(script,"process.stdout.write('disposable');\n");for(const [p,b]of[[target,"before"],[before,"before"],[after,"after"]])fs.writeFileSync(p,b);
  const service="local:preparation-fixture",command=id=>`node ${script} ${id}`,cfg={services:{[service]:{allowCustomCommands:true,allowedCommands:["^node "+script.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+" (s1|r1)$"],requiredFiles:["change.cjs"]}}};
  const cfgFile=path.join(root,"config/deploy-gate.json");fs.writeFileSync(cfgFile,JSON.stringify(cfg));

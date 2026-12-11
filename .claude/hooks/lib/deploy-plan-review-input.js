@@ -77,6 +77,8 @@ const REVIEW_EXECUTOR_FILES = [
 	".claude/hooks/lib/deploy-plan-discord.js",
 	".claude/hooks/lib/deploy-plan-readonly-policy.js",
 	".claude/hooks/lib/deploy-plan-context.js",
+	".claude/hooks/lib/deploy-plan-tier-profile.js",
+	".claude/hooks/lib/deploy-plan-legacy-reviewers.json",
 	".claude/hooks/lib/deploy-plan-review-policy.js",
 	".claude/hooks/lib/deploy-plan-schema.js",
 	".claude/hooks/lib/deploy-plan-commands.js",
@@ -147,7 +149,7 @@ function reviewInputEntries(planFile, root, opts = null) {
 	if (profile) entries.push({ file: "\0gate_review", sha256: profile.scope_sha256 });
 	let resolvedModels = null;
 	try { resolvedModels = reviewModelsFor(base); }
-	catch (error) { problems.push(`review_models 설정을 읽지 못함: ${error.message}`); }
+	catch (error) { problems.push(`리뷰어 구성을 읽지 못함(프로파일 단일 출처): ${error.message}`); }
 	if (resolvedModels) {
 		seen.add("\0review_models");
 		entries.push({ file: "\0review_models", sha256: sha256(JSON.stringify(canonicalReviewModels(resolvedModels))) });

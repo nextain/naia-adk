@@ -1,0 +1,19 @@
+{
+  "schema": "tier-profile/v1",
+  "_comment": "관문 시험용 고정 프로파일. 리뷰어 선택·검증·판정은 이 파일에서만 나온다(코드·설정에 모델 상수 없음). 실제 프로파일이 아니다.",
+  "tiers": {
+    "4": {
+      "purpose": "gate review",
+      "candidates": [
+        { "id": "muse", "cli": "muse", "family": "family-muse", "model": "fixture-muse-model", "effort": "xhigh" },
+        { "id": "argon", "cli": "agy", "family": "family-agy", "model": "fixture-argon-model", "effort": "medium" },
+        { "id": "codex", "cli": "codex", "family": "family-codex", "model": "fixture-codex-model", "effort": "high" },
+        { "id": "claude", "cli": "claude", "family": "family-claude", "model": "fixture-claude-model", "effort": "high" }
+      ]
+    }
+  },
+  "worker_steps": {
+    "review": { "tier": "4", "candidates": ["muse", "argon", "codex", "claude"] },
+    "verification": { "tier": "4", "candidate": "muse" }
+  }
+}

@@ -1,6 +1,6 @@
 "use strict";
 // Approval gate tests: policy-paths.
-const { test, fs, path, os, spawnSync, HOOK_PATH, assert, sha256, writePassingReviewReceipt, ISSUED_APPROVAL_CODE, appendHumanTurn } = require("./approval-plan-fixtures.cjs");
+const { test, fs, path, os, spawnSync, HOOK_PATH, assert, sha256, writePassingReviewReceipt, writeReviewProfile, ISSUED_APPROVAL_CODE, appendHumanTurn } = require("./approval-plan-fixtures.cjs");
 
 test("교차 저장소·cwd 밖 대본 정책 선택: realpath·상대경로·cd·bash -c·심볼릭링크·..·없는경로·정책읽기오류·기본 sudo 차단 및 승인 통과 검증", (t) => {
 	const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "deploy-guard-cross-cwd-")));
@@ -44,6 +44,7 @@ test("교차 저장소·cwd 밖 대본 정책 선택: realpath·상대경로·cd
 	fs.mkdirSync(path.join(repoB, "scripts"), { recursive: true });
 	fs.mkdirSync(path.join(repoB, "sub"), { recursive: true });
 	fs.mkdirSync(path.join(repoB, ".agents", "progress", "rollout-1", "gates"), { recursive: true });
+	writeReviewProfile(repoB);
 	const opScript = path.join(repoB, "scripts", "op.sh");
 	fs.writeFileSync(opScript, "#!/usr/bin/env bash\necho \"op $1\"\n", { mode: 0o755 });
 	const opSha = sha256(fs.readFileSync(opScript));

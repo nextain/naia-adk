@@ -1,336 +1,385 @@
 "use strict";
-// Approval gate tests: reviewer-policy.
-const { test, makeWorkspace, path, fs, assert, deployPlan, createValidPlan, writePassingReviewReceipt, spawnSync, approvedRunner, sha256, writeGateConfig } = require("./approval-plan-fixtures.cjs");
+// Approval gate tests: reviewer-policy (tier-profile 단일 출처).
+const { test, makeWorkspace, writeReviewProfile, path, fs, assert, deployPlan, createValidPlan, writePassingReviewReceipt, spawnSync, approvedRunner, sha256, writeGateConfig } = require("./approval-plan-fixtures.cjs");
 
-test("unapproved temporary reviewer selection uses the default", (t) => {
- const {root} = makeWorkspace(t);
- const configPath = path.join(root, ".claude/deploy/config.json");
- fs.mkdirSync(path.dirname(configPath), {recursive: true});
- fs.writeFileSync(configPath, JSON.stringify({planReview: {reviewer: "codex", until: new Date(Date.now()+60000).toISOString()}}));
- assert.deepEqual(deployPlan.reviewerIdsFor("muse", root), ["argon"]);
- fs.writeFileSync(configPath, "{");
- assert.deepEqual(deployPlan.reviewerIdsFor("muse", root), ["argon"]);
- assert.ok(!deployPlan.formProblems({schema: "deploy-plan/v1", author_model: "codex"}).some(p => p.includes("author_model")));
- assert.ok(deployPlan.formProblems({schema: "deploy-plan/v1", author_model: "gemini"}).some(p => p.includes("author_model")));
+function fixtureModels(root) {
+	return deployPlan.reviewModelsFor(root);
+}
+
+test("unapproved file profile drives the order; old fields and broken files fail closed", (t) => {
+	const { root } = makeWorkspace(t);
+	const configPath = path.join(root, ".claude/deploy/config.json");
+	// 고정 fixture 순서 [muse, argon, codex, claude], 작성자 제외 앞 2명.
+	assert.deepEqual(deployPlan.orderedReviewers("muse", root), ["argon", "codex"]);
+	assert.deepEqual(deployPlan.orderedReviewers("argon", root), ["muse", "codex"]);
+	assert.deepEqual(deployPlan.orderedReviewers("codex", root), ["muse", "argon"]);
+	fs.writeFileSync(configPath, JSON.stringify({ planReview: { reviewer: "codex", until: new Date(Date.now() + 60000).toISOString() } }));
+	assert.throws(() => deployPlan.orderedReviewers("muse", root), /tier-profile/);
+	fs.writeFileSync(configPath, JSON.stringify({ review_models: {} }));
+	assert.throws(() => deployPlan.orderedReviewers("muse", root), /tier-profile/);
+	fs.writeFileSync(configPath, "{");
+	assert.throws(() => deployPlan.orderedReviewers("muse", root), /JSON/);
+	fs.rmSync(configPath);
+	assert.throws(() => deployPlan.orderedReviewers("muse", root), /review_profile/);
+	// 양식은 id 모양만 본다. 의미 대조(프로파일 후보·옛 목록)는 기록 검증과 review 명령이 한다.
+	assert.ok(!deployPlan.formProblems({ schema: "deploy-plan/v1", author_model: "codex" }).some(p => p.includes("author_model")));
+	assert.ok(deployPlan.formProblems({ schema: "deploy-plan/v1", author_model: "gem ini" }).some(p => p.includes("author_model")));
 });
 
-test("codex receipt remains valid after configuration changes", (t) => {
- const { root } = makeWorkspace(t);
- const { planFile, gatesDir } = createValidPlan(root);
- const { planSha } = writePassingReviewReceipt(root, planFile, { reviewer: "codex" });
- const result = deployPlan.reviewProblems(gatesDir, planSha, root);
- assert.equal(result.ok, true, result.problems.join("; "));
- const configPath = path.join(root, ".claude/deploy/config.json");
- fs.mkdirSync(path.dirname(configPath), { recursive: true });
- fs.writeFileSync(configPath, JSON.stringify({ planReview: { reviewer: "argon" } }));
- assert.equal(deployPlan.reviewProblems(gatesDir, planSha, root).ok, true);
+test("profile receipt stays valid until the profile changes", (t) => {
+	const { root } = makeWorkspace(t);
+	const { planFile, gatesDir } = createValidPlan(root);
+	const { planSha } = writePassingReviewReceipt(root, planFile);
+	const file = path.join(gatesDir, deployPlan.REVIEW_FILE);
+	assert.equal(deployPlan.reviewProblems(gatesDir, planSha, root).ok, true);
+	const profilePath = path.join(root, "config", "tier-profile.json");
+	const doc = JSON.parse(fs.readFileSync(profilePath, "utf8"));
+	doc.tiers["4"].candidates.find(c => c.id === "argon").model = "fixture-argon-model-2";
+	fs.writeFileSync(profilePath, JSON.stringify(doc));
+	assert.equal(deployPlan.reviewProblems(gatesDir, planSha, root).ok, false, "resolved-model change invalidates the receipt");
 });
 
 test("same author and unregistered reviewer receipts are rejected", (t) => {
- const { root } = makeWorkspace(t);
- const { planFile, gatesDir } = createValidPlan(root);
- const { planSha } = writePassingReviewReceipt(root, planFile);
- const file = path.join(gatesDir, deployPlan.REVIEW_FILE);
- const record = JSON.parse(fs.readFileSync(file));
- for (const model of [deployPlan.REVIEW_MODELS.muse.model, "unregistered-model"]) {
-  record.reviewers[0].model = model;
-  record.reviewers[0].receipt.model = model;
-  fs.writeFileSync(file, JSON.stringify(record));
-  assert.equal(deployPlan.reviewProblems(gatesDir, planSha, root).ok, false);
- }
+	const { root } = makeWorkspace(t);
+	const { planFile, gatesDir } = createValidPlan(root);
+	const { planSha } = writePassingReviewReceipt(root, planFile);
+	const file = path.join(gatesDir, deployPlan.REVIEW_FILE);
+	const record = JSON.parse(fs.readFileSync(file));
+	const models = fixtureModels(root);
+	for (const model of [models.muse.model, "unregistered-model"]) {
+		record.reviewers[0].model = model;
+		record.reviewers[0].receipt.model = model;
+		fs.writeFileSync(file, JSON.stringify(record));
+		assert.equal(deployPlan.reviewProblems(gatesDir, planSha, root).ok, false, model);
+	}
 });
 
-test("approved reviewer aliases cannot review the author's original model", async (t) => {
- const pin = require("../lib/gate-config-pin.js");
- const {root} = makeWorkspace(t);
- const {planFile, gatesDir} = createValidPlan(root, {author_model: "muse"});
- const cfg = path.join(root, ".claude/deploy/config.json");
- fs.mkdirSync(path.dirname(cfg), {recursive: true});
- const id = "123456789012345678", channel = "234567890123456789", message = "345678901234567890";
- const run = async (models) => {
-  fs.writeFileSync(cfg, JSON.stringify({review_models: models}));
-  const code = pin.approvalCode(pin.snapshotGateConfig(root).hash);
-  return deployPlan.withGateConfig({root, approverId: id, token: "test-only", refs: [{code, channelId: channel, messageId: message}],
-   fetchImpl: async () => ({ok: true, json: async () => ({id: message, channel_id: channel, author: {id}, content: code})})}, () => {
-    const {planSha} = writePassingReviewReceipt(root, planFile, {reviewer: "fable"});
-    const file = path.join(gatesDir, deployPlan.REVIEW_FILE);
-    const receipt = JSON.parse(fs.readFileSync(file));
-    const at = new Date().toISOString();
-    receipt.rotation = true; receipt.skipped = []; receipt.reviewedAt = at;
-    receipt.reviewers[0].id = "fable";
-    receipt.reviewers[0].receipt.started_at = at; receipt.reviewers[0].receipt.ended_at = at;
-    fs.writeFileSync(file, JSON.stringify(receipt));
-    return deployPlan.reviewProblems(gatesDir, planSha, root);
-   });
- };
- const fable = (model) => ({model, effort: "xhigh", runner: "claude"});
- const original = deployPlan.REVIEW_MODELS.muse.model;
- const changedAuthor = {model: "muse-replacement", effort: "xhigh", runner: "muse"};
- const disguised = await run({muse: changedAuthor, fable: fable(original)});
- assert.equal(disguised.ok, false, "changing the muse entry must not allow its original model to review itself");
- assert.ok(disguised.problems.some((p) => p.includes("작성자와 같은 모델이 리뷰함")), disguised.problems.join("; "));
- const omitted = await run({fable: fable(original)});
- assert.equal(omitted.ok, false, "omitting the author entry must not remove the original model check");
- assert.ok(omitted.problems.some((p) => p.includes("작성자와 같은 모델이 리뷰함")), omitted.problems.join("; "));
- await assert.rejects(run({muse: changedAuthor, fable: fable(changedAuthor.model)}), /겹침/, "configured author model cannot be assigned to a second reviewer ID");
- const independent = await run({muse: changedAuthor, fable: fable("claude-fable-5-2")});
- assert.equal(independent.ok, true, independent.problems.join("; "));
+test("an author's family under another id is still self review; unknown authors fail closed", async (t) => {
+	const { root } = makeWorkspace(t);
+	const { planFile, gatesDir } = createValidPlan(root, { author_model: "muse" });
+	const profile = (candidates, review) => ({
+		tiers: { "4": { purpose: "gate review", candidates } },
+		worker_steps: { review: { tier: "4", candidates: review }, verification: { tier: "4", candidate: "muse" } },
+	});
+	const base = () => ([
+		{ id: "muse", cli: "muse", family: "family-muse", model: "muse-replacement", effort: "xhigh" },
+		{ id: "argon", cli: "agy", family: "family-agy", model: "fixture-argon-model", effort: "medium" },
+	]);
+	// 작성자와 같은 family를 다른 id(fable)가 쓰면 차례에서 빠지고, 손 기록은 자기 계열로 막힌다.
+	writeReviewProfile(root, profile([...base(),
+		{ id: "fable", cli: "codex", family: "family-muse", model: "fixture-fable-model", effort: "high" }], ["muse", "fable", "argon"]));
+	assert.deepEqual(deployPlan.orderedReviewers("muse", root), ["argon"]);
+	const { planSha } = writePassingReviewReceipt(root, planFile);
+	assert.equal(deployPlan.reviewProblems(gatesDir, planSha, root).ok, true);
+	const file = path.join(gatesDir, deployPlan.REVIEW_FILE);
+	const forged = JSON.parse(fs.readFileSync(file, "utf8"));
+	forged.reviewers[0].id = "fable";
+	forged.reviewers[0].model = "fixture-fable-model";
+	forged.reviewers[0].receipt.model = "fixture-fable-model";
+	fs.writeFileSync(file, JSON.stringify(forged));
+	const result = deployPlan.reviewProblems(gatesDir, planSha, root);
+	assert.equal(result.ok, false, "same family under another id is self review");
+	assert.ok(result.problems.some((p) => p.includes("작성자와 같은 계열이 리뷰함")), result.problems.join("; "));
+	// 같은 모델을 두 id에 주면 프로파일 해석에서 막힌다(겹침).
+	writeReviewProfile(root, profile([...base(),
+		{ id: "fable", cli: "claude", family: "family-fable", model: "muse-replacement", effort: "xhigh" }], ["muse", "fable"]));
+	assert.throws(() => fixtureModels(root), /겹침/);
+	// 작성자를 프로파일에서 빼면 차례 기록 검증이 막힌다(프로파일 후보가 아님).
+	writeReviewProfile(root, profile(base().filter(c => c.id !== "muse"), ["argon"]));
+	const unknown = deployPlan.reviewProblems(gatesDir, planSha, root);
+	assert.equal(unknown.ok, false, "omitting the author entry must fail closed");
+	assert.ok(unknown.problems.some((p) => p.includes("프로파일 후보")), unknown.problems.join("; "));
 });
 
 test("fake codex reviewer runs through the complete review flow", (t) => {
- const { root, tmp, stateDir } = makeWorkspace(t);
- const { planFile, gatesDir } = createValidPlan(root);
- const init = spawnSync("git", ["init", "-q", root], { encoding: "utf8" });
- assert.equal(init.status, 0, init.stderr);
- const configPath = path.join(root, ".claude/deploy/config.json");
- fs.mkdirSync(path.dirname(configPath), { recursive: true });
- fs.writeFileSync(configPath, JSON.stringify({ planReview: { reviewer: "codex", until: new Date(Date.now() + 60000).toISOString(), reason: "temporary" } }));
- const binDir = path.join(tmp, "bin"), fakeHome = path.join(tmp, "home");
- fs.mkdirSync(binDir); fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
- const bwrap = path.join(binDir, "bwrap"), codex = path.join(binDir, "fake-codex");
- fs.writeFileSync(bwrap, '#!/bin/sh\nwhile [ "$1" != "--" ] && [ "$#" -gt 0 ]; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
- const body = ["판정: PASS", ...deployPlan.CRITERIA.map(([id]) => `${id}: PASS`), "남은 지적: 0"].join("\n");
- fs.writeFileSync(codex, `#!/bin/sh\n[ "$1" = exec ] || exit 19\nfor arg do last="$arg"; done\n[ "$last" = - ] || exit 20\ncat >/dev/null\nprintf 'codex\\n'\ncat <<'REVIEW_EOF'\n${body}\nREVIEW_EOF\nprintf 'tokens used\\n'\n`, { mode: 0o755 });
- const run = spawnSync(process.execPath, [approvedRunner(root, tmp, planFile)], {
-  cwd: root, encoding: "utf8", timeout: 30000,
-  env: { ...process.env, HOME: fakeHome, PATH: `${binDir}${path.delimiter}${process.env.PATH}`, APPROVAL_PLAN_CODEX_BIN: codex, DEPLOY_APPROVAL_STATE_DIR: stateDir },
- });
- assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
- const record = JSON.parse(fs.readFileSync(path.join(gatesDir, deployPlan.REVIEW_FILE), "utf8"));
- assert.equal(record.reviewers[0].model, "gpt-6.1-terra");
- assert.equal(record.reviewers[0].receipt.isolation, "bwrap-ro-bind");
- assert.match(fs.readFileSync(path.join(gatesDir, record.reviewers[0].result), "utf8"), /review-run: .*\n$/);
+	const { root, tmp, stateDir } = makeWorkspace(t);
+	const { planFile, gatesDir } = createValidPlan(root);
+	// codex를 맨 앞에 두는 프로파일로 codex 경로를 탄다.
+	const doc = JSON.parse(fs.readFileSync(path.join(root, "config", "tier-profile.json"), "utf8"));
+	doc.worker_steps.review.candidates = ["codex", "muse", "argon", "claude"];
+	fs.writeFileSync(path.join(root, "config", "tier-profile.json"), JSON.stringify(doc));
+	assert.equal(spawnSync("git", ["init", "-q", root], { encoding: "utf8" }).status, 0);
+	const binDir = path.join(tmp, "bin"), fakeHome = path.join(tmp, "home");
+	fs.mkdirSync(binDir); fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+	const bwrap = path.join(binDir, "bwrap"), codex = path.join(binDir, "fake-codex");
+	fs.writeFileSync(bwrap, '#!/bin/sh\nwhile [ "$1" != "--" ] && [ "$#" -gt 0 ]; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
+	const body = ["판정: PASS", ...deployPlan.CRITERIA.map(([id]) => `${id}: PASS`), "남은 지적: 0"].join("\n");
+	fs.writeFileSync(codex, `#!/bin/sh\n[ "$1" = exec ] || exit 19\nfor arg do last="$arg"; done\n[ "$last" = - ] || exit 20\ncat >/dev/null\nprintf 'codex\\n'\ncat <<'REVIEW_EOF'\n${body}\nREVIEW_EOF\nprintf 'tokens used\\n'\n`, { mode: 0o755 });
+	const run = spawnSync(process.execPath, [approvedRunner(root, tmp, planFile)], {
+		cwd: root, encoding: "utf8", timeout: 30000,
+		env: { ...process.env, HOME: fakeHome, PATH: `${binDir}${path.delimiter}${process.env.PATH}`, APPROVAL_PLAN_CODEX_BIN: codex, DEPLOY_APPROVAL_STATE_DIR: stateDir },
+	});
+	assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+	const record = JSON.parse(fs.readFileSync(path.join(gatesDir, deployPlan.REVIEW_FILE), "utf8"));
+	assert.equal(record.reviewers[0].model, fixtureModels(root).codex.model);
+	assert.equal(record.reviewers[0].receipt.isolation, "bwrap-ro-bind");
+	assert.match(fs.readFileSync(path.join(gatesDir, record.reviewers[0].result), "utf8"), /review-run: .*\n$/);
 });
 
-test("reviewer selection uses only the approved configuration", async (t) => {
- const pin = require("../lib/gate-config-pin.js");
- const {root} = makeWorkspace(t);
- const now = Date.parse("2026-11-10T00:00:00Z");
- const file = path.join(root, ".claude/deploy/config.json");
- fs.mkdirSync(path.dirname(file), {recursive: true});
- const id = "123456789012345678", channel = "234567890123456789", message = "345678901234567890";
- const check = async (planReview) => {
-  fs.writeFileSync(file, JSON.stringify({planReview}));
-  const code = pin.approvalCode(pin.snapshotGateConfig(root).hash);
-  return deployPlan.withGateConfig({root, approverId: id, token: "test-only", refs: [{code, channelId: channel, messageId: message}],
-   fetchImpl: async () => ({ok: true, json: async () => ({id: message, channel_id: channel, author: {id}, content: code})})},
-   () => deployPlan.reviewerIdsFor("muse", root, now));
- };
- assert.deepEqual(deployPlan.reviewerIdsFor("muse", root, now), ["argon"]);
- for (const until of ["2026-11-09T23:59:59Z", "2026-11-10T00:00:00Z", "invalid", "2026-02-30T23:40:00Z", "2025-02-29T00:00:00Z", "2026-13-01T00:00:00Z", "2026-00-10T00:00:00Z", "2026-01-00T00:00:00Z", "2026-11-13", 123]) {
-  assert.deepEqual(await check({reviewer: "codex", until}), ["argon"], String(until));
- }
- for (const reviewer of ["sol", "argon", "CODEX", " codex"]) assert.deepEqual(await check({reviewer, until: "2026-11-13T00:00:00Z"}), ["argon"], reviewer);
- for (const until of ["2026-11-13T23:40:00+09:00", "2026-11-13T23:40:00.123Z"]) assert.deepEqual(await check({reviewer: "codex", until}), ["codex"]);
- fs.writeFileSync(file, "{"); assert.deepEqual(deployPlan.reviewerIdsFor("muse", root, now), ["argon"]);
+test("reviewer selection follows the file profile; the approved profile overrides it", async (t) => {
+	const pin = require("../lib/gate-config-pin.js");
+	const { root } = makeWorkspace(t);
+	const file = path.join(root, ".claude/deploy/config.json");
+	const id = "123456789012345678", channel = "234567890123456789", message = "345678901234567890";
+	const reorder = (first) => {
+		const doc = JSON.parse(fs.readFileSync(path.join(root, "config", "tier-profile.json"), "utf8"));
+		const rest = doc.worker_steps.review.candidates.filter(c => c !== first);
+		doc.worker_steps.review.candidates = [first, ...rest];
+		fs.writeFileSync(path.join(root, "config", "tier-profile.json"), JSON.stringify(doc));
+	};
+	assert.deepEqual(deployPlan.orderedReviewers("muse", root), ["argon", "codex"]);
+	reorder("codex");
+	assert.deepEqual(deployPlan.orderedReviewers("muse", root), ["codex", "argon"]);
+	const code = pin.approvalCode(pin.snapshotGateConfig(root).hash);
+	const run = (fn) => deployPlan.withGateConfig({
+		root, approverId: id, token: "test-only", refs: [{ code, channelId: channel, messageId: message }],
+		fetchImpl: async () => ({ ok: true, json: async () => ({ id: message, channel_id: channel, author: { id }, content: code }) }),
+	}, fn);
+	// 승인 맥락 안에서는 승인된 프로파일이 파일을 덮어쓴다.
+	await run(() => assert.deepEqual(deployPlan.orderedReviewers("muse", root), ["codex", "argon"]));
+	reorder("muse");
+	await run(() => assert.deepEqual(deployPlan.orderedReviewers("muse", root), ["codex", "argon"]), "old approval does not approve changed content");
+	void file;
 });
 
-test("review models use only the Discord-approved configuration", async (t) => {
- const pin = require("../lib/gate-config-pin.js");
- const {root} = makeWorkspace(t);
- const {planFile, gatesDir} = createValidPlan(root);
- const file = path.join(gatesDir, deployPlan.REVIEW_FILE);
- const cfg = path.join(root, ".claude/deploy/config.json");
- fs.mkdirSync(path.dirname(cfg), {recursive: true});
- const set = (models) => fs.writeFileSync(cfg, JSON.stringify({review_models: models}));
- const id = "123456789012345678", channel = "234567890123456789", message = "345678901234567890";
- let calls = 0;
- const options = (code, author = id, extras = {}) => ({root, approverId: id, token: "test-only", refs: [{code, channelId: channel, messageId: message}],
-  fetchImpl: async () => { calls++; return {ok: true, json: async () => ({id: message, channel_id: channel, author: {id: author}, content: `approve ${code}`, timestamp: "2000-01-01T00:00:00.000Z", ...extras})}; }});
- const currentCode = () => pin.approvalCode(pin.snapshotGateConfig(root).hash);
- assert.equal(pin.approvalCode("0".repeat(64)), "CFG-M2Q4VMRQV3", "formula uses standard base32 and the NUL separator");
- const {planSha, manifestSha: defaultManifest} = writePassingReviewReceipt(root, planFile, {reviewer: "argon"});
- const oldReceipt = JSON.parse(fs.readFileSync(file));
- const check = (receipt) => { fs.writeFileSync(file, JSON.stringify(receipt)); return deployPlan.reviewProblems(gatesDir, planSha, root); };
- assert.equal(check(oldReceipt).ok, true);
- const noEffort = structuredClone(oldReceipt); delete noEffort.reviewers[0].receipt.effort;
- assert.equal(check(noEffort).ok, false, "receipt.effort is required even for legacy records");
- set({argon: {model: "luna", effort: "medium", runner: "agy"}, muse: {model: "ember", effort: "medium", runner: "muse"}, codex: {model: "gpt-3.5", effort: "medium", runner: "codex"}});
- assert.deepEqual(deployPlan.reviewModelsFor(root), deployPlan.REVIEW_MODELS, "unapproved weaker models never replace defaults");
- await deployPlan.withGateConfig(options(currentCode(), "456789012345678901"), async () => assert.deepEqual(deployPlan.reviewModelsFor(root), deployPlan.REVIEW_MODELS, "another author cannot approve"));
- await deployPlan.withGateConfig(options(currentCode(), id, {webhook_id: "456789012345678901"}), async () => assert.deepEqual(deployPlan.reviewModelsFor(root), deployPlan.REVIEW_MODELS, "webhook cannot approve"));
- await deployPlan.withGateConfig(options(currentCode(), id, {author: {id, bot: true}}), async () => assert.deepEqual(deployPlan.reviewModelsFor(root), deployPlan.REVIEW_MODELS, "bot cannot approve"));
- set({argon: {model: "fable", effort: "high", runner: "claude"}});
- const approvedCode = currentCode();
- await deployPlan.withGateConfig(options(approvedCode), async () => {
-  assert.deepEqual(deployPlan.reviewModelsFor(root).argon, {model: "fable", effort: "high", runner: "claude"});
-  assert.deepEqual(Object.keys(deployPlan.reviewModelsFor(root)), ["argon"], "approved list does not silently include default reviewers");
-  assert.notEqual(deployPlan.reviewInputManifest(planFile, root), defaultManifest);
-  assert.equal(check(oldReceipt).ok, false, "previous receipt is invalid when the approved configuration changes");
-  writePassingReviewReceipt(root, planFile, {reviewer: "argon"});
-  const fableReceipt = JSON.parse(fs.readFileSync(file));
-  assert.equal(check(fableReceipt).ok, true, "genuine approved Fable receipt accepted");
-  fs.appendFileSync(cfg, " ");
-  assert.deepEqual(deployPlan.reviewModelsFor(root), deployPlan.REVIEW_MODELS, "one byte change revokes the snapshot immediately");
- });
- await deployPlan.withGateConfig(options(approvedCode), async () => assert.deepEqual(deployPlan.reviewModelsFor(root), deployPlan.REVIEW_MODELS, "old approval does not approve changed content"));
- for (const model of ["-flag", "model\nflag"]) {
-  set({argon: {model, effort: "high", runner: "claude"}});
-  await deployPlan.withGateConfig(options(currentCode()), async () => assert.throws(() => deployPlan.reviewModelsFor(root), /model/));
- }
- assert.ok(calls >= 4, "all approval reads use the mock fetch");
+test("approved profile reviewers bind the receipt and the judge verdict to the manifest", async (t) => {
+	const pin = require("../lib/gate-config-pin.js");
+	const { root, tmp, stateDir } = makeWorkspace(t);
+	const { planFile, gatesDir } = createValidPlan(root);
+	const file = path.join(gatesDir, deployPlan.REVIEW_FILE);
+	const cfg = path.join(root, ".claude/deploy/config.json");
+	const setEffort = (effort) => {
+		const doc = JSON.parse(fs.readFileSync(path.join(root, "config", "tier-profile.json"), "utf8"));
+		doc.tiers["4"].candidates.find(c => c.id === "muse").effort = effort;
+		fs.writeFileSync(path.join(root, "config", "tier-profile.json"), JSON.stringify(doc));
+	};
+	const id = "123456789012345678", channel = "234567890123456789", message = "345678901234567890";
+	let calls = 0;
+	const approved = (fn) => {
+		const code = pin.approvalCode(pin.snapshotGateConfig(root).hash);
+		return deployPlan.withGateConfig({
+			root, approverId: id, token: "test-only", refs: [{ code, channelId: channel, messageId: message }],
+			fetchImpl: async () => { calls++; return { ok: true, json: async () => ({ id: message, channel_id: channel, author: { id }, content: `approve ${code}`, timestamp: "2000-01-01T00:00:00.000Z" }) }; },
+		}, fn);
+	};
+	assert.equal(pin.approvalCode("0".repeat(64)), "CFG-M2Q4VMRQV3", "formula uses standard base32 and the NUL separator");
+	setEffort("high");
+	const { planSha, manifestSha: defaultManifest } = writePassingReviewReceipt(root, planFile);
+	const oldReceipt = JSON.parse(fs.readFileSync(file));
+	const check = (receipt) => { fs.writeFileSync(file, JSON.stringify(receipt)); return deployPlan.reviewProblems(gatesDir, planSha, root); };
+	assert.equal(check(oldReceipt).ok, true);
+	const noEffort = structuredClone(oldReceipt); delete noEffort.reviewers[0].receipt.effort;
+	assert.equal(check(noEffort).ok, false, "receipt.effort is required even for legacy records");
+	await approved(async () => {
+		assert.deepEqual(deployPlan.reviewModelsFor(root).muse.effort, "high");
+		assert.equal(deployPlan.reviewInputManifest(planFile, root), defaultManifest, "same file content, same manifest");
+		assert.equal(check(oldReceipt).ok, true);
+		setEffort("xhigh");
+		assert.notEqual(deployPlan.reviewInputManifest(planFile, root), defaultManifest);
+		assert.equal(check(oldReceipt).ok, false, "previous receipt is invalid when the profile changes");
+		writePassingReviewReceipt(root, planFile);
+		const changed = JSON.parse(fs.readFileSync(file));
+		assert.equal(check(changed).ok, true, "genuine new-profile receipt accepted");
+	});
+	setEffort("high");
+	await approved(async () => assert.deepEqual(deployPlan.reviewModelsFor(root).muse.effort, "high"));
+	const binDir = path.join(tmp, "bin"), fakeHome = path.join(tmp, "home"), argvFile = path.join(tmp, "judge-argv.txt");
+	fs.mkdirSync(binDir, { recursive: true }); fs.mkdirSync(fakeHome, { recursive: true });
+	const fakeMuse = path.join(binDir, "fake-muse"), evidence = path.join(tmp, "health.log");
+	fs.writeFileSync(fakeMuse, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argvFile}"\nprintf '근거 요약\\nVERDICT: incident\\n'\n`, { mode: 0o755 });
+	fs.writeFileSync(evidence, "500 Internal Server Error x5\n");
+	const runner = approvedRunner(root, tmp, planFile, ["judge", planFile, "--evidence", evidence, "--executor-session", "exec-sess-1"]);
+	const result = spawnSync(process.execPath, [runner], {
+		cwd: root, encoding: "utf8", timeout: 30000,
+		env: { ...process.env, HOME: fakeHome, XDG_STATE_HOME: path.join(tmp, "xdg-state"), APPROVAL_PLAN_MUSE_BIN: fakeMuse, DEPLOY_APPROVAL_STATE_DIR: stateDir },
+	});
+	assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+	const args = fs.readFileSync(argvFile, "utf8").trim().split("\n");
+	assert.equal(args[args.indexOf("--model") + 1], "fixture-muse-model");
+	assert.equal(args[args.indexOf("--reasoning-effort") + 1], "high");
+	const checkVerdict = () => {
+		const code = pin.approvalCode(pin.snapshotGateConfig(root).hash);
+		return deployPlan.withGateConfig({
+			root, approverId: id, token: "test-only", refs: [{ code, channelId: channel, messageId: message }],
+			fetchImpl: async () => ({ ok: true, json: async () => ({ id: message, channel_id: channel, author: { id }, content: code }) }),
+		}, () => deployPlan.incidentVerdict(gatesDir, planSha, "exec-sess-1", Date.now(), root));
+	};
+	assert.equal((await checkVerdict()).ok, true);
+	setEffort("xhigh");
+	assert.equal((await checkVerdict()).ok, false, "new effort invalidates the old verdict");
+	assert.ok(calls >= 2, "approval reads use the mock fetch");
 });
 
-test("approved Fable review invokes the Claude runner and accepts its receipt", async (t) => {
- const {root, tmp, stateDir} = makeWorkspace(t);
- const {planFile, gatesDir} = createValidPlan(root);
- const cfg = path.join(root, ".claude/deploy/config.json");
- fs.mkdirSync(path.dirname(cfg), {recursive: true});
- fs.writeFileSync(cfg, JSON.stringify({review_models: {fable: {model: "claude-fable-5-2", effort: "high", runner: "claude"}}, planReview: {reviewer: "fable", until: "2099-01-01T00:00:00Z"}}));
- assert.equal(spawnSync("git", ["init", "-q", root], {encoding: "utf8"}).status, 0);
- const binDir = path.join(tmp, "bin"), fakeHome = path.join(tmp, "home"), argvFile = path.join(tmp, "claude-argv.txt"), envFile = path.join(tmp, "claude-env.txt");
- fs.mkdirSync(binDir, {recursive: true}); fs.mkdirSync(fakeHome, {recursive: true});
- fs.writeFileSync(path.join(binDir, "bwrap"), '#!/bin/sh\nwhile [ "$1" != "--" ] && [ "$#" -gt 0 ]; do shift; done\nshift\nexec "$@"\n', {mode: 0o755});
- const body = ["판정: PASS", ...deployPlan.CRITERIA.map(([id]) => `${id}: PASS`), "참고 지적: 0", "남은 지적: 0"].join("\n");
- const fakeClaude = path.join(binDir, "fake-claude");
- fs.writeFileSync(fakeClaude, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argvFile}"\nif [ "\${CLAUDE_CODE_EFFORT_LEVEL+x}" = x ]; then printf present > "${envFile}"; else printf absent > "${envFile}"; fi\ncat >/dev/null\ncat <<'REVIEW_EOF'\n${body}\nREVIEW_EOF\n`, {mode: 0o755});
- const cli = path.join(root, ".agents/scripts/approval-plan.mjs");
- const runner = path.join(tmp, "run-approved.mjs");
- fs.writeFileSync(runner, `import {runApprovedApprovalPlan} from ${JSON.stringify(require("node:url").pathToFileURL(cli).href)};
+test("approved fable review invokes the Claude runner and accepts its receipt", async (t) => {
+	const { root, tmp, stateDir } = makeWorkspace(t);
+	const { planFile, gatesDir } = createValidPlan(root);
+	writeReviewProfile(root, {
+		tiers: {
+			"4": {
+				purpose: "gate review",
+				candidates: [
+					{ id: "fable", cli: "claude", family: "family-fable", model: "fixture-fable-model", effort: "high" },
+					{ id: "muse", cli: "muse", family: "family-muse", model: "fixture-muse-model", effort: "xhigh" },
+					{ id: "argon", cli: "agy", family: "family-agy", model: "fixture-argon-model", effort: "medium" },
+				],
+			},
+		},
+		worker_steps: {
+			review: { tier: "4", candidates: ["fable", "muse", "argon"] },
+			verification: { tier: "4", candidate: "muse" },
+		},
+	});
+	assert.equal(spawnSync("git", ["init", "-q", root], { encoding: "utf8" }).status, 0);
+	const binDir = path.join(tmp, "bin"), fakeHome = path.join(tmp, "home"), argvFile = path.join(tmp, "claude-argv.txt"), envFile = path.join(tmp, "claude-env.txt");
+	fs.mkdirSync(binDir, { recursive: true }); fs.mkdirSync(fakeHome, { recursive: true });
+	fs.writeFileSync(path.join(binDir, "bwrap"), '#!/bin/sh\nwhile [ "$1" != "--" ] && [ "$#" -gt 0 ]; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
+	const body = ["판정: PASS", ...deployPlan.CRITERIA.map(([id]) => `${id}: PASS`), "참고 지적: 0", "남은 지적: 0"].join("\n");
+	const fakeClaude = path.join(binDir, "fake-claude");
+	fs.writeFileSync(fakeClaude, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argvFile}"\nif [ "\${CLAUDE_CODE_EFFORT_LEVEL+x}" = x ]; then printf present > "${envFile}"; else printf absent > "${envFile}"; fi\ncat >/dev/null\ncat <<'REVIEW_EOF'\n${body}\nREVIEW_EOF\n`, { mode: 0o755 });
+	const cli = path.join(root, ".agents/scripts/approval-plan.mjs");
+	const runner = path.join(tmp, "run-approved.mjs");
+	const pin = require("../lib/gate-config-pin.js");
+	fs.writeFileSync(runner, `import {runApprovedApprovalPlan} from ${JSON.stringify(require("node:url").pathToFileURL(cli).href)};
 ` +
-  `const {createRequire} = await import('node:module'); const req = createRequire(import.meta.url);
+		`const {createRequire} = await import('node:module'); const req = createRequire(import.meta.url);
 ` +
-  `const pin = req(${JSON.stringify(path.join(root, ".claude/hooks/lib/gate-config-pin.js"))});
+		`const pin = req(${JSON.stringify(path.join(root, ".claude/hooks/lib/gate-config-pin.js"))});
 ` +
-  `const root = ${JSON.stringify(root)}, plan = ${JSON.stringify(planFile)};
+		`const root = ${JSON.stringify(root)}, plan = ${JSON.stringify(planFile)};
 ` +
-  `const id='123456789012345678', channel='234567890123456789', message='345678901234567890';
+		`const id='123456789012345678', channel='234567890123456789', message='345678901234567890';
 ` +
-  `const code=pin.approvalCode(pin.snapshotGateConfig(root).hash);
+		`const code=pin.approvalCode(pin.snapshotGateConfig(root).hash);
 ` +
-  `await runApprovedApprovalPlan({root, approverId:id, token:'test-only', refs:[{code,channelId:channel,messageId:message}], fetchImpl:async()=>({ok:true,json:async()=>({id:message,channel_id:channel,author:{id},content:code})})}, ['review',plan,'--author','muse']);
+		`await runApprovedApprovalPlan({root, approverId:id, token:'test-only', refs:[{code,channelId:channel,messageId:message}], fetchImpl:async()=>({ok:true,json:async()=>({id:message,channel_id:channel,author:{id},content:code})})}, ['review',plan,'--author','muse']);
 `);
- const result = spawnSync(process.execPath, [runner], {cwd: root, encoding: "utf8", timeout: 30000,
-  env: {...process.env, HOME: fakeHome, XDG_STATE_HOME: path.join(tmp, "xdg-state"), PATH: `${binDir}${path.delimiter}${process.env.PATH}`, APPROVAL_PLAN_CLAUDE_BIN: fakeClaude, CLAUDE_CODE_EFFORT_LEVEL: "low", DEPLOY_APPROVAL_STATE_DIR: stateDir}});
- assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
- assert.deepEqual(fs.readFileSync(argvFile, "utf8").split("\n"), ["-p", "--model", "claude-fable-5-2", "--effort", "high", "--setting-sources", "", ""]);
- assert.equal(fs.readFileSync(envFile, "utf8"), "absent");
- const receipt = JSON.parse(fs.readFileSync(path.join(gatesDir, deployPlan.REVIEW_FILE)));
- assert.equal(receipt.reviewers[0].id, "fable");
- assert.equal(receipt.reviewers[0].receipt.effort, "high");
+	const result = spawnSync(process.execPath, [runner], {
+		cwd: root, encoding: "utf8", timeout: 30000,
+		env: { ...process.env, HOME: fakeHome, XDG_STATE_HOME: path.join(tmp, "xdg-state"), PATH: `${binDir}${path.delimiter}${process.env.PATH}`, APPROVAL_PLAN_CLAUDE_BIN: fakeClaude, CLAUDE_CODE_EFFORT_LEVEL: "low", DEPLOY_APPROVAL_STATE_DIR: stateDir },
+	});
+	assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+	assert.deepEqual(fs.readFileSync(argvFile, "utf8").split("\n"), ["-p", "--model", "fixture-fable-model", "--effort", "high", "--setting-sources", "", ""]);
+	assert.equal(fs.readFileSync(envFile, "utf8"), "absent");
+	const receipt = JSON.parse(fs.readFileSync(path.join(gatesDir, deployPlan.REVIEW_FILE)));
+	assert.equal(receipt.reviewers[0].id, "fable");
+	assert.equal(receipt.reviewers[0].receipt.effort, "high");
 });
 
-test("approved judge settings bind the incident verdict to the manifest", async (t) => {
- const pin = require("../lib/gate-config-pin.js");
- const {root, tmp, stateDir} = makeWorkspace(t);
- const {planFile, gatesDir} = createValidPlan(root);
- const cfg = path.join(root, ".claude/deploy/config.json");
- fs.mkdirSync(path.dirname(cfg), {recursive: true});
- const set = (effort) => fs.writeFileSync(cfg, JSON.stringify({review_models: {muse: {model: "muse-spark-2.0", effort, runner: "muse"}}}));
- set("high");
- const binDir = path.join(tmp, "bin"), fakeHome = path.join(tmp, "home"), argvFile = path.join(tmp, "judge-argv.txt");
- fs.mkdirSync(binDir, {recursive: true}); fs.mkdirSync(fakeHome, {recursive: true});
- const fakeMuse = path.join(binDir, "fake-muse"), evidence = path.join(tmp, "health.log");
- fs.writeFileSync(fakeMuse, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argvFile}"\nprintf '근거 요약\\nVERDICT: incident\\n'\n`, {mode: 0o755});
- fs.writeFileSync(evidence, "500 Internal Server Error x5\n");
- const runner = approvedRunner(root, tmp, planFile, ["judge", planFile, "--evidence", evidence, "--executor-session", "exec-sess-1"]);
- const result = spawnSync(process.execPath, [runner], {cwd: root, encoding: "utf8", timeout: 30000,
-  env: {...process.env, HOME: fakeHome, XDG_STATE_HOME: path.join(tmp, "xdg-state"), APPROVAL_PLAN_MUSE_BIN: fakeMuse, DEPLOY_APPROVAL_STATE_DIR: stateDir}});
- assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
- const args = fs.readFileSync(argvFile, "utf8").trim().split("\n");
- assert.equal(args[args.indexOf("--model") + 1], "muse-spark-2.0");
- assert.equal(args[args.indexOf("--reasoning-effort") + 1], "high");
- const planSha = sha256(fs.readFileSync(planFile));
- const id = "123456789012345678", channel = "234567890123456789", message = "345678901234567890";
- const check = () => {
-  const code = pin.approvalCode(pin.snapshotGateConfig(root).hash);
-  return deployPlan.withGateConfig({root, approverId: id, token: "test-only", refs: [{code, channelId: channel, messageId: message}],
-   fetchImpl: async () => ({ok: true, json: async () => ({id: message, channel_id: channel, author: {id}, content: code})})},
-   () => deployPlan.incidentVerdict(gatesDir, planSha, "exec-sess-1", Date.now(), root));
- };
- assert.equal((await check()).ok, true);
- set("xhigh");
- assert.equal((await check()).ok, false, "newly approved effort invalidates the old verdict");
-});
-
-test("old fallback receipt cannot survive an approved reviewer change", async (t) => {
- const pin = require("../lib/gate-config-pin.js");
- const {root} = makeWorkspace(t);
- const {planFile, gatesDir} = createValidPlan(root);
- const cfg = path.join(root, ".claude/deploy/config.json"), file = path.join(gatesDir, deployPlan.REVIEW_FILE);
- const planSha = sha256(fs.readFileSync(planFile));
- const promptSha = sha256(deployPlan.reviewPrompt(JSON.parse(fs.readFileSync(planFile)), planSha, root));
- const body = ["판정: PASS", ...deployPlan.CRITERIA.map(([id]) => `${id}: PASS`), "참고 지적: 0", "남은 지적: 0", ""].join("\n");
- const text = `${body}review-run: target_sha256=${planSha} prompt_sha256=${promptSha} stdout_sha256=${sha256(body)}\n`;
- fs.writeFileSync(path.join(gatesDir, "codex-fallback.md"), text);
- const now = new Date().toISOString();
- const oldManifest = deployPlan.reviewInputManifest(planFile, root);
- const receipt = {plan_sha256: planSha, plan: path.relative(root, planFile), author_model: "muse", prompt_sha256: promptSha,
-  rotation: true, skipped: [{id: "argon", reason: "limit", exit_code: 1, ended_at: now}], reviewedAt: now,
-  reviewers: [{id: "codex", model: "gpt-6.1-terra", effort: "high", result: "codex-fallback.md", result_sha256: sha256(text), target_sha256: planSha,
-   receipt: {model: "gpt-6.1-terra", effort: "high", started_at: now, ended_at: now, exit_code: 0, prompt_sha256: promptSha, stdout_sha256: sha256(body), input_manifest_sha256: oldManifest}}]};
- fs.writeFileSync(file, JSON.stringify(receipt));
- assert.equal(deployPlan.reviewProblems(gatesDir, planSha, root).ok, true, "fallback receipt passes before change");
- fs.mkdirSync(path.dirname(cfg), {recursive: true});
- fs.writeFileSync(cfg, JSON.stringify({review_models: {argon: {model: "fable", effort: "high", runner: "claude"}}}));
- const code = pin.approvalCode(pin.snapshotGateConfig(root).hash);
- const id = "123456789012345678", channel = "234567890123456789", message = "345678901234567890";
- await deployPlan.withGateConfig({root, approverId: id, token: "test-only", refs: [{code, channelId: channel, messageId: message}],
-  fetchImpl: async () => ({ok: true, json: async () => ({id: message, channel_id: channel, author: {id}, content: code})})}, async () => {
-   assert.notEqual(deployPlan.reviewInputManifest(planFile, root), oldManifest);
-   const result = deployPlan.reviewProblems(gatesDir, planSha, root);
-   assert.equal(result.ok, false, "old fallback receipt rejected after approval");
-   assert.ok(result.problems.some((p) => p.includes("input manifest")), result.problems.join("; "));
-  });
+test("old fallback receipt cannot survive a profile reviewer change", async (t) => {
+	const pin = require("../lib/gate-config-pin.js");
+	const { root } = makeWorkspace(t);
+	const { planFile, gatesDir } = createValidPlan(root);
+	const cfg = path.join(root, ".claude/deploy/config.json"), file = path.join(gatesDir, deployPlan.REVIEW_FILE);
+	const planSha = sha256(fs.readFileSync(planFile));
+	const promptSha = sha256(deployPlan.reviewPrompt(JSON.parse(fs.readFileSync(planFile)), planSha, root));
+	const body = ["판정: PASS", ...deployPlan.CRITERIA.map(([id]) => `${id}: PASS`), "참고 지적: 0", "남은 지적: 0", ""].join("\n");
+	const text = `${body}review-run: target_sha256=${planSha} prompt_sha256=${promptSha} stdout_sha256=${sha256(body)}\n`;
+	fs.writeFileSync(path.join(gatesDir, "codex-fallback.md"), text);
+	const now = new Date().toISOString();
+	const models = fixtureModels(root);
+	const oldManifest = deployPlan.reviewInputManifest(planFile, root);
+	const stderrHash = sha256("429 rate limit");
+	const receipt = {
+		plan_sha256: planSha, plan: path.relative(root, planFile), author_model: "muse", prompt_sha256: promptSha,
+		rotation: true, skipped: [{ id: "argon", model: models.argon.model, effort: models.argon.effort, reason: "limit", exit_code: 1, ended_at: now, stderr_sha256: stderrHash }], reviewedAt: now,
+		reviewers: [{
+			id: "codex", model: models.codex.model, effort: models.codex.effort, result: "codex-fallback.md", result_sha256: sha256(text), target_sha256: planSha,
+			receipt: { model: models.codex.model, effort: models.codex.effort, started_at: now, ended_at: now, exit_code: 0, prompt_sha256: promptSha, stdout_sha256: sha256(body), input_manifest_sha256: oldManifest },
+		}],
+	};
+	fs.writeFileSync(file, JSON.stringify(receipt));
+	assert.equal(deployPlan.reviewProblems(gatesDir, planSha, root).ok, true, "fallback receipt passes before change");
+	const doc = JSON.parse(fs.readFileSync(path.join(root, "config", "tier-profile.json"), "utf8"));
+	doc.tiers["4"].candidates.find(c => c.id === "argon").model = "fixture-argon-model-2";
+	fs.writeFileSync(path.join(root, "config", "tier-profile.json"), JSON.stringify(doc));
+	const code = pin.approvalCode(pin.snapshotGateConfig(root).hash);
+	const id = "123456789012345678", channel = "234567890123456789", message = "345678901234567890";
+	await deployPlan.withGateConfig({
+		root, approverId: id, token: "test-only", refs: [{ code, channelId: channel, messageId: message }],
+		fetchImpl: async () => ({ ok: true, json: async () => ({ id: message, channel_id: channel, author: { id }, content: code }) }),
+	}, async () => {
+		assert.notEqual(deployPlan.reviewInputManifest(planFile, root), oldManifest);
+		const result = deployPlan.reviewProblems(gatesDir, planSha, root);
+		assert.equal(result.ok, false, "old fallback receipt rejected after profile change");
+		assert.ok(result.problems.some((p) => p.includes("input manifest")), result.problems.join("; "));
+	});
+	void cfg;
 });
 
 test("review gate enforces reviewer identity, count and effort", (t) => {
- const {root} = makeWorkspace(t);
- const {planFile, gatesDir} = createValidPlan(root);
- const file = path.join(gatesDir, deployPlan.REVIEW_FILE);
- for (const reviewer of ["argon", "codex"]) {
-  const {planSha} = writePassingReviewReceipt(root, planFile, {reviewer});
-  const valid = JSON.parse(fs.readFileSync(file));
-  const check = (record, expected, label) => { fs.writeFileSync(file, JSON.stringify(record)); const result = deployPlan.reviewProblems(gatesDir, planSha, root); assert.equal(result.ok, expected, `${label}: ${result.problems.join('; ')}`); };
-  check(valid, true, reviewer);
-  for (const [label, change] of [
-   ["zero", r => {r.reviewers=[];}],
-   ["two", r => {r.reviewers.push(structuredClone(r.reviewers[0]));}],
-   ["muse", r => {r.reviewers[0].model=deployPlan.REVIEW_MODELS.muse.model; r.reviewers[0].receipt.model=r.reviewers[0].model;}],
-   ["sol", r => {r.reviewers[0].model=deployPlan.REVIEW_MODELS.sol.model; r.reviewers[0].receipt.model=r.reviewers[0].model;}],
-   ["id mismatch", r => {r.reviewers[0].id=reviewer === "argon" ? "codex" : "argon";}],
-   ["effort", r => {r.reviewers[0].effort="wrong";}],
-  ]) { const rec=structuredClone(valid); change(rec); check(rec, false, `${reviewer} ${label}`); }
- }
+	const { root } = makeWorkspace(t);
+	const { planFile, gatesDir } = createValidPlan(root);
+	const file = path.join(gatesDir, deployPlan.REVIEW_FILE);
+	const models = fixtureModels(root);
+	for (const reviewer of ["argon", "codex"]) {
+		const { planSha } = writePassingReviewReceipt(root, planFile, reviewer === "argon" ? { reviewer } : { reviewer, skipped: ["argon"] });
+		const valid = JSON.parse(fs.readFileSync(file));
+		const check = (record, expected, label) => { fs.writeFileSync(file, JSON.stringify(record)); const result = deployPlan.reviewProblems(gatesDir, planSha, root); assert.equal(result.ok, expected, `${label}: ${result.problems.join('; ')}`); };
+		check(valid, true, reviewer);
+		const other = reviewer === "argon" ? "codex" : "argon";
+		for (const [label, change] of [
+			["zero", r => { r.reviewers = []; }],
+			["two", r => { r.reviewers.push(structuredClone(r.reviewers[0])); }],
+			["model", r => { r.reviewers[0].model = models.muse.model; r.reviewers[0].receipt.model = r.reviewers[0].model; }],
+			["legacy", r => { r.reviewers[0].model = deployPlan.LEGACY_REVIEWERS.argon.model; r.reviewers[0].receipt.model = r.reviewers[0].model; }],
+			["id mismatch", r => { r.reviewers[0].id = other; }],
+			["effort", r => { r.reviewers[0].effort = "wrong"; }],
+		]) { const rec = structuredClone(valid); change(rec); check(rec, false, `${reviewer} ${label}`); }
+	}
 });
 
 test("legacy authors still require their two distinct reviewers", (t) => {
- for (const author of ["sol", "argon"]) {
-  const {root} = makeWorkspace(t);
-  const {planFile, gatesDir} = createValidPlan(root, {author_model:author});
-  const file = path.join(gatesDir, deployPlan.REVIEW_FILE);
-  const ids = deployPlan.reviewerIdsFor(author, root);
-  const entries = [];
-  let planSha;
-  for (const reviewer of ids) {
-   ({planSha} = writePassingReviewReceipt(root, planFile, {reviewer, bodyMarker:` ${reviewer}`}));
-   entries.push(JSON.parse(fs.readFileSync(file)).reviewers[0]);
-  }
-  const record = JSON.parse(fs.readFileSync(file)); record.reviewers=entries;
-  fs.writeFileSync(file, JSON.stringify(record));
-  let result = deployPlan.reviewProblems(gatesDir, planSha, root);
-  assert.equal(result.ok, true, `${author}: ${result.problems.join('; ')}`);
-  record.reviewers.pop(); fs.writeFileSync(file, JSON.stringify(record));
-  result = deployPlan.reviewProblems(gatesDir, planSha, root);
-  assert.equal(result.ok, false, author);
- }
+	const backdatePlan = (planFile, at) => {
+		const plan = JSON.parse(fs.readFileSync(planFile, "utf8"));
+		plan.createdAt = new Date(at).toISOString();
+		fs.writeFileSync(planFile, JSON.stringify(plan, null, 2));
+	};
+	for (const author of ["sol", "argon"]) {
+		const { root } = makeWorkspace(t);
+		const { planFile, gatesDir } = createValidPlan(root, { author_model: author });
+		const file = path.join(gatesDir, deployPlan.REVIEW_FILE);
+		const ids = deployPlan.legacyReviewerIdsFor(author, root);
+		assert.deepEqual(ids, author === "sol" ? ["muse", "argon"] : ["sol", "muse"]);
+		// 옛 계획으로 되돌려야 옛 고정본 경로로 읽힌다.
+		const legacyAt = Date.parse(deployPlan.LEGACY_REVIEW_CUTOFF) - 120_000;
+		backdatePlan(planFile, legacyAt - 60_000);
+		const entries = [];
+		let planSha;
+		for (const reviewer of ids) {
+			({ planSha } = writePassingReviewReceipt(root, planFile, { reviewer, legacy: true, bodyMarker: ` ${reviewer}` }));
+			entries.push(JSON.parse(fs.readFileSync(file)).reviewers[0]);
+		}
+		const record = JSON.parse(fs.readFileSync(file)); record.reviewers = entries;
+		fs.writeFileSync(file, JSON.stringify(record));
+		let result = deployPlan.reviewProblems(gatesDir, planSha, root);
+		assert.equal(result.ok, true, `${author}: ${result.problems.join('; ')}`);
+		record.reviewers.pop(); fs.writeFileSync(file, JSON.stringify(record));
+		result = deployPlan.reviewProblems(gatesDir, planSha, root);
+		assert.equal(result.ok, false, author);
+		// 새 날짜 계획의 옛 모양 기록은 막힌다.
+		const { root: root2 } = makeWorkspace(t);
+		const fresh = createValidPlan(root2, { author_model: author });
+		writePassingReviewReceipt(root2, fresh.planFile, { reviewer: ids[0], legacy: true });
+		const freshResult = deployPlan.reviewProblems(fresh.gatesDir, sha256(fs.readFileSync(fresh.planFile)), root2);
+		assert.equal(freshResult.ok, false, `${author} new plan with legacy receipt`);
+	}
 });
 
 test("codex reviewer refuses to run without bwrap outside recovery mode", (t) => {
- const {root, tmp, stateDir} = makeWorkspace(t);
- const {planFile} = createValidPlan(root);
- assert.equal(spawnSync("git", ["init", "-q", root]).status, 0);
- const configPath = path.join(root, ".claude/deploy/config.json");
- fs.mkdirSync(path.dirname(configPath), {recursive:true});
- fs.writeFileSync(configPath, JSON.stringify({planReview:{reviewer:"codex", until:new Date(Date.now()+60000).toISOString()}}));
- const binDir=path.join(tmp,"bin"), fakeHome=path.join(tmp,"home"), marker=path.join(tmp,"ran"), codex=path.join(binDir,"fake-codex");
- fs.mkdirSync(binDir); fs.mkdirSync(fakeHome);
- fs.symlinkSync(process.platform === "win32" ? "git.exe" : "/usr/bin/git", path.join(binDir,"git"));
- fs.writeFileSync(codex, `#!/bin/sh\n : > "${marker}"\nexit 0\n`, {mode:0o755});
- const run=spawnSync(process.execPath,[approvedRunner(root, tmp, planFile)], {cwd:root, encoding:"utf8", timeout:30000, env:{...process.env, HOME:fakeHome, PATH:binDir, APPROVAL_PLAN_CODEX_BIN:codex, DEPLOY_APPROVAL_STATE_DIR:stateDir}});
- assert.notEqual(run.status, 0, `${run.stdout}\n${run.stderr}`);
- assert.match(`${run.stdout}\n${run.stderr}`, /sandbox-prepare/);
- assert.equal(fs.existsSync(marker), false);
+	const { root, tmp, stateDir } = makeWorkspace(t);
+	const { planFile } = createValidPlan(root);
+	const doc = JSON.parse(fs.readFileSync(path.join(root, "config", "tier-profile.json"), "utf8"));
+	doc.worker_steps.review.candidates = ["codex", "muse", "argon", "claude"];
+	fs.writeFileSync(path.join(root, "config", "tier-profile.json"), JSON.stringify(doc));
+	assert.equal(spawnSync("git", ["init", "-q", root]).status, 0);
+	const binDir = path.join(tmp, "bin"), fakeHome = path.join(tmp, "home"), marker = path.join(tmp, "ran"), codex = path.join(binDir, "fake-codex");
+	fs.mkdirSync(binDir); fs.mkdirSync(fakeHome);
+	fs.symlinkSync(process.platform === "win32" ? "git.exe" : "/usr/bin/git", path.join(binDir, "git"));
+	fs.writeFileSync(codex, `#!/bin/sh\n : > "${marker}"\nexit 0\n`, { mode: 0o755 });
+	const run = spawnSync(process.execPath, [approvedRunner(root, tmp, planFile)], { cwd: root, encoding: "utf8", timeout: 30000, env: { ...process.env, HOME: fakeHome, PATH: binDir, APPROVAL_PLAN_CODEX_BIN: codex, DEPLOY_APPROVAL_STATE_DIR: stateDir } });
+	assert.notEqual(run.status, 0, `${run.stdout}\n${run.stderr}`);
+	assert.match(`${run.stdout}\n${run.stderr}`, /sandbox-prepare/);
+	assert.equal(fs.existsSync(marker), false);
 });
 
 test("위험 수용: security FAIL 하나만, 결정 글·같은 값·끝나는 날이 맞을 때만 리뷰 관문을 지남", (t) => {
@@ -360,4 +409,44 @@ test("위험 수용: security FAIL 하나만, 결정 글·같은 값·끝나는 
 		const review = deployPlan.reviewProblems(gatesDir, planSha, root);
 		assert.equal(review.ok, c.pass, `${c.desc}: ${review.problems.join(" / ")}`);
 	}
+});
+
+test("리뷰어 선택 코드에 이름·모델 상수가 없음(옛 고정본·이전 안내 제외)", () => {
+	const libDir = path.join(__dirname, "..", "lib");
+	const scriptsDir = path.join(__dirname, "..", "..", "..", ".agents", "scripts");
+	const offenders = [];
+	const walk = (dir) => {
+		for (const name of fs.readdirSync(dir)) {
+			const full = path.join(dir, name);
+			const st = fs.statSync(full);
+			if (st.isDirectory()) { walk(full); continue; }
+			if (!/\.(js|cjs|mjs|json)$/.test(name)) continue;
+			if (name === "deploy-plan-legacy-reviewers.json") continue; // 옛 영수증 읽기 전용 고정본
+			const lines = fs.readFileSync(full, "utf8").split("\n");
+			lines.forEach((line, i) => {
+				const code = line.trim();
+				if (!code || code.startsWith("//") || code.startsWith("*")) return; // 설명 주석 제외
+				if (/옮겼습니다/.test(line)) return; // 옛 칸 제거 이전 안내
+				if (/\b(REVIEW_MODELS|AUTHOR_MODELS|AUTHOR_IDS|DEFAULT_RUNNERS|ROTATION)\b/.test(line)) offenders.push(`${full}:${i + 1}: ${code}`);
+				if (/gpt-\d|gemini-[a-z]|muse-spark/i.test(line)) offenders.push(`${full}:${i + 1}: ${code}`);
+			});
+		}
+	};
+	walk(libDir);
+	walk(scriptsDir);
+	assert.deepEqual(offenders, []);
+});
+
+test("tier-profile 예시의 review·verification 칸 모양이 실제로 풀린다", () => {
+	const doc = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "..", "config", "tier-profile.example.json"), "utf8"));
+	// 자리표시자만 실제 값으로 채우면(공개 저장소라 예시에는 값을 넣지 않음) 풀려야 한다.
+	const filled = JSON.parse(JSON.stringify(doc)
+		.replace(/<CLI_1>/g, "muse").replace(/<CLI_2>/g, "agy")
+		.replace(/<FAMILY_1>/g, "f1").replace(/<FAMILY_2>/g, "f2")
+		.replace(/<TIER2_MODEL_1>/g, "m2").replace(/<TIER2_MODEL_2>/g, "m2b").replace(/<TIER4_MODEL_1>/g, "m4")
+		.replace(/<EFFORT>/g, "high"));
+	const reviewers = deployPlan.reviewersFromProfileDoc(filled, "example");
+	assert.deepEqual(Object.keys(reviewers), ["reviewer"]);
+	const verdict = deployPlan.verificationFromProfileDoc(filled, "example");
+	assert.equal(verdict.runner, "muse");
 });

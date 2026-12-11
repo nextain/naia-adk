@@ -29,8 +29,21 @@ function registeredReviewFixture(t, author = "argon") {
 		const site = path.join(tmp, id);
 		const directory = path.join(site, ".claude", "deploy");
 		fs.mkdirSync(directory, { recursive: true });
-		fs.writeFileSync(path.join(directory, "config.json"), JSON.stringify({
-			review_models: { muse: { model: `fixture-${id === "replacement" ? "secondary" : id}`, runner: "muse", effort: "high" } },
+		// 사이트 승인 설정은 review_profile 한 칸만 둔다. 리뷰어 모델은 사이트의
+		// tier-profile 에서만 읽는다(단일 출처). 새 리뷰의 작성자는 프로파일 후보여야
+		// 하므로 사이트가 받는 작성자도 후보에 둔다(실제 리뷰는 차례 첫 후보 muse 가 맡음).
+		const siteModel = `fixture-${id === "replacement" ? "secondary" : id}`;
+		const runnerFor = (candidate) => candidate === "argon" ? "agy" : candidate;
+		const siteCandidates = ["muse", "argon", "codex", "claude"].map((candidate) => ({
+			id: candidate, cli: runnerFor(candidate),
+			model: candidate === "muse" ? siteModel : `${siteModel}-${candidate}`, effort: "high",
+		}));
+		fs.writeFileSync(path.join(directory, "config.json"), JSON.stringify({ review_profile: "config/tier-profile.json" }));
+		fs.mkdirSync(path.join(site, "config"), { recursive: true });
+		fs.writeFileSync(path.join(site, "config", "tier-profile.json"), JSON.stringify({
+			schema: "tier-profile/v1",
+			tiers: { 4: { purpose: "gate review", candidates: siteCandidates } },
+			worker_steps: { review: { tier: "4", candidates: ["muse", "argon", "codex", "claude"] }, verification: { tier: "4", candidate: "muse" } },
 		}));
 		writeGateConfig(site, { readOnlyScripts: id === "primary" ? [everySite, primaryOnly] : [everySite] });
 		gitRun(site, ["init", "-q"]);
@@ -137,7 +150,7 @@ test("registered gates independently review one plan through review, check, repo
 });
 
 test("explicit strict review registrations use code-fixed independent reviews and grant no read-only exceptions", t => {
-	const { tmp, planFile, gatesDir, ids, run, review } = registeredReviewFixture(t, "codex");
+	const { tmp, root, planFile, gatesDir, ids, run, review } = registeredReviewFixture(t, "codex");
 	const seconds = path.join(tmp, "secondary", ".claude", "deploy", "config.json");
 	fs.renameSync(seconds, seconds + ".unused");
 	const mixed = { FIXTURE_STRICT: "secondary" }, both = { FIXTURE_STRICT: "both" };
@@ -152,7 +165,8 @@ test("explicit strict review registrations use code-fixed independent reviews an
 	assert.equal(prompts.match(/Review policy: strict-defaults/g).length, 1);
 	succeeds(review, mixed);
 	assert.equal(receipt("primary").reviewers[0].model, "fixture-primary");
-	assert.equal(receipt("secondary").reviewers[0].model, deployPlan.REVIEW_MODELS.muse.model);
+	// 엄격(strict) secondary 는 사이트 설정이 아니라 계획서 뿌리의 tier-profile 에서 리뷰어를 읽는다.
+	assert.equal(receipt("secondary").reviewers[0].model, deployPlan.reviewModelsFor(root).muse.model);
 	assert.deepEqual(receipt("secondary").read_only_scripts, []);
 	succeeds(["check", planFile], mixed);
 	assert.deepEqual(JSON.parse(succeeds(["fixture-read-only"], mixed)), []);
@@ -160,7 +174,7 @@ test("explicit strict review registrations use code-fixed independent reviews an
 	succeeds(review, both);
 	const records = ids.map(receipt);
 	assert.deepEqual(records.map(row => row.review_profile.policy), ["strict-defaults", "strict-defaults"]);
-	assert.ok(records.every(row => row.reviewers[0].model === deployPlan.REVIEW_MODELS.muse.model && !row.read_only_scripts.length));
+	assert.ok(records.every(row => row.reviewers[0].model === deployPlan.reviewModelsFor(root).muse.model && !row.read_only_scripts.length));
 	assert.notEqual(records[0].prompt_sha256, records[1].prompt_sha256);
 	assert.notEqual(records[0].reviewers[0].receipt.input_manifest_sha256, records[1].reviewers[0].receipt.input_manifest_sha256);
 	succeeds(["check", planFile], both);
