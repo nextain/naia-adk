@@ -2966,6 +2966,9 @@ export function MessengerView({
               // beside) the service worker push for the same message
               // (ax-pwa-notify-collapse-20261211).
               tag: MESSENGER_NOTIFICATION_TAG,
+              // Lets the shared slot dedup the same message arriving via both
+              // paths instead of counting it twice (rv finding 1).
+              messageId: msg.id,
               onClick: () => selectChannel(msg.channel_id, msg.id),
             })
           }

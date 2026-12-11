@@ -239,6 +239,11 @@ export async function showBrowserNotification(params: {
   body: string
   url: string
   tag?: string
+  // Deduplicates against the shared collapse slot: when the showing
+  // notification already carries this message id (same message arriving via
+  // both the SW push and the in-app SSE path), it is replaced WITHOUT
+  // incrementing the 외 N건 count (rv-jina-ax-pwa-notify-collapse finding 1).
+  messageId?: string
   onClick?: () => void
 }): Promise<void> {
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return
@@ -251,24 +256,30 @@ export async function showBrowserNotification(params: {
       const reg = await navigator.serviceWorker.getRegistration("/sw.js")
       if (reg && typeof reg.showNotification === "function") {
         let previousCount = 0
+        let seenSameMessage = false
         try {
           if (typeof reg.getNotifications === "function") {
             const existing = await reg.getNotifications({ tag })
             for (const item of existing) {
-              const prior = (item as { data?: { count?: unknown } })?.data?.count
+              const priorData = (item as { data?: { count?: unknown; message_id?: unknown } })?.data
+              const prior = priorData?.count
               previousCount += Number.isInteger(prior) && (prior as number) > 0 ? (prior as number) : 1
+              if (params.messageId && priorData?.message_id === params.messageId) {
+                seenSameMessage = true
+              }
             }
           }
         } catch {
           // A failed count lookup must not drop the newest message.
         }
-        const count = previousCount + 1
+        // No previous notification implies seenSameMessage is false, so count >= 1.
+        const count = seenSameMessage ? previousCount : previousCount + 1
         await reg.showNotification(params.title, {
-          body: formatCollapsedMessengerBody(params.body, previousCount),
+          body: formatCollapsedMessengerBody(params.body, count - 1),
           icon: "/icons/icon-192.png",
           tag,
           renotify: true,
-          data: { url: params.url, count },
+          data: { url: params.url, message_id: params.messageId, count },
         })
         return
       }
