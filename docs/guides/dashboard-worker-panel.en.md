@@ -14,8 +14,8 @@ summary while collapsed.
   per-role live workers (unit, description, elapsed, CPU, memory).
   Roles with no workers show a single `No running workers.` line.
 - `N/24` counts services actually running under systemd; the `Issue slots`
-  line below merges dev→review→queue of one chain into one slot, so the two
-  numbers can differ.
+  line below merges dev→review→queue of one chain into one slot
+  (`publication.active_subagents`), so the two numbers can differ.
 
 ## Data flow
 
@@ -27,20 +27,40 @@ summary while collapsed.
 3. The portal `/api/portal/ledger` passes them through and `WorkerPanel.tsx`
    renders them. Warning levels come only from the server-provided values.
 
-## Config (single config: top-level `dashboard_panel` in `ledger-sources.json`)
+## Config (single config: top-level `dashboard_panel` in `ledger-sources.json`) — example below
 
-No new config file. Missing keys render as `–`/empty lists, never an error.
+No new config file. A missing key skips that collection, and the cell shows
+`–`/an empty list/`null` + `reason` (never a fake 0). There are no hardcoded
+default commands, periods, or timeouts in the code.
 
 - `host_mounts`: disk mounts to watch, e.g. `["/", "/home"]`.
-- `subscription_cache_sec`: TTL (seconds) for the usage-command result, so a
-  slow command never blocks the projection cycle.
-- `usage_command`: plan-usage command, default `["muse", "usage"]`
-  (reads `Window: N%` / `Weekly: N%`).
+  Missing means an empty disk list.
+- `systemctl_timeout_sec`: timeout (seconds) for the batched systemd query.
+  Missing means no per-unit detail (start time, CPU, memory) is collected;
+  units still show by ledger title or name.
+- `usage_command` + `subscription_cache_sec` + `usage_timeout_sec`: the usage
+  command runs only when all three keys are present. If any is missing, nothing
+  runs and `subscription` comes down as `null` + `reason: "not configured"`.
+  A TTL cache keeps a slow command from blocking the projection cycle, and
+  failures are cached for the TTL too. When the cache expires and the command
+  then fails, the previous values are shown with `stale: true`.
+- `stale_after_sec`: when the host snapshot (`host.observed_at`) is older than
+  this, the cell shows `stale (last HH:MM)` in Seoul time. Missing means no
+  staleness label. Travels down inside `thresholds.stale_after_sec`.
+- `unowned_role`: bucket name for units no role claims.
+  Missing means the literal `unassigned` group.
 - `warn`: bar warning levels in percent
   (`cpu_pct`, `ram_pct`, `disk_pct`, `sub_pct`); out-of-range values are dropped.
 - Max workers (`max_subagents`) comes from the other single config
   `tier-profile.json` (`parallel.manual.total` or `tiers.2.max_parallel`).
 
-Unreadable values come down as `null` + `reason` (never a fake 0).
-When the subscription cache expires and the command fails, the previous
-values are shown with `stale: true`.
+## Unit "what is it doing" and the numbers
+
+- Each unit description is a human-readable value, picked in order:
+  (a) the linked ledger worker row/card title when a card names the unit,
+  (b) otherwise the work-folder name from the last directory-like token in the
+  unit ExecStart/Description (e.g. `minho-alarm30-1211`),
+  (c) otherwise the unit name. Raw command prefixes such as
+  `/usr/bin/bash .../run-mem.sh` are never shown.
+- The expanded `Issue slots` number is `publication.active_subagents`
+  (passed through server and screen as-is), not the ledger liveThreads count.

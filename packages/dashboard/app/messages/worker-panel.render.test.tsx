@@ -20,7 +20,7 @@ const subscription: WorkspaceSubscription = {
   observedAt: "2026-12-11T02:10:00Z",
 }
 
-const thresholds: WorkspaceThresholds = { cpuPct: 80, ramPct: 85, diskPct: 90, subPct: 85 }
+const thresholds: WorkspaceThresholds = { cpuPct: 80, ramPct: 85, diskPct: 90, subPct: 85, staleAfterSec: null }
 
 describe("worker panel render contract", () => {
   it("keeps the live-threads test ids, count badge, and one-line summary when collapsed", () => {
@@ -32,7 +32,7 @@ describe("worker panel render contract", () => {
         thresholds={thresholds}
         maxSubagents={24}
         roles={["minho", "jina"]}
-        liveThreadCount={4}
+        issueSlotCount={4}
         locale="ko"
         open={false}
         onToggle={() => {}}
@@ -59,7 +59,7 @@ describe("worker panel render contract", () => {
         thresholds={thresholds}
         maxSubagents={24}
         roles={["minho", "jina"]}
-        liveThreadCount={4}
+        issueSlotCount={4}
         locale="ko"
         open={true}
         onToggle={() => {}}
@@ -87,7 +87,7 @@ describe("worker panel render contract", () => {
         thresholds={null}
         maxSubagents={null}
         roles={["minho"]}
-        liveThreadCount={0}
+        issueSlotCount={null}
         locale="en"
         open={true}
         onToggle={() => {}}
@@ -95,6 +95,31 @@ describe("worker panel render contract", () => {
     )
     assert.match(html, /Workers 0 · CPU –/)
     assert.match(html, /No running workers\./)
+    assert.match(html, /Issue slots –/)
     assert.match(html, /truncate/)
+    assert.doesNotMatch(html, /workspace-worker-panel-stale/)
+  })
+
+  it("shows the real issue slots and a stale line when the host snapshot is old", () => {
+    const staleThresholds: WorkspaceThresholds = { cpuPct: 80, ramPct: 85, diskPct: 90, subPct: 85, staleAfterSec: 600 }
+    const html = renderToStaticMarkup(
+      <WorkerPanel
+        workers={[{ unit: "w-minho-a", role: "minho", description: "카드 제목", startedAt: "2026-12-11T02:00:00Z", cpuPct: 5, memMb: 100 }]}
+        host={{ ...host, observedAt: "2020-01-01T00:00:00Z" }}
+        subscription={subscription}
+        thresholds={staleThresholds}
+        maxSubagents={24}
+        roles={["minho", "jina"]}
+        issueSlotCount={7}
+        locale="ko"
+        open={true}
+        onToggle={() => {}}
+      />,
+    )
+    assert.match(html, /이슈 칸 7 \/ 24/)
+    assert.match(html, /data-testid="workspace-worker-panel-stale"/)
+    assert.match(html, /낡음\(마지막 \d{2}:\d{2}\)/)
+    // human-readable description, not the raw command line
+    assert.match(html, /카드 제목/)
   })
 })

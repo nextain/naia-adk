@@ -7,6 +7,7 @@ import {
   buildDiscordMessageUrl,
   formatDateInTimeZone,
   isSubagentWorkLedgerItem,
+  parseActiveSubagents,
   parseHostStats,
   parseSubscription,
   parseThresholds,
@@ -440,6 +441,7 @@ describe("work-ledger worker panel projection", () => {
 
   const panelPublication = () => ({
     max_subagents: 24,
+    active_subagents: 7,
     workers: [
       { unit: "w-minho-dash", owner_role: "minho", description: "run.sh", started_at: "2026-12-11T02:00:00Z", cpu_pct: 12.5, mem_mb: 800 },
       { unit: "q-jina-e2e", owner_role: "jina", description: "", started_at: "n/a", cpu_pct: null, mem_mb: null },
@@ -457,7 +459,7 @@ describe("work-ledger worker panel projection", () => {
       observed_at: "2026-12-11T02:10:00Z",
     },
     subscription: { muse_window_pct: 6, muse_weekly_pct: 20, stale: false, reason: null, observed_at: "2026-12-11T02:10:00Z" },
-    thresholds: { cpu_pct: 80, ram_pct: 85, disk_pct: 90, sub_pct: 101 },
+    thresholds: { cpu_pct: 80, ram_pct: 85, disk_pct: 90, sub_pct: 101, stale_after_sec: 600 },
   })
 
   it("parses worker units with validation and per-unit dedupe", () => {
@@ -480,8 +482,14 @@ describe("work-ledger worker panel projection", () => {
     expect(sub).toEqual({ museWindowPct: 6, museWeeklyPct: 20, stale: false, reason: null, observedAt: "2026-12-11T02:10:00Z" })
     expect(parseSubscription({ subscription: { muse_window_pct: 150 } })?.museWindowPct).toBeNull()
     expect(parseSubscription({})).toBeNull()
-    expect(parseThresholds(panelPublication())).toEqual({ cpuPct: 80, ramPct: 85, diskPct: 90, subPct: null })
-    expect(parseThresholds(null)).toEqual({ cpuPct: null, ramPct: null, diskPct: null, subPct: null })
+    expect(parseThresholds(panelPublication())).toEqual({ cpuPct: 80, ramPct: 85, diskPct: 90, subPct: null, staleAfterSec: 600 })
+    expect(parseThresholds(null)).toEqual({ cpuPct: null, ramPct: null, diskPct: null, subPct: null, staleAfterSec: null })
+    expect(parseThresholds({ thresholds: { stale_after_sec: -3 } }).staleAfterSec).toBeNull()
+    expect(parseActiveSubagents(panelPublication())).toBe(7)
+    expect(parseActiveSubagents({ active_subagents: -1 })).toBeNull()
+    expect(parseActiveSubagents({ active_subagents: 2.5 })).toBeNull()
+    expect(parseActiveSubagents({})).toBeNull()
+    expect(parseActiveSubagents(null)).toBeNull()
   })
 
   it("aggregates panel fields across role files with unit dedupe", async () => {
@@ -495,7 +503,8 @@ describe("work-ledger worker panel projection", () => {
     expect(res.workerUnits.map((u) => u.unit)).toEqual(["q-jina-e2e", "w-minho-dash"])
     expect(res.hostStats?.cpu.busyPct).toBe(60)
     expect(res.subscription?.museWeeklyPct).toBe(20)
-    expect(res.thresholds).toEqual({ cpuPct: 80, ramPct: 85, diskPct: 90, subPct: null })
+    expect(res.thresholds).toEqual({ cpuPct: 80, ramPct: 85, diskPct: 90, subPct: null, staleAfterSec: 600 })
     expect(res.maxSubagents).toBe(24)
+    expect(res.activeSubagents).toBe(7)
   })
 })

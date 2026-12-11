@@ -464,6 +464,7 @@ describe("Portal worker panel passthrough (/api/portal/ledger)", () => {
       fs.mkdirSync(ledgerDir, { recursive: true })
       const publication = {
         max_subagents: 24,
+        active_subagents: 7,
         workers: [
           { unit: "w-minho-a", owner_role: "minho", description: "run a", started_at: "2026-12-11T02:00:00Z", cpu_pct: 5.5, mem_mb: 100 },
           { unit: "w-minho-a", owner_role: "minho", description: "dup", started_at: null, cpu_pct: 1, mem_mb: 1 },
@@ -476,7 +477,7 @@ describe("Portal worker panel passthrough (/api/portal/ledger)", () => {
           observed_at: "2026-12-11T02:10:00Z",
         },
         subscription: { muse_window_pct: 6, muse_weekly_pct: 20, stale: false, reason: null, observed_at: "2026-12-11T02:10:00Z" },
-        thresholds: { cpu_pct: 80, ram_pct: 85, disk_pct: 90, sub_pct: "x" },
+        thresholds: { cpu_pct: 80, ram_pct: 85, disk_pct: 90, sub_pct: "x", stale_after_sec: 600 },
       }
       fs.writeFileSync(path.join(ledgerDir, "minho.json"), JSON.stringify({ version: 1, role: "minho", publication, items: [] }))
       fs.writeFileSync(path.join(ledgerDir, "jina.json"), JSON.stringify({ version: 1, role: "jina", publication, items: [] }))
@@ -491,7 +492,8 @@ describe("Portal worker panel passthrough (/api/portal/ledger)", () => {
       expect(body.hostStats?.cpu.busyPct).toBe(55.5)
       expect(body.hostStats?.disks).toEqual([{ mount: "/", totalGb: 100, usedGb: 87.6, pct: 87.6 }])
       expect(body.subscription).toEqual({ museWindowPct: 6, museWeeklyPct: 20, stale: false, reason: null, observedAt: "2026-12-11T02:10:00Z" })
-      expect(body.thresholds).toEqual({ cpuPct: 80, ramPct: 85, diskPct: 90, subPct: null })
+      expect(body.thresholds).toEqual({ cpuPct: 80, ramPct: 85, diskPct: 90, subPct: null, staleAfterSec: 600 })
+      expect(body.activeSubagents).toBe(7)
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }
@@ -507,7 +509,8 @@ describe("Portal worker panel passthrough (/api/portal/ledger)", () => {
       expect(body.workerUnits).toEqual([])
       expect(body.hostStats).toBeNull()
       expect(body.subscription).toBeNull()
-      expect(body.thresholds).toEqual({ cpuPct: null, ramPct: null, diskPct: null, subPct: null })
+      expect(body.thresholds).toEqual({ cpuPct: null, ramPct: null, diskPct: null, subPct: null, staleAfterSec: null })
+      expect(body.activeSubagents).toBeNull()
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }
