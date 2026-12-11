@@ -60,11 +60,15 @@ function loadSwHarness(seed: StoredNotification[] = []) {
           notifications.push({ title, opts })
           return Promise.resolve()
         },
+        // Yield real Notification-shaped objects (data at top level), not the
+        // internal {title, opts} store wrapper.
         getNotifications: (filter?: { tag?: string }) =>
           Promise.resolve(
-            filter?.tag
-              ? notifications.filter((n) => n.opts.tag === filter.tag)
-              : [...notifications],
+            (
+              filter?.tag
+                ? notifications.filter((n) => n.opts.tag === filter.tag)
+                : [...notifications]
+            ).map((n) => ({ title: n.title, ...n.opts })),
           ),
       },
     },
@@ -150,6 +154,44 @@ describe("ax-pwa-notify-collapse: queued pushes collapse to the last one", () =>
       [{ visibilityState: "visible" }],
     )
     assert.equal(shown.length, 0)
+  })
+
+  it("in-app showBrowserNotification defaults to the fixed collapse tag with renotify and 외 N건", async () => {
+    const mod = await import("./pwa-push.ts")
+    const shown: Array<{ title: string; opts: Record<string, unknown> }> = []
+    const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator")
+    const prevNotifDesc = Object.getOwnPropertyDescriptor(globalThis, "Notification")
+    const fakeReg = {
+      showNotification: async (title: string, opts: Record<string, unknown>) => {
+        shown.push({ title, opts })
+      },
+      getNotifications: async () => [
+        { data: { url: "/messages/c1/m0", count: 2 } },
+      ],
+    }
+    Object.defineProperty(globalThis, "navigator", {
+      value: { serviceWorker: { getRegistration: async () => fakeReg } },
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(globalThis, "Notification", {
+      value: { permission: "granted" },
+      configurable: true,
+      writable: true,
+    })
+    try {
+      await mod.showBrowserNotification({ title: "t", body: "새 글", url: "/messages/c1/m9" })
+    } finally {
+      if (prevNavDesc) Object.defineProperty(globalThis, "navigator", prevNavDesc)
+      else delete (globalThis as Record<string, unknown>).navigator
+      if (prevNotifDesc) Object.defineProperty(globalThis, "Notification", prevNotifDesc)
+      else delete (globalThis as Record<string, unknown>).Notification
+    }
+    assert.equal(shown.length, 1)
+    assert.equal(shown[0].opts.tag, "ax-messenger")
+    assert.equal(shown[0].opts.renotify, true)
+    assert.equal(shown[0].opts.body, "새 글 외 2건")
+    assert.equal((shown[0].opts.data as { count?: number })?.count, 3)
   })
 
   it("notificationclick still navigates to the latest message url", async () => {

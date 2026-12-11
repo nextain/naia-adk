@@ -1,8 +1,24 @@
+import crypto from 'node:crypto'
 import * as webpush from 'web-push'
 import type { MessengerMessage, MessengerStore, PushSubscriptionRaw } from './messenger-store.js'
 
 export const DEFAULT_VAPID_SUBJECT = 'mailto:noreply@localhost'
 export const MAX_PUSH_BODY_LENGTH = 140
+
+// Web Push collapse key TTL: one day. While the device is offline the push
+// service holds queued pushes at most this long (ax-pwa-notify-collapse-20261211).
+export const MESSENGER_PUSH_TTL_SECONDS = 86400
+
+// Stable per-subscription collapse topic: every push to the same subscription
+// shares one topic so the push service keeps only the last queued payload
+// instead of stacking one per message. Derived from the endpoint (sha256,
+// base64url, truncated) to stay within the Web Push rule: max 32 chars from
+// the URL-safe base64 alphabet [A-Za-z0-9-_].
+export function resolvePushTopicForSubscription(endpoint: string): string {
+  const digest = crypto.createHash('sha256').update(String(endpoint ?? ''), 'utf8').digest('base64')
+  const urlSafe = digest.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return `ax-${urlSafe.slice(0, 20)}`
+}
 
 export interface VapidConfig {
   publicKey: string
@@ -18,10 +34,16 @@ export interface WebPushPayload {
   message_id: string
 }
 
+export interface PushSendOptions {
+  topic?: string
+  TTL?: number
+}
+
 export interface PushSender {
   sendNotification(
     subscription: { endpoint: string; keys: { p256dh: string; auth: string } },
     payload: string,
+    options?: PushSendOptions,
   ): Promise<void>
 }
 
@@ -89,13 +111,15 @@ export function buildWebPushPayload(input: {
 
 export function createWebPushSender(vapid: VapidConfig): PushSender {
   return {
-    async sendNotification(subscription, payload) {
+    async sendNotification(subscription, payload, options) {
       await webpush.sendNotification(subscription, payload, {
         vapidDetails: {
           subject: vapid.subject,
           publicKey: vapid.publicKey,
           privateKey: vapid.privateKey,
         },
+        ...(options?.topic ? { topic: options.topic } : {}),
+        ...(typeof options?.TTL === 'number' ? { TTL: options.TTL } : {}),
       })
     },
   }
@@ -224,6 +248,10 @@ export class MessengerPushDispatcher {
               keys: { p256dh: sub.p256dh, auth: sub.auth },
             },
             serialized,
+            // Collapse key: the same per-subscription topic on every push so
+            // the push service keeps only the last queued payload, with a
+            // bounded TTL (ax-pwa-notify-collapse-20261211).
+            { topic: resolvePushTopicForSubscription(sub.endpoint), TTL: MESSENGER_PUSH_TTL_SECONDS },
           )
         } catch (error) {
           const status = extractHttpStatus(error)
