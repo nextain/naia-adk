@@ -51,7 +51,10 @@ default commands, periods, or timeouts in the code.
   Missing means the literal `unassigned` group. This bucket file is
   rewritten every run (an empty list when there are no orphans), so stale
   ghost workers/cards never linger. Ledger **card** attribution is unchanged:
-  cards stay in their own ledger file (source role on inference miss).
+  cards stay in their own ledger file (source role on inference miss). A
+  role-prefix-less orphan unit's synthesized card also shows on the
+  `<unowned_role>` ledger line. When changing `unowned_role`, delete the
+  old-named json file by hand.
 - `warn`: bar warning levels in percent
   (`cpu_pct`, `ram_pct`, `disk_pct`, `sub_pct`); out-of-range values are dropped.
 - Max workers (`max_subagents`) comes from the other single config
