@@ -33,7 +33,7 @@
 
 지혈 뒤 같은 조정 세션(3층)이 원인을 직접 보고 작은 diff로 고친다. 일꾼 위임 사슬을 타지 않는다. 저장소 쓰기는 승인자가 연 예외 안에서만 한다(3.1). 리뷰는 **1회**([근거 우선 리뷰](evidence-first-review.md)의 실행 증명만 요구)로 끝내고, 고침 상한 회차 사슬(2연속 클린·최대 5라운드)은 생략한다.
 
-리뷰 시한은 새 값을 두지 않는다. [무응답 관찰](response-watch.md) 설정의 `thresholds.escalateMinutes`를 쓰고, 인스턴스가 그 감시를 쓰지 않으면 [세션 헬스](session-health.md) 설정의 `repeatMinutes`를 쓴다. 사람에게 올리는 기준과 같은 값이라서, 리뷰가 늘어질 때 사람에게 결정을 올리는 시각과 맞는다. 시한 안에 리뷰가 끝나지 않으면 지혈 상태를 유지한 채 사후(2.3)로 넘기고 기록에 남긴다. 리뷰를 다시 기다리지 않는다.
+리뷰 시한은 새 값을 두지 않는다. [무응답 관찰](response-watch.md) 설정의 `thresholds.escalateMinutes`를 쓰고, 인스턴스가 그 감시를 쓰지 않으면 [세션 헬스](session-health.md) 설정의 `repeatMinutes`를 쓴다. 두 감시를 모두 쓰지 않는 인스턴스는 긴급 시작 알림(5절)에 승인자가 정한 리뷰 시한(KST 시각)을 적고 그 시각을 따른다. 사람에게 올리는 기준과 같은 값이라서, 리뷰가 늘어질 때 사람에게 결정을 올리는 시각과 맞는다. 시한 안에 리뷰가 끝나지 않으면 지혈 상태를 유지한 채 사후(2.3)로 넘기고 기록에 남긴다. 리뷰를 다시 기다리지 않는다.
 
 ### 2.3 사후 (24시간 이하 안에 평상 사슬로)
 
@@ -64,7 +64,7 @@ node scripts/lead-guard-exception.mjs open --scope <절대경로[,..]> --ttl-min
 - `incident.criteria`: 장애 판단 기준(확인 실패, 5xx 급증, 비용 속도 등 수치)
 - `incident.actions`: 장애 때 실행할 되돌리기·완화 명령(`id`, `commands`, `why_safe`). 기능 끄기·직전 판 되돌리기·한도 낮추기가 여기 들어간다. 단계 명령과 같은 글자는 넣을 수 없다.
 
-사고 중 선조치는 다른 독립 세션의 장애 판정을 받은 뒤에만 돈다. 실행 직후에는 보고서 `gates/deploy-incident-report-*.md`를 써야 다음 단계로 간다. 위험 단계 규칙(`stepRisk`)에 걸리는 선조치는 승인자가 계획 승인 코드를 디스코드 본인 글로 올린 뒤 창 안에서만 돈다.
+사고 중 선조치는 **계획 승인 코드(`PLAN`) 입력 + 다른 독립 세션의 장애 판정** 둘 다 있어야 돈다. 계획 승인에는 만료가 있어 사고 전에 미리 받아 둘 수 없으므로, 사고가 나면 승인자가 `PLAN` 코드부터 입력한다. 실행 직후에는 보고서 `gates/deploy-incident-report-*.md`를 써야 다음 단계로 간다. 위험 단계 규칙(`stepRisk`)에 걸리는 선조치는 승인자가 계획 승인 코드를 디스코드 본인 글로 올린 뒤 창 안에서만 돈다.
 
 ```
 node .agents/scripts/approval-plan.mjs judge .agents/progress/<작업ID>/gates/deploy-plan.json --evidence <장애 로그> --executor-session <세션ID>
@@ -100,11 +100,11 @@ node scripts/lead-guard-exception.mjs open --scope <절대경로> --ttl-min <분
 node .agents/scripts/approval-plan.mjs preapprove .agents/progress/<작업ID>/gates/deploy-plan.json --session <세션ID>
 ```
 
-첫 줄이 열려야 조정 세션(3층)이 저장소에 쓰고, 둘째 줄의 `PLAN`/`STEP` 코드를 승인자가 입력해야 운영 명령이 돈다. `incident.actions` 선조치는 장애 판정(`judge`)만으로 돌고, 위험 선조치만 디스코드 승인 글이 더 필요하다(3.2).
+첫 줄이 열려야 조정 세션(3층)이 저장소에 쓴다. 둘째 줄이 내는 `PLAN` 코드는 운영 단계와 `incident.actions` 선조치 **둘 다**의 전제다. 지혈 순서는 다음과 같다: 승인자가 `PLAN` 코드 입력 → 조정 세션이 다른 독립 세션에 장애 판정(`judge`, 3.2) 요청 → 선조치 실행 → 보고서 작성. 위험 단계 규칙(`stepRisk`)에 걸리는 선조치는 `PLAN` 코드를 디스코드 본인 글로 올려야 한다. 운영 단계는 `STEP` 코드까지 입력해야 돈다.
 
 ## 4. 권한 경계
 
-긴급이어도 **운영 반영·비밀 취급·권한 변경·바깥 발송은 기존 승인 관문**([승인 계획 관문](approval-plan-gate.md))을 유지한다. 급하다고 관문을 건너뛰지 않는다. 다만 지혈용 되돌리기(직전 판으로 되돌림, 기능 끄기 스위치)는 **사고 전에 리뷰를 받은 장애용 계획서의 `incident.actions`**에 있으면 장애 판정 뒤 바로 실행한다. 거기에 없는 조치는 관문을 탄다.
+긴급이어도 **운영 반영·비밀 취급·권한 변경·바깥 발송은 기존 승인 관문**([승인 계획 관문](approval-plan-gate.md))을 유지한다. 급하다고 관문을 건너뛰지 않는다. 다만 지혈용 되돌리기(직전 판으로 되돌림, 기능 끄기 스위치)는 **사고 전에 리뷰를 받은 장애용 계획서의 `incident.actions`**에 있으면 계획 승인 코드(`PLAN`) 입력과 장애 판정 뒤 바로 실행한다. 거기에 없는 조치는 관문을 탄다.
 
 승인이 필요하면 **[승인 계획 관문](approval-plan-gate.md)의 연속 승인 묶음**(`approval_mode: preapprove_steps`)으로 요청한다. PLAN 코드와 단계 코드를 한 글에 모아, 승인자가 한 번에 복사·붙여넣기로 승인할 수 있게 한다.
 
@@ -128,8 +128,8 @@ node .agents/scripts/approval-plan.mjs preapprove .agents/progress/<작업ID>/ga
 | 판정 기준 | 운영 장애: 장애용 계획서의 `incident.criteria`. 알람·무응답: 기존 감시 설정의 기준(새 키 금지) |
 | 지혈 허용 목록 | 장애용 계획서의 `incident.actions`(사고 전 리뷰 PASS). `readOnlyScripts`는 조회 대본 전용 |
 | 위험 선조치 규칙 | 운영 인스턴스는 승인된 `.claude/deploy/config.json`의 `stepRisk`, 아니면 `config/deploy-gate.json`의 `stepRisk`([승인 계획 관문](approval-plan-gate.md) 설정 위치) |
-| 리뷰 시한 | 기존 키: `thresholds.escalateMinutes`, 없으면 `repeatMinutes`(2.2) |
-| 재알림 주기 | 기존 키: `nudgeMinutes`·`escalateMinutes` 또는 `repeatMinutes`(5절) |
+| 리뷰 시한 | 기존 키: 무응답 관찰의 `thresholds.escalateMinutes`, 없으면 세션 헬스의 `repeatMinutes`, 둘 다 없으면 시작 알림의 시각(2.2) |
+| 재알림 주기 | 기존 키: 무응답 관찰의 `thresholds.nudgeMinutes`·`thresholds.escalateMinutes`, 또는 세션 헬스의 `repeatMinutes`(5절) |
 | 사후 기한 | 상한 24시간(문서). 사고마다 시작 알림에 시각으로 적음(2.3) |
 
 장애용 계획서를 바꾸는 일 자체가 관문 대상이다. 바꾸면 적대 리뷰를 다시 받는다. 확정 리뷰어 목록이나 승인 설정이 바뀌어도 리뷰 영수증과 장애 판정 기록을 다시 받는다([승인 계획 관문](approval-plan-gate.md)).
@@ -144,7 +144,7 @@ node .agents/scripts/approval-plan.mjs preapprove .agents/progress/<작업ID>/ga
 | 착수 | 설계 동결 → 공통 선행 → 병행 갈래 | 지혈부터 즉시, 사슬 대기 없음 |
 | 실행 | 2층 일꾼 위임 (조정자는 지시서) | 조정 세션(3층)이 직접 (위임 사슬 없음, 저장소 쓰기는 승인자 예외 안에서) |
 | 리뷰 | 교차 모델 리뷰 + 사후 적대감사 2-클린 (상한 5라운드) | 1회, 시한은 기존 키, 회차 사슬 생략 |
-| 승인 | 계획 관문 그대로 | 관문 유지. 사전 리뷰된 `incident.actions`만 장애 판정 뒤 바로 실행 |
+| 승인 | 계획 관문 그대로 | 관문 유지. 사전 리뷰된 `incident.actions`만 `PLAN` 입력·장애 판정 뒤 바로 실행 |
 | 마무리 | 통합·회귀 후 완료 | 24시간 이하 안에 평상 사슬로 사후를 닫아야 완료 |
 
 ## 8. 착수·종료 점검표
