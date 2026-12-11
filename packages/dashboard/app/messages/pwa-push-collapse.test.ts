@@ -40,6 +40,25 @@ function loadSwHarness(seed: StoredNotification[] = []) {
   const opened: string[] = []
   let windowClients: Array<{ visibilityState: string; url?: string }> = []
 
+  // Shared notification store with real service-worker semantics: a new
+  // notification with an equal tag replaces the previous one. Both the SW
+  // registration and the page-side `pageReg` below read/write this one store,
+  // mirroring how the SW push path and the in-app SSE path share the single
+  // `ax-messenger` notification slot in a real browser.
+  function storeShow(title: string, opts: StoredNotification["opts"]) {
+    notifications = notifications.filter((n) => n.opts.tag !== opts.tag)
+    notifications.push({ title, opts })
+    return Promise.resolve()
+  }
+  // Yield real Notification-shaped objects (data at top level), not the
+  // internal {title, opts} store wrapper.
+  function storeList(filter?: { tag?: string }) {
+    return Promise.resolve(
+      (
+        filter?.tag ? notifications.filter((n) => n.opts.tag === filter.tag) : [...notifications]
+      ).map((n) => ({ title: n.title, ...n.opts })),
+    )
+  }
   const sandbox: Record<string, unknown> = {
     self: {
       addEventListener: (type: string, fn: (event: unknown) => void) => listeners.set(type, fn),
@@ -53,23 +72,8 @@ function loadSwHarness(seed: StoredNotification[] = []) {
         },
       },
       registration: {
-        showNotification: (title: string, opts: StoredNotification["opts"]) => {
-          // Mirror real service-worker semantics: a new notification with an
-          // equal tag replaces the previous one.
-          notifications = notifications.filter((n) => n.opts.tag !== opts.tag)
-          notifications.push({ title, opts })
-          return Promise.resolve()
-        },
-        // Yield real Notification-shaped objects (data at top level), not the
-        // internal {title, opts} store wrapper.
-        getNotifications: (filter?: { tag?: string }) =>
-          Promise.resolve(
-            (
-              filter?.tag
-                ? notifications.filter((n) => n.opts.tag === filter.tag)
-                : [...notifications]
-            ).map((n) => ({ title: n.title, ...n.opts })),
-          ),
+        showNotification: storeShow,
+        getNotifications: storeList,
       },
     },
     URL,
@@ -101,7 +105,10 @@ function loadSwHarness(seed: StoredNotification[] = []) {
     return Promise.all(pending)
   }
 
-  return { firePush, fireClick, opened }
+  // Page-side view of the same store for showBrowserNotification: in a real
+  // browser both paths go through the service worker registration.
+  const pageReg = { showNotification: storeShow, getNotifications: storeList }
+  return { firePush, fireClick, opened, pageReg, list: () => [...notifications] }
 }
 
 describe("ax-pwa-notify-collapse: queued pushes collapse to the last one", () => {
@@ -145,6 +152,54 @@ describe("ax-pwa-notify-collapse: queued pushes collapse to the last one", () =>
     assert.equal(shown[0].opts.data?.count, 3)
     assert.equal(shown[0].opts.data?.message_id, "m3")
     assert.ok((shown[0].opts.data?.url ?? "").includes("m3"))
+  })
+
+  it("same message pushed twice does not inflate 외 N건 (duplicate redelivery replaces only)", async () => {
+    const { firePush } = loadSwHarness()
+    await firePush({ title: "NAIA", body: "hello", channel_id: "c1", message_id: "m1" })
+    const shown = await firePush({ title: "NAIA", body: "hello", channel_id: "c1", message_id: "m1" })
+    assert.equal(shown.length, 1)
+    assert.equal(shown[0].opts.body, "hello")
+    assert.equal(shown[0].opts.data?.count, 1)
+    assert.equal(shown[0].opts.data?.message_id, "m1")
+  })
+
+  it("SW push + in-app SSE alert for the same hidden-tab message keep count 1 (rv finding 1)", async () => {
+    const { firePush, pageReg, list } = loadSwHarness()
+    // Hidden tab: the SW push path fires (no visible client), then the in-app
+    // SSE path fires for the very same message. Both share one store.
+    await firePush({ title: "NAIA", body: "hello", channel_id: "c1", message_id: "m1" })
+    const mod = await import("./pwa-push.ts")
+    const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator")
+    const prevNotifDesc = Object.getOwnPropertyDescriptor(globalThis, "Notification")
+    Object.defineProperty(globalThis, "navigator", {
+      value: { serviceWorker: { getRegistration: async () => pageReg } },
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(globalThis, "Notification", {
+      value: { permission: "granted" },
+      configurable: true,
+      writable: true,
+    })
+    try {
+      await mod.showBrowserNotification({
+        title: "NAIA",
+        body: "hello",
+        url: "/messages/c1/m1",
+        messageId: "m1",
+      })
+    } finally {
+      if (prevNavDesc) Object.defineProperty(globalThis, "navigator", prevNavDesc)
+      else delete (globalThis as Record<string, unknown>).navigator
+      if (prevNotifDesc) Object.defineProperty(globalThis, "Notification", prevNotifDesc)
+      else delete (globalThis as Record<string, unknown>).Notification
+    }
+    const shown = list()
+    assert.equal(shown.length, 1)
+    assert.equal(shown[0].opts.body, "hello")
+    assert.equal(shown[0].opts.data?.count, 1)
+    assert.equal(shown[0].opts.data?.message_id, "m1")
   })
 
   it("keeps the fae31e3 visibility gate: no popup while the app is visible", async () => {
