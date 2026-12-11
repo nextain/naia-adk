@@ -100,7 +100,7 @@ const escapeMentionRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]
 export function extractMentions(body: string, roles: readonly MessengerRole[] = messengerRoles()): string[] {
   if (typeof body !== 'string' || !body) return [];
   const seen = new Set<string>();
-  const re = /(?:^|[\s(\[{])@([a-zA-Z0-9._-]+)/g;
+  const re = /(?<![\p{L}\p{N}_@])@([a-zA-Z0-9._-]+)/gu;
   for (const match of body.matchAll(re)) {
     const id = match[1].replace(/[._-]+$/, '').toLowerCase();
     if (id) seen.add(id);
