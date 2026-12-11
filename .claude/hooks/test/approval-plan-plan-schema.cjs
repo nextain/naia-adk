@@ -173,14 +173,14 @@ test("참고-4: 기준 시각 이전 옛 계획서·기존 승인 영수증은 �
 		prompt_sha256: promptSha,
 		reviewedAt: new Date(legacyReviewEnd).toISOString(),
 		reviewers: [{
-			model: deployPlan.REVIEW_MODELS.argon.model,
-			effort: deployPlan.REVIEW_MODELS.argon.effort,
+			model: deployPlan.LEGACY_REVIEWERS.argon.model,
+			effort: deployPlan.LEGACY_REVIEWERS.argon.effort,
 			result: resultRel,
 			result_sha256: sha256(finalText),
 			target_sha256: legacySha,
 			receipt: {
-				model: deployPlan.REVIEW_MODELS.argon.model,
-				effort: deployPlan.REVIEW_MODELS.argon.effort,
+				model: deployPlan.LEGACY_REVIEWERS.argon.model,
+				effort: deployPlan.LEGACY_REVIEWERS.argon.effort,
 				started_at: new Date(legacyReviewEnd - 2000).toISOString(),
 				ended_at: new Date(legacyReviewEnd).toISOString(),
 				exit_code: 0,

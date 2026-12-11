@@ -66,10 +66,25 @@ test("approval CLI shows committed resolved models and current order; compares o
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "gate-approval-cli-"));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const previous = path.join(root, "previous"), current = path.join(root, "current");
-	const write = (dir, config) => { const file = path.join(dir, ".claude/deploy/config.json"); fs.mkdirSync(path.dirname(file), {recursive: true}); fs.writeFileSync(file, JSON.stringify(config, null, 2)); };
-	const models = {argon: {model: "a", effort: "medium", runner: "agy"}, codex: {model: "c", effort: "high", runner: "codex"}, muse: {model: "m", effort: "high", runner: "muse"}, fable: {model: "f", effort: "high", runner: "claude"}};
-	write(previous, {review_models: models});
-	write(current, {review_models: {...models, fable: {...models.fable, model: "f / tricky", effort: "max"}}, planReview: {reviewer: "fable", until: "2099-01-01T00:00:00Z"}});
+	// 관문 설정은 review_profile 한 칸만 두고, 리뷰어 목록은 tier-profile 에서만 읽는다.
+	const profileDoc = (argonModel, argonEffort) => ({
+		schema: "tier-profile/v1",
+		tiers: { 4: { purpose: "gate review", candidates: [
+			{ id: "muse", cli: "muse", model: "m", effort: "high" },
+			{ id: "argon", cli: "agy", model: argonModel, effort: argonEffort },
+		] } },
+		worker_steps: { review: { tier: "4", candidates: ["muse", "argon"] }, verification: { tier: "4", candidate: "muse" } },
+	});
+	const write = (dir, profile) => {
+		const configFile = path.join(dir, ".claude/deploy/config.json");
+		const profileFile = path.join(dir, "config/tier-profile.json");
+		fs.mkdirSync(path.dirname(configFile), { recursive: true });
+		fs.mkdirSync(path.dirname(profileFile), { recursive: true });
+		fs.writeFileSync(configFile, JSON.stringify({ review_profile: "config/tier-profile.json" }, null, 2));
+		fs.writeFileSync(profileFile, JSON.stringify(profile, null, 2));
+	};
+	write(previous, profileDoc("a", "medium"));
+	write(current, profileDoc("a2", "max"));
 	assert.equal(spawnSync("git", ["init", "-q", current]).status, 0);
 	assert.equal(spawnSync("git", ["-C", current, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "add", "."]).status, 0);
 	assert.equal(spawnSync("git", ["-C", current, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "config"]).status, 0);
@@ -77,9 +92,9 @@ test("approval CLI shows committed resolved models and current order; compares o
 	const run = (args, env = {}) => spawnSync(process.execPath, [cli, current, ...args], {encoding: "utf8", env: {...process.env, ...env}});
 	const plain = run([]);
 	assert.equal(plain.status, 0, plain.stderr);
-	assert.match(plain.stdout, /"fable" \/ "f \/ tricky" \/ "max" \/ "claude"/);
-	assert.match(plain.stdout, /muse: fable → argon(?:\n|\r)/);
-	assert.match(plain.stdout, /claude: argon → codex/);
+	assert.match(plain.stdout, /"argon" \/ "a2" \/ "max" \/ "agy"/);
+	assert.match(plain.stdout, /muse: argon(?:\n|\r)/);
+	assert.match(plain.stdout, /argon: muse(?:\n|\r)/);
 	assert.match(plain.stdout, new RegExp(pin.approvalCode(pin.snapshotGateConfig(current).hash)));
 	assert.doesNotMatch(plain.stdout, /승인 판 .* 대비/);
 	const preload = path.join(root, "fetch.cjs");
@@ -88,12 +103,12 @@ test("approval CLI shows committed resolved models and current order; compares o
 	const flags = ["--approved-root", previous, "--approver-id", approverId, "--channel-id", channelId, "--message-id", messageId];
 	const compared = run(flags, {NODE_OPTIONS: `--require=${preload}`, DISCORD_BOT_TOKEN: "test"});
 	assert.equal(compared.status, 0, compared.stderr);
-	assert.match(compared.stdout, /- "fable" \/ "f" \/ "high" \/ "claude"/);
-	assert.match(compared.stdout, /\+ "fable" \/ "f \/ tricky" \/ "max" \/ "claude"/);
+	assert.match(compared.stdout, /- "argon" \/ "a" \/ "medium" \/ "agy"/);
+	assert.match(compared.stdout, /\+ "argon" \/ "a2" \/ "max" \/ "agy"/);
 	assert.match(compared.stdout, /승인 판 대비 설정 줄/);
 	fs.writeFileSync(preload, `globalThis.fetch = async () => ({ok:true,json:async()=>({id:${JSON.stringify(messageId)},author:{id:"999999999999999999"},content:${JSON.stringify(code)}})});`);
 	assert.notEqual(run(flags, {NODE_OPTIONS: `--require=${preload}`, DISCORD_BOT_TOKEN: "test"}).status, 0);
-	for (const invalid of ["{", JSON.stringify({review_models: {fable: {...models.fable, effort: "low"}}})]) {
+	for (const invalid of ["{", JSON.stringify({review_models: {muse: {model: "m", effort: "low", runner: "muse"}}})]) {
 		fs.writeFileSync(path.join(current, ".claude/deploy/config.json"), invalid);
 		const result = run([]);
 		assert.notEqual(result.status, 0);

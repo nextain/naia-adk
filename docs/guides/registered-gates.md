@@ -22,7 +22,10 @@ the existing engine; separate profiles cannot reuse one another's state.
 
 The registered-gate/v2 record contains planRoot; engine root/commit/files;
 instance files; profiles with id/scope/root/policy/expectedPolicySha256/stateDir;
-approverId; and muse/argon/codex provider file/digest pairs. The installer uses a
+approverId; and provider file/digest pairs keyed by runner provider name
+(`argon` for the `agy` runner, plus `muse`/`codex`/`claude` as the profile's
+review and judge runners require — the fixed `argon,codex,muse` triple is
+gone; required keys follow the tier-profile). The installer uses a
 separate adk-registered-deploy-hooks/v1 envelope to bind the record and fixed
 entry arguments to its existing settings slots. The installer does not decide
 runtime approval or load company plugins.
@@ -41,6 +44,16 @@ Run pnpm test:registered-gate for retained approval/preparation behavior and the
 registered source, provider, scope, consent and unrelated-project regressions.
 Native fixture providers and synthetic human records exist only in disposable
 unit-test projects; they are never operational evidence.
+
+Re-register whenever the pinned gate graph changes. Adding a gate source
+file (for example a new reviewer-source module), changing the required
+provider keys (for example a profile runner that needs a `claude` provider
+binary), or rotating a provider binary invalidates the stored record: the
+gate refuses with a source/provider digest error. Re-run the registered
+installer that wrote the record so it re-snapshots engine files, provider
+files, and profile bindings and re-computes the record digest; then update the
+`--sha256` argument at every hook call site to the new digest. Reviews and
+incident verdicts bound to the previous manifest must be re-issued.
 
 
 Registered preparation covers every scenario and incident-action command by

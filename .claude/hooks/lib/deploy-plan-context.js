@@ -7,6 +7,7 @@ const fs = require("fs");
 const { discordConfirms } = require("./deploy-plan-discord.js");
 const { validateReadOnlyScriptsConfig, verifyRepoFileGitClean } = require("./deploy-plan-readonly-policy.js");
 const { sha256, readTargetFile, ROOT, resultFile } = require("./deploy-plan-common.js");
+const tierProfile = require("./deploy-plan-tier-profile.js");
 
 // 승인 확인은 비동기이며 검증 함수들은 동기식이다. 검증 범위마다 확인된 스냅샷만 전달한다.
 const gateConfigContext = new AsyncLocalStorage();
@@ -112,7 +113,16 @@ async function withGateConfig(options, fn) {
 			if (entry.policy !== undefined && entry.policy !== "approved-config") throw new Error(`Gate ${entry.id} has an unknown review policy`);
 			const policy = await approvedConfigAt(entry, registeredPolicyRoot(site));
 			if (!policy) throw new Error(`Gate ${entry.id} has no current approved policy`);
-			profiles.push({ ...policy, id: entry.id, approverId: entry.approverId, allowlist: siteAllowlist(site, true) });
+			// 승인된 사이트 설정의 review_profile 은 사이트 뿌리 기준 상대 경로일 수 있다.
+			// 계획서 뿌리 기준으로 풀면 다른 파일을 가리키므로, 여기서 사이트 기준 절대 경로로
+			// 굳힌다(디스크 바이트·스냅샷 해시는 그대로). 못 굳히면 fail closed.
+			let siteConfig;
+			try {
+				siteConfig = { ...policy.config, review_profile: tierProfile.resolveProfilePath(policy.config?.review_profile, site) };
+			} catch (error) {
+				throw new Error(`Gate ${entry.id} has no usable review_profile: ${error.message}`);
+			}
+			profiles.push({ ...policy, config: siteConfig, id: entry.id, approverId: entry.approverId, allowlist: siteAllowlist(site, true) });
 		}
 	}
 	profiles.sort((a, b) => a.id < b.id ? -1 : 1);

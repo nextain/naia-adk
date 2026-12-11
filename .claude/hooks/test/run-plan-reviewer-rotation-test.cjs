@@ -12,6 +12,7 @@ const { spawnSync } = require("node:child_process");
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 const deployPlan = require("../lib/deploy-plan.js");
 const {writeFakeBins}=require("./plan-reviewer-bin-fixtures.cjs");
+const {writeReviewProfile}=require("./approval-plan-fixtures.cjs");
 
 const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 
@@ -22,6 +23,7 @@ function makeWorkspace(t) {
 	const stateDir = path.join(tmp, "state");
 	fs.mkdirSync(path.join(root, ".git"), { recursive: true });
 	fs.mkdirSync(stateDir, { recursive: true });
+	writeReviewProfile(root);
 	for (const rel of deployPlan.REVIEW_EXECUTOR_FILES) {
 		const src = path.join(REPO_ROOT, rel);
 		const dst = path.join(root, rel);
@@ -124,6 +126,7 @@ function writeRotationReceipt(root, planFile, reviewer, extra = {}) {
 	const resultRel = `deploy-plan-review-${reviewer}.md`;
 	fs.writeFileSync(path.join(gatesDir, resultRel), finalText);
 	const endedAt = new Date().toISOString();
+	const reviewerCfg = deployPlan.reviewModelsFor(root)[reviewer];
 	const record = {
 		plan_sha256: planSha,
 		plan: path.relative(root, planFile),
@@ -133,14 +136,15 @@ function writeRotationReceipt(root, planFile, reviewer, extra = {}) {
 		skipped: [],
 		reviewers: [
 			{
-				model: deployPlan.REVIEW_MODELS[reviewer].model,
-				effort: deployPlan.REVIEW_MODELS[reviewer].effort,
+				id: reviewer,
+				model: reviewerCfg.model,
+				effort: reviewerCfg.effort,
 				result: resultRel,
 				result_sha256: sha256(finalText),
 				target_sha256: planSha,
 				receipt: {
-					model: deployPlan.REVIEW_MODELS[reviewer].model,
-					effort: deployPlan.REVIEW_MODELS[reviewer].effort,
+					model: reviewerCfg.model,
+					effort: reviewerCfg.effort,
 					started_at: new Date(Date.now() - 2000).toISOString(),
 					ended_at: endedAt,
 					exit_code: 0,
@@ -191,53 +195,71 @@ test("대상 교체 전후 동일한 리뷰 본문과 영수증, 변조는 차�
 	assert.ok(deployPlan.pinnedFileProblems(plan, root).length);
 });
 
-test("차례: 작성자 다음 모델이 먼저, 나머지가 다음", (t) => {
+test("차례: 프로파일 순서대로, 작성자 계열 제외 앞 2명", (t) => {
 	const { root } = makeWorkspace(t);
-	assert.deepEqual(deployPlan.rotationOrder("argon"), ["codex", "muse"]);
-	assert.deepEqual(deployPlan.rotationOrder("codex"), ["muse", "argon"]);
-	assert.deepEqual(deployPlan.rotationOrder("muse"), ["argon", "codex"]);
-	assert.deepEqual(deployPlan.rotationOrder("sol"), []);
-	// 고정 설정이 없으면 차례만 쓴다
+	// 고정 fixture 순서 [muse, argon, codex, claude], 작성자 제외 앞 2명.
+	assert.deepEqual(deployPlan.rotationOrder("muse", root), ["argon", "codex"]);
+	assert.deepEqual(deployPlan.rotationOrder("argon", root), ["muse", "codex"]);
+	assert.deepEqual(deployPlan.rotationOrder("codex", root), ["muse", "argon"]);
+	assert.deepEqual(deployPlan.rotationOrder("claude", root), ["muse", "argon"]);
 	assert.deepEqual(deployPlan.orderedReviewers("muse", root), ["argon", "codex"]);
-	assert.deepEqual(deployPlan.orderedReviewers("argon", root), ["codex", "muse"]);
+	assert.deepEqual(deployPlan.orderedReviewers("argon", root), ["muse", "codex"]);
 	assert.deepEqual(deployPlan.orderedReviewers("codex", root), ["muse", "argon"]);
 	// 작성자 자신은 절대 리뷰하지 않는다
-	for (const author of deployPlan.ROTATION) {
+	for (const author of ["muse", "argon", "codex", "claude", "sol"]) {
 		assert.ok(!deployPlan.orderedReviewers(author, root).includes(author), author);
 	}
 });
 
-test("승인된 planReview: 유효하면 먼저 쓰고, 지났거나 없으면 차례만 쓴다", async (t) => {
- const {root} = makeWorkspace(t), now = Date.now();
+test("프로파일 순서가 차례를 정한다; 옛 칸·깨진 설정은 fail closed", async (t) => {
+ const {root} = makeWorkspace(t);
  const file = path.join(root, ".claude/deploy/config.json");
- fs.mkdirSync(path.dirname(file), {recursive: true});
- const check = async (planReview, author = "muse") => {
-  fs.writeFileSync(file, JSON.stringify(planReview === undefined ? {} : {planReview}));
-  return withMockApproval(root, () => deployPlan.orderedReviewers(author, root, now));
+ const profileFile = path.join(root, "config", "tier-profile.json");
+ const reorder = (first) => {
+  const doc = JSON.parse(fs.readFileSync(profileFile, "utf8"));
+  const rest = doc.worker_steps.review.candidates.filter((c) => c !== first);
+  doc.worker_steps.review.candidates = [first, ...rest];
+  fs.writeFileSync(profileFile, JSON.stringify(doc));
  };
- assert.deepEqual(await check({reviewer: "codex", until: new Date(now + 60000).toISOString()}), ["codex", "argon"]);
- assert.deepEqual(await check({reviewer: "muse", until: new Date(now + 60000).toISOString()}, "argon"), ["muse", "codex"]);
- assert.deepEqual(await check({reviewer: "codex", until: new Date(now - 60000).toISOString()}), ["argon", "codex"]);
- assert.deepEqual(await check({reviewer: "codex"}), ["argon", "codex"]);
- assert.deepEqual(await check({reviewer: "muse", until: new Date(now + 60000).toISOString()}), ["argon", "codex"]);
- await assert.rejects(check({reviewer: "sol", until: new Date(now + 60000).toISOString()}), /reviewer/);
- await assert.rejects(check({reviewer: "codxe", until: "not-a-date"}), /reviewer/);
- await assert.rejects(check({reviewer: "codex", until: "not-a-date"}), /until/);
- await assert.rejects(check("codex"), /형식/);
+ const check = async (author = "muse") => withMockApproval(root, () => deployPlan.orderedReviewers(author, root));
+ assert.deepEqual(await check(), ["argon", "codex"]);
+ reorder("codex");
+ assert.deepEqual(await check(), ["codex", "argon"]);
+ assert.deepEqual(await check("argon"), ["codex", "muse"]);
+ reorder("muse");
+ // 옛 칸이 있으면 마이그레이션 오류로 막힌다(승인 맥락 안에서도).
+ fs.writeFileSync(file, JSON.stringify({review_models: {}}));
+ await assert.rejects(check(), /tier-profile/);
+ fs.writeFileSync(file, JSON.stringify({planReview: {reviewer: "codex"}}));
+ await assert.rejects(check(), /tier-profile/);
  fs.writeFileSync(file, "{");
- assert.deepEqual(deployPlan.orderedReviewers("muse", root, now), ["argon", "codex"]);
+ await assert.rejects(check(), /JSON/);
+ fs.rmSync(file);
+ assert.throws(() => deployPlan.orderedReviewers("muse", root), /review_profile/);
 });
 
-test("한도 판별식: 종료 코드가 0이 아니고 출력이 맞을 때만 참", () => {
+test("한도 판별식: 종료 코드가 0이 아니고 한도 문구일 때만 참", () => {
 	assert.equal(deployPlan.isLimitFailure(1, "Error: rate limit exceeded"), true);
 	assert.equal(deployPlan.isLimitFailure(1, "quota exceeded for project"), true);
 	assert.equal(deployPlan.isLimitFailure(1, "429 too many requests"), true);
 	assert.equal(deployPlan.isLimitFailure(1, "RESOURCE_EXHAUSTED: try again"), true);
+	assert.equal(deployPlan.isLimitFailure(1, "AGY_ERROR: {\"status\":\"RESOURCE_EXHAUSTED\",\"error_code\":429}"), true);
 	assert.equal(deployPlan.isLimitFailure(1, "usage limit reached"), true);
-	assert.equal(deployPlan.isLimitFailure(1, "capacity exhausted"), true);
+	assert.equal(deployPlan.isLimitFailure(1, "usage limit exceeded"), true);
+	assert.equal(deployPlan.isLimitFailure(1, "request hit rate limit, retry later"), true);
+	assert.equal(deployPlan.isLimitFailure(1, "429 rate limit"), true);
+	assert.equal(deployPlan.isLimitFailure(1, 'API Error: 429 {"type":"rate_limit_error"}'), true);
+	assert.equal(deployPlan.isLimitFailure(1, "You have hit your limit"), true);
+	assert.equal(deployPlan.isLimitFailure(1, "Credit balance is too low"), true);
+	assert.equal(deployPlan.isLimitFailure(1, "BILLING_ACCOUNT_SPEND_LIMIT_EXCEEDED"), true);
 	assert.equal(deployPlan.isLimitFailure(0, "rate limit exceeded"), false);
 	assert.equal(deployPlan.isLimitFailure(1, "boom: something broke"), false);
 	assert.equal(deployPlan.isLimitFailure(1, ""), false);
+	// 넓은 낱말만으로는 한도로 보지 않는다(문법 오류 줄 번호·quota 경로·디스크 quota).
+	assert.equal(deployPlan.isLimitFailure(1, "SyntaxError at line 429"), false);
+	assert.equal(deployPlan.isLimitFailure(1, "EACCES: open quota.json"), false);
+	assert.equal(deployPlan.isLimitFailure(1, "disk quota exceeded"), false);
+	assert.equal(deployPlan.isLimitFailure(1, "capacity exhausted"), false);
 	// 신호로 끝난 실행(null)은 한도로 보지 않는다(관문 skipped exit_code 기준과 같음)
 	assert.equal(deployPlan.isLimitFailure(null, "rate limit exceeded"), false);
 });
@@ -280,6 +302,7 @@ test("한도 실패에서 다음 차례로 넘어간다 (가짜 실행 파일)",
 	assert.equal(record.skipped[0].id, "argon");
 	assert.equal(record.skipped[0].reason, "limit");
 	assert.equal(record.skipped[0].exit_code, 1);
+	assert.match(record.skipped[0].stderr_sha256, /^[a-f0-9]{64}$/i);
 	assert.equal(record.reviewers.length, 1);
 	assert.equal(record.reviewers[0].id, "codex");
 	assert.match(fs.readFileSync(path.join(gatesDir, record.reviewers[0].result), "utf8"), /review-run: .*\n$/);
@@ -307,9 +330,9 @@ test("한도가 아닌 실패에서는 넘어가지 않는다", (t) => {
 });
 
 test("관문이 차례 영수증을 받는다 (작성자 셋 전부)", (t) => {
-	for (const author of ["argon", "codex", "muse"]) {
+	for (const author of ["muse", "argon", "codex", "claude"]) {
 		const { root } = makeWorkspace(t);
-		const reviewer = deployPlan.rotationOrder(author)[0];
+		const reviewer = deployPlan.rotationOrder(author, root)[0];
 		const { planFile, gatesDir } = createValidPlan(root, { author_model: author });
 		assert.ok(!deployPlan.formProblems(JSON.parse(fs.readFileSync(planFile, "utf8"))).some((p) => p.includes("author_model")), author);
 		const { planSha } = writeRotationReceipt(root, planFile, reviewer);
@@ -318,36 +341,37 @@ test("관문이 차례 영수증을 받는다 (작성자 셋 전부)", (t) => {
 	}
 });
 
-// 기록의 첫 리뷰어를 다른 모델로 통째로 바꾼다(id·model·effort·receipt.model 함께). 바꾼 규칙 하나만 걸리게 하려고.
-function swapReviewer(file, id) {
+// 기록의 첫 리뷰어를 다른 리뷰어로 통째로 바꾼다(id·model·effort·receipt 함께). 바꾼 규칙 하나만 걸리게 하려고.
+function swapReviewer(root, file, id) {
 	const record = JSON.parse(fs.readFileSync(file, "utf8"));
 	const r = record.reviewers[0];
+	const cfg = deployPlan.reviewModelsFor(root)[id] || deployPlan.LEGACY_REVIEWERS[id];
 	r.id = id;
-	r.model = deployPlan.REVIEW_MODELS[id].model;
-	r.effort = deployPlan.REVIEW_MODELS[id].effort;
+	r.model = cfg.model;
+	r.effort = cfg.effort;
 	r.receipt.model = r.model;
 	r.receipt.effort = r.effort;
 	fs.writeFileSync(file, JSON.stringify(record));
 }
 
 test("관문이 같은 모델·차례 밖 리뷰어·새 모양 2인 영수증을 막는다", (t) => {
-	for (const author of ["argon", "codex", "muse"]) {
+	for (const author of ["muse", "argon", "codex"]) {
 		const { root } = makeWorkspace(t);
 		const { planFile, gatesDir } = createValidPlan(root, { author_model: author });
 		const file = path.join(gatesDir, deployPlan.REVIEW_FILE);
-		const [good, other] = deployPlan.rotationOrder(author);
+		const [good, other] = deployPlan.rotationOrder(author, root);
 		// 같은 모델이 리뷰하면 막는다(id·강도까지 맞춘 자기 리뷰)
 		{
 			const { planSha } = writeRotationReceipt(root, planFile, good);
-			swapReviewer(file, author);
+			swapReviewer(root, file, author);
 			// 차례 대조도 함께 막으므로, 이 규칙 자체가 살아 있는지 지적 문구로 본다
-			assert.ok(deployPlan.reviewProblems(gatesDir, planSha, root).problems.some((p) => p.includes("작성자와 같은 모델이 리뷰함")), `${author} 스스로 리뷰`);
+			assert.ok(deployPlan.reviewProblems(gatesDir, planSha, root).problems.some((p) => p.includes("작성자와 같은 계열이 리뷰함")), `${author} 스스로 리뷰`);
 		}
-		// 차례 밖 모델(sol)이 리뷰하면 막는다
+		// 차례 밖 리뷰어(sol, 옛 고정본에만 있음)가 새 기록에 오면 막는다
 		{
 			const { planSha } = writeRotationReceipt(root, planFile, good);
-			swapReviewer(file, "sol");
-			assert.ok(deployPlan.reviewProblems(gatesDir, planSha, root).problems.some((p) => p.includes("허용되지 않은 모델")), `${author} 차례 밖 리뷰어`);
+			swapReviewer(root, file, "sol");
+			assert.ok(deployPlan.reviewProblems(gatesDir, planSha, root).problems.some((p) => p.includes("허용되지 않은 모델") || p.includes("프로파일 리뷰어 후보가 아님")), `${author} 차례 밖 리뷰어`);
 		}
 		// 새 모양에 서로 다른 유효 리뷰어 2명이면 막는다
 		{
@@ -363,12 +387,13 @@ test("관문이 같은 모델·차례 밖 리뷰어·새 모양 2인 영수증�
 });
 
 test("관문이 차례와 skipped 를 대조한다", (t) => {
-	for (const author of ["argon", "codex", "muse"]) {
+	for (const author of ["muse", "argon", "codex"]) {
 		const { root } = makeWorkspace(t);
 		const { planFile, gatesDir } = createValidPlan(root, { author_model: author });
 		const file = path.join(gatesDir, deployPlan.REVIEW_FILE);
-		const [first, second] = deployPlan.rotationOrder(author);
-		const limit = (id, extra = {}) => ({ id, reason: "limit", exit_code: 1, ended_at: new Date().toISOString(), ...extra });
+		const [first, second] = deployPlan.rotationOrder(author, root);
+		const models = deployPlan.reviewModelsFor(root);
+		const limit = (id, extra = {}) => ({ id, model: models[id].model, effort: models[id].effort, reason: "limit", exit_code: 1, ended_at: new Date().toISOString(), stderr_sha256: "a".repeat(64), ...extra });
 		const check = (reviewer, skipped) => {
 			const { planSha } = writeRotationReceipt(root, planFile, reviewer, { skipped });
 			return deployPlan.reviewProblems(gatesDir, planSha, root).ok;
@@ -382,6 +407,7 @@ test("관문이 차례와 skipped 를 대조한다", (t) => {
 			assert.ok(deployPlan.reviewProblems(gatesDir, planSha, root).problems.some((p) => p.includes("skipped 는 최대 1개")), `${author} skipped 2개 규칙`);
 		}
 		assert.equal(check(second, [limit(first, { exit_code: 0 })]), false, `${author} 종료 0 skipped`);
+		assert.equal(check(second, [limit(first, { stderr_sha256: "xyz" })]), false, `${author} 증거 해시 없는 skipped`);
 		assert.equal(check(first, [limit(first)]), false, `${author} 건너뛴 후보가 리뷰`);
 		const { planSha } = writeRotationReceipt(root, planFile, first);
 		const record = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -394,45 +420,70 @@ test("관문이 차례와 skipped 를 대조한다", (t) => {
 test("관문이 reviewedAt 을 영수증 시작 시각과 대조한다(고정 리뷰어 피하기 막음)", async (t) => {
 	const { root } = makeWorkspace(t);
 	const now = Date.now();
-	const file = path.join(root, ".claude/deploy/config.json");
-	fs.mkdirSync(path.dirname(file), { recursive: true });
-	fs.writeFileSync(file, JSON.stringify({ planReview: { reviewer: "codex", until: new Date(now + 3600 * 1000).toISOString(), reason: "승인자 결정" } }));
 	const { planFile, gatesDir } = createValidPlan(root, { author_model: "muse" });
+	// 프로파일 차례(muse 작성 → argon, codex)를 따른다.
 	await withMockApproval(root, async () => {
 	const ok = (reviewer, extra) => deployPlan.reviewProblems(gatesDir, writeRotationReceipt(root, planFile, reviewer, extra).planSha, root);
-	assert.equal(ok("codex").ok, true, "고정 리뷰어 영수증");
-	assert.equal(ok("argon").ok, false, "고정 기한 안 argon");
-	// reviewedAt 을 고정 기한 뒤로 옮기면 영수증 시작보다 늦어 막힌다
+	assert.equal(ok("argon").ok, true, "차례 첫 후보 영수증");
+	assert.equal(ok("codex").ok, false, "한도 기록 없이 둘째 후보");
+	// reviewedAt 을 영수증 시작보다 늦게 옮기면 막힌다
 	const moved = ok("argon", { reviewedAt: new Date(now + 2 * 3600 * 1000).toISOString() });
 	assert.ok(moved.problems.some((p) => p.includes("reviewedAt 이 리뷰어 영수증 시작 시각과 맞지 않음")), moved.problems.join("; "));
 	// 시각이 없거나 영수증보다 너무 이르면 막는다
-	assert.ok(ok("codex", { reviewedAt: undefined }).problems.some((p) => p.includes("reviewedAt(UTC ISO 시각)")));
-	assert.ok(ok("codex", { reviewedAt: new Date(now - 3 * 3600 * 1000).toISOString() }).problems.some((p) => p.includes("시작 전 90분 안")));
+	assert.ok(ok("argon", { reviewedAt: undefined }).problems.some((p) => p.includes("reviewedAt(UTC ISO 시각)")));
+	assert.ok(ok("argon", { reviewedAt: new Date(now - 3 * 3600 * 1000).toISOString() }).problems.some((p) => p.includes("시작 전 90분 안")));
 	});
 });
 
-test("관문이 차례 도입 뒤 옛 모양 기록(rotation 칸 없음)을 막는다", (t) => {
+test("관문이 기준 시각 뒤 옛 모양 기록(rotation 칸 없음)을 막는다", (t) => {
 	const { root } = makeWorkspace(t);
-	const file = path.join(root, ".claude/deploy/config.json");
-	fs.mkdirSync(path.dirname(file), { recursive: true });
-	fs.writeFileSync(file, JSON.stringify({ planReview: { reviewer: "codex", until: new Date(Date.now() + 3600 * 1000).toISOString(), reason: "승인자 결정" } }));
 	const { planFile, gatesDir } = createValidPlan(root, { author_model: "muse" });
 	const cutoff = Date.parse(deployPlan.LEGACY_REVIEW_CUTOFF);
-	// 차례 기록에서 rotation·skipped 칸을 지우고 시각을 옮긴 기록(고정 codex 대신 argon)
+	// 옛 모양으로 되돌린 기록: 옛 고정본 모델 + 기준 이전 시각(계획서 포함).
+	// 기준 이후 시각이면 막힌다.
 	const legacy = (at) => {
-		const { planSha } = writeRotationReceipt(root, planFile, "argon");
-		const recFile = path.join(gatesDir, deployPlan.REVIEW_FILE);
-		const rec = JSON.parse(fs.readFileSync(recFile, "utf8"));
-		delete rec.rotation;
-		delete rec.skipped;
-		rec.reviewedAt = new Date(at).toISOString();
-		rec.reviewers[0].receipt.started_at = new Date(at - 1000).toISOString();
-		fs.writeFileSync(recFile, JSON.stringify(rec, null, 2));
-		return deployPlan.reviewProblems(gatesDir, planSha, root);
+		const plan = JSON.parse(fs.readFileSync(planFile, "utf8"));
+		plan.createdAt = new Date(cutoff - 7200 * 1000).toISOString();
+		fs.writeFileSync(planFile, JSON.stringify(plan));
+		const sha = sha256(fs.readFileSync(planFile));
+		const prompt = deployPlan.reviewPrompt(plan, sha, root);
+		const promptSha = sha256(prompt);
+		const manifestSha = deployPlan.reviewInputManifest(planFile, root);
+		const body = ["판정: PASS", ...deployPlan.CRITERIA.map(([id]) => `${id}: PASS`), "참고 지적: 0", "남은 지적: 0", ""].join("\n");
+		const finalText = `${body}review-run: target_sha256=${sha} prompt_sha256=${promptSha} stdout_sha256=${sha256(body)}\n`;
+		fs.writeFileSync(path.join(gatesDir, "deploy-plan-review-argon.md"), finalText);
+		const legacyCfg = deployPlan.LEGACY_REVIEWERS.argon;
+		fs.writeFileSync(path.join(gatesDir, deployPlan.REVIEW_FILE), JSON.stringify({
+			plan_sha256: sha,
+			plan: path.relative(root, planFile),
+			author_model: "muse",
+			prompt_sha256: promptSha,
+			reviewedAt: new Date(at).toISOString(),
+			reviewers: [{
+				id: "argon",
+				model: legacyCfg.model,
+				effort: legacyCfg.effort,
+				result: "deploy-plan-review-argon.md",
+				result_sha256: sha256(finalText),
+				target_sha256: sha,
+				receipt: {
+					model: legacyCfg.model,
+					effort: legacyCfg.effort,
+					started_at: new Date(at - 1000).toISOString(),
+					ended_at: new Date(at).toISOString(),
+					exit_code: 0,
+					prompt_sha256: promptSha,
+					stdout_sha256: sha256(body),
+					input_manifest_sha256: manifestSha,
+					isolation: "snapshot-only",
+				},
+			}],
+		}, null, 2));
+		return deployPlan.reviewProblems(gatesDir, sha, root);
 	};
 	const after = legacy(cutoff + 3600 * 1000);
 	assert.ok(after.problems.some((p) => p.includes("옛 모양 리뷰 기록")), after.problems.join("; "));
-	assert.equal(legacy(cutoff - 3600 * 1000).ok, true, "차례 도입 전 옛 기록은 그대로 받음");
+	assert.equal(legacy(cutoff - 3600 * 1000).ok, true, "기준 이전 옛 기록은 옛 고정본으로 읽음");
 });
 
 test("리뷰 본문의 한도 낱말로는 넘어가지 않는다", (t) => {
@@ -450,12 +501,17 @@ test("리뷰 본문의 한도 낱말로는 넘어가지 않는다", (t) => {
 
 test("Claude author cannot be reviewed by any Claude runner, including a different reviewer id", async (t) => {
  const {root} = makeWorkspace(t);
- const cfg = path.join(root, ".claude/deploy/config.json");
- fs.mkdirSync(path.dirname(cfg), {recursive: true});
- fs.writeFileSync(cfg, JSON.stringify({review_models: {
-  argon: {model: "gemini-4-argon-medium", effort: "medium", runner: "agy"},
-  fable: {model: "any-model-name", effort: "high", runner: "claude"},
- }, planReview: {reviewer: "fable", until: "2099-01-01T00:00:00Z"}}));
+ writeReviewProfile(root, {
+  tiers: { "4": { purpose: "gate review", candidates: [
+   { id: "argon", cli: "agy", family: "family-agy", model: "fixture-argon-model", effort: "medium" },
+   { id: "fable", cli: "claude", family: "family-fable", model: "any-model-name", effort: "high" },
+   { id: "claude", cli: "muse", family: "family-claude", model: "fixture-claude-model", effort: "high" },
+  ] } },
+  worker_steps: {
+   review: { tier: "4", candidates: ["argon", "fable", "claude"] },
+   verification: { tier: "4", candidate: "argon" },
+  },
+ });
  const {planFile, gatesDir, plan} = createValidPlan(root, {author_model: "claude"});
  assert.ok(!deployPlan.formProblems(plan).some((p) => p.includes("author_model")));
  await withMockApproval(root, () => {
@@ -464,10 +520,11 @@ test("Claude author cannot be reviewed by any Claude runner, including a differe
   assert.equal(deployPlan.reviewProblems(gatesDir, planSha, root).ok, true, "independent runner accepts a Claude-authored plan");
   const file = path.join(gatesDir, deployPlan.REVIEW_FILE);
   const record = JSON.parse(fs.readFileSync(file));
+  record.reviewers[0].id = "fable";
   record.reviewers[0].model = "any-model-name";
   fs.writeFileSync(file, JSON.stringify(record));
   const result = deployPlan.reviewProblems(gatesDir, planSha, root);
-  assert.ok(result.reviewers[0].problems.some((p) => p.includes("작성자와 같은 모델이 리뷰함")));
+  assert.ok(result.reviewers[0].problems.some((p) => p.includes("작성자와 같은 계열이 리뷰함")));
   assert.equal(result.ok, false);
   assert.equal(deployPlan.selfReview("muse", "fable", deployPlan.reviewModelsFor(root)), false);
  });
@@ -479,12 +536,14 @@ test("Claude author can request an independent review through the CLI", (t) => {
  assert.equal(spawnSync("git", ["init", "-q", root]).status, 0);
  const body = ["판정: PASS", ...deployPlan.CRITERIA.map(([id]) => `${id}: PASS`), "참고 지적: 0", "남은 지적: 0"].join("\n");
  const {binDir, fakeHome} = writeFakeBins(tmp, {argonBody: body, argonStatus: 0});
+ const fakeMuse = path.join(binDir, "fake-muse");
+ fs.writeFileSync(fakeMuse, `#!/bin/sh\ncat "${path.join(binDir, "prompt-dump.txt")}" >/dev/null 2>&1 || true\ncat <<'REVIEW_EOF'\n${body}\nREVIEW_EOF\n`, { mode: 0o755 });
  const run = spawnSync(process.execPath, [path.join(root, ".agents/scripts/approval-plan.mjs"), "review", planFile, "--author", "claude"], {
   cwd: root, encoding: "utf8", timeout: 30000,
-  env: {...process.env, HOME: fakeHome, PATH: `${binDir}${path.delimiter}${process.env.PATH}`, APPROVAL_PLAN_ARGON_BIN: path.join(binDir, "fake-agy"), DEPLOY_APPROVAL_STATE_DIR: stateDir},
+  env: {...process.env, HOME: fakeHome, PATH: `${binDir}${path.delimiter}${process.env.PATH}`, APPROVAL_PLAN_MUSE_BIN: fakeMuse, APPROVAL_PLAN_ARGON_BIN: path.join(binDir, "fake-agy"), DEPLOY_APPROVAL_STATE_DIR: stateDir},
  });
  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
  const record = JSON.parse(fs.readFileSync(path.join(gatesDir, deployPlan.REVIEW_FILE), "utf8"));
  assert.equal(record.author_model, "claude");
- assert.equal(record.reviewers[0].id, "argon");
+ assert.equal(record.reviewers[0].id, "muse");
 });

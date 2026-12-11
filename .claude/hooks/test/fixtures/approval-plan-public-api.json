@@ -1,131 +1,9 @@
 {
   "baseline": "e67f00727fbde5602c46235133eb83ee39487837",
   "shape": {
-    "targetPins": {"kind": "function", "arity": 2},
-    "verifyTargetPreconditions": {"kind": "function", "arity": 3},
-    "verifyTargetResults": {"kind": "function", "arity": 3},
-    "readPlanSnapshot": {"kind": "function", "arity": 1},
-    "approvalScope": {"kind": "function", "arity": 1},
-    "matchesIssuedApproval": {"kind": "function", "arity": 2},
-    "withStateLock": {"kind": "function", "arity": 2},
-    "withGateConfig": {"kind": "function", "arity": 2},
-    "selectedReviewProblems": {"kind": "function", "arity": 3},
-    "reviewedReadOnlyScripts": {"kind": "function", "arity": 2},
-    "registeredReviewProfileIds": {"kind": "function", "arity": 1},
-    "withReviewProfile": {"kind": "function", "arity": 3},
-    "reviewProfileBinding": {"kind": "function", "arity": 2},
-    "reviewRecordDirectory": {"kind": "function", "arity": 1},
-    "reviewModelsFor": {"kind": "function", "arity": 0},
-    "resolveReviewModels": {"kind": "function", "arity": 1},
-    "orderedReviewersForConfig": {"kind": "function", "arity": 2},
-    "selfReview": {"kind": "function", "arity": 3},
-    "validateReviewModelEntry": {"kind": "function", "arity": 2},
-    "canonicalReviewModels": {"kind": "function", "arity": 1},
-    "REVIEW_MODEL_POLICY": {
-      "kind": "object",
-      "value": {
-        "efforts": [
-          "medium",
-          "high",
-          "xhigh",
-          "max"
-        ],
-        "runners": [
-          "agy",
-          "muse",
-          "codex",
-          "claude"
-        ]
-      }
-    },
-    "evaluate": {"kind": "function", "arity": 1},
-    "formProblems": {"kind": "function", "arity": 1},
-    "formWarnings": {"kind": "function", "arity": 1},
-    "requiresArchitectureFit": {"kind": "function", "arity": 1},
     "ARCHITECTURE_FIT_CUTOFF": {
       "kind": "string",
       "value": "2026-11-15T04:30:00Z"
-    },
-    "architectureFitProblems": {"kind": "function", "arity": 1},
-    "isNarrowServerOrFileOnly": {"kind": "function", "arity": 1},
-    "isTemplatePlaceholder": {"kind": "function", "arity": 1},
-    "reviewProblems": {"kind": "function", "arity": 3},
-    "riskAcceptanceProblems": {"kind": "function", "arity": 1},
-    "riskAcceptanceActive": {"kind": "function", "arity": 1},
-    "reviewerIdsFor": {"kind": "function", "arity": 1},
-    "rotationOrder": {"kind": "function", "arity": 1},
-    "orderedReviewers": {"kind": "function", "arity": 1},
-    "isLimitFailure": {"kind": "function", "arity": 2},
-    "isRotationRecord": {"kind": "function", "arity": 1},
-    "LEGACY_REVIEW_CUTOFF": {
-      "kind": "string",
-      "value": "2026-11-10T10:00:00Z"
-    },
-    "plansForCommand": {"kind": "function", "arity": 2},
-    "plansCarryingCommand": {"kind": "function", "arity": 3},
-    "discordConfirms": {"kind": "function", "arity": 1},
-    "incidentVerdict": {"kind": "function", "arity": 3},
-    "renderReport": {"kind": "function", "arity": 3},
-    "reviewPrompt": {"kind": "function", "arity": 3},
-    "pinnedFileProblems": {"kind": "function", "arity": 2},
-    "referencedFiles": {"kind": "function", "arity": 2},
-    "resultFile": {"kind": "function", "arity": 2},
-    "reviewTrailer": {"kind": "function", "arity": 1},
-    "renderMergedFindings": {"kind": "function", "arity": 2},
-    "reviewInputManifest": {"kind": "function", "arity": 2},
-    "reviewInputEntries": {"kind": "function", "arity": 2},
-    "resolveRepoRoot": {"kind": "function", "arity": 1},
-    "preapproveStepCodes": {"kind": "function", "arity": 3},
-    "stepCodeTtlMs": {"kind": "function", "arity": 2},
-    "normalizeRepoRelPath": {"kind": "function", "arity": 1},
-    "validateReadOnlyScriptsConfig": {"kind": "function", "arity": 1},
-    "verifyRepoFileGitClean": {"kind": "function", "arity": 1},
-    "canonicalReadOnlyBinding": {"kind": "function", "arity": 1},
-    "validateReadOnlyBindingRecords": {"kind": "function", "arity": 1},
-    "planReadOnlyScriptsBinding": {"kind": "function", "arity": 2},
-    "REVIEW_MODELS": {
-      "kind": "object",
-      "value": {
-        "sol": {
-          "model": "gpt-6.1-sol",
-          "effort": "high"
-        },
-        "muse": {
-          "model": "muse-spark-1.3",
-          "effort": "xhigh"
-        },
-        "argon": {
-          "model": "gemini-4-argon-medium",
-          "effort": "medium"
-        },
-        "codex": {
-          "model": "gpt-6.1-terra",
-          "effort": "high"
-        }
-      }
-    },
-    "ROTATION": {
-      "kind": "object",
-      "value": [
-        "argon",
-        "codex",
-        "muse",
-        "claude"
-      ]
-    },
-    "AUTHOR_MODELS": {
-      "kind": "object",
-      "value": [
-        "sol",
-        "muse",
-        "argon",
-        "codex",
-        "claude"
-      ]
-    },
-    "LIMIT_RE": {
-      "kind": "object",
-      "value": "/rate.?limit|quota|usage limit|\\b429\\b|RESOURCE_EXHAUSTED|\\bexhausted\\b/i"
     },
     "CRITERIA": {
       "kind": "object",
@@ -186,6 +64,125 @@
         "incident_safety": "장애 시 선조치(incident.actions)가 있으면 그것이 상황을 더 나쁘게 만들 수 없는가. 비어 있으면([]) 위반이 아니다(선조치를 새로 요구하지 않는다)",
         "architecture_fit": "상위 구조·최초 요구 적합성: architecture_fit(original_request, parent_structure, acceptance_rationale)이 최초 요구 원문, 붙는 플랫폼·ADK·제품 구조(단일 서버·파일명 나열 아님), 수용 근거와 실제 맞고 일시 땜빵이 아닌가"
       }
+    },
+    "DISCORD_FILE": {
+      "kind": "string",
+      "value": "deploy-approval-discord.json"
+    },
+    "LEGACY_AUTHORS": {
+      "kind": "object",
+      "value": [
+        "sol",
+        "argon"
+      ]
+    },
+    "LEGACY_POOL": {
+      "kind": "object",
+      "value": [
+        "sol",
+        "muse",
+        "argon"
+      ]
+    },
+    "LEGACY_REVIEWERS": {
+      "kind": "object",
+      "value": {
+        "sol": {
+          "model": "gpt-6.1-sol",
+          "effort": "high",
+          "runner": "codex"
+        },
+        "muse": {
+          "model": "muse-spark-1.3",
+          "effort": "xhigh",
+          "runner": "muse"
+        },
+        "argon": {
+          "model": "gemini-4-argon-medium",
+          "effort": "medium",
+          "runner": "agy"
+        },
+        "codex": {
+          "model": "gpt-6.1-terra",
+          "effort": "high",
+          "runner": "codex"
+        }
+      }
+    },
+    "LEGACY_REVIEW_CUTOFF": {
+      "kind": "string",
+      "value": "2026-12-01T00:00:00Z"
+    },
+    "LIMIT_RE": {
+      "kind": "object",
+      "value": "/AGY_ERROR|\"status\"\\s*:\\s*\"RESOURCE_EXHAUSTED\"|RESOURCE_EXHAUSTED|\"error_code\"\\s*:\\s*429|HTTP 429|\\b429 Too Many Requests\\b|rate_limit_error|hit your limit|usage limit (?:reached|exceeded)|rate[ _-]?limit|(?<!disk )quota exceeded|credits? balance is too low|out of credits|BILLING_ACCOUNT_SPEND_LIMIT_EXCEEDED|PREPAID_BALANCE_EXHAUSTED|insufficient (?:credits|balance)/i"
+    },
+    "PLAN_APPROVAL_TTL_MS": {
+      "kind": "number",
+      "value": 43200000
+    },
+    "PLAN_FILE": {
+      "kind": "string",
+      "value": "deploy-plan.json"
+    },
+    "PLAN_REVIEW_LOCK_DEFAULT_TTL_MS": {
+      "kind": "number",
+      "value": 3600000
+    },
+    "PLAN_REVIEW_LOCK_REL": {
+      "kind": "string",
+      "value": ".agents/state/plan-review.lock"
+    },
+    "PLAN_REVIEW_LOCK_SCHEMA": {
+      "kind": "string",
+      "value": "plan-review-lock/v1"
+    },
+    "PREAPPROVE_STEP_TTL_MS": {
+      "kind": "number",
+      "value": 43200000
+    },
+    "REVIEW_EFFORTS": {
+      "kind": "object",
+      "value": [
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "REVIEW_FILE": {
+      "kind": "string",
+      "value": "deploy-plan-review.json"
+    },
+    "REVIEW_MODEL_POLICY": {
+      "kind": "object",
+      "value": {
+        "efforts": [
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "runners": [
+          "agy",
+          "muse",
+          "codex",
+          "claude"
+        ]
+      }
+    },
+    "REVIEW_RUNNERS": {
+      "kind": "object",
+      "value": [
+        "agy",
+        "muse",
+        "codex",
+        "claude"
+      ]
+    },
+    "STEP_CODE_TTL_MS": {
+      "kind": "number",
+      "value": 7200000
     },
     "TEMPLATE": {
       "kind": "object",
@@ -270,50 +267,306 @@
         }
       }
     },
-    "PLAN_FILE": {
-      "kind": "string",
-      "value": "deploy-plan.json"
+    "acquirePlanReviewLock": {
+      "kind": "function",
+      "arity": 1
     },
-    "REVIEW_FILE": {
-      "kind": "string",
-      "value": "deploy-plan-review.json"
+    "approvalScope": {
+      "kind": "function",
+      "arity": 1
     },
-    "DISCORD_FILE": {
-      "kind": "string",
-      "value": "deploy-approval-discord.json"
+    "architectureFitProblems": {
+      "kind": "function",
+      "arity": 1
     },
-    "PREAPPROVE_STEP_TTL_MS": {
-      "kind": "number",
-      "value": 43200000
+    "canonicalReadOnlyBinding": {
+      "kind": "function",
+      "arity": 1
     },
-    "PLAN_APPROVAL_TTL_MS": {
-      "kind": "number",
-      "value": 43200000
+    "canonicalReviewModels": {
+      "kind": "function",
+      "arity": 1
     },
-    "STEP_CODE_TTL_MS": {
-      "kind": "number",
-      "value": 7200000
+    "discordConfirms": {
+      "kind": "function",
+      "arity": 1
     },
-    "stateFile": {"kind": "function", "arity": 1},
-    "PLAN_REVIEW_LOCK_REL": {
-      "kind": "string",
-      "value": ".agents/state/plan-review.lock"
+    "evaluate": {
+      "kind": "function",
+      "arity": 1
     },
-    "PLAN_REVIEW_LOCK_SCHEMA": {
-      "kind": "string",
-      "value": "plan-review-lock/v1"
+    "formProblems": {
+      "kind": "function",
+      "arity": 1
     },
-    "PLAN_REVIEW_LOCK_DEFAULT_TTL_MS": {
-      "kind": "number",
-      "value": 3600000
+    "formWarnings": {
+      "kind": "function",
+      "arity": 1
     },
-    "planReviewLockPath": {"kind": "function", "arity": 1},
-    "isPidAlive": {"kind": "function", "arity": 1},
-    "isPidInLineage": {"kind": "function", "arity": 2},
-    "inspectPlanReviewLock": {"kind": "function", "arity": 1},
-    "acquirePlanReviewLock": {"kind": "function", "arity": 1},
-    "releasePlanReviewLock": {"kind": "function", "arity": 1},
-    "isPlanReviewRecordPath": {"kind": "function", "arity": 2}
+    "incidentVerdict": {
+      "kind": "function",
+      "arity": 3
+    },
+    "inspectPlanReviewLock": {
+      "kind": "function",
+      "arity": 1
+    },
+    "isLimitFailure": {
+      "kind": "function",
+      "arity": 2
+    },
+    "isNarrowServerOrFileOnly": {
+      "kind": "function",
+      "arity": 1
+    },
+    "isPidAlive": {
+      "kind": "function",
+      "arity": 1
+    },
+    "isPidInLineage": {
+      "kind": "function",
+      "arity": 2
+    },
+    "isPlanReviewRecordPath": {
+      "kind": "function",
+      "arity": 2
+    },
+    "isProfileId": {
+      "kind": "function",
+      "arity": 1
+    },
+    "isRotationRecord": {
+      "kind": "function",
+      "arity": 1
+    },
+    "isTemplatePlaceholder": {
+      "kind": "function",
+      "arity": 1
+    },
+    "judgeModelConfig": {
+      "kind": "function",
+      "arity": 0
+    },
+    "legacyRecordAllowed": {
+      "kind": "function",
+      "arity": 2
+    },
+    "legacyReviewerIdsFor": {
+      "kind": "function",
+      "arity": 1
+    },
+    "matchesIssuedApproval": {
+      "kind": "function",
+      "arity": 2
+    },
+    "normalizeRepoRelPath": {
+      "kind": "function",
+      "arity": 1
+    },
+    "orderedReviewers": {
+      "kind": "function",
+      "arity": 1
+    },
+    "orderedReviewersForConfig": {
+      "kind": "function",
+      "arity": 2
+    },
+    "pinnedFileProblems": {
+      "kind": "function",
+      "arity": 2
+    },
+    "planReadOnlyScriptsBinding": {
+      "kind": "function",
+      "arity": 2
+    },
+    "planReviewLockPath": {
+      "kind": "function",
+      "arity": 1
+    },
+    "plansCarryingCommand": {
+      "kind": "function",
+      "arity": 3
+    },
+    "plansForCommand": {
+      "kind": "function",
+      "arity": 2
+    },
+    "preapproveStepCodes": {
+      "kind": "function",
+      "arity": 3
+    },
+    "readPlanSnapshot": {
+      "kind": "function",
+      "arity": 1
+    },
+    "referencedFiles": {
+      "kind": "function",
+      "arity": 2
+    },
+    "registeredReviewProfileIds": {
+      "kind": "function",
+      "arity": 1
+    },
+    "releasePlanReviewLock": {
+      "kind": "function",
+      "arity": 1
+    },
+    "renderMergedFindings": {
+      "kind": "function",
+      "arity": 2
+    },
+    "renderReport": {
+      "kind": "function",
+      "arity": 3
+    },
+    "requiresArchitectureFit": {
+      "kind": "function",
+      "arity": 1
+    },
+    "resolveRepoRoot": {
+      "kind": "function",
+      "arity": 1
+    },
+    "resolveReviewModels": {
+      "kind": "function",
+      "arity": 1
+    },
+    "resolveReviewers": {
+      "kind": "function",
+      "arity": 2
+    },
+    "resolveReviewersFromFile": {
+      "kind": "function",
+      "arity": 2
+    },
+    "resultFile": {
+      "kind": "function",
+      "arity": 2
+    },
+    "reviewInputEntries": {
+      "kind": "function",
+      "arity": 2
+    },
+    "reviewInputManifest": {
+      "kind": "function",
+      "arity": 2
+    },
+    "reviewModelsFor": {
+      "kind": "function",
+      "arity": 0
+    },
+    "reviewProblems": {
+      "kind": "function",
+      "arity": 3
+    },
+    "reviewProfileBinding": {
+      "kind": "function",
+      "arity": 2
+    },
+    "reviewPrompt": {
+      "kind": "function",
+      "arity": 3
+    },
+    "reviewRecordDirectory": {
+      "kind": "function",
+      "arity": 1
+    },
+    "reviewTrailer": {
+      "kind": "function",
+      "arity": 1
+    },
+    "reviewedReadOnlyScripts": {
+      "kind": "function",
+      "arity": 2
+    },
+    "reviewerIdsFor": {
+      "kind": "function",
+      "arity": 1
+    },
+    "reviewersFor": {
+      "kind": "function",
+      "arity": 0
+    },
+    "reviewersFromProfileDoc": {
+      "kind": "function",
+      "arity": 2
+    },
+    "riskAcceptanceActive": {
+      "kind": "function",
+      "arity": 1
+    },
+    "riskAcceptanceProblems": {
+      "kind": "function",
+      "arity": 1
+    },
+    "rotationOrder": {
+      "kind": "function",
+      "arity": 1
+    },
+    "rotationOrderForModels": {
+      "kind": "function",
+      "arity": 2
+    },
+    "selectedReviewProblems": {
+      "kind": "function",
+      "arity": 3
+    },
+    "selfReview": {
+      "kind": "function",
+      "arity": 3
+    },
+    "stateFile": {
+      "kind": "function",
+      "arity": 1
+    },
+    "stepCodeTtlMs": {
+      "kind": "function",
+      "arity": 2
+    },
+    "targetPins": {
+      "kind": "function",
+      "arity": 2
+    },
+    "validateReadOnlyBindingRecords": {
+      "kind": "function",
+      "arity": 1
+    },
+    "validateReadOnlyScriptsConfig": {
+      "kind": "function",
+      "arity": 1
+    },
+    "validateReviewModelEntry": {
+      "kind": "function",
+      "arity": 2
+    },
+    "verificationFromProfileDoc": {
+      "kind": "function",
+      "arity": 2
+    },
+    "verifyRepoFileGitClean": {
+      "kind": "function",
+      "arity": 1
+    },
+    "verifyTargetPreconditions": {
+      "kind": "function",
+      "arity": 3
+    },
+    "verifyTargetResults": {
+      "kind": "function",
+      "arity": 3
+    },
+    "withGateConfig": {
+      "kind": "function",
+      "arity": 2
+    },
+    "withReviewProfile": {
+      "kind": "function",
+      "arity": 3
+    },
+    "withStateLock": {
+      "kind": "function",
+      "arity": 2
+    }
   },
   "scopeAnchor": "/tmp",
   "legacyScopes": [

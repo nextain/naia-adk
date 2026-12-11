@@ -5,7 +5,7 @@
  *   template                         빈 양식(JSON) 출력
  *   check <plan>                     양식 칸·적대 리뷰 기록 점검, 명령별 sha 출력
  *   report <plan>                    승인자에게 올릴 보고문 출력(리뷰 통과 시)
- *   review <plan> --author <argon|codex|muse|claude> [--out <file>] 차례(작성자 다음 모델) 1명 적대 리뷰(읽기 전용) → 결과 파일 + gates/deploy-plan-review.json. 고정 planReview 가 유효하면 그 리뷰어를 먼저 쓰고, 한도 실패 때만 차례대로 넘어간다(넘긴 리뷰어는 skipped 로 남긴다)
+ *   review <plan> --author <id> [--out <file>] tier-profile 차례(프로파일 후보 순서, 작성자 계열 제외) 1명 적대 리뷰(읽기 전용) → 결과 파일 + gates/deploy-plan-review.json. 한도 실패 때만 다음 후보로 넘어간다(넘긴 리뷰어는 skipped 로 남긴다)
  *   review-prompt <plan>             리뷰 요청문만 출력
  *   preapprove <plan> --session <id>      사전승인 코드 발급(승인 아님: PLAN+전단계 코드, approval_mode 사전 계획만)
  *   step-ok <plan> <step> --evidence <file>   단계 성공 확인 증거 기록(gates/deploy-steps/<step>.json)
@@ -55,7 +55,9 @@ function readRegistration(spec) {
  if(!Array.isArray(r.profiles)||!r.profiles.length)throw new Error("Registration profile set missing");
  for(const p of r.profiles){exactFields(p,["id","scope","root","policy","expectedPolicySha256","stateDir"]);if(!/^[a-z][a-z0-9_-]{0,63}$/.test(p.id)||ids.has(p.id)||roots.has(p.root)||states.has(p.stateDir)||!["global","project"].includes(p.scope)||p.policy!=="strict-defaults"||!/^[a-f0-9]{64}$/.test(p.expectedPolicySha256)||!path.isAbsolute(p.stateDir)||path.resolve(p.stateDir)!==p.stateDir)throw new Error("Invalid registration profile identity");ids.add(p.id);roots.add(p.root);states.add(p.stateDir);}
  if(!ids.has(spec.profile))throw new Error("Unknown registered profile");
- if(Object.keys(r.providers).sort().join()!=="argon,codex,muse")throw new Error("Registered providers missing");
+ const knownProviderKeys=["argon","codex","muse","claude"];
+ if(!r.providers||typeof r.providers!=="object"||Array.isArray(r.providers)||!Object.keys(r.providers).length)throw new Error("Registered providers missing");
+ for(const key of Object.keys(r.providers))if(!knownProviderKeys.includes(key))throw new Error("Unknown registered provider: "+key);
  for(const p of Object.values(r.providers)){exactFields(p,["file","sha256"]);if(!path.isAbsolute(p.file)||!/^[a-f0-9]{64}$/.test(p.sha256))throw new Error("Invalid registered provider");}
  return{...r,sha256:spec.sha,selected:spec.profile,argv:spec.argv,files:new Map()};
 }
@@ -71,6 +73,8 @@ const PINNED_CJS_EXECUTORS = [
 	".claude/hooks/lib/deploy-plan-discord.js",
 	".claude/hooks/lib/deploy-plan-readonly-policy.js",
 	".claude/hooks/lib/deploy-plan-context.js",
+	".claude/hooks/lib/deploy-plan-tier-profile.js",
+	".claude/hooks/lib/deploy-plan-legacy-reviewers.json",
 	".claude/hooks/lib/deploy-plan-review-policy.js",
 	".claude/hooks/lib/deploy-plan-schema.js",
 	".claude/hooks/lib/deploy-plan-commands.js",

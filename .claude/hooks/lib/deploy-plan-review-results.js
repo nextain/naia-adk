@@ -5,7 +5,7 @@ const fs = require("fs");
 const { sha256, resolveRepoRoot, readJson, REVIEW_FILE, readPlanSnapshot, PLAN_FILE, resultFile, isoMs } = require("./deploy-plan-common.js");
 const { CRITERIA, riskAcceptanceProblems, riskAcceptanceActive, requiresArchitectureFit } = require("./deploy-plan-schema.js");
 const { registeredReviewProfiles, withReviewProfile, gateConfigView: gateConfigContext, reviewRecordDirectory, reviewProfileBinding } = require("./deploy-plan-context.js");
-const { reviewModelsFor, isRotationRecord, AUTHOR_IDS, reviewerIdsFor, AUTHOR_MODELS, LEGACY_REVIEW_CUTOFF, ROTATION, orderedReviewers, REVIEW_MODELS, selfReview } = require("./deploy-plan-review-policy.js");
+const { reviewModelsFor, isRotationRecord, legacyReviewerIdsFor, legacyRecordAllowed, LEGACY_REVIEWERS, LEGACY_AUTHORS, LEGACY_REVIEW_CUTOFF, orderedReviewers, selfReview } = require("./deploy-plan-review-policy.js");
 const { pinnedFileProblems } = require("./deploy-plan-targets.js");
 const { validateReadOnlyBindingRecords } = require("./deploy-plan-readonly-policy.js");
 const { planReadOnlyScriptsBinding } = require("./deploy-plan-readonly-binding.js");
@@ -105,7 +105,7 @@ function singleReviewProblems(gatesDir, sha, base) {
 	let MODELS;
 	try { MODELS = reviewModelsFor(base); }
 	catch (error) {
-		return { ok: false, problems: [`review_models 설정을 읽지 못함: ${error.message}`], reviewers: [], summary: [] };
+		return { ok: false, problems: [`리뷰어 구성을 읽지 못함(프로파일 단일 출처): ${error.message}`], reviewers: [], summary: [] };
 	}
 	const recordDir = reviewRecordDirectory(gatesDir);
 	const file = path.join(gatesDir, PLAN_FILE);
@@ -117,19 +117,25 @@ function singleReviewProblems(gatesDir, sha, base) {
 	const reviewers = [];
 	let manifest = null;
 	let reviewedReads = [];
+	// 새 기록의 리뷰어 id는 그때 프로파일 후보에 있어야 한다(이름 목록 상수 금지).
+	// 옛 author 기록은 고침 적용 이전(createdAt·reviewedAt·영수증 시작·끝 모두 기준 이전)일 때만
+	// 읽기 전용 옛 고정본으로 검증한다.
+	const legacyOk = legacyRecordAllowed(plan, rec);
+	const profileIds = Object.keys(MODELS);
+	const authorAllowed = (author) => profileIds.includes(author) || LEGACY_AUTHORS.includes(author);
 	const finish = () => {
-		if (!isRotationRecord(rec)) {
+		if (!isRotationRecord(rec) && legacyOk) {
 			const author = rec?.author_model || plan?.author_model;
-			if (AUTHOR_IDS.includes(author)) {
-				for (const id of (author === "muse" ? [] : reviewerIdsFor(author))) {
-					if (!reviewers.some((r) => r.id === id)) reviewers.push({ id, ...MODELS[id], ok: false, summary: [], openFindings: null, body: "", problems: ["리뷰어 결과 없음"] });
+			if (LEGACY_AUTHORS.includes(author)) {
+				for (const id of legacyReviewerIdsFor(author)) {
+					if (!reviewers.some((r) => r.id === id)) reviewers.push({ id, ...LEGACY_REVIEWERS[id], ok: false, summary: [], openFindings: null, body: "", problems: ["리뷰어 결과 없음"] });
 				}
 			}
 		}
 		return { ok: problems.length === 0, problems, reviewers, input_manifest_sha256: manifest, ...(profile && !problems.length ? { read_only_scripts: reviewedReads } : {}), summary: reviewers.flatMap((r) => r.summary.map((s) => ({ ...s, reviewer: r.id }))) };
 	};
 	if (rec && (profile ? rec.review_profile?.id !== profile.id || rec.review_profile.scope_sha256 !== profile.scope_sha256 || rec.review_profile.policy !== profile.policy || rec.plan !== path.relative(base, file) : rec.review_profile !== undefined)) problems.push("Review record differs from the registered gate policy or plan scope");
-	if (!plan || !AUTHOR_MODELS.includes(plan.author_model)) problems.push("계획서 author_model(sol|muse|argon|codex|claude) 필수");
+	if (!plan || !authorAllowed(plan.author_model)) problems.push("계획서 author_model(프로파일 후보 id·옛 목록) 필수");
 	if (plan) problems.push(...riskAcceptanceProblems(plan));
 	if (plan?.risk_acceptance !== undefined && riskAcceptanceProblems(plan).length === 0 && !riskAcceptanceActive(plan)) problems.push("risk_acceptance 끝남(expires_at 지남)");
 	const acceptSecurity = riskAcceptanceActive(plan);
@@ -154,15 +160,30 @@ function singleReviewProblems(gatesDir, sha, base) {
 		const inputs = reviewInputEntries(path.join(gatesDir, PLAN_FILE), base, roOpt);
 		if (inputs.planSha256 === sha) manifest = inputs.digest;
 	} catch {}
-	if (!AUTHOR_MODELS.includes(rec.author_model)) problems.push("적대 리뷰 작성자 author_model 없음 또는 잘못됨");
+	if (!authorAllowed(rec.author_model)) problems.push("적대 리뷰 작성자 author_model 없음 또는 잘못됨(프로파일 후보 id·옛 목록)");
 	if (!plan || plan.author_model !== rec.author_model) problems.push("계획서 author_model 과 적대 리뷰 작성자가 다름");
-	if (!isRotationRecord(rec)) {
-		const cutoff = Date.parse(LEGACY_REVIEW_CUTOFF);
-		const times = [rec.reviewedAt, ...(Array.isArray(rec.reviewers) ? rec.reviewers.map((r) => r?.receipt?.started_at) : [])].map(isoMs);
-		if (!times.every((t) => Number.isFinite(t) && t < cutoff)) problems.push(`옛 모양 리뷰 기록(rotation 칸 없음)은 ${LEGACY_REVIEW_CUTOFF} 앞선 것만 받음(reviewedAt·영수증 시작 시각). 차례 리뷰로 다시 받을 것`);
+	if (!isRotationRecord(rec) && !legacyOk) problems.push(`옛 모양 리뷰 기록(rotation 칸 없음)은 ${LEGACY_REVIEW_CUTOFF} 앞선 것만 받음(reviewedAt·영수증 시작·끝 시각). 차례 리뷰로 다시 받을 것`);
+	function resolveRecordReviewerId(row, models) {
+		if (row && typeof row.id === "string" && row.id) {
+			if (Object.hasOwn(models, row.id) || Object.hasOwn(LEGACY_REVIEWERS, row.id)) return row.id;
+		}
+		const model = row && typeof row.model === "string" ? row.model : null;
+		if (model) {
+			const inProfile = Object.keys(models).find((k) => models[k].model === model);
+			if (inProfile) return inProfile;
+			const inLegacy = Object.keys(LEGACY_REVIEWERS).find((k) => LEGACY_REVIEWERS[k].model === model);
+			if (inLegacy) return inLegacy;
+		}
+		return null;
 	}
+	let rotationOrderForCheck = null;
+	const orderForNewRecord = (id) => {
+		if (!isRotationRecord(rec) || !rotationOrderForCheck) return null;
+		const want = rotationOrderForCheck[Array.isArray(rec.skipped) ? rec.skipped.length : 0];
+		return id === want ? null : (want ?? "없음");
+	};
 	if (isRotationRecord(rec)) {
-		if (!ROTATION.includes(rec.author_model)) problems.push("차례 기록(rotation:true)의 작성자는 argon·codex·muse·claude 중 하나여야 함");
+		if (!profileIds.includes(rec.author_model)) problems.push("차례 기록(rotation:true)의 작성자는 프로파일 후보여야 함");
 		if (!Array.isArray(rec.reviewers) || rec.reviewers.length !== 1) problems.push("차례 기록(rotation:true)은 리뷰어 1명의 기록이 필요함");
 		// 차례 대조: 리뷰 시각의 차례(고정 설정 포함)에서 skipped 는 앞에서부터 건너뛴 후보 그대로, 실제 리뷰어는 그 다음 후보여야 한다. 한도 실패 없이 뒤 후보를 쓰거나 모순된 skipped 는 막는다.
 		// 차례를 다시 만들 시각(reviewedAt)은 실제 리뷰 시작보다 늦을 수 없고, 90분보다 앞설 수 없다(첫 후보 45분 제한 + 준비 여유). 시각을 미래로 옮겨 고정 리뷰어를 피하는 길을 막는다.
@@ -171,55 +192,71 @@ function singleReviewProblems(gatesDir, sha, base) {
 		let order = null;
 		if (!Number.isFinite(reviewedAtMs)) problems.push("차례 기록의 reviewedAt(UTC ISO 시각)이 없거나 틀림");
 		else if (!Number.isFinite(firstStartMs) || reviewedAtMs > firstStartMs || firstStartMs - reviewedAtMs > 90 * 60 * 1000) problems.push("차례 기록의 reviewedAt 이 리뷰어 영수증 시작 시각과 맞지 않음(시작 전 90분 안이어야 함)");
-		else try { order = ROTATION.includes(rec.author_model) ? orderedReviewers(rec.author_model, base, reviewedAtMs) : null; }
+		else try { order = profileIds.includes(rec.author_model) ? orderedReviewers(rec.author_model, base, reviewedAtMs) : null; }
 		catch (error) { problems.push(`차례 기록의 리뷰 차례를 다시 만들지 못함: ${error.message}`); }
 		if (!Array.isArray(rec.skipped)) problems.push("차례 기록의 skipped 는 배열이어야 함");
 		else {
 			if (rec.skipped.length > 1) problems.push("차례 기록의 skipped 는 최대 1개여야 함");
 			for (const [i, s] of rec.skipped.entries()) {
 				if (!s || typeof s !== "object") { problems.push(`차례 기록의 skipped[${i}] 모양이 틀림`); continue; }
-				if (!MODELS[s.id] || s.id === "sol") problems.push(`차례 기록의 skipped[${i}] id 는 승인된 리뷰어여야 함`);
+				if (!MODELS[s.id]) problems.push(`차례 기록의 skipped[${i}] id 는 프로파일 후보여야 함`);
 				if (s.id === rec.author_model) problems.push(`차례 기록의 skipped[${i}] 가 작성자와 같음`);
 				if (s.reason !== "limit") problems.push(`차례 기록의 skipped[${i}] reason 은 "limit" 이어야 함`);
 				if (!Number.isInteger(s.exit_code) || s.exit_code === 0) problems.push(`차례 기록의 skipped[${i}] exit_code 는 0이 아닌 정수여야 함`);
+				if (typeof s.stderr_sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(s.stderr_sha256)) problems.push(`차례 기록의 skipped[${i}] 에 실패 증거(stderr 해시) 없음`);
 				if (order && s.id !== order[i]) problems.push(`차례 기록의 skipped[${i}] 가 차례(${order[i]})와 다름`);
 				if (MODELS[s.id]) {
-					const skippedModel = s.model ?? REVIEW_MODELS[s.id]?.model;
-					const skippedEffort = s.effort ?? REVIEW_MODELS[s.id]?.effort;
+					const skippedModel = s.model ?? MODELS[s.id].model;
+					const skippedEffort = s.effort ?? MODELS[s.id].effort;
 					if (skippedModel !== MODELS[s.id].model || skippedEffort !== MODELS[s.id].effort) {
-						problems.push(`차례 기록의 skipped[${i}](${s.id}) 모델·강도가 지금 설정(${MODELS[s.id].model}/${MODELS[s.id].effort})과 다름`);
+						problems.push(`차례 기록의 skipped[${i}](${s.id}) 모델·강도가 지금 프로파일(${MODELS[s.id].model}/${MODELS[s.id].effort})과 다름`);
 					}
 				}
 			}
-			const reviewer = Array.isArray(rec.reviewers) && rec.reviewers.length === 1 ? Object.keys(MODELS).find((k) => MODELS[k].model === rec.reviewers[0]?.model) : undefined;
+			const reviewer = Array.isArray(rec.reviewers) && rec.reviewers.length === 1 ? resolveRecordReviewerId(rec.reviewers[0], MODELS) : undefined;
 			if (order && reviewer !== undefined && reviewer !== order[rec.skipped.length]) problems.push(`차례 기록의 리뷰어가 차례(${order[rec.skipped.length] ?? "없음"})와 다름`);
 		}
-	} else if (rec.author_model === "codex") {
-		problems.push("codex 작성 계획서는 차례 기록(rotation:true)이 필요함(옛 단일·2인 기록은 재리뷰 필요)");
-	} else if (rec.author_model === "muse") {
-		if (!Array.isArray(rec.reviewers) || rec.reviewers.length !== 1) problems.push("Muse 작성 계획서는 리뷰어 1명의 기록이 필요함(옛 2인·단일 기록은 재리뷰 필요)");
-	} else if (!Array.isArray(rec.reviewers) || rec.reviewers.length !== 2) problems.push("서로 다른 리뷰어 두 명의 기록이 필요함(옛 단일 리뷰 기록 미통과)");
+		rotationOrderForCheck = order;
+	} else if (legacyOk && LEGACY_AUTHORS.includes(rec.author_model)) {
+		if (!Array.isArray(rec.reviewers) || rec.reviewers.length !== 2) problems.push("옛 작성자 기록은 서로 다른 리뷰어 두 명의 기록이 필요함(옛 단일 리뷰 기록 미통과)");
+	} else if (legacyOk) {
+		if (!Array.isArray(rec.reviewers) || rec.reviewers.length !== 1) problems.push("옛 1인 기록은 리뷰어 1명의 기록이 필요함");
+	} else if (profileIds.includes(rec.author_model)) {
+		problems.push("프로파일 작성 계획서는 차례 기록(rotation:true)이 필요함(옛 모양 기록은 재리뷰 필요)");
+	} else {
+		problems.push("적대 리뷰 작성자가 프로파일 후보·옛 목록에 없음(재리뷰 필요)");
+	}
 	if (!promptSha || rec.prompt_sha256 !== promptSha) problems.push("기록 prompt_sha256 이 현재 요청문과 다름");
 	const entries = Array.isArray(rec.reviewers) ? rec.reviewers : [];
 	if (entries.length === 2 && entries[0]?.result === entries[1]?.result) problems.push("리뷰어 결과 파일이 서로 같음");
-	const expected = (isRotationRecord(rec) || rec.author_model === "muse" || rec.author_model === "codex") ? [] : reviewerIdsFor(rec.author_model);
+	const expected = (!isRotationRecord(rec) && legacyOk && LEGACY_AUTHORS.includes(rec.author_model)) ? legacyReviewerIdsFor(rec.author_model) : [];
 	for (const id of expected) {
-		const config = MODELS[id];
-		if (!config) { problems.push(`[${id}] 승인된 리뷰어 없음`); continue; }
+		const config = LEGACY_REVIEWERS[id];
+		if (!config) { problems.push(`[${id}] 옛 리뷰어 없음`); continue; }
 		const matches = entries.filter((r) => r && r.model === config.model);
 		if (matches.length !== 1) problems.push(`[${id}] 리뷰어 기록 누락 또는 중복`);
 	}
 	const resultIdentities = new Set();
 	const bodyHashes = new Set();
 	for (const [i, r] of entries.entries()) {
-		const id = Object.keys(MODELS).find((k) => MODELS[k].model === r?.model) || `unknown-${i}`;
+		const id = resolveRecordReviewerId(r, MODELS) || `unknown-${i}`;
+		// 새 기록(rotation:true)은 프로파일 후보로, 옛 기록은 옛 고정본으로 본다(이름 목록 상수 금지).
+		const cfg = isRotationRecord(rec) ? MODELS[id] : (LEGACY_REVIEWERS[id] || MODELS[id]);
+		const inProfile = !!MODELS[id];
 		const own = [];
-		if (r?.id !== undefined && r.id !== id) own.push("리뷰어 id 와 모델이 다름");
-		if (!MODELS[id]) own.push("허용되지 않은 모델");
-		else if (isRotationRecord(rec) && id === "sol") own.push("허용되지 않은 모델");
-		else if (!isRotationRecord(rec) && rec.author_model === "muse" && !["argon", "codex"].includes(id)) own.push("허용되지 않은 모델");
-		else if (r.effort !== MODELS[id].effort) own.push("리뷰어 추론 강도가 다름");
-		if (selfReview(plan?.author_model, id, MODELS) || id === rec.author_model) own.push("작성자와 같은 모델이 리뷰함");
+		if (!cfg || r?.model !== cfg.model) own.push("리뷰어 id 와 모델이 다름");
+		if (!cfg) own.push("허용되지 않은 모델");
+		else if (isRotationRecord(rec)) {
+			if (!inProfile) own.push("프로파일 리뷰어 후보가 아님(재리뷰 필요)");
+			else {
+				if (r.effort !== cfg.effort) own.push("리뷰어 추론 강도가 다름");
+			if (selfReview(rec.author_model, id, MODELS)) own.push("작성자와 같은 계열이 리뷰함");
+			if (orderForNewRecord(id)) own.push(`차례 리뷰어가 아님(기대 ${orderForNewRecord(id)})`);
+			}
+		} else {
+			if (r.effort !== cfg.effort) own.push("리뷰어 추론 강도가 다름");
+			if (id === rec.author_model || id === plan?.author_model) own.push("작성자와 같은 모델이 리뷰함");
+		}
 		if (entries.filter((x) => x?.model === r?.model).length !== 1) own.push("리뷰어 모델 기록 중복");
 		if (r?.target_sha256 !== sha) own.push("리뷰어 target_sha256 이 지금 계획서와 다름");
 		if (r?.execution_error) own.push("리뷰어 실행 실패: " + r.execution_error);
