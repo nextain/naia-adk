@@ -47,8 +47,11 @@ default commands, periods, or timeouts in the code.
 - `stale_after_sec`: when the host snapshot (`host.observed_at`) is older than
   this, the cell shows `stale (last HH:MM)` in Seoul time. Missing means no
   staleness label. Travels down inside `thresholds.stale_after_sec`.
-- `unowned_role`: bucket name for units no role claims.
-  Missing means the literal `unassigned` group.
+- `unowned_role`: panel-side bucket name for **units** no role claims.
+  Missing means the literal `unassigned` group. This bucket file is
+  rewritten every run (an empty list when there are no orphans), so stale
+  ghost workers/cards never linger. Ledger **card** attribution is unchanged:
+  cards stay in their own ledger file (source role on inference miss).
 - `warn`: bar warning levels in percent
   (`cpu_pct`, `ram_pct`, `disk_pct`, `sub_pct`); out-of-range values are dropped.
 - Max workers (`max_subagents`) comes from the other single config
@@ -58,9 +61,15 @@ default commands, periods, or timeouts in the code.
 
 - Each unit description is a human-readable value, picked in order:
   (a) the linked ledger worker row/card title when a card names the unit,
-  (b) otherwise the work-folder name from the last directory-like token in the
-  unit ExecStart/Description (e.g. `minho-alarm30-1211`),
+  (b) otherwise the work-folder name mined ONLY from the `argv[]=` args of
+  the unit ExecStart (e.g. `minho-alarm30-1211`: cut from `argv[]=` to the
+  next ` ; `, look at `/`-leading args only, take the parent directory name
+  for file args, drop digit-only names and names containing `]` — so the
+  real `ExecStart` trailer `stop_time=[n/a]`·`status=0/0` can never leak in
+  as a folder name),
   (c) otherwise the unit name. Raw command prefixes such as
-  `/usr/bin/bash .../run-mem.sh` are never shown.
+  `/usr/bin/bash .../run-mem.sh` are never shown. systemd Description is
+  deliberately not shown verbatim before (b): on real units it duplicates
+  the ExecStart command line.
 - The expanded `Issue slots` number is `publication.active_subagents`
   (passed through server and screen as-is), not the ledger liveThreads count.

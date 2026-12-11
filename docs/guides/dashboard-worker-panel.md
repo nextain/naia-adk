@@ -60,8 +60,11 @@
 - `stale_after_sec`: 호스트 스냅샷(`host.observed_at`)이 이보다 오래되면 칸에
   `낡음(마지막 HH:MM)`을 표시한다(서울 시각). 없으면 표시하지 않는다.
   `thresholds.stale_after_sec`으로 함께 내려간다.
-- `unowned_role`: 어느 역할에도 속하지 않은 유닛의 묶음 이름.
-  없으면 `unassigned` 묶음으로 보인다.
+- `unowned_role`: 어느 역할에도 속하지 않은 **유닛**의 패널용 묶음 이름.
+  없으면 `unassigned` 묶음으로 보인다. 이 묶음 파일은 고아가 없는 회차에도
+  빈 목록으로 매번 다시 쓰이므로, 낡은 유령 일꾼·카드가 남지 않는다.
+  장부 **카드**의 귀속은 바뀌지 않는다: 카드는 기존처럼 자기 장부 파일
+  (역할 추론 실패 시 출처 역할)에 머문다.
 - `warn`: 막대 경고 기준(%). 범위를 벗어난 값은 무시된다.
 - 최대 일꾼 수(`max_subagents`)는 별도 단일 설정
   `tier-profile.json` (`parallel.manual.total` 또는 `tiers.2.max_parallel`)에서 읽는다.
@@ -69,9 +72,14 @@
 ## 유닛 "무엇을 하는지"와 숫자
 
 - 유닛 설명은 사람이 읽을 값으로, 순서대로 고른다: (a) 유닛 이름과 이어진
-  장부 worker 행·카드가 있으면 그 카드 제목, (b) 없으면 유닛 ExecStart/Description
-  안 작업 폴더 경로의 폴더 이름(예: `minho-alarm30-1211`),
+  장부 worker 행·카드가 있으면 그 카드 제목, (b) 없으면 유닛 ExecStart의
+  `argv[]=` 인자들에서만 찾은 작업 폴더 경로의 폴더 이름
+  (예: `minho-alarm30-1211`; `argv[]=`부터 다음 ` ; ` 앞까지만 자르고
+  `/`로 시작하는 인자만 보며, 파일이면 부모 디렉터리 이름,
+  숫자뿐인 이름·`]` 포함 이름은 버린다 — 실제 `ExecStart` 뒤에 붙는
+  `stop_time=[n/a]`·`status=0/0`이 폴더 이름으로 새지 않게),
   (c) 그것도 없으면 유닛 이름. `/usr/bin/bash .../run-mem.sh` 같은
-  명령줄 앞부분은 보이지 않는다.
+  명령줄 앞부분은 보이지 않는다. systemd Description은 실제 유닛에서
+  ExecStart 명령줄과 같은 값이라 (b)보다 먼저 그대로 쓰지 않는다.
 - 펼친 칸 `이슈 칸` 숫자는 장부 liveThreads 수가 아니라
   `publication.active_subagents`(서버·화면 그대로 전달)를 보여준다.
