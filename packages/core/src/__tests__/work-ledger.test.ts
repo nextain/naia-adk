@@ -7,6 +7,10 @@ import {
   buildDiscordMessageUrl,
   formatDateInTimeZone,
   isSubagentWorkLedgerItem,
+  parseHostStats,
+  parseSubscription,
+  parseThresholds,
+  parseWorkerUnits,
 } from "../work-ledger.js"
 
 describe("work-ledger core loader", () => {
@@ -412,5 +416,86 @@ describe("work-ledger core loader", () => {
     expect(byId.get("with-group-id")?.group_id).toBe("dev")
     expect(byId.get("with-group-alias")?.group_id).toBe("marketing-ops")
     expect(byId.get("without-group")?.group_id).toBeNull()
+  })
+})
+
+describe("work-ledger worker panel projection", () => {
+  let tempDir: string
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "core-work-ledger-panel-"))
+  })
+
+  afterEach(() => {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  function writeLedger(role: string, publication: unknown) {
+    fs.mkdirSync(path.join(tempDir, ".agents/work/ledger"), { recursive: true })
+    fs.writeFileSync(
+      path.join(tempDir, `.agents/work/ledger/${role}.json`),
+      JSON.stringify({ version: 1, role, publication, items: [] }),
+    )
+  }
+
+  const panelPublication = () => ({
+    max_subagents: 24,
+    workers: [
+      { unit: "w-minho-dash", owner_role: "minho", description: "run.sh", started_at: "2026-12-11T02:00:00Z", cpu_pct: 12.5, mem_mb: 800 },
+      { unit: "q-jina-e2e", owner_role: "jina", description: "", started_at: "n/a", cpu_pct: null, mem_mb: null },
+      { unit: "w-minho-dash", owner_role: "minho", description: "dup", started_at: null, cpu_pct: 1, mem_mb: 1 },
+      { unit: "", owner_role: "minho", description: "bad", started_at: null, cpu_pct: 1, mem_mb: 1 },
+      { unit: "w-bad-role", owner_role: "no such role!", description: "bad", started_at: null, cpu_pct: -1, mem_mb: -2 },
+    ],
+    host: {
+      cpu: { cores: 16, load1: 2.5, load5: 1.5, busy_pct: 60 },
+      ram: { total_mb: 8000, used_mb: 6000, avail_mb: 2000, pct: 75 },
+      disks: [
+        { mount: "/", total_gb: 100, used_gb: 80, pct: 80 },
+        { mount: "", total_gb: 1, used_gb: 1, pct: 101 },
+      ],
+      observed_at: "2026-12-11T02:10:00Z",
+    },
+    subscription: { muse_window_pct: 6, muse_weekly_pct: 20, stale: false, reason: null, observed_at: "2026-12-11T02:10:00Z" },
+    thresholds: { cpu_pct: 80, ram_pct: 85, disk_pct: 90, sub_pct: 101 },
+  })
+
+  it("parses worker units with validation and per-unit dedupe", () => {
+    const units = parseWorkerUnits(panelPublication())
+    expect(units.map((u) => u.unit)).toEqual(["w-minho-dash", "q-jina-e2e"])
+    expect(units[0]).toEqual({ unit: "w-minho-dash", role: "minho", description: "run.sh", startedAt: "2026-12-11T02:00:00Z", cpuPct: 12.5, memMb: 800 })
+    expect(units[1].description).toBe("q-jina-e2e")
+    expect(units[1].startedAt).toBeNull()
+    expect(parseWorkerUnits({})).toEqual([])
+    expect(parseWorkerUnits(null)).toEqual([])
+  })
+
+  it("parses host, subscription, and thresholds with invalid values dropped", () => {
+    const host = parseHostStats(panelPublication())
+    expect(host?.cpu).toEqual({ cores: 16, load1: 2.5, load5: 1.5, busyPct: 60 })
+    expect(host?.ram.pct).toBe(75)
+    expect(host?.disks).toEqual([{ mount: "/", totalGb: 100, usedGb: 80, pct: 80 }])
+    expect(parseHostStats({})).toBeNull()
+    const sub = parseSubscription(panelPublication())
+    expect(sub).toEqual({ museWindowPct: 6, museWeeklyPct: 20, stale: false, reason: null, observedAt: "2026-12-11T02:10:00Z" })
+    expect(parseSubscription({ subscription: { muse_window_pct: 150 } })?.museWindowPct).toBeNull()
+    expect(parseSubscription({})).toBeNull()
+    expect(parseThresholds(panelPublication())).toEqual({ cpuPct: 80, ramPct: 85, diskPct: 90, subPct: null })
+    expect(parseThresholds(null)).toEqual({ cpuPct: null, ramPct: null, diskPct: null, subPct: null })
+  })
+
+  it("aggregates panel fields across role files with unit dedupe", async () => {
+    writeLedger("jina", panelPublication())
+    writeLedger("minho", panelPublication())
+    const res = await loadWorkLedgers(tempDir, {
+      env: { NAIA_WORK_LEDGER_DIR: path.join(tempDir, ".agents/work/ledger") },
+      now: Date.parse("2026-12-11T03:00:00Z"),
+    })
+    expect(res.configured).toBe(true)
+    expect(res.workerUnits.map((u) => u.unit)).toEqual(["q-jina-e2e", "w-minho-dash"])
+    expect(res.hostStats?.cpu.busyPct).toBe(60)
+    expect(res.subscription?.museWeeklyPct).toBe(20)
+    expect(res.thresholds).toEqual({ cpuPct: 80, ramPct: 85, diskPct: 90, subPct: null })
+    expect(res.maxSubagents).toBe(24)
   })
 })

@@ -1,0 +1,316 @@
+"use client"
+
+import React from "react"
+import { ChevronDown, ChevronRight, Cpu } from "lucide-react"
+
+export interface WorkspaceWorkerUnit {
+  unit: string
+  role: string
+  description: string | null
+  startedAt: string | null
+  cpuPct: number | null
+  memMb: number | null
+}
+
+export interface WorkspaceHostStats {
+  cpu: { cores: number; load1: number | null; load5: number | null; busyPct: number | null }
+  ram: { totalMb: number | null; usedMb: number | null; availMb: number | null; pct: number | null }
+  disks: Array<{ mount: string; totalGb: number | null; usedGb: number | null; pct: number | null }>
+  observedAt: string | null
+}
+
+export interface WorkspaceSubscription {
+  museWindowPct: number | null
+  museWeeklyPct: number | null
+  stale: boolean
+  reason: string | null
+  observedAt: string | null
+}
+
+export interface WorkspaceThresholds {
+  cpuPct: number | null
+  ramPct: number | null
+  diskPct: number | null
+  subPct: number | null
+}
+
+export type WorkerBarTone = "ok" | "warn" | "idle"
+
+export function workerBarTone(pct: number | null, warn: number | null): WorkerBarTone {
+  if (pct === null || !Number.isFinite(pct)) return "idle"
+  if (warn !== null && Number.isFinite(warn) && pct >= warn) return "warn"
+  return "ok"
+}
+
+export function formatWorkerElapsed(startedAt: string | null, nowMs = Date.now()): string | null {
+  if (!startedAt) return null
+  const startMs = Date.parse(startedAt)
+  if (!Number.isFinite(startMs)) return null
+  const diffMin = Math.max(0, Math.floor((nowMs - startMs) / 60000))
+  if (diffMin < 1) return "방금"
+  if (diffMin < 60) return `${diffMin}분`
+  const hours = Math.floor(diffMin / 60)
+  if (hours < 24) {
+    const rest = diffMin % 60
+    return rest === 0 ? `${hours}시간` : `${hours}시간 ${rest}분`
+  }
+  const days = Math.floor(hours / 24)
+  return `${days}일`
+}
+
+export function formatMemMb(memMb: number | null): string | null {
+  if (memMb === null || !Number.isFinite(memMb) || memMb < 0) return null
+  if (memMb >= 1024) return `${(memMb / 1024).toFixed(1)} GB`
+  return `${memMb.toFixed(1)} MB`
+}
+
+export function formatPct(pct: number | null, digits = 0): string {
+  if (pct === null || !Number.isFinite(pct)) return "–"
+  return `${pct.toFixed(digits)}%`
+}
+
+export interface WorkerPanelSummaryInput {
+  workerCount: number
+  maxSubagents: number | null
+  cpuPct: number | null
+  ramPct: number | null
+  maxDiskPct: number | null
+  maxSubPct: number | null
+  locale?: "ko" | "en"
+}
+
+export function summarizeWorkerPanel(input: WorkerPanelSummaryInput): string {
+  const locale = input.locale ?? "ko"
+  const workers = `${input.workerCount}${input.maxSubagents ? `/${input.maxSubagents}` : ""}`
+  if (locale === "en") {
+    return `Workers ${workers} · CPU ${formatPct(input.cpuPct)} · RAM ${formatPct(input.ramPct)} · Disk ${formatPct(input.maxDiskPct)} · Plan ${formatPct(input.maxSubPct)}`
+  }
+  return `일꾼 ${workers} · CPU ${formatPct(input.cpuPct)} · RAM ${formatPct(input.ramPct)} · 디스크 ${formatPct(input.maxDiskPct)} · 구독 ${formatPct(input.maxSubPct)}`
+}
+
+export interface WorkerRoleGroup {
+  role: string
+  units: WorkspaceWorkerUnit[]
+}
+
+export function groupWorkersByRole(workers: WorkspaceWorkerUnit[], roles: string[]): WorkerRoleGroup[] {
+  const byRole = new Map<string, WorkspaceWorkerUnit[]>()
+  for (const w of workers) {
+    const list = byRole.get(w.role)
+    if (list) list.push(w)
+    else byRole.set(w.role, [w])
+  }
+  for (const list of byRole.values()) {
+    list.sort((a, b) => a.unit.localeCompare(b.unit))
+  }
+  const ordered: WorkerRoleGroup[] = roles.map((role) => ({ role, units: byRole.get(role) ?? [] }))
+  const extraRoles = [...byRole.keys()].filter((r) => !roles.includes(r)).sort((a, b) => a.localeCompare(b))
+  for (const role of extraRoles) {
+    ordered.push({ role, units: byRole.get(role) ?? [] })
+  }
+  return ordered
+}
+
+export function readWorkerPanelOpen(storageKey: string): boolean {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return false
+    return window.localStorage.getItem(storageKey) === "1"
+  } catch {
+    return false
+  }
+}
+
+export function writeWorkerPanelOpen(storageKey: string, open: boolean): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return
+    window.localStorage.setItem(storageKey, open ? "1" : "0")
+  } catch {
+    // localStorage unavailable (private mode, SSR): panel still toggles in memory.
+  }
+}
+
+export const WORKER_PANEL_STORAGE_KEY = "ax-worker-panel-open"
+
+function Bar(props: {
+  label: string
+  pct: number | null
+  warn: number | null
+  detail?: string | null
+  testId: string
+}): React.ReactElement {
+  const tone = workerBarTone(props.pct, props.warn)
+  const fill =
+    tone === "warn" ? "bg-amber-400" : tone === "ok" ? "bg-sky-500" : "bg-neutral-700"
+  const width = props.pct === null || !Number.isFinite(props.pct)
+    ? 0
+    : Math.max(0, Math.min(100, props.pct))
+  return (
+    <div data-testid={props.testId} className="min-w-0 flex-1">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="truncate text-[10px] text-neutral-400">{props.label}</span>
+        <span className={`shrink-0 text-[11px] font-semibold ${tone === "warn" ? "text-amber-300" : "text-neutral-100"}`}>
+          {formatPct(props.pct)}
+        </span>
+      </div>
+      <div className="mt-0.5 h-1.5 w-full overflow-hidden rounded bg-neutral-800" role="progressbar" aria-valuenow={props.pct ?? undefined} aria-valuemin={0} aria-valuemax={100}>
+        <div className={`h-full rounded ${fill}`} style={{ width: `${width}%` }} />
+      </div>
+      {props.detail ? <div className="mt-0.5 truncate text-[10px] text-neutral-500">{props.detail}</div> : null}
+    </div>
+  )
+}
+
+export interface WorkerPanelProps {
+  workers: WorkspaceWorkerUnit[]
+  host: WorkspaceHostStats | null
+  subscription: WorkspaceSubscription | null
+  thresholds: WorkspaceThresholds | null
+  maxSubagents: number | null
+  roles: string[]
+  liveThreadCount: number
+  locale?: "ko" | "en"
+  open: boolean
+  onToggle: () => void
+}
+
+export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
+  const locale = props.locale ?? "ko"
+  const thresholds = props.thresholds ?? { cpuPct: null, ramPct: null, diskPct: null, subPct: null }
+  const cpuPct = props.host?.cpu.busyPct ?? null
+  const ramPct = props.host?.ram.pct ?? null
+  const diskPcts = (props.host?.disks ?? []).map((d) => d.pct).filter((p): p is number => p !== null && Number.isFinite(p))
+  const maxDiskPct = diskPcts.length > 0 ? Math.max(...diskPcts) : null
+  const subPcts = [props.subscription?.museWindowPct ?? null, props.subscription?.museWeeklyPct ?? null].filter(
+    (p): p is number => p !== null && Number.isFinite(p),
+  )
+  const maxSubPct = subPcts.length > 0 ? Math.max(...subPcts) : null
+  const groups = groupWorkersByRole(props.workers, props.roles)
+  const title = locale === "en" ? "AI Live Concurrent Threads" : "실시간 AI 동시작업 쓰레드"
+
+  return (
+    <div
+      data-testid="workspace-work-live-threads"
+      className="rounded-md border border-violet-800/60 bg-violet-950/20 px-2.5 py-2 space-y-1.5"
+    >
+      <button
+        type="button"
+        data-testid="workspace-work-live-threads-toggle"
+        onClick={props.onToggle}
+        aria-expanded={props.open}
+        className="flex w-full items-center justify-between gap-2 text-left"
+      >
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-semibold text-violet-200">
+          <Cpu className="w-3.5 h-3.5 shrink-0 text-violet-300" />
+          <span className="truncate">{title}</span>
+          {props.open
+            ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-violet-300" />
+            : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-violet-300" />}
+        </span>
+        <span
+          data-testid="workspace-work-live-threads-count"
+          className="shrink-0 rounded-full bg-violet-900/70 px-2 py-0.5 text-[10px] font-semibold text-violet-100"
+        >
+          {props.workers.length}
+          {props.maxSubagents ? ` / ${props.maxSubagents}` : ""}
+        </span>
+      </button>
+      <p data-testid="workspace-worker-panel-summary" className="truncate text-[11px] text-neutral-300">
+        {summarizeWorkerPanel({
+          workerCount: props.workers.length,
+          maxSubagents: props.maxSubagents,
+          cpuPct,
+          ramPct,
+          maxDiskPct,
+          maxSubPct,
+          locale,
+        })}
+      </p>
+      {props.open ? (
+        <div className="space-y-2">
+          <div className="grid grid-cols-1 gap-1.5 min-[420px]:grid-cols-2">
+            <Bar
+              label={locale === "en" ? `CPU${props.host ? ` (${props.host.cpu.cores}c)` : ""}` : `CPU${props.host ? ` (${props.host.cpu.cores}코어)` : ""}`}
+              pct={cpuPct}
+              warn={thresholds.cpuPct}
+              detail={props.host && props.host.cpu.load1 !== null ? `load ${props.host.cpu.load1.toFixed(2)} / ${props.host.cpu.load5 !== null ? props.host.cpu.load5.toFixed(2) : "–"}` : null}
+              testId="workspace-worker-panel-cpu"
+            />
+            <Bar
+              label="RAM"
+              pct={ramPct}
+              warn={thresholds.ramPct}
+              detail={props.host?.ram.usedMb !== null && props.host?.ram.usedMb !== undefined && props.host?.ram.totalMb
+                ? `${(props.host.ram.usedMb / 1024).toFixed(1)} / ${(props.host.ram.totalMb / 1024).toFixed(1)} GB`
+                : null}
+              testId="workspace-worker-panel-ram"
+            />
+            <Bar
+              label={locale === "en" ? "Disk (max)" : "디스크 (최고)"}
+              pct={maxDiskPct}
+              warn={thresholds.diskPct}
+              detail={(props.host?.disks ?? []).map((d) => `${d.mount} ${formatPct(d.pct)}`).join(" · ") || null}
+              testId="workspace-worker-panel-disk"
+            />
+            <Bar
+              label={locale === "en" ? "Plan (max)" : "구독 (최고)"}
+              pct={maxSubPct}
+              warn={thresholds.subPct}
+              detail={
+                props.subscription
+                  ? [
+                    props.subscription.museWindowPct !== null ? `Window ${formatPct(props.subscription.museWindowPct)}` : null,
+                    props.subscription.museWeeklyPct !== null ? `Weekly ${formatPct(props.subscription.museWeeklyPct)}` : null,
+                    props.subscription.stale ? (locale === "en" ? "stale" : "오래된 값") : null,
+                    props.subscription.reason && maxSubPct === null ? props.subscription.reason : null,
+                  ].filter(Boolean).join(" · ") || null
+                  : (locale === "en" ? "unavailable" : "읽기 불가")
+              }
+              testId="workspace-worker-panel-sub"
+            />
+          </div>
+          <ul className="space-y-1.5">
+            {groups.map((g) => (
+              <li key={g.role} data-testid={`workspace-worker-panel-role-${g.role}`} className="rounded bg-violet-950/50 px-2 py-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-[11px] font-semibold text-violet-100">{g.role}</span>
+                  <span className="shrink-0 rounded bg-violet-900/60 px-1.5 py-0.5 text-[10px] text-violet-200">
+                    {locale === "en" ? `${g.units.length} running` : `가동 ${g.units.length}`}
+                  </span>
+                </div>
+                {g.units.length === 0 ? (
+                  <p className="mt-0.5 text-[11px] text-neutral-400">
+                    {locale === "en" ? "No running workers." : "도는 일꾼 없음"}
+                  </p>
+                ) : (
+                  <ul className="mt-1 space-y-1">
+                    {g.units.map((u) => {
+                      const elapsed = formatWorkerElapsed(u.startedAt)
+                      return (
+                        <li key={u.unit} className="min-w-0 rounded bg-black/20 px-1.5 py-1">
+                          <div className="truncate text-[11px] font-medium text-violet-100" title={u.unit}>{u.unit}</div>
+                          {u.description && u.description !== u.unit ? (
+                            <div className="truncate text-[10px] text-neutral-400" title={u.description}>{u.description}</div>
+                          ) : null}
+                          <div className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-neutral-300">
+                            {elapsed ? <span>{locale === "en" ? `up ${elapsed}` : `경과 ${elapsed}`}</span> : null}
+                            {u.cpuPct !== null ? <span>CPU {formatPct(u.cpuPct, 1)}</span> : null}
+                            {u.memMb !== null ? <span>{formatMemMb(u.memMb)}</span> : null}
+                          </div>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </li>
+            ))}
+          </ul>
+          <p className="text-[10px] text-neutral-500">
+            {locale === "en"
+              ? `Issue slots ${props.liveThreadCount}${props.maxSubagents ? ` / ${props.maxSubagents}` : ""}`
+              : `이슈 칸 ${props.liveThreadCount}${props.maxSubagents ? ` / ${props.maxSubagents}` : ""}`}
+          </p>
+        </div>
+      ) : null}
+    </div>
+  )
+}

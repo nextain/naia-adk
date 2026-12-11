@@ -10,8 +10,12 @@ import {
   projectRecurrenceDates,
   resolveTimeZone,
   type WorkLedgerNormalizedItem,
+  type WorkLedgerHostStats,
   type WorkLedgerStatus,
+  type WorkLedgerSubscription,
   type WorkLedgerSummary,
+  type WorkLedgerThresholds,
+  type WorkLedgerWorkerUnit,
   type WorkLiveThread,
   type WorkRecurrenceRule,
   type WorkRunHistoryEntry,
@@ -89,6 +93,10 @@ export interface LedgerApiResponse {
   filteredSummary: WorkLedgerSummary
   maxSubagents: number | null
   liveThreads: WorkLiveThread[]
+  workerUnits: WorkLedgerWorkerUnit[]
+  hostStats: WorkLedgerHostStats | null
+  subscription: WorkLedgerSubscription | null
+  thresholds: WorkLedgerThresholds
   dates?: LedgerDueDateBucket[]
   items: PublicWorkLedgerItem[]
   warnings: string[]
@@ -564,6 +572,10 @@ export async function queryPortalWorkLedger(
       filteredSummary: loaded.summary,
       maxSubagents: loaded.maxSubagents,
       liveThreads: [],
+      workerUnits: [],
+      hostStats: null,
+      subscription: null,
+      thresholds: { cpuPct: null, ramPct: null, diskPct: null, subPct: null },
       ...(view === "due" ? { dates: [] } : {}),
       items: [],
       warnings: [],
@@ -663,6 +675,10 @@ export async function queryPortalWorkLedger(
     filteredSummary,
     maxSubagents: loaded.maxSubagents,
     liveThreads: filteredLiveThreads,
+    workerUnits: loaded.workerUnits,
+    hostStats: loaded.hostStats,
+    subscription: loaded.subscription,
+    thresholds: loaded.thresholds,
     ...(view === "due" ? { dates: buildDueBuckets(filteredItems) } : {}),
     items: filteredItems,
     warnings: loaded.warnings,

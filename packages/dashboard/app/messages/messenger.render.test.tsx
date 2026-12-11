@@ -3628,7 +3628,9 @@ describe("Assistant DM top section & WorkspaceDrawer personal schedule", () => {
     assert.match(drawerSrc, /workspace-schedule-filter-personal/, "WorkspaceDrawer must render personal filter button")
     assert.match(drawerSrc, /workspace-schedule-filter-agent/, "WorkspaceDrawer must render agent schedule filter button")
     assert.match(drawerSrc, /workspace-schedule-filter-group/, "WorkspaceDrawer must render group schedule filter button")
-    assert.match(drawerSrc, /workspace-work-live-threads/, "WorkspaceDrawer must render live AI concurrent threads section")
+    assert.match(drawerSrc, /<WorkerPanel/, "WorkspaceDrawer must render live AI concurrent threads section")
+    const workerPanelSrc = readFileSync(new URL("./WorkerPanel.tsx", import.meta.url), "utf8")
+    assert.match(workerPanelSrc, /workspace-work-live-threads/, "WorkerPanel must carry the live AI concurrent threads section")
   })
 })
 
