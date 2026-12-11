@@ -11,6 +11,7 @@ require("./approval-plan-reviewer-policy.cjs");
 require("./approval-plan-target-transitions.cjs");
 require("./approval-plan-readonly-authorization.cjs");
 require("./approval-plan-readonly-execution.cjs");
+require("./approval-plan-prod-query.cjs");
 require("./approval-plan-cross-repository.cjs");
 require("./approval-plan-execution-isolation.cjs");
 require("./approval-plan-policy-paths.cjs");

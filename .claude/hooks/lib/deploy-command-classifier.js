@@ -1647,6 +1647,67 @@ function isAzCostQueryRead(rest, method) {
 	return true;
 }
 
+// 고정 읽기 대본 scripts/ops/prod-query.sh 호출 판정 (prod-query-1211).
+// 운영 안의 읽기만 닫힌 집합(docker ps/inspect/logs, BEGIN READ ONLY 안 SELECT/WITH/EXPLAIN)으로
+// 돌리는 대본이라서, 정확히 이 모양일 때만 운영 변경이 아닌 것으로 둔다. 그 밖의 모든
+// az vm run-command create|invoke는 기존대로 운영 변경이다. 식별자(RG·VM 이름)는 대본이
+// config/prod-query-targets.json에서 읽으므로 여기에는 운영 식별자를 글자로 두지 않는다.
+const PROD_QUERY_KINDS = new Set(["docker-ps", "docker-inspect", "docker-logs", "sql-read"]);
+const PROD_QUERY_TARGET_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const PROD_QUERY_WORD_RE = /^[A-Za-z0-9][A-Za-z0-9._:+\-=@,]*$/;
+const PROD_QUERY_SQL_RE = /^[A-Za-z0-9_@./-]+\.sql$/;
+const PROD_QUERY_SINCE_RE = /^([0-9]+[smhd]|20[0-9]{2}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2})?Z?)?)$/;
+const PROD_QUERY_META_RE = /[`$\\|&;()<>!#*?{}\[\]~'"\s]/;
+
+function isProdQueryWrapperInvocation(tokens, assigns, dir, gateRoot) {
+	if (!Array.isArray(tokens) || tokens.length < 3) return false;
+	if (Array.isArray(assigns) && assigns.length > 0) return false;
+	if (!gateRoot || typeof gateRoot !== "string") return false;
+	let wrapperWord, args;
+	const headBase = path.basename(tokens[0] || "");
+	if (tokens[0] === "bash" || tokens[0] === "sh" || headBase === "bash" || headBase === "sh") {
+		wrapperWord = tokens[1];
+		args = tokens.slice(2);
+	} else {
+		wrapperWord = tokens[0];
+		args = tokens.slice(1);
+	}
+	if (!wrapperWord || typeof wrapperWord !== "string") return false;
+	let resolved;
+	try {
+		resolved = path.normalize(path.resolve(dir || "/", wrapperWord));
+	} catch {
+		return false;
+	}
+	const canonical = path.normalize(path.join(gateRoot, "scripts", "ops", "prod-query.sh"));
+	let same = resolved === canonical;
+	if (!same) {
+		try {
+			same = fs.realpathSync(resolved) === fs.realpathSync(canonical);
+		} catch {
+			same = false;
+		}
+	}
+	if (!same) return false;
+	if (args.length < 2) return false;
+	const [target, kind, ...extra] = args;
+	if (typeof target !== "string" || !PROD_QUERY_TARGET_RE.test(target)) return false;
+	if (typeof kind !== "string" || !PROD_QUERY_KINDS.has(kind)) return false;
+	for (const w of args) {
+		if (typeof w !== "string" || w.length === 0 || w.length > 256) return false;
+		if (PROD_QUERY_META_RE.test(w)) return false;
+	}
+	if (kind === "docker-ps") return extra.length === 0;
+	if (kind === "docker-inspect") return extra.length === 1 && PROD_QUERY_WORD_RE.test(extra[0]);
+	if (kind === "docker-logs") {
+		if (extra.length === 1) return PROD_QUERY_WORD_RE.test(extra[0]);
+		if (extra.length === 3) return PROD_QUERY_WORD_RE.test(extra[0]) && extra[1] === "--since" && PROD_QUERY_SINCE_RE.test(extra[2]);
+		return false;
+	}
+	if (kind === "sql-read") return extra.length === 1 && PROD_QUERY_SQL_RE.test(extra[0]);
+	return false;
+}
+
 function classifyAzAll(tokens) {
 	const azIndex = tokens.findIndex((t) => /(?:^|\/)az$/.test(t));
 	if (azIndex < 0) return [];
@@ -2932,6 +2993,10 @@ function classifyProdMutations(command, cwd, depth = 0, scriptContext = false, r
 	const entries = effectiveCommands(command, cwd);
 	for (const entry of entries) {
 		const { argv: tokens, assigns, dir, dirKnown } = entry;
+		// 고정 읽기 대본 호출은 운영 변경이 아니다. 여기서 건너뛰면 대본 안의 az 명령까지
+		// 재귀 분류하지 않으므로, 모양이 어긋난 호출은 아래 재귀에서 대본 본문(변수 대상 az
+		// run-command create·delete)이 운영 변경으로 그대로 잡힌다.
+		if (isProdQueryWrapperInvocation(tokens, assigns, dir || cwd, gateRoot)) continue;
 		const variableProgram = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}|[0-9]+|[@*?#$!])$/.test(tokens[0] || "");
 		if (entry.opaque || variableProgram) {
 			const opaqueEntry = entry.opaque ? entry : { ...entry, opaque: `실행 프로그램이 변수라 대상을 확인할 수 없음(${tokens[0]})` };
@@ -3835,6 +3900,7 @@ module.exports = {
 	classifyProdMutations,
 	classifyGeneralCloudCli,
 	isNonProd,
+	isProdQueryWrapperInvocation,
 	executedShellFile,
 	scriptText,
 	clauseText,
