@@ -61,23 +61,5 @@
         }
       ]
     }
-  },
-  "emergency": {
-    "triage": {
-      "cost_burn_rate_per_hour": 50000,
-      "alert_burst_count": 10,
-      "alert_burst_window_min": 10,
-      "health_fail_count": 2,
-      "unanswered_min": 30
-    },
-    "hemostasis_allowlist": [
-      { "action": "rollback", "target": "<SERVICE_KEY>" },
-      { "action": "feature_off", "target": "<FLAG_KEY>" },
-      { "action": "limit_down", "target": "<QUOTA_KEY>" },
-      { "action": "block", "target": "<SENDER_KEY>" }
-    ],
-    "review": { "rounds": 1, "deadline_min": 30 },
-    "renotify_every_min": 10,
-    "after_action_hours": 24
   }
 }
