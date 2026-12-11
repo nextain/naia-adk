@@ -1,5 +1,5 @@
 "use strict";
-// 차례 리뷰어(rotation) 관문 시험: 작성자 다음 모델이 먼저 리뷰하고, 한도 실패 때만 넘어간다.
+// 차례 리뷰어(rotation) 관문 시험: 작성자 다음 모델이 먼저 리뷰하고, 한도 실패·빈 출력 때 넘어간다.
 // 실행: node .claude/hooks/test/run-plan-reviewer-rotation-test.cjs (CI 에도 등록됨)
 const test = require("node:test");
 const assert = require("node:assert/strict");

@@ -51,6 +51,7 @@ const {
 	rotationOrder,
 	orderedReviewers,
 	isLimitFailure,
+	isEmptyReview,
 	isRotationRecord,
 	LIMIT_RE,
 } = require("./deploy-plan-review-policy.js");
@@ -177,6 +178,7 @@ module.exports = {
 	rotationOrder,
 	orderedReviewers,
 	isLimitFailure,
+	isEmptyReview,
 	isRotationRecord,
 	LEGACY_REVIEW_CUTOFF,
 	plansForCommand,

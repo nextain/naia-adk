@@ -311,6 +311,10 @@
       "kind": "function",
       "arity": 1
     },
+    "isEmptyReview": {
+      "kind": "function",
+      "arity": 1
+    },
     "isLimitFailure": {
       "kind": "function",
       "arity": 2

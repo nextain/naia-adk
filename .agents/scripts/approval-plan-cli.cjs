@@ -224,9 +224,16 @@ switch (cmd) {
 			try {
 				const [first] = await runReviewers([ids[0]], prompt, abs, early.digest, roOpt, planRoot, cancellation.signal);
 				if (cancellation.signal.aborted) return;
-				if (lib.isLimitFailure(first.receipt?.exit_code, limitTextOf(first)) && ids.length > 1) {
-					rec.skipped.push({ id: ids[0], model: first.model, effort: first.effort, reason: "limit", exit_code: first.receipt.exit_code, ended_at: first.receipt.ended_at, stderr_sha256: sha256(first.stderr || "") });
-					console.log(`한도 실패로 다음 차례 리뷰어로 넘어감: ${ids[0]} → ${ids[1]}`);
+				const limitFailed = lib.isLimitFailure(first.receipt?.exit_code, limitTextOf(first));
+				const emptyReview = lib.isEmptyReview(first.body);
+				if ((limitFailed || emptyReview) && ids.length > 1) {
+					if (limitFailed) {
+						rec.skipped.push({ id: ids[0], model: first.model, effort: first.effort, reason: "limit", exit_code: first.receipt.exit_code, ended_at: first.receipt.ended_at, stderr_sha256: sha256(first.stderr || "") });
+						console.log(`한도 실패로 다음 차례 리뷰어로 넘어감: ${ids[0]} → ${ids[1]}`);
+					} else {
+						rec.skipped.push({ id: ids[0], model: first.model, effort: first.effort, reason: "empty", exit_code: first.receipt?.exit_code, ended_at: first.receipt?.ended_at, stderr_sha256: sha256(first.stderr || ""), stdout_sha256: sha256("") });
+						console.log(`빈 출력으로 다음 차례 리뷰어로 넘어감: ${ids[0]} → ${ids[1]}`);
+					}
 					const [second] = await runReviewers([ids[1]], prompt, abs, early.digest, roOpt, planRoot, cancellation.signal);
 					actual = second; actualOutput = outputs[1];
 				} else {

@@ -117,7 +117,7 @@ function legacyReviewerIdsFor(author) {
 	return LEGACY_POOL.filter((id) => id !== author);
 }
 
-// 차례 후보 둘(먼저 쓸 리뷰어, 한도 실패 때 넘어갈 리뷰어). 프로파일 후보 순서를
+// 차례 후보 둘(먼저 쓸 리뷰어, 한도 실패·빈 출력 때 넘어갈 리뷰어). 프로파일 후보 순서를
 // 그대로 쓰고 작성자(같은 id·같은 계열·같은 모델)를 뺀다. 시간에 따라 바뀌지 않는다.
 function rotationOrderForModels(author, models) {
 	return Object.keys(models).filter((id) => !selfReview(author, id, models)).slice(0, 2);
@@ -154,6 +154,12 @@ function isLimitFailure(exitCode, text) {
 	return Number.isInteger(exitCode) && exitCode !== 0 && LIMIT_RE.test(String(text || ""));
 }
 
+// 빈 리뷰 판별: 본문(stdout)이 비어 있거나 공백만 있으면 다음 후보로 넘긴다.
+// 실행 오류로 body 가 없을 때도 포함한다. 계획서 낱말 되풀이 같은 본문 내용은 보지 않는다.
+function isEmptyReview(body) {
+	return String(body || "").trim() === "";
+}
+
 // 새 모양 기록인가(명시 칸 rotation:true). 작성자만으로 가르면 옛 2인 기록과 새 1인 기록이
 // 충돌하므로, 옛 영수증과 부딪히지 않는 명시 칸으로 가른다.
 function isRotationRecord(rec) {
@@ -184,5 +190,6 @@ module.exports = {
 	orderedReviewersForConfig,
 	orderedReviewers,
 	isLimitFailure,
+	isEmptyReview,
 	isRotationRecord,
 };

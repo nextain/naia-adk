@@ -81,7 +81,7 @@ node .agents/scripts/approval-plan.mjs check .agents/progress/<작업ID>/gates/d
 
 ## 2. 적대 리뷰 받기 (`review`)
 
-계획서 양식과 고정 파일 SHA-256이 모두 맞으면 프로파일 차례의 첫 후보 한 명에게 열 가지 기준(`correctness`, `disconnect`, `rerun`, `rollback`, `irreversible`, `security`, `impact`, `honesty`, `incident_safety`, `architecture_fit` — 단 기준 시각 이전 옛 계획서는 기존 9기준 호환) 적대 리뷰를 받습니다. 작성자는 프로파일 리뷰 후보 id 중 하나이며, 첫 후보가 한도에 걸리면 다음 후보 하나로 넘어가며 넘긴 기록은 `skipped`로 남깁니다.
+계획서 양식과 고정 파일 SHA-256이 모두 맞으면 프로파일 차례의 첫 후보 한 명에게 열 가지 기준(`correctness`, `disconnect`, `rerun`, `rollback`, `irreversible`, `security`, `impact`, `honesty`, `incident_safety`, `architecture_fit` — 단 기준 시각 이전 옛 계획서는 기존 9기준 호환) 적대 리뷰를 받습니다. 작성자는 프로파일 리뷰 후보 id 중 하나이며, 첫 후보가 한도에 걸리거나 빈 출력(판정 줄 없음)으로 끝나면 다음 후보 하나로 넘어가며 넘긴 기록은 `skipped`로 남깁니다.
 
 리뷰어 후보·순서·모델·effort·실행기는 tier-profile 하나에서만 읽습니다(단일 출처). 인스턴스의 `.claude/deploy/config.json`에는 `review_profile`(tier-profile 경로, 저장소 상대 권장: `config/tier-profile.json`) 한 칸만 둡니다. 상대 경로는 저장소 뿌리 기준으로 풉니다. `review_models`·`planReview` 칸이 있으면 마이그레이션 오류로 막으며, `review_profile`이 없거나 프로파일을 못 읽거나 후보가 없으면 리뷰 실행을 거부하고 관문도 fail closed(거부, 이유 출력)합니다. 코드·관문 설정 어디에도 리뷰어 기본값이 없습니다.
 
@@ -89,11 +89,11 @@ node .agents/scripts/approval-plan.mjs check .agents/progress/<작업ID>/gates/d
 "review_profile": "config/tier-profile.json"
 ```
 
-tier-profile의 `worker_steps.review`가 가리키는 tier의 후보를 그 tier 순서대로 쓰고, 작성자와 같은 계열(같은 id·같은 `family`·같은 실행기 계열·같은 모델)은 빼고 앞 2명을 차례로 씁니다. 앞 후보가 한도 실패일 때만 다음 후보 1명을 순차 실행하고, 평범한 실패에서는 넘어가지 않습니다. 한도 실패는 종료 코드가 0이 아닌 정수이고 실행기 stderr·실행 오류에 한도 문구(429 계열, `rate_limit_error`, `hit your limit`, `quota exceeded` 등. `SyntaxError` 줄 번호, `quota` 파일 경로, 디스크 quota 같은 낱말은 한도가 아님)가 있을 때입니다. 리뷰 본문(stdout)은 계획서 낱말을 되풀이할 수 있어 판별에 쓰지 않습니다. 신호로 끝난 실행(종료 코드 없음)은 한도로 보지 않습니다. 기존 설정의 다른 항목은 유지합니다.
+tier-profile의 `worker_steps.review`가 가리키는 tier의 후보를 그 tier 순서대로 쓰고, 작성자와 같은 계열(같은 id·같은 `family`·같은 실행기 계열·같은 모델)은 빼고 앞 2명을 차례로 씁니다. 앞 후보가 한도 실패·빈 출력일 때만 다음 후보 1명을 순차 실행하고, 평범한 실패에서는 넘어가지 않습니다. 한도 실패는 종료 코드가 0이 아닌 정수이고 실행기 stderr·실행 오류에 한도 문구(429 계열, `rate_limit_error`, `hit your limit`, `quota exceeded` 등. `SyntaxError` 줄 번호, `quota` 파일 경로, 디스크 quota 같은 낱말은 한도가 아님)가 있을 때입니다. 빈 출력은 리뷰 본문(stdout)이 비어 있거나 공백만 있을 때이며(실행 오류로 본문이 없을 때도 포함), 본문 내용은 계획서 낱말을 되풀이할 수 있어 한도 판별에는 쓰지 않습니다. 신호로 끝난 실행(종료 코드 없음)은 한도로 보지 않습니다. 기존 설정의 다른 항목은 유지합니다.
 
 Muse 리뷰어는 읽기 전용 호출(`--disable-write --disable-shell`)로 그대로 돌립니다. Codex·Claude 리뷰어는 정상 모드와 복구 모드 모두에서 `bwrap` 읽기 전용 격리가 필수이며, `bwrap`이 없으면 실행이 거부됩니다. Agy 리뷰어는 복구 모드에서는 `bwrap` 읽기 전용 격리가 필수이고, 정상 모드에서는 `bwrap`이 있으면 `bwrap` 읽기 전용 바인드(`bwrap-ro-bind`)로 실행하고 `bwrap`이 없으면 스냅샷 전용(`snapshot-only`, `--mode plan --sandbox`)으로 대체됩니다. Claude 실행기는 `claude -p --model <정확한 이름> --effort <강도>`으로 호출합니다(구독 토큰·세션 값이 하위 프로세스로 새지 않게 지우고 실행). 모델 이름의 계통이나 단어로 승인 여부를 판단하지 않습니다. 영수증의 `receipt.effort`도 필수이며 프로파일과 맞아야 합니다.
 
-관문은 차례 기록(`rotation: true`)의 리뷰어 영수증 1명을 받습니다. 기록의 리뷰어 id가 그때 프로파일 후보에 있어야 하며(이름 목록 상수 없음), 기록 시각(`reviewedAt`)의 차례를 다시 만들어 `skipped`가 앞에서부터 건너뛴 후보 그대로이고(각각 0이 아닌 `exit_code`, `stderr` 해시 포함) 실제 리뷰어가 그 다음 후보인지 대조합니다. `reviewedAt`은 UTC ISO 시각이어야 하고, 리뷰어 영수증 시작 시각(`started_at`) 이전 90분 안이어야 합니다. 시각을 옮겨 다른 차례를 만드는 기록은 막습니다. 작성자와 같은 계열, 차례 밖 후보, 한도 기록 없는 뒤 후보, 2인 기록은 막습니다. 옛 모양 기록(`rotation` 칸 없음)은 계획서 `createdAt`·기록 `reviewedAt`·리뷰어 영수증 시작·끝 시각이 모두 옛 고정본 기준 시각(`deploy-plan-legacy-reviewers.json`의 `legacy_cutoff`) 이전일 때만 옛 고정본으로 읽습니다(하나라도 이후이거나 시각이 없으면 재리뷰). 새 기록에서 `rotation` 칸을 지워 차례 대조를 건너뛰는 길을 막습니다. 리뷰 뒤 프로파일을 바꾸면 차례가 달라져 다시 리뷰해야 할 수 있습니다. 작성자와 리뷰어는 같을 수 없습니다. Claude 작성자의 리뷰에는 `claude` 실행기 리뷰어를 쓰지 않습니다.
+관문은 차례 기록(`rotation: true`)의 리뷰어 영수증 1명을 받습니다. 기록의 리뷰어 id가 그때 프로파일 후보에 있어야 하며(이름 목록 상수 없음), 기록 시각(`reviewedAt`)의 차례를 다시 만들어 `skipped`가 앞에서부터 건너뛴 후보 그대로이고(한도 실패는 0이 아닌 `exit_code`, 빈 출력은 정수 `exit_code`와 빈 출력 `stdout` 해시, 둘 다 `stderr` 해시 포함) 실제 리뷰어가 그 다음 후보인지 대조합니다. `reviewedAt`은 UTC ISO 시각이어야 하고, 리뷰어 영수증 시작 시각(`started_at`) 이전 90분 안이어야 합니다. 시각을 옮겨 다른 차례를 만드는 기록은 막습니다. 작성자와 같은 계열, 차례 밖 후보, 한도 기록 없는 뒤 후보, 2인 기록은 막습니다. 옛 모양 기록(`rotation` 칸 없음)은 계획서 `createdAt`·기록 `reviewedAt`·리뷰어 영수증 시작·끝 시각이 모두 옛 고정본 기준 시각(`deploy-plan-legacy-reviewers.json`의 `legacy_cutoff`) 이전일 때만 옛 고정본으로 읽습니다(하나라도 이후이거나 시각이 없으면 재리뷰). 새 기록에서 `rotation` 칸을 지워 차례 대조를 건너뛰는 길을 막습니다. 리뷰 뒤 프로파일을 바꾸면 차례가 달라져 다시 리뷰해야 할 수 있습니다. 작성자와 리뷰어는 같을 수 없습니다. Claude 작성자의 리뷰에는 `claude` 실행기 리뷰어를 쓰지 않습니다.
 
 관문 설정을 바꾼 뒤에는 다음 순서로 승인받습니다.
 
