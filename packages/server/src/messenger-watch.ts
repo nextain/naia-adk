@@ -48,6 +48,22 @@ const formatShellPath = (value: string) => (SAFE_TILDE_PATH_RE.test(value) ? val
 // How many of the newest channel posts are searched for the agent post that carries an approval code.
 const APPROVAL_CODE_LOOKBACK = 200
 
+// How many of the newest posts in the same thread are searched for the agent a human is talking to.
+const CONVERSATION_LOOKBACK = 50
+const DEFAULT_CONVERSATION_WINDOW_MIN = 30
+
+export function conversationWindowMs(options?: MessengerWatchOptions): number {
+  if (typeof options?.conversationWindowMs === "number" && options.conversationWindowMs >= 0) return options.conversationWindowMs
+  const raw = (options?.env ?? process.env).NAIA_MESSENGER_CONVERSATION_WINDOW_MIN
+  const minutes = raw === undefined || raw.trim() === "" ? NaN : Number(raw)
+  return (Number.isFinite(minutes) && minutes >= 0 ? minutes : DEFAULT_CONVERSATION_WINDOW_MIN) * 60_000
+}
+
+/** The spool the API writes wakes into; every caller that builds a MessengerWatch for the same DB uses this. */
+export function defaultWakeSpoolDir(dbPath: string, env: NodeJS.ProcessEnv = process.env): string {
+  return env.NAIA_MESSENGER_WAKE_SPOOL_DIR || path.join(path.dirname(dbPath), "wake-spool")
+}
+
 const DEFAULT_ENV_PATH = "~/.naia-messenger/env"
 const DEFAULT_MSG_SCRIPT_PATH = "~/.local/lib/naia-messenger/msg.mjs"
 
@@ -57,6 +73,8 @@ export interface MessengerWatchRolePathConfig {
 }
 
 export interface MessengerWatchOptions {
+  /** How far back an unmentioned human post looks for the agent it is talking to. Env NAIA_MESSENGER_CONVERSATION_WINDOW_MIN, default 30. */
+  conversationWindowMs?: number
   rolesConfigPath?: string
   adkRoot?: string
   env?: NodeJS.ProcessEnv
@@ -156,14 +174,15 @@ export class MessengerWatch {
     private options?: MessengerWatchOptions,
   ) {}
 
-  private wake(message: Message, role: string): void {
+  private wake(message: Message, role: string, systemNote?: string): void {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(message.id)) throw new Error("Invalid messenger message id")
     fs.mkdirSync(this.spoolDir, { recursive: true, mode: 0o700 })
     fs.chmodSync(this.spoolDir, 0o700)
     const name = `${wakeTimestampKey(new Date(this.now()))}-${message.id}-route-${role}`
     const channel = this.store.db.prepare("SELECT name FROM channels WHERE id = ?").get(message.channel_id)?.name ?? message.channel_id
     const link = `${this.dashboardUrl.replace(/\/+$/, "")}/messages/${encodeURIComponent(message.channel_id)}/${encodeURIComponent(message.id)}`
-    const body = `[메신저] #${String(channel).replace(/[\r\n]/g, " ")} ${role} 확인 요청: ${link}\n${replyCommand(role, message, this.options)}\n${HUMAN_TEXT_MARK}\n${message.body}\n`
+    const head = `[메신저] #${String(channel).replace(/[\r\n]/g, " ")} ${role} 확인 요청: ${link}\n${replyCommand(role, message, this.options)}\n`
+    const body = `${head}${systemNote ? `${systemNote}\n` : ""}${HUMAN_TEXT_MARK}\n${message.body}\n`
     const file = path.join(this.spoolDir, `${name}.json`)
     // Write aside and link into place so the mover never reads a half-written file; an existing name stays as is.
     const temp = `${file}.tmp-${process.pid}-${crypto.randomBytes(5).toString("hex")}`
@@ -300,7 +319,54 @@ export class MessengerWatch {
       if (match?.author_id) wakeRole(match.author_id)
     }
 
+    // Otherwise it goes to the agent the human was just talking to in the same thread: the newest agent post,
+    // or the agents the same human last mentioned, within the conversation window.
+    // A body with an @ mention attempt keeps the old behavior (only valid mention targets wake);
+    // the conversation fallback is for mention-free posts only.
+    const hasMentionAttempt = message.body.includes("@")
+    if (unmentionedHuman && !hasMentionAttempt && woken.size === 0) {
+      for (const roleId of this.conversationPartners(message, roles)) wakeRole(roleId)
+    }
+
     if (unmentionedHuman && effectiveOwnerAgentId) wakeRole(effectiveOwnerAgentId)
+  }
+
+  private conversationPartners(message: Message, roles: MessengerRole[]): string[] {
+    const since = epoch(message.created_at) - conversationWindowMs(this.options)
+    const scope = message.thread_root_id
+      ? { sql: "(thread_root_id = ? OR id = ?)", args: [message.thread_root_id, message.thread_root_id] }
+      : { sql: "thread_root_id IS NULL", args: [] as string[] }
+    const rows = this.store.db
+      .prepare(`SELECT author_id, author_kind, body, created_at FROM messages
+        WHERE channel_id = ? AND id != ? AND deleted_at IS NULL AND ${scope.sql}
+        ORDER BY created_at DESC, id DESC LIMIT ?`)
+      .all(message.channel_id, message.id, ...scope.args, CONVERSATION_LOOKBACK) as Array<{ author_id: string; author_kind: string; body: string; created_at: string | number }>
+    for (const row of rows) {
+      if (epoch(row.created_at) < since) break
+      if (row.author_kind === "agent") return [String(row.author_id)]
+      if (row.author_kind === "human" && row.author_id === message.author_id) {
+        const mentioned = roles.filter(role => matchesRoleMention(String(row.body ?? ""), role)).map(role => role.id)
+        if (mentioned.length) return mentioned
+      }
+    }
+    return []
+  }
+
+  /**
+   * A button decision leaves no post in the channel, so the agent that posted the card is woken here
+   * with the outcome and its code. Agent-authored cards only; the wake is one-shot (no watch_state).
+   */
+  onApprovalDecided(card: Message & { approval?: { status?: string; plan_code?: string; step_code?: string; decided_by?: string | null } | null }): void {
+    if (card.author_kind !== "agent" || !card.approval) return
+    const status = card.approval.status
+    if (status !== "approved" && status !== "rejected") return
+    if (!messengerRoles().some(role => role.id === card.author_id)) return
+    const channelRow = this.store.db.prepare("SELECT team_slug FROM channels WHERE id = ?").get(card.channel_id) as { team_slug?: string | null } | undefined
+    const teamSlug = typeof channelRow?.team_slug === "string" && channelRow.team_slug ? channelRow.team_slug : null
+    if (!this.store.canAccess(card.channel_id, { id: card.author_id, kind: "agent" }, teamSlug)) return
+    const code = [card.approval.plan_code, card.approval.step_code].filter(Boolean).join(" ")
+    const outcome = status === "approved" ? "승인" : "거절"
+    this.wake(card, card.author_id, `[승인 단추] ${card.approval.decided_by ?? "사람"} 님이 이 카드를 ${outcome}했다. 코드: ${code}. 채널에 코드 글은 남지 않는다.`)
   }
 
   private cancelAnswered(): void {

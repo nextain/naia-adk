@@ -22,6 +22,7 @@ import { listNotes, noteAwaiting, readNote, saveNote } from "./notes.js"
 import { isHumanConfirmEligiblePortalItem, queryPortalWorkLedger } from "./work-ledger-portal.js"
 import { MessengerStore, approvalCodeMatches, classifyApprovalDecision, stripCodeBlocksAndUrls } from "./messenger-store.js"
 import { PublishStore } from "./publish-store.js"
+import { MessengerWatch, defaultWakeSpoolDir } from "./messenger-watch.js"
 import { inferTenantSlugFromRoot, resolveTenantOverridePath } from "./team-context.js"
 
 export type DecisionKind = "approval" | "note" | "work" | "publish" | "publish_review"
@@ -1278,6 +1279,11 @@ export async function resolveDecisionItem(
           // 메신저 쪽 해결과 같은 쓰기 + 같은 SSE 방출(DB 사건 기록).
           const decided = store.decideApproval(targetMessageId, { id: messengerActor, kind: "human" }, action)
           store.addEvent("approval", { ...decided.message, team_slug: effectiveSlug })
+          // 결재함 결정도 채널에 글을 남기지 않으므로 카드를 올린 에이전트를 깨운다. 깨움 실패가 결정을 되돌리지는 않는다.
+          try {
+            new MessengerWatch(store, defaultWakeSpoolDir(dbPath, env), Date.now, env.NAIA_DASHBOARD_PUBLIC_URL ?? "http://localhost:3242", { adkRoot: root, env })
+              .onApprovalDecided(decided.message as any)
+          } catch {}
         }
         const after = store.db.prepare(
           `SELECT a.status, a.decided_by, a.decided_at, a.plan_code, a.step_code, m.channel_id, m.author_id, m.body, m.created_at

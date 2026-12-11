@@ -16,7 +16,7 @@ import {
   type PushSubscriptionRaw,
 } from '../messenger-store.js'
 import { appendDecisionAudit, assertDecisionAuditWritable, backfillApprovalAuditForMessage, messengerApprovalAuditEntry } from '../decisions-service.js'
-import { MessengerWatch } from '../messenger-watch.js'
+import { MessengerWatch, defaultWakeSpoolDir } from '../messenger-watch.js'
 import { validateAttachment, parseMultipartAttachment, parseMultipartAvatar, MAX_ATTACHMENT_BYTES, MAX_AVATAR_BYTES } from '../messenger-attachments.js'
 import { messengerAssistantRoleId, messengerRoleIds, messengerRoles, resolveCompanyAssistantRoleId } from '../messenger-roles.js'
 import { MessengerPushDispatcher, type PushSender } from '../messenger-push.js'
@@ -186,7 +186,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   const root = (app as any).adkRoot as string
   const dbPath = opts.dbPath ?? process.env.NAIA_MESSENGER_DB ?? path.join(root, 'data-company/messenger/messenger.db')
   const now = opts.now ?? Date.now
-  const wakeSpoolDir = opts.wakeSpoolDir ?? (process.env.NAIA_MESSENGER_WAKE_SPOOL_DIR || path.join(path.dirname(dbPath), 'wake-spool'))
+  const wakeSpoolDir = opts.wakeSpoolDir ?? defaultWakeSpoolDir(dbPath)
   let store: MessengerStore
   let watch: MessengerWatch
   // A messenger that cannot create its DB or spool (read-only root, missing drop-in) answers 503
@@ -931,6 +931,8 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       throw error
     }
     publish('approval',result.message)
+    // 버튼 결정은 채널에 글을 남기지 않으므로 카드를 올린 에이전트를 여기서 깨운다. 깨움 실패가 결정을 되돌리지는 않는다.
+    try { watch.onApprovalDecided(result.message as any) } catch (error) { app.log.warn({ messageId: id(req), error: String((error as any)?.message ?? error) }, 'Approval wake failed') }
     // 메신저 쪽 해결도 영구 감사 기록에 비춘다. DB가 나중에 없어져도
     // /api/portal/decisions history에 남는다. 커밋 뒤 쓰기가 실패하면
     // 200을 속이지 않고 500으로 알린다.

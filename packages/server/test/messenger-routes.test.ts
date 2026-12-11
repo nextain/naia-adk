@@ -90,6 +90,11 @@ describe('messenger REST',()=>{
   const message=(await post(form,agent as any)).json();expect(message.author_kind).toBe('agent')
   expect((await app.inject({method:'POST',url:url+'/approvals/'+message.id,headers:agent,payload:{decision:'approve'}})).statusCode).toBe(403)
   expect((await app.inject({method:'POST',url:url+'/approvals/'+message.id,headers,payload:{decision:'approve',code:'PLAN-ABC123 STEP-DEF456'}})).json().approval.status).toBe('approved')
+  // The button leaves no post, so the card author is woken with the outcome instead.
+  const spool=path.join(dbDir,'wake-spool')
+  const wakes=fs.readdirSync(spool).filter(name=>name.includes(`-${message.id}-route-coder.json`))
+  expect(wakes).toHaveLength(1)
+  expect(JSON.parse(fs.readFileSync(path.join(spool,wakes[0]),'utf8')).body).toContain('카드를 승인했다. 코드: PLAN-ABC123 STEP-DEF456')
   const plain=(await post('ordinary')).json()
   expect((await app.inject({method:'POST',url:url+'/approvals/'+plain.id,headers,payload:{decision:'approve'}})).statusCode).toBe(400)
   const list=(await app.inject({url:url+'/channels/'+encodeURIComponent('업무-요청')+'/messages',headers})).json().messages
