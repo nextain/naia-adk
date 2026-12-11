@@ -450,3 +450,89 @@ test("tier-profile 예시의 review·verification 칸 모양이 실제로 풀린
 	const verdict = deployPlan.verificationFromProfileDoc(filled, "example");
 	assert.equal(verdict.runner, "muse");
 });
+
+function apiKeyProfile(extra) {
+	return {
+		tiers: {
+			"4": {
+				purpose: "gate review",
+				candidates: [
+					{ id: "fable", cli: "claude", family: "family-fable", model: "fixture-fable-model", effort: "high", ...extra },
+					{ id: "muse", cli: "muse", family: "family-muse", model: "fixture-muse-model", effort: "xhigh" },
+					{ id: "argon", cli: "agy", family: "family-agy", model: "fixture-argon-model", effort: "medium" },
+				],
+			},
+		},
+		worker_steps: {
+			review: { tier: "4", candidates: ["fable", "muse", "argon"] },
+			verification: { tier: "4", candidate: "muse" },
+		},
+	};
+}
+
+test("프로파일 api_key_file 은 리뷰어 칸에 그대로 실리고, 없으면 칸이 없다", (t) => {
+	const { root } = makeWorkspace(t);
+	writeReviewProfile(root, apiKeyProfile({ api_key_file: "~/.config/claude-api/key" }));
+	const models = deployPlan.reviewModelsFor(root);
+	assert.equal(models.fable.api_key_file, "~/.config/claude-api/key");
+	assert.ok(!("api_key_file" in models.muse));
+	assert.equal(deployPlan.validateReviewModelEntry("fable", { model: "m", effort: "high", runner: "claude", api_key_file: "/k" }).api_key_file, "/k");
+	writeReviewProfile(root, apiKeyProfile({}));
+	assert.ok(!("api_key_file" in deployPlan.reviewModelsFor(root).fable));
+	assert.ok(!("api_key_file" in deployPlan.validateReviewModelEntry("fable", { model: "m", effort: "high", runner: "claude" })));
+});
+
+test("api_key_file 이 빈 문자열·제어 문자·문자열 아님이면 막힌다", (t) => {
+	for (const bad of ["", "/a\nb", "/a\x00b", "/a\x7fb", 7, null]) {
+		assert.throws(() => deployPlan.validateReviewModelEntry("fable", { model: "m", effort: "high", runner: "claude", api_key_file: bad }), /api_key_file/);
+	}
+	const { root } = makeWorkspace(t);
+	writeReviewProfile(root, apiKeyProfile({ api_key_file: "" }));
+	assert.throws(() => deployPlan.reviewModelsFor(root), /api_key_file/);
+});
+
+test("api_key_file 은 기록 정규형(canonical)에 들어가지 않는다", () => {
+	const base = { fable: deployPlan.validateReviewModelEntry("fable", { model: "m", effort: "high", runner: "claude" }) };
+	const keyed = { fable: deployPlan.validateReviewModelEntry("fable", { model: "m", effort: "high", runner: "claude", api_key_file: "~/.config/claude-api/key" }) };
+	assert.deepEqual(deployPlan.canonicalReviewModels(keyed), deployPlan.canonicalReviewModels(base));
+	assert.equal(JSON.stringify(deployPlan.canonicalReviewModels(keyed)).includes("api_key_file"), false);
+});
+
+test("api_key_file 이 있는 claude 리뷰어는 키 파일을 ANTHROPIC_API_KEY 로 넘기고 OAuth 토큰을 뺀다", async (t) => {
+	const { root, tmp, stateDir } = makeWorkspace(t);
+	const { planFile, gatesDir } = createValidPlan(root);
+	writeReviewProfile(root, apiKeyProfile({ api_key_file: "~/.config/claude-api/key" }));
+	assert.equal(spawnSync("git", ["init", "-q", root], { encoding: "utf8" }).status, 0);
+	const binDir = path.join(tmp, "bin"), fakeHome = path.join(tmp, "home"), envFile = path.join(tmp, "claude-env.txt");
+	fs.mkdirSync(binDir, { recursive: true }); fs.mkdirSync(path.join(fakeHome, ".config/claude-api"), { recursive: true });
+	fs.writeFileSync(path.join(fakeHome, ".config/claude-api/key"), "fixture-not-a-real-key\n", { mode: 0o600 });
+	fs.writeFileSync(path.join(binDir, "bwrap"), '#!/bin/sh\nwhile [ "$1" != "--" ] && [ "$#" -gt 0 ]; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
+	const body = ["판정: PASS", ...deployPlan.CRITERIA.map(([id]) => `${id}: PASS`), "참고 지적: 0", "남은 지적: 0"].join("\n");
+	const fakeClaude = path.join(binDir, "fake-claude");
+	fs.writeFileSync(fakeClaude, `#!/bin/sh\nif [ "\${ANTHROPIC_API_KEY}" = fixture-not-a-real-key ]; then k=key-match; else k=key-mismatch; fi\nif [ "\${CLAUDE_CODE_OAUTH_TOKEN+x}" = x ]; then o=oauth-present; else o=oauth-absent; fi\nprintf '%s %s' "$k" "$o" > "${envFile}"\ncat >/dev/null\ncat <<'REVIEW_EOF'\n${body}\nREVIEW_EOF\n`, { mode: 0o755 });
+	const cli = path.join(root, ".agents/scripts/approval-plan.mjs");
+	const runner = path.join(tmp, "run-approved.mjs");
+	fs.writeFileSync(runner, `import {runApprovedApprovalPlan} from ${JSON.stringify(require("node:url").pathToFileURL(cli).href)};
+` +
+		`const {createRequire} = await import('node:module'); const req = createRequire(import.meta.url);
+` +
+		`const pin = req(${JSON.stringify(path.join(root, ".claude/hooks/lib/gate-config-pin.js"))});
+` +
+		`const root = ${JSON.stringify(root)}, plan = ${JSON.stringify(planFile)};
+` +
+		`const id='123456789012345678', channel='234567890123456789', message='345678901234567890';
+` +
+		`const code=pin.approvalCode(pin.snapshotGateConfig(root).hash);
+` +
+		`await runApprovedApprovalPlan({root, approverId:id, token:'test-only', refs:[{code,channelId:channel,messageId:message}], fetchImpl:async()=>({ok:true,json:async()=>({id:message,channel_id:channel,author:{id},content:code})})}, ['review',plan,'--author','muse']);
+`);
+	const result = spawnSync(process.execPath, [runner], {
+		cwd: root, encoding: "utf8", timeout: 30000,
+		env: { ...process.env, HOME: fakeHome, XDG_STATE_HOME: path.join(tmp, "xdg-state"), PATH: `${binDir}${path.delimiter}${process.env.PATH}`, APPROVAL_PLAN_CLAUDE_BIN: fakeClaude, CLAUDE_CODE_OAUTH_TOKEN: "fixture-oauth", ANTHROPIC_API_KEY: "", DEPLOY_APPROVAL_STATE_DIR: stateDir },
+	});
+	assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+	assert.equal(fs.readFileSync(envFile, "utf8"), "key-match oauth-absent");
+	const receipt = JSON.parse(fs.readFileSync(path.join(gatesDir, deployPlan.REVIEW_FILE)));
+	assert.equal(receipt.reviewers[0].id, "fable");
+	assert.equal(JSON.stringify(receipt).includes("fixture-not-a-real-key"), false);
+});
