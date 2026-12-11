@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { describe, it } from "node:test"
 import { runInNewContext } from "node:vm"
+import type { BrowserNotificationOptions } from "./pwa-push.ts"
 
 // Regression tests for ax-pwa-notify-collapse-20261211:
 // when the user comes back online, every queued messenger push must NOT pop
@@ -263,5 +264,40 @@ describe("ax-pwa-notify-collapse: queued pushes collapse to the last one", () =>
     assert.equal(closed, true)
     assert.deepEqual(opened, [shown[0].opts.data?.url])
     assert.ok((opened[0] ?? "").includes("m3"))
+  })
+
+  it("new Notification fallback path still passes renotify with the collapse tag", async () => {
+    const mod = await import("./pwa-push.ts")
+    const seen: Array<{ title: string; opts?: BrowserNotificationOptions }> = []
+    function FakeNotification(this: unknown, title: string, opts?: BrowserNotificationOptions) {
+      seen.push({ title, opts })
+    }
+    Object.defineProperty(FakeNotification, "permission", { value: "granted" })
+    const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator")
+    const prevNotifDesc = Object.getOwnPropertyDescriptor(globalThis, "Notification")
+    // No serviceWorker on navigator forces the `new Notification` fallback.
+    Object.defineProperty(globalThis, "navigator", {
+      value: {},
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(globalThis, "Notification", {
+      value: FakeNotification,
+      configurable: true,
+      writable: true,
+    })
+    try {
+      await mod.showBrowserNotification({ title: "t", body: "새 글", url: "/messages/c1/m9" })
+    } finally {
+      if (prevNavDesc) Object.defineProperty(globalThis, "navigator", prevNavDesc)
+      else delete (globalThis as Record<string, unknown>).navigator
+      if (prevNotifDesc) Object.defineProperty(globalThis, "Notification", prevNotifDesc)
+      else delete (globalThis as Record<string, unknown>).Notification
+    }
+    assert.equal(seen.length, 1)
+    assert.equal(seen[0].title, "t")
+    assert.equal(seen[0].opts?.tag, "ax-messenger")
+    assert.equal(seen[0].opts?.renotify, true)
+    assert.equal(seen[0].opts?.body, "새 글")
   })
 })
