@@ -87,25 +87,40 @@ self.addEventListener("push", (event) => {
         // fall through and notify: a failed visibility check must not drop alerts
       }
       // Collapse: read the replaced notification's data.count so the new
-      // body shows the last message plus the overflow ("외 N건").
+      // body shows the last message plus the overflow ("외 N건"). When the
+      // incoming message is already showing (same data.message_id: the same
+      // message arriving via both the push and the in-app SSE path while the
+      // tab is hidden), replace it WITHOUT incrementing so one message never
+      // counts as "외 1건" by itself (rv-jina-ax-pwa-notify-collapse finding 1).
       let previousCount = 0
+      let seenSameMessage = false
       try {
         if (self.registration && typeof self.registration.getNotifications === "function") {
           const previous = await self.registration.getNotifications({ tag: MESSENGER_COLLAPSE_TAG })
           for (const item of previous) {
-            const prior = item && item.data ? item.data.count : undefined
+            const priorData = item && item.data ? item.data : undefined
+            const prior = priorData ? priorData.count : undefined
             previousCount += Number.isInteger(prior) && prior > 0 ? prior : 1
+            if (
+              payload.message_id &&
+              priorData &&
+              priorData.message_id === payload.message_id
+            ) {
+              seenSameMessage = true
+            }
           }
         }
       } catch {
         // A failed count lookup must not drop the newest message.
       }
-      const count = previousCount + 1
+      // No previous notification implies seenSameMessage is false, so count >= 1.
+      const count = seenSameMessage ? previousCount : previousCount + 1
+      const overflow = count - 1
       const body =
-        count > 1
+        overflow > 0
           ? payload.body
-            ? `${payload.body} 외 ${previousCount}건`
-            : `외 ${previousCount}건`
+            ? `${payload.body} 외 ${overflow}건`
+            : `외 ${overflow}건`
           : payload.body
       return self.registration.showNotification(payload.title, {
         body,
