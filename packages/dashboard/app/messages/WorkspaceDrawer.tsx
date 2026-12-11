@@ -1553,7 +1553,7 @@ export function WorkspaceDrawer({
         setWorkItems(snap.items)
         setWorkLiveThreads(snap.liveThreads)
         setWorkMaxSubagents(snap.maxSubagents)
-      setWorkIssueSlots(snap.activeSubagents)
+        setWorkIssueSlots(snap.activeSubagents)
         setWorkWorkerUnits(snap.workers)
         setWorkHostStats(snap.host)
         setWorkSubscription(snap.subscription)

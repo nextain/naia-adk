@@ -122,4 +122,20 @@ describe("worker panel render contract", () => {
     // human-readable description, not the raw command line
     assert.match(html, /카드 제목/)
   })
+
+  it("drawer hosts the worker panel toggle, collapsed with a summary by default", async () => {
+    // L4: the Drawer wires open/onToggle into WorkerPanel; in node (no
+    // localStorage) it starts collapsed, so the toggle and the one-line
+    // summary render but no role rows do.
+    const { WorkspaceDrawer } = await import("./WorkspaceDrawer.tsx")
+    const { I18nProvider } = await import("../i18n/provider.tsx")
+    const html = renderToStaticMarkup(
+      <I18nProvider initialLocale="ko">
+        <WorkspaceDrawer tab="work" onTabChange={() => {}} onClose={() => {}} />
+      </I18nProvider>,
+    )
+    assert.match(html, /data-testid="workspace-work-live-threads-toggle"/)
+    assert.match(html, /data-testid="workspace-worker-panel-summary"/)
+    assert.doesNotMatch(html, /workspace-worker-panel-role-/)
+  })
 })
