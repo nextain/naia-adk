@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { MessengerStore } from '../src/messenger-store.js'
-import { MessengerWatch } from '../src/messenger-watch.js'
+import { MessengerWatch, conversationWindowMs } from '../src/messenger-watch.js'
 // @ts-expect-error plain ESM script without types
 import { moveWakes } from '../../../scripts/messenger/wake-move.mjs'
 // Fixture roles; a real install names its own in NAIA_MESSENGER_ROLES (default: naia).
@@ -483,10 +483,14 @@ describe('messenger wake and response watch', () => {
   })
 
   describe('approval code route', () => {
-    const roleNames = (s: ReturnType<typeof setup>, id: string) => fs.readdirSync(s.spool)
-      .filter(name => name.includes(`-${id}-`))
-      .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
-      .sort()
+    const roleNames = (s: ReturnType<typeof setup>, id: string) => {
+      let names: string[]
+      try { names = fs.readdirSync(s.spool) } catch { return [] as string[] }
+      return names
+        .filter(name => name.includes(`-${id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+        .sort()
+    }
     const withRoles = (run: (s: ReturnType<typeof setup>, human: { id: string; kind: 'human' }) => void) => {
       const previous = process.env.NAIA_MESSENGER_ROLES
       process.env.NAIA_MESSENGER_ROLES = 'minho:민호,alpha:알파,naia:나이아'
@@ -530,7 +534,8 @@ describe('messenger wake and response watch', () => {
       withRoles((s, human) => {
         s.post('see PR-123', { id: 'alpha', kind: 'agent' }, undefined, 'req')
         const m = s.post('PR-12', human, undefined, 'req')
-        expect(roleNames(s, m.id)).toEqual(['minho'])
+        // Not a code match, but alpha is the agent luke was just talking to.
+        expect(roleNames(s, m.id)).toEqual(['alpha', 'minho'])
         s.post('see PR-12 here', { id: 'naia', kind: 'agent' }, undefined, 'req')
         const m2 = s.post('PR-12', human, undefined, 'req')
         expect(roleNames(s, m2.id)).toEqual(['minho', 'naia'])
@@ -556,10 +561,11 @@ describe('messenger wake and response watch', () => {
     it('(b) does not route a body that is not a bare code line', () => {
       withRoles((s, human) => {
         request(s)
+        // Not a code route; alpha still gets them as the agent luke was just talking to.
         const m = s.post('MAIL-DCFB5B 승인합니다', human, undefined, 'req')
-        expect(roleNames(s, m.id)).toEqual(['minho'])
+        expect(roleNames(s, m.id)).toEqual(['alpha', 'minho'])
         const m2 = s.post('MAIL-FFFFFF', human, undefined, 'req')
-        expect(roleNames(s, m2.id)).toEqual(['minho'])
+        expect(roleNames(s, m2.id)).toEqual(['alpha', 'minho'])
       })
     })
     it('(c) is unchanged when no agent wrote the code', () => {
@@ -585,6 +591,93 @@ describe('messenger wake and response watch', () => {
         s.store.createMessage('priv', { id: 'alpha', kind: 'agent' }, '승인 코드: MAIL-DCFB5B')
         const m = s.post('MAIL-DCFB5B', human, undefined, 'priv')
         expect(roleNames(s, m.id)).toEqual(['minho'])
+      })
+    })
+
+    it('(t) sends a mention-free human post to the agent it was just talking to, and keeps the channel owner', () => {
+      withRoles((s, human) => {
+        s.post('메일 보낼까요?', { id: 'alpha', kind: 'agent' }, undefined, 'req')
+        const m = s.post('아까 승인 눌렀는데', human, undefined, 'req')
+        expect(roleNames(s, m.id)).toEqual(['alpha', 'minho'])
+        const m2 = s.post('버그인가', human, undefined, 'req')
+        expect(roleNames(s, m2.id)).toEqual(['alpha', 'minho'])
+      })
+    })
+    it('(t2) forgets the conversation after the window', () => {
+      withRoles((s, human) => {
+        s.post('메일 보낼까요?', { id: 'alpha', kind: 'agent' }, undefined, 'req')
+        s.advance(31 * 60_000)
+        const m = s.post('다른 이야기', human, undefined, 'req')
+        expect(roleNames(s, m.id)).toEqual(['minho'])
+      })
+    })
+    it('(t3) follows the agents the same human last mentioned', () => {
+      withRoles((s, human) => {
+        s.post('@alpha 메일 확인', human, undefined, 'req')
+        const m = s.post('승인됨 떠 있잖아', human, undefined, 'req')
+        expect(roleNames(s, m.id)).toEqual(['alpha', 'minho'])
+      })
+    })
+    it('(t4) picks the newest agent post', () => {
+      withRoles((s, human) => {
+        s.post('첫 글', { id: 'alpha', kind: 'agent' }, undefined, 'req')
+        s.post('다음 글', { id: 'naia', kind: 'agent' }, undefined, 'req')
+        const m = s.post('확인', human, undefined, 'req')
+        expect(roleNames(s, m.id)).toEqual(['minho', 'naia'])
+      })
+    })
+    it('(t5) keeps a thread and the top level apart', () => {
+      withRoles((s, human) => {
+        const root = s.post('스레드 시작', human, undefined, 'req')
+        s.post('바깥 글', { id: 'alpha', kind: 'agent' }, undefined, 'req')
+        const inThread = s.store.createMessage('req', human, '스레드 안 글', undefined, false, { threadRootId: root.id })
+        s.watch.onMessage(inThread)
+        expect(roleNames(s, inThread.id)).toEqual(['minho'])
+      })
+    })
+    it('(t6) reads the window from options, then env, then 30 minutes', () => {
+      expect(conversationWindowMs({ conversationWindowMs: 5_000 })).toBe(5_000)
+      expect(conversationWindowMs({ env: { NAIA_MESSENGER_CONVERSATION_WINDOW_MIN: '10' } })).toBe(600_000)
+      expect(conversationWindowMs({ env: { NAIA_MESSENGER_CONVERSATION_WINDOW_MIN: 'x' } })).toBe(1_800_000)
+      expect(conversationWindowMs({ env: {} })).toBe(1_800_000)
+    })
+
+    const card = (s: ReturnType<typeof setup>, author: { id: string; kind: 'human' | 'agent' }, channel = '업무-요청') =>
+      s.store.createMessage(channel, author, '1. 제목: [메일] 발송\n2. 요약: 확인\n3. 문서: https://dashboard.example.com/d/key\n4. 승인 코드\nPLAN-ABC123 STEP-DEF456')
+    const spoolBody = (s: ReturnType<typeof setup>, id: string, role: string) => {
+      const name = fs.readdirSync(s.spool).find(file => file.includes(`-${id}-route-${role}.json`))
+      return name ? JSON.parse(fs.readFileSync(path.join(s.spool, name), 'utf8')).body as string : undefined
+    }
+    it('(u) wakes the agent that posted a card when a button decides it', () => {
+      withRoles((s, human) => {
+        const posted = card(s, { id: 'alpha', kind: 'agent' })
+        expect(posted.approval?.status).toBe('pending')
+        s.watch.onApprovalDecided(posted as any)
+        expect(roleNames(s, posted.id)).toEqual([])
+        const decided = s.store.decideApproval(posted.id, human, 'approve')
+        s.watch.onApprovalDecided(decided.message as any)
+        expect(roleNames(s, posted.id)).toEqual(['alpha'])
+        expect(spoolBody(s, posted.id, 'alpha')).toContain('[승인 단추] luke 님이 이 카드를 승인했다. 코드: PLAN-ABC123 STEP-DEF456.')
+        expect(s.store.db.prepare('SELECT target_id FROM watch_state WHERE message_id=?').all(posted.id)).toEqual([])
+      })
+    })
+    it('(u2) says so when the button rejects', () => {
+      withRoles((s, human) => {
+        const posted = card(s, { id: 'alpha', kind: 'agent' })
+        s.watch.onApprovalDecided(s.store.decideApproval(posted.id, human, 'reject').message as any)
+        expect(spoolBody(s, posted.id, 'alpha')).toContain('카드를 거절했다')
+      })
+    })
+    it('(u3) wakes no one for a human card or an agent without access', () => {
+      withRoles((s, human) => {
+        const mine = card(s, human)
+        s.watch.onApprovalDecided(s.store.decideApproval(mine.id, human, 'approve').message as any)
+        expect(roleNames(s, mine.id)).toEqual([])
+        const teamCh = (s.store as any).createChannel({ name: '업무-요청', visibility: 'private', owner_agent_id: 'minho' }, human, 't1')
+        s.store.db.prepare('INSERT OR IGNORE INTO channel_members(channel_id,member_id,member_kind) VALUES (?,?,?)').run(teamCh.id, 'minho', 'agent')
+        const hidden = card(s, { id: 'alpha', kind: 'agent' }, teamCh.id)
+        s.watch.onApprovalDecided(s.store.decideApproval(hidden.id, human, 'approve').message as any)
+        expect(roleNames(s, hidden.id)).toEqual([])
       })
     })
   })
