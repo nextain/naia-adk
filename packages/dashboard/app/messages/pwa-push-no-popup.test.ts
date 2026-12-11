@@ -71,7 +71,7 @@ describe("ax-pwa-no-popup-while-open: visible app suppresses OS notifications", 
     assert.equal(mod.hasVisibleWindowClient([]), false)
   })
 
-  it("showBrowserNotification forwards tag so SW and in-app alerts dedupe on message_id", async () => {
+  it("showBrowserNotification forwards an explicit tag so callers can override the collapse tag", async () => {
     const mod = await import("./pwa-push.ts")
     const shown: Array<{ title: string; opts: Record<string, unknown> }> = []
     const fakeReg = {
@@ -146,22 +146,24 @@ describe("ax-pwa-no-popup-while-open: visible app suppresses OS notifications", 
     const payload = { title: "NAIA", body: "hi", channel_id: "c1", message_id: "m1" }
     // Visible window open: zero notifications (spec item 1).
     assert.equal((await firePush([{ visibilityState: "visible" }], payload)).length, 0)
-    // No visible window: exactly one notification tagged by message_id (spec items 3+4).
+    // No visible window: exactly one notification with the fixed collapse tag
+    // (ax-pwa-notify-collapse-20261211 supersedes the old per-message tag).
     const hiddenShown = await firePush([{ visibilityState: "hidden" }], payload)
     assert.equal(hiddenShown.length, 1)
-    assert.equal(hiddenShown[0].opts.tag, "m1")
+    assert.equal(hiddenShown[0].opts.tag, "ax-messenger")
     const closedShown = await firePush([], payload)
     assert.equal(closedShown.length, 1)
-    assert.equal(closedShown[0].opts.tag, "m1")
+    assert.equal(closedShown[0].opts.tag, "ax-messenger")
   })
 
-  it("MessengerView call site passes tag: msg.id so same-message alerts dedupe", async () => {
+  it("MessengerView call site passes the fixed collapse tag so in-app and SW alerts replace each other", async () => {
     const { readFileSync } = await import("node:fs")
     // Static call-site check (same src-assertion pattern as
-    // messenger.render.test.tsx): the in-app SSE path must forward the
-    // message id as the notification tag so it dedupes against the SW push
-    // path (review finding #2, rv-jina-ax-pwa-no-popup-20261210-opus-low).
+    // messenger.render.test.tsx): the in-app SSE path must use the fixed
+    // collapse tag so it replaces (not stacks beside) the SW push
+    // notification (ax-pwa-notify-collapse-20261211; supersedes the old
+    // tag: msg.id contract from rv-jina-ax-pwa-no-popup-20261210-opus-low).
     const src = readFileSync(new URL("./MessengerView.tsx", import.meta.url), "utf8")
-    assert.match(src, /showBrowserNotification\(\{[^}]*tag: msg\.id,/)
+    assert.match(src, /showBrowserNotification\(\{[^}]*tag: MESSENGER_NOTIFICATION_TAG,/)
   })
 })

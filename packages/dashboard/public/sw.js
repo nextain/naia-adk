@@ -26,6 +26,12 @@ function hasVisibleWindowClient(clientList) {
   return Array.isArray(clientList) && clientList.some((c) => c && c.visibilityState === "visible")
 }
 
+// One collapsed messenger notification per recipient: this fixed tag (shared
+// with MESSENGER_NOTIFICATION_TAG in app/messages/pwa-push.ts) makes every
+// new push replace the previous one, so queued pushes never pop one by one
+// (ax-pwa-notify-collapse-20261211).
+const MESSENGER_COLLAPSE_TAG = "ax-messenger"
+
 self.addEventListener("push", (event) => {
   let payload = {
     title: "NAIA AX",
@@ -80,17 +86,40 @@ self.addEventListener("push", (event) => {
       } catch {
         // fall through and notify: a failed visibility check must not drop alerts
       }
+      // Collapse: read the replaced notification's data.count so the new
+      // body shows the last message plus the overflow ("외 N건").
+      let previousCount = 0
+      try {
+        if (self.registration && typeof self.registration.getNotifications === "function") {
+          const previous = await self.registration.getNotifications({ tag: MESSENGER_COLLAPSE_TAG })
+          for (const item of previous) {
+            const prior = item && item.data ? item.data.count : undefined
+            previousCount += Number.isInteger(prior) && prior > 0 ? prior : 1
+          }
+        }
+      } catch {
+        // A failed count lookup must not drop the newest message.
+      }
+      const count = previousCount + 1
+      const body =
+        count > 1
+          ? payload.body
+            ? `${payload.body} 외 ${previousCount}건`
+            : `외 ${previousCount}건`
+          : payload.body
       return self.registration.showNotification(payload.title, {
-        body: payload.body,
+        body,
         icon: "/icons/icon-192.png",
         badge: "/icons/icon-192.png",
-        // Same tag as the in-app path (message_id) so one message never
-        // produces two popups: the second replaces the first.
-        tag: payload.message_id || undefined,
+        // Fixed tag shared with the in-app path so every messenger alert
+        // replaces the previous one; renotify re-alerts on replacement.
+        tag: MESSENGER_COLLAPSE_TAG,
+        renotify: true,
         data: {
           url: payload.url,
           channel_id: payload.channel_id,
           message_id: payload.message_id,
+          count,
         },
       })
     })(),

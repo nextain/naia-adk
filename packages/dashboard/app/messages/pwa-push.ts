@@ -4,6 +4,24 @@ export type NotificationStatus = "unsupported" | "default" | "granted" | "denied
 
 export const NOTIFY_OPT_IN_STORAGE_KEY = "naia-messenger-notify-opt-in"
 
+/**
+ * Fixed notification tag shared with `MESSENGER_COLLAPSE_TAG` in
+ * `public/sw.js` (a service worker cannot import TS, so the literal is
+ * duplicated there): every messenger alert replaces the previous one, so at
+ * most one messenger notification stays in the notification area while queued
+ * pushes collapse to the last message (ax-pwa-notify-collapse-20261211).
+ */
+export const MESSENGER_NOTIFICATION_TAG = "ax-messenger"
+
+/**
+ * Builds the collapsed notification body: the last message plus the overflow
+ * ("외 N건") accumulated from previously collapsed alerts.
+ */
+export function formatCollapsedMessengerBody(body: string, previousCount: number): string {
+  if (previousCount <= 0) return body
+  return body ? `${body} 외 ${previousCount}건` : `외 ${previousCount}건`
+}
+
 export interface BeforeInstallPromptEventLike {
   prompt: () => Promise<void>
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>
@@ -224,18 +242,33 @@ export async function showBrowserNotification(params: {
   onClick?: () => void
 }): Promise<void> {
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return
+  // Fixed collapse tag by default so the in-app SSE path replaces (rather
+  // than stacks beside) the service worker push notification
+  // (ax-pwa-notify-collapse-20261211). An explicit tag is still honored.
+  const tag = params.tag ?? MESSENGER_NOTIFICATION_TAG
   try {
     if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
       const reg = await navigator.serviceWorker.getRegistration("/sw.js")
       if (reg && typeof reg.showNotification === "function") {
-        // `tag` dedupes against the service worker push path, which tags
-        // its notification with the same message_id
-        // (ax-pwa-no-popup-while-open-20261210).
+        let previousCount = 0
+        try {
+          if (typeof reg.getNotifications === "function") {
+            const existing = await reg.getNotifications({ tag })
+            for (const item of existing) {
+              const prior = (item as { data?: { count?: unknown } })?.data?.count
+              previousCount += Number.isInteger(prior) && (prior as number) > 0 ? (prior as number) : 1
+            }
+          }
+        } catch {
+          // A failed count lookup must not drop the newest message.
+        }
+        const count = previousCount + 1
         await reg.showNotification(params.title, {
-          body: params.body,
+          body: formatCollapsedMessengerBody(params.body, previousCount),
           icon: "/icons/icon-192.png",
-          tag: params.tag,
-          data: { url: params.url },
+          tag,
+          renotify: true,
+          data: { url: params.url, count },
         })
         return
       }
@@ -247,7 +280,8 @@ export async function showBrowserNotification(params: {
     const n = new Notification(params.title, {
       body: params.body,
       icon: "/icons/icon-192.png",
-      tag: params.tag,
+      tag,
+      renotify: true,
     })
     n.onclick = () => {
       try {

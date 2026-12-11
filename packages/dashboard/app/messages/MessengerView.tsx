@@ -23,6 +23,7 @@ import {
 } from "../theme-prefs"
 import { AlertTriangle, ArrowDown, AtSign, Bell, BellOff, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Hash, Lock, MessageSquarePlus, MoreHorizontal, PanelRight, Pin, Plus, Search, Settings, Smile, Upload, User, Users, X } from "lucide-react"
 import {
+  MESSENGER_NOTIFICATION_TAG,
   NOTIFY_OPT_IN_STORAGE_KEY,
   shouldNotifyIncomingMessage,
   showBrowserNotification,
@@ -2961,7 +2962,10 @@ export function MessengerView({
               title,
               body,
               url,
-              tag: msg.id,
+              // Fixed collapse tag so the in-app alert replaces (not stacks
+              // beside) the service worker push for the same message
+              // (ax-pwa-notify-collapse-20261211).
+              tag: MESSENGER_NOTIFICATION_TAG,
               onClick: () => selectChannel(msg.channel_id, msg.id),
             })
           }
