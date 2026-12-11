@@ -107,6 +107,7 @@ export interface LoadedWorkLedgers {
   liveThreads: WorkLiveThread[]
   summary: WorkLedgerSummary
   maxSubagents: number | null
+  activeSubagents: number | null
   workerUnits: WorkLedgerWorkerUnit[]
   hostStats: WorkLedgerHostStats | null
   subscription: WorkLedgerSubscription | null
@@ -263,6 +264,7 @@ export interface WorkLedgerThresholds {
   ramPct: number | null
   diskPct: number | null
   subPct: number | null
+  staleAfterSec: number | null
 }
 
 const WORKER_UNIT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
@@ -394,13 +396,21 @@ export function parseSubscription(value: unknown): WorkLedgerSubscription | null
   }
 }
 
+function asPositiveSecs(value: unknown): number | null {
+  const n = asFiniteNumber(value)
+  return n !== null && n > 0 ? n : null
+}
+
 export function parseThresholds(value: unknown): WorkLedgerThresholds {
+  const empty: WorkLedgerThresholds = {
+    cpuPct: null, ramPct: null, diskPct: null, subPct: null, staleAfterSec: null,
+  }
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return { cpuPct: null, ramPct: null, diskPct: null, subPct: null }
+    return { ...empty }
   }
   const rec = (value as Record<string, unknown>).thresholds
   if (!rec || typeof rec !== "object" || Array.isArray(rec)) {
-    return { cpuPct: null, ramPct: null, diskPct: null, subPct: null }
+    return { ...empty }
   }
   const obj = rec as Record<string, unknown>
   return {
@@ -408,7 +418,14 @@ export function parseThresholds(value: unknown): WorkLedgerThresholds {
     ramPct: asWarnPct(obj.ram_pct),
     diskPct: asWarnPct(obj.disk_pct),
     subPct: asWarnPct(obj.sub_pct),
+    staleAfterSec: asPositiveSecs(obj.stale_after_sec),
   }
+}
+
+export function parseActiveSubagents(value: unknown): number | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const raw = (value as Record<string, unknown>).active_subagents
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : null
 }
 
 export function summarizeWorkLedgerItems(
@@ -628,7 +645,7 @@ export async function loadWorkLedgers(
   const location = await resolveWorkLedgerLocation(adkRoot, options.env)
   const emptySummary = summarizeWorkLedgerItems([])
 
-  const emptyThresholds: WorkLedgerThresholds = { cpuPct: null, ramPct: null, diskPct: null, subPct: null }
+  const emptyThresholds: WorkLedgerThresholds = { cpuPct: null, ramPct: null, diskPct: null, subPct: null, staleAfterSec: null }
   if (!location.configured) {
     return {
       configured: false,
@@ -641,6 +658,7 @@ export async function loadWorkLedgers(
       liveThreads: [],
       summary: emptySummary,
       maxSubagents: null,
+      activeSubagents: null,
       workerUnits: [],
       hostStats: null,
       subscription: null,
@@ -661,6 +679,7 @@ export async function loadWorkLedgers(
       liveThreads: [],
       summary: emptySummary,
       maxSubagents: null,
+      activeSubagents: null,
       workerUnits: [],
       hostStats: null,
       subscription: null,
@@ -709,6 +728,7 @@ export async function loadWorkLedgers(
   const items: WorkLedgerNormalizedItem[] = []
   const liveThreads: WorkLiveThread[] = []
   let maxSubagents: number | null = null
+  let activeSubagents: number | null = null
   const workerUnitMap = new Map<string, WorkLedgerWorkerUnit>()
   let hostStats: WorkLedgerHostStats | null = null
   let subscription: WorkLedgerSubscription | null = null
@@ -742,6 +762,12 @@ export async function loadWorkLedgers(
       if (roleCap !== null) {
         maxSubagents = maxSubagents === null ? roleCap : Math.max(maxSubagents, roleCap)
       }
+      // Real issue-slot count (publication.active_subagents): identical in
+      // every role payload, so the first valid value wins.
+      if (activeSubagents === null) {
+        const roleSlots = parseActiveSubagents(parsed.publication)
+        if (roleSlots !== null) activeSubagents = roleSlots
+      }
       // Live worker/host/subscription snapshot: identical in every role
       // payload (the projector embeds one global snapshot per file), so
       // dedupe units by name and keep the first host/subscription seen.
@@ -761,6 +787,7 @@ export async function loadWorkLedgers(
       if (thresholds.ramPct === null && roleThresholds.ramPct !== null) thresholds.ramPct = roleThresholds.ramPct
       if (thresholds.diskPct === null && roleThresholds.diskPct !== null) thresholds.diskPct = roleThresholds.diskPct
       if (thresholds.subPct === null && roleThresholds.subPct !== null) thresholds.subPct = roleThresholds.subPct
+      if (thresholds.staleAfterSec === null && roleThresholds.staleAfterSec !== null) thresholds.staleAfterSec = roleThresholds.staleAfterSec
       const rc = roleConfigMap.get(role)
       const guildId = resolveRoleGuildId(rc, location.config, location.guildId)
       const directChannels = Array.isArray(rc?.direct_channels) ? rc.direct_channels : undefined
@@ -867,6 +894,7 @@ export async function loadWorkLedgers(
     liveThreads,
     summary: summarizeWorkLedgerItems(sorted, liveThreads),
     maxSubagents,
+    activeSubagents,
     workerUnits: [...workerUnitMap.values()].sort((a, b) => a.unit.localeCompare(b.unit)),
     hostStats,
     subscription,

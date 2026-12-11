@@ -127,6 +127,7 @@ export interface WorkspaceWorkSnapshot {
   items: WorkspaceWorkItem[]
   liveThreads: WorkspaceWorkLiveThread[]
   maxSubagents: number | null
+  activeSubagents: number | null
   workers: WorkspaceWorkerUnit[]
   host: WorkspaceHostStats | null
   subscription: WorkspaceSubscription | null
@@ -514,7 +515,7 @@ function asIsoOrNull(value: unknown): string | null {
   return Number.isFinite(Date.parse(value.trim())) ? value.trim() : null
 }
 
-function parseSnapshotWorkers(json: { workerUnits?: unknown }): WorkspaceWorkerUnit[] {
+export function parseSnapshotWorkers(json: { workerUnits?: unknown }): WorkspaceWorkerUnit[] {
   const raw = (json as { workerUnits?: unknown }).workerUnits
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
@@ -538,7 +539,7 @@ function parseSnapshotWorkers(json: { workerUnits?: unknown }): WorkspaceWorkerU
   return out
 }
 
-function parseSnapshotHost(json: { hostStats?: unknown }): WorkspaceHostStats | null {
+export function parseSnapshotHost(json: { hostStats?: unknown }): WorkspaceHostStats | null {
   const raw = (json as { hostStats?: unknown }).hostStats
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const rec = raw as Record<string, unknown>
@@ -575,7 +576,7 @@ function parseSnapshotHost(json: { hostStats?: unknown }): WorkspaceHostStats | 
   }
 }
 
-function parseSnapshotSubscription(json: { subscription?: unknown }): WorkspaceSubscription | null {
+export function parseSnapshotSubscription(json: { subscription?: unknown }): WorkspaceSubscription | null {
   const raw = (json as { subscription?: unknown }).subscription
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const rec = raw as Record<string, unknown>
@@ -588,8 +589,8 @@ function parseSnapshotSubscription(json: { subscription?: unknown }): WorkspaceS
   }
 }
 
-function parseSnapshotThresholds(json: { thresholds?: unknown }): WorkspaceThresholds {
-  const empty: WorkspaceThresholds = { cpuPct: null, ramPct: null, diskPct: null, subPct: null }
+export function parseSnapshotThresholds(json: { thresholds?: unknown }): WorkspaceThresholds {
+  const empty: WorkspaceThresholds = { cpuPct: null, ramPct: null, diskPct: null, subPct: null, staleAfterSec: null }
   const raw = (json as { thresholds?: unknown }).thresholds
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return empty
   const rec = raw as Record<string, unknown>
@@ -597,7 +598,14 @@ function parseSnapshotThresholds(json: { thresholds?: unknown }): WorkspaceThres
     const n = asFiniteOrNull(v)
     return n !== null && n > 0 && n <= 100 ? n : null
   }
-  return { cpuPct: warn(rec.cpuPct), ramPct: warn(rec.ramPct), diskPct: warn(rec.diskPct), subPct: warn(rec.subPct) }
+  const secs = asFiniteOrNull(rec.staleAfterSec)
+  return {
+    cpuPct: warn(rec.cpuPct),
+    ramPct: warn(rec.ramPct),
+    diskPct: warn(rec.diskPct),
+    subPct: warn(rec.subPct),
+    staleAfterSec: secs !== null && secs > 0 ? secs : null,
+  }
 }
 
 export function parsePortalLedgerSnapshot(
@@ -605,6 +613,7 @@ export function parsePortalLedgerSnapshot(
     items?: WorkspaceWorkItem[]
     liveThreads?: WorkspaceWorkLiveThread[]
     maxSubagents?: number | null
+    activeSubagents?: unknown
     workerUnits?: unknown
     hostStats?: unknown
     subscription?: unknown
@@ -652,10 +661,15 @@ export function parsePortalLedgerSnapshot(
           processing: typeof rawSummary.processing === "number" ? rawSummary.processing : liveThreads.length,
         }
       : null
+  const activeSubagents =
+    typeof json?.activeSubagents === "number" && Number.isInteger(json.activeSubagents) && json.activeSubagents >= 0
+      ? json.activeSubagents
+      : null
   return {
     items,
     liveThreads,
     maxSubagents: typeof json?.maxSubagents === "number" && json.maxSubagents > 0 ? json.maxSubagents : null,
+    activeSubagents,
     workers: parseSnapshotWorkers(json ?? {}),
     host: parseSnapshotHost(json ?? {}),
     subscription: parseSnapshotSubscription(json ?? {}),
@@ -1242,10 +1256,11 @@ export function WorkspaceDrawer({
   const [workItems, setWorkItems] = useState<WorkspaceWorkItem[]>(initialData?.work ?? [])
   const [workLiveThreads, setWorkLiveThreads] = useState<WorkspaceWorkLiveThread[]>([])
   const [workMaxSubagents, setWorkMaxSubagents] = useState<number | null>(null)
+  const [workIssueSlots, setWorkIssueSlots] = useState<number | null>(null)
   const [workWorkerUnits, setWorkWorkerUnits] = useState<WorkspaceWorkerUnit[]>([])
   const [workHostStats, setWorkHostStats] = useState<WorkspaceHostStats | null>(null)
   const [workSubscription, setWorkSubscription] = useState<WorkspaceSubscription | null>(null)
-  const [workThresholds, setWorkThresholds] = useState<WorkspaceThresholds>({ cpuPct: null, ramPct: null, diskPct: null, subPct: null })
+  const [workThresholds, setWorkThresholds] = useState<WorkspaceThresholds>({ cpuPct: null, ramPct: null, diskPct: null, subPct: null, staleAfterSec: null })
   const [workPanelOpen, setWorkPanelOpen] = useState<boolean>(() => readWorkerPanelOpen(WORKER_PANEL_STORAGE_KEY))
   const [workRoles, setWorkRoles] = useState<string[]>([])
   const [workServerSummary, setWorkServerSummary] = useState<WorkspaceWorkSnapshot["summary"]>(null)
@@ -1507,6 +1522,7 @@ export function WorkspaceDrawer({
       setWorkItems(snap.items)
       setWorkLiveThreads(snap.liveThreads)
       setWorkMaxSubagents(snap.maxSubagents)
+      setWorkIssueSlots(snap.activeSubagents)
       setWorkWorkerUnits(snap.workers)
       setWorkHostStats(snap.host)
       setWorkSubscription(snap.subscription)
@@ -1537,6 +1553,7 @@ export function WorkspaceDrawer({
         setWorkItems(snap.items)
         setWorkLiveThreads(snap.liveThreads)
         setWorkMaxSubagents(snap.maxSubagents)
+      setWorkIssueSlots(snap.activeSubagents)
         setWorkWorkerUnits(snap.workers)
         setWorkHostStats(snap.host)
         setWorkSubscription(snap.subscription)
@@ -3035,7 +3052,7 @@ export function WorkspaceDrawer({
                   thresholds={workThresholds}
                   maxSubagents={workMaxSubagents}
                   roles={workRoles}
-                  liveThreadCount={workLiveThreads.length}
+                  issueSlotCount={workIssueSlots}
                   locale={locale}
                   open={workPanelOpen}
                   onToggle={toggleWorkPanel}

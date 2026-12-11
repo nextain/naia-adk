@@ -92,6 +92,7 @@ export interface LedgerApiResponse {
   summary: WorkLedgerSummary
   filteredSummary: WorkLedgerSummary
   maxSubagents: number | null
+  activeSubagents: number | null
   liveThreads: WorkLiveThread[]
   workerUnits: WorkLedgerWorkerUnit[]
   hostStats: WorkLedgerHostStats | null
@@ -571,11 +572,12 @@ export async function queryPortalWorkLedger(
       summary: loaded.summary,
       filteredSummary: loaded.summary,
       maxSubagents: loaded.maxSubagents,
+      activeSubagents: null,
       liveThreads: [],
       workerUnits: [],
       hostStats: null,
       subscription: null,
-      thresholds: { cpuPct: null, ramPct: null, diskPct: null, subPct: null },
+      thresholds: { cpuPct: null, ramPct: null, diskPct: null, subPct: null, staleAfterSec: null },
       ...(view === "due" ? { dates: [] } : {}),
       items: [],
       warnings: [],
@@ -674,6 +676,7 @@ export async function queryPortalWorkLedger(
     summary,
     filteredSummary,
     maxSubagents: loaded.maxSubagents,
+    activeSubagents: loaded.activeSubagents,
     liveThreads: filteredLiveThreads,
     workerUnits: loaded.workerUnits,
     hostStats: loaded.hostStats,

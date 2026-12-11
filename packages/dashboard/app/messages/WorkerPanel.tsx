@@ -32,6 +32,7 @@ export interface WorkspaceThresholds {
   ramPct: number | null
   diskPct: number | null
   subPct: number | null
+  staleAfterSec: number | null
 }
 
 export type WorkerBarTone = "ok" | "warn" | "idle"
@@ -160,6 +161,25 @@ function Bar(props: {
   )
 }
 
+export function formatStaleLabel(
+  observedAt: string | null,
+  staleAfterSec: number | null,
+  nowMs = Date.now(),
+  locale: "ko" | "en" = "ko",
+): string | null {
+  if (!observedAt || staleAfterSec === null || !Number.isFinite(staleAfterSec) || staleAfterSec <= 0) return null
+  const observedMs = Date.parse(observedAt)
+  if (!Number.isFinite(observedMs)) return null
+  if (nowMs - observedMs <= staleAfterSec * 1000) return null
+  const hhmm = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ko-KR", {
+    timeZone: "Asia/Seoul",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(observedMs))
+  return locale === "en" ? `stale (last ${hhmm})` : `낡음(마지막 ${hhmm})`
+}
+
 export interface WorkerPanelProps {
   workers: WorkspaceWorkerUnit[]
   host: WorkspaceHostStats | null
@@ -167,7 +187,7 @@ export interface WorkerPanelProps {
   thresholds: WorkspaceThresholds | null
   maxSubagents: number | null
   roles: string[]
-  liveThreadCount: number
+  issueSlotCount: number | null
   locale?: "ko" | "en"
   open: boolean
   onToggle: () => void
@@ -175,7 +195,8 @@ export interface WorkerPanelProps {
 
 export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
   const locale = props.locale ?? "ko"
-  const thresholds = props.thresholds ?? { cpuPct: null, ramPct: null, diskPct: null, subPct: null }
+  const thresholds = props.thresholds ?? { cpuPct: null, ramPct: null, diskPct: null, subPct: null, staleAfterSec: null }
+  const staleLabel = formatStaleLabel(props.host?.observedAt ?? null, thresholds.staleAfterSec ?? null, Date.now(), locale)
   const cpuPct = props.host?.cpu.busyPct ?? null
   const ramPct = props.host?.ram.pct ?? null
   const diskPcts = (props.host?.disks ?? []).map((d) => d.pct).filter((p): p is number => p !== null && Number.isFinite(p))
@@ -225,6 +246,11 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
           locale,
         })}
       </p>
+      {staleLabel ? (
+        <p data-testid="workspace-worker-panel-stale" className="truncate text-[10px] text-amber-300">
+          {staleLabel}
+        </p>
+      ) : null}
       {props.open ? (
         <div className="space-y-2">
           <div className="grid grid-cols-1 gap-1.5 min-[420px]:grid-cols-2">
@@ -304,10 +330,10 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
               </li>
             ))}
           </ul>
-          <p className="text-[10px] text-neutral-500">
+          <p data-testid="workspace-worker-panel-issue-slots" className="text-[10px] text-neutral-500">
             {locale === "en"
-              ? `Issue slots ${props.liveThreadCount}${props.maxSubagents ? ` / ${props.maxSubagents}` : ""}`
-              : `이슈 칸 ${props.liveThreadCount}${props.maxSubagents ? ` / ${props.maxSubagents}` : ""}`}
+              ? `Issue slots ${props.issueSlotCount ?? "–"}${props.maxSubagents ? ` / ${props.maxSubagents}` : ""}`
+              : `이슈 칸 ${props.issueSlotCount ?? "–"}${props.maxSubagents ? ` / ${props.maxSubagents}` : ""}`}
           </p>
         </div>
       ) : null}
