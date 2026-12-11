@@ -156,7 +156,7 @@ phases:
           signals: ["refactor", "clean up", "move", "rename", "reorganize"]
           default_scope: "SELECTIVE — L1 + affected callsites only"
           rationale: "Scope creep risk — do NOT touch logic while restructuring"
-      note: "EMERGENCY (prod down, security breach) → use development-cycle.yaml, not IDD"
+      note: "EMERGENCY (fast-growing damage) → docs/guides/emergency-lane.md, not IDD"
 
     scope_levels:
       L1: "Files to be directly modified"

@@ -62,3 +62,4 @@ notes:
   - "Workflows are loaded on demand, not all at once"
   - "Default for feature-level work (new features, broad bug fixes): issue-driven-development.yaml; order & sync: docs/guides/development-method.md"
   - "For non-feature changes (typos, config values, simple directives): development-cycle.yaml"
+  - "Emergency: docs/guides/emergency-lane.md (not IDD)"
