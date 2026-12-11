@@ -483,6 +483,27 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
     expect(mod.extractMentions('@bob. 확인해줘 @alice.. @carol-_ (@bob.1)')).toEqual(['bob', 'alice', 'carol', 'bob.1']);
   });
 
+  it('ax-messenger-mention-punct: extractMentions catches id mentions wrapped in punctuation', async () => {
+    const mod = await import('../src/messenger-store.js') as any;
+    // Spec item 1: every punctuated form must yield ['jina']
+    expect(mod.extractMentions('<@jina>')).toEqual(['jina']);
+    expect(mod.extractMentions('(@jina)')).toEqual(['jina']);
+    expect(mod.extractMentions('[@jina]')).toEqual(['jina']);
+    expect(mod.extractMentions('"@jina"')).toEqual(['jina']);
+    expect(mod.extractMentions("'@jina'")).toEqual(['jina']);
+    expect(mod.extractMentions(',@jina')).toEqual(['jina']);
+    expect(mod.extractMentions('·@jina')).toEqual(['jina']);
+    expect(mod.extractMentions('**@jina**')).toEqual(['jina']);
+    expect(mod.extractMentions('`@jina`')).toEqual(['jina']);
+    // Spec item 2: email-like forms must NOT yield jina
+    expect(mod.extractMentions('a@jina.io')).toEqual([]);
+    expect(mod.extractMentions('x@jina')).toEqual([]);
+    // Spec item 3: trailing punctuation is trimmed
+    expect(mod.extractMentions('@jina.')).toEqual(['jina']);
+    expect(mod.extractMentions('@jina>')).toEqual(['jina']);
+    expect(mod.extractMentions('@jina,')).toEqual(['jina']);
+  });
+
   it('extractMentions maps Korean @label mentions to canonical role.id with dedup and safe boundaries', async () => {
     const mod = await import('../src/messenger-store.js') as any;
     const roles = [
