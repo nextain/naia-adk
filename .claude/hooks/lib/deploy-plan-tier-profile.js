@@ -29,12 +29,25 @@ function isProfileId(id) {
 function validateReviewerEntry(id, v) {
 	if (!isProfileId(id)) throw new Error(`reviewer ${id}: 리뷰어 id 오류`);
 	if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`reviewer ${id}: 객체 필요`);
-	for (const k of Object.keys(v)) if (!["model", "effort", "runner", "family", "_comment"].includes(k)) throw new Error(`reviewer ${id}: 알 수 없는 칸 ${k}`);
+	for (const k of Object.keys(v)) if (!["model", "effort", "runner", "family", "api_key_file", "_comment"].includes(k)) throw new Error(`reviewer ${id}: 알 수 없는 칸 ${k}`);
 	if (typeof v.model !== "string" || !v.model || v.model.length > 512 || v.model.startsWith("-") || /[\x00-\x1f\x7f]/.test(v.model)) throw new Error(`reviewer ${id}.model: 정확한 모델 이름 필요`);
 	if (!REVIEW_EFFORTS.includes(v.effort)) throw new Error(`reviewer ${id}.effort: medium 이상 필요`);
 	if (!REVIEW_RUNNERS.includes(v.runner)) throw new Error(`reviewer ${id}.runner: 실행기 오류`);
 	if (v.family !== undefined && (typeof v.family !== "string" || !v.family)) throw new Error(`reviewer ${id}.family: 빈 값이 아닌 문자열 필요`);
-	return Object.freeze(v.family === undefined ? { model: v.model, effort: v.effort, runner: v.runner } : { model: v.model, effort: v.effort, runner: v.runner, family: v.family });
+	// api_key_file: 이 리뷰어가 쓸 API 키 파일(크레딧). 로그인(구독) 대신 키로 돈다. ~ 는 실행 계정 집.
+	if (v.api_key_file !== undefined && (typeof v.api_key_file !== "string" || !v.api_key_file || v.api_key_file.length > 1024 || /[\x00-\x1f\x7f]/.test(v.api_key_file))) throw new Error(`reviewer ${id}.api_key_file: 파일 경로 문자열 필요`);
+	const out = { model: v.model, effort: v.effort, runner: v.runner };
+	if (v.family !== undefined) out.family = v.family;
+	if (v.api_key_file !== undefined) out.api_key_file = v.api_key_file;
+	return Object.freeze(out);
+}
+
+// 프로파일 후보 → 리뷰어 칸(실행기=cli). family·api_key_file 은 있을 때만 옮긴다.
+function entryFromCandidate(found) {
+	const e = { model: found.model, effort: found.effort, runner: found.cli };
+	if (typeof found.family === "string" && found.family) e.family = found.family;
+	if (found.api_key_file !== undefined) e.api_key_file = found.api_key_file;
+	return e;
 }
 
 function canonicalReviewers(reviewers) {
@@ -64,9 +77,7 @@ function reviewersFromProfileDoc(profile, profileLabel) {
 		const found = tierCandidates.find((c) => c && (c.id ?? c.cli) === id);
 		if (!found) throw new Error(`tier-profile ${tierKey}층에 리뷰 후보 없음(${profileLabel}): ${id}`);
 		if (!REVIEW_RUNNERS.includes(found.cli)) throw new Error(`tier-profile 리뷰 후보 실행기 오류(${profileLabel}): ${id}`);
-		out[id] = validateReviewerEntry(id, typeof found.family === "string" && found.family
-			? { model: found.model, effort: found.effort, runner: found.cli, family: found.family }
-			: { model: found.model, effort: found.effort, runner: found.cli });
+		out[id] = validateReviewerEntry(id, entryFromCandidate(found));
 	}
 	if (!Object.keys(out).length) throw new Error(`tier-profile 리뷰 후보 없음(${profileLabel})`);
 	if (new Set(Object.values(out).map((m) => m.model)).size !== Object.keys(out).length) throw new Error(`tier-profile 리뷰 모델 이름이 서로 겹침(${profileLabel})`);
@@ -89,9 +100,7 @@ function verificationFromProfileDoc(profile, profileLabel) {
 	const found = tierCandidates.find((c) => c && (c.id ?? c.cli) === id);
 	if (!found) throw new Error(`tier-profile ${tierKey}층에 판정 후보 없음(${profileLabel}): ${id}`);
 	if (found.cli !== "muse") throw new Error(`tier-profile 판정 실행기는 muse 여야 함(${profileLabel}): ${id}`);
-	return validateReviewerEntry(id, typeof found.family === "string" && found.family
-		? { model: found.model, effort: found.effort, runner: found.cli, family: found.family }
-		: { model: found.model, effort: found.effort, runner: found.cli });
+	return validateReviewerEntry(id, entryFromCandidate(found));
 }
 
 // review_profile 값은 저장소 상대 경로(권장: config/tier-profile.json)를

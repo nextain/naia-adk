@@ -177,6 +177,15 @@ async function runReviewers(ids, prompt, abs, preManifest, roOpt, planRoot, sign
 			}
 			const env = roOpt?.registeredProviders ? require("./registered-gate-environment.cjs").childEnvironment() : { ...process.env };
 			if (config.runner === "claude") delete env.CLAUDE_CODE_EFFORT_LEVEL;
+			// 프로파일이 키 파일을 주면 로그인(구독) 대신 그 API 키(크레딧)로 돈다. 못 읽으면 이 리뷰어 실패.
+			if (config.runner === "claude" && config.api_key_file) {
+				const keyFile = config.api_key_file.startsWith("~/") ? path.join(os.homedir(), config.api_key_file.slice(2)) : config.api_key_file;
+				let key = "";
+				try { key = fs.readFileSync(keyFile, "utf8").trim(); } catch { key = ""; }
+				if (!key) return { id, ...config, isolation, error: `리뷰어 API 키 파일을 읽지 못함(${config.api_key_file})` };
+				env.ANTHROPIC_API_KEY = key;
+				delete env.CLAUDE_CODE_OAUTH_TOKEN;
+			}
 			try{return { id, ...config, isolation, ...await execReviewer(bin, args, input, sha256(prompt), config.model, config.effort, planRoot, env, signal) };}
             finally{if(providerSnapshot)fs.rmSync(providerSnapshot.dir,{recursive:true,force:true});}
 		}));
