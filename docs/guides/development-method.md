@@ -171,6 +171,7 @@ node scripts/oss-readiness.mjs .
 | 워크플로 | `.agents/workflows/issue-driven-development.yaml`, `.agents/workflows/development-cycle.yaml` | 단일 이슈 13단계의 Build/Review/Test/Sync 흐름에 공통·인터페이스 선행 및 갈래별 병렬 작업 절차 연결 |
 | 규칙 카탈로그 | `rules/evidence-driven-process.md`, `rules/qa-and-debug-logging.md` | `PC → SP/UC → RQ → FE → UT/IT/E2E → QC` 사슬 및 실패 우선 검증·회귀 절차와 결합 |
 | 하네스북 (`bd8b50a`) | 7장(계약), 8장(구조), 9·10장(추적성·명세 체인), 12장(상향식 통합·선택 회귀), 15·16장(역할 분리·원칙만 있고 장치 없음 틈), 20.2장(병렬 작업트리·의존성 통제·직렬 통합 검수) | 책에서 흩어져 있거나 원칙으로만 남아 있던 "인터페이스 선행 + 병렬 격리 + 동시 갱신"을 정본 순서와 `scripts/check-guide-freshness.mjs --sync-check`로 고정 |
+| 긴급 대응 | 신설 `docs/guides/emergency-lane.md` | 피해가 지금 커지는 사고는 평상 사슬을 타지 않고 [긴급 대응 경로](emergency-lane.md)로 지혈·고침·사후를 닫음 |
 
 ---
 

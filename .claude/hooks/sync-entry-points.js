@@ -11,7 +11,7 @@ const ENTRY_POINTS = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'];
 // mirrors, the size cap, and the where-to-write rule in Context Routing.
 const POINTER = '@AGENTS.md\n';
 const MAX_CANONICAL_BYTES = 12000;
-const APPROVED_CANONICAL_SHA256 = 'fb2a48cde081d93b5761096a8909a46ae63e793a9d7a0106f8939aa4f80cc554';
+const APPROVED_CANONICAL_SHA256 = '25e30f7b570d69bca5540aa17c71fd02b09b73c304755f08454ae5533260dd9a';
 const ALLOWED_H2 = new Set([
   'Repository Index', '저장소 인덱스',
   'Mandatory Reads', '필수 읽기',
