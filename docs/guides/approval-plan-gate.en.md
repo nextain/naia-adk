@@ -42,6 +42,28 @@ service list and combination rules with `config/deploy-gate.json` (example:
   `.claude/deploy/config.json` dev-service (`dev_service` · `-dev`)
   exceptions apply only to the matching clause of compound commands.
 - **`az rest` cost queries are reads**: `az rest --method post` is production by default, except one `--uri`/`--url` that is a literal `https://management.azure.com/(subscriptions/<id>(/resourceGroups/<rg>)?|providers/Microsoft.Billing/billingAccounts/<id>(/billingProfiles/<id>)?)/providers/Microsoft.CostManagement/(query|forecast)` (query string allowed, case-insensitive). Variables, `generateCostDetailsReport`, exports, budgets, other methods or hosts, extra path segments, `%`-encoding, `..`, and repeated or abbreviated (`-u`) URI options stay production.
+- **Production query vs apply split (prod-query-1211)**: queries
+  (read-only: `show`·`list`·`get-instance-view`·`activity-log list`·
+  `run-command show/list`, logs, read-only SQL transactions, no restarts or
+  config changes) pass without approval and must not be forbidden in briefs.
+  Applies (deploy, restart, config/secret changes, write SQL, refunds) still
+  go through the approval gate.
+  - Control-plane reads are not production mutations in the classifier.
+    Running scripts inside production via `az vm run-command create|invoke`
+    is itself a production mutation, so the only approval-free path is the
+    fixed read-only wrapper `scripts/ops/prod-query.sh <target>
+    <query-kind> [args]` (resolved path plus argv-shape check). The wrapper
+    builds the remote script itself from a closed read set (docker
+    ps/inspect/logs, `SELECT`/`WITH`/`EXPLAIN` inside `BEGIN READ ONLY`),
+    takes no free-form shell, creates a uniquely named managed run-command,
+    and always deletes it afterwards. Target identifiers (RG·VM·container)
+    live in `config/prod-query-targets.json` (example:
+    `config/prod-query-targets.example.json`), never as literals in the
+    wrapper or the gate.
+  - Free-form `create|invoke`, `restart`, `az postgres ... update`, and
+    misshapen wrapper calls (unknown query kind, appended shell operators,
+    `sudo`, …) still go to the approval gate. Unknown production commands
+    stay blocked (deny-list default kept).
 - **Gate-root-based extension config loading**: `config/deploy-gate.json` is
   read from the gate root (repository root) found by the policy, even when a
   command runs in a subdirectory or after `cd <subdirectory>`.

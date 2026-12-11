@@ -1,0 +1,17 @@
+{
+  "_comment": "Example prod-query targets. Copy to prod-query-targets.json (gitignored, per-instance) and fill real values. scripts/ops/prod-query.sh reads this file; instance identifiers live here, never in the wrapper or the gate.",
+  "targets": {
+    "gateway-prod": {
+      "resourceGroup": "RG-NAIA-PROD-KOREACENTRAL",
+      "vmName": "naia-gateway-prod-az",
+      "container": "naia-gateway",
+      "note": "production gateway VM; DB is reached from inside the container env"
+    },
+    "gateway-dev": {
+      "resourceGroup": "RG-NAIA-DEV-KOREACENTRAL",
+      "vmName": "naia-gateway-dev-az",
+      "container": "naia-gateway",
+      "note": "development gateway VM (rehearsal only)"
+    }
+  }
+}
