@@ -107,6 +107,10 @@ export interface LoadedWorkLedgers {
   liveThreads: WorkLiveThread[]
   summary: WorkLedgerSummary
   maxSubagents: number | null
+  workerUnits: WorkLedgerWorkerUnit[]
+  hostStats: WorkLedgerHostStats | null
+  subscription: WorkLedgerSubscription | null
+  thresholds: WorkLedgerThresholds
   warnings: string[]
 }
 
@@ -228,6 +232,183 @@ export function parseMaxSubagents(value: unknown): number | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
   const raw = (value as Record<string, unknown>).max_subagents
   return typeof raw === "number" && Number.isInteger(raw) && raw > 0 ? raw : null
+}
+
+export interface WorkLedgerWorkerUnit {
+  unit: string
+  role: string
+  description: string | null
+  startedAt: string | null
+  cpuPct: number | null
+  memMb: number | null
+}
+
+export interface WorkLedgerHostStats {
+  cpu: { cores: number; load1: number | null; load5: number | null; busyPct: number | null }
+  ram: { totalMb: number | null; usedMb: number | null; availMb: number | null; pct: number | null }
+  disks: Array<{ mount: string; totalGb: number | null; usedGb: number | null; pct: number | null }>
+  observedAt: string | null
+}
+
+export interface WorkLedgerSubscription {
+  museWindowPct: number | null
+  museWeeklyPct: number | null
+  stale: boolean
+  reason: string | null
+  observedAt: string | null
+}
+
+export interface WorkLedgerThresholds {
+  cpuPct: number | null
+  ramPct: number | null
+  diskPct: number | null
+  subPct: number | null
+}
+
+const WORKER_UNIT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
+const WORKER_ROLE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
+
+function asFiniteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null
+}
+
+function asNonEmptyString(value: unknown, maxLen = 300): string | null {
+  if (typeof value !== "string") return null
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > maxLen) return null
+  return trimmed
+}
+
+function asValidIso(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null
+  const ms = Date.parse(value.trim())
+  return Number.isFinite(ms) ? value.trim() : null
+}
+
+function asWarnPct(value: unknown): number | null {
+  const n = asFiniteNumber(value)
+  return n !== null && n > 0 && n <= 100 ? n : null
+}
+
+function asNonNegative(value: unknown): number | null {
+  const n = asFiniteNumber(value)
+  return n !== null && n >= 0 ? n : null
+}
+
+export function parseWorkerUnits(value: unknown): WorkLedgerWorkerUnit[] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return []
+  const raw = (value as Record<string, unknown>).workers
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: WorkLedgerWorkerUnit[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
+    const rec = entry as Record<string, unknown>
+    const unit = asNonEmptyString(rec.unit, 200)
+    const role = asNonEmptyString(rec.owner_role, 64)
+    if (!unit || !WORKER_UNIT_NAME_RE.test(unit)) continue
+    if (!role || !WORKER_ROLE_RE.test(role)) continue
+    if (seen.has(unit)) continue
+    seen.add(unit)
+    out.push({
+      unit,
+      role,
+      description: asNonEmptyString(rec.description) ?? unit,
+      startedAt: asValidIso(rec.started_at),
+      cpuPct: asNonNegative(rec.cpu_pct),
+      memMb: asNonNegative(rec.mem_mb),
+    })
+  }
+  return out
+}
+
+function parseHostCpu(value: unknown): WorkLedgerHostStats["cpu"] {
+  const rec = (value && typeof value === "object" && !Array.isArray(value)
+    ? value : {}) as Record<string, unknown>
+  const cores = asFiniteNumber(rec.cores)
+  return {
+    cores: cores !== null && Number.isInteger(cores) && cores >= 0 ? cores : 0,
+    load1: asFiniteNumber(rec.load1),
+    load5: asFiniteNumber(rec.load5),
+    busyPct: (() => {
+      const n = asFiniteNumber(rec.busy_pct)
+      return n !== null && n >= 0 && n <= 100 ? n : null
+    })(),
+  }
+}
+
+function parseHostRam(value: unknown): WorkLedgerHostStats["ram"] {
+  const rec = (value && typeof value === "object" && !Array.isArray(value)
+    ? value : {}) as Record<string, unknown>
+  const pct = asFiniteNumber(rec.pct)
+  return {
+    totalMb: asNonNegative(rec.total_mb),
+    usedMb: asNonNegative(rec.used_mb),
+    availMb: asNonNegative(rec.avail_mb),
+    pct: pct !== null && pct >= 0 && pct <= 100 ? pct : null,
+  }
+}
+
+export function parseHostStats(value: unknown): WorkLedgerHostStats | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const rec = (value as Record<string, unknown>).host
+  if (!rec || typeof rec !== "object" || Array.isArray(rec)) return null
+  const obj = rec as Record<string, unknown>
+  const disksRaw = Array.isArray(obj.disks) ? obj.disks : []
+  const disks: WorkLedgerHostStats["disks"] = []
+  for (const entry of disksRaw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
+    const d = entry as Record<string, unknown>
+    const mount = asNonEmptyString(d.mount, 200)
+    if (!mount) continue
+    const pct = asFiniteNumber(d.pct)
+    disks.push({
+      mount,
+      totalGb: asNonNegative(d.total_gb),
+      usedGb: asNonNegative(d.used_gb),
+      pct: pct !== null && pct >= 0 && pct <= 100 ? pct : null,
+    })
+  }
+  return {
+    cpu: parseHostCpu(obj.cpu),
+    ram: parseHostRam(obj.ram),
+    disks,
+    observedAt: asValidIso(obj.observed_at),
+  }
+}
+
+export function parseSubscription(value: unknown): WorkLedgerSubscription | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const rec = (value as Record<string, unknown>).subscription
+  if (!rec || typeof rec !== "object" || Array.isArray(rec)) return null
+  const obj = rec as Record<string, unknown>
+  const win = asFiniteNumber(obj.muse_window_pct)
+  const week = asFiniteNumber(obj.muse_weekly_pct)
+  const pctOk = (n: number | null) => (n !== null && n >= 0 && n <= 100 ? n : null)
+  return {
+    museWindowPct: pctOk(win),
+    museWeeklyPct: pctOk(week),
+    stale: obj.stale === true,
+    reason: asNonEmptyString(obj.reason) ?? null,
+    observedAt: asValidIso(obj.observed_at),
+  }
+}
+
+export function parseThresholds(value: unknown): WorkLedgerThresholds {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { cpuPct: null, ramPct: null, diskPct: null, subPct: null }
+  }
+  const rec = (value as Record<string, unknown>).thresholds
+  if (!rec || typeof rec !== "object" || Array.isArray(rec)) {
+    return { cpuPct: null, ramPct: null, diskPct: null, subPct: null }
+  }
+  const obj = rec as Record<string, unknown>
+  return {
+    cpuPct: asWarnPct(obj.cpu_pct),
+    ramPct: asWarnPct(obj.ram_pct),
+    diskPct: asWarnPct(obj.disk_pct),
+    subPct: asWarnPct(obj.sub_pct),
+  }
 }
 
 export function summarizeWorkLedgerItems(
@@ -447,6 +628,7 @@ export async function loadWorkLedgers(
   const location = await resolveWorkLedgerLocation(adkRoot, options.env)
   const emptySummary = summarizeWorkLedgerItems([])
 
+  const emptyThresholds: WorkLedgerThresholds = { cpuPct: null, ramPct: null, diskPct: null, subPct: null }
   if (!location.configured) {
     return {
       configured: false,
@@ -459,6 +641,10 @@ export async function loadWorkLedgers(
       liveThreads: [],
       summary: emptySummary,
       maxSubagents: null,
+      workerUnits: [],
+      hostStats: null,
+      subscription: null,
+      thresholds: emptyThresholds,
       warnings: [],
     }
   }
@@ -475,6 +661,10 @@ export async function loadWorkLedgers(
       liveThreads: [],
       summary: emptySummary,
       maxSubagents: null,
+      workerUnits: [],
+      hostStats: null,
+      subscription: null,
+      thresholds: emptyThresholds,
       warnings: [location.error || "work ledger configuration unavailable"],
     }
   }
@@ -519,6 +709,10 @@ export async function loadWorkLedgers(
   const items: WorkLedgerNormalizedItem[] = []
   const liveThreads: WorkLiveThread[] = []
   let maxSubagents: number | null = null
+  const workerUnitMap = new Map<string, WorkLedgerWorkerUnit>()
+  let hostStats: WorkLedgerHostStats | null = null
+  let subscription: WorkLedgerSubscription | null = null
+  const thresholds: WorkLedgerThresholds = { ...emptyThresholds }
   const roles = [...roleSet].sort((a, b) => a.localeCompare(b, "ko"))
 
   for (const role of roles) {
@@ -548,6 +742,25 @@ export async function loadWorkLedgers(
       if (roleCap !== null) {
         maxSubagents = maxSubagents === null ? roleCap : Math.max(maxSubagents, roleCap)
       }
+      // Live worker/host/subscription snapshot: identical in every role
+      // payload (the projector embeds one global snapshot per file), so
+      // dedupe units by name and keep the first host/subscription seen.
+      for (const unit of parseWorkerUnits(parsed.publication)) {
+        if (!workerUnitMap.has(unit.unit)) workerUnitMap.set(unit.unit, unit)
+      }
+      if (hostStats === null) {
+        const parsedHost = parseHostStats(parsed.publication)
+        if (parsedHost !== null) hostStats = parsedHost
+      }
+      if (subscription === null) {
+        const parsedSub = parseSubscription(parsed.publication)
+        if (parsedSub !== null) subscription = parsedSub
+      }
+      const roleThresholds = parseThresholds(parsed.publication)
+      if (thresholds.cpuPct === null && roleThresholds.cpuPct !== null) thresholds.cpuPct = roleThresholds.cpuPct
+      if (thresholds.ramPct === null && roleThresholds.ramPct !== null) thresholds.ramPct = roleThresholds.ramPct
+      if (thresholds.diskPct === null && roleThresholds.diskPct !== null) thresholds.diskPct = roleThresholds.diskPct
+      if (thresholds.subPct === null && roleThresholds.subPct !== null) thresholds.subPct = roleThresholds.subPct
       const rc = roleConfigMap.get(role)
       const guildId = resolveRoleGuildId(rc, location.config, location.guildId)
       const directChannels = Array.isArray(rc?.direct_channels) ? rc.direct_channels : undefined
@@ -654,6 +867,10 @@ export async function loadWorkLedgers(
     liveThreads,
     summary: summarizeWorkLedgerItems(sorted, liveThreads),
     maxSubagents,
+    workerUnits: [...workerUnitMap.values()].sort((a, b) => a.unit.localeCompare(b.unit)),
+    hostStats,
+    subscription,
+    thresholds,
     warnings,
   }
 }

@@ -1,7 +1,17 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Bot, Building2, Calendar, CheckCircle2, ClipboardList, Cpu, ExternalLink, FilePlus2, FileText, Flag, Folder, Maximize2, MessageSquareQuote, Minimize2, Play, Plus, RotateCcw, Search, ShieldCheck, User, X } from "lucide-react"
+import { Bot, Building2, Calendar, CheckCircle2, ClipboardList, ExternalLink, FilePlus2, FileText, Flag, Folder, Maximize2, MessageSquareQuote, Minimize2, Play, Plus, RotateCcw, Search, ShieldCheck, User, X } from "lucide-react"
+import {
+  WORKER_PANEL_STORAGE_KEY,
+  WorkerPanel,
+  readWorkerPanelOpen,
+  writeWorkerPanelOpen,
+  type WorkspaceHostStats,
+  type WorkspaceSubscription,
+  type WorkspaceThresholds,
+  type WorkspaceWorkerUnit,
+} from "./WorkerPanel"
 import { DocPreview, type DocQuotePayload } from "./DocPreview"
 import {
   DEFAULT_DOC_TAB,
@@ -117,6 +127,10 @@ export interface WorkspaceWorkSnapshot {
   items: WorkspaceWorkItem[]
   liveThreads: WorkspaceWorkLiveThread[]
   maxSubagents: number | null
+  workers: WorkspaceWorkerUnit[]
+  host: WorkspaceHostStats | null
+  subscription: WorkspaceSubscription | null
+  thresholds: WorkspaceThresholds
   roles: string[]
   summary: {
     total: number
@@ -486,11 +500,115 @@ export function parsePortalLedgerResponse(
   return open.length > 0 ? open.slice(0, 25) : items.slice(0, 15)
 }
 
+function asFiniteOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null
+}
+
+function asPctOrNull(value: unknown): number | null {
+  const n = asFiniteOrNull(value)
+  return n !== null && n >= 0 && n <= 100 ? n : null
+}
+
+function asIsoOrNull(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null
+  return Number.isFinite(Date.parse(value.trim())) ? value.trim() : null
+}
+
+function parseSnapshotWorkers(json: { workerUnits?: unknown }): WorkspaceWorkerUnit[] {
+  const raw = (json as { workerUnits?: unknown }).workerUnits
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: WorkspaceWorkerUnit[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue
+    const rec = entry as Record<string, unknown>
+    const unit = typeof rec.unit === "string" && rec.unit.trim() ? rec.unit.trim() : null
+    const role = typeof rec.role === "string" && rec.role.trim() ? rec.role.trim() : null
+    if (!unit || !role || seen.has(unit)) continue
+    seen.add(unit)
+    out.push({
+      unit,
+      role,
+      description: typeof rec.description === "string" && rec.description.trim() ? rec.description.trim() : unit,
+      startedAt: asIsoOrNull(rec.startedAt),
+      cpuPct: typeof rec.cpuPct === "number" && rec.cpuPct >= 0 ? rec.cpuPct : null,
+      memMb: typeof rec.memMb === "number" && rec.memMb >= 0 ? rec.memMb : null,
+    })
+  }
+  return out
+}
+
+function parseSnapshotHost(json: { hostStats?: unknown }): WorkspaceHostStats | null {
+  const raw = (json as { hostStats?: unknown }).hostStats
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  const cpu = (rec.cpu && typeof rec.cpu === "object" ? rec.cpu : {}) as Record<string, unknown>
+  const ram = (rec.ram && typeof rec.ram === "object" ? rec.ram : {}) as Record<string, unknown>
+  const disksRaw = Array.isArray(rec.disks) ? rec.disks : []
+  const disks: WorkspaceHostStats["disks"] = []
+  for (const entry of disksRaw) {
+    if (!entry || typeof entry !== "object") continue
+    const d = entry as Record<string, unknown>
+    if (typeof d.mount !== "string" || !d.mount.trim()) continue
+    disks.push({
+      mount: d.mount.trim(),
+      totalGb: asFiniteOrNull(d.totalGb) !== null && (d.totalGb as number) >= 0 ? (d.totalGb as number) : null,
+      usedGb: asFiniteOrNull(d.usedGb) !== null && (d.usedGb as number) >= 0 ? (d.usedGb as number) : null,
+      pct: asPctOrNull(d.pct),
+    })
+  }
+  return {
+    cpu: {
+      cores: typeof cpu.cores === "number" && Number.isInteger(cpu.cores) && cpu.cores >= 0 ? cpu.cores : 0,
+      load1: asFiniteOrNull(cpu.load1),
+      load5: asFiniteOrNull(cpu.load5),
+      busyPct: asPctOrNull(cpu.busyPct),
+    },
+    ram: {
+      totalMb: asFiniteOrNull(ram.totalMb) !== null && (ram.totalMb as number) >= 0 ? (ram.totalMb as number) : null,
+      usedMb: asFiniteOrNull(ram.usedMb) !== null && (ram.usedMb as number) >= 0 ? (ram.usedMb as number) : null,
+      availMb: asFiniteOrNull(ram.availMb) !== null && (ram.availMb as number) >= 0 ? (ram.availMb as number) : null,
+      pct: asPctOrNull(ram.pct),
+    },
+    disks,
+    observedAt: asIsoOrNull(rec.observedAt),
+  }
+}
+
+function parseSnapshotSubscription(json: { subscription?: unknown }): WorkspaceSubscription | null {
+  const raw = (json as { subscription?: unknown }).subscription
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  return {
+    museWindowPct: asPctOrNull(rec.museWindowPct),
+    museWeeklyPct: asPctOrNull(rec.museWeeklyPct),
+    stale: rec.stale === true,
+    reason: typeof rec.reason === "string" && rec.reason.trim() ? rec.reason.trim() : null,
+    observedAt: asIsoOrNull(rec.observedAt),
+  }
+}
+
+function parseSnapshotThresholds(json: { thresholds?: unknown }): WorkspaceThresholds {
+  const empty: WorkspaceThresholds = { cpuPct: null, ramPct: null, diskPct: null, subPct: null }
+  const raw = (json as { thresholds?: unknown }).thresholds
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return empty
+  const rec = raw as Record<string, unknown>
+  const warn = (v: unknown) => {
+    const n = asFiniteOrNull(v)
+    return n !== null && n > 0 && n <= 100 ? n : null
+  }
+  return { cpuPct: warn(rec.cpuPct), ramPct: warn(rec.ramPct), diskPct: warn(rec.diskPct), subPct: warn(rec.subPct) }
+}
+
 export function parsePortalLedgerSnapshot(
   json: {
     items?: WorkspaceWorkItem[]
     liveThreads?: WorkspaceWorkLiveThread[]
     maxSubagents?: number | null
+    workerUnits?: unknown
+    hostStats?: unknown
+    subscription?: unknown
+    thresholds?: unknown
     roles?: string[]
     summary?: {
       total?: number
@@ -538,6 +656,10 @@ export function parsePortalLedgerSnapshot(
     items,
     liveThreads,
     maxSubagents: typeof json?.maxSubagents === "number" && json.maxSubagents > 0 ? json.maxSubagents : null,
+    workers: parseSnapshotWorkers(json ?? {}),
+    host: parseSnapshotHost(json ?? {}),
+    subscription: parseSnapshotSubscription(json ?? {}),
+    thresholds: parseSnapshotThresholds(json ?? {}),
     roles: Array.isArray(json?.roles) ? json.roles.filter((r): r is string => typeof r === "string" && r.trim().length > 0) : [],
     summary,
   }
@@ -1120,6 +1242,11 @@ export function WorkspaceDrawer({
   const [workItems, setWorkItems] = useState<WorkspaceWorkItem[]>(initialData?.work ?? [])
   const [workLiveThreads, setWorkLiveThreads] = useState<WorkspaceWorkLiveThread[]>([])
   const [workMaxSubagents, setWorkMaxSubagents] = useState<number | null>(null)
+  const [workWorkerUnits, setWorkWorkerUnits] = useState<WorkspaceWorkerUnit[]>([])
+  const [workHostStats, setWorkHostStats] = useState<WorkspaceHostStats | null>(null)
+  const [workSubscription, setWorkSubscription] = useState<WorkspaceSubscription | null>(null)
+  const [workThresholds, setWorkThresholds] = useState<WorkspaceThresholds>({ cpuPct: null, ramPct: null, diskPct: null, subPct: null })
+  const [workPanelOpen, setWorkPanelOpen] = useState<boolean>(() => readWorkerPanelOpen(WORKER_PANEL_STORAGE_KEY))
   const [workRoles, setWorkRoles] = useState<string[]>([])
   const [workServerSummary, setWorkServerSummary] = useState<WorkspaceWorkSnapshot["summary"]>(null)
   const [workStatus, setWorkStatus] = useState<"idle" | "loading" | "ready" | "error">(initialData?.work ? "ready" : "idle")
@@ -1363,6 +1490,14 @@ export function WorkspaceDrawer({
     }
   }, [tab, fetchFn])
 
+  const toggleWorkPanel = useCallback(() => {
+    setWorkPanelOpen((prev) => {
+      const next = !prev
+      writeWorkerPanelOpen(WORKER_PANEL_STORAGE_KEY, next)
+      return next
+    })
+  }, [])
+
   const reloadWorkLedger = useCallback(async () => {
     try {
       const res = await fetchFn("/api/portal/ledger", { cache: "no-store" })
@@ -1372,6 +1507,10 @@ export function WorkspaceDrawer({
       setWorkItems(snap.items)
       setWorkLiveThreads(snap.liveThreads)
       setWorkMaxSubagents(snap.maxSubagents)
+      setWorkWorkerUnits(snap.workers)
+      setWorkHostStats(snap.host)
+      setWorkSubscription(snap.subscription)
+      setWorkThresholds(snap.thresholds)
       setWorkServerSummary(snap.summary)
       if (snap.roles.length > 0) {
         setWorkRoles(snap.roles)
@@ -1398,6 +1537,10 @@ export function WorkspaceDrawer({
         setWorkItems(snap.items)
         setWorkLiveThreads(snap.liveThreads)
         setWorkMaxSubagents(snap.maxSubagents)
+        setWorkWorkerUnits(snap.workers)
+        setWorkHostStats(snap.host)
+        setWorkSubscription(snap.subscription)
+        setWorkThresholds(snap.thresholds)
         setWorkServerSummary(snap.summary)
         if (snap.roles.length > 0) {
           setWorkRoles(snap.roles)
@@ -2884,49 +3027,19 @@ export function WorkspaceDrawer({
                 {workStatus === "error" && <p className="text-xs text-red-300">{t("msg.wsError")}</p>}
                 {workMutateError && <p className="text-xs text-rose-300">{workMutateError}</p>}
 
-                {/* 실제 AI 동시작업 쓰레드 섹션 */}
-                <div
-                  data-testid="workspace-work-live-threads"
-                  className="rounded-md border border-violet-800/60 bg-violet-950/20 px-2.5 py-2 space-y-1.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-violet-200">
-                      <Cpu className="w-3.5 h-3.5 text-violet-300" />
-                      <span>{locale === "en" ? "AI Live Concurrent Threads" : "실시간 AI 동시작업 쓰레드"}</span>
-                    </span>
-                    <span
-                      data-testid="workspace-work-live-threads-count"
-                      className="rounded-full bg-violet-900/70 px-2 py-0.5 text-[10px] font-semibold text-violet-100"
-                    >
-                      {workLiveThreads.length}
-                      {workMaxSubagents ? ` / ${workMaxSubagents}` : ""}
-                    </span>
-                  </div>
-                  {workLiveThreads.length === 0 ? (
-                    <p className="text-[11px] text-neutral-400">
-                      {locale === "en" ? "No active AI worker threads right now." : "현재 구동 중인 AI 동시작업 쓰레드가 없습니다."}
-                    </p>
-                  ) : (
-                    <ul className="space-y-1">
-                      {workLiveThreads.map((th) => (
-                        <li
-                          key={`${th.role}:${th.id}`}
-                          className="flex items-center justify-between gap-2 rounded bg-violet-950/50 px-2 py-1 text-[11px]"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <span className="font-medium text-violet-100">{th.workerName}</span>
-                            {th.parentTitle && (
-                              <span className="ml-1.5 text-neutral-300 truncate">— {th.parentTitle}</span>
-                            )}
-                          </div>
-                          <span className="rounded bg-violet-900/60 px-1.5 py-0.5 text-[10px] text-violet-200 shrink-0">
-                            {th.role}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
+                {/* 실제 AI 동시작업 쓰레드 섹션: systemd 실측 유닛 + 호스트/구독 (기본 접힘) */}
+                <WorkerPanel
+                  workers={workWorkerUnits}
+                  host={workHostStats}
+                  subscription={workSubscription}
+                  thresholds={workThresholds}
+                  maxSubagents={workMaxSubagents}
+                  roles={workRoles}
+                  liveThreadCount={workLiveThreads.length}
+                  locale={locale}
+                  open={workPanelOpen}
+                  onToggle={toggleWorkPanel}
+                />
 
                 <div data-testid="workspace-work-dashboard" className="space-y-2">
                   <div className="grid grid-cols-4 gap-1.5">

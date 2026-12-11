@@ -3,6 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import { createServer } from "../src/server.js"
+import { queryPortalWorkLedger } from "../src/work-ledger-portal.js"
 
 describe("Portal work-ledger routes (/api/portal/ledger)", () => {
   const TEST_SECRET = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
@@ -451,6 +452,64 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
     } finally {
       if (grpApp) await grpApp.close()
       fs.rmSync(grpRoot, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("Portal worker panel passthrough (/api/portal/ledger)", () => {
+  it("validates and passes through workerUnits/hostStats/subscription/thresholds", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "adk-ledger-panel-"))
+    try {
+      const ledgerDir = path.join(root, ".agents", "work", "ledger")
+      fs.mkdirSync(ledgerDir, { recursive: true })
+      const publication = {
+        max_subagents: 24,
+        workers: [
+          { unit: "w-minho-a", owner_role: "minho", description: "run a", started_at: "2026-12-11T02:00:00Z", cpu_pct: 5.5, mem_mb: 100 },
+          { unit: "w-minho-a", owner_role: "minho", description: "dup", started_at: null, cpu_pct: 1, mem_mb: 1 },
+          { unit: "!!!", owner_role: "minho", description: "bad", started_at: null, cpu_pct: 1, mem_mb: 1 },
+        ],
+        host: {
+          cpu: { cores: 16, load1: 2.0, load5: 1.0, busy_pct: 55.5 },
+          ram: { total_mb: 8000, used_mb: 4000, avail_mb: 4000, pct: 50 },
+          disks: [{ mount: "/", total_gb: 100, used_gb: 87.6, pct: 87.6 }],
+          observed_at: "2026-12-11T02:10:00Z",
+        },
+        subscription: { muse_window_pct: 6, muse_weekly_pct: 20, stale: false, reason: null, observed_at: "2026-12-11T02:10:00Z" },
+        thresholds: { cpu_pct: 80, ram_pct: 85, disk_pct: 90, sub_pct: "x" },
+      }
+      fs.writeFileSync(path.join(ledgerDir, "minho.json"), JSON.stringify({ version: 1, role: "minho", publication, items: [] }))
+      fs.writeFileSync(path.join(ledgerDir, "jina.json"), JSON.stringify({ version: 1, role: "jina", publication, items: [] }))
+
+      const body = await queryPortalWorkLedger(root, { env: { NAIA_WORK_LEDGER_DIR: ledgerDir } })
+      expect(body.configured).toBe(true)
+      expect(body.maxSubagents).toBe(24)
+      // identical snapshot embedded in both role files -> deduped once
+      expect(body.workerUnits).toEqual([
+        { unit: "w-minho-a", role: "minho", description: "run a", startedAt: "2026-12-11T02:00:00Z", cpuPct: 5.5, memMb: 100 },
+      ])
+      expect(body.hostStats?.cpu.busyPct).toBe(55.5)
+      expect(body.hostStats?.disks).toEqual([{ mount: "/", totalGb: 100, usedGb: 87.6, pct: 87.6 }])
+      expect(body.subscription).toEqual({ museWindowPct: 6, museWeeklyPct: 20, stale: false, reason: null, observedAt: "2026-12-11T02:10:00Z" })
+      expect(body.thresholds).toEqual({ cpuPct: 80, ramPct: 85, diskPct: 90, subPct: null })
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it("returns empty panel fields when ledgers carry no projection", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "adk-ledger-panel-empty-"))
+    try {
+      const ledgerDir = path.join(root, ".agents", "work", "ledger")
+      fs.mkdirSync(ledgerDir, { recursive: true })
+      fs.writeFileSync(path.join(ledgerDir, "minho.json"), JSON.stringify({ version: 1, role: "minho", items: [] }))
+      const body = await queryPortalWorkLedger(root, { env: { NAIA_WORK_LEDGER_DIR: ledgerDir } })
+      expect(body.workerUnits).toEqual([])
+      expect(body.hostStats).toBeNull()
+      expect(body.subscription).toBeNull()
+      expect(body.thresholds).toEqual({ cpuPct: null, ramPct: null, diskPct: null, subPct: null })
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
     }
   })
 })

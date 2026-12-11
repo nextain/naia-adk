@@ -1,0 +1,100 @@
+import assert from "node:assert/strict"
+import { describe, it } from "node:test"
+import React from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { WorkerPanel } from "./WorkerPanel.tsx"
+import type { WorkspaceHostStats, WorkspaceSubscription, WorkspaceThresholds } from "./WorkerPanel.tsx"
+
+const host: WorkspaceHostStats = {
+  cpu: { cores: 16, load1: 2.5, load5: 1.5, busyPct: 60 },
+  ram: { totalMb: 8000, usedMb: 6000, availMb: 2000, pct: 75 },
+  disks: [{ mount: "/", totalGb: 100, usedGb: 87.6, pct: 87.6 }],
+  observedAt: "2026-12-11T02:10:00Z",
+}
+
+const subscription: WorkspaceSubscription = {
+  museWindowPct: 6,
+  museWeeklyPct: 20,
+  stale: false,
+  reason: null,
+  observedAt: "2026-12-11T02:10:00Z",
+}
+
+const thresholds: WorkspaceThresholds = { cpuPct: 80, ramPct: 85, diskPct: 90, subPct: 85 }
+
+describe("worker panel render contract", () => {
+  it("keeps the live-threads test ids, count badge, and one-line summary when collapsed", () => {
+    const html = renderToStaticMarkup(
+      <WorkerPanel
+        workers={[{ unit: "w-minho-a", role: "minho", description: "run a", startedAt: "2026-12-11T02:00:00Z", cpuPct: 5, memMb: 100 }]}
+        host={host}
+        subscription={subscription}
+        thresholds={thresholds}
+        maxSubagents={24}
+        roles={["minho", "jina"]}
+        liveThreadCount={4}
+        locale="ko"
+        open={false}
+        onToggle={() => {}}
+      />,
+    )
+    assert.match(html, /data-testid="workspace-work-live-threads"/)
+    assert.match(html, /data-testid="workspace-work-live-threads-count"/)
+    assert.match(html, /data-testid="workspace-work-live-threads-toggle"/)
+    assert.match(html, /1\s*\/\s*24/)
+    assert.match(html, /data-testid="workspace-worker-panel-summary"/)
+    assert.match(html, /일꾼 1\/24/)
+    // collapsed: no role rows, no bars
+    assert.doesNotMatch(html, /workspace-worker-panel-role-/)
+    assert.doesNotMatch(html, /workspace-worker-panel-cpu/)
+  })
+
+  it("expands role groups with a zero-worker notice, bars, and issue-slot line", () => {
+    const hotHost: WorkspaceHostStats = { ...host, cpu: { ...host.cpu, busyPct: 90 } }
+    const html = renderToStaticMarkup(
+      <WorkerPanel
+        workers={[{ unit: "w-minho-a", role: "minho", description: "run a", startedAt: "2026-12-11T02:00:00Z", cpuPct: 5, memMb: 2048 }]}
+        host={hotHost}
+        subscription={subscription}
+        thresholds={thresholds}
+        maxSubagents={24}
+        roles={["minho", "jina"]}
+        liveThreadCount={4}
+        locale="ko"
+        open={true}
+        onToggle={() => {}}
+      />,
+    )
+    assert.match(html, /data-testid="workspace-worker-panel-role-minho"/)
+    assert.match(html, /data-testid="workspace-worker-panel-role-jina"/)
+    assert.match(html, /도는 일꾼 없음/)
+    assert.match(html, /w-minho-a/)
+    assert.match(html, /data-testid="workspace-worker-panel-cpu"/)
+    assert.match(html, /data-testid="workspace-worker-panel-ram"/)
+    assert.match(html, /data-testid="workspace-worker-panel-disk"/)
+    assert.match(html, /data-testid="workspace-worker-panel-sub"/)
+    assert.match(html, /이슈 칸 4 \/ 24/)
+    // cpu 90 >= warn 80 renders the warn tone
+    assert.match(html, /bg-amber-400/)
+  })
+
+  it("renders missing host and subscription without crashing (mobile-safe truncate classes kept)", () => {
+    const html = renderToStaticMarkup(
+      <WorkerPanel
+        workers={[]}
+        host={null}
+        subscription={null}
+        thresholds={null}
+        maxSubagents={null}
+        roles={["minho"]}
+        liveThreadCount={0}
+        locale="en"
+        open={true}
+        onToggle={() => {}}
+      />,
+    )
+    assert.match(html, /Workers 0 · CPU –/)
+    assert.match(html, /No running workers\./)
+    assert.match(html, /truncate/)
+  })
+})
