@@ -14,6 +14,14 @@ export const NOTIFY_OPT_IN_STORAGE_KEY = "naia-messenger-notify-opt-in"
 export const MESSENGER_NOTIFICATION_TAG = "ax-messenger"
 
 /**
+ * `NotificationOptions` in this TS lib has no `renotify`, but both the
+ * service worker `showNotification` and the `new Notification` fallback
+ * honor it at runtime, so the collapse slot still re-alerts on replacement
+ * (ax-pwa-notify-renotify-type-20261211).
+ */
+export type BrowserNotificationOptions = NotificationOptions & { renotify?: boolean }
+
+/**
  * Builds the collapsed notification body: the last message plus the overflow
  * ("외 N건") accumulated from previously collapsed alerts.
  */
@@ -274,13 +282,14 @@ export async function showBrowserNotification(params: {
         }
         // No previous notification implies seenSameMessage is false, so count >= 1.
         const count = seenSameMessage ? previousCount : previousCount + 1
-        await reg.showNotification(params.title, {
+        const notificationOpts: BrowserNotificationOptions = {
           body: formatCollapsedMessengerBody(params.body, count - 1),
           icon: "/icons/icon-192.png",
           tag,
           renotify: true,
           data: { url: params.url, message_id: params.messageId, count },
-        })
+        }
+        await reg.showNotification(params.title, notificationOpts)
         return
       }
     }
@@ -288,12 +297,13 @@ export async function showBrowserNotification(params: {
     // Fall back to direct Notification constructor
   }
   try {
-    const n = new Notification(params.title, {
+    const fallbackOpts: BrowserNotificationOptions = {
       body: params.body,
       icon: "/icons/icon-192.png",
       tag,
       renotify: true,
-    })
+    }
+    const n = new Notification(params.title, fallbackOpts)
     n.onclick = () => {
       try {
         window.focus()
