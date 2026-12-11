@@ -185,7 +185,7 @@ function singleReviewProblems(gatesDir, sha, base) {
 	if (isRotationRecord(rec)) {
 		if (!profileIds.includes(rec.author_model)) problems.push("차례 기록(rotation:true)의 작성자는 프로파일 후보여야 함");
 		if (!Array.isArray(rec.reviewers) || rec.reviewers.length !== 1) problems.push("차례 기록(rotation:true)은 리뷰어 1명의 기록이 필요함");
-		// 차례 대조: 리뷰 시각의 차례(고정 설정 포함)에서 skipped 는 앞에서부터 건너뛴 후보 그대로, 실제 리뷰어는 그 다음 후보여야 한다. 한도 실패 없이 뒤 후보를 쓰거나 모순된 skipped 는 막는다.
+		// 차례 대조: 리뷰 시각의 차례(고정 설정 포함)에서 skipped 는 앞에서부터 건너뛴 후보 그대로, 실제 리뷰어는 그 다음 후보여야 한다. 한도 실패·빈 출력 없이 뒤 후보를 쓰거나 모순된 skipped 는 막는다.
 		// 차례를 다시 만들 시각(reviewedAt)은 실제 리뷰 시작보다 늦을 수 없고, 90분보다 앞설 수 없다(첫 후보 45분 제한 + 준비 여유). 시각을 미래로 옮겨 고정 리뷰어를 피하는 길을 막는다.
 		const reviewedAtMs = isoMs(rec.reviewedAt);
 		const firstStartMs = Date.parse(rec.reviewers?.[0]?.receipt?.started_at);
@@ -201,8 +201,13 @@ function singleReviewProblems(gatesDir, sha, base) {
 				if (!s || typeof s !== "object") { problems.push(`차례 기록의 skipped[${i}] 모양이 틀림`); continue; }
 				if (!MODELS[s.id]) problems.push(`차례 기록의 skipped[${i}] id 는 프로파일 후보여야 함`);
 				if (s.id === rec.author_model) problems.push(`차례 기록의 skipped[${i}] 가 작성자와 같음`);
-				if (s.reason !== "limit") problems.push(`차례 기록의 skipped[${i}] reason 은 "limit" 이어야 함`);
-				if (!Number.isInteger(s.exit_code) || s.exit_code === 0) problems.push(`차례 기록의 skipped[${i}] exit_code 는 0이 아닌 정수여야 함`);
+				if (s.reason !== "limit" && s.reason !== "empty") problems.push(`차례 기록의 skipped[${i}] reason 은 "limit" 또는 "empty" 이어야 함`);
+				if (s.reason === "limit") {
+					if (!Number.isInteger(s.exit_code) || s.exit_code === 0) problems.push(`차례 기록의 skipped[${i}] exit_code 는 0이 아닌 정수여야 함`);
+				} else if (s.reason === "empty") {
+					if (!Number.isInteger(s.exit_code)) problems.push(`차례 기록의 skipped[${i}] exit_code 는 정수여야 함`);
+					if (s.stdout_sha256 !== sha256("")) problems.push(`차례 기록의 skipped[${i}] stdout_sha256 이 빈 출력 해시와 다름`);
+				}
 				if (typeof s.stderr_sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(s.stderr_sha256)) problems.push(`차례 기록의 skipped[${i}] 에 실패 증거(stderr 해시) 없음`);
 				if (order && s.id !== order[i]) problems.push(`차례 기록의 skipped[${i}] 가 차례(${order[i]})와 다름`);
 				if (MODELS[s.id]) {

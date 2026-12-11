@@ -5,7 +5,7 @@
  *   template                         빈 양식(JSON) 출력
  *   check <plan>                     양식 칸·적대 리뷰 기록 점검, 명령별 sha 출력
  *   report <plan>                    승인자에게 올릴 보고문 출력(리뷰 통과 시)
- *   review <plan> --author <id> [--out <file>] tier-profile 차례(프로파일 후보 순서, 작성자 계열 제외) 1명 적대 리뷰(읽기 전용) → 결과 파일 + gates/deploy-plan-review.json. 한도 실패 때만 다음 후보로 넘어간다(넘긴 리뷰어는 skipped 로 남긴다)
+ *   review <plan> --author <id> [--out <file>] tier-profile 차례(프로파일 후보 순서, 작성자 계열 제외) 1명 적대 리뷰(읽기 전용) → 결과 파일 + gates/deploy-plan-review.json. 한도 실패·빈 출력 때 다음 후보로 넘어간다(넘긴 리뷰어는 skipped 로 남긴다)
  *   review-prompt <plan>             리뷰 요청문만 출력
  *   preapprove <plan> --session <id>      사전승인 코드 발급(승인 아님: PLAN+전단계 코드, approval_mode 사전 계획만)
  *   step-ok <plan> <step> --evidence <file>   단계 성공 확인 증거 기록(gates/deploy-steps/<step>.json)
