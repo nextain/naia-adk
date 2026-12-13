@@ -64,4 +64,24 @@ describe("Channel approval section-scoped extraction (no-accumulate)", () => {
     expect(parsed.pending[0].decisionId).toBe("MAIL-333333")
     expect(parsed.pending[0].title).not.toBe("승인 코드:")
   })
+
+  it("single-line placeholder header fails closed, never INLINE fallback (rv #2)", () => {
+    const parsed = parseChannelCodeApprovals([agent("m1", "4. 승인 코드: MAIL-XXXXXX")])
+    expect(parsed.pending).toHaveLength(0)
+    expect(parsed.history).toHaveLength(0)
+  })
+
+  it("fenced header never leaks and last explicit section wins (rv #2)", () => {
+    const fenced = parseChannelCodeApprovals([
+      agent("m1", "```\n4. 승인 코드: MAIL-111111\n```\n4. 승인 코드: MAIL-333333"),
+    ])
+    expect(fenced.pending).toHaveLength(1)
+    expect(fenced.pending[0].decisionId).toBe("MAIL-333333")
+
+    const repeated = parseChannelCodeApprovals([
+      agent("m1", "4. 승인 코드: MAIL-111111\n4. 승인 코드: MAIL-333333"),
+    ])
+    expect(repeated.pending).toHaveLength(1)
+    expect(repeated.pending[0].decisionId).toBe("MAIL-333333")
+  })
 })

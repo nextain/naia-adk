@@ -3555,4 +3555,21 @@ describe("Approval code no-accumulate (section-scoped + negation-safe)", () => {
       "PLAN-AB12CD STEP-EF34GH",
     )
   })
+
+  it("parseApprovalForm honors single-code structured approval over body codes (rv #1)", async () => {
+    const emptySection4 = "1. 제목: t\n2. 요약: s\n3. 문서: https://docs.example.test/d/x\n4. 승인 코드:"
+    assert.equal(
+      parseApprovalForm(emptySection4, { plan_code: "MAIL-839102", step_code: "", status: "pending" }).code,
+      "MAIL-839102",
+    )
+    const differingBody = "1. 제목: t\n2. 요약: s\n3. 문서: https://docs.example.test/d/x\n4. 승인 코드: MAIL-123456"
+    assert.equal(
+      parseApprovalForm(differingBody, { plan_code: "MAIL-839102", step_code: "", status: "pending" }).code,
+      "MAIL-839102",
+    )
+    assert.equal(
+      parseApprovalForm(differingBody, { plan_code: "", step_code: "MAIL-839102", status: "pending" }).code,
+      "MAIL-839102",
+    )
+  })
 })
