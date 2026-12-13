@@ -211,6 +211,11 @@ switch (cmd) {
 		process.on("SIGINT", onSigInt);
 		process.on("SIGTERM", onSigTerm);
 		process.on("SIGHUP", onSigHup);
+		// CR-4a: 600초 end-to-end 상한. 초과하면 진행 중 리뷰를 중단하고
+		// review_status=unreviewed 로 기록한 뒤 exit 0(경고)으로 끝낸다.
+		// 사람 승인 + manifest 무결성이 이후 판정을 gate 한다.
+		let reviewTimedOut = false;
+		const budgetTimer = setTimeout(() => { reviewTimedOut = true; cancel(124); }, 600_000);
 		try {
 			const rec = { plan_sha256: sha, plan: planRel, author_model: author, prompt_sha256: sha256(prompt), read_only_scripts: roBind.items, rotation: true, skipped: [], reviewers: [], reviewedAt };
 			if (profile) rec.review_profile = profile;
@@ -241,7 +246,14 @@ switch (cmd) {
 				}
 			}
 			catch (error) {
-				if (cancellation.signal.aborted) return;
+				if (cancellation.signal.aborted && !reviewTimedOut) return;
+				if (reviewTimedOut) {
+					rec.review_status = "unreviewed";
+					try { writeRecord(); } catch {}
+					console.warn("적대 리뷰 600초 상한 초과: review_status=unreviewed 로 기록했습니다. 사람 승인이 여전히 필요합니다.");
+					process.exitCode = 0;
+					return;
+				}
 				die(`읽기 전용 실행 준비 실패. 이전 리뷰 기록은 무효입니다 ${reviewErrorDetails(error, error.reviewStage || "review-prepare", reviewStartedAt, planRoot)}`, 3);
 			}
 			if (cancellation.signal.aborted) return;
@@ -263,6 +275,7 @@ switch (cmd) {
 			if (profile) return r.ok;
 			process.exit(r.ok ? 0 : 1);
 		} finally {
+			clearTimeout(budgetTimer);
 			cleanupLock();
 			process.removeListener("exit", cleanupLock);
 			process.removeListener("SIGINT", onSigInt);

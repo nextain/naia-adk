@@ -132,7 +132,15 @@ test("registered gates independently review one plan through review, check, repo
 		const accepted = run(args);
 		assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
 		const changed = run(args, { FIXTURE_REPLACEMENT: "1" });
-		assert.equal(changed.status, 1, changed.stdout + changed.stderr);
+		if (args[0] === "preapprove") {
+			// CR-3: issuance no longer refuses when the model review fails;
+			// it issues marked UNREVIEWED and human approval + manifest
+			// integrity under lock still gate (admit() below stays denied).
+			assert.equal(changed.status, 0, changed.stdout + changed.stderr);
+			assert.match(changed.stdout, /\[UNREVIEWED/);
+		} else {
+			assert.equal(changed.status, 1, changed.stdout + changed.stderr);
+		}
 	}
 	const issued = run(["preapprove", planFile, "--session", "local-fixture"]);
 	const codes = issued.stdout.match(/\b(?:PLAN|STEP)-[0-9A-F]{64}\b/g);
@@ -181,7 +189,15 @@ test("explicit strict review registrations use code-fixed independent reviews an
 	assert.deepEqual(JSON.parse(succeeds(["fixture-admission"], { ...both, FIXTURE_READ_ONLY: "1" })), { allow: false, event: "plan-approval-requested" });
 	fs.writeFileSync(seconds, "{}\n");
 	for (const args of [["check", planFile], ["report", planFile], ["preapprove", planFile, "--session", "fixture"]]) {
-		assert.equal(run(args, both).status, 1, "an observed site policy change invalidates persisted evidence");
+		if (args[0] === "preapprove") {
+			// CR-3: issuance marks UNREVIEWED instead of refusing; the changed
+			// policy still denies admission without fresh human approval.
+			const changed = run(args, both);
+			assert.equal(changed.status, 0, changed.stdout + changed.stderr);
+			assert.match(changed.stdout, /\[UNREVIEWED/);
+		} else {
+			assert.equal(run(args, both).status, 1, "an observed site policy change invalidates persisted evidence");
+		}
 	}
 });
 

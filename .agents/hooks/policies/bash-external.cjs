@@ -1272,6 +1272,13 @@ function collectAllClauses(command, baseCwd = "") {
 
 /** email-send-guard */
 function emailSend(command, data) {
+	// CR-2: approved mail channels (mail-send.mjs --ax/--discord/--receipt),
+	// forged --session, and direct Graph/SMTP sends are classified first.
+	try {
+		const { classifyMailCommand } = require("./mail-command-classifier.cjs");
+		const mail = classifyMailCommand(command, data);
+		if (mail) return mail;
+	} catch { /* classifier unavailable: fall through to legacy patterns */ }
 	const SEND_PATTERNS = [
 		{ pattern: /send\.js\s+send/, label: "send.js send (실제 기자 발송)" },
 		{ pattern: /send-cloud\.js\s+send/, label: "send-cloud.js send (클라우드 발송)" },

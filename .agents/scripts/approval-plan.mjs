@@ -84,6 +84,7 @@ const PINNED_CJS_EXECUTORS = [
 	".claude/hooks/lib/deploy-plan-review-results.js",
 	".claude/hooks/lib/deploy-plan-approval-state.js",
 	".claude/hooks/lib/deploy-plan-human-confirmation.js",
+	".claude/hooks/lib/deploy-plan-ax.js",
 	".claude/hooks/lib/deploy-plan-evidence.js",
 	".claude/hooks/lib/deploy-plan-flow.js",
 	".claude/hooks/lib/deploy-plan-admission.js",

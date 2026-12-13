@@ -19,7 +19,7 @@ function runMuse(prompt, museCfg, registeredProvider = null) {
 	let res, providerSnapshot;
 	try {
         providerSnapshot=registeredProvider?snapshotRegisteredProvider(registeredProvider):null;
-		res = spawnSync(providerSnapshot?.file || MUSE, ["exec", "--disable-approval", "--disable-sandbox", "--disable-write", "--disable-shell", "--no-session-log", "--model", validated.model, "--reasoning-effort", validated.effort, "--prompt-file", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 45 * 60 * 1000, ...(registeredProvider?{env:require("./registered-gate-environment.cjs").childEnvironment()}:{}) });
+		res = spawnSync(providerSnapshot?.file || MUSE, ["exec", "--disable-approval", "--disable-sandbox", "--disable-write", "--disable-shell", "--no-session-log", "--model", validated.model, "--reasoning-effort", validated.effort, "--prompt-file", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 600_000, ...(registeredProvider?{env:require("./registered-gate-environment.cjs").childEnvironment()}:{}) });
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
         if(providerSnapshot)fs.rmSync(providerSnapshot.dir,{recursive:true,force:true});
@@ -61,7 +61,7 @@ function execReviewer(bin, args, input, promptSha, model, effort, cwd, env, sign
 			signal.removeEventListener("abort", stop);
 			resolve({ body: stdout, stderr, receipt: { model, effort, started_at: startedAt, ended_at: new Date().toISOString(), exit_code: status, prompt_sha256: promptSha }, error: failed || error || (status !== 0 ? `status ${status}` : !stdout.trim() ? "빈 출력" : "") });
 		};
-		const timer = setTimeout(() => { failed = "45분 실행 제한 초과"; stop(); }, 45 * 60 * 1000);
+		const timer = setTimeout(() => { failed = "10분 실행 제한 초과"; stop(); }, 600_000);
 		child.on("error", () => finish(null, "실행 파일을 시작하지 못함"));
 		child.stdout.setEncoding("utf8");
 		child.stdout.on("data", (b) => {

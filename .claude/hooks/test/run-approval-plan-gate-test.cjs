@@ -17,4 +17,6 @@ require("./approval-plan-execution-isolation.cjs");
 require("./approval-plan-policy-paths.cjs");
 require("./approval-plan-plan-schema.cjs");
 require("./approval-plan-registered-domains.cjs");
+require("./approval-plan-unreviewed-flow.cjs");
+require("./approval-plan-ax-confirmation.cjs");
 require("./approval-plan-module-boundaries.cjs");

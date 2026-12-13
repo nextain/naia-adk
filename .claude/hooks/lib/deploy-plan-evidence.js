@@ -97,6 +97,11 @@ function reportPending(state, sha, gatesDir) {
 
 const CRITERIA_TEXT = Object.fromEntries(CRITERIA);
 
+/** 적대 리뷰 미통과 차단 메시지(레거시 진단). 검수 요청문 힌트를 함께 둔다. */
+function reviewBlockedReason(rel, sha, problems) {
+	return ["[Harness] 기준별 적대 리뷰를 통과하지 않아 승인 요청을 낼 수 없습니다.", `계획서: ${rel} (sha ${String(sha).slice(0, 12)})`, ...((problems || []).map((x) => `- ${x}`)), "", `기준: ${CRITERIA.map(([id]) => id).join(", ")}. 검수 요청문: node .agents/scripts/approval-plan.mjs review-prompt ${rel}`].join("\n");
+}
+
 /** 승인 보고 양식 그대로, 짧게. */
 function renderReport(plan, sha, review) {
 	const L = [];
@@ -132,6 +137,7 @@ function renderReport(plan, sha, review) {
 	L.push(`장애 판단 기준: ${(plan.incident?.criteria || []).join(" / ")}`);
 	for (const a of plan.incident?.actions || []) L.push(`장애 시 선조치 ${a.id}: ${a.why_safe}`, ...(a.commands || []).map((c) => `     명령 sha ${sha256(c).slice(0, 12)}: ${JSON.stringify(c)}`));
 	L.push("남은 위험(승인하면 책임지는 것):", ...(plan.residual_risks || []).map((r) => `  - ${r}`));
+	if (review && review.review_status === "unreviewed") L.push("[UNREVIEWED: 선택적 모델 리뷰를 건너뛰었거나 실패했습니다 — 명령어와 고정 파일 해시를 직접 확인하십시오]");
 	if (review) L.push(`적대 리뷰: ${review.summary.map((s) => `${s.reviewer}/${s.id} ${s.verdict}`).join(", ")}; 남은 지적 0; 참고 지적 ${(review.reviewers || []).reduce((n, r) => n + (r.advisoryFindings || 0), 0)}건(차단 아님, ${(review.findings || ["gates/deploy-plan-review-findings.md"]).join(", ")})`);
 	return L.join("\n");
 }
@@ -142,5 +148,6 @@ module.exports = {
 	incidentVerdict,
 	reportPending,
 	CRITERIA_TEXT,
+	reviewBlockedReason,
 	renderReport,
 };
