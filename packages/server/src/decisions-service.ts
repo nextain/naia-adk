@@ -539,19 +539,21 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
     let isInline = false
     if (STANDALONE_APPROVAL_CODE_RE.test(trimmedBody)) {
       code = trimmedBody
+    } else if (hasApprovalSectionHeader(rawBody)) {
+      // Any explicit approval section (single- or multi-line) routes through the
+      // section-scoped extractor so placeholder rejection, fenced-block stripping,
+      // and last-section-wins apply. Fail closed: an empty/placeholder section
+      // yields no code (never scans 2. 요약, never INLINE fallback).
+      const sectionCode = extractSectionApprovalCode(rawBody)
+      if (sectionCode) {
+        code = sectionCode
+        isInline = true
+      }
     } else {
       const inlineMatch = rawBody.match(INLINE_APPROVAL_CODE_RE)
       if (inlineMatch?.[1]) {
         code = inlineMatch[1].trim()
         isInline = true
-      } else if (hasApprovalSectionHeader(rawBody)) {
-        // Multi-line section-4 forms ("승인 코드:\n<안내>\nMAIL-333333").
-        // Fail closed: an empty/placeholder section yields no code (never scans 2. 요약).
-        const sectionCode = extractSectionApprovalCode(rawBody)
-        if (sectionCode) {
-          code = sectionCode
-          isInline = true
-        }
       }
     }
     if (!code) continue

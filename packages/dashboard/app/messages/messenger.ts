@@ -1687,7 +1687,9 @@ export function parseApprovalForm(body: string, approval?: Approval | null): App
     /^STEP-[A-Z0-9]{6}$/.test(bodyCodes[1]!)
       ? `${bodyCodes[0]} ${bodyCodes[1]}`
       : bodyCodes[0] ?? null
-  const code = approval?.plan_code && approval?.step_code ? `${approval.plan_code} ${approval.step_code}` : fromBody
+  const plan = approval?.plan_code?.trim() ?? ""
+  const step = approval?.step_code?.trim() ?? ""
+  const code = plan ? (step ? `${plan} ${step}` : plan) : step || fromBody
   return { title, summary, docUrl, code }
 }
 
