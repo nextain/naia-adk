@@ -355,4 +355,48 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     assert.ok(html.includes(">PLAN-AAAAAA STEP-BBBBBB</code>"), "pair <code> must render full PLAN/STEP pair, not truncated PLAN-AAAAAA")
     assert.ok(!html.includes(">PLAN-AAAAAA</code>"), "pair <code> must not be truncated to PLAN-AAAAAA")
   })
+
+  it("extractDecisionApprovalCode surfaces the section-4 code, never superseded 2.요약 codes", () => {
+    const resubmit = {
+      id: "approval:resubmit",
+      decisionId: "resubmit-1211",
+      kind: "approval" as const,
+      status: "pending" as const,
+      title: "[메일 발송] 고객 안내문 재상정",
+      detail: [
+        "1. 제목: [메일 발송] 고객 안내문 재상정",
+        "2. 요약: 앞 코드 `MAIL-727484`, `MAIL-618290`는 쓰지 않습니다. 문구 수정본으로 재상정합니다.",
+        "3. 문서: https://docs.example.test/d/mail-v3",
+        "4. 승인 코드:",
+        "이 채널에 아래 한 줄만 적어 주세요.",
+        "MAIL-839102",
+      ].join("\n"),
+      source: "messenger:업무-요청",
+      path: null,
+      url: null,
+      actor: "alpha",
+      method: "approval-code",
+      createdAt: "2026-12-11T00:00:00.000Z",
+      updatedAt: "2026-12-11T00:00:00.000Z",
+    }
+    assert.equal(extractDecisionApprovalCode(resubmit), "MAIL-839102")
+
+    const emptySection = {
+      ...resubmit,
+      id: "approval:empty",
+      detail: "1. 제목: t\n2. 요약: 앞 코드 MAIL-111111은 폐기\n4. 승인 코드:",
+      title: "[MAIL-111111 재상정]",
+    }
+    assert.equal(extractDecisionApprovalCode(emptySection), null)
+
+    const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={{
+      pending: [resubmit],
+      history: [],
+      counts: { total: 1, approvals: 1, notes: 0, workWaits: 0, publish: 0 },
+      warnings: [],
+    }} />)
+    assert.ok(html.includes("MAIL-839102"), "active section-4 code must render")
+    assert.ok(!html.includes("MAIL-727484"), "superseded code must not render")
+    assert.ok(!html.includes("MAIL-618290"), "superseded code must not render")
+  })
 })

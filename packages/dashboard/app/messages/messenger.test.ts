@@ -3466,3 +3466,93 @@ describe("Composer draft clear & error recovery helpers", () => {
     )
   })
 })
+
+describe("Approval code no-accumulate (section-scoped + negation-safe)", () => {
+  const CEO_RESUBMIT_BODY = [
+    "1. 제목: [메일 발송] 고객 안내문 재상정",
+    "2. 요약: 앞 코드 `MAIL-727484`, `MAIL-618290`는 쓰지 않습니다. 문구 수정본으로 재상정합니다.",
+    "3. 문서: https://docs.example.test/d/mail-v3",
+    "4. 승인 코드:",
+    "이 채널에 아래 한 줄만 적어 주세요.",
+    "MAIL-839102",
+  ].join("\n")
+
+  it("extractApprovalSectionLines detects section 4 and exposes only its lines", async () => {
+    const mod = (await import("./messenger.ts")) as Record<string, unknown>
+    assert.equal(typeof mod.extractApprovalSectionLines, "function", "extractApprovalSectionLines must be exported")
+    const section = mod.extractApprovalSectionLines as (body: string) => { hasSection: boolean; lines: string[] }
+    const found = section(CEO_RESUBMIT_BODY)
+    assert.equal(found.hasSection, true)
+    assert.deepEqual(found.lines, ["이 채널에 아래 한 줄만 적어 주세요.", "MAIL-839102"])
+    assert.equal(section("그냥 MAIL-111111 확인 부탁").hasSection, false)
+  })
+
+  it("CEO re-submission fixture: old codes in 2.요약 never leak, only section-4 code returned", async () => {
+    const { extractApprovalCodesFromBody } = await import("./messenger.ts")
+    assert.deepEqual(extractApprovalCodesFromBody(CEO_RESUBMIT_BODY), ["MAIL-839102"])
+  })
+
+  it("same-line negation pivots keep only the replacement code (fallback, no section)", async () => {
+    const { extractApprovalCodesFromBody } = await import("./messenger.ts")
+    for (const body of [
+      "앞 코드 MAIL-111111 대신 MAIL-222222 사용",
+      "이전 코드 MAIL-111111은 쓰지 마시고 MAIL-222222로 승인해 주세요",
+      "MAIL-111111은 폐기되고 MAIL-222222로 대체되었습니다",
+      "MAIL-111111 replaced by MAIL-222222",
+      "Use MAIL-222222 instead of MAIL-111111",
+      "~~MAIL-111111~~ MAIL-222222",
+    ]) {
+      assert.deepEqual(extractApprovalCodesFromBody(body), ["MAIL-222222"], body)
+    }
+  })
+
+  it("parenthetical and comma-list guards drop superseded codes without leaking", async () => {
+    const { extractApprovalCodesFromBody } = await import("./messenger.ts")
+    assert.deepEqual(extractApprovalCodesFromBody("4. 승인 코드: MAIL-333333 (이전 코드 MAIL-111111 대체)"), ["MAIL-333333"])
+    assert.deepEqual(extractApprovalCodesFromBody("MAIL-111111 (폐기) MAIL-333333"), ["MAIL-333333"])
+    assert.deepEqual(extractApprovalCodesFromBody("MAIL-111111, MAIL-222222는 쓰지 않습니다"), [])
+    assert.deepEqual(extractApprovalCodesFromBody("이전 코드: MAIL-111111, MAIL-222222"), [])
+  })
+
+  it("section ends at next numbered section / markdown heading / hr", async () => {
+    const { extractApprovalCodesFromBody } = await import("./messenger.ts")
+    assert.deepEqual(extractApprovalCodesFromBody("2. 요약: MAIL-000000 언급\n4. 승인 코드: MAIL-333333\n5. 참고: 이전 MAIL-000000"), ["MAIL-333333"])
+    assert.deepEqual(extractApprovalCodesFromBody("2. 요약: MAIL-000000 언급\n4. 승인 코드: MAIL-333333\n## 참고\nMAIL-000000"), ["MAIL-333333"])
+    assert.deepEqual(extractApprovalCodesFromBody("2. 요약: MAIL-000000 언급\n4. 승인 코드: MAIL-333333\n---\nMAIL-000000"), ["MAIL-333333"])
+  })
+
+  it("multi-code active section 4 keeps PLAN + STEP codes", async () => {
+    const { extractApprovalCodesFromBody } = await import("./messenger.ts")
+    assert.deepEqual(extractApprovalCodesFromBody("4. 승인 코드: PLAN-AB12CD STEP-EF34GH"), ["PLAN-AB12CD", "STEP-EF34GH"])
+    assert.deepEqual(extractApprovalCodesFromBody("4. 승인 코드 PLAN-AB12CD STEP-EF34GH"), ["PLAN-AB12CD", "STEP-EF34GH"])
+    assert.deepEqual(extractApprovalCodesFromBody("4. 승인 코드 (신규):\nPLAN-AB12CD\nSTEP-EF34GH"), ["PLAN-AB12CD", "STEP-EF34GH"])
+    assert.deepEqual(extractApprovalCodesFromBody("Approval code: MAIL-333333"), ["MAIL-333333"])
+    assert.deepEqual(extractApprovalCodesFromBody("**4. 승인 코드:** `MAIL-333333`"), ["MAIL-333333"])
+  })
+
+  it("quoted recap and earlier explicit header never accumulate (last section wins)", async () => {
+    const { extractApprovalCodesFromBody } = await import("./messenger.ts")
+    assert.deepEqual(
+      extractApprovalCodesFromBody("> 4. 승인 코드: MAIL-111111\n4. 승인 코드: MAIL-333333"),
+      ["MAIL-333333"],
+    )
+    assert.deepEqual(
+      extractApprovalCodesFromBody("승인 코드: MAIL-111111\n4. 승인 코드: MAIL-333333"),
+      ["MAIL-333333"],
+    )
+  })
+
+  it("empty or placeholder-only section 4 fails closed (no fallback to 2.요약)", async () => {
+    const { extractApprovalCodesFromBody } = await import("./messenger.ts")
+    assert.deepEqual(extractApprovalCodesFromBody("2. 요약: 앞 코드 MAIL-111111은 폐기\n4. 승인 코드:"), [])
+    assert.deepEqual(extractApprovalCodesFromBody("2. 요약: 앞 코드 MAIL-111111은 폐기\n4. 승인 코드: MAIL-XXXXXX"), [])
+  })
+
+  it("parseApprovalForm prefers section-scoped body code", async () => {
+    assert.equal(parseApprovalForm(CEO_RESUBMIT_BODY).code, "MAIL-839102")
+    assert.equal(
+      parseApprovalForm("1. 제목: t\n2. 요약: s\n3. 문서: https://docs.example.test/d/x\n4. 승인 코드: PLAN-AB12CD STEP-EF34GH").code,
+      "PLAN-AB12CD STEP-EF34GH",
+    )
+  })
+})

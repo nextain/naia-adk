@@ -3525,7 +3525,112 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
         />
       </I18nProvider>,
     )
-    assert.match(explicitApprovalObjHtml, /data-testid="msg-approval-code-bar"/)
+    assert.match(explicitApprovalObjHtml, /data-testid="approval-code"/)
+    assert.match(explicitApprovalObjHtml, /PLAN-1A2B3C STEP-01/)
+    assert.match(explicitApprovalObjHtml, /data-testid="approval-copy-code"/)
+    assert.doesNotMatch(
+      explicitApprovalObjHtml,
+      /data-testid="msg-approval-code-bar"/,
+      "structured message.approval must render ApprovalCard only, never a scraped msg-approval-code-bar",
+    )
+
+    const emptyApprovalObjHtml = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={{
+            ...baseMsg,
+            id: "m-approval-ok-3",
+            channel_id: "general",
+            body: "승인 코드: DEPLOY-86CD51",
+            approval: {
+              plan_code: "",
+              step_code: "",
+              status: "pending",
+              decided_by: null,
+              decided_at: null,
+            },
+          }}
+          viewerId="me"
+          viewerKind="human"
+        />
+      </I18nProvider>,
+    )
+    assert.match(
+      emptyApprovalObjHtml,
+      /data-testid="msg-approval-code-bar"/,
+      "empty plan_code/step_code must fall back to msg-approval-code-bar",
+    )
+    assert.match(emptyApprovalObjHtml, /DEPLOY-86CD51/)
+  })
+
+  it("MessageItem renders exactly one copy button for CEO re-submission card", () => {
+    const resubmitBody = [
+      "1. 제목: [메일 발송] 고객 안내문 재상정",
+      "2. 요약: 앞 코드 `MAIL-727484`, `MAIL-618290`는 쓰지 않습니다. 문구 수정본으로 재상정합니다.",
+      "3. 문서: https://docs.example.test/d/mail-v3",
+      "4. 승인 코드:",
+      "이 채널에 아래 한 줄만 적어 주세요.",
+      "MAIL-839102",
+    ].join("\n")
+    const structuredHtml = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={{
+            id: "m-resubmit-1",
+            channel_id: "업무-요청",
+            author_id: "alpha",
+            author_kind: "agent" as const,
+            reply_to_id: null,
+            thread_root_id: null,
+            created_at: "2026-12-11T00:00:00Z",
+            attachments: [],
+            reactions: [],
+            body: resubmitBody,
+            approval: {
+              plan_code: "MAIL-839102",
+              step_code: "",
+              status: "pending",
+              decided_by: null,
+              decided_at: null,
+            },
+          }}
+          viewerId="me"
+          viewerKind="human"
+        />
+      </I18nProvider>,
+    )
+    assert.match(structuredHtml, /data-testid="approval-code"/)
+    assert.doesNotMatch(structuredHtml, /data-testid="msg-approval-code-bar"/)
+    assert.doesNotMatch(structuredHtml, /MAIL-727484/)
+    assert.doesNotMatch(structuredHtml, /MAIL-618290/)
+
+    const fallbackHtml = render(
+      <I18nProvider initialLocale="ko">
+        <MessageItem
+          message={{
+            id: "m-resubmit-2",
+            channel_id: "업무-요청",
+            author_id: "alpha",
+            author_kind: "agent" as const,
+            reply_to_id: null,
+            thread_root_id: null,
+            created_at: "2026-12-11T00:00:00Z",
+            attachments: [],
+            reactions: [],
+            body: resubmitBody,
+            approval: null,
+          }}
+          viewerId="me"
+          viewerKind="human"
+        />
+      </I18nProvider>,
+    )
+    assert.match(fallbackHtml, /data-testid="msg-approval-code-bar"/)
+    const copyButtons = fallbackHtml.match(/data-testid="msg-copy-code-btn"/g) ?? []
+    assert.equal(copyButtons.length, 1, "re-submission card must render exactly one copy button")
+    assert.match(fallbackHtml, /MAIL-839102/)
+    assert.doesNotMatch(fallbackHtml, /MAIL-727484/)
+    assert.doesNotMatch(fallbackHtml, /MAIL-618290/)
   })
 })
 
