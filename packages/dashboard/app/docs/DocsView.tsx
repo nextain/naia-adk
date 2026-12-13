@@ -46,6 +46,7 @@ import {
   type TabSection,
 } from "./tabs"
 import { formatMessage } from "../i18n/index.ts"
+import { resolveNoteComposing } from "./doc-reload.ts"
 import { useLocale, useT } from "../i18n/provider.tsx"
 import {
   type DocTreeNode,
@@ -669,7 +670,7 @@ export function DocsView({
 
   // 메모 작성 중 합성: NotesPanel 보고와 모바일 메모창 열림을 합친다 (doc-reload)
   const [notesPanelComposing, setNotesPanelComposing] = useState(false)
-  const noteComposing = notesPanelComposing || memoSheetQuote !== null
+  const noteComposing = resolveNoteComposing({ sidePanelOpen, notesPanelComposing, memoSheetQuote })
   useEffect(() => {
     onNoteComposingChange?.(noteComposing)
   }, [noteComposing, onNoteComposingChange])

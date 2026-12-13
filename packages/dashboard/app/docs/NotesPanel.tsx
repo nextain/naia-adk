@@ -399,6 +399,7 @@ export function NotesPanel({
   const composerActive = isWriting || editingId !== null || submitting
   useEffect(() => {
     onComposerActiveChange?.(composerActive)
+    return () => onComposerActiveChange?.(false)
   }, [composerActive, onComposerActiveChange])
 
   const sorted = sortNotes(notes)

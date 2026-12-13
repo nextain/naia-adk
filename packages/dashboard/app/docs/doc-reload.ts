@@ -168,6 +168,16 @@ export function resolveReloadGuard(params: {
   return "allow"
 }
 
+// 메모 작성 중 합성: 옆판이 닫히면 NotesPanel 보고는 낡은 값일 수 있어 무시한다.
+// 모바일 메모창 인용이 열려 있으면 언제나 작성 중이다.
+export function resolveNoteComposing(params: {
+  sidePanelOpen: boolean
+  notesPanelComposing: boolean
+  memoSheetQuote: string | null
+}): boolean {
+  return (params.sidePanelOpen && params.notesPanelComposing) || params.memoSheetQuote !== null
+}
+
 // 메모 작성 중 판정: 인용만 열어도(빈 초안) 작성 중이다.
 export function isNoteComposingState(params: {
   isWriting: boolean
