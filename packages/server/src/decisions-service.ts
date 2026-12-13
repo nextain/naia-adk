@@ -550,7 +550,10 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
         isInline = true
       }
     } else {
-      const inlineMatch = rawBody.match(INLINE_APPROVAL_CODE_RE)
+      // Fenced code blocks are examples, not live approvals: strip them before
+      // the INLINE fallback so a fenced-only "4. 승인 코드: MAIL-111111" yields [].
+      const unfencedBody = rawBody.replace(/(```|~~~)[\s\S]*?\1/g, (m) => m.replace(/[^\n]/g, ""))
+      const inlineMatch = unfencedBody.match(INLINE_APPROVAL_CODE_RE)
       if (inlineMatch?.[1]) {
         code = inlineMatch[1].trim()
         isInline = true
