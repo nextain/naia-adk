@@ -74,4 +74,27 @@ describe("합친 입구: 메신저 게이트와 일정 신원 가드", () => {
     assert.equal(seen.api["x-ax-caller-groups"], undefined)
     assert.equal(seen.api["x-ax-agent-groups"], undefined)
   })
+
+  it("HEAD /api/portal/doc 는 GET 과 같은 취급으로 넘긴다 (doc-reload)", async () => {
+    const gate = { "x-naia-gate-secret": secret, "x-ax-account-key": "viewer" }
+    const requestHead = (pathname, headers) => new Promise((resolve, reject) => {
+      const req = http.request(
+        { host: "127.0.0.1", port: dashPort, method: "HEAD", path: pathname, headers: { host: `localhost:${dashPort}`, ...headers } },
+        (res) => {
+          res.resume()
+          res.on("end", () => resolve(res.statusCode))
+        },
+      )
+      req.on("error", reject)
+      req.end()
+    })
+    // 문서 길은 메신저 신원 전달 대상이 아니라 GET 과 HEAD 모두 사람 신원 없이
+    // 그대로 넘긴다. 꾸민 검증 표시가 실리면 안 된다.
+    assert.equal(await get("/api/portal/doc?source=adk&path=guide.md", gate), 200)
+    const getSeen = { ...seen.api }
+    assert.equal(await requestHead("/api/portal/doc?source=adk&path=guide.md", gate), 200)
+    assert.equal(seen.api["x-naia-gate-secret"], undefined)
+    assert.equal(seen.api["x-naia-gate-verified"], getSeen["x-naia-gate-verified"])
+    assert.equal(seen.api["x-ax-account-key"], getSeen["x-ax-account-key"])
+  })
 })

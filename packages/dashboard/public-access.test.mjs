@@ -490,4 +490,27 @@ describe("공개 모드 처리기", () => {
     assert.equal(h.status, 200)
     assert.equal(h.headers["cache-control"], "private, no-store")
   })
+
+  it("HEAD /api/portal/doc 는 검증한 메일만 붙여 백엔드로 넘긴다 (doc-reload)", async () => {
+    const before = apiCalls.length
+    const r = await request({
+      method: "HEAD",
+      path: "/api/portal/doc?source=adk&path=common%2Fok.md",
+      headers: {
+        ...auth(),
+        cookie: "CF_Authorization=zzz",
+        "x-naia-user-email": "boss@example.com",
+        "x-naia-proxy-secret": "forged",
+      },
+    })
+    assert.equal(r.status, 200)
+    assert.equal(r.headers["cache-control"], "private, no-store")
+    const call = apiCalls.at(-1)
+    assert.equal(call.method, "HEAD")
+    assert.equal(call.url, "/api/portal/doc?source=adk&path=common%2Fok.md")
+    assert.equal(call.headers["x-naia-user-email"], "staff@example.com")
+    assert.notEqual(call.headers["x-naia-proxy-secret"], "forged")
+    assert.equal(call.headers.cookie, undefined)
+    assert.equal(apiCalls.length, before + 1)
+  })
 })
