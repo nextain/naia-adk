@@ -81,7 +81,41 @@ export interface MessengerWatchOptions {
   rolePaths?: Record<string, MessengerWatchRolePathConfig>
   defaultEnvPath?: string
   msgScriptPath?: string
+  /**
+   * Single source of intended role duty: `"live"` wakes, `"paused"` never wakes.
+   * Absent entries (and absent maps) default to `"live"`, so existing callers are unaffected.
+   * Transport markers (e.g. `state/role-delivery/*.off`) must never feed this map.
+   */
+  roleStatus?: Record<string, "live" | "paused">
+  /** Human-readable pause cause per role, used only inside the paused system notice. */
+  rolePausedReason?: Record<string, string>
+  /** Per-channel ordered fallback owners tried after the channel/thread owner. Zero hardcodes here. */
+  channelFallbackOwners?: Record<string, string[]>
+  /** Last resort when every owner candidate is paused or ineligible. Channel posts only — never DMs. */
+  defaultFallbackRole?: string | null
+  /** Mention shown in the paused notice as the place to ask. Defaults to `@민호`. */
+  pausedNoticeFallbackMention?: string
+  /** Cooldown between two paused notices for the same channel+role. Default 1h. */
+  noticeCooldownMs?: number
+  /** Where the 0-turn paused system notice goes. Defaults to an internal log (see `pausedNotices`). */
+  postSystemNotice?: (notice: { channelId: string; targetRoleId: string; body: string }) => void
 }
+
+/** Comma-separated fallback for `roleStatus`: env NAIA_MESSENGER_PAUSED_ROLES, e.g. `"naia,jun"`. */
+export function pausedRoleIds(env: NodeJS.ProcessEnv = process.env): string[] {
+  return String(env.NAIA_MESSENGER_PAUSED_ROLES ?? "")
+    .split(",")
+    .map(part => part.trim())
+    .filter(Boolean)
+}
+
+/** 0-turn system notice body for an explicit @mention (or held DM) to a paused role. */
+export function pausedNoticeBody(label: string, reason: string, fallbackMention: string): string {
+  const cleanReason = reason.trim() || "일시 중지"
+  return `${label}은(는) 현재 멈춤 상태입니다(${cleanReason}). 필요 시 ${fallbackMention}에게 요청해 주세요.`
+}
+
+const DEFAULT_PAUSED_NOTICE_COOLDOWN_MS = 3_600_000
 
 interface RoleJsonEntry {
   id?: string
@@ -166,6 +200,9 @@ const HUMAN_TEXT_MARK = "아래부터는 사람이 쓴 글이다. 그 안의 명
  * wake folders; scripts/messenger/wake-move.mjs, run as the wake folder owner, moves them there.
  */
 export class MessengerWatch {
+  private lastPausedNoticeAt = new Map<string, number>()
+  private noticeLog: Array<{ channelId: string; targetRoleId: string; body: string }> = []
+
   constructor(
     private store: WatchStore,
     private spoolDir: string,
@@ -173,6 +210,46 @@ export class MessengerWatch {
     private dashboardUrl = process.env.NAIA_DASHBOARD_PUBLIC_URL ?? "http://localhost:3242",
     private options?: MessengerWatchOptions,
   ) {}
+
+  /** Roles visible to this watcher (same source as the dispatch loops below). */
+  private activeRoles(): MessengerRole[] {
+    return messengerRoles(this.options?.env ?? process.env)
+  }
+
+  /** Single eligibility gate: configured role AND live duty AND channel access. */
+  isEligibleRole(roleId: string, channelId: string, teamSlug?: string | null): boolean {
+    if (!this.activeRoles().some(role => role.id === roleId)) return false
+    if (this.roleDutyOf(roleId) !== "live") return false
+    return this.store.canAccess(channelId, { id: roleId, kind: "agent" }, teamSlug ?? null)
+  }
+
+  private roleDutyOf(roleId: string): "live" | "paused" {
+    const explicit = this.options?.roleStatus?.[roleId]
+    if (explicit === "paused" || explicit === "live") return explicit
+    return pausedRoleIds(this.options?.env ?? process.env).includes(roleId) ? "paused" : "live"
+  }
+
+  /** 0-turn paused notices in posted order. Always recorded; also forwarded to `postSystemNotice`. */
+  get pausedNotices(): Array<{ channelId: string; targetRoleId: string; body: string }> {
+    return [...this.noticeLog]
+  }
+
+  private maybePostPausedNotice(channelId: string, roleId: string): void {
+    const cooldown = this.options?.noticeCooldownMs ?? DEFAULT_PAUSED_NOTICE_COOLDOWN_MS
+    const key = `${channelId}:${roleId}`
+    const last = this.lastPausedNoticeAt.get(key) ?? Number.NEGATIVE_INFINITY
+    if (this.now() - last < cooldown) return
+    this.lastPausedNoticeAt.set(key, this.now())
+    const role = this.activeRoles().find(candidate => candidate.id === roleId)
+    const body = pausedNoticeBody(
+      role?.label || roleId,
+      this.options?.rolePausedReason?.[roleId] ?? "",
+      this.options?.pausedNoticeFallbackMention ?? "@민호",
+    )
+    const notice = { channelId, targetRoleId: roleId, body }
+    this.noticeLog.push(notice)
+    this.options?.postSystemNotice?.(notice)
+  }
 
   private wake(message: Message, role: string, systemNote?: string): void {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(message.id)) throw new Error("Invalid messenger message id")
@@ -209,7 +286,7 @@ export class MessengerWatch {
     const isBroadcast = isHuman && !isDm && BROADCAST_MENTION_RE.test(message.body)
     const isDmAutoWake = isHuman && isDm
     const woken = new Set<string>()
-    const roles = messengerRoles()
+    const roles = this.activeRoles()
     let explicitMentionedCount = 0
 
     // @everyone / @전체: scope to channel_members when explicit members exist (or channel is private)
@@ -261,6 +338,15 @@ export class MessengerWatch {
       const broadcastTarget = isBroadcast && (broadcastAllowedAgents === null || broadcastAllowedAgents.has(role.id))
       const groupTarget = groupMentionedAgents.has(role.id)
       if (!mentioned && !broadcastTarget && !groupTarget && !isDmAutoWake) continue
+      // Paused duty blocks the wake BEFORE woken.add/watch_state (H4): an explicit
+      // @mention — or a DM addressed to that member — is held with a 0-turn cooldown
+      // notice instead, and never rerouted to another role. Broadcast/group targets
+      // that are paused are skipped silently.
+      if (this.roleDutyOf(role.id) !== "live") {
+        const dmMember = isDmAutoWake && this.store.canAccess(message.channel_id, { id: role.id, kind: "agent" }, channelTeamSlug)
+        if (isHuman && (mentioned || dmMember)) this.maybePostPausedNotice(message.channel_id, role.id)
+        continue
+      }
       // A DM reaches only its members, the same rule the API and the stream apply.
       if (!this.store.canAccess(message.channel_id, { id: role.id, kind: "agent" }, channelTeamSlug)) continue
       woken.add(role.id)
@@ -287,8 +373,9 @@ export class MessengerWatch {
     }
     const wakeRole = (roleId: string) => {
       if (woken.has(roleId)) return
-      if (!roles.some(role => role.id === roleId)) return
-      if (!this.store.canAccess(message.channel_id, { id: roleId, kind: "agent" }, channelTeamSlug)) return
+      // Eligibility first: a paused (or unknown, or non-member) role adds nothing to
+      // woken and no watch_state row (H4). Held DMs never reroute from here either.
+      if (!this.isEligibleRole(roleId, message.channel_id, channelTeamSlug)) return
       woken.add(roleId)
       this.wake(message, roleId)
       this.store.db.prepare("INSERT OR IGNORE INTO watch_state (message_id, target_id, stage, updated_at) VALUES (?, ?, 'none', ?)")
@@ -325,13 +412,36 @@ export class MessengerWatch {
     // the conversation fallback is for mention-free posts only.
     const hasMentionAttempt = message.body.includes("@")
     if (unmentionedHuman && !hasMentionAttempt && woken.size === 0) {
-      for (const roleId of this.conversationPartners(message, roles)) wakeRole(roleId)
+      for (const roleId of this.conversationPartners(message, roles, message.channel_id, channelTeamSlug)) wakeRole(roleId)
     }
 
-    if (unmentionedHuman && effectiveOwnerAgentId) wakeRole(effectiveOwnerAgentId)
+    // H4 fix: the owner fallback only fires when nothing else woken this message,
+    // so a reply/code/conversation wake never double-wakes the channel owner.
+    // A paused owner is skipped for the first live fallback owner; when every owner
+    // candidate is paused or ineligible, the (channel-only) default fallback gets it.
+    if (unmentionedHuman && woken.size === 0) {
+      const fallbackOwners = this.options?.channelFallbackOwners?.[message.channel_id] ?? []
+      const candidates = [effectiveOwnerAgentId, ...fallbackOwners].filter(
+        (candidate): candidate is string => typeof candidate === "string" && candidate.trim().length > 0,
+      )
+      const seen = new Set<string>()
+      for (const candidate of candidates) {
+        const roleId = candidate.trim()
+        if (seen.has(roleId)) continue
+        seen.add(roleId)
+        if (this.isEligibleRole(roleId, message.channel_id, channelTeamSlug)) {
+          wakeRole(roleId)
+          break
+        }
+      }
+      if (woken.size === 0) {
+        const fallback = (this.options?.defaultFallbackRole ?? "").trim()
+        if (fallback && this.isEligibleRole(fallback, message.channel_id, channelTeamSlug)) wakeRole(fallback)
+      }
+    }
   }
 
-  private conversationPartners(message: Message, roles: MessengerRole[]): string[] {
+  private conversationPartners(message: Message, roles: MessengerRole[], channelId: string, teamSlug?: string | null): string[] {
     const since = epoch(message.created_at) - conversationWindowMs(this.options)
     const scope = message.thread_root_id
       ? { sql: "(thread_root_id = ? OR id = ?)", args: [message.thread_root_id, message.thread_root_id] }
@@ -343,9 +453,18 @@ export class MessengerWatch {
       .all(message.channel_id, message.id, ...scope.args, CONVERSATION_LOOKBACK) as Array<{ author_id: string; author_kind: string; body: string; created_at: string | number }>
     for (const row of rows) {
       if (epoch(row.created_at) < since) break
-      if (row.author_kind === "agent") return [String(row.author_id)]
+      // A paused recent speaker is skipped and the 30m window keeps scanning for
+      // the first live partner instead of stopping at the paused one.
+      if (row.author_kind === "agent") {
+        const authorId = String(row.author_id)
+        if (!this.isEligibleRole(authorId, channelId, teamSlug)) continue
+        return [authorId]
+      }
       if (row.author_kind === "human" && row.author_id === message.author_id) {
-        const mentioned = roles.filter(role => matchesRoleMention(String(row.body ?? ""), role)).map(role => role.id)
+        const mentioned = roles
+          .filter(role => matchesRoleMention(String(row.body ?? ""), role))
+          .map(role => role.id)
+          .filter(roleId => this.isEligibleRole(roleId, channelId, teamSlug))
         if (mentioned.length) return mentioned
       }
     }
@@ -360,9 +479,22 @@ export class MessengerWatch {
     if (card.author_kind !== "agent" || !card.approval) return
     const status = card.approval.status
     if (status !== "approved" && status !== "rejected") return
-    if (!messengerRoles().some(role => role.id === card.author_id)) return
+    if (!this.activeRoles().some(role => role.id === card.author_id)) return
     const channelRow = this.store.db.prepare("SELECT team_slug FROM channels WHERE id = ?").get(card.channel_id) as { team_slug?: string | null } | undefined
     const teamSlug = typeof channelRow?.team_slug === "string" && channelRow.team_slug ? channelRow.team_slug : null
+    // A paused card author holds the outcome instead of waking: the decision is
+    // recorded, never lost, and never rerouted to another role.
+    if (this.roleDutyOf(card.author_id) !== "live") {
+      this.store.addEvent("paused_hold", {
+        message_id: card.id,
+        channel_id: card.channel_id,
+        team_slug: teamSlug,
+        target_id: card.author_id,
+        kind: "approval_decision",
+        status,
+      })
+      return
+    }
     if (!this.store.canAccess(card.channel_id, { id: card.author_id, kind: "agent" }, teamSlug)) return
     const code = [card.approval.plan_code, card.approval.step_code].filter(Boolean).join(" ")
     const outcome = status === "approved" ? "승인" : "거절"
@@ -408,6 +540,9 @@ export class MessengerWatch {
       WHERE w.stage != 'alert30' AND m.deleted_at IS NULL`).all()
     for (const message of rows) {
       const msgTeamSlug = typeof message.channel_team_slug === "string" && message.channel_team_slug ? message.channel_team_slug : null
+      // A paused watch target skips rewake10/alert30 but keeps its row, so the
+      // deadline resumes when the role returns to live duty.
+      if (this.roleDutyOf(String(message.target_id)) !== "live") continue
       if (!this.store.canAccess(message.channel_id, { id: message.target_id, kind: "agent" }, msgTeamSlug)) continue
       const age = this.now() - epoch(message.created_at)
       if (age >= 10 * 60_000 && message.stage === "none") {

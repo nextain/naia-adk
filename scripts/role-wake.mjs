@@ -90,6 +90,11 @@ export function loadRegistry(file) {
     const tools = role.tools ?? (role.tool ? [role.tool] : []);
     if (!Array.isArray(tools) || !tools.length || tools.some(tool => typeof tool !== 'string' || !ROLE_ID.test(tool))) fail(`role ${id}: tools must list at least one tool`);
     if (role.tool !== undefined && role.tool !== tools[0]) fail(`role ${id}: tool must equal tools[0]`);
+    // Single source of intended duty (2e4aa46e rv2b H1): "live" wakes, "paused"
+    // only holds. The key is optional (absent = live) and pausing never deletes
+    // the role body, so pause -> resume restores pane/tool/cwd/restart_cmd as-is.
+    const status = role.status ?? 'live';
+    if (status !== 'live' && status !== 'paused') fail(`role ${id}: status must be "live" or "paused"`);
     if (typeof role.wake_subdir !== 'string' || role.wake_subdir.includes('/') || role.wake_subdir.startsWith('.')) fail(`role ${id}: wake_subdir must be one folder name or ""`);
     const wakeDir = path.join(wakeRoot, role.wake_subdir);
     const paneId = role.find?.pane_id;
@@ -123,7 +128,7 @@ export function loadRegistry(file) {
     const activeMentions = role.active_mentions === undefined ? null : activeMentionPolicy(role.active_mentions);
     if (activeMentions && (!verifySubmission || !delivery?.priorityUserIds.length || !SNOWFLAKE.test(role.bot_id ?? ''))) fail(`role ${id}: active_mentions requires bot_id, priority_user_ids and verify_submission`);
     const routedWakeDir = wakeDir !== wakeRoot && routeIds.length > 1 && !extraBoxes.some(box => box.dir === wakeRoot) ? wakeRoot : null;
-    return { id, names: Array.isArray(role.names) && role.names.length ? role.names : [id], botId: role.bot_id ?? null, user: role.user ?? null, paneId, cwd: role.find.cwd ?? null, tools, wakeSubdir: role.wake_subdir, wakeDir, extraBoxes, dmChannels, dmUsers, wait, ledger, routeIds, routedWakeDir, verifySubmission, activeMentions };
+    return { id, names: Array.isArray(role.names) && role.names.length ? role.names : [id], botId: role.bot_id ?? null, user: role.user ?? null, paneId, cwd: role.find.cwd ?? null, tools, status, wakeSubdir: role.wake_subdir, wakeDir, extraBoxes, dmChannels, dmUsers, wait, ledger, routeIds, routedWakeDir, verifySubmission, activeMentions };
   });
   const paneBin = doc.pane?.bin;
   if (doc.pane?.kind !== 'herdr' || typeof paneBin !== 'string' || !path.isAbsolute(paneBin)) fail('pane must be {"kind":"herdr","bin":"/abs/path"}');
@@ -998,7 +1003,8 @@ function inspectViews(registry, { checkOpenCards = false, now } = {}) {
     }
     const expected = scoped ?? (DEDICATED_CARD_WATCH_VIEWS.has(view.kind) ? [] : byId.keys());
     for (const id of expected) {
-      if (byId.has(id) && !seen.has(id)) findings.push({ level: 'error', code: 'role-view-drift', role: id, detail: `${view.kind} ${view.path}: role is missing` });
+      // A paused role may legitimately be absent from live views: holding is not drift.
+      if (byId.has(id) && !seen.has(id) && byId.get(id).status !== 'paused') findings.push({ level: 'error', code: 'role-view-drift', role: id, detail: `${view.kind} ${view.path}: role is missing` });
     }
   }
   if (!checkOpenCards) return { findings };
@@ -1039,26 +1045,30 @@ export function inspect(registry, deps = defaultDeps(), options) {
   const add = (level, code, role, detail) => findings.push({ level, code, role, detail });
   if (registry.delivery && !(Number.isFinite(heartbeat) && now - heartbeat <= registry.delivery.heartbeatMaxAge * 1000)) add('error', 'delivery-stale', null, Number.isFinite(heartbeat) ? `last delivery run ${Math.round((now - heartbeat) / 1000)}s ago` : 'delivery has never run');
   const rows = registry.roles.map(role => {
+    // A paused role is intentionally down: session/wait/DM errors are skipped so
+    // pause -> resume never needs a config delete (2e4aa46e rv2b H1). Box and
+    // delivery-ledger findings still apply — retention runs for paused roles too.
+    const paused = role.status === 'paused';
     const row = { id: role.id, name: role.names[0], paneId: role.paneId, registeredTools: role.tools, alive: null, tool: null, wait: role.wait ? 'unknown' : 'none', box: 0, pending: null, oldestPendingMs: null, newestMs: null };
     let pids = [];
     try {
       const fg = deps.paneProcesses(registry.paneBin, role.paneId);
       Object.assign(row, detectTool(fg, known, processes));
       pids = fg.map(proc => proc.pid).filter(Number.isInteger);
-    } catch { add('error', 'pane-unreadable', role.id, `pane ${role.paneId} could not be read`); }
-    if (row.alive === false) add('error', 'session-down', role.id, `pane ${role.paneId} runs only a shell`);
-    if (row.alive && !role.tools.includes(row.tool)) add('error', 'tool-drift', role.id, `pane runs ${row.tool}, registry allows ${role.tools.join(', ')}`);
-    else if (row.alive && row.tool !== role.tools[0]) add('warn', 'tool-fallback', role.id, `pane runs ${row.tool}, first choice is ${role.tools[0]}`);
+    } catch { if (!paused) add('error', 'pane-unreadable', role.id, `pane ${role.paneId} could not be read`); }
+    if (row.alive === false && !paused) add('error', 'session-down', role.id, `pane ${role.paneId} runs only a shell`);
+    if (row.alive && !role.tools.includes(row.tool) && !paused) add('error', 'tool-drift', role.id, `pane runs ${row.tool}, registry allows ${role.tools.join(', ')}`);
+    else if (row.alive && row.tool !== role.tools[0] && !paused) add('warn', 'tool-fallback', role.id, `pane runs ${row.tool}, first choice is ${role.tools[0]}`);
     if (role.wait) {
       // A `nudge` wait script is one the role depends on (it may be the only reader
       // of the box, or the role's channel poller), so its stop is an error even
       // when delivery runs, and so is not being able to tell. `observe` is recorded only.
       const waitLevel = role.wait.mode === 'nudge' ? 'error' : 'warn';
-      if (!fs.existsSync(role.wait.script)) { row.wait = 'missing'; add('error', 'wait-script-missing', role.id, role.wait.script); }
-      else if (!processes) add(waitLevel, 'wait-unknown', role.id, 'process list could not be read');
-      else if (!pids.length) add(waitLevel, 'wait-unknown', role.id, `pane ${role.paneId} foreground pids could not be read`);
+      if (!fs.existsSync(role.wait.script)) { row.wait = 'missing'; if (!paused) add('error', 'wait-script-missing', role.id, role.wait.script); }
+      else if (!processes) { if (!paused) add(waitLevel, 'wait-unknown', role.id, 'process list could not be read'); }
+      else if (!pids.length) { if (!paused) add(waitLevel, 'wait-unknown', role.id, `pane ${role.paneId} foreground pids could not be read`); }
       else if (waitRunning(processes, role.wait.script, pids)) row.wait = 'running';
-      else { row.wait = 'down'; add(waitLevel, 'wait-down', role.id, `${role.wait.script} is not running under pane ${role.paneId}`); }
+      else { row.wait = 'down'; if (!paused) add(waitLevel, 'wait-down', role.id, `${role.wait.script} is not running under pane ${role.paneId}`); }
     }
     const { entries, errors } = boxEntries(role, deps);
     for (const detail of errors) add('error', 'box-unreadable', role.id, detail);
@@ -1089,11 +1099,12 @@ export function inspect(registry, deps = defaultDeps(), options) {
       const wanted = new Set(role.dmChannels);
       for (const user of role.dmUsers) {
         if (SNOWFLAKE.test(byUser[user]?.channel ?? '')) wanted.add(byUser[user].channel);
-        else add('error', 'dm-backup-stale', role.id, `DM room of user ${user} is not resolved${byUser[user]?.error ? `, last error ${String(byUser[user].error.status ?? 'unknown')}` : ''}`);
+        else if (!paused) add('error', 'dm-backup-stale', role.id, `DM room of user ${user} is not resolved${byUser[user]?.error ? `, last error ${String(byUser[user].error.status ?? 'unknown')}` : ''}`);
       }
       for (const channel of wanted) {
         const okAt = Date.parse(rooms[channel]?.okAt ?? '');
         if (Number.isFinite(okAt) && now - okAt <= registry.dmBackupMaxAge * 1000) continue;
+        if (paused) continue;
         const why = rooms[channel]?.error ? `, last error ${String(rooms[channel].error.status ?? 'unknown')}` : '';
         add('error', 'dm-backup-stale', role.id, Number.isFinite(okAt) ? `DM room ${channel} last caught up ${Math.round((now - okAt) / 60000)}m ago${why}` : `DM room ${channel} has never been caught up${why}`);
       }
@@ -1208,10 +1219,16 @@ export function main(argv = process.argv.slice(2), env = process.env, deps = def
     return report.findings.some(finding => finding.level === 'error') ? 1 : 0;
   }
   if (command === 'board') { out(boardSection(inspect(registry, deps))); return 0; }
+  if (command === 'status') {
+    const only = value('--role') ?? null;
+    const rows = registry.roles.filter(role => only === null || role.id === only).map(role => ({ role: role.id, status: role.status, tool: role.tools[0], tools: role.tools }));
+    if (only !== null && !rows.length) fail(`unknown role ${only}`);
+    print(rows); return 0;
+  }
   if (command === 'deliver') { const result = deliver(registry, deps, { only: value('--role') ?? null }); print(result); return Object.values(result.roles ?? {}).some(role => role.failed || role.error) ? 1 : 0; }
   if (command === 'sweep') { print(sweep(registry, deps, { apply: flag('--apply') })); return 0; }
   if (command === 'view') { print(legacyView(registry, value('--kind'))); return 0; }
-  out('usage: role-wake.mjs <validate|check|watch [--repair]|board|deliver [--role id]|sweep [--apply]|view --kind l4-roles|wake-routes> [--config file] [--json]\n');
+  out('usage: role-wake.mjs <validate|status [--role id]|check|watch [--repair]|board|deliver [--role id]|sweep [--apply]|view --kind l4-roles|wake-routes> [--config file] [--json]\n');
   return 2;
 }
 
