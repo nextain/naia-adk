@@ -506,11 +506,12 @@ describe('messenger wake and response watch', () => {
     const request = (s: ReturnType<typeof setup>, channel = 'req') =>
       s.post('메일 발송 승인 요청\n승인 코드: MAIL-DCFB5B', { id: 'alpha', kind: 'agent' }, undefined, channel)
 
-    it('(r) wakes the agent whose post a mention-free human reply answers, and keeps the channel owner', () => {
+    it('(r) wakes the agent whose post a mention-free human reply answers, without double-waking the owner (H4)', () => {
       withRoles((s, human) => {
         const agentPost = s.post('확인 부탁합니다', { id: 'alpha', kind: 'agent' }, undefined, 'req')
         const m = s.post('좋습니다', human, agentPost.id, 'req')
-        expect(roleNames(s, m.id)).toEqual(['alpha', 'minho'])
+        expect(roleNames(s, m.id)).toEqual(['alpha'])
+        expect(s.store.db.prepare('SELECT target_id FROM watch_state WHERE message_id=?').all(m.id)).toEqual([{ target_id: 'alpha' }])
       })
     })
     it('(r2) is unchanged when the reply target is a human post', () => {
@@ -534,20 +535,20 @@ describe('messenger wake and response watch', () => {
       withRoles((s, human) => {
         s.post('see PR-123', { id: 'alpha', kind: 'agent' }, undefined, 'req')
         const m = s.post('PR-12', human, undefined, 'req')
-        // Not a code match, but alpha is the agent luke was just talking to.
-        expect(roleNames(s, m.id)).toEqual(['alpha', 'minho'])
+        // Not a code match, but alpha is the agent luke was just talking to (owner not double-woken, H4).
+        expect(roleNames(s, m.id)).toEqual(['alpha'])
         s.post('see PR-12 here', { id: 'naia', kind: 'agent' }, undefined, 'req')
         const m2 = s.post('PR-12', human, undefined, 'req')
-        expect(roleNames(s, m2.id)).toEqual(['minho', 'naia'])
+        expect(roleNames(s, m2.id)).toEqual(['naia'])
       })
     })
-    it('(a) wakes the agent that wrote the code, and keeps the channel owner', () => {
+    it('(a) wakes the agent that wrote the code, without double-waking the owner (H4)', () => {
       withRoles((s, human) => {
         request(s)
         const m = s.post('MAIL-DCFB5B', human, undefined, 'req')
-        expect(roleNames(s, m.id)).toEqual(['alpha', 'minho'])
+        expect(roleNames(s, m.id)).toEqual(['alpha'])
         expect(s.store.db.prepare('SELECT target_id FROM watch_state WHERE message_id=? ORDER BY target_id').all(m.id))
-          .toEqual([{ target_id: 'alpha' }, { target_id: 'minho' }])
+          .toEqual([{ target_id: 'alpha' }])
       })
     })
     it('(a2) picks the most recent agent post carrying the code', () => {
@@ -555,17 +556,17 @@ describe('messenger wake and response watch', () => {
         request(s)
         s.post('승인 코드: MAIL-DCFB5B 다시', { id: 'naia', kind: 'agent' }, undefined, 'req')
         const m = s.post('  MAIL-DCFB5B \n', human, undefined, 'req')
-        expect(roleNames(s, m.id)).toEqual(['minho', 'naia'])
+        expect(roleNames(s, m.id)).toEqual(['naia'])
       })
     })
     it('(b) does not route a body that is not a bare code line', () => {
       withRoles((s, human) => {
         request(s)
-        // Not a code route; alpha still gets them as the agent luke was just talking to.
+        // Not a code route; alpha still gets them as the agent luke was just talking to (owner not double-woken, H4).
         const m = s.post('MAIL-DCFB5B 승인합니다', human, undefined, 'req')
-        expect(roleNames(s, m.id)).toEqual(['alpha', 'minho'])
+        expect(roleNames(s, m.id)).toEqual(['alpha'])
         const m2 = s.post('MAIL-FFFFFF', human, undefined, 'req')
-        expect(roleNames(s, m2.id)).toEqual(['alpha', 'minho'])
+        expect(roleNames(s, m2.id)).toEqual(['alpha'])
       })
     })
     it('(c) is unchanged when no agent wrote the code', () => {
@@ -594,13 +595,13 @@ describe('messenger wake and response watch', () => {
       })
     })
 
-    it('(t) sends a mention-free human post to the agent it was just talking to, and keeps the channel owner', () => {
+    it('(t) sends a mention-free human post to the agent it was just talking to, without double-waking the owner (H4)', () => {
       withRoles((s, human) => {
         s.post('메일 보낼까요?', { id: 'alpha', kind: 'agent' }, undefined, 'req')
         const m = s.post('아까 승인 눌렀는데', human, undefined, 'req')
-        expect(roleNames(s, m.id)).toEqual(['alpha', 'minho'])
+        expect(roleNames(s, m.id)).toEqual(['alpha'])
         const m2 = s.post('버그인가', human, undefined, 'req')
-        expect(roleNames(s, m2.id)).toEqual(['alpha', 'minho'])
+        expect(roleNames(s, m2.id)).toEqual(['alpha'])
       })
     })
     it('(t2) forgets the conversation after the window', () => {
@@ -615,7 +616,7 @@ describe('messenger wake and response watch', () => {
       withRoles((s, human) => {
         s.post('@alpha 메일 확인', human, undefined, 'req')
         const m = s.post('승인됨 떠 있잖아', human, undefined, 'req')
-        expect(roleNames(s, m.id)).toEqual(['alpha', 'minho'])
+        expect(roleNames(s, m.id)).toEqual(['alpha'])
       })
     })
     it('(t4) picks the newest agent post', () => {
@@ -623,7 +624,7 @@ describe('messenger wake and response watch', () => {
         s.post('첫 글', { id: 'alpha', kind: 'agent' }, undefined, 'req')
         s.post('다음 글', { id: 'naia', kind: 'agent' }, undefined, 'req')
         const m = s.post('확인', human, undefined, 'req')
-        expect(roleNames(s, m.id)).toEqual(['minho', 'naia'])
+        expect(roleNames(s, m.id)).toEqual(['naia'])
       })
     })
     it('(t5) keeps a thread and the top level apart', () => {

@@ -49,7 +49,8 @@
           "recovery_check_interval_sec": 60
         },
         "recovery": { "accept_any_of": ["<RECOVERY_SIGNAL>"] }
-      }
+      },
+      "role_preferences": { "<ROLE_1>": "<TIER3_CANDIDATE_1>" }
     },
     "4": {
       "purpose": "독립 검수",
@@ -63,6 +64,35 @@
           "argv": ["{cli}", "--model", "{model}"]
         }
       ]
+    }
+  },
+  "switch_config": {
+    "managed_roles": ["<ROLE_1>", "<ROLE_2>"],
+    "role_wake_file": "/<private>/role-wake.json",
+    "agent_roles_file": "/<private>/agent-roles.json",
+    "role_wake_script": "/<pinned>/scripts/role-wake.mjs",
+    "tier2_script": "/<private>/tier2.sh",
+    "prompt_check_script": "/<private>/role-prompt-check.py",
+    "activation_lock": "/<private>/activation.lock",
+    "backup_keep": 3
+  },
+  "switch_presets": {
+    "<PRESET_1>": {
+      "tier3_candidate_id": "<TIER3_CANDIDATE_1>",
+      "fallback_chain": ["<TIER3_CANDIDATE_1>", "<TIER3_FALLBACK_1>"],
+      "tool": "<CLI_1>",
+      "tools": ["<CLI_1>", "<CLI_2>"],
+      "priority": ["<CLI_1>", "<CLI_2>"],
+      "tier2": {
+        "analysis": "<TIER2_CANDIDATE_1>",
+        "review": "<TIER2_CANDIDATE_1>",
+        "review_fallback": ["<TIER2_CANDIDATE_2>"],
+        "implementation": "<TIER2_CANDIDATE_1>",
+        "design_clean_review": {
+          "default_candidate": "<TIER2_CANDIDATE_1>",
+          "critical_candidate": "<TIER2_CANDIDATE_3>"
+        }
+      }
     }
   }
 }

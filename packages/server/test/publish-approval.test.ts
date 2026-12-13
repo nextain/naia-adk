@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
@@ -24,6 +24,13 @@ const checkoutGit = new URL("../../../.git", import.meta.url).pathname
 const enclosingGit = [checkoutGit, path.join(os.tmpdir(), ".git")]
 
 describe("게시 승인 서버 통합", () => {
+  // Temp-dir leak guard: the suite must not leave NEW /tmp/publish-approval-* behind.
+  // (Pre-existing foreign dirs are snapshotted and ignored, so parallel runs stay green.)
+  const tmpPrefix = "publish-approval-"
+  const tmpSnapshot = () => new Set(fs.readdirSync(os.tmpdir()).filter(name => name.startsWith(tmpPrefix)))
+  let tmpBefore: Set<string>
+  beforeAll(() => { tmpBefore = tmpSnapshot() })
+  afterAll(() => { expect(tmpSnapshot().difference(tmpBefore)).toEqual(new Set()) })
   let directory: string, root: string, state: string, document: string
   let app: Awaited<ReturnType<typeof createServer>>
   let descriptor: PublishDescriptor
@@ -68,7 +75,7 @@ describe("게시 승인 서버 통합", () => {
     saveDescriptor()
     await boot()
   })
-  afterEach(async () => { vi.restoreAllMocks(); await app?.close(); vi.unstubAllEnvs() })
+  afterEach(async () => { vi.restoreAllMocks(); await app?.close(); vi.unstubAllEnvs(); if (directory) fs.rmSync(directory, { recursive: true, force: true }) })
   const requestReview = (key = "review-key", slug = descriptor.slug) => app.inject({ method: "POST", url: url("request-review", slug), headers: { ...headers, "idempotency-key": key }, payload: { saved_revision: hashBytes(fs.readFileSync(document)) } })
   const preview = async (review: any, slug = descriptor.slug) => {
     const response = await app.inject({ url: url(`preview?${new URLSearchParams({ review_id: review.review_id, revision_id: review.revision_id })}`, slug), headers })
