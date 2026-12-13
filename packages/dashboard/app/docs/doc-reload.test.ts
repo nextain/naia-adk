@@ -10,6 +10,7 @@ import {
   fetchDocFresh,
   isExpectedDocResponse,
   isNoteComposingState,
+  resolveNoteComposing,
   isVersionStale,
   resolveReloadGuard,
   shouldSkipPollTick,
@@ -182,6 +183,13 @@ describe("doc-reload 순수 도우미", () => {
       resolveReloadGuard({ isEditing: true, isPublishReviewOpen: false, isNoteComposing: true }),
       "block-editing",
     )
+  })
+
+  it("resolveNoteComposing: 닫힌 옆판의 낡은 작성 보고는 새로고침을 막지 않는다", () => {
+    assert.equal(resolveNoteComposing({ sidePanelOpen: true, notesPanelComposing: true, memoSheetQuote: null }), true)
+    assert.equal(resolveNoteComposing({ sidePanelOpen: false, notesPanelComposing: true, memoSheetQuote: null }), false)
+    assert.equal(resolveNoteComposing({ sidePanelOpen: false, notesPanelComposing: false, memoSheetQuote: "인용" }), true)
+    assert.equal(resolveNoteComposing({ sidePanelOpen: true, notesPanelComposing: false, memoSheetQuote: null }), false)
   })
 
   it("isNoteComposingState: 인용 열기만으로도 작성 중으로 본다", () => {
