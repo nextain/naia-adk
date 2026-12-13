@@ -31,9 +31,10 @@ async function axConfirms({ code, sinceIso, refs, approverId, expectedApproverId
 	const untilMs = until === Infinity ? Infinity : Number(until);
 	const prefix = `${baseUrl.replace(/\/+$/, "")}/api/portal/messenger`;
 	const headers = { authorization: `Bearer ${token}`, accept: "application/json" };
+	let lastHttpErr = null;
 	for (const r of Array.isArray(refs) ? refs : []) {
 		if (!r || r.code !== code || !r.channelId || !r.messageId) continue;
-		const key = `${r.channelId}/${r.messageId}`;
+		const key = `ax:${r.channelId}/${r.messageId}`;
 		let hit = messages?.get(key);
 		if (!hit) {
 			let before;
@@ -51,18 +52,12 @@ async function axConfirms({ code, sinceIso, refs, approverId, expectedApproverId
 				try {
 					res = await fetchImpl(`${prefix}/channels/${encodeURIComponent(r.channelId)}/messages?${qs}`, { headers, redirect: "error", signal: AbortSignal.timeout(10000) });
 				} catch { failed = true; break; }
-				if (!res?.ok) return { ok: false, why: `ax-http-${res?.status ?? "unknown"}` };
+				if (!res?.ok) { lastHttpErr = `ax-http-${res?.status ?? "unknown"}`; failed = true; break; }
 				let body;
 				try { body = await res.json(); }
 				catch { failed = true; break; }
 				const list = Array.isArray(body?.messages) ? body.messages : [];
-				found = list.find((m) =>
-					String(m?.id) === String(r.messageId) && !m?.deleted_at &&
-					m?.author_kind === "human" && String(m?.author_id) === String(approverId) &&
-					(m?.channel_id === undefined || String(m.channel_id) === String(r.channelId)) &&
-					Number(m?.created_at) >= since && Number(m?.created_at) <= untilMs &&
-					String(m?.body ?? "").trim() === code
-				) || null;
+				found = list.find((m) => String(m?.id) === String(r.messageId)) || null;
 				if (found) break;
 				if (list.length < AX_PAGE_LIMIT) break;
 				before = list[list.length - 1]?.id;
@@ -70,7 +65,17 @@ async function axConfirms({ code, sinceIso, refs, approverId, expectedApproverId
 			}
 			if (failed) continue;
 			if (found) {
-				hit = { id: found.id, postedAt: new Date(Number(found.created_at)).toISOString(), via: `ax:${r.channelId}/${r.messageId}`, who: found.author_id };
+				hit = {
+					id: found.id,
+					channel_id: found.channel_id,
+					body: found.body,
+					author_id: found.author_id,
+					author_kind: found.author_kind,
+					deleted_at: found.deleted_at,
+					created_at: found.created_at,
+					via: `ax:${r.channelId}/${r.messageId}`,
+					who: found.author_id,
+				};
 				messages?.set(key, hit);
 			} else {
 				continue;
@@ -78,12 +83,17 @@ async function axConfirms({ code, sinceIso, refs, approverId, expectedApproverId
 		}
 		if (!hit || String(hit.id) !== String(r.messageId)) continue;
 		if (hit.via !== `ax:${r.channelId}/${r.messageId}`) continue;
-		const posted = Date.parse(hit.postedAt);
-		if (!Number.isFinite(posted) || posted < since || posted >= (untilMs === Infinity ? Infinity : untilMs)) continue;
-		// Body exact-match was already verified against the fetched message.
-		return { ok: true, at: hit.postedAt, postedAt: hit.postedAt, via: hit.via, who: hit.who };
+		if (hit.channel_id !== undefined && String(hit.channel_id) !== String(r.channelId)) continue;
+		if (hit.deleted_at) continue;
+		if (hit.author_kind !== "human") continue;
+		if (String(hit.author_id) !== String(approverId)) continue;
+		if (String(hit.body ?? "").trim() !== code) continue;
+		const posted = Number(hit.created_at);
+		if (!Number.isFinite(posted) || posted < since || posted >= untilMs) continue;
+		const postedAt = new Date(posted).toISOString();
+		return { ok: true, at: postedAt, postedAt, via: hit.via, who: hit.who };
 	}
-	return { ok: false, why: "no-ax-confirmation" };
+	return { ok: false, why: lastHttpErr || "no-ax-confirmation" };
 }
 
 module.exports = {

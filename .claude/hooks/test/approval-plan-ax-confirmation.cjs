@@ -168,3 +168,99 @@ test("approver.axUserId falls back to .claude/deploy/config.json", async (t) => 
 	});
 	assert.equal(res.allow, true, res.reason || JSON.stringify(res.audit));
 });
+
+test("C-1 regression: reusing PLAN message ID for STEP in shared messages cache fails closed", async () => {
+	const messages = new Map();
+	const fetchImpl = async () => ({
+		ok: true,
+		json: async () => ({ messages: [msg("m-plan", { body: "PLAN-CODE-1" })] }),
+	});
+	const planRes = await axConfirms(baseArgs([{ code: "PLAN-CODE-1", channelId: CHANNEL, messageId: "m-plan" }], fetchImpl, { code: "PLAN-CODE-1", messages }));
+	assert.equal(planRes.ok, true);
+	assert.equal(messages.has(`ax:${CHANNEL}/m-plan`), true);
+	const stepRes = await axConfirms(baseArgs([{ code: "STEP-CODE-2", channelId: CHANNEL, messageId: "m-plan" }], fetchImpl, { code: "STEP-CODE-2", messages }));
+	assert.equal(stepRes.ok, false);
+	assert.equal(stepRes.why, "no-ax-confirmation");
+});
+
+test("C-1 regression: author_kind='agent' spoofing fails closed (fresh and cached)", async () => {
+	const messages = new Map();
+	const fetchImpl = async () => ({
+		ok: true,
+		json: async () => ({ messages: [msg("m-agent", { author_kind: "agent" })] }),
+	});
+	const r1 = await axConfirms(baseArgs([ref("m-agent")], fetchImpl, { messages }));
+	assert.equal(r1.ok, false);
+	assert.equal(r1.why, "no-ax-confirmation");
+	const r2 = await axConfirms(baseArgs([ref("m-agent")], fetchImpl, { messages }));
+	assert.equal(r2.ok, false);
+	assert.equal(r2.why, "no-ax-confirmation");
+});
+
+test("L-2 regression: HTTP 500 on ref #1 falls through to valid ref #2", async () => {
+	let calls = 0;
+	const fetchImpl = async (url) => {
+		calls++;
+		if (String(url).includes("/channels/c-bad/")) return { ok: false, status: 500, json: async () => ({}) };
+		return { ok: true, json: async () => ({ messages: [msg("m-good", { channel_id: "c-good" })] }) };
+	};
+	const refs = [
+		{ code: CODE, channelId: "c-bad", messageId: "m-bad" },
+		{ code: CODE, channelId: "c-good", messageId: "m-good" },
+	];
+	const r = await axConfirms(baseArgs(refs, fetchImpl));
+	assert.equal(r.ok, true);
+	assert.equal(r.via, "ax:c-good/m-good");
+	assert.equal(calls, 2);
+});
+
+test("L-1 regression: created_at === until boundary is rejected consistently", async () => {
+	const until = NOW + 1000;
+	const fetchImpl = async () => ({
+		ok: true,
+		json: async () => ({ messages: [msg("m-edge", { created_at: until })] }),
+	});
+	const r = await axConfirms(baseArgs([ref("m-edge")], fetchImpl, { until }));
+	assert.equal(r.ok, false);
+	assert.equal(r.why, "no-ax-confirmation");
+});
+
+test("M-1 regression: riskConfirmed with approvalVia=['discord','ax'] succeeds when one channel token is missing", async (t) => {
+	const { riskConfirmed } = require("../lib/deploy-plan-human-confirmation.js");
+	const { root } = makeWorkspace(t);
+	writeGateConfig(root, { approver: { discordUserId: "123456789012345678", axUserId: USER }, ax: { baseUrl: BASE } });
+	const gatesDir = path.join(root, ".agents", "progress", "sample-work", "gates");
+	fs.mkdirSync(gatesDir, { recursive: true });
+	const code = "RISK-CODE-1";
+	const createdAt = new Date(NOW - 30_000).toISOString();
+	const row = { code, createdAt };
+	const plan = { expiresAt: new Date(NOW + 3600_000).toISOString() };
+	const risk = { name: "high", spec: { approvalVia: ["discord", "ax"], approvalWindowMinutes: 15 } };
+
+	// Case A: Discord ref exists + Discord token missing, AX ref valid -> OK via AX
+	fs.writeFileSync(path.join(gatesDir, deployPlan.DISCORD_FILE), JSON.stringify({ approvals: [{ code, channelId: "111111111111111111", messageId: "222222222222222222" }] }));
+	fs.writeFileSync(path.join(gatesDir, deployPlan.AX_FILE), JSON.stringify({ approvals: [{ code, channelId: CHANNEL, messageId: "m-risk-1" }] }));
+	const axFetch = async () => ({ ok: true, json: async () => ({ messages: [msg("m-risk-1", { body: code, created_at: NOW })] }) });
+	const rA = await riskConfirmed(row, plan, {
+		repoRoot: root, gatesDir, discordToken: null, axBaseUrl: BASE, axToken: TOKEN, fetchImpl: axFetch, messages: new Map(),
+	}, risk, NOW);
+	assert.equal(rA.ok, true, JSON.stringify(rA));
+	assert.equal(rA.via, `ax:${CHANNEL}/m-risk-1`);
+
+	// Case B: Discord ref valid + AX ref exists + AX token missing -> OK via Discord
+	const discordFetch = async () => ({
+		ok: true,
+		json: async () => ({
+			id: "222222222222222222",
+			channel_id: "111111111111111111",
+			author: { id: "123456789012345678", bot: false },
+			content: code,
+			timestamp: new Date(NOW).toISOString(),
+		}),
+	});
+	const rB = await riskConfirmed(row, plan, {
+		repoRoot: root, gatesDir, discordToken: "disc-tok", axBaseUrl: BASE, axToken: null, fetchImpl: discordFetch, messages: new Map(),
+	}, risk, NOW);
+	assert.equal(rB.ok, true, JSON.stringify(rB));
+	assert.equal(rB.via, "discord:111111111111111111/222222222222222222");
+});

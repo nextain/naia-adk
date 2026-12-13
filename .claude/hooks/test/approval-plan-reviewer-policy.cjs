@@ -499,7 +499,7 @@ test("api_key_file 은 기록 정규형(canonical)에 들어가지 않는다", (
 	assert.equal(JSON.stringify(deployPlan.canonicalReviewModels(keyed)).includes("api_key_file"), false);
 });
 
-test("빈 출력 리뷰어는 다음 차례 후보로 넘어간다 (exit 0·빈 stdout)", (t) => {
+test("빈 출력 리뷰어는 폴백 재시도 없이 review_status=unreviewed 로 기록하고 exit 0 + 경고로 끝낸다 (DESIGN-v3 §6.2)", (t) => {
 	// 빈 출력 판별은 공유 함수로만 본다(판별식 문자열 중복 금지).
 	assert.equal(deployPlan.isEmptyReview(""), true);
 	assert.equal(deployPlan.isEmptyReview("   \n  "), true);
@@ -508,26 +508,24 @@ test("빈 출력 리뷰어는 다음 차례 후보로 넘어간다 (exit 0·빈 
 	const { root, tmp, stateDir } = makeWorkspace(t);
 	const { planFile, gatesDir } = createValidPlan(root);
 	assert.equal(spawnSync("git", ["init", "-q", root], { encoding: "utf8" }).status, 0);
-	// 첫 후보 argon(agy)이 exit 0·빈 stdout으로 끝나면 두 번째 후보 codex가 리뷰한다.
-	const { binDir, fakeHome } = writeFakeBins(tmp, { argonBody: "", argonStderr: "", argonStatus: 0 });
+	// 첫 후보 argon(agy)이 exit 0·빈 stdout으로 끝나면 두 번째 후보를 재시도하지 않고 unreviewed 로 기록한다.
+	const { binDir, fakeHome, marker } = writeFakeBins(tmp, { argonBody: "", argonStderr: "", argonStatus: 0, withMarker: true });
 	const run = spawnSync(process.execPath, [path.join(root, ".agents/scripts/approval-plan.mjs"), "review", planFile, "--author", "muse"], {
 		cwd: root, encoding: "utf8", timeout: 30000,
 		env: { ...process.env, HOME: fakeHome, PATH: `${binDir}${path.delimiter}${process.env.PATH}`, APPROVAL_PLAN_ARGON_BIN: path.join(binDir, "fake-agy"), APPROVAL_PLAN_CODEX_BIN: path.join(binDir, "fake-codex"), DEPLOY_APPROVAL_STATE_DIR: stateDir },
 	});
 	assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
-	assert.match(`${run.stdout}\n${run.stderr}`, /빈 출력으로 다음 차례 리뷰어로 넘어감/);
+	assert.equal(fs.existsSync(marker), false, "폴백 리뷰어를 재시도하면 안 됨 (0 fallback retries)");
+	assert.match(`${run.stdout}\n${run.stderr}`, /review_status=unreviewed/);
 	const record = JSON.parse(fs.readFileSync(path.join(gatesDir, deployPlan.REVIEW_FILE), "utf8"));
-	assert.equal(record.rotation, true);
+	assert.equal(record.review_status, "unreviewed");
 	assert.equal(record.skipped.length, 1);
 	assert.equal(record.skipped[0].id, "argon");
 	assert.equal(record.skipped[0].reason, "empty");
 	assert.equal(record.skipped[0].exit_code, 0);
 	assert.equal(record.skipped[0].stdout_sha256, sha256(""));
 	assert.match(record.skipped[0].stderr_sha256, /^[a-f0-9]{64}$/i);
-	assert.equal(record.reviewers.length, 1);
-	assert.equal(record.reviewers[0].id, "codex");
-	const planSha = sha256(fs.readFileSync(planFile));
-	assert.equal(deployPlan.reviewProblems(gatesDir, planSha, root).ok, true);
+	assert.equal(record.reviewers.length, 0);
 });
 
 test("차례 기록 검증: empty skipped 는 빈 출력 해시일 때만 받고 reason·limit 규칙을 지킨다", (t) => {

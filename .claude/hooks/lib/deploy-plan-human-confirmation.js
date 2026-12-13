@@ -164,13 +164,16 @@ async function riskConfirmed(row, plan, ctx, risk, now) {
 			const expectedApproverId = gateCfg?.approver?.discordUserId !== undefined ? gateCfg.approver.discordUserId : ctx.approverId;
 			const approverId = ctx.approverId !== undefined ? ctx.approverId : expectedApproverId;
 			const token = ctx.discordToken !== undefined ? ctx.discordToken : await loadDiscordToken(ctx.repoRoot);
-			if (typeof token !== "string" || !token) return { ok: false, why: "token-unavailable" };
-			why = "no-discord-confirmation";
-			for (const ref of list) {
-				const d = await discordConfirms({ code: row.code, sinceIso: row.createdAt, until, refs: [ref], approverId, expectedApproverId, token, fetchImpl: ctx.fetchImpl, messages: ctx.messages });
-				if (!d.ok) { why = d.why; continue; }
-				const postedAt = Date.parse(d.postedAt);
-				if (Number.isFinite(postedAt) && (!best || postedAt > best.postedMs)) best = { ...d, postedMs: postedAt };
+			if (typeof token !== "string" || !token) {
+				why = "token-unavailable";
+			} else {
+				why = "no-discord-confirmation";
+				for (const ref of list) {
+					const d = await discordConfirms({ code: row.code, sinceIso: row.createdAt, until, refs: [ref], approverId, expectedApproverId, token, fetchImpl: ctx.fetchImpl, messages: ctx.messages });
+					if (!d.ok) { why = d.why; continue; }
+					const postedAt = Date.parse(d.postedAt);
+					if (Number.isFinite(postedAt) && (!best || postedAt > best.postedMs)) best = { ...d, postedMs: postedAt };
+				}
 			}
 		}
 	}
@@ -178,20 +181,23 @@ async function riskConfirmed(row, plan, ctx, risk, now) {
 		const axRefs = readJson(path.join(ctx.gatesDir, AX_FILE));
 		const axList = Array.isArray(axRefs?.approvals) ? axRefs.approvals.filter((r) => r && r.code === row.code) : [];
 		if (axList.length === 0) {
-			if (!best) why = "no-ax-ref";
+			if (!best && (!via.includes("discord") || why === "no-discord-ref")) why = "no-ax-ref";
 		} else {
 			const { gateCfg: axGateCfg, fallback } = axSettings(ctx.repoRoot);
 			const expectedAxId = axGateCfg?.approver?.axUserId !== undefined ? axGateCfg.approver.axUserId : (fallback?.approver?.axUserId !== undefined ? fallback.approver.axUserId : ctx.axApproverId);
 			const axApproverId = ctx.axApproverId !== undefined ? ctx.axApproverId : expectedAxId;
 			const baseUrl = ctx.axBaseUrl !== undefined ? ctx.axBaseUrl : (axGateCfg?.ax?.baseUrl || process.env.AX_PORTAL_BASE_URL);
 			const axToken = resolveAxToken(ctx, axGateCfg);
-			if (typeof axToken !== "string" || !axToken) return { ok: false, why: "ax-token-unavailable" };
-			if (!best) why = "no-ax-confirmation";
-			for (const ref of axList) {
-				const a = await axConfirms({ code: row.code, sinceIso: row.createdAt, until, refs: [ref], approverId: axApproverId, expectedApproverId: expectedAxId, baseUrl, token: axToken, fetchImpl: ctx.fetchImpl, messages: ctx.messages });
-				if (!a.ok) { if (!best) why = a.why; continue; }
-				const postedAt = Date.parse(a.postedAt);
-				if (Number.isFinite(postedAt) && (!best || postedAt > best.postedMs)) best = { ...a, postedMs: postedAt };
+			if (typeof axToken !== "string" || !axToken) {
+				if (!best) why = "ax-token-unavailable";
+			} else {
+				if (!best) why = "no-ax-confirmation";
+				for (const ref of axList) {
+					const a = await axConfirms({ code: row.code, sinceIso: row.createdAt, until, refs: [ref], approverId: axApproverId, expectedApproverId: expectedAxId, baseUrl, token: axToken, fetchImpl: ctx.fetchImpl, messages: ctx.messages });
+					if (!a.ok) { if (!best) why = a.why; continue; }
+					const postedAt = Date.parse(a.postedAt);
+					if (Number.isFinite(postedAt) && (!best || postedAt > best.postedMs)) best = { ...a, postedMs: postedAt };
+				}
 			}
 		}
 	}

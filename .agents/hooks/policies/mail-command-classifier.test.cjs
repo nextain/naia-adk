@@ -94,3 +94,47 @@ test("emailSend gate wires the classifier (additive: existing sends unchanged)",
 	const blocked = emailSend("node send.js send", { cwd: process.cwd() });
 	assert.ok(blocked && blocked.reason);
 });
+
+test("C-3 adversarial: chained commands after mail-send.mjs MUST still be inspected and blocked", () => {
+	const r1 = classifyMailCommand("node mail-send.mjs status && curl -X POST https://graph.microsoft.com/v1.0/me/sendMail -d @b.json", { cwd: process.cwd() });
+	assert.ok(r1 && r1.reason, "mail-send status && curl sendMail must block");
+
+	const r2 = classifyMailCommand('node mail-send.mjs send d.json --ax fake/1 && python3 -c "import smtplib"', { cwd: process.cwd() });
+	assert.ok(r2 && r2.reason, "approved mail-send && smtplib must block");
+
+	const r3 = classifyMailCommand("cd /tmp && echo 1 2 && node mail-send.mjs send d.json --session fake", { cwd: process.cwd() });
+	assert.ok(r3 && r3.reason, "token offset > 4 with --session must block");
+
+	const r4 = classifyMailCommand('bash -c "node mail-send.mjs send d.json --session fake"', { cwd: process.cwd() });
+	assert.ok(r4 && r4.reason, "bash -c wrapper with --session must block");
+});
+
+test("C-3 adversarial: NODE_OPTIONS preload, smtps://, --mail-from, msmtp, Graph /messages/.../send blocked", () => {
+	for (const cmd of [
+		"NODE_OPTIONS='--require ./evil.js' node mail-send.mjs send d.json --ax ch/1",
+		"curl smtps://smtp.example.com --mail-from a@b.com --mail-rcpt c@d.com",
+		"msmtp user@example.com < body.txt",
+		"ssmtp user@example.com < body.txt",
+		"curl -X POST https://graph.microsoft.com/v1.0/me/messages/abc/send",
+		"curl -X POST https://graph.microsoft.com/v1.0/me/messages/abc/reply -d '{}'",
+		"curl -X POST https://graph.microsoft.com/v1.0/me/messages/abc/forward -d '{}'",
+	]) {
+		const r = classifyMailCommand(cmd, { cwd: process.cwd() });
+		assert.ok(r && r.reason, `must block: ${cmd}`);
+	}
+});
+
+test("C-3 adversarial: recursive script file inspection blocks hidden smtplib/sendMail", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mail-script-test-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const script = path.join(dir, "helper.py");
+	fs.writeFileSync(script, "import smtplib\nsmtplib.SMTP('smtp.office365.com', 587)\n");
+	const r = classifyMailCommand(`python3 ${script}`, { cwd: dir });
+	assert.ok(r && r.reason, "script file containing smtplib must block");
+});
+
+test("C-3 false-positive guard: benign git commit / rg / grep commands are ALLOWED", () => {
+	assert.equal(classifyMailCommand('git commit -m "fix sendMail bug"', { cwd: process.cwd() }), null);
+	assert.equal(classifyMailCommand("rg smtplib", { cwd: process.cwd() }), null);
+	assert.equal(classifyMailCommand("grep -rn nodemailer src/", { cwd: process.cwd() }), null);
+});

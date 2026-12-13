@@ -16,6 +16,7 @@
 const cp = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const guardModes = require("./core/guard-modes.cjs");
 
 const CODE_ROOT = path.resolve(__dirname, "..", "..");
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -913,11 +914,19 @@ function evaluateMuseEvent(museInput, opts = {}) {
 		? translated.payloads.map((p, idx) => (typeof p.tool_use_id === "string" && p.tool_use_id ? { ...p, tool_use_id: `${p.tool_use_id}#${idx}` } : p))
 		: translated.payloads;
 
+	// Harness 1a guard-modes integration: when config/tier-profile.json declares
+	// harness.guard_modes (or opts.respectGuardModes is set), skip disabled guards
+	// in-process with zero child spawns.
+	const gmRoot = firstNonEmpty(museInput?.cwd, opts?.adkRoot) || process.cwd();
+	const gmLoaded = guardModes.loadGuardModes(gmRoot, opts.env || process.env);
+	const applyGuardModes = gmLoaded.source === "tier-profile" || opts.respectGuardModes === true;
+
 	for (let payloadIndex = 0; payloadIndex < payloads.length; payloadIndex += 1) {
 		const payload = payloads[payloadIndex];
 		for (const entry of entries) {
 			if (payloadIndex > 0 && SESSION_ONCE_HOOKS.has(path.basename(entry.path))) continue;
 			if (entry.matcher && !entry.matcher.test(String(payload?.tool_name || ""))) continue;
+			if (applyGuardModes && eventName === "PreToolUse" && !guardModes.shouldRunHook(entry.path, gmLoaded.modes)) continue;
 
 			const elapsedMs = Date.now() - startedAt;
 			const remainingMs = effectiveDeadlineMs - elapsedMs;
@@ -931,6 +940,11 @@ function evaluateMuseEvent(museInput, opts = {}) {
 			const childTimeoutMs = Math.max(1, Math.min(baseTimeoutMs, usableRemainingMs > 0 ? usableRemainingMs : 1));
 			const res = runSingleHook(entry, payload, museInput, { ...opts, event: eventName, timeoutMs: childTimeoutMs });
 			if (res.action !== "allow") {
+				if (eventName === "PreToolUse") {
+					const guard = guardModes.guardForHook(entry.path) || path.basename(entry.path);
+					const reason = res.output?.hookSpecificOutput?.permissionDecisionReason || res.output?.reason || "";
+					guardModes.emitBlockTelemetry({ guard, tool: payload?.tool_name || "unknown", reason: String(reason).slice(0, 500) }, opts.env || process.env);
+				}
 				return res.output;
 			}
 			if (res.additionalContext) contexts.push(res.additionalContext);

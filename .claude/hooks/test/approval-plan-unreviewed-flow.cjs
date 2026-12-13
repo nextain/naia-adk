@@ -173,3 +173,8 @@ test("(c2) unreviewed + wrong AX approval code -> DENIED", async (t) => {
 	const res = await evaluateAx(root, step1Cmd, sessionId, stateDir, transcriptPath, mockAxFetch({ "m-plan": "PLAN-DIFFERENT", "m-step": "STEP-DIFFERENT" }, seen));
 	assert.equal(res.allow, false);
 });
+
+test("M-3: approval-plan-reviewer.cjs has no os.homedir() personal fallback", () => {
+	const src = fs.readFileSync(path.resolve(__dirname, "../../../.agents/scripts/approval-plan-reviewer.cjs"), "utf8");
+	assert.equal(src.includes("os.homedir("), false, "personal os.homedir() fallback must be removed");
+});

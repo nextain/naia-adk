@@ -117,3 +117,45 @@ test("non-JSON stdin is denied with strict shape and exit 0", (t) => {
 	assert.equal(out.decision, "deny");
 	strictShape(out);
 });
+
+test("H-3: subdirectory cwd resolves projectRoot via findProjectRoot to load repo config/tier-profile.json", (t) => {
+	const { geminiConfig, repo, env } = setup(t);
+	const sub = path.join(repo, "packages", "app");
+	fs.mkdirSync(sub, { recursive: true });
+	fs.mkdirSync(path.join(repo, "config"), { recursive: true });
+	// Disable git-push-guard explicitly at repo root; subdirectory cwd must discover it!
+	fs.writeFileSync(path.join(repo, "config", "tier-profile.json"), JSON.stringify({
+		harness: { guard_modes: { "git-push-guard": false } },
+	}));
+	const out = run({ tool: "run_command", cwd: sub, tool_input: { CommandLine: "git push --force origin main" } }, { geminiConfig, env });
+	assert.equal(out.decision, "allow", "subdirectory cwd must load repo-root tier-profile.json");
+});
+
+test("H-3: catastrophicDelete and guard-runpod-create are enforced", (t) => {
+	const { geminiConfig, repo, env } = setup(t);
+	const rmRoot = run({ tool: "run_command", cwd: repo, tool_input: { CommandLine: "rm -rf /" } }, { geminiConfig, env });
+	assert.equal(rmRoot.decision, "deny");
+	strictShape(rmRoot);
+
+	const runpod = run({ tool: "run_command", cwd: repo, tool_input: { CommandLine: "runpodctl pod create --name gpu1" } }, { geminiConfig, env });
+	assert.equal(runpod.decision, "deny");
+	assert.match(runpod.reason, /RunPod/i);
+	strictShape(runpod);
+});
+
+test("H-3: manage_task (send_input) and notebook_execution (Code) are enforced", (t) => {
+	const { geminiConfig, repo, env } = setup(t);
+	const taskBad = run({ tool: "manage_task", cwd: repo, tool_input: { Action: "send_input", TaskId: "t1", Input: "git push --force origin main" } }, { geminiConfig, env });
+	assert.equal(taskBad.decision, "deny");
+	strictShape(taskBad);
+
+	const taskList = run({ tool: "manage_task", cwd: repo, tool_input: { Action: "list" } }, { geminiConfig, env });
+	assert.equal(taskList.decision, "allow");
+
+	const nbBad = run({ tool: "notebook_execution", cwd: repo, tool_input: { Code: "import smtplib\nsmtplib.SMTP('smtp.example.com', 587)" } }, { geminiConfig, env });
+	assert.equal(nbBad.decision, "deny");
+	strictShape(nbBad);
+
+	const nbOk = run({ tool: "notebook_execution", cwd: repo, tool_input: { Code: "print(1 + 1)" } }, { geminiConfig, env });
+	assert.equal(nbOk.decision, "allow");
+});
