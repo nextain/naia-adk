@@ -22,6 +22,15 @@
   "hooks": {
     "PreToolUse": [
       {
+        "matcher": "Edit|MultiEdit|Write|Bash|Read|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/ctx-inject.js\""
+          }
+        ]
+      },
+      {
         "matcher": "Bash|shell_command|Edit|MultiEdit|Write|NotebookEdit|apply_patch",
         "hooks": [
           {
@@ -221,10 +230,6 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/sync-entry-points.js\""
-          },
-          {
-            "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/cascade-check.js\""
           },
           {
             "type": "command",

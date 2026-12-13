@@ -684,7 +684,7 @@ test("[Blocker 5 — User Layer] templates/muse-user-profile/settings.json match
 
 test("[Blocker 5 — Repo Layer] .muse/hooks.json matches .claude/settings.json across PreToolUse and all lifecycle events", (t) => {
 	// Explicit exception map: `{ "<Event>:<script>": "<documented reason>" }`.
-	// Empty because Muse 1.4.20 supports all 7 events in `.claude/settings.json` (including PostToolUse cascade-check.js).
+	// Empty because Muse 1.4.20 supports all 7 events in `.claude/settings.json` (PostToolUse cascade-check.js retired in P5 Commit 3; ctx-inject.js wired symmetrically in PreToolUse).
 	const REPO_LAYER_EXCEPTIONS = {};
 
 	const claudeRepo = JSON.parse(fs.readFileSync(path.join(root, ".claude/settings.json"), "utf8"));

@@ -185,7 +185,7 @@ session_resolution:
 retired_hooks:
   cascade_check:
     file: ".claude/hooks/cascade-check.js"
-    status: "RETIRED — advisory PostToolUse spawn; no longer authoritative. Unwire from .claude/settings.json and .muse/hooks.json in P5 Commit 3; stub stays on disk for e2e/pi-runtime references."
+    status: "RETIRED — advisory PostToolUse spawn; no longer authoritative. Unwired from .claude/settings.json and .muse/hooks.json in P5 Commit 3; stub stays on disk for e2e/pi-runtime references."
     detail: "Cascade guidance lives in agents-rules.json cascadeRules; dated audit verdicts in docs/archive/2026-03-20-harness-hook-audit.md."
 
 # ─── Design / Proposal Review Questions (G-AB01) ──────────────
