@@ -122,6 +122,18 @@ test("R10: sweep-orphans --dry-run makes zero writes; --apply backs up atomicall
         checked_at: null,
         note: "",
       },
+      // 8. in_progress card (even old/overdue) -> KEEP_ACTIVE shield
+      {
+        id: "in-progress-card",
+        title: "Actively executing in_progress task",
+        from: { channel: "ch-1", msg_id: "self-inprog", quote: "PLAN-000" },
+        due: OLD_10D,
+        created_at: OLD_10D,
+        status: "in_progress",
+        worker: null,
+        checked_at: null,
+        note: "",
+      },
     ],
   };
 
@@ -145,6 +157,13 @@ test("R10: sweep-orphans --dry-run makes zero writes; --apply backs up atomicall
   assert.equal(dryRes.backups.length, 0);
   assert.equal(dryRes.reportPath, null);
   assert.equal(dryRes.changed.length, 4);
+  const dryInProgAction = dryRes.actions.find((a) => a.id === "in-progress-card");
+  assert.deepEqual(dryInProgAction, {
+    role: "dev",
+    id: "in-progress-card",
+    classification: "KEEP_ACTIVE",
+    reason: "in_progress",
+  });
   assert.equal(await readFile(file, "utf8"), rawBefore, "dry-run must make zero writes");
 
   // --apply -> writes atomic backup + report, applies exact transitions
@@ -168,4 +187,9 @@ test("R10: sweep-orphans --dry-run makes zero writes; --apply backs up atomicall
   assert.equal(byId["stale-auto"].status, "dropped");
   assert.equal(byId["stale-human"].status, "interrupted");
   assert.equal(byId["stale-human"].interrupted_reason, "stale-overdue");
+  assert.equal(byId["in-progress-card"].status, "in_progress");
+  assert.deepEqual(
+    applyRes.actions.find((a) => a.id === "in-progress-card"),
+    { role: "dev", id: "in-progress-card", classification: "KEEP_ACTIVE", reason: "in_progress" },
+  );
 });

@@ -41,7 +41,7 @@ export function parseDoneFileExit(raw) {
   const text = String(raw ?? "").trim();
   if (!text) return null;
   if (/^-?\d+$/.test(text)) return Number(text);
-  const kv = /(?:^|[\s,])(?:exit|exit_code)\s*=\s*(-?\d+)\b/i.exec(text);
+  const kv = /(?:^|[\s,])(?:exit|exit_code)\s*(?:=\s*|\s+)(-?\d+)\b/i.exec(text);
   if (kv) return Number(kv[1]);
   try {
     const parsed = JSON.parse(text);

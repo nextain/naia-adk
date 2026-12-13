@@ -177,10 +177,39 @@ test("R9: recovery hook fails open on corrupt JSON with compact warning and reje
         checked_at: "2026-12-13T05:30:00.000Z",
         note: "",
       },
+      {
+        id: "open-card",
+        title: "Open card without lease",
+        from: { channel: "ch-1", msg_id: "m-2", quote: "" },
+        due: "2026-12-13T09:00:00.000Z",
+        created_at: "2026-12-13T05:00:00.000Z",
+        status: "open",
+        worker: null,
+        checked_at: null,
+        note: "",
+      },
     ],
   });
   await assert.rejects(
     () => ledgerMain(["lease", "done-card", "--root", root, "--role", "dev", "--session", "s1"]),
     /ERR_TERMINAL_CARD_MONOTONIC/,
+  );
+
+  // Missing or blank --session rejected for lease and heartbeat
+  await assert.rejects(
+    () => ledgerMain(["lease", "open-card", "--root", root, "--role", "dev"]),
+    /lease requires --session/,
+  );
+  await assert.rejects(
+    () => ledgerMain(["lease", "open-card", "--root", root, "--role", "dev", "--session", "   "]),
+    /lease requires --session/,
+  );
+  await assert.rejects(
+    () => ledgerMain(["heartbeat", "open-card", "--root", root, "--role", "dev"]),
+    /heartbeat requires --session/,
+  );
+  await assert.rejects(
+    () => ledgerMain(["heartbeat", "open-card", "--root", root, "--role", "dev", "--session", "   "]),
+    /heartbeat requires --session/,
   );
 });

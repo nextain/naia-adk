@@ -390,7 +390,7 @@ export function validateLedger(ledger, role) {
       if (!validWorkerItem(item, role)) throw new Error("Invalid ledger item");
     } else if (
       (item.kind !== undefined && item.kind !== "task") ||
-      !["waiting", "open", "waiting_human", "escalated_human", "interrupted", "review_pending", "done", "dropped"].includes(item.status) ||
+      !["waiting", "open", "in_progress", "waiting_human", "escalated_human", "interrupted", "review_pending", "done", "dropped"].includes(item.status) ||
       (item.schedule_type !== undefined && !["once", "ongoing", "recurring", "undecided"].includes(item.schedule_type)) ||
       (item.schedule_scope !== undefined && !["personal", "agent", "group"].includes(item.schedule_scope)) ||
       (item.next_run_at !== undefined && item.next_run_at !== null && !validDate(item.next_run_at)) ||

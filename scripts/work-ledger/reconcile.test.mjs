@@ -119,24 +119,45 @@ test("R3: active worker protection leaves open card untouched when unit active o
   assert.equal(ledger.items[1].status, "open");
 });
 
-test("R4: timeout exit 124 (plain, kv, JSON) transitions open -> interrupted (worker-timeout)", async (t) => {
+test("R4: done_file exit parsing (plain, kv, space-separated, JSON) handles timeout, nonzero, and clean exit", async (t) => {
   const root = await makeTempLedger(t, "dev", [
     baseCard("t1"),
     baseCard("t2"),
     baseCard("t3"),
+    baseCard("t4"),
+    baseCard("t5"),
+    baseCard("t6"),
+    baseCard("t7"),
   ]);
   await writeFile(path.join(root, ".agents/work/runs/t1.done"), "124\n");
   await writeFile(path.join(root, ".agents/work/runs/t2.done"), "exit=124\n");
   await writeFile(path.join(root, ".agents/work/runs/t3.done"), JSON.stringify({ exit: 124 }));
+  await writeFile(path.join(root, ".agents/work/runs/t4.done"), "exit 124\n");
+  await writeFile(path.join(root, ".agents/work/runs/t5.done"), "exit 1\n");
+  await writeFile(path.join(root, ".agents/work/runs/t6.done"), "exit 0\n");
+  await mkdir(path.join(root, ".agents/work/runs/t6"), { recursive: true });
+  await writeFile(path.join(root, ".agents/work/runs/t6/RESULT.md"), "# RESULT\nCompleted via space-form exit.\n");
+  await writeFile(path.join(root, ".agents/work/runs/t7.done"), "exit 90 killed\n");
 
   const res = await reconcileRoleCards({ root, role: "dev", now: NOW });
-  assert.equal(res.changed.length, 3);
+  assert.equal(res.changed.length, 7);
   const ledger = await readLedger(root, "dev");
-  for (const card of ledger.items) {
-    assert.equal(card.status, "interrupted");
-    assert.equal(card.interrupted_reason, "worker-timeout");
-    assert.equal(card.interrupted_exit, 124);
+  const byId = Object.fromEntries(ledger.items.map((c) => [c.id, c]));
+
+  for (const id of ["t1", "t2", "t3", "t4"]) {
+    assert.equal(byId[id].status, "interrupted");
+    assert.equal(byId[id].interrupted_reason, "worker-timeout");
+    assert.equal(byId[id].interrupted_exit, 124);
   }
+  assert.equal(byId["t5"].status, "interrupted");
+  assert.equal(byId["t5"].interrupted_reason, "worker-exit-nonzero");
+  assert.equal(byId["t5"].interrupted_exit, 1);
+
+  assert.equal(byId["t6"].status, "done");
+
+  assert.equal(byId["t7"].status, "interrupted");
+  assert.equal(byId["t7"].interrupted_reason, "worker-exit-nonzero");
+  assert.equal(byId["t7"].interrupted_exit, 90);
 });
 
 test("R5: clean completion (exit 0) handles non-gated -> done, review-gated -> review_pending, missing/unmarked -> interrupted", async (t) => {
