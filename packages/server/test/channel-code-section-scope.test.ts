@@ -71,6 +71,20 @@ describe("Channel approval section-scoped extraction (no-accumulate)", () => {
     expect(parsed.history).toHaveLength(0)
   })
 
+  it("fenced-only approval-looking line never leaks via INLINE fallback", () => {
+    const fencedOnly = parseChannelCodeApprovals([
+      agent("m1", "예시입니다:\n```\n4. 승인 코드: MAIL-111111\n```"),
+    ])
+    expect(fencedOnly.pending).toHaveLength(0)
+    expect(fencedOnly.history).toHaveLength(0)
+
+    const tildeOnly = parseChannelCodeApprovals([
+      agent("m1", "예시입니다:\n~~~\n4. 승인 코드: MAIL-111111\n~~~"),
+    ])
+    expect(tildeOnly.pending).toHaveLength(0)
+    expect(tildeOnly.history).toHaveLength(0)
+  })
+
   it("fenced header never leaks and last explicit section wins (rv #2)", () => {
     const fenced = parseChannelCodeApprovals([
       agent("m1", "```\n4. 승인 코드: MAIL-111111\n```\n4. 승인 코드: MAIL-333333"),
