@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "id": "git-and-pr",
+  "scope": "on_demand",
+  "pri": 85,
+  "enf": "hook:.claude/hooks/destructive-git-guard.js",
+  "tags": ["git", "pr", "safety"],
+  "hint": "Destructive git confirmation, push/PR scope, history rewrites",
+  "when": {
+    "paths": [".git/**", ".gitmodules", "CONTRIBUTING.md"],
+    "tools": ["Bash"],
+    "cmds": ["^git\\s+(reset|clean|restore|checkout|push)(\\s|$)"],
+    "kw": ["git reset", "git clean", "force push", "history rewrite", "pull request", "merge conflict"]
+  },
+  "r": [
+    "Ask explicit confirmation before git checkout --, reset --hard, or clean -f; state exactly what will be deleted.",
+    "Never force-push or rewrite shared history without an approved reason, a recovery path, and owner sign-off.",
+    "Keep PRs minimal and scoped: one topic per PR, tests and docs updated in the same commit.",
+    "Resolve merge conflicts by understanding both sides; never commit conflict markers or unrelated files.",
+    "Prefer inspection commands (status, diff --stat, log) before any mutating git operation."
+  ],
+  "refs": [".claude/hooks/destructive-git-guard.js", "CONTRIBUTING.md"]
+}

@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "id": "session-authority",
+  "scope": "on_demand",
+  "pri": 90,
+  "enf": "hook:.claude/hooks/session-contract-gate.js",
+  "tags": ["session", "contract", "authority"],
+  "hint": "Session bindings, UNBOUND vs BOUND authority, recovery mode",
+  "when": {
+    "paths": [".agents/session-contracts/**", ".agents/context/session-contract-recovery.yaml", ".claude/no-harness", ".codex/no-harness"],
+    "tools": ["Bash"],
+    "kw": ["session contract", "session_bindings", "UNBOUND", "BOUND", "recovery mode", "no-harness"]
+  },
+  "r": [
+    "Treat UNBOUND sessions as reversible-local only: reads, reversible edits, tests, builds, non-destructive git.",
+    "Require a BOUND contract for governance files, shared entrypoints, deletion, destructive/remote ops, and external effects.",
+    "When BOUND, match every non-read-only shell command exactly against a digest-covered allowed_shell_commands entry.",
+    "Never infer a binding from a parent workspace, child project, or the only unfinished work unit.",
+    "Honor .claude/no-harness markers as local recovery escape hatches; bypass contract mutation checks there.",
+    "Progress or Markdown session_id fields never grant authority; registry, digest, bindings, and contract must agree."
+  ],
+  "refs": [".agents/session-contracts/README.md", ".agents/context/session-contract-recovery.yaml"]
+}

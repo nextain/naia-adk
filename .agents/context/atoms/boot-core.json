@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "id": "boot-core",
+  "scope": "always",
+  "pri": 100,
+  "enf": "none",
+  "tags": ["boot", "core"],
+  "hint": "Always-loaded non-hook invariants and dynamic context pull guide",
+  "when": {},
+  "r": [
+    "Nested projects own their rules: read projects/<name>/AGENTS.md before acting inside a subproject.",
+    "Apply minimal-change + completeness: finish approved edge cases and tests without adding unrequested scope.",
+    "Ask only for irreversible deletion, force push, external posts, prod writes, payments/costly cloud ops, or material scope choices.",
+    "Read files >20KB in slices, diffs with --stat first; delegate broad exploration/multi-file edits to fresh subagents.",
+    "Use /read-doc for .hwp/.hwpx/.pdf/.docx/.xlsx/.pptx files and /webapp-testing for local web UI verification.",
+    "Context atoms load automatically via hooks; pull any atom manually with `node scripts/ctx-load.mjs list|get <id>|match`."
+  ],
+  "refs": ["scripts/ctx-load.mjs", ".agents/context/context-budget.json"]
+}

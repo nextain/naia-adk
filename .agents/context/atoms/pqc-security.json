@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "id": "pqc-security",
+  "scope": "on_demand",
+  "pri": 85,
+  "enf": "none",
+  "tags": ["security", "pqc", "crypto"],
+  "hint": "PQC hybrids, AEAD, key rotation; auth/crypto paths only",
+  "when": {
+    "paths": ["**/*auth*", "**/*crypt*", "**/*tls*", "**/*key*", "**/*secret*", "**/*sign*"],
+    "tools": [],
+    "kw": ["auth", "crypto", "TLS", "key exchange", "ML-KEM", "ML-DSA", "X25519", "AES-256-GCM", "PQC", "encrypt", "signing", "HNDL"]
+  },
+  "r": [
+    "Prefer X25519+ML-KEM hybrid key exchange; evaluate ML-DSA for new internal signatures.",
+    "Use AES-256-GCM AEAD with key rotation for at-rest and HNDL data.",
+    "Forbid custom crypto, hardcoded algorithms, and silent downgrades; include alg/version fields for agility.",
+    "Verify actual library support before recommending an algorithm; report key-exchange vs signature PQC separately.",
+    "Never expose secrets, keys, or tokens; log crypto exceptions with reason, scope, and migration trigger."
+  ],
+  "refs": ["docs/guides/pqc-security-policy.md"]
+}

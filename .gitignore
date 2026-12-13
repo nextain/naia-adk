@@ -65,8 +65,7 @@ desktop.ini
 .mypy_cache/
 .pytest_cache/
 
-# ctx index (auto-rebuilt by hook, never committed)
-.agents/context/.ctx-index.json
+# ctx index (deterministic build artifact, committed; rebuild via `node scripts/ctx-load.mjs build`)
 
 # Deterministic local hook queues and scratch receipts
 .agents/work/

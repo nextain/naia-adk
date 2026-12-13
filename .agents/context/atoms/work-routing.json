@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "id": "work-routing",
+  "scope": "on_demand",
+  "pri": 65,
+  "enf": "none",
+  "tags": ["workflow", "routing", "planning"],
+  "hint": "Issue-driven routing, subagent delegation, index-first reads",
+  "when": {
+    "paths": [".agents/workflows/**", ".agents/requirements/**", "projects/**"],
+    "tools": [],
+    "tasks": ["plan", "route", "triage"],
+    "kw": ["workflow", "issue-driven", "subagent", "worktree", "ledger", "triage", "development-cycle"]
+  },
+  "r": [
+    "Route feature-level work through issue-driven development; use the lightweight cycle for typos and config values.",
+    "Read the project index first, then load only the on-demand section the task needs; never bulk-load context.",
+    "Delegate broad searches, reviews, and multi-file edits to subagents returning a summary; coordinate at root.",
+    "Track one work unit per branch with its own worktree and ledger entry; keep target ownership non-overlapping.",
+    "Confirm material scope choices explicitly; proceed without repeated confirmation on explicit bounded requests."
+  ],
+  "refs": [".agents/context/ai-work-index.yaml", ".agents/context/project-index.yaml", "docs/guides/development-method.md"]
+}

@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "id": "drift-and-files",
+  "scope": "on_demand",
+  "pri": 80,
+  "enf": "hook:.claude/hooks/artifact-drift-guard.js",
+  "tags": ["drift", "artifacts", "files"],
+  "hint": "Artifact drift, no variant copies, commit-first binaries",
+  "when": {
+    "paths": ["*.exe", "*.msi", "*.dmg", "*.apk", "*.nva", "*.vrm", "dist/**", "build/**", "out/**"],
+    "tools": ["Edit", "Write", "Bash"],
+    "kw": ["artifact drift", "generated artifact", "variant copy", "_v2", "_final", "commit first"]
+  },
+  "r": [
+    "Never generate binaries or artifacts from uncommitted or out-of-repo scripts; commit shared code and open a PR first.",
+    "Never create variant or copy code files (*_v2, *_copy, *_backup, *_fixed, *_final); edit the original instead.",
+    "Keep test files and migrations as the only exceptions to the no-variant-copy rule.",
+    "Route generated outputs to ignored scratch dirs; only reviewed sources produce tracked artifacts.",
+    "Cite the drift-guard hook and guide when refusing an artifact-generating request."
+  ],
+  "refs": [".claude/hooks/artifact-drift-guard.js", "docs/guides/drift-guard.md", ".agents/context/drift-guard.json"]
+}

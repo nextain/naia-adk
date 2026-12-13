@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "id": "external-comms",
+  "scope": "on_demand",
+  "pri": 80,
+  "enf": "hook:.claude/hooks/pr-guard.js",
+  "tags": ["external", "comms", "pr"],
+  "hint": "External posts need approval; PR scope and checks first",
+  "when": {
+    "paths": [".github/**", "docs/guides/external-writing.md"],
+    "tools": ["Bash"],
+    "cmds": ["^gh\\s+(pr|issue|release)(\\s|$)"],
+    "kw": ["external post", "publish", "announce", "discord", "SNS", "press", "pull request"]
+  },
+  "r": [
+    "Treat external posts, publishes, and announcements as explicit-approval actions; ask first with exact content and audience.",
+    "Open PRs only from reviewed, tested, in-scope commits; keep CI green before requesting review.",
+    "Never disclose internal paths, host names, private repos, credentials, or customer data in public text.",
+    "Separate internal drafts from public wording; run external writing through the external-writing guide.",
+    "Defer to the pr-guard boundary for protected branches and release-gate checks."
+  ],
+  "refs": [".claude/hooks/pr-guard.js", "docs/guides/external-writing.md"]
+}

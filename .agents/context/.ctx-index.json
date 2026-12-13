@@ -1,0 +1,446 @@
+{
+  "atoms": [
+    {
+      "bytes": 804,
+      "enf": "none",
+      "hint": "Always-loaded non-hook invariants and dynamic context pull guide",
+      "id": "boot-core",
+      "pri": 100,
+      "scope": "always",
+      "tags": [
+        "boot",
+        "core"
+      ],
+      "when": {},
+      "wire": "{\"id\":\"boot-core\",\"enf\":\"none\",\"r\":[\"Nested projects own their rules: read projects/<name>/AGENTS.md before acting inside a subproject.\",\"Apply minimal-change + completeness: finish approved edge cases and tests without adding unrequested scope.\",\"Ask only for irreversible deletion, force push, external posts, prod writes, payments/costly cloud ops, or material scope choices.\",\"Read files >20KB in slices, diffs with --stat first; delegate broad exploration/multi-file edits to fresh subagents.\",\"Use /read-doc for .hwp/.hwpx/.pdf/.docx/.xlsx/.pptx files and /webapp-testing for local web UI verification.\",\"Context atoms load automatically via hooks; pull any atom manually with `node scripts/ctx-load.mjs list|get <id>|match`.\"],\"refs\":[\"scripts/ctx-load.mjs\",\".agents/context/context-budget.json\"]}"
+    },
+    {
+      "bytes": 1252,
+      "enf": "ci:scripts/ctx-load.mjs",
+      "hint": "Placement, atomization, anti-overfit, verify for context edits",
+      "id": "ctx-authoring",
+      "pri": 90,
+      "scope": "on_demand",
+      "tags": [
+        "context",
+        "governance",
+        "oss-boundary",
+        "authoring"
+      ],
+      "when": {
+        "kw": [
+          "context atom",
+          "agents-rules",
+          "context-budget",
+          "skills-index",
+          "AGENTS.md",
+          "SKILL.md"
+        ],
+        "paths": [
+          ".agents/context/**",
+          ".agents/skills/**",
+          "AGENTS.md",
+          "CLAUDE.md",
+          "GEMINI.md",
+          "FORK.md"
+        ],
+        "tools": [
+          "Edit",
+          "Write"
+        ]
+      },
+      "wire": "{\"id\":\"ctx-authoring\",\"enf\":\"ci:scripts/ctx-load.mjs\",\"r\":[\"Placement: naia-adk holds fork-agnostic SW engineering rules; fork specifics go to FORK.md/atoms.fork/; runtime quirks to host kit.\",\"OSS hygiene: zero company/host/person/SNS data or Hangul outside when.kw[] and terminology; never leak internal paths or memory IDs.\",\"Format: compact JSON in .agents/context/atoms/<id>.json; 1 topic/atom, <=1500B target (2048B cap), imperative English r[] <=160 chars.\",\"Boot budget: never add non-essential rules to scope=always; any boot addition must remove equal bytes.\",\"Anti-overfit: encode durable principles for a defect class, never single-incident bans; promote lessons after >=2 independent occurrences.\",\"If enforced by hook or CI, set enf and keep a 1-line boundary; move history/rationale to docs/archive/ and cite via refs[].\",\"Cascade: edit SoT in .agents/ only (CLAUDE.md/GEMINI.md stay @AGENTS.md); run `node scripts/ctx-load.mjs build` and `validate --check-index`.\",\"Verify before commit: check-context-budget.mjs, check-oss-boundary.mjs, check-skills-index.mjs, and sync-entry-points.js --check.\"],\"refs\":[\".agents/context/context-budget.json\",\"scripts/ctx-load.mjs\",\"scripts/check-context-budget.mjs\",\"scripts/check-oss-boundary.mjs\"]}"
+    },
+    {
+      "bytes": 636,
+      "enf": "none",
+      "hint": "Verify-before-delete, recovery paths, no ambiguous removal",
+      "id": "dead-code-safety",
+      "pri": 75,
+      "scope": "on_demand",
+      "tags": [
+        "deletion",
+        "safety",
+        "cleanup"
+      ],
+      "when": {
+        "kw": [
+          "dead code",
+          "unused",
+          "delete file",
+          "remove dependency",
+          "cleanup",
+          "deprecate"
+        ],
+        "paths": [
+          "**/*.js",
+          "**/*.mjs",
+          "**/*.cjs",
+          "**/*.ts",
+          "**/*.py"
+        ],
+        "tools": [
+          "Bash",
+          "Edit",
+          "Write"
+        ]
+      },
+      "wire": "{\"id\":\"dead-code-safety\",\"enf\":\"none\",\"r\":[\"Understand the exact deletion target and its impact before any material or irreversible removal.\",\"Preserve a recovery path where practical: commit, stash, or back up before deleting.\",\"Get user confirmation for ambiguous, out-of-scope, or unrecoverable deletions; state what will be lost.\",\"Let agent-owned temporary artifacts and user-requested bounded recoverable deletions proceed after exact-target verification.\",\"Check references and callers before removing shared code; update tests and docs in the same change.\"],\"refs\":[\".agents/context/agents-rules-detail.json\",\"CONTRIBUTING.md\"]}"
+    },
+    {
+      "bytes": 727,
+      "enf": "hook:.claude/hooks/design-doc-guard.js",
+      "hint": "Design doc scope, doc size splits, review depth",
+      "id": "design-and-docs",
+      "pri": 75,
+      "scope": "on_demand",
+      "tags": [
+        "design",
+        "docs",
+        "process"
+      ],
+      "when": {
+        "kw": [
+          "design doc",
+          "RFC",
+          "design review",
+          "doc-size",
+          "FREEZE",
+          "IMPL-NOTE"
+        ],
+        "paths": [
+          "docs/design/**",
+          "docs/**",
+          "specs/**",
+          "design/**",
+          "*.md"
+        ],
+        "tools": [
+          "Edit",
+          "Write"
+        ]
+      },
+      "wire": "{\"id\":\"design-and-docs\",\"enf\":\"hook:.claude/hooks/design-doc-guard.js\",\"r\":[\"Scope planning reviews to architecture, API, security, state, schema, and preservation; defer line detail to [IMPL-NOTE].\",\"Simplify first: remove scope before adding mechanism; cap review findings at 2-3 (max 5) and FREEZE at 0 CRITICAL.\",\"Split oversized documents into focused pages per the doc-size guide instead of growing a single file.\",\"Record decisions with reason and scope; move history and rationale to docs/archive/ and cite via refs.\",\"Surface the design-guard reason to the user before editing guarded design paths.\"],\"refs\":[\".claude/hooks/design-doc-guard.js\",\"docs/guides/doc-size-refactor.md\",\"docs/guides/design-review-depth.md\"]}"
+    },
+    {
+      "bytes": 696,
+      "enf": "hook:.claude/hooks/artifact-drift-guard.js",
+      "hint": "Artifact drift, no variant copies, commit-first binaries",
+      "id": "drift-and-files",
+      "pri": 80,
+      "scope": "on_demand",
+      "tags": [
+        "drift",
+        "artifacts",
+        "files"
+      ],
+      "when": {
+        "kw": [
+          "artifact drift",
+          "generated artifact",
+          "variant copy",
+          "_v2",
+          "_final",
+          "commit first"
+        ],
+        "paths": [
+          "*.exe",
+          "*.msi",
+          "*.dmg",
+          "*.apk",
+          "*.nva",
+          "*.vrm",
+          "dist/**",
+          "build/**",
+          "out/**"
+        ],
+        "tools": [
+          "Edit",
+          "Write",
+          "Bash"
+        ]
+      },
+      "wire": "{\"id\":\"drift-and-files\",\"enf\":\"hook:.claude/hooks/artifact-drift-guard.js\",\"r\":[\"Never generate binaries or artifacts from uncommitted or out-of-repo scripts; commit shared code and open a PR first.\",\"Never create variant or copy code files (*_v2, *_copy, *_backup, *_fixed, *_final); edit the original instead.\",\"Keep test files and migrations as the only exceptions to the no-variant-copy rule.\",\"Route generated outputs to ignored scratch dirs; only reviewed sources produce tracked artifacts.\",\"Cite the drift-guard hook and guide when refusing an artifact-generating request.\"],\"refs\":[\".claude/hooks/artifact-drift-guard.js\",\"docs/guides/drift-guard.md\",\".agents/context/drift-guard.json\"]}"
+    },
+    {
+      "bytes": 654,
+      "enf": "hook:.claude/hooks/pr-guard.js",
+      "hint": "External posts need approval; PR scope and checks first",
+      "id": "external-comms",
+      "pri": 80,
+      "scope": "on_demand",
+      "tags": [
+        "external",
+        "comms",
+        "pr"
+      ],
+      "when": {
+        "cmds": [
+          "^gh\\s+(pr|issue|release)(\\s|$)"
+        ],
+        "kw": [
+          "external post",
+          "publish",
+          "announce",
+          "discord",
+          "SNS",
+          "press",
+          "pull request"
+        ],
+        "paths": [
+          ".github/**",
+          "docs/guides/external-writing.md"
+        ],
+        "tools": [
+          "Bash"
+        ]
+      },
+      "wire": "{\"id\":\"external-comms\",\"enf\":\"hook:.claude/hooks/pr-guard.js\",\"r\":[\"Treat external posts, publishes, and announcements as explicit-approval actions; ask first with exact content and audience.\",\"Open PRs only from reviewed, tested, in-scope commits; keep CI green before requesting review.\",\"Never disclose internal paths, host names, private repos, credentials, or customer data in public text.\",\"Separate internal drafts from public wording; run external writing through the external-writing guide.\",\"Defer to the pr-guard boundary for protected branches and release-gate checks.\"],\"refs\":[\".claude/hooks/pr-guard.js\",\"docs/guides/external-writing.md\"]}"
+    },
+    {
+      "bytes": 658,
+      "enf": "hook:.claude/hooks/destructive-git-guard.js",
+      "hint": "Destructive git confirmation, push/PR scope, history rewrites",
+      "id": "git-and-pr",
+      "pri": 85,
+      "scope": "on_demand",
+      "tags": [
+        "git",
+        "pr",
+        "safety"
+      ],
+      "when": {
+        "cmds": [
+          "^git\\s+(reset|clean|restore|checkout|push)(\\s|$)"
+        ],
+        "kw": [
+          "git reset",
+          "git clean",
+          "force push",
+          "history rewrite",
+          "pull request",
+          "merge conflict"
+        ],
+        "paths": [
+          ".git/**",
+          ".gitmodules",
+          "CONTRIBUTING.md"
+        ],
+        "tools": [
+          "Bash"
+        ]
+      },
+      "wire": "{\"id\":\"git-and-pr\",\"enf\":\"hook:.claude/hooks/destructive-git-guard.js\",\"r\":[\"Ask explicit confirmation before git checkout --, reset --hard, or clean -f; state exactly what will be deleted.\",\"Never force-push or rewrite shared history without an approved reason, a recovery path, and owner sign-off.\",\"Keep PRs minimal and scoped: one topic per PR, tests and docs updated in the same commit.\",\"Resolve merge conflicts by understanding both sides; never commit conflict markers or unrelated files.\",\"Prefer inspection commands (status, diff --stat, log) before any mutating git operation.\"],\"refs\":[\".claude/hooks/destructive-git-guard.js\",\"CONTRIBUTING.md\"]}"
+    },
+    {
+      "bytes": 573,
+      "enf": "none",
+      "hint": "PQC hybrids, AEAD, key rotation; auth/crypto paths only",
+      "id": "pqc-security",
+      "pri": 85,
+      "scope": "on_demand",
+      "tags": [
+        "security",
+        "pqc",
+        "crypto"
+      ],
+      "when": {
+        "kw": [
+          "auth",
+          "crypto",
+          "TLS",
+          "key exchange",
+          "ML-KEM",
+          "ML-DSA",
+          "X25519",
+          "AES-256-GCM",
+          "PQC",
+          "encrypt",
+          "signing",
+          "HNDL"
+        ],
+        "paths": [
+          "**/*auth*",
+          "**/*crypt*",
+          "**/*tls*",
+          "**/*key*",
+          "**/*secret*",
+          "**/*sign*"
+        ],
+        "tools": []
+      },
+      "wire": "{\"id\":\"pqc-security\",\"enf\":\"none\",\"r\":[\"Prefer X25519+ML-KEM hybrid key exchange; evaluate ML-DSA for new internal signatures.\",\"Use AES-256-GCM AEAD with key rotation for at-rest and HNDL data.\",\"Forbid custom crypto, hardcoded algorithms, and silent downgrades; include alg/version fields for agility.\",\"Verify actual library support before recommending an algorithm; report key-exchange vs signature PQC separately.\",\"Never expose secrets, keys, or tokens; log crypto exceptions with reason, scope, and migration trigger.\"],\"refs\":[\"docs/guides/pqc-security-policy.md\"]}"
+    },
+    {
+      "bytes": 623,
+      "enf": "none",
+      "hint": "Evidence-first review, blast radius, lessons promotion",
+      "id": "review-and-audit",
+      "pri": 80,
+      "scope": "on_demand",
+      "tags": [
+        "review",
+        "audit",
+        "evidence"
+      ],
+      "when": {
+        "kw": [
+          "code review",
+          "audit",
+          "blast radius",
+          "evidence-first",
+          "interrogate",
+          "CRITICAL",
+          "HIGH"
+        ],
+        "paths": [
+          "docs/guides/evidence-first-review.md",
+          "**/CHANGELOG.md"
+        ],
+        "tasks": [
+          "review"
+        ],
+        "tools": []
+      },
+      "wire": "{\"id\":\"review-and-audit\",\"enf\":\"none\",\"r\":[\"Report only defects proven by real execution: failing test, repro script, or command output.\",\"Omit unexecuted speculation and style nitpicks; verify 1-2 outside-the-diff boundary assumptions by execution.\",\"Run post-implementation adversarial audits to CLOSED/PARTIAL/OPEN until OPEN is zero with green CI.\",\"Promote a repeated reminder to lint, metadata, or a gate script after two independent occurrences.\",\"State blast radius for every finding: affected callers, data, and rollback path.\"],\"refs\":[\"docs/guides/evidence-first-review.md\",\"docs/guides/design-review-depth.md\"]}"
+    },
+    {
+      "bytes": 857,
+      "enf": "hook:.claude/hooks/session-contract-gate.js",
+      "hint": "Session bindings, UNBOUND vs BOUND authority, recovery mode",
+      "id": "session-authority",
+      "pri": 90,
+      "scope": "on_demand",
+      "tags": [
+        "session",
+        "contract",
+        "authority"
+      ],
+      "when": {
+        "kw": [
+          "session contract",
+          "session_bindings",
+          "UNBOUND",
+          "BOUND",
+          "recovery mode",
+          "no-harness"
+        ],
+        "paths": [
+          ".agents/session-contracts/**",
+          ".agents/context/session-contract-recovery.yaml",
+          ".claude/no-harness",
+          ".codex/no-harness"
+        ],
+        "tools": [
+          "Bash"
+        ]
+      },
+      "wire": "{\"id\":\"session-authority\",\"enf\":\"hook:.claude/hooks/session-contract-gate.js\",\"r\":[\"Treat UNBOUND sessions as reversible-local only: reads, reversible edits, tests, builds, non-destructive git.\",\"Require a BOUND contract for governance files, shared entrypoints, deletion, destructive/remote ops, and external effects.\",\"When BOUND, match every non-read-only shell command exactly against a digest-covered allowed_shell_commands entry.\",\"Never infer a binding from a parent workspace, child project, or the only unfinished work unit.\",\"Honor .claude/no-harness markers as local recovery escape hatches; bypass contract mutation checks there.\",\"Progress or Markdown session_id fields never grant authority; registry, digest, bindings, and contract must agree.\"],\"refs\":[\".agents/session-contracts/README.md\",\".agents/context/session-contract-recovery.yaml\"]}"
+    },
+    {
+      "bytes": 584,
+      "enf": "none",
+      "hint": "UC/FE/UCT/FT and L1-L3 senses; coin no new near-synonyms",
+      "id": "terminology",
+      "pri": 60,
+      "scope": "on_demand",
+      "tags": [
+        "terminology",
+        "glossary"
+      ],
+      "when": {
+        "kw": [
+          "UC",
+          "FE",
+          "UCT",
+          "FT",
+          "L1",
+          "L2",
+          "L3",
+          "terminology",
+          "glossary",
+          "neologism"
+        ],
+        "paths": [
+          ".agents/context/terminology.yaml",
+          "docs/guides/*.md"
+        ],
+        "tools": []
+      },
+      "wire": "{\"id\":\"terminology\",\"enf\":\"none\",\"r\":[\"Use UC/FE/UCT/FT only in their glossary senses; state the axis when more than one sense could apply.\",\"Use L1-L3 only for the documented ladder (independent, conditional, governed); never invent parallel ladders.\",\"Coin no new near-synonym for an existing term; extend the glossary entry instead of forking language.\",\"Quote the glossary definition on first use in shared documents; link the terminology file.\",\"Challenge any prompt that redefines a locked term without updating the glossary first.\"],\"refs\":[\".agents/context/terminology.yaml\"]}"
+    },
+    {
+      "bytes": 901,
+      "enf": "none",
+      "hint": "Risk-based test design across negative, boundary, fault, contract axes",
+      "id": "test-design",
+      "pri": 80,
+      "scope": "on_demand",
+      "tags": [
+        "testing",
+        "review",
+        "quality"
+      ],
+      "when": {
+        "kw": [
+          "unit test",
+          "integration test",
+          "e2e",
+          "test design",
+          "regression",
+          "edge case",
+          "TDD"
+        ],
+        "paths": [
+          "**/*.test.*",
+          "**/*.spec.*",
+          "tests/**",
+          "**/test/**",
+          "**/__tests__/**"
+        ],
+        "tasks": [
+          "test",
+          "review"
+        ]
+      },
+      "wire": "{\"id\":\"test-design\",\"enf\":\"none\",\"r\":[\"Rank risks by impact x likelihood; test top risks without rigid boilerplate and state what is intentionally untested.\",\"Negative axis: test invalid input, denied/traversal paths, missing/corrupt files, malformed JSON/schema.\",\"Boundary/scale axis: test 0/1/max limits, N vs N+1 byte/token caps, empty/large collections, truncation.\",\"Non-default state axis: test pre-existing/stale cache, dirty worktree, non-default env/flags.\",\"Fault/idempotency axis: verify retries produce identical state, concurrent writes stay atomic, failures obey fail-open/fail-closed.\",\"Live contract axis: test real CLI/hook wire envelopes and exit codes; every deny rule needs >=1 realistic allow case.\",\"Hygiene: RED before GREEN; reject tautological assertions or divergent mocks; review test logic for 2 consecutive clean passes.\"],\"refs\":[\"docs/guides/evidence-first-review.md\"]}"
+    },
+    {
+      "bytes": 721,
+      "enf": "none",
+      "hint": "Issue-driven routing, subagent delegation, index-first reads",
+      "id": "work-routing",
+      "pri": 65,
+      "scope": "on_demand",
+      "tags": [
+        "workflow",
+        "routing",
+        "planning"
+      ],
+      "when": {
+        "kw": [
+          "workflow",
+          "issue-driven",
+          "subagent",
+          "worktree",
+          "ledger",
+          "triage",
+          "development-cycle"
+        ],
+        "paths": [
+          ".agents/workflows/**",
+          ".agents/requirements/**",
+          "projects/**"
+        ],
+        "tasks": [
+          "plan",
+          "route",
+          "triage"
+        ],
+        "tools": []
+      },
+      "wire": "{\"id\":\"work-routing\",\"enf\":\"none\",\"r\":[\"Route feature-level work through issue-driven development; use the lightweight cycle for typos and config values.\",\"Read the project index first, then load only the on-demand section the task needs; never bulk-load context.\",\"Delegate broad searches, reviews, and multi-file edits to subagents returning a summary; coordinate at root.\",\"Track one work unit per branch with its own worktree and ledger entry; keep target ownership non-overlapping.\",\"Confirm material scope choices explicitly; proceed without repeated confirmation on explicit bounded requests.\"],\"refs\":[\".agents/context/ai-work-index.yaml\",\".agents/context/project-index.yaml\",\"docs/guides/development-method.md\"]}"
+    }
+  ],
+  "v": 1
+}

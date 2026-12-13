@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "id": "dead-code-safety",
+  "scope": "on_demand",
+  "pri": 75,
+  "enf": "none",
+  "tags": ["deletion", "safety", "cleanup"],
+  "hint": "Verify-before-delete, recovery paths, no ambiguous removal",
+  "when": {
+    "paths": ["**/*.js", "**/*.mjs", "**/*.cjs", "**/*.ts", "**/*.py"],
+    "tools": ["Bash", "Edit", "Write"],
+    "kw": ["dead code", "unused", "delete file", "remove dependency", "cleanup", "deprecate"]
+  },
+  "r": [
+    "Understand the exact deletion target and its impact before any material or irreversible removal.",
+    "Preserve a recovery path where practical: commit, stash, or back up before deleting.",
+    "Get user confirmation for ambiguous, out-of-scope, or unrecoverable deletions; state what will be lost.",
+    "Let agent-owned temporary artifacts and user-requested bounded recoverable deletions proceed after exact-target verification.",
+    "Check references and callers before removing shared code; update tests and docs in the same change."
+  ],
+  "refs": [".agents/context/agents-rules-detail.json", "CONTRIBUTING.md"]
+}
