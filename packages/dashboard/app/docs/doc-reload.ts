@@ -2,7 +2,7 @@
 // 이 모듈은 DOM 을 건드리지 않는다. page.tsx·DocsView.tsx 가 가져다 쓴다.
 
 import { docHashFromResponse } from "./doc-hash"
-import { getDict } from "../i18n/index.ts"
+import { formatMessage, getDict } from "../i18n/index.ts"
 import type { Locale } from "../i18n/types.ts"
 
 // 60초 판 감시 간격
@@ -90,7 +90,14 @@ export async function fetchDocFresh(params: {
   if (res.status === 403) {
     return { ok: false, status: 403, forbidden: true, error: dict["docs.forbidden"] }
   }
-  if (!res.ok || !isExpectedDocResponse(res)) {
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      error: formatMessage(dict["docs.docNotFound"], { status: res.status }),
+    }
+  }
+  if (!isExpectedDocResponse(res)) {
     return {
       ok: false,
       status: res.status,
