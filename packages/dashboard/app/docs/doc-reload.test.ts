@@ -89,6 +89,17 @@ describe("doc-reload 순수 도우미", () => {
     assert.notEqual(before, "<html>login</html>")
   })
 
+  it("fetchDocFresh: 404·500·503 은 찾을 수 없음으로 알리고 로그인 만료로 보지 않는다", async () => {
+    for (const status of [404, 500, 503]) {
+      const fetchFn = async () => fakeRes({ status, headers: { "content-type": "text/markdown" } })
+      const res = await fetchDocFresh({ source: "adk", path: "g.md", fetchFn, locale: "ko" })
+      assert.equal(res.ok, false)
+      assert.equal(res.status, status)
+      assert.equal((res as { unauthorized?: boolean }).unauthorized, undefined)
+      assert.match((res as { error?: string }).error ?? "", new RegExp(String(status)))
+    }
+  })
+
   it("fetchDocFresh: 판 머리글 없으면 본문을 버리고 실패로 알린다", async () => {
     const fetchFn = async () => fakeRes({ headers: {}, body: "# 새 판\n" })
     const res = await fetchDocFresh({ source: "adk", path: "g.md", fetchFn, locale: "en" })
