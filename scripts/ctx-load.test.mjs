@@ -278,9 +278,10 @@ describe("ctx-load: matching, caps, dedup (T1, T4-T7, T12)", () => {
     );
   });
 
-  it("five Bash atoms collapse to <=2 atoms and <=3000B with ranked overflow in more[] (T4)", () => {
+  it("five matched atoms collapse to <=2 atoms and <=3000B with ranked overflow in more[] (T4)", () => {
     const sid = sessionId(4);
-    const first = ctxCore.matchAtoms({ repoRoot, tool: "Bash", sessionId: sid, env: freshEnv() });
+    const prompt = "session contract force push variant copy pull request dead code";
+    const first = ctxCore.matchAtoms({ repoRoot, prompt, sessionId: sid, env: freshEnv() });
     assert.ok(first.text.startsWith("[adk-ctx]"), "expected a wire envelope");
     assert.ok(first.atoms.length <= 2, `expected <=2 atoms, got ${first.atoms.length}`);
     assert.ok(first.bytes <= 3000, `expected <=3000B, got ${first.bytes}`);
@@ -291,16 +292,102 @@ describe("ctx-load: matching, caps, dedup (T1, T4-T7, T12)", () => {
     );
     assert.deepEqual(first.more, ["drift-and-files", "external-comms", "dead-code-safety"]);
     // Overflow ids stay unmarked: the next call in the same session emits them.
-    const second = ctxCore.matchAtoms({ repoRoot, tool: "Bash", sessionId: sid, env: freshEnv() });
+    const second = ctxCore.matchAtoms({ repoRoot, prompt, sessionId: sid, env: freshEnv() });
     assert.deepEqual(
       second.atoms.map((x) => x.id),
       ["drift-and-files", "external-comms"],
     );
-    const third = ctxCore.matchAtoms({ repoRoot, tool: "Bash", sessionId: sid, env: freshEnv() });
+    const third = ctxCore.matchAtoms({ repoRoot, prompt, sessionId: sid, env: freshEnv() });
     assert.deepEqual(
       third.atoms.map((x) => x.id),
       ["dead-code-safety"],
     );
+  });
+
+  it("path/cmd-scoped atoms do not false-fire on generic Edit/Write/Bash tools", () => {
+    // (a) Editing .agents/context/atoms/foo.json triggers ctx-authoring only.
+    const ctxEdit = ctxCore.matchAtoms({
+      repoRoot,
+      tool: "Edit",
+      path: ".agents/context/atoms/foo.json",
+      noDedup: true,
+      env: freshEnv(),
+    });
+    assert.deepEqual(
+      ctxEdit.atoms.map((x) => x.id),
+      ["ctx-authoring"],
+      "editing an atom file must trigger ctx-authoring",
+    );
+
+    // (b) Editing src/app.ts must NOT trigger ctx-authoring.
+    const tsEdit = ctxCore.matchAtoms({
+      repoRoot,
+      tool: "Edit",
+      path: "src/app.ts",
+      noDedup: true,
+      env: freshEnv(),
+    });
+    assert.ok(
+      !tsEdit.atoms.some((x) => x.id === "ctx-authoring"),
+      "editing src/app.ts must not trigger ctx-authoring",
+    );
+
+    // (c) Running benign ls or git status must NOT trigger session-authority / git-and-pr;
+    // running git push MUST trigger git-and-pr.
+    for (const benign of ["ls", "git status"]) {
+      const res = ctxCore.matchAtoms({
+        repoRoot,
+        tool: "Bash",
+        cmd: benign,
+        noDedup: true,
+        env: freshEnv(),
+      });
+      assert.ok(
+        !res.atoms.some((x) => x.id === "session-authority" || x.id === "git-and-pr"),
+        `benign '${benign}' must not trigger session-authority or git-and-pr`,
+      );
+    }
+    const pushRes = ctxCore.matchAtoms({
+      repoRoot,
+      tool: "Bash",
+      cmd: "git push origin feat/x",
+      noDedup: true,
+      env: freshEnv(),
+    });
+    assert.ok(
+      pushRes.atoms.some((x) => x.id === "git-and-pr"),
+      "git push must trigger git-and-pr",
+    );
+
+    // (d) Conjunction gate in ctx-core: an atom declaring both paths and tools
+    // never fires on tool alone; a purely tool-scoped atom still fires on tool.
+    const root = makeScratchRoot();
+    try {
+      writeAtom(root, { ...baseAtom("path-and-tool", 80), when: { paths: ["special/**"], tools: ["Edit"] } });
+      writeAtom(root, { ...baseAtom("tool-only", 70), when: { tools: ["WebFetch"] } });
+      ctxCore.buildIndex(root);
+      const unrelated = ctxCore.matchAtoms({
+        repoRoot: root,
+        tool: "Edit",
+        path: "other/file.ts",
+        noDedup: true,
+        env: freshEnv(),
+      });
+      assert.deepEqual(unrelated.atoms, [], "path+tool atom must not fire on unrelated path");
+      const toolOnly = ctxCore.matchAtoms({
+        repoRoot: root,
+        tool: "WebFetch",
+        noDedup: true,
+        env: freshEnv(),
+      });
+      assert.deepEqual(
+        toolOnly.atoms.map((x) => x.id),
+        ["tool-only"],
+        "tool-only atom must still fire on matching tool",
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("same trigger five times injects once per session (T5)", () => {
@@ -462,11 +549,11 @@ describe("ctx-load: merged-rules snapshot (T13)", () => {
 });
 
 describe("ctx-load: latency + CLI (T11)", () => {
-  it("matchAtoms p95 stays well under 30ms in-process (T11)", () => {
+  it("matchAtoms p95 stays well under 30ms in-process across 1,000 calls (T11)", () => {
     const samples = [];
-    for (let i = 0; i < 200; i += 1) {
+    for (let i = 0; i < 1000; i += 1) {
       const start = process.hrtime.bigint();
-      ctxCore.matchAtoms({ repoRoot, tool: "Bash", noDedup: true, env: freshEnv() });
+      ctxCore.matchAtoms({ repoRoot, tool: "Bash", cmd: "git push", noDedup: true, env: freshEnv() });
       samples.push(Number(process.hrtime.bigint() - start) / 1e6);
     }
     samples.sort((a, b) => a - b);
@@ -602,7 +689,7 @@ describe("ctx-load: fail-open (T10)", () => {
     fs.writeFileSync(notADir, "x");
     try {
       process.env.TMPDIR = notADir;
-      const res = ctxCore.matchAtoms({ repoRoot, tool: "Bash", sessionId: sid, env: freshEnv() });
+      const res = ctxCore.matchAtoms({ repoRoot, tool: "Bash", cmd: "git push", sessionId: sid, env: freshEnv() });
       assert.ok(typeof res.text === "string", "match must return a result even with TMPDIR broken");
       assert.ok(res.text.startsWith("[adk-ctx]"), "fail-open must still inject");
     } finally {
@@ -615,7 +702,7 @@ describe("ctx-load: fail-open (T10)", () => {
     fs.mkdirSync(path.dirname(seenPath), { recursive: true });
     fs.writeFileSync(seenPath, "{corrupt!!!", "utf8");
     try {
-      const res2 = ctxCore.matchAtoms({ repoRoot, tool: "Bash", sessionId: sid, env: freshEnv() });
+      const res2 = ctxCore.matchAtoms({ repoRoot, tool: "Bash", cmd: "git push", sessionId: sid, env: freshEnv() });
       assert.ok(res2.text.startsWith("[adk-ctx]"), "corrupt ledger must fail open with injection");
     } finally {
       ctxCore.resetSessionLedgers({ repoRoot, sessionId: sid });
@@ -640,35 +727,53 @@ describe("ctx-load: fail-open (T10)", () => {
     assert.equal(hook.status, 0, `hook must exit 0 fail-open: ${hook.stderr}`);
   });
 
-  it("Muse evaluateMuseEvent aggregates ctx-inject output and never denies it", () => {
-    const sid = sessionId(102);
-    const out = museAdapter.evaluateMuseEvent(
-      {
-        hook_event_name: "PreToolUse",
-        cwd: repoRoot,
-        session_id: sid,
-        tool_name: "Edit",
-        tool_input: { file_path: ".agents/context/agents-rules.json" },
-      },
-      museAdapter.parseArgs([
-        "--event",
-        "PreToolUse",
-        "--when",
-        "Edit|MultiEdit|Write|Bash|Read|read_file|apply_patch",
-        "--hook",
-        path.join(repoRoot, ".claude", "hooks", "ctx-inject.js"),
-      ]),
-    );
-    assert.ok(out && typeof out === "object", "adapter must return an output object");
-    const text = out.hookSpecificOutput?.additionalContext || "";
-    assert.ok(text.startsWith("[adk-ctx]"), "adapter must surface the [adk-ctx] envelope");
-    assert.ok(
-      out.hookSpecificOutput?.permissionDecision === undefined ||
-        out.hookSpecificOutput?.permissionDecision === "allow",
-      "ctx-inject output must never trip a fail-closed deny",
-    );
-    assert.ok(!JSON.stringify(out).includes('"decision":"block"'), "no block decision for ctx output");
-    ctxCore.resetSessionLedgers({ repoRoot, sessionId: sid });
+  it("Muse evaluateMuseEvent aggregates ctx-inject output for Edit, read_file, multi_edit and never denies", () => {
+    const parsedArgs = museAdapter.parseArgs([
+      "--event",
+      "PreToolUse",
+      "--when",
+      "Edit|MultiEdit|Write|Bash|Read|read_file|apply_patch",
+      "--hook",
+      path.join(repoRoot, ".claude", "hooks", "ctx-inject.js"),
+    ]);
+    const cases = [
+      ["Edit", { file_path: ".agents/context/agents-rules.json" }],
+      ["read_file", { file_path: ".agents/context/agents-rules.json" }],
+      [
+        "multi_edit",
+        {
+          file_path: ".agents/context/agents-rules.json",
+          edits: [{ file_path: ".agents/context/agents-rules.json", old_string: "a", new_string: "b" }],
+        },
+      ],
+    ];
+    for (const [idx, [toolName, toolInput]] of cases.entries()) {
+      const sid = sessionId(102 + idx);
+      try {
+        const out = museAdapter.evaluateMuseEvent(
+          {
+            hook_event_name: "PreToolUse",
+            cwd: repoRoot,
+            session_id: sid,
+            tool_name: toolName,
+            tool_input: toolInput,
+          },
+          parsedArgs,
+        );
+        assert.ok(out && typeof out === "object", `${toolName}: adapter must return an output object`);
+        const text = out.hookSpecificOutput?.additionalContext || "";
+        assert.ok(text.startsWith("[adk-ctx]"), `${toolName}: adapter must surface the [adk-ctx] envelope`);
+        assert.ok(text.includes("ctx-authoring"), `${toolName}: must include ctx-authoring atom`);
+        assert.ok(
+          out.hookSpecificOutput?.permissionDecision === undefined ||
+            out.hookSpecificOutput?.permissionDecision === "allow",
+          `${toolName}: ctx-inject output must never trip a fail-closed deny`,
+        );
+        assert.ok(!JSON.stringify(out).includes('"decision":"block"'), `${toolName}: no block decision for ctx output`);
+      } finally {
+        ctxCore.resetSessionLedgers({ repoRoot, sessionId: sid });
+      }
+    }
   });
 });
 

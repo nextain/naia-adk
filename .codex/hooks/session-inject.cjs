@@ -1,9 +1,22 @@
 #!/usr/bin/env node
 
+const fs = require("fs");
 const path = require("path");
 const core = require(path.join(__dirname, "..", "..", ".agents", "hooks", "core", "harness-core.js"));
 const contracts = require(path.join(__dirname, "..", "..", ".agents", "hooks", "core", "session-contract.js"));
 const contextBudget = require(path.join(__dirname, "context-budget-guard.cjs"));
+
+const HARNESS_OFF = new Set(["off", "0", "false", "no"]);
+
+function isCodexOptedOut(cwd) {
+  if (HARNESS_OFF.has(String(process.env.CODEX_HARNESS || "").trim().toLowerCase())) return true;
+  try {
+    if (cwd && fs.existsSync(path.join(cwd, ".codex", "no-harness"))) return true;
+  } catch {
+    /* fail-open */
+  }
+  return false;
+}
 
 async function readInput() {
   let raw = "";
@@ -30,8 +43,9 @@ async function main() {
     // PostCompact already supply the full, contract-bound workflow state;
     // re-injecting it on every prompt repeats stale context.
     try {
-      const ctxCore = require(path.join(__dirname, "..", "..", ".agents", "hooks", "core", "ctx-core.cjs"));
       const cwd = contracts.resolveHookProjectRoot(input.cwd || process.cwd(), process.env) || input.cwd || process.cwd();
+      if (isCodexOptedOut(cwd)) return;
+      const ctxCore = require(path.join(__dirname, "..", "..", ".agents", "hooks", "core", "ctx-core.cjs"));
       const matched = ctxCore.matchAtoms({
         repoRoot: cwd,
         sessionId: input.session_id || null,

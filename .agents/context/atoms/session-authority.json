@@ -8,7 +8,7 @@
   "hint": "Session bindings, UNBOUND vs BOUND authority, recovery mode",
   "when": {
     "paths": [".agents/session-contracts/**", ".agents/context/session-contract-recovery.yaml", ".claude/no-harness", ".codex/no-harness"],
-    "tools": ["Bash"],
+    "tools": [],
     "kw": ["session contract", "session_bindings", "UNBOUND", "BOUND", "recovery mode", "no-harness"]
   },
   "r": [

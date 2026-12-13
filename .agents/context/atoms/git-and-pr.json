@@ -8,7 +8,7 @@
   "hint": "Destructive git confirmation, push/PR scope, history rewrites",
   "when": {
     "paths": [".git/**", ".gitmodules", "CONTRIBUTING.md"],
-    "tools": ["Bash"],
+    "tools": [],
     "cmds": ["^git\\s+(reset|clean|restore|checkout|push)(\\s|$)"],
     "kw": ["git reset", "git clean", "force push", "history rewrite", "pull request", "merge conflict"]
   },

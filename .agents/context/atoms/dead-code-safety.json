@@ -8,7 +8,7 @@
   "hint": "Verify-before-delete, recovery paths, no ambiguous removal",
   "when": {
     "paths": ["**/*.js", "**/*.mjs", "**/*.cjs", "**/*.ts", "**/*.py"],
-    "tools": ["Bash", "Edit", "Write"],
+    "tools": [],
     "kw": ["dead code", "unused", "delete file", "remove dependency", "cleanup", "deprecate"]
   },
   "r": [

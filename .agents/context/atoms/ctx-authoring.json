@@ -8,7 +8,7 @@
   "hint": "Placement, atomization, anti-overfit, verify for context edits",
   "when": {
     "paths": [".agents/context/**", ".agents/skills/**", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "FORK.md"],
-    "tools": ["Edit", "Write"],
+    "tools": [],
     "kw": ["context atom", "agents-rules", "context-budget", "skills-index", "AGENTS.md", "SKILL.md"]
   },
   "r": [

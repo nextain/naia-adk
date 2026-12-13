@@ -44,10 +44,7 @@
           "GEMINI.md",
           "FORK.md"
         ],
-        "tools": [
-          "Edit",
-          "Write"
-        ]
+        "tools": []
       },
       "wire": "{\"id\":\"ctx-authoring\",\"enf\":\"ci:scripts/ctx-load.mjs\",\"r\":[\"Placement: naia-adk holds fork-agnostic SW engineering rules; fork specifics go to FORK.md/atoms.fork/; runtime quirks to host kit.\",\"OSS hygiene: zero company/host/person/SNS data or Hangul outside when.kw[] and terminology; never leak internal paths or memory IDs.\",\"Format: compact JSON in .agents/context/atoms/<id>.json; 1 topic/atom, <=1500B target (2048B cap), imperative English r[] <=160 chars.\",\"Boot budget: never add non-essential rules to scope=always; any boot addition must remove equal bytes.\",\"Anti-overfit: encode durable principles for a defect class, never single-incident bans; promote lessons after >=2 independent occurrences.\",\"If enforced by hook or CI, set enf and keep a 1-line boundary; move history/rationale to docs/archive/ and cite via refs[].\",\"Cascade: edit SoT in .agents/ only (CLAUDE.md/GEMINI.md stay @AGENTS.md); run `node scripts/ctx-load.mjs build` and `validate --check-index`.\",\"Verify before commit: check-context-budget.mjs, check-oss-boundary.mjs, check-skills-index.mjs, and sync-entry-points.js --check.\"],\"refs\":[\".agents/context/context-budget.json\",\"scripts/ctx-load.mjs\",\"scripts/check-context-budget.mjs\",\"scripts/check-oss-boundary.mjs\"]}"
     },
@@ -79,11 +76,7 @@
           "**/*.ts",
           "**/*.py"
         ],
-        "tools": [
-          "Bash",
-          "Edit",
-          "Write"
-        ]
+        "tools": []
       },
       "wire": "{\"id\":\"dead-code-safety\",\"enf\":\"none\",\"r\":[\"Understand the exact deletion target and its impact before any material or irreversible removal.\",\"Preserve a recovery path where practical: commit, stash, or back up before deleting.\",\"Get user confirmation for ambiguous, out-of-scope, or unrecoverable deletions; state what will be lost.\",\"Let agent-owned temporary artifacts and user-requested bounded recoverable deletions proceed after exact-target verification.\",\"Check references and callers before removing shared code; update tests and docs in the same change.\"],\"refs\":[\".agents/context/agents-rules-detail.json\",\"CONTRIBUTING.md\"]}"
     },
@@ -115,10 +108,7 @@
           "design/**",
           "*.md"
         ],
-        "tools": [
-          "Edit",
-          "Write"
-        ]
+        "tools": []
       },
       "wire": "{\"id\":\"design-and-docs\",\"enf\":\"hook:.claude/hooks/design-doc-guard.js\",\"r\":[\"Scope planning reviews to architecture, API, security, state, schema, and preservation; defer line detail to [IMPL-NOTE].\",\"Simplify first: remove scope before adding mechanism; cap review findings at 2-3 (max 5) and FREEZE at 0 CRITICAL.\",\"Split oversized documents into focused pages per the doc-size guide instead of growing a single file.\",\"Record decisions with reason and scope; move history and rationale to docs/archive/ and cite via refs.\",\"Surface the design-guard reason to the user before editing guarded design paths.\"],\"refs\":[\".claude/hooks/design-doc-guard.js\",\"docs/guides/doc-size-refactor.md\",\"docs/guides/design-review-depth.md\"]}"
     },
@@ -154,11 +144,7 @@
           "build/**",
           "out/**"
         ],
-        "tools": [
-          "Edit",
-          "Write",
-          "Bash"
-        ]
+        "tools": []
       },
       "wire": "{\"id\":\"drift-and-files\",\"enf\":\"hook:.claude/hooks/artifact-drift-guard.js\",\"r\":[\"Never generate binaries or artifacts from uncommitted or out-of-repo scripts; commit shared code and open a PR first.\",\"Never create variant or copy code files (*_v2, *_copy, *_backup, *_fixed, *_final); edit the original instead.\",\"Keep test files and migrations as the only exceptions to the no-variant-copy rule.\",\"Route generated outputs to ignored scratch dirs; only reviewed sources produce tracked artifacts.\",\"Cite the drift-guard hook and guide when refusing an artifact-generating request.\"],\"refs\":[\".claude/hooks/artifact-drift-guard.js\",\"docs/guides/drift-guard.md\",\".agents/context/drift-guard.json\"]}"
     },
@@ -191,9 +177,7 @@
           ".github/**",
           "docs/guides/external-writing.md"
         ],
-        "tools": [
-          "Bash"
-        ]
+        "tools": []
       },
       "wire": "{\"id\":\"external-comms\",\"enf\":\"hook:.claude/hooks/pr-guard.js\",\"r\":[\"Treat external posts, publishes, and announcements as explicit-approval actions; ask first with exact content and audience.\",\"Open PRs only from reviewed, tested, in-scope commits; keep CI green before requesting review.\",\"Never disclose internal paths, host names, private repos, credentials, or customer data in public text.\",\"Separate internal drafts from public wording; run external writing through the external-writing guide.\",\"Defer to the pr-guard boundary for protected branches and release-gate checks.\"],\"refs\":[\".claude/hooks/pr-guard.js\",\"docs/guides/external-writing.md\"]}"
     },
@@ -226,9 +210,7 @@
           ".gitmodules",
           "CONTRIBUTING.md"
         ],
-        "tools": [
-          "Bash"
-        ]
+        "tools": []
       },
       "wire": "{\"id\":\"git-and-pr\",\"enf\":\"hook:.claude/hooks/destructive-git-guard.js\",\"r\":[\"Ask explicit confirmation before git checkout --, reset --hard, or clean -f; state exactly what will be deleted.\",\"Never force-push or rewrite shared history without an approved reason, a recovery path, and owner sign-off.\",\"Keep PRs minimal and scoped: one topic per PR, tests and docs updated in the same commit.\",\"Resolve merge conflicts by understanding both sides; never commit conflict markers or unrelated files.\",\"Prefer inspection commands (status, diff --stat, log) before any mutating git operation.\"],\"refs\":[\".claude/hooks/destructive-git-guard.js\",\"CONTRIBUTING.md\"]}"
     },
@@ -331,9 +313,7 @@
           ".claude/no-harness",
           ".codex/no-harness"
         ],
-        "tools": [
-          "Bash"
-        ]
+        "tools": []
       },
       "wire": "{\"id\":\"session-authority\",\"enf\":\"hook:.claude/hooks/session-contract-gate.js\",\"r\":[\"Treat UNBOUND sessions as reversible-local only: reads, reversible edits, tests, builds, non-destructive git.\",\"Require a BOUND contract for governance files, shared entrypoints, deletion, destructive/remote ops, and external effects.\",\"When BOUND, match every non-read-only shell command exactly against a digest-covered allowed_shell_commands entry.\",\"Never infer a binding from a parent workspace, child project, or the only unfinished work unit.\",\"Honor .claude/no-harness markers as local recovery escape hatches; bypass contract mutation checks there.\",\"Progress or Markdown session_id fields never grant authority; registry, digest, bindings, and contract must agree.\"],\"refs\":[\".agents/session-contracts/README.md\",\".agents/context/session-contract-recovery.yaml\"]}"
     },

@@ -8,7 +8,7 @@
   "hint": "External posts need approval; PR scope and checks first",
   "when": {
     "paths": [".github/**", "docs/guides/external-writing.md"],
-    "tools": ["Bash"],
+    "tools": [],
     "cmds": ["^gh\\s+(pr|issue|release)(\\s|$)"],
     "kw": ["external post", "publish", "announce", "discord", "SNS", "press", "pull request"]
   },

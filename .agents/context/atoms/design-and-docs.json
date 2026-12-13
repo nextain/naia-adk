@@ -8,7 +8,7 @@
   "hint": "Design doc scope, doc size splits, review depth",
   "when": {
     "paths": ["docs/design/**", "docs/**", "specs/**", "design/**", "*.md"],
-    "tools": ["Edit", "Write"],
+    "tools": [],
     "kw": ["design doc", "RFC", "design review", "doc-size", "FREEZE", "IMPL-NOTE"]
   },
   "r": [

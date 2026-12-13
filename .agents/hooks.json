@@ -13,14 +13,6 @@
           { "type": "command", "command": "node ./hooks/agy-ctx-inject.mjs PreToolUse", "timeout": 5 }
         ]
       }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "edit_file|write_file",
-        "hooks": [
-          { "type": "command", "command": "node ./hooks/agy-ctx-inject.mjs PostToolUse", "timeout": 10 }
-        ]
-      }
     ]
   }
 }

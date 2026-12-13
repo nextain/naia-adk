@@ -8,7 +8,7 @@
   "hint": "Artifact drift, no variant copies, commit-first binaries",
   "when": {
     "paths": ["*.exe", "*.msi", "*.dmg", "*.apk", "*.nva", "*.vrm", "dist/**", "build/**", "out/**"],
-    "tools": ["Edit", "Write", "Bash"],
+    "tools": [],
     "kw": ["artifact drift", "generated artifact", "variant copy", "_v2", "_final", "commit first"]
   },
   "r": [

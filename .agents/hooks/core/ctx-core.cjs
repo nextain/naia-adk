@@ -530,8 +530,10 @@ function collectMatches(index, signals) {
   for (const entry of index.atoms) {
     if (entry.scope !== "on_demand") continue;
     const when = entry.when || {};
+    const hasPaths = Array.isArray(when.paths) && when.paths.length > 0;
+    const hasCmds = Array.isArray(when.cmds) && when.cmds.length > 0;
     let hit = false;
-    if (relPath && Array.isArray(when.paths)) {
+    if (relPath && hasPaths) {
       for (const glob of when.paths) {
         if (typeof glob === "string" && safeGlobTest(glob, relPath)) {
           hit = true;
@@ -539,8 +541,8 @@ function collectMatches(index, signals) {
         }
       }
     }
-    if (!hit && tool && Array.isArray(when.tools) && when.tools.includes(tool)) hit = true;
-    if (!hit && cmd && Array.isArray(when.cmds)) {
+    if (!hit && !hasPaths && !hasCmds && tool && Array.isArray(when.tools) && when.tools.includes(tool)) hit = true;
+    if (!hit && cmd && hasCmds) {
       for (const re of when.cmds) {
         try {
           if (new RegExp(re).test(cmd)) {

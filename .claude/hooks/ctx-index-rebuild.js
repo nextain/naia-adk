@@ -18,7 +18,7 @@ const CTX_WRITE_RE = /\.agents\/context\/(?:atoms\/[^/]+\.json|atoms\.fork\/[^/]
 
 let ctxCore = null;
 try {
-  ctxCore = require(path.join(__dirname, "..", ".agents", "hooks", "core", "ctx-core.cjs"));
+  ctxCore = require(path.join(__dirname, "..", "..", ".agents", "hooks", "core", "ctx-core.cjs"));
 } catch {
   try {
     ctxCore = require(path.join(__dirname, "ctx-core.cjs"));

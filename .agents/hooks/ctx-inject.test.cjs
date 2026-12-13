@@ -31,7 +31,9 @@ const { test, after } = require("node:test");
 
 const repoRoot = path.resolve(__dirname, "..", "..");
 const ctxInjectHook = path.join(repoRoot, ".claude", "hooks", "ctx-inject.js");
+const ctxIndexRebuildHook = path.join(repoRoot, ".claude", "hooks", "ctx-index-rebuild.js");
 const sessionInjectHook = path.join(repoRoot, ".claude", "hooks", "session-inject.js");
+const codexSessionInjectHook = path.join(repoRoot, ".codex", "hooks", "session-inject.cjs");
 const postCompactHook = path.join(repoRoot, ".claude", "hooks", "post-compact-context.js");
 const agyCwd = path.join(repoRoot, ".agents");
 const agyHook = "./hooks/agy-ctx-inject.mjs";
@@ -174,11 +176,9 @@ test("T5 ctx-inject: same PreToolUse trigger five times injects once", () => {
     assert.equal(res.status, 0, `call ${n}: ${res.stderr}`);
     seen.push(res.stdout);
   }
-  // Call 0 injects the top-2 atoms; overflow stays unmarked and is emitted
-  // on call 1 (per-event 2-atom/3000B cap); calls 2-4 are silent (dedup).
-  assert.deepEqual(claudeIds(seen[0]), ["ctx-authoring", "drift-and-files"]);
-  assert.deepEqual(claudeIds(seen[1]), ["dead-code-safety", "design-and-docs"]);
-  for (let n = 2; n < 5; n += 1) {
+  // Call 0 injects the matched atom (ctx-authoring); calls 1-4 are silent (dedup).
+  assert.deepEqual(claudeIds(seen[0]), ["ctx-authoring"]);
+  for (let n = 1; n < 5; n += 1) {
     assert.equal(seen[n], "", `call ${n} must be silent (dedup)`);
   }
 });
@@ -200,7 +200,7 @@ test("T12 identical atom IDs: Claude hook vs ctx-core direct match", () => {
     .matchAtoms({ repoRoot, tool: "Edit", path: EDIT_PATH, noDedup: true })
     .atoms.map((a) => a.id);
   assert.deepEqual(viaHook, direct);
-  assert.deepEqual(viaHook, ["ctx-authoring", "drift-and-files"]);
+  assert.deepEqual(viaHook, ["ctx-authoring"]);
 });
 
 test("T12 read_file (Muse passthrough) canonicalizes to Read with identical IDs", () => {
@@ -356,7 +356,7 @@ test("T20 agy PreToolUse returns {} and queues; PreInvocation flushes strict inj
   assert.equal(queued.stdout, "{}", "PreToolUse must return exactly {}");
   const flushed = runAgy("PreInvocation", { cwd: repoRoot, sessionId: id, invocationNum: 1 });
   assert.equal(flushed.status, 0, flushed.stderr);
-  assert.deepEqual(agyIds(flushed.stdout), ["ctx-authoring", "drift-and-files"]);
+  assert.deepEqual(agyIds(flushed.stdout), ["ctx-authoring"]);
   const again = runAgy("PreInvocation", { cwd: repoRoot, sessionId: id, invocationNum: 2 });
   assert.equal(again.stdout, "{}", "second flush must be empty (dedup)");
 });
@@ -384,5 +384,112 @@ test("T20 agy resolves repoRoot from workspacePaths and __dirname fallback", () 
   assert.equal(queued.stdout, "{}");
   const flushed = runAgy("PreInvocation", { sessionId: id, invocationNum: 1 });
   assert.equal(flushed.status, 0, flushed.stderr);
-  assert.deepEqual(agyIds(flushed.stdout), ["ctx-authoring", "drift-and-files"]);
+  assert.deepEqual(agyIds(flushed.stdout), ["ctx-authoring"]);
+});
+
+/* ---------------- PostToolUse: ctx-index-rebuild.js ---------------- */
+
+test("ctx-index-rebuild.js rebuilds .ctx-index.json on Edit/MultiEdit/Write/apply_patch for atoms", () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ctx-rebuild-test-"));
+  const atomsDir = path.join(scratch, ".agents", "context", "atoms");
+  const indexPath = path.join(scratch, ".agents", "context", ".ctx-index.json");
+  const atomPath = path.join(atomsDir, "sample-atom.json");
+  fs.mkdirSync(atomsDir, { recursive: true });
+  fs.writeFileSync(
+    atomPath,
+    JSON.stringify(
+      {
+        v: 1,
+        id: "sample-atom",
+        scope: "on_demand",
+        pri: 70,
+        enf: "none",
+        tags: ["sample"],
+        hint: "sample rebuild test atom",
+        when: { kw: ["sample-rebuild"] },
+        r: ["Sample rule for rebuild test."],
+        refs: [],
+      },
+      null,
+      2,
+    ) + "\n",
+    "utf8",
+  );
+  try {
+    for (const toolName of ["Edit", "MultiEdit", "Write", "apply_patch"]) {
+      fs.rmSync(indexPath, { force: true });
+      assert.ok(!fs.existsSync(indexPath), `precondition: index absent before ${toolName}`);
+      const res = runNode(ctxIndexRebuildHook, {
+        hook_event_name: "PostToolUse",
+        tool_name: toolName,
+        tool_input: { file_path: atomPath },
+      });
+      assert.equal(res.status, 0, `${toolName}: ${res.stderr}`);
+      assert.equal(res.stdout, "", `${toolName}: stdout must be empty`);
+      assert.ok(fs.existsSync(indexPath), `${toolName}: .ctx-index.json must be rebuilt`);
+      const index = JSON.parse(fs.readFileSync(indexPath, "utf8"));
+      assert.ok(
+        index.atoms.some((a) => a.id === "sample-atom"),
+        `${toolName}: rebuilt index must contain sample-atom`,
+      );
+    }
+
+    // Unrelated file edit must NOT rebuild the index.
+    fs.rmSync(indexPath, { force: true });
+    const unrelated = runNode(ctxIndexRebuildHook, {
+      hook_event_name: "PostToolUse",
+      tool_name: "Edit",
+      tool_input: { file_path: path.join(scratch, "src", "app.ts") },
+    });
+    assert.equal(unrelated.status, 0, unrelated.stderr);
+    assert.ok(!fs.existsSync(indexPath), "unrelated file must not trigger index rebuild");
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+/* ---------------- Codex UserPromptSubmit opt-out ---------------- */
+
+test("codex session-inject UserPromptSubmit honors CODEX_HARNESS=off and .codex/no-harness", () => {
+  // Control: without opt-out, matching prompt injects [adk-ctx].
+  const control = runNode(codexSessionInjectHook, {
+    hook_event_name: "UserPromptSubmit",
+    cwd: repoRoot,
+    session_id: sid("codex-ctrl"),
+    prompt: PROMPT_TDD,
+  });
+  assert.equal(control.status, 0, control.stderr);
+  assert.ok(control.stdout.includes("[adk-ctx]"), "control must inject dynamic atoms");
+
+  // Env opt-out: CODEX_HARNESS=off stays silent.
+  const envOff = runNode(
+    codexSessionInjectHook,
+    {
+      hook_event_name: "UserPromptSubmit",
+      cwd: repoRoot,
+      session_id: sid("codex-envoff"),
+      prompt: PROMPT_TDD,
+    },
+    { env: { CODEX_HARNESS: "off" } },
+  );
+  assert.equal(envOff.status, 0, envOff.stderr);
+  assert.equal(envOff.stdout, "", "CODEX_HARNESS=off must silence UserPromptSubmit");
+
+  // Marker opt-out: .codex/no-harness stays silent.
+  const marker = path.join(repoRoot, ".codex", "no-harness");
+  assert.ok(!fs.existsSync(marker), "precondition: no stray .codex/no-harness marker");
+  fs.writeFileSync(marker, "");
+  try {
+    const markerOff = runNode(codexSessionInjectHook, {
+      hook_event_name: "UserPromptSubmit",
+      cwd: repoRoot,
+      session_id: sid("codex-marker"),
+      prompt: PROMPT_TDD,
+    });
+    assert.equal(markerOff.status, 0, markerOff.stderr);
+    assert.equal(markerOff.stdout, "", ".codex/no-harness must silence UserPromptSubmit");
+  } finally {
+    fs.rmSync(marker, { force: true });
+  }
+  assert.ok(!fs.existsSync(marker), "marker must be removed after the test");
 });
