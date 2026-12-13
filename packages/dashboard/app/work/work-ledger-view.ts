@@ -1,7 +1,15 @@
 import type { Locale } from "../i18n/types.ts"
 import { formatMessage, getDict } from "../i18n/index.ts"
 
-export type LedgerStatus = "waiting" | "open" | "waiting_human" | "escalated_human" | "done" | "dropped"
+export type LedgerStatus =
+  | "waiting"
+  | "open"
+  | "waiting_human"
+  | "escalated_human"
+  | "interrupted"
+  | "review_pending"
+  | "done"
+  | "dropped"
 export type LedgerScheduleType = "once" | "ongoing" | "recurring" | "undecided"
 export type LedgerScheduleScope = "personal" | "agent" | "group"
 
@@ -61,6 +69,10 @@ export interface LedgerCardItem {
   result?: string | null
   url?: string | null
   approvalUrl?: string | null
+  interruptedReason?: string
+  checkpointStep?: string
+  checkpointUpdatedAt?: string
+  leaseExpiresAt?: string | null
 }
 
 export interface LedgerSummary {
@@ -70,6 +82,8 @@ export interface LedgerSummary {
   open: number
   waiting_human: number
   escalated_human: number
+  interrupted?: number
+  review_pending?: number
   done: number
   dropped: number
   overdue: number
@@ -106,6 +120,8 @@ export const LEDGER_STATUS_LABEL: Record<LedgerStatus, string> = {
   open: "진행 중",
   waiting_human: "사람 확인 대기",
   escalated_human: "사람 올림",
+  interrupted: "중단됨",
+  review_pending: "리뷰 대기",
   done: "완료",
   dropped: "취소",
 }
@@ -116,6 +132,8 @@ export const DETAIL_STATUS_FILTERS: readonly { id: DetailStatusFilter; label: st
   { id: "waiting", label: "대기(예정·반복)" },
   { id: "open", label: "진행 중" },
   { id: "processing", label: "AI 동시작업 쓰레드" },
+  { id: "interrupted", label: "중단됨" },
+  { id: "review_pending", label: "리뷰 대기" },
   { id: "waiting_human", label: "사람 확인 대기" },
   { id: "escalated_human", label: "사람 올림" },
   { id: "done", label: "완료" },
@@ -150,6 +168,8 @@ export function ledgerStatusLabel(status: LedgerStatus, locale: Locale = "ko"): 
   if (status === "open") return dict["work.statusOpen"]
   if (status === "waiting_human") return dict["work.statusWaiting"]
   if (status === "escalated_human") return dict["work.statusEscalated"]
+  if (status === "interrupted") return locale === "en" ? "Interrupted" : "중단됨"
+  if (status === "review_pending") return locale === "en" ? "Review Pending" : "리뷰 대기"
   if (status === "done") return dict["work.statusDone"]
   return dict["work.statusDropped"]
 }
@@ -268,6 +288,8 @@ export function summarizeLedgerCards(items: LedgerCardItem[]): LedgerSummary {
     open: 0,
     waiting_human: 0,
     escalated_human: 0,
+    interrupted: 0,
+    review_pending: 0,
     done: 0,
     dropped: 0,
     overdue: 0,
@@ -279,6 +301,8 @@ export function summarizeLedgerCards(items: LedgerCardItem[]): LedgerSummary {
     else if (status === "open") summary.open++
     else if (status === "waiting_human") summary.waiting_human++
     else if (status === "escalated_human") summary.escalated_human++
+    else if (status === "interrupted") summary.interrupted = (summary.interrupted ?? 0) + 1
+    else if (status === "review_pending") summary.review_pending = (summary.review_pending ?? 0) + 1
     else if (status === "done") summary.done++
     else if (status === "dropped") summary.dropped++
     if (isProcessingWorkerItem(item)) summary.processing = (summary.processing ?? 0) + 1
@@ -296,6 +320,8 @@ export function detailStatusFilters(locale: Locale = "ko"): readonly { id: Detai
     { id: "waiting", label: locale === "en" ? "Waiting (Scheduled/Recurring)" : "대기(예정·반복)" },
     { id: "open", label: dict["work.statusOpen"] },
     { id: "processing", label: locale === "en" ? "AI Live Threads" : "AI 동시작업 쓰레드" },
+    { id: "interrupted", label: locale === "en" ? "Interrupted" : "중단됨" },
+    { id: "review_pending", label: locale === "en" ? "Review Pending" : "리뷰 대기" },
     { id: "waiting_human", label: dict["work.statusWaiting"] },
     { id: "escalated_human", label: dict["work.statusEscalated"] },
     { id: "done", label: dict["work.statusDone"] },
@@ -304,7 +330,14 @@ export function detailStatusFilters(locale: Locale = "ko"): readonly { id: Detai
 }
 
 export function isActiveStatus(status: LedgerStatus): boolean {
-  return status === "waiting" || status === "open" || status === "waiting_human" || status === "escalated_human"
+  return (
+    status === "waiting"
+    || status === "open"
+    || status === "waiting_human"
+    || status === "escalated_human"
+    || status === "interrupted"
+    || status === "review_pending"
+  )
 }
 
 export function normalizeWorkTab(tabParam?: string | null, viewParam?: string | null): WorkBoardTab {
@@ -367,7 +400,12 @@ export function filterLedgerCards(
     if (role && item.role !== role) return false
     const effectiveStatus = effectiveLedgerStatus(item)
     if (statusFilter === "todo") {
-      if (effectiveStatus !== "open" && effectiveStatus !== "waiting_human") return false
+      if (
+        effectiveStatus !== "open"
+        && effectiveStatus !== "waiting_human"
+        && effectiveStatus !== "interrupted"
+        && effectiveStatus !== "review_pending"
+      ) return false
     } else if (statusFilter === "processing") {
       if (!isProcessingWorkerItem(item) && !(effectiveStatus === "open" && Boolean(item.activeWorkerName))) return false
     } else if (statusFilter !== "all" && effectiveStatus !== statusFilter) {
@@ -403,7 +441,10 @@ export function splitSummaryColumns(
   })
   const limit = opts.recentDoneLimit ?? 20
   const processingItems = filtered.filter((i) => isProcessingWorkerItem(i))
-  const openItems = filtered.filter((i) => effectiveLedgerStatus(i) === "open" && !isProcessingWorkerItem(i))
+  const openItems = filtered.filter((i) => {
+    const st = effectiveLedgerStatus(i)
+    return (st === "open" || st === "interrupted" || st === "review_pending") && !isProcessingWorkerItem(i)
+  })
   const queuedWaitingItems = filtered.filter((i) => effectiveLedgerStatus(i) === "waiting")
   const waitingItems = filtered.filter((i) => isHumanConfirmEligible(i) || i.status === "escalated_human")
   const recentDoneItems = filtered.filter((i) => i.status === "done" || i.status === "dropped").slice(0, limit)

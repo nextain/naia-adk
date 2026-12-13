@@ -6,6 +6,7 @@ import path from 'node:path';
 import {safeName,readLedger,changeLedger,validDate,taskForSource,matchesSource,normalizeMsgId,hasHumanMsgId,isWorkerItem} from './ledger.mjs';
 import {configuredHumans,createAdapter} from './messenger.mjs';
 import {receiveWork,orderForIntake,relatedSources,relatedTask} from './work-intake.mjs';
+import {classifyIntakeMessage} from './intake-filter.mjs';
 import {DEFAULT_MAX_HUMAN_WAKES,MENTION_ONLY_MAX_WAKES,WAKE_COOLDOWN_MS,roleOption,isMentionOnlyBody,loadAnsweredElsewhere,upsertWaitingHuman} from './ledger-watch-state.mjs';
 
 // One factory per watcher round retains only the existing shared read/retry state.
@@ -198,7 +199,33 @@ export function createMessengerChecks({root,config,configPath,now,sleep,adapter,
                 const recorded = taskForSource(ledger.items, msgChannel, m.id);
                 const related = recorded ? [] : await relatedSources(m, channel, intakePage, ledger.items,
                   (referenceChannel, id) => readReply(messenger, referenceChannel, id));
-                if (!addressed(m, Boolean(recorded || relatedTask(ledger.items, related)))) continue;
+                const followsRecordedTask = Boolean(recorded || relatedTask(ledger.items, related));
+                if (!addressed(m, followsRecordedTask)) continue;
+                const ownMention = ownTargets.some((id) => mentions.allMentions.has(id));
+                const parentAuthor =
+                  m.reply_to_author_id ||
+                  m.reply_to?.author_id ||
+                  m.reply_to?.author?.id ||
+                  byId.get(m.reply_to_id)?.author_id ||
+                  threadStarterAuthor.get(msgChannel);
+                const ownReply = ownTargets.includes(parentAuthor);
+                const inDirectChannel =
+                  directChannels.includes(channel) || directChannels.includes(msgChannel);
+                const filterConfig = intake?.filter ?? { enabled: true, mode: "baseline" };
+                const verdict = classifyIntakeMessage(m, {
+                  mentions,
+                  ownMention,
+                  ownReply,
+                  inDirectChannel,
+                  followsRecordedTask,
+                  filterConfig,
+                });
+                if (!verdict.accept && (!followsRecordedTask || verdict.reason === "approval_code")) {
+                  state.intake_filtered ??= {};
+                  const fKey = `${role}:${verdict.reason}`;
+                  state.intake_filtered[fKey] = (state.intake_filtered[fKey] ?? 0) + 1;
+                  continue;
+                }
                 const body = String(m.body || "").trim();
                 ledger = await receiveWork({
                   root, roleConfig, ledger, related, revision: effectiveMs, edited: isEdited, now, minutes: intake.defaultDueMinutes ?? 120,
@@ -290,6 +317,38 @@ export function createMessengerChecks({root,config,configPath,now,sleep,adapter,
               const bodyText = String(m.body || "").trim();
               const itemTitle =
                 bodyText.replace(/\s+/g, " ").slice(0, 120) || "(본문 없음)";
+              if (!recordedItems.length) {
+                const ownMentionU = ownTargets.some((id) => msgMentions.allMentions.has(id));
+                const parentAuthorU =
+                  m.reply_to_author_id ||
+                  m.reply_to?.author_id ||
+                  m.reply_to?.author?.id ||
+                  byId.get(m.reply_to_id)?.author_id ||
+                  threadStarterAuthor.get(msgChannel);
+                const ownReplyU = ownTargets.includes(parentAuthorU);
+                const inDirectChannelU =
+                  directChannels.includes(channel) || directChannels.includes(msgChannel);
+                const explicitFilter = intake?.filter;
+                const unrecordedVerdict = classifyIntakeMessage(m, {
+                  mentions: msgMentions,
+                  ownMention: ownMentionU,
+                  ownReply: ownReplyU,
+                  inDirectChannel: inDirectChannelU,
+                  followsRecordedTask: false,
+                  filterConfig: explicitFilter ?? { enabled: true, mode: "baseline" },
+                });
+                const shouldFilterUnrecorded =
+                  !unrecordedVerdict.accept &&
+                  (explicitFilter?.enabled === true || unrecordedVerdict.reason === "approval_code");
+                if (shouldFilterUnrecorded) {
+                  state.intake_filtered ??= {};
+                  const fKey = `${role}:${unrecordedVerdict.reason}`;
+                  state.intake_filtered[fKey] = (state.intake_filtered[fKey] ?? 0) + 1;
+                  clearHumanWakeState();
+                  delete state.wake_reset_at[wakeKey];
+                  continue;
+                }
+              }
               if (effectiveMs < since) {
                 if (
                   !recordedItems.length &&

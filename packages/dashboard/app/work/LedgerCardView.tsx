@@ -37,10 +37,16 @@ export function statusBadgeClass(status: LedgerStatus): string {
       return "border-amber-800/80 bg-amber-950/60 text-amber-300"
     case "escalated_human":
       return "border-rose-700/80 bg-rose-950/70 text-rose-300"
+    case "interrupted":
+      return "border-orange-700/80 bg-orange-950/70 text-orange-300"
+    case "review_pending":
+      return "border-cyan-700/80 bg-cyan-950/70 text-cyan-300"
     case "done":
       return "border-emerald-800/80 bg-emerald-950/60 text-emerald-300"
     case "dropped":
       return "border-neutral-700 bg-neutral-900 text-neutral-400"
+    default:
+      return "border-neutral-700 bg-neutral-900 text-neutral-300"
   }
 }
 

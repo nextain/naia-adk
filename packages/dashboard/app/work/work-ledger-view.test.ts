@@ -8,6 +8,7 @@ import {
   isHumanConfirmEligible,
   isProcessingWorkerItem,
   isSafeHttpUrl,
+  ledgerStatusLabel,
   normalizeWorkTab,
   sortLedgerCards,
   splitSummaryColumns,
@@ -218,5 +219,40 @@ describe("work-ledger-view pure helpers", () => {
       filterLedgerCards(all, { statusFilter: "waiting_human" }).map((i) => i.id).sort(),
       ["real-doc", "real-round-mid", "real-url"],
     )
+  })
+
+  it("renders interrupted and review_pending cleanly in todo, openItems, labels, and summary", () => {
+    assert.equal(ledgerStatusLabel("interrupted", "ko"), "중단됨")
+    assert.equal(ledgerStatusLabel("interrupted", "en"), "Interrupted")
+    assert.equal(ledgerStatusLabel("review_pending", "ko"), "리뷰 대기")
+    assert.equal(ledgerStatusLabel("review_pending", "en"), "Review Pending")
+
+    const items: LedgerCardItem[] = [
+      card({ id: "int-1", status: "interrupted", isTodo: true }),
+      card({ id: "rev-1", status: "review_pending", isTodo: true }),
+      card({ id: "open-1", status: "open", isTodo: true }),
+      card({ id: "done-1", status: "done", isTodo: false }),
+    ]
+
+    assert.deepEqual(
+      filterLedgerCards(items, { statusFilter: "todo" }).map((i) => i.id).sort(),
+      ["int-1", "open-1", "rev-1"],
+    )
+    assert.deepEqual(
+      filterLedgerCards(items, { statusFilter: "interrupted" }).map((i) => i.id),
+      ["int-1"],
+    )
+    assert.deepEqual(
+      filterLedgerCards(items, { statusFilter: "review_pending" }).map((i) => i.id),
+      ["rev-1"],
+    )
+
+    const cols = splitSummaryColumns(items, {})
+    assert.deepEqual(cols.openItems.map((i) => i.id).sort(), ["int-1", "open-1", "rev-1"])
+
+    const summary = summarizeLedgerCards(items)
+    assert.equal(summary.interrupted, 1)
+    assert.equal(summary.review_pending, 1)
+    assert.equal(summary.todoCount, 3)
   })
 })

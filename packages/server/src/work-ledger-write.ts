@@ -516,11 +516,13 @@ export async function patchPortalWorkLedgerItem(
         }
         throw new LedgerWriteError(409, "ALREADY_RUNNING", "Item is already in progress")
       }
-      if (currentStatus !== "waiting") {
+      if (currentStatus !== "waiting" && currentStatus !== "interrupted") {
         throw new LedgerWriteError(409, "INVALID_TRANSITION", `Cannot start_run from status "${currentStatus}"`)
       }
       item.status = "open"
       item.checked_at = nowIso
+      delete item.interrupted_reason
+      delete item.interrupted_exit
       const nextHistory = [
         ...history,
         {

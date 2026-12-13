@@ -26,7 +26,23 @@
     }
   ],
   "due_timer": { "enabled": false, "horizon_hours": 24 },
-  "intake": { "enabled": true, "defaultDueMinutes": 120 },
+  "intake": {
+    "enabled": true,
+    "defaultDueMinutes": 120,
+    "filter": {
+      "enabled": true,
+      "mode": "strict",
+      "min_chars": 16
+    }
+  },
+  "lease": {
+    "default_ttl_sec": 1800
+  },
+  "reconcile": {
+    "enabled": true,
+    "vanish_grace_ms": 15000,
+    "require_review": false
+  },
   "drive": {
     "enabled": false,
     "worker": {
