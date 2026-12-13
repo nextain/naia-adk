@@ -14,6 +14,7 @@ import {
   File as FileIcon,
   Star,
   Edit3,
+  RefreshCw,
 } from "lucide-react"
 import {
   canEditDoc,
@@ -374,6 +375,14 @@ export interface DocsViewProps {
   onCancelEdit?: () => void
   onSaveDocSuccess?: (content: string, newHash: string) => void
 
+  // 문서 새로고침·새 판 알림 (doc-reload)
+  onReloadDoc?: () => void
+  hasNewVersion?: boolean
+  docReloading?: boolean
+  reloadError?: string | null
+  reloadCommitTick?: number
+  onNoteComposingChange?: (active: boolean) => void
+
   // 메모 (viewMode === "doc")
   notes?: DocNoteItem[]
   selectedQuote?: string | null
@@ -470,6 +479,12 @@ export function DocsView({
   onRestoreDraft,
   onCancelEdit,
   onSaveDocSuccess,
+  onReloadDoc,
+  hasNewVersion = false,
+  docReloading = false,
+  reloadError = null,
+  reloadCommitTick = 0,
+  onNoteComposingChange,
   notes = [],
   selectedQuote = null,
   onClearQuote,
@@ -652,6 +667,13 @@ export function DocsView({
   const [touchQuote, setTouchQuote] = useState<{ text: string; top: number; left: number } | null>(null)
   const [memoSheetQuote, setMemoSheetQuote] = useState<string | null>(null)
 
+  // 메모 작성 중 합성: NotesPanel 보고와 모바일 메모창 열림을 합친다 (doc-reload)
+  const [notesPanelComposing, setNotesPanelComposing] = useState(false)
+  const noteComposing = notesPanelComposing || memoSheetQuote !== null
+  useEffect(() => {
+    onNoteComposingChange?.(noteComposing)
+  }, [noteComposing, onNoteComposingChange])
+
   // Touch devices: `mouseup` never fires on long-press, so watch
   // `selectionchange` and float the memo action below the selection.
   useEffect(() => {
@@ -711,16 +733,22 @@ export function DocsView({
   }, [viewMode, currentSource, currentPath])
 
   // Address hash (#...) scrolls to the matching heading once the body renders.
+  // 수동 새로고침 뒤에는 현재 스크롤을 살리려고 건너뛴다 (doc-reload).
+  const lastReloadCommitTickRef = useRef(reloadCommitTick)
   useEffect(() => {
     if (typeof window === "undefined") return
     if (viewMode !== "doc" || docLoading || isEditing || !docContent) return
+    if (reloadCommitTick !== lastReloadCommitTickRef.current) {
+      lastReloadCommitTickRef.current = reloadCommitTick
+      return
+    }
     const hash = window.location.hash
     if (!hash) return
     const timer = window.setTimeout(() => {
       scrollToSection(docBodyRef.current, { hash })
     }, 60)
     return () => window.clearTimeout(timer)
-  }, [viewMode, docLoading, isEditing, docContent, currentSource, currentPath])
+  }, [viewMode, docLoading, isEditing, docContent, currentSource, currentPath, reloadCommitTick])
 
   const scrollNotesIntoViewOnNarrow = () => {
     if (typeof window === "undefined") return
@@ -1243,7 +1271,17 @@ export function DocsView({
                     <>
                       {/* 편집 모드인 경우 */}
                       {isEditing ? (
-                        <DocEditor
+                        <>
+                          {hasNewVersion && (
+                            <div
+                              data-testid="doc-new-version-editing-notice"
+                              role="status"
+                              className="px-3 py-1.5 rounded-lg bg-blue-950/40 border border-blue-900/60 text-xs text-blue-200 mb-4"
+                            >
+                              {t("docs.newVersionEditingHint")}
+                            </div>
+                          )}
+                          <DocEditor
                           key={`${activeSource || ""}\0${currentPath || ""}`}
                           source={activeSource || "adk"}
                           path={currentPath || ""}
@@ -1258,7 +1296,8 @@ export function DocsView({
                           onCancel={onCancelEdit}
                           renderPreview={renderPreview}
                           storage={storage}
-                        />
+                          />
+                        </>
                       ) : (
                         /* 읽기 모드인 경우: 헤더, 마크다운 본문, 메모 패널 */
                         <div className="space-y-6">
@@ -1364,6 +1403,20 @@ export function DocsView({
                                   <span className="text-xs text-amber-400 font-normal">{starError}</span>
                                 )}
                                 {activeSource && currentPath && <ShortLinkButton source={activeSource} path={currentPath} />}
+                                {activeSource && currentPath && onReloadDoc && (
+                                  <button
+                                    type="button"
+                                    data-testid="doc-reload-btn"
+                                    onClick={onReloadDoc}
+                                    disabled={docReloading || Boolean(publishReview)}
+                                    aria-label={t("docs.reload")}
+                                    aria-busy={docReloading}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-neutral-800 text-xs text-neutral-400 hover:text-neutral-200 transition-colors shrink-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                                  >
+                                    <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${docReloading ? "animate-spin" : ""}`} />
+                                    {docReloading ? t("docs.reloading") : t("docs.reload")}
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   data-testid="docs-side-panel-toggle"
@@ -1399,6 +1452,40 @@ export function DocsView({
                           </div>
 
                           {publishNotice && <div>{publishNotice}</div>}
+
+                          {hasNewVersion && !isEditing && (
+                            <div
+                              data-testid="doc-new-version-banner"
+                              role="status"
+                              aria-live="polite"
+                              className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-blue-950/40 border border-blue-900/60 text-xs text-blue-200 min-w-0 max-w-full overflow-hidden"
+                            >
+                              {publishReview ? (
+                                <span className="truncate font-medium">{t("docs.newVersionPublishHint")}</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  data-testid="doc-new-version-reload-btn"
+                                  onClick={onReloadDoc}
+                                  disabled={docReloading}
+                                  className="inline-flex items-center gap-1.5 min-w-0 max-w-full font-medium text-blue-200 hover:text-white transition-colors disabled:opacity-50"
+                                >
+                                  <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${docReloading ? "animate-spin" : ""}`} />
+                                  <span className="truncate">{docReloading ? t("docs.reloading") : t("docs.newVersionAction")}</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {reloadError && (
+                            <div
+                              data-testid="doc-reload-error"
+                              role="alert"
+                              className="px-3 py-1.5 rounded-lg bg-amber-950/40 border border-amber-900/60 text-amber-200 text-xs"
+                            >
+                              {reloadError}
+                            </div>
+                          )}
 
                           {/* 고른 글 옆 [메모] 단추 (SP-05, 결함 3) */}
                           {activeSelection && (
@@ -1493,6 +1580,7 @@ export function DocsView({
                                 <NotesPanel
                                   source={activeSource || "adk"}
                                   path={currentPath || ""}
+                                  onComposerActiveChange={setNotesPanelComposing}
                                   notes={notes}
                                   selectedQuote={activeSelection ? truncateQuote(activeSelection, 2000) : selectedQuote}
                                   onClearQuote={() => {

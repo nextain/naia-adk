@@ -92,6 +92,28 @@ describe("HEAD /api/portal/doc version contract (doc-reload)", () => {
     expect(head.headers["x-doc-sha256"]).toBe(expected)
   })
 
+  it("오버레이 판도 GET·HEAD 머리글이 같고 바뀌면 바로 바뀐다", async () => {
+    const gitHash = crypto.createHash("sha256").update(GIT_BODY, "utf-8").digest("hex")
+    const put = await app.inject({
+      method: "PUT",
+      url: "/api/portal/doc?source=adk&path=guide.md",
+      headers: { ...READ_HEADERS, "x-naia-origin-ok": "1", "content-type": "application/json" },
+      payload: JSON.stringify({ content: OVERLAY_BODY, baseHash: gitHash }),
+    })
+    expect(put.statusCode).toBe(200)
+    const get = await getDoc("guide.md")
+    const head = await headDoc("guide.md")
+    expect(get.headers["x-doc-source"]).toBe("overlay")
+    expect(head.headers["x-doc-source"]).toBe("overlay")
+    expect(head.headers["cache-control"]).toBe("private, no-store")
+    expect(head.headers["etag"]).toBe(get.headers["etag"])
+    expect(head.headers["x-doc-sha256"]).toBe(get.headers["x-doc-sha256"])
+    expect(head.headers["x-overlay-updated-at"]).toBe(get.headers["x-overlay-updated-at"])
+    expect(head.body).toBe("")
+    const expected = crypto.createHash("sha256").update(OVERLAY_BODY, "utf-8").digest("hex")
+    expect(head.headers["x-doc-sha256"]).toBe(expected)
+  })
+
   it("If-None-Match 를 보내도 304 없이 200 + 전체 판 머리글을 돌려준다", async () => {
     const first = await getDoc("guide.md")
     const etag = first.headers["etag"] as string

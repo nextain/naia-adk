@@ -2035,8 +2035,11 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     return reply.send(searchDocs(filteredSources, resolvedSources, query.q, includeArchivedParam(query.archived)))
   })
 
-  // GET /api/portal/doc?source=<id>&path=<relative path>
-  app.get("/doc", async (req, reply) => {
+  // GET/HEAD /api/portal/doc?source=<id>&path=<relative path>
+  // 판 확인용 HEAD 는 GET 과 같은 검사·머리글 계약을 나눈다 (doc-reload).
+  // 실패(400/403/404/503)에는 판 머리글을 붙이지 않고, 성공에는
+  // Cache-Control: private, no-store 와 같은 판 머리글을 붙인다. 304 없음.
+  async function handlePortalDoc(req: FastifyRequest, reply: FastifyReply, includeBody: boolean) {
     const query = req.query as Record<string, string | undefined>
     const sourceId = query.source
     const rawPath = query.path
@@ -2080,14 +2083,16 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         const overlayHit = isValidOverlaySource(sourceId) ? reqOverlayStore.get(sourceId, normPath) : null
         if (overlayHit !== null) {
           const overlayHash = crypto.createHash("sha256").update(overlayHit.content, "utf-8").digest("hex")
-          return reply
+          const overlayReply = reply
+            .header("Cache-Control", "private, no-store")
             .header("X-Content-Type-Options", "nosniff")
             .header("ETag", `"${overlayHash}"`)
             .header("X-Doc-Sha256", overlayHash)
             .header("X-Doc-Source", "overlay")
             .header("X-Overlay-Updated-At", overlayHit.updatedAt)
             .type("text/markdown; charset=utf-8")
-            .send(overlayHit.content)
+          if (!includeBody) return overlayReply.send()
+          return overlayReply.send(overlayHit.content)
         }
       } catch {
         return reply.code(503).send({ error: "Overlay unavailable" })
@@ -2116,15 +2121,16 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     try {
       const buf = Buffer.alloc(result.stat.size)
       fs.readSync(result.fd!, buf, 0, result.stat.size, 0)
-      const content = buf.toString("utf-8")
       const hash = crypto.createHash("sha256").update(buf).digest("hex")
-      return reply
+      const gitReply = reply
+        .header("Cache-Control", "private, no-store")
         .header("X-Content-Type-Options", "nosniff")
         .header("ETag", `"${hash}"`)
         .header("X-Doc-Sha256", hash)
         .header("X-Doc-Source", "git")
         .type("text/markdown; charset=utf-8")
-        .send(content)
+      if (!includeBody) return gitReply.send()
+      return gitReply.send(buf.toString("utf-8"))
     } catch {
       return reply.code(404).send({ error: "Failed to read document" })
     } finally {
@@ -2132,7 +2138,10 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
         try { fs.closeSync(result.fd) } catch {}
       }
     }
-  })
+  }
+
+  app.get("/doc", { exposeHeadRoute: false }, (req, reply) => handlePortalDoc(req, reply, true))
+  app.head("/doc", (req: FastifyRequest, reply: FastifyReply) => handlePortalDoc(req, reply, false))
 
   // GET /api/portal/asset?source=<id>&path=<relative path>[&download=1]
   app.get("/asset", async (req, reply) => {

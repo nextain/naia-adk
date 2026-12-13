@@ -27,6 +27,15 @@ import {
 import { addFavorite, removeFavorite } from "./Favorites"
 import { DocsView, type SearchHit, type Source } from "./DocsView"
 import { canNavigateWithDiscardConfirm, loadDocsViewState } from "./docs-handlers"
+import {
+  DOC_POLL_INTERVAL_MS,
+  checkDocVersion,
+  clampRestoredScrollY,
+  fetchDocFresh,
+  isVersionStale,
+  resolveReloadGuard,
+  shouldSkipPollTick,
+} from "./doc-reload"
 import { useDocumentPublish } from "./use-publish-document"
 import { formatMessage } from "../i18n/index.ts"
 import { useLocale, useT } from "../i18n/provider.tsx"
@@ -104,6 +113,27 @@ function DocsViewer() {
   const handleNavigateRef = useRef(handleNavigate)
   handleNavigateRef.current = handleNavigate
   const lastAddressRef = useRef<string | null>(null)
+
+  // 문서 새로고침·판 감시 상태 (doc-reload)
+  const [docReloading, setDocReloading] = useState(false)
+  const [hasNewVersion, setHasNewVersion] = useState(false)
+  const [reloadError, setReloadError] = useState<string | null>(null)
+  const [pollSuspended, setPollSuspended] = useState(false)
+  const [reloadCommitTick, setReloadCommitTick] = useState(0)
+  const [pollResetTick, setPollResetTick] = useState(0)
+  const [isNoteComposing, setIsNoteComposing] = useState(false)
+  const docRequestSeqRef = useRef(0)
+  const docRequestAbortRef = useRef<AbortController | null>(null)
+  const activeAddressRef = useRef("")
+  const docReloadingRef = useRef(false)
+  docReloadingRef.current = docReloading
+  const isNoteComposingRef = useRef(false)
+  isNoteComposingRef.current = isNoteComposing
+  const docBaseHashRef = useRef(docBaseHash)
+  docBaseHashRef.current = docBaseHash
+  const isPublishReviewOpen = Boolean(searchParams.get("publishReview"))
+  const isPublishReviewOpenRef = useRef(isPublishReviewOpen)
+  isPublishReviewOpenRef.current = isPublishReviewOpen
 
   // 폴더 격자 데이터
   const [folderData, setFolderData] = useState<{
@@ -240,8 +270,8 @@ function DocsViewer() {
 
   // 4. 주소에 따른 보기 상태 및 데이터 통합 로딩 (loadDocsViewState, 1·2번 보강)
   useEffect(() => {
-    let canceled = false
     const currentAddress = (sourceParam ?? "") + "\u0000" + (pathParam ?? "")
+    activeAddressRef.current = currentAddress
     const addressChanged = lastAddressRef.current !== currentAddress
     lastAddressRef.current = currentAddress
 
@@ -251,6 +281,13 @@ function DocsViewer() {
       pendingUploadsRef.current = 0
       setPendingUploads(0)
       setSaveMessage(null)
+      setHasNewVersion(false)
+      setReloadError(null)
+      setDocReloading(false)
+      docReloadingRef.current = false
+      setPollSuspended(false)
+      setIsNoteComposing(false)
+      isNoteComposingRef.current = false
     }
     setStarError(null)
     setGroupFavoriteError(null)
@@ -273,15 +310,22 @@ function DocsViewer() {
 
     setDocLoading(true)
 
+    // 수동 새로고침과 같은 조정자를 나눈다: 뒤늦은 응답이 새 주소를 덮지 않는다
+    const seq = ++docRequestSeqRef.current
+    docRequestAbortRef.current?.abort()
+    const controller = new AbortController()
+    docRequestAbortRef.current = controller
+
     loadDocsViewState({
       tab: activeTab,
       source: sourceParam,
       path: pathParam,
       sources,
       locale,
+      signal: controller.signal,
     })
       .then((state) => {
-        if (canceled) return
+        if (controller.signal.aborted || seq !== docRequestSeqRef.current || currentAddress !== activeAddressRef.current) return
         setViewMode(state.viewMode)
         setFolderData(state.folderData)
         const skipDocContent = (isEditing || isEditingRef.current) && !addressChanged
@@ -295,15 +339,136 @@ function DocsViewer() {
         setDocLoading(false)
       })
       .catch((err) => {
-        if (canceled) return
+        if (controller.signal.aborted || seq !== docRequestSeqRef.current || currentAddress !== activeAddressRef.current) return
+        if (err?.name === "AbortError") return
         setDocError(err?.message || t("docs.dataFailed"))
         setDocLoading(false)
       })
 
     return () => {
-      canceled = true
+      controller.abort()
     }
   }, [sourceParam, pathParam, portal, activeTab, portalStatus, locale, t])
+
+  // 문서 수동 새로고침: 본문만 바꾸고 스크롤을 유지한다 (doc-reload)
+  const handleReloadDoc = async () => {
+    if (!sourceParam || !pathParam) return
+    const guard = resolveReloadGuard({
+      isEditing: isEditingRef.current,
+      isPublishReviewOpen: isPublishReviewOpenRef.current,
+      isNoteComposing: isNoteComposingRef.current,
+    })
+    if (guard === "block-editing" || guard === "block-publish-review") return
+    if (guard === "confirm-note") {
+      if (typeof window !== "undefined" && !window.confirm(t("docs.reloadWhileNoteConfirm"))) return
+    }
+    const targetKey = activeAddressRef.current
+    const seq = ++docRequestSeqRef.current
+    docRequestAbortRef.current?.abort()
+    const controller = new AbortController()
+    docRequestAbortRef.current = controller
+    setDocReloading(true)
+    docReloadingRef.current = true
+    setReloadError(null)
+    setPollSuspended(false)
+    try {
+      const res = await fetchDocFresh({ source: sourceParam, path: pathParam, signal: controller.signal, locale })
+      if (controller.signal.aborted || seq !== docRequestSeqRef.current || targetKey !== activeAddressRef.current) return
+      if (isEditingRef.current || isPublishReviewOpenRef.current) return
+      if (res.ok === false) {
+        if (!res.error) return
+        setReloadError(res.error)
+        if (res.status === 403) setForbidden(true)
+        return
+      }
+      const savedScrollY = typeof window !== "undefined" ? window.scrollY : 0
+      setDocContent(res.content)
+      setDocBaseHash(res.hash)
+      setHasNewVersion(false)
+      setReloadError(null)
+      setReloadCommitTick((n) => n + 1)
+      setPollResetTick((n) => n + 1)
+      if (typeof window !== "undefined" && typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          window.scrollTo({
+            top: clampRestoredScrollY(savedScrollY, document.documentElement.scrollHeight, window.innerHeight),
+            behavior: "instant" as ScrollBehavior,
+          })
+        })
+      }
+    } catch (err) {
+      if (controller.signal.aborted) return
+      if (err instanceof Error && err.name === "AbortError") return
+      setReloadError(t("docs.reloadFailed"))
+    } finally {
+      if (seq === docRequestSeqRef.current) {
+        setDocReloading(false)
+        docReloadingRef.current = false
+      }
+    }
+  }
+
+  // 60초 판 감시: 보일 때만 HEAD 로 판을 가볍게 확인한다 (doc-reload)
+  useEffect(() => {
+    if (viewMode !== "doc" || docLoading || docError || pollSuspended) return
+    if (!sourceParam || !pathParam || !docBaseHash) return
+    if (typeof document === "undefined") return
+    const targetKey = activeAddressRef.current
+    let timerId: ReturnType<typeof setInterval> | null = null
+    let pollController: AbortController | null = null
+    let lastCheckAt = Date.now()
+    let stopped = false
+    const stopTimer = () => {
+      if (timerId !== null) {
+        clearInterval(timerId)
+        timerId = null
+      }
+      pollController?.abort()
+      pollController = null
+    }
+    const runPoll = async () => {
+      if (shouldSkipPollTick({ visibilityState: document.visibilityState, docReloading: docReloadingRef.current })) return
+      pollController?.abort()
+      const pc = new AbortController()
+      pollController = pc
+      lastCheckAt = Date.now()
+      let res
+      try {
+        res = await checkDocVersion({ source: sourceParam, path: pathParam, signal: pc.signal })
+      } catch {
+        return
+      }
+      if (stopped || pc.signal.aborted || targetKey !== activeAddressRef.current) return
+      if (res.authBlocked) {
+        setPollSuspended(true)
+        stopTimer()
+        return
+      }
+      if (res.ok && isVersionStale(docBaseHashRef.current, res.hash)) {
+        setHasNewVersion(true)
+      }
+    }
+    const startTimer = () => {
+      if (timerId !== null) return
+      if (document.visibilityState !== "visible") return
+      timerId = setInterval(() => void runPoll(), DOC_POLL_INTERVAL_MS)
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        stopTimer()
+        return
+      }
+      if (Date.now() - lastCheckAt >= DOC_POLL_INTERVAL_MS) void runPoll()
+      startTimer()
+    }
+    startTimer()
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    return () => {
+      stopped = true
+      stopTimer()
+      document.removeEventListener("visibilitychange", onVisibilityChange)
+    }
+  }, [viewMode, docLoading, docError, pollSuspended, sourceParam, pathParam, docBaseHash, pollResetTick])
 
   // 7. 검색 쿼리 적용 (주소 변경 시 이동 확인 함수 경유)
   const applyQuery = (value: string) => {
@@ -496,6 +661,7 @@ function DocsViewer() {
         setSaveMessage(null)
       }}
       onCancelEdit={() => {
+        // 편집 취소 뒤에도 새 판 알림을 살린다: 바로 다시 눌러 새 판을 볼 수 있다
         setIsEditing(false)
         setEditContent(null)
         pendingUploadsRef.current = 0
@@ -509,6 +675,17 @@ function DocsViewer() {
         pendingUploadsRef.current = 0
         setPendingUploads(0)
         setSaveMessage(t("docs.saved"))
+        setHasNewVersion(false)
+        setPollResetTick((n) => n + 1)
+      }}
+      onReloadDoc={handleReloadDoc}
+      hasNewVersion={hasNewVersion}
+      docReloading={docReloading}
+      reloadError={reloadError}
+      reloadCommitTick={reloadCommitTick}
+      onNoteComposingChange={(active) => {
+        setIsNoteComposing(active)
+        isNoteComposingRef.current = active
       }}
       notes={notes}
       selectedQuote={selectedQuote}

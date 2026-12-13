@@ -894,4 +894,12 @@ export const ko = {
   "team.onpremGenerating": "생성 중...",
   "team.onpremDockerLabel": "Docker 1줄 설치",
   "team.onpremSystemdLabel": "systemd 1줄 설치",
+  "docs.reload": "새로 고침",
+  "docs.reloading": "새로 고치는 중...",
+  "docs.newVersionAction": "새 판이 있습니다 · 새로 고침",
+  "docs.newVersionEditingHint": "새 판이 있습니다. 편집을 마친 뒤 새로 고쳐 주세요.",
+  "docs.newVersionPublishHint": "새 판이 있습니다. 게시 확인 화면을 닫은 뒤 새로 고쳐 주세요.",
+  "docs.reloadWhileNoteConfirm": "작성 중인 메모가 있습니다. 문서 본문을 최신 판으로 새로 고칠까요? (작성 중인 메모는 유지됩니다)",
+  "docs.reloadFailed": "문서를 새로 고치지 못했습니다",
+  "docs.reloadAuthRequired": "로그인이 만료되었습니다. 화면을 다시 열어 주세요.",
 } satisfies TranslationDict

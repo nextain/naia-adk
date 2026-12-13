@@ -896,5 +896,13 @@ export type TranslationKey =
   | "team.onpremGenerating"
   | "team.onpremDockerLabel"
   | "team.onpremSystemdLabel"
+  | "docs.reload"
+  | "docs.reloading"
+  | "docs.newVersionAction"
+  | "docs.newVersionEditingHint"
+  | "docs.newVersionPublishHint"
+  | "docs.reloadWhileNoteConfirm"
+  | "docs.reloadFailed"
+  | "docs.reloadAuthRequired"
 
 export type TranslationDict = Record<TranslationKey, string>

@@ -895,4 +895,12 @@ export const en = {
   "team.onpremGenerating": "Generating...",
   "team.onpremDockerLabel": "Docker 1-Line Install",
   "team.onpremSystemdLabel": "systemd 1-Line Install",
+  "docs.reload": "Reload",
+  "docs.reloading": "Reloading...",
+  "docs.newVersionAction": "New version available · Reload",
+  "docs.newVersionEditingHint": "A newer version is available. Finish or cancel editing before reloading.",
+  "docs.newVersionPublishHint": "A newer version is available. Close publish review before reloading.",
+  "docs.reloadWhileNoteConfirm": "You have a note in progress. Reload the document body to the latest version? (Your draft note will be kept.)",
+  "docs.reloadFailed": "Failed to reload document",
+  "docs.reloadAuthRequired": "Your session expired. Please reopen the page to sign in.",
 } satisfies TranslationDict

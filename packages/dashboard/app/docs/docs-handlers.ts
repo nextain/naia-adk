@@ -50,6 +50,7 @@ export async function loadDocsViewState(params: {
   sources: Source[]
   fetchFn?: typeof fetch
   locale?: Locale
+  signal?: AbortSignal
 }): Promise<DocsViewState> {
   const { tab, source, path, sources } = params
   const fetcher = params.fetchFn ?? fetch
@@ -81,7 +82,9 @@ export async function loadDocsViewState(params: {
   if (!path || path.trim() === "") {
     state.viewMode = "grid"
     try {
-      const res = await fetcher(`/api/portal/folder?source=${encodeURIComponent(source)}&path=`)
+      const res = await fetcher(`/api/portal/folder?source=${encodeURIComponent(source)}&path=`, {
+        signal: params.signal,
+      })
       if (res.status === 403) state.forbidden = true
       if (res.ok) {
         const data = await res.json()
@@ -102,7 +105,9 @@ export async function loadDocsViewState(params: {
     if (treeNode.type === "directory") {
       state.viewMode = "grid"
       try {
-        const res = await fetcher(`/api/portal/folder?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`)
+        const res = await fetcher(`/api/portal/folder?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`, {
+          signal: params.signal,
+        })
         if (res.status === 403) state.forbidden = true
         if (res.ok) {
           const data = await res.json()
@@ -121,7 +126,11 @@ export async function loadDocsViewState(params: {
     if (kind === "doc") {
       state.viewMode = "doc"
       try {
-        const res = await fetcher(`/api/portal/doc?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`)
+        const res = await fetcher(`/api/portal/doc?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`, {
+          cache: "no-store",
+          credentials: "same-origin",
+          signal: params.signal,
+        })
         if (res.status === 403) {
           state.forbidden = true
           state.docError = dict["docs.forbidden"]
@@ -142,7 +151,9 @@ export async function loadDocsViewState(params: {
     const size = treeNode.size
     if (kind === "text") {
       try {
-        const res = await fetcher(`/api/portal/text?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`)
+        const res = await fetcher(`/api/portal/text?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`, {
+          signal: params.signal,
+        })
         if (res.status === 403) state.forbidden = true
         if (res.ok) {
           const data = await res.json()
@@ -170,7 +181,10 @@ export async function loadDocsViewState(params: {
   // - 그림 확장자면 파일 보기로 연다(/asset)
   // - 그 밖(확장자 없음 등 폴더로 볼 경로)만 격자 자리에 SP-06 한 줄. 기타 파일 보기로는 넘기지 않는다.
   try {
-    const folderRes = await fetcher(`/api/portal/folder?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`)
+    const folderRes = await fetcher(
+      `/api/portal/folder?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`,
+      { signal: params.signal },
+    )
     if (folderRes.status === 200) {
       state.viewMode = "grid"
       const data = await folderRes.json()
@@ -186,7 +200,11 @@ export async function loadDocsViewState(params: {
       if (fileKind === "doc" || path.toLowerCase().endsWith(".md")) {
         state.viewMode = "doc"
         try {
-          const res = await fetcher(`/api/portal/doc?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`)
+          const res = await fetcher(`/api/portal/doc?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`, {
+            cache: "no-store",
+            credentials: "same-origin",
+            signal: params.signal,
+          })
           if (res.status === 403) {
             state.forbidden = true
             state.docError = dict["docs.forbidden"]
@@ -220,7 +238,11 @@ export async function loadDocsViewState(params: {
   if (fileKind === "doc" || path.toLowerCase().endsWith(".md")) {
     state.viewMode = "doc"
     try {
-      const res = await fetcher(`/api/portal/doc?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`)
+      const res = await fetcher(`/api/portal/doc?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`, {
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: params.signal,
+      })
       if (res.status === 403) {
         state.forbidden = true
         state.docError = dict["docs.forbidden"]
@@ -243,7 +265,10 @@ export async function loadDocsViewState(params: {
   const segments = path.split("/").filter(Boolean)
   const parentPath = segments.length > 1 ? segments.slice(0, -1).join("/") : ""
   try {
-    const parentRes = await fetcher(`/api/portal/folder?source=${encodeURIComponent(source)}&path=${encodeURIComponent(parentPath)}`)
+    const parentRes = await fetcher(
+      `/api/portal/folder?source=${encodeURIComponent(source)}&path=${encodeURIComponent(parentPath)}`,
+      { signal: params.signal },
+    )
     if (parentRes.ok) {
       const pData = await parentRes.json()
       const fileName = segments[segments.length - 1]
@@ -256,7 +281,9 @@ export async function loadDocsViewState(params: {
 
   if (fileKind === "text") {
     try {
-      const res = await fetcher(`/api/portal/text?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`)
+      const res = await fetcher(`/api/portal/text?source=${encodeURIComponent(source)}&path=${encodeURIComponent(path)}`, {
+        signal: params.signal,
+      })
       if (res.status === 403) state.forbidden = true
       if (res.ok) {
         const data = await res.json()

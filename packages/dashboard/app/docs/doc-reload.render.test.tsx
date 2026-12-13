@@ -21,7 +21,7 @@ const noOp = () => {}
 
 function renderDoc(overrides: Record<string, unknown> = {}) {
   return renderToStaticMarkup(
-    <I18nProvider locale="ko">
+    <I18nProvider initialLocale="ko">
       <DocsView
         activeTab="common"
         sources={dummySources}
@@ -47,7 +47,7 @@ describe("문서 새로고침 렌더 (doc-reload)", () => {
 
   it("onReloadDoc 이 없으면 단추가 나가지 않는다 (기존 단독 렌더 보호)", () => {
     const html = renderToStaticMarkup(
-      <I18nProvider locale="ko">
+      <I18nProvider initialLocale="ko">
         <DocsView
           activeTab="common"
           sources={dummySources}
@@ -103,7 +103,7 @@ describe("문서 새로고침 렌더 (doc-reload)", () => {
 
   it("영어 로케일에서도 단추·알림이 영어로 나간다", () => {
     const html = renderToStaticMarkup(
-      <I18nProvider locale="en">
+      <I18nProvider initialLocale="en">
         <DocsView
           activeTab="common"
           sources={dummySources}

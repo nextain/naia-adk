@@ -358,6 +358,7 @@ export interface NotesPanelProps {
   mentionCandidates?: readonly NoteMentionCandidate[]
   initialWriting?: boolean
   initialBody?: string
+  onComposerActiveChange?: (active: boolean) => void
 }
 
 export function NotesPanel({
@@ -372,6 +373,7 @@ export function NotesPanel({
   mentionCandidates,
   initialWriting = false,
   initialBody = "",
+  onComposerActiveChange,
 }: NotesPanelProps) {
   const locale = useLocale()
   const t = useT()
@@ -392,6 +394,12 @@ export function NotesPanel({
   // 수정 중인 메모 ID 및 본문
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editBody, setEditBody] = useState("")
+
+  // 작성기 활성 보고: 인용 열기만으로도 작성 중이다 (doc-reload 덮어쓰기 가드).
+  const composerActive = isWriting || editingId !== null || submitting
+  useEffect(() => {
+    onComposerActiveChange?.(composerActive)
+  }, [composerActive, onComposerActiveChange])
 
   const sorted = sortNotes(notes)
 
