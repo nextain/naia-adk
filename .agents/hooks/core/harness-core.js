@@ -153,7 +153,7 @@ function compactReminderMessage(opts) {
 		"⚠️ Context compacted or new session started.",
 		"",
 		"MANDATORY — read before any action:",
-		"  1. .agents/context/agents-rules.json",
+		"  1. .agents/context/atoms/boot-core.json",
 		"  2. .agents/context/project-index.yaml",
 		"  3. the registry-bound .agents/session-contracts contract and its progress file",
 		"  4. every contract source_ref needed to recover the parent issue intent",

@@ -215,7 +215,7 @@ fire session-inject "$(J '{"cwd":"'"$SI"'","session_id":"SE"}')";               
 
 # ── post-compact-context ────────────────────────────────────────────────────
 echo "post-compact-context:"
-fire post-compact-context '';                                                                                 a_has  "pcc: mandatory re-read msg" "agents-rules.json"
+fire post-compact-context '';                                                                                 a_has  "pcc: mandatory re-read msg" "boot-core.json"
 a_has "pcc: subproject rule" "subproject"
 
 # ── BEH §3.1 ledger harness (fault-injection core + adapter replay + watchdog) ─

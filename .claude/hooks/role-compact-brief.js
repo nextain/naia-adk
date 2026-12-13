@@ -13,7 +13,7 @@ const path = require("path");
 
 const MAX_LINES = 20;
 const ADK_ROOT = path.resolve(__dirname, "../..");
-const MANDATORY = [".agents/context/agents-rules.json", ".agents/context/ai-work-index.yaml", ".agents/context/project-index.yaml", ".agents/context/terminology.yaml"];
+const MANDATORY = [".agents/context/atoms/boot-core.json", ".agents/context/project-index.yaml"];
 
 function readStdin() {
 	try {

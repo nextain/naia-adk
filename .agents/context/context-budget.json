@@ -1,9 +1,11 @@
 {
-  "_doc": "Byte budgets per read set. Agents resend every file they read on each later model call. When a set is over budget, split content into docs/ or docs/archive/; do not raise the budget. Enforced by scripts/check-context-budget.mjs in CI.",
+  "_doc": "Byte budgets per read set. Agents resend every file they read on each later model call. When a set is over budget, split content into docs/ or docs/archive/ instead of raising the budget. Enforced by scripts/check-context-budget.mjs in CI.",
   "sets": [
-    {"name": "always", "why": "root entrypoint attached to every call", "max_bytes": 12000,
+    {"name": "always", "why": "root entrypoint attached to every call", "max_bytes": 3500,
      "files": ["AGENTS.md", "CLAUDE.md"]},
-    {"name": "core", "why": "AGENTS.md mandatory reads 1-4. Full rule text lives in agents-rules-detail.json, read on demand (#56)", "max_bytes": 40000,
+    {"name": "boot", "why": "lean deterministic boot: entrypoints plus boot-core atom and workspace index; rest loads via ctx-load", "max_bytes": 5500,
+     "files": ["AGENTS.md", "CLAUDE.md", ".agents/context/atoms/boot-core.json", ".agents/context/project-index.yaml"]},
+    {"name": "core", "why": "legacy compatibility: previous mandatory reads, now loaded on demand (#56)", "max_bytes": 28000,
      "files": [".agents/context/agents-rules.json", ".agents/context/ai-work-index.yaml",
                ".agents/context/project-index.yaml", ".agents/context/terminology.yaml"]},
     {"name": "planning", "why": "extra reads for feature-level planning or review", "max_bytes": 16000,
@@ -17,6 +19,8 @@
   ],
   "optional_sets": [
     {"name": "role-now", "why": "active role mission files (now/*.md or docs/common/team/now/*.md in instance forks)", "max_bytes": 24000, "max_bytes_per_file": 8000,
-     "globs": ["now/*.md", "docs/common/team/now/*.md"]}
+     "globs": ["now/*.md", "docs/common/team/now/*.md"]},
+    {"name": "atoms", "why": "atomic context units", "max_bytes": 48000, "max_bytes_per_file": 2048,
+     "globs": [".agents/context/atoms/*.json"]}
   ]
 }

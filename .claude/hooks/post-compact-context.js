@@ -1,7 +1,7 @@
 // PostCompact / SessionStart hook: re-read project context — Claude Code adapter.
 // THIN ADAPTER. Canonical message lives in the tool-agnostic core:
 //   .agents/hooks/core/harness-core.js → compactReminderMessage()
-// (harness-core.js compactReminderMessage is UNCHANGED in P5 Commit 3.)
+// (P5 Commit 4 retargets its mandatory reads to atoms/boot-core.json.)
 // Generic for all naia-adk forks — subprojects add their own specifics.
 // (G-OC01 part1, scope A — pure refactor, behavior byte-identical;
 //  P5 Commit 3 adds a safe stdin read + session ledger reset so the next

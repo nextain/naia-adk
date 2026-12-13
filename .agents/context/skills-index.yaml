@@ -1,225 +1,109 @@
-# Skills Index — naia-adk
-# SKILL.md가 변경되면 이 파일도 함께 업데이트할 것.
+# Skills Index - naia-adk
+# Update this file whenever a SKILL.md changes.
 
 skills:
   doc-coauthoring:
-    trigger: "문서 작성, 스펙 작성, 제안서, RFC, 설계 문서, PRD"
-    what: "3단계 공동 작성 (컨텍스트 수집 → 구조화·작성 → 독자 테스트)"
-    arg: null
-    scripts: []
-
+    trigger: "doc draft, spec, proposal, RFC, design doc, PRD"
+    what: "Co-write docs in 3 passes: gather context, draft, reader-test"
   manage-skills:
-    trigger: "Sync 단계, 새 패턴/규칙 도입 후, PR 전 검증 스킬 커버리지"
-    what: "verify-* 스킬 드리프트 탐지, 자동 생성/업데이트"
-    arg: "[스킬 이름 또는 영역]"
-    disable-model-invocation: true
-    scripts: [validate-skill-frontmatter.sh]
-
+    trigger: "Sync phase, new pattern, pre-PR skill coverage"
+    what: "Detect verify-* skill drift, auto-create or update skills"
   merge-worktree:
-    trigger: "워크트리 브랜치 머지, issue-driven-development Commit 단계"
-    what: "Squash-merge + git history 분석 기반 시맨틱 커밋 생성"
-    arg: "[target-branch]"
-    disable-model-invocation: true
-    scripts: []
-
+    trigger: "worktree merge, issue-driven Commit phase"
+    what: "Squash-merge worktrees, semantic commit from history"
   project-create:
-    trigger: "새 프로젝트 생성, 새 레포 scaffold, 프로젝트 부트스트랩, template-project로 시작"
-    what: "naia-template-project base로 새 프로젝트 scaffold + 정본 레포 생성 + (선택) submodule 등록"
-    arg: "[프로젝트명] [한 줄 설명]"
-    scripts: [scaffold.mjs]
-    note: "repo_type별 mirror pattern 자동 적용. 외부 push는 mass-export guard로 사용자 직접."
-
+    trigger: "new project, repo scaffold, bootstrap, template start"
+    what: "Scaffold from naia-template-project, register repo"
   project-migration:
-    trigger: "프로젝트 별도 레포 분리, submodule 등록, 기존 디렉토리를 레포로, 하네스 적용/마이그레이션"
-    what: "기존 프로젝트를 정본 레포+submodule로 분리(extract) 또는 self-trust 하네스 점진 적용(harden)"
-    arg: "[대상 경로] [extract|harden]"
-    scripts: []
-    note: "push-first → 재clone 패턴(in-place 변환 금지). Windows lock·gitignore force-add 교훈 내장."
-
+    trigger: "split project to repo, submodule register, harness adopt"
+    what: "Extract project to repo plus submodule, or harden harness"
   read-doc:
-    trigger: ".hwp/.hwpx/.pdf/.docx/.xlsx/.pptx 파일 언급, 문서 내용 검토/분석"
-    what: "문서 파일 텍스트 추출 → 컨텍스트 로드 (HWP/HWPX/PDF/DOCX/XLSX/PPTX)"
-    arg: "<file-path-or-glob>"
-    scripts: [extract_doc.py]
-    note: "Windows에서 PYTHONIOENCODING=utf-8 필요. 사이드카 .txt 있으면 우선 사용."
-
+    trigger: ".hwp .hwpx .pdf .docx .xlsx .pptx mention, doc review"
+    what: "Extract doc text to context (HWP/HWPX/PDF/DOCX/XLSX/PPTX)"
   translate-doc:
-    trigger: "문서 번역, PDF 번역, Naia 키로 번역, 지원 모델/가격 조회"
-    what: "Naia 계정 크레딧으로 대용량 문서를 재개 가능하게 번역하고 Markdown/HTML/PDF와 비용 영수증을 검증"
-    arg: "<input> [--model MODEL] [--output-dir DIR]"
-    scripts: [scripts/naia_translate.py]
-    note: "정식 키 환경변수는 NAIA_KEY. 실제 값은 환경변수/운영체제 키 저장소/개인 포크의 data-private 암호화 볼트에 두고, 모델·가격은 운영 API에서 조회하며 구매 문서는 gitignored 경로에만 둔다."
-
+    trigger: "doc translation, PDF translation, Naia key, price lookup"
+    what: "Resumable Naia-credit translation, Markdown/HTML/PDF receipt"
   review-pass:
-    trigger: "코드 리뷰, 교차 검증, stage-gated review"
-    what: "결정론적 복잡도 선행 게이트 + 4단계 멀티 AI 상호검증 리뷰 (planning/development/test/integration)"
-    arg: null
-    scripts: [scripts/review-preflight.mjs, scripts/measure-complexity.mjs, scripts/invoke-reviewer.mjs]
-    note: "저장소 전체 변경을 줄·바이트·긴 줄로 모델 리뷰 전에 측정하며 부분 범위 우회를 거부한다. 해시·줄/바이트 상한·사유·책임자·권한 근거·90일 이내 만료에 묶인 예외도 자동 Clean이 아니며 검토자가 실제 코드와 대조한다. planning/integration은 원요청·baseline·보존 계약을 필수 입력으로 하고 4개 역할을 분리하며, preservation/권한 CRITICAL 단독 발견도 veto로 유지."
-
+    trigger: "code review, cross-check, stage-gated review"
+    what: "Complexity pre-gate plus 4-phase multi-AI review"
   secret-vault:
-    trigger: "암호화된 키 파일 풀기, key.age unlock/lock, 키 추가 후 재암호화, 복호화가 깨져 보임, data-private 시크릿"
-    what: "age passphrase 볼트(key.age = tar+age 암호문 / 평문 key/) 만들기·열기·수정·재암호화·백업. 커밋되는 것은 key.age 하나뿐이고, 비번은 사람이 직접 입력한다"
-    arg: null
-    scripts: [scripts/vault.sh]
-    note: "명령은 init/unlock/list/verify/lock/status/sync. 비번이 필요한 unlock·verify·lock 은 사용자가 자기 터미널에서 직접 실행하고, 비번이 필요 없는 status·sync 는 AI 가 대신한다. '키 다 백업돼 있나' 는 기억이 아니라 status 로 답한다. 표준 소비자=data-private 서브모듈."
-
+    trigger: "unlock key.age, re-encrypt, data-private secret"
+    what: "Age vault key.age lifecycle; passphrase typed by user"
   session-resume:
-    trigger: "claude --resume, codex/opencode 세션 이어서, 이전 세션 뭐했지, 세션 기록 봐줘"
-    what: "Claude Code/Codex/opencode 세션(JSONL·SQLite) 통합 파싱 → 대화 흐름 요약 → 끊긴 작업 이어하기"
-    arg: "[session-id | 경로] [--tool claude|codex|opencode] [--list]"
-    scripts: [parse-session.js]
-    note: "3포맷 자동 감지. stdout은 ASCII-safe, 한국어 본문은 UTF-8 digest 파일로 출력. interrupt(quota/mid-action 등) 자동 판정."
-
+    trigger: "claude --resume, codex or opencode session, last session"
+    what: "Parse sessions, summarize flow, resume cut-off work"
   workspace-start:
-    trigger: "세션 첫 업무 요청, 시작하자, 설정해 줘, 온보딩, 대시보드 열어 줘, 최신으로 받아 줘"
-    what: "사람 대신 회사 연결(adk:setup --company)·최신 받기(--pull)·대시보드 띄우기(start.sh)를 끝내고 주소와 첫 문서만 알린다"
-    arg: "[회사 문서 저장소 주소]"
-    note: "도구 설치·다른 프로그램이 쓰는 포트 종료·건너뛴 저장소 덮어쓰기는 하지 않는다. 사람은 명령을 치지 않는다."
-
+    trigger: "first task, start, setup, onboarding, open dashboard"
+    what: "Connect company, pull latest, start dashboard, report back"
   sync-upstream:
-    trigger: "upstream sync, fork 동기화, naia-adk에서 받아와, sync-upstream"
-    what: "ADK fork lineage 정식 동기화(git merge upstream/main) — drift 감지→fetch→merge→버전 스탬프. 직접 개인 포크 또는 선택적 조직 계보를 명시해 selective cherry-pick 체인 부패 예방"
-    arg: "[--merge] [--remote URL]"
-    scripts: [sync-upstream.js]
-    note: "VERSION + .agents/upstream-sync.yaml로 drift 감지. 충돌 정책 = upstream-structure-first. 최상위(naia-adk)는 no-op."
-
+    trigger: "upstream sync, fork sync, pull from naia-adk"
+    what: "Merge upstream main with drift check and version stamp"
   verify-implementation:
-    trigger: "기능 구현 후, PR 전, 코드 리뷰 시, Review/Post-test Review 단계"
-    what: "등록된 모든 verify-* 스킬 순차 실행 → 통합 검증 보고서"
-    arg: "[특정 verify 스킬 이름]"
-    disable-model-invocation: true
-    scripts: []
-
+    trigger: "after feature work, before PR, code review"
+    what: "Run all verify-* skills in sequence, merged report"
   verify-contract-conformance:
-    trigger: "선언된 API/인터페이스 계약 또는 구현 심볼 수정 후, PR 전"
-    what: "계약과 구현 사이의 시그니처·선언만 존재·구현만 존재 드리프트를 결정론적으로 검출"
-    arg: null
-    disable-model-invocation: true
-    scripts: []
-
+    trigger: "API or interface contract changed, symbol changed, PR"
+    what: "Detect signature and declaration-only drift deterministically"
   verify-benchmark-contract:
-    trigger: "packages/benchmark-contract 또는 개발 모델 라우팅 수정 후, Review/Post-test Review 및 커밋 전"
-    what: "벤치 스키마·공급자 영수증·비용 집계·HMAC 저널·Windows DPAPI·듀얼 컨텍스트 결정론 검증"
-    arg: null
-    disable-model-invocation: true
-    scripts: []
-
+    trigger: "benchmark-contract or model routing changed, review"
+    what: "Verify bench schema, receipts, cost rollup, dual context"
   verify-request-contract:
-    trigger: "request-contract·session-inject 코어/어댑터/등록/스키마/review-pass 수정 후, Review/Post-test Review 및 커밋 전"
-    what: "원요청 source 해시체인→REQ→UC/UC-test→FE/FE-test→구현→증거, 세션 바인딩, 서명 권한, 2회 Clean, Claude Code/Codex 동등성 결정론 검증"
-    arg: null
-    disable-model-invocation: true
-    scripts: []
-
+    trigger: "request-contract or session-inject core changed, review"
+    what: "Verify hash chain, binding, sign authority, CLI parity"
   verify-product-preservation:
-    trigger: "기존 프로젝트의 기능 추가·통합·리팩터링 후, planning/integration 리뷰와 release 전"
-    what: "immutable baseline 대비 제품 표면·vendor provenance·파괴 변경 권한·before/after capability probe·delivery gate 검증"
-    arg: null
-    disable-model-invocation: true
-    scripts: []
-
+    trigger: "feature add, integrate, refactor, planning or release"
+    what: "Verify product surface, provenance, change rights, gate"
   webapp-testing:
-    trigger: "app.naia-corp.example, www.naia-corp.example, edu.naia-corp.example E2E 테스트"
-    what: "Playwright로 로컬 웹 앱 E2E 테스트, 스크린샷, 콘솔 로그 캡처"
-    arg: null
-    scripts: [with_server.py]
-
+    trigger: "local web app E2E test"
+    what: "Playwright E2E on local app, screenshots, console capture"
   weekly-report:
-    trigger: "주간 업무 결과, 결과 작성, 이번 주 뭐 했는지"
-    what: "git 커밋 + 작업 로그에서 주간 업무 결과 마크다운 생성"
-    arg: "[YYYYMMDD-YYYYMMDD | 이번주 | 지난주]"
-    scripts: []
+    trigger: "weekly results, report, what did I do this week"
+    what: "Weekly report Markdown from commits plus work logs"
   migrate-ctx:
-    trigger: "컨텍스트 파일 분할, ctx 마이그레이션, lessons-learned 분할, context 구조화"
-    what: "기존 .agents/context/*.yaml 을 ctx 섹션 포맷(stable ID + tags + metadata)으로 옮긴다. content 는 기계적 복사 — AI 가 다시 쓰면 원문이 유실된다"
-    arg: "[대상 파일 또는 디렉터리]"
-    scripts: []
-
+    trigger: "split context file, ctx migration, structure context"
+    what: "Move context YAML to ctx section format, mechanical copy"
   verify-review-gate:
-    trigger: "커밋 가드·리뷰 워크플로·progress 스키마를 바꾼 뒤, 통합이나 커밋 전"
-    what: "개발 리뷰와 통합 후 적대 리뷰가 저장소에 묶인 JSON progress 에 연속 2회 깨끗하게 기록되지 않으면 커밋이 fail-closed 로 막히는지 검증"
-    arg: ""
-    scripts: []
-
+    trigger: "commit guard, review workflow, progress schema changed"
+    what: "Fail-closed unless 2x Clean review in JSON progress"
   verify-build:
-    trigger: "빌드 단계 완료 후, PR 전"
-    what: "프로젝트 빌드를 실제로 돌려 컴파일·타입 오류가 없는지 확인"
-    arg: ""
-    scripts: []
-
+    trigger: "build done, before PR"
+    what: "Run project build, confirm zero compile errors"
   verify-conflict-markers:
-    trigger: "커밋 전, 빌드 전, PR 전"
-    what: "staged·추적 파일에 남은 git 충돌 마커를 찾는다"
-    arg: ""
-    scripts: []
-
+    trigger: "before commit, before build, before PR"
+    what: "Find leftover git conflict markers in tracked files"
   verify-hardcoded-strings:
-    trigger: "naia-os shell 수정 후"
-    what: "UI 컴포넌트에 박힌 문자열(비영어 텍스트·에러 메시지)을 찾는다"
-    arg: ""
-    scripts: []
-
+    trigger: "after naia-os shell change"
+    what: "Find hardwired non-English text in UI components"
   verify-i18n:
-    trigger: "신규 IPC 핸들러나 사용자 메시지 추가 후"
-    what: "naia-agent IPC 메시지와 REPL 출력이 i18n 키를 제대로 쓰는지 확인"
-    arg: ""
-    scripts: []
-
+    trigger: "new IPC handler or user message added"
+    what: "Check IPC messages and REPL output use i18n keys"
   upstream-pr-review:
-    trigger: "오픈소스 업스트림 PR 제출 전"
-    what: "유지보수자에게 닿기 전에 AI 특유의 군더더기·범위 확대·죽은 코드를 걸러낸다. 포크마다 규칙을 덧붙여 쓴다"
-    arg: ""
-    scripts: []
-
+    trigger: "before upstream OSS PR submit"
+    what: "Strip AI boilerplate, scope creep, dead code first"
   channel-management:
-    trigger: "채널 생성·아카이브·공지, Discord/Slack 채널 정리"
-    what: "Discord·Slack 채널을 만들고 닫고 공지하고 요약한다"
-    arg: ""
-    scripts: []
-
+    trigger: "channel create, archive, announce, channel cleanup"
+    what: "Create, close, announce, summarize channels"
   service-management:
-    trigger: "배포된 서비스 상태 점검, 비용 추적, 장애 대응"
-    what: "가동 확인·비용 추적·인시던트 대응을 한 자리에서"
-    arg: ""
-    scripts: []
-
+    trigger: "service health, cost tracking, incident response"
+    what: "Uptime check, cost tracking, incident response"
   web-monitoring:
-    trigger: "SEO·가동·분석·경쟁사 확인"
-    what: "웹 노출 상태를 관찰한다"
-    arg: ""
-    scripts: []
-
+    trigger: "SEO, uptime, analytics, competitor check"
+    what: "Observe web exposure: SEO, uptime, competitors"
   email:
-    trigger: "메일 보내, 첨부해서 발송, SMTP"
-    what: "SMTP 어댑터로 메일을 보낸다. 템플릿·첨부(PDF/이미지)·HTML 본문 지원"
-    arg: ""
-    scripts: []
-
+    trigger: "send mail, send with attachment, SMTP"
+    what: "SMTP mail with templates, attachments, HTML body"
   sms:
-    trigger: "문자 보내, 알림톡, SMS"
-    what: "게이트웨이 어댑터로 문자를 보낸다"
-    arg: ""
-    scripts: []
-
+    trigger: "send text, notification talk, SMS"
+    what: "Send texts via gateway adapter"
   transcribe:
-    trigger: "음성/영상 전사, 자막 추출, STT, 녹음 받아쓰기"
-    what: "오디오·비디오 파일을 텍스트나 자막(srt/vtt)으로 전사"
-    arg: "<audio-or-video-file>"
-    scripts: [scripts/transcribe.mjs]
-
+    trigger: "audio or video transcription, subtitle, STT, dictation"
+    what: "Transcribe audio or video to text or srt/vtt"
   doc-notes:
-    trigger: "메모 처리, 문서 메모 확인, process notes, check notes"
-    what: "워크스페이스 대시보드 문서에 남긴 사용자 메모를 조회·처리·해결"
-    arg: "[list|show|resolve|reply]"
-    scripts: []
-
+    trigger: "memo handling, doc memo check, process notes"
+    what: "List, show, resolve, reply dashboard memos"
   view-folders:
-    trigger: "데이터 폴더 등록/제거, 대시보드에 폴더 표시, view folders"
-    what: "외부 데이터 폴더를 대시보드 문서 뷰의 읽기 전용 소스로 연결·해제"
-    arg: "[list|add|remove]"
-    scripts: []
-
+    trigger: "data folder register, show folder on dashboard"
+    what: "Attach or detach read-only dashboard data sources"
   create-verification-skill:
-    trigger: "create-verification-skill, verify-<app>, local verification skill"
-    what: "Inspect repo (Surface/Run/Drive/Observe/Isolate) to create/maintain verify-<app> skill"
+    trigger: "create-verification-skill, verify-<app>, local skill"
+    what: "Inspect repo to create or maintain verify-<app>"

@@ -304,7 +304,7 @@ test("T19 session-inject: post-compact reset re-emits exactly once", () => {
   assert.equal(runNode(sessionInjectHook, input).stdout, "");
   const pcc = runNode(postCompactHook, { session_id: id, cwd: repoRoot });
   assert.equal(pcc.status, 0, pcc.stderr);
-  assert.ok(JSON.parse(pcc.stdout).additionalContext.includes("agents-rules.json"));
+  assert.ok(JSON.parse(pcc.stdout).additionalContext.includes("boot-core.json"));
   const afterCompact = runNode(sessionInjectHook, input);
   assert.ok(afterCompact.stdout.includes("[adk-ctx]"), "post-compact must re-inject once");
   assert.equal(runNode(sessionInjectHook, input).stdout, "", "then silent again");
