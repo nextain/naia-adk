@@ -613,7 +613,6 @@ function hasStructuredApprovalCode(approval: Message["approval"]): boolean {
   if (!approval) return false
   return Boolean(approval.plan_code?.trim() || approval.step_code?.trim())
 }
-}
 
 function MessageItemImpl({
   message,
