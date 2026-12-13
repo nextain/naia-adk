@@ -72,15 +72,15 @@ on_demand_loading:
       description: "Document extraction lessons — HWP/DOCX/PPTX (read-doc skill)"
       tags: [document-extraction, hwp, docx, pptx]
     - id: naia-adk:gstack_comparison
-      file: .agents/context/gstack-comparison.md
+      file: docs/archive/gstack-comparison.md
       description: "gstack vs naia-adk comparison — completeness, scope, review, verification (sections 1-8)"
       tags: [gstack, code-review, scope, completeness]
     - id: naia-adk:gstack_hooks
-      file: .agents/context/gstack-hooks.md
+      file: docs/archive/gstack-hooks.md
       description: "gstack hook system analysis + all findings (A-E, F1-F10)"
       tags: [gstack, hooks, harness, findings]
     - id: naia-adk:gstack_priority
-      file: .agents/context/gstack-priority.md
+      file: docs/archive/gstack-priority.md
       description: "gstack improvement priority list (P0-P3)"
       tags: [gstack, priority]
     - id: naia-adk:lessons_craft

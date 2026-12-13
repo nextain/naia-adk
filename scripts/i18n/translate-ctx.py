@@ -97,8 +97,9 @@ def display_path(path: Path) -> str:
 def is_mechanical_mirror(text: str) -> bool:
     """True if the source is an AUTO-GENERATED render from the .agents/ single-SoT pipeline.
 
-    Mechanically generated renders (e.g. `writing-style.md`) are derived
-    directly from `.agents/context/` JSON sources and must NOT be hand/LLM
+    Mechanically generated renders (files whose header declares they are
+    `auto-generated from .agents/context`) are derived directly from
+    `.agents/context/` JSON sources and must NOT be hand/LLM
     translated — that would be the wrong layer. Only hand-curated docs
     are translation targets here.
     """

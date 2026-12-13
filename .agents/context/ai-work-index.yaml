@@ -2,64 +2,53 @@
 version: 1
 categories:
   - name: "wake-reliability"
-    keywords: ["wake", "response-watch", "session-health", "unanswered", "regular-schedule"]
-    quick_ref: "Start with docs/guides/wake-completion-contract.md and server-wake-onboarding.md; use a work document, instance configuration and evidence-based acceptance. Read receipt: bot-mention-wake.md."
-    skill: "manage-discord-sessions"
+    keywords: ["wake", "session-health", "schedule"]
+    quick_ref: "docs/guides/wake-completion-contract.md"
     workflows: []
   - name: "workspace-start"
-    keywords: ["시작", "시작하자", "설정", "온보딩", "대시보드", "최신", "start", "setup", "onboarding", "dashboard"]
-    quick_ref: "People talk to the AI and never run setup commands. On the session's first work request, run workspace-start: company link, --pull, start dashboard, give the address."
+    keywords: ["시작", "setup", "onboarding"]
+    quick_ref: "Run /workspace-start FIRST."
     skill: "workspace-start"
-    skill_trigger: "First work request of a session, or any request to set up, update, or open the dashboard — run /workspace-start FIRST."
     workflows: []
   - name: "submodule-management"
-    keywords: ["submodule", "init", "update", "sync"]
+    keywords: ["submodule", "init", "sync"]
     quick_ref: "git submodule update --init --recursive"
     workflows: []
   - name: "documentation"
-    keywords: ["docs", "document", "proposal", "business", "hwp", "hwpx", "pdf", "docx", "xlsx", "pptx", "발표", "제안서", "사업계획서", "이력서"]
-    quick_ref: "See docs-business/AGENTS.md. Use /read-doc skill for any HWP/HWPX/PDF/DOCX/XLSX/PPTX file."
+    keywords: ["hwp", "pdf", "제안서"]
+    quick_ref: "Use /read-doc FIRST for document files."
     skill: "read-doc"
-    skill_trigger: "Any time a non-code document (.hwp/.hwpx/.pdf/.docx/.xlsx/.pptx) needs to be read or analyzed — run /read-doc <file> FIRST before attempting to answer questions about the document."
     workflows: []
   - name: "work-logs"
-    keywords: ["log", "worklog", "progress"]
+    keywords: ["log", "worklog"]
     quick_ref: "See docs-work-logs/AGENTS.md"
     workflows: []
   - name: "example-project-service"
-    keywords: ["example-project", "service", "gateway", "credit", "auth", "proxy", "any-llm", "lab"]
+    keywords: ["example-project", "gateway", "lab"]
     quick_ref: "See project-any-llm/README.md"
     workflows:
       - ".agents/workflows/development-cycle.yaml"
   - name: "infra"
-    keywords: ["gcp", "cloud-run", "cloud-sql", "docker", "deploy", "domain"]
-    quick_ref: "GCP project: <GCP_PROJECT>, Cloud Run + Cloud SQL (asia-northeast3)"
+    keywords: ["gcp", "deploy", "domain"]
+    quick_ref: "Cloud Run + Cloud SQL (asia-northeast3)"
     workflows: []
   - name: "demo-video"
-    keywords: ["demo", "video", "recording", "tts", "narration", "playwright", "ffmpeg"]
+    keywords: ["demo", "video", "tts"]
     quick_ref: "See naia-os/.agents/context/demo-video.yaml"
     workflows: []
   - name: "patent"
-    keywords: ["특허", "patent", "출원", "명세서", "청구항", "kipo", "발명"]
-    quick_ref: "See docs-business/05. 특허/patent-history.json. Use /patent-draft skill."
-    skill: "patent-draft"
-    skill_trigger: "특허 초안 생성, 특허 명세서 작성, 출원 문서 작성 요청 시 반드시 사용."
+    keywords: ["특허", "patent", "kipo"]
+    quick_ref: "See docs-business/05. 특허/patent-history.json."
     workflows: []
   - name: "research-driven-development"
-    keywords: ["research", "experiment", "hypothesis", "연구", "실험", "가설", "probe", "does approach X work"]
-    quick_ref: "R&D where the answer is unknown and the plan evolves with results. Charter(invariant goal) + Hypothesis Ledger(mutable) + Insight Ledger(append-only) + fail-CLOSED experiment guard + out-of-loop align-audit runner. EXPLORE(free, quarantined) vs CONFIRM(pre-registered+audited, belief-changing)."
+    keywords: ["research", "hypothesis", "연구"]
+    quick_ref: "Charter + ledgers; fail-CLOSED guard."
     workflows:
       - ".agents/workflows/research-driven-development.yaml"
-
   - name: "issue-driven-development"
-    keywords: ["feature", "feature development", "upstream", "investigate", "plan", "review", "bug fix", "parallel", "interface"]
-    quick_ref: "Feature-level work (default, 13 phases). ISSUE → UNDERSTAND → SCOPE → INVESTIGATE → PLAN → BUILD → REVIEW → E2E TEST → POST-TEST REVIEW → SYNC → SYNC VERIFY → REPORT → COMMIT"
+    keywords: ["feature", "bug fix", "parallel"]
+    quick_ref: "Default feature work; see development-method.md."
     workflows:
       - ".agents/workflows/issue-driven-development.yaml"
 notes:
-  - "Each submodule has its own entry point - read it before modifications"
-  - "Add workflow files to .agents/workflows/ as needed"
-  - "Workflows are loaded on demand, not all at once"
-  - "Default for feature-level work (new features, broad bug fixes): issue-driven-development.yaml; order & sync: docs/guides/development-method.md"
-  - "For non-feature changes (typos, config values, simple directives): development-cycle.yaml"
-  - "Emergency: docs/guides/emergency-lane.md (not IDD)"
+  - "IDD for features, development-cycle for typos/config, emergency-lane for emergencies"

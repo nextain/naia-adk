@@ -5,7 +5,7 @@
 
 version: 1
 
-# Context reading order for new contributors
+# Context reading order for new contributors (mirrors AGENTS.md Mandatory Reads)
 onboarding:
   required_reads:
     - path: ".agents/context/agents-rules.json"
@@ -14,8 +14,12 @@ onboarding:
       purpose: "Work type index"
     - path: ".agents/context/project-index.yaml"
       purpose: "Submodule entry points"
-    - path: ".agents/context/philosophy.yaml"
-      purpose: "Core philosophy"
+    - path: ".agents/context/terminology.yaml"
+      purpose: "Terminology policy"
+    - path: ".agents/requirements/_index.yaml"
+      purpose: "Product requirement index (feature-level work only)"
+    - path: ".agents/context/skills-index.yaml"
+      purpose: "AI skill index (feature-level work only)"
   submodule_rule: "When working in a submodule, read its rulesEntrypoint first"
 
 # Code contribution rules
@@ -43,8 +47,8 @@ context:
     - "SoT lives in .agents/ (single source of truth; no .users/ mirror)"
   cascade:
     description: "When modifying context, propagate changes"
-    order: ["self", "parent", "siblings", "children", "mirror"]
-    ref: "agents-rules.json cascadeRules section"
+    order: ["self", "parent", "siblings", "children"]
+    ref: "agents-rules.json cascadeRules section (CLAUDE.md/GEMINI.md stay one-line @AGENTS.md imports; mirrors sync via node .claude/hooks/sync-entry-points.js, never by hand-editing mirrors)"
 
 # Philosophy compliance
 philosophy:
@@ -64,7 +68,7 @@ skills:
   rules:
     - "Each skill needs SKILL.md at .agents/skills/{name}/SKILL.md with name/description frontmatter"
     - "Naming: kebab-case without prefix (e.g. review-pass, merge-worktree)"
-    - "After adding a skill, run /manage-skills to register it in CLAUDE.md"
+    - "After adding a skill, run /manage-skills to register it in .agents/skills/, .agents/context/skills-index.yaml, and the .claude/skills pointer — never hand-edit CLAUDE.md (one-line @AGENTS.md import)"
     - "Test by invoking the skill via /skill-name in a real session"
 
 # PR guidelines

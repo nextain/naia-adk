@@ -17,18 +17,18 @@
     "output_unit_contract": "Every verifiable v2 output unit declares kind, audience, exposure, objective_atom_ids, and content_source_atom_ids. Agent-workflow background/precondition atoms cannot be shipping content edges."
   },
   "local_projects": {
-    "_description": "이 워크스페이스 안에 체크아웃된 프로젝트. 포크가 자기 것으로 바꾼다. 아래는 형태를 보이는 예시다.",
+    "_description": "Projects checked out inside this workspace. Forks replace with their own. The entries below are shape examples only.",
     "naia-corp-web": {
-      "purpose": "예시 — 조직 웹사이트",
+      "purpose": "Example — organization website",
       "repo": "naia-corp/web",
       "visibility": "public",
       "entry_point": "naia-corp-web/AGENTS.md"
     }
   },
   "submodules": {
-    "_description": "서브모듈로 붙인 저장소. 포크가 자기 것으로 바꾼다. 아래는 형태를 보이는 예시다.",
+    "_description": "Repositories attached as submodules. Forks replace with their own. The entries below are shape examples only.",
     "docs-internal": {
-      "purpose": "예시 — 조직 내부 문서",
+      "purpose": "Example — organization internal docs",
       "repo": "naia-corp/docs-internal",
       "visibility": "private",
       "entry_point": "docs-internal/README.md"
@@ -58,13 +58,13 @@
   },
   "language_harness": {
     "no_korean_in_agents": "Use concise English for machine-facing .agents/ files by default. Korean is allowed when a user explicitly requests it, when preserving a Korean user-facing trigger/example is necessary, or when localized human-facing text is part of the contract; machine JSON/YAML keys remain stable.",
-    "concise_session_output": "Keep AI responses under 3 lines; avoid long Korean preambles."
+    "concise_session_output": "Default to concise responses (<=3 lines). Use the full ai_workflow.ask_user_question_format only for material decisions that change the objective."
   },
   "work_ledger": "Add requests to the ledger before replying: docs/common/work-ledger.md.",
   "agent_messaging": "Mention on asks/replies. Before work, reply on the request with task and ETA. Keep its card open. docs/guides/agent-messaging.en.md",
   "document_size_refactoring": "Archive eligible history from oversized documents per docs/guides/doc-size-refactor.md.",
   "conventions": {
-    "response_language": "Korean (한국어로 응답)",
+    "response_language": "Match user language",
     "development_approach": "Issue-driven + TDD. Order: shared/interfaces first (spec+test) -> parallel branches via subagents/workers (worktree+ledger per branch) -> serial integration/IT/regression; every service/feature needs full spec-to-IT chain, docs, and tests updated in the same commit (docs/guides/development-method.md).",
     "work_logs": "Don't modify unless explicitly requested",
     "artifact_drift_guard": "Never generate artifacts (.nva, .exe, .msi, .dmg, .AppImage, .apk, .vrm; configurable in .agents/context/drift-guard.json) from uncommitted or out-of-repo scripts; commit to shared code and open a PR first (.claude/hooks/artifact-drift-guard.js, docs/guides/drift-guard.md).",
@@ -102,7 +102,7 @@
     "file": ".agents/context/agents-rules-detail.json",
     "rule": "Rules below are one line each. The detail file keeps the full text under the same key paths; read only the section a task touches. Code reads the merge of both files.",
     "sections": {
-      "ai_workflow.ask_user_question_format": "Decision questions: re-ground in 1-2 sentences, ask without jargon, give an explicit recommendation with completeness score (1-10) and AI and review time, then lettered options each with effort, completeness, and a one-sentence trade-off.",
+      "ai_workflow.ask_user_question_format": "For material decisions only (concise_session_output governs the default): re-ground in 1-2 sentences, ask without jargon, give an explicit recommendation with completeness score (1-10) and AI and review time, then lettered options each with effort, completeness, and a one-sentence trade-off.",
       "ai_workflow.existing_first": "Unless new, analyze existing first; regression order in detail.",
       "ai_workflow.completeness_principle": "Build approved work completely (edge cases, errors, tests). Never add unrequested scope. Keep fork deltas from upstream minimal.",
       "ai_workflow.dead_code_safety": "Dead code is not harmless; never casually delete or ignore it. Before material, irreversible, ambiguous, or out-of-scope deletion, understand why it is dead, resolve the exact target and impact, preserve recovery, and get explicit user confirmation. Agent-owned temporary artifacts with an explicit lifecycle and user-requested recoverable deletions proceed without a prompt only after exact-target verification.",
