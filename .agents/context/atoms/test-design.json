@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "id": "test-design",
+  "scope": "on_demand",
+  "pri": 80,
+  "enf": "none",
+  "tags": ["testing", "review", "quality"],
+  "hint": "Risk-based test design across negative, boundary, fault, contract axes",
+  "when": {
+    "paths": ["**/*.test.*", "**/*.spec.*", "tests/**", "**/test/**", "**/__tests__/**"],
+    "tasks": ["test", "review"],
+    "kw": ["unit test", "integration test", "e2e", "test design", "regression", "edge case", "TDD"]
+  },
+  "r": [
+    "Rank risks by impact x likelihood; test top risks without rigid boilerplate and state what is intentionally untested.",
+    "Negative axis: test invalid input, denied/traversal paths, missing/corrupt files, malformed JSON/schema.",
+    "Boundary/scale axis: test 0/1/max limits, N vs N+1 byte/token caps, empty/large collections, truncation.",
+    "Non-default state axis: test pre-existing/stale cache, dirty worktree, non-default env/flags.",
+    "Fault/idempotency axis: verify retries produce identical state, concurrent writes stay atomic, failures obey fail-open/fail-closed.",
+    "Live contract axis: test real CLI/hook wire envelopes and exit codes; every deny rule needs >=1 realistic allow case.",
+    "Hygiene: RED before GREEN; reject tautological assertions or divergent mocks; review test logic for 2 consecutive clean passes."
+  ],
+  "refs": ["docs/guides/evidence-first-review.md"]
+}

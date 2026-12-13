@@ -3,7 +3,7 @@
 id: naia-adk:lessons_craft
 title: "Lessons — AI Craft Discipline (principles, behaviors, anti-patterns)"
 tags: [craft, discipline, anti-pattern, simplicity, scope, verify, behavior]
-related: [naia-adk:lessons_workflow, naia-adk:gstack_comparison]
+related: [naia-adk:lessons_workflow]
 updated_at: "2026-06-13"
 source: "transplanted from moai-adk (Karpathy/public + Anthropic docs + moai MIT)"
 

@@ -89,7 +89,7 @@ context_model:
 # ─── Multi-tool Harness ──────────────────────────────────────────────────────
 
 harness:
-  description: "Entry-point files are stable repository indexes and must be identical in content"
+  description: "AGENTS.md is the canonical repository index; CLAUDE.md and GEMINI.md are one-line @AGENTS.md imports, never identical copies and never hand-edited"
   canonical: AGENTS.md
   mirrors:
     - CLAUDE.md    # Claude Code

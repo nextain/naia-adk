@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "id": "review-and-audit",
+  "scope": "on_demand",
+  "pri": 80,
+  "enf": "none",
+  "tags": ["review", "audit", "evidence"],
+  "hint": "Evidence-first review, blast radius, lessons promotion",
+  "when": {
+    "paths": ["docs/guides/evidence-first-review.md", "**/CHANGELOG.md"],
+    "tools": [],
+    "tasks": ["review"],
+    "kw": ["code review", "audit", "blast radius", "evidence-first", "interrogate", "CRITICAL", "HIGH"]
+  },
+  "r": [
+    "Report only defects proven by real execution: failing test, repro script, or command output.",
+    "Omit unexecuted speculation and style nitpicks; verify 1-2 outside-the-diff boundary assumptions by execution.",
+    "Run post-implementation adversarial audits to CLOSED/PARTIAL/OPEN until OPEN is zero with green CI.",
+    "Promote a repeated reminder to lint, metadata, or a gate script after two independent occurrences.",
+    "State blast radius for every finding: affected callers, data, and rollback path."
+  ],
+  "refs": ["docs/guides/evidence-first-review.md", "docs/guides/design-review-depth.md"]
+}

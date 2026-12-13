@@ -1,9 +1,22 @@
 #!/usr/bin/env node
 
+const fs = require("fs");
 const path = require("path");
 const core = require(path.join(__dirname, "..", "..", ".agents", "hooks", "core", "harness-core.js"));
 const contracts = require(path.join(__dirname, "..", "..", ".agents", "hooks", "core", "session-contract.js"));
 const contextBudget = require(path.join(__dirname, "context-budget-guard.cjs"));
+
+const HARNESS_OFF = new Set(["off", "0", "false", "no"]);
+
+function isCodexOptedOut(cwd) {
+  if (HARNESS_OFF.has(String(process.env.CODEX_HARNESS || "").trim().toLowerCase())) return true;
+  try {
+    if (cwd && fs.existsSync(path.join(cwd, ".codex", "no-harness"))) return true;
+  } catch {
+    /* fail-open */
+  }
+  return false;
+}
 
 async function readInput() {
   let raw = "";
@@ -20,9 +33,30 @@ async function main() {
   const input = await readInput();
   if (input.hook_event_name === "UserPromptSubmit") {
     const guard = contextBudget.evaluate({ sessionId: input.session_id, eventName: input.hook_event_name, prompt: input.prompt });
-    if (guard) process.stdout.write(JSON.stringify(guard));
-    // SessionStart and PostCompact already supply the full, contract-bound
-    // workflow state. Re-injecting it on every prompt repeats stale context.
+    if (guard) {
+      process.stdout.write(JSON.stringify(guard));
+      return;
+    }
+    // P5 Commit 3: dynamic context atoms matched from the user prompt
+    // (alongside context-budget-guard.cjs). Fail-open: any error (missing
+    // index, legacy checkout) emits nothing and exits 0. SessionStart and
+    // PostCompact already supply the full, contract-bound workflow state;
+    // re-injecting it on every prompt repeats stale context.
+    try {
+      const cwd = contracts.resolveHookProjectRoot(input.cwd || process.cwd(), process.env) || input.cwd || process.cwd();
+      if (isCodexOptedOut(cwd)) return;
+      const ctxCore = require(path.join(__dirname, "..", "..", ".agents", "hooks", "core", "ctx-core.cjs"));
+      const matched = ctxCore.matchAtoms({
+        repoRoot: cwd,
+        sessionId: input.session_id || null,
+        prompt: input.prompt,
+      });
+      if (matched && matched.text) {
+        process.stdout.write(JSON.stringify({ systemMessage: matched.text }));
+      }
+    } catch {
+      /* fail-open: prompt-match must never block the session */
+    }
     return;
   }
   const cwd = contracts.resolveHookProjectRoot(input.cwd || process.cwd(), process.env) || input.cwd || process.cwd();

@@ -103,9 +103,9 @@ grep -c "  - date:" {original_file} | awk -F: '{print $2}'
 grep -l "{core_keyword}" .agents/context/ | head -3
 # -> must be found in the split files
 
-# Check 5: Harness trigger check
-# Edit 1 character in one split file and save -> check cascade-check.js log
-# -> must output "[Harness] You edited .agents/context/..."
+# Check 5: Index rebuild check
+# Edit 1 character in one split file and save -> check ctx-index-rebuild.js run
+# -> `.agents/context/.ctx-index.json` must be rebuilt deterministically (byte-identical on repeat)
 # -> revert the test edit
 ```
 
@@ -117,7 +117,7 @@ PASS Check 1: ID uniqueness — {N} files, {M} IDs, no duplicates
 PASS Check 2: Content diff — original {N} entries = split total {N} entries
 PASS Check 3: Cross-references — all {K} related links valid
 PASS Check 4: Smoke test — "{keyword}" found in {filename}
-PASS Check 5: Harness trigger — cascade-check.js output confirmed
+PASS Check 5: Index rebuild — .ctx-index.json rebuilt deterministically
 ```
 
 ### Step 5 — Delete Original After Final User Approval
@@ -142,6 +142,6 @@ After approval:
 ## Notes
 
 - Never split `agents-rules.json` (SoT, directly referenced by 24 files)
-- Never modify `cascade-check.js` (preserve its purely advisory role)
+- Never rewire `cascade-check.js` into hot hooks (retired no-op stub since P5 Commit 3; dynamic context loads via ctx-inject.js / agy-ctx-inject.mjs)
 - Perform all work exclusively on the `ctx-migration` branch
 - Rollback: `git checkout main` (discard the branch)

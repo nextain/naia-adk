@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "id": "terminology",
+  "scope": "on_demand",
+  "pri": 60,
+  "enf": "none",
+  "tags": ["terminology", "glossary"],
+  "hint": "UC/FE/UCT/FT and L1-L3 senses; coin no new near-synonyms",
+  "when": {
+    "paths": [".agents/context/terminology.yaml", "docs/guides/*.md"],
+    "tools": [],
+    "kw": ["UC", "FE", "UCT", "FT", "L1", "L2", "L3", "terminology", "glossary", "neologism"]
+  },
+  "r": [
+    "Use UC/FE/UCT/FT only in their glossary senses; state the axis when more than one sense could apply.",
+    "Use L1-L3 only for the documented ladder (independent, conditional, governed); never invent parallel ladders.",
+    "Coin no new near-synonym for an existing term; extend the glossary entry instead of forking language.",
+    "Quote the glossary definition on first use in shared documents; link the terminology file.",
+    "Challenge any prompt that redefines a locked term without updating the glossary first."
+  ],
+  "refs": [".agents/context/terminology.yaml"]
+}

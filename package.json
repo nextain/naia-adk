@@ -37,6 +37,7 @@
     "test:discord-sessions": "node scripts/run-discord-session-tests.cjs",
     "check:entry-points": "node .claude/hooks/sync-entry-points.js --check",
     "check:context-budget": "node scripts/check-context-budget.mjs",
+    "check:ctx": "node scripts/ctx-load.mjs validate --check-index",
     "test:context-budget": "node scripts/test-context-budget.mjs",
     "test:context-translation": "python scripts/i18n/test-translate-ctx.py",
     "check:context-translation": "python scripts/i18n/translate-ctx.py --check",

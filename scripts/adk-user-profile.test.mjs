@@ -225,7 +225,7 @@ test("role-compact-brief warns without a role file and includes mandatory reads"
   assert.match(out, /역할 미션 파일 없음/)
   const require = createRequire(import.meta.url)
   const hook = require(path.join(root, ".claude/hooks/role-compact-brief.js"))
-  const entry = fs.readFileSync(path.join(root, "AGENTS.md"), "utf8").split("## Mandatory Reads")[1].split("When planning")[0]
+  const entry = fs.readFileSync(path.join(root, "AGENTS.md"), "utf8").split("## Mandatory Reads")[1].split("\n## ")[0]
   for (const item of hook.MANDATORY) { assert.ok(entry.includes(item)); assert.ok(out.includes(item)) }
   const declared = [...entry.matchAll(/`(\.agents\/context\/[^`]+)`/g)].map((m) => m[1])
   assert.deepEqual(hook.MANDATORY, declared)
@@ -371,7 +371,7 @@ test("role-compact-brief handles empty and mixed read arrays", async () => {
   for (const entries of [[], [null, 1, {}, false, mission]]) {
     fs.writeFileSync(path.join(cwd, ".naia-role.json"), JSON.stringify({ read: entries }))
     const output = JSON.parse(await hookOutput([path.join(root, ".claude/hooks/role-compact-brief.js")], { cwd, input: JSON.stringify({ cwd }) })).hookSpecificOutput.additionalContext
-    assert.ok(output.includes(path.join(root, ".agents/context/agents-rules.json")))
+    assert.ok(output.includes(path.join(root, ".agents/context/atoms/boot-core.json")))
     if (!entries.length) assert.match(output, /역할 미션 파일 없음/)
     else assert.ok(output.includes(mission))
     assert.doesNotMatch(output, /mission body|\[object Object\]|없는 경로: (?:null|1|false)/)

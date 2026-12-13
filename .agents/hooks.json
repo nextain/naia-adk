@@ -1,0 +1,18 @@
+{
+  "ctx-dynamic-loader": {
+    "SessionStart": [
+      { "type": "command", "command": "node ./hooks/agy-ctx-inject.mjs SessionStart", "timeout": 5 }
+    ],
+    "PreInvocation": [
+      { "type": "command", "command": "node ./hooks/agy-ctx-inject.mjs PreInvocation", "timeout": 5 }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file|run_command|read_file",
+        "hooks": [
+          { "type": "command", "command": "node ./hooks/agy-ctx-inject.mjs PreToolUse", "timeout": 5 }
+        ]
+      }
+    ]
+  }
+}

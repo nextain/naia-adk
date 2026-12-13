@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "id": "ctx-authoring",
+  "scope": "on_demand",
+  "pri": 90,
+  "enf": "ci:scripts/ctx-load.mjs",
+  "tags": ["context", "governance", "oss-boundary", "authoring"],
+  "hint": "Placement, atomization, anti-overfit, verify for context edits",
+  "when": {
+    "paths": [".agents/context/**", ".agents/skills/**", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "FORK.md"],
+    "tools": [],
+    "kw": ["context atom", "agents-rules", "context-budget", "skills-index", "AGENTS.md", "SKILL.md"]
+  },
+  "r": [
+    "Placement: naia-adk holds fork-agnostic SW engineering rules; fork specifics go to FORK.md/atoms.fork/; runtime quirks to host kit.",
+    "OSS hygiene: zero company/host/person/SNS data or Hangul outside when.kw[] and terminology; never leak internal paths or memory IDs.",
+    "Format: compact JSON in .agents/context/atoms/<id>.json; 1 topic/atom, <=1500B target (2048B cap), imperative English r[] <=160 chars.",
+    "Boot budget: never add non-essential rules to scope=always; any boot addition must remove equal bytes.",
+    "Anti-overfit: encode durable principles for a defect class, never single-incident bans; promote lessons after >=2 independent occurrences.",
+    "If enforced by hook or CI, set enf and keep a 1-line boundary; move history/rationale to docs/archive/ and cite via refs[].",
+    "Cascade: edit SoT in .agents/ only (CLAUDE.md/GEMINI.md stay @AGENTS.md); run `node scripts/ctx-load.mjs build` and `validate --check-index`.",
+    "Verify before commit: check-context-budget.mjs, check-oss-boundary.mjs, check-skills-index.mjs, and sync-entry-points.js --check."
+  ],
+  "refs": [".agents/context/context-budget.json", "scripts/ctx-load.mjs", "scripts/check-context-budget.mjs", "scripts/check-oss-boundary.mjs"]
+}
