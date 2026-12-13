@@ -19,7 +19,7 @@ const HUMAN_WAIT_STATUSES = new Set([
   '막힘',
 ]);
 const CLOSED_STATUSES = new Set(['done', 'dropped', '끝']);
-const KNOWN_STATUSES = new Set([...OPEN_STATUSES, ...HUMAN_WAIT_STATUSES, ...CLOSED_STATUSES]);
+const KNOWN_STATUSES = new Set([...OPEN_STATUSES, ...HUMAN_WAIT_STATUSES, ...CLOSED_STATUSES, 'interrupted', 'review_pending']);
 
 const nonEmpty = value => typeof value === 'string' && value.trim() ? value.trim() : null;
 const nonEmptyLine = value => {

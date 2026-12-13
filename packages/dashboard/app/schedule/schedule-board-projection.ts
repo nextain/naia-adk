@@ -484,6 +484,10 @@ export function formatLedgerStatusLabel(rawStatus: unknown, locale: Locale = "ko
       return dict["sched.statusReview"]
     case "escalated_human":
       return dict["sched.statusEscalated2"]
+    case "interrupted":
+      return locale === "en" ? "Interrupted" : "중단됨"
+    case "review_pending":
+      return locale === "en" ? "Review Pending" : "리뷰 대기"
     case "done":
       return dict["sched.statusDone2"]
     case "dropped":
@@ -508,6 +512,11 @@ const KNOWN_WORK_STATUS_CODES: Record<string, string> = {
   escalated_human: "escalated_human",
   escalated: "escalated_human",
   "사람 개입": "escalated_human",
+  interrupted: "interrupted",
+  "중단됨": "interrupted",
+  review_pending: "review_pending",
+  "review pending": "review_pending",
+  "리뷰 대기": "review_pending",
   done: "done",
   complete: "done",
   completed: "done",

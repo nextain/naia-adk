@@ -28,6 +28,7 @@ import {WAKE_COOLDOWN_MS,roleOption,resolveMaxHumanWakesByRole,emptyWatchState,s
 import {createMessengerChecks} from "./ledger-watch-messenger.mjs";
 import { cleanReceipts, dueWake, receiptPath, reconcileCurrent } from "./due-timer.mjs";
 import { reconcileWorkerRuns } from "./worker-run.mjs";
+import { reconcileRoles } from "./reconcile.mjs";
 import { deliverIntake } from "./work-intake.mjs";
 
 const REPORT_CADENCE_FIELDS = ["day_every_min", "night_every_min", "night_hours", "timezone"];
@@ -210,6 +211,7 @@ export async function watch({
   }
   const handled = new Set(drive?.handled ?? []);
   let workerReconcile = { checked: 0, closed: [], errors: [] };
+  let cardReconcile = { checked: 0, changed: [], errors: [], warnings: [], roles: [] };
   if (Array.isArray(config.roles) && config.roles.length) {
     try {
       workerReconcile = await reconcileWorkerRuns({
@@ -223,6 +225,22 @@ export async function watch({
       });
     } catch (error) {
       workerReconcile = { checked: 0, closed: [], errors: [error.message || String(error)] };
+    }
+    if (config.reconcile?.enabled !== false) {
+      try {
+        cardReconcile = await reconcileRoles({
+          root,
+          config,
+          now,
+          legacySentinelCompat: config.reconcile?.enabled !== true,
+          runner,
+          unitProbe,
+          pidProbe,
+          env,
+        });
+      } catch (error) {
+        cardReconcile = { checked: 0, changed: [], errors: [error.message || String(error)], warnings: [], roles: [] };
+      }
     }
   }
   return withLock(stateFile, async () => {
@@ -515,6 +533,7 @@ export async function watch({
       warnings,
       ...(drive ? { drive: { launched: drive.launched, alerts: drive.alerts, skipped: drive.skipped } } : {}),
       ...(workerReconcile.closed.length ? { workerReconcile } : {}),
+      ...(cardReconcile.changed.length ? { cardReconcile } : {}),
     };
   });
 }

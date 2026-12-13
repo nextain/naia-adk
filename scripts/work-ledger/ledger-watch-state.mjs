@@ -157,6 +157,7 @@ function emptyWatchState() {
     card_events: {},
     human_wait_sent: {},
     channel_failures: {},
+    intake_filtered: {},
   };
 }
 
@@ -231,6 +232,7 @@ function sanitizeWatchState(raw, roleMaxHumanWakes, warnings) {
     ),
     wake_counts: cleanCounts,
     card_events: pickMap(raw.card_events, validCardEvent),
+    intake_filtered: pickMap(raw.intake_filtered, (k, v) => typeof k === "string" && Number.isInteger(v) && v >= 0),
   };
   if (topInvalid) {
     return { state, stateError: "감시 상태 파일 읽기 실패" };

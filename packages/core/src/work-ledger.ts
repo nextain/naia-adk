@@ -30,23 +30,45 @@ export {
   type WorkLedgerLocationResult,
 } from "../work-ledger-meta.mjs"
 
-export type WorkLedgerStatus = "waiting" | "open" | "waiting_human" | "escalated_human" | "done" | "dropped"
+export type WorkLedgerStatus =
+  | "waiting"
+  | "open"
+  | "waiting_human"
+  | "escalated_human"
+  | "interrupted"
+  | "review_pending"
+  | "done"
+  | "dropped"
 
 export const VALID_WORK_LEDGER_STATUSES = new Set<WorkLedgerStatus>([
   "waiting",
   "open",
   "waiting_human",
   "escalated_human",
+  "interrupted",
+  "review_pending",
   "done",
   "dropped",
 ])
 
 export function isActiveWorkLedgerStatus(status: string): boolean {
-  return status === "waiting" || status === "open" || status === "waiting_human" || status === "escalated_human"
+  return (
+    status === "waiting"
+    || status === "open"
+    || status === "waiting_human"
+    || status === "escalated_human"
+    || status === "interrupted"
+    || status === "review_pending"
+  )
 }
 
 export function isTodoWorkLedgerStatus(status: string): boolean {
-  return status === "open" || status === "waiting_human"
+  return (
+    status === "open"
+    || status === "waiting_human"
+    || status === "interrupted"
+    || status === "review_pending"
+  )
 }
 
 export interface WorkLedgerNormalizedItem {
@@ -81,6 +103,10 @@ export interface WorkLedgerNormalizedItem {
   runCount: number
   runHistory: WorkRunHistoryEntry[]
   regularScheduleId?: string | null
+  interruptedReason?: string
+  checkpointStep?: string
+  checkpointUpdatedAt?: string
+  leaseExpiresAt?: string | null
 }
 
 export interface WorkLedgerSummary {
@@ -90,6 +116,8 @@ export interface WorkLedgerSummary {
   open: number
   waiting_human: number
   escalated_human: number
+  interrupted: number
+  review_pending: number
   done: number
   dropped: number
   overdue: number
@@ -439,6 +467,8 @@ export function summarizeWorkLedgerItems(
     open: 0,
     waiting_human: 0,
     escalated_human: 0,
+    interrupted: 0,
+    review_pending: 0,
     done: 0,
     dropped: 0,
     overdue: 0,
@@ -449,6 +479,8 @@ export function summarizeWorkLedgerItems(
     else if (item.status === "open") summary.open++
     else if (item.status === "waiting_human") summary.waiting_human++
     else if (item.status === "escalated_human") summary.escalated_human++
+    else if (item.status === "interrupted") summary.interrupted++
+    else if (item.status === "review_pending") summary.review_pending++
     else if (item.status === "done") summary.done++
     else if (item.status === "dropped") summary.dropped++
     if (!liveThreads && isProcessingWorkLedgerItem(item)) summary.processing++
@@ -595,6 +627,25 @@ function normalizeRoleLedgerItem(
     role,
   })
   const regularScheduleId = nonEmpty(item.regular_schedule_id) ?? nonEmpty(item.regularScheduleId)
+  const interruptedReason = nonEmpty(item.interrupted_reason)
+  const checkpointObj = item.checkpoint && typeof item.checkpoint === "object" && !Array.isArray(item.checkpoint)
+    ? (item.checkpoint as Record<string, unknown>)
+    : null
+  const checkpointStep = nonEmpty(checkpointObj?.step)
+  const { iso: checkpointUpdatedAt } = validIsoOrNull(checkpointObj?.updated_at)
+  const leaseObj = item.lease && typeof item.lease === "object" && !Array.isArray(item.lease)
+    ? (item.lease as Record<string, unknown>)
+    : null
+  let leaseExpiresAt: string | null | undefined = undefined
+  if (leaseObj) {
+    const { ms: hbMs } = validIsoOrNull(leaseObj.heartbeat_at)
+    const ttlSec = typeof leaseObj.ttl_sec === "number" && Number.isFinite(leaseObj.ttl_sec) ? leaseObj.ttl_sec : null
+    if (hbMs !== null && ttlSec !== null && ttlSec > 0) {
+      leaseExpiresAt = new Date(hbMs + ttlSec * 1000).toISOString()
+    } else {
+      leaseExpiresAt = null
+    }
+  }
   const active = isActiveWorkLedgerStatus(status)
   const effectiveDueMs = status === "waiting" ? (nextRunAtMs ?? dueMs) : dueMs
   const overdue = active && effectiveDueMs !== null && effectiveDueMs < nowMs
@@ -631,6 +682,10 @@ function normalizeRoleLedgerItem(
     runCount,
     runHistory,
     ...(regularScheduleId ? { regularScheduleId } : {}),
+    ...(interruptedReason ? { interruptedReason } : {}),
+    ...(checkpointStep ? { checkpointStep } : {}),
+    ...(checkpointUpdatedAt ? { checkpointUpdatedAt } : {}),
+    ...(leaseExpiresAt !== undefined ? { leaseExpiresAt } : {}),
   }
 }
 

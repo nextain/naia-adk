@@ -53,7 +53,12 @@ async function main() {
 	const { roleHandoff } = await import("../../scripts/work-ledger/role-handoff.mjs");
 	const rootDir = process.env.NAIA_ADK_ROOT || ADK_ROOT;
 	const handoff = await roleHandoff({ root: rootDir, cwd, checkClaudeMemory: true });
-	const text = [brief(cwd, input.source, handoff?.data, rootDir), handoff?.text].filter(Boolean).join("\n\n");
+	let recoveryText = "";
+	try {
+		const { buildLedgerRecoverySnippet } = require(path.join(ADK_ROOT, ".agents", "hooks", "core", "ledger-recovery.cjs"));
+		recoveryText = buildLedgerRecoverySnippet({ cwd, root: rootDir, role: handoff?.data?.role, sessionId: input.session_id, env: process.env })?.text || "";
+	} catch {}
+	const text = [brief(cwd, input.source, handoff?.data, rootDir), handoff?.text, recoveryText].filter(Boolean).join("\n\n");
 	process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } }));
 }
 

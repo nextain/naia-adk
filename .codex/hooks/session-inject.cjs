@@ -68,8 +68,14 @@ async function main() {
     optOutEnvVar: "CODEX_HARNESS",
     hostConfigDir: ".codex",
   });
-  if (result && result.text) {
-    process.stdout.write(JSON.stringify({ systemMessage: result.text }));
+  let recoveryText = "";
+  try {
+    const { buildLedgerRecoverySnippet } = require(path.join(__dirname, "..", "..", ".agents", "hooks", "core", "ledger-recovery.cjs"));
+    recoveryText = buildLedgerRecoverySnippet({ cwd, sessionId: input.session_id || undefined, env: process.env })?.text || "";
+  } catch { /* fail-open */ }
+  const combinedText = [result && result.text ? result.text : "", recoveryText].filter(Boolean).join("\n\n");
+  if (combinedText) {
+    process.stdout.write(JSON.stringify({ systemMessage: combinedText }));
 	} else if (process.platform === "win32" && input.hook_event_name === "SessionStart") {
 		process.stdout.write(JSON.stringify({
 			systemMessage: "[HARNESS] Windows login shells may ignore the requested workdir. For shell reads and validation, use absolute paths rooted at the host-reported workspace; do not use relative paths as evidence that a prior file mutation succeeded or failed.",

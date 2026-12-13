@@ -193,6 +193,10 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/stale-uncommitted-notice.js\""
+          },
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/ledger-recovery-hook.js\" SessionStart"
           }
         ]
       }
@@ -304,6 +308,10 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/session-baseline.js\" PostCompact"
+          },
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/ledger-recovery-hook.js\" PostCompact"
           }
         ]
       }

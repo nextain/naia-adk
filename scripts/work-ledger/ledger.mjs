@@ -315,6 +315,36 @@ function validWorkerItem(item, role) {
     return false;
   return true;
 }
+function validLease(lease) {
+  if (lease === undefined || lease === null) return true;
+  if (!isObject(lease)) return false;
+  return (
+    oneLine(lease.holder_session) &&
+    validDate(lease.acquired_at) &&
+    validDate(lease.heartbeat_at) &&
+    Number.isInteger(lease.ttl_sec) &&
+    lease.ttl_sec >= 60 &&
+    lease.ttl_sec <= 86400 &&
+    (lease.expired_at === undefined || lease.expired_at === null || validDate(lease.expired_at))
+  );
+}
+function validCheckpoint(cp) {
+  if (cp === undefined || cp === null) return true;
+  if (!isObject(cp)) return false;
+  return (
+    oneLine(cp.step) &&
+    cp.step.length <= 200 &&
+    Array.isArray(cp.artifacts) &&
+    cp.artifacts.length <= 20 &&
+    cp.artifacts.every(oneLine) &&
+    validDate(cp.updated_at)
+  );
+}
+function clearTerminalTransientFields(item) {
+  delete item.lease;
+  delete item.interrupted_reason;
+  delete item.interrupted_exit;
+}
 export function validateLedger(ledger, role) {
   if (
     !ledger ||
@@ -360,7 +390,7 @@ export function validateLedger(ledger, role) {
       if (!validWorkerItem(item, role)) throw new Error("Invalid ledger item");
     } else if (
       (item.kind !== undefined && item.kind !== "task") ||
-      !["waiting", "open", "waiting_human", "escalated_human", "done", "dropped"].includes(item.status) ||
+      !["waiting", "open", "waiting_human", "escalated_human", "interrupted", "review_pending", "done", "dropped"].includes(item.status) ||
       (item.schedule_type !== undefined && !["once", "ongoing", "recurring", "undecided"].includes(item.schedule_type)) ||
       (item.schedule_scope !== undefined && !["personal", "agent", "group"].includes(item.schedule_scope)) ||
       (item.next_run_at !== undefined && item.next_run_at !== null && !validDate(item.next_run_at)) ||
@@ -394,7 +424,18 @@ export function validateLedger(ledger, role) {
         (!item.worker ||
           typeof item.worker.done_file !== "string" ||
           typeof item.worker.name !== "string" ||
-          typeof item.worker.result !== "string")) ||
+          typeof item.worker.result !== "string" ||
+          (item.worker.unit !== undefined && item.worker.unit !== null && !validUnitName(item.worker.unit)) ||
+          (item.worker.pid !== undefined && item.worker.pid !== null && (!Number.isInteger(item.worker.pid) || item.worker.pid <= 0)) ||
+          (item.worker.start_token !== undefined && item.worker.start_token !== null && !oneLine(item.worker.start_token)) ||
+          (item.worker.review_gated !== undefined && typeof item.worker.review_gated !== "boolean"))) ||
+      !validLease(item.lease) ||
+      !validCheckpoint(item.checkpoint) ||
+      (item.interrupted_reason !== undefined && item.interrupted_reason !== null && !oneLine(item.interrupted_reason)) ||
+      (item.interrupted_exit !== undefined && item.interrupted_exit !== null && !Number.isInteger(item.interrupted_exit)) ||
+      (item.superseded_by !== undefined && item.superseded_by !== null && (item.superseded_by === item.id || typeof item.superseded_by !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(item.superseded_by))) ||
+      (item.review_gated !== undefined && typeof item.review_gated !== "boolean") ||
+      (item.completed_at !== undefined && item.completed_at !== null && !validDate(item.completed_at)) ||
       (driven(item) && !validDrive(item.drive))
     )
       throw new Error("Invalid ledger item");
@@ -471,14 +512,28 @@ export async function changeLedger(root, role, update) {
     return result ?? ledger;
   });
 }
+const BOOLEAN_FLAGS = new Set([
+  "dry",
+  "dry-run",
+  "apply",
+  "all",
+  "force",
+  "json",
+  "allow-drop-human",
+  "include-recent",
+  "resume",
+]);
 export function parseArgs(args) {
   const opts = {};
   const positional = [];
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--dry") opts.dry = true;
-    else if (args[i] === "--force") opts.force = true;
-    else if (args[i].startsWith("--")) {
+    if (args[i].startsWith("--")) {
       const key = args[i].slice(2);
+      if (BOOLEAN_FLAGS.has(key)) {
+        opts[key] = true;
+        if (key === "dry-run") opts.dry = true;
+        continue;
+      }
       if (!args[i + 1] || args[i + 1].startsWith("--"))
         throw new Error(`Missing --${key} value`);
       opts[key] = args[++i];
@@ -569,7 +624,7 @@ export async function notifyLedgerEvent(
     };
   }
 }
-export async function main(args = process.argv.slice(2), { runner, now, clock = now === undefined ? Date.now : () => now, warn = console.warn, fetchImpl, env = process.env, sleep, freeGb, notifier } = {}) {
+export async function main(args = process.argv.slice(2), { runner, unitProbe, pidProbe, now, clock = now === undefined ? Date.now : () => now, warn = console.warn, fetchImpl, env = process.env, sleep, freeGb, notifier } = {}) {
   const {
     opts: o,
     positional: [command, id],
@@ -584,6 +639,73 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       requireRole: false,
     });
     return (await import("./drive.mjs")).tick({ root, config: driveConfig, configPath: configFile, now: clock(), dry: o.dry === true, env, freeGb });
+  }
+  if (command === "reconcile") {
+    const { config: recConfig, configFile } = await loadLedgerConfig({
+      root,
+      configPath: o.config,
+      requireConfig: false,
+      requireRole: false,
+    });
+    const { reconcileRoles } = await import("./reconcile.mjs");
+    const recResult = await reconcileRoles({
+      root,
+      config: recConfig,
+      role: o.role,
+      all: o.all === true,
+      dry: o.dry === true,
+      now: clock(),
+      runner,
+      unitProbe,
+      pidProbe,
+      env,
+    });
+    if (!o.dry && recResult.roles.length > 0 && recConfig.due_timer?.enabled === true) {
+      try {
+        const { reconcileCurrent } = await import("./due-timer.mjs");
+        const warnings = await reconcileCurrent({ root, config: recConfig, roles: recResult.roles, clock, runner, configPath: o.config ? configFile : undefined });
+        for (const warning of warnings) warn(`timer: 못 걺 (${warning})`);
+      } catch (error) { warn(`timer: 못 걺 (${error.message})`); }
+    }
+    return recResult;
+  }
+  if (command === "sweep-orphans") {
+    const { config: sweepConfig, configFile } = await loadLedgerConfig({
+      root,
+      configPath: o.config,
+      requireConfig: false,
+      requireRole: false,
+    });
+    const { sweepOrphans } = await import("./reconcile.mjs");
+    const dry = o.apply !== true;
+    const overdueDays = o["overdue-days"] !== undefined ? Number(o["overdue-days"]) : 7;
+    const minAgeHours = o["min-age-hours"] !== undefined ? Number(o["min-age-hours"]) : 24;
+    if (!Number.isFinite(overdueDays) || overdueDays < 1) throw new Error("Invalid --overdue-days");
+    if (!Number.isFinite(minAgeHours) || minAgeHours < 0) throw new Error("Invalid --min-age-hours");
+    const sweepResult = await sweepOrphans({
+      root,
+      config: sweepConfig,
+      role: o.role,
+      all: o.all === true,
+      dry,
+      overdueDays,
+      minAgeHours,
+      allowDropHuman: o["allow-drop-human"] === true,
+      includeRecent: o["include-recent"] === true,
+      now: clock(),
+      runner,
+      unitProbe,
+      pidProbe,
+      env,
+    });
+    if (!dry && sweepResult.roles.length > 0 && sweepConfig.due_timer?.enabled === true) {
+      try {
+        const { reconcileCurrent } = await import("./due-timer.mjs");
+        const warnings = await reconcileCurrent({ root, config: sweepConfig, roles: sweepResult.roles, clock, runner, configPath: o.config ? configFile : undefined });
+        for (const warning of warnings) warn(`timer: 못 걺 (${warning})`);
+      } catch (error) { warn(`timer: 못 걺 (${error.message})`); }
+    }
+    return sweepResult;
   }
   const role = safeName(o.role);
   if (command === "list") {
@@ -615,6 +737,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
     item.status = status;
     item.drive.closed = { ...record, at };
     item.checked_at = at;
+    clearTerminalTransientFields(item);
   };
   let ownerRecord, cancellation;
   const humanAck = normalizeMsgId(o["human-msg-id"]);
@@ -774,11 +897,95 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       l.report.last_at = new Date().toISOString();
       return "보고 기록";
     }
-    if (!["done", "drop", "touch", "due", "wait", "adopt", "start", "attach", "confirm"].includes(command))
-      throw new Error("Commands: add due done drop wait touch report list adopt start attach confirm drive");
+    if (!["done", "drop", "touch", "due", "wait", "adopt", "start", "attach", "confirm", "lease", "heartbeat", "checkpoint"].includes(command))
+      throw new Error("Commands: add due done drop wait touch report list adopt start attach confirm drive reconcile lease heartbeat checkpoint sweep-orphans");
     const item = find(l);
     if (isWorkerItem(item) && command !== "touch")
       throw new Error(`Worker run item (${item.id}) is managed by worker-run.mjs`);
+    if (command === "lease") {
+      if (item.status === "done" || item.status === "dropped") {
+        const err = new Error(
+          `ERR_TERMINAL_CARD_MONOTONIC: item ${item.id} is already closed (${item.status}) and cannot acquire lease`,
+        );
+        err.code = "ERR_TERMINAL_CARD_MONOTONIC";
+        throw err;
+      }
+      const sid = o.session !== undefined ? String(o.session).trim() : "";
+      if (!oneLine(sid)) throw new Error("lease requires --session <sid>");
+      const ttl = o.ttl !== undefined ? Number(o.ttl) : 1800;
+      if (!Number.isInteger(ttl) || ttl < 60 || ttl > 86400)
+        throw new Error("lease --ttl must be an integer between 60 and 86400");
+      const at = new Date(clock()).toISOString();
+      const acquiredAt =
+        item.lease?.holder_session === sid && validDate(item.lease?.acquired_at)
+          ? item.lease.acquired_at
+          : at;
+      item.lease = {
+        holder_session: sid,
+        acquired_at: acquiredAt,
+        heartbeat_at: at,
+        ttl_sec: ttl,
+        expired_at: null,
+      };
+      if (item.status === "interrupted") {
+        item.status = "open";
+        delete item.interrupted_reason;
+        delete item.interrupted_exit;
+        item.checked_at = at;
+        (item.events ??= []).push({
+          type: "ledger.resumed",
+          at,
+          holder_session: sid,
+        });
+      }
+      return item.id;
+    }
+    if (command === "heartbeat") {
+      if (item.status === "done" || item.status === "dropped") {
+        const err = new Error(
+          `ERR_TERMINAL_CARD_MONOTONIC: item ${item.id} is already closed (${item.status}) and cannot heartbeat`,
+        );
+        err.code = "ERR_TERMINAL_CARD_MONOTONIC";
+        throw err;
+      }
+      const sid = o.session !== undefined ? String(o.session).trim() : item.lease?.holder_session || "";
+      if (!oneLine(sid)) throw new Error("heartbeat requires --session <sid>");
+      const at = new Date(clock()).toISOString();
+      const ttl = item.lease?.ttl_sec ?? 1800;
+      item.lease = {
+        holder_session: sid,
+        acquired_at: item.lease?.acquired_at && validDate(item.lease.acquired_at) ? item.lease.acquired_at : at,
+        heartbeat_at: at,
+        ttl_sec: ttl,
+        expired_at: null,
+      };
+      if (o.step !== undefined) {
+        const step = String(o.step).trim();
+        if (!oneLine(step) || step.length > 200) throw new Error("Invalid --step");
+        const artifacts = o.artifacts !== undefined
+          ? String(o.artifacts).split(",").map((s) => s.trim()).filter(Boolean)
+          : (item.checkpoint?.artifacts ?? []);
+        item.checkpoint = { step, artifacts: artifacts.slice(0, 20), updated_at: at };
+      }
+      return item.id;
+    }
+    if (command === "checkpoint") {
+      if (item.status === "done" || item.status === "dropped") {
+        const err = new Error(
+          `ERR_TERMINAL_CARD_MONOTONIC: item ${item.id} is already closed (${item.status}) and cannot checkpoint`,
+        );
+        err.code = "ERR_TERMINAL_CARD_MONOTONIC";
+        throw err;
+      }
+      const step = o.step !== undefined ? String(o.step).trim() : "";
+      if (!oneLine(step) || step.length > 200) throw new Error("checkpoint requires --step <text> (<= 200 chars)");
+      const at = new Date(clock()).toISOString();
+      const artifacts = o.artifacts !== undefined
+        ? String(o.artifacts).split(",").map((s) => s.trim()).filter(Boolean)
+        : (item.checkpoint?.artifacts ?? []);
+      item.checkpoint = { step, artifacts: artifacts.slice(0, 20), updated_at: at };
+      return item.id;
+    }
     if (command === "adopt") {
       if (driven(item)) throw new Error("Item already has an instruction file");
       if (item.status !== "open") throw new Error("adopt requires an open item");
@@ -787,6 +994,11 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       return item.id;
     }
     if (command === "start") {
+      if (item.status === "interrupted") {
+        item.status = "open";
+        delete item.interrupted_reason;
+        delete item.interrupted_exit;
+      }
       const text = await drive.start({ root, config, configPath: configFile, role, item, ledger: l, now: clock(), env, freeGb });
       startedItem = item;
       return text;
@@ -798,6 +1010,8 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       "running",
       "waiting_human",
       "escalated_human",
+      "interrupted",
+      "review_pending",
       "failed",
     ]);
     const findUnfinishedChildren = (parentItem) =>
@@ -1054,6 +1268,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       const unfinishedChildren = findUnfinishedChildren(item).map((c) => `${c.id}(${c.status})`);
       item.status = "dropped";
       item.drop_count = currentDrops + 1;
+      clearTerminalTransientFields(item);
       notifyEvent = {
         type: "ledger.drop",
         role,
@@ -1099,6 +1314,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
       item.status = "done";
       item.completed_at = new Date(clock()).toISOString();
       item.checked_at = item.completed_at;
+      clearTerminalTransientFields(item);
       if (o.force === true) {
         notifyEvent = {
           type: "ledger.force_close",
@@ -1120,7 +1336,7 @@ export async function main(args = process.argv.slice(2), { runner, now, clock = 
     if (startedItem) try { process.kill(-startedItem.drive.run.pid, "SIGKILL"); } catch { /* already gone */ }
     throw error;
   });
-  if (["add", "due", "wait", "done", "drop", "confirm"].includes(command) && config.due_timer?.enabled === true) {
+  if (["add", "due", "wait", "done", "drop", "confirm", "lease"].includes(command) && config.due_timer?.enabled === true) {
     try {
       const { reconcileCurrent } = await import("./due-timer.mjs");
       const warnings = await reconcileCurrent({ root, config, roles: [role], clock, runner, configPath: o.config ? configFile : undefined });
@@ -1161,7 +1377,7 @@ if (
         await new Promise(resolve => process.stderr.write("", resolve));
       }
       console.log(typeof value === "string" ? value : JSON.stringify(value));
-      if (positional[0] === "drive" && value.errors.length) process.exitCode = 1;
+      if (["drive", "reconcile", "sweep-orphans"].includes(positional[0]) && value?.errors?.length) process.exitCode = 1;
     })
     .catch((error) => {
       console.error(error.message);

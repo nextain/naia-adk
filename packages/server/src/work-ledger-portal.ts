@@ -71,6 +71,10 @@ export interface PublicWorkLedgerItem {
   runHistory: WorkRunHistoryEntry[]
   regularScheduleId?: string | null
   projectedDates?: string[]
+  interruptedReason?: string
+  checkpointStep?: string
+  checkpointUpdatedAt?: string
+  leaseExpiresAt?: string | null
 }
 
 export interface LedgerDueDateBucket {
@@ -404,6 +408,10 @@ function toPublicItem(
     runHistory,
     ...(item.regularScheduleId ? { regularScheduleId: item.regularScheduleId } : {}),
     ...(projectedDates && projectedDates.length > 0 ? { projectedDates } : {}),
+    ...(item.interruptedReason ? { interruptedReason: item.interruptedReason } : {}),
+    ...(item.checkpointStep ? { checkpointStep: item.checkpointStep } : {}),
+    ...(item.checkpointUpdatedAt ? { checkpointUpdatedAt: item.checkpointUpdatedAt } : {}),
+    ...(item.leaseExpiresAt !== undefined ? { leaseExpiresAt: item.leaseExpiresAt } : {}),
   }
   return {
     ...base,
@@ -453,6 +461,8 @@ function summarizePublicLedgerItems(
     open: 0,
     waiting_human: 0,
     escalated_human: 0,
+    interrupted: 0,
+    review_pending: 0,
     done: 0,
     dropped: 0,
     overdue: 0,
@@ -464,6 +474,8 @@ function summarizePublicLedgerItems(
     else if (status === "open") summary.open++
     else if (status === "waiting_human") summary.waiting_human++
     else if (status === "escalated_human") summary.escalated_human++
+    else if (status === "interrupted") summary.interrupted++
+    else if (status === "review_pending") summary.review_pending++
     else if (status === "done") summary.done++
     else if (status === "dropped") summary.dropped++
     if (!liveThreads && isProcessingPortalItem(item)) summary.processing++
@@ -492,6 +504,8 @@ function parseStatusFilter(rawStatus: string | undefined): {
     if (t === "todo") {
       allowed.add("open")
       allowed.add("waiting_human")
+      allowed.add("interrupted")
+      allowed.add("review_pending")
     } else if (t === "processing") {
       includeProcessing = true
     } else if (
@@ -499,6 +513,8 @@ function parseStatusFilter(rawStatus: string | undefined): {
       || t === "open"
       || t === "waiting_human"
       || t === "escalated_human"
+      || t === "interrupted"
+      || t === "review_pending"
       || t === "done"
       || t === "dropped"
     ) {
