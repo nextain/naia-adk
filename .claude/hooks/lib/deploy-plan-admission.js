@@ -5,10 +5,11 @@ const { commandHash } = require("./deploy-human-approval.js");
 const fs = require("fs");
 const { resolveRepoRoot, readPlanSnapshot, ROOT, sha256 } = require("./deploy-plan-common.js");
 const { knownApprovalSession, withStateLock, loadState, activeApproval, approvalScope, saveState } = require("./deploy-plan-approval-state.js");
-const { formProblems, CRITERIA, formWarnings } = require("./deploy-plan-schema.js");
+const { formProblems, formWarnings } = require("./deploy-plan-schema.js");
 const { reviewProblems } = require("./deploy-plan-review-results.js");
-const { registeredReviewProfiles, gateConfigView: gateConfigContext } = require("./deploy-plan-context.js");
-const { renderReport, incidentVerdict } = require("./deploy-plan-evidence.js");
+const { gateConfigView: gateConfigContext } = require("./deploy-plan-context.js");
+const { computePlanManifest } = require("./deploy-plan-review-input.js");
+const { renderReport, incidentVerdict, reviewBlockedReason } = require("./deploy-plan-evidence.js");
 const { plansForCommand, plansCarryingCommand, referencedFiles } = require("./deploy-plan-commands.js");
 const { verifyTargetPreconditions } = require("./deploy-plan-targets.js");
 const { approvalFlow } = require("./deploy-plan-flow.js");
@@ -30,15 +31,26 @@ async function preapproveStepCodes(planFile, root, sessionId, env = process.env,
 	const form = formProblems(plan);
 	if (form.length) return { ok: false, why: "양식: " + form[0] };
 	if (plan.approval_mode !== "preapprove_steps") return { ok: false, why: 'approval_mode "preapprove_steps" 없음' };
-	const review = reviewProblems(gatesDir, sha, base);
-	if (!review.ok) return { ok: false, why: "리뷰: " + review.problems[0] };
-	const manifest = review.input_manifest_sha256;
+	// CR-3: reviewer-independent artifact manifest first (fail-closed on throw).
+	// A missing/failed model review does NOT block issuance: it is recorded as
+	// "unreviewed" and human approval + manifest integrity under lock still gate.
+	// When the manifest itself cannot be computed, surface the underlying
+	// review failure (legacy diagnostics) instead of issuing.
+	let manifest = null, manifestWhy = null;
+	try { manifest = computePlanManifest(abs, plan, base); }
+	catch (e) { manifestWhy = e.message; }
+	const rawReview = reviewProblems(gatesDir, sha, base);
+	if (manifestWhy !== null && !rawReview.ok) return { ok: false, why: "리뷰: " + rawReview.problems[0] };
+	if (manifestWhy !== null) return { ok: false, why: `승인 입력 목록을 읽지 못함: ${manifestWhy}` };
+	const review = rawReview.ok
+		? { ...rawReview, review_status: "reviewed_pass", input_manifest_sha256: manifest }
+		: { ok: true, review_status: "unreviewed", review_problems: rawReview.problems, reviewers: rawReview.reviewers || [], summary: rawReview.summary || [], input_manifest_sha256: manifest };
 	const made = await withStateLock(env, () => {
 		if (readPlanSnapshot(abs)?.sha !== sha) return { ok: false, why: "발급 중 계획서가 변경되었습니다" };
-		if (registeredReviewProfiles(base).length) {
-			const current = reviewProblems(gatesDir, sha, base);
-			if (!current.ok || current.input_manifest_sha256 !== manifest) return { ok: false, why: "Registered gate review changed while issuing approval codes" };
-		}
+		let currentManifest;
+		try { currentManifest = computePlanManifest(abs, plan, base); }
+		catch (e) { return { ok: false, why: `발급 중 승인 입력 목록을 읽지 못함: ${e.message}` }; }
+		if (currentManifest !== manifest) return { ok: false, why: "발급 중 검수 입력이 변경되었습니다. 현재 계획서를 다시 확인하십시오." };
 		const state = loadState(env);
 		const request = { root: base, file: abs, plan, sha, manifest, sessionId };
 		const planCh = activeApproval(state, approvalScope(request), plan, now);
@@ -150,10 +162,22 @@ async function evaluate(ctx) {
 			...unpinned.map((r) => `  "${r.path}": "${r.sha}"`),
 		].join("\n") };
 	}
-	const review = reviewProblems(f.gatesDir, f.sha, ctx.root);
-	if (!review.ok) {
-		return { allow: false, audit: { event: "blocked-plan-review", plan: rel, problems: review.problems.slice(0, 20) }, reason: ["[Harness] 기준별 적대 리뷰를 통과하지 않아 승인 요청을 낼 수 없습니다.", `계획서: ${rel} (sha ${f.sha.slice(0, 12)})`, ...review.problems.map((x) => `- ${x}`), "", `기준: ${CRITERIA.map(([id]) => id).join(", ")}. 검수 요청문: node .agents/scripts/approval-plan.mjs review-prompt ${rel}`].join("\n") };
+	// CR-3: reviewer-independent artifact manifest first (fail-closed on throw).
+	// A missing/failed model review normalizes to "unreviewed" (does NOT block):
+	// human approval (terminal/Discord/AX) + manifest integrity under lock gate.
+	// When the manifest itself cannot be computed, the underlying review
+	// failure is surfaced (legacy diagnostics, fail-closed).
+	let manifest = null, manifestWhy = null;
+	try { manifest = computePlanManifest(f.file, f.plan, ctx.root); }
+	catch (e) { manifestWhy = e.message; }
+	const rawReview = reviewProblems(f.gatesDir, f.sha, ctx.root);
+	if (manifestWhy !== null) {
+		const problems = rawReview.ok ? [`승인 입력 목록을 읽지 못함: ${manifestWhy}`] : rawReview.problems;
+		return { allow: false, audit: { event: "blocked-plan-review", plan: rel, problems: problems.slice(0, 20) }, reason: reviewBlockedReason(rel, f.sha, problems) };
 	}
+	const review = rawReview.ok
+		? { ...rawReview, review_status: "reviewed_pass", input_manifest_sha256: manifest }
+		: { ok: true, review_status: "unreviewed", review_problems: rawReview.problems, reviewers: rawReview.reviewers || [], summary: rawReview.summary || [], input_manifest_sha256: manifest };
 
 	// 배포 준비 기록(gates/deploy.json 및 인스턴스 설정 config/deploy-gate.json)은 승인 요청 전에 맞아야 한다.
 	// 독립 판정된 장애 선조치만 뺀다.
@@ -162,6 +186,11 @@ async function evaluate(ctx) {
 	let readOnlyNoCode = false;
 	if (f.step && !verdictEarly.ok && typeof ctx.readiness === "function") {
 		const r = ctx.readiness({ plan: f.plan, entry, command: ctx.command, cwd: ctx.cwd || ctx.root, gatesDir: f.gatesDir });
+		// CR-3: 미검수(unreviewed) 계획의 준비 실패는 리뷰 진단을 먼저 낸다
+		// (레거시 순서: 리뷰 게이트가 준비 게이트보다 먼저 막았음).
+		if (r && !r.ok && review.review_status === "unreviewed") {
+			return { allow: false, audit: { event: "blocked-plan-review", plan: rel, problems: (review.review_problems || []).slice(0, 20) }, reason: reviewBlockedReason(rel, f.sha, review.review_problems) };
+		}
 		if (r && !r.ok) return { allow: false, audit: { event: "blocked-not-ready", plan: rel, problems: r.problems.slice(0, 20) }, reason: [
 			`[Harness] 운영 변경 준비 안 됨: ${(ctx.services || []).join(", ")}`,
 			"",
@@ -176,6 +205,9 @@ async function evaluate(ctx) {
 		facts = (r && r.facts) || [];
 		readOnlyNoCode = !!(r && r.readOnlyNoCode === true) && ![...targets.keys()].some(file => pinned.has(file))
 			&& !gateConfigContext.getStore()?.profiles?.some(profile => profile.strictDefaults);
+		// CR-3: 읽기 전용 무코드 예외는 적대 리뷰 통과(reviewed_pass)에만 준다.
+		// 미검수(unreviewed) 계획은 사람 승인 코드를 강제한다.
+		if (review.review_status !== "reviewed_pass") readOnlyNoCode = false;
 	}
 	const factLines = facts.length ? ["", "배포 준비 기록에서 확인한 사실:", ...facts.map((x) => `  ${x}`)] : [];
 	const hostNote = ctx.transcriptPath ? [] : ["", "이 호스트는 대화 기록을 읽을 수 없어 대화창 승인을 확인할 수 없습니다. 디스코드 승인 경로(gates/deploy-approval-discord.json)를 쓰십시오. 승인자에게 붙여 넣을 명령을 넘기지 마십시오."];
@@ -187,10 +219,12 @@ async function evaluate(ctx) {
 		const { expiresAt, ...decision } = await approvalFlow({ ctx, state, now, h, f, rel, review, factLines, hostNote, verdictEarly, readOnlyNoCode });
 		if (readPlanSnapshot(f.file)?.sha !== f.sha) return { allow: false, audit: { event: "blocked-plan-changed", plan: rel }, reason: "[Harness] 승인 확인 중 계획서가 변경되었습니다. 현재 계획서로 다시 요청하십시오." };
 		if (decision.allow) {
-			// Discord and prior-step checks can take time. Commit the dispatch only
-			// while the reviewed inputs and the human authorizations are still valid.
-			const checked = reviewProblems(f.gatesDir, f.sha, ctx.root);
-			if (!checked.ok || checked.input_manifest_sha256 !== review.input_manifest_sha256) return { allow: false, audit: { event: "blocked-plan-review", plan: rel }, reason: "[Harness] 승인 확인 중 검수 입력이 변경되었습니다. 현재 계획서를 다시 검수하십시오." };
+			// Human-approval checks can take time. Commit the dispatch only while
+			// the reviewer-independent manifest is still valid (CR-3).
+			let currentManifest;
+			try { currentManifest = computePlanManifest(f.file, f.plan, ctx.root); }
+			catch (e) { return { allow: false, audit: { event: "blocked-plan-review", plan: rel }, reason: `[Harness] 승인 확인 중 검수 입력을 읽지 못했습니다: ${e.message}` }; }
+			if (currentManifest !== review.input_manifest_sha256) return { allow: false, audit: { event: "blocked-plan-review", plan: rel }, reason: "[Harness] 승인 확인 중 검수 입력이 변경되었습니다. 현재 계획서를 다시 확인하십시오." };
 			if (readOnlyNoCode) {
 				const ready = ctx.readiness({ plan: f.plan, entry, command: ctx.command, cwd: ctx.cwd || ctx.root, gatesDir: f.gatesDir });
 				if (!ready?.ok || ready.readOnlyNoCode !== true) return { allow: false, audit: { event: "blocked-not-ready", plan: rel }, reason: "[Harness] 읽기 전용 대본의 승인 예외를 다시 확인할 수 없습니다." };

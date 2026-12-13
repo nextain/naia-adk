@@ -2,10 +2,10 @@
 // Plan gate responsibility: flow.
 const path = require("path");
 const { approvalScope, sameScope, matchesIssuedApproval, activeApproval, approvalExpiresAt } = require("./deploy-plan-approval-state.js");
-const { sha256, DISCORD_FILE, ROOT } = require("./deploy-plan-common.js");
+const { sha256, DISCORD_FILE, AX_FILE, ROOT } = require("./deploy-plan-common.js");
 const { humanConfirmed, stepRiskClass, riskConfirmed, riskWindowMinutes } = require("./deploy-plan-human-confirmation.js");
 const { trustedGateConfig, stepRiskDeclared } = require("./deploy-plan-context.js");
-const { renderReport, reportPending, incidentVerdict, stepSuccessProblem, stepSuccessSummary } = require("./deploy-plan-evidence.js");
+const { renderReport, reportPending, incidentVerdict, stepSuccessProblem, stepSuccessSummary, reviewBlockedReason } = require("./deploy-plan-evidence.js");
 
 const has = (o, k) => !!o && typeof o === "object" && Object.prototype.hasOwnProperty.call(o, k);
 const validRiskTable = (v) => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length > 0;
@@ -86,8 +86,15 @@ const RISK_WHY = {
 	"token-unavailable": "디스코드 봇 열쇠를 읽지 못해 승인 글을 확인할 수 없음(대화창 입력으로는 넘어가지 않음)",
 	"approval-window-expired": "승인 글을 올린 시각부터 허용 시간이 지남(글 수정은 창을 늘리지 않음)",
 	"invalid-approval-window": "설정의 approvalWindowMinutes 가 양수 숫자가 아님(0·음수·문자열은 막음)",
-	"risk-approval-via-unsupported": "설정의 approvalVia 에 discord 가 없음",
+	"risk-approval-via-unsupported": "설정의 approvalVia 에 discord/ax 가 없음",
 	"no-discord-confirmation": "승인자 본인의 디스코드 글에서 이 단계 코드를 확인하지 못함(작성자 불일치·봇·웹훅·앱 글·코드 발급 전 글 포함)",
+	"no-ax-ref": "이 단계 코드를 가리키는 AX Messenger 글 위치가 gates/" + AX_FILE + " 에 없음",
+	"no-ax-confirmation": "승인자 본인의 AX Messenger 글에서 이 단계 코드를 확인하지 못함(작성자 불일치·삭제된 글·코드 발급 전 글 포함)",
+	"ax-approver-id-unset": "AX 승인자 ID(approver.axUserId)가 설정되지 않음",
+	"ax-approver-id-mismatch": "AX 승인자 ID가 인스턴스 설정과 다름",
+	"ax-base-url-missing": "AX Portal 주소(ax.baseUrl)가 설정되지 않음",
+	"ax-token-unavailable": "AX Portal 열쇠를 읽지 못해 승인 글을 확인할 수 없음",
+	"invalid-issuance-time": "승인 코드 발급 시각이 잘못됨",
 };
 
 /** 위험 단계 영수증. 코드 원문은 넣지 않고 sha12 만 적는다. 쓰지 못하면 던진다(통과시키지 않음). */
@@ -109,19 +116,22 @@ function writeRiskReceipt({ gatesDir, plan, step, commandSha, risk, row, ok, now
 function riskHint(risk, ok, code, label) {
 	const minutes = riskWindowMinutes(risk.spec);
 	const span = minutes === null ? "(창 설정 오류)" : `${minutes}분`;
+	const axRelated = typeof ok?.why === "string" && /^(ax-|no-ax)/.test(ok.why);
+	const channel = axRelated ? "AX Messenger" : "디스코드";
+	const refFile = axRelated ? AX_FILE : DISCORD_FILE;
 	return [
 		risk.name === "unverified-step-risk-config"
-			? `위험 규칙 설정을 확인하지 못해(${risk.why}) 모든 운영 단계를 위험으로 봅니다. 대화창 입력은 인정하지 않습니다. 승인자 본인의 디스코드 글만, 글을 올린 시각부터 ${span} 안에 실행할 때만 통과합니다.`
-			: `위험 단계(${risk.name}): 대화창 입력은 인정하지 않습니다. 승인자 본인의 디스코드 글만, 글을 올린 시각부터 ${span} 안에 실행할 때만 통과합니다.`,
+			? `위험 규칙 설정을 확인하지 못해(${risk.why}) 모든 운영 단계를 위험으로 봅니다. 대화창 입력은 인정하지 않습니다. 승인자 본인의 ${channel} 글만, 글을 올린 시각부터 ${span} 안에 실행할 때만 통과합니다.`
+			: `위험 단계(${risk.name}): 대화창 입력은 인정하지 않습니다. 승인자 본인의 ${channel} 글만, 글을 올린 시각부터 ${span} 안에 실행할 때만 통과합니다.`,
 		`막힘 사유: ${RISK_WHY[ok.why] || ok.why || "확인 실패"}`,
-		`${label}: ${code}  — 승인자가 이 코드를 디스코드 본인 새 글로 다시 올리면 됩니다(옛 글 수정은 창을 늘리지 않음). 새 글 위치를 gates/${DISCORD_FILE} 에 추가하십시오. 위치가 여럿이면 가장 늦게 올린 글을 씁니다.`,
+		`${label}: ${code}  — 승인자가 이 코드를 ${channel} 본인 새 글로 다시 올리면 됩니다(옛 글 수정은 창을 늘리지 않음). 새 글 위치를 gates/${refFile} 에 추가하십시오. 위치가 여럿이면 가장 늦게 올린 글을 씁니다.`,
 		"시간이 지났으면 승인자가 같은 코드를 새 글로 다시 올리고 그 새 글 위치를 추가(또는 옛 위치를 지우고 새 위치로 바꿈)해야 합니다.",
 	];
 }
 
 async function approvalFlow({ ctx, state, now, h, f, rel, review, factLines, hostNote, verdictEarly, readOnlyNoCode = false }) {
 	const request = { root: ctx.root, file: f.file, plan: f.plan, sha: f.sha, manifest: review.input_manifest_sha256, sessionId: ctx.sessionId };
-	const ctxH = { transcriptPath: ctx.transcriptPath, sessionId: ctx.sessionId, gatesDir: f.gatesDir, repoRoot: ctx.root, approverId: ctx.approverId, fetchImpl: ctx.fetchImpl, discordToken: ctx.discordToken, messages: new Map() };
+	const ctxH = { transcriptPath: ctx.transcriptPath, sessionId: ctx.sessionId, gatesDir: f.gatesDir, repoRoot: ctx.root, approverId: ctx.approverId, fetchImpl: ctx.fetchImpl, discordToken: ctx.discordToken, axApproverId: ctx.axApproverId, axBaseUrl: ctx.axBaseUrl, axToken: ctx.axToken, messages: new Map() };
 
 	// 전체 계획 승인 (검수 통과한 읽기 전용 고정 ops 대본은 사람 승인 코드 단계를 건너뜀)
 	let planCh = null;
@@ -130,6 +140,12 @@ async function approvalFlow({ ctx, state, now, h, f, rel, review, factLines, hos
 		planCh = activeApproval(state, approvalScope(request), f.plan, now);
 		planOk = await humanConfirmed(planCh, f.plan, ctxH);
 		if (!planOk.ok) {
+			// CR-3: reviewer-independent unreviewed flow. Human approval still
+			// decides: granted -> ALLOW; missing/invalid -> keep the legacy
+			// review-block diagnostics (fail-closed, message-stable).
+			if (review && review.review_status === "unreviewed") {
+				return { allow: false, audit: { event: "blocked-plan-review", plan: rel, problems: (review.review_problems || []).slice(0, 20) }, reason: reviewBlockedReason(rel, f.sha, review.review_problems) };
+			}
 			return { allow: false, audit: { event: "plan-approval-requested", plan: rel, plan_sha256: f.sha }, reason: [
 				"[Harness] 전체 계획 승인이 아직 없습니다. 아래 승인 보고 양식을 그대로 승인자에게 올리십시오(대화창 또는 디스코드).",
 				"",

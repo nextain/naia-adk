@@ -2,9 +2,10 @@
 // Plan gate responsibility: human-confirmation.
 const path = require("path");
 const { humanTyped } = require("./deploy-human-approval.js");
-const { readJson, DISCORD_FILE, ROOT } = require("./deploy-plan-common.js");
+const { readJson, DISCORD_FILE, AX_FILE, ROOT } = require("./deploy-plan-common.js");
 const { approvalExpiresAt } = require("./deploy-plan-approval-state.js");
 const { discordConfirms } = require("./deploy-plan-discord.js");
+const { axConfirms } = require("./deploy-plan-ax.js");
 
 /** 저장소 정본 설정에서 봇 열쇠를 읽는다. 실패하면 null. 값은 출력하지 않는다. */
 async function loadDiscordToken(repoRoot) {
@@ -34,22 +35,54 @@ async function loadDiscordToken(repoRoot) {
 	}
 }
 
-/** 사람 확인: 대화창 입력 또는 승인자 디스코드 글. */
+/** 저장소 정본 + 인스턴스 대체 설정에서 AX Messenger 승인 설정을 읽는다. */
+function axSettings(repoRoot) {
+	const gateCfg = readJson(path.join(repoRoot || ROOT, "config", "deploy-gate.json")) || {};
+	let fallback = {};
+	try { fallback = readJson(path.join(repoRoot || ROOT, ".claude", "deploy", "config.json")) || {}; } catch { fallback = {}; }
+	return { gateCfg, fallback };
+}
+
+/** AX Portal REST 토큰: 명시 주입 > 환경 변수(설정 지정 이름, 기본 AX_PORTAL_TOKEN) > 설정 인라인. 값은 출력하지 않는다. */
+function resolveAxToken(ctx, gateCfg) {
+	if (ctx.axToken !== undefined) return ctx.axToken;
+	const envName = gateCfg?.ax?.tokenEnv || "AX_PORTAL_TOKEN";
+	if (typeof process.env[envName] === "string" && process.env[envName]) return process.env[envName];
+	if (typeof gateCfg?.ax?.token === "string" && gateCfg.ax.token) return gateCfg.ax.token;
+	return null;
+}
+
+/** 사람 확인: 대화창 입력, 승인자 디스코드 글, 또는 승인자 AX Messenger 글. */
 async function humanConfirmed(row, plan, ctx) {
 	const { code, createdAt: sinceIso } = row;
 	const until = approvalExpiresAt(row, plan);
 	const typed = humanTyped(ctx.transcriptPath, code, sinceIso, { sessionId: ctx.sessionId, until });
 	if (typed.ok) return { ok: true, at: typed.at, via: "terminal" };
-	const refsFile = path.join(ctx.gatesDir, DISCORD_FILE);
-	const refs = readJson(refsFile);
+	const refs = readJson(path.join(ctx.gatesDir, DISCORD_FILE));
 	const list = Array.isArray(refs?.approvals) ? refs.approvals.filter((r) => r && r.code === code) : [];
-	if (list.length === 0) return { ok: false, why: typed.why };
+	const axRefs = readJson(path.join(ctx.gatesDir, AX_FILE));
+	const axList = Array.isArray(axRefs?.approvals) ? axRefs.approvals.filter((r) => r && r.code === code) : [];
+	if (list.length === 0 && axList.length === 0) return { ok: false, why: typed.why };
 	const gateCfg = readJson(path.join(ctx.repoRoot || ROOT, "config", "deploy-gate.json")) || {};
-	const expectedApproverId = gateCfg?.approver?.discordUserId !== undefined ? gateCfg.approver.discordUserId : ctx.approverId;
-	const approverId = ctx.approverId !== undefined ? ctx.approverId : expectedApproverId;
-	const token = ctx.discordToken !== undefined ? ctx.discordToken : await loadDiscordToken(ctx.repoRoot);
-	const d = await discordConfirms({ code, sinceIso, until, refs: list, approverId, expectedApproverId, token, fetchImpl: ctx.fetchImpl, messages: ctx.messages });
-	return d.ok ? d : { ok: false, why: d.why };
+	let d = { ok: false, why: "no-discord-ref" };
+	if (list.length) {
+		const expectedApproverId = gateCfg?.approver?.discordUserId !== undefined ? gateCfg.approver.discordUserId : ctx.approverId;
+		const approverId = ctx.approverId !== undefined ? ctx.approverId : expectedApproverId;
+		const token = ctx.discordToken !== undefined ? ctx.discordToken : await loadDiscordToken(ctx.repoRoot);
+		d = await discordConfirms({ code, sinceIso, until, refs: list, approverId, expectedApproverId, token, fetchImpl: ctx.fetchImpl, messages: ctx.messages });
+		if (d.ok) return d;
+	}
+	let a = { ok: false, why: "no-ax-ref" };
+	if (axList.length) {
+		const { gateCfg: axGateCfg, fallback } = axSettings(ctx.repoRoot);
+		const expectedAxId = axGateCfg?.approver?.axUserId !== undefined ? axGateCfg.approver.axUserId : (fallback?.approver?.axUserId !== undefined ? fallback.approver.axUserId : ctx.axApproverId);
+		const axApproverId = ctx.axApproverId !== undefined ? ctx.axApproverId : expectedAxId;
+		const baseUrl = ctx.axBaseUrl !== undefined ? ctx.axBaseUrl : (axGateCfg?.ax?.baseUrl || process.env.AX_PORTAL_BASE_URL);
+		const axToken = resolveAxToken(ctx, axGateCfg);
+		a = await axConfirms({ code, sinceIso, until, refs: axList, approverId: axApproverId, expectedApproverId: expectedAxId, baseUrl, token: axToken, fetchImpl: ctx.fetchImpl, messages: ctx.messages });
+		if (a.ok) return a;
+	}
+	return { ok: false, why: axList.length ? a.why : d.why };
 }
 
 const DEFAULT_RISK_WINDOW_MINUTES = 15;
@@ -115,24 +148,58 @@ function riskWindowMinutes(spec) {
  */
 async function riskConfirmed(row, plan, ctx, risk, now) {
 	const via = Array.isArray(risk.spec?.approvalVia) ? risk.spec.approvalVia : ["discord"];
-	if (!via.includes("discord")) return { ok: false, why: "risk-approval-via-unsupported" };
+	if (!via.includes("discord") && !via.includes("ax")) return { ok: false, why: "risk-approval-via-unsupported" };
 	const minutes = riskWindowMinutes(risk.spec);
 	if (minutes === null) return { ok: false, why: "invalid-approval-window" };
-	const refs = readJson(path.join(ctx.gatesDir, DISCORD_FILE));
-	const list = Array.isArray(refs?.approvals) ? refs.approvals.filter((r) => r && r.code === row.code) : [];
-	if (list.length === 0) return { ok: false, why: "no-discord-ref" };
-	const gateCfg = readJson(path.join(ctx.repoRoot || ROOT, "config", "deploy-gate.json")) || {};
-	const expectedApproverId = gateCfg?.approver?.discordUserId !== undefined ? gateCfg.approver.discordUserId : ctx.approverId;
-	const approverId = ctx.approverId !== undefined ? ctx.approverId : expectedApproverId;
-	const token = ctx.discordToken !== undefined ? ctx.discordToken : await loadDiscordToken(ctx.repoRoot);
-	if (typeof token !== "string" || !token) return { ok: false, why: "token-unavailable" };
+	const until = approvalExpiresAt(row, plan);
 	let best = null;
-	let why = "no-discord-confirmation";
-	for (const ref of list) {
-		const d = await discordConfirms({ code: row.code, sinceIso: row.createdAt, until: approvalExpiresAt(row, plan), refs: [ref], approverId, expectedApproverId, token, fetchImpl: ctx.fetchImpl, messages: ctx.messages });
-		if (!d.ok) { why = d.why; continue; }
-		const postedAt = Date.parse(d.postedAt);
-		if (Number.isFinite(postedAt) && (!best || postedAt > best.postedMs)) best = { ...d, postedMs: postedAt };
+	let why = "no-discord-ref";
+	if (via.includes("discord")) {
+		const refs = readJson(path.join(ctx.gatesDir, DISCORD_FILE));
+		const list = Array.isArray(refs?.approvals) ? refs.approvals.filter((r) => r && r.code === row.code) : [];
+		if (list.length === 0) {
+			why = "no-discord-ref";
+		} else {
+			const gateCfg = readJson(path.join(ctx.repoRoot || ROOT, "config", "deploy-gate.json")) || {};
+			const expectedApproverId = gateCfg?.approver?.discordUserId !== undefined ? gateCfg.approver.discordUserId : ctx.approverId;
+			const approverId = ctx.approverId !== undefined ? ctx.approverId : expectedApproverId;
+			const token = ctx.discordToken !== undefined ? ctx.discordToken : await loadDiscordToken(ctx.repoRoot);
+			if (typeof token !== "string" || !token) {
+				why = "token-unavailable";
+			} else {
+				why = "no-discord-confirmation";
+				for (const ref of list) {
+					const d = await discordConfirms({ code: row.code, sinceIso: row.createdAt, until, refs: [ref], approverId, expectedApproverId, token, fetchImpl: ctx.fetchImpl, messages: ctx.messages });
+					if (!d.ok) { why = d.why; continue; }
+					const postedAt = Date.parse(d.postedAt);
+					if (Number.isFinite(postedAt) && (!best || postedAt > best.postedMs)) best = { ...d, postedMs: postedAt };
+				}
+			}
+		}
+	}
+	if (via.includes("ax")) {
+		const axRefs = readJson(path.join(ctx.gatesDir, AX_FILE));
+		const axList = Array.isArray(axRefs?.approvals) ? axRefs.approvals.filter((r) => r && r.code === row.code) : [];
+		if (axList.length === 0) {
+			if (!best && (!via.includes("discord") || why === "no-discord-ref")) why = "no-ax-ref";
+		} else {
+			const { gateCfg: axGateCfg, fallback } = axSettings(ctx.repoRoot);
+			const expectedAxId = axGateCfg?.approver?.axUserId !== undefined ? axGateCfg.approver.axUserId : (fallback?.approver?.axUserId !== undefined ? fallback.approver.axUserId : ctx.axApproverId);
+			const axApproverId = ctx.axApproverId !== undefined ? ctx.axApproverId : expectedAxId;
+			const baseUrl = ctx.axBaseUrl !== undefined ? ctx.axBaseUrl : (axGateCfg?.ax?.baseUrl || process.env.AX_PORTAL_BASE_URL);
+			const axToken = resolveAxToken(ctx, axGateCfg);
+			if (typeof axToken !== "string" || !axToken) {
+				if (!best) why = "ax-token-unavailable";
+			} else {
+				if (!best) why = "no-ax-confirmation";
+				for (const ref of axList) {
+					const a = await axConfirms({ code: row.code, sinceIso: row.createdAt, until, refs: [ref], approverId: axApproverId, expectedApproverId: expectedAxId, baseUrl, token: axToken, fetchImpl: ctx.fetchImpl, messages: ctx.messages });
+					if (!a.ok) { if (!best) why = a.why; continue; }
+					const postedAt = Date.parse(a.postedAt);
+					if (Number.isFinite(postedAt) && (!best || postedAt > best.postedMs)) best = { ...a, postedMs: postedAt };
+				}
+			}
+		}
 	}
 	if (!best) return { ok: false, why };
 	const windowEndsAt = best.postedMs + minutes * 60000;
@@ -143,6 +210,8 @@ async function riskConfirmed(row, plan, ctx, risk, now) {
 
 module.exports = {
 	loadDiscordToken,
+	axSettings,
+	resolveAxToken,
 	humanConfirmed,
 	stepRiskClass,
 	riskTextVariants,

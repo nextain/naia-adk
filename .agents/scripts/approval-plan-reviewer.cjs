@@ -19,7 +19,7 @@ function runMuse(prompt, museCfg, registeredProvider = null) {
 	let res, providerSnapshot;
 	try {
         providerSnapshot=registeredProvider?snapshotRegisteredProvider(registeredProvider):null;
-		res = spawnSync(providerSnapshot?.file || MUSE, ["exec", "--disable-approval", "--disable-sandbox", "--disable-write", "--disable-shell", "--no-session-log", "--model", validated.model, "--reasoning-effort", validated.effort, "--prompt-file", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 45 * 60 * 1000, ...(registeredProvider?{env:require("./registered-gate-environment.cjs").childEnvironment()}:{}) });
+		res = spawnSync(providerSnapshot?.file || MUSE, ["exec", "--disable-approval", "--disable-sandbox", "--disable-write", "--disable-shell", "--no-session-log", "--model", validated.model, "--reasoning-effort", validated.effort, "--prompt-file", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 600_000, ...(registeredProvider?{env:require("./registered-gate-environment.cjs").childEnvironment()}:{}) });
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
         if(providerSnapshot)fs.rmSync(providerSnapshot.dir,{recursive:true,force:true});
@@ -61,7 +61,7 @@ function execReviewer(bin, args, input, promptSha, model, effort, cwd, env, sign
 			signal.removeEventListener("abort", stop);
 			resolve({ body: stdout, stderr, receipt: { model, effort, started_at: startedAt, ended_at: new Date().toISOString(), exit_code: status, prompt_sha256: promptSha }, error: failed || error || (status !== 0 ? `status ${status}` : !stdout.trim() ? "빈 출력" : "") });
 		};
-		const timer = setTimeout(() => { failed = "45분 실행 제한 초과"; stop(); }, 45 * 60 * 1000);
+		const timer = setTimeout(() => { failed = "10분 실행 제한 초과"; stop(); }, 600_000);
 		child.on("error", () => finish(null, "실행 파일을 시작하지 못함"));
 		child.stdout.setEncoding("utf8");
 		child.stdout.on("data", (b) => {
@@ -89,9 +89,9 @@ function findBwrap() {
 function reviewerSandboxArgs(promptDir, id, rootDir = ROOT, registered = false) {
 	const root = fs.realpathSync(rootDir), cwd = fs.realpathSync(process.cwd());
 	const overlaps = (a, b) => a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep);
-	const home = fs.realpathSync(os.homedir());
-	const runtimePath = path.join(home, ".gemini");
-	const runtime = id === "agy" && (!registered || fs.existsSync(runtimePath)) ? fs.realpathSync(runtimePath) : null;
+	const home = process.env.HOME && fs.existsSync(process.env.HOME) ? fs.realpathSync(process.env.HOME) : null;
+	const runtimePath = home ? path.join(home, ".gemini") : null;
+	const runtime = id === "agy" && runtimePath && (!registered || fs.existsSync(runtimePath)) ? fs.realpathSync(runtimePath) : null;
 	if (runtime && (!fs.statSync(runtime).isDirectory() || !runtime.startsWith(home + path.sep) || [root, cwd].some(p => overlaps(p, runtime)))) throw new Error("reviewer home overlaps protected workspace");
 	const protectedDirs = new Set([root, cwd, fs.realpathSync(promptDir)]);
 	for (const state of new Set([statePath(process.env), lib.stateFile(process.env)])) {
@@ -102,7 +102,7 @@ function reviewerSandboxArgs(promptDir, id, rootDir = ROOT, registered = false) 
 	}
 	const args = ["--die-with-parent", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"];
 	if (runtime) args.push("--bind", runtime, runtime);
-	if (id === "codex") {
+	if (id === "codex" && home) {
 		// Codex may write session and SQLite runtime state even in ephemeral mode, and opens installation_id read-write at start
 		// (without it the reviewer exits 1 with "Read-only file system", found by the 2026-11-10 real QC).
 		// Grant only existing runtime paths; the repository and gate directories stay read-only.
@@ -179,9 +179,12 @@ async function runReviewers(ids, prompt, abs, preManifest, roOpt, planRoot, sign
 			if (config.runner === "claude") delete env.CLAUDE_CODE_EFFORT_LEVEL;
 			// 프로파일이 키 파일을 주면 로그인(구독) 대신 그 API 키(크레딧)로 돈다. 못 읽으면 이 리뷰어 실패.
 			if (config.runner === "claude" && config.api_key_file) {
-				const keyFile = config.api_key_file.startsWith("~/") ? path.join(os.homedir(), config.api_key_file.slice(2)) : config.api_key_file;
+				const homeDir = process.env.HOME || "";
+				const keyFile = config.api_key_file.startsWith("~/")
+					? (homeDir ? path.join(homeDir, config.api_key_file.slice(2)) : "")
+					: config.api_key_file;
 				let key = "";
-				try { key = fs.readFileSync(keyFile, "utf8").trim(); } catch { key = ""; }
+				try { key = keyFile ? fs.readFileSync(keyFile, "utf8").trim() : ""; } catch { key = ""; }
 				if (!key) return { id, ...config, isolation, error: `리뷰어 API 키 파일을 읽지 못함(${config.api_key_file})` };
 				env.ANTHROPIC_API_KEY = key;
 				delete env.CLAUDE_CODE_OAUTH_TOKEN;

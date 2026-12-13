@@ -211,6 +211,11 @@ switch (cmd) {
 		process.on("SIGINT", onSigInt);
 		process.on("SIGTERM", onSigTerm);
 		process.on("SIGHUP", onSigHup);
+		// CR-4a: 600초 end-to-end 상한. 초과하면 진행 중 리뷰를 중단하고
+		// review_status=unreviewed 로 기록한 뒤 exit 0(경고)으로 끝낸다.
+		// 사람 승인 + manifest 무결성이 이후 판정을 gate 한다.
+		let reviewTimedOut = false;
+		const budgetTimer = setTimeout(() => { reviewTimedOut = true; cancel(124); }, 600_000);
 		try {
 			const rec = { plan_sha256: sha, plan: planRel, author_model: author, prompt_sha256: sha256(prompt), read_only_scripts: roBind.items, rotation: true, skipped: [], reviewers: [], reviewedAt };
 			if (profile) rec.review_profile = profile;
@@ -221,27 +226,51 @@ switch (cmd) {
 			const limitTextOf = (r) => `${r.stderr || ""}\n${r.error || ""}`;
 			let actual = null, actualOutput = null;
 			const roOpt = { readOnlyScripts: roBind.items, registeredProviders:registration?.providers };
+			const recordUnreviewed = (why) => {
+				rec.review_status = "unreviewed";
+				rec.review_warning = why;
+				try { writeRecord(); } catch {}
+				console.warn(`적대 리뷰 미완료(${why}): review_status=unreviewed 로 기록했습니다. 사람 승인이 여전히 필요합니다.`);
+				process.exitCode = 0;
+			};
 			try {
+				// DESIGN-v3 §6.2: single call to ids[0] (0 fallback retries).
 				const [first] = await runReviewers([ids[0]], prompt, abs, early.digest, roOpt, planRoot, cancellation.signal);
-				if (cancellation.signal.aborted) return;
+				if (cancellation.signal.aborted) {
+					if (reviewTimedOut) recordUnreviewed("600s timeout");
+					return;
+				}
 				const limitFailed = lib.isLimitFailure(first.receipt?.exit_code, limitTextOf(first));
 				const emptyReview = lib.isEmptyReview(first.body);
-				if ((limitFailed || emptyReview) && ids.length > 1) {
-					if (limitFailed) {
-						rec.skipped.push({ id: ids[0], model: first.model, effort: first.effort, reason: "limit", exit_code: first.receipt.exit_code, ended_at: first.receipt.ended_at, stderr_sha256: sha256(first.stderr || "") });
-						console.log(`한도 실패로 다음 차례 리뷰어로 넘어감: ${ids[0]} → ${ids[1]}`);
-					} else {
-						rec.skipped.push({ id: ids[0], model: first.model, effort: first.effort, reason: "empty", exit_code: first.receipt?.exit_code, ended_at: first.receipt?.ended_at, stderr_sha256: sha256(first.stderr || ""), stdout_sha256: sha256("") });
-						console.log(`빈 출력으로 다음 차례 리뷰어로 넘어감: ${ids[0]} → ${ids[1]}`);
-					}
-					const [second] = await runReviewers([ids[1]], prompt, abs, early.digest, roOpt, planRoot, cancellation.signal);
-					actual = second; actualOutput = outputs[1];
-				} else {
-					actual = first; actualOutput = outputs[0];
+				const execFailed = Boolean(first.error && (emptyReview || (first.receipt?.exit_code !== 0 && first.receipt?.exit_code !== undefined)));
+				if (limitFailed || emptyReview || execFailed) {
+					rec.skipped.push({
+						id: ids[0],
+						model: first.model,
+						effort: first.effort,
+						reason: limitFailed ? "limit" : (emptyReview ? "empty" : "error"),
+						exit_code: first.receipt?.exit_code,
+						ended_at: first.receipt?.ended_at,
+						stderr_sha256: sha256(first.stderr || ""),
+						...(emptyReview ? { stdout_sha256: sha256("") } : {}),
+					});
+					recordUnreviewed(limitFailed ? `reviewer ${ids[0]} limit failure` : (emptyReview ? `reviewer ${ids[0]} empty output` : `reviewer ${ids[0]} failure (${first.error})`));
+					if (profile) return true;
+					return;
 				}
+				actual = first;
+				actualOutput = outputs[0];
 			}
 			catch (error) {
-				if (cancellation.signal.aborted) return;
+				if (cancellation.signal.aborted && !reviewTimedOut) return;
+				if (reviewTimedOut || error?.reviewStage === "reviewers") {
+					const why = reviewTimedOut
+						? "600s timeout"
+						: `reviewer failure (${error?.message || error})`;
+					recordUnreviewed(why);
+					if (profile) return true;
+					return;
+				}
 				die(`읽기 전용 실행 준비 실패. 이전 리뷰 기록은 무효입니다 ${reviewErrorDetails(error, error.reviewStage || "review-prepare", reviewStartedAt, planRoot)}`, 3);
 			}
 			if (cancellation.signal.aborted) return;
@@ -263,6 +292,7 @@ switch (cmd) {
 			if (profile) return r.ok;
 			process.exit(r.ok ? 0 : 1);
 		} finally {
+			clearTimeout(budgetTimer);
 			cleanupLock();
 			process.removeListener("exit", cleanupLock);
 			process.removeListener("SIGINT", onSigInt);

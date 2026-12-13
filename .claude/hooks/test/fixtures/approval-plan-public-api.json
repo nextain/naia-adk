@@ -570,6 +570,30 @@
     "withStateLock": {
       "kind": "function",
       "arity": 2
+    },
+    "AX_FILE": {
+      "kind": "string",
+      "value": "deploy-approval-ax.json"
+    },
+    "AX_MAX_PAGES": {
+      "kind": "number",
+      "value": 10
+    },
+    "AX_PAGE_LIMIT": {
+      "kind": "number",
+      "value": 100
+    },
+    "axConfirms": {
+      "kind": "function",
+      "arity": 1
+    },
+    "computePlanManifest": {
+      "kind": "function",
+      "arity": 3
+    },
+    "reviewBlockedReason": {
+      "kind": "function",
+      "arity": 3
     }
   },
   "scopeAnchor": "/tmp",

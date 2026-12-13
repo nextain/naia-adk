@@ -45,13 +45,15 @@ await chmod(agyExecutable, 0o700);
 const agyCommon = [runner, "--tool", "agy", "--repo", dir, "--base", base, "--atoms", atoms, "--delta", delta, "--startup-sec", "1", "--idle-sec", "1", "--total-sec", "2"];
 const env = { ...process.env, PATH:`${dir}${path.delimiter}${process.env.PATH || ""}` };
 
-// Default fails closed. A reviewer that cannot run must not look like a
-// reviewer that ran and found nothing; that difference is the whole point of
-// asking for an adversarial pass.
+// Default is optional review (1a). A reviewer that cannot run records NOT_RUN
+// (not evidence); callers that need a mandatory review opt in explicitly.
 const byDefault = spawnSync(process.execPath, common, { encoding:"utf8", env });
-assert.equal(byDefault.status, 7, "an unavailable reviewer must fail the invocation by default");
-assert.match(byDefault.stderr, /review invocation failed/);
-assert.doesNotMatch(byDefault.stderr, /secretvalue/);
+assert.equal(byDefault.status, 0, byDefault.stderr);
+assert.equal(JSON.parse(byDefault.stdout).status, "NOT_RUN");
+const requiredDefault = spawnSync(process.execPath, [...common, "--require-review", "true"], { encoding:"utf8", env });
+assert.equal(requiredDefault.status, 7, "an unavailable reviewer must fail the invocation when required");
+assert.match(requiredDefault.stderr, /review invocation failed/);
+assert.doesNotMatch(requiredDefault.stderr, /secretvalue/);
 
 const required = spawnSync(process.execPath, [...common, "--require-review", "true"], { encoding:"utf8", env });
 assert.equal(required.status, 7);
@@ -71,9 +73,12 @@ assert.equal(notRun.reason, "codex reviewer authentication or account access is 
 assert.doesNotMatch(`${optional.stdout}${optional.stderr}`, /secretvalue/);
 
 const agyDefault = spawnSync(process.execPath, agyCommon, { encoding:"utf8", env });
-assert.equal(agyDefault.status, 7, "AGY failure must fail the invocation by default");
-assert.match(agyDefault.stderr, /review invocation failed/);
-assert.doesNotMatch(agyDefault.stderr, /secretvalue/);
+assert.equal(agyDefault.status, 0, agyDefault.stderr);
+assert.equal(JSON.parse(agyDefault.stdout).status, "NOT_RUN");
+const agyRequired = spawnSync(process.execPath, [...agyCommon, "--require-review", "true"], { encoding:"utf8", env });
+assert.equal(agyRequired.status, 7, "AGY failure must fail the invocation when required");
+assert.match(agyRequired.stderr, /review invocation failed/);
+assert.doesNotMatch(agyRequired.stderr, /secretvalue/);
 const agyOptional = spawnSync(process.execPath, [...agyCommon, "--require-review", "false"], { encoding:"utf8", env });
 assert.equal(agyOptional.status, 0, agyOptional.stderr);
 const agyNotRun = JSON.parse(agyOptional.stdout);
@@ -88,8 +93,8 @@ assert.doesNotMatch(`${agyOptional.stdout}${agyOptional.stderr}`, /secretvalue/)
 // still an invalid review result. The failure category must remain stable, and
 // opting out may record NOT_RUN without turning malformed output into evidence.
 for (const mode of ["empty", "missing-frame", "missing-arch-fit", "narrow-arch-fit", "missing-runtime", "unknown-atom"]) {
-	const invalidOutput = spawnSync(process.execPath, [...common, "--stage", "planning"], { encoding:"utf8", env:{ ...env, REVIEW_FAKE_MODE:mode } });
-	assert.equal(invalidOutput.status, 1, `${mode} must fail closed`);
+	const invalidOutput = spawnSync(process.execPath, [...common, "--stage", "planning", "--require-review", "true"], { encoding:"utf8", env:{ ...env, REVIEW_FAKE_MODE:mode } });
+	assert.equal(invalidOutput.status, 1, `${mode} must fail closed when required`);
 	assert.match(invalidOutput.stderr, /codex reviewer returned invalid output/);
 	assert.doesNotMatch(`${invalidOutput.stdout}${invalidOutput.stderr}`, /secretvalue/);
 
@@ -104,7 +109,9 @@ for (const [phase, timers] of [
 	["total", ["--startup-sec", "0.2", "--idle-sec", "0.2", "--total-sec", "0.08"]],
 ]) {
 	const timedDefault = spawnSync(process.execPath, [...common.slice(0, -6), ...timers], { encoding:"utf8", env:{ ...env, REVIEW_FAKE_MODE:phase } });
-	assert.notEqual(timedDefault.status, 0, `${phase} timeout must fail the invocation by default`);
+	assert.equal(timedDefault.status, 0, `${phase} timeout is NOT_RUN by default`);
+	const timedRequired = spawnSync(process.execPath, [...common.slice(0, -6), ...timers, "--require-review", "true"], { encoding:"utf8", env:{ ...env, REVIEW_FAKE_MODE:phase } });
+	assert.notEqual(timedRequired.status, 0, `${phase} timeout must fail the invocation when required`);
 
 	const timed = spawnSync(process.execPath, [...common.slice(0, -6), ...timers, "--require-review", "false"], { encoding:"utf8", env:{ ...env, REVIEW_FAKE_MODE:phase } });
 	assert.equal(timed.status, 0, timed.stderr);
@@ -149,6 +156,7 @@ assert.match(notRunEntry.failure_reason, /authentication or account access is un
 // Failed execution when require-review is true
 const cliFailArgs = [
 	...common,
+	"--require-review", "true",
 	"--cost-log", cliCostLog,
 	"--review-id", "cli-test-2",
 	"--stage", "test",

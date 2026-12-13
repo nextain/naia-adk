@@ -243,7 +243,7 @@ function structuredErrorExcerpt(raw) {
 }
 
 
-export async function invoke({ tool, repo, model, prompt, atomIds = [], startupMs, idleMs, totalMs, executable, killGraceMs = 2000, validateOutput = true, costLog, reviewId, stage, round, maxRounds, planningMaxRounds, reviewerIndex, requireReview = true }) {
+export async function invoke({ tool, repo, model, prompt, atomIds = [], startupMs, idleMs, totalMs, executable, killGraceMs = 2000, validateOutput = true, costLog, reviewId, stage, round, maxRounds, planningMaxRounds, reviewerIndex, requireReview = false }) {
 	enforceRoundLimit({ stage, round, maxRounds, planningMaxRounds });
 	for (const [name, value] of Object.entries({ startupMs, idleMs, totalMs, killGraceMs })) {
 		if (!Number.isFinite(value) || value <= 0 || value > 2_147_483_647) throw new Error(`${name} must be a finite positive timer value`);
@@ -412,12 +412,11 @@ export async function invoke({ tool, repo, model, prompt, atomIds = [], startupM
 export async function runCli(argv) {
 	const a = parseArgs(argv);
 	for (const key of ["tool", "repo", "base", "atoms", "delta"]) if (!a[key]) throw new Error(`--${key} is required`);
-	// Fails closed by default. A reviewer that could not run is not a reviewer
-	// that found nothing, and the two used to be indistinguishable to the caller:
-	// a quota-limited or timed-out reviewer exited zero with a NOT_RUN object, and
-	// the orchestrating agent read a successful exit and moved on. Opting out is
-	// still possible, but it now has to be said out loud.
-	const requireReview = parseBoolean(a["require-review"] ?? "true", "require-review");
+	// Optional review by default (1a): a reviewer that could not run is not a
+	// reviewer that found nothing. Callers that need a mandatory review must
+	// say so out loud with --require-review true; otherwise a missing reviewer
+	// records NOT_RUN (not evidence) and the caller decides.
+	const requireReview = parseBoolean(a["require-review"] ?? "false", "require-review");
 	const [base, atomsText, delta] = await Promise.all([readFile(a.base, "utf8"), readFile(a.atoms, "utf8"), readFile(a.delta, "utf8")]);
 	const atoms = validateAtoms(JSON.parse(atomsText));
 	// The original ask, verbatim. Without it the reviewer can only compare the
@@ -430,7 +429,7 @@ export async function runCli(argv) {
 	const timers = {
 		startupMs: Number(a["startup-sec"] || 300) * 1000,
 		idleMs: Number(a["idle-sec"] || 180) * 1000,
-		totalMs: Number(a["total-sec"] || 900) * 1000,
+		totalMs: Math.min(Number(a["total-sec"] || 600) * 1000, 600_000),
 	};
 	for (const [name, value] of Object.entries(timers)) if (!Number.isFinite(value) || value <= 0 || value > 2_147_483_647) throw new Error(`${name} must be a finite positive timer value`);
 

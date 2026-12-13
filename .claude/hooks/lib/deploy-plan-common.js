@@ -12,6 +12,8 @@ const REVIEW_FILE = "deploy-plan-review.json";
 
 const DISCORD_FILE = "deploy-approval-discord.json";
 
+const AX_FILE = "deploy-approval-ax.json";
+
 const PLAN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 const PLAN_APPROVAL_TTL_MS = 12 * 60 * 60 * 1000;
@@ -104,6 +106,7 @@ module.exports = {
 	PLAN_FILE,
 	REVIEW_FILE,
 	DISCORD_FILE,
+	AX_FILE,
 	PLAN_MAX_AGE_MS,
 	PLAN_APPROVAL_TTL_MS,
 	STEP_CODE_TTL_MS,

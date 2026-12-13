@@ -88,6 +88,7 @@ const REVIEW_EXECUTOR_FILES = [
 	".claude/hooks/lib/deploy-plan-review-results.js",
 	".claude/hooks/lib/deploy-plan-approval-state.js",
 	".claude/hooks/lib/deploy-plan-human-confirmation.js",
+	".claude/hooks/lib/deploy-plan-ax.js",
 	".claude/hooks/lib/deploy-plan-evidence.js",
 	".claude/hooks/lib/deploy-plan-flow.js",
 	".claude/hooks/lib/deploy-plan-admission.js",
@@ -196,6 +197,18 @@ function reviewInputEntries(planFile, root, opts = null) {
 	return { base, planSha256, entries, problems, digest: problems.length ? null : sha256(JSON.stringify(entries)) };
 }
 
+/**
+ * Reviewer-independent artifact manifest (CR-3): binds the plan file, pinned
+ * entry files, read-only script binding, and registered gate policies into one
+ * digest with ZERO model calls. Throws fail-closed when the binding cannot be
+ * computed (missing/corrupt config, unreadable pins).
+ */
+function computePlanManifest(planFile, plan, base) {
+	const ro = planReadOnlyScriptsBinding(plan, base);
+	if (!ro.ok) throw new Error(ro.why);
+	return reviewInputManifest(planFile, base, { readOnlyScripts: ro.items });
+}
+
 function reviewInputManifest(planFile, root, opts = null) {
 	const profiles = registeredReviewProfiles(root || resolveRepoRoot(path.dirname(path.resolve(planFile))));
 	if (profiles.length && !gateConfigContext.getStore().selected) {
@@ -218,4 +231,5 @@ module.exports = {
 	REVIEW_EXECUTOR_FILES,
 	reviewInputEntries,
 	reviewInputManifest,
+	computePlanManifest,
 };

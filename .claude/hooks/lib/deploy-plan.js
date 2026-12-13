@@ -7,6 +7,7 @@ const {
 	PLAN_FILE,
 	REVIEW_FILE,
 	DISCORD_FILE,
+	AX_FILE,
 	PREAPPROVE_STEP_TTL_MS,
 	PLAN_APPROVAL_TTL_MS,
 	STEP_CODE_TTL_MS,
@@ -14,6 +15,11 @@ const {
 const {
 	discordConfirms,
 } = require("./deploy-plan-discord.js");
+const {
+	axConfirms,
+	AX_PAGE_LIMIT,
+	AX_MAX_PAGES,
+} = require("./deploy-plan-ax.js");
 const {
 	normalizeRepoRelPath,
 	validateReadOnlyScriptsConfig,
@@ -87,6 +93,7 @@ const {
 	reviewPrompt,
 	reviewInputManifest,
 	reviewInputEntries,
+	computePlanManifest,
 	REVIEW_EXECUTOR_FILES,
 } = require("./deploy-plan-review-input.js");
 const {
@@ -106,6 +113,7 @@ const {
 const {
 	incidentVerdict,
 	renderReport,
+	reviewBlockedReason,
 	CRITERIA_TEXT,
 } = require("./deploy-plan-evidence.js");
 const {
@@ -184,8 +192,12 @@ module.exports = {
 	plansForCommand,
 	plansCarryingCommand,
 	discordConfirms,
+	axConfirms,
+	AX_PAGE_LIMIT,
+	AX_MAX_PAGES,
 	incidentVerdict,
 	renderReport,
+	reviewBlockedReason,
 	reviewPrompt,
 	pinnedFileProblems,
 	referencedFiles,
@@ -194,6 +206,7 @@ module.exports = {
 	renderMergedFindings,
 	reviewInputManifest,
 	reviewInputEntries,
+	computePlanManifest,
 	resolveRepoRoot,
 	preapproveStepCodes,
 	stepCodeTtlMs,
@@ -211,6 +224,7 @@ module.exports = {
 	PLAN_FILE,
 	REVIEW_FILE,
 	DISCORD_FILE,
+	AX_FILE,
 	PREAPPROVE_STEP_TTL_MS,
 	PLAN_APPROVAL_TTL_MS,
 	STEP_CODE_TTL_MS,

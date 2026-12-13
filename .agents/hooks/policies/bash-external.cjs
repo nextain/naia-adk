@@ -1272,6 +1272,13 @@ function collectAllClauses(command, baseCwd = "") {
 
 /** email-send-guard */
 function emailSend(command, data) {
+	// CR-2: approved mail channels (mail-send.mjs --ax/--discord/--receipt),
+	// forged --session, and direct Graph/SMTP sends are classified first.
+	try {
+		const { classifyMailCommand } = require("./mail-command-classifier.cjs");
+		const mail = classifyMailCommand(command, data);
+		if (mail) return mail;
+	} catch { /* classifier unavailable: fall through to legacy patterns */ }
 	const SEND_PATTERNS = [
 		{ pattern: /send\.js\s+send/, label: "send.js send (실제 기자 발송)" },
 		{ pattern: /send-cloud\.js\s+send/, label: "send-cloud.js send (클라우드 발송)" },
@@ -1371,7 +1378,66 @@ const PR_FAIL_REASON =
 	"[Guard] pr-guard 내부 오류 — 안전을 위해 GitHub 쓰기 차단.\n" +
 	"명령을 직접 실행하거나 저장소 메인테이너에게 확인 요청하세요.";
 
-function findExternalUpstream(cwd) {
+function normalizeGithubOrg(org) {
+	return String(org || "").trim().replace(/^\/+|\/+$/g, "").toLowerCase();
+}
+
+function findRootForConfig(cwd) {
+	let dir = path.resolve(cwd || process.cwd());
+	for (let i = 0; i < 12; i++) {
+		if (
+			fs.existsSync(path.join(dir, "config", "tier-profile.json"))
+			|| fs.existsSync(path.join(dir, "config", "deploy-gate.json"))
+			|| fs.existsSync(path.join(dir, ".git"))
+		) {
+			return dir;
+		}
+		const parent = path.dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+	return path.resolve(cwd || process.cwd());
+}
+
+function loadAllowedGithubOrgs(cwd, data) {
+	if (data && Array.isArray(data.allowedGithubOrgs)) {
+		return [...new Set(data.allowedGithubOrgs.map(normalizeGithubOrg).filter(Boolean))];
+	}
+	if (typeof process.env.NAIA_ALLOWED_GITHUB_ORGS === "string" && process.env.NAIA_ALLOWED_GITHUB_ORGS.trim()) {
+		return [...new Set(process.env.NAIA_ALLOWED_GITHUB_ORGS.split(",").map(normalizeGithubOrg).filter(Boolean))];
+	}
+	const root = findRootForConfig(cwd);
+	for (const rel of [path.join("config", "tier-profile.json"), path.join("config", "deploy-gate.json")]) {
+		try {
+			const doc = JSON.parse(fs.readFileSync(path.join(root, rel), "utf8"));
+			const arr = Array.isArray(doc?.allowedGithubOrgs)
+				? doc.allowedGithubOrgs
+				: (Array.isArray(doc?.harness?.allowedGithubOrgs) ? doc.harness.allowedGithubOrgs : null);
+			if (arr && arr.length) return [...new Set(arr.map(normalizeGithubOrg).filter(Boolean))];
+		} catch {}
+	}
+	try {
+		const { execSync } = require("child_process");
+		const origin = execSync("git remote get-url origin", { cwd, timeout: 3000, stdio: ["pipe", "pipe", "pipe"] }).toString().trim();
+		const m = origin.match(/github\.com[:/]([^/\s]+)\//i);
+		if (m && m[1]) return [normalizeGithubOrg(m[1])];
+	} catch {}
+	return [];
+}
+
+function isAllowedRepo(repoSpec, allowedOrgs) {
+	if (!allowedOrgs.length) return false;
+	const lower = String(repoSpec || "").trim().toLowerCase();
+	return allowedOrgs.some((org) => lower.startsWith(`${org}/`));
+}
+
+function isAllowedGithubUrl(url, allowedOrgs) {
+	if (!allowedOrgs.length) return false;
+	const lower = String(url || "").toLowerCase();
+	return allowedOrgs.some((org) => lower.includes(`github.com/${org}/`) || lower.includes(`github.com:${org}/`));
+}
+
+function findExternalUpstream(cwd, allowedOrgs) {
 	try {
 		const { execSync } = require("child_process");
 		const out = execSync("git remote -v", { cwd, timeout: 3000, stdio: ["pipe", "pipe", "pipe"] }).toString();
@@ -1380,7 +1446,7 @@ function findExternalUpstream(cwd) {
 			const m = line.match(/\t([^\s]+)/);
 			if (!m) continue;
 			const url = m[1];
-			if (url.includes("github.com") && !url.includes("github.com/nextain/")) return url;
+			if (url.includes("github.com") && !isAllowedGithubUrl(url, allowedOrgs)) return url;
 		}
 	} catch {
 		// git not available or not a repo — safe to ignore
@@ -1388,9 +1454,12 @@ function findExternalUpstream(cwd) {
 	return null;
 }
 
-/** pr-guard — block GitHub writes to non-nextain repos (fail-closed via adapter) */
+/** pr-guard — block GitHub writes to repos outside configured allowedGithubOrgs (fail-closed via adapter) */
 function prGuard(command, data) {
 	const cwd = (data && data.cwd) || process.cwd();
+	const allowedOrgs = loadAllowedGithubOrgs(cwd, data);
+	const orgLabel = allowedOrgs.length ? allowedOrgs.map((o) => `${o}/*`).join(", ") : "허용된 조직(allowedGithubOrgs)";
+	const repoHint = allowedOrgs.length ? `--repo ${allowedOrgs[0]}/<repo>` : "--repo <allowed-org>/<repo>";
 	const WRITE_SUBCOMMANDS = [
 		["issue", "create"], ["issue", "comment"], ["issue", "edit"],
 		["pr", "create"], ["pr", "comment"], ["pr", "reopen"], ["pr", "edit"],
@@ -1443,12 +1512,12 @@ function prGuard(command, data) {
 			}
 		}
 		if (ghPositional[0] === "api") {
-			const badRepo = repos.find((r) => !r.startsWith("nextain/"));
+			const badRepo = repos.find((r) => !isAllowedRepo(r, allowedOrgs));
 			if (badRepo) {
 				return {
 					reason:
 						`[Guard] 외부 repo 쓰기 차단: --repo ${badRepo}\n` +
-						"nextain/* 외의 repo 대상 쓰기 작업은 저장소 메인테이너의 명시적 승인이 필요합니다.\n" +
+						`${orgLabel} 외의 repo 대상 쓰기 작업은 저장소 메인테이너의 명시적 승인이 필요합니다.\n` +
 						"승인 후 직접 실행하거나 이 세션에서 명시적으로 승인을 요청하세요.",
 				};
 			}
@@ -1459,28 +1528,28 @@ function prGuard(command, data) {
 		);
 		if (!isWrite) continue;
 		if (repos.length > 0) {
-			const badRepo = repos.find((r) => !r.startsWith("nextain/"));
+			const badRepo = repos.find((r) => !isAllowedRepo(r, allowedOrgs));
 			if (!badRepo) continue;
 			return {
 				reason:
 					`[Guard] 외부 repo 쓰기 차단: --repo ${badRepo}\n` +
-					"nextain/* 외의 repo 대상 쓰기 작업은 저장소 메인테이너의 명시적 승인이 필요합니다.\n" +
+					`${orgLabel} 외의 repo 대상 쓰기 작업은 저장소 메인테이너의 명시적 승인이 필요합니다.\n` +
 					"승인 후 직접 실행하거나 이 세션에서 명시적으로 승인을 요청하세요.",
 			};
 		}
-		const externalRemote = findExternalUpstream(cwd);
+		const externalRemote = findExternalUpstream(cwd, allowedOrgs);
 		if (externalRemote) {
 			return {
 				reason:
 					`[Guard] GitHub 쓰기 차단 — --repo 미지정 + 외부 upstream 감지\n` +
 					`CWD(${cwd})에 외부 remote가 있습니다: ${externalRemote}\n` +
-					"--repo nextain/<repo> 를 명시하거나 저장소 메인테이너의 승인 후 직접 실행하세요.",
+					`${repoHint} 를 명시하거나 저장소 메인테이너의 승인 후 직접 실행하세요.`,
 			};
 		}
 		return {
 			reason:
 				"[Guard] GitHub 쓰기 차단 (--repo 미지정)\n" +
-				"대상 repo를 확인할 수 없습니다. --repo nextain/<repo> 를 명시하거나 " +
+				`대상 repo를 확인할 수 없습니다. ${repoHint} 를 명시하거나 ` +
 				"저장소 메인테이너의 승인 후 직접 실행하세요.",
 		};
 	}

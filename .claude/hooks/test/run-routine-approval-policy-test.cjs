@@ -153,7 +153,7 @@ for (const command of [
 ]) {
   assert.match(policy.prGuard(command, {})?.reason || "", /관리자 우회/, `admin merge must be blocked: ${command}`);
 }
-assert.equal(policy.prGuard("gh pr merge 5 --squash --repo nextain/naia-adk", {}) , null, "plain squash merge to nextain passes");
+assert.equal(policy.prGuard("gh pr merge 5 --squash --repo nextain/naia-adk", { allowedGithubOrgs: ["nextain"] }) , null, "plain squash merge to allowed org passes");
 assert.equal(policy.prGuard("git push origin feature", {}), null, "feature push is not a gh write");
 assert.equal(policy.prGuard("echo admin; gh pr view 5", {}), null);
 // Force pushes (--force, --force-with-lease, +refspec) are blocked for every branch, main included.
