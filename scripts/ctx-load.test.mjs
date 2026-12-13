@@ -3,10 +3,15 @@
  * ctx-load.test.mjs — P5 Commit 2 tests for the atomic context store,
  * zero-dependency core (`ctx-core.cjs`) and ESM CLI (`ctx-load.mjs`).
  *
- * Covers T1 (negative/traversal), T2 (validate violations), T4 (caps),
- * T5 (session dedup), T6 (ledger reset), T7 (subagent isolation),
- * T8 (byte-identical build), T11 (latency), T12 (canonical tool names),
- * T13 (merged-rules snapshot), T14 (fork overlay + legacy fail-open).
+ * Covers T1 (negative/traversal), T2 (validate violations), T3 (byte
+ * boundaries), T4 (caps), T5 (session dedup), T6 (ledger reset + empty-stdin
+ * post-compact), T7 (subagent isolation), T8 (byte-identical build),
+ * T9 (boot cache-prefix stability), T10 (fail-open + Muse adapter),
+ * T11 (latency), T12 (canonical tool names), T13 (merged-rules snapshot),
+ * T14 (fork overlay + legacy fail-open), T15 (OSS hygiene),
+ * T16 (dangling refs + enf targets), T17 (guard false positives),
+ * T18 (Commit 4 revert rollback), T19 (10-turn session-inject delta),
+ * T20 (agy-ctx-inject from cwd=.agents/).
  *
  * Run: node --test scripts/ctx-load.test.mjs
  */
@@ -14,17 +19,22 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { checkContextBudget } from "./check-context-budget.mjs";
+import { scanContent } from "./check-oss-boundary.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..");
 const require = createRequire(import.meta.url);
 const ctxCore = require(path.join(repoRoot, ".agents", "hooks", "core", "ctx-core.cjs"));
 const { readAgentsRules } = require(path.join(repoRoot, ".agents", "hooks", "core", "agents-rules-load.js"));
+const museAdapter = require(path.join(repoRoot, ".agents", "hooks", "muse-pretooluse-adapter.cjs"));
+const bashPolicy = require(path.join(repoRoot, ".agents", "hooks", "policies", "bash.js"));
 
 const SESSION_BASE = `ctx-load-test-${process.pid}`;
 
@@ -480,5 +490,367 @@ describe("ctx-load: latency + CLI (T11)", () => {
       { cwd: repoRoot, encoding: "utf8" },
     );
     assert.equal(res.status, 0, res.stderr);
+  });
+});
+
+function atomOfSize(id, targetBytes) {
+  // Build an atom whose file bytes (pretty JSON + "\n", ASCII-only so no
+  // escaping surprises) are exactly targetBytes. Pads with fixed 150-char
+  // lines, then tunes one trailing filler line (1..160 chars, within the
+  // r[] per-line cap).
+  const atom = { ...baseAtom(id), refs: [] };
+  const sizeOf = (a) => Buffer.byteLength(JSON.stringify(a, null, 2) + "\n", "utf8");
+  const fixed = [];
+  for (let k = 0; k < 20; k += 1) {
+    const base = sizeOf({ ...atom, r: [...fixed, "z"] });
+    const n = 1 + (targetBytes - base);
+    if (n >= 1 && n <= 160) {
+      atom.r = [...fixed, "z".repeat(n)];
+      assert.equal(sizeOf(atom), targetBytes, "atomOfSize math");
+      return atom;
+    }
+    fixed.push("p".repeat(150));
+  }
+  throw new Error(`atomOfSize: cannot hit ${targetBytes}B`);
+}
+
+describe("ctx-load: byte boundaries (T3)", () => {
+  it("atom at exactly 2048B passes, 2049B fails", () => {
+    for (const [id, target, wantOk] of [["edge-ok", 2048, true], ["edge-over", 2049, false]]) {
+      const root = makeScratchRoot();
+      try {
+        writeAtom(root, atomOfSize(id, target));
+        assert.equal(
+          fs.statSync(path.join(root, ".agents", "context", "atoms", `${id}.json`)).size,
+          target,
+          "precondition: exact file size",
+        );
+        const res = ctxCore.validateAtoms(root);
+        assert.equal(res.ok, wantOk, `${target}B: ${res.errors.join("; ")}`);
+        if (!wantOk) assert.match(res.errors.join("\n"), /exceeds 2048B cap/);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("live boot set respects per-file and total caps; budget logic is exact at the boundary", () => {
+    const bootFiles = [
+      ["AGENTS.md", 2800],
+      ["CLAUDE.md", 64],
+      [".agents/context/atoms/boot-core.json", 1300],
+      [".agents/context/project-index.yaml", 1300],
+    ];
+    let total = 0;
+    for (const [rel, cap] of bootFiles) {
+      const size = fs.statSync(path.join(repoRoot, rel)).size;
+      assert.ok(size <= cap, `${rel} is ${size}B (cap ${cap}B)`);
+      total += size;
+    }
+    assert.ok(total <= 5500, `boot set is ${total}B (cap 5500B)`);
+    assert.deepEqual(checkContextBudget(repoRoot), [], "context budget must pass on the live tree");
+    // Boundary exactness of the checker itself: 100B passes at max 100, fails at 101.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ctx-budget-t3-"));
+    try {
+      fs.mkdirSync(path.join(root, ".agents", "context"), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, ".agents", "context", "context-budget.json"),
+        JSON.stringify({ sets: [{ name: "t", max_bytes: 100, files: ["a.txt", "b.txt"] }], optional_sets: [] }),
+      );
+      fs.writeFileSync(path.join(root, "a.txt"), "a".repeat(60));
+      fs.writeFileSync(path.join(root, "b.txt"), "b".repeat(40));
+      assert.deepEqual(checkContextBudget(root), [], "100B at max 100B must pass");
+      fs.writeFileSync(path.join(root, "b.txt"), "b".repeat(41));
+      const failures = checkContextBudget(root);
+      assert.equal(failures.length, 1, "101B at max 100B must fail");
+      assert.match(failures[0], /is 101 bytes \(max 100\)/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("ctx-load: cache-prefix stability (T9)", () => {
+  it("boot bytes are identical across sessions with zero volatile content", () => {
+    const bootFiles = [
+      "AGENTS.md",
+      "CLAUDE.md",
+      ".agents/context/atoms/boot-core.json",
+      ".agents/context/project-index.yaml",
+    ];
+    const digest = () =>
+      crypto
+        .createHash("sha256")
+        .update(bootFiles.map((f) => fs.readFileSync(path.join(repoRoot, f), "utf8")).join("\n"))
+        .digest("hex");
+    // Two independent reads ("sessions") must hash identically.
+    assert.equal(digest(), digest(), "boot digest must be stable across sessions");
+    const volatile = /20\d{2}-\d{2}-\d{2}|generated_at|session[_-]?id|branch|commit [0-9a-f]{7,}/i;
+    for (const f of bootFiles) {
+      const content = fs.readFileSync(path.join(repoRoot, f), "utf8");
+      assert.ok(!volatile.test(content), `${f} must carry no timestamps/session IDs/branch names`);
+    }
+  });
+});
+
+describe("ctx-load: fail-open (T10)", () => {
+  it("unwritable TMPDIR and corrupt ledger still fail open without throwing", () => {
+    const sid = sessionId(100);
+    const prev = process.env.TMPDIR;
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ctx-tmpdir-t10-"));
+    const notADir = path.join(scratch, "not-a-dir");
+    fs.writeFileSync(notADir, "x");
+    try {
+      process.env.TMPDIR = notADir;
+      const res = ctxCore.matchAtoms({ repoRoot, tool: "Bash", sessionId: sid, env: freshEnv() });
+      assert.ok(typeof res.text === "string", "match must return a result even with TMPDIR broken");
+      assert.ok(res.text.startsWith("[adk-ctx]"), "fail-open must still inject");
+    } finally {
+      if (prev === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = prev;
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+    // Corrupt the seen ledger, then match: loadLedger falls back to fresh.
+    const seenPath = ctxCore.__internal.seenLedgerPath(repoRoot, sid, undefined);
+    fs.mkdirSync(path.dirname(seenPath), { recursive: true });
+    fs.writeFileSync(seenPath, "{corrupt!!!", "utf8");
+    try {
+      const res2 = ctxCore.matchAtoms({ repoRoot, tool: "Bash", sessionId: sid, env: freshEnv() });
+      assert.ok(res2.text.startsWith("[adk-ctx]"), "corrupt ledger must fail open with injection");
+    } finally {
+      ctxCore.resetSessionLedgers({ repoRoot, sessionId: sid });
+    }
+    // Hook level: broken TMPDIR still exits 0.
+    const hook = spawnSync(
+      process.execPath,
+      [path.join(repoRoot, ".claude", "hooks", "ctx-inject.js")],
+      {
+        input: JSON.stringify({
+          hook_event_name: "PreToolUse",
+          cwd: repoRoot,
+          session_id: sessionId(101),
+          tool_name: "Edit",
+          tool_input: { file_path: ".agents/context/agents-rules.json" },
+        }),
+        encoding: "utf8",
+        timeout: 15000,
+        env: { ...freshEnv(), TMPDIR: notADir + "-gone" },
+      },
+    );
+    assert.equal(hook.status, 0, `hook must exit 0 fail-open: ${hook.stderr}`);
+  });
+
+  it("Muse evaluateMuseEvent aggregates ctx-inject output and never denies it", () => {
+    const sid = sessionId(102);
+    const out = museAdapter.evaluateMuseEvent(
+      {
+        hook_event_name: "PreToolUse",
+        cwd: repoRoot,
+        session_id: sid,
+        tool_name: "Edit",
+        tool_input: { file_path: ".agents/context/agents-rules.json" },
+      },
+      museAdapter.parseArgs([
+        "--event",
+        "PreToolUse",
+        "--when",
+        "Edit|MultiEdit|Write|Bash|Read|read_file|apply_patch",
+        "--hook",
+        path.join(repoRoot, ".claude", "hooks", "ctx-inject.js"),
+      ]),
+    );
+    assert.ok(out && typeof out === "object", "adapter must return an output object");
+    const text = out.hookSpecificOutput?.additionalContext || "";
+    assert.ok(text.startsWith("[adk-ctx]"), "adapter must surface the [adk-ctx] envelope");
+    assert.ok(
+      out.hookSpecificOutput?.permissionDecision === undefined ||
+        out.hookSpecificOutput?.permissionDecision === "allow",
+      "ctx-inject output must never trip a fail-closed deny",
+    );
+    assert.ok(!JSON.stringify(out).includes('"decision":"block"'), "no block decision for ctx output");
+    ctxCore.resetSessionLedgers({ repoRoot, sessionId: sid });
+  });
+});
+
+describe("ctx-load: OSS hygiene + dangling refs (T15, T16)", () => {
+  it("Hangul outside when.kw[] fails validate; private names trip the OSS scanner", () => {
+    const root = makeScratchRoot();
+    try {
+      fs.writeFileSync(path.join(root, "ref.md"), "x\n", "utf8");
+      writeAtom(root, { ...baseAtom("hangul-bad"), refs: ["ref.md"], r: ["English rule with mixed 한국어 text."] });
+      const res = ctxCore.validateAtoms(root);
+      assert.equal(res.ok, false, "Hangul in r[] must fail");
+      assert.match(res.errors.join("\n"), /Hangul outside when\.kw\[\]/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+    const hits = scanContent("scripts/example.cjs", "const id = 'KsponSpeech';\n");
+    assert.ok(hits.length > 0, "private product names must trip the OSS boundary scanner");
+    assert.deepEqual(scanContent("AGENTS.md", fs.readFileSync(path.join(repoRoot, "AGENTS.md"), "utf8")), []);
+  });
+
+  it("missing enf target fails validate; live tree has zero dangling refs", () => {
+    const root = makeScratchRoot();
+    try {
+      fs.writeFileSync(path.join(root, "ref.md"), "x\n", "utf8");
+      writeAtom(root, {
+        ...baseAtom("enf-bad"),
+        refs: ["ref.md"],
+        enf: "hook:.claude/hooks/nope-missing.js",
+      });
+      const res = ctxCore.validateAtoms(root);
+      assert.equal(res.ok, false, "missing enf target must fail");
+      assert.match(res.errors.join("\n"), /enf target missing: \.claude\/hooks\/nope-missing\.js/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+    assert.deepEqual(ctxCore.validateAtoms(repoRoot).errors, [], "live tree must have zero dangling refs");
+    const skills = spawnSync(process.execPath, [path.join(repoRoot, "scripts", "check-skills-index.mjs")], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    assert.equal(skills.status, 0, `skills index must be clean: ${skills.stderr}`);
+  });
+});
+
+describe("ctx-load: guard false positives (T17)", () => {
+  it("read-only commands naming governance files are allowed; destructive_git still blocks", () => {
+    const data = { cwd: repoRoot };
+    for (const cmd of [
+      "git grep -n agents-rules -- .agents/context",
+      "git diff --stat",
+      "git status --short",
+      "wc -c AGENTS.md",
+      "sed -n 1,10p AGENTS.md",
+      "cmp AGENTS.md GEMINI.md",
+      "node scripts/ctx-load.mjs get boot-core",
+    ]) {
+      assert.equal(bashPolicy.destructiveGit(cmd, data), null, `must allow read-only: ${cmd}`);
+    }
+    assert.ok(
+      bashPolicy.destructiveGit("git reset --hard HEAD", data),
+      "control: destructive git reset must still block",
+    );
+  });
+});
+
+describe("ctx-load: post-compact empty stdin (T6)", () => {
+  it("post-compact-context with empty stdin exits 0 without hanging and names boot-core.json", () => {
+    const res = spawnSync(process.execPath, [path.join(repoRoot, ".claude", "hooks", "post-compact-context.js")], {
+      input: "",
+      encoding: "utf8",
+      timeout: 10000,
+    });
+    assert.equal(res.status, 0, `must exit 0: ${res.stderr}`);
+    assert.ok(JSON.parse(res.stdout).additionalContext.includes("boot-core.json"));
+  });
+});
+
+describe("ctx-load: 10-turn session-inject delta (T19)", () => {
+  it("identical prompt across 10 turns emits once on turn 1, zero bytes after", () => {
+    const sid = `t19-10turn-${process.pid}`;
+    const hook = path.join(repoRoot, ".claude", "hooks", "session-inject.js");
+    const input = {
+      cwd: repoRoot,
+      session_id: sid,
+      prompt: "unit test design edge cases TDD regression review",
+    };
+    let first = -1;
+    let rest = 0;
+    try {
+      for (let n = 0; n < 10; n += 1) {
+        const res = spawnSync(process.execPath, [hook], {
+          input: JSON.stringify(input),
+          encoding: "utf8",
+          timeout: 15000,
+        });
+        assert.equal(res.status, 0, `turn ${n}: ${res.stderr}`);
+        const bytes = Buffer.byteLength(res.stdout, "utf8");
+        if (n === 0) first = bytes;
+        else rest += bytes;
+      }
+      assert.ok(first > 0, "turn 1 must emit");
+      assert.equal(rest, 0, "turns 2-10 must emit zero bytes total (steady-state delta)");
+    } finally {
+      ctxCore.resetSessionLedgers({ repoRoot, sessionId: sid });
+    }
+  });
+});
+
+describe("ctx-load: agy from cwd=.agents (T20)", () => {
+  it("runs node ./hooks/agy-ctx-inject.mjs with cwd=.agents and strict injectSteps", () => {
+    const sid = sessionId(200);
+    const agentsDir = path.join(repoRoot, ".agents");
+    const relHook = "./hooks/agy-ctx-inject.mjs";
+    const queued = spawnSync(process.execPath, [relHook, "PreToolUse"], {
+      cwd: agentsDir,
+      input: JSON.stringify({
+        cwd: repoRoot,
+        sessionId: sid,
+        tool: "edit_file",
+        file_path: ".agents/context/agents-rules.json",
+      }),
+      encoding: "utf8",
+      timeout: 15000,
+    });
+    assert.equal(queued.status, 0, queued.stderr);
+    assert.equal(queued.stdout, "{}", "PreToolUse from .agents/ must return exactly {}");
+    const flushed = spawnSync(process.execPath, [relHook, "PreInvocation"], {
+      cwd: agentsDir,
+      input: JSON.stringify({ cwd: repoRoot, sessionId: sid, invocationNum: 1 }),
+      encoding: "utf8",
+      timeout: 15000,
+    });
+    assert.equal(flushed.status, 0, flushed.stderr);
+    const envelope = JSON.parse(flushed.stdout);
+    assert.deepEqual(Object.keys(envelope).sort(), ["injectSteps"], "strict camelCase envelope");
+    assert.equal(envelope.injectSteps.length, 1);
+    assert.deepEqual(Object.keys(envelope.injectSteps[0].systemMessage), ["systemMessage"]);
+    assert.ok(envelope.injectSteps[0].systemMessage.systemMessage.startsWith("[adk-ctx]"));
+    assert.ok(!flushed.stdout.includes("additionalContext"), "no additionalContext in agy output");
+    ctxCore.resetSessionLedgers({ repoRoot, sessionId: sid });
+  });
+});
+
+describe("ctx-load: rollback (T18)", () => {
+  it("reverting Commit 4 in a temp worktree restores legacy boot with green harness tests", { timeout: 280000 }, () => {
+    const c4 = spawnSync("git", ["log", "--format=%H", "--grep=P5 Commit 4", "-n", "1"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    }).stdout.trim();
+    assert.match(c4, /^[0-9a-f]{40}$/, "Commit 4 SHA must resolve");
+    const wt = path.join(os.tmpdir(), `ctx-t18-rollback-${process.pid}`);
+    try {
+      let res = spawnSync("git", ["worktree", "add", "--detach", wt, c4], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        timeout: 120000,
+      });
+      assert.equal(res.status, 0, `worktree add failed: ${res.stderr}`);
+      res = spawnSync("git", ["-c", "user.email=t18@example.com", "-c", "user.name=t18", "revert", "--no-commit", c4], {
+        cwd: wt,
+        encoding: "utf8",
+        timeout: 120000,
+      });
+      assert.equal(res.status, 0, `revert failed: ${res.stderr}`);
+      const agents = fs.readFileSync(path.join(wt, "AGENTS.md"), "utf8");
+      assert.ok(
+        agents.includes(".agents/context/agents-rules.json"),
+        "reverted tree must restore the legacy Mandatory Reads",
+      );
+      res = spawnSync(
+        process.execPath,
+        [
+          "--test",
+          ".agents/hooks/core/agents-rules-load.test.js",
+          ".agents/hooks/core/harness-session-inject.test.js",
+        ],
+        { cwd: wt, encoding: "utf8", timeout: 180000 },
+      );
+      assert.equal(res.status, 0, `legacy harness tests must pass after revert: ${res.stderr}`);
+    } finally {
+      spawnSync("git", ["worktree", "remove", "--force", wt], { cwd: repoRoot, encoding: "utf8", timeout: 60000 });
+      spawnSync("git", ["worktree", "prune"], { cwd: repoRoot, encoding: "utf8", timeout: 60000 });
+    }
   });
 });

@@ -110,6 +110,12 @@ export const OSS_BOUNDARY_RULES = [
     regex: new RegExp(`(?<!\\d)(?:${KNOWN_REAL_DISCORD_IDS.join('|')})(?!\\d)`, 'g'),
     skipTestFiles: false,
   },
+  {
+    id: 'internal-product-name',
+    description: 'Internal/private product or code name leaked into core source (P5 T15)',
+    regex: /\b(?:KsponSpeech|KEMDy20|Caretive|k-cursor|writing-style)\b/g,
+    skipTestFiles: true,
+  },
 ];
 
 function isTestFile(relPath) {

@@ -52,6 +52,21 @@ describe('check-oss-boundary', () => {
     }
   });
 
+  it('detects internal product names in core source but not in test fixtures (P5 T15)', () => {
+    for (const name of ['KsponSpeech', 'KEMDy20', 'Caretive', 'k-cursor', 'writing-style']) {
+      const bad = scanContent('scripts/example.cjs', `const id = '${name}';\n`);
+      assert.ok(
+        bad.some((v) => v.rule === 'internal-product-name'),
+        `Expected internal-product-name violation for ${name}`,
+      );
+    }
+    const fixture = scanContent(
+      'scripts/ctx-load.test.mjs',
+      "const id = 'KsponSpeech';\n",
+    );
+    assert.equal(fixture.filter((v) => v.rule === 'internal-product-name').length, 0);
+  });
+
   it('detects real Discord snowflake IDs while allowing clearly synthetic fixture IDs', () => {
     const bad = scanContent(
       '.claude/hooks/test/fixture.cjs',
