@@ -609,6 +609,12 @@ function isApprovalCardCode(approval: Message["approval"], code: string): boolea
   return c !== "" && (c === norm(approval.plan_code) || c === norm(approval.step_code))
 }
 
+function hasStructuredApprovalCode(approval: Message["approval"]): boolean {
+  if (!approval) return false
+  return Boolean(approval.plan_code?.trim() || approval.step_code?.trim())
+}
+}
+
 function MessageItemImpl({
   message,
   replyCount = 0,
@@ -757,6 +763,7 @@ function MessageItemImpl({
     !isDeleted &&
     !editing &&
     message.author_kind !== "human" &&
+    !hasStructuredApprovalCode(message.approval) &&
     hasApprovalCodeContext(message.body, {
       channelId: message.channel_id,
       hasApproval: Boolean(message.approval),

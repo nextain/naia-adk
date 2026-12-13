@@ -1680,15 +1680,14 @@ export function parseApprovalForm(body: string, approval?: Approval | null): App
   // 서버와 같이 첫 "3. 문서:" 줄 하나만 본다(뒷줄이 앞줄 주소를 대신 통과시키지 못하게).
   const docLine = body.match(/3\.\s*문서:[^\r\n]*/)?.[0] ?? ""
   const docUrl = docLine.match(/^3\.\s*문서:\s*(https?:\/\/\S+|\/d\/\S+)/)?.[1] ?? null
+  const bodyCodes = extractApprovalCodesFromBody(body)
   const fromBody =
-    body.match(/PLAN-[A-Z0-9]{6}\s+STEP-[A-Z0-9]{6}/)?.[0] ??
-    body.match(/^[ \t]*(?:[-*][ \t]*|\d+\.[ \t]*)?(?:\*\*)?승인[ \t]*코드(?:\*\*)?[ \t]*[:：]?[ \t]*`?([A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4})`?(?![A-Z0-9-])/m)?.[1] ??
-    null
-  const code = approval?.plan_code
-    ? approval.step_code
-      ? `${approval.plan_code} ${approval.step_code}`
-      : approval.plan_code
-    : fromBody
+    bodyCodes.length >= 2 &&
+    /^PLAN-[A-Z0-9]{6}$/.test(bodyCodes[0]!) &&
+    /^STEP-[A-Z0-9]{6}$/.test(bodyCodes[1]!)
+      ? `${bodyCodes[0]} ${bodyCodes[1]}`
+      : bodyCodes[0] ?? null
+  const code = approval?.plan_code && approval?.step_code ? `${approval.plan_code} ${approval.step_code}` : fromBody
   return { title, summary, docUrl, code }
 }
 
@@ -2152,8 +2151,33 @@ export function collectUnreadMentionLatestByChannel(
   }))
 }
 
-const APPROVAL_CODE_SCAN_RE =
-  /(?<![A-Za-z0-9_/-])((?:DEPLOY|MAIL|APPROVE|ADK|NAIA|AX|PROD|DEV|RELEASE|SEND|PAY|PUBLISH|EXEC|PLAN|STEP)(?:-[A-Z0-9]{2,16}){1,4})(?![A-Za-z0-9_-])/g
+const APPROVAL_CODE_TOKEN_SRC =
+  "(?:DEPLOY|MAIL|APPROVE|ADK|NAIA|AX|PROD|DEV|RELEASE|SEND|PAY|PUBLISH|EXEC|PLAN|STEP)(?:-[A-Z0-9]{2,16}){1,4}"
+
+const APPROVAL_CODE_SCAN_RE = new RegExp(
+  `(?<![A-Za-z0-9_/-])(${APPROVAL_CODE_TOKEN_SRC})(?![A-Za-z0-9_-])`,
+  "g",
+)
+const APPROVAL_CODE_TEST_RE = new RegExp(
+  `(?<![A-Za-z0-9_/-])(${APPROVAL_CODE_TOKEN_SRC})(?![A-Za-z0-9_-])`,
+)
+
+function stripFencedBlocksPreservingLines(body: string): string {
+  return body.replace(/(```|~~~)[\s\S]*?\1/g, (m) => m.replace(/[^\n]/g, ""))
+}
+
+// Matches explicit section headers (Korean & English, optional heading/bullet/bold/number/parenthetical label):
+//   "4. 승인 코드:", "4. 승인 코드", "4. 승인 코드 (신규):", "4. 승인 코드 PLAN-AB12CD STEP-EF34GH",
+//   "**4. 승인 코드:** `MAIL-333333`", "## 승인 코드", "- 승인 코드: MAIL-333333", "Approval code: MAIL-333333"
+// Rejects mid-sentence prose like "승인 코드는 카드 아래..." or "앞선 승인 코드는 쓰지 않습니다".
+const APPROVAL_SECTION_HEADER_RE = new RegExp(
+  `^[ \\t]*(?:#{1,6}[ \\t]+)?(?:[-*•][ \\t]+)?(?:\\*{1,2})?(?:\\d+[.)][ \\t]+)?(?:\\*{1,2})?(?:승인[ \\t]*코드|approval[ \\t]*codes?)(?:[ \\t]*\\([^)\\r\\n]{1,40}\\))?(?:\\*{1,2})?(?:[ \\t]*[:：](.*)|[ \\t]*$|[ \\t]+((?:\`?${APPROVAL_CODE_TOKEN_SRC}\`?)(?:[\\s,/]+.*)?))$`,
+  "i",
+)
+
+// Terminates the approval section on next numbered heading ("5. 참고:"), markdown heading ("## 참고"), or HR ("---").
+const APPROVAL_SECTION_END_RE =
+  /^[ \t]*(?:(?:\*{1,2})?\d+[.)][ \t]+\S|#{1,6}[ \t]+\S|(?:---+|\*\*\*+|___+)[ \t]*$)/
 
 const PLACEHOLDER_APPROVAL_WORDS = new Set(["EXAMPLE", "SAMPLE", "DUMMY", "PLACEHOLDER", "TEST"])
 const REPEATED_PLACEHOLDER_SEGMENT_RE = /^([XYZ09])\1{3,}$/
@@ -2174,23 +2198,176 @@ export function hasApprovalCodeContext(
   return false
 }
 
+export function extractApprovalSectionLines(body: string): {
+  hasSection: boolean
+  lines: string[]
+} {
+  if (!body) return { hasSection: false, lines: [] }
+  const rawLines = stripFencedBlocksPreservingLines(body).split(/\r?\n/)
+  let hasSection = false
+  let inSection = false
+  let lines: string[] = []
+  for (const rawLine of rawLines) {
+    // Ignore markdown blockquotes so quoted previous approval messages never open or pollute a section.
+    if (/^[ \t]*>/.test(rawLine)) continue
+    const m = APPROVAL_SECTION_HEADER_RE.exec(rawLine)
+    if (m) {
+      hasSection = true
+      inSection = true
+      // Reset on each new explicit approval section header (last explicit section wins; prevents accumulation).
+      lines = []
+      const inlineRest = (m[1] ?? m[2] ?? "").trim()
+      if (inlineRest) lines.push(inlineRest)
+      continue
+    }
+    if (inSection) {
+      if (APPROVAL_SECTION_END_RE.test(rawLine)) {
+        inSection = false
+        continue
+      }
+      lines.push(rawLine)
+    }
+  }
+  return { hasSection, lines }
+}
+
+// Left-negated pivots: old code BEFORE pivot, active code AFTER pivot.
+const LEFT_NEGATING_PIVOT_RE =
+  /(?:대신에?|말고는?|말고|쓰지\s*않고|쓰지\s*마시고|사용하지\s*않고|사용하지\s*마시고|폐기하고|폐기되고|취소하고|취소되고|무시하고|아니라|\b(?:replaced|superseded)\s+by\b)/i
+
+// Right-negated pivots: active code BEFORE pivot, old code AFTER pivot.
+const RIGHT_NEGATING_PIVOT_RE =
+  /(?:\binstead\s+of\b|\brather\s+than\b|\breplac(?:es|ing)\b|\bsupersed(?:es|ing)\b)/i
+
+// General superseded/cancelled context markers.
+const SUPERSEDED_CONTEXT_RE =
+  /(?:앞\s*코드|이전\s*코드|기존\s*코드|옛\s*코드|구\s*코드|폐기|취소|무효|사용하지|쓰지\s*않|쓰지\s*마|무시|\bsuperseded\b|\breplaced\b|\bdeprecated\b|\bcancel(?:led|ed)?\b|\bobsolete\b|\bdo\s+not\s+use\b|\bdon'?t\s+use\b|\bno\s+longer\s+valid\b)/i
+
+// "대체" marks a clause superseded UNLESS it is instrumental "<CODE>(으)로 대체" (which names the NEW code).
+const REPLACE_VERB_RE = /대체(?:됨|되었|됐|하|한|된)?/
+const INSTRUMENTAL_REPLACEMENT_RE = new RegExp(
+  `\`?${APPROVAL_CODE_TOKEN_SRC}\`?\\s*(?:으?로)\\s*대체`,
+)
+
+// Parenthetical superseded cue (e.g. "(폐기)", "(이전 코드 MAIL-111111 대체)", "(replaces MAIL-111111)").
+const PAREN_SUPERSEDED_TAG_RE =
+  /(?:이전|앞\s*코드|기존|구\s*코드|폐기|취소|무효|대체|사용하지|쓰지\s*않|쓰지\s*마|무시|\bsupersed(?:ed|es|ing)\b|\breplac(?:ed|es|ing)\b|\bdeprecated\b|\bcancel(?:led|ed)?\b|\bobsolete\b|\bold\b|\bprevious\b|\bdo\s+not\s+use\b)/i
+
+const CODE_WITH_PAREN_RE = new RegExp(
+  `(\`?${APPROVAL_CODE_TOKEN_SRC}\`?)\\s*\\(([^()\\n]{1,120})\\)`,
+  "g",
+)
+
+function isClauseSuperseded(clause: string): boolean {
+  if (SUPERSEDED_CONTEXT_RE.test(clause)) return true
+  if (REPLACE_VERB_RE.test(clause) && !INSTRUMENTAL_REPLACEMENT_RE.test(clause)) return true
+  return false
+}
+
+function preprocessApprovalLine(line: string): string {
+  // 1. Strip strikethrough spans and URLs
+  let cleaned = line
+    .replace(/~~[^~\n]+~~/g, " ")
+    .replace(/https?:\/\/\S+/gi, " ")
+  // 2a. Remove `<CODE> (<superseded tag with no code>)`, e.g. "MAIL-111111 (폐기)"
+  cleaned = cleaned.replace(CODE_WITH_PAREN_RE, (full, _code, inner: string) =>
+    !APPROVAL_CODE_TEST_RE.test(inner) && PAREN_SUPERSEDED_TAG_RE.test(inner) ? " " : full,
+  )
+  // 2b. Remove `(<superseded note containing old code>)`, e.g. "(이전 코드 MAIL-111111 대체)"
+  cleaned = cleaned.replace(/\(([^()\n]{1,160})\)/g, (full, inner: string) =>
+    APPROVAL_CODE_TEST_RE.test(inner) && PAREN_SUPERSEDED_TAG_RE.test(inner) ? " " : full,
+  )
+  return cleaned
+}
+
+function hasNonCodeProse(segment: string): boolean {
+  return segment.replace(APPROVAL_CODE_SCAN_RE, "").replace(/[`\s()[\]:：,.-]/g, "").length > 0
+}
+
+function splitApprovalClauses(line: string): string[] {
+  const cleaned = preprocessApprovalLine(line)
+  const strongParts = cleaned.split(/(?:[;·/|→⇒]|->|=>|(?<=\.)\s+)/)
+  const clauses: string[] = []
+  for (const part of strongParts) {
+    const pieces = part.split(",")
+    let buf = pieces[0] ?? ""
+    for (let i = 1; i < pieces.length; i++) {
+      const next = pieces[i]!
+      // Split on comma ONLY when BOTH sides contain prose:
+      //   - Keeps "이전 코드: MAIL-111111, MAIL-222222" together (right has no prose -> drops both)
+      //   - Keeps "MAIL-111111, MAIL-222222는 쓰지 않습니다" together (left has no prose -> drops both)
+      //   - Splits "앞 코드 MAIL-111111은 폐기하고, 새 코드 MAIL-333333으로 승인해 주세요" (both prose -> keeps new)
+      if (hasNonCodeProse(buf) && hasNonCodeProse(next)) {
+        clauses.push(buf)
+        buf = next
+      } else {
+        buf = `${buf},${next}`
+      }
+    }
+    clauses.push(buf)
+  }
+  return clauses
+}
+
+function extractCodesFromClause(clause: string): string[] {
+  const matches = Array.from(clause.matchAll(APPROVAL_CODE_SCAN_RE))
+  if (matches.length === 0) return []
+
+  if (matches.length >= 2) {
+    const leftPivot = LEFT_NEGATING_PIVOT_RE.exec(clause)
+    if (leftPivot) {
+      const splitIdx = leftPivot.index + leftPivot[0].length
+      const before = clause.slice(0, splitIdx)
+      const after = clause.slice(splitIdx)
+      if (APPROVAL_CODE_TEST_RE.test(before) && APPROVAL_CODE_TEST_RE.test(after)) {
+        return extractCodesFromClause(after)
+      }
+    }
+    const rightPivot = RIGHT_NEGATING_PIVOT_RE.exec(clause)
+    if (rightPivot) {
+      const before = clause.slice(0, rightPivot.index)
+      const after = clause.slice(rightPivot.index)
+      if (APPROVAL_CODE_TEST_RE.test(before) && APPROVAL_CODE_TEST_RE.test(after)) {
+        return extractCodesFromClause(before)
+      }
+    }
+  }
+
+  if (isClauseSuperseded(clause)) return []
+  const out: string[] = []
+  for (const m of matches) {
+    const code = m[1]
+    if (code && !isPlaceholderApprovalCode(code)) out.push(code)
+  }
+  return out
+}
+
 /**
  * Extracts up to 5 unique approval codes from a message body.
- * Strips fenced code blocks and URLs first, and excludes placeholder codes.
+ * When an explicit approval section header exists, scans ONLY that section
+ * (fail-closed: empty/placeholder section yields []); otherwise scans
+ * non-blockquote lines with superseded/cancelled filtering.
  */
 export function extractApprovalCodesFromBody(body: string): string[] {
   if (!body) return []
-  const cleaned = body
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/https?:\/\/\S+/gi, " ")
+  const { hasSection, lines: sectionLines } = extractApprovalSectionLines(body)
+  const targetLines = hasSection
+    ? sectionLines
+    : stripFencedBlocksPreservingLines(body)
+        .split(/\r?\n/)
+        .filter((l) => !/^[ \t]*>/.test(l))
+
   const seen = new Set<string>()
   const result: string[] = []
-  for (const m of cleaned.matchAll(APPROVAL_CODE_SCAN_RE)) {
-    const code = m[1]
-    if (!code || seen.has(code) || isPlaceholderApprovalCode(code)) continue
-    seen.add(code)
-    result.push(code)
-    if (result.length >= 5) break
+  for (const line of targetLines) {
+    for (const clause of splitApprovalClauses(line)) {
+      for (const code of extractCodesFromClause(clause)) {
+        if (seen.has(code)) continue
+        seen.add(code)
+        result.push(code)
+        if (result.length >= 5) return result
+      }
+    }
   }
   return result
 }

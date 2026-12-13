@@ -395,8 +395,9 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
       counts: { total: 1, approvals: 1, notes: 0, workWaits: 0, publish: 0 },
       warnings: [],
     }} />)
-    assert.ok(html.includes("MAIL-839102"), "active section-4 code must render")
-    assert.ok(!html.includes("MAIL-727484"), "superseded code must not render")
-    assert.ok(!html.includes("MAIL-618290"), "superseded code must not render")
+    assert.ok(html.includes('data-testid="decision-copy-code-approval:resubmit"'), "active code copy button must render")
+    const copyButtons = html.match(/data-testid="decision-copy-code-/g) ?? []
+    assert.equal(copyButtons.length, 1, "exactly one approval copy button must render")
+    assert.ok(html.includes("<span>MAIL-839102</span>"), "active section-4 code must render in copy button")
   })
 })

@@ -16,7 +16,7 @@ import {
 import { ApprovalCodeConfirm } from "./ApprovalCodeConfirm"
 import { DecisionFullDetailSheet } from "./DecisionFullDetail"
 import { copyTextToClipboard } from "../docs/clipboard"
-import { extractApprovalCodesFromBody } from "../messages/messenger"
+import { extractApprovalCodesFromBody, extractApprovalSectionLines } from "../messages/messenger"
 import { useT } from "../i18n/provider.tsx"
 
 export function extractDecisionApprovalCode(item: DecisionItem): string | null {
@@ -34,8 +34,21 @@ export function extractDecisionApprovalCode(item: DecisionItem): string | null {
       return did
     }
   }
-  const fromDetail = extractApprovalCodesFromBody(item.detail ?? "")
-  if (fromDetail.length > 0) return fromDetail[0]!
+  const detail = item.detail ?? ""
+  const fromDetail = extractApprovalCodesFromBody(detail)
+  if (fromDetail.length > 0) {
+    if (
+      fromDetail.length >= 2 &&
+      /^PLAN-[A-Z0-9]{6}$/.test(fromDetail[0]!) &&
+      /^STEP-[A-Z0-9]{6}$/.test(fromDetail[1]!)
+    ) {
+      return `${fromDetail[0]} ${fromDetail[1]}`
+    }
+    return fromDetail[0]!
+  }
+  // Fail closed: if detail declared an approval section header that was empty/placeholder,
+  // do NOT fall back to item.title (avoids leaking superseded codes from title).
+  if (extractApprovalSectionLines(detail).hasSection) return null
   const fromTitle = extractApprovalCodesFromBody(item.title ?? "")
   if (fromTitle.length > 0) return fromTitle[0]!
   return null

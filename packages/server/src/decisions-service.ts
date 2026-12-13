@@ -292,6 +292,110 @@ const CHANNEL_APPROVAL_LOOKBACK_WINDOW_MS = 600_000
 const STANDALONE_APPROVAL_CODE_RE = /^[A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,12}){1,4}$/
 const INLINE_APPROVAL_CODE_RE =
   /^[ \t]*(?:[-*][ \t]*|\d+\.[ \t]*)?(?:\*\*)?승인[ \t]*코드(?:\*\*)?[ \t]*[:：][ \t]*`?([A-Z0-9][A-Z0-9-]{2,})`?[ \t]*\r?$/m
+// Section-scoped approval extraction: explicit "4. 승인 코드" / "Approval code" headers
+// restrict code lookup to that section so superseded codes in 2. 요약 never surface.
+export const SERVER_APPROVAL_SECTION_HEADER_RE =
+  /^[ \t]*(?:#{1,6}[ \t]+)?(?:[-*•][ \t]+)?(?:\*{1,2})?(?:\d+[.)][ \t]+)?(?:\*{1,2})?(?:승인[ \t]*코드|approval[ \t]*codes?)(?:[ \t]*\([^)\r\n]{1,40}\))?(?:\*{1,2})?(?:[ \t]*[:：](.*)|[ \t]*$|[ \t]+(`?[A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4}`?(?:[\s,/]+.*)?))$/i
+const SERVER_APPROVAL_SECTION_END_RE =
+  /^[ \t]*(?:(?:\*{1,2})?\d+[.)][ \t]+\S|#{1,6}[ \t]+\S|(?:---+|\*\*\*+|___+)[ \t]*$)/
+const SERVER_CODE_TOKEN_SRC = "[A-Z][A-Z0-9]{1,12}(?:-[A-Z0-9]{2,16}){1,4}"
+const SERVER_CODE_LEADING_RE = new RegExp(`^\\s*\`?(${SERVER_CODE_TOKEN_SRC})\`?(?![A-Za-z0-9_-])`)
+const SERVER_CODE_TOKEN_RE = new RegExp(`^\`?(${SERVER_CODE_TOKEN_SRC})\`?$`)
+const SERVER_KNOWN_PREFIX_SCAN_RE =
+  /(?<![A-Za-z0-9_/-])((?:DEPLOY|MAIL|APPROVE|ADK|NAIA|AX|PROD|DEV|RELEASE|SEND|PAY|PUBLISH|EXEC|PLAN|STEP)(?:-[A-Z0-9]{2,16}){1,4})(?![A-Za-z0-9_-])/g
+const SERVER_KNOWN_PREFIX_TEST_RE =
+  /(?<![A-Za-z0-9_/-])((?:DEPLOY|MAIL|APPROVE|ADK|NAIA|AX|PROD|DEV|RELEASE|SEND|PAY|PUBLISH|EXEC|PLAN|STEP)(?:-[A-Z0-9]{2,16}){1,4})(?![A-Za-z0-9_-])/
+// NOTE: "TEST" is intentionally NOT a placeholder word here:
+// PROD-TEST-0001 / TEST-CODE-01 are live contract codes in channel-code tests.
+const SERVER_PLACEHOLDER_WORDS = new Set(["EXAMPLE", "SAMPLE", "DUMMY", "PLACEHOLDER"])
+const SERVER_REPEATED_PLACEHOLDER_SEGMENT_RE = /^([XYZ09])\1{3,}$/
+const SERVER_SUPERSEDED_RE =
+  /(?:앞\s*코드|이전\s*코드|기존\s*코드|옛\s*코드|구\s*코드|폐기|취소|무효|사용하지|쓰지\s*않|쓰지\s*마|무시|\bsuperseded\b|\breplaced\b|\bdeprecated\b|\bcancel(?:led|ed)?\b|\bobsolete\b|\bdo\s+not\s+use\b|\bdon'?t\s+use\b|\bno\s+longer\s+valid\b)/i
+
+export function hasApprovalSectionHeader(body: string): boolean {
+  if (!body) return false
+  return body
+    .replace(/(```|~~~)[\s\S]*?\1/g, (m) => m.replace(/[^\n]/g, ""))
+    .split(/\r?\n/)
+    .some((line) => !/^[ \t]*>/.test(line) && SERVER_APPROVAL_SECTION_HEADER_RE.test(line))
+}
+
+function isServerPlaceholderApprovalCode(code: string): boolean {
+  const segments = code.toUpperCase().split("-")
+  return segments.some(
+    (seg) => SERVER_REPEATED_PLACEHOLDER_SEGMENT_RE.test(seg) || SERVER_PLACEHOLDER_WORDS.has(seg),
+  )
+}
+
+function cleanServerSectionLine(line: string): string {
+  let cleaned = line
+    .replace(/~~[^~\n]+~~/g, " ")
+    .replace(/https?:\/\/\S+/gi, " ")
+  // Drop "(superseded note containing old code)", e.g. "(이전 코드 MAIL-111111 대체)".
+  cleaned = cleaned.replace(/\(([^()\n]{1,160})\)/g, (full, inner: string) =>
+    SERVER_KNOWN_PREFIX_TEST_RE.test(inner) && SERVER_SUPERSEDED_RE.test(inner) ? " " : full,
+  )
+  return cleaned
+}
+
+// Extracts the active single approval code from an explicit approval section.
+// PLAN/STEP pairs belong to the approvals table (not channel codes) -> null.
+// Empty/placeholder-only sections fail closed -> null (never scans 2. 요약).
+function extractSectionApprovalCode(body: string): string | null {
+  const rawLines = body
+    .replace(/(```|~~~)[\s\S]*?\1/g, (m) => m.replace(/[^\n]/g, ""))
+    .split(/\r?\n/)
+  let hasSection = false
+  let inSection = false
+  let inlineRest = ""
+  const followLines: string[] = []
+  for (const rawLine of rawLines) {
+    if (/^[ \t]*>/.test(rawLine)) continue
+    const m = SERVER_APPROVAL_SECTION_HEADER_RE.exec(rawLine)
+    if (m) {
+      hasSection = true
+      inSection = true
+      inlineRest = (m[1] ?? m[2] ?? "").trim()
+      followLines.length = 0
+      continue
+    }
+    if (inSection) {
+      if (SERVER_APPROVAL_SECTION_END_RE.test(rawLine)) {
+        inSection = false
+        continue
+      }
+      followLines.push(rawLine)
+    }
+  }
+  if (!hasSection) return null
+  const activeLines = [inlineRest, ...followLines]
+    .map(cleanServerSectionLine)
+    .filter((line) => line.trim() && !SERVER_SUPERSEDED_RE.test(line))
+  const activeText = activeLines.join("\n")
+  // (a) PLAN/STEP pair inside the section -> approvals-table territory, not a channel code.
+  if (/\bPLAN-[A-Z0-9]{6}\s+STEP-[A-Z0-9]{6}\b/.test(activeText)) return null
+  // (b) Inline remainder leading token (preserves DUP-CODE-01, backtick codes, TEST codes).
+  if (inlineRest) {
+    const cleaned = cleanServerSectionLine(inlineRest)
+    if (cleaned.trim() && !SERVER_SUPERSEDED_RE.test(cleaned)) {
+      const leading = cleaned.match(SERVER_CODE_LEADING_RE)
+      if (leading?.[1] && !isServerPlaceholderApprovalCode(leading[1])) return leading[1]
+    }
+  }
+  // (c) Standalone token lines inside the section.
+  for (const line of activeLines) {
+    const token = line.trim().match(SERVER_CODE_TOKEN_RE)
+    if (token?.[1] && !isServerPlaceholderApprovalCode(token[1])) return token[1]
+  }
+  // (d) Prose lines inside the section with known-prefix codes (never matches SCR-04 style tech IDs).
+  for (const line of activeLines) {
+    for (const m of line.matchAll(SERVER_KNOWN_PREFIX_SCAN_RE)) {
+      if (m[1] && !isServerPlaceholderApprovalCode(m[1])) return m[1]
+    }
+  }
+  // (e) Fail closed.
+  return null
+}
 const CHANNEL_APPROVAL_TITLE_RE = /^(?:1\.\s*)?제목:\s*(.+)$/m
 const CHANNEL_APPROVAL_URL_RE = /^(?:\d+\.\s*)?문서:\s*(\S+)$/m
 const CHANNEL_APPROVAL_INLINE_URL_RE = /(https?:\/\/[^\s)>"'<>]+\/d\/[^\s)>"'<>]+|\/docs(?:\/|\?)[^\s)>"'<>]+)/
@@ -440,6 +544,14 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
       if (inlineMatch?.[1]) {
         code = inlineMatch[1].trim()
         isInline = true
+      } else if (hasApprovalSectionHeader(rawBody)) {
+        // Multi-line section-4 forms ("승인 코드:\n<안내>\nMAIL-333333").
+        // Fail closed: an empty/placeholder section yields no code (never scans 2. 요약).
+        const sectionCode = extractSectionApprovalCode(rawBody)
+        if (sectionCode) {
+          code = sectionCode
+          isInline = true
+        }
       }
     }
     if (!code) continue
@@ -492,7 +604,12 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
           isInline && contextBody === rawBody
             ? contextBody
                 .split("\n")
-                .filter((line) => !INLINE_APPROVAL_CODE_RE.test(line))
+                .filter(
+                  (line) =>
+                    !INLINE_APPROVAL_CODE_RE.test(line) &&
+                    !SERVER_APPROVAL_SECTION_HEADER_RE.test(line) &&
+                    line.trim() !== code,
+                )
                 .join("\n")
             : contextBody,
         )

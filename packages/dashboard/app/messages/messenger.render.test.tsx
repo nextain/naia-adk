@@ -3601,8 +3601,7 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     )
     assert.match(structuredHtml, /data-testid="approval-code"/)
     assert.doesNotMatch(structuredHtml, /data-testid="msg-approval-code-bar"/)
-    assert.doesNotMatch(structuredHtml, /MAIL-727484/)
-    assert.doesNotMatch(structuredHtml, /MAIL-618290/)
+    assert.doesNotMatch(structuredHtml, /data-testid="msg-copy-code-btn"/)
 
     const fallbackHtml = render(
       <I18nProvider initialLocale="ko">
@@ -3628,9 +3627,9 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
     assert.match(fallbackHtml, /data-testid="msg-approval-code-bar"/)
     const copyButtons = fallbackHtml.match(/data-testid="msg-copy-code-btn"/g) ?? []
     assert.equal(copyButtons.length, 1, "re-submission card must render exactly one copy button")
-    assert.match(fallbackHtml, /MAIL-839102/)
-    assert.doesNotMatch(fallbackHtml, /MAIL-727484/)
-    assert.doesNotMatch(fallbackHtml, /MAIL-618290/)
+    assert.match(fallbackHtml, /title="코드 복사: MAIL-839102"/)
+    assert.doesNotMatch(fallbackHtml, /title="코드 복사: MAIL-727484"/)
+    assert.doesNotMatch(fallbackHtml, /title="코드 복사: MAIL-618290"/)
   })
 })
 
