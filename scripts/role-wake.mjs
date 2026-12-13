@@ -935,6 +935,9 @@ export function deliver(registry, deps = defaultDeps(), { only = null } = {}) {
     const summary = {};
     for (const role of registry.roles) {
       if (only && role.id !== only) continue;
+      // A paused role never delivers: even a pre-existing backlog must not hit a
+      // dead pane, record retry failures, or block heartbeat.ok_at (H4).
+      if (role.status === 'paused') { summary[role.id] = { skipped: 'paused', delivered: 0, failed: 0, pending: 0 }; continue; }
       try { summary[role.id] = deliverRole(registry, role, deps, now, at); } catch (error) { summary[role.id] = { delivered: 0, failed: 0, pending: 0, aborted: true, error: String(error?.code ?? error?.message ?? error).split('\n')[0] }; }
     }
     if (!only) {

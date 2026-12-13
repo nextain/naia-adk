@@ -75,7 +75,7 @@ describe("게시 승인 서버 통합", () => {
     saveDescriptor()
     await boot()
   })
-  afterEach(async () => { vi.restoreAllMocks(); await app?.close(); vi.unstubAllEnvs(); fs.rmSync(directory, { recursive: true, force: true }) })
+  afterEach(async () => { vi.restoreAllMocks(); await app?.close(); vi.unstubAllEnvs(); if (directory) fs.rmSync(directory, { recursive: true, force: true }) })
   const requestReview = (key = "review-key", slug = descriptor.slug) => app.inject({ method: "POST", url: url("request-review", slug), headers: { ...headers, "idempotency-key": key }, payload: { saved_revision: hashBytes(fs.readFileSync(document)) } })
   const preview = async (review: any, slug = descriptor.slug) => {
     const response = await app.inject({ url: url(`preview?${new URLSearchParams({ review_id: review.review_id, revision_id: review.revision_id })}`, slug), headers })

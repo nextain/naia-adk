@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { loadRegistry, inspect, compareViews, main } from './role-wake.mjs';
+import { loadRegistry, inspect, compareViews, deliver, main } from './role-wake.mjs';
 
 const NOW = Date.parse('2026-01-10T00:00:00Z');
 const botA = '100000000000000001', botB = '100000000000000002', botC = '100000000000000003';
@@ -112,6 +112,31 @@ test('compareViews skips a paused role missing from a view but flags a live one'
   const found = compareViews(f.load()).map(finding => `${finding.code}:${finding.role}`).sort();
   assert.ok(!found.includes('role-view-drift:role-b'), `paused role-b must not drift, got ${found}`);
   assert.ok(found.includes('role-view-drift:role-c'), `live role-c must drift, got ${found}`);
+});
+
+test('deliver skips paused roles: no pane hit, no failure, heartbeat stays clean', t => {
+  const f = setup(t, {}, { delivery: { command: ['/opt/deliver', '{role}', '{file}'] } });
+  const calls = [];
+  const deps = { ...f.deps, run: (command, args) => { calls.push([command, ...args]); return ''; } };
+  const registry = loadRegistry(f.file);
+  // A stale backlog already sitting in the paused role's box (baselined, never delivered).
+  fs.writeFileSync(path.join(f.root, 'wake', 'role-b', '20260109000000-stale-route-role-b.md'), 'stale backlog\n');
+  deliver(registry, deps);
+  // A fresh wake arrives for the live role while the paused backlog is still queued.
+  fs.writeFileSync(path.join(f.root, 'wake', 'role-b', '20260109000001-more-route-role-b.md'), 'more backlog\n');
+  fs.writeFileSync(path.join(f.root, 'wake', '20260110000000-fresh-route-role-a.md'), 'fresh wake\n');
+  calls.length = 0;
+  const result = deliver(registry, deps);
+  assert.deepEqual(result.roles['role-b'], { skipped: 'paused', delivered: 0, failed: 0, pending: 0 });
+  assert.ok(!calls.some(call => call.includes('role-b')), `paused role-b must never hit delivery, got ${JSON.stringify(calls)}`);
+  assert.equal(result.roles['role-a'].delivered, 1);
+  assert.ok(calls.some(call => call.includes('role-a')), 'live role-a must still deliver');
+  // A skipped-paused entry carries no failure, so heartbeat.ok_at advances.
+  const heartbeat = JSON.parse(fs.readFileSync(path.join(f.dir, 'state', 'deliver-heartbeat.json'), 'utf8'));
+  assert.equal(heartbeat.ok_at, heartbeat.at);
+  assert.equal(heartbeat.roles['role-b'].skipped, 'paused');
+  // The paused backlog stays queued for the resume instead of failing out.
+  assert.ok(fs.existsSync(path.join(f.root, 'wake', 'role-b', '20260109000000-stale-route-role-b.md')));
 });
 
 test('status command lists every role without touching checks', t => {

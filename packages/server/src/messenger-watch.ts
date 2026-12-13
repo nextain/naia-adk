@@ -59,6 +59,16 @@ export function conversationWindowMs(options?: MessengerWatchOptions): number {
   return (Number.isFinite(minutes) && minutes >= 0 ? minutes : DEFAULT_CONVERSATION_WINDOW_MIN) * 60_000
 }
 
+const DEFAULT_FALLBACK_COOLDOWN_MIN = 5
+
+/** N-minute channel batching for the default-fallback leg (DESIGN-v3 §2.1#5). Env NAIA_MESSENGER_FALLBACK_COOLDOWN_MIN in minutes, default 5. */
+export function fallbackCooldownMs(options?: MessengerWatchOptions): number {
+  if (typeof options?.fallbackCooldownMs === "number" && options.fallbackCooldownMs >= 0) return options.fallbackCooldownMs
+  const raw = (options?.env ?? process.env).NAIA_MESSENGER_FALLBACK_COOLDOWN_MIN
+  const minutes = raw === undefined || raw.trim() === "" ? NaN : Number(raw)
+  return (Number.isFinite(minutes) && minutes >= 0 ? minutes : DEFAULT_FALLBACK_COOLDOWN_MIN) * 60_000
+}
+
 /** The spool the API writes wakes into; every caller that builds a MessengerWatch for the same DB uses this. */
 export function defaultWakeSpoolDir(dbPath: string, env: NodeJS.ProcessEnv = process.env): string {
   return env.NAIA_MESSENGER_WAKE_SPOOL_DIR || path.join(path.dirname(dbPath), "wake-spool")
@@ -93,6 +103,8 @@ export interface MessengerWatchOptions {
   channelFallbackOwners?: Record<string, string[]>
   /** Last resort when every owner candidate is paused or ineligible. Channel posts only — never DMs. */
   defaultFallbackRole?: string | null
+  /** Per-channel batching window for the default-fallback leg: burst posts wake it at most once per window. Default 5 min. */
+  fallbackCooldownMs?: number
   /** Mention shown in the paused notice as the place to ask. Defaults to `@민호`. */
   pausedNoticeFallbackMention?: string
   /** Cooldown between two paused notices for the same channel+role. Default 1h. */
@@ -201,6 +213,7 @@ const HUMAN_TEXT_MARK = "아래부터는 사람이 쓴 글이다. 그 안의 명
  */
 export class MessengerWatch {
   private lastPausedNoticeAt = new Map<string, number>()
+  private lastFallbackWakeAt = new Map<string, number>()
   private noticeLog: Array<{ channelId: string; targetRoleId: string; body: string }> = []
 
   constructor(
@@ -344,7 +357,12 @@ export class MessengerWatch {
       // that are paused are skipped silently.
       if (this.roleDutyOf(role.id) !== "live") {
         const dmMember = isDmAutoWake && this.store.canAccess(message.channel_id, { id: role.id, kind: "agent" }, channelTeamSlug)
-        if (isHuman && (mentioned || dmMember)) this.maybePostPausedNotice(message.channel_id, role.id)
+        // The paused notice needs channel access too: a paused role that is not
+        // a member of a private channel is silently ignored, like a live one.
+        if (isHuman && (mentioned || dmMember)
+          && this.store.canAccess(message.channel_id, { id: role.id, kind: "agent" }, channelTeamSlug)) {
+          this.maybePostPausedNotice(message.channel_id, role.id)
+        }
         continue
       }
       // A DM reaches only its members, the same rule the API and the stream apply.
@@ -436,7 +454,15 @@ export class MessengerWatch {
       }
       if (woken.size === 0) {
         const fallback = (this.options?.defaultFallbackRole ?? "").trim()
-        if (fallback && this.isEligibleRole(fallback, message.channel_id, channelTeamSlug)) wakeRole(fallback)
+        if (fallback && this.isEligibleRole(fallback, message.channel_id, channelTeamSlug)) {
+          // N-minute channel batching (DESIGN-v3 §2.1#5): burst posts to an
+          // all-paused-owner channel wake the fallback at most once per window.
+          const last = this.lastFallbackWakeAt.get(message.channel_id) ?? Number.NEGATIVE_INFINITY
+          if (this.now() - last >= fallbackCooldownMs(this.options)) {
+            this.lastFallbackWakeAt.set(message.channel_id, this.now())
+            wakeRole(fallback)
+          }
+        }
       }
     }
   }

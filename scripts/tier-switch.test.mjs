@@ -265,6 +265,25 @@ test('repeat switch is an idempotent no-op', t => {
   assert.equal(fs.readFileSync(f.marker, 'utf8').trim().split('\n').filter(Boolean).length, 1, 'no-op must not re-run gates');
 });
 
+test('--restart after --config-only reruns the restart instead of exiting no-op', t => {
+  const f = fixture(t);
+  const first = run(t, f, ['alpha', 'muse', '--config-only']);
+  assert.equal(first.status, 0, first.out);
+  assert.ok(!fs.existsSync(path.join(f.dir, 'restarted-alpha')), 'config-only must not restart');
+  const before = snap(f);
+  const second = run(t, f, ['alpha', 'muse', '--restart'], { TIER_SWITCH_ASSUME_IDLE: '1' });
+  assert.equal(second.status, 0, second.out);
+  assert.match(second.out, /already on preset muse, restarting alpha/);
+  assert.match(second.out, /restarted 1\/1/);
+  assert.deepEqual(snap(f), before, 'restart-after-noop must not rewrite config');
+  assert.ok(fs.existsSync(path.join(f.dir, 'restarted-alpha')), 'restart_cmd must run on the unchanged re-invocation');
+  // And a plain re-invocation without --restart stays a no-op.
+  const third = run(t, f, ['alpha', 'muse']);
+  assert.equal(third.status, 0, third.out);
+  assert.match(third.out, /no-op/);
+  assert.ok(!fs.existsSync(path.join(f.dir, 'restarted-minho')));
+});
+
 test('backup rotation keeps 3 generations', t => {
   const f = fixture(t);
   assert.equal(run(t, f, ['alpha', 'muse']).status, 0);
@@ -311,4 +330,102 @@ test('--restart skips paused roles, refuses busy ones, runs live ones', t => {
   const r3 = run(t, ok, ['alpha', 'muse', '--restart'], { TIER_SWITCH_ASSUME_IDLE: '1' });
   assert.equal(r3.status, 0, r3.out);
   assert.ok(fs.existsSync(path.join(ok.dir, 'restarted-alpha')), 'restart_cmd must run for live idle roles');
+});
+
+test('agy/opus switch clears tier3-fallback markers, muse switch keeps them', t => {
+  const f = fixture(t);
+  const profile = load(f.profilePath);
+  const fb = path.join(f.dir, 'fb-markers');
+  fs.mkdirSync(fb, { recursive: true });
+  profile.switch_config.fallback_dir = fb;
+  fs.writeFileSync(f.profilePath, JSON.stringify(profile, null, 2));
+  fs.writeFileSync(path.join(fb, 'alpha.muse'), 'stale fallback');
+  fs.writeFileSync(path.join(fb, 'minho.muse'), 'stale fallback');
+  const r = run(t, f, ['alpha', 'opus']);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /cleared 1 tier3-fallback marker/);
+  assert.ok(!fs.existsSync(path.join(fb, 'alpha.muse')), 'opus switch clears the targeted role marker');
+  assert.ok(fs.existsSync(path.join(fb, 'minho.muse')), 'untargeted roles keep their markers');
+  // Switching back to muse preserves markers.
+  fs.writeFileSync(path.join(fb, 'alpha.muse'), 'stale fallback');
+  const r2 = run(t, f, ['alpha', 'muse']);
+  assert.equal(r2.status, 0, r2.out);
+  assert.ok(fs.existsSync(path.join(fb, 'alpha.muse')), 'muse switch keeps the marker');
+  // Unset fallback_dir: old configs switch without touching anything.
+  const bare = load(f.profilePath);
+  delete bare.switch_config.fallback_dir;
+  fs.writeFileSync(f.profilePath, JSON.stringify(bare, null, 2));
+  const r3 = run(t, f, ['alpha', 'opus']);
+  assert.equal(r3.status, 0, r3.out);
+  assert.ok(fs.existsSync(path.join(fb, 'alpha.muse')), 'unset fallback_dir leaves markers alone');
+});
+
+test('validatePlan rejects roles-bearing candidates and non-agy candidates without fresh_session', t => {
+  const f = fixture(t);
+  const profile = load(f.profilePath);
+  profile.tiers['3'].candidates.find(c => c.id === 'agy-neon-high-t3').roles = ['minho'];
+  fs.writeFileSync(f.profilePath, JSON.stringify(profile, null, 2));
+  const before = snap(f);
+  const r = run(t, f, ['alpha', 'agy']);
+  assert.equal(r.status, 2, r.out);
+  assert.match(r.out, /must omit roles/);
+  assert.deepEqual(snap(f), before, 'wildcard violation fails before any write');
+
+  const g = fixture(t);
+  const profileG = load(g.profilePath);
+  delete profileG.tiers['3'].candidates.find(c => c.id === 'muse-final').fresh_session;
+  fs.writeFileSync(g.profilePath, JSON.stringify(profileG, null, 2));
+  const beforeG = snap(g);
+  const r2 = run(t, g, ['alpha', 'muse']);
+  assert.equal(r2.status, 2, r2.out);
+  assert.match(r2.out, /fresh_session/);
+  assert.deepEqual(snap(g), beforeG, 'missing fresh_session fails before any write');
+});
+
+test('crossCheck verifies tool_chain even for roles without a preference', t => {
+  // Consistent files pass with a preference missing.
+  const f = fixture(t);
+  const profile = load(f.profilePath);
+  delete profile.tiers['3'].role_preferences.minho;
+  fs.writeFileSync(f.profilePath, JSON.stringify(profile, null, 2));
+  assert.equal(run(t, f, ['alpha', 'muse']).status, 0);
+
+  // A drifted tool_chain with no preference fails the gate and rolls back.
+  const g = fixture(t);
+  const profileG = load(g.profilePath);
+  delete profileG.tiers['3'].role_preferences.minho;
+  fs.writeFileSync(g.profilePath, JSON.stringify(profileG, null, 2));
+  const agentRolesPath = path.join(g.dir, 'agent-roles.json');
+  const agentRoles = load(agentRolesPath);
+  agentRoles.roles.minho.tool_chain = ['muse', 'agy'];
+  fs.writeFileSync(agentRolesPath, JSON.stringify(agentRoles, null, 2));
+  const beforeG = snap(g);
+  const r2 = run(t, g, ['alpha', 'muse']);
+  assert.equal(r2.status, 1, r2.out);
+  assert.match(r2.out, /tool_chain/);
+  assert.deepEqual(snap(g), beforeG, 'gate failure rolls back byte-identically');
+});
+
+test('--restart all probes every live target before restarting any (busy aborts with zero restarts)', t => {
+  const f = fixture(t);
+  const probe = load(f.profilePath).switch_config.idle_probe[0];
+  fs.writeFileSync(probe, '#!/usr/bin/env bash\nif [ "$1" = alpha ]; then exit 1; fi\nexit 0\n');
+  const r = run(t, f, ['all', 'muse', '--restart']);
+  assert.equal(r.status, 75, r.out);
+  assert.match(r.out, /role alpha is busy/);
+  assert.ok(!fs.existsSync(path.join(f.dir, 'restarted-minho')), 'idle minho must NOT restart before busy alpha aborts');
+  assert.ok(!fs.existsSync(path.join(f.dir, 'restarted-alpha')));
+});
+
+test('--restart all verifies every restart_cmd before restarting any', t => {
+  const f = fixture(t);
+  const agentRolesPath = path.join(f.dir, 'agent-roles.json');
+  const agentRoles = load(agentRolesPath);
+  delete agentRoles.roles.alpha.restart_cmd;
+  fs.writeFileSync(agentRolesPath, JSON.stringify(agentRoles, null, 2));
+  const r = run(t, f, ['all', 'muse', '--restart']);
+  assert.equal(r.status, 2, r.out);
+  assert.match(r.out, /no restart_cmd/);
+  assert.ok(!fs.existsSync(path.join(f.dir, 'restarted-minho')), 'no role restarts when one lacks restart_cmd');
+  assert.ok(!fs.existsSync(path.join(f.dir, 'restarted-alpha')));
 });

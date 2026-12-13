@@ -57,11 +57,20 @@ function readJson(file) {
   }
 }
 
+function fsyncFile(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function atomicWrite(file, text) {
   const dir = path.dirname(file);
   const temp = path.join(dir, `.tier-switch-${process.pid}-${Date.now()}.tmp`);
   fs.writeFileSync(temp, text);
-  fs.fsyncSync(fs.openSync(temp, 'r'));
+  fsyncFile(temp);
   fs.renameSync(temp, file);
 }
 
@@ -92,6 +101,9 @@ function validatePlan(profile, presetName, target) {
   if (!config || typeof config !== 'object') fail('tier-profile.json has no switch_config object');
   for (const key of ['managed_roles', 'role_wake_file', 'agent_roles_file', 'role_wake_script', 'tier2_script', 'prompt_check_script', 'activation_lock']) {
     if (config[key] === undefined || config[key] === null || config[key] === '') fail(`switch_config.${key} is missing`);
+  }
+  if (config.fallback_dir !== undefined && (typeof config.fallback_dir !== 'string' || !config.fallback_dir)) {
+    fail('switch_config.fallback_dir must be a non-empty path when set');
   }
   if (!Array.isArray(config.managed_roles) || !config.managed_roles.length) fail('switch_config.managed_roles must be a non-empty array');
   const presets = profile?.switch_presets;
@@ -198,12 +210,18 @@ function computeDesired(profileDoc, roleWakeDoc, agentRolesDoc, preset, targets,
 }
 
 // Gate (b): per-role 3-file cross check over every managed role that has a
-// preference (paused roles included). Missing entries fail closed.
+// preference (paused roles included). Missing entries fail closed. A managed
+// role without a preference still has its own agent-roles tool chain checked.
 function crossCheck(profile, roleWake, agentRoles, managedRoles) {
   const prefs = profile?.tiers?.['3']?.role_preferences ?? {};
   for (const role of managedRoles) {
     const pref = prefs[role];
-    if (pref === undefined) continue;
+    if (pref === undefined) {
+      const ar = agentRoles?.roles?.[role];
+      if (!ar || typeof ar !== 'object') return `role ${role}: missing from agent-roles.json roles`;
+      if (ar.tool !== ar.tool_chain?.[0]) return `role ${role}: agent-roles.json tool is ${JSON.stringify(ar.tool)}, want tool_chain[0] ${JSON.stringify(ar.tool_chain?.[0])}`;
+      continue;
+    }
     const candidate = candidateById(profile, pref);
     if (!candidate) return `role ${role}: preference ${pref} is not a tiers["3"] candidate`;
     const rw = roleWake?.roles?.[role];
@@ -241,7 +259,14 @@ function backupFiles(files, keep) {
 }
 
 function restoreFiles(backups) {
-  for (const { file, backup } of backups) fs.copyFileSync(backup, file);
+  // Atomic rollback: a crash or concurrent reader must never observe a
+  // truncated file, so restore via temp + fsync + rename, never in place.
+  for (const { file, backup } of backups) {
+    const temp = path.join(path.dirname(file), `.tier-switch-restore-${process.pid}-${Date.now()}.tmp`);
+    fs.copyFileSync(backup, temp);
+    fsyncFile(temp);
+    fs.renameSync(temp, file);
+  }
 }
 
 function withActivationLock(lockPath, argv) {
@@ -285,7 +310,10 @@ function runGates(config, profilePath, targets) {
 }
 
 function restartRoles(config, agentRoles, roleWake, targets) {
-  let restarted = 0;
+  // All-or-nothing: probe every live target (and verify every restart_cmd)
+  // BEFORE restarting any role, so a busy role aborts with exit 75 and zero
+  // partial restarts.
+  const live = [];
   for (const role of targets) {
     const arStatus = agentRoles?.roles?.[role]?.status ?? 'live';
     const rwStatus = roleWake?.roles?.[role]?.status ?? 'live';
@@ -293,6 +321,10 @@ function restartRoles(config, agentRoles, roleWake, targets) {
       say(`tier-switch: skip restart of paused role ${role}`);
       continue;
     }
+    live.push(role);
+  }
+  const commands = new Map();
+  for (const role of live) {
     const probe = config.idle_probe;
     let idle = false;
     if (Array.isArray(probe) && probe.length) {
@@ -308,6 +340,11 @@ function restartRoles(config, agentRoles, roleWake, targets) {
     }
     const cmd = agentRoles?.roles?.[role]?.restart_cmd;
     if (typeof cmd !== 'string' || !cmd.trim()) fail(`role ${role} has no restart_cmd in agent-roles.json`);
+    commands.set(role, cmd);
+  }
+  let restarted = 0;
+  for (const role of live) {
+    const cmd = commands.get(role);
     say(`tier-switch: restarting ${role}: ${cmd}`);
     const result = spawnSync('bash', ['-c', cmd], { encoding: 'utf8', stdio: 'inherit' });
     if ((result.status ?? 1) !== 0) fail(`restart_cmd for ${role} exited ${result.status}`);
@@ -331,32 +368,62 @@ function main(argv = process.argv.slice(1)) {
     JSON.stringify(desired.profile) === JSON.stringify(profileDoc) &&
     JSON.stringify(desired.roleWake) === JSON.stringify(roleWakeDoc) &&
     JSON.stringify(desired.agentRoles) === JSON.stringify(agentRolesDoc);
-  if (unchanged) {
+  const shouldRestart = opts.restart || (!opts.configOnly && process.env.TIER_SWITCH_RESTART === '1');
+  if (unchanged && !shouldRestart) {
     say(`tier-switch: no-op: ${opts.target} already on preset ${opts.preset}`);
     return 0;
   }
 
   withActivationLock(path.resolve(config.activation_lock), argv);
-  const keep = Number.isInteger(config.backup_keep) && config.backup_keep > 0 ? config.backup_keep : 3;
-  const backups = backupFiles([profilePath, roleWakePath, agentRolesPath], keep);
-  try {
-    atomicWrite(profilePath, `${JSON.stringify(desired.profile, null, 2)}\n`);
-    atomicWrite(roleWakePath, `${JSON.stringify(desired.roleWake, null, 2)}\n`);
-    atomicWrite(agentRolesPath, `${JSON.stringify(desired.agentRoles, null, 2)}\n`);
-  } catch (error) {
-    restoreFiles(backups);
-    fail(`write failed, rolled back: ${String(error?.message ?? error).split('\n')[0]}`, 1);
+  let backups = null;
+  if (unchanged) {
+    // Already on target but asked to restart: config writes, backups, and gates
+    // are all no-ops, so skip straight to the restart under the same lock.
+    say(`tier-switch: already on preset ${opts.preset}, restarting ${opts.target}`);
+  } else {
+    const keep = Number.isInteger(config.backup_keep) && config.backup_keep > 0 ? config.backup_keep : 3;
+    backups = backupFiles([profilePath, roleWakePath, agentRolesPath], keep);
+    try {
+      atomicWrite(profilePath, `${JSON.stringify(desired.profile, null, 2)}\n`);
+      atomicWrite(roleWakePath, `${JSON.stringify(desired.roleWake, null, 2)}\n`);
+      atomicWrite(agentRolesPath, `${JSON.stringify(desired.agentRoles, null, 2)}\n`);
+    } catch (error) {
+      restoreFiles(backups);
+      fail(`write failed, rolled back: ${String(error?.message ?? error).split('\n')[0]}`, 1);
+    }
+    const errors = runGates(config, profilePath, targets);
+    if (errors.length) {
+      restoreFiles(backups);
+      for (const error of errors) process.stderr.write(`tier-switch: ${error}\n`);
+      process.stderr.write('tier-switch: gates failed, rolled back to backups\n');
+      process.exit(1);
+    }
+    say(`tier-switch: ${opts.target} -> ${opts.preset} (${targets.join(',')})`);
   }
-  const errors = runGates(config, profilePath, targets);
-  if (errors.length) {
-    restoreFiles(backups);
-    for (const error of errors) process.stderr.write(`tier-switch: ${error}\n`);
-    process.stderr.write('tier-switch: gates failed, rolled back to backups\n');
-    process.exit(1);
-  }
-  say(`tier-switch: ${opts.target} -> ${opts.preset} (${targets.join(',')})`);
 
-  if (opts.restart || (!opts.configOnly && process.env.TIER_SWITCH_RESTART === '1')) {
+  // DESIGN-v3 §1.3 D-2: switching to a non-muse preset removes the
+  // tier3-fallback marker the fallback runtime may have left for the role.
+  // The directory comes only from switch_config.fallback_dir (never
+  // hardcoded); when it is unset this step is a no-op.
+  if (config.fallback_dir && preset.tool !== 'muse') {
+    const dir = path.resolve(config.fallback_dir);
+    let cleared = 0;
+    try {
+      for (const role of targets) {
+        const marker = path.join(dir, `${role}.muse`);
+        if (fs.existsSync(marker)) {
+          fs.rmSync(marker);
+          cleared += 1;
+        }
+      }
+    } catch (error) {
+      if (backups) restoreFiles(backups);
+      fail(`fallback marker cleanup failed, rolled back: ${String(error?.message ?? error).split('\n')[0]}`, 1);
+    }
+    if (cleared) say(`tier-switch: cleared ${cleared} tier3-fallback marker(s) in ${dir}`);
+  }
+
+  if (shouldRestart) {
     const restarted = restartRoles(config, desired.agentRoles, desired.roleWake, targets);
     const recheck = runGate(process.execPath, [config.role_wake_script, 'validate', '--config', roleWakePath], process.env, 'post-restart role-wake validate');
     if (recheck) fail(recheck, 1);

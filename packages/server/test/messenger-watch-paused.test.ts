@@ -92,6 +92,25 @@ describe('paused role wake-producer block (H4)', () => {
     expect(s.watch.pausedNotices).toHaveLength(2)
   })
 
+  it('(d2) paused mention in a private channel without membership posts no notice', () => {
+    const s = setup({ roleStatus: { naia: 'paused' } })
+    ;(s.store as any).createChannel({ id: 'priv-p', name: '비공개', visibility: 'private' }, human)
+    const m = s.post('@naia 확인 부탁합니다', human, undefined, 'priv-p')
+    expect(s.roleNames(m.id)).toEqual([])
+    expect(s.watchTargets(m.id)).toEqual([])
+    expect(s.watch.pausedNotices).toEqual([])
+  })
+
+  it('(c2) paused human mention is skipped and the scan continues to an earlier live partner', () => {
+    const s = setup({ roleStatus: { naia: 'paused' } })
+    ;(s.store as any).createChannel({ id: 'conv2', name: '대화2', visibility: 'public', owner_agent_id: 'minho' }, human)
+    s.post('@alpha 먼저 확인', human, undefined, 'conv2')
+    s.post('@naia 이어서 확인', human, undefined, 'conv2')
+    const m = s.post('마지막으로 부탁', human, undefined, 'conv2')
+    expect(s.roleNames(m.id)).toEqual(['alpha'])
+    expect(s.watchTargets(m.id)).toEqual(['alpha'])
+  })
+
   it('(e) paused DM held, NOT rerouted to minho/default fallback', () => {
     const previous = process.env.NAIA_MESSENGER_ROLES
     process.env.NAIA_MESSENGER_ROLES = 'minho:민호,jina:지나'
@@ -137,6 +156,23 @@ describe('paused role wake-producer block (H4)', () => {
     const m = s.post('오늘 일정 확인 부탁합니다', human, undefined, 'own-c')
     expect(s.roleNames(m.id)).toEqual(['minho'])
     expect(s.watchTargets(m.id)).toEqual(['minho'])
+  })
+
+  it('(g2) default fallback is batched per channel: burst posts wake once per window', () => {
+    const s = setup({ roleStatus: { naia: 'paused' }, defaultFallbackRole: 'minho', fallbackCooldownMs: 5 * 60_000 })
+    ;(s.store as any).createChannel({ id: 'own-d', name: '나이야채널', visibility: 'public', owner_agent_id: 'naia' }, human)
+    const m1 = s.post('첫 번째 글', human, undefined, 'own-d')
+    expect(s.roleNames(m1.id)).toEqual(['minho'])
+    expect(s.watchTargets(m1.id)).toEqual(['minho'])
+    // A burst post inside the window wakes nothing and writes no watch_state.
+    const m2 = s.post('두 번째 글', human, undefined, 'own-d')
+    expect(s.roleNames(m2.id)).toEqual([])
+    expect(s.watchTargets(m2.id)).toEqual([])
+    // Past the window the fallback wakes again.
+    s.advance(6 * 60_000)
+    const m3 = s.post('세 번째 글', human, undefined, 'own-d')
+    expect(s.roleNames(m3.id)).toEqual(['minho'])
+    expect(s.watchTargets(m3.id)).toEqual(['minho'])
   })
 
   it('(h) approval decision for a paused author is held, never woken or rerouted', () => {
