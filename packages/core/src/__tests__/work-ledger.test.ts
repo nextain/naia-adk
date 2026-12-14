@@ -24,9 +24,11 @@ import { canCloseAsDone, requiresReviewVerdict, inferWorkLedgerCardKind } from "
 describe("work-ledger core loader", () => {
   it("never bypasses review gating for review_gated_worker or explicit require_review", () => {
     const gated = { id: "w-gated", status: "open", card_kind: "review_gated_worker", require_review: true }
-    expect(inferWorkLedgerCardKind(gated)).toBe("review_gated_worker")
+    expect(inferWorkLedgerCardKind(gated)).toBe("task_worker")
     expect(requiresReviewVerdict(gated)).toBe(true)
     expect(canCloseAsDone(gated, null)).toMatchObject({ ok: false, code: "REVIEW_REQUIRED" })
+    expect(canCloseAsDone({ id: "w-gated-default", status: "open", card_kind: "review_gated_worker" }, null))
+      .toMatchObject({ ok: false, code: "REVIEW_REQUIRED" })
     expect(canCloseAsDone({ id: "manual-require-review", status: "open", card_kind: "manual", require_review: true }, null))
       .toMatchObject({ ok: false, code: "REVIEW_REQUIRED" })
   })

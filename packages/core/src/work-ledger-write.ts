@@ -36,6 +36,7 @@ export function inferWorkLedgerCardKind(card: {
   worker?: { name?: unknown } | null
   id?: unknown
 }): WorkLedgerCardKind {
+  if (card.card_kind === "review_gated_worker") return "task_worker"
   if (isValidWorkLedgerCardKind(card.card_kind)) return card.card_kind
   const name = typeof card.worker?.name === "string" ? card.worker.name : ""
   if (name.startsWith("w-rv-")) return "review_worker"
