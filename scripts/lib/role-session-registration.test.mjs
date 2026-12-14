@@ -248,6 +248,20 @@ test('dynamic discovery filters same-cwd rollouts by frontend open-file ownershi
   assert.equal(registered.lease.native.id,THREAD_B);
 });
 
+test('dynamic discovery follows a node-wrapped launcher to the frontend holding the rollout fd',async()=>{
+  const f=dynamicFixture(),started=await f.begin(f.freshArgv);
+  const launcher={...f.launcher,exe:'/usr/bin/node',entry:f.profile.registration.node_entry};
+  f.processes.set(20,launcher);
+  const frontend={...launcher,pid:21,ppid:20,start:'201',exe:f.profile.registration.frontend_executable,
+    entry:undefined,argv:[...f.freshArgv],files:['4:70']};
+  f.processes.set(21,frontend);
+  f.setDiscovered([{id:THREAD_B,path:f.nativePath(THREAD_B),cwd:f.profile.session.cwd,file_id:'4:70'}]);
+  const registered=await observeRegistration({role:'writer',profile:f.profile,launchId:started.intent.launch_id},f.deps);
+  assert.equal(registered.code,0);
+  assert.equal(registered.lease.frontend.pid,frontend.pid);
+  assert.equal(registered.lease.native.id,THREAD_B);
+});
+
 test('dynamic mode: exit then resume B rebinds the same lease without touching the static thread',async()=>{
   const f=dynamicFixture(), one=await f.begin(f.freshArgv);
   f.activate(f.freshArgv);

@@ -217,9 +217,30 @@ export async function observeRegistration({role,profile,launchId},deps) {
       const candidates=(Array.isArray(found)?found:found?[found]:[]).filter(item=>item && uuid(item.id) && item.cwd===p.cwd);
       const owners=[];
       const identity=current.intent?.launcher;
+      let launcher=null, frontend=null;
       if(identity?.pid&&identity?.start){
-        const process=await deps.process(identity.pid,profile);
-        if(process?.start===identity.start)owners.push(process);
+        launcher=await deps.process(identity.pid,profile);
+        if(launcher?.start===identity.start && launcher.uid===p.uid){
+          frontend=launcher;
+          if(frontend.exe!==p.frontend_executable){
+            if(p.node_entry && frontend.entry===p.node_entry &&
+                ['node','nodejs'].includes(path.basename(frontend.exe))){
+              const children=(await deps.children(frontend.pid,profile)).filter(child=>child.exe===p.frontend_executable);
+              if(children.length===1)frontend=children[0];
+              else frontend=null;
+            }else frontend=null;
+          }
+          if(frontend?.exe===p.frontend_executable && frontend.uid===p.uid && frontend.cwd===p.cwd){
+            if(p.backend.kind==='unix'){
+              const endpoint=await deps.endpoint(profile);
+              for(const candidate of endpoint?.owners??[]){
+                const process=await deps.process(candidate.pid,profile);
+                if(process && process.start===candidate.start && process.uid===p.uid &&
+                    process.exe===(p.backend.server_executable??p.frontend_executable))owners.push(process);
+              }
+            }else owners.push(frontend);
+          }
+        }
       }
       const openFiles=new Set(owners.flatMap(owner=>Array.isArray(owner.files)?owner.files:[]));
       const list=owners.length?candidates.filter(item=>openFiles.has(item.file_id)):candidates;

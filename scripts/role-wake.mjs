@@ -845,6 +845,7 @@ function deliverRole(registry, role, deps, now, at, env) {
           next: now + Math.min(WORK_WAKE_DEADLETTER_CAP_MS / 1000, WORK_WAKE_COOLDOWN_MS / 1000 * 2 ** Math.min(count - 1, 20)) * 1000,
           retry_seq: count };
         atomic(failureFile(registry, role), JSON.stringify(before));
+        try { fs.unlinkSync(submissionFile); } catch { /* already gone */ }
       } else if (acceptSubmission(pendingSubmission, evidence, Boolean(confirmed))) recovered = 1;
     } else fs.unlinkSync(submissionFile);
   }

@@ -78,7 +78,7 @@ export function inspectOpenCardWatches(registry, registeredViews, now, env = pro
       if (!samePath(owner.file, file)) return;
       if (workspace) {
         const ownerRoot = path.resolve(path.dirname(owner.file), '../../..');
-        const expected = samePath(ledgerPath(ownerRoot, id), owner.file) ? ownerRoot : role.cwd;
+        const expected = samePath(ledgerPath(ownerRoot, id, {}), owner.file) ? ownerRoot : role.cwd;
         if (!samePath(expected, workspace)) return;
       }
       const boxes = [role.wakeDir, role.routedWakeDir, ...role.extraBoxes.map(box => box.dir)];

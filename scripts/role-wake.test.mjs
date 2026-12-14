@@ -1971,9 +1971,15 @@ test('accepted recovered submission leaves an unsettled work wake pending for re
   fs.writeFileSync(submissionFile,JSON.stringify({...row,confirmed:{status:'accepted',attempt,sha256:row.sha256,role,pane:row.pane,session:'session',receipt:'native-receipt'}}));
   const result=deliver(registry,f.deps,{only:role}).roles[role];
   assert.equal(result.delivered,0);assert.equal(result.pending,1);
-  assert.equal(fs.existsSync(submissionFile),true);
+  assert.equal(fs.existsSync(submissionFile),false);
   assert.equal(readLedger(registry,registry.roles[0])?.has(name),false);
   assert.equal(readFailures(registry,registry.roles[0])[name].retry_seq,1);
+  const deliveryKeys=[];
+  const run=f.deps.run;
+  f.deps.run=(bin,args,options)=>{if(bin==='/opt/deliver')deliveryKeys.push(options.env.NAIA_WAKE_DELIVERY_KEY);return run(bin,args,options);};
+  f.state.now=NOW+61_000;
+  assert.equal(deliver(registry,f.deps,{only:role}).roles[role].pending,1);
+  assert.equal(deliveryKeys[0],`${eventKey}-try-2`);
 });
 
 test('a native acknowledgement survives interrupted ledger writes and clears earlier failure state', t => {
