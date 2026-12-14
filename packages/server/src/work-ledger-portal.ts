@@ -7,8 +7,11 @@ import {
   formatDateInTimeZone,
   isSubagentWorkLedgerItem,
   loadWorkLedgers,
+  projectPublicLedgerItem,
   projectRecurrenceDates,
+  RESERVED_LEDGER_STEMS,
   resolveTimeZone,
+  sortWorkLedgerItems,
   type WorkLedgerNormalizedItem,
   type WorkLedgerHostStats,
   type WorkLedgerStatus,
@@ -21,6 +24,12 @@ import {
   type WorkRunHistoryEntry,
   type WorkScheduleScope,
   type WorkScheduleType,
+} from "@naia-adk/core"
+import {
+  atomicJson,
+  isReservedLedgerStem,
+  isWorkEventTerminal,
+  withLock,
 } from "@naia-adk/core"
 import {
   getSourcesAndBoard,
@@ -105,7 +114,11 @@ export interface LedgerApiResponse {
   dates?: LedgerDueDateBucket[]
   items: PublicWorkLedgerItem[]
   warnings: string[]
+  /** Internal field for the authenticated human decisions inbox only. */
+  privateDecisionDetails?: Record<string, { note: string; quote: string; humanAction: string }>
 }
+
+export { RESERVED_LEDGER_STEMS }
 
 export interface LedgerQueryParams {
   view?: string
@@ -116,9 +129,10 @@ export interface LedgerQueryParams {
   path?: string
   tz?: string
   includeClosed?: string
+  closedLimit?: string
+  includeHistory?: string
   from?: string
   to?: string
-  includeHistory?: string
   scheduleScope?: string
   scheduleType?: string
 }
@@ -557,6 +571,7 @@ export async function queryPortalWorkLedger(
     env?: NodeJS.ProcessEnv | Record<string, string | undefined>
     now?: number
     query?: LedgerQueryParams
+    includePrivateHumanActionDetails?: boolean
   } = {},
 ): Promise<LedgerApiResponse> {
   const nowMs = options.now ?? Date.now()
@@ -576,6 +591,17 @@ export async function queryPortalWorkLedger(
   const todayDate = formatDateInTimeZone(nowMs, timezone) ?? observedAt.slice(0, 10)
 
   const loaded = await loadWorkLedgers(adkRoot, { env, now: nowMs })
+  const decisionPrivateCards = new Map<string, Record<string, unknown>>()
+  if (options.includePrivateHumanActionDetails && loaded.dir) {
+    for (const role of loaded.roles) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(loaded.dir, `${role}.json`), "utf8"))
+        for (const card of Array.isArray(raw.items) ? raw.items : []) {
+          if (card && typeof card.id === "string") decisionPrivateCards.set(`${role}:${card.id}`, card)
+        }
+      } catch { /* unreadable cards are already represented by loader warnings */ }
+    }
+  }
   if (!loaded.configured) {
     return {
       configured: false,
@@ -627,7 +653,7 @@ export async function queryPortalWorkLedger(
     projectionRange = clampRecurrenceDateRange(fromDefault, toDefault)
   }
 
-  const allPublicItems = loaded.items.map((item) => {
+  const allPublicItems = sortWorkLedgerItems(loaded.items).map((item) => {
     const links = resolveResultLinks(
       item.rawResults,
       adkRoot,
@@ -638,17 +664,65 @@ export async function queryPortalWorkLedger(
     )
     return toPublicItem(item, timezone, links, { includeHistory, range: projectionRange })
   })
+  const privateCards = new Map<string, Record<string, unknown>>()
+  if (loaded.dir) {
+    for (const role of loaded.roles) {
+      try {
+        const content = fs.readFileSync(path.join(loaded.dir, `${role}.json`), "utf8")
+        if (Buffer.byteLength(content, "utf8") > 8 * 1024 * 1024) continue
+        const ledger = JSON.parse(content)
+        for (const card of Array.isArray(ledger.items) ? ledger.items : []) {
+          if (card && typeof card.id === "string") privateCards.set(`${role}:${card.id}`, card)
+        }
+      } catch { /* loader has already reported unreadable ledgers */ }
+    }
+  }
+  const privateSourceById = new Map(loaded.items.map((item) => [`${item.role}:${item.id}`, { channel: item.channel, msgId: item.msgId }]))
+  const roleGuildIds = new Map<string, string>()
+  if (loaded.dir) {
+    try {
+      const configPath = env.NAIA_WORK_LEDGER_CONFIG
+        ? (path.isAbsolute(env.NAIA_WORK_LEDGER_CONFIG) ? env.NAIA_WORK_LEDGER_CONFIG : path.resolve(adkRoot, env.NAIA_WORK_LEDGER_CONFIG))
+        : path.join(adkRoot, "config/work-ledger.json")
+      const cfg = JSON.parse(fs.readFileSync(configPath, "utf8"))
+      for (const role of cfg.roles ?? []) {
+        if (typeof role.role === "string") roleGuildIds.set(role.role, role.guild_id ?? cfg.provider?.guild_id ?? env.NAIA_DISCORD_GUILD_ID ?? "")
+      }
+    } catch { /* roles without a readable guild configuration omit source URLs */ }
+  }
+  for (const item of allPublicItems) {
+    if (!item.sourceUrl) {
+      const raw = privateSourceById.get(`${item.role}:${item.id}`)
+      const channel = raw?.channel ?? ""
+      const messageId = raw?.msgId ?? ""
+      const guildId = roleGuildIds.get(item.role) ?? ""
+      const rawCard = privateCards.get(`${item.role}:${item.id}`)
+      const rawFrom = rawCard?.from && typeof rawCard.from === "object" ? rawCard.from as Record<string, unknown> : {}
+      const sourceChannel = typeof rawFrom.channel === "string" ? rawFrom.channel : channel
+      const sourceMessageId = typeof rawFrom.msg_id === "string" ? rawFrom.msg_id : messageId
+      if (sourceChannel && sourceMessageId && guildId && !/[\s/\\#?]/.test(sourceChannel) && !/[\s/\\#?]/.test(sourceMessageId)) {
+        item.sourceUrl = `https://discord.com/channels/${encodeURIComponent(guildId)}/${encodeURIComponent(sourceChannel)}/${encodeURIComponent(sourceMessageId)}`
+      }
+    }
+    const card = privateCards.get(`${item.role}:${item.id}`)
+    const worker = card?.worker && typeof card.worker === "object" ? card.worker as Record<string, unknown> : {}
+    const workerName = typeof worker.name === "string" ? worker.name : null
+    if (item.status === "waiting_human" && (item.isSubagent || workerName || item.parentId)) item.status = "open"
+    if (item.status === "waiting_human" && !item.resultLinks.some((link) => link.kind === "doc" && link.href || link.kind === "url" && /^https?:\/\//i.test(link.href ?? ""))) item.status = "open"
+  }
 
   const roleFilter = typeof q.role === "string" && q.role.trim() ? q.role.trim() : null
   const statusCriterion = parseStatusFilter(q.status)
   const overdueOnly = q.overdue === "1" || q.overdue === "true"
   const docSourceFilter = typeof q.source === "string" && q.source.trim() ? q.source.trim() : null
   const docPathFilter = typeof q.path === "string" && q.path.trim() ? normalizeDocRelPath(q.path.trim()) : null
-  const includeClosed = q.includeClosed !== "0" && q.includeClosed !== "false"
+  const includeClosed = q.includeClosed === "1" || q.includeClosed === "true"
+  const parsedClosedLimit = Number.parseInt(q.closedLimit ?? "50", 10)
+  const closedLimit = Number.isFinite(parsedClosedLimit) ? Math.max(1, Math.min(200, parsedClosedLimit)) : 50
   const scopeFilter = typeof q.scheduleScope === "string" && q.scheduleScope.trim() ? q.scheduleScope.trim().toLowerCase() : null
   const typeFilter = typeof q.scheduleType === "string" && q.scheduleType.trim() ? q.scheduleType.trim().toLowerCase() : null
 
-  const filteredItems = allPublicItems.filter((item) => {
+  const filteredPredicate = (item: PublicWorkLedgerItem) => {
     if (roleFilter && item.role !== roleFilter) return false
     if (scopeFilter && scopeFilter !== "all" && item.scheduleScope !== scopeFilter) return false
     if (typeFilter && typeFilter !== "all" && item.scheduleType !== typeFilter) return false
@@ -660,7 +734,6 @@ export async function queryPortalWorkLedger(
         && (isProcessingPortalItem(item) || (effectiveStatus === "open" && Boolean(item.activeWorkerName)))
       if (!matchesStatus && !matchesProcessing) return false
     }
-    if (!includeClosed && (item.status === "done" || item.status === "dropped")) return false
     if (overdueOnly && !item.overdue) return false
     if (docSourceFilter && docPathFilter) {
       const hasMatch = item.resultLinks.some(
@@ -671,14 +744,21 @@ export async function queryPortalWorkLedger(
       return false
     }
     return true
-  })
+  }
+  const safeRoles = loaded.roles.filter((role) => !isReservedLedgerStem(role))
+  const safePublicItems = allPublicItems.filter((item) => !isReservedLedgerStem(item.role))
+  const activeItems = safePublicItems.filter((item) => !isPortalClosedStatus(item.status) && filteredPredicate(item))
+  const closedItems = includeClosed
+    ? safePublicItems.filter((item) => isPortalClosedStatus(item.status) && filteredPredicate(item)).slice(0, closedLimit)
+    : []
+  const filteredItems = [...activeItems, ...closedItems]
 
   const filteredLiveThreads = roleFilter
     ? loaded.liveThreads.filter((t) => t.role === roleFilter)
     : loaded.liveThreads
 
   // Keep summary and filteredSummary accurate on public items + liveThreads.
-  const summary = summarizePublicLedgerItems(allPublicItems, loaded.liveThreads)
+  const summary = summarizePublicLedgerItems(safePublicItems, loaded.liveThreads)
   const filteredSummary = summarizePublicLedgerItems(filteredItems, filteredLiveThreads)
 
   return {
@@ -688,7 +768,9 @@ export async function queryPortalWorkLedger(
     observedAt,
     todayDate,
     timezone,
-    roles: loaded.roles,
+    // Role discovery is file based. Keep this final projection guard here as
+    // well so snapshot JSON can never be promoted into a role card.
+    roles: safeRoles,
     summary,
     filteredSummary,
     maxSubagents: loaded.maxSubagents,
@@ -699,8 +781,174 @@ export async function queryPortalWorkLedger(
     subscription: loaded.subscription,
     thresholds: loaded.thresholds,
     ...(view === "due" ? { dates: buildDueBuckets(filteredItems) } : {}),
-    items: filteredItems,
+    items: filteredItems.map((item) => {
+      // Use the canonical privacy projection on every public read. Reattach
+      // only server-derived display/scheduling fields after projection.
+      const sourceItem = loaded.items.find((candidate) => candidate.id === item.id && candidate.role === item.role)!
+      const projected = projectPublicLedgerItem(sourceItem)
+      const card = privateCards.get(`${item.role}:${item.id}`)
+      const worker = card?.worker && typeof card.worker === "object" ? card.worker as Record<string, unknown> : {}
+      const effectiveStatus = item.status === "waiting_human" && (item.isSubagent || worker.name || item.parentId || !hasClickablePortalEvidenceLink(item.resultLinks)) ? "open" : item.status
+      return {
+        ...projected,
+        // Human decisions are an authenticated action surface. Keep the
+        // dedicated action prompt there while the general ledger read stays
+        // on the privacy allowlist.
+        status: effectiveStatus,
+        // Portal users do not need raw channel IDs or DM URLs. The normalized
+        // projector is still the common field allowlist, with these sensitive
+        // routing values explicitly blanked at this public boundary.
+        channel: "",
+        sourceUrl: null,
+        msgId: "",
+        quote: "",
+        note: "",
+        group_id: projected.group_id ?? null,
+        dueDate: item.dueDate,
+        isTodo: item.isTodo,
+        resultLinks: item.resultLinks,
+        hasDrive: item.hasDrive,
+        scheduleType: item.scheduleType,
+        scheduleScope: item.scheduleScope,
+        recurrence: item.recurrence,
+        nextRunAt: item.nextRunAt,
+        lastRunAt: item.lastRunAt,
+        runCount: item.runCount,
+        runHistory: item.runHistory.map((entry) => ({
+          runId: entry.runId, startedAt: entry.startedAt, finishedAt: entry.finishedAt, status: entry.status,
+          ...(entry.resultLinks ? { resultLinks: entry.resultLinks } : {}),
+        })),
+        ...(item.regularScheduleId ? { regularScheduleId: item.regularScheduleId } : {}),
+        ...(item.projectedDates ? { projectedDates: item.projectedDates } : {}),
+        ...(item.isSubagent ? { isSubagent: true } : {}),
+        ...(item.parentId ? { parentId: item.parentId } : {}),
+        ...(item.status !== projected.status ? { status: item.status } : {}),
+        ...(item.interruptedReason ? { interruptedReason: item.interruptedReason } : {}),
+        ...(item.checkpointStep ? { checkpointStep: item.checkpointStep } : {}),
+        ...(item.checkpointUpdatedAt ? { checkpointUpdatedAt: item.checkpointUpdatedAt } : {}),
+        ...(item.leaseExpiresAt !== undefined ? { leaseExpiresAt: item.leaseExpiresAt } : {}),
+      } as unknown as PublicWorkLedgerItem
+    }).map((item) => {
+      // The core privacy projection keeps the role's worker label; the portal
+      // endpoint omits that identity to avoid exposing local worker names.
+      const { workerName: _workerName, ...publicItem } = item
+      return publicItem as PublicWorkLedgerItem
+    }),
+    ...(options.includePrivateHumanActionDetails
+      ? {
+          privateDecisionDetails: Object.fromEntries(
+            [...decisionPrivateCards.entries()].map(([key, card]) => {
+              const from = card.from && typeof card.from === "object" ? card.from as Record<string, unknown> : {}
+              return [key, {
+                note: typeof card.note === "string" ? card.note : "",
+                quote: typeof from.quote === "string" ? from.quote : "",
+                humanAction: typeof (card.humanAction ?? card.human_action ?? card.approval_reason) === "string"
+                  ? String(card.humanAction ?? card.human_action ?? card.approval_reason)
+                  : "",
+              }]
+            }),
+          ),
+        }
+      : {}),
     warnings: loaded.warnings,
+  }
+}
+
+function isPortalClosedStatus(status: WorkLedgerStatus): boolean {
+  return status === "done" || status === "dropped"
+}
+
+/**
+ * At-least-once outbox repair for card wake events. It only reads the configured
+ * ledger directory and configured spool directory; it never follows wake files
+ * into role home directories.
+ */
+export class WorkWakeOutboxSweeper {
+  private timer: ReturnType<typeof setInterval> | null = null
+  private running = false
+  private readonly inflight = new Set<string>()
+
+  constructor(
+    private readonly ledgerDir: string,
+    private readonly spoolDir: string,
+    private readonly intervalMs = 15_000,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  start(): void {
+    if (this.timer) return
+    this.timer = setInterval(() => { void this.sweep().catch(() => undefined) }, this.intervalMs)
+    this.timer.unref?.()
+    void this.sweep().catch(() => undefined)
+  }
+
+  stop(): void {
+    if (!this.timer) return
+    clearInterval(this.timer)
+    this.timer = null
+  }
+
+  async sweep(): Promise<void> {
+    if (this.running) return
+    this.running = true
+    try {
+      const ledgerDir = fs.realpathSync.native(this.ledgerDir)
+      const spoolDir = path.resolve(this.spoolDir)
+      const configuredLedgerDir = path.resolve(this.ledgerDir)
+      if (ledgerDir !== configuredLedgerDir) return
+      const parentDir = path.dirname(ledgerDir)
+      fs.mkdirSync(spoolDir, { recursive: true })
+      const realSpoolDir = fs.realpathSync.native(spoolDir)
+      if (realSpoolDir !== parentDir && !realSpoolDir.startsWith(`${parentDir}${path.sep}`)) {
+        return
+      }
+      for (const entry of fs.readdirSync(ledgerDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith(".json")) continue
+        const stem = entry.name.slice(0, -5)
+        if (isReservedLedgerStem(stem)) continue
+        const ledgerPath = path.resolve(ledgerDir, entry.name)
+        if (path.dirname(ledgerPath) !== ledgerDir) continue
+        await withLock(ledgerPath, async () => {
+          let ledger: any
+          try { ledger = JSON.parse(fs.readFileSync(ledgerPath, "utf8")) } catch { return }
+          if (!ledger || !Array.isArray(ledger.items)) return
+          let changed = false
+          for (const card of ledger.items) {
+            const pending = card?.wake_pending
+            if (!pending || typeof pending !== "object" || pending.role !== stem || typeof pending.event_key !== "string" || typeof pending.spool_file !== "string") continue
+            const spoolPath = path.join(realSpoolDir, pending.spool_file)
+            if (path.dirname(spoolPath) !== realSpoolDir || !/^\d{17}-work-[0-9a-f]{16}-route-[a-z0-9_-]+\.json$/.test(pending.spool_file)) continue
+            let spoolExists = false
+            try {
+              const stat = fs.lstatSync(spoolPath)
+              if (stat.isSymbolicLink() || !stat.isFile()) continue
+              const realSpoolPath = fs.realpathSync.native(spoolPath)
+              if (path.dirname(realSpoolPath) !== realSpoolDir) continue
+              spoolExists = true
+            } catch (err: any) {
+              if (err?.code !== "ENOENT") throw err
+            }
+            if (isWorkEventTerminal(card, pending.event_key, this.now())) {
+              delete card.wake_pending
+              if (spoolExists) {
+                try { fs.unlinkSync(spoolPath) } catch (err: any) { if (err?.code !== "ENOENT") throw err }
+              }
+              changed = true
+              continue
+            }
+            const spoolKey = `${stem}:${pending.event_key}`
+            if (!this.inflight.has(spoolKey) && !spoolExists) {
+              const envelope = { role: stem, card_id: card.id, event_key: pending.event_key, created_at: pending.created_at }
+              this.inflight.add(spoolKey)
+              try { await atomicJson(spoolPath, envelope) } finally { this.inflight.delete(spoolKey) }
+            }
+          }
+          if (changed) await atomicJson(ledgerPath, ledger)
+        }, { timeoutSec: 5 })
+      }
+    } finally {
+      this.running = false
+    }
   }
 }
 

@@ -162,6 +162,28 @@ describe("대화 화면 (메신저 1차)", () => {
     assert.ok(html.includes('data-testid="mention-list"') && html.includes("@coder") && html.includes("@designer"))
   })
 
+  it("rebuilds @ mention suggestions after the shared role list refreshes dynamically", () => {
+    const { getMentionRoles } = require("./messenger") as typeof import("./messenger")
+    const original = getMentionRoles()
+    const candidates = (roles: typeof original) => render(<Composer placeholder="Write" initialText="@" mentionPeople={roles.map((role) => ({ ...role, kind: "agent" as const }))} onSend={async () => undefined} />)
+    try {
+      setMentionRoles([{ id: "existing-agent", label: "Existing" }])
+      const beforeRefresh = candidates(getMentionRoles())
+      assert.ok(beforeRefresh.includes("@existing-agent"))
+      assert.ok(!beforeRefresh.includes("@new-agent"))
+      setMentionRoles([{ id: "existing-agent", label: "Existing" }, { id: "new-agent", label: "New Agent" }])
+      const afterRefresh = candidates(getMentionRoles())
+      assert.ok(afterRefresh.includes("@new-agent"))
+      const viewSource = readFileSync(new URL("./MessengerView.tsx", import.meta.url), "utf8")
+      assert.match(viewSource, /fetchMessengerRoles\(f\)/)
+      assert.match(viewSource, /setMentionRoles\(roles\)/)
+      assert.match(viewSource, /rolesVersion/)
+      assert.match(viewSource, /unknown agent arrives over SSE|incoming\?\.author_kind === \"agent\"/)
+    } finally {
+      setMentionRoles(original)
+    }
+  })
+
   it("스레드를 전환할 때 스레드 작성기 Composer 에 threadRoot.id 키를 부여해 이전 스레드의 입력·첨부 상태를 분리한다", () => {
     const findElement = (node: React.ReactNode, pred: (el: React.ReactElement) => boolean): React.ReactElement | null => {
       if (!node || typeof node !== "object") return null
@@ -2974,6 +2996,14 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
       /fetchThreadMessages\s*\(\s*activeId\s*,\s*activeThreadId\s*,\s*f\s*\)[\s\S]*?\}\s*,\s*\[\s*activeId\s*,\s*activeThreadId\s*\]\s*\)/,
       "fetchThreadMessages useEffect must depend only on [activeId, activeThreadId] so setState re-renders never re-trigger fetchThreadMessages/markThreadRead",
     )
+  })
+
+  it("refreshes external mention roles when an unknown agent arrives over SSE", () => {
+    const source = readFileSync(new URL("./MessengerView.tsx", import.meta.url), "utf8")
+    assert.match(source, /refreshRoles\(\)[\s\S]*?focus/)
+    assert.match(source, /visibilitychange/)
+    assert.match(source, /incoming\?\.author_kind === \"agent\"[\s\S]*?refreshRoles\(\)/)
+    assert.match(source, /Date\.now\(\)[\s\S]*?5000/)
   })
 
   it("renders mentions-inbox-panel as inline accordion block with max-h-60, clear button (ko/en), and keeps panel open on mention-inbox-item click", async () => {

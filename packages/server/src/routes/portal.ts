@@ -7,6 +7,9 @@ import {
   validateCompanyConfig,
   type CompanyConfig,
   type CompanyUnitConfig,
+  isReservedLedgerStem,
+  projectPublicLedgerItem,
+  type WorkLedgerNormalizedItem,
 } from "@naia-adk/core"
 import {
   loadCompanyUnitsFromRoot,
@@ -35,7 +38,7 @@ import { isPublishPrivatePath, withPublishLock } from "../publish-lock.js"
 import { openRegularFile, readRegularFile } from "../publish-files.js"
 import { appendDocEditHistory } from "../doc-edit-history.js"
 import { DOC_ASSET_BODY_LIMIT, directoryFdPath, DocAssetError, saveDocAsset } from "../doc-assets.js"
-import { isLedgerRequestAllowed, queryPortalWorkLedger, type LedgerQueryParams } from "../work-ledger-portal.js"
+import { isLedgerRequestAllowed, queryPortalWorkLedger, WorkWakeOutboxSweeper, type LedgerQueryParams } from "../work-ledger-portal.js"
 import {
   createPortalWorkLedgerItem,
   LedgerWriteError,
@@ -44,6 +47,55 @@ import {
   type PatchLedgerItemInput,
 } from "../work-ledger-write.js"
 import { messengerEnabled, type MessengerPostGuardOptions } from "./portal-messenger.js"
+import { p0ReceiptFileName } from "../p0-approval-verify.js"
+
+function normalizeLedgerWriteItem(raw: Record<string, unknown>, role: string): WorkLedgerNormalizedItem {
+  const status = typeof raw.status === "string" ? raw.status : "open"
+  const due = typeof raw.due === "string" && Number.isFinite(Date.parse(raw.due)) ? raw.due : null
+  const createdAt = typeof raw.created_at === "string" && Number.isFinite(Date.parse(raw.created_at)) ? raw.created_at : null
+  const checkedAt = typeof raw.checked_at === "string" && Number.isFinite(Date.parse(raw.checked_at)) ? raw.checked_at : null
+  const from = raw.from && typeof raw.from === "object" ? raw.from as Record<string, unknown> : {}
+  const worker = raw.worker && typeof raw.worker === "object" ? raw.worker as Record<string, unknown> : {}
+  return {
+    id: String(raw.id ?? ""), role, title: String(raw.title ?? ""), status: status as WorkLedgerNormalizedItem["status"],
+    due, dueMs: due ? Date.parse(due) : null, overdue: false, isTodo: status === "open" || status === "in_progress" || status === "review_pending",
+    createdAt, checkedAt, note: "", channel: "", msgId: "", quote: "",
+    sourceUrl: null, rawResults: Array.isArray(raw.links) ? raw.links.filter((x): x is string => typeof x === "string") : [],
+    workerName: typeof worker.name === "string" ? worker.name : null, hasDrive: false, group_id: typeof raw.group_id === "string" ? raw.group_id : null,
+    scheduleType: "once", scheduleScope: "agent", recurrence: null, nextRunAt: null, lastRunAt: null, runCount: 0, runHistory: [],
+  }
+}
+
+async function findVerifiedReviewReceipt(root: string, role: string, cardId: string) {
+  const dir = process.env.NAIA_WORK_LEDGER_DIR?.trim()
+    ? path.resolve(process.env.NAIA_WORK_LEDGER_DIR.trim())
+    : path.join(root, ".agents/work/ledger")
+  const receiptDir = path.resolve(dir, "receipts", role)
+  const realDir = path.resolve(dir)
+  if (!receiptDir.startsWith(`${realDir}${path.sep}`) || isReservedLedgerStem(role) || !/^[a-z0-9_-]+$/.test(role)) return null
+  try { if (fs.realpathSync.native(receiptDir) !== receiptDir) return null } catch { return null }
+  const cardMetadata = (() => {
+    try {
+      const ledger = JSON.parse(fs.readFileSync(path.join(dir, `${role}.json`), "utf8"))
+      const card = ledger.items?.find((item: any) => item?.id === cardId)
+      return card ? { attemptId: card.current_attempt_id, scope: card.completion_scope ?? "full" } : null
+    } catch { return null }
+  })()
+  if (typeof cardMetadata?.attemptId !== "string" || !cardMetadata.attemptId) return null
+  const activeAttemptId = cardMetadata.attemptId
+  const targetScope = cardMetadata.scope
+  const receiptPath = path.join(receiptDir, p0ReceiptFileName(role, cardId, activeAttemptId))
+  try {
+    const stat = fs.lstatSync(receiptPath)
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 128 * 1024) return null
+    const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"))
+    if (receipt?.role === role && receipt?.card_id === cardId
+      && String(receipt?.attempt_id) === activeAttemptId
+      && (receipt?.scope_mode === targetScope || (targetScope === "full" && receipt?.scope_mode === undefined))
+      && (receipt?.verdict === "PASS" || receipt?.verdict === "FAIL" || receipt?.verdict === "pass" || receipt?.verdict === "fail")) return receipt
+  } catch { /* missing or malformed receipts are not review evidence */ }
+  return null
+}
 import {
   clampDateRange,
   findCompanyScheduleItemById,
@@ -1465,6 +1517,17 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     }
     tenantOverlayStores.clear()
   })
+
+  // Keep outbox recovery inside the configured ledger/spool roots. This service
+  // runs with ProtectHome=yes and must never traverse role home directories.
+  const ledgerDir = process.env.NAIA_WORK_LEDGER_DIR?.trim()
+  if (ledgerDir) {
+    const resolvedLedgerDir = path.resolve(ledgerDir)
+    const spoolDir = path.resolve(process.env.NAIA_WORK_WAKE_SPOOL_DIR?.trim() || path.join(resolvedLedgerDir, "wake-spool"))
+    const sweeper = new WorkWakeOutboxSweeper(resolvedLedgerDir, spoolDir)
+    sweeper.start()
+    app.addHook("onClose", async () => sweeper.stop())
+  }
 
   app.addHook("onRequest", async (req, reply) => {
     const routeUrl = req.routeOptions?.url ?? ""
@@ -3662,8 +3725,15 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     if (!checkWriteSecurity(req, reply, true)) return
     const body = (req.body || {}) as CreateLedgerItemInput
     try {
-      const created = await createPortalWorkLedgerItem(effectiveRootOf(req), body)
-      return reply.code(201).header("cache-control", "no-store").send(created)
+      const idempotencyKey = req.headers["idempotency-key"]
+      const created = await createPortalWorkLedgerItem(effectiveRootOf(req), { ...body, ...(body.resultLinks ? { resultLinks: body.resultLinks } : {}) }, {
+        idempotencyKey: Array.isArray(idempotencyKey) ? idempotencyKey[0] : idempotencyKey,
+      })
+      return reply.code(created.idempotent ? 200 : 201).header("cache-control", "no-store").send({
+        role: created.role,
+        id: created.id,
+        item: projectPublicLedgerItem(normalizeLedgerWriteItem(created.item, created.role)),
+      })
     } catch (err) {
       if (err instanceof LedgerWriteError) {
         return reply.code(err.statusCode).send({ error: err.code, message: err.message })
@@ -3681,8 +3751,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     const { role, id } = req.params as { role: string; id: string }
     const body = (req.body || {}) as PatchLedgerItemInput
     try {
-      const updated = await patchPortalWorkLedgerItem(effectiveRootOf(req), role, id, body)
-      return reply.header("cache-control", "no-store").send(updated)
+      const updated = await patchPortalWorkLedgerItem(effectiveRootOf(req), role, id, body, { reviewReceipt: await findVerifiedReviewReceipt(effectiveRootOf(req), role, id) })
+      return reply.header("cache-control", "no-store").send({ role: updated.role, id: updated.id, item: projectPublicLedgerItem(normalizeLedgerWriteItem(updated.item, role)) })
     } catch (err) {
       if (err instanceof LedgerWriteError) {
         return reply.code(err.statusCode).send({ error: err.code, message: err.message })
@@ -3703,8 +3773,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(409).send({ error: "ROLE_REQUIRED", message: "role is required for PATCH /ledger/:id" })
     }
     try {
-      const updated = await patchPortalWorkLedgerItem(effectiveRootOf(req), body.role.trim(), id, body)
-      return reply.header("cache-control", "no-store").send(updated)
+      const updated = await patchPortalWorkLedgerItem(effectiveRootOf(req), body.role.trim(), id, body, { reviewReceipt: await findVerifiedReviewReceipt(effectiveRootOf(req), body.role.trim(), id) })
+      return reply.header("cache-control", "no-store").send({ role: updated.role, id: updated.id, item: projectPublicLedgerItem(normalizeLedgerWriteItem(updated.item, body.role.trim())) })
     } catch (err) {
       if (err instanceof LedgerWriteError) {
         return reply.code(err.statusCode).send({ error: err.code, message: err.message })

@@ -98,9 +98,6 @@ skills:
   transcribe:
     trigger: "audio or video transcription, subtitle, STT, dictation"
     what: "Transcribe audio or video to text or srt/vtt"
-  doc-notes:
-    trigger: "memo handling, doc memo check, process notes"
-    what: "List, show, resolve, reply dashboard memos"
   view-folders:
     trigger: "data folder register, show folder on dashboard"
     what: "Attach or detach read-only dashboard data sources"

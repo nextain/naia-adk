@@ -183,10 +183,16 @@ export function WorkBoard({
   const filteredLiveThreads = selectedRole
     ? liveThreads.filter((th) => th.role === selectedRole)
     : liveThreads
+  const filteredProcessingItems = selectedRole
+    ? items.filter((item) => item.role === selectedRole && isProcessingWorkerItem(item))
+    : items.filter((item) => isProcessingWorkerItem(item))
+  const renderedProcessingItems = filteredProcessingItems.filter((item) =>
+    !filteredLiveThreads.some((thread) => thread.role === item.role && (thread.id === item.id || thread.parentId === item.id || thread.id === `${item.id}:drive`)),
+  )
   const processingCount =
-    liveThreads.length > 0
-      ? liveThreads.length
-      : (ledger.summary?.processing ?? summary.processing ?? items.filter((item) => isProcessingWorkerItem(item)).length)
+    filteredLiveThreads.length > 0
+      ? filteredLiveThreads.length + renderedProcessingItems.length
+      : renderedProcessingItems.length
   const waitingCount = summary.waiting_human + summary.escalated_human
 
   return (
@@ -391,12 +397,12 @@ export function WorkBoard({
                 <p className="text-[11px] text-neutral-400">{t("work.processingDesc")}</p>
               </div>
               <span className="rounded-full bg-violet-950 px-2 py-0.5 text-xs text-violet-200">
-                {filteredLiveThreads.length > 0 ? filteredLiveThreads.length : summaryColumns.processingItems.length}
+                {processingCount}
                 {typeof maxSubagents === "number" && maxSubagents > 0 ? ` / ${maxSubagents}` : ""}
               </span>
             </div>
             <div className="space-y-2.5">
-              {filteredLiveThreads.length > 0 ? (
+              {filteredLiveThreads.length > 0 || renderedProcessingItems.length > 0 ? (
                 <div data-testid="work-live-threads-list" className="grid grid-cols-1 md:grid-cols-2 gap-2">
                   {filteredLiveThreads.map((th) => (
                     <div
@@ -415,20 +421,19 @@ export function WorkBoard({
                       )}
                     </div>
                   ))}
+                  {renderedProcessingItems.map((item) => (
+                      <LedgerCard
+                        key={`${item.role}:${item.id}`}
+                        item={item}
+                        nowMs={nowMs}
+                        locale={locale}
+                        highlighted={Boolean(initialCardId && item.id === initialCardId)}
+                        renderLink={renderLink}
+                      />
+                  ))}
                 </div>
-              ) : summaryColumns.processingItems.length === 0 ? (
-                <p className="py-4 text-center text-xs text-neutral-500">{t("work.emptyProcessing")}</p>
               ) : (
-                summaryColumns.processingItems.map((item) => (
-                  <LedgerCard
-                    key={`${item.role}:${item.id}`}
-                    item={item}
-                    nowMs={nowMs}
-                    locale={locale}
-                    highlighted={Boolean(initialCardId && item.id === initialCardId)}
-                    renderLink={renderLink}
-                  />
-                ))
+                <p className="py-4 text-center text-xs text-neutral-500">{t("work.emptyProcessing")}</p>
               )}
             </div>
           </section>

@@ -799,9 +799,19 @@ describe('WPS 2-step external agent pairing lifecycle', () => {
     expect(guideRes.statusCode).toBe(200)
     const guide = guideRes.json()
     expect(guide.commands.cli).toContain('NAIA_PAIR_URL=')
+    expect(guide.streamUrl).toBe(`${guide.messengerBaseUrl}/stream`)
+    expect(guide.channelsUrl).toBe(`${guide.messengerBaseUrl}/channels`)
     expect(guide.commands.cli).not.toContain('--invite-url')
     expect(guide.commands.cli).toContain(`'Bot "A" $(id) '\\''x'\\'''`)
     expect(guide.commands.claimCurl).toContain('\\"A\\"')
+    const markdownRes = await fx.app.inject({
+      method: 'GET',
+      url: `/api/ext/pair/${secret}`,
+      headers: { host: `127.0.0.1:${fx.port}`, accept: 'text/markdown' },
+    })
+    expect(markdownRes.payload).toContain('## Step 3 — Receive (SSE) & Reply')
+    expect(markdownRes.payload).toContain('Last-Event-ID')
+    expect(markdownRes.payload).toContain('rather than redundant acknowledgement-only messages')
   })
 
   it('L1 + SSE teardown: revoking external agent tears down open agent SSE stream, revokes approved invite, and blocks static role revoke', async () => {

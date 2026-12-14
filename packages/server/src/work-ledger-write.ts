@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import {
@@ -12,6 +12,8 @@ import {
   normalizeScheduleType,
   parseRecurrenceRule,
   parseRunHistoryEntries,
+  canCloseAsDone,
+  isReservedLedgerStem,
   resolveTimeZone,
   resolveWorkLedgerLocation,
   safeLedgerName,
@@ -51,6 +53,7 @@ export interface CreateLedgerItemInput {
   resultLinks?: string[]
   regularScheduleId?: string | null
   timezone?: string
+  client_request_id?: string
 }
 
 export interface PatchLedgerItemInput {
@@ -131,8 +134,8 @@ async function resolveAllowedLedgerFile(
   } catch {
     throw new LedgerWriteError(400, "INVALID_ROLE", "Invalid role name")
   }
-  if (role === "watch-state") {
-    throw new LedgerWriteError(400, "FORBIDDEN_ROLE", "Role watch-state is reserved")
+  if (isReservedLedgerStem(role)) {
+    throw new LedgerWriteError(400, "FORBIDDEN_ROLE", `Role ${role} is reserved`)
   }
 
   const effectiveEnv = inferTenantSlugFromRoot(adkRoot)
@@ -160,12 +163,25 @@ async function resolveAllowedLedgerFile(
       // ignore invalid config role
     }
   }
+  const explicitLedgerRoles = (env.NAIA_WORK_LEDGER_ROLES ?? "").trim()
+  const registrationRoleSource = explicitLedgerRoles
+    ? explicitLedgerRoles.split(",")
+    : (env.NAIA_MESSENGER_ROLES ?? "").trim()
+      ? (env.NAIA_MESSENGER_ROLES ?? "").split(",").map((part) => part.split(":", 1)[0].trim())
+      : (location.config?.roles ?? []).map((entry) => entry.role)
+  for (const configuredRole of registrationRoleSource) {
+    try {
+      const candidate = safeLedgerName(configuredRole.trim())
+      if (!isReservedLedgerStem(candidate)) allowedRoles.add(candidate)
+    } catch { /* ignore invalid configured roles */ }
+  }
   for (const entry of fs.readdirSync(realLedgerDir, { withFileTypes: true })) {
-    if (!entry.name.endsWith(".json") || entry.name === "watch-state.json") continue
+    if (!entry.name.endsWith(".json")) continue
     if (entry.isSymbolicLink() || !entry.isFile()) continue
     const stem = entry.name.slice(0, -5)
     try {
-      allowedRoles.add(safeLedgerName(stem))
+      const safeStem = safeLedgerName(stem)
+      if (!isReservedLedgerStem(safeStem)) allowedRoles.add(safeStem)
     } catch {
       // ignore
     }
@@ -233,8 +249,8 @@ async function runWithLedgerLock<T>(filePath: string, fn: () => Promise<T>): Pro
 export async function createPortalWorkLedgerItem(
   adkRoot: string,
   input: CreateLedgerItemInput,
-  options: { env?: NodeJS.ProcessEnv | Record<string, string | undefined>; now?: number } = {},
-): Promise<{ role: string; id: string; item: Record<string, unknown> }> {
+  options: { env?: NodeJS.ProcessEnv | Record<string, string | undefined>; now?: number; idempotencyKey?: string | null } = {},
+): Promise<{ role: string; id: string; item: Record<string, unknown>; idempotent?: boolean }> {
   const env = options.env ?? process.env
   const nowMs = options.now ?? Date.now()
   const nowIso = new Date(nowMs).toISOString()
@@ -280,6 +296,33 @@ export async function createPortalWorkLedgerItem(
   }
 
   const { role, filePath } = await resolveAllowedLedgerFile(adkRoot, input.role, env)
+  const ledgerLocation = await resolveWorkLedgerLocation(adkRoot, inferTenantSlugFromRoot(adkRoot)
+    ? { ...env, NAIA_WORK_LEDGER_CONFIG: undefined, NAIA_WORK_LEDGER_ROOT: undefined, NAIA_WORK_LEDGER_DIR: undefined }
+    : env)
+  const rawRequestId = options.idempotencyKey ?? input.client_request_id
+  const clientRequestId = typeof rawRequestId === "string" && rawRequestId.trim()
+    ? rawRequestId.trim().slice(0, 200)
+    : undefined
+  if (rawRequestId !== undefined && rawRequestId !== null && !clientRequestId) {
+    throw new LedgerWriteError(400, "INVALID_CLIENT_REQUEST_ID", "client_request_id must be a non-empty string")
+  }
+  if (typeof rawRequestId === "string" && rawRequestId.length > 200) {
+    throw new LedgerWriteError(400, "INVALID_CLIENT_REQUEST_ID", "client_request_id exceeds 200 characters")
+  }
+  const activeWakeRoles = new Set((env.NAIA_MESSENGER_ROLES ?? (env.NAIA_WORK_LEDGER_ROLES ?? (ledgerLocation.config?.roles ?? []).map((entry) => entry.role).join(",")))
+    .split(",").map((part) => part.split(":", 1)[0].trim()).filter(Boolean))
+  const ledgerDirReal = fs.realpathSync.native(path.dirname(filePath))
+  const storageRoot = fs.realpathSync.native(path.dirname(ledgerDirReal))
+  const configuredSpoolDir = env.NAIA_WORK_WAKE_SPOOL_DIR?.trim()
+  let realWakeDir: string | null = null
+  if (activeWakeRoles.has(role)) {
+    const wakeDir = configuredSpoolDir ? path.resolve(configuredSpoolDir) : path.join(path.dirname(ledgerDirReal), "wake-spool")
+    fs.mkdirSync(wakeDir, { recursive: true })
+    realWakeDir = fs.realpathSync.native(wakeDir)
+    if (realWakeDir !== storageRoot && !realWakeDir.startsWith(`${storageRoot}${path.sep}`)) {
+      throw new LedgerWriteError(400, "INVALID_PATH", "Wake spool directory must be inside configured portal storage")
+    }
+  }
   const scheduleScope = normalizeScheduleScope(input.scheduleScope, { groupId, role })
 
   const tz = resolveTimeZone(input.timezone)
@@ -324,6 +367,10 @@ export async function createPortalWorkLedgerItem(
 
   return runWithLedgerLock(filePath, async () => {
     const ledger = readOrInitLedgerFile(filePath, role)
+    if (clientRequestId) {
+      const existing = ledger.items.find((it) => it && it.client_request_id === clientRequestId)
+      if (existing) return { role, id: String(existing.id), item: existing, idempotent: true }
+    }
     if (ledger.items.some((it) => it && it.id === itemId)) {
       throw new LedgerWriteError(409, "DUPLICATE_ID", `Item "${itemId}" already exists`)
     }
@@ -345,11 +392,30 @@ export async function createPortalWorkLedgerItem(
       last_run_at: null,
       run_count: 0,
       run_history: [],
+      ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
       ...(links.length > 0 ? { links } : {}),
       ...(regularScheduleId ? { regular_schedule_id: regularScheduleId } : {}),
     }
+    if (activeWakeRoles.has(role)) {
+      const eventKey = `work-${createHash("sha256").update(`${role}:${itemId}`).digest("hex").slice(0, 16)}`
+      const createdAt17 = String(nowMs).padStart(17, "0")
+      const spoolFile = `${createdAt17}-${eventKey}-route-${role}.json`
+      newItem.wake_pending = { event_key: eventKey, spool_file: spoolFile, role, created_at: nowIso }
+      const spoolPath = path.join(realWakeDir!, spoolFile)
+      if (path.dirname(spoolPath) !== realWakeDir) throw new LedgerWriteError(400, "INVALID_PATH", "Wake spool path escapes configured directory")
+    }
     ledger.items.push(newItem)
     await atomicJson(filePath, ledger)
+    if (activeWakeRoles.has(role)) {
+      const pending = newItem.wake_pending as { spool_file: string; event_key: string }
+      const spoolPath = path.join(realWakeDir!, pending.spool_file)
+      try {
+        await atomicJson(spoolPath, { role, card_id: itemId, event_key: pending.event_key, created_at: nowIso })
+      } catch {
+        // The committed outbox metadata is durable; the sweeper recreates a
+        // missing envelope after a crash or transient spool write failure.
+      }
+    }
     return { role, id: itemId, item: newItem }
   })
 }
@@ -359,7 +425,7 @@ export async function patchPortalWorkLedgerItem(
   rawRole: string,
   rawId: string,
   input: PatchLedgerItemInput,
-  options: { env?: NodeJS.ProcessEnv | Record<string, string | undefined>; now?: number } = {},
+  options: { env?: NodeJS.ProcessEnv | Record<string, string | undefined>; now?: number; reviewReceipt?: { role?: unknown; card_id?: unknown; attempt_id?: unknown; scope_mode?: unknown } | null } = {},
 ): Promise<{ role: string; id: string; item: Record<string, unknown> }> {
   const env = options.env ?? process.env
   const nowMs = options.now ?? Date.now()
@@ -375,7 +441,10 @@ export async function patchPortalWorkLedgerItem(
 
   return runWithLedgerLock(filePath, async () => {
     const ledger = readOrInitLedgerFile(filePath, role)
-    const idx = ledger.items.findIndex((it) => it && it.id === itemId && it.kind !== "worker")
+    const idx = ledger.items.findIndex((it) => {
+      const worker = it?.worker && typeof it.worker === "object" ? it.worker as Record<string, unknown> : null
+      return Boolean(it && it.kind !== "worker" && (it.id === itemId || worker?.name === itemId))
+    })
     if (idx === -1) {
       throw new LedgerWriteError(404, "NOT_FOUND", `Item "${itemId}" not found in role "${role}"`)
     }
@@ -498,6 +567,11 @@ export async function patchPortalWorkLedgerItem(
       }
     }
     const currentStatus = typeof item.status === "string" ? item.status : "open"
+    const targetStatus = input.action === "archive" ? (input.status === "dropped" ? "dropped" : "done") : input.status
+    if (targetStatus === "done") {
+      const verdict = canCloseAsDone(item as any, options.reviewReceipt)
+      if (!verdict.ok) throw new LedgerWriteError(409, verdict.code, verdict.message)
+    }
     const history = parseRunHistoryEntries(item.run_history ?? item.runHistory)
     const currentRunCount =
       typeof item.run_count === "number" && Number.isInteger(item.run_count) && item.run_count >= 0

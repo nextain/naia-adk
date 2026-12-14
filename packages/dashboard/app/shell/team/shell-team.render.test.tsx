@@ -63,6 +63,8 @@ describe("NAIA Shell /shell/team helpers & SSR", () => {
     )
     assert.ok(loadingHtml.includes('data-testid="naia-shell-team-root"'))
     assert.ok(loadingHtml.includes('data-testid="naia-shell-loading"'))
+    assert.ok(loadingHtml.includes('href="/settings/external-agents"'))
+    assert.ok(loadingHtml.includes('data-testid="team-external-agents-link"'))
 
     const workspaceHtml = renderToStaticMarkup(
       <I18nProvider initialLocale="en">

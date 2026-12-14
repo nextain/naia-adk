@@ -26,6 +26,10 @@ import {
   type TabSourceItem,
 } from "../docs/tabs.ts"
 import { createBreadcrumbs } from "../docs/kinds.ts"
+
+const RESERVED_LEDGER_STEMS = new Set(["runtime-status", "watch-state"])
+const isReservedLedgerStem = (stem: string) => RESERVED_LEDGER_STEMS.has(stem)
+const randomUUID = () => globalThis.crypto.randomUUID()
 import type { DocTreeNode } from "../docs/markdown.ts"
 import { useLocale, useT } from "../i18n/provider.tsx"
 import type { Locale } from "../i18n/types.ts"
@@ -123,11 +127,16 @@ export interface WorkspaceWorkItem {
   projectedDates?: string[]
 }
 
+export function workItemIsInProgress(item: Pick<WorkspaceWorkItem, "status">): boolean {
+  return item.status === "open" || item.status === "in_progress" || item.status === "review_pending"
+}
+
 export interface WorkspaceWorkSnapshot {
   items: WorkspaceWorkItem[]
   liveThreads: WorkspaceWorkLiveThread[]
   maxSubagents: number | null
   activeSubagents: number | null
+  systemdProbeOk: boolean | null
   workers: WorkspaceWorkerUnit[]
   host: WorkspaceHostStats | null
   subscription: WorkspaceSubscription | null
@@ -496,8 +505,8 @@ export function resolveAutoSelectedDocKey({
 export function parsePortalLedgerResponse(
   json: { items?: WorkspaceWorkItem[] } | null | undefined,
 ): WorkspaceWorkItem[] {
-  const items = Array.isArray(json?.items) ? json.items : []
-  const open = items.filter((c) => c.status !== "done" && c.status !== "dropped")
+  const items = Array.isArray(json?.items) ? json.items.filter((item) => !isReservedLedgerStem(item.role)) : []
+  const open = items.filter((c) => c.status !== "done" && c.status !== "dropped" && !isReservedLedgerStem(c.role))
   return open.length > 0 ? open.slice(0, 25) : items.slice(0, 15)
 }
 
@@ -525,7 +534,7 @@ export function parseSnapshotWorkers(json: { workerUnits?: unknown }): Workspace
     const rec = entry as Record<string, unknown>
     const unit = typeof rec.unit === "string" && rec.unit.trim() ? rec.unit.trim() : null
     const role = typeof rec.role === "string" && rec.role.trim() ? rec.role.trim() : null
-    if (!unit || !role || seen.has(unit)) continue
+    if (!unit || !role || isReservedLedgerStem(role) || seen.has(unit)) continue
     seen.add(unit)
     out.push({
       unit,
@@ -534,9 +543,21 @@ export function parseSnapshotWorkers(json: { workerUnits?: unknown }): Workspace
       startedAt: asIsoOrNull(rec.startedAt),
       cpuPct: typeof rec.cpuPct === "number" && rec.cpuPct >= 0 ? rec.cpuPct : null,
       memMb: typeof rec.memMb === "number" && rec.memMb >= 0 ? rec.memMb : null,
+      title: typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : null,
+      stage: typeof rec.stage === "string" && rec.stage.trim() ? rec.stage.trim() : null,
+      docUrl: sanitizeWorkerDocUrl(rec.docUrl),
+      originUrl: sanitizeWorkerDocUrl(rec.originUrl),
     })
   }
   return out
+}
+
+function sanitizeWorkerDocUrl(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null
+  const raw = value.trim()
+  if (/^\/docs\?(?:[^\s#]*)$/i.test(raw)) return raw
+  if (/^\/d\/[a-z0-9_-]+\/[a-z0-9_./%~-]+$/i.test(raw) && !raw.split("/").includes("..")) return raw
+  return null
 }
 
 export function parseSnapshotHost(json: { hostStats?: unknown }): WorkspaceHostStats | null {
@@ -614,6 +635,7 @@ export function parsePortalLedgerSnapshot(
     liveThreads?: WorkspaceWorkLiveThread[]
     maxSubagents?: number | null
     activeSubagents?: unknown
+    systemdProbeOk?: unknown
     workerUnits?: unknown
     hostStats?: unknown
     subscription?: unknown
@@ -631,7 +653,7 @@ export function parsePortalLedgerSnapshot(
     }
   } | null | undefined,
 ): WorkspaceWorkSnapshot {
-  const rawItems = Array.isArray(json?.items) ? json.items : []
+  const rawItems = Array.isArray(json?.items) ? json.items.filter((item) => !isReservedLedgerStem(item.role)) : []
   const activeItems = rawItems.filter((c) => c.status !== "done" && c.status !== "dropped").slice(0, 25)
   const closedItems = rawItems.filter((c) => c.status === "done" || c.status === "dropped").slice(0, 15)
   const items = [...activeItems, ...closedItems]
@@ -665,11 +687,13 @@ export function parsePortalLedgerSnapshot(
     typeof json?.activeSubagents === "number" && Number.isInteger(json.activeSubagents) && json.activeSubagents >= 0
       ? json.activeSubagents
       : null
+  const systemdProbeOk = typeof json?.systemdProbeOk === "boolean" ? json.systemdProbeOk : null
   return {
     items,
     liveThreads,
     maxSubagents: typeof json?.maxSubagents === "number" && json.maxSubagents > 0 ? json.maxSubagents : null,
     activeSubagents,
+    systemdProbeOk,
     workers: parseSnapshotWorkers(json ?? {}),
     host: parseSnapshotHost(json ?? {}),
     subscription: parseSnapshotSubscription(json ?? {}),
@@ -1091,7 +1115,7 @@ export function filterAndSortWorkspaceSchedule(
   return sortWorkspaceScheduleItems(filtered)
 }
 
-const IN_PROGRESS_STATUSES = new Set(["open", "running", "in_progress", "review", "active"])
+const IN_PROGRESS_STATUSES = new Set(["open", "running", "in_progress", "review", "review_pending", "active"])
 const DONE_STATUSES = new Set(["done", "completed", "passed", "dropped"])
 
 function classifyWorkStatus(status: string): "inProgress" | "pending" | "done" {
@@ -1257,6 +1281,7 @@ export function WorkspaceDrawer({
   const [workLiveThreads, setWorkLiveThreads] = useState<WorkspaceWorkLiveThread[]>([])
   const [workMaxSubagents, setWorkMaxSubagents] = useState<number | null>(null)
   const [workIssueSlots, setWorkIssueSlots] = useState<number | null>(null)
+  const [workSystemdProbeOk, setWorkSystemdProbeOk] = useState<boolean | null>(null)
   const [workWorkerUnits, setWorkWorkerUnits] = useState<WorkspaceWorkerUnit[]>([])
   const [workHostStats, setWorkHostStats] = useState<WorkspaceHostStats | null>(null)
   const [workSubscription, setWorkSubscription] = useState<WorkspaceSubscription | null>(null)
@@ -1269,6 +1294,7 @@ export function WorkspaceDrawer({
   const [workGroupFilter, setWorkGroupFilter] = useState<string | null>(null)
   const [workAddOpen, setWorkAddOpen] = useState(false)
   const [workAddTitle, setWorkAddTitle] = useState("")
+  const [workAddResultLinks, setWorkAddResultLinks] = useState("")
   const [workAddRole, setWorkAddRole] = useState("")
   const [workAddScope, setWorkAddScope] = useState<"personal" | "agent" | "group">("agent")
   const [workAddType, setWorkAddType] = useState<"once" | "ongoing" | "recurring" | "undecided">("once")
@@ -1435,7 +1461,7 @@ export function WorkspaceDrawer({
         if (rev) personalRevisionRef.current = rev
         return body
       }),
-      fetchFn(`/api/portal/ledger?view=due&from=${from}&to=${to}`, { cache: "no-store" }).then((res) =>
+      fetchFn(`/api/portal/ledger?view=due&includeClosed=true&closedLimit=50&from=${from}&to=${to}`, { cache: "no-store" }).then((res) =>
         res.ok ? (res.json() as Promise<{ items?: WorkspaceWorkItem[]; roles?: string[] }>) : Promise.reject(new Error(`HTTP ${res.status}`)),
       ),
     ])
@@ -1515,7 +1541,7 @@ export function WorkspaceDrawer({
 
   const reloadWorkLedger = useCallback(async () => {
     try {
-      const res = await fetchFn("/api/portal/ledger", { cache: "no-store" })
+      const res = await fetchFn("/api/portal/ledger?includeClosed=true&closedLimit=50", { cache: "no-store" })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const json = (await res.json()) as Parameters<typeof parsePortalLedgerSnapshot>[0]
       const snap = parsePortalLedgerSnapshot(json)
@@ -1523,6 +1549,7 @@ export function WorkspaceDrawer({
       setWorkLiveThreads(snap.liveThreads)
       setWorkMaxSubagents(snap.maxSubagents)
       setWorkIssueSlots(snap.activeSubagents)
+      setWorkSystemdProbeOk(snap.systemdProbeOk)
       setWorkWorkerUnits(snap.workers)
       setWorkHostStats(snap.host)
       setWorkSubscription(snap.subscription)
@@ -1533,8 +1560,10 @@ export function WorkspaceDrawer({
         setWorkAddRole((prev) => prev || snap.roles[0] || "")
       }
       setWorkStatus("ready")
+      return true
     } catch {
       setWorkStatus("error")
+      return false
     }
   }, [fetchFn])
 
@@ -1544,7 +1573,7 @@ export function WorkspaceDrawer({
     let alive = true
     let settled = false
     setWorkStatus("loading")
-    fetchFn("/api/portal/ledger", { cache: "no-store" })
+    fetchFn("/api/portal/ledger?includeClosed=true&closedLimit=50", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((json: Parameters<typeof parsePortalLedgerSnapshot>[0]) => {
         settled = true
@@ -1554,6 +1583,7 @@ export function WorkspaceDrawer({
         setWorkLiveThreads(snap.liveThreads)
         setWorkMaxSubagents(snap.maxSubagents)
         setWorkIssueSlots(snap.activeSubagents)
+        setWorkSystemdProbeOk(snap.systemdProbeOk)
         setWorkWorkerUnits(snap.workers)
         setWorkHostStats(snap.host)
         setWorkSubscription(snap.subscription)
@@ -2647,7 +2677,7 @@ export function WorkspaceDrawer({
                           const dueIso = schedAddDate ? `${schedAddDate}T00:00:00.000Z` : null
                           const res = await fetchFn("/api/portal/ledger", {
                             method: "POST",
-                            headers: { "content-type": "application/json" },
+                            headers: { "content-type": "application/json", "Idempotency-Key": randomUUID() },
                             body: JSON.stringify({
                               role: targetRole,
                               title,
@@ -3029,6 +3059,7 @@ export function WorkspaceDrawer({
                 if (!res.ok) {
                   throw new Error(`HTTP ${res.status}`)
                 }
+                workStartedRef.current = false
                 await reloadWorkLedger()
                 scheduleLoadedMonthRef.current = null
                 setScheduleReloadTick((n) => n + 1)
@@ -3053,6 +3084,7 @@ export function WorkspaceDrawer({
                   maxSubagents={workMaxSubagents}
                   roles={workRoles}
                   issueSlotCount={workIssueSlots}
+                  systemdProbeOk={workSystemdProbeOk}
                   locale={locale}
                   open={workPanelOpen}
                   onToggle={toggleWorkPanel}
@@ -3152,12 +3184,14 @@ export function WorkspaceDrawer({
                       setWorkAdding(true)
                       setWorkAddError(null)
                       try {
+                        const resultLinks = workAddResultLinks.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
                         const res = await fetchFn("/api/portal/ledger", {
                           method: "POST",
-                          headers: { "content-type": "application/json" },
+                          headers: { "content-type": "application/json", "Idempotency-Key": randomUUID() },
                           body: JSON.stringify({
                             role: targetRole,
                             title,
+                            resultLinks,
                             scheduleScope: workAddScope,
                             scheduleType: workAddType,
                             ...(workAddType === "recurring"
@@ -3170,6 +3204,7 @@ export function WorkspaceDrawer({
                         if (!res.ok) throw new Error(`HTTP ${res.status}`)
                         setWorkAddTitle("")
                         setWorkAddOpen(false)
+                        workStartedRef.current = false
                         await reloadWorkLedger()
                         scheduleLoadedMonthRef.current = null
                         setScheduleReloadTick((n) => n + 1)
@@ -3185,6 +3220,14 @@ export function WorkspaceDrawer({
                       value={workAddTitle}
                       onChange={(e) => setWorkAddTitle(e.target.value)}
                       placeholder={locale === "en" ? "Work card title" : "작업 카드 제목"}
+                      className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+                    />
+                    <textarea
+                      aria-label={locale === "en" ? "Result links" : "결과 링크"}
+                      data-testid="workspace-work-add-result-links"
+                      value={workAddResultLinks}
+                      onChange={(e) => setWorkAddResultLinks(e.target.value)}
+                      placeholder={locale === "en" ? "Result links, one per line" : "결과 링크를 한 줄에 하나씩 입력"}
                       className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
                     />
                     <div className="grid grid-cols-3 gap-1.5">

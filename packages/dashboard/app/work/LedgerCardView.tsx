@@ -33,6 +33,8 @@ export function statusBadgeClass(status: LedgerStatus): string {
       return "border-violet-800/80 bg-violet-950/50 text-violet-300"
     case "open":
       return "border-blue-800/80 bg-blue-950/60 text-blue-300"
+    case "in_progress":
+      return "border-violet-800/80 bg-violet-950/60 text-violet-300"
     case "waiting_human":
       return "border-amber-800/80 bg-amber-950/60 text-amber-300"
     case "escalated_human":

@@ -2530,7 +2530,7 @@ export function MessengerView({
   )
 
   // @ 자동 완성 역할 목록은 서버 설정을 따른다(못 받으면 기본 목록).
-  const [, setRolesVersion] = useState(0)
+  const [rolesVersion, setRolesVersion] = useState(0)
   const [assistantRoleId, setAssistantRoleId] = useState<string | null>(null)
   // localStorage key: naia_pinned_assistant_dm (via PINNED_ASSISTANT_DM_STORAGE_KEY)
   const [pinnedAssistantId, setPinnedAssistantId] = useState<string | null>(() => {
@@ -2552,22 +2552,35 @@ export function MessengerView({
       return next
     })
   }, [])
-  useEffect(() => {
-    if (disableStream) return
-    let alive = true
-    fetchMessengerRoles(f)
+  const rolesRef = useRef(getMentionRoles())
+  const refreshRolesLastAtRef = useRef(0)
+  const refreshRolesInFlightRef = useRef(false)
+  const refreshRoles = useCallback(() => {
+    const now = Date.now()
+    if (refreshRolesInFlightRef.current || now - (refreshRolesLastAtRef.current ?? 0) < 5000) return
+    refreshRolesLastAtRef.current = now
+    refreshRolesInFlightRef.current = true
+    void fetchMessengerRoles(f)
       .then(({ roles, assistantRoleId: nextAssistantId }) => {
-        if (!alive) return
-        setMentionRoles(roles)
+        const normalizedRoles = setMentionRoles(roles)
+        rolesRef.current = normalizedRoles
         setAssistantRoleId(nextAssistantId)
         setRolesVersion((v) => v + 1)
       })
       .catch(() => undefined)
+      .finally(() => { refreshRolesInFlightRef.current = false })
+  }, [f])
+  useEffect(() => {
+    refreshRoles()
+    const onFocus = () => refreshRoles()
+    const onVisibility = () => { if (document.visibilityState === "visible") refreshRoles() }
+    window.addEventListener("focus", onFocus)
+    document.addEventListener("visibilitychange", onVisibility)
     return () => {
-      alive = false
+      window.removeEventListener("focus", onFocus)
+      document.removeEventListener("visibilitychange", onVisibility)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetchFn, disableStream])
+  }, [refreshRoles])
 
   // 처음 불러오기
   useEffect(() => {
@@ -2876,6 +2889,12 @@ export function MessengerView({
   const status = useMessengerStream(
     !disableStream,
     (type, data) => {
+      if (type === "message") {
+        const incoming = data as Message | null
+        if (incoming?.author_kind === "agent" && incoming.author_id && !rolesRef.current.some((role) => role.id === incoming.author_id)) {
+          refreshRoles()
+        }
+      }
       if (type === "message" || type === "approval") {
         void refreshDecisionsCount()
       }
@@ -3309,7 +3328,7 @@ export function MessengerView({
       }
     }
     return Array.from(byId.values())
-  }, [messages, channelMembers, groups])
+  }, [messages, channelMembers, groups, rolesVersion])
   const actionsRef = useRef({
     onReact: react,
     onReply: createReplySelectHandler(setReplyTarget, () => setComposerFocusSignal((n) => n + 1)),

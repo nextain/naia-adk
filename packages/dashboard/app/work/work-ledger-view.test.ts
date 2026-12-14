@@ -255,4 +255,12 @@ describe("work-ledger-view pure helpers", () => {
     assert.equal(summary.review_pending, 1)
     assert.equal(summary.todoCount, 3)
   })
+
+  it("treats in_progress as an active processing state", () => {
+    const active = { ...card({ id: "progress-1", status: "in_progress" }), workerName: "worker" }
+    assert.equal(isProcessingWorkerItem(active), true)
+    const cols = splitSummaryColumns([active], {})
+    assert.deepEqual(cols.processingItems.map((item) => item.id), ["progress-1"])
+    assert.equal(ledgerStatusLabel("in_progress", "en"), "In Progress")
+  })
 })

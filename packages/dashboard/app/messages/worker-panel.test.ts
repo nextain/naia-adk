@@ -161,6 +161,24 @@ describe("workspace drawer snapshot parsers (server JSON -> screen, L2)", () => 
     assert.deepEqual(snap.thresholds, { cpuPct: 80, ramPct: 85, diskPct: 90, subPct: null, staleAfterSec: 600 })
   })
 
+  it("preserves zero slots and systemd probe errors, and sanitizes worker links", () => {
+    const snap = parsePortalLedgerSnapshot({
+      ...serverJson(),
+      activeSubagents: 0,
+      systemdProbeOk: false,
+      workerUnits: [
+        { unit: "worker-one", role: "minho", title: "Task", stage: "impl", docUrl: "/docs?tab=developer&source=adk&path=guide.md", originUrl: "javascript:alert(1)" },
+        { unit: "reserved", role: "runtime-status", title: "runtime" },
+      ],
+    })
+    assert.equal(snap.activeSubagents, 0)
+    assert.equal(snap.systemdProbeOk, false)
+    assert.equal(snap.workers.length, 1)
+    assert.equal(snap.workers[0].stage, "impl")
+    assert.equal(snap.workers[0].docUrl, "/docs?tab=developer&source=adk&path=guide.md")
+    assert.equal(snap.workers[0].originUrl, null)
+  })
+
   it("drops invalid issue slots, hosts, and subscriptions", () => {
     assert.equal(parsePortalLedgerSnapshot({ ...serverJson(), activeSubagents: "x" }).activeSubagents, null)
     assert.equal(parsePortalLedgerSnapshot({ ...serverJson(), activeSubagents: -1 }).activeSubagents, null)

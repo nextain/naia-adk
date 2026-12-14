@@ -799,10 +799,11 @@ async function readWorkWaitItems(root: string): Promise<{ pending: DecisionItem[
   const pending: DecisionItem[] = []
   const history: DecisionItem[] = []
   try {
-    const res = await queryPortalWorkLedger(root, {})
+    const res = await queryPortalWorkLedger(root, { query: { includeClosed: "true" }, includePrivateHumanActionDetails: true })
     for (const item of res.items ?? []) {
       if (!isHumanConfirmEligiblePortalItem(item)) continue
       const links = Array.isArray(item.resultLinks) ? item.resultLinks : []
+      const privateDetails = res.privateDecisionDetails?.[`${item.role}:${item.id}`]
       const docLink = links.find(
         (l) =>
           l.kind === "doc" &&
@@ -830,7 +831,17 @@ async function readWorkWaitItems(root: string): Promise<{ pending: DecisionItem[
         kind: "work",
         status: "pending",
         title: oneLine(item.title, 160) || item.id,
-        detail: oneLine(item.humanAction?.trim() ? item.humanAction : item.note?.trim() ? item.note : item.quote ?? "", 240) || null,
+        // The portal projection deliberately removes private ledger free text.
+        // Decisions are a separately permissioned human-confirmation surface,
+        // so read its detail from the trusted local ledger item.
+        detail: oneLine(
+          privateDetails?.humanAction?.trim()
+            ? privateDetails.humanAction
+            : privateDetails?.note?.trim()
+              ? privateDetails.note
+              : privateDetails?.quote ?? links.find((link) => link.kind === "unlinked")?.label ?? "",
+          240,
+        ) || null,
         source,
         path: docPath,
         url,

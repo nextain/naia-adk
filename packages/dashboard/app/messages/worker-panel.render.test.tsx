@@ -78,6 +78,22 @@ describe("worker panel render contract", () => {
     assert.match(html, /bg-amber-400/)
   })
 
+  it("renders staged worker links only for sanitized portal paths and distinguishes probe failure from zero workers", () => {
+    const html = renderToStaticMarkup(
+      <WorkerPanel
+        workers={[{ unit: "unit-a", role: "role-a", description: "worker", startedAt: null, cpuPct: null, memMb: null, title: "Implement endpoint", stage: "impl", docUrl: "/docs?tab=developer&source=adk&path=guide.md", originUrl: "https://invalid.example/raw" }, { unit: "unit-reserved", role: "runtime-status", description: "snapshot", startedAt: null, cpuPct: null, memMb: null }] }
+        host={null} subscription={null} thresholds={thresholds} maxSubagents={12} roles={["role-a", "runtime-status"]}
+        issueSlotCount={0} systemdProbeOk={false} locale="en" open={true} onToggle={() => {}}
+      />,
+    )
+    assert.match(html, /\[impl\] Implement endpoint/)
+    assert.match(html, /href=\"\/docs\?tab=developer&amp;source=adk&amp;path=guide.md\"/)
+    assert.doesNotMatch(html, /invalid\.example|unit-reserved|workspace-worker-panel-role-runtime-status/)
+    assert.match(html, /workspace-systemd-probe-error/)
+    assert.match(html, /Issue slots 0 \/ 12/)
+    assert.doesNotMatch(html, /No running workers/)
+  })
+
   it("renders missing host and subscription without crashing (mobile-safe truncate classes kept)", () => {
     const html = renderToStaticMarkup(
       <WorkerPanel
@@ -98,6 +114,32 @@ describe("worker panel render contract", () => {
     assert.match(html, /Issue slots –/)
     assert.match(html, /truncate/)
     assert.doesNotMatch(html, /workspace-worker-panel-stale/)
+  })
+
+  it("displays probe failures distinctly from an idle zero issue-slot count", () => {
+    const html = renderToStaticMarkup(
+      <WorkerPanel workers={[]} host={null} subscription={null} thresholds={null} maxSubagents={null} roles={["minho"]} issueSlotCount={0} systemdProbeOk={false} locale="en" open={true} onToggle={() => {}} />,
+    )
+    assert.match(html, /Issue slots 0/)
+    assert.match(html, /workspace-systemd-probe-error/)
+    assert.doesNotMatch(html, /No running workers\./)
+  })
+
+  it("renders staged worker links only for sanitized portal paths and hides reserved role cards", () => {
+    const html = renderToStaticMarkup(
+      <WorkerPanel
+        workers={[
+          { unit: "unit-a", role: "role-a", description: "worker", startedAt: null, cpuPct: null, memMb: null, title: "Implement endpoint", stage: "impl", docUrl: "/docs?tab=developer&source=adk&path=guide.md", originUrl: "https://invalid.example/raw" },
+          { unit: "unit-reserved", role: "runtime-status", description: "snapshot", startedAt: null, cpuPct: null, memMb: null },
+        ]}
+        host={null} subscription={null} thresholds={thresholds} maxSubagents={12} roles={["role-a", "runtime-status"]}
+        issueSlotCount={0} systemdProbeOk={true} locale="en" open={true} onToggle={() => {}}
+      />,
+    )
+    assert.match(html, /\[impl\] Implement endpoint/)
+    assert.match(html, /href="\/docs\?tab=developer&amp;source=adk&amp;path=guide.md"/)
+    assert.doesNotMatch(html, /invalid\.example|unit-reserved|workspace-worker-panel-role-runtime-status/)
+    assert.match(html, /Issue slots 0 \/ 12/)
   })
 
   it("shows the real issue slots and a stale line when the host snapshot is old", () => {

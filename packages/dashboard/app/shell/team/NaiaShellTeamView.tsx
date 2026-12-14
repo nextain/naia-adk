@@ -231,6 +231,13 @@ export function NaiaShellTeamView({
               ))}
             </select>
           )}
+          <a
+            href="/settings/external-agents"
+            data-testid="team-external-agents-link"
+            className="shrink-0 px-3 py-1.5 rounded-md text-xs font-medium bg-neutral-800 text-neutral-100 hover:bg-neutral-700 transition-colors whitespace-nowrap"
+          >
+            {locale === "en" ? "External agents" : "외부 에이전트 연결"}
+          </a>
         </div>
         <button
           type="button"

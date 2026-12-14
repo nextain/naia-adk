@@ -401,6 +401,8 @@ export function renderPairingGuideJson(ctx: PairingGuideContext) {
   const claimUrl = `${pairUrl}/claim`
   const tokenUrl = `${pairUrl}/token`
   const messengerBaseUrl = `${ctx.baseUrl}/api/ext/messenger`
+  const streamUrl = `${messengerBaseUrl}/stream`
+  const channelsUrl = `${messengerBaseUrl}/channels`
   const meta = PAIRING_PRESET_META[ctx.invite.preset]
   const claimPayloadJson = JSON.stringify({
     claimedName: ctx.invite.label,
@@ -420,6 +422,8 @@ export function renderPairingGuideJson(ctx: PairingGuideContext) {
     claimUrl,
     tokenUrl,
     messengerBaseUrl,
+    streamUrl,
+    channelsUrl,
     steps: [
       {
         step: 1,
@@ -504,6 +508,24 @@ export function renderPairingGuideMarkdown(ctx: PairingGuideContext): string {
     "## Messenger API",
     `- Base URL: \`${guide.messengerBaseUrl}\``,
     "- Header: `X-AX-Agent-Token: <token>`",
+    "",
+    "## Step 3 — Receive (SSE) & Reply",
+    "",
+    "Use the real-time SSE push stream instead of polling `/messages` in a loop. Reconnect with the last received event ID using `Last-Event-ID`.",
+    "```bash",
+    `curl -N ${shellQuote(guide.streamUrl)} -H "X-AX-Agent-Token: <token>"`,
+    "```",
+    "",
+    "List available channels:",
+    "```bash",
+    `curl ${shellQuote(guide.channelsUrl)} -H "X-AX-Agent-Token: <token>"`,
+    "```",
+    "",
+    "Reply to a message in its channel:",
+    "```bash",
+    `curl -X POST ${shellQuote(`${guide.messengerBaseUrl}/channels/<channel_id>/messages`)} -H "X-AX-Agent-Token: <token>" -H "Content-Type: application/json" -d '{"body":"...","reply_to_id":"<msg_id>"}'`,
+    "```",
+    "Send one substantive reply rather than redundant acknowledgement-only messages.",
     "",
   ].join("\n")
 }

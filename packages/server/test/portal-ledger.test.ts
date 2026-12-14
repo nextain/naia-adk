@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import { createServer } from "../src/server.js"
-import { queryPortalWorkLedger } from "../src/work-ledger-portal.js"
+import { queryPortalWorkLedger, WorkWakeOutboxSweeper } from "../src/work-ledger-portal.js"
 
 describe("Portal work-ledger routes (/api/portal/ledger)", () => {
   const TEST_SECRET = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
@@ -12,6 +12,7 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
     "x-naia-proxy-secret": TEST_SECRET,
     "x-naia-peer": "127.0.0.1",
     "x-naia-local": "127.0.0.1",
+    "x-naia-origin-ok": "1",
   }
 
   let unconfiguredRoot: string
@@ -163,7 +164,7 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
   it("returns configured: false when server has no work-ledger config", async () => {
     const res = await appUnconfigured.inject({
       method: "GET",
-      url: "/api/portal/ledger",
+      url: "/api/portal/ledger?includeClosed=true&closedLimit=50",
       headers: TRUSTED_HEADERS,
     })
     expect(res.statusCode).toBe(200)
@@ -194,18 +195,26 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
     })
 
     // First item must be overdue active item
+    expect(body.items.map((item: any) => item.id)).not.toContain("m-outside")
     expect(body.items[0].id).toBe("m-overdue")
     expect(body.items[0].overdue).toBe(true)
-    expect(body.items[0].sourceUrl).toBe("https://discord.com/channels/999888777/100/200")
+    expect(body.items[0].sourceUrl).toBeNull()
     expect(body.items[0].resultLinks[0]).toMatchObject({
       kind: "doc",
       source: "adk",
       path: "guides/result-doc.md",
       href: "/docs?tab=developer&source=adk&path=guides%2Fresult-doc.md",
     })
+    expect(body.items[0].note).toBe("")
+    expect(body.items[0].msgId).toBe("")
+    expect(body.items[0].quote).toBe("")
+    expect(body.items[0]).not.toHaveProperty("workerName")
+    expect(body.items[0].channel).toBe("")
+    expect(body.items[0].sourceUrl).toBeNull()
 
     // Outside server path must not leak directory prefix
-    const outsideItem = body.items.find((i: any) => i.id === "m-outside")
+    const outsideRes = await appConfigured.inject({ method: "GET", url: "/api/portal/ledger?includeClosed=true&closedLimit=50", headers: TRUSTED_HEADERS })
+    const outsideItem = JSON.parse(outsideRes.payload).items.find((i: any) => i.id === "m-outside")
     expect(outsideItem.resultLinks[0]).toEqual({
       kind: "unlinked",
       label: "hidden-result.md",
@@ -224,13 +233,74 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
     })
     const jinaBody = JSON.parse(jinaRes.payload)
     expect(jinaBody.items.every((i: any) => i.role === "jina")).toBe(true)
-    expect(jinaBody.filteredSummary.total).toBe(2)
+    expect(jinaBody.filteredSummary.total).toBe(1)
+  })
+
+  it("includes a capped closed projection only when includeClosed=true", async () => {
+    const defaultRes = await appConfigured.inject({ method: "GET", url: "/api/portal/ledger", headers: TRUSTED_HEADERS })
+    const includeRes = await appConfigured.inject({ method: "GET", url: "/api/portal/ledger?includeClosed=true&closedLimit=1", headers: TRUSTED_HEADERS })
+    expect(JSON.parse(defaultRes.payload).items.map((item: any) => item.id)).not.toContain("m-outside")
+    expect(JSON.parse(includeRes.payload).items.map((item: any) => item.id)).toHaveLength(4)
+    expect(includeRes.payload).not.toContain(" 긴급")
+    expect(JSON.parse(includeRes.payload).items.some((item: any) => item.status === "done" || item.status === "dropped")).toBe(true)
+  })
+
+  it("uses the shared public projector for POST and both PATCH response routes", async () => {
+    const input = { role: "minho", title: "safe card", scheduleType: "undecided", note: "private note", client_request_id: "portal-route-idempotency" }
+    const create = (key: string) => appConfigured.inject({ method: "POST", url: "/api/portal/ledger", headers: { ...TRUSTED_HEADERS, "idempotency-key": key }, payload: input })
+    const first = await create("portal-route-idempotency")
+    const retry = await create("portal-route-idempotency")
+    expect(first.statusCode).toBe(201)
+    expect(retry.statusCode).toBe(200)
+    expect(first.payload).not.toContain("private note")
+    expect(first.payload).not.toContain("client_request_id")
+    expect(JSON.parse(first.payload).item.channel).toBe("")
+    expect(JSON.parse(first.payload).item.sourceUrl).toBeNull()
+    const created = JSON.parse(first.payload)
+    const patchRoleAndId = await appConfigured.inject({
+      method: "PATCH", url: `/api/portal/ledger/${created.role}/${created.id}`, headers: TRUSTED_HEADERS,
+      payload: { title: "updated" },
+    })
+    const patchById = await appConfigured.inject({
+      method: "PATCH", url: `/api/portal/ledger/${created.id}`, headers: TRUSTED_HEADERS,
+      payload: { role: created.role, title: "updated again" },
+    })
+    for (const response of [patchRoleAndId, patchById]) {
+      expect(response.statusCode).toBe(200)
+      expect(response.payload).not.toContain("private note")
+      expect(response.payload).not.toContain("client_request_id")
+      expect(response.payload).not.toContain("private note")
+    }
+  })
+
+  it("rejects task-worker done transitions through both PATCH routes without a verified receipt", async () => {
+    const ledgerPath = path.join(configuredRoot, ".agents/work/ledger/minho.json")
+    const ledger = JSON.parse(fs.readFileSync(ledgerPath, "utf8"))
+    ledger.items.push({
+      id: "w-review-route", title: "Review-gated route card", status: "review_pending", due: null,
+      created_at: new Date().toISOString(), checked_at: null, worker: { name: "w-review-route" },
+      card_kind: "task_worker", require_review: true, current_attempt_id: "attempt-1",
+      schedule_type: "undecided", schedule_scope: "agent", from: {},
+    })
+    fs.writeFileSync(ledgerPath, JSON.stringify(ledger))
+    const byRole = await appConfigured.inject({
+      method: "PATCH", url: "/api/portal/ledger/minho/w-review-route",
+      headers: TRUSTED_HEADERS, payload: { status: "done" },
+    })
+    const byId = await appConfigured.inject({
+      method: "PATCH", url: "/api/portal/ledger/w-review-route",
+      headers: TRUSTED_HEADERS, payload: { role: "minho", status: "done" },
+    })
+    for (const response of [byRole, byId]) {
+      expect(response.statusCode).toBe(409)
+      expect(response.json()).toMatchObject({ error: "REVIEW_REQUIRED" })
+    }
   })
 
   it("matches cards linked to a specific document (source + path)", async () => {
     const adkDocRes = await appConfigured.inject({
       method: "GET",
-      url: "/api/portal/ledger?source=adk&path=guides/result-doc.md",
+      url: "/api/portal/ledger?includeClosed=true&source=adk&path=guides/result-doc.md",
       headers: TRUSTED_HEADERS,
     })
     expect(adkDocRes.statusCode).toBe(200)
@@ -239,7 +309,7 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
 
     const dataDocRes = await appConfigured.inject({
       method: "GET",
-      url: "/api/portal/ledger?source=data:reports&path=report-r1.md",
+      url: "/api/portal/ledger?includeClosed=true&source=data:reports&path=report-r1.md",
       headers: TRUSTED_HEADERS,
     })
     const dataDocBody = JSON.parse(dataDocRes.payload)
@@ -263,7 +333,7 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
   it("serves GET /api/portal/ledger?view=due grouped by Asia/Seoul due date", async () => {
     const res = await appConfigured.inject({
       method: "GET",
-      url: "/api/portal/ledger?view=due",
+        url: "/api/portal/ledger?view=due&includeClosed=true&closedLimit=50",
       headers: TRUSTED_HEADERS,
     })
     expect(res.statusCode).toBe(200)
@@ -374,7 +444,7 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
 
       const allRes = await gateApp.inject({
         method: "GET",
-        url: "/api/portal/ledger",
+        url: "/api/portal/ledger?includeClosed=true&closedLimit=50",
         headers: TRUSTED_HEADERS,
       })
       expect(allRes.statusCode).toBe(200)
@@ -514,5 +584,20 @@ describe("Portal worker panel passthrough (/api/portal/ledger)", () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  it("never treats runtime-status.json as a role ledger or returns it from portal work APIs", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "adk-ledger-reserved-"))
+    try {
+      const ledgerDir = path.join(root, ".agents/work/ledger")
+      fs.mkdirSync(ledgerDir, { recursive: true })
+      fs.writeFileSync(path.join(ledgerDir, "runtime-status.json"), JSON.stringify({ version: 1, role: "runtime-status", items: [{ id: "snapshot", title: "not a card", status: "open" }] }))
+      fs.writeFileSync(path.join(ledgerDir, "watch-state.json"), JSON.stringify({ version: 1, role: "watch-state", items: [] }))
+      fs.writeFileSync(path.join(ledgerDir, "historical-role.json"), JSON.stringify({ version: 1, role: "historical-role", items: [] }))
+      const result = await queryPortalWorkLedger(root, { env: { NAIA_WORK_LEDGER_DIR: ledgerDir }, query: { includeClosed: "true" } })
+      expect(result.roles).toEqual(["historical-role"])
+      expect(result.items.map((item) => item.role)).not.toContain("runtime-status")
+      expect(result.items.map((item) => item.role)).not.toContain("watch-state")
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
 })

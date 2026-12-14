@@ -3,6 +3,9 @@
 import React from "react"
 import { ChevronDown, ChevronRight, Cpu } from "lucide-react"
 
+const RESERVED_LEDGER_STEMS = new Set(["runtime-status", "watch-state"])
+const isReservedLedgerStem = (stem: string) => RESERVED_LEDGER_STEMS.has(stem)
+
 export interface WorkspaceWorkerUnit {
   unit: string
   role: string
@@ -10,6 +13,18 @@ export interface WorkspaceWorkerUnit {
   startedAt: string | null
   cpuPct: number | null
   memMb: number | null
+  title?: string | null
+  stage?: string | null
+  docUrl?: string | null
+  originUrl?: string | null
+}
+
+function safeWorkerPortalUrl(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null
+  const href = value.trim()
+  if (/^\/docs\?(?:[^\s#]*)$/i.test(href)) return href
+  if (/^\/d\/[a-z0-9_-]+\/[a-z0-9_./%~-]+$/i.test(href) && !href.split("/").includes("..")) return href
+  return null
 }
 
 export interface WorkspaceHostStats {
@@ -97,6 +112,7 @@ export interface WorkerRoleGroup {
 export function groupWorkersByRole(workers: WorkspaceWorkerUnit[], roles: string[]): WorkerRoleGroup[] {
   const byRole = new Map<string, WorkspaceWorkerUnit[]>()
   for (const w of workers) {
+    if (isReservedLedgerStem(w.role)) continue
     const list = byRole.get(w.role)
     if (list) list.push(w)
     else byRole.set(w.role, [w])
@@ -188,6 +204,7 @@ export interface WorkerPanelProps {
   maxSubagents: number | null
   roles: string[]
   issueSlotCount: number | null
+  systemdProbeOk?: boolean | null
   locale?: "ko" | "en"
   open: boolean
   onToggle: () => void
@@ -205,7 +222,8 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
     (p): p is number => p !== null && Number.isFinite(p),
   )
   const maxSubPct = subPcts.length > 0 ? Math.max(...subPcts) : null
-  const groups = groupWorkersByRole(props.workers, props.roles)
+  const safeWorkers = props.workers.filter((worker) => !isReservedLedgerStem(worker.role))
+  const groups = groupWorkersByRole(safeWorkers, props.roles.filter((role) => !isReservedLedgerStem(role)))
   const title = locale === "en" ? "AI Live Concurrent Threads" : "실시간 AI 동시작업 쓰레드"
 
   return (
@@ -231,13 +249,13 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
           data-testid="workspace-work-live-threads-count"
           className="shrink-0 rounded-full bg-violet-900/70 px-2 py-0.5 text-[10px] font-semibold text-violet-100"
         >
-          {props.workers.length}
+          {safeWorkers.length}
           {props.maxSubagents ? ` / ${props.maxSubagents}` : ""}
         </span>
       </button>
       <p data-testid="workspace-worker-panel-summary" className="truncate text-[11px] text-neutral-300">
         {summarizeWorkerPanel({
-          workerCount: props.workers.length,
+          workerCount: safeWorkers.length,
           maxSubagents: props.maxSubagents,
           cpuPct,
           ramPct,
@@ -249,6 +267,11 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
       {staleLabel ? (
         <p data-testid="workspace-worker-panel-stale" className="truncate text-[10px] text-amber-300">
           {staleLabel}
+        </p>
+      ) : null}
+      {props.systemdProbeOk === false ? (
+        <p data-testid="workspace-systemd-probe-error" className="text-[10px] text-amber-300">
+          {locale === "en" ? "System service probe failed." : "systemd 상태 확인에 실패했습니다."}
         </p>
       ) : null}
       {props.open ? (
@@ -303,7 +326,7 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
                     {locale === "en" ? `${g.units.length} running` : `가동 ${g.units.length}`}
                   </span>
                 </div>
-                {g.units.length === 0 ? (
+                {g.units.length === 0 && props.systemdProbeOk !== false ? (
                   <p className="mt-0.5 text-[11px] text-neutral-400">
                     {locale === "en" ? "No running workers." : "도는 일꾼 없음"}
                   </p>
@@ -314,9 +337,13 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
                       return (
                         <li key={u.unit} className="min-w-0 rounded bg-black/20 px-1.5 py-1">
                           <div className="truncate text-[11px] font-medium text-violet-100" title={u.unit}>{u.unit}</div>
-                          {u.description && u.description !== u.unit ? (
-                            <div className="truncate text-[10px] text-neutral-400" title={u.description}>{u.description}</div>
+                          {u.title || u.description ? (
+                            <div className="truncate text-[10px] text-neutral-400" title={u.title || u.description || u.unit}>
+                              {u.stage ? `[${u.stage}] ` : ""}{u.title || u.description}
+                            </div>
                           ) : null}
+                          {safeWorkerPortalUrl(u.docUrl) ? <a href={safeWorkerPortalUrl(u.docUrl)!} className="text-[10px] text-blue-300 hover:underline" target="_blank" rel="noreferrer">{locale === "en" ? "Document" : "문서"}</a> : null}
+                          {safeWorkerPortalUrl(u.originUrl) ? <a href={safeWorkerPortalUrl(u.originUrl)!} className="ml-2 text-[10px] text-blue-300 hover:underline" target="_blank" rel="noreferrer">{locale === "en" ? "Origin" : "원문"}</a> : null}
                           <div className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-neutral-300">
                             {elapsed ? <span>{locale === "en" ? `up ${elapsed}` : `경과 ${elapsed}`}</span> : null}
                             {u.cpuPct !== null ? <span>CPU {formatPct(u.cpuPct, 1)}</span> : null}
@@ -335,6 +362,11 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
               ? `Issue slots ${props.issueSlotCount ?? "–"}${props.maxSubagents ? ` / ${props.maxSubagents}` : ""}`
               : `이슈 칸 ${props.issueSlotCount ?? "–"}${props.maxSubagents ? ` / ${props.maxSubagents}` : ""}`}
           </p>
+          {props.systemdProbeOk === false ? (
+            <p data-testid="workspace-systemd-probe-error" className="text-[10px] text-amber-300">
+              {locale === "en" ? "System service probe failed." : "systemd 상태 확인에 실패했습니다."}
+            </p>
+          ) : null}
         </div>
       ) : null}
     </div>

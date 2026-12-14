@@ -21,7 +21,7 @@ function WorkPageContent() {
     setStatus("loading")
     try {
       const [ledgerRes, portalRes] = await Promise.all([
-        fetch("/api/portal/ledger", { cache: "no-store" }),
+        fetch("/api/portal/ledger?includeClosed=true&closedLimit=50", { cache: "no-store" }),
         fetch("/api/portal", { cache: "no-store" }).catch(() => null),
       ])
       if (!ledgerRes.ok) {

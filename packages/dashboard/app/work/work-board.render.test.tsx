@@ -219,6 +219,17 @@ describe("WorkBoard render", () => {
     assert.ok(html.includes('href="/docs?tab=developer&amp;source=adk&amp;path=guides%2Fresult.md"'))
   })
 
+  it("renders live threads and unrelated in_progress ledger cards side by side", () => {
+    const ledger: LedgerPayload = {
+      ...sampleLedger,
+      liveThreads: [{ id: "thread-b", role: "jina", parentId: null, parentTitle: "Thread B", workerName: "worker-b", startedAt: null, source: "worker_row" }],
+      items: [{ ...sampleLedger.items[0], id: "card-a", role: "naia", title: "Ledger A", status: "in_progress", workerName: null }],
+    }
+    const html = renderToStaticMarkup(<WorkBoard status="ready" ledger={ledger} hasBoard={true} />)
+    assert.ok(html.includes("work-live-thread-thread-b"))
+    assert.ok(html.includes("ledger-card-card-a"))
+  })
+
   it("shows an empty processing notice and filters the detail tab by processing", () => {
     const html = renderToStaticMarkup(
       <WorkBoard status="ready" ledger={sampleLedger} hasBoard={true} />,
