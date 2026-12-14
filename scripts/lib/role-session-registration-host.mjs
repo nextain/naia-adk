@@ -129,29 +129,36 @@ export function registrationHost({procRoot='/proc',run=(bin,args,options)=>execF
     async discoverNative(profile,{sessionsRoot,sinceMs}={}){
       if(typeof sessionsRoot!=='string'||!path.isAbsolute(sessionsRoot))throw failure('registration_policy_invalid');
       const root=await fs.realpath(sessionsRoot);
-      const names=await fs.readdir(root);
       const out=[];
-      for(const name of names){
-        const match=ROLLOUT_RE.exec(name);
-        if(!match||!uuid(match[2]))continue;
-        const file=path.join(root,name);
-        let stat;
-        try{stat=await fs.stat(file);}catch{continue;}
-        if(!stat.isFile())continue;
-        const created=stat.birthtimeMs||stat.ctimeMs||stat.mtimeMs;
-        if(Number.isFinite(sinceMs)&&created+1000<sinceMs)continue;
-        let handle;
-        try{
-          handle=await fs.open(file,constants.O_RDONLY|constants.O_NOFOLLOW);
-          const head=Buffer.alloc(Math.min(64*1024,stat.size)),read=await handle.read(head,0,head.length,0),end=head.indexOf(10);
-          if(end<0||end>=read.bytesRead)continue;
-          let header;
-          try{header=JSON.parse(head.subarray(0,end).toString());}catch{continue;}
-          if(header.type!=='session_meta'||header.payload?.id!==match[2]||header.payload?.cwd!==profile.session.cwd)continue;
-          out.push({id:match[2],path:file,cwd:header.payload.cwd,file_id:fileId(stat)});
-        }catch{/* unreadable candidate */}
-        finally{await handle?.close();}
-      }
+      const walk=async(directory,depth)=>{
+        if(depth>4)return;
+        const names=await fs.readdir(directory,{withFileTypes:true}).catch(error=>{if(['ENOENT','EACCES','EPERM'].includes(error.code))return [];throw error;});
+        for(const entry of names){
+          if(entry.isSymbolicLink())continue;
+          const file=path.join(directory,entry.name);
+          if(entry.isDirectory()){if(depth<4)await walk(file,depth+1);continue;}
+          if(!entry.isFile())continue;
+          const match=ROLLOUT_RE.exec(entry.name);
+          if(!match||!uuid(match[2]))continue;
+          let stat,real;
+          try{[stat,real]=await Promise.all([fs.stat(file),fs.realpath(file)]);}catch{continue;}
+          if(!stat.isFile()||!(real===root||real.startsWith(root+path.sep)))continue;
+          const created=stat.birthtimeMs||stat.ctimeMs||stat.mtimeMs;
+          if(Number.isFinite(sinceMs)&&created+1000<sinceMs)continue;
+          let handle;
+          try{
+            handle=await fs.open(file,constants.O_RDONLY|constants.O_NOFOLLOW);
+            const head=Buffer.alloc(Math.min(64*1024,stat.size)),read=await handle.read(head,0,head.length,0),end=head.indexOf(10);
+            if(end<0||end>=read.bytesRead)continue;
+            let header;
+            try{header=JSON.parse(head.subarray(0,end).toString());}catch{continue;}
+            if(header.type!=='session_meta'||header.payload?.id!==match[2]||header.payload?.cwd!==profile.session.cwd)continue;
+            out.push({id:match[2],path:file,cwd:header.payload.cwd,file_id:fileId(stat)});
+          }catch{/* unreadable candidate */}
+          finally{await handle?.close();}
+        }
+      };
+      await walk(root,0);
       return out;
     },
     endpoint:endpointInfo,
@@ -174,7 +181,9 @@ async function checkDynamicLease(role,profile,result) {
   if(profile.registration?.allow_new_thread!==true)return result;
   const lease=result?.lease;
   if(result?.code!==0||!uuid(lease?.native?.id)||typeof lease?.native?.path!=='string'||
-      lease.native.cwd!==profile.session.cwd||lease?.uid!==profile.registration.uid)
+      lease.native.cwd!==profile.session.cwd||lease?.uid!==profile.registration.uid||
+      result.session?.thread_id!==lease.native.id||result.session?.native_path!==lease.native.path||
+      result.session?.cwd!==profile.session.cwd)
     return {code:75,reason:'registration_resolver_mismatch'};
   try{
     const sessionsRoot=profile.registration.sessions_root;

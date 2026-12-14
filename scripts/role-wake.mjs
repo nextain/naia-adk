@@ -50,13 +50,13 @@ export function isFailWakeAcked(roleId, failKey, env = process.env) {
 // The card a work wake belongs to: matched by `wake_pending.event_key` or a
 // recorded `wake_receipts[event_key]`. Unknown events count as terminal (the
 // shared `isWorkEventTerminal(null, ...)` rule archives them).
-export function findWorkWakeCard(registry, role, eventKey) {
+export function findWorkWakeCard(registry, role, eventKey, env = process.env) {
   let file = null;
   try {
     if (role.ledger) file = role.ledger;
     else {
       const config = readJson(resolveConfigPath(registry.root));
-      if (config.roles?.some((entry) => entry.role === role.id)) file = ledgerPath(registry.root, role.id);
+      if (config.roles?.some((entry) => entry.role === role.id)) file = ledgerPath(registry.root, role.id, env);
     }
     if (!file) return null;
     const { items } = readLedgerFileSync(file, role.id);
@@ -66,10 +66,10 @@ export function findWorkWakeCard(registry, role, eventKey) {
   }
 }
 
-export function isWorkWakeTerminal(registry, role, entry, now = Date.now()) {
+export function isWorkWakeTerminal(registry, role, entry, now = Date.now(), env = process.env) {
   const eventKey = workEventKeyOf(entry.name);
   if (!eventKey) return true;
-  return scriptIsWorkEventTerminal(findWorkWakeCard(registry, role, eventKey), eventKey, now);
+  return scriptIsWorkEventTerminal(findWorkWakeCard(registry, role, eventKey, env), eventKey, now);
 }
 
 // The wait shell counts as idle when its script is the live reader under the
@@ -468,12 +468,12 @@ function wakeSource(body, roleId) {
   return { channel, msgId };
 }
 
-function workLedgerFile(registry, role) {
+function workLedgerFile(registry, role, env = process.env) {
   if (role.ledger) return role.ledger;
   let config;
   try { config = readJson(resolveConfigPath(registry.root)); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
-  if (config.roles?.some(entry => entry.role === role.id)) return ledgerPath(registry.root, role.id);
+  if (config.roles?.some(entry => entry.role === role.id)) return ledgerPath(registry.root, role.id, env);
   return null;
 }
 
@@ -673,7 +673,7 @@ export function batchHandovers(handovers, deps, maxChars = MERGE_MAX_CHARS, skip
   return handovers;
 }
 
-function deliverRole(registry, role, deps, now, at) {
+function deliverRole(registry, role, deps, now, at, env) {
   const { entries, errors, unreadable } = boxEntries(role, deps);
   const append = (keys, status, messageId, submission, extra = {}) => {
     if (!keys.length) return;
@@ -834,7 +834,18 @@ function deliverRole(registry, role, deps, now, at) {
           ...(!role.verifySubmission && { error: [...errors, `Restore verify_submission to reconcile the pending input for ${role.id}`].join('; ') }) };
       }
     } else if (evidence.status === 'accepted') {
-      if (acceptSubmission(pendingSubmission, evidence, Boolean(confirmed))) recovered = 1;
+      const pendingEntry = pendingSubmission.keys
+        .map(key => entries.find(entry => entry.key === key))
+        .find(entry => entry && ((isWorkWakeName(entry.name) && !isWorkWakeTerminal(registry, role, entry, now, env)) ||
+          (isFailWakeName(entry.name) && !isFailWakeAcked(role.id, failWakeKeyOf(entry.name)))));
+      if (pendingEntry) {
+        const entry = pendingEntry;
+        const count = (before[entry.key]?.count ?? 0) + 1;
+        before[entry.key] = { count, first: before[entry.key]?.first ?? at, last: at,
+          next: now + Math.min(WORK_WAKE_DEADLETTER_CAP_MS / 1000, WORK_WAKE_COOLDOWN_MS / 1000 * 2 ** Math.min(count - 1, 20)) * 1000,
+          retry_seq: count };
+        atomic(failureFile(registry, role), JSON.stringify(before));
+      } else if (acceptSubmission(pendingSubmission, evidence, Boolean(confirmed))) recovered = 1;
     } else fs.unlinkSync(submissionFile);
   }
   closeCopies();
@@ -847,7 +858,7 @@ function deliverRole(registry, role, deps, now, at) {
     let extra = null;
     if (isWorkWakeName(entry.name)) {
       let terminal = false;
-      try { terminal = isWorkWakeTerminal(registry, role, entry, now); } catch { terminal = false; }
+      try { terminal = isWorkWakeTerminal(registry, role, entry, now, env); } catch { terminal = false; }
       if (!terminal) continue;
       extra = { work_event: workEventKeyOf(entry.name) };
     } else if (isFailWakeName(entry.name)) {
@@ -1075,6 +1086,15 @@ function deliverRole(registry, role, deps, now, at) {
         }
         continue;
       }
+      if (singleWork && !isWorkWakeTerminal(registry, role, handover.members[0], now, env)) {
+        const key = handover.members[0].key;
+        const count = (failures[key]?.count ?? 0) + 1;
+        failures[key] = { count, first: failures[key]?.first ?? at, last: at,
+          next: now + Math.min(WORK_WAKE_DEADLETTER_CAP_MS / 1000, WORK_WAKE_COOLDOWN_MS / 1000 * 2 ** Math.min(count - 1, 20)) * 1000,
+          retry_seq: count };
+        if (submission) { try { fs.unlinkSync(submissionFile); } catch { /* already gone */ } }
+        continue;
+      }
       if (submission) acceptSubmission(submission, evidence);
       else acknowledge(keys, handover.messageId);
       markMessages(handover.messageIds);
@@ -1109,7 +1129,7 @@ function deliverRole(registry, role, deps, now, at) {
 // Hands each new wake file to the instance delivery command, in arrival order.
 // First inspection records historical paths and queues unacknowledged card events.
 // A failed file stays available for retry alongside other files and roles.
-export function deliver(registry, deps = defaultDeps(), { only = null } = {}) {
+export function deliver(registry, deps = defaultDeps(), { only = null, env = process.env } = {}) {
   if (!registry.delivery) fail('delivery is not configured');
   const release = acquireLock(registry);
   if (!release) return { skipped: 'locked' };
@@ -1122,7 +1142,7 @@ export function deliver(registry, deps = defaultDeps(), { only = null } = {}) {
       // A paused role never delivers: even a pre-existing backlog must not hit a
       // dead pane, record retry failures, or block heartbeat.ok_at (H4).
       if (role.status === 'paused') { summary[role.id] = { skipped: 'paused', delivered: 0, failed: 0, pending: 0 }; continue; }
-      try { summary[role.id] = deliverRole(registry, role, deps, now, at); } catch (error) { summary[role.id] = { delivered: 0, failed: 0, pending: 0, aborted: true, error: String(error?.code ?? error?.message ?? error).split('\n')[0] }; }
+      try { summary[role.id] = deliverRole(registry, role, deps, now, at, env); } catch (error) { summary[role.id] = { delivered: 0, failed: 0, pending: 0, aborted: true, error: String(error?.code ?? error?.message ?? error).split('\n')[0] }; }
     }
     if (!only) {
       // `at` says the runner is alive; `ok_at` moves only on a run with nothing failing.
@@ -1155,7 +1175,7 @@ export function compareViews(registry) {
   return inspectViews(registry).findings;
 }
 
-function inspectViews(registry, { checkOpenCards = false, now } = {}) {
+function inspectViews(registry, { checkOpenCards = false, now, env = process.env } = {}) {
   const findings = [];
   const registeredViews = [];
   const byId = new Map(registry.roles.map(role => [role.id, role]));
@@ -1195,7 +1215,7 @@ function inspectViews(registry, { checkOpenCards = false, now } = {}) {
     }
   }
   if (!checkOpenCards) return { findings };
-  const { summary, findings: cardFindings } = inspectOpenCardWatches(registry, registeredViews, now);
+  const { summary, findings: cardFindings } = inspectOpenCardWatches(registry, registeredViews, now, env);
   return { findings: findings.concat(cardFindings), openCardWatches: summary };
 }
 
@@ -1227,7 +1247,7 @@ export function inspect(registry, deps = defaultDeps(), options) {
   const known = [...new Set([...registry.roles.flatMap(role => role.tools), 'claude', 'codex', 'opencode', 'agy', 'muse'])];
   let heartbeat = null, lastRun = {};
   try { const doc = readJson(heartbeatFile(registry)); heartbeat = Date.parse(doc.at); if (isObject(doc.roles)) lastRun = doc.roles; } catch { /* never ran */ }
-  const views = inspectViews(registry, { ...options, now });
+  const views = inspectViews(registry, { ...options, now, env: options?.env ?? process.env });
   const findings = [...retiredUse(registry, deps, processes), ...views.findings];
   const add = (level, code, role, detail) => findings.push({ level, code, role, detail });
   if (registry.delivery && !(Number.isFinite(heartbeat) && now - heartbeat <= registry.delivery.heartbeatMaxAge * 1000)) add('error', 'delivery-stale', null, Number.isFinite(heartbeat) ? `last delivery run ${Math.round((now - heartbeat) / 1000)}s ago` : 'delivery has never run');

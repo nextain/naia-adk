@@ -214,7 +214,15 @@ export async function observeRegistration({role,profile,launchId},deps) {
       if (typeof deps.discoverNative!=='function') return pending('native_not_ready');
       const sinceMs=Date.parse(intent.created_at);
       const found=await deps.discoverNative(profile,{sessionsRoot:p.sessionsRoot,sinceMs});
-      const list=(Array.isArray(found)?found:found?[found]:[]).filter(item=>item && uuid(item.id) && item.cwd===p.cwd);
+      const candidates=(Array.isArray(found)?found:found?[found]:[]).filter(item=>item && uuid(item.id) && item.cwd===p.cwd);
+      const owners=[];
+      const identity=current.intent?.launcher;
+      if(identity?.pid&&identity?.start){
+        const process=await deps.process(identity.pid,profile);
+        if(process?.start===identity.start)owners.push(process);
+      }
+      const openFiles=new Set(owners.flatMap(owner=>Array.isArray(owner.files)?owner.files:[]));
+      const list=owners.length?candidates.filter(item=>openFiles.has(item.file_id)):candidates;
       if(!list.length)return pending('native_not_ready');
       if(list.length!==1)return pending('native_ambiguous');
       const observed=await binding(p,profile,intent,deps,null,{id:list[0].id,path:list[0].path});

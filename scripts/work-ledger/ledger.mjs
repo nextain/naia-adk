@@ -25,8 +25,8 @@ export function safeName(value) {
     throw new Error("Invalid role or item id");
   return value;
 }
-export function ledgerPath(root, role) {
-  return path.join(root, ".agents/work/ledger", `${safeName(role)}.json`);
+export function ledgerPath(root, role, env = process.env) {
+  return path.join(resolveWorkLedgerLocation(root, env).dir, `${safeName(role)}.json`);
 }
 
 /** Ledger stems that are never role ledgers (runtime snapshot, pump state). */
@@ -135,7 +135,7 @@ export function inferCardKind(card) {
 
 /** A `task_worker` with `require_review === true` needs a verified receipt for `done`. */
 export function isReviewGatedCard(card) {
-  return inferCardKind(card) === "task_worker" && card?.require_review === true;
+  return inferCardKind(card) === "task_worker" && card?.require_review !== false;
 }
 
 /**
@@ -181,7 +181,10 @@ export async function assertReviewReceiptForDone({ ledgerDir, role, card, receip
   if (receipt) {
     const attemptId = card?.current_attempt_id;
     if (
+      receipt.role === role &&
       receipt.card_id === card.id &&
+      (receipt.scope_mode === (scope ?? card?.completion_scope ?? "full") ||
+        ((scope ?? card?.completion_scope ?? "full") === "full" && receipt.scope_mode === undefined)) &&
       (attemptId == null || String(receipt.attempt_id) === String(attemptId))
     ) {
       return receipt;
@@ -246,8 +249,7 @@ export async function workAckEvent({ root, role, cardId, eventKey, status, env =
     };
     card.checked_at = at;
     return { work_id: workId, event_key: key, status: card.status };
-  });
-  void env;
+  }, env);
   return { work_id: workId, event_key: key };
 }
 export function resolveConfigPath(root, configPath) {
@@ -675,8 +677,8 @@ export function validateLedger(ledger, role) {
 function parseLedger(text, role) {
   return validateLedger(JSON.parse(text), role);
 }
-export async function readLedger(root, role) {
-  return parseLedger(await readFile(ledgerPath(root, role), "utf8"), role);
+export async function readLedger(root, role, env = process.env) {
+  return parseLedger(await readFile(ledgerPath(root, role, env), "utf8"), role);
 }
 export function readLedgerFileSync(file, role) {
   return parseLedger(readFileSync(file, "utf8"), role);
@@ -717,13 +719,13 @@ export function wakeHeader(items, { channel, msgId, cardId } = {}, nowMs) {
   if (!lines.length) lines.push("열린 업무 없음 — 이 글이 업무면 장부에 올릴 것");
   return ["[내 장부 먼저]", ...lines].join("\n");
 }
-export async function changeLedger(root, role, update) {
+export async function changeLedger(root, role, update, env = process.env) {
   await assertLedgerOwner(root);
-  const file = ledgerPath(root, role);
+  const file = ledgerPath(root, role, env);
   return withLock(file, async () => {
     let ledger;
     try {
-      ledger = await readLedger(root, role);
+      ledger = await readLedger(root, role, env);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
       ledger = {
@@ -965,7 +967,7 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
   }
   const role = safeName(o.role);
   if (command === "list") {
-    const l = await readLedger(root, role);
+    const l = await readLedger(root, role, env);
     return (
       l.items
         .map((i) => `${i.id} [${i.status}] ${i.due} ${i.title}`)
@@ -997,7 +999,7 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
   let humanResult;
   if (command === "confirm") {
     if (!["done", "dropped"].includes(o.as ?? "dropped")) throw new Error("--as must be done or dropped");
-    const target = find(await readLedger(root, role));
+    const target = find(await readLedger(root, role, env));
     if (!driven(target)) throw new Error("confirm requires an item with an instruction file");
     // The messenger is read before the ledger lock is taken.
     const proof = { config, item: target, channel: o.channel, msgId: o["msg-id"], fetchImpl, env, sleep };
@@ -1005,7 +1007,7 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
       if (!closedProperly(target)) cancellation = await drive.verifyOwner({ ...proof, cancel: true });
     } else ownerRecord = await drive.verifyOwner(proof);
   } else if ((command === "done" || (command === "drop" && o.reason?.trim())) && o["human-msg-id"] !== undefined) {
-    const target = find(await readLedger(root, role));
+    const target = find(await readLedger(root, role, env));
     const source = command === "done" ? target.from : humanInstructionSource(target);
     if (!isWorkerItem(target) && !driven(target) && target.status !== "done" &&
         source && (command === "done" || target.status !== "dropped")) {
@@ -1624,7 +1626,7 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
     }
     if (o.reason) item.note = o.reason;
     return item.id;
-  }).catch((error) => {
+  }, env).catch((error) => {
     // A worker whose run could not be recorded would be started a second time.
     if (startedItem) try { process.kill(-startedItem.drive.run.pid, "SIGKILL"); } catch { /* already gone */ }
     throw error;
@@ -1649,7 +1651,7 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
         const target = l.items.find((i) => i.id === notifyEvent.item_id);
         if (!target) return;
         (target.notify_pending ??= []).push(pendingEntry);
-      }).catch((err) => {
+      }, env).catch((err) => {
         warn(`notify_pending 기록 실패: ${err.message}`);
       });
     }

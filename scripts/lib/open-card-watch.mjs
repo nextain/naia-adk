@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readWorkLedgerMetaSync } from '../../packages/core/work-ledger-meta.mjs';
 import { validateConfig as validateSessionHealth } from '../session-health.mjs';
-import { isWorkerItem, ledgerPath, readLedgerFileSync, safeName } from '../work-ledger/ledger.mjs';
+import { isWorkerItem, ledgerPath, readLedgerFileSync, resolveWorkLedgerLocation, safeName } from '../work-ledger/ledger.mjs';
 import { parseLedgerYaml, validateWorkLedger } from './ledger.mjs';
 import { resolveWakeDir, validateRoleJsonLedger } from './stalled-cards-ledger.mjs';
 
@@ -21,9 +21,9 @@ export const OPEN_WATCH_STATUSES = new Set(['open', 'in_progress', 'review_pendi
 // Use the ledger named by the owner. The common ledger directory can also
 // contain a real role file after that role disappears from the routing registry.
 // Reserved stems (`runtime-status.json`, `watch-state.json`) are never roles.
-function ownerLedgers(registry, findings) {
+function ownerLedgers(registry, findings, env = process.env) {
   const roleFiles = new Map();
-  const directory = path.dirname(ledgerPath(registry.root, 'role'));
+  const directory = resolveWorkLedgerLocation(registry.root, env).dir;
   try {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       if (!entry.name.endsWith('.json')) continue;
@@ -63,9 +63,9 @@ export function cardWatchRole(config) {
   return { id: config.role };
 }
 
-export function inspectOpenCardWatches(registry, registeredViews, now) {
+export function inspectOpenCardWatches(registry, registeredViews, now, env = process.env) {
   const findings = [];
-  const owners = ownerLedgers(registry, findings);
+  const owners = ownerLedgers(registry, findings, env);
   const open = [...owners.values()].reduce((count, owner) => count + owner.cards.size, 0);
   const summary = { open, configured: 0, matches: [] };
   if (!owners.size) return { summary, findings };
@@ -102,7 +102,7 @@ export function inspectOpenCardWatches(registry, registeredViews, now) {
     try {
       if (view.kind === 'ledger-watch') {
         const root = view.root ?? registry.root;
-        for (const { role } of config.roles) record(role, ledgerPath(root, role), path.join(root, '.agents/work/l4/wake'));
+        for (const { role } of config.roles) record(role, ledgerPath(root, role, env), path.join(root, '.agents/work/l4/wake'));
       } else if (view.kind === 'card-watch') {
         record(config.role, config.ledgerFile, config.wakeDir, config.workspace, config.card);
       } else {

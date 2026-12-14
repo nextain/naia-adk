@@ -19,6 +19,7 @@ import {
   parseWorkerUnits,
   projectPublicLedgerItem,
 } from "../work-ledger.js"
+import { canCloseAsDone, requiresReviewVerdict } from "../work-ledger-write.js"
 
 describe("work-ledger core loader", () => {
   let tempDir: string
@@ -197,6 +198,14 @@ describe("work-ledger core loader", () => {
     expect(formatDateInTimeZone("2026-11-18T16:00:00Z", "Asia/Seoul")).toBe("2026-11-19")
     expect(formatDateInTimeZone("2026-11-18T14:59:59Z", "Asia/Seoul")).toBe("2026-11-18")
     expect(buildDiscordMessageUrl(null, "123", "456")).toBeNull()
+  })
+
+  it("defaults legacy unmarked w-* cards to review required unless explicitly false", () => {
+    const legacy = { id: "w-task-1", status: "open", current_attempt_id: "a1" }
+    expect(requiresReviewVerdict(legacy)).toBe(true)
+    expect(canCloseAsDone(legacy, null)).toMatchObject({ ok: false, code: "REVIEW_REQUIRED" })
+    expect(requiresReviewVerdict({ ...legacy, require_review: false })).toBe(false)
+    expect(requiresReviewVerdict({ ...legacy, id: "w-rv-task-1" })).toBe(false)
   })
 
   it("counts processing items (open with worker) and exposes publication.max_subagents", async () => {

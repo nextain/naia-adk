@@ -40,7 +40,7 @@ test('same-config fresh B, exit, resume B, probe ready, submitted_ack', async t 
   const regDeps = {
     store: async () => store, bootId: async () => 'boot-a', uuid: () => `launch-${++generation}`, now: () => 1,
     realpath: async value => value,
-    discoverNative: async () => [{ id: THREAD_B, path: nativePath, cwd: dir }],
+    discoverNative: async () => [{ id: THREAD_B, path: nativePath, cwd: dir, file_id: '4:70' }],
     process: async pid => structuredClone(processes.get(pid) ?? null),
     children: async pid => structuredClone([...processes.values()].filter(p => p.ppid === pid)),
     native: async (_profile, opts) => ({ id: opts?.threadId, cwd: dir, path: opts?.nativePath, file_id: '4:70' }),

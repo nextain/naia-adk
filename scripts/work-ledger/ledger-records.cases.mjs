@@ -12,7 +12,8 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { main, readLedger, ledgerPath, changeLedger, wakeHeader } from "./ledger.mjs";
+import { tmpdir } from "node:os";
+import { main, readLedger, ledgerPath, changeLedger, wakeHeader, assertReviewReceiptForDone } from "./ledger.mjs";
 import { watch } from "./ledger-watch.mjs";
 import { startWorkerRun } from "./worker-run.mjs";
 import { dueWake } from "./due-timer.mjs";
@@ -28,6 +29,16 @@ test("wake header shows an empty ledger and puts a single open item on one line"
     `[내 장부 먼저]\n- 12345678 | open | ${"한".repeat(80)} | ${item.due}`);
   assert.equal(wakeHeader([headerRow("waiting", { status: "waiting_human" })], {}, now),
     "[내 장부 먼저]\n- waiting | waiting_human | waiting | 2026-11-08T10:00:00Z");
+});
+
+test("preloaded review receipts must match the card role and completion scope", async () => {
+  const root=await setup();
+  const card={id:'w-task',worker:{name:'w-task'},current_attempt_id:'attempt-1'};
+  const base={role:'role-a',card_id:card.id,attempt_id:'attempt-1',scope_mode:'full'};
+  const ledgerDir=path.join(root,'receipts-root');
+  await assertReviewReceiptForDone({ledgerDir,role:'role-a',card,receipt:base});
+  await assert.rejects(assertReviewReceiptForDone({ledgerDir,role:'role-a',card,receipt:{...base,role:'wrong'}}),{code:'REVIEW_REQUIRED'});
+  await assert.rejects(assertReviewReceiptForDone({ledgerDir,role:'role-a',card,receipt:{...base,scope_mode:'partial'}}),{code:'REVIEW_REQUIRED'});
 });
 
 test("wake header matches the channel and message, or a message ID on its own", () => {

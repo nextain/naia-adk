@@ -204,7 +204,7 @@ function dynamicFixture({ uid = 1000, base = '/private/site-d' } = {}) {
     discoverNative:async()=>structuredClone(discovered),
     process:async pid=>structuredClone(processes.get(pid)??null),
     children:async pid=>structuredClone([...processes.values()].filter(p=>p.ppid===pid)),
-    native:async(_profile,opts)=>({id:opts?.threadId,cwd:profile.session.cwd,path:opts?.nativePath,file_id:'4:70'})};
+      native:async(_profile,opts)=>({id:opts?.threadId,cwd:profile.session.cwd,path:opts?.nativePath,file_id:'4:70'})};
   const begin=argv=>beginRegistration({role:'writer',profile,launcherPid:20,argv},deps);
   const activate=(argv,{start='200'}={})=>{
     const native={...launcher,pid:20,ppid:1,start,exe:profile.registration.frontend_executable,argv:[...argv],files:['4:70']};
@@ -222,7 +222,7 @@ test('dynamic mode: a fresh launch discovers the new rollout and never reports t
   assert.equal(started.intent.target_thread_id,null);
   assert.equal(started.intent.target_native_path,null);
   f.activate(f.freshArgv);
-  f.setDiscovered([{id:THREAD_B,path:f.nativePath(THREAD_B),cwd:f.profile.session.cwd}]);
+  f.setDiscovered([{id:THREAD_B,path:f.nativePath(THREAD_B),cwd:f.profile.session.cwd,file_id:'4:70'}]);
   const published=await observeRegistration({role:'writer',profile:f.profile,launchId:started.intent.launch_id},f.deps);
   assert.equal(published.code,0);
   assert.equal(published.lease.native.id,THREAD_B);
@@ -234,10 +234,24 @@ test('dynamic mode: a fresh launch discovers the new rollout and never reports t
   assert.notEqual(resolved.session.native_path,f.profile.session.native_path);
 });
 
+test('dynamic discovery filters same-cwd rollouts by frontend open-file ownership',async()=>{
+  const f=dynamicFixture(),started=await f.begin(f.freshArgv);
+  f.activate(f.freshArgv);
+  const secondFile='9:99';
+  f.processes.get(20).files=['4:70'];
+  f.setDiscovered([
+    {id:THREAD_B,path:f.nativePath(THREAD_B),cwd:f.profile.session.cwd,file_id:'4:70'},
+    {id:THREAD_C,path:f.nativePath(THREAD_C),cwd:f.profile.session.cwd,file_id:secondFile},
+  ]);
+  const registered=await observeRegistration({role:'writer',profile:f.profile,launchId:started.intent.launch_id},f.deps);
+  assert.equal(registered.code,0);
+  assert.equal(registered.lease.native.id,THREAD_B);
+});
+
 test('dynamic mode: exit then resume B rebinds the same lease without touching the static thread',async()=>{
   const f=dynamicFixture(), one=await f.begin(f.freshArgv);
   f.activate(f.freshArgv);
-  f.setDiscovered([{id:THREAD_B,path:f.nativePath(THREAD_B),cwd:f.profile.session.cwd}]);
+  f.setDiscovered([{id:THREAD_B,path:f.nativePath(THREAD_B),cwd:f.profile.session.cwd,file_id:'4:70'}]);
   assert.equal((await observeRegistration({role:'writer',profile:f.profile,launchId:one.intent.launch_id},f.deps)).code,0);
   // Exit: the frontend is gone and the launcher restarts.
   f.processes.set(20,{...f.launcher,start:'300'});
@@ -273,7 +287,7 @@ test('dynamic mode: a static resume of the configured thread still works',async(
 test('dynamic mode: a lease whose native path escapes the sessions root cannot be resumed',async()=>{
   const f=dynamicFixture(), one=await f.begin(f.freshArgv);
   f.activate(f.freshArgv);
-  f.setDiscovered([{id:THREAD_B,path:f.nativePath(THREAD_B),cwd:f.profile.session.cwd}]);
+  f.setDiscovered([{id:THREAD_B,path:f.nativePath(THREAD_B),cwd:f.profile.session.cwd,file_id:'4:70'}]);
   assert.equal((await observeRegistration({role:'writer',profile:f.profile,launchId:one.intent.launch_id},f.deps)).code,0);
   const lease=structuredClone(f.records.get('lease'));
   lease.native.path='/elsewhere/rollout-7-'+THREAD_B+'.jsonl';
@@ -286,8 +300,8 @@ test('dynamic mode: zero or several discovered rollouts stay unregistered',async
   const fresh=dynamicFixture(), one=await fresh.begin(fresh.freshArgv);
   fresh.activate(fresh.freshArgv);
   assert.equal((await observeRegistration({role:'writer',profile:fresh.profile,launchId:one.intent.launch_id},fresh.deps)).reason,'native_not_ready');
-  fresh.setDiscovered([{id:THREAD_B,path:fresh.nativePath(THREAD_B),cwd:fresh.profile.session.cwd},
-    {id:THREAD_C,path:fresh.nativePath(THREAD_C),cwd:fresh.profile.session.cwd}]);
+  fresh.setDiscovered([{id:THREAD_B,path:fresh.nativePath(THREAD_B),cwd:fresh.profile.session.cwd,file_id:'4:70'},
+    {id:THREAD_C,path:fresh.nativePath(THREAD_C),cwd:fresh.profile.session.cwd,file_id:'4:70'}]);
   assert.equal((await observeRegistration({role:'writer',profile:fresh.profile,launchId:one.intent.launch_id},fresh.deps)).reason,'native_ambiguous');
 });
 

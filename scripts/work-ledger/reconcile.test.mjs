@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { atomicJson, ledgerPath, main as ledgerMain, readLedger } from "./ledger.mjs";
+import { atomicJson, ledgerPath, main as ledgerMain, readLedger, changeLedger, workAckEvent } from "./ledger.mjs";
 import { reconcileRoleCards, reconcileRoles } from "./reconcile.mjs";
 
 const NOW = Date.parse("2026-12-13T06:00:00.000Z");
@@ -32,6 +33,7 @@ function baseCard(id, overrides = {}) {
     due: DUE_ISO,
     created_at: OLD_ISO,
     status: "open",
+    require_review: false,
     worker: {
       name: `w-${id}`,
       done_file: `.agents/work/runs/${id}.done`,
@@ -65,6 +67,28 @@ test("R1: SIGKILL mid-worker / vanished unit transitions open -> interrupted (wo
   assert.equal(card.interrupted_reason, "worker-vanished");
   assert.ok(card.checkpoint?.step);
   assert.equal(card.lease, undefined);
+});
+
+test('NAIA_WORK_LEDGER_DIR keeps add, ack, reconcile and reconcile --all on the external ledger',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'external-ledger-root-'));
+  const external=path.join(await mkdtemp(path.join(tmpdir(),'external-ledger-shared-')),'ledger');
+  t.after(async()=>{await rm(root,{recursive:true,force:true});await rm(path.dirname(external),{recursive:true,force:true});});
+  const env={...process.env,NAIA_WORK_LEDGER_DIR:external};
+  const config=path.join(root,'config/work-ledger.json');await mkdir(path.dirname(config),{recursive:true});
+  await writeFile(config,JSON.stringify({roles:[{role:'dev',channels:[],human_ids:[]}]}));
+  await ledgerMain(['add','--root',root,'--role','dev','--id','external-card','--title','external','--due',DUE_ISO,'--channel','channel','--msg-id','external-msg'],{env,now:NOW,unitProbe:async()=>({ok:true,activeState:'inactive',subState:'dead'}),pidProbe:()=>false});
+  assert.equal((await readLedger(root,'dev',env)).items[0].id,'external-card');
+  assert.equal(existsSync(path.join(root,'.agents/work/ledger/dev.json')),false);
+  await workAckEvent({root,role:'dev',cardId:'external-card',eventKey:'work-0123456789abcdef',env,now:NOW});
+  const acked=await readLedger(root,'dev',env);assert.equal(acked.items[0].status,'in_progress');
+  assert.ok(acked.items[0].wake_receipts['work-0123456789abcdef']);
+  await changeLedger(root,'dev',ledger=>{ledger.items.push(baseCard('orphaned',{status:'open',worker:null,lease:{holder_session:'s',acquired_at:new Date(NOW-7200000).toISOString(),heartbeat_at:new Date(NOW-3600000).toISOString(),ttl_sec:60}}));},env);
+  const reconciled=await reconcileRoleCards({root,role:'dev',now:NOW+3_600_000,env});
+  assert.equal(reconciled.changed.length,1);
+  assert.equal((await readLedger(root,'dev',env)).items.find(card=>card.id==='orphaned').status,'interrupted');
+  const all=await ledgerMain(['reconcile','--all','--root',root,'--config',config,'--dry-run'],{env,now:NOW+3_600_000});
+  assert.equal(all.errors.length,0);
+  assert.equal((await readLedger(root,'dev',env)).items.some(card=>card.id==='external-card'),true);
 });
 
 test("R2: systemd-run --collect TOCTOU race settles as done when done_file appears during probe", async (t) => {

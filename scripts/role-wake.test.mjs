@@ -7,9 +7,10 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { readWorkLedgerMeta, readWorkLedgerMetaSync } from '../packages/core/work-ledger-meta.mjs';
-import { batchHandovers, boardSection, compareViews, deliver, detectTool, inspect, legacyView, loadRegistry, main, readFailures, readLedger, sweep, waitRunning, watch } from './role-wake.mjs';
-import { ledgerPath } from './work-ledger/ledger.mjs';
+import { batchHandovers, boardSection, compareViews, deliver, detectTool, findWorkWakeCard, inspect, isWorkWakeTerminal, legacyView, loadRegistry, main, readFailures, readLedger, sweep, waitRunning, watch } from './role-wake.mjs';
+import { ledgerPath, makeWorkEventKey, main as ledgerMain } from './work-ledger/ledger.mjs';
 import { writeLedgerWake } from './work-ledger/ledger-watch.mjs';
+import { inspectOpenCardWatches } from './lib/open-card-watch.mjs';
 import { cardWakePublisher, escalationReason } from './work-ledger/card-wake.mjs';
 import { formatStalledCardWake } from './lib/stalled-cards.mjs';
 
@@ -437,6 +438,72 @@ test('real work-ledger wake files in the shared box only reach their addressed r
     ['/opt/deliver', 'role-a', path.join(shared, generated[0])],
     ['/opt/deliver', 'role-b', path.join(shared, generated[1])],
   ]);
+});
+
+test('successful work wake transport retries with try-2 until terminal, then archives', t => {
+  const f=setup(t);
+  f.doc.wake_root='.agents/work/l4/wake';f.doc.delivery.max_per_run=100;f.write();
+  const inbox=path.join(f.root,f.doc.wake_root);fs.mkdirSync(inbox,{recursive:true});
+  const role='role-a',cardId='work-card',eventKey=makeWorkEventKey(role,cardId);
+  const name=`20261214000000000-${eventKey}-route-${role}.md`;
+  fs.writeFileSync(path.join(inbox,name),`[장부] 접수한 작업: item\n작업카드: ${cardId}\n`);
+  const config=path.join(f.root,'config/work-ledger.json');fs.mkdirSync(path.dirname(config),{recursive:true});
+  fs.writeFileSync(config,JSON.stringify({roles:[{role,channels:[],human_ids:[]}]}));
+  writeWorkLedger(ledgerPath(f.root,role),role,[ledgerRow(cardId,{wake_pending:{event_key:eventKey}})]);
+  const registry=f.load(),deliveryKeys=[];
+  const run=f.deps.run;
+  f.deps.run=(bin,args,options)=>{if(bin==='/opt/deliver')deliveryKeys.push(options.env.NAIA_WAKE_DELIVERY_KEY);return run(bin,args,options);};
+  const pump=()=>deliver(registry,f.deps,{only:role}).roles[role];
+  assert.equal(pump().pending,1);
+  assert.equal(deliveryKeys[0],`${eventKey}-try-1`);
+  assert.equal(readFailures(registry,registry.roles[0])[name].retry_seq,1);
+  assert.equal(pump().delivered,0);
+  f.state.now+=61_000;
+  assert.equal(pump().pending,1);
+  assert.equal(deliveryKeys[1],`${eventKey}-try-2`);
+  const terminalCases=[{wake_receipts:{[eventKey]:{event_key:eventKey}}},{status:'done'},{status:'dropped'},
+    {created_at:new Date(f.state.now-36*DAY).toISOString()}];
+  for(const [index,terminal] of terminalCases.entries()){
+    const base=ledgerRow(cardId,{wake_pending:{event_key:eventKey}});
+    writeWorkLedger(ledgerPath(f.root,role),role,[{...base,...terminal}]);
+    f.state.now+=61_000;
+    assert.equal(pump().pending,0);
+    assert.ok(fs.existsSync(path.join(inbox,'.archived',name)));
+    fs.renameSync(path.join(inbox,'.archived',name),path.join(inbox,name));
+    // A new inbox file for each terminal predicate is required after archive.
+    if(index<terminalCases.length-1){
+      fs.writeFileSync(path.join(inbox,name),'wake\n');
+    }
+  }
+});
+
+test('role-wake terminal lookup uses NAIA_WORK_LEDGER_DIR outside the workspace',t=>{
+  const f=setup(t),external=path.join(f.dir,'external-ledger');
+  const role='role-a',cardId='external-card',eventKey=makeWorkEventKey(role,cardId);
+  const name=`20261214000000000-${eventKey}-route-${role}.md`,file=path.join(f.root,'wake',name);
+  fs.writeFileSync(file,'wake\n');
+  const config=path.join(f.root,'config/work-ledger.json');fs.mkdirSync(path.dirname(config),{recursive:true});
+  fs.writeFileSync(config,JSON.stringify({roles:[{role,channels:[],human_ids:[]}]}));
+  f.doc.roles[role].ledger=undefined;f.write();
+  writeWorkLedger(path.join(external,`${role}.json`),role,[ledgerRow(cardId,{wake_receipts:{[eventKey]:{event_key:eventKey}}})]);
+  const registry=f.load(),entry={name,file,key:name};
+  assert.equal(findWorkWakeCard(registry,registry.roles[0],eventKey,{NAIA_WORK_LEDGER_DIR:external}).id,cardId);
+  assert.equal(isWorkWakeTerminal(registry,registry.roles[0],entry,NOW,{NAIA_WORK_LEDGER_DIR:external}),true);
+});
+
+test('open-card watch enumerates ledgers from NAIA_WORK_LEDGER_DIR',t=>{
+  const f=setup(t),external=path.join(f.dir,'external-ledger'),role='role-a';
+  const item=ledgerRow('external-open');
+  writeWorkLedger(path.join(external,`${role}.json`),role,[item]);
+  const registry=f.load();
+  const report=inspectOpenCardWatches(registry,[],NOW,{NAIA_WORK_LEDGER_DIR:external});
+  assert.equal(report.summary.open,1);
+  assert.ok(report.findings.some(finding=>finding.code==='open-card-unwatched'&&finding.role===role&&finding.cards[0]==='external-open'));
+  const view=path.join(f.dir,'ledger-view.json');
+  fs.writeFileSync(view,JSON.stringify({roles:[{role,channels:[],human_ids:[]}]}));
+  f.doc.role_views=[{kind:'ledger-watch',path:view}];f.write();
+  const check=inspect(f.load(),f.deps,{checkOpenCards:true,env:{NAIA_WORK_LEDGER_DIR:external}});
+  assert.ok(check.findings.some(finding=>finding.code==='open-card-unwatched'&&finding.role===role));
 });
 
 test('optional busy probe observes the pane while normal delivery continues', t => {
@@ -1888,6 +1955,25 @@ test('uncertain verified inputs wait through timeouts and mismatched receipts; o
   assert.deepEqual(pump(), { delivered: 1, failed: 0, pending: 0 });
   assert.equal(presentations, 2);
   assert.equal(pump().delivered, 0);
+});
+
+test('accepted recovered submission leaves an unsettled work wake pending for redelivery',t=>{
+  const f=setup(t);f.doc.wake_root='.agents/work/l4/wake';f.doc.delivery.max_per_run=100;f.write();
+  const role='role-a',cardId='recover-card',eventKey=makeWorkEventKey(role,cardId),name=`20261214000000001-${eventKey}-route-${role}.md`;
+  const inbox=path.join(f.root,f.doc.wake_root);fs.mkdirSync(inbox,{recursive:true});
+  fs.writeFileSync(path.join(inbox,name),`[장부] 접수한 작업: item\n작업카드: ${cardId}\n`);
+  const config=path.join(f.root,'config/work-ledger.json');fs.mkdirSync(path.dirname(config),{recursive:true});
+  fs.writeFileSync(config,JSON.stringify({roles:[{role,channels:[],human_ids:[]}]}));
+  writeWorkLedger(ledgerPath(f.root,role),role,[ledgerRow(cardId,{wake_pending:{event_key:eventKey}})]);
+  const registry=f.load(),submissionFile=path.join(registry.stateDir,'submissions',`${role}.json`),attempt='22222222-2222-4222-8222-222222222222';
+  const row={role,pane:registry.roles[0].paneId,attempt,sha256:'a'.repeat(64),keys:[name],messageId:null,at:new Date(NOW).toISOString()};
+  fs.mkdirSync(path.dirname(submissionFile),{recursive:true});
+  fs.writeFileSync(submissionFile,JSON.stringify({...row,confirmed:{status:'accepted',attempt,sha256:row.sha256,role,pane:row.pane,session:'session',receipt:'native-receipt'}}));
+  const result=deliver(registry,f.deps,{only:role}).roles[role];
+  assert.equal(result.delivered,0);assert.equal(result.pending,1);
+  assert.equal(fs.existsSync(submissionFile),true);
+  assert.equal(readLedger(registry,registry.roles[0])?.has(name),false);
+  assert.equal(readFailures(registry,registry.roles[0])[name].retry_seq,1);
 });
 
 test('a native acknowledgement survives interrupted ledger writes and clears earlier failure state', t => {

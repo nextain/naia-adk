@@ -143,7 +143,7 @@ async function fileExists(filePath) {
   }
 }
 
-async function resolveTargetRoles(root, config, { role, all = false } = {}) {
+async function resolveTargetRoles(root, config, { role, all = false, env = process.env } = {}) {
   if (role) return [safeName(role)];
   const roleSet = new Set();
   if (Array.isArray(config?.roles)) {
@@ -156,7 +156,7 @@ async function resolveTargetRoles(root, config, { role, all = false } = {}) {
     }
   }
   if (all) {
-    const ledgerDir = path.join(root, ".agents/work/ledger");
+    const ledgerDir = resolveWorkLedgerLocation(root, env).dir;
     try {
       const entries = await readdir(ledgerDir, { withFileTypes: true });
       for (const entry of entries) {
@@ -241,6 +241,7 @@ async function evaluateDoneFile({
   doneContent,
   roleConfig,
   config,
+  env,
   nowIso,
 }) {
   const exit = parseDoneFileExit(doneContent);
@@ -316,7 +317,7 @@ async function evaluateDoneFile({
   // `task_worker` + `require_review === true` never closes as `done` here
   // without a verified verdict receipt: it waits in `review_pending` instead.
   if (isReviewGatedCard(card)) {
-    const ledgerDir = resolveWorkLedgerLocation(root).dir;
+    const ledgerDir = resolveWorkLedgerLocation(root, env).dir;
     let receipt = null;
     try {
       receipt = await verifyReviewReceipt({ ledgerDir, role: ledger.role, card });
@@ -431,7 +432,7 @@ export async function reconcileRoleCards({
 
   let ledger;
   try {
-    ledger = await readLedger(root, safeRole);
+    ledger = await readLedger(root, safeRole, env);
   } catch (error) {
     if (error.code === "ENOENT") return out;
     out.errors.push(`${safeRole}: ${error.message || String(error)}`);
@@ -476,6 +477,7 @@ export async function reconcileRoleCards({
           doneContent: doneData.text,
           roleConfig,
           config,
+          env,
           nowIso,
         });
         planned.set(card.id, { transition });
@@ -510,6 +512,7 @@ export async function reconcileRoleCards({
             doneContent: doneData.text,
             roleConfig,
             config,
+            env,
             nowIso,
           });
           planned.set(card.id, { transition });
@@ -658,6 +661,7 @@ export async function reconcileRoleCards({
             doneContent: appeared.text,
             roleConfig,
             config,
+            env,
             nowIso,
           });
         }
@@ -666,7 +670,7 @@ export async function reconcileRoleCards({
       const applied = applyTransitionToCard(card, transition, nowIso);
       out.changed.push({ role: safeRole, id: cardId, ...applied });
     }
-  });
+  }, env);
 
   return out;
 }
@@ -687,7 +691,7 @@ export async function reconcileRoles({
   pidProbe = defaultPidProbe,
   env = process.env,
 } = {}) {
-  const roles = await resolveTargetRoles(root, config, { role, all });
+  const roles = await resolveTargetRoles(root, config, { role, all, env });
   const summary = { checked: 0, changed: [], errors: [], warnings: [], roles: [] };
   for (const r of roles) {
     const roleConfig = config?.roles?.find((entry) => entry.role === r);
@@ -750,12 +754,12 @@ export async function sweepOrphans({
   pidProbe = defaultPidProbe,
   env = process.env,
 } = {}) {
-  const roles = await resolveTargetRoles(root, config, { role, all });
+  const roles = await resolveTargetRoles(root, config, { role, all, env });
   const nowIso = new Date(now).toISOString();
   const stamp = formatBackupStamp(now);
   const minAgeMs = Math.max(0, Number(minAgeHours) || 0) * 3600_000;
   const overdueMs = Math.max(1, Number(overdueDays) || 7) * 24 * 3600_000;
-  const backupsDir = path.join(root, ".agents/work/ledger/.backups");
+  const backupsDir = path.join(resolveWorkLedgerLocation(root, env).dir, ".backups");
 
   const result = {
     dry,
@@ -774,7 +778,7 @@ export async function sweepOrphans({
     const roleConfig = config?.roles?.find((entry) => entry.role === safeRole);
     let ledger;
     try {
-      ledger = await readLedger(root, safeRole);
+      ledger = await readLedger(root, safeRole, env);
     } catch (error) {
       if (error.code === "ENOENT") continue;
       result.errors.push(`${safeRole}: ${error.message || String(error)}`);
@@ -853,6 +857,7 @@ export async function sweepOrphans({
             doneContent: doneData.text,
             roleConfig,
             config,
+            env,
             nowIso,
           });
           const cls =
@@ -973,9 +978,9 @@ export async function sweepOrphans({
     }
 
     // --apply: lock ledger, write atomic backup & verify size > 0, then mutate
-    const file = ledgerPath(root, safeRole);
+      const file = ledgerPath(root, safeRole, env);
     await withLock(file, async () => {
-      const liveLedger = await readLedger(root, safeRole);
+      const liveLedger = await readLedger(root, safeRole, env);
       await mkdir(backupsDir, { recursive: true, mode: 0o700 });
       const backupPath = path.join(backupsDir, `${safeRole}.${stamp}.bak.json`);
       await atomicJson(backupPath, liveLedger);
@@ -1001,6 +1006,7 @@ export async function sweepOrphans({
               doneContent: appeared.text,
               roleConfig,
               config,
+              env,
               nowIso,
             });
           }

@@ -154,11 +154,12 @@ export function resolveReplyLang(
   if (team) return team
   const project = normalizeLang(options?.projectReplyLang ?? (env as Record<string, string | undefined>).NAIA_PROJECT_REPLY_LANG)
   if (project) return project
-  const envDefault = normalizeLang((env as Record<string, string | undefined>).NAIA_DEFAULT_LANG)
-  if (envDefault) return envDefault
+  const envReply = normalizeLang((env as Record<string, string | undefined>).NAIA_REPLY_LANG)
+  if (envReply) return envReply
   const auto = detectAutoLang(message.body)
   if (auto) return auto
   const teamDefault = teamSlug ? normalizeLang(options?.teamDefaultLang?.[teamSlug]) : null
+  const envDefault = normalizeLang((env as Record<string, string | undefined>).NAIA_DEFAULT_LANG)
   return teamDefault ?? envDefault ?? "ko"
 }
 

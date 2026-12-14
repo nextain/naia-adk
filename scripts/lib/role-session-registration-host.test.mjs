@@ -132,4 +132,31 @@ test('dynamic mode validates the lease UUID, sessions-root isolation, cwd and ow
   assert.equal((await resolveRoleRegistration('writer',profile,{run:run({...lease,native:{...lease.native,id:'not-a-uuid'}})})).reason,'registration_resolver_mismatch');
   assert.equal((await resolveRoleRegistration('writer',profile,{run:run({...lease,native:{...lease.native,cwd:'/elsewhere'}})})).reason,'registration_resolver_mismatch');
   assert.equal((await resolveRoleRegistration('writer',profile,{run:run({...lease,uid:profile.registration.uid+1})})).reason,'registration_resolver_mismatch');
+  const tamperedSession={...session,native_path:outside};
+  assert.deepEqual(await resolveRoleRegistration('writer',profile,{run:()=>JSON.stringify({code:0,session:tamperedSession,lease})}),
+    {code:75,reason:'registration_resolver_mismatch'});
+});
+
+test('discoverNative finds dated YYYY/MM/DD Codex rollout files',async t=>{
+  const {dir,profile}=await fixture(t);
+  const sessions=path.join(dir,'sessions'),dated=path.join(sessions,'2026','12','14');
+  await fs.mkdir(dated,{recursive:true});
+  const id='22222222-3333-4444-8555-666666666666';
+  const file=path.join(dated,`rollout-2026-12-14T10-00-00-${id}.jsonl`);
+  await fs.writeFile(file,JSON.stringify({type:'session_meta',payload:{id,cwd:profile.session.cwd}})+'\n');
+  const found=await registrationHost().discoverNative(profile,{sessionsRoot:sessions,sinceMs:Date.now()-60_000});
+  assert.equal(found.length,1);assert.equal(found[0].id,id);assert.equal(found[0].path,file);
+});
+
+test('discoverNative skips symlinks and files resolving outside the sessions root',async t=>{
+  const {dir,profile}=await fixture(t);
+  const sessions=path.join(dir,'sessions'),outside=path.join(dir,'outside');
+  await fs.mkdir(sessions);
+  const id='22222222-3333-4444-8555-666666666666';
+  const file=path.join(dir,`rollout-7-${id}.jsonl`);
+  await fs.writeFile(file,JSON.stringify({type:'session_meta',payload:{id,cwd:profile.session.cwd}})+'\n');
+  await fs.symlink(file,path.join(sessions,path.basename(file)));
+  await fs.writeFile(outside,JSON.stringify({type:'session_meta',payload:{id,cwd:profile.session.cwd}})+'\n');
+  await fs.symlink(outside,path.join(sessions,'other.jsonl'));
+  assert.deepEqual(await registrationHost().discoverNative(profile,{sessionsRoot:sessions}),[]);
 });

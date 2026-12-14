@@ -875,18 +875,21 @@ describe('messenger wake and response watch', () => {
 
 describe('reply language', () => {
   const msg = { channel_id: 'c1', body: '확인 부탁' }
-  it('resolves channel > team > project > env > auto, then team default, env, ko', () => {
+  it('resolves channel > team > project > NAIA_REPLY_LANG > auto, then team default, NAIA_DEFAULT_LANG, ko', () => {
     const full = {
       channelReplyLang: { c1: 'en' },
       teamReplyLang: { t: 'ja' },
       teamDefaultLang: { t: 'de' },
       projectReplyLang: 'fr',
-      env: { NAIA_DEFAULT_LANG: 'es' } as NodeJS.ProcessEnv,
+      env: { NAIA_REPLY_LANG: 'it', NAIA_DEFAULT_LANG: 'es' } as NodeJS.ProcessEnv,
     }
     expect(resolveReplyLang(msg, 't', full)).toBe('en')
     expect(resolveReplyLang(msg, 't', { ...full, channelReplyLang: {} })).toBe('ja')
     expect(resolveReplyLang(msg, 't', { ...full, channelReplyLang: {}, teamReplyLang: {} })).toBe('fr')
-    expect(resolveReplyLang(msg, 't', { ...full, channelReplyLang: {}, teamReplyLang: {}, projectReplyLang: undefined })).toBe('es')
+    expect(resolveReplyLang(msg, 't', { ...full, channelReplyLang: {}, teamReplyLang: {}, projectReplyLang: undefined })).toBe('it')
+    expect(resolveReplyLang(msg, 't', { ...full, channelReplyLang: {}, teamReplyLang: {}, projectReplyLang: undefined, env: { NAIA_DEFAULT_LANG: 'es' } as NodeJS.ProcessEnv })).toBe('ko')
+    expect(resolveReplyLang({ ...msg, body: 'plain ascii' }, 't', { teamDefaultLang: { t: 'de' }, env: { NAIA_DEFAULT_LANG: 'es' } as NodeJS.ProcessEnv })).toBe('de')
+    expect(resolveReplyLang({ ...msg, body: 'plain ascii' }, 't', { env: { NAIA_DEFAULT_LANG: 'es' } as NodeJS.ProcessEnv })).toBe('es')
     expect(resolveReplyLang(msg, 't', { env: {} as NodeJS.ProcessEnv })).toBe('ko')
     expect(resolveReplyLang({ channel_id: 'c1', body: 'plain ascii' }, null, { env: {} as NodeJS.ProcessEnv })).toBe('ko')
     expect(resolveReplyLang({ channel_id: 'c1', body: 'plain ascii' }, 't', { teamDefaultLang: { t: 'de' }, env: {} as NodeJS.ProcessEnv })).toBe('de')
