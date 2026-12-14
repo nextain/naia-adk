@@ -108,20 +108,6 @@ describe("DocsView 화면 전체 렌더 시험 (검수 2회차 반영)", () => {
         docContent="# 개발자 가이드\n\n내용입니다."
         docBaseHash="hash123"
         onStartEdit={() => {}}
-        notes={[
-          {
-            id: "note-1",
-            source: "adk",
-            path: "developer/guide.md",
-            quote: null,
-            body: "메모 본문",
-            status: "open",
-            reply: null,
-            createdAt: "2026-09-26T10:00:00Z",
-            updatedAt: "2026-09-26T10:00:00Z",
-            resolvedAt: null,
-          },
-        ]}
       />,
     )
 
@@ -353,20 +339,6 @@ describe("DocsView 화면 전체 렌더 시험 (검수 2회차 반영)", () => {
         currentPath="developer/guide.md"
         viewMode="doc"
         docContent="# 개발자 가이드\n\n내용입니다."
-        notes={[
-          {
-            id: "note-1",
-            source: "adk",
-            path: "developer/guide.md",
-            quote: null,
-            body: "메모",
-            status: "open",
-            reply: null,
-            createdAt: "2026-09-26T10:00:00Z",
-            updatedAt: "2026-09-26T10:00:00Z",
-            resolvedAt: null,
-          },
-        ]}
       />,
     )
 

@@ -96,15 +96,6 @@ export const OSS_BOUNDARY_RULES = [
     skipTestFiles: false,
   },
   {
-    id: 'dashboard-roster-hardcode',
-    description: 'Hardcoded internal roster in dashboard doc-owner or note-mentions',
-    fileFilter: (relPath) =>
-      relPath === 'packages/dashboard/app/docs/doc-owner.ts' ||
-      relPath === 'packages/dashboard/app/docs/note-mentions.ts',
-    regex: /\b(?:minho|jina)\b/g,
-    skipTestFiles: false,
-  },
-  {
     id: 'real-discord-id',
     description: 'Real internal Discord snowflake ID in core source or test fixture',
     regex: new RegExp(`(?<!\\d)(?:${KNOWN_REAL_DISCORD_IDS.join('|')})(?!\\d)`, 'g'),

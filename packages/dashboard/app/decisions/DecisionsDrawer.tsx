@@ -100,7 +100,7 @@ function DecisionRow({
   const [copied, setCopied] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
   const href = decisionHref(item)
-  const docLink = item.kind === "work" || item.kind === "approval" ? decisionDocHref(item) : null
+  const docLink = item.kind === "approval" ? decisionDocHref(item) : null
   const isExpandable = Boolean(item.detail && (item.detail.includes("\n") || item.detail.length > 100))
   const approvalCode = item.kind === "approval" ? extractDecisionApprovalCode(item) : null
   const handleCopyCode = async () => {
@@ -223,7 +223,7 @@ function DecisionRow({
             className="text-[11px] text-blue-400 underline hover:text-blue-300"
             onClick={(e) => e.stopPropagation()}
           >
-            {item.kind === "work" ? t("dec.viewWork") : t("dec.openInDocs")}
+            {t("dec.openInDocs")}
           </Link>
         )}
         {item.actor && <span className="text-[11px] text-neutral-500">{item.actor}</span>}

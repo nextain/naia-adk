@@ -154,7 +154,6 @@ describe("문서 트리 접기·펴기 렌더 및 상태 (docs.treeCollapsed)", 
         currentPath="developer/guide.md"
         viewMode="doc"
         docContent="# 안내문\n\n본문입니다."
-        notes={[]}
       />,
     )
     assert.ok(!html.includes('data-testid="notes-panel"'))
@@ -165,7 +164,7 @@ describe("문서 트리 접기·펴기 렌더 및 상태 (docs.treeCollapsed)", 
     assert.ok(html.includes('data-testid="doc-body-shell"'))
   })
 
-  it("문서목록·메모 가로 크기: 명시 storage가 있으면 저장값을 복원하고, 없으면 SSR 기본값(288px)으로 결정적 렌더한다", () => {
+  it("문서목록 가로 크기: 명시 storage가 있으면 저장값을 복원하고, 없으면 SSR 기본값(288px)으로 결정적 렌더한다", () => {
     const htmlDefault = renderGrid()
     assert.ok(htmlDefault.includes("--tree-width:288px"))
 

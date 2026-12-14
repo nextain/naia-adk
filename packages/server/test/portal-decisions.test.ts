@@ -5,7 +5,6 @@ import os from "node:os"
 import { createServer } from "../src/server.js"
 import { MessengerStore } from "../src/messenger-store.js"
 import { appendDecisionAudit, backfillMissingApprovalAudits, collectDecisions, messengerApprovalAuditEntry } from "../src/decisions-service.js"
-import { generateNoteId, readNote, saveNote, type DocNote } from "../src/notes.js"
 
 const APPROVAL_BODY = [
   "1. 제목: [승인 요청] 새 문서 발행",
@@ -13,43 +12,6 @@ const APPROVAL_BODY = [
   "3. 문서: https://docs.example.test/d/abc123",
   "PLAN-AAAAAA STEP-BBBBBB",
 ].join("\n")
-
-// P2-1: /notes HTTP routes removed — tests write note files directly via notes.js
-// (decisions-service still aggregates them; only the portal routes are gone).
-function writeTestNote(
-  root: string,
-  params: { source: string; path: string; body: string; awaiting?: "human" | "agent"; authorKind?: "human" | "agent" },
-): string {
-  const awaiting = params.awaiting ?? (params.authorKind === "agent" ? "human" : "agent")
-  if (params.awaiting !== undefined && params.awaiting !== "human" && params.awaiting !== "agent") {
-    throw new Error("Invalid body: awaiting must be 'human' or 'agent'")
-  }
-  const now = new Date().toISOString()
-  const note: DocNote = {
-    schemaVersion: 1,
-    id: generateNoteId(),
-    source: params.source,
-    path: params.path,
-    quote: null,
-    body: params.body,
-    status: "open",
-    createdAt: now,
-    updatedAt: now,
-    reply: null,
-    resolvedAt: null,
-    awaiting,
-  }
-  saveNote(root, note)
-  return note.id
-}
-
-function patchTestNoteAwaiting(root: string, id: string, awaiting: "human" | "agent"): void {
-  const existing = readNote(root, id)
-  if (!existing) throw new Error("Note not found")
-  existing.awaiting = awaiting
-  existing.updatedAt = new Date().toISOString()
-  saveNote(root, existing)
-}
 
 describe("Portal unified decisions (/api/portal/decisions)", () => {
   const TEST_SECRET = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
@@ -82,7 +44,6 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
 
   let tempRoot: string
   let app: Awaited<ReturnType<typeof createServer>>
-  let noteId: string
   let approvalMessageId: string
   let secondApprovalMessageId: string
 
@@ -136,9 +97,6 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
     app = await createServer({ root: tempRoot, port: 3141, host: "127.0.0.1" })
     ;(app as any).proxySecret = TEST_SECRET
 
-    // One open doc note (agent asked a human: awaiting human).
-    // P2-1: /notes HTTP routes removed; write the note file directly via notes.js.
-    noteId = writeTestNote(tempRoot, { source: "adk", path: "plan.md", body: "방향을 확인해 주세요", awaiting: "human" })
   })
 
   afterAll(async () => {
@@ -146,14 +104,13 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
     fs.rmSync(tempRoot, { recursive: true, force: true })
   })
 
-  it("aggregates approvals, notes, and work waits with counts", async () => {
+  it("aggregates approvals and work waits with counts", async () => {
     const res = await app.inject({ method: "GET", url: "/api/portal/decisions", headers: READ_HEADERS })
     expect(res.statusCode).toBe(200)
     const json = JSON.parse(res.body)
-    expect(json.counts).toMatchObject({ total: 3, approvals: 1, notes: 1, workWaits: 1, publish: 0 })
+    expect(json.counts).toMatchObject({ total: 2, approvals: 1, workWaits: 1, publish: 0 })
     const ids = json.pending.map((i: any) => i.id)
     expect(ids).toContain(`approval:${approvalMessageId}`)
-    expect(ids).toContain(`note:${noteId}`)
     expect(ids).toContain("work:helper:w1")
     expect(json.history).toEqual([])
   })
@@ -169,29 +126,7 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
     const json = JSON.parse(res.body)
     const approvals = json.pending.filter((i: any) => i.kind === "approval")
     expect(approvals).toHaveLength(1)
-    expect(json.counts.total).toBe(3)
-  })
-
-  it("acknowledging a note moves it to permanent history with an audit trail", async () => {
-    const resolve = await app.inject({
-      method: "POST",
-      url: `/api/portal/decisions/note:${noteId}/resolve`,
-      headers: WRITE_HEADERS,
-      payload: JSON.stringify({ action: "acknowledge", comment: "확인했습니다" }),
-    })
-    expect(resolve.statusCode).toBe(200)
-    const item = JSON.parse(resolve.body).item
-    expect(item.status).toBe("acknowledged")
-
-    const snap = await app.inject({ method: "GET", url: "/api/portal/decisions", headers: READ_HEADERS })
-    const json = JSON.parse(snap.body)
-    expect(json.pending.map((i: any) => i.id)).not.toContain(`note:${noteId}`)
-    expect(json.history.map((i: any) => i.id)).toContain(`note:${noteId}`)
-    expect(json.counts).toMatchObject({ total: 2, notes: 0 })
-
-    const audit = fs.readFileSync(path.join(tempRoot, ".agents", "work", "state", "decisions-audit.jsonl"), "utf-8")
-    expect(audit).toContain(`note:${noteId}`)
-    expect(audit).toContain("acknowledge")
+    expect(json.counts.total).toBe(2)
   })
 
   it("approving a messenger approval writes back and preserves history", async () => {
@@ -217,7 +152,7 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
   it("rejects bad actions, unknown ids, and untrusted writes", async () => {
     const bad = await app.inject({
       method: "POST",
-      url: `/api/portal/decisions/note:${noteId}/resolve`,
+      url: "/api/portal/decisions/work:helper:w1/resolve",
       headers: WRITE_HEADERS,
       payload: JSON.stringify({ action: "explode" }),
     })
@@ -225,8 +160,8 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
 
     const missing = await app.inject({
       method: "POST",
-      url: "/api/portal/decisions/note:20990101-000000-abcdef/resolve",
-      headers: WRITE_HEADERS,
+      url: "/api/portal/decisions/approval:missing/resolve",
+      headers: GATE_HEADERS,
       payload: JSON.stringify({ action: "acknowledge" }),
     })
     expect(missing.statusCode).toBe(404)
@@ -353,27 +288,6 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
     }
     const audit = fs.readFileSync(path.join(tempRoot, ".agents", "work", "state", "decisions-audit.jsonl"), "utf-8")
     expect(audit).toContain(`approval:${pendingId}`)
-  })
-
-  it("only human-turn notes count; agent-turn feedback stays out of the inbox", async () => {
-    const before = await app.inject({ method: "GET", url: "/api/portal/decisions", headers: READ_HEADERS })
-    const notesBefore = JSON.parse(before.body).counts.notes
-    // Human-authored feedback (no explicit turn) is the agent's turn: not counted.
-    const feedbackId = writeTestNote(tempRoot, { source: "adk", path: "plan.md", body: "방향 좋습니다" })
-    expect(readNote(tempRoot, feedbackId)?.awaiting).toBe("agent")
-    // Agent-authored question defaults to the human's turn: counted.
-    const questionId = writeTestNote(tempRoot, { source: "adk", path: "plan.md", body: "어느 안이 좋을까요", authorKind: "agent" })
-    expect(readNote(tempRoot, questionId)?.awaiting).toBe("human")
-    writeTestNote(tempRoot, { source: "adk", path: "plan.md", body: "사람 확인 요청", awaiting: "human" })
-    expect(() =>
-      writeTestNote(tempRoot, { source: "adk", path: "plan.md", body: "x", awaiting: "someone" as any }),
-    ).toThrow("Invalid body: awaiting must be 'human' or 'agent'")
-    const after = await app.inject({ method: "GET", url: "/api/portal/decisions", headers: READ_HEADERS })
-    expect(JSON.parse(after.body).counts.notes).toBe(notesBefore + 2)
-    // Flipping the feedback note to the human's turn brings it into the inbox.
-    patchTestNoteAwaiting(tempRoot, feedbackId, "human")
-    const flipped = await app.inject({ method: "GET", url: "/api/portal/decisions", headers: READ_HEADERS })
-    expect(JSON.parse(flipped.body).counts.notes).toBe(notesBefore + 3)
   })
 
   it("a one-shot post-commit audit failure self-heals on retry/read and survives DB removal", async () => {

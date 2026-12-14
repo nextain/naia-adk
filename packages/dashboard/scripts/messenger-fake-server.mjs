@@ -115,7 +115,6 @@ const server = http.createServer(async (req, res) => {
   if (p === "/api/portal") return send(res, 200, { sources: [{ id: "adk", name: "ADK", tab: "common" }], board: null, messenger: { enabled: true } })
   if (p === "/api/portal/brand") return send(res, 200, { name: "Naia ADK", logoUrl: null })
   if (p === "/api/portal/text") return send(res, 200, { content: DOC })
-  if (p.startsWith("/api/portal/notes")) return send(res, 200, { notes: [], counts: {} })
   if (p === `${M}/roles`) return send(res, 200, { roles: [{ id: "coder", label: "코더" }, { id: "reviewer", label: "리뷰어" }, { id: "naia", label: "나이아" }] })
   if (p === `${M}/channels`) return send(res, 200, channels.map((c) => ({ ...c, unread: unread[c.id] ?? 0 })))
   let m = p.match(/^\/api\/portal\/messenger\/channels\/([^/]+)\/messages$/)

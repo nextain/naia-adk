@@ -40,6 +40,12 @@ export interface AxDashboardAdapter {
   docs: {
     listTree(): Promise<DocTreeNode[]>
     readDoc(path: string): Promise<string>
+    /** @deprecated Notes are no longer part of the embed docs controller. */
+    listNotes?(): Promise<unknown[]>
+    /** @deprecated Notes are no longer part of the embed docs controller. */
+    addNote?(note: unknown): Promise<unknown>
+    /** @deprecated Notes are no longer part of the embed docs controller. */
+    toggleNoteDone?(id: string): Promise<unknown>
     writeDoc?(path: string, content: string): Promise<void>
     onUploadFile?(files: FileList | File[]): Promise<void> | void
     onDownloadDoc?(path: string): Promise<void> | void

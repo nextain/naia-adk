@@ -24,21 +24,6 @@ const snapshot: DecisionsSnapshot = {
       updatedAt: "2026-11-27T00:00:00.000Z",
     },
     {
-      id: "note:20261127-000000-abcdef",
-      decisionId: "20261127-000000-abcdef",
-      kind: "note",
-      status: "pending",
-      title: "방향을 확인해 주세요",
-      detail: "방향을 확인해 주세요",
-      source: "adk",
-      path: "plan.md",
-      url: null,
-      actor: null,
-      method: "memo",
-      createdAt: "2026-11-27T00:00:00.000Z",
-      updatedAt: "2026-11-27T00:00:00.000Z",
-    },
-    {
       id: "work:helper:w1",
       decisionId: "helper:w1",
       kind: "work",
@@ -55,7 +40,7 @@ const snapshot: DecisionsSnapshot = {
     },
   ],
   history: [],
-  counts: { total: 3, approvals: 1, notes: 1, workWaits: 1, publish: 0 },
+  counts: { total: 2, approvals: 1, workWaits: 1, publish: 0 },
   warnings: [],
 }
 
@@ -77,46 +62,27 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     assert.ok(!hidden.includes('data-testid="decisions-badge"'))
   })
 
-  it("서랍이 단일 승인 목록(탭 2개: 전체·승인/결재)으로 그려지고 note/work 항목은 숨긴다", () => {
+  it("서랍이 단일 승인 목록(탭 2개: 전체·승인/결재)으로 그려지고 work 항목은 숨긴다", () => {
     const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={snapshot} />)
     assert.ok(html.includes('data-testid="decisions-drawer"'))
     assert.ok(html.includes('data-testid="decisions-tab-all"'))
     assert.ok(html.includes('data-testid="decisions-tab-approval"'))
-    assert.ok(!html.includes('data-testid="decisions-tab-note"'), "note tab removed")
     assert.ok(!html.includes('data-testid="decisions-tab-work"'), "work tab removed")
     // P2-1: 헤더·탭 카운트는 리뷰 대상(approval/publish/publish_review)만 집계한다.
     assert.ok(html.includes("전체 (1)"), `single approvals list shows filtered total, got: ${html.slice(0, 400)}`)
     assert.ok(html.includes("새 문서 발행"))
-    assert.ok(!html.includes("방향을 확인해 주세요"), "note item hidden from drawer")
     assert.ok(!html.includes("사람 확인 필요"), "work item hidden from drawer")
     assert.ok(html.includes('data-testid="decision-approve-approval:m1"'))
     assert.ok(html.includes('data-testid="decision-reject-approval:m1"'))
-    assert.ok(!html.includes('data-testid="decision-ack-note:20261127-000000-abcdef"'), "note ack hidden")
     assert.ok(!html.includes('data-testid="decision-ack-work:helper:w1"'), "work ack hidden")
     assert.ok(html.includes('href="/decisions"'))
     assert.ok(html.includes("전체 페이지 열기"))
     assert.ok(!html.includes("/work?tab=detail"), "no work deep links in single approvals list")
   })
 
-  it("P2-1: note/work만 있는 스냅샷이면 서랍 목록이 비어 있고 승인 탭에도 행이 없다", () => {
-    const noteWorkOnly: DecisionsSnapshot = {
-      pending: [
-        {
-          id: "note:20261127-000000-abcdef",
-          decisionId: "20261127-000000-abcdef",
-          kind: "note",
-          status: "pending",
-          title: "방향을 확인해 주세요",
-          detail: "방향을 확인해 주세요",
-          source: "adk",
-          path: "plan.md",
-          url: null,
-          actor: null,
-          method: "memo",
-          createdAt: "2026-11-27T00:00:00.000Z",
-          updatedAt: "2026-11-27T00:00:00.000Z",
-        },
-        {
+  it("P2-1: work 대기만 있는 스냅샷이면 서랍 목록이 비어 있고 승인 탭에도 행이 없다", () => {
+    const workOnly: DecisionsSnapshot = {
+      pending: [{
           id: "work:helper:w1",
           decisionId: "helper:w1",
           kind: "work",
@@ -130,15 +96,13 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
           method: "work-wait",
           createdAt: null,
           updatedAt: null,
-        },
-      ],
+      }],
       history: [],
-      counts: { total: 2, approvals: 0, notes: 1, workWaits: 1, publish: 0 },
+      counts: { total: 1, approvals: 0, workWaits: 1, publish: 0 },
       warnings: [],
     }
-    const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={noteWorkOnly} />)
-    assert.ok(html.includes("전체 (0)"), "filtered total is 0 when only note/work remain")
-    assert.ok(!html.includes("방향을 확인해 주세요"))
+    const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={workOnly} />)
+    assert.ok(html.includes("전체 (0)"), "filtered total is 0 when only work remains")
     assert.ok(!html.includes("사람 확인 필요"))
   })
 
@@ -167,7 +131,7 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
         },
       ],
       history: [],
-      counts: { total: 1, approvals: 0, notes: 0, workWaits: 0, publish: 1 },
+      counts: { total: 1, approvals: 0, workWaits: 0, publish: 1 },
       warnings: [],
     }
     const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={publishSnapshot} />)
@@ -199,7 +163,7 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
         },
       ],
       history: [],
-      counts: { total: 1, approvals: 1, notes: 0, workWaits: 0, publish: 0 },
+      counts: { total: 1, approvals: 1, workWaits: 0, publish: 0 },
       warnings: [],
     }
     const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={approvalDocSnapshot} />)
@@ -211,7 +175,7 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     assert.ok(html.includes('data-testid="decision-approve-channel-approval:MAIL-217BBD"'))
   })
 
-  it("승인 항목(channel-approval: 및 본문 코드)에 승인 코드 원클릭 복사 버튼을 렌더링하고 note/work에는 렌더링하지 않는다", () => {
+  it("승인 항목(channel-approval: 및 본문 코드)에 승인 코드 원클릭 복사 버튼을 렌더링하고 work에는 렌더링하지 않는다", () => {
     const codeSnapshot: DecisionsSnapshot = {
       pending: [
         {
@@ -245,21 +209,6 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
           updatedAt: "2026-12-07T00:00:00.000Z",
         },
         {
-          id: "note:n1",
-          decisionId: "n1",
-          kind: "note",
-          status: "pending",
-          title: "일반 메모",
-          detail: "코드 없음",
-          source: "adk",
-          path: null,
-          url: null,
-          actor: null,
-          method: "memo",
-          createdAt: "2026-12-07T00:00:00.000Z",
-          updatedAt: "2026-12-07T00:00:00.000Z",
-        },
-        {
           id: "work:helper:w2",
           decisionId: "helper:w2",
           kind: "work",
@@ -276,21 +225,19 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
         },
       ],
       history: [],
-      counts: { total: 4, approvals: 2, notes: 1, workWaits: 1, publish: 0 },
+      counts: { total: 4, approvals: 2, workWaits: 1, publish: 0 },
       warnings: [],
     }
 
     assert.equal(extractDecisionApprovalCode(codeSnapshot.pending[0]!), "DEV-AIEAS-PR190")
     assert.equal(extractDecisionApprovalCode(codeSnapshot.pending[1]!), "DEPLOY-2026-01")
     assert.equal(extractDecisionApprovalCode(codeSnapshot.pending[2]!), null)
-    assert.equal(extractDecisionApprovalCode(codeSnapshot.pending[3]!), null)
 
     const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={codeSnapshot} />)
     assert.ok(html.includes('data-testid="decision-copy-code-channel-approval:DEV-AIEAS-PR190"'), "channel-approval copy button must render")
     assert.ok(html.includes("DEV-AIEAS-PR190"), "channel-approval code text must render")
     assert.ok(html.includes('data-testid="decision-copy-code-approval:body-1"'), "body-extracted approval copy button must render")
     assert.ok(html.includes("DEPLOY-2026-01"), "body-extracted code text must render")
-    assert.ok(!html.includes('data-testid="decision-copy-code-note:n1"'), "note item must not render copy button")
     assert.ok(!html.includes('data-testid="decision-copy-code-work:helper:w2"'), "work item must not render copy button")
   })
 
@@ -329,7 +276,7 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
         },
       ],
       history: [],
-      counts: { total: 2, approvals: 2, notes: 0, workWaits: 0, publish: 0 },
+      counts: { total: 2, approvals: 2, workWaits: 0, publish: 0 },
       warnings: [],
     }
     assert.equal(extractDecisionApprovalCode(unifiedSnapshot.pending[0]!), "MAIL-B8FBD3")
@@ -380,7 +327,7 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={{
       pending: [resubmit],
       history: [],
-      counts: { total: 1, approvals: 1, notes: 0, workWaits: 0, publish: 0 },
+      counts: { total: 1, approvals: 1, workWaits: 0, publish: 0 },
       warnings: [],
     }} />)
     assert.ok(html.includes('data-testid="decision-copy-code-approval:resubmit"'), "active code copy button must render")

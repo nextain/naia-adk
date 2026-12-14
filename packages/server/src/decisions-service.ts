@@ -4,9 +4,8 @@
 // completed decision/approval history from:
 //   1. messenger approval requests and their approval-code resolutions
 //      (pending AND decided approvals are preserved),
-//   2. AX document notes where it is the human's turn,
-//   3. work-ledger `waiting_human` items,
-//   4. publish-review items (extensible slot, wired when present).
+//   2. work-ledger `waiting_human` items,
+//   3. publish-review items (extensible slot, wired when present).
 //
 // Items dedupe strictly by explicit linkage id (`decisionId`: shared
 // approval/card/plan id) so the same item is never double-counted. Human
@@ -18,14 +17,13 @@ import fs from "node:fs"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { withFileLock } from "./file-lock.js"
-import { listNotes, noteAwaiting, readNote, saveNote } from "./notes.js"
 import { isHumanConfirmEligiblePortalItem, queryPortalWorkLedger } from "./work-ledger-portal.js"
 import { MessengerStore, approvalCodeMatches, classifyApprovalDecision, stripCodeBlocksAndUrls } from "./messenger-store.js"
 import { PublishStore } from "./publish-store.js"
 import { MessengerWatch, defaultWakeSpoolDir } from "./messenger-watch.js"
 import { inferTenantSlugFromRoot, resolveTenantOverridePath } from "./team-context.js"
 
-export type DecisionKind = "approval" | "note" | "work" | "publish" | "publish_review"
+export type DecisionKind = "approval" | "work" | "publish" | "publish_review"
 export type DecisionStatus =
   | "pending"
   | "approved"
@@ -44,7 +42,7 @@ export interface DecisionAttachment {
 }
 
 export interface DecisionItem {
-  /** Namespaced id: `approval:<messageId>` | `note:<noteId>` | `work:<role>:<itemId>` | `publish:<key>`. */
+  /** Namespaced id: `approval:<messageId>` | `work:<role>:<itemId>` | `publish:<key>`. */
   id: string
   /** Explicit linkage id used for cross-source dedup. */
   decisionId: string
@@ -74,7 +72,6 @@ export interface DecisionItem {
 export interface DecisionCounts {
   total: number
   approvals: number
-  notes: number
   workWaits: number
   publish: number
 }
@@ -784,41 +781,6 @@ function readChannelCodeApprovalItems(
   }
 }
 
-// --- doc notes ---------------------------------------------------------------
-
-function readNoteItems(root: string): { pending: DecisionItem[]; history: DecisionItem[] } {
-  const pending: DecisionItem[] = []
-  const history: DecisionItem[] = []
-  let notes: ReturnType<typeof listNotes> = []
-  try {
-    notes = listNotes(root)
-  } catch {
-    return { pending, history }
-  }
-  for (const note of notes) {
-    const item: DecisionItem = {
-      id: `note:${note.id}`,
-      decisionId: note.id,
-      kind: "note",
-      status: note.status === "resolved" ? "resolved" : "pending",
-      title: note.quote ? `“${oneLine(note.quote, 100)}”` : oneLine(note.body, 120),
-      detail: oneLine(note.body, 240),
-      source: note.source,
-      path: note.path,
-      url: null,
-      actor: null,
-      method: "memo",
-      createdAt: note.createdAt ?? null,
-      updatedAt: note.updatedAt ?? null,
-    }
-    // 사람이 답할 차례(awaiting === "human")인 열린 메모만 보관함에 집계한다.
-    // 담당 차례(awaiting === "agent" 또는 없음)인 피드백은 문서 화면에만 둔다.
-    if (item.status === "resolved") history.push(item)
-    else if (noteAwaiting(note) === "human") pending.push(item)
-  }
-  return { pending, history }
-}
-
 // --- work-ledger waiting_human --------------------------------------------------
 
 function isSafeHttpUrl(raw: unknown): raw is string {
@@ -1306,20 +1268,19 @@ export async function collectDecisions(
   try {
     await backfillMissingApprovalAudits(root, env, opts.dbPath, effectiveSlug)
   } catch {}
-  const notes = readNoteItems(root)
   const work = await readWorkWaitItems(root)
   const publish = readPublishReviewItems(root, env, effectiveSlug)
 
   const seen = new Set<string>()
   const pending: DecisionItem[] = []
   // Priority order keeps the richest record when sources overlap on one linkage id.
-  for (const item of [...approvals.pending, ...channelPending, ...notes.pending, ...work.pending, ...publish.pending]) {
+  for (const item of [...approvals.pending, ...channelPending, ...work.pending, ...publish.pending]) {
     if (seen.has(item.decisionId)) continue
     seen.add(item.decisionId)
     pending.push(item)
   }
 
-  const history: DecisionItem[] = [...approvals.history, ...channelHistory, ...notes.history, ...work.history, ...publish.history]
+  const history: DecisionItem[] = [...approvals.history, ...channelHistory, ...work.history, ...publish.history]
   const historyIds = new Set(history.map((h) => h.id))
   const historyApprovalDecisionIds = new Set(
     history.filter((h) => h.kind === "approval" && h.decisionId).map((h) => h.decisionId),
@@ -1350,7 +1311,6 @@ export async function collectDecisions(
   const counts: DecisionCounts = {
     total: open.length,
     approvals: open.filter((i) => i.kind === "approval").length,
-    notes: open.filter((i) => i.kind === "note").length,
     workWaits: open.filter((i) => i.kind === "work").length,
     publish: open.filter((i) => i.kind === "publish" || i.kind === "publish_review").length,
   }
@@ -1548,37 +1508,6 @@ export async function resolveDecisionItem(
         store.close()
       } catch {}
     }
-  }
-
-  if (id.startsWith("note:")) {
-    const noteId = id.slice("note:".length)
-    const existing = readNote(root, noteId)
-    if (!existing) fail("Unknown decision item", 404)
-    const updated = {
-      ...existing,
-      status: "resolved" as const,
-      updatedAt: at,
-      resolvedAt: existing.resolvedAt ?? at,
-      reply: comment ?? existing.reply,
-    }
-    saveNote(root, updated)
-    const item: DecisionItem = {
-      id,
-      decisionId: existing.id,
-      kind: "note",
-      status: outcome === "approved" || outcome === "rejected" ? "resolved" : outcome,
-      title: existing.quote ? `“${oneLine(existing.quote, 100)}”` : oneLine(existing.body, 120),
-      detail: comment,
-      source: existing.source,
-      path: existing.path,
-      url: null,
-      actor,
-      method: "memo",
-      createdAt: existing.createdAt ?? null,
-      updatedAt: at,
-    }
-    await appendDecisionAudit(root, { at, id, decisionId: item.decisionId, kind: "note", action, outcome: item.status, actor, via, title: item.title, comment }, env, effectiveSlug)
-    return item
   }
 
   // Publish reviews are closed ONLY by the publish workflow

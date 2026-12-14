@@ -104,7 +104,6 @@ describe("문서↔카드 연결, Nav 할 일 배지, 대시보드 요약 할 �
         currentPath="developer/guide.md"
         viewMode="doc"
         docContent="# 가이드"
-        notes={[]}
         linkedCards={sampleCards}
       />,
     )

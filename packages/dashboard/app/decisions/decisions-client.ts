@@ -1,8 +1,8 @@
 // Unified decisions API client (single backend source of truth:
 // `GET /api/portal/decisions`, `POST /api/portal/decisions/:id/resolve`).
-// The unified backend retains legacy note/work item types; UI inboxes filter them out.
+// The inbox displays approvals and publish reviews; legacy work items are filtered out.
 
-export type DecisionKind = "approval" | "note" | "work" | "publish" | "publish_review"
+export type DecisionKind = "approval" | "work" | "publish" | "publish_review"
 export type DecisionStatus =
   | "pending"
   | "approved"
@@ -42,7 +42,6 @@ export interface DecisionItem {
 export interface DecisionCounts {
   total: number
   approvals: number
-  notes: number
   workWaits: number
   publish: number
 }
@@ -54,7 +53,7 @@ export interface DecisionsSnapshot {
   warnings: string[]
 }
 
-export const EMPTY_COUNTS: DecisionCounts = { total: 0, approvals: 0, notes: 0, workWaits: 0, publish: 0 }
+export const EMPTY_COUNTS: DecisionCounts = { total: 0, approvals: 0, workWaits: 0, publish: 0 }
 
 export async function fetchDecisions(
   fetchFn: typeof fetch = fetch,

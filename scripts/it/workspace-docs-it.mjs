@@ -89,11 +89,6 @@ export const REQUIRED_TEST_IDS = [
   "RQ-05-AC2-doc-conflict-hash",
   "RQ-05-AC3-doc-edit-reject-non-doc",
   "RQ-05-AC4-doc-atomic-write",
-  "RQ-06-AC1-notes-crud",
-  "RQ-06-AC2-notes-location-git",
-  "RQ-06-AC3-notes-cli-list",
-  "RQ-06-AC4-notes-ai-session",
-  "RQ-06-AC5-notes-counts",
   "RQ-07-AC1-favorites-crud",
   "RQ-07-AC2-favorites-missing",
   "RQ-07-AC3-favorites-limit",
@@ -116,7 +111,6 @@ export const ALLOWED_NULL_MAP = {
   "RQ-03-AC3-mobile-width": "E2E/로컬 검토에서 조정자 확인",
   "RQ-04-AC6-win32-localappdata": "이 호스트의 Windows 경로",
   "RQ-04-AC7-content-workflow": "E2E UC-01",
-  "RQ-06-AC4-notes-ai-session": "새 AI 세션",
 }
 
 export const RQ08_AC2_BASE_IDS = [
@@ -153,10 +147,6 @@ export const RQ09_AC1_BASE_IDS = [
   "RQ-05-AC2-doc-conflict-hash",
   "RQ-05-AC3-doc-edit-reject-non-doc",
   "RQ-05-AC4-doc-atomic-write",
-  "RQ-06-AC1-notes-crud",
-  "RQ-06-AC2-notes-location-git",
-  "RQ-06-AC3-notes-cli-list",
-  "RQ-06-AC5-notes-counts",
   "RQ-07-AC1-favorites-crud",
   "RQ-07-AC2-favorites-missing",
   "RQ-07-AC3-favorites-limit",
@@ -363,7 +353,6 @@ async function main() {
   const repoWorkExistedInitially = fs.existsSync(repoWorkDir)
   const repoWorkBefore = {
     viewFolders: fs.existsSync(path.join(repoWorkDir, "view-folders.json")),
-    docNotes: fs.existsSync(path.join(repoWorkDir, "doc-notes")),
     docFavorites: fs.existsSync(path.join(repoWorkDir, "doc-favorites.json")),
   }
 
@@ -718,15 +707,6 @@ async function main() {
     fs.writeFileSync(path.join(wsDocs, "data-private", "confidential.md"), "# 비공개 문서\n")
 
     // 스킬 및 도구 복사
-    const skillSrc = path.join(REPO_ROOT, ".agents", "skills", "doc-notes")
-    const skillDest = path.join(testWs, ".agents", "skills", "doc-notes")
-    fs.mkdirSync(skillDest, { recursive: true })
-    fs.cpSync(skillSrc, skillDest, { recursive: true })
-
-    const scriptsDest = path.join(testWs, "scripts")
-    fs.mkdirSync(scriptsDest, { recursive: true })
-    fs.copyFileSync(path.join(REPO_ROOT, "scripts", "doc-notes.mjs"), path.join(scriptsDest, "doc-notes.mjs"))
-
     // 시험 데이터 폴더 구성
     fs.writeFileSync(path.join(testDataDir, ".naia-view"), "")
     fs.writeFileSync(path.join(testDataDir, "data-doc.md"), "# 데이터 폴더 문서\n")
@@ -1302,112 +1282,7 @@ async function main() {
       })
     }
 
-    // RQ-06 AC1: 메모 작성, 수정, 삭제 (md 아닌 파일 거절 404)
-    let createdNoteId = ""
-    {
-      const createRes = runCurl({
-        url: `http://127.0.0.1:${P3}/api/portal/notes`,
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          origin: `http://127.0.0.1:${P3}`,
-        },
-        data: {
-          source: "adk",
-          path: "sample.md",
-          body: "IT 테스트 메모",
-        },
-      })
-      const body = JSON.parse(createRes.body || "{}")
-      createdNoteId = body.note?.id || ""
-
-      const failImg = runCurl({
-        url: `http://127.0.0.1:${P3}/api/portal/notes`,
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          origin: `http://127.0.0.1:${P3}`,
-        },
-        data: {
-          source: "adk",
-          path: "image.png",
-          body: "실패해야 할 메모",
-        },
-      })
-
-      const pass = createRes.status === 201 && Boolean(createdNoteId) && failImg.status === 404
-      addResult({
-        id: "RQ-06-AC1-notes-crud",
-        rqAc: "RQ-06 AC1",
-        fe: "FE 6장",
-        command: `${createRes.command} && ${failImg.command}`,
-        expected: "note create: 201, image note create: 404 (not markdown)",
-        actual: `create: ${createRes.status} (id=${createdNoteId}), failImg: ${failImg.status}`,
-        pass,
-      })
-    }
-
-    // RQ-06 AC2: 메모 파일 저장 위치 및 git 불변
-    {
-      const noteFilePath = path.join(testWs, ".agents", "work", "doc-notes", `${createdNoteId}.json`)
-      const exists = fs.existsSync(noteFilePath)
-      // docs 디렉토리 안에는 메모 파일이 생성되지 않았는지 확인
-      const docsNoteFiles = fs.readdirSync(wsDocs).filter((f) => f.includes(createdNoteId))
-      // 메모 생성이 git tracked 문서들에 영향을 주지 않았는지 확인 (sample.md 외 변경 없음)
-      const gitDiffNotes = execFileSync("git", ["diff", "--name-only", "HEAD", "--", ":(exclude)docs/sample.md"], { cwd: testWs, encoding: "utf-8" }).trim()
-      const pass = exists && docsNoteFiles.length === 0 && gitDiffNotes === ""
-      addResult({
-        id: "RQ-06-AC2-notes-location-git",
-        rqAc: "RQ-06 AC2",
-        fe: "FE 6장",
-        command: `test -f ${noteFilePath} && verify no notes in docs/ && git diff clean`,
-        expected: "note file exists in .agents/work/doc-notes, git status unaffected",
-        actual: `exists=${exists}, docsNotes=${docsNoteFiles.length}, gitDiffOther='${gitDiffNotes}'`,
-        pass,
-      })
-    }
-
-    // RQ-06 AC3: node scripts/doc-notes.mjs list --root <시험 작업공간> 성공
-    {
-      let cliOutput = ""
-      let cliSuccess = false
-      try {
-        cliOutput = execFileSync(
-          process.execPath,
-          [path.join(scriptsDest, "doc-notes.mjs"), "list", "--root", testWs],
-          { encoding: "utf-8" },
-        )
-        cliSuccess = cliOutput.includes(createdNoteId) && cliOutput.includes("IT 테스트 메모")
-      } catch (err) {
-        cliOutput = err.message
-      }
-      addResult({
-        id: "RQ-06-AC3-notes-cli-list",
-        rqAc: "RQ-06 AC3",
-        fe: "FE 6장",
-        command: `node scripts/doc-notes.mjs list --root ${testWs}`,
-        expected: "list output contains note id and body",
-        actual: cliSuccess ? "cli list output verified" : `cli failed: ${cliOutput}`,
-        pass: cliSuccess,
-      })
-    }
-
-    // RQ-06 AC5: notes/counts 숫자 일치
-    {
-      const res = runCurl({ url: `http://127.0.0.1:${P3}/api/portal/notes/counts` })
-      const body = JSON.parse(res.body || "{}")
-      const key = "adk\u0000sample.md"
-      const pass = res.status === 200 && body[key] === 1
-      addResult({
-        id: "RQ-06-AC5-notes-counts",
-        rqAc: "RQ-06 AC5",
-        fe: "FE 6장",
-        command: res.command,
-        expected: "count for adk:sample.md is 1",
-        actual: `count=${body[key]}`,
-        pass,
-      })
-    }
+    // RQ-06 notes CRUD and storage checks were retired with P2-1.
 
     // RQ-07 AC1: 즐겨찾기 CRUD
     {
@@ -1537,17 +1412,6 @@ async function main() {
         data: { content: "tamper\n", baseHash: sampleHash },
       })
 
-      const resPostNote = runCurl({
-        url: `http://127.0.0.1:${P1}/api/portal/notes`,
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-naia-peer": "100.64.1.1",
-          "x-naia-origin-ok": "1",
-        },
-        data: { source: "adk", path: "sample.md", body: "tamper note" },
-      })
-
       const resPostFav = runCurl({
         url: `http://127.0.0.1:${P1}/api/portal/favorites`,
         method: "POST",
@@ -1559,23 +1423,13 @@ async function main() {
         data: { source: "adk", path: "sample.md" },
       })
 
-      const resGetNotes = runCurl({
-        url: `http://127.0.0.1:${P1}/api/portal/notes`,
-        headers: {
-          "x-naia-peer": "100.64.1.1",
-          "x-naia-origin-ok": "1",
-        },
-      })
-
       const pass = Boolean(
         hasPdfTrusted &&
         !spoofedHasPdf &&
         spoofedHasDoc &&
         spoofedHasImg &&
         resPutDoc.status === 403 &&
-        resPostNote.status === 403 &&
-        resPostFav.status === 403 &&
-        resGetNotes.status === 403,
+        resPostFav.status === 403,
       )
 
       addResult({
@@ -1583,8 +1437,8 @@ async function main() {
         rqAc: "RQ-08 AC1",
         fe: "FE 8장",
         command: "empty workspace spoofed vs trusted tree & writes check",
-        expected: "spoofed tree excludes pdf & retains doc/img; doc/note/favorite/view writes return 403",
-        actual: `tree(spoofedPdf=${spoofedHasPdf}, doc=${spoofedHasDoc}, img=${spoofedHasImg}); writes(doc=${resPutDoc.status}, note=${resPostNote.status}, fav=${resPostFav.status}, view=${resGetNotes.status})`,
+        expected: "spoofed tree excludes pdf & retains doc/img; document and favorite writes return 403",
+        actual: `tree(spoofedPdf=${spoofedHasPdf}, doc=${spoofedHasDoc}, img=${spoofedHasImg}); writes(doc=${resPutDoc.status}, fav=${resPostFav.status})`,
         pass,
       })
     }
@@ -2060,9 +1914,9 @@ async function main() {
         { method: "GET", path: "/api/portal/asset?source=adk&path=sample.md" },
         {
           method: "POST",
-          path: "/api/portal/notes",
+          path: "/api/portal/favorites",
           headers: { "content-type": "application/json" },
-          data: { source: "adk", path: "sample.md", body: "test" },
+          data: { source: "adk", path: "sample.md" },
         },
       ]
       const runs = []
@@ -2470,7 +2324,7 @@ async function main() {
 
       // P1 직접 쓰기 (비밀 키 및 origin-ok 주입)
       const resP1 = runCurl({
-        url: `http://127.0.0.1:${P1}/api/portal/notes`,
+        url: `http://127.0.0.1:${P1}/api/portal/favorites`,
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -2479,12 +2333,12 @@ async function main() {
           "x-naia-local": "127.0.0.1",
           "x-naia-origin-ok": "1",
         },
-        data: { source: "adk", path: "sample.md", body: "P1 쓰기 성공 테스트" },
+        data: { source: "adk", path: "sample.md" },
       })
 
       // P2 직접 쓰기
       const resP2 = runCurl({
-        url: `http://127.0.0.1:${P2}/api/portal/notes`,
+        url: `http://127.0.0.1:${P2}/api/portal/favorites`,
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -2493,7 +2347,7 @@ async function main() {
           "x-naia-local": "127.0.0.1",
           "x-naia-origin-ok": "1",
         },
-        data: { source: "adk", path: "sample.md", body: "P2 쓰기 성공 테스트" },
+        data: { source: "adk", path: "sample.md" },
       })
 
       const pass = resP1.status === 201 && resP2.status === 201 && p1Secret !== "" && p2Secret !== "" && p1Secret !== p2Secret
@@ -2501,7 +2355,7 @@ async function main() {
         id: "FE-IT-34-two-apis-same-root",
         rqAc: "FE 8장 API 두 개",
         fe: "FE 8장",
-        command: "post notes directly to P1 and P2 with their respective secrets",
+        command: "post favorites directly to P1 and P2 with their respective secrets",
         expected: "both return 201, secrets distinct per port",
         actual: `P1 status=${resP1.status}, P2 status=${resP2.status}, secretsDistinct=${p1Secret !== p2Secret}`,
         pass,
@@ -2732,13 +2586,11 @@ async function main() {
   // 7. 저장소 .agents/work 오염 검사
   const repoWorkAfter = {
     viewFolders: fs.existsSync(path.join(repoWorkDir, "view-folders.json")),
-    docNotes: fs.existsSync(path.join(repoWorkDir, "doc-notes")),
     docFavorites: fs.existsSync(path.join(repoWorkDir, "doc-favorites.json")),
   }
 
   if (
     (!repoWorkBefore.viewFolders && repoWorkAfter.viewFolders) ||
-    (!repoWorkBefore.docNotes && repoWorkAfter.docNotes) ||
     (!repoWorkBefore.docFavorites && repoWorkAfter.docFavorites)
   ) {
     console.error("오류: 저장소 .agents/work 에 테스트 파일이 생성되었습니다!")
@@ -2808,7 +2660,7 @@ async function main() {
 - **Test Type**: IT
 - **E2E 해당 없음(N/A)**: REQUIRED
 - **Issue**: ${issueVal}
-- **Manifest Unit / REQ-IDs**: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-06, RQ-07, RQ-08, RQ-09, FE-08
+- **Manifest Unit / REQ-IDs**: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-07, RQ-08, RQ-09, FE-08
 - **Target Repository**: ${targetRepoVal}
 - **Target Commit**: ${commitSha}
 - **Device & Session**: ${deviceVal} / ${sessionVal}

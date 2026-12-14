@@ -103,25 +103,15 @@ describe("승인 전문 시트 (DecisionFullDetailSheet)", () => {
       createdAt: "2026-12-10T00:00:00.000Z",
       updatedAt: "2026-12-10T00:00:00.000Z",
     }
-    const note: DecisionItem = {
-      ...short,
-      id: "note:n1",
-      decisionId: "n1",
-      kind: "note",
-      title: "일반 메모",
-      detail: "메모 본문",
-      fullDetail: undefined,
-    }
     const snapshot: DecisionsSnapshot = {
-      pending: [short, note],
+      pending: [short],
       history: [],
-      counts: { total: 2, approvals: 1, notes: 1, workWaits: 0, publish: 0 },
+      counts: { total: 1, approvals: 1, workWaits: 0, publish: 0 },
       warnings: [],
     }
     const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={snapshot} />)
     assert.ok(html.includes('data-testid="decision-full-detail-button-approval:short-1"'), "short approval must still show the full-detail button")
     assert.ok(html.includes("전문 보기"))
-    assert.ok(!html.includes('data-testid="decision-full-detail-button-note:n1"'), "note rows must not show the full-detail button")
     assert.ok(!html.includes('data-testid="decision-full-sheet-approval:short-1"'), "sheet starts closed")
   })
 })
