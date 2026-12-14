@@ -44,8 +44,9 @@ if [[ -z "$REVIEWER_CMD" ]]; then
 fi
 
 GEN="${NAIA_GEN:-1}"
-# shellcheck disable=SC2206
-RC_ARGS=($REVIEWER_CMD)
+set -f
+read -r -a RC_ARGS <<< "$REVIEWER_CMD"
+set +f
 if ! "$SCRIPT_DIR/review-spawn.sh" --slug "$SLUG" --gen "$GEN" --round 1 --attempt 1 \
     --work-root "$(dirname "$W")" --reviewer-cmd "${RC_ARGS[@]}"; then
   echo "result: failed stage=r1"

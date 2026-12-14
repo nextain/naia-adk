@@ -23,11 +23,10 @@ if [[ ${#ROOTS[@]} -eq 0 ]]; then ROOTS=("."); fi
 PASS_TOKENS="verdict: PASS"
 DONE_TOKENS="result: done"
 if [[ -n "${NAIA_PIPELINE_ALIASES_FILE:-}" && -f "${NAIA_PIPELINE_ALIASES_FILE:-}" ]]; then
-  EXTRA="$(node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const v=[];const walk=x=>{if(typeof x==="string")v.push(x);else if(Array.isArray(x))x.forEach(walk);else if(x&&typeof x==="object")Object.values(x).forEach(walk)};walk(d);for(const x of new Set(v.filter(Boolean)))console.log(x)' "$NAIA_PIPELINE_ALIASES_FILE" | sed -E 's/[][\\.^$*+?{}()|]/\\\\&/g' | tr '\n' '|' | sed -E 's/\|$//')"
-  if [[ -n "$EXTRA" ]]; then
-    PASS_TOKENS="$PASS_TOKENS|$EXTRA"
-    DONE_TOKENS="$DONE_TOKENS|$EXTRA"
-  fi
+  PASS_EXTRA="$(node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));for(const x of (Array.isArray(d.verdict_pass)?d.verdict_pass:[]))if(typeof x==="string")console.log(x)' "$NAIA_PIPELINE_ALIASES_FILE" | sed -E 's/[][\.^$*+?{}()|]/\\\&/g' | tr '\n' '|' | sed -E 's/\|$//')"
+  DONE_EXTRA="$(node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));for(const k of ["result_done","done_result","done_result_aliases"])for(const x of (Array.isArray(d[k])?d[k]:[]))if(typeof x==="string")console.log(x)' "$NAIA_PIPELINE_ALIASES_FILE" | sed -E 's/[][\.^$*+?{}()|]/\\\&/g' | tr '\n' '|' | sed -E 's/\|$//')"
+  [[ -z "$PASS_EXTRA" ]] || PASS_TOKENS="$PASS_TOKENS|$PASS_EXTRA"
+  [[ -z "$DONE_EXTRA" ]] || DONE_TOKENS="$DONE_TOKENS|$DONE_EXTRA"
 fi
 
 is_pass_line() { echo "$1" | grep -q -E "$PASS_TOKENS" || return 1; }
@@ -57,11 +56,22 @@ for root in "${ROOTS[@]}"; do
     if [[ "$stage" == "design" ]]; then
       if [[ -f "$d/.design-clean-pass.json" ]]; then continue; fi
       r1pass=0; r2present=0
-      for rv in "$d"/rv-*-g*-r1-a*; do
+      work_slug="$(basename "$d")"
+      for rv in "$root"/rv-"$work_slug"-g*-r1-a* "$d"/rv-*-g*-r1-a*; do
         [[ -d "$rv" ]] || continue
         if [[ -f "$rv/review.md" ]] && is_pass_line "$(head -n1 "$rv/review.md")"; then r1pass=1; fi
       done
-      for rv in "$d"/rv-*-g*-r2-a*; do [[ -d "$rv" ]] && r2present=1; done
+      for rv in "$root"/rv-"$work_slug"-g*-r2-a* "$d"/rv-*-g*-r2-a*; do
+        [[ -d "$rv" ]] || continue
+        gen="$(basename "$rv" | sed -nE 's/^rv-.*-g([0-9]+)-r2-a[0-9]+$/\1/p')"
+        [[ -n "$gen" ]] || continue
+        sibling_r1="$root/rv-$work_slug-g$gen-r1-a*"
+        for r1rv in $sibling_r1 "$d"/rv-*-g"$gen"-r1-a*; do
+          [[ -d "$r1rv" ]] || continue
+          [[ -f "$r1rv/review.md" ]] || continue
+          if is_pass_line "$(head -n1 "$r1rv/review.md")" && [[ -f "$rv/review.md" ]] && is_pass_line "$(head -n1 "$rv/review.md")"; then r2present=1; fi
+        done
+      done
       if [[ -f "$d/.child-fix-envelope.json" ]]; then continue; fi
       if [[ "$r1pass" == "1" && "$r2present" == "0" ]]; then
         echo "alert=chain_broken dir=$d detail=r1_PASS_without_r2_or_handoff"

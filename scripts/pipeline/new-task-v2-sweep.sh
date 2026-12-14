@@ -33,11 +33,18 @@ unit_query() {
     return 0
   fi
   local out
-  if ! out="$(systemctl show "$unit" -p LoadState -p ActiveState -p Description --value 2>/dev/null)"; then
+  if ! out="$(systemctl --user show "$unit" -p LoadState -p ActiveState -p Description --value 2>/dev/null)"; then
     echo "QUERY_FAILED"
     return 0
   fi
   echo "$out" | paste -sd':' -
+}
+
+reset_failed_unit() {
+  local unit="$1"
+  if [[ "${NAIA_NO_SYSTEMD:-0}" != "1" ]]; then
+    systemctl --user reset-failed "$unit" 2>/dev/null || true
+  fi
 }
 
 entered_attempt() {
@@ -92,7 +99,7 @@ cmd_classify() {
     fi
   fi
 
-  if [[ "$load" == "loaded" ]] && echo "$desc" | grep -q "$attempt" ; then
+  if [[ "$load" == "loaded" ]] && echo "$desc" | grep -qE "(^|[[:space:]])attempt_id=${attempt}([[:space:]]|$)" ; then
     case "$active" in
       failed|inactive)
         if [[ "$kind" == "q" ]]; then
@@ -139,16 +146,20 @@ cmd_finalize() {
   local fail_file="${ts}-${fail_key}-route-${role}.md"
   local terminal="$workdir/.pipeline-terminal.json"
   if [[ -f "$terminal" ]]; then
-    fail_key="$(grep -m1 -o -E '"fail_wake_key"[[:space:]]*:[[:space:]]*"[^"]*"' "$terminal" | sed -E 's/.*: *"([^"]*)"/\1/')"
-    fail_file="$(grep -m1 -o -E '"fail_wake_file"[[:space:]]*:[[:space:]]*"[^"]*"' "$terminal" | sed -E 's/.*: *"([^"]*)"/\1/')"
-    ts="$(grep -m1 -o -E '"failed_ts_17digit"[[:space:]]*:[[:space:]]*"[^"]*"' "$terminal" | sed -E 's/.*: *"([^"]*)"/\1/')"
+    fail_key="$(grep -m1 -o -E '"fail_wake_key"[[:space:]]*:[[:space:]]*"[^"]*"' "$terminal" 2>/dev/null | sed -E 's/.*: *"([^"]*)"/\1/' || true)"
+    fail_file="$(grep -m1 -o -E '"fail_wake_file"[[:space:]]*:[[:space:]]*"[^"]*"' "$terminal" 2>/dev/null | sed -E 's/.*: *"([^"]*)"/\1/' || true)"
+    ts="$(grep -m1 -o -E '"failed_ts_17digit"[[:space:]]*:[[:space:]]*"[^"]*"' "$terminal" 2>/dev/null | sed -E 's/.*: *"([^"]*)"/\1/' || true)"
+    [[ -n "$fail_key" ]] || fail_key="pf-$key_hex"
+    [[ -n "$ts" ]] || ts="$(date -u +%Y%m%d%H%M%S)$(date -u +%N | cut -c1-3)"
+    [[ -n "$fail_file" ]] || fail_file="${ts}-${fail_key}-route-${role}.md"
   fi
 
   crash_after() { [[ "${NAIA_CRASH_AFTER_STEP:-0}" == "$1" ]] && exit 1 || true; }
 
   # (a) terminal marker
   if [[ ! -f "$terminal" ]] || ! grep -q '"finalization_done"[[:space:]]*:[[:space:]]*true' "$terminal" 2>/dev/null; then
-    cat > "$terminal" <<EOF
+    local terminal_tmp="$workdir/.pipeline-terminal.json.tmp.$$"
+    cat > "$terminal_tmp" <<EOF
 {
   "schema": 2,
   "status": "failed",
@@ -159,6 +170,7 @@ cmd_finalize() {
   "finalization_done": false
 }
 EOF
+    mv -f "$terminal_tmp" "$terminal"
   fi
   crash_after 1
 
@@ -177,23 +189,27 @@ EOF
   mkdir -p "$wake_dir" "$wake_dir/.archived"
   local ack="$ledger_dir/wake-received/$role/$fail_key.acked.json"
   if [[ ! -f "$wake_dir/$fail_file" && ! -f "$ack" && ! -f "$wake_dir/.archived/$fail_file" ]]; then
+    local wake_tmp="$wake_dir/.${fail_file}.tmp.$$"
     {
       echo "[PIPELINE_FAILED] work_id=$work_id role=$role reason=$reason"
       echo ""
       echo "The pipeline run failed. Inspect the work directory for logs."
-    } > "$wake_dir/$fail_file"
+    } > "$wake_tmp"
+    mv -f "$wake_tmp" "$wake_dir/$fail_file"
   fi
   crash_after 3
 
   # (d) mark finalization complete only after (a)(b)(c) all verified
-  if [[ -f "$terminal" ]] && [[ -f "$root/inbox-v2/failed/$work_id.json" || -f "$terminal" ]] \
+  if [[ -f "$terminal" ]] && [[ -f "$root/inbox-v2/failed/$work_id.json" ]] \
     && { [[ -f "$wake_dir/$fail_file" || -f "$ack" || -f "$wake_dir/.archived/$fail_file" ]]; }; then
     TERMINAL_PATH="$terminal" /usr/bin/env node -e '
       const fs = require("fs");
       const p = process.env.TERMINAL_PATH;
       const t = JSON.parse(fs.readFileSync(p, "utf8"));
       t.finalization_done = true;
-      fs.writeFileSync(p, JSON.stringify(t, null, 2) + "\n");
+      const tmp = p + ".tmp-" + process.pid;
+      fs.writeFileSync(tmp, JSON.stringify(t, null, 2) + "\n");
+      fs.renameSync(tmp, p);
     '
   fi
   echo "result: done work_id=$work_id fail_wake_key=$fail_key"
@@ -277,6 +293,11 @@ cmd_sweep() {
       echo "sweep: terminal $work_id"
       continue
     fi
+    if [[ -f "$workdir/.pipeline-terminal.json" ]] && grep -q '"status"[[:space:]]*:[[:space:]]*"failed"' "$workdir/.pipeline-terminal.json" && ! grep -q '"finalization_done"[[:space:]]*:[[:space:]]*true' "$workdir/.pipeline-terminal.json"; then
+      "$0" finalize --workdir "$workdir" --role "$role" --work-id "$work_id" || true
+      finalized=$((finalized + 1))
+      continue
+    fi
     w_attempt="$(json_field "$env_file" w_attempt)"; [[ -z "$w_attempt" ]] && w_attempt="w1"
     q_attempt="$(json_field "$env_file" q_attempt)"; [[ -z "$q_attempt" ]] && q_attempt="q1"
     w_failures="$(json_field "$env_file" w_failures)"; [[ -z "$w_failures" ]] && w_failures="0"
@@ -287,7 +308,8 @@ cmd_sweep() {
     qs="$("$0" classify --workdir "$workdir" --attempt "$q_attempt" --kind q --unit "$q_unit")"
     echo "sweep: $work_id w=$ws q=$qs"
     if [[ "$ws" == "state=SUCCEEDED" && "$qs" == "state=SUCCEEDED" ]]; then
-      cat > "$workdir/.pipeline-terminal.json" <<EOF
+      local terminal_tmp="$workdir/.pipeline-terminal.json.tmp.$$"
+      cat > "$terminal_tmp" <<EOF
 {
   "schema": 2,
   "status": "done",
@@ -295,6 +317,7 @@ cmd_sweep() {
   "finalization_done": true
 }
 EOF
+      mv -f "$terminal_tmp" "$workdir/.pipeline-terminal.json"
       finalized=$((finalized + 1))
       continue
     fi
@@ -311,6 +334,7 @@ EOF
     fi
     if [[ "$ws" == state=FAILED* ]]; then
       if [[ "$w_failures" -lt 3 ]]; then
+        reset_failed_unit "$w_unit"
         sweep_bump_retry "$env_file" w "$workdir"
         sweep_submit w "$workdir" "$w_unit" "w$((w_failures + 2))" "$role" || true
       else
@@ -321,6 +345,7 @@ EOF
     fi
     if [[ "$qs" == state=FAILED* ]]; then
       if [[ "$q_failures" -lt 3 ]]; then
+        reset_failed_unit "$q_unit"
         sweep_bump_retry "$env_file" q "$workdir"
         sweep_submit q "$workdir" "$q_unit" "q$((q_failures + 2))" "$role" || true
       else

@@ -208,11 +208,11 @@ export function writeOriginArtifacts({
 } = {}) {
   fs.mkdirSync(outDir, { recursive: true });
   const fullDoc = renderOriginFull(messages);
-  const originSha256 = kind === 'internal' && internalBasis
-    ? fingerprintInternal(internalBasis).origin_sha256
-    : computeOriginSha256(fullDoc);
   const sanitizedFull = sanitizeData(fullDoc, extraSecrets);
   const sanitizedBrief = sanitizeData(renderOriginBrief(fullDoc), extraSecrets);
+  const originSha256 = kind === 'internal' && internalBasis
+    ? fingerprintInternal(internalBasis).origin_sha256
+    : computeOriginSha256(sanitizedFull);
   fs.writeFileSync(path.join(outDir, 'ORIGIN-FULL.md'), sanitizedFull);
   fs.writeFileSync(path.join(outDir, 'ORIGIN.md'), sanitizedBrief);
   const verified = {
@@ -252,6 +252,24 @@ function parseArgs(argv) {
   return opts;
 }
 
+export function createHttpTransport({ baseUrl, token, fetchImpl = globalThis.fetch } = {}) {
+  if (!baseUrl || !token || typeof fetchImpl !== 'function') {
+    throw Object.assign(new Error('ORIGIN_TRANSPORT_MISSING'), { code: 'ORIGIN_TRANSPORT_MISSING' });
+  }
+  const request = async (route, query = {}) => {
+    const url = new URL(route, baseUrl.endsWith('/') ? baseUrl : baseUrl + '/');
+    for (const [key, value] of Object.entries(query)) if (value != null) url.searchParams.set(key, String(value));
+    const response = await fetchImpl(url, { headers: { authorization: 'Bearer ' + token } });
+    if (!response.ok) throw Object.assign(new Error('origin HTTP ' + response.status), { status: response.status });
+    return response.json();
+  };
+  return {
+    getMessage: (id) => request('messages/' + encodeURIComponent(id)),
+    listThreadMessages: ({ rootId, limit = THREAD_PAGE_LIMIT, before = null, since = null }) => request('messages', { thread_root_id: rootId, limit, before, since }),
+    listChannelMessages: ({ channelId, limit = THREAD_PAGE_LIMIT, before = null, since = null }) => request('messages', { channel_id: channelId, limit, before, since }),
+  };
+}
+
 const isMain = process.argv[1] != null && path.resolve(process.argv[1]) === new URL(import.meta.url).pathname;
 if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
@@ -259,22 +277,24 @@ if (isMain) {
     printUsage();
     process.exit(2);
   }
-  const apiBase = process.env.NAIA_ORIGIN_API_BASE ?? '';
+  const apiBase = process.env.NAIA_MESSENGER_URL ?? process.env.NAIA_ORIGIN_API_BASE ?? '';
+  const apiToken = process.env.NAIA_MESSENGER_TOKEN ?? '';
   if (!apiBase && (opts.kind === 'ax' || opts.kind === 'discord')) {
-    console.error('ORIGIN_TRANSPORT_MISSING (set NAIA_ORIGIN_API_BASE)');
+    console.error('ORIGIN_TRANSPORT_MISSING (set NAIA_MESSENGER_URL and NAIA_MESSENGER_TOKEN)');
     process.exit(1);
   }
-  const getMessage = async () => null;
+  let transport;
   try {
+    transport = opts.kind === 'internal' ? null : createHttpTransport({ baseUrl: apiBase, token: apiToken });
     const target = { id: opts.target, channel_id: opts.channel };
-    const collected = await collectOriginContext(target, { getMessage });
+    const collected = await collectOriginContext(target, transport);
     if (!collected.complete) {
       const err = new Error('incomplete origin history; resume via saved state');
       err.code = 'ORIGIN_INCOMPLETE_HISTORY';
       throw err;
     }
-    writeOriginArtifacts({ outDir: opts['out-dir'], kind: opts.kind, messages: [target], originTarget: target });
-    console.log(`result: done kind=${opts.kind} messages=1`);
+    writeOriginArtifacts({ outDir: opts['out-dir'], kind: opts.kind, messages: [...collected.byId.values()], originTarget: target });
+    console.log(`result: done kind=${opts.kind} messages=${collected.byId.size}`);
   } catch (err) {
     console.error(`result: failed code=${err?.code ?? 'ORIGIN_FETCH_FAILED'}`);
     process.exit(1);

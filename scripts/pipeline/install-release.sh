@@ -29,7 +29,7 @@ if [[ "$ROLLBACK" == "1" ]]; then
   PREV="$(grep -m1 -o -E '"previous"[[:space:]]*:[[:space:]]*"[^"]*"' "$STATE" | sed -E 's/.*: *"//;s/"$//' || true)"
   CUR="$(grep -m1 -o -E '"current"[[:space:]]*:[[:space:]]*"[^"]*"' "$STATE" | sed -E 's/.*: *"//;s/"$//' || true)"
   [[ -n "$PREV" && -d "$PREV" ]] || { echo "result: failed code=NO_ROLLBACK_TARGET" >&2; exit 1; }
-  ln -sfn "$PREV" "$PREFIX/current"
+  ln -s "$PREV" "$PREFIX/.current.tmp.$$" && mv -Tf "$PREFIX/.current.tmp.$$" "$PREFIX/current"
   STATE_PATH="$STATE" /usr/bin/env node -e '
     const fs = require("fs");
     const p = process.env.STATE_PATH;
@@ -44,12 +44,12 @@ fi
 
 [[ -n "$RELEASE" && -d "$RELEASE" ]] || { echo "usage: install-release.sh --release <dir> --prefix <dir>" >&2; exit 2; }
 mkdir -p "$PREFIX/releases"
-TS="$(date -u +%Y%m%dT%H%M%SZ)"
+TS="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 DEST="$PREFIX/releases/$(basename "$RELEASE")-$TS"
 cp -a "$RELEASE" "$DEST"
 PREV=""
 if [[ -L "$PREFIX/current" ]]; then PREV="$(readlink "$PREFIX/current")"; fi
-ln -sfn "$DEST" "$PREFIX/current"
+ln -s "$DEST" "$PREFIX/.current.tmp.$$" && mv -Tf "$PREFIX/.current.tmp.$$" "$PREFIX/current"
 cat > "$STATE" <<EOF
 {
   "schema": 2,

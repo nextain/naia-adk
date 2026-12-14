@@ -70,7 +70,7 @@ When the variable is unset, only the canonical English tokens are accepted.
 ## Verification
 
 ```sh
-node --test scripts/pipeline/*.test.mjs
+node --test scripts/pipeline/test-*.mjs
 node scripts/check-oss-boundary.mjs
 node scripts/oss-readiness.mjs .
 ```

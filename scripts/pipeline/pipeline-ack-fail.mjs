@@ -44,7 +44,6 @@ export function ackFail({ ledgerDir, role, failWakeKey, failWakeFile, workId }) 
       acked_at: new Date().toISOString(),
     };
     atomicWriteJson(ackPath, ack, { mode: 0o660 });
-    fs.chmodSync(ackPath, 0o660);
     return { status: 'recorded', ack };
   });
 }

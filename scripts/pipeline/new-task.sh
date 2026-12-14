@@ -53,6 +53,7 @@ case "$STAGE" in design|impl|fix|deploy) : ;; *) reject "missing or invalid head
 ROLE="$(header role)"
 CARD="$(header card_id)"
 [[ -n "$ROLE" && -n "$CARD" ]] || reject "missing header: role and card_id are required"
+[[ "$ROLE" =~ ^[A-Za-z0-9_-]+$ ]] || reject "invalid header: role must contain only letters, digits, underscore, or hyphen"
 case "$STAGE" in
   design)
     imp="$(header importance)"
@@ -78,37 +79,16 @@ mkdir -p "$W/.launch" "$INBOX_DIR/wait-v2"
 
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 TITLE="$(header title)"
-cat > "$W/.launch/meta.json" <<EOF
-{
-  "schema": 2,
-  "created_at": "$NOW",
-  "role": "$ROLE",
-  "name": "$WORK_ID",
-  "title": "$TITLE",
-  "stage": "$STAGE",
-  "card_id": "$CARD",
-  "origin_work_dir": "$W"
-}
-EOF
+META_TMP="$W/.launch/.meta.json.tmp.$$"
+META_OUT="$W/.launch/meta.json"
+META_NOW="$NOW" META_ROLE="$ROLE" META_NAME="$WORK_ID" META_TITLE="$TITLE" META_STAGE="$STAGE" META_CARD="$CARD" META_WORK_DIR="$W" node -e 'const fs=require("fs"); const o={schema:2,created_at:process.env.META_NOW,role:process.env.META_ROLE,name:process.env.META_NAME,title:process.env.META_TITLE,stage:process.env.META_STAGE,card_id:process.env.META_CARD,origin_work_dir:process.env.META_WORK_DIR}; fs.writeFileSync(process.argv[1],JSON.stringify(o,null,2)+"\n");' "$META_TMP"
+mv -f "$META_TMP" "$META_OUT"
 
 ENVELOPE="$INBOX_DIR/wait-v2/$WORK_ID.json"
 if [[ ! -f "$ENVELOPE" ]]; then
-  cat > "$ENVELOPE" <<EOF
-{
-  "schema": 2,
-  "work_id": "$WORK_ID",
-  "role": "$ROLE",
-  "card_id": "$CARD",
-  "stage": "$STAGE",
-  "event_key": "$EVENT_KEY",
-  "work_dir": "$W",
-  "w_attempt": "w1",
-  "q_attempt": "q1",
-  "w_failures": 0,
-  "q_failures": 0,
-  "created_at": "$NOW"
-}
-EOF
+  ENVELOPE_TMP="$INBOX_DIR/wait-v2/.${WORK_ID}.json.tmp.$$"
+  ENV_NOW="$NOW" ENV_WORK_ID="$WORK_ID" ENV_ROLE="$ROLE" ENV_CARD="$CARD" ENV_STAGE="$STAGE" ENV_EVENT_KEY="$EVENT_KEY" ENV_WORK_DIR="$W" node -e 'const fs=require("fs"); const o={schema:2,work_id:process.env.ENV_WORK_ID,role:process.env.ENV_ROLE,card_id:process.env.ENV_CARD,stage:process.env.ENV_STAGE,event_key:process.env.ENV_EVENT_KEY,work_dir:process.env.ENV_WORK_DIR,w_attempt:"w1",q_attempt:"q1",w_failures:0,q_failures:0,created_at:process.env.ENV_NOW}; fs.writeFileSync(process.argv[1],JSON.stringify(o,null,2)+"\n");' "$ENVELOPE_TMP"
+  mv -f "$ENVELOPE_TMP" "$ENVELOPE"
 fi
 
 UNIT="naia-pipeline-w-$WORK_ID"
@@ -116,5 +96,5 @@ if [[ "$DRY_RUN" == "1" || "${NAIA_NO_SYSTEMD:-0}" == "1" ]]; then
   echo "result: done work_id=$WORK_ID state=NOT_SUBMITTED"
   exit 0
 fi
-systemd-run --user --unit="$UNIT" --description="naia-pipeline attempt_id=$WORK_ID role=$ROLE kind=w" /bin/bash "$W/run.sh"
+systemd-run --user --unit="$UNIT" --description="naia-pipeline attempt_id=w1 role=$ROLE kind=w" /bin/bash "$W/run.sh"
 echo "result: done work_id=$WORK_ID state=SUBMITTED unit=$UNIT"

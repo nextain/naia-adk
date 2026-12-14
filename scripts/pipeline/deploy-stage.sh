@@ -35,27 +35,27 @@ const path = require("path");
   const core = await import(path.join(process.env.CORE_DIR, "pipeline-core.mjs"));
   const text = fs.readFileSync(process.env.BRIEF_PATH, "utf8");
   const parsed = core.parseBrief(text);
-  if (!parsed.ok) { console.log("REJECT|BRIEF_INVALID|" + parsed.errors.join("; ")); return; }
+  if (!parsed.ok) { console.log(JSON.stringify({ status: "REJECT", code: "BRIEF_INVALID", detail: parsed.errors.join("; ") })); return; }
   const runners = JSON.parse(fs.readFileSync(process.env.RUNNERS_PATH, "utf8"));
   const receipt = JSON.parse(fs.readFileSync(process.env.RECEIPT_PATH, "utf8"));
   const approval = process.env.APPROVAL_PATH ? JSON.parse(fs.readFileSync(process.env.APPROVAL_PATH, "utf8")) : null;
   const verdict = core.validateDeployRequest({ brief: parsed.brief, runners, sourceReceipt: receipt, approval });
-  if (!verdict.ok) { console.log("REJECT|" + verdict.code); return; }
+  if (!verdict.ok) { console.log(JSON.stringify({ status: "REJECT", code: verdict.code })); return; }
   const spec = runners[parsed.brief.runner];
-  console.log("READY|" + verdict.code + "|" + parsed.brief.commit + "|" + spec.cmd.join("\u0001") + "|" + parsed.brief.runner);
+  console.log(JSON.stringify({ status: "READY", code: verdict.code, commit: parsed.brief.commit, cmd: spec.cmd, runner: parsed.brief.runner }));
 })();
 ')"
-STATUS="${VALID%%|*}"
-if [[ "$STATUS" == "REJECT" ]]; then
-  echo "result: failed code=${VALID#REJECT|}"
+STATUS="$(printf '%s' "$VALID" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).status))')"
+if [[ "$STATUS" != "READY" ]]; then
+  CODE="$(printf '%s' "$VALID" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).code))')"
+  echo "result: failed code=$CODE"
   exit 1
 fi
-COMMIT="$(echo "$VALID" | cut -d'|' -f3)"
-CMDS_RAW="$(echo "$VALID" | cut -d'|' -f4)"
-RUNNER_NAME="$(echo "$VALID" | cut -d'|' -f5)"
+COMMIT="$(printf '%s' "$VALID" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).commit))')"
+RUNNER_NAME="$(printf '%s' "$VALID" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).runner))')"
 
 OUT="$WORKDIR/deploy.out"
-mapfile -d $'\001' -t CMD < <(printf '%s' "$CMDS_RAW")
+mapfile -t CMD < <(printf '%s' "$VALID" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).cmd.join("\n")))')
 if ! "${CMD[@]}" > "$OUT" 2>&1; then
   echo "result: failed code=RUNNER_NONZERO runner=$RUNNER_NAME"
   exit 1

@@ -85,6 +85,23 @@ test('new-task.sh submits deterministically and rejects bad briefs', () => {
   assert.equal(fs.readdirSync(path.join(dir, 'inbox', 'rejected')).length, 2); // brief + .why
 });
 
+test('new-task JSON serialization preserves escaped titles and rejects traversal roles', () => {
+  const dir = tmp();
+  const brief = path.join(dir, 'escaped.md');
+  const title = 'quote " and slash \\ ok';
+  fs.writeFileSync(brief, 'format: v2\nstage: design\norigin: ax:1\nrole: editor\ncard_id: card-escape\nimportance: normal\ntitle: ' + title + '\n');
+  const out = sh('new-task.sh', ['--brief', brief, '--work-root', dir, '--dry-run']);
+  const workId = /work_id=(\S+)/.exec(out)[1];
+  const meta = JSON.parse(fs.readFileSync(path.join(dir, workId, '.launch', 'meta.json'), 'utf8'));
+  const envelope = JSON.parse(fs.readFileSync(path.join(dir, 'inbox-v2', 'wait-v2', `${workId}.json`), 'utf8'));
+  assert.equal(meta.title, title);
+  assert.equal(envelope.w_attempt, 'w1');
+  const malicious = path.join(dir, 'traversal.md');
+  fs.writeFileSync(malicious, 'format: v2\nstage: design\norigin: x\nrole: ../../escape\ncard_id: x\nimportance: normal\n');
+  assert.equal(shFails('new-task.sh', ['--brief', malicious, '--work-root', dir]).failed, true);
+  assert.equal(fs.existsSync(path.join(path.dirname(dir), 'escape')), false);
+});
+
 // ---------------------------------------------------------------------------
 // fix-round.sh deterministic -fxN recovery
 // ---------------------------------------------------------------------------
@@ -173,6 +190,30 @@ test('classifier handles the q unit lifecycle', () => {
   assert.equal(cls(), 'state=RUNNING');
   fs.writeFileSync(path.join(W, '.review-chain.done'), JSON.stringify({ attempt_id: attempt, verdict: 'PASS' }));
   assert.equal(cls(), 'state=SUCCEEDED');
+});
+
+test('classifier matches attempt_id as a whole token', () => {
+  const dir = tmp();
+  const W = path.join(dir, 'w-exact');
+  fs.mkdirSync(W);
+  const unit = 'naia-exact';
+  const stub = stubEnv(dir, { [unit]: 'loaded:active:naia-pipeline attempt_id=w10 role=editor kind=w' });
+  const out = sh('new-task-v2-sweep.sh', ['classify', '--workdir', W, '--attempt', 'w1', '--kind', 'w', '--unit', unit], { SYSTEMCTL_STUB_FILE: stub });
+  assert.equal(out.trim(), 'state=UNKNOWN reason=unmatched');
+});
+
+test('unit query invokes the user systemd manager', () => {
+  const dir = tmp();
+  const capture = path.join(dir, 'systemctl-args');
+  const stub = path.join(dir, 'systemctl');
+  const script = "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" > \"" + capture + "\"\nprintf 'loaded\\nactive\\ndesc\\n'\n";
+  fs.writeFileSync(stub, script);
+  fs.chmodSync(stub, 0o755);
+  const W = path.join(dir, 'work');
+  fs.mkdirSync(W);
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}` };
+  execFileSync('bash', [path.join(HERE, 'new-task-v2-sweep.sh'), 'classify', '--workdir', W, '--attempt', 'w1', '--kind', 'w', '--unit', 'unit-x'], { encoding: 'utf8', env });
+  assert.match(fs.readFileSync(capture, 'utf8'), /^--user show unit-x/);
 });
 
 // ---------------------------------------------------------------------------
@@ -281,6 +322,28 @@ test('sweep loop drives submit, success, retry, and exhaustion', () => {
   assert.ok(fs.existsSync(path.join(dir, 'inbox-v2', 'failed', 'w-editor-doomed-0000000000000004.json')));
 });
 
+test('sweep recovers incomplete failed terminals without resubmitting units', () => {
+  const dir = tmp();
+  const id = 'w-editor-recover-failed-0000000000000001';
+  const W = path.join(dir, id);
+  fs.mkdirSync(W, { recursive: true });
+  fs.mkdirSync(path.join(dir, 'inbox-v2', 'failed'), { recursive: true });
+  fs.writeFileSync(path.join(W, '.pipeline-terminal.json'), JSON.stringify({ status: 'failed', finalization_done: false }));
+  fs.writeFileSync(path.join(dir, 'inbox-v2', 'failed', `${id}.json`), JSON.stringify({ work_id: id, role: 'editor', work_dir: W }));
+  const out = sh('new-task-v2-sweep.sh', ['sweep', '--work-root', dir], { NAIA_WAKE_DIR: path.join(dir, 'wake') });
+  assert.match(out, /fail_wake_key=/);
+  assert.equal(fs.existsSync(path.join(W, '.submit-pending')), false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(W, '.pipeline-terminal.json'), 'utf8')).finalization_done, true);
+});
+
+test('standalone finalization leaves finalization_done false without failed envelope', () => {
+  const dir = tmp();
+  const W = path.join(dir, 'w-no-envelope');
+  fs.mkdirSync(W, { recursive: true });
+  sh('new-task-v2-sweep.sh', ['finalize', '--workdir', W, '--role', 'editor', '--work-id', 'w-no-envelope'], { NAIA_WAKE_DIR: path.join(dir, 'wake') });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(W, '.pipeline-terminal.json'), 'utf8')).finalization_done, false);
+});
+
 // ---------------------------------------------------------------------------
 // pipeline-ack-fail.mjs: atomic 0660 ACK, idempotent replay
 // ---------------------------------------------------------------------------
@@ -318,10 +381,9 @@ test('sweep.sh v2 reads verdicts and flags design r1-without-r2', () => {
   fs.mkdirSync(path.join(r1only, 'rv-w-design-1-g1-r1-a1'), { recursive: true });
   fs.writeFileSync(path.join(r1only, 'rv-w-design-1-g1-r1-a1', 'review.md'), 'verdict: PASS\n- [IMPL_NOTE] x\n');
   const full = mk('w-design-2', 'design', 'result: partial(r2)');
-  for (const r of ['rv-w-design-2-g1-r1-a1', 'rv-w-design-2-g1-r2-a1']) {
-    fs.mkdirSync(path.join(full, r), { recursive: true });
-    fs.writeFileSync(path.join(full, r, 'review.md'), 'verdict: PASS\n');
-  }
+  for (const r of ['rv-w-design-2-g1-r1-a1', 'rv-w-design-2-g1-r2-a1']) fs.mkdirSync(path.join(dir, r), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'rv-w-design-2-g1-r1-a1', 'review.md'), 'verdict: PASS\n');
+  fs.writeFileSync(path.join(dir, 'rv-w-design-2-g1-r2-a1', 'review.md'), 'verdict: PASS\n');
   const term = mk('w-failed-9', 'impl', 'result: failed');
   fs.writeFileSync(path.join(term, '.pipeline-terminal.json'), JSON.stringify({ status: 'failed', finalization_done: false }));
 
@@ -343,6 +405,48 @@ test('sweep.sh v2 honors NAIA_PIPELINE_ALIASES_FILE result spellings', () => {
   fs.writeFileSync(path.join(d, 'RESULT.md'), `\uACB0\uACFC: ${doneAlias}\n`, 'utf8');
   const out = sh('sweep.sh', ['--dry', dir], { NAIA_PIPELINE_ALIASES_FILE: aliasPath });
   assert.match(out, /alerts=0/);
+});
+
+test('sweep.sh does not classify verdict: FAIL as PASS from aliases', () => {
+  const dir = tmp();
+  const aliases = path.join(dir, 'aliases.json');
+  fs.writeFileSync(aliases, JSON.stringify({ verdict_pass: ['verdict: PASS'], verdict_fail: ['verdict: FAIL'], blocker: ['BLOCKER'], impl_note: ['IMPL_NOTE'], headers: { verdict: ['verdict'] } }));
+  const d = path.join(dir, 'w-design-alias');
+  fs.mkdirSync(path.join(d, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(d, '.launch', 'meta.json'), JSON.stringify({ stage: 'design' }));
+  const review = path.join(dir, 'rv-w-design-alias-g1-r1-a1');
+  fs.mkdirSync(review);
+  fs.writeFileSync(path.join(review, 'review.md'), 'verdict: FAIL\n');
+  const out = sh('sweep.sh', ['--dry', dir], { NAIA_PIPELINE_ALIASES_FILE: aliases });
+  assert.match(out, /alerts=0/);
+  assert.ok(!out.includes('chain_broken'), 'verdict_fail alias must not count as a PASS');
+});
+
+test('sweep.sh reports PASS aliases containing ERE metacharacters literally', () => {
+  const dir = tmp();
+  const aliases = path.join(dir, 'aliases.json');
+  fs.writeFileSync(aliases, JSON.stringify({ verdict_pass: ['verdict: P.ASS'] }));
+  const d = path.join(dir, 'w-design-meta');
+  fs.mkdirSync(path.join(d, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(d, '.launch', 'meta.json'), JSON.stringify({ stage: 'design' }));
+  const review = path.join(dir, 'rv-w-design-meta-g1-r1-a1');
+  fs.mkdirSync(review);
+  fs.writeFileSync(path.join(review, 'review.md'), 'verdict: PASS\n');
+  const out = sh('sweep.sh', ['--dry', dir], { NAIA_PIPELINE_ALIASES_FILE: aliases });
+  assert.match(out, /chain_broken/);
+});
+
+test('sweep.sh only accepts r2 PASS from the same generation as r1 PASS', () => {
+  const dir = tmp();
+  const d = path.join(dir, 'w-design-generation');
+  fs.mkdirSync(path.join(d, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(d, '.launch', 'meta.json'), JSON.stringify({ stage: 'design' }));
+  const r1 = path.join(dir, 'rv-w-design-generation-g2-r1-a1');
+  const r2 = path.join(dir, 'rv-w-design-generation-g3-r2-a1');
+  fs.mkdirSync(r1); fs.mkdirSync(r2);
+  fs.writeFileSync(path.join(r1, 'review.md'), 'verdict: PASS\n');
+  fs.writeFileSync(path.join(r2, 'review.md'), 'verdict: PASS\n');
+  assert.match(sh('sweep.sh', ['--dry', dir]), /chain_broken/);
 });
 
 // ---------------------------------------------------------------------------
@@ -387,9 +491,9 @@ test('deploy-stage ships prod on READY and never invokes runners otherwise', () 
   const dir = tmp();
   const { runners, brief } = deployFixtures(dir);
   const receipt = path.join(dir, 'receipt.json');
-  fs.writeFileSync(receipt, JSON.stringify({ reviewed_sha: commit }));
+  fs.writeFileSync(receipt, JSON.stringify({ reviewed_sha: commit, verdict_first_line: 'verdict: PASS' }));
   const approval = path.join(dir, 'approval.json');
-  fs.writeFileSync(approval, JSON.stringify({ env: 'prod', runner: 'main', commit }));
+  fs.writeFileSync(approval, JSON.stringify({ env: 'prod', runner: 'main', commit, plan_id: 'p', step_id: 's', approval_code: 'a' }));
   const W = path.join(dir, 'w-deploy-1');
   fs.mkdirSync(W);
   const out = sh('deploy-stage.sh', ['--brief', brief, '--runners', runners, '--receipt', receipt, '--approval', approval, '--workdir', W]);
@@ -400,7 +504,7 @@ test('deploy-stage ships prod on READY and never invokes runners otherwise', () 
   const dir2 = tmp();
   const bad = deployFixtures(dir2, { env: 'dev', commit: 'e'.repeat(40) });
   const receipt2 = path.join(dir2, 'receipt.json');
-  fs.writeFileSync(receipt2, JSON.stringify({ reviewed_sha: 'e'.repeat(40) }));
+  fs.writeFileSync(receipt2, JSON.stringify({ reviewed_sha: 'e'.repeat(40), verdict_first_line: 'verdict: PASS' }));
   const nullApproval = path.join(dir2, 'null.json');
   fs.writeFileSync(nullApproval, 'null');
   const W2 = path.join(dir2, 'w-deploy-2');
@@ -449,6 +553,20 @@ test('chain-next pre-checks 429 and propagates review verdicts', () => {
   assert.match(failed.output, /stage=r1/);
 });
 
+test('chain-next reviewer command parsing does not expand workspace globs', () => {
+  const dir = tmp();
+  const W = path.join(dir, 'w-glob');
+  fs.mkdirSync(W, { recursive: true });
+  fs.writeFileSync(path.join(W, '.done'), 'exit 0\n');
+  fs.writeFileSync(path.join(W, 'out.log'), 'ok\n');
+  const marker = path.join(dir, 'received-command');
+  const reviewer = path.join(dir, 'reviewer.sh');
+  fs.writeFileSync(reviewer, `#!/usr/bin/env bash\nprintf '%s\\n' "$*" > "${marker}"\necho 'verdict: PASS'\n`);
+  fs.chmodSync(reviewer, 0o755);
+  sh('chain-next.sh', [W], { NAIA_REVIEW_CMD: `${reviewer} *` });
+  assert.match(fs.readFileSync(marker, 'utf8'), /^\* /);
+});
+
 // ---------------------------------------------------------------------------
 // tier2.sh: config-driven picks, cross-family check
 // ---------------------------------------------------------------------------
@@ -493,4 +611,16 @@ test('install-release installs atomically and rolls back to v1', () => {
   const back = sh('install-release.sh', ['--rollback', '--prefix', prefix]);
   assert.match(back, /action=rollback/);
   assert.equal(fs.readFileSync(path.join(prefix, 'current', 'app.sh'), 'utf8'), 'v1\n');
+});
+
+test('install-release uses collision-resistant release paths and atomic current links', () => {
+  const dir = tmp();
+  const release = path.join(dir, 'release');
+  fs.mkdirSync(release);
+  fs.writeFileSync(path.join(release, 'app'), 'x');
+  const prefix = path.join(dir, 'prefix');
+  sh('install-release.sh', ['--release', release, '--prefix', prefix]);
+  const current = fs.readlinkSync(path.join(prefix, 'current'));
+  assert.match(current, /-[0-9]{8}T[0-9]{6}Z-[0-9]+$/);
+  assert.equal(fs.readdirSync(prefix).some((name) => name.startsWith('.current.tmp.')), false);
 });

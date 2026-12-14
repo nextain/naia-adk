@@ -70,6 +70,7 @@ export function atomicWriteJson(finalPath, obj, { mode = 0o660 } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = path.join(dir, atomicTempName(finalPath));
   fs.writeFileSync(tmpPath, `${JSON.stringify(obj, null, 2)}\n`, { mode });
+  fs.chmodSync(tmpPath, mode);
   const fd = fs.openSync(tmpPath, 'r');
   try {
     fs.fsyncSync(fd);
@@ -300,6 +301,9 @@ export function parseVerdict(text, { aliases = loadAliases() } = {}) {
 export function adjudicateDesignVerdict(parsed) {
   const blockers = parsed.blockers ?? [];
   const implNotes = parsed.implNotes ?? [];
+  if (parsed.verdict === null || parsed.verdict === undefined) {
+    return { verdict: VERDICT_FAIL, blockers, forwardedNotes: implNotes, reason: 'missing_verdict' };
+  }
   if (blockers.length > 0) {
     return { verdict: VERDICT_FAIL, blockers, forwardedNotes: implNotes, reason: 'blocker_present' };
   }
@@ -319,7 +323,7 @@ export function checkR2Scope({ r1FixConsistent = true, findings = [] } = {}) {
   const implNotes = [];
   const demoted = [];
   for (const f of findings) {
-    if (f.severity === 'BLOCKER' && f.inR1Scope === true && r1FixConsistent) {
+    if (f.severity === 'BLOCKER' && f.inR1Scope === true) {
       blockers.push(f);
     } else if (f.severity === 'BLOCKER') {
       demoted.push(f);
@@ -491,8 +495,16 @@ export function validateDeployRequest({ brief, runners = {}, sourceReceipt = nul
   if (!sourceReceipt || sourceReceipt.reviewed_sha !== brief.commit) {
     return { ok: false, code: 'PERMANENT_FAIL (SOURCE_COMMIT_MISMATCH)' };
   }
+  if (sourceReceipt.verdict_first_line !== 'verdict: PASS') {
+    return { ok: false, code: 'PERMANENT_FAIL (SOURCE_NOT_PASS)' };
+  }
+  const cmd = spec.cmd;
+  if (!Array.isArray(cmd) || cmd.length === 0 || !cmd[0] || ['id', 'printf', 'true', 'false', 'cat'].includes(path.basename(String(cmd[0])))) {
+    return { ok: false, code: 'PERMANENT_FAIL (INVALID_DEPLOY_RUNNER)' };
+  }
   if (!approval) return { ok: false, code: 'WAITING (approval_required)' };
-  if (approval.env !== 'prod' || approval.runner !== brief.runner || approval.commit !== brief.commit) {
+  if (approval.env !== 'prod' || approval.runner !== brief.runner || approval.commit !== brief.commit ||
+      approval.plan_id !== brief.plan_id || approval.step_id !== brief.step_id || approval.approval_code !== brief.approval_code) {
     return { ok: false, code: 'PERMANENT_FAIL (APPROVAL_COMMIT_MISMATCH)' };
   }
   return { ok: true, code: 'READY' };
@@ -504,6 +516,7 @@ export function validateDeployRequest({ brief, runners = {}, sourceReceipt = nul
 
 const SECRET_KEY_RE = /x-naia-proxy-secret|api[_-]?key|client[_-]?secret|secret|token|passwd|password|bearer|authorization|cookie|set-cookie/i;
 const BEARER_VALUE_RE = /(?<=(?:bearer|token)\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
+const INLINE_SECRET_RE = /((?:x-naia-proxy-secret|api_key)\s*[:=]\s*)[^\s,;]+/gi;
 
 /** Redact one string: precise known-secret replacement + bearer-value scrub. */
 export function sanitizeString(value, extraSecrets = []) {
@@ -513,6 +526,7 @@ export function sanitizeString(value, extraSecrets = []) {
     out = out.split(s).join('[REDACTED]');
   }
   out = out.replace(BEARER_VALUE_RE, '[REDACTED]');
+  out = out.replace(INLINE_SECRET_RE, '$1[REDACTED]');
   return out;
 }
 

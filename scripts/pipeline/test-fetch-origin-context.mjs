@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { computeOriginSha256 } from './pipeline-core.mjs';
 
 import {
   collectReplyChain,
@@ -12,6 +13,7 @@ import {
   renderOriginBrief,
   classifyMeError,
   writeOriginArtifacts,
+  createHttpTransport,
   MAX_ANCESTOR_HOPS,
 } from './fetch-origin-context.mjs';
 
@@ -123,6 +125,34 @@ test('internal origins record hashes only; disk artifacts carry zero secrets', (
     assert.ok(!body.includes('0000111122223333'), `${f} leaks a secret fragment`);
   }
   assert.match(fs.readFileSync(path.join(dir, 'ORIGIN-FULL.md'), 'utf8'), /\[REDACTED\]/);
+});
+
+test('AX and Discord origin hashes bind to sanitized ORIGIN-FULL.md bytes', () => {
+  for (const kind of ['ax', 'discord']) {
+    const dir = tmp();
+    const result = writeOriginArtifacts({
+      outDir: dir,
+      kind,
+      messages: [{ id: 'secret-1', channel_id: 'ch', body: 'x-naia-proxy-secret: abcdef123456 api_key=secret987654' }],
+    });
+    const onDisk = fs.readFileSync(path.join(dir, 'ORIGIN-FULL.md'), 'utf8');
+    assert.equal(result.verified.origin_sha256, computeOriginSha256(onDisk));
+  }
+});
+
+test('HTTP origin transport calls configured endpoint with bearer token', async () => {
+  let seen;
+  const transport = createHttpTransport({
+    baseUrl: 'https://example.test/api/',
+    token: 'test-token',
+    fetchImpl: async (url, options) => {
+      seen = { url: String(url), headers: options.headers };
+      return { ok: true, json: async () => ({ id: 'm1', body: 'ok' }) };
+    },
+  });
+  assert.deepEqual(await transport.getMessage('m1'), { id: 'm1', body: 'ok' });
+  assert.equal(seen.url, 'https://example.test/api/messages/m1');
+  assert.equal(seen.headers.authorization, 'Bearer test-token');
 });
 
 test('/me 404 falls back by scope: restricted vs genuinely missing', () => {

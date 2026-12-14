@@ -130,6 +130,10 @@ test('design FAIL requires a BLOCKER; zero BLOCKER becomes PASS with forwarding'
   assert.equal(adjudicated2.forwardedNotes.length, 1);
 });
 
+test('design adjudication fails closed when the verdict is missing', () => {
+  assert.equal(adjudicateDesignVerdict({ verdict: null, blockers: [], implNotes: [] }).verdict, 'FAIL');
+});
+
 // ---------------------------------------------------------------------------
 // CEO loop-breaker 3: round-2 scope lock
 // ---------------------------------------------------------------------------
@@ -158,6 +162,8 @@ test('r2 FAIL is limited to in-scope BLOCKERs; novelty is demoted', () => {
 
   const inconsistent = checkR2Scope({ r1FixConsistent: false, findings: [] });
   assert.equal(inconsistent.verdict, 'FAIL');
+  const inconsistentWithBlocker = checkR2Scope({ r1FixConsistent: false, findings: [{ id: 'b3', severity: 'BLOCKER', inR1Scope: true }] });
+  assert.deepEqual(inconsistentWithBlocker.blockers.map((f) => f.id), ['b3']);
 });
 
 // ---------------------------------------------------------------------------
@@ -270,6 +276,7 @@ test('receipt keys are 34B, disjoint per (role, card, attempt), temp-safe', () =
   const dir = tmp();
   const p = path.join(dir, k1);
   atomicWriteJson(p, { role: 'editor' });
+  assert.equal(fs.statSync(p).mode & 0o777, 0o660);
   assert.deepEqual(JSON.parse(fs.readFileSync(p, 'utf8')).role, 'editor');
 });
 
@@ -288,11 +295,11 @@ test('withLock serializes writers and reports LOCK_BUSY on timeout', () => {
 // Deploy validation: prod-only, commit-bound, approval-bound
 // ---------------------------------------------------------------------------
 
-const RUNNERS = { main: { allowed_env: 'prod', target: '/srv/app', cmd: ['/bin/true'] } };
+const RUNNERS = { main: { allowed_env: 'prod', target: '/srv/app', cmd: ['/opt/deploy/bin/release'] } };
 const COMMIT = 'b'.repeat(40);
-const goodBrief = { env: 'prod', commit: COMMIT, runner: 'main' };
-const goodReceipt = { reviewed_sha: COMMIT };
-const goodApproval = { env: 'prod', runner: 'main', commit: COMMIT };
+const goodBrief = { env: 'prod', commit: COMMIT, runner: 'main', plan_id: 'p', step_id: 's', approval_code: 'c' };
+const goodReceipt = { reviewed_sha: COMMIT, verdict_first_line: 'verdict: PASS' };
+const goodApproval = { env: 'prod', runner: 'main', commit: COMMIT, plan_id: 'p', step_id: 's', approval_code: 'c' };
 
 test('deploy gate dispatches prod only and rejects every mismatch first', () => {
   assert.equal(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: goodApproval }).ok, true);
@@ -301,6 +308,9 @@ test('deploy gate dispatches prod only and rejects every mismatch first', () => 
   assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { reviewed_sha: 'c'.repeat(40) }, approval: goodApproval }).code, /SOURCE_COMMIT_MISMATCH/);
   assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: null }).code, /approval_required/);
   assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: { ...goodApproval, commit: 'c'.repeat(40) } }).code, /APPROVAL_COMMIT_MISMATCH/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: { reviewed_sha: COMMIT }, approval: goodApproval }).code, /SOURCE_NOT_PASS/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: { main: { ...RUNNERS.main, cmd: ['/usr/bin/id'] } }, sourceReceipt: goodReceipt, approval: goodApproval }).code, /INVALID_DEPLOY_RUNNER/);
+  assert.match(validateDeployRequest({ brief: goodBrief, runners: RUNNERS, sourceReceipt: goodReceipt, approval: { ...goodApproval, plan_id: 'wrong' } }).code, /APPROVAL_COMMIT_MISMATCH/);
 });
 
 // ---------------------------------------------------------------------------
@@ -320,4 +330,10 @@ test('sanitizeData removes key-based secrets and scrubs free-text values', () =>
   assert.ok(!text.includes('aaaabbbbccccdddd'), 'no secret fragment may survive');
   assert.equal(clean.headers.other, 'keep');
   assert.equal(clean.nested[0].token, '[REDACTED]');
+});
+
+test('sanitizeString removes inline proxy secret and api_key assignments', async () => {
+  const { sanitizeString } = await import('./pipeline-core.mjs');
+  const text = sanitizeString('x-naia-proxy-secret: abcdef123456 api_key=secret987654');
+  assert.equal(text, 'x-naia-proxy-secret: [REDACTED] api_key=[REDACTED]');
 });
