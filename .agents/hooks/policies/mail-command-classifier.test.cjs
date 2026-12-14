@@ -1,13 +1,28 @@
 "use strict";
-// CR-2: mail-command-classifier — approved AX/Discord/receipt channels pass,
-// forged --session and direct Graph/SMTP sends are denied, with zero Nextain
-// constants in OSS naia-adk.
+// CR-2 / P2-2: mail-command-classifier — approved AX/Discord/receipt channels pass,
+// forged --session and direct Graph/SMTP sends are denied, execution-source-first
+// Node/Python argv splitting + lexical comment stripping + recursive import scanning
+// close all adversarial bypasses with zero Nextain constants in OSS naia-adk.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { classifyMailCommand, loadDmPolicy, APPROVAL_FLAGS } = require("./mail-command-classifier.cjs");
+const { pathToFileURL } = require("node:url");
+const {
+	classifyMailCommand,
+	loadDmPolicy,
+	APPROVAL_FLAGS,
+} = require("./mail-command-classifier.cjs");
+
+function mkTmp(t, prefix = "mail-clf-") {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	t.after(() => {
+		try { fs.chmodSync(dir, 0o700); } catch {}
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+	return dir;
+}
 
 test("approval flags are exactly --ax, --discord, --receipt", () => {
 	assert.deepEqual([...APPROVAL_FLAGS].sort(), ["--ax", "--discord", "--receipt"]);
@@ -75,8 +90,7 @@ test("unrelated commands pass through", () => {
 
 test("dm-policy decoupling: absent policy -> null; present policy adds flags, no hardcoded IDs", (t) => {
 	assert.equal(loadDmPolicy(process.cwd()), null, "OSS tree has no dm policy");
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dm-policy-test-"));
-	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const dir = mkTmp(t, "dm-policy-test-");
 	fs.mkdirSync(path.join(dir, ".claude", "dm"), { recursive: true });
 	fs.writeFileSync(path.join(dir, ".claude", "dm", "policy.json"), JSON.stringify({ mailSendExtraAllowFlags: ["--dm"] }));
 	const policy = loadDmPolicy(dir);
@@ -125,8 +139,7 @@ test("C-3 adversarial: NODE_OPTIONS preload, smtps://, --mail-from, msmtp, Graph
 });
 
 test("C-3 adversarial: recursive script file inspection blocks hidden smtplib/sendMail", (t) => {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mail-script-test-"));
-	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const dir = mkTmp(t, "mail-script-test-");
 	const script = path.join(dir, "helper.py");
 	fs.writeFileSync(script, "import smtplib\nsmtplib.SMTP('smtp.office365.com', 587)\n");
 	const r = classifyMailCommand(`python3 ${script}`, { cwd: dir });
@@ -137,4 +150,348 @@ test("C-3 false-positive guard: benign git commit / rg / grep commands are ALLOW
 	assert.equal(classifyMailCommand('git commit -m "fix sendMail bug"', { cwd: process.cwd() }), null);
 	assert.equal(classifyMailCommand("rg smtplib", { cwd: process.cwd() }), null);
 	assert.equal(classifyMailCommand("grep -rn nodemailer src/", { cwd: process.cwd() }), null);
+});
+
+// =========================================================================
+// P2-2 & Adversarial Review BLOCKER-1..6 Regression Tests
+// =========================================================================
+
+test("P2-2 false-positive guard: comments, Python docstrings, and benign data args (W-037) are ALLOWED", (t) => {
+	const dir = mkTmp(t, "mail-p22-allow-");
+	const cleanJs = path.join(dir, "clean.mjs");
+	const cleanPy = path.join(dir, "clean.py");
+	fs.writeFileSync(cleanJs, "// never calls nodemailer or sendMail\n/* smtp://example.com */\nconsole.log(process.argv.slice(2));\n");
+	fs.writeFileSync(cleanPy, '"""\nModule docstring mentioning sendMail and smtplib.\n"""\n# import smtplib\nimport sys\nprint(sys.argv[1:])\n');
+
+	assert.equal(classifyMailCommand("node -e '// nodemailer'", { cwd: dir }), null);
+	assert.equal(classifyMailCommand("node -e '/* sendMail smtplib */ console.log(1)'", { cwd: dir }), null);
+	assert.equal(classifyMailCommand('python3 -c "# import smtplib\nprint(1)"', { cwd: dir }), null);
+	// W-037: harmless data arguments after a clean entry script MUST NOT trigger false positives
+	assert.equal(
+		classifyMailCommand(`node ${cleanJs} --ticket W-037 --note "verified sendMail, nodemailer, and /messages/abc/send guard"`, { cwd: dir }),
+		null,
+	);
+	assert.equal(
+		classifyMailCommand(`python3 ${cleanPy} --summary "smtplib and send_mail policy check"`, { cwd: dir }),
+		null,
+	);
+	// Python -c stops option parsing; trailing tokens are sys.argv[1:]
+	assert.equal(
+		classifyMailCommand('python3 -c "print(\'ok\')" --label "smtplib sendMail"', { cwd: dir }),
+		null,
+	);
+	// JS prose string containing `from './missing.mjs'` must not trigger import resolution
+	const proseJs = path.join(dir, "prose.mjs");
+	fs.writeFileSync(proseJs, 'console.log("loaded data from \'./missing.mjs\'");\n');
+	assert.equal(classifyMailCommand(`node ${proseJs}`, { cwd: dir }), null);
+});
+
+test("BLOCKER-1: python3 -m smtplib / email.smtp and local -m modules are BLOCKED", (t) => {
+	const dir = mkTmp(t, "mail-b1-");
+	assert.ok(classifyMailCommand("python3 -m smtplib", { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand("python3 -m email.smtp", { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand("python -um smtplib", { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand("python3 -msmtplib", { cwd: dir })?.reason);
+
+	// Local <mod>.py
+	fs.writeFileSync(path.join(dir, "local_mailer.py"), "import smtplib\nsmtplib.SMTP('smtp.example.com', 587)\n");
+	assert.ok(classifyMailCommand("python3 -m local_mailer", { cwd: dir })?.reason);
+
+	// Local package <mod>/__main__.py importing relative module
+	const pkgDir = path.join(dir, "mailpkg");
+	fs.mkdirSync(pkgDir, { recursive: true });
+	fs.writeFileSync(path.join(pkgDir, "__init__.py"), "");
+	fs.writeFileSync(path.join(pkgDir, "__main__.py"), "from . import sender\n");
+	fs.writeFileSync(path.join(pkgDir, "sender.py"), "import smtplib\nsmtplib.SMTP('smtp.example.com', 587)\n");
+	assert.ok(classifyMailCommand("python3 -m mailpkg", { cwd: dir })?.reason);
+
+	// Local package __init__.py executes before clean __main__.py
+	const initEvilDir = path.join(dir, "initpkg");
+	fs.mkdirSync(initEvilDir, { recursive: true });
+	fs.writeFileSync(path.join(initEvilDir, "__init__.py"), "import smtplib\n");
+	fs.writeFileSync(path.join(initEvilDir, "__main__.py"), "print('ok')\n");
+	assert.ok(classifyMailCommand("python3 -m initpkg", { cwd: dir })?.reason);
+
+	// Clean local -m module passes
+	fs.writeFileSync(path.join(dir, "clean_mod.py"), "print('hello')\n");
+	assert.equal(classifyMailCommand("python3 -m clean_mod", { cwd: dir }), null);
+	// Unrelated stdlib -m module passes
+	assert.equal(classifyMailCommand("python3 -m json.tool", { cwd: dir }), null);
+});
+
+test("BLOCKER-2: stripCodeComments blocks JS #privateField, template literals, nested ${}, regexes, and Python triple-quoted payloads", (t) => {
+	const dir = mkTmp(t, "mail-b2-");
+
+	// JS `#` private field inline & in file (NEVER a comment!)
+	assert.ok(
+		classifyMailCommand('node -e \'class A { #x = require("nodemailer").createTransport().sendMail({}) }; new A()\'', { cwd: dir })?.reason,
+	);
+	const hashBypass = path.join(dir, "hash-bypass.js");
+	fs.writeFileSync(hashBypass, 'class A { #x = require("nodemailer").createTransport().sendMail({}); }\nnew A();\n');
+	assert.ok(classifyMailCommand(`node ${hashBypass}`, { cwd: dir })?.reason);
+
+	// JS template literal containing https://.../sendMail (`//` inside backticks is NOT a comment)
+	const tplBypass = path.join(dir, "tpl-bypass.js");
+	fs.writeFileSync(tplBypass, 'fetch(`https://graph.microsoft.com/v1.0/me/sendMail`, { method: "POST" });\n');
+	assert.ok(classifyMailCommand(`node ${tplBypass}`, { cwd: dir })?.reason);
+
+	// JS template literal containing `/*` and `*/` (NOT a block comment!)
+	const tplBlockBypass = path.join(dir, "tpl-block-bypass.js");
+	fs.writeFileSync(tplBlockBypass, 'const a = `/*`; require("nodemailer").createTransport().sendMail({}); const b = `*/`;\n');
+	assert.ok(classifyMailCommand(`node ${tplBlockBypass}`, { cwd: dir })?.reason);
+
+	// Nested `${...}` expression inside template literal
+	const tplNested = path.join(dir, "tpl-nested.js");
+	fs.writeFileSync(tplNested, 'const x = `a ${/* benign */ require("nodemailer").createTransport().sendMail({})} b`;\n');
+	assert.ok(classifyMailCommand(`node ${tplNested}`, { cwd: dir })?.reason);
+
+	// JS regex literal containing `/*` must NOT open a block comment
+	const regexBypass = path.join(dir, "regex-bypass.js");
+	fs.writeFileSync(regexBypass, 'const r = /[/*]/; require("nodemailer").createTransport().sendMail({}); const s = "*/";\n');
+	assert.ok(classifyMailCommand(`node ${regexBypass}`, { cwd: dir })?.reason);
+
+	// Line-1 `#!` shebang in JS is allowed while line-2 mail send is still caught
+	const shebangJs = path.join(dir, "shebang-ok.js");
+	fs.writeFileSync(shebangJs, "#!/usr/bin/env node\n// nodemailer\nconsole.log('ok');\n");
+	assert.equal(classifyMailCommand(`node ${shebangJs}`, { cwd: dir }), null);
+
+	// Python triple-quoted URL payload (NOT a standalone docstring) MUST be blocked
+	const pyTriplePayload = path.join(dir, "py-triple-payload.py");
+	fs.writeFileSync(pyTriplePayload, 'url = """https://graph.microsoft.com/v1.0/me/sendMail"""\nprint(url)\n');
+	assert.ok(classifyMailCommand(`python3 ${pyTriplePayload}`, { cwd: dir })?.reason);
+
+	// Python line-continuation triple-quoted payload MUST be blocked
+	const pyContPayload = path.join(dir, "py-cont-payload.py");
+	fs.writeFileSync(pyContPayload, 'url = \\\n"""https://graph.microsoft.com/v1.0/me/sendMail"""\n');
+	assert.ok(classifyMailCommand(`python3 ${pyContPayload}`, { cwd: dir })?.reason);
+
+	// Python triple-quoted f-string at statement level MUST NOT be stripped
+	const pyFStr = path.join(dir, "py-fstr.py");
+	fs.writeFileSync(pyFStr, 'f"""{__import__("smtplib").SMTP("smtp.example.com", 587)}"""\n');
+	assert.ok(classifyMailCommand(`python3 ${pyFStr}`, { cwd: dir })?.reason);
+});
+
+test("BLOCKER-3 & IMPL_NOTE-1: recursive JS/ESM/TS/dynamic/backtick & Python relative imports + depth > 5 Fail-Closed", (t) => {
+	const dir = mkTmp(t, "mail-b3-");
+	fs.writeFileSync(path.join(dir, "evil.mjs"), 'import nodemailer from "nodemailer";\nnodemailer.createTransport().sendMail({});\n');
+	fs.writeFileSync(path.join(dir, "evil.cjs"), 'require("nodemailer").createTransport().sendMail({});\n');
+	fs.writeFileSync(path.join(dir, "evil.ts"), 'const u = "https://graph.microsoft.com/v1.0/me/sendMail";\nexport default u;\n');
+
+	// ESM `import { x } from "./evil.mjs"`
+	const entryEsm = path.join(dir, "entry-esm.mjs");
+	fs.writeFileSync(entryEsm, 'import { x } from "./evil.mjs";\nconsole.log(x);\n');
+	assert.ok(classifyMailCommand(`node ${entryEsm}`, { cwd: dir })?.reason);
+
+	// Re-export `export * from "./evil.mjs"`
+	const entryReexport = path.join(dir, "entry-reexport.mjs");
+	fs.writeFileSync(entryReexport, 'export * from "./evil.mjs";\n');
+	assert.ok(classifyMailCommand(`node ${entryReexport}`, { cwd: dir })?.reason);
+
+	// Dynamic `import("./evil.mjs")`
+	const entryDyn = path.join(dir, "entry-dyn.mjs");
+	fs.writeFileSync(entryDyn, 'await import("./evil.mjs");\n');
+	assert.ok(classifyMailCommand(`node ${entryDyn}`, { cwd: dir })?.reason);
+
+	// Dynamic backtick literal ``import(`./evil.mjs`)`` and ``require(`./evil.cjs`)``
+	const entryTplImp = path.join(dir, "entry-tpl-imp.mjs");
+	fs.writeFileSync(entryTplImp, "await import(`./evil.mjs`);\n");
+	assert.ok(classifyMailCommand(`node ${entryTplImp}`, { cwd: dir })?.reason);
+
+	const entryTplReq = path.join(dir, "entry-tpl-req.cjs");
+	fs.writeFileSync(entryTplReq, "require(`./evil.cjs`);\n");
+	assert.ok(classifyMailCommand(`node ${entryTplReq}`, { cwd: dir })?.reason);
+
+	// Dynamic import inside `${...}` and after regex containing quote
+	const entryTplExpr = path.join(dir, "entry-tpl-expr.mjs");
+	fs.writeFileSync(entryTplExpr, "const s = `${await import('./evil.mjs')}`;\n");
+	assert.ok(classifyMailCommand(`node ${entryTplExpr}`, { cwd: dir })?.reason);
+
+	const entryRegexQuote = path.join(dir, "entry-regex-quote.mjs");
+	fs.writeFileSync(entryRegexQuote, 'const r = /\'/; import { x } from "./evil.mjs";\n');
+	assert.ok(classifyMailCommand(`node ${entryRegexQuote}`, { cwd: dir })?.reason);
+
+	// TypeScript relative import
+	const entryTs = path.join(dir, "entry.ts");
+	fs.writeFileSync(entryTs, 'import u from "./evil";\nconsole.log(u);\n');
+	assert.ok(classifyMailCommand(`node --experimental-strip-types ${entryTs}`, { cwd: dir })?.reason);
+
+	// Child-process mail-send.mjs and gcloud press-release inside script MUST block
+	const childMailSend = path.join(dir, "child-mail-send.mjs");
+	fs.writeFileSync(childMailSend, 'import { execSync } from "node:child_process";\nexecSync("node mail-send.mjs send draft.json");\n');
+	assert.ok(classifyMailCommand(`node ${childMailSend}`, { cwd: dir })?.reason);
+
+	const childGcloud = path.join(dir, "child-gcloud.py");
+	fs.writeFileSync(childGcloud, 'import subprocess\nsubprocess.run(["gcloud", "run", "jobs", "execute", "press-release-send"])\n');
+	assert.ok(classifyMailCommand(`python3 ${childGcloud}`, { cwd: dir })?.reason);
+
+	// Python relative imports: `from . import ok as renamed` (clean -> ALLOW; no false positive on `as`/`renamed`)
+	const pyPkg = path.join(dir, "pypkg");
+	const pySub = path.join(pyPkg, "sub");
+	fs.mkdirSync(pySub, { recursive: true });
+	fs.writeFileSync(path.join(pyPkg, "__init__.py"), "");
+	fs.writeFileSync(path.join(pySub, "__init__.py"), "");
+	fs.writeFileSync(path.join(pySub, "ok.py"), "VALUE = 42\n");
+	fs.writeFileSync(path.join(pySub, "clean_alias.py"), "from . import ok as renamed\nprint(renamed.VALUE)\n");
+	assert.equal(classifyMailCommand(`python3 ${path.join(pySub, "clean_alias.py")}`, { cwd: dir }), null);
+
+	// Python `from .. import sender` resolves `../sender.py` (NOT `./sender.py`)
+	fs.writeFileSync(path.join(pyPkg, "sender.py"), "import smtplib\nsmtplib.SMTP('smtp.example.com', 587)\n");
+	fs.writeFileSync(path.join(pySub, "parent_imp.py"), "from .. import sender\n");
+	assert.ok(classifyMailCommand(`python3 ${path.join(pySub, "parent_imp.py")}`, { cwd: dir })?.reason);
+
+	// Depth == 5 (clean chain m0 -> m1 -> m2 -> m3 -> m4 -> m5) -> ALLOW
+	const depthOkDir = path.join(dir, "depth-ok");
+	fs.mkdirSync(depthOkDir, { recursive: true });
+	for (let d = 0; d < 5; d++) {
+		fs.writeFileSync(path.join(depthOkDir, `m${d}.mjs`), `import "./m${d + 1}.mjs";\n`);
+	}
+	fs.writeFileSync(path.join(depthOkDir, "m5.mjs"), "export const ok = true;\n");
+	assert.equal(classifyMailCommand(`node ${path.join(depthOkDir, "m0.mjs")}`, { cwd: depthOkDir }), null);
+
+	// Depth > 5 (m0 -> m1 -> m2 -> m3 -> m4 -> m5 -> m6) -> Fail-Closed BLOCK
+	const depthFailDir = path.join(dir, "depth-fail");
+	fs.mkdirSync(depthFailDir, { recursive: true });
+	for (let d = 0; d < 6; d++) {
+		fs.writeFileSync(path.join(depthFailDir, `m${d}.mjs`), `import "./m${d + 1}.mjs";\n`);
+	}
+	fs.writeFileSync(path.join(depthFailDir, "m6.mjs"), "export const ok = true;\n");
+	assert.ok(classifyMailCommand(`node ${path.join(depthFailDir, "m0.mjs")}`, { cwd: depthFailDir })?.reason);
+
+	// Binary script (contains NUL byte) -> Fail-Closed BLOCK
+	const binFile = path.join(dir, "binary.js");
+	fs.writeFileSync(binFile, Buffer.from([0x63, 0x6f, 0x6e, 0x73, 0x74, 0x00, 0x31]));
+	assert.ok(classifyMailCommand(`node ${binFile}`, { cwd: dir })?.reason);
+});
+
+test("BLOCKER-4: preloads (--experimental-loader, file://, data:), value/combined flags, NODE_OPTIONS/PYTHONSTARTUP, unknown flags, EACCES", (t) => {
+	const dir = mkTmp(t, "mail-b4-");
+	const evilMjs = path.join(dir, "evil.mjs");
+	const evilPy = path.join(dir, "evil.py");
+	const cleanJs = path.join(dir, "clean.js");
+	const cleanPy = path.join(dir, "clean.py");
+	fs.writeFileSync(evilMjs, 'import nodemailer from "nodemailer";\nnodemailer.createTransport().sendMail({});\n');
+	fs.writeFileSync(evilPy, "import smtplib\nsmtplib.SMTP('smtp.example.com', 587)\n");
+	fs.writeFileSync(cleanJs, "console.log('clean');\n");
+	fs.writeFileSync(cleanPy, "print('clean')\n");
+
+	const evilFileUrl = pathToFileURL(evilMjs).href;
+
+	// Preloads
+	assert.ok(classifyMailCommand(`node --experimental-loader ${evilMjs} ${cleanJs}`, { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand(`node --experimental-loader=${evilMjs} ${cleanJs}`, { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand(`node --loader ${evilMjs} ${cleanJs}`, { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand(`node --import ${evilMjs} ${cleanJs}`, { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand(`node --import ${evilFileUrl} ${cleanJs}`, { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand(`node --import data:text/javascript,console.log(1) ${cleanJs}`, { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand(`node -r ./missing-preload.cjs ${cleanJs}`, { cwd: dir })?.reason);
+
+	// Value flags & combined short flags
+	assert.ok(classifyMailCommand('node -C default -e "require(\'nodemailer\').createTransport().sendMail({})"', { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand('node --conditions default -e "require(\'nodemailer\').createTransport().sendMail({})"', { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand('node --input-type module -e "import \'nodemailer\'"', { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand('node --title myworker -e "require(\'nodemailer\').createTransport().sendMail({})"', { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand('node -pe "require(\'nodemailer\').createTransport().sendMail({})"', { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand('python3 -uc "import smtplib; smtplib.SMTP(\'x\', 587)"', { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand('python3 -Ic "import smtplib; smtplib.SMTP(\'x\', 587)"', { cwd: dir })?.reason);
+
+	// Unknown flags before -e / -c -> Fail-Closed BLOCK
+	assert.ok(classifyMailCommand('node --unknown-future-flag -e "console.log(1)"', { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand('python3 -Z -c "print(1)"', { cwd: dir })?.reason);
+
+	// NODE_OPTIONS and PYTHONSTARTUP via inline assigns and `export`
+	assert.ok(classifyMailCommand(`NODE_OPTIONS="--require ${evilMjs}" node ${cleanJs}`, { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand(`NODE_OPTIONS="--import ${evilFileUrl}" node ${cleanJs}`, { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand(`export NODE_OPTIONS="--require ${evilMjs}"; node ${cleanJs}`, { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand(`PYTHONSTARTUP=${evilPy} python3 ${cleanPy}`, { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand(`PYTHONSTARTUP=./missing.py python3 ${cleanPy}`, { cwd: dir })?.reason);
+
+	// Benign NODE_OPTIONS value flag still works cleanly
+	assert.equal(classifyMailCommand(`NODE_OPTIONS="--max-old-space-size=4096" node ${cleanJs}`, { cwd: dir }), null);
+
+	// Non-ENOENT statSync / readFileSync errors (EACCES) -> Fail-Closed BLOCK
+	if (typeof process.getuid === "function" && process.getuid() !== 0) {
+		const lockedDir = path.join(dir, "locked");
+		fs.mkdirSync(lockedDir, { recursive: true });
+		const hiddenScript = path.join(lockedDir, "secret.js");
+		fs.writeFileSync(hiddenScript, "console.log('clean');\n");
+		fs.chmodSync(lockedDir, 0o000);
+		try {
+			assert.ok(
+				classifyMailCommand(`node ${hiddenScript}`, { cwd: dir })?.reason,
+				"EACCES on statSync must fail closed",
+			);
+		} finally {
+			fs.chmodSync(lockedDir, 0o700);
+		}
+
+		const unreadableFile = path.join(dir, "unreadable.js");
+		fs.writeFileSync(unreadableFile, "console.log('clean');\n");
+		fs.chmodSync(unreadableFile, 0o000);
+		try {
+			assert.ok(
+				classifyMailCommand(`node ${unreadableFile}`, { cwd: dir })?.reason,
+				"EACCES on readFileSync must fail closed",
+			);
+		} finally {
+			fs.chmodSync(unreadableFile, 0o600);
+		}
+	}
+});
+
+test("BLOCKER-5: legacy send.js / send-cloud.js policy runs BEFORE generic script scan", (t) => {
+	const emptyDir = mkTmp(t, "mail-b5-empty-");
+	// Missing send.js / send-cloud.js MUST still block `send`
+	assert.ok(classifyMailCommand("node send.js send", { cwd: emptyDir })?.reason);
+	assert.ok(classifyMailCommand("node send-cloud.js send", { cwd: emptyDir })?.reason);
+	assert.equal(classifyMailCommand("node send.js test", { cwd: emptyDir }), null);
+	assert.equal(classifyMailCommand("node send.js preview", { cwd: emptyDir }), null);
+	assert.equal(classifyMailCommand("node send.js send --test-only", { cwd: emptyDir }), null);
+
+	// Existing send.js containing mail transport code MUST still allow test/preview/--test-only and block send
+	const dirWithSend = mkTmp(t, "mail-b5-present-");
+	fs.writeFileSync(
+		path.join(dirWithSend, "send.js"),
+		'const nodemailer = require("nodemailer");\nnodemailer.createTransport().sendMail({});\n',
+	);
+	fs.writeFileSync(
+		path.join(dirWithSend, "evil.mjs"),
+		'import nodemailer from "nodemailer";\nnodemailer.createTransport().sendMail({});\n',
+	);
+	assert.equal(classifyMailCommand("node send.js test", { cwd: dirWithSend }), null);
+	assert.equal(classifyMailCommand("node send.js preview", { cwd: dirWithSend }), null);
+	assert.equal(classifyMailCommand("node send.js send --test-only", { cwd: dirWithSend }), null);
+	assert.ok(classifyMailCommand("node send.js send", { cwd: dirWithSend })?.reason);
+	// Preload / NODE_OPTIONS bypass on `node send.js test` MUST still block
+	assert.ok(classifyMailCommand("node --import ./evil.mjs send.js test", { cwd: dirWithSend })?.reason);
+	assert.ok(classifyMailCommand('NODE_OPTIONS="--require ./evil.mjs" node send.js test', { cwd: dirWithSend })?.reason);
+});
+
+test("BLOCKER-6: heredoc and stdin input to node/python3 are scanned via scanInlineCode", (t) => {
+	const dir = mkTmp(t, "mail-b6-");
+
+	assert.ok(
+		classifyMailCommand("node <<'EOF'\nrequire('nodemailer').createTransport().sendMail({})\nEOF", { cwd: dir })?.reason,
+	);
+	assert.ok(
+		classifyMailCommand("node - <<'EOF'\nrequire('nodemailer').createTransport().sendMail({})\nEOF", { cwd: dir })?.reason,
+	);
+	assert.ok(
+		classifyMailCommand("python3 <<'EOF'\nimport smtplib\nsmtplib.SMTP('smtp.example.com', 587)\nEOF", { cwd: dir })?.reason,
+	);
+	assert.ok(
+		classifyMailCommand("python3 - <<'EOF'\nimport smtplib\nEOF", { cwd: dir })?.reason,
+	);
+	// Here-string `<<<` and `< file` stdin redirection
+	assert.ok(
+		classifyMailCommand("node <<< \"require('nodemailer').createTransport().sendMail({})\"", { cwd: dir })?.reason,
+	);
+	const evilStdin = path.join(dir, "stdin-evil.py");
+	fs.writeFileSync(evilStdin, "import smtplib\nsmtplib.SMTP('smtp.example.com', 587)\n");
+	assert.ok(classifyMailCommand(`python3 - < ${evilStdin}`, { cwd: dir })?.reason);
+
+	// Benign heredoc (comment mentioning nodemailer only) is ALLOWED
+	assert.equal(
+		classifyMailCommand("node <<'EOF'\n// nodemailer comment only\nconsole.log('ok')\nEOF", { cwd: dir }),
+		null,
+	);
 });
