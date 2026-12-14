@@ -28,8 +28,11 @@ export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 3142;
 export const DEFAULT_UPSTREAM = 'http://127.0.0.1:3141';
 export const DEFAULT_MAX_BODY_BYTES = 25 * 1024 * 1024 + 64 * 1024; // MAX_ATTACHMENT_BYTES + 65536
+export const PAIRING_MAX_BODY_BYTES = 16 * 1024;
 export const MESSENGER_PREFIX = '/api/portal/messenger';
+export const EXT_MESSENGER_PREFIX = '/api/ext/messenger';
 export const STREAM_PATH = '/api/portal/messenger/stream';
+export const PAIRING_PATH_RE = /^\/api\/ext\/pair\/[A-Za-z0-9_-]{32,128}(?:\/(?:claim|token))?$/;
 
 const ALLOWED_METHODS = new Set(['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'HEAD']);
 const WILDCARD_HOSTS = new Set(['', '0.0.0.0', '::', '0:0:0:0:0:0:0:0', '[::]']);
@@ -160,9 +163,10 @@ function hasBadDecodedSegments(decodedPath) {
 /**
  * Validate the raw request-target. Returns the normalized upstream target or a
  * fail-closed { ok: false } rejection. Both the raw and the decoded path must
- * stay inside /api/portal/messenger.
+ * stay inside /api/portal/messenger, /api/ext/messenger (rewritten to /api/portal/messenger),
+ * or (when enablePairing is true) /api/ext/pair/:secret[/claim|/token].
  */
-export function normalizeAndValidatePath(rawUrl) {
+export function normalizeAndValidatePath(rawUrl, { enablePairing = false } = {}) {
   if (typeof rawUrl !== 'string' || !rawUrl.startsWith('/')) {
     return { ok: false, statusCode: 400, error: 'Bad request target' };
   }
@@ -199,15 +203,34 @@ export function normalizeAndValidatePath(rawUrl) {
   ) {
     return { ok: false, statusCode: 400, error: 'Bad request path' };
   }
-  const inside = (p) => p === MESSENGER_PREFIX || p.startsWith(`${MESSENGER_PREFIX}/`);
-  if (!inside(rawPath) || !inside(decodedPath)) {
-    return { ok: false, statusCode: 404, error: 'Not found' };
+  if (enablePairing && PAIRING_PATH_RE.test(rawPath) && PAIRING_PATH_RE.test(decodedPath)) {
+    return {
+      ok: true,
+      targetPathAndQuery: rawPath + rawQuery,
+      isStream: false,
+      isPairing: true,
+      pairingAction: rawPath.endsWith('/claim') ? 'claim' : rawPath.endsWith('/token') ? 'token' : 'guide',
+    };
   }
-  return {
-    ok: true,
-    targetPathAndQuery: rawPath + rawQuery,
-    isStream: decodedPath === STREAM_PATH,
-  };
+  const insidePortal = (p) => p === MESSENGER_PREFIX || p.startsWith(`${MESSENGER_PREFIX}/`);
+  if (insidePortal(rawPath) && insidePortal(decodedPath)) {
+    return {
+      ok: true,
+      targetPathAndQuery: rawPath + rawQuery,
+      isStream: decodedPath === STREAM_PATH,
+    };
+  }
+  const insideExt = (p) => p === EXT_MESSENGER_PREFIX || p.startsWith(`${EXT_MESSENGER_PREFIX}/`);
+  if (insideExt(rawPath) && insideExt(decodedPath)) {
+    const rewrittenRaw = MESSENGER_PREFIX + rawPath.slice(EXT_MESSENGER_PREFIX.length);
+    const rewrittenDecoded = MESSENGER_PREFIX + decodedPath.slice(EXT_MESSENGER_PREFIX.length);
+    return {
+      ok: true,
+      targetPathAndQuery: rewrittenRaw + rawQuery,
+      isStream: rewrittenDecoded === STREAM_PATH,
+    };
+  }
+  return { ok: false, statusCode: 404, error: 'Not found' };
 }
 
 // ---------------------------------------------------------------------------
@@ -238,28 +261,89 @@ const FORWARDED_SAFE_HEADERS = new Set([
   'user-agent',
 ]);
 
+const PAIRING_FORWARDED_SAFE_HEADERS = new Set([
+  'content-type',
+  'content-length',
+  'accept',
+  'user-agent',
+  'referer',
+  'x-pairing-claim-secret',
+]);
+
+function normalizePeerIpString(raw) {
+  const text = String(raw ?? '').replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (!text) return undefined;
+  const mapped = text.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  return mapped ? mapped[1] : text;
+}
+
+function extractRightmostValidIp(rawHeader) {
+  if (!rawHeader) return undefined;
+  const parts = String(rawHeader).split(',');
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const candidate = normalizePeerIpString(parts[i]);
+    if (candidate && net.isIP(candidate) !== 0) return candidate;
+  }
+  return undefined;
+}
+
+export function resolveTrustedProxyPeerIp(req, { trustProxyPeerHeader = false, peerIpHeader = '' } = {}) {
+  const socketIp = req.socket?.remoteAddress;
+  if (!trustProxyPeerHeader) return socketIp;
+  const normalizedSocket = normalizePeerIpString(socketIp);
+  if (!normalizedSocket || !isLoopbackHostname(normalizedSocket)) {
+    return socketIp;
+  }
+  const explicitHeader = String(peerIpHeader ?? '').trim().toLowerCase();
+  if (explicitHeader) {
+    const rawVal = firstHeaderValue(getHeaderCI(req.headers, explicitHeader));
+    const candidate = explicitHeader === 'x-forwarded-for'
+      ? extractRightmostValidIp(rawVal)
+      : normalizePeerIpString(rawVal);
+    if (candidate && net.isIP(candidate) !== 0) return candidate;
+    return socketIp;
+  }
+  const xff = firstHeaderValue(getHeaderCI(req.headers, 'x-forwarded-for'));
+  const fromXff = extractRightmostValidIp(xff);
+  if (fromXff) return fromXff;
+  const xRealIp = normalizePeerIpString(firstHeaderValue(getHeaderCI(req.headers, 'x-real-ip')));
+  if (xRealIp && net.isIP(xRealIp) !== 0) return xRealIp;
+  return socketIp;
+}
+
 /**
  * Build the upstream header set: strip every trusted/spoofable header, forward
  * only the safe allowlist, and pin Host to the upstream loopback host (so the
  * server's validateHost() accepts the request).
  */
-export function sanitizeUpstreamHeaders(inHeaders, upstreamHost, { isStream = false } = {}) {
+export function sanitizeUpstreamHeaders(
+  inHeaders,
+  upstreamHost,
+  { isStream = false, isPairing = false, peerIp } = {},
+) {
   const out = {};
+  const allowSet = isPairing ? PAIRING_FORWARDED_SAFE_HEADERS : FORWARDED_SAFE_HEADERS;
   for (const [rawKey, rawValue] of Object.entries(inHeaders ?? {})) {
     const key = rawKey.toLowerCase();
-    if (key === 'x-ax-agent-token') continue; // re-added below after validation
+    if (key === 'x-ax-agent-token') continue; // re-added below for non-pairing requests
     if (key.startsWith('x-ax-')) continue;
     if (key.startsWith('x-naia-')) continue;
+    if (key === 'x-ext-peer-ip' || key.startsWith('x-ext-proxy-')) continue;
     if (key.startsWith('x-forwarded-') || key === 'forwarded' || key === 'x-real-ip' || key === 'true-client-ip' || key.startsWith('cf-')) continue;
     if (key === 'cookie' || key === 'authorization' || key === 'proxy-authorization') continue;
     if (key === 'upgrade' || key === 'connection' || key === 'keep-alive' || key === 'host') continue;
     if (key === 'accept-encoding' && isStream) continue; // no compression buffering on SSE
-    if (!FORWARDED_SAFE_HEADERS.has(key)) continue;
+    if (!allowSet.has(key)) continue;
     const value = firstHeaderValue(rawValue);
     if (value !== undefined) out[key] = value;
   }
-  const token = firstHeaderValue(getHeaderCI(inHeaders, 'x-ax-agent-token'));
-  if (token !== undefined) out['x-ax-agent-token'] = token;
+  if (!isPairing) {
+    const token = firstHeaderValue(getHeaderCI(inHeaders, 'x-ax-agent-token'));
+    if (token !== undefined) out['x-ax-agent-token'] = token;
+  } else {
+    const normalizedPeer = normalizePeerIpString(peerIp);
+    if (normalizedPeer) out['x-ext-peer-ip'] = normalizedPeer;
+  }
   out.host = upstreamHost;
   return out;
 }
@@ -334,6 +418,9 @@ export function createProxyServer(options = {}) {
     : parseCidrList(options.allowCidr ?? '');
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) throw new Error('Invalid maxBodyBytes');
+  const enablePairing = Boolean(options.enablePairing);
+  const trustProxyPeerHeader = Boolean(options.trustProxyPeerHeader);
+  const peerIpHeader = typeof options.peerIpHeader === 'string' ? options.peerIpHeader.trim().toLowerCase() : '';
 
   const upstreamRequest = upstreamUrl.protocol === 'https:' ? https.request : http.request;
   const upstreamHost = upstreamUrl.host;
@@ -352,26 +439,47 @@ export function createProxyServer(options = {}) {
       return;
     }
     // 2. Method check.
-    if (!ALLOWED_METHODS.has(String(req.method ?? '').toUpperCase())) {
+    const method = String(req.method ?? '').toUpperCase();
+    if (!ALLOWED_METHODS.has(method)) {
       sendJson(res, 405, { error: 'Method not allowed' });
       return;
     }
     // 3. Strict path normalization.
-    const pathResult = normalizeAndValidatePath(req.url);
+    const pathResult = normalizeAndValidatePath(req.url, { enablePairing });
     if (!pathResult.ok) {
       sendJson(res, pathResult.statusCode, { error: pathResult.error });
       return;
     }
-    // 4. Mandatory agent token before any upstream socket opens.
-    const token = readAgentToken(req.headers);
-    if (!token) {
-      sendJson(res, 401, { error: 'Missing or invalid agent token' });
-      return;
+    // Pairing-specific method restriction: GET for guide/token, POST for claim.
+    if (pathResult.isPairing) {
+      const expectedMethod = pathResult.pairingAction === 'claim' ? 'POST' : 'GET';
+      if (method !== expectedMethod) {
+        sendJson(res, 405, { error: 'Method not allowed' });
+        return;
+      }
     }
-    const headers = sanitizeUpstreamHeaders(req.headers, upstreamHost, { isStream: pathResult.isStream });
+    // 4. Mandatory agent token before any upstream socket opens (bypassed ONLY for pairing paths).
+    if (!pathResult.isPairing) {
+      const token = readAgentToken(req.headers);
+      if (!token) {
+        sendJson(res, 401, { error: 'Missing or invalid agent token' });
+        return;
+      }
+    }
+    const peerIp = pathResult.isPairing
+      ? resolveTrustedProxyPeerIp(req, { trustProxyPeerHeader, peerIpHeader })
+      : req.socket?.remoteAddress;
+    const headers = sanitizeUpstreamHeaders(req.headers, upstreamHost, {
+      isStream: pathResult.isStream,
+      isPairing: pathResult.isPairing,
+      peerIp,
+    });
 
+    const effectiveMaxBodyBytes = pathResult.isPairing
+      ? Math.min(maxBodyBytes, PAIRING_MAX_BODY_BYTES)
+      : maxBodyBytes;
     const contentLength = Number(req.headers['content-length']);
-    if (Number.isFinite(contentLength) && contentLength > maxBodyBytes) {
+    if (Number.isFinite(contentLength) && contentLength > effectiveMaxBodyBytes) {
       sendJson(res, 413, { error: 'Payload too large' });
       return;
     }
@@ -443,7 +551,7 @@ export function createProxyServer(options = {}) {
     let received = 0;
     req.on('data', (chunk) => {
       received += chunk.length;
-      if (received > maxBodyBytes && !responded) {
+      if (received > effectiveMaxBodyBytes && !responded) {
         responded = true;
         req.unpipe(upstreamReq); req.resume();
         try { upstreamReq.destroy(); } catch {}
@@ -516,6 +624,9 @@ function parseCliArgs(argv) {
     else if (arg === '--max-body-bytes') opts.maxBodyBytes = Number(next());
     else if (arg === '--allow-wildcard') opts.allowWildcard = true;
     else if (arg === '--allow-non-loopback-upstream') opts.allowNonLoopbackUpstream = true;
+    else if (arg === '--enable-pairing') opts.enablePairing = true;
+    else if (arg === '--trust-proxy-peer-header') opts.trustProxyPeerHeader = true;
+    else if (arg === '--peer-ip-header') opts.peerIpHeader = next();
     else if (arg === '--help' || arg === '-h') opts.help = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }
@@ -530,12 +641,15 @@ if (isMain) {
       if (cli.help) {
         console.log(`Usage: ext-agent-proxy.mjs [--host <bind>] [--port <n>] [--upstream <url>]
        [--allow-cidr <ip/cidr,...>] [--max-body-bytes <n>]
+       [--enable-pairing] [--trust-proxy-peer-header] [--peer-ip-header <header>]
        [--allow-wildcard] [--allow-non-loopback-upstream]
 
 Env: EXT_PROXY_BIND_HOST EXT_PROXY_PORT EXT_PROXY_UPSTREAM EXT_PROXY_ALLOW_CIDR
-     EXT_PROXY_MAX_BODY_BYTES`);
+     EXT_PROXY_MAX_BODY_BYTES EXT_PROXY_ENABLE_PAIRING EXT_PROXY_TRUST_PROXY_PEER_HEADER
+     EXT_PROXY_PEER_IP_HEADER`);
         process.exit(0);
       }
+      const envBool = (v) => /^(1|true|yes|on)$/i.test(String(v ?? '').trim());
       const proxy = createProxyServer({
         host: cli.host ?? process.env.EXT_PROXY_BIND_HOST ?? DEFAULT_HOST,
         port: cli.port ?? process.env.EXT_PROXY_PORT ?? DEFAULT_PORT,
@@ -546,6 +660,9 @@ Env: EXT_PROXY_BIND_HOST EXT_PROXY_PORT EXT_PROXY_UPSTREAM EXT_PROXY_ALLOW_CIDR
           : DEFAULT_MAX_BODY_BYTES),
         allowWildcard: cli.allowWildcard ?? false,
         allowNonLoopbackUpstream: cli.allowNonLoopbackUpstream ?? false,
+        enablePairing: cli.enablePairing ?? envBool(process.env.EXT_PROXY_ENABLE_PAIRING),
+        trustProxyPeerHeader: cli.trustProxyPeerHeader ?? envBool(process.env.EXT_PROXY_TRUST_PROXY_PEER_HEADER),
+        peerIpHeader: cli.peerIpHeader ?? process.env.EXT_PROXY_PEER_IP_HEADER ?? '',
       });
       const actualPort = await proxy.listen();
       console.log(`ext-agent-proxy listening on ${proxy.address().host}:${actualPort} -> ${proxy.upstream}`);

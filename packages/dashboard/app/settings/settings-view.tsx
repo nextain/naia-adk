@@ -472,6 +472,22 @@ export function SettingsView({ snapshot, health = null, locale: localeProp, refr
           </a>
         </div>
       </section>
+
+      <section className="space-y-3" aria-labelledby="settings-external-agents">
+        <h2 id="settings-external-agents" className="text-lg font-semibold text-neutral-300">
+          {t("settings.externalAgents.title")}
+        </h2>
+        <div className="p-4 rounded-lg border border-neutral-800 flex items-center justify-between gap-4">
+          <p className="text-sm text-neutral-400">{t("settings.externalAgents.description")}</p>
+          <a
+            href="/settings/external-agents"
+            data-testid="settings-external-agents-link"
+            className="shrink-0 px-3 py-1.5 rounded-md text-sm font-medium bg-neutral-800 text-neutral-100 hover:bg-neutral-700 transition-colors whitespace-nowrap"
+          >
+            {t("settings.externalAgents.open")}
+          </a>
+        </div>
+      </section>
     </div>
   )
 }

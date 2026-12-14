@@ -16,9 +16,9 @@
  *
  * Zero external dependencies: node:fs, node:crypto, global fetch/FormData/Blob.
  */
-import { readFileSync, statSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync, statSync, writeFileSync, renameSync, mkdirSync, chmodSync, unlinkSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { resolve, basename } from 'node:path';
+import { resolve, basename, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -91,6 +91,126 @@ export function writeCursorFile(cursorFile, cursor) {
   renameSync(tmp, target);
 }
 
+/** Atomically write a received agent token to disk with mode 0600 (never prints token). */
+export function writeTokenFileAtomic(tokenFile, token) {
+  if (!tokenFile) throw new Error('--token-file <path> is required');
+  if (typeof token !== 'string' || !token.trim()) throw new Error('Received empty agent token');
+  const target = resolve(tokenFile);
+  mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+  const tmp = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, `${token.trim()}\n`, { mode: 0o600, flag: 'wx' });
+    try { chmodSync(tmp, 0o600); } catch {}
+    renameSync(tmp, target);
+  } catch (error) {
+    try { unlinkSync(tmp); } catch {}
+    throw error;
+  }
+  return target;
+}
+
+/**
+ * Execute the 2-step WPS pairing flow:
+ * 1. POST <inviteUrl>/claim -> receives claimSecret
+ * 2. Poll GET <inviteUrl>/token with X-Pairing-Claim-Secret until 200 OK
+ * 3. Atomically persist token with mode 0600 (NEVER returns or logs plaintext token)
+ */
+export async function pairWithInvite({
+  inviteUrl,
+  tokenFile,
+  name,
+  preset,
+  pollIntervalMs,
+  timeoutMs = 300_000,
+  fetchImpl = fetch,
+  now = Date.now,
+} = {}) {
+  if (!inviteUrl) throw new Error('--invite-url <url> (or NAIA_PAIR_URL) is required for pair');
+  if (!tokenFile) throw new Error('--token-file <path> (or NAIA_MESSENGER_TOKEN_FILE) is required for pair');
+  const parsed = new URL(String(inviteUrl).trim());
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+    throw new Error('HTTP(S) invite URL without credentials is required');
+  }
+  const basePairUrl = parsed.href.replace(/\/+$/, '').replace(/\/(?:claim|token)$/, '');
+  const claimUrl = `${basePairUrl}/claim`;
+
+  const claimBody = {
+    ...(name ? { claimedName: String(name) } : {}),
+    ...(preset ? { clientPreset: String(preset) } : {}),
+  };
+  const claimRes = await fetchImpl(claimUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(claimBody),
+    redirect: 'error',
+  });
+  if (!claimRes.ok) {
+    const errText = await claimRes.text().catch(() => '');
+    throw new Error(`Pairing claim failed (${claimRes.status}): ${errText.slice(0, 200)}`);
+  }
+  const claimData = await claimRes.json();
+  const claimSecret = typeof claimData?.claimSecret === 'string' ? claimData.claimSecret.trim() : '';
+  if (!claimSecret) throw new Error('Pairing claim response missing claimSecret');
+
+  const tokenUrl = `${basePairUrl}/token`;
+  const serverIntervalMs = Number(claimData?.pollIntervalMs);
+  const resolvedInterval = pollIntervalMs !== undefined
+    ? Number(pollIntervalMs)
+    : (Number.isFinite(serverIntervalMs) && serverIntervalMs > 0 ? serverIntervalMs : 2000);
+  const effectiveIntervalMs = Math.max(50, Number.isFinite(resolvedInterval) && resolvedInterval > 0 ? resolvedInterval : 2000);
+  const deadline = now() + Math.max(100, Number(timeoutMs) || 300_000);
+
+  let polls = 0;
+  for (;;) {
+    polls += 1;
+    const tokenRes = await fetchImpl(tokenUrl, {
+      method: 'GET',
+      headers: { 'X-Pairing-Claim-Secret': claimSecret },
+      redirect: 'error',
+    });
+    if (tokenRes.status === 200) {
+      const contentType = String(tokenRes.headers?.get?.('content-type') ?? '').toLowerCase();
+      let token = '';
+      let role;
+      let allowedChannels;
+      if (contentType.includes('application/json')) {
+        const json = await tokenRes.json();
+        token = typeof json?.token === 'string' ? json.token.trim() : '';
+        role = json?.role;
+        allowedChannels = json?.allowedChannels;
+      } else {
+        token = (await tokenRes.text()).trim();
+      }
+      if (!token) throw new Error('Pairing token response was empty');
+      const writtenPath = writeTokenFileAtomic(tokenFile, token);
+      return {
+        ok: true,
+        tokenFile: writtenPath,
+        polls,
+        ...(role ? { role } : {}),
+        ...(Array.isArray(allowedChannels) ? { allowedChannels } : {}),
+      };
+    }
+    if (tokenRes.status === 202) {
+      if (now() >= deadline) {
+        throw new Error('Pairing timed out waiting for administrator approval');
+      }
+      await delay(Math.min(effectiveIntervalMs, Math.max(10, deadline - now())));
+      continue;
+    }
+    if (tokenRes.status === 429) {
+      if (now() >= deadline) {
+        throw new Error('Pairing timed out waiting for administrator approval');
+      }
+      const retryMs = parseRetryAfterMs(tokenRes) ?? effectiveIntervalMs;
+      await delay(Math.min(Math.max(50, retryMs), Math.max(10, deadline - now())));
+      continue;
+    }
+    const errText = await tokenRes.text().catch(() => '');
+    throw new Error(`Pairing token pickup failed (${tokenRes.status}): ${errText.slice(0, 200)}`);
+  }
+}
+
 class ExtAgentHttpError extends Error {
   constructor(status, body, retryAfterMs) {
     super(`Messenger request failed (${status})`);
@@ -119,7 +239,13 @@ export function createExtAgentClient({ url, token, fetchImpl = fetch, now = Date
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password) {
     throw new Error('HTTP(S) server URL without credentials is required');
   }
-  const prefix = base.href.replace(/\/$/, '') + '/api/portal/messenger';
+  const normalizedPath = base.pathname.replace(/\/+$/, '');
+  const trimmedHref = base.href.replace(/\/+$/, '');
+  const hasMessengerSuffix =
+    normalizedPath.endsWith('/api/ext/messenger') ||
+    normalizedPath.endsWith('/api/portal/messenger');
+  const prefix = hasMessengerSuffix ? trimmedHref : `${trimmedHref}/api/portal/messenger`;
+  const streamUrl = `${prefix}/stream`;
   const startedAt = now();
 
   const isRetryableStatus = (status) => status === 429 || (status >= 500 && status <= 599);
@@ -246,6 +372,7 @@ export function createExtAgentClient({ url, token, fetchImpl = fetch, now = Date
 
   return {
     baseUrl: base.origin,
+    streamUrl,
     token,
     request,
     requestJson,
@@ -303,9 +430,14 @@ export async function watchChannel(client, {
 } = {}) {
   if (!client && (!baseUrl || !token)) throw new Error('watchChannel needs a client or { baseUrl, token }');
   if (!channelId) throw new Error('--channel <id> is required for watch');
-  const url = String(baseUrl ?? client?.baseUrl ?? '').replace(/\/$/, '');
+  const rawBaseUrl = baseUrl !== undefined ? String(baseUrl).replace(/\/+$/, '') : '';
+  const targetStreamUrl = rawBaseUrl
+    ? (rawBaseUrl.endsWith('/api/ext/messenger') || rawBaseUrl.endsWith('/api/portal/messenger')
+      ? `${rawBaseUrl}/stream`
+      : `${rawBaseUrl}/api/portal/messenger/stream`)
+    : (client?.streamUrl ?? (client?.baseUrl ? `${String(client.baseUrl).replace(/\/+$/, '')}/api/portal/messenger/stream` : ''));
   const watchToken = token ?? client?.token;
-  if (!url || !watchToken) throw new Error('watchChannel needs a reachable base URL and token');
+  if (!targetStreamUrl || !watchToken) throw new Error('watchChannel needs a reachable base URL and token');
   const authHeader = { 'X-AX-Agent-Token': watchToken };
   const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const mentionRes = mentions
@@ -351,7 +483,7 @@ export async function watchChannel(client, {
     try {
       const headers = { Accept: 'text/event-stream', ...authHeader };
       if (lastEventId !== undefined) headers['Last-Event-ID'] = String(lastEventId);
-      response = await fetchImpl(`${url}/api/portal/messenger/stream`, { headers, redirect: 'error', signal });
+      response = await fetchImpl(targetStreamUrl, { headers, redirect: 'error', signal });
     } catch (error) {
       if (signal?.aborted || isAbortError(error)) return;
       try {
@@ -503,11 +635,13 @@ async function readBodyInput(flags, { requireBody = true } = {}) {
 
 const CLIENT_USAGE = `Usage: ext-agent-client.mjs <command> [flags]
 
-Commands: health | channels | poll | watch | post | reply | upload
+Commands: pair | health | channels | poll | watch | post | reply | upload
 
 Global flags: --url <base> (or NAIA_MESSENGER_URL) --token-file <path>
   (or NAIA_MESSENGER_TOKEN_FILE; NAIA_MESSENGER_TOKEN env also works)
 
+  pair [--invite-url <url>] --token-file <path> [--name <label>] [--preset <id>]
+       [--poll-interval-ms N] [--timeout-ms N]  (or NAIA_PAIR_URL env)
   health                              GET /me + GET /channels
   channels                            list allowed channels
   poll --channel <id> [--after <msgId>] [--mentions <id>] [--author-kind h|a]
@@ -527,6 +661,18 @@ if (isClientMain) {
       if (!command || flags.help || flags.h) {
         console.log(CLIENT_USAGE);
         process.exit(command ? 0 : 2);
+      }
+      if (command === 'pair') {
+        const result = await pairWithInvite({
+          inviteUrl: flags['invite-url'] ?? flags['pair-url'] ?? process.env.NAIA_PAIR_URL,
+          tokenFile: flags['token-file'] ?? process.env.NAIA_MESSENGER_TOKEN_FILE,
+          name: flags.name,
+          preset: flags.preset,
+          pollIntervalMs: flags['poll-interval-ms'] === undefined ? undefined : Number(flags['poll-interval-ms']),
+          timeoutMs: flags['timeout-ms'] === undefined ? 300_000 : Number(flags['timeout-ms']),
+        });
+        console.log(JSON.stringify(result));
+        return;
       }
       const url = flags.url ?? process.env.NAIA_MESSENGER_URL ?? DEFAULT_URL;
       const token = loadToken({ tokenFile: flags['token-file'] });

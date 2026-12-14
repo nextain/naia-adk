@@ -8,6 +8,7 @@ import {
   sanitizeUpstreamHeaders,
   readAgentToken,
   createProxyServer,
+  resolveTrustedProxyPeerIp,
   DEFAULT_MAX_BODY_BYTES,
 } from './ext-agent-proxy.mjs';
 
@@ -304,4 +305,189 @@ test('F7 reads X-AX-Agent-Token case-insensitively', () => {
 
 test('F10 empty host throws fail-closed instead of falling back to loopback', () => {
   assert.throws(() => createProxyServer({ host: '' }), /wildcard/);
+});
+
+// ---------------------------------------------------------------------------
+// WPS Pairing (--enable-pairing) & /api/ext/messenger/* prefix rewrite
+// ---------------------------------------------------------------------------
+
+test('pairing paths are blocked (404) by default and allowed when enablePairing=true', async () => {
+  const secret = 'a'.repeat(43);
+  assert.equal(normalizeAndValidatePath(`/api/ext/pair/${secret}`).ok, false);
+  assert.equal(normalizeAndValidatePath(`/api/ext/pair/${secret}`, { enablePairing: true }).ok, true);
+  assert.equal(normalizeAndValidatePath(`/api/ext/pair/${secret}/claim`, { enablePairing: true }).ok, true);
+  assert.equal(normalizeAndValidatePath(`/api/ext/pair/${secret}/token`, { enablePairing: true }).ok, true);
+  // Traversal under /api/ext/pair is still rejected with 400
+  assert.equal(normalizeAndValidatePath('/api/ext/pair/../portal/decisions', { enablePairing: true }).statusCode, 400);
+
+  // /api/ext/messenger/* rewrites to /api/portal/messenger/*
+  const rewritten = normalizeAndValidatePath('/api/ext/messenger/channels/dev/messages?limit=10');
+  assert.deepEqual(rewritten, {
+    ok: true,
+    targetPathAndQuery: '/api/portal/messenger/channels/dev/messages?limit=10',
+    isStream: false,
+  });
+  const rewrittenStream = normalizeAndValidatePath('/api/ext/messenger/stream');
+  assert.deepEqual(rewrittenStream, {
+    ok: true,
+    targetPathAndQuery: '/api/portal/messenger/stream',
+    isStream: true,
+  });
+});
+
+test('proxy with enablePairing forwards pairing without token, strips spoofed x-ext-peer-ip, and rewrites /api/ext/messenger', async () => {
+  const seen = [];
+  const upstream = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      seen.push({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+  const upPort = upstream.address().port;
+
+  const proxy = createProxyServer({
+    host: '127.0.0.1',
+    port: 0,
+    upstream: `http://127.0.0.1:${upPort}`,
+    enablePairing: true,
+  });
+  const proxyPort = await proxy.listen();
+  const base = `http://127.0.0.1:${proxyPort}`;
+  const secret = 'B'.repeat(43);
+
+  try {
+    // 1. Pairing POST /claim succeeds without X-AX-Agent-Token, strips spoofed x-ext-peer-ip, injects real peer IP
+    const claimRes = await fetch(`${base}/api/ext/pair/${secret}/claim`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-ext-peer-ip': '198.51.100.99',
+        'x-naia-gate-verified': '1',
+        'user-agent': 'TestPairingClient/1.0',
+        referer: 'https://client.example.test/pair',
+      },
+      body: JSON.stringify({ claimedName: 'TestBot' }),
+    });
+    assert.equal(claimRes.status, 200);
+    assert.equal(seen[0].url, `/api/ext/pair/${secret}/claim`);
+    assert.equal(seen[0].headers['x-ext-peer-ip'], '127.0.0.1');
+    assert.equal(seen[0].headers['x-naia-gate-verified'], undefined);
+    assert.equal(seen[0].headers['user-agent'], 'TestPairingClient/1.0');
+    assert.equal(seen[0].headers.referer, 'https://client.example.test/pair');
+
+    // 2. Pairing GET /token forwards x-pairing-claim-secret
+    const tokenRes = await fetch(`${base}/api/ext/pair/${secret}/token`, {
+      method: 'GET',
+      headers: { 'x-pairing-claim-secret': 'C'.repeat(43) },
+    });
+    assert.equal(tokenRes.status, 200);
+    assert.equal(seen[1].headers['x-pairing-claim-secret'], 'C'.repeat(43));
+
+    // 3. Disallowed method on pairing returns 405
+    const badMethod = await fetch(`${base}/api/ext/pair/${secret}`, { method: 'DELETE' });
+    assert.equal(badMethod.status, 405);
+
+    // 4. Oversized pairing claim body (>16 KiB) returns 413
+    const tooBig = await fetch(`${base}/api/ext/pair/${secret}/claim`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pad: 'x'.repeat(20 * 1024) }),
+    });
+    assert.equal(tooBig.status, 413);
+
+    // 5. /api/ext/messenger/* still requires X-AX-Agent-Token (401 without) and rewrites prefix upstream
+    const noTok = await fetch(`${base}/api/ext/messenger/me`);
+    assert.equal(noTok.status, 401);
+
+    const withTok = await fetch(`${base}/api/ext/messenger/me`, {
+      headers: { 'x-ax-agent-token': 'valid-tok', 'x-ext-peer-ip': '198.51.100.77' },
+    });
+    assert.equal(withTok.status, 200);
+    assert.equal(seen[2].url, '/api/portal/messenger/me');
+    assert.equal(seen[2].headers['x-ax-agent-token'], 'valid-tok');
+    assert.equal(seen[2].headers['x-ext-peer-ip'], undefined);
+  } finally {
+    await proxy.close();
+    await new Promise((r) => upstream.close(r));
+  }
+});
+
+test('H4 proxy peer IP header trust: loopback-only, rightmost XFF, CF-Connecting-IP opt-in only', async () => {
+  // Non-loopback TCP peer must NEVER trust forwarded headers
+  assert.equal(
+    resolveTrustedProxyPeerIp(
+      {
+        socket: { remoteAddress: '203.0.113.5' },
+        headers: { 'x-forwarded-for': '198.51.100.1', 'cf-connecting-ip': '198.51.100.2' },
+      },
+      { trustProxyPeerHeader: true, peerIpHeader: 'cf-connecting-ip' },
+    ),
+    '203.0.113.5',
+  );
+
+  // Default trustProxyPeerHeader without explicit peerIpHeader ignores spoofed CF-Connecting-IP
+  // and reads the RIGHTMOST valid IP from X-Forwarded-For
+  assert.equal(
+    resolveTrustedProxyPeerIp(
+      {
+        socket: { remoteAddress: '127.0.0.1' },
+        headers: {
+          'cf-connecting-ip': '198.51.100.99',
+          'x-forwarded-for': '198.51.100.1, 203.0.113.77',
+        },
+      },
+      { trustProxyPeerHeader: true },
+    ),
+    '203.0.113.77',
+  );
+
+  // Explicit peerIpHeader=cf-connecting-ip honors CF-Connecting-IP on loopback
+  assert.equal(
+    resolveTrustedProxyPeerIp(
+      {
+        socket: { remoteAddress: '::ffff:127.0.0.1' },
+        headers: {
+          'cf-connecting-ip': '198.51.100.42',
+          'x-forwarded-for': '198.51.100.1, 203.0.113.77',
+        },
+      },
+      { trustProxyPeerHeader: true, peerIpHeader: 'cf-connecting-ip' },
+    ),
+    '198.51.100.42',
+  );
+
+  // End-to-end proxy test: spoofed CF-Connecting-IP ignored, rightmost XFF forwarded
+  const seen = [];
+  const upstream = http.createServer((req, res) => {
+    seen.push({ headers: req.headers });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+  const upPort = upstream.address().port;
+  const proxy = createProxyServer({
+    host: '127.0.0.1',
+    port: 0,
+    upstream: `http://127.0.0.1:${upPort}`,
+    enablePairing: true,
+    trustProxyPeerHeader: true,
+  });
+  const proxyPort = await proxy.listen();
+  try {
+    const res = await fetch(`http://127.0.0.1:${proxyPort}/api/ext/pair/${'D'.repeat(43)}`, {
+      headers: {
+        'cf-connecting-ip': '198.51.100.99',
+        'x-forwarded-for': '198.51.100.1, 203.0.113.88',
+      },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(seen[0].headers['x-ext-peer-ip'], '203.0.113.88');
+  } finally {
+    await proxy.close();
+    await new Promise((r) => upstream.close(r));
+  }
 });

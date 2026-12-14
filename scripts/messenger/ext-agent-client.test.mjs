@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, chmodSync, rmSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import http from 'node:http';
+import { fileURLToPath } from 'node:url';
+const execFileAsync = promisify(execFile);
 import {
   loadToken,
   createExtAgentClient,
@@ -11,6 +16,7 @@ import {
   parseSseFrame,
   readCursorFile,
   writeCursorFile,
+  pairWithInvite,
 } from './ext-agent-client.mjs';
 
 // ---------------------------------------------------------------------------
@@ -257,4 +263,155 @@ test('F11 watchChannel aborts cleanly via AbortController', async () => {
   controller.abort();
   await watching;
   assert.ok(calls >= 1);
+});
+
+test('pairWithInvite claims, polls 202 -> 200, writes 0600 token file, and CLI never prints token', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ext-pair-cli-'));
+  const tokenFile = join(dir, 'secrets', 'agent.token');
+  const issuedToken = 'super-secret-agent-token-do-not-print-12345';
+  let tokenPolls = 0;
+
+  const server = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/api/ext/pair/secret123/claim') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ status: 'pending', claimSecret: 'claim-sec-999' }));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/ext/pair/secret123/token') {
+      assert.equal(req.headers['x-pairing-claim-secret'], 'claim-sec-999');
+      tokenPolls += 1;
+      if (tokenPolls < 2) {
+        res.writeHead(202, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ status: 'pending' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end(issuedToken);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  const inviteUrl = `http://127.0.0.1:${port}/api/ext/pair/secret123`;
+
+  try {
+    const cliPath = fileURLToPath(new URL('./ext-agent-client.mjs', import.meta.url));
+    const { stdout, stderr } = await execFileAsync(
+      process.execPath,
+      [cliPath, 'pair', '--invite-url', inviteUrl, '--token-file', tokenFile, '--name', 'CLI Bot', '--poll-interval-ms', '50', '--timeout-ms', '5000'],
+      { encoding: 'utf8' },
+    );
+    // Token MUST NEVER appear in stdout or stderr
+    assert.ok(!stdout.includes(issuedToken), 'stdout must never contain plaintext token');
+    assert.ok(!stderr.includes(issuedToken), 'stderr must never contain plaintext token');
+    const summary = JSON.parse(stdout.trim());
+    assert.equal(summary.ok, true);
+    assert.equal(summary.tokenFile, tokenFile);
+    assert.equal(summary.polls, 2);
+
+    // Token file exists with mode 0600 and exact token content
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
+    }
+    assert.equal(loadToken({ env: {}, tokenFile }), issuedToken);
+
+    // Fails cleanly on 410 Gone
+    const goneFetch = async (url) => {
+      if (String(url).endsWith('/claim')) {
+        return { ok: true, status: 200, json: async () => ({ claimSecret: 'c1' }) };
+      }
+      return { ok: false, status: 410, text: async () => 'gone' };
+    };
+    await assert.rejects(
+      () => pairWithInvite({ inviteUrl, tokenFile, fetchImpl: goneFetch, pollIntervalMs: 10 }),
+      /410/,
+    );
+  } finally {
+    await new Promise((r) => server.close(r));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('H2 pairWithInvite retries on 429 without losing claimSecret and honors NAIA_PAIR_URL env', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ext-pair-429-'));
+  const tokenFile = join(dir, 'token');
+  const issuedToken = 'tok-after-429-retry-secret';
+  let tokenAttempts = 0;
+
+  const mockFetch = async (url, init) => {
+    if (String(url).endsWith('/claim')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ claimSecret: 'claim-keep-me', pollIntervalMs: 50 }),
+      };
+    }
+    assert.equal(init.headers['X-Pairing-Claim-Secret'], 'claim-keep-me');
+    tokenAttempts += 1;
+    if (tokenAttempts === 1) {
+      return {
+        ok: false,
+        status: 429,
+        headers: { get: (k) => (k.toLowerCase() === 'retry-after' ? '0' : null) },
+        text: async () => 'Too many requests',
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => 'text/plain; charset=utf-8' },
+      text: async () => issuedToken,
+    };
+  };
+
+  try {
+    const res = await pairWithInvite({
+      inviteUrl: 'https://ext.example.test/api/ext/pair/secret429',
+      tokenFile,
+      fetchImpl: mockFetch,
+      timeoutMs: 5000,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.polls, 2);
+    assert.equal(loadToken({ env: {}, tokenFile }), issuedToken);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('M4 createExtAgentClient preserves /api/ext/messenger prefix and exposes matching streamUrl', async () => {
+  const seenUrls = [];
+  const fetchImpl = async (url) => {
+    seenUrls.push(String(url));
+    if (String(url).endsWith('/stream')) {
+      return {
+        ok: false,
+        status: 403,
+        text: async () => 'stop',
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ id: 'muse-ext', kind: 'agent' }),
+    };
+  };
+
+  const client = createExtAgentClient({
+    url: 'https://ext.example.test/api/ext/messenger/',
+    token: 'tok-ext',
+    fetchImpl,
+  });
+  assert.equal(client.streamUrl, 'https://ext.example.test/api/ext/messenger/stream');
+  await client.me();
+  assert.equal(seenUrls[0], 'https://ext.example.test/api/ext/messenger/me');
+
+  await assert.rejects(
+    () => watchChannel(client, { channelId: 'dev', fetchImpl }),
+    /403/,
+  );
+  assert.equal(seenUrls[1], 'https://ext.example.test/api/ext/messenger/stream');
 });
