@@ -200,10 +200,16 @@ describe("work-ledger core loader", () => {
     expect(buildDiscordMessageUrl(null, "123", "456")).toBeNull()
   })
 
-  it("defaults legacy unmarked w-* cards to review required unless explicitly false", () => {
+  it("infers legacy worker kinds only from worker.name", () => {
     const legacy = { id: "w-task-1", status: "open", current_attempt_id: "a1" }
-    expect(requiresReviewVerdict(legacy)).toBe(true)
-    expect(canCloseAsDone(legacy, null)).toMatchObject({ ok: false, code: "REVIEW_REQUIRED" })
+    expect(requiresReviewVerdict(legacy)).toBe(false)
+    expect(requiresReviewVerdict({ ...legacy, worker: { name: "w-task-1" } })).toBe(true)
+    expect(requiresReviewVerdict({ ...legacy, worker: { name: "w-rv-task-1" } })).toBe(false)
+    expect(canCloseAsDone(legacy, null)).toMatchObject({ ok: true })
+    const gated = { ...legacy, worker: { name: "w-task-1" }, role: "jina", completion_scope: "full" }
+    expect(canCloseAsDone(gated, { verdict: "FAIL", role: "jina", card_id: gated.id, attempt_id: "a1", scope_mode: "full", reviewed_sha: "abc", origin_sha256: "def", verified_at: "now" })).toMatchObject({ ok: false, code: "REVIEW_REQUIRED" })
+    expect(canCloseAsDone({ ...gated, role: "jina" }, { role: "jina", card_id: gated.id, attempt_id: "a1", scope_mode: "full", reviewed_sha: "abc", origin_sha256: "def", verified_at: "now" })).toEqual({ ok: true })
+    expect(canCloseAsDone({ ...gated, role: "jina", current_attempt_id: undefined }, { role: "jina", card_id: gated.id, scope_mode: "full", reviewed_sha: "abc", origin_sha256: "def", verified_at: "now" })).toMatchObject({ ok: false, code: "REVIEW_REQUIRED" })
     expect(requiresReviewVerdict({ ...legacy, require_review: false })).toBe(false)
     expect(requiresReviewVerdict({ ...legacy, id: "w-rv-task-1" })).toBe(false)
   })
@@ -525,6 +531,19 @@ describe("work-ledger worker panel projection", () => {
     expect(res.maxSubagents).toBe(24)
     expect(res.activeSubagents).toBe(7)
   })
+
+  it("runtime-status snapshot overrides role publication and preserves zero", async () => {
+    fs.mkdirSync(path.join(tempDir, "config"), { recursive: true })
+    fs.mkdirSync(path.join(tempDir, ".agents/work/ledger"), { recursive: true })
+    fs.writeFileSync(path.join(tempDir, "config/work-ledger.json"), JSON.stringify({ version: 1, roles: [{ role: "runtime-status" }, { role: "alpha" }] }))
+    fs.writeFileSync(path.join(tempDir, ".agents/work/ledger/alpha.json"), JSON.stringify({ version: 1, role: "alpha", items: [], publication: { active_subagents: 8, max_subagents: 10, systemd_probe_ok: true } }))
+    fs.writeFileSync(path.join(tempDir, ".agents/work/ledger/runtime-status.json"), JSON.stringify({ active_subagents: 0, max_subagents: 24, systemd_probe_ok: false }))
+    const res = await loadWorkLedgers(tempDir, { env: { NAIA_WORK_LEDGER_DIR: path.join(tempDir, ".agents/work/ledger") } })
+    expect(res.roles).toEqual(["alpha"])
+    expect(res.activeSubagents).toBe(0)
+    expect(res.maxSubagents).toBe(24)
+    expect(res.systemdProbeOk).toBe(false)
+  })
 })
 
 describe("work-ledger stage A extensions", () => {
@@ -532,6 +551,7 @@ describe("work-ledger stage A extensions", () => {
     expect(isReservedLedgerStem("runtime-status")).toBe(true)
     expect(isReservedLedgerStem("watch-state")).toBe(true)
     expect(isReservedLedgerStem("minho")).toBe(false)
+    expect(isReservedLedgerStem("receipts")).toBe(true)
   })
 
   it("matches only strict work/fail wake file names", () => {

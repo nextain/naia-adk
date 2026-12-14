@@ -27,6 +27,11 @@ export async function withLock(file, fn, options = {}) {
   const resolved = path.resolve(file)
   await mkdir(path.dirname(resolved), { recursive: true })
   const lockFile = `${resolved}.lock`
+  const lockMode = resolveLedgerFileMode(options, options?.env ?? process.env)
+  if (lockMode !== null) {
+    const handle = await open(lockFile, "a", lockMode)
+    try { await handle.chmod(lockMode) } finally { await handle.close() }
+  }
   const child = spawn(
     "flock",
     [
@@ -117,7 +122,7 @@ async function inheritFileAttributes(file, temporary, forcedMode = null) {
 }
 
 export async function atomicJson(file, value, options = {}) {
-  const forcedMode = resolveLedgerFileMode(options)
+  const forcedMode = resolveLedgerFileMode(options, options?.env ?? process.env)
   const temporary = `${file}.${randomUUID()}.tmp`
   try {
     await (await open(temporary, "wx", 0o600)).close()

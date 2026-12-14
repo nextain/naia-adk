@@ -70,7 +70,7 @@ test("atomicJson new file follows a setgid directory group", { skip }, async () 
   }
 })
 
-test("withLock leaves mode and gid of an existing lock file alone", { skip }, async () => {
+test("withLock leaves mode and gid of an existing lock file alone when mode is unset", { skip }, async () => {
   const dir = await tmpDir()
   try {
     const file = path.join(dir, "role.json")
@@ -85,4 +85,22 @@ test("withLock leaves mode and gid of an existing lock file alone", { skip }, as
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test("withLock applies opted-in mode to a newly created lock file", async () => {
+  const dir = await tmpDir()
+  try {
+    const file = path.join(dir, "role.json")
+    await withLock(file, async () => {}, { mode: 0o660 })
+    assert.equal((await stat(`${file}.lock`)).mode & 0o777, 0o660)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test("atomicJson accepts an injected environment for shared mode", async () => {
+  const dir = await tmpDir()
+  try {
+    const file = path.join(dir, "shared.json")
+    await atomicJson(file, { ok: true }, { env: { NAIA_WORK_LEDGER_FILE_MODE: "0660" } })
+    assert.equal((await stat(file)).mode & 0o777, 0o660)
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })

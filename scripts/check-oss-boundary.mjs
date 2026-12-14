@@ -107,6 +107,13 @@ export const OSS_BOUNDARY_RULES = [
     regex: /\b(?:KsponSpeech|KEMDy20|Caretive|k-cursor|writing-style)\b/g,
     skipTestFiles: true,
   },
+  {
+    id: 'dashboard-roster-hardcode',
+    description: 'Hardcoded internal documentation owner roster in the dashboard',
+    fileFilter: (relPath) => relPath === 'packages/dashboard/app/docs/doc-owner.ts',
+    regex: /\b(?:minho|jina|alpha|naia|jun)\b/g,
+    skipTestFiles: false,
+  },
 ];
 
 function isTestFile(relPath) {

@@ -7,6 +7,7 @@ import {
   findUnfinishedDependencies,
   hasHumanMsgId,
   isReviewGatedCard,
+  isReservedLedgerStem,
   isWorkerItem,
   ledgerPath,
   readLedger,
@@ -144,12 +145,17 @@ async function fileExists(filePath) {
 }
 
 async function resolveTargetRoles(root, config, { role, all = false, env = process.env } = {}) {
-  if (role) return [safeName(role)];
+  if (role) {
+    const normalized = safeName(role);
+    if (isReservedLedgerStem(normalized)) throw new Error(`Reserved ledger stem cannot be reconciled: ${normalized}`);
+    return [normalized];
+  }
   const roleSet = new Set();
   if (Array.isArray(config?.roles)) {
     for (const entry of config.roles) {
       try {
-        roleSet.add(safeName(entry?.role));
+        const stem = safeName(entry?.role);
+        if (!isReservedLedgerStem(stem)) roleSet.add(stem);
       } catch {
         // ignore invalid role in config
       }
@@ -162,7 +168,7 @@ async function resolveTargetRoles(root, config, { role, all = false, env = proce
       for (const entry of entries) {
         if (!entry.name.endsWith(".json")) continue;
         const stem = entry.name.slice(0, -5);
-        if (stem === "watch-state" || stem === "runtime-status") continue;
+        if (isReservedLedgerStem(stem)) continue;
         if (entry.isSymbolicLink() || !entry.isFile()) continue;
         try {
           roleSet.add(safeName(stem));
@@ -606,7 +612,7 @@ export async function reconcileRoleCards({
     }
 
     // Lease expiry sweep (only for open cards without a live worker)
-    if (card.status === "open" && card.lease && typeof card.lease === "object") {
+    if (["open", "in_progress"].includes(card.status) && card.lease && typeof card.lease === "object") {
       const hbMs = Date.parse(card.lease.heartbeat_at);
       const ttlMs = Number(card.lease.ttl_sec) * 1000;
       if (Number.isFinite(hbMs) && Number.isFinite(ttlMs) && now > hbMs + ttlMs) {

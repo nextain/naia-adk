@@ -34,9 +34,9 @@ const FORBIDDEN_FLAGS = new Set(["--session"]);
 const ALLOWED_NON_SEND_SUBS = new Set(["draft", "request", "preview", "status"]);
 
 const READ_ONLY = /^(?:cat|head|tail|less|more|rg|grep|find|ls|stat|wc|git)$/;
-const NODE_INTERPRETER = /^(?:node|nodejs)(?:\.exe)?$/i;
+const NODE_INTERPRETER = /^(?:node|nodejs|tsx|bun|deno|ts-node)(?:\.exe)?$/i;
 const PYTHON_INTERPRETER = /^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i;
-const INTERPRETER = /^(?:node|nodejs|python[\d.]*|bash|sh|zsh|dash|perl|ruby|pwsh|powershell)(?:\.exe)?$/i;
+const INTERPRETER = /^(?:node|nodejs|tsx|bun|deno|ts-node|python[\d.]*|bash|sh|zsh|dash|perl|ruby|pwsh|powershell)(?:\.exe)?$/i;
 const SEND_RE = /\bsendMail\b|\bsend_mail\b|\bsmtps?:\/\/|--mail-(?:from|rcpt)\b|\b(?:msmtp|ssmtp)\b|\bsmtplib\b|\bnodemailer\b|smtp\.office365\b|\b(?:sendmail|swaks)\b|\bsmtp(?:lib)?\s*\.\s*(?:send|SMTP)|\.(?:send_message|sendmail)\s*\(|\/(?:messages\/[^\s'"`]+\/)?(?:send|reply|replyAll|forward|createReply|createReplyAll|createForward)(?:[/?'"`\s]|$)|\.(?:reply|replyAll|forward|createReply|createReplyAll|createForward)\s*\(/i;
 
 const PYTHON_BLOCKED_MAIL_MODULE_RE = /^(?:smtplib|smtpd|aiosmtplib|yagmail|redmail|email\.smtp)(?:\.|$)/i;
@@ -268,6 +268,11 @@ function splitInterpreterArgv(tokens, { isNode }) {
 			}
 
 			const tok = String(tokens[i] || "");
+			if (tok === "--run" && i + 1 < tokens.length) {
+				parsed.script = "--run";
+				parsed.argsAfterScript = tokens.slice(i + 1).map(String);
+				break;
+			}
 			if (tok === "--") {
 				i += 1;
 				while (i < tokens.length) {
@@ -1216,7 +1221,7 @@ function extractJsLocalImports(stripped) {
 	const maybePush = (tok) => {
 		if (!tok || (tok.kind !== "string" && tok.kind !== "template")) return;
 		const spec = tok.value;
-		if (spec.startsWith(".") || /^file:\/\//i.test(spec) || /^data:/i.test(spec)) {
+		if (spec.startsWith(".") || path.isAbsolute(spec) || /^file:\/\//i.test(spec) || /^data:/i.test(spec)) {
 			imports.push({ spec, dynamic: Boolean(tok.dynamic) });
 		}
 	};
@@ -1295,6 +1300,16 @@ function extractPyRelativeImports(stripped) {
 	return results;
 }
 
+function extractPyLocalImports(stripped) {
+	const masked = maskPythonStrings(stripped);
+	const names = new Set();
+	for (const m of masked.matchAll(/(?:^|[\n;])[ \t]*import[ \t]+([A-Za-z_][A-Za-z0-9_]*(?:[ \t]*,[ \t]*[A-Za-z_][A-Za-z0-9_]*)*)/g)) {
+		for (const raw of m[1].split(",")) names.add(raw.trim().split(/\s+as\s+/)[0].split(".")[0]);
+	}
+	for (const m of masked.matchAll(/(?:^|[\n;])[ \t]*from[ \t]+([A-Za-z_][A-Za-z0-9_.]*)[ \t]+import[ \t]+/g)) names.add(m[1].split(".")[0]);
+	return [...names];
+}
+
 /**
  * Stat a file path cleanly:
  *  - returns `{ status: "file", stat }` for a regular file
@@ -1343,7 +1358,7 @@ function resolveJsTarget(baseDir, spec, { allowNodeResolve = false } = {}) {
 	} else if (/^[A-Za-z][A-Za-z0-9+.-]+:/.test(spec)) {
 		return { error: "unsupported-scheme" };
 	} else {
-		rawPath = path.resolve(baseDir, spec);
+		rawPath = path.isAbsolute(spec) ? path.normalize(spec) : path.resolve(baseDir, spec);
 	}
 
 	const tryCandidates = [];
@@ -1455,6 +1470,19 @@ function scanScriptForMailSend(source, { isPython, baseDir, seen, depth }) {
 			if (hit) return hit;
 		}
 	} else {
+		for (const moduleName of extractPyLocalImports(stripped)) {
+			const candidates = [
+				path.join(baseDir, `${moduleName}.py`),
+				path.join(baseDir, moduleName, "__init__.py"),
+			];
+			for (const candidate of candidates) {
+				const st = safeStat(candidate);
+				if (st.status === "error" || st.status === "other") return "[Harness] 로컬 Python 모듈을 읽을 수 없어 안전하게 차단합니다.";
+				if (st.status !== "file") continue;
+				const hit = scanFileForMailSend(candidate, { isPython: true, seen, depth: depth + 1, preStat: st.stat });
+				if (hit) return hit;
+			}
+		}
 		const relImports = extractPyRelativeImports(stripped);
 		for (const imp of relImports) {
 			const targetsToScan = [];
@@ -1769,7 +1797,7 @@ function inspectInterpreter(tokens, { isNode, assigns, shellEnv, clause, cwd, se
 			return null;
 		}
 		if (sub === "send") {
-			return "[Harness] 외부 이메일 발송(기존 보도자료 직접 발송)은 차단됩니다. mail-send.mjs 승인 채널로 보내십시오.";
+			return "[Harness] 외부 이메일 발송 차단: `send.js send (실제 기자 발송)`\n\n외부 수신자에게 이메일을 발송하려면 사용자의 명시적 승인이 필요합니다.\n\n허용된 명령:\n  - node send.js test (TEST_RECIPIENT 로 테스트 — 미지정 시 발신 계정)\n  - node send.js preview (수신자 목록 확인)\n  - gcloud run jobs execute press-release-test (클라우드 테스트)\n\n실제 발송은 사용자가 직접 터미널에서 실행하거나,\n사용자가 '발송해' '보내' 등 명시적으로 지시한 경우에만 진행하세요.";
 		}
 	}
 
@@ -1779,10 +1807,20 @@ function inspectInterpreter(tokens, { isNode, assigns, shellEnv, clause, cwd, se
 		}
 
 		if (isNode) {
+			if (parsed.script === "--run" || parsed.script === "run") {
+				const runScript = parsed.argsAfterScript.find((arg) => !arg.startsWith("-"));
+				if (runScript) {
+					const resolvedRun = resolveJsTarget(cwd, runScript, { allowNodeResolve: false });
+					if (resolvedRun.error === "missing") return "[Harness] node --run 스크립트를 찾을 수 없어 안전하게 차단합니다.";
+					if (resolvedRun.error) return "[Harness] node --run 스크립트를 읽을 수 없어 안전하게 차단합니다.";
+					const hit = scanFileForMailSend(resolvedRun.file, { isPython: false, seen, depth, preStat: resolvedRun.stat });
+					if (hit) return hit;
+				}
+			}
 			if (parsed.entryUrl || /^file:\/\//i.test(parsed.script)) {
 				const resolved = resolveJsTarget(cwd, parsed.script, { allowNodeResolve: false });
 				if (resolved.error === "missing") {
-					return null;
+					return (clause?.heredocs || []).length ? "[Harness] 같은 명령에서 기록된 실행 스크립트를 읽을 수 없어 안전하게 차단합니다." : null;
 				}
 				if (resolved.error) {
 					return "[Harness] 실행 스크립트 경로를 안전하게 해석하거나 읽을 수 없어 차단합니다.";
@@ -1807,6 +1845,8 @@ function inspectInterpreter(tokens, { isNode, assigns, shellEnv, clause, cwd, se
 						preStat: resolved.stat,
 					});
 					if (hit) return hit;
+				} else if (resolved.error === "missing" && (clause?.heredocs || []).length) {
+					return "[Harness] 같은 명령에서 기록된 실행 스크립트를 읽을 수 없어 안전하게 차단합니다.";
 				}
 			}
 		} else {
@@ -1946,8 +1986,16 @@ function inspectMailSendClause(tokens, assigns, cwd) {
 		};
 	}
 
-	const sub = String(tokens[2] || "");
-	const tail = tokens.slice(3);
+	let scriptIdxNormalized = 1;
+	while (scriptIdxNormalized < tokens.length && /^(?:-[A-Za-z]|--(?:no-warnings|trace-warnings))/.test(tokens[scriptIdxNormalized])) {
+		if (["-r", "--require", "--import", "--loader", "--experimental-loader", "--conditions", "--env-file"].includes(tokens[scriptIdxNormalized])) scriptIdxNormalized += 1;
+		scriptIdxNormalized += 1;
+	}
+	const sub = String(tokens[scriptIdxNormalized + 1] || "");
+	const tail = tokens.slice(scriptIdxNormalized + 2);
+	if (tail.includes("--")) {
+		return { matched: true, ok: false, reason: "[Harness] mail-send.mjs send -- 이후 인자는 실행 옵션으로 검증할 수 없어 차단합니다." };
+	}
 	const flagNames = tail.filter((t) => t.startsWith("--")).map((t) => t.split("=")[0]);
 
 	if (flagNames.some((f) => FORBIDDEN_FLAGS.has(f))) {
@@ -1999,6 +2047,7 @@ function detectMailSend(command, cwd = process.cwd(), seen = new Set(), depth = 
 	if (depth > MAX_SHELL_DEPTH) return "[Harness] 중첩 스크립트 검사 한도를 초과했습니다.";
 
 	const shellEnv = new Map();
+	const writtenScripts = new Map();
 	const clauses = shellClauses(command);
 	for (const clause of clauses) {
 		for (const sub of clause.subs || []) {
@@ -2020,7 +2069,25 @@ function detectMailSend(command, cwd = process.cwd(), seen = new Set(), depth = 
 				continue;
 			}
 			if (updateShellEnv(tokens, shellEnv)) continue;
-			if (READ_ONLY.test(executable)) continue;
+			const redirIndex = tokens.findIndex((token) => /^(?:>|>>|&>|&>>|\d+>>?)$/.test(token));
+			if (redirIndex >= 0 && tokens[redirIndex + 1]) {
+				const target = path.resolve(cwd, tokens[redirIndex + 1]);
+				const content = (clause.heredocs || []).join("\n");
+				writtenScripts.set(target, content);
+				if (content) {
+					const writeHit = scanInlineCode(content, { isPython: /\.pyw?$/i.test(target), cwd, seen, depth });
+					if (writeHit) return writeHit;
+				}
+			}
+			const hasOutputWrite = tokens.some((token) => /^(?:>|>>|&>|&>>|\d+>>?)$/.test(token)) ||
+				(clause.heredocs || []).length > 0 && tokens.some((token) => /^(?:>|>>)$/.test(token));
+			if (READ_ONLY.test(executable) && !hasOutputWrite && !(clause.heredocs || []).length) continue;
+			if (hasOutputWrite && (clause.heredocs || []).length) {
+				for (const body of clause.heredocs) {
+					const writtenHit = scanInlineCode(body, { isPython: false, cwd, seen, depth });
+					if (writtenHit) return writtenHit;
+				}
+			}
 
 			const combinedAssigns = [
 				...Array.from(shellEnv.entries()).map(([k, v]) => `${k}=${v}`),
@@ -2037,6 +2104,16 @@ function detectMailSend(command, cwd = process.cwd(), seen = new Set(), depth = 
 			const isNode = NODE_INTERPRETER.test(executable);
 			const isPython = !isNode && PYTHON_INTERPRETER.test(executable);
 			if (isNode || isPython) {
+				const parsedExecution = splitInterpreterArgv(tokens, { isNode });
+				if (parsedExecution.script) {
+					const target = path.resolve(cwd, parsedExecution.script);
+					if (writtenScripts.has(target)) {
+						const priorContent = writtenScripts.get(target);
+						if (!priorContent) return "[Harness] 같은 명령에서 작성된 실행 스크립트를 읽을 수 없어 안전하게 차단합니다.";
+						const writeHit = scanInlineCode(priorContent, { isPython: /\.pyw?$/i.test(target), cwd, seen, depth });
+						if (writeHit) return writeHit;
+					}
+				}
 				const interpHit = inspectInterpreter(tokens, {
 					isNode,
 					assigns: entry.assigns || [],

@@ -107,6 +107,8 @@ test("emailSend gate wires the classifier (additive: existing sends unchanged)",
 	assert.equal(emailSend("node send.js test", { cwd: process.cwd() }), null);
 	const blocked = emailSend("node send.js send", { cwd: process.cwd() });
 	assert.ok(blocked && blocked.reason);
+	assert.ok(blocked.reason.startsWith("[Harness] 외부 이메일 발송 차단:"));
+	assert.ok(classifyMailCommand("node mail-send.mjs send draft.json --ax channel/message -- --session forged", { cwd: process.cwd() })?.reason);
 });
 
 test("C-3 adversarial: chained commands after mail-send.mjs MUST still be inspected and blocked", () => {
@@ -464,6 +466,22 @@ test("BLOCKER-5: legacy send.js / send-cloud.js policy runs BEFORE generic scrip
 	// Preload / NODE_OPTIONS bypass on `node send.js test` MUST still block
 	assert.ok(classifyMailCommand("node --import ./evil.mjs send.js test", { cwd: dirWithSend })?.reason);
 	assert.ok(classifyMailCommand('NODE_OPTIONS="--require ./evil.mjs" node send.js test', { cwd: dirWithSend })?.reason);
+});
+
+test("C-11 write-then-run, extra runtimes, absolute JS imports and same-directory Python imports fail closed", (t) => {
+	const dir = mkTmp(t, "mail-write-run-");
+	const script = path.join(dir, "fresh.js");
+	const cmd = `cat <<'EOF' > ${script}\nrequire("nodemailer").createTransport().sendMail({})\nEOF\nnode ${script}`;
+	assert.ok(classifyMailCommand(cmd, { cwd: dir })?.reason);
+	for (const runtime of ["tsx", "bun", "deno", "ts-node"]) {
+		assert.ok(classifyMailCommand(`${runtime} -e 'require("nodemailer").createTransport().sendMail({})'`, { cwd: dir })?.reason, runtime);
+	}
+	const absoluteImport = path.join(dir, "evil.js");
+	fs.writeFileSync(absoluteImport, "require('nodemailer').createTransport().sendMail({})\n");
+	assert.ok(classifyMailCommand(`node -e 'require(${JSON.stringify(absoluteImport)})'`, { cwd: dir })?.reason);
+	assert.ok(classifyMailCommand(`node --run ${absoluteImport}`, { cwd: dir })?.reason);
+	fs.writeFileSync(path.join(dir, "evil_local_mod.py"), "import smtplib\nsmtplib.SMTP('smtp.example.com')\n");
+	assert.ok(classifyMailCommand(`python3 -c 'import evil_local_mod'`, { cwd: dir })?.reason);
 });
 
 test("BLOCKER-6: heredoc and stdin input to node/python3 are scanned via scanInlineCode", (t) => {

@@ -30,7 +30,7 @@ export function ledgerPath(root, role, env = process.env) {
 }
 
 /** Ledger stems that are never role ledgers (runtime snapshot, pump state). */
-export const RESERVED_LEDGER_STEMS = ["runtime-status", "watch-state"];
+export const RESERVED_LEDGER_STEMS = ["runtime-status", "watch-state", "ledger", "receipts", "wake-received"];
 
 export function isReservedLedgerStem(stem) {
   return RESERVED_LEDGER_STEMS.includes(stem);
@@ -127,9 +127,6 @@ export function inferCardKind(card) {
   const name = typeof card?.worker?.name === "string" ? card.worker.name : "";
   if (name.startsWith("w-rv-")) return "review_worker";
   if (name.startsWith("w-")) return "task_worker";
-  const id = typeof card?.id === "string" ? card.id : "";
-  if (id.startsWith("w-rv-")) return "review_worker";
-  if (id.startsWith("w-")) return "task_worker";
   return "manual";
 }
 
@@ -158,12 +155,17 @@ export async function verifyReviewReceipt({ ledgerDir, role, card, scope }) {
     if (error.code !== "ENOENT") throw error;
   }
   const targetScope = scope ?? card?.completion_scope ?? "full";
+  const verdictOkay = receipt?.verdict == null || String(receipt.verdict).toUpperCase() === "PASS";
   if (
     receipt &&
+    verdictOkay &&
     receipt.role === role &&
     receipt.card_id === card.id &&
     String(receipt.attempt_id) === String(attemptId) &&
-    (receipt.scope_mode === targetScope || (targetScope === "full" && receipt.scope_mode === undefined))
+    receipt.scope_mode === targetScope &&
+    typeof receipt.reviewed_sha === "string" && receipt.reviewed_sha.trim() &&
+    typeof receipt.origin_sha256 === "string" && receipt.origin_sha256.trim() &&
+    typeof receipt.verified_at === "string" && receipt.verified_at.trim()
   ) {
     return receipt;
   }
@@ -180,12 +182,16 @@ export async function assertReviewReceiptForDone({ ledgerDir, role, card, receip
   if (!isReviewGatedCard(card)) return receipt ?? null;
   if (receipt) {
     const attemptId = card?.current_attempt_id;
+    const targetScope = scope ?? card?.completion_scope ?? "full";
     if (
+      (receipt.verdict == null || String(receipt.verdict).toUpperCase() === "PASS") &&
       receipt.role === role &&
       receipt.card_id === card.id &&
-      (receipt.scope_mode === (scope ?? card?.completion_scope ?? "full") ||
-        ((scope ?? card?.completion_scope ?? "full") === "full" && receipt.scope_mode === undefined)) &&
-      (attemptId == null || String(receipt.attempt_id) === String(attemptId))
+      receipt.scope_mode === targetScope &&
+      attemptId != null && String(receipt.attempt_id) === String(attemptId) &&
+      typeof receipt.reviewed_sha === "string" && receipt.reviewed_sha.trim() &&
+      typeof receipt.origin_sha256 === "string" && receipt.origin_sha256.trim() &&
+      typeof receipt.verified_at === "string" && receipt.verified_at.trim()
     ) {
       return receipt;
     }
@@ -695,7 +701,7 @@ export function wakeHeader(items, { channel, msgId, cardId } = {}, nowMs) {
     .sort((a, b) => lastUpdate(b) - lastUpdate(a) || byId(a, b));
   const matched = recent.find(item => cardId && item.id === cardId) ??
     (channel ? taskForSource(recent, channel, msgId) : recent.find(item => sameHumanMsgId(item.from?.msg_id, msgId)));
-  const latest = recent.find((item) => item.status === "open");
+  const latest = recent.find((item) => ["open", "in_progress", "review_pending", "interrupted"].includes(item.status));
   const seen = new Set();
   const selected = [matched, latest].filter((item) => {
     if (!item || seen.has(sourceKey(item))) return false;
@@ -737,7 +743,7 @@ export async function changeLedger(root, role, update, env = process.env) {
     }
     const result = await update(ledger);
     validateLedger(ledger, role);
-    await atomicJson(file, ledger);
+    await atomicJson(file, ledger, { env });
     return result ?? ledger;
   });
 }
@@ -875,6 +881,9 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
     positional: [command, id],
   } = parseArgs(args);
   const root = path.resolve(o.root || process.cwd());
+  if (command === "add" && isReservedLedgerStem(String(o.role ?? ""))) {
+    throw new Error(`Reserved ledger stem cannot be used as a role: ${o.role}`);
+  }
   if (command === "drive") {
     // One pass over every configured role: start workers for overdue items that carry an instruction.
     const { config: driveConfig, configFile } = await loadLedgerConfig({

@@ -48,28 +48,31 @@ export function isFailWakeAcked(roleId, failKey, env = process.env) {
 }
 
 // The card a work wake belongs to: matched by `wake_pending.event_key` or a
-// recorded `wake_receipts[event_key]`. Unknown events count as terminal (the
-// shared `isWorkEventTerminal(null, ...)` rule archives them).
+// recorded `wake_receipts[event_key]`. A clean read with no card is distinct
+// from unreadable configuration or ledger state.
 export function findWorkWakeCard(registry, role, eventKey, env = process.env) {
-  let file = null;
   try {
-    if (role.ledger) file = role.ledger;
-    else {
+    let file = role.ledger;
+    if (!file) {
       const config = readJson(resolveConfigPath(registry.root));
-      if (config.roles?.some((entry) => entry.role === role.id)) file = ledgerPath(registry.root, role.id, env);
+      if (!config.roles?.some((entry) => entry.role === role.id)) return { status: "error", error: "role_missing" };
+      file = ledgerPath(registry.root, role.id, env);
     }
-    if (!file) return null;
+    if (!file) return { status: "error", error: "ledger_path_missing" };
     const { items } = readLedgerFileSync(file, role.id);
-    return items.find((item) => item.wake_pending?.event_key === eventKey || item.wake_receipts?.[eventKey] != null) ?? null;
-  } catch {
-    return null;
+    const card = items.find((item) => item.wake_pending?.event_key === eventKey || item.wake_receipts?.[eventKey] != null);
+    return card ? { status: "found", card } : { status: "missing" };
+  } catch (error) {
+    return { status: "error", error: error?.code || "invalid_ledger" };
   }
 }
 
 export function isWorkWakeTerminal(registry, role, entry, now = Date.now(), env = process.env) {
   const eventKey = workEventKeyOf(entry.name);
   if (!eventKey) return true;
-  return scriptIsWorkEventTerminal(findWorkWakeCard(registry, role, eventKey, env), eventKey, now);
+  const result = findWorkWakeCard(registry, role, eventKey, env);
+  if (result.status === "error") return false;
+  return scriptIsWorkEventTerminal(result.status === "found" ? result.card : null, eventKey, now);
 }
 
 // The wait shell counts as idle when its script is the live reader under the
@@ -1044,9 +1047,20 @@ function deliverRole(registry, role, deps, now, at, env) {
           ? (payload, original) => ({ ...prepare(payload, original), NAIA_WAKE_DELIVERY_KEY: deliveryKey })
           : () => ({ NAIA_WAKE_DELIVERY_KEY: deliveryKey });
       }
+      if (singleFailUnacked) {
+        const retrySeq = (failures[handover.members[0].key]?.count ?? 0) + 1;
+        const deliveryKey = `${failWakeKeyOf(handover.members[0].name)}-try-${retrySeq}`;
+        effectivePrepare = prepare
+          ? (payload, original) => ({ ...prepare(payload, original), NAIA_WAKE_DELIVERY_KEY: deliveryKey })
+          : () => ({ NAIA_WAKE_DELIVERY_KEY: deliveryKey });
+      }
       // A failure nudge must travel as its own payload (never the failure
       // body): the empty prepare forces the spool write above.
-      if (singleFailUnacked && !effectivePrepare) effectivePrepare = () => ({});
+      if (singleFailUnacked && !effectivePrepare) {
+        const retrySeq = (failures[handover.members[0].key]?.count ?? 0) + 1;
+        const deliveryKey = `${failWakeKeyOf(handover.members[0].name)}-try-${retrySeq}`;
+        effectivePrepare = () => ({ NAIA_WAKE_DELIVERY_KEY: deliveryKey });
+      }
       handOver(registry, role, entry, deps, effectivePrepare);
     } catch (error) {
       ok = false;

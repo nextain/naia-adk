@@ -487,8 +487,25 @@ test('role-wake terminal lookup uses NAIA_WORK_LEDGER_DIR outside the workspace'
   f.doc.roles[role].ledger=undefined;f.write();
   writeWorkLedger(path.join(external,`${role}.json`),role,[ledgerRow(cardId,{wake_receipts:{[eventKey]:{event_key:eventKey}}})]);
   const registry=f.load(),entry={name,file,key:name};
-  assert.equal(findWorkWakeCard(registry,registry.roles[0],eventKey,{NAIA_WORK_LEDGER_DIR:external}).id,cardId);
+  const found=findWorkWakeCard(registry,registry.roles[0],eventKey,{NAIA_WORK_LEDGER_DIR:external});
+  assert.equal(found.status,'found');assert.equal(found.card.id,cardId);
   assert.equal(isWorkWakeTerminal(registry,registry.roles[0],entry,NOW,{NAIA_WORK_LEDGER_DIR:external}),true);
+});
+
+test('role-wake distinguishes a clean missing card from unreadable config or ledger',t=>{
+  const f=setup(t),role=f.load().roles[0],entry={name:'20261214000000000-work-625cd9eb6ae09e31-route-role-a.md'};
+  const config=path.join(f.root,'config/work-ledger.json');fs.mkdirSync(path.dirname(config),{recursive:true});
+  fs.writeFileSync(config,JSON.stringify({roles:[{role:'role-a'}]}));
+  writeWorkLedger(ledgerPath(f.root,'role-a'), 'role-a', []);
+  assert.deepEqual(findWorkWakeCard(f.load(),role,'work-625cd9eb6ae09e31'),{status:'missing'});
+  assert.equal(isWorkWakeTerminal(f.load(),role,entry,NOW),true);
+  fs.writeFileSync(config,'{');
+  assert.equal(findWorkWakeCard(f.load(),role,'work-625cd9eb6ae09e31').status,'error');
+  assert.equal(isWorkWakeTerminal(f.load(),role,entry,NOW),false);
+  fs.writeFileSync(config,JSON.stringify({roles:[{role:'role-a'}]}));
+  fs.writeFileSync(ledgerPath(f.root,'role-a'),'not-json');
+  assert.equal(findWorkWakeCard(f.load(),role,'work-625cd9eb6ae09e31').status,'error');
+  assert.equal(isWorkWakeTerminal(f.load(),role,entry,NOW),false);
 });
 
 test('open-card watch enumerates ledgers from NAIA_WORK_LEDGER_DIR',t=>{

@@ -188,8 +188,13 @@ async function checkDynamicLease(role,profile,result) {
   try{
     const sessionsRoot=profile.registration.sessions_root;
     if(typeof sessionsRoot!=='string'||!path.isAbsolute(sessionsRoot))return {code:75,reason:'registration_resolver_mismatch'};
-    const [rootReal,nativeReal]=await Promise.all([fs.realpath(sessionsRoot),fs.realpath(lease.native.path)]);
-    if(nativeReal!==rootReal&&!nativeReal.startsWith(rootReal+path.sep))return {code:75,reason:'registration_resolver_mismatch'};
+    const lexicalRoot=path.resolve(sessionsRoot);
+    const lexicalNative=path.resolve(lease.native.path);
+    if(lexicalNative!==lexicalRoot&&!lexicalNative.startsWith(lexicalRoot+path.sep))return {code:75,reason:'registration_resolver_mismatch'};
+    if(lease.uid===process.getuid()) {
+      const [rootReal,nativeReal]=await Promise.all([fs.realpath(sessionsRoot),fs.realpath(lease.native.path)]);
+      if(nativeReal!==rootReal&&!nativeReal.startsWith(rootReal+path.sep))return {code:75,reason:'registration_resolver_mismatch'};
+    }
   }catch{return {code:75,reason:'registration_resolver_mismatch'};}
   return result;
 }

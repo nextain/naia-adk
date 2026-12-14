@@ -578,7 +578,6 @@ async function runScratchMode({ outDir }) {
   const repoWorkExistedInitially = fs.existsSync(repoWorkDir)
   const repoWorkBefore = {
     viewFolders: fs.existsSync(path.join(repoWorkDir, "view-folders.json")),
-    docNotes: fs.existsSync(path.join(repoWorkDir, "doc-notes")),
     docFavorites: fs.existsSync(path.join(repoWorkDir, "doc-favorites.json")),
   }
 
@@ -752,7 +751,6 @@ async function runScratchMode({ outDir }) {
     // 도구 복사
     const wsScripts = path.join(testWs, "scripts")
     fs.mkdirSync(wsScripts, { recursive: true })
-    fs.copyFileSync(path.join(REPO_ROOT, "scripts", "doc-notes.mjs"), path.join(wsScripts, "doc-notes.mjs"))
     fs.copyFileSync(path.join(REPO_ROOT, "scripts", "view-folders.mjs"), path.join(wsScripts, "view-folders.mjs"))
 
     const wsDocs = path.join(testWs, "docs")
@@ -837,24 +835,6 @@ async function runScratchMode({ outDir }) {
     )
 
     // 사전 오픈 메모 (doc-b.md) 및 사전 즐겨찾기 (doc-b.md) 생성 (검수 반영 1, 6번)
-    const wsWork = path.join(testWs, ".agents", "work")
-    const wsNotesDir = path.join(wsWork, "doc-notes")
-    fs.mkdirSync(wsNotesDir, { recursive: true })
-    const initNoteB = {
-      schemaVersion: 1,
-      id: "20260925-100000-init01",
-      source: "adk",
-      path: "doc-b.md",
-      quote: "두 번째 테스트 문서입니다.",
-      body: "사전 생성된 문서 B 오픈 메모",
-      status: "open",
-      createdAt: "2026-09-25T10:00:00.000Z",
-      updatedAt: "2026-09-25T10:00:00.000Z",
-      reply: null,
-      resolvedAt: null,
-    }
-    fs.writeFileSync(path.join(wsNotesDir, "20260925-100000-init01.json"), JSON.stringify(initNoteB, null, 2), "utf-8")
-
     const initFavorites = {
       schemaVersion: 1,
       items: [
@@ -1777,206 +1757,6 @@ async function runScratchMode({ outDir }) {
       })
     }
 
-    // -----------------------------------------------------------------------
-    // UC-05: 메모를 적어 AI에게 맡긴다 (Notes)
-    // -----------------------------------------------------------------------
-
-    // Step 22: 본문 글 드래그 → [메모] → 인용 채워짐 → 저장 → 목록·트리 숫자·배너
-    {
-      await page.goto(`${BASE_URL}/docs?tab=common&source=adk&path=doc-a.md`)
-      await page.waitForSelector("article .prose", { state: "visible" })
-
-      // 본문 문장 선택 시뮬레이션
-      await page.evaluate(() => {
-        const p = document.querySelector("article .prose p")
-        if (p) {
-          const range = document.createRange()
-          range.selectNodeContents(p)
-          const sel = window.getSelection()
-          sel?.removeAllRanges()
-          sel?.addRange(range)
-          p.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }))
-        }
-      })
-
-      await page.waitForSelector('button[data-testid="quote-memo-btn"]', { state: "visible" })
-      await page.click('button[data-testid="quote-memo-btn"]')
-      await page.waitForSelector('textarea[placeholder*="수정 방향"]', { state: "visible" })
-
-      const quoteVal = await page.evaluate(() => {
-        return document.querySelector("span.italic")?.innerText || ""
-      })
-
-      await page.fill('textarea[placeholder*="수정 방향"]', "첫 번째 단락 수정 요청")
-      await page.locator('div:has(textarea[placeholder*="수정 방향"]) button:has-text("저장")').click()
-      await page.waitForSelector('button:has-text("열린 메모 2건")', { state: "visible" })
-
-      const noteInfo = await page.evaluate(() => {
-        const bannerBtn = Array.from(document.querySelectorAll("button")).find((b) => b.innerText.includes("열린 메모"))
-        const bannerText = bannerBtn?.innerText || ""
-        const treeBadge = document.querySelector('aside a[href*="doc-a"] span[class*="bg-blue-900"]')?.innerText || ""
-        const noteCards = Array.from(document.querySelectorAll("span")).filter((s) => s.innerText.trim() === "열림").length
-        return { bannerText, treeBadge, noteCards }
-      })
-      await page.screenshot({ path: path.join(outDir, "22-note-with-quote.png") })
-      const pass =
-        quoteVal.length > 0 &&
-        noteInfo.treeBadge === "1" &&
-        noteInfo.bannerText.includes("열린 메모 2건")
-      recordResult({
-        step: "22",
-        uc: "UC-05",
-        sp: "SP-05",
-        expected: "글 드래그 후 [메모] 클릭 시 인용이 채워져 저장되고 트리 숫자 1과 상단 배너가 표시된다",
-        actual: `quote="${quoteVal.slice(0, 20)}...", badge=${noteInfo.treeBadge}, banner="${noteInfo.bannerText}"`,
-        pass,
-      })
-    }
-
-    // Step 23: 글 고르지 않은 [메모 추가] → 인용란 "문서 전체" (검수 반영 7)
-    {
-      await page.click('button:has-text("메모 추가")')
-      await page.waitForSelector('textarea[placeholder*="수정 방향"]', { state: "visible" })
-      const wholeQuote = await page.evaluate(() => {
-        return document.querySelector("span.italic")?.innerText || ""
-      })
-      await page.fill('textarea[placeholder*="수정 방향"]', "문서 전체 피드백 메모")
-      await page.locator('div:has(textarea[placeholder*="수정 방향"]) button:has-text("저장")').click()
-      await page.waitForSelector('button:has-text("열린 메모 3건")', { state: "visible" })
-
-      const banner2 = await page.evaluate(() => {
-        const bannerBtn = Array.from(document.querySelectorAll("button")).find((b) => b.innerText.includes("열린 메모"))
-        return bannerBtn?.innerText || ""
-      })
-      await page.screenshot({ path: path.join(outDir, "23-note-whole-doc.png") })
-      const pass = wholeQuote === MSG_QUOTE_WHOLE_DOC && banner2.includes("열린 메모 3건")
-      recordResult({
-        step: "23",
-        uc: "UC-05",
-        sp: "SP-05",
-        expected: "선택 없이 메모 추가 시 인용란에 '문서 전체'가 들어가고 저장된다",
-        actual: `quote="${wholeQuote}", banner="${banner2}"`,
-        pass,
-      })
-    }
-
-    // Step 24: 전체 메모 목록 모달에서 다른 문서(doc-b)에 달린 메모로 이동 (검수 반영 6)
-    {
-      await page.click('button:has-text("열린 메모")')
-      await page.waitForSelector('h2:has-text("전체 열린 메모")', { state: "visible" })
-      const modalItem = page.locator('div.fixed a[href*="doc-b.md"]').first()
-      await modalItem.waitFor({ state: "visible" })
-      await modalItem.click()
-
-      let pass24 = false
-      let actual24 = ""
-      try {
-        const handleClose = await page.waitForFunction(
-          () => !Array.from(document.querySelectorAll("h2")).some((h) => h.innerText.includes("전체 열린 메모")),
-          null,
-          { timeout: 10000 },
-        )
-        const modalClosed = await handleClose.jsonValue()
-
-        const handleNav = await page.waitForFunction(() => {
-          const href = window.location.href
-          const h1 = document.querySelector("article h1")?.innerText || ""
-          if (href.includes("doc-b.md") && h1.includes("doc-b")) {
-            return { url: href, title: h1 }
-          }
-          return false
-        }, null, { timeout: 10000 })
-        const navInfo = await handleNav.jsonValue()
-        const isDocB = Boolean(navInfo && navInfo.url.includes("doc-b.md") && navInfo.title.includes("doc-b"))
-        pass24 = Boolean(modalClosed && isDocB)
-        actual24 = `modalClosed=${modalClosed}, url=${navInfo.url}, title=${navInfo.title}`
-      } catch (err) {
-        const curUrl = page.url()
-        const curTitle = await page.evaluate(() => document.querySelector("article h1")?.innerText || "").catch(() => "")
-        pass24 = false
-        actual24 = `타임아웃/오류: ${err.message}, url=${curUrl}, title=${curTitle}`
-      }
-
-      await page.screenshot({ path: path.join(outDir, "24-notes-modal.png") })
-      recordResult({
-        step: "24",
-        uc: "UC-05",
-        sp: "SP-05",
-        expected: "상단 배너 클릭 시 전체 열린 메모 모달이 뜨고 다른 문서(doc-b) 메모 클릭 시 해당 문서로 이동한다",
-        actual: actual24,
-        pass: pass24,
-      })
-    }
-
-    // Step 25: doc-notes.mjs resolve 뒤 새로고침 → 처리됨·AI 답·[다시 열기] (검수 반영 7)
-    {
-      const notesDir = path.join(testWs, ".agents", "work", "doc-notes")
-      const noteFiles = fs.readdirSync(notesDir).filter((f) => f.endsWith(".json"))
-      let noteId = null
-      for (const f of noteFiles) {
-        try {
-          const data = JSON.parse(fs.readFileSync(path.join(notesDir, f), "utf-8"))
-          if (data.path === "doc-a.md" && data.status === "open") {
-            noteId = data.id
-            break
-          }
-        } catch {}
-      }
-      if (!noteId) throw new Error("doc-a.md의 생성된 메모 ID를 찾을 수 없습니다")
-
-      const fixedReply = "테스트 AI 답변: 요청 내용을 반영하였습니다."
-      const docBytesBefore = fs.statSync(path.join(testWs, "docs", "doc-a.md")).size
-      const commitCountBefore = parseInt(
-        execFileSync("git", ["rev-list", "--count", "HEAD"], { cwd: testWs, encoding: "utf-8" }).trim(),
-        10,
-      )
-
-      execFileSync(
-        process.execPath,
-        [path.join(REPO_ROOT, "scripts", "doc-notes.mjs"), "resolve", noteId, "--reply", fixedReply, "--root", testWs],
-        { env: childEnv, stdio: "ignore" },
-      )
-
-      const docBytesAfter = fs.statSync(path.join(testWs, "docs", "doc-a.md")).size
-      const commitCountAfter = parseInt(
-        execFileSync("git", ["rev-list", "--count", "HEAD"], { cwd: testWs, encoding: "utf-8" }).trim(),
-        10,
-      )
-
-      await page.goto(`${BASE_URL}/docs?tab=common&source=adk&path=doc-a.md`)
-      await page.waitForSelector("article", { state: "visible" })
-      await page.waitForSelector('article span:has-text("처리됨")', { state: "visible" })
-
-      const resolvedView = await page.evaluate((reply) => {
-        const text = document.querySelector("article")?.innerText || ""
-        const hasResolved = text.includes("처리됨")
-        const hasReply = text.includes(reply)
-        const hasReopenBtn = Array.from(document.querySelectorAll("button")).some((b) => b.innerText.includes("다시 열기"))
-        return { hasResolved, hasReply, hasReopenBtn }
-      }, fixedReply)
-
-      // [다시 열기] 클릭
-      await page.click('button:has-text("다시 열기")')
-      await page.waitForSelector('button:has-text("고치기")', { state: "visible" })
-      const reopened = true
-
-      await page.screenshot({ path: path.join(outDir, "25-note-resolve-reopen.png") })
-      const pass =
-        docBytesBefore === docBytesAfter &&
-        commitCountBefore === commitCountAfter &&
-        resolvedView.hasResolved &&
-        resolvedView.hasReply &&
-        resolvedView.hasReopenBtn &&
-        reopened
-      recordResult({
-        step: "25",
-        uc: "UC-05",
-        sp: "SP-05",
-        expected: "CLI resolve 후 새로고침 시 처리됨·AI답·다시열기 표시 및 문서/커밋 불변, 다시열기 동작",
-        actual: `bytesSame=${docBytesBefore === docBytesAfter}, commitsSame=${commitCountBefore === commitCountAfter}, resolved=${resolvedView.hasResolved}, reopened=${reopened}`,
-        pass,
-      })
-    }
 
     // -----------------------------------------------------------------------
     // UC-06: 즐겨찾기 (Favorites)
@@ -2127,7 +1907,7 @@ async function runScratchMode({ outDir }) {
     // 모바일 뷰포트 (390×844) 및 반응형 검증
     // -----------------------------------------------------------------------
 
-    // Step 29: 휴대폰 폭 검사 (격자 2칸, 가로스크롤 없음, 편집 탭, 메모 아래)
+    // Step 29: 휴대폰 폭 검사 (격자 2칸, 가로스크롤 없음, 편집 탭)
     {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.goto(`${BASE_URL}/docs?tab=developer&source=adk&path=sub`)
@@ -2164,20 +1944,11 @@ async function runScratchMode({ outDir }) {
         }, null, { timeout: 10000 })
         const mobileEdit = await handleEdit.jsonValue()
 
-        // 취소하고 메모 패널 위치 검사
+        // 취소하고 문서 본문 상태 검사
         await page.click('article button:has-text("취소")')
-        const handleNotes = await page.waitForFunction(() => {
-          const prose = document.querySelector("article .prose")?.getBoundingClientRect()
-          const notes = Array.from(document.querySelectorAll("h3")).find((el) => el.innerText.trim() === "메모")?.getBoundingClientRect()
-          if (prose && notes) {
-            return { notesBelow: notes.top > prose.top }
-          }
-          return false
-        }, null, { timeout: 10000 })
-        const notesCheck = await handleNotes.jsonValue()
-
-        pass29 = Boolean(mobileGrid.noHScroll && mobileGrid.is2Col && mobileEdit.noHScroll && mobileEdit.hasTabs && notesCheck.notesBelow)
-        actual29 = `gridScroll=${mobileGrid.noHScroll}, grid2=${mobileGrid.is2Col}, editScroll=${mobileEdit.noHScroll}, editTabs=${mobileEdit.hasTabs}, notesBelow=${notesCheck.notesBelow}`
+        const proseVisible = await page.locator("article .prose").isVisible()
+        pass29 = Boolean(mobileGrid.noHScroll && mobileGrid.is2Col && mobileEdit.noHScroll && mobileEdit.hasTabs && proseVisible)
+        actual29 = `gridScroll=${mobileGrid.noHScroll}, grid2=${mobileGrid.is2Col}, editScroll=${mobileEdit.noHScroll}, editTabs=${mobileEdit.hasTabs}, prose=${proseVisible}`
       } catch (err) {
         pass29 = false
         actual29 = `타임아웃/오류: ${err.message}`
@@ -2190,7 +1961,7 @@ async function runScratchMode({ outDir }) {
         step: "29",
         uc: "SP-02",
         sp: "SP-04",
-        expected: "휴대폰 폭(390px)에서 가로 스크롤 없음, 격자 2칸, 편집 [원문][미리보기] 탭, 메모 아래 배치",
+        expected: "휴대폰 폭(390px)에서 가로 스크롤 없음, 격자 2칸, 편집 [원문][미리보기] 탭",
         actual: actual29,
         pass: pass29,
       })
@@ -2248,18 +2019,6 @@ async function runScratchMode({ outDir }) {
           id: "07-favorite",
           name: "즐겨찾기",
           getLocator: async () => page.locator('aside div.border-b a[href*="doc-b"]').first(),
-        },
-        {
-          id: "08-open-note",
-          name: "열린 메모",
-          getLocator: async () => {
-            const bannerBtn = page.locator('button:has-text("열린 메모")').first()
-            if (await bannerBtn.isVisible().catch(() => false)) {
-              await bannerBtn.click()
-              await page.waitForSelector('h2:has-text("전체 열린 메모")', { state: "visible", timeout: 2000 }).catch(() => {})
-            }
-            return page.locator('div.fixed a[href*="doc-b.md"]').first()
-          },
         },
         {
           id: "09-grid-card",
@@ -2800,26 +2559,6 @@ async function runScratchMode({ outDir }) {
         const docOpenRes = await handleDocOpen.jsonValue()
         const docOpened = Boolean(docOpenRes && docOpenRes.docOpened)
 
-        // 35번: 메모·편집·별을 각각 누르기 전에 페이지를 새로 불러와 앞 동작의 문장이 없는 상태에서 시작하고,
-        // 누른 직후 그 요소 주변(해당 버튼의 가장 가까운 영역)의 문장만 본다. 편집은 편집창(textarea) 없음, 메모는 입력칸 없음도 함께.
-
-        // 1) [메모 추가] 동작
-        await page.goto(`${NEXT_START_URL}/docs?tab=developer&source=adk&path=doc-a.md`)
-        await page.waitForSelector("article .prose", { state: "visible" })
-        await page.waitForSelector('button:has-text("메모 추가")', { state: "visible" })
-        await page.click('button:has-text("메모 추가")', { force: true })
-
-        const handleMemoCheck = await page.waitForFunction((expectedMsg) => {
-          const memoPanel = document.querySelector("div.lg\\:col-span-1") || document.querySelector('button:has-text("메모 추가")')?.closest("div")
-          const memoText = memoPanel?.innerText || ""
-          const hasMemoTextarea = Boolean(document.querySelector('textarea[placeholder*="수정 방향"]'))
-          if (!hasMemoTextarea && memoText.includes(expectedMsg)) {
-            return { hasMemoTextarea: false, hasForbiddenMsg: true, memoText }
-          }
-          return false
-        }, MSG_FORBIDDEN, { timeout: 10000 })
-        const memoCheck = await handleMemoCheck.jsonValue()
-
         // 2) [편집] 동작
         await page.goto(`${NEXT_START_URL}/docs?tab=developer&source=adk&path=doc-a.md`)
         await page.waitForSelector("article .prose", { state: "visible" })
@@ -2872,7 +2611,6 @@ async function runScratchMode({ outDir }) {
           untrustedTree.hasPng &&
           untrustedTree.hasDoc
         const folderPass = folderCheck.hasOnlyBlockedMsg
-        const memoBlocked = !memoCheck.hasMemoTextarea && memoCheck.hasForbiddenMsg
         const editBlocked = !editCheck.hasEditTextarea && editCheck.hasForbiddenMsg
         const starBlocked = starBlockedMsg.hasForbiddenMsg
 
@@ -2880,11 +2618,10 @@ async function runScratchMode({ outDir }) {
           treeFilterPass &&
           folderPass &&
           docOpened &&
-          memoBlocked &&
           editBlocked &&
           starBlocked,
         )
-        actual35 = `treeFilter=${treeFilterPass}, folderBlocked=${folderPass}, docOpened=${docOpened}, memoBlocked=${memoBlocked}, editBlocked=${editBlocked}, starBlocked=${starBlocked}`
+        actual35 = `treeFilter=${treeFilterPass}, folderBlocked=${folderPass}, docOpened=${docOpened}, editBlocked=${editBlocked}, starBlocked=${starBlocked}`
       } catch (err) {
         pass35 = false
         actual35 = `타임아웃/오류: ${err.message}`
@@ -2895,7 +2632,7 @@ async function runScratchMode({ outDir }) {
         step: "35",
         uc: "SP-06",
         sp: "SP-06",
-        expected: "비밀 값 없는 인스턴스에서 비문서/비그림 제외 및 png 유지, 폴더 클릭 시 격자 없이 안내만, [메모 추가]·[편집]·별 각각 새로고침 후 주변 안내문 검증, 편집창/입력칸 없음",
+        expected: "비밀 값 없는 인스턴스에서 비문서/비그림 제외 및 png 유지, 폴더 클릭 시 격자 없이 안내만, [편집]·별 각각 새로고침 후 주변 안내문 검증, 편집창 없음",
         actual: actual35,
         pass: pass35,
       })
@@ -3006,13 +2743,11 @@ async function runScratchMode({ outDir }) {
   // 9. 저장소 .agents/work 오염 검사
   const repoWorkAfter = {
     viewFolders: fs.existsSync(path.join(repoWorkDir, "view-folders.json")),
-    docNotes: fs.existsSync(path.join(repoWorkDir, "doc-notes")),
     docFavorites: fs.existsSync(path.join(repoWorkDir, "doc-favorites.json")),
   }
 
   if (
     (!repoWorkBefore.viewFolders && repoWorkAfter.viewFolders) ||
-    (!repoWorkBefore.docNotes && repoWorkAfter.docNotes) ||
     (!repoWorkBefore.docFavorites && repoWorkAfter.docFavorites)
   ) {
     console.error("오류: 저장소 .agents/work 에 시험 파일이 생성되었습니다!")

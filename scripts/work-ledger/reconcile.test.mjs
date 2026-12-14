@@ -91,6 +91,17 @@ test('NAIA_WORK_LEDGER_DIR keeps add, ack, reconcile and reconcile --all on the 
   assert.equal((await readLedger(root,'dev',env)).items.some(card=>card.id==='external-card'),true);
 });
 
+test('reconcile expires an in_progress lease after its TTL', async (t) => {
+  const root = await makeTempLedger(t, "dev", [baseCard("lease-expiry", {
+    status: "in_progress",
+    worker: null,
+    lease: { holder_session: "session", acquired_at: OLD_ISO, heartbeat_at: OLD_ISO, ttl_sec: 60 },
+  })]);
+  const result = await reconcileRoleCards({ root, role: "dev", now: NOW });
+  assert.ok(result.changed.some((change) => change.reason === "lease-expired"));
+  assert.equal((await readLedger(root, "dev")).items[0].status, "interrupted");
+});
+
 test("R2: systemd-run --collect TOCTOU race settles as done when done_file appears during probe", async (t) => {
   const root = await makeTempLedger(t, "dev", [baseCard("toctou1")]);
   const resultDir = path.join(root, ".agents/work/runs/toctou1");

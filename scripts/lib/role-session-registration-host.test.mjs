@@ -125,7 +125,7 @@ test('dynamic mode validates the lease UUID, sessions-root isolation, cwd and ow
   const session={kind:'codex-jsonl',thread_id:lease.native.id,cwd:profile.session.cwd,native_path:native,pid:90,process_start:'700'};
   const run=leaseValue=>()=>JSON.stringify({code:0,session,lease:leaseValue??lease});
   profile.registration.resolve_command=['/trusted/owner-adapter','resolve-stdin'];
-  assert.equal((await resolveRoleRegistration('writer',profile,{run:run()})).code,0);
+  assert.equal((await resolveRoleRegistration('writer',profile,{run:run(),local:{realpath:async()=>{throw Object.assign(new Error('EACCES'),{code:'EACCES'});}}})).code,0);
   const outside=path.join(dir,'rollout-7-22222222-3333-4444-8555-666666666666.jsonl');
   await fs.writeFile(outside,'{}\n');
   assert.equal((await resolveRoleRegistration('writer',profile,{run:run({...lease,native:{...lease.native,path:outside}})})).reason,'registration_resolver_mismatch');
@@ -135,6 +135,20 @@ test('dynamic mode validates the lease UUID, sessions-root isolation, cwd and ow
   const tamperedSession={...session,native_path:outside};
   assert.deepEqual(await resolveRoleRegistration('writer',profile,{run:()=>JSON.stringify({code:0,session:tamperedSession,lease})}),
     {code:75,reason:'registration_resolver_mismatch'});
+});
+
+test('cross-UID dynamic resolver validates lexical confinement without caller realpath on private owner path',async t=>{
+  const {dir,profile}=await fixture(t);
+  const sessions=path.join(dir,'owner-private','sessions');
+  const native=path.join(sessions,'rollout-7-22222222-3333-4444-8555-666666666666.jsonl');
+  profile.registration.allow_new_thread=true;profile.registration.sessions_root=sessions;
+  profile.registration.uid=process.getuid()+1;profile.registration.resolve_command=['/trusted/owner-adapter','resolve-stdin'];
+  const lease={native:{id:'22222222-3333-4444-8555-666666666666',path:native,cwd:profile.session.cwd},uid:profile.registration.uid};
+  const session={kind:'codex-jsonl',thread_id:lease.native.id,cwd:profile.session.cwd,native_path:native,pid:90,process_start:'700'};
+  const result=await resolveRoleRegistration('writer',profile,{run:()=>JSON.stringify({code:0,session,lease}),local:{realpath:async()=>{throw Object.assign(new Error('EACCES'),{code:'EACCES'});}}});
+  assert.equal(result.code,0);
+  const traversal={...lease,native:{...lease.native,path:path.join(sessions,'..','outside.jsonl')}};
+  assert.equal((await resolveRoleRegistration('writer',profile,{run:()=>JSON.stringify({code:0,session:{...session,native_path:traversal.native.path},lease:traversal})})).reason,'registration_resolver_mismatch');
 });
 
 test('discoverNative finds dated YYYY/MM/DD Codex rollout files',async t=>{

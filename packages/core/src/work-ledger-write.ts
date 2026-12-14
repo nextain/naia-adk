@@ -40,9 +40,6 @@ export function inferWorkLedgerCardKind(card: {
   const name = typeof card.worker?.name === "string" ? card.worker.name : ""
   if (name.startsWith("w-rv-")) return "review_worker"
   if (name.startsWith("w-")) return "task_worker"
-  const id = typeof card.id === "string" ? card.id : ""
-  if (id.startsWith("w-rv-")) return "review_worker"
-  if (id.startsWith("w-")) return "task_worker"
   return "manual"
 }
 
@@ -52,10 +49,14 @@ export function requiresReviewVerdict(card: WorkLedgerWriteCard): boolean {
 }
 
 export interface ReviewReceipt {
+  verdict?: unknown
   role?: unknown
   card_id?: unknown
   attempt_id?: unknown
   scope_mode?: unknown
+  reviewed_sha?: unknown
+  origin_sha256?: unknown
+  verified_at?: unknown
 }
 
 /** Narrow `done` gate for `task_worker` cards with `require_review === true`. */
@@ -72,9 +73,19 @@ export function canCloseAsDone(
         message: `card ${card.id} is a require_review task_worker: a verified verdict receipt is required before done`,
       }
     }
+    const verdict = receipt.verdict
+    const hasAttempt = card.current_attempt_id != null
+    const role = (card as unknown as Record<string, unknown>).role
     if (
+      (verdict != null && String(verdict).toUpperCase() !== "PASS") ||
+      receipt.role === undefined || (role !== undefined && receipt.role !== role) ||
       receipt.card_id !== card.id ||
-      (card.current_attempt_id != null && receipt.attempt_id !== card.current_attempt_id)
+      (hasAttempt && String(receipt.attempt_id) !== String(card.current_attempt_id)) ||
+      (!hasAttempt && inferWorkLedgerCardKind(card) === "task_worker") ||
+      receipt.scope_mode !== (card.completion_scope ?? "full") ||
+      typeof receipt.reviewed_sha !== "string" || !receipt.reviewed_sha.trim() ||
+      typeof receipt.origin_sha256 !== "string" || !receipt.origin_sha256.trim() ||
+      typeof receipt.verified_at !== "string" || !receipt.verified_at.trim()
     ) {
       return {
         ok: false,
@@ -86,6 +97,7 @@ export function canCloseAsDone(
   }
   return { ok: true }
 }
+
 
 /** Status to move to when a `done` close is refused for a missing receipt. */
 export function refusedDoneFallbackStatus(): WorkLedgerStatus {

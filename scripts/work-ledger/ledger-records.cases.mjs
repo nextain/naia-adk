@@ -13,7 +13,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { main, readLedger, ledgerPath, changeLedger, wakeHeader, assertReviewReceiptForDone } from "./ledger.mjs";
+import { main, readLedger, ledgerPath, changeLedger, wakeHeader, assertReviewReceiptForDone, inferCardKind } from "./ledger.mjs";
 import { watch } from "./ledger-watch.mjs";
 import { startWorkerRun } from "./worker-run.mjs";
 import { dueWake } from "./due-timer.mjs";
@@ -31,15 +31,31 @@ test("wake header shows an empty ledger and puts a single open item on one line"
     "[내 장부 먼저]\n- waiting | waiting_human | waiting | 2026-11-08T10:00:00Z");
 });
 
-test("preloaded review receipts must match the card role and completion scope", async () => {
+test("legacy worker inference ignores card IDs and rejects bad or incomplete receipts", async () => {
+  assert.equal(inferCardKind({ id: "w-12345678", worker: null }), "manual");
+  assert.equal(inferCardKind({ id: "w-anything", worker: { name: "w-rv-review" } }), "review_worker");
+  assert.equal(inferCardKind({ id: "other", worker: { name: "w-task" } }), "task_worker");
   const root=await setup();
   const card={id:'w-task',worker:{name:'w-task'},current_attempt_id:'attempt-1'};
-  const base={role:'role-a',card_id:card.id,attempt_id:'attempt-1',scope_mode:'full'};
+  const base={role:'role-a',card_id:card.id,attempt_id:'attempt-1',scope_mode:'full',reviewed_sha:'abc',origin_sha256:'def',verified_at:'2026-12-14T00:00:00Z'};
   const ledgerDir=path.join(root,'receipts-root');
   await assertReviewReceiptForDone({ledgerDir,role:'role-a',card,receipt:base});
+  await assertReviewReceiptForDone({ledgerDir,role:'role-a',card,receipt:{...base,verdict:'PASS'}});
+  await assert.rejects(assertReviewReceiptForDone({ledgerDir,role:'role-a',card,receipt:{...base,verdict:'FAIL'}}),{code:'REVIEW_REQUIRED'});
+  await assert.rejects(assertReviewReceiptForDone({ledgerDir,role:'role-a',card,receipt:{...base,attempt_id:'attempt-2'}}),{code:'REVIEW_REQUIRED'});
+  await assert.rejects(assertReviewReceiptForDone({ledgerDir,role:'role-a',card,receipt:{...base,reviewed_sha:undefined}}),{code:'REVIEW_REQUIRED'});
   await assert.rejects(assertReviewReceiptForDone({ledgerDir,role:'role-a',card,receipt:{...base,role:'wrong'}}),{code:'REVIEW_REQUIRED'});
   await assert.rejects(assertReviewReceiptForDone({ledgerDir,role:'role-a',card,receipt:{...base,scope_mode:'partial'}}),{code:'REVIEW_REQUIRED'});
 });
+
+test("add and reconcile reject reserved ledger stems", async () => {
+  const root = await setup();
+  for (const reserved of ["runtime-status", "watch-state", "ledger", "receipts", "wake-received"]) {
+    await assert.rejects(main(["add", "--root", root, "--role", reserved, "--id", "x", "--title", "x"]), /Reserved ledger stem/);
+  }
+  await assert.rejects(main(["reconcile", "--root", root, "--role", "runtime-status"]), /Reserved ledger stem/);
+});
+
 
 test("wake header matches the channel and message, or a message ID on its own", () => {
   const sameId = { channel: "other", msg_id: "original" };

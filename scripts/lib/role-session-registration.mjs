@@ -290,6 +290,16 @@ export async function resolveRegistration({role,profile},deps) {
     })??pending('registration_locked');
     if(snapshot.code!==0)return snapshot;
     const {intent,lease}=snapshot;
+    if (p.allowNewThread === true && intent.target_thread_id !== null && intent.target_native_path !== p.native_path) {
+      if (!lease.native || !uuid(lease.native.id) || typeof lease.native.path !== 'string' || !path.isAbsolute(lease.native.path) ||
+          lease.native.cwd !== p.cwd || lease.uid !== p.uid) return pending('registration_binding_changed');
+      try {
+        const [rootReal, nativeReal] = await Promise.all([real(deps, p.sessionsRoot), real(deps, lease.native.path)]);
+        const canonicalRoot = path.resolve(rootReal);
+        const canonicalNative = path.resolve(nativeReal);
+        if (canonicalNative === canonicalRoot || !canonicalNative.startsWith(canonicalRoot + path.sep)) return pending('registration_binding_changed');
+      } catch { return pending('registration_binding_changed'); }
+    }
     const observed=await binding(p,profile,intent,deps,lease,
       lease.native?.id ? {id:lease.native.id,path:lease.native.path} : null);
     if(observed.code!==0)return observed;

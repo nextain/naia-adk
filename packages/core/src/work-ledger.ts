@@ -54,7 +54,7 @@ export const VALID_WORK_LEDGER_STATUSES = new Set<WorkLedgerStatus>([
 ])
 
 /** Ledger file stems that are never role ledgers (runtime snapshot, pump state). */
-export const RESERVED_LEDGER_STEMS = ["runtime-status", "watch-state"] as const
+export const RESERVED_LEDGER_STEMS = ["runtime-status", "watch-state", "ledger", "receipts", "wake-received"] as const
 
 export function isReservedLedgerStem(stem: string): boolean {
   return (RESERVED_LEDGER_STEMS as readonly string[]).includes(stem)
@@ -885,6 +885,7 @@ export async function loadWorkLedgers(
   for (const rc of location.config?.roles ?? []) {
     try {
       const rName = safeLedgerName(rc.role)
+      if (isReservedLedgerStem(rName)) continue
       roleConfigMap.set(rName, rc)
       roleSet.add(rName)
     } catch {
@@ -926,6 +927,23 @@ export async function loadWorkLedgers(
   let hostStats: WorkLedgerHostStats | null = null
   let subscription: WorkLedgerSubscription | null = null
   const thresholds: WorkLedgerThresholds = { ...emptyThresholds }
+  let runtimePublication: Record<string, unknown> | null = null
+  const runtimeFile = path.join(realLedgerDir, "runtime-status.json")
+  try {
+    const runtimeStat = fs.lstatSync(runtimeFile)
+    if (!runtimeStat.isSymbolicLink() && runtimeStat.isFile() && runtimeStat.size <= MAX_LEDGER_FILE_BYTES) {
+      const parsed: unknown = JSON.parse(fs.readFileSync(runtimeFile, "utf8"))
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>
+        const publication = record.publication && typeof record.publication === "object" && !Array.isArray(record.publication)
+          ? record.publication as Record<string, unknown>
+          : {}
+        runtimePublication = { ...record, ...publication }
+      }
+    }
+  } catch (err: any) {
+    if (err?.code !== "ENOENT") warnings.push(`runtime-status: unreadable (${err?.code || "invalid-json"})`)
+  }
   const roles = [...roleSet].sort((a, b) => a.localeCompare(b, "ko"))
 
   for (const role of roles) {
@@ -1078,6 +1096,28 @@ export async function loadWorkLedgers(
       }
     } catch (err: any) {
       warnings.push(`${role}: unreadable (${err?.code || "error"})`)
+    }
+  }
+
+  if (runtimePublication) {
+    const cap = parseMaxSubagents(runtimePublication)
+    if (cap !== null) maxSubagents = cap
+    const active = parseActiveSubagents(runtimePublication)
+    if (active !== null) activeSubagents = active
+    const probe = parseSystemdProbeOk(runtimePublication)
+    if (probe !== null) systemdProbeOk = probe
+    const units = parseWorkerUnits(runtimePublication)
+    if (units.length) {
+      workerUnitMap.clear()
+      for (const unit of units) workerUnitMap.set(unit.unit, unit)
+    }
+    const host = parseHostStats(runtimePublication)
+    if (host !== null) hostStats = host
+    const sub = parseSubscription(runtimePublication)
+    if (sub !== null) subscription = sub
+    const runtimeThresholds = parseThresholds(runtimePublication)
+    for (const key of ["cpuPct", "ramPct", "diskPct", "subPct", "staleAfterSec"] as const) {
+      if (runtimeThresholds[key] !== null) thresholds[key] = runtimeThresholds[key]
     }
   }
 
