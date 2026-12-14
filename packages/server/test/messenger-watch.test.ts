@@ -726,14 +726,30 @@ describe('messenger wake and response watch', () => {
       s.post('@devteam 에이전트 호출 테스트', { id: 'jina', kind: 'agent' }, undefined, 'grp-ch')
       expect(fs.readdirSync(s.spool)).toHaveLength(beforeAgent)
 
-      // 4. @everyone / @전체 on channel with explicit channel_members wakes ONLY channel member agents
+      // 4. @everyone on a public channel with 1 agent member still wakes ALL live roles
+      // (createChannel always inserts the human creator, so member rows never scope a public broadcast).
       storeAny.createChannel({ id: 'scoped-pub', name: '멤버제한공개', visibility: 'public' }, human)
       storeAny.addChannelMember('scoped-pub', { memberId: 'jina', memberKind: 'agent', role: 'member' }, human)
       const m3 = s.post('@everyone 채널 공지입니다', human, undefined, 'scoped-pub')
       const m3Roles = fs.readdirSync(s.spool)
         .filter(name => name.includes(`-${m3.id}-`))
         .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
-      expect(m3Roles).toEqual(['jina'])
+        .sort()
+      expect(m3Roles).toEqual(['jina', 'minho', 'naia'])
+
+      // 4b. @everyone on a private channel with 1 agent member wakes ONLY that member.
+      storeAny.createChannel({ id: 'scoped-priv', name: '비공개공지', visibility: 'private' }, human)
+      storeAny.addChannelMember('scoped-priv', { memberId: 'jina', memberKind: 'agent', role: 'member' }, human)
+      const m3b = s.post('@everyone 비공개 공지입니다', human, undefined, 'scoped-priv')
+      const m3bRoles = fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${m3b.id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+      expect(m3bRoles).toEqual(['jina'])
+
+      // 4c. Agent-authored @everyone wakes no one.
+      const beforeBroadcast = fs.readdirSync(s.spool).length
+      s.post('@everyone 에이전트 공지', { id: 'jina', kind: 'agent' }, undefined, 'scoped-pub')
+      expect(fs.readdirSync(s.spool)).toHaveLength(beforeBroadcast)
 
       // 5. @전체 on legacy public channel with 0 explicit channel_members falls back to all configured roles
       const m4 = s.post('@전체 전체 공지입니다', human, undefined, '자유')
@@ -742,6 +758,34 @@ describe('messenger wake and response watch', () => {
         .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
         .sort()
       expect(m4Roles).toEqual(['jina', 'minho', 'naia'])
+    } finally {
+      process.env.NAIA_MESSENGER_ROLES = previous
+    }
+  })
+
+  it('wakes roles on @id, @label, and every @alias with the same boundary rules', async () => {
+    const { matchesRoleMention } = await import('../src/messenger-watch.js')
+    const role = { id: 'ext-bot', label: '봇', aliases: ['bot', 'helper'] }
+    expect(matchesRoleMention('@ext-bot 확인', role)).toBe(true)
+    expect(matchesRoleMention('@봇 확인', role)).toBe(true)
+    expect(matchesRoleMention('@bot 확인', role)).toBe(true)
+    expect(matchesRoleMention('@helper 확인', role)).toBe(true)
+    expect(matchesRoleMention('확인 부탁', role)).toBe(false)
+    expect(matchesRoleMention('@botnet 확인', role)).toBe(false)
+    expect(matchesRoleMention('mail bot@example.com', role)).toBe(false)
+
+    const previous = process.env.NAIA_MESSENGER_ROLES
+    process.env.NAIA_MESSENGER_ROLES = 'ext-bot:봇:bot|helper,minho:민호'
+    try {
+      const s = setup()
+      const human = { id: 'owner', kind: 'human' as const }
+      const spooled = (id: string) => fs.readdirSync(s.spool)
+        .filter(name => name.includes(`-${id}-`))
+        .map(name => name.replace(/^.*-route-/, '').replace(/\.json$/, ''))
+        .sort()
+      expect(spooled(s.post('@bot alias mention', human, undefined, '업무-요청').id)).toEqual(['ext-bot'])
+      expect(spooled(s.post('@봇 label mention', human, undefined, '업무-요청').id)).toEqual(['ext-bot'])
+      expect(spooled(s.post('@helper another alias', human, undefined, '업무-요청').id)).toEqual(['ext-bot'])
     } finally {
       process.env.NAIA_MESSENGER_ROLES = previous
     }

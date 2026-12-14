@@ -189,6 +189,17 @@ describe('paused role wake-producer block (H4)', () => {
     ])
   })
 
+  it('(i) public @everyone wakes only live roles with 0 paused notices', () => {
+    const s = setup({ roleStatus: { naia: 'paused' }, rolePausedReason: { naia: '정기 점검' } })
+    ;(s.store as any).createChannel({ id: 'pub-bc', name: '공개공지', visibility: 'public' }, human)
+    const m = s.post('@everyone 전체 공지입니다', human, undefined, 'pub-bc')
+    expect(s.roleNames(m.id).sort()).toEqual(['alpha', 'jina', 'minho'])
+    expect(s.watchTargets(m.id).sort()).toEqual(['alpha', 'jina', 'minho'])
+    // Broadcast targets that are paused are skipped silently: no notice, no wake, no watch_state.
+    expect(s.watch.pausedNotices).toEqual([])
+    expect(s.store.db.prepare('SELECT * FROM watch_state WHERE message_id=? AND target_id=?').get(m.id, 'naia')).toBe(undefined)
+  })
+
   it('isEligibleRole rejects paused, unknown, and non-member roles before any wake', () => {
     const s = setup({ roleStatus: { naia: 'paused' } })
     ;(s.store as any).createChannel({ id: 'req', name: '업무-요청', visibility: 'public', owner_agent_id: 'minho' }, human)

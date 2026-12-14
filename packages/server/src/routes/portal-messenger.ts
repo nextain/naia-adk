@@ -12,6 +12,7 @@ import {
   extractMentions,
   isApprovalForm,
   matchesGroupMention,
+  type AgentTokenScope,
   type MessengerAvatar,
   type PushSubscriptionRaw,
 } from '../messenger-store.js'
@@ -182,6 +183,54 @@ export function messengerEnabled(env: NodeJS.ProcessEnv = process.env): boolean 
 const ACCOUNT_KEY_RE = /^[a-z][a-z0-9-]{1,31}$/
 const failure = (statusCode: number, message: string) => Object.assign(new Error(message), {statusCode})
 
+// Scoped external agent tokens (NAIA_MESSENGER_AGENT_TOKENS_FILE). A digest maps to either a
+// legacy role-name string or an extended object { role, allowedChannels?, minCreatedAt?,
+// external?, rateLimitPerMin? }. Every malformed entry fails closed with 401.
+const AGENT_ROLE_RE = /^[a-z][a-z0-9_-]{0,63}$/
+function validChannelId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 128 && !/[\x00-\x1f\x7f]/.test(value)
+}
+export interface ParsedAgentToken { role: string; scope?: AgentTokenScope }
+export function parseAgentTokenEntry(raw: unknown): ParsedAgentToken {
+  if (typeof raw === 'string') {
+    if (!AGENT_ROLE_RE.test(raw)) throw failure(401, 'Invalid agent token')
+    return { role: raw }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw failure(401, 'Invalid agent token')
+  const entry = raw as Record<string, unknown>
+  if (typeof entry.role !== 'string' || !AGENT_ROLE_RE.test(entry.role)) throw failure(401, 'Invalid agent token')
+  const scope: AgentTokenScope = {}
+  if (entry.external !== undefined) {
+    if (typeof entry.external !== 'boolean') throw failure(401, 'Invalid agent token')
+    scope.external = entry.external
+  }
+  if (entry.allowedChannels !== undefined) {
+    if (!Array.isArray(entry.allowedChannels) || !entry.allowedChannels.every(validChannelId)) {
+      throw failure(401, 'Invalid agent token')
+    }
+    scope.allowedChannels = new Set((entry.allowedChannels as string[]).map((channel) => String(channel)))
+  } else if (scope.external === true) {
+    throw failure(401, 'Invalid agent token')
+  }
+  if (entry.minCreatedAt !== undefined && entry.minCreatedAt !== null) {
+    if (typeof entry.minCreatedAt !== 'number' || !Number.isSafeInteger(entry.minCreatedAt) || entry.minCreatedAt < 0) {
+      throw failure(401, 'Invalid agent token')
+    }
+    scope.minCreatedAt = entry.minCreatedAt
+  }
+  if (entry.rateLimitPerMin !== undefined && entry.rateLimitPerMin !== null) {
+    if (typeof entry.rateLimitPerMin !== 'number' || !Number.isSafeInteger(entry.rateLimitPerMin) || entry.rateLimitPerMin < 1 || entry.rateLimitPerMin > 10000) {
+      throw failure(401, 'Invalid agent token')
+    }
+    scope.rateLimitPerMin = entry.rateLimitPerMin
+  }
+  return Object.keys(scope).length ? { role: entry.role as string, scope } : { role: entry.role as string }
+}
+export interface AuthenticatedMessengerActor { id: string; kind: 'human' | 'agent'; name?: string; tokenHash?: string; scope?: AgentTokenScope }
+export function isScopedExternal(who: { kind: string; scope?: AgentTokenScope }): boolean {
+  return who.kind === 'agent' && Boolean(who.scope?.external || who.scope?.allowedChannels)
+}
+
 export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async (app, opts) => {
   const root = (app as any).adkRoot as string
   const dbPath = opts.dbPath ?? process.env.NAIA_MESSENGER_DB ?? path.join(root, 'data-company/messenger/messenger.db')
@@ -243,16 +292,25 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       return name && name.length <= 128 && !/[\x00-\x1f\x7f]/.test(name) ? name : undefined
     } catch { return undefined }
   }
-  const identity = (req: FastifyRequest) => {
+  const identity = (req: FastifyRequest): AuthenticatedMessengerActor => {
     const token = req.headers['x-ax-agent-token']
     if (token !== undefined) {
       if (typeof token !== 'string' || !token || token.includes(',')) throw failure(401, 'Invalid agent token')
       const tokenPath = opts.tokensFile ?? process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
-      let roles: Record<string,string> = {}
-      try { if (tokenPath) roles = JSON.parse(fs.readFileSync(tokenPath, 'utf8')) } catch { throw failure(503, 'Agent authentication unavailable') }
-      const role = roles[crypto.createHash('sha256').update(token).digest('hex')]
-      if (typeof role !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(role)) throw failure(401, 'Invalid agent token')
-      return {id:role,kind:'agent' as const}
+      let roles: Record<string, unknown> = {}
+      try {
+        if (!tokenPath) throw failure(503, 'Agent authentication unavailable')
+        const parsed = JSON.parse(fs.readFileSync(tokenPath, 'utf8'))
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw failure(503, 'Agent authentication unavailable')
+        roles = parsed
+      } catch (error: any) {
+        if (error?.statusCode) throw error
+        throw failure(503, 'Agent authentication unavailable')
+      }
+      const digest = crypto.createHash('sha256').update(token).digest('hex')
+      if (!Object.prototype.hasOwnProperty.call(roles, digest)) throw failure(401, 'Invalid agent token')
+      const parsed = parseAgentTokenEntry(roles[digest])
+      return { id: parsed.role, kind: 'agent' as const, tokenHash: digest, ...(parsed.scope ? { scope: parsed.scope } : {}) }
     }
     const trust = (req as any).trust
     if (!trust?.trusted || !trust?.secretValid || (req.method !== 'GET' && !trust.originOk)) throw failure(403, 'Trusted dashboard required')
@@ -262,10 +320,39 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (typeof account !== 'string' || !ACCOUNT_KEY_RE.test(account)) throw failure(401, 'Human identity required')
     return {id:account,kind:'human' as const,name:displayName(req)}
   }
-  app.addHook('preHandler', async req => {
+  // Per-token sliding-window rate limiter (rateLimitPerMin from the scoped token file).
+  const rateBuckets = new Map<string, number[]>()
+  const checkRateLimit = (who: AuthenticatedMessengerActor): number | null => {
+    const limit = who.kind === 'agent' ? who.scope?.rateLimitPerMin ?? null : null
+    if (limit === null || limit === undefined) return null
+    const key = who.tokenHash ?? who.id
+    let bucket = rateBuckets.get(key)
+    if (!bucket) {
+      bucket = []
+      rateBuckets.set(key, bucket)
+    }
+    const nowMs = now()
+    while (bucket.length > 0 && bucket[0] <= nowMs - 60_000) bucket.shift()
+    if (bucket.length >= limit) {
+      return Math.max(1, Math.ceil((bucket[0] + 60_000 - nowMs) / 1000))
+    }
+    bucket.push(nowMs)
+    if (rateBuckets.size > 1000) {
+      for (const [tokenKey, timestamps] of rateBuckets) {
+        while (timestamps.length > 0 && timestamps[0] <= nowMs - 60_000) timestamps.shift()
+        if (timestamps.length === 0) rateBuckets.delete(tokenKey)
+      }
+    }
+    return null
+  }
+  app.addHook('preHandler', async (req, reply) => {
     const who = identity(req)
     ;(req as any).messengerActor = who
     if (who.kind === 'human' && who.name) store.rememberHumanName(who.id,who.name)
+    const retryAfter = checkRateLimit(who)
+    if (retryAfter !== null) {
+      return reply.code(429).header('Retry-After', String(retryAfter)).send({ error: 'Rate limit exceeded', retry_after: retryAfter })
+    }
     const routeUrl = req.routeOptions.url ?? ''
     const allowQueryFallback =
       routeUrl === '/stream' ||
@@ -283,12 +370,19 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const reqTeamSlug = teamCtx?.teamSlug ?? null
     const params = req.params as any
     if (params?.id && !routeUrl.includes('/avatars/') && !routeUrl.includes('/groups/')) {
+      // store.message() hides out-of-scope and pre-minCreatedAt rows, so resolve the raw
+      // channel here: out-of-scope channels report 403, missing or pre-cutoff ids fall
+      // through to the route handler's 404.
       const channelId = routeUrl.includes('/channels/') ? params.id :
-        (store.message(params.id,who)?.channel_id ?? (store.db.prepare('SELECT m.channel_id FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.id=?').get(params.id) as any)?.channel_id)
+        ((store.db.prepare('SELECT channel_id FROM messages WHERE id=?').get(params.id) as any)?.channel_id
+          ?? (store.db.prepare('SELECT m.channel_id FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.id=?').get(params.id) as any)?.channel_id)
       if (channelId && !store.canAccess(channelId, who, reqTeamSlug)) throw failure(403,'Channel membership required')
     }
   })
-  const actor = (req: FastifyRequest) => (req as any).messengerActor as {id:string,kind:'human'|'agent'}
+  const actor = (req: FastifyRequest) => (req as any).messengerActor as AuthenticatedMessengerActor
+  const assertNotScopedExternal = (req: FastifyRequest) => {
+    if (isScopedExternal(actor(req))) throw failure(403, 'Forbidden for external agent')
+  }
   const teamCtxOf = (req: FastifyRequest): ResolvedTeamContext | null => (req as any).teamCtx ?? null
   const teamSlugOf = (req: FastifyRequest): string | null => teamCtxOf(req)?.teamSlug ?? null
   const effectiveRootOf = (req: FastifyRequest): string => teamCtxOf(req)?.tenantRoot ?? (opts.adkRoot ?? root)
@@ -307,9 +401,29 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       app.log.warn({ err: String((err as any)?.message ?? err), messageId: message.id }, 'Background web push dispatch failed')
     })
   }
-  app.get('/me', async req => actor(req))
+  app.get('/me', async req => {
+    const who = actor(req)
+    if (who.kind === 'agent' && who.scope) {
+      // Scoped external agent: JSON-safe scope so the caller learns its own
+      // channels, cutoff, rate limit, and mention aliases.
+      const roleEntry = messengerRoles().find((role) => role.id === who.id)
+      return {
+        id: who.id,
+        kind: who.kind,
+        external: who.scope.external ?? false,
+        ...(who.scope.allowedChannels ? { allowedChannels: [...who.scope.allowedChannels].sort() } : {}),
+        ...(typeof who.scope.minCreatedAt === 'number' ? { minCreatedAt: who.scope.minCreatedAt } : {}),
+        ...(typeof who.scope.rateLimitPerMin === 'number' ? { rateLimitPerMin: who.scope.rateLimitPerMin } : {}),
+        ...(roleEntry?.aliases?.length ? { aliases: [...roleEntry.aliases] } : {}),
+      }
+    }
+    // Legacy shape: never expose the internal tokenHash.
+    const { tokenHash: _tokenHash, scope: _scope, ...publicActor } = who
+    return publicActor
+  })
   app.get('/channels', async req => store.channels(actor(req), teamSlugOf(req)))
   app.post('/dms', async (req, reply) => {
+    assertNotScopedExternal(req)
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid DM payload')
     const tsSlug = teamSlugOf(req)
@@ -387,6 +501,12 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const results = store.searchMessages(actor(req), { query, channelId, limit, teamSlug: teamSlugOf(req) })
     return { results }
   })
+  app.get('/messages/:id', async req => {
+    const who = actor(req)
+    const msg = store.message(id(req), who)
+    if (!msg || !store.canAccess(msg.channel_id, who, teamSlugOf(req))) throw failure(404, 'Message not found')
+    return msg
+  })
   app.get('/mentions', async req => {
     const q = req.query as any
     const unreadOnly = q?.unreadOnly === 'true' || q?.unreadOnly === '1'
@@ -421,6 +541,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     return { ok: true, ...store.deletePushSubscription(actor(req).id, body.endpoint) }
   })
   app.post('/channels', async (req, reply) => {
+    assertNotScopedExternal(req)
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
     const tsSlug = teamSlugOf(req)
@@ -429,6 +550,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     return reply.code(201).send(created)
   })
   app.post('/channels/reorder', async req => {
+    assertNotScopedExternal(req)
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid reorder payload')
     const tsSlug = teamSlugOf(req)
@@ -437,6 +559,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     return { channels }
   })
   app.patch('/channels/:id', async req => {
+    assertNotScopedExternal(req)
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid channel payload')
     const tsSlug = teamSlugOf(req)
@@ -445,6 +568,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     return updated
   })
   app.delete('/channels/:id', async req => {
+    assertNotScopedExternal(req)
     const tsSlug = teamSlugOf(req)
     const result = store.deleteChannel(actor(req), id(req), tsSlug)
     publish('channel_deleted', { id: result.id, channel_id: result.id, team_slug: tsSlug })
@@ -454,6 +578,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     return { members: store.listChannelMembers(id(req), actor(req), teamSlugOf(req)) }
   })
   app.post('/channels/:id/members', async (req, reply) => {
+    assertNotScopedExternal(req)
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid member payload')
     const tsSlug = teamSlugOf(req)
@@ -469,6 +594,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     return reply.code(201).send(member)
   })
   app.delete('/channels/:id/members/:memberId', async req => {
+    assertNotScopedExternal(req)
     const params = req.params as any
     const q = req.query as any
     const tsSlug = teamSlugOf(req)
@@ -495,8 +621,16 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   })
   // The roles @mentions and DMs reach, so the dashboard offers the same list the server wakes.
   app.get('/roles', async req => {
-    actor(req)
+    const who = actor(req)
     const roles = messengerRoles()
+    if (isScopedExternal(who)) {
+      // Scoped external agents see only themselves: the internal roster is not leaked.
+      const own = roles.find((role) => role.id === who.id)
+      return {
+        roles: [{ id: who.id, label: own?.label ?? who.id, ...(own?.aliases?.length ? { aliases: [...own.aliases] } : {}) }],
+        assistantRoleId: null,
+      }
+    }
     return { roles, assistantRoleId: messengerAssistantRoleId(process.env, roles, resolveCompanyAssistantRoleId(effectiveRootOf(req))) }
   })
   const seedGroupDocsIndex = (handle: string, name: string, targetRoot?: string) => {
@@ -539,9 +673,11 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     return baseRoot ? loadProtectedGroupHandlesFromRoot(baseRoot) : new Set<string>(['base'])
   }
   app.get('/groups', async req => {
+    assertNotScopedExternal(req)
     return { groups: store.listGroups(actor(req), teamSlugOf(req)) }
   })
   app.post('/groups', async (req, reply) => {
+    assertNotScopedExternal(req)
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid group payload')
     const tsSlug = teamSlugOf(req)
@@ -573,6 +709,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     return reply.code(201).send(group)
   })
   app.patch('/groups/:id', async req => {
+    assertNotScopedExternal(req)
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid group payload')
     const tsSlug = teamSlugOf(req)
@@ -594,12 +731,14 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     return group
   })
   app.delete('/groups/:id', async req => {
+    assertNotScopedExternal(req)
     const tsSlug = teamSlugOf(req)
     const result = store.deleteGroup(id(req), actor(req), tsSlug)
     publish('group_updated', { action: 'deleted', group_id: result.id, team_slug: tsSlug })
     return result
   })
   app.post('/groups/:id/members', async (req, reply) => {
+    assertNotScopedExternal(req)
     const body = req.body as any
     if (!body || typeof body !== 'object') throw failure(400, 'Invalid group member payload')
     const tsSlug = teamSlugOf(req)
@@ -614,6 +753,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     return reply.code(201).send(member)
   })
   app.delete('/groups/:id/members/:memberId', async req => {
+    assertNotScopedExternal(req)
     const params = req.params as any
     const q = req.query as any
     const tsSlug = teamSlugOf(req)
@@ -709,7 +849,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         }),
       }
     }
-    return {messages:store.messages(id(req),actor(req),filters.before,filters.limit)}
+    return {messages:store.messages(id(req),actor(req),filters.before,filters.limit,tsSlug)}
   })
   app.post('/channels/:id/messages', {bodyLimit: 1024*1024}, async (req, reply) => {
     const body = req.body as any
@@ -954,8 +1094,16 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     }
     return result.message
   })
-  app.get('/alerts', async req => store.db.prepare("SELECT w.*,m.channel_id,m.body FROM watch_state w JOIN messages m ON m.id=w.message_id WHERE w.stage='alert30' AND m.deleted_at IS NULL").all().filter(row=>store.canAccess(String(row.channel_id),actor(req),teamSlugOf(req))))
+  app.get('/alerts', async req => {
+    const who = actor(req)
+    const tsSlug = teamSlugOf(req)
+    const minCreatedAt = who.kind === 'agent' && typeof who.scope?.minCreatedAt === 'number' ? who.scope.minCreatedAt : null
+    return store.db.prepare("SELECT w.*,m.channel_id,m.created_at,m.body FROM watch_state w JOIN messages m ON m.id=w.message_id WHERE w.stage='alert30' AND m.deleted_at IS NULL").all()
+      .filter(row => store.canAccess(String(row.channel_id), who, tsSlug)
+        && (minCreatedAt === null || Number((row as any).created_at) >= minCreatedAt))
+  })
   app.post('/alerts/dismiss-all', async req => {
+    assertNotScopedExternal(req)
     const who = actor(req)
     const tsSlug = teamSlugOf(req)
     const rows = store.db.prepare("SELECT w.message_id, w.target_id, m.channel_id FROM watch_state w JOIN messages m ON m.id=w.message_id").all() as any[]
@@ -969,6 +1117,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     return { ok: true, dismissed }
   })
   app.post('/alerts/:messageId/dismiss', async req => {
+    assertNotScopedExternal(req)
     const who = actor(req)
     const tsSlug = teamSlugOf(req)
     const messageId = String((req.params as any)?.messageId ?? '').trim()
@@ -1018,8 +1167,11 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       const owner = store.db.prepare('SELECT * FROM messenger_upload_owners WHERE attachment_id=?').get(file.id) as any
       if (!owner || owner.author_id !== actor(req).id || owner.author_kind !== actor(req).kind) throw failure(403,'Upload owner required')
     } else {
-      const msgRow = store.db.prepare('SELECT channel_id FROM messages WHERE id=?').get(String(file.message_id)) as { channel_id?: string } | undefined
-      if (!msgRow?.channel_id || !store.canAccess(msgRow.channel_id, actor(req), teamSlugOf(req))) {
+      const msgRow = store.db.prepare('SELECT channel_id, created_at FROM messages WHERE id=?').get(String(file.message_id)) as { channel_id?: string; created_at?: number } | undefined
+      const who = actor(req)
+      const minCreatedAt = who.kind === 'agent' && typeof who.scope?.minCreatedAt === 'number' ? who.scope.minCreatedAt : null
+      if (!msgRow?.channel_id || !store.canAccess(msgRow.channel_id, who, teamSlugOf(req))
+        || (minCreatedAt !== null && Number(msgRow.created_at) < minCreatedAt)) {
         throw failure(404,'Attachment not found')
       }
     }
@@ -1085,6 +1237,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     return roleId
   }
   app.get('/avatars', async req => {
+    if (isScopedExternal(actor(req))) throw failure(403, 'Forbidden for external agent')
     const tsSlug = teamSlugOf(req)
     const all = store.listAvatars()
     if (!tsSlug) return { avatars: all.map((r) => toPublicAvatar(r)) }
@@ -1101,6 +1254,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     }
   })
   app.get('/avatars/:kind/:id/image', async (req, reply) => {
+    assertNotScopedExternal(req)
     const kind = String((req.params as any)?.kind ?? '')
     const actorId = String((req.params as any)?.id ?? '')
     if ((kind !== 'human' && kind !== 'agent') || !SAFE_AVATAR_ACTOR_RE.test(actorId)) throw failure(400, 'Invalid avatar target')
@@ -1130,14 +1284,17 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     return resetAvatar(who.id, who.kind, teamSlugOf(req))
   })
   app.post('/avatars/agents/:roleId', { bodyLimit: MAX_AVATAR_BYTES + 65536 }, async req => {
+    assertNotScopedExternal(req)
     const roleId = requireAgentAvatarTarget(req)
     return saveAvatarUpload(roleId, 'agent', req)
   })
   app.put('/avatars/agents/:roleId', async req => {
+    assertNotScopedExternal(req)
     const roleId = requireAgentAvatarTarget(req)
     return saveAvatarEmoji(roleId, 'agent', req.body, teamSlugOf(req))
   })
   app.delete('/avatars/agents/:roleId', async req => {
+    assertNotScopedExternal(req)
     const roleId = requireAgentAvatarTarget(req)
     return resetAvatar(roleId, 'agent', teamSlugOf(req))
   })
@@ -1146,8 +1303,48 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (last !== undefined && (typeof last !== 'string' || !/^\d+$/.test(last) || !Number.isSafeInteger(Number(last)))) throw failure(400,'Invalid event cursor')
     // No cursor means "from now" (no history replay); a cursor past the newest event (new database) is clamped.
     const newest = store.lastEventId()
-    const who = actor(req)
+    let activeWho = actor(req)
     const streamTeamSlug = teamSlugOf(req)
+    // Snapshot the scope the stream opened with: any narrowing below tears the stream down.
+    let initialAllowed: Set<string> | null = activeWho.scope?.allowedChannels ? new Set(activeWho.scope.allowedChannels) : null
+    let initialMinCreatedAt: number | null = typeof activeWho.scope?.minCreatedAt === 'number' ? activeWho.scope.minCreatedAt : null
+    // Re-resolves the token on every event batch and idle recheck: a revoked token, a
+    // changed role, a removed channel, or a raised minCreatedAt ends the stream at once.
+    const reverifyAgentStream = (): boolean => {
+      if (activeWho.kind !== 'human') {
+        let current: AuthenticatedMessengerActor | undefined
+        try {
+          current = identity(req)
+        } catch {
+          shutdown()
+          return false
+        }
+        if (!current || current.id !== activeWho.id || current.kind !== activeWho.kind) {
+          shutdown()
+          return false
+        }
+        const currentAllowed = current.scope?.allowedChannels ? new Set(current.scope.allowedChannels) : null
+        if (currentAllowed) {
+          if (!initialAllowed) {
+            shutdown()
+            return false
+          }
+          for (const channelId of initialAllowed) {
+            if (!currentAllowed.has(channelId)) {
+              shutdown()
+              return false
+            }
+          }
+        }
+        const currentMin = typeof current.scope?.minCreatedAt === 'number' ? current.scope.minCreatedAt : null
+        if (currentMin !== null && (initialMinCreatedAt === null || currentMin > initialMinCreatedAt)) {
+          shutdown()
+          return false
+        }
+        activeWho = current
+      }
+      return true
+    }
     reply.hijack()
     let closed = false
     let poll: ReturnType<typeof setInterval> | undefined
@@ -1190,7 +1387,10 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         return
       }
       try {
-        for (const event of store.eventsAfter(cursor) as any[]) {
+        const pending = store.eventsAfter(cursor) as any[]
+        // Zero-latency revocation/scope enforcement: nothing leaves the socket unchecked.
+        if (pending.length > 0 && !reverifyAgentStream()) return
+        for (const event of pending) {
           if (closed || reply.raw.destroyed || reply.raw.writableEnded) {
             cleanup()
             return
@@ -1206,14 +1406,33 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
                 : typeof event.data?.message?.channel_id === 'string'
                   ? event.data.message.channel_id
                   : null
-          if (evChannelId && event.type !== 'channel_deleted' && !store.canAccess(evChannelId, who, streamTeamSlug)) continue
+          const scoped = isScopedExternal(activeWho)
+          // Scoped external agents only see channel-bound events they can access.
+          if (scoped && !evChannelId) continue
+          if (event.type === 'channel_deleted') {
+            if (scoped && evChannelId && activeWho.scope?.allowedChannels && !activeWho.scope.allowedChannels.has(evChannelId)) continue
+          } else if (evChannelId && !store.canAccess(evChannelId, activeWho, streamTeamSlug)) continue
           if (event.type === 'group_updated' && event.data?.action !== 'deleted') {
             const targetGroupId = typeof event.data?.group?.id === 'string'
               ? event.data.group.id
               : (typeof event.data?.group_id === 'string' ? event.data.group_id : '')
-            if (!targetGroupId || !store.canViewGroup(targetGroupId, who, streamTeamSlug)) continue
+            if (!targetGroupId || !store.canViewGroup(targetGroupId, activeWho, streamTeamSlug)) continue
           }
-          const data = ['message','message_updated','message_deleted','reaction','approval','attachment'].includes(event.type) && event.data?.id ? store.message(event.data.id,who) : event.data
+          let data = event.data
+          if (['message','message_updated','message_deleted','reaction','approval','attachment'].includes(event.type) && event.data?.id) {
+            data = store.message(event.data.id, activeWho)
+            // Out-of-scope or pre-cutoff hydration: deliver nothing for this event.
+            if (!data) continue
+          }
+          if (activeWho.kind === 'agent' && typeof activeWho.scope?.minCreatedAt === 'number') {
+            if (event.type === 'pin_updated') {
+              const pinMessageId = (event.data as any)?.message_id
+              if (typeof pinMessageId !== 'string' || !store.message(pinMessageId, activeWho)) continue
+            } else if (event.type === 'thread_updated' || event.type === 'thread_created') {
+              const threadMessageId = (event.data as any)?.id ?? (event.data as any)?.thread?.id ?? (event.data as any)?.message?.id
+              if (typeof threadMessageId !== 'string' || !store.message(threadMessageId, activeWho)) continue
+            }
+          }
           reply.raw.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(data)}\n\n`)
           cursor = Number(event.id)
         }
@@ -1237,23 +1456,23 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         shutdown()
       }
     },15000)
-    // A revoked/reassigned agent token or removed team member ends the open stream.
-    recheck = (who.kind === 'agent' || (who.kind === 'human' && streamTeamSlug !== null)) ? setInterval(() => {
+    // A revoked/reassigned agent token, a narrowed scope, or a removed team member ends the open stream.
+    recheck = (activeWho.kind === 'agent' || (activeWho.kind === 'human' && streamTeamSlug !== null)) ? setInterval(() => {
       if (closed || reply.raw.destroyed || reply.raw.writableEnded) {
         cleanup()
         return
       }
       try {
-        if (who.kind === 'agent') {
-          let current: {id:string,kind:string} | undefined
-          try { current = identity(req) } catch {}
-          if (current?.id !== who.id || current?.kind !== who.kind) shutdown()
-        } else if (streamTeamSlug !== null) {
-          try {
-            assertTeamMemberInDb(dbPath, streamTeamSlug, who.id)
-          } catch {
-            shutdown()
+        if (activeWho.kind === 'human') {
+          if (streamTeamSlug !== null) {
+            try {
+              assertTeamMemberInDb(dbPath, streamTeamSlug, activeWho.id)
+            } catch {
+              shutdown()
+            }
           }
+        } else if (!reverifyAgentStream()) {
+          return
         }
       } catch (error) {
         app.log.error(error, 'Messenger SSE recheck failed')

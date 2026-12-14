@@ -7,12 +7,18 @@ import { APPROVAL_SINGLE_CODE_SCAN_GLOBAL_RE, APPROVAL_SINGLE_CODE_TOKEN_RE } fr
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 const BROADCAST_MENTION_RE = /(?<![\p{L}\p{N}_@])@(?:everyone|전체)(?![\p{L}\p{N}_-])/iu
 
-function matchesRoleMention(body: string, role: MessengerRole): boolean {
+export function matchesRoleMention(body: string, role: MessengerRole): boolean {
   if (new RegExp(`(?<![A-Za-z0-9_@])@${escapeRegExp(role.id)}(?![A-Za-z0-9_-])`, "i").test(body)) {
     return true
   }
   if (role.label && role.label.toLowerCase() !== role.id.toLowerCase()) {
     if (new RegExp(`(?<![\\p{L}\\p{N}_@])@${escapeRegExp(role.label)}(?![\\p{L}\\p{N}_-])`, "iu").test(body)) {
+      return true
+    }
+  }
+  for (const alias of role.aliases ?? []) {
+    if (!alias || alias.toLowerCase() === role.id.toLowerCase() || (role.label && alias.toLowerCase() === role.label.toLowerCase())) continue
+    if (new RegExp(`(?<![\\p{L}\\p{N}_@])@${escapeRegExp(alias)}(?![\\p{L}\\p{N}_-])`, "iu").test(body)) {
       return true
     }
   }
@@ -302,19 +308,20 @@ export class MessengerWatch {
     const roles = this.activeRoles()
     let explicitMentionedCount = 0
 
-    // @everyone / @전체: scope to channel_members when explicit members exist (or channel is private)
+    // @everyone / @전체:
+    // - Public channels: broadcastAllowedAgents stays null so ALL live eligible roles with
+    //   channel access wake up (paused roles are silently skipped in the loop below).
+    // - Private channels: scope broadcast to explicit channel_members agent rows (plus canAccess).
     let broadcastAllowedAgents: Set<string> | null = null
-    if (isBroadcast) {
+    if (isBroadcast && channelRow?.visibility === "private") {
       const channelMemberRows = this.store.db
         .prepare("SELECT member_id, member_kind FROM channel_members WHERE channel_id = ?")
         .all(message.channel_id) as Array<{ member_id: string; member_kind: string }>
-      if (channelMemberRows.length > 0 || channelRow?.visibility === "private") {
-        broadcastAllowedAgents = new Set(
-          channelMemberRows
-            .filter(r => r.member_kind === "agent")
-            .map(r => String(r.member_id)),
-        )
-      }
+      broadcastAllowedAgents = new Set(
+        channelMemberRows
+          .filter(r => r.member_kind === "agent")
+          .map(r => String(r.member_id)),
+      )
     }
 
     // Human @<group.handle> / @<group.name> expansion (agent-authored messages do not trigger group wakes)

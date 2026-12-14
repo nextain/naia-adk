@@ -3,16 +3,34 @@ import path from "node:path"
 import { validateCompanyConfig } from "@naia-adk/core"
 
 // AI roles the messenger knows: who gets a DM channel, who an @mention wakes, and who the dashboard offers.
-// A fork names its roles in NAIA_MESSENGER_ROLES as "id" or "id:label", comma separated, e.g. "coder:코더,reviewer".
+// A fork names its roles in NAIA_MESSENGER_ROLES as "id", "id:label", or "id:label:alias1|alias2",
+// comma separated, e.g. "coder:코더,reviewer,ext-bot:봇:bot|helper".
 // scripts/messenger/wake-move.mjs reads the same variable with the same rules.
 export interface MessengerRole {
   id: string
   label: string
+  /** Optional extra @mention spellings that resolve to this role (canonical id). Omitted when empty. */
+  aliases?: string[]
 }
 
 export const DEFAULT_MESSENGER_ROLES: readonly MessengerRole[] = Object.freeze([{ id: "naia", label: "나이아" }])
 // Same shape as the route-<role> part of a wake file name.
 const ROLE_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/
+// One @mention alias: short, no whitespace/comma/colon/control chars (it follows a literal "@").
+const ROLE_ALIAS_RE = /^[^\s,:\x00-\x1f\x7f]{1,40}$/
+
+/**
+ * Clean one raw alias candidate. Returns the trimmed alias when it is usable,
+ * otherwise null (empty, too long, bad chars, or a duplicate of the id/label).
+ */
+export function cleanRoleAlias(raw: string, id: string, label: string, seen: Set<string>): string | null {
+  const alias = raw.trim()
+  if (!alias || alias.length > 40 || !ROLE_ALIAS_RE.test(alias)) return null
+  const lower = alias.toLowerCase()
+  if (lower === id.toLowerCase() || lower === label.toLowerCase() || seen.has(lower)) return null
+  seen.add(lower)
+  return alias
+}
 
 const warnedRoleValues = new Set<string>()
 
@@ -22,13 +40,46 @@ export function messengerRoles(env: NodeJS.ProcessEnv = process.env, warn: (mess
   if (!raw) return DEFAULT_MESSENGER_ROLES.map((role) => ({ ...role }))
   const out: MessengerRole[] = []
   for (const part of raw.split(",")) {
-    const [rawId, ...rest] = part.split(":")
+    const [rawId, rawLabel = "", ...aliasParts] = part.split(":")
     const id = rawId.trim()
     if (!ROLE_ID_RE.test(id) || out.some((role) => role.id === id)) continue
-    const label = rest.join(":").trim().slice(0, 40)
-    out.push({ id, label: label || id })
+    // Legacy "id" / "id:label" keep working: only a third colon segment starts the alias list.
+    // A fourth+ colon belongs to the alias section, so a ':' inside an alias candidate is
+    // preserved here and rejected per-alias by cleanRoleAlias (e.g. "has:colon" is dropped).
+    const labelRaw = rawLabel
+    const aliasRaw: string | undefined = aliasParts.length ? aliasParts.join(":") : undefined
+    const label = labelRaw.trim().slice(0, 40) || id
+    const role: MessengerRole = { id, label }
+    if (aliasRaw !== undefined) {
+      const seen = new Set<string>()
+      const aliases: string[] = []
+      for (const piece of aliasRaw.split("|")) {
+        const cleaned = cleanRoleAlias(piece, id, label, seen)
+        if (cleaned) aliases.push(cleaned)
+      }
+      if (aliases.length) role.aliases = aliases
+    }
+    out.push(role)
   }
-  if (out.length) return out
+  if (out.length) {
+    // Cross-role collision strip: an alias that matches another role's id (or an earlier
+    // role's already-claimed alias) is dropped so @mentions stay unambiguous.
+    const allIds = new Set(out.map((role) => role.id.toLowerCase()))
+    const claimed = new Set<string>()
+    for (const role of out) {
+      if (!role.aliases) continue
+      const kept: string[] = []
+      for (const alias of role.aliases) {
+        const lower = alias.toLowerCase()
+        if (allIds.has(lower) || claimed.has(lower)) continue
+        claimed.add(lower)
+        kept.push(alias)
+      }
+      if (kept.length) role.aliases = kept
+      else delete role.aliases
+    }
+    return out
+  }
   if (!warnedRoleValues.has(raw)) {
     warnedRoleValues.add(raw)
     warn(`NAIA_MESSENGER_ROLES has no valid role id (lowercase letter first, then a-z 0-9 _ -); using the default ${DEFAULT_MESSENGER_ROLES.map((role) => role.id).join(",")}`)

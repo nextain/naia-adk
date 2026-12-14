@@ -4,7 +4,14 @@ import { chmodSync, closeSync, constants, fchmodSync, mkdirSync, openSync, statS
 import { dirname } from 'node:path';
 import { messengerRoleIds, messengerRoles, type MessengerRole } from './messenger-roles.js'
 
-export interface MessengerAuthor { id: string; kind: 'human' | 'agent' }
+export interface AgentTokenScope {
+  allowedChannels?: ReadonlySet<string> | null;
+  minCreatedAt?: number | null;
+  external?: boolean;
+  rateLimitPerMin?: number | null;
+}
+
+export interface MessengerAuthor { id: string; kind: 'human' | 'agent'; scope?: AgentTokenScope }
 export type ChannelVisibility = 'public' | 'private';
 export type ChannelMemberRole = 'admin' | 'member';
 export interface ChannelMember {
@@ -97,6 +104,16 @@ export function matchesGroupMention(body: string, group: Pick<MessengerGroup, 'h
   return false;
 }
 const escapeMentionRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Every @ spelling that resolves to a role's canonical id: id, label, and each alias. */
+export function roleMentionSpellings(role: MessengerRole): string[] {
+  const out = [role.id];
+  if (role.label && role.label.toLowerCase() !== role.id.toLowerCase()) out.push(role.label);
+  for (const alias of role.aliases ?? []) {
+    if (alias && alias.toLowerCase() !== role.id.toLowerCase()
+      && (!role.label || alias.toLowerCase() !== role.label.toLowerCase())) out.push(alias);
+  }
+  return out;
+}
 export function extractMentions(body: string, roles: readonly MessengerRole[] = messengerRoles()): string[] {
   if (typeof body !== 'string' || !body) return [];
   const seen = new Set<string>();
@@ -106,9 +123,14 @@ export function extractMentions(body: string, roles: readonly MessengerRole[] = 
     if (id) seen.add(id);
   }
   for (const role of roles) {
-    if (!role.label || role.label.toLowerCase() === role.id.toLowerCase()) continue;
-    const labelRe = new RegExp(`(?<![\\p{L}\\p{N}_@])@${escapeMentionRegExp(role.label)}(?![\\p{L}\\p{N}_-])`, 'iu');
-    if (labelRe.test(body)) seen.add(role.id.toLowerCase());
+    for (const spelling of roleMentionSpellings(role)) {
+      if (spelling.toLowerCase() === role.id.toLowerCase()) continue;
+      const spellingRe = new RegExp(`(?<![\\p{L}\\p{N}_@])@${escapeMentionRegExp(spelling)}(?![\\p{L}\\p{N}_-])`, 'iu');
+      if (spellingRe.test(body)) {
+        seen.add(role.id.toLowerCase());
+        break;
+      }
+    }
   }
   return Array.from(seen);
 }
@@ -119,6 +141,11 @@ export function normalizeMentionId(raw: string, roles: readonly MessengerRole[] 
   for (const role of roles) {
     if (role.label && role.label.toLowerCase() === lower) {
       return role.id.toLowerCase();
+    }
+    for (const alias of role.aliases ?? []) {
+      if (alias && alias.toLowerCase() === lower) {
+        return role.id.toLowerCase();
+      }
     }
   }
   return lower;
@@ -750,7 +777,15 @@ export class MessengerStore {
     }
   }
   close() { this.db.close(); }
+  private allowedChannelsOf(reader: MessengerAuthor): ReadonlySet<string> | null {
+    return reader.kind === 'agent' && reader.scope?.allowedChannels ? reader.scope.allowedChannels : null;
+  }
+  private minCreatedAtOf(reader: MessengerAuthor): number | null {
+    return reader.kind === 'agent' && typeof reader.scope?.minCreatedAt === 'number' ? reader.scope.minCreatedAt : null;
+  }
   canAccess(channelId: string, reader: MessengerAuthor, teamSlug?: string | null): boolean {
+    const allowed = this.allowedChannelsOf(reader);
+    if (allowed && !allowed.has(channelId)) return false;
     if (teamSlug) {
       return Boolean(this.db.prepare("SELECT id FROM channels WHERE id=? AND deleted_at IS NULL AND team_slug=? AND ((kind='channel' AND visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=channels.id AND member_id=? AND member_kind=?))").get(channelId, teamSlug, reader.id, reader.kind));
     }
@@ -1035,6 +1070,11 @@ export class MessengerStore {
     const unreadParams = [actor.id, actor.kind, actor.id, actor.kind, actor.id, actor.kind];
     const tenantCond = scopeSlug ? 'AND c.team_slug = ?' : 'AND c.team_slug IS NULL';
     const tenantParams = scopeSlug ? [scopeSlug] : [];
+    const allowed = this.allowedChannelsOf(actor);
+    const minTs = this.minCreatedAtOf(actor);
+    if (allowed && allowed.size === 0) return [];
+    const channelCond = allowed ? `AND m.channel_id IN (${[...allowed].map(() => '?').join(',')})` : '';
+    const channelParams = allowed ? [...allowed] : [];
     const rows = this.db.prepare(`
       SELECT m.id AS message_id, m.channel_id, m.author_id, m.author_kind, m.body, m.created_at, m.thread_root_id,
         CASE
@@ -1049,13 +1089,15 @@ export class MessengerStore {
         ${tenantCond}
         AND m.deleted_at IS NULL
         AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?))
+        ${channelCond}
+        AND (? IS NULL OR m.created_at >= ?)
         ${unreadOnly ? `AND ${unreadCond}` : ''}
       ORDER BY m.id DESC
       LIMIT ?
     `).all(
       ...(unreadOnly
-        ? [...unreadParams, targetId, ...tenantParams, actor.id, actor.kind, ...unreadParams, limit]
-        : [...unreadParams, targetId, ...tenantParams, actor.id, actor.kind, limit])
+        ? [...unreadParams, targetId, ...tenantParams, actor.id, actor.kind, ...channelParams, minTs, minTs, ...unreadParams, limit]
+        : [...unreadParams, targetId, ...tenantParams, actor.id, actor.kind, ...channelParams, minTs, minTs, limit])
     ) as any[];
     return rows
       .filter(r => this.canAccess(String(r.channel_id), actor, scopeSlug))
@@ -1083,11 +1125,16 @@ export class MessengerStore {
     }
     const escaped = q.replace(/[\\%_]/g, '\\$&');
     const pattern = `%${escaped}%`;
+    const allowed = this.allowedChannelsOf(actor);
+    const minTs = this.minCreatedAtOf(actor);
+    if (!opts.channelId && allowed && allowed.size === 0) return [];
+    const channelCond = allowed ? `AND m.channel_id IN (${[...allowed].map(() => '?').join(',')})` : '';
+    const channelParams = allowed ? [...allowed] : [];
     const rows = (opts.channelId
-      ? this.db.prepare(`SELECT m.id,m.channel_id,m.author_id,m.author_kind,m.body,m.created_at,m.thread_root_id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.channel_id=? AND c.deleted_at IS NULL AND m.deleted_at IS NULL AND lower(m.body) LIKE lower(?) ESCAPE '\\' ORDER BY m.id DESC LIMIT ?`).all(opts.channelId, pattern, limit)
+      ? this.db.prepare(`SELECT m.id,m.channel_id,m.author_id,m.author_kind,m.body,m.created_at,m.thread_root_id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.channel_id=? AND c.deleted_at IS NULL AND m.deleted_at IS NULL AND (? IS NULL OR m.created_at >= ?) AND lower(m.body) LIKE lower(?) ESCAPE '\\' ORDER BY m.id DESC LIMIT ?`).all(opts.channelId, minTs, minTs, pattern, limit)
       : scopeSlug
-        ? this.db.prepare(`SELECT m.id,m.channel_id,m.author_id,m.author_kind,m.body,m.created_at,m.thread_root_id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.deleted_at IS NULL AND c.team_slug=? AND m.deleted_at IS NULL AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?)) AND lower(m.body) LIKE lower(?) ESCAPE '\\' ORDER BY m.id DESC LIMIT ?`).all(scopeSlug, actor.id, actor.kind, pattern, limit)
-        : this.db.prepare(`SELECT m.id,m.channel_id,m.author_id,m.author_kind,m.body,m.created_at,m.thread_root_id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.deleted_at IS NULL AND c.team_slug IS NULL AND m.deleted_at IS NULL AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?)) AND lower(m.body) LIKE lower(?) ESCAPE '\\' ORDER BY m.id DESC LIMIT ?`).all(actor.id, actor.kind, pattern, limit)
+        ? this.db.prepare(`SELECT m.id,m.channel_id,m.author_id,m.author_kind,m.body,m.created_at,m.thread_root_id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.deleted_at IS NULL AND c.team_slug=? AND m.deleted_at IS NULL AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?)) ${channelCond} AND (? IS NULL OR m.created_at >= ?) AND lower(m.body) LIKE lower(?) ESCAPE '\\' ORDER BY m.id DESC LIMIT ?`).all(scopeSlug, actor.id, actor.kind, ...channelParams, minTs, minTs, pattern, limit)
+        : this.db.prepare(`SELECT m.id,m.channel_id,m.author_id,m.author_kind,m.body,m.created_at,m.thread_root_id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.deleted_at IS NULL AND c.team_slug IS NULL AND m.deleted_at IS NULL AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?)) ${channelCond} AND (? IS NULL OR m.created_at >= ?) AND lower(m.body) LIKE lower(?) ESCAPE '\\' ORDER BY m.id DESC LIMIT ?`).all(actor.id, actor.kind, ...channelParams, minTs, minTs, pattern, limit)
     ) as any[];
     return rows
       .filter(r => this.canAccess(String(r.channel_id), actor, scopeSlug))
@@ -1173,10 +1220,15 @@ export class MessengerStore {
         }
       }
     }
+    const minTs = this.minCreatedAtOf(reader);
+    const filterAllowed = (rows: any[]) => {
+      const allowed = this.allowedChannelsOf(reader);
+      return allowed ? rows.filter((r) => allowed.has(String(r.id))) : rows;
+    };
     if (scopeSlug) {
-      return this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,c.owner_agent_id,c.category,c.sort_order,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND m.thread_root_id IS NULL AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE c.deleted_at IS NULL AND c.team_slug=? AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?)) ORDER BY c.sort_order ASC,c.created_at ASC,c.rowid ASC`).all(readerId, reader.kind, readerId, reader.kind, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, readerId, reader.kind, scopeSlug, readerId, reader.kind);
+      return filterAllowed(this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,c.owner_agent_id,c.category,c.sort_order,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND m.thread_root_id IS NULL AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND (? IS NULL OR m.created_at >= ?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND (? IS NULL OR m.created_at >= ?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE c.deleted_at IS NULL AND c.team_slug=? AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?)) ORDER BY c.sort_order ASC,c.created_at ASC,c.rowid ASC`).all(readerId, reader.kind, readerId, reader.kind, minTs, minTs, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, minTs, minTs, readerId, reader.kind, scopeSlug, readerId, reader.kind));
     }
-    return this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,c.owner_agent_id,c.category,c.sort_order,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND m.thread_root_id IS NULL AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE c.deleted_at IS NULL AND c.team_slug IS NULL AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?)) ORDER BY c.sort_order ASC,c.created_at ASC,c.rowid ASC`).all(readerId, reader.kind, readerId, reader.kind, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, readerId, reader.kind, readerId, reader.kind);
+    return filterAllowed(this.db.prepare(`SELECT c.id,c.name,c.kind,c.visibility,c.owner_agent_id,c.category,c.sort_order,(SELECT role FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?) AS my_role,(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND m.thread_root_id IS NULL AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND (? IS NULL OR m.created_at >= ?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread,(SELECT count(*) FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.channel_id=c.id AND mm.mentioned_id=? AND m.deleted_at IS NULL AND NOT (m.author_id=? AND m.author_kind=?) AND (? IS NULL OR m.created_at >= ?) AND m.id>COALESCE((SELECT last_message_id FROM read_cursors WHERE channel_id=c.id AND reader_id=? AND reader_kind=?),'')) AS unread_mentions_count FROM channels c WHERE c.deleted_at IS NULL AND c.team_slug IS NULL AND ((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members WHERE channel_id=c.id AND member_id=? AND member_kind=?)) ORDER BY c.sort_order ASC,c.created_at ASC,c.rowid ASC`).all(readerId, reader.kind, readerId, reader.kind, minTs, minTs, readerId, reader.kind, readerId.toLowerCase(), readerId, reader.kind, minTs, minTs, readerId, reader.kind, readerId, reader.kind));
   }
   listChannels(reader: MessengerAuthor, teamSlug?: string | null) {
     return this.channels(reader, teamSlug);
@@ -1198,6 +1250,10 @@ export class MessengerStore {
   message(id: string, reader: MessengerAuthor): MessengerMessage | undefined {
     const row = this.db.prepare('SELECT * FROM messages WHERE id=?').get(id) as any;
     if (!row) return undefined;
+    const allowed = this.allowedChannelsOf(reader);
+    if (allowed && !allowed.has(String(row.channel_id))) return undefined;
+    const minCreatedAt = this.minCreatedAtOf(reader);
+    if (minCreatedAt !== null && Number(row.created_at) < minCreatedAt) return undefined;
     const isDeleted = row.deleted_at !== null && row.deleted_at !== undefined;
     const reactions = this.db.prepare('SELECT emoji,count(*) AS count,max(author_id=? AND author_kind=?) AS mine FROM reactions WHERE message_id=? GROUP BY emoji ORDER BY emoji').all(reader.id,reader.kind,id).map(r => ({emoji: String(r.emoji),count: Number(r.count),mine: Boolean(r.mine)}));
     const attachments = this.db.prepare('SELECT id,message_id,name,mime,size,sha256 FROM attachments WHERE message_id=?').all(id);
@@ -1264,9 +1320,11 @@ export class MessengerStore {
   rememberHumanName(id: string, name: string) {
     this.db.prepare('INSERT INTO human_names VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at WHERE name<>excluded.name').run(id,name,this.now());
   }
-  messages(channelId: string, reader: MessengerAuthor, before?: string, limit = 50): MessengerMessage[] {
-    const rows = this.db.prepare('SELECT m.id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.channel_id=? AND c.deleted_at IS NULL AND (? IS NULL OR m.id<?) ORDER BY m.id DESC LIMIT ?').all(channelId,before ?? null,before ?? null,Math.max(1,Math.min(MAX_LIST_LIMIT,Math.trunc(limit) || 50)));
-    return rows.reverse().map(row => this.message(String(row.id),reader)!);
+  messages(channelId: string, reader: MessengerAuthor, before?: string, limit = 50, teamSlug?: string | null): MessengerMessage[] {
+    if (!this.canAccess(channelId, reader, teamSlug ?? null)) fail('Channel membership required', 403);
+    const minTs = this.minCreatedAtOf(reader);
+    const rows = this.db.prepare('SELECT m.id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.channel_id=? AND c.deleted_at IS NULL AND (? IS NULL OR m.created_at >= ?) AND (? IS NULL OR m.id<?) ORDER BY m.id DESC LIMIT ?').all(channelId, minTs, minTs, before ?? null,before ?? null,Math.max(1,Math.min(MAX_LIST_LIMIT,Math.trunc(limit) || 50)));
+    return rows.reverse().map(row => this.message(String(row.id),reader)!).filter(Boolean);
   }
   listMessagesFiltered(reader: MessengerAuthor, opts: MessageFilterOptions & { teamSlug?: string | null } = {}): FilteredMessengerMessage[] {
     const rawLimit = opts.limit === undefined ? 50 : Number(opts.limit);
@@ -1293,6 +1351,8 @@ export class MessengerStore {
     const where: string[] = ['c.deleted_at IS NULL', 'm.deleted_at IS NULL'];
     const params: Array<string | number> = [];
 
+    const allowed = this.allowedChannelsOf(reader);
+    const minTs = this.minCreatedAtOf(reader);
     if (channelId) {
       where.push('m.channel_id = ?');
       params.push(channelId);
@@ -1305,6 +1365,15 @@ export class MessengerStore {
       }
       where.push("((c.kind='channel' AND c.visibility='public') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.member_id=? AND cm.member_kind=?))");
       params.push(reader.id, reader.kind);
+      if (allowed) {
+        if (allowed.size === 0) return [];
+        where.push(`m.channel_id IN (${[...allowed].map(() => '?').join(',')})`);
+        params.push(...allowed);
+      }
+    }
+    if (minTs !== null) {
+      where.push('m.created_at >= ?');
+      params.push(minTs);
     }
     if (opts.authorKind) {
       where.push('m.author_kind = ?');
@@ -1630,6 +1699,7 @@ export class MessengerStore {
     const ch = this.db.prepare('SELECT id FROM channels WHERE id=? AND deleted_at IS NULL').get(channelId);
     if (!ch) fail('Channel not found', 404);
     if (!this.canAccess(channelId, actor, teamSlug)) fail('Channel membership required', 403);
+    const minTs = this.minCreatedAtOf(actor);
     const rows = this.db.prepare(`
       SELECT
         m.id,
@@ -1639,14 +1709,15 @@ export class MessengerStore {
         m.body,
         m.author_id,
         m.created_at,
-        (SELECT count(*) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL) AS reply_count,
+        (SELECT count(*) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL AND (? IS NULL OR r.created_at >= ?)) AS reply_count,
         COALESCE(
-          (SELECT MAX(r.created_at) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL),
+          (SELECT MAX(r.created_at) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL AND (? IS NULL OR r.created_at >= ?)),
           m.created_at
         ) AS last_activity_at,
         (SELECT count(*) FROM messages r
           WHERE r.thread_root_id = m.id
             AND r.deleted_at IS NULL
+            AND (? IS NULL OR r.created_at >= ?)
             AND NOT (r.author_id = ? AND r.author_kind = ?)
             AND r.id > COALESCE(
               (SELECT last_message_id FROM thread_read_cursors WHERE thread_root_id = m.id AND reader_id = ? AND reader_kind = ?),
@@ -1657,17 +1728,23 @@ export class MessengerStore {
       FROM messages m
       WHERE m.channel_id = ?
         AND m.deleted_at IS NULL
+        AND (? IS NULL OR m.created_at >= ?)
         AND m.thread_root_id IS NULL
         AND m.thread_title IS NOT NULL
         AND trim(m.thread_title) <> ''
       ORDER BY last_activity_at DESC, m.id DESC
-    `).all(actor.id, actor.kind, actor.id, actor.kind, actor.id, actor.kind, channelId) as any[];
+    `).all(minTs, minTs, minTs, minTs, minTs, minTs, actor.id, actor.kind, actor.id, actor.kind, actor.id, actor.kind, channelId, minTs, minTs) as any[];
     return rows.map((r) => this.mapThreadRow(r));
   }
   listAccessibleThreads(actor: MessengerAuthor, teamSlug?: string | null): ChannelThreadSummary[] {
     const scopeSlug = teamSlug ?? null;
     const tenantCond = scopeSlug ? 'AND c.team_slug = ?' : 'AND c.team_slug IS NULL';
     const tenantParams = scopeSlug ? [scopeSlug] : [];
+    const allowed = this.allowedChannelsOf(actor);
+    const minTs = this.minCreatedAtOf(actor);
+    if (allowed && allowed.size === 0) return [];
+    const channelCond = allowed ? `AND m.channel_id IN (${[...allowed].map(() => '?').join(',')})` : '';
+    const channelParams = allowed ? [...allowed] : [];
     const rows = this.db.prepare(`
       SELECT
         m.id,
@@ -1677,14 +1754,15 @@ export class MessengerStore {
         m.body,
         m.author_id,
         m.created_at,
-        (SELECT count(*) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL) AS reply_count,
+        (SELECT count(*) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL AND (? IS NULL OR r.created_at >= ?)) AS reply_count,
         COALESCE(
-          (SELECT MAX(r.created_at) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL),
+          (SELECT MAX(r.created_at) FROM messages r WHERE r.thread_root_id = m.id AND r.deleted_at IS NULL AND (? IS NULL OR r.created_at >= ?)),
           m.created_at
         ) AS last_activity_at,
         (SELECT count(*) FROM messages r
           WHERE r.thread_root_id = m.id
             AND r.deleted_at IS NULL
+            AND (? IS NULL OR r.created_at >= ?)
             AND NOT (r.author_id = ? AND r.author_kind = ?)
             AND r.id > COALESCE(
               (SELECT last_message_id FROM thread_read_cursors WHERE thread_root_id = m.id AND reader_id = ? AND reader_kind = ?),
@@ -1697,8 +1775,10 @@ export class MessengerStore {
       WHERE c.deleted_at IS NULL
         ${tenantCond}
         AND m.deleted_at IS NULL
+        AND (? IS NULL OR m.created_at >= ?)
         AND m.thread_root_id IS NULL
         AND c.kind != 'dm'
+        ${channelCond}
         AND (
           (c.kind = 'channel' AND c.visibility = 'public')
           OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.member_id = ? AND cm.member_kind = ?)
@@ -1706,15 +1786,17 @@ export class MessengerStore {
         AND m.thread_title IS NOT NULL
         AND trim(m.thread_title) <> ''
       ORDER BY last_activity_at DESC, m.id DESC
-    `).all(actor.id, actor.kind, actor.id, actor.kind, actor.id, actor.kind, ...tenantParams, actor.id, actor.kind) as any[];
+    `).all(minTs, minTs, minTs, minTs, minTs, minTs, actor.id, actor.kind, actor.id, actor.kind, actor.id, actor.kind, ...tenantParams, minTs, minTs, ...channelParams, actor.id, actor.kind) as any[];
     return rows.map((r) => this.mapThreadRow(r));
   }
   editMessage(actor: MessengerAuthor, messageId: string, body: string, teamSlug?: string | null): MessengerMessage {
     if (typeof body !== 'string' || !body.trim() || [...body].length > 64000) fail('Invalid message body', 400);
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const row = this.db.prepare('SELECT id,channel_id,author_id,author_kind,deleted_at FROM messages WHERE id=?').get(messageId) as any;
+      const row = this.db.prepare('SELECT id,channel_id,author_id,author_kind,created_at,deleted_at FROM messages WHERE id=?').get(messageId) as any;
       if (!row) fail('Message not found', 404);
+      const editMinTs = this.minCreatedAtOf(actor);
+      if (editMinTs !== null && Number(row.created_at) < editMinTs) fail('Message not found', 404);
       const channelId = String(row.channel_id);
       if (!this.canAccess(channelId, actor, teamSlug)) fail('Channel membership required', 403);
       if (String(row.author_id) !== actor.id || String(row.author_kind) !== actor.kind) {
@@ -1743,8 +1825,10 @@ export class MessengerStore {
   deleteMessage(actor: MessengerAuthor, messageId: string, teamSlug?: string | null): MessengerMessage {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const row = this.db.prepare('SELECT id,channel_id,author_id,author_kind,deleted_at FROM messages WHERE id=?').get(messageId) as any;
+      const row = this.db.prepare('SELECT id,channel_id,author_id,author_kind,created_at,deleted_at FROM messages WHERE id=?').get(messageId) as any;
       if (!row) fail('Message not found', 404);
+      const deleteMinTs = this.minCreatedAtOf(actor);
+      if (deleteMinTs !== null && Number(row.created_at) < deleteMinTs) fail('Message not found', 404);
       const channelId = String(row.channel_id);
       if (!this.canAccess(channelId, actor, teamSlug)) fail('Channel membership required', 403);
       const isAuthor = String(row.author_id) === actor.id && String(row.author_kind) === actor.kind;
@@ -1773,6 +1857,8 @@ export class MessengerStore {
       if (!ch || !this.canAccess(channelId, actor, teamSlug)) fail('Channel membership required', 403);
       const row = this.db.prepare('SELECT id,channel_id,author_id,author_kind,body,created_at,deleted_at FROM messages WHERE id=?').get(messageId) as any;
       if (!row || String(row.channel_id) !== channelId) fail('Message not found', 404);
+      const pinMinTs = this.minCreatedAtOf(actor);
+      if (pinMinTs !== null && Number(row.created_at) < pinMinTs) fail('Message not found', 404);
       const isDm = String(ch.kind) === 'dm';
       const isAuthor = String(row.author_id) === actor.id && String(row.author_kind) === actor.kind;
       const isAdmin = this.isChannelAdmin(channelId, actor, teamSlug);
@@ -1825,13 +1911,14 @@ export class MessengerStore {
   }
   listChannelPins(actor: MessengerAuthor, channelId: string, teamSlug?: string | null): PinnedMessageItem[] {
     if (!this.canAccess(channelId, actor, teamSlug)) fail('Channel membership required', 403);
+    const minTs = this.minCreatedAtOf(actor);
     const rows = this.db.prepare(`
       SELECT p.message_id, p.channel_id, p.pinned_by, p.pinned_at, m.author_id AS author, m.body, m.created_at
       FROM channel_pins p
       JOIN messages m ON m.id = p.message_id
-      WHERE p.channel_id = ? AND m.deleted_at IS NULL
+      WHERE p.channel_id = ? AND m.deleted_at IS NULL AND (? IS NULL OR m.created_at >= ?)
       ORDER BY p.pinned_at DESC, p.rowid DESC
-    `).all(channelId) as any[];
+    `).all(channelId, minTs, minTs) as any[];
     return rows.map(r => ({
       message_id: String(r.message_id),
       channel_id: String(r.channel_id),
@@ -2467,11 +2554,12 @@ export class MessengerStore {
     const root = this.message(rootId, actor);
     if (!root) fail('Thread not found', 404);
     const clampedLimit = Math.max(1, Math.min(Math.max(MAX_LIST_LIMIT, 200), Math.trunc(limit) || 200));
+    const minTs = this.minCreatedAtOf(actor);
     const replyRows = this.db
       .prepare(
-        'SELECT id FROM messages WHERE channel_id=? AND id!=? AND (thread_root_id=? OR reply_to_id=?) AND deleted_at IS NULL ORDER BY id ASC LIMIT ?',
+        'SELECT id FROM messages WHERE channel_id=? AND id!=? AND (thread_root_id=? OR reply_to_id=?) AND deleted_at IS NULL AND (? IS NULL OR created_at >= ?) ORDER BY id ASC LIMIT ?',
       )
-      .all(channelId, rootId, rootId, rootId, clampedLimit);
+      .all(channelId, rootId, rootId, rootId, minTs, minTs, clampedLimit);
     const messages = replyRows.map((row) => this.message(String(row.id), actor)!).filter(Boolean);
     return { root, messages };
   }
