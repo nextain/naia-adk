@@ -83,7 +83,7 @@ export function ScheduleAddPanel({ message, onClose, fetchFn, today }: ScheduleA
           {t("sched.allDay")}
         </label>
         <label className="block space-y-1">
-          <span className="text-xs text-neutral-400">{t("docs.memo")}</span>
+          <span className="text-xs text-neutral-400">{t("sched.fieldMemo")}</span>
           <textarea className={`${input} h-28`} value={draft.memo} maxLength={2000} onChange={(e) => set({ memo: e.target.value })} />
         </label>
         <div className="flex items-center gap-2">

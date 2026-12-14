@@ -6,7 +6,7 @@ import { topNavTabLabel } from "../components/nav-tabs.ts"
 import { LinkProvider } from "../components/LinkContext.tsx"
 import { I18nProvider } from "../i18n/provider.tsx"
 import { tFor, type Locale } from "../i18n/index.ts"
-import { computeMemoButtonPosition } from "../docs/selection-popup.ts"
+import { computeSelectionPopupPosition } from "../docs/selection-popup.ts"
 import { WorkBoard } from "../work/WorkBoard.tsx"
 import type { LedgerPayload } from "../work/work-ledger-view.ts"
 import type { RenderLedgerLink } from "../work/LedgerCardView.tsx"
@@ -201,7 +201,7 @@ export function AxDashboardEmbed({ adapter, locale = "ko", initialTab = "docs", 
     if (!body || !body.contains(sel.anchorNode)) { controller.setSelection(null); return }
     const rects = sel.getRangeAt(0).getClientRects()
     const rect = rects[rects.length - 1] ?? sel.getRangeAt(0).getBoundingClientRect()
-    const pos = computeMemoButtonPosition({ rect, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight })
+    const pos = computeSelectionPopupPosition({ rect, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight })
     controller.setSelection({ text: text.trim(), ...pos })
   }
 

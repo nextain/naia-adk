@@ -9,8 +9,6 @@ import {
   createDocRequestCoordinator,
   fetchDocFresh,
   isExpectedDocResponse,
-  isNoteComposingState,
-  resolveNoteComposing,
   isVersionStale,
   resolveReloadGuard,
   shouldSkipPollTick,
@@ -161,42 +159,19 @@ describe("doc-reload 순수 도우미", () => {
     assert.equal(isVersionStale(HEX_A, ""), false)
   })
 
-  it("resolveReloadGuard: 편집·게시 확인은 막고 메모 작성은 확인을 거친다", () => {
+  it("resolveReloadGuard: 편집·게시 확인 중에는 새로고침을 막는다", () => {
     assert.equal(
-      resolveReloadGuard({ isEditing: true, isPublishReviewOpen: false, isNoteComposing: false }),
+      resolveReloadGuard({ isEditing: true, isPublishReviewOpen: false }),
       "block-editing",
     )
     assert.equal(
-      resolveReloadGuard({ isEditing: false, isPublishReviewOpen: true, isNoteComposing: false }),
+      resolveReloadGuard({ isEditing: false, isPublishReviewOpen: true }),
       "block-publish-review",
     )
     assert.equal(
-      resolveReloadGuard({ isEditing: false, isPublishReviewOpen: false, isNoteComposing: true }),
-      "confirm-note",
-    )
-    assert.equal(
-      resolveReloadGuard({ isEditing: false, isPublishReviewOpen: false, isNoteComposing: false }),
+      resolveReloadGuard({ isEditing: false, isPublishReviewOpen: false }),
       "allow",
     )
-    // 편집이 메모 확인보다 먼저 막는다
-    assert.equal(
-      resolveReloadGuard({ isEditing: true, isPublishReviewOpen: false, isNoteComposing: true }),
-      "block-editing",
-    )
-  })
-
-  it("resolveNoteComposing: 닫힌 옆판의 낡은 작성 보고는 새로고침을 막지 않는다", () => {
-    assert.equal(resolveNoteComposing({ sidePanelOpen: true, notesPanelComposing: true, memoSheetQuote: null }), true)
-    assert.equal(resolveNoteComposing({ sidePanelOpen: false, notesPanelComposing: true, memoSheetQuote: null }), false)
-    assert.equal(resolveNoteComposing({ sidePanelOpen: false, notesPanelComposing: false, memoSheetQuote: "인용" }), true)
-    assert.equal(resolveNoteComposing({ sidePanelOpen: true, notesPanelComposing: false, memoSheetQuote: null }), false)
-  })
-
-  it("isNoteComposingState: 인용 열기만으로도 작성 중으로 본다", () => {
-    assert.equal(isNoteComposingState({ isWriting: true, editingId: null, submitting: false }), true)
-    assert.equal(isNoteComposingState({ isWriting: false, editingId: "n1", submitting: false }), true)
-    assert.equal(isNoteComposingState({ isWriting: false, editingId: null, submitting: true }), true)
-    assert.equal(isNoteComposingState({ isWriting: false, editingId: null, submitting: false }), false)
   })
 
   it("shouldSkipPollTick: 숨은 탭·새로고침 중에는 건너뛴다", () => {

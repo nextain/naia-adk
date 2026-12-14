@@ -54,23 +54,24 @@ export function extractDecisionApprovalCode(item: DecisionItem): string | null {
   return null
 }
 
-export type DecisionTabFilter = "" | DecisionKind
+export type DecisionTabFilter = "" | "approval"
 
-const TABS: { id: DecisionTabFilter; labelKey: "dec.tabAll" | "dec.tabApprovals" | "dec.tabNotes" | "dec.tabWork" }[] = [
+// Single approvals list: approval + publish + publish_review.
+export const REVIEW_KINDS: readonly DecisionKind[] = ["approval", "publish", "publish_review"]
+
+export function isReviewKind(kind: DecisionKind): boolean {
+  return (REVIEW_KINDS as readonly string[]).includes(kind)
+}
+
+const TABS: { id: DecisionTabFilter; labelKey: "dec.tabAll" | "dec.tabApprovals" }[] = [
   { id: "", labelKey: "dec.tabAll" },
   { id: "approval", labelKey: "dec.tabApprovals" },
-  { id: "note", labelKey: "dec.tabNotes" },
-  { id: "work", labelKey: "dec.tabWork" },
 ]
 
 export function kindBadgeClass(kind: DecisionKind): string {
   switch (kind) {
     case "approval":
       return "border-amber-700/70 bg-amber-950/60 text-amber-300"
-    case "note":
-      return "border-blue-800/70 bg-blue-950/60 text-blue-300"
-    case "work":
-      return "border-violet-700/70 bg-violet-950/60 text-violet-300"
     default:
       return "border-neutral-700 bg-neutral-900 text-neutral-300"
   }
@@ -117,7 +118,7 @@ function DecisionRow({
     >
       <div className="flex items-center gap-1.5">
         <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${kindBadgeClass(item.kind)}`}>
-          {item.kind === "approval" ? t("dec.tabApprovals") : item.kind === "note" ? t("dec.tabNotes") : item.kind === "work" ? t("dec.tabWork") : item.kind}
+          {item.kind === "approval" ? t("dec.tabApprovals") : item.kind}
         </span>
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-white" title={item.title}>
           {item.title}
@@ -327,19 +328,19 @@ export function DecisionsDrawer({ open, onClose, onChanged, initialSnapshot, fet
     [refresh, onChanged, t, fetchFn],
   )
 
-  const items = useMemo(() => {
+  const reviewPending = useMemo(() => {
     const pending = snapshot?.pending ?? []
-    return tab ? pending.filter((i) => i.kind === tab) : pending
-  }, [snapshot, tab])
-  const counts = useMemo(() => {
-    const pending = snapshot?.pending ?? []
-    return {
-      all: pending.length,
-      approval: pending.filter((i) => i.kind === "approval").length,
-      note: pending.filter((i) => i.kind === "note").length,
-      work: pending.filter((i) => i.kind === "work").length,
-    }
+    return pending.filter((i) => isReviewKind(i.kind))
   }, [snapshot])
+  const items = useMemo(() => {
+    return tab ? reviewPending.filter((i) => i.kind === tab) : reviewPending
+  }, [reviewPending, tab])
+  const counts = useMemo(() => {
+    return {
+      all: reviewPending.length,
+      approval: reviewPending.filter((i) => i.kind === "approval").length,
+    }
+  }, [reviewPending])
 
   if (!open) return null
 
@@ -347,7 +348,7 @@ export function DecisionsDrawer({ open, onClose, onChanged, initialSnapshot, fet
     <div data-testid="decisions-drawer" role="dialog" aria-label={t("dec.title")} className="fixed inset-y-0 right-0 z-50 flex w-full max-w-sm flex-col border-l border-neutral-800 bg-neutral-950 shadow-2xl">
       <div className="flex items-center justify-between border-b border-neutral-800 px-4 py-3">
         <h2 className="text-sm font-semibold text-white">
-          {t("dec.pendingTab")} ({snapshot?.counts.total ?? 0})
+          {t("dec.pendingTab")} ({reviewPending.length})
         </h2>
         <button
           type="button"
@@ -360,7 +361,7 @@ export function DecisionsDrawer({ open, onClose, onChanged, initialSnapshot, fet
         </button>
       </div>
 
-      <div role="tablist" aria-label={t("dec.pendingTab")} className="grid grid-cols-4 gap-1 border-b border-neutral-800 p-2">
+      <div role="tablist" aria-label={t("dec.pendingTab")} className="grid grid-cols-2 gap-1 border-b border-neutral-800 p-2">
         {TABS.map(({ id, labelKey }) => {
           const selected = tab === id
           const count = id === "" ? counts.all : counts[id]

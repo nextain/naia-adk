@@ -19,7 +19,6 @@ import {
   canEditDoc,
   determineDocViewMode,
   inferKindFromPath,
-  type DocNoteItem,
   type FavoriteItem,
   type FileKind,
   type FolderGridEntry,
@@ -121,14 +120,11 @@ function DocsViewer() {
   const [pollSuspended, setPollSuspended] = useState(false)
   const [reloadCommitTick, setReloadCommitTick] = useState(0)
   const [pollResetTick, setPollResetTick] = useState(0)
-  const [isNoteComposing, setIsNoteComposing] = useState(false)
   const docRequestSeqRef = useRef(0)
   const docRequestAbortRef = useRef<AbortController | null>(null)
   const activeAddressRef = useRef("")
   const docReloadingRef = useRef(false)
   docReloadingRef.current = docReloading
-  const isNoteComposingRef = useRef(false)
-  isNoteComposingRef.current = isNoteComposing
   const docBaseHashRef = useRef(docBaseHash)
   docBaseHashRef.current = docBaseHash
   const isPublishReviewOpen = Boolean(searchParams.get("publishReview"))
@@ -149,12 +145,6 @@ function DocsViewer() {
     textContent?: string | null
     textTruncated?: boolean
   } | null>(null)
-
-  // 메모 데이터
-  const [notes, setNotes] = useState<DocNoteItem[]>([])
-  const [allOpenNotes, setAllOpenNotes] = useState<DocNoteItem[]>([])
-  const [noteCounts, setNoteCounts] = useState<Record<string, number>>({})
-  const [selectedQuote, setSelectedQuote] = useState<string | null>(null)
 
   // 즐겨찾기 데이터
   const [favorites, setFavorites] = useState<FavoriteItem[]>([])
@@ -198,35 +188,6 @@ function DocsViewer() {
   useEffect(() => {
     refreshPortal()
   }, [])
-
-  // 2. 전체 메모 및 카운트 불러오기
-  const refreshNotes = () => {
-    // 트리 카운트
-    fetch("/api/portal/notes/counts")
-      .then((res) => (res.ok ? res.json() : {}))
-      .then((counts) => setNoteCounts(counts))
-      .catch(() => {})
-
-    // 전체 열린 메모 (배너용)
-    fetch("/api/portal/notes?status=open")
-      .then((res) => (res.ok ? res.json() : { notes: [] }))
-      .then((data) => setAllOpenNotes(data.notes || []))
-      .catch(() => {})
-
-    // 현재 문서 메모
-    if (sourceParam && pathParam && viewMode === "doc") {
-      fetch(`/api/portal/notes?source=${encodeURIComponent(sourceParam)}&path=${encodeURIComponent(pathParam)}`)
-        .then((res) => (res.ok ? res.json() : { notes: [] }))
-        .then((data) => setNotes(data.notes || []))
-        .catch(() => {})
-    } else {
-      setNotes([])
-    }
-  }
-
-  useEffect(() => {
-    refreshNotes()
-  }, [sourceParam, pathParam, viewMode])
 
   // 3. 즐겨찾기 목록 불러오기
   const refreshFavorites = () => {
@@ -286,8 +247,6 @@ function DocsViewer() {
       setDocReloading(false)
       docReloadingRef.current = false
       setPollSuspended(false)
-      setIsNoteComposing(false)
-      isNoteComposingRef.current = false
     }
     setStarError(null)
     setGroupFavoriteError(null)
@@ -356,12 +315,8 @@ function DocsViewer() {
     const guard = resolveReloadGuard({
       isEditing: isEditingRef.current,
       isPublishReviewOpen: isPublishReviewOpenRef.current,
-      isNoteComposing: isNoteComposingRef.current,
     })
-    if (guard === "block-editing" || guard === "block-publish-review") return
-    if (guard === "confirm-note") {
-      if (typeof window !== "undefined" && !window.confirm(t("docs.reloadWhileNoteConfirm"))) return
-    }
+    if (guard !== "allow") return
     const targetKey = activeAddressRef.current
     const seq = ++docRequestSeqRef.current
     docRequestAbortRef.current?.abort()
@@ -597,10 +552,8 @@ function DocsViewer() {
       currentSource={sourceParam}
       currentPath={pathParam}
       sourceTab={currentSourceTab}
-      noteCounts={noteCounts}
       mobileTreeOpen={mobileTreeOpen}
       onToggleMobileTree={() => setMobileTreeOpen(!mobileTreeOpen)}
-      allOpenNotes={allOpenNotes}
       favorites={favorites}
       onRemoveFavorite={handleRemoveFavorite}
       isFavorite={isFavorite}
@@ -683,15 +636,6 @@ function DocsViewer() {
       docReloading={docReloading}
       reloadError={reloadError}
       reloadCommitTick={reloadCommitTick}
-      onNoteComposingChange={(active) => {
-        setIsNoteComposing(active)
-        isNoteComposingRef.current = active
-      }}
-      notes={notes}
-      selectedQuote={selectedQuote}
-      onQuoteSelect={(q) => setSelectedQuote(q)}
-      onClearQuote={() => setSelectedQuote(null)}
-      onNotesChange={refreshNotes}
       fileData={fileData}
       hasCompanySource={hasCompanySource}
       linkedCards={linkedCards}

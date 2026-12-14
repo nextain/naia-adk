@@ -1,22 +1,13 @@
-// Section + focus-note scrolling for the docs view (ported from the
-// pre-11/24 docs UX, dependency-free).
+// Section scrolling for the docs view (dependency-free).
 // After the doc body renders, an address hash (`#...`) or a `&section=N`
-// param scrolls to the matching heading and flashes it briefly. A
-// `&note=<id>` param scrolls the memo panel to that note card instead.
-// Misses are silent no-ops: the reader stays at the top.
+// param scrolls to the matching heading and flashes it briefly. Misses are
+// silent no-ops: the reader stays at the top.
 
 export const SECTION_FLASH_CLASS = "doc-section-flash"
 export const SECTION_FLASH_MS = 2400
 
-export const NOTE_FLASH_CLASS = "doc-note-flash"
-export const NOTE_FLASH_MS = 2500
-
 export interface SectionScrollRoot {
   querySelectorAll: (selector: string) => ArrayLike<Element> | Iterable<Element>
-}
-
-export interface FocusNotePanel {
-  querySelector: (selector: string) => Element | null
 }
 
 function slugify(text: string): string {
@@ -85,7 +76,6 @@ export function scrollToSection(
   if (!el) return false
   if (typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "start" })
   el.classList.remove(SECTION_FLASH_CLASS)
-  // Re-trigger the flash even when the same heading is picked twice in a row.
   void el.offsetWidth
   el.classList.add(SECTION_FLASH_CLASS)
   for (const other of Array.from((root as SectionScrollRoot).querySelectorAll("[data-section-target]")) as HTMLElement[]) {
@@ -95,37 +85,5 @@ export function scrollToSection(
   setTimeout(() => {
     el.classList.remove(SECTION_FLASH_CLASS)
   }, SECTION_FLASH_MS)
-  return true
-}
-
-// Find the note card for `&note=<id>`, preferring the thread's newest item.
-export function findFocusNoteElement(
-  panel: FocusNotePanel | null | undefined,
-  noteId: string | null | undefined,
-): HTMLElement | null {
-  if (!panel || !noteId) return null
-  const escaped =
-    typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(noteId) : noteId
-  const card = panel.querySelector(`[data-note-id="${escaped}"]`) as HTMLElement | null
-  if (!card) return null
-  const items = card.querySelectorAll('[data-testid="note-thread-item]')
-  const list = Array.from(items) as HTMLElement[]
-  return list.length ? list[list.length - 1] : card
-}
-
-// Scroll the memo panel to the note card and flash it. Returns true on success.
-export function scrollToFocusNote(
-  panel: FocusNotePanel | null | undefined,
-  noteId: string | null | undefined,
-): boolean {
-  const el = findFocusNoteElement(panel, noteId)
-  if (!el) return false
-  if (typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "center" })
-  el.classList.remove(NOTE_FLASH_CLASS)
-  void el.offsetWidth
-  el.classList.add(NOTE_FLASH_CLASS)
-  setTimeout(() => {
-    el.classList.remove(NOTE_FLASH_CLASS)
-  }, NOTE_FLASH_MS)
   return true
 }

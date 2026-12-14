@@ -19,13 +19,11 @@ import { extractDecisionApprovalCode } from "./DecisionsDrawer"
 import { useT } from "../i18n/provider.tsx"
 
 type MainTab = "pending" | "history"
-type Category = "" | DecisionKind
+type Category = "" | "approval"
 
-const CATEGORIES: { id: Category; labelKey: "dec.tabAll" | "dec.tabApprovals" | "dec.tabNotes" | "dec.tabWork" }[] = [
+const CATEGORIES: { id: Category; labelKey: "dec.tabAll" | "dec.tabApprovals" }[] = [
   { id: "", labelKey: "dec.tabAll" },
   { id: "approval", labelKey: "dec.tabApprovals" },
-  { id: "note", labelKey: "dec.tabNotes" },
-  { id: "work", labelKey: "dec.tabWork" },
 ]
 
 function statusLabel(status: DecisionItem["status"], t: (key: any) => string): string {
@@ -237,14 +235,17 @@ function DecisionsInner() {
     [refresh, t],
   )
 
+  // Display only approval/publish/publish_review items from the compatible API response.
+  const reviewKinds = useMemo(() => new Set(["approval", "publish", "publish_review"]), [])
   const list = useMemo(() => {
     const base = mainTab === "pending" ? (snapshot?.pending ?? []) : (snapshot?.history ?? [])
-    const filtered = category ? base.filter((i) => i.kind === category) : base
+    const reviewOnly = base.filter((i) => reviewKinds.has(i.kind))
+    const filtered = category ? reviewOnly.filter((i) => i.kind === category) : reviewOnly
     if (focusItem && mainTab === "pending") {
       return [...filtered].sort((a, b) => (a.id === focusItem ? -1 : b.id === focusItem ? 1 : 0))
     }
     return filtered
-  }, [snapshot, mainTab, category, focusItem])
+  }, [snapshot, mainTab, category, focusItem, reviewKinds])
 
   return (
     <main className="mx-auto max-w-3xl px-4 py-8 text-neutral-100">
@@ -254,8 +255,8 @@ function DecisionsInner() {
       <div role="tablist" aria-label={t("dec.title")} className="mb-3 grid grid-cols-2 gap-1 rounded-lg border border-neutral-800 bg-neutral-900 p-1">
         {(
           [
-            { id: "pending", label: t("dec.pendingTab"), count: snapshot?.counts.total ?? 0 },
-            { id: "history", label: t("dec.historyTab"), count: snapshot?.history.length ?? 0 },
+            { id: "pending", label: t("dec.pendingTab"), count: (snapshot?.pending ?? []).filter((i) => reviewKinds.has(i.kind)).length },
+            { id: "history", label: t("dec.historyTab"), count: (snapshot?.history ?? []).filter((i) => reviewKinds.has(i.kind)).length },
           ] as const
         ).map((tab) => (
           <button

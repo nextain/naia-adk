@@ -60,7 +60,7 @@ export function isTeamsHeadlessPath(url, method) {
   )
 }
 
-// 포털 문서함(/api/portal 및 하위 문서·검색·텍스트·에셋·폴더·메모·즐겨찾기·게시·저장소)도
+// 포털 문서함(/api/portal 및 하위 문서·검색·텍스트·에셋·폴더·즐겨찾기·게시·저장소)도
 // 격리(restricted) 그룹 RBAC 판정에 검증된 로그인 계정(x-ax-account-key)이 필요하다.
 function isPortalDocsPath(url) {
   if (typeof url !== "string") return false
@@ -75,8 +75,6 @@ function isPortalDocsPath(url) {
     pathname === "/api/portal/search" ||
     pathname === "/api/portal/asset" ||
     pathname === "/api/portal/folder" ||
-    pathname === "/api/portal/notes" ||
-    pathname.startsWith("/api/portal/notes/") ||
     pathname === "/api/portal/favorites" ||
     pathname.startsWith("/api/portal/favorites/") ||
     pathname === "/api/portal/publish" ||

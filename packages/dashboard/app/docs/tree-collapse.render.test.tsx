@@ -144,7 +144,7 @@ describe("문서 트리 접기·펴기 렌더 및 상태 (docs.treeCollapsed)", 
     assert.ok(htmlExpanded.includes('data-testid="tree-resizer"'))
   })
 
-  it("메모 패널이 독립 스크롤(sticky) 구조로 그려진다", () => {
+  it("연결된 업무 카드 패널이 독립 스크롤(sticky) 구조로 그려진다 (P2-1 메모 패널 제거)", () => {
     const html = renderToStaticMarkup(
       <DocsView
         activeTab="common"
@@ -157,11 +157,12 @@ describe("문서 트리 접기·펴기 렌더 및 상태 (docs.treeCollapsed)", 
         notes={[]}
       />,
     )
-    assert.ok(html.includes('data-testid="notes-panel"'))
+    assert.ok(!html.includes('data-testid="notes-panel"'))
+    assert.ok(!html.includes('data-testid="notes-resizer"'))
+    assert.ok(html.includes('data-testid="linked-cards-panel"'))
     assert.ok(html.includes("lg:sticky"))
     assert.ok(html.includes("lg:overflow-y-auto"))
     assert.ok(html.includes('data-testid="doc-body-shell"'))
-    assert.ok(html.includes('data-testid="notes-resizer"'))
   })
 
   it("문서목록·메모 가로 크기: 명시 storage가 있으면 저장값을 복원하고, 없으면 SSR 기본값(288px)으로 결정적 렌더한다", () => {

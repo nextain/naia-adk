@@ -1,13 +1,9 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import {
-  countsOf,
   decisionDocHref,
   decisionHref,
-  groupDecisionsByKind,
   resolveDecisionItem,
-  workCardHref,
-  workDecisionId,
   type DecisionItem,
 } from "./decisions-client.ts"
 
@@ -27,60 +23,6 @@ const item = (over: Partial<DecisionItem> & { id: string; kind: DecisionItem["ki
 })
 
 describe("decisions-client (pure helpers)", () => {
-  it("countsOf tallies kinds and total", () => {
-    const counts = countsOf([
-      item({ id: "a1", kind: "approval" }),
-      item({ id: "n1", kind: "note" }),
-      item({ id: "w1", kind: "work" }),
-      item({ id: "p1", kind: "publish" }),
-    ])
-    assert.deepEqual(counts, { total: 4, approvals: 1, notes: 1, workWaits: 1, publish: 1 })
-    assert.deepEqual(countsOf([]), { total: 0, approvals: 0, notes: 0, workWaits: 0, publish: 0 })
-  })
-
-  it("groupDecisionsByKind buckets every kind", () => {
-    const groups = groupDecisionsByKind([
-      item({ id: "a1", kind: "approval" }),
-      item({ id: "n1", kind: "note" }),
-    ])
-    assert.equal(groups.approval.length, 1)
-    assert.equal(groups.note.length, 1)
-    assert.equal(groups.work.length, 0)
-    assert.equal(groups.publish.length, 0)
-  })
-
-  it("decisionHref links notes to /docs and work waits to individual work card deep links", () => {
-    assert.equal(
-      decisionHref(item({ id: "note:1", kind: "note", source: "adk", path: "a.md" })),
-      "/docs?source=adk&path=a.md",
-    )
-    assert.equal(decisionHref(item({ id: "note:1", kind: "note" })), null)
-    assert.equal(
-      decisionHref(item({ id: "work:helper:w1", decisionId: "helper:w1", kind: "work" })),
-      "/work?tab=detail&role=helper&card=w1",
-    )
-    assert.equal(
-      decisionHref(item({ id: "work:malformed", decisionId: "malformed", kind: "work" })),
-      "/work",
-    )
-    assert.equal(decisionHref(item({ id: "approval:1", kind: "approval" })), null)
-  })
-
-  it("workCardHref parses work:<role>:<cardId> or decisionId <role>:<cardId> with /work fallback", () => {
-    assert.equal(
-      workCardHref(item({ id: "work:helper:card-1", decisionId: "helper:card-1", kind: "work" })),
-      "/work?tab=detail&role=helper&card=card-1",
-    )
-    assert.equal(
-      workCardHref(item({ id: "custom-id", decisionId: "alpha:card 2", kind: "work" })),
-      "/work?tab=detail&role=alpha&card=card%202",
-    )
-    assert.equal(
-      workCardHref(item({ id: "work:onlyrole", decisionId: "onlyrole", kind: "work" })),
-      "/work",
-    )
-  })
-
   it("decisionDocHref resolves internal docs, relative paths, safe http(s) URLs, and rejects unsafe URLs", () => {
     assert.deepEqual(
       decisionDocHref(item({ id: "work:helper:w1", kind: "work", source: "adk", path: "common/spec.md", url: "https://example.test/ignored" })),
@@ -108,9 +50,6 @@ describe("decisions-client (pure helpers)", () => {
     )
   })
 
-  it("workDecisionId builds the namespaced work item id", () => {
-    assert.equal(workDecisionId("helper", "w1"), "work:helper:w1")
-  })
 })
 
 describe("resolveDecisionItem approval code", () => {

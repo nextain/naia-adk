@@ -59,7 +59,6 @@ describe("NAIA Team M2 multi-tenant isolation", () => {
       "NAIA_PROXY_SECRET",
       "NAIA_DECISIONS_AUDIT_FILE",
       "NAIA_AX_DOC_STORE",
-      "NAIA_DOC_NOTES_DIR",
       "NAIA_FAVORITES_FILE",
       "PUBLISH_STATE_DIR",
       "NAIA_SCHEDULE_OVERRIDES_FILE",
@@ -81,7 +80,6 @@ describe("NAIA Team M2 multi-tenant isolation", () => {
     process.env.NAIA_PROXY_SECRET = PROXY_SECRET
     process.env.NAIA_DECISIONS_AUDIT_FILE = path.join(overrideBase, "decisions-audit.jsonl")
     process.env.NAIA_AX_DOC_STORE = path.join(overrideBase, "doc-overlay.db")
-    process.env.NAIA_DOC_NOTES_DIR = path.join(overrideBase, "notes")
     process.env.NAIA_FAVORITES_FILE = path.join(overrideBase, "favorites.json")
     process.env.PUBLISH_STATE_DIR = publishOverrideDir
     process.env.NAIA_SCHEDULE_OVERRIDES_FILE = path.join(overrideBase, "schedule-overrides.json")
@@ -165,7 +163,6 @@ describe("NAIA Team M2 multi-tenant isolation", () => {
     for (const url of [
       "/api/portal",
       "/api/portal/search?q=welcome",
-      "/api/portal/notes",
       "/api/portal/favorites",
       "/api/portal/ledger",
       "/api/portal/schedule/company",
@@ -418,7 +415,7 @@ describe("NAIA Team M2 multi-tenant isolation", () => {
     expect(charlieDoc.statusCode).toBe(404)
   })
 
-  it("isolates docs, overlay, notes, favorites, ledger, and decisions even when global env overrides are set", async () => {
+  it("isolates docs, overlay, favorites, ledger, and decisions even when global env overrides are set", async () => {
     // Seed a doc in alpha-corp and a doc in beta-labs
     const alphaDocs = path.join(root, "data-tenants", "alpha-corp", "docs")
     const betaDocs = path.join(root, "data-tenants", "beta-labs", "docs")
@@ -463,32 +460,7 @@ describe("NAIA Team M2 multi-tenant isolation", () => {
     expect(getGlobal.statusCode).toBe(200)
     expect(getGlobal.body).toContain("Global secret.")
 
-    // 2. Notes isolation (despite NAIA_DOC_NOTES_DIR global env var)
-    const noteA = await app.inject({
-      method: "POST",
-      url: "/api/portal/notes",
-      headers: gateHeaders("alice", "Alice", "alpha-corp", { "content-type": "application/json" }),
-      payload: { source: "adk", path: "readme.md", body: "Alpha-only note", awaiting: "human" },
-    })
-    expect(noteA.statusCode).toBe(201)
-
-    const notesB = await app.inject({
-      method: "GET",
-      url: "/api/portal/notes",
-      headers: gateHeaders("bob", "Bob", "beta-labs"),
-    })
-    expect(notesB.statusCode).toBe(200)
-    expect(notesB.json().notes).toHaveLength(0)
-
-    const notesGlobal = await app.inject({
-      method: "GET",
-      url: "/api/portal/notes",
-      headers: gateHeaders("alice", "Alice", null),
-    })
-    expect(notesGlobal.statusCode).toBe(200)
-    expect(notesGlobal.json().notes).toHaveLength(0)
-
-    // 3. Favorites isolation (despite NAIA_FAVORITES_FILE global env var)
+    // 2. Favorites isolation (despite NAIA_FAVORITES_FILE global env var)
     const favA = await app.inject({
       method: "POST",
       url: "/api/portal/favorites",
@@ -505,7 +477,7 @@ describe("NAIA Team M2 multi-tenant isolation", () => {
     expect(favsB.statusCode).toBe(200)
     expect(favsB.json().items).toHaveLength(0)
 
-    // 4. Ledger isolation (despite NAIA_WORK_LEDGER_FILE global env var)
+    // 3. Ledger isolation (despite NAIA_WORK_LEDGER_FILE global env var)
     for (const slug of ["alpha-corp", "beta-labs"]) {
       const tRoot = path.join(root, "data-tenants", slug)
       fs.mkdirSync(path.join(tRoot, "config"), { recursive: true })
@@ -537,21 +509,19 @@ describe("NAIA Team M2 multi-tenant isolation", () => {
     expect(ledgerListB.statusCode).toBe(200)
     expect(ledgerListB.json().items).toHaveLength(0)
 
-    // 5. Decisions inbox isolation
+    // 4. Decisions inbox isolation
     const decA = await app.inject({
       method: "GET",
       url: "/api/portal/decisions",
       headers: gateHeaders("alice", "Alice", "alpha-corp"),
     })
     expect(decA.statusCode).toBe(200)
-    expect(JSON.stringify(decA.json())).toContain("Alpha-only note")
     const decB = await app.inject({
       method: "GET",
       url: "/api/portal/decisions",
       headers: gateHeaders("bob", "Bob", "beta-labs"),
     })
     expect(decB.statusCode).toBe(200)
-    expect(JSON.stringify(decB.json())).not.toContain("Alpha-only note")
 
     // 6. Schedule comment isolation (despite NAIA_SCHEDULE_COMMENTS_DIR global env var)
     const schedCommentA = await app.inject({

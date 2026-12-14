@@ -319,20 +319,19 @@ describe("Portal Real Fastify HTTP Contract E2E (R3-H2)", () => {
     expect(dlBytes.equals(fileBytes)).toBe(true)
   })
 
-  it("4. NAIA_DOC_NOTES_DIR supports real HTTP POST -> GET roundtrip even when adkRoot is read-only", async () => {
+  it("4. P2-1: removed /notes routes return 404 over real HTTP (no note files written)", async () => {
     const customNotesDir = path.join(notesDir, "e2e-roundtrip")
     process.env.NAIA_DOC_NOTES_DIR = customNotesDir
     fs.chmodSync(tempRoot, 0o500)
     try {
-      // Untrusted write must fail with 403
+      // Removed routes 404 for untrusted and trusted callers alike.
       const untrustedPost = await fetch(`${baseUrl}/api/portal/notes`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ source: "adk", path: "contract.md", body: "unauthorized" }),
       })
-      expect(untrustedPost.status).toBe(403)
+      expect(untrustedPost.status).toBe(404)
 
-      // Trusted POST -> 201
       const createRes = await fetch(`${baseUrl}/api/portal/notes`, {
         method: "POST",
         headers: trustedHeaders({ "content-type": "application/json" }),
@@ -343,30 +342,18 @@ describe("Portal Real Fastify HTTP Contract E2E (R3-H2)", () => {
           body: "Persisted via NAIA_DOC_NOTES_DIR",
         }),
       })
-      expect(createRes.status).toBe(201)
-      const created = (await createRes.json()) as { note: { id: string; body: string; path: string } }
-      expect(created.note.id).toBeTruthy()
-      expect(created.note.body).toBe("Persisted via NAIA_DOC_NOTES_DIR")
-      expect(fs.existsSync(path.join(customNotesDir, `${created.note.id}.json`))).toBe(true)
-      expect(fs.existsSync(path.join(tempRoot, ".agents", "work", "doc-notes"))).toBe(false)
+      expect(createRes.status).toBe(404)
+      expect(fs.existsSync(customNotesDir)).toBe(false)
 
-      // Trusted GET single note -> 200
-      const getOneRes = await fetch(`${baseUrl}/api/portal/notes/${encodeURIComponent(created.note.id)}`, {
+      const getOneRes = await fetch(`${baseUrl}/api/portal/notes/20261127-120000-abcdef`, {
         headers: trustedHeaders(),
       })
-      expect(getOneRes.status).toBe(200)
-      const fetched = (await getOneRes.json()) as { note: { id: string; body: string; quote: string } }
-      expect(fetched.note.id).toBe(created.note.id)
-      expect(fetched.note.body).toBe("Persisted via NAIA_DOC_NOTES_DIR")
-      expect(fetched.note.quote).toBe("Real Fastify E2E.")
+      expect(getOneRes.status).toBe(404)
 
-      // Trusted GET notes list -> 200 includes created note
       const listRes = await fetch(`${baseUrl}/api/portal/notes?source=adk&path=contract.md`, {
         headers: trustedHeaders(),
       })
-      expect(listRes.status).toBe(200)
-      const listed = (await listRes.json()) as { notes: Array<{ id: string }> }
-      expect(listed.notes.some((n) => n.id === created.note.id)).toBe(true)
+      expect(listRes.status).toBe(404)
     } finally {
       fs.chmodSync(tempRoot, 0o755)
     }

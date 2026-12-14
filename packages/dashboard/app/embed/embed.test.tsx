@@ -592,100 +592,44 @@ describe("AxDashboardEmbed", () => {
     assert.ok(find(root, "embed-decision-d2"), "d2 visible under rejected filter")
   })
 
-  it("docs notes panel: hidden when listNotes/addNote absent, renders sorted notes + add + toggle + error surfacing", async () => {
+  it("P2-1: controller.openDoc/reload make 0 calls to listNotes; notes panel never renders", async () => {
     const calls = { prompts: [], previews: [], recorded: [] }
     const base = makeAdapter(calls)
-
-    // 1) Neither listNotes nor addNote -> Notes panel not rendered
-    const ctlNoNotes = createAxEmbedController({ adapter: base })
-    await ctlNoNotes.openDoc("notes/spec.md")
-    assert.equal(find(tree(ctlNoNotes, "en", base), "embed-doc-notes"), null, "notes panel hidden when adapter lacks listNotes/addNote")
-
-    // 2) With listNotes, addNote, toggleNoteDone
-    let notesStore: Array<{
-      id: string; source: string; path: string; quote: string | null; body: string
-      status: "open" | "resolved"; reply: string | null; createdAt: string; updatedAt: string; resolvedAt: string | null
-    }> = [
-      { id: "n-done", source: "workspace", path: "notes/spec.md", quote: null, body: "Resolved first", status: "resolved", reply: null, createdAt: "2026-11-29T10:00:00Z", updatedAt: "2026-11-29T10:00:00Z", resolvedAt: "2026-11-29T11:00:00Z" },
-      { id: "n-old", source: "workspace", path: "notes/spec.md", quote: null, body: "Older open note", status: "open", reply: null, createdAt: "2026-11-28T09:00:00Z", updatedAt: "2026-11-28T09:00:00Z", resolvedAt: null },
-      { id: "n-new", source: "workspace", path: "notes/spec.md", quote: null, body: "Newer open note", status: "open", reply: null, createdAt: "2026-11-29T09:00:00Z", updatedAt: "2026-11-29T09:00:00Z", resolvedAt: null },
-    ]
-    const added: Array<{ path: string; note: string }> = []
-    const toggled: Array<{ path: string; noteId: string }> = []
-    let failAdd = false
+    let listNotesCalls = 0
     const adapter: AxDashboardAdapter = {
       ...base,
       docs: {
         ...base.docs,
-        listNotes: async () => notesStore.map((n) => ({ ...n })),
-        addNote: async (path, note) => {
-          if (failAdd) throw new Error("Disk quota exceeded")
-          added.push({ path, note })
-          notesStore = [
-            ...notesStore,
-            { id: `n-${added.length}`, source: "workspace", path, quote: null, body: note, status: "open", reply: null, createdAt: "2026-11-30T01:00:00Z", updatedAt: "2026-11-30T01:00:00Z", resolvedAt: null },
-          ]
-        },
-        toggleNoteDone: async (path, noteId) => {
-          toggled.push({ path, noteId })
-          notesStore = notesStore.map((n) =>
-            n.id === noteId ? { ...n, status: n.status === "open" ? "resolved" : "open" } : n,
-          )
+        // Deprecated compat stub: controller must never call it.
+        listNotes: async () => {
+          listNotesCalls += 1
+          return []
         },
       },
     }
 
     const ctl = createAxEmbedController({ adapter })
     await ctl.openDoc("notes/spec.md")
+    assert.equal(listNotesCalls, 0, "openDoc must make 0 calls to listNotes")
+    assert.equal(find(tree(ctl, "en", adapter), "embed-doc-notes"), null, "notes panel never renders")
 
-    const h = createTestHarness()
-    const render = () => h.renderTree(<AxDashboardEmbedView state={ctl.getState()} locale="en" controller={ctl} adapter={adapter} />)
-    let root = render()
+    await ctl.reload()
+    assert.equal(listNotesCalls, 0, "reload must make 0 calls to listNotes")
 
-    const panel = find(root, "embed-doc-notes")
-    assert.ok(panel, "notes panel rendered when listNotes/addNote provided")
-    const ssr = html(ctl, "en", adapter)
-    assert.match(ssr, /2 open|open.*2|2/, "shows open note count")
-    // Open notes sorted newest first before resolved notes
-    const idxNew = ssr.indexOf("Newer open note")
-    const idxOld = ssr.indexOf("Older open note")
-    const idxDone = ssr.indexOf("Resolved first")
-    assert.ok(idxNew >= 0 && idxOld > idxNew && idxDone > idxOld, "notes sorted open-first, newest-first")
+    // Cards-only side panel still renders for the open doc.
+    assert.ok(find(tree(ctl, "en", adapter), "embed-doc-cards"), "cards panel renders without notes")
+  })
 
-    // Empty / whitespace submit does not call addNote
-    const input = find(root, "embed-doc-note-input")
-    const submit = find(root, "embed-doc-note-submit")
-    assert.ok(input && submit, "note input and submit button rendered")
-    input.props.onChange({ target: { value: "   " } })
-    root = render()
-    await find(root, "embed-doc-note-submit").props.onClick({ preventDefault() {} })
-    assert.equal(added.length, 0, "whitespace-only note not submitted")
-
-    // Non-empty submit calls addNote(path, trimmed), clears input, refreshes listNotes
-    find(root, "embed-doc-note-input").props.onChange({ target: { value: "  Check section 2  " } })
-    root = render()
-    await find(root, "embed-doc-note-submit").props.onClick({ preventDefault() {} })
-    root = render()
-    assert.deepEqual(added, [{ path: "notes/spec.md", note: "Check section 2" }])
-    assert.equal(find(root, "embed-doc-note-input").props.value, "", "input cleared after submit")
-    assert.ok(find(root, "embed-doc-note-toggle-n-1"), "newly added note appears after listNotes refresh")
-
-    // Toggle done calls toggleNoteDone and refreshes
-    const toggleBtn = find(root, "embed-doc-note-toggle-n-new")
-    assert.ok(toggleBtn, "per-note toggle button rendered when toggleNoteDone provided")
-    await toggleBtn.props.onClick()
-    root = render()
-    assert.deepEqual(toggled, [{ path: "notes/spec.md", noteId: "n-new" }])
-
-    // Error surfacing: addNote failure is rendered visibly, never swallowed
-    failAdd = true
-    find(root, "embed-doc-note-input").props.onChange({ target: { value: "Will fail" } })
-    root = render()
-    await find(root, "embed-doc-note-submit").props.onClick({ preventDefault() {} })
-    root = render()
-    const alerts = findAll(root, (n) => n.props?.role === "alert" || n.props?.["data-testid"] === "embed-doc-notes-error")
-    assert.ok(alerts.length > 0, "note error rendered visibly")
-    assert.match(JSON.stringify(alerts), /Disk quota exceeded/, "error message surfaced")
+  it("P2-1: quote popup (selection -> ask-naia) still works after notes removal", async () => {
+    const calls = { prompts: [] as any[], previews: [], recorded: [] }
+    const adapter = makeAdapter(calls)
+    const ctl = createAxEmbedController({ adapter })
+    await ctl.openDoc("notes/spec.md")
+    ctl.setSelection({ text: "quoted passage", top: 12, left: 24 })
+    const btn = find(tree(ctl, "en", adapter), "embed-ask-naia")
+    assert.ok(btn, "embed-ask-naia quote popup renders on selection")
+    btn.props.onClick()
+    assert.deepEqual(calls.prompts, [{ text: "quoted passage", docPath: "notes/spec.md" }])
   })
 
   it("initial doc auto-open: initialDocPath, root index/Welcome/README priority, top-level docs dir, no reopen after closeDoc", async () => {
@@ -789,30 +733,12 @@ describe("AxDashboardEmbed", () => {
     assert.deepEqual(activeChanges[activeChanges.length - 1], { tab: "docs", docPath: null })
   })
 
-  it("3-pane layout: right side panel is sticky side-by-side sibling, collapsible, 2-tab (notes/cards), and left tree collapses on desktop", async () => {
+  it("3-pane layout: right side panel is sticky side-by-side sibling, collapsible, cards-only (P2-1), and left tree collapses on desktop", async () => {
     const calls = { prompts: [], previews: [], recorded: [] }
     let ledgerLoads = 0
     const base = makeAdapter(calls)
     const adapter: AxDashboardAdapter = {
       ...base,
-      docs: {
-        ...base.docs,
-        listNotes: async () => [
-          {
-            id: "n1",
-            source: "workspace",
-            path: "notes/spec.md",
-            quote: null,
-            body: "Side panel note",
-            status: "open",
-            reply: null,
-            createdAt: "2026-11-30T09:00:00Z",
-            updatedAt: "2026-11-30T09:00:00Z",
-            resolvedAt: null,
-          },
-        ],
-        addNote: async () => {},
-      },
       work: {
         loadLedger: async () => {
           ledgerLoads++
@@ -838,7 +764,7 @@ describe("AxDashboardEmbed", () => {
 
     // 1) Side panel renders as a sticky side-by-side sibling of doc body inside an md:flex-row container
     const sidePanel = find(root, "embed-doc-side-panel")
-    assert.ok(sidePanel, "embed-doc-side-panel rendered by default when notes/work available")
+    assert.ok(sidePanel, "embed-doc-side-panel rendered by default when work available")
     const sidePanelClass = String(sidePanel.props?.className ?? "")
     assert.match(sidePanelClass, /\bmd:sticky\b/, "side panel has md:sticky")
     assert.match(sidePanelClass, /\bmd:w-72\b/, "side panel has md:w-72")
@@ -876,24 +802,12 @@ describe("AxDashboardEmbed", () => {
     assert.ok(find(root, "embed-doc-side-panel"), "side panel expands when toggled back on")
     assert.equal(find(root, "embed-docs-side-panel-toggle").props["aria-expanded"], true)
 
-    // 3) 2-tab switching between notes and work cards
-    const tablist = find(root, "embed-docs-side-tabs")
-    const notesTab = find(root, "embed-docs-side-tab-notes")
-    const cardsTab = find(root, "embed-docs-side-tab-cards")
-    assert.ok(tablist && notesTab && cardsTab, "2-tab side panel header rendered")
-    assert.equal(tablist.props.role, "tablist")
-    assert.equal(notesTab.props["aria-selected"], true)
-    assert.equal(cardsTab.props["aria-selected"], false)
-    assert.ok(find(root, "embed-doc-notes"), "notes panel visible on notes tab")
-    assert.equal(find(root, "embed-doc-cards"), null, "cards panel hidden on notes tab")
-
-    cardsTab.props.onClick()
-    root = render()
-    assert.equal(find(root, "embed-docs-side-tab-notes").props["aria-selected"], false)
-    assert.equal(find(root, "embed-docs-side-tab-cards").props["aria-selected"], true)
-    assert.equal(find(root, "embed-doc-notes"), null, "notes panel hidden on cards tab")
+    // 3) P2-1: single cards panel, no tab switching, no notes UI
+    assert.equal(find(root, "embed-docs-side-tabs"), null, "no tab header after notes removal")
+    assert.equal(find(root, "embed-docs-side-tab-notes"), null, "notes tab gone after P2-1")
+    assert.equal(find(root, "embed-doc-notes"), null, "notes panel gone after P2-1")
     const cardsPanel = find(root, "embed-doc-cards")
-    assert.ok(cardsPanel, "cards panel visible on cards tab")
+    assert.ok(cardsPanel, "cards panel visible without tab switching")
     assert.ok(find(cardsPanel, "embed-doc-card-c-linked"), "linked work card displayed for notes/spec.md")
     assert.equal(find(cardsPanel, "embed-doc-card-c-other"), null, "non-linked card omitted when linked cards exist")
 
@@ -901,7 +815,7 @@ describe("AxDashboardEmbed", () => {
     await ctl.openDoc("notes/page.html")
     root = render()
     const fallbackCards = find(root, "embed-doc-cards")
-    assert.ok(fallbackCards, "cards panel still visible on cards tab for page.html")
+    assert.ok(fallbackCards, "cards panel still visible for page.html")
     assert.ok(find(fallbackCards, "embed-doc-card-c-other"), "open ledger cards shown as fallback when none linked")
     assert.equal(find(fallbackCards, "embed-doc-card-c-done"), null, "done cards excluded from open fallback")
 

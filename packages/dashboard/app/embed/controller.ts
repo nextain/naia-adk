@@ -1,6 +1,5 @@
 // Framework-agnostic store driving the embed shell (no React, no host APIs).
 import type { DocTreeNode } from "../docs/markdown.ts"
-import type { DocNoteItem } from "../docs/kinds.ts"
 import type { AxDashboardAdapter, EmbedDecisionEntry, EmbedLedger, EmbedScheduleItem, EmbedTabId } from "./adapter.ts"
 
 export interface EmbedSelection {
@@ -14,8 +13,6 @@ export interface EmbedState {
   tab: EmbedTabId
   tree: DocTreeNode[] | null
   doc: { path: string; content: string } | null
-  notes: DocNoteItem[] | null
-  notesError: string | null
   ledger: EmbedLedger | null
   schedule: EmbedScheduleItem[] | null
   decisions: EmbedDecisionEntry[] | null
@@ -83,7 +80,7 @@ export function createAxEmbedController(opts: {
 }): AxEmbedController {
   const { adapter } = opts
   let state: EmbedState = {
-    tab: opts.initialTab ?? "docs", tree: null, doc: null, notes: null, notesError: null,
+    tab: opts.initialTab ?? "docs", tree: null, doc: null,
     ledger: null, schedule: null, decisions: null, selection: null, loading: false, error: null,
   }
   let autoOpenAttempted = false
@@ -121,15 +118,6 @@ export function createAxEmbedController(opts: {
       return true
     }
   }
-  const loadNotesForPath = async (path: string): Promise<Pick<EmbedState, "notes" | "notesError">> => {
-    if (!adapter.docs.listNotes) return { notes: null, notesError: null }
-    try {
-      const notes = await adapter.docs.listNotes(path)
-      return { notes, notesError: null }
-    } catch (e) {
-      return { notes: [], notesError: e instanceof Error ? e.message : String(e) }
-    }
-  }
   const loadLedgerLazy = async (): Promise<Partial<EmbedState>> => {
     if (state.ledger !== null || !adapter.work?.loadLedger) return {}
     try {
@@ -150,12 +138,10 @@ export function createAxEmbedController(opts: {
     const committed = await guard("doc", async () => {
       const content = await adapter.docs.readDoc(path)
       const tree = state.tree ?? (await adapter.docs.listTree())
-      const notesPatch = await loadNotesForPath(path)
       const ledgerPatch = await loadLedgerLazy()
       return {
         doc: { path, content },
         tree,
-        ...notesPatch,
         ...ledgerPatch,
       }
     })
@@ -165,7 +151,7 @@ export function createAxEmbedController(opts: {
   const closeDoc = async () => {
     autoOpenAttempted = true
     seqs.set("doc", (seqs.get("doc") ?? 0) + 1)
-    set({ tab: "docs", doc: null, notes: null, notesError: null, selection: null, loading: false, error: null })
+    set({ tab: "docs", doc: null, selection: null, loading: false, error: null })
     notifyActiveChange()
     await loadTab("docs")
   }
@@ -177,7 +163,7 @@ export function createAxEmbedController(opts: {
         if (!autoOpenAttempted && !state.doc) {
           autoOpenAttempted = true
           const docSeqBefore = seqs.get("doc") ?? 0
-          set({ tab: "docs", doc: null, notes: null, notesError: null, selection: null })
+          set({ tab: "docs", doc: null, selection: null })
           let fetchedTree: DocTreeNode[] | null = null
           const committed = await guard("tab:docs", async () => {
             fetchedTree = await adapter.docs.listTree()
@@ -203,11 +189,9 @@ export function createAxEmbedController(opts: {
         await guard("doc", async () => {
           const content = await adapter.docs.readDoc(docPath)
           const tree = await adapter.docs.listTree()
-          const notesPatch = await loadNotesForPath(docPath)
           return {
             doc: { path: docPath, content },
             tree,
-            ...notesPatch,
           }
         })
         return

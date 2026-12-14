@@ -1,9 +1,4 @@
-// Selection popup position helpers (ported from the pre-11/24 docs UX).
-// On touch devices `mouseup` never fires for a long-press selection, so the
-// docs view watches `selectionchange` and floats a memo action right below the
-// selected text instead of forcing the reader to scroll back to the top.
-// The OS selection menu (copy, ...) stays above the selection; this button
-// sits below it, clear of the selection handles.
+// Selection popup position helper shared by docs and the embedded quote action.
 
 export interface RectLike {
   top: number
@@ -12,7 +7,7 @@ export interface RectLike {
   right: number
 }
 
-export interface MemoButtonPositionInput {
+export interface SelectionPopupPositionInput {
   /** Last line rect of the selection, in viewport coordinates. */
   rect: RectLike
   viewportWidth: number
@@ -24,17 +19,17 @@ export interface MemoButtonPositionInput {
   margin?: number
 }
 
-export const MEMO_BUTTON_WIDTH = 112
-export const MEMO_BUTTON_HEIGHT = 40
-export const MEMO_BUTTON_GAP = 36
-export const MEMO_BUTTON_MARGIN = 8
+export const SELECTION_POPUP_WIDTH = 112
+export const SELECTION_POPUP_HEIGHT = 40
+export const SELECTION_POPUP_GAP = 36
+export const SELECTION_POPUP_MARGIN = 8
 
-/** Viewport-clamped `position: fixed` coordinates for the floating memo button. */
-export function computeMemoButtonPosition(input: MemoButtonPositionInput): { top: number; left: number } {
-  const w = input.buttonWidth ?? MEMO_BUTTON_WIDTH
-  const h = input.buttonHeight ?? MEMO_BUTTON_HEIGHT
-  const gap = input.gap ?? MEMO_BUTTON_GAP
-  const margin = input.margin ?? MEMO_BUTTON_MARGIN
+/** Viewport-clamped `position: fixed` coordinates for an action below a selection. */
+export function computeSelectionPopupPosition(input: SelectionPopupPositionInput): { top: number; left: number } {
+  const w = input.buttonWidth ?? SELECTION_POPUP_WIDTH
+  const h = input.buttonHeight ?? SELECTION_POPUP_HEIGHT
+  const gap = input.gap ?? SELECTION_POPUP_GAP
+  const margin = input.margin ?? SELECTION_POPUP_MARGIN
   const { rect, viewportWidth, viewportHeight } = input
 
   const maxTop = Math.max(margin, viewportHeight - h - margin)
@@ -45,17 +40,4 @@ export function computeMemoButtonPosition(input: MemoButtonPositionInput): { top
   const left = Math.min(Math.max(center - w / 2, margin), maxLeft)
 
   return { top: Math.round(top), left: Math.round(left) }
-}
-
-/**
- * Whether the current selection gesture is touch/pen driven.
- * Desktop (mouse) keeps the existing `mouseup` flow, so this returns false.
- * - Last pointer was touch/pen: true
- * - Last pointer was mouse: false
- * - No pointer seen yet: fall back to coarse-pointer media (phones/tablets).
- */
-export function isTouchSelectionMode(lastPointerType: string | null, coarsePointer: boolean): boolean {
-  if (lastPointerType === "touch" || lastPointerType === "pen") return true
-  if (lastPointerType === "mouse") return false
-  return coarsePointer
 }

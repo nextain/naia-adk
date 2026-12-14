@@ -26,19 +26,6 @@ export interface FolderGridEntry {
   cover?: string
 }
 
-export interface DocNoteItem {
-  id: string
-  source: string
-  path: string
-  quote: string | null
-  body: string
-  status: "open" | "resolved"
-  reply: string | null
-  createdAt: string
-  updatedAt: string
-  resolvedAt: string | null
-}
-
 export interface FavoriteItem {
   source: string
   path: string
@@ -68,10 +55,6 @@ export const MSG_READ_ONLY = "보기 전용"
 export const MSG_NOT_FOUND = "찾을 수 없음"
 export const MSG_QUOTE_WHOLE_DOC = "문서 전체"
 export const MSG_DOC_HASH_MISSING = "문서 지문을 받지 못해 저장하지 않았습니다. 새로 고침 뒤 다시 시도해 주세요."
-
-export function getOpenNotesBannerText(count: number, locale: Locale = "ko"): string {
-  return formatMessage(getDict(locale)["docs.openNotesBanner"], { count })
-}
 
 // ── 파일 종류 판정 ──────────────────────────────────────────────────────────
 const KIND_EXT_MAP: Record<string, FileKind> = {
@@ -144,12 +127,6 @@ export function formatFileSize(bytes: number | null | undefined): string {
   return `${formatted} ${units[u]}`
 }
 
-// ── 인용 문자열 자르기 (SP-05, 최대 2000자) ─────────────────────────────────
-export function truncateQuote(text: string | null | undefined, maxLength = 2000): string {
-  if (!text) return ""
-  return text.slice(0, maxLength)
-}
-
 export function formatDimensions(width?: number | null, height?: number | null): string | null {
   if (!width || !height) return null
   return `${width}×${height}`
@@ -196,18 +173,6 @@ export function limitGridEntries(
     return { entries: sorted, truncated: false, total }
   }
   return { entries: sorted.slice(0, limit), truncated: true, total }
-}
-
-// ── 메모 정렬 (SP-05, 열린 것 먼저, 최신 순) ─────────────────────────────────
-export function sortNotes(notes: DocNoteItem[]): DocNoteItem[] {
-  return [...notes].sort((a, b) => {
-    if (a.status !== b.status) {
-      return a.status === "open" ? -1 : 1
-    }
-    const tA = new Date(a.createdAt).getTime() || 0
-    const tB = new Date(b.createdAt).getTime() || 0
-    return tB - tA
-  })
 }
 
 // ── 즐겨찾기 없어진 항목 판정 (SP-01, RQ-07) ────────────────────────────────
@@ -274,17 +239,6 @@ export function mapFavoritesError(status: number, data?: { error?: string }, loc
     return dict["docs.favoritesFailed"]
   }
   return dict["docs.favoritesFailed"]
-}
-
-export function mapNotesError(status: number, data?: { error?: string }, locale: Locale = "ko"): string {
-  const dict = getDict(locale)
-  if (status === 403) {
-    return dict["docs.forbidden"] ?? MSG_FORBIDDEN
-  }
-  if (status === 409) {
-    return dict["docs.retryLater"]
-  }
-  return dict["docs.notesFailed"]
 }
 
 // ── 경로 도우미 ─────────────────────────────────────────────────────────────

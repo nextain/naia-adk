@@ -3,7 +3,6 @@
 // dashboard keeps its own fetch-based data path. Zero host/instance values here.
 import type { ReactNode } from "react"
 import type { DocTreeNode } from "../docs/markdown.ts"
-import type { DocNoteItem } from "../docs/kinds.ts"
 import type { LedgerCardItem, LedgerSummary } from "../work/work-ledger-view.ts"
 
 export type EmbedTabId = "docs" | "work" | "schedule" | "decisions"
@@ -42,9 +41,6 @@ export interface AxDashboardAdapter {
     listTree(): Promise<DocTreeNode[]>
     readDoc(path: string): Promise<string>
     writeDoc?(path: string, content: string): Promise<void>
-    listNotes?(path: string): Promise<DocNoteItem[]>
-    addNote?(path: string, note: string): Promise<void>
-    toggleNoteDone?(path: string, noteId: string): Promise<void>
     onUploadFile?(files: FileList | File[]): Promise<void> | void
     onDownloadDoc?(path: string): Promise<void> | void
   }

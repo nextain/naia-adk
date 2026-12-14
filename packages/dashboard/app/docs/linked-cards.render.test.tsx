@@ -64,7 +64,7 @@ describe("문서↔카드 연결, Nav 할 일 배지, 대시보드 요약 할 �
         linkedCards={sampleCards}
       />,
     )
-    assert.ok(htmlWith.includes('data-testid="docs-side-tab-cards"'))
+    assert.ok(htmlWith.includes('data-testid="linked-cards-panel"'))
     assert.ok(htmlWith.includes("대시보드 결과 문서 작성"))
 
     const htmlWithout = renderToStaticMarkup(
@@ -94,7 +94,7 @@ describe("문서↔카드 연결, Nav 할 일 배지, 대시보드 요약 할 �
     assert.ok(fileHtml.includes('data-testid="doc-linked-cards"'))
   })
 
-  it("문서 오른쪽 패널은 메모가 기본이고 업무 카드 탭과 전체 너비 토글을 제공한다", () => {
+  it("문서 오른쪽 패널은 P2-1 이후 메모 탭 없이 연결된 업무 카드만 보여준다", () => {
     const html = renderToStaticMarkup(
       <DocsView
         activeTab="developer"
@@ -108,10 +108,10 @@ describe("문서↔카드 연결, Nav 할 일 배지, 대시보드 요약 할 �
         linkedCards={sampleCards}
       />,
     )
-    assert.match(html, /data-testid="docs-side-panel-toggle"[^>]*aria-expanded="true"/)
-    assert.match(html, /data-testid="docs-side-tabs"/)
-    assert.match(html, /data-testid="docs-side-tab-notes"[^>]*aria-selected="true"/)
-    assert.match(html, /data-testid="docs-side-tab-cards"[^>]*aria-selected="false"/)
+    assert.ok(html.includes('data-testid="linked-cards-panel"'))
+    assert.ok(!html.includes('data-testid="docs-side-tabs"'))
+    assert.ok(!html.includes('data-testid="docs-side-tab-notes"'))
+    assert.ok(!html.includes('data-testid="notes-panel"'))
   })
 
   it("Nav는 할 일 배지를 숨기고 hasLedger면 작업 탭을 연다", () => {

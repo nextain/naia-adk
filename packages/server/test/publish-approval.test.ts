@@ -743,7 +743,7 @@ describe("게시 승인 서버 통합", () => {
     }
     expect(performance.now() - started).toBeLessThan(30_000)
   }, 30_000)
-  it.each(["0", "1"])("정상 관문 작성자와 잘못된 게시 계정이 함께 와도 메모 작성자는 유지하고 승인은 거절한다: 표시 %s", async (flag) => {
+  it.each(["0", "1"])("정상 관문 작성자와 잘못된 게시 계정이 함께 와도 승인은 거절한다: 표시 %s", async (flag) => {
     const { review, view } = await prepared()
     const { createRequestHandler, getProxySecretPath, clearProxySecretCache } = await import("../../dashboard/server.mjs")
     const { clearGateSecretCache } = await import("../../dashboard/identity-header-guard.mjs")
@@ -753,11 +753,10 @@ describe("게시 승인 서버 통합", () => {
     const proxyFile = getProxySecretPath(3175)
     fs.mkdirSync(path.dirname(proxyFile), { recursive: true, mode: 0o700 })
     fs.writeFileSync(proxyFile, secret, { mode: 0o600 })
-    vi.stubEnv("NAIA_NOTE_USER_HEADER", "x-ax-user")
     vi.stubEnv("PUBLISH_GATEWAY_OVERWRITE_CONFIRMED", flag)
     clearProxySecretCache(); clearGateSecretCache()
     const env = { ...process.env, NAIA_API_PORT: "3175", NAIA_GATE_SECRET_FILE: gateFile }
-    // 소켓 대신 전송만 inject로 연결해 실제 처리기·신원 검사·프록시·메모 저장을 통과한다.
+      // 소켓 대신 전송만 inject로 연결해 실제 처리기·신원 검사·프록시를 통과한다.
     vi.spyOn(http, "request").mockImplementation(((options: any, callback: any) => {
       const bytes: Buffer[] = []
       return new Writable({
@@ -781,12 +780,6 @@ describe("게시 승인 서버 통합", () => {
       handler(req, res)
     })
     try {
-      const note = await throughDashboard("/api/portal/notes", { source: "adk", path: "article/draft.md", body: "관문 작성자 확인" })
-      expect(note.status, JSON.stringify(note.body)).toBe(201)
-      expect(note.body.note.body).toBe("관문 작성자 확인")
-      expect(typeof note.body.note.id).toBe("string")
-      const savedNote = JSON.parse(fs.readFileSync(path.join(root, ".agents/work/doc-notes", `${note.body.note.id}.json`), "utf8"))
-      expect(savedNote.body).toBe("관문 작성자 확인")
       const approval = await throughDashboard(url("approve"), approvalInput(review, view))
       expect(approval.status, JSON.stringify(approval.body)).toBe(flag === "0" ? 403 : 401)
       expect(approval.body.code).toBe(flag === "0" ? "publish_gateway_unconfirmed" : "publish_identity_required")

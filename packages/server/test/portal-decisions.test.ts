@@ -5,6 +5,7 @@ import os from "node:os"
 import { createServer } from "../src/server.js"
 import { MessengerStore } from "../src/messenger-store.js"
 import { appendDecisionAudit, backfillMissingApprovalAudits, collectDecisions, messengerApprovalAuditEntry } from "../src/decisions-service.js"
+import { generateNoteId, readNote, saveNote, type DocNote } from "../src/notes.js"
 
 const APPROVAL_BODY = [
   "1. 제목: [승인 요청] 새 문서 발행",
@@ -12,6 +13,43 @@ const APPROVAL_BODY = [
   "3. 문서: https://docs.example.test/d/abc123",
   "PLAN-AAAAAA STEP-BBBBBB",
 ].join("\n")
+
+// P2-1: /notes HTTP routes removed — tests write note files directly via notes.js
+// (decisions-service still aggregates them; only the portal routes are gone).
+function writeTestNote(
+  root: string,
+  params: { source: string; path: string; body: string; awaiting?: "human" | "agent"; authorKind?: "human" | "agent" },
+): string {
+  const awaiting = params.awaiting ?? (params.authorKind === "agent" ? "human" : "agent")
+  if (params.awaiting !== undefined && params.awaiting !== "human" && params.awaiting !== "agent") {
+    throw new Error("Invalid body: awaiting must be 'human' or 'agent'")
+  }
+  const now = new Date().toISOString()
+  const note: DocNote = {
+    schemaVersion: 1,
+    id: generateNoteId(),
+    source: params.source,
+    path: params.path,
+    quote: null,
+    body: params.body,
+    status: "open",
+    createdAt: now,
+    updatedAt: now,
+    reply: null,
+    resolvedAt: null,
+    awaiting,
+  }
+  saveNote(root, note)
+  return note.id
+}
+
+function patchTestNoteAwaiting(root: string, id: string, awaiting: "human" | "agent"): void {
+  const existing = readNote(root, id)
+  if (!existing) throw new Error("Note not found")
+  existing.awaiting = awaiting
+  existing.updatedAt = new Date().toISOString()
+  saveNote(root, existing)
+}
 
 describe("Portal unified decisions (/api/portal/decisions)", () => {
   const TEST_SECRET = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
@@ -99,14 +137,8 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
     ;(app as any).proxySecret = TEST_SECRET
 
     // One open doc note (agent asked a human: awaiting human).
-    const noteRes = await app.inject({
-      method: "POST",
-      url: "/api/portal/notes",
-      headers: WRITE_HEADERS,
-      payload: JSON.stringify({ source: "adk", path: "plan.md", body: "방향을 확인해 주세요", awaiting: "human" }),
-    })
-    expect(noteRes.statusCode).toBe(201)
-    noteId = JSON.parse(noteRes.body).note.id
+    // P2-1: /notes HTTP routes removed; write the note file directly via notes.js.
+    noteId = writeTestNote(tempRoot, { source: "adk", path: "plan.md", body: "방향을 확인해 주세요", awaiting: "human" })
   })
 
   afterAll(async () => {
@@ -327,48 +359,19 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
     const before = await app.inject({ method: "GET", url: "/api/portal/decisions", headers: READ_HEADERS })
     const notesBefore = JSON.parse(before.body).counts.notes
     // Human-authored feedback (no explicit turn) is the agent's turn: not counted.
-    const feedback = await app.inject({
-      method: "POST",
-      url: "/api/portal/notes",
-      headers: WRITE_HEADERS,
-      payload: JSON.stringify({ source: "adk", path: "plan.md", body: "방향 좋습니다" }),
-    })
-    expect(feedback.statusCode).toBe(201)
-    expect(JSON.parse(feedback.body).note.awaiting).toBe("agent")
+    const feedbackId = writeTestNote(tempRoot, { source: "adk", path: "plan.md", body: "방향 좋습니다" })
+    expect(readNote(tempRoot, feedbackId)?.awaiting).toBe("agent")
     // Agent-authored question defaults to the human's turn: counted.
-    const question = await app.inject({
-      method: "POST",
-      url: "/api/portal/notes",
-      headers: WRITE_HEADERS,
-      payload: JSON.stringify({ source: "adk", path: "plan.md", body: "어느 안이 좋을까요", authorKind: "agent" }),
-    })
-    expect(question.statusCode).toBe(201)
-    expect(JSON.parse(question.body).note.awaiting).toBe("human")
-    const explicit = await app.inject({
-      method: "POST",
-      url: "/api/portal/notes",
-      headers: WRITE_HEADERS,
-      payload: JSON.stringify({ source: "adk", path: "plan.md", body: "사람 확인 요청", awaiting: "human" }),
-    })
-    expect(explicit.statusCode).toBe(201)
-    const bad = await app.inject({
-      method: "POST",
-      url: "/api/portal/notes",
-      headers: WRITE_HEADERS,
-      payload: JSON.stringify({ source: "adk", path: "plan.md", body: "x", awaiting: "someone" }),
-    })
-    expect(bad.statusCode).toBe(400)
+    const questionId = writeTestNote(tempRoot, { source: "adk", path: "plan.md", body: "어느 안이 좋을까요", authorKind: "agent" })
+    expect(readNote(tempRoot, questionId)?.awaiting).toBe("human")
+    writeTestNote(tempRoot, { source: "adk", path: "plan.md", body: "사람 확인 요청", awaiting: "human" })
+    expect(() =>
+      writeTestNote(tempRoot, { source: "adk", path: "plan.md", body: "x", awaiting: "someone" as any }),
+    ).toThrow("Invalid body: awaiting must be 'human' or 'agent'")
     const after = await app.inject({ method: "GET", url: "/api/portal/decisions", headers: READ_HEADERS })
     expect(JSON.parse(after.body).counts.notes).toBe(notesBefore + 2)
     // Flipping the feedback note to the human's turn brings it into the inbox.
-    const feedbackId = JSON.parse(feedback.body).note.id
-    const patched = await app.inject({
-      method: "PATCH",
-      url: `/api/portal/notes/${feedbackId}`,
-      headers: WRITE_HEADERS,
-      payload: JSON.stringify({ awaiting: "human" }),
-    })
-    expect(patched.statusCode).toBe(200)
+    patchTestNoteAwaiting(tempRoot, feedbackId, "human")
     const flipped = await app.inject({ method: "GET", url: "/api/portal/decisions", headers: READ_HEADERS })
     expect(JSON.parse(flipped.body).counts.notes).toBe(notesBefore + 3)
   })

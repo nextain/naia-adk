@@ -1,4 +1,4 @@
-// 문서 수동 새로고침·60초 판 감시 순수 도우미 (doc-reload 규격).
+// 문서 수동 새로고침·60초 판 감시 순수 도우미.
 // 이 모듈은 DOM 을 건드리지 않는다. page.tsx·DocsView.tsx 가 가져다 쓴다.
 
 import { docHashFromResponse } from "./doc-hash"
@@ -8,7 +8,7 @@ import type { Locale } from "../i18n/types.ts"
 // 60초 판 감시 간격
 export const DOC_POLL_INTERVAL_MS = 60_000
 
-export type ReloadGuard = "allow" | "confirm-note" | "block-editing" | "block-publish-review"
+export type ReloadGuard = "allow" | "block-editing" | "block-publish-review"
 
 interface MinimalResponse {
   ok: boolean
@@ -156,35 +156,14 @@ export function isVersionStale(currentHash: string, remoteHash: string): boolean
   return Boolean(currentHash && remoteHash && currentHash !== remoteHash)
 }
 
-// 새로고침 덮어쓰기 판정: 편집·게시 확인은 막고, 메모 작성은 확인을 거친다.
+// 새로고침 덮어쓰기 판정: 편집·게시 확인 중에는 막는다.
 export function resolveReloadGuard(params: {
   isEditing: boolean
   isPublishReviewOpen: boolean
-  isNoteComposing: boolean
 }): ReloadGuard {
   if (params.isEditing) return "block-editing"
   if (params.isPublishReviewOpen) return "block-publish-review"
-  if (params.isNoteComposing) return "confirm-note"
   return "allow"
-}
-
-// 메모 작성 중 합성: 옆판이 닫히면 NotesPanel 보고는 낡은 값일 수 있어 무시한다.
-// 모바일 메모창 인용이 열려 있으면 언제나 작성 중이다.
-export function resolveNoteComposing(params: {
-  sidePanelOpen: boolean
-  notesPanelComposing: boolean
-  memoSheetQuote: string | null
-}): boolean {
-  return (params.sidePanelOpen && params.notesPanelComposing) || params.memoSheetQuote !== null
-}
-
-// 메모 작성 중 판정: 인용만 열어도(빈 초안) 작성 중이다.
-export function isNoteComposingState(params: {
-  isWriting: boolean
-  editingId: string | null
-  submitting: boolean
-}): boolean {
-  return params.isWriting || params.editingId !== null || params.submitting
 }
 
 // 판 감시 틱 건너뛰기: 숨은 탭·새로고침 중에는 요청하지 않는다.

@@ -6,7 +6,7 @@ import { DecisionsDrawer } from "./DecisionsDrawer"
 import { formatMessage } from "../i18n/index.ts"
 import { useT } from "../i18n/provider.tsx"
 
-// Single amber human-review badge (`결재/확인 N`) + right-side quick drawer.
+// Single amber approvals badge (`결재/확인 N`) + right-side quick drawer.
 // Hidden when `count === null || count === 0`; shown only when `count > 0`.
 // `initialCount` is a test seam: when set, no network fetch runs on mount.
 export function DecisionsBadge({ initialCount }: { initialCount?: number | null }) {
@@ -17,7 +17,11 @@ export function DecisionsBadge({ initialCount }: { initialCount?: number | null 
   const refresh = () => {
     fetchDecisions()
       .then((res) => {
-        if (res.ok) setCount(res.snapshot.counts.total)
+        if (res.ok) {
+          setCount(res.snapshot.pending.filter((item) =>
+            item.kind === "approval" || item.kind === "publish" || item.kind === "publish_review",
+          ).length)
+        }
         else setCount(null)
       })
       .catch(() => setCount(null))

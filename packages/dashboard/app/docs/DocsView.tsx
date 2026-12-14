@@ -21,8 +21,6 @@ import {
   getFileName,
   inferKindFromPath,
   isBinaryMediaKind,
-  truncateQuote,
-  type DocNoteItem,
   type FavoriteItem,
   type FileKind,
   type FolderGridEntry,
@@ -46,7 +44,6 @@ import {
   type TabSection,
 } from "./tabs"
 import { formatMessage } from "../i18n/index.ts"
-import { resolveNoteComposing } from "./doc-reload.ts"
 import { useLocale, useT } from "../i18n/provider.tsx"
 import {
   type DocTreeNode,
@@ -64,10 +61,7 @@ import {
   type DocDraft,
 } from "./doc-draft"
 import { DocMarkdown } from "./DocMarkdown"
-import { NotesBanner, NotesPanel } from "./NotesPanel"
 import { PanelResizer } from "./PanelResizer"
-import { MobileMemoButton, MobileMemoSheet } from "./MobileMemoPopup"
-import { computeMemoButtonPosition, isTouchSelectionMode } from "./selection-popup"
 import { scrollToSection } from "./section-scroll"
 import {
   clampSize,
@@ -76,11 +70,6 @@ import {
   parseStoredBoolean,
   parseStoredNumber,
   setStoredItem,
-  NOTES_WIDTH_DEFAULT,
-  NOTES_WIDTH_KEY,
-  NOTES_WIDTH_MAX,
-  NOTES_WIDTH_MIN,
-  NOTES_WIDTH_STEP,
   TREE_COLLAPSED_KEY,
   TREE_WIDTH_DEFAULT,
   TREE_WIDTH_KEY,
@@ -96,7 +85,6 @@ import {
   type DocOwnerPathRules,
   type DocOwnerRoleLabels,
 } from "./doc-owner"
-import type { NoteMentionCandidate } from "./note-mentions"
 import type { LedgerCardItem } from "../work/work-ledger-view"
 
 export type TreeNode = DocTreeNode
@@ -158,7 +146,6 @@ function TreeItem({
   tab,
   level = 0,
   defaultOpen = true,
-  noteCounts,
   onNavigate,
   expandedPathSet,
   focusedFolder,
@@ -170,7 +157,6 @@ function TreeItem({
   tab: DocTab
   level?: number
   defaultOpen?: boolean
-  noteCounts?: Record<string, number>
   onNavigate?: (targetHref: string) => boolean
   expandedPathSet?: ReadonlySet<string>
   focusedFolder?: FocusedFolder | null
@@ -195,10 +181,6 @@ function TreeItem({
       dirRowRef.current.scrollIntoView({ block: "nearest", behavior: "smooth" })
     }
   }, [isFocusedFolder, focusedFolder?.seq])
-
-  // 열린 메모 숫자 (SP-01)
-  const countKey = `${sourceId}\u0000${node.path}`
-  const openNoteCount = noteCounts?.[countKey] ?? 0
 
   if (node.type === "directory") {
     const dirHref = docHref(tab, sourceId, node.path)
@@ -264,7 +246,6 @@ function TreeItem({
                 tab={tab}
                 level={level + 1}
                 defaultOpen={defaultOpen && !isArchive}
-                noteCounts={noteCounts}
                 onNavigate={onNavigate}
                 expandedPathSet={expandedPathSet}
                 focusedFolder={focusedFolder}
@@ -304,11 +285,6 @@ function TreeItem({
         <span className="truncate">{displayName}</span>
       </div>
 
-      {openNoteCount > 0 && (
-        <span className="ml-2 px-1.5 py-0.2 rounded-full text-[10px] bg-blue-900/60 text-blue-300 font-semibold shrink-0">
-          {openNoteCount}
-        </span>
-      )}
     </Link>
   )
 }
@@ -322,16 +298,11 @@ export interface DocsViewProps {
   tabSections: TabSection[]
   currentSource: string | null
   currentPath: string | null
-  noteCounts?: Record<string, number>
   mobileTreeOpen?: boolean
   onToggleMobileTree?: () => void
   initialTreeCollapsed?: boolean
   initialTreeWidth?: number
-  initialNotesWidth?: number
   storage?: StorageLike | null
-
-  // 상단 배너
-  allOpenNotes?: DocNoteItem[]
 
   // 즐겨찾기
   favorites?: FavoriteItem[]
@@ -382,13 +353,6 @@ export interface DocsViewProps {
   docReloading?: boolean
   reloadError?: string | null
   reloadCommitTick?: number
-  onNoteComposingChange?: (active: boolean) => void
-
-  // 메모 (viewMode === "doc")
-  notes?: DocNoteItem[]
-  selectedQuote?: string | null
-  onClearQuote?: () => void
-  onNotesChange?: () => void
 
   // 파일 데이터 (viewMode === "file")
   fileData?: {
@@ -431,10 +395,9 @@ export interface DocsViewProps {
   // 결과 문서에 걸린 업무 장부 카드 (문서↔카드 연결)
   linkedCards?: LedgerCardItem[]
 
-  // 멀티테넌트 확장: 문서 담당 규칙/라벨 및 메모 @멘션 후보
+  // 멀티테넌트 확장: 문서 담당 규칙/라벨 (P2-1: 메모 @멘션 후보 제거됨)
   docOwnerPathRules?: DocOwnerPathRules
   docOwnerRoleLabels?: DocOwnerRoleLabels
-  noteMentionCandidates?: readonly NoteMentionCandidate[]
 }
 
 export function DocsView({
@@ -445,14 +408,11 @@ export function DocsView({
   tabSections,
   currentSource,
   currentPath,
-  noteCounts,
   mobileTreeOpen = false,
   onToggleMobileTree,
   initialTreeCollapsed,
   initialTreeWidth,
-  initialNotesWidth,
   storage,
-  allOpenNotes = [],
   favorites = [],
   onRemoveFavorite,
   isFavorite = false,
@@ -485,11 +445,6 @@ export function DocsView({
   docReloading = false,
   reloadError = null,
   reloadCommitTick = 0,
-  onNoteComposingChange,
-  notes = [],
-  selectedQuote = null,
-  onClearQuote,
-  onNotesChange,
   fileData,
   hasCompanySource = true,
   sourceTab,
@@ -509,7 +464,6 @@ export function DocsView({
   linkedCards = [],
   docOwnerPathRules,
   docOwnerRoleLabels,
-  noteMentionCandidates,
 }: DocsViewProps) {
   const locale = useLocale()
   const t = useT()
@@ -547,9 +501,6 @@ export function DocsView({
   const [focusedFolder, setFocusedFolder] = useState<FocusedFolder | null>(null)
   const expandedPathSet = focusedFolder ? new Set(getAncestorFolderPaths(focusedFolder.path)) : undefined
   const [sidePanelOpen, setSidePanelOpen] = useState(true)
-  const [sidePanelTab, setSidePanelTab] = useState<"notes" | "cards">("notes")
-  const [localSelection, setLocalSelection] = useState<string | null>(null)
-  const activeSelection = selectionQuote !== null && selectionQuote !== undefined ? selectionQuote : localSelection
   const draftMessages = getDocDraftMessages(locale)
   const [readModeDraft, setReadModeDraft] = useState<DocDraft | null>(() => {
     if (viewMode !== "doc" || isEditing || !canEdit || !activeSource || !currentPath) return null
@@ -629,109 +580,8 @@ export function DocsView({
     setTreeWidth(clamped)
     setStoredItem(TREE_WIDTH_KEY, String(clamped), storage)
   }
-  const [notesWidth, setNotesWidth] = useState<number>(() => {
-    if (initialNotesWidth !== undefined) {
-      return clampSize(initialNotesWidth, NOTES_WIDTH_MIN, NOTES_WIDTH_MAX)
-    }
-    if (storage) {
-      return parseStoredNumber(
-        getStoredItem(NOTES_WIDTH_KEY, storage),
-        NOTES_WIDTH_DEFAULT,
-        NOTES_WIDTH_MIN,
-        NOTES_WIDTH_MAX,
-      )
-    }
-    return NOTES_WIDTH_DEFAULT
-  })
-  useEffect(() => {
-    if (initialNotesWidth !== undefined || storage) return
-    setNotesWidth(
-      parseStoredNumber(
-        getStoredItem(NOTES_WIDTH_KEY, storage),
-        NOTES_WIDTH_DEFAULT,
-        NOTES_WIDTH_MIN,
-        NOTES_WIDTH_MAX,
-      ),
-    )
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-  const handleNotesWidthChange = (val: number) => {
-    const clamped = clampSize(val, NOTES_WIDTH_MIN, NOTES_WIDTH_MAX)
-    setNotesWidth(clamped)
-    setStoredItem(NOTES_WIDTH_KEY, String(clamped), storage)
-  }
-
-  // Doc body + memo panel refs for independent scroll and touch memo flow.
+  // Doc body ref for text selection and section navigation.
   const docBodyRef = useRef<HTMLDivElement | null>(null)
-  const notesPanelRef = useRef<HTMLDivElement | null>(null)
-  const lastPointerTypeRef = useRef<string | null>(null)
-  const [touchQuote, setTouchQuote] = useState<{ text: string; top: number; left: number } | null>(null)
-  const [memoSheetQuote, setMemoSheetQuote] = useState<string | null>(null)
-
-  // 메모 작성 중 합성: NotesPanel 보고와 모바일 메모창 열림을 합친다 (doc-reload)
-  const [notesPanelComposing, setNotesPanelComposing] = useState(false)
-  const noteComposing = resolveNoteComposing({ sidePanelOpen, notesPanelComposing, memoSheetQuote })
-  useEffect(() => {
-    onNoteComposingChange?.(noteComposing)
-  }, [noteComposing, onNoteComposingChange])
-
-  // Touch devices: `mouseup` never fires on long-press, so watch
-  // `selectionchange` and float the memo action below the selection.
-  useEffect(() => {
-    if (viewMode !== "doc" || typeof window === "undefined" || typeof document === "undefined") return
-    let timer: number | undefined
-    const onPointerDown = (e: PointerEvent) => {
-      lastPointerTypeRef.current = e.pointerType || null
-    }
-    const onTouchStart = () => {
-      lastPointerTypeRef.current = "touch"
-    }
-    const readSelection = () => {
-      const coarse = !!window.matchMedia && window.matchMedia("(pointer: coarse)").matches
-      if (!isTouchSelectionMode(lastPointerTypeRef.current, coarse)) return
-      const sel = window.getSelection()
-      const bodyEl = docBodyRef.current
-      if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !bodyEl) {
-        setTouchQuote(null)
-        return
-      }
-      const range = sel.getRangeAt(0)
-      if (!bodyEl.contains(range.commonAncestorContainer)) {
-        setTouchQuote(null)
-        return
-      }
-      const text = sel.toString().trim()
-      if (!text) {
-        setTouchQuote(null)
-        return
-      }
-      const rects = range.getClientRects()
-      const last = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect()
-      const pos = computeMemoButtonPosition({
-        rect: last,
-        viewportWidth: window.innerWidth,
-        viewportHeight: window.innerHeight,
-      })
-      setTouchQuote({ text, ...pos })
-    }
-    const schedule = () => {
-      window.clearTimeout(timer)
-      timer = window.setTimeout(readSelection, 250)
-    }
-    document.addEventListener("pointerdown", onPointerDown, true)
-    document.addEventListener("touchstart", onTouchStart, { capture: true, passive: true } as AddEventListenerOptions)
-    document.addEventListener("selectionchange", schedule)
-    window.addEventListener("scroll", schedule, { passive: true })
-    window.addEventListener("resize", schedule)
-    return () => {
-      window.clearTimeout(timer)
-      document.removeEventListener("pointerdown", onPointerDown, true)
-      document.removeEventListener("touchstart", onTouchStart, { capture: true } as EventListenerOptions)
-      document.removeEventListener("selectionchange", schedule)
-      window.removeEventListener("scroll", schedule)
-      window.removeEventListener("resize", schedule)
-    }
-  }, [viewMode, currentSource, currentPath])
 
   // Address hash (#...) scrolls to the matching heading once the body renders.
   // 수동 새로고침 뒤에는 현재 스크롤을 살리려고 건너뛴다 (doc-reload).
@@ -750,41 +600,6 @@ export function DocsView({
     }, 60)
     return () => window.clearTimeout(timer)
   }, [viewMode, docLoading, isEditing, docContent, currentSource, currentPath, reloadCommitTick])
-
-  const scrollNotesIntoViewOnNarrow = () => {
-    if (typeof window === "undefined") return
-    if (window.matchMedia && window.matchMedia("(min-width: 1024px)").matches) return
-    window.setTimeout(() => {
-      notesPanelRef.current?.scrollIntoView({ block: "start", behavior: "smooth" })
-    }, 60)
-  }
-  const openMemoSheetFromTouch = () => {
-    if (!touchQuote) return
-    setMemoSheetQuote(touchQuote.text)
-    setTouchQuote(null)
-  }
-  const closeMemoSheet = () => {
-    setMemoSheetQuote(null)
-    try {
-      window.getSelection()?.removeAllRanges()
-    } catch {}
-  }
-
-  const handleBodyMouseUp = () => {
-    if (typeof window === "undefined") return
-    const sel = window.getSelection()
-    if (!sel || sel.isCollapsed) {
-      setLocalSelection(null)
-      return
-    }
-    const text = sel.toString().trim()
-    if (text) {
-      setLocalSelection(text)
-      onQuoteSelect?.(text)
-    } else {
-      setLocalSelection(null)
-    }
-  }
 
   // Editor preview reuses the same reader renderer (frontmatter, code blocks,
   // diagrams, section anchors) so preview matches the published view.
@@ -861,9 +676,6 @@ export function DocsView({
           </div>
         </div>
       )}
-
-      {/* 2. 화면 위 한 줄 열린 메모 배너 (SP-05) */}
-      <NotesBanner openNotes={allOpenNotes} tab={activeTab} onNavigate={onNavigate} />
 
       {/* 3. 검색 입력창 */}
       <form
@@ -1094,7 +906,6 @@ export function DocsView({
                         currentPath={currentPath}
                         tab={activeTab}
                         defaultOpen={section.sourceId !== "adk"}
-                        noteCounts={noteCounts}
                         onNavigate={onNavigate}
                         expandedPathSet={expandedPathSet}
                         focusedFolder={focusedFolder}
@@ -1488,35 +1299,7 @@ export function DocsView({
                             </div>
                           )}
 
-                          {/* 고른 글 옆 [메모] 단추 (SP-05, 결함 3) */}
-                          {activeSelection && (
-                            <div className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-blue-950/40 border border-blue-900/60 my-2">
-                              <div className="text-xs text-blue-300 truncate min-w-0">
-                                <span className="font-semibold text-blue-200 mr-1.5">{t("docs.selectedText")}</span>
-                                &quot;{truncateQuote(activeSelection, 100)}&quot;
-                              </div>
-                              <button
-                                type="button"
-                                data-testid="quote-memo-btn"
-                                onClick={() => {
-                                  if (forbidden) {
-                                    setForbiddenNotice(true)
-                                    return
-                                  }
-                                  setSidePanelOpen(true)
-                                  const truncated = truncateQuote(activeSelection, 2000)
-                                  onQuoteSelect?.(truncated)
-                                  scrollNotesIntoViewOnNarrow()
-                                }}
-                                className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white transition-colors shrink-0"
-                              >
-                                {t("docs.memo")}
-                              </button>
-                            </div>
-                          )}
-
-                          {/* 문서 본문 + 메모 패널: 본문 스크롤과 메모 스크롤이 분리되어
-                              긴 문서를 읽다가도 맨 위로 올리지 않고 메모를 쓸 수 있다 */}
+                          {/* 문서 본문 + 연결된 업무 카드: P2-1 메모 UI 제거됨 */}
                           <div className={sidePanelOpen ? "flex flex-col lg:flex-row gap-6 items-start" : "block"}>
                             {/* 마크다운 본문 (게시 확인 화면이 있으면 그 화면을 대신 보여준다) */}
                             <div ref={docBodyRef} data-testid="doc-body-shell" className="flex-1 min-w-0 w-full">
@@ -1529,71 +1312,15 @@ export function DocsView({
                                 activeTab={activeTab}
                                 sourceTab={sourceTab}
                                 onNavigate={onNavigate}
-                                onMouseUp={handleBodyMouseUp}
                               />
                               )}
                             </div>
 
-                            {/* 터치 선택 시 뜨는 [메모] 단추와 그 자리 메모 창 */}
-                            {touchQuote && !memoSheetQuote && (
-                              <MobileMemoButton top={touchQuote.top} left={touchQuote.left} onOpen={openMemoSheetFromTouch} />
-                            )}
-                            {memoSheetQuote && (
-                              <MobileMemoSheet
-                                source={activeSource || "adk"}
-                                path={currentPath || ""}
-                                quote={memoSheetQuote}
-                                forbidden={forbidden}
-                                forbiddenMessage={t("docs.forbidden")}
-                                onClose={closeMemoSheet}
-                                onSaved={onNotesChange}
-                              />
-                            )}
-
-                            {/* 메모 칸 경계 손잡이 (lg 이상) */}
-                            {sidePanelOpen && (
-                              <PanelResizer
-                                className="hidden lg:flex self-stretch"
-                                mode="right-px"
-                                value={notesWidth}
-                                min={NOTES_WIDTH_MIN}
-                                max={NOTES_WIDTH_MAX}
-                                step={NOTES_WIDTH_STEP}
-                                defaultValue={NOTES_WIDTH_DEFAULT}
-                                ariaLabel={t("docs.memo")}
-                                onChange={handleNotesWidthChange}
-                                data-testid="notes-resizer"
-                              />
-                            )}
-
-                            {/* 연결된 업무 카드 + 메모 목록: lg 이상에서는 본문과 독립적으로 스크롤 */}
+                            {/* 연결된 업무 카드: lg 이상에서는 본문과 독립적으로 스크롤 */}
                             {sidePanelOpen && <div
-                              ref={notesPanelRef}
-                              data-testid="notes-panel"
-                              style={{ "--notes-width": `${notesWidth}px` } as React.CSSProperties}
-                              className="w-full lg:w-[var(--notes-width)] flex-shrink-0 space-y-4 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto">
-                              <div role="tablist" data-testid="docs-side-tabs" className="grid grid-cols-2 rounded-lg border border-neutral-800 bg-neutral-900 p-1">
-                                <button type="button" role="tab" data-testid="docs-side-tab-notes" aria-selected={sidePanelTab === "notes"} onClick={() => setSidePanelTab("notes")} className="rounded px-2 py-1.5 text-xs text-neutral-300">{t("docs.notesTab")} ({notes.length})</button>
-                                <button type="button" role="tab" data-testid="docs-side-tab-cards" aria-selected={sidePanelTab === "cards"} onClick={() => setSidePanelTab("cards")} className="rounded px-2 py-1.5 text-xs text-neutral-300">{t("docs.cardsTab")} ({linkedCards.length})</button>
-                              </div>
-                              <div hidden={sidePanelTab !== "cards"}><LinkedCardsPanel cards={linkedCards} hideWhenEmpty={false} /></div>
-                              <div hidden={sidePanelTab !== "notes"} className="rounded-lg border border-neutral-800 bg-neutral-900/30 p-4">
-                                <NotesPanel
-                                  source={activeSource || "adk"}
-                                  path={currentPath || ""}
-                                  onComposerActiveChange={setNotesPanelComposing}
-                                  notes={notes}
-                                  selectedQuote={activeSelection ? truncateQuote(activeSelection, 2000) : selectedQuote}
-                                  onClearQuote={() => {
-                                    setLocalSelection(null)
-                                    onClearQuote?.()
-                                  }}
-                                  onNotesChange={onNotesChange}
-                                  forbidden={forbidden}
-                                  onNavigate={onNavigate}
-                                  mentionCandidates={noteMentionCandidates}
-                                />
-                              </div>
+                              data-testid="linked-cards-panel"
+                              className="w-full lg:w-80 flex-shrink-0 space-y-4 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto">
+                              <LinkedCardsPanel cards={linkedCards} hideWhenEmpty={false} />
                             </div>}
                           </div>
                         </div>

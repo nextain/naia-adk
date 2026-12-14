@@ -357,7 +357,7 @@ describe('scoped external agent tokens', () => {
     }
   })
 
-  it('rejects scoped object tokens on non-messenger routes with 401', async () => {
+  it('P2-1: removed /notes routes return 404 even for scoped object tokens', async () => {
     const fx = await fixture({ [hash('legacy-token')]: 'reviewer', [hash('scoped-token')]: scopedEntry() })
     const res = await fx.app.inject({
       method: 'PATCH',
@@ -365,7 +365,7 @@ describe('scoped external agent tokens', () => {
       headers: { ...fx.scopedHeaders, 'content-type': 'application/json' },
       payload: { reply: 'hi' },
     })
-    expect(res.statusCode).toBe(401)
+    expect(res.statusCode).toBe(404)
   })
 
   it('enforces the per-token sliding window with 429 + Retry-After, then recovers', async () => {

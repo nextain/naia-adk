@@ -6,18 +6,12 @@ export interface StorageLike {
 
 export const TREE_WIDTH_KEY = "docs.treeWidth"
 export const TREE_COLLAPSED_KEY = "docs.treeCollapsed"
-export const NOTES_WIDTH_KEY = "docs.notesWidth"
 export const EDITOR_SPLIT_KEY = "docs.editorSplit"
 
 export const TREE_WIDTH_DEFAULT = 288
 export const TREE_WIDTH_MIN = 200
 export const TREE_WIDTH_MAX = 560
 export const TREE_WIDTH_STEP = 16
-
-export const NOTES_WIDTH_DEFAULT = 320
-export const NOTES_WIDTH_MIN = 240
-export const NOTES_WIDTH_MAX = 560
-export const NOTES_WIDTH_STEP = 16
 
 export const EDITOR_SPLIT_DEFAULT = 50
 export const EDITOR_SPLIT_MIN = 25

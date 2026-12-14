@@ -44,7 +44,7 @@ describe("NAIA Team Phase 1 — Fresh-Tenant Onboarding & Full Security RBAC", (
     ...extra,
   })
 
-  it("executes full fresh-tenant lifecycle: team bootstrap, invite accept, group RBAC (H-01), full portal/notes/favorites/agent RBAC (H-02/H-04)", async () => {
+  it("executes full fresh-tenant lifecycle: team bootstrap, invite accept, group RBAC (H-01), full portal/favorites/agent RBAC (H-02/H-04)", async () => {
     const app = await createServer({
       root,
       port: 0,
@@ -121,16 +121,8 @@ describe("NAIA Team Phase 1 — Fresh-Tenant Onboarding & Full Security RBAC", (
         expect(fs.existsSync(path.join(root, "docs", g.handle, "index.md"))).toBe(true)
       }
 
-      // Seed a secret strategy doc + note + favorite as CEO
+      // Seed a secret strategy doc + favorite as CEO
       fs.writeFileSync(path.join(root, "docs", "strategy", "secret-plan.md"), "# Strategy Secret\n\nTOP_SECRET_STRATEGY_2026\n")
-      const ceoNoteRes = await app.inject({
-        method: "POST",
-        url: "/api/portal/notes",
-        headers: humanHeaders("ceo", { "content-type": "application/json" }),
-        payload: { source: "adk", path: "strategy/secret-plan.md", body: "Confidential board note" },
-      })
-      expect(ceoNoteRes.statusCode).toBe(201)
-      const secretNoteId = ceoNoteRes.json().note.id
 
       const ceoFavRes = await app.inject({
         method: "POST",
@@ -216,22 +208,16 @@ describe("NAIA Team Phase 1 — Fresh-Tenant Onboarding & Full Security RBAC", (
       const staffSearch = (await app.inject({ method: "GET", url: "/api/portal/search?q=TOP_SECRET_STRATEGY_2026", headers: staffSpoofHeaders })).json()
       expect(JSON.stringify(staffSearch)).not.toContain("secret-plan.md")
 
+      // Removed note endpoints return 404, as do restricted document paths.
       for (const blockedUrl of [
         "/api/portal/doc?source=adk&path=strategy/secret-plan.md",
         "/api/portal/text?source=adk&path=strategy/secret-plan.md",
         "/api/portal/asset?source=adk&path=strategy/secret-plan.md",
         "/api/portal/folder?source=adk&path=strategy",
-        `/api/portal/notes/${secretNoteId}`,
       ]) {
         const res = await app.inject({ method: "GET", url: blockedUrl, headers: staffSpoofHeaders })
         expect(res.statusCode, `Expected 404 for ${blockedUrl}`).toBe(404)
       }
-
-      const staffNotesList = (await app.inject({ method: "GET", url: "/api/portal/notes", headers: staffSpoofHeaders })).json()
-      expect(staffNotesList.notes).toEqual([])
-
-      const staffCounts = (await app.inject({ method: "GET", url: "/api/portal/notes/counts", headers: staffSpoofHeaders })).json()
-      expect(Object.keys(staffCounts)).toEqual([])
 
       const staffFavs = (await app.inject({ method: "GET", url: "/api/portal/favorites", headers: staffSpoofHeaders })).json()
       expect(staffFavs.items).toEqual([])

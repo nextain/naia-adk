@@ -6,18 +6,15 @@ import {
   formatDimensions,
   sortGridEntries,
   limitGridEntries,
-  sortNotes,
   isFavoriteMissing,
   canEditDoc,
   determineDocViewMode,
   mapDocSaveError,
   mapFavoritesError,
-  mapNotesError,
   formatJsonIfPossible,
   isSafeVisibleText,
   createBreadcrumbs,
   getFileName,
-  getOpenNotesBannerText,
   MSG_TRUNCATED_GRID,
   MSG_TRUNCATED_TEXT,
   MSG_FORBIDDEN,
@@ -33,7 +30,6 @@ import {
   MSG_READ_ONLY,
   MSG_NOT_FOUND,
   type FolderGridEntry,
-  type DocNoteItem,
 } from "./kinds.ts"
 import { sectionsForTab, type TabSourceItem } from "./tabs.ts"
 
@@ -135,68 +131,6 @@ describe("즐겨찾기 없어진 항목 표시 (isFavoriteMissing)", () => {
   })
 })
 
-describe("메모 정렬 (sortNotes)", () => {
-  it("열린 것 먼저, 최신 순 정렬", () => {
-    const notes: DocNoteItem[] = [
-      {
-        id: "1",
-        source: "adk",
-        path: "a.md",
-        quote: null,
-        body: "old resolved",
-        status: "resolved",
-        reply: null,
-        createdAt: "2026-09-20T10:00:00Z",
-        updatedAt: "2026-09-20T10:00:00Z",
-        resolvedAt: "2026-09-21T10:00:00Z",
-      },
-      {
-        id: "2",
-        source: "adk",
-        path: "a.md",
-        quote: null,
-        body: "old open",
-        status: "open",
-        reply: null,
-        createdAt: "2026-09-22T10:00:00Z",
-        updatedAt: "2026-09-22T10:00:00Z",
-        resolvedAt: null,
-      },
-      {
-        id: "3",
-        source: "adk",
-        path: "a.md",
-        quote: null,
-        body: "new resolved",
-        status: "resolved",
-        reply: null,
-        createdAt: "2026-09-25T10:00:00Z",
-        updatedAt: "2026-09-25T10:00:00Z",
-        resolvedAt: "2026-09-25T11:00:00Z",
-      },
-      {
-        id: "4",
-        source: "adk",
-        path: "a.md",
-        quote: null,
-        body: "new open",
-        status: "open",
-        reply: null,
-        createdAt: "2026-09-26T10:00:00Z",
-        updatedAt: "2026-09-26T10:00:00Z",
-        resolvedAt: null,
-      },
-    ]
-
-    const sorted = sortNotes(notes)
-    // 4(new open) -> 2(old open) -> 3(new resolved) -> 1(old resolved)
-    assert.deepEqual(
-      sorted.map((n) => n.id),
-      ["4", "2", "3", "1"],
-    )
-  })
-})
-
 describe("오류 및 상태 문구 매핑", () => {
   it("403 Forbidden은 SP-06 안내 문구, Source is read-only는 보기 전용 문구", () => {
     assert.equal(mapDocSaveError(403), MSG_FORBIDDEN)
@@ -204,7 +138,6 @@ describe("오류 및 상태 문구 매핑", () => {
     assert.equal(mapDocSaveError(403, { error: "Source is read-only" }), MSG_READ_ONLY_DOC)
     assert.equal(MSG_READ_ONLY_DOC, "이 출처는 보기 전용이라 문서를 고칠 수 없습니다")
     assert.equal(mapFavoritesError(403), MSG_FORBIDDEN)
-    assert.equal(mapNotesError(403), MSG_FORBIDDEN)
     assert.equal(MSG_FORBIDDEN, "이 주소에서는 문서만 볼 수 있습니다")
   })
 
@@ -234,7 +167,6 @@ describe("오류 및 상태 문구 매핑", () => {
     assert.equal(MSG_READ_ONLY, "보기 전용")
     assert.equal(MSG_NOT_FOUND, "찾을 수 없음")
     assert.equal(MSG_TRUNCATED_TEXT, "앞 1MB만 보입니다")
-    assert.equal(getOpenNotesBannerText(3), "미처리 문서 메모 3건 · 클릭해서 확인")
   })
 })
 

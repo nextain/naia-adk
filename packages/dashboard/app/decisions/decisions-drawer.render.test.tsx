@@ -77,81 +77,69 @@ describe("단일 앰버 결재/확인 배지 + 오른쪽 퀵 서랍", () => {
     assert.ok(!hidden.includes('data-testid="decisions-badge"'))
   })
 
-  it("서랍이 탭·행·빠른 실행·전체 페이지 링크와 함께 그려진다", () => {
+  it("서랍이 단일 승인 목록(탭 2개: 전체·승인/결재)으로 그려지고 note/work 항목은 숨긴다", () => {
     const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={snapshot} />)
     assert.ok(html.includes('data-testid="decisions-drawer"'))
     assert.ok(html.includes('data-testid="decisions-tab-all"'))
     assert.ok(html.includes('data-testid="decisions-tab-approval"'))
-    assert.ok(html.includes('data-testid="decisions-tab-note"'))
-    assert.ok(html.includes('data-testid="decisions-tab-work"'))
-    assert.ok(html.includes("전체 (3)"))
-    assert.ok(html.includes("승인/결재 (1)"))
-    assert.ok(html.includes("의견/메모 (1)"))
-    assert.ok(html.includes("작업 대기 (1)"))
+    assert.ok(!html.includes('data-testid="decisions-tab-note"'), "note tab removed")
+    assert.ok(!html.includes('data-testid="decisions-tab-work"'), "work tab removed")
+    // P2-1: 헤더·탭 카운트는 리뷰 대상(approval/publish/publish_review)만 집계한다.
+    assert.ok(html.includes("전체 (1)"), `single approvals list shows filtered total, got: ${html.slice(0, 400)}`)
     assert.ok(html.includes("새 문서 발행"))
-    assert.ok(html.includes("방향을 확인해 주세요"))
-    assert.ok(html.includes("사람 확인 필요"))
+    assert.ok(!html.includes("방향을 확인해 주세요"), "note item hidden from drawer")
+    assert.ok(!html.includes("사람 확인 필요"), "work item hidden from drawer")
     assert.ok(html.includes('data-testid="decision-approve-approval:m1"'))
     assert.ok(html.includes('data-testid="decision-reject-approval:m1"'))
-    assert.ok(html.includes('data-testid="decision-ack-note:20261127-000000-abcdef"'))
-    assert.ok(html.includes('data-testid="decision-ack-work:helper:w1"'))
+    assert.ok(!html.includes('data-testid="decision-ack-note:20261127-000000-abcdef"'), "note ack hidden")
+    assert.ok(!html.includes('data-testid="decision-ack-work:helper:w1"'), "work ack hidden")
     assert.ok(html.includes('href="/decisions"'))
     assert.ok(html.includes("전체 페이지 열기"))
-    // 작업 대기 항목의 "작업 보드에서 보기"는 개별 카드 딥링크(/work?tab=detail&role=...&card=...)로 간다.
-    assert.ok(html.includes('href="/work?tab=detail&amp;role=helper&amp;card=w1"'))
-    assert.ok(html.includes("작업 보드에서 보기"))
+    assert.ok(!html.includes("/work?tab=detail"), "no work deep links in single approvals list")
   })
 
-  it("작업 대기 항목에 문서 링크가 있으면 작업보드 보기 앞에 문서 보기 링크를 함께 표시한다", () => {
-    const workDocSnapshot: DecisionsSnapshot = {
+  it("P2-1: note/work만 있는 스냅샷이면 서랍 목록이 비어 있고 승인 탭에도 행이 없다", () => {
+    const noteWorkOnly: DecisionsSnapshot = {
       pending: [
         {
-          id: "work:helper:card-doc",
-          decisionId: "helper:card-doc",
-          kind: "work",
+          id: "note:20261127-000000-abcdef",
+          decisionId: "20261127-000000-abcdef",
+          kind: "note",
           status: "pending",
-          title: "내부 문서 검토",
-          detail: "계획서 확인 부탁",
+          title: "방향을 확인해 주세요",
+          detail: "방향을 확인해 주세요",
           source: "adk",
-          path: "common/plan.md",
-          url: "/docs?tab=common&source=adk&path=common%2Fplan.md",
-          actor: "helper",
-          method: "work-wait",
-          createdAt: null,
-          updatedAt: null,
+          path: "plan.md",
+          url: null,
+          actor: null,
+          method: "memo",
+          createdAt: "2026-11-27T00:00:00.000Z",
+          updatedAt: "2026-11-27T00:00:00.000Z",
         },
         {
-          id: "work:helper:card-ext",
-          decisionId: "helper:card-ext",
+          id: "work:helper:w1",
+          decisionId: "helper:w1",
           kind: "work",
           status: "pending",
-          title: "외부 링크 검토",
-          detail: "외부 문서 확인",
+          title: "사람 확인 필요",
+          detail: "검토 바람",
           source: null,
           path: null,
-          url: "https://example.test/doc",
-          actor: "helper",
+          url: null,
+          actor: "w1",
           method: "work-wait",
           createdAt: null,
           updatedAt: null,
         },
       ],
       history: [],
-      counts: { total: 2, approvals: 0, notes: 0, workWaits: 2, publish: 0 },
+      counts: { total: 2, approvals: 0, notes: 1, workWaits: 1, publish: 0 },
       warnings: [],
     }
-    const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={workDocSnapshot} />)
-    const docLinkIdx = html.indexOf('href="/docs?source=adk&amp;path=common%2Fplan.md"')
-    const workLinkIdx = html.indexOf('href="/work?tab=detail&amp;role=helper&amp;card=card-doc"')
-    assert.ok(docLinkIdx > -1, "internal doc link must be rendered")
-    assert.ok(workLinkIdx > -1, "individual work card deep link must be rendered")
-    assert.ok(docLinkIdx < workLinkIdx, "doc link must appear before work board link")
-    assert.ok(html.includes("문서에서 열기"))
-
-    assert.ok(html.includes('href="https://example.test/doc"'))
-    assert.ok(html.includes('target="_blank"'))
-    assert.ok(html.includes('rel="noopener noreferrer"'))
-    assert.ok(html.includes('href="/work?tab=detail&amp;role=helper&amp;card=card-ext"'))
+    const html = renderToStaticMarkup(<DecisionsDrawer open={true} onClose={() => {}} initialSnapshot={noteWorkOnly} />)
+    assert.ok(html.includes("전체 (0)"), "filtered total is 0 when only note/work remain")
+    assert.ok(!html.includes("방향을 확인해 주세요"))
+    assert.ok(!html.includes("사람 확인 필요"))
   })
 
   it("닫힌 서랍은 그려지지 않는다", () => {

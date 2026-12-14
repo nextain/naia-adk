@@ -96,7 +96,7 @@ describe("DocsView 화면 전체 렌더 시험 (검수 2회차 반영)", () => {
   })
 
   // ── 2. 문서 상태 렌더 ──────────────────────────────────────────────────
-  it("문서 상태: [편집]·메모가 있고 격자가 없어야 한다", () => {
+  it("문서 상태: [편집]이 있고 격자가 없어야 한다 (P2-1: 메모 UI 제거 — notes prop 무시)", () => {
     const html = renderToStaticMarkup(
       <DocsView
         activeTab="common"
@@ -125,10 +125,10 @@ describe("DocsView 화면 전체 렌더 시험 (검수 2회차 반영)", () => {
       />,
     )
 
-    // 편집 단추와 메모가 있음
+    // 편집 단추는 있고 메모 본문은 더 이상 렌더되지 않음 (P2-1)
     assert.ok(html.includes(">편집<"))
-    assert.ok(html.includes("메모"))
-    assert.ok(html.includes("메모 본문"))
+    assert.ok(!html.includes("메모 본문"))
+    assert.ok(!html.includes('data-testid="notes-panel"'))
     assert.ok(html.includes("개발자 가이드"))
 
     // 격자 항목 수나 파일 보기는 없음

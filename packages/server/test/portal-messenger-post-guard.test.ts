@@ -131,7 +131,7 @@ describe('portal-messenger agent post-guard (default-on)', () => {
     expect(humanAllowed.statusCode).toBe(200)
   })
 
-  it('blocks agent PATCH /api/portal/notes/:id reply containing banned phrase with HTTP 422', async () => {
+  it('P2-1: removed /api/portal/notes routes return 404 (post-guard for notes is moot)', async () => {
     const { app, root, tokensFile, humanHeaders, agentHeaders } = await fixture()
     const prevTokensFile = process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
     process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE = tokensFile
@@ -144,77 +144,15 @@ describe('portal-messenger agent post-guard (default-on)', () => {
         headers: { ...humanHeaders, 'content-type': 'application/json' },
         payload: { source: 'adk', path: 'sample.md', body: '검토 요청' },
       })
-      expect(created.statusCode).toBe(201)
-      const noteId = JSON.parse(created.body).note.id
+      expect(created.statusCode).toBe(404)
 
-      const blocked = await app.inject({
+      const patched = await app.inject({
         method: 'PATCH',
-        url: `/api/portal/notes/${encodeURIComponent(noteId)}`,
+        url: `/api/portal/notes/20261127-120000-abcdef`,
         headers: { ...agentHeaders, 'content-type': 'application/json' },
         payload: { reply: '매의 눈으로 확인했습니다. 완벽합니다!' },
       })
-      expect(blocked.statusCode).toBe(422)
-      expect(blocked.body).toContain('Post guard blocked message')
-      expect(blocked.body).toContain('완벽합니다')
-
-      const ok = await app.inject({
-        method: 'PATCH',
-        url: `/api/portal/notes/${encodeURIComponent(noteId)}`,
-        headers: { ...agentHeaders, 'content-type': 'application/json' },
-        payload: { reply: '수정 완료. 테스트 3건 통과.' },
-      })
-      expect(ok.statusCode).toBe(200)
-    } finally {
-      if (prevTokensFile === undefined) delete process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
-      else process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE = prevTokensFile
-    }
-  })
-
-  it('forwards config.messenger.postGuard options to PATCH /api/portal/notes/:id', async () => {
-    const prevTokensFile = process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
-    try {
-      const fxCustom = await fixture({ postGuard: { bannedPhrases: ['커스텀금지문구'] } })
-      process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE = fxCustom.tokensFile
-      fs.mkdirSync(path.join(fxCustom.root, 'docs'), { recursive: true })
-      fs.writeFileSync(path.join(fxCustom.root, 'docs', 'custom.md'), '# Custom\n')
-      const created = await fxCustom.app.inject({
-        method: 'POST',
-        url: '/api/portal/notes',
-        headers: { ...fxCustom.humanHeaders, 'content-type': 'application/json' },
-        payload: { source: 'adk', path: 'custom.md', body: '검토' },
-      })
-      expect(created.statusCode).toBe(201)
-      const noteId = JSON.parse(created.body).note.id
-
-      const blocked = await fxCustom.app.inject({
-        method: 'PATCH',
-        url: `/api/portal/notes/${encodeURIComponent(noteId)}`,
-        headers: { ...fxCustom.agentHeaders, 'content-type': 'application/json' },
-        payload: { reply: '이 응답에는 커스텀금지문구 가 포함됨' },
-      })
-      expect(blocked.statusCode).toBe(422)
-      expect(blocked.body).toContain('커스텀금지문구')
-
-      const fxDisabled = await fixture({ postGuard: { enabled: false } })
-      process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE = fxDisabled.tokensFile
-      fs.mkdirSync(path.join(fxDisabled.root, 'docs'), { recursive: true })
-      fs.writeFileSync(path.join(fxDisabled.root, 'docs', 'off.md'), '# Off\n')
-      const created2 = await fxDisabled.app.inject({
-        method: 'POST',
-        url: '/api/portal/notes',
-        headers: { ...fxDisabled.humanHeaders, 'content-type': 'application/json' },
-        payload: { source: 'adk', path: 'off.md', body: '검토' },
-      })
-      expect(created2.statusCode).toBe(201)
-      const noteId2 = JSON.parse(created2.body).note.id
-
-      const allowed = await fxDisabled.app.inject({
-        method: 'PATCH',
-        url: `/api/portal/notes/${encodeURIComponent(noteId2)}`,
-        headers: { ...fxDisabled.agentHeaders, 'content-type': 'application/json' },
-        payload: { reply: '완벽합니다!' },
-      })
-      expect(allowed.statusCode).toBe(200)
+      expect(patched.statusCode).toBe(404)
     } finally {
       if (prevTokensFile === undefined) delete process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
       else process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE = prevTokensFile

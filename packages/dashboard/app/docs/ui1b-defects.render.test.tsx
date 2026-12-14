@@ -4,7 +4,6 @@ import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { DocsView, type Source } from "./DocsView.tsx"
 import { DocEditor, saveDocument } from "./DocEditor.tsx"
-import { createNote } from "./NotesPanel.tsx"
 import { addFavorite, removeFavorite } from "./Favorites.tsx"
 import {
   determineDocViewMode,
@@ -15,7 +14,6 @@ import {
   MSG_FORBIDDEN,
   MSG_READ_ONLY_DOC,
   MSG_SAVED_DOC,
-  truncateQuote,
 } from "./kinds.ts"
 import { docHref, sectionsForTab } from "./tabs.ts"
 import { canNavigateWithDiscardConfirm, loadDocsViewState } from "./docs-handlers.ts"
@@ -197,13 +195,9 @@ describe("UI1b 화면 결함 11건 사전 실패 및 검증 시험", () => {
     assert.ok(!htmlNoSize.includes("0 B"), "크기 조회 실패 시 '0 B'가 표시되지 않아야 한다")
   })
 
-  // ── 결함 3. 고른 글 옆 [메모] ───────────────────────────────────────────
-  it("[결함 3] 본문 안 2001자 선택 시에만 [메모] 단추가 나타나고 실제 createNote 호출 시 앞 2000자가 인용되어 저장 요청 quote 길이가 2000이다", async () => {
-    const longText = "A".repeat(2001)
-    const truncated = truncateQuote(longText)
-    assert.equal(truncated.length, 2000, "인용 문자열은 앞 2000자로 잘려야 한다")
-
-    // 본문 안 선택 시 [메모] 단추(data-testid='quote-memo-btn') 렌더 확인
+  // ── 결함 3. 고른 글 옆 [메모] (P2-1 삭제: 메모 UI 제거됨) ───────────────
+  it("[결함 3/P2-1] 메모 UI 제거: 선택이 있어도 [메모] 단추·메모 패널이 없고 연결된 업무 카드 패널만 남는다", () => {
+    // 선택이 있어도 [메모] 단추가 나타나지 않아야 한다
     const htmlWithSelection = renderToStaticMarkup(
       <DocsView
         activeTab="developer"
@@ -217,11 +211,18 @@ describe("UI1b 화면 결함 11건 사전 실패 및 검증 시험", () => {
       />,
     )
     assert.ok(
-      htmlWithSelection.includes('data-testid="quote-memo-btn"'),
-      "본문 안 선택 시 [메모] 단추가 표시되어야 한다",
+      !htmlWithSelection.includes('data-testid="quote-memo-btn"'),
+      "P2-1 이후에는 선택이 있어도 [메모] 단추가 없어야 한다",
+    )
+    assert.ok(
+      !htmlWithSelection.includes('data-testid="notes-panel"'),
+      "P2-1 이후에는 메모 패널이 없어야 한다",
+    )
+    assert.ok(
+      htmlWithSelection.includes('data-testid="linked-cards-panel"'),
+      "연결된 업무 카드 패널은 유지되어야 한다",
     )
 
-    // 본문 밖 선택 시 [메모] 단추 없어야 함
     const htmlNoSelection = renderToStaticMarkup(
       <DocsView
         activeTab="developer"
@@ -236,29 +237,8 @@ describe("UI1b 화면 결함 11건 사전 실패 및 검증 시험", () => {
     )
     assert.ok(
       !htmlNoSelection.includes('data-testid="quote-memo-btn"'),
-      "선택이 없을 때는 [메모] 단추가 없어야 한다",
+      "선택이 없을 때도 [메모] 단추가 없어야 한다",
     )
-
-    // 화면이 실제로 부르는 NotesPanel.tsx의 createNote를 통한 2001자 저장 요청 시험
-    let capturedBody = ""
-    const fakeFetch: typeof fetch = async (_input, init) => {
-      capturedBody = String(init?.body ?? "")
-      return new Response(JSON.stringify({ ok: true, note: { id: "n1" } }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      })
-    }
-
-    await createNote({
-      source: "adk",
-      path: "developer/guide.md",
-      quote: truncated,
-      body: "메모 의견",
-      fetchFn: fakeFetch,
-    })
-
-    const parsed = JSON.parse(capturedBody)
-    assert.equal(parsed.quote.length, 2000, "서버로 전송된 quote 길이는 2000이어야 한다")
   })
 
   // ── 결함 4. 편집 중 이동 ─────────────────────────────────────────────────
