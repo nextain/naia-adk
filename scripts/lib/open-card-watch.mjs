@@ -13,15 +13,22 @@ function samePath(a, b) {
   catch { return false; }
 }
 
+// Watched open statuses: freshly opened cards plus cards a worker holds
+// (`in_progress`), cards awaiting review (`review_pending`), and cards a
+// reconciler parked (`interrupted`) — all need a registered watcher.
+export const OPEN_WATCH_STATUSES = new Set(['open', 'in_progress', 'review_pending', 'interrupted']);
+
 // Use the ledger named by the owner. The common ledger directory can also
 // contain a real role file after that role disappears from the routing registry.
+// Reserved stems (`runtime-status.json`, `watch-state.json`) are never roles.
 function ownerLedgers(registry, findings) {
   const roleFiles = new Map();
   const directory = path.dirname(ledgerPath(registry.root, 'role'));
   try {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-      if (!entry.name.endsWith('.json') || entry.name === 'watch-state.json') continue;
+      if (!entry.name.endsWith('.json')) continue;
       const id = entry.name.slice(0, -5);
+      if (id === 'watch-state' || id === 'runtime-status') continue;
       try { safeName(id); } catch { continue; }
       if (entry.isFile() || (entry.isSymbolicLink() && registry.roles.some(role => role.id === id))) {
         roleFiles.set(id, path.join(directory, entry.name));
@@ -38,7 +45,7 @@ function ownerLedgers(registry, findings) {
     try {
       if (!fs.statSync(file).isFile()) throw Error('not a ledger file');
       const ledger = readLedgerFileSync(file, id);
-      const cards = ledger.items.filter(item => !isWorkerItem(item) && item.status === 'open').map(item => item.id);
+      const cards = ledger.items.filter(item => !isWorkerItem(item) && OPEN_WATCH_STATUSES.has(item.status)).map(item => item.id);
       if (cards.length) owners.set(id, { file, ledger, cards: new Set(cards) });
     } catch {
       findings.push({ level: 'error', code: 'open-card-ledger-unavailable', role: id, detail: 'Cannot read a valid owner ledger' });

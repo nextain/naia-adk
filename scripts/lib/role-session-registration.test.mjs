@@ -180,3 +180,121 @@ test('slow resolution releases the state mutex and rejects a concurrently supers
   };
   assert.equal((await resolveRegistration({role:'writer',profile:f.profile},f.deps)).reason,'intent_superseded');
 });
+
+const THREAD_B = '22222222-3333-4444-8555-666666666666';
+const THREAD_C = '33333333-4444-4555-8666-777777777777';
+
+function dynamicFixture({ uid = 1000, base = '/private/site-d' } = {}) {
+  const profile = { pane_id:'w2:p9', session:{kind:'codex-jsonl',thread_id:THREAD,
+    cwd:base+'/project',native_path:base+'/native.jsonl'},
+    registration:{state_dir:base+'/state',uid,frontend_executable:base+'/bin/codex',
+      launcher_executable:'/bin/bash',node_entry:base+'/bin/codex.js',backend:{kind:'embedded'},
+      allow_new_thread:true,sessions_root:base+'/sessions'} };
+  const freshArgv=[base+'/bin/codex','-m','configured-model'];
+  const resumeArgv=id=>[base+'/bin/codex','-m','configured-model','resume',id];
+  const records = new Map(), processes = new Map();
+  const launcher={pid:20,start:'200',uid,cwd:profile.session.cwd,exe:'/bin/bash',argv:['bash','role-start.sh'],files:[]};
+  processes.set(20,launcher);
+  let locked=false, generation=0, discovered=[];
+  const store={async lock(fn) { if(locked)return null;locked=true;try{return await fn(this);}finally{locked=false;} },
+    async read(name){return structuredClone(records.get(name)??null);},
+    async write(name,value){records.set(name,structuredClone(value));}};
+  const deps={store:async()=>store,bootId:async()=>'boot-a',uuid:()=>`launch-${++generation}`,now:()=>1,
+    realpath:async value=>value,
+    discoverNative:async()=>structuredClone(discovered),
+    process:async pid=>structuredClone(processes.get(pid)??null),
+    children:async pid=>structuredClone([...processes.values()].filter(p=>p.ppid===pid)),
+    native:async(_profile,opts)=>({id:opts?.threadId,cwd:profile.session.cwd,path:opts?.nativePath,file_id:'4:70'})};
+  const begin=argv=>beginRegistration({role:'writer',profile,launcherPid:20,argv},deps);
+  const activate=(argv,{start='200'}={})=>{
+    const native={...launcher,pid:20,ppid:1,start,exe:profile.registration.frontend_executable,argv:[...argv],files:['4:70']};
+    processes.set(20,native);
+    return native;
+  };
+  const nativePath=id=>`${base}/sessions/rollout-7-${id}.jsonl`;
+  return {profile,deps,records,processes,freshArgv,resumeArgv,begin,activate,nativePath,
+    setDiscovered:list=>{discovered=list;},launcher};
+}
+
+test('dynamic mode: a fresh launch discovers the new rollout and never reports the static profile',async()=>{
+  const f=dynamicFixture(), started=await f.begin(f.freshArgv);
+  assert.equal(started.code,0);
+  assert.equal(started.intent.target_thread_id,null);
+  assert.equal(started.intent.target_native_path,null);
+  f.activate(f.freshArgv);
+  f.setDiscovered([{id:THREAD_B,path:f.nativePath(THREAD_B),cwd:f.profile.session.cwd}]);
+  const published=await observeRegistration({role:'writer',profile:f.profile,launchId:started.intent.launch_id},f.deps);
+  assert.equal(published.code,0);
+  assert.equal(published.lease.native.id,THREAD_B);
+  assert.equal(published.lease.native.path,f.nativePath(THREAD_B));
+  const resolved=await resolveRegistration({role:'writer',profile:f.profile},f.deps);
+  assert.equal(resolved.code,0);
+  assert.equal(resolved.session.thread_id,THREAD_B);
+  assert.equal(resolved.session.native_path,f.nativePath(THREAD_B));
+  assert.notEqual(resolved.session.native_path,f.profile.session.native_path);
+});
+
+test('dynamic mode: exit then resume B rebinds the same lease without touching the static thread',async()=>{
+  const f=dynamicFixture(), one=await f.begin(f.freshArgv);
+  f.activate(f.freshArgv);
+  f.setDiscovered([{id:THREAD_B,path:f.nativePath(THREAD_B),cwd:f.profile.session.cwd}]);
+  assert.equal((await observeRegistration({role:'writer',profile:f.profile,launchId:one.intent.launch_id},f.deps)).code,0);
+  // Exit: the frontend is gone and the launcher restarts.
+  f.processes.set(20,{...f.launcher,start:'300'});
+  const two=await f.begin(f.resumeArgv(THREAD_B));
+  assert.equal(two.code,0);
+  assert.equal(two.intent.target_thread_id,THREAD_B);
+  assert.equal(two.intent.target_native_path,f.nativePath(THREAD_B));
+  f.activate(f.resumeArgv(THREAD_B),{start:'300'});
+  assert.equal((await observeRegistration({role:'writer',profile:f.profile,launchId:two.intent.launch_id},f.deps)).code,0);
+  const resolved=await resolveRegistration({role:'writer',profile:f.profile},f.deps);
+  assert.equal(resolved.code,0);
+  assert.equal(resolved.session.thread_id,THREAD_B);
+  assert.equal(resolved.session.native_path,f.nativePath(THREAD_B));
+});
+
+test('dynamic mode: a foreign UUID that names no owner lease is refused',async()=>{
+  const f=dynamicFixture();
+  const result=await f.begin(f.resumeArgv(THREAD_C));
+  assert.equal(result.code,75);
+  assert.equal(result.reason,'frontend_argv_mismatch');
+  assert.equal(f.records.has('intent'),false);
+});
+
+test('dynamic mode: a static resume of the configured thread still works',async()=>{
+  const f=dynamicFixture(), started=await f.begin(f.resumeArgv(THREAD));
+  assert.equal(started.code,0);
+  assert.equal(started.intent.target_thread_id,THREAD);
+  f.activate(f.resumeArgv(THREAD));
+  assert.equal((await observeRegistration({role:'writer',profile:f.profile,launchId:started.intent.launch_id},f.deps)).code,0);
+  assert.equal((await resolveRegistration({role:'writer',profile:f.profile},f.deps)).session.thread_id,THREAD);
+});
+
+test('dynamic mode: a lease whose native path escapes the sessions root cannot be resumed',async()=>{
+  const f=dynamicFixture(), one=await f.begin(f.freshArgv);
+  f.activate(f.freshArgv);
+  f.setDiscovered([{id:THREAD_B,path:f.nativePath(THREAD_B),cwd:f.profile.session.cwd}]);
+  assert.equal((await observeRegistration({role:'writer',profile:f.profile,launchId:one.intent.launch_id},f.deps)).code,0);
+  const lease=structuredClone(f.records.get('lease'));
+  lease.native.path='/elsewhere/rollout-7-'+THREAD_B+'.jsonl';
+  f.records.set('lease',lease);
+  f.processes.set(20,{...f.launcher,start:'300'});
+  assert.equal((await f.begin(f.resumeArgv(THREAD_B))).reason,'frontend_argv_mismatch');
+});
+
+test('dynamic mode: zero or several discovered rollouts stay unregistered',async()=>{
+  const fresh=dynamicFixture(), one=await fresh.begin(fresh.freshArgv);
+  fresh.activate(fresh.freshArgv);
+  assert.equal((await observeRegistration({role:'writer',profile:fresh.profile,launchId:one.intent.launch_id},fresh.deps)).reason,'native_not_ready');
+  fresh.setDiscovered([{id:THREAD_B,path:fresh.nativePath(THREAD_B),cwd:fresh.profile.session.cwd},
+    {id:THREAD_C,path:fresh.nativePath(THREAD_C),cwd:fresh.profile.session.cwd}]);
+  assert.equal((await observeRegistration({role:'writer',profile:fresh.profile,launchId:one.intent.launch_id},fresh.deps)).reason,'native_ambiguous');
+});
+
+test('fixed mode keeps rejecting a launch without resume',async()=>{
+  const f=fixture();
+  const result=await beginRegistration({role:'writer',profile:f.profile,launcherPid:20,
+    argv:[f.argv[0],'-m','configured-model']},f.deps);
+  assert.equal(result.code,75);
+  assert.equal(result.reason,'frontend_argv_mismatch');
+});

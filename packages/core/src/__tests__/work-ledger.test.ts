@@ -3,6 +3,10 @@ import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import {
+  FAIL_WAKE_RE,
+  WORK_WAKE_RE,
+  isReservedLedgerStem,
+  isWorkEventTerminal,
   loadWorkLedgers,
   buildDiscordMessageUrl,
   formatDateInTimeZone,
@@ -10,8 +14,10 @@ import {
   parseActiveSubagents,
   parseHostStats,
   parseSubscription,
+  parseSystemdProbeOk,
   parseThresholds,
   parseWorkerUnits,
+  projectPublicLedgerItem,
 } from "../work-ledger.js"
 
 describe("work-ledger core loader", () => {
@@ -123,8 +129,11 @@ describe("work-ledger core loader", () => {
       todoCount: 3,
       waiting: 0,
       open: 2,
+      in_progress: 0,
       waiting_human: 1,
       escalated_human: 0,
+      interrupted: 0,
+      review_pending: 0,
       done: 1,
       dropped: 0,
       overdue: 2,
@@ -506,5 +515,117 @@ describe("work-ledger worker panel projection", () => {
     expect(res.thresholds).toEqual({ cpuPct: 80, ramPct: 85, diskPct: 90, subPct: null, staleAfterSec: 600 })
     expect(res.maxSubagents).toBe(24)
     expect(res.activeSubagents).toBe(7)
+  })
+})
+
+describe("work-ledger stage A extensions", () => {
+  it("reserves runtime-status and watch-state stems", () => {
+    expect(isReservedLedgerStem("runtime-status")).toBe(true)
+    expect(isReservedLedgerStem("watch-state")).toBe(true)
+    expect(isReservedLedgerStem("minho")).toBe(false)
+  })
+
+  it("matches only strict work/fail wake file names", () => {
+    expect(WORK_WAKE_RE.test("20261214000000000-work-625cd9eb6ae09e31-route-jina.md")).toBe(true)
+    expect(WORK_WAKE_RE.test("20261214000000000-pf-625cd9eb6ae09e31-route-jina.md")).toBe(false)
+    expect(WORK_WAKE_RE.test("anything-work-xyz-route-jina.md")).toBe(false)
+    expect(WORK_WAKE_RE.test("20261214000000000-work-625CD9EB6AE09E31-route-jina.md")).toBe(false)
+    expect(FAIL_WAKE_RE.test("20261214000000000-pf-625cd9eb6ae09e31-route-jina.md")).toBe(true)
+    expect(FAIL_WAKE_RE.test("20261214000000000-work-625cd9eb6ae09e31-route-jina.md")).toBe(false)
+    expect(FAIL_WAKE_RE.test("x-pf-625cd9eb6ae09e31-route-jina.md")).toBe(false)
+  })
+
+  it("judges work events terminal without NaN expiry", () => {
+    const now = Date.parse("2026-12-14T00:00:00Z")
+    expect(isWorkEventTerminal(null, "work-abc", now)).toBe(true)
+    expect(isWorkEventTerminal({ status: "done", created_at: "2026-12-13T00:00:00Z" }, "work-abc", now)).toBe(true)
+    expect(isWorkEventTerminal({ status: "dropped", created_at: "2026-12-13T00:00:00Z" }, "work-abc", now)).toBe(true)
+    expect(isWorkEventTerminal(
+      { status: "open", created_at: "2026-12-13T00:00:00Z", wake_receipts: { "work-abc": {} } },
+      "work-abc",
+      now,
+    )).toBe(true)
+    // ISO created_at 36 days ago is terminal; 1 day ago is not; garbage never NaN-crashes.
+    expect(isWorkEventTerminal({ status: "open", created_at: "2026-11-08T00:00:00Z" }, "work-abc", now)).toBe(true)
+    expect(isWorkEventTerminal({ status: "open", created_at: "2026-12-13T00:00:00Z" }, "work-abc", now)).toBe(false)
+    expect(isWorkEventTerminal({ status: "open", created_at: "not-a-date" }, "work-abc", now)).toBe(false)
+    expect(isWorkEventTerminal({ status: "open" }, "work-abc", now)).toBe(false)
+  })
+
+  it("projects DM-safe public fields only", () => {
+    const item = {
+      id: "c1",
+      role: "minho",
+      title: "t",
+      status: "open",
+      due: null,
+      dueMs: null,
+      overdue: false,
+      isTodo: true,
+      createdAt: "2026-12-13T00:00:00Z",
+      checkedAt: null,
+      note: "secret note",
+      channel: "ch-1",
+      msgId: "123",
+      quote: "private quote",
+      sourceUrl: null,
+      rawResults: ["out.md"],
+      workerName: null,
+      hasDrive: false,
+      scheduleType: "once",
+      scheduleScope: "personal",
+      recurrence: null,
+      nextRunAt: null,
+      lastRunAt: null,
+      runCount: 0,
+      runHistory: [],
+    } as const
+    const pub = projectPublicLedgerItem(item as never)
+    expect(pub).toEqual({
+      id: "c1",
+      role: "minho",
+      title: "t",
+      status: "open",
+      due: null,
+      overdue: false,
+      createdAt: "2026-12-13T00:00:00Z",
+      checkedAt: null,
+      channel: "ch-1",
+      sourceUrl: null,
+      rawResults: ["out.md"],
+      workerName: null,
+    })
+    expect(JSON.stringify(pub)).not.toContain("secret")
+    expect(JSON.stringify(pub)).not.toContain("private")
+    expect(JSON.stringify(pub)).not.toContain("123")
+  })
+
+  it("preserves active_subagents 0 and parses systemd_probe_ok", () => {
+    expect(parseActiveSubagents({ active_subagents: 0 })).toBe(0)
+    expect(parseActiveSubagents(0)).toBe(0)
+    expect(parseSystemdProbeOk({ systemd_probe_ok: false })).toBe(false)
+    expect(parseSystemdProbeOk({ systemd_probe_ok: true })).toBe(true)
+    expect(parseSystemdProbeOk({})).toBeNull()
+  })
+
+  it("parses extended worker unit fields", () => {
+    const [unit] = parseWorkerUnits({
+      worker_units: [{
+        unit: "w-minho-1",
+        role: "minho",
+        title: "Dash",
+        stage: "impl",
+        doc_url: "https://example.org/d",
+        origin_url: "https://example.org/o",
+        card_id: "c1",
+        parent_card_id: "p0",
+      }],
+    })
+    expect(unit.title).toBe("Dash")
+    expect(unit.stage).toBe("impl")
+    expect(unit.docUrl).toBe("https://example.org/d")
+    expect(unit.originUrl).toBe("https://example.org/o")
+    expect(unit.cardId).toBe("c1")
+    expect(unit.parentCardId).toBe("p0")
   })
 })

@@ -8,6 +8,95 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ledgerPath, readLedgerFileSync, resolveConfigPath, wakeHeader } from './work-ledger/ledger.mjs';
+import {
+  FAIL_WAKE_RE as SCRIPT_FAIL_WAKE_RE,
+  WORK_WAKE_RE as SCRIPT_WORK_WAKE_RE,
+  failWakeAckPathFor,
+  isWorkEventTerminal as scriptIsWorkEventTerminal,
+  parseFailWakeFile,
+  parseWorkWakeFile,
+  resolveWorkLedgerLocation,
+  sharedWorkLedgerDir,
+} from './work-ledger/ledger.mjs';
+
+// Strict wake file names (single source: scripts/work-ledger/ledger.mjs).
+export const WORK_WAKE_RE = SCRIPT_WORK_WAKE_RE;
+export const FAIL_WAKE_RE = SCRIPT_FAIL_WAKE_RE;
+export const isWorkWakeName = (name) => WORK_WAKE_RE.test(name ?? '');
+export const isFailWakeName = (name) => FAIL_WAKE_RE.test(name ?? '');
+export const workEventKeyOf = (name) => parseWorkWakeFile(name)?.eventKey ?? null;
+export const failWakeKeyOf = (name) => parseFailWakeFile(name)?.failKey ?? null;
+export { scriptIsWorkEventTerminal as isWorkEventTerminal };
+
+const WORK_WAKE_COOLDOWN_MS = 60_000;
+const WORK_WAKE_DEADLETTER_CAP_MS = 5 * 60_000;
+const FAIL_WAKE_NUDGE = '[WAKE] check inbox via wait.sh';
+
+// Session ACK for a pipeline-failure wake: only this file marks it delivered,
+// regardless of elapsed time (no 35-day expiry, no 4-day sweep).
+export function failWakeAckFile(roleId, failKey, env = process.env) {
+  return failWakeAckPathFor(sharedWorkLedgerDir(env), roleId, failKey);
+}
+
+export function isFailWakeAcked(roleId, failKey, env = process.env) {
+  if (!failKey) return false;
+  try {
+    return fs.statSync(failWakeAckFile(roleId, failKey, env)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// The card a work wake belongs to: matched by `wake_pending.event_key` or a
+// recorded `wake_receipts[event_key]`. Unknown events count as terminal (the
+// shared `isWorkEventTerminal(null, ...)` rule archives them).
+export function findWorkWakeCard(registry, role, eventKey) {
+  let file = null;
+  try {
+    if (role.ledger) file = role.ledger;
+    else {
+      const config = readJson(resolveConfigPath(registry.root));
+      if (config.roles?.some((entry) => entry.role === role.id)) file = ledgerPath(registry.root, role.id);
+    }
+    if (!file) return null;
+    const { items } = readLedgerFileSync(file, role.id);
+    return items.find((item) => item.wake_pending?.event_key === eventKey || item.wake_receipts?.[eventKey] != null) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function isWorkWakeTerminal(registry, role, entry, now = Date.now()) {
+  const eventKey = workEventKeyOf(entry.name);
+  if (!eventKey) return true;
+  return scriptIsWorkEventTerminal(findWorkWakeCard(registry, role, eventKey), eventKey, now);
+}
+
+// The wait shell counts as idle when its script is the live reader under the
+// pane (its resting state), or when the pane cannot be inspected at all — the
+// delivery layer still holds the nudge while the pane is busy.
+export function waitShellIdle(registry, role, deps) {
+  try {
+    if (!role.wait?.script) return true;
+    const foreground = deps.paneProcesses(registry.paneBin, role.paneId);
+    const pids = foreground.map((proc) => proc.pid).filter(Number.isInteger);
+    if (!pids.length) return true;
+    const processes = deps.processes();
+    return waitRunning(processes, role.wait.script, pids);
+  } catch {
+    return true;
+  }
+}
+
+// Archive a settled wake next to its box; the delivery ledger keeps the receipt.
+export function archiveWakeFile(entry) {
+  const dir = path.join(path.dirname(entry.file), '.archived');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let target = path.join(dir, entry.name);
+  for (let copy = 1; fs.existsSync(target); copy += 1) target = path.join(dir, `${entry.name.slice(0, -3)}.dup${copy}.md`);
+  fs.renameSync(entry.file, target);
+  return target;
+}
 import { activeMentionPolicy, readGatewayMention } from './lib/active-mention.mjs';
 import { isCardEventWakeBody, isCardEventWakeName } from './work-ledger/card-wake.mjs';
 import { validateWorkLedgerConfig } from '../packages/core/work-ledger-meta.mjs';
@@ -558,6 +647,9 @@ export function batchHandovers(handovers, deps, maxChars = MERGE_MAX_CHARS, skip
   let size = batchHead(handovers.length).length;
   for (const handover of handovers) {
     if (handover.origin || skip(handover)) continue;
+    // Work and pipeline-failure wakes always go out individually: batching
+    // them would mix their retry/nudge accounting with ordinary wakes.
+    if (handover.members.some((member) => isWorkWakeName(member.name) || isFailWakeName(member.name))) continue;
     let body;
     try { body = handover.body ?? readWakeBody(handover.entry, deps); } catch { continue; }
     const cost = body.length + 32;
@@ -614,6 +706,17 @@ function deliverRole(registry, role, deps, now, at) {
       if (!firstLook.includes(entry.box)) return false;
       if (pendingSubmission?.keys.includes(entry.key)) return false;
       if (old) return old.has(entry.file);
+      // Unacknowledged work wakes and unacked failure wakes join the pending
+      // queue on the very first scan (baseline=0, pending=1): only terminal
+      // work events and acked failure wakes count as already seen.
+      if (isWorkWakeName(entry.name)) {
+        try { return isWorkWakeTerminal(registry, role, entry, now); }
+        catch { return false; }
+      }
+      if (isFailWakeName(entry.name)) {
+        try { return isFailWakeAcked(role.id, failWakeKeyOf(entry.name)); }
+        catch { return false; }
+      }
       if (!isCardEventWakeName(entry.name)) return true;
       try { return !isCardEventWakeBody(readWakeBody(entry, deps)); }
       catch { return false; } // Keep the possible one-shot pending until it can be read.
@@ -735,7 +838,35 @@ function deliverRole(registry, role, deps, now, at) {
     } else fs.unlinkSync(submissionFile);
   }
   closeCopies();
-  const fresh = entries.filter(entry => !seen.has(entry.key));
+  // Terminal work wakes and acked failure wakes leave the box here — whether
+  // freshly scanned or delivered on an earlier pass — and are never
+  // redelivered. The pump never archives anything else on this path.
+  const settledKeys = new Set();
+  for (const entry of entries) {
+    if (entry.box?.via) continue;
+    let extra = null;
+    if (isWorkWakeName(entry.name)) {
+      let terminal = false;
+      try { terminal = isWorkWakeTerminal(registry, role, entry, now); } catch { terminal = false; }
+      if (!terminal) continue;
+      extra = { work_event: workEventKeyOf(entry.name) };
+    } else if (isFailWakeName(entry.name)) {
+      const failKey = failWakeKeyOf(entry.name);
+      if (!failKey || !isFailWakeAcked(role.id, failKey)) continue;
+      extra = { fail_wake: failKey };
+    } else continue;
+    let target = null;
+    try { target = archiveWakeFile(entry); } catch { continue; }
+    if (!target) continue;
+    settledKeys.add(entry.key);
+    if (!seen.has(entry.key)) {
+      append([entry.key], 'delivered', null, null, { terminal: true, archived: target, ...extra });
+      seen.add(entry.key);
+    }
+    // Settled keys never reach `fresh`, so the persisted failures below drop
+    // them on their own; the loop only sees live handovers.
+  }
+  const fresh = entries.filter(entry => !seen.has(entry.key) && !settledKeys.has(entry.key));
   const failures = Object.fromEntries(Object.entries(before).filter(([key]) => fresh.some(entry => entry.key === key)));
   // New files first, then retries, fewest failures first: a file that keeps
   // failing never stands in front of the others. Later files may overtake it;
@@ -788,18 +919,23 @@ function deliverRole(registry, role, deps, now, at) {
     const lastStderr = rawStderr.trim().slice(0, 500);
     const lastError = deliveryError ? String(deliveryError?.message ?? deliveryError).split('\n')[0].slice(0, 300) : '';
     const deterministic = exitCode === 2 || exitCode === 3;
+    // Work and failure wakes are exempt from the deadletter quarantine and the
+    // 4-day archive sweep: they stay pending with backoff capped at 5 minutes
+    // (first retry after the 60s cooldown) until terminal/acked.
+    const exempt = isWorkWakeName(member.name) || isFailWakeName(member.name);
     const record = {
       count,
       first: failures[key]?.first ?? at,
       last: at,
-      next: now + Math.min(registry.delivery.retryMaxSeconds, 60 * 2 ** Math.min(count - 1, 20)) * 1000,
+      next: now + Math.min(exempt ? WORK_WAKE_DEADLETTER_CAP_MS / 1000 : registry.delivery.retryMaxSeconds, WORK_WAKE_COOLDOWN_MS / 1000 * 2 ** Math.min(count - 1, 20)) * 1000,
+      ...(exempt ? { retry_seq: count } : {}),
       ...(exitCode !== null && { last_status: exitCode }),
       ...(errCode && { last_code: errCode }),
       ...(lastStderr && { last_stderr: lastStderr }),
       ...(lastError && { last_error: lastError }),
       ...(deterministic && { deterministic: true }),
     };
-    if (count >= registry.delivery.maxRetryAttempts) {
+    if (!exempt && count >= registry.delivery.maxRetryAttempts) {
       quarantineDeadletter(member, record);
     } else {
       failures[key] = record;
@@ -842,11 +978,28 @@ function deliverRole(registry, role, deps, now, at) {
       if (regular > index) handovers.splice(index, 0, ...handovers.splice(regular, 1));
     }
     const handover = handovers[index];
+    // A failure wake waits for its session ack: while the wait shell is not
+    // reading, hold the nudge without consuming delivery budget.
+    if (handover.members.length === 1 && handover.entry && !handover.origin
+        && isFailWakeName(handover.members[0].name)
+        && !isFailWakeAcked(role.id, failWakeKeyOf(handover.members[0].name))
+        && !waitShellIdle(registry, role, deps)) {
+      deferred += handover.members.length;
+      continue;
+    }
     attempts += 1;
     let ok = true, held = false, deliveryError = null, mergedFile = null, submission = null, evidence = null;
     const keys = handover.members.map(member => member.key);
+    const singleWork = handover.members.length === 1 && handover.entry && !handover.origin
+      ? (isWorkWakeName(handover.members[0].name) ? workEventKeyOf(handover.members[0].name) : null)
+      : null;
+    const singleFailUnacked = handover.members.length === 1 && handover.entry && !handover.origin
+      && isFailWakeName(handover.members[0].name) && !isFailWakeAcked(role.id, failWakeKeyOf(handover.members[0].name));
     try {
       let entry = handover.entry;
+      // Failure wakes never reach the pane as a body: only the lightweight
+      // nudge goes out, and only the session ack file settles them.
+      if (singleFailUnacked) entry = { ...entry, body: FAIL_WAKE_NUDGE, raw: null };
       if (!entry) {
         const dir = path.join(registry.stateDir, 'spool', role.id);
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -869,7 +1022,20 @@ function deliverRole(registry, role, deps, now, at) {
         submission = attempt;
         return submissionEnv(attempt);
       });
-      handOver(registry, role, entry, deps, prepare);
+      // Every work-wake retry carries a unique delivery key so the receiver
+      // can tell tries apart while the card's event key stays idempotent.
+      let effectivePrepare = prepare;
+      if (singleWork) {
+        const retrySeq = (failures[handover.members[0].key]?.count ?? 0) + 1;
+        const deliveryKey = `${singleWork}-try-${retrySeq}`;
+        effectivePrepare = prepare
+          ? (payload, original) => ({ ...prepare(payload, original), NAIA_WAKE_DELIVERY_KEY: deliveryKey })
+          : () => ({ NAIA_WAKE_DELIVERY_KEY: deliveryKey });
+      }
+      // A failure nudge must travel as its own payload (never the failure
+      // body): the empty prepare forces the spool write above.
+      if (singleFailUnacked && !effectivePrepare) effectivePrepare = () => ({});
+      handOver(registry, role, entry, deps, effectivePrepare);
     } catch (error) {
       ok = false;
       deliveryError = error;
@@ -891,6 +1057,24 @@ function deliverRole(registry, role, deps, now, at) {
       }
     }
     if (ok) {
+      // An accepted failure nudge still settles nothing: the wake stays
+      // pending with backoff until the session ack file appears. The pump
+      // never marks it delivered early and never archives it here.
+      if (singleFailUnacked) {
+        const fkey = handover.members[0].key;
+        const fcount = (failures[fkey]?.count ?? 0) + 1;
+        failures[fkey] = {
+          count: fcount,
+          first: failures[fkey]?.first ?? at,
+          last: at,
+          next: now + Math.min(WORK_WAKE_DEADLETTER_CAP_MS / 1000, WORK_WAKE_COOLDOWN_MS / 1000 * 2 ** Math.min(fcount - 1, 20)) * 1000,
+          retry_seq: fcount,
+        };
+        if (submission) {
+          try { fs.unlinkSync(submissionFile); } catch { /* already gone */ }
+        }
+        continue;
+      }
       if (submission) acceptSubmission(submission, evidence);
       else acknowledge(keys, handover.messageId);
       markMessages(handover.messageIds);
@@ -1165,6 +1349,18 @@ export function sweep(registry, deps = defaultDeps(), { apply = false } = {}) {
       let moved = 0, undelivered = 0, recent = 0, failed = 0;
       for (const entry of own) {
         if (!seen.has(entry.key)) { undelivered += 1; continue; }
+        // Work wakes leave the box only once the event is terminal, and
+        // failure wakes only once the session ack file exists — never on a
+        // day-count sweep, regardless of age.
+        if (isWorkWakeName(entry.name)) {
+          let terminal = false;
+          try { terminal = isWorkWakeTerminal(registry, role, entry, deps.now()); } catch { terminal = false; }
+          if (!terminal) { undelivered += 1; continue; }
+        } else if (isFailWakeName(entry.name)) {
+          let acked = false;
+          try { acked = isFailWakeAcked(role.id, failWakeKeyOf(entry.name)); } catch { acked = false; }
+          if (!acked) { undelivered += 1; continue; }
+        }
         if (entry.mtimeMs > cutoff) { recent += 1; continue; }
         if (apply) {
           try {

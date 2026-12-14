@@ -33,6 +33,7 @@ export {
 export type WorkLedgerStatus =
   | "waiting"
   | "open"
+  | "in_progress"
   | "waiting_human"
   | "escalated_human"
   | "interrupted"
@@ -43,6 +44,7 @@ export type WorkLedgerStatus =
 export const VALID_WORK_LEDGER_STATUSES = new Set<WorkLedgerStatus>([
   "waiting",
   "open",
+  "in_progress",
   "waiting_human",
   "escalated_human",
   "interrupted",
@@ -51,10 +53,92 @@ export const VALID_WORK_LEDGER_STATUSES = new Set<WorkLedgerStatus>([
   "dropped",
 ])
 
+/** Ledger file stems that are never role ledgers (runtime snapshot, pump state). */
+export const RESERVED_LEDGER_STEMS = ["runtime-status", "watch-state"] as const
+
+export function isReservedLedgerStem(stem: string): boolean {
+  return (RESERVED_LEDGER_STEMS as readonly string[]).includes(stem)
+}
+
+/** Strict work-wake file name: `<17-digit-ts>-work-<16hex>-route-<role>.md`. */
+export const WORK_WAKE_RE = /^\d{17}-work-[0-9a-f]{16}-route-[a-z0-9_-]+\.md$/
+/** Strict pipeline-failure wake file name: `<17-digit-ts>-pf-<16hex>-route-<role>.md`. */
+export const FAIL_WAKE_RE = /^\d{17}-pf-[0-9a-f]{16}-route-[a-z0-9_-]+\.md$/
+
+const WORK_EVENT_EXPIRY_MS = 35 * 86400_000
+
+/**
+ * Shared terminal verdict for a work wake event. `card.created_at` may be an
+ * ISO string, so it is converted with `Date.parse` (never a raw subtraction
+ * that yields `NaN`); an unparseable timestamp simply disables the 35-day
+ * expiry leg instead of expiring (or never expiring) by accident.
+ */
+export function isWorkEventTerminal(
+  card: { status?: unknown; created_at?: unknown; created_at_ms?: unknown; wake_receipts?: unknown } | null | undefined,
+  event_key: string,
+  now: number = Date.now(),
+): boolean {
+  if (card == null) return true
+  const receipts = (card as Record<string, unknown>).wake_receipts
+  if (receipts && typeof receipts === "object" && !Array.isArray(receipts)
+    && (receipts as Record<string, unknown>)[event_key] != null) return true
+  if (card.status === "done" || card.status === "dropped") return true
+  const rawCreatedMs = (card as Record<string, unknown>).created_at_ms
+  const createdAtMs = typeof rawCreatedMs === "number"
+    ? rawCreatedMs
+    : Date.parse(String((card as Record<string, unknown>).created_at ?? ""))
+  if (Number.isFinite(createdAtMs) && now - (createdAtMs as number) > WORK_EVENT_EXPIRY_MS) return true
+  return false
+}
+
+export interface WorkLedgerPublicItem {
+  id: string
+  role: string
+  title: string
+  status: WorkLedgerStatus
+  due: string | null
+  overdue: boolean
+  createdAt: string | null
+  checkedAt: string | null
+  channel: string
+  sourceUrl: string | null
+  rawResults: string[]
+  workerName: string | null
+  parentId?: string | null
+  group_id?: string | null
+}
+
+/**
+ * DM-safe public projection of a normalized ledger item. Drops direct-message
+ * identifiers and free text (`msgId`, `quote`, `note`, `humanAction`) that may
+ * carry private content; keeps only safe routing/display/result fields.
+ */
+export function projectPublicLedgerItem(
+  item: WorkLedgerNormalizedItem,
+): WorkLedgerPublicItem {
+  return {
+    id: item.id,
+    role: item.role,
+    title: item.title,
+    status: item.status,
+    due: item.due,
+    overdue: item.overdue,
+    createdAt: item.createdAt,
+    checkedAt: item.checkedAt,
+    channel: item.channel,
+    sourceUrl: item.sourceUrl,
+    rawResults: [...item.rawResults],
+    workerName: item.workerName,
+    ...(item.parentId ? { parentId: item.parentId } : {}),
+    ...(item.group_id ? { group_id: item.group_id } : {}),
+  }
+}
+
 export function isActiveWorkLedgerStatus(status: string): boolean {
   return (
     status === "waiting"
     || status === "open"
+    || status === "in_progress"
     || status === "waiting_human"
     || status === "escalated_human"
     || status === "interrupted"
@@ -65,6 +149,7 @@ export function isActiveWorkLedgerStatus(status: string): boolean {
 export function isTodoWorkLedgerStatus(status: string): boolean {
   return (
     status === "open"
+    || status === "in_progress"
     || status === "waiting_human"
     || status === "interrupted"
     || status === "review_pending"
@@ -114,6 +199,9 @@ export interface WorkLedgerSummary {
   todoCount: number
   waiting: number
   open: number
+  // Optional so existing summary literals keep compiling; the loader always
+  // provides it (0 when no card is in progress).
+  in_progress?: number
   waiting_human: number
   escalated_human: number
   interrupted: number
@@ -136,6 +224,7 @@ export interface LoadedWorkLedgers {
   summary: WorkLedgerSummary
   maxSubagents: number | null
   activeSubagents: number | null
+  systemdProbeOk: boolean | null
   workerUnits: WorkLedgerWorkerUnit[]
   hostStats: WorkLedgerHostStats | null
   subscription: WorkLedgerSubscription | null
@@ -254,7 +343,7 @@ export function isSubagentWorkLedgerItem(item: {
 }
 
 export function isProcessingWorkLedgerItem(item: Pick<WorkLedgerNormalizedItem, "status" | "workerName">): boolean {
-  return item.status === "open" && Boolean(item.workerName)
+  return (item.status === "open" || item.status === "in_progress") && Boolean(item.workerName)
 }
 
 export function parseMaxSubagents(value: unknown): number | null {
@@ -267,6 +356,13 @@ export interface WorkLedgerWorkerUnit {
   unit: string
   role: string
   description: string | null
+  /** Present only when the publisher provides extended worker-unit fields. */
+  title?: string | null
+  stage?: string | null
+  docUrl?: string | null
+  originUrl?: string | null
+  cardId?: string | null
+  parentCardId?: string | null
   startedAt: string | null
   cpuPct: number | null
   memMb: number | null
@@ -327,7 +423,12 @@ function asNonNegative(value: unknown): number | null {
 
 export function parseWorkerUnits(value: unknown): WorkLedgerWorkerUnit[] {
   if (!value || typeof value !== "object" || Array.isArray(value)) return []
-  const raw = (value as Record<string, unknown>).workers
+  const container = value as Record<string, unknown>
+  const raw = Array.isArray(container.workers)
+    ? container.workers
+    : Array.isArray(container.worker_units)
+      ? container.worker_units
+      : null
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
   const out: WorkLedgerWorkerUnit[] = []
@@ -335,15 +436,37 @@ export function parseWorkerUnits(value: unknown): WorkLedgerWorkerUnit[] {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
     const rec = entry as Record<string, unknown>
     const unit = asNonEmptyString(rec.unit, 200)
-    const role = asNonEmptyString(rec.owner_role, 64)
+    const role = asNonEmptyString(rec.owner_role ?? rec.role, 64)
     if (!unit || !WORKER_UNIT_NAME_RE.test(unit)) continue
     if (!role || !WORKER_ROLE_RE.test(role)) continue
     if (seen.has(unit)) continue
     seen.add(unit)
+    const title = asNonEmptyString(rec.title) ?? asNonEmptyString(rec.description) ?? unit
+    // Extended worker-unit fields ride along only when the publisher provides
+    // them, so legacy snapshots stay byte-identical downstream.
+    const extended: {
+      title?: string | null
+      stage?: string | null
+      docUrl?: string | null
+      originUrl?: string | null
+      cardId?: string | null
+      parentCardId?: string | null
+    } = {}
+    if (rec.title !== undefined || rec.stage !== undefined || rec.doc_url !== undefined || rec.docUrl !== undefined
+      || rec.origin_url !== undefined || rec.originUrl !== undefined || rec.card_id !== undefined || rec.cardId !== undefined
+      || rec.parent_card_id !== undefined || rec.parentCardId !== undefined) {
+      extended.title = title
+      extended.stage = asNonEmptyString(rec.stage, 64)
+      extended.docUrl = asNonEmptyString(rec.doc_url ?? rec.docUrl, 500)
+      extended.originUrl = asNonEmptyString(rec.origin_url ?? rec.originUrl, 500)
+      extended.cardId = asNonEmptyString(rec.card_id ?? rec.cardId, 300)
+      extended.parentCardId = asNonEmptyString(rec.parent_card_id ?? rec.parentCardId, 300)
+    }
     out.push({
       unit,
       role,
-      description: asNonEmptyString(rec.description) ?? unit,
+      description: asNonEmptyString(rec.description) ?? title,
+      ...extended,
       startedAt: asValidIso(rec.started_at),
       cpuPct: asNonNegative(rec.cpu_pct),
       memMb: asNonNegative(rec.mem_mb),
@@ -451,9 +574,18 @@ export function parseThresholds(value: unknown): WorkLedgerThresholds {
 }
 
 export function parseActiveSubagents(value: unknown): number | null {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0) return value
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
   const raw = (value as Record<string, unknown>).active_subagents
+  // 0 is a real reading (no active subagents), never "missing".
   return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : null
+}
+
+export function parseSystemdProbeOk(value: unknown): boolean | null {
+  if (typeof value === "boolean") return value
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const raw = (value as Record<string, unknown>).systemd_probe_ok
+  return typeof raw === "boolean" ? raw : null
 }
 
 export function summarizeWorkLedgerItems(
@@ -465,6 +597,7 @@ export function summarizeWorkLedgerItems(
     todoCount: 0,
     waiting: 0,
     open: 0,
+    in_progress: 0,
     waiting_human: 0,
     escalated_human: 0,
     interrupted: 0,
@@ -477,6 +610,7 @@ export function summarizeWorkLedgerItems(
   for (const item of items) {
     if (item.status === "waiting") summary.waiting++
     else if (item.status === "open") summary.open++
+    else if (item.status === "in_progress") summary.in_progress = (summary.in_progress ?? 0) + 1
     else if (item.status === "waiting_human") summary.waiting_human++
     else if (item.status === "escalated_human") summary.escalated_human++
     else if (item.status === "interrupted") summary.interrupted++
@@ -596,7 +730,7 @@ function normalizeRoleLedgerItem(
     ? (driveObj.run as Record<string, unknown>)
     : null
   const activeWorkerName =
-    status === "open" && driveRun && driveRun.ended_at === null
+    (status === "open" || status === "in_progress") && driveRun && driveRun.ended_at === null
       ? nonEmpty(driveRun.worker_id)
       : null
   const rawKind = typeof item.kind === "string" ? item.kind.trim().toLowerCase() : typeof item.type === "string" ? item.type.trim().toLowerCase() : ""
@@ -714,6 +848,7 @@ export async function loadWorkLedgers(
       summary: emptySummary,
       maxSubagents: null,
       activeSubagents: null,
+      systemdProbeOk: null,
       workerUnits: [],
       hostStats: null,
       subscription: null,
@@ -735,6 +870,7 @@ export async function loadWorkLedgers(
       summary: emptySummary,
       maxSubagents: null,
       activeSubagents: null,
+      systemdProbeOk: null,
       workerUnits: [],
       hostStats: null,
       subscription: null,
@@ -758,6 +894,7 @@ export async function loadWorkLedgers(
 
   // Discover `<role>.json` files inside ledger dir (supports multi-role instances where
   // work-ledger.json only configures watcher channels for a subset of roles).
+  // Reserved stems (`runtime-status.json`, `watch-state.json`) are never roles.
   let realLedgerDir = location.dir
   if (fs.existsSync(location.dir)) {
     try {
@@ -765,7 +902,7 @@ export async function loadWorkLedgers(
       const dirEntries = fs.readdirSync(realLedgerDir, { withFileTypes: true })
       for (const entry of dirEntries) {
         if (!entry.name.endsWith(".json")) continue
-        if (entry.name === "watch-state.json") continue
+        if (isReservedLedgerStem(entry.name.slice(0, -5))) continue
         if (entry.isSymbolicLink() || !entry.isFile()) continue
         const stem = entry.name.slice(0, -5)
         try {
@@ -784,6 +921,7 @@ export async function loadWorkLedgers(
   const liveThreads: WorkLiveThread[] = []
   let maxSubagents: number | null = null
   let activeSubagents: number | null = null
+  let systemdProbeOk: boolean | null = null
   const workerUnitMap = new Map<string, WorkLedgerWorkerUnit>()
   let hostStats: WorkLedgerHostStats | null = null
   let subscription: WorkLedgerSubscription | null = null
@@ -818,10 +956,14 @@ export async function loadWorkLedgers(
         maxSubagents = maxSubagents === null ? roleCap : Math.max(maxSubagents, roleCap)
       }
       // Real issue-slot count (publication.active_subagents): identical in
-      // every role payload, so the first valid value wins.
+      // every role payload, so the first valid value wins. 0 is preserved.
       if (activeSubagents === null) {
         const roleSlots = parseActiveSubagents(parsed.publication)
         if (roleSlots !== null) activeSubagents = roleSlots
+      }
+      if (systemdProbeOk === null) {
+        const probe = parseSystemdProbeOk(parsed.publication)
+        if (probe !== null) systemdProbeOk = probe
       }
       // Live worker/host/subscription snapshot: identical in every role
       // payload (the projector embeds one global snapshot per file), so
@@ -900,8 +1042,10 @@ export async function loadWorkLedgers(
         seenIds.add(normalized.id)
         items.push(normalized)
 
-        // Subagent card thread (`status === "open" && workerName`)
-        if (normalized.status === "open" && normalized.workerName && !seenWorkerIds.has(normalized.id)) {
+        const liveCardStatus = normalized.status === "open" || normalized.status === "in_progress"
+        // Subagent card thread (`open`/`in_progress` + workerName), without
+        // double-rendering cards already tracked as live threads.
+        if (liveCardStatus && normalized.workerName && !seenWorkerIds.has(normalized.id)) {
           seenWorkerIds.add(normalized.id)
           liveThreads.push({
             id: normalized.id,
@@ -914,7 +1058,7 @@ export async function loadWorkLedgers(
             source: "subagent_card",
           })
         } else if (
-          normalized.status === "open"
+          liveCardStatus
           && normalized.activeWorkerName
           && !seenWorkerIds.has(normalized.activeWorkerName)
         ) {
@@ -950,6 +1094,7 @@ export async function loadWorkLedgers(
     summary: summarizeWorkLedgerItems(sorted, liveThreads),
     maxSubagents,
     activeSubagents,
+    systemdProbeOk,
     workerUnits: [...workerUnitMap.values()].sort((a, b) => a.unit.localeCompare(b.unit)),
     hostStats,
     subscription,

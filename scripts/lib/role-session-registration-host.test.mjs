@@ -112,3 +112,24 @@ test('owner resolver pending exit preserves its bounded reason without exposing 
     status:75,stdout:JSON.stringify({code:75,reason:'registration_missing'}),stderr:'private stderr'});}});
   assert.deepEqual(result,{code:75,reason:'registration_missing'});
 });
+
+test('dynamic mode validates the lease UUID, sessions-root isolation, cwd and owner uid',async t=>{
+  const {dir,profile}=await fixture(t);
+  const sessions=path.join(dir,'sessions');
+  await fs.mkdir(sessions);
+  const native=path.join(sessions,'rollout-7-22222222-3333-4444-8555-666666666666.jsonl');
+  await fs.writeFile(native,'{}\n');
+  profile.registration.allow_new_thread=true;
+  profile.registration.sessions_root=sessions;
+  const lease={native:{id:'22222222-3333-4444-8555-666666666666',path:native,cwd:profile.session.cwd},uid:profile.registration.uid};
+  const session={kind:'codex-jsonl',thread_id:lease.native.id,cwd:profile.session.cwd,native_path:native,pid:90,process_start:'700'};
+  const run=leaseValue=>()=>JSON.stringify({code:0,session,lease:leaseValue??lease});
+  profile.registration.resolve_command=['/trusted/owner-adapter','resolve-stdin'];
+  assert.equal((await resolveRoleRegistration('writer',profile,{run:run()})).code,0);
+  const outside=path.join(dir,'rollout-7-22222222-3333-4444-8555-666666666666.jsonl');
+  await fs.writeFile(outside,'{}\n');
+  assert.equal((await resolveRoleRegistration('writer',profile,{run:run({...lease,native:{...lease.native,path:outside}})})).reason,'registration_resolver_mismatch');
+  assert.equal((await resolveRoleRegistration('writer',profile,{run:run({...lease,native:{...lease.native,id:'not-a-uuid'}})})).reason,'registration_resolver_mismatch');
+  assert.equal((await resolveRoleRegistration('writer',profile,{run:run({...lease,native:{...lease.native,cwd:'/elsewhere'}})})).reason,'registration_resolver_mismatch');
+  assert.equal((await resolveRoleRegistration('writer',profile,{run:run({...lease,uid:profile.registration.uid+1})})).reason,'registration_resolver_mismatch');
+});

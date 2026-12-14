@@ -84,23 +84,45 @@ export async function withLock(file, fn, options = {}) {
 // rename() replaces the inode, so without this a file shared through a group (e.g. 660
 // with another role account's group) would fall back to 0600 and the writer's group.
 // A new file keeps 0600 (and the directory's group when it is setgid).
-async function inheritFileAttributes(file, temporary) {
+//
+// 0660 is forced ONLY when the caller opts in explicitly (`options.mode`) or via
+// `NAIA_WORK_LEDGER_FILE_MODE=0660`. Every other call preserves the existing
+// behavior exactly (new file 0600, existing file keeps mode/gid), so
+// `ledger-preserve-mode.test.mjs` stays green without the opt-in.
+export function resolveLedgerFileMode(options = {}, env = process.env) {
+  const raw = options?.mode ?? options?.fileMode ?? env?.NAIA_WORK_LEDGER_FILE_MODE
+  if (raw === undefined || raw === null || raw === "") return null
+  if (typeof raw === "number" && Number.isInteger(raw)) {
+    if (raw === 0o660 || raw === 432) return 0o660
+    return null
+  }
+  const text = String(raw).trim().toLowerCase()
+  if (text === "0660" || text === "660" || text === "0o660") return 0o660
+  return null
+}
+
+async function inheritFileAttributes(file, temporary, forcedMode = null) {
   const existing = await stat(file).catch((error) => {
     if (error.code === "ENOENT") return null
     throw error
   })
-  if (!existing) return
+  if (!existing) {
+    if (forcedMode !== null) await chmod(temporary, forcedMode)
+    return
+  }
   // Not a member of the group: keep the mode anyway.
   await chown(temporary, -1, existing.gid).catch(() => {})
-  await chmod(temporary, existing.mode & 0o7777)
+  if (forcedMode !== null) await chmod(temporary, forcedMode)
+  else await chmod(temporary, existing.mode & 0o7777)
 }
 
-export async function atomicJson(file, value) {
+export async function atomicJson(file, value, options = {}) {
+  const forcedMode = resolveLedgerFileMode(options)
   const temporary = `${file}.${randomUUID()}.tmp`
   try {
     await (await open(temporary, "wx", 0o600)).close()
     await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`)
-    await inheritFileAttributes(file, temporary)
+    await inheritFileAttributes(file, temporary, forcedMode)
     await rename(temporary, file)
   } finally {
     await unlink(temporary).catch((error) => {

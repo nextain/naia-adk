@@ -12,7 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
 import { assertLedgerOwner } from "../lib/work-ledger-owner.mjs";
@@ -27,6 +27,228 @@ export function safeName(value) {
 }
 export function ledgerPath(root, role) {
   return path.join(root, ".agents/work/ledger", `${safeName(role)}.json`);
+}
+
+/** Ledger stems that are never role ledgers (runtime snapshot, pump state). */
+export const RESERVED_LEDGER_STEMS = ["runtime-status", "watch-state"];
+
+export function isReservedLedgerStem(stem) {
+  return RESERVED_LEDGER_STEMS.includes(stem);
+}
+
+/**
+ * Resolve the ledger directory for a work root, honoring the shared
+ * `/var/lib/nextain-ax-portal/work-ledger` layout via `NAIA_WORK_LEDGER_DIR`.
+ * Legacy callers without the env var keep the `.agents/work/ledger` layout.
+ */
+export function resolveWorkLedgerLocation(root, env = process.env) {
+  const override = typeof env?.NAIA_WORK_LEDGER_DIR === "string" ? env.NAIA_WORK_LEDGER_DIR.trim() : "";
+  if (override) {
+    const dir = path.isAbsolute(override) ? override : path.resolve(root, override);
+    return { root, dir };
+  }
+  return { root, dir: path.join(root, ".agents/work/ledger") };
+}
+
+export function ledgerFileFor(root, role, env = process.env) {
+  return path.join(resolveWorkLedgerLocation(root, env).dir, `${safeName(role)}.json`);
+}
+
+/** Fixed-length deterministic envelope key: `w-<role>-<event_key>` (34-37B << 255). */
+export function makeWorkId(role, eventKey) {
+  return `w-${safeName(role)}-${eventKey}`;
+}
+
+/** Canonical work event key for a card: `work-<sha16(role:card_id)>` (21 chars). */
+export function makeWorkEventKey(role, cardId) {
+  return `work-${createHash("sha256").update(`${role}:${cardId}`).digest("hex").slice(0, 16)}`;
+}
+
+/** Strict work-wake file name: `<17-digit-ts>-work-<16hex>-route-<role>.md`. */
+export const WORK_WAKE_RE = /^\d{17}-work-[0-9a-f]{16}-route-[a-z0-9_-]+\.md$/;
+/** Strict pipeline-failure wake file name: `<17-digit-ts>-pf-<16hex>-route-<role>.md`. */
+export const FAIL_WAKE_RE = /^\d{17}-pf-[0-9a-f]{16}-route-[a-z0-9_-]+\.md$/;
+
+export function parseWorkWakeFile(name) {
+  const match = /^(\d{17})-(work-[0-9a-f]{16})-route-([a-z0-9_-]+)\.md$/.exec(name ?? "");
+  if (!match) return null;
+  return { ts: match[1], eventKey: match[2], role: match[3] };
+}
+
+export function parseFailWakeFile(name) {
+  const match = /^(\d{17})-(pf-[0-9a-f]{16})-route-([a-z0-9_-]+)\.md$/.exec(name ?? "");
+  if (!match) return null;
+  return { ts: match[1], failKey: match[2], role: match[3] };
+}
+
+/** Fixed-length receipt key: `rcpt-<sha24>` (34B final, atomic tmp 75B <= 80B). */
+export function receiptKeyFor(role, cardId, attemptId) {
+  return `rcpt-${createHash("sha256").update(`${role}:${cardId}:${attemptId}`).digest("hex").slice(0, 24)}`;
+}
+
+export function receiptPathFor(ledgerDir, role, receiptKey) {
+  return path.join(ledgerDir, "receipts", safeName(role), `${receiptKey}.json`);
+}
+
+export function failWakeAckPathFor(ledgerDir, role, failKey) {
+  return path.join(ledgerDir, "wake-received", safeName(role), `${failKey}.acked.json`);
+}
+
+/** Shared `/var/lib/nextain-ax-portal/work-ledger` layout (or `NAIA_WORK_LEDGER_DIR`). */
+export function sharedWorkLedgerDir(env = process.env) {
+  const override = typeof env?.NAIA_WORK_LEDGER_DIR === "string" ? env.NAIA_WORK_LEDGER_DIR.trim() : "";
+  if (override) return override;
+  return "/var/lib/nextain-ax-portal/work-ledger";
+}
+
+const WORK_EVENT_EXPIRY_MS = 35 * 86400_000;
+
+/**
+ * Shared terminal verdict for a work wake event. `card.created_at` may be an
+ * ISO string, so it is converted with `Date.parse` (never a raw subtraction
+ * that yields `NaN`); an unparseable timestamp disables the 35-day expiry leg.
+ */
+export function isWorkEventTerminal(card, eventKey, now = Date.now()) {
+  if (card == null) return true;
+  const receipts = card?.wake_receipts;
+  if (receipts && typeof receipts === "object" && !Array.isArray(receipts) && receipts[eventKey] != null) return true;
+  if (card.status === "done" || card.status === "dropped") return true;
+  const rawCreatedMs = card?.created_at_ms;
+  const createdAtMs = typeof rawCreatedMs === "number" ? rawCreatedMs : Date.parse(String(card?.created_at ?? ""));
+  if (Number.isFinite(createdAtMs) && now - createdAtMs > WORK_EVENT_EXPIRY_MS) return true;
+  return false;
+}
+
+/** Legacy inference for cards created before `--card-kind` existed. */
+export function inferCardKind(card) {
+  if (card?.card_kind === "task_worker" || card?.card_kind === "review_worker" || card?.card_kind === "manual") {
+    return card.card_kind;
+  }
+  const name = typeof card?.worker?.name === "string" ? card.worker.name : "";
+  if (name.startsWith("w-rv-")) return "review_worker";
+  if (name.startsWith("w-")) return "task_worker";
+  const id = typeof card?.id === "string" ? card.id : "";
+  if (id.startsWith("w-rv-")) return "review_worker";
+  if (id.startsWith("w-")) return "task_worker";
+  return "manual";
+}
+
+/** A `task_worker` with `require_review === true` needs a verified receipt for `done`. */
+export function isReviewGatedCard(card) {
+  return inferCardKind(card) === "task_worker" && card?.require_review === true;
+}
+
+/**
+ * Read and validate the fixed-length verdict receipt for a review-gated card.
+ * Returns the receipt object, or throws `REVIEW_REQUIRED` when no verified
+ * receipt exists for this card + attempt.
+ */
+export async function verifyReviewReceipt({ ledgerDir, role, card, scope }) {
+  const attemptId = card?.current_attempt_id;
+  if (attemptId === undefined || attemptId === null || String(attemptId).trim() === "") {
+    const err = new Error(`REVIEW_REQUIRED: card ${card?.id} has no attempt to verify a receipt against`);
+    err.code = "REVIEW_REQUIRED";
+    throw err;
+  }
+  const key = receiptKeyFor(role, card.id, String(attemptId));
+  let receipt = null;
+  try {
+    receipt = JSON.parse(await readFile(receiptPathFor(ledgerDir, role, key), "utf8"));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const targetScope = scope ?? card?.completion_scope ?? "full";
+  if (
+    receipt &&
+    receipt.role === role &&
+    receipt.card_id === card.id &&
+    String(receipt.attempt_id) === String(attemptId) &&
+    (receipt.scope_mode === targetScope || (targetScope === "full" && receipt.scope_mode === undefined))
+  ) {
+    return receipt;
+  }
+  const err = new Error(`REVIEW_REQUIRED: card ${card?.id} (attempt ${attemptId}) has no verified verdict receipt ${key}.json`);
+  err.code = "REVIEW_REQUIRED";
+  throw err;
+}
+
+/**
+ * Shared `done` gate for `task_worker` cards with `require_review === true`.
+ * Review workers and manual cards pass through untouched.
+ */
+export async function assertReviewReceiptForDone({ ledgerDir, role, card, receipt, scope }) {
+  if (!isReviewGatedCard(card)) return receipt ?? null;
+  if (receipt) {
+    const attemptId = card?.current_attempt_id;
+    if (
+      receipt.card_id === card.id &&
+      (attemptId == null || String(receipt.attempt_id) === String(attemptId))
+    ) {
+      return receipt;
+    }
+  }
+  return verifyReviewReceipt({ ledgerDir, role, card, scope });
+}
+
+/**
+ * Shared terminal transition for `done` / `confirm --as done|dropped`.
+ * `done` on a `task_worker` card with `require_review === true` throws
+ * `REVIEW_REQUIRED` unless a verified verdict receipt exists; `reconcile.mjs`
+ * catches that case and moves the card to `review_pending` instead.
+ */
+export async function closeItem(item, targetStatus, record, { ledgerDir, role, receipt = null, scope, now = Date.now() } = {}) {
+  if (targetStatus === "done") {
+    await assertReviewReceiptForDone({ ledgerDir, role, card: item, receipt, scope });
+  }
+  if (closedProperly(item)) throw new Error("Item is already closed");
+  const at = new Date(now).toISOString();
+  item.status = targetStatus;
+  if (driven(item)) {
+    item.drive.closed = { ...record, at };
+  } else if (targetStatus === "done") {
+    item.completed_at = at;
+  }
+  item.checked_at = at;
+  clearTerminalTransientFields(item);
+  return item;
+}
+
+/**
+ * Atomic single-lock `open -> in_progress` commit for a work wake event.
+ * Records `processed_event_keys` + `wake_receipts[event_key]` in the same
+ * file replacement as the status transition (1 lock, 1 write, 1 receipt).
+ */
+export async function workAckEvent({ root, role, cardId, eventKey, status, env = process.env, now = Date.now() }) {
+  const key = eventKey ?? makeWorkEventKey(role, cardId);
+  const at = new Date(now).toISOString();
+  let workId = null;
+  await changeLedger(root, safeName(role), (ledger) => {
+    const card = ledger.items.find((i) => i.id === cardId);
+    if (!card) throw new Error(`Unknown card ${cardId}`);
+    workId = makeWorkId(role, key);
+    if (card.status === "open") card.status = "in_progress";
+    else if (card.status !== "in_progress") {
+      const err = new Error(`ERR_WORK_ACK_STATE: card ${cardId} is ${card.status}, not open/in_progress`);
+      err.code = "ERR_WORK_ACK_STATE";
+      throw err;
+    }
+    if (!Array.isArray(card.processed_event_keys)) card.processed_event_keys = [];
+    if (!card.processed_event_keys.includes(key)) card.processed_event_keys.push(key);
+    if (!card.wake_receipts || typeof card.wake_receipts !== "object" || Array.isArray(card.wake_receipts)) {
+      card.wake_receipts = {};
+    }
+    card.wake_receipts[key] = {
+      event_key: key,
+      card_id: card.id,
+      role,
+      acked_at: at,
+      status: status ?? card.status,
+    };
+    card.checked_at = at;
+    return { work_id: workId, event_key: key, status: card.status };
+  });
+  void env;
+  return { work_id: workId, event_key: key };
 }
 export function resolveConfigPath(root, configPath) {
   return configPath
@@ -129,6 +351,11 @@ export function findUnfinishedDependencies(ledger, item) {
     const dep = ledger?.items?.find((candidate) => candidate.id === depId);
     if (!dep) unfinished.push(`${depId}(missing)`);
     else if (dep.status !== "done") unfinished.push(`${depId}(${dep.status})`);
+    // A `completion_scope === "p0"` parent only unblocks `depends_scope === "p0"`
+    // children; default (`full`) children stay blocked on the p0 slice.
+    else if (dep.completion_scope === "p0" && item?.depends_scope !== "p0") {
+      unfinished.push(`${depId}(p0-scope)`);
+    }
   }
   return unfinished;
 }
@@ -522,6 +749,8 @@ const BOOLEAN_FLAGS = new Set([
   "allow-drop-human",
   "include-recent",
   "resume",
+  "block-external",
+  "restore",
 ]);
 export function parseArgs(args) {
   const opts = {};
@@ -534,12 +763,26 @@ export function parseArgs(args) {
         if (key === "dry-run") opts.dry = true;
         continue;
       }
+      // Bare `--require-review` means opted-in (`true`); an explicit
+      // `--require-review false` still opts out.
+      if (key === "require-review" && (!args[i + 1] || args[i + 1].startsWith("--"))) {
+        opts[key] = "true";
+        continue;
+      }
       if (!args[i + 1] || args[i + 1].startsWith("--"))
         throw new Error(`Missing --${key} value`);
       opts[key] = args[++i];
     } else positional.push(args[i]);
   }
   return { opts, positional };
+}
+
+export function parseRequireReview(value) {
+  if (value === undefined || value === null) return undefined;
+  const text = String(value).trim().toLowerCase();
+  if (["true", "1", "yes", "y"].includes(text)) return true;
+  if (["false", "0", "no", "n"].includes(text)) return false;
+  throw new Error("Invalid --require-review (expected true/false)");
 }
 export async function notifyLedgerEvent(
   event,
@@ -707,6 +950,19 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
     }
     return sweepResult;
   }
+  if (command === "work-ack-event") {
+    const ackRole = safeName(o.role);
+    const cardId = id || o.id;
+    if (!cardId) throw new Error("work-ack-event requires a card <id> or --id");
+    return workAckEvent({
+      root,
+      role: ackRole,
+      cardId,
+      eventKey: o["event-key"],
+      env,
+      now: clock(),
+    });
+  }
   const role = safeName(o.role);
   if (command === "list") {
     const l = await readLedger(root, role);
@@ -731,14 +987,11 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
     if (!item) throw new Error("Unknown item");
     return item;
   };
-  const close = (item, status, record) => {
-    if (closedProperly(item)) throw new Error("Item is already closed");
-    const at = new Date(clock()).toISOString();
-    item.status = status;
-    item.drive.closed = { ...record, at };
-    item.checked_at = at;
-    clearTerminalTransientFields(item);
-  };
+  // Shared ledger dir for verdict receipts (`NAIA_WORK_LEDGER_DIR` aware).
+  const ledgerDir = resolveWorkLedgerLocation(root, env).dir;
+  // Shared terminal transition (review-receipt gate included for `done`).
+  const close = (item, status, record, extra = {}) =>
+    closeItem(item, status, record, { ledgerDir, role, now: clock(), ...extra });
   let ownerRecord, cancellation;
   const humanAck = normalizeMsgId(o["human-msg-id"]);
   let humanResult;
@@ -813,7 +1066,17 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
         }
       }
       const itemId = safeName(o.id || randomUUID());
-      if (l.items.some((i) => i.id === itemId)) throw new Error("Duplicate id");
+      const existing = l.items.find((i) => i.id === itemId);
+      // `--restore` reopens a dropped card under the same id instead of
+      // failing with "Duplicate id" (archived/dropped card recovery).
+      if (existing && o.restore === true) {
+        if (existing.status !== "dropped") throw new Error(`Only dropped cards can be restored (${itemId} is ${existing.status})`);
+        existing.status = "open";
+        existing.checked_at = new Date(clock()).toISOString();
+        delete existing.drop_count;
+        return itemId;
+      }
+      if (existing) throw new Error("Duplicate id");
       const workerStep = o["worker-step"] === undefined ? undefined : safeName(o["worker-step"]);
       if (workerStep === "review") throw new Error("Use worker-run --review-of to review a completed producer");
       if (
@@ -836,6 +1099,25 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
       const basis = o.basis !== undefined ? String(o.basis).trim() : undefined;
       const originSha256 = o["origin-sha256"] !== undefined ? String(o["origin-sha256"]).trim() : undefined;
       if (originSha256 !== undefined && !oneLine(originSha256)) throw new Error("Invalid --origin-sha256");
+      const cardKind = o["card-kind"] !== undefined ? String(o["card-kind"]).trim() : undefined;
+      if (cardKind !== undefined && !["task_worker", "review_worker", "manual"].includes(cardKind)) {
+        throw new Error("Invalid --card-kind (expected task_worker|review_worker|manual)");
+      }
+      const requireReview = parseRequireReview(o["require-review"]);
+      const dependsScope = o["depends-scope"] !== undefined ? String(o["depends-scope"]).trim() : undefined;
+      if (dependsScope !== undefined && !["p0", "full"].includes(dependsScope)) {
+        throw new Error("Invalid --depends-scope (expected p0|full)");
+      }
+      const linkList = o.link !== undefined
+        ? String(o.link).split(",").map((s) => s.trim()).filter(Boolean)
+        : [];
+      for (const link of linkList) {
+        if (!oneLine(link)) throw new Error("Invalid --link (expected single-line values)");
+      }
+      const priority = o.priority !== undefined ? String(o.priority).trim() : undefined;
+      if (priority !== undefined && !oneLine(priority)) throw new Error("Invalid --priority");
+      const intakeState = o["intake-state"] !== undefined ? String(o["intake-state"]).trim() : undefined;
+      if (intakeState !== undefined && !oneLine(intakeState)) throw new Error("Invalid --intake-state");
       const card = {
         id: itemId,
         ...(roleConfig?.handoff ? { group: safeName(roleConfig.handoff.group) } : {}),
@@ -849,6 +1131,13 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
         ...(dependsOn.length ? { depends_on: dependsOn } : {}),
         ...(basis ? { basis } : {}),
         ...(originSha256 ? { origin_sha256: originSha256 } : {}),
+        ...(cardKind ? { card_kind: cardKind } : {}),
+        ...(requireReview !== undefined ? { require_review: requireReview } : {}),
+        ...(dependsScope ? { depends_scope: dependsScope } : {}),
+        ...(linkList.length ? { links: linkList } : {}),
+        ...(priority ? { priority } : {}),
+        ...(intakeState ? { intake_state: intakeState } : {}),
+        ...(o["block-external"] === true ? { block_external: true } : {}),
         due: o.due,
         created_at: new Date(clock()).toISOString(),
         status: "open",
@@ -897,8 +1186,8 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
       l.report.last_at = new Date().toISOString();
       return "보고 기록";
     }
-    if (!["done", "drop", "touch", "due", "wait", "adopt", "start", "attach", "confirm", "lease", "heartbeat", "checkpoint"].includes(command))
-      throw new Error("Commands: add due done drop wait touch report list adopt start attach confirm drive reconcile lease heartbeat checkpoint sweep-orphans");
+    if (!["done", "drop", "touch", "due", "wait", "adopt", "start", "attach", "confirm", "lease", "heartbeat", "checkpoint", "work-ack-event"].includes(command))
+      throw new Error("Commands: add due done drop wait touch report list adopt start attach confirm drive reconcile lease heartbeat checkpoint sweep-orphans work-ack-event");
     const item = find(l);
     if (isWorkerItem(item) && command !== "touch")
       throw new Error(`Worker run item (${item.id}) is managed by worker-run.mjs`);
@@ -1007,6 +1296,7 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
     const UNFINISHED_CHILD_STATUSES = new Set([
       "waiting",
       "open",
+      "in_progress",
       "running",
       "waiting_human",
       "escalated_human",
@@ -1085,7 +1375,7 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
       if (targetStatus === "done") {
         assertDependenciesDone(l, item, { force: o.force === true });
       }
-      close(item, targetStatus, { by: "owner", ...ownerRecord });
+      await close(item, targetStatus, { by: "owner", ...ownerRecord });
       if (o.reason) item.note = o.reason;
       if (targetStatus === "dropped") {
         notifyEvent = {
@@ -1126,7 +1416,7 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
       if (o.force !== true) await validateCardBasis(root, item);
       const address = await resultAddress(root, o.result);
       await assertPostworkVerification(item, l, address);
-      close(item, "done", { by: "result", result: address });
+      await close(item, "done", { by: "result", result: address });
       if (o.reason) item.note = o.reason;
       if (o.force === true) {
         notifyEvent = {
@@ -1305,6 +1595,9 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
         throw new Error("done requires --result <file or URL> or --human-msg-id <confirmation ID>");
       const resolvedResult = o.result === undefined ? humanResult : await resultAddress(root, o.result);
       await assertPostworkVerification(item, l, resolvedResult);
+      // `task_worker` + `require_review === true` needs a verified verdict
+      // receipt: without one this throws REVIEW_REQUIRED (non-zero exit).
+      await assertReviewReceiptForDone({ ledgerDir, role, card: item });
       item.result = resolvedResult;
       if (humanResult) item.human_msg_id = humanAck;
       else delete item.human_msg_id;

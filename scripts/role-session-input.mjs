@@ -192,7 +192,10 @@ export async function main(argv = process.argv.slice(2), dependencies, env = pro
     process.stdout.write(JSON.stringify({ role, pane: resolved.pane_id, session: resolved.session?.thread_id, actual_pid: agent?.pid, reason, native_error: native.error ?? null, screen_state: screen, native_state: native.state, code }) + '\n');
     return code;
   }
-  const key = env.ADK_WAKE_ATTEMPT ?? value('--key') ?? (file && path.resolve(file));
+  // Per-try delivery identity: the pump's unique `NAIA_WAKE_DELIVERY_KEY`
+  // (`--submission-key`) wins so retries are distinguishable; the dispatcher
+  // attempt (`ADK_WAKE_ATTEMPT` / `--key`) and the wake file path follow.
+  const key = env.NAIA_WAKE_DELIVERY_KEY ?? value('--submission-key') ?? env.ADK_WAKE_ATTEMPT ?? value('--key') ?? (file && path.resolve(file));
   if (!key) throw new Error('attempt key is required');
   const bytes = verify ? null : await fs.readFile(file);
   const transportSha256 = env.ADK_WAKE_PAYLOAD_SHA256 ?? (bytes && createHash('sha256').update(bytes).digest('hex'));

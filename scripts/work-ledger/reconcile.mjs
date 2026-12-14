@@ -6,11 +6,14 @@ import {
   driven,
   findUnfinishedDependencies,
   hasHumanMsgId,
+  isReviewGatedCard,
   isWorkerItem,
   ledgerPath,
   readLedger,
+  resolveWorkLedgerLocation,
   safeName,
   validateLedger,
+  verifyReviewReceipt,
   withLock,
 } from "./ledger.mjs";
 import {
@@ -29,6 +32,7 @@ const STRUCTURED_VERIFICATION_TIERS = new Set(["T2", "T3", "IT", "E2E"]);
 const UNFINISHED_CHILD_STATUSES = new Set([
   "waiting",
   "open",
+  "in_progress",
   "running",
   "waiting_human",
   "escalated_human",
@@ -156,9 +160,10 @@ async function resolveTargetRoles(root, config, { role, all = false } = {}) {
     try {
       const entries = await readdir(ledgerDir, { withFileTypes: true });
       for (const entry of entries) {
-        if (!entry.name.endsWith(".json") || entry.name === "watch-state.json") continue;
-        if (entry.isSymbolicLink() || !entry.isFile()) continue;
+        if (!entry.name.endsWith(".json")) continue;
         const stem = entry.name.slice(0, -5);
+        if (stem === "watch-state" || stem === "runtime-status") continue;
+        if (entry.isSymbolicLink() || !entry.isFile()) continue;
         try {
           roleSet.add(safeName(stem));
         } catch {
@@ -308,6 +313,26 @@ async function evaluateDoneFile({
 
   const unfinishedDeps = findUnfinishedDependencies(ledger, card);
   const unfinishedChildren = findUnfinishedChildren(ledger, card.id);
+  // `task_worker` + `require_review === true` never closes as `done` here
+  // without a verified verdict receipt: it waits in `review_pending` instead.
+  if (isReviewGatedCard(card)) {
+    const ledgerDir = resolveWorkLedgerLocation(root).dir;
+    let receipt = null;
+    try {
+      receipt = await verifyReviewReceipt({ ledgerDir, role: ledger.role, card });
+    } catch {
+      receipt = null;
+    }
+    if (!receipt) {
+      return {
+        action: "review_pending",
+        toStatus: "review_pending",
+        reason: "review-receipt-missing",
+        resultPath: resultAbs,
+        checkpoint: makeCheckpoint("reconcile: require_review task_worker awaiting verified verdict receipt", artifacts, nowIso),
+      };
+    }
+  }
   const reviewGated =
     card.review_gated === true ||
     card.worker?.review_gated === true ||

@@ -152,6 +152,23 @@ test('CLI uses dispatcher canonical attempt and verify projection', async t => {
   await assert.rejects(main(['verify', '--config', config], deps, { ...env, ADK_WAKE_PANE: 'other' }), /binding differs/);
 });
 
+test('per-try submission key wins over the dispatcher attempt', async t => {
+  const f = await fixture(t), config = path.join(f.dir, 'config.json'), input = path.join(f.dir, 'input.txt');
+  await fs.writeFile(config, JSON.stringify({ state_dir: f.dir, roles: { writer: { pane_id: 'w2:p6', session: f.session } } }));
+  await fs.writeFile(input, 'exact payload');
+  let submitted = 0;
+  const deps = { now: () => 0, sleep: async () => {}, inspect: async () => ({ foreground: [{ pid: process.pid, args: 'codex' }], processes: [], screen: '› Ask Codex to do anything' }),
+    native: async (_s, hash) => ({ ...await nativeSnapshot(f.session, hash), ...(submitted ? { ack: { offset: 999, thread_id: 'own-thread', payload_sha256: hash } } : {}) }), submit: async () => { submitted++; } };
+  const env = { NAIA_WAKE_DELIVERY_KEY: 'work-abc-try-3', ADK_WAKE_ATTEMPT: 'dispatcher-attempt', ADK_WAKE_ROLE: 'writer', ADK_WAKE_PANE: 'w2:p6' };
+  assert.equal(await main(['--config', config, '--file', input], deps, env), 0);
+  assert.equal(submitted, 1);
+  const { createHash } = await import('node:crypto');
+  const keyed = path.join(f.dir, 'role-input', `writer-${createHash('sha256').update('work-abc-try-3').digest('hex')}.json`);
+  const saved = JSON.parse(await fs.readFile(keyed, 'utf8'));
+  assert.equal(saved.source_key, 'work-abc-try-3');
+  assert.equal(saved.status, 'accepted');
+});
+
 test('probe never submits or creates attempt state for a busy native session', async t => {
   const f = await fixture(t), config = path.join(f.dir, 'config.json');
   await fs.writeFile(config, JSON.stringify({ state_dir: f.dir, roles: { writer: { pane_id: 'w2:p6', session: f.session } } }));

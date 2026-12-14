@@ -9,6 +9,8 @@ import { resolveRegistration } from './role-session-registration.mjs';
 const failure = code => Object.assign(new Error(code),{code});
 const fileId = stat => `${stat.dev}:${stat.ino}`;
 const command = argv => Array.isArray(argv)&&argv.length&&path.isAbsolute(argv[0])&&argv.every(p=>typeof p==='string'&&p);
+const uuid = value => typeof value==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+const ROLLOUT_RE = /^rollout-(.+)-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 
 export async function ownerStore(role,profile,{uid=process.getuid(),create=false}={}) {
   if(profile.registration.uid!==uid)throw failure('registration_owner_unavailable');
@@ -109,16 +111,48 @@ export function registrationHost({procRoot='/proc',run=(bin,args,options)=>execF
       if(pids.length>64)throw failure('registration_probe_limit');
       return (await Promise.all(pids.map(pid=>processInfo(pid,profile)))).filter(Boolean);
     },
-    async native(profile){
-      const file=await fs.open(profile.session.native_path,constants.O_RDONLY|constants.O_NOFOLLOW);
+    async native(profile,{nativePath}={}){
+      const target=nativePath??profile.session.native_path;
+      const file=await fs.open(target,constants.O_RDONLY|constants.O_NOFOLLOW);
       try{
         const stat=await file.stat();if(!stat.isFile())throw failure('registration_native_invalid');
         const bytes=Buffer.alloc(Math.min(64*1024,stat.size)),read=await file.read(bytes,0,bytes.length,0),end=bytes.indexOf(10);
         if(end<0||end>=read.bytesRead)throw failure('registration_native_invalid');
         const header=JSON.parse(bytes.subarray(0,end).toString());
         if(header.type!=='session_meta')throw failure('registration_native_invalid');
-        return {id:header.payload?.id,cwd:header.payload?.cwd,path:profile.session.native_path,file_id:fileId(stat)};
+        return {id:header.payload?.id,cwd:header.payload?.cwd,path:target,file_id:fileId(stat)};
       }finally{await file.close();}
+    },
+    // Fresh-launch discovery: rollout files under the sessions root whose
+    // header names a new UUID session in this cwd, created after the intent.
+    // The caller (binding) still verifies the open-file ownership.
+    async discoverNative(profile,{sessionsRoot,sinceMs}={}){
+      if(typeof sessionsRoot!=='string'||!path.isAbsolute(sessionsRoot))throw failure('registration_policy_invalid');
+      const root=await fs.realpath(sessionsRoot);
+      const names=await fs.readdir(root);
+      const out=[];
+      for(const name of names){
+        const match=ROLLOUT_RE.exec(name);
+        if(!match||!uuid(match[2]))continue;
+        const file=path.join(root,name);
+        let stat;
+        try{stat=await fs.stat(file);}catch{continue;}
+        if(!stat.isFile())continue;
+        const created=stat.birthtimeMs||stat.ctimeMs||stat.mtimeMs;
+        if(Number.isFinite(sinceMs)&&created+1000<sinceMs)continue;
+        let handle;
+        try{
+          handle=await fs.open(file,constants.O_RDONLY|constants.O_NOFOLLOW);
+          const head=Buffer.alloc(Math.min(64*1024,stat.size)),read=await handle.read(head,0,head.length,0),end=head.indexOf(10);
+          if(end<0||end>=read.bytesRead)continue;
+          let header;
+          try{header=JSON.parse(head.subarray(0,end).toString());}catch{continue;}
+          if(header.type!=='session_meta'||header.payload?.id!==match[2]||header.payload?.cwd!==profile.session.cwd)continue;
+          out.push({id:match[2],path:file,cwd:header.payload.cwd,file_id:fileId(stat)});
+        }catch{/* unreadable candidate */}
+        finally{await handle?.close();}
+      }
+      return out;
     },
     endpoint:endpointInfo,
     async thread(profile){
@@ -131,6 +165,24 @@ export function registrationHost({procRoot='/proc',run=(bin,args,options)=>execF
     bootId:()=>fs.readFile(path.join(procRoot,'sys/kernel/random/boot_id'),'utf8').then(value=>value.trim()),
     uuid:randomUUID,now:Date.now,
   };
+}
+
+async function checkDynamicLease(role,profile,result) {
+  // Dynamic mode: the lease names the live session, so the resolver output
+  // must carry a valid UUID, a sessions-root-isolated native path, the
+  // session cwd, and the registration owner's uid — never static values.
+  if(profile.registration?.allow_new_thread!==true)return result;
+  const lease=result?.lease;
+  if(result?.code!==0||!uuid(lease?.native?.id)||typeof lease?.native?.path!=='string'||
+      lease.native.cwd!==profile.session.cwd||lease?.uid!==profile.registration.uid)
+    return {code:75,reason:'registration_resolver_mismatch'};
+  try{
+    const sessionsRoot=profile.registration.sessions_root;
+    if(typeof sessionsRoot!=='string'||!path.isAbsolute(sessionsRoot))return {code:75,reason:'registration_resolver_mismatch'};
+    const [rootReal,nativeReal]=await Promise.all([fs.realpath(sessionsRoot),fs.realpath(lease.native.path)]);
+    if(nativeReal!==rootReal&&!nativeReal.startsWith(rootReal+path.sep))return {code:75,reason:'registration_resolver_mismatch'};
+  }catch{return {code:75,reason:'registration_resolver_mismatch'};}
+  return result;
 }
 
 export async function resolveRoleRegistration(role,profile,{run=(bin,args,options)=>execFileSync(bin,args,{
@@ -150,13 +202,19 @@ export async function resolveRoleRegistration(role,profile,{run=(bin,args,option
       if(pendingExit&&result.code!==75)return {code:75,reason:'registration_owner_unavailable'};
       if(result.code!==0)return {code:75,reason:/^[a-z_]{1,64}$/.test(result.reason??'')?result.reason:'registration_unavailable'};
       // Only the explicitly configured owner's resolver may return these values.
-      if(!Number.isSafeInteger(result.session?.pid)||typeof result.session?.process_start!=='string'||
+      // Dynamic leases name their own thread/path (checked below); static
+      // leases must repeat the profile exactly.
+      const dynamic=profile.registration?.allow_new_thread===true;
+      if(!dynamic&&(!Number.isSafeInteger(result.session?.pid)||typeof result.session?.process_start!=='string'||
           result.session.thread_id!==profile.session.thread_id||result.session.cwd!==profile.session.cwd||
-          result.session.native_path!==profile.session.native_path||result.lease?.uid!==profile.registration.uid)
+          result.session.native_path!==profile.session.native_path||result.lease?.uid!==profile.registration.uid))
         return {code:75,reason:'registration_resolver_mismatch'};
-      return result;
+      if(dynamic&&(!Number.isSafeInteger(result.session?.pid)||typeof result.session?.process_start!=='string'||
+          result.lease?.uid!==profile.registration.uid))
+        return {code:75,reason:'registration_resolver_mismatch'};
+      return checkDynamicLease(role,profile,result);
     }catch{return {code:75,reason:'registration_owner_unavailable'};}
   }
   if(profile.registration.uid!==process.getuid())return {code:75,reason:'registration_owner_unavailable'};
-  return resolveRegistration({role,profile},local);
+  return checkDynamicLease(role,profile,await resolveRegistration({role,profile},local));
 }
