@@ -7,6 +7,7 @@ import {
   decisionDocHref,
   decisionHref,
   fetchDecisions,
+  isApprovalInvalidatedError,
   resolveDecisionItem,
   type DecisionAction,
   type DecisionItem,
@@ -321,6 +322,10 @@ export function DecisionsDrawer({ open, onClose, onChanged, initialSnapshot, fet
       if (res.ok) {
         await refresh()
         onChanged?.()
+      } else if (isApprovalInvalidatedError(res)) {
+        await refresh()
+        onChanged?.()
+        setError(t("dec.resolveInvalidated"))
       } else {
         setError(t("dec.resolveFailed"))
       }

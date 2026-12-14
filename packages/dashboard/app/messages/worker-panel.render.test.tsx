@@ -78,17 +78,20 @@ describe("worker panel render contract", () => {
     assert.match(html, /bg-amber-400/)
   })
 
-  it("renders staged worker links only for sanitized portal paths and distinguishes probe failure from zero workers", () => {
+  it("renders staged worker links for sanitized portal/https paths, rejects unsafe schemes, and distinguishes probe failure from zero workers", () => {
     const html = renderToStaticMarkup(
       <WorkerPanel
-        workers={[{ unit: "unit-a", role: "role-a", description: "worker", startedAt: null, cpuPct: null, memMb: null, title: "Implement endpoint", stage: "impl", docUrl: "/docs?tab=developer&source=adk&path=guide.md", originUrl: "https://invalid.example/raw" }, { unit: "unit-reserved", role: "runtime-status", description: "snapshot", startedAt: null, cpuPct: null, memMb: null }] }
+        workers={[{ unit: "unit-a", role: "role-a", description: "worker", startedAt: null, cpuPct: null, memMb: null, title: "Implement endpoint", stage: "impl", docUrl: "/docs?tab=developer&source=adk&path=guide.md", originUrl: "javascript:alert(1)" }, { unit: "unit-b", role: "role-a", description: "short", startedAt: null, cpuPct: null, memMb: null, title: "Design review", stage: "design", docUrl: "/d/df7f2d", originUrl: "/messages?channel=ch-1&msg=m1" }, { unit: "unit-c", role: "role-a", description: "https", startedAt: null, cpuPct: null, memMb: null, title: "External", stage: "impl", docUrl: "https://ax.example.test/d/abc123", originUrl: "//evil.example/raw" }, { unit: "unit-reserved", role: "runtime-status", description: "snapshot", startedAt: null, cpuPct: null, memMb: null }] }
         host={null} subscription={null} thresholds={thresholds} maxSubagents={12} roles={["role-a", "runtime-status"]}
         issueSlotCount={0} systemdProbeOk={false} locale="en" open={true} onToggle={() => {}}
       />,
     )
     assert.match(html, /\[impl\] Implement endpoint/)
-    assert.match(html, /href=\"\/docs\?tab=developer&amp;source=adk&amp;path=guide.md\"/)
-    assert.doesNotMatch(html, /invalid\.example|unit-reserved|workspace-worker-panel-role-runtime-status/)
+    assert.match(html, /href="\/docs\?tab=developer&amp;source=adk&amp;path=guide.md"/)
+    assert.match(html, /href="\/d\/df7f2d"/)
+    assert.match(html, /href="\/messages\?channel=ch-1&amp;msg=m1"/)
+    assert.match(html, /href="https:\/\/ax\.example\.test\/d\/abc123"/)
+    assert.doesNotMatch(html, /javascript:|evil\.example|unit-reserved|workspace-worker-panel-role-runtime-status/)
     assert.match(html, /workspace-systemd-probe-error/)
     assert.match(html, /Issue slots 0 \/ 12/)
     assert.doesNotMatch(html, /No running workers/)
@@ -125,11 +128,11 @@ describe("worker panel render contract", () => {
     assert.doesNotMatch(html, /No running workers\./)
   })
 
-  it("renders staged worker links only for sanitized portal paths and hides reserved role cards", () => {
+  it("renders staged worker links only for sanitized portal/https paths and hides reserved role cards", () => {
     const html = renderToStaticMarkup(
       <WorkerPanel
         workers={[
-          { unit: "unit-a", role: "role-a", description: "worker", startedAt: null, cpuPct: null, memMb: null, title: "Implement endpoint", stage: "impl", docUrl: "/docs?tab=developer&source=adk&path=guide.md", originUrl: "https://invalid.example/raw" },
+          { unit: "unit-a", role: "role-a", description: "worker", startedAt: null, cpuPct: null, memMb: null, title: "Implement endpoint", stage: "impl", docUrl: "/docs?tab=developer&source=adk&path=guide.md", originUrl: "data:text/html,<script>alert(1)</script>" },
           { unit: "unit-reserved", role: "runtime-status", description: "snapshot", startedAt: null, cpuPct: null, memMb: null },
         ]}
         host={null} subscription={null} thresholds={thresholds} maxSubagents={12} roles={["role-a", "runtime-status"]}
@@ -138,7 +141,7 @@ describe("worker panel render contract", () => {
     )
     assert.match(html, /\[impl\] Implement endpoint/)
     assert.match(html, /href="\/docs\?tab=developer&amp;source=adk&amp;path=guide.md"/)
-    assert.doesNotMatch(html, /invalid\.example|unit-reserved|workspace-worker-panel-role-runtime-status/)
+    assert.doesNotMatch(html, /data:text\/html|unit-reserved|workspace-worker-panel-role-runtime-status/)
     assert.match(html, /Issue slots 0 \/ 12/)
   })
 

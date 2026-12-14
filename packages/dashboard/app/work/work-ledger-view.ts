@@ -81,6 +81,7 @@ export interface LedgerSummary {
   todoCount: number
   waiting?: number
   open: number
+  in_progress?: number
   waiting_human: number
   escalated_human: number
   interrupted?: number
@@ -291,6 +292,7 @@ export function summarizeLedgerCards(items: LedgerCardItem[]): LedgerSummary {
     todoCount: 0,
     waiting: 0,
     open: 0,
+    in_progress: 0,
     waiting_human: 0,
     escalated_human: 0,
     interrupted: 0,
@@ -304,6 +306,7 @@ export function summarizeLedgerCards(items: LedgerCardItem[]): LedgerSummary {
     const status = effectiveLedgerStatus(item)
     if (status === "waiting") summary.waiting = (summary.waiting ?? 0) + 1
     else if (status === "open") summary.open++
+    else if (status === "in_progress") summary.in_progress = (summary.in_progress ?? 0) + 1
     else if (status === "waiting_human") summary.waiting_human++
     else if (status === "escalated_human") summary.escalated_human++
     else if (status === "interrupted") summary.interrupted = (summary.interrupted ?? 0) + 1
@@ -324,6 +327,7 @@ export function detailStatusFilters(locale: Locale = "ko"): readonly { id: Detai
     { id: "all", label: dict["work.filterAll"] },
     { id: "waiting", label: locale === "en" ? "Waiting (Scheduled/Recurring)" : "대기(예정·반복)" },
     { id: "open", label: dict["work.statusOpen"] },
+    { id: "in_progress", label: locale === "en" ? "In Progress" : "실행 중" },
     { id: "processing", label: locale === "en" ? "AI Live Threads" : "AI 동시작업 쓰레드" },
     { id: "interrupted", label: locale === "en" ? "Interrupted" : "중단됨" },
     { id: "review_pending", label: locale === "en" ? "Review Pending" : "리뷰 대기" },
@@ -414,7 +418,7 @@ export function filterLedgerCards(
         && effectiveStatus !== "review_pending"
       ) return false
     } else if (statusFilter === "processing") {
-      if (!isProcessingWorkerItem(item) && !(effectiveStatus === "open" && Boolean(item.activeWorkerName))) return false
+      if (!isProcessingWorkerItem(item) && !((effectiveStatus === "open" || effectiveStatus === "in_progress") && Boolean(item.activeWorkerName))) return false
     } else if (statusFilter !== "all" && effectiveStatus !== statusFilter) {
       return false
     }
@@ -524,4 +528,89 @@ export function formatDueLabel(
   if (diffHours < 48) return `${formatted} (${diffHours}시간 지남)`
   const diffDays = Math.round(diffHours / 24)
   return `${formatted} (${diffDays}일 지남)`
+}
+
+export const RESERVED_LEDGER_STEMS: ReadonlySet<string> = new Set(["runtime-status", "watch-state"])
+
+export function isReservedLedgerStem(stem: string): boolean {
+  return RESERVED_LEDGER_STEMS.has(stem.trim())
+}
+
+export function makeClientRequestId(prefix = "req"): string {
+  const c = (
+    globalThis as {
+      crypto?: {
+        randomUUID?: () => string
+        getRandomValues?: (arr: Uint8Array) => Uint8Array
+      }
+    }
+  ).crypto
+  if (c && typeof c.randomUUID === "function") {
+    return c.randomUUID()
+  }
+  if (c && typeof c.getRandomValues === "function") {
+    const bytes = new Uint8Array(16)
+    c.getRandomValues(bytes)
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
+    return `${prefix}-${hex}`
+  }
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+export interface CreatePortalWorkInput {
+  role: string
+  title: string
+  resultLinks?: string[] | string
+  scheduleScope?: LedgerScheduleScope
+  scheduleType?: LedgerScheduleType
+  due?: string | null
+  recurrence?: { every: "day" | "week" | "month"; time: string; timezone: string } | null
+}
+
+export async function createPortalWorkItem(
+  input: CreatePortalWorkInput,
+  opts: { fetchFn?: typeof fetch; idempotencyKey?: string } = {},
+): Promise<{ ok: true; status: number; idempotencyKey: string } | { ok: false; status: number; error: string; idempotencyKey: string }> {
+  const fetchFn = opts.fetchFn ?? fetch
+  const idempotencyKey = opts.idempotencyKey?.trim() || makeClientRequestId("work")
+  const resultLinks = Array.isArray(input.resultLinks)
+    ? input.resultLinks.map((v) => v.trim()).filter(Boolean)
+    : typeof input.resultLinks === "string"
+      ? input.resultLinks.split(/\r?\n/).map((v) => v.trim()).filter(Boolean)
+      : []
+  const payload: Record<string, unknown> = {
+    role: input.role.trim(),
+    title: input.title.trim(),
+    resultLinks,
+    ...(input.scheduleScope ? { scheduleScope: input.scheduleScope } : {}),
+    ...(input.scheduleType ? { scheduleType: input.scheduleType } : {}),
+  }
+  if (input.scheduleType === "recurring" && input.recurrence) {
+    payload.recurrence = input.recurrence
+  } else if (input.scheduleType === "once" && input.due) {
+    payload.due = input.due
+  }
+  try {
+    const res = await fetchFn("/api/portal/ledger", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "Idempotency-Key": idempotencyKey,
+      },
+      body: JSON.stringify(payload),
+    })
+    if (!res.ok) {
+      const errJson = (await res.json().catch(() => null)) as { error?: string } | null
+      return {
+        ok: false,
+        status: res.status,
+        error: errJson?.error || `HTTP ${res.status}`,
+        idempotencyKey,
+      }
+    }
+    return { ok: true, status: res.status, idempotencyKey }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Network error"
+    return { ok: false, status: 0, error: msg, idempotencyKey }
+  }
 }

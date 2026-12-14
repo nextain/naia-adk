@@ -146,15 +146,21 @@ function isCardLinkedToDoc(card: LedgerCardItem, docPath: string): boolean {
   return false
 }
 
-function cardStatusBadgeClass(status: LedgerStatus): string {
+export function cardStatusBadgeClass(status: LedgerStatus): string {
   switch (status) {
     case "waiting":
       return "border-violet-800/70 bg-violet-950/50 text-violet-300"
     case "open":
       return "border-blue-800/70 bg-blue-950/50 text-blue-300"
+    case "in_progress":
+      return "border-violet-800/70 bg-violet-950/60 text-violet-300"
     case "waiting_human":
     case "escalated_human":
       return "border-amber-800/70 bg-amber-950/50 text-amber-300"
+    case "interrupted":
+      return "border-orange-700/70 bg-orange-950/60 text-orange-300"
+    case "review_pending":
+      return "border-cyan-700/70 bg-cyan-950/60 text-cyan-300"
     case "done":
       return "border-emerald-800/70 bg-emerald-950/50 text-emerald-300"
     case "dropped":

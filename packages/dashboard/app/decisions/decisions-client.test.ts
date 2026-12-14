@@ -3,8 +3,11 @@ import { describe, it } from "node:test"
 import {
   decisionDocHref,
   decisionHref,
+  decisionStatusBadgeClass,
+  isApprovalInvalidatedError,
   resolveDecisionItem,
   type DecisionItem,
+  type DecisionStatus,
 } from "./decisions-client.ts"
 
 const item = (over: Partial<DecisionItem> & { id: string; kind: DecisionItem["kind"] }): DecisionItem => ({
@@ -69,5 +72,25 @@ describe("resolveDecisionItem approval code", () => {
     const r = capture()
     await resolveDecisionItem("approval:m1", "reject", { fetchFn: r.fetchFn })
     assert.deepEqual(r.calls[0]!.body, { action: "reject" })
+  })
+
+  it("recognizes 409 APPROVAL_INVALIDATED and maps invalidated status to non-amber badge classes", async () => {
+    const invalidatedStatus: DecisionStatus = "invalidated"
+    const badge = decisionStatusBadgeClass(invalidatedStatus)
+    assert.ok(badge.includes("red") || badge.includes("neutral"), `expected red/neutral badge, got: ${badge}`)
+    assert.ok(!badge.includes("amber"), `invalidated badge must never be amber, got: ${badge}`)
+    assert.ok(!decisionStatusBadgeClass("expired").includes("amber"))
+
+    const fetch409 = (async () => ({
+      ok: false,
+      status: 409,
+      json: async () => ({ error: "APPROVAL_INVALIDATED" }),
+    })) as unknown as typeof fetch
+    const res = await resolveDecisionItem("approval:m1", "approve", { code: "PLAN-1", fetchFn: fetch409 })
+    assert.equal(res.ok, false)
+    assert.equal(isApprovalInvalidatedError(res), true)
+    assert.equal(isApprovalInvalidatedError({ status: 409, code: "APPROVAL_INVALIDATED", error: "invalidated" }), true)
+    assert.equal(isApprovalInvalidatedError({ status: 409, error: "OTHER_CONFLICT" }), false)
+    assert.equal(isApprovalInvalidatedError({ status: 400, error: "APPROVAL_INVALIDATED" }), false)
   })
 })

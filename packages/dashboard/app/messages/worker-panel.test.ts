@@ -13,11 +13,15 @@ import {
   type WorkspaceWorkerUnit,
 } from "./WorkerPanel.tsx"
 import {
+  classifyWorkStatus,
+  makeClientRequestId,
   parsePortalLedgerSnapshot,
   parseSnapshotHost,
   parseSnapshotSubscription,
   parseSnapshotThresholds,
   parseSnapshotWorkers,
+  sanitizeWorkerDocUrl,
+  summarizeWorkspaceWork,
 } from "./WorkspaceDrawer.tsx"
 
 function unit(partial: Partial<WorkspaceWorkerUnit> & { unit: string }): WorkspaceWorkerUnit {
@@ -161,22 +165,124 @@ describe("workspace drawer snapshot parsers (server JSON -> screen, L2)", () => 
     assert.deepEqual(snap.thresholds, { cpuPct: 80, ramPct: 85, diskPct: 90, subPct: null, staleAfterSec: 600 })
   })
 
-  it("preserves zero slots and systemd probe errors, and sanitizes worker links", () => {
+  it("preserves zero slots and systemd probe errors, preserves cardId/parentCardId, filters reserved roles, and sanitizes worker links", () => {
     const snap = parsePortalLedgerSnapshot({
       ...serverJson(),
       activeSubagents: 0,
       systemdProbeOk: false,
+      roles: ["minho", "jina", "runtime-status", "watch-state"],
       workerUnits: [
-        { unit: "worker-one", role: "minho", title: "Task", stage: "impl", docUrl: "/docs?tab=developer&source=adk&path=guide.md", originUrl: "javascript:alert(1)" },
+        {
+          unit: "worker-one",
+          role: "minho",
+          title: "Task",
+          stage: "impl",
+          docUrl: "/docs?tab=developer&source=adk&path=guide.md",
+          originUrl: "javascript:alert(1)",
+          cardId: "w-minho-1",
+          parentCardId: "w-parent-0",
+        },
+        {
+          unit: "worker-two",
+          role: "jina",
+          title: "Short & origin",
+          stage: "design",
+          doc_url: "/d/df7f2d",
+          origin_url: "/messages?channel=ch-1&msg=01M9ABC",
+          card_id: "w-jina-2",
+          parent_card_id: "w-parent-1",
+        },
+        {
+          unit: "worker-three",
+          role: "jina",
+          title: "External https",
+          stage: "fix",
+          docUrl: "https://ax.example.test/d/df7f2d",
+          originUrl: "https://ax.example.test/messages?channel=ch-1&msg=01M9XYZ",
+        },
         { unit: "reserved", role: "runtime-status", title: "runtime" },
       ],
     })
     assert.equal(snap.activeSubagents, 0)
     assert.equal(snap.systemdProbeOk, false)
-    assert.equal(snap.workers.length, 1)
+    assert.deepEqual(snap.roles, ["minho", "jina"])
+    assert.equal(snap.workers.length, 3)
     assert.equal(snap.workers[0].stage, "impl")
     assert.equal(snap.workers[0].docUrl, "/docs?tab=developer&source=adk&path=guide.md")
     assert.equal(snap.workers[0].originUrl, null)
+    assert.equal(snap.workers[0].cardId, "w-minho-1")
+    assert.equal(snap.workers[0].parentCardId, "w-parent-0")
+    assert.equal(snap.workers[1].docUrl, "/d/df7f2d")
+    assert.equal(snap.workers[1].originUrl, "/messages?channel=ch-1&msg=01M9ABC")
+    assert.equal(snap.workers[1].cardId, "w-jina-2")
+    assert.equal(snap.workers[1].parentCardId, "w-parent-1")
+    assert.equal(snap.workers[2].docUrl, "https://ax.example.test/d/df7f2d")
+    assert.equal(snap.workers[2].originUrl, "https://ax.example.test/messages?channel=ch-1&msg=01M9XYZ")
+  })
+
+  it("sanitizeWorkerDocUrl allows safe portal/short/messages/https URLs and rejects traversal, protocol-relative, and dangerous schemes", () => {
+    assert.equal(sanitizeWorkerDocUrl("/docs?source=adk&path=common%2Fspec.md"), "/docs?source=adk&path=common%2Fspec.md")
+    assert.equal(sanitizeWorkerDocUrl("/d/df7f2d"), "/d/df7f2d")
+    assert.equal(sanitizeWorkerDocUrl("/d/common/spec.md"), "/d/common/spec.md")
+    assert.equal(sanitizeWorkerDocUrl("/messages?channel=ch-1&msg=m1"), "/messages?channel=ch-1&msg=m1")
+    assert.equal(sanitizeWorkerDocUrl("https://ax.example.test/d/df7f2d"), "https://ax.example.test/d/df7f2d")
+
+    assert.equal(sanitizeWorkerDocUrl("javascript:alert(1)"), null)
+    assert.equal(sanitizeWorkerDocUrl("data:text/html,<script>alert(1)</script>"), null)
+    assert.equal(sanitizeWorkerDocUrl("http://insecure.example.test/d/df7f2d"), null)
+    assert.equal(sanitizeWorkerDocUrl("//evil.example.test/d/df7f2d"), null)
+    assert.equal(sanitizeWorkerDocUrl("/d/common/../secret.md"), null)
+    assert.equal(sanitizeWorkerDocUrl("/d/common/%2e%2e/secret.md"), null)
+    assert.equal(sanitizeWorkerDocUrl("/docs?source=adk&path=..%2Fsecret.md"), null)
+    assert.equal(sanitizeWorkerDocUrl("https://ax.example.test/a/../secret"), null)
+    assert.equal(sanitizeWorkerDocUrl("https://user:pass@ax.example.test/d/df7f2d"), null)
+  })
+
+  it("preserves in_progress, review_pending, and interrupted in WorkspaceDrawer snapshot parsing and status classification", () => {
+    const snap = parsePortalLedgerSnapshot({
+      items: [
+        { id: "c-ip", role: "minho", title: "In progress task", status: "in_progress", workerName: "w-1" },
+        { id: "c-rp", role: "jina", title: "Review pending task", status: "review_pending", workerName: "w-2" },
+        { id: "c-int", role: "jun", title: "Interrupted task", status: "interrupted" },
+        { id: "c-done", role: "minho", title: "Done task", status: "done" },
+      ],
+      summary: {
+        total: 4,
+        waiting: 0,
+        open: 0,
+        in_progress: 1,
+        waiting_human: 0,
+        escalated_human: 0,
+        interrupted: 1,
+        review_pending: 1,
+        done: 1,
+        dropped: 0,
+        processing: 2,
+      },
+      roles: ["minho", "jina", "jun"],
+    })
+    assert.deepEqual(snap.items.map((i) => i.id), ["c-ip", "c-rp", "c-int", "c-done"])
+    assert.deepEqual(snap.liveThreads.map((t) => t.id), ["c-ip", "c-rp"])
+    assert.equal(snap.summary?.in_progress, 1)
+    assert.equal(snap.summary?.review_pending, 1)
+    assert.equal(snap.summary?.interrupted, 1)
+    assert.equal(classifyWorkStatus("in_progress"), "inProgress")
+    assert.equal(classifyWorkStatus("review_pending"), "inProgress")
+    assert.equal(classifyWorkStatus("interrupted"), "inProgress")
+    const local = summarizeWorkspaceWork(snap.items)
+    assert.equal(local.inProgress, 3)
+    assert.equal(local.done, 1)
+  })
+
+  it("makeClientRequestId falls back cleanly when crypto.randomUUID is unavailable in non-HTTPS contexts", () => {
+    const origCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto")
+    try {
+      Object.defineProperty(globalThis, "crypto", { configurable: true, value: undefined })
+      const fallback = makeClientRequestId("work")
+      assert.match(fallback, /^work-[a-z0-9]+-[a-z0-9]+$/)
+    } finally {
+      if (origCrypto) Object.defineProperty(globalThis, "crypto", origCrypto)
+    }
   })
 
   it("drops invalid issue slots, hosts, and subscriptions", () => {

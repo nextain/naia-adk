@@ -6,6 +6,7 @@ import {
   WORKER_PANEL_STORAGE_KEY,
   WorkerPanel,
   readWorkerPanelOpen,
+  sanitizeWorkerDocUrl,
   writeWorkerPanelOpen,
   type WorkspaceHostStats,
   type WorkspaceSubscription,
@@ -27,12 +28,16 @@ import {
 } from "../docs/tabs.ts"
 import { createBreadcrumbs } from "../docs/kinds.ts"
 
-const RESERVED_LEDGER_STEMS = new Set(["runtime-status", "watch-state"])
-const isReservedLedgerStem = (stem: string) => RESERVED_LEDGER_STEMS.has(stem)
-const randomUUID = () => globalThis.crypto.randomUUID()
+import {
+  RESERVED_LEDGER_STEMS,
+  isReservedLedgerStem,
+  makeClientRequestId,
+} from "../work/work-ledger-view.ts"
 import type { DocTreeNode } from "../docs/markdown.ts"
 import { useLocale, useT } from "../i18n/provider.tsx"
 import type { Locale } from "../i18n/types.ts"
+
+export { RESERVED_LEDGER_STEMS, isReservedLedgerStem, makeClientRequestId, sanitizeWorkerDocUrl }
 
 export type WorkspaceTab = "docs" | "schedule" | "decisions" | "work"
 
@@ -128,7 +133,7 @@ export interface WorkspaceWorkItem {
 }
 
 export function workItemIsInProgress(item: Pick<WorkspaceWorkItem, "status">): boolean {
-  return item.status === "open" || item.status === "in_progress" || item.status === "review_pending"
+  return item.status === "open" || item.status === "in_progress" || item.status === "review_pending" || item.status === "interrupted"
 }
 
 export interface WorkspaceWorkSnapshot {
@@ -146,8 +151,11 @@ export interface WorkspaceWorkSnapshot {
     total: number
     waiting: number
     open: number
+    in_progress: number
     waiting_human: number
     escalated_human: number
+    interrupted: number
+    review_pending: number
     done: number
     dropped: number
     processing: number
@@ -545,19 +553,23 @@ export function parseSnapshotWorkers(json: { workerUnits?: unknown }): Workspace
       memMb: typeof rec.memMb === "number" && rec.memMb >= 0 ? rec.memMb : null,
       title: typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : null,
       stage: typeof rec.stage === "string" && rec.stage.trim() ? rec.stage.trim() : null,
-      docUrl: sanitizeWorkerDocUrl(rec.docUrl),
-      originUrl: sanitizeWorkerDocUrl(rec.originUrl),
+      docUrl: sanitizeWorkerDocUrl(rec.docUrl ?? rec.doc_url),
+      originUrl: sanitizeWorkerDocUrl(rec.originUrl ?? rec.origin_url),
+      cardId:
+        typeof rec.cardId === "string" && rec.cardId.trim()
+          ? rec.cardId.trim()
+          : typeof rec.card_id === "string" && rec.card_id.trim()
+            ? rec.card_id.trim()
+            : null,
+      parentCardId:
+        typeof rec.parentCardId === "string" && rec.parentCardId.trim()
+          ? rec.parentCardId.trim()
+          : typeof rec.parent_card_id === "string" && rec.parent_card_id.trim()
+            ? rec.parent_card_id.trim()
+            : null,
     })
   }
   return out
-}
-
-function sanitizeWorkerDocUrl(value: unknown): string | null {
-  if (typeof value !== "string" || !value.trim()) return null
-  const raw = value.trim()
-  if (/^\/docs\?(?:[^\s#]*)$/i.test(raw)) return raw
-  if (/^\/d\/[a-z0-9_-]+\/[a-z0-9_./%~-]+$/i.test(raw) && !raw.split("/").includes("..")) return raw
-  return null
 }
 
 export function parseSnapshotHost(json: { hostStats?: unknown }): WorkspaceHostStats | null {
@@ -645,8 +657,11 @@ export function parsePortalLedgerSnapshot(
       total?: number
       waiting?: number
       open?: number
+      in_progress?: number
       waiting_human?: number
       escalated_human?: number
+      interrupted?: number
+      review_pending?: number
       done?: number
       dropped?: number
       processing?: number
@@ -660,7 +675,7 @@ export function parsePortalLedgerSnapshot(
   const liveThreads: WorkspaceWorkLiveThread[] = Array.isArray(json?.liveThreads)
     ? json.liveThreads
     : rawItems
-        .filter((it) => it.status === "open" && Boolean(it.workerName || it.activeWorkerName))
+        .filter((it) => (it.status === "open" || it.status === "in_progress" || it.status === "review_pending") && Boolean(it.workerName || it.activeWorkerName))
         .map((it) => ({
           id: it.id,
           role: it.role,
@@ -676,8 +691,11 @@ export function parsePortalLedgerSnapshot(
           total: typeof rawSummary.total === "number" ? rawSummary.total : rawItems.length,
           waiting: typeof rawSummary.waiting === "number" ? rawSummary.waiting : 0,
           open: typeof rawSummary.open === "number" ? rawSummary.open : 0,
+          in_progress: typeof rawSummary.in_progress === "number" ? rawSummary.in_progress : 0,
           waiting_human: typeof rawSummary.waiting_human === "number" ? rawSummary.waiting_human : 0,
           escalated_human: typeof rawSummary.escalated_human === "number" ? rawSummary.escalated_human : 0,
+          interrupted: typeof rawSummary.interrupted === "number" ? rawSummary.interrupted : 0,
+          review_pending: typeof rawSummary.review_pending === "number" ? rawSummary.review_pending : 0,
           done: typeof rawSummary.done === "number" ? rawSummary.done : 0,
           dropped: typeof rawSummary.dropped === "number" ? rawSummary.dropped : 0,
           processing: typeof rawSummary.processing === "number" ? rawSummary.processing : liveThreads.length,
@@ -698,7 +716,11 @@ export function parsePortalLedgerSnapshot(
     host: parseSnapshotHost(json ?? {}),
     subscription: parseSnapshotSubscription(json ?? {}),
     thresholds: parseSnapshotThresholds(json ?? {}),
-    roles: Array.isArray(json?.roles) ? json.roles.filter((r): r is string => typeof r === "string" && r.trim().length > 0) : [],
+    roles: Array.isArray(json?.roles)
+      ? json.roles
+          .map((r) => (typeof r === "string" ? r.trim() : ""))
+          .filter((r) => r.length > 0 && !isReservedLedgerStem(r))
+      : [],
     summary,
   }
 }
@@ -1115,10 +1137,10 @@ export function filterAndSortWorkspaceSchedule(
   return sortWorkspaceScheduleItems(filtered)
 }
 
-const IN_PROGRESS_STATUSES = new Set(["open", "running", "in_progress", "review", "review_pending", "active"])
+const IN_PROGRESS_STATUSES = new Set(["open", "running", "in_progress", "review", "review_pending", "interrupted", "active"])
 const DONE_STATUSES = new Set(["done", "completed", "passed", "dropped"])
 
-function classifyWorkStatus(status: string): "inProgress" | "pending" | "done" {
+export function classifyWorkStatus(status: string): "inProgress" | "pending" | "done" {
   const norm = (status ?? "").trim().toLowerCase()
   if (IN_PROGRESS_STATUSES.has(norm)) return "inProgress"
   if (DONE_STATUSES.has(norm)) return "done"
@@ -1489,8 +1511,13 @@ export function WorkspaceDrawer({
             ? projectLedgerWorkToScheduleItems(ledgerRes.value.items, from, to)
             : []
         if (ledgerOk && Array.isArray(ledgerRes.value?.roles) && ledgerRes.value.roles.length > 0) {
-          setWorkRoles(ledgerRes.value.roles)
-          setSchedAddRole((prev) => prev || ledgerRes.value.roles![0] || "")
+          const safeRoles = ledgerRes.value.roles
+            .map((r) => (typeof r === "string" ? r.trim() : ""))
+            .filter((r) => r.length > 0 && !isReservedLedgerStem(r))
+          if (safeRoles.length > 0) {
+            setWorkRoles(safeRoles)
+            setSchedAddRole((prev) => prev || safeRoles[0] || "")
+          }
         }
         setScheduleItems(mergeWorkspaceScheduleSources(personalItems, companyItems, ledgerScheduleItems))
         setScheduleStatus("ready")
@@ -2677,7 +2704,7 @@ export function WorkspaceDrawer({
                           const dueIso = schedAddDate ? `${schedAddDate}T00:00:00.000Z` : null
                           const res = await fetchFn("/api/portal/ledger", {
                             method: "POST",
-                            headers: { "content-type": "application/json", "Idempotency-Key": randomUUID() },
+                            headers: { "content-type": "application/json", "Idempotency-Key": makeClientRequestId("sched") },
                             body: JSON.stringify({
                               role: targetRole,
                               title,
@@ -3012,7 +3039,9 @@ export function WorkspaceDrawer({
             const localSummary = summarizeWorkspaceWork(workItems)
             const summary = {
               total: workServerSummary ? workServerSummary.total : localSummary.total,
-              inProgress: workServerSummary ? workServerSummary.open : localSummary.inProgress,
+              inProgress: workServerSummary
+                ? workServerSummary.open + workServerSummary.in_progress + workServerSummary.review_pending + workServerSummary.interrupted
+                : localSummary.inProgress,
               pending: workServerSummary
                 ? workServerSummary.waiting + workServerSummary.waiting_human + workServerSummary.escalated_human
                 : localSummary.pending,
@@ -3082,7 +3111,7 @@ export function WorkspaceDrawer({
                   subscription={workSubscription}
                   thresholds={workThresholds}
                   maxSubagents={workMaxSubagents}
-                  roles={workRoles}
+                  roles={workRoles.filter((r) => !isReservedLedgerStem(r))}
                   issueSlotCount={workIssueSlots}
                   systemdProbeOk={workSystemdProbeOk}
                   locale={locale}
@@ -3187,7 +3216,7 @@ export function WorkspaceDrawer({
                         const resultLinks = workAddResultLinks.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
                         const res = await fetchFn("/api/portal/ledger", {
                           method: "POST",
-                          headers: { "content-type": "application/json", "Idempotency-Key": randomUUID() },
+                          headers: { "content-type": "application/json", "Idempotency-Key": makeClientRequestId("work") },
                           body: JSON.stringify({
                             role: targetRole,
                             title,
@@ -3335,17 +3364,27 @@ export function WorkspaceDrawer({
                               </span>
                             )}
                             <span className={`rounded px-1.5 py-0.5 text-[10px] ${
-                              item.status === "waiting"
+                              item.status === "waiting" || item.status === "in_progress"
                                 ? "bg-violet-950 text-violet-200"
-                                : item.status === "waiting_human"
-                                  ? "bg-amber-950 text-amber-200"
-                                  : "bg-neutral-800 text-neutral-300"
+                                : item.status === "review_pending"
+                                  ? "bg-cyan-950 text-cyan-200"
+                                  : item.status === "interrupted"
+                                    ? "bg-orange-950 text-orange-200"
+                                    : item.status === "waiting_human"
+                                      ? "bg-amber-950 text-amber-200"
+                                      : "bg-neutral-800 text-neutral-300"
                             }`}>
                               {item.status === "waiting"
                                 ? (locale === "en" ? "waiting" : "대기")
-                                : item.status === "waiting_human"
-                                  ? (locale === "en" ? "review" : "확인 대기")
-                                  : item.status}
+                                : item.status === "in_progress"
+                                  ? (locale === "en" ? "in progress" : "실행 중")
+                                  : item.status === "review_pending"
+                                    ? (locale === "en" ? "review pending" : "리뷰 대기")
+                                    : item.status === "interrupted"
+                                      ? (locale === "en" ? "interrupted" : "중단됨")
+                                      : item.status === "waiting_human"
+                                        ? (locale === "en" ? "review" : "확인 대기")
+                                        : item.status}
                             </span>
                             {item.scheduleType && (
                               <span className="rounded border border-neutral-700/80 bg-neutral-900 px-1.5 py-0.5 text-[10px] text-neutral-300">
@@ -3356,7 +3395,7 @@ export function WorkspaceDrawer({
                           </div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
-                          {isRecurringOrOngoing && (item.status === "waiting" || item.status === "open") && (
+                          {isRecurringOrOngoing && (item.status === "waiting" || item.status === "open" || item.status === "in_progress") && (
                             <button
                               type="button"
                               disabled={workMutatingId === mutKey}

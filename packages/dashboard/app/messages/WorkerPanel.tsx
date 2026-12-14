@@ -3,8 +3,7 @@
 import React from "react"
 import { ChevronDown, ChevronRight, Cpu } from "lucide-react"
 
-const RESERVED_LEDGER_STEMS = new Set(["runtime-status", "watch-state"])
-const isReservedLedgerStem = (stem: string) => RESERVED_LEDGER_STEMS.has(stem)
+import { isReservedLedgerStem } from "../work/work-ledger-view.ts"
 
 export interface WorkspaceWorkerUnit {
   unit: string
@@ -17,14 +16,67 @@ export interface WorkspaceWorkerUnit {
   stage?: string | null
   docUrl?: string | null
   originUrl?: string | null
+  cardId?: string | null
+  parentCardId?: string | null
+}
+
+function hasPathTraversal(segmentStr: string): boolean {
+  const hasDotDot = (s: string): boolean => s.split(/[\\/]/).some((part) => part === "..")
+  if (hasDotDot(segmentStr)) return true
+  try {
+    if (hasDotDot(decodeURIComponent(segmentStr))) return true
+  } catch {
+    return true
+  }
+  return false
+}
+
+export function sanitizeWorkerDocUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  const raw = value.trim()
+  if (!raw || /[\s\0-\x1f]/.test(raw) || raw.startsWith("//")) return null
+
+  if (/^\/docs\?[^\s]+$/i.test(raw)) {
+    try {
+      const parsed = new URL(raw, "https://portal.invalid")
+      const docPath = parsed.searchParams.get("path")
+      if (docPath && hasPathTraversal(docPath)) return null
+    } catch {
+      return null
+    }
+    return raw
+  }
+
+  if (/^\/d\/[a-z0-9_-]+(?:\/[a-z0-9_./%~+-]+)*$/i.test(raw)) {
+    return hasPathTraversal(raw) ? null : raw
+  }
+
+  if (/^\/messages\?[^\s]+$/i.test(raw)) {
+    return raw
+  }
+
+  if (/^https:\/\//i.test(raw)) {
+    try {
+      const parsed = new URL(raw)
+      if (parsed.protocol !== "https:" || !parsed.hostname) return null
+      if (parsed.username || parsed.password) return null
+      const withoutScheme = raw.slice("https://".length)
+      const slashIdx = withoutScheme.indexOf("/")
+      if (slashIdx >= 0) {
+        const rawPath = withoutScheme.slice(slashIdx).split(/[?#]/, 1)[0] ?? ""
+        if (hasPathTraversal(rawPath)) return null
+      }
+      return raw
+    } catch {
+      return null
+    }
+  }
+
+  return null
 }
 
 function safeWorkerPortalUrl(value: string | null | undefined): string | null {
-  if (typeof value !== "string") return null
-  const href = value.trim()
-  if (/^\/docs\?(?:[^\s#]*)$/i.test(href)) return href
-  if (/^\/d\/[a-z0-9_-]+\/[a-z0-9_./%~-]+$/i.test(href) && !href.split("/").includes("..")) return href
-  return null
+  return sanitizeWorkerDocUrl(value)
 }
 
 export interface WorkspaceHostStats {
@@ -120,8 +172,9 @@ export function groupWorkersByRole(workers: WorkspaceWorkerUnit[], roles: string
   for (const list of byRole.values()) {
     list.sort((a, b) => a.unit.localeCompare(b.unit))
   }
-  const ordered: WorkerRoleGroup[] = roles.map((role) => ({ role, units: byRole.get(role) ?? [] }))
-  const extraRoles = [...byRole.keys()].filter((r) => !roles.includes(r)).sort((a, b) => a.localeCompare(b))
+  const safeRoles = roles.filter((role) => !isReservedLedgerStem(role))
+  const ordered: WorkerRoleGroup[] = safeRoles.map((role) => ({ role, units: byRole.get(role) ?? [] }))
+  const extraRoles = [...byRole.keys()].filter((r) => !safeRoles.includes(r)).sort((a, b) => a.localeCompare(b))
   for (const role of extraRoles) {
     ordered.push({ role, units: byRole.get(role) ?? [] })
   }

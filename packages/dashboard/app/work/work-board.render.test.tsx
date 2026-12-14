@@ -416,4 +416,30 @@ describe("WorkBoard render", () => {
     assert.ok(waitingSectionHtml.includes('data-testid="ledger-confirm-links-real-wait"'))
     assert.ok(waitingSectionHtml.includes('href="/docs?tab=common&amp;source=adk&amp;path=common%2Frelease-plan.md"'))
   })
+
+  it("renders in_progress & review_pending filters, excludes reserved role stems, and renders the New Work POST creation form", () => {
+    const ledgerWithReserved: LedgerPayload = {
+      ...sampleLedger,
+      roles: ["jina", "minho", "runtime-status", "watch-state"],
+    }
+    const html = renderToStaticMarkup(
+      <WorkBoard
+        status="ready"
+        ledger={ledgerWithReserved}
+        hasBoard={false}
+        initialTab="detail"
+        initialAddOpen={true}
+      />,
+    )
+    assert.ok(html.includes('data-testid="detail-status-in_progress"'), "in_progress filter button must render")
+    assert.ok(html.includes('data-testid="detail-status-review_pending"'), "review_pending filter button must render")
+    assert.ok(html.includes('data-testid="work-add-toggle"'), "New Work toggle button must render")
+    assert.ok(html.includes('data-testid="work-add-form"'), "New Work creation form must render when open")
+    assert.ok(html.includes('data-testid="work-add-title"'))
+    assert.ok(html.includes('data-testid="work-add-result-links"'))
+    assert.ok(html.includes('data-testid="work-add-role"'))
+    assert.ok(html.includes('data-testid="work-add-submit"'))
+    assert.ok(!html.includes('value="runtime-status"'), "reserved stems must be excluded from WorkBoard role select")
+    assert.ok(!html.includes('value="watch-state"'), "reserved stems must be excluded from WorkBoard role select")
+  })
 })

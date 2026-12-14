@@ -6,11 +6,12 @@ import { useSearchParams } from "next/navigation"
 import {
   decisionDocHref,
   decisionHref,
+  decisionStatusBadgeClass,
   fetchDecisions,
+  isApprovalInvalidatedError,
   resolveDecisionItem,
   type DecisionAction,
   type DecisionItem,
-  type DecisionKind,
   type DecisionsSnapshot,
 } from "./decisions-client"
 import { DecisionFullDetailSheet } from "./DecisionFullDetail"
@@ -36,6 +37,8 @@ function statusLabel(status: DecisionItem["status"], t: (key: any) => string): s
       return t("dec.acknowledge")
     case "resolved":
       return t("dec.resolved")
+    case "invalidated":
+      return t("dec.invalidated")
     case "expired":
       return status
     default:
@@ -44,16 +47,7 @@ function statusLabel(status: DecisionItem["status"], t: (key: any) => string): s
 }
 
 function statusBadgeClass(status: DecisionItem["status"]): string {
-  switch (status) {
-    case "approved":
-    case "resolved":
-    case "acknowledged":
-      return "border-emerald-800/70 bg-emerald-950/60 text-emerald-300"
-    case "rejected":
-      return "border-rose-700/70 bg-rose-950/60 text-rose-300"
-    default:
-      return "border-amber-700/70 bg-amber-950/60 text-amber-300"
-  }
+  return decisionStatusBadgeClass(status)
 }
 
 function DecisionsRow({
@@ -71,7 +65,7 @@ function DecisionsRow({
   const [confirming, setConfirming] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
   const href = decisionHref(item)
-  const docLink = item.kind === "work" ? decisionDocHref(item) : null
+  const docLink = item.kind === "approval" || item.kind === "work" ? decisionDocHref(item) : null
   const approvalCode = item.kind === "approval" ? extractDecisionApprovalCode(item) : null
   return (
     <div
@@ -229,8 +223,14 @@ function DecisionsInner() {
       setBusyId(id)
       const res = await resolveDecisionItem(id, action, { code })
       setBusyId(null)
-      if (res.ok) await refresh()
-      else setError(t("dec.resolveFailed"))
+      if (res.ok) {
+        await refresh()
+      } else if (isApprovalInvalidatedError(res)) {
+        await refresh()
+        setError(t("dec.resolveInvalidated"))
+      } else {
+        setError(t("dec.resolveFailed"))
+      }
     },
     [refresh, t],
   )

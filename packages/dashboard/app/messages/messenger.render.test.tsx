@@ -165,7 +165,7 @@ describe("대화 화면 (메신저 1차)", () => {
   it("rebuilds @ mention suggestions after the shared role list refreshes dynamically", () => {
     const { getMentionRoles } = require("./messenger") as typeof import("./messenger")
     const original = getMentionRoles()
-    const candidates = (roles: typeof original) => render(<Composer placeholder="Write" initialText="@" mentionPeople={roles.map((role) => ({ ...role, kind: "agent" as const }))} onSend={async () => undefined} />)
+    const candidates = (roles: typeof original) => render(<Composer placeholder="Write" initialText="@" mentionPeople={roles.map((role) => ({ ...role, kind: "role" as const }))} onSend={async () => undefined} />)
     try {
       setMentionRoles([{ id: "existing-agent", label: "Existing" }])
       const beforeRefresh = candidates(getMentionRoles())
@@ -3338,7 +3338,7 @@ describe("mobile UX — font sizes, thread unread badge, and header mentions sho
       approval: { plan_code: "MAIL-AB12CD", step_code: "", status: "approved" as const },
     }
     // 버튼 승인 뒤 채널 글 목록 = 카드 하나뿐이다.
-    const channel = [approvedCard]
+    const channel: Message[] = [approvedCard]
     const html = channel
       .map((message) =>
         render(

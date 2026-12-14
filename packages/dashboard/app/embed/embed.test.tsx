@@ -5,8 +5,9 @@ import { renderToStaticMarkup } from "react-dom/server"
 import type { AxDashboardAdapter } from "./adapter.ts"
 import { createAxEmbedController } from "./controller.ts"
 import { AxDashboardEmbed, AxDashboardEmbedView } from "./AxDashboardEmbed.tsx"
+import { cardStatusBadgeClass } from "./EmbedDocsPane.tsx"
 import * as embedIndex from "./index.ts"
-import type { LedgerCardItem } from "../work/work-ledger-view.ts"
+import type { LedgerCardItem, LedgerStatus } from "../work/work-ledger-view.ts"
 
 const card = (over: Partial<LedgerCardItem>): LedgerCardItem => ({
   id: "c1", role: "alpha", title: "Write spec", status: "open", due: null, dueDate: null, overdue: false,
@@ -832,5 +833,57 @@ describe("AxDashboardEmbed", () => {
     root = render()
     assert.equal(find(root, "embed-docs-tree-toggle").props["aria-expanded"], true)
     assert.match(String(find(root, "embed-docs-sidebar").props?.className ?? ""), /\bmd:block\b/)
+  })
+
+  it("cardStatusBadgeClass returns defined non-empty classes for in_progress, interrupted, and review_pending", async () => {
+    const allStatuses: LedgerStatus[] = [
+      "waiting",
+      "open",
+      "in_progress",
+      "waiting_human",
+      "escalated_human",
+      "interrupted",
+      "review_pending",
+      "done",
+      "dropped",
+    ]
+    for (const status of allStatuses) {
+      const cls = cardStatusBadgeClass(status)
+      assert.equal(typeof cls, "string", `badge class must be string for ${status}`)
+      assert.ok(cls.trim().length > 0, `badge class must be non-empty for ${status}`)
+      assert.ok(!cls.includes("undefined"), `badge class must not contain undefined for ${status}`)
+    }
+
+    const calls = { prompts: [] as any[], previews: [] as any[], recorded: [] as any[] }
+    const base = makeAdapter(calls)
+    const adapter: AxDashboardAdapter = {
+      ...base,
+      docs: {
+        ...base.docs,
+        // Verify backwards-compatible deprecated optional parameter signatures compile cleanly
+        listNotes: async (_path: string) => [],
+        addNote: async (_path: string, _note: unknown) => ({}),
+        toggleNoteDone: async (_path: string, _id: string) => ({}),
+      },
+      work: {
+        loadLedger: async () => ({
+          items: [
+            card({ id: "c-ip", status: "in_progress", title: "Active impl" }),
+            card({ id: "c-int", status: "interrupted", title: "Paused job" }),
+            card({ id: "c-rp", status: "review_pending", title: "Pending review" }),
+          ],
+          summary: { total: 3, todoCount: 3, open: 0, in_progress: 1, waiting_human: 0, escalated_human: 0, interrupted: 1, review_pending: 1, done: 0, dropped: 0, overdue: 0 },
+        }),
+      },
+    }
+    const ctl = createAxEmbedController({ adapter })
+    await ctl.openDoc("notes/spec.md")
+    const html = renderToStaticMarkup(
+      <AxDashboardEmbedView state={ctl.getState()} locale="en" controller={ctl} adapter={adapter} />,
+    )
+    assert.ok(html.includes('data-testid="embed-doc-card-c-ip"'))
+    assert.ok(html.includes('data-testid="embed-doc-card-c-int"'))
+    assert.ok(html.includes('data-testid="embed-doc-card-c-rp"'))
+    assert.ok(!html.includes("undefined"), "rendered embed cards must never contain undefined class names")
   })
 })

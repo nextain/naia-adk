@@ -1,16 +1,19 @@
 "use client"
 
-import React, { useEffect, useMemo, useState } from "react"
+import React, { useEffect, useMemo, useRef, useState } from "react"
 import { DashboardLink as Link } from "../components/LinkContext.tsx"
-import { ExternalLink, FileText, RefreshCw, AlertTriangle } from "../components/icons.tsx"
+import { ExternalLink, FileText, Plus, RefreshCw, AlertTriangle } from "../components/icons.tsx"
 import {
+  createPortalWorkItem,
   detailStatusFilters,
   effectiveLedgerStatus,
   filterLedgerCards,
   formatDueLabel,
   isProcessingWorkerItem,
+  isReservedLedgerStem,
   isSafeHttpUrl,
   ledgerStatusLabel,
+  makeClientRequestId,
   normalizeWorkTask,
   splitSummaryColumns,
   summarizeLedgerCards,
@@ -19,6 +22,8 @@ import {
   type DetailStatusFilter,
   type LedgerCardItem,
   type LedgerPayload,
+  type LedgerScheduleScope,
+  type LedgerScheduleType,
   type LedgerStatus,
   type WorkBoardTab,
 } from "./work-ledger-view.ts"
@@ -40,6 +45,8 @@ export interface WorkBoardProps {
   nowMs?: number
   onRefresh?: () => void
   renderLink?: RenderLedgerLink
+  fetchFn?: typeof fetch
+  initialAddOpen?: boolean
 }
 
 const nextLink: RenderLedgerLink = ({ href, className, testId, children }) => (
@@ -91,6 +98,8 @@ export function WorkBoard({
   nowMs,
   onRefresh,
   renderLink = nextLink,
+  fetchFn = fetch,
+  initialAddOpen = false,
 }: WorkBoardProps) {
   const safeFocusTask = normalizeWorkTask(focusTaskId)
   const [activeTab, setActiveTab] = useState<WorkBoardTab>(initialTab)
@@ -101,16 +110,39 @@ export function WorkBoard({
   const [overdueOnly, setOverdueOnly] = useState<boolean>(initialOverdueOnly)
   const [query, setQuery] = useState<string>(initialQuery || safeFocusTask || "")
   const [dismissedFocus, setDismissedFocus] = useState<boolean>(false)
+  const [addOpen, setAddOpen] = useState<boolean>(initialAddOpen)
+  const [addTitle, setAddTitle] = useState<string>("")
+  const [addResultLinks, setAddResultLinks] = useState<string>("")
+  const [addRole, setAddRole] = useState<string>(initialRole)
+  const [addScope, setAddScope] = useState<LedgerScheduleScope>("agent")
+  const [addType, setAddType] = useState<LedgerScheduleType>("once")
+  const [addDue, setAddDue] = useState<string>("")
+  const [addEvery, setAddEvery] = useState<"day" | "week" | "month">("day")
+  const [addTime, setAddTime] = useState<string>("09:00")
+  const [adding, setAdding] = useState<boolean>(false)
+  const [addError, setAddError] = useState<string | null>(null)
+  const addIdempotencyKeyRef = useRef<string | null>(null)
   const activeFocusTask = !dismissedFocus ? safeFocusTask : null
   const locale = useLocale()
   const t = useT()
   const tabs = workBoardTabs(locale)
   const statusFilters = detailStatusFilters(locale)
 
-  const items = ledger?.items ?? []
+  const items = useMemo(
+    () => (ledger?.items ?? []).filter((item) => !isReservedLedgerStem(item.role)),
+    [ledger?.items],
+  )
+  const configuredRoles = useMemo(
+    () => (ledger?.roles ?? []).filter((r) => typeof r === "string" && r.trim().length > 0 && !isReservedLedgerStem(r)),
+    [ledger?.roles],
+  )
   const roleBuckets = useMemo(
-    () => summarizeRoles(items, ledger?.roles ?? [], locale),
-    [items, ledger?.roles, locale],
+    () => summarizeRoles(items, configuredRoles, locale),
+    [items, configuredRoles, locale],
+  )
+  const availableRoles = useMemo(
+    () => (configuredRoles.length > 0 ? configuredRoles : roleBuckets.map((rb) => rb.role)),
+    [configuredRoles, roleBuckets],
   )
   const summaryColumns = useMemo(
     () => splitSummaryColumns(items, { role: selectedRole, overdueOnly, query, recentDoneLimit: 20, locale }),
@@ -212,6 +244,20 @@ export function WorkBoard({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {availableRoles.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setAddOpen((v) => !v)
+                setAddError(null)
+              }}
+              data-testid="work-add-toggle"
+              className="inline-flex items-center gap-1.5 rounded-md border border-blue-700/80 bg-blue-950/60 px-3 py-1.5 text-xs font-medium text-blue-100 hover:bg-blue-900/60 transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {locale === "en" ? "New Work" : "작업 등록"}
+            </button>
+          )}
           {onRefresh && (
             <button
               type="button"
@@ -225,6 +271,192 @@ export function WorkBoard({
           )}
         </div>
       </div>
+
+      {/* 새 작업 카드 등록 폼 */}
+      {addOpen && availableRoles.length > 0 && (
+        <form
+          data-testid="work-add-form"
+          className="rounded-lg border border-neutral-800 bg-neutral-900/70 p-4 space-y-2.5 text-xs"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            if (adding) return
+            const title = addTitle.trim()
+            if (!title) {
+              setAddError(locale === "en" ? "Title is required." : "작업 제목을 입력해 주세요.")
+              return
+            }
+            const targetRole = addRole || selectedRole || availableRoles[0] || ""
+            if (!targetRole) {
+              setAddError(locale === "en" ? "Role is required." : "담당 에이전트를 선택해 주세요.")
+              return
+            }
+            setAdding(true)
+            setAddError(null)
+            const idempotencyKey = addIdempotencyKeyRef.current ?? makeClientRequestId("work")
+            addIdempotencyKeyRef.current = idempotencyKey
+            try {
+              const res = await createPortalWorkItem(
+                {
+                  role: targetRole,
+                  title,
+                  resultLinks: addResultLinks,
+                  scheduleScope: addScope,
+                  scheduleType: addType,
+                  due: addType === "once" && addDue ? `${addDue}T00:00:00.000Z` : null,
+                  recurrence: addType === "recurring" ? { every: addEvery, time: addTime, timezone: "Asia/Seoul" } : null,
+                },
+                { fetchFn, idempotencyKey },
+              )
+              if (!res.ok) {
+                setAddError("error" in res ? res.error : "Failed")
+                return
+              }
+              addIdempotencyKeyRef.current = null
+              setAddTitle("")
+              setAddResultLinks("")
+              setAddDue("")
+              setAddOpen(false)
+              onRefresh?.()
+            } finally {
+              setAdding(false)
+            }
+          }}
+        >
+          <div className="font-semibold text-neutral-100">
+            {locale === "en" ? "Create Work Card" : "새 작업 카드 등록"}
+          </div>
+          <input
+            type="text"
+            data-testid="work-add-title"
+            value={addTitle}
+            onChange={(e) => {
+              setAddTitle(e.target.value)
+              addIdempotencyKeyRef.current = null
+            }}
+            placeholder={locale === "en" ? "Work card title" : "작업 카드 제목"}
+            className="w-full rounded border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100 placeholder:text-neutral-500 focus:border-neutral-500 focus:outline-none"
+          />
+          <textarea
+            aria-label={locale === "en" ? "Result links" : "결과 링크"}
+            data-testid="work-add-result-links"
+            rows={2}
+            value={addResultLinks}
+            onChange={(e) => {
+              setAddResultLinks(e.target.value)
+              addIdempotencyKeyRef.current = null
+            }}
+            placeholder={locale === "en" ? "Result links, one per line" : "결과 링크를 한 줄에 하나씩 입력"}
+            className="w-full rounded border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100 placeholder:text-neutral-500 focus:border-neutral-500 focus:outline-none"
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <select
+              aria-label={locale === "en" ? "Assignee role" : "담당 역할"}
+              data-testid="work-add-role"
+              value={addRole || selectedRole || availableRoles[0] || ""}
+              onChange={(e) => {
+                setAddRole(e.target.value)
+                addIdempotencyKeyRef.current = null
+              }}
+              className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-xs text-neutral-100"
+            >
+              {availableRoles.map((r) => (
+                <option key={r} value={r}>{r}</option>
+              ))}
+            </select>
+            <select
+              aria-label={locale === "en" ? "Schedule scope" : "일정 범위"}
+              data-testid="work-add-scope"
+              value={addScope}
+              onChange={(e) => {
+                setAddScope(e.target.value as LedgerScheduleScope)
+                addIdempotencyKeyRef.current = null
+              }}
+              className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-xs text-neutral-100"
+            >
+              <option value="agent">{locale === "en" ? "Agent" : "에이전트"}</option>
+              <option value="group">{locale === "en" ? "Group" : "그룹"}</option>
+              <option value="personal">{locale === "en" ? "Personal" : "개인"}</option>
+            </select>
+            <select
+              aria-label={locale === "en" ? "Schedule type" : "업무 유형"}
+              data-testid="work-add-type"
+              value={addType}
+              onChange={(e) => {
+                setAddType(e.target.value as LedgerScheduleType)
+                addIdempotencyKeyRef.current = null
+              }}
+              className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-xs text-neutral-100"
+            >
+              <option value="once">{locale === "en" ? "One-off" : "단발 업무"}</option>
+              <option value="recurring">{locale === "en" ? "Recurring" : "반복 업무"}</option>
+              <option value="ongoing">{locale === "en" ? "Ongoing" : "상시 업무"}</option>
+              <option value="undecided">{locale === "en" ? "Undecided" : "미정"}</option>
+            </select>
+          </div>
+          {addType === "once" && (
+            <input
+              type="date"
+              data-testid="work-add-due"
+              value={addDue}
+              onChange={(e) => {
+                setAddDue(e.target.value)
+                addIdempotencyKeyRef.current = null
+              }}
+              className="w-full sm:w-48 rounded border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-xs text-neutral-100"
+            />
+          )}
+          {addType === "recurring" && (
+            <div className="grid grid-cols-2 gap-2 sm:max-w-xs">
+              <select
+                value={addEvery}
+                onChange={(e) => {
+                  setAddEvery(e.target.value as "day" | "week" | "month")
+                  addIdempotencyKeyRef.current = null
+                }}
+                className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-xs text-neutral-100"
+              >
+                <option value="day">{locale === "en" ? "Daily" : "매일"}</option>
+                <option value="week">{locale === "en" ? "Weekly" : "매주"}</option>
+                <option value="month">{locale === "en" ? "Monthly" : "매월"}</option>
+              </select>
+              <input
+                type="time"
+                value={addTime}
+                onChange={(e) => {
+                  setAddTime(e.target.value)
+                  addIdempotencyKeyRef.current = null
+                }}
+                className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-xs text-neutral-100"
+              />
+            </div>
+          )}
+          {addError && (
+            <p role="alert" data-testid="work-add-error" className="text-xs text-rose-300">
+              {addError}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setAddOpen(false)
+                setAddError(null)
+              }}
+              className="rounded border border-neutral-700 px-3 py-1 text-xs text-neutral-300 hover:bg-neutral-800"
+            >
+              {locale === "en" ? "Cancel" : "취소"}
+            </button>
+            <button
+              type="submit"
+              data-testid="work-add-submit"
+              disabled={adding}
+              className="rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+            >
+              {locale === "en" ? "Save" : "저장"}
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* 작업 포커스 배너 (?task=) */}
       {activeFocusTask && (

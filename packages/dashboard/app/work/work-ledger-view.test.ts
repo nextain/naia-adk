@@ -1,14 +1,17 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import {
+  createPortalWorkItem,
   detailStatusFilters,
   effectiveLedgerStatus,
   filterLedgerCards,
   formatDueLabel,
   isHumanConfirmEligible,
   isProcessingWorkerItem,
+  isReservedLedgerStem,
   isSafeHttpUrl,
   ledgerStatusLabel,
+  makeClientRequestId,
   normalizeWorkTab,
   sortLedgerCards,
   splitSummaryColumns,
@@ -257,11 +260,76 @@ describe("work-ledger-view pure helpers", () => {
     assert.equal(summary.todoCount, 3)
   })
 
-  it("treats in_progress as an active processing state", () => {
+  it("treats in_progress as an active processing state and exposes in_progress & review_pending in detailStatusFilters", () => {
     const active = { ...card({ id: "progress-1", status: "in_progress" }), workerName: "worker" }
     assert.equal(isProcessingWorkerItem(active), true)
     const cols = splitSummaryColumns([active], {})
     assert.deepEqual(cols.processingItems.map((item) => item.id), ["progress-1"])
     assert.equal(ledgerStatusLabel("in_progress", "en"), "In Progress")
+    const summary = summarizeLedgerCards([active])
+    assert.equal(summary.in_progress, 1)
+    assert.equal(summary.open, 0)
+
+    const koFilters = detailStatusFilters("ko")
+    assert.ok(koFilters.some((f) => f.id === "in_progress" && f.label === "실행 중"))
+    assert.ok(koFilters.some((f) => f.id === "review_pending" && f.label === "리뷰 대기"))
+    assert.ok(koFilters.some((f) => f.id === "interrupted" && f.label === "중단됨"))
+    const enFilters = detailStatusFilters("en")
+    assert.ok(enFilters.some((f) => f.id === "in_progress" && f.label === "In Progress"))
+    assert.ok(enFilters.some((f) => f.id === "review_pending" && f.label === "Review Pending"))
+    assert.ok(enFilters.some((f) => f.id === "interrupted" && f.label === "Interrupted"))
+  })
+
+  it("createPortalWorkItem POSTs /api/portal/ledger with resultLinks and Idempotency-Key even without crypto.randomUUID", async () => {
+    const calls: Array<{ url: string; method: string; headers: Record<string, string>; body: any }> = []
+    const fetchFn = (async (url: string | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(url),
+        method: init?.method ?? "GET",
+        headers: (init?.headers ?? {}) as Record<string, string>,
+        body: JSON.parse(String(init?.body ?? "{}")),
+      })
+      return { ok: true, status: 201, json: async () => ({ ok: true }) } as unknown as Response
+    }) as typeof fetch
+
+    const origCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto")
+    Object.defineProperty(globalThis, "crypto", {
+      configurable: true,
+      value: {
+        getRandomValues: (arr: Uint8Array) => {
+          arr.fill(0xab)
+          return arr
+        },
+      },
+    })
+    try {
+      const id = makeClientRequestId("work")
+      assert.match(id, /^work-[0-9a-f]{32}$/)
+      const res = await createPortalWorkItem(
+        {
+          role: "minho",
+          title: "Implement stage-a fix",
+          resultLinks: "/d/df7f2d\nhttps://docs.example.test/spec\n  \n",
+          scheduleScope: "agent",
+          scheduleType: "once",
+          due: "2026-12-20T00:00:00.000Z",
+        },
+        { fetchFn },
+      )
+      assert.equal(res.ok, true)
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0]!.url, "/api/portal/ledger")
+      assert.equal(calls[0]!.method, "POST")
+      assert.equal(calls[0]!.headers["Idempotency-Key"], res.idempotencyKey)
+      assert.ok(calls[0]!.headers["Idempotency-Key"]!.length > 8)
+      assert.deepEqual(calls[0]!.body.resultLinks, ["/d/df7f2d", "https://docs.example.test/spec"])
+      assert.equal(calls[0]!.body.role, "minho")
+      assert.equal(calls[0]!.body.title, "Implement stage-a fix")
+      assert.equal(isReservedLedgerStem("runtime-status"), true)
+      assert.equal(isReservedLedgerStem("watch-state"), true)
+      assert.equal(isReservedLedgerStem("minho"), false)
+    } finally {
+      if (origCrypto) Object.defineProperty(globalThis, "crypto", origCrypto)
+    }
   })
 })

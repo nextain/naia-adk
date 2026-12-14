@@ -10,6 +10,7 @@ export type DecisionStatus =
   | "acknowledged"
   | "resolved"
   | "expired"
+  | "invalidated"
 export type DecisionAction = "approve" | "reject" | "acknowledge"
 
 export interface DecisionAttachment {
@@ -76,11 +77,40 @@ export async function fetchDecisions(
   }
 }
 
+export type ResolveDecisionResult =
+  | { ok: true; item: DecisionItem }
+  | { ok: false; status: number; error: string; code?: string }
+
+export function decisionStatusBadgeClass(status: DecisionStatus): string {
+  switch (status) {
+    case "approved":
+    case "resolved":
+    case "acknowledged":
+      return "border-emerald-800/70 bg-emerald-950/60 text-emerald-300"
+    case "rejected":
+      return "border-rose-700/70 bg-rose-950/60 text-rose-300"
+    case "invalidated":
+      return "border-red-700/70 bg-red-950/60 text-red-300"
+    case "expired":
+      return "border-neutral-700 bg-neutral-900 text-neutral-400"
+    default:
+      return "border-amber-700/70 bg-amber-950/60 text-amber-300"
+  }
+}
+
+export function isApprovalInvalidatedError(
+  res: ResolveDecisionResult | { status?: number; error?: string; code?: string },
+): boolean {
+  if (!("status" in res) || res.status !== 409) return false
+  const text = `${"code" in res && res.code ? res.code : ""} ${"error" in res && res.error ? res.error : ""}`
+  return /\bAPPROVAL_INVALIDATED\b/.test(text)
+}
+
 export async function resolveDecisionItem(
   id: string,
   action: DecisionAction,
   opts: { comment?: string; code?: string; fetchFn?: typeof fetch } = {},
-): Promise<{ ok: true; item: DecisionItem } | { ok: false; status: number; error: string }> {
+): Promise<ResolveDecisionResult> {
   const fetchFn = opts.fetchFn ?? fetch
   try {
     const res = await fetchFn(`/api/portal/decisions/${encodeURIComponent(id)}/resolve`, {
@@ -88,8 +118,15 @@ export async function resolveDecisionItem(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action, ...(opts.comment ? { comment: opts.comment } : {}), ...(opts.code !== undefined ? { code: opts.code } : {}) }),
     })
-    const json = (await res.json().catch(() => ({}))) as { item?: DecisionItem; error?: string }
-    if (!res.ok || !json.item) return { ok: false, status: res.status, error: json.error ?? `resolve ${res.status}` }
+    const json = (await res.json().catch(() => ({}))) as { item?: DecisionItem; error?: string; code?: string }
+    if (!res.ok || !json.item) {
+      return {
+        ok: false,
+        status: res.status,
+        error: json.error ?? json.code ?? `resolve ${res.status}`,
+        ...(json.code ? { code: json.code } : {}),
+      }
+    }
     return { ok: true, item: json.item }
   } catch {
     return { ok: false, status: 0, error: "resolve network" }
