@@ -19,7 +19,27 @@ import {
 import { appendDecisionAudit, assertDecisionAuditWritable, backfillApprovalAuditForMessage, messengerApprovalAuditEntry } from '../decisions-service.js'
 import { MessengerWatch, defaultWakeSpoolDir } from '../messenger-watch.js'
 import { validateAttachment, parseMultipartAttachment, parseMultipartAvatar, MAX_ATTACHMENT_BYTES, MAX_AVATAR_BYTES } from '../messenger-attachments.js'
-import { messengerAssistantRoleId, messengerRoleIds, messengerRoles, resolveCompanyAssistantRoleId } from '../messenger-roles.js'
+import { cleanRoleAlias, messengerAssistantRoleId, messengerRoleIds, messengerRoles, resolveCompanyAssistantRoleId, ROLE_ID_RE } from '../messenger-roles.js'
+import {
+  addScopedAgentToken,
+  parseAgentTokenEntry,
+  revokeAgentTokenByHashOrPrefix,
+  revokeAgentTokensByRole,
+  type ParsedAgentToken,
+} from '../agent-tokens-file.js'
+import {
+  MAX_CONCURRENT_ACTIVE_INVITES,
+  TOKEN_VAULT_TTL_MS,
+  PendingTokenVault,
+  isValidPreset,
+  isValidTransport,
+  sanitizeHeaderText,
+  sha256Hex,
+  toPublicExternalAgent,
+  toPublicInvite,
+  validatePairingBaseUrl,
+  type MutablePairingContext,
+} from '../messenger-pairing.js'
 import { MessengerPushDispatcher, type PushSender } from '../messenger-push.js'
 import { validateNegativePromptsConfig, getActiveScopes, type NegativePromptsConfig } from '@naia-adk/core'
 import { loadProtectedGroupHandlesFromRoot } from '../portal-rbac.js'
@@ -172,6 +192,12 @@ export interface MessengerOptions {
   vapidSubject?: string
   /** Optional post-guard policy for agent messages (enforces negative-prompts banned phrases / table bans). */
   postGuard?: MessengerPostGuardOptions
+  /** Shared WPS pairing context between /api/portal/messenger and /api/ext/pair. */
+  pairingContext?: MutablePairingContext
+  /** Optional per-IP rate limit override for /api/ext/pair/* (defaults to 20/min). */
+  pairingPerIpLimitPerMin?: number
+  /** Optional per-secret rate limit override for /api/ext/pair/:secret/token (defaults to 40/min). */
+  pairingPerSecretLimitPerMin?: number
 }
 const DEFAULT_UPLOAD_QUOTA_BYTES = 500 * 1024 * 1024
 const ORPHAN_UPLOAD_MS = 24 * 3600_000
@@ -183,49 +209,7 @@ export function messengerEnabled(env: NodeJS.ProcessEnv = process.env): boolean 
 const ACCOUNT_KEY_RE = /^[a-z][a-z0-9-]{1,31}$/
 const failure = (statusCode: number, message: string) => Object.assign(new Error(message), {statusCode})
 
-// Scoped external agent tokens (NAIA_MESSENGER_AGENT_TOKENS_FILE). A digest maps to either a
-// legacy role-name string or an extended object { role, allowedChannels?, minCreatedAt?,
-// external?, rateLimitPerMin? }. Every malformed entry fails closed with 401.
-const AGENT_ROLE_RE = /^[a-z][a-z0-9_-]{0,63}$/
-function validChannelId(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 128 && !/[\x00-\x1f\x7f]/.test(value)
-}
-export interface ParsedAgentToken { role: string; scope?: AgentTokenScope }
-export function parseAgentTokenEntry(raw: unknown): ParsedAgentToken {
-  if (typeof raw === 'string') {
-    if (!AGENT_ROLE_RE.test(raw)) throw failure(401, 'Invalid agent token')
-    return { role: raw }
-  }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw failure(401, 'Invalid agent token')
-  const entry = raw as Record<string, unknown>
-  if (typeof entry.role !== 'string' || !AGENT_ROLE_RE.test(entry.role)) throw failure(401, 'Invalid agent token')
-  const scope: AgentTokenScope = {}
-  if (entry.external !== undefined) {
-    if (typeof entry.external !== 'boolean') throw failure(401, 'Invalid agent token')
-    scope.external = entry.external
-  }
-  if (entry.allowedChannels !== undefined) {
-    if (!Array.isArray(entry.allowedChannels) || !entry.allowedChannels.every(validChannelId)) {
-      throw failure(401, 'Invalid agent token')
-    }
-    scope.allowedChannels = new Set((entry.allowedChannels as string[]).map((channel) => String(channel)))
-  } else if (scope.external === true) {
-    throw failure(401, 'Invalid agent token')
-  }
-  if (entry.minCreatedAt !== undefined && entry.minCreatedAt !== null) {
-    if (typeof entry.minCreatedAt !== 'number' || !Number.isSafeInteger(entry.minCreatedAt) || entry.minCreatedAt < 0) {
-      throw failure(401, 'Invalid agent token')
-    }
-    scope.minCreatedAt = entry.minCreatedAt
-  }
-  if (entry.rateLimitPerMin !== undefined && entry.rateLimitPerMin !== null) {
-    if (typeof entry.rateLimitPerMin !== 'number' || !Number.isSafeInteger(entry.rateLimitPerMin) || entry.rateLimitPerMin < 1 || entry.rateLimitPerMin > 10000) {
-      throw failure(401, 'Invalid agent token')
-    }
-    scope.rateLimitPerMin = entry.rateLimitPerMin
-  }
-  return Object.keys(scope).length ? { role: entry.role as string, scope } : { role: entry.role as string }
-}
+export { parseAgentTokenEntry, type ParsedAgentToken }
 export interface AuthenticatedMessengerActor { id: string; kind: 'human' | 'agent'; name?: string; tokenHash?: string; scope?: AgentTokenScope }
 export function isScopedExternal(who: { kind: string; scope?: AgentTokenScope }): boolean {
   return who.kind === 'agent' && Boolean(who.scope?.external || who.scope?.allowedChannels)
@@ -264,12 +248,22 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     app.all('/*', unavailable)
     return
   }
-  const streams = new Set<() => void>()
+  const pairingVault = opts.pairingContext?.vault ?? new PendingTokenVault(now)
+  opts.pairingContext?.setStore(store)
+  const streams = new Set<{ shutdown: () => void; actorKind: 'human' | 'agent'; actorId: string }>()
   const stopStreams = () => {
-    for (const closeStream of Array.from(streams)) {
-      try { closeStream() } catch {}
+    for (const entry of Array.from(streams)) {
+      try { entry.shutdown() } catch {}
     }
     streams.clear()
+  }
+  const closeAgentStreamsForRole = (roleId: string) => {
+    const target = roleId.toLowerCase()
+    for (const entry of Array.from(streams)) {
+      if (entry.actorKind === 'agent' && entry.actorId.toLowerCase() === target) {
+        try { entry.shutdown() } catch {}
+      }
+    }
   }
   app.server.on('messengerShutdown', stopStreams)
   const attachmentDir = path.join(path.dirname(dbPath), 'attachments')
@@ -369,7 +363,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     ;(req as any).teamCtx = teamCtx
     const reqTeamSlug = teamCtx?.teamSlug ?? null
     const params = req.params as any
-    if (params?.id && !routeUrl.includes('/avatars/') && !routeUrl.includes('/groups/')) {
+    if (params?.id && !routeUrl.includes('/avatars/') && !routeUrl.includes('/groups/') && !routeUrl.includes('/ext-invites') && !routeUrl.includes('/ext-agents')) {
       // store.message() hides out-of-scope and pre-minCreatedAt rows, so resolve the raw
       // channel here: out-of-scope channels report 403, missing or pre-cutoff ids fall
       // through to the route handler's 404.
@@ -406,7 +400,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     if (who.kind === 'agent' && who.scope) {
       // Scoped external agent: JSON-safe scope so the caller learns its own
       // channels, cutoff, rate limit, and mention aliases.
-      const roleEntry = messengerRoles().find((role) => role.id === who.id)
+      const roleEntry = store.effectiveRoles().find((role) => role.id === who.id)
       return {
         id: who.id,
         kind: who.kind,
@@ -429,7 +423,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const tsSlug = teamSlugOf(req)
     const trimmedPeerId = typeof body.peerId === 'string' ? body.peerId.trim() : ''
     const peerKind =
-      body.peerKind === 'agent' || (body.peerKind === undefined && messengerRoleIds().includes(trimmedPeerId))
+      body.peerKind === 'agent' || (body.peerKind === undefined && store.effectiveRoleIds().includes(trimmedPeerId))
         ? 'agent'
         : 'human'
     if (tsSlug && peerKind === 'human' && trimmedPeerId) {
@@ -622,7 +616,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
   // The roles @mentions and DMs reach, so the dashboard offers the same list the server wakes.
   app.get('/roles', async req => {
     const who = actor(req)
-    const roles = messengerRoles()
+    const roles = store.effectiveRoles()
     if (isScopedExternal(who)) {
       // Scoped external agents see only themselves: the internal roster is not leaked.
       const own = roles.find((role) => role.id === who.id)
@@ -922,7 +916,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
             targets.add(memberId)
           }
         }
-        for (const mentioned of extractMentions(result.body)) {
+        for (const mentioned of extractMentions(result.body, store.effectiveRoles())) {
           if (mentioned === authorLower) continue
           if (ch.visibility === 'private' || ch.kind === 'dm') {
             if (!memberIdsLower.has(mentioned)) continue
@@ -1231,7 +1225,7 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     }
     const roleId = String((req.params as any)?.roleId ?? '')
     if (!SAFE_AVATAR_ACTOR_RE.test(roleId)) throw failure(400, 'Invalid role id')
-    if (!messengerRoleIds().includes(roleId)) throw failure(404, 'Unknown agent role')
+    if (!store.effectiveRoleIds().includes(roleId)) throw failure(404, 'Unknown agent role')
     const who = actor(req)
     if (who.kind === 'agent' && who.id !== roleId) throw failure(403, 'Agent cannot modify another role avatar')
     return roleId
@@ -1298,6 +1292,27 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     const roleId = requireAgentAvatarTarget(req)
     return resetAvatar(roleId, 'agent', teamSlugOf(req))
   })
+  const isGlobalExternalAdmin = (who: AuthenticatedMessengerActor): boolean => {
+    if (who.kind !== 'human') return false
+    const rawAllowlist =
+      process.env.NAIA_MESSENGER_ADMIN_ACCOUNTS?.trim() ||
+      process.env.NAIA_ADMIN_ACCOUNTS?.trim() ||
+      ''
+    if (rawAllowlist) {
+      const allowed = new Set(
+        rawAllowlist
+          .split(',')
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean),
+      )
+      return allowed.has(who.id.toLowerCase())
+    }
+    if (store.hasConfiguredTeamAdmins()) {
+      return store.isTeamAdmin(who.id, null)
+    }
+    return true
+  }
+
   app.get('/stream', async (req,reply) => {
     const last = req.headers['last-event-id'] ?? (req.query as any)?.last_event_id
     if (last !== undefined && (typeof last !== 'string' || !/^\d+$/.test(last) || !Number.isSafeInteger(Number(last)))) throw failure(400,'Invalid event cursor')
@@ -1350,22 +1365,24 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     let poll: ReturnType<typeof setInterval> | undefined
     let keepalive: ReturnType<typeof setInterval> | undefined
     let recheck: ReturnType<typeof setInterval> | undefined
+    const streamEntry = { shutdown, actorKind: activeWho.kind, actorId: activeWho.id }
     const cleanup = () => {
       if (closed) return
       closed = true
       if (poll) { clearInterval(poll); poll = undefined }
       if (keepalive) { clearInterval(keepalive); keepalive = undefined }
       if (recheck) { clearInterval(recheck); recheck = undefined }
-      streams.delete(shutdown)
+      streams.delete(streamEntry)
       app.server.removeListener('close', shutdown)
     }
-    const shutdown = () => {
+    function shutdown() {
       cleanup()
       try {
         if (!reply.raw.writableEnded && !reply.raw.destroyed) reply.raw.end()
       } catch {}
     }
-    streams.add(shutdown)
+    streamEntry.shutdown = shutdown
+    streams.add(streamEntry)
     reply.raw.on('close', cleanup)
     reply.raw.on('error', (error) => {
       app.log.warn(error, 'Messenger SSE stream error')
@@ -1406,6 +1423,8 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
                 : typeof event.data?.message?.channel_id === 'string'
                   ? event.data.message.channel_id
                   : null
+          // Pairing & revocation metadata is strictly global-admin human-only.
+          if ((event.type === 'ext_invite_updated' || event.type === 'ext_agent_revoked') && !isGlobalExternalAdmin(activeWho)) continue
           const scoped = isScopedExternal(activeWho)
           // Scoped external agents only see channel-bound events they can access.
           if (scoped && !evChannelId) continue
@@ -1480,9 +1499,352 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
       }
     },opts.identityRecheckMs ?? 5000) : undefined
   })
+  // -------------------------------------------------------------------------
+  // External Agent WPS 2-Step Pairing & Registry (Admin-only Human Routes)
+  // -------------------------------------------------------------------------
+  const requireGlobalAdminHuman = (req: FastifyRequest): AuthenticatedMessengerActor => {
+    const who = actor(req)
+    if (who.kind !== 'human') {
+      throw failure(403, 'Human administrator required')
+    }
+    if (teamSlugOf(req)) {
+      throw failure(403, 'Global external agent management is not available in a team workspace')
+    }
+    if (!isGlobalExternalAdmin(who)) {
+      throw failure(403, 'Administrator account required')
+    }
+    return who
+  }
+
+  const requireTokensFilePath = (): string => {
+    const tokenPath = opts.tokensFile ?? process.env.NAIA_MESSENGER_AGENT_TOKENS_FILE
+    if (!tokenPath || !tokenPath.trim()) {
+      throw failure(503, 'Agent tokens file not configured')
+    }
+    return tokenPath.trim()
+  }
+
+  const checkRoleAndAliasCollisions = (
+    roleId: string,
+    label: string,
+    aliases: string[],
+    optsCheck: { checkOpenInvites?: boolean } = {},
+  ): { conflict: string; conflictingAliases?: string[] } | null => {
+    const lowerRoleId = roleId.toLowerCase()
+    const staticRoles = messengerRoles()
+    const activeExternal = store.listActiveExternalRoles()
+    const activeInvites = optsCheck.checkOpenInvites ? store.listOpenOrPendingExtInvites(now()) : []
+
+    if (staticRoles.some((r) => r.id.toLowerCase() === lowerRoleId)) {
+      return { conflict: `Role ID "${roleId}" collides with a static internal role` }
+    }
+    if (activeExternal.some((r) => r.roleId.toLowerCase() === lowerRoleId)) {
+      return { conflict: `Role ID "${roleId}" is already registered as an active external role` }
+    }
+    if (optsCheck.checkOpenInvites && activeInvites.some((inv) => inv.roleId.toLowerCase() === lowerRoleId)) {
+      return { conflict: `An open or pending pairing invite already exists for "${roleId}"` }
+    }
+
+    const claimed = new Set<string>()
+    for (const r of staticRoles) {
+      claimed.add(r.id.toLowerCase())
+      if (r.label) claimed.add(r.label.toLowerCase())
+      for (const a of r.aliases ?? []) claimed.add(a.toLowerCase())
+    }
+    for (const r of activeExternal) {
+      claimed.add(r.roleId.toLowerCase())
+      if (r.label) claimed.add(r.label.toLowerCase())
+      for (const a of r.aliases) claimed.add(a.toLowerCase())
+    }
+    for (const inv of activeInvites) {
+      claimed.add(inv.roleId.toLowerCase())
+      if (inv.label) claimed.add(inv.label.toLowerCase())
+      for (const a of inv.aliases) claimed.add(a.toLowerCase())
+    }
+
+    if (claimed.has(lowerRoleId)) {
+      return { conflict: `Role ID "${roleId}" collides with an existing role label or alias` }
+    }
+    if (claimed.has(label.toLowerCase())) {
+      return { conflict: `Display label "${label}" collides with an existing role` }
+    }
+    const conflictingAliases = aliases.filter((a) => claimed.has(a.toLowerCase()))
+    if (conflictingAliases.length > 0) {
+      return {
+        conflict: `Aliases collide with existing roles: ${conflictingAliases.join(', ')}`,
+        conflictingAliases,
+      }
+    }
+    return null
+  }
+
+  app.post('/ext-invites', async (req, reply) => {
+    const who = requireGlobalAdminHuman(req)
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? (req.body as Record<string, unknown>) : null
+    if (!body) throw failure(400, 'Invalid request body')
+
+    const preset = body.preset
+    if (!isValidPreset(preset)) throw failure(400, 'Invalid preset')
+
+    const rawLabel = typeof body.label === 'string' ? body.label.trim() : ''
+    if (!rawLabel || rawLabel.length > 40 || /[\x00-\x1f\x7f]/.test(rawLabel)) {
+      throw failure(400, 'Label must be 1..40 printable characters')
+    }
+
+    const roleId = typeof body.roleId === 'string' ? body.roleId.trim() : ''
+    if (!ROLE_ID_RE.test(roleId)) {
+      throw failure(400, 'Invalid roleId (lowercase letter first, then a-z, 0-9, _, -)')
+    }
+
+    const rawAliases = body.aliases === undefined ? [] : body.aliases
+    if (!Array.isArray(rawAliases) || rawAliases.length > 10) {
+      throw failure(400, 'aliases must be an array of at most 10 strings')
+    }
+    const seenAliases = new Set<string>()
+    const aliases: string[] = []
+    for (const item of rawAliases) {
+      if (typeof item !== 'string') throw failure(400, 'Invalid alias')
+      const cleaned = cleanRoleAlias(item, roleId, rawLabel, seenAliases)
+      if (cleaned) aliases.push(cleaned)
+    }
+
+    const rawChannels = body.allowedChannels
+    if (!Array.isArray(rawChannels) || rawChannels.length === 0 || rawChannels.length > 50) {
+      throw failure(400, 'allowedChannels must be a non-empty array (max 50)')
+    }
+    const allowedChannels: string[] = []
+    const seenChannels = new Set<string>()
+    for (const ch of rawChannels) {
+      if (typeof ch !== 'string' || !ch.trim()) throw failure(400, 'Invalid channel id')
+      const cid = ch.trim()
+      if (seenChannels.has(cid)) continue
+      if (!store.channelExistsGlobal(cid) || !store.canAccess(cid, who, null)) {
+        throw failure(400, `Channel "${cid}" does not exist or is not accessible`)
+      }
+      seenChannels.add(cid)
+      allowedChannels.push(cid)
+    }
+
+    const rateLimitRaw = body.rateLimitPerMin === undefined ? 60 : Number(body.rateLimitPerMin)
+    if (!Number.isSafeInteger(rateLimitRaw) || rateLimitRaw < 1 || rateLimitRaw > 10000) {
+      throw failure(400, 'rateLimitPerMin must be an integer between 1 and 10000')
+    }
+
+    const ttlRaw = body.ttlSeconds === undefined ? 300 : Number(body.ttlSeconds)
+    if (!Number.isSafeInteger(ttlRaw) || ttlRaw < 60 || ttlRaw > 900) {
+      throw failure(400, 'ttlSeconds must be an integer between 60 and 900')
+    }
+
+    const transport = body.transport === undefined ? 'https' : body.transport
+    if (!isValidTransport(transport)) throw failure(400, 'transport must be "https" or "tailnet"')
+
+    const baseUrlCheck = validatePairingBaseUrl(transport, process.env)
+    if (!baseUrlCheck.ok) {
+      throw failure(400, baseUrlCheck.error)
+    }
+
+    if (store.countActiveExtInvites(now()) >= MAX_CONCURRENT_ACTIVE_INVITES) {
+      throw failure(429, `Too many active pairing invites (max ${MAX_CONCURRENT_ACTIVE_INVITES})`)
+    }
+
+    const collision = checkRoleAndAliasCollisions(roleId, rawLabel, aliases, { checkOpenInvites: true })
+    if (collision) {
+      return reply.code(409).send({
+        error: collision.conflict,
+        ...(collision.conflictingAliases ? { conflictingAliases: collision.conflictingAliases } : {}),
+      })
+    }
+
+    const inviteSecret = crypto.randomBytes(32).toString('base64url')
+    const inviteSecretHash = sha256Hex(inviteSecret)
+    const createdAt = now()
+    const expiresAt = createdAt + ttlRaw * 1000
+
+    const invite = store.createExtInvite({
+      inviteSecretHash,
+      preset,
+      roleId,
+      label: rawLabel,
+      aliases,
+      allowedChannels,
+      rateLimitPerMin: rateLimitRaw,
+      transport,
+      createdBy: who.id,
+      createdAt,
+      expiresAt,
+    })
+
+    const pubInvite = toPublicInvite(invite)
+    publish('ext_invite_updated', { invite: pubInvite })
+
+    const baseUrl = baseUrlCheck.baseUrl
+    const pairUrl = `${baseUrl}/api/ext/pair/${inviteSecret}`
+    const copyPrompt = `이거 읽고 연결해줘: ${pairUrl}`
+
+    return reply
+      .code(201)
+      .header('Cache-Control', 'no-store')
+      .send({
+        invite: pubInvite,
+        pairUrl,
+        copyPrompt,
+      })
+  })
+
+  app.get('/ext-invites', async (req, reply) => {
+    requireGlobalAdminHuman(req)
+    const invites = store.listExtInvites(now()).map(toPublicInvite)
+    return reply.header('Cache-Control', 'no-store').send({ invites })
+  })
+
+  app.post('/ext-invites/:id/approve', async (req, reply) => {
+    const who = requireGlobalAdminHuman(req)
+    const inviteId = String((req.params as any)?.id ?? '').trim()
+    if (!inviteId) throw failure(400, 'Invalid invite id')
+
+    const nowMs = now()
+    store.sweepExpiredExtInvites(nowMs)
+    const current = store.getExtInviteById(inviteId)
+    if (!current) throw failure(404, 'Pairing invite not found')
+    if (current.status !== 'pending') {
+      throw failure(409, `Invite cannot be approved in status "${current.status}"`)
+    }
+
+    const collision = checkRoleAndAliasCollisions(current.roleId, current.label, current.aliases)
+    if (collision) {
+      return reply.code(409).send({
+        error: collision.conflict,
+        ...(collision.conflictingAliases ? { conflictingAliases: collision.conflictingAliases } : {}),
+      })
+    }
+
+    const tokensFile = requireTokensFilePath()
+    const token = crypto.randomBytes(32).toString('base64url')
+    const tokenHash = sha256Hex(token)
+    const minCreatedAt = nowMs
+    const tokenExpiresAt = nowMs + TOKEN_VAULT_TTL_MS
+
+    await addScopedAgentToken(tokensFile, tokenHash, {
+      role: current.roleId,
+      external: true,
+      allowedChannels: current.allowedChannels,
+      minCreatedAt,
+      rateLimitPerMin: current.rateLimitPerMin,
+    })
+
+    let committed: ReturnType<typeof store.approveExtInvite>
+    try {
+      committed = store.approveExtInvite({
+        id: inviteId,
+        tokenHash,
+        minCreatedAt,
+        approvedBy: who.id,
+        approvedAt: nowMs,
+        tokenExpiresAt,
+      })
+    } catch (error) {
+      await revokeAgentTokenByHashOrPrefix(tokensFile, tokenHash).catch(() => {})
+      throw error
+    }
+
+    if (!committed) {
+      await revokeAgentTokenByHashOrPrefix(tokensFile, tokenHash).catch(() => {})
+      throw failure(409, 'Invite state changed concurrently')
+    }
+
+    pairingVault.store(inviteId, current.roleId, token, TOKEN_VAULT_TTL_MS)
+
+    const pubInvite = toPublicInvite(committed.invite)
+    const pubRole = toPublicExternalAgent(committed.role)
+    publish('ext_invite_updated', { invite: pubInvite })
+    publish('roles_updated', { roleId: committed.role.roleId, action: 'approved' })
+
+    return reply.header('Cache-Control', 'no-store').send({
+      invite: pubInvite,
+      role: pubRole,
+      tokenExpiresAt,
+    })
+  })
+
+  app.post('/ext-invites/:id/reject', async (req, reply) => {
+    const who = requireGlobalAdminHuman(req)
+    const inviteId = String((req.params as any)?.id ?? '').trim()
+    if (!inviteId) throw failure(400, 'Invalid invite id')
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? (req.body as Record<string, unknown>) : {}
+    const reason = sanitizeHeaderText(body.reason, 200)
+
+    const nowMs = now()
+    store.sweepExpiredExtInvites(nowMs)
+    const updated = store.rejectExtInvite(inviteId, who.id, reason, nowMs)
+    if (!updated) {
+      const existing = store.getExtInviteById(inviteId)
+      if (!existing) throw failure(404, 'Pairing invite not found')
+      throw failure(409, `Invite cannot be rejected in status "${existing.status}"`)
+    }
+    const pubInvite = toPublicInvite(updated)
+    publish('ext_invite_updated', { invite: pubInvite })
+    return reply.header('Cache-Control', 'no-store').send({ invite: pubInvite })
+  })
+
+  app.delete('/ext-invites/:id', async (req, reply) => {
+    requireGlobalAdminHuman(req)
+    const inviteId = String((req.params as any)?.id ?? '').trim()
+    if (!inviteId) throw failure(400, 'Invalid invite id')
+
+    store.sweepExpiredExtInvites(now())
+    const updated = store.cancelExtInvite(inviteId)
+    if (!updated) {
+      const existing = store.getExtInviteById(inviteId)
+      if (!existing) throw failure(404, 'Pairing invite not found')
+      throw failure(409, `Only open invites can be cancelled (current status: "${existing.status}")`)
+    }
+    const pubInvite = toPublicInvite(updated)
+    publish('ext_invite_updated', { invite: pubInvite })
+    return reply.header('Cache-Control', 'no-store').send({ invite: pubInvite })
+  })
+
+  app.get('/ext-agents', async (req, reply) => {
+    requireGlobalAdminHuman(req)
+    const agents = store.listActiveExternalRoles().map(toPublicExternalAgent)
+    return reply.header('Cache-Control', 'no-store').send({ agents })
+  })
+
+  app.delete('/ext-agents/:roleId', async (req, reply) => {
+    const who = requireGlobalAdminHuman(req)
+    const roleId = String((req.params as any)?.roleId ?? '').trim()
+    if (!ROLE_ID_RE.test(roleId)) throw failure(400, 'Invalid roleId')
+    if (messengerRoles().some((r) => r.id.toLowerCase() === roleId.toLowerCase())) {
+      throw failure(403, 'Static internal roles cannot be revoked via external agent endpoint')
+    }
+
+    const existing = store.getExternalRole(roleId)
+    if (!existing || existing.revokedAt !== null) {
+      throw failure(404, 'Active external agent not found')
+    }
+
+    const tokensFile = requireTokensFilePath()
+    const removedTokens = await revokeAgentTokensByRole(tokensFile, existing.roleId)
+    const revoked = store.revokeExternalRole(existing.roleId, who.id, now())
+    const revokedInvites = store.revokeApprovedExtInvitesForRole(existing.roleId)
+    pairingVault.deleteByRoleId(existing.roleId)
+    closeAgentStreamsForRole(existing.roleId)
+
+    for (const inv of revokedInvites) {
+      publish('ext_invite_updated', { invite: toPublicInvite(inv) })
+    }
+    publish('roles_updated', { roleId: existing.roleId, action: 'revoked' })
+    publish('ext_agent_revoked', { roleId: existing.roleId, revokedBy: who.id, revokedAt: revoked?.revokedAt ?? now() })
+
+    return reply.header('Cache-Control', 'no-store').send({
+      revoked: true,
+      roleId: existing.roleId,
+      removedTokens,
+    })
+  })
+
   const timer = setInterval(()=> {try {watch.tick()} catch(error) {app.log.error(error,'Messenger watch failed')}},15000)
   timer.unref()
   const orphanTimer = setInterval(()=> {try {removeOrphanUploads()} catch(error) {app.log.error(error,'Messenger orphan cleanup failed')}},3600_000)
   orphanTimer.unref()
-  app.addHook('onClose',async ()=>{stopStreams();app.server.removeListener('messengerShutdown',stopStreams);clearInterval(timer);clearInterval(orphanTimer);store.close()})
+  app.addHook('onClose',async ()=>{stopStreams();app.server.removeListener('messengerShutdown',stopStreams);clearInterval(timer);clearInterval(orphanTimer);pairingVault.clearAll();opts.pairingContext?.setStore(null);store.close()})
 }

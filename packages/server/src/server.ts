@@ -11,6 +11,7 @@ import { portalPublishRoutes } from "./routes/portal-publish.js"
 import type { PublishFault } from "./publish-store.js"
 import { loadInstanceConfig } from "./instance-config.js"
 import { portalMessengerRoutes, messengerEnabled, type MessengerOptions } from "./routes/portal-messenger.js"
+import { createPairingContext, extPairingRoutes, type MutablePairingContext } from "./messenger-pairing.js"
 import { portalTeamsRoutes } from "./routes/portal-teams.js"
 import {
   validateHost,
@@ -42,7 +43,26 @@ export function getExpectedPort(app: FastifyInstance, configPort: number): numbe
 }
 
 export async function createServer(config: ServerConfig) {
-  const app = Fastify({ logger: true })
+  const app = Fastify({
+    logger: {
+      redact: {
+        paths: ["req.headers['x-pairing-claim-secret']", "req.headers['x-ax-agent-token']"],
+        censor: "[REDACTED]",
+      },
+      serializers: {
+        req(request) {
+          const rawUrl = typeof request.url === "string" ? request.url : ""
+          const safeUrl = rawUrl.replace(/(\/api\/ext\/pair\/)[^/?#]+/i, "$1[REDACTED]")
+          return {
+            method: request.method,
+            url: safeUrl,
+            host: request.headers?.host,
+            remoteAddress: request.ip,
+          }
+        },
+      },
+    },
+  })
 
   // End long-lived SSE responses before Fastify waits for HTTP connections.
   const close = app.close.bind(app)
@@ -143,7 +163,25 @@ export async function createServer(config: ServerConfig) {
   })
   app.register(portalTeamsRoutes, { prefix: "/api/portal/teams", dbPath: resolvedMessengerDbPath, adkRoot: config.root, messengerStatus })
 
-  if (messengerStatus.enabled) app.register(portalMessengerRoutes, { prefix: "/api/portal/messenger", ...config.messenger, adkRoot: config.root, dbPath: resolvedMessengerDbPath, status: messengerStatus })
+  if (messengerStatus.enabled) {
+    const pairingContext = createPairingContext({
+      now: config.messenger?.now,
+      perIpLimitPerMin: config.messenger?.pairingPerIpLimitPerMin,
+      perSecretLimitPerMin: config.messenger?.pairingPerSecretLimitPerMin,
+    }) as MutablePairingContext
+    app.register(portalMessengerRoutes, {
+      prefix: "/api/portal/messenger",
+      ...config.messenger,
+      adkRoot: config.root,
+      dbPath: resolvedMessengerDbPath,
+      status: messengerStatus,
+      pairingContext,
+    })
+    app.register(extPairingRoutes, {
+      prefix: "/api/ext/pair",
+      context: pairingContext,
+    })
+  }
 
   app.get("/api/health", async () => ({
     ok: true,

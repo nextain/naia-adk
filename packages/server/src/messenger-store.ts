@@ -2,7 +2,66 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, constants, fchmodSync, mkdirSync, openSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { messengerRoleIds, messengerRoles, type MessengerRole } from './messenger-roles.js'
+import { mergeExternalRoles, messengerRoleIds, messengerRoles, type MessengerRole } from './messenger-roles.js'
+
+export type ExternalAgentPreset = 'muse' | 'dots' | 'buzz' | 'claude-duet' | 'custom';
+export type ExternalAgentTransport = 'https' | 'tailnet';
+export type ExternalInviteStatus =
+  | 'open'
+  | 'pending'
+  | 'approved'
+  | 'redeemed'
+  | 'rejected'
+  | 'expired'
+  | 'expired_token'
+  | 'revoked';
+
+export interface ExternalRoleRecord {
+  roleId: string;
+  label: string;
+  aliases: string[];
+  preset: ExternalAgentPreset;
+  allowedChannels: string[];
+  minCreatedAt: number;
+  rateLimitPerMin: number;
+  transport: ExternalAgentTransport;
+  tokenHash: string;
+  approvedBy: string;
+  approvedAt: number;
+  lastClaimIp: string | null;
+  revokedAt: number | null;
+  revokedBy: string | null;
+}
+
+export interface ExternalInviteRecord {
+  id: string;
+  inviteSecretHash: string;
+  claimSecretHash: string | null;
+  status: ExternalInviteStatus;
+  preset: ExternalAgentPreset;
+  roleId: string;
+  label: string;
+  aliases: string[];
+  allowedChannels: string[];
+  rateLimitPerMin: number;
+  transport: ExternalAgentTransport;
+  createdBy: string;
+  createdAt: number;
+  expiresAt: number;
+  claimedAt: number | null;
+  claimedName: string | null;
+  claimClientVersion: string | null;
+  claimIp: string | null;
+  claimUserAgent: string | null;
+  claimReferer: string | null;
+  approvedBy: string | null;
+  approvedAt: number | null;
+  rejectedBy: string | null;
+  rejectedAt: number | null;
+  rejectReason: string | null;
+  tokenExpiresAt: number | null;
+  redeemedAt: number | null;
+}
 
 export interface AgentTokenScope {
   allowedChannels?: ReadonlySet<string> | null;
@@ -403,7 +462,55 @@ export class MessengerStore {
       CREATE INDEX IF NOT EXISTS messenger_push_subscriptions_endpoint ON push_subscriptions(endpoint);
       CREATE TABLE IF NOT EXISTS messenger_avatars(actor_id TEXT NOT NULL,actor_kind TEXT NOT NULL CHECK(actor_kind IN ('human','agent')),image_path TEXT,mime TEXT,emoji TEXT,updated_at INTEGER NOT NULL,PRIMARY KEY(actor_id,actor_kind));
       CREATE TABLE IF NOT EXISTS messenger_groups(id TEXT PRIMARY KEY,handle TEXT NOT NULL,name TEXT NOT NULL,created_by TEXT NOT NULL,created_at INTEGER NOT NULL,has_docs_box INTEGER NOT NULL DEFAULT 0,visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open','restricted')),master_agent_id TEXT DEFAULT NULL,team_slug TEXT DEFAULT NULL);
-      CREATE TABLE IF NOT EXISTS messenger_group_members(group_id TEXT NOT NULL REFERENCES messenger_groups(id) ON DELETE CASCADE,member_id TEXT NOT NULL,member_kind TEXT NOT NULL CHECK(member_kind IN ('human','agent')),PRIMARY KEY(group_id,member_id,member_kind));`);
+      CREATE TABLE IF NOT EXISTS messenger_group_members(group_id TEXT NOT NULL REFERENCES messenger_groups(id) ON DELETE CASCADE,member_id TEXT NOT NULL,member_kind TEXT NOT NULL CHECK(member_kind IN ('human','agent')),PRIMARY KEY(group_id,member_id,member_kind));
+      CREATE TABLE IF NOT EXISTS messenger_external_roles(
+        role_id TEXT PRIMARY KEY,
+        label TEXT NOT NULL,
+        aliases_json TEXT NOT NULL DEFAULT '[]',
+        preset TEXT NOT NULL DEFAULT 'custom' CHECK(preset IN ('muse','dots','buzz','claude-duet','custom')),
+        allowed_channels_json TEXT NOT NULL DEFAULT '[]',
+        min_created_at INTEGER NOT NULL,
+        rate_limit_per_min INTEGER NOT NULL DEFAULT 60,
+        transport TEXT NOT NULL DEFAULT 'https' CHECK(transport IN ('https','tailnet')),
+        token_hash TEXT NOT NULL,
+        approved_by TEXT NOT NULL,
+        approved_at INTEGER NOT NULL,
+        last_claim_ip TEXT,
+        revoked_at INTEGER DEFAULT NULL,
+        revoked_by TEXT DEFAULT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_messenger_ext_roles_active ON messenger_external_roles(revoked_at);
+      CREATE TABLE IF NOT EXISTS messenger_ext_invites(
+        id TEXT PRIMARY KEY,
+        invite_secret_hash TEXT NOT NULL UNIQUE,
+        claim_secret_hash TEXT DEFAULT NULL,
+        status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','pending','approved','redeemed','rejected','expired','expired_token','revoked')),
+        preset TEXT NOT NULL CHECK(preset IN ('muse','dots','buzz','claude-duet','custom')),
+        role_id TEXT NOT NULL,
+        label TEXT NOT NULL,
+        aliases_json TEXT NOT NULL DEFAULT '[]',
+        allowed_channels_json TEXT NOT NULL,
+        rate_limit_per_min INTEGER NOT NULL DEFAULT 60,
+        transport TEXT NOT NULL CHECK(transport IN ('https','tailnet')),
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        claimed_at INTEGER DEFAULT NULL,
+        claimed_name TEXT DEFAULT NULL,
+        claim_client_version TEXT DEFAULT NULL,
+        claim_ip TEXT DEFAULT NULL,
+        claim_user_agent TEXT DEFAULT NULL,
+        claim_referer TEXT DEFAULT NULL,
+        approved_by TEXT DEFAULT NULL,
+        approved_at INTEGER DEFAULT NULL,
+        rejected_by TEXT DEFAULT NULL,
+        rejected_at INTEGER DEFAULT NULL,
+        reject_reason TEXT DEFAULT NULL,
+        token_expires_at INTEGER DEFAULT NULL,
+        redeemed_at INTEGER DEFAULT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_messenger_ext_invites_status ON messenger_ext_invites(status, expires_at);
+      CREATE INDEX IF NOT EXISTS idx_messenger_ext_invites_role ON messenger_ext_invites(role_id, status);`);
     this.migrateMemberKind();
     this.migrateKindColumn('reactions','author_kind',`CREATE TABLE reactions(message_id TEXT NOT NULL REFERENCES messages(id),author_id TEXT NOT NULL,author_kind TEXT NOT NULL CHECK(author_kind IN ('human','agent')),emoji TEXT NOT NULL,PRIMARY KEY(message_id,author_id,author_kind,emoji))`,'message_id,author_id,emoji');
     this.migrateKindColumn('read_cursors','reader_kind',`CREATE TABLE read_cursors(channel_id TEXT NOT NULL REFERENCES channels(id),reader_id TEXT NOT NULL,reader_kind TEXT NOT NULL CHECK(reader_kind IN ('human','agent')),last_message_id TEXT NOT NULL REFERENCES messages(id),updated_at INTEGER NOT NULL,PRIMARY KEY(channel_id,reader_id,reader_kind))`,'channel_id,reader_id,last_message_id,updated_at');
@@ -818,7 +925,7 @@ export class MessengerStore {
     if (typeof v !== 'string') fail('Invalid owner_agent_id', 400);
     const trimmed = v.trim();
     if (!trimmed) return null;
-    if (!messengerRoleIds().includes(trimmed)) fail('Invalid owner_agent_id', 400);
+    if (!this.effectiveRoleIds().includes(trimmed)) fail('Invalid owner_agent_id', 400);
     return trimmed;
   }
   private validateChannelCategory(v: unknown): string | null {
@@ -1010,7 +1117,7 @@ export class MessengerStore {
     if (typeof peerId !== 'string') fail('Invalid peerId', 400);
     const trimmedPeer = peerId.trim();
     if (!trimmedPeer || !SAFE_BRIDGE_ID_RE.test(trimmedPeer)) fail('Invalid peerId', 400);
-    const resolvedPeerKind: 'human' | 'agent' = peerKind ?? (messengerRoleIds().includes(trimmedPeer) ? 'agent' : 'human');
+    const resolvedPeerKind: 'human' | 'agent' = peerKind ?? (this.effectiveRoleIds().includes(trimmedPeer) ? 'agent' : 'human');
     if (resolvedPeerKind !== 'human' && resolvedPeerKind !== 'agent') fail('Invalid peerKind', 400);
     if (trimmedPeer === actor.id && resolvedPeerKind === actor.kind) fail('Cannot open DM with yourself', 400);
 
@@ -1341,7 +1448,7 @@ export class MessengerStore {
     }
     const authorId = typeof opts.authorId === 'string' && opts.authorId.trim() ? opts.authorId.trim() : undefined;
     const rawMentions = typeof opts.mentions === 'string' && opts.mentions.trim() ? opts.mentions.trim() : undefined;
-    const mentionId = rawMentions ? normalizeMentionId(rawMentions) : undefined;
+    const mentionId = rawMentions ? normalizeMentionId(rawMentions, this.effectiveRoles()) : undefined;
     if (rawMentions && !mentionId) {
       fail('Invalid mentions', 400);
     }
@@ -1463,7 +1570,7 @@ export class MessengerStore {
         }
         throw err;
       }
-      const mentions = extractMentions(body);
+      const mentions = extractMentions(body, this.effectiveRoles());
       if (mentions.length > 0) {
         const insertMention = this.db.prepare('INSERT OR IGNORE INTO message_mentions(message_id,channel_id,mentioned_id) VALUES (?,?,?)');
         for (const mentionedId of mentions) {
@@ -1808,7 +1915,7 @@ export class MessengerStore {
       const ts = this.now();
       this.db.prepare('UPDATE messages SET body=?, edited_at=? WHERE id=?').run(body, ts, messageId);
       this.db.prepare('DELETE FROM message_mentions WHERE message_id=?').run(messageId);
-      const mentions = extractMentions(body);
+      const mentions = extractMentions(body, this.effectiveRoles());
       if (mentions.length > 0) {
         const insertMention = this.db.prepare('INSERT OR IGNORE INTO message_mentions(message_id,channel_id,mentioned_id) VALUES (?,?,?)');
         for (const mentionedId of mentions) {
@@ -2275,6 +2382,30 @@ export class MessengerStore {
       return false;
     }
   }
+  hasConfiguredTeamAdmins(): boolean {
+    try {
+      const tbl = this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='team_members'").get();
+      if (!tbl) return false;
+      const hasTenants = this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='team_tenants'").get();
+      if (hasTenants) {
+        const primary = this.db
+          .prepare('SELECT slug FROM team_tenants ORDER BY created_at ASC, slug ASC LIMIT 1')
+          .get() as { slug?: unknown } | undefined;
+        if (typeof primary?.slug === 'string' && primary.slug) {
+          const row = this.db
+            .prepare("SELECT 1 AS ok FROM team_members WHERE team_slug=? AND role IN ('owner','admin') AND status='active' LIMIT 1")
+            .get(primary.slug);
+          return Boolean(row);
+        }
+      }
+      const row = this.db
+        .prepare("SELECT 1 AS ok FROM team_members WHERE role IN ('owner','admin') AND status='active' LIMIT 1")
+        .get();
+      return Boolean(row);
+    } catch {
+      return false;
+    }
+  }
   private getGroupAuthMeta(groupId: string, teamSlug?: string | null): { created_by: string; visibility: string; has_docs_box: boolean } | null {
     const row = (teamSlug
       ? this.db.prepare('SELECT created_by, visibility, has_docs_box FROM messenger_groups WHERE id=? AND team_slug=?').get(groupId, teamSlug)
@@ -2562,5 +2693,446 @@ export class MessengerStore {
       .all(channelId, rootId, rootId, rootId, minTs, minTs, clampedLimit);
     const messages = replyRows.map((row) => this.message(String(row.id), actor)!).filter(Boolean);
     return { root, messages };
+  }
+
+  // -------------------------------------------------------------------------
+  // Dynamic External Role Registry & WPS Pairing Invites
+  // -------------------------------------------------------------------------
+
+  private parseJsonStringArray(raw: unknown): string[] {
+    if (typeof raw !== 'string' || !raw.trim()) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private mapExternalRoleRow(row: any): ExternalRoleRecord {
+    return {
+      roleId: String(row.role_id),
+      label: String(row.label),
+      aliases: this.parseJsonStringArray(row.aliases_json),
+      preset: String(row.preset) as ExternalAgentPreset,
+      allowedChannels: this.parseJsonStringArray(row.allowed_channels_json),
+      minCreatedAt: Number(row.min_created_at),
+      rateLimitPerMin: Number(row.rate_limit_per_min),
+      transport: String(row.transport) as ExternalAgentTransport,
+      tokenHash: String(row.token_hash),
+      approvedBy: String(row.approved_by),
+      approvedAt: Number(row.approved_at),
+      lastClaimIp: row.last_claim_ip === null || row.last_claim_ip === undefined ? null : String(row.last_claim_ip),
+      revokedAt: row.revoked_at === null || row.revoked_at === undefined ? null : Number(row.revoked_at),
+      revokedBy: row.revoked_by === null || row.revoked_by === undefined ? null : String(row.revoked_by),
+    };
+  }
+
+  private mapExternalInviteRow(row: any): ExternalInviteRecord {
+    return {
+      id: String(row.id),
+      inviteSecretHash: String(row.invite_secret_hash),
+      claimSecretHash: row.claim_secret_hash === null || row.claim_secret_hash === undefined ? null : String(row.claim_secret_hash),
+      status: String(row.status) as ExternalInviteStatus,
+      preset: String(row.preset) as ExternalAgentPreset,
+      roleId: String(row.role_id),
+      label: String(row.label),
+      aliases: this.parseJsonStringArray(row.aliases_json),
+      allowedChannels: this.parseJsonStringArray(row.allowed_channels_json),
+      rateLimitPerMin: Number(row.rate_limit_per_min),
+      transport: String(row.transport) as ExternalAgentTransport,
+      createdBy: String(row.created_by),
+      createdAt: Number(row.created_at),
+      expiresAt: Number(row.expires_at),
+      claimedAt: row.claimed_at === null || row.claimed_at === undefined ? null : Number(row.claimed_at),
+      claimedName: row.claimed_name === null || row.claimed_name === undefined ? null : String(row.claimed_name),
+      claimClientVersion: row.claim_client_version === null || row.claim_client_version === undefined ? null : String(row.claim_client_version),
+      claimIp: row.claim_ip === null || row.claim_ip === undefined ? null : String(row.claim_ip),
+      claimUserAgent: row.claim_user_agent === null || row.claim_user_agent === undefined ? null : String(row.claim_user_agent),
+      claimReferer: row.claim_referer === null || row.claim_referer === undefined ? null : String(row.claim_referer),
+      approvedBy: row.approved_by === null || row.approved_by === undefined ? null : String(row.approved_by),
+      approvedAt: row.approved_at === null || row.approved_at === undefined ? null : Number(row.approved_at),
+      rejectedBy: row.rejected_by === null || row.rejected_by === undefined ? null : String(row.rejected_by),
+      rejectedAt: row.rejected_at === null || row.rejected_at === undefined ? null : Number(row.rejected_at),
+      rejectReason: row.reject_reason === null || row.reject_reason === undefined ? null : String(row.reject_reason),
+      tokenExpiresAt: row.token_expires_at === null || row.token_expires_at === undefined ? null : Number(row.token_expires_at),
+      redeemedAt: row.redeemed_at === null || row.redeemed_at === undefined ? null : Number(row.redeemed_at),
+    };
+  }
+
+  listActiveExternalRoles(): ExternalRoleRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM messenger_external_roles WHERE revoked_at IS NULL ORDER BY approved_at ASC, role_id ASC')
+      .all();
+    return rows.map((row) => this.mapExternalRoleRow(row));
+  }
+
+  getExternalRole(roleId: string): ExternalRoleRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM messenger_external_roles WHERE LOWER(role_id) = LOWER(?)')
+      .get(roleId);
+    return row ? this.mapExternalRoleRow(row) : null;
+  }
+
+  effectiveRoles(env: NodeJS.ProcessEnv = process.env): MessengerRole[] {
+    const staticRoles = messengerRoles(env);
+    const activeExternal = this.listActiveExternalRoles().map((r): MessengerRole => ({
+      id: r.roleId,
+      label: r.label,
+      ...(r.aliases.length ? { aliases: r.aliases } : {}),
+      external: true,
+    }));
+    return mergeExternalRoles(staticRoles, activeExternal);
+  }
+
+  listRoles(env: NodeJS.ProcessEnv = process.env): MessengerRole[] {
+    return this.effectiveRoles(env);
+  }
+
+  effectiveRoleIds(env: NodeJS.ProcessEnv = process.env): string[] {
+    return this.effectiveRoles(env).map((r) => r.id);
+  }
+
+  resolveRole(idOrAlias: string, env: NodeJS.ProcessEnv = process.env): MessengerRole | null {
+    const cleaned = String(idOrAlias ?? '').trim().replace(/^@+/, '').trim().toLowerCase();
+    if (!cleaned) return null;
+    const roles = this.effectiveRoles(env);
+    for (const role of roles) {
+      if (role.id.toLowerCase() === cleaned) return role;
+    }
+    for (const role of roles) {
+      if (role.label && role.label.toLowerCase() === cleaned) return role;
+      for (const alias of role.aliases ?? []) {
+        if (alias.toLowerCase() === cleaned) return role;
+      }
+    }
+    return null;
+  }
+
+  channelExistsGlobal(channelId: string): boolean {
+    const row = this.db
+      .prepare("SELECT 1 FROM channels WHERE id = ? AND kind = 'channel' AND deleted_at IS NULL AND team_slug IS NULL")
+      .get(channelId);
+    return Boolean(row);
+  }
+
+  sweepExpiredExtInvites(nowMs = this.now()): number {
+    const res1 = this.db
+      .prepare("UPDATE messenger_ext_invites SET status = 'expired' WHERE status = 'open' AND expires_at <= ?")
+      .run(nowMs);
+    // Pending invites expire at max(expires_at, claimed_at + 5 min), capped at created_at + 20 min
+    const pendingRows = this.db
+      .prepare("SELECT id, created_at, expires_at, claimed_at FROM messenger_ext_invites WHERE status = 'pending'")
+      .all() as any[];
+    let swept = Number(res1.changes ?? 0);
+    for (const row of pendingRows) {
+      const createdAt = Number(row.created_at);
+      const expiresAt = Number(row.expires_at);
+      const claimedAt = Number(row.claimed_at ?? createdAt);
+      const approvalDeadline = Math.min(createdAt + 20 * 60_000, Math.max(expiresAt, claimedAt + 5 * 60_000));
+      if (nowMs >= approvalDeadline) {
+        const res = this.db
+          .prepare("UPDATE messenger_ext_invites SET status = 'expired' WHERE id = ? AND status = 'pending'")
+          .run(String(row.id));
+        swept += Number(res.changes ?? 0);
+      }
+    }
+    const res3 = this.db
+      .prepare("UPDATE messenger_ext_invites SET status = 'expired_token' WHERE status = 'approved' AND token_expires_at IS NOT NULL AND token_expires_at <= ?")
+      .run(nowMs);
+    swept += Number(res3.changes ?? 0);
+    return swept;
+  }
+
+  countActiveExtInvites(nowMs = this.now()): number {
+    this.sweepExpiredExtInvites(nowMs);
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM messenger_ext_invites WHERE status IN ('open', 'pending')")
+      .get() as any;
+    return Number(row?.cnt ?? 0);
+  }
+
+  hasActiveExtInviteForRole(roleId: string, nowMs = this.now()): boolean {
+    this.sweepExpiredExtInvites(nowMs);
+    const row = this.db
+      .prepare("SELECT 1 FROM messenger_ext_invites WHERE LOWER(role_id) = LOWER(?) AND status IN ('open', 'pending') LIMIT 1")
+      .get(roleId);
+    return Boolean(row);
+  }
+
+  listOpenOrPendingExtInvites(nowMs = this.now()): ExternalInviteRecord[] {
+    this.sweepExpiredExtInvites(nowMs);
+    const rows = this.db
+      .prepare("SELECT * FROM messenger_ext_invites WHERE status IN ('open', 'pending')")
+      .all();
+    return rows.map((row) => this.mapExternalInviteRow(row));
+  }
+
+  createExtInvite(input: {
+    inviteSecretHash: string;
+    preset: ExternalAgentPreset;
+    roleId: string;
+    label: string;
+    aliases: string[];
+    allowedChannels: string[];
+    rateLimitPerMin: number;
+    transport: ExternalAgentTransport;
+    createdBy: string;
+    createdAt?: number;
+    expiresAt: number;
+  }): ExternalInviteRecord {
+    const createdAt = input.createdAt ?? this.now();
+    const id = ulid(createdAt);
+    this.db
+      .prepare(
+        `INSERT INTO messenger_ext_invites(
+          id, invite_secret_hash, status, preset, role_id, label, aliases_json,
+          allowed_channels_json, rate_limit_per_min, transport, created_by, created_at, expires_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        id,
+        input.inviteSecretHash,
+        'open',
+        input.preset,
+        input.roleId,
+        input.label,
+        JSON.stringify(input.aliases),
+        JSON.stringify(input.allowedChannels),
+        input.rateLimitPerMin,
+        input.transport,
+        input.createdBy,
+        createdAt,
+        input.expiresAt,
+      );
+    return this.getExtInviteById(id)!;
+  }
+
+  getExtInviteById(id: string): ExternalInviteRecord | null {
+    const row = this.db.prepare('SELECT * FROM messenger_ext_invites WHERE id = ?').get(id);
+    return row ? this.mapExternalInviteRow(row) : null;
+  }
+
+  getExtInviteBySecretHash(secretHash: string): ExternalInviteRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM messenger_ext_invites WHERE invite_secret_hash = ?')
+      .get(secretHash);
+    return row ? this.mapExternalInviteRow(row) : null;
+  }
+
+  listExtInvites(nowMs = this.now()): ExternalInviteRecord[] {
+    this.sweepExpiredExtInvites(nowMs);
+    const cutoff = nowMs - 24 * 3600_000;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messenger_ext_invites
+          WHERE status IN ('open', 'pending', 'approved') OR created_at >= ?
+          ORDER BY created_at DESC LIMIT 50`,
+      )
+      .all(cutoff);
+    return rows.map((row) => this.mapExternalInviteRow(row));
+  }
+
+  claimExtInvite(input: {
+    id: string;
+    claimSecretHash: string;
+    claimedName: string | null;
+    claimClientVersion: string | null;
+    claimIp: string | null;
+    claimUserAgent: string | null;
+    claimReferer: string | null;
+    nowMs?: number;
+  }): { status: 'claimed'; invite: ExternalInviteRecord } | { status: 'conflict' } | { status: 'not_found' } {
+    const ts = input.nowMs ?? this.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const res = this.db
+        .prepare(
+          `UPDATE messenger_ext_invites
+              SET status = 'pending',
+                  claim_secret_hash = ?,
+                  claimed_name = ?,
+                  claim_client_version = ?,
+                  claim_ip = ?,
+                  claim_user_agent = ?,
+                  claim_referer = ?,
+                  claimed_at = ?
+            WHERE id = ? AND status = 'open' AND expires_at > ?`,
+        )
+        .run(
+          input.claimSecretHash,
+          input.claimedName,
+          input.claimClientVersion,
+          input.claimIp,
+          input.claimUserAgent,
+          input.claimReferer,
+          ts,
+          input.id,
+          ts,
+        );
+      if (Number(res.changes ?? 0) === 1) {
+        const updated = this.getExtInviteById(input.id)!;
+        this.db.exec('COMMIT');
+        return { status: 'claimed', invite: updated };
+      }
+      const existing = this.getExtInviteById(input.id);
+      this.db.exec('COMMIT');
+      if (existing && ['pending', 'approved', 'redeemed'].includes(existing.status)) {
+        return { status: 'conflict' };
+      }
+      return { status: 'not_found' };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  approveExtInvite(input: {
+    id: string;
+    tokenHash: string;
+    minCreatedAt: number;
+    approvedBy: string;
+    approvedAt: number;
+    tokenExpiresAt: number;
+  }): { invite: ExternalInviteRecord; role: ExternalRoleRecord } | null {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const current = this.getExtInviteById(input.id);
+      if (!current || current.status !== 'pending') {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+      const claimedAt = current.claimedAt ?? current.createdAt;
+      const approvalDeadline = Math.min(
+        current.createdAt + 20 * 60_000,
+        Math.max(current.expiresAt, claimedAt + 5 * 60_000),
+      );
+      if (input.approvedAt >= approvalDeadline) {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+      const activeRole = this.db
+        .prepare('SELECT 1 FROM messenger_external_roles WHERE LOWER(role_id) = LOWER(?) AND revoked_at IS NULL LIMIT 1')
+        .get(current.roleId);
+      if (activeRole) {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+      const res = this.db
+        .prepare(
+          `UPDATE messenger_ext_invites
+              SET status = 'approved',
+                  approved_by = ?,
+                  approved_at = ?,
+                  token_expires_at = ?
+            WHERE id = ? AND status = 'pending'`,
+        )
+        .run(input.approvedBy, input.approvedAt, input.tokenExpiresAt, input.id);
+      if (Number(res.changes ?? 0) !== 1) {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+      this.db
+        .prepare(
+          `INSERT INTO messenger_external_roles(
+            role_id, label, aliases_json, preset, allowed_channels_json,
+            min_created_at, rate_limit_per_min, transport, token_hash,
+            approved_by, approved_at, last_claim_ip, revoked_at, revoked_by
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL)
+          ON CONFLICT(role_id) DO UPDATE SET
+            label = excluded.label,
+            aliases_json = excluded.aliases_json,
+            preset = excluded.preset,
+            allowed_channels_json = excluded.allowed_channels_json,
+            min_created_at = excluded.min_created_at,
+            rate_limit_per_min = excluded.rate_limit_per_min,
+            transport = excluded.transport,
+            token_hash = excluded.token_hash,
+            approved_by = excluded.approved_by,
+            approved_at = excluded.approved_at,
+            last_claim_ip = excluded.last_claim_ip,
+            revoked_at = NULL,
+            revoked_by = NULL`,
+        )
+        .run(
+          current.roleId,
+          current.label,
+          JSON.stringify(current.aliases),
+          current.preset,
+          JSON.stringify(current.allowedChannels),
+          input.minCreatedAt,
+          current.rateLimitPerMin,
+          current.transport,
+          input.tokenHash,
+          input.approvedBy,
+          input.approvedAt,
+          current.claimIp,
+        );
+      const invite = this.getExtInviteById(input.id)!;
+      const role = this.getExternalRole(current.roleId)!;
+      this.db.exec('COMMIT');
+      return { invite, role };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  markExtInviteRedeemed(id: string, nowMs = this.now()): ExternalInviteRecord | null {
+    const res = this.db
+      .prepare("UPDATE messenger_ext_invites SET status = 'redeemed', redeemed_at = ? WHERE id = ? AND status = 'approved'")
+      .run(nowMs, id);
+    if (Number(res.changes ?? 0) !== 1) return null;
+    return this.getExtInviteById(id);
+  }
+
+  markExtInviteTokenExpired(id: string): ExternalInviteRecord | null {
+    const res = this.db
+      .prepare("UPDATE messenger_ext_invites SET status = 'expired_token' WHERE id = ? AND status = 'approved'")
+      .run(id);
+    if (Number(res.changes ?? 0) !== 1) return null;
+    return this.getExtInviteById(id);
+  }
+
+  rejectExtInvite(id: string, rejectedBy: string, reason: string | null = null, nowMs = this.now()): ExternalInviteRecord | null {
+    const res = this.db
+      .prepare(
+        "UPDATE messenger_ext_invites SET status = 'rejected', rejected_by = ?, rejected_at = ?, reject_reason = ? WHERE id = ? AND status = 'pending'",
+      )
+      .run(rejectedBy, nowMs, reason, id);
+    if (Number(res.changes ?? 0) !== 1) return null;
+    return this.getExtInviteById(id);
+  }
+
+  cancelExtInvite(id: string): ExternalInviteRecord | null {
+    const res = this.db
+      .prepare("UPDATE messenger_ext_invites SET status = 'revoked' WHERE id = ? AND status = 'open'")
+      .run(id);
+    if (Number(res.changes ?? 0) !== 1) return null;
+    return this.getExtInviteById(id);
+  }
+
+  revokeExternalRole(roleId: string, revokedBy: string, nowMs = this.now()): ExternalRoleRecord | null {
+    const res = this.db
+      .prepare('UPDATE messenger_external_roles SET revoked_at = ?, revoked_by = ? WHERE LOWER(role_id) = LOWER(?) AND revoked_at IS NULL')
+      .run(nowMs, revokedBy, roleId);
+    if (Number(res.changes ?? 0) !== 1) return null;
+    return this.getExternalRole(roleId);
+  }
+
+  revokeApprovedExtInvitesForRole(roleId: string): ExternalInviteRecord[] {
+    const rows = this.db
+      .prepare("SELECT id FROM messenger_ext_invites WHERE LOWER(role_id) = LOWER(?) AND status = 'approved'")
+      .all(roleId) as Array<{ id: string }>;
+    if (rows.length === 0) return [];
+    this.db
+      .prepare("UPDATE messenger_ext_invites SET status = 'revoked' WHERE LOWER(role_id) = LOWER(?) AND status = 'approved'")
+      .run(roleId);
+    const updated: ExternalInviteRecord[] = [];
+    for (const row of rows) {
+      const rec = this.getExtInviteById(String(row.id));
+      if (rec) updated.push(rec);
+    }
+    return updated;
   }
 }

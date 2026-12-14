@@ -11,13 +11,15 @@ export interface MessengerRole {
   label: string
   /** Optional extra @mention spellings that resolve to this role (canonical id). Omitted when empty. */
   aliases?: string[]
+  /** True when loaded dynamically from SQLite messenger_external_roles. Omitted for static roles. */
+  external?: boolean
 }
 
 export const DEFAULT_MESSENGER_ROLES: readonly MessengerRole[] = Object.freeze([{ id: "naia", label: "나이아" }])
 // Same shape as the route-<role> part of a wake file name.
-const ROLE_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/
+export const ROLE_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/
 // One @mention alias: short, no whitespace/comma/colon/control chars (it follows a literal "@").
-const ROLE_ALIAS_RE = /^[^\s,:\x00-\x1f\x7f]{1,40}$/
+export const ROLE_ALIAS_RE = /^[^\s,:\x00-\x1f\x7f]{1,40}$/
 
 /**
  * Clean one raw alias candidate. Returns the trimmed alias when it is usable,
@@ -89,6 +91,64 @@ export function messengerRoles(env: NodeJS.ProcessEnv = process.env, warn: (mess
 
 export function messengerRoleIds(env: NodeJS.ProcessEnv = process.env, warn: (message: string) => void = console.warn): string[] {
   return messengerRoles(env, warn).map((role) => role.id)
+}
+
+/**
+ * Merge dynamically registered external roles onto static internal roles.
+ * Static internal roles ALWAYS win any id, label, or alias collision so external roles
+ * can never impersonate internal roles.
+ */
+export function mergeExternalRoles(
+  staticRoles: readonly MessengerRole[],
+  externalRoles: readonly MessengerRole[],
+): MessengerRole[] {
+  const out: MessengerRole[] = staticRoles.map((role) => ({
+    ...role,
+    ...(role.aliases?.length ? { aliases: [...role.aliases] } : {}),
+  }))
+  const claimedTokens = new Set<string>()
+  const staticIds = new Set<string>()
+  for (const role of out) {
+    staticIds.add(role.id.toLowerCase())
+    claimedTokens.add(role.id.toLowerCase())
+    if (role.label) claimedTokens.add(role.label.toLowerCase())
+    for (const alias of role.aliases ?? []) {
+      claimedTokens.add(alias.toLowerCase())
+    }
+  }
+  const seenIds = new Set(staticIds)
+  for (const ext of externalRoles) {
+    const id = String(ext.id ?? "").trim()
+    if (!ROLE_ID_RE.test(id)) continue
+    const lowerId = id.toLowerCase()
+    if (staticIds.has(lowerId) || seenIds.has(lowerId) || claimedTokens.has(lowerId)) continue
+    seenIds.add(lowerId)
+
+    const rawLabel = String(ext.label ?? "").trim().slice(0, 40)
+    const label = rawLabel && !claimedTokens.has(rawLabel.toLowerCase()) ? rawLabel : id
+
+    const localSeen = new Set<string>()
+    const keptAliases: string[] = []
+    for (const rawAlias of ext.aliases ?? []) {
+      const cleaned = cleanRoleAlias(rawAlias, id, label, localSeen)
+      if (!cleaned) continue
+      const lowerAlias = cleaned.toLowerCase()
+      if (claimedTokens.has(lowerAlias)) continue
+      claimedTokens.add(lowerAlias)
+      keptAliases.push(cleaned)
+    }
+
+    claimedTokens.add(lowerId)
+    if (label) claimedTokens.add(label.toLowerCase())
+
+    out.push({
+      id,
+      label,
+      ...(keptAliases.length ? { aliases: keptAliases } : {}),
+      external: true,
+    })
+  }
+  return out
 }
 
 // Scans data-company/*/adk-company.json in alphabetical order and returns the first valid messenger.assistantRoleId.

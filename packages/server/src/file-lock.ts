@@ -30,7 +30,8 @@ export async function withFileLock<T>(
   const current = new Promise<void>((r) => {
     release = r
   })
-  inProcessLocks.set(targetFilePath, prev.then(() => current, () => current))
+  const chained = prev.then(() => current, () => current)
+  inProcessLocks.set(targetFilePath, chained)
 
   try {
     await prev
@@ -50,7 +51,7 @@ export async function withFileLock<T>(
         const fd = fs.openSync(
           lockFilePath,
           fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
-          0o644,
+          0o600,
         )
         try {
           fs.writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`)
@@ -90,7 +91,7 @@ export async function withFileLock<T>(
     }
   } finally {
     release!()
-    if (inProcessLocks.get(targetFilePath) === current) {
+    if (inProcessLocks.get(targetFilePath) === chained) {
       inProcessLocks.delete(targetFilePath)
     }
   }
