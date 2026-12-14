@@ -178,7 +178,7 @@ export async function verifyReviewReceipt({ ledgerDir, role, card, scope }) {
  * Shared `done` gate for `task_worker` cards with `require_review === true`.
  * Review workers and manual cards pass through untouched.
  */
-export async function assertReviewReceiptForDone({ ledgerDir, role, card, receipt, scope }) {
+export async function assertReviewReceiptForDone({ ledgerDir, role, card, receipt, scope, env = process.env, fetchImpl, verifyLiveP0Approval }) {
   if (!isReviewGatedCard(card)) return receipt ?? null;
   if (receipt) {
     const attemptId = card?.current_attempt_id;
@@ -193,10 +193,58 @@ export async function assertReviewReceiptForDone({ ledgerDir, role, card, receip
       typeof receipt.origin_sha256 === "string" && receipt.origin_sha256.trim() &&
       typeof receipt.verified_at === "string" && receipt.verified_at.trim()
     ) {
+      await verifyP0ReceiptLive({ ledgerDir, role, card, receipt, scope, env, fetchImpl, verifyLiveP0Approval });
       return receipt;
     }
   }
-  return verifyReviewReceipt({ ledgerDir, role, card, scope });
+  const verified = await verifyReviewReceipt({ ledgerDir, role, card, scope });
+  await verifyP0ReceiptLive({ ledgerDir, role, card, receipt: verified, scope, env, fetchImpl, verifyLiveP0Approval });
+  return verified;
+}
+
+function isP0Receipt(receipt, card) {
+  return receipt?.scope_mode === "p0" || receipt?.approval_channel_id != null || receipt?.approval_message_id != null || receipt?.completion_scope === "p0" || card?.completion_scope === "p0";
+}
+
+/** Revalidate P0 approval at close time; injected verifiers make CLI/reconcile deterministic in tests. */
+export async function verifyP0ReceiptLive({ ledgerDir, role, card, receipt, scope, env = process.env, fetchImpl = globalThis.fetch, verifyLiveP0Approval }) {
+  if (!isP0Receipt(receipt, card)) return;
+  try {
+    if (typeof verifyLiveP0Approval === "function") {
+      await verifyLiveP0Approval({ ledgerDir, role, card, receipt });
+      return;
+    }
+    const base = String(env.NAIA_MESSENGER_URL ?? "").replace(/\/$/, "");
+    const token = String(env.NAIA_MESSENGER_TOKEN ?? "").trim();
+    if (!base || !token || typeof fetchImpl !== "function" || !receipt?.approval_message_id || !receipt?.approval_channel_id) throw new Error("live P0 verifier unavailable");
+    const headers = { "x-ax-agent-token": token };
+    const read = async (id) => {
+      const url = `${base}/api/portal/messenger/messages/${encodeURIComponent(id)}?team=${encodeURIComponent(String(env.NAIA_TEAM_SLUG ?? ""))}`;
+      const response = await fetchImpl(url, { headers });
+      if (!response.ok) throw new Error("live P0 approval could not be read");
+      const data = await response.json();
+      return data?.message ?? data;
+    };
+    const approval = await read(String(receipt.approval_message_id));
+    if (!approval || approval.deleted_at != null || approval.edited_at != null || Number(approval.edit_version ?? 0) !== 0 || String(approval.channel_id) !== String(receipt.approval_channel_id)) throw new Error("stale P0 approval");
+    const decisionId = approval.approval?.decision_message_id;
+    const decision = decisionId ? await read(String(decisionId)) : null;
+    if (approval.approval?.status !== "approved") throw new Error("approval not approved");
+    if (approval.approval?.decision_method !== "button" && (!decision || decision.deleted_at != null || decision.edited_at != null || Number(decision.edit_version ?? 0) !== 0)) throw new Error("live P0 decision missing or invalidated");
+    const expectedHash = receipt.approval_body_sha256;
+    if (expectedHash && createHash("sha256").update(String(approval.body ?? "")).digest("hex") !== String(expectedHash)) throw new Error("P0 approval body changed");
+    const scopeText = String(approval.body ?? "");
+    if (!/(?:^|[^A-Za-z0-9])P0(?:$|[^A-Za-z0-9])/i.test(scopeText) || !scopeText.includes(`role: ${role}`) || !scopeText.includes(`card_id: ${card.id}`)) throw new Error("P0 target mismatch");
+    const method = approval.approval?.decision_method;
+    if (method === "reply_allowlist") {
+      const positive = String(decision.body ?? "").trim().replace(/[.!\uFF01~\u3002]+$/u, "").trim();
+      if (!/^(승인|승인합니다|승인함|진행|진행해|진행하세요|ok|okay|lgtm|approved|approve|yes)$/i.test(positive) || String(decision.author_kind) !== "human") throw new Error("P0 reply is not an approval");
+    } else if (method !== "button" && method !== "code") throw new Error("invalid P0 approval method");
+  } catch (error) {
+    const stale = new Error("APPROVAL_STALE_OR_INVALIDATED");
+    stale.code = "APPROVAL_STALE_OR_INVALIDATED";
+    throw stale;
+  }
 }
 
 /**
@@ -205,9 +253,9 @@ export async function assertReviewReceiptForDone({ ledgerDir, role, card, receip
  * `REVIEW_REQUIRED` unless a verified verdict receipt exists; `reconcile.mjs`
  * catches that case and moves the card to `review_pending` instead.
  */
-export async function closeItem(item, targetStatus, record, { ledgerDir, role, receipt = null, scope, now = Date.now() } = {}) {
+export async function closeItem(item, targetStatus, record, { ledgerDir, role, receipt = null, scope, now = Date.now(), env = process.env, fetchImpl, verifyLiveP0Approval } = {}) {
   if (targetStatus === "done") {
-    await assertReviewReceiptForDone({ ledgerDir, role, card: item, receipt, scope });
+    await assertReviewReceiptForDone({ ledgerDir, role, card: item, receipt, scope, env, fetchImpl, verifyLiveP0Approval });
   }
   if (closedProperly(item)) throw new Error("Item is already closed");
   const at = new Date(now).toISOString();
@@ -1608,7 +1656,7 @@ export async function main(args = process.argv.slice(2), { runner, unitProbe, pi
       await assertPostworkVerification(item, l, resolvedResult);
       // `task_worker` + `require_review === true` needs a verified verdict
       // receipt: without one this throws REVIEW_REQUIRED (non-zero exit).
-      await assertReviewReceiptForDone({ ledgerDir, role, card: item });
+      await assertReviewReceiptForDone({ ledgerDir, role, card: item, env, fetchImpl: o.fetchImpl, verifyLiveP0Approval: o.verifyLiveP0Approval });
       item.result = resolvedResult;
       if (humanResult) item.human_msg_id = humanAck;
       else delete item.human_msg_id;

@@ -15,6 +15,7 @@ import {
   safeName,
   validateLedger,
   verifyReviewReceipt,
+  verifyP0ReceiptLive,
   withLock,
 } from "./ledger.mjs";
 import {
@@ -327,6 +328,7 @@ async function evaluateDoneFile({
     let receipt = null;
     try {
       receipt = await verifyReviewReceipt({ ledgerDir, role: ledger.role, card });
+      await verifyP0ReceiptLive({ ledgerDir, role: ledger.role, card, receipt, env, fetchImpl, verifyLiveP0Approval });
     } catch {
       receipt = null;
     }
@@ -431,6 +433,8 @@ export async function reconcileRoleCards({
   unitProbe = probeSystemdUnit,
   pidProbe = defaultPidProbe,
   env = process.env,
+  fetchImpl,
+  verifyLiveP0Approval,
 } = {}) {
   const safeRole = safeName(role);
   const nowIso = new Date(now).toISOString();
@@ -696,6 +700,8 @@ export async function reconcileRoles({
   unitProbe = probeSystemdUnit,
   pidProbe = defaultPidProbe,
   env = process.env,
+  fetchImpl,
+  verifyLiveP0Approval,
 } = {}) {
   const roles = await resolveTargetRoles(root, config, { role, all, env });
   const summary = { checked: 0, changed: [], errors: [], warnings: [], roles: [] };
@@ -713,6 +719,8 @@ export async function reconcileRoles({
       unitProbe,
       pidProbe,
       env,
+      fetchImpl,
+      verifyLiveP0Approval,
     });
     summary.checked += res.checked;
     summary.changed.push(...res.changed);

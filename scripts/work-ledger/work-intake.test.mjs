@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { changeLedger, main, readLedger, wakeHeader } from "./ledger.mjs";
+import { changeLedger, main, readLedger, wakeHeader, atomicJson, ledgerPath } from "./ledger.mjs";
 import { watch, writeLedgerWake } from "./ledger-watch.mjs";
 import { createAdapter } from "./messenger.mjs";
 import { deliverIntake, receiveWork } from "./work-intake.mjs";
@@ -209,6 +209,20 @@ test("ordinary completion keeps one actual result across retries and simultaneou
   await main(["touch", card.id, "--root", root, "--role", "writer"]);
   assert.equal((await rows("writer"))[0].completed_at, iso(now));
   assert.equal((await rows("writer"))[0].result, done.result);
+});
+
+test("ledger done rejects a stale live P0 approval after receipt issuance", async t => {
+  const { root } = await setup(t);
+  const ledgerDir = path.join(root, ".agents/work/ledger");
+  await mkdir(ledgerDir, { recursive: true });
+  await writeFile(path.join(ledgerDir, "writer.json"), JSON.stringify({ version: 1, role: "writer", report: { every_min: 0, channel: "", last_msg_id: null, last_at: null }, items: [{ id: "p0-done", title: "P0 close", status: "open", card_kind: "task_worker", require_review: true, current_attempt_id: 1, completion_scope: "p0", schedule_type: "undecided", schedule_scope: "agent", due: null, from: { msg_id: "", channel: "", quote: "" }, note: "", checked_at: null, worker: null }] }));
+  const { receiptKeyFor, receiptPathFor } = await import("./ledger.mjs");
+  const receiptFile = receiptPathFor(ledgerDir, "writer", receiptKeyFor("writer", "p0-done", "1"));
+  await mkdir(path.dirname(receiptFile), { recursive: true });
+  await writeFile(receiptFile, JSON.stringify({ schema: 2, role: "writer", card_id: "p0-done", attempt_id: 1, scope_mode: "p0", verdict: "PASS", reviewed_sha: "a".repeat(40), origin_sha256: "b".repeat(64), verified_at: new Date().toISOString(), approval_channel_id: "room", approval_message_id: "edited-message" }));
+  await writeFile(path.join(root, "result.md"), "result\n");
+  await assert.rejects(main(["done", "p0-done", "--root", root, "--role", "writer", "--result", "result.md"], { now, verifyLiveP0Approval: async () => { throw new Error("APPROVAL_STALE_OR_INVALIDATED"); } }), { code: "APPROVAL_STALE_OR_INVALIDATED" });
+  assert.equal((await readLedger(root, "writer")).items[0].status, "open");
 });
 
 test("previously completed ordinary cards stay readable without inventing missing evidence", async t => {

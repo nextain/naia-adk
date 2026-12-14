@@ -1293,6 +1293,7 @@ export async function collectDecisions(
   const auditEntries = readAuditLog(root, env, effectiveSlug)
   for (const entry of auditEntries) {
     if (typeof entry.id === "string" && entry.id.startsWith("publish:")) continue
+    if (typeof entry.id === "string" && /^(?:note|work):/.test(entry.id)) continue
     if (historyIds.has(entry.id)) continue
     if (entry.kind === "approval" && entry.decisionId && historyApprovalDecisionIds.has(entry.decisionId)) continue
     historyIds.add(entry.id)

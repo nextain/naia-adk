@@ -396,7 +396,7 @@ export async function createPortalWorkLedgerItem(
       from: { msg_id: "", channel: "", quote: "" },
       note,
       worker: input.worker && typeof input.worker.name === "string" ? { name: input.worker.name } : null,
-      card_kind: input.card_kind === "task_worker" || input.card_kind === "review_gated_worker" ? input.card_kind : "manual",
+      card_kind: input.card_kind === "task_worker" || input.card_kind === "review_gated_worker" ? "task_worker" : "manual",
       require_review: input.card_kind === "task_worker" || input.card_kind === "review_gated_worker" ? input.require_review !== false : false,
       schedule_type: scheduleType,
       schedule_scope: scheduleScope,

@@ -462,7 +462,7 @@ export function effectivePortalStatus(
 export function isProcessingPortalItem(
   item: Pick<PublicWorkLedgerItem, "id" | "title" | "status" | "workerName" | "resultLinks" | "isSubagent" | "parentId">,
 ): boolean {
-  return effectivePortalStatus(item) === "open" && Boolean(item.workerName)
+  return (effectivePortalStatus(item) === "open" || effectivePortalStatus(item) === "in_progress") && Boolean(item.workerName)
 }
 
 function summarizePublicLedgerItems(
@@ -487,6 +487,7 @@ function summarizePublicLedgerItems(
     const status = effectivePortalStatus(item)
     if (status === "waiting") summary.waiting++
     else if (status === "open") summary.open++
+    else if (status === "in_progress") summary.open++
     else if (status === "waiting_human") summary.waiting_human++
     else if (status === "escalated_human") summary.escalated_human++
     else if (status === "interrupted") summary.interrupted++

@@ -245,6 +245,14 @@ describe("work-ledger write API & recurring cycle", () => {
       .rejects.toMatchObject({ statusCode: 409, code: "REVIEW_REQUIRED" })
   })
 
+  it("normalizes review_gated_worker to a review-required task worker and refuses done without a receipt", async () => {
+    const dir = setupTempAdk()
+    const created = await createPortalWorkLedgerItem(dir, { role: "naia", title: "Gated", scheduleType: "undecided", card_kind: "review_gated_worker" }, { env: {} })
+    expect(created.item).toMatchObject({ card_kind: "task_worker", require_review: true })
+    await expect(patchPortalWorkLedgerItem(dir, "naia", created.id, { status: "done" }, { env: {} }))
+      .rejects.toMatchObject({ statusCode: 409, code: "REVIEW_REQUIRED" })
+  })
+
   it("allows start_run retries from in_progress and finishes in_progress cards", async () => {
     const dir = setupTempAdk()
     const card = await createPortalWorkLedgerItem(dir, { role: "naia", title: "Progress", scheduleType: "undecided" }, { env: {} })

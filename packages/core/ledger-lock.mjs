@@ -5,6 +5,12 @@ import path from "node:path"
 
 export const ERR_LEDGER_LOCK_TIMEOUT = "ERR_LEDGER_LOCK_TIMEOUT"
 
+let lockFileOpen = open
+/** @param {typeof open | null} openImpl */
+export function setLedgerLockOpenForTests(openImpl) {
+  lockFileOpen = typeof openImpl === "function" ? openImpl : open
+}
+
 export class LedgerLockTimeoutError extends Error {
   code = ERR_LEDGER_LOCK_TIMEOUT
   file
@@ -29,8 +35,18 @@ export async function withLock(file, fn, options = {}) {
   const lockFile = `${resolved}.lock`
   const lockMode = resolveLedgerFileMode(options, options?.env ?? process.env)
   if (lockMode !== null) {
-    const handle = await open(lockFile, "a", lockMode)
-    try { await handle.chmod(lockMode) } finally { await handle.close() }
+    const handle = await lockFileOpen(lockFile, "a", lockMode)
+    try {
+      const st = await handle.stat()
+      if ((st.mode & 0o777) !== lockMode) {
+        try {
+          await handle.chmod(lockMode)
+        } catch (error) {
+          const current = await handle.stat()
+          if (error?.code !== "EPERM" || (current.mode & 0o660) !== 0o660) throw error
+        }
+      }
+    } finally { await handle.close() }
   }
   const child = spawn(
     "flock",

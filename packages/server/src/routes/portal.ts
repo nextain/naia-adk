@@ -3832,7 +3832,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     const body = (req.body || {}) as PatchLedgerItemInput
     try {
       const receipt = await findVerifiedReviewReceipt(effectiveRootOf(req), role, id, process.env, (body as any).completion_scope)
-      await verifyP0ReceiptIfNeeded(effectiveRootOf(req), opts, role, id, receipt, body)
+      const transitionsToDone = body.status === "done" || (body.action === "archive" && body.status !== "dropped") || (body.action === "finish_run" && body.outcome === "done")
+      if (transitionsToDone) await verifyP0ReceiptIfNeeded(effectiveRootOf(req), opts, role, id, receipt, body)
       const updated = await patchPortalWorkLedgerItem(effectiveRootOf(req), role, id, body, { reviewReceipt: receipt })
       return reply.header("cache-control", "no-store").send({ role: updated.role, id: updated.id, item: projectPublicLedgerItem(normalizeLedgerWriteItem(updated.item, role)) })
     } catch (err) {
@@ -3875,7 +3876,8 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     }
     try {
       const receipt = await findVerifiedReviewReceipt(effectiveRootOf(req), body.role.trim(), id, process.env, (body as any).completion_scope)
-      await verifyP0ReceiptIfNeeded(effectiveRootOf(req), opts, body.role.trim(), id, receipt, body)
+      const transitionsToDone = body.status === "done" || (body.action === "archive" && body.status !== "dropped") || (body.action === "finish_run" && body.outcome === "done")
+      if (transitionsToDone) await verifyP0ReceiptIfNeeded(effectiveRootOf(req), opts, body.role.trim(), id, receipt, body)
       const updated = await patchPortalWorkLedgerItem(effectiveRootOf(req), body.role.trim(), id, body, { reviewReceipt: receipt })
       return reply.header("cache-control", "no-store").send({ role: updated.role, id: updated.id, item: projectPublicLedgerItem(normalizeLedgerWriteItem(updated.item, body.role.trim())) })
     } catch (err) {

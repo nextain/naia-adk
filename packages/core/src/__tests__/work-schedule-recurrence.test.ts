@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { setLedgerLockOpenForTests } from "../../ledger-lock.mjs"
 import { afterEach, describe, expect, it } from "vitest"
 import {
   atomicJson,
@@ -29,6 +30,41 @@ afterEach(() => {
 })
 
 describe("work-schedule recurrence & liveThreads", () => {
+  it("does not chmod an already shared lock file and tolerates EPERM when group rw is present", async () => {
+    const target = path.join(makeTempDir(), "shared.json")
+    const lockFile = `${target}.lock`
+    fs.writeFileSync(lockFile, "")
+    fs.chmodSync(lockFile, 0o660)
+    await expect(withLock(target, async () => "locked", { mode: 0o660 })).resolves.toBe("locked")
+    const lockFs = await import("node:fs/promises")
+    let chmodCalls = 0
+    setLedgerLockOpenForTests(async (...args: any[]) => {
+      const handle = await lockFs.open(...args as [any, any, any])
+      handle.chmod = async (mode: number) => {
+        chmodCalls++
+        expect(mode).toBe(0o660)
+        throw Object.assign(new Error("operation not permitted"), { code: "EPERM" })
+      }
+      return handle
+    })
+    await expect(withLock(target, async () => "locked", { mode: 0o660 })).resolves.toBe("locked")
+    expect(chmodCalls).toBe(0)
+    setLedgerLockOpenForTests(null)
+    fs.chmodSync(lockFile, 0o600)
+    setLedgerLockOpenForTests(async (...args: any[]) => {
+      const handle = await lockFs.open(...args as [any, any, any])
+      handle.chmod = async (mode: number) => {
+        chmodCalls++
+        expect(mode).toBe(0o660)
+        await lockFs.chmod(lockFile, 0o660)
+        throw Object.assign(new Error("operation not permitted"), { code: "EPERM" })
+      }
+      return handle
+    })
+    await expect(withLock(target, async () => "locked", { mode: 0o660 })).resolves.toBe("locked")
+    expect(chmodCalls).toBe(1)
+    setLedgerLockOpenForTests(null)
+  })
   it("computes daily, weekly, monthly (clamped), quarterly, and clamped-range projections", () => {
     // Weekly Tue/Thu
     const weekly = projectRecurrenceDates(

@@ -1588,6 +1588,19 @@ function scanFileForMailSend(filePath, { isPython, seen, depth, preStat = null }
 
 function scanInlineCode(code, { isPython, cwd, seen, depth }) {
 	if (typeof code !== "string" || !code.trim()) return null;
+	if (isPython) {
+		const stripped = stripCodeComments(code, { isPython: true });
+		for (const moduleName of extractPyLocalImports(stripped)) {
+			const candidates = [path.join(cwd, `${moduleName}.py`), path.join(cwd, moduleName, "__init__.py")];
+			for (const candidate of candidates) {
+				const st = safeStat(candidate);
+				if (st.status === "error" || st.status === "other") return "[Harness] 로컬 Python 모듈을 읽을 수 없어 안전하게 차단합니다.";
+				if (st.status !== "file") continue;
+				const hit = scanFileForMailSend(candidate, { isPython: true, seen, depth: depth + 1, preStat: st.stat });
+				if (hit) return hit;
+			}
+		}
+	}
 	return scanScriptForMailSend(code, {
 		isPython,
 		baseDir: cwd,
@@ -2069,9 +2082,13 @@ function detectMailSend(command, cwd = process.cwd(), seen = new Set(), depth = 
 				continue;
 			}
 			if (updateShellEnv(tokens, shellEnv)) continue;
-			const redirIndex = tokens.findIndex((token) => /^(?:>|>>|&>|&>>|\d+>>?)$/.test(token));
-			if (redirIndex >= 0 && tokens[redirIndex + 1]) {
-				const target = path.resolve(cwd, tokens[redirIndex + 1]);
+			const redirIndex = tokens.findIndex((token) => /^(?:>|>>|&>|&>>|\d+>>?)$/.test(token) || /^(?:\d+|&)?(?:>>|>|&>>|&>)[\s\S]+$/.test(token));
+			if (redirIndex >= 0) {
+				const redirToken = tokens[redirIndex];
+				const glued = /^(?:\d+|&)?(?:>>|>|&>>|&>)(.+)$/.exec(redirToken);
+				const targetToken = glued?.[1] ?? tokens[redirIndex + 1];
+				if (!targetToken) continue;
+				const target = path.resolve(cwd, targetToken);
 				const content = (clause.heredocs || []).join("\n");
 				writtenScripts.set(target, content);
 				if (content) {
@@ -2079,8 +2096,18 @@ function detectMailSend(command, cwd = process.cwd(), seen = new Set(), depth = 
 					if (writeHit) return writeHit;
 				}
 			}
-			const hasOutputWrite = tokens.some((token) => /^(?:>|>>|&>|&>>|\d+>>?)$/.test(token)) ||
+			const hasOutputWrite = tokens.some((token) => /^(?:>|>>|&>|&>>|\d+>>?)$/.test(token) || /^(?:\d+|&)?(?:>>|>|&>>|&>)[\s\S]+$/.test(token)) ||
 				(clause.heredocs || []).length > 0 && tokens.some((token) => /^(?:>|>>)$/.test(token));
+			if (executable === "tee" && tokens.length > 1 && (clause.heredocs || []).length) {
+				const targetToken = tokens[1] === "-a" ? tokens[2] : tokens[1];
+				if (targetToken && !targetToken.startsWith("-")) {
+					const target = path.resolve(cwd, targetToken);
+					const content = clause.heredocs.join("\n");
+					writtenScripts.set(target, content);
+					const writeHit = scanInlineCode(content, { isPython: /\.pyw?$/i.test(target), cwd, seen, depth });
+					if (writeHit) return writeHit;
+				}
+			}
 			if (READ_ONLY.test(executable) && !hasOutputWrite && !(clause.heredocs || []).length) continue;
 			if (hasOutputWrite && (clause.heredocs || []).length) {
 				for (const body of clause.heredocs) {

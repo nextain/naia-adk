@@ -346,6 +346,22 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
     expect(response.json()).toMatchObject({ error: "APPROVAL_STALE_OR_INVALIDATED", code: "APPROVAL_STALE_OR_INVALIDATED" })
   })
 
+  it("allows non-done edits and drops when a P0 approval was invalidated", async () => {
+    const ledgerPath = path.join(configuredRoot, ".agents/work/ledger/minho.json")
+    const ledger = JSON.parse(fs.readFileSync(ledgerPath, "utf8"))
+    ledger.items.push({ id: "w-p0-editable", title: "P0 gated", status: "open", current_attempt_id: 1, card_kind: "task_worker", require_review: true, completion_scope: "p0", schedule_type: "undecided", schedule_scope: "agent", due: null, from: {} })
+    fs.writeFileSync(ledgerPath, JSON.stringify(ledger))
+    const { p0ReceiptFileName } = await import("../src/p0-approval-verify.js")
+    const receiptDir = path.join(configuredRoot, ".agents/work/ledger/receipts/minho")
+    fs.mkdirSync(receiptDir, { recursive: true })
+    fs.writeFileSync(path.join(receiptDir, p0ReceiptFileName("minho", "w-p0-editable", "1")), JSON.stringify({ schema: 2, role: "minho", card_id: "w-p0-editable", attempt_id: 1, reviewed_sha: "a".repeat(40), origin_sha256: "b".repeat(64), scope_mode: "p0", verdict: "PASS", verified_at: new Date().toISOString(), approval_channel_id: "missing", approval_message_id: "deleted" }))
+    process.env.NAIA_WORK_LEDGER_DIR = path.join(configuredRoot, ".agents/work/ledger")
+    for (const payload of [{ note: "annotation" }, { title: "Retitled" }, { status: "review_pending" }, { status: "dropped" }]) {
+      const response = await appConfigured.inject({ method: "PATCH", url: "/api/portal/ledger/minho/w-p0-editable", headers: TRUSTED_HEADERS, payload })
+      expect(response.statusCode).toBe(200)
+    }
+  })
+
   it("matches cards linked to a specific document (source + path)", async () => {
     const adkDocRes = await appConfigured.inject({
       method: "GET",
@@ -676,7 +692,7 @@ describe("Portal worker panel passthrough (/api/portal/ledger)", () => {
       expect(progress.items.map((item) => item.id)).toEqual(["progress"])
       const todo = await queryPortalWorkLedger(root, { env: { NAIA_WORK_LEDGER_DIR: ledgerDir }, query: { status: "todo" } })
       expect(todo.items.map((item) => item.id)).toEqual(expect.arrayContaining(["progress", "review", "open"]))
-      expect(todo.summary.open).toBe(1)
+      expect(todo.summary.open).toBe(2)
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
 

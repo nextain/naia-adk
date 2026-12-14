@@ -45,7 +45,7 @@ export function inferWorkLedgerCardKind(card: {
 
 /** Whether this card must present a verified verdict receipt before `done`. */
 export function requiresReviewVerdict(card: WorkLedgerWriteCard): boolean {
-  return inferWorkLedgerCardKind(card) === "task_worker" && card.require_review !== false
+  return card.require_review === true || inferWorkLedgerCardKind(card) === "task_worker"
 }
 
 export interface ReviewReceipt {
@@ -65,7 +65,7 @@ export function canCloseAsDone(
   receipt: ReviewReceipt | null | undefined,
 ): { ok: true } | { ok: false; code: string; message: string } {
   const kind = inferWorkLedgerCardKind(card)
-  if (kind === "task_worker" && card.require_review !== false) {
+  if (card.require_review === true || kind === "task_worker") {
     if (!receipt) {
       return {
         ok: false,

@@ -225,6 +225,28 @@ test("R5: clean completion (exit 0) handles non-gated -> done, review-gated -> r
   assert.equal(byId["bad-unmarked"].interrupted_reason, "result-incomplete");
 });
 
+test("P0 receipt invalidation keeps reconciled worker card in review_pending", async (t) => {
+  const root = await makeTempLedger(t, "dev", [baseCard("p0-stale", {
+    status: "open", card_kind: "task_worker", require_review: true, completion_scope: "p0", current_attempt_id: 1,
+  })]);
+  await writeFile(path.join(root, ".agents/work/runs/p0-stale.done"), "exit 0\n");
+  await mkdir(path.join(root, ".agents/work/runs/p0-stale"), { recursive: true });
+  await writeFile(path.join(root, ".agents/work/runs/p0-stale/RESULT.md"), "# RESULT\nCompleted cleanly.\n");
+  const { receiptKeyFor, receiptPathFor } = await import("./ledger.mjs");
+  const ledgerDir = path.join(root, ".agents/work/ledger");
+  const receiptFile = receiptPathFor(ledgerDir, "dev", receiptKeyFor("dev", "p0-stale", "1"));
+  await mkdir(path.dirname(receiptFile), { recursive: true });
+  await writeFile(receiptFile, JSON.stringify({ schema: 2, role: "dev", card_id: "p0-stale", attempt_id: 1, scope_mode: "p0", verdict: "PASS", reviewed_sha: "a".repeat(40), origin_sha256: "b".repeat(64), verified_at: new Date().toISOString(), approval_channel_id: "c", approval_message_id: "m" }));
+  const result = await reconcileRoleCards({
+    root, role: "dev", now: NOW,
+    verifyLiveP0Approval: async () => { throw new Error("APPROVAL_STALE_OR_INVALIDATED"); },
+    unitProbe: async () => ({ ok: true, loadState: "not-found", activeState: "inactive", subState: "dead" }),
+    pidProbe: () => false,
+  });
+  assert.equal(result.changed[0].to, "review_pending");
+  assert.equal((await readLedger(root, "dev")).items[0].status, "review_pending");
+});
+
 test("R6: superseded worker drops; human card with PAUSED.md alone interrupts", async (t) => {
   const root = await makeTempLedger(t, "dev", [
     baseCard("replacement", { worker: null }),

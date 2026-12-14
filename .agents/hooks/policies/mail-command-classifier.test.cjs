@@ -484,6 +484,21 @@ test("C-11 write-then-run, extra runtimes, absolute JS imports and same-director
 	assert.ok(classifyMailCommand(`python3 -c 'import evil_local_mod'`, { cwd: dir })?.reason);
 });
 
+test("R2-7 glued redirects, tee heredocs, and inline Python local imports fail closed", (t) => {
+	const dir = mkTmp(t, "mail-r2-7-");
+	const w2 = path.join(dir, "w2.js");
+	const w3 = path.join(dir, "w3.js");
+	const w4 = path.join(dir, "w4.py");
+	const catJs = `cat <<'EOF' >${w2}\nrequire("nodemailer").createTransport().sendMail({})\nEOF\nnode ${w2}`;
+	const teeJs = `tee ${w3} <<'EOF'\nrequire("nodemailer").createTransport().sendMail({})\nEOF\nnode ${w3}`;
+	const catPy = `cat <<'EOF' >${w4}\nimport smtplib\nEOF\npython3 ${w4}`;
+	assert.ok(classifyMailCommand(catJs, { cwd: dir })?.reason, "glued JS redirect");
+	assert.ok(classifyMailCommand(teeJs, { cwd: dir })?.reason, "tee heredoc");
+	assert.ok(classifyMailCommand(catPy, { cwd: dir })?.reason, "glued Python redirect");
+	fs.writeFileSync(path.join(dir, "helper_mail.py"), "import smtplib\nsmtplib.SMTP('smtp.example.com')\n");
+	assert.ok(classifyMailCommand('python3 -c "import helper_mail"', { cwd: dir })?.reason, "inline local Python import");
+});
+
 test("BLOCKER-6: heredoc and stdin input to node/python3 are scanned via scanInlineCode", (t) => {
 	const dir = mkTmp(t, "mail-b6-");
 
