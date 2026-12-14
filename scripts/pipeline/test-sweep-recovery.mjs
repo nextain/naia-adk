@@ -431,9 +431,38 @@ test('sweep.sh reports PASS aliases containing ERE metacharacters literally', ()
   fs.writeFileSync(path.join(d, '.launch', 'meta.json'), JSON.stringify({ stage: 'design' }));
   const review = path.join(dir, 'rv-w-design-meta-g1-r1-a1');
   fs.mkdirSync(review);
-  fs.writeFileSync(path.join(review, 'review.md'), 'verdict: PASS\n');
+  fs.writeFileSync(path.join(review, 'review.md'), 'verdict: P.ASS\n');
   const out = sh('sweep.sh', ['--dry', dir], { NAIA_PIPELINE_ALIASES_FILE: aliases });
   assert.match(out, /chain_broken/);
+
+  fs.writeFileSync(path.join(review, 'review.md'), 'verdict: PXASS\n');
+  const wildcardOut = sh('sweep.sh', ['--dry', dir], { NAIA_PIPELINE_ALIASES_FILE: aliases });
+  assert.doesNotMatch(wildcardOut, /chain_broken/);
+});
+
+test('sweep.sh requires r2 PASS for the generation with r1 PASS', () => {
+  const dir = tmp();
+  const d = path.join(dir, 'w-design-generations');
+  fs.mkdirSync(d, { recursive: true });
+  fs.mkdirSync(path.join(d, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(d, '.launch', 'meta.json'), JSON.stringify({ stage: 'design' }));
+  const g1r1 = path.join(dir, 'rv-w-design-generations-g1-r1-a1');
+  const g1r2 = path.join(dir, 'rv-w-design-generations-g1-r2-a1');
+  const g2r1 = path.join(dir, 'rv-w-design-generations-g2-r1-a1');
+  fs.mkdirSync(g1r1, { recursive: true });
+  fs.mkdirSync(g1r2, { recursive: true });
+  fs.mkdirSync(g2r1, { recursive: true });
+  for (const p of [g1r1, g1r2, g2r1]) fs.writeFileSync(path.join(p, 'review.md'), 'verdict: PASS\n');
+  const out = sh('sweep.sh', ['--dry', dir]);
+  assert.match(out, /chain_broken/);
+  const spaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pipe sweep space '));
+  const spaceWork = path.join(spaceRoot, 'w-design-spaces');
+  fs.mkdirSync(path.join(spaceWork, '.launch'), { recursive: true });
+  fs.writeFileSync(path.join(spaceWork, '.launch', 'meta.json'), JSON.stringify({ stage: 'design' }));
+  const spaceR1 = path.join(spaceRoot, 'rv-w-design-spaces-g1-r1-a1');
+  fs.mkdirSync(spaceR1);
+  fs.writeFileSync(path.join(spaceR1, 'review.md'), 'verdict: PASS\n');
+  assert.match(sh('sweep.sh', ['--dry', spaceRoot]), /chain_broken/);
 });
 
 test('sweep.sh only accepts r2 PASS from the same generation as r1 PASS', () => {
