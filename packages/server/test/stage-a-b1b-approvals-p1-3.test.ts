@@ -469,6 +469,7 @@ describe('P1-3 verifyLiveP0Approval against a live MessengerStore', () => {
         edited_at: m.edited_at,
         edit_version: m.edit_version,
         deleted_at: m.deleted_at ?? null,
+        reply_to_id: m.reply_to_id,
         reply_parent_body_sha256: m.reply_parent_body_sha256,
         reply_parent_edit_version: m.reply_parent_edit_version,
         approval: m.approval
@@ -502,7 +503,7 @@ describe('P1-3 verifyLiveP0Approval against a live MessengerStore', () => {
   it('path A: code/reply decisions require a live decision message', () => {
     const { store, form, ledgers, read } = p0Setup()
     try {
-      const reply = store.createMessage('업무-요청', { ...HUMAN }, 'P0-000001', form.id)
+      const reply = store.createMessage('업무-요청', { ...HUMAN }, '승인', form.id)
       void reply
       const env = { NAIA_APPROVER_IDS: 'tester' }
       expect(verifyLiveP0Approval(read, { formMessageId: form.id }, 'coder', { role: 'coder', id: 'CARD-001' }, ledgers, { env }).path).toBe('A')
@@ -519,6 +520,24 @@ describe('P1-3 verifyLiveP0Approval against a live MessengerStore', () => {
         expect(String(err?.message)).toBe(APPROVAL_STALE_OR_INVALIDATED)
       }
     } finally { store.close() }
+  })
+
+  it('path A: rejects ambiguous prose recorded by the legacy reply allowlist classifier', () => {
+    const env = { NAIA_APPROVER_IDS: 'tester' }
+    for (const prose of ['아직 승인 못했습니다', '승인 전 확인 필요', '승인할지 고민 중']) {
+      const { store, form, ledgers, read } = p0Setup()
+      try {
+        const decision = store.createMessage('업무-요청', { ...HUMAN }, prose, form.id)
+        expect(store.message(form.id, { ...HUMAN })!.approval).toMatchObject({
+          status: 'approved',
+          decision_method: 'reply_allowlist',
+          decision_message_id: decision.id,
+        })
+        expect(() => verifyLiveP0Approval(
+          read, { formMessageId: form.id }, 'coder', { role: 'coder', id: 'CARD-001' }, ledgers, { env },
+        )).toThrowError(expect.objectContaining({ statusCode: 409, message: APPROVAL_STALE_OR_INVALIDATED }))
+      } finally { store.close() }
+    }
   })
 
   it('path A rejects form edits, deletes, body drift, wrong approver, and scope gaps', () => {
@@ -599,7 +618,7 @@ describe('P1-3 verifyLiveP0Approval against a live MessengerStore', () => {
           if (!m) return null
           return {
             id: m.id, body: m.body, author_id: m.author_id, author_kind: m.author_kind,
-            edited_at: m.edited_at, edit_version: m.edit_version, deleted_at: m.deleted_at ?? null,
+            edited_at: m.edited_at, edit_version: m.edit_version, deleted_at: m.deleted_at ?? null, reply_to_id: m.reply_to_id,
             reply_parent_body_sha256: m.reply_parent_body_sha256, reply_parent_edit_version: m.reply_parent_edit_version,
           }
         }
@@ -620,7 +639,7 @@ describe('P1-3 verifyLiveP0Approval against a live MessengerStore', () => {
           if (!m) return null
           return {
             id: m.id, body: m.body, author_id: m.author_id, author_kind: m.author_kind,
-            edited_at: m.edited_at, edit_version: m.edit_version, deleted_at: m.deleted_at ?? null,
+            edited_at: m.edited_at, edit_version: m.edit_version, deleted_at: m.deleted_at ?? null, reply_to_id: m.reply_to_id,
             reply_parent_body_sha256: m.reply_parent_body_sha256, reply_parent_edit_version: m.reply_parent_edit_version,
           }
         }
@@ -640,7 +659,7 @@ describe('P1-3 verifyLiveP0Approval against a live MessengerStore', () => {
           if (!m) return null
           return {
             id: m.id, body: m.body, author_id: m.author_id, author_kind: m.author_kind,
-            edited_at: m.edited_at, edit_version: m.edit_version, deleted_at: m.deleted_at ?? null,
+            edited_at: m.edited_at, edit_version: m.edit_version, deleted_at: m.deleted_at ?? null, reply_to_id: m.reply_to_id,
             reply_parent_body_sha256: m.reply_parent_body_sha256, reply_parent_edit_version: m.reply_parent_edit_version,
           }
         }
@@ -661,7 +680,7 @@ describe('P1-3 verifyLiveP0Approval against a live MessengerStore', () => {
           if (!m) return null
           return {
             id: m.id, body: m.body, author_id: m.author_id, author_kind: m.author_kind,
-            edited_at: m.edited_at, edit_version: m.edit_version, deleted_at: m.deleted_at ?? null,
+            edited_at: m.edited_at, edit_version: m.edit_version, deleted_at: m.deleted_at ?? null, reply_to_id: m.reply_to_id,
             reply_parent_body_sha256: m.reply_parent_body_sha256, reply_parent_edit_version: m.reply_parent_edit_version,
           }
         }
@@ -669,6 +688,33 @@ describe('P1-3 verifyLiveP0Approval against a live MessengerStore', () => {
           .toThrowError(expect.objectContaining({ statusCode: 409 }))
       } finally { store.close() }
     }
+  })
+
+  it('path B: rejects a reply to a different identical-body parent', () => {
+    const env = { NAIA_APPROVER_IDS: 'tester' }
+    const ledgers = [{ role: 'coder', id: 'CARD-001', origin_msg_id: 'coder/CARD-001' }]
+    const parentBody = 'P0 분할 작업 요청\nrole: coder\ncard_id: CARD-001'
+    const store = new MessengerStore(':memory:')
+    try {
+      const actualParent = store.createMessage('자유', { ...AGENT }, parentBody)
+      const repliedParent = store.createMessage('자유', { ...AGENT }, parentBody)
+      const reply = store.createMessage('자유', { ...HUMAN }, '승인', repliedParent.id)
+      const read: P0ReadMessage = (id) => {
+        const m = store.message(id, { ...HUMAN })
+        if (!m) return null
+        return {
+          id: m.id, body: m.body, author_id: m.author_id, author_kind: m.author_kind,
+          edited_at: m.edited_at, edit_version: m.edit_version, deleted_at: m.deleted_at ?? null,
+          reply_to_id: m.reply_to_id, reply_parent_body_sha256: m.reply_parent_body_sha256,
+          reply_parent_edit_version: m.reply_parent_edit_version,
+        }
+      }
+      expect(actualParent.id).not.toBe(repliedParent.id)
+      expect(() => verifyLiveP0Approval(
+        read, { replyMessageId: reply.id, parentMessageId: actualParent.id }, 'coder',
+        { role: 'coder', id: 'CARD-001' }, ledgers, { env },
+      )).toThrowError(expect.objectContaining({ statusCode: 409, message: APPROVAL_STALE_OR_INVALIDATED }))
+    } finally { store.close() }
   })
 })
 
@@ -704,6 +750,50 @@ describe('P1-3 decisions-service 3-path invalidation', () => {
     expect(edited?.status).toBe('invalidated')
     const decided = snap.history.find((i) => i.decisionId === 'SVC-000002')
     expect(decided?.status).toBe('approved')
+  })
+
+  it.each([
+    ['edited', Date.now() + 1, null],
+    ['deleted', null, Date.now() + 2],
+  ] as const)('legacy approved row with a pre-migration %s marker is invalidated in inbox and resolution', async (_label, editedAt, deletedAt) => {
+    const { root, dbPath } = serviceRoot()
+    const raw = new DatabaseSync(dbPath)
+    const at = Date.now()
+    try {
+      raw.exec(`CREATE TABLE channels(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL,visibility TEXT NOT NULL DEFAULT 'public',owner_agent_id TEXT,created_at INTEGER NOT NULL,deleted_at INTEGER DEFAULT NULL,deleted_by TEXT DEFAULT NULL);
+        CREATE TABLE messages(id TEXT PRIMARY KEY,channel_id TEXT NOT NULL,author_id TEXT NOT NULL,author_kind TEXT NOT NULL,body TEXT NOT NULL,reply_to_id TEXT,thread_root_id TEXT,created_at INTEGER NOT NULL,edited_at INTEGER,deleted_at INTEGER,deleted_by TEXT DEFAULT NULL,edit_version INTEGER NOT NULL DEFAULT 0,reply_parent_body_sha256 TEXT DEFAULT NULL,reply_parent_edit_version INTEGER DEFAULT NULL);
+        CREATE TABLE approvals(message_id TEXT PRIMARY KEY,plan_code TEXT NOT NULL,step_code TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',decided_by TEXT,decided_at INTEGER);
+        CREATE TABLE channel_members(channel_id TEXT NOT NULL,member_id TEXT NOT NULL,member_kind TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'member',added_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(channel_id,member_id,member_kind));
+        CREATE TABLE attachments(id TEXT PRIMARY KEY,message_id TEXT,name TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,sha256 TEXT NOT NULL,path TEXT NOT NULL);` )
+      raw.prepare('INSERT INTO channels(id,name,kind,visibility,created_at) VALUES (?,?,?,?,?)')
+        .run('업무-요청', '업무-요청', 'channel', 'public', at)
+      raw.prepare('INSERT INTO messages(id,channel_id,author_id,author_kind,body,created_at,edited_at,deleted_at) VALUES (?,?,?,?,?,?,?,?)')
+        .run('legacy-approved', '업무-요청', 'coder', 'agent', formBody('LEGACY-APPROVED'), at, editedAt, deletedAt)
+      raw.prepare('INSERT INTO approvals(message_id,plan_code,step_code,status,decided_by,decided_at) VALUES (?,?,?,?,?,?)')
+        .run('legacy-approved', 'LEGACY-APPROVED', '', 'approved', 'tester', at)
+    } finally { raw.close() }
+
+    const snap = await collectDecisions(root, { dbPath })
+    expect(snap.pending.some((item) => item.decisionId === 'LEGACY-APPROVED')).toBe(false)
+    expect(snap.history.find((item) => item.decisionId === 'LEGACY-APPROVED')?.status).toBe('invalidated')
+    await expect(resolveDecisionItem(root, 'channel-approval:LEGACY-APPROVED', {
+      action: 'acknowledge', actor: 'tester', actorKind: 'human', dbPath,
+    })).rejects.toMatchObject({ statusCode: 409, message: 'APPROVAL_INVALIDATED' })
+    expect(readAuditLog(root, {}, null).filter((entry) => entry.decisionId === 'LEGACY-APPROVED')).toHaveLength(1)
+  })
+
+  it('unmigrated approval schema returns an empty snapshot without attempting missing columns', async () => {
+    const { root, dbPath } = serviceRoot()
+    const raw = new DatabaseSync(dbPath)
+    try {
+      raw.exec(`CREATE TABLE channels(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL,visibility TEXT NOT NULL DEFAULT 'public',owner_agent_id TEXT,created_at INTEGER NOT NULL);
+        CREATE TABLE messages(id TEXT PRIMARY KEY,channel_id TEXT NOT NULL,author_id TEXT NOT NULL,author_kind TEXT NOT NULL,body TEXT NOT NULL,created_at INTEGER NOT NULL,edited_at INTEGER,deleted_at INTEGER);
+        CREATE TABLE approvals(message_id TEXT PRIMARY KEY,plan_code TEXT NOT NULL,step_code TEXT NOT NULL,status TEXT NOT NULL);
+        CREATE TABLE attachments(id TEXT PRIMARY KEY,message_id TEXT,name TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,sha256 TEXT NOT NULL,path TEXT NOT NULL);` )
+    } finally { raw.close() }
+    const snap = await collectDecisions(root, { dbPath })
+    expect(snap.pending.filter((item) => item.kind === 'approval')).toEqual([])
+    expect(snap.history.filter((item) => item.kind === 'approval')).toEqual([])
   })
 
   it('decision endpoint: resolveDecisionItem 409s before any audit write', async () => {

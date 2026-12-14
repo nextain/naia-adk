@@ -211,6 +211,15 @@ function readApprovalItems(
     const hasTeamSlugCol = (
       db.prepare("PRAGMA table_info(channels)").all() as Array<{ name?: string }>
     ).some((c) => c.name === "team_slug")
+    const messageCols = new Set(
+      (db.prepare("PRAGMA table_info(messages)").all() as Array<{ name?: string }>)
+        .map((c) => String(c.name ?? "")),
+    )
+    const approvalCols = new Set(
+      (db.prepare("PRAGMA table_info(approvals)").all() as Array<{ name?: string }>)
+        .map((c) => String(c.name ?? "")),
+    )
+    if (!messageCols.has("edit_version") || !approvalCols.has("approved_body_sha256")) return { pending, history }
     if (!hasTeamSlugCol && effectiveSlug) return { pending, history }
     // P1-3: deleted form rows are NOT filtered out: the terminal
     // invalidated_by_edit/invalidated_by_delete DB state is read as-is so the
@@ -262,9 +271,9 @@ function readApprovalItems(
       const dbStatus = String(row.status ?? "pending")
       const terminal: DecisionStatus =
         dbStatus === "invalidated_by_edit" || dbStatus === "invalidated_by_delete" ? "invalidated"
+        : formEdited || formDeleted ? "invalidated"
         : dbStatus === "approved" ? "approved"
         : dbStatus === "rejected" ? "rejected"
-        : formEdited || formDeleted ? "invalidated"
         : "pending"
       const item: DecisionItem = {
         id: `approval:${messageId}`,
@@ -1420,7 +1429,7 @@ export async function resolveDecisionItem(
         : targetApprovalChannelId
           ? (store.db
               .prepare(
-                "SELECT a.message_id, a.status, a.plan_code, a.step_code FROM approvals a JOIN messages m ON m.id = a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code='' AND m.deleted_at IS NULL ORDER BY CASE WHEN a.status='pending' THEN 0 ELSE 1 END, a.message_id DESC LIMIT 1",
+                "SELECT a.message_id, a.status, a.plan_code, a.step_code, m.edited_at, m.edit_version, m.deleted_at FROM approvals a JOIN messages m ON m.id = a.message_id WHERE m.channel_id=? AND a.plan_code=? AND a.step_code='' ORDER BY CASE WHEN a.status='pending' THEN 0 ELSE 1 END, a.message_id DESC LIMIT 1",
               )
               .get(targetApprovalChannelId, key) as any)
           : undefined

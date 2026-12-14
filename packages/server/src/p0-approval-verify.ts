@@ -234,6 +234,9 @@ export function verifyLiveP0Approval(
       if (!decisionId) fail409(APPROVAL_STALE_OR_INVALIDATED);
       const decisionMsg = readMessage(String(decisionId));
       if (!decisionMsg || !isLiveRow(decisionMsg)) fail409(APPROVAL_STALE_OR_INVALIDATED);
+      if (method === 'reply_allowlist' && !isExactPositiveP0Reply(String(decisionMsg.body ?? ''))) {
+        fail409(APPROVAL_STALE_OR_INVALIDATED);
+      }
     }
     return { ok: true, path: 'A' };
   }
@@ -244,6 +247,7 @@ export function verifyLiveP0Approval(
   // (including A->B->A) fails below on the frozen fingerprint comparison.
   if (!parent) fail409(APPROVAL_STALE_OR_INVALIDATED);
   if (parent.deleted_at !== null && parent.deleted_at !== undefined) fail409(APPROVAL_STALE_OR_INVALIDATED);
+  if (String(reply.reply_to_id ?? '') !== String(parent.id)) fail409(APPROVAL_STALE_OR_INVALIDATED);
   if (String(reply.author_kind ?? '') !== 'human') fail409(APPROVAL_STALE_OR_INVALIDATED);
   const allowed = approverIds(env);
   if (!reply.author_id || !allowed.includes(String(reply.author_id))) fail409(APPROVAL_STALE_OR_INVALIDATED);
