@@ -48,7 +48,7 @@ test('isIpAllowed matches CIDR ranges and normalizes ::ffff: IPv4 peers', () => 
   assert.equal(isIpAllowed('127.0.0.1', matchers), true);
   assert.equal(isIpAllowed('::ffff:127.0.0.1', matchers), true);
   assert.equal(isIpAllowed('::1', matchers), true);
-  assert.equal(isIpAllowed('10.0.0.5', matchers), false);
+  assert.equal(isIpAllowed('192.0.2.5', matchers), false);
   assert.equal(isIpAllowed('garbage', matchers), false);
   assert.equal(isIpAllowed('127.0.0.1', []), false);
 });

@@ -9,7 +9,7 @@ import { createServer } from "../src/server.js"
 // DESIGN-v2 §2: 동일 순서 검사, Cache-Control: private, no-store,
 // X-Doc-Sha256 + ETag 동등, 304 없음, 실패 시 머리글 누출 없음.
 
-const TEST_SECRET = "headparheadparheadparheadparheadparheadparheadpar12"
+const TEST_SECRET = "TEST_PLACEHOLDER-head-par-secret-0001"
 const READ_HEADERS = {
   host: "localhost:3141",
   "x-naia-proxy-secret": TEST_SECRET,

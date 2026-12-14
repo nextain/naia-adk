@@ -474,7 +474,7 @@ describe('WPS 2-step external agent pairing lifecycle', () => {
   })
 
   it('isolates ext_invite_updated SSE events so external agents never receive them', async () => {
-    const extToken = 'existing-ext-agent-secret-token'
+    const extToken = 'TEST_PLACEHOLDER-ext-agent-token-0001'
     const fx = await createPairingFixture({
       initialTokens: {
         [sha256(extToken)]: {

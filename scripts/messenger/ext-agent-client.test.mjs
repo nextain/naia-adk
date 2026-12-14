@@ -268,7 +268,7 @@ test('F11 watchChannel aborts cleanly via AbortController', async () => {
 test('pairWithInvite claims, polls 202 -> 200, writes 0600 token file, and CLI never prints token', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ext-pair-cli-'));
   const tokenFile = join(dir, 'secrets', 'agent.token');
-  const issuedToken = 'super-secret-agent-token-do-not-print-12345';
+  const issuedToken = 'TEST_PLACEHOLDER-super-agent-token-12345-do-not-print';
   let tokenPolls = 0;
 
   const server = http.createServer((req, res) => {
@@ -338,7 +338,7 @@ test('pairWithInvite claims, polls 202 -> 200, writes 0600 token file, and CLI n
 test('H2 pairWithInvite retries on 429 without losing claimSecret and honors NAIA_PAIR_URL env', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ext-pair-429-'));
   const tokenFile = join(dir, 'token');
-  const issuedToken = 'tok-after-429-retry-secret';
+  const issuedToken = 'TEST_PLACEHOLDER-tok-after-429-retry-0001';
   let tokenAttempts = 0;
 
   const mockFetch = async (url, init) => {
