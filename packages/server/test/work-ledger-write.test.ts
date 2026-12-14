@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import os from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { createPortalWorkLedgerItem, LedgerWriteError, patchPortalWorkLedgerItem } from "../src/work-ledger-write.js"
+import { createPortalWorkLedgerItem, LedgerWriteError, patchPortalWorkLedgerItem, resolveWorkWakeSpoolDir } from "../src/work-ledger-write.js"
 import { queryPortalWorkLedger, WorkWakeOutboxSweeper } from "../src/work-ledger-portal.js"
 
 const tempDirs: string[] = []
@@ -27,6 +27,23 @@ afterEach(() => {
 })
 
 describe("work-ledger write API & recurring cycle", () => {
+  it("shares the default wake spool path with the sweeper and removes terminal outbox files", async () => {
+    const dir = setupTempAdk()
+    const ledgerDir = path.join(dir, ".agents/work/ledger")
+    const spoolDir = resolveWorkWakeSpoolDir(ledgerDir, {})
+    const created = await createPortalWorkLedgerItem(dir, { role: "naia", title: "default spool route", scheduleType: "undecided" }, { env: {}, now: Date.parse("2026-12-14T12:34:56.789Z") })
+    expect(spoolDir).toBe(path.join(path.dirname(fs.realpathSync(ledgerDir)), "wake-spool"))
+    expect(fs.existsSync(path.join(spoolDir, (created.item.wake_pending as any).spool_file))).toBe(true)
+    const sweeper = new WorkWakeOutboxSweeper(ledgerDir, spoolDir, 1000, () => Date.parse("2026-12-14T12:35:56.789Z"))
+    expect(fs.readdirSync(spoolDir).filter((name) => name.endsWith(".json"))).toHaveLength(1)
+    const ledgerPath = path.join(ledgerDir, "naia.json")
+    const terminalLedger = JSON.parse(fs.readFileSync(ledgerPath, "utf8"))
+    terminalLedger.items[0].status = "done"
+    fs.writeFileSync(ledgerPath, JSON.stringify(terminalLedger))
+    await sweeper.sweep()
+    expect(fs.readdirSync(spoolDir).filter((name) => name.endsWith(".json"))).toEqual([])
+    expect(fs.existsSync(path.join(ledgerDir, "wake-spool"))).toBe(false)
+  })
   it("creates recurring card with CLI scaffold, cycles waiting <-> open with idempotency, and projects calendar dates", async () => {
     const dir = setupTempAdk()
     const t0 = Date.parse("2026-12-07T00:00:00.000Z")

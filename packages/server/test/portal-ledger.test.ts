@@ -1,9 +1,15 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest"
+import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest"
 import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import { createServer } from "../src/server.js"
 import { queryPortalWorkLedger, WorkWakeOutboxSweeper } from "../src/work-ledger-portal.js"
+
+const savedLedgerDir = process.env.NAIA_WORK_LEDGER_DIR
+afterEach(() => {
+  if (savedLedgerDir === undefined) delete process.env.NAIA_WORK_LEDGER_DIR
+  else process.env.NAIA_WORK_LEDGER_DIR = savedLedgerDir
+})
 
 describe("Portal work-ledger routes (/api/portal/ledger)", () => {
   const TEST_SECRET = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
@@ -297,6 +303,29 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
     }
   })
 
+  it("rejects FAIL review receipts and accepts schema-2 PASS receipts without verdict", async () => {
+    const ledgerPath = path.join(configuredRoot, ".agents/work/ledger/minho.json")
+    const receiptDir = path.join(configuredRoot, ".agents/work/ledger/receipts/minho")
+    fs.mkdirSync(receiptDir, { recursive: true })
+    const ledger = JSON.parse(fs.readFileSync(ledgerPath, "utf8"))
+    ledger.items.push(
+      { id: "w-fail-receipt", title: "FAIL receipt", status: "review_pending", current_attempt_id: "attempt-fail", card_kind: "task_worker", require_review: true, completion_scope: "full", schedule_type: "undecided", schedule_scope: "agent", due: null, from: {} },
+      { id: "w-schema2-receipt", title: "Schema 2 receipt", status: "review_pending", current_attempt_id: "attempt-schema2", card_kind: "task_worker", require_review: true, completion_scope: "full", schedule_type: "undecided", schedule_scope: "agent", due: null, from: {} },
+    )
+    fs.writeFileSync(ledgerPath, JSON.stringify(ledger))
+    const { p0ReceiptFileName } = await import("../src/p0-approval-verify.js")
+    fs.writeFileSync(path.join(receiptDir, p0ReceiptFileName("minho", "w-fail-receipt", "attempt-fail")), JSON.stringify({ schema: 2, role: "minho", card_id: "w-fail-receipt", attempt_id: "attempt-fail", verdict: "FAIL", reviewed_sha: "a".repeat(40), origin_sha256: "b".repeat(64), scope_mode: "full", verified_at: new Date().toISOString() }))
+    fs.writeFileSync(path.join(receiptDir, p0ReceiptFileName("minho", "w-schema2-receipt", "attempt-schema2")), JSON.stringify({ schema: 2, role: "minho", card_id: "w-schema2-receipt", attempt_id: "attempt-schema2", reviewed_sha: "c".repeat(40), origin_sha256: "d".repeat(64), scope_mode: "full", verified_at: new Date().toISOString() }))
+    process.env.NAIA_WORK_LEDGER_DIR = path.join(configuredRoot, ".agents/work/ledger")
+
+    const failed = await appConfigured.inject({ method: "PATCH", url: "/api/portal/ledger/minho/w-fail-receipt", headers: TRUSTED_HEADERS, payload: { status: "done" } })
+    expect(failed.statusCode).toBe(409)
+    expect(failed.json()).toMatchObject({ error: "REVIEW_REQUIRED" })
+    const passed = await appConfigured.inject({ method: "PATCH", url: "/api/portal/ledger/minho/w-schema2-receipt", headers: TRUSTED_HEADERS, payload: { status: "done" } })
+    expect(passed.statusCode).toBe(200)
+    expect(passed.json().item.status).toBe("done")
+  })
+
   it("matches cards linked to a specific document (source + path)", async () => {
     const adkDocRes = await appConfigured.inject({
       method: "GET",
@@ -582,6 +611,33 @@ describe("Portal worker panel passthrough (/api/portal/ledger)", () => {
       expect(body.thresholds).toEqual({ cpuPct: null, ramPct: null, diskPct: null, subPct: null, staleAfterSec: null })
       expect(body.activeSubagents).toBeNull()
     } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it("returns systemdProbeOk false from runtime-status.json through the portal API", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "adk-ledger-systemd-probe-"))
+    let app: Awaited<ReturnType<typeof createServer>> | undefined
+    try {
+      const ledgerDir = path.join(root, ".agents/work/ledger")
+      fs.mkdirSync(ledgerDir, { recursive: true })
+      fs.mkdirSync(path.join(root, "config"), { recursive: true })
+      fs.writeFileSync(path.join(ledgerDir, "minho.json"), JSON.stringify({ version: 1, role: "minho", publication: { systemd_probe_ok: false, active_subagents: 0 }, items: [] }))
+      fs.writeFileSync(path.join(ledgerDir, "runtime-status.json"), JSON.stringify({ systemd_probe_ok: false, active_subagents: 0 }))
+      fs.writeFileSync(path.join(root, "config/work-ledger.json"), JSON.stringify({ version: 1, roles: [{ role: "minho" }] }))
+      app = await createServer({ root, port: 3141, host: "127.0.0.1" })
+      ;(app as any).proxySecret = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+      const response = await app.inject({ method: "GET", url: "/api/portal/ledger", headers: {
+        host: "localhost:3141",
+        "x-naia-proxy-secret": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+        "x-naia-peer": "127.0.0.1",
+        "x-naia-local": "127.0.0.1",
+        "x-naia-origin-ok": "1",
+      } })
+      expect(response.statusCode).toBe(200)
+      expect(response.json().systemdProbeOk).toBe(false)
+    } finally {
+      await app?.close()
       fs.rmSync(root, { recursive: true, force: true })
     }
   })

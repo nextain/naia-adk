@@ -184,8 +184,8 @@ export function WorkBoard({
     ? liveThreads.filter((th) => th.role === selectedRole)
     : liveThreads
   const filteredProcessingItems = selectedRole
-    ? items.filter((item) => item.role === selectedRole && isProcessingWorkerItem(item))
-    : items.filter((item) => isProcessingWorkerItem(item))
+    ? items.filter((item) => item.role === selectedRole && (isProcessingWorkerItem(item) || item.status === "in_progress" || item.status === "review_pending"))
+    : items.filter((item) => isProcessingWorkerItem(item) || item.status === "in_progress" || item.status === "review_pending")
   const renderedProcessingItems = filteredProcessingItems.filter((item) =>
     !filteredLiveThreads.some((thread) => thread.role === item.role && (thread.id === item.id || thread.parentId === item.id || thread.id === `${item.id}:drive`)),
   )

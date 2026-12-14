@@ -248,7 +248,8 @@ describe("work-ledger-view pure helpers", () => {
     )
 
     const cols = splitSummaryColumns(items, {})
-    assert.deepEqual(cols.openItems.map((i) => i.id).sort(), ["int-1", "open-1", "rev-1"])
+    assert.deepEqual(cols.openItems.map((i) => i.id).sort(), ["int-1", "open-1"])
+    assert.deepEqual(cols.processingItems.map((i) => i.id), ["rev-1"])
 
     const summary = summarizeLedgerCards(items)
     assert.equal(summary.interrupted, 1)

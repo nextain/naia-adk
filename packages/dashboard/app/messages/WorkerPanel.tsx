@@ -269,7 +269,7 @@ export function WorkerPanel(props: WorkerPanelProps): React.ReactElement {
           {staleLabel}
         </p>
       ) : null}
-      {props.systemdProbeOk === false ? (
+      {props.systemdProbeOk === false && !props.open ? (
         <p data-testid="workspace-systemd-probe-error" className="text-[10px] text-amber-300">
           {locale === "en" ? "System service probe failed." : "systemd 상태 확인에 실패했습니다."}
         </p>

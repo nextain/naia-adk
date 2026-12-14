@@ -27,6 +27,16 @@ import {
 } from "@naia-adk/core"
 import { inferTenantSlugFromRoot } from "./team-context.js"
 
+export function resolveWorkWakeSpoolDir(
+  ledgerDir: string,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+): string {
+  const configuredDir = env.NAIA_WORK_WAKE_SPOOL_DIR?.trim()
+  return configuredDir
+    ? path.resolve(configuredDir)
+    : path.join(path.dirname(path.resolve(ledgerDir)), "wake-spool")
+}
+
 export class LedgerWriteError extends Error {
   statusCode: number
   code: string
@@ -313,10 +323,9 @@ export async function createPortalWorkLedgerItem(
     .split(",").map((part) => part.split(":", 1)[0].trim()).filter(Boolean))
   const ledgerDirReal = fs.realpathSync.native(path.dirname(filePath))
   const storageRoot = fs.realpathSync.native(path.dirname(ledgerDirReal))
-  const configuredSpoolDir = env.NAIA_WORK_WAKE_SPOOL_DIR?.trim()
   let realWakeDir: string | null = null
   if (activeWakeRoles.has(role)) {
-    const wakeDir = configuredSpoolDir ? path.resolve(configuredSpoolDir) : path.join(path.dirname(ledgerDirReal), "wake-spool")
+    const wakeDir = resolveWorkWakeSpoolDir(ledgerDirReal, env)
     fs.mkdirSync(wakeDir, { recursive: true })
     realWakeDir = fs.realpathSync.native(wakeDir)
     if (realWakeDir !== storageRoot && !realWakeDir.startsWith(`${storageRoot}${path.sep}`)) {
@@ -398,7 +407,7 @@ export async function createPortalWorkLedgerItem(
     }
     if (activeWakeRoles.has(role)) {
       const eventKey = `work-${createHash("sha256").update(`${role}:${itemId}`).digest("hex").slice(0, 16)}`
-      const createdAt17 = String(nowMs).padStart(17, "0")
+      const createdAt17 = new Date(nowMs).toISOString().replace(/[-:TZ.]/g, "")
       const spoolFile = `${createdAt17}-${eventKey}-route-${role}.json`
       newItem.wake_pending = { event_key: eventKey, spool_file: spoolFile, role, created_at: nowIso }
       const spoolPath = path.join(realWakeDir!, spoolFile)

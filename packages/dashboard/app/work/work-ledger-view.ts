@@ -447,10 +447,13 @@ export function splitSummaryColumns(
     locale: opts.locale,
   })
   const limit = opts.recentDoneLimit ?? 20
-  const processingItems = filtered.filter((i) => isProcessingWorkerItem(i))
+  const processingItems = filtered.filter((i) =>
+    isProcessingWorkerItem(i) || i.status === "in_progress" || i.status === "review_pending",
+  )
+  const processingIds = new Set(processingItems.map((i) => `${i.role}:${i.id}`))
   const openItems = filtered.filter((i) => {
     const st = effectiveLedgerStatus(i)
-    return (st === "open" || st === "in_progress" || st === "interrupted" || st === "review_pending") && !isProcessingWorkerItem(i)
+    return (st === "open" || st === "in_progress" || st === "interrupted" || st === "review_pending") && !processingIds.has(`${i.role}:${i.id}`)
   })
   const queuedWaitingItems = filtered.filter((i) => effectiveLedgerStatus(i) === "waiting")
   const waitingItems = filtered.filter((i) => isHumanConfirmEligible(i) || i.status === "escalated_human")

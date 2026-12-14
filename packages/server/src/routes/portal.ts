@@ -43,6 +43,7 @@ import {
   createPortalWorkLedgerItem,
   LedgerWriteError,
   patchPortalWorkLedgerItem,
+  resolveWorkWakeSpoolDir,
   type CreateLedgerItemInput,
   type PatchLedgerItemInput,
 } from "../work-ledger-write.js"
@@ -55,14 +56,15 @@ function normalizeLedgerWriteItem(raw: Record<string, unknown>, role: string): W
   const createdAt = typeof raw.created_at === "string" && Number.isFinite(Date.parse(raw.created_at)) ? raw.created_at : null
   const checkedAt = typeof raw.checked_at === "string" && Number.isFinite(Date.parse(raw.checked_at)) ? raw.checked_at : null
   const from = raw.from && typeof raw.from === "object" ? raw.from as Record<string, unknown> : {}
-  const worker = raw.worker && typeof raw.worker === "object" ? raw.worker as Record<string, unknown> : {}
   return {
     id: String(raw.id ?? ""), role, title: String(raw.title ?? ""), status: status as WorkLedgerNormalizedItem["status"],
     due, dueMs: due ? Date.parse(due) : null, overdue: false, isTodo: status === "open" || status === "in_progress" || status === "review_pending",
     createdAt, checkedAt, note: "", channel: "", msgId: "", quote: "",
     sourceUrl: null, rawResults: Array.isArray(raw.links) ? raw.links.filter((x): x is string => typeof x === "string") : [],
-    workerName: typeof worker.name === "string" ? worker.name : null, hasDrive: false, group_id: typeof raw.group_id === "string" ? raw.group_id : null,
-    scheduleType: "once", scheduleScope: "agent", recurrence: null, nextRunAt: null, lastRunAt: null, runCount: 0, runHistory: [],
+    workerName: null, hasDrive: false, group_id: typeof raw.group_id === "string" ? raw.group_id : null,
+    scheduleType: raw.schedule_type === "ongoing" || raw.schedule_type === "recurring" || raw.schedule_type === "undecided" ? raw.schedule_type : "once",
+    scheduleScope: raw.schedule_scope === "personal" || raw.schedule_scope === "group" ? raw.schedule_scope : "agent",
+    recurrence: null, nextRunAt: null, lastRunAt: null, runCount: 0, runHistory: [],
   }
 }
 
@@ -89,10 +91,21 @@ async function findVerifiedReviewReceipt(root: string, role: string, cardId: str
     const stat = fs.lstatSync(receiptPath)
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 128 * 1024) return null
     const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"))
-    if (receipt?.role === role && receipt?.card_id === cardId
+    if (receipt?.verdict != null && String(receipt.verdict).toUpperCase() !== "PASS") return null
+    const schema2Pass = receipt?.schema === 2
+      && receipt?.role === role
+      && receipt?.card_id === cardId
+      && String(receipt?.attempt_id) === activeAttemptId
+      && typeof receipt?.reviewed_sha === "string" && receipt.reviewed_sha.length > 0
+      && typeof receipt?.origin_sha256 === "string" && receipt.origin_sha256.length > 0
+      && typeof receipt?.verified_at === "string" && Number.isFinite(Date.parse(receipt.verified_at))
+      && (receipt?.verdict === undefined || String(receipt.verdict).toUpperCase() === "PASS");
+    const legacyPass = receipt?.schema !== 2
+      && (receipt?.verdict === "PASS" || receipt?.verdict === "pass");
+    if ((schema2Pass || legacyPass) && receipt?.role === role && receipt?.card_id === cardId
       && String(receipt?.attempt_id) === activeAttemptId
       && (receipt?.scope_mode === targetScope || (targetScope === "full" && receipt?.scope_mode === undefined))
-      && (receipt?.verdict === "PASS" || receipt?.verdict === "FAIL" || receipt?.verdict === "pass" || receipt?.verdict === "fail")) return receipt
+      ) return receipt
   } catch { /* missing or malformed receipts are not review evidence */ }
   return null
 }
@@ -1523,7 +1536,7 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
   const ledgerDir = process.env.NAIA_WORK_LEDGER_DIR?.trim()
   if (ledgerDir) {
     const resolvedLedgerDir = path.resolve(ledgerDir)
-    const spoolDir = path.resolve(process.env.NAIA_WORK_WAKE_SPOOL_DIR?.trim() || path.join(resolvedLedgerDir, "wake-spool"))
+    const spoolDir = resolveWorkWakeSpoolDir(resolvedLedgerDir, process.env)
     const sweeper = new WorkWakeOutboxSweeper(resolvedLedgerDir, spoolDir)
     sweeper.start()
     app.addHook("onClose", async () => sweeper.stop())

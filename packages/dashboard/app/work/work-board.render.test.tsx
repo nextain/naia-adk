@@ -227,7 +227,16 @@ describe("WorkBoard render", () => {
     }
     const html = renderToStaticMarkup(<WorkBoard status="ready" ledger={ledger} hasBoard={true} />)
     assert.ok(html.includes("work-live-thread-thread-b"))
-    assert.ok(html.includes("ledger-card-card-a"))
+    const liveListStart = html.indexOf('data-testid="work-live-threads-list"')
+    const processingSectionEnd = html.indexOf('data-testid="work-queued-waiting-section"')
+    const liveList = html.slice(liveListStart, processingSectionEnd === -1 ? html.length : processingSectionEnd)
+    assert.ok(liveList.includes("Ledger A"))
+    assert.equal((liveList.match(/Ledger A/g) ?? []).length, 1)
+    assert.ok(html.includes('data-testid="work-kpi-processing" class="text-2xl font-bold text-violet-200 mt-1">2</div>'))
+    assert.ok(html.includes('data-testid="work-processing-section"'))
+    assert.ok(html.includes('<span class="rounded-full bg-violet-950 px-2 py-0.5 text-xs text-violet-200">2</span>'))
+    const summaryOpenCount = html.match(/data-testid="summary-open-count"[^>]*>(\d+)</)?.[1]
+    assert.equal(summaryOpenCount, "0")
   })
 
   it("shows an empty processing notice and filters the detail tab by processing", () => {

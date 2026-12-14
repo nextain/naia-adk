@@ -2555,13 +2555,16 @@ export function MessengerView({
   const rolesRef = useRef(getMentionRoles())
   const refreshRolesLastAtRef = useRef(0)
   const refreshRolesInFlightRef = useRef(false)
+  const refreshRolesAliveRef = useRef(true)
   const refreshRoles = useCallback(() => {
+    if (disableStream || !refreshRolesAliveRef.current) return
     const now = Date.now()
     if (refreshRolesInFlightRef.current || now - (refreshRolesLastAtRef.current ?? 0) < 5000) return
     refreshRolesLastAtRef.current = now
     refreshRolesInFlightRef.current = true
     void fetchMessengerRoles(f)
       .then(({ roles, assistantRoleId: nextAssistantId }) => {
+        if (!refreshRolesAliveRef.current) return
         const normalizedRoles = setMentionRoles(roles)
         rolesRef.current = normalizedRoles
         setAssistantRoleId(nextAssistantId)
@@ -2569,14 +2572,16 @@ export function MessengerView({
       })
       .catch(() => undefined)
       .finally(() => { refreshRolesInFlightRef.current = false })
-  }, [f])
+  }, [disableStream, f])
   useEffect(() => {
+    refreshRolesAliveRef.current = true
     refreshRoles()
     const onFocus = () => refreshRoles()
     const onVisibility = () => { if (document.visibilityState === "visible") refreshRoles() }
     window.addEventListener("focus", onFocus)
     document.addEventListener("visibilitychange", onVisibility)
     return () => {
+      refreshRolesAliveRef.current = false
       window.removeEventListener("focus", onFocus)
       document.removeEventListener("visibilitychange", onVisibility)
     }

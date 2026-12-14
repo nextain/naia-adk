@@ -3203,6 +3203,7 @@ export function WorkspaceDrawer({
                         })
                         if (!res.ok) throw new Error(`HTTP ${res.status}`)
                         setWorkAddTitle("")
+                        setWorkAddResultLinks("")
                         setWorkAddOpen(false)
                         workStartedRef.current = false
                         await reloadWorkLedger()

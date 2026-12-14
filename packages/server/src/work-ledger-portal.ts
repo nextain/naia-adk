@@ -106,6 +106,7 @@ export interface LedgerApiResponse {
   filteredSummary: WorkLedgerSummary
   maxSubagents: number | null
   activeSubagents: number | null
+  systemdProbeOk: boolean | null
   liveThreads: WorkLiveThread[]
   workerUnits: WorkLedgerWorkerUnit[]
   hostStats: WorkLedgerHostStats | null
@@ -615,6 +616,7 @@ export async function queryPortalWorkLedger(
       filteredSummary: loaded.summary,
       maxSubagents: loaded.maxSubagents,
       activeSubagents: null,
+      systemdProbeOk: null,
       liveThreads: [],
       workerUnits: [],
       hostStats: null,
@@ -691,19 +693,6 @@ export async function queryPortalWorkLedger(
     } catch { /* roles without a readable guild configuration omit source URLs */ }
   }
   for (const item of allPublicItems) {
-    if (!item.sourceUrl) {
-      const raw = privateSourceById.get(`${item.role}:${item.id}`)
-      const channel = raw?.channel ?? ""
-      const messageId = raw?.msgId ?? ""
-      const guildId = roleGuildIds.get(item.role) ?? ""
-      const rawCard = privateCards.get(`${item.role}:${item.id}`)
-      const rawFrom = rawCard?.from && typeof rawCard.from === "object" ? rawCard.from as Record<string, unknown> : {}
-      const sourceChannel = typeof rawFrom.channel === "string" ? rawFrom.channel : channel
-      const sourceMessageId = typeof rawFrom.msg_id === "string" ? rawFrom.msg_id : messageId
-      if (sourceChannel && sourceMessageId && guildId && !/[\s/\\#?]/.test(sourceChannel) && !/[\s/\\#?]/.test(sourceMessageId)) {
-        item.sourceUrl = `https://discord.com/channels/${encodeURIComponent(guildId)}/${encodeURIComponent(sourceChannel)}/${encodeURIComponent(sourceMessageId)}`
-      }
-    }
     const card = privateCards.get(`${item.role}:${item.id}`)
     const worker = card?.worker && typeof card.worker === "object" ? card.worker as Record<string, unknown> : {}
     const workerName = typeof worker.name === "string" ? worker.name : null
@@ -775,6 +764,7 @@ export async function queryPortalWorkLedger(
     filteredSummary,
     maxSubagents: loaded.maxSubagents,
     activeSubagents: loaded.activeSubagents,
+    systemdProbeOk: loaded.systemdProbeOk,
     liveThreads: filteredLiveThreads,
     workerUnits: loaded.workerUnits,
     hostStats: loaded.hostStats,
@@ -941,6 +931,17 @@ export class WorkWakeOutboxSweeper {
               const envelope = { role: stem, card_id: card.id, event_key: pending.event_key, created_at: pending.created_at }
               this.inflight.add(spoolKey)
               try { await atomicJson(spoolPath, envelope) } finally { this.inflight.delete(spoolKey) }
+            }
+          }
+          for (const spoolEntry of fs.readdirSync(realSpoolDir, { withFileTypes: true })) {
+            if (!spoolEntry.isFile() || !new RegExp(`^\\d{17}-work-[0-9a-f]{16}-route-${stem}\\.json$`).test(spoolEntry.name)) continue
+            const spoolPath = path.join(realSpoolDir, spoolEntry.name)
+            const stillPending = ledger.items.some((card: any) => {
+              const pending = card?.wake_pending
+              return pending?.spool_file === spoolEntry.name && !isWorkEventTerminal(card, pending.event_key, this.now())
+            })
+            if (!stillPending) {
+              try { fs.unlinkSync(spoolPath) } catch (err: any) { if (err?.code !== "ENOENT") throw err }
             }
           }
           if (changed) await atomicJson(ledgerPath, ledger)
