@@ -518,11 +518,14 @@ function parseStatusFilter(rawStatus: string | undefined): {
   for (const t of tokens) {
     if (t === "todo") {
       allowed.add("open")
+      allowed.add("in_progress")
       allowed.add("waiting_human")
       allowed.add("interrupted")
       allowed.add("review_pending")
     } else if (t === "processing") {
       includeProcessing = true
+    } else if (t === "in_progress") {
+      allowed.add("in_progress")
     } else if (
       t === "waiting"
       || t === "open"
@@ -679,6 +682,10 @@ export async function queryPortalWorkLedger(
       } catch { /* loader has already reported unreadable ledgers */ }
     }
   }
+  const persistedStatuses = new Map<string, WorkLedgerStatus>()
+  for (const [key, card] of privateCards) {
+    if (typeof card.status === "string") persistedStatuses.set(key, card.status as WorkLedgerStatus)
+  }
   const privateSourceById = new Map(loaded.items.map((item) => [`${item.role}:${item.id}`, { channel: item.channel, msgId: item.msgId }]))
   const roleGuildIds = new Map<string, string>()
   if (loaded.dir) {
@@ -702,6 +709,7 @@ export async function queryPortalWorkLedger(
 
   const roleFilter = typeof q.role === "string" && q.role.trim() ? q.role.trim() : null
   const statusCriterion = parseStatusFilter(q.status)
+  const explicitStatusTokens = typeof q.status === "string" ? q.status.split(",").map((token: string) => token.trim()) : []
   const overdueOnly = q.overdue === "1" || q.overdue === "true"
   const docSourceFilter = typeof q.source === "string" && q.source.trim() ? q.source.trim() : null
   const docPathFilter = typeof q.path === "string" && q.path.trim() ? normalizeDocRelPath(q.path.trim()) : null
@@ -717,7 +725,10 @@ export async function queryPortalWorkLedger(
     if (typeFilter && typeFilter !== "all" && item.scheduleType !== typeFilter) return false
     if (statusCriterion) {
       const effectiveStatus = effectivePortalStatus(item)
-      const matchesStatus = statusCriterion.statuses.size > 0 && statusCriterion.statuses.has(effectiveStatus)
+      const requestedInProgress = statusCriterion.statuses.has("in_progress")
+      const persistedStatus = persistedStatuses.get(`${item.role}:${item.id}`)
+      const matchesRawInProgress = requestedInProgress && persistedStatus === "in_progress"
+      const matchesStatus = matchesRawInProgress || (statusCriterion.statuses.size > 0 && statusCriterion.statuses.has(effectiveStatus))
       const matchesProcessing =
         statusCriterion.includeProcessing
         && (isProcessingPortalItem(item) || (effectiveStatus === "open" && Boolean(item.activeWorkerName)))
@@ -928,13 +939,22 @@ export class WorkWakeOutboxSweeper {
             }
             const spoolKey = `${stem}:${pending.event_key}`
             if (!this.inflight.has(spoolKey) && !spoolExists) {
-              const envelope = { role: stem, card_id: card.id, event_key: pending.event_key, created_at: pending.created_at }
+              const title = typeof card.title === "string" ? card.title : ""
+              const envelope = {
+                v: 1,
+                role: stem,
+                file: pending.spool_file.replace(/\.json$/, ".md"),
+                body: `[WORK] ${stem} card=${card.id} event=${pending.event_key}\n${title}`,
+                card_id: card.id,
+                event_key: pending.event_key,
+                created_at: pending.created_at,
+              }
               this.inflight.add(spoolKey)
               try { await atomicJson(spoolPath, envelope) } finally { this.inflight.delete(spoolKey) }
             }
           }
           for (const spoolEntry of fs.readdirSync(realSpoolDir, { withFileTypes: true })) {
-            if (!spoolEntry.isFile() || !new RegExp(`^\\d{17}-work-[0-9a-f]{16}-route-${stem}\\.json$`).test(spoolEntry.name)) continue
+            if (!spoolEntry.isFile() || !/^[a-z0-9_-]+$/.test(stem) || !new RegExp(`^\\d{17}-work-[0-9a-f]{16}-route-${stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.json$`).test(spoolEntry.name)) continue
             const spoolPath = path.join(realSpoolDir, spoolEntry.name)
             const stillPending = ledger.items.some((card: any) => {
               const pending = card?.wake_pending

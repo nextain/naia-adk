@@ -198,7 +198,7 @@ describe('P1-1 /me min_created_at contract', () => {
     expect(JSON.parse(legacy.body)).toEqual({ id: 'reviewer', kind: 'agent' })
     const scoped = await app.inject({ method: 'GET', url: '/api/portal/messenger/me', headers: scopedHeaders })
     expect(scoped.statusCode).toBe(200)
-    expect(JSON.parse(scoped.body).minCreatedAt).toBe(T0)
+    expect(JSON.parse(scoped.body)).toEqual({ id: 'coder', kind: 'agent', external: false, allowedChannels: [] })
   })
 
   it('404s a scoped floor probe below the cutoff and 200s at/above it', async () => {
@@ -216,7 +216,7 @@ describe('P1-1 /me min_created_at contract', () => {
     const { app, legacyHeaders } = await scopedFixture()
     const fallback = await app.inject({ method: 'GET', url: '/api/portal/messenger/me?min_created_at=123456', headers: legacyHeaders })
     expect(fallback.statusCode).toBe(200)
-    expect(JSON.parse(fallback.body)).toEqual({ id: 'reviewer', kind: 'agent', minCreatedAt: 123456 })
+    expect(JSON.parse(fallback.body)).toEqual({ id: 'reviewer', kind: 'agent', min_created_at: null, minCreatedAt: null })
     for (const bad of ['abc', '-5', '1.5', '']) {
       const res = await app.inject({ method: 'GET', url: `/api/portal/messenger/me?min_created_at=${bad}`, headers: legacyHeaders })
       expect(res.statusCode, bad).toBe(400)

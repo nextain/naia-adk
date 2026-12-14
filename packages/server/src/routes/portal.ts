@@ -49,6 +49,9 @@ import {
 } from "../work-ledger-write.js"
 import { messengerEnabled, type MessengerPostGuardOptions } from "./portal-messenger.js"
 import { p0ReceiptFileName } from "../p0-approval-verify.js"
+import { verifyLiveP0Approval, APPROVAL_STALE_OR_INVALIDATED } from "../p0-approval-verify.js"
+import { MessengerStore } from "../messenger-store.js"
+import { resolveWorkLedgerLocation } from "@naia-adk/core"
 
 function normalizeLedgerWriteItem(raw: Record<string, unknown>, role: string): WorkLedgerNormalizedItem {
   const status = typeof raw.status === "string" ? raw.status : "open"
@@ -68,28 +71,33 @@ function normalizeLedgerWriteItem(raw: Record<string, unknown>, role: string): W
   }
 }
 
-async function findVerifiedReviewReceipt(root: string, role: string, cardId: string) {
-  const dir = process.env.NAIA_WORK_LEDGER_DIR?.trim()
-    ? path.resolve(process.env.NAIA_WORK_LEDGER_DIR.trim())
-    : path.join(root, ".agents/work/ledger")
+async function findVerifiedReviewReceipt(root: string, role: string, cardId: string, env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env, requestedScope?: unknown) {
+  const location = await resolveWorkLedgerLocation(root, env)
+  const dir = location.dir ? path.resolve(location.dir) : path.join(root, ".agents/work/ledger")
   const receiptDir = path.resolve(dir, "receipts", role)
   const realDir = path.resolve(dir)
   if (!receiptDir.startsWith(`${realDir}${path.sep}`) || isReservedLedgerStem(role) || !/^[a-z0-9_-]+$/.test(role)) return null
-  try { if (fs.realpathSync.native(receiptDir) !== receiptDir) return null } catch { return null }
+  let realReceiptDir: string
+  try {
+    fs.mkdirSync(receiptDir, { recursive: true })
+    realReceiptDir = fs.realpathSync.native(receiptDir)
+  } catch { return null }
   const cardMetadata = (() => {
     try {
       const ledger = JSON.parse(fs.readFileSync(path.join(dir, `${role}.json`), "utf8"))
       const card = ledger.items?.find((item: any) => item?.id === cardId)
-      return card ? { attemptId: card.current_attempt_id, scope: card.completion_scope ?? "full" } : null
+      return card ? { attemptId: card.current_attempt_id, scope: requestedScope ?? card.completion_scope ?? "full", completionScope: card.completion_scope ?? null } : null
     } catch { return null }
   })()
-  if (typeof cardMetadata?.attemptId !== "string" || !cardMetadata.attemptId) return null
-  const activeAttemptId = cardMetadata.attemptId
+  if (cardMetadata?.attemptId === undefined || cardMetadata.attemptId === null || !String(cardMetadata.attemptId)) return null
+  const activeAttemptId = String(cardMetadata.attemptId)
   const targetScope = cardMetadata.scope
   const receiptPath = path.join(receiptDir, p0ReceiptFileName(role, cardId, activeAttemptId))
   try {
     const stat = fs.lstatSync(receiptPath)
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 128 * 1024) return null
+    const realReceiptPath = fs.realpathSync.native(receiptPath)
+    if (!realReceiptPath.startsWith(`${realReceiptDir}${path.sep}`)) return null
     const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"))
     if (receipt?.verdict != null && String(receipt.verdict).toUpperCase() !== "PASS") return null
     const schema2Pass = receipt?.schema === 2
@@ -105,6 +113,7 @@ async function findVerifiedReviewReceipt(root: string, role: string, cardId: str
     if ((schema2Pass || legacyPass) && receipt?.role === role && receipt?.card_id === cardId
       && String(receipt?.attempt_id) === activeAttemptId
       && (receipt?.scope_mode === targetScope || (targetScope === "full" && receipt?.scope_mode === undefined))
+      && (requestedScope === undefined || requestedScope === null || receipt?.scope_mode === requestedScope)
       ) return receipt
   } catch { /* missing or malformed receipts are not review evidence */ }
   return null
@@ -1502,6 +1511,7 @@ export async function withDocWriteLock<T>(realPath: string, fn: () => Promise<T>
 export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, done) => {
   const root = (app as FastifyInstance & { adkRoot: string }).adkRoot
   const getFolderCtx = (): FolderCheckContext | undefined => (app as any).folderCheckContext
+  const requestRootOf = (req: FastifyRequest): string => (req as any).portalTeamCtx?.tenantRoot ?? root
   const beforeRenameHook = opts?.beforeRename
   const beforeAssetWriteHook = opts?.beforeAssetWrite
 
@@ -1533,13 +1543,70 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
 
   // Keep outbox recovery inside the configured ledger/spool roots. This service
   // runs with ProtectHome=yes and must never traverse role home directories.
-  const ledgerDir = process.env.NAIA_WORK_LEDGER_DIR?.trim()
-  if (ledgerDir) {
-    const resolvedLedgerDir = path.resolve(ledgerDir)
+  const startLedgerSweeper = async (effectiveRoot: string) => {
+    const location = await resolveWorkLedgerLocation(effectiveRoot, process.env)
+    if (!location.configured || !location.available || !location.dir) return
+    const resolvedLedgerDir = path.resolve(location.dir)
     const spoolDir = resolveWorkWakeSpoolDir(resolvedLedgerDir, process.env)
     const sweeper = new WorkWakeOutboxSweeper(resolvedLedgerDir, spoolDir)
     sweeper.start()
-    app.addHook("onClose", async () => sweeper.stop())
+    portalSweepers.push(sweeper)
+  }
+  const portalSweepers: WorkWakeOutboxSweeper[] = []
+  app.addHook("onClose", async () => { for (const sweeper of portalSweepers) sweeper.stop() })
+  const ledgerSweeperRoots = new Set<string>()
+  const ensureLedgerSweeper = async (effectiveRoot: string) => {
+    const location = await resolveWorkLedgerLocation(effectiveRoot, process.env)
+    if (!location.dir) return
+    const key = path.resolve(location.dir)
+    if (ledgerSweeperRoots.has(key)) return
+    ledgerSweeperRoots.add(key)
+    await startLedgerSweeper(effectiveRoot)
+  }
+  app.addHook("onReady", async () => {
+    try { await ensureLedgerSweeper(root) }
+      catch (error) { app.log.warn({ error: String(error) }, "Work wake sweeper unavailable") }
+  })
+
+  const verifyP0ReceiptIfNeeded = async (
+    effectiveRoot: string,
+    routeOptions: PortalOptions,
+    role: string,
+    cardId: string,
+    receipt: any,
+    input: PatchLedgerItemInput,
+  ) => {
+    const signalsP0 = receipt?.scope_mode === "p0" || receipt?.approval_channel_id != null || receipt?.approval_message_id != null || (input as any).completion_scope === "p0" || (input as any).card?.completion_scope === "p0"
+    if (!signalsP0) return
+    try {
+      const ledgerLocation = await resolveWorkLedgerLocation(effectiveRoot, process.env)
+      if (!ledgerLocation.dir) throw new Error(APPROVAL_STALE_OR_INVALIDATED)
+      const ledgerPath = path.join(ledgerLocation.dir, `${role}.json`)
+      const ledger = JSON.parse(fs.readFileSync(ledgerPath, "utf8"))
+      const card = ledger.items?.find((entry: any) => entry?.id === cardId)
+      const needsLiveP0 = receipt?.scope_mode === "p0" || receipt?.approval_channel_id != null || receipt?.approval_message_id != null || card?.completion_scope === "p0" || (input as any).completion_scope === "p0"
+      if (!needsLiveP0) return
+      if (!card || !receipt || typeof receipt.approval_message_id !== "string") throw new Error(APPROVAL_STALE_OR_INVALIDATED)
+      const dbPath = routeOptions.messengerDbPath ?? path.join(effectiveRoot, "data-company/messenger/messenger.db")
+      const store = new MessengerStore(dbPath)
+      try {
+        const read = (id: string) => {
+          const msg = store.message(id, { id: "portal-approval-verifier", kind: "human" })
+          if (!msg) return null
+          const raw = store.db.prepare("SELECT reply_to_id, reply_parent_body_sha256, reply_parent_edit_version FROM messages WHERE id=?").get(id) as any
+          return { ...msg, reply_to_id: raw?.reply_to_id ?? null, reply_parent_body_sha256: raw?.reply_parent_body_sha256 ?? null, reply_parent_edit_version: raw?.reply_parent_edit_version ?? null, approval: msg.approval ? { ...msg.approval } : null }
+        }
+        const approval = read(receipt.approval_message_id)
+        if (approval?.channel_id !== receipt.approval_channel_id) throw new Error(APPROVAL_STALE_OR_INVALIDATED)
+        const ref = approval?.approval?.decision_method === "reply_allowlist" && approval.approval.decision_message_id
+          ? { replyMessageId: String(approval.approval.decision_message_id), parentMessageId: String(receipt.approval_message_id) }
+          : { formMessageId: String(receipt.approval_message_id) }
+        verifyLiveP0Approval(read, ref as any, role, { role, id: cardId }, ledger.items.map((item: any) => ({ role, id: String(item.id), origin_msg_id: item?.from?.msg_id ?? null })), { env: process.env, close: { receiptBodySha256: receipt.approval_body_sha256 } })
+      } finally { store.close() }
+    } catch (error: any) {
+      const err = Object.assign(new Error(APPROVAL_STALE_OR_INVALIDATED), { statusCode: 409, code: APPROVAL_STALE_OR_INVALIDATED })
+      throw err
+    }
   }
 
   app.addHook("onRequest", async (req, reply) => {
@@ -3764,12 +3831,33 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
     const { role, id } = req.params as { role: string; id: string }
     const body = (req.body || {}) as PatchLedgerItemInput
     try {
-      const updated = await patchPortalWorkLedgerItem(effectiveRootOf(req), role, id, body, { reviewReceipt: await findVerifiedReviewReceipt(effectiveRootOf(req), role, id) })
+      const receipt = await findVerifiedReviewReceipt(effectiveRootOf(req), role, id, process.env, (body as any).completion_scope)
+      await verifyP0ReceiptIfNeeded(effectiveRootOf(req), opts, role, id, receipt, body)
+      const updated = await patchPortalWorkLedgerItem(effectiveRootOf(req), role, id, body, { reviewReceipt: receipt })
       return reply.header("cache-control", "no-store").send({ role: updated.role, id: updated.id, item: projectPublicLedgerItem(normalizeLedgerWriteItem(updated.item, role)) })
     } catch (err) {
+      if ((err as any)?.code === APPROVAL_STALE_OR_INVALIDATED) return reply.code(409).send({ error: APPROVAL_STALE_OR_INVALIDATED, code: APPROVAL_STALE_OR_INVALIDATED })
       if (err instanceof LedgerWriteError) {
         return reply.code(err.statusCode).send({ error: err.code, message: err.message })
       }
+      throw err
+    }
+  })
+
+  // Compatibility archive endpoint follows the same live P0 approval gate as PATCH transitions.
+  app.post("/ledger/:role/:id/archive", async (req, reply) => {
+    if (isPublicProxyRequest(req)) return reply.code(403).send({ error: "Forbidden" })
+    if (!checkWriteSecurity(req, reply, true)) return
+    const { role, id } = req.params as { role: string; id: string }
+    const body = (req.body || {}) as PatchLedgerItemInput
+    try {
+      const receipt = await findVerifiedReviewReceipt(effectiveRootOf(req), role, id, process.env, (body as any).completion_scope)
+      await verifyP0ReceiptIfNeeded(effectiveRootOf(req), opts, role, id, receipt, body)
+      const updated = await patchPortalWorkLedgerItem(effectiveRootOf(req), role, id, { ...body, action: "archive" }, { reviewReceipt: receipt })
+      return reply.header("cache-control", "no-store").send({ role: updated.role, id: updated.id, item: projectPublicLedgerItem(normalizeLedgerWriteItem(updated.item, role)) })
+    } catch (err) {
+      if ((err as any)?.code === APPROVAL_STALE_OR_INVALIDATED) return reply.code(409).send({ error: APPROVAL_STALE_OR_INVALIDATED, code: APPROVAL_STALE_OR_INVALIDATED })
+      if (err instanceof LedgerWriteError) return reply.code(err.statusCode).send({ error: err.code, message: err.message })
       throw err
     }
   })
@@ -3786,9 +3874,12 @@ export const portalRoutes: FastifyPluginCallback<PortalOptions> = (app, opts, do
       return reply.code(409).send({ error: "ROLE_REQUIRED", message: "role is required for PATCH /ledger/:id" })
     }
     try {
-      const updated = await patchPortalWorkLedgerItem(effectiveRootOf(req), body.role.trim(), id, body, { reviewReceipt: await findVerifiedReviewReceipt(effectiveRootOf(req), body.role.trim(), id) })
+      const receipt = await findVerifiedReviewReceipt(effectiveRootOf(req), body.role.trim(), id, process.env, (body as any).completion_scope)
+      await verifyP0ReceiptIfNeeded(effectiveRootOf(req), opts, body.role.trim(), id, receipt, body)
+      const updated = await patchPortalWorkLedgerItem(effectiveRootOf(req), body.role.trim(), id, body, { reviewReceipt: receipt })
       return reply.header("cache-control", "no-store").send({ role: updated.role, id: updated.id, item: projectPublicLedgerItem(normalizeLedgerWriteItem(updated.item, body.role.trim())) })
     } catch (err) {
+      if ((err as any)?.code === APPROVAL_STALE_OR_INVALIDATED) return reply.code(409).send({ error: APPROVAL_STALE_OR_INVALIDATED, code: APPROVAL_STALE_OR_INVALIDATED })
       if (err instanceof LedgerWriteError) {
         return reply.code(err.statusCode).send({ error: err.code, message: err.message })
       }

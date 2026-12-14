@@ -1343,6 +1343,24 @@ describe('MessengerStore PR-5 channels, members & admin roles', () => {
       expect(s.searchMessages(human, { query: '원본 내용' })).toHaveLength(0);
     });
 
+    it('invalidates linked approvals when deleting a channel thread or channel', () => {
+      const s = store();
+      const human = { id: 'owner-approval-delete', kind: 'human' as const };
+      const ch = s.createChannel({ id: 'approval-delete-thread', name: '승인 삭제', visibility: 'public' }, human);
+      const { message: form } = s.createChannelThread(ch.id, human, { title: 'P0 승인 요청', body: 'P0 card approval' });
+      s.db.prepare('INSERT INTO approvals(message_id,plan_code,step_code,status,decided_by,decided_at) VALUES (?,?,?,?,?,?)').run(form.id, 'PLAN-DELETE', 'STEP-DELETE', 'approved', human.id, Date.now());
+      s.deleteChannelThread(human, ch.id, form.id);
+      expect((s.db.prepare('SELECT status FROM approvals WHERE message_id=?').get(form.id) as any)?.status).toBe('invalidated_by_delete');
+
+      const ch2 = s.createChannel({ id: 'approval-delete-channel', name: '승인 채널 삭제', visibility: 'public' }, human);
+      const msg2 = s.createMessage(ch2.id, human, 'P0 form');
+      s.db.prepare('INSERT INTO approvals(message_id,plan_code,step_code,status,decided_by,decided_at) VALUES (?,?,?,?,?,?)').run(msg2.id, 'PLAN-DELETE2', 'STEP-DELETE2', 'approved', human.id, Date.now());
+      s.deleteChannel(human, ch2.id);
+      expect((s.db.prepare('SELECT status FROM approvals WHERE message_id=?').get(msg2.id) as any)?.status).toBe('invalidated_by_delete');
+      stores.splice(stores.indexOf(s), 1);
+      s.close();
+    });
+
     it('deleteChannel soft-hides channel and preserves channel/message rows and original body for audit', () => {
       const s = store();
       const admin = { id: 'admin-ch', kind: 'human' as const };

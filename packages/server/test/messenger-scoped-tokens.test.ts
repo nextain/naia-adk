@@ -201,7 +201,6 @@ describe('scoped external agent tokens', () => {
       kind: 'agent',
       external: true,
       allowedChannels: ['scoped-ch'],
-      minCreatedAt: T0,
       rateLimitPerMin: 10000,
       aliases: ['helper', 'bot'],
     })

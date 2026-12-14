@@ -198,6 +198,10 @@ export interface MessengerOptions {
   pairingPerIpLimitPerMin?: number
   /** Optional per-secret rate limit override for /api/ext/pair/:secret/token (defaults to 40/min). */
   pairingPerSecretLimitPerMin?: number
+  channelReplyLang?: Record<string, string>
+  teamReplyLang?: Record<string, string>
+  teamDefaultLang?: Record<string, string>
+  projectReplyLang?: string
 }
 const DEFAULT_UPLOAD_QUOTA_BYTES = 500 * 1024 * 1024
 const ORPHAN_UPLOAD_MS = 24 * 3600_000
@@ -232,7 +236,13 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     try {
       fs.mkdirSync(wakeSpoolDir, { recursive: true, mode: 0o700 })
       fs.accessSync(wakeSpoolDir, fs.constants.W_OK)
-      watch = new MessengerWatch(store, wakeSpoolDir, opts.now, opts.dashboardUrl ?? process.env.NAIA_DASHBOARD_PUBLIC_URL ?? 'http://localhost:3242', { adkRoot: root })
+      watch = new MessengerWatch(store, wakeSpoolDir, opts.now, opts.dashboardUrl ?? process.env.NAIA_DASHBOARD_PUBLIC_URL ?? 'http://localhost:3242', {
+        adkRoot: root,
+        channelReplyLang: opts.channelReplyLang,
+        teamReplyLang: opts.teamReplyLang,
+        teamDefaultLang: opts.teamDefaultLang,
+        projectReplyLang: opts.projectReplyLang,
+      })
       store.db.exec('CREATE TABLE IF NOT EXISTS messenger_upload_owners(attachment_id TEXT PRIMARY KEY REFERENCES attachments(id), author_id TEXT NOT NULL, author_kind TEXT NOT NULL, created_at INTEGER)')
       if (!store.db.prepare('PRAGMA table_info(messenger_upload_owners)').all().some((column:any)=>column.name==='created_at')) {
         // Earlier uploads have no time; give them a full grace period from this start.
@@ -400,9 +410,8 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
     // P1-1: optional visibility-floor probe for origin-context fetchers.
     // `?min_created_at=<ms>` declares the oldest history the caller wants.
     // A scoped token whose cutoff is newer (restricted range) answers 404
-    // ORIGIN_AUTH_SCOPE_ERROR; an unrestricted caller gets a 200 fallback that
-    // echoes the satisfiable floor (`minCreatedAt: number|null`). Without the
-    // query the shape is byte-identical to the legacy contract.
+    // ORIGIN_AUTH_SCOPE_ERROR; an unrestricted caller gets a 200 fallback with
+    // a null floor. Without the query the shape is byte-identical to legacy.
     const q = req.query as any
     const rawFloor = q?.min_created_at ?? q?.minCreatedAt
     let requestedFloor: number | null = null
@@ -424,15 +433,19 @@ export const portalMessengerRoutes: FastifyPluginAsync<MessengerOptions> = async
         kind: who.kind,
         external: who.scope.external ?? false,
         ...(who.scope.allowedChannels ? { allowedChannels: [...who.scope.allowedChannels].sort() } : {}),
-        ...(typeof who.scope.minCreatedAt === 'number' ? { minCreatedAt: who.scope.minCreatedAt } : {}),
+        ...(rawFloor !== undefined ? {
+          min_created_at: typeof who.scope.minCreatedAt === 'number' ? who.scope.minCreatedAt : null,
+          minCreatedAt: typeof who.scope.minCreatedAt === 'number' ? who.scope.minCreatedAt : null,
+        } : {}),
         ...(typeof who.scope.rateLimitPerMin === 'number' ? { rateLimitPerMin: who.scope.rateLimitPerMin } : {}),
         ...(roleEntry?.aliases?.length ? { aliases: [...roleEntry.aliases] } : {}),
       }
     }
     // Legacy shape: never expose the internal tokenHash.
     const { tokenHash: _tokenHash, scope: _scope, ...publicActor } = who
-    if (requestedFloor !== null) return { ...publicActor, minCreatedAt: requestedFloor }
-    return publicActor
+    return rawFloor !== undefined
+      ? { ...publicActor, min_created_at: null, minCreatedAt: null }
+      : publicActor
   })
   app.get('/channels', async req => store.channels(actor(req), teamSlugOf(req)))
   app.post('/dms', async (req, reply) => {

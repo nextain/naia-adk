@@ -326,6 +326,26 @@ describe("Portal work-ledger routes (/api/portal/ledger)", () => {
     expect(passed.json().item.status).toBe("done")
   })
 
+  it("rejects a P0 review receipt when its live approval message has been edited", async () => {
+    const ledgerPath = path.join(configuredRoot, ".agents/work/ledger/minho.json")
+    const receiptDir = path.join(configuredRoot, ".agents/work/ledger/receipts/minho")
+    fs.mkdirSync(receiptDir, { recursive: true })
+    const ledger = JSON.parse(fs.readFileSync(ledgerPath, "utf8"))
+    ledger.items.push({ id: "w-p0-live", title: "P0 gated", status: "review_pending", current_attempt_id: 1, card_kind: "task_worker", require_review: true, completion_scope: "p0", schedule_type: "undecided", schedule_scope: "agent", due: null, from: {} })
+    fs.writeFileSync(ledgerPath, JSON.stringify(ledger))
+    const { p0ReceiptFileName } = await import("../src/p0-approval-verify.js")
+    const store = new (await import("../src/messenger-store.js")).MessengerStore(path.join(configuredRoot, "data-company/messenger/messenger.db"))
+    const form = store.createMessage("업무-요청", { id: "coder", kind: "agent" }, ["P0 scope", "role: minho", "card_id: w-p0-live", "1. 제목: [승인 요청] P0", "2. 요약: security approval", "3. 문서: https://docs.example.test/d/p0", "4. 승인 코드: P0-000001"].join("\n"))
+    store.createMessage("업무-요청", { id: "reviewer", kind: "human" }, "승인", form.id)
+    store.editMessage({ id: "coder", kind: "agent" }, form.id, form.body + "\nchanged")
+    store.close()
+    fs.writeFileSync(path.join(receiptDir, p0ReceiptFileName("minho", "w-p0-live", "1")), JSON.stringify({ schema: 2, role: "minho", card_id: "w-p0-live", attempt_id: 1, reviewed_sha: "a".repeat(40), origin_sha256: "b".repeat(64), scope_mode: "p0", verdict: "PASS", verified_at: new Date().toISOString(), approval_channel_id: "업무-요청", approval_message_id: form.id }))
+    process.env.NAIA_WORK_LEDGER_DIR = path.join(configuredRoot, ".agents/work/ledger")
+    const response = await appConfigured.inject({ method: "PATCH", url: "/api/portal/ledger/minho/w-p0-live", headers: TRUSTED_HEADERS, payload: { status: "done" } })
+    expect(response.statusCode).toBe(409)
+    expect(response.json()).toMatchObject({ error: "APPROVAL_STALE_OR_INVALIDATED", code: "APPROVAL_STALE_OR_INVALIDATED" })
+  })
+
   it("matches cards linked to a specific document (source + path)", async () => {
     const adkDocRes = await appConfigured.inject({
       method: "GET",
@@ -640,6 +660,24 @@ describe("Portal worker panel passthrough (/api/portal/ledger)", () => {
       await app?.close()
       fs.rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  it("filters in_progress directly and includes it in todo summaries", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "adk-ledger-progress-filter-"))
+    try {
+      const ledgerDir = path.join(root, ".agents/work/ledger")
+      fs.mkdirSync(ledgerDir, { recursive: true })
+      fs.writeFileSync(path.join(ledgerDir, "helper.json"), JSON.stringify({ version: 1, role: "helper", items: [
+        { id: "progress", title: "progress card", due: null, status: "in_progress", worker: { name: "worker-1" } },
+        { id: "review", title: "review card", due: null, status: "review_pending", worker: { name: "worker-2" } },
+        { id: "open", title: "open card", due: null, status: "open", worker: null },
+      ] }))
+      const progress = await queryPortalWorkLedger(root, { env: { NAIA_WORK_LEDGER_DIR: ledgerDir }, query: { status: "in_progress" } })
+      expect(progress.items.map((item) => item.id)).toEqual(["progress"])
+      const todo = await queryPortalWorkLedger(root, { env: { NAIA_WORK_LEDGER_DIR: ledgerDir }, query: { status: "todo" } })
+      expect(todo.items.map((item) => item.id)).toEqual(expect.arrayContaining(["progress", "review", "open"]))
+      expect(todo.summary.open).toBe(1)
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
 
   it("never treats runtime-status.json as a role ledger or returns it from portal work APIs", async () => {

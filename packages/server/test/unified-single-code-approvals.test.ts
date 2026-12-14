@@ -460,8 +460,11 @@ describe("Unified single-code approvals (#업무-요청 -> approvals table -> /a
       // Non-decision incidental PR-190 reply must NOT approve
       const r2Noop = store.createMessageWithStatus("업무-요청", { id: "reviewer", kind: "human" }, "PR-190 확인만 했습니다", m2.id)
       expect(r2Noop.resolvedApproval).toBeUndefined()
-      // Explicit approval reply mentioning incidental PR-190 MUST resolve pendingReplyRow
-      const r2Ok = store.createMessageWithStatus("업무-요청", { id: "reviewer", kind: "human" }, "PR-190 반영해서 승인", m2.id)
+      // Under P1-3 strict isExactPositiveP0Reply, freeform sentence without target code does NOT approve
+      const r2Loose = store.createMessageWithStatus("업무-요청", { id: "reviewer", kind: "human" }, "PR-190 반영해서 승인", m2.id)
+      expect(r2Loose.resolvedApproval).toBeUndefined()
+      // Explicit code reply mentioning incidental PR-190 MUST resolve pendingReplyRow
+      const r2Ok = store.createMessageWithStatus("업무-요청", { id: "reviewer", kind: "human" }, "PR-190 반영 건 MAIL-REPLY01 승인", m2.id)
       expect(r2Ok.resolvedApproval).toMatchObject({
         messageId: m2.id,
         planCode: "MAIL-REPLY01",

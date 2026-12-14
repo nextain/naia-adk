@@ -135,6 +135,16 @@ describe("Channel 2-message approval code parsing (#업무-요청 -> /api/portal
     expect(snap.history.find((i) => i.decisionId === "PROD-AX-PWA-6139")).toBeUndefined()
   })
 
+  it("invalidates channel approval codes when the request context was edited or deleted", () => {
+    const rows = [
+      { id: "ctx", author_id: "agent", author_kind: "agent", body: "제목: P0 요청\nP0 card_id: c-1 role: naia", created_at: 1_700_000_000_000, edit_version: 1, edited_at: 1_700_000_000_001 },
+      { id: "code", author_id: "agent", author_kind: "agent", body: "PROD-CTX-0001", created_at: 1_700_000_000_002 },
+    ]
+    const parsed = parseChannelCodeApprovals(rows)
+    expect(parsed.pending).toHaveLength(0)
+    expect(parsed.history[0]).toMatchObject({ decisionId: "PROD-CTX-0001", status: "invalidated" })
+  })
+
   it("handles token boundaries, PLAN/STEP exclusion, 10-minute window, and empty/missing DB safely", async () => {
     const t0 = 1_700_000_000_000
     const parsed = parseChannelCodeApprovals([

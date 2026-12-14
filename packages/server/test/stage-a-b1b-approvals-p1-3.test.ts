@@ -197,6 +197,27 @@ describe('P1-3 decision provenance (approved_body_sha256/decision_method/decisio
       expect(got.approval?.decision_message_id).toBe(reply.id)
     } finally { store.close() }
   })
+
+  it('records matching approval code provenance even when the code reply targets the form', () => {
+    const store = new MessengerStore(':memory:')
+    try {
+      const form = pendingForm(store, 'CODE-000001')
+      const codeReply = store.createMessage('업무-요청', { ...HUMAN }, 'CODE-000001', form.id)
+      const got = store.message(form.id, { ...HUMAN })!
+      expect(got.approval?.status).toBe('approved')
+      expect(got.approval?.decision_method).toBe('code')
+      expect(got.approval?.decision_message_id).toBe(codeReply.id)
+    } finally { store.close() }
+  })
+
+  it('does not approve a direct reply containing casual approval prose', () => {
+    const store = new MessengerStore(':memory:')
+    try {
+      const form = pendingForm(store, 'PROSE-000001')
+      store.createMessage('업무-요청', { ...HUMAN }, '승인 요청 확인해 볼게요', form.id)
+      expect(store.message(form.id, { ...HUMAN })!.approval?.status).toBe('pending')
+    } finally { store.close() }
+  })
 })
 
 describe('P1-3 edit/delete invalidation (both ends)', () => {
@@ -327,7 +348,7 @@ describe('P1-3 backfill refuses edited history (zero backfill)', () => {
         put.run('m-clean-reply', '업무-요청', 'tester', 'human', 'HIST-CLEAN', null, null, t + 4, t + 5, 1, null)
         // Pristine form + pristine reply (backfills approved).
         put.run('m-ok-form', '업무-요청', 'coder', 'agent', formBody('HIST-OK'), null, null, t + 6, null, 0, null)
-        put.run('m-ok-reply', '업무-요청', 'tester', 'human', 'HIST-OK', null, null, t + 7, null, 0, null)
+        put.run('m-ok-reply', '업무-요청', 'tester', 'human', '승인 HIST-OK', null, null, t + 7, null, 0, null)
       } finally { raw.close() }
     }
     const store = new MessengerStore(dbPath)
@@ -528,11 +549,8 @@ describe('P1-3 verifyLiveP0Approval against a live MessengerStore', () => {
       const { store, form, ledgers, read } = p0Setup()
       try {
         const decision = store.createMessage('업무-요청', { ...HUMAN }, prose, form.id)
-        expect(store.message(form.id, { ...HUMAN })!.approval).toMatchObject({
-          status: 'approved',
-          decision_method: 'reply_allowlist',
-          decision_message_id: decision.id,
-        })
+        expect(store.message(form.id, { ...HUMAN })!.approval).toMatchObject({ status: 'pending' })
+        expect(store.message(form.id, { ...HUMAN })!.approval?.decision_message_id).toBeNull()
         expect(() => verifyLiveP0Approval(
           read, { formMessageId: form.id }, 'coder', { role: 'coder', id: 'CARD-001' }, ledgers, { env },
         )).toThrowError(expect.objectContaining({ statusCode: 409, message: APPROVAL_STALE_OR_INVALIDATED }))

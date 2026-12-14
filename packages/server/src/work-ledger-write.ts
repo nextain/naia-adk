@@ -31,7 +31,7 @@ export function resolveWorkWakeSpoolDir(
   ledgerDir: string,
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
 ): string {
-  const configuredDir = env.NAIA_WORK_WAKE_SPOOL_DIR?.trim()
+  const configuredDir = (env.NAIA_WORK_WAKE_SPOOL_DIR ?? env.NAIA_MESSENGER_WAKE_SPOOL_DIR)?.trim()
   return configuredDir
     ? path.resolve(configuredDir)
     : path.join(path.dirname(path.resolve(ledgerDir)), "wake-spool")
@@ -64,6 +64,9 @@ export interface CreateLedgerItemInput {
   regularScheduleId?: string | null
   timezone?: string
   client_request_id?: string
+  card_kind?: "manual" | "task_worker" | "review_gated_worker"
+  require_review?: boolean
+  worker?: { name?: string } | null
 }
 
 export interface PatchLedgerItemInput {
@@ -392,7 +395,9 @@ export async function createPortalWorkLedgerItem(
       checked_at: null,
       from: { msg_id: "", channel: "", quote: "" },
       note,
-      worker: null,
+      worker: input.worker && typeof input.worker.name === "string" ? { name: input.worker.name } : null,
+      card_kind: input.card_kind === "task_worker" || input.card_kind === "review_gated_worker" ? input.card_kind : "manual",
+      require_review: input.card_kind === "task_worker" || input.card_kind === "review_gated_worker" ? input.require_review !== false : false,
       schedule_type: scheduleType,
       schedule_scope: scheduleScope,
       ...(groupId ? { group_id: groupId } : {}),
@@ -416,10 +421,18 @@ export async function createPortalWorkLedgerItem(
     ledger.items.push(newItem)
     await atomicJson(filePath, ledger)
     if (activeWakeRoles.has(role)) {
-      const pending = newItem.wake_pending as { spool_file: string; event_key: string }
+      const pending = newItem.wake_pending as { spool_file: string; event_key: string; created_at: string }
       const spoolPath = path.join(realWakeDir!, pending.spool_file)
       try {
-        await atomicJson(spoolPath, { role, card_id: itemId, event_key: pending.event_key, created_at: nowIso })
+        await atomicJson(spoolPath, {
+          v: 1,
+          role,
+          file: pending.spool_file.replace(/\.json$/, ".md"),
+          body: `[WORK] ${role} card=${itemId} event=${pending.event_key}\n${title}`,
+          card_id: itemId,
+          event_key: pending.event_key,
+          created_at: pending.created_at,
+        })
       } catch {
         // The committed outbox metadata is durable; the sweeper recreates a
         // missing envelope after a crash or transient spool write failure.
@@ -458,6 +471,13 @@ export async function patchPortalWorkLedgerItem(
       throw new LedgerWriteError(404, "NOT_FOUND", `Item "${itemId}" not found in role "${role}"`)
     }
     const item = { ...ledger.items[idx] }
+    // Older cards can acquire worker metadata after creation. Treat those as
+    // worker cards for the close gate even if their original manual marker
+    // predates the worker assignment.
+    if (((item.worker && typeof item.worker === "object") || item.kind === "task_worker") && item.card_kind === "manual") {
+      item.card_kind = "task_worker"
+      item.require_review = true
+    }
     const tz = resolveTimeZone(input.timezone)
 
     // Optional metadata updates
@@ -576,7 +596,10 @@ export async function patchPortalWorkLedgerItem(
       }
     }
     const currentStatus = typeof item.status === "string" ? item.status : "open"
-    const targetStatus = input.action === "archive" ? (input.status === "dropped" ? "dropped" : "done") : input.status
+    const targetStatus = input.action === "archive" ? (input.status === "dropped" ? "dropped" : "done")
+      : input.action === "finish_run" && (input.outcome ?? "done") === "done"
+        ? "done"
+        : input.status
     if (targetStatus === "done") {
       const verdict = canCloseAsDone(item as any, options.reviewReceipt)
       if (!verdict.ok) throw new LedgerWriteError(409, verdict.code, verdict.message)
@@ -591,7 +614,7 @@ export async function patchPortalWorkLedgerItem(
       const runId = typeof input.runId === "string" && input.runId.trim()
         ? input.runId.trim().slice(0, 80)
         : `run-${randomUUID().slice(0, 8)}`
-      if (currentStatus === "open") {
+      if (currentStatus === "in_progress" || currentStatus === "open") {
         const last = history[history.length - 1]
         if (last && last.status === "running" && input.runId && last.runId === runId) {
           // Idempotent retry
@@ -599,7 +622,7 @@ export async function patchPortalWorkLedgerItem(
         }
         throw new LedgerWriteError(409, "ALREADY_RUNNING", "Item is already in progress")
       }
-      if (currentStatus !== "waiting" && currentStatus !== "interrupted") {
+      if (currentStatus !== "open" && currentStatus !== "waiting" && currentStatus !== "interrupted") {
         throw new LedgerWriteError(409, "INVALID_TRANSITION", `Cannot start_run from status "${currentStatus}"`)
       }
       item.status = "open"
@@ -628,7 +651,7 @@ export async function patchPortalWorkLedgerItem(
       if (currentStatus === "waiting" || currentStatus === "done") {
         throw new LedgerWriteError(409, "NOT_RUNNING", `Item is already ${currentStatus}`)
       }
-      if (currentStatus !== "open") {
+      if (currentStatus !== "open" && currentStatus !== "in_progress") {
         throw new LedgerWriteError(409, "INVALID_TRANSITION", `Cannot finish_run from status "${currentStatus}"`)
       }
       const nextHistory = [...history]

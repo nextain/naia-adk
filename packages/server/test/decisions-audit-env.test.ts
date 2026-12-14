@@ -94,7 +94,7 @@ describe("NAIA_DECISIONS_AUDIT_FILE env override", () => {
     expect(fs.existsSync(path.join(root, ".agents"))).toBe(false)
   })
 
-  it("resolves work and approval items on a read-only root when NAIA_DECISIONS_AUDIT_FILE is configured", async () => {
+  it("ignores legacy work resolutions and keeps approval items on a read-only root", async () => {
     const root = makeTempDir("adk-audit-resolve-ro-")
     const writableDir = makeTempDir("adk-audit-writable-")
     dirsToCleanup.push(root, writableDir)
@@ -148,13 +148,8 @@ describe("NAIA_DECISIONS_AUDIT_FILE env override", () => {
     const auditFile = path.join(writableDir, "decisions-audit.jsonl")
     const env = { NAIA_DECISIONS_AUDIT_FILE: auditFile, NAIA_MESSENGER_DB: dbPath }
 
-    const resolvedWork = await resolveDecisionItem(root, "work:helper:confirm-1", {
-      action: "acknowledge",
-      actor: "reviewer",
-      env,
-      dbPath,
-    })
-    expect(resolvedWork.status).toBe("acknowledged")
+    await expect(resolveDecisionItem(root, "work:helper:confirm-1", { action: "acknowledge", actor: "reviewer", env, dbPath }))
+      .rejects.toMatchObject({ statusCode: 404 })
 
     const resolvedApproval = await resolveDecisionItem(root, `approval:${msg.id}`, {
       action: "approve",
@@ -169,13 +164,13 @@ describe("NAIA_DECISIONS_AUDIT_FILE env override", () => {
     const snap = await collectDecisions(root, { env, dbPath })
     expect(snap.pending.map((i) => i.id)).not.toContain("work:helper:confirm-1")
     expect(snap.pending.map((i) => i.id)).not.toContain(`approval:${msg.id}`)
-    expect(snap.history.map((i) => i.id)).toContain("work:helper:confirm-1")
+    expect(snap.history.map((i) => i.id)).not.toContain("work:helper:confirm-1")
     expect(snap.history.map((i) => i.id)).toContain(`approval:${msg.id}`)
-    expect(readAuditLog(root, env).map((e) => e.id)).toEqual(["work:helper:confirm-1", `approval:${msg.id}`])
+    expect(readAuditLog(root, env).map((e) => e.id)).toEqual([`approval:${msg.id}`])
     expect(fs.existsSync(path.join(root, ".agents", "work", "state"))).toBe(false)
   })
 
-  it("handles POST /api/portal/decisions/:id/resolve with HTTP 200 on a read-only root via process.env.NAIA_DECISIONS_AUDIT_FILE", async () => {
+  it("rejects legacy work resolution with HTTP 404", async () => {
     const root = makeTempDir("adk-audit-http-ro-")
     const writableDir = makeTempDir("adk-audit-http-state-")
     dirsToCleanup.push(root, writableDir)
@@ -245,9 +240,8 @@ describe("NAIA_DECISIONS_AUDIT_FILE env override", () => {
         headers,
         payload: JSON.stringify({ action: "acknowledge" }),
       })
-      expect(res.statusCode).toBe(200)
-      expect(JSON.parse(res.body)).toMatchObject({ ok: true, item: { id: "work:helper:http-confirm-1", status: "acknowledged" } })
-      expect(fs.existsSync(auditFile)).toBe(true)
+      expect(res.statusCode).toBe(404)
+      expect(fs.existsSync(auditFile)).toBe(false)
     } finally {
       await app.close()
     }

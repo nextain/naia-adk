@@ -104,14 +104,14 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
     fs.rmSync(tempRoot, { recursive: true, force: true })
   })
 
-  it("aggregates approvals and work waits with counts", async () => {
+  it("aggregates approvals while excluding legacy work waits", async () => {
     const res = await app.inject({ method: "GET", url: "/api/portal/decisions", headers: READ_HEADERS })
     expect(res.statusCode).toBe(200)
     const json = JSON.parse(res.body)
-    expect(json.counts).toMatchObject({ total: 2, approvals: 1, workWaits: 1, publish: 0 })
+    expect(json.counts).toMatchObject({ total: 1, approvals: 1, workWaits: 0, publish: 0 })
     const ids = json.pending.map((i: any) => i.id)
     expect(ids).toContain(`approval:${approvalMessageId}`)
-    expect(ids).toContain("work:helper:w1")
+    expect(ids).not.toContain("work:helper:w1")
     expect(json.history).toEqual([])
   })
 
@@ -126,7 +126,7 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
     const json = JSON.parse(res.body)
     const approvals = json.pending.filter((i: any) => i.kind === "approval")
     expect(approvals).toHaveLength(1)
-    expect(json.counts.total).toBe(2)
+    expect(json.counts.total).toBe(1)
   })
 
   it("approving a messenger approval writes back and preserves history", async () => {
@@ -156,7 +156,7 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
       headers: WRITE_HEADERS,
       payload: JSON.stringify({ action: "explode" }),
     })
-    expect(bad.statusCode).toBe(400)
+      expect(bad.statusCode).toBe(400)
 
     const missing = await app.inject({
       method: "POST",
@@ -547,7 +547,7 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
     }
   }
 
-  it("gates work-wait items in decisions and propagates doc/url links and quote detail for eligible items", async () => {
+  it("excludes legacy work-wait cards from decisions", async () => {
     const rootW = fs.mkdtempSync(path.join(os.tmpdir(), "adk-decisions-work-links-"))
     try {
       fs.mkdirSync(path.join(rootW, "docs"), { recursive: true })
@@ -670,37 +670,15 @@ describe("Portal unified decisions (/api/portal/decisions)", () => {
       const snap = await collectDecisions(rootW, { env: {} })
       const byId = new Map(snap.pending.map((i) => [i.id, i]))
 
-      expect(snap.counts.workWaits).toBe(4)
+      expect(snap.counts.workWaits).toBe(0)
+      expect(snap.pending).toHaveLength(0)
       expect(byId.has("work:helper:card-worker")).toBe(false)
       expect(byId.has("work:helper:card-prefix")).toBe(false)
       expect(byId.has("work:helper:card-round-prefix")).toBe(false)
       expect(byId.has("work:helper:card-source-only")).toBe(false)
       expect(byId.has("work:helper:card-none")).toBe(false)
 
-      const humanActionItem = byId.get("work:helper:card-human-action")
-      expect(humanActionItem).toBeDefined()
-      expect(humanActionItem?.detail).toBe("정산 금액 최종 승인 필요")
-
-      const docItem = byId.get("work:helper:card-doc")
-      expect(docItem).toBeDefined()
-      expect(docItem?.source).toBe("adk")
-      expect(docItem?.path).toBe("spec.md")
-      expect(docItem?.url).toContain("/docs?")
-      expect(docItem?.url).toContain("source=adk")
-      expect(docItem?.url).toContain("path=spec.md")
-      expect(docItem?.detail).toBe("문서 검토 요청 https://external.example.test/second")
-
-      const urlItem = byId.get("work:helper:card-url")
-      expect(urlItem).toBeDefined()
-      expect(urlItem?.source).toBeNull()
-      expect(urlItem?.path).toBeNull()
-      expect(urlItem?.url).toBe("https://external.example.test/report")
-
-      const quoteItem = byId.get("work:helper:card-quote")
-      expect(quoteItem).toBeDefined()
-      expect(quoteItem?.source).toBe("adk")
-      expect(quoteItem?.path).toBe("spec.md")
-      expect(quoteItem?.detail).toBe("원글 인용 맥락입니다")
+      expect(byId.size).toBe(0)
     } finally {
       fs.rmSync(rootW, { recursive: true, force: true })
     }

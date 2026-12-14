@@ -34,6 +34,12 @@ describe("work-ledger write API & recurring cycle", () => {
     const created = await createPortalWorkLedgerItem(dir, { role: "naia", title: "default spool route", scheduleType: "undecided" }, { env: {}, now: Date.parse("2026-12-14T12:34:56.789Z") })
     expect(spoolDir).toBe(path.join(path.dirname(fs.realpathSync(ledgerDir)), "wake-spool"))
     expect(fs.existsSync(path.join(spoolDir, (created.item.wake_pending as any).spool_file))).toBe(true)
+    const wakeName = (created.item.wake_pending as any).spool_file
+    const wakeRecord = JSON.parse(fs.readFileSync(path.join(spoolDir, wakeName), "utf8"))
+    expect(wakeRecord.v).toBe(1)
+    expect(wakeRecord.file).toBe(wakeName.replace(/\.json$/, ".md"))
+    expect(typeof wakeRecord.body).toBe("string")
+    expect(wakeName).toMatch(new RegExp(`-route-${created.role}\.json$`))
     const sweeper = new WorkWakeOutboxSweeper(ledgerDir, spoolDir, 1000, () => Date.parse("2026-12-14T12:35:56.789Z"))
     expect(fs.readdirSync(spoolDir).filter((name) => name.endsWith(".json"))).toHaveLength(1)
     const ledgerPath = path.join(ledgerDir, "naia.json")
@@ -43,6 +49,12 @@ describe("work-ledger write API & recurring cycle", () => {
     await sweeper.sweep()
     expect(fs.readdirSync(spoolDir).filter((name) => name.endsWith(".json"))).toEqual([])
     expect(fs.existsSync(path.join(ledgerDir, "wake-spool"))).toBe(false)
+  })
+
+  it("prefers messenger wake spool override when work wake override is absent", () => {
+    const ledgerDir = path.join(os.tmpdir(), "ledger-real")
+    expect(resolveWorkWakeSpoolDir(ledgerDir, { NAIA_MESSENGER_WAKE_SPOOL_DIR: "/tmp/messenger-spool" }))
+      .toBe(path.resolve("/tmp/messenger-spool"))
   })
   it("creates recurring card with CLI scaffold, cycles waiting <-> open with idempotency, and projects calendar dates", async () => {
     const dir = setupTempAdk()
@@ -195,6 +207,10 @@ describe("work-ledger write API & recurring cycle", () => {
     expect(JSON.parse(fs.readFileSync(path.join(dir, ".agents/work/ledger/naia.json"), "utf8")).items).toHaveLength(1)
     const pending = first.item.wake_pending as { spool_file: string }
     expect(fs.existsSync(path.join(dir, ".agents/work/wake-spool", pending.spool_file))).toBe(true)
+    const record = JSON.parse(fs.readFileSync(path.join(dir, ".agents/work/wake-spool", pending.spool_file), "utf8"))
+    expect(record).toMatchObject({ v: 1, file: pending.spool_file.replace(/\.json$/, ".md") })
+    expect(typeof record.body).toBe("string")
+    expect(pending.spool_file).toMatch(/-route-naia\.json$/)
   })
 
   it("requires a review receipt before legacy task-worker cards can close as done", async () => {
@@ -208,6 +224,39 @@ describe("work-ledger write API & recurring cycle", () => {
     fs.writeFileSync(ledgerPath, JSON.stringify(ledger))
     await expect(patchPortalWorkLedgerItem(dir, "naia", "manual-card", { status: "done" }, { env: {} }))
       .rejects.toMatchObject({ statusCode: 409, code: "REVIEW_REQUIRED" })
+  })
+
+  it("auto-ID manual cards close cleanly and finish_run enforces review gates", async () => {
+    const dir = setupTempAdk()
+    const manual = await createPortalWorkLedgerItem(dir, { role: "naia", title: "Manual closes", scheduleType: "undecided" }, { env: {} })
+    expect(manual.id).toMatch(/^w-[0-9a-f]{8}$/)
+    expect(manual.item).toMatchObject({ card_kind: "manual", require_review: false })
+    const done = await patchPortalWorkLedgerItem(dir, "naia", manual.id, { action: "finish_run", outcome: "done" }, { env: {} })
+    expect(done.item.status).toBe("done")
+
+    const worker = await createPortalWorkLedgerItem(dir, { id: "worker-card", role: "naia", title: "Worker closes", scheduleType: "undecided" }, { env: {} })
+    const ledgerPath = path.join(dir, ".agents/work/ledger/naia.json")
+    const ledger = JSON.parse(fs.readFileSync(ledgerPath, "utf8"))
+    const card = ledger.items.find((item: any) => item.id === worker.id)
+    card.card_kind = "task_worker"
+    card.require_review = true
+    fs.writeFileSync(ledgerPath, JSON.stringify(ledger))
+    await expect(patchPortalWorkLedgerItem(dir, "naia", worker.id, { action: "finish_run", outcome: "done" }, { env: {} }))
+      .rejects.toMatchObject({ statusCode: 409, code: "REVIEW_REQUIRED" })
+  })
+
+  it("allows start_run retries from in_progress and finishes in_progress cards", async () => {
+    const dir = setupTempAdk()
+    const card = await createPortalWorkLedgerItem(dir, { role: "naia", title: "Progress", scheduleType: "undecided" }, { env: {} })
+    const ledgerPath = path.join(dir, ".agents/work/ledger/naia.json")
+    const ledger = JSON.parse(fs.readFileSync(ledgerPath, "utf8"))
+    ledger.items[0].status = "in_progress"
+    ledger.items[0].run_history = [{ run_id: "run-active", started_at: new Date().toISOString(), status: "running" }]
+    fs.writeFileSync(ledgerPath, JSON.stringify(ledger))
+    await expect(patchPortalWorkLedgerItem(dir, "naia", card.id, { action: "start_run", runId: "run-active" }, { env: {} }))
+      .resolves.toMatchObject({ item: { status: "in_progress" } })
+    const finished = await patchPortalWorkLedgerItem(dir, "naia", card.id, { action: "finish_run", runId: "run-active", outcome: "done" }, { env: {} })
+    expect(finished.item.status).toBe("done")
   })
 
   it("repairs missing wake spool files and removes terminal wake metadata without leaving the ledger root", async () => {

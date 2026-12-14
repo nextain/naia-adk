@@ -17,13 +17,12 @@ import fs from "node:fs"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { withFileLock } from "./file-lock.js"
-import { isHumanConfirmEligiblePortalItem, queryPortalWorkLedger } from "./work-ledger-portal.js"
 import { MessengerStore, approvalCodeMatches, classifyApprovalDecision, stripCodeBlocksAndUrls } from "./messenger-store.js"
 import { PublishStore } from "./publish-store.js"
 import { MessengerWatch, defaultWakeSpoolDir } from "./messenger-watch.js"
 import { inferTenantSlugFromRoot, resolveTenantOverridePath } from "./team-context.js"
 
-export type DecisionKind = "approval" | "work" | "publish" | "publish_review"
+export type DecisionKind = "approval" | "publish" | "publish_review" | "work"
 export type DecisionStatus =
   | "pending"
   | "approved"
@@ -216,7 +215,41 @@ function readApprovalItems(
       (db.prepare("PRAGMA table_info(approvals)").all() as Array<{ name?: string }>)
         .map((c) => String(c.name ?? "")),
     )
-    if (!messageCols.has("edit_version") || !approvalCols.has("approved_body_sha256")) return { pending, history }
+    if (!messageCols.has("edit_version") || !approvalCols.has("approved_body_sha256")) {
+      // Legacy databases may predate approval provenance columns. Preserve
+      // already-decided rows for inbox history and fail closed on edit/delete.
+      if (approvalCols.has("status") && messageCols.has("edited_at") && messageCols.has("deleted_at")) {
+        const rows = db.prepare(
+          `SELECT a.message_id, a.plan_code, a.step_code, a.status, a.decided_by, a.decided_at,
+                  m.channel_id, m.author_id, m.body, m.created_at, m.edited_at, m.deleted_at
+           FROM approvals a JOIN messages m ON m.id=a.message_id
+           ${hasTeamSlugCol ? "JOIN channels c ON c.id=m.channel_id" : ""}
+           WHERE ${hasTeamSlugCol ? (effectiveSlug ? "c.team_slug=?" : "c.team_slug IS NULL") : "1=1"}
+           ORDER BY m.id`,
+        ).all(...(hasTeamSlugCol && effectiveSlug ? [effectiveSlug] : [])) as any[]
+        for (const row of rows) {
+          const body = String(row.body ?? "")
+          const titleMatch = body.match(/^1\.\s*제목:\s*(.+)$/m)
+          const codeLabel = formatApprovalCodeLabel(row.plan_code, row.step_code)
+          const formInvalid = row.edited_at != null || row.deleted_at != null
+          const status: DecisionStatus = formInvalid ? "invalidated" : row.status === "approved" ? "approved" : row.status === "rejected" ? "rejected" : "pending"
+          const item: DecisionItem = {
+            id: `approval:${String(row.message_id)}`,
+            decisionId: formatApprovalDecisionId(row.plan_code, row.step_code),
+            kind: "approval", status,
+            title: oneLine(titleMatch ? titleMatch[1].trim() : body.split("\n").find(Boolean) ?? codeLabel),
+            detail: formatApprovalDetail(body, `${codeLabel} · ${oneLine(String(row.channel_id ?? ""), 80)}`),
+            fullDetail: formatFullDetail(body, `${codeLabel} · ${oneLine(String(row.channel_id ?? ""), 80)}`),
+            source: `messenger:${String(row.channel_id ?? "")}`, path: null, url: extractApprovalDocUrl(body),
+            actor: row.decided_by ? String(row.decided_by) : String(row.author_id ?? ""), method: "approval-code",
+            createdAt: msToIso(row.created_at), updatedAt: row.decided_at ? msToIso(row.decided_at) : msToIso(row.created_at),
+          }
+          if (item.status === "pending") pending.push(item)
+          else history.push(item)
+        }
+      }
+      return { pending, history }
+    }
     if (!hasTeamSlugCol && effectiveSlug) return { pending, history }
     // P1-3: deleted form rows are NOT filtered out: the terminal
     // invalidated_by_edit/invalidated_by_delete DB state is read as-is so the
@@ -309,6 +342,7 @@ export interface ChannelApprovalMessageRow {
   author_id: string
   author_kind: string
   body: string
+  reply_to_id?: string | null
   created_at: number | string | null
   /** P1-3: present when read from the channel message table (edit/delete-aware). */
   edited_at?: number | null
@@ -441,6 +475,16 @@ function isSafeDocUrl(raw: unknown): raw is string {
   return isSafeHttpUrl(trimmed)
 }
 
+function isSafeHttpUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false
+  try {
+    const parsed = new URL(raw.trim())
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
 function extractApprovalDocUrl(body: string): string | null {
   const labeled = body.match(CHANNEL_APPROVAL_URL_RE)
   if (labeled?.[1] && isSafeDocUrl(labeled[1])) return labeled[1].trim()
@@ -563,6 +607,8 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]
     if (!row || row.author_kind !== "agent") continue
+    const rowEdited = (row.edited_at !== null && row.edited_at !== undefined) || Number(row.edit_version ?? 0) > 0
+    const rowDeleted = row.deleted_at !== null && row.deleted_at !== undefined
     const rawBody = String(row.body ?? "")
     const trimmedBody = rawBody.trim()
     let code: string | null = null
@@ -589,7 +635,7 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
         isInline = true
       }
     }
-    if (!code) continue
+    if (!code || rowEdited || rowDeleted) continue
     if (seenCodes.has(code)) continue
     seenCodes.add(code)
 
@@ -632,6 +678,8 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
       contextMessageId = titleRowId ?? fallbackId ?? (isInline ? String(row.id) : null)
     }
 
+    const contextRow = contextMessageId ? rows.find((candidate) => String(candidate.id) === contextMessageId) : null
+    const contextInvalid = Boolean(contextRow && ((contextRow.edited_at !== null && contextRow.edited_at !== undefined) || Number(contextRow.edit_version ?? 0) > 0 || (contextRow.deleted_at !== null && contextRow.deleted_at !== undefined)))
     const titleMatch = contextBody.match(CHANNEL_APPROVAL_TITLE_RE)
     const rawTitle = titleMatch
       ? titleMatch[1].trim()
@@ -653,8 +701,6 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
     // P1-3: an edited/deleted request or decision message never reads as a
     // live approval. The first decisive human reply decides: pristine replies
     // approve/reject, edited/deleted replies invalidate (fail closed).
-    const rowEdited = (row.edited_at !== null && row.edited_at !== undefined) || Number(row.edit_version ?? 0) > 0
-    const rowDeleted = row.deleted_at !== null && row.deleted_at !== undefined
     const codeTokenRe = new RegExp(`(?<![A-Z0-9-])${escapeRegExp(code)}(?![A-Z0-9-])`)
     let status: "pending" | "approved" | "rejected" | "invalidated" = "pending"
     let actor = String(row.author_id ?? "")
@@ -668,8 +714,16 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
       if (reqMs !== null && candMs !== null && candMs < reqMs) continue
       const candBody = String(cand.body ?? "")
       const cleaned = stripCodeBlocksAndUrls(candBody).trim()
+      const contextId = contextMessageId
+      const directReply = Boolean(contextId && String(cand.reply_to_id ?? '') === contextId)
       if (!cleaned || !codeTokenRe.test(cleaned)) continue
+      const decisionText = cleaned.replace(codeTokenRe, '').trim()
       const decision = classifyApprovalDecision(cleaned, true)
+      if (/승인할지|반려할지|승인할까|반려할까|고민중|고민 중/.test(cleaned)) continue
+      if (directReply && decision === 'approve' && !/^(?:승인|승인합니다|승인함|진행|진행해|진행하세요|ok|okay|lgtm|approved|approve|yes)$/i.test(decisionText.replace(/[.!~]+$/u, '').trim())) continue
+      if (decision === 'reject' && !directReply && cleaned.replace(codeTokenRe, '').trim() && /^(?:반려|반려합니다|거절|거절합니다|reject|rejected|deny|denied)[.!~]*$/i.test(cleaned.replace(codeTokenRe, '').trim())) {
+        // Exact code plus an explicit reject is accepted; unrelated reject prose is not.
+      } else if (decision === 'reject' && !directReply) continue
       if (!decision) continue
       const candEdited = (cand.edited_at !== null && cand.edited_at !== undefined) || Number(cand.edit_version ?? 0) > 0
       const candDeleted = cand.deleted_at !== null && cand.deleted_at !== undefined
@@ -684,7 +738,7 @@ function parseChannelCodeApprovalsDetailed(rows: readonly ChannelApprovalMessage
     }
     // An edited/deleted request is never pending: like structured forms, it
     // reads as invalidated history until a fresh request is posted.
-    if (rowEdited || rowDeleted) status = "invalidated"
+    if (rowEdited || rowDeleted || contextInvalid) status = "invalidated"
 
     const item: DecisionItem = {
       id: `channel-approval:${code}`,
@@ -758,7 +812,7 @@ function readChannelCodeApprovalItems(
     // parser can expose them as invalidated instead of dropping them.
     const rows = db
       .prepare(
-        `SELECT id, author_id, author_kind, body, created_at, edited_at, edit_version, deleted_at
+        `SELECT id, author_id, author_kind, body, reply_to_id, created_at, edited_at, edit_version, deleted_at
          FROM messages
          WHERE channel_id = ?
          ORDER BY id ASC`,
@@ -783,79 +837,7 @@ function readChannelCodeApprovalItems(
 
 // --- work-ledger waiting_human --------------------------------------------------
 
-function isSafeHttpUrl(raw: unknown): raw is string {
-  if (typeof raw !== "string") return false
-  const trimmed = raw.trim()
-  if (!trimmed) return false
-  try {
-    const parsed = new URL(trimmed)
-    return parsed.protocol === "http:" || parsed.protocol === "https:"
-  } catch {
-    return false
-  }
-}
 
-async function readWorkWaitItems(root: string): Promise<{ pending: DecisionItem[]; history: DecisionItem[] }> {
-  const pending: DecisionItem[] = []
-  const history: DecisionItem[] = []
-  try {
-    const res = await queryPortalWorkLedger(root, { query: { includeClosed: "true" }, includePrivateHumanActionDetails: true })
-    for (const item of res.items ?? []) {
-      if (!isHumanConfirmEligiblePortalItem(item)) continue
-      const links = Array.isArray(item.resultLinks) ? item.resultLinks : []
-      const privateDetails = res.privateDecisionDetails?.[`${item.role}:${item.id}`]
-      const docLink = links.find(
-        (l) =>
-          l.kind === "doc" &&
-          typeof l.source === "string" &&
-          l.source.trim().length > 0 &&
-          typeof l.path === "string" &&
-          l.path.trim().length > 0,
-      )
-      const urlLink = !docLink ? links.find((l) => l.kind === "url" && isSafeHttpUrl(l.href)) : undefined
-      let source: string | null = null
-      let docPath: string | null = null
-      let url: string | null = null
-      if (docLink) {
-        source = docLink.source
-        docPath = docLink.path
-        url = docLink.href ?? null
-      } else if (urlLink && urlLink.href) {
-        url = urlLink.href
-      } else if (isSafeHttpUrl(item.sourceUrl)) {
-        url = item.sourceUrl
-      }
-      pending.push({
-        id: `work:${item.role}:${item.id}`,
-        decisionId: `${item.role}:${item.id}`,
-        kind: "work",
-        status: "pending",
-        title: oneLine(item.title, 160) || item.id,
-        // The portal projection deliberately removes private ledger free text.
-        // Decisions are a separately permissioned human-confirmation surface,
-        // so read its detail from the trusted local ledger item.
-        detail: oneLine(
-          privateDetails?.humanAction?.trim()
-            ? privateDetails.humanAction
-            : privateDetails?.note?.trim()
-              ? privateDetails.note
-              : privateDetails?.quote ?? links.find((link) => link.kind === "unlinked")?.label ?? "",
-          240,
-        ) || null,
-        source,
-        path: docPath,
-        url,
-        actor: item.workerName ?? null,
-        method: "work-wait",
-        createdAt: item.createdAt ?? null,
-        updatedAt: item.checkedAt ?? null,
-      })
-    }
-  } catch {
-    // Ledger unconfigured: no work waits, not an error.
-  }
-  return { pending, history }
-}
 
 // --- publish-review items (pending requests + completed approvals) ---------------
 // Fail-open for unconfigured stores: no PUBLISH_STATE_DIR means no publish items.
@@ -1045,7 +1027,8 @@ function decidedRowAuditEntry(row: any): DecisionAuditEntry | null {
   const messageId = String(row?.message_id ?? "")
   if (!messageId) return null
   const status = String(row?.status ?? "")
-  if (status !== "approved" && status !== "rejected") return null
+  const invalidated = status === "invalidated"
+  if (!invalidated && status !== "approved" && status !== "rejected") return null
   const body = String(row?.body ?? "")
   const titleMatch = body.match(/^1\.\s*제목:\s*(.+)$/m)
   const title = oneLine(titleMatch ? titleMatch[1].trim() : body.split("\n").find(Boolean) || messageId)
@@ -1054,8 +1037,8 @@ function decidedRowAuditEntry(row: any): DecisionAuditEntry | null {
     id: `approval:${messageId}`,
     decisionId: formatApprovalDecisionId(row?.plan_code, row?.step_code),
     kind: "approval",
-    action: status === "approved" ? "approve" : "reject",
-    outcome: status,
+    action: invalidated ? "acknowledge" : status === "approved" ? "approve" : "reject",
+    outcome: invalidated ? "invalidated" : status,
     actor: String(row?.decided_by ?? row?.author_id ?? "dashboard"),
     via: "backfill",
     title,
@@ -1073,14 +1056,15 @@ function readDecidedApprovalRows(dbPath: string, messageId?: string, teamSlug?: 
       db.prepare("PRAGMA table_info(channels)").all() as Array<{ name?: string }>
     ).some((c) => c.name === "team_slug")
     if (!hasTeamSlugCol && teamSlug) return []
-    const tenantCond = hasTeamSlugCol ? (teamSlug ? "AND c.team_slug = ?" : "AND c.team_slug IS NULL") : ""
-    const tenantArgs = hasTeamSlugCol && teamSlug ? [teamSlug] : []
+    const hasChannelsTable = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channels'").get())
+    const tenantCond = hasTeamSlugCol && hasChannelsTable ? (teamSlug ? "AND c.team_slug = ?" : "AND c.team_slug IS NULL") : ""
+    const tenantArgs = hasTeamSlugCol && hasChannelsTable && teamSlug ? [teamSlug] : []
     const sql = messageId === undefined
       ? `SELECT a.message_id, a.plan_code, a.step_code, a.status, a.decided_by, a.decided_at,
-                m.author_id, m.body FROM approvals a JOIN messages m ON m.id = a.message_id JOIN channels c ON c.id = m.channel_id
+                m.author_id, m.body, m.edited_at, m.edit_version, m.deleted_at FROM approvals a JOIN messages m ON m.id = a.message_id ${hasChannelsTable ? "JOIN channels c ON c.id = m.channel_id" : ""}
          WHERE a.status != 'pending' ${tenantCond}`
       : `SELECT a.message_id, a.plan_code, a.step_code, a.status, a.decided_by, a.decided_at,
-                m.author_id, m.body FROM approvals a JOIN messages m ON m.id = a.message_id JOIN channels c ON c.id = m.channel_id
+                m.author_id, m.body, m.edited_at, m.edit_version, m.deleted_at FROM approvals a JOIN messages m ON m.id = a.message_id ${hasChannelsTable ? "JOIN channels c ON c.id = m.channel_id" : ""}
          WHERE a.message_id = ? AND a.status != 'pending' ${tenantCond}`
     const args = messageId === undefined ? tenantArgs : [messageId, ...tenantArgs]
     return db.prepare(sql).all(...args) as any[]
@@ -1107,6 +1091,12 @@ export async function backfillMissingApprovalAudits(
       const known = new Set(readAuditLog(root, env, effectiveSlug).map((e) => e.id))
       let added = 0
       for (const row of rows) {
+        const invalidatedLegacyApproval =
+          String(row.status ?? "") === "approved" &&
+          ((row.edited_at !== null && row.edited_at !== undefined) || Number(row.edit_version ?? 0) > 0 || (row.deleted_at !== null && row.deleted_at !== undefined))
+        if (invalidatedLegacyApproval) {
+          row.status = "invalidated"
+        }
         const entry = decidedRowAuditEntry(row)
         if (!entry || known.has(entry.id)) continue
         try {
@@ -1279,25 +1269,24 @@ export async function collectDecisions(
   try {
     await backfillMissingApprovalAudits(root, env, opts.dbPath, effectiveSlug)
   } catch {}
-  const work = await readWorkWaitItems(root)
   const publish = readPublishReviewItems(root, env, effectiveSlug)
 
   const seen = new Set<string>()
   const pending: DecisionItem[] = []
   // Priority order keeps the richest record when sources overlap on one linkage id.
-  for (const item of [...approvals.pending, ...channelPending, ...work.pending, ...publish.pending]) {
+  for (const item of [...approvals.pending, ...channelPending, ...publish.pending]) {
     if (seen.has(item.decisionId)) continue
     seen.add(item.decisionId)
     pending.push(item)
   }
 
-  const history: DecisionItem[] = [...approvals.history, ...channelHistory, ...work.history, ...publish.history]
+  const history: DecisionItem[] = [...approvals.history, ...channelHistory, ...publish.history]
   const historyIds = new Set(history.map((h) => h.id))
   const historyApprovalDecisionIds = new Set(
     history.filter((h) => h.kind === "approval" && h.decisionId).map((h) => h.decisionId),
   )
 
-  // Audit-only resolutions (acknowledged work waits, ...). Publish reviews are
+  // Publish reviews are
   // NEVER closed here: the publish store alone decides their pending/history
   // state, so legacy audit rows for `publish:*` ids are ignored in both
   // directions and the inbox can never disagree with the publish state.
@@ -1312,17 +1301,13 @@ export async function collectDecisions(
   }
 
   // Anything the audit log already resolved drops out of pending.
-  const resolvedIds = new Set(
-    auditEntries
-      .filter((e) => typeof e.id !== "string" || !e.id.startsWith("publish:"))
-      .map((e) => e.id),
-  )
+  const resolvedIds = new Set(auditEntries.filter((e) => typeof e.id !== "string" || !e.id.startsWith("publish:")).map((e) => e.id))
   const open = pending.filter((item) => !resolvedIds.has(item.id))
 
   const counts: DecisionCounts = {
     total: open.length,
     approvals: open.filter((i) => i.kind === "approval").length,
-    workWaits: open.filter((i) => i.kind === "work").length,
+    workWaits: 0,
     publish: open.filter((i) => i.kind === "publish" || i.kind === "publish_review").length,
   }
   return { pending: open, history, counts, warnings: publish.degraded ? ["publish"] : [] }
@@ -1532,11 +1517,10 @@ export async function resolveDecisionItem(
 
   if (id.startsWith("work:")) {
     const snapshot = await collectDecisions(root, { env: opts.env, dbPath: opts.dbPath, teamSlug: effectiveSlug })
-    const found = snapshot.pending.find((i) => i.id === id)
+    const found = snapshot.pending.find((item) => item.id === id)
     if (!found) fail("Unknown decision item", 404)
-    const kind: DecisionKind = found.kind
     const item: DecisionItem = { ...found, status: outcome, detail: comment ?? found.detail, actor, updatedAt: at }
-    await appendDecisionAudit(root, { at, id, decisionId: found.decisionId, kind, action, outcome, actor, via, title: found.title, comment }, env, effectiveSlug)
+    await appendDecisionAudit(root, { at, id, decisionId: found.decisionId, kind: found.kind, action, outcome, actor, via, title: found.title, comment }, env, effectiveSlug)
     return item
   }
 
